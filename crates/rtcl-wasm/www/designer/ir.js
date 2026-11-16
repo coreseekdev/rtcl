@@ -7,16 +7,25 @@
 //   on     — ui::on <路径> <事件> <动作>（EventEdge，D 棒连线画布用）
 //   other  — 其余（proc/puts/set...）= CodeRegion（代码视图原样保留）
 //
+// **行表编辑模型（D-M3）**：源文本持为 lines[]（split('\n')，含末尾
+// 空行），每条记录绑定行区间 [lineStart, lineEnd]。编辑只重写触碰
+// 记录的行（I2：splice per-node 重序列化），其余行原文保留；导出 =
+// lines.join('\n')——无编辑 load→save 字节恒等（I1），编辑后的
+// 注释/空白/未触碰行全在行表里原样存活。
+//
 // 选中总线：ir.select(path) → 'select' 事件；树/代码/画布三视图各自
-// 订阅（docs/UI-DESIGNER.md §5 投影分离，单一事实源在此）。
+// 订阅（§5 投影分离，单一事实源在此）。
 
-// ui:: 词表里"建结构"的命令面（catalog kind 池；palette/检视器数据源
-// = ::ui::catalog_json，同 17 kind 的 CamelCase 形）。
+// ui:: 词表里"建结构"的命令面（palette/检视器 schema 数据源 =
+// ::ui::catalog_json，同 17 kind 的 CamelCase 形）。
 const CREATE_KINDS = new Set([
   'surface', 'row', 'column', 'card', 'tabs', 'divider', 'text', 'image',
   'icon', 'button', 'field', 'checkbox', 'slider', 'choice', 'datetime',
   'table', 'chart', 'log', 'kv', 'tree', 'diff', 'confirm', 'form', 'trace',
 ]);
+
+// 容器型 kind（插入模式的合法落点；画布点击时向上找最近容器）。
+export const CONTAINER_KINDS = new Set(['Surface', 'Row', 'Column', 'Card', 'Tabs']);
 
 const kindOf = (cmd) => {
   if (!cmd.startsWith('ui::')) return null;
@@ -65,10 +74,22 @@ export function parseProps(argv) {
   return props;
 }
 
-// splice（D-M1 I1 的 JS 侧镜像）：span 排序 gap-slice，重叠/嵌套
-// （命令替换内层分派）跳过；edits: Map<记录下标, 新文本>——被编辑
-// 记录重新序列化，未触碰 span 原文切片（注释/空白全在 gap 里，
-// 契约 §2 I2）。
+// 词值序列化：裸词安全字符直写；其余双引号词四替换（\\ \" $ [，
+// docs/UI-DSL.md §8.19 无损；多行脚本在引号词里也合法）。
+export function quoteWord(s) {
+  const v = String(s);
+  if (v !== '' && /^[A-Za-z0-9_.:/%+-]+$/.test(v)) return v;
+  return '"' + v
+    .replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    .replace(/\$/g, '\\$').replace(/\[/g, '\\[') + '"';
+}
+
+// argv → 单行命令文本（编辑后重序列化用）。
+export function argvToText(argv) {
+  return argv.map(quoteWord).join(' ');
+}
+
+// splice v0 兼容导出（设计器行表模型下不主用；保留给纯 span 场景）。
 export function splice(source, records, edits) {
   const idx = records.map((r, i) => i);
   idx.sort((a, b) => records[a].start - records[b].start || records[a].end - records[b].end);
@@ -90,10 +111,13 @@ export function createIR() {
   const bus = new EventTarget();
   const ir = {
     source: '',
+    lines: [],         // 源文本行表（含末尾空行）；导出 = join('\n')
     records: [],
-    widgets: [],       // {path,kind,props,rec,lineStart,lineEnd,children[]}
+    widgets: [],       // {path,kind,props,recIdx,children[]}
     byPath: new Map(),
     selected: null,
+    undoStack: [],     // {lines 快照副本}
+    redoStack: [],
 
     on(type, fn) { bus.addEventListener(type, fn); },
     emit(type, detail) { bus.dispatchEvent(new CustomEvent(type, { detail })); },
@@ -103,18 +127,27 @@ export function createIR() {
       this.emit('select', path);
     },
 
-    // design_load JSON → 记录 + widget 表。create 型按记录序入表
-    // （append-only 纪律，契约 §2 I3：顺序即历史）。
+    // design_load JSON → 行表 + 记录 + widget 表。记录 span → 行区间
+    // （一次映射；此后全部行表编辑，字节 span 不再消费）。
     setFrom(json, source) {
       this.source = source;
+      this.lines = source.split('\n');
       this.records = json;
       this.widgets = [];
       this.byPath = new Map();
+      this.undoStack = [];
+      this.redoStack = [];
       for (let i = 0; i < json.length; i++) {
         const rec = json[i];
         const cls = classify(rec.argv);
         rec.cls = cls.type;
         rec.kind = cls.kind ?? null;
+        // capture 的命令 span 尾部可能吞到行终止符（VM site/AST 两路
+        // 皆有）——行表模型的行数以文本实数推导，不信 end 偏移
+        // （D-M3 重排吃行 bug 实锤：单行命令曾被算成 3 行区间）。
+        rec.text = (rec.text ?? '').replace(/\n+$/, '');
+        rec.lineStart = lineOfOffset(source, rec.start);
+        rec.lineEnd = rec.lineStart + rec.text.split('\n').length - 1;
         if (cls.type !== 'create') continue;
         const path = rec.argv[1];
         if (!path || typeof path !== 'string' || !path.startsWith('.')) continue;
@@ -122,15 +155,12 @@ export function createIR() {
           path,
           kind: cls.kind,
           props: parseProps(rec.argv),
-          rec: i,
-          lineStart: lineOfOffset(source, rec.start),
-          lineEnd: lineOfOffset(source, Math.max(rec.start, rec.end - 1)),
+          recIdx: i,
           children: [],
         };
         this.widgets.push(w);
         this.byPath.set(path, w);
       }
-      // 父子链接（按 IR 顺序；父未建容错跳过——UI-DSL 契约父必须先在）
       for (const w of this.widgets) {
         const p = this.byPath.get(parentPath(w.path));
         if (p && p !== w) p.children.push(w);
@@ -138,14 +168,179 @@ export function createIR() {
       this.emit('records', this.widgets.length);
     },
 
-    // 选中 widget 的所有记录行（本体的 + 子孙的——容器选中带全家）
+    serialize() { return this.lines.join('\n'); },
+
+    // ── 行表编辑基元 ────────────────────────────────────────────
+    // 行区间 [a, b]（含端点，**1-based** 行号，与 code 视图同基准）
+    // 替换为 texts[]；其后所有记录的行号平移。
+    spliceLines(a, b, texts) {
+      const delta = texts.length - (b - a + 1);
+      this.lines.splice(a - 1, b - a + 1, ...texts);
+      for (const rec of this.records) {
+        if (rec.lineStart > b) { rec.lineStart += delta; rec.lineEnd += delta; }
+      }
+    },
+
+    // 快照（编辑前调；≤50 步，studio 同款）。恢复 = 全量重投影
+    // （stage.load——正确性优先，delta 折叠是契约 §2.6 后续优化）。
+    snapshot() {
+      this.undoStack.push({ lines: this.lines.slice() });
+      if (this.undoStack.length > 50) this.undoStack.shift();
+      this.redoStack.length = 0;
+    },
+    canUndo() { return this.undoStack.length > 0; },
+    canRedo() { return this.redoStack.length > 0; },
+    undo() {
+      if (!this.undoStack.length) return null;
+      this.redoStack.push({ lines: this.lines.slice() });
+      const snap = this.undoStack.pop();
+      return snap.lines;
+    },
+    redo() {
+      if (!this.redoStack.length) return null;
+      this.undoStack.push({ lines: this.lines.slice() });
+      const snap = this.redoStack.pop();
+      return snap.lines;
+    },
+
+    // ── 编辑操作（调用方负责 stage.apply 活体 op；这里管 IR/行表）──
+
+    // configure：记录 argv 原位改值（缺则追加），重写该记录行。
+    setProp(path, opt, value) {
+      const w = this.byPath.get(path);
+      if (!w) return;
+      const rec = this.records[w.recIdx];
+      const argv = rec.argv.slice();
+      let j = -1;
+      for (let i = 2; i < argv.length; i += 2) {
+        if (argv[i] === '-' + opt) { j = i; break; }
+      }
+      if (j >= 0) argv[j + 1] = value;
+      else argv.push('-' + opt, value);
+      w.props[opt] = value;
+      rec.argv = argv;
+      const text = argvToText(argv);
+      this.spliceLines(rec.lineStart, rec.lineEnd, [text]);
+      rec.text = text;
+      rec.lineEnd = rec.lineStart;
+      // 子孙记录行号随平移已由 spliceLines 维护；widget 行缓存无
+      this.emit('records', this.widgets.length);
+    },
+
+    // 新增：行表尾部追加命令行；记录/widget 表同步（argv 由调用方给）。
+    appendWidget(argv) {
+      const text = argvToText(argv);
+      const lineStart = this.lines.length + 1;   // 1-based（追加到末行）
+      const rec = {
+        line: lineStart,
+        start: 0, end: 0,            // 字节 span 行表模型下不再消费
+        text,
+        argv,
+        cls: 'create',
+        kind: kindOf(argv[0]),
+        lineStart,
+        lineEnd: lineStart,
+      };
+      this.lines.push(text);
+      this.records.push(rec);
+      const recIdx = this.records.length - 1;
+      const path = argv[1];
+      const w = {
+        path,
+        kind: rec.kind,
+        props: parseProps(argv),
+        recIdx,
+        children: [],
+      };
+      this.widgets.push(w);
+      this.byPath.set(path, w);
+      const p = this.byPath.get(parentPath(path));
+      if (p && p !== w) p.children.push(w);
+      this.emit('records', this.widgets.length);
+      return w;
+    },
+
+    // 删除：记录行区间移除（墓碑语义——历史在 transcript，行表即成果）；
+    // 子孙记录一并删。返回被删 widget（调用方已先 stage.apply delete）。
+    deleteWidget(path) {
+      const w = this.byPath.get(path);
+      if (!w) return null;
+      const doomed = [w, ...this.collectDescendants(w)];
+      const idxs = doomed.map((d) => d.recIdx).sort((a, b) => a - b);
+      // 行区间从后往前删（避免行号漂移）
+      for (const ri of idxs.slice().reverse()) {
+        const rec = this.records[ri];
+        this.spliceLines(rec.lineStart, rec.lineEnd, []);
+        this.records.splice(ri, 1);
+      }
+      for (const d of doomed) {
+        this.widgets.splice(this.widgets.indexOf(d), 1);
+        this.byPath.delete(d.path);
+        const p = this.byPath.get(parentPath(d.path));
+        if (p) p.children = p.children.filter((c) => c !== d);
+      }
+      // 重排 recIdx（records 已 splice，索引前移）
+      for (let i = 0; i < this.records.length; i++) {
+        const w2 = this.byPath.get(this.records[i].argv?.[1]);
+        if (w2 && this.records[i].cls === 'create') w2.recIdx = i;
+      }
+      if (doomed.some((d) => d.path === this.selected)) this.select(null);
+      this.emit('records', this.widgets.length);
+      return w;
+    },
+
+    collectDescendants(w) {
+      const out = [];
+      const walk = (n) => { n.children.forEach((c) => { out.push(c); walk(c); }); };
+      walk(w);
+      return out;
+    },
+
+    // 重排（兄弟序）：两兄弟的行块整体对调（行数可不同）。调用方负责
+    // DOM 侧重放（destroy+create(before)，runtime 无 move op）。
+    moveWidget(path, dir) {
+      const w = this.byPath.get(path);
+      if (!w) return false;
+      const p = this.byPath.get(parentPath(path));
+      if (!p) return false;                       // 根 surface 不重排
+      const sibs = p.children;
+      const i = sibs.indexOf(w);
+      const j = i + (dir === 'up' ? -1 : 1);
+      if (j < 0 || j >= sibs.length) return false;
+      const other = sibs[j];
+      const recW = this.records[w.recIdx];
+      const recO = this.records[other.recIdx];
+      // 行块对调：区间 [top.start, bot.end] 替换为 [bot 块, top 块]
+      // （对调语义与 w 先后无关）；spliceLines 已平移其后记录，
+      // 两块自身显式重贴行区间。
+      const [top, bot] = recW.lineStart < recO.lineStart ? [recW, recO] : [recO, recW];
+      const topLines = this.lines.slice(top.lineStart - 1, top.lineEnd);
+      const botLines = this.lines.slice(bot.lineStart - 1, bot.lineEnd);
+      this.spliceLines(top.lineStart, bot.lineEnd, [...botLines, ...topLines]);
+      bot.lineStart = top.lineStart;
+      bot.lineEnd = top.lineStart + botLines.length - 1;
+      top.lineStart = bot.lineEnd + 1;
+      top.lineEnd = top.lineStart + topLines.length - 1;
+      // 树序互换
+      sibs[i] = other; sibs[j] = w;
+      this.emit('records', this.widgets.length);
+      return true;
+    },
+
+    // 选中 widget 的所有记录行（本体的 + 子孙的）
     recordIndexesOf(path) {
       const out = [];
       const w = this.byPath.get(path);
       if (!w) return out;
-      const walk = (n) => { out.push(n.rec); n.children.forEach(walk); };
+      const walk = (n) => { out.push(n.recIdx); n.children.forEach(walk); };
       walk(w);
       return out;
+    },
+
+    // copy-as-command：选中组件的当前命令文本
+    commandOf(path) {
+      const w = this.byPath.get(path);
+      return w ? this.records[w.recIdx].text : '';
     },
   };
   return ir;

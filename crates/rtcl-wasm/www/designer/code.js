@@ -44,8 +44,10 @@ export function createCode(container, ir) {
     }
     // create 记录 → 行区间索引（点击反向选中 + 选中高亮）
     for (const w of ir.widgets) {
+      const rec = ir.records[w.recIdx];
+      if (!rec) continue;
       const rows = [];
-      for (let ln = w.lineStart; ln <= w.lineEnd && ln <= lineEls.length; ln++) {
+      for (let ln = rec.lineStart; ln <= rec.lineEnd && ln <= lineEls.length; ln++) {
         rows.push(lineEls[ln - 1]);
       }
       rowsByPath.set(w.path, rows);
@@ -57,7 +59,10 @@ export function createCode(container, ir) {
     if (!row) return;
     const ln = +row.dataset.line;
     // 该行上有 create 记录（含多行 braced 起始）→ 反向选中第一个
-    const hit = ir.widgets.find((w) => ln >= w.lineStart && ln <= w.lineEnd);
+    const hit = ir.widgets.find((w) => {
+      const rec = ir.records[w.recIdx];
+      return rec && ln >= rec.lineStart && ln <= rec.lineEnd;
+    });
     ir.select(hit ? hit.path : null);
   });
 

@@ -13,6 +13,11 @@ use rtcl_vm::interp::commands::dynmod::DynAbi;
 pub struct RtclHandle {
     interp: Interp,
     id: u64,
+    /// design_load 序号：给每次载入的脚本追加唯一尾注，强制
+    /// parse/bytecode 缓存 miss——设计捕获必须走解释路径的分派尾
+    /// （缓存命中在 wasm JIT 下绕过 dispatch_values，capture 为空，
+    /// D-M3 画布实锤：命中 0 / miss 12）。设计加载非性能路径。
+    design_seq: u64,
 }
 
 #[wasm_bindgen]
@@ -22,6 +27,7 @@ impl RtclHandle {
         let mut handle = RtclHandle {
             interp: Interp::new(),
             id: js_command::next_interp_id(),
+            design_seq: 0,
         };
         handle.interp.register_command("_js_dispatch", js_command::js_dispatch_cmd);
         handle.interp.set_clock(Box::new(clock::JsClock));
@@ -219,7 +225,12 @@ impl RtclHandle {
             .eval("::rtcl::design::reset")
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         self.interp.capture_arm_next();
-        let evaled = self.interp.eval(script);
+        // 尾注唯一化：强制缓存 miss → 解释路径 → dispatch_values 分派尾
+        // 捕获（wasm JIT 缓存命中绕过分派尾，见 RtclHandle.design_seq 注）。
+        // 尾注是注释不产生命令/记录；字节 span 对原文全部有效（追加在尾）。
+        self.design_seq += 1;
+        let script = format!("{script}\n# design-load #{}\n", self.design_seq);
+        let evaled = self.interp.eval(&script);
         // eval 失败也解除武装并取走缓冲——不留武装态污染下一次 exec。
         let records = self.interp.capture_take();
         evaled.map_err(|e| JsValue::from_str(&e.to_string()))?;

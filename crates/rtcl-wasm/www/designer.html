@@ -17,67 +17,61 @@
       <span class="tb-caret"></span>
     </button>
     <div class="tb-tools" id="tb-tools">
-      <button class="tb-tool on" title="选择（后续批次接管）">
+      <button class="tb-tool on" title="选择（编辑工具随 D-M3 落位）">
         <svg class="ic" viewBox="0 0 16 16"><path d="M4 1l9 7.5-4.5 1 3 5-2 1-3-5-2.5 3z" fill="currentColor"/></svg>
       </button>
     </div>
   </div>
   <div class="tb-center">
     <span class="tb-project" id="tb-project">未命名</span>
-    <span class="tb-meta" id="tb-meta">D-M2a · wasm 桥验证</span>
+    <span class="tb-meta" id="tb-meta">ui designer · D-M2b</span>
   </div>
   <div class="tb-right">
     <span id="status" class="tb-meta">loading WASM…</span>
-    <div class="tb-group">
-      <button class="tb-icon" id="undo-btn" disabled title="撤销 (Ctrl+Z)——D-M3 落位处"></button>
-      <button class="tb-icon" id="redo-btn" disabled title="重做 (Ctrl+Shift+Z)——D-M3 落位处"></button>
-    </div>
-    <button class="tb-export" id="export-btn" disabled title="splice 回 .tcl——D-M3 落位处">导出</button>
+    <button class="tb-outline" id="catalog-btn" title="catalog → JSON（检视器/调色板数据源）">catalog</button>
+    <button class="tb-export" id="load-btn" title="载入脚本：capture → IR → 活体渲染">载入</button>
   </div>
 </header>
 
 <!-- 主区域（三栏 308px 1fr 204px） -->
 <main id="main">
-  <!-- 左栏：脚本（本批：载入验证）| 对象树（D-M2 落位处） -->
+  <!-- 左栏：结构 | 代码 | 脚本 -->
   <aside id="left" class="panel">
     <div class="seg-tabs" id="left-tabs">
-      <button class="seg-tab on" data-tab="script">脚本</button>
-      <button class="seg-tab" data-tab="tree">对象树</button>
+      <button class="seg-tab on" data-tab="tree">结构</button>
+      <button class="seg-tab" data-tab="code">代码</button>
+      <button class="seg-tab" data-tab="script">脚本</button>
     </div>
     <div class="left-body" id="left-body">
-      <div class="script-actions" id="script-view">
-        <button class="tb-export" id="load-btn" title="载入脚本 → IR JSON（design_load）">载入</button>
-        <button class="tb-outline" id="catalog-btn" title="catalog → JSON（design_catalog_json）">catalog</button>
-        <span class="hint">design_load / design_catalog_json</span>
-      </div>
-      <textarea id="script-input" spellcheck="false"></textarea>
-      <div class="tab-note" id="tree-view" hidden>
-        对象树（组件结构 path 树 + EventEdge/ModelBinding 标记）——
-        docs/UI-DESIGNER.md §5，D-M2 落位处。本批为 wasm 桥验证页。
+      <div id="tree-view"></div>
+      <div id="code-view" hidden></div>
+      <div id="script-view" hidden style="display:flex;flex-direction:column;flex:1;min-height:0;">
+        <div class="script-actions">
+          <span class="hint">编辑后点顶栏「载入」重投影</span>
+        </div>
+        <textarea id="script-input" spellcheck="false"></textarea>
       </div>
     </div>
   </aside>
 
-  <!-- 中央：IR JSON（studio 画布位；后续批次接管为活体画布） -->
+  <!-- 中央：活体画布（真 ui-runtime 渲染 + 选中覆盖层） -->
   <section id="center">
     <div id="stage-scroll">
-      <div id="stage-label"><b>IR</b> <span id="ir-meta">::rtcl::design::to_json</span></div>
+      <div id="stage-label"><b>画布</b> <span id="ir-meta">活体渲染 · ui-runtime</span></div>
       <div id="stage-viewport">
-        <pre id="ir-out">点左侧「载入」跑 design_load：capture_arm_next → eval → capture_take
-→ post_event/pump → ::rtcl::design::to_json，此处显示 JSON 数组。
-
-点「catalog」显示 ::ui::catalog_json 的 schema 对象。</pre>
+        <div id="stage-art-board"><div id="stage-canvas"></div></div>
       </div>
     </div>
   </section>
 
-  <!-- 右栏：检视器（D-M2 落位处） -->
+  <!-- 右栏：检视器（本批：选中 widget 的 props 投影；表单编辑随 C 棒） -->
   <aside id="right" class="panel">
     <div class="right-body">
       <div class="insp-title">检视器</div>
-      <div class="insp-sel-hint">未选中</div>
-      <div class="empty-note">catalog → form schema 自举渲染（§5），D-M2 落位处。
-      本批的 catalog JSON 出口（design_catalog_json）就是它的数据源。</div>
+      <div class="insp-sel-hint" id="insp-path">未选中</div>
+      <div class="empty-note" id="insp-note">点画布/结构树选中组件；
+        属性编辑（catalog → form schema 自举）随下一批。</div>
+      <div class="insp-props" id="insp-props"></div>
     </div>
   </aside>
 </main>
@@ -89,39 +83,43 @@
       <button class="seg-tab on" data-tab="layout">布局模式</button>
       <button class="seg-tab" data-tab="wire">事件连线</button>
     </div>
-    <div class="tl-head-right"><span class="tl-filter">骨架占位</span></div>
+    <div class="tl-head-right"><span class="tl-filter">D-M4 / D-M5 落位处</span></div>
   </div>
   <div class="tl-main">
-    <div class="tl-note"><b>布局模式</b>（weight/gap 投影 + divider 拖拽，D-M4）·
-      <b>事件连线</b>（二部图拖线建边，D-M5）——本批为桥验证页。</div>
+    <div class="tl-note"><b>布局模式</b>（weight/gap 投影 + divider 拖拽）·
+      <b>事件连线</b>（widget.event × proc 二部图拖线建边）——随 D 棒。</div>
   </div>
 </footer>
 
 <script type="module">
 import init, { RtclHandle } from '../pkg/rtcl_wasm.js';
 import { makeRegexpMod } from './regexpmod.js';
+import { createIR } from './designer/ir.js';
+import { createStage } from './designer/stage.js';
+import { createTree } from './designer/tree.js';
+import { createCode } from './designer/code.js';
 
 const status = document.getElementById('status');
 const $ = (id) => document.getElementById(id);
-const irOut = $('ir-out');
-const irMeta = $('ir-meta');
 const scriptInput = $('script-input');
 
-// 预填示例 ui:: 脚本（顶层 slot 快路径的 set 行不进 IR——capture 已知
-// 取舍，见 rtcl-vm capture.rs 模块注；UI 词表命令/proc 定义必录）。
-scriptInput.value = `# 设计器桥验证：载入 → IR JSON（::rtcl::design::to_json）
-# 每条 = {"line":N,"start":N,"end":N,"text":"...","argv":[...]}
-proc inc {} {
-    incr ::n
-    ui::configure .s.main.count -text $::n
-}
-ui::surface .s -title Counter
-ui::column .s.main
-ui::text .s.main.count -text 0
-ui::button .s.main.inc -text +1 -command inc
+// 预填示例：运维看板（Sentry-like 缩样）——覆盖 row/kv/table/模型喂数
+scriptInput.value = `ui::surface .s -title 运维看板
+ui::row .s.head
+ui::text .s.head.title -text 集群概览 -variant h3 -weight 1
+ui::button .s.head.refresh -text "⟳ 刷新"
+ui::row .s.body
+ui::kv .s.body.info -path /info -keys {cluster nodes version} -weight 1
+ui::table .s.body.pods -path /pods -columns {name status age} -weight 1
+ui::model set /info/cluster prod-east
+ui::model set /info/nodes 12
+ui::model set /info/version v1.4.2
+ui::model set /pods/0 {{"name":"api-7f9","status":"Running","age":"3h"}}
+ui::model set /pods/1 {{"name":"db-1x2","status":"Pending","age":"12m"}}
 `;
 
 let rtcl = null;
+const ir = createIR();
 
 // 与 rtcl-worker.js 的 REGEXP_SETUP_TCL 同款（常量未导出，页面本位
 // 复制）：wasm 特性面不含 regexp，经 dynmod 注入 JS 实现后装
@@ -165,41 +163,53 @@ proc ::regsub {args} {
 }
 `;
 
-function showOut(text, { error = false, meta = '' } = {}) {
-  irOut.classList.toggle('err', error);
-  irOut.textContent = text;
-  if (meta) irMeta.textContent = meta;
-}
-
-function pretty(json) {
-  try { return JSON.stringify(JSON.parse(json), null, 2); } catch { return json; }
-}
-
 function doLoad() {
   try {
-    // 文档生命周期（重建 = 清注册表）归 D-M2；桥验证页在每次载入前
-    // 清 ui::widget 注册表，让同一脚本可反复载入（design_load 只重置
-    // IR 累积——Rust 侧缓冲 capture_take 自清）。
-    rtcl.exec('foreach p [dict keys $::ui::widgets] { catch {ui::destroy $p} }');
-    const json = rtcl.design_load(scriptInput.value);
-    const n = JSON.parse(json).length;
-    showOut(pretty(json), { meta: `${n} 条记录 · ::rtcl::design::to_json` });
+    const recs = stage.load(scriptInput.value);
+    const creates = recs.filter((r) => r.cls === 'create').length;
+    $('tb-project').textContent = '未命名';
+    $('ir-meta').textContent = `${recs.length} 条记录 · ${creates} 组件`;
   } catch (e) {
-    showOut(String(e && e.message || e), { error: true, meta: '载入失败' });
+    $('ir-meta').textContent = '载入失败';
+    console.error('载入失败:', e);
+    alert('载入失败: ' + (e && e.message || e));
   }
 }
 
 function doCatalog() {
   try {
     const json = rtcl.design_catalog_json();
-    const kinds = Object.keys(JSON.parse(json)).length;
-    showOut(pretty(json), { meta: `${kinds} 个 kind · ::ui::catalog_json` });
+    console.log('[catalog]', JSON.parse(json));
+    $('ir-meta').textContent = `catalog ${Object.keys(JSON.parse(json)).length} kind（控制台查看）`;
   } catch (e) {
-    showOut(String(e && e.message || e), { error: true, meta: 'catalog 失败' });
+    $('ir-meta').textContent = 'catalog 失败';
   }
 }
 
-// seg-tabs 联动（studio 同款分段 tab；本批只有左栏两个视图可切）
+// 检视器 props 投影（只读；表单编辑随 C 棒）
+ir.on('select', (ev) => {
+  const path = ev.detail;
+  const w = path && ir.byPath.get(path);
+  $('insp-path').textContent = w ? `${path} · ${w.kind}` : '未选中';
+  $('insp-note').hidden = !!w;
+  const box = $('insp-props');
+  box.textContent = '';
+  if (!w) return;
+  for (const [k, v] of Object.entries(w.props)) {
+    const row = document.createElement('div');
+    row.className = 'insp-prop';
+    const key = document.createElement('span');
+    key.className = 'insp-key';
+    key.textContent = '-' + k;
+    const val = document.createElement('span');
+    val.className = 'insp-val';
+    val.textContent = String(v);
+    row.append(key, val);
+    box.appendChild(row);
+  }
+});
+
+// seg-tabs 联动（studio 同款分段 tab）
 function wireTabs(container, onChange) {
   container.addEventListener('click', (ev) => {
     const tab = ev.target.closest('.seg-tab');
@@ -208,31 +218,47 @@ function wireTabs(container, onChange) {
     if (onChange) onChange(tab.dataset.tab);
   });
 }
-wireTabs($('left-tabs'), (tab) => {
-  $('script-view').hidden = tab !== 'script';
-  scriptInput.hidden = tab !== 'script';
-  $('tree-view').hidden = tab !== 'tree';
-});
+
+let stage = null;
 
 async function main() {
   await init();
   rtcl = new RtclHandle();
   rtcl.set_output_handler((s) => console.log('[rtcl]', s.replace(/\n$/, '')));
 
-  // regexp 外置（wasm 特性面不含，见 Cargo.toml 注）：worker 同款注入
+  // regexp 外置（wasm 特性面不含）：worker 同款注入
   if (!rtcl.exec('namespace which -command ::regexp')) {
     rtcl.register_module('regexp', makeRegexpMod());
     rtcl.exec('load regexp');
     rtcl.exec(REGEXP_SETUP_TCL);
   }
 
-  // _ui 是唯一桥命令（契约 §3）：设计器本批只做捕获验证，渲染器未接
-  // ——noop 桥让 ui::* 词表命令跑通（op 不落地，IR 靠 capture 钩子）。
-  rtcl.register_command('_ui', () => '');
+  stage = createStage({
+    scrollEl: $('stage-scroll'),
+    viewportEl: $('stage-viewport'),
+    canvasEl: $('stage-canvas'),
+    labelEl: $('stage-label'),
+  }, rtcl, ir);
+
+  createTree($('tree-view'), ir);
+  createCode($('code-view'), ir);
 
   $('load-btn').addEventListener('click', doLoad);
   $('catalog-btn').addEventListener('click', doCatalog);
+  wireTabs($('left-tabs'), (tab) => {
+    $('tree-view').hidden = tab !== 'tree';
+    $('code-view').hidden = tab !== 'code';
+    $('script-view').hidden = tab !== 'script';
+  });
+  wireTabs($('tl-tabs'));
+
+  // 初始自动载入（?src= 无；调试参数：?sel=.s.head 初始选中）
+  doLoad();
+  const sel = new URLSearchParams(location.search).get('sel');
+  if (sel) ir.select(sel);
   window.rtcl = rtcl;
+  window.ir = ir;
+  window.stage = stage;
 
   status.textContent = 'ready';
   status.className = 'ok';

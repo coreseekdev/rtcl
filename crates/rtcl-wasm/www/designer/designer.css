@@ -209,3 +209,99 @@ svg.ic { width: 14px; height: 14px; display: block; }
 ::-webkit-scrollbar-thumb { background: var(--border-d); border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--faint); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------------- 中央画布（D-M2b：活体渲染 + 选中覆盖层） ---------------- */
+#stage-art-board {
+  position: absolute; inset: 40px 12px 12px;
+  background: #494c47;
+  border: 1px solid var(--border-d);
+  border-radius: 8px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+  overflow: auto;
+}
+#stage-canvas { min-height: 100%; padding: 4px; }
+#stage-canvas:empty::after {
+  content: "空画布——左栏脚本 tab 点「载入」";
+  display: block; padding: 24px; text-align: center;
+  font-size: 11px; color: #b6b9b4;
+}
+
+.stage-overlay { position: absolute; inset: 40px 12px 12px; pointer-events: none; z-index: 6; }
+.sel-box {
+  position: absolute;
+  border: 1px solid #2b6cb8;
+  outline: 1px solid rgba(43,108,184,0.35);
+  border-radius: 3px;
+  pointer-events: none;
+}
+.sel-name {
+  position: absolute; top: -16px; left: -1px;
+  background: #2b6cb8; color: #fff;
+  font-size: 9px; font-family: var(--mono);
+  padding: 1px 6px; border-radius: 3px 3px 3px 0;
+  white-space: nowrap;
+}
+
+/* ---------------- 对象树（studio 图层树同款行样式） ---------------- */
+#tree-view { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 12px; }
+.tree-row {
+  display: flex; align-items: center; gap: 6px;
+  height: 24px; padding-right: 8px;
+  cursor: pointer; white-space: nowrap;
+}
+.tree-row:hover { background: var(--hover); }
+.tree-row.on { background: var(--active-row); color: #fff; }
+.tree-row.on .tree-kind { background: #fff; color: var(--dark); }
+.tree-caret {
+  width: 14px; text-align: center; color: var(--muted);
+  font-size: 9px; flex: none;
+}
+.tree-row.on .tree-caret { color: #c9cbc7; }
+.tree-caret.leaf { opacity: 0.45; }
+.tree-kind {
+  flex: none; font-size: 9px; font-family: var(--mono);
+  background: var(--hover); color: var(--muted);
+  border-radius: 4px; padding: 1px 5px;
+}
+.tree-name { font-family: var(--mono); font-size: 11px; }
+.tree-extra {
+  margin-left: auto; font-size: 10px; color: var(--muted);
+  max-width: 90px; overflow: hidden; text-overflow: ellipsis;
+}
+.tree-row.on .tree-extra { color: #c9cbc7; }
+
+/* ---------------- 代码视图（studio 代码页同款：等宽 + 行号） ---------------- */
+#code-view {
+  flex: 1; min-height: 0; overflow: auto;
+  background: var(--panel);
+  font-family: var(--mono); font-size: 11px; line-height: 18px;
+  padding: 6px 0 16px;
+  user-select: text;
+}
+.code-row { display: flex; min-width: max-content; }
+.code-row:hover { background: var(--hover); }
+.code-row.on { background: var(--hl); }
+.code-no {
+  flex: none; width: 34px; text-align: right;
+  padding-right: 10px; color: var(--faint);
+  user-select: none;
+}
+.code-tx { white-space: pre; padding-right: 12px; }
+.c-com { color: var(--muted); font-style: italic; }
+.c-cmd { color: var(--dark); font-weight: 600; }
+.c-opt { color: #2b6cb8; }
+.c-str { color: #3a6e3a; }
+
+/* ---------------- 检视器（本批：选中 widget 的 props 只读投影） ---------------- */
+.insp-props { margin-top: 6px; }
+.insp-prop {
+  display: flex; gap: 6px; align-items: baseline;
+  padding: 3px 0; border-bottom: 1px solid var(--track-line);
+}
+.insp-prop:last-child { border-bottom: none; }
+.insp-key { flex: 0 0 38%; font-family: var(--mono); font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.insp-val { flex: 1; font-family: var(--mono); font-size: 10px; color: var(--text); word-break: break-all; user-select: text; }
+
+/* hidden 属性纪律：内联 display:flex 会覆盖 UA 的 hidden 样式——
+   左栏三个视图 tab 切换全靠 hidden，强制压回（D-M2b 截图实锤）。 */
+.left-body [hidden] { display: none !important; }

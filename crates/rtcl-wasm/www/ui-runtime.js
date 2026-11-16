@@ -310,10 +310,20 @@ export function registerDomRenderers(runtime) {
 const TABLE_ROW_H = 28;
 const TABLE_BUF = 8;   // 可视区上下各缓冲的行数
 
-function tableScheduleWindow(st) {
+// 帧泵：rAF 对齐合成器帧（0.25ms/帧纪律）；但嵌入式 webview（IAB 等）
+// 合成器停摆时 rAF 永不触发——setTimeout 兜底保证渲染不丢。回调全部
+// 幂等（窗口 membership 差分/整帧重绘），双跑无害。D-M2b 画布实锤。
+function pumpFrame(st, fn) {
   if (st.pending) return;
   st.pending = true;
-  requestAnimationFrame(() => { st.pending = false; tableRenderWindow(st); });
+  let done = false;
+  const run = () => { if (done) return; done = true; st.pending = false; fn(st); };
+  requestAnimationFrame(run);
+  setTimeout(run, 50);
+}
+
+function tableScheduleWindow(st) {
+  pumpFrame(st, tableRenderWindow);
 }
 
 // 窗口 [first, last) 内的行节点仓管：新增缺失、移除越界可见（内容
@@ -337,7 +347,11 @@ function tableRenderWindow(st) {
 }
 
 function tableMakeRow(st, idx) {
-  const r = h('div', 'rui-row');
+  // rui-trow：表格虚拟行类名。历史上叫 rui-row，与布局 Row 容器同名
+  // ——表格 CSS（position:absolute;top:0;height:28px，样式表靠后）把
+  // ui::row 容器的 flex 规则整行覆盖，设计器画布固定高度下容器全部
+  // 被拉到锚点原点（D-M2b 画布验证实锤）。改行类名双清。
+  const r = h('div', 'rui-trow');
   r.dataset.idx = idx;
   r.style.transform = `translateY(${idx * TABLE_ROW_H}px)`;
   r._cells = [];
@@ -445,7 +459,7 @@ function tableBuildHead(st) {
 // 事件委托（容器级一次挂接）：行动作按钮 → row<K>，行身 → rowclick。
 // detail = 行号，宿主拼成 "::ui::fire <path> <event> <row>" 回灌。
 function tableOnRowClick(st, hp, e) {
-  const rowEl = e.target.closest('.rui-row');
+  const rowEl = e.target.closest('.rui-trow');
   if (!rowEl) return;
   const act = e.target.closest('.rui-act');
   hp.fire(act ? 'row' + act.dataset.act : 'rowclick', rowEl.dataset.idx);
@@ -499,9 +513,7 @@ const LOG_ROW_H = 22;
 const LOG_BUF = 8;
 
 function logScheduleWindow(st) {
-  if (st.pending) return;
-  st.pending = true;
-  requestAnimationFrame(() => { st.pending = false; logRenderWindow(st); });
+  pumpFrame(st, logRenderWindow);
 }
 
 function logRenderWindow(st) {
@@ -854,9 +866,7 @@ function chartValidate(path, spec) {
 }
 
 function chartSchedule(st) {
-  if (st.pending) return;
-  st.pending = true;
-  requestAnimationFrame(() => { st.pending = false; chartRender(st); });
+  pumpFrame(st, chartRender);
 }
 
 function chartRender(st) {
@@ -1013,9 +1023,7 @@ runtime.registerRenderer('Chart', {
 const TRACE_ROW_H = 22;
 
 function traceSchedule(st) {
-  if (st.pending) return;
-  st.pending = true;
-  requestAnimationFrame(() => { st.pending = false; traceRender(st); });
+  pumpFrame(st, traceRender);
 }
 
 function traceRender(st) {
@@ -1436,8 +1444,8 @@ export function injectUiStyles() {
 .rui-table-head { position:sticky; top:0; z-index:2; display:flex; align-items:center; height:28px; box-sizing:border-box; background:#161b22; color:#8b949e; font-weight:600; border-bottom:1px solid #30363d; }
 .rui-table-head .rui-act { visibility:hidden; pointer-events:none; }
 .rui-table-spacer { position:relative; }
-.rui-row { position:absolute; left:0; right:0; top:0; height:28px; box-sizing:border-box; display:flex; align-items:center; border-bottom:1px solid #21262d; cursor:pointer; }
-.rui-row:hover { background:#161b22; }
+.rui-trow { position:absolute; left:0; right:0; top:0; height:28px; box-sizing:border-box; display:flex; align-items:center; border-bottom:1px solid #21262d; cursor:pointer; }
+.rui-trow:hover { background:#161b22; }
 .rui-td { flex:1 1 0; min-width:0; padding:0 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .rui-td-acts { flex:0 0 auto; display:flex; gap:6px; padding:0 8px; }
 .rui-act { background:#21262d; color:#58a6ff; border:1px solid #30363d; border-radius:4px; padding:2px 8px; font:inherit; font-size:11px; cursor:pointer; }

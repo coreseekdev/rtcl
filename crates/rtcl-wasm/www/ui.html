@@ -37,6 +37,7 @@
 <script type="module">
 import init, { RtclHandle } from '../pkg/rtcl_wasm.js';
 import { createUiRuntime, registerDomRenderers, injectUiStyles } from './ui-runtime.js';
+import { makeRegexpMod } from './regexpmod.js';
 import { createShell } from './shell.js';
 import { installHttpBridge } from './http-bridge.js';
 import { startHeartbeat } from './event-loop.js';
@@ -58,10 +59,57 @@ const brace = (s) => '"' + String(s)
   .replace(/\\/g, '\\\\').replace(/"/g, '\\"')
   .replace(/\$/g, '\\$').replace(/\[/g, '\\[') + '"';
 
+// 与 rtcl-worker.js 的 REGEXP_SETUP_TCL 同款（常量未导出，页面本位
+// 复制）：装 ::regexp/::regsub wrapper（模块 fn 经 \u0001 join 传参）。
+const REGEXP_SETUP_TCL = `
+proc ::regexp {args} {
+  set r [::regexp::regexp [join $args "\\u0001"]]
+  if {[lindex $r 0] eq "__RXCAP"} {
+    set k [lindex $r 1]
+    set vals [lrange $r 2 end]
+    set i 0
+    foreach name [lrange $args [expr {[llength $args] - $k}] end] {
+      upvar 1 $name v
+      set v [lindex $vals $i]
+      incr i
+    }
+    return 1
+  }
+  if {[lindex $r 0] eq "__RXIDX"} {
+    set k [lindex $r 1]
+    set pairs [lrange $r 2 end]
+    set i 0
+    foreach name [lrange $args [expr {[llength $args] - $k}] end] {
+      upvar 1 $name v
+      set v [lindex $pairs $i]
+      incr i
+    }
+    return 1
+  }
+  return $r
+}
+proc ::regsub {args} {
+  set r [::regexp::regsub [join $args "\\u0001"]]
+  if {[lindex $r 0] eq "__RS"} {
+    upvar 1 [lindex $args end] v
+    set v [lindex $r 2]
+    return [lindex $r 1]
+  }
+  return $r
+}
+`;
+
 async function main() {
   await init();
   rtcl = new RtclHandle();
   rtcl.set_output_handler((s) => shell.print(s.replace(/\n$/, ''), 'puts'));
+  // regexp 外置（dynmod 三刀后 wasm 特性面不含，ui.tcl 路径校验要
+  // 它）——worker/designer 同款注入；此前本页一直欠着这笔账。
+  if (!rtcl.exec('namespace which -command ::regexp')) {
+    rtcl.register_module('regexp', makeRegexpMod());
+    rtcl.exec('load regexp');
+    rtcl.exec(REGEXP_SETUP_TCL);
+  }
   injectUiStyles();
   installHttpBridge(rtcl, { onError: (m) => shell.print('[http] ' + m, 'error') });
   // wasm 主线程形态的自发事件循环：心跳把到点的 after 事件泵出来

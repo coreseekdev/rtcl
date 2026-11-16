@@ -54,11 +54,19 @@ schema = catalog v2（UI-GENUI-PACKS §4）：kind/children/events 校验
 （`ScriptUnit` + `span.slice(&source)`，lib.rs:44）；**注释在 parse
 时丢弃**（parser 源无 Comment 跟踪）。最小开口三件：
 
-1. **capture 钩子**：设计捕获模式（解释器开关，`set_max_steps`
-   风格）下，命令分派上报 `{span, cmd, argv}`。**必须 eval 时抓**：
-   静态 AST 拿不到 `$var` 替换后的实参值，round-trip 需要求值后的
-   options。v1 强制 AST-eval 解释路径——设计加载不是性能路径，
-   JIT 不动（符合增量求值边界：解释路径增量，-f 编译）。
+1. **capture 钩子**（D-M1 已落地，rtcl-vm `interp/capture.rs`）：
+   `capture_arm_next` 武装**下一次顶层 `eval`**——真实解释路径
+   （编译 + VM）；单钩子点 = `dispatch_values` 入口（VM 与树走查
+   共享的分派尾，cur_* 上下文由两条路径的分派前奏各自重装），
+   根同源（`Rc::ptr_eq(cur_source)`）才记 `{line, line_abs,
+   text_span, text, argv 求值值}`。**必须 eval 时抓**：静态 AST
+   拿不到 `$var` 替换后的实参值。已知取舍：顶层 slot 快路径
+   （`set`/`incr` 槽 op 不走分派尾）不产生记录——splice 恒等性
+   不受影响（gap-slice 把未记录命令原文留在 gap）；UI 词表命令与
+   proc 定义必录。已知分歧：树走查直呼（`eval_commands` 裸调）
+   对多行 braced proc 实参有参数错位（探针定谳，VM 正常）——
+   加载走 `eval()` 规避，分歧另账入深水区台账。武装判定 = 分派尾
+   一次 Option 判空 + Rc 比较，热路零结构改动。
 2. **注释扫描**：词法平凡（命令位 `#` 到行尾），parser 不改，
    外置扫描按 byte span 收集；吸附规则：与命令同缩进的紧邻前注释
    = 前注释（随节点移动），行尾注释 = 尾注释。

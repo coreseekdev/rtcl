@@ -28,6 +28,9 @@ mod varmap;
 pub(crate) mod vararena;
 pub(crate) mod tclhash;
 pub(crate) mod dbgtrace;
+/// 设计捕获（docs/UI-DESIGNER.md §3 天窗①）：根脚本顶层命令的
+/// 求值后快照，IR 组装在 Tcl 库层 design.tcl。
+pub mod capture;
 
 // Re-export utilities so command modules can reach them via `super::super::glob_match`
 pub(crate) use util::{split_array_ref, glob_match};
@@ -1088,6 +1091,14 @@ pub struct Interp {
     /// [`Interp::cur_cmd_word_srcs`] are spans into it.  Shared with the
     /// parse cache: swapping it per dispatch is a refcount bump.
     pub(crate) cur_source: Rc<str>,
+    /// 设计捕获武装根（docs/UI-DESIGNER.md §3 天窗①）：capture_arm_next
+    /// 武装的**下一次顶层 eval** 的 unit 源 Rc——分派点（dispatch_values）
+    /// 与 cur_source 同源（ptr_eq）才记录。见 `capture` 模块。
+    pub(crate) capture_root: Option<Rc<str>>,
+    /// 捕获武装标志：下一次 eval_impl 取得 unit 时消费置根。
+    pub(crate) capture_arm_next: bool,
+    /// 捕获记录缓冲（capture_record 追加 / capture_take 取走）。
+    pub(crate) capture_records: Vec<capture::CaptureRecord>,
     /// `info level 0` inside `namespace eval`: the ns-eval command's
     /// source text, one entry per live `namespace eval` (tclsh's
     /// namespace-eval varFrame is visible to `info level 0`).
@@ -1405,6 +1416,9 @@ impl Interp {
             cur_cmd_text: rtcl_parser::SrcSpan { start: 0, end: 0 },
             step_frame_override: None,
             cur_source: Rc::from(""),
+            capture_root: None,
+            capture_arm_next: false,
+            capture_records: Vec::new(),
             err_from_subst: false,
             err_pending_unit_frame: false,
             err_expr_origin: false,
@@ -1626,6 +1640,16 @@ impl Interp {
     pub fn load_rules(&mut self) -> crate::error::Result<()> {
         const RULES_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/rules.tcl"));
         self.eval(RULES_TCL).map(|_| ())
+    }
+
+    /// 加载 design::* 词表层（设计捕获 IR 组装端，docs/UI-DESIGNER.md
+    /// §3）。宿主流程：`capture_begin(&unit.source)` + `eval_commands`
+    /// + `capture_take` → 逐条 `capture_event_script` 走 `post_event`
+    /// → `pump_events` → `::rtcl::design::ir` 取 IR。纯 Tcl，原生与
+    /// wasm 都可用。
+    pub fn load_design(&mut self) -> crate::error::Result<()> {
+        const DESIGN_TCL: &str = include_str!("../design.tcl");
+        self.eval(DESIGN_TCL).map(|_| ())
     }
 
     /// 注入宿主控制台实现（wasm 宿主由此把 `puts` 的输出接到 JS 回调；

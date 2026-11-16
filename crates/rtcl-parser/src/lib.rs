@@ -29,6 +29,9 @@ pub mod compiler;
 pub mod validate;
 pub mod expr_compile;
 mod completeness;
+/// 顶层注释扫描（docs/UI-DESIGNER.md §3 天窗②）：外置扫描不改
+/// parser，注释按命令 span 吸附（Leading/Trailing）。
+pub mod comments;
 
 // Re-exports
 pub use opcode::OpCode;
@@ -165,6 +168,7 @@ pub fn parse(source: &str) -> ParseResult<Vec<Command>> {
 // Re-export token types from rd module
 pub use rd::token::{Token, Tokenizer};
 pub use rd::IncrementalScript;
+pub use comments::{scan_comments, CommentPos, CommentSpan};
 
 /// Check whether `source` is a complete Tcl script (balanced braces, quotes,
 /// and brackets).  Returns `true` if the script can be parsed without needing

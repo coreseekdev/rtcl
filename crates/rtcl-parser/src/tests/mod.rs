@@ -9,3 +9,4 @@ mod variables;
 mod cmd_sub;
 mod tokens;
 mod cursor;
+mod comments;

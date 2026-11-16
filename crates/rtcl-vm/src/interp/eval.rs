@@ -191,6 +191,14 @@ impl Interp {
                 rc
             }
         };
+        // 设计捕获武装（docs/UI-DESIGNER.md §3 天窗①）：本次顶层 eval
+        // 的 unit 源 Rc 即捕获根（缓存命中与新鲜 parse 同收——缓存键
+        // 与 unit.source 共享同一分配）；嵌套 eval 与 proc 体是独立
+        // unit（不同源 Rc），Rc::ptr_eq 天然排除。
+        if std::mem::take(&mut self.capture_arm_next) {
+            self.capture_root = Some(Rc::clone(&unit.source));
+            self.capture_records.clear();
+        }
         // Bytecode fast path — the same gate as proc bodies (Site A).
         if script.len() <= PARSE_CACHE_MAX_SCRIPT {
             if let Some(code) = self.bytecode_cache.get(script) {
@@ -875,6 +883,10 @@ impl Interp {
     /// builtins/unknown）、无自身 harness 帧（调用方负责站点帧——
     /// vm_exec exec_inner 同款职责）。
     pub fn dispatch_values(&mut self, args: &[Value]) -> Result<Value> {
+        // 设计捕获（docs/UI-DESIGNER.md §3 天窗①）：VM 与树走查共享
+        // 的分派尾；cur_* 由两条路径的分派前奏各自重装（vm_exec
+        // op_call 位 / eval_command 前奏），此处只读事实。
+        self.capture_record(args);
         let r = self.dispatch_values_inner(args);
         // C1：错误传播链上**最后一条失败命令**在其单元内的行——由内向外
         // 逐层覆写，catch 读到的是 catch 体单元内最外层失败命令的行

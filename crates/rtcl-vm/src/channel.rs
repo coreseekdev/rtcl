@@ -1589,10 +1589,19 @@ impl ChannelTable {
 // ═══════════════════════════════════════════════════════════════════════
 
 /// 对 stdio fd 做真实 lseek（不接管所有权：ManuallyDrop 防关闭 fd）。
+#[cfg(unix)]
 fn std_fd_seek(fd: i32, whence: io::SeekFrom) -> io::Result<u64> {
     use std::os::unix::io::FromRawFd;
     let mut f = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
     f.seek(whence)
+}
+
+/// 非 unix 面（wasm32 无 std::os::unix，stdio 也没有可 seek 的 fd）：
+/// 恒 ESPIPE 语义——io.rs 的 seek_error 把 Unsupported 映射为
+/// "invalid seek"（tclsh 对 tty seek 的报错形状）。
+#[cfg(not(unix))]
+fn std_fd_seek(_fd: i32, _whence: io::SeekFrom) -> io::Result<u64> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "not seekable"))
 }
 
 struct OsStdin {

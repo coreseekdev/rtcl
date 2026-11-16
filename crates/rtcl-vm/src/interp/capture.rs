@@ -112,12 +112,16 @@ fn quote_word(s: &str) -> String {
 }
 
 /// 记录 → `post_event` 脚本：
-/// `::rtcl::design::__capture <line> <text> ?<arg> ...?`。
-/// argv 逐值展开为独立实参（design.tcl 以 `{line rawText args}` 收）。
+/// `::rtcl::design::__capture <line> <start> <end> <text> ?<arg> ...?`。
+/// span 两字段 = text_span（根脚本字节区间 `[start,end)`，随行号一起
+/// 上行——IR 侧排序/splice 都要它）；argv 逐值展开为独立实参
+/// （design.tcl 以 `{line start end rawText args}` 收）。
 pub fn capture_event_script(rec: &CaptureRecord) -> String {
     let mut s = format!(
-        "::rtcl::design::__capture {} {}",
+        "::rtcl::design::__capture {} {} {} {}",
         rec.line,
+        rec.text_span.0,
+        rec.text_span.1,
         quote_word(&rec.text)
     );
     for a in &rec.args {

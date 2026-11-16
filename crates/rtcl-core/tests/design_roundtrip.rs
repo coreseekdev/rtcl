@@ -66,7 +66,8 @@ fn roundtrip(name: &str, src: &str) {
     let errs = interp.pump_events();
     assert!(errs.is_empty(), "{name}: pump errors: {errs:?}");
 
-    // IR 对账：记录数 == IR 元素数；首条 rawText/argv 逐词往返核对。
+    // IR 对账：记录数 == IR 元素数；首条 span/rawText/argv 逐词往返核对
+    //（IR 条目形状 = {line start end rawText arg1 arg2 ...}，原文自第 4 词起）。
     let n = interp
         .eval("llength [::rtcl::design::ir]")
         .unwrap()
@@ -74,13 +75,26 @@ fn roundtrip(name: &str, src: &str) {
         .to_string();
     assert_eq!(n, records.len().to_string(), "{name}: ir count");
     if let Some(first) = records.first() {
+        // span 两字段对账：IR 里的 start/end 切回源文本须与原文一致。
+        let (s, e) = first.text_span;
+        let got_span = interp
+            .eval("join [lrange [lindex [::rtcl::design::ir] 0] 1 2]")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert_eq!(got_span, format!("{s} {e}"), "{name}: ir span words");
+        assert_eq!(
+            &src[s as usize..e as usize],
+            first.text,
+            "{name}: span slices back to text"
+        );
         let words: Vec<&str> = std::iter::once(first.text.as_str())
             .chain(first.args.iter().map(|s| s.as_str()))
             .collect();
         for (idx, want) in words.iter().enumerate() {
             let got = interp
                 .eval(&format!(
-                    "lindex [lrange [lindex [::rtcl::design::ir] 0] 1 end] {idx}"
+                    "lindex [lrange [lindex [::rtcl::design::ir] 0] 3 end] {idx}"
                 ))
                 .unwrap()
                 .as_str()

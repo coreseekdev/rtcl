@@ -6,6 +6,7 @@ pub mod jit_abi;
 
 use wasm_bindgen::prelude::*;
 use rtcl_core::Interp;
+use rtcl_vm::interp::capture::capture_event_script;
 use rtcl_vm::interp::commands::dynmod::DynAbi;
 
 #[wasm_bindgen]
@@ -45,6 +46,10 @@ impl RtclHandle {
             .interp
             .load_rules()
             .map_err(|e| JsValue::from_str(&format!("rules.tcl failed to load: {e}")))?;
+        handle
+            .interp
+            .load_design()
+            .map_err(|e| JsValue::from_str(&format!("design.tcl failed to load: {e}")))?;
         Ok(handle)
     }
 
@@ -194,6 +199,57 @@ impl RtclHandle {
             Err(JsValue::from_str(&errors.join("\n")))
         }
     }
+
+    /// 设计器加载（docs/UI-DESIGNER.md §3 天窗①③，D-M2a wasm 桥）：
+    /// capture_arm_next 武装下一次顶层 eval → eval(script)（编译+VM
+    /// 真实解释路径——树走查直呼对多行 braced 实参有既有参数错位分歧，
+    /// 设计加载一律走 eval）→ capture_take 取记录 → 逐条
+    /// capture_event_script 走 post_event + pump_events 泵入
+    /// `::rtcl::design::__capture` 累积 IR → `::rtcl::design::to_json`
+    /// 返回 JSON 数组串。eval/事件泵失败以 Err 带错误文本抛给 JS。
+    pub fn design_load(&mut self, script: &str) -> Result<String, JsValue> {
+        if rtcl_vm::interp::jit_call_in_flight() {
+            return Err(JsValue::from_str(
+                "reentrant execution during JIT call is not supported",
+            ));
+        }
+        // 每轮载入 = 一份新 IR：先清 Tcl 侧累积（Rust 侧缓冲由
+        // capture_take 自清）。
+        self.interp
+            .eval("::rtcl::design::reset")
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.interp.capture_arm_next();
+        let evaled = self.interp.eval(script);
+        // eval 失败也解除武装并取走缓冲——不留武装态污染下一次 exec。
+        let records = self.interp.capture_take();
+        evaled.map_err(|e| JsValue::from_str(&e.to_string()))?;
+        for rec in &records {
+            self.interp.post_event(&capture_event_script(rec));
+        }
+        let errors = self.interp.pump_events();
+        if !errors.is_empty() {
+            return Err(JsValue::from_str(&errors.join("\n")));
+        }
+        self.interp
+            .eval("::rtcl::design::to_json")
+            .map(|v| v.to_string())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// 设计器 catalog 出口（D-M2a wasm 桥）：`::ui::catalog_json` 的
+    /// JSON 对象串——每个 kind 的 normspec 投影为
+    /// `opt → {kind, meta, default}`（检视器 form schema 的源头）。
+    pub fn design_catalog_json(&mut self) -> Result<String, JsValue> {
+        if rtcl_vm::interp::jit_call_in_flight() {
+            return Err(JsValue::from_str(
+                "reentrant execution during JIT call is not supported",
+            ));
+        }
+        self.interp
+            .eval("::ui::catalog_json")
+            .map(|v| v.to_string())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
 }
 
 /// Native-side API (not exported to JS — this impl block deliberately carries
@@ -213,6 +269,84 @@ impl RtclHandle {
 mod native_tests {
     use super::*;
     use rtcl_core::Value;
+
+    // 设计器桥测试宿主：wasm 特性面无 regexp（外置 dynmod，页面经
+    // regexpmod.js 注入）——原生测试用纯 Tcl 桩放行 ui::* 的路径校验；
+    // _ui 桥同为 noop（本组测试只关心 capture/JSON 面，不接渲染器）。
+    // new() 无差别装 JsClock（wasm 宿主时钟）——原生换回 NativeClock：
+    // pump_events 的事件循环要读时钟，js_sys::Date::now 在非 wasm32 目标
+    // 直接 panic（error 路径的 JsValue::from_str 同理——错误文本分支只
+    // 能在 wasm/浏览器面验证）。
+    fn design_handle() -> RtclHandle {
+        let mut handle = RtclHandle::new().expect("handle");
+        handle.interp().set_clock(Box::new(rtcl_vm::host::NativeClock));
+        handle
+            .exec("proc ::regexp {args} { return 1 }")
+            .expect("stub regexp");
+        handle.exec("proc _ui {args} { return }").expect("noop _ui");
+        handle
+    }
+
+    #[test]
+    fn design_load_returns_ir_json() {
+        let mut handle = design_handle();
+        let json = handle
+            .design_load("ui::surface .s -title Counter\nui::button .s.b -text Hi\n")
+            .expect("design_load");
+        assert!(json.starts_with('[') && json.ends_with(']'), "{json}");
+        // 行号/原文/argv 投影（argv = 求值后的全量实参，含命令词——
+        // capture 分派点的 argv 形状，IR/JSON 原样携带）
+        assert!(json.contains("\"line\":1"), "{json}");
+        assert!(json.contains("\"text\":\"ui::surface .s -title Counter\""), "{json}");
+        assert!(
+            json.contains("\"argv\":[\"ui::surface\",\".s\",\"-title\",\"Counter\"]"),
+            "{json}"
+        );
+        assert!(json.contains("\"text\":\"ui::button .s.b -text Hi\""), "{json}");
+        // 每轮载入重置累积：第二次只含本轮记录
+        let json2 = handle
+            .design_load("ui::text .s.t -text hi\n")
+            .expect("reload");
+        assert!(!json2.contains("ui::surface"), "{json2}");
+        assert!(json2.contains("\"text\":\"ui::text .s.t -text hi\""), "{json2}");
+    }
+
+    #[test]
+    fn design_load_empty_and_slot_gap() {
+        let mut handle = design_handle();
+        // 空脚本 → 空数组（每轮载入重置累积的空态形状）
+        let json = handle.design_load("").expect("design_load");
+        assert_eq!(json, "[]", "{json}");
+        // 已知取舍（capture.rs 模块注）：顶层 slot 快路径（set/incr）
+        // 不产生记录；argv 为求值后的值（$a → "1"），text 为原文。
+        let json2 = handle
+            .design_load("ui::surface .s\nset a 1\nui::text .s.t -text $a\n")
+            .expect("design_load");
+        assert!(!json2.contains("\"text\":\"set a 1\""), "{json2}");
+        assert!(json2.contains("\"text\":\"ui::text .s.t -text $a\""), "{json2}");
+        assert!(
+            json2.contains("\"argv\":[\"ui::text\",\".s.t\",\"-text\",\"1\"]"),
+            "{json2}"
+        );
+    }
+
+    #[test]
+    fn design_catalog_json_lists_kinds() {
+        let mut handle = design_handle();
+        let json = handle.design_catalog_json().expect("catalog_json");
+        assert!(json.starts_with('{') && json.ends_with('}'), "{json}");
+        assert!(
+            json.contains("\"Button\":{\"text\":{\"kind\":\"string\",\"meta\":[],\"default\":\"\"}"),
+            "{json}"
+        );
+        // enum 词表在 meta（kind 与 meta 是独立字段）
+        assert!(
+            json.contains("\"variant\":{\"kind\":\"enum\",\"meta\":[\"primary\",\"borderless\"],\"default\":\"\"}"),
+            "{json}"
+        );
+        // 布局公共选项合入每个 kind 的 spec
+        assert!(json.contains("\"weight\":{\"kind\":\"number\""), "{json}");
+    }
 
     #[test]
     fn native_host_can_register_rust_commands() {

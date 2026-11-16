@@ -1643,10 +1643,11 @@ impl Interp {
     }
 
     /// 加载 design::* 词表层（设计捕获 IR 组装端，docs/UI-DESIGNER.md
-    /// §3）。宿主流程：`capture_begin(&unit.source)` + `eval_commands`
-    /// + `capture_take` → 逐条 `capture_event_script` 走 `post_event`
-    /// → `pump_events` → `::rtcl::design::ir` 取 IR。纯 Tcl，原生与
-    /// wasm 都可用。
+    /// §3）。宿主流程（wasm 导出 `design_load` 即此形状）：
+    /// `capture_arm_next` + `eval`（编译+VM 真实解释路径）+ `capture_take`
+    /// → 逐条 `capture_event_script` 走 `post_event` → `pump_events`
+    /// → `::rtcl::design::ir` / `::rtcl::design::to_json` 取 IR。纯
+    /// Tcl，原生与 wasm 都可用。
     pub fn load_design(&mut self) -> crate::error::Result<()> {
         const DESIGN_TCL: &str = include_str!("../design.tcl");
         self.eval(DESIGN_TCL).map(|_| ())

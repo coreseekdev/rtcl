@@ -52,6 +52,27 @@ proc ::ui::_json_or_string {value} {
     json encode $value str
 }
 
+# JSON 字符串转义（::ui::catalog_json 与 ::rtcl::design::to_json 共用
+# ——手写而不调 json encode：catalog/IR 出口对引号与控制字符要有确定
+# 行为，且转义面不随 json 特性门控）。规则：`\\` `\"` 与 `\n` `\t`
+# `\r` 短转义，其余 <0x20 控制字符走 \u00XX；非 ASCII 原样直出
+# （JSON 允许 UTF-8）。两刀顺序：替换文本里的反斜杠不会被第二刀再碰
+# （第二刀只匹配 <0x20 控制字符）。
+proc ::ui::_json_escape {s} {
+    set s [string map [list \\ \\\\ \" \\\" \n \\n \t \\t \r \\r] $s]
+    # 其余 29 个 <0x20 控制字符（\t \n \r 已短转义，跳过 09/0a/0d）
+    set s [string map [list \
+        \x00 \\u0000 \x01 \\u0001 \x02 \\u0002 \x03 \\u0003 \
+        \x04 \\u0004 \x05 \\u0005 \x06 \\u0006 \x07 \\u0007 \
+        \x08 \\u0008 \x0b \\u000b \x0c \\u000c \
+        \x0e \\u000e \x0f \\u000f \
+        \x10 \\u0010 \x11 \\u0011 \x12 \\u0012 \x13 \\u0013 \
+        \x14 \\u0014 \x15 \\u0015 \x16 \\u0016 \x17 \\u0017 \
+        \x18 \\u0018 \x19 \\u0019 \x1a \\u001a \x1b \\u001b \
+        \x1c \\u001c \x1d \\u001d \x1e \\u001e \x1f \\u001f] $s]
+    return $s
+}
+
 proc ::ui::_check_value {type opt kind meta value} {
     switch -- $kind {
         enum {
@@ -206,6 +227,43 @@ proc ::ui::catalog {{type ""}} {
     } else {
         error "unknown component type \"$type\""
     }
+}
+
+# ::ui::catalog_json ?type? —— catalog → JSON 对象串（设计器 wasm 桥
+# 出口，docs/UI-DESIGNER.md §2 schema=catalog v2 的 JS 侧形状）。每个
+# kind 的 normspec：opt → {"kind":"...","meta":[...],"default":"..."}；
+# meta 是 Tcl 列表 → JSON 数组（enum 词表等），default 按 JSON 字符串
+# 编码。转义共用 ::ui::_json_escape；给 LLM 的 prompt/检视器 form
+# schema 从本出口生成，与实现不漂移（契约 §2.5）。
+proc ::ui::catalog_json {{type ""}} {
+    variable catalog
+    if {$type eq ""} {
+        set kinds [dict keys $catalog]
+    } elseif {[dict exists $catalog $type]} {
+        set kinds [list $type]
+    } else {
+        error "unknown component type \"$type\""
+    }
+    set parts [list]
+    foreach t $kinds {
+        set opts [list]
+        dict for {opt entry} [dict get $catalog $t] {
+            lassign $entry kind meta default
+            set metaWords [list]
+            foreach m $meta { lappend metaWords "\"[::ui::_json_escape $m]\"" }
+            # 条目 = "opt":{...} 裸键值对（kind 对象的大括号由本 format
+            # 出；再包一层会双大括号——join 后直接进 kind 对象）。
+            lappend opts [format \
+                "\"%s\":\{\"kind\":\"%s\",\"meta\":\[%s\],\"default\":\"%s\"\}" \
+                [::ui::_json_escape $opt] [::ui::_json_escape $kind] \
+                [join $metaWords {,}] [::ui::_json_escape $default]]
+        }
+        # kind 条目同为裸键值对（"Surface":{...}）——root 对象的大括号
+        # 由 return 出（数组元素才是完整值，对象成员必须是裸对）。
+        lappend parts [format "\"%s\":\{%s\}" \
+            [::ui::_json_escape $t] [join $opts {,}]]
+    }
+    return "\{[join $parts {,}]\}"
 }
 
 # ── 选项解析（create/configure 共用）───────────────────────

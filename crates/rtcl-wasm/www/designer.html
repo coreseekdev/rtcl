@@ -17,34 +17,45 @@
       <span class="tb-caret"></span>
     </button>
     <div class="tb-tools" id="tb-tools">
-      <button class="tb-tool on" title="选择（编辑工具随 D-M3 落位）">
+      <button class="tb-tool on" id="design-btn" title="设计模式：画布点击只选中，不触发组件事件">
         <svg class="ic" viewBox="0 0 16 16"><path d="M4 1l9 7.5-4.5 1 3 5-2 1-3-5-2.5 3z" fill="currentColor"/></svg>
       </button>
     </div>
   </div>
   <div class="tb-center">
     <span class="tb-project" id="tb-project">未命名</span>
-    <span class="tb-meta" id="tb-meta">ui designer · D-M2b</span>
+    <span class="tb-meta" id="tb-meta">ui designer · D-M3</span>
   </div>
   <div class="tb-right">
     <span id="status" class="tb-meta">loading WASM…</span>
+    <div class="tb-group">
+      <button class="tb-icon" id="undo-btn" title="撤销 (Ctrl+Z)">
+        <svg class="ic" viewBox="0 0 16 16"><path d="M6 3L2.5 6.5 6 10M2.5 6.5H10a3.5 3.5 0 010 7H8" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+      </button>
+      <button class="tb-icon" id="redo-btn" title="重做 (Ctrl+Shift+Z)">
+        <svg class="ic" viewBox="0 0 16 16"><path d="M10 3l3.5 3.5L10 10M13.5 6.5H6a3.5 3.5 0 000 7h2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+      </button>
+    </div>
     <button class="tb-outline" id="catalog-btn" title="catalog → JSON（检视器/调色板数据源）">catalog</button>
+    <button class="tb-outline" id="export-btn" title="splice 回 .tcl（下载 + 复制剪贴板）">导出</button>
     <button class="tb-export" id="load-btn" title="载入脚本：capture → IR → 活体渲染">载入</button>
   </div>
 </header>
 
 <!-- 主区域（三栏 308px 1fr 204px） -->
 <main id="main">
-  <!-- 左栏：结构 | 代码 | 脚本 -->
+  <!-- 左栏：结构 | 代码 | 组件 | 脚本 -->
   <aside id="left" class="panel">
     <div class="seg-tabs" id="left-tabs">
       <button class="seg-tab on" data-tab="tree">结构</button>
       <button class="seg-tab" data-tab="code">代码</button>
+      <button class="seg-tab" data-tab="palette">组件</button>
       <button class="seg-tab" data-tab="script">脚本</button>
     </div>
     <div class="left-body" id="left-body">
       <div id="tree-view"></div>
       <div id="code-view" hidden></div>
+      <div id="palette-view" hidden></div>
       <div id="script-view" hidden style="display:flex;flex-direction:column;flex:1;min-height:0;">
         <div class="script-actions">
           <span class="hint">编辑后点顶栏「载入」重投影</span>
@@ -54,24 +65,30 @@
     </div>
   </aside>
 
-  <!-- 中央：活体画布（真 ui-runtime 渲染 + 选中覆盖层） -->
+  <!-- 中央：活体画布（真 ui-runtime 渲染 + 选中覆盖层 + 插入横幅） -->
   <section id="center">
     <div id="stage-scroll">
       <div id="stage-label"><b>画布</b> <span id="ir-meta">活体渲染 · ui-runtime</span></div>
+      <div id="insert-banner" hidden></div>
       <div id="stage-viewport">
         <div id="stage-art-board"><div id="stage-canvas"></div></div>
       </div>
     </div>
   </section>
 
-  <!-- 右栏：检视器（本批：选中 widget 的 props 投影；表单编辑随 C 棒） -->
+  <!-- 右栏：检视器（catalog schema 表单 + 重排/删除/copy-as） -->
   <aside id="right" class="panel">
     <div class="right-body">
       <div class="insp-title">检视器</div>
       <div class="insp-sel-hint" id="insp-path">未选中</div>
-      <div class="empty-note" id="insp-note">点画布/结构树选中组件；
-        属性编辑（catalog → form schema 自举）随下一批。</div>
-      <div class="insp-props" id="insp-props"></div>
+      <div id="insp-actions" hidden>
+        <button class="insp-btn" id="insp-up" title="上移（仅叶子组件）">↑ 上移</button>
+        <button class="insp-btn" id="insp-down" title="下移（仅叶子组件）">↓ 下移</button>
+        <button class="insp-btn" id="insp-copy" title="复制创建命令到剪贴板">copy-as</button>
+        <button class="insp-btn danger" id="insp-del" title="删除（Delete）">删除</button>
+      </div>
+      <div class="empty-note" id="insp-note">点画布/结构树选中组件。</div>
+      <div class="insp-props" id="insp-form"></div>
     </div>
   </aside>
 </main>
@@ -87,23 +104,23 @@
   </div>
   <div class="tl-main">
     <div class="tl-note"><b>布局模式</b>（weight/gap 投影 + divider 拖拽）·
-      <b>事件连线</b>（widget.event × proc 二部图拖线建边）——随 D 棒。</div>
+      <b>事件连线</b>（widget.event × proc 二部图拖线建边）——随 D 批。</div>
   </div>
 </footer>
 
 <script type="module">
 import init, { RtclHandle } from '../pkg/rtcl_wasm.js';
 import { makeRegexpMod } from './regexpmod.js';
-import { createIR } from './designer/ir.js';
-import { createStage } from './designer/stage.js';
-import { createTree } from './designer/tree.js';
-import { createCode } from './designer/code.js';
+import { createIR, quoteWord } from './designer/ir.js?v=d-m33';
+import { createStage } from './designer/stage.js?v=d-m32';
+import { createTree } from './designer/tree.js?v=d-m3';
+import { createCode } from './designer/code.js?v=d-m3';
 
 const status = document.getElementById('status');
 const $ = (id) => document.getElementById(id);
 const scriptInput = $('script-input');
 
-// 预填示例：运维看板（Sentry-like 缩样）——覆盖 row/kv/table/模型喂数
+// 预填示例：运维看板（Sentry-like 缩样）
 scriptInput.value = `ui::surface .s -title 运维看板
 ui::row .s.head
 ui::text .s.head.title -text 集群概览 -variant h3 -weight 1
@@ -119,11 +136,12 @@ ui::model set /pods/1 {{"name":"db-1x2","status":"Pending","age":"12m"}}
 `;
 
 let rtcl = null;
+let CATALOG = null;   // {kind: {opt: {kind, meta, default}}}
 const ir = createIR();
 
 // 与 rtcl-worker.js 的 REGEXP_SETUP_TCL 同款（常量未导出，页面本位
-// 复制）：wasm 特性面不含 regexp，经 dynmod 注入 JS 实现后装
-// ::regexp/::regsub wrapper——ui::* 的路径校验/枚举校验要它。
+// 复制）：wasm 特性面不含 regexp，经 dynmod 注入后装 wrapper——
+// ui::* 的路径校验/枚举校验要它。
 const REGEXP_SETUP_TCL = `
 proc ::regexp {args} {
   set r [::regexp::regexp [join $args "\\u0001"]]
@@ -152,7 +170,6 @@ proc ::regexp {args} {
   return $r
 }
 proc ::regsub {args} {
-  # JS 面的 regsub fn 装在 ::regexp 模块下（::regexp::regsub）
   set r [::regexp::regsub [join $args "\\u0001"]]
   if {[lindex $r 0] eq "__RS"} {
     upvar 1 [lindex $args end] v
@@ -163,15 +180,258 @@ proc ::regsub {args} {
 }
 `;
 
+// ── 编辑闭环（docs/UI-DESIGNER.md §5：op → IR 行表 → 重投影 三合一）──
+
+function snapshot() { ir.snapshot(); syncUndoButtons(); }
+
+// configure 型编辑：set op 活体生效 + 行表重写该记录行。
+// 事件/绑定面选项（-command/-path/-schema/-rowactions）runtime 需要
+// 重挂——走 recreate（delete+create(before)，props 全量）。
+const RECREATE_OPTS = new Set(['command', 'path', 'schema', 'rowactions']);
+
+function editProp(path, opt, value) {
+  const w = ir.byPath.get(path);
+  if (!w) return;
+  snapshot();
+  if (RECREATE_OPTS.has(opt)) {
+    recreateWith(path, { ...w.props, [opt]: value });
+    return;
+  }
+  stage.apply([{ op: 'set', path, props: { [opt]: value } }]);
+  ir.setProp(path, opt, value);
+}
+
+function parentOf(path) {
+  const i = path.lastIndexOf('.');
+  return i <= 0 ? '' : path.slice(0, i);
+}
+
+// delete + create(before=原位) 全量重放（runtime 事件/绑定重挂）
+function recreateWith(path, props) {
+  const w = ir.byPath.get(path);
+  if (!w) return;
+  const sibs = ir.byPath.get(parentOf(path))?.children ?? [];
+  const next = sibs[sibs.indexOf(w) + 1];
+  stage.apply([{ op: 'delete', path }]);
+  stage.apply([{ op: 'create', path, type: w.kind, props, before: next?.path }]);
+  rewriteRecord(w, props);
+}
+
+// 按 props 全量重写记录行（保持原选项出现序 + 原命令名/路径）
+function rewriteRecord(w, props) {
+  const rec = ir.records[w.recIdx];
+  const argv = [rec.argv[0], rec.argv[1]];
+  const seen = new Set();
+  for (let i = 2; i < rec.argv.length; i += 2) {
+    const opt = rec.argv[i];
+    if (typeof opt === 'string' && opt.startsWith('-')) {
+      const k = opt.slice(1);
+      seen.add(k);
+      if (k in props) argv.push(opt, props[k]);
+      else if (i + 1 < rec.argv.length) argv.push(opt, rec.argv[i + 1]);
+      else argv.push(opt);
+    }
+  }
+  for (const [k, v] of Object.entries(props)) {
+    if (!seen.has(k) && v !== '' && v !== undefined) argv.push('-' + k, v);
+  }
+  w.props = { ...props };
+  rec.argv = argv;
+  const text = argv.map(quoteWord).join(' ');
+  ir.spliceLines(rec.lineStart, rec.lineEnd, [text]);
+  rec.text = text;
+  rec.lineEnd = rec.lineStart;
+  ir.emit('records', ir.widgets.length);
+}
+
+// 插入：调色板点 kind → 画布点容器 → create op + IR 行表追加
+function insertInto(containerPath, kind) {
+  const parent = ir.byPath.get(containerPath);
+  if (!parent) { flashMeta('插入失败：容器不存在'); return; }
+  // seg 自动编号防冲突：button1/button2…
+  const base = kind.toLowerCase();
+  let n = 1;
+  while (ir.byPath.has(`${containerPath}.${base}${n}`)) n++;
+  const path = `${containerPath}.${base}${n}`;
+  const argv = ['ui::' + base, path];
+  const defText = { Text: '文本', Button: '按钮' }[kind];
+  if (defText) argv.push('-text', defText);
+  if (kind === 'Field' || kind === 'Checkbox') argv.push('-label', '字段');
+  snapshot();
+  stage.apply([{ op: 'create', path, type: kind, props: Object.fromEntries(
+    argv.slice(2).reduce((acc, _, i, a) => { if (i % 2 === 0 && a[i].startsWith('-')) acc.push([a[i].slice(1), a[i + 1]]); return acc; }, [])
+  ) }]);
+  ir.appendWidget(argv);
+  ir.select(path);
+  flashMeta(`已插入 ${path}`);
+}
+
+// 删除 / 重排
+function deleteSelected() {
+  const path = ir.selected;
+  const w = path && ir.byPath.get(path);
+  if (!w) return;
+  if (w.kind === 'Surface') { flashMeta('根 surface 不删'); return; }
+  snapshot();
+  stage.apply([{ op: 'delete', path }]);
+  ir.deleteWidget(path);
+}
+function moveSelected(dir) {
+  const path = ir.selected;
+  const w = path && ir.byPath.get(path);
+  if (!w) return;
+  if (w.children.length) { flashMeta('容器重排随 D 批（子树重建）'); return; }
+  const parent = ir.byPath.get(parentOf(path));
+  if (!parent) { flashMeta('根 surface 不重排'); return; }
+  const sibsPre = parent.children;
+  const i = sibsPre.indexOf(w);
+  const prev = sibsPre[i - 1], next = sibsPre[i + 1];
+  if (dir === 'up' && !prev) return;
+  if (dir === 'down' && !next) return;
+  snapshot();
+  if (!ir.moveWidget(path, dir)) return;
+  // DOM 侧重放：delete + create(before=新序中的后继)
+  stage.apply([{ op: 'delete', path }]);
+  let before;
+  if (dir === 'up') before = prev.path;
+  else {
+    const post = parent.children;   // 已换序：w 在 next 之后
+    before = post[post.indexOf(w) + 1]?.path;
+  }
+  stage.apply([{ op: 'create', path, type: w.kind, props: w.props, before }]);
+}
+
+// undo / redo：全量重投影（载入即检查点；栈在 restore 间保留）
+function restore(lines) {
+  const undo = ir.undoStack, redo = ir.redoStack;
+  try {
+    stage.load(lines.join('\n'));
+  } finally {
+    ir.undoStack = undo; ir.redoStack = redo;
+    syncUndoButtons();
+  }
+}
+function doUndo() { const l = ir.undo(); if (l) restore(l); }
+function doRedo() { const l = ir.redo(); if (l) restore(l); }
+function syncUndoButtons() {
+  $('undo-btn').disabled = !ir.canUndo();
+  $('redo-btn').disabled = !ir.canRedo();
+}
+
+// 保存（splice 回 .tcl）：行表 join 即产物；下载 + 剪贴板双通道
+function doExport() {
+  const text = ir.serialize();
+  const blob = new Blob([text], { type: 'text/x-tcl' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'designer-export.tcl';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  navigator.clipboard?.writeText(text).then(
+    () => flashMeta(`导出 ${text.length} 字节（已复制剪贴板）`),
+    () => flashMeta(`导出 ${text.length} 字节`));
+}
+
+function flashMeta(msg) {
+  $('ir-meta').textContent = msg;
+  clearTimeout(flashMeta._t);
+  flashMeta._t = setTimeout(() => {
+    $('ir-meta').textContent = `${ir.records.length} 条记录 · ${ir.widgets.length} 组件`;
+  }, 2500);
+}
+
+// ── 检视器表单（catalog schema 自举；docs/UI-DESIGNER.md §5）────────
+function renderInspector(path) {
+  const w = path && ir.byPath.get(path);
+  $('insp-path').textContent = w ? `${path} · ${w.kind}` : '未选中';
+  $('insp-note').hidden = !!w;
+  $('insp-actions').hidden = !w;
+  const box = $('insp-form');
+  box.textContent = '';
+  if (!w) return;
+  const spec = CATALOG?.[w.kind] ?? {};
+  const opts = new Set([...Object.keys(w.props), ...Object.keys(spec)]);
+  for (const opt of opts) {
+    const s = spec[opt] ?? { kind: 'string' };
+    const row = document.createElement('div');
+    row.className = 'insp-row';
+    const label = document.createElement('span');
+    label.className = 'insp-key';
+    label.textContent = '-' + opt;
+    label.title = `${s.kind} ${JSON.stringify(s.meta ?? '')}`;
+    let input;
+    const cur = w.props[opt] ?? s.default ?? '';
+    if (s.kind === 'bool') {
+      input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = cur === '1' || cur === 'true' || cur === true;
+      input.addEventListener('change', () => editProp(path, opt, input.checked ? '1' : '0'));
+    } else if (s.kind === 'enum' && Array.isArray(s.meta)) {
+      input = document.createElement('select');
+      for (const v of ['', ...s.meta]) {
+        const o = document.createElement('option');
+        o.value = v; o.textContent = v || '（默认）';
+        input.appendChild(o);
+      }
+      input.value = String(cur);
+      input.addEventListener('change', () => editProp(path, opt, input.value));
+    } else if (s.kind === 'script' || s.kind === 'json') {
+      input = document.createElement('textarea');
+      input.rows = 3;
+      input.value = String(cur);
+      input.spellcheck = false;
+      input.addEventListener('change', () => editProp(path, opt, input.value));
+    } else {
+      input = document.createElement('input');
+      input.type = s.kind === 'number' ? 'number' : 'text';
+      input.value = String(cur);
+      input.addEventListener('change', () => editProp(path, opt, input.value));
+    }
+    input.className = 'insp-input';
+    row.append(label, input);
+    box.appendChild(row);
+  }
+}
+ir.on('select', (ev) => renderInspector(ev.detail));
+
+// ── 调色板（catalog kind 列表 → 画布点容器插入）──────────────────
+function renderPalette() {
+  const box = $('palette-view');
+  box.textContent = '';
+  const hint = document.createElement('div');
+  hint.className = 'tab-note';
+  hint.textContent = '点组件 → 画布上点目标容器插入（Esc 取消）';
+  box.appendChild(hint);
+  for (const kind of Object.keys(CATALOG ?? {})) {
+    const row = document.createElement('div');
+    row.className = 'pal-row';
+    const chip = document.createElement('span');
+    chip.className = 'pal-kind';
+    chip.textContent = kind.toLowerCase();
+    const name = document.createElement('span');
+    name.className = 'pal-name';
+    name.textContent = kind;
+    row.append(chip, name);
+    row.addEventListener('click', () => {
+      stage.beginInsert(kind, (container) => {
+        if (!container) { flashMeta('取消插入（未点中容器）'); return; }
+        insertInto(container, kind);
+      });
+      $('insert-banner').hidden = false;
+      $('insert-banner').textContent = `插入 ${kind}：点击目标容器（Esc 取消）`;
+    });
+    box.appendChild(row);
+  }
+}
+
+// ── 载入 / 导出 / 键盘 ─────────────────────────────────────────────
 function doLoad() {
   try {
     const recs = stage.load(scriptInput.value);
-    const creates = recs.filter((r) => r.cls === 'create').length;
-    $('tb-project').textContent = '未命名';
-    $('ir-meta').textContent = `${recs.length} 条记录 · ${creates} 组件`;
+    syncUndoButtons();
+    flashMeta(`${recs.length} 条记录 · ${recs.filter((r) => r.cls === 'create').length} 组件`);
   } catch (e) {
-    $('ir-meta').textContent = '载入失败';
-    console.error('载入失败:', e);
+    flashMeta('载入失败');
     alert('载入失败: ' + (e && e.message || e));
   }
 }
@@ -179,37 +439,13 @@ function doLoad() {
 function doCatalog() {
   try {
     const json = rtcl.design_catalog_json();
-    console.log('[catalog]', JSON.parse(json));
-    $('ir-meta').textContent = `catalog ${Object.keys(JSON.parse(json)).length} kind（控制台查看）`;
-  } catch (e) {
-    $('ir-meta').textContent = 'catalog 失败';
-  }
+    CATALOG = JSON.parse(json);
+    renderPalette();
+    renderInspector(ir.selected);
+    flashMeta(`catalog ${Object.keys(CATALOG).length} kind`);
+  } catch (e) { flashMeta('catalog 失败'); }
 }
 
-// 检视器 props 投影（只读；表单编辑随 C 棒）
-ir.on('select', (ev) => {
-  const path = ev.detail;
-  const w = path && ir.byPath.get(path);
-  $('insp-path').textContent = w ? `${path} · ${w.kind}` : '未选中';
-  $('insp-note').hidden = !!w;
-  const box = $('insp-props');
-  box.textContent = '';
-  if (!w) return;
-  for (const [k, v] of Object.entries(w.props)) {
-    const row = document.createElement('div');
-    row.className = 'insp-prop';
-    const key = document.createElement('span');
-    key.className = 'insp-key';
-    key.textContent = '-' + k;
-    const val = document.createElement('span');
-    val.className = 'insp-val';
-    val.textContent = String(v);
-    row.append(key, val);
-    box.appendChild(row);
-  }
-});
-
-// seg-tabs 联动（studio 同款分段 tab）
 function wireTabs(container, onChange) {
   container.addEventListener('click', (ev) => {
     const tab = ev.target.closest('.seg-tab');
@@ -243,17 +479,50 @@ async function main() {
   createTree($('tree-view'), ir);
   createCode($('code-view'), ir);
 
+  // catalog 先取（调色板/检视器数据源），再自动载入
+  try { CATALOG = JSON.parse(rtcl.design_catalog_json()); } catch {}
+  renderPalette();
+  doLoad();
+
   $('load-btn').addEventListener('click', doLoad);
   $('catalog-btn').addEventListener('click', doCatalog);
+  $('export-btn').addEventListener('click', doExport);
+  $('undo-btn').addEventListener('click', doUndo);
+  $('redo-btn').addEventListener('click', doRedo);
+  $('insp-del').addEventListener('click', deleteSelected);
+  $('insp-up').addEventListener('click', () => moveSelected('up'));
+  $('insp-down').addEventListener('click', () => moveSelected('down'));
+  $('insp-copy').addEventListener('click', () => {
+    const cmd = ir.commandOf(ir.selected);
+    if (cmd) navigator.clipboard?.writeText(cmd).then(() => flashMeta('已复制：' + cmd.slice(0, 40)));
+  });
+  $('design-btn').addEventListener('click', () => {
+    const on = !stage.getDesignMode();
+    stage.setDesignMode(on);
+    $('design-btn').classList.toggle('on', on);
+    flashMeta(on ? '设计模式开（点击只选中）' : '设计模式关（组件可交互）');
+  });
+
   wireTabs($('left-tabs'), (tab) => {
     $('tree-view').hidden = tab !== 'tree';
     $('code-view').hidden = tab !== 'code';
+    $('palette-view').hidden = tab !== 'palette';
     $('script-view').hidden = tab !== 'script';
   });
   wireTabs($('tl-tabs'));
 
-  // 初始自动载入（?src= 无；调试参数：?sel=.s.head 初始选中）
-  doLoad();
+  // 键盘：Delete 删除；Ctrl+Z / Ctrl+Shift+Z；Esc 取消插入
+  document.addEventListener('keydown', (ev) => {
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (ev.key === 'Escape' && stage) { stage.cancelInsert(); $('insert-banner').hidden = true; return; }
+    if ((ev.key === 'Delete' || ev.key === 'Backspace') && ir.selected) { ev.preventDefault(); deleteSelected(); return; }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
+      ev.preventDefault();
+      ev.shiftKey ? doRedo() : doUndo();
+    }
+  });
+
   const sel = new URLSearchParams(location.search).get('sel');
   if (sel) ir.select(sel);
   window.rtcl = rtcl;

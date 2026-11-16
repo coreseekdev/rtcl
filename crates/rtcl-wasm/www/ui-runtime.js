@@ -152,7 +152,10 @@ export function createUiRuntime(root, opts = {}) {
         const el = renderer.create(op.path, props, helpers(op.path, props, op.events));
         el.dataset.uiPath = op.path;
         applyLayout(el, props, axisOf(parentType));
-        container.appendChild(el);
+        // op.before = 兄弟 path → insertBefore（设计器重排的 DOM 侧；
+        // 无 before 或兄弟不存在 = 追加，Tcl 侧 op 流零感知）
+        const beforeEl = op.before ? widgets.get(op.before)?.el : null;
+        container.insertBefore(el, beforeEl ?? null);
         widgets.set(op.path, { el, type: op.type, renderer, props, parentType });
         break;
       }
@@ -199,6 +202,9 @@ export function createUiRuntime(root, opts = {}) {
     registerRenderer,
     modelGet: (path) => model.get(path),
     hasWidget: (path) => widgets.has(path),
+    // 注册表枚举（设计器重载清理用：JS 侧插入的 widget Tcl 字典
+    // 不知道，Tcl destroy 循环清不到——D-M3 undo 重载实锤）
+    paths: () => [...widgets.keys()],
   };
 }
 

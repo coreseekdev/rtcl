@@ -305,3 +305,61 @@ svg.ic { width: 14px; height: 14px; display: block; }
 /* hidden 属性纪律：内联 display:flex 会覆盖 UA 的 hidden 样式——
    左栏三个视图 tab 切换全靠 hidden，强制压回（D-M2b 截图实锤）。 */
 .left-body [hidden] { display: none !important; }
+
+/* ---------------- D-M3 编辑闭环（调色板/检视器表单/插入模式） ---------------- */
+/* 调色板（catalog kind 列表） */
+#palette-view { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 12px; }
+.pal-row {
+  display: flex; align-items: center; gap: 6px;
+  height: 26px; padding: 0 10px; cursor: pointer;
+}
+.pal-row:hover { background: var(--hover); }
+.pal-kind {
+  flex: none; font-size: 9px; font-family: var(--mono);
+  background: var(--hover); color: var(--muted);
+  border-radius: 4px; padding: 1px 5px;
+}
+.pal-row:hover .pal-kind { background: var(--dark); color: #fff; }
+.pal-name { font-size: 11px; }
+
+/* 检视器表单（catalog schema 自举） */
+.insp-row {
+  display: flex; gap: 6px; align-items: flex-start;
+  padding: 4px 0; border-bottom: 1px solid var(--track-line);
+}
+.insp-row .insp-key {
+  flex: 0 0 34%; font-family: var(--mono); font-size: 10px;
+  color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+  padding-top: 4px;
+}
+.insp-input {
+  flex: 1; min-width: 0;
+  background: #fff; border: 1px solid var(--border-d); border-radius: 5px;
+  color: var(--text); font: 11px/1.5 var(--mono);
+  padding: 3px 6px; outline: none; user-select: text;
+}
+.insp-input:focus { border-color: var(--bar-dark); }
+textarea.insp-input { resize: vertical; white-space: pre; }
+select.insp-input { padding: 2px 4px; }
+
+/* 检视器动作行（重排/copy-as/删除） */
+#insp-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
+.insp-btn {
+  font-size: 10px; padding: 3px 8px;
+  border: 1px solid var(--border-d); border-radius: 10px;
+  color: var(--text);
+}
+.insp-btn:hover { background: var(--hover); }
+.insp-btn.danger { color: #a3342d; border-color: #e3b7b3; }
+.insp-btn.danger:hover { background: #fdf3f2; }
+
+/* 插入模式：横幅 + 画布光标 + 容器悬停描边 */
+#insert-banner {
+  position: absolute; top: 34px; left: 50%; transform: translateX(-50%);
+  z-index: 8; pointer-events: none;
+  background: var(--dark); color: #fff;
+  font-size: 11px; padding: 4px 14px; border-radius: 13px;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+}
+#stage-canvas.inserting { cursor: copy; }
+#stage-canvas.inserting [data-ui-path]:hover { outline: 2px dashed var(--bar-dark); outline-offset: 1px; }

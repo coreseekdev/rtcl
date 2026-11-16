@@ -105,6 +105,12 @@ UI-RESEARCH.md（需求）、UI-LAYOUT.md（布局）、UI-TK-COMPAT.md（词表
 - 可选增强（后置）：拖 divider 改 `-weight` 数值——布局机制
   已为此备好语义，无需画布
 
+**翻案记录（2026-11-16，用户立项）**：设计器正式立项，本节结论
+修订为"检视器先行、作为设计器组件"。消解原三理由：文档格式就是
+.tcl（UI Design IR round-trip，无二进制工程文件冲突）；agent 消费
+端拓宽用户面；成本按 D 线分期（检视器 = D-M2）。契约见
+docs/UI-DESIGNER.md（D4-D7、天窗接口、splice 打印器、M/D 双线）。
+
 ## 7. 关键路径与并行线
 
 ```

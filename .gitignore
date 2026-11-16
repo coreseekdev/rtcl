@@ -56,6 +56,8 @@ crates/rtcl-wasm/pkg/
 !docs/UI-TK-COMPAT.md
 !docs/ROADMAP.md
 !docs/UI-GENUI.md
+!docs/UI-GENUI-PACKS.md
+!docs/UI-DESIGNER.md
 !docs/JIT-WASM-GC.md
 !docs/JIT-OPCODE-DELTA.md
 !TASK-JIT-WASM.md

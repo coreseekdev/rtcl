@@ -56,3 +56,34 @@ Component Library (Zod schemas) → System Prompt 生成 → LLM
 4. **修改语义**是 OpenUI 未回答而我们必须回答的问题（LLM 反复
    调整 UI 时如何避免全量重生成、丢失视图状态）——见 UI-DSL.md
    §2.6 的 append-only + snapshot 纪律（本次契约补充）。
+
+## 4. 更新（2026-11-16）：React 系生态复调 + Lumino + 组件包
+
+一个月内的生态变化与复调结论（调研方法：WebSearch + 官方文档/
+仓库复核，2026-11-16）：
+
+1. **A2UI 1.0 已发布（2026-11）**，§2 表中"若生态聚合"的条件
+   **触发**：官方渲染器 React/Angular/Lit + Flutter/SwiftUI/
+   Compose/Lynx；catalog.json + 三消息（createSurface /
+   updateComponents / updateDataModel）+ `@path` 绑定 + action
+   上行——与 ui::* op 协议几乎逐条同构。适配器升级为正式候选
+   （backlog）。传输层生态：AG-UI 1.0（CopilotKit，2026-09 稳定，
+   STATE_DELTA=JSON-Patch）、MCP Apps（Anthropic×OpenAI 2025-11，
+   iframe+postMessage JSON-RPC——反向机会：surface 导出进
+   Claude/ChatGPT）。
+2. **第五层补齐：壳层/窗口系统层 = Lumino**（JupyterLab 底座，
+   v2.5.9，BSD-3，vanilla TS DOM 零依赖）——**React 系生态中唯一
+   代码级可直接引入的**；科研事实标准三件套 Lumino/rendermime/
+   ipywidgets 与 web shell/渲染器注册表+vegalite mime/ui::model
+   分别同构。集成面见 UI-GENUI-PACKS.md §3。
+3. **AI Elements**（Vercel）2026-11 底弃用、整体迁移进 shadcn/ui：
+   清单已冻结——抄词表不抄代码；ai pack v0 词表锁定自该冻结版
+   （UI-GENUI-PACKS.md §7）。
+4. 其余要点：Vercel json-render 的 zod catalog/export-to-standalone
+   机制可借鉴；Streamdown 三件套（未闭合容错/块级 memo/加固）=
+   markdown `-text` 缺口的现成算法；OUI-1（Apache-2.0 扩散模型
+   原生输出 OpenUI Lang）="专用模型吐 UI DSL"先例。
+5. **落点**：组件包机制（Tk 扩展包类比 + 三级扩展梯子 T1
+   spec-embed/T2 megawidget/T3 策展渲染器）成文为
+   `docs/UI-GENUI-PACKS.md`（含默认决策 D1-D3 与 M12-M17）。
+

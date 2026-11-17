@@ -6,8 +6,8 @@
 // 组件样式为运行时暗色主题（injectUiStyles 与 ui.html 共享）——画板
 // 给深灰底诚实呈现真实观感；浅色主题化是后续批次候选。
 
-import { createUiRuntime, registerDomRenderers, injectUiStyles } from '../ui-runtime.js?v=d-m32';
-import { CONTAINER_KINDS as CONTAINERS } from './ir.js?v=d-m37';
+import { createUiRuntime, registerDomRenderers, injectUiStyles } from '../ui-runtime.js?v=d-m42';
+import { CONTAINER_KINDS as CONTAINERS } from './ir.js?v=d-m41';
 
 // Tcl 双引号词转义（无损四替换，docs/UI-DSL.md §8.19）
 const brace = (s) => '"' + String(s)

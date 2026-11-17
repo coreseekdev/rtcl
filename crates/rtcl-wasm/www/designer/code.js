@@ -26,7 +26,8 @@ export function createCode(container, ir) {
     container.textContent = '';
     lineEls = [];
     rowsByPath.clear();
-    const lines = ir.source.split('\n');
+    // 活行表（ir.lines 随编辑更新）；ir.source 是载入快照，勿用
+    const lines = ir.lines;
     const nPad = String(lines.length).length;
     for (let i = 0; i < lines.length; i++) {
       const row = document.createElement('div');

@@ -253,6 +253,44 @@ card .s.a`;
     expect(parsed.byPath.get('.s.a')!.recIdx).toBe(-1);
   });
 
+  it('函数关联：展开记录推导 defProc/defLine/callLine', () => {
+    const src = 'proc card {path} {\n  ui::card $path\n}\nui::surface .s\ncard .s.a';
+    const rootRecs = [
+      { line: 1, start: 0, end: 40, root: 1, text: 'proc card {path} {\n  ui::card $path\n}', argv: ['proc', 'card', 'path', '\n  ui::card $path\n'] },
+      { line: 4, start: 41, end: 60, root: 1, text: 'ui::surface .s', argv: ['ui::surface', '.s'] },
+      { line: 5, start: 61, end: 74, root: 1, text: 'card .s.a', argv: ['card', '.s.a'] },
+    ] as IRRecord[];
+    const expanded = [
+      { line: 2, start: 0, end: 0, root: 0, text: 'ui::card $path', argv: ['ui::card', '.s.a'] },
+    ] as IRRecord[];
+    const parsed = parseIR([...rootRecs, ...expanded], src);
+    const w = parsed.byPath.get('.s.a')!;
+    expect(w.origin).toBe('function');
+    expect(w.defProc).toBe('card');
+    expect(w.defLine).toBe(2);      // proc lineStart 1 + 匹配行偏移 1
+    expect(w.callLine).toBe(5);     // 调用行
+  });
+
+  it('函数关联：proc 体内调用（无根记录）的 callLine 按源行定位', () => {
+    const src = 'proc card {path} {\n  ui::card $path\n}\nproc dash {} {\n  card .s.a\n}\ndash';
+    const cardBody = 'proc card {path} {\n  ui::card $path\n}';
+    const dashBody = 'proc dash {} {\n  card .s.a\n}';
+    const dashCallStart = src.lastIndexOf('\ndash') + 1;
+    const rootRecs = [
+      { line: 1, start: 0, root: 1, text: cardBody, argv: ['proc', 'card', 'path', '\n  ui::card $path\n'] },
+      { line: 4, start: src.indexOf('proc dash'), root: 1, text: dashBody, argv: ['proc', 'dash', '', '\n  card .s.a\n'] },
+      { line: 7, start: dashCallStart, root: 1, text: 'dash', argv: ['dash'] },
+    ] as IRRecord[];
+    const expanded = [
+      { line: 2, start: 0, root: 0, text: 'ui::card $path', argv: ['ui::card', '.s.a'] },
+    ] as IRRecord[];
+    const parsed = parseIR([...rootRecs, ...expanded], src);
+    const w = parsed.byPath.get('.s.a')!;
+    expect(w.defProc).toBe('card');
+    expect(w.defLine).toBe(2);
+    expect(w.callLine).toBe(5);     // 调用发生在 dash 体内，只能按「proc 名 + 路径」定位
+  });
+
   it('component.extract：子树 → proc + 调用行（行表手术）', () => {
     const { model, bus } = setup();
     const r = bus.dispatch('component.extract', { path: '.s.head', name: 'headBar' });

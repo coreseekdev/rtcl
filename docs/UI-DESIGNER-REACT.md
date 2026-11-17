@@ -174,3 +174,11 @@ widget。" 落地形态：
   unreachable 实锤）。
 - 边界：函数体内 `ui::model set` 不进 IR（导出 data 暂不含）；
   实例不支持重排/reparent（随定义）；混合提取（子树含实例）拒绝。
+- **代码侧 surface↔proc 关联**（本轮补）：IR 解析为每个展开实例推导
+  `defProc / defLine / callLine`——定义行 = proc 记录 lineStart + 体内
+  匹配行偏移；调用行优先取根记录，proc 体内调用（如 `metricCard
+  .s.cpu …`）不产生根记录，按源行「proc 名 + 实例根路径」定位。
+  代码视图：proc 头 `ƒ×N` 徽标（N=实例根数）、调用行 `→定义行` 徽标
+  （tooltip 含完整信息）、proc 体左描边分组；选中 ƒ 实例高亮其定义行
+  区间，点定义行反向选中实例（同行多实例点击轮换）；检视器显示
+  「proc · 定义行 · 调用行」。

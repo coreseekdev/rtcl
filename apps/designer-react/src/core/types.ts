@@ -17,6 +17,9 @@ export interface IRRecord {
   lineEnd?: number;
   /** 是否来自根源脚本（0/false = 函数体展开，组件函数模型） */
   root?: boolean | number;
+  /** 展开记录的来源 proc 名 / 定义行（源文件行号） */
+  defProc?: string;
+  defLine?: number;
 }
 
 export type WidgetKind =
@@ -37,6 +40,12 @@ export interface WidgetNode {
   origin?: 'root' | 'function';
   /** 函数体内行号（origin=function 时的定义位置提示） */
   bodyLine?: number;
+  /** 定义该实例的 proc 名（origin=function） */
+  defProc?: string;
+  /** 定义行（源文件行号，origin=function） */
+  defLine?: number;
+  /** 调用行（根记录行号） */
+  callLine?: number;
 }
 
 /** catalog 内省形状：kind → 选项 → {kind, meta, default}。 */

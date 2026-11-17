@@ -137,7 +137,52 @@ export function parseIR(json: IRRecord[], source: string): ParsedIR {
     rec.lineStart = lineOfOffset(source, utf8ByteToCharIndex(source, rec.start));
     rec.lineEnd = rec.lineStart + rec.text.split('\n').length - 1;
   }
+  // 函数关联（代码侧"surface ↔ proc"）：展开记录 → 定义 proc/定义行；
+  // 定义行 = proc 记录 lineStart + proc 文本内匹配行偏移（body 文本在
+  // proc 命令 span 内）；调用行 = 源行中「proc 名 + 实例根路径」的调用
+  // （proc 体内的调用不是根命令，捕获不到记录，需按文本定位）。
+  const procs = records.filter(
+    (r) => r.cls === 'other' && r.argv[0] === 'proc' && r.argv.length >= 2,
+  );
+  for (const rec of expanded) {
+    for (const p of procs) {
+      const idx = p.text.split('\n').findIndex((l) => l.trim() === rec.text.trim());
+      if (idx >= 0) {
+        rec.defProc = String(p.argv[1]);
+        rec.defLine = (p.lineStart ?? 1) + idx;
+        break;
+      }
+    }
+  }
   const { widgets, byPath } = buildWidgets(records, expanded);
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const instanceRoot = (w: WidgetNode): string => {
+    let cur = w;
+    for (;;) {
+      const p = byPath.get(parentPath(cur.path));
+      if (!p || p.defProc !== w.defProc) return cur.path;
+      cur = p;
+    }
+  };
+  for (const w of widgets) {
+    if (w.origin !== 'function') continue;
+    const rec = expanded.find((r) => r.argv[1] === w.path);
+    if (!rec) continue;
+    w.defProc = rec.defProc;
+    w.defLine = rec.defLine;
+    // ① 无参调用（如 dashboard）：根记录 argv[0] 即 proc 名
+    const call = records.find((r) => r.argv[0] === rec.defProc);
+    if (call) w.callLine = call.lineStart;
+    // ② 带路径调用（如 metricCard .s.cpu …）：按「proc 名 + 实例根路径」定位源行
+    if (rec.defProc) {
+      const rootPath = instanceRoot(w);
+      const re = new RegExp(
+        '^\\s*' + escapeRe(rec.defProc) + '\\s+' + escapeRe(rootPath) + '(\\s|$)',
+      );
+      const idx = lines.findIndex((l) => re.test(l));
+      if (idx >= 0) w.callLine = idx + 1;
+    }
+  }
   return { lines, records, widgets, byPath, expanded };
 }
 

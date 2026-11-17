@@ -74,7 +74,9 @@ export function InspectorView() {
       {!w && <div className="empty-note">点画布/结构树选中组件。</div>}
       {w?.origin === 'function' && (
         <div className="empty-note">
-          由组件函数生成（定义体行 {w.bodyLine ?? '?'}）。运行时改动不持久化；持久化请编辑函数定义或在其定义处修改。
+          由组件函数生成：proc <b>{w.defProc ?? '?'}</b> · 定义行 {w.defLine ?? '?'}
+          {w.callLine !== undefined ? ` · 调用行 ${w.callLine}` : ''}。
+          运行时改动不持久化；持久化请编辑函数定义（代码 tab 点定义行可定位）。
         </div>
       )}
       {w && (

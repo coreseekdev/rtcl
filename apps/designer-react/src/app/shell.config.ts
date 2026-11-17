@@ -26,15 +26,15 @@ export const SHELL_CONFIG: ShellConfig = {
     width: 308,
     tabs: [
       { id: 'tree', label: '结构' },
-      { id: 'code', label: '代码' },
       { id: 'palette', label: '组件' },
       { id: 'script', label: '脚本' },
     ],
   },
   right: { width: 204 },
   bottom: {
-    height: 190,
+    height: 220,
     tabs: [
+      { id: 'code', label: '代码' },
       { id: 'layout', label: '布局模式' },
       { id: 'wire', label: '事件连线' },
     ],

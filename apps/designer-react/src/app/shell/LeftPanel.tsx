@@ -1,7 +1,6 @@
-// shell/LeftPanel.tsx —— 左栏四 tab（结构|代码|组件|脚本）
+// shell/LeftPanel.tsx —— 左栏三 tab（结构|组件|脚本）；代码移到下方面板
 import { useState } from 'react';
 import { TreeView } from '@/views/tree/TreeView';
-import { CodeView } from '@/views/code/CodeView';
 import { PaletteView } from '@/views/palette/PaletteView';
 import { ScriptView } from '@/views/script/ScriptView';
 
@@ -28,7 +27,6 @@ export function LeftPanel() {
       </div>
       <div className="left-body">
         {tab === 'tree' && <TreeView />}
-        {tab === 'code' && <CodeView />}
         {tab === 'palette' && <PaletteView />}
         {tab === 'script' && <ScriptView />}
       </div>

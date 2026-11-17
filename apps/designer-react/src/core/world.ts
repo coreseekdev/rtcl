@@ -31,9 +31,20 @@ export interface WorldState {
   surfaces: Record<string, SurfaceFrame>;
 }
 
+export interface ToolState {
+  collapsed: boolean;
+}
+
 export interface ChromeState {
+  /** 左 dock：结构/组件/脚本 tool（含 tab） */
   left: { width: number; collapsed: boolean; activeTab: string };
-  right: { width: number; collapsed: boolean; minimapCollapsed: boolean };
+  /** 右 dock 宽度（鸟瞰图 + 属性监视器两个平级 tool 共用） */
+  right: { width: number };
+  /** 鸟瞰图 tool（与属性监视器平级，各自独立折叠） */
+  minimap: ToolState;
+  /** 属性监视器 tool */
+  inspector: ToolState;
+  /** 底 dock：代码/布局/连线 tool */
   bottom: { height: number; collapsed: boolean; activeTab: string };
   /** 工具面板背景不透明度（0.5–1，CDE 式可调） */
   opacity: number;
@@ -56,7 +67,9 @@ export const FRAME_GAP = 24;
 
 export const DEFAULT_CHROME: ChromeState = {
   left: { width: 320, collapsed: false, activeTab: 'tree' },
-  right: { width: 192, collapsed: false, minimapCollapsed: false },
+  right: { width: 192 },
+  minimap: { collapsed: false },
+  inspector: { collapsed: false },
   bottom: { height: 224, collapsed: false, activeTab: 'code' },
   opacity: 1,
 };
@@ -177,6 +190,8 @@ function sanitizeChrome(raw: unknown): ChromeState {
     return {
       left: { ...base.left },
       right: { ...base.right },
+      minimap: { ...base.minimap },
+      inspector: { ...base.inspector },
       bottom: { ...base.bottom },
       opacity: base.opacity,
     };
@@ -185,6 +200,12 @@ function sanitizeChrome(raw: unknown): ChromeState {
   const left = (r.left ?? {}) as Record<string, unknown>;
   const right = (r.right ?? {}) as Record<string, unknown>;
   const bottom = (r.bottom ?? {}) as Record<string, unknown>;
+  const minimapRaw = (r.minimap ?? {}) as Record<string, unknown>;
+  const inspectorRaw = (r.inspector ?? {}) as Record<string, unknown>;
+  // 迁移：旧版 right.collapsed 表示整栏收起 → 两个 tool 都收起；
+  // 旧版 right.minimapCollapsed 表示栏内鸟瞰图收起。
+  const legacyRightCollapsed = right.collapsed === true;
+  const boolOr = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
   return {
     left: {
       width: Math.min(600, Math.max(160, num(left.width, base.left.width))),
@@ -193,8 +214,12 @@ function sanitizeChrome(raw: unknown): ChromeState {
     },
     right: {
       width: Math.min(520, Math.max(160, num(right.width, base.right.width))),
-      collapsed: right.collapsed === true,
-      minimapCollapsed: right.minimapCollapsed === true,
+    },
+    minimap: {
+      collapsed: boolOr(minimapRaw.collapsed, boolOr(right.minimapCollapsed, legacyRightCollapsed)),
+    },
+    inspector: {
+      collapsed: boolOr(inspectorRaw.collapsed, legacyRightCollapsed),
     },
     bottom: {
       height: Math.min(560, Math.max(96, num(bottom.height, base.bottom.height))),

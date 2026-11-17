@@ -1,4 +1,4 @@
-// shell/LeftPanel.tsx —— 左栏三 tab（结构|组件|脚本）；可折叠为图标轨
+// shell/LeftPanel.tsx —— 左 dock 的 tool（结构|组件|脚本）；折叠由 LeftDock 渲染 64×64 图标
 import { LayoutList } from 'lucide-react';
 import { TreeView } from '@/views/tree/TreeView';
 import { PaletteView } from '@/views/palette/PaletteView';
@@ -12,19 +12,17 @@ const TABS = SHELL_CONFIG.left.tabs;
 export function LeftPanel() {
   const chrome = useDesigner((s) => s.chrome.left);
   const tab = TABS.some((t) => t.id === chrome.activeTab) ? chrome.activeTab : TABS[0].id;
-
-  if (chrome.collapsed) {
-    return (
-      <aside className="panel rail">
-        <button className="rail-tile" title="展开左栏（结构/组件/脚本）" onClick={() => toggleChromeCollapsed('left')}>
-          <LayoutList size={22} />
-          <span>结构</span>
-        </button>
-      </aside>
-    );
-  }
   return (
-    <aside className="panel">
+    <aside className="panel tool-panel">
+      <div className="tool-title">
+        <span className="lbl">
+          <LayoutList size={13} />
+          工具
+        </span>
+        <button className="panel-collapse" title="收起为 64×64 图标" onClick={() => toggleChromeCollapsed('left')}>
+          ‹
+        </button>
+      </div>
       <div className="seg-tabs">
         {TABS.map((t) => (
           <button
@@ -35,9 +33,6 @@ export function LeftPanel() {
             {t.label}
           </button>
         ))}
-        <button className="seg-collapse" title="收起左栏" onClick={() => toggleChromeCollapsed('left')}>
-          ‹
-        </button>
       </div>
       <div className="left-body">
         {tab === 'tree' && <TreeView />}

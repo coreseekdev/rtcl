@@ -46,13 +46,21 @@ export const SHELL_CONFIG: ShellConfig = {
 /** 折叠后的图标瓦片尺寸（CDE 传统：64×64 icon tile） */
 export const RAIL = 64;
 
-/** chrome 状态 → CSS 变量（App 注入；拖拽/折叠即改变量）。 */
+/** chrome 状态 → CSS 变量（App 注入；画布全屏，dock 浮动在画布上）。 */
 export function shellCssVars(cfg: ShellConfig, chrome: ChromeState): Record<string, string> {
+  const rightCollapsed = chrome.minimap.collapsed && chrome.inspector.collapsed;
+  const leftW = chrome.left.collapsed ? RAIL : chrome.left.width;
+  const rightW = rightCollapsed ? RAIL : chrome.right.width;
+  const bottomH = chrome.bottom.collapsed ? RAIL : chrome.bottom.height;
+  const bottomOffset = chrome.bottom.collapsed ? 8 : bottomH + 16;
   return {
     '--shell-topbar': `${cfg.topbar}px`,
-    '--shell-left': `${chrome.left.collapsed ? RAIL : chrome.left.width}px`,
-    '--shell-right': `${chrome.right.collapsed ? RAIL : chrome.right.width}px`,
-    '--shell-bottom': `${chrome.bottom.collapsed ? 48 : chrome.bottom.height}px`,
+    '--left-dock': `${leftW}px`,
+    '--right-dock': `${rightW}px`,
+    '--bottom-dock': `${bottomH}px`,
+    '--dock-bottom-offset': `${bottomOffset}px`,
+    '--hud-bottom': `${chrome.bottom.collapsed ? 16 : bottomH + 16}px`,
+    '--free-left': `${leftW + 16}px`,
     '--chrome-alpha': String(chrome.opacity),
   };
 }

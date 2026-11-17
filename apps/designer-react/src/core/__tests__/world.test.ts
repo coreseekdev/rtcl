@@ -97,7 +97,8 @@ describe('bundle.json', () => {
     expect(b.world.surfaces['.s']).toEqual({ x: 0, y: 8, w: 104, h: 104 });
     expect(b.chrome.left.width).toBe(600); // clamp
     expect(b.chrome.bottom.height).toBe(224);
-    expect(b.chrome.right.minimapCollapsed).toBe(false);
+    expect(b.chrome.minimap.collapsed).toBe(false);
+    expect(b.chrome.inspector.collapsed).toBe(false);
     expect(b.chrome.opacity).toBe(1); // 默认
   });
 
@@ -106,6 +107,13 @@ describe('bundle.json', () => {
     const hi = parseBundle(JSON.stringify({ chrome: { opacity: 9 } }));
     expect(lo.chrome.opacity).toBe(0.5);
     expect(hi.chrome.opacity).toBe(1);
+  });
+
+  it('parseBundle：旧 right.collapsed 迁移为鸟瞰图/监视器双收起', () => {
+    const b = parseBundle(JSON.stringify({ chrome: { right: { collapsed: true, width: 200 } } }));
+    expect(b.chrome.right.width).toBe(200);
+    expect(b.chrome.minimap.collapsed).toBe(true);
+    expect(b.chrome.inspector.collapsed).toBe(true);
   });
 
   it('serializeBundle：画框按网格归一化后写回', () => {

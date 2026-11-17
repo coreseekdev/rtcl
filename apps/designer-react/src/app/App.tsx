@@ -1,14 +1,13 @@
-// app/App.tsx —— 四栏壳 + 全局快捷键（Delete/Esc/Ctrl+Z）
+// app/App.tsx —— 全屏 World 画布 + 浮动 dock（CDE）+ 全局快捷键
 // CQRS：本组件只读 store + 发命令；不持有领域状态。
 
 import { useEffect } from 'react';
 import { boot, useDesigner, deleteSelected, undo, redo, cancelInsert } from '@/store/designer-store';
 import { SHELL_CONFIG, shellCssVars } from './shell.config';
 import { Topbar } from './shell/Topbar';
-import { LeftPanel } from './shell/LeftPanel';
 import { CenterStage } from './shell/CenterStage';
-import { RightPanel } from './shell/RightPanel';
-import { BottomPanel } from './shell/BottomPanel';
+import { RightDock } from './shell/RightPanel';
+import { LeftDock, BottomDock } from './shell/Docks';
 import { Splitter } from './shell/Splitter';
 
 export default function App() {
@@ -48,13 +47,12 @@ export default function App() {
 
   return (
     <div className="shell" style={shellCssVars(SHELL_CONFIG, chrome) as React.CSSProperties}>
+      {/* World 画布铺满全屏；以下 chrome 全部浮在画布之上 */}
+      <CenterStage />
       <Topbar />
-      <main className="shell-main">
-        <LeftPanel />
-        <CenterStage />
-        <RightPanel />
-      </main>
-      <BottomPanel />
+      <LeftDock />
+      <RightDock />
+      <BottomDock />
       <Splitter which="left" />
       <Splitter which="right" />
       <Splitter which="bottom" />

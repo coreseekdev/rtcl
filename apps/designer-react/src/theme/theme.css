@@ -56,20 +56,63 @@ body {
 }
 button { font-family: inherit; background: none; border: none; cursor: pointer; color: inherit; }
 
-/* ---------------- 壳层骨架（与旧版同尺寸） ---------------- */
+/* ---------------- 壳层骨架：全屏 World + 浮动 dock（CDE） ---------------- */
 .shell {
+  position: relative;
   height: 100%;
-  display: grid;
-  /* R6 自举：壳层尺寸由 shell.config.ts 注入的变量驱动 */
-  grid-template-rows: var(--shell-topbar, 46px) 1fr var(--shell-bottom, 190px);
+  overflow: hidden;
+  background: var(--bg);
 }
-.shell-main {
-  display: grid;
-  grid-template-columns: var(--shell-left, 308px) 1fr var(--shell-right, 204px);
-  gap: 8px;
-  padding: 8px;
-  min-height: 0;
+/* 画布铺满全屏（chrome 浮在上面） */
+.center {
+  position: absolute; inset: 0;
+  display: flex; min-width: 0; min-height: 0;
 }
+.stage-scroll { position: absolute; inset: 0; overflow: hidden; }
+
+/* 浮动 dock：容器不拦截画布事件，只有 tool 本体可交互 */
+.dock {
+  position: absolute; z-index: 20;
+  display: flex; flex-direction: column; gap: 8px;
+  pointer-events: none;
+}
+.dock > * { pointer-events: auto; }
+.dock-left {
+  left: 8px; top: calc(var(--shell-topbar, 48px) + 8px);
+  bottom: var(--dock-bottom-offset, 8px);
+}
+.dock-right {
+  right: 8px; top: calc(var(--shell-topbar, 48px) + 8px);
+  bottom: var(--dock-bottom-offset, 8px);
+}
+.dock-bottom {
+  left: 8px; right: 8px; bottom: 8px;
+  height: var(--bottom-dock, 224px);
+  flex-direction: row;
+}
+/* 折叠：底部 tool 缩为居中 64×64 图标 */
+.dock-bottom.collapsed {
+  left: 50%; right: auto; transform: translateX(-50%);
+  width: 64px; height: 64px;
+}
+
+/* tool 卡片（左/右/底通用） */
+.tool-panel { flex: 1; min-height: 0; }
+.tool-title {
+  display: flex; align-items: center; justify-content: space-between;
+  height: 30px; padding: 0 4px 0 10px; flex: none;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px; color: var(--muted);
+}
+.tool-title .lbl { display: flex; align-items: center; gap: 6px; }
+.minimap-tool { flex: 0 0 auto; }
+.inspector-tool { flex: 1; min-height: 0; }
+.tool-icon {
+  width: 64px; height: 64px; flex: none;
+  align-items: center; justify-content: center; gap: 5px;
+  font-size: 10px; color: var(--muted);
+}
+.tool-icon:hover { background: var(--hover); color: var(--text); }
 .panel {
   /* 工具面板透明度（CDE 式可调；文字保持不透明） */
   background: color-mix(in srgb, var(--panel) calc(var(--chrome-alpha, 1) * 100%), transparent);
@@ -81,18 +124,6 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   overflow: hidden;
 }
 
-/* 折叠后的 64×64 图标瓦片（CDE 传统） */
-.panel.rail { align-items: center; padding: 8px 0; }
-.rail-tile {
-  width: 100%; max-width: 64px; height: 64px;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
-  border-radius: 8px; font-size: 10px; color: var(--muted);
-}
-.rail-tile:hover { background: var(--hover); color: var(--text); }
-.rail-tile.horizontal {
-  width: auto; height: 40px; padding: 0 12px;
-  flex-direction: row; gap: 8px; font-size: 11px;
-}
 
 .panel-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -111,25 +142,28 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 }
 .seg-collapse:hover { background: var(--hover); color: var(--text); }
 
-/* 面板分隔条（拖拽调整；Alt 细档） */
-.shell { position: relative; }
-.splitter { position: absolute; z-index: 30; background: transparent; }
+/* 浮动 dock 分隔条（拖拽调整；Alt 细档） */
+.splitter { position: absolute; z-index: 25; background: transparent; }
 .splitter:hover, .splitter:active { background: rgba(43, 108, 184, 0.22); }
 .splitter.left {
-  top: var(--shell-topbar); bottom: var(--shell-bottom);
-  left: calc(var(--shell-left) + 5px); width: 6px; cursor: col-resize;
+  top: calc(var(--shell-topbar, 48px) + 8px); bottom: var(--dock-bottom-offset, 8px);
+  left: calc(8px + var(--left-dock, 320px) - 3px); width: 6px; cursor: col-resize;
 }
 .splitter.right {
-  top: var(--shell-topbar); bottom: var(--shell-bottom);
-  right: calc(var(--shell-right) + 5px); width: 6px; cursor: col-resize;
+  top: calc(var(--shell-topbar, 48px) + 8px); bottom: var(--dock-bottom-offset, 8px);
+  right: calc(8px + var(--right-dock, 192px) - 3px); width: 6px; cursor: col-resize;
 }
 .splitter.bottom {
-  left: 0; right: 0; height: 6px;
-  bottom: calc(var(--shell-bottom) - 3px); cursor: row-resize;
+  left: calc(8px + var(--left-dock, 320px) + 8px);
+  right: calc(8px + var(--right-dock, 192px) + 8px);
+  height: 6px;
+  bottom: calc(8px + var(--bottom-dock, 224px) - 3px); cursor: row-resize;
 }
 
 /* 顶栏 */
 .topbar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 30;
+  height: var(--shell-topbar, 48px);
   display: flex; align-items: center; justify-content: space-between;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
@@ -277,10 +311,11 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 }
 .script-input:focus { background: #fff; }
 
-/* 中央画布 */
-.center { min-width: 0; min-height: 0; display: flex; }
-.stage-scroll { flex: 1; position: relative; overflow: hidden; }
-.stage-label { position: absolute; top: 12px; left: 14px; font-size: 11px; color: var(--muted); z-index: 5; pointer-events: none; }
+/* 中央画布（全屏；标签避开浮动 dock） */
+.stage-label {
+  position: absolute; top: calc(var(--shell-topbar, 48px) + 10px); left: 14px;
+  font-size: 11px; color: var(--muted); z-index: 12; pointer-events: none;
+}
 .stage-label b { color: var(--text); font-weight: 600; margin-right: 6px; }
 .stage-viewport {
   position: absolute; inset: 0; overflow: hidden;
@@ -322,9 +357,12 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .surface-frame-head .sfh-title { overflow: hidden; text-overflow: ellipsis; }
 .surface-frame-head .sfh-path { color: #9fb6d4; flex: none; }
 .surface-frame-head .sfh-sel { color: #e7c46a; flex: none; }
-/* HUD：缩放/适配 + minimap */
+/* HUD：缩放/适配（避开右/底浮动 dock） */
 .stage-hud {
-  position: absolute; right: 12px; bottom: 12px; z-index: 8;
+  position: absolute;
+  right: calc(var(--right-dock, 192px) + 16px);
+  bottom: var(--hud-bottom, 16px);
+  z-index: 12;
   display: flex; gap: 4px; align-items: center;
   background: rgba(30, 33, 30, 0.86); color: #dfe3dd;
   border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px;
@@ -333,15 +371,6 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .stage-hud button { width: 22px; height: 22px; border-radius: 6px; color: #dfe3dd; font-size: 12px; }
 .stage-hud button:hover { background: rgba(255, 255, 255, 0.14); }
 .stage-hud .zoom-val { min-width: 42px; text-align: center; }
-.stage-minimap {
-  position: absolute; right: 12px; bottom: 46px; z-index: 8;
-  width: 168px; height: 104px; overflow: hidden;
-  background: rgba(30, 33, 30, 0.86);
-  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px;
-}
-.stage-minimap .mm-frame { position: absolute; background: rgba(255, 255, 255, 0.16); border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 1px; }
-.stage-minimap .mm-frame.on { background: rgba(122, 167, 216, 0.35); border-color: #7aa7d8; }
-.stage-minimap .mm-view { position: absolute; border: 1px solid #7aa7d8; background: rgba(122, 167, 216, 0.12); }
 .sel-name {
   position: absolute; top: -16px; left: -1px;
   background: #2b6cb8; color: #fff;
@@ -360,19 +389,6 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 /* 右栏检视器 */
 .right-body { flex: 1; overflow: auto; padding: 10px; }
 
-/* 右栏 tool：鸟瞰图（CDE 工具面板：标题 + 折叠） */
-.tool {
-  border: 1px solid var(--border); border-radius: 8px;
-  margin-bottom: 8px; overflow: hidden;
-  background: color-mix(in srgb, var(--panel) calc(var(--chrome-alpha, 1) * 100%), transparent);
-}
-.tool-head {
-  display: flex; align-items: center; justify-content: space-between;
-  height: 26px; padding: 0 4px 0 8px;
-  border-bottom: 1px solid var(--border);
-  font-size: 10px; color: var(--muted);
-}
-.tool-head .lbl { display: flex; align-items: center; gap: 6px; }
 .minimap-body {
   position: relative; height: 118px; margin: 6px;
   background: #494c47; border-radius: 6px; overflow: hidden;
@@ -385,12 +401,6 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .minimap-body .mm-frame.on { background: rgba(122, 167, 216, 0.35); border-color: #7aa7d8; }
 .minimap-body .mm-view { position: absolute; border: 1px solid #7aa7d8; background: rgba(122, 167, 216, 0.12); }
 .mm-empty { position: absolute; inset: 0; display: grid; place-items: center; font-size: 10px; color: #9aa39a; }
-.tool-strip { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; }
-.tool-strip button {
-  width: 100%; height: 30px; display: flex; align-items: center; gap: 6px;
-  padding: 0 10px; font-size: 10px; color: var(--muted);
-}
-.tool-strip button:hover { background: var(--hover); color: var(--text); }
 .insp-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 .insp-sel-hint { font-size: 10px; color: var(--muted); font-family: var(--mono); margin-bottom: 6px; }
 .empty-note { font-size: 10px; color: var(--muted); line-height: 1.6; margin-bottom: 8px; }
@@ -398,11 +408,6 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 /* 底栏 */
 .bottom-panel { padding: 0; }
 .tl-head-right { display: flex; align-items: center; gap: 6px; }
-.bottom-panel.collapsed {
-  flex-direction: row; align-items: center; gap: 8px;
-  padding: 0 8px; min-height: 0;
-}
-.bottom-panel.collapsed .tl-filter { margin-left: auto; }
 .tl-head {
   display: flex; align-items: center; justify-content: space-between;
   height: 30px; border-bottom: 1px solid var(--border);

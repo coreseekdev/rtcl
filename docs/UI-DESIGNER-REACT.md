@@ -253,13 +253,17 @@ Chrome 152 无 `drawElement`，故不引入依赖，保留渲染器替换位）�
 - Chrome 默认尺寸对齐 32 网格：左 320 / 右 192 / 底 224；旧 bundle
   保留用户已存尺寸。
 
-**Chrome 布局**（`app/shell/*`）：左右栏/底栏分隔条拖拽（32px 吸附，
-Alt 16px）；折叠遵循 CDE 传统——左右栏收为 **64×64 图标瓦片**
-（icon + 标签），底栏收为 48px 横条瓦片；工具面板透明度 50–100%
-可调（Topbar「面板」滑杆，存 bundle.chrome.opacity，文字保持不透明）；
-右栏顶部是**鸟瞰图 tool**（标题栏 + 折叠，点击/拖拽定位相机，位于
-检视器上方），尺寸/折叠/tab 全部进 bundle.chrome，刷新恢复；Topbar 48px 固定，Agent
-按钮显示 ready/loading/error 状态点，点击复制 Agent 词表。
+**Chrome 布局**（`app/shell/*`）：World 画布**铺满全屏**（`.center`
+inset 0），Topbar 与所有 tool 都浮在画布上（dock 容器 pointer-events:
+none，仅 tool 本体可交互）。左 dock = 结构/组件/脚本 tool；右 dock =
+**鸟瞰图 + 属性监视器两个平级 tool**（各自标题栏/折叠，互不嵌套）；
+底 dock = 代码/布局/连线 tool。任一 tool 折叠即渲染 **64×64 图标
+瓦片**（icon + 标签；底部居中、左右 dock 顶部），不是 rail 条；dock
+宽/高/折叠态/透明度全部进 bundle.chrome，刷新恢复。工具面板透明度
+50–100%（Topbar「面板」滑杆），背景 color-mix 半透明、文字不透明，
+画布从面板后透出。分隔条拖拽（32px 吸附，Alt 16px）；HUD 与画布
+标签按 dock 尺寸自动避让。Topbar 48px 固定，Agent 按钮显示
+ready/loading/error 状态点，点击复制 Agent 词表。
 
 **测试**：`core/__tests__/world.test.ts`（snap/normalize/对账/包围盒/
 相机互逆/zoomAt/bundle 容错与迁移/序列化），共 28 例全绿。

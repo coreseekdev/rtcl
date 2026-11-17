@@ -1,5 +1,5 @@
-// app/shell/BottomPanel.tsx —— 底栏（代码 | 布局模式 | 事件连线）；可折叠
-import { Terminal } from 'lucide-react';
+// app/shell/BottomPanel.tsx —— 底 dock 的 tool（代码 | 布局模式 | 事件连线）
+// 折叠由 BottomDock 渲染 64×64 图标。
 import { CodeView } from '@/views/code/CodeView';
 import { LayoutView } from '@/views/layout/LayoutView';
 import { WireView } from '@/views/wire/WireView';
@@ -12,20 +12,8 @@ const TABS = SHELL_CONFIG.bottom.tabs;
 export function BottomPanel() {
   const chrome = useDesigner((s) => s.chrome.bottom);
   const tab = TABS.some((t) => t.id === chrome.activeTab) ? chrome.activeTab : TABS[0].id;
-
-  if (chrome.collapsed) {
-    return (
-      <footer className="panel bottom-panel collapsed">
-        <button className="rail-tile horizontal" title="展开底栏（代码/布局/连线）" onClick={() => toggleChromeCollapsed('bottom')}>
-          <Terminal size={18} />
-          <span>{TABS.find((t) => t.id === tab)?.label ?? '代码'}</span>
-        </button>
-        <span className="tl-filter">已收起</span>
-      </footer>
-    );
-  }
   return (
-    <footer className="panel bottom-panel">
+    <footer className="panel tool-panel bottom-panel">
       <div className="tl-head">
         <div className="seg-tabs">
           {TABS.map((t) => (
@@ -40,7 +28,7 @@ export function BottomPanel() {
         </div>
         <div className="tl-head-right">
           <span className="tl-filter">CQRS · R3</span>
-          <button className="panel-collapse" title="收起底栏" onClick={() => toggleChromeCollapsed('bottom')}>
+          <button className="panel-collapse" title="收起为 64×64 图标" onClick={() => toggleChromeCollapsed('bottom')}>
             ⌄
           </button>
         </div>

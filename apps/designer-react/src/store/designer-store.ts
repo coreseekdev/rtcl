@@ -122,6 +122,8 @@ let world: WorldState = defaultWorld();
 let chrome: ChromeState = {
   left: { ...DEFAULT_CHROME.left },
   right: { ...DEFAULT_CHROME.right },
+  minimap: { ...DEFAULT_CHROME.minimap },
+  inspector: { ...DEFAULT_CHROME.inspector },
   bottom: { ...DEFAULT_CHROME.bottom },
   opacity: DEFAULT_CHROME.opacity,
 };
@@ -309,9 +311,8 @@ export function setChromeSize(which: 'left' | 'right' | 'bottom', size: number) 
   schedulePersist();
 }
 
-export function toggleChromeCollapsed(which: 'left' | 'right' | 'bottom') {
+export function toggleChromeCollapsed(which: 'left' | 'bottom') {
   if (which === 'left') chrome = { ...chrome, left: { ...chrome.left, collapsed: !chrome.left.collapsed } };
-  else if (which === 'right') chrome = { ...chrome, right: { ...chrome.right, collapsed: !chrome.right.collapsed } };
   else chrome = { ...chrome, bottom: { ...chrome.bottom, collapsed: !chrome.bottom.collapsed } };
   bump();
   schedulePersist();
@@ -331,9 +332,9 @@ export function setChromeOpacity(v: number) {
   schedulePersist();
 }
 
-/** 右侧「鸟瞰图」工具折叠（CDE 工具面板语义）。 */
-export function toggleMinimapCollapsed() {
-  chrome = { ...chrome, right: { ...chrome.right, minimapCollapsed: !chrome.right.minimapCollapsed } };
+/** 右 dock 的独立 tool 折叠（鸟瞰图 / 属性监视器平级）。 */
+export function toggleToolCollapsed(tool: 'minimap' | 'inspector') {
+  chrome = { ...chrome, [tool]: { collapsed: !chrome[tool].collapsed } };
   bump();
   schedulePersist();
 }
@@ -491,6 +492,8 @@ export function resetToDemo() {
   chrome = {
     left: { ...DEFAULT_CHROME.left },
     right: { ...DEFAULT_CHROME.right },
+    minimap: { ...DEFAULT_CHROME.minimap },
+    inspector: { ...DEFAULT_CHROME.inspector },
     bottom: { ...DEFAULT_CHROME.bottom },
     opacity: DEFAULT_CHROME.opacity,
   };

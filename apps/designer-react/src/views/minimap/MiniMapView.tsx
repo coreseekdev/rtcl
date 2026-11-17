@@ -1,19 +1,17 @@
-// views/minimap/MiniMapView.tsx —— 鸟瞰图 tool（右栏，检视器上方）
+// views/minimap/MiniMapView.tsx —— 鸟瞰图 tool（右 dock，与属性监视器平级）
 //
-// CDE 工具面板语义：标题栏 + 可折叠；内容为世界画框缩略图 + 当前视口
-// 框，点击/拖拽定位相机。画布内的浮动 minimap 已移到这里（tool 而非
-// 覆盖层），保证画布本体不被遮挡。
+// CDE 工具面板语义：独立标题栏 + 折叠按钮；内容为世界画框缩略图 +
+// 当前视口框，点击/拖拽定位相机。折叠由 RightDock 渲染 64×64 图标。
 
 import { useEffect, useRef, useState } from 'react';
 import { Map as MapIcon } from 'lucide-react';
 import { contentBounds, screenToWorld } from '@/core/world';
-import { getState, setCamera, toggleMinimapCollapsed, useDesigner } from '@/store/designer-store';
+import { getState, setCamera, toggleToolCollapsed, useDesigner } from '@/store/designer-store';
 
 export function MiniMapView() {
   const world = useDesigner((s) => s.world);
   const viewport = useDesigner((s) => s.viewport);
   const selected = useDesigner((s) => s.selected);
-  const collapsed = useDesigner((s) => s.chrome.right.minimapCollapsed);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
 
@@ -24,18 +22,7 @@ export function MiniMapView() {
     ro.observe(el);
     setSize({ w: el.clientWidth, h: el.clientHeight });
     return () => ro.disconnect();
-  }, [collapsed]);
-
-  if (collapsed) {
-    return (
-      <div className="tool-strip">
-        <button title="展开鸟瞰图" onClick={toggleMinimapCollapsed}>
-          <MapIcon size={13} />
-          <span>鸟瞰图</span>
-        </button>
-      </div>
-    );
-  }
+  }, []);
 
   const b = contentBounds(world.surfaces);
   const W = size.w;
@@ -90,14 +77,14 @@ export function MiniMapView() {
   };
 
   return (
-    <div className="tool">
-      <div className="tool-head">
+    <section className="panel tool-panel minimap-tool">
+      <div className="tool-title">
         <span className="lbl">
           <MapIcon size={13} />
           鸟瞰图
         </span>
-        <button className="panel-collapse" title="收起鸟瞰图" onClick={toggleMinimapCollapsed}>
-          ⌃
+        <button className="panel-collapse" title="收起为 64×64 图标" onClick={() => toggleToolCollapsed('minimap')}>
+          ›
         </button>
       </div>
       <div className="minimap-body" ref={bodyRef} title="点击/拖拽定位画布" onPointerDown={onPointerDown}>
@@ -121,6 +108,6 @@ export function MiniMapView() {
           <div className="mm-empty">画布为空</div>
         )}
       </div>
-    </div>
+    </section>
   );
 }

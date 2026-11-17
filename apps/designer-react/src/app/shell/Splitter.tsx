@@ -6,8 +6,9 @@ import { snap } from '@/core/world';
 
 export function Splitter({ which }: { which: 'left' | 'right' | 'bottom' }) {
   const chrome = useDesigner((s) => s.chrome);
+  const rightCollapsed = chrome.minimap.collapsed && chrome.inspector.collapsed;
   const collapsed =
-    which === 'left' ? chrome.left.collapsed : which === 'right' ? chrome.right.collapsed : chrome.bottom.collapsed;
+    which === 'left' ? chrome.left.collapsed : which === 'right' ? rightCollapsed : chrome.bottom.collapsed;
   if (collapsed) return null;
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {

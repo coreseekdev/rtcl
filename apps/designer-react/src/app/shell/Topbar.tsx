@@ -1,6 +1,6 @@
 // app/shell/Topbar.tsx —— CDE 顶栏：全局 bar + 工作区切换 + 缩放条 + 统一菜单
 import { useRef, useState } from 'react';
-import { LayoutGrid, Maximize2, Menu, Minus, MousePointer2, Plus } from 'lucide-react';
+import { Maximize2, Menu, Minus, MousePointer2, Plus } from 'lucide-react';
 import { AgentPanel } from './AgentPanel';
 import {
   useDesigner,
@@ -171,9 +171,44 @@ export function Topbar() {
           <button onClick={() => resetZoom()} title="100%" className="zoom-one">
             1:1
           </button>
-          <button onClick={() => arrangeSurfaceIcons()} title="排列最小化窗口图标（CDE 桌面）">
-            <LayoutGrid size={13} />
-          </button>
+          <div style={{ position: 'relative' }}>
+            <button
+              className={'tb-color-swatch' + (colorOpen ? ' on' : '')}
+              style={{ background: world.bg }}
+              title={`画布背景色 ${world.bg}（点击选择）`}
+              onClick={() => setColorOpen((v) => !v)}
+            />
+            {colorOpen && (
+              <>
+                <div className="tb-color-backdrop" onPointerDown={() => setColorOpen(false)} />
+                <div className="tb-color-pop">
+                  <div className="tb-color-head">
+                    画布背景色 <b>{world.bg}</b>
+                  </div>
+                  <div className="tb-color-label">常用色</div>
+                  <div className="tb-color-grid">
+                    {COLOR_PRESETS.map((c) => (
+                      <button
+                        key={c}
+                        className={'tb-color-cell' + (world.bg === c ? ' on' : '')}
+                        style={{ background: c }}
+                        title={c}
+                        onClick={() => setWorldBg(c)}
+                      />
+                    ))}
+                  </div>
+                  <div className="tb-color-sep" />
+                  <label className="tb-color-custom">
+                    <span>自定义…（标准色盘）</span>
+                    <input type="color" value={world.bg} onChange={(e) => setWorldBg(e.target.value)} />
+                  </label>
+                  <button className="tb-color-reset" onClick={() => setWorldBg('#494c47')}>
+                    恢复默认深灰
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         {/* 统一 CDE 菜单（仅图标） */}
@@ -263,6 +298,15 @@ export function Topbar() {
                 >
                   重置工具窗口布局
                 </button>
+                <button
+                  className="tb-menu-item"
+                  onClick={() => {
+                    close();
+                    arrangeSurfaceIcons();
+                  }}
+                >
+                  排列最小化窗口图标（CDE 桌面）
+                </button>
 
                 <div className="tb-menu-sep" />
                 <div className="tb-menu-label">工具</div>
@@ -301,47 +345,6 @@ export function Topbar() {
                   }}
                 >
                   重置为演示（清空本地存档并重载）
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* 画布背景色：单按钮 → 标准颜色选择 panel（常用色 | 色盘） */}
-        <div style={{ position: 'relative' }}>
-          <button
-            className={'tb-color-btn' + (colorOpen ? ' on' : '')}
-            title={`画布背景色 ${world.bg}`}
-            onClick={() => setColorOpen((v) => !v)}
-          >
-            <span className="tb-color-dot" style={{ background: world.bg }} />
-          </button>
-          {colorOpen && (
-            <>
-              <div className="tb-color-backdrop" onPointerDown={() => setColorOpen(false)} />
-              <div className="tb-color-pop">
-                <div className="tb-color-head">
-                  画布背景色 <b>{world.bg}</b>
-                </div>
-                <div className="tb-color-label">常用色</div>
-                <div className="tb-color-grid">
-                  {COLOR_PRESETS.map((c) => (
-                    <button
-                      key={c}
-                      className={'tb-color-cell' + (world.bg === c ? ' on' : '')}
-                      style={{ background: c }}
-                      title={c}
-                      onClick={() => setWorldBg(c)}
-                    />
-                  ))}
-                </div>
-                <div className="tb-color-sep" />
-                <label className="tb-color-custom">
-                  <span>自定义…（标准色盘）</span>
-                  <input type="color" value={world.bg} onChange={(e) => setWorldBg(e.target.value)} />
-                </label>
-                <button className="tb-color-reset" onClick={() => setWorldBg('#494c47')}>
-                  恢复默认深灰
                 </button>
               </div>
             </>

@@ -1,0 +1,130 @@
+# 设计器工程化：React + shadcn + CQRS（R 线契约草案 v0）
+
+状态：草案（2026-11-17）。分支 `ui/designer-react`（自 `ui/designer` @7fb0f6e）。
+前置：docs/UI-DESIGNER.md（IR/四视图契约）、docs/UI-DSL.md（op 协议）、
+docs/UI-GENUI-PACKS.md（catalog/pack 词表）。目标：把 vanilla JS 设计器
+工程化为可维护、可扩展、可导出的应用，UI 观感**保持不变**（studio 风格）。
+
+## 1. 选型裁决
+
+| 决策 | 选择 | 理由 |
+|---|---|---|
+| UI 技术 | **React 18 + TypeScript + Vite + Tailwind + shadcn 风格组件（vendored 源码）** | 目标"导出为普通 react shadcn 项目"要求组件 1:1 映射；shadcn 是 copy-paste 源码，可完全主题化到 studio 观感 |
+| 否决 | Jupyter Lumino | vanilla TS 壳层/停靠工具包，无组件化收益，且把导出目标推远；Lumino 的 DataGrid/停靠留给远期"科研壳层" |
+| 命令核 | **纯 TS core（写侧）**：命令注册表 + Model + 校验 + undo，零 DOM/React 依赖，vitest 单测 | 行表/UTF-8/splice 是已验证的 JS 资产，不重写进 Tcl |
+| AI 面 | **同一命令词表的 rtcl Tcl 扩展包** `designer::*`（wasm 内执行，经宿主桥调 JS core） | 满足"自定义 cmd 作为 rtcl 扩展包"；Agent 仍以 Tcl 为工作语言（既有 Gen UI 叙事） |
+| 画布 | 复用现有 `ui-runtime.js`（op 渲染器）+ 选中覆盖层 | 零重写，op 协议不变 |
+| 样式 | studio token → shadcn CSS 变量映射（见 §5） | 观感不变；组件化后统一从 `theme.css` 取值 |
+
+## 2. CQRS 架构
+
+```
+┌────────────────────────────────────────────────────────────┐
+│ UI（React + shadcn）——只做两件事：render(state) + dispatch(cmd)│
+│  Shell: Topbar / LeftPanel(树|代码|组件|脚本) / Canvas /      │
+│         RightPanel(检视器) / BottomPanel(布局|连线)          │
+├────────────────────────────────────────────────────────────┤
+│ Command Core（写侧，纯 TS，src/core/）                       │
+│  命令注册表（分组 + 参数 schema + 描述 + 事件）              │
+│  dispatch(cmd, args) → 校验 → Model 变更 → change 事件      │
+│  命令组：surface.* widget.* layout.* wire.* project.*       │
+│         selection.* history.*                              │
+├────────────────────────────────────────────────────────────┤
+│ Model（唯一事实源，src/core/model.ts）                       │
+│  行表 lines[] + 记录（span/argv/分类）+ widget 树 +          │
+│  selection + undo/redo 栈 + catalog 快照                    │
+│  每次变更 → RuntimeBridge 投影（op 批次 → ui-runtime 活画布）│
+├────────────────────────────────────────────────────────────┤
+│ 桥接层（src/core/bridge.ts）                                 │
+│  wasm rtcl：design_load（tcl→IR）/ exec / catalog_json      │
+│  Tcl 扩展包 designer::* → __designer_cmd(JSON) → JS dispatch│
+│  Agent 面：window.designer.invoke + 命令目录（JSON Schema + │
+│  prompt 片段）                                              │
+└────────────────────────────────────────────────────────────┘
+```
+
+纪律（沿用 UI-DESIGNER 契约）：
+
+- **UI 不可变 Model 直写**：一切变更走 dispatch；React 仅订阅。
+- **命令原子性**：一条命令 = 校验 + Model 变更 + op 投影 + 事件，
+  失败不落地（保持 I1/I2 行表不变量）。
+- **命令目录 = IR 词表**：catalog 元数据（分组/schema/描述）即
+  Agent 词表与导出器的输入（"扩展包被视为 IR"的落点）。
+
+## 3. 命令词表 v0（分组）
+
+```
+surface.create  {title}                    新窗体（.sN 自动编号）
+surface.rename  {path, title}
+widget.create   {parent, kind, props?}     调色板插入
+widget.setProp  {path, opt, value}         检视器/布局编辑
+widget.delete   {path}
+widget.move     {path, dir}                兄弟序上移/下移（子树块）
+widget.reparent {path, parent, before?}    树 DnD（路径整树重命名）
+wire.add        {path, event, handler}     事件边（ui::on 行 + Tcl 注册）
+selection.set   {path|null}
+history.undo / history.redo
+project.load    {script}                   capture→IR 重投影
+project.serialize → string                 导出 .tcl（行表 join）
+project.export  {target: "react-shadcn"}   R5：生成独立 React 项目
+```
+
+每个命令：`{name, group, description, args(JSON Schema), apply(model,args),
+events: ["model.changed"]}`；`designer.catalog` 导出全量目录。
+
+## 4. 目录结构（apps/designer-react/）
+
+```
+package.json vite.config.ts tsconfig.json index.html
+scripts/sync-wasm.sh          # crates/rtcl-wasm/pkg → public/pkg
+src/main.tsx  src/app/App.tsx
+src/app/shell/{Topbar,LeftPanel,CenterStage,RightPanel,BottomPanel}.tsx
+src/ui/                       # shadcn 风格原语（vendored：button/input/
+                              # textarea/select/checkbox/slider/tabs/card/
+                              # table/separator/dropdown-menu/tooltip）
+src/theme/theme.css           # studio token → shadcn 变量
+src/core/{model,commands,catalog,bridge,undo,types}.ts
+src/core/__tests__/           # vitest：命令/不变量/undo/DnD
+src/views/{tree,canvas,code,inspector,palette,layout,wire}/*.tsx
+src/store/designer-store.ts   # useSyncExternalStore
+public/pkg/                   # wasm（脚本生成，gitignore）
+```
+
+## 5. 视觉基线映射（studio → shadcn 变量）
+
+| studio token | shadcn 变量 | 值 |
+|---|---|---|
+| --bg | --background | #f3f5f2 |
+| --panel | --card / --popover | #fbfdfa |
+| --border / --border-d | --border / --input | #e4e6e3 / #d8dad7 |
+| --text | --foreground | #292b28 |
+| --muted | --muted-foreground | #8b8e89 |
+| --dark（主按钮/选中行） | --primary | #292b28 |
+| --radius 10px | --radius | 10px |
+| 12px 基字号 / 双字体族 | 同 theme.css | 不变 |
+
+硬约束：四栏骨架尺寸（46px 顶栏 / 308px+1fr+204px / 190px 底栏）、
+seg-tabs/树行/代码行/检视器表单的观感与旧版一致（截图对照验收）。
+
+## 6. 批次（R 线）
+
+| # | 内容 | 验收 |
+|---|---|---|
+| R1 | 脚手架：Vite+React+TS+Tailwind+shadcn 原语 + studio 主题 + 四栏壳 + wasm 加载 + 静态演示 | `npm run build` 通过；截图与旧版观感一致；wasm 载入 demo 出 IR |
+| R2 | Command Core + Model（ir.js 行表模型移植）+ 命令注册表 + undo + vitest | 单测覆盖：插入/改属性/删除/重排/reparent/undo/I1 恒等（移植旧验收） |
+| R3 | 七视图接线（树 DnD/画布覆盖层/检视器表单/代码/调色板/布局/连线） | 与旧版功能对等（旧八条验收在 React 版重跑） |
+| R4 | 命令目录 + AI 暴露（window.designer + designer.tcl 扩展包 + prompt 片段）+ Agent demo | Agent 经 Tcl 建出一个卡片面板；目录 JSON Schema 合法 |
+| R5 | 导出 react-shadcn 项目（组件映射表 + codegen + 脚手架） | 生成项目 `npm i && vite build` 通过；页面与设计稿一致 |
+| R6 | 自举（进阶）：壳层布局 config 化，用项目自身渲染壳层骨架 | demo：壳层来自 IR 配置文件 |
+
+## 7. 风险与对策
+
+- **npm 依赖体积/耗时**：仅必要依赖（react/react-dom/vite/ts/tailwind/
+  clsx/tailwind-merge/lucide-react/vitest），后台安装 + 超时轮询（≤10min 硬规矩）。
+- **wasm 与 Vite 集成**：pkg 经 sync 脚本进 public，`import('/pkg/...')`
+  动态加载；避免 vite 处理 wasm-bindgen 的 URL 语义。
+- **shadcn 观感漂移**：主题变量强制对齐 studio；截图逐区对照（R1 验收）。
+- **旧版回退**：`www/designer.html` 原样保留，React 版在 apps/ 独立构建，
+  对等后切流；旧验收脚本可复用。
+- **导出保真**：v1 映射 UI 结构 + 静态数据；交互（-command 等）以
+  TODO 注释标出，后续按 catalog events 生成 handler 骨架。

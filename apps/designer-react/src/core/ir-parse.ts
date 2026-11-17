@@ -1,0 +1,130 @@
+// core/ir-parse.ts —— IR 记录的纯函数解析（与旧版 ir.js 同语义）
+// R2 的 Model 与 R1 的只读投影共用；不含任何 DOM/React 依赖。
+
+import type { IRRecord, WidgetNode, WidgetKind } from './types';
+
+const CREATE_KINDS = new Set([
+  'surface', 'row', 'column', 'card', 'tabs', 'divider', 'text', 'image',
+  'icon', 'button', 'field', 'checkbox', 'slider', 'choice', 'datetime',
+  'table', 'chart', 'log', 'kv', 'tree', 'diff', 'confirm', 'form', 'trace',
+]);
+
+export const CONTAINER_KINDS = new Set<WidgetKind>(['Surface', 'Row', 'Column', 'Card', 'Tabs']);
+
+export function parentPath(path: string): string {
+  const i = path.lastIndexOf('.');
+  return i <= 0 ? '' : path.slice(0, i);
+}
+
+/** UTF-8 字节偏移 → JS 字符索引（capture span 是 Rust &str 语义）。 */
+export function utf8ByteToCharIndex(src: string, byteOff: number): number {
+  let bytes = 0;
+  let i = 0;
+  while (i < src.length && bytes < byteOff) {
+    const cp = src.codePointAt(i)!;
+    bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return i;
+}
+
+export function lineOfOffset(src: string, off: number): number {
+  let n = 1;
+  for (let i = 0; i < off && i < src.length; i++) {
+    if (src.charCodeAt(i) === 10) n++;
+  }
+  return n;
+}
+
+function kindOf(cmd: string): WidgetKind | null {
+  if (!cmd.startsWith('ui::')) return null;
+  const k = cmd.slice(4);
+  if (!CREATE_KINDS.has(k)) return null;
+  return (k[0].toUpperCase() + k.slice(1)) as WidgetKind;
+}
+
+export function classify(argv: string[]): IRRecord['cls'] {
+  const cmd = argv[0] ?? '';
+  if (kindOf(cmd)) return 'create';
+  if (cmd === 'ui::model') return 'model';
+  if (cmd === 'ui::on') return 'on';
+  return 'other';
+}
+
+/** argv[2..] 的 -opt value 平摊（best-effort，Tcl 侧才是真校验）。 */
+export function parseProps(argv: string[]): Record<string, string> {
+  const props: Record<string, string> = {};
+  for (let i = 2; i < argv.length; i++) {
+    const a = argv[i];
+    if (typeof a === 'string' && a.startsWith('-') && a.length > 1) {
+      const v = argv[i + 1];
+      if (v !== undefined && !(typeof v === 'string' && v.startsWith('-') && v.length > 1)) {
+        props[a.slice(1)] = v;
+        i++;
+      } else {
+        props[a.slice(1)] = '';
+      }
+    }
+  }
+  return props;
+}
+
+export interface ParsedIR {
+  lines: string[];
+  records: IRRecord[];
+  widgets: WidgetNode[];
+  byPath: Map<string, WidgetNode>;
+}
+
+/** design_load 记录 + 源文本 → 行表模型（行号以文本实数推导）。 */
+export function parseIR(json: IRRecord[], source: string): ParsedIR {
+  const lines = source.split('\n');
+  const records = json.map((r) => ({ ...r }));
+  const widgets: WidgetNode[] = [];
+  const byPath = new Map<string, WidgetNode>();
+  for (let i = 0; i < records.length; i++) {
+    const rec = records[i];
+    rec.cls = classify(rec.argv);
+    rec.kind = rec.cls === 'create' ? kindOf(rec.argv[0] ?? '') : null;
+    rec.text = (rec.text ?? '').replace(/\n+$/, '');
+    rec.lineStart = lineOfOffset(source, utf8ByteToCharIndex(source, rec.start));
+    rec.lineEnd = rec.lineStart + rec.text.split('\n').length - 1;
+    if (rec.cls !== 'create') continue;
+    const path = rec.argv[1];
+    if (!path || !path.startsWith('.')) continue;
+    const node: WidgetNode = {
+      path,
+      kind: rec.kind as WidgetKind,
+      props: parseProps(rec.argv),
+      recIdx: i,
+      children: [],
+    };
+    widgets.push(node);
+    byPath.set(path, node);
+  }
+  for (const w of widgets) {
+    const p = byPath.get(parentPath(w.path));
+    if (p && p !== w) p.children.push(w);
+  }
+  return { lines, records, widgets, byPath };
+}
+
+/** 记录的创建命令文本（copy-as / 导出用）。 */
+export function commandOf(records: IRRecord[], recIdx: number): string {
+  return records[recIdx]?.text ?? '';
+}
+
+/** 事件边枚举（-command 内联边 + ui::on 声明边）。 */
+export function collectEdges(widgets: WidgetNode[], records: IRRecord[]) {
+  const out: { path: string; event: string; handler: string }[] = [];
+  for (const w of widgets) {
+    const c = w.props.command;
+    if (c !== undefined && c !== '') out.push({ path: w.path, event: 'command', handler: c });
+  }
+  for (const rec of records) {
+    if (rec.cls === 'on' && rec.argv.length >= 4) {
+      out.push({ path: rec.argv[1], event: rec.argv[2], handler: rec.argv[3] });
+    }
+  }
+  return out;
+}

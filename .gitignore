@@ -58,6 +58,7 @@ crates/rtcl-wasm/pkg/
 !docs/UI-GENUI.md
 !docs/UI-GENUI-PACKS.md
 !docs/UI-DESIGNER.md
+!docs/UI-DESIGNER-REACT.md
 !docs/JIT-WASM-GC.md
 !docs/JIT-OPCODE-DELTA.md
 !docs/JOB-CONTROL.md

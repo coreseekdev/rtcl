@@ -1,6 +1,6 @@
 // views/minimap/MiniMapView.tsx —— 鸟瞰图 tool 内容（窗口外壳由 ToolWindow 提供）
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { contentBounds, screenToWorld } from '@/core/world';
+import { contentBounds, isLightColor, screenToWorld } from '@/core/world';
 import { getState, setCamera, useDesigner } from '@/store/designer-store';
 
 export function MiniMapView() {
@@ -80,7 +80,13 @@ export function MiniMapView() {
   };
 
   return (
-    <div className="minimap-body" ref={bodyRef} title="点击/拖拽定位画布" onPointerDown={onPointerDown}>
+    <div
+      className={'minimap-body' + (isLightColor(world.bg) ? ' light' : '')}
+      style={{ backgroundColor: world.bg }}
+      ref={bodyRef}
+      title="点击/拖拽定位画布"
+      onPointerDown={onPointerDown}
+    >
       {b ? (
         <>
           {Object.entries(activeFrames).map(([path, f]) => (

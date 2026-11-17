@@ -30,6 +30,12 @@ import {
 } from '@/store/designer-store';
 import { TEMPLATES } from '@/templates';
 
+const COLOR_PRESETS = [
+  '#1e1f1c', '#292b28', '#494c47', '#6b6f68', '#9aa39a', '#d8dad7', '#e8eae6', '#f3f5f2',
+  '#ffffff', '#1f2a36', '#3a4654', '#2b4a6b', '#2b6cb8', '#7aa7d8', '#a8b8c8', '#5d6b7a',
+  '#2f5d50', '#4a8f4a', '#c9a227', '#e7c46a', '#b06a3a', '#a3342d', '#8a6d1f', '#6b4a8a',
+];
+
 export function Topbar() {
   const status = useDesigner((s) => s.status);
   const ir = useDesigner((s) => s.ir);
@@ -40,6 +46,7 @@ export function Topbar() {
   const world = useDesigner((s) => s.world);
   const [menuOpen, setMenuOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
+  const [colorOpen, setColorOpen] = useState(false);
   const bundleFileRef = useRef<HTMLInputElement>(null);
   const surfaces = ir ? ir.widgets.filter((w) => w.kind === 'Surface').length : 0;
   const model = getModel();
@@ -149,20 +156,45 @@ export function Topbar() {
           Agent
         </button>
 
-        {/* 画布背景色：四个预设方块 + 自定义取色 */}
-        <div className="tb-bg" title="画布背景色">
-          {['#494c47', '#e8eae6', '#f3f5f2', '#3a4654'].map((c) => (
-            <button
-              key={c}
-              className={'tb-bg-swatch' + (world.bg === c ? ' on' : '')}
-              style={{ background: c }}
-              title={c}
-              onClick={() => setWorldBg(c)}
-            />
-          ))}
-          <label className="tb-bg-custom" title="自定义背景色">
-            <input type="color" value={world.bg} onChange={(e) => setWorldBg(e.target.value)} />
-          </label>
+        {/* 画布背景色：单按钮 → 标准颜色选择 panel（常用色 | 色盘） */}
+        <div style={{ position: 'relative' }}>
+          <button
+            className={'tb-color-btn' + (colorOpen ? ' on' : '')}
+            title={`画布背景色 ${world.bg}`}
+            onClick={() => setColorOpen((v) => !v)}
+          >
+            <span className="tb-color-dot" style={{ background: world.bg }} />
+          </button>
+          {colorOpen && (
+            <>
+              <div className="tb-color-backdrop" onPointerDown={() => setColorOpen(false)} />
+              <div className="tb-color-pop">
+                <div className="tb-color-head">
+                  画布背景色 <b>{world.bg}</b>
+                </div>
+                <div className="tb-color-label">常用色</div>
+                <div className="tb-color-grid">
+                  {COLOR_PRESETS.map((c) => (
+                    <button
+                      key={c}
+                      className={'tb-color-cell' + (world.bg === c ? ' on' : '')}
+                      style={{ background: c }}
+                      title={c}
+                      onClick={() => setWorldBg(c)}
+                    />
+                  ))}
+                </div>
+                <div className="tb-color-sep" />
+                <label className="tb-color-custom">
+                  <span>自定义…（标准色盘）</span>
+                  <input type="color" value={world.bg} onChange={(e) => setWorldBg(e.target.value)} />
+                </label>
+                <button className="tb-color-reset" onClick={() => setWorldBg('#494c47')}>
+                  恢复默认深灰
+                </button>
+              </div>
+            </>
+          )}
         </div>
 
         {/* 画布缩放条（浅灰按钮，避免看起来像黑色块） */}

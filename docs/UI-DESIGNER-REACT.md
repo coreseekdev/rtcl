@@ -311,8 +311,10 @@ dtfile 文件管理器的目录对象，不是窗口容器；窗口分组靠虚�
   支持 `/invoke {name,args}` 执行设计器命令、`/search 关键词` 跳转
   搜索；Search 检索组件 path/kind/props 与命令目录，结果点击可选中
   组件或把命令填回 Chat。搜索与聊天记录都可继续追加。
-- **画布背景色**：Topbar 四个预设方块（#494c47 / #e8eae6 /
-  #f3f5f2 / #3a4654）+ 自定义取色器；存 `bundle.world.bg`，点阵颜色
-  按亮度自动切深/浅（浅底深点、深底浅点）。
+- **画布背景色**：Topbar 单个取色按钮 → 标准取色 panel（24 常用色
+  网格 + 原生色盘「自定义…」+ 恢复默认）；存 `bundle.world.bg`。
+  Canvas 点阵按亮度自动切深/浅；**鸟瞰图同步**读取 world.bg（浅色时
+  加 `.light` 类，画框改深色描边），无需额外机制——world.bg 是唯一
+  数据源，之前只是鸟瞰图背景写死在 CSS 里。
 - `surface.create` 失败时若错误为 wasm `unreachable/recursive use/
   panicked`，提示「菜单 → 重新加载页面」。

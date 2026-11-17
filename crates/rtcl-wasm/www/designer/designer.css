@@ -499,3 +499,7 @@ select.insp-input { padding: 2px 4px; }
 #stage-canvas .rui-col:empty,
 #stage-canvas .rui-card:empty,
 #stage-canvas .rui-surface-body:empty { border-color: var(--faint); }
+
+/* 树 DnD：拖动行与落点高亮 */
+.tree-row[draggable=true] { cursor: grab; }
+.tree-row.drag-over { outline: 2px solid #2b6cb8; outline-offset: -2px; background: rgba(43,108,184,0.06); }

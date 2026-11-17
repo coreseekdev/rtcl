@@ -4,6 +4,11 @@
 export function createTree(container, ir) {
   const collapsed = new Set();   // 折叠的 path
   const pathByRow = new Map();   // row 元素 → path（事件委托反查）
+  let dragPath = null;           // DnD 拖动中的 path
+  const clearDragOver = () => {
+    container.querySelectorAll('.tree-row.drag-over')
+      .forEach((r) => r.classList.remove('drag-over'));
+  };
 
   const esc = (s) => String(s).replace(/[&<>"]/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -31,6 +36,36 @@ export function createTree(container, ir) {
       name.className = 'tree-name';
       name.textContent = w.path;
       row.appendChild(name);
+      // DnD：拖到容器行 = 移入（追加）；拖到叶子行 = 移到该行之前
+      row.draggable = w.kind !== 'Surface';
+      row.addEventListener('dragstart', (e) => {
+        dragPath = w.path;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', w.path);
+      });
+      row.addEventListener('dragend', () => { dragPath = null; clearDragOver(); });
+      row.addEventListener('dragover', (e) => {
+        if (!dragPath || dragPath === w.path) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        clearDragOver();
+        row.classList.add('drag-over');
+      });
+      row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
+      row.addEventListener('drop', (e) => {
+        e.preventDefault();
+        row.classList.remove('drag-over');
+        const from = dragPath;
+        dragPath = null;
+        if (!from || from === w.path) return;
+        const CONTAINERS = new Set(['Surface', 'Row', 'Column', 'Card', 'Tabs']);
+        if (CONTAINERS.has(w.kind)) {
+          ir.emit('tree-drop', { path: from, parent: w.path, before: null });
+        } else {
+          const parent = w.path.slice(0, w.path.lastIndexOf('.'));
+          ir.emit('tree-drop', { path: from, parent: parent || null, before: w.path });
+        }
+      });
       if (w.props.title !== undefined && w.props.title !== '') {
         const t = document.createElement('span');
         t.className = 'tree-extra';

@@ -123,10 +123,10 @@
 <script type="module">
 import init, { RtclHandle } from '../pkg/rtcl_wasm.js';
 import { makeRegexpMod } from './regexpmod.js';
-import { createIR, quoteWord } from './designer/ir.js?v=d-m37';
+import { createIR, quoteWord, toRuntimeProps } from './designer/ir.js?v=d-m41';
 import { createStage } from './designer/stage.js?v=d-m37';
-import { createTree } from './designer/tree.js?v=d-m37';
-import { createCode } from './designer/code.js?v=d-m3';
+import { createTree } from './designer/tree.js?v=d-m38';
+import { createCode } from './designer/code.js?v=d-m38';
 import { createLayout } from './designer/layout.js?v=d-m41';
 import { createWire } from './designer/wire.js?v=d-m41';
 
@@ -211,7 +211,7 @@ function editProp(path, opt, value) {
     recreateWith(path, { ...w.props, [opt]: value });
     return;
   }
-  stage.apply([{ op: 'set', path, props: { [opt]: value } }]);
+  stage.apply([{ op: 'set', path, props: toRuntimeProps({ [opt]: value }) }]);
   ir.setProp(path, opt, value);
 }
 
@@ -227,7 +227,7 @@ function recreateWith(path, props) {
   const sibs = ir.byPath.get(parentOf(path))?.children ?? [];
   const next = sibs[sibs.indexOf(w) + 1];
   stage.apply([{ op: 'delete', path }]);
-  stage.apply([{ op: 'create', path, type: w.kind, props, before: next?.path }]);
+  stage.apply([{ op: 'create', path, type: w.kind, props: toRuntimeProps(props), before: next?.path }]);
   rewriteRecord(w, props);
 }
 
@@ -274,7 +274,7 @@ function newSurface() {
   while (ir.byPath.has(path)) { n++; path = '.s' + n; }
   snapshot();
   const argv = ['ui::surface', path, '-title', `窗体 ${n}`];
-  stage.apply([{ op: 'create', path, type: 'Surface', props: { title: `窗体 ${n}` } }]);
+  stage.apply([{ op: 'create', path, type: 'Surface', props: toRuntimeProps({ title: `窗体 ${n}` }) }]);
   ir.appendWidget(argv);
   ir.select(path);
   flashMeta(`已新建窗体 ${path}`);
@@ -294,9 +294,9 @@ function insertInto(containerPath, kind) {
   if (defText) argv.push('-text', defText);
   if (kind === 'Field' || kind === 'Checkbox') argv.push('-label', '字段');
   snapshot();
-  stage.apply([{ op: 'create', path, type: kind, props: Object.fromEntries(
+  stage.apply([{ op: 'create', path, type: kind, props: toRuntimeProps(Object.fromEntries(
     argv.slice(2).reduce((acc, _, i, a) => { if (i % 2 === 0 && a[i].startsWith('-')) acc.push([a[i].slice(1), a[i + 1]]); return acc; }, [])
-  ) }]);
+  )) }]);
   ir.appendWidget(argv);
   ir.select(path);
   flashMeta(`已插入 ${path}`);
@@ -340,7 +340,7 @@ function moveSelected(dir) {
   }
   for (const nd of nodes) {
     const isRoot = nd.path === path;
-    stage.apply([{ op: 'create', path: nd.path, type: nd.kind, props: nd.props, before: isRoot ? before : undefined }]);
+    stage.apply([{ op: 'create', path: nd.path, type: nd.kind, props: toRuntimeProps(nd.props), before: isRoot ? before : undefined }]);
   }
 }
 
@@ -437,6 +437,14 @@ function renderInspector(path) {
   }
 }
 ir.on('select', (ev) => renderInspector(ev.detail));
+
+// 行表 → 脚本 tab 同步（非聚焦时；聚焦中不打断用户输入）。
+// 否则设计器编辑后点「载入」会用陈旧 textarea 回退改动。
+ir.on('records', () => {
+  if (document.activeElement !== scriptInput) {
+    scriptInput.value = ir.serialize();
+  }
+});
 
 // ── 调色板（catalog kind 列表 → 画布点容器插入）──────────────────
 function renderPalette() {
@@ -548,6 +556,24 @@ async function main() {
     const cmd = ir.commandOf(ir.selected);
     if (cmd) navigator.clipboard?.writeText(cmd).then(() => flashMeta('已复制：' + cmd.slice(0, 40)));
   });
+  // 树 DnD：跨父移动（容器=移入追加；叶子=移到其前）
+  ir.on('tree-drop', (ev) => {
+    const { path, parent, before } = ev.detail;
+    if (!parent) { flashMeta('不能移到根级'); return; }
+    snapshot();
+    const res = ir.reparent(path, parent, before);
+    if (!res) { flashMeta('该落点不可用（环/根窗体/非容器）'); return; }
+    // DOM 重放：delete 旧根 → create 新路径子树（DFS 文档序；根带
+    // before 定位兄弟位，路径已按新父重命名）
+    stage.apply([{ op: 'delete', path }]);
+    for (const nd of res.nodes) {
+      const isRoot = nd.path === res.root;
+      stage.apply([{ op: 'create', path: nd.path, type: nd.kind, props: toRuntimeProps(nd.props), before: isRoot ? res.before : undefined }]);
+    }
+    ir.select(res.root);
+    flashMeta(`已移动 ${path} → ${res.root}`);
+  });
+
   ir.on('insert-target', (ev) => {
     if (!insertState) return;
     const { kind } = insertState;

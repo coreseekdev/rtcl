@@ -128,7 +128,7 @@ export function createUiRuntime(root, opts = {}) {
       } catch (e) {
         // JS 侧错误不静默：走 onError（demo 打到 shell；worker 形态
         // 回灌 bgerror 事件，契约 §6）
-        onError(`${op.op} ${op.path ?? ''}: ${e.message ?? e}`);
+        onError(`${op.op} ${op.path ?? ''}: ${e.message ?? e}\n${(e && e.stack) || ''}`);
       }
     }
   }
@@ -477,7 +477,7 @@ runtime.registerRenderer('Table', {
     const head = h('div', 'rui-table-head');
     const spacer = h('div', 'rui-table-spacer');
     el.append(head, spacer);
-    const st = { path, bindPath: typeof hp.bind === 'object' ? hp.bind.path : null, el, head, spacer, cols: [], rows: [], n: 0, pool: new Map(), actsKey: '', actions: [], pending: false };
+    const st = { path, bindPath: hp.bind && typeof hp.bind === 'object' ? hp.bind.path : null, el, head, spacer, cols: [], rows: [], n: 0, pool: new Map(), actsKey: '', actions: [], pending: false };
     el._table = st;
     if (Array.isArray(props.columns)) st.cols = props.columns.map(String);
     else if (props.columns !== undefined) throw new Error(`Table ${path}: -columns must be a JSON array of column names`);
@@ -612,7 +612,7 @@ runtime.registerRenderer('Log', {
     const el = h('div', 'rui-log');
     const spacer = h('div', 'rui-log-spacer');
     el.append(spacer);
-    const st = { path, bindPath: typeof hp.bind === 'object' ? hp.bind.path : null, el, spacer, rows: [], n: 0, pool: new Map(), pending: false, following: true, clickBound: false };
+    const st = { path, bindPath: hp.bind && typeof hp.bind === 'object' ? hp.bind.path : null, el, spacer, rows: [], n: 0, pool: new Map(), pending: false, following: true, clickBound: false };
     el._log = st;
     if (hp.bind) {
       hp.bind.subscribe((v, sub) => logOnModelEvent(st, sub, v));
@@ -717,7 +717,7 @@ runtime.registerRenderer('Kv', {
   create(path, props, hp) {
     const el = h('div', 'rui-kv');
     const st = {
-      path, bindPath: typeof hp.bind === 'object' ? hp.bind.path : null,
+      path, bindPath: hp.bind && typeof hp.bind === 'object' ? hp.bind.path : null,
       el, value: undefined, keysOrder: Array.isArray(props.keys) ? props.keys : [],
       rows: new Map(),
     };
@@ -806,7 +806,7 @@ runtime.registerRenderer('Tree', {
   create(path, props, hp) {
     const el = h('div', 'rui-tree');
     const st = {
-      path, bindPath: typeof hp.bind === 'object' ? hp.bind.path : null,
+      path, bindPath: hp.bind && typeof hp.bind === 'object' ? hp.bind.path : null,
       el, value: undefined, expanded: new Set(),
     };
     el._tree = st;
@@ -1130,7 +1130,7 @@ runtime.registerRenderer('Trace', {
   create(path, props, hp) {
     const el = h('div', 'rui-trace');
     const st = {
-      path, bindPath: typeof hp.bind === 'object' ? hp.bind.path : null,
+      path, bindPath: hp.bind && typeof hp.bind === 'object' ? hp.bind.path : null,
       el, value: undefined, folded: new Set(), foldable: new Set(),
       zoomId: null, pending: false,
     };

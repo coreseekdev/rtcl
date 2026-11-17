@@ -98,6 +98,30 @@ export function quoteWord(s) {
     .replace(/\$/g, '\\$').replace(/\[/g, '\\[') + '"';
 }
 
+// 源选项 props → runtime op props（契约：docs/UI-DSL.md §3 / ui.tcl
+// _props_json）。差异点（D-M4 重放静默炸实锤）：
+//   - 模型绑定：源选项 -path，op 键是 **bind**（字符串）
+//   - json 型（vegalite/schema/preview）：op 携带**已解析值**，不是 JSON 串
+//   - list 型（columns/keys）：op 携带数组
+//   - rowactions 走 op.events 通道（v1 重放略，行为缺失可接受）
+export function toRuntimeProps(props) {
+  const out = {};
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'path') { out.bind = v; continue; }
+    if (k === 'vegalite' || k === 'schema' || k === 'preview') {
+      try { out[k] = typeof v === 'string' ? JSON.parse(v) : v; } catch { out[k] = v; }
+      continue;
+    }
+    if (k === 'columns' || k === 'keys') {
+      out[k] = Array.isArray(v) ? v : String(v).split(/\s+/).filter(Boolean);
+      continue;
+    }
+    if (k === 'rowactions') continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 // argv → 单行命令文本（编辑后重序列化用）。
 export function argvToText(argv) {
   return argv.map(quoteWord).join(' ');
@@ -332,6 +356,128 @@ export function createIR() {
       const walk = (n) => { n.children.forEach((c) => { out.push(c); walk(c); }); };
       walk(w);
       return out;
+    },
+
+    // 全量重贴行区间：records 数组序 = 文档序；顺序扫描 lines 匹配
+    // 每条记录首行（单调游标，重复文本按序命中；gap 自动跳过）。
+    // reparent 后统一对账（行块搬运后区间全乱，全量重算最稳）。
+    reindexAll() {
+      let cursor = 0;
+      for (const rec of this.records) {
+        const parts = (rec.text ?? '').split('\n');
+        let ln = cursor;
+        while (ln < this.lines.length && this.lines[ln] !== parts[0]) ln++;
+        if (ln >= this.lines.length) continue;   // 兜底：保持原位
+        rec.lineStart = ln + 1;
+        rec.lineEnd = ln + parts.length;
+        cursor = rec.lineEnd;
+      }
+    },
+
+    // 跨父移动（树 DnD）：子树行块搬到 newParent 下，**路径整树重命名**
+    // （Tk 语义：路径即层级——.s.body.info 移入 .s.head 变 .s.head.info）。
+    // beforePath 为空 = 追加到 newParent 子树末尾；否则插到该兄弟前。
+    // 返回 { parent, before, nodes }（nodes = 新路径的 DFS 列表，供 DOM
+    // 重放）；失败返回 null。
+    reparent(path, newParentPath, beforePath) {
+      const w = this.byPath.get(path);
+      const np = this.byPath.get(newParentPath);
+      if (!w || !np) return null;
+      if (w.kind === 'Surface') return null;              // 根窗体不搬
+      if (!CONTAINER_KINDS.has(np.kind)) return null;     // 只能落容器
+      // 环检测：newParent 不得在 w 子树内
+      let cur = np;
+      while (cur) {
+        if (cur === w) return null;
+        cur = this.byPath.get(parentPath(cur.path));
+      }
+      if (beforePath === path) return null;
+      const bt = beforePath ? this.byPath.get(beforePath) : null;
+      if (beforePath && !bt) return null;
+      const brObj = bt ? this.records[bt.recIdx] : null;
+      // 先摘链：同父追加时 npDescRecs 不得包含自身子树
+      const op = this.byPath.get(parentPath(path));
+      if (op) op.children = op.children.filter((c) => c !== w);
+      const npDescRecs = this.collectDescendants(np).map((d) => this.records[d.recIdx]);
+      const npRec = this.records[np.recIdx];
+      // 提取子树块与记录（旧路径快照）
+      const rng = this.subtreeRange(path);
+      const block = this.lines.slice(rng.a - 1, rng.b);
+      const sub = [w, ...this.collectDescendants(w)];
+      const oldPaths = sub.map((d) => d.path);
+      const subRecs = sub.map((d) => this.records[d.recIdx]);
+      if (brObj && subRecs.includes(brObj)) return null;  // 不能插到自己子树前
+      // 移除块 + 记录
+      this.lines.splice(rng.a - 1, rng.b - rng.a + 1);
+      for (const r of [...subRecs].sort((a, b) => this.records.indexOf(b) - this.records.indexOf(a))) {
+        this.records.splice(this.records.indexOf(r), 1);
+      }
+      this.reindexAll();                                   // 剩余记录重贴
+      // 插入行位 / records 插入位
+      let insertLine, insertRecIdx;
+      if (brObj) {
+        insertLine = brObj.lineStart - 1;
+        insertRecIdx = this.records.indexOf(brObj);
+      } else if (npDescRecs.length) {
+        const last = npDescRecs.reduce((a, b) =>
+          (this.records.indexOf(a) > this.records.indexOf(b) ? a : b));
+        insertLine = last.lineEnd;
+        insertRecIdx = this.records.indexOf(last) + 1;
+      } else {
+        insertLine = npRec.lineEnd;
+        insertRecIdx = this.records.indexOf(npRec) + 1;
+      }
+      this.lines.splice(insertLine, 0, ...block);
+      this.records.splice(insertRecIdx, 0, ...subRecs);
+      this.reindexAll();
+      // 路径重命名：新前缀 = newParent + 旧末段（冲突加序号）
+      const seg = path.slice(path.lastIndexOf('.') + 1);
+      let newPath = np.path + '.' + seg;
+      let n = 1;
+      // 冲突检测排除自身旧路径（同父 before 移动时 newPath === path）
+      while (this.byPath.has(newPath) && newPath !== path) {
+        n++;
+        newPath = np.path + '.' + seg + n;
+      }
+      const rename = (oldP) => (oldP === path ? newPath : newPath + oldP.slice(path.length));
+      const renamed = [];
+      for (let i = 0; i < sub.length; i++) {
+        const d = sub[i];
+        // recIdx 在 records 重排后失效——按 argv[1] 反查记录对象
+        const rec = this.records.find((r) => r.cls === 'create' && r.argv?.[1] === oldPaths[i]);
+        const nP = rename(oldPaths[i]);
+        if (rec && rec.argv[1] === oldPaths[i]) {
+          rec.argv[1] = nP;
+          rec.text = argvToText(rec.argv);
+          this.lines.splice(rec.lineStart - 1, rec.lineEnd - rec.lineStart + 1, ...rec.text.split('\n'));
+        }
+        this.byPath.delete(d.path);
+        d.path = nP;
+        this.byPath.set(nP, d);
+        renamed.push({ path: nP, kind: d.kind, props: { ...d.props } });
+      }
+      this.reindexAll();
+      // 树链接：挂到新父（before 定位兄弟序；旧父已摘链）
+      if (brObj) {
+        const bi = np.children.findIndex((c) => c.path === beforePath);
+        np.children.splice(bi < 0 ? np.children.length : bi, 0, w);
+      } else {
+        np.children.push(w);
+      }
+      // recIdx 全量重建
+      for (let i = 0; i < this.records.length; i++) {
+        const rec = this.records[i];
+        if (rec.cls === 'create' && rec.argv?.[1]) {
+          const ww = this.byPath.get(rec.argv[1]);
+          if (ww) ww.recIdx = i;
+        }
+      }
+      // 选中跟随新路径
+      if (this.selected && this.selected.startsWith(path)) {
+        this.selected = rename(this.selected);
+      }
+      this.emit('records', this.widgets.length);
+      return { parent: np.path, before: brObj ? beforePath : null, nodes: renamed, root: newPath };
     },
 
     // 子树行区间：容器重排用——本体 + 全部子孙记录的最小连续行块。

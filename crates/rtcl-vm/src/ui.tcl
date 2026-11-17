@@ -22,6 +22,8 @@ namespace eval ::ui {
         width   [list size {} {}] \
         height  [list size {} {}] \
         align   [list enum {start center end stretch} {}] \
+        justify [list enum {start center end between} {}] \
+        items   [list enum {start center end stretch} {}] \
         gap     [list size {} {}] \
         pad     [list size {} {}]]
 }

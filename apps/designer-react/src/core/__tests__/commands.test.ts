@@ -200,6 +200,28 @@ describe('CQRS 写侧', () => {
     expect(proj.execs[0]).toBe('::ui::on .s.head.refresh click onRefresh');
   });
 
+  it('layout.align：容器主轴/交叉轴（非容器拒绝）', () => {
+    const { model, proj, bus } = setup();
+    proj.execs = [];
+    const r = bus.dispatch('layout.align', { path: '.s.body', justify: 'between' });
+    expect(r.ok).toBe(true);
+    expect(proj.execs[0]).toBe('ui::configure .s.body -justify between');
+    expect(model.byPath.get('.s.body')!.props.justify).toBe('between');
+    expect(bus.dispatch('layout.align', { path: '.s.body', items: 'center' }).ok).toBe(true);
+    // 非容器拒绝
+    expect(bus.dispatch('layout.align', { path: '.s.head.title', items: 'center' }).ok).toBe(false);
+  });
+
+  it('surface.create：多窗体编号 + 尺寸参数', () => {
+    const { model, proj, bus } = setup();
+    proj.execs = [];
+    const r = bus.dispatch('surface.create', { width: '480', height: '320' });
+    expect(r.result).toBe('.s2');
+    expect(proj.execs[0]).toContain('-width 480');
+    expect(proj.execs[0]).toContain('-height 320');
+    expect(model.byPath.get('.s2')!.props.width).toBe('480');
+  });
+
   it('surface.create：多窗体编号', () => {
     const { model, bus } = setup();
     expect(bus.dispatch('surface.create', {}).result).toBe('.s2');

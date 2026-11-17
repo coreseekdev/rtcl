@@ -214,7 +214,14 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
   overflow: auto;
 }
-.stage-canvas { min-height: 100%; padding: 4px; }
+.stage-canvas {
+  min-height: 100%; padding: 4px;
+  display: flex; flex-wrap: wrap; gap: 0; align-items: flex-start;
+}
+/* 窗体排布对齐：无显式宽 → 弹性并排（≥320px 起，单窗体占满）；
+   显式 -width → 固定宽不 grow（属性选择器检测内联 width） */
+.stage-canvas > .rui-surface { flex: 1 1 320px; min-width: 320px; max-width: 100%; }
+.stage-canvas > .rui-surface[style*="width"] { flex: 0 0 auto; }
 .stage-overlay { position: absolute; inset: 40px 12px 12px; pointer-events: none; z-index: 6; }
 .sel-box { position: absolute; border: 1px solid #2b6cb8; outline: 1px solid rgba(43, 108, 184, 0.35); border-radius: 3px; pointer-events: none; }
 .sel-name {

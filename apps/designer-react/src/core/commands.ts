@@ -116,10 +116,48 @@ export const COMMANDS: CommandDef[] = [
     },
   },
   {
+    name: 'layout.align',
+    group: 'layout',
+    description: '容器对齐：justify（主轴 start/center/end/between）/ items（交叉轴 start/center/end/stretch）',
+    args: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '容器路径' },
+        justify: { enum: ['start', 'center', 'end', 'between'], description: '主轴分布' },
+        items: { enum: ['start', 'center', 'end', 'stretch'], description: '交叉轴对齐' },
+      },
+      required: ['path'],
+    },
+    apply(ctx, args) {
+      const m = ctx.model;
+      const path = String(args.path ?? '');
+      const w = m.byPath.get(path);
+      if (!w) throw new Error(`组件不存在：${path}`);
+      if (!CONTAINER_KINDS.has(w.kind)) throw new Error(`非容器：${path}（${w.kind}）`);
+      const justify = args.justify !== undefined ? String(args.justify) : undefined;
+      const items = args.items !== undefined ? String(args.items) : undefined;
+      if (justify === undefined && items === undefined) throw new Error('需提供 justify 或 items');
+      m.snapshot();
+      for (const [opt, value] of [['justify', justify], ['items', items]] as const) {
+        if (value === undefined) continue;
+        ctx.projection.exec(argvToText(['ui::configure', path, '-' + opt, value]));
+        m.setProp(path, opt, value);
+      }
+      return { path, justify, items };
+    },
+  },
+  {
     name: 'surface.create',
     group: 'surface',
     description: '新建窗体（.s/.s2 自动编号）',
-    args: { type: 'object', properties: { title: { type: 'string' } } },
+    args: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        width: { type: 'string', description: '窗体宽度（px 或 %）' },
+        height: { type: 'string', description: '窗体高度' },
+      },
+    },
     apply(ctx, args) {
       const m = ctx.model;
       let n = 1;
@@ -128,6 +166,8 @@ export const COMMANDS: CommandDef[] = [
       const title = String(args.title ?? `窗体 ${n}`);
       m.snapshot();
       const argv = ['ui::surface', path, '-title', title];
+      if (args.width !== undefined) argv.push('-width', String(args.width));
+      if (args.height !== undefined) argv.push('-height', String(args.height));
       ctx.projection.exec(argvToText(argv));         // Tcl 词表（校验+dict+op）
       m.appendWidget(argv);
       m.select(path);

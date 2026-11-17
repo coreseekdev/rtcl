@@ -36,8 +36,12 @@ export function createUiRuntime(root, opts = {}) {
   }
 
   const ALIGN_MAP = { start: 'flex-start', end: 'flex-end', center: 'center', stretch: 'stretch' };
+  const JUSTIFY_MAP = { start: 'flex-start', end: 'flex-end', center: 'center', between: 'space-between' };
 
   function applyLayout(el, props, axis) {
+    // 容器对齐（justify = 主轴 / items = 交叉轴，docs/UI-LAYOUT §3 扩展）
+    if ('justify' in props) el.style.justifyContent = JUSTIFY_MAP[props.justify] ?? props.justify;
+    if ('items' in props) el.style.alignItems = ALIGN_MAP[props.items] ?? props.items;
     if ('gap' in props) el.style.gap = cssSize(props.gap);
     if ('pad' in props) el.style.padding = cssSize(props.pad);
     if ('width' in props) el.style.width = cssSize(props.width);

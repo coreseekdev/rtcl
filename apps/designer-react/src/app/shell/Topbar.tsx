@@ -44,7 +44,7 @@ export function Topbar() {
           >
             <MousePointer2 size={14} />
           </button>
-          <button className="tb-tool" title="新建窗体（多 surface 并存设计）" onClick={createSurface}>
+          <button className="tb-tool" title="新建窗体（多 surface 并存设计）" onClick={() => createSurface()}>
             <Plus size={14} />
           </button>
         </div>

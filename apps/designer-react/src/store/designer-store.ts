@@ -4,7 +4,7 @@
 // useSyncExternalStore 适配层 + 命令分发入口。视图只读 state + dispatch。
 
 import { useSyncExternalStore } from 'react';
-import { catalogJson, designLoad, initBridge } from '@/core/bridge';
+import { catalogJson, designLoad, exec as execTcl, initBridge } from '@/core/bridge';
 import { CommandBus, type Projection } from '@/core/commands';
 import { Model } from '@/core/model';
 import { exportReactFiles, exportReactZip } from '@/core/export-react';
@@ -161,9 +161,17 @@ export function insertAt(parent: string) {
   flash(r.ok ? `已插入 ${r.result}` : `插入失败：${r.error}`);
 }
 
-export function createSurface() {
-  const r = dispatch('surface.create', {});
+export function createSurface(width?: string, height?: string) {
+  const r = dispatch('surface.create', width || height ? { width, height } : {});
   flash(r.ok ? `已新建窗体 ${r.result}` : `失败：${r.error}`);
+}
+
+/** 容器对齐（主轴 justify / 交叉轴 items）。 */
+export function alignContainer(opts: { justify?: string; items?: string }) {
+  const p = state.selected;
+  if (!p) return;
+  const r = dispatch('layout.align', { path: p, ...opts });
+  if (!r.ok) flash(`对齐失败：${r.error}`);
 }
 
 export function editProp(path: string, opt: string, value: string) {
@@ -261,6 +269,8 @@ export interface DesignerApi {
   catalogJson(): string;
   /** R5：导出 React+Tailwind 项目文件清单 */
   exportReact(): Record<string, string>;
+  /** Tcl 直执行（Agent 探查/脚本扩展用） */
+  eval(tcl: string): string;
 }
 
 export function installDesignerApi(): void {
@@ -280,6 +290,7 @@ export function installDesignerApi(): void {
     prompt: () => buildAgentPrompt(bus ? bus.catalog() : [], state.catalog),
     catalogJson: () => JSON.stringify(bus ? bus.catalog() : [], null, 2),
     exportReact: () => exportReactFiles(model),
+    eval: (tcl) => execTcl(tcl),
   };
   (window as unknown as { designer: DesignerApi }).designer = api;
 }

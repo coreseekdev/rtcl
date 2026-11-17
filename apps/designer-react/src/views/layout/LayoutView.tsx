@@ -1,6 +1,6 @@
 // views/layout/LayoutView.tsx —— 布局模式（weight/gap/pad 投影 + 编辑）
 import { Input, Slider } from '@/ui/primitives';
-import { useDesigner, editProp, selectPath } from '@/store/designer-store';
+import { useDesigner, editProp, selectPath, alignContainer } from '@/store/designer-store';
 
 const CONTAINERS = new Set(['Surface', 'Row', 'Column', 'Card', 'Tabs']);
 
@@ -41,6 +41,42 @@ export function LayoutView() {
           </>
         )}
       </div>
+      {isContainer && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 border-b border-border pb-2">
+          <span className="text-[10px] text-muted">主轴</span>
+          {([
+            ['start', '起'],
+            ['center', '中'],
+            ['end', '末'],
+            ['between', '两端'],
+          ] as const).map(([v, label]) => (
+            <button
+              key={v}
+              className={'rounded-[10px] border px-2 py-0.5 text-[10px] ' + ((w.props.justify ?? 'start') === v ? 'border-primary bg-primary text-primary-foreground' : 'border-border-strong hover:bg-hover')}
+              onClick={() => alignContainer({ justify: v })}
+              title={`justify-content: ${v}`}
+            >
+              {label}
+            </button>
+          ))}
+          <span className="ml-2 text-[10px] text-muted">交叉轴</span>
+          {([
+            ['start', '起'],
+            ['center', '中'],
+            ['end', '末'],
+            ['stretch', '拉伸'],
+          ] as const).map(([v, label]) => (
+            <button
+              key={v}
+              className={'rounded-[10px] border px-2 py-0.5 text-[10px] ' + ((w.props.items ?? 'stretch') === v ? 'border-primary bg-primary text-primary-foreground' : 'border-border-strong hover:bg-hover')}
+              onClick={() => alignContainer({ items: v })}
+              title={`align-items: ${v}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       {w.children.length ? (
         <div className="flex flex-col gap-1">
           {w.children.map((c) => (

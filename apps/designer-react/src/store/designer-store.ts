@@ -12,20 +12,53 @@ import { buildAgentPrompt } from '@/core/prompt';
 import type { ModelView } from '@/core/model';
 import type { Catalog } from '@/core/types';
 
-export const DEMO_SCRIPT = `# 设计器（React 版）演示：运维看板
-ui::surface .s -title 运维看板
-ui::row .s.head
-ui::text .s.head.title -text 集群概览 -variant h3 -weight 1
-ui::button .s.head.refresh -text "⟳ 刷新"
-ui::row .s.body
-ui::kv .s.body.info -path /info -keys {cluster nodes version} -weight 1
-ui::table .s.body.pods -path /pods -columns {name status age} -weight 1
+export const DEMO_SCRIPT = `# 设计器（React 版）演示：运维看板（组件函数模型）
+proc statCard {path label value} {
+  ui::card $path -weight 1
+  ui::text $path.label -text $label -variant caption
+  ui::text $path.value -text $value -variant h2
+}
+
+proc dashboard {} {
+  ui::surface .s -title 运维看板
+  ui::row .s.head
+  ui::text .s.head.title -text 集群概览 -variant h3 -weight 1
+  ui::button .s.head.refresh -text "⟳ 刷新"
+  ui::row .s.stats -gap 10
+  statCard .s.stats.cpu CPU 62%
+  statCard .s.stats.mem MEM 48%
+  ui::row .s.body
+  ui::kv .s.body.info -path /info -keys {cluster nodes version} -weight 1
+  ui::table .s.body.pods -path /pods -columns {name status age} -weight 1
+}
+
+dashboard
+
 ui::model set /info/cluster prod-east
 ui::model set /info/nodes 12
 ui::model set /info/version v1.4.2
 ui::model set /pods/0 {{"name":"api-7f9","status":"Running","age":"3h"}}
 ui::model set /pods/1 {{"name":"db-1x2","status":"Pending","age":"12m"}}
 `;
+
+/** 本地存档键：刷新后恢复用户脚本（设计器不是一次性 demo）。 */
+const STORAGE_KEY = 'rtcl.designer.script.v1';
+
+function readSavedScript(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedScript(script: string) {
+  try {
+    localStorage.setItem(STORAGE_KEY, script);
+  } catch {
+    /* 隐私模式/配额满：忽略 */
+  }
+}
 
 export interface DesignerState {
   status: 'loading' | 'ready' | 'error';
@@ -234,6 +267,16 @@ export function loadScript(script: string) {
   return dispatch('project.load', { script });
 }
 
+/** 重置为演示脚本（清空本地存档）。 */
+export function resetToDemo() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+  return dispatch('project.load', { script: DEMO_SCRIPT });
+}
+
 export async function boot(): Promise<void> {
   try {
     await initBridge();
@@ -243,11 +286,21 @@ export async function boot(): Promise<void> {
       exec: (tcl) => projection.exec(tcl),
     }, {
       flash: (m) => { state = { ...state, meta: m }; },
-      onChange: () => bump(),
+      onChange: () => {
+        bump();
+        // 每次成功变更后落本地存档（刷新/重开不丢工作）
+        writeSavedScript(model.serialize());
+      },
       loadIR: (s) => designLoad(s),
     });
     bump({ catalog, status: 'ready' });
-    dispatch('project.load', { script: DEMO_SCRIPT });
+    // 优先恢复本地存档；存档损坏/载入失败时回退演示脚本
+    const saved = readSavedScript();
+    const first = saved && saved.trim() ? saved : DEMO_SCRIPT;
+    let r = dispatch('project.load', { script: first });
+    if (!r.ok && first !== DEMO_SCRIPT) {
+      r = dispatch('project.load', { script: DEMO_SCRIPT });
+    }
     installDesignerApi();
   } catch (e) {
     bump({ status: 'error', error: String((e as Error)?.message ?? e) });

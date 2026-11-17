@@ -227,9 +227,10 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   min-height: 100%; padding: 4px;
   display: flex; flex-wrap: wrap; gap: 0; align-items: flex-start;
 }
-/* 窗体排布对齐：无显式宽 → 弹性并排（≥320px 起，单窗体占满）；
-   显式 -width → 固定宽不 grow（属性选择器检测内联 width） */
-.stage-canvas > .rui-surface { flex: 1 1 320px; min-width: 320px; max-width: 100%; }
+/* 单窗体：占满画板；多窗体：各自固定画板宽（显式 -width 走内联样式），
+   横向排布 + 换行、画板可滚动——避免新窗体把主窗体挤扁 */
+.stage-canvas > .rui-surface { flex: 0 0 auto; width: 480px; }
+.stage-canvas > .rui-surface:only-child { flex: 1 1 auto; width: auto; }
 .stage-canvas > .rui-surface[style*="width"] { flex: 0 0 auto; }
 .stage-overlay { position: absolute; inset: 40px 12px 12px; pointer-events: none; z-index: 6; }
 .sel-box { position: absolute; border: 1px solid #2b6cb8; outline: 1px solid rgba(43, 108, 184, 0.35); border-radius: 3px; pointer-events: none; }

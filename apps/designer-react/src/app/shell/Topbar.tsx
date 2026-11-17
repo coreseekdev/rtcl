@@ -5,6 +5,8 @@ import { Button } from '@/ui/button';
 import {
   useDesigner,
   loadScript,
+  resetToDemo,
+  DEMO_SCRIPT,
   getState,
   getModel,
   undo,
@@ -97,6 +99,18 @@ export function Topbar() {
                   {t.label}
                 </button>
               ))}
+              <div className="my-1 border-t border-border" />
+              <button
+                className="rounded-md px-2.5 py-1.5 text-left text-[11px] hover:bg-hover"
+                onClick={() => {
+                  setTplOpen(false);
+                  setScript(DEMO_SCRIPT);
+                  const r = resetToDemo();
+                  flash(r.ok ? '已重置为演示脚本（本地存档已清空）' : `重置失败：${r.error}`);
+                }}
+              >
+                重置为演示（清空本地存档）
+              </button>
             </div>
           )}
         </div>

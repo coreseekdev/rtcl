@@ -163,13 +163,35 @@ export function CanvasView() {
     };
     draw();
     const vp = scrollRef.current;
+    const board = canvasRef.current?.parentElement;
     vp?.addEventListener('scroll', draw);
+    board?.addEventListener('scroll', draw);
     window.addEventListener('resize', draw);
     return () => {
       vp?.removeEventListener('scroll', draw);
+      board?.removeEventListener('scroll', draw);
       window.removeEventListener('resize', draw);
     };
   }, [selected, ir, ready, designMode]);
+
+  // 选中项（尤其新建窗体）不在可视区时滚入视野
+  useEffect(() => {
+    if (!selected || !ready) return;
+    const canvas = canvasRef.current;
+    const board = canvas?.parentElement as HTMLElement | null;
+    if (!canvas || !board) return;
+    const el = canvas.querySelector<HTMLElement>(`[data-ui-path="${selected}"]`);
+    if (!el) return;
+    const er = el.getBoundingClientRect();
+    const br = board.getBoundingClientRect();
+    // 仅当选中项完全在可视区外时滚动（大组件部分可见时不打扰）
+    if (er.bottom < br.top || er.top > br.bottom) {
+      board.scrollTop += er.top < br.top ? er.top - br.top - 8 : er.bottom - br.bottom + 8;
+    }
+    if (er.right < br.left || er.left > br.right) {
+      board.scrollLeft += er.left < br.left ? er.left - br.left - 8 : er.right - br.right + 8;
+    }
+  }, [selected, ready]);
 
   return (
     <>

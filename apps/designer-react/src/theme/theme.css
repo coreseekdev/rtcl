@@ -176,10 +176,11 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .tb-zoom .zoom-one { width: 26px; font-size: 9px; font-weight: 600; }
 .tb-zoom .zoom-val { min-width: 38px; flex: none; text-align: center; color: var(--muted); }
 /* 画布背景色按钮 + 标准取色 panel（常用色 | 色盘） */
+.tb-color-wrap { position: relative; display: flex; align-items: center; height: 22px; }
 .tb-color-swatch {
   width: 24px; height: 22px; flex: none; padding: 0;
   border: 1px solid var(--border-d); border-radius: 5px;
-  cursor: pointer;
+  cursor: pointer; display: block;
 }
 .tb-color-swatch:hover { border-color: var(--border-strong); }
 .tb-color-swatch.on { box-shadow: 0 0 0 2px #2b6cb8; }

@@ -171,7 +171,7 @@ export function Topbar() {
           <button onClick={() => resetZoom()} title="100%" className="zoom-one">
             1:1
           </button>
-          <div style={{ position: 'relative' }}>
+          <div className="tb-color-wrap">
             <button
               className={'tb-color-swatch' + (colorOpen ? ' on' : '')}
               style={{ background: world.bg }}

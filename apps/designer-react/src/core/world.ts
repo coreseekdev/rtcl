@@ -102,8 +102,9 @@ export function defaultChrome(vw = 1280, vh = 720): ChromeState {
   const rightX = Math.max(8, vw - rightW - 8);
   const bottomH = 224;
   const bottomY = Math.max(64, vh - bottomH - 8);
-  // 左/右工具默认止于底工具上方（8px 间距），避免默认布局重叠
-  const leftH = Math.max(MIN_TOOL_H, Math.min(600, bottomY - 56 - 8));
+  // 左/右工具默认填满底工具上方的可用高度（按当前页面高度，不设固定上限）
+  const leftH = Math.max(MIN_TOOL_H, bottomY - 56 - 8);
+  const inspectorH = Math.max(MIN_TOOL_H, bottomY - 234 - 8);
   return {
     left: {
       x: 8, y: 56, w: 320, h: leftH,
@@ -115,7 +116,7 @@ export function defaultChrome(vw = 1280, vh = 720): ChromeState {
       collapsed: false, iconX: rightX, iconY: 56, z: 11,
     },
     inspector: {
-      x: rightX, y: 234, w: rightW, h: Math.max(200, Math.min(480, bottomY - 242)),
+      x: rightX, y: 234, w: rightW, h: inspectorH,
       collapsed: false, iconX: rightX, iconY: 128, z: 12,
     },
     bottom: {

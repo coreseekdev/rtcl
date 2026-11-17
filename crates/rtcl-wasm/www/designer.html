@@ -37,6 +37,15 @@
       </button>
     </div>
     <button class="tb-outline" id="catalog-btn" title="catalog → JSON（检视器/调色板数据源）">catalog</button>
+    <div class="tpl-wrap">
+      <button class="tb-outline" id="tpl-btn" title="应用模板（Sentry/ELK/Splunk/Jupyter 配方）">模板</button>
+      <div id="tpl-menu" class="tpl-menu" hidden>
+        <button class="tpl-item" data-tpl="sentry">Sentry-like · 问题列表+钻取</button>
+        <button class="tpl-item" data-tpl="elk">ELK-like · 日志流+直方图</button>
+        <button class="tpl-item" data-tpl="splunk">Splunk-like · 搜索+统计</button>
+        <button class="tpl-item" data-tpl="jupyter">Jupyter-like · notebook 富输出</button>
+      </div>
+    </div>
     <button class="tb-outline" id="export-btn" title="splice 回 .tcl（下载 + 复制剪贴板）">导出</button>
     <button class="tb-export" id="load-btn" title="载入脚本：capture → IR → 活体渲染">载入</button>
   </div>
@@ -103,18 +112,20 @@
     <div class="tl-head-right"><span class="tl-filter">D-M4 / D-M5 落位处</span></div>
   </div>
   <div class="tl-main">
-    <div class="tl-note"><b>布局模式</b>（weight/gap 投影 + divider 拖拽）·
-      <b>事件连线</b>（widget.event × proc 二部图拖线建边）——随 D 批。</div>
+    <div id="layout-view" class="tl-view"></div>
+    <div id="wire-view" class="tl-view" hidden></div>
   </div>
 </footer>
 
 <script type="module">
 import init, { RtclHandle } from '../pkg/rtcl_wasm.js';
 import { makeRegexpMod } from './regexpmod.js';
-import { createIR, quoteWord } from './designer/ir.js?v=d-m33';
+import { createIR, quoteWord } from './designer/ir.js?v=d-m34';
 import { createStage } from './designer/stage.js?v=d-m32';
 import { createTree } from './designer/tree.js?v=d-m3';
 import { createCode } from './designer/code.js?v=d-m3';
+import { createLayout } from './designer/layout.js?v=d-m41';
+import { createWire } from './designer/wire.js?v=d-m41';
 
 const status = document.getElementById('status');
 const $ = (id) => document.getElementById(id);
@@ -478,6 +489,11 @@ async function main() {
 
   createTree($('tree-view'), ir);
   createCode($('code-view'), ir);
+  createLayout($('layout-view'), ir, { editProp });
+  createWire($('wire-view'), ir, {
+    execTcl: (cmd) => rtcl.exec(cmd),
+    flash: (m) => flashMeta(m),
+  });
 
   // catalog 先取（调色板/检视器数据源），再自动载入
   try { CATALOG = JSON.parse(rtcl.design_catalog_json()); } catch {}
@@ -509,7 +525,31 @@ async function main() {
     $('palette-view').hidden = tab !== 'palette';
     $('script-view').hidden = tab !== 'script';
   });
-  wireTabs($('tl-tabs'));
+  wireTabs($('tl-tabs'), (tab) => {
+    $('layout-view').hidden = tab !== 'layout';
+    $('wire-view').hidden = tab !== 'wire';
+  });
+
+  // 模板菜单：fetch .tcl → 填入脚本 tab → 重投影
+  $('tpl-btn').addEventListener('click', () => {
+    $('tpl-menu').hidden = !$('tpl-menu').hidden;
+  });
+  $('tpl-menu').addEventListener('click', async (ev) => {
+    const item = ev.target.closest('.tpl-item');
+    if (!item) return;
+    $('tpl-menu').hidden = true;
+    try {
+      const resp = await fetch(`designer/templates/${item.dataset.tpl}.tcl`);
+      scriptInput.value = await resp.text();
+      doLoad();
+      flashMeta(`已载入模板 ${item.dataset.tpl}`);
+    } catch (e) {
+      flashMeta('模板载入失败');
+    }
+  });
+  document.addEventListener('click', (ev) => {
+    if (!ev.target.closest('.tpl-wrap')) $('tpl-menu').hidden = true;
+  });
 
   // 键盘：Delete 删除；Ctrl+Z / Ctrl+Shift+Z；Esc 取消插入
   document.addEventListener('keydown', (ev) => {

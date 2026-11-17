@@ -363,3 +363,56 @@ select.insp-input { padding: 2px 4px; }
 }
 #stage-canvas.inserting { cursor: copy; }
 #stage-canvas.inserting [data-ui-path]:hover { outline: 2px dashed var(--bar-dark); outline-offset: 1px; }
+
+/* ---------------- D-M4 布局模式（weight/gap 投影） ---------------- */
+.tl-view { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px; }
+.lay-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.lay-path { font-family: var(--mono); font-size: 11px; font-weight: 600; }
+.lay-field { display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--muted); }
+.lay-num {
+  width: 64px; height: 22px;
+  border: 1px solid var(--border-d); border-radius: 5px;
+  background: #fff; color: var(--text);
+  font: 11px var(--mono); padding: 0 6px;
+}
+.lay-list { display: flex; flex-direction: column; gap: 4px; }
+.lay-row { display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 6px; border-radius: 6px; }
+.lay-row.on { background: var(--hl); }
+.lay-child { flex: 0 0 240px; font-family: var(--mono); font-size: 11px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lay-child:hover { text-decoration: underline; }
+.lay-slider { flex: 1; max-width: 320px; accent-color: var(--dark); }
+.lay-val { width: 26px; text-align: right; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+
+/* ---------------- D-M5 事件连线（二部图） ---------------- */
+.wire-graph { display: flex; align-items: flex-start; gap: 0; }
+.wire-col { display: flex; flex-direction: column; gap: 4px; flex: 0 0 260px; }
+.wire-col.right { flex: 0 0 200px; }
+.wire-node {
+  height: 26px; display: flex; align-items: center;
+  font-family: var(--mono); font-size: 10px;
+  background: var(--panel); border: 1px solid var(--border-d); border-radius: 6px;
+  padding: 0 8px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wire-node:hover { background: var(--hover); }
+.wire-node.handler { color: #2b6cb8; }
+.wire-svg { flex: 0 0 260px; overflow: visible; }
+.wire-edge { fill: none; stroke: var(--bar); stroke-width: 1.5; cursor: pointer; }
+.wire-edge:hover, .wire-edge.on { stroke: #2b6cb8; stroke-width: 2; }
+.wire-form { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+
+/* ---------------- 模板下拉菜单 ---------------- */
+.tpl-wrap { position: relative; }
+.tpl-menu {
+  position: absolute; top: 30px; right: 0; z-index: 20;
+  background: var(--panel); border: 1px solid var(--border-d); border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0,0,0,0.10);
+  padding: 4px; min-width: 220px;
+  display: flex; flex-direction: column;
+}
+.tpl-menu[hidden] { display: none; }
+.tpl-item {
+  text-align: left; padding: 6px 10px; border-radius: 6px;
+  font-size: 11px; color: var(--text);
+}
+.tpl-item:hover { background: var(--hover); }

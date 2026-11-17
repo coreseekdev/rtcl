@@ -12,6 +12,7 @@ import {
   createSurface,
   toggleDesignMode,
   exportProject,
+  downloadReactProject,
   setScript,
   flash,
 } from '@/store/designer-store';
@@ -118,6 +119,9 @@ export function Topbar() {
           }}
         >
           导出
+        </Button>
+        <Button variant="outline" size="md" title="导出 React + Tailwind 项目（zip）" onClick={downloadReactProject}>
+          导出 React
         </Button>
         <Button
           variant="primary"

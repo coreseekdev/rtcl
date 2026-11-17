@@ -7,6 +7,8 @@ import { useSyncExternalStore } from 'react';
 import { catalogJson, designLoad, initBridge } from '@/core/bridge';
 import { CommandBus, type Projection } from '@/core/commands';
 import { Model } from '@/core/model';
+import { exportReactFiles, exportReactZip } from '@/core/export-react';
+import { buildAgentPrompt } from '@/core/prompt';
 import type { ModelView } from '@/core/model';
 import type { Catalog } from '@/core/types';
 
@@ -197,6 +199,23 @@ export function addWire(path: string, event: string, handler: string) {
 export function undo() { dispatch('history.undo'); }
 export function redo() { dispatch('history.redo'); }
 
+/** 下载 React+Tailwind 项目 zip（R5）。 */
+export function downloadReactProject(): void {
+  const bytes = exportReactZip(model);
+  const blob = new Blob([bytes as BlobPart], { type: 'application/zip' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'rtcl-ui-react.zip';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  flash(`已导出 React 项目（${(bytes.length / 1024).toFixed(1)} KiB）`);
+}
+
+/** 导出文件清单（Agent 用：直接取文件内容）。 */
+export function exportReactProject(): Record<string, string> {
+  return exportReactFiles(model);
+}
+
 export function exportProject(): string {
   const r = dispatch('project.serialize');
   return r.ok ? String(r.result ?? '') : '';
@@ -236,6 +255,12 @@ export interface DesignerApi {
   state(): DesignerState;
   /** Tcl 面等价入口（designer.tcl 桥）：JSON 命令串 → dispatch */
   tcl(commandJson: string): { ok: boolean; result?: unknown; error?: string };
+  /** LLM prompt 片段（命令目录 + 组件词表） */
+  prompt(): string;
+  /** 命令目录 JSON（外部工具消费） */
+  catalogJson(): string;
+  /** R5：导出 React+Tailwind 项目文件清单 */
+  exportReact(): Record<string, string>;
 }
 
 export function installDesignerApi(): void {
@@ -252,6 +277,9 @@ export function installDesignerApi(): void {
         return { ok: false, error: `bad command json: ${String(e)}` };
       }
     },
+    prompt: () => buildAgentPrompt(bus ? bus.catalog() : [], state.catalog),
+    catalogJson: () => JSON.stringify(bus ? bus.catalog() : [], null, 2),
+    exportReact: () => exportReactFiles(model),
   };
   (window as unknown as { designer: DesignerApi }).designer = api;
 }

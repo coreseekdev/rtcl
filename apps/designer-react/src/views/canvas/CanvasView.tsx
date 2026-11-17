@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createUiRuntime, registerDomRenderers, injectUiStyles, type Runtime } from '@rtcl/ui-runtime';
 import { attachUiBridge, dispatchEvent, exec, initBridge } from '@/core/bridge';
-import { getState, loadScript, selectPath, useDesigner } from '@/store/designer-store';
+import { attachProjection, detachProjection, selectPath, useDesigner } from '@/store/designer-store';
 
 export function CanvasView() {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -64,32 +64,27 @@ export function CanvasView() {
         fire: () => undefined,
         commitModel: () => undefined,
       });
+      // CQRS 投影注入：store 全量重放当前模型（op 序列 = rebuildOps）
+      attachProjection({
+        reset: () => {
+          // 双通道清理：Tcl 字典（design_load 时 Tcl 侧建的）+ runtime
+          // 注册表（JS 侧插入的）——漏清会撞 "already exists"（旧版实锤）
+          try {
+            exec('foreach p [dict keys $::ui::widgets] { catch {ui::destroy $p} }');
+          } catch { /* wasm 未就绪 */ }
+          runtime.applyOps(runtime.paths().map((p) => ({ op: 'delete', path: p })));
+        },
+        apply: (ops) => runtime.applyOps(ops),
+        exec: (tcl) => { exec(tcl); },
+      });
       if (!cancelled) setReady(true);
     })();
     return () => {
       cancelled = true;
       attachUiBridge(null);
+      detachProjection();
     };
   }, []);
-
-  // 载入/重投影：清旧 widget（Tcl + runtime 双通道）→ design_load → 渲染
-  useEffect(() => {
-    if (!ready) return;
-    try {
-      exec('foreach p [dict keys $::ui::widgets] { catch {ui::destroy $p} }');
-      runtimeRef.current?.applyOps(
-        (runtimeRef.current?.paths() ?? []).map((p) => ({ op: 'delete', path: p })),
-      );
-    } catch {
-      /* wasm 未就绪时忽略 */
-    }
-    try {
-      loadScript(getState().script);
-    } catch (e) {
-      console.error('[canvas] load', e);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready]);
 
   // 点击命中：data-ui-path 祖先 → 选中总线
   useEffect(() => {

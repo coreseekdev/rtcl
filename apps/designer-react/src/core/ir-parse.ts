@@ -69,26 +69,15 @@ export function parseProps(argv: string[]): Record<string, string> {
   return props;
 }
 
-export interface ParsedIR {
-  lines: string[];
-  records: IRRecord[];
+/** 从记录构建 widget 树（parseIR 与 Model.restore 共用）。 */
+export function buildWidgets(records: IRRecord[]): {
   widgets: WidgetNode[];
   byPath: Map<string, WidgetNode>;
-}
-
-/** design_load 记录 + 源文本 → 行表模型（行号以文本实数推导）。 */
-export function parseIR(json: IRRecord[], source: string): ParsedIR {
-  const lines = source.split('\n');
-  const records = json.map((r) => ({ ...r }));
+} {
   const widgets: WidgetNode[] = [];
   const byPath = new Map<string, WidgetNode>();
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
-    rec.cls = classify(rec.argv);
-    rec.kind = rec.cls === 'create' ? kindOf(rec.argv[0] ?? '') : null;
-    rec.text = (rec.text ?? '').replace(/\n+$/, '');
-    rec.lineStart = lineOfOffset(source, utf8ByteToCharIndex(source, rec.start));
-    rec.lineEnd = rec.lineStart + rec.text.split('\n').length - 1;
     if (rec.cls !== 'create') continue;
     const path = rec.argv[1];
     if (!path || !path.startsWith('.')) continue;
@@ -106,6 +95,28 @@ export function parseIR(json: IRRecord[], source: string): ParsedIR {
     const p = byPath.get(parentPath(w.path));
     if (p && p !== w) p.children.push(w);
   }
+  return { widgets, byPath };
+}
+
+export interface ParsedIR {
+  lines: string[];
+  records: IRRecord[];
+  widgets: WidgetNode[];
+  byPath: Map<string, WidgetNode>;
+}
+
+/** design_load 记录 + 源文本 → 行表模型（行号以文本实数推导）。 */
+export function parseIR(json: IRRecord[], source: string): ParsedIR {
+  const lines = source.split('\n');
+  const records = json.map((r) => ({ ...r }));
+  for (const rec of records) {
+    rec.cls = classify(rec.argv);
+    rec.kind = rec.cls === 'create' ? kindOf(rec.argv[0] ?? '') : null;
+    rec.text = (rec.text ?? '').replace(/\n+$/, '');
+    rec.lineStart = lineOfOffset(source, utf8ByteToCharIndex(source, rec.start));
+    rec.lineEnd = rec.lineStart + rec.text.split('\n').length - 1;
+  }
+  const { widgets, byPath } = buildWidgets(records);
   return { lines, records, widgets, byPath };
 }
 

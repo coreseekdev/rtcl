@@ -1,12 +1,14 @@
 // store/designer-store.ts —— Model → React 投影（CQRS 读侧桥）
 //
-// R1：只读演示（load demo → IR → 视图）。R2 起由 core/model.ts 持有
-// 权威状态，本文件退化为 useSyncExternalStore 适配层。
+// 权威状态在 core/model.ts（写侧由 CommandBus 独占）；本文件是
+// useSyncExternalStore 适配层 + 命令分发入口。视图只读 state + dispatch。
 
 import { useSyncExternalStore } from 'react';
 import { catalogJson, designLoad, initBridge } from '@/core/bridge';
-import { parseIR, type ParsedIR } from '@/core/ir-parse';
-import type { Catalog, IRRecord } from '@/core/types';
+import { CommandBus, rebuildOps, type Projection } from '@/core/commands';
+import { Model } from '@/core/model';
+import type { ModelView } from '@/core/model';
+import type { Catalog } from '@/core/types';
 
 export const DEMO_SCRIPT = `# 设计器（React 版）演示：运维看板
 ui::surface .s -title 运维看板
@@ -26,29 +28,50 @@ ui::model set /pods/1 {{"name":"db-1x2","status":"Pending","age":"12m"}}
 export interface DesignerState {
   status: 'loading' | 'ready' | 'error';
   error?: string;
+  /** 变更版本号（useSyncExternalStore 的变更信号） */
+  version: number;
   script: string;
-  ir: ParsedIR | null;
+  ir: ModelView | null;
   catalog: Catalog | null;
   selected: string | null;
+  meta: string;
 }
+
+const model = new Model();
+let bus: CommandBus | null = null;
+
+// 投影占位：Canvas 挂载前 op 丢弃（挂载后 rebuildCanvas 全量重放）
+let projection: Projection = { reset() {}, apply() {}, exec() {} };
 
 let state: DesignerState = {
   status: 'loading',
+  version: 0,
   script: DEMO_SCRIPT,
   ir: null,
   catalog: null,
   selected: null,
+  meta: '',
 };
 
 const listeners = new Set<() => void>();
 
-function setState(patch: Partial<DesignerState>) {
-  state = { ...state, ...patch };
+function bump(patch: Partial<DesignerState> = {}) {
+  state = {
+    ...state,
+    ...patch,
+    version: state.version + 1,
+    ir: model.view(),
+    selected: model.selected,
+  };
   listeners.forEach((l) => l());
 }
 
 export function getState(): DesignerState {
   return state;
+}
+
+export function getModel(): Model {
+  return model;
 }
 
 export function subscribe(fn: () => void): () => void {
@@ -60,29 +83,57 @@ export function useDesigner<T>(sel: (s: DesignerState) => T): T {
   return useSyncExternalStore(subscribe, () => sel(state));
 }
 
+/** 命令分发（UI 唯一写入口）。 */
+export function dispatch(name: string, args: Record<string, unknown> = {}) {
+  if (!bus) return { ok: false, error: 'wasm 尚未就绪' };
+  const r = bus.dispatch(name, args);
+  bump();
+  return r;
+}
+
+/** Canvas 挂载后注入活体投影，并全量重放当前模型。 */
+export function attachProjection(p: Projection): void {
+  projection = p;
+  if (model.records.length) {
+    projection.reset();
+    projection.apply(rebuildOps(model));
+  }
+}
+
+export function detachProjection(): void {
+  projection = { reset() {}, apply() {}, exec() {} };
+}
+
 export function selectPath(path: string | null) {
-  setState({ selected: path });
+  dispatch('selection.set', { path });
 }
 
 export function setScript(script: string) {
-  setState({ script });
+  state = { ...state, script };
+  listeners.forEach((l) => l());
 }
 
-/** 载入脚本：design_load（capture→IR）→ 解析行表模型。 */
-export function loadScript(script: string): { records: IRRecord[] } {
-  const { records } = designLoad(script);
-  const ir = parseIR(records, script);
-  setState({ script, ir, selected: null, status: 'ready' });
-  return { records };
+/** 载入脚本（命令通道）。 */
+export function loadScript(script: string) {
+  return dispatch('project.load', { script });
 }
 
 export async function boot(): Promise<void> {
   try {
     await initBridge();
     const catalog = catalogJson();
-    setState({ catalog });
-    loadScript(DEMO_SCRIPT);
+    bus = new CommandBus(model, {
+      reset: () => projection.reset(),
+      apply: (ops) => projection.apply(ops),
+      exec: (tcl) => projection.exec(tcl),
+    }, {
+      flash: (m) => { state = { ...state, meta: m }; },
+      onChange: () => bump(),
+      loadIR: (s) => designLoad(s),
+    });
+    bump({ catalog, status: 'ready' });
+    dispatch('project.load', { script: DEMO_SCRIPT });
   } catch (e) {
-    setState({ status: 'error', error: String((e as Error)?.message ?? e) });
+    bump({ status: 'error', error: String((e as Error)?.message ?? e) });
   }
 }

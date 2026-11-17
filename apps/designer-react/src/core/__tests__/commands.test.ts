@@ -1,0 +1,229 @@
+// core/__tests__/commands.test.ts —— CQRS 写侧验收（移植旧版八条）
+import { describe, expect, it } from 'vitest';
+import { CommandBus, toRuntimeProps, rebuildOps, type Projection } from '../commands';
+import { Model } from '../model';
+import type { IRRecord } from '../types';
+
+// ── 测试夹具：Tcl 单行命令的最小分词（引号/大括号词） ─────────────
+function splitWords(line: string): string[] {
+  const words: string[] = [];
+  let i = 0;
+  while (i < line.length) {
+    while (i < line.length && /\s/.test(line[i])) i++;
+    if (i >= line.length) break;
+    if (line[i] === '"') {
+      let s = '';
+      i++;
+      while (i < line.length && line[i] !== '"') {
+        if (line[i] === '\\' && i + 1 < line.length) { s += line[i + 1]; i += 2; } else { s += line[i]; i++; }
+      }
+      i++;
+      words.push(s);
+    } else if (line[i] === '{') {
+      let depth = 0;
+      let s = '';
+      i++;
+      while (i < line.length) {
+        if (line[i] === '{') depth++;
+        if (line[i] === '}') {
+          if (depth === 0) { i++; break; }
+          depth--;
+        }
+        s += line[i];
+        i++;
+      }
+      words.push(s);
+    } else {
+      let s = '';
+      while (i < line.length && !/\s/.test(line[i])) { s += line[i]; i++; }
+      words.push(s);
+    }
+  }
+  return words;
+}
+
+/** 构造与 design_load 同形的记录（含 UTF-8 字节 span）。 */
+function mkRecords(script: string): IRRecord[] {
+  const lines = script.split('\n');
+  const records: IRRecord[] = [];
+  const enc = new TextEncoder();
+  let byteOff = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    const trimmed = ln.trim();
+    if (trimmed && !trimmed.startsWith('#')) {
+      records.push({
+        line: i + 1,
+        start: byteOff,
+        end: byteOff + enc.encode(ln).length,
+        text: ln,
+        argv: splitWords(ln),
+      });
+    }
+    byteOff += enc.encode(ln).length + 1;
+  }
+  return records;
+}
+
+class FakeProjection implements Projection {
+  ops: unknown[] = [];
+  execs: string[] = [];
+  resets = 0;
+  reset() { this.resets++; this.ops = []; }
+  apply(ops: unknown[]) { this.ops.push(...ops); }
+  exec(tcl: string) { this.execs.push(tcl); }
+}
+
+const SCRIPT = `# 演示看板
+ui::surface .s -title 运维看板
+ui::row .s.head
+ui::text .s.head.title -text 集群概览 -variant h3 -weight 1
+ui::button .s.head.refresh -text "⟳ 刷新"
+ui::row .s.body
+ui::kv .s.body.info -path /info -keys {cluster nodes version} -weight 1
+ui::table .s.body.pods -path /pods -columns {name status age} -weight 1
+ui::model set /info/cluster prod-east
+`;
+
+function setup() {
+  const model = new Model();
+  const proj = new FakeProjection();
+  const flashes: string[] = [];
+  const bus = new CommandBus(model, proj, {
+    flash: (m) => flashes.push(m),
+    onChange: () => undefined,
+    loadIR: (script) => ({ records: mkRecords(script) }),
+  });
+  bus.dispatch('project.load', { script: SCRIPT });
+  return { model, proj, bus, flashes };
+}
+
+describe('CQRS 写侧', () => {
+  it('project.load：IR 解析 + 树 + I1 无编辑恒等', () => {
+    const { model } = setup();
+    expect(model.widgets.length).toBe(7);
+    expect(model.byPath.get('.s.head.title')?.kind).toBe('Text');
+    expect(model.byPath.get('.s')?.children.map((c) => c.path)).toEqual(['.s.head', '.s.body']);
+    expect(model.serialize()).toBe(SCRIPT);
+  });
+
+  it('widget.create：路径自动编号 + 行追加 + create op', () => {
+    const { model, proj, bus } = setup();
+    proj.ops = [];
+    const r = bus.dispatch('widget.create', { parent: '.s.body', kind: 'Button' });
+    expect(r.ok).toBe(true);
+    expect(r.result).toBe('.s.body.button1');
+    expect(model.byPath.has('.s.body.button1')).toBe(true);
+    expect(model.lines.at(-1)).toBe('ui::button .s.body.button1 -text "按钮"');
+    expect(proj.ops).toEqual([{ op: 'create', path: '.s.body.button1', type: 'Button', props: { text: '按钮' } }]);
+    // I1：未触碰行原文保留
+    expect(model.lines.slice(0, SCRIPT.split('\n').length)).toEqual(SCRIPT.split('\n'));
+  });
+
+  it('widget.setProp：只重写触碰行', () => {
+    const { model, bus } = setup();
+    const before = model.lines.slice();
+    bus.dispatch('widget.setProp', { path: '.s.head.title', opt: 'text', value: '总览' });
+    const rec = model.byPath.get('.s.head.title')!;
+    expect(model.records[rec.recIdx].text).toContain('-text "总览"');
+    expect(model.lines.filter((l, i) => l !== before[i]).length).toBe(1);
+  });
+
+  it('widget.setProp：事件面选项走重建（delete+create）', () => {
+    const { proj, bus } = setup();
+    proj.ops = [];
+    bus.dispatch('widget.setProp', { path: '.s.head.refresh', opt: 'path', value: '/clicked' });
+    expect(proj.ops[0]).toEqual({ op: 'delete', path: '.s.head.refresh' });
+    expect((proj.ops[1] as { op: string; props: Record<string, unknown> }).props.bind).toBe('/clicked');
+  });
+
+  it('widget.delete：子树行移除 + 三处一致', () => {
+    const { model, bus } = setup();
+    bus.dispatch('widget.delete', { path: '.s.body' });
+    expect(model.byPath.has('.s.body')).toBe(false);
+    expect(model.byPath.has('.s.body.info')).toBe(false);
+    expect(model.lines.some((l) => l.includes('.s.body.info'))).toBe(false);
+    expect(model.lines.some((l) => l.includes('.s.head'))).toBe(true);
+  });
+
+  it('widget.move：块对调 + gap 注释保留', () => {
+    const { model, bus } = setup();
+    // 在 body 与 head 之间插注释（gap 保真）
+    const lines = model.lines.slice();
+    lines.splice(lines.indexOf('ui::row .s.body'), 0, '# 分隔注释');
+    model.lines = lines;
+    model.reindexAll();
+    const i = model.lines.indexOf('ui::row .s.body');
+    bus.dispatch('widget.move', { path: '.s.body', dir: 'up' });
+    expect(model.lines.indexOf('ui::row .s.body')).toBeLessThan(model.lines.indexOf('ui::row .s.head'));
+    expect(model.lines.includes('# 分隔注释')).toBe(true);
+    expect(model.lines.length).toBe(lines.length);
+    void i;
+  });
+
+  it('widget.reparent：路径整树重命名 + 行搬移', () => {
+    const { model, proj, bus } = setup();
+    proj.ops = [];
+    const r = bus.dispatch('widget.reparent', { path: '.s.body.info', parent: '.s.head', before: null });
+    expect(r.ok).toBe(true);
+    expect(model.byPath.has('.s.head.info')).toBe(true);
+    expect(model.byPath.has('.s.body.info')).toBe(false);
+    expect(model.byPath.get('.s.head')!.children.map((c) => c.path)).toContain('.s.head.info');
+    expect(model.lines.some((l) => l.includes('ui::kv .s.head.info'))).toBe(true);
+    // 同父 before 移动保持原名
+    bus.dispatch('widget.reparent', { path: '.s.head.info', parent: '.s.head', before: '.s.head.title' });
+    expect(model.byPath.get('.s.head')!.children[0].path).toBe('.s.head.info');
+    // 环拒绝：把自己移进自己 → result null，树不变
+    const cyc = bus.dispatch('widget.reparent', { path: '.s.head', parent: '.s.head', before: null });
+    expect(cyc.result).toBeNull();
+    expect(model.byPath.get('.s.head')!.children[0].path).toBe('.s.head.info');
+  });
+
+  it('history：undo/redo 链恢复 widget 数与行表', () => {
+    const { model, bus } = setup();
+    bus.dispatch('widget.create', { parent: '.s.body', kind: 'Text' });
+    expect(model.widgets.length).toBe(8);
+    bus.dispatch('widget.delete', { path: '.s.body.text1' });
+    expect(model.widgets.length).toBe(7);
+    bus.dispatch('history.undo');
+    expect(model.widgets.length).toBe(8);
+    expect(model.byPath.has('.s.body.text1')).toBe(true);
+    bus.dispatch('history.redo');
+    expect(model.widgets.length).toBe(7);
+    bus.dispatch('history.undo');
+    expect(model.serialize()).toBe(SCRIPT + '\nui::text .s.body.text1 -text "文本"');
+  });
+
+  it('wire.add：ui::on 行 + Tcl 注册', () => {
+    const { model, proj, bus } = setup();
+    proj.execs = [];
+    bus.dispatch('wire.add', { path: '.s.head.refresh', event: 'click', handler: 'onRefresh' });
+    expect(model.lines.at(-1)).toBe('ui::on .s.head.refresh click onRefresh');
+    expect(proj.execs[0]).toBe('::ui::on .s.head.refresh click onRefresh');
+  });
+
+  it('surface.create：多窗体编号', () => {
+    const { model, bus } = setup();
+    expect(bus.dispatch('surface.create', {}).result).toBe('.s2');
+    expect(bus.dispatch('surface.create', {}).result).toBe('.s3');
+    expect(model.widgets.filter((w) => w.kind === 'Surface').length).toBe(3);
+  });
+
+  it('toRuntimeProps：path→bind / json 解析 / list 拆分', () => {
+    const p = toRuntimeProps({ path: '/pods', columns: 'name status age', vegalite: '{"mark":"bar"}', weight: '1' });
+    expect(p.bind).toBe('/pods');
+    expect(p.columns).toEqual(['name', 'status', 'age']);
+    expect(p.vegalite).toEqual({ mark: 'bar' });
+    expect(p.weight).toBe('1');
+  });
+
+  it('rebuildOps：全量重建 op 序列（undo 投影用）', () => {
+    const { model } = setup();
+    const ops = rebuildOps(model);
+    const creates = ops.filter((o) => (o as { op: string }).op === 'create');
+    expect(creates.length).toBe(7);
+    const models = ops.filter((o) => (o as { op: string }).op === 'model');
+    expect(models.length).toBe(1);
+    expect((models[0] as { path: string }).path).toBe('/info/cluster');
+  });
+});

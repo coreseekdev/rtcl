@@ -187,3 +187,46 @@ studio 的分区（`js/{core,stage,tree,inspector}.js` + `data.js`
 数据/代码生成器分离 + `studio.css`）映射为设计器
 `js/{ir,stage,tree,inspector,wire,layout}.js`：ir.js = IR 模型 +
 splice 打印器（§4），其余四件对应视图；保持零框架零构建纯静态。
+
+## 10. 使用指南（D-M1..M5 已落地版，2026-11-17）
+
+启动（crate 根）：
+
+```bash
+bash crates/rtcl-wasm/build.sh      # 构建 wasm（-Oz，~2.1MB）
+cd crates/rtcl-wasm && python3 -m http.server 8766
+# 打开 http://127.0.0.1:8766/www/designer.html
+```
+
+界面（studio 骨架）：顶栏（设计模式开关/undo/redo/catalog/模板/导出/载入）·
+左栏四 tab（结构|代码|组件|脚本）· 中央活体画布 · 右栏检视器 · 底部
+布局模式|事件连线。
+
+编辑操作：
+
+- **打开/载入**：脚本 tab 编辑源码 → 顶栏「载入」重投影；或「模板」
+  菜单载入四应用配方（Sentry/ELK/Splunk/Jupyter-like）。
+- **新增组件**：组件 tab 点 kind → 画布上点目标容器（Esc 取消）。
+  路径自动编号（button1/button2…）。
+- **改属性**：画布/结构树选中 → 右栏 catalog schema 表单直接改（画布
+  即时生效，导出文本对应行重写、其余行原文保留）。-command/-path/
+  -schema/-rowactions 走 delete+create 重放（事件重挂）。
+- **删除/重排**：检视器「删除」（或 Delete 键）；「↑/↓ 上移下移」
+  （叶子组件；容器重排待子树重建）。
+- **布局模式**：选中容器 → 子项 weight 滑杆（剩余空间争抢比例）+
+  gap/pad 输入。
+- **事件连线**：选中组件 → 选事件名 + 填 handler（proc 名或脚本）→
+  「+ 添加边」→ 生成 `ui::on` 行（Tcl 侧同时注册）。-command 内联边
+  自动显示。
+- **设计模式**（顶栏箭头，默认开）：画布点击只选中，不触发组件事件；
+  关掉即真实预览（button 的 -command 会执行）。
+- **保存**：顶栏「导出」= splice 回 .tcl（下载 + 剪贴板）。无编辑时
+  与源字节恒等（I1）；注释/空白/未触碰行原样保留（I2）。
+- **undo/redo**：Ctrl+Z / Ctrl+Shift+Z（快照栈 ≤50，全量重投影）。
+- **调试**：`?sel=.s.head.refresh` 初始选中；`window.ir` / `window.stage`
+  控制台可探查。
+
+已知边界（诚实清单）：容器重排与拖拽排序待子树重建；DynamicRegion
+（循环生成 UI）只读；markdown -text 待 Streamdown 三件套（P0）；
+浅色主题化组件待定（画布按运行时暗色主题诚实呈现）；多 surface
+停靠（Lumino）在 M12。

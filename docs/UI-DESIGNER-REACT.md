@@ -129,7 +129,7 @@ seg-tabs/树行/代码行/检视器表单的观感与旧版一致（截图对照
 - **导出保真**：v1 映射 UI 结构 + 静态数据；交互（-command 等）以
   TODO 注释标出，后续按 catalog events 生成 handler 骨架。
 
-## 8. R6 自举设计（进阶，未实现——本文件定稿待启动）
+## 8. R6 自举设计（第一级已落地 2026-11-17 @2cd959d）
 
 目标：项目本身可以用本项目设计。分三级递进：
 
@@ -145,8 +145,10 @@ seg-tabs/树行/代码行/检视器表单的观感与旧版一致（截图对照
    ui::* 组件组合的 surface，用自身渲染；项目文件 = 壳层 IR + 业务
    IR 两段。
 
-验收（第一级）：改 shell.config.ts → 壳层布局变化；demo：把壳层
-config 序列化为 .tcl 载入自身（只读预览）。
+验收（第一级 ✅）：shell.config.ts 驱动壳层尺寸/tab 集（CSS 变量注入，
+改值即时生效）；自举 demo 模板 designer-shell.tcl 用项目自身词汇描述
+设计器壳层（组件函数 + surface/row/column/kv/log 组合，19 个 ƒ 实例
+渲染）。第二级（config 换成 Tcl 子集经 project.load 载入）待启动。
 
 ## 9. 组件函数模型（surface/widget 即函数，2026-11-17 落地）
 

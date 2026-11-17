@@ -52,6 +52,10 @@ export function createTree(container, ir) {
     }
   }
 
+  // 插入模式：容器行可当落点（画布空容器难点时的兜底通道）。
+  let insertKind = null;
+  ir.on('insertmode', (ev) => { insertKind = ev.detail; });
+
   container.addEventListener('click', (ev) => {
     const row = ev.target.closest('.tree-row');
     if (!row) return;
@@ -62,6 +66,13 @@ export function createTree(container, ir) {
       collapsed.has(path) ? collapsed.delete(path) : collapsed.add(path);
       render();
       return;
+    }
+    if (insertKind) {
+      const CONTAINERS = new Set(['Surface', 'Row', 'Column', 'Card', 'Tabs']);
+      if (CONTAINERS.has(w.kind)) {
+        ir.emit('insert-target', path);
+        return;
+      }
     }
     ir.select(path);
   });

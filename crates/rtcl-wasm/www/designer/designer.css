@@ -451,3 +451,51 @@ select.insp-input { padding: 2px 4px; }
 #stage-canvas .rui-kv-v { color:var(--text); }
 #stage-canvas .rui-chart { background:#fff; border-color:var(--border); }
 #stage-canvas .rui-trace { background:#fff; border-color:var(--border); }
+
+/* ---------------- 空容器占位（设计态可插入落点） ----------------
+   Row/Column/Card/Surface 无子项时在 flex 下塌成零高细线——既看不见
+   也点不中（插入模式无落点）。:empty 给占位框；仅设计器画布作用域。 */
+#stage-canvas .rui-row:empty,
+#stage-canvas .rui-col:empty {
+  min-height: 30px;
+  border: 1px dashed var(--border-d);
+  border-radius: 6px;
+  position: relative;
+}
+#stage-canvas .rui-row:empty::after,
+#stage-canvas .rui-col:empty::after {
+  content: "空容器";
+  position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+  font-size: 10px; color: var(--faint); pointer-events: none;
+}
+#stage-canvas .rui-card:empty { min-height: 56px; border-style: dashed; }
+#stage-canvas .rui-surface-body:empty {
+  min-height: 56px;
+  border: 1px dashed var(--border-d);
+  border-radius: 6px;
+}
+#stage-canvas .rui-surface-body:empty::after {
+  content: "空窗体";
+  display: block; padding: 18px; text-align: center;
+  font-size: 10px; color: var(--faint); pointer-events: none;
+}
+
+/* 插入模式：所有容器落点常亮虚线（不只 hover），空容器也可命中 */
+#stage-canvas.inserting .drop-target {
+  outline: 1px dashed #2b6cb8;
+  outline-offset: 1px;
+}
+#stage-canvas.inserting .drop-target:hover {
+  outline: 2px solid #2b6cb8;
+  background: rgba(43,108,184,0.04);
+}
+
+/* kv/tree 容器背景补覆写（行级覆写不够，容器自身有暗底） */
+#stage-canvas .rui-kv { background: #fff; border-color: var(--border); color: var(--text); }
+#stage-canvas .rui-tree { background: #fff; border-color: var(--border); color: var(--text); }
+#stage-canvas .rui-chart { color: var(--text); }
+/* 空容器占位边框加深一档（--border-d 在白色上过淡） */
+#stage-canvas .rui-row:empty,
+#stage-canvas .rui-col:empty,
+#stage-canvas .rui-card:empty,
+#stage-canvas .rui-surface-body:empty { border-color: var(--faint); }

@@ -1,6 +1,6 @@
 // app/shell/Topbar.tsx —— CDE 顶栏：全局 bar + 工作区切换 + 缩放条 + 统一菜单
 import { useRef, useState } from 'react';
-import { Maximize2, Menu, Minus, MousePointer2, Plus } from 'lucide-react';
+import { LayoutGrid, Maximize2, Menu, Minus, MousePointer2, Plus } from 'lucide-react';
 import { AgentPanel } from './AgentPanel';
 import {
   useDesigner,
@@ -131,6 +131,13 @@ export function Topbar() {
             </button>
           ))}
         </div>
+        <button
+          className="tb-tool"
+          title="排列最小化窗口图标（CDE 桌面）"
+          onClick={() => arrangeSurfaceIcons()}
+        >
+          <LayoutGrid size={14} />
+        </button>
       </div>
 
       <div className="tb-center">
@@ -297,15 +304,6 @@ export function Topbar() {
                   }}
                 >
                   重置工具窗口布局
-                </button>
-                <button
-                  className="tb-menu-item"
-                  onClick={() => {
-                    close();
-                    arrangeSurfaceIcons();
-                  }}
-                >
-                  排列最小化窗口图标（CDE 桌面）
                 </button>
 
                 <div className="tb-menu-sep" />

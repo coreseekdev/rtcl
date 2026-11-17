@@ -33,8 +33,10 @@ export interface WorldState {
 
 export interface ChromeState {
   left: { width: number; collapsed: boolean; activeTab: string };
-  right: { width: number; collapsed: boolean };
+  right: { width: number; collapsed: boolean; minimapCollapsed: boolean };
   bottom: { height: number; collapsed: boolean; activeTab: string };
+  /** 工具面板背景不透明度（0.5–1，CDE 式可调） */
+  opacity: number;
 }
 
 export interface Bundle {
@@ -54,8 +56,9 @@ export const FRAME_GAP = 24;
 
 export const DEFAULT_CHROME: ChromeState = {
   left: { width: 320, collapsed: false, activeTab: 'tree' },
-  right: { width: 192, collapsed: false },
+  right: { width: 192, collapsed: false, minimapCollapsed: false },
   bottom: { height: 224, collapsed: false, activeTab: 'code' },
+  opacity: 1,
 };
 
 export function defaultWorld(): WorldState {
@@ -171,7 +174,12 @@ function sanitizeFrames(raw: unknown, grid: number): Record<string, SurfaceFrame
 function sanitizeChrome(raw: unknown): ChromeState {
   const base = DEFAULT_CHROME;
   if (!raw || typeof raw !== 'object') {
-    return { left: { ...base.left }, right: { ...base.right }, bottom: { ...base.bottom } };
+    return {
+      left: { ...base.left },
+      right: { ...base.right },
+      bottom: { ...base.bottom },
+      opacity: base.opacity,
+    };
   }
   const r = raw as Record<string, unknown>;
   const left = (r.left ?? {}) as Record<string, unknown>;
@@ -186,12 +194,14 @@ function sanitizeChrome(raw: unknown): ChromeState {
     right: {
       width: Math.min(520, Math.max(160, num(right.width, base.right.width))),
       collapsed: right.collapsed === true,
+      minimapCollapsed: right.minimapCollapsed === true,
     },
     bottom: {
       height: Math.min(560, Math.max(96, num(bottom.height, base.bottom.height))),
       collapsed: bottom.collapsed === true,
       activeTab: typeof bottom.activeTab === 'string' ? bottom.activeTab : base.bottom.activeTab,
     },
+    opacity: Math.min(1, Math.max(0.5, num(r.opacity, base.opacity))),
   };
 }
 

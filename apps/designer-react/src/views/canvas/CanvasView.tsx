@@ -15,7 +15,6 @@ import { parentPath } from '@/core/ir-parse';
 import {
   clampZoom,
   contentBounds,
-  screenToWorld,
   snap,
   worldToScreen,
   zoomAt,
@@ -30,6 +29,7 @@ import {
   selectPath,
   setCamera,
   setFrame,
+  setViewport,
   treeDrop,
   useDesigner,
 } from '@/store/designer-store';
@@ -104,9 +104,13 @@ export function CanvasView() {
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
-    const ro = new ResizeObserver(() => setVpSize({ w: vp.clientWidth, h: vp.clientHeight }));
+    const ro = new ResizeObserver(() => {
+      setVpSize({ w: vp.clientWidth, h: vp.clientHeight });
+      setViewport(vp.clientWidth, vp.clientHeight);
+    });
     ro.observe(vp);
     setVpSize({ w: vp.clientWidth, h: vp.clientHeight });
+    setViewport(vp.clientWidth, vp.clientHeight);
     return () => ro.disconnect();
   }, []);
 
@@ -307,11 +311,29 @@ export function CanvasView() {
       return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
     };
     const kd = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !isField()) {
+      if (isField() || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.code === 'Space') {
         space = true;
         vp.classList.add('panning');
         e.preventDefault();
+        return;
       }
+      // 键盘移画布：方向键 / WASD（Shift 加速 ×4）
+      const k = e.key.toLowerCase();
+      const step = e.shiftKey ? 160 : 40;
+      const c = getState().world.camera;
+      if (k === 'arrowleft' || k === 'a') {
+        setCamera({ x: c.x + step });
+      } else if (k === 'arrowright' || k === 'd') {
+        setCamera({ x: c.x - step });
+      } else if (k === 'arrowup' || k === 'w') {
+        setCamera({ y: c.y + step });
+      } else if (k === 'arrowdown' || k === 's') {
+        setCamera({ y: c.y - step });
+      } else {
+        return;
+      }
+      e.preventDefault();
     };
     const ku = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
@@ -604,29 +626,6 @@ export function CanvasView() {
     return { backgroundImage: img.join(','), backgroundSize: size.join(','), backgroundPosition: pos.join(',') };
   }, [cam.x, cam.y, cam.zoom]);
 
-  // minimap 投影
-  const mm = useMemo(() => {
-    const b = contentBounds(world.surfaces);
-    if (!b) return null;
-    const W = 168;
-    const H = 104;
-    const P = 6;
-    const s = Math.min((W - P * 2) / Math.max(b.w, 1), (H - P * 2) / Math.max(b.h, 1));
-    return { b, s, ox: (W - b.w * s) / 2 - b.x * s, oy: (H - b.h * s) / 2 - b.y * s, W, H };
-  }, [world.surfaces]);
-
-  const mmView = useMemo(() => {
-    if (!mm) return null;
-    const a = screenToWorld(cam, 0, 0);
-    const b = screenToWorld(cam, vpSize.w, vpSize.h);
-    return {
-      left: mm.ox + a.x * mm.s,
-      top: mm.oy + a.y * mm.s,
-      width: Math.max(2, (b.x - a.x) * mm.s),
-      height: Math.max(2, (b.y - a.y) * mm.s),
-    };
-  }, [mm, cam, vpSize]);
-
   return (
     <div
       ref={viewportRef}
@@ -678,38 +677,6 @@ export function CanvasView() {
             ))}
         </div>
       </div>
-
-      {mm && (
-        <div
-          className="stage-minimap"
-          title="点击定位画布"
-          onPointerDown={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            const wx = (e.clientX - r.left - mm.ox) / mm.s;
-            const wy = (e.clientY - r.top - mm.oy) / mm.s;
-            const c = getState().world.camera;
-            setCamera({ x: vpSize.w / 2 - wx * c.zoom, y: vpSize.h / 2 - wy * c.zoom });
-          }}
-        >
-          {surfaceWidgets.map((w) => {
-            const f = world.surfaces[w.path];
-            if (!f) return null;
-            return (
-              <div
-                key={w.path}
-                className={'mm-frame' + (selected === w.path ? ' on' : '')}
-                style={{
-                  left: mm.ox + f.x * mm.s,
-                  top: mm.oy + f.y * mm.s,
-                  width: Math.max(1, f.w * mm.s),
-                  height: Math.max(1, f.h * mm.s),
-                }}
-              />
-            );
-          })}
-          {mmView && <div className="mm-view" style={mmView} />}
-        </div>
-      )}
 
       <div className="stage-hud">
         <button onClick={() => zoomBy(1 / 1.2)} title="缩小">

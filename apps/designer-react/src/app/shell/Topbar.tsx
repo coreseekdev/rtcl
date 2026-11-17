@@ -1,6 +1,6 @@
 // app/shell/Topbar.tsx —— 顶栏（全部动作走 CQRS 命令）
 import { useRef, useState } from 'react';
-import { MousePointer2, Plus } from 'lucide-react';
+import { MousePointer2, Plus, SlidersHorizontal } from 'lucide-react';
 import { Button } from '@/ui/button';
 import {
   useDesigner,
@@ -11,6 +11,7 @@ import {
   getModel,
   getBundle,
   loadBundleJson,
+  setChromeOpacity,
   undo,
   redo,
   createSurface,
@@ -28,7 +29,9 @@ export function Topbar() {
   const meta = useDesigner((s) => s.meta);
   const designMode = useDesigner((s) => s.designMode);
   const version = useDesigner((s) => s.version);
+  const chrome = useDesigner((s) => s.chrome);
   const [tplOpen, setTplOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const bundleFileRef = useRef<HTMLInputElement>(null);
   const surfaces = ir ? ir.widgets.filter((w) => w.kind === 'Surface').length : 0;
   const model = getModel();
@@ -82,6 +85,28 @@ export function Topbar() {
           <span className={'dot ' + status} />
           Agent
         </button>
+        <div style={{ position: 'relative' }}>
+          <button className="tb-agent" title="工具面板透明度（CDE 式）" onClick={() => setSettingsOpen((v) => !v)}>
+            <SlidersHorizontal size={13} />
+            面板
+          </button>
+          {settingsOpen && (
+            <div className="tb-pop">
+              <div className="tb-pop-title">
+                工具面板透明度 <b>{Math.round(chrome.opacity * 100)}%</b>
+              </div>
+              <input
+                type="range"
+                min={50}
+                max={100}
+                step={1}
+                value={Math.round(chrome.opacity * 100)}
+                onChange={(e) => setChromeOpacity(Number(e.target.value) / 100)}
+              />
+              <div className="tb-pop-hint">面板背景变透，文字保持清晰；设置随 bundle 保存。</div>
+            </div>
+          )}
+        </div>
         <div className="tb-group">
           <button className="tb-icon" disabled={!model.canUndo()} title="撤销 (Ctrl+Z)" onClick={undo}>↶</button>
           <button className="tb-icon" disabled={!model.canRedo()} title="重做 (Ctrl+Shift+Z)" onClick={redo}>↷</button>

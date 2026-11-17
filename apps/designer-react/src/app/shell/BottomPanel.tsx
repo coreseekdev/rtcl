@@ -1,4 +1,5 @@
 // app/shell/BottomPanel.tsx —— 底栏（代码 | 布局模式 | 事件连线）；可折叠
+import { Terminal } from 'lucide-react';
 import { CodeView } from '@/views/code/CodeView';
 import { LayoutView } from '@/views/layout/LayoutView';
 import { WireView } from '@/views/wire/WireView';
@@ -15,10 +16,10 @@ export function BottomPanel() {
   if (chrome.collapsed) {
     return (
       <footer className="panel bottom-panel collapsed">
-        <button className="rail-btn" title="展开底栏" onClick={() => toggleChromeCollapsed('bottom')}>
-          ⌃
+        <button className="rail-tile horizontal" title="展开底栏（代码/布局/连线）" onClick={() => toggleChromeCollapsed('bottom')}>
+          <Terminal size={18} />
+          <span>{TABS.find((t) => t.id === tab)?.label ?? '代码'}</span>
         </button>
-        <span className="rail-label">{TABS.find((t) => t.id === tab)?.label ?? '代码'}</span>
         <span className="tl-filter">已收起</span>
       </footer>
     );

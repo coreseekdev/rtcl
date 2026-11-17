@@ -110,6 +110,8 @@ export interface DesignerState {
   chrome: ChromeState;
   /** 项目名（bundle.meta.name） */
   projectName: string;
+  /** 画布视口尺寸（屏幕 px；minimap/键盘平移用，不持久化） */
+  viewport: { w: number; h: number };
 }
 
 const model = new Model();
@@ -121,8 +123,10 @@ let chrome: ChromeState = {
   left: { ...DEFAULT_CHROME.left },
   right: { ...DEFAULT_CHROME.right },
   bottom: { ...DEFAULT_CHROME.bottom },
+  opacity: DEFAULT_CHROME.opacity,
 };
 let projectName = '未命名';
+let viewport = { w: 0, h: 0 };
 /** 本次 boot 是否恢复了存档（决定画布是否自动 zoom-to-fit） */
 let restoredFromBundle = false;
 
@@ -146,6 +150,7 @@ let state: DesignerState = {
   world,
   chrome,
   projectName,
+  viewport,
 };
 
 const listeners = new Set<() => void>();
@@ -160,6 +165,7 @@ function bump(patch: Partial<DesignerState> = {}) {
     world,
     chrome,
     projectName,
+    viewport,
   };
   listeners.forEach((l) => l());
 }
@@ -318,6 +324,27 @@ export function setChromeTab(which: 'left' | 'bottom', tab: string) {
   schedulePersist();
 }
 
+/** 工具面板背景不透明度（0.5–1）。 */
+export function setChromeOpacity(v: number) {
+  chrome = { ...chrome, opacity: Math.min(1, Math.max(0.5, v)) };
+  bump();
+  schedulePersist();
+}
+
+/** 右侧「鸟瞰图」工具折叠（CDE 工具面板语义）。 */
+export function toggleMinimapCollapsed() {
+  chrome = { ...chrome, right: { ...chrome.right, minimapCollapsed: !chrome.right.minimapCollapsed } };
+  bump();
+  schedulePersist();
+}
+
+/** 画布视口尺寸（minimap 视图框 / 键盘平移；不持久化）。 */
+export function setViewport(w: number, h: number) {
+  if (viewport.w === w && viewport.h === h) return;
+  viewport = { w, h };
+  bump();
+}
+
 export function setProjectName(name: string) {
   projectName = name;
   bump();
@@ -465,8 +492,10 @@ export function resetToDemo() {
     left: { ...DEFAULT_CHROME.left },
     right: { ...DEFAULT_CHROME.right },
     bottom: { ...DEFAULT_CHROME.bottom },
+    opacity: DEFAULT_CHROME.opacity,
   };
   projectName = '未命名';
+  viewport = { w: viewport.w, h: viewport.h };
   const r = dispatch('project.load', { script: DEMO_SCRIPT });
   syncWorld();
   bump();

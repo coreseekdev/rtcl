@@ -237,7 +237,9 @@ Chrome 152 无 `drawElement`，故不引入依赖，保留渲染器替换位）�
 **World 交互**（`views/canvas/CanvasView.tsx`）：
 
 - 相机：滚轮平移、Ctrl/⌘+滚轮以指针为锚缩放（0.1–4）、空格/中键/
-  空画布拖拽平移（点击清选）、HUD 缩放/适配/1:1、minimap 点击定位。
+  空画布拖拽平移（点击清选）、**方向键/WASD 键盘平移**（Shift ×4）、
+  HUD 缩放/适配/1:1；鸟瞰图在右栏 tool 内（见下），画布不再有浮动
+  minimap。
 - 画框：标题条拖动移动；选中 surface 八向手柄缩放；x/y/w/h 全部
   `normalizeFrame` 吸附 8px、最小 64；z 序拖动置顶；`-width/-height`
   （px）优先于画框尺寸。
@@ -252,8 +254,11 @@ Chrome 152 无 `drawElement`，故不引入依赖，保留渲染器替换位）�
   保留用户已存尺寸。
 
 **Chrome 布局**（`app/shell/*`）：左右栏/底栏分隔条拖拽（32px 吸附，
-Alt 16px）、左右栏折叠为 32px 图标轨、底栏折叠为 30px 条；尺寸/
-折叠/tab 全部进 bundle.chrome，刷新恢复；Topbar 48px 固定，Agent
+Alt 16px）；折叠遵循 CDE 传统——左右栏收为 **64×64 图标瓦片**
+（icon + 标签），底栏收为 48px 横条瓦片；工具面板透明度 50–100%
+可调（Topbar「面板」滑杆，存 bundle.chrome.opacity，文字保持不透明）；
+右栏顶部是**鸟瞰图 tool**（标题栏 + 折叠，点击/拖拽定位相机，位于
+检视器上方），尺寸/折叠/tab 全部进 bundle.chrome，刷新恢复；Topbar 48px 固定，Agent
 按钮显示 ready/loading/error 状态点，点击复制 Agent 词表。
 
 **测试**：`core/__tests__/world.test.ts`（snap/normalize/对账/包围盒/

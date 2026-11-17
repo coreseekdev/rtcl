@@ -71,7 +71,8 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   min-height: 0;
 }
 .panel {
-  background: var(--panel);
+  /* 工具面板透明度（CDE 式可调；文字保持不透明） */
+  background: color-mix(in srgb, var(--panel) calc(var(--chrome-alpha, 1) * 100%), transparent);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   min-height: 0;
@@ -80,18 +81,19 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   overflow: hidden;
 }
 
-/* 折叠后的图标轨（32px，chrome 网格） */
-.panel.rail { align-items: center; gap: 8px; padding: 8px 0; }
-.rail-btn {
-  width: 24px; height: 24px; border-radius: 6px;
-  display: grid; place-items: center; color: var(--dark-2);
-  font-size: 14px;
+/* 折叠后的 64×64 图标瓦片（CDE 传统） */
+.panel.rail { align-items: center; padding: 8px 0; }
+.rail-tile {
+  width: 100%; max-width: 64px; height: 64px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  border-radius: 8px; font-size: 10px; color: var(--muted);
 }
-.rail-btn:hover { background: var(--hover); }
-.rail-label {
-  writing-mode: vertical-rl; font-size: 10px; color: var(--muted);
-  letter-spacing: 2px; user-select: none;
+.rail-tile:hover { background: var(--hover); color: var(--text); }
+.rail-tile.horizontal {
+  width: auto; height: 40px; padding: 0 12px;
+  flex-direction: row; gap: 8px; font-size: 11px;
 }
+
 .panel-head {
   display: flex; align-items: center; justify-content: space-between;
   height: 30px; padding: 0 8px 0 12px; flex: none;
@@ -158,6 +160,15 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .tb-agent .dot.ready { background: #4a8f4a; }
 .tb-agent .dot.loading { background: #c9a227; }
 .tb-agent .dot.error { background: #a3342d; }
+.tb-pop {
+  position: absolute; top: 32px; right: 0; z-index: 40; width: 214px;
+  padding: 10px; background: var(--panel);
+  border: 1px solid var(--border-strong); border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+}
+.tb-pop-title { display: flex; justify-content: space-between; font-size: 11px; color: var(--text); margin-bottom: 6px; }
+.tb-pop input[type='range'] { width: 100%; accent-color: var(--dark); }
+.tb-pop-hint { margin-top: 6px; font-size: 10px; color: var(--muted); line-height: 1.5; }
 .tb-tools {
   display: flex; align-items: center; gap: 1px;
   border: 1px solid var(--border); border-radius: 8px;
@@ -348,6 +359,38 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 
 /* 右栏检视器 */
 .right-body { flex: 1; overflow: auto; padding: 10px; }
+
+/* 右栏 tool：鸟瞰图（CDE 工具面板：标题 + 折叠） */
+.tool {
+  border: 1px solid var(--border); border-radius: 8px;
+  margin-bottom: 8px; overflow: hidden;
+  background: color-mix(in srgb, var(--panel) calc(var(--chrome-alpha, 1) * 100%), transparent);
+}
+.tool-head {
+  display: flex; align-items: center; justify-content: space-between;
+  height: 26px; padding: 0 4px 0 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 10px; color: var(--muted);
+}
+.tool-head .lbl { display: flex; align-items: center; gap: 6px; }
+.minimap-body {
+  position: relative; height: 118px; margin: 6px;
+  background: #494c47; border-radius: 6px; overflow: hidden;
+  cursor: crosshair; touch-action: none;
+}
+.minimap-body .mm-frame {
+  position: absolute; background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 1px;
+}
+.minimap-body .mm-frame.on { background: rgba(122, 167, 216, 0.35); border-color: #7aa7d8; }
+.minimap-body .mm-view { position: absolute; border: 1px solid #7aa7d8; background: rgba(122, 167, 216, 0.12); }
+.mm-empty { position: absolute; inset: 0; display: grid; place-items: center; font-size: 10px; color: #9aa39a; }
+.tool-strip { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; }
+.tool-strip button {
+  width: 100%; height: 30px; display: flex; align-items: center; gap: 6px;
+  padding: 0 10px; font-size: 10px; color: var(--muted);
+}
+.tool-strip button:hover { background: var(--hover); color: var(--text); }
 .insp-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 .insp-sel-hint { font-size: 10px; color: var(--muted); font-family: var(--mono); margin-bottom: 6px; }
 .empty-note { font-size: 10px; color: var(--muted); line-height: 1.6; margin-bottom: 8px; }

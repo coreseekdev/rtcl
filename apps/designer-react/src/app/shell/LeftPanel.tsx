@@ -1,4 +1,5 @@
 // shell/LeftPanel.tsx —— 左栏三 tab（结构|组件|脚本）；可折叠为图标轨
+import { LayoutList } from 'lucide-react';
 import { TreeView } from '@/views/tree/TreeView';
 import { PaletteView } from '@/views/palette/PaletteView';
 import { ScriptView } from '@/views/script/ScriptView';
@@ -15,10 +16,10 @@ export function LeftPanel() {
   if (chrome.collapsed) {
     return (
       <aside className="panel rail">
-        <button className="rail-btn" title="展开左栏" onClick={() => toggleChromeCollapsed('left')}>
-          ›
+        <button className="rail-tile" title="展开左栏（结构/组件/脚本）" onClick={() => toggleChromeCollapsed('left')}>
+          <LayoutList size={22} />
+          <span>结构</span>
         </button>
-        <span className="rail-label">结构</span>
       </aside>
     );
   }

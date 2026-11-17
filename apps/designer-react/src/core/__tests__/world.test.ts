@@ -97,6 +97,15 @@ describe('bundle.json', () => {
     expect(b.world.surfaces['.s']).toEqual({ x: 0, y: 8, w: 104, h: 104 });
     expect(b.chrome.left.width).toBe(600); // clamp
     expect(b.chrome.bottom.height).toBe(224);
+    expect(b.chrome.right.minimapCollapsed).toBe(false);
+    expect(b.chrome.opacity).toBe(1); // 默认
+  });
+
+  it('parseBundle：面板透明度 clamp 0.5–1', () => {
+    const lo = parseBundle(JSON.stringify({ chrome: { opacity: 0.1 } }));
+    const hi = parseBundle(JSON.stringify({ chrome: { opacity: 9 } }));
+    expect(lo.chrome.opacity).toBe(0.5);
+    expect(hi.chrome.opacity).toBe(1);
   });
 
   it('serializeBundle：画框按网格归一化后写回', () => {

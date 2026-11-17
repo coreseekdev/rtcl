@@ -1,5 +1,7 @@
-// shell/RightPanel.tsx —— 右栏检视器（可折叠为图标轨）
+// shell/RightPanel.tsx —— 右栏：鸟瞰图 tool + 检视器；可折叠为 64px 图标瓦片
+import { SlidersHorizontal } from 'lucide-react';
 import { InspectorView } from '@/views/inspector/InspectorView';
+import { MiniMapView } from '@/views/minimap/MiniMapView';
 import { toggleChromeCollapsed, useDesigner } from '@/store/designer-store';
 
 export function RightPanel() {
@@ -7,10 +9,10 @@ export function RightPanel() {
   if (chrome.collapsed) {
     return (
       <aside className="panel rail">
-        <button className="rail-btn" title="展开检视器" onClick={() => toggleChromeCollapsed('right')}>
-          ‹
+        <button className="rail-tile" title="展开右栏（鸟瞰图/检视器）" onClick={() => toggleChromeCollapsed('right')}>
+          <SlidersHorizontal size={22} />
+          <span>检视</span>
         </button>
-        <span className="rail-label">检视</span>
       </aside>
     );
   }
@@ -18,11 +20,12 @@ export function RightPanel() {
     <aside className="panel">
       <div className="panel-head">
         <span>检视器</span>
-        <button className="panel-collapse" title="收起检视器" onClick={() => toggleChromeCollapsed('right')}>
+        <button className="panel-collapse" title="收起右栏" onClick={() => toggleChromeCollapsed('right')}>
           ›
         </button>
       </div>
       <div className="right-body">
+        <MiniMapView />
         <InspectorView />
       </div>
     </aside>

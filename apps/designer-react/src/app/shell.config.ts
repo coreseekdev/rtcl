@@ -43,8 +43,8 @@ export const SHELL_CONFIG: ShellConfig = {
   },
 };
 
-/** 折叠后的图标轨宽度（chrome 网格：32 的倍数） */
-export const RAIL = 32;
+/** 折叠后的图标瓦片尺寸（CDE 传统：64×64 icon tile） */
+export const RAIL = 64;
 
 /** chrome 状态 → CSS 变量（App 注入；拖拽/折叠即改变量）。 */
 export function shellCssVars(cfg: ShellConfig, chrome: ChromeState): Record<string, string> {
@@ -52,6 +52,7 @@ export function shellCssVars(cfg: ShellConfig, chrome: ChromeState): Record<stri
     '--shell-topbar': `${cfg.topbar}px`,
     '--shell-left': `${chrome.left.collapsed ? RAIL : chrome.left.width}px`,
     '--shell-right': `${chrome.right.collapsed ? RAIL : chrome.right.width}px`,
-    '--shell-bottom': `${chrome.bottom.collapsed ? 30 : chrome.bottom.height}px`,
+    '--shell-bottom': `${chrome.bottom.collapsed ? 48 : chrome.bottom.height}px`,
+    '--chrome-alpha': String(chrome.opacity),
   };
 }

@@ -11,6 +11,7 @@ import {
   getModel,
   getBundle,
   loadBundleJson,
+  setActiveWorkspace,
   setChromeOpacity,
   undo,
   redo,
@@ -30,6 +31,7 @@ export function Topbar() {
   const designMode = useDesigner((s) => s.designMode);
   const version = useDesigner((s) => s.version);
   const chrome = useDesigner((s) => s.chrome);
+  const world = useDesigner((s) => s.world);
   const [tplOpen, setTplOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const bundleFileRef = useRef<HTMLInputElement>(null);
@@ -55,6 +57,18 @@ export function Topbar() {
           <button className="tb-tool" title="新建窗体（多 surface 并存设计）" onClick={() => createSurface()}>
             <Plus size={14} />
           </button>
+        </div>
+        <div className="ws-switch" title="CDE 虚拟工作区（各自独立画布视角）">
+          {world.workspaces.map((ws) => (
+            <button
+              key={ws.id}
+              className={'ws-btn' + (ws.id === world.activeWorkspace ? ' on' : '')}
+              title={ws.name}
+              onClick={() => setActiveWorkspace(ws.id)}
+            >
+              {ws.id + 1}
+            </button>
+          ))}
         </div>
       </div>
       <div className="tb-center">

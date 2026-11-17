@@ -27,8 +27,10 @@ import {
   hasSavedBundle,
   insertAt,
   selectPath,
+  setActiveWorkspace,
   setCamera,
   setFrame,
+  setSurfaceCollapsed,
   setViewport,
   treeDrop,
   useDesigner,
@@ -68,6 +70,15 @@ export function CanvasView() {
     () => (ir?.widgets ?? []).filter((w) => w.kind === 'Surface' && parentPath(w.path) === ''),
     [ir],
   );
+  // 当前工作区可见的 surface（CDE 虚拟桌面）
+  const visibleSurfaceWidgets = useMemo(
+    () =>
+      surfaceWidgets.filter((w) => {
+        const f = world.surfaces[w.path];
+        return !!f && (f.ws ?? 0) === world.activeWorkspace;
+      }),
+    [surfaceWidgets, world.surfaces, world.activeWorkspace],
+  );
   const selectedNode = selected ? ir?.byPath.get(selected) : undefined;
   // 可缩放：根 surface（画框）或行表内的普通组件（写 width/height）；
   // 函数实例只读（编辑走函数定义）
@@ -84,6 +95,10 @@ export function CanvasView() {
       const el = els.find((e) => e.dataset.uiPath === w.path);
       const f = st.world.surfaces[w.path];
       if (!el || !f) continue;
+      // 非当前工作区 / 已最小化 → 隐藏 DOM（最小化由桌面图标代替）
+      const visible = (f.ws ?? 0) === st.world.activeWorkspace && !f.collapsed;
+      el.style.display = visible ? 'block' : 'none';
+      if (!visible) continue;
       el.style.position = 'absolute';
       el.style.left = `${f.x}px`;
       el.style.top = `${f.y}px`;
@@ -356,7 +371,7 @@ export function CanvasView() {
     const onDown = (e: PointerEvent) => {
       if (e.button !== 0 && e.button !== 1) return;
       const t = e.target as HTMLElement;
-      if (t.closest('.stage-hud, .stage-minimap, .surface-frame-head, .sel-handle')) return;
+      if (t.closest('.stage-hud, .stage-minimap, .surface-frame-head, .surface-icon, .sel-handle')) return;
       const onSurface = !!t.closest('[data-ui-path]');
       if (!(e.button === 1 || space || !onSurface)) return;
       e.preventDefault();
@@ -444,7 +459,10 @@ export function CanvasView() {
     const f = st.world.surfaces[top];
     const vp = viewportRef.current;
     if (!f || !vp || !vp.clientWidth || !vp.clientHeight) return;
-    const c = st.world.camera;
+    // 选中的 surface 在别的虚拟工作区 → 自动切过去（CDE 桌面切换）
+    const ws = f.ws ?? 0;
+    if (ws !== st.world.activeWorkspace) setActiveWorkspace(ws);
+    const c = getState().world.camera;
     const a = worldToScreen(c, f.x, f.y);
     const b = worldToScreen(c, f.x + f.w, f.y + f.h);
     // 根 surface：任一边出界就居中（新建画框必须完整可见）；
@@ -638,10 +656,26 @@ export function CanvasView() {
       >
         <div className="stage-canvas" ref={canvasRef} />
         <div className="world-ui">
-          {surfaceWidgets.map((w) => {
+          {visibleSurfaceWidgets.map((w) => {
             const f = world.surfaces[w.path];
             if (!f) return null;
             const title = String(w.props.title ?? '');
+            if (f.collapsed) {
+              const sz = 96 / cam.zoom;
+              return (
+                <div
+                  key={w.path}
+                  className={'surface-icon' + (selected === w.path ? ' on' : '')}
+                  style={{ left: f.x, top: f.y, width: sz, height: sz, fontSize: 11 / cam.zoom }}
+                  title="CDE 窗口图标：双击恢复"
+                  onPointerDown={(e) => startSurfaceDrag(e, w.path)}
+                  onDoubleClick={() => setSurfaceCollapsed(w.path, false)}
+                >
+                  <span className="si-glyph">▣</span>
+                  <span className="si-label">{title || w.path}</span>
+                </div>
+              );
+            }
             return (
               <div
                 key={w.path}
@@ -661,6 +695,17 @@ export function CanvasView() {
               >
                 <span className="sfh-path">{w.path}</span>
                 <span className="sfh-title">{title || '未命名'}</span>
+                <button
+                  className="sfh-btn"
+                  title="最小化为桌面图标"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSurfaceCollapsed(w.path, true);
+                  }}
+                >
+                  —
+                </button>
                 {selected === w.path && <span className="sfh-sel">●</span>}
               </div>
             );

@@ -267,3 +267,23 @@ ready/loading/error 状态点，点击复制 Agent 词表。
 
 **测试**：`core/__tests__/world.test.ts`（snap/normalize/对账/包围盒/
 相机互逆/zoomAt/bundle 容错与迁移/序列化），共 28 例全绿。
+
+## 12. CDE 工作区与窗口图标化（2026-11-17 补）
+
+按 CDE 正统语义补齐两块交互；**不引入 Folder**——CDE 里文件夹是
+dtfile 文件管理器的目录对象，不是窗口容器；窗口分组靠虚拟工作区，
+工具分组靠 subpanel。
+
+- **4 个虚拟工作区**（`world.workspaces`，各自独立相机）：Topbar
+  左侧 1–4 切换器；新建 surface 自动归入当前工作区；检视器可改
+  surface 的工作区；从树/代码选中其他工作区的 surface 会自动切过去。
+  切换时当前相机写回原工作区、载入目标工作区相机（CDE 桌面切换）。
+- **窗口最小化**（`frame.collapsed`）：surface 标题条 `—` 按钮 →
+  DOM 隐藏、世界坐标处显示 96px 屏幕恒定的桌面图标（▣ + 标题）；
+  双击图标恢复；图标可拖拽移动；minimap 中最小化画框显示为黄色
+  虚线。函数实例 surface 同样适用（纯视图态，不动脚本）。
+- bundle 持久化：`world.workspaces[{id,name,camera}]`、
+  `world.activeWorkspace`、`surfaces[path].ws/collapsed`；旧
+  `world.camera` 自动迁移为工作区 1 相机。
+- 测试：工作区相机迁移/激活、ws/collapsed 保留、reconcile 按工作区
+  分配默认位置；共 32 例全绿。

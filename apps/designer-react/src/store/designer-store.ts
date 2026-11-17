@@ -181,7 +181,12 @@ function surfacePaths(): string[] {
 
 /** 画框对账：为新增 surface 补默认画框（保留旧画框，undo 位置不丢）。 */
 function syncWorld() {
-  const surfaces = reconcileFrames(surfacePaths(), world.surfaces, world.grid);
+  const surfaces = reconcileFrames(
+    surfacePaths(),
+    world.surfaces,
+    world.grid,
+    world.activeWorkspace,
+  );
   if (surfaces !== world.surfaces) world = { ...world, surfaces };
 }
 
@@ -267,16 +272,54 @@ export function setScript(script: string) {
 // ── bundle/world 动作（视图态，随命令变更一起落盘）────────────────
 
 export function setCamera(patch: Partial<Camera>) {
+  const camera = {
+    x: patch.x ?? world.camera.x,
+    y: patch.y ?? world.camera.y,
+    zoom: clampZoom(patch.zoom ?? world.camera.zoom),
+  };
   world = {
     ...world,
-    camera: {
-      x: patch.x ?? world.camera.x,
-      y: patch.y ?? world.camera.y,
-      zoom: clampZoom(patch.zoom ?? world.camera.zoom),
-    },
+    camera,
+    // 相机写回当前工作区（切换工作区时恢复各自视角）
+    workspaces: world.workspaces.map((w, i) =>
+      i === world.activeWorkspace ? { ...w, camera: { ...camera } } : w,
+    ),
   };
   bump();
   schedulePersist();
+}
+
+/** CDE 虚拟工作区切换（各自独立相机）。 */
+export function setActiveWorkspace(id: number) {
+  const n = Math.min(world.workspaces.length - 1, Math.max(0, Math.round(id)));
+  if (n === world.activeWorkspace) return;
+  const workspaces = world.workspaces.map((w, i) =>
+    i === world.activeWorkspace ? { ...w, camera: { ...world.camera } } : w,
+  );
+  world = { ...world, workspaces, activeWorkspace: n, camera: { ...workspaces[n].camera } };
+  // 选中项不在当前工作区 → 清选
+  const top = state.selected?.match(/^\.[^.]+/)?.[0];
+  if (top) {
+    const f = world.surfaces[top];
+    if (f && (f.ws ?? 0) !== n) model.select(null);
+  }
+  bump();
+  schedulePersist();
+}
+
+/** surface 归属工作区（CDE 窗口移到虚拟桌面）。 */
+export function setSurfaceWorkspace(path: string, ws: number) {
+  setFrame(path, { ws });
+  const top = path.match(/^\.[^.]+/)?.[0] ?? path;
+  if ((world.surfaces[top]?.ws ?? 0) !== world.activeWorkspace) {
+    if (state.selected?.startsWith(top)) model.select(null);
+    bump();
+  }
+}
+
+/** CDE 窗口最小化/恢复（surface ↔ 64×64 桌面图标）。 */
+export function setSurfaceCollapsed(path: string, collapsed: boolean) {
+  setFrame(path, { collapsed });
 }
 
 export function setFrame(path: string, patch: Partial<SurfaceFrame>) {

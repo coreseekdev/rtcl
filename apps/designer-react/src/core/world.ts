@@ -22,12 +22,27 @@ export interface SurfaceFrame {
   h: number;
   /** 叠放次序（越大越上） */
   z?: number;
+  /** 所属虚拟工作区（CDE workspace，默认 0） */
+  ws?: number;
+  /** CDE 窗口最小化：surface 收为桌面图标 */
+  collapsed?: boolean;
+}
+
+/** CDE 虚拟工作区（每个有独立相机） */
+export interface Workspace {
+  id: number;
+  name: string;
+  camera: Camera;
 }
 
 export interface WorldState {
   /** World 网格步长（px）：默认 8，Alt 精调 4 */
   grid: number;
+  /** 当前工作区相机（= workspaces[activeWorkspace].camera 的镜像） */
   camera: Camera;
+  /** CDE 虚拟工作区（默认 4 个） */
+  workspaces: Workspace[];
+  activeWorkspace: number;
   surfaces: Record<string, SurfaceFrame>;
 }
 
@@ -64,6 +79,8 @@ export const MIN_FRAME = 64; // 8 格
 export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 4;
 export const FRAME_GAP = 24;
+/** CDE 默认 4 个虚拟工作区 */
+export const WORKSPACE_COUNT = 4;
 
 export const DEFAULT_CHROME: ChromeState = {
   left: { width: 320, collapsed: false, activeTab: 'tree' },
@@ -74,10 +91,21 @@ export const DEFAULT_CHROME: ChromeState = {
   opacity: 1,
 };
 
+function defaultWorkspaces(): Workspace[] {
+  return Array.from({ length: WORKSPACE_COUNT }, (_, i) => ({
+    id: i,
+    name: `工作区 ${i + 1}`,
+    camera: { x: 40, y: 40, zoom: 1 },
+  }));
+}
+
 export function defaultWorld(): WorldState {
+  const workspaces = defaultWorkspaces();
   return {
     grid: WORLD_GRID,
-    camera: { x: 40, y: 40, zoom: 1 },
+    camera: { ...workspaces[0].camera },
+    workspaces,
+    activeWorkspace: 0,
     surfaces: {},
   };
 }
@@ -103,6 +131,8 @@ export function normalizeFrame(f: SurfaceFrame, grid = WORLD_GRID): SurfaceFrame
     w,
     h,
     ...(f.z !== undefined ? { z: Math.round(f.z) } : {}),
+    ...(f.ws !== undefined ? { ws: Math.max(0, Math.round(f.ws)) } : {}),
+    ...(f.collapsed ? { collapsed: true } : {}),
   };
 }
 
@@ -114,6 +144,7 @@ export function reconcileFrames(
   surfacePaths: string[],
   frames: Record<string, SurfaceFrame>,
   grid = WORLD_GRID,
+  defaultWs = 0,
 ): Record<string, SurfaceFrame> {
   const out: Record<string, SurfaceFrame> = {};
   for (const [p, f] of Object.entries(frames)) {
@@ -121,10 +152,12 @@ export function reconcileFrames(
     out[p] = normalizeFrame(f, grid);
   }
   let cursor = 0;
-  for (const f of Object.values(out)) cursor = Math.max(cursor, f.x + f.w + FRAME_GAP);
+  for (const f of Object.values(out)) {
+    if ((f.ws ?? 0) === defaultWs) cursor = Math.max(cursor, f.x + f.w + FRAME_GAP);
+  }
   for (const p of surfacePaths) {
     if (out[p]) continue;
-    out[p] = normalizeFrame({ x: cursor, y: 0, w: 480, h: 480 }, grid);
+    out[p] = normalizeFrame({ x: cursor, y: 0, w: 480, h: 480, ws: defaultWs }, grid);
     cursor += 480 + FRAME_GAP;
   }
   return out;
@@ -179,7 +212,18 @@ function sanitizeFrames(raw: unknown, grid: number): Record<string, SurfaceFrame
     if (!p || !f || typeof f !== 'object') continue;
     const o = f as Record<string, unknown>;
     if (!isNum(o.x) || !isNum(o.y) || !isNum(o.w) || !isNum(o.h)) continue;
-    out[p] = normalizeFrame({ x: o.x, y: o.y, w: o.w, h: o.h, z: isNum(o.z) ? o.z : undefined }, grid);
+    out[p] = normalizeFrame(
+      {
+        x: o.x,
+        y: o.y,
+        w: o.w,
+        h: o.h,
+        z: isNum(o.z) ? o.z : undefined,
+        ws: isNum(o.ws) ? o.ws : undefined,
+        collapsed: o.collapsed === true,
+      },
+      grid,
+    );
   }
   return out;
 }
@@ -230,6 +274,25 @@ function sanitizeChrome(raw: unknown): ChromeState {
   };
 }
 
+function sanitizeWorkspaces(raw: unknown, fallback: Camera): Workspace[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const out: Workspace[] = [];
+  for (let i = 0; i < WORKSPACE_COUNT; i++) {
+    const o = (list[i] ?? {}) as Record<string, unknown>;
+    const c = (o.camera ?? {}) as Record<string, unknown>;
+    out.push({
+      id: i,
+      name: typeof o.name === 'string' && o.name.trim() ? o.name : `工作区 ${i + 1}`,
+      camera: {
+        x: num(c.x, i === 0 ? fallback.x : 40),
+        y: num(c.y, i === 0 ? fallback.y : 40),
+        zoom: clampZoom(num(c.zoom, i === 0 ? fallback.zoom : 1)),
+      },
+    });
+  }
+  return out;
+}
+
 /** bundle.json → Bundle（容错；旧版裸脚本字符串也接受）。 */
 export function parseBundle(raw: string | null): Bundle {
   const base: Bundle = {
@@ -248,9 +311,19 @@ export function parseBundle(raw: string | null): Bundle {
     const o = j as Record<string, unknown>;
     const w = (o.world ?? {}) as Record<string, unknown>;
     const cam = (w.camera ?? {}) as Record<string, unknown>;
+    const fallback: Camera = {
+      x: num(cam.x, 40),
+      y: num(cam.y, 40),
+      zoom: clampZoom(num(cam.zoom, 1)),
+    };
     const grid = [WORLD_GRID_FINE, WORLD_GRID, 16, 32].includes(num(w.grid, WORLD_GRID))
       ? num(w.grid, WORLD_GRID)
       : WORLD_GRID;
+    const workspaces = sanitizeWorkspaces(w.workspaces, fallback);
+    const active = Math.min(
+      WORKSPACE_COUNT - 1,
+      Math.max(0, Math.round(num(w.activeWorkspace, 0))),
+    );
     const meta = (o.meta ?? {}) as Record<string, unknown>;
     return {
       version: 1,
@@ -261,11 +334,9 @@ export function parseBundle(raw: string | null): Bundle {
       script: typeof o.script === 'string' ? o.script : '',
       world: {
         grid,
-        camera: {
-          x: num(cam.x, 40),
-          y: num(cam.y, 40),
-          zoom: clampZoom(num(cam.zoom, 1)),
-        },
+        camera: { ...workspaces[active].camera },
+        workspaces,
+        activeWorkspace: active,
         surfaces: sanitizeFrames(w.surfaces, grid),
       },
       chrome: sanitizeChrome(o.chrome),
@@ -282,6 +353,10 @@ export function serializeBundle(b: Bundle): string {
       meta: { ...b.meta, updatedAt: new Date().toISOString() },
       world: {
         ...b.world,
+        // 当前相机同步回所属工作区
+        workspaces: b.world.workspaces.map((ws, i) =>
+          i === b.world.activeWorkspace ? { ...ws, camera: { ...b.world.camera } } : ws,
+        ),
         surfaces: Object.fromEntries(
           Object.entries(b.world.surfaces).map(([p, f]) => [p, normalizeFrame(f, b.world.grid)]),
         ),

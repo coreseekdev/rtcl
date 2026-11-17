@@ -214,6 +214,18 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 }
 .tb-tool:hover { background: var(--hover); }
 .tb-tool.on { background: var(--dark); color: #fff; }
+/* CDE 虚拟工作区切换器 */
+.ws-switch {
+  display: flex; gap: 2px; padding: 2px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel);
+}
+.ws-btn {
+  width: 22px; height: 22px; border-radius: 5px;
+  font-size: 10px; color: var(--muted);
+}
+.ws-btn:hover { background: var(--hover); }
+.ws-btn.on { background: var(--dark); color: #fff; }
 .tb-group { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .tb-icon { width: 30px; height: 26px; display: grid; place-items: center; color: var(--dark-2); }
 .tb-icon:hover { background: var(--hover); }
@@ -354,9 +366,28 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   cursor: grab; user-select: none; overflow: hidden;
 }
 .surface-frame-head:active { cursor: grabbing; }
-.surface-frame-head .sfh-title { overflow: hidden; text-overflow: ellipsis; }
+.surface-frame-head .sfh-title { overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .surface-frame-head .sfh-path { color: #9fb6d4; flex: none; }
 .surface-frame-head .sfh-sel { color: #e7c46a; flex: none; }
+.sfh-btn {
+  flex: none; width: 18px; height: 18px; border-radius: 4px;
+  display: grid; place-items: center; color: #dfe3dd; font-size: 12px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.sfh-btn:hover { background: rgba(255, 255, 255, 0.22); }
+/* CDE 窗口最小化图标（桌面图标；双击恢复） */
+.surface-icon {
+  position: absolute; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 4px;
+  background: rgba(30, 33, 30, 0.86); color: #dfe3dd;
+  border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 8px;
+  cursor: grab; user-select: none; overflow: hidden;
+  font-family: var(--mono); white-space: nowrap;
+}
+.surface-icon:active { cursor: grabbing; }
+.surface-icon.on { border-color: #7aa7d8; box-shadow: 0 0 0 2px rgba(122, 167, 216, 0.45); }
+.surface-icon .si-glyph { font-size: 1.9em; opacity: 0.9; line-height: 1; }
+.surface-icon .si-label { max-width: 92%; overflow: hidden; text-overflow: ellipsis; }
 /* HUD：缩放/适配（避开右/底浮动 dock） */
 .stage-hud {
   position: absolute;
@@ -399,11 +430,22 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 1px;
 }
 .minimap-body .mm-frame.on { background: rgba(122, 167, 216, 0.35); border-color: #7aa7d8; }
+.minimap-body .mm-frame.ic { background: rgba(231, 196, 106, 0.22); border-color: #e7c46a; border-style: dashed; }
 .minimap-body .mm-view { position: absolute; border: 1px solid #7aa7d8; background: rgba(122, 167, 216, 0.12); }
 .mm-empty { position: absolute; inset: 0; display: grid; place-items: center; font-size: 10px; color: #9aa39a; }
 .insp-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 .insp-sel-hint { font-size: 10px; color: var(--muted); font-family: var(--mono); margin-bottom: 6px; }
 .empty-note { font-size: 10px; color: var(--muted); line-height: 1.6; margin-bottom: 8px; }
+.insp-ws {
+  display: flex; flex-direction: column; gap: 6px;
+  margin-bottom: 8px; padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.insp-ws-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; font-size: 10px; color: var(--muted);
+}
+.insp-ws-row select { width: 62%; }
 
 /* 底栏 */
 .bottom-panel { padding: 0; }

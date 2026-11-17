@@ -1,7 +1,18 @@
 // views/inspector/InspectorView.tsx —— 检视器（catalog schema 表单 + 动作）
 import { Button } from '@/ui/button';
 import { Checkbox, Input, Select, Textarea } from '@/ui/primitives';
-import { useDesigner, editProp, deleteSelected, moveSelected, exportProject, flash, dispatch } from '@/store/designer-store';
+import {
+  useDesigner,
+  editProp,
+  deleteSelected,
+  moveSelected,
+  exportProject,
+  flash,
+  dispatch,
+  setSurfaceWorkspace,
+  setSurfaceCollapsed,
+} from '@/store/designer-store';
+import { parentPath } from '@/core/ir-parse';
 import type { CatalogOption } from '@/core/types';
 
 function Field({
@@ -62,7 +73,9 @@ export function InspectorView() {
   const ir = useDesigner((s) => s.ir);
   const selected = useDesigner((s) => s.selected);
   const catalog = useDesigner((s) => s.catalog);
+  const world = useDesigner((s) => s.world);
   const w = selected && ir ? ir.byPath.get(selected) : null;
+  const frame = w ? world.surfaces[w.path] : undefined;
 
   return (
     <div>
@@ -76,6 +89,31 @@ export function InspectorView() {
           由组件函数生成：proc <b>{w.defProc ?? '?'}</b> · 定义行 {w.defLine ?? '?'}
           {w.callLine !== undefined ? ` · 调用行 ${w.callLine}` : ''}。
           运行时改动不持久化；持久化请编辑函数定义（代码 tab 点定义行可定位）。
+        </div>
+      )}
+      {w?.kind === 'Surface' && parentPath(w.path) === '' && (
+        <div className="insp-ws">
+          <label className="insp-ws-row">
+            <span>工作区</span>
+            <Select
+              value={String(frame?.ws ?? 0)}
+              onChange={(e) => setSurfaceWorkspace(w.path, Number(e.target.value))}
+            >
+              {world.workspaces.map((ws) => (
+                <option key={ws.id} value={ws.id}>
+                  {ws.name}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <Button
+            size="sm"
+            variant="outline"
+            title="CDE 窗口最小化：surface 收为桌面 64×64 图标"
+            onClick={() => setSurfaceCollapsed(w.path, !frame?.collapsed)}
+          >
+            {frame?.collapsed ? '恢复窗口' : '最小化为图标'}
+          </Button>
         </div>
       )}
       {w && (

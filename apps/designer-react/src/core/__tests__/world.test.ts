@@ -29,7 +29,7 @@ describe('world 网格与画框', () => {
 
   it('reconcileFrames：新增画框放在现有内容右侧、保留旧画框', () => {
     const frames = reconcileFrames(['.s', '.s2'], {}, WORLD_GRID);
-    expect(frames['.s']).toEqual({ x: 0, y: 0, w: 480, h: 480 });
+    expect(frames['.s']).toEqual({ x: 0, y: 0, w: 480, h: 480, ws: 0 });
     expect(frames['.s2'].x).toBe(480 + 24);
     expect(frames['.s2'].x % WORLD_GRID).toBe(0);
     // 已有位置不被覆盖
@@ -74,8 +74,44 @@ describe('bundle.json', () => {
     const b = parseBundle('{oops');
     expect(b.version).toBe(1);
     expect(b.world.grid).toBe(8);
+    expect(b.world.workspaces).toHaveLength(4);
+    expect(b.world.activeWorkspace).toBe(0);
     expect(b.chrome.left.width).toBe(320);
     expect(b.script).toBe('');
+  });
+
+  it('parseBundle：旧 world.camera 迁移到工作区 1；ws/collapsed 保留', () => {
+    const b = parseBundle(
+      JSON.stringify({
+        world: {
+          camera: { x: 12, y: 34, zoom: 2 },
+          surfaces: { '.s': { x: 0, y: 0, w: 100, h: 100, ws: 2, collapsed: true } },
+        },
+      }),
+    );
+    expect(b.world.workspaces).toHaveLength(4);
+    expect(b.world.workspaces[0].camera).toEqual({ x: 12, y: 34, zoom: 2 });
+    expect(b.world.camera).toEqual({ x: 12, y: 34, zoom: 2 });
+    expect(b.world.surfaces['.s'].ws).toBe(2);
+    expect(b.world.surfaces['.s'].collapsed).toBe(true);
+  });
+
+  it('parseBundle：工作区相机/激活工作区', () => {
+    const b = parseBundle(
+      JSON.stringify({
+        world: {
+          activeWorkspace: 2,
+          workspaces: [
+            { camera: { x: 1, y: 2, zoom: 0.5 } },
+            { camera: { x: 3, y: 4, zoom: 1 } },
+            { camera: { x: 5, y: 6, zoom: 1.5 } },
+          ],
+        },
+      }),
+    );
+    expect(b.world.activeWorkspace).toBe(2);
+    expect(b.world.workspaces[2].camera).toEqual({ x: 5, y: 6, zoom: 1.5 });
+    expect(b.world.camera).toEqual({ x: 5, y: 6, zoom: 1.5 });
   });
 
   it('parseBundle：旧版裸脚本迁移', () => {

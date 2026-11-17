@@ -3,7 +3,7 @@
 // CDE 工具面板语义：独立标题栏 + 折叠按钮；内容为世界画框缩略图 +
 // 当前视口框，点击/拖拽定位相机。折叠由 RightDock 渲染 64×64 图标。
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Map as MapIcon } from 'lucide-react';
 import { contentBounds, screenToWorld } from '@/core/world';
 import { getState, setCamera, toggleToolCollapsed, useDesigner } from '@/store/designer-store';
@@ -15,6 +15,14 @@ export function MiniMapView() {
   const bodyRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
 
+  const activeFrames = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(world.surfaces).filter(([, f]) => (f.ws ?? 0) === world.activeWorkspace),
+      ),
+    [world.surfaces, world.activeWorkspace],
+  );
+
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
@@ -24,7 +32,7 @@ export function MiniMapView() {
     return () => ro.disconnect();
   }, []);
 
-  const b = contentBounds(world.surfaces);
+  const b = contentBounds(activeFrames);
   const W = size.w;
   const H = size.h;
   const P = 6;
@@ -90,10 +98,11 @@ export function MiniMapView() {
       <div className="minimap-body" ref={bodyRef} title="点击/拖拽定位画布" onPointerDown={onPointerDown}>
         {b ? (
           <>
-            {Object.entries(world.surfaces).map(([path, f]) => (
+            {Object.entries(activeFrames).map(([path, f]) => (
               <div
                 key={path}
-                className={'mm-frame' + (selected === path ? ' on' : '')}
+                className={'mm-frame' + (selected === path ? ' on' : '') + (f.collapsed ? ' ic' : '')}
+                title={f.collapsed ? `${path}（已最小化）` : path}
                 style={{
                   left: ox + f.x * s,
                   top: oy + f.y * s,

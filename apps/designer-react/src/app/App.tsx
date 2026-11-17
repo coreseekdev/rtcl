@@ -1,8 +1,8 @@
-// app/App.tsx —— 四栏壳（studio 骨架，尺寸与旧版一致）
+// app/App.tsx —— 四栏壳 + 全局快捷键（Delete/Esc/Ctrl+Z）
 // CQRS：本组件只读 store + 发命令；不持有领域状态。
 
 import { useEffect } from 'react';
-import { boot, useDesigner } from '@/store/designer-store';
+import { boot, useDesigner, deleteSelected, undo, redo, cancelInsert } from '@/store/designer-store';
 import { Topbar } from './shell/Topbar';
 import { LeftPanel } from './shell/LeftPanel';
 import { CenterStage } from './shell/CenterStage';
@@ -12,10 +12,36 @@ import { BottomPanel } from './shell/BottomPanel';
 export default function App() {
   const status = useDesigner((s) => s.status);
   const error = useDesigner((s) => s.error);
+  const selected = useDesigner((s) => s.selected);
+  const insertKind = useDesigner((s) => s.insertKind);
 
   useEffect(() => {
     void boot();
   }, []);
+
+  // 全局快捷键
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (ev.key === 'Escape') {
+        cancelInsert();
+        return;
+      }
+      if ((ev.key === 'Delete' || ev.key === 'Backspace') && selected) {
+        ev.preventDefault();
+        deleteSelected();
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
+        ev.preventDefault();
+        if (ev.shiftKey) redo();
+        else undo();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [selected]);
 
   return (
     <div className="shell">
@@ -26,6 +52,9 @@ export default function App() {
         <RightPanel />
       </main>
       <BottomPanel />
+      {insertKind && (
+        <div className="insert-banner">插入 {insertKind}：点画布容器或对象树容器行（Esc 取消）</div>
+      )}
       {status === 'error' && (
         <div
           className="rounded bg-[#fdf3f2] px-3 py-1 text-[11px] text-[#a3342d]"

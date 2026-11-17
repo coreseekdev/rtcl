@@ -37,3 +37,8 @@ declare module '@rtcl/wasm' {
     register_module(name: string, mod: unknown): void;
   }
 }
+
+declare module '*.tcl?raw' {
+  const text: string;
+  export default text;
+}

@@ -1,6 +1,6 @@
 // core/__tests__/commands.test.ts —— CQRS 写侧验收（移植旧版八条）
 import { describe, expect, it } from 'vitest';
-import { CommandBus, toRuntimeProps, rebuildOps, type Projection } from '../commands';
+import { CommandBus, toRuntimeProps, type Projection } from '../commands';
 import { Model } from '../model';
 import type { IRRecord } from '../types';
 
@@ -66,11 +66,9 @@ function mkRecords(script: string): IRRecord[] {
 }
 
 class FakeProjection implements Projection {
-  ops: unknown[] = [];
   execs: string[] = [];
   resets = 0;
-  reset() { this.resets++; this.ops = []; }
-  apply(ops: unknown[]) { this.ops.push(...ops); }
+  reset() { this.resets++; this.execs = []; }
   exec(tcl: string) { this.execs.push(tcl); }
 }
 
@@ -109,13 +107,13 @@ describe('CQRS 写侧', () => {
 
   it('widget.create：路径自动编号 + 行追加 + create op', () => {
     const { model, proj, bus } = setup();
-    proj.ops = [];
+    proj.execs = [];
     const r = bus.dispatch('widget.create', { parent: '.s.body', kind: 'Button' });
     expect(r.ok).toBe(true);
     expect(r.result).toBe('.s.body.button1');
     expect(model.byPath.has('.s.body.button1')).toBe(true);
     expect(model.lines.at(-1)).toBe('ui::button .s.body.button1 -text "按钮"');
-    expect(proj.ops).toEqual([{ op: 'create', path: '.s.body.button1', type: 'Button', props: { text: '按钮' } }]);
+    expect(proj.execs).toContain('ui::button .s.body.button1 -text "按钮"');
     // I1：未触碰行原文保留
     expect(model.lines.slice(0, SCRIPT.split('\n').length)).toEqual(SCRIPT.split('\n'));
   });
@@ -131,10 +129,10 @@ describe('CQRS 写侧', () => {
 
   it('widget.setProp：事件面选项走重建（delete+create）', () => {
     const { proj, bus } = setup();
-    proj.ops = [];
+    proj.execs = [];
     bus.dispatch('widget.setProp', { path: '.s.head.refresh', opt: 'path', value: '/clicked' });
-    expect(proj.ops[0]).toEqual({ op: 'delete', path: '.s.head.refresh' });
-    expect((proj.ops[1] as { op: string; props: Record<string, unknown> }).props.bind).toBe('/clicked');
+    expect(proj.execs[0]).toBe('ui::destroy .s.head.refresh');
+    expect(proj.execs[1]).toContain('-path /clicked');
   });
 
   it('widget.delete：子树行移除 + 三处一致', () => {
@@ -163,7 +161,7 @@ describe('CQRS 写侧', () => {
 
   it('widget.reparent：路径整树重命名 + 行搬移', () => {
     const { model, proj, bus } = setup();
-    proj.ops = [];
+    proj.execs = [];
     const r = bus.dispatch('widget.reparent', { path: '.s.body.info', parent: '.s.head', before: null });
     expect(r.ok).toBe(true);
     expect(model.byPath.has('.s.head.info')).toBe(true);
@@ -217,13 +215,4 @@ describe('CQRS 写侧', () => {
     expect(p.weight).toBe('1');
   });
 
-  it('rebuildOps：全量重建 op 序列（undo 投影用）', () => {
-    const { model } = setup();
-    const ops = rebuildOps(model);
-    const creates = ops.filter((o) => (o as { op: string }).op === 'create');
-    expect(creates.length).toBe(7);
-    const models = ops.filter((o) => (o as { op: string }).op === 'model');
-    expect(models.length).toBe(1);
-    expect((models[0] as { path: string }).path).toBe('/info/cluster');
-  });
 });

@@ -3,17 +3,18 @@
 // 每条命令 = 元数据（分组/描述/args schema，即 Agent 词表与导出器
 // 输入）+ apply（校验 → Model 变更 → 活体 op 投影）。UI 只 dispatch。
 
-import { Model, argvToText, quoteWord, toRuntimeProps } from './model';
+import { Model, argvToText, quoteWord } from './model';
 import { CONTAINER_KINDS, parentPath } from './ir-parse';
 import type { IRRecord, WidgetKind, WidgetNode } from './types';
 
-/** 活体画布投影（CanvasView 注入；测试用记录器）。 */
+/** 活体投影（CanvasView 注入；测试用记录器）。
+ *
+ * 命令一律以 **Tcl 词表命令**执行（ui::* / ::ui::on）：Tcl 侧校验 +
+ * widgets dict 同步 + _ui 桥 op 自动回流画布。JS 直写 runtime op 会
+ * 造成 Tcl dict 失同步（wire.add 实锤：undo 后 unknown widget）。
+ * reset = Tcl destroy 全量 + runtime 注册表清空。 */
 export interface Projection {
-  /** 清空画布（runtime 注册表 + DOM）。 */
   reset(): void;
-  /** 应用 op 批次（ui-runtime 契约）。 */
-  apply(ops: unknown[]): void;
-  /** 执行 Tcl（ui::on 注册等）。 */
   exec(tcl: string): void;
 }
 
@@ -44,48 +45,11 @@ const KIND_TEXT_DEFAULTS: Partial<Record<WidgetKind, string>> = {
 
 const RECREATE_OPTS = new Set(['command', 'path', 'schema', 'rowactions']);
 
-/** 由当前 Model 全量重建画布 op 序列（undo/重载投影用）。 */
-export function rebuildOps(model: Model): unknown[] {
-  const ops: unknown[] = [];
-  const dfs = (w: WidgetNode) => {
-    ops.push({ op: 'create', path: w.path, type: w.kind, props: toRuntimeProps(w.props) });
-    w.children.forEach(dfs);
-  };
-  for (const w of model.widgets.filter((x) => !x.path.includes('.', 1))) dfs(w);
-  for (const rec of model.records) {
-    if (rec.cls === 'model' && rec.argv[1] === 'set') {
-      const path = rec.argv[2];
-      let value: unknown = rec.argv[3] ?? '';
-      try { value = JSON.parse(String(value)); } catch { /* 保留原串 */ }
-      ops.push({ op: 'model', sub: 'set', path, value });
-    }
-  }
-  return ops;
-}
-
 /** 下一序号路径（button1/button2…）。 */
 function nextPath(model: Model, parent: string, base: string): string {
   let n = 1;
   while (model.byPath.has(`${parent}.${base}${n}`)) n++;
   return `${parent}.${base}${n}`;
-}
-
-/** 兄弟序后继（DOM before 定位）。 */
-function nextSibling(model: Model, w: WidgetNode): string | undefined {
-  const p = model.byPath.get(parentPath(w.path));
-  if (!p) return undefined;
-  const i = p.children.indexOf(w);
-  return p.children[i + 1]?.path;
-}
-
-function replaySubtree(ctx: CommandCtx, nodes: { path: string; kind: WidgetKind; props: Record<string, string> }[], root: string, before: string | null) {
-  ctx.projection.apply([{ op: 'delete', path: root }]);
-  for (const nd of nodes) {
-    const isRoot = nd.path === root;
-    ctx.projection.apply([
-      { op: 'create', path: nd.path, type: nd.kind, props: toRuntimeProps(nd.props), before: isRoot ? before ?? undefined : undefined },
-    ]);
-  }
 }
 
 export const COMMANDS: CommandDef[] = [
@@ -109,7 +73,7 @@ export const COMMANDS: CommandDef[] = [
       if (!snap) return false;
       ctx.model.restore(snap);
       ctx.projection.reset();
-      ctx.projection.apply(rebuildOps(ctx.model));
+      ctx.projection.exec(ctx.model.serialize());   // Tcl 全量重放（dict 重建）
       return true;
     },
   },
@@ -123,7 +87,7 @@ export const COMMANDS: CommandDef[] = [
       if (!snap) return false;
       ctx.model.restore(snap);
       ctx.projection.reset();
-      ctx.projection.apply(rebuildOps(ctx.model));
+      ctx.projection.exec(ctx.model.serialize());
       return true;
     },
   },
@@ -164,7 +128,7 @@ export const COMMANDS: CommandDef[] = [
       const title = String(args.title ?? `窗体 ${n}`);
       m.snapshot();
       const argv = ['ui::surface', path, '-title', title];
-      ctx.projection.apply([{ op: 'create', path, type: 'Surface', props: toRuntimeProps({ title }) }]);
+      ctx.projection.exec(argvToText(argv));         // Tcl 词表（校验+dict+op）
       m.appendWidget(argv);
       m.select(path);
       return path;
@@ -197,7 +161,7 @@ export const COMMANDS: CommandDef[] = [
       const argv = ['ui::' + base, path];
       for (const [k, v] of Object.entries(props)) argv.push('-' + k, String(v));
       m.snapshot();
-      ctx.projection.apply([{ op: 'create', path, type: kind, props: toRuntimeProps(props) }]);
+      ctx.projection.exec(argvToText(argv));
       m.appendWidget(argv);
       m.select(path);
       return path;
@@ -226,9 +190,12 @@ export const COMMANDS: CommandDef[] = [
       m.snapshot();
       if (RECREATE_OPTS.has(opt)) {
         const props = { ...w.props, [opt]: value };
-        const before = nextSibling(m, w);
-        ctx.projection.apply([{ op: 'delete', path }]);
-        ctx.projection.apply([{ op: 'create', path, type: w.kind, props: toRuntimeProps(props), before }]);
+        // 重建命令文本（词表 create；DOM 位置由 before 定位在 runtime 侧
+        // 不可用——v1 重建追加到容器末尾，行序不变）
+        const argvCreate = ['ui::' + w.kind.toLowerCase(), path];
+        for (const [k, v] of Object.entries(props)) argvCreate.push('-' + k, String(v));
+        ctx.projection.exec(`ui::destroy ${path}`);
+        ctx.projection.exec(argvToText(argvCreate));
         // 记录行全量重写（保持原选项序 + 追加新选项）
         const rec = m.records[w.recIdx];
         const argv = [rec.argv[0], rec.argv[1]];
@@ -252,7 +219,7 @@ export const COMMANDS: CommandDef[] = [
         m.spliceLines(rec.lineStart!, rec.lineEnd!, [rec.text]);
         rec.lineEnd = rec.lineStart;
       } else {
-        ctx.projection.apply([{ op: 'set', path, props: toRuntimeProps({ [opt]: value }) }]);
+        ctx.projection.exec(argvToText(['ui::configure', path, '-' + opt, value]));
         m.setProp(path, opt, value);
       }
       return value;
@@ -270,7 +237,7 @@ export const COMMANDS: CommandDef[] = [
       if (!w) throw new Error(`组件不存在：${path}`);
       if (w.kind === 'Surface') throw new Error('根窗体不可删除');
       m.snapshot();
-      ctx.projection.apply([{ op: 'delete', path }]);
+      ctx.projection.exec(`ui::destroy ${path}`);
       m.deleteWidget(path);
       return path;
     },
@@ -300,9 +267,12 @@ export const COMMANDS: CommandDef[] = [
       }));
       m.snapshot();
       if (!m.moveBlock(path, dir)) return false;
-      const post = parent.children;
-      const before = dir === 'up' ? neighbor.path : post[post.indexOf(w) + 1]?.path;
-      replaySubtree(ctx, nodes, path, before ?? null);
+      ctx.projection.exec(`ui::destroy ${path}`);
+      for (const nd of nodes) {
+        const argv = ['ui::' + nd.kind.toLowerCase(), nd.path];
+        for (const [k, v] of Object.entries(nd.props)) argv.push('-' + k, String(v));
+        ctx.projection.exec(argvToText(argv));
+      }
       return true;
     },
   },
@@ -330,7 +300,12 @@ export const COMMANDS: CommandDef[] = [
         m.popUndo(); // 回滚本次快照（未变更）
         return null;
       }
-      replaySubtree(ctx, res.nodes, res.root, res.before);
+      ctx.projection.exec(`ui::destroy ${path}`);
+      for (const nd of res.nodes) {
+        const argv = ['ui::' + nd.kind.toLowerCase(), nd.path];
+        for (const [k, v] of Object.entries(nd.props)) argv.push('-' + k, String(v));
+        ctx.projection.exec(argvToText(argv));
+      }
       m.select(res.root);
       return { path: res.root, parent: res.parent };
     },

@@ -1,12 +1,32 @@
-// shell/Topbar.tsx —— 顶栏（logo | 工具组 | 项目名 | 右侧动作）
+// app/shell/Topbar.tsx —— 顶栏（全部动作走 CQRS 命令）
+import { useState } from 'react';
 import { MousePointer2, Plus } from 'lucide-react';
 import { Button } from '@/ui/button';
-import { useDesigner, loadScript, getState } from '@/store/designer-store';
+import {
+  useDesigner,
+  loadScript,
+  getState,
+  getModel,
+  undo,
+  redo,
+  createSurface,
+  toggleDesignMode,
+  exportProject,
+  setScript,
+  flash,
+} from '@/store/designer-store';
+import { TEMPLATES } from '@/templates';
 
 export function Topbar() {
   const status = useDesigner((s) => s.status);
   const ir = useDesigner((s) => s.ir);
+  const meta = useDesigner((s) => s.meta);
+  const designMode = useDesigner((s) => s.designMode);
+  const version = useDesigner((s) => s.version);
+  const [tplOpen, setTplOpen] = useState(false);
   const surfaces = ir ? ir.widgets.filter((w) => w.kind === 'Surface').length : 0;
+  const model = getModel();
+  void version;
 
   return (
     <header className="topbar">
@@ -16,17 +36,14 @@ export function Topbar() {
           <span className="tb-logo-name">rtcl 设计器</span>
         </button>
         <div className="tb-tools">
-          <button className="tb-tool on" title="设计模式：画布点击只选中，不触发组件事件">
+          <button
+            className={'tb-tool' + (designMode ? ' on' : '')}
+            title="设计模式：画布点击只选中，不触发组件事件"
+            onClick={toggleDesignMode}
+          >
             <MousePointer2 size={14} />
           </button>
-          <button
-            className="tb-tool"
-            title="新建窗体（多 surface 并存设计）"
-            onClick={() => {
-              // R2：走 surface.create 命令；R1 先提示
-              console.info('[designer] surface.create（R2 接线）');
-            }}
-          >
+          <button className="tb-tool" title="新建窗体（多 surface 并存设计）" onClick={createSurface}>
             <Plus size={14} />
           </button>
         </div>
@@ -34,9 +51,10 @@ export function Topbar() {
       <div className="tb-center">
         <span className="tb-project">未命名</span>
         <span className="tb-meta">
-          {status === 'ready' && ir
-            ? `${ir.records.length} 条记录 · ${ir.widgets.length} 组件 · ${surfaces} 窗体`
-            : status}
+          {meta ||
+            (status === 'ready' && ir
+              ? `${ir.records.length} 条记录 · ${ir.widgets.length} 组件 · ${surfaces} 窗体`
+              : status)}
         </span>
       </div>
       <div className="tb-right">
@@ -44,22 +62,70 @@ export function Topbar() {
           {status === 'ready' ? 'ready' : status}
         </span>
         <div className="tb-group">
-          <button className="tb-icon" disabled title="撤销（R2 接线）">↶</button>
-          <button className="tb-icon" disabled title="重做（R2 接线）">↷</button>
+          <button className="tb-icon" disabled={!model.canUndo()} title="撤销 (Ctrl+Z)" onClick={undo}>↶</button>
+          <button className="tb-icon" disabled={!model.canRedo()} title="重做 (Ctrl+Shift+Z)" onClick={redo}>↷</button>
         </div>
-        <Button variant="outline" size="md" title="catalog → JSON（检视器/调色板数据源）"
-          onClick={() => console.info('[catalog]', getState().catalog)}>
+        <Button
+          variant="outline"
+          size="md"
+          title="catalog → JSON（检视器/调色板数据源）"
+          onClick={() => console.info('[catalog]', getState().catalog)}
+        >
           catalog
         </Button>
-        <Button variant="outline" size="md" title="模板（R3 接线）" disabled>模板</Button>
-        <Button variant="outline" size="md" title="splice 回 .tcl（R3 接线）" disabled>导出</Button>
+        <div style={{ position: 'relative' }}>
+          <Button variant="outline" size="md" title="应用模板" onClick={() => setTplOpen((v) => !v)}>
+            模板
+          </Button>
+          {tplOpen && (
+            <div
+              className="flex flex-col rounded-lg border border-border-strong bg-panel p-1"
+              style={{ position: 'absolute', top: 30, right: 0, zIndex: 20, minWidth: 220, boxShadow: '0 4px 14px rgba(0,0,0,0.10)' }}
+            >
+              {TEMPLATES.map((t) => (
+                <button
+                  key={t.id}
+                  className="rounded-md px-2.5 py-1.5 text-left text-[11px] hover:bg-hover"
+                  onClick={() => {
+                    setTplOpen(false);
+                    setScript(t.script);
+                    const r = loadScript(t.script);
+                    flash(r.ok ? `已载入模板 ${t.id}` : `模板载入失败：${r.error}`);
+                  }}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <Button
+          variant="outline"
+          size="md"
+          title="splice 回 .tcl（下载 + 复制）"
+          onClick={() => {
+            const text = exportProject();
+            const blob = new Blob([text], { type: 'text/x-tcl' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'designer-export.tcl';
+            a.click();
+            URL.revokeObjectURL(a.href);
+            navigator.clipboard?.writeText(text).then(
+              () => flash(`导出 ${text.length} 字节（已复制）`),
+              () => flash(`导出 ${text.length} 字节`),
+            );
+          }}
+        >
+          导出
+        </Button>
         <Button
           variant="primary"
           size="md"
           title="载入脚本：capture → IR → 活体渲染"
           onClick={() => {
-            const s = getState();
-            if (s.script) loadScript(s.script);
+            const r = loadScript(getState().script);
+            flash(r.ok ? `载入 ${(r.result as { records: number })?.records ?? ''} 条记录` : `载入失败：${r.error}`);
           }}
         >
           载入

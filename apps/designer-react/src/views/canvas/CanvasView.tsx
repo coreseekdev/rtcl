@@ -1,12 +1,19 @@
-// views/canvas/CanvasView.tsx —— 中央画布：ui-runtime 活体渲染 + 选中覆盖层
-//
-// R1：只读预览（点击选中联动）；R3 接插入模式/设计模式/编辑命令。
-// 运行时复用仓库 ui-runtime.js（op 渲染器，单一事实源）。
+// views/canvas/CanvasView.tsx —— 画布：ui-runtime 活体渲染 + 选中覆盖层
+// + 设计模式门闩 + 插入模式落点（与旧版对等，走 CQRS 命令）。
 
 import { useEffect, useRef, useState } from 'react';
 import { createUiRuntime, registerDomRenderers, injectUiStyles, type Runtime } from '@rtcl/ui-runtime';
 import { attachUiBridge, dispatchEvent, exec, initBridge } from '@/core/bridge';
-import { attachProjection, detachProjection, selectPath, useDesigner } from '@/store/designer-store';
+import {
+  attachProjection,
+  detachProjection,
+  getState,
+  insertAt,
+  selectPath,
+  useDesigner,
+} from '@/store/designer-store';
+
+const CONTAINERS = new Set(['Surface', 'Row', 'Column', 'Card', 'Tabs']);
 
 export function CanvasView() {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -18,8 +25,10 @@ export function CanvasView() {
   const [ready, setReady] = useState(false);
   const ir = useDesigner((s) => s.ir);
   const selected = useDesigner((s) => s.selected);
+  const designMode = useDesigner((s) => s.designMode);
+  const insertKind = useDesigner((s) => s.insertKind);
 
-  // 初始化 runtime（挂载一次；StrictMode 双效应下复用既有实例）
+  // 初始化 runtime（挂载一次；StrictMode 双效应下复用实例）
   useEffect(() => {
     let cancelled = false;
     injectUiStyles();
@@ -27,7 +36,6 @@ export function CanvasView() {
       await initBridge();
       if (cancelled || !canvasRef.current) return;
       if (runtimeRef.current) {
-        // 二次效应：复用实例，仅重挂桥
         attachUiBridge({
           applyOps: (ops) => runtimeRef.current!.applyOps(ops),
           fire: () => undefined,
@@ -38,19 +46,20 @@ export function CanvasView() {
       }
       const runtime = createUiRuntime(canvasRef.current, {
         fire: (path, event, detail) => {
+          if (getState().designMode) return; // 设计模式门闩
           try {
             dispatchEvent(
-              detail === undefined
-                ? `::ui::fire ${path} ${event}`
-                : `::ui::fire ${path} ${event} ${detail}`,
+              detail === undefined ? `::ui::fire ${path} ${event}` : `::ui::fire ${path} ${event} ${detail}`,
             );
           } catch (e) {
             console.error('[canvas] fire', e);
           }
         },
         commitModel: (path, value) => {
+          if (getState().designMode) return;
           try {
-            dispatchEvent(`ui::model set ${path} "${JSON.stringify(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$').replace(/\[/g, '\\[')}"`);
+            // Tcl 双引号词转义（JSON.stringify 两次 = 引号词内 JSON）
+            dispatchEvent(`ui::model set ${path} ${JSON.stringify(JSON.stringify(value))}`);
           } catch (e) {
             console.error('[canvas] commit', e);
           }
@@ -64,18 +73,18 @@ export function CanvasView() {
         fire: () => undefined,
         commitModel: () => undefined,
       });
-      // CQRS 投影注入：store 全量重放当前模型（op 序列 = rebuildOps）
       attachProjection({
         reset: () => {
-          // 双通道清理：Tcl 字典（design_load 时 Tcl 侧建的）+ runtime
-          // 注册表（JS 侧插入的）——漏清会撞 "already exists"（旧版实锤）
           try {
             exec('foreach p [dict keys $::ui::widgets] { catch {ui::destroy $p} }');
-          } catch { /* wasm 未就绪 */ }
+          } catch {
+            /* wasm 未就绪 */
+          }
           runtime.applyOps(runtime.paths().map((p) => ({ op: 'delete', path: p })));
         },
-        apply: (ops) => runtime.applyOps(ops),
-        exec: (tcl) => { exec(tcl); },
+        exec: (tcl) => {
+          exec(tcl);
+        },
       });
       if (!cancelled) setReady(true);
     })();
@@ -86,12 +95,40 @@ export function CanvasView() {
     };
   }, []);
 
-  // 点击命中：data-ui-path 祖先 → 选中总线
+  // 插入模式：全部容器落点常亮虚线
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.classList.toggle('inserting', !!insertKind);
+    const paths = new Set(
+      (getState().ir?.widgets ?? []).filter((w) => CONTAINERS.has(w.kind)).map((w) => w.path),
+    );
+    for (const el of canvas.querySelectorAll<HTMLElement>('[data-ui-path]')) {
+      el.classList.toggle('drop-target', !!insertKind && paths.has(el.dataset.uiPath ?? ''));
+    }
+  }, [insertKind, ir, ready]);
+
+  // 点击命中：插入模式找最近容器落点；否则选中
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
     const onClick = (ev: MouseEvent) => {
       const target = (ev.target as HTMLElement).closest('[data-ui-path]') as HTMLElement | null;
+      const s = getState();
+      if (s.insertKind) {
+        let node: HTMLElement | null = target;
+        while (node) {
+          const p = node.dataset?.uiPath;
+          const w = p ? s.ir?.byPath.get(p) : undefined;
+          if (p && w && CONTAINERS.has(w.kind)) {
+            insertAt(p);
+            ev.stopPropagation();
+            return;
+          }
+          node = node.parentElement;
+        }
+        return;
+      }
       selectPath(target ? target.dataset.uiPath ?? null : null);
     };
     el.addEventListener('click', onClick);
@@ -132,7 +169,7 @@ export function CanvasView() {
       vp?.removeEventListener('scroll', draw);
       window.removeEventListener('resize', draw);
     };
-  }, [selected, ir]);
+  }, [selected, ir, ready, designMode]);
 
   return (
     <>

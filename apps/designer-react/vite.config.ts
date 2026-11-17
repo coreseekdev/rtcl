@@ -16,6 +16,7 @@ export default defineConfig({
       '@rtcl/ui-runtime': path.resolve(repo, 'crates/rtcl-wasm/www/ui-runtime.js'),
       '@rtcl/regexpmod': path.resolve(repo, 'crates/rtcl-wasm/www/regexpmod.js'),
       '@rtcl/wasm': path.resolve(repo, 'crates/rtcl-wasm/pkg/rtcl_wasm.js'),
+      '@templates': path.resolve(repo, 'crates/rtcl-wasm/www/designer/templates'),
     },
   },
   server: {

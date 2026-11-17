@@ -5,7 +5,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { catalogJson, designLoad, initBridge } from '@/core/bridge';
-import { CommandBus, rebuildOps, type Projection } from '@/core/commands';
+import { CommandBus, type Projection } from '@/core/commands';
 import { Model } from '@/core/model';
 import type { ModelView } from '@/core/model';
 import type { Catalog } from '@/core/types';
@@ -35,13 +35,17 @@ export interface DesignerState {
   catalog: Catalog | null;
   selected: string | null;
   meta: string;
+  /** 设计模式（画布点击只选中，不触发组件事件） */
+  designMode: boolean;
+  /** 插入模式：待插入的 kind（null = 未激活） */
+  insertKind: string | null;
 }
 
 const model = new Model();
 let bus: CommandBus | null = null;
 
 // 投影占位：Canvas 挂载前 op 丢弃（挂载后 rebuildCanvas 全量重放）
-let projection: Projection = { reset() {}, apply() {}, exec() {} };
+let projection: Projection = { reset() {}, exec() {} };
 
 let state: DesignerState = {
   status: 'loading',
@@ -51,6 +55,8 @@ let state: DesignerState = {
   catalog: null,
   selected: null,
   meta: '',
+  designMode: true,
+  insertKind: null,
 };
 
 const listeners = new Set<() => void>();
@@ -95,13 +101,14 @@ export function dispatch(name: string, args: Record<string, unknown> = {}) {
 export function attachProjection(p: Projection): void {
   projection = p;
   if (model.records.length) {
+    // 挂载即全量重放：Tcl 重放脚本（dict/画布同步），行表已就绪
     projection.reset();
-    projection.apply(rebuildOps(model));
+    projection.exec(model.serialize());
   }
 }
 
 export function detachProjection(): void {
-  projection = { reset() {}, apply() {}, exec() {} };
+  projection = { reset() {}, exec() {} };
 }
 
 export function selectPath(path: string | null) {
@@ -111,6 +118,88 @@ export function selectPath(path: string | null) {
 export function setScript(script: string) {
   state = { ...state, script };
   listeners.forEach((l) => l());
+}
+
+// ── R3 动作层（UI 调这里；内部一律 dispatch 命令） ────────────────
+
+let flashTimer: ReturnType<typeof setTimeout> | null = null;
+export function flash(msg: string) {
+  state = { ...state, meta: msg };
+  listeners.forEach((l) => l());
+  if (flashTimer) clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => {
+    state = { ...state, meta: '' };
+    listeners.forEach((l) => l());
+  }, 2500);
+}
+
+export function toggleDesignMode() {
+  state = { ...state, designMode: !state.designMode };
+  listeners.forEach((l) => l());
+}
+
+export function beginInsert(kind: string) {
+  state = { ...state, insertKind: kind };
+  listeners.forEach((l) => l());
+  flash(`插入 ${kind}：点画布容器或对象树容器行（Esc 取消）`);
+}
+
+export function cancelInsert() {
+  if (!state.insertKind) return;
+  state = { ...state, insertKind: null };
+  listeners.forEach((l) => l());
+}
+
+/** 插入落点：父容器路径（画布/树命中后调）。 */
+export function insertAt(parent: string) {
+  const kind = state.insertKind;
+  if (!kind) return;
+  cancelInsert();
+  const r = dispatch('widget.create', { parent, kind });
+  flash(r.ok ? `已插入 ${r.result}` : `插入失败：${r.error}`);
+}
+
+export function createSurface() {
+  const r = dispatch('surface.create', {});
+  flash(r.ok ? `已新建窗体 ${r.result}` : `失败：${r.error}`);
+}
+
+export function editProp(path: string, opt: string, value: string) {
+  const r = dispatch('widget.setProp', { path, opt, value });
+  if (!r.ok) flash(`修改失败：${r.error}`);
+}
+
+export function deleteSelected() {
+  const p = state.selected;
+  if (!p) return;
+  const r = dispatch('widget.delete', { path: p });
+  flash(r.ok ? `已删除 ${p}` : `删除失败：${r.error}`);
+}
+
+export function moveSelected(dir: 'up' | 'down') {
+  const p = state.selected;
+  if (!p) return;
+  const r = dispatch('widget.move', { path: p, dir });
+  if (!r.ok) flash(`重排失败：${r.error}`);
+}
+
+export function treeDrop(path: string, parent: string, before: string | null) {
+  const r = dispatch('widget.reparent', { path, parent, before });
+  if (r.ok) flash(`已移动 → ${(r.result as { path: string })?.path ?? path}`);
+  else flash(`移动失败：${r.error}`);
+}
+
+export function addWire(path: string, event: string, handler: string) {
+  const r = dispatch('wire.add', { path, event, handler });
+  flash(r.ok ? `已加边 ${path} · ${event} → ${handler}` : `加边失败：${r.error}`);
+}
+
+export function undo() { dispatch('history.undo'); }
+export function redo() { dispatch('history.redo'); }
+
+export function exportProject(): string {
+  const r = dispatch('project.serialize');
+  return r.ok ? String(r.result ?? '') : '';
 }
 
 /** 载入脚本（命令通道）。 */
@@ -124,7 +213,6 @@ export async function boot(): Promise<void> {
     const catalog = catalogJson();
     bus = new CommandBus(model, {
       reset: () => projection.reset(),
-      apply: (ops) => projection.apply(ops),
       exec: (tcl) => projection.exec(tcl),
     }, {
       flash: (m) => { state = { ...state, meta: m }; },
@@ -133,7 +221,37 @@ export async function boot(): Promise<void> {
     });
     bump({ catalog, status: 'ready' });
     dispatch('project.load', { script: DEMO_SCRIPT });
+    installDesignerApi();
   } catch (e) {
     bump({ status: 'error', error: String((e as Error)?.message ?? e) });
   }
+}
+
+// ── R4：对外 API（AI Agent 面）──────────────────────────────────
+// Agent 经浏览器自动化 / MCP 调用 window.designer.invoke(name, args)；
+// catalog() 返回命令目录（分组 + JSON Schema），供生成 prompt/校验。
+export interface DesignerApi {
+  invoke(name: string, args?: Record<string, unknown>): { ok: boolean; result?: unknown; error?: string };
+  catalog(): ReturnType<CommandBus['catalog']>;
+  state(): DesignerState;
+  /** Tcl 面等价入口（designer.tcl 桥）：JSON 命令串 → dispatch */
+  tcl(commandJson: string): { ok: boolean; result?: unknown; error?: string };
+}
+
+export function installDesignerApi(): void {
+  if (typeof window === 'undefined') return;
+  const api: DesignerApi = {
+    invoke: (name, args = {}) => dispatch(name, args),
+    catalog: () => (bus ? bus.catalog() : []),
+    state: () => state,
+    tcl: (commandJson) => {
+      try {
+        const { name, args } = JSON.parse(commandJson) as { name: string; args?: Record<string, unknown> };
+        return dispatch(name, args ?? {});
+      } catch (e) {
+        return { ok: false, error: `bad command json: ${String(e)}` };
+      }
+    },
+  };
+  (window as unknown as { designer: DesignerApi }).designer = api;
 }

@@ -1,7 +1,9 @@
-// views/tree/TreeView.tsx —— 对象树（R1 只读投影；R2 接命令 + DnD）
+// views/tree/TreeView.tsx —— 对象树（选中 / 折叠 / 插入落点 / DnD）
 import { useState } from 'react';
-import { useDesigner, selectPath } from '@/store/designer-store';
+import { useDesigner, selectPath, insertAt, treeDrop } from '@/store/designer-store';
 import type { WidgetNode } from '@/core/types';
+
+const CONTAINERS = new Set(['Surface', 'Row', 'Column', 'Card', 'Tabs']);
 
 function TreeRow({
   node,
@@ -15,19 +17,53 @@ function TreeRow({
   onToggle: (path: string) => void;
 }) {
   const selected = useDesigner((s) => s.selected);
+  const insertKind = useDesigner((s) => s.insertKind);
+  const [dragOver, setDragOver] = useState(false);
   const hasKids = node.children.length > 0;
   const shut = collapsed.has(node.path);
+
   return (
     <>
       <div
-        className={'tree-row' + (selected === node.path ? ' on' : '')}
+        className={'tree-row' + (selected === node.path ? ' on' : '') + (dragOver ? ' drag-over' : '')}
         style={{ paddingLeft: 8 + depth * 14 }}
+        draggable={node.kind !== 'Surface'}
         onClick={(e) => {
           if ((e.target as HTMLElement).classList.contains('tree-caret') && hasKids) {
             onToggle(node.path);
             return;
           }
+          // 插入模式：容器行 = 落点
+          if (insertKind && CONTAINERS.has(node.kind)) {
+            insertAt(node.path);
+            return;
+          }
           selectPath(node.path);
+        }}
+        onDragStart={(e) => {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', node.path);
+          e.dataTransfer.setData('application/x-rtcl-path', node.path);
+        }}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes('application/x-rtcl-path')) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          const from = e.dataTransfer.getData('application/x-rtcl-path');
+          if (!from || from === node.path) return;
+          if (CONTAINERS.has(node.kind)) {
+            treeDrop(from, node.path, null);
+          } else {
+            const i = node.path.lastIndexOf('.');
+            const parent = i <= 0 ? '' : node.path.slice(0, i);
+            if (parent) treeDrop(from, parent, node.path);
+          }
         }}
       >
         <span className={'tree-caret' + (hasKids ? '' : ' leaf') + (shut ? ' shut' : '')}>

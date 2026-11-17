@@ -200,6 +200,8 @@ function syncWorld() {
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+/** 重置为演示时抑制卸载持久化（否则 beforeunload 会把旧布局写回）。 */
+let suppressPersist = false;
 
 function currentBundle(): Bundle {
   const script = model.records.length ? model.serialize() : state.script;
@@ -221,6 +223,7 @@ function schedulePersist() {
 }
 
 function persistNow() {
+  if (suppressPersist) return;
   if (persistTimer) {
     clearTimeout(persistTimer);
     persistTimer = null;
@@ -719,6 +722,12 @@ export function loadScript(script: string) {
 
 /** 重置为演示脚本（清空 bundle 存档与画板/布局）。 */
 export function resetToDemo() {
+  // 先抑制卸载持久化，否则 beforeunload 会把旧布局/脚本写回
+  suppressPersist = true;
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
   clearSavedBundle();
   try {
     sessionStorage.setItem(RESET_FLAG_KEY, '1');
@@ -749,11 +758,20 @@ export async function boot(): Promise<void> {
       loadIR: (s) => designLoad(s),
     });
     // 恢复 bundle（脚本 + world 画板 + chrome 布局）；旧裸脚本自动迁移
+    // 重置请求：即便旧标签的 beforeunload 写回了存档，也在 boot 再清一次
+    try {
+      if (sessionStorage.getItem(RESET_FLAG_KEY) === '1') clearSavedBundle();
+    } catch {
+      /* ignore */
+    }
     const raw = readSavedBundleRaw();
-    restoredFromBundle = raw !== null;
+    const hasSaved = raw !== null;
+    restoredFromBundle = hasSaved;
     const bundle = parseBundle(raw);
     world = bundle.world;
-    chrome = bundle.chrome;
+    // 无存档/重置：chrome 交给 CanvasView 按真实视口初始化，避免被
+    // 1280×720 默认布局覆盖（boot 与 CanvasView 挂载存在竞态）
+    if (hasSaved) chrome = bundle.chrome;
     projectName = bundle.meta.name;
     bump({ catalog, status: 'ready' });
     const first = bundle.script.trim() ? bundle.script : DEMO_SCRIPT;

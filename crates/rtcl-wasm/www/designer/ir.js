@@ -227,8 +227,8 @@ export function createIR() {
       this.emit('records', this.widgets.length);
     },
 
-    // 新增：行表尾部追加命令行；记录/widget 表同步（argv 由调用方给）。
-    appendWidget(argv) {
+    // 通用行追加（create/on/model 皆走这里）；返回记录下标。
+    appendRaw(argv, cls = 'other') {
       const text = argvToText(argv);
       const lineStart = this.lines.length + 1;   // 1-based（追加到末行）
       const rec = {
@@ -236,14 +236,20 @@ export function createIR() {
         start: 0, end: 0,            // 字节 span 行表模型下不再消费
         text,
         argv,
-        cls: 'create',
+        cls,
         kind: kindOf(argv[0]),
         lineStart,
         lineEnd: lineStart,
       };
       this.lines.push(text);
       this.records.push(rec);
-      const recIdx = this.records.length - 1;
+      return this.records.length - 1;
+    },
+
+    // 新增组件：通用行追加 + widget 表注册。
+    appendWidget(argv) {
+      const recIdx = this.appendRaw(argv, 'create');
+      const rec = this.records[recIdx];
       const path = argv[1];
       const w = {
         path,
@@ -258,6 +264,24 @@ export function createIR() {
       if (p && p !== w) p.children.push(w);
       this.emit('records', this.widgets.length);
       return w;
+    },
+
+    // 事件边枚举（D-M5 连线画布）：-command 内联边 + ui::on 声明边。
+    // handler = 脚本原文（命名 proc 显示为 proc 名，内联脚本截断显示）。
+    edges() {
+      const out = [];
+      for (const w of this.widgets) {
+        const c = w.props.command;
+        if (c !== undefined && c !== '') {
+          out.push({ path: w.path, event: 'command', handler: String(c) });
+        }
+      }
+      for (const rec of this.records) {
+        if (rec.cls === 'on' && rec.argv.length >= 4) {
+          out.push({ path: rec.argv[1], event: rec.argv[2], handler: rec.argv[3] });
+        }
+      }
+      return out;
     },
 
     // 删除：记录行区间移除（墓碑语义——历史在 transcript，行表即成果）；

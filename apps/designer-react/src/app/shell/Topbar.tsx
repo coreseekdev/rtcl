@@ -244,7 +244,9 @@ export function Topbar() {
                   className="tb-menu-item"
                   onClick={() => {
                     close();
-                    resetLayout();
+                    // 以当前页面真实视口为准（store 的 viewport 可能滞后）
+                    const vp = document.querySelector<HTMLElement>('.stage-viewport');
+                    resetLayout(vp?.clientWidth, vp?.clientHeight);
                     flash('已重置工具窗口布局（CDE 默认排布）');
                   }}
                 >

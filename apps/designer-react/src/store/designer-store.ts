@@ -539,7 +539,10 @@ export function toggleToolCollapsed(tool: ToolKey) {
 
 /** 重置工具布局到当前视口（CDE 默认排布）。 */
 export function resetLayout(w?: number, h?: number) {
-  chrome = defaultChrome(w || viewport.w || 1280, h || viewport.h || 720);
+  const vw = w || viewport.w || 1280;
+  const vh = h || viewport.h || 720;
+  if (w && h) viewport = { w, h }; // 以调用时的真实页面尺寸为准
+  chrome = defaultChrome(vw, vh);
   bump();
   schedulePersist();
 }

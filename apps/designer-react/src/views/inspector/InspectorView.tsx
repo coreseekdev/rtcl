@@ -13,6 +13,7 @@ import {
   setSurfaceCollapsed,
 } from '@/store/designer-store';
 import { parentPath } from '@/core/ir-parse';
+import { WidgetPreview } from '@/views/preview/WidgetPreview';
 import type { CatalogOption } from '@/core/types';
 
 function Field({
@@ -83,6 +84,11 @@ export function InspectorView() {
         {w ? `${w.path} · ${w.kind}` : '未选中'}
         {w?.origin === 'function' && <span className="ml-1 text-[#2b6cb8]">ƒ 函数生成</span>}
       </div>
+      {w && (
+        <div className="insp-preview" title={`${w.kind} 预览`}>
+          <WidgetPreview kind={w.kind} />
+        </div>
+      )}
       {!w && <div className="empty-note">点画布/结构树选中组件。</div>}
       {w?.origin === 'function' && (
         <div className="empty-note">

@@ -368,13 +368,56 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .tree-extra { margin-left: auto; font-size: 10px; color: var(--muted); max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
 .tree-row.on .tree-extra { color: #c9cbc7; }
 
+/* 组件调色板：SVG 预览卡片 */
+.pal-view {
+  flex: 1; min-height: 0; overflow: auto;
+  padding: 6px 8px 12px; display: flex; flex-direction: column; gap: 6px;
+}
+.pal-head { display: flex; flex-direction: column; gap: 4px; }
+.pal-head input {
+  height: 24px; border: 1px solid var(--border-d); border-radius: 6px;
+  padding: 0 8px; font: inherit; font-size: 11px; background: #fff; color: var(--text);
+}
+.pal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.pal-card {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 6px 4px; border: 1px solid var(--border); border-radius: 6px;
+  background: #fff; color: var(--text); cursor: pointer;
+}
+.pal-card:hover { background: var(--hover); border-color: var(--border-strong); }
+.pal-card.on { border-color: #2b6cb8; box-shadow: inset 0 0 0 1px #2b6cb8; }
+.pal-card .wprev { width: 100%; height: 38px; }
+.pal-name { font-size: 10px; color: var(--muted); }
+
 /* 代码视图 */
 .code-view {
-  flex: 1; min-height: 0; overflow: auto;
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  overflow: hidden;
   background: var(--panel);
   font-family: var(--mono); font-size: 11px; line-height: 18px;
-  padding: 6px 0 16px;
   user-select: text;
+}
+.code-rows { flex: 1; min-height: 0; overflow: auto; padding: 6px 0 16px; }
+.code-bar {
+  display: flex; align-items: center; gap: 8px; flex: none;
+  padding: 4px 8px; border-bottom: 1px solid var(--border);
+  font-size: 10px; color: var(--muted);
+}
+.code-bar button {
+  height: 20px; padding: 0 8px; border: 1px solid var(--border);
+  border-radius: 4px; font-size: 10px; color: var(--text);
+}
+.code-bar button:hover { background: var(--hover); }
+.code-auto { display: flex; align-items: center; gap: 4px; }
+.code-hint { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.code-err {
+  max-width: 40%; color: #a3342d; font-family: var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.code-editor {
+  flex: 1; min-height: 0; width: 100%; border: none; outline: none; resize: none;
+  padding: 6px 10px; background: var(--panel); color: var(--text);
+  font-family: var(--mono); font-size: 11px; line-height: 18px;
 }
 .code-row { display: flex; min-width: max-content; }
 .code-row:hover { background: var(--hover); }
@@ -506,6 +549,12 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .minimap-body.light .mm-empty { color: #5d615c; }
 .insp-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 .insp-sel-hint { font-size: 10px; color: var(--muted); font-family: var(--mono); margin-bottom: 6px; }
+.insp-preview {
+  height: 64px; margin-bottom: 8px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: #fff; display: grid; place-items: center;
+}
+.insp-preview .wprev { width: 100%; height: 56px; }
 .empty-note { font-size: 10px; color: var(--muted); line-height: 1.6; margin-bottom: 8px; }
 .insp-ws {
   display: flex; flex-direction: column; gap: 6px;

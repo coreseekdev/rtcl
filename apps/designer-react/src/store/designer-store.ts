@@ -12,6 +12,7 @@ import { buildAgentPrompt } from '@/core/prompt';
 import { parentPath } from '@/core/ir-parse';
 import {
   DEFAULT_CHROME,
+  MIN_FRAME,
   MIN_TOOL_H,
   MIN_TOOL_W,
   TOOL_ICON,
@@ -189,12 +190,36 @@ function surfacePaths(): string[] {
 }
 
 /** 画框对账：为新增 surface 补默认画框（保留旧画框，undo 位置不丢）。 */
+/** 脚本 -width/-height（px）优先于画框尺寸。 */
+function pxProp(v: string | undefined): number | null {
+  if (!v) return null;
+  const m = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(String(v).trim());
+  return m ? Number(m[1]) : null;
+}
+
+function withExplicitSizes(frames: Record<string, SurfaceFrame>): Record<string, SurfaceFrame> {
+  let changed = false;
+  const out = { ...frames };
+  for (const [path, f] of Object.entries(out)) {
+    const w = model.byPath.get(path);
+    if (!w) continue;
+    const pw = pxProp(w.props.width);
+    const ph = pxProp(w.props.height);
+    if (pw !== null && Math.round(pw) !== f.w) {
+      out[path] = { ...out[path], w: Math.max(MIN_FRAME, Math.round(pw)) };
+      changed = true;
+    }
+    if (ph !== null && Math.round(ph) !== out[path].h) {
+      out[path] = { ...out[path], h: Math.max(MIN_FRAME, Math.round(ph)) };
+      changed = true;
+    }
+  }
+  return changed ? out : frames;
+}
+
 function syncWorld() {
-  const surfaces = reconcileFrames(
-    surfacePaths(),
-    world.surfaces,
-    world.grid,
-    world.activeWorkspace,
+  const surfaces = withExplicitSizes(
+    reconcileFrames(surfacePaths(), world.surfaces, world.grid, world.activeWorkspace),
   );
   if (surfaces !== world.surfaces) world = { ...world, surfaces };
 }
@@ -731,8 +756,22 @@ export function exportProject(): string {
 }
 
 /** 载入脚本（命令通道）。 */
-export function loadScript(script: string) {
-  return dispatch('project.load', { script });
+export function loadScript(script: string, opts: { freshBoard?: boolean } = {}) {
+  const r = dispatch('project.load', { script });
+  if (r.ok && opts.freshBoard) {
+    // 新项目/模板：丢弃旧画框（含已删除 surface 的 stale 画框），
+    // 新 surface 重新排布并适配视口
+    world = {
+      ...world,
+      surfaces: withExplicitSizes(
+        reconcileFrames(surfacePaths(), {}, world.grid, world.activeWorkspace),
+      ),
+    };
+    bump();
+    fitContent();
+    schedulePersist();
+  }
+  return r;
 }
 
 /** 重置为演示脚本（清空 bundle 存档与画板/布局）。 */

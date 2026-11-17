@@ -1,11 +1,10 @@
-// views/code/CodeView.tsx —— 代码视图（活行表 + 函数关联）
+// views/code/CodeView.tsx —— 代码视图（活行表 + 函数关联 + 双向编辑）
 //
-// 函数关联（组件函数模型）：选中 ƒ 实例 → 高亮其**定义行**（proc 体内）；
-// 调用行注解 `→ proc NAME @行N · ×实例数`；proc 体视觉分组（左描边）；
-// 点击定义行 → 选中对应实例。
-
-import { useMemo } from 'react';
-import { useDesigner, selectPath } from '@/store/designer-store';
+// 只读态：行号/函数徽标/点击定义行选中实例。
+// 编辑态：textarea 直接改 Tcl；自动/手动应用 → project.load 重投影，
+// 设计改动在未 dirty 时同步回编辑框（双向同步）。
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDesigner, selectPath, loadScript } from '@/store/designer-store';
 import { parentPath } from '@/core/ir-parse';
 import type { ModelView } from '@/core/model';
 
@@ -22,23 +21,17 @@ function tint(line: string): string {
 }
 
 interface CodeAnnot {
-  /** 行号旁紧凑徽标（ƒ×2 / →6） */
   badge: string;
-  /** 完整说明（tooltip） */
   title: string;
   call?: boolean;
 }
 
 interface CodeMeta {
-  /** 行号 → 注解（调用行/定义行头） */
   annot: Map<number, CodeAnnot>;
-  /** 行号 → 是否为 proc 体（视觉分组） */
   inProc: Set<number>;
-  /** 定义行号 → 实例 path 列表（点行反向选中/轮换） */
   defLineToPaths: Map<number, string[]>;
 }
 
-/** 实例数 = defProc 相同、且父节点不属于同一 proc 的展开组件（即每次调用的子树根）。 */
 function instanceCount(ir: ModelView, name: string): number {
   let n = 0;
   for (const w of ir.widgets) {
@@ -54,7 +47,6 @@ function buildMeta(ir: ModelView): CodeMeta {
   const inProc = new Set<number>();
   const defLineToPaths = new Map<number, string[]>();
 
-  // proc 记录：行区间 + 名 + 实例数
   const procs = ir.records.filter((r) => r.cls === 'other' && r.argv[0] === 'proc' && r.argv.length >= 2);
   for (const p of procs) {
     const name = String(p.argv[1]);
@@ -68,7 +60,6 @@ function buildMeta(ir: ModelView): CodeMeta {
     });
   }
 
-  // 调用行：根记录 argv[0] 命中 proc 名 → 注解（→ 定义行）
   const procByName = new Map(procs.map((p) => [String(p.argv[1]), p]));
   for (const rec of ir.records) {
     if (rec.cls !== 'other' || rec.argv[0] === 'proc') continue;
@@ -82,7 +73,6 @@ function buildMeta(ir: ModelView): CodeMeta {
     });
   }
 
-  // 定义行 → 实例（同一行可被多次调用展开）
   for (const w of ir.widgets) {
     if (w.origin !== 'function' || w.defLine === undefined) continue;
     const list = defLineToPaths.get(w.defLine);
@@ -100,11 +90,72 @@ export function CodeView() {
   const selected = useDesigner((s) => s.selected);
   const meta = useMemo(() => (ir ? buildMeta(ir) : null), [ir]);
 
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [auto, setAuto] = useState(true);
+  const [err, setErr] = useState('');
+  const dirtyRef = useRef(false);
+  const applyingRef = useRef(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const apply = (text = draft) => {
+    if (applyingRef.current) return false;
+    // 手动应用先取消待触发的自动应用，避免连续两次 project.load
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    applyingRef.current = true;
+    try {
+      const r = loadScript(text);
+      if (r.ok) {
+        dirtyRef.current = false;
+        setErr('');
+        return true;
+      }
+      setErr(String(r.error));
+      return false;
+    } finally {
+      applyingRef.current = false;
+    }
+  };
+
+  // 设计侧改动 → 编辑框（未 dirty 时同步；dirty 时以用户输入为准）
+  useEffect(() => {
+    if (editing && !dirtyRef.current && ir) setDraft(ir.lines.join('\n'));
+  }, [ir, editing]);
+
+  // 自动应用（防抖）
+  useEffect(() => {
+    if (!editing || !auto || !dirtyRef.current) return;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      apply(draft);
+    }, 700);
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, editing, auto]);
+
+  const startEdit = () => {
+    if (!ir) return;
+    setDraft(ir.lines.join('\n'));
+    setErr('');
+    dirtyRef.current = false;
+    setEditing(true);
+  };
+
+  const exitEdit = () => {
+    if (dirtyRef.current && !apply()) return;
+    setEditing(false);
+  };
+
   const selectedRange = useMemo(() => {
     if (!ir || !selected) return null;
     const w = ir.byPath.get(selected);
     if (!w) return null;
-    // 函数实例：高亮定义行区间（rec 文本行数）
     if (w.origin === 'function') {
       const rec = ir.expanded.find((r) => r.argv[1] === w.path);
       if (!rec || rec.defLine === undefined) return null;
@@ -115,10 +166,60 @@ export function CodeView() {
   }, [ir, selected]);
 
   if (!ir || !meta) return <div className="tl-note p-4">加载中…</div>;
+
+  const bar = (
+    <div className="code-bar">
+      <button onClick={() => (editing ? exitEdit() : startEdit())}>
+        {editing ? '退出编辑' : '编辑代码'}
+      </button>
+      {editing && (
+        <>
+          <button onClick={() => apply()}>应用 (Ctrl+Enter)</button>
+          <label className="code-auto">
+            <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+            自动应用
+          </label>
+          <span className="code-hint">代码 ↔ 设计双向：应用后重投影；设计改动会同步回代码</span>
+          {err && (
+            <span className="code-err" title={err}>
+              {err}
+            </span>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  if (editing) {
+    return (
+      <div className="code-view editing">
+        {bar}
+        <textarea
+          className="code-editor"
+          spellCheck={false}
+          value={draft}
+          onChange={(e) => {
+            dirtyRef.current = true;
+            setDraft(e.target.value);
+            setErr('');
+          }}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              e.preventDefault();
+              apply();
+            }
+          }}
+        />
+      </div>
+    );
+  }
+
   const nPad = String(ir.lines.length).length;
   return (
     <div className="code-view">
-      {ir.lines.map((line, i) => {
+      {bar}
+      <div className="code-rows">
+        {ir.lines.map((line, i) => {
         const ln = i + 1;
         const on = selectedRange && ln >= selectedRange[0] && ln <= selectedRange[1];
         const annot = meta.annot.get(ln);
@@ -127,14 +228,12 @@ export function CodeView() {
             key={i}
             className={'code-row' + (on ? ' on' : '') + (meta.inProc.has(ln) ? ' code-in-proc' : '')}
             onClick={() => {
-              // 定义行 → 选中实例（同一行多次展开时点击轮换）
               const insts = meta.defLineToPaths.get(ln);
               if (insts && insts.length) {
                 const cur = selected ? insts.indexOf(selected) : -1;
                 selectPath(insts[(cur + 1) % insts.length]);
                 return;
               }
-              // 根记录行 → 选中对应组件
               const hit = ir.widgets.find((w) => {
                 if (w.origin !== 'root') return false;
                 const rec = ir.records[w.recIdx];
@@ -153,6 +252,7 @@ export function CodeView() {
           </div>
         );
       })}
+      </div>
     </div>
   );
 }

@@ -270,7 +270,7 @@ export function Topbar() {
                     onClick={() => {
                       close();
                       setScript(t.script);
-                      const r = loadScript(t.script);
+                      const r = loadScript(t.script, { freshBoard: true });
                       flash(r.ok ? `已载入模板 ${t.id}` : `模板载入失败：${r.error}`);
                     }}
                   >

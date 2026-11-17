@@ -318,3 +318,19 @@ dtfile 文件管理器的目录对象，不是窗口容器；窗口分组靠虚�
   数据源，之前只是鸟瞰图背景写死在 CSS 里。
 - `surface.create` 失败时若错误为 wasm `unreachable/recursive use/
   panicked`，提示「菜单 → 重新加载页面」。
+
+## 14. 代码双向编辑、SVG 预览与自举设计稿（2026-11-18）
+
+- **代码视图双向编辑**：代码 tab 顶部「编辑代码」→ textarea 直接改
+  Tcl；「应用 (Ctrl+Enter)」或 700ms 防抖自动应用 → `project.load`
+  重投影，画布立即更新；设计侧改动在未 dirty 时同步回编辑框。手动
+  应用会取消待触发的自动应用，避免连续两次 project.load（wasm 重入）。
+- **SVG 组件预览**：`views/preview/WidgetPreview.tsx` 为全部 catalog
+  kind 提供内联 SVG 缩略图；组件调色板改为「搜索 + 2 列预览卡片」，
+  检视器顶部显示选中组件预览（参考 VB/Delphi/Qt Creator 组件面板）。
+- **自举设计稿**：`templates/designer-shell.tcl` 重写为当前壳层结构
+  （topbar/左工具/画布/鸟瞰图/监视器/代码），7 个组件函数
+  （topbar/leftTool/canvasDraft/inspectorDraft/codeDraft/…）；模板菜单
+  载入时 `freshBoard` 丢弃旧画框、按 surface 显式 `-width/-height`
+  设画框并 zoom-to-fit。载入后 88 行、7 个 proc、surface `.d` 完整
+  适配视口。

@@ -7,7 +7,7 @@
 // 给深灰底诚实呈现真实观感；浅色主题化是后续批次候选。
 
 import { createUiRuntime, registerDomRenderers, injectUiStyles } from '../ui-runtime.js?v=d-m32';
-import { CONTAINER_KINDS as CONTAINERS } from './ir.js?v=d-m36';
+import { CONTAINER_KINDS as CONTAINERS } from './ir.js?v=d-m37';
 
 // Tcl 双引号词转义（无损四替换，docs/UI-DSL.md §8.19）
 const brace = (s) => '"' + String(s)
@@ -95,11 +95,19 @@ export function createStage({ scrollEl, viewportEl, canvasEl, labelEl }, rtcl, i
     }
     ir.select(el ? el.dataset.uiPath : null);
   });
-  // 插入模式视觉：画布光标 + 容器悬停提示（CSS 类挂画板）
+  // 插入模式视觉：画布光标 + 全部容器落点常亮虚线（空容器占位框
+  // 同样命中——零高细线问题由 CSS :empty 占位解决）。
+  function markDropTargets(on) {
+    for (const el of canvasEl.querySelectorAll('[data-ui-path]')) {
+      const w = ir.byPath.get(el.dataset.uiPath);
+      el.classList.toggle('drop-target', !!on && !!w && CONTAINERS.has(w.kind));
+    }
+  }
   function setInserting(state) {
     inserting = state;
     canvasEl.classList.toggle('inserting', !!state);
     viewportEl.classList.toggle('inserting', !!state);
+    markDropTargets(!!state);
     ir.emit('insertmode', state ? state.kind : null);
   }
 
@@ -108,6 +116,7 @@ export function createStage({ scrollEl, viewportEl, canvasEl, labelEl }, rtcl, i
     new ResizeObserver(() => drawSelection(ir.selected)).observe(canvasEl);
   }
   ir.on('select', (ev) => drawSelection(ev.detail));
+  ir.on('records', () => { if (inserting) markDropTargets(true); });
 
   return {
     runtime,

@@ -24,7 +24,7 @@
   </div>
   <div class="tb-center">
     <span class="tb-project" id="tb-project">未命名</span>
-    <span class="tb-meta" id="tb-meta">ui designer · D-M3</span>
+    <span class="tb-meta" id="tb-meta">ui designer · D-M5</span>
   </div>
   <div class="tb-right">
     <span id="status" class="tb-meta">loading WASM…</span>
@@ -120,7 +120,7 @@
 <script type="module">
 import init, { RtclHandle } from '../pkg/rtcl_wasm.js';
 import { makeRegexpMod } from './regexpmod.js';
-import { createIR, quoteWord } from './designer/ir.js?v=d-m34';
+import { createIR, quoteWord } from './designer/ir.js?v=d-m36';
 import { createStage } from './designer/stage.js?v=d-m32';
 import { createTree } from './designer/tree.js?v=d-m3';
 import { createCode } from './designer/code.js?v=d-m3';
@@ -291,7 +291,6 @@ function moveSelected(dir) {
   const path = ir.selected;
   const w = path && ir.byPath.get(path);
   if (!w) return;
-  if (w.children.length) { flashMeta('容器重排随 D 批（子树重建）'); return; }
   const parent = ir.byPath.get(parentOf(path));
   if (!parent) { flashMeta('根 surface 不重排'); return; }
   const sibsPre = parent.children;
@@ -300,8 +299,13 @@ function moveSelected(dir) {
   if (dir === 'up' && !prev) return;
   if (dir === 'down' && !next) return;
   snapshot();
-  if (!ir.moveWidget(path, dir)) return;
-  // DOM 侧重放：delete + create(before=新序中的后继)
+  if (!ir.moveBlock(path, dir)) return;
+  // DOM 侧重放：子树全量 delete+create（DFS 文档序；根带 before 定
+  // 位，子孙依次挂回父容器——runtime 无 move op，destroy+create 是
+  // 既定语义，事件/绑定随 create 重挂）
+  const nodes = [w, ...ir.collectDescendants(w)].map((n) => ({
+    path: n.path, kind: n.kind, props: { ...n.props },
+  }));
   stage.apply([{ op: 'delete', path }]);
   let before;
   if (dir === 'up') before = prev.path;
@@ -309,7 +313,10 @@ function moveSelected(dir) {
     const post = parent.children;   // 已换序：w 在 next 之后
     before = post[post.indexOf(w) + 1]?.path;
   }
-  stage.apply([{ op: 'create', path, type: w.kind, props: w.props, before }]);
+  for (const nd of nodes) {
+    const isRoot = nd.path === path;
+    stage.apply([{ op: 'create', path: nd.path, type: nd.kind, props: nd.props, before: isRoot ? before : undefined }]);
+  }
 }
 
 // undo / redo：全量重投影（载入即检查点；栈在 restore 间保留）

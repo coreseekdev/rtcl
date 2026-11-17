@@ -46,6 +46,20 @@ export function lineOfOffset(src, off) {
   return n;
 }
 
+// capture 的 span 是 UTF-8 字节偏移（Rust &str 语义）；JS 字符串索引
+// 是 UTF-16 code unit——中文每字多 2 字节，直接混用会随文本漂移
+// （D-M4 容器重排实锤：sentry 模板注释中文多，行号累计错位）。
+// 换算：按 code point 的 UTF-8 编码长度推进。
+export function utf8ByteToCharIndex(src, byteOff) {
+  let bytes = 0, i = 0;
+  while (i < src.length && bytes < byteOff) {
+    const cp = src.codePointAt(i);
+    bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    i += cp > 0xffff ? 2 : 1;   // 代理对 = 2 code units
+  }
+  return i;
+}
+
 export function classify(argv) {
   const cmd = argv[0] ?? '';
   const kind = kindOf(cmd);
@@ -146,7 +160,7 @@ export function createIR() {
         // 皆有）——行表模型的行数以文本实数推导，不信 end 偏移
         // （D-M3 重排吃行 bug 实锤：单行命令曾被算成 3 行区间）。
         rec.text = (rec.text ?? '').replace(/\n+$/, '');
-        rec.lineStart = lineOfOffset(source, rec.start);
+        rec.lineStart = lineOfOffset(source, utf8ByteToCharIndex(source, rec.start));
         rec.lineEnd = rec.lineStart + rec.text.split('\n').length - 1;
         if (cls.type !== 'create') continue;
         const path = rec.argv[1];
@@ -320,31 +334,44 @@ export function createIR() {
       return out;
     },
 
-    // 重排（兄弟序）：两兄弟的行块整体对调（行数可不同）。调用方负责
-    // DOM 侧重放（destroy+create(before)，runtime 无 move op）。
-    moveWidget(path, dir) {
+    // 子树行区间：容器重排用——本体 + 全部子孙记录的最小连续行块。
+    subtreeRange(path) {
       const w = this.byPath.get(path);
-      if (!w) return false;
-      const p = this.byPath.get(parentPath(path));
-      if (!p) return false;                       // 根 surface 不重排
+      if (!w) return null;
+      const recs = [w, ...this.collectDescendants(w)]
+        .map((d) => this.records[d.recIdx]).filter(Boolean);
+      let a = Infinity, b = -Infinity;
+      for (const r of recs) { a = Math.min(a, r.lineStart); b = Math.max(b, r.lineEnd); }
+      return { a, b };
+    },
+
+    // 重排（兄弟序，容器含子树）：两块行块对调，**gap 原文保留**——
+    // [A][G][B] → [B][G][A]（兄弟间的注释/空行不丢，随 gap 留在原位）。
+    // 调用方负责 DOM 侧重放（子树 delete+create，runtime 无 move op）。
+    moveBlock(path, dir) {
+      const w = this.byPath.get(path);
+      const p = w && this.byPath.get(parentPath(path));
+      if (!w || !p) return false;                 // 根 surface 不重排
       const sibs = p.children;
       const i = sibs.indexOf(w);
       const j = i + (dir === 'up' ? -1 : 1);
       if (j < 0 || j >= sibs.length) return false;
       const other = sibs[j];
-      const recW = this.records[w.recIdx];
-      const recO = this.records[other.recIdx];
-      // 行块对调：区间 [top.start, bot.end] 替换为 [bot 块, top 块]
-      // （对调语义与 w 先后无关）；spliceLines 已平移其后记录，
-      // 两块自身显式重贴行区间。
-      const [top, bot] = recW.lineStart < recO.lineStart ? [recW, recO] : [recO, recW];
-      const topLines = this.lines.slice(top.lineStart - 1, top.lineEnd);
-      const botLines = this.lines.slice(bot.lineStart - 1, bot.lineEnd);
-      this.spliceLines(top.lineStart, bot.lineEnd, [...botLines, ...topLines]);
-      bot.lineStart = top.lineStart;
-      bot.lineEnd = top.lineStart + botLines.length - 1;
-      top.lineStart = bot.lineEnd + 1;
-      top.lineEnd = top.lineStart + topLines.length - 1;
+      const rw = this.subtreeRange(path);
+      const ro = this.subtreeRange(other.path);
+      if (!rw || !ro) return false;
+      const [first, second] = rw.a < ro.a ? [rw, ro] : [ro, rw];
+      const A = this.lines.slice(first.a - 1, first.b);
+      const G = this.lines.slice(first.b, second.a - 1);
+      const B = this.lines.slice(second.a - 1, second.b);
+      this.spliceLines(first.a, second.b, [...B, ...G, ...A]);
+      // 两块子树记录显式重贴（块内偏移守恒；gap 内无记录）
+      const firstRecs = this.records.filter((r) => r.lineStart >= first.a && r.lineStart <= first.b);
+      const secondRecs = this.records.filter((r) => r.lineStart >= second.a && r.lineStart <= second.b);
+      const shiftFirst = B.length + G.length;   // A 块右移到 gap 之后
+      const shiftSecond = first.a - second.a;   // B 块左移到原 A 位置
+      for (const r of firstRecs) { r.lineStart += shiftFirst; r.lineEnd += shiftFirst; }
+      for (const r of secondRecs) { r.lineStart += shiftSecond; r.lineEnd += shiftSecond; }
       // 树序互换
       sibs[i] = other; sibs[j] = w;
       this.emit('records', this.widgets.length);

@@ -1,5 +1,5 @@
 // app/shell/Topbar.tsx —— 顶栏（全部动作走 CQRS 命令）
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { MousePointer2, Plus } from 'lucide-react';
 import { Button } from '@/ui/button';
 import {
@@ -9,6 +9,8 @@ import {
   DEMO_SCRIPT,
   getState,
   getModel,
+  getBundle,
+  loadBundleJson,
   undo,
   redo,
   createSurface,
@@ -27,6 +29,7 @@ export function Topbar() {
   const designMode = useDesigner((s) => s.designMode);
   const version = useDesigner((s) => s.version);
   const [tplOpen, setTplOpen] = useState(false);
+  const bundleFileRef = useRef<HTMLInputElement>(null);
   const surfaces = ir ? ir.widgets.filter((w) => w.kind === 'Surface').length : 0;
   const model = getModel();
   void version;
@@ -64,6 +67,21 @@ export function Topbar() {
         <span className={`tb-meta ${status === 'ready' ? 'text-foreground' : ''}`}>
           {status === 'ready' ? 'ready' : status}
         </span>
+        <button
+          className="tb-agent"
+          title="Agent 工作状态 · 点击复制 Agent 词表"
+          onClick={() => {
+            const api = (window as unknown as { designer?: { prompt?: () => string } }).designer;
+            const p = api?.prompt?.() ?? '';
+            navigator.clipboard?.writeText(p).then(
+              () => flash(`Agent 词表已复制（${p.length} 字节）`),
+              () => flash('Agent 词表复制失败'),
+            );
+          }}
+        >
+          <span className={'dot ' + status} />
+          Agent
+        </button>
         <div className="tb-group">
           <button className="tb-icon" disabled={!model.canUndo()} title="撤销 (Ctrl+Z)" onClick={undo}>↶</button>
           <button className="tb-icon" disabled={!model.canRedo()} title="重做 (Ctrl+Shift+Z)" onClick={redo}>↷</button>
@@ -104,6 +122,32 @@ export function Topbar() {
                 className="rounded-md px-2.5 py-1.5 text-left text-[11px] hover:bg-hover"
                 onClick={() => {
                   setTplOpen(false);
+                  const text = JSON.stringify(getBundle(), null, 2);
+                  const blob = new Blob([text], { type: 'application/json' });
+                  const a = document.createElement('a');
+                  a.href = URL.createObjectURL(blob);
+                  a.download = 'project.bundle.json';
+                  a.click();
+                  URL.revokeObjectURL(a.href);
+                  flash(`已导出 bundle.json（${(text.length / 1024).toFixed(1)} KiB）`);
+                }}
+              >
+                导出 bundle.json（脚本 + 画板 + 布局）
+              </button>
+              <button
+                className="rounded-md px-2.5 py-1.5 text-left text-[11px] hover:bg-hover"
+                onClick={() => {
+                  setTplOpen(false);
+                  bundleFileRef.current?.click();
+                }}
+              >
+                导入 bundle.json…
+              </button>
+              <div className="my-1 border-t border-border" />
+              <button
+                className="rounded-md px-2.5 py-1.5 text-left text-[11px] hover:bg-hover"
+                onClick={() => {
+                  setTplOpen(false);
                   setScript(DEMO_SCRIPT);
                   const r = resetToDemo();
                   flash(r.ok ? '已重置为演示脚本（本地存档已清空）' : `重置失败：${r.error}`);
@@ -114,6 +158,20 @@ export function Topbar() {
             </div>
           )}
         </div>
+        <input
+          ref={bundleFileRef}
+          type="file"
+          accept=".json,application/json"
+          style={{ display: 'none' }}
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            const text = await f.text();
+            const r = loadBundleJson(text);
+            flash(r.ok ? `已载入 bundle：${f.name}` : `bundle 载入失败：${r.error}`);
+            e.target.value = '';
+          }}
+        />
         <Button
           variant="outline"
           size="md"

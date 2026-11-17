@@ -1,8 +1,10 @@
-// app/shell.config.ts —— 壳层布局配置（R6 自举第一级）
+// app/shell.config.ts —— 壳层配置（tab 集 + 尺寸默认值；R6 自举第一级）
 //
-// 四栏骨架的尺寸/面板/tab 集从此处声明，App 经 CSS 变量注入。下一级
-// （R6-2）是把本文件换成 Tcl 子集（ui::row .shell ... -width 308）经
-// project.load 载入——壳层即 IR（docs/UI-DESIGNER-REACT.md §8）。
+// 实际尺寸/折叠态在 bundle.chrome（store）里，App 经 CSS 变量注入。
+// 下一级（R6-2）是把本文件换成 Tcl 子集（ui::row .shell ... -width 308）
+// 经 project.load 载入——壳层即 IR（docs/UI-DESIGNER-REACT.md §8）。
+
+import { DEFAULT_CHROME, type ChromeState } from '@/core/world';
 
 export interface ShellTab {
   id: string;
@@ -10,7 +12,7 @@ export interface ShellTab {
 }
 
 export interface ShellConfig {
-  /** 顶栏高度（px） */
+  /** 顶栏高度（px，固定不参与缩放） */
   topbar: number;
   /** 左栏宽度（px）+ tab 集 */
   left: { width: number; tabs: ShellTab[] };
@@ -21,18 +23,18 @@ export interface ShellConfig {
 }
 
 export const SHELL_CONFIG: ShellConfig = {
-  topbar: 46,
+  topbar: 48,
   left: {
-    width: 308,
+    width: DEFAULT_CHROME.left.width,
     tabs: [
       { id: 'tree', label: '结构' },
       { id: 'palette', label: '组件' },
       { id: 'script', label: '脚本' },
     ],
   },
-  right: { width: 204 },
+  right: { width: DEFAULT_CHROME.right.width },
   bottom: {
-    height: 220,
+    height: DEFAULT_CHROME.bottom.height,
     tabs: [
       { id: 'code', label: '代码' },
       { id: 'layout', label: '布局模式' },
@@ -41,12 +43,15 @@ export const SHELL_CONFIG: ShellConfig = {
   },
 };
 
-/** config → CSS 变量（App 注入；改 config 即改壳层）。 */
-export function shellCssVars(cfg: ShellConfig): Record<string, string> {
+/** 折叠后的图标轨宽度（chrome 网格：32 的倍数） */
+export const RAIL = 32;
+
+/** chrome 状态 → CSS 变量（App 注入；拖拽/折叠即改变量）。 */
+export function shellCssVars(cfg: ShellConfig, chrome: ChromeState): Record<string, string> {
   return {
     '--shell-topbar': `${cfg.topbar}px`,
-    '--shell-left': `${cfg.left.width}px`,
-    '--shell-right': `${cfg.right.width}px`,
-    '--shell-bottom': `${cfg.bottom.height}px`,
+    '--shell-left': `${chrome.left.collapsed ? RAIL : chrome.left.width}px`,
+    '--shell-right': `${chrome.right.collapsed ? RAIL : chrome.right.width}px`,
+    '--shell-bottom': `${chrome.bottom.collapsed ? 30 : chrome.bottom.height}px`,
   };
 }

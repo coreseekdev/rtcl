@@ -203,3 +203,53 @@ widget。" 落地形态：
   底栏 tab = 代码/布局模式/事件连线，默认代码；底栏高 190→220px。
   代码与画布同时可见（不互斥），且底栏横向空间足够看长行。
 
+
+## 11. bundle.json + 无限画布 World（2026-11-17 落地）
+
+用户裁决：**bundle.json 单文件项目存档**（脚本 + 画板 + 布局）；World
+网格 **8px 默认**、4px 精调；chrome 网格 32px（16px 微调）；面板
+**仅平铺**；Topbar **固定 48px**（Agent 状态/入口，不缩放）。World
+渲染参考 gpucanvas 架构（世界/屏幕坐标、LOD），当前用 DOM transform
+实现（gpucanvas 的 GPU 路径需 Chrome 157+ HTML-in-Canvas，当前环境
+Chrome 152 无 `drawElement`，故不引入依赖，保留渲染器替换位）。
+
+**bundle.json 结构**（`core/world.ts`）：
+
+```json
+{ "version": 1,
+  "meta": { "name": "未命名", "updatedAt": "…" },
+  "script": "proc …\n",
+  "world": { "grid": 8, "camera": { "x": 40, "y": 40, "zoom": 1 },
+             "surfaces": { ".s": { "x": 0, "y": 0, "w": 480, "h": 480, "z": 0 } } },
+  "chrome": { "left": { "width": 308, "collapsed": false, "activeTab": "tree" },
+              "right": { "width": 204, "collapsed": false },
+              "bottom": { "height": 220, "collapsed": false, "activeTab": "code" } } }
+```
+
+- 脚本描述"界面长什么样"，bundle 描述"画板怎么摆"；函数实例位置
+  按实例 path 存，不写进 Tcl（I1 零风险）。
+- localStorage 键 `rtcl.designer.bundle.v1`；旧裸脚本键
+  `rtcl.designer.script.v1` 一次性迁移；只在 beforeunload + 命令变更
+  后落盘（后台标签页不再用旧状态覆盖）。
+- 模板菜单：导出 / 导入 `bundle.json`；`window.designer.bundle()` /
+  `loadBundle(raw)` 供 Agent 读写。
+
+**World 交互**（`views/canvas/CanvasView.tsx`）：
+
+- 相机：滚轮平移、Ctrl/⌘+滚轮以指针为锚缩放（0.1–4）、空格/中键/
+  空画布拖拽平移（点击清选）、HUD 缩放/适配/1:1、minimap 点击定位。
+- 画框：标题条拖动移动；选中 surface 八向手柄缩放；x/y/w/h 全部
+  `normalizeFrame` 吸附 8px、最小 64；z 序拖动置顶；`-width/-height`
+  （px）优先于画框尺寸。
+- 网格背景按缩放 LOD：zoom≥0.8 画 8px 点阵，主网格 64px；低缩放
+  只画主网格，避免噪点。
+- 选中/新建 surface 自动居中（根 surface 任一边出界即居中；子组件
+  完全出界才居中）；覆盖层用屏幕 rect 差值绘制，缩放/平移自动跟随。
+
+**Chrome 布局**（`app/shell/*`）：左右栏/底栏分隔条拖拽（32px 吸附，
+Alt 16px）、左右栏折叠为 32px 图标轨、底栏折叠为 30px 条；尺寸/
+折叠/tab 全部进 bundle.chrome，刷新恢复；Topbar 48px 固定，Agent
+按钮显示 ready/loading/error 状态点，点击复制 Agent 词表。
+
+**测试**：`core/__tests__/world.test.ts`（snap/normalize/对账/包围盒/
+相机互逆/zoomAt/bundle 容错与迁移/序列化），共 28 例全绿。

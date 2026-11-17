@@ -1,34 +1,111 @@
-// views/canvas/CanvasView.tsx —— 画布：ui-runtime 活体渲染 + 选中覆盖层
-// + 设计模式门闩 + 插入模式落点（与旧版对等，走 CQRS 命令）。
+// views/canvas/CanvasView.tsx —— 无限画布 World 层
+//
+// 结构：viewport（屏幕空间，网格背景/HUD/minimap）→ world-transform
+// （相机 translate+scale）→ stage-canvas（ui-runtime 活体 DOM，surface
+// 按 bundle.world 画框绝对定位）+ world-ui（画框标题条，拖拽移动）。
+// 覆盖层在屏幕空间，用 getBoundingClientRect 差值绘制（缩放自动正确）。
+//
+// 交互：滚轮平移 / Ctrl+滚轮或双指缩放 / 空格或中键拖拽平移 / 空画布
+// 拖拽平移（点击清选）/ 画框标题条拖动 / 选中 surface 八向手柄缩放。
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createUiRuntime, registerDomRenderers, injectUiStyles, type Runtime } from '@rtcl/ui-runtime';
 import { attachUiBridge, dispatchEvent, exec, initBridge } from '@/core/bridge';
+import { parentPath } from '@/core/ir-parse';
+import {
+  clampZoom,
+  contentBounds,
+  screenToWorld,
+  snap,
+  worldToScreen,
+  zoomAt,
+} from '@/core/world';
 import {
   attachProjection,
   detachProjection,
   getState,
+  hasSavedBundle,
   insertAt,
   selectPath,
+  setCamera,
+  setFrame,
   useDesigner,
 } from '@/store/designer-store';
 
 const CONTAINERS = new Set(['Surface', 'Row', 'Column', 'Card', 'Tabs']);
+const HANDLES = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'] as const;
+type HandleDir = (typeof HANDLES)[number];
+
+/** Tcl 尺寸值 → px（数字或 Npx；百分比/auto 返回 null，走画框宽度）。 */
+function pxSize(v: string | undefined): number | null {
+  if (!v) return null;
+  const m = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(String(v).trim());
+  return m ? Number(m[1]) : null;
+}
 
 export function CanvasView() {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const tagRef = useRef<HTMLDivElement>(null);
   const runtimeRef = useRef<Runtime | null>(null);
   const [ready, setReady] = useState(false);
+  const [panning, setPanning] = useState(false);
+  const [vpSize, setVpSize] = useState({ w: 0, h: 0 });
+
   const ir = useDesigner((s) => s.ir);
   const selected = useDesigner((s) => s.selected);
   const designMode = useDesigner((s) => s.designMode);
   const insertKind = useDesigner((s) => s.insertKind);
+  const world = useDesigner((s) => s.world);
+  const cam = world.camera;
 
-  // 初始化 runtime（挂载一次；StrictMode 双效应下复用实例）
+  const surfaceWidgets = useMemo(
+    () => (ir?.widgets ?? []).filter((w) => w.kind === 'Surface' && parentPath(w.path) === ''),
+    [ir],
+  );
+  const selectedNode = selected ? ir?.byPath.get(selected) : undefined;
+  const isSurfaceSelected = !!selected && selectedNode?.kind === 'Surface' && parentPath(selected) === '';
+
+  // 画框 → ui-runtime surface 元素（位置/尺寸；脚本 -width/-height 优先）
+  const applyFrames = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const st = getState();
+    const els = [...canvas.querySelectorAll<HTMLElement>('[data-ui-path]')];
+    for (const w of st.ir?.widgets ?? []) {
+      if (w.kind !== 'Surface' || parentPath(w.path) !== '') continue;
+      const el = els.find((e) => e.dataset.uiPath === w.path);
+      const f = st.world.surfaces[w.path];
+      if (!el || !f) continue;
+      el.style.position = 'absolute';
+      el.style.left = `${f.x}px`;
+      el.style.top = `${f.y}px`;
+      el.style.width = `${pxSize(w.props.width) ?? f.w}px`;
+      el.style.height = `${pxSize(w.props.height) ?? f.h}px`;
+      el.style.margin = '0';
+      el.style.zIndex = String(f.z ?? 0);
+    }
+  }, []);
+  const applyFramesRef = useRef(applyFrames);
+  applyFramesRef.current = applyFrames;
+
+  useEffect(() => {
+    applyFrames();
+  }, [ir, world, ready, applyFrames]);
+
+  // viewport 尺寸（zoom-to-fit / minimap）
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const ro = new ResizeObserver(() => setVpSize({ w: vp.clientWidth, h: vp.clientHeight }));
+    ro.observe(vp);
+    setVpSize({ w: vp.clientWidth, h: vp.clientHeight });
+    return () => ro.disconnect();
+  }, []);
+
+  // 初始化 ui-runtime（挂载一次；StrictMode 双效应复用实例）
   useEffect(() => {
     let cancelled = false;
     injectUiStyles();
@@ -37,7 +114,10 @@ export function CanvasView() {
       if (cancelled || !canvasRef.current) return;
       if (runtimeRef.current) {
         attachUiBridge({
-          applyOps: (ops) => runtimeRef.current!.applyOps(ops),
+          applyOps: (ops) => {
+            runtimeRef.current!.applyOps(ops);
+            requestAnimationFrame(() => applyFramesRef.current());
+          },
           fire: () => undefined,
           commitModel: () => undefined,
         });
@@ -58,7 +138,6 @@ export function CanvasView() {
         commitModel: (path, value) => {
           if (getState().designMode) return;
           try {
-            // Tcl 双引号词转义（JSON.stringify 两次 = 引号词内 JSON）
             dispatchEvent(`ui::model set ${path} ${JSON.stringify(JSON.stringify(value))}`);
           } catch (e) {
             console.error('[canvas] commit', e);
@@ -69,7 +148,10 @@ export function CanvasView() {
       registerDomRenderers(runtime);
       runtimeRef.current = runtime;
       attachUiBridge({
-        applyOps: (ops) => runtime.applyOps(ops),
+        applyOps: (ops) => {
+          runtime.applyOps(ops);
+          requestAnimationFrame(() => applyFramesRef.current());
+        },
         fire: () => undefined,
         commitModel: () => undefined,
       });
@@ -84,6 +166,7 @@ export function CanvasView() {
         },
         exec: (tcl) => {
           exec(tcl);
+          requestAnimationFrame(() => applyFramesRef.current());
         },
       });
       if (!cancelled) setReady(true);
@@ -95,7 +178,7 @@ export function CanvasView() {
     };
   }, []);
 
-  // 插入模式：全部容器落点常亮虚线
+  // 插入模式：容器落点常亮虚线
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -135,7 +218,91 @@ export function CanvasView() {
     return () => el.removeEventListener('click', onClick);
   }, []);
 
-  // 选中覆盖层绘制
+  // 平移 / 缩放 / 空画布点击清选
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    let space = false;
+    const isField = () => {
+      const t = document.activeElement as HTMLElement | null;
+      return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
+    };
+    const kd = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !isField()) {
+        space = true;
+        vp.classList.add('panning');
+        e.preventDefault();
+      }
+    };
+    const ku = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        space = false;
+        vp.classList.remove('panning');
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const c = getState().world.camera;
+      const r = vp.getBoundingClientRect();
+      if (e.ctrlKey || e.metaKey) {
+        const f = Math.exp(-e.deltaY * 0.0015);
+        setCamera(zoomAt(c, e.clientX - r.left, e.clientY - r.top, c.zoom * f));
+      } else {
+        setCamera({ x: c.x - e.deltaX, y: c.y - e.deltaY });
+      }
+    };
+    let drag: { sx: number; sy: number; cam: { x: number; y: number }; moved: boolean; clear: boolean } | null = null;
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.button !== 1) return;
+      const t = e.target as HTMLElement;
+      if (t.closest('.stage-hud, .stage-minimap, .surface-frame-head, .sel-handle')) return;
+      const onSurface = !!t.closest('[data-ui-path]');
+      if (!(e.button === 1 || space || !onSurface)) return;
+      e.preventDefault();
+      const c = getState().world.camera;
+      drag = { sx: e.clientX, sy: e.clientY, cam: { x: c.x, y: c.y }, moved: false, clear: !onSurface && e.button === 0 };
+      vp.setPointerCapture(e.pointerId);
+      setPanning(true);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.sx;
+      const dy = e.clientY - drag.sy;
+      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+      setCamera({ x: drag.cam.x + dx, y: drag.cam.y + dy });
+    };
+    const onUp = (e: PointerEvent) => {
+      if (!drag) return;
+      const wasDrag = drag.moved;
+      const clear = drag.clear;
+      drag = null;
+      setPanning(false);
+      try {
+        vp.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      if (!wasDrag && clear) selectPath(null);
+    };
+    window.addEventListener('keydown', kd);
+    window.addEventListener('keyup', ku);
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    vp.addEventListener('pointerdown', onDown);
+    vp.addEventListener('pointermove', onMove);
+    vp.addEventListener('pointerup', onUp);
+    vp.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('keydown', kd);
+      window.removeEventListener('keyup', ku);
+      vp.removeEventListener('wheel', onWheel);
+      vp.removeEventListener('pointerdown', onDown);
+      vp.removeEventListener('pointermove', onMove);
+      vp.removeEventListener('pointerup', onUp);
+      vp.removeEventListener('pointercancel', onUp);
+    };
+  }, []);
+
+  // 选中覆盖层（屏幕空间；rect 差值自动包含相机缩放）
   useEffect(() => {
     const draw = () => {
       const box = boxRef.current;
@@ -147,7 +314,8 @@ export function CanvasView() {
         box.hidden = true;
         return;
       }
-      const el = canvas.querySelector(`[data-ui-path="${selected}"]`);
+      const els = [...canvas.querySelectorAll<HTMLElement>('[data-ui-path]')];
+      const el = els.find((e) => e.dataset.uiPath === selected);
       if (!el) {
         box.hidden = true;
         return;
@@ -162,49 +330,277 @@ export function CanvasView() {
       box.hidden = false;
     };
     draw();
-    const vp = scrollRef.current;
-    const board = canvasRef.current?.parentElement;
-    vp?.addEventListener('scroll', draw);
-    board?.addEventListener('scroll', draw);
     window.addEventListener('resize', draw);
-    return () => {
-      vp?.removeEventListener('scroll', draw);
-      board?.removeEventListener('scroll', draw);
-      window.removeEventListener('resize', draw);
-    };
-  }, [selected, ir, ready, designMode]);
+    return () => window.removeEventListener('resize', draw);
+  }, [selected, ir, ready, designMode, world]);
 
-  // 选中项（尤其新建窗体）不在可视区时滚入视野
+  // 选中项完全在视口外 → 居中（新建 surface / 树选中）
   useEffect(() => {
     if (!selected || !ready) return;
-    const canvas = canvasRef.current;
-    const board = canvas?.parentElement as HTMLElement | null;
-    if (!canvas || !board) return;
-    const el = canvas.querySelector<HTMLElement>(`[data-ui-path="${selected}"]`);
-    if (!el) return;
-    const er = el.getBoundingClientRect();
-    const br = board.getBoundingClientRect();
-    // 仅当选中项完全在可视区外时滚动（大组件部分可见时不打扰）
-    if (er.bottom < br.top || er.top > br.bottom) {
-      board.scrollTop += er.top < br.top ? er.top - br.top - 8 : er.bottom - br.bottom + 8;
-    }
-    if (er.right < br.left || er.left > br.right) {
-      board.scrollLeft += er.left < br.left ? er.left - br.left - 8 : er.right - br.right + 8;
+    const top = selected.match(/^\.[^.]+/)?.[0];
+    if (!top) return;
+    const st = getState();
+    const f = st.world.surfaces[top];
+    const vp = viewportRef.current;
+    if (!f || !vp || !vp.clientWidth || !vp.clientHeight) return;
+    const c = st.world.camera;
+    const a = worldToScreen(c, f.x, f.y);
+    const b = worldToScreen(c, f.x + f.w, f.y + f.h);
+    // 根 surface：任一边出界就居中（新建画框必须完整可见）；
+    // 子组件：完全出界才居中（大组件部分可见时不打扰）
+    const root = selected === top;
+    const outside = root
+      ? a.x < 0 || b.x > vp.clientWidth || a.y < 0 || b.y > vp.clientHeight
+      : b.x < 0 || a.x > vp.clientWidth || b.y < 0 || a.y > vp.clientHeight;
+    if (outside) {
+      setCamera({
+        x: vp.clientWidth / 2 - (f.x + f.w / 2) * c.zoom,
+        y: vp.clientHeight / 2 - (f.y + f.h / 2) * c.zoom,
+      });
     }
   }, [selected, ready]);
 
+  const fitContent = useCallback(() => {
+    const b = contentBounds(getState().world.surfaces);
+    const vp = viewportRef.current;
+    if (!b || !vp) return;
+    const W = vp.clientWidth;
+    const H = vp.clientHeight;
+    if (!W || !H) return; // 布局未就绪（隐藏标签页 clientWidth=0）
+    const z = clampZoom(Math.min((W - 96) / Math.max(b.w, 1), (H - 96) / Math.max(b.h, 1)));
+    setCamera({ zoom: z, x: W / 2 - (b.x + b.w / 2) * z, y: H / 2 - (b.y + b.h / 2) * z });
+  }, []);
+
+  // 首次无存档 → 适配内容（等 viewport 有尺寸）
+  useEffect(() => {
+    if (!ready || hasSavedBundle() || !vpSize.w || !vpSize.h) return;
+    const t = setTimeout(fitContent, 80);
+    return () => clearTimeout(t);
+  }, [ready, vpSize.w, vpSize.h, fitContent]);
+
+  const zoomBy = (f: number) => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const c = getState().world.camera;
+    setCamera(zoomAt(c, vp.clientWidth / 2, vp.clientHeight / 2, c.zoom * f));
+  };
+  const resetZoom = () => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const c = getState().world.camera;
+    setCamera(zoomAt(c, vp.clientWidth / 2, vp.clientHeight / 2, 1));
+  };
+
+  // 画框标题条拖动（移动 surface）
+  const startSurfaceDrag = (e: React.PointerEvent<HTMLDivElement>, path: string) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    selectPath(path);
+    const st = getState();
+    const f0 = st.world.surfaces[path];
+    if (!f0) return;
+    const zmax = Math.max(0, ...Object.values(st.world.surfaces).map((f) => f.z ?? 0));
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const z = getState().world.camera.zoom;
+      setFrame(path, { x: f0.x + (ev.clientX - sx) / z, y: f0.y + (ev.clientY - sy) / z, z: zmax + 1 });
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
+
+  // surface 八向缩放（画框；x/y/w/h 同步吸附）
+  const startResize = (e: React.PointerEvent<HTMLDivElement>, path: string, dir: HandleDir) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const st = getState();
+    const f0 = st.world.surfaces[path];
+    if (!f0) return;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const g = getState().world.grid;
+      const z = getState().world.camera.zoom;
+      const dx = (ev.clientX - sx) / z;
+      const dy = (ev.clientY - sy) / z;
+      let { x, y, w, h } = f0;
+      if (dir.includes('e')) w = Math.max(64, snap(f0.w + dx, g));
+      if (dir.includes('s')) h = Math.max(64, snap(f0.h + dy, g));
+      if (dir.includes('w')) {
+        w = Math.max(64, snap(f0.w - dx, g));
+        x = f0.x + (f0.w - w);
+      }
+      if (dir.includes('n')) {
+        h = Math.max(64, snap(f0.h - dy, g));
+        y = f0.y + (f0.h - h);
+      }
+      setFrame(path, { x, y, w, h });
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
+
+  // 世界网格背景（随相机；低缩放只画主网格，避免噪点）
+  const gridStyle = useMemo(() => {
+    const z = cam.zoom;
+    const major = 64 * z;
+    const minor = 8 * z;
+    const dot = (c: string) => `radial-gradient(circle, ${c} 1px, transparent 1.2px)`;
+    const img: string[] = [];
+    const size: string[] = [];
+    const pos: string[] = [];
+    if (z >= 0.8) {
+      img.push(dot('rgba(255,255,255,0.09)'));
+      size.push(`${minor}px ${minor}px`);
+      pos.push(`${cam.x}px ${cam.y}px`);
+    }
+    img.push(dot('rgba(255,255,255,0.16)'));
+    size.push(`${major}px ${major}px`);
+    pos.push(`${cam.x}px ${cam.y}px`);
+    return { backgroundImage: img.join(','), backgroundSize: size.join(','), backgroundPosition: pos.join(',') };
+  }, [cam.x, cam.y, cam.zoom]);
+
+  // minimap 投影
+  const mm = useMemo(() => {
+    const b = contentBounds(world.surfaces);
+    if (!b) return null;
+    const W = 168;
+    const H = 104;
+    const P = 6;
+    const s = Math.min((W - P * 2) / Math.max(b.w, 1), (H - P * 2) / Math.max(b.h, 1));
+    return { b, s, ox: (W - b.w * s) / 2 - b.x * s, oy: (H - b.h * s) / 2 - b.y * s, W, H };
+  }, [world.surfaces]);
+
+  const mmView = useMemo(() => {
+    if (!mm) return null;
+    const a = screenToWorld(cam, 0, 0);
+    const b = screenToWorld(cam, vpSize.w, vpSize.h);
+    return {
+      left: mm.ox + a.x * mm.s,
+      top: mm.oy + a.y * mm.s,
+      width: Math.max(2, (b.x - a.x) * mm.s),
+      height: Math.max(2, (b.y - a.y) * mm.s),
+    };
+  }, [mm, cam, vpSize]);
+
   return (
-    <>
-      <div className="stage-viewport" ref={scrollRef}>
-        <div className="stage-art-board">
-          <div className="stage-canvas" ref={canvasRef} />
+    <div
+      ref={viewportRef}
+      className={'stage-viewport' + (panning ? ' panning' : '')}
+      style={gridStyle as React.CSSProperties}
+    >
+      <div
+        className="world-transform"
+        style={{ transform: `translate(${cam.x}px, ${cam.y}px) scale(${cam.zoom})` }}
+      >
+        <div className="stage-canvas" ref={canvasRef} />
+        <div className="world-ui">
+          {surfaceWidgets.map((w) => {
+            const f = world.surfaces[w.path];
+            if (!f) return null;
+            const title = String(w.props.title ?? '');
+            return (
+              <div
+                key={w.path}
+                className="surface-frame-head"
+                style={{
+                  left: f.x,
+                  top: f.y - 26 / cam.zoom,
+                  width: f.w,
+                  height: 24 / cam.zoom,
+                  fontSize: 10 / cam.zoom,
+                  padding: `0 ${8 / cam.zoom}px`,
+                  gap: 8 / cam.zoom,
+                  borderRadius: `${4 / cam.zoom}px ${4 / cam.zoom}px 0 0`,
+                }}
+                title="拖动移动画框"
+                onPointerDown={(e) => startSurfaceDrag(e, w.path)}
+              >
+                <span className="sfh-path">{w.path}</span>
+                <span className="sfh-title">{title || '未命名'}</span>
+                {selected === w.path && <span className="sfh-sel">●</span>}
+              </div>
+            );
+          })}
         </div>
       </div>
+
       <div className="stage-overlay" ref={overlayRef}>
         <div className="sel-box" ref={boxRef} hidden>
           <div className="sel-name" ref={tagRef} />
+          {isSurfaceSelected &&
+            HANDLES.map((d) => (
+              <div key={d} className={'sel-handle ' + d} onPointerDown={(e) => startResize(e, selected!, d)} />
+            ))}
         </div>
       </div>
-    </>
+
+      {mm && (
+        <div
+          className="stage-minimap"
+          title="点击定位画布"
+          onPointerDown={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            const wx = (e.clientX - r.left - mm.ox) / mm.s;
+            const wy = (e.clientY - r.top - mm.oy) / mm.s;
+            const c = getState().world.camera;
+            setCamera({ x: vpSize.w / 2 - wx * c.zoom, y: vpSize.h / 2 - wy * c.zoom });
+          }}
+        >
+          {surfaceWidgets.map((w) => {
+            const f = world.surfaces[w.path];
+            if (!f) return null;
+            return (
+              <div
+                key={w.path}
+                className={'mm-frame' + (selected === w.path ? ' on' : '')}
+                style={{
+                  left: mm.ox + f.x * mm.s,
+                  top: mm.oy + f.y * mm.s,
+                  width: Math.max(1, f.w * mm.s),
+                  height: Math.max(1, f.h * mm.s),
+                }}
+              />
+            );
+          })}
+          {mmView && <div className="mm-view" style={mmView} />}
+        </div>
+      )}
+
+      <div className="stage-hud">
+        <button onClick={() => zoomBy(1 / 1.2)} title="缩小">
+          −
+        </button>
+        <span className="zoom-val">{Math.round(cam.zoom * 100)}%</span>
+        <button onClick={() => zoomBy(1.2)} title="放大">
+          ＋
+        </button>
+        <button onClick={fitContent} title="适配内容">
+          ⤢
+        </button>
+        <button onClick={resetZoom} title="100%">
+          1:1
+        </button>
+      </div>
+    </div>
   );
 }

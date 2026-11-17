@@ -9,12 +9,14 @@ import { LeftPanel } from './shell/LeftPanel';
 import { CenterStage } from './shell/CenterStage';
 import { RightPanel } from './shell/RightPanel';
 import { BottomPanel } from './shell/BottomPanel';
+import { Splitter } from './shell/Splitter';
 
 export default function App() {
   const status = useDesigner((s) => s.status);
   const error = useDesigner((s) => s.error);
   const selected = useDesigner((s) => s.selected);
   const insertKind = useDesigner((s) => s.insertKind);
+  const chrome = useDesigner((s) => s.chrome);
 
   useEffect(() => {
     void boot();
@@ -45,7 +47,7 @@ export default function App() {
   }, [selected]);
 
   return (
-    <div className="shell" style={shellCssVars(SHELL_CONFIG) as React.CSSProperties}>
+    <div className="shell" style={shellCssVars(SHELL_CONFIG, chrome) as React.CSSProperties}>
       <Topbar />
       <main className="shell-main">
         <LeftPanel />
@@ -53,6 +55,9 @@ export default function App() {
         <RightPanel />
       </main>
       <BottomPanel />
+      <Splitter which="left" />
+      <Splitter which="right" />
+      <Splitter which="bottom" />
       {insertKind && (
         <div className="insert-banner">插入 {insertKind}：点画布容器或对象树容器行（Esc 取消）</div>
       )}

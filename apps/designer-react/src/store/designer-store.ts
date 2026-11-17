@@ -9,6 +9,21 @@ import { CommandBus, type Projection } from '@/core/commands';
 import { Model } from '@/core/model';
 import { exportReactFiles, exportReactZip } from '@/core/export-react';
 import { buildAgentPrompt } from '@/core/prompt';
+import { parentPath } from '@/core/ir-parse';
+import {
+  DEFAULT_CHROME,
+  clampZoom,
+  defaultWorld,
+  normalizeFrame,
+  parseBundle,
+  reconcileFrames,
+  serializeBundle,
+  type Bundle,
+  type Camera,
+  type ChromeState,
+  type SurfaceFrame,
+  type WorldState,
+} from '@/core/world';
 import type { ModelView } from '@/core/model';
 import type { Catalog } from '@/core/types';
 
@@ -41,22 +56,37 @@ ui::model set /pods/0 {{"name":"api-7f9","status":"Running","age":"3h"}}
 ui::model set /pods/1 {{"name":"db-1x2","status":"Pending","age":"12m"}}
 `;
 
-/** 本地存档键：刷新后恢复用户脚本（设计器不是一次性 demo）。 */
-const STORAGE_KEY = 'rtcl.designer.script.v1';
+/** 本地存档：bundle.json（脚本 + world 画板 + chrome 布局）单文件。 */
+const BUNDLE_KEY = 'rtcl.designer.bundle.v1';
+/** 旧版只存裸脚本的键（一次性迁移）。 */
+const LEGACY_SCRIPT_KEY = 'rtcl.designer.script.v1';
 
-function readSavedScript(): string | null {
+function readSavedBundleRaw(): string | null {
   try {
-    return localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(BUNDLE_KEY);
+    if (raw) return raw;
+    const legacy = localStorage.getItem(LEGACY_SCRIPT_KEY);
+    // parseBundle 接受裸脚本字符串（JSON 编码后）
+    return legacy ? JSON.stringify(legacy) : null;
   } catch {
     return null;
   }
 }
 
-function writeSavedScript(script: string) {
+function writeSavedBundle(b: Bundle) {
   try {
-    localStorage.setItem(STORAGE_KEY, script);
+    localStorage.setItem(BUNDLE_KEY, serializeBundle(b));
   } catch {
     /* 隐私模式/配额满：忽略 */
+  }
+}
+
+function clearSavedBundle() {
+  try {
+    localStorage.removeItem(BUNDLE_KEY);
+    localStorage.removeItem(LEGACY_SCRIPT_KEY);
+  } catch {
+    /* ignore */
   }
 }
 
@@ -74,10 +104,31 @@ export interface DesignerState {
   designMode: boolean;
   /** 插入模式：待插入的 kind（null = 未激活） */
   insertKind: string | null;
+  /** bundle：无限画布状态（相机/画框/网格） */
+  world: WorldState;
+  /** bundle：壳层面板布局 */
+  chrome: ChromeState;
+  /** 项目名（bundle.meta.name） */
+  projectName: string;
 }
 
 const model = new Model();
 let bus: CommandBus | null = null;
+
+// bundle 内存态（world/chrome 由视图动作更新，随命令变更一起落盘）
+let world: WorldState = defaultWorld();
+let chrome: ChromeState = {
+  left: { ...DEFAULT_CHROME.left },
+  right: { ...DEFAULT_CHROME.right },
+  bottom: { ...DEFAULT_CHROME.bottom },
+};
+let projectName = '未命名';
+/** 本次 boot 是否恢复了存档（决定画布是否自动 zoom-to-fit） */
+let restoredFromBundle = false;
+
+export function hasSavedBundle(): boolean {
+  return restoredFromBundle;
+}
 
 // 投影占位：Canvas 挂载前 op 丢弃（挂载后 rebuildCanvas 全量重放）
 let projection: Projection = { reset() {}, exec() {} };
@@ -92,6 +143,9 @@ let state: DesignerState = {
   meta: '',
   designMode: true,
   insertKind: null,
+  world,
+  chrome,
+  projectName,
 };
 
 const listeners = new Set<() => void>();
@@ -103,8 +157,53 @@ function bump(patch: Partial<DesignerState> = {}) {
     version: state.version + 1,
     ir: model.view(),
     selected: model.selected,
+    world,
+    chrome,
+    projectName,
   };
   listeners.forEach((l) => l());
+}
+
+/** 顶层 surface 路径（画框只跟顶层 surface 走）。 */
+function surfacePaths(): string[] {
+  return model.widgets
+    .filter((w) => w.kind === 'Surface' && parentPath(w.path) === '')
+    .map((w) => w.path);
+}
+
+/** 画框对账：为新增 surface 补默认画框（保留旧画框，undo 位置不丢）。 */
+function syncWorld() {
+  const surfaces = reconcileFrames(surfacePaths(), world.surfaces, world.grid);
+  if (surfaces !== world.surfaces) world = { ...world, surfaces };
+}
+
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function currentBundle(): Bundle {
+  const script = model.records.length ? model.serialize() : state.script;
+  return {
+    version: 1,
+    meta: { name: projectName, updatedAt: new Date().toISOString() },
+    script,
+    world,
+    chrome,
+  };
+}
+
+function schedulePersist() {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    writeSavedBundle(currentBundle());
+  }, 300);
+}
+
+function persistNow() {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  writeSavedBundle(currentBundle());
 }
 
 export function getState(): DesignerState {
@@ -128,7 +227,9 @@ export function useDesigner<T>(sel: (s: DesignerState) => T): T {
 export function dispatch(name: string, args: Record<string, unknown> = {}) {
   if (!bus) return { ok: false, error: 'wasm 尚未就绪' };
   const r = bus.dispatch(name, args);
+  syncWorld();
   bump();
+  if (r.ok) schedulePersist();
   return r;
 }
 
@@ -153,6 +254,94 @@ export function selectPath(path: string | null) {
 export function setScript(script: string) {
   state = { ...state, script };
   listeners.forEach((l) => l());
+}
+
+// ── bundle/world 动作（视图态，随命令变更一起落盘）────────────────
+
+export function setCamera(patch: Partial<Camera>) {
+  world = {
+    ...world,
+    camera: {
+      x: patch.x ?? world.camera.x,
+      y: patch.y ?? world.camera.y,
+      zoom: clampZoom(patch.zoom ?? world.camera.zoom),
+    },
+  };
+  bump();
+  schedulePersist();
+}
+
+export function setFrame(path: string, patch: Partial<SurfaceFrame>) {
+  const cur = world.surfaces[path] ?? { x: 0, y: 0, w: 480, h: 480 };
+  world = {
+    ...world,
+    surfaces: { ...world.surfaces, [path]: normalizeFrame({ ...cur, ...patch }, world.grid) },
+  };
+  bump();
+  schedulePersist();
+}
+
+export function setFrames(next: Record<string, SurfaceFrame>) {
+  world = { ...world, surfaces: next };
+  bump();
+  schedulePersist();
+}
+
+const CHROME_LIMITS = {
+  left: [160, 600],
+  right: [160, 520],
+  bottom: [96, 560],
+} as const;
+
+export function setChromeSize(which: 'left' | 'right' | 'bottom', size: number) {
+  const [lo, hi] = CHROME_LIMITS[which];
+  const v = Math.min(hi, Math.max(lo, Math.round(size)));
+  if (which === 'left') chrome = { ...chrome, left: { ...chrome.left, width: v } };
+  else if (which === 'right') chrome = { ...chrome, right: { ...chrome.right, width: v } };
+  else chrome = { ...chrome, bottom: { ...chrome.bottom, height: v } };
+  bump();
+  schedulePersist();
+}
+
+export function toggleChromeCollapsed(which: 'left' | 'right' | 'bottom') {
+  if (which === 'left') chrome = { ...chrome, left: { ...chrome.left, collapsed: !chrome.left.collapsed } };
+  else if (which === 'right') chrome = { ...chrome, right: { ...chrome.right, collapsed: !chrome.right.collapsed } };
+  else chrome = { ...chrome, bottom: { ...chrome.bottom, collapsed: !chrome.bottom.collapsed } };
+  bump();
+  schedulePersist();
+}
+
+export function setChromeTab(which: 'left' | 'bottom', tab: string) {
+  if (which === 'left') chrome = { ...chrome, left: { ...chrome.left, activeTab: tab } };
+  else chrome = { ...chrome, bottom: { ...chrome.bottom, activeTab: tab } };
+  bump();
+  schedulePersist();
+}
+
+export function setProjectName(name: string) {
+  projectName = name;
+  bump();
+  schedulePersist();
+}
+
+/** 当前 bundle（Agent/调试面）。 */
+export function getBundle(): Bundle {
+  return currentBundle();
+}
+
+/** 载入 bundle.json（脚本 + 画板 + 布局）。 */
+export function loadBundleJson(raw: string): { ok: boolean; error?: string } {
+  const b = parseBundle(raw);
+  world = b.world;
+  chrome = b.chrome;
+  projectName = b.meta.name;
+  const script = b.script.trim() ? b.script : DEMO_SCRIPT;
+  const r = dispatch('project.load', { script });
+  if (!r.ok) return { ok: false, error: r.error };
+  syncWorld();
+  bump();
+  persistNow();
+  return { ok: true };
 }
 
 // ── R3 动作层（UI 调这里；内部一律 dispatch 命令） ────────────────
@@ -267,14 +456,22 @@ export function loadScript(script: string) {
   return dispatch('project.load', { script });
 }
 
-/** 重置为演示脚本（清空本地存档）。 */
+/** 重置为演示脚本（清空 bundle 存档与画板/布局）。 */
 export function resetToDemo() {
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    /* ignore */
-  }
-  return dispatch('project.load', { script: DEMO_SCRIPT });
+  clearSavedBundle();
+  restoredFromBundle = false;
+  world = defaultWorld();
+  chrome = {
+    left: { ...DEFAULT_CHROME.left },
+    right: { ...DEFAULT_CHROME.right },
+    bottom: { ...DEFAULT_CHROME.bottom },
+  };
+  projectName = '未命名';
+  const r = dispatch('project.load', { script: DEMO_SCRIPT });
+  syncWorld();
+  bump();
+  persistNow();
+  return r;
 }
 
 export async function boot(): Promise<void> {
@@ -286,21 +483,30 @@ export async function boot(): Promise<void> {
       exec: (tcl) => projection.exec(tcl),
     }, {
       flash: (m) => { state = { ...state, meta: m }; },
-      onChange: () => {
-        bump();
-        // 每次成功变更后落本地存档（刷新/重开不丢工作）
-        writeSavedScript(model.serialize());
-      },
+      // bump/落盘由 dispatch 统一负责（onChange 只做侧效占位）
+      onChange: () => undefined,
       loadIR: (s) => designLoad(s),
     });
+    // 恢复 bundle（脚本 + world 画板 + chrome 布局）；旧裸脚本自动迁移
+    const raw = readSavedBundleRaw();
+    restoredFromBundle = raw !== null;
+    const bundle = parseBundle(raw);
+    world = bundle.world;
+    chrome = bundle.chrome;
+    projectName = bundle.meta.name;
     bump({ catalog, status: 'ready' });
-    // 优先恢复本地存档；存档损坏/载入失败时回退演示脚本
-    const saved = readSavedScript();
-    const first = saved && saved.trim() ? saved : DEMO_SCRIPT;
+    const first = bundle.script.trim() ? bundle.script : DEMO_SCRIPT;
     let r = dispatch('project.load', { script: first });
     if (!r.ok && first !== DEMO_SCRIPT) {
+      world = defaultWorld();
+      projectName = '未命名';
       r = dispatch('project.load', { script: DEMO_SCRIPT });
     }
+    syncWorld();
+    bump();
+    persistNow();
+    // 只在卸载时落盘：后台标签页的 visibilitychange 会用旧状态覆盖新存档
+    window.addEventListener('beforeunload', persistNow);
     installDesignerApi();
   } catch (e) {
     bump({ status: 'error', error: String((e as Error)?.message ?? e) });
@@ -324,6 +530,10 @@ export interface DesignerApi {
   exportReact(): Record<string, string>;
   /** Tcl 直执行（Agent 探查/脚本扩展用） */
   eval(tcl: string): string;
+  /** 当前 bundle.json（脚本 + world + chrome） */
+  bundle(): Bundle;
+  /** 载入 bundle.json（Agent/存档恢复） */
+  loadBundle(raw: string): { ok: boolean; error?: string };
 }
 
 export function installDesignerApi(): void {
@@ -344,6 +554,8 @@ export function installDesignerApi(): void {
     catalogJson: () => JSON.stringify(bus ? bus.catalog() : [], null, 2),
     exportReact: () => exportReactFiles(model),
     eval: (tcl) => execTcl(tcl),
+    bundle: () => getBundle(),
+    loadBundle: (raw) => loadBundleJson(raw),
   };
   (window as unknown as { designer: DesignerApi }).designer = api;
 }

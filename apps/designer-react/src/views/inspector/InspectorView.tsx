@@ -66,7 +66,6 @@ export function InspectorView() {
 
   return (
     <div>
-      <div className="insp-title">检视器</div>
       <div className="insp-sel-hint">
         {w ? `${w.path} · ${w.kind}` : '未选中'}
         {w?.origin === 'function' && <span className="ml-1 text-[#2b6cb8]">ƒ 函数生成</span>}

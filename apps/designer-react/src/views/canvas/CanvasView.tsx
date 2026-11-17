@@ -23,12 +23,14 @@ import {
 import {
   attachProjection,
   detachProjection,
+  editProp,
   getState,
   hasSavedBundle,
   insertAt,
   selectPath,
   setCamera,
   setFrame,
+  treeDrop,
   useDesigner,
 } from '@/store/designer-store';
 
@@ -50,6 +52,7 @@ export function CanvasView() {
   const boxRef = useRef<HTMLDivElement>(null);
   const tagRef = useRef<HTMLDivElement>(null);
   const runtimeRef = useRef<Runtime | null>(null);
+  const suppressClickRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [panning, setPanning] = useState(false);
   const [vpSize, setVpSize] = useState({ w: 0, h: 0 });
@@ -66,7 +69,9 @@ export function CanvasView() {
     [ir],
   );
   const selectedNode = selected ? ir?.byPath.get(selected) : undefined;
-  const isSurfaceSelected = !!selected && selectedNode?.kind === 'Surface' && parentPath(selected) === '';
+  // 可缩放：根 surface（画框）或行表内的普通组件（写 width/height）；
+  // 函数实例只读（编辑走函数定义）
+  const canResize = !!selected && !!selectedNode && selectedNode.origin === 'root';
 
   // 画框 → ui-runtime surface 元素（位置/尺寸；脚本 -width/-height 优先）
   const applyFrames = useCallback(() => {
@@ -196,6 +201,11 @@ export function CanvasView() {
     const el = canvasRef.current;
     if (!el) return;
     const onClick = (ev: MouseEvent) => {
+      // 画布内拖拽移动结束后吞掉这次 click（避免选中落点组件）
+      if (suppressClickRef.current) {
+        suppressClickRef.current = false;
+        return;
+      }
       const target = (ev.target as HTMLElement).closest('[data-ui-path]') as HTMLElement | null;
       const s = getState();
       if (s.insertKind) {
@@ -216,6 +226,75 @@ export function CanvasView() {
     };
     el.addEventListener('click', onClick);
     return () => el.removeEventListener('click', onClick);
+  }, []);
+
+  // 画布内拖拽移动：容器 → 移入；普通组件 → 插到目标之前（reparent）
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let drag: { path: string; sx: number; sy: number; active: boolean; target: HTMLElement | null } | null = null;
+    const nodeAt = (x: number, y: number) =>
+      (document.elementFromPoint(x, y) as HTMLElement | null)?.closest('[data-ui-path]') as HTMLElement | null;
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const s = getState();
+      if (!s.designMode || s.insertKind) return;
+      const t = (e.target as HTMLElement).closest('[data-ui-path]') as HTMLElement | null;
+      const path = t?.dataset.uiPath;
+      if (!t || !path) return;
+      const node = s.ir?.byPath.get(path);
+      // 根 surface 用标题条移动；函数实例只读
+      if (!node || node.origin !== 'root' || (node.kind === 'Surface' && parentPath(path) === '')) return;
+      drag = { path, sx: e.clientX, sy: e.clientY, active: false, target: null };
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!drag) return;
+      if (!drag.active) {
+        if (Math.abs(e.clientX - drag.sx) + Math.abs(e.clientY - drag.sy) < 6) return;
+        drag.active = true;
+        const src = [...canvas.querySelectorAll<HTMLElement>('[data-ui-path]')].find(
+          (x) => x.dataset.uiPath === drag!.path,
+        );
+        src?.classList.add('drag-src');
+      }
+      canvas.querySelectorAll('.drop-hover').forEach((x) => x.classList.remove('drop-hover'));
+      const el = nodeAt(e.clientX, e.clientY);
+      if (el && el.dataset.uiPath && el.dataset.uiPath !== drag.path) {
+        el.classList.add('drop-hover');
+        drag.target = el;
+      } else {
+        drag.target = null;
+      }
+    };
+    const onUp = () => {
+      if (!drag) return;
+      const d = drag;
+      drag = null;
+      canvas.querySelectorAll('.drag-src,.drop-hover').forEach((x) => x.classList.remove('drag-src', 'drop-hover'));
+      if (!d.active) return;
+      suppressClickRef.current = true;
+      setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 250);
+      const targetPath = d.target?.dataset.uiPath;
+      if (!targetPath || targetPath === d.path) return;
+      if (targetPath.startsWith(d.path + '.')) return; // 防环：不能拖进自己的后代
+      const s = getState();
+      const node = s.ir?.byPath.get(targetPath);
+      if (!node) return;
+      if (CONTAINERS.has(node.kind)) treeDrop(d.path, targetPath, null);
+      else treeDrop(d.path, parentPath(targetPath), targetPath);
+    };
+    canvas.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      canvas.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
   }, []);
 
   // 平移 / 缩放 / 空画布点击清选
@@ -419,35 +498,81 @@ export function CanvasView() {
     el.addEventListener('pointercancel', up);
   };
 
-  // surface 八向缩放（画框；x/y/w/h 同步吸附）
+  // surface 八向缩放（画框）/ 普通组件八向缩放（写 width/height）
   const startResize = (e: React.PointerEvent<HTMLDivElement>, path: string, dir: HandleDir) => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     const st = getState();
-    const f0 = st.world.surfaces[path];
-    if (!f0) return;
+    const node = st.ir?.byPath.get(path);
+    const frame = node?.kind === 'Surface' && parentPath(path) === '' ? st.world.surfaces[path] : undefined;
     const sx = e.clientX;
     const sy = e.clientY;
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
+
+    if (frame) {
+      const f0 = frame;
+      const move = (ev: PointerEvent) => {
+        const g = getState().world.grid;
+        const z = getState().world.camera.zoom;
+        const dx = (ev.clientX - sx) / z;
+        const dy = (ev.clientY - sy) / z;
+        let { x, y, w, h } = f0;
+        if (dir.includes('e')) w = Math.max(64, snap(f0.w + dx, g));
+        if (dir.includes('s')) h = Math.max(64, snap(f0.h + dy, g));
+        if (dir.includes('w')) {
+          w = Math.max(64, snap(f0.w - dx, g));
+          x = f0.x + (f0.w - w);
+        }
+        if (dir.includes('n')) {
+          h = Math.max(64, snap(f0.h - dy, g));
+          y = f0.y + (f0.h - h);
+        }
+        setFrame(path, { x, y, w, h });
+      };
+      const up = () => {
+        el.removeEventListener('pointermove', move);
+        el.removeEventListener('pointerup', up);
+        el.removeEventListener('pointercancel', up);
+      };
+      el.addEventListener('pointermove', move);
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+      return;
+    }
+
+    // 普通组件：拖动手柄 → -width/-height（行表编辑，撤销可回）
+    const canvas = canvasRef.current;
+    const target = canvas
+      ? [...canvas.querySelectorAll<HTMLElement>('[data-ui-path]')].find((x) => x.dataset.uiPath === path)
+      : null;
+    if (!target) return;
+    const z0 = getState().world.camera.zoom;
+    const r0 = target.getBoundingClientRect();
+    const startW = r0.width / z0;
+    const startH = r0.height / z0;
+    let lastW = 0;
+    let lastH = 0;
     const move = (ev: PointerEvent) => {
       const g = getState().world.grid;
       const z = getState().world.camera.zoom;
       const dx = (ev.clientX - sx) / z;
       const dy = (ev.clientY - sy) / z;
-      let { x, y, w, h } = f0;
-      if (dir.includes('e')) w = Math.max(64, snap(f0.w + dx, g));
-      if (dir.includes('s')) h = Math.max(64, snap(f0.h + dy, g));
-      if (dir.includes('w')) {
-        w = Math.max(64, snap(f0.w - dx, g));
-        x = f0.x + (f0.w - w);
+      if (dir.includes('e') || dir.includes('w')) {
+        const w = Math.max(16, snap(dir.includes('e') ? startW + dx : startW - dx, g));
+        if (w !== lastW) {
+          lastW = w;
+          editProp(path, 'width', String(w));
+        }
       }
-      if (dir.includes('n')) {
-        h = Math.max(64, snap(f0.h - dy, g));
-        y = f0.y + (f0.h - h);
+      if (dir.includes('s') || dir.includes('n')) {
+        const h = Math.max(16, snap(dir.includes('s') ? startH + dy : startH - dy, g));
+        if (h !== lastH) {
+          lastH = h;
+          editProp(path, 'height', String(h));
+        }
       }
-      setFrame(path, { x, y, w, h });
     };
     const up = () => {
       el.removeEventListener('pointermove', move);
@@ -547,7 +672,7 @@ export function CanvasView() {
       <div className="stage-overlay" ref={overlayRef}>
         <div className="sel-box" ref={boxRef} hidden>
           <div className="sel-name" ref={tagRef} />
-          {isSurfaceSelected &&
+          {canResize &&
             HANDLES.map((d) => (
               <div key={d} className={'sel-handle ' + d} onPointerDown={(e) => startResize(e, selected!, d)} />
             ))}

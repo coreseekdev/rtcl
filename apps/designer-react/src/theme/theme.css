@@ -427,5 +427,7 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   content: "空窗体"; display: block; padding: 18px; text-align: center; font-size: 10px; color: var(--faint);
 }
 .stage-canvas.inserting { cursor: copy; }
+.stage-canvas .drag-src { opacity: 0.4; }
+.stage-canvas .drop-hover { outline: 2px dashed #7aa7d8; outline-offset: 1px; }
 .stage-canvas.inserting .drop-target { outline: 1px dashed #2b6cb8; outline-offset: 1px; }
 .stage-canvas.inserting .drop-target:hover { outline: 2px solid #2b6cb8; background: rgba(43, 108, 184, 0.04); }

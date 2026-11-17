@@ -223,6 +223,7 @@ export class Model {
       props: parseProps(argv),
       recIdx,
       children: [],
+      origin: 'root',
     };
     this.widgets.push(w);
     this.byPath.set(path, w);

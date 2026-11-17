@@ -113,6 +113,7 @@ describe('CQRS 写侧', () => {
     expect(r.ok).toBe(true);
     expect(r.result).toBe('.s.body.button1');
     expect(model.byPath.has('.s.body.button1')).toBe(true);
+    expect(model.byPath.get('.s.body.button1')!.origin).toBe('root');
     expect(model.lines.at(-1)).toBe('ui::button .s.body.button1 -text "按钮"');
     expect(proj.execs).toContain('ui::button .s.body.button1 -text "按钮"');
     // I1：未触碰行原文保留

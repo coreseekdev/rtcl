@@ -53,9 +53,9 @@ export const MAX_ZOOM = 4;
 export const FRAME_GAP = 24;
 
 export const DEFAULT_CHROME: ChromeState = {
-  left: { width: 308, collapsed: false, activeTab: 'tree' },
-  right: { width: 204, collapsed: false },
-  bottom: { height: 220, collapsed: false, activeTab: 'code' },
+  left: { width: 320, collapsed: false, activeTab: 'tree' },
+  right: { width: 192, collapsed: false },
+  bottom: { height: 224, collapsed: false, activeTab: 'code' },
 };
 
 export function defaultWorld(): WorldState {

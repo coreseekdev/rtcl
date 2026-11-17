@@ -74,7 +74,7 @@ describe('bundle.json', () => {
     const b = parseBundle('{oops');
     expect(b.version).toBe(1);
     expect(b.world.grid).toBe(8);
-    expect(b.chrome.left.width).toBe(308);
+    expect(b.chrome.left.width).toBe(320);
     expect(b.script).toBe('');
   });
 
@@ -96,7 +96,7 @@ describe('bundle.json', () => {
     expect(b.world.camera.zoom).toBe(4); // clamp
     expect(b.world.surfaces['.s']).toEqual({ x: 0, y: 8, w: 104, h: 104 });
     expect(b.chrome.left.width).toBe(600); // clamp
-    expect(b.chrome.bottom.height).toBe(220);
+    expect(b.chrome.bottom.height).toBe(224);
   });
 
   it('serializeBundle：画框按网格归一化后写回', () => {

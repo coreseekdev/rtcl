@@ -12,20 +12,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createUiRuntime, registerDomRenderers, injectUiStyles, type Runtime } from '@rtcl/ui-runtime';
 import { attachUiBridge, dispatchEvent, exec, initBridge } from '@/core/bridge';
 import { parentPath } from '@/core/ir-parse';
+import { snap, worldToScreen, zoomAt } from '@/core/world';
 import {
-  clampZoom,
-  contentBounds,
-  snap,
-  worldToScreen,
-  zoomAt,
-} from '@/core/world';
-import {
-  arrangeSurfaceIcons,
   attachProjection,
   clampToolsToViewport,
   deletePath,
   detachProjection,
   editProp,
+  fitContent,
   focusSurface,
   getState,
   hasSavedBundle,
@@ -392,7 +386,7 @@ export function CanvasView() {
     const onDown = (e: PointerEvent) => {
       if (e.button !== 0 && e.button !== 1) return;
       const t = e.target as HTMLElement;
-      if (t.closest('.stage-hud, .stage-minimap, .surface-frame-head, .surface-icon, .sel-handle')) return;
+      if (t.closest('.surface-frame-head, .surface-icon, .sel-handle')) return;
       const onSurface = !!t.closest('[data-ui-path]');
       if (!(e.button === 1 || space || !onSurface)) return;
       e.preventDefault();
@@ -500,36 +494,12 @@ export function CanvasView() {
     }
   }, [selected, ready]);
 
-  const fitContent = useCallback(() => {
-    const b = contentBounds(getState().world.surfaces);
-    const vp = viewportRef.current;
-    if (!b || !vp) return;
-    const W = vp.clientWidth;
-    const H = vp.clientHeight;
-    if (!W || !H) return; // 布局未就绪（隐藏标签页 clientWidth=0）
-    const z = clampZoom(Math.min((W - 96) / Math.max(b.w, 1), (H - 96) / Math.max(b.h, 1)));
-    setCamera({ zoom: z, x: W / 2 - (b.x + b.w / 2) * z, y: H / 2 - (b.y + b.h / 2) * z });
-  }, []);
-
   // 首次无存档 → 适配内容（等 viewport 有尺寸）
   useEffect(() => {
     if (!ready || hasSavedBundle() || !vpSize.w || !vpSize.h) return;
-    const t = setTimeout(fitContent, 80);
+    const t = setTimeout(() => fitContent(), 80);
     return () => clearTimeout(t);
-  }, [ready, vpSize.w, vpSize.h, fitContent]);
-
-  const zoomBy = (f: number) => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    const c = getState().world.camera;
-    setCamera(zoomAt(c, vp.clientWidth / 2, vp.clientHeight / 2, c.zoom * f));
-  };
-  const resetZoom = () => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    const c = getState().world.camera;
-    setCamera(zoomAt(c, vp.clientWidth / 2, vp.clientHeight / 2, 1));
-  };
+  }, [ready, vpSize.w, vpSize.h]);
 
   // 画框标题条拖动（移动 surface）
   const startSurfaceDrag = (e: React.PointerEvent<HTMLDivElement>, path: string) => {
@@ -822,25 +792,6 @@ export function CanvasView() {
           </div>
         </>
       )}
-
-      <div className="stage-hud">
-        <button onClick={() => zoomBy(1 / 1.2)} title="缩小">
-          −
-        </button>
-        <span className="zoom-val">{Math.round(cam.zoom * 100)}%</span>
-        <button onClick={() => zoomBy(1.2)} title="放大">
-          ＋
-        </button>
-        <button onClick={fitContent} title="适配内容">
-          ⤢
-        </button>
-        <button onClick={arrangeSurfaceIcons} title="排列最小化窗口图标（CDE 桌面）">
-          ▦
-        </button>
-        <button onClick={resetZoom} title="100%">
-          1:1
-        </button>
-      </div>
     </div>
   );
 }

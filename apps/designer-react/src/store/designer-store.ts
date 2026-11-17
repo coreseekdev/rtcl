@@ -16,12 +16,14 @@ import {
   MIN_TOOL_W,
   TOOL_ICON,
   clampZoom,
+  contentBounds,
   defaultChrome,
   defaultWorld,
   normalizeFrame,
   parseBundle,
   reconcileFrames,
   serializeBundle,
+  zoomAt,
   type Bundle,
   type Camera,
   type ChromeState,
@@ -292,6 +294,35 @@ export function setCamera(patch: Partial<Camera>) {
   };
   bump();
   schedulePersist();
+}
+
+/** 以视口中心缩放（Topbar 缩放条）。 */
+export function zoomBy(factor: number) {
+  const vp = viewport;
+  if (!vp.w || !vp.h) return;
+  const c = world.camera;
+  setCamera(zoomAt(c, vp.w / 2, vp.h / 2, c.zoom * factor));
+}
+
+/** 回到 100%。 */
+export function resetZoom() {
+  const vp = viewport;
+  if (!vp.w || !vp.h) return;
+  const c = world.camera;
+  setCamera(zoomAt(c, vp.w / 2, vp.h / 2, 1));
+}
+
+/** 适配当前工作区内容。 */
+export function fitContent() {
+  const vp = viewport;
+  if (!vp.w || !vp.h) return;
+  const frames = Object.fromEntries(
+    Object.entries(world.surfaces).filter(([, f]) => (f.ws ?? 0) === world.activeWorkspace),
+  );
+  const b = contentBounds(frames);
+  if (!b) return;
+  const z = clampZoom(Math.min((vp.w - 96) / Math.max(b.w, 1), (vp.h - 96) / Math.max(b.h, 1)));
+  setCamera({ zoom: z, x: vp.w / 2 - (b.x + b.w / 2) * z, y: vp.h / 2 - (b.y + b.h / 2) * z });
 }
 
 /** CDE 虚拟工作区切换（各自独立相机）。 */

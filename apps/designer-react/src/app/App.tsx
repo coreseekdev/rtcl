@@ -3,6 +3,7 @@
 
 import { useEffect } from 'react';
 import { boot, useDesigner, deleteSelected, undo, redo, cancelInsert } from '@/store/designer-store';
+import { SHELL_CONFIG, shellCssVars } from './shell.config';
 import { Topbar } from './shell/Topbar';
 import { LeftPanel } from './shell/LeftPanel';
 import { CenterStage } from './shell/CenterStage';
@@ -44,7 +45,7 @@ export default function App() {
   }, [selected]);
 
   return (
-    <div className="shell">
+    <div className="shell" style={shellCssVars(SHELL_CONFIG) as React.CSSProperties}>
       <Topbar />
       <main className="shell-main">
         <LeftPanel />

@@ -60,11 +60,12 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .shell {
   height: 100%;
   display: grid;
-  grid-template-rows: 46px 1fr 190px;
+  /* R6 自举：壳层尺寸由 shell.config.ts 注入的变量驱动 */
+  grid-template-rows: var(--shell-topbar, 46px) 1fr var(--shell-bottom, 190px);
 }
 .shell-main {
   display: grid;
-  grid-template-columns: 308px 1fr 204px;
+  grid-template-columns: var(--shell-left, 308px) 1fr var(--shell-right, 204px);
   gap: 8px;
   padding: 8px;
   min-height: 0;

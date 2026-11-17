@@ -5,14 +5,11 @@ import { CodeView } from '@/views/code/CodeView';
 import { PaletteView } from '@/views/palette/PaletteView';
 import { ScriptView } from '@/views/script/ScriptView';
 
-const TABS = [
-  { id: 'tree', label: '结构' },
-  { id: 'code', label: '代码' },
-  { id: 'palette', label: '组件' },
-  { id: 'script', label: '脚本' },
-] as const;
+import { SHELL_CONFIG } from '../shell.config';
 
-export type LeftTab = (typeof TABS)[number]['id'];
+const TABS = SHELL_CONFIG.left.tabs;
+
+export type LeftTab = string;
 
 export function LeftPanel() {
   const [tab, setTab] = useState<LeftTab>('tree');

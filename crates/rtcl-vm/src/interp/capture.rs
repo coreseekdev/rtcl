@@ -95,9 +95,19 @@ impl Interp {
         // 非法切片退化为空串：非 root 记录文本空 → JS 侧 kindOf 不识别
         // → 丢弃，不影响 IR。
         let src = &*self.cur_source;
-        let s0 = (span.start as usize).min(src.len());
-        let e0 = (span.end as usize).min(src.len()).max(s0);
-        let text = src.get(s0..e0).unwrap_or("").to_string();
+        let mut s0 = (span.start as usize).min(src.len());
+        let mut e0 = (span.end as usize).min(src.len());
+        if e0 < s0 {
+            e0 = s0;
+        }
+        while s0 > 0 && !src.is_char_boundary(s0) {
+            s0 -= 1;
+        }
+        while e0 < src.len() && !src.is_char_boundary(e0) {
+            e0 += 1;
+        }
+        let e0 = e0.max(s0);
+        let text = src[s0..e0].to_string();
         let args = args.iter().map(|v| v.as_str().to_string()).collect();
         self.capture_records.push(CaptureRecord {
             line,

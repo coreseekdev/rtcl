@@ -26,6 +26,20 @@ pub fn rtcl_abi_version() -> u32 {
     RTCL_ABI_VERSION
 }
 
+/// wasm panic hook：panic 消息写 window.__wasm_panic（IAB 环境抓
+/// console 困难；设计器调试口，release 保留无害）。
+#[cfg(target_arch = "wasm32")]
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = info
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n");
+        let _ = js_sys::eval(&format!("window.__wasm_panic = \"{msg}\""));
+    }));
+}
+
 #[wasm_bindgen]
 pub struct RtclHandle {
     interp: Interp,
@@ -53,6 +67,8 @@ impl RtclHandle {
         // The interpreter carries its own instance id: the JS dispatch
         // bridge finds its callbacks by it, not by anything a script says.
         handle.interp.set_host_instance_id(handle.id);
+        #[cfg(target_arch = "wasm32")]
+        install_panic_hook();
         handle.interp.register_command("_js_dispatch", js_command::js_dispatch_cmd);
         handle.interp.set_clock(Box::new(clock::JsClock));
         // wasm32 JIT 接线（feature `jit`）：进程级 proc-body 钩子——

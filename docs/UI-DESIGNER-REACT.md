@@ -128,3 +128,22 @@ seg-tabs/树行/代码行/检视器表单的观感与旧版一致（截图对照
   对等后切流；旧验收脚本可复用。
 - **导出保真**：v1 映射 UI 结构 + 静态数据；交互（-command 等）以
   TODO 注释标出，后续按 catalog events 生成 handler 骨架。
+
+## 8. R6 自举设计（进阶，未实现——本文件定稿待启动）
+
+目标：项目本身可以用本项目设计。分三级递进：
+
+1. **壳层 config 化**（第一步，成本低）：四栏骨架从硬编码 JSX 改为
+   `shell.config.ts` 声明——`{ topbar, panels: [{id:'left', width:308,
+   tabs:[tree|code|palette|script]}, {id:'center'}, {id:'right',
+   width:204}], bottom: {height:190, tabs:[layout|wire]} }`。App 渲染
+   器读 config；改 config 即改壳层。
+2. **壳层即 IR**：config 用与 ui::surface/row/column 同构的 Tcl 子集
+   表达（`ui::row .shell ... -width 308`），经现有 project.load 通道
+   载入——设计器"打开"自己的壳层项目即可编辑面板布局/宽度/标签。
+3. **完全自举**：designer 的每个视图（树/画布/检视器…）本身是
+   ui::* 组件组合的 surface，用自身渲染；项目文件 = 壳层 IR + 业务
+   IR 两段。
+
+验收（第一级）：改 shell.config.ts → 壳层布局变化；demo：把壳层
+config 序列化为 .tcl 载入自身（只读预览）。

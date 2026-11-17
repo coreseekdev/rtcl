@@ -100,11 +100,15 @@ export const TOOL_ICON = 64;
 export function defaultChrome(vw = 1280, vh = 720): ChromeState {
   const rightW = 192;
   const rightX = Math.max(8, vw - rightW - 8);
-  const bottomH = 224;
+  // 紧凑高度（<640）时收缩底栏/鸟瞰图，保证右侧两 tool 不重叠
+  const compact = vh < 640;
+  const bottomH = compact ? Math.max(96, Math.round(vh * 0.28)) : 224;
   const bottomY = Math.max(64, vh - bottomH - 8);
+  const minimapH = compact ? Math.max(90, Math.round(vh * 0.22)) : 170;
+  const inspectorY = 56 + minimapH + 8;
   // 左/右工具默认填满底工具上方的可用高度（按当前页面高度，不设固定上限）
   const leftH = Math.max(MIN_TOOL_H, bottomY - 56 - 8);
-  const inspectorH = Math.max(MIN_TOOL_H, bottomY - 234 - 8);
+  const inspectorH = Math.max(MIN_TOOL_H, bottomY - inspectorY - 8);
   return {
     left: {
       x: 8, y: 56, w: 320, h: leftH,
@@ -112,12 +116,12 @@ export function defaultChrome(vw = 1280, vh = 720): ChromeState {
       activeTab: 'tree',
     },
     minimap: {
-      x: rightX, y: 56, w: rightW, h: 170,
+      x: rightX, y: 56, w: rightW, h: minimapH,
       collapsed: false, iconX: rightX, iconY: 56, z: 11,
     },
     inspector: {
-      x: rightX, y: 234, w: rightW, h: inspectorH,
-      collapsed: false, iconX: rightX, iconY: 128, z: 12,
+      x: rightX, y: inspectorY, w: rightW, h: inspectorH,
+      collapsed: false, iconX: rightX, iconY: Math.min(inspectorY, 128), z: 12,
     },
     bottom: {
       x: 8, y: bottomY, w: Math.max(320, vw - 16), h: bottomH,

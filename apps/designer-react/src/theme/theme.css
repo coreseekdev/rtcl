@@ -154,26 +154,33 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   font-size: 11px; font-weight: 500; color: var(--text);
 }
 .tb-agent:hover { background: var(--hover); }
+.tb-agent.on { background: var(--hover); border-color: var(--border-strong); }
 .tb-agent .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
 .tb-agent .dot.ready { background: #4a8f4a; }
 .tb-agent .dot.loading { background: #c9a227; }
 .tb-agent .dot.error { background: #a3342d; }
-/* Topbar 缩放条（原画布右下 HUD） */
+/* Topbar 缩放条：浅灰按钮 + 边框（不再像黑色块） */
 .tb-zoom {
-  display: flex; align-items: center; gap: 1px;
+  display: flex; align-items: center; gap: 2px; flex: none;
   height: 26px; padding: 2px;
   border: 1px solid var(--border); border-radius: 8px;
   background: var(--panel); font-family: var(--mono); font-size: 10px;
 }
-.tb-zoom button { width: 22px; height: 22px; border-radius: 5px; color: var(--dark-2); font-size: 12px; }
-.tb-zoom button:hover { background: var(--hover); }
-.tb-zoom .zoom-val { min-width: 36px; text-align: center; color: var(--muted); }
-/* 统一 CDE 菜单 */
+.tb-zoom button {
+  width: 24px; height: 22px; border-radius: 5px; flex: none;
+  display: grid; place-items: center;
+  background: #eef0ed; border: 1px solid var(--border);
+  color: var(--dark-2); font-size: 10px;
+}
+.tb-zoom button:hover { background: #e3e6e1; border-color: var(--border-strong); }
+.tb-zoom .zoom-one { width: 26px; font-size: 9px; font-weight: 600; }
+.tb-zoom .zoom-val { min-width: 38px; flex: none; text-align: center; color: var(--muted); }
+/* 统一 CDE 菜单（图标按钮） */
 .tb-menu-btn {
-  display: flex; align-items: center; gap: 5px;
-  height: 26px; padding: 0 10px;
+  display: grid; place-items: center;
+  width: 30px; height: 26px; padding: 0;
   border: 1px solid var(--border-d); border-radius: 8px;
-  font-size: 11px; color: var(--text);
+  color: var(--text);
 }
 .tb-menu-btn:hover, .tb-menu-btn.on { background: var(--hover); }
 .tb-menu-backdrop { position: fixed; inset: 0; z-index: 29; }
@@ -194,6 +201,58 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .tb-menu-slider { padding: 2px 8px 6px; }
 .tb-menu-slider-head { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); margin-bottom: 4px; }
 .tb-menu-slider input { width: 100%; accent-color: var(--dark); }
+/* Agent 面板：Chat | Search 合并，记录追加 */
+.agent-pop {
+  position: fixed; top: 56px; right: 12px; z-index: 45;
+  width: 390px; height: min(560px, calc(100vh - 72px));
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--panel); border: 1px solid var(--border-strong);
+  border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+}
+.agent-head {
+  display: flex; align-items: center; justify-content: space-between;
+  height: 34px; padding: 0 6px 0 8px; flex: none;
+  border-bottom: 1px solid var(--border);
+}
+.agent-tabs { display: flex; gap: 4px; }
+.agent-tabs button {
+  display: flex; align-items: center; gap: 5px;
+  height: 24px; padding: 0 9px; border-radius: 6px;
+  font-size: 11px; color: var(--muted);
+}
+.agent-tabs button:hover { background: var(--hover); }
+.agent-tabs button.on { background: var(--dark); color: #fff; }
+.agent-tabs .cnt { font-size: 9px; opacity: 0.7; }
+.agent-list {
+  flex: 1; min-height: 0; overflow: auto;
+  padding: 8px; display: flex; flex-direction: column; gap: 8px;
+}
+.agent-entry {
+  font-size: 11px; line-height: 1.5;
+  border: 1px solid var(--border); border-radius: 6px;
+  padding: 6px 8px; background: #f7f8f5;
+}
+.agent-entry.user { border-color: #c9d6e6; background: #f3f7fc; }
+.agent-entry.result { background: #fbfaf3; }
+.agent-role { font-size: 9px; color: var(--muted); margin-bottom: 2px; }
+.agent-text { white-space: pre-wrap; word-break: break-word; }
+.agent-items { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+.agent-item {
+  text-align: left; font-size: 10px; padding: 3px 5px;
+  border-radius: 4px; color: #2b6cb8; font-family: var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.agent-item:hover { background: var(--hover); }
+.agent-empty { color: var(--muted); font-size: 10px; padding: 8px; }
+.agent-input { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--border); flex: none; }
+.agent-input input {
+  flex: 1; height: 28px; border: 1px solid var(--border-d); border-radius: 6px;
+  padding: 0 8px; font: inherit; font-size: 11px; background: #fff; color: var(--text);
+}
+.agent-input button {
+  height: 28px; padding: 0 12px; border-radius: 6px;
+  background: var(--dark); color: #fff; font-size: 11px;
+}
 .tb-tools {
   display: flex; align-items: center; gap: 1px;
   border: 1px solid var(--border); border-radius: 8px;

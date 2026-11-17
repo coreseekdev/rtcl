@@ -1,6 +1,7 @@
 // app/shell/Topbar.tsx —— CDE 顶栏：全局 bar + 工作区切换 + 缩放条 + 统一菜单
 import { useRef, useState } from 'react';
-import { Menu, MousePointer2, Plus } from 'lucide-react';
+import { LayoutGrid, Maximize2, Menu, Minus, MousePointer2, Plus } from 'lucide-react';
+import { AgentPanel } from './AgentPanel';
 import {
   useDesigner,
   loadScript,
@@ -37,6 +38,7 @@ export function Topbar() {
   const chrome = useDesigner((s) => s.chrome);
   const world = useDesigner((s) => s.world);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
   const bundleFileRef = useRef<HTMLInputElement>(null);
   const surfaces = ir ? ir.widgets.filter((w) => w.kind === 'Surface').length : 0;
   const model = getModel();
@@ -85,6 +87,14 @@ export function Topbar() {
           <span className="tb-logo-mark">r</span>
           <span className="tb-logo-name">rtcl 设计器</span>
         </button>
+        <div className="tb-group">
+          <button className="tb-icon" disabled={!model.canUndo()} title="撤销 (Ctrl+Z)" onClick={undo}>
+            ↶
+          </button>
+          <button className="tb-icon" disabled={!model.canRedo()} title="重做 (Ctrl+Shift+Z)" onClick={redo}>
+            ↷
+          </button>
+        </div>
         <div className="tb-tools">
           <button
             className={'tb-tool' + (designMode ? ' on' : '')}
@@ -129,49 +139,43 @@ export function Topbar() {
         <span className={`tb-meta ${status === 'ready' ? 'text-foreground' : ''}`}>
           {status === 'ready' ? 'ready' : status}
         </span>
-        <button className="tb-agent" title="Agent 工作状态 · 点击复制 Agent 词表" onClick={copyAgentPrompt}>
+        <button
+          className={'tb-agent' + (agentOpen ? ' on' : '')}
+          title="Agent 面板（Chat | Search 合并，记录追加）"
+          onClick={() => setAgentOpen((v) => !v)}
+        >
           <span className={'dot ' + status} />
           Agent
         </button>
 
-        {/* 画布缩放条（原右下 HUD） */}
+        {/* 画布缩放条（浅灰按钮，避免看起来像黑色块） */}
         <div className="tb-zoom" title="画布缩放">
           <button onClick={() => zoomBy(1 / 1.2)} title="缩小">
-            −
+            <Minus size={13} />
           </button>
           <span className="zoom-val">{Math.round(world.camera.zoom * 100)}%</span>
           <button onClick={() => zoomBy(1.2)} title="放大">
-            ＋
+            <Plus size={13} />
           </button>
           <button onClick={() => fitContent()} title="适配内容">
-            ⤢
+            <Maximize2 size={13} />
           </button>
-          <button onClick={() => resetZoom()} title="100%">
+          <button onClick={() => resetZoom()} title="100%" className="zoom-one">
             1:1
           </button>
           <button onClick={() => arrangeSurfaceIcons()} title="排列最小化窗口图标（CDE 桌面）">
-            ▦
+            <LayoutGrid size={13} />
           </button>
         </div>
 
-        <div className="tb-group">
-          <button className="tb-icon" disabled={!model.canUndo()} title="撤销 (Ctrl+Z)" onClick={undo}>
-            ↶
-          </button>
-          <button className="tb-icon" disabled={!model.canRedo()} title="重做 (Ctrl+Shift+Z)" onClick={redo}>
-            ↷
-          </button>
-        </div>
-
-        {/* 统一 CDE 菜单 */}
+        {/* 统一 CDE 菜单（仅图标） */}
         <div style={{ position: 'relative' }}>
           <button
             className={'tb-menu-btn' + (menuOpen ? ' on' : '')}
             title="菜单（文件/模板/视图/工具）"
             onClick={() => setMenuOpen((v) => !v)}
           >
-            <Menu size={13} />
-            菜单
+            <Menu size={14} />
           </button>
           {menuOpen && (
             <>
@@ -310,6 +314,7 @@ export function Topbar() {
           }}
         />
       </div>
+      {agentOpen && <AgentPanel onClose={() => setAgentOpen(false)} />}
     </header>
   );
 }

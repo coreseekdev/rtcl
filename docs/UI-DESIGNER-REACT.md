@@ -297,3 +297,19 @@ dtfile 文件管理器的目录对象，不是窗口容器；窗口分组靠虚�
   `world.camera` 自动迁移为工作区 1 相机。
 - 测试：工作区相机迁移/激活、ws/collapsed 保留、reconcile 按工作区
   分配默认位置；共 32 例全绿。
+
+## 13. Topbar 与 Agent 面板（2026-11-18）
+
+- **Undo/Redo 移到最左**：logo 之后、设计工具之前；右侧不再放历史按钮。
+- **缩放条**：Topbar 内浅灰按钮（−/%/+/适配/1:1/排列图标），lucide
+  图标 + 边框，不再是黑块观感；1:1 类名避开 Tailwind `zoom-*` 工具类
+  （`zoom-11` 会被编译成 `zoom:11%`，曾导致按钮缩成 3px）。
+- **统一菜单**：仅保留 ☰ 图标按钮（无「菜单」文字），下拉仍分
+  文件/模板/视图/工具。
+- **Agent 面板**：Topbar「Agent」打开 Chat | Search 合并面板；两者
+  共用同一 append-only 记录样式（用户/Agent/结果三类 entry）。Chat
+  支持 `/invoke {name,args}` 执行设计器命令、`/search 关键词` 跳转
+  搜索；Search 检索组件 path/kind/props 与命令目录，结果点击可选中
+  组件或把命令填回 Chat。搜索与聊天记录都可继续追加。
+- `surface.create` 失败时若错误为 wasm `unreachable/recursive use/
+  panicked`，提示「菜单 → 重新加载页面」。

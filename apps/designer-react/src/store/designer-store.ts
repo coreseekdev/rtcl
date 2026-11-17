@@ -649,7 +649,14 @@ export function insertAt(parent: string) {
 
 export function createSurface(width?: string, height?: string) {
   const r = dispatch('surface.create', width || height ? { width, height } : {});
-  flash(r.ok ? `已新建窗体 ${r.result}` : `失败：${r.error}`);
+  if (r.ok) {
+    flash(`已新建窗体 ${r.result}`);
+    return;
+  }
+  const hint = /unreachable|recursive use|panicked/i.test(String(r.error))
+    ? '（解释器异常：菜单 → 重新加载页面）'
+    : '';
+  flash(`失败：${r.error}${hint}`);
 }
 
 /** 容器对齐（主轴 justify / 交叉轴 items）。 */

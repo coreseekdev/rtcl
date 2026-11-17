@@ -156,6 +156,17 @@ export function defaultWorld(): WorldState {
   };
 }
 
+/** #rrggbb 亮度判断（点阵/网格/鸟瞰图配色）。 */
+export function isLightColor(hex: string): boolean {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150;
+}
+
 export function snap(v: number, grid = WORLD_GRID): number {
   const r = Math.round(v / grid) * grid;
   return r === 0 ? 0 : r; // 归一化 -0

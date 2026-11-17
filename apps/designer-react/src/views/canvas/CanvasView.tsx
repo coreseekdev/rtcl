@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createUiRuntime, registerDomRenderers, injectUiStyles, type Runtime } from '@rtcl/ui-runtime';
 import { attachUiBridge, dispatchEvent, exec, initBridge } from '@/core/bridge';
 import { parentPath } from '@/core/ir-parse';
-import { snap, worldToScreen, zoomAt } from '@/core/world';
+import { isLightColor, snap, worldToScreen, zoomAt } from '@/core/world';
 import {
   attachProjection,
   clampToolsToViewport,
@@ -47,16 +47,6 @@ function pxSize(v: string | undefined): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** #rrggbb 亮度判断（点阵/网格配色）。 */
-function isLightHex(hex: string): boolean {
-  const m = /^#([0-9a-f]{6})$/i.exec(hex);
-  if (!m) return false;
-  const n = parseInt(m[1], 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  return 0.299 * r + 0.587 * g + 0.114 * b > 150;
-}
 
 export function CanvasView() {
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -633,7 +623,7 @@ export function CanvasView() {
     const minor = 8 * z;
     // 浅色画布用深色点阵，深色画布用浅色点阵
     const bg = world.bg || '#494c47';
-    const light = isLightHex(bg);
+    const light = isLightColor(bg);
     const minorDot = light ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.09)';
     const majorDot = light ? 'rgba(0,0,0,0.18)' : 'rgba(255,255,255,0.16)';
     const dot = (c: string) => `radial-gradient(circle, ${c} 1px, transparent 1.2px)`;

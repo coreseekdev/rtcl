@@ -416,3 +416,38 @@ select.insp-input { padding: 2px 4px; }
   font-size: 11px; color: var(--text);
 }
 .tpl-item:hover { background: var(--hover); }
+
+/* ---------------- 画布浅色主题（scoped #stage-canvas，studio 一致）
+   运行时组件样式是 ui.html 共享的暗色主题（injectUiStyles）；设计器
+   画布按 studio 浅色呈现——只覆写本作用域，ui.html 不受影响。 ---------------- */
+#stage-canvas .rui-surface { background:#fff; border:1px solid var(--border-d); border-radius:8px; box-shadow:0 1px 3px rgba(0,0,0,0.05); }
+#stage-canvas .rui-surface-title { border-bottom:1px solid var(--border); color:var(--muted); }
+#stage-canvas .rui-card { background:var(--panel); border:1px solid var(--border); }
+#stage-canvas .rui-divider { border-top-color:var(--border); }
+#stage-canvas .rui-text { color:var(--text); }
+#stage-canvas .rui-text[data-variant=caption] { color:var(--muted); }
+#stage-canvas .rui-btn { background:var(--panel); color:var(--text); border:1px solid var(--border-d); }
+#stage-canvas .rui-btn:hover { background:var(--hover); }
+#stage-canvas .rui-btn[data-variant=primary] { background:var(--dark); border-color:var(--dark); color:#fff; }
+#stage-canvas .rui-btn[data-variant=primary]:hover { background:var(--dark-2); }
+#stage-canvas .rui-btn[data-variant=borderless] { background:transparent; border-color:transparent; color:#2b6cb8; }
+#stage-canvas .rui-btn[data-variant=borderless]:hover { background:var(--hover); }
+#stage-canvas .rui-field { color:var(--muted); }
+#stage-canvas .rui-field-input { background:#fff; border-color:var(--border-d); color:var(--text); }
+#stage-canvas .rui-field-input:focus { border-color:var(--bar-dark); }
+#stage-canvas .rui-checkbox { color:var(--text); }
+#stage-canvas .rui-checkbox-input { accent-color:var(--dark); }
+#stage-canvas .rui-table { background:#fff; border-color:var(--border); color:var(--text); }
+#stage-canvas .rui-table-head { background:var(--panel); color:var(--muted); border-bottom-color:var(--border); }
+#stage-canvas .rui-trow { border-bottom-color:var(--track-line); }
+#stage-canvas .rui-trow:hover { background:var(--hover); }
+#stage-canvas .rui-act { background:var(--panel); color:#2b6cb8; border-color:var(--border-d); }
+#stage-canvas .rui-act:hover { background:var(--hover); }
+#stage-canvas .rui-log { background:#fbfdfa; border-color:var(--border); color:var(--text); }
+#stage-canvas .rui-log-line.rui-lv-warn { color:#8a6d1f; }
+#stage-canvas .rui-log-line.rui-lv-error { color:#a3342d; }
+#stage-canvas .rui-kv-row { border-bottom-color:var(--track-line); }
+#stage-canvas .rui-kv-k { color:var(--muted); }
+#stage-canvas .rui-kv-v { color:var(--text); }
+#stage-canvas .rui-chart { background:#fff; border-color:var(--border); }
+#stage-canvas .rui-trace { background:#fff; border-color:var(--border); }

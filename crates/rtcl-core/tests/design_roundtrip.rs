@@ -27,7 +27,8 @@ fn ui_noop(_interp: &mut Interp, _args: &[Value]) -> rtcl_core::error::Result<Va
 /// 分派）跳过——未记录命令的原文天然留在 gap 里。恒等由构造
 /// 保证；编辑路径的 per-node 重序列化随 D-M3 落设计器。
 fn splice_rebuild(src: &str, records: &[CaptureRecord]) -> String {
-    let mut spans: Vec<(u32, u32)> = records.iter().map(|r| r.text_span).collect();
+    // 只取根脚本记录（函数体展开记录的 span 属于 proc body 源文本）
+    let mut spans: Vec<(u32, u32)> = records.iter().filter(|r| r.root).map(|r| r.text_span).collect();
     spans.sort_unstable();
     spans.dedup();
     let mut out = String::with_capacity(src.len());
@@ -94,7 +95,7 @@ fn roundtrip(name: &str, src: &str) {
         for (idx, want) in words.iter().enumerate() {
             let got = interp
                 .eval(&format!(
-                    "lindex [lrange [lindex [::rtcl::design::ir] 0] 3 end] {idx}"
+                    "lindex [lrange [lindex [::rtcl::design::ir] 0] 4 end] {idx}"
                 ))
                 .unwrap()
                 .as_str()

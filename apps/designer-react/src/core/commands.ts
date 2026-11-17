@@ -227,6 +227,12 @@ export const COMMANDS: CommandDef[] = [
       const value = String(args.value ?? '');
       const w = m.byPath.get(path);
       if (!w) throw new Error(`组件不存在：${path}`);
+      // 函数展开实例：无行表记录——运行时生效，持久化需改函数定义
+      if (w.origin === 'function') {
+        ctx.projection.exec(argvToText(['ui::configure', path, '-' + opt, value]));
+        ctx.flash('运行时已改（函数生成组件，持久化请改函数定义）');
+        return value;
+      }
       m.snapshot();
       if (RECREATE_OPTS.has(opt)) {
         const props = { ...w.props, [opt]: value };
@@ -376,6 +382,65 @@ export const COMMANDS: CommandDef[] = [
       const script = /^[A-Za-z_][\w:]*$/.test(handler) ? handler : '{' + handler + '}';
       ctx.projection.exec(`::ui::on ${path} ${event} ${script}`);
       return { path, event, handler };
+    },
+  },
+  {
+    name: 'component.extract',
+    group: 'widget',
+    description: '子树提取为可复用组件函数（proc NAME {path}），原位替换为调用行；surface 同样适用（窗体即函数）',
+    args: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '子树根路径（容器或 surface）' },
+        name: { type: 'string', description: 'Tcl 标识符（如 metricCard）' },
+      },
+      required: ['path', 'name'],
+    },
+    apply(ctx, args) {
+      const m = ctx.model;
+      const path = String(args.path ?? '');
+      const name = String(args.name ?? '').trim();
+      if (!/^[A-Za-z_][\w:]*$/.test(name)) throw new Error('name 需为合法 Tcl 标识符');
+      const w = m.byPath.get(path);
+      if (!w) throw new Error(`组件不存在：${path}`);
+      if (w.origin === 'function') throw new Error('函数生成组件不可再提取（请改其定义）');
+      const sub = [w, ...m.collectDescendants(w)];
+      if (sub.some((d) => d.origin === 'function')) throw new Error('子树含函数实例，暂不支持混合提取');
+      const recs = sub
+        .map((d) => ({ d, rec: m.records[d.recIdx] }))
+        .filter((x) => x.rec);
+      if (!recs.length) throw new Error('子树无行表记录');
+      // 行区间连续性校验（含其他命令的稀疏子树不支持）
+      const minL = Math.min(...recs.map((x) => x.rec.lineStart!));
+      const maxL = Math.max(...recs.map((x) => x.rec.lineEnd!));
+      if (maxL - minL + 1 !== recs.length) {
+        throw new Error('子树行不连续（区间内混有其他命令），请先整理脚本');
+      }
+      // 函数体：argv[1] 前缀参数化（$path 裸词，勿走 quoteWord 转义）
+      const body: string[] = [];
+      for (const { rec } of recs) {
+        const argv = rec.argv.slice();
+        if (argv[1] && argv[1].startsWith(path)) argv[1] = '$path' + argv[1].slice(path.length);
+        const rest = argv.slice(2).map(quoteWord).join(' ');
+        body.push(`  ${argv[0]} ${argv[1]}${rest ? ' ' + rest : ''}`);
+      }
+      const procLines = [
+        `# 组件函数（component.extract 提取：${path} → ${name}；path 为实例路径参数）`,
+        `proc ${name} {path} {`,
+        ...body,
+        '}',
+      ];
+      const callLine = `${name} ${path}`;
+      m.snapshot();
+      m.spliceLines(minL, maxL, [callLine]);
+      // proc 定义插在调用行**之前**（Tcl 运行时序：先定义后调用）
+      m.lines.splice(minL - 1, 0, ...procLines);
+      // 重投影：Tcl 全量重放（函数定义 + 调用；实例经 capture 展开重建）
+      const script = m.serialize();
+      ctx.projection.reset();
+      const { records } = ctx.loadIR(script);
+      m.load(records, script);
+      return { name, path, call: callLine };
     },
   },
 ];

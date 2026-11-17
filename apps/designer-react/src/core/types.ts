@@ -15,6 +15,8 @@ export interface IRRecord {
   /** 行表模型：记录占据的行区间（1-based，含端点） */
   lineStart?: number;
   lineEnd?: number;
+  /** 是否来自根源脚本（0/false = 函数体展开，组件函数模型） */
+  root?: boolean | number;
 }
 
 export type WidgetKind =
@@ -28,8 +30,13 @@ export interface WidgetNode {
   path: string;
   kind: WidgetKind;
   props: Record<string, string>;
+  /** 行表记录下标；函数展开组件为 -1（无行表记录） */
   recIdx: number;
   children: WidgetNode[];
+  /** root = 顶层命令生成；function = 函数体展开（实例，只读编辑） */
+  origin?: 'root' | 'function';
+  /** 函数体内行号（origin=function 时的定义位置提示） */
+  bodyLine?: number;
 }
 
 /** catalog 内省形状：kind → 选项 → {kind, meta, default}。 */

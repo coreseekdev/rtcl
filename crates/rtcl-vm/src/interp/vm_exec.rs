@@ -4112,13 +4112,19 @@ fn dispatch_site(
                     // def IS the live map entry.
                     if let Some(def) = site_def {
                         interp.err_code_raised = false;
-                        return interp.call_proc(&def, &st.scratch, &key, None);
+                        {
+                            interp.capture_record(&st.scratch);
+                            return interp.call_proc(&def, &st.scratch, &key, None);
+                        }
                     }
                     // A token from the pre-def transition window: fetch
                     // once, and the next backfill rewrites the slot.
                     if let Some(def) = interp.procs.get(key.as_ref()).cloned() {
                         interp.err_code_raised = false;
-                        return interp.call_proc(&def, &st.scratch, &key, None);
+                        {
+                            interp.capture_record(&st.scratch);
+                            return interp.call_proc(&def, &st.scratch, &key, None);
+                        }
                     }
                 }
                 Some(super::ResolvedCmd::Ensemble(key)) => {
@@ -4190,6 +4196,9 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => None,
         };
         if let Some(f) = hit {
+            // 设计捕获：直调臂绕过 dispatch_values——补记录点
+            // （函数第二次调用走热缓存时展开记录不丢，D-M 组件函数实锤）
+            interp.capture_record(args);
             let name = args[0].as_str();
             if dispatch_counts_level(name) {
                 interp.call_depth += 1;

@@ -36,6 +36,19 @@ export function buildAgentPrompt(cmds: CommandCatalogEntry[], catalog: Catalog |
     }
   }
   lines.push('');
+  lines.push('C. 组件函数（surface/widget 即函数，可复用；编辑选「提取为组件」自动生成）：');
+  lines.push('proc metricCard {path title value} {');
+  lines.push('  ui::card $path -weight 1');
+  lines.push('  ui::text $path.t -text $title -variant caption');
+  lines.push('  ui::text $path.v -text $value -variant h2');
+  lines.push('}');
+  lines.push('proc dashboard {} {');
+  lines.push('  ui::surface .s -title 看板');
+  lines.push('  metricCard .s.cpu CPU 62%');
+  lines.push('  metricCard .s.mem MEM 48%');
+  lines.push('}');
+  lines.push('dashboard');
+  lines.push('');
   lines.push('示例（整体设计）：');
   lines.push('ui::surface .s -title 看板');
   lines.push('ui::row .s.head');

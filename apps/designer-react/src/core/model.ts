@@ -56,12 +56,15 @@ const MAX_UNDO = 50;
 export interface ModelSnapshot {
   lines: string[];
   records: IRRecord[];
+  expanded: IRRecord[];
 }
 
 export class Model {
   source = '';
   lines: string[] = [];
   records: IRRecord[] = [];
+  /** 函数展开记录（实例来源；不进行表） */
+  expanded: IRRecord[] = [];
   widgets: WidgetNode[] = [];
   byPath = new Map<string, WidgetNode>();
   selected: string | null = null;
@@ -75,6 +78,7 @@ export class Model {
     this.source = source;
     this.lines = parsed.lines;
     this.records = parsed.records;
+    this.expanded = parsed.expanded;
     this.widgets = parsed.widgets;
     this.byPath = parsed.byPath;
     this.selected = null;
@@ -88,6 +92,7 @@ export class Model {
       records: this.records,
       widgets: this.widgets,
       byPath: this.byPath,
+      expanded: this.expanded,
     };
   }
 
@@ -104,6 +109,7 @@ export class Model {
     return {
       lines: this.lines.slice(),
       records: this.records.map((r) => ({ ...r, argv: r.argv.slice() })),
+      expanded: this.expanded.map((r) => ({ ...r, argv: r.argv.slice() })),
     };
   }
 
@@ -129,7 +135,8 @@ export class Model {
   restore(snap: ModelSnapshot): void {
     this.lines = snap.lines.slice();
     this.records = snap.records.map((r) => ({ ...r, argv: r.argv.slice() }));
-    const { widgets, byPath } = buildWidgets(this.records);
+    this.expanded = (snap.expanded ?? []).map((r) => ({ ...r, argv: r.argv.slice() }));
+    const { widgets, byPath } = buildWidgets(this.records, this.expanded);
     this.widgets = widgets;
     this.byPath = byPath;
     this.selected = null;
@@ -163,12 +170,14 @@ export class Model {
   }
 
   // ── 编辑操作 ──────────────────────────────────────────────────
-  /** configure：argv 原位改值（缺则追加），重写该记录行。 */
-  setProp(path: string, opt: string, value: string): void {
+  /** configure：argv 原位改值（缺则追加），重写该记录行。
+   *  函数展开实例（recIdx<0）无行表记录——返回 false，运行时改动由
+   *  命令层 exec 完成（持久化需改函数定义）。 */
+  setProp(path: string, opt: string, value: string): boolean {
     const w = this.byPath.get(path);
-    if (!w) return;
+    if (!w || w.recIdx < 0) return false;
     const rec = this.records[w.recIdx];
-    if (!rec) return;
+    if (!rec) return false;
     const argv = rec.argv.slice();
     let j = -1;
     for (let i = 2; i < argv.length; i += 2) {
@@ -182,6 +191,7 @@ export class Model {
     this.spliceLines(rec.lineStart!, rec.lineEnd!, [text]);
     rec.text = text;
     rec.lineEnd = rec.lineStart;
+    return true;
   }
 
   /** 新增组件：行表尾部追加 + widget 表注册。 */
@@ -262,6 +272,18 @@ export class Model {
     const w = this.byPath.get(path);
     if (!w) return null;
     const doomed = [w, ...this.collectDescendants(w)];
+    // 函数展开实例：无行表记录——只摘树（定义在函数体，行表不动）
+    if (w.origin === 'function') {
+      for (const d of doomed) {
+        const i = this.widgets.indexOf(d);
+        if (i >= 0) this.widgets.splice(i, 1);
+        this.byPath.delete(d.path);
+        const p = this.byPath.get(parentPath(d.path));
+        if (p) p.children = p.children.filter((c) => c !== d);
+      }
+      if (doomed.some((d) => d.path === this.selected)) this.selected = null;
+      return w;
+    }
     const idxs = doomed.map((d) => d.recIdx).sort((a, b) => a - b);
     for (const ri of idxs.slice().reverse()) {
       const rec = this.records[ri];
@@ -292,6 +314,7 @@ export class Model {
     const w = this.byPath.get(path);
     const p = w && this.byPath.get(parentPath(path));
     if (!w || !p) return false;
+    if (w.origin === 'function') return false;   // 实例随定义
     const sibs = p.children;
     const i = sibs.indexOf(w);
     const j = i + (dir === 'up' ? -1 : 1);
@@ -326,6 +349,7 @@ export class Model {
     const w = this.byPath.get(path);
     const np = this.byPath.get(newParentPath);
     if (!w || !np) return null;
+    if (w.origin === 'function') return null;    // 实例随定义
     if (w.kind === 'Surface') return null;
     const CONTAINERS: WidgetKind[] = ['Surface', 'Row', 'Column', 'Card', 'Tabs'];
     if (!CONTAINERS.includes(np.kind)) return null;
@@ -417,6 +441,6 @@ export class Model {
 
   commandOf(path: string): string {
     const w = this.byPath.get(path);
-    return w ? this.records[w.recIdx]?.text ?? '' : '';
+    return w && w.recIdx >= 0 ? this.records[w.recIdx]?.text ?? '' : '';
   }
 }

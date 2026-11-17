@@ -166,6 +166,7 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   border-radius: 4px; padding: 1px 5px;
 }
 .tree-name { font-family: var(--mono); font-size: 11px; }
+.tree-fn { flex: none; color: #2b6cb8; font-size: 10px; font-weight: 700; }
 .tree-extra { margin-left: auto; font-size: 10px; color: var(--muted); max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
 .tree-row.on .tree-extra { color: #c9cbc7; }
 

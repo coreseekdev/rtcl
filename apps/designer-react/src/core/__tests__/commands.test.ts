@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { CommandBus, toRuntimeProps, type Projection } from '../commands';
 import { Model } from '../model';
+import { parseIR } from '../ir-parse';
 import type { IRRecord } from '../types';
 
 // ── 测试夹具：Tcl 单行命令的最小分词（引号/大括号词） ─────────────
@@ -227,6 +228,62 @@ describe('CQRS 写侧', () => {
     expect(bus.dispatch('surface.create', {}).result).toBe('.s2');
     expect(bus.dispatch('surface.create', {}).result).toBe('.s3');
     expect(model.widgets.filter((w) => w.kind === 'Surface').length).toBe(3);
+  });
+
+  it('双源 IR：函数展开实例（origin=function）进树不进行表', () => {
+    const src = `proc card {path} {
+  ui::card $path
+  ui::text $path.t -text Hi
+}
+ui::surface .s -title T
+card .s.a`;
+    // 模拟 capture：root 记录 + 函数体展开记录（root=false）
+    const rootRecs = mkRecords('ui::surface .s -title T\ncard .s.a');
+    rootRecs.forEach((r) => { r.root = true; });
+    const expanded = [
+      { line: 2, start: 0, end: 0, root: false, text: 'ui::card .s.a', argv: ['ui::card', '.s.a'] },
+      { line: 3, start: 0, end: 0, root: false, text: 'ui::text .s.a.t -text Hi', argv: ['ui::text', '.s.a.t', '-text', 'Hi'] },
+    ] as IRRecord[];
+    const parsed = parseIR([...rootRecs, ...expanded], src);
+    expect(parsed.records.length).toBe(2);            // 行表仅 root
+    expect(parsed.expanded.length).toBe(2);           // 展开记录单列
+    expect(parsed.byPath.has('.s.a')).toBe(true);
+    expect(parsed.byPath.get('.s.a')!.origin).toBe('function');
+    expect(parsed.byPath.get('.s.a.t')!.origin).toBe('function');
+    expect(parsed.byPath.get('.s.a')!.recIdx).toBe(-1);
+  });
+
+  it('component.extract：子树 → proc + 调用行（行表手术）', () => {
+    const { model, bus } = setup();
+    const r = bus.dispatch('component.extract', { path: '.s.head', name: 'headBar' });
+    expect(r.ok).toBe(true);
+    const text = model.serialize();
+    expect(text).toContain('proc headBar {path} {');
+    expect(text).toContain('headBar .s.head');
+    expect(text).toContain('ui::text $path.title');   // 子路径参数化
+    // 原顶层子命令已移入函数体（顶层不再出现）
+    expect(text.split('\n').filter((l) => l === 'ui::row .s.head').length).toBe(0);
+    // 根 surface 仍在顶层
+    expect(text).toContain('ui::surface .s -title 运维看板');
+  });
+
+  it('函数实例守卫：setProp 运行时改不进行表', () => {
+    const src = 'ui::surface .s\ncard .s.a';
+    const rootRecs = mkRecords(src);
+    rootRecs.forEach((r) => { r.root = true; });
+    const expanded = [
+      { line: 1, start: 0, end: 0, root: false, text: 'ui::card .s.a', argv: ['ui::card', '.s.a'] },
+    ] as IRRecord[];
+    const m = new Model();
+    m.load([...rootRecs, ...expanded], src);
+    const bus2 = new CommandBus(m, new FakeProjection(), {
+      flash: () => undefined, onChange: () => undefined,
+      loadIR: () => ({ records: [...rootRecs, ...expanded] }),
+    });
+    const before = m.serialize();
+    const r = bus2.dispatch('widget.setProp', { path: '.s.a', opt: 'weight', value: '2' });
+    expect(r.ok).toBe(true);
+    expect(m.serialize()).toBe(before);               // 行表未动
   });
 
   it('toRuntimeProps：path→bind / json 解析 / list 拆分', () => {

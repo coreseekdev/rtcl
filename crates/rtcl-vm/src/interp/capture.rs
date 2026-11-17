@@ -50,6 +50,10 @@ pub struct CaptureRecord {
     /// argv 求值后的值（post-substitution）——IR 投影的载荷
     /// （契约 §3.1：静态 AST 拿不到替换后的实参值）。
     pub args: Vec<String>,
+    /// 是否来自捕获根脚本（true=顶层命令，进行表可编辑）；
+    /// false=函数体（proc body）内的 ui::* 命令——函数展开的组件实例
+    /// （组件函数模型：surface/widget 即函数，docs/UI-DESIGNER-REACT §9）。
+    pub root: bool,
 }
 
 impl Interp {
@@ -70,17 +74,30 @@ impl Interp {
     /// 同源才记。cur_cmd_text/line/line_abs 由两条路径的分派前奏
     /// 就位；命令替换的内层分派源不同（独立 unit），不会命中根。
     pub(crate) fn capture_record(&mut self, args: &[Value]) {
-        let hit = match &self.capture_root {
-            Some(root) => Rc::ptr_eq(root, &self.cur_source),
-            None => false,
-        };
-        if !hit {
+        if self.capture_root.is_none() {
             return;
+        }
+        let root_hit = Rc::ptr_eq(self.capture_root.as_ref().unwrap(), &self.cur_source);
+        // 非根（函数体/替换）只收 ui::* 词表命令——函数展开的组件实例；
+        // Tcl 内建/控制流噪音在 Rust 侧就滤掉。
+        if !root_hit {
+            let first = args.first().map(|v| v.as_str().to_string()).unwrap_or_default();
+            if !first.starts_with("ui::") {
+                return;
+            }
         }
         let span = self.cur_cmd_text;
         let line = self.cur_cmd_line;
         let line_abs = self.cur_cmd_line_abs;
-        let text = span.slice(&self.cur_source).to_string();
+        // 直调臂（vm_exec dispatch_call/call_proc）的 cur_* 可能滞后于
+        // cur_source（span 来自另一源文本）——钳制到源长度 + UTF-8 字符
+        // 边界双重防御（越界/半字符切片 panic，wasm unreachable 实锤）。
+        // 非法切片退化为空串：非 root 记录文本空 → JS 侧 kindOf 不识别
+        // → 丢弃，不影响 IR。
+        let src = &*self.cur_source;
+        let s0 = (span.start as usize).min(src.len());
+        let e0 = (span.end as usize).min(src.len()).max(s0);
+        let text = src.get(s0..e0).unwrap_or("").to_string();
         let args = args.iter().map(|v| v.as_str().to_string()).collect();
         self.capture_records.push(CaptureRecord {
             line,
@@ -88,6 +105,7 @@ impl Interp {
             text_span: (span.start, span.end),
             text,
             args,
+            root: root_hit,
         });
     }
 }
@@ -118,10 +136,11 @@ fn quote_word(s: &str) -> String {
 /// （design.tcl 以 `{line start end rawText args}` 收）。
 pub fn capture_event_script(rec: &CaptureRecord) -> String {
     let mut s = format!(
-        "::rtcl::design::__capture {} {} {} {}",
+        "::rtcl::design::__capture {} {} {} {} {}",
         rec.line,
         rec.text_span.0,
         rec.text_span.1,
+        if rec.root { 1 } else { 0 },
         quote_word(&rec.text)
     );
     for a in &rec.args {

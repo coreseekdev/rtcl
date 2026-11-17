@@ -20,9 +20,9 @@ namespace eval ::rtcl::design {
 
 # ::rtcl::design::__capture line start end rawText ?arg arg ...?
 # capture_event_script 的落点；一行一记录，append-only（契约 §2 I3）。
-proc ::rtcl::design::__capture {line start end rawText args} {
+proc ::rtcl::design::__capture {line start end root rawText args} {
     variable IR
-    lappend IR [list $line $start $end $rawText {*}$args]
+    lappend IR [list $line $start $end $root $rawText {*}$args]
 }
 
 # 清空累积（每轮载入前调用；Rust 侧缓冲 capture_take 自清）。
@@ -47,14 +47,14 @@ proc ::rtcl::design::to_json {} {
     variable IR
     set parts [list]
     foreach rec $IR {
-        lassign $rec line start end rawText
+        lassign $rec line start end root rawText
         set words [list]
-        foreach a [lrange $rec 4 end] {
+        foreach a [lrange $rec 5 end] {
             lappend words "\"[::ui::_json_escape $a]\""
         }
         lappend parts [format \
-            "\{\"line\":%d,\"start\":%d,\"end\":%d,\"text\":\"%s\",\"argv\":\[%s\]\}" \
-            $line $start $end [::ui::_json_escape $rawText] [join $words {,}]]
+            "\{\"line\":%d,\"start\":%d,\"end\":%d,\"root\":%d,\"text\":\"%s\",\"argv\":\[%s\]\}" \
+            $line $start $end $root [::ui::_json_escape $rawText] [join $words {,}]]
     }
     return "\[[join $parts {,}]\]"
 }

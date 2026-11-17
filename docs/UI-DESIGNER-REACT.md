@@ -147,3 +147,28 @@ seg-tabs/树行/代码行/检视器表单的观感与旧版一致（截图对照
 
 验收（第一级）：改 shell.config.ts → 壳层布局变化；demo：把壳层
 config 序列化为 .tcl 载入自身（只读预览）。
+
+## 9. 组件函数模型（surface/widget 即函数，2026-11-17 落地）
+
+用户定调："surface 是某种 widget（类似 windows/按钮的 hwnd），因此构造
+自定义 widget 时：每个 surface 应建模为一个函数；组件侧允许复用
+widget。" 落地形态：
+
+- **surface 即函数**：`proc dashboard {} { ui::surface .s ... }` +
+  `dashboard` 调用；同一窗体模板可多实例化（不同 path 参数）。
+- **widget 复用**：`proc metricCard {path title value} { ui::card $path ... }`
+  组件函数，多个 surface/位置复用。
+- **设计器理解函数展开**：capture 扩展为双源——根脚本命令
+  （root=1，进行表，可编辑）与函数体展开的 `ui::*` 命令（root=0，
+  进树为**实例** `origin=function`，只读；编辑走函数定义）。
+  树中实例带 ƒ 徽标；检视器标注"函数生成（定义体行 N）"。
+- **提取为组件**（`component.extract {path, name}`）：选中子树 →
+  自动生成 `proc NAME {path} {...}`（argv[1] 前缀参数化为 `$path`）
+  插到调用行之前 + 原位替换为调用行；surface 同样适用。Agent 词表
+  含此命令（window.designer.catalog）。
+- **捕获契约新增**：非根 `ui::*` 记录（函数展开）；热路径直调臂
+  （vm_exec dispatch_call/call_proc）补记录点（第二次调用不丢展开）；
+  span 切片对滞后上下文做越界 + UTF-8 字符边界双重防御（wasm
+  unreachable 实锤）。
+- 边界：函数体内 `ui::model set` 不进 IR（导出 data 暂不含）；
+  实例不支持重排/reparent（随定义）；混合提取（子树含实例）拒绝。

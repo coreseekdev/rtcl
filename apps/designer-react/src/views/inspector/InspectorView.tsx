@@ -1,7 +1,7 @@
 // views/inspector/InspectorView.tsx —— 检视器（catalog schema 表单 + 动作）
 import { Button } from '@/ui/button';
 import { Checkbox, Input, Select, Textarea } from '@/ui/primitives';
-import { useDesigner, editProp, deleteSelected, moveSelected, exportProject, flash } from '@/store/designer-store';
+import { useDesigner, editProp, deleteSelected, moveSelected, exportProject, flash, dispatch } from '@/store/designer-store';
 import type { CatalogOption } from '@/core/types';
 
 function Field({
@@ -67,8 +67,16 @@ export function InspectorView() {
   return (
     <div>
       <div className="insp-title">检视器</div>
-      <div className="insp-sel-hint">{w ? `${w.path} · ${w.kind}` : '未选中'}</div>
+      <div className="insp-sel-hint">
+        {w ? `${w.path} · ${w.kind}` : '未选中'}
+        {w?.origin === 'function' && <span className="ml-1 text-[#2b6cb8]">ƒ 函数生成</span>}
+      </div>
       {!w && <div className="empty-note">点画布/结构树选中组件。</div>}
+      {w?.origin === 'function' && (
+        <div className="empty-note">
+          由组件函数生成（定义体行 {w.bodyLine ?? '?'}）。运行时改动不持久化；持久化请编辑函数定义或在其定义处修改。
+        </div>
+      )}
       {w && (
         <>
           <div className="mb-2 flex flex-wrap gap-1">
@@ -86,6 +94,21 @@ export function InspectorView() {
               copy-as
             </Button>
             <Button size="sm" variant="danger" onClick={deleteSelected} title="删除（子树一并删除）">删除</Button>
+            {w.origin !== 'function' && (
+              <Button
+                size="sm"
+                variant="outline"
+                title="子树提取为可复用组件函数（proc NAME {path}），surface 同样适用"
+                onClick={() => {
+                  const name = window.prompt('组件函数名（Tcl 标识符，如 metricCard）', 'myComponent');
+                  if (!name) return;
+                  const r = dispatch('component.extract', { path: w.path, name });
+                  flash(r.ok ? `已提取 ${name}：${w.path} → 调用行` : `提取失败：${r.error}`);
+                }}
+              >
+                提取为组件
+              </Button>
+            )}
           </div>
           <div className="mt-1">
             {(() => {

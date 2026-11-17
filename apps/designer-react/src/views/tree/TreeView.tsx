@@ -70,6 +70,9 @@ function TreeRow({
           {hasKids ? '▾' : '•'}
         </span>
         <span className="tree-kind">{node.kind.toLowerCase()}</span>
+        {node.origin === 'function' && (
+          <span className="tree-fn" title={`函数生成（定义体行 ${node.bodyLine ?? '?'}）`}>ƒ</span>
+        )}
         <span className="tree-name">{node.path}</span>
         {node.props.title ? <span className="tree-extra">{node.props.title}</span> : null}
       </div>

@@ -70,27 +70,32 @@ export function parseProps(argv: string[]): Record<string, string> {
 }
 
 /** 从记录构建 widget 树（parseIR 与 Model.restore 共用）。 */
-export function buildWidgets(records: IRRecord[]): {
+/** 从记录构建 widget 树（含函数展开实例；执行序即树序）。 */
+export function buildWidgets(records: IRRecord[], expanded: IRRecord[] = []): {
   widgets: WidgetNode[];
   byPath: Map<string, WidgetNode>;
 } {
   const widgets: WidgetNode[] = [];
   const byPath = new Map<string, WidgetNode>();
-  for (let i = 0; i < records.length; i++) {
-    const rec = records[i];
-    if (rec.cls !== 'create') continue;
+  const add = (rec: IRRecord, recIdx: number, origin: 'root' | 'function') => {
+    if (rec.cls !== 'create') return;
     const path = rec.argv[1];
-    if (!path || !path.startsWith('.')) continue;
+    if (!path || !path.startsWith('.')) return;
+    if (byPath.has(path)) return; // 同名（重复实例路径冲突）防御
     const node: WidgetNode = {
       path,
       kind: rec.kind as WidgetKind,
       props: parseProps(rec.argv),
-      recIdx: i,
+      recIdx,
       children: [],
+      origin,
     };
+    if (origin === 'function') node.bodyLine = rec.line;
     widgets.push(node);
     byPath.set(path, node);
-  }
+  };
+  for (let i = 0; i < records.length; i++) add(records[i], i, 'root');
+  for (const rec of expanded) add(rec, -1, 'function');
   for (const w of widgets) {
     const p = byPath.get(parentPath(w.path));
     if (p && p !== w) p.children.push(w);
@@ -100,15 +105,31 @@ export function buildWidgets(records: IRRecord[]): {
 
 export interface ParsedIR {
   lines: string[];
+  /** 行表记录（仅根源脚本，可编辑/可 splice） */
   records: IRRecord[];
   widgets: WidgetNode[];
   byPath: Map<string, WidgetNode>;
+  /** 函数展开记录（实例来源，origin=function 的组件据此定位） */
+  expanded: IRRecord[];
 }
 
 /** design_load 记录 + 源文本 → 行表模型（行号以文本实数推导）。 */
 export function parseIR(json: IRRecord[], source: string): ParsedIR {
   const lines = source.split('\n');
-  const records = json.map((r) => ({ ...r }));
+  // 双源：root 记录 → 行表（可编辑）；非 root ui::* → 函数展开实例
+  // design.tcl to_json 输出 root 为数字 0/1（兼容 boolean）
+  const isRoot = (r: IRRecord) => r.root !== false && r.root !== 0;
+  const rootJson = json.filter(isRoot);
+  const expanded = json
+    .filter((r) => !isRoot(r))
+    .map((r) => {
+      const rec = { ...r };
+      rec.cls = classify(rec.argv);
+      rec.kind = rec.cls === 'create' ? kindOf(rec.argv[0] ?? '') : null;
+      rec.text = (rec.text ?? '').replace(/\n+$/, '');
+      return rec;
+    });
+  const records = rootJson.map((r) => ({ ...r }));
   for (const rec of records) {
     rec.cls = classify(rec.argv);
     rec.kind = rec.cls === 'create' ? kindOf(rec.argv[0] ?? '') : null;
@@ -116,8 +137,8 @@ export function parseIR(json: IRRecord[], source: string): ParsedIR {
     rec.lineStart = lineOfOffset(source, utf8ByteToCharIndex(source, rec.start));
     rec.lineEnd = rec.lineStart + rec.text.split('\n').length - 1;
   }
-  const { widgets, byPath } = buildWidgets(records);
-  return { lines, records, widgets, byPath };
+  const { widgets, byPath } = buildWidgets(records, expanded);
+  return { lines, records, widgets, byPath, expanded };
 }
 
 /** 记录的创建命令文本（copy-as / 导出用）。 */

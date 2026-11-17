@@ -5,7 +5,6 @@ import {
   useDesigner,
   loadScript,
   resetToDemo,
-  DEMO_SCRIPT,
   getState,
   getModel,
   getBundle,
@@ -274,15 +273,22 @@ export function Topbar() {
 
                 <div className="tb-menu-sep" />
                 <button
+                  className="tb-menu-item"
+                  onClick={() => {
+                    close();
+                    window.location.reload();
+                  }}
+                >
+                  重新加载页面（恢复解释器）
+                </button>
+                <button
                   className="tb-menu-item danger"
                   onClick={() => {
                     close();
-                    setScript(DEMO_SCRIPT);
-                    const r = resetToDemo();
-                    flash(r.ok ? '已重置为演示脚本（本地存档已清空）' : `重置失败：${r.error}`);
+                    resetToDemo();
                   }}
                 >
-                  重置为演示（清空本地存档）
+                  重置为演示（清空本地存档并重载）
                 </button>
               </div>
             </>

@@ -68,6 +68,8 @@ ui::model set /pods/1 {{"name":"db-1x2","status":"Pending","age":"12m"}}
 const BUNDLE_KEY = 'rtcl.designer.bundle.v1';
 /** 旧版只存裸脚本的键（一次性迁移）。 */
 const LEGACY_SCRIPT_KEY = 'rtcl.designer.script.v1';
+/** 重置为演示后整页重载的标记（重载后提示一次）。 */
+const RESET_FLAG_KEY = 'rtcl.designer.reset';
 
 function readSavedBundleRaw(): string | null {
   try {
@@ -718,22 +720,19 @@ export function loadScript(script: string) {
 /** 重置为演示脚本（清空 bundle 存档与画板/布局）。 */
 export function resetToDemo() {
   clearSavedBundle();
-  restoredFromBundle = false;
-  world = defaultWorld();
-  chrome = {
-    left: { ...DEFAULT_CHROME.left },
-    minimap: { ...DEFAULT_CHROME.minimap },
-    inspector: { ...DEFAULT_CHROME.inspector },
-    bottom: { ...DEFAULT_CHROME.bottom },
-    opacity: DEFAULT_CHROME.opacity,
-  };
-  projectName = '未命名';
-  viewport = { w: viewport.w, h: viewport.h };
-  const r = dispatch('project.load', { script: DEMO_SCRIPT });
-  syncWorld();
-  bump();
-  persistNow();
-  return r;
+  try {
+    sessionStorage.setItem(RESET_FLAG_KEY, '1');
+  } catch {
+    /* ignore */
+  }
+  // 不再经过 wasm（避免已中毒/重入的解释器报 recursive use）：
+  // 清空存档后整页重载，boot 会得到全新解释器 + 演示脚本。
+  try {
+    window.location.reload();
+  } catch {
+    /* 非浏览器环境 */
+  }
+  return { ok: true };
 }
 
 export async function boot(): Promise<void> {
@@ -771,6 +770,15 @@ export async function boot(): Promise<void> {
     // 只在卸载时落盘：后台标签页的 visibilitychange 会用旧状态覆盖新存档
     window.addEventListener('beforeunload', persistNow);
     installDesignerApi();
+    // 重置为演示触发的整页重载：重载后提示一次
+    try {
+      if (sessionStorage.getItem(RESET_FLAG_KEY)) {
+        sessionStorage.removeItem(RESET_FLAG_KEY);
+        flash('已重置为演示脚本（本地存档已清空）');
+      }
+    } catch {
+      /* ignore */
+    }
   } catch (e) {
     bump({ status: 'error', error: String((e as Error)?.message ?? e) });
   }

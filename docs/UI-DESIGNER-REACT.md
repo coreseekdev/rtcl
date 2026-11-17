@@ -282,6 +282,11 @@ dtfile 文件管理器的目录对象，不是窗口容器；窗口分组靠虚�
   DOM 隐藏、世界坐标处显示 96px 屏幕恒定的桌面图标（▣ + 标题）；
   双击图标恢复；图标可拖拽移动；minimap 中最小化画框显示为黄色
   虚线。函数实例 surface 同样适用（纯视图态，不动脚本）。
+- **Motif 窗口菜单**：surface 标题条 `▾`（或最小化图标右键）→
+  聚焦窗口（相机适配）/ 最小化为图标 / 移动到工作区 1–4 / 关闭窗口。
+- **工作区重命名**：Topbar 工作区按钮双击改名（存 bundle）。
+- **桌面图标排列**：HUD `▦` 把当前工作区最小化窗口按 120px 屏幕
+  间距网格排到可视区左上（按缩放换算世界步长，图标不重叠）。
 - bundle 持久化：`world.workspaces[{id,name,camera}]`、
   `world.activeWorkspace`、`surfaces[path].ws/collapsed`；旧
   `world.camera` 自动迁移为工作区 1 相机。

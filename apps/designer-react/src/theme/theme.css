@@ -388,6 +388,23 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .surface-icon.on { border-color: #7aa7d8; box-shadow: 0 0 0 2px rgba(122, 167, 216, 0.45); }
 .surface-icon .si-glyph { font-size: 1.9em; opacity: 0.9; line-height: 1; }
 .surface-icon .si-label { max-width: 92%; overflow: hidden; text-overflow: ellipsis; }
+/* Motif 窗口菜单 */
+.menu-backdrop { position: fixed; inset: 0; z-index: 55; }
+.surface-menu {
+  position: fixed; z-index: 60; width: 220px; max-height: 320px; overflow: auto;
+  background: var(--panel); border: 1px solid var(--border-strong);
+  border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); padding: 4px;
+}
+.surface-menu button {
+  display: flex; width: 100%; padding: 5px 8px; border-radius: 5px;
+  text-align: left; font-size: 11px; color: var(--text);
+}
+.surface-menu button:hover { background: var(--hover); }
+.surface-menu .sm-title { padding: 4px 8px; font-size: 10px; color: var(--muted); font-family: var(--mono); }
+.surface-menu .sm-sep { height: 1px; background: var(--border); margin: 4px 2px; }
+.surface-menu .sm-label { padding: 2px 8px; font-size: 9px; color: var(--muted); }
+.surface-menu .sm-ws.on { color: #2b6cb8; font-weight: 600; }
+.surface-menu .danger { color: #a3342d; }
 /* HUD：缩放/适配（避开右/底浮动 dock） */
 .stage-hud {
   position: absolute;

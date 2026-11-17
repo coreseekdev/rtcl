@@ -11,6 +11,7 @@ import {
   getModel,
   getBundle,
   loadBundleJson,
+  renameWorkspace,
   setActiveWorkspace,
   setChromeOpacity,
   undo,
@@ -65,6 +66,10 @@ export function Topbar() {
               className={'ws-btn' + (ws.id === world.activeWorkspace ? ' on' : '')}
               title={ws.name}
               onClick={() => setActiveWorkspace(ws.id)}
+              onDoubleClick={() => {
+                const name = window.prompt('工作区名称', ws.name);
+                if (name) renameWorkspace(ws.id, name);
+              }}
             >
               {ws.id + 1}
             </button>

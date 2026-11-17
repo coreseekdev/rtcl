@@ -20,9 +20,12 @@ import {
   zoomAt,
 } from '@/core/world';
 import {
+  arrangeSurfaceIcons,
   attachProjection,
+  deletePath,
   detachProjection,
   editProp,
+  focusSurface,
   getState,
   hasSavedBundle,
   insertAt,
@@ -31,6 +34,7 @@ import {
   setCamera,
   setFrame,
   setSurfaceCollapsed,
+  setSurfaceWorkspace,
   setViewport,
   treeDrop,
   useDesigner,
@@ -57,6 +61,7 @@ export function CanvasView() {
   const suppressClickRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [panning, setPanning] = useState(false);
+  const [menu, setMenu] = useState<{ path: string; x: number; y: number } | null>(null);
   const [vpSize, setVpSize] = useState({ w: 0, h: 0 });
 
   const ir = useDesigner((s) => s.ir);
@@ -670,6 +675,14 @@ export function CanvasView() {
                   title="CDE 窗口图标：双击恢复"
                   onPointerDown={(e) => startSurfaceDrag(e, w.path)}
                   onDoubleClick={() => setSurfaceCollapsed(w.path, false)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMenu({
+                      path: w.path,
+                      x: Math.min(e.clientX, window.innerWidth - 240),
+                      y: Math.min(e.clientY, window.innerHeight - 300),
+                    });
+                  }}
                 >
                   <span className="si-glyph">▣</span>
                   <span className="si-label">{title || w.path}</span>
@@ -695,6 +708,22 @@ export function CanvasView() {
               >
                 <span className="sfh-path">{w.path}</span>
                 <span className="sfh-title">{title || '未命名'}</span>
+                <button
+                  className="sfh-btn"
+                  title="窗口菜单（聚焦/最小化/工作区/关闭）"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const r = (e.currentTarget.closest('.surface-frame-head') as HTMLElement).getBoundingClientRect();
+                    setMenu({
+                      path: w.path,
+                      x: Math.min(r.left, window.innerWidth - 240),
+                      y: r.bottom + 4,
+                    });
+                  }}
+                >
+                  ▾
+                </button>
                 <button
                   className="sfh-btn"
                   title="最小化为桌面图标"
@@ -723,6 +752,61 @@ export function CanvasView() {
         </div>
       </div>
 
+      {menu && (
+        <>
+          <div className="menu-backdrop" onPointerDown={() => setMenu(null)} />
+          <div
+            className="surface-menu"
+            style={{ left: menu.x, top: menu.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="sm-title">{menu.path}</div>
+            <button
+              onClick={() => {
+                focusSurface(menu.path);
+                setMenu(null);
+              }}
+            >
+              聚焦窗口
+            </button>
+            <button
+              onClick={() => {
+                setSurfaceCollapsed(menu.path, true);
+                setMenu(null);
+              }}
+            >
+              最小化为图标
+            </button>
+            <div className="sm-sep" />
+            <div className="sm-label">移动到工作区</div>
+            {world.workspaces.map((ws) => (
+              <button
+                key={ws.id}
+                className={
+                  (world.surfaces[menu.path]?.ws ?? 0) === ws.id ? 'sm-ws on' : 'sm-ws'
+                }
+                onClick={() => {
+                  setSurfaceWorkspace(menu.path, ws.id);
+                  setMenu(null);
+                }}
+              >
+                {ws.name}
+              </button>
+            ))}
+            <div className="sm-sep" />
+            <button
+              className="danger"
+              onClick={() => {
+                deletePath(menu.path);
+                setMenu(null);
+              }}
+            >
+              关闭窗口
+            </button>
+          </div>
+        </>
+      )}
+
       <div className="stage-hud">
         <button onClick={() => zoomBy(1 / 1.2)} title="缩小">
           −
@@ -733,6 +817,9 @@ export function CanvasView() {
         </button>
         <button onClick={fitContent} title="适配内容">
           ⤢
+        </button>
+        <button onClick={arrangeSurfaceIcons} title="排列最小化窗口图标（CDE 桌面）">
+          ▦
         </button>
         <button onClick={resetZoom} title="100%">
           1:1

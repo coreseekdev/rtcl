@@ -322,6 +322,77 @@ export function setSurfaceCollapsed(path: string, collapsed: boolean) {
   setFrame(path, { collapsed });
 }
 
+/** 工作区重命名（CDE 桌面标签）。 */
+export function renameWorkspace(id: number, name: string) {
+  const n = name.trim();
+  if (!n) return;
+  world = {
+    ...world,
+    workspaces: world.workspaces.map((ws) => (ws.id === id ? { ...ws, name: n } : ws)),
+  };
+  bump();
+  schedulePersist();
+}
+
+/** 聚焦窗口：相机缩放到该 surface（CDE window menu「Maximize」的视图侧）。 */
+export function focusSurface(path: string) {
+  const top = path.match(/^\.[^.]+/)?.[0];
+  if (!top) return;
+  const f = world.surfaces[top];
+  if (!f) return;
+  const ws = f.ws ?? 0;
+  if (ws !== world.activeWorkspace) setActiveWorkspace(ws);
+  const vp = viewport;
+  if (!vp.w || !vp.h) return;
+  const z = clampZoom(Math.min((vp.w - 96) / Math.max(f.w, 1), (vp.h - 96) / Math.max(f.h, 1)));
+  setCamera({
+    zoom: z,
+    x: vp.w / 2 - (f.x + f.w / 2) * z,
+    y: vp.h / 2 - (f.y + f.h / 2) * z,
+  });
+}
+
+/** 删除任意组件/surface（窗口菜单「关闭」）。 */
+export function deletePath(path: string) {
+  const r = dispatch('widget.delete', { path });
+  flash(r.ok ? `已关闭 ${path}` : `关闭失败：${r.error}`);
+}
+
+/** CDE 桌面图标自动排列：当前工作区最小化窗口按网格排到可视区左上。 */
+export function arrangeSurfaceIcons() {
+  const active = world.activeWorkspace;
+  const collapsed = Object.entries(world.surfaces).filter(
+    ([, f]) => (f.ws ?? 0) === active && f.collapsed,
+  );
+  if (!collapsed.length) {
+    flash('当前工作区没有最小化窗口');
+    return;
+  }
+  const left = chrome.left.collapsed ? 64 : chrome.left.width;
+  const origin = {
+    x: (left + 24 - world.camera.x) / world.camera.zoom,
+    y: (48 + 24 - world.camera.y) / world.camera.zoom,
+  };
+  // 图标是屏幕恒定 96px：网格步长按当前缩放换算，保证 120px 屏幕间距
+  const cell = 120 / world.camera.zoom;
+  const cols = Math.max(1, Math.floor((viewport.w - left - 48) / 120));
+  const surfaces = { ...world.surfaces };
+  collapsed.forEach(([p, f], i) => {
+    surfaces[p] = normalizeFrame(
+      {
+        ...f,
+        x: origin.x + (i % cols) * cell,
+        y: origin.y + Math.floor(i / cols) * cell,
+      },
+      world.grid,
+    );
+  });
+  world = { ...world, surfaces };
+  bump();
+  schedulePersist();
+  flash(`已排列 ${collapsed.length} 个窗口图标`);
+}
+
 export function setFrame(path: string, patch: Partial<SurfaceFrame>) {
   const cur = world.surfaces[path] ?? { x: 0, y: 0, w: 480, h: 480 };
   world = {

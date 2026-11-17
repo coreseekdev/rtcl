@@ -70,49 +70,36 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 }
 .stage-scroll { position: absolute; inset: 0; overflow: hidden; }
 
-/* 浮动 dock：容器不拦截画布事件，只有 tool 本体可交互 */
-.dock {
-  position: absolute; z-index: 20;
-  display: flex; flex-direction: column; gap: 8px;
-  pointer-events: none;
-}
-.dock > * { pointer-events: auto; }
-.dock-left {
-  left: 8px; top: calc(var(--shell-topbar, 48px) + 8px);
-  bottom: var(--dock-bottom-offset, 8px);
-}
-.dock-right {
-  right: 8px; top: calc(var(--shell-topbar, 48px) + 8px);
-  bottom: var(--dock-bottom-offset, 8px);
-}
-.dock-bottom {
-  left: 8px; right: 8px; bottom: 8px;
-  height: var(--bottom-dock, 224px);
-  flex-direction: row;
-}
-/* 折叠：底部 tool 缩为居中 64×64 图标 */
-.dock-bottom.collapsed {
-  left: 50%; right: auto; transform: translateX(-50%);
-  width: 64px; height: 64px;
-}
-
-/* tool 卡片（左/右/底通用） */
-.tool-panel { flex: 1; min-height: 0; }
+/* 浮动工具窗口（CDE）：绝对定位，可拖动 / 八向缩放 / 折叠为图标 */
+.tool-panel { position: absolute; overflow: hidden; }
 .tool-title {
   display: flex; align-items: center; justify-content: space-between;
   height: 30px; padding: 0 4px 0 10px; flex: none;
   border-bottom: 1px solid var(--border);
   font-size: 11px; color: var(--muted);
+  cursor: move; user-select: none;
 }
 .tool-title .lbl { display: flex; align-items: center; gap: 6px; }
-.minimap-tool { flex: 0 0 auto; }
-.inspector-tool { flex: 1; min-height: 0; }
+.tool-content { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.tool-panel .minimap-body { flex: 1; height: auto; min-height: 60px; margin: 6px; }
 .tool-icon {
-  width: 64px; height: 64px; flex: none;
+  position: absolute; width: 64px; height: 64px;
   align-items: center; justify-content: center; gap: 5px;
   font-size: 10px; color: var(--muted);
+  cursor: grab; user-select: none;
 }
+.tool-icon:active { cursor: grabbing; }
 .tool-icon:hover { background: var(--hover); color: var(--text); }
+/* 窗口 resize 手柄（面板内侧，避免被 overflow 裁掉） */
+.tool-resize { position: absolute; z-index: 4; }
+.tool-resize.n { top: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.tool-resize.s { bottom: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.tool-resize.e { right: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.tool-resize.w { left: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.tool-resize.nw { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+.tool-resize.ne { top: 0; right: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+.tool-resize.sw { bottom: 0; left: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+.tool-resize.se { bottom: 0; right: 0; width: 10px; height: 10px; cursor: nwse-resize; }
 .panel {
   /* 工具面板透明度（CDE 式可调；文字保持不透明） */
   background: color-mix(in srgb, var(--panel) calc(var(--chrome-alpha, 1) * 100%), transparent);
@@ -141,24 +128,6 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
   display: grid; place-items: center; color: var(--muted);
 }
 .seg-collapse:hover { background: var(--hover); color: var(--text); }
-
-/* 浮动 dock 分隔条（拖拽调整；Alt 细档） */
-.splitter { position: absolute; z-index: 25; background: transparent; }
-.splitter:hover, .splitter:active { background: rgba(43, 108, 184, 0.22); }
-.splitter.left {
-  top: calc(var(--shell-topbar, 48px) + 8px); bottom: var(--dock-bottom-offset, 8px);
-  left: calc(8px + var(--left-dock, 320px) - 3px); width: 6px; cursor: col-resize;
-}
-.splitter.right {
-  top: calc(var(--shell-topbar, 48px) + 8px); bottom: var(--dock-bottom-offset, 8px);
-  right: calc(8px + var(--right-dock, 192px) - 3px); width: 6px; cursor: col-resize;
-}
-.splitter.bottom {
-  left: calc(8px + var(--left-dock, 320px) + 8px);
-  right: calc(8px + var(--right-dock, 192px) + 8px);
-  height: 6px;
-  bottom: calc(8px + var(--bottom-dock, 224px) - 3px); cursor: row-resize;
-}
 
 /* 顶栏 */
 .topbar {
@@ -408,9 +377,9 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 /* HUD：缩放/适配（避开右/底浮动 dock） */
 .stage-hud {
   position: absolute;
-  right: calc(var(--right-dock, 192px) + 16px);
-  bottom: var(--hud-bottom, 16px);
-  z-index: 12;
+  right: 16px;
+  bottom: 16px;
+  z-index: 25;
   display: flex; gap: 4px; align-items: center;
   background: rgba(30, 33, 30, 0.86); color: #dfe3dd;
   border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px;

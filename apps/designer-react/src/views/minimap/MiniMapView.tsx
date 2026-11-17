@@ -1,12 +1,7 @@
-// views/minimap/MiniMapView.tsx —— 鸟瞰图 tool（右 dock，与属性监视器平级）
-//
-// CDE 工具面板语义：独立标题栏 + 折叠按钮；内容为世界画框缩略图 +
-// 当前视口框，点击/拖拽定位相机。折叠由 RightDock 渲染 64×64 图标。
-
+// views/minimap/MiniMapView.tsx —— 鸟瞰图 tool 内容（窗口外壳由 ToolWindow 提供）
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Map as MapIcon } from 'lucide-react';
 import { contentBounds, screenToWorld } from '@/core/world';
-import { getState, setCamera, toggleToolCollapsed, useDesigner } from '@/store/designer-store';
+import { getState, setCamera, useDesigner } from '@/store/designer-store';
 
 export function MiniMapView() {
   const world = useDesigner((s) => s.world);
@@ -85,38 +80,27 @@ export function MiniMapView() {
   };
 
   return (
-    <section className="panel tool-panel minimap-tool">
-      <div className="tool-title">
-        <span className="lbl">
-          <MapIcon size={13} />
-          鸟瞰图
-        </span>
-        <button className="panel-collapse" title="收起为 64×64 图标" onClick={() => toggleToolCollapsed('minimap')}>
-          ›
-        </button>
-      </div>
-      <div className="minimap-body" ref={bodyRef} title="点击/拖拽定位画布" onPointerDown={onPointerDown}>
-        {b ? (
-          <>
-            {Object.entries(activeFrames).map(([path, f]) => (
-              <div
-                key={path}
-                className={'mm-frame' + (selected === path ? ' on' : '') + (f.collapsed ? ' ic' : '')}
-                title={f.collapsed ? `${path}（已最小化）` : path}
-                style={{
-                  left: ox + f.x * s,
-                  top: oy + f.y * s,
-                  width: Math.max(1, f.w * s),
-                  height: Math.max(1, f.h * s),
-                }}
-              />
-            ))}
-            {view && <div className="mm-view" style={view} />}
-          </>
-        ) : (
-          <div className="mm-empty">画布为空</div>
-        )}
-      </div>
-    </section>
+    <div className="minimap-body" ref={bodyRef} title="点击/拖拽定位画布" onPointerDown={onPointerDown}>
+      {b ? (
+        <>
+          {Object.entries(activeFrames).map(([path, f]) => (
+            <div
+              key={path}
+              className={'mm-frame' + (selected === path ? ' on' : '') + (f.collapsed ? ' ic' : '')}
+              title={f.collapsed ? `${path}（已最小化）` : path}
+              style={{
+                left: ox + f.x * s,
+                top: oy + f.y * s,
+                width: Math.max(1, f.w * s),
+                height: Math.max(1, f.h * s),
+              }}
+            />
+          ))}
+          {view && <div className="mm-view" style={view} />}
+        </>
+      ) : (
+        <div className="mm-empty">画布为空</div>
+      )}
+    </div>
   );
 }

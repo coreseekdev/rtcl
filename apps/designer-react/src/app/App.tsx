@@ -6,9 +6,7 @@ import { boot, useDesigner, deleteSelected, undo, redo, cancelInsert } from '@/s
 import { SHELL_CONFIG, shellCssVars } from './shell.config';
 import { Topbar } from './shell/Topbar';
 import { CenterStage } from './shell/CenterStage';
-import { RightDock } from './shell/RightPanel';
-import { LeftDock, BottomDock } from './shell/Docks';
-import { Splitter } from './shell/Splitter';
+import { Tools } from './shell/Tools';
 
 export default function App() {
   const status = useDesigner((s) => s.status);
@@ -50,12 +48,7 @@ export default function App() {
       {/* World 画布铺满全屏；以下 chrome 全部浮在画布之上 */}
       <CenterStage />
       <Topbar />
-      <LeftDock />
-      <RightDock />
-      <BottomDock />
-      <Splitter which="left" />
-      <Splitter which="right" />
-      <Splitter which="bottom" />
+      <Tools />
       {insertKind && (
         <div className="insert-banner">插入 {insertKind}：点画布容器或对象树容器行（Esc 取消）</div>
       )}

@@ -46,21 +46,31 @@ export interface WorldState {
   surfaces: Record<string, SurfaceFrame>;
 }
 
-export interface ToolState {
+/** CDE 浮动工具窗口：屏幕坐标 + 尺寸；折叠时收为 64×64 图标 */
+export interface ToolWindowState {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
   collapsed: boolean;
+  /** 折叠图标的屏幕位置（与窗口位置独立，可拖动） */
+  iconX: number;
+  iconY: number;
+  /** 叠放次序（点击窗口置顶） */
+  z: number;
 }
 
+export type ToolKey = 'left' | 'minimap' | 'inspector' | 'bottom';
+
 export interface ChromeState {
-  /** 左 dock：结构/组件/脚本 tool（含 tab） */
-  left: { width: number; collapsed: boolean; activeTab: string };
-  /** 右 dock 宽度（鸟瞰图 + 属性监视器两个平级 tool 共用） */
-  right: { width: number };
-  /** 鸟瞰图 tool（与属性监视器平级，各自独立折叠） */
-  minimap: ToolState;
+  /** 结构/组件/脚本 tool */
+  left: ToolWindowState & { activeTab: string };
+  /** 鸟瞰图 tool（与属性监视器平级） */
+  minimap: ToolWindowState;
   /** 属性监视器 tool */
-  inspector: ToolState;
-  /** 底 dock：代码/布局/连线 tool */
-  bottom: { height: number; collapsed: boolean; activeTab: string };
+  inspector: ToolWindowState;
+  /** 代码/布局/连线 tool */
+  bottom: ToolWindowState & { activeTab: string };
   /** 工具面板背景不透明度（0.5–1，CDE 式可调） */
   opacity: number;
 }
@@ -81,15 +91,42 @@ export const MAX_ZOOM = 4;
 export const FRAME_GAP = 24;
 /** CDE 默认 4 个虚拟工作区 */
 export const WORKSPACE_COUNT = 4;
+/** 工具窗口/图标最小尺寸 */
+export const MIN_TOOL_W = 160;
+export const MIN_TOOL_H = 96;
+export const TOOL_ICON = 64;
 
-export const DEFAULT_CHROME: ChromeState = {
-  left: { width: 320, collapsed: false, activeTab: 'tree' },
-  right: { width: 192 },
-  minimap: { collapsed: false },
-  inspector: { collapsed: false },
-  bottom: { height: 224, collapsed: false, activeTab: 'code' },
-  opacity: 1,
-};
+/** 默认工具窗口布局（CDE：左工具、右上鸟瞰、右下监视器、底部代码） */
+export function defaultChrome(vw = 1280, vh = 720): ChromeState {
+  const rightW = 192;
+  const rightX = Math.max(8, vw - rightW - 8);
+  const leftH = Math.max(MIN_TOOL_H, Math.min(600, vh - 64));
+  const bottomH = 224;
+  const bottomY = Math.max(64, vh - bottomH - 8);
+  return {
+    left: {
+      x: 8, y: 56, w: 320, h: leftH,
+      collapsed: false, iconX: 8, iconY: 56, z: 10,
+      activeTab: 'tree',
+    },
+    minimap: {
+      x: rightX, y: 56, w: rightW, h: 170,
+      collapsed: false, iconX: rightX, iconY: 56, z: 11,
+    },
+    inspector: {
+      x: rightX, y: 234, w: rightW, h: Math.max(200, Math.min(480, vh - 242)),
+      collapsed: false, iconX: rightX, iconY: 128, z: 12,
+    },
+    bottom: {
+      x: 8, y: bottomY, w: Math.max(320, vw - 16), h: bottomH,
+      collapsed: false, iconX: Math.round(vw / 2 - TOOL_ICON / 2), iconY: Math.max(56, vh - TOOL_ICON - 8), z: 13,
+      activeTab: 'code',
+    },
+    opacity: 1,
+  };
+}
+
+export const DEFAULT_CHROME: ChromeState = defaultChrome();
 
 function defaultWorkspaces(): Workspace[] {
   return Array.from({ length: WORKSPACE_COUNT }, (_, i) => ({
@@ -228,46 +265,63 @@ function sanitizeFrames(raw: unknown, grid: number): Record<string, SurfaceFrame
   return out;
 }
 
+function sanitizeTool(
+  raw: unknown,
+  base: ToolWindowState,
+  legacy: Record<string, unknown> = {},
+): ToolWindowState {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const x = num(o.x, num(legacy.x, base.x));
+  const y = num(o.y, num(legacy.y, base.y));
+  const w = Math.min(1600, Math.max(MIN_TOOL_W, num(o.w, num(o.width, num(legacy.width, base.w)))));
+  const h = Math.min(1200, Math.max(MIN_TOOL_H, num(o.h, num(o.height, num(legacy.height, base.h)))));
+  const collapsed =
+    typeof o.collapsed === 'boolean'
+      ? o.collapsed
+      : typeof legacy.collapsed === 'boolean'
+        ? legacy.collapsed
+        : base.collapsed;
+  return {
+    x,
+    y,
+    w,
+    h,
+    collapsed,
+    // 旧 bundle 无 iconX/Y：用默认图标位置（不是窗口 x/y）
+    iconX: num(o.iconX, num(legacy.iconX, base.iconX)),
+    iconY: num(o.iconY, num(legacy.iconY, base.iconY)),
+    z: num(o.z, base.z),
+  };
+}
+
 function sanitizeChrome(raw: unknown): ChromeState {
-  const base = DEFAULT_CHROME;
-  if (!raw || typeof raw !== 'object') {
-    return {
-      left: { ...base.left },
-      right: { ...base.right },
-      minimap: { ...base.minimap },
-      inspector: { ...base.inspector },
-      bottom: { ...base.bottom },
-      opacity: base.opacity,
-    };
-  }
+  const base = defaultChrome();
+  if (!raw || typeof raw !== 'object') return base;
   const r = raw as Record<string, unknown>;
   const left = (r.left ?? {}) as Record<string, unknown>;
   const right = (r.right ?? {}) as Record<string, unknown>;
   const bottom = (r.bottom ?? {}) as Record<string, unknown>;
   const minimapRaw = (r.minimap ?? {}) as Record<string, unknown>;
   const inspectorRaw = (r.inspector ?? {}) as Record<string, unknown>;
-  // 迁移：旧版 right.collapsed 表示整栏收起 → 两个 tool 都收起；
-  // 旧版 right.minimapCollapsed 表示栏内鸟瞰图收起。
+  // 迁移：旧 right.collapsed 表示整栏收起 → 两个 tool 都收起；
+  // 旧 right.minimapCollapsed 表示栏内鸟瞰图收起。
   const legacyRightCollapsed = right.collapsed === true;
   const boolOr = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
+  const leftTool = sanitizeTool(left, base.left, left);
+  const bottomTool = sanitizeTool(bottom, base.bottom, bottom);
   return {
     left: {
-      width: Math.min(600, Math.max(160, num(left.width, base.left.width))),
-      collapsed: left.collapsed === true,
+      ...leftTool,
       activeTab: typeof left.activeTab === 'string' ? left.activeTab : base.left.activeTab,
     },
-    right: {
-      width: Math.min(520, Math.max(160, num(right.width, base.right.width))),
-    },
-    minimap: {
+    minimap: sanitizeTool(minimapRaw, base.minimap, {
       collapsed: boolOr(minimapRaw.collapsed, boolOr(right.minimapCollapsed, legacyRightCollapsed)),
-    },
-    inspector: {
+    }),
+    inspector: sanitizeTool(inspectorRaw, base.inspector, {
       collapsed: boolOr(inspectorRaw.collapsed, legacyRightCollapsed),
-    },
+    }),
     bottom: {
-      height: Math.min(560, Math.max(96, num(bottom.height, base.bottom.height))),
-      collapsed: bottom.collapsed === true,
+      ...bottomTool,
       activeTab: typeof bottom.activeTab === 'string' ? bottom.activeTab : base.bottom.activeTab,
     },
     opacity: Math.min(1, Math.max(0.5, num(r.opacity, base.opacity))),

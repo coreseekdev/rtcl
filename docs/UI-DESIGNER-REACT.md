@@ -254,19 +254,18 @@ Chrome 152 无 `drawElement`，故不引入依赖，保留渲染器替换位）�
   保留用户已存尺寸。
 
 **Chrome 布局**（`app/shell/*`）：World 画布**铺满全屏**（`.center`
-inset 0），Topbar 与所有 tool 都浮在画布上（dock 容器 pointer-events:
-none，仅 tool 本体可交互）。左 dock = 结构/组件/脚本 tool；右 dock =
-**鸟瞰图 + 属性监视器两个平级 tool**（各自标题栏/折叠，互不嵌套）；
-底 dock = 代码/布局/连线 tool。任一 tool 折叠即渲染 **64×64 图标
-瓦片**（icon + 标签；底部居中、左右 dock 顶部），不是 rail 条；dock
-宽/高/折叠态/透明度全部进 bundle.chrome，刷新恢复。工具面板透明度
-50–100%（Topbar「面板」滑杆），背景 color-mix 半透明、文字不透明，
-画布从面板后透出。分隔条拖拽（32px 吸附，Alt 16px）；HUD 与画布
-标签按 dock 尺寸自动避让。Topbar 48px 固定，Agent 按钮显示
-ready/loading/error 状态点，点击复制 Agent 词表。
+inset 0），Topbar 与所有 tool 都是**浮动窗口**（绝对定位，可互相重叠）。
+四个 tool：结构/组件/脚本、鸟瞰图、属性监视器（后两者平级）、
+代码/布局/连线。每个窗口：标题栏拖动移动、八向手柄 resize（min
+160×96，clamp 在视口内）、点击置顶（z 序）、折叠为 **64×64 图标**；
+图标可自由拖动（CDE 桌面图标），单击展开到图标位置，窗口尺寸记忆。
+几何/折叠态/图标位置/z 全部存 `bundle.chrome`，刷新恢复；模板菜单
+「重置工具窗口布局」按当前视口恢复 CDE 默认排布。工具面板透明度
+50–100%（Topbar「面板」滑杆），画布从面板后透出。Topbar 48px 固定，
+Agent 按钮显示 ready/loading/error 状态点，点击复制 Agent 词表。
 
 **测试**：`core/__tests__/world.test.ts`（snap/normalize/对账/包围盒/
-相机互逆/zoomAt/bundle 容错与迁移/序列化），共 28 例全绿。
+相机互逆/zoomAt/bundle 容错与迁移/序列化），共 32 例全绿。
 
 ## 12. CDE 工作区与窗口图标化（2026-11-17 补）
 

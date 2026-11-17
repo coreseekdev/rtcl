@@ -12,6 +12,7 @@ import {
   getBundle,
   loadBundleJson,
   renameWorkspace,
+  resetLayout,
   setActiveWorkspace,
   setChromeOpacity,
   undo,
@@ -188,6 +189,16 @@ export function Topbar() {
                 导入 bundle.json…
               </button>
               <div className="my-1 border-t border-border" />
+              <button
+                className="rounded-md px-2.5 py-1.5 text-left text-[11px] hover:bg-hover"
+                onClick={() => {
+                  setTplOpen(false);
+                  resetLayout();
+                  flash('已重置工具窗口布局（CDE 默认排布）');
+                }}
+              >
+                重置工具窗口布局
+              </button>
               <button
                 className="rounded-md px-2.5 py-1.5 text-left text-[11px] hover:bg-hover"
                 onClick={() => {

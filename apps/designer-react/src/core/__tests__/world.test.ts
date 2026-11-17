@@ -76,7 +76,7 @@ describe('bundle.json', () => {
     expect(b.world.grid).toBe(8);
     expect(b.world.workspaces).toHaveLength(4);
     expect(b.world.activeWorkspace).toBe(0);
-    expect(b.chrome.left.width).toBe(320);
+    expect(b.chrome.left.w).toBe(320);
     expect(b.script).toBe('');
   });
 
@@ -131,8 +131,8 @@ describe('bundle.json', () => {
     );
     expect(b.world.camera.zoom).toBe(4); // clamp
     expect(b.world.surfaces['.s']).toEqual({ x: 0, y: 8, w: 104, h: 104 });
-    expect(b.chrome.left.width).toBe(600); // clamp
-    expect(b.chrome.bottom.height).toBe(224);
+    expect(b.chrome.left.w).toBe(1600); // clamp
+    expect(b.chrome.bottom.h).toBe(224);
     expect(b.chrome.minimap.collapsed).toBe(false);
     expect(b.chrome.inspector.collapsed).toBe(false);
     expect(b.chrome.opacity).toBe(1); // 默认
@@ -147,7 +147,6 @@ describe('bundle.json', () => {
 
   it('parseBundle：旧 right.collapsed 迁移为鸟瞰图/监视器双收起', () => {
     const b = parseBundle(JSON.stringify({ chrome: { right: { collapsed: true, width: 200 } } }));
-    expect(b.chrome.right.width).toBe(200);
     expect(b.chrome.minimap.collapsed).toBe(true);
     expect(b.chrome.inspector.collapsed).toBe(true);
   });

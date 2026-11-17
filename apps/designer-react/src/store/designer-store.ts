@@ -12,7 +12,11 @@ import { buildAgentPrompt } from '@/core/prompt';
 import { parentPath } from '@/core/ir-parse';
 import {
   DEFAULT_CHROME,
+  MIN_TOOL_H,
+  MIN_TOOL_W,
+  TOOL_ICON,
   clampZoom,
+  defaultChrome,
   defaultWorld,
   normalizeFrame,
   parseBundle,
@@ -22,6 +26,8 @@ import {
   type Camera,
   type ChromeState,
   type SurfaceFrame,
+  type ToolKey,
+  type ToolWindowState,
   type WorldState,
 } from '@/core/world';
 import type { ModelView } from '@/core/model';
@@ -121,7 +127,6 @@ let bus: CommandBus | null = null;
 let world: WorldState = defaultWorld();
 let chrome: ChromeState = {
   left: { ...DEFAULT_CHROME.left },
-  right: { ...DEFAULT_CHROME.right },
   minimap: { ...DEFAULT_CHROME.minimap },
   inspector: { ...DEFAULT_CHROME.inspector },
   bottom: { ...DEFAULT_CHROME.bottom },
@@ -368,7 +373,8 @@ export function arrangeSurfaceIcons() {
     flash('当前工作区没有最小化窗口');
     return;
   }
-  const left = chrome.left.collapsed ? 64 : chrome.left.width;
+  const leftTool = chrome.left;
+  const left = leftTool.collapsed ? leftTool.iconX + TOOL_ICON : leftTool.x + leftTool.w;
   const origin = {
     x: (left + 24 - world.camera.x) / world.camera.zoom,
     y: (48 + 24 - world.camera.y) / world.camera.zoom,
@@ -409,27 +415,76 @@ export function setFrames(next: Record<string, SurfaceFrame>) {
   schedulePersist();
 }
 
-const CHROME_LIMITS = {
-  left: [160, 600],
-  right: [160, 520],
-  bottom: [96, 560],
-} as const;
+const clampNum = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-export function setChromeSize(which: 'left' | 'right' | 'bottom', size: number) {
-  const [lo, hi] = CHROME_LIMITS[which];
-  const v = Math.min(hi, Math.max(lo, Math.round(size)));
-  if (which === 'left') chrome = { ...chrome, left: { ...chrome.left, width: v } };
-  else if (which === 'right') chrome = { ...chrome, right: { ...chrome.right, width: v } };
-  else chrome = { ...chrome, bottom: { ...chrome.bottom, height: v } };
+/** 工具窗口几何（拖动/缩放）：clamp 保证至少 64px 可见。 */
+export function setToolRect(
+  tool: ToolKey,
+  patch: Partial<Pick<ToolWindowState, 'x' | 'y' | 'w' | 'h'>>,
+) {
+  const t = chrome[tool] as ToolWindowState;
+  const vw = viewport.w || 1280;
+  const vh = viewport.h || 720;
+  let w = clampNum(Math.round(patch.w ?? t.w), MIN_TOOL_W, 1600);
+  let h = clampNum(Math.round(patch.h ?? t.h), MIN_TOOL_H, 1200);
+  const x = clampNum(Math.round(patch.x ?? t.x), -(w - TOOL_ICON), vw - TOOL_ICON);
+  const y = clampNum(Math.round(patch.y ?? t.y), 48, vh - 32);
+  // 窗口不超出视口右下（拖到边缘时收缩）
+  w = Math.min(w, Math.max(MIN_TOOL_W, vw - Math.max(0, x) - 8));
+  h = Math.min(h, Math.max(MIN_TOOL_H, vh - Math.max(48, y) - 8));
+  chrome = { ...chrome, [tool]: { ...t, x, y, w, h } } as ChromeState;
+  bump();
+  schedulePersist();
+}
+
+/** 工具折叠/展开：折叠图标落在窗口左上，展开回到图标位置。 */
+export function setToolCollapsed(tool: ToolKey, collapsed: boolean) {
+  const t = chrome[tool] as ToolWindowState;
+  const vw = viewport.w || 1280;
+  const vh = viewport.h || 720;
+  const next: ToolWindowState = collapsed
+    ? { ...t, collapsed: true, iconX: clampNum(t.x, 0, vw - TOOL_ICON), iconY: clampNum(t.y, 48, vh - TOOL_ICON) }
+    : {
+        ...t,
+        collapsed: false,
+        x: clampNum(t.iconX, -(t.w - TOOL_ICON), vw - TOOL_ICON),
+        y: clampNum(t.iconY, 48, vh - 32),
+      };
+  chrome = { ...chrome, [tool]: next } as ChromeState;
+  bump();
+  schedulePersist();
+}
+
+/** 拖动折叠图标（CDE 桌面图标自由摆放）。 */
+export function moveToolIcon(tool: ToolKey, x: number, y: number) {
+  const t = chrome[tool] as ToolWindowState;
+  const vw = viewport.w || 1280;
+  const vh = viewport.h || 720;
+  chrome = {
+    ...chrome,
+    [tool]: {
+      ...t,
+      iconX: clampNum(Math.round(x), 0, vw - TOOL_ICON),
+      iconY: clampNum(Math.round(y), 48, vh - TOOL_ICON),
+    },
+  } as ChromeState;
+  bump();
+  schedulePersist();
+}
+
+/** 点击工具窗口置顶（CDE 窗口 raise）。 */
+export function raiseTool(tool: ToolKey) {
+  const keys: ToolKey[] = ['left', 'minimap', 'inspector', 'bottom'];
+  const max = Math.max(...keys.map((k) => chrome[k].z));
+  const t = chrome[tool] as ToolWindowState;
+  if (t.z >= max) return;
+  chrome = { ...chrome, [tool]: { ...t, z: max + 1 } } as ChromeState;
   bump();
   schedulePersist();
 }
 
 export function toggleChromeCollapsed(which: 'left' | 'bottom') {
-  if (which === 'left') chrome = { ...chrome, left: { ...chrome.left, collapsed: !chrome.left.collapsed } };
-  else chrome = { ...chrome, bottom: { ...chrome.bottom, collapsed: !chrome.bottom.collapsed } };
-  bump();
-  schedulePersist();
+  toggleToolCollapsed(which);
 }
 
 export function setChromeTab(which: 'left' | 'bottom', tab: string) {
@@ -446,18 +501,45 @@ export function setChromeOpacity(v: number) {
   schedulePersist();
 }
 
-/** 右 dock 的独立 tool 折叠（鸟瞰图 / 属性监视器平级）。 */
-export function toggleToolCollapsed(tool: 'minimap' | 'inspector') {
-  chrome = { ...chrome, [tool]: { collapsed: !chrome[tool].collapsed } };
+/** 工具折叠切换（鸟瞰图/属性监视器/左/底通用）。 */
+export function toggleToolCollapsed(tool: ToolKey) {
+  setToolCollapsed(tool, !chrome[tool].collapsed);
+}
+
+/** 重置工具布局到当前视口（CDE 默认排布）。 */
+export function resetLayout(w?: number, h?: number) {
+  chrome = defaultChrome(w || viewport.w || 1280, h || viewport.h || 720);
   bump();
   schedulePersist();
 }
 
-/** 画布视口尺寸（minimap 视图框 / 键盘平移；不持久化）。 */
+/** 把工具窗口/图标收敛进视口（浏览器变小 / 恢复超大存档时调用）。 */
+export function clampToolsToViewport(w = viewport.w || 1280, h = viewport.h || 720) {
+  const keys: ToolKey[] = ['left', 'minimap', 'inspector', 'bottom'];
+  let changed = false;
+  const next = { ...chrome };
+  for (const k of keys) {
+    const t = chrome[k] as ToolWindowState;
+    const nx = clampNum(t.x, -(t.w - TOOL_ICON), Math.max(0, w - TOOL_ICON));
+    const ny = clampNum(t.y, 48, Math.max(48, h - 32));
+    const nw = Math.min(t.w, Math.max(MIN_TOOL_W, w - Math.max(0, nx) - 8));
+    const nh = Math.min(t.h, Math.max(MIN_TOOL_H, h - Math.max(48, ny) - 8));
+    const nix = clampNum(t.iconX, 0, Math.max(0, w - TOOL_ICON));
+    const niy = clampNum(t.iconY, 48, Math.max(48, h - TOOL_ICON));
+    if (nw !== t.w || nh !== t.h || nx !== t.x || ny !== t.y || nix !== t.iconX || niy !== t.iconY) {
+      (next as Record<string, unknown>)[k] = { ...t, w: nw, h: nh, x: nx, y: ny, iconX: nix, iconY: niy };
+      changed = true;
+    }
+  }
+  if (changed) chrome = next as ChromeState;
+  bump();
+}
+
+/** 画布视口尺寸（minimap 视图框 / 键盘平移 / 工具窗口收敛；不持久化）。 */
 export function setViewport(w: number, h: number) {
   if (viewport.w === w && viewport.h === h) return;
   viewport = { w, h };
-  bump();
+  clampToolsToViewport(w, h);
 }
 
 export function setProjectName(name: string) {
@@ -481,6 +563,7 @@ export function loadBundleJson(raw: string): { ok: boolean; error?: string } {
   const r = dispatch('project.load', { script });
   if (!r.ok) return { ok: false, error: r.error };
   syncWorld();
+  clampToolsToViewport();
   bump();
   persistNow();
   return { ok: true };
@@ -605,7 +688,6 @@ export function resetToDemo() {
   world = defaultWorld();
   chrome = {
     left: { ...DEFAULT_CHROME.left },
-    right: { ...DEFAULT_CHROME.right },
     minimap: { ...DEFAULT_CHROME.minimap },
     inspector: { ...DEFAULT_CHROME.inspector },
     bottom: { ...DEFAULT_CHROME.bottom },
@@ -649,6 +731,7 @@ export async function boot(): Promise<void> {
       r = dispatch('project.load', { script: DEMO_SCRIPT });
     }
     syncWorld();
+    clampToolsToViewport();
     bump();
     persistNow();
     // 只在卸载时落盘：后台标签页的 visibilitychange 会用旧状态覆盖新存档

@@ -1,9 +1,8 @@
-// app/shell/BottomPanel.tsx —— 底 dock 的 tool（代码 | 布局模式 | 事件连线）
-// 折叠由 BottomDock 渲染 64×64 图标。
+// app/shell/BottomPanel.tsx —— 底工具窗口内容（代码 | 布局模式 | 事件连线）
 import { CodeView } from '@/views/code/CodeView';
 import { LayoutView } from '@/views/layout/LayoutView';
 import { WireView } from '@/views/wire/WireView';
-import { setChromeTab, toggleChromeCollapsed, useDesigner } from '@/store/designer-store';
+import { setChromeTab, useDesigner } from '@/store/designer-store';
 
 import { SHELL_CONFIG } from '../shell.config';
 
@@ -13,7 +12,7 @@ export function BottomPanel() {
   const chrome = useDesigner((s) => s.chrome.bottom);
   const tab = TABS.some((t) => t.id === chrome.activeTab) ? chrome.activeTab : TABS[0].id;
   return (
-    <footer className="panel tool-panel bottom-panel">
+    <>
       <div className="tl-head">
         <div className="seg-tabs">
           {TABS.map((t) => (
@@ -26,12 +25,7 @@ export function BottomPanel() {
             </button>
           ))}
         </div>
-        <div className="tl-head-right">
-          <span className="tl-filter">CQRS · R3</span>
-          <button className="panel-collapse" title="收起为 64×64 图标" onClick={() => toggleChromeCollapsed('bottom')}>
-            ⌄
-          </button>
-        </div>
+        <span className="tl-filter">CQRS · R3</span>
       </div>
       <div className="tl-main">
         {tab === 'code' ? (
@@ -42,6 +36,6 @@ export function BottomPanel() {
           </div>
         )}
       </div>
-    </footer>
+    </>
   );
 }

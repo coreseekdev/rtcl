@@ -22,6 +22,7 @@ import {
 import {
   arrangeSurfaceIcons,
   attachProjection,
+  clampToolsToViewport,
   deletePath,
   detachProjection,
   editProp,
@@ -36,6 +37,7 @@ import {
   setSurfaceCollapsed,
   setSurfaceWorkspace,
   setViewport,
+  resetLayout,
   treeDrop,
   useDesigner,
 } from '@/store/designer-store';
@@ -59,6 +61,7 @@ export function CanvasView() {
   const tagRef = useRef<HTMLDivElement>(null);
   const runtimeRef = useRef<Runtime | null>(null);
   const suppressClickRef = useRef(false);
+  const layoutInitRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [panning, setPanning] = useState(false);
   const [menu, setMenu] = useState<{ path: string; x: number; y: number } | null>(null);
@@ -133,6 +136,19 @@ export function CanvasView() {
     setViewport(vp.clientWidth, vp.clientHeight);
     return () => ro.disconnect();
   }, []);
+
+  // 首次无存档：按实际视口放置工具窗口（CDE 默认布局）
+  useEffect(() => {
+    if (!ready || !vpSize.w || !vpSize.h || hasSavedBundle() || layoutInitRef.current) return;
+    layoutInitRef.current = true;
+    resetLayout(vpSize.w, vpSize.h);
+  }, [ready, vpSize.w, vpSize.h]);
+
+  // 恢复的存档可能超出当前视口：收敛工具窗口
+  useEffect(() => {
+    if (!ready || !vpSize.w || !vpSize.h) return;
+    clampToolsToViewport(vpSize.w, vpSize.h);
+  }, [ready, vpSize.w, vpSize.h]);
 
   // 初始化 ui-runtime（挂载一次；StrictMode 双效应复用实例）
   useEffect(() => {

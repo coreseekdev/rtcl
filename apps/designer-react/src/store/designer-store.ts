@@ -301,6 +301,14 @@ export function setCamera(patch: Partial<Camera>) {
   schedulePersist();
 }
 
+/** 画布背景色（世界层，存 bundle.world.bg）。 */
+export function setWorldBg(color: string) {
+  if (!/^#[0-9a-f]{6}$/i.test(color)) return;
+  world = { ...world, bg: color };
+  bump();
+  schedulePersist();
+}
+
 /** 以视口中心缩放（Topbar 缩放条）。 */
 export function zoomBy(factor: number) {
   const vp = viewport;

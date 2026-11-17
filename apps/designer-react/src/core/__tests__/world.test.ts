@@ -76,8 +76,16 @@ describe('bundle.json', () => {
     expect(b.world.grid).toBe(8);
     expect(b.world.workspaces).toHaveLength(4);
     expect(b.world.activeWorkspace).toBe(0);
+    expect(b.world.bg).toBe('#494c47');
     expect(b.chrome.left.w).toBe(320);
     expect(b.script).toBe('');
+  });
+
+  it('parseBundle：画布背景色（hex 校验）', () => {
+    const ok = parseBundle(JSON.stringify({ world: { bg: '#f3f5f2' } }));
+    const bad = parseBundle(JSON.stringify({ world: { bg: 'red' } }));
+    expect(ok.world.bg).toBe('#f3f5f2');
+    expect(bad.world.bg).toBe('#494c47');
   });
 
   it('parseBundle：旧 world.camera 迁移到工作区 1；ws/collapsed 保留', () => {

@@ -14,6 +14,7 @@ import {
   resetLayout,
   setActiveWorkspace,
   setChromeOpacity,
+  setWorldBg,
   zoomBy,
   resetZoom,
   fitContent,
@@ -147,6 +148,22 @@ export function Topbar() {
           <span className={'dot ' + status} />
           Agent
         </button>
+
+        {/* 画布背景色：四个预设方块 + 自定义取色 */}
+        <div className="tb-bg" title="画布背景色">
+          {['#494c47', '#e8eae6', '#f3f5f2', '#3a4654'].map((c) => (
+            <button
+              key={c}
+              className={'tb-bg-swatch' + (world.bg === c ? ' on' : '')}
+              style={{ background: c }}
+              title={c}
+              onClick={() => setWorldBg(c)}
+            />
+          ))}
+          <label className="tb-bg-custom" title="自定义背景色">
+            <input type="color" value={world.bg} onChange={(e) => setWorldBg(e.target.value)} />
+          </label>
+        </div>
 
         {/* 画布缩放条（浅灰按钮，避免看起来像黑色块） */}
         <div className="tb-zoom" title="画布缩放">

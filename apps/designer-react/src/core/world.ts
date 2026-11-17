@@ -38,6 +38,8 @@ export interface Workspace {
 export interface WorldState {
   /** World 网格步长（px）：默认 8，Alt 精调 4 */
   grid: number;
+  /** 画布背景色（hex） */
+  bg: string;
   /** 当前工作区相机（= workspaces[activeWorkspace].camera 的镜像） */
   camera: Camera;
   /** CDE 虚拟工作区（默认 4 个） */
@@ -146,6 +148,7 @@ export function defaultWorld(): WorldState {
   const workspaces = defaultWorkspaces();
   return {
     grid: WORLD_GRID,
+    bg: '#494c47',
     camera: { ...workspaces[0].camera },
     workspaces,
     activeWorkspace: 0,
@@ -394,6 +397,7 @@ export function parseBundle(raw: string | null): Bundle {
       script: typeof o.script === 'string' ? o.script : '',
       world: {
         grid,
+        bg: typeof w.bg === 'string' && /^#[0-9a-f]{6}$/i.test(w.bg) ? w.bg : '#494c47',
         camera: { ...workspaces[active].camera },
         workspaces,
         activeWorkspace: active,

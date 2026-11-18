@@ -335,6 +335,8 @@ export function exportReactFiles(
   // CSS 变量不能带 JSON 引号（会被当作非法颜色 → transparent）
   const cssBg = /^#[0-9a-fA-F]{3,8}$/.test(bg) ? bg : '#494c47';
   const interactions = collectInteractions(model);
+  // 设计稿声明 @undo/@redo → 导出包启用 model 级历史栈
+  const needsHistory = interactions.defs.some((d) => d.key === 'undo' || d.key === 'redo');
   const body = surfaces.map((w) => genNode(w, data, 6, interactions.byPath)).join('\n');
   const used = new Set(model.widgets.map((w) => w.kind));
   const usesCommands = model.widgets.some((w) => {
@@ -435,6 +437,9 @@ createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictM
   const layoutJson = JSON.stringify({ mode, bg: cssBg, frames: liveFrames }, null, 2);
 
   const uiImport = imports.length ? `import { ${imports.join(', ')} } from './components/ui';\n` : '';
+  const dataNames = ['useData', 'resolvePath', 'setModel', 'asLines', 'asRecord', 'asRows'];
+  if (needsHistory) dataNames.push('undo', 'redo');
+  const dataImport = `import { ${dataNames.join(', ')} } from './data';\n`;
   const cmdImport = usesCommands ? `import { runAll } from './commands';\n` : '';
 
   files['src/App.tsx'] =
@@ -442,7 +447,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictM
       ? `// 由 rtcl 设计器导出：画布模式（窗口绝对布局 + wm 运行时）
 // 拖动标题 / 双击最小化 / 双击图标还原 / 右下角缩放 / 点击置顶。
 // 交互脚本 → src/commands.ts（TS 侧实现，与 rtcl/ui 解耦）。
-${uiImport}import { useData, resolvePath, setModel, asLines, asRecord, asRows } from './data';
+${uiImport}${dataImport}
 ${cmdImport}import { Desktop, Window } from './wm';
 
 export default function App() {
@@ -456,7 +461,7 @@ ${winBlocks}
 `
       : `// 由 rtcl 设计器导出（docs/UI-DESIGNER-REACT.md R5）
 // 交互脚本 → src/commands.ts（TS 侧实现，与 rtcl/ui 解耦）。
-${uiImport}import { useData, resolvePath, setModel, asLines, asRecord, asRows } from './data';
+${uiImport}${dataImport}
 ${cmdImport}
 export default function App() {
   const data = useData();
@@ -477,12 +482,19 @@ export const layout = ${layoutJson} as const;
   const scriptMap = interactions.defs
     .map((d) => `  ${JSON.stringify(d.key)}: ${JSON.stringify(d.script)},`)
     .join('\n');
+  // 内置命令：设计稿声明 -command @undo/@redo 即获得 model 级历史栈
+  const builtIn: Record<string, string> = {
+    undo: '    undo();',
+    redo: '    redo();',
+  };
   const handlerEntries = interactions.defs
-    .map((d) => `  ${JSON.stringify(d.key)}: (ctx) => {
-    // 原脚本 ${JSON.stringify(d.script)}（${d.path} ${d.event}）
-    // TODO: 在此实现真实业务（fetch 后端 / 更新本地状态）。
-    console.info('[command] ${d.key}', ctx);
-  },`)
+    .map((d) => {
+      const body = builtIn[d.key]
+        ?? `    // 原脚本 ${JSON.stringify(d.script)}（${d.path} ${d.event}）\n    // TODO: 在此实现真实业务（fetch 后端 / 更新本地状态）。\n    console.info('[command] ${d.key}', ctx);`;
+      return `  ${JSON.stringify(d.key)}: (ctx) => {
+${body}
+  },`;
+    })
     .join('\n');
 
   // 交互命令注册表：Tcl 脚本留在注释里对照，TS 侧实现与 rtcl/ui 解耦
@@ -494,6 +506,7 @@ export const layout = ${layoutJson} as const;
 //   import { setModel } from './data';
 //   setModel('/pods/0', { name: 'api', status: 'Running' });
 // 写后所有 useData() 订阅（Table/Kv/Log/Chart/Tree/Trace/表单）自动重渲染。
+${needsHistory ? "import { undo, redo } from './data';" : '// （本稿未声明 @undo/@redo，无历史栈导入）'}
 export interface CommandCtx {
   /** 触发组件的设计路径（.s.head.refresh）。 */
   path: string;
@@ -554,10 +567,26 @@ export function useData(): Record<string, unknown> {
   return data;
 }
 
-/** 按 /a/b 路径写入数据（命令与表单的 TS 侧数据通道）。 */
+// ── 历史栈（对齐设计器 undo/redo：整份 model 快照，≤50 步）──
+const HISTORY_CAP = 50;
+const undoStack: string[] = [];
+const redoStack: string[] = [];
+let lastSnapshot = JSON.stringify(data);
+
+function restoreSnapshot(snap: string): void {
+  const next = JSON.parse(snap) as Record<string, unknown>;
+  for (const k of Object.keys(data)) delete data[k];
+  Object.assign(data, next);
+  emit();
+}
+
+/** 按 /a/b 路径写入数据（写入前压历史栈；undo/redo 可回滚）。 */
 export function setModel(path: string, value: unknown): void {
   const segs = path.split('/').filter(Boolean);
   if (!segs.length) return;
+  undoStack.push(lastSnapshot);
+  if (undoStack.length > HISTORY_CAP) undoStack.shift();
+  redoStack.length = 0;
   let cur: Record<string, unknown> = data;
   for (let i = 0; i < segs.length - 1; i++) {
     const k = segs[i];
@@ -565,7 +594,35 @@ export function setModel(path: string, value: unknown): void {
     cur = cur[k] as Record<string, unknown>;
   }
   cur[segs[segs.length - 1]] = value;
+  lastSnapshot = JSON.stringify(data);
   emit();
+}
+
+/** 整体替换数据（同样入历史栈）。 */
+export function replaceData(next: Record<string, unknown>): void {
+  undoStack.push(lastSnapshot);
+  if (undoStack.length > HISTORY_CAP) undoStack.shift();
+  redoStack.length = 0;
+  for (const k of Object.keys(data)) delete data[k];
+  Object.assign(data, next);
+  lastSnapshot = JSON.stringify(data);
+  emit();
+}
+
+/** 撤销（回滚到上一份 model 快照）。 */
+export function undo(): void {
+  if (!undoStack.length) return;
+  redoStack.push(lastSnapshot);
+  lastSnapshot = undoStack.pop()!;
+  restoreSnapshot(lastSnapshot);
+}
+
+/** 重做。 */
+export function redo(): void {
+  if (!redoStack.length) return;
+  undoStack.push(lastSnapshot);
+  lastSnapshot = redoStack.pop()!;
+  restoreSnapshot(lastSnapshot);
 }
 
 /** 数据路径取值（生成代码用：/info/cluster → resolvePath(data, …)）。 */

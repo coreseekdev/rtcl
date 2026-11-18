@@ -4,17 +4,26 @@
 
 proc topbar {path} {
   ui::row $path.c -items center -gap 8 -height 32
-  ui::text $path.logo -text "r  rtcl 设计器" -variant h3
-  ui::button $path.w1 -text 1
-  ui::button $path.w2 -text 2
-  ui::button $path.w3 -text 3
-  ui::button $path.w4 -text 4
-  ui::text $path.title -text 未命名 -variant h3 -weight 1
-  ui::text $path.meta -text "10 条记录 · 16 组件 · 6 窗体" -variant caption
-  ui::button $path.agent -text "● Agent"
-  ui::button $path.zoom -text "80%"
-  ui::button $path.color -text "■"
+  ui::text $path.c.logo -text "r  rtcl 设计器" -variant h3
+  ui::button $path.c.w1 -text 1 -command @ws1
+  ui::button $path.c.w2 -text 2 -command @ws2
+  ui::button $path.c.w3 -text 3 -command @ws3
+  ui::button $path.c.w4 -text 4 -command @ws4
+  ui::text $path.c.title -text 未命名 -variant h3 -weight 1
+  ui::text $path.c.meta -text "10 条记录 · 16 组件 · 6 窗体" -variant caption
+  ui::button $path.c.agent -text "● Agent" -command @agent
+  ui::button $path.c.zoom -text "80%" -command @zoom
+  ui::button $path.c.color -text "■" -command @color
 }
+
+# 交互占位：设计稿在 Tcl 侧可点击；导出包映射为 TS 命令键（去 @）
+proc @ws1 {} {}
+proc @ws2 {} {}
+proc @ws3 {} {}
+proc @ws4 {} {}
+proc @agent {} {}
+proc @zoom {} {}
+proc @color {} {}
 
 proc toolsBody {path} {
   ui::column $path.c -gap 4

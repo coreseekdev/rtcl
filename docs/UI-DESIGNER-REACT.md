@@ -366,3 +366,50 @@ npm install + vite build → 本地 5179 服务 → 截图比对**。
 - 命令解耦（后续迭代）：交互事件统一转 `commands.run(name,args)`，
   命令实现在生成的 `src/rtcl/commands.ts` 注册表（TS 侧），rtcl 侧
   仅保留 `ui::on` 声明——设计稿中 `@name` 形式的 handler 即命令引用。
+
+## 16. 导出运行时与解释器崩溃根因（2026-11-18 续）
+
+### 16.1 导出包交互运行时
+
+- **`src/commands.ts`（命令注册表）**：设计稿的 `-command` 与 `ui::on`
+  脚本统一导出为 TS 键；形如 `-command @ws1` 的脚本直接用 `ws1` 作键
+  （Tcl 侧同时定义 `proc @ws1 {} {}`，设计器内仍可点击），其余脚本自动
+  编号 `cmdN`。`COMMAND_SCRIPTS` 保留 Tcl 原文对照；组件只生成
+  `onClick={() => runAll(["ws1"], { path, event:'click' })}`，业务实现与
+  rtcl/ui 完全解耦，同一事件可挂多条命令（Tcl handlers 列表语义）。
+- **`src/wm.tsx`（画布窗口运行时）**：`Desktop` + `Window` 纯 React
+  实现——标题拖动（8px 网格吸附）、右下角缩放（最小 120×80）、
+  双击标题最小化、双击 64px 图标还原、点击置顶、`ws` 工作区过滤
+  （仅出现 ws>0 时显示底部切换条）。画布模式 App 由 `<Desktop>` 包裹
+  6 个 `<Window>`，初始帧/z/ws/minimized 全部来自设计器 `WorldState`。
+- **画布模式 surface 去壳**：Window 已提供画框与标题，surface 只渲内容
+  （此前 `.surface` 再包一层造成双标题/双边框）；`--world-bg` 直接输出
+  裸色值（此前 `JSON.stringify` 的引号让 CSS 变量非法 → 背景透明）。
+- 实测导出后：6 窗口坐标/z 与设计器一致；点工作区按钮命中
+  `[command] ws1`；最小化 → 图标 → 双击还原；标题拖动 +80/+40、
+  右下缩放生效且 z 提升；`vite build` 通过（tsc strict）。
+
+### 16.2 `unreachable` 的两个真实来源
+
+1. **`SrcSpan::slice` 裸切片**（rtcl 缺陷）：错误处理路径可能带着上一条
+   命令/另一源文本的陈旧 span 进入 `catch`，此时 `cur_source` 可能为空，
+   裸 `src[start..end]` 触发 `core::slice` panic；panic hook 记录到
+   `range start index 4294967257 out of range for slice of length 0`
+   （u32 回绕 -39）。修复：`SrcSpan::slice` 统一钳制长度 + UTF-8 边界，
+   非法 span 退化为空串；`capture_record` 的 `text_span` 与 `text` 同步
+   使用钳制后的区间。新增单测（跨源/空源/反向 span）。
+2. **宿主双解释器 + GC 重入**（设计器缺陷）：boot 与 CanvasView effect
+   并发调用 `initBridge()`，二者都在 `await init()` 后创建
+   `RtclHandle`（单例检查在 await 之前，存在竞态）。孤立的旧 handle 被
+   GC 时，FinalizationRegistry 可能在另一次 `design_load` 的 `_ui` 回调
+   中途析构整个 Interp，重入 wasm 分配器 → dlmalloc
+   `assertion failed: psize >= size + min_overhead`，随后同一实例持续
+   报 `unreachable` / `recursive use`。修复：`initBridge` 改为
+   `initPromise` 单例（并发调用共享同一次初始化），并给
+   exec/design_load/catalog_json/dispatch_event 加 `withWasm` 重入守卫
+   （宿主回调内同步再进解释器 → 明确错误，而不是 RefCell 中毒）。
+   页面暴露 `__rtclHandlesCreated` 调试计数。
+
+**实测**：修复前同一页面 4 次载入后第 5 次 dlmalloc 崩溃；修复后
+200 次自举模板载入（分批 + 制造 GC 垃圾）0 失败，`handlesCreated=1`；
+native 100 次 destroy+design_load 与 ASAN 100 次均通过。

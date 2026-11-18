@@ -687,16 +687,22 @@ function kvFmt(v) {
 function kvRender(st) {
   const v = st.value;
   if (v !== undefined && v !== null && typeof v !== 'object') {
-    throw new Error(`Kv ${st.path}: model "${st.bindPath}" must be a JSON object`);
+    // 容错：重放早期（数据行未到）/异构数据时渲染空表，不抛错——
+    // 抛错会让 create 失败、组件被跳过，后续数据更新也收不到。
+    st.value = undefined;
+  }
+  const val = st.value;
+  if (val !== undefined && val !== null && typeof val !== 'object') {
+    console.error(`[ui-runtime] Kv ${st.path}: model "${st.bindPath}" 非对象，已渲染空表`);
   }
   let keys = [];
-  if (v !== undefined && v !== null) {
-    const own = Object.keys(v);
+  if (val !== undefined && val !== null) {
+    const own = Object.keys(val);
     const wanted = Array.isArray(st.keysOrder) && st.keysOrder.length ? st.keysOrder : own;
     keys = wanted.filter(k => own.includes(k));   // -keys 列出的缺失键跳过
   }
   st.rows.clear();
-  if (v === undefined || keys.length === 0) {
+  if (val === undefined || keys.length === 0) {
     const empty = h('div', 'rui-kv-empty');
     empty.textContent = st.bindPath ? '(no entries)' : '(no -path)';
     st.el.replaceChildren(empty);
@@ -718,7 +724,12 @@ function kvRender(st) {
 }
 
 function kvOnModelEvent(st, sub, v) {
-  if (sub === undefined || sub === st.bindPath) { st.value = v; kvRender(st); return; }
+  if (sub === undefined || sub === st.bindPath) {
+    st.value = v;
+    if (typeof v !== 'object') st.value = undefined;   // 标量容错：渲染空表
+    kvRender(st);
+    return;
+  }
   const segs = sub.slice(st.bindPath.length + 1).split('/');
   st.value = viewDelta(st.value, segs, v);
   const row = segs.length === 1 ? st.rows.get(segs[0]) : undefined;

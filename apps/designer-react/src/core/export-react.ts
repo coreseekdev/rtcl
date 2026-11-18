@@ -6,6 +6,12 @@
 // 注册表（TS 侧实现）；画布模式另带 wm.tsx 窗口运行时。
 
 import { zipSync, strToU8 } from 'fflate';
+import { miniDesignerPackage } from './export-mini';
+import { miniAppSource, miniCssSource, miniMainSource, miniRuntimeDts, miniWasmDts } from './export-mini-app';
+import workerSourceRaw from '@/workers/rtcl-worker.ts?raw';
+import uiRuntimeRaw from '@rtcl/ui-runtime?raw';
+import regexpModRaw from '@rtcl/regexpmod?raw';
+import wasmGlueRaw from '@rtcl/wasm?raw';
 import type { Model } from './model';
 import type { IRRecord, WidgetKind, WidgetNode } from './types';
 import type { SurfaceFrame, WorldLayout } from './world';
@@ -14,6 +20,13 @@ export interface ExportWorld {
   layout?: WorldLayout;
   bg?: string;
   surfaces?: Record<string, SurfaceFrame>;
+}
+
+export interface ExportOpts {
+  /** 自举导出：打包迷你设计器（内嵌解释器，可编辑/重投影） */
+  selfhost?: boolean;
+  /** wasm 二进制（自举导出必需；rtcl_wasm_bg.wasm 字节） */
+  wasmBinary?: Uint8Array;
 }
 
 const esc = (s: string) =>
@@ -326,7 +339,18 @@ ${pad}))}`;
 export function exportReactFiles(
   model: Model,
   world?: ExportWorld,
+  opts: ExportOpts = {},
 ): Record<string, string> {
+  const selfhost = opts.selfhost === true || model.widgets.some((w) => w.props.command === '@undo');
+  if (selfhost) {
+    const files = miniDesignerPackage(model, opts.wasmBinary);
+    files['src/App.tsx'] = miniAppSource(model);
+    files['src/index.css'] = miniCssSource();
+    files['src/main.tsx'] = miniMainSource();
+    files['src/mini/ui-runtime.d.ts'] = miniRuntimeDts();
+    files['src/mini/wasm/rtcl_wasm.d.ts'] = miniWasmDts();
+    return files;
+  }
   const data = buildData(model.records);
   const surfaces = model.widgets.filter((w) => !w.path.includes('.', 1) && w.kind === 'Surface');
   const frames = world?.surfaces ?? {};
@@ -1371,9 +1395,14 @@ export const commands = {
 }
 
 /** 导出为 zip 字节（浏览器下载用）。 */
-export function exportReactZip(model: Model, world?: ExportWorld): Uint8Array {
-  const files = exportReactFiles(model, world);
+export function exportReactZip(
+  model: Model,
+  world?: ExportWorld,
+  opts: ExportOpts = {},
+): Uint8Array {
+  const files = exportReactFiles(model, world, opts);
   const entries: Record<string, Uint8Array> = {};
   for (const [p, c] of Object.entries(files)) entries[p] = strToU8(c);
+  if (opts.wasmBinary) entries['src/mini/wasm/rtcl_wasm_bg.wasm'] = opts.wasmBinary;
   return zipSync(entries, { level: 6 });
 }

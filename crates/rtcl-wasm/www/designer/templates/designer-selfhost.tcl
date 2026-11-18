@@ -33,6 +33,8 @@ ui::log .s10.column1.log1 -path /events
 ui::on .s7.column1.table1 rowclick selectCommand
 
 # ── 模型数据（组件订阅同一份路径）──
+# /tree 可能被宿主 design-sync 写成整树 JSON 标量——重建子树前先摘除
+ui::model unset /tree
 ui::model set /tree/shell/frames 6
 ui::model set /tree/shell/widgets 50
 ui::model set /tree/surfaces/topbar ".s11 (z=100)"

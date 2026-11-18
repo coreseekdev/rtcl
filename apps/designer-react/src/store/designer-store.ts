@@ -7,7 +7,7 @@ import { useSyncExternalStore } from 'react';
 import { catalogJson, designLoad, exec as execTcl, initBridge, pushHostState, registerHostHandler, registerHostQuery, restartBridge } from '@/core/bridge';
 import { CommandBus, type Projection } from '@/core/commands';
 import { Model } from '@/core/model';
-import { exportReactFiles, exportReactZip } from '@/core/export-react';
+import { exportReactFiles, exportReactZip, type ExportOpts } from '@/core/export-react';
 import { buildAgentPrompt } from '@/core/prompt';
 import { parentPath } from '@/core/ir-parse';
 import {
@@ -823,9 +823,30 @@ export async function addWire(path: string, event: string, handler: string) {
 export function undo(): void { void dispatch('history.undo'); }
 export function redo(): void { void dispatch('history.redo'); }
 
-/** 下载 React+Tailwind 项目 zip（R5）。 */
-export function downloadReactProject(): void {
-  const bytes = exportReactZip(model, world);
+let wasmBinaryCache: Uint8Array | null = null;
+
+/** 自举导出所需 wasm 二进制（boot 时预热缓存；失败返回 null 走静态导出）。 */
+async function wasmBinaryBytes(): Promise<Uint8Array | null> {
+  if (wasmBinaryCache) return wasmBinaryCache;
+  try {
+    const resp = await fetch('/pkg/rtcl_wasm_bg.wasm');
+    if (!resp.ok) return null;
+    wasmBinaryCache = new Uint8Array(await resp.arrayBuffer());
+  } catch {
+    return null;
+  }
+  return wasmBinaryCache;
+}
+
+function isSelfhostDesign(): boolean {
+  return model.widgets.some((w) => w.props.command === '@undo');
+}
+
+/** 下载 React+Tailwind 项目 zip（R5；自举稿导出迷你设计器包）。 */
+export async function downloadReactProject(): Promise<void> {
+  const opts: ExportOpts = {};
+  if (isSelfhostDesign()) opts.wasmBinary = (await wasmBinaryBytes()) ?? undefined;
+  const bytes = exportReactZip(model, world, opts);
   const blob = new Blob([bytes as BlobPart], { type: 'application/zip' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -835,9 +856,16 @@ export function downloadReactProject(): void {
   flash(`已导出 React 项目（${(bytes.length / 1024).toFixed(1)} KiB）`);
 }
 
-/** 导出文件清单（Agent 用：直接取文件内容）。 */
+/** 导出文件清单（自举稿自动带 mini 包；wasm 二进制需缓存/可 fetch）。 */
+export async function exportReactProjectAsync(): Promise<Record<string, string>> {
+  const opts: ExportOpts = {};
+  if (isSelfhostDesign()) opts.wasmBinary = (await wasmBinaryBytes()) ?? undefined;
+  return exportReactFiles(model, world, opts);
+}
+
+/** 导出文件清单（Agent 用：直接取文件内容；自举稿时若二进制未就绪则缺 wasm）。 */
 export function exportReactProject(): Record<string, string> {
-  return exportReactFiles(model, world);
+  return exportReactFiles(model, world, { selfhost: isSelfhostDesign(), wasmBinary: wasmBinaryCache ?? undefined });
 }
 
 export async function exportProject(): Promise<string> {

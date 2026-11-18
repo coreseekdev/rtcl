@@ -42,3 +42,23 @@ declare module '*.tcl?raw' {
   const text: string;
   export default text;
 }
+
+declare module '*?raw' {
+  const content: string;
+  export default content;
+}
+
+declare module '@rtcl/wasm?raw' {
+  const content: string;
+  export default content;
+}
+
+declare module '@rtcl/regexpmod?raw' {
+  const content: string;
+  export default content;
+}
+
+declare module '@rtcl/ui-runtime?raw' {
+  const content: string;
+  export default content;
+}

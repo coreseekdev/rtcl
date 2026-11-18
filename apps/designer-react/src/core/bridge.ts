@@ -43,6 +43,41 @@ let nextId = 1;
 let generation = 0;
 const pending = new Map<number, PendingCall>();
 
+// ── host 桥（宿主注册表）：-command @name 直接复用宿主 TS handler ──
+// Tcl 侧 unknown 把 @name 转发到 `_host` 桥命令；这里查表执行。
+// 另注册 windows/viewport 查询命令（访问窗口/视口的能力）。
+type HostHandler = (args: string[]) => void;
+const hostHandlers = new Map<string, HostHandler>();
+const hostQueries = new Map<string, () => unknown>();
+
+/** 注册宿主命令（设计器真实操作的 TS handler）。 */
+export function registerHostHandler(name: string, fn: HostHandler): void {
+  hostHandlers.set(name, fn);
+  if (typeof window !== 'undefined') {
+    (window as unknown as { __hostHandlers?: string[] }).__hostHandlers = [...hostHandlers.keys()];
+  }
+}
+
+/** 设计模式门闩例外：@name 是否已注册宿主命令（壳层 chrome 按钮）。 */
+export function isHostRegistered(name: string): boolean {
+  return hostHandlers.has(name);
+}
+
+/** 注册宿主查询（Tcl 侧以同名命令调用，返回 JSON 串）。 */
+export function registerHostQuery(name: string, fn: () => unknown): void {
+  hostQueries.set(name, fn);
+}
+
+/** 推送宿主状态到 worker（Tcl 查询命令 windows/viewport 读缓存）。 */
+export function pushHostState(windows: unknown, viewport: unknown): void {
+  if (!worker || !ready) return;
+  worker.postMessage({
+    kind: 'host_state',
+    windows: JSON.stringify(windows),
+    viewport: JSON.stringify(viewport),
+  });
+}
+
 export function isReady(): boolean {
   return ready;
 }
@@ -101,6 +136,23 @@ function onWorkerMessage(ev: MessageEvent): void {
     case 'ops_error':
       console.error('[bridge] _ui payload', msg.error);
       break;
+    case 'host': {
+      // worker 侧 unknown → _host 转发（payload = ["name", ...args]）：
+      // 宿主注册表执行真实 TS handler
+      try {
+        const parsed = JSON.parse(String((ev.data as { payload?: string }).payload ?? '[]')) as
+          | string[]
+          | { name: string; args?: string[] };
+        const name = Array.isArray(parsed) ? parsed[0] : parsed.name;
+        const args = Array.isArray(parsed) ? parsed.slice(1) : (parsed.args ?? []);
+        const f = hostHandlers.get(name);
+        if (!f) throw new Error(`host 未注册：${name}`);
+        f(args);
+      } catch (e) {
+        console.error('[bridge] host', e);
+      }
+      break;
+    }
     case 'output':
       console.log('[rtcl]', String(msg.text ?? '').replace(/\n$/, ''));
       break;

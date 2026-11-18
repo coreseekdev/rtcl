@@ -66,29 +66,24 @@ ui::model set /events/2 {{"level":"info","text":"10:00:03 工作区 1-4 分件�
 ui::model set /events/3 {{"level":"info","text":"10:00:04 全部组件经命令通道创建"}}
 
 
-# ── 交互命令（设计器侧可点击；导出包映射为 TS 命令键 @name → name）──
-proc @ws1 {} { ui::model set /map/workspace "工作区 1" }
-proc @ws2 {} { ui::model set /map/workspace "工作区 2" }
-proc @ws3 {} { ui::model set /map/workspace "工作区 3" }
-proc @ws4 {} { ui::model set /map/workspace "工作区 4" }
-proc @agent {} { ui::model set /events/5 {{"level":"info","text":"10:00:05 Agent 面板已打开"}} }
-proc @color {} { ui::model set /events/5 {{"level":"info","text":"10:00:05 画布背景色已打开"}} }
+# ── 交互命令（command 作为接口，绑定真实 TS handler）──
+# @ws1-4/@undo/@redo/@zoomout/@zoomin/@fit/@agent/@color 不定义
+# Tcl proc：经 ui.tcl unknown → _host 桥直接复用 designer
+# 注册表的真实 TS handler（store.installHostHandlers）。
+# 以下为本稿专属动作（导出包由 commands.ts 实现）：
 proc @applyCode {} { ui::model set /events/5 {{"level":"info","text":"10:00:05 代码已应用（重投影）"}} }
 proc @applyInsp {} { ui::model set /events/5 {{"level":"info","text":"10:00:05 属性已应用"}} }
 proc @delete {} { ui::model set /events/5 {{"level":"warn","text":"10:00:05 已删除 .s.body.pods（2 行）"}} }
 proc applyCommand {} { ui::model set /events/5 {{"level":"info","text":"10:00:05 命令已执行"}} }
 proc selectCommand {} { ui::model set /events/5 {{"level":"info","text":"10:00:05 已选中命令"}} }
-# undo/redo：设计器侧占位（点击不报错）；导出包由 data.ts 内置历史栈实现
-proc @undo {} {}
-proc @redo {} {}
 
 ui::surface .s11 -title "" -width 1584 -height 32 -x 8 -y 8 -z 100
 ui::row .s11.row1 -gap 8 -height 32 -items center
 ui::text .s11.row1.text1 -text "r rtcl 设计器" -variant h3
 ui::button .s11.row1.button1 -text "↶" -command "@undo"
 ui::button .s11.row1.button2 -text "↷" -command "@redo"
-ui::button .s11.row1.button3 -text "▣"
-ui::button .s11.row1.button4 -text +
+ui::button .s11.row1.button3 -text "▣" -command "@design.mode"
+ui::button .s11.row1.button4 -text + -command "@surface.new"
 ui::button .s11.row1.button5 -text 1 -command "@ws1"
 ui::button .s11.row1.button6 -text 2 -command "@ws2"
 ui::button .s11.row1.button7 -text 3 -command "@ws3"
@@ -106,6 +101,5 @@ ui::button .s11.row1.button14 -text "☰"
 # ── 活绑定数据与缩放命令 ──
 ui::model set /meta/text "97 条记录 · 50 组件 · 6 窗体"
 ui::model set /zoom "100%"
-proc @zoomout {} {}
-proc @zoomin {} {}
-proc @fit {} {}
+
+ui::surface .s -title "探针"

@@ -361,6 +361,20 @@ proc ::ui::on {path event script} {
     return
 }
 
+# ── host 桥（宿主注册表）：-command @name 直接复用宿主 TS handler ──
+# 解析顺序：Tcl proc @name（脚本自定义，见 ::ui::snapshot 回调重建）
+# 优先；未定义则经 unknown 转发宿主注册表（_host 桥命令，JS 侧注册）。
+# 宿主未注册 → JS 抛错（host 未注册：name），保持 Tcl 错误语义。
+proc unknown {cmd args} {
+    if {[string match "@*" $cmd]} {
+        set parts [list [json encode [string range $cmd 1 end] str]]
+        foreach a $args { lappend parts [json encode $a str] }
+        _host "\[[join $parts {,}]\]"
+        return
+    }
+    return -code error "invalid command name \"$cmd\""
+}
+
 # JS 事件回灌入口：dispatch_event("::ui::fire .s.b click")。
 # 回调脚本在全局作用域执行（Tk 语义）。
 # 可选第三参 = 事件的行级参数（ui::table 行事件回灌行号，如

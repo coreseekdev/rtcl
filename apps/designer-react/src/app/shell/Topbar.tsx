@@ -1,5 +1,5 @@
 // app/shell/Topbar.tsx —— CDE 顶栏：全局 bar + 工作区切换 + 缩放条 + 统一菜单
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LayoutGrid, Maximize2, Menu, Minus, MousePointer2, Plus } from 'lucide-react';
 import { AgentPanel } from './AgentPanel';
 import {
@@ -49,6 +49,18 @@ export function Topbar() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [colorOpen, setColorOpen] = useState(false);
+
+  // host 桥：自举设计稿的 -command @agent/@color/@menu 打开本栏面板
+  useEffect(() => {
+    const onUi = (e: Event) => {
+      const panel = (e as CustomEvent<{ panel?: string }>).detail?.panel;
+      if (panel === 'agent') setAgentOpen((v) => !v);
+      if (panel === 'color') setColorOpen((v) => !v);
+      if (panel === 'menu') setMenuOpen((v) => !v);
+    };
+    window.addEventListener('rtcl:ui', onUi);
+    return () => window.removeEventListener('rtcl:ui', onUi);
+  }, []);
   const bundleFileRef = useRef<HTMLInputElement>(null);
   const surfaces = ir ? ir.widgets.filter((w) => w.kind === 'Surface').length : 0;
   const model = getModel();

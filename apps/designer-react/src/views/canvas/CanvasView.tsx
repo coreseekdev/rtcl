@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createUiRuntime, registerDomRenderers, injectUiStyles, type Runtime } from '@rtcl/ui-runtime';
-import { attachUiBridge, dispatchEvent, exec, initBridge } from '@/core/bridge';
+import { attachUiBridge, dispatchEvent, exec, initBridge, isHostRegistered } from '@/core/bridge';
 import { parentPath } from '@/core/ir-parse';
 import { isLightColor, snap, worldToScreen, zoomAt } from '@/core/world';
 import {
@@ -168,7 +168,12 @@ export function CanvasView() {
       }
       const runtime = createUiRuntime(canvasRef.current, {
         fire: (path, event, detail) => {
-          if (getState().designMode) return; // 设计模式门闩
+          // 设计模式门闩：绑定宿主命令（@name 且已注册）的组件不受拦截
+          // ——它们是壳层 chrome（topbar），与真实 designer 一致。
+          if (getState().designMode) {
+            const cmd = getState().ir?.byPath.get(path)?.props.command;
+            if (!(cmd && cmd.startsWith('@') && isHostRegistered(cmd.slice(1)))) return;
+          }
           void dispatchEvent(
             detail === undefined ? `::ui::fire ${path} ${event}` : `::ui::fire ${path} ${event} ${detail}`,
           ).catch((e) => console.error('[canvas] fire', e));

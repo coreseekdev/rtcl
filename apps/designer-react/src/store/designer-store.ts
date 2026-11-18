@@ -4,7 +4,7 @@
 // useSyncExternalStore 适配层 + 命令分发入口。视图只读 state + dispatch。
 
 import { useSyncExternalStore } from 'react';
-import { catalogJson, designLoad, exec as execTcl, initBridge, restartBridge } from '@/core/bridge';
+import { catalogJson, designLoad, exec as execTcl, initBridge, pushHostState, registerHostHandler, registerHostQuery, restartBridge } from '@/core/bridge';
 import { CommandBus, type Projection } from '@/core/commands';
 import { Model } from '@/core/model';
 import { exportReactFiles, exportReactZip } from '@/core/export-react';
@@ -334,7 +334,13 @@ async function dispatchNow(name: string, args: Record<string, unknown>) {
   if (r.ok && model.records.length) state = { ...state, script: model.serialize() };
   syncWorld();
   bump();
-  if (r.ok) schedulePersist();
+  if (r.ok) {
+    schedulePersist();
+    pushHostState(
+      Object.entries(world.surfaces).map(([path, f]) => ({ path, ...f })),
+      { ...viewport },
+    );
+  }
   return r;
 }
 
@@ -688,6 +694,10 @@ export function setViewport(w: number, h: number) {
   if (viewport.w === w && viewport.h === h) return;
   viewport = { w, h };
   clampToolsToViewport(w, h);
+  pushHostState(
+    Object.entries(world.surfaces).map(([path, f]) => ({ path, ...f })),
+    { ...viewport },
+  );
 }
 
 export function setProjectName(name: string) {
@@ -1017,6 +1027,7 @@ export async function boot(): Promise<void> {
     persistNow();
     // 只在卸载时落盘：后台标签页的 visibilitychange 会用旧状态覆盖新存档
     window.addEventListener('beforeunload', persistNow);
+    installHostHandlers();
     installDesignerApi();
     // 重置为演示触发的整页重载：重载后提示一次
     try {
@@ -1055,6 +1066,37 @@ export interface DesignerApi {
   loadBundle(raw: string): Promise<{ ok: boolean; error?: string }>;
   /** 重建解释器 worker（fresh wasm）并重放当前项目。 */
   restart(): Promise<{ ok: boolean; error?: string }>;
+}
+
+// ── host 注册表：-command @name 直接复用 designer 真实 TS handler ──
+function dispatchUiEvent(panel: string): void {
+  window.dispatchEvent(new CustomEvent('rtcl:ui', { detail: { panel } }));
+}
+
+function installHostHandlers(): void {
+  registerHostHandler('undo', () => undo());
+  registerHostHandler('redo', () => redo());
+  for (let i = 0; i < 4; i++) {
+    const ws = i;
+    registerHostHandler(`ws${i + 1}`, () => setActiveWorkspace(ws));
+  }
+  registerHostHandler('zoomout', () => zoomBy(1 / 1.2));
+  registerHostHandler('zoomin', () => zoomBy(1.2));
+  registerHostHandler('fit', () => fitContent());
+  registerHostHandler('surface.new', () => void createSurface());
+  registerHostHandler('design.mode', () => toggleDesignMode());
+  registerHostHandler('agent', () => dispatchUiEvent('agent'));
+  registerHostHandler('color', () => dispatchUiEvent('color'));
+  registerHostHandler('menu', () => dispatchUiEvent('menu'));
+  // 访问窗口/视口的能力：Tcl 侧 [windows] / [viewport]（JSON 串）
+  registerHostQuery('windows', () =>
+    Object.entries(world.surfaces).map(([path, f]) => ({ path, ...f })),
+  );
+  registerHostQuery('viewport', () => ({ ...viewport }));
+  pushHostState(
+    Object.entries(world.surfaces).map(([path, f]) => ({ path, ...f })),
+    { ...viewport },
+  );
 }
 
 export function installDesignerApi(): void {

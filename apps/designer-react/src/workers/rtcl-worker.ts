@@ -25,7 +25,7 @@ interface CallMessage {
   script?: string;
 }
 
-type InMessage = { kind: 'init' } | CallMessage;
+type InMessage = { kind: 'init' } | CallMessage | { kind: 'host_state'; windows: string; viewport: string };
 
 const post = (msg: unknown) => {
   (self as unknown as { postMessage(m: unknown): void }).postMessage(msg);
@@ -70,6 +70,8 @@ proc ::regsub {args} {
 `;
 
 let handle: WasmHandle | null = null;
+// 宿主状态缓存（主线程推送；Tcl 查询命令 windows/viewport 读这里）
+let hostState = { windows: '[]', viewport: '{ "w": 0, "h": 0 }' };
 
 /** wasm panic hook 写 globalThis.__wasm_panic（worker 没有 window）。 */
 function panicText(): string | null {
@@ -92,6 +94,14 @@ async function boot(): Promise<void> {
     h.exec('load regexp');
     h.exec(REGEXP_SETUP_TCL);
   }
+  // host 桥：@name 命令经 unknown 转发主线程宿主注册表（fire-and-forget）
+  h.register_command('_host', (json: string) => {
+    post({ kind: 'host', payload: json });
+    return '';
+  });
+  // 窗口/视口查询：主线程推送的宿主状态缓存（JSON 串）
+  h.register_command('windows', () => hostState.windows);
+  h.register_command('viewport', () => hostState.viewport);
   // _ui = 唯一桥命令：ops 直接 post 给主线程，返回空串保持 Tcl 侧契约
   h.register_command('_ui', (opsJson: string) => {
     let ops: unknown;
@@ -137,6 +147,10 @@ self.onmessage = async (ev: MessageEvent) => {
       reportPanic();
       post({ kind: 'init_error', error: String((e as Error)?.message ?? e) });
     }
+    return;
+  }
+  if (msg.kind === 'host_state') {
+    hostState = { windows: msg.windows, viewport: msg.viewport };
     return;
   }
   if (msg.kind === 'call') {

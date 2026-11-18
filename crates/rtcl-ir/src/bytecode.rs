@@ -136,7 +136,23 @@ pub struct SrcSpan {
 impl SrcSpan {
     #[inline]
     pub fn slice<'a>(&self, src: &'a str) -> &'a str {
-        &src[self.start as usize..self.end as usize]
+        // 防御：直调臂/缓存路径的 cur_* 可能滞后于 cur_source（span 来自
+        // 另一源文本，甚至 cur_source 为空），裸切会 panic（wasm 侧表现为
+        // unreachable: "range start index ... out of range"）。统一钳制到
+        // 源长度 + UTF-8 字符边界；非法 span 退化为空串。
+        let len = src.len();
+        let mut s = (self.start as usize).min(len);
+        let mut e = (self.end as usize).min(len);
+        if e < s {
+            e = s;
+        }
+        while s > 0 && !src.is_char_boundary(s) {
+            s -= 1;
+        }
+        while e < len && !src.is_char_boundary(e) {
+            e += 1;
+        }
+        &src[s..e.max(s)]
     }
 
     #[inline]
@@ -1799,6 +1815,21 @@ mod tests {
             })
             .expect("fused branch present");
         assert_eq!(target as usize, code.ops().len() - 1);
+    }
+
+    /// 失效 span（跨源/空源）不得 panic——wasm 侧曾表现为 unreachable。
+    #[test]
+    fn src_span_slice_clamps_stale_spans() {
+        let huge = SrcSpan {
+            start: u32::MAX - 38,
+            end: u32::MAX - 38,
+        };
+        assert_eq!(huge.slice(""), "");
+        assert_eq!(huge.slice("hi"), "");
+        let over = SrcSpan { start: 1, end: 99 };
+        assert_eq!(over.slice("héllo"), "éllo");
+        let reversed = SrcSpan { start: 5, end: 2 };
+        assert_eq!(reversed.slice("hello"), "");
     }
 }
 

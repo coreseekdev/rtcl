@@ -112,7 +112,9 @@ impl Interp {
         self.capture_records.push(CaptureRecord {
             line,
             line_abs,
-            text_span: (span.start, span.end),
+            // span 与 text 同步钳制：陈旧 span（另一源/空源）不得进入
+            // Tcl IR（行号/拼接会据此定位原文）。
+            text_span: (s0 as u32, e0 as u32),
             text,
             args,
             root: root_hit,

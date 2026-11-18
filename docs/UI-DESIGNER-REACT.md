@@ -584,3 +584,22 @@ submit`、Table 行按钮触发 `rowopen`、行点击触发 `rowclick`。
 配套导出器修复：布局选项 `gap/pad/width/height/justify/items` 进入
 生成样式（此前只认 weight，`-gap 6` 紧凑条导出后溢出）；`.btn`
 `white-space: nowrap`；Field/Slider 响应式取值类型收敛。
+
+## 23. 自举对齐第三轮：活绑定与缩放（2026-11-19）
+
+- **Text 活绑定**：词表 Text 增加 `-path`（bind 类）——模型标量变化时
+  文本实时更新，`-text` 作缺省。运行时 Text 渲染器经 `bind.get()/
+  subscribe` 订阅；导出包生成 `String(resolvePath(data, path) ?? text)`
+  （useData 驱动重渲染）。注意 `ui::define` spec 内不能写注释行。
+- **导出包世界缩放/适配**：wm 增加 `world-scale` 变换层；
+  命令通道经 CustomEvent 解耦——`rtcl:zoom {factor}`（缩放）与
+  `rtcl:reset-layout`（窗口回设计位）；拖拽/缩放差值除以 scale。
+  topbar 缩放 % 绑 `/zoom`，−/+ 命令写模型 + 派发事件。
+- 自举稿对齐：meta 绑 `/meta/text`、缩放 % 绑 `/zoom`、−/+ 接
+  `@zoomout/@zoomin`、适配接 `@fit`；`/meta/text`、`/zoom` 模型数据
+  与占位 proc 入源码。
+- 验收：设计器侧 `model set /zoom 85%` → topbar 文本实时更新；
+  导出包 −/− → 83%/69% + scale(0.833/0.694) 联动；拖拽差值按 scale
+  换算（200px/0.694≈288→snap 296）；适配后窗口回设计位。
+- 资产：`designer-selfhost.tcl` 更新并经模板菜单可载入；
+  vitest 41/41。

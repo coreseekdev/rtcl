@@ -318,6 +318,14 @@ dtfile 文件管理器的目录对象，不是窗口容器；窗口分组靠虚�
   数据源，之前只是鸟瞰图背景写死在 CSS 里。
 - `surface.create` 失败时若错误为 wasm `unreachable/recursive use/
   panicked`，提示「菜单 → 重新加载页面」。
+- **解释器 unreachable 根因（2026-11-18 实锤）**：`wasm-opt -Oz` 在
+  capture span 切片路径（多字节中文 + `design_seq` 变长后缀改变字节
+  偏移）存在误编译——panic hook 不触发的裸 unreachable + 间歇性
+  （-Oz 下自举模板 7 载入 1 失败；`WASM_NO_OPT=1` 下 7/7 成功，
+  体积仅 +9%）。设计器运行时改用 `scripts/build-wasm-safe.sh`
+  （release LLVM、跳过 Binaryen）；rtcl 测试/发布仍可用 -Oz 并留档
+  上报 Binaryen。`recursive use of an object` 是另一类错误：wasm
+  实例被重入/中毒后的次级症状，恢复入口=「重新加载页面」。
 
 ## 14. 代码双向编辑、SVG 预览与自举设计稿（2026-11-18）
 

@@ -64,6 +64,47 @@ interface InteractionDef {
 /** -command 绑定的事件（与 ui.tcl _parse_options 一致）。 */
 const COMMAND_EVENT: Partial<Record<WidgetKind, string>> = { Confirm: 'ok', Form: 'commit' };
 
+/** Tcl 列表顶层切分（-rowactions 的 `name {script}` 对）。保留词内
+ *  大括号/引号内容；完整包裹的 {…} 去掉外壳。 */
+function splitTclList(s: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let depth = 0;
+  let quote = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      if (c === '\\' && i + 1 < s.length) { cur += s[++i]; continue; }
+      if (c === '"') { quote = false; continue; }
+      cur += c;
+      continue;
+    }
+    if (c === '\\' && i + 1 < s.length) { cur += s[++i]; continue; }
+    if (c === '{') { depth += 1; cur += c; continue; }
+    if (c === '}') { depth -= 1; cur += c; continue; }
+    if (c === '"' && depth === 0) { quote = true; continue; }
+    if (/\s/.test(c) && depth === 0) {
+      if (cur.trim()) out.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur);
+  return out.map((t) => (t.startsWith('{') && t.endsWith('}') ? t.slice(1, -1) : t));
+}
+
+/** JSON 类 prop → JS 表达式（非法 JSON 退化为字符串字面量）。 */
+function jsonExpr(raw: string | undefined, fallback = 'null'): string {
+  if (!raw || !raw.trim()) return fallback;
+  try {
+    JSON.parse(raw);
+    return raw;
+  } catch {
+    return JSON.stringify(raw);
+  }
+}
+
 /** 收集设计稿交互：Tcl 脚本原文映射到 TS 侧命令键。 */
 function collectInteractions(model: Model): {
   defs: InteractionDef[];
@@ -96,8 +137,15 @@ function collectInteractions(model: Model): {
   // 函数实例（origin=function）也在 widgets 中，命令同样导出
   for (const w of model.widgets) {
     const cmd = w.props.command;
-    if (!cmd) continue;
-    add(w.path, COMMAND_EVENT[w.kind] ?? 'click', cmd);
+    if (cmd) add(w.path, COMMAND_EVENT[w.kind] ?? 'click', cmd);
+    // Table 行动作：-rowactions {open {script} del {script}} → rowopen/rowdel
+    const rowactions = w.props.rowactions;
+    if (rowactions) {
+      const parts = splitTclList(rowactions);
+      for (let i = 0; i + 1 < parts.length; i += 2) {
+        add(w.path, `row${parts[i]}`, parts[i + 1]);
+      }
+    }
   }
   for (const rec of model.records) {
     if (rec.cls !== 'on') continue;
@@ -127,6 +175,8 @@ function genNode(
   const title = w.props.title ?? '';
   const variant = w.props.variant ?? '';
   const ws = weightStyle(w);
+  const keysFor = (event: string): string[] =>
+    (interactions.get(w.path) ?? []).filter((d) => d.event === event).map((d) => d.key);
   switch (w.kind) {
     case 'Surface':
       // 画布模式的 Window 已提供画框与标题；surface 只留内容，避免双标题/双边框
@@ -156,9 +206,9 @@ ${pad}</div>`;
       return `${pad}<${tag} className="text${variant ? ' text-' + variant : ''}"${ws}>{${jsxText(text)}}</${tag}>`;
     }
     case 'Button': {
-      const clicks = (interactions.get(w.path) ?? []).filter((d) => d.event === 'click');
+      const clicks = keysFor('click');
       const onClick = clicks.length
-        ? ` onClick={() => runAll(${JSON.stringify(clicks.map((d) => d.key))}, { path: ${jsxText(w.path)}, event: 'click' })}`
+        ? ` onClick={() => runAll(${JSON.stringify(clicks)}, { path: ${jsxText(w.path)}, event: 'click' })}`
         : '';
       return `${pad}<Button${variant === 'primary' ? ' variant="primary"' : ''}${ws}${onClick}>{${jsxText(text)}}</Button>`;
     }
@@ -173,9 +223,29 @@ ${pad}</div>`;
     case 'Table': {
       const cols = String(w.props.columns ?? '').split(/\s+/).filter(Boolean);
       const rows = dataExpr(data, w.props.path);
-      const head = cols.map((c) => `<th>${esc(c)}</th>`).join('');
+      // 行动作：-rowactions {open {…} del {…}} → rowopen/rowdel 命令键
+      const acts: { name: string; keys: string[] }[] = [];
+      if (w.props.rowactions) {
+        const parts = splitTclList(w.props.rowactions);
+        for (let i = 0; i + 1 < parts.length; i += 2) {
+          acts.push({ name: parts[i], keys: keysFor(`row${parts[i]}`) });
+        }
+      }
+      const clickKeys = keysFor('rowclick');
+      const head = cols.map((c) => `<th>${esc(c)}</th>`).join('') + (acts.length ? '<th></th>' : '');
+      const actionCell = acts.length
+        ? `<td className="table-actions">${acts
+            .map(
+              (a) =>
+                `<button className="row-action" onClick={() => runAll(${JSON.stringify(a.keys)}, { path: ${jsxText(w.path)}, event: 'row${a.name}', detail: i })}>${esc(a.name)}</button>`,
+            )
+            .join('')}</td>`
+        : '';
+      const onRow = clickKeys.length
+        ? ` onClick={() => runAll(${JSON.stringify(clickKeys)}, { path: ${jsxText(w.path)}, event: 'rowclick', detail: i })}`
+        : '';
       const body = `{asRows(${rows}).map((r, i) => (
-${pad}  <tr key={i}>{${JSON.stringify(cols)}.map((c) => <td key={c}>{String(r?.[c] ?? '')}</td>)}</tr>
+${pad}  <tr key={i}${onRow}>{${JSON.stringify(cols)}.map((c) => <td key={c}>{String(r?.[c] ?? '')}</td>)}${actionCell}</tr>
 ${pad}))}`;
       return `${pad}<table className="table"${ws}>
 ${pad}  <thead><tr>${head}</tr></thead>
@@ -196,6 +266,34 @@ ${pad}))}`;
 ${pad}  <div key={i} className={'log-line log-' + (typeof l === 'object' && l && 'level' in (l as object) ? String((l as Record<string, unknown>).level) : 'info')}>{typeof l === 'object' && l ? String((l as Record<string, unknown>).text ?? '') : String(l)}</div>
 ${pad}))}`;
       return `${pad}<div className="log"${ws}>${rows}</div>`;
+    }
+    case 'Tree':
+      return `${pad}<TreeView value={${dataExpr(data, w.props.path)}}${ws} />`;
+    case 'Chart':
+      return `${pad}<ChartView spec={${jsonExpr(w.props.vegalite)}} data={data}${ws} />`;
+    case 'Trace':
+      return `${pad}<TraceView spans={${dataExpr(data, w.props.path)}}${ws} />`;
+    case 'Confirm': {
+      const ok = keysFor('ok');
+      const cancel = keysFor('cancel');
+      const onOk = ok.length
+        ? ` onConfirm={() => runAll(${JSON.stringify(ok)}, { path: ${jsxText(w.path)}, event: 'ok' })}`
+        : '';
+      const onCancel = cancel.length
+        ? ` onCancel={() => runAll(${JSON.stringify(cancel)}, { path: ${jsxText(w.path)}, event: 'cancel' })}`
+        : '';
+      const danger = w.props.danger === 'true' || w.props.danger === '1';
+      return `${pad}<ConfirmView danger={${danger}} preview={${jsonExpr(w.props.preview)}}${onOk}${onCancel}${ws} />`;
+    }
+    case 'Form': {
+      const commit = keysFor('commit');
+      const onSubmit = commit.length
+        ? ` onSubmit={() => runAll(${JSON.stringify(commit)}, { path: ${jsxText(w.path)}, event: 'commit' })}`
+        : '';
+      const initial = w.props.path
+        ? ` initial={asRecord(${dataExpr(data, w.props.path)})}`
+        : '';
+      return `${pad}<FormView schema={${jsonExpr(w.props.schema)}}${initial}${onSubmit}${ws} />`;
     }
     default:
       return `${pad}{/* TODO(${w.kind}): ${esc(w.props.title ?? w.path)} —— 该组件待映射 */}\n${pad}<div className="placeholder"${ws}>${esc(w.kind)} · ${esc(w.path)}</div>`;
@@ -223,15 +321,26 @@ export function exportReactFiles(
   const interactions = collectInteractions(model);
   const body = surfaces.map((w) => genNode(w, data, 6, interactions.byPath)).join('\n');
   const used = new Set(model.widgets.map((w) => w.kind));
-  const usesCommands = model.widgets.some(
-    (w) => w.kind === 'Button' && (interactions.byPath.get(w.path) ?? []).some((d) => d.event === 'click'),
-  );
+  const usesCommands = model.widgets.some((w) => {
+    const list = interactions.byPath.get(w.path) ?? [];
+    if (!list.length) return false;
+    if (w.kind === 'Button') return list.some((d) => d.event === 'click');
+    if (w.kind === 'Form') return list.some((d) => d.event === 'commit');
+    if (w.kind === 'Confirm') return list.some((d) => d.event === 'ok' || d.event === 'cancel');
+    if (w.kind === 'Table') return list.some((d) => d.event === 'rowclick' || d.event.startsWith('row'));
+    return false;
+  });
   const imports: string[] = [];
   if (used.has('Button')) imports.push('Button');
   if (used.has('Field')) imports.push('Input');
   if (used.has('Checkbox')) imports.push('Checkbox');
   if (used.has('Slider')) imports.push('Slider');
   if (used.has('Choice')) imports.push('Select');
+  if (used.has('Tree')) imports.push('TreeView');
+  if (used.has('Chart')) imports.push('ChartView');
+  if (used.has('Trace')) imports.push('TraceView');
+  if (used.has('Confirm')) imports.push('ConfirmView');
+  if (used.has('Form')) imports.push('FormView');
 
   const files: Record<string, string> = {};
 
@@ -317,7 +426,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictM
       ? `// 由 rtcl 设计器导出：画布模式（窗口绝对布局 + wm 运行时）
 // 拖动标题 / 双击最小化 / 双击图标还原 / 右下角缩放 / 点击置顶。
 // 交互脚本 → src/commands.ts（TS 侧实现，与 rtcl/ui 解耦）。
-${uiImport}import { asLines, asRecord, asRows } from './data';
+${uiImport}import { data, asLines, asRecord, asRows } from './data';
 ${cmdImport}import { Desktop, Window } from './wm';
 
 export default function App() {
@@ -330,7 +439,7 @@ ${winBlocks}
 `
       : `// 由 rtcl 设计器导出（docs/UI-DESIGNER-REACT.md R5）
 // 交互脚本 → src/commands.ts（TS 侧实现，与 rtcl/ui 解耦）。
-${uiImport}import { asLines, asRecord, asRows } from './data';
+${uiImport}import { data, asLines, asRecord, asRows } from './data';
 ${cmdImport}
 export default function App() {
   return (
@@ -594,7 +703,8 @@ export function Window({
 `;
   }
 
-  files['src/components/ui.tsx'] = `import { clsx, type ClassValue } from 'clsx';
+  files['src/components/ui.tsx'] = `import { useState } from 'react';
+import { clsx, type ClassValue } from 'clsx';
 
 export const cn = (...a: ClassValue[]) => clsx(a);
 
@@ -612,6 +722,291 @@ export function Checkbox(p: React.InputHTMLAttributes<HTMLInputElement>) {
 }
 export function Slider(p: React.InputHTMLAttributes<HTMLInputElement>) {
   return <input type="range" className={cn('slider', p.className)} {...p} />;
+}
+
+// ── 数据组件（ui::model 路径 / JSON prop）────────────────────────
+
+const resolvePath = (root: unknown, path?: string): unknown => {
+  if (!path) return undefined;
+  let cur: unknown = root;
+  for (const s of path.split('/').filter(Boolean)) {
+    if (cur && typeof cur === 'object') cur = (cur as Record<string, unknown>)[s];
+    else return undefined;
+  }
+  return cur;
+};
+
+const asList = (v: unknown): Record<string, unknown>[] =>
+  Array.isArray(v)
+    ? (v as Record<string, unknown>[])
+    : Object.values((v ?? {}) as Record<string, Record<string, unknown>>);
+
+function TreeNode({ name, value, depth }: { name: string; value: unknown; depth: number }) {
+  const [open, setOpen] = useState(depth < 1);
+  const isObj = value !== null && typeof value === 'object';
+  if (!isObj) {
+    return (
+      <div className="tree-row" style={{ paddingLeft: depth * 12 }}>
+        <span className="tree-key">{name}</span>
+        <span className="tree-val">{String(value)}</span>
+      </div>
+    );
+  }
+  const entries = Object.entries(value as Record<string, unknown>);
+  const preview = Array.isArray(value)
+    ? '[' + entries.length + ' items]'
+    : '{…} ' + entries.length + ' keys';
+  return (
+    <div>
+      <button
+        type="button"
+        className="tree-row tree-toggle"
+        style={{ paddingLeft: depth * 12 }}
+        onClick={() => setOpen(!open)}
+      >
+        <span className="tree-arrow">{open ? '▾' : '▸'}</span>
+        <span className="tree-key">{name}</span>
+        <span className="tree-preview">{preview}</span>
+      </button>
+      {open
+        ? entries.map(([k, v]) => <TreeNode key={k} name={k} value={v} depth={depth + 1} />)
+        : null}
+    </div>
+  );
+}
+
+export function TreeView({ value, className }: { value: unknown; className?: string }) {
+  const entries =
+    value !== null && typeof value === 'object'
+      ? Object.entries(value as Record<string, unknown>)
+      : ([['value', value]] as [string, unknown][]);
+  return (
+    <div className={cn('tree', className)}>
+      {entries.map(([k, v]) => <TreeNode key={k} name={k} value={v} depth={0} />)}
+    </div>
+  );
+}
+
+export function ChartView({
+  spec,
+  data,
+  className,
+}: {
+  spec?: Record<string, any> | null;
+  data: unknown;
+  className?: string;
+}) {
+  const path = spec?.data?.name;
+  const rows = asList(resolvePath(data, path));
+  const xf = spec?.encoding?.x?.field;
+  const yf = spec?.encoding?.y?.field;
+  const mark = String(spec?.mark ?? 'line');
+  const vals = rows
+    .map((r) => Number(yf ? r[yf] : r.v))
+    .filter((n) => Number.isFinite(n));
+  if (!vals.length) {
+    return <div className={cn('chart', className)}><div className="chart-empty">无图表数据</div></div>;
+  }
+  const W = 320;
+  const H = 140;
+  const P = 12;
+  const max = Math.max(...vals);
+  const min = Math.min(...vals, 0);
+  const span = max - min || 1;
+  const px = (i: number) => (rows.length <= 1 ? W / 2 : P + (i * (W - P * 2)) / (rows.length - 1));
+  const py = (v: number) => H - P - ((v - min) / span) * (H - P * 2);
+  const base = H - P;
+  const points = vals.map((v, i) => px(i).toFixed(1) + ',' + py(v).toFixed(1)).join(' ');
+  return (
+    <div className={cn('chart', className)}>
+      <svg viewBox={'0 0 ' + W + ' ' + H} preserveAspectRatio="none">
+        {mark === 'bar' ? (
+          vals.map((v, i) => {
+            const band = (W - P * 2) / Math.max(vals.length, 1);
+            const bw = band * 0.6;
+            return (
+              <rect
+                key={i}
+                x={P + band * (i + 0.5) - bw / 2}
+                y={py(v)}
+                width={bw}
+                height={Math.max(0, base - py(v))}
+              />
+            );
+          })
+        ) : mark === 'point' ? (
+          vals.map((v, i) => <circle key={i} cx={px(i)} cy={py(v)} r={3} />)
+        ) : (
+          <>
+            {mark === 'area' ? (
+              <polygon points={P + ',' + base + ' ' + points + ' ' + (W - P) + ',' + base} />
+            ) : null}
+            <polyline points={points} />
+          </>
+        )}
+      </svg>
+      <div className="chart-axis">
+        {rows.map((r, i) => <span key={i}>{String(xf ? r[xf] : i)}</span>)}
+      </div>
+    </div>
+  );
+}
+
+interface TraceSpan {
+  name?: string;
+  start_ms?: number;
+  dur_ms?: number;
+  children?: TraceSpan[];
+}
+
+export function TraceView({ spans, className }: { spans: unknown; className?: string }) {
+  const roots = Array.isArray(spans)
+    ? (spans as TraceSpan[])
+    : spans && typeof spans === 'object'
+      ? ('start_ms' in (spans as Record<string, unknown>) || 'children' in (spans as Record<string, unknown>))
+        ? [spans as TraceSpan]
+        : (asList(spans) as unknown as TraceSpan[])
+      : [];
+  const flat: { name: string; start: number; dur: number; depth: number }[] = [];
+  const walk = (arr: TraceSpan[], depth: number) => {
+    for (const s of arr) {
+      if (typeof s?.start_ms === 'number' && typeof s?.dur_ms === 'number') {
+        flat.push({ name: s.name ?? '(span)', start: s.start_ms, dur: s.dur_ms, depth });
+      }
+      if (Array.isArray(s?.children)) walk(s.children, depth + 1);
+    }
+  };
+  walk(roots, 0);
+  if (!flat.length) {
+    return <div className={cn('trace', className)}><div className="chart-empty">无 trace 数据</div></div>;
+  }
+  const min = Math.min(...flat.map((s) => s.start));
+  const max = Math.max(...flat.map((s) => s.start + s.dur));
+  const total = max - min || 1;
+  return (
+    <div className={cn('trace', className)}>
+      {flat.map((s, i) => (
+        <div className="trace-row" key={i}>
+          <span className="trace-name" style={{ paddingLeft: s.depth * 10 }}>{s.name}</span>
+          <span className="trace-track">
+            <span
+              className="trace-bar"
+              style={{
+                left: ((s.start - min) / total) * 100 + '%',
+                width: Math.max(1, (s.dur / total) * 100) + '%',
+              }}
+            />
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ConfirmView({
+  preview,
+  danger = false,
+  onConfirm,
+  onCancel,
+  className,
+}: {
+  preview?: unknown;
+  danger?: boolean;
+  onConfirm?: () => void;
+  onCancel?: () => void;
+  className?: string;
+}) {
+  const [decided, setDecided] = useState(false);
+  const text = typeof preview === 'string' ? preview : preview ? JSON.stringify(preview, null, 2) : '';
+  const decide = (fn?: () => void) => {
+    if (decided) return;
+    setDecided(true);
+    fn?.();
+  };
+  return (
+    <div className={cn('confirm', danger && 'danger', className)}>
+      <div className="confirm-preview">{text || '确认执行此操作？'}</div>
+      <div className="confirm-actions">
+        <Button variant={danger ? 'primary' : 'default'} disabled={decided} onClick={() => decide(onConfirm)}>
+          确认
+        </Button>
+        <Button disabled={decided} onClick={() => decide(onCancel)}>取消</Button>
+      </div>
+    </div>
+  );
+}
+
+interface SchemaField {
+  type?: string;
+  title?: string;
+  enum?: unknown[];
+}
+
+export function FormView({
+  schema,
+  initial,
+  onSubmit,
+  className,
+}: {
+  schema?: {
+    type?: string;
+    properties?: Record<string, SchemaField>;
+    required?: string[];
+    [key: string]: unknown;
+  } | null;
+  initial?: Record<string, unknown>;
+  onSubmit?: () => void;
+  className?: string;
+}) {
+  const props = schema?.properties ?? {};
+  const required = schema?.required ?? [];
+  const [values, setValues] = useState<Record<string, unknown>>(() => {
+    const seed: Record<string, unknown> = {};
+    for (const k of Object.keys(props)) {
+      seed[k] = initial?.[k] ?? (props[k].type === 'boolean' ? false : '');
+    }
+    return seed;
+  });
+  const [missing, setMissing] = useState<string[]>([]);
+  const set = (k: string, v: unknown) => setValues((prev) => ({ ...prev, [k]: v }));
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const miss = required.filter((k) => values[k] === '' || values[k] === undefined || values[k] === null);
+    setMissing(miss);
+    if (!miss.length) onSubmit?.();
+  };
+  return (
+    <form className={cn('form', className)} onSubmit={submit}>
+      <div className="form-grid">
+        {Object.entries(props).map(([k, f]) => (
+          <label className="form-field" key={k}>
+            <span>
+              {f.title ?? k}
+              {required.includes(k) ? <b className="form-req"> *</b> : null}
+            </span>
+            {f.type === 'boolean' ? (
+              <Checkbox checked={values[k] === true} onChange={(e) => set(k, e.target.checked)} />
+            ) : f.enum ? (
+              <Select value={String(values[k] ?? '')} onChange={(e) => set(k, e.target.value)}>
+                <option value="">（选择）</option>
+                {f.enum.map((o) => <option key={String(o)} value={String(o)}>{String(o)}</option>)}
+              </Select>
+            ) : (
+              <Input
+                type={f.type === 'number' || f.type === 'integer' ? 'number' : 'text'}
+                value={String(values[k] ?? '')}
+                onChange={(e) =>
+                  set(k, f.type === 'number' || f.type === 'integer' ? Number(e.target.value) : e.target.value)
+                }
+              />
+            )}
+          </label>
+        ))}
+      </div>
+      {missing.length ? <div className="form-err">必填：{missing.join('、')}</div> : null}
+      <Button variant="primary" type="submit">提交</Button>
+    </form>
+  );
 }
 `;
 
@@ -680,6 +1075,42 @@ body { margin: 0; font-family: var(--font-sans); font-size: 13px; color: var(--t
 .log { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; font-family: var(--font-mono); font-size: 12px; line-height: 22px; padding: 6px 10px; }
 .log-warn { color: #8a6d1f; } .log-error { color: #a3342d; }
 .placeholder { border: 1px dashed var(--border-d); border-radius: 6px; padding: 16px; color: var(--muted); font-size: 11px; text-align: center; }
+.tree { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 4px; font-size: 12px; }
+.tree-row { display: flex; gap: 6px; align-items: center; width: 100%; border: 0; background: transparent; font: inherit; font-size: 12px; text-align: left; padding: 2px 6px; border-radius: 4px; color: var(--text); }
+.tree-toggle { cursor: pointer; }
+.tree-toggle:hover { background: #f0f2ef; }
+.tree-arrow { width: 10px; color: var(--muted); flex: none; }
+.tree-key { color: #2b4a6b; font-family: var(--font-mono); font-size: 11px; }
+.tree-val { color: var(--text); font-family: var(--font-mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.tree-preview { color: var(--muted); font-size: 11px; }
+.chart { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+.chart svg { display: block; width: 100%; height: 130px; overflow: hidden; }
+.chart polyline { fill: none; stroke: #2b6cb8; stroke-width: 2; }
+.chart polygon { fill: rgba(43,108,184,0.14); }
+.chart rect { fill: #7aa7d8; }
+.chart circle { fill: #2b6cb8; }
+.chart-axis { display: flex; color: var(--muted); font-size: 10px; font-family: var(--font-mono); margin-top: 4px; }
+.chart-axis span { flex: 1; text-align: center; overflow: hidden; text-overflow: ellipsis; }
+.chart-empty { color: var(--muted); font-size: 11px; text-align: center; padding: 20px; }
+.trace { display: flex; flex-direction: column; gap: 3px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+.trace-row { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+.trace-name { flex: 0 0 34%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--text); }
+.trace-track { position: relative; flex: 1; height: 14px; background: #eef0ed; border-radius: 3px; overflow: hidden; }
+.trace-bar { position: absolute; top: 2px; height: 10px; background: #7aa7d8; border-radius: 2px; }
+.confirm { border: 1px solid var(--border-d); border-radius: 8px; background: #fff; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.confirm.danger { border-color: #a3342d; background: #fdf3f2; }
+.confirm-preview { font-size: 12px; color: var(--text); white-space: pre-wrap; font-family: var(--font-mono); }
+.confirm-actions { display: flex; gap: 8px; }
+.confirm-actions .btn { align-self: auto; }
+.form { display: flex; flex-direction: column; gap: 10px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.form-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.form-req { color: #a3342d; }
+.form-err { color: #a3342d; font-size: 12px; }
+.form .btn { align-self: flex-start; }
+.table-actions { white-space: nowrap; }
+.row-action { border: 1px solid var(--border-d); background: var(--panel); color: var(--text); border-radius: 5px; font: inherit; font-size: 11px; padding: 2px 8px; margin-right: 4px; cursor: pointer; }
+.row-action:hover { background: #f0f2ef; }
 `;
   if (mode === 'canvas') {
     // 必须在 CSS 模板赋值后追加（此前 += 在赋值前是空操作）

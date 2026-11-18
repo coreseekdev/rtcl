@@ -500,3 +500,31 @@ foreach `framed=false`（编译单元保持内联）。
   demo 串。
 - 测试：`pruneFrames` 新增（stale 删除 + 完全覆盖对象身份保持）；
   vitest 37/37。
+
+## 19. 导出包 L1 数据/交互组件（2026-11-18 续）
+
+catalog 里的 L1 组件不再落占位符：
+
+- **Tree**：`ui::tree -path` → `<TreeView value={...}>`；对象/数组可折叠，
+  标量键值行，默认展开根层。
+- **Chart**：`-vegalite` JSON 原样进 `spec`；`spec.data.name` 指向
+  `ui::model` 路径，`ChartView` 解析行数组并绘制 line/bar/area/point
+  子集（SVG，柱形按 band 居中、不越界；轴上标签等分布）。
+- **Trace**：`-path` 的 span 树/数组 → 甘特式 `TraceView`（按全局
+  start/dur 归一化，children 缩进；兼容数字键行数组）。
+- **Confirm**：`-danger/-preview` + `-command`（ok）与 `ui::on cancel`；
+  `ConfirmView` 决定后禁用双按钮，命令走 `runAll`。
+- **Form**：`-schema` 渲染 string/number/boolean/enum 控件，required
+  客户端校验（缺项 `.form-err`，不回灌）；通过后触发 `commit` 命令。
+- **Table 行动作**：`-rowactions {open {…} del {…}}` 拆成
+  `rowopen/rowdel` 命令；每行渲染按钮，`detail` 传行号；`ui::on
+  rowclick` 同样带行号。
+- 生成器新增 `splitTclList`（Tcl 顶层词切分）与 `jsonExpr`（JSON prop
+  → JS 表达式，非法 JSON 退化为字符串）；`usesCommands` 覆盖
+  Button/Form/Confirm/Table；App 导入 `data` 供 Chart 解析模型路径。
+- 运行时组件全部在 `src/components/ui.tsx`，样式走导出包 token CSS。
+
+**验收**：L1 设计稿导出 → `tsc + vite build` 通过；5179 实测 Tree 展开、
+4 根柱子均在图表框内、Trace 3 行、Confirm 确认触发 `[command]
+confirmOk`、表单空提交报「必填：window」/填写后触发 `[command]
+submit`、Table 行按钮触发 `rowopen`、行点击触发 `rowclick`。

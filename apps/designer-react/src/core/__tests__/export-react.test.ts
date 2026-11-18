@@ -136,3 +136,65 @@ describe('exportReactFiles', () => {
     expect(app).toContain('runAll(["refresh"]');
   });
 });
+
+// ── L1 数据/交互组件（Tree/Chart/Trace/Confirm/Form/Table 行动作）──
+const L1_SCRIPT = `ui::surface .s -title 数据
+ui::tree .s.tree -path /tree
+ui::chart .s.chart -vegalite {{"data":{"name":"/rate"},"mark":"bar","encoding":{"x":{"field":"t"},"y":{"field":"v","type":"quantitative"}}}}
+ui::trace .s.trace -path /trace
+ui::confirm .s.confirm -danger true -preview {{"count":3}} -command @confirmOk
+ui::on .s.confirm cancel {confirmCancel}
+ui::form .s.form -path /params -schema {{"type":"object","properties":{"window":{"type":"string","title":"Window"},"threshold":{"type":"number"}},"required":["window"]}} -command @submit
+ui::table .s.table -path /pods -columns {name status} -rowactions {open {openRow} del {delRow}}
+ui::on .s.table rowclick {rowClick}
+ui::model set /tree/a/b 1
+ui::model set /rate/0 {{"t":"00","v":0.21}}
+ui::model set /trace/0 {{"name":"root","start_ms":0,"dur_ms":100,"children":[{"name":"db","start_ms":10,"dur_ms":40}]}}
+ui::model set /pods/0 {{"name":"api","status":"Running"}}`;
+
+function l1Files(): Record<string, string> {
+  const m = new Model();
+  m.load(mkRecords(L1_SCRIPT), L1_SCRIPT);
+  return exportReactFiles(m, { layout: 'flow' });
+}
+
+describe('exportReactFiles · L1 数据/交互组件', () => {
+  it('Tree/Chart/Trace/Confirm/Form 映射到运行时组件', () => {
+    const app = l1Files()['src/App.tsx'];
+    expect(app).toContain('import { TreeView, ChartView, TraceView, ConfirmView, FormView } from \'./components/ui\';');
+    expect(app).toContain('<TreeView value={{"a":{"b":1}}} />');
+    expect(app).toContain('<ChartView spec={{"data":{"name":"/rate"},"mark":"bar"');
+    expect(app).toContain('<TraceView spans={{"0":{"name":"root"');
+    expect(app).toContain('<ConfirmView danger={true} preview={{"count":3}}');
+    expect(app).toContain('event: \'ok\'');
+    expect(app).toContain('event: \'cancel\'');
+    expect(app).toContain('<FormView schema={{"type":"object"');
+    expect(app).toContain('initial={asRecord(null)}');
+    expect(app).toContain('event: \'commit\'');
+  });
+
+  it('Table 行动作/行点击绑定 row<action> 与 rowclick', () => {
+    const app = l1Files()['src/App.tsx'];
+    expect(app).toContain('className="row-action"');
+    expect(app).toContain('event: \'rowopen\', detail: i');
+    expect(app).toContain('event: \'rowdel\', detail: i');
+    expect(app).toContain('event: \'rowclick\', detail: i');
+    const cmd = l1Files()['src/commands.ts'];
+    expect(cmd).toContain('"confirmOk"');
+    expect(cmd).toContain('"submit"');
+    expect(cmd).toContain('"openRow"');
+    expect(cmd).toContain('"delRow"');
+    expect(cmd).toContain('"rowClick"');
+  });
+
+  it('ui.tsx 导出数据组件运行时', () => {
+    const ui = l1Files()['src/components/ui.tsx'];
+    for (const name of ['TreeView', 'ChartView', 'TraceView', 'ConfirmView', 'FormView']) {
+      expect(ui).toContain(`export function ${name}`);
+    }
+    const css = l1Files()['src/index.css'];
+    expect(css).toContain('.tree-row');
+    expect(css).toContain('.trace-bar');
+    expect(css).toContain('.form-field');
+  });
+});

@@ -24,8 +24,8 @@ import {
   createSurface,
   toggleDesignMode,
   exportProject,
+  queueScriptAfterReload,
   downloadReactProject,
-  setScript,
   flash,
 } from '@/store/designer-store';
 import { TEMPLATES } from '@/templates';
@@ -236,7 +236,7 @@ export function Topbar() {
                   className="tb-menu-item"
                   onClick={() => {
                     close();
-                    const r = loadScript(getState().script);
+                    const r = loadScript(exportProject());
                     flash(r.ok ? `载入 ${(r.result as { records: number })?.records ?? ''} 条记录` : `载入失败：${r.error}`);
                   }}
                 >
@@ -269,8 +269,11 @@ export function Topbar() {
                     className="tb-menu-item"
                     onClick={() => {
                       close();
-                      setScript(t.script);
                       const r = loadScript(t.script, { freshBoard: true });
+                      if (!r.ok && /unreachable|recursive use|panicked/i.test(String(r.error))) {
+                        queueScriptAfterReload(t.script);
+                        return;
+                      }
                       flash(r.ok ? `已载入模板 ${t.id}` : `模板载入失败：${r.error}`);
                     }}
                   >

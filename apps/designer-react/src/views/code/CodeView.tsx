@@ -4,7 +4,7 @@
 // 编辑态：textarea 直接改 Tcl；自动/手动应用 → project.load 重投影，
 // 设计改动在未 dirty 时同步回编辑框（双向同步）。
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useDesigner, selectPath, loadScript } from '@/store/designer-store';
+import { useDesigner, selectPath, loadScript, queueScriptAfterReload } from '@/store/designer-store';
 import { parentPath } from '@/core/ir-parse';
 import type { ModelView } from '@/core/model';
 
@@ -92,8 +92,9 @@ export function CodeView() {
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
-  const [auto, setAuto] = useState(true);
+  const [auto, setAuto] = useState(false);
   const [err, setErr] = useState('');
+  const [trap, setTrap] = useState(false);
   const dirtyRef = useRef(false);
   const applyingRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -111,9 +112,13 @@ export function CodeView() {
       if (r.ok) {
         dirtyRef.current = false;
         setErr('');
+        setTrap(false);
         return true;
       }
-      setErr(String(r.error));
+      const msg = String(r.error);
+      const isTrap = /unreachable|recursive use|panicked/i.test(msg);
+      setTrap(isTrap);
+      setErr(isTrap ? `${msg}（解释器异常，请重新加载页面）` : msg);
       return false;
     } finally {
       applyingRef.current = false;
@@ -143,6 +148,7 @@ export function CodeView() {
     if (!ir) return;
     setDraft(ir.lines.join('\n'));
     setErr('');
+    setTrap(false);
     dirtyRef.current = false;
     setEditing(true);
   };
@@ -185,6 +191,11 @@ export function CodeView() {
               {err}
             </span>
           )}
+          {trap && (
+            <button onClick={() => queueScriptAfterReload(draft)} title="保存当前草稿到新解释器并重载">
+              重新加载页面
+            </button>
+          )}
         </>
       )}
     </div>
@@ -202,6 +213,7 @@ export function CodeView() {
             dirtyRef.current = true;
             setDraft(e.target.value);
             setErr('');
+            setTrap(false);
           }}
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {

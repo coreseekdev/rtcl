@@ -322,9 +322,16 @@ dtfile 文件管理器的目录对象，不是窗口容器；窗口分组靠虚�
 ## 14. 代码双向编辑、SVG 预览与自举设计稿（2026-11-18）
 
 - **代码视图双向编辑**：代码 tab 顶部「编辑代码」→ textarea 直接改
-  Tcl；「应用 (Ctrl+Enter)」或 700ms 防抖自动应用 → `project.load`
+  Tcl；「应用 (Ctrl+Enter)」或可选的 700ms 防抖自动应用 → `project.load`
   重投影，画布立即更新；设计侧改动在未 dirty 时同步回编辑框。手动
   应用会取消待触发的自动应用，避免连续两次 project.load（wasm 重入）。
+  自动应用**默认关闭**（手工应用更可控）；语法错误内联显示，不污染
+  wasm；遇 unreachable/recursive use 时提供「重新加载页面」并把草稿
+  排队到新解释器（spring pending script）。
+- **「脚本」tab 已移除**：此前脚本 tab 是整段 Tcl 的 raw 编辑器，
+  与代码 tab 的编辑态职责重复；现在代码 tab 是唯一源码编辑器
+  （带行号/函数徽标/点击定位 + 编辑模式），「载入脚本」使用当前
+  `project.serialize()`，不再依赖未挂载 ScriptView 同步的 state.script。
 - **SVG 组件预览**：`views/preview/WidgetPreview.tsx` 为全部 catalog
   kind 提供内联 SVG 缩略图；组件调色板改为「搜索 + 2 列预览卡片」，
   检视器顶部显示选中组件预览（参考 VB/Delphi/Qt Creator 组件面板）。

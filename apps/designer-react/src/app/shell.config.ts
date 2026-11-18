@@ -25,7 +25,6 @@ export const SHELL_CONFIG: ShellConfig = {
     tabs: [
       { id: 'tree', label: '结构' },
       { id: 'palette', label: '组件' },
-      { id: 'script', label: '脚本' },
     ],
   },
   bottom: {

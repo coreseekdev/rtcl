@@ -1,7 +1,6 @@
 // shell/LeftPanel.tsx —— 左工具窗口内容（结构|组件|脚本）
 import { TreeView } from '@/views/tree/TreeView';
 import { PaletteView } from '@/views/palette/PaletteView';
-import { ScriptView } from '@/views/script/ScriptView';
 import { setChromeTab, useDesigner } from '@/store/designer-store';
 
 import { SHELL_CONFIG } from '../shell.config';
@@ -27,7 +26,6 @@ export function LeftPanel() {
       <div className="left-body">
         {tab === 'tree' && <TreeView />}
         {tab === 'palette' && <PaletteView />}
-        {tab === 'script' && <ScriptView />}
       </div>
     </>
   );

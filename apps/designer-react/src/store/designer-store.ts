@@ -71,6 +71,8 @@ const BUNDLE_KEY = 'rtcl.designer.bundle.v1';
 const LEGACY_SCRIPT_KEY = 'rtcl.designer.script.v1';
 /** 重置为演示后整页重载的标记（重载后提示一次）。 */
 const RESET_FLAG_KEY = 'rtcl.designer.reset';
+/** wasm 异常后用新解释器重载并载入的脚本（模板/代码恢复）。 */
+const PENDING_SCRIPT_KEY = 'rtcl.designer.pending';
 
 function readSavedBundleRaw(): string | null {
   try {
@@ -774,6 +776,20 @@ export function loadScript(script: string, opts: { freshBoard?: boolean } = {}) 
   return r;
 }
 
+/** wasm 异常恢复：把脚本排队，整页重载后用全新解释器载入。 */
+export function queueScriptAfterReload(script: string) {
+  try {
+    sessionStorage.setItem(PENDING_SCRIPT_KEY, script);
+  } catch {
+    /* ignore */
+  }
+  try {
+    window.location.reload();
+  } catch {
+    /* ignore */
+  }
+}
+
 /** 重置为演示脚本（清空 bundle 存档与画板/布局）。 */
 export function resetToDemo() {
   // 先抑制卸载持久化，否则 beforeunload 会把旧布局/脚本写回
@@ -813,22 +829,25 @@ export async function boot(): Promise<void> {
     });
     // 恢复 bundle（脚本 + world 画板 + chrome 布局）；旧裸脚本自动迁移
     // 重置请求：即便旧标签的 beforeunload 写回了存档，也在 boot 再清一次
+    let pending: string | null = null;
     try {
       if (sessionStorage.getItem(RESET_FLAG_KEY) === '1') clearSavedBundle();
+      pending = sessionStorage.getItem(PENDING_SCRIPT_KEY);
+      if (pending) sessionStorage.removeItem(PENDING_SCRIPT_KEY);
     } catch {
       /* ignore */
     }
-    const raw = readSavedBundleRaw();
+    const raw = pending ? null : readSavedBundleRaw();
     const hasSaved = raw !== null;
     restoredFromBundle = hasSaved;
     const bundle = parseBundle(raw);
-    world = bundle.world;
-    // 无存档/重置：chrome 交给 CanvasView 按真实视口初始化，避免被
-    // 1280×720 默认布局覆盖（boot 与 CanvasView 挂载存在竞态）
+    world = pending ? defaultWorld() : bundle.world;
+    // 无存档/重置/pending：chrome 交给 CanvasView 按真实视口初始化，避免
+    // 被 1280×720 默认布局覆盖（boot 与 CanvasView 挂载存在竞态）
     if (hasSaved) chrome = bundle.chrome;
-    projectName = bundle.meta.name;
+    projectName = pending ? '未命名' : bundle.meta.name;
     bump({ catalog, status: 'ready' });
-    const first = bundle.script.trim() ? bundle.script : DEMO_SCRIPT;
+    const first = pending ?? (bundle.script.trim() ? bundle.script : DEMO_SCRIPT);
     let r = dispatch('project.load', { script: first });
     if (!r.ok && first !== DEMO_SCRIPT) {
       world = defaultWorld();

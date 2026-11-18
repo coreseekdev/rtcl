@@ -799,7 +799,7 @@ const asList = (v: unknown): Record<string, unknown>[] =>
     : Object.values((v ?? {}) as Record<string, Record<string, unknown>>);
 
 function TreeNode({ name, value, depth }: { name: string; value: unknown; depth: number }) {
-  const [open, setOpen] = useState(depth < 1);
+  const [open, setOpen] = useState(false);
   const isObj = value !== null && typeof value === 'object';
   if (!isObj) {
     return (
@@ -833,13 +833,9 @@ function TreeNode({ name, value, depth }: { name: string; value: unknown; depth:
 }
 
 export function TreeView({ value, className }: { value: unknown; className?: string }) {
-  const entries =
-    value !== null && typeof value === 'object'
-      ? Object.entries(value as Record<string, unknown>)
-      : ([['value', value]] as [string, unknown][]);
   return (
     <div className={cn('tree', className)}>
-      {entries.map(([k, v]) => <TreeNode key={k} name={k} value={v} depth={0} />)}
+      <TreeNode name="(root)" value={value} depth={0} />
     </div>
   );
 }
@@ -853,57 +849,89 @@ export function ChartView({
   data: unknown;
   className?: string;
 }) {
-  const path = spec?.data?.name;
-  const rows = asList(resolvePath(data, path));
-  const xf = spec?.encoding?.x?.field;
-  const yf = spec?.encoding?.y?.field;
+  const rows = asList(resolvePath(data, spec?.data?.name));
+  const xf = spec?.encoding?.x?.field as string | undefined;
+  const yf = spec?.encoding?.y?.field as string | undefined;
   const mark = String(spec?.mark ?? 'line');
-  const vals = rows
-    .map((r) => Number(yf ? r[yf] : r.v))
-    .filter((n) => Number.isFinite(n));
-  if (!vals.length) {
+  const pts: { x: string; y: number }[] = [];
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const y = Number(yf ? r[yf] : r.v);
+    if (!Number.isFinite(y)) continue;
+    pts.push({ x: xf && r[xf] !== undefined && r[xf] !== null ? String(r[xf]) : '', y });
+  }
+  if (!pts.length) {
     return <div className={cn('chart', className)}><div className="chart-empty">无图表数据</div></div>;
   }
-  const W = 320;
-  const H = 140;
-  const P = 12;
-  const max = Math.max(...vals);
-  const min = Math.min(...vals, 0);
-  const span = max - min || 1;
-  const px = (i: number) => (rows.length <= 1 ? W / 2 : P + (i * (W - P * 2)) / (rows.length - 1));
-  const py = (v: number) => H - P - ((v - min) / span) * (H - P * 2);
-  const base = H - P;
-  const points = vals.map((v, i) => px(i).toFixed(1) + ',' + py(v).toFixed(1)).join(' ');
+  let lo = Math.min(...pts.map((p) => p.y));
+  let hi = Math.max(...pts.map((p) => p.y));
+  if (lo === hi) {
+    lo -= 1;
+    hi += 1;
+  }
+  const pad = (hi - lo) * 0.08;
+  lo -= pad;
+  hi += pad;
+  const yPct = (v: number) => (1 - (v - lo) / (hi - lo)) * 100;
+  const xPct = (i: number) => (pts.length === 1 ? 50 : (i / (pts.length - 1)) * 100);
+  const fmt = (v: number) => {
+    const a = Math.abs(v);
+    return String(a >= 1000 ? Math.round(v) : Math.round(v * 100) / 100);
+  };
+  const ticks = [0, 1, 2, 3, 4].map((k) => {
+    const v = lo + ((hi - lo) * k) / 4;
+    return { v, top: yPct(v) };
+  });
+  const step = Math.max(1, Math.ceil(pts.length / 7));
+  const xTicks = pts.map((p, i) => ({ ...p, i })).filter((p) => p.i % step === 0);
   return (
     <div className={cn('chart', className)}>
-      <svg viewBox={'0 0 ' + W + ' ' + H} preserveAspectRatio="none">
+      <div className="chart-plot">
+        {ticks.map((t, k) => (
+          <div key={k}>
+            <div className="chart-grid" style={{ top: t.top + '%' }} />
+            <div className="chart-ytick" style={{ top: t.top + '%' }}>{fmt(t.v)}</div>
+          </div>
+        ))}
+        {xTicks.map((p) => (
+          <div key={p.i} className="chart-xtick" style={{ left: xPct(p.i) + '%' }}>{p.x}</div>
+        ))}
         {mark === 'bar' ? (
-          vals.map((v, i) => {
-            const band = (W - P * 2) / Math.max(vals.length, 1);
-            const bw = band * 0.6;
+          pts.map((p, i) => {
+            const band = 100 / pts.length;
             return (
-              <rect
+              <div
                 key={i}
-                x={P + band * (i + 0.5) - bw / 2}
-                y={py(v)}
-                width={bw}
-                height={Math.max(0, base - py(v))}
+                className="chart-bar"
+                style={{
+                  left: i * band + band * 0.12 + '%',
+                  width: band * 0.76 + '%',
+                  height: 100 - yPct(p.y) + '%',
+                }}
               />
             );
           })
         ) : mark === 'point' ? (
-          vals.map((v, i) => <circle key={i} cx={px(i)} cy={py(v)} r={3} />)
+          pts.map((p, i) => (
+            <div
+              key={i}
+              className="chart-dot"
+              style={{ left: xPct(i) + '%', top: yPct(p.y) + '%' }}
+            />
+          ))
         ) : (
-          <>
+          <svg className="chart-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
             {mark === 'area' ? (
-              <polygon points={P + ',' + base + ' ' + points + ' ' + (W - P) + ',' + base} />
+              <polygon
+                points={'0,100 ' + pts.map((p, i) => xPct(i) + ',' + yPct(p.y)).join(' ') + ' 100,100'}
+              />
             ) : null}
-            <polyline points={points} />
-          </>
+            <polyline
+              points={pts.map((p, i) => xPct(i) + ',' + yPct(p.y)).join(' ')}
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
         )}
-      </svg>
-      <div className="chart-axis">
-        {rows.map((r, i) => <span key={i}>{String(xf ? r[xf] : i)}</span>)}
       </div>
     </div>
   );
@@ -1145,14 +1173,16 @@ body { margin: 0; font-family: var(--font-sans); font-size: 13px; color: var(--t
 .tree-key { color: #2b4a6b; font-family: var(--font-mono); font-size: 11px; }
 .tree-val { color: var(--text); font-family: var(--font-mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
 .tree-preview { color: var(--muted); font-size: 11px; }
-.chart { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
-.chart svg { display: block; width: 100%; height: 130px; overflow: hidden; }
-.chart polyline { fill: none; stroke: #2b6cb8; stroke-width: 2; }
-.chart polygon { fill: rgba(43,108,184,0.14); }
-.chart rect { fill: #7aa7d8; }
-.chart circle { fill: #2b6cb8; }
-.chart-axis { display: flex; color: var(--muted); font-size: 10px; font-family: var(--font-mono); margin-top: 4px; }
-.chart-axis span { flex: 1; text-align: center; overflow: hidden; text-overflow: ellipsis; }
+.chart { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px 22px; }
+.chart-plot { position: relative; height: 130px; margin: 6px 34px 0 4px; }
+.chart-grid { position: absolute; left: 0; right: 0; border-top: 1px solid #e2e5e1; }
+.chart-ytick { position: absolute; right: -32px; transform: translateY(-50%); font-size: 10px; color: var(--muted); font-family: var(--font-mono); white-space: nowrap; }
+.chart-xtick { position: absolute; bottom: -16px; transform: translateX(-50%); font-size: 10px; color: var(--muted); font-family: var(--font-mono); white-space: nowrap; }
+.chart-bar { position: absolute; bottom: 0; background: #2b6cb8; border-radius: 2px 2px 0 0; }
+.chart-dot { position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: #2b6cb8; }
+.chart-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.chart-svg polyline { fill: none; stroke: #2b6cb8; stroke-width: 2; }
+.chart-svg polygon { fill: rgba(43,108,184,0.16); }
 .chart-empty { color: var(--muted); font-size: 11px; text-align: center; padding: 20px; }
 .trace { display: flex; flex-direction: column; gap: 3px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
 .trace-row { display: flex; align-items: center; gap: 8px; font-size: 11px; }

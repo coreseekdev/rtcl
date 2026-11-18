@@ -549,3 +549,14 @@ submit`、Table 行按钮触发 `rowopen`、行点击触发 `rowclick`。
 `setModel('/tree/cluster/nodes', 99)` 后，点击表格行按钮 Tree 立即从
 `nodes 12` 变为 `nodes 99`；表单输入 `7d` 后
 `window.__model().params.window === '7d'`。vitest 41/41。
+
+## 21. 图表/树视觉对齐（2026-11-18 续）
+
+- **ChartView 对齐 ui-runtime 渲染器**：5 档 y 网格 + 刻度标签、x 标签
+  最多 7 个等步采样、8% 域留白、柱宽 band×0.76 且 12% 偏移、line/
+  area 用 0–100 百分比坐标 + non-scaling-stroke。导出截图与设计器
+  5178 的图表结构一致（配色随导出包 shadcn token，仍为浅色）。
+- **TreeView 对齐**：根节点渲染为 `(root)`，容器默认折叠（▸ 展开），
+  与设计器 / ui-runtime 的树形一致。
+- Chart/Tree 的 DOM 结构（`.chart-plot/.chart-grid/.chart-ytick/
+  .chart-bar`、`.tree-row`）均可在导出包直接改样式。

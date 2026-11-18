@@ -249,12 +249,24 @@ export function registerDomRenderers(runtime) {
   runtime.registerRenderer('Divider', { create: () => h('hr', 'rui-divider') });
 
   runtime.registerRenderer('Text', {
-    create(path, props) {
+    create(path, props, { bind }) {
       const el = h('div', 'rui-text');
       applyTextProps(el, props);
+      if (bind) {
+        // 活绑定：模型标量 → 文本（-text 仅作缺省；update 不覆盖绑定值）
+        const render = (v) => { el.textContent = v === undefined || v === null ? '' : String(v); };
+        render(bind.get());
+        bind.subscribe(render);
+      }
       return el;
     },
-    update: applyTextProps,
+    update(el, props) {
+      if (props.bind) {
+        el.dataset.variant = props.variant ?? '';
+      } else {
+        applyTextProps(el, props);
+      }
+    },
   });
 
   runtime.registerRenderer('Button', {

@@ -94,11 +94,18 @@ ui::button .s11.row1.button6 -text 2 -command "@ws2"
 ui::button .s11.row1.button7 -text 3 -command "@ws3"
 ui::button .s11.row1.button8 -text 4 -command "@ws4"
 ui::text .s11.row1.text2 -text "自举设计稿" -variant h3 -weight 1
-ui::text .s11.row1.text3 -text "97 条记录 · 50 组件 · 6 窗体" -variant caption
+ui::text .s11.row1.text3 -text "97 条记录 · 50 组件 · 6 窗体" -variant caption -path /meta/text
 ui::button .s11.row1.button9 -text "● Agent" -command "@agent"
-ui::button .s11.row1.button10 -text "−"
-ui::text .s11.row1.text4 -text 100% -variant caption
-ui::button .s11.row1.button11 -text +
-ui::button .s11.row1.button12 -text "适配"
+ui::button .s11.row1.button10 -text "−" -command "@zoomout"
+ui::text .s11.row1.text4 -text 100% -variant caption -path /zoom
+ui::button .s11.row1.button11 -text + -command "@zoomin"
+ui::button .s11.row1.button12 -text "适配" -command "@fit"
 ui::button .s11.row1.button13 -text "■" -command "@color"
 ui::button .s11.row1.button14 -text "☰"
+
+# ── 活绑定数据与缩放命令 ──
+ui::model set /meta/text "97 条记录 · 50 组件 · 6 窗体"
+ui::model set /zoom "100%"
+proc @zoomout {} {}
+proc @zoomin {} {}
+proc @fit {} {}

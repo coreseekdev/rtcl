@@ -216,7 +216,13 @@ ${pad}</div>`;
       return `${pad}<hr className="divider" />`;
     case 'Text': {
       const tag = variant === 'h1' ? 'h1' : variant === 'h2' ? 'h2' : variant === 'h3' ? 'h3' : 'p';
-      return `${pad}<${tag} className="text${variant ? ' text-' + variant : ''}"${ws}>{${jsxText(text)}}</${tag}>`;
+      const cls = `text${variant ? ' text-' + variant : ''}`;
+      // 活绑定：-path → model 标量实时文本（-text 作缺省）
+      if (w.props.path) {
+        const live = `String(resolvePath(data, ${JSON.stringify(w.props.path)}) ?? ${JSON.stringify(text)})`;
+        return `${pad}<${tag} className="${cls}"${ws}>{${live}}</${tag}>`;
+      }
+      return `${pad}<${tag} className="${cls}"${ws}>{${jsxText(text)}}</${tag}>`;
     }
     case 'Button': {
       const clicks = keysFor('click');
@@ -656,6 +662,7 @@ if (typeof window !== 'undefined') {
 import {
   createContext,
   useContext,
+  useEffect,
   useRef,
   useState,
   type PointerEvent as RPointerEvent,
@@ -669,6 +676,8 @@ interface WmState {
   raise(id: string): void;
   zOf(id: string): number | undefined;
   activeWs: number;
+  scale: number;
+  resetTick: number;
 }
 
 const WmCtx = createContext<WmState | null>(null);
@@ -682,15 +691,33 @@ function useWm(): WmState {
 export function Desktop({ workspaces = 1, children }: { workspaces?: number; children: ReactNode }) {
   const [activeWs, setActiveWs] = useState(0);
   const [zs, setZs] = useState<Record<string, number>>({});
+  const [scale, setScale] = useState(1);
+  const [resetTick, setResetTick] = useState(0);
   const counter = useRef(1000);
   const raise = (id: string) => {
     counter.current += 1;
     setZs((prev) => ({ ...prev, [id]: counter.current }));
   };
+  // 宿主命令通道：rtcl:zoom（factor 缩放）/ rtcl:reset-layout（窗口回设计位）
+  useEffect(() => {
+    const onZoom = (e: Event) => {
+      const factor = (e as CustomEvent<{ factor?: number }>).detail?.factor ?? 1;
+      setScale((s) => Math.min(2.5, Math.max(0.4, s * factor)));
+    };
+    const onReset = () => setResetTick((t) => t + 1);
+    window.addEventListener('rtcl:zoom', onZoom);
+    window.addEventListener('rtcl:reset-layout', onReset);
+    return () => {
+      window.removeEventListener('rtcl:zoom', onZoom);
+      window.removeEventListener('rtcl:reset-layout', onReset);
+    };
+  }, []);
   return (
-    <WmCtx.Provider value={{ raise, zOf: (id) => zs[id], activeWs }}>
+    <WmCtx.Provider value={{ raise, zOf: (id) => zs[id], activeWs, scale, resetTick }}>
       <div className="app-world">
+        <div className="world-scale" style={{ transform: 'scale(' + scale + ')' }}>
         {children}
+        </div>
         {workspaces > 1 ? (
           <div className="ws-bar" title="虚拟工作区">
             {Array.from({ length: workspaces }, (_, i) => (
@@ -737,8 +764,18 @@ export function Window({
   const wm = useWm();
   const [frame, setFrame] = useState({ x, y, w: width, h: height });
   const [collapsed, setCollapsed] = useState(minimized);
-  const drag = useRef<{ dx: number; dy: number } | null>(null);
+  const drag = useRef<{ sx: number; sy: number; fx: number; fy: number } | null>(null);
   const resize = useRef<{ px: number; py: number; w: number; h: number } | null>(null);
+  // rtcl:reset-layout → 窗口回设计位（跳过首次挂载）
+  const firstReset = useRef(true);
+  useEffect(() => {
+    if (firstReset.current) {
+      firstReset.current = false;
+      return;
+    }
+    setFrame({ x, y, w: width, h: height });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wm.resetTick]);
 
   if (wm.activeWs !== ws) return null;
   const zi = wm.zOf(id) ?? z;
@@ -746,13 +783,17 @@ export function Window({
   const startDrag = (e: RPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     wm.raise(id);
-    drag.current = { dx: e.clientX - frame.x, dy: e.clientY - frame.y };
+    drag.current = { sx: e.clientX, sy: e.clientY, fx: frame.x, fy: frame.y };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const onDrag = (e: RPointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d) return;
-    setFrame((f) => ({ ...f, x: snap(e.clientX - d.dx), y: snap(e.clientY - d.dy) }));
+    setFrame((f) => ({
+      ...f,
+      x: snap(d.fx + (e.clientX - d.sx) / wm.scale),
+      y: snap(d.fy + (e.clientY - d.sy) / wm.scale),
+    }));
   };
   const endDrag = (e: RPointerEvent<HTMLDivElement>) => {
     drag.current = null;
@@ -770,8 +811,8 @@ export function Window({
     if (!r) return;
     setFrame((f) => ({
       ...f,
-      w: Math.max(120, snap(r.w + e.clientX - r.px)),
-      h: Math.max(80, snap(r.h + e.clientY - r.py)),
+      w: Math.max(120, snap(r.w + (e.clientX - r.px) / wm.scale)),
+      h: Math.max(80, snap(r.h + (e.clientY - r.py) / wm.scale)),
     }));
   };
   const endResize = (e: RPointerEvent<HTMLDivElement>) => {
@@ -1195,6 +1236,7 @@ export function FormView({
 body { margin: 0; font-family: var(--font-sans); font-size: 13px; color: var(--text); background: var(--color-background); }
 .board { padding: 24px; display: flex; flex-direction: column; gap: 16px; }
 .app-world { position: fixed; inset: 0; overflow: hidden; background: var(--world-bg); }
+.world-scale { position: absolute; inset: 0; transform-origin: 0 0; }
 .win { position: absolute; background: #fff; border: 1px solid var(--border-d); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 2px 10px rgba(0,0,0,0.12); }
 .win-title { padding: 6px 8px 6px 10px; background: #494c47; color: #e8eae6; font-size: 12px; flex: none; display: flex; align-items: center; gap: 8px; cursor: move; user-select: none; touch-action: none; }
 .win-title-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

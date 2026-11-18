@@ -616,9 +616,11 @@ proc ::ui::model {sub args} {
 ::ui::define Column {}
 ::ui::define Card {}
 ::ui::define Divider {}
+# Text -path：活绑定模型标量，值变化时文本实时更新（-text 作缺省）
 ::ui::define Text {
     -text    {string {} {}}
     -variant {enum {h1 h2 h3 caption body} {}}
+    -path    {bind {} {}}
 }
 ::ui::define Button {
     -text    {string {} {}}

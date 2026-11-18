@@ -76,8 +76,8 @@ export function Topbar() {
     flash(`已导出 bundle.json（${(text.length / 1024).toFixed(1)} KiB）`);
   };
 
-  const exportTcl = () => {
-    const text = exportProject();
+  const exportTcl = async () => {
+    const text = await exportProject();
     const blob = new Blob([text], { type: 'text/x-tcl' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -236,9 +236,9 @@ export function Topbar() {
                 <div className="tb-menu-label">文件</div>
                 <button
                   className="tb-menu-item"
-                  onClick={() => {
+                  onClick={async () => {
                     close();
-                    const r = loadScript(exportProject());
+                    const r = await loadScript(await exportProject());
                     flash(r.ok ? `载入 ${(r.result as { records: number })?.records ?? ''} 条记录` : `载入失败：${r.error}`);
                   }}
                 >
@@ -256,7 +256,7 @@ export function Topbar() {
                 <button className="tb-menu-item" onClick={() => { close(); exportBundle(); }}>
                   导出 bundle.json（脚本 + 画板 + 布局）
                 </button>
-                <button className="tb-menu-item" onClick={() => { close(); exportTcl(); }}>
+                <button className="tb-menu-item" onClick={() => { close(); void exportTcl(); }}>
                   导出 .tcl（下载 + 复制）
                 </button>
                 <button className="tb-menu-item" onClick={() => { close(); downloadReactProject(); }}>
@@ -269,14 +269,14 @@ export function Topbar() {
                   <button
                     key={t.id}
                     className="tb-menu-item"
-                    onClick={() => {
+                    onClick={async () => {
                       close();
                       // flaky wasm trap 韧性：立即重试一次；仍失败 →
-                      // pending script + 重载（新解释器载入模板）
-                      let r = loadScript(t.script, { freshBoard: true });
-                      if (!r.ok) r = loadScript(t.script, { freshBoard: true });
+                      // worker 原地重建（fresh 解释器）后载入模板
+                      let r = await loadScript(t.script, { freshBoard: true });
+                      if (!r.ok) r = await loadScript(t.script, { freshBoard: true });
                       if (!r.ok && /unreachable|recursive use|panicked/i.test(String(r.error))) {
-                        queueScriptAfterReload(t.script);
+                        await queueScriptAfterReload(t.script, { freshBoard: true });
                         return;
                       }
                       console.error('[load]', r.ok ? `模板 ${t.id} ok` : r.error);
@@ -387,7 +387,7 @@ export function Topbar() {
             const f = e.target.files?.[0];
             if (!f) return;
             const text = await f.text();
-            const r = loadBundleJson(text);
+            const r = await loadBundleJson(text);
             flash(r.ok ? `已载入 bundle：${f.name}` : `bundle 载入失败：${r.error}`);
             e.target.value = '';
           }}

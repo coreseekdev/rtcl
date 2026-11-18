@@ -4,7 +4,7 @@
 // useSyncExternalStore 适配层 + 命令分发入口。视图只读 state + dispatch。
 
 import { useSyncExternalStore } from 'react';
-import { catalogJson, designLoad, exec as execTcl, initBridge } from '@/core/bridge';
+import { catalogJson, designLoad, exec as execTcl, initBridge, restartBridge } from '@/core/bridge';
 import { CommandBus, type Projection } from '@/core/commands';
 import { Model } from '@/core/model';
 import { exportReactFiles, exportReactZip } from '@/core/export-react';
@@ -309,10 +309,23 @@ export function useDesigner<T>(sel: (s: DesignerState) => T): T {
   return useSyncExternalStore(subscribe, () => sel(state));
 }
 
-/** 命令分发（UI 唯一写入口）。 */
+/** 命令分发（UI 唯一写入口；worker 化后为异步）。
+ *  串行队列：命令内部多次 exec/loadIR 之间不能被其它命令插队
+ *  （reset→load 序列尤其致命）。 */
+let dispatchChain: Promise<unknown> = Promise.resolve();
+
 export function dispatch(name: string, args: Record<string, unknown> = {}) {
+  const run = dispatchChain.then(
+    () => dispatchNow(name, args),
+    () => dispatchNow(name, args),
+  );
+  dispatchChain = run.catch(() => undefined);
+  return run;
+}
+
+async function dispatchNow(name: string, args: Record<string, unknown>) {
   if (!bus) return { ok: false, error: 'wasm 尚未就绪' };
-  const r = bus.dispatch(name, args);
+  const r = await bus.dispatch(name, args);
   syncWorld();
   bump();
   if (r.ok) schedulePersist();
@@ -324,8 +337,10 @@ export function attachProjection(p: Projection): void {
   projection = p;
   if (model.records.length) {
     // 挂载即全量重放：Tcl 重放脚本（dict/画布同步），行表已就绪
-    projection.reset();
-    projection.exec(model.serialize());
+    void (async () => {
+      await projection.reset();
+      await projection.exec(model.serialize());
+    })().catch((e) => console.error('[projection] replay', e));
   }
 }
 
@@ -334,7 +349,7 @@ export function detachProjection(): void {
 }
 
 export function selectPath(path: string | null) {
-  dispatch('selection.set', { path });
+  void dispatch('selection.set', { path });
 }
 
 export function setScript(script: string) {
@@ -470,8 +485,8 @@ export function focusSurface(path: string) {
 }
 
 /** 删除任意组件/surface（窗口菜单「关闭」）。 */
-export function deletePath(path: string) {
-  const r = dispatch('widget.delete', { path });
+export async function deletePath(path: string) {
+  const r = await dispatch('widget.delete', { path });
   flash(r.ok ? `已关闭 ${path}` : `关闭失败：${r.error}`);
 }
 
@@ -669,13 +684,13 @@ export function getBundle(): Bundle {
 }
 
 /** 载入 bundle.json（脚本 + 画板 + 布局）。 */
-export function loadBundleJson(raw: string): { ok: boolean; error?: string } {
+export async function loadBundleJson(raw: string): Promise<{ ok: boolean; error?: string }> {
   const b = parseBundle(raw);
   world = b.world;
   chrome = b.chrome;
   projectName = b.meta.name;
   const script = b.script.trim() ? b.script : DEMO_SCRIPT;
-  const r = dispatch('project.load', { script });
+  const r = await dispatch('project.load', { script });
   if (!r.ok) return { ok: false, error: r.error };
   syncWorld();
   clampToolsToViewport();
@@ -715,67 +730,67 @@ export function cancelInsert() {
 }
 
 /** 插入落点：父容器路径（画布/树命中后调）。 */
-export function insertAt(parent: string) {
+export async function insertAt(parent: string) {
   const kind = state.insertKind;
   if (!kind) return;
   cancelInsert();
-  const r = dispatch('widget.create', { parent, kind });
+  const r = await dispatch('widget.create', { parent, kind });
   flash(r.ok ? `已插入 ${r.result}` : `插入失败：${r.error}`);
 }
 
-export function createSurface(width?: string, height?: string) {
-  const r = dispatch('surface.create', width || height ? { width, height } : {});
+export async function createSurface(width?: string, height?: string) {
+  const r = await dispatch('surface.create', width || height ? { width, height } : {});
   if (r.ok) {
     flash(`已新建窗体 ${r.result}`);
     return;
   }
-  if (isWasmTrap(r.error) && recoverFromWasmTrap()) {
-    flash('解释器异常，已自动重载恢复（请重试）');
+  if (isWasmTrap(r.error) && (await recoverFromWasmTrap())) {
+    flash('解释器异常，已重建 worker 恢复（请重试）');
     return;
   }
   flash(`失败：${r.error}`);
 }
 
 /** 容器对齐（主轴 justify / 交叉轴 items）。 */
-export function alignContainer(opts: { justify?: string; items?: string }) {
+export async function alignContainer(opts: { justify?: string; items?: string }) {
   const p = state.selected;
   if (!p) return;
-  const r = dispatch('layout.align', { path: p, ...opts });
+  const r = await dispatch('layout.align', { path: p, ...opts });
   if (!r.ok) flash(`对齐失败：${r.error}`);
 }
 
-export function editProp(path: string, opt: string, value: string) {
-  const r = dispatch('widget.setProp', { path, opt, value });
+export async function editProp(path: string, opt: string, value: string) {
+  const r = await dispatch('widget.setProp', { path, opt, value });
   if (!r.ok) flash(`修改失败：${r.error}`);
 }
 
-export function deleteSelected() {
+export async function deleteSelected() {
   const p = state.selected;
   if (!p) return;
-  const r = dispatch('widget.delete', { path: p });
+  const r = await dispatch('widget.delete', { path: p });
   flash(r.ok ? `已删除 ${p}` : `删除失败：${r.error}`);
 }
 
-export function moveSelected(dir: 'up' | 'down') {
+export async function moveSelected(dir: 'up' | 'down') {
   const p = state.selected;
   if (!p) return;
-  const r = dispatch('widget.move', { path: p, dir });
+  const r = await dispatch('widget.move', { path: p, dir });
   if (!r.ok) flash(`重排失败：${r.error}`);
 }
 
-export function treeDrop(path: string, parent: string, before: string | null) {
-  const r = dispatch('widget.reparent', { path, parent, before });
+export async function treeDrop(path: string, parent: string, before: string | null) {
+  const r = await dispatch('widget.reparent', { path, parent, before });
   if (r.ok) flash(`已移动 → ${(r.result as { path: string })?.path ?? path}`);
   else flash(`移动失败：${r.error}`);
 }
 
-export function addWire(path: string, event: string, handler: string) {
-  const r = dispatch('wire.add', { path, event, handler });
+export async function addWire(path: string, event: string, handler: string) {
+  const r = await dispatch('wire.add', { path, event, handler });
   flash(r.ok ? `已加边 ${path} · ${event} → ${handler}` : `加边失败：${r.error}`);
 }
 
-export function undo() { dispatch('history.undo'); }
-export function redo() { dispatch('history.redo'); }
+export function undo(): void { void dispatch('history.undo'); }
+export function redo(): void { void dispatch('history.redo'); }
 
 /** 下载 React+Tailwind 项目 zip（R5）。 */
 export function downloadReactProject(): void {
@@ -794,16 +809,16 @@ export function exportReactProject(): Record<string, string> {
   return exportReactFiles(model, world);
 }
 
-export function exportProject(): string {
-  const r = dispatch('project.serialize');
+export async function exportProject(): Promise<string> {
+  const r = await dispatch('project.serialize');
   return r.ok ? String(r.result ?? '') : '';
 }
 
-/** 载入脚本（命令通道）。 */
-export function loadScript(script: string, opts: { freshBoard?: boolean } = {}) {
-  let r = dispatch('project.load', { script });
-  if (!r.ok && isWasmTrap(r.error) && recoverFromWasmTrap()) {
-    return { ok: false, error: `${r.error}（解释器异常，已自动重载恢复，请重试）` };
+/** 载入脚本（命令通道；worker 化后为异步）。 */
+export async function loadScript(script: string, opts: { freshBoard?: boolean } = {}) {
+  let r = await dispatch('project.load', { script });
+  if (!r.ok && isWasmTrap(r.error) && (await recoverFromWasmTrap())) {
+    r = await dispatch('project.load', { script });
   }
   if (r.ok && opts.freshBoard) {
     // 新项目/模板：丢弃旧画框（含已删除 surface 的 stale 画框），
@@ -831,7 +846,7 @@ export function raiseSurface(path: string) {
   const zs = Object.entries(world.surfaces)
     .filter(([p, fr]) => (fr.ws ?? 0) === (f.ws ?? 0) && p !== path)
     .map(([, fr]) => fr.z ?? 0);
-  editProp(path, 'z', String((zs.length ? Math.max(...zs) : 0) + 1));
+  void editProp(path, 'z', String((zs.length ? Math.max(...zs) : 0) + 1));
 }
 
 export function lowerSurface(path: string) {
@@ -840,7 +855,7 @@ export function lowerSurface(path: string) {
   const zs = Object.entries(world.surfaces)
     .filter(([p, fr]) => (fr.ws ?? 0) === (f.ws ?? 0) && p !== path)
     .map(([, fr]) => fr.z ?? 0);
-  editProp(path, 'z', String((zs.length ? Math.min(...zs, 0) : 0) - 1));
+  void editProp(path, 'z', String((zs.length ? Math.min(...zs, 0) : 0) - 1));
 }
 
 export function isWasmTrap(error: unknown): boolean {
@@ -849,8 +864,9 @@ export function isWasmTrap(error: unknown): boolean {
 
 const RECOVER_FLAG_KEY = 'rtcl.designer.recovered';
 
-/** wasm 陷阱恢复：排队当前项目 + 整页重载（5s 内只自动恢复一次，防循环）。 */
-export function recoverFromWasmTrap(): boolean {
+/** wasm 陷阱恢复：terminate + 重建 worker（fresh 解释器），重放当前项目。
+ *  5s 内只自动恢复一次，防循环；失败时退回 pending + 整页 reload。 */
+export async function recoverFromWasmTrap(script?: string): Promise<boolean> {
   try {
     const last = Number(sessionStorage.getItem(RECOVER_FLAG_KEY) || 0);
     if (Date.now() - last < 5000) return false;
@@ -858,12 +874,34 @@ export function recoverFromWasmTrap(): boolean {
   } catch {
     /* ignore */
   }
-  queueScriptAfterReload(exportProject());
-  return true;
+  const pendingScript = script ?? model.serialize();
+  try {
+    sessionStorage.setItem(PENDING_SCRIPT_KEY, pendingScript);
+  } catch {
+    /* ignore */
+  }
+  try {
+    await restartBridge();
+  } catch (e) {
+    console.error('[recover] worker restart failed', e);
+    queueReload(pendingScript);
+    return false;
+  }
+  const r = await dispatch('project.load', { script: pendingScript });
+  if (r.ok) {
+    try {
+      sessionStorage.removeItem(PENDING_SCRIPT_KEY);
+    } catch {
+      /* ignore */
+    }
+    flash('解释器已重建（worker），项目已恢复');
+    return true;
+  }
+  queueReload(pendingScript);
+  return false;
 }
 
-/** wasm 异常恢复：把脚本排队，整页重载后用全新解释器载入。 */
-export function queueScriptAfterReload(script: string) {
+function queueReload(script: string): void {
   try {
     sessionStorage.setItem(PENDING_SCRIPT_KEY, script);
   } catch {
@@ -874,6 +912,21 @@ export function queueScriptAfterReload(script: string) {
   } catch {
     /* ignore */
   }
+}
+
+/** wasm 异常恢复：优先原地重建 worker；失败再排队 + 整页重载。 */
+export async function queueScriptAfterReload(script: string, opts: { freshBoard?: boolean } = {}) {
+  try {
+    await restartBridge();
+    const r = await loadScript(script, opts);
+    if (r.ok) {
+      flash('解释器已重建（worker），脚本已恢复');
+      return;
+    }
+  } catch (e) {
+    console.error('[recover] worker restart failed', e);
+  }
+  queueReload(script);
 }
 
 /** 重置为演示脚本（清空 bundle 存档与画板/布局）。 */
@@ -903,7 +956,7 @@ export function resetToDemo() {
 export async function boot(): Promise<void> {
   try {
     await initBridge();
-    const catalog = catalogJson();
+    const catalog = await catalogJson();
     bus = new CommandBus(model, {
       reset: () => projection.reset(),
       exec: (tcl) => projection.exec(tcl),
@@ -934,11 +987,11 @@ export async function boot(): Promise<void> {
     projectName = pending ? '未命名' : bundle.meta.name;
     bump({ catalog, status: 'ready' });
     const first = pending ?? (bundle.script.trim() ? bundle.script : DEMO_SCRIPT);
-    let r = dispatch('project.load', { script: first });
+    let r = await dispatch('project.load', { script: first });
     if (!r.ok && first !== DEMO_SCRIPT) {
       world = defaultWorld();
       projectName = '未命名';
-      r = dispatch('project.load', { script: DEMO_SCRIPT });
+      r = await dispatch('project.load', { script: DEMO_SCRIPT });
     }
     syncWorld();
     clampToolsToViewport();
@@ -965,11 +1018,11 @@ export async function boot(): Promise<void> {
 // Agent 经浏览器自动化 / MCP 调用 window.designer.invoke(name, args)；
 // catalog() 返回命令目录（分组 + JSON Schema），供生成 prompt/校验。
 export interface DesignerApi {
-  invoke(name: string, args?: Record<string, unknown>): { ok: boolean; result?: unknown; error?: string };
+  invoke(name: string, args?: Record<string, unknown>): Promise<{ ok: boolean; result?: unknown; error?: string }>;
   catalog(): ReturnType<CommandBus['catalog']>;
   state(): DesignerState;
   /** Tcl 面等价入口（designer.tcl 桥）：JSON 命令串 → dispatch */
-  tcl(commandJson: string): { ok: boolean; result?: unknown; error?: string };
+  tcl(commandJson: string): Promise<{ ok: boolean; result?: unknown; error?: string }>;
   /** LLM prompt 片段（命令目录 + 组件词表） */
   prompt(): string;
   /** 命令目录 JSON（外部工具消费） */
@@ -977,11 +1030,13 @@ export interface DesignerApi {
   /** R5：导出 React+Tailwind 项目文件清单 */
   exportReact(): Record<string, string>;
   /** Tcl 直执行（Agent 探查/脚本扩展用） */
-  eval(tcl: string): string;
+  eval(tcl: string): Promise<string>;
   /** 当前 bundle.json（脚本 + world + chrome） */
   bundle(): Bundle;
   /** 载入 bundle.json（Agent/存档恢复） */
-  loadBundle(raw: string): { ok: boolean; error?: string };
+  loadBundle(raw: string): Promise<{ ok: boolean; error?: string }>;
+  /** 重建解释器 worker（fresh wasm）并重放当前项目。 */
+  restart(): Promise<{ ok: boolean; error?: string }>;
 }
 
 export function installDesignerApi(): void {
@@ -990,10 +1045,10 @@ export function installDesignerApi(): void {
     invoke: (name, args = {}) => dispatch(name, args),
     catalog: () => (bus ? bus.catalog() : []),
     state: () => state,
-    tcl: (commandJson) => {
+    tcl: async (commandJson) => {
       try {
         const { name, args } = JSON.parse(commandJson) as { name: string; args?: Record<string, unknown> };
-        return dispatch(name, args ?? {});
+        return await dispatch(name, args ?? {});
       } catch (e) {
         return { ok: false, error: `bad command json: ${String(e)}` };
       }
@@ -1004,6 +1059,16 @@ export function installDesignerApi(): void {
     eval: (tcl) => execTcl(tcl),
     bundle: () => getBundle(),
     loadBundle: (raw) => loadBundleJson(raw),
+    restart: async () => {
+      const script = model.serialize();
+      try {
+        await restartBridge();
+      } catch (e) {
+        return { ok: false, error: String((e as Error)?.message ?? e) };
+      }
+      const r = await dispatch('project.load', { script });
+      return { ok: r.ok, error: r.error };
+    },
   };
   (window as unknown as { designer: DesignerApi }).designer = api;
 }

@@ -437,3 +437,48 @@ ensembles 中的同名绑定。内建本身不再误判。
 **351/351** 全绿。新增回归测试：fresh interp 无 Tier1 遮蔽、
 `proc if {...}` 覆盖能被探测到；parser 侧钉住 proc 内 `if` 臂里的
 foreach `framed=false`（编译单元保持内联）。
+
+## 17. 解释器 Worker 化（2026-11-18 续）
+
+### 17.1 架构
+
+- **`src/workers/rtcl-worker.ts`**：wasm-bindgen init、`RtclHandle`、
+  regexp 模块与全部 Tcl 执行都在专用 module worker 内；`_ui` 桥 op
+  通过 `postMessage({kind:'ops'})` 流回主线程，由 CanvasView 注入的
+  ui-runtime 应用。`puts` 走 `{kind:'output'}`；调用结果按 `id` 配对。
+- **`src/core/bridge.ts`**：改为异步 RPC（`exec/designLoad/catalogJson/
+  dispatchEvent` 均返回 Promise）。`initBridge` 在 worker 内初始化，
+  主线程只等待 `ready`；`restartBridge()` = terminate + 重建 + 重新
+  init，是 fresh-interpreter 边界。`bridgeStats()` 暴露 worker 代数与
+  在途调用数，页面仍写 `__rtclHandlesCreated`。
+- **命令总线异步化**：`Projection.reset/exec`、`CommandCtx.loadIR`、
+  `CommandDef.apply`、`CommandBus.dispatch` 全部支持 Promise；
+  project.load / undo / widget.* / component.extract 等 15 处
+  `exec/loadIR` 改为 await，模型变更严格发生在 Tcl 校验之后。
+- **命令串行队列**：store 的 `dispatch` 以 `dispatchChain` 串行化。
+  worker RPC 本身 FIFO，但单条命令内部有多次 await（reset→load、
+  destroy→recreate）；串行队列防止别的命令插进序列中间。
+- **恢复语义**：`recoverFromWasmTrap` / `queueScriptAfterReload` 优先
+  `restartBridge()` + 重放当前项目（不再整页 reload）；只有 worker
+  重建失败才回退 pending-script + reload。CodeView 的陷阱按钮改为
+  「重建解释器」。`window.designer.restart()` 也开放给 Agent/调试。
+- **对外 API 异步化**：`designer.invoke/tcl/eval/loadBundle/restart`
+  返回 Promise；`catalog/prompt/catalogJson/exportReact/bundle/state`
+  仍同步。
+
+### 17.2 验收（5178 生产构建）
+
+- 启动：`__rtclHandlesCreated=1`，demo 27 组件/27 DOM；
+  `eval('expr {20 + 22}') → 42`。
+- 自举模板：`project.load` 52 条记录 / 27 组件；连续 **150 次**
+  载入 0 失败（含 50 次与并发命令混合），无 wasm panic。
+- 并发队列：不 await 连续 8 个 `surface.create` → 原子地得到
+  `.s2… .s8`（surfaces 14、DOM 35），再 8 次 undo 精确回到 27/6；
+  证明 reset/destroy-recreate 序列未被插队。
+- worker 重建：`designer.restart()` → 代数 2、项目 27 组件/27 DOM
+  完整重放；随后 20 次载入正常。
+- 真实 UI：模板菜单载入 sentry → 10 组件 + flash「已载入模板
+  sentry」；CodeView 编辑并应用后 `bundle().script`/IR 行表均含改动，
+  无 `.code-err`。
+- 构建产物：worker chunk 21.6KB，主 JS 354KB（gzip 117KB），wasm
+  2.3MB 由 worker 加载；主线程不再执行解释器。

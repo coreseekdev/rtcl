@@ -169,21 +169,15 @@ export function CanvasView() {
       const runtime = createUiRuntime(canvasRef.current, {
         fire: (path, event, detail) => {
           if (getState().designMode) return; // 设计模式门闩
-          try {
-            dispatchEvent(
-              detail === undefined ? `::ui::fire ${path} ${event}` : `::ui::fire ${path} ${event} ${detail}`,
-            );
-          } catch (e) {
-            console.error('[canvas] fire', e);
-          }
+          void dispatchEvent(
+            detail === undefined ? `::ui::fire ${path} ${event}` : `::ui::fire ${path} ${event} ${detail}`,
+          ).catch((e) => console.error('[canvas] fire', e));
         },
         commitModel: (path, value) => {
           if (getState().designMode) return;
-          try {
-            dispatchEvent(`ui::model set ${path} ${JSON.stringify(JSON.stringify(value))}`);
-          } catch (e) {
-            console.error('[canvas] commit', e);
-          }
+          void dispatchEvent(`ui::model set ${path} ${JSON.stringify(JSON.stringify(value))}`).catch((e) =>
+            console.error('[canvas] commit', e),
+          );
         },
         onError: (m) => console.error('[ui-runtime]', m),
       });
@@ -198,16 +192,16 @@ export function CanvasView() {
         commitModel: () => undefined,
       });
       attachProjection({
-        reset: () => {
+        reset: async () => {
           try {
-            exec('foreach p [dict keys $::ui::widgets] { catch {ui::destroy $p} }');
+            await exec('foreach p [dict keys $::ui::widgets] { catch {ui::destroy $p} }');
           } catch {
             /* wasm 未就绪 */
           }
           runtime.applyOps(runtime.paths().map((p) => ({ op: 'delete', path: p })));
         },
-        exec: (tcl) => {
-          exec(tcl);
+        exec: async (tcl) => {
+          await exec(tcl);
           requestAnimationFrame(() => applyFramesRef.current());
         },
       });

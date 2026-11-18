@@ -99,7 +99,7 @@ export function CodeView() {
   const applyingRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const apply = (text = draft) => {
+  const apply = async (text = draft) => {
     if (applyingRef.current) return false;
     // 手动应用先取消待触发的自动应用，避免连续两次 project.load
     if (timerRef.current) {
@@ -108,7 +108,7 @@ export function CodeView() {
     }
     applyingRef.current = true;
     try {
-      const r = loadScript(text);
+      const r = await loadScript(text);
       if (r.ok) {
         dirtyRef.current = false;
         setErr('');
@@ -118,7 +118,7 @@ export function CodeView() {
       const msg = String(r.error);
       const isTrap = /unreachable|recursive use|panicked/i.test(msg);
       setTrap(isTrap);
-      setErr(isTrap ? `${msg}（解释器异常，请重新加载页面）` : msg);
+      setErr(isTrap ? `${msg}（解释器异常，可重建 worker 恢复）` : msg);
       return false;
     } finally {
       applyingRef.current = false;
@@ -136,7 +136,7 @@ export function CodeView() {
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
-      apply(draft);
+      void apply(draft);
     }, 700);
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
@@ -153,8 +153,8 @@ export function CodeView() {
     setEditing(true);
   };
 
-  const exitEdit = () => {
-    if (dirtyRef.current && !apply()) return;
+  const exitEdit = async () => {
+    if (dirtyRef.current && !(await apply())) return;
     setEditing(false);
   };
 
@@ -175,12 +175,12 @@ export function CodeView() {
 
   const bar = (
     <div className="code-bar">
-      <button onClick={() => (editing ? exitEdit() : startEdit())}>
+      <button onClick={() => (editing ? void exitEdit() : startEdit())}>
         {editing ? '退出编辑' : '编辑代码'}
       </button>
       {editing && (
         <>
-          <button onClick={() => apply()}>应用 (Ctrl+Enter)</button>
+          <button onClick={() => void apply()}>应用 (Ctrl+Enter)</button>
           <label className="code-auto">
             <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
             自动应用
@@ -192,8 +192,8 @@ export function CodeView() {
             </span>
           )}
           {trap && (
-            <button onClick={() => queueScriptAfterReload(draft)} title="保存当前草稿到新解释器并重载">
-              重新加载页面
+            <button onClick={() => void queueScriptAfterReload(draft)} title="重建 worker（全新解释器）并载入当前草稿">
+              重建解释器
             </button>
           )}
         </>
@@ -218,7 +218,7 @@ export function CodeView() {
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
               e.preventDefault();
-              apply();
+              void apply();
             }
           }}
         />

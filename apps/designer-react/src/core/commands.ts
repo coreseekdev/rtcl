@@ -14,16 +14,16 @@ import type { IRRecord, WidgetKind, WidgetNode } from './types';
  * 造成 Tcl dict 失同步（wire.add 实锤：undo 后 unknown widget）。
  * reset = Tcl destroy 全量 + runtime 注册表清空。 */
 export interface Projection {
-  reset(): void;
-  exec(tcl: string): void;
+  reset(): void | Promise<void>;
+  exec(tcl: string): void | Promise<void>;
 }
 
 /** 命令执行上下文（依赖注入，core 不 import wasm/DOM）。 */
 export interface CommandCtx {
   model: Model;
   projection: Projection;
-  /** 设计加载：wasm design_load（store 注入）。 */
-  loadIR(script: string): { records: IRRecord[] };
+  /** 设计加载：wasm design_load（store 注入；worker 化后为异步）。 */
+  loadIR(script: string): { records: IRRecord[] } | Promise<{ records: IRRecord[] }>;
   flash(msg: string): void;
 }
 
@@ -35,7 +35,7 @@ export interface CommandDef {
   description: string;
   /** 参数 JSON Schema（R4 暴露给 Agent）。 */
   args: Record<string, unknown>;
-  apply(ctx: CommandCtx, args: Record<string, unknown>): unknown;
+  apply(ctx: CommandCtx, args: Record<string, unknown>): unknown | Promise<unknown>;
 }
 
 const KIND_TEXT_DEFAULTS: Partial<Record<WidgetKind, string>> = {
@@ -68,12 +68,12 @@ export const COMMANDS: CommandDef[] = [
     group: 'history',
     description: '撤销（快照栈回退，≤50 步）',
     args: { type: 'object', properties: {} },
-    apply(ctx) {
+    apply: async (ctx) => {
       const snap = ctx.model.popUndo();
       if (!snap) return false;
       ctx.model.restore(snap);
-      ctx.projection.reset();
-      ctx.projection.exec(ctx.model.serialize());   // Tcl 全量重放（dict 重建）
+      await ctx.projection.reset();
+      await ctx.projection.exec(ctx.model.serialize());   // Tcl 全量重放（dict 重建）
       return true;
     },
   },
@@ -82,12 +82,12 @@ export const COMMANDS: CommandDef[] = [
     group: 'history',
     description: '重做',
     args: { type: 'object', properties: {} },
-    apply(ctx) {
+    apply: async (ctx) => {
       const snap = ctx.model.popRedo();
       if (!snap) return false;
       ctx.model.restore(snap);
-      ctx.projection.reset();
-      ctx.projection.exec(ctx.model.serialize());
+      await ctx.projection.reset();
+      await ctx.projection.exec(ctx.model.serialize());
       return true;
     },
   },
@@ -96,12 +96,12 @@ export const COMMANDS: CommandDef[] = [
     group: 'project',
     description: '载入 Tcl 脚本：capture → IR → 活体渲染',
     args: { type: 'object', properties: { script: { type: 'string' } }, required: ['script'] },
-    apply(ctx, args) {
+    apply: async (ctx, args) => {
       const script = String(args.script ?? '');
-      ctx.projection.reset();
+      await ctx.projection.reset();
       // loadIR = wasm design_load：eval 期间的 op 经 _ui 桥**已活体应用**
       // （桥接层保证），此处不再重复 rebuildOps（会撞 already exists）
-      const { records } = ctx.loadIR(script);
+      const { records } = await ctx.loadIR(script);
       ctx.model.load(records, script);
       return { records: records.length, widgets: ctx.model.widgets.length };
     },
@@ -128,7 +128,7 @@ export const COMMANDS: CommandDef[] = [
       },
       required: ['path'],
     },
-    apply(ctx, args) {
+    apply: async (ctx, args) => {
       const m = ctx.model;
       const path = String(args.path ?? '');
       const w = m.byPath.get(path);
@@ -140,7 +140,7 @@ export const COMMANDS: CommandDef[] = [
       m.snapshot();
       for (const [opt, value] of [['justify', justify], ['items', items]] as const) {
         if (value === undefined) continue;
-        ctx.projection.exec(argvToText(['ui::configure', path, '-' + opt, value]));
+        await ctx.projection.exec(argvToText(['ui::configure', path, '-' + opt, value]));
         m.setProp(path, opt, value);
       }
       return { path, justify, items };
@@ -158,7 +158,7 @@ export const COMMANDS: CommandDef[] = [
         height: { type: 'string', description: '窗体高度' },
       },
     },
-    apply(ctx, args) {
+    apply: async (ctx, args) => {
       const m = ctx.model;
       let n = 1;
       let path = '.s';
@@ -168,7 +168,7 @@ export const COMMANDS: CommandDef[] = [
       const argv = ['ui::surface', path, '-title', title];
       if (args.width !== undefined) argv.push('-width', String(args.width));
       if (args.height !== undefined) argv.push('-height', String(args.height));
-      ctx.projection.exec(argvToText(argv));         // Tcl 词表（校验+dict+op）
+      await ctx.projection.exec(argvToText(argv));         // Tcl 词表（校验+dict+op）
       m.appendWidget(argv);
       m.select(path);
       return path;
@@ -187,7 +187,7 @@ export const COMMANDS: CommandDef[] = [
       },
       required: ['parent', 'kind'],
     },
-    apply(ctx, args) {
+    apply: async (ctx, args) => {
       const m = ctx.model;
       const parent = String(args.parent ?? '');
       const kind = String(args.kind ?? '') as WidgetKind;
@@ -201,7 +201,7 @@ export const COMMANDS: CommandDef[] = [
       const argv = ['ui::' + base, path];
       for (const [k, v] of Object.entries(props)) argv.push('-' + k, String(v));
       m.snapshot();
-      ctx.projection.exec(argvToText(argv));
+      await ctx.projection.exec(argvToText(argv));
       m.appendWidget(argv);
       m.select(path);
       return path;
@@ -220,7 +220,7 @@ export const COMMANDS: CommandDef[] = [
       },
       required: ['path', 'opt', 'value'],
     },
-    apply(ctx, args) {
+    apply: async (ctx, args) => {
       const m = ctx.model;
       const path = String(args.path ?? '');
       const opt = String(args.opt ?? '');
@@ -229,7 +229,7 @@ export const COMMANDS: CommandDef[] = [
       if (!w) throw new Error(`组件不存在：${path}`);
       // 函数展开实例：无行表记录——运行时生效，持久化需改函数定义
       if (w.origin === 'function') {
-        ctx.projection.exec(argvToText(['ui::configure', path, '-' + opt, value]));
+        await ctx.projection.exec(argvToText(['ui::configure', path, '-' + opt, value]));
         ctx.flash('运行时已改（函数生成组件，持久化请改函数定义）');
         return value;
       }
@@ -240,8 +240,8 @@ export const COMMANDS: CommandDef[] = [
         // 不可用——v1 重建追加到容器末尾，行序不变）
         const argvCreate = ['ui::' + w.kind.toLowerCase(), path];
         for (const [k, v] of Object.entries(props)) argvCreate.push('-' + k, String(v));
-        ctx.projection.exec(`ui::destroy ${path}`);
-        ctx.projection.exec(argvToText(argvCreate));
+        await ctx.projection.exec(`ui::destroy ${path}`);
+        await ctx.projection.exec(argvToText(argvCreate));
         // 记录行全量重写（保持原选项序 + 追加新选项）
         const rec = m.records[w.recIdx];
         const argv = [rec.argv[0], rec.argv[1]];
@@ -265,7 +265,7 @@ export const COMMANDS: CommandDef[] = [
         m.spliceLines(rec.lineStart!, rec.lineEnd!, [rec.text]);
         rec.lineEnd = rec.lineStart;
       } else {
-        ctx.projection.exec(argvToText(['ui::configure', path, '-' + opt, value]));
+        await ctx.projection.exec(argvToText(['ui::configure', path, '-' + opt, value]));
         m.setProp(path, opt, value);
       }
       return value;
@@ -276,14 +276,14 @@ export const COMMANDS: CommandDef[] = [
     group: 'widget',
     description: '删除组件（子树一并删除）',
     args: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-    apply(ctx, args) {
+    apply: async (ctx, args) => {
       const m = ctx.model;
       const path = String(args.path ?? '');
       const w = m.byPath.get(path);
       if (!w) throw new Error(`组件不存在：${path}`);
       if (w.kind === 'Surface') throw new Error('根窗体不可删除');
       m.snapshot();
-      ctx.projection.exec(`ui::destroy ${path}`);
+      await ctx.projection.exec(`ui::destroy ${path}`);
       m.deleteWidget(path);
       return path;
     },
@@ -297,7 +297,7 @@ export const COMMANDS: CommandDef[] = [
       properties: { path: { type: 'string' }, dir: { enum: ['up', 'down'] } },
       required: ['path', 'dir'],
     },
-    apply(ctx, args) {
+    apply: async (ctx, args) => {
       const m = ctx.model;
       const path = String(args.path ?? '');
       const dir = String(args.dir ?? 'up') as 'up' | 'down';
@@ -313,11 +313,11 @@ export const COMMANDS: CommandDef[] = [
       }));
       m.snapshot();
       if (!m.moveBlock(path, dir)) return false;
-      ctx.projection.exec(`ui::destroy ${path}`);
+      await ctx.projection.exec(`ui::destroy ${path}`);
       for (const nd of nodes) {
         const argv = ['ui::' + nd.kind.toLowerCase(), nd.path];
         for (const [k, v] of Object.entries(nd.props)) argv.push('-' + k, String(v));
-        ctx.projection.exec(argvToText(argv));
+        await ctx.projection.exec(argvToText(argv));
       }
       return true;
     },
@@ -335,7 +335,7 @@ export const COMMANDS: CommandDef[] = [
       },
       required: ['path', 'parent'],
     },
-    apply(ctx, args) {
+    apply: async (ctx, args) => {
       const m = ctx.model;
       const path = String(args.path ?? '');
       const parent = String(args.parent ?? '');
@@ -346,11 +346,11 @@ export const COMMANDS: CommandDef[] = [
         m.popUndo(); // 回滚本次快照（未变更）
         return null;
       }
-      ctx.projection.exec(`ui::destroy ${path}`);
+      await ctx.projection.exec(`ui::destroy ${path}`);
       for (const nd of res.nodes) {
         const argv = ['ui::' + nd.kind.toLowerCase(), nd.path];
         for (const [k, v] of Object.entries(nd.props)) argv.push('-' + k, String(v));
-        ctx.projection.exec(argvToText(argv));
+        await ctx.projection.exec(argvToText(argv));
       }
       m.select(res.root);
       return { path: res.root, parent: res.parent };
@@ -369,7 +369,7 @@ export const COMMANDS: CommandDef[] = [
       },
       required: ['path', 'event', 'handler'],
     },
-    apply(ctx, args) {
+    apply: async (ctx, args) => {
       const m = ctx.model;
       const path = String(args.path ?? '');
       const event = String(args.event ?? '');
@@ -380,7 +380,7 @@ export const COMMANDS: CommandDef[] = [
       m.snapshot();
       m.appendRaw(['ui::on', path, event, handler], 'on');
       const script = /^[A-Za-z_][\w:]*$/.test(handler) ? handler : '{' + handler + '}';
-      ctx.projection.exec(`::ui::on ${path} ${event} ${script}`);
+      await ctx.projection.exec(`::ui::on ${path} ${event} ${script}`);
       return { path, event, handler };
     },
   },
@@ -396,7 +396,7 @@ export const COMMANDS: CommandDef[] = [
       },
       required: ['path', 'name'],
     },
-    apply(ctx, args) {
+    apply: async (ctx, args) => {
       const m = ctx.model;
       const path = String(args.path ?? '');
       const name = String(args.name ?? '').trim();
@@ -437,8 +437,8 @@ export const COMMANDS: CommandDef[] = [
       m.lines.splice(minL - 1, 0, ...procLines);
       // 重投影：Tcl 全量重放（函数定义 + 调用；实例经 capture 展开重建）
       const script = m.serialize();
-      ctx.projection.reset();
-      const { records } = ctx.loadIR(script);
+      await ctx.projection.reset();
+      const { records } = await ctx.loadIR(script);
       m.load(records, script);
       return { name, path, call: callLine };
     },
@@ -459,7 +459,11 @@ export class CommandBus {
   constructor(
     private model: Model,
     private projection: Projection,
-    private hooks: { flash: (m: string) => void; onChange: () => void; loadIR: (s: string) => { records: IRRecord[] } },
+    private hooks: {
+      flash: (m: string) => void;
+      onChange: () => void;
+      loadIR: (s: string) => { records: IRRecord[] } | Promise<{ records: IRRecord[] }>;
+    },
   ) {
     for (const def of COMMANDS) this.byName.set(def.name, def);
   }
@@ -468,7 +472,7 @@ export class CommandBus {
     return [...this.byName.values()].map(({ name, group, description, args }) => ({ name, group, description, args }));
   }
 
-  dispatch(name: string, args: Record<string, unknown> = {}): { ok: boolean; result?: unknown; error?: string } {
+  async dispatch(name: string, args: Record<string, unknown> = {}): Promise<{ ok: boolean; result?: unknown; error?: string }> {
     const def = this.byName.get(name);
     if (!def) return { ok: false, error: `未知命令：${name}` };
     const required = (def.args as { required?: string[] }).required ?? [];
@@ -482,7 +486,7 @@ export class CommandBus {
       flash: this.hooks.flash,
     };
     try {
-      const result = def.apply(ctx, args);
+      const result = await def.apply(ctx, args);
       this.hooks.onChange();
       return { ok: true, result };
     } catch (e) {

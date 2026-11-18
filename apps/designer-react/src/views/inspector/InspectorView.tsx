@@ -144,10 +144,10 @@ export function InspectorView() {
                 size="sm"
                 variant="outline"
                 title="子树提取为可复用组件函数（proc NAME {path}），surface 同样适用"
-                onClick={() => {
+                onClick={async () => {
                   const name = window.prompt('组件函数名（Tcl 标识符，如 metricCard）', 'myComponent');
                   if (!name) return;
-                  const r = dispatch('component.extract', { path: w.path, name });
+                  const r = await dispatch('component.extract', { path: w.path, name });
                   flash(r.ok ? `已提取 ${name}：${w.path} → 调用行` : `提取失败：${r.error}`);
                 }}
               >
@@ -176,8 +176,8 @@ export function InspectorView() {
         <Button
           size="sm"
           variant="outline"
-          onClick={() => {
-            const text = exportProject();
+          onClick={async () => {
+            const text = await exportProject();
             navigator.clipboard?.writeText(text).then(() => flash(`已复制 ${text.length} 字节`), () => flash(`导出 ${text.length} 字节`));
           }}
         >

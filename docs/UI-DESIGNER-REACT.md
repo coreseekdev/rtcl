@@ -528,3 +528,24 @@ catalog 里的 L1 组件不再落占位符：
 4 根柱子均在图表框内、Trace 3 行、Confirm 确认触发 `[command]
 confirmOk`、表单空提交报「必填：window」/填写后触发 `[command]
 submit`、Table 行按钮触发 `rowopen`、行点击触发 `rowclick`。
+
+## 20. 导出包响应式 model（2026-11-18 续）
+
+导出应用不再渲染构建期静态字面量，而是带一个可写、可订阅的数据层：
+
+- `src/data.ts`：`data` 可变初始对象 + `useData()`（`useSyncExternalStore`
+  订阅版本）+ `setModel('/a/b', value)` + `resolvePath(data, path)`；
+  控制台调试口 `window.__model()`。
+- App 顶部 `const data = useData();`；生成器的 `dataExpr` 改为
+  `resolvePath(data, "/path")`。Table/Kv/Log/Chart/Tree/Trace 全部随
+  `setModel` 自动重渲染。
+- Form 的 `onFieldChange` 生成
+  `setModel("<base>/" + k, v)`，字段变更即进入 model；命令提交时可用
+  `import { setModel } from './data'` 读取/更新同一份数据。
+- commands.ts 头部给出 `setModel` 用法；数据路径与设计器
+  `ui::model` 完全同形（`/pods/0` 等）。
+
+**验收**：导出 L1 设计稿构建通过；把 `cmd1`（rowopen）实现为
+`setModel('/tree/cluster/nodes', 99)` 后，点击表格行按钮 Tree 立即从
+`nodes 12` 变为 `nodes 99`；表单输入 `7d` 后
+`window.__model().params.window === '7d'`。vitest 41/41。

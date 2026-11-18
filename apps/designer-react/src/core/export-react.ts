@@ -41,16 +41,11 @@ function buildData(records: IRRecord[]): Record<string, unknown> {
   return root;
 }
 
-/** 数据路径取值（生成代码内联用，字符串形式）。 */
-function dataExpr(data: Record<string, unknown>, path: string | undefined): string {
+/** 数据路径取值（生成代码内联用）：导出包有响应式 model，读 useData()
+ *  返回的 data；命令/表单通过 setModel 更新后自动重渲染。 */
+function dataExpr(_data: Record<string, unknown>, path: string | undefined): string {
   if (!path) return 'undefined';
-  const segs = path.split('/').filter(Boolean);
-  let cur: unknown = data;
-  for (const s of segs) {
-    if (cur && typeof cur === 'object' && !Array.isArray(cur)) cur = (cur as Record<string, unknown>)[s];
-    else return 'undefined';
-  }
-  return JSON.stringify(cur ?? null);
+  return `resolvePath(data, ${JSON.stringify(path)})`;
 }
 
 /** 交互脚本（-command / ui::on）→ 导出包命令注册表条目。 */
@@ -293,7 +288,10 @@ ${pad}))}`;
       const initial = w.props.path
         ? ` initial={asRecord(${dataExpr(data, w.props.path)})}`
         : '';
-      return `${pad}<FormView schema={${jsonExpr(w.props.schema)}}${initial}${onSubmit}${ws} />`;
+      const onField = w.props.path
+        ? ` onFieldChange={(k, v) => setModel(${JSON.stringify(w.props.path)} + "/" + k, v)}`
+        : '';
+      return `${pad}<FormView schema={${jsonExpr(w.props.schema)}}${initial}${onField}${onSubmit}${ws} />`;
     }
     default:
       return `${pad}{/* TODO(${w.kind}): ${esc(w.props.title ?? w.path)} —— 该组件待映射 */}\n${pad}<div className="placeholder"${ws}>${esc(w.kind)} · ${esc(w.path)}</div>`;
@@ -426,10 +424,11 @@ createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictM
       ? `// 由 rtcl 设计器导出：画布模式（窗口绝对布局 + wm 运行时）
 // 拖动标题 / 双击最小化 / 双击图标还原 / 右下角缩放 / 点击置顶。
 // 交互脚本 → src/commands.ts（TS 侧实现，与 rtcl/ui 解耦）。
-${uiImport}import { data, asLines, asRecord, asRows } from './data';
+${uiImport}import { useData, resolvePath, setModel, asLines, asRecord, asRows } from './data';
 ${cmdImport}import { Desktop, Window } from './wm';
 
 export default function App() {
+  const data = useData();
   return (
     ${desktopOpen}
 ${winBlocks}
@@ -439,9 +438,10 @@ ${winBlocks}
 `
       : `// 由 rtcl 设计器导出（docs/UI-DESIGNER-REACT.md R5）
 // 交互脚本 → src/commands.ts（TS 侧实现，与 rtcl/ui 解耦）。
-${uiImport}import { data, asLines, asRecord, asRows } from './data';
+${uiImport}import { useData, resolvePath, setModel, asLines, asRecord, asRows } from './data';
 ${cmdImport}
 export default function App() {
+  const data = useData();
   return (
     <div className="board">
 ${body}
@@ -471,6 +471,11 @@ export const layout = ${layoutJson} as const;
   files['src/commands.ts'] = `// 由 rtcl 设计器导出：交互命令注册表（TS 侧，与 rtcl/ui 解耦）
 // 设计稿 -command / ui::on 的脚本登记为键（@name 或自动 cmdN）；
 // 组件只负责 runAll(['key'], ctx)，业务写在 commands 里。
+//
+// 数据更新（响应式 model）：
+//   import { setModel } from './data';
+//   setModel('/pods/0', { name: 'api', status: 'Running' });
+// 写后所有 useData() 订阅（Table/Kv/Log/Chart/Tree/Trace/表单）自动重渲染。
 export interface CommandCtx {
   /** 触发组件的设计路径（.s.head.refresh）。 */
   path: string;
@@ -506,14 +511,66 @@ export function runAll(names: string[], ctx: CommandCtx): void {
 }
 `;
 
-  files['src/data.ts'] = `// 由 ui::model 记录导出的数据（/info/cluster → data.info.cluster）
-export const data = ${JSON.stringify(data, null, 2)} as const;
+  files['src/data.ts'] = `// 由 ui::model 记录导出的初始数据（/info/cluster → data.info.cluster）
+// 可变 + 响应式：命令/表单调用 setModel 后，useData 订阅者自动重渲染。
+import { useSyncExternalStore } from 'react';
+
+export const data = ${JSON.stringify(data, null, 2)} as Record<string, unknown>;
+
+let version = 0;
+const listeners = new Set<() => void>();
+const emit = () => {
+  version += 1;
+  listeners.forEach((l) => l());
+};
+const subscribe = (fn: () => void) => {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+};
+
+/** 组件订阅数据版本（setModel 后自动重渲染）。 */
+export function useData(): Record<string, unknown> {
+  useSyncExternalStore(subscribe, () => version);
+  return data;
+}
+
+/** 按 /a/b 路径写入数据（命令与表单的 TS 侧数据通道）。 */
+export function setModel(path: string, value: unknown): void {
+  const segs = path.split('/').filter(Boolean);
+  if (!segs.length) return;
+  let cur: Record<string, unknown> = data;
+  for (let i = 0; i < segs.length - 1; i++) {
+    const k = segs[i];
+    if (typeof cur[k] !== 'object' || cur[k] === null) cur[k] = {};
+    cur = cur[k] as Record<string, unknown>;
+  }
+  cur[segs[segs.length - 1]] = value;
+  emit();
+}
+
+/** 数据路径取值（生成代码用：/info/cluster → resolvePath(data, …)）。 */
+export function resolvePath(root: unknown, path?: string): unknown {
+  if (!path) return undefined;
+  let cur: unknown = root;
+  for (const s of path.split('/').filter(Boolean)) {
+    if (cur && typeof cur === 'object') cur = (cur as Record<string, unknown>)[s];
+    else return undefined;
+  }
+  return cur;
+}
 
 /** 数字键对象/数组 → 行数组（ui::model 的行值可能两种形态）。 */
 export const asRows = (v: unknown) =>
   Object.values((v ?? {}) as Record<string, Record<string, unknown>>);
 export const asLines = (v: unknown) => Object.values((v ?? {}) as Record<string, unknown>);
 export const asRecord = (v: unknown) => (v ?? {}) as Record<string, unknown>;
+
+// 调试口：控制台查看/断言当前数据
+if (typeof window !== 'undefined') {
+  (window as unknown as { __model?: () => unknown }).__model = () => data;
+}
 `;
 
   if (mode === 'canvas') {
@@ -946,6 +1003,7 @@ export function FormView({
   schema,
   initial,
   onSubmit,
+  onFieldChange,
   className,
 }: {
   schema?: {
@@ -956,6 +1014,7 @@ export function FormView({
   } | null;
   initial?: Record<string, unknown>;
   onSubmit?: () => void;
+  onFieldChange?: (key: string, value: unknown) => void;
   className?: string;
 }) {
   const props = schema?.properties ?? {};
@@ -968,7 +1027,10 @@ export function FormView({
     return seed;
   });
   const [missing, setMissing] = useState<string[]>([]);
-  const set = (k: string, v: unknown) => setValues((prev) => ({ ...prev, [k]: v }));
+  const set = (k: string, v: unknown) => {
+    setValues((prev) => ({ ...prev, [k]: v }));
+    onFieldChange?.(k, v);
+  };
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const miss = required.filter((k) => values[k] === '' || values[k] === undefined || values[k] === null);

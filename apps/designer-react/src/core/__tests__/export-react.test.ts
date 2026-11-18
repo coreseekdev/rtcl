@@ -161,15 +161,17 @@ function l1Files(): Record<string, string> {
 describe('exportReactFiles · L1 数据/交互组件', () => {
   it('Tree/Chart/Trace/Confirm/Form 映射到运行时组件', () => {
     const app = l1Files()['src/App.tsx'];
-    expect(app).toContain('import { TreeView, ChartView, TraceView, ConfirmView, FormView } from \'./components/ui\';');
-    expect(app).toContain('<TreeView value={{"a":{"b":1}}} />');
+    expect(app).toContain('import { useData, resolvePath, setModel, asLines, asRecord, asRows } from \'./data\';');
+    expect(app).toContain('const data = useData();');
+    expect(app).toContain('<TreeView value={resolvePath(data, "/tree")} />');
     expect(app).toContain('<ChartView spec={{"data":{"name":"/rate"},"mark":"bar"');
-    expect(app).toContain('<TraceView spans={{"0":{"name":"root"');
+    expect(app).toContain('<TraceView spans={resolvePath(data, "/trace")} />');
     expect(app).toContain('<ConfirmView danger={true} preview={{"count":3}}');
     expect(app).toContain('event: \'ok\'');
     expect(app).toContain('event: \'cancel\'');
     expect(app).toContain('<FormView schema={{"type":"object"');
-    expect(app).toContain('initial={asRecord(null)}');
+    expect(app).toContain('initial={asRecord(resolvePath(data, "/params"))}');
+    expect(app).toContain('onFieldChange={(k, v) => setModel("/params" + "/" + k, v)}');
     expect(app).toContain('event: \'commit\'');
   });
 
@@ -196,5 +198,15 @@ describe('exportReactFiles · L1 数据/交互组件', () => {
     expect(css).toContain('.tree-row');
     expect(css).toContain('.trace-bar');
     expect(css).toContain('.form-field');
+  });
+
+  it('data.ts 提供响应式 model（useData/setModel/resolvePath）', () => {
+    const files = l1Files();
+    const data = files['src/data.ts'];
+    expect(data).toContain('export function useData');
+    expect(data).toContain('export function setModel');
+    expect(data).toContain('export function resolvePath');
+    expect(data).toContain('__model');
+    expect(files['src/commands.ts']).toContain("import { setModel } from './data'");
   });
 });

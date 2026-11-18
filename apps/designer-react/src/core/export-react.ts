@@ -217,13 +217,15 @@ createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictM
     .filter((w) => frames[w.path])
     .map((w) => {
       const f = frames[w.path];
-      const title = esc(w.props.title || w.path);
+      const title = w.props.title ? esc(w.props.title) : '';
       const pad = '        ';
+      const titleLine = title ? `${pad}  <div className="win-title">${title}</div>` : '';
       if (f.collapsed) {
-        return `${pad}<button className="win-icon" style={{ left: ${f.x}, top: ${f.y}, zIndex: ${f.z ?? 0} }}>${title}</button>`;
+        const icLabel = esc(w.props.title || w.path);
+        return `${pad}<button className="win-icon" style={{ left: ${f.x}, top: ${f.y}, zIndex: ${f.z ?? 0} }}>${icLabel}</button>`;
       }
       return `${pad}<section className="win" style={{ left: ${f.x}, top: ${f.y}, width: ${f.w}, height: ${f.h}, zIndex: ${f.z ?? 0} }}>
-${pad}  <div className="win-title">${title}</div>
+${titleLine}
 ${pad}  <div className="win-body">
 ${genNode(w, data, 10)}
 ${pad}  </div>
@@ -324,6 +326,7 @@ body { margin: 0; font-family: var(--font-sans); font-size: 13px; color: var(--t
 .app-world { position: fixed; inset: 0; overflow: hidden; background: var(--world-bg); }
 .win { position: absolute; background: #fff; border: 1px solid var(--border-d); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
 .win-title { padding: 6px 10px; background: #494c47; color: #e8eae6; font-size: 12px; flex: none; }
+.win-title:empty { display: none; }
 .win-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: auto; }
 .win-icon { position: absolute; width: 64px; height: 64px; border-radius: 8px; background: #fff; border: 1px solid var(--border-d); display: grid; place-items: center; font-size: 10px; color: #5d615c; }
 .surface { background: #fff; border: 1px solid var(--border-d); border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); overflow: hidden; }

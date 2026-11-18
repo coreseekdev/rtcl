@@ -271,11 +271,15 @@ export function Topbar() {
                     className="tb-menu-item"
                     onClick={() => {
                       close();
-                      const r = loadScript(t.script, { freshBoard: true });
+                      // flaky wasm trap 韧性：立即重试一次；仍失败 →
+                      // pending script + 重载（新解释器载入模板）
+                      let r = loadScript(t.script, { freshBoard: true });
+                      if (!r.ok) r = loadScript(t.script, { freshBoard: true });
                       if (!r.ok && /unreachable|recursive use|panicked/i.test(String(r.error))) {
                         queueScriptAfterReload(t.script);
                         return;
                       }
+                      console.error('[load]', r.ok ? `模板 ${t.id} ok` : r.error);
                       flash(r.ok ? `已载入模板 ${t.id}` : `模板载入失败：${r.error}`);
                     }}
                   >

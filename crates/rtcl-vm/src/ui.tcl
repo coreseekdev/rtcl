@@ -25,7 +25,11 @@ namespace eval ::ui {
         justify [list enum {start center end between} {}] \
         items   [list enum {start center end stretch} {}] \
         gap     [list size {} {}] \
-        pad     [list size {} {}]]
+        pad     [list size {} {}] \
+        x       [list number {} {}] \
+        y       [list number {} {}] \
+        z       [list number {} {}] \
+        iconified [list bool {} {}]]
 }
 
 # ── 路径与编码工具 ─────────────────────────────────────────

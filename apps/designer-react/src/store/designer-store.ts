@@ -206,14 +206,29 @@ function withExplicitSizes(frames: Record<string, SurfaceFrame>): Record<string,
   for (const [path, f] of Object.entries(out)) {
     const w = model.byPath.get(path);
     if (!w) continue;
+    const px = pxProp(w.props.x);
+    const py = pxProp(w.props.y);
     const pw = pxProp(w.props.width);
     const ph = pxProp(w.props.height);
+    const ic = w.props.iconified === '1' || w.props.iconified === 'true';
+    if (px !== null && Math.round(px) !== f.x) {
+      out[path] = { ...out[path], x: Math.round(px) };
+      changed = true;
+    }
+    if (py !== null && Math.round(py) !== f.y) {
+      out[path] = { ...out[path], y: Math.round(py) };
+      changed = true;
+    }
     if (pw !== null && Math.round(pw) !== f.w) {
       out[path] = { ...out[path], w: Math.max(MIN_FRAME, Math.round(pw)) };
       changed = true;
     }
-    if (ph !== null && Math.round(ph) !== out[path].h) {
+    if (ph !== null && Math.round(ph) !== f.h) {
       out[path] = { ...out[path], h: Math.max(MIN_FRAME, Math.round(ph)) };
+      changed = true;
+    }
+    if (ic !== f.collapsed) {
+      out[path] = { ...out[path], collapsed: ic };
       changed = true;
     }
   }
@@ -793,10 +808,13 @@ export function loadScript(script: string, opts: { freshBoard?: boolean } = {}) 
   if (r.ok && opts.freshBoard) {
     // 新项目/模板：丢弃旧画框（含已删除 surface 的 stale 画框），
     // 新 surface 重新排布并适配视口
+    // 从空重建后再套用脚本携带的 -x/-y/-width/-height/-z（保持脚本真相）
     world = {
       ...world,
-      surfaces: withExplicitSizes(
-        reconcileFrames(surfacePaths(), {}, world.grid, world.activeWorkspace),
+      surfaces: withZFromArgv(
+        withExplicitSizes(
+          reconcileFrames(surfacePaths(), {}, world.grid, world.activeWorkspace),
+        ),
       ),
     };
     bump();

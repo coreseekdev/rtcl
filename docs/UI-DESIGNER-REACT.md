@@ -398,18 +398,21 @@ npm install + vite build → 本地 5179 服务 → 截图比对**。
    （u32 回绕 -39）。修复：`SrcSpan::slice` 统一钳制长度 + UTF-8 边界，
    非法 span 退化为空串；`capture_record` 的 `text_span` 与 `text` 同步
    使用钳制后的区间。新增单测（跨源/空源/反向 span）。
-2. **宿主双解释器 + GC 重入**（设计器缺陷）：boot 与 CanvasView effect
-   并发调用 `initBridge()`，二者都在 `await init()` 后创建
-   `RtclHandle`（单例检查在 await 之前，存在竞态）。孤立的旧 handle 被
-   GC 时，FinalizationRegistry 可能在另一次 `design_load` 的 `_ui` 回调
-   中途析构整个 Interp，重入 wasm 分配器 → dlmalloc
-   `assertion failed: psize >= size + min_overhead`，随后同一实例持续
-   报 `unreachable` / `recursive use`。修复：`initBridge` 改为
-   `initPromise` 单例（并发调用共享同一次初始化），并给
+2. **宿主双解释器 + 并发 wasm 初始化**（设计器缺陷）：boot 与
+   CanvasView effect 并发调用 `initBridge()`，二者都在 `await init()`
+   后创建 `RtclHandle`（单例检查在 await 之前，存在竞态）。更致命的是
+   wasm-bindgen 的 `__wbg_init()` 只在同步入口检查 `wasm !== undefined`：
+   两个并发调用会**各自实例化一份 wasm**，模块级 `wasm`/导出表被后完成
+   者覆盖；先创建 handle 的指针来自另一份线性内存，随后
+   `design_load` 用错内存做分配/释放，触发 dlmalloc
+   `assertion failed: psize >= size + min_overhead`，同一实例持续
+   `unreachable` / `recursive use`。修复：`initBridge` 用
+   `initPromise` 单例（并发调用共享同一次 init + 同一个 handle），并给
    exec/design_load/catalog_json/dispatch_event 加 `withWasm` 重入守卫
    （宿主回调内同步再进解释器 → 明确错误，而不是 RefCell 中毒）。
-   页面暴露 `__rtclHandlesCreated` 调试计数。
+   页面暴露 `__rtclHandlesCreated` 调试计数（恒 1 才算健康）。
 
 **实测**：修复前同一页面 4 次载入后第 5 次 dlmalloc 崩溃；修复后
-200 次自举模板载入（分批 + 制造 GC 垃圾）0 失败，`handlesCreated=1`；
-native 100 次 destroy+design_load 与 ASAN 100 次均通过。
+500 次自举模板载入（分批 + exportReact/catalog/eval + 制造 GC 垃圾）
+0 失败，`handlesCreated=1`；native 100 次 destroy+design_load 与 ASAN
+100 次均通过。

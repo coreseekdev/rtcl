@@ -2691,45 +2691,7 @@ pub(crate) fn copy_busy_error(interp: &mut Interp, id: &str, reading: bool) -> E
 /// 集槽**（控制台面 vwait/update——tclsh 后台错误打印点；宿主桥
 /// pump_events 只收集）。`suffix` 追加在转储尾部（after 事件的
 /// `("after" script)` 帧；通道处理器/accept 回调无尾帧——9.1 钉形）。
-pub(crate) fn fire_event_script(
-    interp: &mut Interp,
-    script: &str,
-    suffix: Option<&str>,
-    mut errors: Option<&mut Vec<String>>,
-) -> bool {
-    let mut errored = false;
-    let saved_info = interp.err_info.take();
-    let saved_fresh = std::mem::take(&mut interp.err_fresh);
-    let saved_subst = std::mem::take(&mut interp.err_from_subst);
-    let saved_pending = interp.err_pending_top.take();
-    let saved_chain = std::mem::take(&mut interp.err_pending_chain);
-    if let Err(e) = interp.eval(script) {
-        errored = true;
-        let mut dump = interp
-            .err_info
-            .take()
-            .unwrap_or_else(|| e.to_string());
-        if let Some(sfx) = suffix {
-            dump.push_str(sfx);
-        }
-        if errors.is_none() {
-            // tclsh bgerror：完整 errorInfo 链 → stderr；脚本继续。写失败
-            // （stderr 已关）静默——tclsh 同面（探针 sockev_bgerror 用
-            // `chan close stderr` 压 dump、只钉计数/EC 面）。
-            use std::io::Write;
-            let _ = writeln!(std::io::stderr(), "{}", dump);
-        }
-        if let Some(sink) = errors.as_deref_mut() {
-            sink.push(e.to_string());
-        }
-    }
-    interp.err_info = saved_info;
-    interp.err_fresh = saved_fresh;
-    interp.err_from_subst = saved_subst;
-    interp.err_pending_chain = saved_chain;
-    interp.err_pending_top = saved_pending;
-    errored
-}
+pub(crate) use super::event::fire_event_script;
 
 /// 泵送通道就绪事件（update/vwait/pump_events 的 process_events 集成
 /// 点；非 idle 面——`update idletasks` 不泵，通道事件非 idle 事件）。

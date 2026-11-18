@@ -559,6 +559,9 @@ fn process_events(
     // TclCopyChannel；通道事件非 idle 事件——update idletasks 不泵）。
     // 文件类拷贝单次泵内排空、回调收累计总数；回调错误走 stderr
     // 转储（tclsh bgerror）并终止任务。
+    // 门随 chan_io 模块走 `io`：std-without-io 组合（wasm guest）无
+    // 通道任务，泵送为空。
+    #[cfg(feature = "io")]
     if !idle_only {
         fired += crate::interp::commands::chan_io::pump_chan_copies(interp, errors.as_deref_mut());
         // 通道就绪事件（侦听 accept + fileevent/chan event 处理器）——
@@ -591,7 +594,7 @@ fn process_events(
 
         // Execute the script; console face dumps errorInfo + ("after"
         // script) 尾帧（tclsh bgerror 实测形），the host bridge collects.
-        crate::interp::commands::chan_io::fire_event_script(
+        fire_event_script(
             interp,
             &ev.script,
             Some("\n    (\"after\" script)"),
@@ -600,6 +603,49 @@ fn process_events(
     }
 
     Ok(fired)
+}
+
+/// Execute a background event callback (`after`, `fileevent`, `chan copy`)
+/// isolating the caller's error state and reporting uncaught errors to stderr
+/// (or `errors` sink when hosted).
+pub(crate) fn fire_event_script(
+    interp: &mut Interp,
+    script: &str,
+    suffix: Option<&str>,
+    mut errors: Option<&mut Vec<String>>,
+) -> bool {
+    let mut errored = false;
+    let saved_info = interp.err_info.take();
+    let saved_fresh = std::mem::take(&mut interp.err_fresh);
+    let saved_subst = std::mem::take(&mut interp.err_from_subst);
+    let saved_pending = interp.err_pending_top.take();
+    let saved_chain = std::mem::take(&mut interp.err_pending_chain);
+    if let Err(e) = interp.eval(script) {
+        errored = true;
+        let mut dump = interp
+            .err_info
+            .take()
+            .unwrap_or_else(|| e.to_string());
+        if let Some(sfx) = suffix {
+            dump.push_str(sfx);
+        }
+        if errors.is_none() {
+            // tclsh bgerror：完整 errorInfo 链 → stderr；脚本继续。写失败
+            // （stderr 已关）静默——tclsh 同面（探针 sockev_bgerror 用
+            // `chan close stderr` 压 dump、只钉计数/EC 面）。
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "{}", dump);
+        }
+        if let Some(sink) = errors.as_deref_mut() {
+            sink.push(e.to_string());
+        }
+    }
+    interp.err_info = saved_info;
+    interp.err_fresh = saved_fresh;
+    interp.err_from_subst = saved_subst;
+    interp.err_pending_chain = saved_chain;
+    interp.err_pending_top = saved_pending;
+    errored
 }
 
 // ---------- Tests ----------

@@ -1,4 +1,5 @@
 //! Channel abstraction for Tcl I/O.
+#![cfg_attr(not(feature = "io"), allow(dead_code))]
 //!
 //! Modelled after Wasmtime's `wasi-common::pipe` design — channels use
 //! `Arc<Mutex<T>>` for shared ownership so that embedders can inject virtual

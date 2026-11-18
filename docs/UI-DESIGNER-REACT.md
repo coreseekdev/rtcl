@@ -603,3 +603,24 @@ submit`、Table 行按钮触发 `rowopen`、行点击触发 `rowclick`。
   换算（200px/0.694≈288→snap 296）；适配后窗口回设计位。
 - 资产：`designer-selfhost.tcl` 更新并经模板菜单可载入；
   vitest 41/41。
+
+## 24. host 桥：组合稿复用 designer 真实 handler（2026-11-19）
+
+自举验收核心架构：设计的界面用 `-command @name` 绑定**宿主命令**，
+点击组合稿里的按钮就是点真实 designer 的按钮。
+
+- **解析链**：`-command @name` → Tcl `proc @name`（脚本自定义优先）→
+  `unknown` 转发 `_host` 桥命令（worker 转发主线程宿主注册表）→
+  `store.installHostHandlers` 注册的真实 TS handler。
+- **注册的真实命令**：undo/redo/ws1-4（真实工作区切换）/
+  zoomout/zoomin/fit（真实相机）/surface.new（真实新建窗体）/
+  design.mode；agent/color/menu 经 `rtcl:ui` CustomEvent 开 Topbar 面板。
+- **访问窗口/视口**：worker 注册 Tcl 命令 `windows`/`viewport`，读主线程
+  `pushHostState` 推送的宿主状态缓存（dispatch/setViewport 时更新）；
+  设计脚本 `[windows]`/`[viewport]` 返回 JSON 串。
+- **设计模式门闩例外**：绑定已注册宿主命令（@name 且在注册表）的
+  组件不受门闩拦截——它们是壳层 chrome，与真实 topbar 行为一致；
+  普通脚本按钮（demo 语义）仍被拦截（点击=选中）。
+- **验收（设计模式 ON）**：组合稿 ws2 → 真实工作区切到 2；
+  + → 真实新建窗体（7→8）；↶ → 真实撤销（8→7）；适配 → 真实
+  fitContent（zoom 0.567）；`[windows]`=6、`[viewport]`=1280×720。

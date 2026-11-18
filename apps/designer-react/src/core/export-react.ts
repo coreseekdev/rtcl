@@ -170,8 +170,8 @@ function layoutStyle(w: WidgetNode): string {
   if (width) parts.push(`width: '${width}'`);
   const height = size(w.props.height);
   if (height) parts.push(`height: '${height}'`);
-  if (w.props.justify) parts.push(`justify-content: '${w.props.justify}'`);
-  if (w.props.items) parts.push(`align-items: '${w.props.items}'`);
+  if (w.props.justify) parts.push(`justifyContent: '${w.props.justify}'`);
+  if (w.props.items) parts.push(`alignItems: '${w.props.items}'`);
   return parts.length ? ` style={{ ${parts.join(', ')} }}` : '';
 }
 

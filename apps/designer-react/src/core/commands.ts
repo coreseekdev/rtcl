@@ -281,7 +281,8 @@ export const COMMANDS: CommandDef[] = [
       const path = String(args.path ?? '');
       const w = m.byPath.get(path);
       if (!w) throw new Error(`组件不存在：${path}`);
-      if (w.kind === 'Surface') throw new Error('根窗体不可删除');
+      // Surface 可删除（CDE 关窗）：组合自举稿时需要拆掉分件脚手架；
+      // 世界画框由 syncWorld 的 pruneFrames 收敛。
       m.snapshot();
       await ctx.projection.exec(`ui::destroy ${path}`);
       m.deleteWidget(path);

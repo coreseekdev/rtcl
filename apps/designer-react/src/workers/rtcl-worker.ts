@@ -71,6 +71,17 @@ proc ::regsub {args} {
 
 let handle: WasmHandle | null = null;
 
+/** wasm panic hook 写 globalThis.__wasm_panic（worker 没有 window）。 */
+function panicText(): string | null {
+  const t = (globalThis as unknown as { __wasm_panic?: string }).__wasm_panic;
+  return t ?? null;
+}
+
+function reportPanic(): void {
+  const text = panicText();
+  if (text) post({ kind: 'panic', text });
+}
+
 async function boot(): Promise<void> {
   if (handle) return;
   await init();
@@ -98,6 +109,7 @@ async function boot(): Promise<void> {
 
 function call(msg: CallMessage): unknown {
   if (!handle) throw new Error('wasm 尚未就绪');
+  (globalThis as unknown as { __wasm_panic?: string | null }).__wasm_panic = null;
   const script = msg.script ?? '';
   switch (msg.op) {
     case 'exec':
@@ -122,6 +134,7 @@ self.onmessage = async (ev: MessageEvent) => {
       await boot();
       post({ kind: 'ready' });
     } catch (e) {
+      reportPanic();
       post({ kind: 'init_error', error: String((e as Error)?.message ?? e) });
     }
     return;
@@ -131,7 +144,17 @@ self.onmessage = async (ev: MessageEvent) => {
       const value = call(msg);
       post({ kind: 'result', id: msg.id, ok: true, value });
     } catch (e) {
+      reportPanic();
       post({ kind: 'result', id: msg.id, ok: false, error: String((e as Error)?.message ?? e) });
     }
   }
 };
+
+self.addEventListener('error', (ev) => {
+  reportPanic();
+  post({ kind: 'panic', text: panicText() ?? String((ev as ErrorEvent).message ?? 'worker error') });
+});
+self.addEventListener('unhandledrejection', (ev) => {
+  reportPanic();
+  post({ kind: 'panic', text: panicText() ?? String((ev as PromiseRejectionEvent).reason ?? 'worker rejection') });
+});

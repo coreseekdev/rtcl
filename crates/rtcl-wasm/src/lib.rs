@@ -36,7 +36,9 @@ fn install_panic_hook() {
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
             .replace('\n', "\\n");
-        let _ = js_sys::eval(&format!("window.__wasm_panic = \"{msg}\""));
+        // `globalThis` 同时覆盖 window 与 worker（设计器把解释器放进
+        // module worker；worker 里没有 window，旧写法会静默丢掉 panic）。
+        let _ = js_sys::eval(&format!("globalThis.__wasm_panic = \"{msg}\""));
     }));
 }
 

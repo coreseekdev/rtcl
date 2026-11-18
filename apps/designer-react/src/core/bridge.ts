@@ -104,6 +104,12 @@ function onWorkerMessage(ev: MessageEvent): void {
     case 'output':
       console.log('[rtcl]', String(msg.text ?? '').replace(/\n$/, ''));
       break;
+    case 'panic':
+      if (typeof window !== 'undefined') {
+        (window as unknown as { __wasm_panic?: string }).__wasm_panic = msg.text ?? '';
+      }
+      console.error('[rtcl] wasm panic', msg.text);
+      break;
     default:
       break;
   }

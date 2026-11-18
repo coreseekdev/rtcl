@@ -465,6 +465,10 @@ foreach `framed=false`（编译单元保持内联）。
 - **对外 API 异步化**：`designer.invoke/tcl/eval/loadBundle/restart`
   返回 Promise；`catalog/prompt/catalogJson/exportReact/bundle/state`
   仍同步。
+- **panic 诊断**：wasm panic hook 从 `window.__wasm_panic` 改为
+  `globalThis.__wasm_panic`（worker 无 window）；worker 在
+  init/call 失败与 error/unhandledrejection 时把 panic 文本 post 回
+  主线程，bridge 写回 `window.__wasm_panic` 并 console.error。
 
 ### 17.2 验收（5178 生产构建）
 

@@ -65,53 +65,97 @@ export interface UiBridge {
 
 let handle: RtclHandle | null = null;
 let uiBridge: UiBridge | null = null;
+/** 初始化单例：boot 与画布 effect 并发进入时只允许创建一个 wasm 解释器。
+ *
+ * 竞态曾导致两个 RtclHandle：被 GC 的旧 handle 可能在另一次
+ * design_load 的 `_ui` 回调中途析构，重入 wasm 分配器（dlmalloc
+ * `psize >= size` 断言 / recursive use）。 */
+let initPromise: Promise<void> | null = null;
+let handlesCreated = 0;
 
 export function isReady(): boolean {
   return handle !== null;
 }
 
+/** 调试计数（浏览器压力测试/回归用；不参与业务）。 */
+export function bridgeStats(): { handlesCreated: number } {
+  return { handlesCreated };
+}
+
 export async function initBridge(opts: { onOutput?: (s: string) => void } = {}): Promise<void> {
   if (handle) return;
-  // wasm-bindgen glue 经 Vite alias 静态导入：dev/build 都由 Vite
-  // 处理 new URL('rtcl_wasm_bg.wasm', import.meta.url) 的资产语义。
-  await init();
-  const h = new WasmHandle() as unknown as RtclHandle;
-  h.set_output_handler(opts.onOutput ?? ((s) => console.log('[rtcl]', s.replace(/\n$/, ''))));
-  if (!h.exec('namespace which -command ::regexp')) {
-    h.register_module('regexp', makeRegexpMod());
-    h.exec('load regexp');
-    h.exec(REGEXP_SETUP_TCL);
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    // wasm-bindgen glue 经 Vite alias 静态导入：dev/build 都由 Vite
+    // 处理 new URL('rtcl_wasm_bg.wasm', import.meta.url) 的资产语义。
+    await init();
+    const h = new WasmHandle() as unknown as RtclHandle;
+    handlesCreated += 1;
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __rtclHandlesCreated?: number }).__rtclHandlesCreated = handlesCreated;
+    }
+    h.set_output_handler(opts.onOutput ?? ((s) => console.log('[rtcl]', s.replace(/\n$/, ''))));
+    if (!h.exec('namespace which -command ::regexp')) {
+      h.register_module('regexp', makeRegexpMod());
+      h.exec('load regexp');
+      h.exec(REGEXP_SETUP_TCL);
+    }
+    // _ui 是唯一桥命令（契约 §3）；Canvas 挂载前为 noop
+    h.register_command('_ui', (opsJson: string) => {
+      if (uiBridge) uiBridge.applyOps(JSON.parse(opsJson));
+      return '';
+    });
+    handle = h;
+  })();
+  try {
+    await initPromise;
+  } catch (e) {
+    initPromise = null; // 允许重试（首次 init 失败不锁死）
+    throw e;
   }
-  // _ui 是唯一桥命令（契约 §3）；Canvas 挂载前为 noop
-  h.register_command('_ui', (opsJson: string) => {
-    if (uiBridge) uiBridge.applyOps(JSON.parse(opsJson));
-    return '';
-  });
-  handle = h;
 }
 
 export function attachUiBridge(bridge: UiBridge | null): void {
   uiBridge = bridge;
 }
 
+/** wasm 调用深度：`_ui` 回调里（applyOps）若同步再进解释器会被
+ * wasm-bindgen 的 RefCell 判为 recursive use（解锁后句柄中毒）。
+ * 这里提前拒绝并给可操作错误，调用方应排到事件循环之后。 */
+let wasmBusy = 0;
+
+function withWasm<T>(label: string, fn: () => T): T {
+  if (wasmBusy > 0) {
+    throw new Error(`wasm 重入被拒绝（${label}）：请把这次调用排到事件循环之后`);
+  }
+  wasmBusy += 1;
+  try {
+    return fn();
+  } finally {
+    wasmBusy -= 1;
+  }
+}
+
 export function exec(script: string): string {
   if (!handle) throw new Error('wasm 尚未就绪');
-  return handle.exec(script);
+  return withWasm('exec', () => handle!.exec(script));
 }
 
 export function designLoad(script: string): { records: IRRecord[] } {
   if (!handle) throw new Error('wasm 尚未就绪');
-  return { records: JSON.parse(handle.design_load(script)) as IRRecord[] };
+  return withWasm('design_load', () => ({
+    records: JSON.parse(handle!.design_load(script)) as IRRecord[],
+  }));
 }
 
 export function catalogJson(): Catalog {
   if (!handle) throw new Error('wasm 尚未就绪');
-  return JSON.parse(handle.design_catalog_json()) as Catalog;
+  return withWasm('catalog_json', () => JSON.parse(handle!.design_catalog_json()) as Catalog);
 }
 
 export function dispatchEvent(script: string): void {
   if (!handle) throw new Error('wasm 尚未就绪');
-  handle.dispatch_event(script);
+  withWasm('dispatch_event', () => handle!.dispatch_event(script));
 }
 
 /** Tcl 双引号词转义（无损四替换，docs/UI-DSL.md §8.19）。 */

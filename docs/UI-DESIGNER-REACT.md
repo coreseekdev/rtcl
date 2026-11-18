@@ -486,3 +486,17 @@ foreach `framed=false`（编译单元保持内联）。
   无 `.code-err`。
 - 构建产物：worker chunk 21.6KB，主 JS 354KB（gzip 117KB），wasm
   2.3MB 由 worker 加载；主线程不再执行解释器。
+
+## 18. 画框收敛与 state.script（2026-11-18 续）
+
+- **stale 画框清理**：`syncWorld` 先用 `pruneFrames(当前根 surface, …)`
+  收敛 `world.surfaces`，再 reconcile/显式尺寸/-z。删除的 surface 与
+  历史脚本不再留下画框。
+- 背景：并发 surface.create 压测留下 `.s2… .s8`，undo 后模型已回滚但
+  画框仍在；`fitContent` 按全部画框算包围盒，相机被压到 23%，画布
+  看起来是空的。修复后自举稿 6 个画框、fitContent 71%。
+- **state.script 跟随行表**：`dispatchNow` 成功后把 `state.script` 更新为
+  `model.serialize()`，Agent 读 `designer.state().script` 不再拿到初始
+  demo 串。
+- 测试：`pruneFrames` 新增（stale 删除 + 完全覆盖对象身份保持）；
+  vitest 37/37。

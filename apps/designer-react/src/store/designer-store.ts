@@ -22,6 +22,7 @@ import {
   defaultWorld,
   normalizeFrame,
   parseBundle,
+  pruneFrames,
   reconcileFrames,
   serializeBundle,
   zoomAt,
@@ -252,9 +253,12 @@ function withZFromArgv(frames: Record<string, SurfaceFrame>): Record<string, Sur
 }
 
 function syncWorld() {
+  // 先收敛到当前根 surface：删除的 surface/历史脚本不得留下 stale 画框
+  //（否则 fitContent 会把这些画框算进包围盒，相机越缩越小）。
+  const paths = surfacePaths();
   const surfaces = withZFromArgv(
     withExplicitSizes(
-      reconcileFrames(surfacePaths(), world.surfaces, world.grid, world.activeWorkspace),
+      reconcileFrames(paths, pruneFrames(paths, world.surfaces), world.grid, world.activeWorkspace),
     ),
   );
   if (surfaces !== world.surfaces) world = { ...world, surfaces };
@@ -326,6 +330,8 @@ export function dispatch(name: string, args: Record<string, unknown> = {}) {
 async function dispatchNow(name: string, args: Record<string, unknown>) {
   if (!bus) return { ok: false, error: 'wasm 尚未就绪' };
   const r = await bus.dispatch(name, args);
+  // state.script 跟随当前行表（Agent 读 state() 不应拿到初始 demo 串）
+  if (r.ok && model.records.length) state = { ...state, script: model.serialize() };
   syncWorld();
   bump();
   if (r.ok) schedulePersist();

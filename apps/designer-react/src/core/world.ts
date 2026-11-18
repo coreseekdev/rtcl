@@ -226,6 +226,24 @@ export function reconcileFrames(
   return out;
 }
 
+/** 只保留当前根 surface 的画框（删除的 surface 不留 stale 画框）。
+ *  内容与输入完全一致时返回原对象（避免无谓 state 更新）。 */
+export function pruneFrames(
+  surfacePaths: string[],
+  frames: Record<string, SurfaceFrame>,
+): Record<string, SurfaceFrame> {
+  const keys = Object.keys(frames);
+  if (keys.length === surfacePaths.length && surfacePaths.every((p) => frames[p])) {
+    return frames;
+  }
+  const out: Record<string, SurfaceFrame> = {};
+  for (const p of surfacePaths) {
+    const f = frames[p];
+    if (f) out[p] = f;
+  }
+  return out;
+}
+
 /** 内容包围盒（zoom-to-fit / minimap 用）。 */
 export function contentBounds(frames: Record<string, SurfaceFrame>): {
   x: number;

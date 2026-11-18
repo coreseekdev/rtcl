@@ -4,6 +4,7 @@ import {
   contentBounds,
   normalizeFrame,
   parseBundle,
+  pruneFrames,
   reconcileFrames,
   screenToWorld,
   serializeBundle,
@@ -167,5 +168,18 @@ describe('bundle.json', () => {
     expect(out.script).toBe('ui::surface .s');
     expect(out.world.surfaces['.s']).toEqual({ x: 0, y: 0, w: 104, h: 104 });
     expect(out.world.grid).toBe(8);
+  });
+
+  it('pruneFrames：删除的 surface 不留 stale 画框（fitContent 包围盒）', () => {
+    const frames = {
+      '.a': { x: 0, y: 0, w: 100, h: 100 },
+      '.s': { x: 200, y: 0, w: 100, h: 100 },
+      '.s2': { x: 5000, y: 0, w: 480, h: 480 },
+    };
+    const kept = pruneFrames(['.a'], frames);
+    expect(Object.keys(kept)).toEqual(['.a']);
+    // 完全覆盖时保持对象身份（避免无谓 state 更新）
+    const same = pruneFrames(['.a', '.s', '.s2'], frames);
+    expect(same).toBe(frames);
   });
 });

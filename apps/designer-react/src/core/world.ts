@@ -28,6 +28,9 @@ export interface SurfaceFrame {
   collapsed?: boolean;
 }
 
+/** 导出/画布布局模式：auto=单 surface 流式、多 surface 画布 */
+export type WorldLayout = 'auto' | 'canvas' | 'flow';
+
 /** CDE 虚拟工作区（每个有独立相机） */
 export interface Workspace {
   id: number;
@@ -38,6 +41,8 @@ export interface Workspace {
 export interface WorldState {
   /** World 网格步长（px）：默认 8，Alt 精调 4 */
   grid: number;
+  /** 布局模式：auto 单窗体流式、多窗体画布 */
+  layout: WorldLayout;
   /** 画布背景色（hex） */
   bg: string;
   /** 当前工作区相机（= workspaces[activeWorkspace].camera 的镜像） */
@@ -148,6 +153,7 @@ export function defaultWorld(): WorldState {
   const workspaces = defaultWorkspaces();
   return {
     grid: WORLD_GRID,
+    layout: 'auto' as WorldLayout,
     bg: '#494c47',
     camera: { ...workspaces[0].camera },
     workspaces,
@@ -399,6 +405,10 @@ export function parseBundle(raw: string | null): Bundle {
       Math.max(0, Math.round(num(w.activeWorkspace, 0))),
     );
     const meta = (o.meta ?? {}) as Record<string, unknown>;
+    const wl = typeof w.layout === 'string' ? w.layout : 'auto';
+    const layout = (['auto', 'canvas', 'flow'] as const).includes(wl as WorldLayout)
+      ? (wl as WorldLayout)
+      : 'auto';
     return {
       version: 1,
       meta: {
@@ -408,6 +418,7 @@ export function parseBundle(raw: string | null): Bundle {
       script: typeof o.script === 'string' ? o.script : '',
       world: {
         grid,
+        layout,
         bg: typeof w.bg === 'string' && /^#[0-9a-f]{6}$/i.test(w.bg) ? w.bg : '#494c47',
         camera: { ...workspaces[active].camera },
         workspaces,

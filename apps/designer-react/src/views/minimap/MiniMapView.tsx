@@ -13,7 +13,10 @@ export function MiniMapView() {
   const activeFrames = useMemo(
     () =>
       Object.fromEntries(
-        Object.entries(world.surfaces).filter(([, f]) => (f.ws ?? 0) === world.activeWorkspace),
+        Object.entries(world.surfaces)
+          .filter(([, f]) => (f.ws ?? 0) === world.activeWorkspace)
+          // 遵从 HTML：z 大者在上，同 z 按载入顺序
+          .sort(([, a], [, b]) => (a.z ?? 0) - (b.z ?? 0)),
       ),
     [world.surfaces, world.activeWorkspace],
   );

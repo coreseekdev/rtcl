@@ -24,6 +24,8 @@ import {
   getState,
   hasSavedBundle,
   insertAt,
+  lowerSurface,
+  raiseSurface,
   selectPath,
   setActiveWorkspace,
   setCamera,
@@ -720,6 +722,28 @@ export function CanvasView() {
                   }}
                 >
                   ▾
+                </button>
+                <button
+                  className="sfh-btn"
+                  title="置于顶层"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    raiseSurface(w.path);
+                  }}
+                >
+                  ▲
+                </button>
+                <button
+                  className="sfh-btn"
+                  title="移到底层"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    lowerSurface(w.path);
+                  }}
+                >
+                  ▼
                 </button>
                 <button
                   className="sfh-btn"

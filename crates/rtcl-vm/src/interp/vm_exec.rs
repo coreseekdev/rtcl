@@ -5813,3 +5813,30 @@ fn op_expr_fold_error(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tier1_shadow_tests {
+    //! 回归：内建命令不得被误判为 Tier1 遮蔽。
+    //!
+    //! `commands` 表同时存放内建与宿主/脚本注册；旧实现把表内每个
+    //! Tier1 叶名都视为遮蔽，导致所有 proc 体的内联 foreach/if/expr
+    //! 全部退化到树走查（compiled-inline 错误帧测试红）。
+
+    use crate::interp::Interp;
+
+    #[test]
+    fn builtins_are_not_shadows_on_fresh_interp() {
+        let interp = Interp::new();
+        let shadows = interp.shadowed_tier1_folds();
+        assert!(shadows.is_empty(), "fresh interp shadows: {shadows:?}");
+    }
+
+    #[test]
+    fn proc_shadowing_tier1_is_detected() {
+        let mut interp = Interp::new();
+        interp
+            .eval("proc if {args} { return shadowed }")
+            .expect("define shadow");
+        assert!(interp.shadowed_tier1_folds().iter().any(|s| s == "if"));
+    }
+}

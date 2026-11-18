@@ -417,12 +417,23 @@ npm install + vite build → 本地 5179 服务 → 截图比对**。
 0 失败，`handlesCreated=1`；native 100 次 destroy+design_load 与 ASAN
 100 次均通过。
 
-### 16.3 已知基线失败（非本轮引入）
+### 16.3 compiled-inline 错误帧回归（已修）
 
-`cargo test -p rtcl-vm --lib` 当前有 3 个 compiled-inline 错误帧测试失败
-（`test_foreach_inline_error_framing`、
+`cargo test -p rtcl-vm --lib` 曾有 3 个失败：
+`test_foreach_inline_error_framing`、
 `test_foreach_inside_loop_constructs`、
-`sub_inline_tests::test_control_flow_does_not_leak_fresh`）；在 HEAD
-（未含本轮 SrcSpan/capture 改动）上逐一复现，属于 VM 内联
-foreach/sub 错误帧的性能优化中间态，与本轮修复无关。其余 807 个
-rtcl-vm lib 测试通过；rtcl-ir/rtcl-parser/rtcl-core 共 351 个测试全绿。
+`sub_inline_tests::test_control_flow_does_not_leak_fresh`。根因不在
+VM 执行器，而在 **M3 遮蔽探测**：`shadowed_tier1_folds()` 把
+`commands` 表（同时存放内建与宿主/脚本注册）里的每个 Tier1 叶名都
+当作遮蔽——`set/if/while/foreach/expr/incr/...` 内建自身全部命中，
+于是**每个 proc 体的内联折叠都被禁用**，全部退化到树走查，错误帧
+变成 dispatched 形状（多出 `("foreach" body line N)`、expr 帧嵌套）。
+
+修复：`register_entry` 记录内建基线 `builtin_funcs: name → func`；
+遮蔽判定只认「同名的函数指针与基线不同」或 procs/aliases/import_aliases/
+ensembles 中的同名绑定。内建本身不再误判。
+
+结果：3 个测试全绿；rtcl-vm lib **812/812**，rtcl-ir/parser/core
+**351/351** 全绿。新增回归测试：fresh interp 无 Tier1 遮蔽、
+`proc if {...}` 覆盖能被探测到；parser 侧钉住 proc 内 `if` 臂里的
+foreach `framed=false`（编译单元保持内联）。

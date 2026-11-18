@@ -349,3 +349,20 @@ dtfile 文件管理器的目录对象，不是窗口容器；窗口分组靠虚�
   载入时 `freshBoard` 丢弃旧画框、按 surface 显式 `-width/-height`
   设画框并 zoom-to-fit。载入后 88 行、7 个 proc、surface `.d` 完整
   适配视口。
+
+## 15. 导出 React 闭环实测（2026-11-18）
+
+闭环路径已跑通：**设计器（rtcl Tcl 活体渲染）→ exportReactFiles →
+npm install + vite build → 本地 5179 服务 → 截图比对**。
+
+- 用「自举设计稿」模板（designer-shell.tcl，7 个组件函数描述设计器
+  壳层自身）作为源：导出 10 文件 React+Tailwind 项目（App/data/ui/
+  tokens 样式解耦），`vite build` 148KB(gzip 48KB)。
+- 导出应用在 1800×1000 视口截图：topbar（logo/工作区 1-4/标题/meta/
+  Agent）、左工具树 kv、中央集群概览（CPU/MEM 卡 + pods 表）、鸟瞰图
+  卡、属性监视器 kv、代码 log——与设计器画布渲染**逐区一致**。
+- 运行注意事项：`python3 -m http.server` 必须以 `dist` 为根目录
+  （`--directory dist` 或 cd dist），否则 `/` 命中目录列表、root 为空。
+- 命令解耦（后续迭代）：交互事件统一转 `commands.run(name,args)`，
+  命令实现在生成的 `src/rtcl/commands.ts` 注册表（TS 侧），rtcl 侧
+  仅保留 `ui::on` 声明——设计稿中 `@name` 形式的 handler 即命令引用。

@@ -15,6 +15,7 @@ import {
   setActiveWorkspace,
   setChromeOpacity,
   setWorldBg,
+  setWorldLayout,
   zoomBy,
   resetZoom,
   fitContent,
@@ -28,6 +29,7 @@ import {
   downloadReactProject,
   flash,
 } from '@/store/designer-store';
+import type { WorldLayout } from '@/core/world';
 import { TEMPLATES } from '@/templates';
 
 const COLOR_PRESETS = [
@@ -295,6 +297,26 @@ export function Topbar() {
                     value={Math.round(chrome.opacity * 100)}
                     onChange={(e) => setChromeOpacity(Number(e.target.value) / 100)}
                   />
+                </div>
+                <div className="tb-menu-sep" />
+                <div className="tb-menu-label">画布布局（导出模式）</div>
+                <div className="tb-menu-layout">
+                  {([['auto', '自动'], ['canvas', '画布'], ['flow', '流式']] as const).map(([v, l]) => (
+                    <button
+                      key={v}
+                      className={world.layout === v ? 'on' : ''}
+                      title={
+                        v === 'auto'
+                          ? '自动：单窗体流式、多窗体画布'
+                          : v === 'canvas'
+                            ? '全屏画布、窗口绝对布局'
+                            : '居中卡片流式'
+                      }
+                      onClick={() => setWorldLayout(v as WorldLayout)}
+                    >
+                      {l}
+                    </button>
+                  ))}
                 </div>
                 <button
                   className="tb-menu-item"

@@ -31,6 +31,7 @@ import {
   type SurfaceFrame,
   type ToolKey,
   type ToolWindowState,
+  type WorldLayout,
   type WorldState,
 } from '@/core/world';
 import type { ModelView } from '@/core/model';
@@ -219,9 +220,27 @@ function withExplicitSizes(frames: Record<string, SurfaceFrame>): Record<string,
   return changed ? out : frames;
 }
 
+/** 脚本 -z 选项 → 画框堆叠值（遵从 HTML z-index 语义：大者在上）。 */
+function withZFromArgv(frames: Record<string, SurfaceFrame>): Record<string, SurfaceFrame> {
+  let changed = false;
+  const out = { ...frames };
+  for (const [path, f] of Object.entries(out)) {
+    const w = model.byPath.get(path);
+    if (!w) continue;
+    const zv = Number(w.props.z);
+    if (Number.isFinite(zv) && zv !== f.z) {
+      out[path] = { ...out[path], z: zv };
+      changed = true;
+    }
+  }
+  return changed ? out : frames;
+}
+
 function syncWorld() {
-  const surfaces = withExplicitSizes(
-    reconcileFrames(surfacePaths(), world.surfaces, world.grid, world.activeWorkspace),
+  const surfaces = withZFromArgv(
+    withExplicitSizes(
+      reconcileFrames(surfacePaths(), world.surfaces, world.grid, world.activeWorkspace),
+    ),
   );
   if (surfaces !== world.surfaces) world = { ...world, surfaces };
 }
@@ -324,6 +343,13 @@ export function setCamera(patch: Partial<Camera>) {
       i === world.activeWorkspace ? { ...w, camera: { ...camera } } : w,
     ),
   };
+  bump();
+  schedulePersist();
+}
+
+/** 导出/画布布局模式（auto/画布/流式）。 */
+export function setWorldLayout(layout: WorldLayout) {
+  world = { ...world, layout };
   bump();
   schedulePersist();
 }
@@ -688,10 +714,11 @@ export function createSurface(width?: string, height?: string) {
     flash(`已新建窗体 ${r.result}`);
     return;
   }
-  const hint = /unreachable|recursive use|panicked/i.test(String(r.error))
-    ? '（解释器异常：菜单 → 重新加载页面）'
-    : '';
-  flash(`失败：${r.error}${hint}`);
+  if (isWasmTrap(r.error) && recoverFromWasmTrap()) {
+    flash('解释器异常，已自动重载恢复（请重试）');
+    return;
+  }
+  flash(`失败：${r.error}`);
 }
 
 /** 容器对齐（主轴 justify / 交叉轴 items）。 */
@@ -737,7 +764,7 @@ export function redo() { dispatch('history.redo'); }
 
 /** 下载 React+Tailwind 项目 zip（R5）。 */
 export function downloadReactProject(): void {
-  const bytes = exportReactZip(model);
+  const bytes = exportReactZip(model, world);
   const blob = new Blob([bytes as BlobPart], { type: 'application/zip' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -749,7 +776,7 @@ export function downloadReactProject(): void {
 
 /** 导出文件清单（Agent 用：直接取文件内容）。 */
 export function exportReactProject(): Record<string, string> {
-  return exportReactFiles(model);
+  return exportReactFiles(model, world);
 }
 
 export function exportProject(): string {
@@ -759,7 +786,10 @@ export function exportProject(): string {
 
 /** 载入脚本（命令通道）。 */
 export function loadScript(script: string, opts: { freshBoard?: boolean } = {}) {
-  const r = dispatch('project.load', { script });
+  let r = dispatch('project.load', { script });
+  if (!r.ok && isWasmTrap(r.error) && recoverFromWasmTrap()) {
+    return { ok: false, error: `${r.error}（解释器异常，已自动重载恢复，请重试）` };
+  }
   if (r.ok && opts.freshBoard) {
     // 新项目/模板：丢弃旧画框（含已删除 surface 的 stale 画框），
     // 新 surface 重新排布并适配视口
@@ -774,6 +804,44 @@ export function loadScript(script: string, opts: { freshBoard?: boolean } = {}) 
     schedulePersist();
   }
   return r;
+}
+
+/** 置顶/下移（写回脚本 -z，遵从 HTML：大者在上）。 */
+export function raiseSurface(path: string) {
+  const f = world.surfaces[path];
+  if (!f) return;
+  const zs = Object.entries(world.surfaces)
+    .filter(([p, fr]) => (fr.ws ?? 0) === (f.ws ?? 0) && p !== path)
+    .map(([, fr]) => fr.z ?? 0);
+  editProp(path, 'z', String((zs.length ? Math.max(...zs) : 0) + 1));
+}
+
+export function lowerSurface(path: string) {
+  const f = world.surfaces[path];
+  if (!f) return;
+  const zs = Object.entries(world.surfaces)
+    .filter(([p, fr]) => (fr.ws ?? 0) === (f.ws ?? 0) && p !== path)
+    .map(([, fr]) => fr.z ?? 0);
+  editProp(path, 'z', String((zs.length ? Math.min(...zs, 0) : 0) - 1));
+}
+
+export function isWasmTrap(error: unknown): boolean {
+  return /unreachable|recursive use|panicked/i.test(String(error));
+}
+
+const RECOVER_FLAG_KEY = 'rtcl.designer.recovered';
+
+/** wasm 陷阱恢复：排队当前项目 + 整页重载（5s 内只自动恢复一次，防循环）。 */
+export function recoverFromWasmTrap(): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(RECOVER_FLAG_KEY) || 0);
+    if (Date.now() - last < 5000) return false;
+    sessionStorage.setItem(RECOVER_FLAG_KEY, String(Date.now()));
+  } catch {
+    /* ignore */
+  }
+  queueScriptAfterReload(exportProject());
+  return true;
 }
 
 /** wasm 异常恢复：把脚本排队，整页重载后用全新解释器载入。 */
@@ -914,7 +982,7 @@ export function installDesignerApi(): void {
     },
     prompt: () => buildAgentPrompt(bus ? bus.catalog() : [], state.catalog),
     catalogJson: () => JSON.stringify(bus ? bus.catalog() : [], null, 2),
-    exportReact: () => exportReactFiles(model),
+    exportReact: () => exportReactFiles(model, world),
     eval: (tcl) => execTcl(tcl),
     bundle: () => getBundle(),
     loadBundle: (raw) => loadBundleJson(raw),

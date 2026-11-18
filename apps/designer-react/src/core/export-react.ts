@@ -8,6 +8,13 @@
 import { zipSync, strToU8 } from 'fflate';
 import type { Model } from './model';
 import type { IRRecord, WidgetNode } from './types';
+import type { SurfaceFrame, WorldLayout } from './world';
+
+export interface ExportWorld {
+  layout?: WorldLayout;
+  bg?: string;
+  surfaces?: Record<string, SurfaceFrame>;
+}
 
 const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/{/g, '&#123;').replace(/}/g, '&#125;');
@@ -128,9 +135,21 @@ ${pad}))}`;
 }
 
 /** 生成项目文件清单（path → 内容）。 */
-export function exportReactFiles(model: Model): Record<string, string> {
+export function exportReactFiles(
+  model: Model,
+  world?: ExportWorld,
+): Record<string, string> {
   const data = buildData(model.records);
   const surfaces = model.widgets.filter((w) => !w.path.includes('.', 1) && w.kind === 'Surface');
+  const frames = world?.surfaces ?? {};
+  // 布局模式：显式指定优先；auto = 单 surface 流式、多 surface 画布
+  const mode: 'canvas' | 'flow' =
+    world?.layout && world.layout !== 'auto'
+      ? world.layout
+      : surfaces.filter((w) => frames[w.path]).length > 1
+        ? 'canvas'
+        : 'flow';
+  const bg = world?.bg ?? '#494c47';
   const body = surfaces.map((w) => genNode(w, data, 6)).join('\n');
   const used = new Set(model.widgets.map((w) => w.kind));
   const imports: string[] = [];
@@ -191,7 +210,44 @@ import './index.css';
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
 `;
 
-  files['src/App.tsx'] = `// 由 rtcl 设计器导出（docs/UI-DESIGNER-REACT.md R5）
+  // 画布模式：按画框绝对布局生成窗口；流式：保持 .board 纵排
+  const liveFrames: Record<string, SurfaceFrame> = {};
+  for (const w of surfaces) if (frames[w.path]) liveFrames[w.path] = frames[w.path];
+  const winBlocks = surfaces
+    .filter((w) => frames[w.path])
+    .map((w) => {
+      const f = frames[w.path];
+      const title = esc(w.props.title || w.path);
+      const pad = '        ';
+      if (f.collapsed) {
+        return `${pad}<button className="win-icon" style={{ left: ${f.x}, top: ${f.y}, zIndex: ${f.z ?? 0} }}>${title}</button>`;
+      }
+      return `${pad}<section className="win" style={{ left: ${f.x}, top: ${f.y}, width: ${f.w}, height: ${f.h}, zIndex: ${f.z ?? 0} }}>
+${pad}  <div className="win-title">${title}</div>
+${pad}  <div className="win-body">
+${genNode(w, data, 10)}
+${pad}  </div>
+    </section>`;
+    })
+    .filter(Boolean)
+    .join('\n');
+  const layoutJson = JSON.stringify({ mode, bg, frames: liveFrames }, null, 2);
+
+  files['src/App.tsx'] =
+    mode === 'canvas'
+      ? `// 由 rtcl 设计器导出：画布模式（窗口绝对布局，CDE 风格）
+import { ${imports.join(', ')} } from './components/ui';
+import { asLines, asRecord, asRows } from './data';
+
+export default function App() {
+  return (
+    <div className="app-world">
+${winBlocks}
+    </div>
+  );
+}
+`
+      : `// 由 rtcl 设计器导出（docs/UI-DESIGNER-REACT.md R5）
 // 交互（-command / 事件边）以 TODO 注释保留，待按 catalog events 生成。
 import { ${imports.join(', ')} } from './components/ui';
 import { asLines, asRecord, asRows } from './data';
@@ -205,6 +261,12 @@ ${body}
 }
 `;
 
+  if (mode === 'canvas') {
+    files['src/layout.ts'] = `// 画框布局（设计数据；后续 rtcl-wm 运行时使用）
+export const layout = ${layoutJson} as const;
+`;
+  }
+
   files['src/data.ts'] = `// 由 ui::model 记录导出的数据（/info/cluster → data.info.cluster）
 export const data = ${JSON.stringify(data, null, 2)} as const;
 
@@ -214,6 +276,10 @@ export const asRows = (v: unknown) =>
 export const asLines = (v: unknown) => Object.values((v ?? {}) as Record<string, unknown>);
 export const asRecord = (v: unknown) => (v ?? {}) as Record<string, unknown>;
 `;
+
+  if (mode === 'canvas') {
+    files['src/index.css'] += `\n:root { --world-bg: ${JSON.stringify(bg)}; }\n`;
+  }
 
   files['src/components/ui.tsx'] = `import { clsx, type ClassValue } from 'clsx';
 
@@ -255,6 +321,11 @@ export function Slider(p: React.InputHTMLAttributes<HTMLInputElement>) {
 * { box-sizing: border-box; }
 body { margin: 0; font-family: var(--font-sans); font-size: 13px; color: var(--text); background: var(--color-background); }
 .board { padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+.app-world { position: fixed; inset: 0; overflow: hidden; background: var(--world-bg); }
+.win { position: absolute; background: #fff; border: 1px solid var(--border-d); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+.win-title { padding: 6px 10px; background: #494c47; color: #e8eae6; font-size: 12px; flex: none; }
+.win-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: auto; }
+.win-icon { position: absolute; width: 64px; height: 64px; border-radius: 8px; background: #fff; border: 1px solid var(--border-d); display: grid; place-items: center; font-size: 10px; color: #5d615c; }
 .surface { background: #fff; border: 1px solid var(--border-d); border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); overflow: hidden; }
 .surface-title { padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 12px; }
 .surface-title:empty { display: none; }
@@ -305,8 +376,8 @@ npm run dev
 }
 
 /** 导出为 zip 字节（浏览器下载用）。 */
-export function exportReactZip(model: Model): Uint8Array {
-  const files = exportReactFiles(model);
+export function exportReactZip(model: Model, world?: ExportWorld): Uint8Array {
+  const files = exportReactFiles(model, world);
   const entries: Record<string, Uint8Array> = {};
   for (const [p, c] of Object.entries(files)) entries[p] = strToU8(c);
   return zipSync(entries, { level: 6 });

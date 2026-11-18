@@ -234,6 +234,12 @@ button { font-family: inherit; background: none; border: none; cursor: pointer; 
 .tb-menu-slider { padding: 2px 8px 6px; }
 .tb-menu-slider-head { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); margin-bottom: 4px; }
 .tb-menu-slider input { width: 100%; accent-color: var(--dark); }
+.tb-menu-layout { display: flex; gap: 4px; padding: 2px 8px 4px; }
+.tb-menu-layout button {
+  flex: 1; height: 22px; border-radius: 5px;
+  border: 1px solid var(--border); font-size: 10px; color: var(--muted);
+}
+.tb-menu-layout button.on { background: var(--dark); color: #fff; border-color: var(--dark); }
 /* Agent 面板：Chat | Search 合并，记录追加 */
 .agent-pop {
   position: fixed; top: 56px; right: 12px; z-index: 45;

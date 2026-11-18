@@ -560,3 +560,27 @@ submit`、Table 行按钮触发 `rowopen`、行点击触发 `rowclick`。
   与设计器 / ui-runtime 的树形一致。
 - Chart/Tree 的 DOM 结构（`.chart-plot/.chart-grid/.chart-ytick/
   .chart-bar`、`.tree-row`）均可在导出包直接改样式。
+
+## 22. 自举验收：设计模式分件 → 组合（2026-11-18 续）
+
+自举流程改为**全程设计模式操作**（命令通道 = CQRS，不改壳层代码）：
+
+1. **分件**：`surface.create` + `widget.create/setProp` 逐窗构建
+   topbar 五段（品牌/撤销重做/工作区选择/项目标题/视图缩放）与
+   world/tools/map/insp/code；每段是独立 surface（可拖动/折叠/关窗）。
+2. **工作区分件**：品牌→ws1、工作区选择→ws2、视图条→ws3
+   （`loadBundle` 改 `surfaces[*].ws`），各自 `适配内容` 预览——
+   这正是 CDE 1-4 工作区的用途。
+3. **组合**：surface 全部回 ws0，`widget.setProp` 摆到壳层坐标
+   （x/y/width/z），`widget.reparent` 把子组件装进 Row（等价树 DnD）。
+4. **固化**：`project.serialize` + 交互命令 proc/model 数据并入源码，
+   `project.load` 回读 → 设计稿自洽（重载后仍可点击）。
+   产物：`/tmp/selfhost-designed.tcl`（~6.2KB，10 surface / 63 组件）。
+5. **导出验收**：exportReact → vite build → 5179 实测
+   topbar 五段横排无溢出；ws2 按钮 → 鸟瞰 Kv「工作区 2」；
+   表格 run / 确认卡 / 表单提交 → 代码工具日志追加；
+   表单输入写回 `__model().inspEdit.kind`。
+
+配套导出器修复：布局选项 `gap/pad/width/height/justify/items` 进入
+生成样式（此前只认 weight，`-gap 6` 紧凑条导出后溢出）；`.btn`
+`white-space: nowrap`；Field/Slider 响应式取值类型收敛。

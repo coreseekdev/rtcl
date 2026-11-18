@@ -427,6 +427,18 @@ export function fitContent() {
   setCamera({ zoom: z, x: vp.w / 2 - (b.x + b.w / 2) * z, y: vp.h / 2 - (b.y + b.h / 2) * z });
 }
 
+/** 新设计默认视角：100% 缩放并把内容居中（不缩放适配）。 */
+export function focusContentAt100() {
+  const vp = viewport;
+  if (!vp.w || !vp.h) return;
+  const frames = Object.fromEntries(
+    Object.entries(world.surfaces).filter(([, f]) => (f.ws ?? 0) === world.activeWorkspace),
+  );
+  const b = contentBounds(frames);
+  if (!b) return;
+  setCamera({ zoom: 1, x: vp.w / 2 - (b.x + b.w / 2), y: vp.h / 2 - (b.y + b.h / 2) });
+}
+
 /** CDE 虚拟工作区切换（各自独立相机）。 */
 export function setActiveWorkspace(id: number) {
   const n = Math.min(world.workspaces.length - 1, Math.max(0, Math.round(id)));
@@ -839,7 +851,7 @@ export async function loadScript(script: string, opts: { freshBoard?: boolean } 
       ),
     };
     bump();
-    fitContent();
+    focusContentAt100();
     schedulePersist();
   }
   return r;

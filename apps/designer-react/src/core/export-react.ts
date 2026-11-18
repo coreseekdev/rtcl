@@ -151,10 +151,28 @@ function collectInteractions(model: Model): {
   return { defs, byPath };
 }
 
-function weightStyle(w: WidgetNode): string {
+/** 布局选项 → 内联样式（weight/gap/pad/width/height/justify/items）。
+ *  设计器运行时按 layoutopts 解释这些选项；导出包此前只认 weight，
+ *  导致 topbar 一类 `-gap 6` 紧凑条在导出后溢出。 */
+function layoutStyle(w: WidgetNode): string {
+  const parts: string[] = [];
+  const size = (v: string | undefined): string | undefined => {
+    if (v === undefined || v === '') return undefined;
+    return Number.isFinite(Number(v)) ? `${Number(v)}px` : v;
+  };
   const wgt = w.props.weight;
-  if (wgt === undefined || wgt === '') return '';
-  return ` style={{ flex: '${Number(wgt)} 1 auto' }}`;
+  if (wgt !== undefined && wgt !== '') parts.push(`flex: '${Number(wgt)} 1 auto'`);
+  const gap = size(w.props.gap);
+  if (gap) parts.push(`gap: '${gap}'`);
+  const pad = size(w.props.pad);
+  if (pad) parts.push(`padding: '${pad}'`);
+  const width = size(w.props.width);
+  if (width) parts.push(`width: '${width}'`);
+  const height = size(w.props.height);
+  if (height) parts.push(`height: '${height}'`);
+  if (w.props.justify) parts.push(`justify-content: '${w.props.justify}'`);
+  if (w.props.items) parts.push(`align-items: '${w.props.items}'`);
+  return parts.length ? ` style={{ ${parts.join(', ')} }}` : '';
 }
 
 function genNode(
@@ -169,7 +187,7 @@ function genNode(
   const text = w.props.text ?? '';
   const title = w.props.title ?? '';
   const variant = w.props.variant ?? '';
-  const ws = weightStyle(w);
+  const ws = layoutStyle(w);
   const keysFor = (event: string): string[] =>
     (interactions.get(w.path) ?? []).filter((d) => d.event === event).map((d) => d.key);
   switch (w.kind) {
@@ -208,11 +226,11 @@ ${pad}</div>`;
       return `${pad}<Button${variant === 'primary' ? ' variant="primary"' : ''}${ws}${onClick}>{${jsxText(text)}}</Button>`;
     }
     case 'Field':
-      return `${pad}<label className="field"${ws}><span>${esc(w.props.label ?? '')}</span><Input defaultValue={${dataExpr(data, w.props.path)}} /></label>`;
+      return `${pad}<label className="field"${ws}><span>${esc(w.props.label ?? '')}</span><Input defaultValue={String(${dataExpr(data, w.props.path)} ?? '')} /></label>`;
     case 'Checkbox':
       return `${pad}<label className="check"${ws}><Checkbox defaultChecked={${dataExpr(data, w.props.path)} === true} /> ${esc(w.props.label ?? '')}</label>`;
     case 'Slider':
-      return `${pad}<Slider defaultValue={${dataExpr(data, w.props.path)}}${ws} />`;
+      return `${pad}<Slider defaultValue={Number(${dataExpr(data, w.props.path)} ?? 0)}${ws} />`;
     case 'Choice':
       return `${pad}<Select${ws}><option>（选择）</option></Select>`;
     case 'Table': {
@@ -1146,7 +1164,7 @@ body { margin: 0; font-family: var(--font-sans); font-size: 13px; color: var(--t
 .text { color: var(--text); white-space: pre-wrap; }
 .text-h1 { font-size: 20px; font-weight: 600; } .text-h2 { font-size: 17px; font-weight: 600; } .text-h3 { font-size: 15px; font-weight: 600; }
 .text-caption { font-size: 11px; color: var(--muted); }
-.btn { background: var(--panel); color: var(--text); border: 1px solid var(--border-d); border-radius: 6px; padding: 5px 14px; font: inherit; font-size: 13px; cursor: pointer; align-self: flex-start; }
+.btn { background: var(--panel); color: var(--text); border: 1px solid var(--border-d); border-radius: 6px; padding: 5px 14px; font: inherit; font-size: 13px; cursor: pointer; align-self: flex-start; white-space: nowrap; }
 .btn:hover { background: #f0f2ef; }
 .btn-primary { background: var(--dark); border-color: var(--dark); color: #fff; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }

@@ -19,7 +19,7 @@ import {
   deletePath,
   detachProjection,
   editProp,
-  fitContent,
+  focusContentAt100,
   focusSurface,
   getState,
   hasSavedBundle,
@@ -491,10 +491,10 @@ export function CanvasView() {
     }
   }, [selected, ready]);
 
-  // 首次无存档 → 适配内容（等 viewport 有尺寸）
+  // 首次无存档 → 100% 居中内容（新设计默认视角；适配内容走工具栏按钮）
   useEffect(() => {
     if (!ready || hasSavedBundle() || !vpSize.w || !vpSize.h) return;
-    const t = setTimeout(() => fitContent(), 80);
+    const t = setTimeout(() => focusContentAt100(), 80);
     return () => clearTimeout(t);
   }, [ready, vpSize.w, vpSize.h]);
 

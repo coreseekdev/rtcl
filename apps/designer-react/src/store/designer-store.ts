@@ -35,6 +35,7 @@ import {
   type WorldLayout,
   type WorldState,
 } from '@/core/world';
+import { quoteWord } from '@/core/model';
 import type { ModelView } from '@/core/model';
 import type { Catalog } from '@/core/types';
 
@@ -340,6 +341,7 @@ async function dispatchNow(name: string, args: Record<string, unknown>) {
       Object.entries(world.surfaces).map(([path, f]) => ({ path, ...f })),
       { ...viewport },
     );
+    scheduleDesignSync();
   }
   return r;
 }
@@ -362,6 +364,7 @@ export function detachProjection(): void {
 
 export function selectPath(path: string | null) {
   void dispatch('selection.set', { path });
+  scheduleDesignSync();
 }
 
 export function setScript(script: string) {
@@ -1066,6 +1069,52 @@ export interface DesignerApi {
   loadBundle(raw: string): Promise<{ ok: boolean; error?: string }>;
   /** 重建解释器 worker（fresh wasm）并重放当前项目。 */
   restart(): Promise<{ ok: boolean; error?: string }>;
+}
+
+// ── 设计态同步：把 designer 实时状态写入模型区，组合稿的
+// Tree/Kv/Text（-path 活绑定）随之变成“活面板”──
+let designSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleDesignSync(): void {
+  if (designSyncTimer) clearTimeout(designSyncTimer);
+  designSyncTimer = setTimeout(() => {
+    designSyncTimer = null;
+    void syncDesignState();
+  }, 120);
+}
+
+function syncDesignState(): void {
+  const ir = state.ir;
+  if (!ir || !projection) return;
+  // 整树一次性写入（嵌套 dict）：逐路径写会因父节点先被设成标量而
+  // 触发 "missing value to go with key"。
+  type Node = Record<string, unknown>;
+  const root: Node = {};
+  const insert = (path: string, kind: string) => {
+    const segs = path.split('.').filter(Boolean);
+    let cur: Node = root;
+    for (const seg of segs) {
+      const next = cur[seg];
+      if (typeof next !== 'object' || next === null) cur[seg] = {};
+      cur = cur[seg] as Node;
+    }
+    cur.kind = kind;
+  };
+  for (const w of ir.widgets) insert(w.path, w.kind);
+  const sel = state.selected ? ir.byPath.get(state.selected) : null;
+  const surfaces = ir.widgets.filter((w) => w.kind === 'Surface').length;
+  const meta = `${ir.records.length} 条记录 · ${ir.widgets.length} 组件 · ${surfaces} 窗体`;
+  // 监视器视图：整对象一次 set（Kv sub===bindPath 全量重绘，避免按键增量合并的坑）
+  const inspView: Record<string, unknown> = sel
+    ? { kind: sel.kind, path: sel.path, ...sel.props }
+    : { kind: '（未选中）' };
+  const lines: string[] = [
+    `ui::model set /tree ${quoteWord(JSON.stringify(root))}`,
+    `ui::model set /meta/text ${quoteWord(meta)}`,
+    `ui::model set /map/frames ${surfaces}`,
+    `ui::model set /inspView ${quoteWord(JSON.stringify(inspView))}`,
+  ];
+  void execTcl(lines.join('\n')).catch((e) => console.error('[design-sync]', e));
 }
 
 // ── host 注册表：-command @name 直接复用 designer 真实 TS handler ──

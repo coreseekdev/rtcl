@@ -17,7 +17,7 @@ ui::column .s8.column1
 ui::kv .s8.column1.kv1 -path /map -keys "frames zoom workspace"
 ui::trace .s8.column1.trace1 -path /map/trace
 ui::column .s9.column1
-ui::kv .s9.column1.kv1 -path /insp -keys "kind text variant weight"
+ui::kv .s9.column1.kv1 -path /inspView -keys "kind path text variant weight command"
 ui::divider .s9.column1.divider1
 ui::form .s9.column1.form1 -path /inspEdit -schema "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"title\":\"类型\"},\"text\":{\"type\":\"string\",\"title\":\"文本\"},\"variant\":{\"type\":\"string\",\"title\":\"样式\"}},\"required\":\[\"kind\",\"text\"]}" -command "@applyInsp"
 ui::confirm .s9.column1.confirm1 -danger true -preview "{\"what\":\"删除 .s.body.pods\",\"rows\":2}" -command "@delete"
@@ -53,7 +53,7 @@ ui::model set /map/frames 6
 ui::model set /map/zoom "100%"
 ui::model set /map/workspace "工作区 1"
 ui::model set /map/trace/0 {{"name":"design_load","start_ms":0,"dur_ms":42,"children":[{"name":"parse","start_ms":2,"dur_ms":8},{"name":"capture","start_ms":12,"dur_ms":18}]}}
-ui::model set /insp/kind Text
+ui::model set /inspView {"kind":"Text","path":".s11.row1.text2","text":"自举设计稿"}
 ui::model set /insp/text "自举设计稿"
 ui::model set /insp/variant h3
 ui::model set /insp/weight 1

@@ -624,3 +624,19 @@ submit`、Table 行按钮触发 `rowopen`、行点击触发 `rowclick`。
 - **验收（设计模式 ON）**：组合稿 ws2 → 真实工作区切到 2；
   + → 真实新建窗体（7→8）；↶ → 真实撤销（8→7）；适配 → 真实
   fitContent（zoom 0.567）；`[windows]`=6、`[viewport]`=1280×720。
+
+## 25. 设计态同步：组合稿变活面板（2026-11-19）
+
+- **designSync**：dispatch/selectPath 后 120ms 防抖，把 designer 实时
+  状态经 `execTcl` 写入模型区——`/tree`（整树嵌套 dict，一次 set），
+  `/meta/text`（记录/组件/窗体计数），`/map/frames`，
+  `/inspView`（选中组件整体快照：kind/path/props）。
+- 坑：逐路径写 `/tree/a/b` 会因父节点先写成标量触发
+  "missing value to go with key"——必须整树 JSON 一次写入。
+- 组合稿对齐：监视器 Kv 改绑 `/inspView`（keys 含 path/command），
+  资产初始 `/inspView`；画布点选任意组件 → 监视器实时显示
+  kind/path/props；+ 新建窗体 → 树与 meta 实时增长
+  （tree keys 2→9、meta「92 条记录 · 53 组件 · 9 窗体」），
+  ↶ 撤销 → 回退。
+- 至此组合稿的 tools 树 / 鸟瞰指标 / 监视器 / topbar meta 全部为
+  **活面板**，与设计器真实状态一致。

@@ -416,3 +416,13 @@ npm install + vite build → 本地 5179 服务 → 截图比对**。
 500 次自举模板载入（分批 + exportReact/catalog/eval + 制造 GC 垃圾）
 0 失败，`handlesCreated=1`；native 100 次 destroy+design_load 与 ASAN
 100 次均通过。
+
+### 16.3 已知基线失败（非本轮引入）
+
+`cargo test -p rtcl-vm --lib` 当前有 3 个 compiled-inline 错误帧测试失败
+（`test_foreach_inline_error_framing`、
+`test_foreach_inside_loop_constructs`、
+`sub_inline_tests::test_control_flow_does_not_leak_fresh`）；在 HEAD
+（未含本轮 SrcSpan/capture 改动）上逐一复现，属于 VM 内联
+foreach/sub 错误帧的性能优化中间态，与本轮修复无关。其余 807 个
+rtcl-vm lib 测试通过；rtcl-ir/rtcl-parser/rtcl-core 共 351 个测试全绿。

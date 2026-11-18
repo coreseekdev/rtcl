@@ -1219,10 +1219,35 @@ npm run dev
 \`\`\`
 
 - \`src/App.tsx\`：设计稿映射（画布模式接入 Desktop/Window 运行时）
-- \`src/data.ts\`：ui::model 数据
+- \`src/data.ts\`：ui::model 初始数据 + 响应式 \`useData()/setModel()\`
 - \`src/commands.ts\`：交互命令注册表（-command / ui::on 的 TS 实现）
 - \`src/wm.tsx\`：画布窗口管理器（拖动/缩放/最小化/置顶/工作区）
-- \`src/components/ui.tsx\`：shadcn 风格原语
+- \`src/components/ui.tsx\`：shadcn 风格原语 + Tree/Chart/Trace/Confirm/Form
+
+## 数据
+
+数据路径与设计稿 \`ui::model\` 完全同形（\`/pods/0\` 等）。组件订阅
+\`useData()\`，命令里调用 \`setModel\` 即自动重渲染：
+
+\`\`\`ts
+import { setModel } from './data';
+
+setModel('/pods/0', { name: 'api-7f9', status: 'Running' });
+\`\`\`
+
+控制台 \`window.__model()\` 可查看当前数据。
+
+## 交互
+
+\`src/commands.ts\` 的 \`commands\` 注册表按设计稿脚本键实现；Button
+click、Form commit、Confirm ok/cancel、Table \`row<action>/rowclick\`
+（ctx.detail = 行号）都走同一 \`runAll\`：
+
+\`\`\`ts
+export const commands = {
+  refresh: () => setModel('/info/updatedAt', Date.now()),
+};
+\`\`\`
 `;
 
   return files;

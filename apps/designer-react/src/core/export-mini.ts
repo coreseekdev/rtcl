@@ -2,7 +2,7 @@
 // 内嵌真实 rtcl 解释器 worker + ui-runtime 画布；组合稿即活界面。
 // 画布可点选/改属性（ui::configure 实时生效），代码窗改源码重投影，
 // undo/redo 为源码快照回滚。
-import workerSourceRaw from '@/workers/rtcl-worker.ts?raw';
+import workerSourceRaw from '../workers/rtcl-worker.ts?raw';
 import uiRuntimeRaw from '../../../../crates/rtcl-wasm/www/ui-runtime.js?raw';
 import regexpModRaw from '../../../../crates/rtcl-wasm/www/regexpmod.js?raw';
 import wasmGlueRaw from '../../../../crates/rtcl-wasm/pkg/rtcl_wasm.js?raw';

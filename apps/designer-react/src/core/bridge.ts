@@ -128,36 +128,25 @@ function onWorkerMessage(ev: MessageEvent): void {
     }
     case 'ops': {
       if (!Array.isArray(msg.ops)) break;
-      const shellOps = (msg.ops as Array<{ op?: string; path?: string }>).filter(
-        (op) => typeof op.path === 'string' && op.path.startsWith('.shell'),
-      );
-      const rest = (msg.ops as Array<{ op?: string; path?: string }>).filter(
-        (op) => !(typeof op.path === 'string' && op.path.startsWith('.shell')),
-      );
-      if (typeof window !== 'undefined') {
-        (window as unknown as { __opsSeen?: number }).__opsSeen = ((window as unknown as { __opsSeen?: number }).__opsSeen ?? 0) + 1;
-        (window as unknown as { __shellOpsSeen?: number }).__shellOpsSeen =
-          ((window as unknown as { __shellOpsSeen?: number }).__shellOpsSeen ?? 0) + shellOps.length;
+      // 分发：model ops → 全部 runtime（活面板）；.shell* widget ops → ShellHost；
+      // 其余 widget ops → 画布 runtime
+      const modelOps: unknown[] = [];
+      const shellWidgetOps: unknown[] = [];
+      const canvasWidgetOps: unknown[] = [];
+      for (const op of msg.ops as Array<{ op?: string; path?: string }>) {
+        if (op.op === 'model') modelOps.push(op);
+        else if (typeof op.path === 'string' && op.path.startsWith('.shell')) shellWidgetOps.push(op);
+        else canvasWidgetOps.push(op);
       }
-      if (shellOps.length) {
-        (window as unknown as { __lastShellOps?: string[] }).__lastShellOps = [
-          ...((window as unknown as { __lastShellOps?: string[] }).__lastShellOps ?? []),
-          ...shellOps.map((o) => (o as { op: string; path?: string }).op + ' ' + (o as { path?: string }).path),
-        ];
+      if (modelOps.length) {
+        if (uiBridge) { try { uiBridge.applyOps(modelOps); } catch (e) { console.error('[bridge] model→canvas', e); } }
+        if (shellOpsHandler) { try { shellOpsHandler(modelOps); } catch (e) { console.error('[bridge] model→shell', e); } }
       }
-      if (shellOps.length && shellOpsHandler) {
-        try {
-          shellOpsHandler(shellOps);
-        } catch (e) {
-          console.error('[bridge] shell applyOps', e);
-        }
+      if (shellWidgetOps.length && shellOpsHandler) {
+        try { shellOpsHandler(shellWidgetOps); } catch (e) { console.error('[bridge] shell ops', e); }
       }
-      if (uiBridge && rest.length) {
-        try {
-          uiBridge.applyOps(rest);
-        } catch (e) {
-          console.error('[bridge] applyOps', e);
-        }
+      if (canvasWidgetOps.length && uiBridge) {
+        try { uiBridge.applyOps(canvasWidgetOps); } catch (e) { console.error('[bridge] canvas ops', e); }
       }
       break;
     }

@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import { attachShellOpsHandler, exec as execTcl, isReady } from '@/core/bridge';
 import { createUiRuntime, registerDomRenderers, injectUiStyles } from '@rtcl/ui-runtime';
 import shellDesignRaw from '@/shell/designer.tcl?raw';
+import { SHELL_THEME_CSS } from './shell-theme';
 
 const SHELL_PREFIX = '.shell';
 
@@ -192,7 +193,7 @@ export function ShellHost() {
       style={{ position: 'fixed', inset: 0, zIndex: 200, pointerEvents: 'none' }}
       data-shell-loaded={loaded ? '1' : '0'}
     >
-      <style>{`.shell-host [data-ui-path] { pointer-events: auto; }`}</style>
+      <style>{SHELL_THEME_CSS}</style>
     </div>
   );
 }

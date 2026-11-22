@@ -7,6 +7,7 @@ import { SHELL_CONFIG, shellCssVars } from './shell.config';
 import { Topbar } from './shell/Topbar';
 import { CenterStage } from './shell/CenterStage';
 import { Tools } from './shell/Tools';
+import { ShellHost } from './shell/ShellHost';
 
 export default function App() {
   const status = useDesigner((s) => s.status);
@@ -14,6 +15,8 @@ export default function App() {
   const selected = useDesigner((s) => s.selected);
   const insertKind = useDesigner((s) => s.insertKind);
   const chrome = useDesigner((s) => s.chrome);
+  // 真自举：?shell=design → chrome 由 designer.tcl（设计数据）渲染
+  const shellFromDesign = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('shell') === 'design';
 
   useEffect(() => {
     void boot();
@@ -47,8 +50,14 @@ export default function App() {
     <div className="shell" style={shellCssVars(SHELL_CONFIG, chrome) as React.CSSProperties}>
       {/* World 画布铺满全屏；以下 chrome 全部浮在画布之上 */}
       <CenterStage />
-      <Topbar />
-      <Tools />
+      {shellFromDesign ? (
+        <ShellHost />
+      ) : (
+        <>
+          <Topbar />
+          <Tools />
+        </>
+      )}
       {insertKind && (
         <div className="insert-banner">插入 {insertKind}：点画布容器或对象树容器行（Esc 取消）</div>
       )}

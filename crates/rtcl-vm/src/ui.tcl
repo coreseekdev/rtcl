@@ -29,6 +29,7 @@ namespace eval ::ui {
         x       [list number {} {}] \
         y       [list number {} {}] \
         z       [list number {} {}] \
+        dock    [list enum {none top bottom left right} none] \
         iconified [list bool {} {}]]
 }
 

@@ -390,6 +390,7 @@ export function setCamera(patch: Partial<Camera>) {
   };
   bump();
   schedulePersist();
+  scheduleDesignSync();
 }
 
 /** 导出/画布布局模式（auto/画布/流式）。 */
@@ -1132,6 +1133,7 @@ function syncDesignState(): void {
   const sel = state.selected ? ir.byPath.get(state.selected) : null;
   const surfaces = ir.widgets.filter((w) => w.kind === 'Surface').length;
   const meta = `${ir.records.length} 条记录 · ${ir.widgets.length} 组件 · ${surfaces} 窗体`;
+  const zoomPct = `${Math.round(world.camera.zoom * 100)}%`;
   // 监视器视图：整对象一次 set（Kv sub===bindPath 全量重绘，避免按键增量合并的坑）
   const inspView: Record<string, unknown> = sel
     ? { kind: sel.kind, path: sel.path, ...sel.props }
@@ -1139,7 +1141,11 @@ function syncDesignState(): void {
   const lines: string[] = [
     `ui::model set /tree ${quoteWord(JSON.stringify(root))}`,
     `ui::model set /meta/text ${quoteWord(meta)}`,
+    `ui::model set /meta/status ${quoteWord(state.status)}`,
+    `ui::model set /meta/project ${quoteWord(projectName)}`,
+    `ui::model set /meta/zoom ${quoteWord(zoomPct)}`,
     `ui::model set /map/frames ${surfaces}`,
+    `ui::model set /map/zoom ${quoteWord(zoomPct)}`,
     `ui::model set /inspView ${quoteWord(JSON.stringify(inspView))}`,
   ];
   void execTcl(lines.join('\n')).catch((e) => console.error('[design-sync]', e));
@@ -1165,6 +1171,17 @@ function installHostHandlers(): void {
   registerHostHandler('agent', () => dispatchUiEvent('agent'));
   registerHostHandler('color', () => dispatchUiEvent('color'));
   registerHostHandler('menu', () => dispatchUiEvent('menu'));
+  // 面板切换（壳层 tab 按钮 → 真实面板）
+  const tabMap: Array<[string, 'left' | 'bottom', string]> = [
+    ['panel.tree', 'left', 'tree'],
+    ['panel.palette', 'left', 'palette'],
+    ['panel.code', 'bottom', 'code'],
+    ['panel.layout', 'bottom', 'layout'],
+    ['panel.wire', 'bottom', 'wire'],
+  ];
+  for (const [name, which, id] of tabMap) {
+    registerHostHandler(name, () => setChromeTab(which, id));
+  }
   // 访问窗口/视口的能力：Tcl 侧 [windows] / [viewport]（JSON 串）
   registerHostQuery('windows', () =>
     Object.entries(world.surfaces).map(([path, f]) => ({ path, ...f })),

@@ -34,6 +34,8 @@ interface WorkerMessage {
 
 let worker: Worker | null = null;
 let uiBridge: UiBridge | null = null;
+/** 壳层 chrome（.shell.* 前缀）的 ops 分流钩子（ShellHost 注入）。 */
+let shellOpsHandler: ((ops: unknown[]) => void) | null = null;
 let ready = false;
 let initPromise: Promise<void> | null = null;
 let initWaiter: { resolve(): void; reject(error: Error): void } | null = null;
@@ -124,15 +126,41 @@ function onWorkerMessage(ev: MessageEvent): void {
       else p.reject(new Error(msg.error ?? 'wasm 调用失败'));
       break;
     }
-    case 'ops':
-      if (uiBridge && Array.isArray(msg.ops)) {
+    case 'ops': {
+      if (!Array.isArray(msg.ops)) break;
+      const shellOps = (msg.ops as Array<{ op?: string; path?: string }>).filter(
+        (op) => typeof op.path === 'string' && op.path.startsWith('.shell'),
+      );
+      const rest = (msg.ops as Array<{ op?: string; path?: string }>).filter(
+        (op) => !(typeof op.path === 'string' && op.path.startsWith('.shell')),
+      );
+      if (typeof window !== 'undefined') {
+        (window as unknown as { __opsSeen?: number }).__opsSeen = ((window as unknown as { __opsSeen?: number }).__opsSeen ?? 0) + 1;
+        (window as unknown as { __shellOpsSeen?: number }).__shellOpsSeen =
+          ((window as unknown as { __shellOpsSeen?: number }).__shellOpsSeen ?? 0) + shellOps.length;
+      }
+      if (shellOps.length) {
+        (window as unknown as { __lastShellOps?: string[] }).__lastShellOps = [
+          ...((window as unknown as { __lastShellOps?: string[] }).__lastShellOps ?? []),
+          ...shellOps.map((o) => (o as { op: string; path?: string }).op + ' ' + (o as { path?: string }).path),
+        ];
+      }
+      if (shellOps.length && shellOpsHandler) {
         try {
-          uiBridge.applyOps(msg.ops);
+          shellOpsHandler(shellOps);
+        } catch (e) {
+          console.error('[bridge] shell applyOps', e);
+        }
+      }
+      if (uiBridge && rest.length) {
+        try {
+          uiBridge.applyOps(rest);
         } catch (e) {
           console.error('[bridge] applyOps', e);
         }
       }
       break;
+    }
     case 'ops_error':
       console.error('[bridge] _ui payload', msg.error);
       break;
@@ -253,6 +281,14 @@ function call(op: 'exec' | 'design_load' | 'catalog' | 'event', script = ''): Pr
 
 export function attachUiBridge(bridge: UiBridge | null): void {
   uiBridge = bridge;
+}
+
+/** 壳层 chrome ops 分流（ShellHost 挂载后注入；画布收到的 ops 已扣除 .shell.*）。 */
+export function attachShellOpsHandler(fn: ((ops: unknown[]) => void) | null): void {
+  shellOpsHandler = fn;
+  if (typeof window !== 'undefined') {
+    (window as unknown as { __shellAttached?: boolean }).__shellAttached = fn !== null;
+  }
 }
 
 export async function exec(script: string): Promise<string> {

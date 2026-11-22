@@ -640,3 +640,30 @@ submit`、Table 行按钮触发 `rowopen`、行点击触发 `rowclick`。
   ↶ 撤销 → 回退。
 - 至此组合稿的 tools 树 / 鸟瞰指标 / 监视器 / topbar meta 全部为
   **活面板**，与设计器真实状态一致。
+
+## 26. 真自举：壳层由 designer.tcl 驱动（2026-11-22）
+
+**?shell=design** 启动时，designer 的 chrome 不再由硬编码 React
+（Topbar/Tools）渲染，而是由 `src/shell/designer.tcl`（设计数据）+
+宿主 handler 渲染——**改设计稿 = 改 designer 本身**。
+
+- **ShellHost.tsx**：固定 overlay + 独立 ui-runtime 实例；载入
+  designer.tcl（design_load）→ bridge 分流 `.shell` 前缀 ops →
+  chrome 渲染；dock top/bottom/left/right + x/y 兜底定位；
+  resize 重排。
+- **词表**：layoutopts 增加 `-dock {top bottom left right}`（chrome
+  布局原语；导出静态包忽略）。
+- **宿主命令**：新增 panel.tree/palette/code/layout/wire → 真实
+  setChromeTab；已有 undo/redo/ws1-4/zoomout/zoomin/fit/surface.new/
+  design.mode/agent/color/menu。
+- **活面板**：design-sync 写 /tree（活组件树）/meta/status|project|
+  zoom（setCamera 同步）/map；壳层 Tree/Text(-path)/Kv 全部实时。
+- **关键坑**：壳层 surface 路径必须顶层单点（`.shellTopbar`）——
+  `.shell.topbar` 的 parentPath 是 `.shell`（非组件）→
+  "parent does not exist" 级联失败；bridge 分流与 ShellHost 前缀
+  同步为 `.shell`。
+
+**验收（?shell=design）**：真实 Topbar/Tools 卸载；chrome 6 窗
+（topbar 全宽/tools 左 320/insp 右 300/code 底部/map 右上）全部由
+designer.tcl 渲染；组合稿 ws2 → 真实工作区 1→2；+ → 真实新建窗体
+（7→8）；↶ → 真实撤销（8→7）；/meta/zoom 随 setCamera 实时。

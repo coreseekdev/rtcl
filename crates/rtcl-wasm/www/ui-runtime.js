@@ -138,6 +138,7 @@ export function createUiRuntime(root, opts = {}) {
   }
 
   function applyOp(op) {
+    window.__lastApplyOp = op.op + ' ' + (op.path ?? '');
     switch (op.op) {
       case 'create': {
         const renderer = renderers.get(op.type);

@@ -199,7 +199,8 @@ export function CanvasView() {
       attachProjection({
         reset: async () => {
           try {
-            await exec('foreach p [dict keys $::ui::widgets] { catch {ui::destroy $p} }');
+            // 真自举：.shell.* 是壳层 chrome（ShellHost 渲染），复位/重投影不拆
+            await exec('foreach p [dict keys $::ui::widgets] { if {![string match ".shell.*" $p]} { catch {ui::destroy $p} } }');
           } catch {
             /* wasm 未就绪 */
           }

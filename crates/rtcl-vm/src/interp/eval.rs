@@ -63,10 +63,19 @@ impl Interp {
                 matches!(w, rtcl_parser::Word::Literal(n) if n == "foreach" || n == "lmap")
             }) == Some(true)
         });
+        // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状，
+        // 非 fused→unfused 展开形——见 compile_proc_body 同注）。
+        let no_fuse = super::vm_exec::vm_diag_mode();
         let mut code = if interp.eval_depth == 1 && !has_foreach {
-            Compiler::compile_unit_toplevel_skipping(Rc::clone(source), commands, &shadows, trace_mode)
+            Compiler::compile_unit_toplevel_skipping(
+                Rc::clone(source),
+                commands,
+                &shadows,
+                trace_mode,
+                no_fuse,
+            )
         } else {
-            Compiler::compile_unit_skipping(Rc::clone(source), commands, &shadows, trace_mode)
+            Compiler::compile_unit_skipping(Rc::clone(source), commands, &shadows, trace_mode, no_fuse)
         };
         code.epoch = interp.tier1_epoch;
         code
@@ -202,7 +211,12 @@ impl Interp {
         // 上限已由宽操作数关闭；F5 落地后超门单元按请求编译，这里只剩
         // 「是否进缓存」的语义。
         let parse_cache_max_script = parse_cache_max_script();
-        let cached = self.parse_cache.get(script).cloned();
+        // F4 诊断模式：parse_cache 查取旁路——每 eval 重新 parse。
+        let cached = if super::vm_exec::vm_diag_mode() {
+            None
+        } else {
+            self.parse_cache.get(script).cloned()
+        };
         let unit = match cached {
             Some(rc) => rc,
             None => {
@@ -234,7 +248,8 @@ impl Interp {
                         return Err(self.seed_parse_error(script, &pe));
                     }
                 };
-                if script.len() <= parse_cache_max_script {
+                // F4 诊断模式：parse_cache/bytecode_cache 存入旁路。
+                if script.len() <= parse_cache_max_script && !super::vm_exec::vm_diag_mode() {
                     let parse_cost = script.len().saturating_mul(2) + 128;
                     if self.parse_cache.len() >= PARSE_CACHE_MAX
                         || self.parse_cache_bytes + parse_cost > PARSE_CACHE_BYTE_BUDGET
@@ -278,8 +293,10 @@ impl Interp {
         // D3 F3：epoch 失配的缓存单元重编译（同一 parse 单元 + 同一形状
         // 决策 + 当前遮蔽面，epoch 戳对齐），换入 bytecode_cache 取代失效
         // 条目——不再落树。重编译是每单元每世代一次（换入后后续 eval 走
-        // 缓存）；fallback / trace / 手动关断照旧落树。
-        if script.len() <= parse_cache_max_script {
+        // 缓存）；fallback / trace 照旧落树（F4 后关断不再是钉回面）。
+        // F4 诊断模式：小单元同样旁路 bytecode_cache，落到下方 F5 臂按
+        // 请求编译即弃。
+        if script.len() <= parse_cache_max_script && !super::vm_exec::vm_diag_mode() {
             let cached = self.bytecode_cache.get(script).map(Rc::clone);
             let code = match cached {
                 Some(code) if !code.fallback && super::vm_exec::bytecode_applicable(self) => {
@@ -319,7 +336,8 @@ impl Interp {
         // **绕过 parse-cache 键/存入**（不进 parse_cache/bytecode_cache/
         // const_pool——单次执行的大单元缓存即驻留税），执行后即弃。其余
         // 门照旧：fallback 白名单外 / trace / 手动关断仍落树（tf_big）。
-        if script.len() > parse_cache_max_script {
+        // F4 诊断模式：小单元经同款按请求入口（编译即弃、unfused 形）。
+        if script.len() > parse_cache_max_script || super::vm_exec::vm_diag_mode() {
             if super::vm_exec::bytecode_applicable(self) {
                 let code = Self::compile_eval_unit(self, &unit.source, &unit.commands);
                 if !code.fallback {
@@ -366,7 +384,12 @@ impl Interp {
         // 上限已由宽操作数关闭；F5 落地后超门单元按请求编译，这里只剩
         // 「是否进缓存」的语义。
         let parse_cache_max_script = parse_cache_max_script();
-        let cached = self.parse_cache.get(script).cloned();
+        // F4 诊断模式：parse_cache 查取旁路——每 eval 重新 parse。
+        let cached = if super::vm_exec::vm_diag_mode() {
+            None
+        } else {
+            self.parse_cache.get(script).cloned()
+        };
         let unit = match cached {
             Some(rc) => rc,
             None => {
@@ -379,7 +402,8 @@ impl Interp {
                         return Err(self.seed_parse_error(script, &pe));
                     }
                 };
-                if script.len() <= parse_cache_max_script {
+                // F4 诊断模式：parse_cache/bytecode_cache 存入旁路。
+                if script.len() <= parse_cache_max_script && !super::vm_exec::vm_diag_mode() {
                     let parse_cost = script.len().saturating_mul(2) + 128;
                     if self.parse_cache.len() >= PARSE_CACHE_MAX
                         || self.parse_cache_bytes + parse_cost > PARSE_CACHE_BYTE_BUDGET
@@ -453,11 +477,16 @@ impl Interp {
         // ——epoch 失配即重编译、超门即按请求编译、缓存被预算清掉即重
         // 解析重编译，全部回到字节码；落树只剩 fallback / trace / 手动
         // 关断。即「挤出后下次遇到同 body 重新编译」，不再因挤出回落。
-        let hit = self
-            .body_memo
-            .iter()
-            .find(|(v, c)| v.same_allocation(body) && !c.fallback && c.epoch == self.tier1_epoch)
-            .map(|(_, c)| Rc::clone(c));
+        // F4 诊断模式：memo 全旁路（查取+回填）——体文本走 eval 按请求
+        // 编译。
+        let hit = if super::vm_exec::vm_diag_mode() {
+            None
+        } else {
+            self.body_memo
+                .iter()
+                .find(|(v, c)| v.same_allocation(body) && !c.fallback && c.epoch == self.tier1_epoch)
+                .map(|(_, c)| Rc::clone(c))
+        };
         if let Some(code) = hit {
             if super::vm_exec::bytecode_applicable(self) {
                 return super::vm_exec::exec_bytecode(self, &code);
@@ -466,7 +495,7 @@ impl Interp {
         self.next_eval_lexical = armed;
         let text = body.as_str();
         let r = self.eval(text);
-        if r.is_ok() {
+        if r.is_ok() && !super::vm_exec::vm_diag_mode() {
             if let Some(code) = self.bytecode_cache.get(text) {
                 const BODY_MEMO_MAX: usize = 32;
                 if self.body_memo.len() == BODY_MEMO_MAX {

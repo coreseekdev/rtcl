@@ -24,7 +24,9 @@ parse-cache 单元（eval.rs:252）、循环体 memo（eval.rs:361）、
 fallback）。**故真实回落面 = F2/F3/F4/F5/F6；F1 已收（D2 宽操作
 数，2026-11-26）；F3/F5/F6 已收（D3 第一批，task/d3-fallback1
 2026-11-28）；F2 已收（D3 第二批，task/d3-f2 2026-11-28——见 F2 节
-新状态）。驻留面收敛到 F4（诊断模式）单点。**
+新状态）；F4 已收（D3 第三批，2026-11-29——见 F4 节新状态）。
+**F 系列清单全收：钉回面清零，树遍历执行器进入可删状态（D3 步骤
+6，sweep 比对面随之改造）。**
 
 ## F1. u16 操作数溢出（= C55）——已收（D2 第二步，2026-11-26）
 
@@ -80,15 +82,30 @@ fallback）。**故真实回落面 = F2/F3/F4/F5/F6；F1 已收（D2 宽操作
   回落——成本在编译期一次，不在执行期。树引擎收掉后这一步是必做
   （否则 rename 后语义面换引擎）。
 
-## F4. 手动关字节码
+## F4. 手动关字节码——已收（D3 第三批，2026-11-29）
 
-- **触发**：`--no-bytecode` 旗标（cli main.rs:92→105）、
-  `RTCL_NO_BYTECODE` env、宿主 programmatic forced-off
-  （vm_exec.rs `BYTECODE_FORCED_OFF`）。
-- **复现**：`rtcl --no-bytecode -f …`（sweep 用它跑双引擎差分）。
-- **VM 补齐**：§3.3 的方向是"`--no-bytecode` 变成字节码 VM 的一种
-  运行方式（不缓存、不融合超指令）"——补齐 = VM 加一个
-  no-cache/no-fusion 模式位，而不是独立执行器；诊断用途保留。
+- **原触发**：`--no-bytecode` 旗标（cli main.rs）、`RTCL_NO_BYTECODE`
+  env、宿主 programmatic forced-off（vm_exec.rs `BYTECODE_FORCED_OFF`）
+  → `bytecode_applicable=false` → 整面钉回树。
+- **机制（诊断模式位，ARCH-DESIGN §D3 步骤 5）**：`vm_diag_mode()`
+  承接三信号（旗标/env/宿主）——不再是钉回面，而是字节码 VM 的
+  no-cache/no-fusion 运行方式：
+  1) 不缓存：parse_cache/bytecode_cache 查取+存入旁路、body_memo
+     全旁路、lambda_code_cache 全旁路——eval 单元每 eval 重新
+     parse+编译即弃（F5 同款按请求入口）；proc 体编译保留（定义
+     产物非 eval 缓存）；
+  2) 不融合：编译产物 `unfused()` 展开回规范窗口
+     （compile_proc_body/compile_eval_unit 两处取形；融合是纯重写，
+     unfused 形逐字节同语义）；
+  3) JIT 关：`run_proc_precompile_hook` 与 `proc_body_executor`
+     （Site A 执行器探针）诊断模式拒绝。
+- **验收**：`bash judge/audit-cases/f4-diag.sh`——judge 全语料 95/95
+  在 RTCL_NO_BYTECODE=1 下与 tclsh 9.1 逐字节一致（dbg 面 unit>0、
+  tf=0——F4 前关断把整面压进树 unit=0）；`--no-bytecode` ==
+  `RTCL_NO_BYTECODE`；循环体/apply/trace 态组合在诊断模式语义不变。
+- **sweep 语义变化**：差分轴从「树 vs 字节码」变为「VM 默认（缓存+
+  融合）vs VM 诊断（无缓存+unfused）」——缓存/融合失效面差分；树
+  引擎删除批（D3 步骤 6）随之改比对面或退役。
 
 ## F5. 大脚本不走 parse-cache（>256KB→现 1MiB 可配）——已收（D3 第一批，2026-11-28）
 
@@ -120,8 +137,8 @@ fallback）。**故真实回落面 = F2/F3/F4/F5/F6；F1 已收（D2 宽操作
 
 ## 对 §3.3 决策的含义
 
-树引擎的真实驻留面 = F4（诊断开关）单点（F2/F3/F5/F6 已收，F1 由
-码表第二步顺带消灭）。"只留一个引擎"的补齐清单只剩 F4 模式位
-（小）：`--no-bytecode`/`RTCL_NO_BYTECODE` 从「钉回树引擎」改为
-「字节码 VM 的 no-cache/no-fusion 运行方式」。清单齐了，去留可以
-拍板。
+树引擎钉回面 **F1-F6 全收**（F4 已转为 VM 诊断运行方式，不再是钉
+回）。"只留一个引擎"的补齐清单清零——剩 D3 步骤 6：删树遍历执行
+器与 loops.rs 回退体（大批次：eval_command/树命令执行器删除、
+sweep 比对面改造「VM vs VM 诊断」或退役、12 处既有 DIFF 消案逐条
+入 specs/DIVERGENCES.md、C39 递归深度口径按 §3.5 收敛）。

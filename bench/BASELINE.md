@@ -3253,3 +3253,52 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
 - 性能面：无 trace 世界零变化（编译入口多传一个 bool，产物同形；
   bytecode_applicable 少一个检查）；trace 态全分派（无折叠/槽快
   径）——诊断用途，慢即正确。
+
+## D3 第三批——F4 诊断模式位（perf/wave2 直接施工，2026-11-29，主会话）
+
+- **机制**（ARCH-DESIGN §D3 步骤 5：`--no-bytecode` 从「钉回树」改为
+  「字节码 VM 的 no-cache/no-fusion 运行方式」）：
+  1) `vm_diag_mode()`（rtcl-vm vm_exec）承接三信号（`--no-bytecode`
+     旗标静态 / `RTCL_NO_BYTECODE` env / 宿主 programmatic）；
+  2) 不缓存：parse_cache 查取+存入旁路（eval 与 eval_lexical_script
+     两路径）、bytecode_cache 存入旁路、body_memo 查取+回填旁路、
+     lambda_code_cache 查取+驻留旁路——eval 单元每 eval 重新
+     parse+编译即弃（F5 同款按请求入口）；proc 体编译保留（定义产
+     物非 eval 缓存）；
+  3) 不融合：**编译期** no_fuse——`peephole_no_fuse()`（rtcl-ir 新
+     入口：常量折叠/nop 清理照跑，只跳过 fuse_pairs），经编译入口
+     no_fuse 参数传导（compile_proc_body/compile_eval_unit 按
+     vm_diag_mode 取形）；
+  4) JIT 关：run_proc_precompile_hook 与 proc_body_executor（Site A
+     执行器探针）诊断模式拒绝；
+  5) `bytecode_applicable` 恒真化（F2 摘 trace 钉、F4 摘关断钉后，
+     「可否字节码」不再有否定面；fallback/epoch 由各消费门自理）。
+- **定谳记录（sweep 六 DIFF 收敛）**：诊断位初版用 fused→unfused 的
+  **展开产物**（jit 边界的 unfused() 后处理）当不融合形状——sweep
+  6 处分歧（p47/p49/scan_sets_inf/scan_validator_edges/
+  sub_inline_semantics/utf_char_classes）：捕错循环体的
+  `("foreach" body line N)` 帧经展开形泄漏进下一个顶层错误（最小
+  复现钉形；展开形与编译期不融合在 BeginCmd 站点结构上不同形——
+  展开路径有潜伏帧卫生缺口，JIT 面未暴露）。改编译期 no_fuse 后
+  六处全收敛。**结论：不融合 = 编译期形状，展开产物不作运行形状。**
+- **验收**：judge/audit-cases/f4-diag.sh——judge 全语料 95/95 在
+  RTCL_NO_BYTECODE=1 下与 tclsh9.1 逐字节一致；dbg 面 units=11
+  tf=0（诊断模式真跑字节码，F4 前关断把整面压树 unit=0）；旗标
+  ==env；循环体/apply/trace 态组合诊断语义不变。
+- **门禁（合并树）**：judge 95/95、crash-gate 128/128、probes 74 既
+  有、**sweep 0 DIFF（历史首次全绿）**、rtcl-vm lib std+nostd ✓、
+  wasm-lib ✓、五特性 check ✓、wasm32 ✓、workspace 全 ok——唯一红面
+  是 ulimit -v 8000000 下的 rtcl-towasm wasmtime 用例（每实例 mmap
+  预留 ~4.25GB 虚拟地址，多线程并发即超 8G 虚拟上限；去 cap 复跑
+  6/6 通过——环境约束非代码面，记账：workspace 门禁对 wasmtime 系
+  测试需免 cap 或 -j 1）。
+- **sweep 语义变化（记账）**：差分轴从「树 vs 字节码」变为「VM 默认
+  （缓存+融合）vs VM 诊断（无缓存+no_fuse）」——既有 12 处
+  tree-vs-bytecode errorInfo DIFF 家族（ei_line_attribution/
+  expr_bracket_*/incr_window_p25_errline/loop_body_err_line*/
+  sub_inline_errors1/if_body/proc_frames/we5）随轴切换消声（不再
+  呈现；正式消案记账随树引擎删除批，届时逐条入
+  specs/DIVERGENCES.md）。
+- **F 系列清零**：TREE-FALLBACK 钉回面 F1-F6 全收——树遍历执行器
+  进入可删状态（D3 步骤 6：删 eval.rs 树命令执行器与 loops.rs 回退
+  体、sweep 比对面改造或退役、C39 递归深度口径按 §3.5 收敛）。

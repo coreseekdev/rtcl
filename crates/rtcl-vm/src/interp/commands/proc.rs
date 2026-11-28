@@ -317,7 +317,13 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // errors, plain loop-variable writes.  Memoised by the term string —
     // the term IS the lambda's identity — and gated per call by the same
     // epoch/trace checks as proc bodies in `call_proc`.
-    let compiled = match interp.lambda_code_cache.get(args[1].as_str()) {
+    // F4 诊断模式：lambda_code_cache 全旁路——每 apply 重新编译
+    // （unfused 形由 compile_proc_body 按 vm_diag_mode 取形）。
+    let compiled = match if super::super::vm_exec::vm_diag_mode() {
+        None
+    } else {
+        interp.lambda_code_cache.get(args[1].as_str())
+    } {
         Some(c) => Some(Rc::clone(c)),
         None => {
             // M3 遮蔽感知折叠与命名 proc 同源（lambda 体同洞：定义后
@@ -331,18 +337,21 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 !interp.exec_traces.is_empty(),
             );
             if let Some(code) = &c {
-                let cost = code.estimated_heap_size() + args[1].as_str().len() * 2 + 64;
-                if interp.lambda_code_cache.len() >= 1024
-                    || interp.lambda_code_cache_bytes + cost
-                        > crate::interp::LAMBDA_CACHE_BYTE_BUDGET
-                {
-                    interp.lambda_code_cache.clear();
-                    interp.lambda_code_cache_bytes = 0;
+                // F4 诊断模式：编译即用，不驻 lambda_code_cache。
+                if !super::super::vm_exec::vm_diag_mode() {
+                    let cost = code.estimated_heap_size() + args[1].as_str().len() * 2 + 64;
+                    if interp.lambda_code_cache.len() >= 1024
+                        || interp.lambda_code_cache_bytes + cost
+                            > crate::interp::LAMBDA_CACHE_BYTE_BUDGET
+                    {
+                        interp.lambda_code_cache.clear();
+                        interp.lambda_code_cache_bytes = 0;
+                    }
+                    interp.const_pool_insert(code);
+                    interp.lambda_code_cache
+                        .insert(args[1].as_str().to_string(), Rc::clone(code));
+                    interp.lambda_code_cache_bytes += cost;
                 }
-                interp.const_pool_insert(code);
-                interp.lambda_code_cache
-                    .insert(args[1].as_str().to_string(), Rc::clone(code));
-                interp.lambda_code_cache_bytes += cost;
             }
             c
         }

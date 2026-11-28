@@ -207,7 +207,7 @@ impl Compiler {
     /// 口传 `true`，树遍历逐字节同形的分派单元。非解释器调用方
     /// （jitsh/towasm/inspect 工具）传 `false` 与旧行为同形。
     pub fn compile_unit(source: Rc<str>, commands: &[Command], trace_mode: bool) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, &[], trace_mode)
+        Self::compile_impl(source, commands, false, &[], false, &[], trace_mode, false)
     }
 
     /// 顶层 slot 单元（top-level slot 化 C1）：locals_mode 的槽位资格
@@ -215,7 +215,7 @@ impl Compiler {
     /// 帧槽的顶层背衬 = C2）、运行时非 proc 语境信号
     ///（ByteCode.toplevel_slots）。
     pub fn compile_unit_toplevel(source: Rc<str>, commands: &[Command]) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, &[], false)
+        Self::compile_impl(source, commands, true, &[], true, &[], false, false)
     }
 
     /// [`Self::compile_unit`] + M3 遮蔽感知折叠。D3 F3 后 eval/顶层单元
@@ -227,8 +227,9 @@ impl Compiler {
         commands: &[Command],
         skip_folds: &[String],
         trace_mode: bool,
+        no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, trace_mode)
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, trace_mode, no_fuse)
     }
 
     /// [`Self::compile_unit_toplevel`] + M3 遮蔽感知折叠（见
@@ -238,8 +239,9 @@ impl Compiler {
         commands: &[Command],
         skip_folds: &[String],
         trace_mode: bool,
+        no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, trace_mode)
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, trace_mode, no_fuse)
     }
 
     /// [`Self::compile_unit`] for a procedure body: `param_names` seed the
@@ -251,7 +253,7 @@ impl Compiler {
         commands: &[Command],
         param_names: &[&str],
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, &[], false)
+        Self::compile_impl(source, commands, true, param_names, false, &[], false, false)
     }
 
     /// [`Self::compile_unit_locals`] + M3 遮蔽感知折叠：`skip_folds`
@@ -262,8 +264,9 @@ impl Compiler {
         param_names: &[&str],
         skip_folds: &[String],
         trace_mode: bool,
+        no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, trace_mode)
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, trace_mode, no_fuse)
     }
 
     fn compile_impl(
@@ -274,6 +277,7 @@ impl Compiler {
         toplevel_slots: bool,
         skip_folds: &[String],
         trace_mode: bool,
+        no_fuse: bool,
     ) -> ByteCode {
         let mut c = Compiler {
             bytecode: ByteCode::new(),
@@ -319,7 +323,12 @@ impl Compiler {
         // the JIT's accepted op set).
         c.bytecode.locals_mode = locals_mode;
         c.bytecode.toplevel_slots = toplevel_slots;
-        c.bytecode.peephole();
+        // F4 诊断模式：no_fuse = 跳过超指令融合（规范窗口形状）。
+        if no_fuse {
+            c.bytecode.peephole_no_fuse();
+        } else {
+            c.bytecode.peephole();
+        }
         c.bytecode.source = source;
         // An operand the opcodes cannot carry makes the ops above
         // untrustworthy wherever it appears: the whole unit goes to the

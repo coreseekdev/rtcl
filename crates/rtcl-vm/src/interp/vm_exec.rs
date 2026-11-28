@@ -46,12 +46,17 @@ pub(crate) fn compile_proc_body(
 ) -> Option<Rc<ByteCode>> {
     let unit = rtcl_parser::ScriptUnit::parse(body).ok()?;
     let names: Vec<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
+    // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状）；
+    // 不用 fused→unfused 的展开产物（展开形与编译期不融合在 BeginCmd
+    // 站点结构上不同形，sweep p47 族实证 errorInfo 帧面分歧）。
+    let no_fuse = vm_diag_mode();
     let mut code = Compiler::compile_unit_locals_skipping(
         Rc::clone(&unit.source),
         &unit.commands,
         &names,
         skip_folds,
         trace_mode,
+        no_fuse,
     );
     if std::env::var_os("JIT_FT").is_some() {
         eprintln!(
@@ -150,24 +155,34 @@ pub fn set_bytecode_disabled(disabled: bool) {
 static BYTECODE_FORCED_OFF: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// May the current call run its body through the bytecode executor?
-/// F2 后执行 trace 不再钉回：trace 态单元按 trace_mode 编译（Tier1
-/// 折叠名一律分派），每条命令经 dispatch 站点照发事件；
-/// `RTCL_NO_BYTECODE` 是手动逃生门。
-pub(crate) fn bytecode_applicable(interp: &Interp) -> bool {
+/// F4 诊断模式位（`--no-bytecode` / `RTCL_NO_BYTECODE` / 宿主
+/// programmatic 关断的同族信号）：不再是「钉回树引擎」——字节码 VM
+/// 的一种运行方式：不缓存（parse_cache/bytecode_cache/body_memo/
+/// lambda_code_cache 全旁路，eval 单元按请求编译即弃）+ 不融合
+/// （编译产物 `unfused()` 展开回规范窗口）+ JIT 关（预编译钩子与
+/// Site A 执行器探针拒绝）。诊断用途保留：sweep 的差分轴从
+/// 「树 vs 字节码」变为「VM 默认 vs VM 诊断」（缓存/融合失效面）。
+pub(crate) fn vm_diag_mode() -> bool {
     if BYTECODE_FORCED_OFF.load(core::sync::atomic::Ordering::Relaxed) {
-        return false;
+        return true;
     }
     #[cfg(not(feature = "embedded"))]
     {
-        static DISABLED: OnceLock<bool> = OnceLock::new();
-        !*DISABLED.get_or_init(|| std::env::var_os("RTCL_NO_BYTECODE").is_some())
+        static DIAG: OnceLock<bool> = OnceLock::new();
+        *DIAG.get_or_init(|| std::env::var_os("RTCL_NO_BYTECODE").is_some())
     }
     #[cfg(feature = "embedded")]
-    {
-        let _ = interp;
-        true
-    }
+    false
+}
+
+/// May the current call run its body through the bytecode executor?
+/// F2 后执行 trace 不再钉回（trace 态单元按 trace_mode 编译，Tier1
+/// 折叠名一律分派，每条命令经 dispatch 站点照发事件）；F4 后手动关
+/// 断不再是钉回面（`vm_diag_mode` 承接为 no-cache/no-fusion 运行方
+/// 式）——本门恒真，保留为「可否字节码」的单一问询点（fallback 白
+/// 名单与 epoch 失配由各消费门自理）。
+pub(crate) fn bytecode_applicable(_interp: &Interp) -> bool {
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,6 +1095,8 @@ pub(crate) fn run_proc_precompile_hook(interp: &mut Interp, code: &Rc<ByteCode>)
     if code.fallback
         || code.epoch != interp.tier1_epoch
         || !bytecode_applicable(interp)
+        // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
+        || vm_diag_mode()
         // 预置层（stdlib/ui.tcl）排除：每进程重放的同批定义，预发射是
         // 纯启动税（见 in_rt_prelude 字段注）。字段在 Interp 构造器与
         // 两个加载器之外无写点。
@@ -1098,6 +1115,10 @@ pub(crate) fn proc_body_executor(
     interp: &mut Interp,
     code: &Rc<ByteCode>,
 ) -> Option<crate::error::Result<Value>> {
+    // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
+    if vm_diag_mode() {
+        return None;
+    }
     let f = (*PROC_BODY_EXECUTOR.get().unwrap_or(&None))?;
     f(interp, code)
 }

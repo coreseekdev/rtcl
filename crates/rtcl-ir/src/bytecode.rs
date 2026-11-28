@@ -631,6 +631,21 @@ impl ByteCode {
         }
     }
 
+    /// F4 诊断模式的不融合形状：常量折叠与 nop 清理照跑（语义中性），
+    /// 只跳过 producer/consumer 超指令融合——诊断面要看规范窗口序列，
+    /// 而不是 fused→unfused 的**展开**产物（后者与编译期不融合在
+    /// BeginCmd 站点结构上不同形，sweep p47 族实证 errorInfo 帧面有
+    /// 分歧——展开路径不是本诊断位的载体）。
+    pub fn peephole_no_fuse(&mut self) {
+        for _ in 0..8 {
+            let changed = self.peephole_pass();
+            self.strip_nops();
+            if !changed {
+                break;
+            }
+        }
+    }
+
     /// Nanopass fusion of the compiler's producer/consumer windows —
     /// one pure rewrite per window family, jump-target aware: a fusion is
     /// refused when any op *inside* the window (everything but the head)

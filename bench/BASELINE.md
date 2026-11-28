@@ -3236,11 +3236,11 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
   循环/动态名/顶层/中途 add/remove 对称/enterstep 动态域/leave 错误
   码）三引擎逐字节一致（tclsh9.1 == 字节码 == 树）；dbg 面
   units=13、tf=0、recompile=1（trace 在册字节码真跑、零钉回）。
-- **门禁（合并树）**：judge 95/95（release + debug 双构建）、
-  crash-gate 128/128、probes 474 文件 76 既有 DIFF（名单同基线）、
-  sweep 12 既有、rtcl-vm lib **898/0** std+nostd、wasm-lib ✓、
-  五特性 check ✓、wasm32 ✓、workspace --no-fail-fast 全 ok（ulimit -v
-  8000000）。
+- **门禁（合并树，task/d3-f2 merge 后复跑）**：judge 95/95（release +
+  debug 双构建）、crash-gate 128/128、probes **475 文件 401/74**（DIFF
+  名单 = 基线 − p11/p13（T1 已收），零新增）、sweep 12 既有、
+  rtcl-vm lib **898/0** std+nostd、wasm-lib ✓、五特性 check ✓、
+  wasm32 ✓、workspace --no-fail-fast 全 ok（ulimit -v 8000000）。
 - **环境注记**：本 worktree 的 wasm32 缓存残留 D2 之前的 rtcl-ir 产
   物（无 opspec、u16 argc）——`cargo clean -p rtcl-ir --target
   wasm32-unknown-unknown` 后重建即绿（非代码问题）；并发

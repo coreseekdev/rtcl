@@ -73,6 +73,38 @@ rule ProcessSubcommandMenu {
     -- probe: process91
 }
 
+rule TclProcessListTracksChildPid {
+    -- `exec ... &` registers the child; `purge` drops tracked exited
+    -- children, leaving list empty.
+    when: Evaluates("set p [exec /bin/sh -c {exit 0} &]; set f [expr {[lsearch -exact [tcl::process list] $p] >= 0}]; after 200 {set ::px 1}; vwait ::px; tcl::process purge; list $f [llength [tcl::process list]]")
+    ensures: completion.code = ok
+    ensures: completion.value = "1 0"
+    -- probe 2026-11-28 tclsh9.1; doc/process.n
+}
+
+rule TclProcessStatusReportsExitCompletion {
+    -- status returns {pid {code message options}}; a failed child carries
+    -- CHILDSTATUS <pid> <code> in the options.
+    when: Evaluates("set p [exec /bin/sh -c {exit 7} &]; after 300 {set ::ps 1}; vwait ::ps; set st [tcl::process status $p]; list [expr {[lindex $st 0] == $p}] [lindex $st 1 0] [lindex $st 1 1] [lindex [lindex $st 1 2] 0] [lindex [lindex $st 1 2] end]")
+    ensures: completion.code = ok
+    ensures: completion.value = "1 1 {child process exited abnormally} CHILDSTATUS 7"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule TclProcessStatusUnknownPidIsEmpty {
+    when: Evaluates("list [string length [tcl::process status 999999]]")
+    ensures: completion.code = ok
+    ensures: completion.value = "0"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule TclProcessPurgeRejectsNonIntegerPid {
+    when: Evaluates("catch {tcl::process purge a} m; set m")
+    ensures: completion.code = ok
+    ensures: completion.value = "expected integer but got \"a\""
+    -- probe 2026-11-28 tclsh9.1
+}
+
 -- ── 9.1 utility/introspection surface (T4, 2026-11-27) ──────────
 
 rule InfoLoadedIsEmptyAtStartup {

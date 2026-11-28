@@ -109,6 +109,38 @@ rule GlobTypesHiddenIncludesDotEntries {
     -- probe: 2026-11-28 tclsh9.1
 }
 
+rule GlobTypesFileFollowsSymlink {
+    -- -types f selects regular files and also symlinks that resolve to one.
+    when: Evaluates("set d /tmp/rt_p_glob8; file delete -force $d; file mkdir $d; close [open $d/f w]; file link -symbolic $d/l f; set r [lsort [glob -directory $d -tails -types f *]]; file delete -force $d; set r")
+    ensures: completion.code = ok
+    ensures: completion.value = "f l"
+    -- probe 2026-11-28 tclsh9.1; doc/glob.n -types
+}
+
+rule GlobTypesSymlinkSelectsLink {
+    -- -types l selects the link itself, excluding the target-only match.
+    when: Evaluates("set d /tmp/rt_p_glob8; file delete -force $d; file mkdir $d; close [open $d/f w]; file link -symbolic $d/l f; set r [lsort [glob -directory $d -tails -types l *]]; file delete -force $d; set r")
+    ensures: completion.code = ok
+    ensures: completion.value = "l"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule GlobTypesFifo {
+    -- -types p selects named pipes (fifo).
+    when: Evaluates("set d /tmp/rt_p_glob9; file delete -force $d; file mkdir $d; exec mkfifo $d/p; set r [lsort [glob -directory $d -tails -types p *]]; file delete -force $d; set r")
+    ensures: completion.code = ok
+    ensures: completion.value = "p"
+    -- probe 2026-11-28 tclsh9.1 on Linux
+}
+
+rule GlobTypesUnionOfKinds {
+    -- Several type letters select the union of their kinds.
+    when: Evaluates("set d /tmp/rt_p_glob8; file delete -force $d; file mkdir $d; close [open $d/f w]; file link -symbolic $d/l f; set r [lsort [glob -directory $d -tails -types {f l} *]]; file delete -force $d; set r")
+    ensures: completion.code = ok
+    ensures: completion.value = "f l"
+    -- probe 2026-11-28 tclsh9.1
+}
+
 rule GlobExplicitDotPattern {
     -- An explicit leading-dot pattern sees . and .. too; the same result
     -- as -types hidden without the type filter.
@@ -147,6 +179,49 @@ rule GlobMissingDirectoryIsEmpty {
     ensures: completion.code = ok
     ensures: completion.value = "0 0"
     -- probe: 2026-11-28 tclsh9.1
+}
+
+rule GlobJoinCombinesSegments {
+    -- -join treats the remaining arguments as one pattern joined with
+    -- directory separators, then globs the result.
+    when: Evaluates("file mkdir /tmp/rt_gj91/a/b; lindex [glob -join /tmp/rt_gj91 a b] 0")
+    ensures: completion.code = ok
+    ensures: completion.value = "/tmp/rt_gj91/a/b"
+    -- probe 2026-11-28 tclsh9.1; doc/glob.n -join
+}
+
+rule GlobJoinGlobsCombinedPath {
+    -- Wildcards in a joined segment glob as usual; a missing joined path
+    -- is an empty no-match.
+    when: Evaluates("file mkdir /tmp/rt_gj91/a/b; list [llength [glob -join /tmp/rt_gj91 a *]] [llength [glob -join /tmp/rt_gj91_no a b]]")
+    ensures: completion.code = ok
+    ensures: completion.value = "1 0"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule GlobPathAnchorsPattern {
+    -- -path concatenates the literal prefix and the pattern (no implicit
+    -- separator), so the prefix includes the part of the name before the
+    -- pattern.
+    when: Evaluates("file mkdir /tmp/rt_gp91; close [open /tmp/rt_gp91/foo.tcl w]; lindex [glob -path /tmp/rt_gp91/foo .tcl] 0")
+    ensures: completion.code = ok
+    ensures: completion.value = "/tmp/rt_gp91/foo.tcl"
+    -- probe 2026-11-28 tclsh9.1; doc/glob.n -path
+}
+
+rule GlobPathTailsStripsPrefix {
+    -- -tails with -path keeps the last path segment plus the match.
+    when: Evaluates("file mkdir /tmp/rt_gp91; close [open /tmp/rt_gp91/foo.tcl w]; lindex [glob -tails -path /tmp/rt_gp91/foo .tcl] 0")
+    ensures: completion.code = ok
+    ensures: completion.value = "foo.tcl"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule GlobPathAndDirectoryConflict {
+    when: Evaluates("catch {glob -path /tmp -directory /tmp *} m; set m")
+    ensures: completion.code = ok
+    ensures: completion.value = "\"-directory\" cannot be used with \"-path\""
+    -- probe 2026-11-28 tclsh9.1
 }
 
 -- ── exec ─────────────────────────────────────────────────────────

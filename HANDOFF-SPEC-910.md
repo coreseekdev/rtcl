@@ -401,36 +401,36 @@ doc/*.n 章节）。
     - `binary format c {2 5}` 报 `expected integer but got a list`
       （不是带值的引号形式）。
 34. 差分门禁 `specs/scripts/audit-rtcl.py`（2G 内运行）：
-    对全部 1999 条可执行规则逐条跑 tclsh9.1 与 rtcl，比较 catch 码+结果。
-    终态 **compared=1997, same=1456, diff=541, skipped=2**（2 条子进程
+    对全部 2029 条可执行规则逐条跑 tclsh9.1 与 rtcl，比较 catch 码+结果。
+    终态 **compared=2027, same=1463, diff=564, skipped=2**（2 条子进程
     exit 路径不可解析）。差异是 rtcl 迁移面/实现缺口，只登记、不修码；
     复跑：`python3 specs/scripts/audit-rtcl.py`。
-35. 差异簇（按域合并，`差异/规则`，合计 541）：
+35. 差异簇（按域合并，`差异/规则`，合计 564）：
 
     | 域（规格） | 差异/规则 | 主要簇 |
     |---|---:|---|
     | zipfs | 36/36 | 整面未实现 |
     | encoding(+unicode) | 56/68 | profile/unicode 转换未实现 |
-    | interp(+interp-ensemble) | 63/159 | ensemble 子命令大多未实现 |
-    | package | 35/50 | package/auto_* 面基本未实现 |
+    | interp(+interp-ensemble) | 66/163 | ensemble 子命令大多未实现 |
+    | package | 39/54 | package/auto_* 面基本未实现 |
     | coroutine | 33/66 | yieldto/coroinject/coroprobe、info coroutine |
     | namespace | 29/140 | ensemble/import/export/unknown |
-    | process | 48/97 | glob/exec/env/open 模式 |
+    | process | 54/106 | glob/exec/env/open 模式 |
     | utility | 27/35 | history/zlib 整面未实现 |
-    | channel(io+channel+aliases) | 43/98 | socket/chan 别名/fileevent |
+    | channel(io+channel+aliases) | 50/103 | socket/chan 别名/fileevent |
     | event | 23/42 | vwait 9.1 选项、timer/timerate |
     | clock | 21/39 | clock 子命令/格式/时区面不全 |
     | file | 16/38 | link/readlink/stat/volumes/attributes |
     | info | 12/30 | patchlevel 8.6.17、子命令选项与错误栈 |
     | tcl-util | 12/36 | prefix/unknown/unsupported |
     | format | 10/58 | `%ll` bignum、`%p`、NaN、位置参数 |
-    | math | 9/65 | mathfunc 命名空间与特殊值 |
+    | math | 8/65 | mathfunc 命名空间与特殊值 |
     | binary | 8/37 | scan `u`/`C`、encode/decode 严格性 |
     | array | 6/68 | default/statistics/search |
     | matching | 5/39 | scan 32 位截断、weekdays |
     | subst | 5/67 | 拒绝 `--`、选项混用 |
     | scan | 4/50 | `%n`/位置参数/字符集 |
-    | oo | 4/50 | `classmethod`、`private variable` |
+    | oo | 7/55 | `classmethod`、`private variable` |
     | dict(+extra) | 4/88 | with/filter/merge 细节 |
     | string(+extra) | 20/114 | `string is` 类、Unicode 18 |
     | list(+extra) | 2/110 | `lset` 越界文案 |
@@ -439,7 +439,7 @@ doc/*.n 章节）。
     | trace | 2/21 | `trace variable` 遗留形式 |
     | control-flow | 1/16 | `case` 仍存在（9.1 已删除） |
     | core | 1/84 | `rename` 边界 |
-    | regexp-options | 1/67 | `-start end-N` 语义 |
+    | regexp-options | 2/68 | `-start end-N` 语义 |
 
 36. 内存门禁实测（用户口径：运行时触及 2G 即 bug；rustc 构建放宽
     到 4G）：judge 95/95 峰值 **264MB**；`rtcl-vm --lib` 898 项
@@ -492,6 +492,23 @@ doc/*.n 章节）。
     规则假失败。审计/门禁改在私有 mount namespace + 新 tmpfs 内运行
     （新增 `specs/scripts/with-tmpfs.sh`，基于 `bwrap`），未删共享文件。
     `/home` 也一度 100%，已清掉全部已合并 worktree/分支（约 8G）。
+43. 查缺补漏轮（2026-11-28 晚）：
+    - 新增 `specs/scripts/options-91.py`：用 oracle 的 bad-option 菜单
+      反查“文档选项从未被规则触达”。首轮 43 个 option-face 命中 3 个
+      缺口，补齐后 **gaps=0**。
+    - 补 `glob -join/-path`（含 `-tails` 组合与
+      `-directory` 互斥）、`socket -backlog/-reuseaddr/-reuseport/
+      -myport/-async`（loopback + 端口 0）、`unload -nocomplain/
+      -keeplibrary/--`。
+    - 补 `tcl::process` 的 list/status/purge（含后台子进程完成码
+      `CHILDSTATUS <pid> 7`、未知 pid、非整数 pid）。
+    - 补 9.1 TIP 746：`lseq` 不再求值表达式
+      （`expected number but got "1+1"`）；补 regexp `\z` 严格串尾锚。
+    - 补 TclOO `method name -export/-unexport/-private` 的内部可调用、
+      外部不可见、`info class methods -all` 也不列出。
+    - 本 build 不存在、无法建模（记录不臆造）：`tcl::idna::*`、
+      `readFile/writeFile/foreachLine`、`tcl::registry`（Linux 静态构建）；
+      `chan configure -inputmode` 在本 oracle 亦不存在。
 
 ## 8. 交接记录
 
@@ -596,10 +613,11 @@ doc/*.n 章节）。
 ### 2026-11-28（全覆盖完成）
 
 - 交付：累计新增 26 份规格（第一波 9 + 全覆盖轮 17），语料
-  **41 份 / 2010 条**；1999 条可执行 `when` 全部自包含，自审
+  **41 份 / 2043 条**；2032 条可执行 `when` 全部自包含，自审
   **0 skipped / 0 mismatch**。
 - 覆盖：`coverage-91.py` 终态 **117/117 全局命令**至少 1 条规则；
-  跟踪的 17 个 ensemble 子命令也全部 ≥1。
+  跟踪的 ensemble 子命令全部 ≥1；`options-91.py` 首轮 43 个
+  option-face，补齐后 **gaps=0**。
 - 差分：`audit-rtcl.py` 全量重跑（1997 比较 / 1456 同 / 541 异 /
   2 skip），差异按域记入 §7.35，不修码。
 - 门禁：构建 4G `-j2`、测试/judge 2G；`rtcl-vm --lib` 898、
@@ -611,14 +629,14 @@ doc/*.n 章节）。
 ## 9. 全量复核（2026-11-28）
 
 41 份规格：40 份行为规格全部 `Oracle: tclsh 9.1.0 (core-9-1-0)`；
-`memory-lifecycle.allium` 为实现资源契约（Oracle n/a），规则总数 **2010**。
+`memory-lifecycle.allium` 为实现资源契约（Oracle n/a），规则总数 **2043**。
 
 | 规格 | 规则 | 覆盖 | 状态 |
 |---|---:|---|---|
 | array | 68 | array 13 子命令 + parray/search/default | 9.1 锚定 |
 | binary | 37 | T7 format/scan 全 specifier + encode/decode | 9.1 锚定 |
 | chan-aliases | 31 | chan close/eof/flush/gets/puts/read + fileevent | 9.1 锚定 |
-| channel | 28 | chan 子命令/socket/fcopy/reflected/transform | 9.1 锚定 |
+| channel | 36 | chan 子命令/socket 选项/fcopy/reflected/transform | 9.1 锚定 |
 | clock | 39 | 9.1 clock 全子命令/格式/时区/scan/add | 9.1 锚定 |
 | control-flow | 16 | T4 case/subst（case 已移除） | 9.1 锚定 |
 | core | 84 | set/unset/append/incr/proc/apply/eval/rename + 循环/条件 | 9.1 锚定 |
@@ -631,20 +649,20 @@ doc/*.n 章节）。
 | expr | 36 | A1/A2 + T1 | 9.1 锚定 |
 | file | 38 | file 全 37 子命令（含 channels/home/system） | 9.1 锚定 |
 | format | 58 | format 全转换/旗标/宽度/精度/位置参数 | 9.1 锚定 |
-| info | 30 | info 内省面（class/object/constant/loaded/coroutine 除外） | 9.1 锚定 |
-| interp | 17 | T4 timer/process/内省/工具 + T7 assemble | 9.1 锚定 |
+| info | 33 | info 内省面（class/object/constant/loaded/coroutine 除外） | 9.1 锚定 |
+| interp | 21 | T4 timer/process/内省/工具 + T7 assemble | 9.1 锚定 |
 | interp-ensemble | 142 | interp 全 22 子命令（alias/hide/limit/share/transfer） | 9.1 锚定 |
 | io | 39 | B1 + T3 + T4 file/exec/socket | 9.1 锚定 |
 | list | 25 | T2 + T4 lpop/lremove/ledit/lseq/lfilter/stride | 9.1 锚定 |
-| list-extra | 85 | list 全命令选项/边界余项 | 9.1 锚定 |
+| list-extra | 86 | list 全命令选项/边界余项 | 9.1 锚定 |
 | matching | 39 | T1 format/scan + T4 regsub + T7 regex/binary native | 9.1 锚定 |
 | math | 65 | tcl::mathfunc 58 + mathop 27 + 5 native + 数值边界 | 9.1 锚定 |
 | memory-lifecycle | 8 | 资源契约（值/通道/帧/OO/缓存/JIT） | Oracle n/a |
 | namespace | 140 | namespace 全 19 子命令 + ensemble | 9.1 锚定 |
-| oo | 52 | T6 全量可测面（Obj20 基准 + Obj11-19 bootstrap） | 9.1 锚定 |
-| package | 50 | package/auto_load/load/unload | 9.1 锚定 |
-| process | 97 | glob/exec/cd/pwd/source/env/exit/fblocked/flush/open 模式 | 9.1 锚定 |
-| regexp-options | 67 | regexp/regsub 全选项与组合 | 9.1 锚定 |
+| oo | 55 | T6 全量可测面 + method 导出旗标 | 9.1 锚定 |
+| package | 54 | package/auto_load/load/unload 选项 | 9.1 锚定 |
+| process | 106 | glob/exec/cd/pwd/source/env/exit/fblocked/flush/open 模式 | 9.1 锚定 |
+| regexp-options | 68 | regexp/regsub 全选项与组合 + `\z` | 9.1 锚定 |
 | regex-spencer | 23 | T7 ARE 语义（23 条全量复跑） | 9.1 锚定 |
 | scan | 50 | scan 全转换/大小修饰/字符集/列表形态 | 9.1 锚定 |
 | string | 19 | T1/T2/T3 + string is 9.1 类 | 9.1 锚定 |
@@ -663,12 +681,12 @@ doc/*.n 章节）。
   冲突时按实测（如 `invokeStk1`、`chan configure -inputmode`、
   `binary` 的 `t/n/m` native 字节序、tailcall 在 catch/uplevel 内可用、
   `subst` 拒绝 `--`、`glob` 无匹配不报错）。
-- 自审 `specs/scripts/audit-91.py`：**1999 条可执行 `when` 全部执行，
+- 自审 `specs/scripts/audit-91.py`：**2032 条可执行 `when` 全部执行，
   0 skipped，0 mismatch**（另 11 条为 memory-lifecycle 契约，无 Evaluates）。
 - 覆盖矩阵 `specs/scripts/coverage-91.py`：**117/117 全局命令**至少
   1 条规则；17 个跟踪 ensemble 的全部子命令均 ≥1。
-- 差分门禁 `specs/scripts/audit-rtcl.py`：oracle↔rtcl **1997 比较 /
-  1456 同 / 541 异 / 2 skip**，差异按域登记（§7.34-§7.35），不修码。
+- 差分门禁 `specs/scripts/audit-rtcl.py`：oracle↔rtcl **2027 比较 /
+  1463 同 / 564 异 / 2 skip**，差异按域登记（§7.34-§7.35），不修码。
 - 代码缺口：无（本轮规格-only）。OO bootstrap / property /
   classvariable 已对齐（§10）；judge 95/95。
 - 内存门禁（运行时 2G、rustc 构建 4G）：judge 峰值 264MB、

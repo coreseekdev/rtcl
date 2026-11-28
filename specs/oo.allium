@@ -435,6 +435,35 @@ rule MethodDefaultsAndArgsCollection {
     -- probe: 2026-11-27 tclsh9.1
 }
 
+rule MethodUnexportIsInternalOnly {
+    -- `method name -unexport ...` keeps the method callable via my/next
+    -- inside the class but removes it from external dispatch and from
+    -- `info class methods` (even with -all).
+    when: Evaluates("oo::class create UX {method m -unexport {} {return u}; method call {} {my m}}; set o [UX create uo]; list [$o call] [catch {$o m} e] $e [lsort [info class methods UX -all]]")
+    ensures: completion.code = ok
+    ensures: completion.value = "u 1 {unknown method \"m\": must be call or destroy} {call destroy}"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule MethodPrivateIsInternalOnly {
+    -- `method name -private ...` has the same observable visibility as
+    -- -unexport: internal dispatch works, external dispatch and listings
+    -- do not show it.
+    when: Evaluates("oo::class create PX {method m -private {} {return p}; method call {} {my m}}; set o [PX create po]; list [$o call] [catch {$o m} e] $e [lsort [info class methods PX -all]]")
+    ensures: completion.code = ok
+    ensures: completion.value = "p 1 {unknown method \"m\": must be call or destroy} {call destroy}"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule MethodExportIsExplicitlyVisible {
+    -- `method name -export ...` is the explicit spelling of the default
+    -- exported state: listed and callable from outside.
+    when: Evaluates("oo::class create EX {method m -export {} {return e}}; set o [EX create eo]; list [$o m] [lsort [info class methods EX]]")
+    ensures: completion.code = ok
+    ensures: completion.value = "e m"
+    -- probe 2026-11-28 tclsh9.1
+}
+
 rule InfoClassMethodtypeAndForward {
     -- info class methodtype distinguishes method/forward; info class
     -- forward returns the forwarded command prefix.

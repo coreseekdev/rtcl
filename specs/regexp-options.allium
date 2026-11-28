@@ -317,6 +317,15 @@ rule ReOptLineanchorKeepsDotNewlineSensitive {
     -- probe: 2026-11-28 tclsh9.1
 }
 
+rule ReOptEndOfStringAnchorZ {
+    -- 9.0 added \z as a strict end-of-string anchor; it is not line-aware
+    -- and does not match before a trailing newline.
+    when: Evaluates("list [regexp {a\\z} ab] [regexp {a\\z} a] [regexp {a\\z} \"a\\n\"] [regexp -line {a\\z} \"a\\nb\"]")
+    ensures: completion.code = ok
+    ensures: completion.value = "0 1 0 0"
+    -- probe 2026-11-28 tclsh9.1; tcl9.1 changes.md (\z anchor)
+}
+
 -- ── regsub: result forms, -all, -command ────────────────────────
 
 rule RsOptResultAndVariableForms {

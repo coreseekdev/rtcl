@@ -158,6 +158,32 @@ rule InfoFrameIsDictShapedAndBeyondLevel {
     -- relative claim and the dict shape are pinned)
 }
 
+rule InfoFrameProcTypeAndName {
+    -- Inside a proc, frame 0 is type proc and carries the qualified proc
+    -- name plus the command words.
+    when: Evaluates("proc h {} {set f [info frame 0]; list [dict get $f type] [dict get $f proc] [expr {[dict exists $f cmd] && [dict exists $f line]}]}; h")
+    ensures: completion.code = ok
+    ensures: completion.value = "proc ::h 1"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule InfoFrameNegativeIsCaller {
+    -- A negative index walks outwards; from a proc the caller is the
+    -- top-level eval frame at level 1.
+    when: Evaluates("proc h {} {set f [info frame -1]; list [dict get $f type] [dict get $f level]}; h")
+    ensures: completion.code = ok
+    ensures: completion.value = "eval 1"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule InfoFrameSourceType {
+    -- Frame 0 of a sourced file is type source with file/line/level.
+    when: Evaluates("set f /tmp/rt_if91.tcl; set c [open $f w]; puts $c {list [dict get [info frame 0] type] [dict get [info frame 0] level] [file tail [dict get [info frame 0] file]]}; close $c; set r [source $f]; file delete $f; set r")
+    ensures: completion.code = ok
+    ensures: completion.value = "source 0 rt_if91.tcl"
+    -- probe 2026-11-28 tclsh9.1
+}
+
 -- ── existence / completion predicates ────────────────────────────
 
 rule InfoExistsSeesVisibleVariables {

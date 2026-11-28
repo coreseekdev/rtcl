@@ -27,7 +27,7 @@ TCL = os.environ.get("TCLSH_91", str(REPO / ".refer/tcl910/inst/bin/tclsh9.1"))
 ENSEMBLES = [
     "after", "array", "binary", "chan", "clock", "dict", "encoding", "file",
     "info", "interp", "namespace", "package", "string", "tcl::prefix",
-    "timer", "unicode", "zipfs",
+    "timer", "unicode", "zipfs", "history", "zlib", "tcl::process",
 ]
 
 MENU_RE = re.compile(

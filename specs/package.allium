@@ -439,3 +439,36 @@ rule UnloadWrongArgs {
     ensures: completion.value = "wrong # args: should be \"unload ?-switch ...? fileName ?prefix? ?interp?\""
     -- probe: 2026-11-28 tclsh9.1
 }
+
+rule UnloadNocomplainSuppressesMissing {
+    -- -nocomplain turns the "never been loaded" error into an empty result.
+    when: Evaluates("list [catch {unload -nocomplain /nonexistent/libfoo.so} m] [string length $m]")
+    ensures: completion.code = ok
+    ensures: completion.value = "0 0"
+    -- probe 2026-11-28 tclsh9.1; doc/unload.n
+}
+
+rule UnloadKeepLibraryMissingStillErrors {
+    -- -keeplibrary only suppresses the OS dlclose; it does not suppress
+    -- the unknown-library check.
+    when: Evaluates("catch {unload -keeplibrary /nonexistent/libfoo.so} m; set m")
+    ensures: completion.code = ok
+    ensures: completion.value = "file \"/nonexistent/libfoo.so\" has never been loaded"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule UnloadNocomplainKeepLibrary {
+    -- Both switches compose: unknown library, empty result.
+    when: Evaluates("list [catch {unload -nocomplain -keeplibrary /nonexistent/libfoo.so} m] [string length $m]")
+    ensures: completion.code = ok
+    ensures: completion.value = "0 0"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule UnloadDoubleDashEndsOptions {
+    -- After -- the next word is the fileName, even if it starts with -.
+    when: Evaluates("catch {unload [string repeat - 2] -nocomplain} m; set m")
+    ensures: completion.code = ok
+    ensures: completion.value = "file \"-nocomplain\" has never been loaded"
+    -- probe 2026-11-28 tclsh9.1
+}

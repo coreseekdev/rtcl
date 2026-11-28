@@ -243,6 +243,70 @@ rule SocketPortMustBeInteger {
     ensures: completion.value = "expected integer but got \"abc\""
 }
 
+rule SocketServerOptionsAccepted {
+    -- -backlog/-reuseaddr/-reuseport are server-side options; ephemeral
+    -- port 0 still yields a positive bound port.
+    when: Evaluates("proc a {c h p} {close $c}; set s [socket -server a -backlog 2 -reuseaddr 1 -reuseport 0 -myaddr 127.0.0.1 0]; set p [lindex [fconfigure $s -sockname] 2]; close $s; expr {$p > 0}")
+    ensures: completion.code = ok
+    ensures: completion.value = "1"
+    -- probe 2026-11-28 tclsh9.1 loopback
+}
+
+rule SocketBacklogRequiresInteger {
+    when: Evaluates("catch {socket -server {} -backlog x 0} m; set m")
+    ensures: completion.code = ok
+    ensures: completion.value = "expected integer but got \"x\""
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule SocketReuseAddrRequiresBoolean {
+    when: Evaluates("catch {socket -server {} -reuseaddr x 0} m; set m")
+    ensures: completion.code = ok
+    ensures: completion.value = "expected boolean value but got \"x\""
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule SocketReusePortRequiresBoolean {
+    when: Evaluates("catch {socket -server {} -reuseport x 0} m; set m")
+    ensures: completion.code = ok
+    ensures: completion.value = "expected boolean value but got \"x\""
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule SocketMyPortRequiresInteger {
+    when: Evaluates("catch {socket -myport x 127.0.0.1 1} m; set m")
+    ensures: completion.code = ok
+    ensures: completion.value = "expected integer but got \"x\""
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule SocketMyPortBindsClientSourcePort {
+    -- -myport 0 asks for an ephemeral client port; the accept callback's
+    -- peer port equals the client's -sockname port.
+    when: Evaluates("proc a {c h p} {set ::peer $p; close $c}; set s [socket -server a -myaddr 127.0.0.1 0]; set sp [lindex [fconfigure $s -sockname] 2]; set c [socket -myaddr 127.0.0.1 -myport 0 127.0.0.1 $sp]; vwait ::peer; set cp [lindex [fconfigure $c -sockname] 2]; close $c; close $s; list [expr {$cp > 0}] [expr {$::peer == $cp}]")
+    ensures: completion.code = ok
+    ensures: completion.value = "1 1"
+    -- probe 2026-11-28 tclsh9.1 loopback
+}
+
+rule SocketAsyncReturnsChannelImmediately {
+    -- -async returns a channel before the connect completes; even a
+    -- refused connect is reported later, not from the socket command.
+    when: Evaluates("set c [socket -async 127.0.0.1 1]; set r [string match {sock*} $c]; close $c; set r")
+    ensures: completion.code = ok
+    ensures: completion.value = "1"
+    -- probe 2026-11-28 tclsh9.1
+}
+
+rule SocketAsyncConnectsInBackground {
+    -- After the writable event fires, -connecting is 0 and the server has
+    -- accepted a loopback connection.
+    when: Evaluates("proc a {c h p} {close $c; set ::as 1}; set s [socket -server a -myaddr 127.0.0.1 0]; set sp [lindex [fconfigure $s -sockname] 2]; set c [socket -async 127.0.0.1 $sp]; fileevent $c writable {set ::aw 1}; vwait ::aw; set con [fconfigure $c -connecting]; close $c; close $s; list $con [info exists ::as]")
+    ensures: completion.code = ok
+    ensures: completion.value = "0 1"
+    -- probe 2026-11-28 tclsh9.1 loopback
+}
+
 -- Not pinned here: -async connection timing, -backlog/-reuseaddr OS
 -- behaviour, socket handle transfer, and chan copy's "channel busy"
 -- cross-call state (needs a live background copy whose interleaving is

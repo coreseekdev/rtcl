@@ -60,14 +60,14 @@ fn per_proc_compile_latency() {
         let src: &'static str = Box::leak(src.to_string().into_boxed_str());
         bench(&format!("bytecode: {name}"), 200, || {
             let unit = ScriptUnit::parse(src).expect("parse");
-            Compiler::compile_unit(unit.source, &unit.commands).unfused()
+            Compiler::compile_unit(unit.source, &unit.commands, false).unfused()
         });
     }
 
     // 发射（M0 子集作为下界；管线落地后同口径重测）
     bench("emit wasm (M0 subset, lower bd)", 500, || {
         let unit = ScriptUnit::parse("return 42").expect("parse");
-        let code = Compiler::compile_unit(unit.source, &unit.commands);
+        let code = Compiler::compile_unit(unit.source, &unit.commands, false);
         rtcl_jit::emit::compile_module(&code).expect("emit")
     });
 

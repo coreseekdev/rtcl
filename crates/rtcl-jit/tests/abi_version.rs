@@ -47,7 +47,7 @@ fn emitted_module_exports_version() {
         ("fast", "proc fib n { if {$n < 2} { return $n }; return [expr {[fib [expr {$n-1}] + [fib [expr {$n-2}]]]}] }"),
     ] {
         let unit = ScriptUnit::parse(script).expect("parse");
-        let bc = Compiler::compile_unit(unit.source, &unit.commands).unfused();
+        let bc = Compiler::compile_unit(unit.source, &unit.commands, false).unfused();
         let m = rtcl_jit::emit::compile(&bc, &Default::default()).expect("emit");
         let engine = wasmi::Engine::default();
         let wm = wasmi::Module::new(&engine, &m.bytes[..]).expect("valid wasm");

@@ -148,7 +148,7 @@ fn accept_probe() {
     };
     let verdict = match ScriptUnit::parse(&script) {
         Ok(unit) => {
-            let bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands).unfused();
+            let bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands, false).unfused();
             match rtcl_jit::emit::compile(&bc, &Default::default()) {
                 Ok(_) => "ACCEPT".to_string(),
                 Err(e) => format!("REJECT: {e}"),

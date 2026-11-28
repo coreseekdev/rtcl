@@ -30,7 +30,7 @@ pub fn compile_script(script: &str) -> Result<Artifact, String> {
     let unit = ScriptUnit::parse(script).map_err(|e| format!("parse: {e:?}"))?;
     // 解释器原生融合超指令展开回规范窗口（JIT 接受集契约，与
     // run_top_with 同款——docs/JIT-OPCODE-DELTA.md）。
-    let bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands).unfused();
+    let bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands, false).unfused();
     let module = emit::compile(&bc, &EmitConfig::default())
         .map_err(|e| format!("emit: {e:?}"))?;
     let bytes = module.bytes.clone();

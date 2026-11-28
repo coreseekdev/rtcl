@@ -22,6 +22,7 @@ proc cb {args} {lappend ::log R}; trace variable a(k) w cb; set a(k) 1; puts [se
 proc foo {} {set a 1; return $a}; trace add execution foo leave {lappend ::got}; foo; puts [set got]
 proc bar {} {set q 1}; proc foo {} {bar}; trace add execution foo enterstep {lappend ::got}; foo; puts [set got]
 trace add execution lindex enter {lappend ::got}; lindex {a b} 0; puts [set got]
-# 注（D-39① 精化项）：字节码内联的 set/incr/lappend/expr/while/foreach
-# 与槽 op 不经分派，enter/leave 不触发——tclsh 对一切命令触发。缺口
-# 需编译期 inline 抑制（同 top_slots 降级先例），工程量大，暂记 OPEN。
+# 注（D-39① 精化项）——已收（D3 F2，task/d3-f2 2026-11-28）：编译器
+# trace_mode 位让折叠名（set/incr/lappend/expr/while/foreach…）在
+# trace 态一律分派，enter/leave 照发；验收见 judge/audit-cases/
+# f2-exectrace.sh（21 场景三引擎逐字节）。

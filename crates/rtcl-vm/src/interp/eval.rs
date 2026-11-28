@@ -54,15 +54,19 @@ impl Interp {
         commands: &[Command],
     ) -> rtcl_parser::ByteCode {
         let shadows = interp.shadowed_tier1_folds();
+        // F2：exec trace 在席 → trace_mode 编译（Tier1 折叠名一律分派，
+        // D-39① 的漏触发缺口闭合）。trace add/remove 已 bump
+        // tier1_epoch：既有单元失配重编译走到本入口，形状随世界切换。
+        let trace_mode = !interp.exec_traces.is_empty();
         let has_foreach = commands.iter().any(|c| {
             c.words.first().map(|w| {
                 matches!(w, rtcl_parser::Word::Literal(n) if n == "foreach" || n == "lmap")
             }) == Some(true)
         });
         let mut code = if interp.eval_depth == 1 && !has_foreach {
-            Compiler::compile_unit_toplevel_skipping(Rc::clone(source), commands, &shadows)
+            Compiler::compile_unit_toplevel_skipping(Rc::clone(source), commands, &shadows, trace_mode)
         } else {
-            Compiler::compile_unit_skipping(Rc::clone(source), commands, &shadows)
+            Compiler::compile_unit_skipping(Rc::clone(source), commands, &shadows, trace_mode)
         };
         code.epoch = interp.tier1_epoch;
         code
@@ -384,7 +388,14 @@ impl Interp {
                     }
                     self.parse_cache.insert(Rc::clone(&rc.source), Rc::clone(&rc));
                     self.parse_cache_bytes += parse_cost;
-                    let code = Rc::new(Compiler::compile_unit(Rc::clone(&rc.source), &rc.commands));
+                    // F2：trace_mode 按当前世界取形。本产物 epoch 戳 0，
+                    // trace 世界（epoch ≥ 1，add 必 bump）过消费门即被
+                    // compile_eval_unit 重编译取代——此处取形只是纵深。
+                    let code = Rc::new(Compiler::compile_unit(
+                        Rc::clone(&rc.source),
+                        &rc.commands,
+                        !self.exec_traces.is_empty(),
+                    ));
                     let byte_cost = code.estimated_heap_size();
                     if self.bytecode_cache_bytes + byte_cost
                         > BYTECODE_CACHE_BYTE_BUDGET

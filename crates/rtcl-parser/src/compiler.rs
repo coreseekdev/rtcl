@@ -97,6 +97,16 @@ pub struct Compiler {
     /// tier1_epoch）对重编译产物即刻放行；epoch 0 传入空单，产物与
     /// 旧 `compile_unit`/`compile_unit_toplevel` 逐字节同形。
     skip_folds: Vec<String>,
+    /// F2 执行 trace 模式位（由解释器按「exec trace 在册」传入）：
+    /// `true` 时 Tier1 折叠名（[`TIER1_FOLD_LEAVES`]）一律分派
+    /// （`DynCall`）——tclsh 对一切命令触发 exec trace（含被 rtcl
+    /// 内联的 set/incr/expr/while/foreach…），折叠 op 绕过分派即漏
+    /// 触发（D-39① 精化项定谳的缺口）。trace 态编译的单元与树走查
+    /// 同形：每条命令经 dispatch 站点，VM 的 `dispatch_dynamic` 括号
+    /// 照发 enterstep/leavestep、`invoke_builtin_traced`/`call_proc`
+    /// 照发 enter/leave。世界切换面（trace add/remove execution bump
+    /// `tier1_epoch`）由 F3 的失配重编译承接，无新增机制。
+    trace_mode: bool,
     /// 单元源码的前缀行号索引（编译入口一次 O(n)）：内联体的
     /// `line_base` 重算从 O(off) 逐体重扫降到 O(log 行数) 查表。
     /// `line_of` 与被替换的 `count_lines` 同值（见类型注释）——
@@ -192,8 +202,12 @@ impl Compiler {
     /// Compile a parsed unit together with its source text.  `commands`
     /// spans must point into `source` (as [`crate::ScriptUnit::parse`]
     /// produces).  Sites referencing the source are emitted per command.
-    pub fn compile_unit(source: Rc<str>, commands: &[Command]) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, &[])
+    /// F2：`trace_mode` 置位时 Tier1 折叠名一律分派（见
+    /// [`Compiler::trace_mode`]）——执行面带 exec trace 的单元编译入
+    /// 口传 `true`，树遍历逐字节同形的分派单元。非解释器调用方
+    /// （jitsh/towasm/inspect 工具）传 `false` 与旧行为同形。
+    pub fn compile_unit(source: Rc<str>, commands: &[Command], trace_mode: bool) -> ByteCode {
+        Self::compile_impl(source, commands, false, &[], false, &[], trace_mode)
     }
 
     /// 顶层 slot 单元（top-level slot 化 C1）：locals_mode 的槽位资格
@@ -201,7 +215,7 @@ impl Compiler {
     /// 帧槽的顶层背衬 = C2）、运行时非 proc 语境信号
     ///（ByteCode.toplevel_slots）。
     pub fn compile_unit_toplevel(source: Rc<str>, commands: &[Command]) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, &[])
+        Self::compile_impl(source, commands, true, &[], true, &[], false)
     }
 
     /// [`Self::compile_unit`] + M3 遮蔽感知折叠。D3 F3 后 eval/顶层单元
@@ -212,18 +226,20 @@ impl Compiler {
         source: Rc<str>,
         commands: &[Command],
         skip_folds: &[String],
+        trace_mode: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds)
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, trace_mode)
     }
 
     /// [`Self::compile_unit_toplevel`] + M3 遮蔽感知折叠（见
-    /// [`Self::compile_unit_skipping`]）。
+    /// [`Compiler::skip_folds`]）。
     pub fn compile_unit_toplevel_skipping(
         source: Rc<str>,
         commands: &[Command],
         skip_folds: &[String],
+        trace_mode: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds)
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, trace_mode)
     }
 
     /// [`Self::compile_unit`] for a procedure body: `param_names` seed the
@@ -235,7 +251,7 @@ impl Compiler {
         commands: &[Command],
         param_names: &[&str],
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, &[])
+        Self::compile_impl(source, commands, true, param_names, false, &[], false)
     }
 
     /// [`Self::compile_unit_locals`] + M3 遮蔽感知折叠：`skip_folds`
@@ -245,8 +261,9 @@ impl Compiler {
         commands: &[Command],
         param_names: &[&str],
         skip_folds: &[String],
+        trace_mode: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds)
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, trace_mode)
     }
 
     fn compile_impl(
@@ -256,6 +273,7 @@ impl Compiler {
         params: &[&str],
         toplevel_slots: bool,
         skip_folds: &[String],
+        trace_mode: bool,
     ) -> ByteCode {
         let mut c = Compiler {
             bytecode: ByteCode::new(),
@@ -269,6 +287,7 @@ impl Compiler {
             locals_mode,
             toplevel_slots,
             skip_folds: skip_folds.to_vec(),
+            trace_mode,
             line_index: LineIndex::build(&source),
         };
         if locals_mode {
@@ -321,13 +340,15 @@ impl Compiler {
     /// Compile a list of parsed commands into [`ByteCode`] (no source —
     /// sites carry empty spans).  Prefer [`Compiler::compile_unit`].
     pub fn compile(commands: &[Command]) -> ByteCode {
-        Self::compile_unit(Rc::from(""), commands)
+        Self::compile_unit(Rc::from(""), commands, false)
     }
 
-    /// Compile a Tcl source string in one step (parse + compile).
+    /// Compile a Tcl source string in one step (parse + compile).  检视
+    /// 入口（disassemble/debug 工具面）：恒 `trace_mode = false`——与
+    /// 执行世界的折叠形状无关。
     pub fn compile_script(source: &str) -> Result<ByteCode, crate::ParseError> {
         let commands = crate::parse(source)?;
-        Ok(Self::compile_unit(Rc::from(source), &commands))
+        Ok(Self::compile_unit(Rc::from(source), &commands, false))
     }
 
     // -----------------------------------------------------------------------
@@ -389,6 +410,14 @@ impl Compiler {
             // 只防「编译后」的遮蔽；既有遮蔽在此点名分派——dispatch
             // 运行时解析活绑定，遮蔽体/内建皆按 tclsh 语义可见）。
             if self.skip_folds.iter().any(|s| s == name) {
+                self.compile_dyncall(cmd);
+                return;
+            }
+            // F2 执行 trace 态：折叠名一律分派——tclsh 对一切命令触发
+            // exec trace，折叠 op 绕过分派即漏触发。分派形状下 VM 的
+            // dispatch_dynamic/invoke_builtin_traced/call_proc 三层括号
+            // 与树走查逐字节同发（D-39① 精化项的缺口由此闭合）。
+            if self.trace_mode && TIER1_FOLD_LEAVES.contains(&name.as_str()) {
                 self.compile_dyncall(cmd);
                 return;
             }

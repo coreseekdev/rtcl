@@ -148,7 +148,7 @@ pub fn run_top_with(
     // 解释器原生超指令（rtcl-ir 的 fuse_pairs）先展开回规范窗口：JIT
     // 接受集/降级路径无需跟进修补（口径与替代方案见
     // docs/JIT-OPCODE-DELTA.md；将来做原生 lower 时删掉本展开即可）。
-    let bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands).unfused();
+    let bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands, false).unfused();
     // M3 执行 trace 入口门：trace 只在分派/树走查面触发，折叠 op
     // （set/incr/lappend…）绕过分派——在册 trace 的世界里 wasm 折叠
     // op 全部不可观察。先于 epoch gate（与 rtcl-vm 的

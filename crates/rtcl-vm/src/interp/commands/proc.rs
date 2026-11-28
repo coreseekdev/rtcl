@@ -134,8 +134,13 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // M3：先扫描当前遮蔽的 Tier1 折叠名再编译——epoch 戳防「编译后」
     // 遮蔽（bump 退役），既有遮蔽在此点名（分派活绑定）。
     let shadows = interp.shadowed_tier1_folds();
-    let compiled =
-        super::super::vm_exec::compile_proc_body(&defaults, &body, interp.tier1_epoch, &shadows);
+    let compiled = super::super::vm_exec::compile_proc_body(
+        &defaults,
+        &body,
+        interp.tier1_epoch,
+        &shadows,
+        !interp.exec_traces.is_empty(),
+    );
     if let Some(code) = &compiled {
         interp.const_pool_insert(code);
         // M4「定义即编译」：JIT 引擎（若注册）就地发射 wasm 模块并缓存
@@ -323,6 +328,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 &body,
                 interp.tier1_epoch,
                 &shadows,
+                !interp.exec_traces.is_empty(),
             );
             if let Some(code) = &c {
                 let cost = code.estimated_heap_size() + args[1].as_str().len() * 2 + 64;

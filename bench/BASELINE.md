@@ -3203,3 +3203,53 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
   double rep → IOVERFLOW——tclsh shimmer 产物，rtcl 统一钉
   string-rep 路径并注明）；`lseq 0 9.2e18` tclsh 挂死不可采钉形（rtcl
   返回空表）。
+
+## D3 第二批——F2 exec trace 摘钉（task/d3-f2 @ 本批，2026-11-29，主会话接手施工）
+
+- **背景**：D3-2 子代理（rtcl-d3b worktree）两次 OOM 挂死，主会话
+  接手；接手时 worktree 零未提交实现（agent 未及写码），oracle 钉形
+  重新亲测（tclsh 9.1.0 20 场景逐字节）。
+- **F2 机制（三件，零新运行时协议）**：
+  1) 编译器 `trace_mode` 位（rtcl-parser `Compiler::trace_mode`，六个
+     编译入口加参，jitsh/towasm/检视工具恒 false）：Tier1 折叠名
+     （TIER1_FOLD_LEAVES 单源）在 trace 态一律 `DynCall`——tclsh 对
+     一切命令触发 exec trace，折叠 op 绕过分派即漏触发（D-39① 精化
+     项定谳缺口）。trace 态单元与树走查同形：每条命令经 dispatch
+     站点，VM 既有三层括号（dispatch_dynamic enterstep/leavestep、
+     invoke_builtin_traced 内建 enter/leave、call_proc proc
+     enter/leave + exec_step_stack 动态域）照发，与树引擎逐字节同
+     语义；try_compile_sub 内联括号同 Compiler 实例，抑制传导一致；
+  2) 世界切换：trace add execution bump tier1_epoch（M3 既有）+
+     trace remove execution 补 bump 对称（本批）——既有单元失配走
+     F3 失配重编译（trace_mode 重盖形）；单元中途 add 走
+     exec_bytecode 逐 op epoch 检查放弃余段树走查（tclsh
+     INST_START_CMD abandon 同款，e1-e3 机制复用）；ts 顶层槽建立
+     守卫 + 逐 op 降级面收 exec_traces（槽 op 绕分派，漏
+     enterstep/enter）；
+  3) bytecode_applicable 摘 exec_traces 钉。
+- **oracle 钉形（2026-11-29 实测）**：mid-unit add 后余段全部触发
+  （tclsh 重解释余段）；enterstep 先于 enter；cmdtext = 求值词
+  Value::from_list 联接（braced 字段保留花括号 repr）；while/foreach
+  enter 每次调用一次（迭代不重发）；foreach 变量赋值不触发
+  enterstep；leave 带 (code, result)，错误码 1 + 消息。
+- **验收**：judge/audit-cases/f2-exectrace.sh——21 场景（proc/嵌套/
+  循环/动态名/顶层/中途 add/remove 对称/enterstep 动态域/leave 错误
+  码）三引擎逐字节一致（tclsh9.1 == 字节码 == 树）；dbg 面
+  units=13、tf=0、recompile=1（trace 在册字节码真跑、零钉回）。
+- **门禁（合并树）**：judge 95/95（release + debug 双构建）、
+  crash-gate 128/128、probes 474 文件 76 既有 DIFF（名单同基线）、
+  sweep 12 既有、rtcl-vm lib **898/0** std+nostd、wasm-lib ✓、
+  五特性 check ✓、wasm32 ✓、workspace --no-fail-fast 全 ok（ulimit -v
+  8000000）。
+- **环境注记**：本 worktree 的 wasm32 缓存残留 D2 之前的 rtcl-ir 产
+  物（无 opspec、u16 argc）——`cargo clean -p rtcl-ir --target
+  wasm32-unknown-unknown` 后重建即绿（非代码问题）；并发
+  cargo build --features rtcl-dbg 会换入 target/release/rtcl 使
+  sweep/probes 跑到非标二进制——门禁期禁并发特性构建（本批一次实
+  证）。
+- **回落门现状**：**仅剩 F4（--no-bytecode 诊断模式）单点**——树引
+  擎驻留面收敛完毕，「单引擎」去留可拍板（F4 = VM 加
+  no-cache/no-fusion 模式位，小）。
+- 性能面：无 trace 世界零变化（编译入口多传一个 bool，产物同形；
+  bytecode_applicable 少一个检查）；trace 态全分派（无折叠/槽快
+  径）——诊断用途，慢即正确。

@@ -23,8 +23,8 @@ parse-cache 单元（eval.rs:252）、循环体 memo（eval.rs:361）、
 只服务 `::tcl::unsupported::assemble` 手组码（assemble 产物本就标
 fallback）。**故真实回落面 = F2/F3/F4/F5/F6；F1 已收（D2 宽操作
 数，2026-11-26）；F3/F5/F6 已收（D3 第一批，task/d3-fallback1
-2026-11-28——见各节新状态）。驻留面收敛到 F2（exec trace 钉回）
-+ F4（诊断模式）。**
+2026-11-28）；F2 已收（D3 第二批，task/d3-f2 2026-11-28——见 F2 节
+新状态）。驻留面收敛到 F4（诊断模式）单点。**
 
 ## F1. u16 操作数溢出（= C55）——已收（D2 第二步，2026-11-26）
 
@@ -41,18 +41,34 @@ fallback）。**故真实回落面 = F2/F3/F4/F5/F6；F1 已收（D2 宽操作
 - **tclsh 对照**：tclsh 9.1.0 同场景照常编译执行（经典字节码引擎，
   操作数 4 字节起步）。
 
-## F2. 执行 trace 钉回
+## F2. 执行 trace 钉回——已收（D3 第二批，task/d3-f2，2026-11-28）
 
-- **触发**：`trace add execution` 存在任何挂着的 exec trace
-  （`exec_traces` 非空）→ `bytecode_applicable=false` → 该解释器的
-  proc 体/缓存单元全部树引擎（call.rs:100/860/1224/1255、eval.rs:993）。
-- **复现**：挂 exec trace 后调用 proc；sweep 既有 12 处 DIFF 中的
-  ei_line_attribution、sub_inline_*、loop_body_err_line* 族与此通路
-  相关（trace 观测下两引擎的行号/帧语义差）。
-- **VM 补齐**：VM 的命令站点上发 per-command trace 事件——
-  `BeginCmd`/`Call` 站点已有行号与命令文本记账，缺的是 exec trace
-  协议本身（before/after 事件、result/opcode 修改、trace 删除时的
-  语义），补齐后 trace 下不再钉回。
+- **原触发**：`exec_traces` 非空 → `bytecode_applicable=false` →
+  proc 体/缓存单元全部树引擎（call.rs 四站点、eval.rs 缓存门）。
+- **机制（三件，零新运行时协议）**：
+  1) 编译器 `trace_mode` 位（rtcl-parser `Compiler::trace_mode`，解释
+     器按「exec trace 在册」传入）：Tier1 折叠名（`TIER1_FOLD_LEAVES`
+     单源名单）一律 `DynCall`——tclsh 对一切命令触发 exec trace，折叠
+     op 绕过分派即漏触发（trace-deep D-39① 精化项定谳的缺口）。trace
+     态单元与树走查同形：每条命令经 dispatch 站点，VM 既有三层括号
+     （`dispatch_dynamic` enterstep/leavestep、`invoke_builtin_traced`
+     内建 enter/leave、`call_proc` proc enter/leave + exec_step_stack
+     动态域）照发，与树引擎逐字节同语义；
+  2) 世界切换：`trace add execution` bump tier1_epoch（M3 既有）+
+     `trace remove execution` 补 bump 对称（F2）——既有单元失配走 F3
+     失配重编译（trace_mode 重盖形），单元中途 add 走 exec_bytecode
+     逐 op epoch 检查放弃余段树走查（tclsh INST_START_CMD abandon 同
+     款，e1-e3 机制复用）；ts 顶层槽建立守卫 + 逐 op 降级面收
+     `exec_traces`（槽 op 绕分派，漏 enterstep/enter）；
+  3) `bytecode_applicable` 摘 exec_traces 钉。
+- **验收**：`bash judge/audit-cases/f2-exectrace.sh`——21 场景
+  （proc/嵌套/循环/动态名/顶层/中途 add/remove 对称/enterstep 动态域/
+  leave 错误码）三引擎逐字节一致（tclsh 9.1 == 字节码 == 树）；
+  judge 95/95、crash-gate、probes、sweep 全绿。oracle 钉形补充：mid-unit
+  add 后余段全部触发（tclsh 重解释余段）、enterstep 先于 enter、
+  cmdtext = 求值词 list 联接（braced 字段保留花括号 repr）。
+- **性能面**：trace 态单元全分派（无折叠/槽快径）——诊断用途，慢即
+  正确；无 trace 世界零变化（编译入口多传一个 bool，产物同形）。
 
 ## F3. Tier1 epoch 失配
 
@@ -104,8 +120,8 @@ fallback）。**故真实回落面 = F2/F3/F4/F5/F6；F1 已收（D2 宽操作
 
 ## 对 §3.3 决策的含义
 
-树引擎的真实驻留面 = F2（trace）+ F3（epoch）+ F4（诊断开关）+
-F5/F6（缓存容量形状）。F1 由码表第二步顺带消灭。"只留一个引擎"
-的补齐清单按成本排序：F3 重编译（小）→ F5/F6 缓存策略（小）→
-F2 exec trace 协议（中，最大头）→ F4 模式位（小）。清单齐了，
-去留可以拍板。
+树引擎的真实驻留面 = F4（诊断开关）单点（F2/F3/F5/F6 已收，F1 由
+码表第二步顺带消灭）。"只留一个引擎"的补齐清单只剩 F4 模式位
+（小）：`--no-bytecode`/`RTCL_NO_BYTECODE` 从「钉回树引擎」改为
+「字节码 VM 的 no-cache/no-fusion 运行方式」。清单齐了，去留可以
+拍板。

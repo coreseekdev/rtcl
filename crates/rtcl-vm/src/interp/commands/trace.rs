@@ -575,6 +575,12 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let mut t = std::mem::take(&mut interp.exec_traces);
                     let r = remove_exec_trace(interp, &mut t, EXEC_OPS, &args[3..], "execution");
                     interp.exec_traces = t;
+                    if r.is_ok() {
+                        // F2 与 add 对称：trace 面变化即 bump——末条 trace
+                        // 摘除后世界回到「无 trace」形状（单元重编译恢复
+                        // Tier1 折叠），既有 trace_mode 单元失配重编译。
+                        super::super::vm_exec::note_tier1_sweep(interp);
+                    }
                     r
                 }
                 _ => unreachable!(),

@@ -42,11 +42,17 @@ pub(crate) fn compile_proc_body(
     body: &str,
     epoch: u64,
     skip_folds: &[String],
+    trace_mode: bool,
 ) -> Option<Rc<ByteCode>> {
     let unit = rtcl_parser::ScriptUnit::parse(body).ok()?;
     let names: Vec<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
-    let mut code =
-        Compiler::compile_unit_locals_skipping(Rc::clone(&unit.source), &unit.commands, &names, skip_folds);
+    let mut code = Compiler::compile_unit_locals_skipping(
+        Rc::clone(&unit.source),
+        &unit.commands,
+        &names,
+        skip_folds,
+        trace_mode,
+    );
     if std::env::var_os("JIT_FT").is_some() {
         eprintln!(
             "[cg] params={:?} aligned={:?} nlocals={}",
@@ -87,7 +93,13 @@ pub(crate) fn recompile_stale_body(
         }
     }
     let shadows = interp.shadowed_tier1_folds();
-    let fresh = compile_proc_body(params, body, interp.tier1_epoch, &shadows)?;
+    let fresh = compile_proc_body(
+        params,
+        body,
+        interp.tier1_epoch,
+        &shadows,
+        !interp.exec_traces.is_empty(),
+    )?;
     crate::interp::dbgtrace::event("recompile_body", "");
     match interp
         .stale_recompiles
@@ -139,12 +151,10 @@ static BYTECODE_FORCED_OFF: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
 /// May the current call run its body through the bytecode executor?
-/// Execution traces observe every dispatched command, so they pin the
-/// proc to the tree-walk; `RTCL_NO_BYTECODE` is the manual escape hatch.
+/// F2 后执行 trace 不再钉回：trace 态单元按 trace_mode 编译（Tier1
+/// 折叠名一律分派），每条命令经 dispatch 站点照发事件；
+/// `RTCL_NO_BYTECODE` 是手动逃生门。
 pub(crate) fn bytecode_applicable(interp: &Interp) -> bool {
-    if !interp.exec_traces.is_empty() {
-        return false;
-    }
     if BYTECODE_FORCED_OFF.load(core::sync::atomic::Ordering::Relaxed) {
         return false;
     }
@@ -1185,6 +1195,9 @@ fn exec_bytecode_with(
         && interp.frames.is_empty()
         && interp.current_namespace.as_ref() == "::"
         && interp.n_trace_hosts == 0
+        // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
+        // 降级名路径，与变量 trace 宿主同一守卫面。
+        && interp.exec_traces.is_empty()
         && interp.dead_flat.is_empty()
         && interp.flat_aliases.is_empty();
     if top_active {
@@ -1391,10 +1404,15 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         // 纯 op = 栈/算术/比较/跳转/槽变量——零全局触达。白名单外
         //（分派/名键读/eval…）先 flush（ts → 全局，分派读/链接写见
         // 最新）再 invalidate（槽读回落全局拉新——分派写不丢）。
-        // fail-safe：未列举 op 默认非纯。另：单元中途注册 trace →
-        // flush + 永久降级（ts 写绕过 trace 触发不可接受）。
+        // fail-safe：未列举 op 默认非纯。另：变量 trace 宿主/exec
+        // trace 注册（后者含单元中途 add——epoch 检查先行放弃本单元，
+        // 此处兜残局）→ flush + 永久降级（ts 写绕过 trace 触发不可
+        // 接受）。
         if interp.top_slots.is_some() {
-            if interp.n_trace_hosts != 0 || !interp.dead_flat.is_empty() {
+            if interp.n_trace_hosts != 0
+                || !interp.exec_traces.is_empty()
+                || !interp.dead_flat.is_empty()
+            {
                 interp.top_flush();
                 interp.top_slots = None;
             } else {

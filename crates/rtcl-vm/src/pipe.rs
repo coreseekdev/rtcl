@@ -86,7 +86,7 @@ impl PipeWriter {
 
     /// 非阻塞写：写入 0..=n 字节（短写正常）；满或无空间 → WouldBlock。
     pub fn try_write(&self, data: &[u8]) -> IoResult<usize> {
-        let mut st = self.pipe.state.lock().map_err(|e| IoError::Other(e.to_string()))?;
+        let mut st = self.pipe.state.lock().unwrap_or_else(|p| p.into_inner());
         if st.read_closed {
             return Err(IoError::BrokenPipe);
         }
@@ -108,7 +108,7 @@ impl PipeWriter {
     pub fn write_blocking(&self, data: &[u8]) -> IoResult<usize> {
         let mut off = 0;
         while off < data.len() {
-            let mut st = self.pipe.state.lock().map_err(|e| IoError::Other(e.to_string()))?;
+            let mut st = self.pipe.state.lock().unwrap_or_else(|p| p.into_inner());
             loop {
                 if st.read_closed {
                     return Err(IoError::BrokenPipe);
@@ -157,7 +157,7 @@ impl PipeReader {
 
     /// 非阻塞读：`Ok(0)` = EOF；空且写端未关 → WouldBlock。
     pub fn try_read(&self, out: &mut [u8]) -> IoResult<usize> {
-        let mut st = self.pipe.state.lock().map_err(|e| IoError::Other(e.to_string()))?;
+        let mut st = self.pipe.state.lock().unwrap_or_else(|p| p.into_inner());
         if out.is_empty() {
             return Ok(0); // POSIX: 零长度读返回 0（非 EOF 语义，调用方用非空缓冲区分）
         }
@@ -181,7 +181,7 @@ impl PipeReader {
         if out.is_empty() {
             return Ok(0);
         }
-        let mut st = self.pipe.state.lock().map_err(|e| IoError::Other(e.to_string()))?;
+        let mut st = self.pipe.state.lock().unwrap_or_else(|p| p.into_inner());
         while st.buf.is_empty() && !st.write_closed {
             st = self
                 .pipe

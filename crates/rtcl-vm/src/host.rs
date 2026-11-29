@@ -851,7 +851,7 @@ mod job_state_tests {
             if self.writer {
                 return Err(ExecIoError::Other("write-only fd".into()));
             }
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if s.buf.is_empty() {
                 return if s.closed {
                     Ok(0)
@@ -869,7 +869,7 @@ mod job_state_tests {
             if !self.writer {
                 return Err(ExecIoError::Other("read-only fd".into()));
             }
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if s.closed {
                 return Err(ExecIoError::BrokenPipe);
             }
@@ -877,7 +877,7 @@ mod job_state_tests {
             Ok(buf.len())
         }
         fn close(&mut self) -> Result<(), String> {
-            self.state.lock().unwrap().closed = true;
+            self.state.lock().unwrap_or_else(|p| p.into_inner()).closed = true;
             Ok(())
         }
         fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {

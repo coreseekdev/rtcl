@@ -1778,7 +1778,7 @@ mod tests {
             if self.writer {
                 return Err(ExecIoError::Other("write-only".into()));
             }
-            let mut b = self.buf.lock().unwrap();
+            let mut b = self.buf.lock().unwrap_or_else(|p| p.into_inner());
             if b.data.is_empty() {
                 return if b.closed { Ok(0) } else { Err(ExecIoError::WouldBlock) };
             }
@@ -1792,7 +1792,7 @@ mod tests {
             if !self.writer {
                 return Err(ExecIoError::Other("read-only".into()));
             }
-            let mut b = self.buf.lock().unwrap();
+            let mut b = self.buf.lock().unwrap_or_else(|p| p.into_inner());
             if b.closed {
                 return Err(ExecIoError::BrokenPipe);
             }
@@ -1800,7 +1800,7 @@ mod tests {
             Ok(src.len())
         }
         fn close(&mut self) -> Result<(), String> {
-            self.buf.lock().unwrap().closed = true;
+            self.buf.lock().unwrap_or_else(|p| p.into_inner()).closed = true;
             Ok(())
         }
         fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {
@@ -1869,7 +1869,7 @@ mod tests {
             mut fds: Vec<Option<Box<dyn HostFd>>>,
             _env: &[(String, String)],
         ) -> Result<Box<dyn HostProcess>, String> {
-            self.argvs.lock().unwrap().push(cmd.argv.clone());
+            self.argvs.lock().unwrap_or_else(|p| p.into_inner()).push(cmd.argv.clone());
             // Write both streams before closing either: with `2>@1` they
             // share one pipe, and an early close would EPIPE the second.
             let mut ends: Vec<Option<Box<dyn HostFd>>> =
@@ -1883,7 +1883,7 @@ mod tests {
             for w in ends.iter_mut().flatten() {
                 let _ = w.close();
             }
-            let code = self.codes.lock().unwrap().pop_front().unwrap_or(0);
+            let code = self.codes.lock().unwrap_or_else(|p| p.into_inner()).pop_front().unwrap_or(0);
             Ok(Box::new(TestProc { id: 7, code }))
         }
 
@@ -2062,7 +2062,7 @@ mod tests {
         let _ = interp.eval("set ::errorCode NONE");
         let r = host_catch(&mut interp, "exec echo hi >somewhere");
         assert_eq!(r, "0 {} NONE");
-        let argvs = host.argvs.lock().unwrap();
+        let argvs = host.argvs.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(argvs.as_slice(), [vec!["echo".to_string(), "hi".to_string()]]);
     }
 

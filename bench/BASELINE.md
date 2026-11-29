@@ -3361,3 +3361,31 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
   f2/f3/f4/f5/f6 验收绿。
 - **单引擎达成**：rtcl = 字节码 VM 单执行器。TREE-FALLBACK 台账全
   退役（钉回面 F1-F6 + 树执行器本体）。
+
+## 锁中毒免疫化——不迁 parking_lot 决策 + 38 处定点免疫（perf/wave2 @ 本批，2026-11-29，主会话）
+
+- **背景**：Armin Ronacher 呼吁 std 废除 Mutex lock poisoning（两坑：
+  PoisonError 自持 Guard 的静默死锁形 + 一次持锁 panic 放大成整机假
+  死形；Mozilla application-services 因此迁 parking_lot）。
+- **rtcl 决策：不迁移**（结构性差异）：
+  1) 解释器核心零锁（&mut Interp 所有权传递，单线程同步语义；wasm
+     路径解释器核心零 Mutex）——中毒对核心语义面不存在；
+  2) 自有二进制 release `panic = "abort"`——坑②的放大前提（按请求
+     catch panic 进程存活）在 rtcl 二进制里结构上不成立；
+  3) wasm 体积红线：parking_lot 进 wasm 路径 = 零锁零收益纯增字节；
+  4) 锁只存在于 OS/host 边界（tk 事件泵/exec 管道/编码缓存/net 取
+     消表/channel）——库形态嵌入方（默认 unwind + catch_unwind）是
+     唯一真实暴露面。
+- **定点免疫化（38 处，无新依赖）**：`.lock()/.read()/.write()` 的
+  unwrap/expect/map_err 一律改 `unwrap_or_else(|p| p.into_inner())`
+  ——Guard 从 PoisonError 取出即释（坑①不成立），单次 panic 后锁
+  继续可用（坑②不成立）。面分布：tk-runtime 13、exec_cmd 6、
+  encoding 0（已是 ok()? 优雅降级形，毒化=缓存 miss 重读默认，无重
+  入）、channel 14（9 map_err→io::Error 放大面 + 3 unwrap + 2 邻
+  面）、host 3、net 4、pipe 4（map_err→永久 IoError 放大面）。
+- **不变量风险评估**：这些锁保护的均为纯数据袋（缓冲/集合/bool 旗
+  标/缓存），部分更新风险 << 进程级放大；tcl 语义不承诺跨线程原子
+  视图（单解释器单线程语义不变）。
+- **门禁**：quick 10 rc=0 + probes 74 既有 + sweep 0 + workspace
+  rc=0（-j 1）；stale-binary 防线二次拦截生效（本批源码新于 release
+  即拒跑，重建后过）。

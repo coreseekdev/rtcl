@@ -89,7 +89,7 @@ fn url_guard() -> &'static RwLock<Option<UrlGuard>> {
 /// 调用；钩子在请求发出之前跑，拒绝时以 `(status 0, error <原因>)`
 /// 收尾。
 pub fn set_url_guard(guard: Option<UrlGuard>) {
-    *url_guard().write().expect("url guard lock") = guard;
+    *url_guard().write().unwrap_or_else(|p| p.into_inner()) /* was expect("url guard lock") */ = guard;
 }
 
 fn check_url(url: &str) -> Result<(), String> {
@@ -101,7 +101,7 @@ fn check_url(url: &str) -> Result<(), String> {
     if !scheme_ok {
         return Err(format!("http: unsupported url scheme (http/https only): {url}"));
     }
-    let guard = url_guard().read().expect("url guard lock");
+    let guard = url_guard().read().unwrap_or_else(|p| p.into_inner()) /* was expect("url guard lock") */;
     if let Some(g) = guard.as_ref() {
         g(url)?;
     }
@@ -308,7 +308,7 @@ pub fn bridge(interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Result<V
     let mut error: Option<String> = None;
 
     loop {
-        if cancels().lock().expect("cancel table lock").remove(&id) {
+        if cancels().lock().unwrap_or_else(|p| p.into_inner()) /* was expect("cancel table lock") */.remove(&id) {
             error = Some("cancelled".to_string());
             break;
         }
@@ -524,7 +524,7 @@ mod tests {
                 r#"http::post $::u body -headers {Authorization {Bearer tok-123} X-A 1} -command {set ::final [list $http_status $http_body]}"#,
             )
             .unwrap();
-        let req = mock.captured.lock().unwrap().clone().to_lowercase();
+        let req = mock.captured.lock().unwrap_or_else(|p| p.into_inner()).clone().to_lowercase();
         assert!(req.contains("authorization: bearer tok-123"), "{req}");
         assert!(req.contains("x-a: 1"), "{req}");
         assert!(req.contains("content-type: application/json"), "{req}");

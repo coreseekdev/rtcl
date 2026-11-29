@@ -17148,9 +17148,9 @@ mod tests {
         assert_eq!(eval(&mut i, "winfo vrootwidth"), "2560");
         // `bell` runs the backend hook and stays a no-op without one.
         static BELLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
-        set_bell(|| *BELLS.lock().unwrap() += 1);
+        set_bell(|| *BELLS.lock().unwrap_or_else(|p| p.into_inner()) += 1);
         eval(&mut i, "bell; bell");
-        assert_eq!(*BELLS.lock().unwrap(), 2);
+        assert_eq!(*BELLS.lock().unwrap_or_else(|p| p.into_inner()), 2);
         set_bell(|| {});
     }
 
@@ -17566,7 +17566,7 @@ mod tests {
         std::sync::Mutex::new(None);
 
     fn choose_paths(request: &FileDialogRequest) -> Option<Vec<String>> {
-        *LAST_FILE_DIALOG.lock().unwrap() = Some(request.clone());
+        *LAST_FILE_DIALOG.lock().unwrap_or_else(|p| p.into_inner()) = Some(request.clone());
         Some(vec!["/tmp/a.txt".to_string(), "/tmp/b.txt".to_string()])
     }
 
@@ -17578,14 +17578,14 @@ mod tests {
         std::sync::Mutex::new(None);
 
     fn choose_blue(request: &ColorDialogRequest) -> Option<String> {
-        *LAST_COLOR_DIALOG.lock().unwrap() = Some(request.clone());
+        *LAST_COLOR_DIALOG.lock().unwrap_or_else(|p| p.into_inner()) = Some(request.clone());
         Some("#0000ff".to_string())
     }
 
     static LAST_DIALOG: std::sync::Mutex<Option<DialogRequest>> = std::sync::Mutex::new(None);
 
     fn choose_second(request: &DialogRequest) -> Option<usize> {
-        *LAST_DIALOG.lock().unwrap() = Some(request.clone());
+        *LAST_DIALOG.lock().unwrap_or_else(|p| p.into_inner()) = Some(request.clone());
         Some(1)
     }
 
@@ -17599,7 +17599,7 @@ mod tests {
         assert_eq!(eval(&mut i, "tk_dialog .d T M {} {}"), "0");
         set_dialog_handler(choose_second);
         assert_eq!(eval(&mut i, "tk_dialog .d Title Text {} 0 Yes No"), "1");
-        let request = LAST_DIALOG.lock().unwrap().take().unwrap();
+        let request = LAST_DIALOG.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap();
         assert_eq!(request.title, "Title");
         assert_eq!(request.message, "Text");
         assert_eq!(request.buttons, vec!["Yes", "No"]);
@@ -17622,7 +17622,7 @@ mod tests {
             ),
             "#0000ff"
         );
-        let request = LAST_COLOR_DIALOG.lock().unwrap().take().unwrap();
+        let request = LAST_COLOR_DIALOG.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap();
         assert_eq!(request.title, "Pick");
         assert_eq!(request.initial, "#ff0000");
         assert_eq!(request.parent, ".");
@@ -17645,7 +17645,7 @@ mod tests {
             ),
             "/tmp/a.txt"
         );
-        let request = LAST_FILE_DIALOG.lock().unwrap().take().unwrap();
+        let request = LAST_FILE_DIALOG.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap();
         assert_eq!(request.kind, FileDialogKind::Open);
         assert_eq!(request.title, "T");
         assert_eq!(request.initial_dir, "/tmp");
@@ -17683,7 +17683,7 @@ mod tests {
         std::sync::Mutex::new(None);
 
     fn choose_no(request: &MessageBoxRequest) -> String {
-        *LAST_MESSAGE_BOX.lock().unwrap() = Some(request.clone());
+        *LAST_MESSAGE_BOX.lock().unwrap_or_else(|p| p.into_inner()) = Some(request.clone());
         "no".to_string()
     }
 
@@ -17719,7 +17719,7 @@ mod tests {
             ),
             "no"
         );
-        let request = LAST_MESSAGE_BOX.lock().unwrap().take().unwrap();
+        let request = LAST_MESSAGE_BOX.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap();
         assert_eq!(request.kind, "yesno");
         assert_eq!(request.title, "T");
         assert_eq!(request.message, "M");
@@ -18058,7 +18058,7 @@ mod tests {
         use std::sync::Mutex;
         static SINKED: Mutex<String> = Mutex::new(String::new());
         fn sink(text: &str) {
-            *SINKED.lock().unwrap() = text.to_string();
+            *SINKED.lock().unwrap_or_else(|p| p.into_inner()) = text.to_string();
         }
         static CALLED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         fn getter() -> String {
@@ -18074,13 +18074,13 @@ mod tests {
         assert_eq!(eval(&mut i, "clipboard get"), "external");
         eval(&mut i, "clipboard append -type STRING Hel lo");
         assert_eq!(eval(&mut i, "clipboard get"), "Hello");
-        assert_eq!(*SINKED.lock().unwrap(), "Hello");
+        assert_eq!(*SINKED.lock().unwrap_or_else(|p| p.into_inner()), "Hello");
         let calls = CALLED.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(calls, 1, "own clipboard answers without the system");
         eval(&mut i, "clipboard clear");
         assert_eq!(eval(&mut i, "clipboard get"), "");
         assert_eq!(CALLED.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(*SINKED.lock().unwrap(), "");
+        assert_eq!(*SINKED.lock().unwrap_or_else(|p| p.into_inner()), "");
     }
 
     #[test]

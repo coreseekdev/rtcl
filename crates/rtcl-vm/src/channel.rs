@@ -2857,12 +2857,12 @@ impl From<Vec<u8>> for MemoryInputPipe {
 
 impl Channel for MemoryInputPipe {
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut inner = self.buf.lock().map_err(|_| io::Error::other("lock poisoned"))?;
+        let mut inner = self.buf.lock().unwrap_or_else(|p| p.into_inner());
         let n = inner.read(buf)?;
         Ok(n)
     }
     fn read_line(&mut self) -> io::Result<Option<String>> {
-        let mut inner = self.buf.lock().map_err(|_| io::Error::other("lock poisoned"))?;
+        let mut inner = self.buf.lock().unwrap_or_else(|p| p.into_inner());
         let mut line = String::new();
         let n = inner.read_line(&mut line)?;
         if n == 0 { return Ok(None); }
@@ -2870,7 +2870,7 @@ impl Channel for MemoryInputPipe {
         Ok(Some(line))
     }
     fn read_all(&mut self) -> io::Result<String> {
-        let mut inner = self.buf.lock().map_err(|_| io::Error::other("lock poisoned"))?;
+        let mut inner = self.buf.lock().unwrap_or_else(|p| p.into_inner());
         let mut s = String::new();
         inner.read_to_string(&mut s)?;
         Ok(s)
@@ -2880,7 +2880,7 @@ impl Channel for MemoryInputPipe {
     }
     fn flush(&mut self) -> io::Result<()> { Ok(()) }
     fn seek(&mut self, whence: io::SeekFrom) -> io::Result<u64> {
-        let mut inner = self.buf.lock().map_err(|_| io::Error::other("lock poisoned"))?;
+        let mut inner = self.buf.lock().unwrap_or_else(|p| p.into_inner());
         inner.seek(whence)
     }
     fn tell(&mut self) -> io::Result<u64> { self.seek(io::SeekFrom::Current(0)) }
@@ -2940,7 +2940,7 @@ pub fn pipe_pair() -> (PipeReaderEnd, PipeWriterEnd) {
 
 impl Channel for PipeReaderEnd {
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let inner = self.shared.buf.lock().map_err(|_| io::Error::other("lock poisoned"))?;
+        let inner = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
         let avail = inner.len().saturating_sub(self.pos);
         if avail == 0 {
             // Nothing buffered (or the write end closed): report EOF. The
@@ -3013,7 +3013,7 @@ impl Channel for PipeWriterEnd {
         Err(io::Error::new(io::ErrorKind::PermissionDenied, "pipe write end is not readable"))
     }
     fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
-        let mut inner = self.shared.buf.lock().map_err(|_| io::Error::other("lock poisoned"))?;
+        let mut inner = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
         inner.extend_from_slice(data);
         Ok(data.len())
     }
@@ -3022,7 +3022,7 @@ impl Channel for PipeWriterEnd {
         Err(io::Error::new(io::ErrorKind::Unsupported, "pipe is not seekable"))
     }
     fn tell(&mut self) -> io::Result<u64> {
-        let inner = self.shared.buf.lock().map_err(|_| io::Error::other("lock poisoned"))?;
+        let inner = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
         Ok(inner.len() as u64)
     }
     fn eof(&self) -> bool { false }
@@ -3083,7 +3083,7 @@ impl Channel for PlaceholderChannel {
 ///     MemoryOutputPipe::from_shared(capture.clone(), 1 << 20),
 /// ));
 /// interp.eval("puts {hello world}").unwrap();
-/// let output = capture.lock().unwrap().clone();
+/// let output = capture.lock().unwrap_or_else(|p| p.into_inner()).clone();
 /// assert_eq!(String::from_utf8(output).unwrap(), "hello world\n");
 /// ```
 #[derive(Clone)]
@@ -3126,7 +3126,7 @@ impl Channel for MemoryOutputPipe {
         Err(io::Error::new(io::ErrorKind::PermissionDenied, "MemoryOutputPipe is write-only"))
     }
     fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
-        let mut inner = self.buf.lock().map_err(|_| io::Error::other("lock poisoned"))?;
+        let mut inner = self.buf.lock().unwrap_or_else(|p| p.into_inner());
         let available = self.capacity.saturating_sub(inner.len());
         if available == 0 {
             return Err(io::Error::other("MemoryOutputPipe capacity exceeded"));
@@ -3140,7 +3140,7 @@ impl Channel for MemoryOutputPipe {
         Err(io::Error::new(io::ErrorKind::Unsupported, "MemoryOutputPipe is not seekable"))
     }
     fn tell(&mut self) -> io::Result<u64> {
-        let inner = self.buf.lock().map_err(|_| io::Error::other("lock poisoned"))?;
+        let inner = self.buf.lock().unwrap_or_else(|p| p.into_inner());
         Ok(inner.len() as u64)
     }
     fn eof(&self) -> bool { false }
@@ -3252,7 +3252,7 @@ mod tests {
         let shared = Arc::new(Mutex::new(Vec::new()));
         let mut pipe = MemoryOutputPipe::from_shared(shared.clone(), usize::MAX);
         pipe.write_bytes(b"test").unwrap();
-        assert_eq!(shared.lock().unwrap().as_slice(), b"test");
+        assert_eq!(shared.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), b"test");
     }
 
     #[test]
@@ -3282,7 +3282,7 @@ mod tests {
         table.set_stdout(Box::new(MemoryOutputPipe::from_shared(capture.clone(), usize::MAX)));
         let ch = table.get_mut("stdout").unwrap();
         channel_write_str_cfg(ch.as_mut(), &mut ChannelConfig::default(), "captured!\n").unwrap();
-        assert_eq!(capture.lock().unwrap().as_slice(), b"captured!\n");
+        assert_eq!(capture.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), b"captured!\n");
     }
 
     #[test]

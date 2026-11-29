@@ -66,7 +66,12 @@ impl Interp {
         // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状，
         // 非 fused→unfused 展开形——见 compile_proc_body 同注）。
         let no_fuse = super::vm_exec::vm_diag_mode();
-        let mut code = if interp.eval_depth == 1 && !has_foreach {
+        // C1 门加 frames.is_empty()：步骤 6c 余段器（D 面）在 proc 帧
+        // 内放弃时 eval_depth 恰为 1，但余段裸名的槽读**按位置**落进
+        // 外层 proc 帧的槽表（p9g/p10 钉形：$r2 读到 label="d1"）——
+        // proc 语境余段必须非顶层槽形（名键读解活帧）。顶层 eval（帧
+        // 空）C1 形不变。
+        let mut code = if interp.eval_depth == 1 && interp.frames.is_empty() && !has_foreach {
             Compiler::compile_unit_toplevel_skipping(
                 Rc::clone(source),
                 commands,
@@ -86,6 +91,16 @@ impl Interp {
         let r = self.eval_impl(script);
         self.eval_depth -= 1;
         r
+    }
+
+    /// 步骤 6e 后置（C39 重钉）：词内括号（EvalScript 面——不可内联的
+    /// `[命令 …]` 词）的求值**不计**求值层数。tclsh 编译面里可内联括
+    /// 号不推 numLevels（oracle eval-form 499 = call+eval 2/层钉形；
+    /// rtcl 旧面经 eval() 计入 → 3/层 → 333）。层数上限仍由
+    /// eval_impl 的合一层数门（call+eval ≥ limit）承担——括号求值本
+    /// 身伴随 eval 深度预算内的原生栈消耗，不会绕过限制。
+    pub(crate) fn eval_bracket(&mut self, script: &str) -> Result<Value> {
+        self.eval_impl(script)
     }
 
     /// 武装下一个顶层 [`Interp::eval`] 为**文件执行语境**（tclsh
@@ -138,7 +153,7 @@ impl Interp {
         // recursionlimit（proc 帧 + eval 层共享），纯 eval 深套是
         // catchable 错误而非栈溢出（wasm 面栈溢出 = 实例不可用的
         // trap，见 default_max_call_depth 注）。
-        if self.call_depth + self.eval_depth >= self.max_call_depth {
+        if !self.no_limit_dbg && self.call_depth + self.eval_depth >= self.max_call_depth {
             return Err(Error::recursion_limit());
         }
         let saved_lexical = self.lexical_body;

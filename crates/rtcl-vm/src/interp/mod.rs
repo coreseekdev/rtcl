@@ -743,6 +743,9 @@ pub struct Interp {
     /// out (abort; wasm: a trap that kills the instance). One shared
     /// budget, sized like the recursion limit.
     pub(crate) nest_depth: usize,
+    /// 测量桩（临时，架构分析批）：RTCL_NO_LIMITS 置位时三处层数门全
+    /// 部失效，用于实测各重入面的原生栈每层成本。不进任何门禁。
+    pub(crate) no_limit_dbg: bool,
     /// Eval step budget (A1): commands dispatched since last arm; every
     /// command dispatch charges one step (interpreter `eval_command` and
     /// the VM funnels `invoke_command`/`call` alike — pure control flow
@@ -1315,6 +1318,7 @@ impl Interp {
             call_depth: 0,
             max_call_depth: default_max_call_depth(),
             nest_depth: 0,
+            no_limit_dbg: std::env::var_os("RTCL_NO_LIMITS").is_some(),
             steps: Rc::new(Cell::new(0)),
             max_steps: None,
             result: Value::empty(),
@@ -1587,7 +1591,12 @@ impl Interp {
     /// `enter_nested` 与同一路径上的 `leave_nested` 成对——中间的调用
     /// 以 `Result` 返回（含 Suspend/exit flow），计数随栈展开恢复。
     pub(crate) fn enter_nested(&mut self) -> std::result::Result<(), crate::error::Error> {
-        if self.nest_depth >= self.max_call_depth {
+        // 独立 nest 门保留（步骤 6 后置回归批实证，b01/b02）：::unknown
+        // 自引等重入面的原生栈消耗速率高于 sum 门（call+eval）的隐含
+        // 预算——移除本门后 b01/b02 在层数门触发前栈溢出（abort）。
+        // 求值层数记账的 oracle 对齐（eval-form 499 vs 333）另批处理，
+        // 以「调 nest 门限」而非「删门」实现。
+        if !self.no_limit_dbg && self.nest_depth >= self.max_call_depth {
             return Err(crate::error::Error::recursion_limit());
         }
         self.nest_depth += 1;

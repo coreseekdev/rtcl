@@ -66,6 +66,9 @@ pub(crate) fn compile_proc_body(
             code.locals().len()
         );
     }
+    if std::env::var_os("RTCL_DUMP_BODY").is_some() {
+        eprintln!("[dump] consts={:?}\n[dump] ops={:?}", code.constants(), code.ops().iter().take(24).collect::<Vec<_>>());
+    }
     code.epoch = epoch;
     Some(Rc::new(code))
 }
@@ -2689,7 +2692,8 @@ fn var_read(interp: &mut Interp, code: &ByteCode, idx: u32) -> Result<Value> {
     if let Some(v) = interp.read_var_scalar_top(name) {
         return Ok(v.clone());
     }
-    interp.eval_var_ref(name)
+    let v = interp.eval_var_ref(name)?;
+    Ok(v)
 }
 
 #[inline]
@@ -3202,7 +3206,7 @@ fn op_begin_cmd(
     st: &mut VmState,
     site_idx: u32,
 ) -> Result<()> {
-    if interp.call_depth >= interp.max_call_depth {
+    if !interp.no_limit_dbg && interp.call_depth >= interp.max_call_depth {
         return Err(Error::recursion_limit());
     }
     let site = &code.sites[site_idx as usize];
@@ -3249,6 +3253,10 @@ fn op_load_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, idx: u32)
 fn op_concat(st: &mut VmState, n: u16) {
     let n = n as usize;
     let from = st.stack.len() - n;
+    if std::env::var_os("RTCL_CONCAT_DBG").is_some() {
+        let pieces: Vec<String> = st.stack[from..].iter().map(|v| format!("{:?}", v.as_str())).collect();
+        eprintln!("[dbg-concat] n={} from={} pieces={:?}", n, from, pieces);
+    }
     let mut s = String::new();
     for v in &st.stack[from..] {
         s.push_str(v.as_str());
@@ -3475,7 +3483,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             // A nested eval of bracket text nests native frames without a
             // proc call: one level of the nesting budget.
             interp.enter_nested()?;
-            let nested = interp.eval(script.as_str());
+            let nested = interp.eval_bracket(script.as_str());
             interp.leave_nested();
             match nested {
                 Ok(v) => st.stack.push(v),
@@ -3807,7 +3815,8 @@ fn dispatch_site(
                 Some(super::ResolvedCmd::Builtin(f)) => {
                     // dispatch_values' prologue + dispatch_call's builtin
                     // arm, verbatim: fresh error state, depth bracket,
-                    // wrong-#-args post-fill.
+                    // wrong-#-args post-fill. eval/uplevel 豁免（脚本层
+                    // 由 eval_depth 计，见 dispatch_counts_level）。
                     interp.err_code_raised = false;
                     interp.call_depth += 1;
                     let r = f(interp, &st.scratch);

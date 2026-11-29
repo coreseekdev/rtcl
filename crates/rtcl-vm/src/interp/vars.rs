@@ -4117,6 +4117,10 @@ impl Interp {
     /// 点，ts 单元缺席时直读 :: 表）。
     pub(crate) fn read_var_scalar_top(&self, name: &str) -> Option<&Value> {
         crate::interp::dbgtrace::event("read_top", name);
+        self.read_var_scalar_top_inner(name)
+    }
+
+    fn read_var_scalar_top_inner(&self, name: &str) -> Option<&Value> {
         if name.contains('(')
             || self.n_trace_hosts != 0
             || !self.dead_flat.is_empty()

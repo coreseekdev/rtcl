@@ -864,7 +864,17 @@ impl Interp {
     /// eval 深度同 [`Interp::eval_commands`] 占位（嵌套 eval 不得触发
     /// C1 顶层 slot 编译门）；调用方语境深度已 ≥1 时数值不变，仅对
     /// 嵌套在无占位语境（jit 重分派直链）的同款裸调形态兜底。
-    pub(crate) fn eval_commands_from(
+    /// 步骤 6c（D 面）：epoch 放弃余段的字节码余段器——从第 `k` 个命
+    /// 令起逐命令走编译门（当前世界取形：遮蔽面/trace_mode/no_fuse，
+    /// epoch 戳当前代）。替代树余段（`eval_commands_from`，随本批删
+    /// 除）。语境保持：
+    /// - proc 信号（in_locals_unit）经 6b 的 `lexical_ctx` 机制继承
+    ///   （分派构造 frameless 面 + in_locals_unit 真值）；
+    /// - 单元 source 全量保留（site 跨度绝对，行号不变）；
+    /// - break/continue/return 经 `?` 沿 exec_inner 旧传播路径（loop
+    ///   栈纪律与树余段一致）；
+    /// - 重进入点仍只支持命令边界（命令中段 bump 维持记录分歧）。
+    pub(crate) fn eval_command_units_from(
         &mut self,
         unit: &rtcl_parser::ScriptUnit,
         k: usize,
@@ -873,20 +883,30 @@ impl Interp {
         if saved_depth == 0 {
             self.eval_depth = 1;
         }
-        let r = self.eval_commands_from_inner(unit, k);
+        let r = self.eval_command_units_from_inner(unit, k);
         self.eval_depth = saved_depth;
         r
     }
 
-    fn eval_commands_from_inner(
+    fn eval_command_units_from_inner(
         &mut self,
         unit: &rtcl_parser::ScriptUnit,
         k: usize,
     ) -> Result<Value> {
+        let inherit_locals = self.in_locals_unit;
         let mut result = Value::empty();
         let from = k.min(unit.commands.len());
         for cmd in &unit.commands[from..] {
-            result = self.eval_command(unit, cmd)?;
+            let single = rtcl_parser::ScriptUnit {
+                source: Rc::clone(&unit.source),
+                commands: vec![cmd.clone()],
+            };
+            let mut code = Self::compile_eval_unit(self, &single.source, &single.commands);
+            if inherit_locals {
+                code.lexical_ctx = true;
+                code.foreach_infos_set_frameless();
+            }
+            result = super::vm_exec::exec_bytecode(self, &Rc::new(code))?;
         }
         self.result = result.clone();
         Ok(result)

@@ -1423,7 +1423,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                     // registered after the bump nor honours an alias.
                     interp.top_flush();
                     interp.top_slots = None;
-                    break interp.eval_commands_from(&unit, cmd_idx)?;
+                    break interp.eval_command_units_from(&unit, cmd_idx)?;
                 }
             }
         }
@@ -5059,7 +5059,7 @@ impl Interp {
         if next >= unit.commands.len() {
             return Some((false, Ok(crate::value::Value::empty())));
         }
-        Some((true, self.eval_commands_from(&unit, next)))
+        Some((true, self.eval_command_units_from(&unit, next)))
     }
 }
 

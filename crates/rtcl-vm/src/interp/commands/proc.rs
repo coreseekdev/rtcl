@@ -1036,6 +1036,15 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
+        // Frame 元素链接同面（in-proc `upvar 0 b(k) y`：upvar 0 = 当前
+        // 层，链接落 Frame 域——base 数组化此前只盖 Global 面，tclsh
+        // 安装即建基：info exists b=1 + info locals 列 b）。
+        if let UpvarLink::Frame { frame_index, var_name } = &link {
+            if let Some(paren) = super::super::util::find_paren(var_name) {
+                let base = var_name[..paren].to_string();
+                interp.mark_frame_array_base(*frame_index, &base);
+            }
+        }
         // The linked name is in the proc's variable table (tclsh `info
         // vars` lists it): mirror the current value of the ULTIMATE
         // target when one exists; reads/writes still go through the

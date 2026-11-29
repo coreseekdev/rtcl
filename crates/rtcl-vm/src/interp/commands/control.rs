@@ -1443,6 +1443,29 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 /// try body ?on code varList script? ... ?finally script?
+/// try on 子句的 completion code 词校验（tclsh 9.1 TclCompileTryCmd
+/// 钉形）：合法 = ok/error/return/break/continue 或整数字符串；其余
+/// （含 rtcl 旧发明通配 `*`、braced 列表词）报
+/// `bad completion code "<spec>": must be ok, error, return, break,
+/// continue, or an integer`。整个词是单个 spec——braced 列表不拆。
+fn validate_completion_code(spec: &str) -> Result<()> {
+    match spec {
+        "ok" | "error" | "return" | "break" | "continue" => Ok(()),
+        s => {
+            if s.parse::<i32>().is_ok() {
+                return Ok(());
+            }
+            Err(Error::runtime(
+                format!(
+                    "bad completion code \"{}\": must be ok, error, return, break, continue, or an integer",
+                    s
+                ),
+                crate::error::ErrorCode::Generic,
+            ))
+        }
+    }
+}
+
 pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
@@ -1451,6 +1474,47 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             args.len(),
             "body ?handler ...? ?finally script?",
         ));
+    }
+
+    // tclsh 在体执行前校验全部 on 子句的 completion code 词（编译期
+    // TclCompileTryCmd 前置钉形：`try {puts RAN; error x} on err {} {}`
+    // 不打 RAN，直接报 bad completion code）。步进形状与下方 handler
+    // 循环同构（on=4/trap=4/finally=2，未知词 = bad handler type）。
+    let mut pre = 2;
+    while pre < args.len() {
+        match args[pre].as_str() {
+            "on" => {
+                if pre + 3 >= args.len() {
+                    return Err(Error::wrong_args_msg(
+                        "wrong # args to on clause: must be \"... on code variableList script\"",
+                    ));
+                }
+                validate_completion_code(args[pre + 1].as_str())?;
+                pre += 4;
+            }
+            "trap" => {
+                if pre + 3 >= args.len() {
+                    return Err(Error::wrong_args_msg(
+                        "wrong # args to trap clause: must be \"... trap pattern variableList script\"",
+                    ));
+                }
+                pre += 4;
+            }
+            "finally" => {
+                if pre + 1 >= args.len() {
+                    return Err(Error::wrong_args_msg(
+                        "wrong # args to finally clause: must be \"... finally script\"",
+                    ));
+                }
+                pre += 2;
+            }
+            kw => {
+                return Err(Error::runtime(
+                    format!("bad handler type \"{}\": must be finally, on, or trap", kw),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+        }
     }
 
     // Execute the body
@@ -1510,14 +1574,13 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let var_list = args[i + 2].as_str();
                 let handler_body = args[i + 3].as_str();
 
-                // Parse the code spec
+                // Parse the code spec（前置校验已过——此处必为合法词）。
                 let match_code = match code_spec {
                     "ok" => 0,
                     "error" => 1,
                     "return" => 2,
                     "break" => 3,
                     "continue" => 4,
-                    "*" => -1, // match any
                     s => s.parse::<i32>().unwrap_or(-2),
                 };
 

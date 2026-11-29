@@ -4240,6 +4240,21 @@ impl Interp {
         self.var_exists(name)
     }
 
+    /// 元素形链接目标的 base 数组化（在目标 scope 的 loc 上，幂等）——
+    /// tclsh 的链接安装本身建数组基（`upvar 0 b(k) y` 未写前
+    /// `info exists b`=1 且 info locals 列 b；betest 定谳）。Global 面
+    /// 的 mark_array(base) 既有，此为 Frame 面补口。
+    pub(crate) fn mark_frame_array_base(&mut self, frame_index: usize, base: &str) {
+        let loc = VarLoc::Frame(frame_index, base.to_string());
+        if !self.loc_is_array(&loc) {
+            self.loc_mark_array(&loc);
+        }
+        // 存在锚（标记在席也可能缺锚——链接机制预置标记而无锚，即
+        // d27 前置 betest 的 info exists b=0 面）；mark_array 同款。
+        let base_key = loc.base_name().to_string();
+        self.loc_insert(&loc, base_key, Value::empty());
+    }
+
     /// Force array semantics at `name` (marker + base key) without adding
     /// elements — `array set x {}` on a missing variable still creates it.
     pub(crate) fn mark_array(&mut self, name: &str) -> Result<()> {

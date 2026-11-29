@@ -3389,3 +3389,25 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
 - **门禁**：quick 10 rc=0 + probes 74 既有 + sweep 0 + workspace
   rc=0（-j 1）；stale-binary 防线二次拦截生效（本批源码新于 release
   即拒跑，重建后过）。
+
+## 遗留清欠第一批——try on-code 校验 + baseexists 定谳修复（perf/wave2 @ 本批，2026-11-29，主会话）
+
+- **try on 子句 completion code 校验**（6d 轮发现的分歧）：
+  合法 = ok/error/return/break/continue 或整数字符串，校验**前置**
+  （体不执行——`try {puts RAN; error x} on err {} {}` 不打 RAN，
+  tclsh TclCompileTryCmd 编译期钉形）；rtcl 旧发明的通配 `*` 与
+  braced 列表词同属非法（整个词是单个 spec，oracle 不拆列表——
+  `on {error break}` 报 bad completion code "error break"）。
+  旧面 unwrap_or(-2) 静默当 no-match。新增探针
+  judge/probes/try_oncode.tcl（7 形 tclsh9.1 逐字节）。
+- **baseexists 定谳修复**（D1-3/D1-4 两轮挂账的
+  `upvar 0 b(k) y; set y 7; info exists b` 面）：钉形拆解——
+  upvar 0 = **当前层**（非 caller 层）；**链接安装本身即建数组基**
+  （未写前 `info exists b`=1 且 info locals 列 b；返回后随帧消亡
+  top=0）。根因：Frame 元素链接安装时 base 标记已由链接机制预置但
+  **缺存在锚**（base_key 空条目）——info exists/info locals 均看
+  不到。修：cmd_upvar Frame 元素臂 + mark_frame_array_base（标记 +
+  锚，幂等）；Global 面 mark_array 既有不动。
+- **门禁**：judge 95/95、crash-gate 129/129、probes 74 既有 + 新
+  try_oncode 过、sweep 0、workspace rc=0、corpus 全语料逐字节、
+  f2/f4 绿。

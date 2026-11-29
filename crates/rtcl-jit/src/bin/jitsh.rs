@@ -110,7 +110,7 @@ fn run_command(cmd: &str) {
     // probes/fuzz 的比较路径），-c 保留纯解释器探针面 + RTCL_JIT_
     // ACCEPT 接受性判定。
     let mut interp = Interp::new();
-    let result = match interp.eval_incremental(cmd) {
+    let result = match interp.eval(cmd) {
         Ok(r) => r,
         Err(e) if e.is_exit() => {
             let code = e.message_text().trim().parse::<i32>().unwrap_or(0);

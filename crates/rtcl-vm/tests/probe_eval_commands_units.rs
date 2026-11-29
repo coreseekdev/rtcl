@@ -35,7 +35,7 @@ fn run_vm(script: &str) -> String {
 
 fn run_incremental(script: &str) -> String {
     let mut interp = Interp::new();
-    match interp.eval_incremental(script) {
+    match interp.eval(script) {
         Ok(v) => v.as_str().to_string(),
         Err(e) => format!("<ERR: {}>", e.message_text()),
     }

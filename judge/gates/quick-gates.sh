@@ -6,6 +6,13 @@ mkdir -p target/audit
 tag=$1
 log=target/audit/quick-$tag.log
 : > $log
+# 门禁二进制新鲜度防线：任一 crate 源文件比 release 二进制新 → 拒跑。
+# stale-binary 陷阱两次实证：F2 轮 sweep 跑到 dbg 换入的非标二进制、
+# 6b 轮 crash-gate 跑到旧 release（d27 v12 漏网至 6d 轮才炸）。
+if [ -n "$(find crates -name '*.rs' -newer target/release/rtcl -print -quit 2>/dev/null)" ]; then
+    echo "quick-gates: target/release/rtcl stale (crate sources newer) — cargo build --release first" >&2
+    exit 2
+fi
 run() { local name=$1; shift; local t0=$(date +%s); echo "=== $name" >> $log; "$@" >> $log 2>&1; local rc=$?; echo "=== $name rc=$rc ($(( $(date +%s) - t0 ))s)" >> $log; }
 run judge bash judge/run.sh
 run crash-gate bash judge/crash-gate.sh

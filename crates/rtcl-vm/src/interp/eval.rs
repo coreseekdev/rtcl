@@ -96,58 +96,13 @@ impl Interp {
         self.file_script_armed = true;
     }
 
-    /// Evaluate a script command-by-command, like tclsh's Tcl_EvalEx.
-    ///
-    /// The whole text is *not* parsed up front: a command runs before the
-    /// next one is even looked at, so `source`/`eval`/`uplevel` and the REPL
-    /// execute the prefix and only then report a later syntax error.  Line
-    /// numbers and command spans stay absolute in the original script.
-    ///
-    /// The compile-run path (`rtcl -f`, proc bodies) deliberately keeps the
-    /// whole-script parse: see `run_file`.
-    pub fn eval_incremental(&mut self, script: &str) -> Result<Value> {
-        self.eval_depth += 1;
-        let saved_lexical = self.lexical_body;
-        self.lexical_body = std::mem::take(&mut self.next_eval_lexical);
-        let saved_inl = self.in_locals_unit;
-        self.in_locals_unit = false;
-
-        let source: Rc<str> = Rc::from(script);
-        let mut reader = rtcl_parser::IncrementalScript::new(&source);
-        let mut result = Value::empty();
-        loop {
-            match reader.next_command() {
-                Ok(Some(cmd)) => {
-                    let unit = rtcl_parser::ScriptUnit {
-                        source: Rc::clone(&source),
-                        commands: vec![cmd],
-                    };
-                    match self.eval_commands(&unit) {
-                        Ok(v) => result = v,
-                        Err(e) => {
-                            self.lexical_body = saved_lexical;
-                            self.in_locals_unit = saved_inl;
-                            self.eval_depth -= 1;
-                            return Err(e);
-                        }
-                    }
-                }
-                Ok(None) => break,
-                Err(pe) => {
-                    let e = self.seed_parse_error(&source, &pe);
-                    self.lexical_body = saved_lexical;
-                    self.in_locals_unit = saved_inl;
-                    self.eval_depth -= 1;
-                    return Err(e);
-                }
-            }
-        }
-        self.result = result.clone();
-        self.lexical_body = saved_lexical;
-        self.in_locals_unit = saved_inl;
-        self.eval_depth -= 1;
-        Ok(result)
-    }
+    /// （步骤 6d）原 `eval_incremental` 流式入口退役：全部调用方收敛
+    /// 到 [`Interp::eval`]——整体 parse（缓存命中即快路径，`source` 热
+    /// 路恢复 `-f` 级成本）+ parse 失败时 eval_impl 内的前缀流式（tclsh
+    /// TclEvalEx 语义，泛化到全语境）。文件语境由 arm_file_script +
+    /// eval_impl 的逐单元武装位消费承接（sourced 文件自此真正拿到
+    /// io.rs 注释声明的 file-level 帧——旧 incremental 路径武装位悬空
+    /// 未消费）。
 
     /// 文件语境的整体 parse 失败回落(tclsh TclEvalEx 流式语义):逐条
     /// 执行前缀命令直至 parse 失败点(或前缀中的执行错误),返回该错误。
@@ -159,11 +114,8 @@ impl Interp {
         loop {
             match reader.next_command() {
                 Ok(Some(cmd)) => {
-                    let unit = rtcl_parser::ScriptUnit {
-                        source: Rc::clone(&source),
-                        commands: vec![cmd],
-                    };
-                    if let Err(e) = self.eval_commands(&unit) {
+                    // 步骤 6d：流式逐命令字节码化（前缀语义不变）。
+                    if let Err(e) = self.eval_single_command_unit(&source, &cmd) {
                         // 前缀中的执行错误直接传播(tclsh 同:执行错误
                         // 先于后续任何 parse)。
                         return Some(e);
@@ -223,29 +175,24 @@ impl Interp {
                 let rc = match rtcl_parser::ScriptUnit::parse(script) {
                     Ok(unit) => Rc::new(unit),
                     Err(pe) => {
-                        // 文件语境(tclsh TclEvalEx 流式:parse 到哪执行
-                        // 到哪)整体 parse 失败时,**失败命令之前的前缀
-                        // 已经跑过**——brace 未闭合词吸收到 EOF 的钉形
-                        // (pidx/ix1/globprobe)下 tclsh 前缀语义照跑。
-                        // 逐条执行至失败点再抛同一 parse 错误。编译语境
-                        // (proc 体等整体编译单元)保持原样:编译失败 =
-                        // 定义失败,无前缀概念。
-                        if was_file_armed {
-                            let r = self.eval_prefix_stream(script);
-                            self.lexical_body = saved_lexical;
-                            self.in_locals_unit = saved_inl;
-                            self.in_file_script = saved_file_ctx;
-                            return match r {
-                                Some(e) => Err(e),
-                                // 理论不达(整体 parse 已失败,流式重放
-                                // 应在同一点失败):保底抛原始 parse 错误。
-                                None => Err(self.seed_parse_error(script, &pe)),
-                            };
-                        }
+                        // tclsh TclEvalEx 流式语义：parse 到哪执行到哪——
+                        // 整体 parse 失败时**失败命令之前的前缀已经跑
+                        // 过**（brace 未闭合词吸收到 EOF 的钉形 pidx/
+                        // ix1/globprobe 下前缀语义照跑）。步骤 6d 泛化：
+                        // 全语境前缀流式（原仅文件语境；eval 体/-c 行经
+                        // incremental 的同款流式收敛到此处），逐条执行至
+                        // 失败点再抛同一 parse 错误。文件语境下前缀带文
+                        // 件级帧（in_file_script 已按武装位置位）。
+                        let r = self.eval_prefix_stream(script);
                         self.lexical_body = saved_lexical;
                         self.in_locals_unit = saved_inl;
                         self.in_file_script = saved_file_ctx;
-                        return Err(self.seed_parse_error(script, &pe));
+                        return match r {
+                            Some(e) => Err(e),
+                            // 理论不达(整体 parse 已失败,流式重放应在同
+                            // 一点失败):保底抛原始 parse 错误。
+                            None => Err(self.seed_parse_error(script, &pe)),
+                        };
                     }
                 };
                 // F4 诊断模式：parse_cache/bytecode_cache 存入旁路。
@@ -897,19 +844,31 @@ impl Interp {
         let mut result = Value::empty();
         let from = k.min(unit.commands.len());
         for cmd in &unit.commands[from..] {
-            let single = rtcl_parser::ScriptUnit {
-                source: Rc::clone(&unit.source),
-                commands: vec![cmd.clone()],
-            };
-            let mut code = Self::compile_eval_unit(self, &single.source, &single.commands);
-            if inherit_locals {
-                code.lexical_ctx = true;
-                code.foreach_infos_set_frameless();
-            }
-            result = super::vm_exec::exec_bytecode(self, &Rc::new(code))?;
+            result = self.eval_single_command_unit(&unit.source, cmd)?;
         }
         self.result = result.clone();
         Ok(result)
+    }
+
+    /// 步骤 6d：单命令单元的编译门——incremental/prefix 流式（A 面）
+    /// 与 6c 余段器共用。按当前世界取形（遮蔽/trace_mode/no_fuse，
+    /// epoch 当前代）；proc 信号经 lexical_ctx 继承（in_locals_unit 真
+    /// 值时——A 面入口置假，继承只在 D 面余段发生）。
+    fn eval_single_command_unit(
+        &mut self,
+        source: &Rc<str>,
+        cmd: &rtcl_parser::Command,
+    ) -> Result<Value> {
+        let single = rtcl_parser::ScriptUnit {
+            source: Rc::clone(source),
+            commands: vec![cmd.clone()],
+        };
+        let mut code = Self::compile_eval_unit(self, &single.source, &single.commands);
+        if self.in_locals_unit {
+            code.lexical_ctx = true;
+            code.foreach_infos_set_frameless();
+        }
+        super::vm_exec::exec_bytecode(self, &Rc::new(code))
     }
 
     fn eval_command(&mut self, unit: &rtcl_parser::ScriptUnit, cmd: &Command) -> Result<Value> {
@@ -2403,7 +2362,7 @@ mod incremental_tests {
     fn eval_incremental_runs_prefix_before_later_syntax_error() {
         let mut interp = Interp::new();
         let err = interp
-            .eval_incremental("set x 1\nset y $x\nset z {")
+            .eval("set x 1\nset y $x\nset z {")
             .unwrap_err();
         assert!(matches!(err, Error::Syntax { .. }));
         // The two complete commands ran before the parse error was seen.

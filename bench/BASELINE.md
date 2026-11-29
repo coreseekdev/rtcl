@@ -3302,3 +3302,38 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
 - **F 系列清零**：TREE-FALLBACK 钉回面 F1-F6 全收——树遍历执行器
   进入可删状态（D3 步骤 6：删 eval.rs 树命令执行器与 loops.rs 回退
   体、sweep 比对面改造或退役、C39 递归深度口径按 §3.5 收敛）。
+
+## D3 步骤 6 前三小批——树执行器退役面 A/C/D + 门禁加固（perf/wave2 @ 4e70b84/32eb6a5/efe99b2 + 本批，2026-11-29，主会话）
+
+- **6a 树回落点退役**（4e70b84）：fallback 对 eval 路径不可达定谳
+  （index_overflow 零写点 + opspec 白名单恒真 + assemble 自备解释器
+  不经 eval 门），tf_eval/tf_big 删除。
+- **6b catch 词法体编译面**（32eb6a5）：ByteCode.lexical_ctx——体按
+  非 locals 形编译（名键解活帧），foreach framed 翻转取 PLAIN 面
+  （gen_lmap-4.15 语料钉形），interp.lexical_ctx_unit 信号供分派构
+  造 same_unit 门；eval_lexical_script 树形删除。
+- **6c epoch 放弃余段字节码器**（efe99b2）：eval_command_units_from
+  ——余段逐命令编译门（当前世界取形），proc 信号 lexical_ctx 继承，
+  break/continue 沿 exec_inner 旧传播路径；ens/ens2/ens3 钉形 SAME。
+- **6d 流式入口收敛**（本批）：eval_incremental 退役，source/eval/
+  -c/REPL 全收敛 eval()（整体 parse 缓存命中即快路径）；parse 失败
+  前缀流式泛化到全语境（eval_impl 内，逐命令编译门）。**source 基
+  准**：旧树面 1895-2815µs / 逐命令编译 naive 面 86-102ms（40× 否
+  决）/ 整体门 838-1009µs（**~2.5× 提速**）。sourced 文件自此真正拿
+  到 io.rs 声明的 file-level 帧（旧 incremental 路径武装位悬空）。
+- **6b 缺口追修（d27 v12，本批）**：catch 词法体的 load errorstack
+  命名——lexical_ctx 单元按 compiledLocals 语境取 loadScalar1
+  （canonical loadScalar），LoadVar/数组/Lappend 三处 gate 同修。
+  6b 轮漏网原因：crash-gate 跑到旧 release（stale-binary）——
+  quick-gates 加**新鲜度防线**（crate 源新于 release 二进制即拒跑）。
+- **门禁基建**：rest-gates workspace 改 -j 1 无 cap（共租挤压下
+  -j 2 并行链接 OOM 无 cap 也炸，2026-11-29 实证）；all-gates 删
+  6M cap 旧步；/tmp tmpfs 清理（45G→21G，其他 agent 轮次残骸
+  xfa-*/wb-*/linux-x86/ffroot 族——doctest 链接 Bus error 根因）。
+- **门禁（合并树）**：judge 95/95、crash-gate 128/128（含 d27）、
+  probes 74 既有、sweep 0、rtcl-vm 898/0×2、wasm-lib ✓、五特性 ✓、
+  wasm32 ✓、workspace rc=0（-j 1）、corpus 全语料逐字节、f2/f3/f4
+  验收绿。
+- **剩余**：6e——eval_command 核心 + loops.rs 回退体删除（src 调用
+  面已清零，仅存 tests/probe_eval_commands_units.rs 直呼钉形）+
+  C39 递归口径收敛。

@@ -7,10 +7,11 @@ log=target/audit/rest-$1.log
 : > $log
 run() { local name=$1; shift; local t0=$(date +%s); echo "=== $name" >> $log; "$@" >> $log 2>&1; local rc=$?; echo "=== $name rc=$rc ($(( $(date +%s) - t0 ))s)" >> $log; }
 run sweep bash judge/sweep.sh
-# workspace 测试**不带 ulimit**：tk-demo 的大链接在 6M 上限下必失败
-# （2026-11-26 两次实证）；sweep 的 ulimit 坑同款经验——测试阶段去上限。
-# rc 取 cargo 本尊（管道进 grep 会把 rc 换成 grep 的，链接失败假绿过门
-# 一次），摘要 grep 只做展示。
-run workspace bash -c 'out=$(cargo test --workspace --no-fail-fast -j 2 2>&1); rc=$?; printf "%s\n" "$out" | grep -E "^test result|FAILED|panicked|^error" | grep -v fn_addr_eq | tail -80; exit $rc'
+# workspace 测试**不带 ulimit** + `-j 1`：tk-demo 的大链接在 6M 上限
+# 下必失败（2026-11-26 两次实证）；机器内存受共租挤压时 -j 2 的并行
+# 链接同样 OOM（2026-11-29 实证，Cannot allocate memory 无 cap 也炸）
+# ——串行链接面。rc 取 cargo 本尊（管道进 grep 会把 rc 换成 grep 的，
+# 链接失败假绿过门一次），摘要 grep 只做展示。
+run workspace bash -c 'out=$(cargo test --workspace --no-fail-fast -j 1 2>&1); rc=$?; printf "%s\n" "$out" | grep -E "^test result|FAILED|panicked|^error" | grep -v fn_addr_eq | tail -80; exit $rc'
 echo ALLDONE >> $log
 

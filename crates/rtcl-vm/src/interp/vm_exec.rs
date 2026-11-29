@@ -674,9 +674,11 @@ fn local_slot_of(code: &ByteCode, name: &str) -> Option<usize> {
 }
 
 /// 标量读取失败的 opcode 名：locals 单元查槽位（>=256 → loadScalar），
-/// 名键单元 loadStk。
+/// 名键单元 loadStk。步骤 6b：catch 词法体单元（lexical_ctx，非
+/// locals 编译的名键面）同取 locals 命名——tclsh 的 catch 体是
+/// compiledLocals 语境的内联形状（d27 v12 钉形：oracle loadScalar）。
 fn scalar_load_name(code: &ByteCode, name: &str) -> &'static str {
-    if code.locals_mode {
+    if code.locals_mode || code.lexical_ctx {
         match local_slot_of(code, name) {
             Some(slot) if slot >= 256 => "loadScalar4",
             _ => "loadScalar1",
@@ -728,12 +730,12 @@ fn word_op_inner_hint(code: &ByteCode, op: &OpCode, msg: &str) -> Option<&'stati
                 Some("loadStk")
             } else if array_ref && name == quoted {
                 // 数组元素整体读取失败：locals 单元隐式局部数组槽。
-                if code.locals_mode {
+                if code.locals_mode || code.lexical_ctx {
                     Some(array_load_name(code, name))
                 } else {
                     Some("loadArrayStk")
                 }
-            } else if code.locals_mode {
+            } else if code.locals_mode || code.lexical_ctx {
                 // 普通标量 / 下标变量读取失败。
                 Some(scalar_load_name(code, name))
             } else {

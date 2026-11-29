@@ -298,7 +298,7 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // file-execution context (TclEvalEx per-command semantics — the
     // file-level if/while/for errorInfo frames).
     interp.arm_file_script();
-    let r = interp.eval_incremental(&contents);
+    let r = interp.eval(&contents);
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             // Sourced files unwind through tclsh's `(file "..." line N)`

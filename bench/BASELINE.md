@@ -3337,3 +3337,27 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
 - **剩余**：6e——eval_command 核心 + loops.rs 回退体删除（src 调用
   面已清零，仅存 tests/probe_eval_commands_units.rs 直呼钉形）+
   C39 递归口径收敛。
+
+## D3 步骤 6e——树命令执行器删除 + C39 合一记账（perf/wave2 @ c805961，2026-11-29，主会话）
+
+- **删除**（eval.rs 净 -402 行）：eval_commands/eval_commands_inner/
+  eval_command（树逐命令执行器）+ command_inner_hint 及 hint 助手闭
+  包（word_var_read_hint/load/store/append/incr/lappend/unset_hint
+  _name/target_is_array）。保留：eval_word 族（assemble 栈机解释器
+  面）、dispatch_values 族（共享分派器，26 调用点）、err harness 全
+  族（分派路径共用）、loops.rs 分派构造面（分派命令实现，非树执行
+  器——architect 原文「loops.rs 回退体」按此口径豁免）。
+- **C39 §3.5 合一记账**：call_depth + eval_depth 共享 recursionlimit
+  （tclsh 单一层数语义；call.rs 两门 + eval_impl 入门）。此前纯
+  eval 深套无门（树侧 call_depth 门对 eval 不增层，从未 fire）——
+  深套只能栈溢出（native abort / wasm trap 实例不可用）。新 crash
+  探针 c40_eval_nesting（5000 层 eval 深套 → catchable too many
+  nested evaluations，tclsh9.1 逐字节）。
+- **tests/probe_eval_commands_units.rs**：直呼钉形收敛 eval() 编译
+  门（脚本钉形全保留——C1 语境回归面照钉，harness 换面）。
+- **门禁（合并树）**：judge 95/95、crash-gate 129/129（含新 c40）、
+  probes 74 既有、sweep 0、rtcl-vm 898/0×2、wasm-lib ✓、五特性 ✓、
+  wasm32 ✓、workspace rc=0（-j 1）、corpus 全语料逐字节、
+  f2/f3/f4/f5/f6 验收绿。
+- **单引擎达成**：rtcl = 字节码 VM 单执行器。TREE-FALLBACK 台账全
+  退役（钉回面 F1-F6 + 树执行器本体）。

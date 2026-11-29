@@ -138,7 +138,13 @@ fallback）。**故真实回落面 = F2/F3/F4/F5/F6；F1 已收（D2 宽操作
 ## 对 §3.3 决策的含义
 
 树引擎钉回面 **F1-F6 全收**（F4 已转为 VM 诊断运行方式，不再是钉
-回）。"只留一个引擎"的补齐清单清零——剩 D3 步骤 6：删树遍历执行
-器与 loops.rs 回退体（大批次：eval_command/树命令执行器删除、
-sweep 比对面改造「VM vs VM 诊断」或退役、12 处既有 DIFF 消案逐条
-入 specs/DIVERGENCES.md、C39 递归深度口径按 §3.5 收敛）。
+回）。**D3 步骤 6 已收（2026-11-29，c805961，单引擎达成）**：
+eval_command 树命令执行器删除（eval.rs 净 -402 行，src 调用面零）、
+四面全部收敛（A 流式=eval 整体门+前缀流式字节码化、B 回落点=按请
+求编译、C catch=lexical_ctx 编译面、D 余段=eval_command_units_
+from）、C39 §3.5 合一记账（proc 帧 + eval 层共享 recursionlimit，
+c40 新探针钉深套 eval 的 catchable 面）。sweep 比对面 = 「VM 默认
+vs VM 诊断」（已实作，0 DIFF）。**rtcl 自此为单执行器解释器：字节
+码 VM。** loops.rs 的分派构造面（cmd_while/for/foreach 同_unit 臂）
+保留——它们是分派命令实现而非树执行器（trace 态/不可内联形状仍在
+用）。

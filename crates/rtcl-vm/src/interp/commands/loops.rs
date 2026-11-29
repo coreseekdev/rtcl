@@ -91,7 +91,8 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 体帧），动态体则派发（`("while" body line N)` + invoker 帧）。
     let inline_shape = interp.word_is_plain_literal(1, test)
         && interp.body_would_compile(2, body.as_str());
-    let same_unit = interp.lexical_body && inline_shape;
+    // 步骤 6b：catch 词法体单元内分派的构造同取 frameless 形。
+    let same_unit = (interp.lexical_body || interp.lexical_ctx_unit) && inline_shape;
 
     loop {
         // A1 步数预算：每迭代计一步（回退兜底：即使此内建不被编译为
@@ -167,7 +168,8 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         && interp.body_would_compile(1, start)
         && interp.body_would_compile(3, next.as_str())
         && interp.body_would_compile(4, body.as_str());
-    let same_unit = interp.lexical_body && inline_shape;
+    // 步骤 6b：catch 词法体单元内分派的构造同取 frameless 形。
+    let same_unit = (interp.lexical_body || interp.lexical_ctx_unit) && inline_shape;
 
     if same_unit {
         interp.next_eval_lexical = true;
@@ -266,7 +268,8 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // compiledLocals context): frameless body errors with absolute lines
     // and plain var-write errors.  Only when the invocation is exactly
     // what the compiler would inline.
-    if interp.lexical_body && foreach_inline_shape(interp, args) {
+    // 步骤 6b：catch 词法体单元内分派的 foreach 同取 frameless 形。
+    if (interp.lexical_body || interp.lexical_ctx_unit) && foreach_inline_shape(interp, args) {
         return foreach_lexical(interp, args, LoopKind::Foreach);
     }
 
@@ -321,7 +324,10 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // frame when a loop-variable write fails
                     // (foreach-1.14: `(setting foreach loop variable "a")`),
                     // and installs TCL WRITE VARNAME as ::errorCode.
-                    if interp.err_is_error(&e) {
+                    // 步骤 6b：catch 词法体（lexical_ctx）内联 foreach
+                    // 的 var-write 失败 PLAIN（语料钉形 gen_lmap-4.15：
+                    // proc 体直排=装饰 foreach-1.14，catch 体=plain）。
+                    if interp.err_is_error(&e) && !interp.lexical_ctx_unit {
                         set_error_code(interp, "TCL WRITE VARNAME");
                         if interp.err_info.is_none() {
                             interp.err_info = Some(e.message_text());
@@ -487,7 +493,10 @@ pub(crate) fn foreach_lexical(interp: &mut Interp, args: &[Value], kind: LoopKin
                     // Plain failure: the error propagates to the enclosing
                     // command's ordinary harness frame; only the errorCode
                     // install is ours.
-                    if interp.err_is_error(&e) {
+                    // 步骤 6b：catch 词法体（lexical_ctx）内联 foreach
+                    // 的 var-write 失败 PLAIN（语料钉形 gen_lmap-4.15：
+                    // proc 体直排=装饰 foreach-1.14，catch 体=plain）。
+                    if interp.err_is_error(&e) && !interp.lexical_ctx_unit {
                         set_error_code(interp, "TCL WRITE VARNAME");
                     }
                     return Err(e);

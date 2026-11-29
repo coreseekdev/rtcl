@@ -357,76 +357,40 @@ impl Interp {
     /// compiled dispatched form); the fast path is skipped because a
     /// compiled standalone unit would run its constructs dispatched, the
     /// opposite of what this context means.
-    pub(crate) fn eval_lexical_script(&mut self, script: &str) -> Result<Value> {
-        let saved_lexical = self.lexical_body;
-        self.lexical_body = true;
-        let saved_inl = self.in_locals_unit;
-        self.in_locals_unit = false;
+    /// 步骤 6b（C 面）：catch 词法体的编译形状——tclsh 把 proc 语境的
+    /// braced catch body inline 进外层单元（compiledLocals 语义：构造
+    /// frameless、循环变量写 plain）。旧树形状（lexical_body 信号 +
+    /// 分派构造的 same_unit 仿真）退役为编译面：体按非 locals 形编译
+    /// （名键变量解活帧——作用域与外层 proc 帧一致），while/if/expr
+    /// 恒 inline（frameless），foreach/lmap 分派但经
+    /// `ByteCode.lexical_ctx` → `interp.lexical_ctx_unit` 信号取
+    /// frameless 形；in_locals_unit 继承真值（体内容 see proc
+    /// context——错误帧/slot 语义同外层单元）。parse 走手工解析（体
+    /// 文本稳定，编译每调用一次——lexical_ctx 是语境性状不可进文本键
+    /// 缓存，同文本在 proc/顶层语境需要不同标记；热循环缓存面如需
+    /// 随 body_memo 同族后续批）。
+    pub(crate) fn eval_lexical_unit(&mut self, script: &str) -> Result<Value> {
         // 编译语境（tclsh 内联 catch 体）：文件级逐命令帧不适用。
         let saved_file_ctx = self.in_file_script;
         self.in_file_script = false;
-        const PARSE_CACHE_MAX: usize = 1024;
-        // D2 第二步：大单元门（F5）从 256KB 提到 1MiB（256KB 是 C55 的
-        // 触发门：big-unit 12000-loop ≈ 528KB 单元整段落树），env
-        // `RTCL_PARSE_CACHE_MAX_SCRIPT` 可配（字节）。F1 的 u16 操作数
-        // 上限已由宽操作数关闭；F5 落地后超门单元按请求编译，这里只剩
-        // 「是否进缓存」的语义。
-        let parse_cache_max_script = parse_cache_max_script();
-        // F4 诊断模式：parse_cache 查取旁路——每 eval 重新 parse。
-        let cached = if super::vm_exec::vm_diag_mode() {
-            None
-        } else {
-            self.parse_cache.get(script).cloned()
-        };
-        let unit = match cached {
-            Some(rc) => rc,
-            None => {
-                let rc = match rtcl_parser::ScriptUnit::parse(script) {
-                    Ok(unit) => Rc::new(unit),
-                    Err(pe) => {
-                        self.lexical_body = saved_lexical;
-                        self.in_locals_unit = saved_inl;
-                        self.in_file_script = saved_file_ctx;
-                        return Err(self.seed_parse_error(script, &pe));
-                    }
-                };
-                // F4 诊断模式：parse_cache/bytecode_cache 存入旁路。
-                if script.len() <= parse_cache_max_script && !super::vm_exec::vm_diag_mode() {
-                    let parse_cost = script.len().saturating_mul(2) + 128;
-                    if self.parse_cache.len() >= PARSE_CACHE_MAX
-                        || self.parse_cache_bytes + parse_cost > PARSE_CACHE_BYTE_BUDGET
-                    {
-                        self.clear_compile_caches();
-                    }
-                    self.parse_cache.insert(Rc::clone(&rc.source), Rc::clone(&rc));
-                    self.parse_cache_bytes += parse_cost;
-                    // F2：trace_mode 按当前世界取形。本产物 epoch 戳 0，
-                    // trace 世界（epoch ≥ 1，add 必 bump）过消费门即被
-                    // compile_eval_unit 重编译取代——此处取形只是纵深。
-                    let code = Rc::new(Compiler::compile_unit(
-                        Rc::clone(&rc.source),
-                        &rc.commands,
-                        !self.exec_traces.is_empty(),
-                    ));
-                    let byte_cost = code.estimated_heap_size();
-                    if self.bytecode_cache_bytes + byte_cost
-                        > BYTECODE_CACHE_BYTE_BUDGET
-                    {
-                        // Clears the parse entry inserted above with the
-                        // rest of the family; `rc` keeps this call alive.
-                        self.clear_compile_caches();
-                    }
-                    self.const_pool_insert(&code);
-                    self.bytecode_cache.insert(Rc::clone(&rc.source), code);
-                    self.bytecode_cache_bytes += byte_cost;
-                }
-                rc
+        self.eval_depth += 1;
+        let unit = match rtcl_parser::ScriptUnit::parse(script) {
+            Ok(unit) => unit,
+            Err(pe) => {
+                self.in_file_script = saved_file_ctx;
+                self.eval_depth -= 1;
+                return Err(self.seed_parse_error(script, &pe));
             }
         };
-        let r = self.eval_commands(&unit);
-        self.lexical_body = saved_lexical;
-        self.in_locals_unit = saved_inl;
+        let mut code = Self::compile_eval_unit(self, &unit.source, &unit.commands);
+        code.lexical_ctx = true;
+        // 体单元 = tclsh 内联 catch 体语义：foreach var-write PLAIN
+        // （frameless，语料 gen_lmap-4.15 + vm_exec 钉形测试同面）——
+        // 编译期 framed 按分派语境置真，此处翻转。
+        code.foreach_infos_set_frameless();
+        let r = super::vm_exec::exec_bytecode(self, &Rc::new(code));
         self.in_file_script = saved_file_ctx;
+        self.eval_depth -= 1;
         r
     }
 

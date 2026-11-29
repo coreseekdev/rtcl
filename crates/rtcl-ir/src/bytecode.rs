@@ -273,6 +273,12 @@ pub struct ByteCode {
     /// later `proc set {...}` in any namespace must send the body back
     /// to the dynamically-resolving tree-walk (namespace-41.1).
     pub epoch: u64,
+    /// 步骤 6b（C 面）：catch 词法体单元标记——exec 时 in_locals_unit
+    /// 置真 + `interp.lexical_ctx_unit` 信号供循环族 same_unit 门读
+    /// （编译等价 tclsh 的 catch 体 inline 语义：体内容按非 locals 形
+    /// 编译（名键变量解活帧），构造内联（while/if 恒 inline），
+    /// foreach 分派但读 lexical_ctx_unit 取 frameless 形）。
+    pub lexical_ctx: bool,
     /// Process-unique identity of this compiled unit.  A fresh value is
     /// assigned on every construction/clone, so JIT cache keys can
     /// distinguish a freed unit's reused allocation from a new unit
@@ -300,6 +306,7 @@ impl Default for ByteCode {
             sites: Vec::new(),
             source: Rc::from(""),
             fallback: false,
+            lexical_ctx: false,
             params_aligned: None,
             toplevel_slots: false,
             locals_mode: false,
@@ -326,6 +333,7 @@ impl Clone for ByteCode {
             sites: self.sites.clone(),
             source: Rc::clone(&self.source),
             fallback: self.fallback,
+            lexical_ctx: self.lexical_ctx,
             params_aligned: self.params_aligned,
             toplevel_slots: self.toplevel_slots,
             locals_mode: self.locals_mode,
@@ -587,6 +595,14 @@ impl ByteCode {
     /// Look up a foreach/lmap shape by index.
     pub fn foreach_info_len(&self) -> u32 {
         self.foreach_infos.len() as u32
+    }
+
+    /// 步骤 6b（C 面）：catch 词法体单元的 frameless 翻转——体单元
+    /// foreach var-write PLAIN（gen_lmap-4.15 / vm_exec 钉形同面）。
+    pub fn foreach_infos_set_frameless(&mut self) {
+        for fi in &mut self.foreach_infos {
+            fi.framed = false;
+        }
     }
 
     pub fn foreach_info(&self, idx: u32) -> Option<&ForeachInfo> {

@@ -860,6 +860,11 @@ pub struct Interp {
     /// `> 0` while an execution-trace callback itself is running (its inner
     /// commands do not re-trigger step traces — tclsh suppresses them).
     pub(crate) exec_step_running: u32,
+    /// 步骤 6b（C 面）：当前单元是 catch 词法体（ByteCode.lexical_ctx
+    /// 置位）——循环族分派 reader 的 same_unit 门据此取 frameless 形
+    /// （编译等价 tclsh 的 catch 体 inline 语义）。exec_bytecode 按
+    /// 单元建立/恢复。
+    pub(crate) lexical_ctx_unit: bool,
     /// Shadow epoch for compiled proc bodies: bumped whenever a command
     /// whose *leaf* name matches one of the inline-folded Tier1 commands
     /// (`set`, `if`, `while`, `for`, `expr`, `incr`, `return`, `exit`,
@@ -1230,6 +1235,7 @@ impl Interp {
             exec_trace_ids: 0,
             exec_step_stack: Vec::new(),
             exec_step_running: 0,
+            lexical_ctx_unit: false,
             tier1_epoch: 0,
             flat_aliases: Vec::new(),
             dead_flat: Vec::new(),

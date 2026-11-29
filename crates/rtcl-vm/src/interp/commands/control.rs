@@ -128,7 +128,8 @@ pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let inline_shape = if_inline_body_indices(interp, args).is_some_and(|idxs| {
         idxs.iter().all(|&bi| interp.body_would_compile(bi, args[bi].as_str()))
     });
-    let same_unit = interp.lexical_body && inline_shape;
+    // 步骤 6b：catch 词法体单元内分派的 if 同取 frameless 形。
+    let same_unit = (interp.lexical_body || interp.lexical_ctx_unit) && inline_shape;
 
     let expr = args[1].as_str();
     // 条件语境不做结果规范化（tclsh 的 jumpFalse 转换先行——NaN 条件
@@ -972,7 +973,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let same_unit = (interp.lexical_body || interp.in_locals_unit)
         && interp.body_would_compile(1, script);
     let caught = if same_unit {
-        interp.eval_lexical_script(script)
+        interp.eval_lexical_unit(script)
     } else {
         interp.eval(script)
     };

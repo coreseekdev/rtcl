@@ -783,7 +783,10 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // The compiled shape — identical gates to foreach (tclsh compiles both
     // the same way inside proc bodies): frameless body errors, plain
     // var-writes, results collected.
-    if interp.lexical_body && super::loops::foreach_inline_shape(interp, args) {
+    // 步骤 6b：catch 词法体单元内分派的 lmap 同取 frameless 形。
+    if (interp.lexical_body || interp.lexical_ctx_unit)
+        && super::loops::foreach_inline_shape(interp, args)
+    {
         return super::loops::foreach_lexical(interp, args, super::loops::LoopKind::Lmap);
     }
 
@@ -883,7 +886,10 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Same compiled-shape gate as foreach/lmap (tclsh compiles lfilter
     // inside proc bodies the same way — TclCompileLfilterCmd).
-    if interp.lexical_body && super::loops::foreach_inline_shape(interp, args) {
+    // 步骤 6b：catch 词法体单元内分派的 lfilter 同取 frameless 形。
+    if (interp.lexical_body || interp.lexical_ctx_unit)
+        && super::loops::foreach_inline_shape(interp, args)
+    {
         return super::loops::foreach_lexical(interp, args, super::loops::LoopKind::Lfilter);
     }
 

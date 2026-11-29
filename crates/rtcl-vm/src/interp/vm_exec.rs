@@ -1181,11 +1181,16 @@ fn exec_bytecode_with(
     // is where the compiler inlines braced catch bodies, so DynCall'd
     // commands inside it must see the proc context.  Non-locals units
     // (eval'd texts) clear it — their contents are fresh non-proc
-    // contexts exactly like a tree-walked eval.
+    // contexts exactly like a tree-walked eval.  步骤 6b：catch 词法
+    // 体单元（lexical_ctx）例外——内容是 proc 语境的编译体（名键变
+    // 量解活帧），in_locals_unit 继承真值。
     let saved_inl = interp.in_locals_unit;
     // 顶层 slot 单元：非 proc 语境（catch 内联/信号语义与 proc 区分
     // ——tclsh 顶层 catch 保持分派形状）。
-    interp.in_locals_unit = code.locals_mode && !code.toplevel_slots;
+    interp.in_locals_unit = code.lexical_ctx || (code.locals_mode && !code.toplevel_slots);
+    // C 面信号：循环族分派 reader 的 same_unit 门（frameless 形）。
+    let saved_lctx = interp.lexical_ctx_unit;
+    interp.lexical_ctx_unit = code.lexical_ctx;
     // The unit is one "current script": command-substitution errors inside
     // it defer their enclosing-command frame via err_pending_top, and the
     // site lines are absolute already (entry_offset + site.line).
@@ -1317,6 +1322,7 @@ fn exec_bytecode_with(
     interp.line_offset = entry_offset;
     interp.lexical_body = saved_lexical;
     interp.in_locals_unit = saved_inl;
+    interp.lexical_ctx_unit = saved_lctx;
     r
 }
 

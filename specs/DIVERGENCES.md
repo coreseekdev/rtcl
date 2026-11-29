@@ -2080,8 +2080,10 @@ BASELINE D3 第三批同记）。
 后翻 DIFF（深度口径有意变更——需按新语义重钉）。遗留清欠批的逐名
 DIFF 对比（对照 f4-nofuse 轮 75 → 现行 79）暴露。
 
-**回归一（6c 引入，二分定谳 32eb6a5 净 / efe99b2 现）**：子窗口
-DynCall 结果错位。最小复现（debug 构建确定性 60/60）：
+**回归一（布局依赖 UB 类——构建间非确定，逐提交二分时 6c 点现形但
+归因降级为嫌疑；D4 捆绑结构跨 cell 别名为头号嫌疑）**：子窗口
+DynCall 结果错位 + 字节/计数分裂读。最小复现（当前 release/debug
+二进制均确定性复现）：
 
 ```tcl
 proc t {label script} { set r2 [uplevel 1 $script]; puts "r2=<$r2>" }
@@ -2100,9 +2102,13 @@ eval_tagged 结果正确（空）——**损坏发生在 dispatch 结果回填�
 本单元余段 → 6c 的 eval_command_units_from 逐命令编译世界）。连带面：
 string length $r2 = 0（22 字符值读出长度 0——D4 捆绑字/计数结构的
 陈旧计数读路径分裂，或同根源的第二层）。
-**修复方向**：eval_single_command_unit 世界的子窗口暂存/结果回填
-槽位审计（SubMark/SubEnd + DynCall 的 scratch 索引）；连带审计 D4
-计数的置无效清单在该写路径的覆盖。
+**修复方向（已备齐的调试材料）**：①同源码不同构建表现不同
+（p9g 逐提交二分：6b 构建净/6c 构建坏，但 crates 无差的相邻提交也
+翻转——布局依赖实锤）；②值分裂读实锤：`puts $r2` 渲染脚本文本而
+`string length $r2` 同时返回 0——两次同命令内读取解析到不同 cell，
+字节/计数捆绑结构（D4）跨 cell 别名/陈旧计数为头号嫌疑；③子窗口
+DynCall 结果回填的 scratch 索引审计并行。审计入口：value.rs 的
+D4 捆绑结构 + cell 复用路径（frame vt insert / 池归还清面）。
 
 **回归二（6e 有意变更的钉形滞后）**：c39_recursion_forms 钉的是
 B1 旧口径（调用深度与求值嵌套分开记账的边界数）；步骤 6e 按 §3.5

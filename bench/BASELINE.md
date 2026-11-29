@@ -3411,3 +3411,16 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
 - **门禁**：judge 95/95、crash-gate 129/129、probes 74 既有 + 新
   try_oncode 过、sweep 0、workspace rc=0、corpus 全语料逐字节、
   f2/f4 绿。
+
+## D4 字符长度缓存——台账补录（落地 468742a/369276d @ 2026-11-27，本轮复测 2026-11-29，主会话）
+
+- **落地内容**（468742a，子代理施工，本轮补录台账）：Value 字节与
+  计数捆绑单一结构（惰性 char_len）——string_cmds.rs 168 行改写 +
+  value.rs +189 行；探针 charlen91.tcl（190 行，oracle 钉形）+
+  bench/scripts/d4_charlen_bench.{sh,tcl}。
+- **本轮复测**（d4_charlen_bench，tclsh9.1 对照）：last-hit-uni
+  510µs(oracle) vs 1073µs(rtcl) = **2.1×——T7 后 11.16× 的余量项达
+  标**（验收红线 3×）；len-uni/idx-mid-uni/chain-append 面齐跑，
+  增量维护成本有界。P15 的 string last 余量项就此退役。
+- **勘误**：TODO 遗留清单原将 D4/D5 登记为待办——两者均已落地
+  （D5 = task/bigint @ f7a3241 在案），系陈旧错账，TODO.md 已订正。

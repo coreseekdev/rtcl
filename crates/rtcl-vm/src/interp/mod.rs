@@ -803,6 +803,16 @@ pub struct Interp {
     /// （tclsh 基本语义：basic-15.3——同名 `proc p` 重建后 ns 以新空
     /// 表归位，exists=1；不同名新建命令只在体帧内可解析、随体消亡）。
     pub(crate) ns_resurrect_cmds: HashMap<String, std::collections::HashSet<String>>,
+    /// D-2 residual (oracle pins 2026-11-29): namespaces REBUILT under a
+    /// self-deleted (zombie) namespace during its eval body —
+    /// `(zombie qualified, created qualified)` in creation order.  The
+    /// zombie's own `namespace eval` frame exit drops the created
+    /// registrations and sweeps like the not-rebuilt case (tclsh: the
+    /// rebuilt tree dies with the zombie at frame exit —
+    /// `namespace eval d {namespace delete [namespace current];
+    /// namespace eval d {...}}` leaves NO `d` behind).  An ABS-path
+    /// rebuild (`namespace eval ::d`) parents at the root and survives.
+    pub(crate) ns_zombie_children: Vec<(String, String)>,
     /// Var flat keys inside the pending-unset window of a teardown (tclsh
     /// UnsetVarStruct's "in-table but undefined" step): reads and `info vars`
     /// miss them, `namespace which -variable` still resolves them (the Var
@@ -1329,6 +1339,7 @@ impl Interp {
             },
             ns_dying: std::collections::HashSet::new(),
             ns_resurrect_cmds: HashMap::new(),
+            ns_zombie_children: Vec::new(),
             var_nuke_pending: std::collections::HashSet::new(),
             import_aliases: HashMap::new(),
             ns_unknown: HashMap::new(),

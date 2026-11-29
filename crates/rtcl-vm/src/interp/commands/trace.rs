@@ -333,6 +333,12 @@ impl Interp {
     /// registered (tclsh 8.6.17 dual-probed: leave handler error →
     /// `catch {foo}` = LE, record count 1 — D-39③; the former
     /// discard+auto-remove read of traceCmd.c was wrong).
+    /// Returns `Some(result)` for leave-style ops: the result argument the
+    /// NEXT callback in the sequence must see (tclsh 9.1: each leave/
+    /// leavestep callback's normal return feeds forward as the next
+    /// callback's `result` argument — D-39 精化项 chaining pin; the
+    /// traced command's own outcome is NOT replaced). `None` for enter-
+    /// style ops or when no live record fired.
     fn exec_fire_ids(
         &mut self,
         key: &str,
@@ -340,21 +346,23 @@ impl Interp {
         cmdtext: &str,
         op: &str,
         extra: &[&str],
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let records: Vec<(u64, String)> = match self.exec_traces.get(key) {
             Some(v) => v
                 .iter()
                 .filter(|t| ids.contains(&t.id) && t.ops.iter().any(|o| o == op))
                 .map(|t| (t.id, t.script.clone()))
                 .collect(),
-            None => return Ok(()),
+            None => return Ok(None),
         };
         let q = |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
+        let chaining = op == "leave" || op == "leavestep";
+        let mut extra: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
         // exec trace 触发序（2026-11-05 文件模式实测矩阵）：enter/
         // enterstep = 最新先（B A），leave/leavestep = 注册序最旧先
         // （A B——trace-34.2 自洽所需，bar 先跑才能摘掉 soom）。与
         // 变量 trace 的统一 latest-first 不同。
-        let ordered = if op == "leave" || op == "leavestep" {
+        let ordered = if chaining {
             records
         } else {
             records.into_iter().rev().collect()
@@ -372,7 +380,7 @@ impl Interp {
                 break;
             }
             let mut cmd = format!("{} {}", script, q(cmdtext));
-            for e in extra {
+            for e in &extra {
                 cmd.push(' ');
                 cmd.push_str(&q(e));
             }
@@ -381,11 +389,20 @@ impl Interp {
             self.exec_step_running += 1;
             let r = self.eval_isolated(&cmd);
             self.exec_step_running -= 1;
-            if let Err(e) = r {
-                return Err(e);
+            match r {
+                Err(e) => return Err(e),
+                // D-39 精化项（2026-11-29 oracle 钉形）：leave/leavestep
+                // 回调的正常返回**链式进位**——成为序列中下一个回调的
+                // `result` 实参（同键注册序批内 + 跨键批间皆然）；code
+                // 实参不变；被追踪命令自身的终结果不替换（`[foo]` 仍是
+                // 原结果）。enter/enterstep 的返回照旧丢弃。
+                Ok(v) if chaining && !extra.is_empty() => {
+                    extra[1] = v.as_str().to_string();
+                }
+                Ok(_) => {}
             }
         }
-        Ok(())
+        Ok(if chaining { extra.into_iter().nth(1) } else { None })
     }
 
     /// Fire the `enter` execution traces for `key`; the callback's error
@@ -398,7 +415,7 @@ impl Interp {
             Some(v) => v.iter().map(|t| t.id).collect(),
             None => return Ok(()),
         };
-        self.exec_fire_ids(key, &ids, cmdtext, "enter", &[])
+        self.exec_fire_ids(key, &ids, cmdtext, "enter", &[]).map(|_| ())
     }
 
     /// Fire the `leave` execution traces for `key`; a handler error
@@ -417,7 +434,11 @@ impl Interp {
             Some(v) => v.iter().map(|t| t.id).collect(),
             None => return Ok(()),
         };
+        // Chaining happens inside the batch; the command's own outcome is
+        // NOT replaced (tclsh 9.1: `[foo]` keeps the original result even
+        // when a leave callback returns one).
         self.exec_fire_ids(key, &ids, cmdtext, "leave", &[code, result])
+            .map(|_| ())
     }
 
     /// Enterstep half of a command about to dispatch inside traced procs'
@@ -457,12 +478,23 @@ impl Interp {
     /// re-added inside the enterstep callback must NOT fire — identity
     /// is the registration, not the tuple).  Handler errors propagate
     /// and replace the command's outcome (D-39③).
+    ///
+    /// Cross-key order + chaining (tclsh 9.1 oracle pins, 2026-11-29):
+    /// keys fire INNERMOST first (positional — `outer` calling traced
+    /// `inner`, body command fires `inner`'s leavestep before `outer`'s,
+    /// regardless of registration order), and each callback's normal
+    /// return feeds the next callback's `result` argument across the
+    /// whole per-command sequence.  Each command's sequence starts fresh
+    /// from that command's own result; the command's outcome itself is
+    /// not replaced.
     pub(crate) fn exec_step_end(&mut self, ctx: &ExecStepCtx, code: &str, result: &str) -> Result<()> {
         if self.exec_step_running > 0 {
             return Ok(());
         }
-        for (key, ids) in &ctx.steps {
-            self.exec_fire_ids(key, ids, &ctx.cmdtext, "leavestep", &[code, result])?;
+        let mut chained: Option<String> = None;
+        for (key, ids) in ctx.steps.iter().rev() {
+            let res: &str = chained.as_deref().unwrap_or(result);
+            chained = self.exec_fire_ids(key, ids, &ctx.cmdtext, "leavestep", &[code, res])?;
         }
         Ok(())
     }
@@ -717,7 +749,10 @@ fn info_exec_trace(
     let mut out: Vec<Value> = Vec::new();
     let key = stored_command_key(interp, name)?;
     if let Some(v) = table.get(&key) {
-        for t in v {
+        // tclsh 9.1 实测（d39_info 钉形 2026-11-29）：execution 的
+        // info 列表 = **最新注册先**（与触发序——leave 族最旧先——
+        // 相互独立）。此前按注册序列表是分歧。
+        for t in v.iter().rev() {
             out.push(Value::from_list(&[
                 Value::from_str(&t.ops.join(" ")),
                 Value::from_str(&t.script),

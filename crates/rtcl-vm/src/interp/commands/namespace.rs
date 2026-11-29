@@ -362,8 +362,46 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let ns_name = args[2].as_str();
     let qualified = qualify(&interp.current_namespace, ns_name);
 
+    // D-2 residual (oracle pins d2_rebuild*, 2026-11-29): a RELATIVE
+    // ns eval whose parent namespace is a dead zombie (self-deleted
+    // inside its own still-active `namespace eval` body) creates the
+    // missing chain UNDER the zombie — tclsh kills that tree with the
+    // zombie at the enclosing frame's exit.  Record the created
+    // registrations; the zombie's own frame exit consumes them.  An
+    // ABS-path eval parents at the root (alive) and survives.
+    let parent_ns = if ns_name.starts_with("::") {
+        "::".to_string()
+    } else {
+        interp.current_namespace.to_string()
+    };
+    let parent_dead = parent_ns != "::" && !interp.namespaces.contains_key(&parent_ns);
+    let mut zombie_chain: Vec<String> = Vec::new();
+    if parent_dead {
+        let mut node = String::new();
+        for part in qualified[2..].split("::") {
+            node.push_str("::");
+            node.push_str(part);
+            zombie_chain.push(node.clone());
+        }
+    }
+
     // Ensure the namespace exists (create it and all ancestors)
     ensure_namespace(interp, &qualified);
+
+    if parent_dead {
+        for node in zombie_chain {
+            if interp.namespaces.contains_key(&node)
+                && !interp
+                    .ns_zombie_children
+                    .iter()
+                    .any(|(_, c)| c == &node)
+            {
+                interp
+                    .ns_zombie_children
+                    .push((parent_ns.clone(), node.clone()));
+            }
+        }
+    }
 
     // Concatenate remaining args into the body
     let body = if args.len() == 4 {
@@ -441,12 +479,25 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // D-2（帧视图）：体中自删 → 死者 ns 名下的 globals 残留 = 体
         // 帧视图，随体消亡（ns_delete 已清 pre-delete 键；此处清
         // post-delete 写入——tclsh sd1-A/E 实证 info globals 无残留）。
-        // 体中重建该 ns 则跳过（重建后的变量合法）。
-        if interp.namespaces.get(&*qualified).is_none() {
+        // 【残差收口 2026-11-29，oracle d2_rebuild* 钉形】体中在死名下
+        // 重建的 ns 树**随僵尸一同消亡**（tclsh：体退出后 exists=0、
+        // 变量/命令全空；abs 路径重建锚根存活，不在此列）——重建登记
+        // 随本帧退出摘除，清扫照跑不跳过。
+        let cmd_prefix = format!("{}::", qualified);
+        let zombie_mine: Vec<String> = if interp.ns_zombie_children.is_empty() {
+            Vec::new()
+        } else {
+            let (mine, rest): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut interp.ns_zombie_children)
+                    .into_iter()
+                    .partition(|(z, _)| z == &*qualified || z.starts_with(&cmd_prefix));
+            interp.ns_zombie_children = rest;
+            mine.into_iter().map(|(_, c)| c).collect()
+        };
+        if interp.namespaces.get(&*qualified).is_none() || !zombie_mine.is_empty() {
             // 垂死窗口的命令残留同规则（oracle n8 tst4：名单外新建命令
             // 只活到体帧退出；复活名单也在此收敛）。
             interp.ns_resurrect_cmds.remove(qualified.as_str());
-            let cmd_prefix = format!("{}::", qualified);
             let dead_cmd_keys: Vec<String> = interp
                 .procs
                 .keys()
@@ -470,6 +521,14 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 键双删，数组位/元素计数随键清理——与旧 globals.keys() 扫
             // 描 + array_globals/elem_counts 清理同构）。
             interp.global_purge_prefix(flat_prefix.as_str());
+            if !zombie_mine.is_empty() {
+                // 重建链登记摘除：僵尸名本身 + 体内在其名下新建的整棵
+                // 子树（ns_order 残项无害——children 按 namespaces 表
+                // 过滤，与 ns_delete inside 臂同口径）。
+                interp.namespaces.retain(|k, _| {
+                    k != &*qualified && !k.starts_with(&cmd_prefix)
+                });
+            }
         }
     }
     if let Err(e) = &result {

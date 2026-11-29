@@ -331,30 +331,18 @@ impl Interp {
                 return r;
             }
         }
-        // F5：大单元直接编译入口——超 parse-cache 门的顶层 eval 不再落
-        // 树：按请求编译（同一形状决策 + 当前遮蔽面 + 当前 epoch 戳），
-        // **绕过 parse-cache 键/存入**（不进 parse_cache/bytecode_cache/
-        // const_pool——单次执行的大单元缓存即驻留税），执行后即弃。其余
-        // 门照旧：fallback 白名单外 / trace / 手动关断仍落树（tf_big）。
-        // F4 诊断模式：小单元经同款按请求入口（编译即弃、unfused 形）。
-        if script.len() > parse_cache_max_script || super::vm_exec::vm_diag_mode() {
-            if super::vm_exec::bytecode_applicable(self) {
-                let code = Self::compile_eval_unit(self, &unit.source, &unit.commands);
-                if !code.fallback {
-                    let r = super::vm_exec::exec_bytecode(self, &Rc::new(code));
-                    self.lexical_body = saved_lexical;
-                    self.in_locals_unit = saved_inl;
-                    self.in_file_script = saved_file_ctx;
-                    return r;
-                }
-            }
-            crate::interp::dbgtrace::event("tf_big", "");
-        }
-        // 树遍历回落点（诊断写点）：走到这里 = 门未过——fallback /
-        // trace / 手动关断（小单元），或大单元按请求编译拒绝（tf_big
-        // 已盖）。常规全字节码面（F3/F5/F6 落地后）零事件。
-        crate::interp::dbgtrace::event("tf_eval", "");
-        let r = self.eval_commands(&unit);
+        // F5/F4/步骤 6a：一切门未中的单元按请求编译执行（同一形状决策
+        // + 当前遮蔽面 + 当前 epoch 戳；大单元绕过 parse-cache 键/存入，
+        // 诊断模式任何单元都到此处即弃）。
+        //
+        // 旧「树遍历回落点」（tf_eval/tf_big）随步骤 6a 退役：D2 宽操
+        // 作数后 index_overflow 零写点、opspec 白名单对编译器产物恒真
+        // （census 钉）、assemble 手组码走自备栈机解释器不经本门——
+        // fallback 对 eval 路径不可达。exec_inner 对全部 op 变体有实
+        // 现，万一未来白名单外的形状出现按字节码执行（单引擎后无树面
+        // 可落）。
+        let code = Self::compile_eval_unit(self, &unit.source, &unit.commands);
+        let r = super::vm_exec::exec_bytecode(self, &Rc::new(code));
         self.lexical_body = saved_lexical;
         self.in_locals_unit = saved_inl;
         self.in_file_script = saved_file_ctx;

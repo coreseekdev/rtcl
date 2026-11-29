@@ -1897,3 +1897,62 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
   （filter 项/unknown 项/owner 词/errorCode）、定义脚本错误帧与多词
   形无帧、create 重名、copy 保留面与 <cloned>、namespace delete 级联、
   析构错误先删后抛。
+
+## 2026-11-29 D3 步骤 6 前置记账——sweep 轴退役 + 12 处 tree-vs-bytecode DIFF 家族消声
+
+**轴切换**（F2 摘钉 ec940a2 + F4 诊断位 c4a2227 后）：sweep 的差分
+双臂原为「字节码（默认） vs 树遍历（--no-bytecode）」，F4 后双臂均
+为字节码 VM（默认 = 缓存+融合；诊断 = 无缓存+编译期 no_fuse）。
+sweep 现输出 **0 DIFF**（历史首次全绿，门禁性质变为缓存/融合失效面
+差分）。原 12 处 tree-vs-bytecode errorInfo 归属 DIFF 家族随之**消
+声**（两臂同引擎后不再呈现；非修复——树引擎侧的行号形状随 D3 步骤
+6 的树删除一并退役）。消案名单（旧 sweep 记录）：
+
+| 家族 | 面差（tree vs bytecode） | 消案性质 |
+|---|---|---|
+| ei_line_attribution | 单元帧行归属 | 轴退役 |
+| expr_bracket_control | 括号控制流 errorInfo | 轴退役 |
+| expr_bracket_errors2 | 同上族 | 轴退役 |
+| expr_bracket_multiline | 同上族 | 轴退役 |
+| incr_window_p25_errline | incr 窗口行号 | 轴退役 |
+| loop_body_err_line | 循环体行帧 | 轴退役 |
+| loop_body_err_line3 | 同上族 | 轴退役 |
+| loop_body_err_line4 | 同上族 | 轴退役 |
+| sub_inline_errors1 | 子括号内联错误帧 | 轴退役 |
+| sub_inline_if_body | if 体帧 | 轴退役 |
+| sub_inline_proc_frames | proc 帧链 | 轴退役 |
+| we5 | 词括号 defer 帧 | 轴退役 |
+
+**同批新定谳（真修复）**：F4 初版以 fused→unfused 展开产物当不融合
+形状，暴露 6 处**真分歧**（捕错循环体的 `("foreach" body line N)`
+帧经展开形泄漏进下一顶层错误——p47/p49/scan_sets_inf/
+scan_validator_edges/sub_inline_semantics/utf_char_classes）。最小
+复现钉形 + bisect 定谳：unfused() 展开形与编译期 no_fuse 形在
+BeginCmd 站点结构上不同形（JIT 面未暴露的潜伏帧卫生缺口）。改编译
+期 `peephole_no_fuse()` 后全收敛。**结论：展开产物不作运行形状**（
+BASELINE D3 第三批同记）。
+
+**步骤 6（删树遍历执行器）四面清单与路线图**（本批 6a 已收第一面）：
+
+- **B 面（eval_impl 树回落点）——已退役（本批）**：D2 宽操作数后
+  `index_overflow` 零写点、opspec 白名单对编译器产物恒真（census
+  钉）、assemble 手组码走自备栈机解释器不经 eval 门——fallback 对
+  eval 路径不可达。tf_eval/tf_big 点删除，eval_impl 尾端无条件按请
+  求编译执行（`bytecode_applicable` 恒真化后无否定面）。
+- **A 面（eval_incremental / eval_prefix_stream——REPL/流式/前缀）**：
+  逐命令树执行 → 逐命令过 eval 门（每命令自己的单元编译）。风险面：
+  in_file_script 帧、C1 顶层 slot 深度、逐命令缓存键。tclsh
+  TclEvalEx 本就逐命令编译——字节码化是向 oracle 靠拢。
+- **C 面（eval_lexical_script——catch 词法体）**：`same_unit` 分臂
+  （proc 语境 + braced 可编译体）走树保留词法信号。字节码等价需
+  foreach/lmap 的 inline 语义——它们只在 locals_mode（proc 体）编
+  译期 inline，eval 单元保持分派。方向：编译期 catch 体 inline 扩面
+  （覆盖 `catch {..} var` 形），运行时残面最小化后删。 intricate，
+  独立小批。
+- **D 面（epoch 放弃余段——vm_exec:1420 + jit_redispatch_after）**：
+  mid-unit bump（trace add/shadow）→ 树余段。单引擎下需重设计：
+  重编译产物按 site span 映射续跑 + loops 栈重建（loop inline 决策
+  随 trace_mode 翻转时旧 inline 循环的剩余迭代无处安放——或改成
+  「余段重新 parse 为命令序列逐命令过 eval 门」= 保留 dispatch 面
+  的最小余段器）。A/C/D 三面收口后，eval_command 核心 + loops.rs
+  回退体方可删除（6e）。

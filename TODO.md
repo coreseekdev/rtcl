@@ -634,3 +634,36 @@ static OPS: [OpInfo; N];               // 唯一真源
 - **通道层**：同步空壳（P1/P9、S32）——缓冲读取 + `poll` 事件循环，
   exec 统一到已有 `poll` 的 `HostExec` 路径。
 
+
+## 遗留清欠总账（2026-11-29 盘点，主会话）
+
+**本日已收**：D3 全链（F2 摘钉/F4 诊断位/步骤 6a-6e——树执行器删除、
+单引擎达成）；try on-code 前置校验（7 形探针 try_oncode.tcl）；
+baseexists（upvar 0 元素链接安装建数组基，Frame 臂 + 存在锚）；
+锁中毒定点免疫化 38 处（不迁 parking_lot 决策入 BASELINE）；wasm 链
+复验（crash-wasm 52/52，gzip 905KB）；门禁加固（stale-binary 防线、
+workspace -j 1）；/tmp tmpfs 清理。
+
+**仍开放的已知项（按类，均为有意识跟踪的待办而非遗忘项）**：
+
+1. **性能挂账**（优化项，需 perf 制导会话，非缺陷）：
+   - gets 循环 2.6×（61 万行 920ms vs tclsh 345ms——每行 Value 装箱
+     面，T6 遗留）。
+   - t7 read-50k +3.6~6.0%（D1-5 起三安静窗一致，零逻辑变化面——
+     布局类，需符号化构建定位）。
+   - frame `info locals` list 段 +12~13%（cycles min 持平——邻居满载
+     污染，挂观察）。
+   - `string last` miss 反超 0.34x（Value 字符长度缓存 D4 的下界
+     证据——随 D4 批）。
+2. **cfg 卫生**：bare `dynmod`（无 rtcl_std，io 关）组合三处未接线
+   （host.rs:530 channel 根路径、introspect.rs:136 / proc.rs:1320
+   interp_cmd 引用）——不在支持矩阵（五特性门/core 轨均含 io），
+   (std,dynmod) 编译过。随 MODULARIZATION 特性矩阵重整一并收。
+3. **语义 OPEN（设计差异/功能缺口，DIVERGENCES.md 在案）**：
+   socket -async 延迟报错、::zlib 压缩实现、socket 命名（sockN vs
+   指针名）、嵌套 eval 的 AST 脚本 yield 冻结、D-39 残差
+   （trace 触发/错误传播缺口）、dict info（hash internals 不可复
+   现）、lmap 体作用域 quirk、D-2 帧视图 vs 表复活。
+4. **大项待办**（各自独立批）：D4 Value 字符长度缓存、D5 num-bigint
+   集成（已授权）、T6 遗留 gets 面、JIT 重启（M3/M2 随
+   TASK-JIT-WASM）、Interp 分解（126 字段 + RAII 上下文）。

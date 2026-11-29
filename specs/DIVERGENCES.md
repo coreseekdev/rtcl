@@ -1956,3 +1956,44 @@ BASELINE D3 第三批同记）。
   「余段重新 parse 为命令序列逐命令过 eval 门」= 保留 dispatch 面
   的最小余段器）。A/C/D 三面收口后，eval_command 核心 + loops.rs
   回退体方可删除（6e）。
+
+## 2026-11-29 新增登记——两处步骤 6 后置回归（遗留清欠探针差分暴露，OPEN 高优先）
+
+**背景**：trv_p9/trv_p10/trv_d11/oo_dbg2 四探针在 step6d2 轮起由 PASS
+翻 DIFF（被「既有 DIFF rc=1」噪音掩盖），c39_recursion_forms 在 6e
+后翻 DIFF（深度口径有意变更——需按新语义重钉）。遗留清欠批的逐名
+DIFF 对比（对照 f4-nofuse 轮 75 → 现行 79）暴露。
+
+**回归一（6c 引入，二分定谳 32eb6a5 净 / efe99b2 现）**：子窗口
+DynCall 结果错位。最小复现（debug 构建确定性 60/60）：
+
+```tcl
+proc t {label script} { set r2 [uplevel 1 $script]; puts "r2=<$r2>" }
+namespace eval ::foo {}
+set ::foo::v 1
+t d1 {namespace delete ::foo}
+# tclsh: r2=<>            （namespace delete 成功，返回空）
+# rtcl : r2=<namespace delete ::foo>   （r2 = 脚本文本！）
+```
+
+插桩链：cmd_uplevel 入口实参正确（script="namespace delete ::foo"）、
+eval_tagged 结果正确（空）——**损坏发生在 dispatch 结果回填段**：
+`set r2 [uplevel …]` 的 set 实参收到了 $script 词的暂存值
+（LoadLocal 的暂存槽）而非子窗口 DynCall 结果。触发前置：proc 体内
+（namespace delete 中途 bump tier1_epoch → BeginCmd 逐 op 检查放弃
+本单元余段 → 6c 的 eval_command_units_from 逐命令编译世界）。连带面：
+string length $r2 = 0（22 字符值读出长度 0——D4 捆绑字/计数结构的
+陈旧计数读路径分裂，或同根源的第二层）。
+**修复方向**：eval_single_command_unit 世界的子窗口暂存/结果回填
+槽位审计（SubMark/SubEnd + DynCall 的 scratch 索引）；连带审计 D4
+计数的置无效清单在该写路径的覆盖。
+
+**回归二（6e 有意变更的钉形滞后）**：c39_recursion_forms 钉的是
+B1 旧口径（调用深度与求值嵌套分开记账的边界数）；步骤 6e 按 §3.5
+合一记账后边界变化——探针期望值需按新口径 + tclsh9.1 复测重钉
+（c40 已钉深套面；本探针的混合递归面待重钉）。
+
+**流程教训（第三次实证）**：既有 DIFF 的 rc=1 会掩盖新增回归——
+门禁的 probes 步骤需**逐名对比**（对照名单固化到文件），不能只看
+rc。本批起对照名单以 /tmp/main-diff.txt 固化流程为准，长期落
+judge/gates/probe-baseline.txt。

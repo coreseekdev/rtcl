@@ -199,7 +199,25 @@ fn utf8_head(buf: &[u8]) -> (usize, Option<usize>) {
 }
 
 fn find_byte(s: &[u8], b: u8) -> Option<usize> {
-    s.iter().position(|&c| c == b)
+    // SWAR（8 字节一步的零检测，broadcast 异或后 strlen 技巧；命中块
+    // 回退逐字节定位保证首现）。热路：line_scan 行界扫描 / 翻译扫描
+    // 的内容段——逐字节 position 循环在 8KB 块面上每行重扫是 gets 钉形
+    // annotate 的第一热点（cmpb/bound/inc 三拍 36/35/24%）。
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let broadcast = u64::from_ne_bytes([b; 8]);
+    let (chunks, rem) = s.as_chunks::<8>();
+    let mut base = 0usize;
+    for &c in chunks {
+        let x = u64::from_le_bytes(c) ^ broadcast;
+        let m = x.wrapping_sub(LO) & !x & HI;
+        if m != 0 {
+            // 借记只穿过零字节：最低标记字节 = 块内首现。
+            return Some(base + (m.trailing_zeros() / 8) as usize);
+        }
+        base += 8;
+    }
+    rem.iter().position(|&c| c == b).map(|k| base + k)
 }
 
 /// 字节编码（binary/ascii/iso8859-1/identity）的字节→字符推入：ASCII
@@ -340,7 +358,13 @@ fn line_scan(s: &[u8], mode: TranslationMode) -> LineScan {
         },
         TranslationMode::Auto => {
             let lf = find_byte(s, b'\n');
-            let cr = find_byte(s, b'\r');
+            // CR 前扫界于首个 LF（LF 更先时，其后的 \r 与首界无关——
+            // 全块扫 \r 在无 CR 数据上每行重扫整块，是 gets 钉形第一
+            // 热点；界判定不变：k < l 才是 CR 界）。
+            let cr = match lf {
+                Some(l) => find_byte(&s[..l], b'\r'),
+                None => find_byte(s, b'\r'),
+            };
             let cr_hit = |k: usize| {
                 if k + 1 < n {
                     LineScan::Hit {
@@ -697,22 +721,51 @@ impl<'a> ChannelReader<'a> {
             if avail.is_empty() {
                 break; // EOF（实现已置 EOF 位）
             }
-            let (valid, bad) = if utf8 { utf8_head(avail) } else { (avail.len(), None) };
-            if valid > 0 {
-                match line_scan(&avail[..valid], mode) {
-                    LineScan::Hit { content, consumed } => {
-                        emit_text(&mut out, &avail[..content], utf8);
+            // 行界先行（原序「先验后扫」的等价重排）：界字节（LF/CR）
+            // 是 ASCII，绝不出现在判废段/不完整尾里（那些字节全 ≥ 0x80），
+            // raw 扫描与「验完再扫」同界。快路径因此只验**行界之前**的
+            // 字节——原序每行对整个剩余块做 from_utf8（8KB 块 64B 行
+            // ≈ 百倍扫描放大），现在每行只验行长。无界（Content）分支
+            // 仍整段验证（每块至多一次）。
+            match line_scan(avail, mode) {
+                LineScan::Hit { content, consumed } => {
+                    if !utf8 {
+                        emit_text(&mut out, &avail[..content], false);
                         self.ch.buf_consume(consumed);
                         saw = true;
                         return Ok(Some(out));
                     }
-                    LineScan::Content { content } => {
-                        if content > 0 {
-                            emit_text(&mut out, &avail[..content], utf8);
-                            self.ch.buf_consume(content);
+                    // 只验行界前的字节。切片把多字节序列截在界上时
+                    // error_len 为 None——界字节是 ASCII，不可能延续
+                    // 序列，整段 [valid..content) 判废（与整段验证同判）。
+                    match std::str::from_utf8(&avail[..content]) {
+                        Ok(_) => {
+                            emit_text(&mut out, &avail[..content], true);
+                            self.ch.buf_consume(consumed);
                             saw = true;
-                            continue; // 片尾悬置 CR 或段尽：补读后重扫
+                            return Ok(Some(out));
                         }
+                        Err(e) => {
+                            let v = e.valid_up_to();
+                            let k = e.error_len().unwrap_or(content - v);
+                            if v > 0 {
+                                // SAFETY: from_utf8 已确认前缀合法。
+                                emit_text(&mut out, &avail[..v], true);
+                            }
+                            // 判废字节：行内容按字节值出字符。
+                            for &b in &avail[v..v + k] {
+                                out.push(b as char);
+                            }
+                            self.ch.buf_consume(v + k);
+                            saw = true;
+                            continue;
+                        }
+                    }
+                }
+                LineScan::Content { content } => {
+                    // 段内无行界：整段验证（每块至多一次，非热面）。
+                    let (valid, bad) = if utf8 { utf8_head(avail) } else { (avail.len(), None) };
+                    if content == 0 {
                         // 片头即悬置 CR：慢路径单步裁决（行界或行内容）。
                         if self.line_slow_step(enc, mode, &mut out, &mut saw)? {
                             break;
@@ -726,30 +779,44 @@ impl<'a> ChannelReader<'a> {
                         }
                         continue;
                     }
-                }
-            }
-            match bad {
-                // 判废字节段：行内容按字节值出字符。
-                Some(k) => {
-                    for &b in &avail[..k] {
-                        out.push(b as char);
+                    // 内容前缀取 raw 扫描长与有效前缀的小者（界外可能是
+                    // 判废段或不完整尾；两者互斥——见上方 Hit 臂注释）。
+                    // 消费统一收尾（avail 借用寿命：先写完 out 再
+                    // buf_consume）。
+                    let emit_n = content.min(valid);
+                    if emit_n > 0 {
+                        emit_text(&mut out, &avail[..emit_n], utf8);
+                        saw = true;
                     }
-                    self.ch.buf_consume(k);
-                    saw = true;
-                }
-                // 不完整多字节尾巴：慢路径单步补读。
-                None if valid == 0 => {
-                    if self.line_slow_step(enc, mode, &mut out, &mut saw)? {
-                        break;
-                    }
-                    // 慢路径可能回推了后视字符（CrLf 孤 \r）——先排空。
-                    while !self.cfg.read_pending.is_empty() {
-                        if self.line_slow_step(enc, mode, &mut out, &mut saw)? {
-                            return Ok(if saw { Some(out) } else { None });
+                    let mut consumed = emit_n;
+                    match bad {
+                        // 判废字节段：行内容按字节值出字符。
+                        Some(k) => {
+                            for &b in &avail[emit_n..emit_n + k] {
+                                out.push(b as char);
+                            }
+                            saw = true;
+                            consumed += k;
                         }
+                        // 不完整多字节尾巴且无内容可收：慢路径单步补读。
+                        None if emit_n == 0 => {
+                            if self.line_slow_step(enc, mode, &mut out, &mut saw)? {
+                                break;
+                            }
+                            // 慢路径可能回推了后视字符（CrLf 孤 \r）——先排空。
+                            while !self.cfg.read_pending.is_empty() {
+                                if self.line_slow_step(enc, mode, &mut out, &mut saw)? {
+                                    return Ok(if saw { Some(out) } else { None });
+                                }
+                            }
+                        }
+                        None => {}
                     }
+                    if consumed > 0 {
+                        self.ch.buf_consume(consumed);
+                    }
+                    continue;
                 }
-                None => unreachable!("valid==len 时不会进入此分支"),
             }
         }
         if !saw {

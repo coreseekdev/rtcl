@@ -3411,3 +3411,37 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
 - **门禁**：judge 95/95、crash-gate 129/129、probes 74 既有 + 新
   try_oncode 过、sweep 0、workspace rc=0、corpus 全语料逐字节、
   f2/f4 绿。
+
+### gets 循环清欠（task/gets-perf @ 0f4e42f 基线 + 本批，2026-11-29）
+- 钉形：61 万行（64B/行 ASCII+行号）`while {[gets $f line] >= 0} { incr n }`。
+  新基准入仓：`bench/scripts/gets_loop.tcl`（引擎无关，脚本内 3 跑取中位 µs）
+  + `gets_loop_bench.sh`（同窗交错双引擎驱动）。
+- **before/after**（三跑中位，同窗交错）：rtcl 755ms → **177ms**；tclsh9.1
+  同窗 ~190ms → **0.92×（反超）**（原 3.6–4.0×；T6 老钉形 2.6×）。
+- **定位（两轮 perf + 探针，画像先行）**：T6 原归因「每行 Value 装箱/set_var」
+  证伪——纯循环+incr 对照探针仅 34ms（56ns/迭代），gets 命令本身吃 ~1.1µs/行。
+  perf annotate 锁死两处：
+  1. `line_scan` Auto 分支 `find_byte(\r)` 逐字节**整块重扫**（cmpb/bound/inc
+     三拍 36/35/24%）——\n 在 64B 命中，\r 在无 CR 数据上每行扫满 8KB 块
+     （O(块)×每行 = O(块²/行)）；
+  2. `utf8_head`（from_utf8）**整段验证**（5.6% + 净化首扫）——先验后扫的
+     顺序使每行付整块验证。
+  修复前第一轮（只修 #2）：755ms → ~750ms（from_utf8 5.6%→0.8% 但主体没动）；
+  第二轮（#1+#2）：755ms → 177ms。残差画像平坦（hash/slot_of/bytecode 各
+  2–8%，读路径 79%→7.3%）。
+- **修复**（channel.rs，语义红线逐字节保住）：
+  1. `line_read` 行界先行——行界字节（LF/CR）是 ASCII，绝不出现在判废段/
+     不完整尾（≥0x80）里，raw 扫描与「先验后扫」同界；快路径只验**行界之前**
+     的字节，截断序列按判废处理（界字节 ASCII 不可能延续序列）；无界
+     （Content）分支维持整段验证（每块至多一次）。
+  2. Auto 分支 CR 前扫界于首个 LF（k < l 才是 CR 界，判定不变）。
+  3. `find_byte` SWAR 化（8 字节一步零检测，命中块回退逐字节定位保证首现；
+     无 unsafe、无新依赖）。
+- **语义验证**：20 fixture（LF/CRLF/CR/混合/EOF 半行/空形/二进制/8KB 边界
+  多字节横跨/截断序列/utf-8 CRLF/大块）× 3 translation 模式，改动前后 rtcl
+  输出逐字节一致；tclsh 侧二进制 fixture 差异为已知 8.6 逐字节 vs 9.1 严格
+  utf-8 的刻意分歧（TODO 对标迁移 encoding 面，非本批引入）。898 rtcl-vm
+  lib tests 全过。
+- **门禁**：judge 95/95、crash-gate、probes 79 DIFF 与基线二进制逐项一致
+  （零新增）、vm-lib/vm-lib-nostd/wasm-lib、check-iofile/-noregexp/-lite/
+  -nospencer、wasm32、sweep、workspace rc=0、f2/f4 绿。

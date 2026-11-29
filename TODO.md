@@ -217,9 +217,13 @@
   插入（IndexMap rehash/alloc，摊销固有）——进一步需下表的 VarMap 键表示层。
 - [x] **rtcl-vm 边界 unfused()**（Round P）：`execute()` 入口展开融合 op
   （与 JIT 同桥）；canonical 集之外的面（lappend 族）维持其既有显式拒绝。
-- [ ] **gets 循环 2.6×（T6 遗留，2026-11-26）**：61 万行 gets 920ms vs
-  tclsh 345ms——快慢路径已同速，瓶颈在每行 Value 装箱/`set_var` 命令层
-  （bench/scripts/channel_read_bench.sh）。
+- [x] **gets 循环 2.6×（T6 遗留，2026-11-26；task/gets-perf 2026-11-29 收）**：
+  原归因「每行 Value 装箱/set_var」**证伪**——画像真头是 `line_scan` Auto 分支
+  `find_byte(\r)` 逐字节整块重扫（annotate 36/35/24% 三拍，8KB 块 64B 行每行
+  重扫整块）+ `utf8_head` 整段验证。修复：行界先行（先扫后验）+ CR 前扫界于
+  首 LF + `find_byte` SWAR 化。61 万行 bench（bench/scripts/gets_loop_bench.sh）
+  rtcl 755ms → **177ms**，tclsh9.1 同窗 ~190ms → **0.92×（反超）**。每行
+  String→Value 装箱/set_var 残差合计 <5%（残差画像已平坦）。
 - [ ] **OO 派发 per-call 字符串面（Round O 画像，oovars 0.69x）**：
   1. prelink 索引预计算：链 memo 构建时把 `(slot_idx, key, name)` 预先算好
      （编译体 locals 已知），每调用安装省去 `resolve_var_link` memo 探测 +
@@ -647,8 +651,8 @@ workspace -j 1）；/tmp tmpfs 清理。
 **仍开放的已知项（按类，均为有意识跟踪的待办而非遗忘项）**：
 
 1. **性能挂账**（优化项，需 perf 制导会话，非缺陷）：
-   - gets 循环 2.6×（61 万行 920ms vs tclsh 345ms——每行 Value 装箱
-     面，T6 遗留）。
+   - ~~gets 循环 2.6×~~（task/gets-perf 2026-11-29 收：line_scan Auto
+     CR 重扫 + utf8_head 整段验证，0.92× 反超，见 bench/BASELINE.md）。
    - t7 read-50k +3.6~6.0%（D1-5 起三安静窗一致，零逻辑变化面——
      布局类，需符号化构建定位）。
    - frame `info locals` list 段 +12~13%（cycles min 持平——邻居满载

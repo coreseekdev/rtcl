@@ -30,6 +30,12 @@ pub mod types;
 pub mod interp;
 #[cfg(feature = "std")]
 pub mod channel;
+// 遗留总账 #2 收口：bare dynmod（dynmod 而无 std）不在支持矩阵——
+// dynmod 的 dlopen 面 std-bound（libloading），下游会以三处互不相干
+// 的 unresolved-import 报错腐烂（host.rs channel 根路径 /
+// introspect+proc 的 interp_cmd 引用）。显式拒绝优于密文报错。
+#[cfg(all(feature = "dynmod", not(feature = "std")))]
+compile_error!("feature \"dynmod\" requires feature \"std\" (its dlopen face is std-bound)");
 pub mod encoding;
 /// 内存有界管道（POSIX pipe/read/write 语义子集）：解释器层的进程组合原语。
 #[cfg(feature = "std")]

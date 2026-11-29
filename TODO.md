@@ -664,6 +664,10 @@ workspace -j 1）；/tmp tmpfs 清理。
    指针名）、嵌套 eval 的 AST 脚本 yield 冻结、D-39 残差
    （trace 触发/错误传播缺口）、dict info（hash internals 不可复
    现）、lmap 体作用域 quirk、D-2 帧视图 vs 表复活。
-4. **大项待办**（各自独立批）：D4 Value 字符长度缓存、D5 num-bigint
-   集成（已授权）、T6 遗留 gets 面、JIT 重启（M3/M2 随
-   TASK-JIT-WASM）、Interp 分解（126 字段 + RAII 上下文）。
+4. **大项**（各自独立批）：T6 遗留 gets 面（子代理批进行中）、JIT
+   重启（M3/M2 随 TASK-JIT-WASM）、Interp 分解（126 字段 + RAII 上
+   下文）。~~D4 字符长度缓存~~（已落地合并 468742a/369276d——本清单
+   原登记为陈旧错账，订正）；~~D5 num-bigint~~（已落地——bignum.rs
+   即 num-bigint 0.4 集成，2**64/30! /1<<100/10**25 六面 oracle 逐字
+   节实测一致，2026-11-29 复验）；string last 下界随 D4 落地，P15
+   基线待复测。

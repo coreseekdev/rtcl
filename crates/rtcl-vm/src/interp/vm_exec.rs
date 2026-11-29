@@ -3911,6 +3911,27 @@ fn dispatch_dynamic(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Err(le) => Err(le),
                 }
             }
+            // D-39 精化项（oracle 钉形 d39_flow*/dbg_trace 28.2，2026-11-29）：
+            // 流程完成也走 leavestep。命令层完成码：**一切 return 命令
+            // 都以 TCL_RETURN(2) 完成**（-code error/ok/3/4/未知码在
+            // proc 边界才转换——`return -code error boom` → `2 boom`、
+            // `return -code 4 cv` → `2 cv` 实测）；result = 返回值文本。
+            // break/continue 命令 = 3/4、空结果（J 钉形）。
+            Err(e) if e.is_return() => {
+                let res = e.message_text().to_string();
+                match interp.exec_step_end(ctx, "2", &res) {
+                    Ok(()) => r,
+                    Err(le) => Err(le),
+                }
+            }
+            Err(e) if e.is_break() => match interp.exec_step_end(ctx, "3", "") {
+                Ok(()) => r,
+                Err(le) => Err(le),
+            },
+            Err(e) if e.is_continue() => match interp.exec_step_end(ctx, "4", "") {
+                Ok(()) => r,
+                Err(le) => Err(le),
+            },
             _ => r,
         },
         None => r,

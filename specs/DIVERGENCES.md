@@ -8,6 +8,77 @@
 > （本节）。条目后括注的
 > spec [D-x] 是规格文件内的 spec-local 编号，以本台账为准。
 
+## 2026-11-29 语义残差批收口——lmap 体作用域复核 + D-2 僵尸重建残差 + D-39 链式/跨键序/流程码 + socket/AST-yield 定性（corpus 95/95 逐字节；探针 +3 全绿）
+
+遗留批四项「钉形→可修则修→不可修定性归档」，oracle =
+`.refer/tcl910/inst/bin/tclsh9.1` 逐字节差分。
+
+1. **lmap 体作用域 quirk（f000137 / BASELINE ~2353）——复核确认关闭，
+   钉形固化**：ce1d9fc 的「复核关闭」实证成立。8 形状（proc 内体读外
+   局部=f000137 原形 / 体写体外可见 / 双变量列表 / 体读全局 / 顶层同
+   层读 / foreach 体包 lmap 读外层迭代变量 / 嵌套 lmap / 体多命令）
+   双端逐字节 SAME。钉形 = judge/probes/lmap_scope.tcl（回归锚：若再
+   现 can't read n 即红）。无修复动作。
+2. **D-2 残差（帧视图 vs 表复活）——真残差，已修**：d72465c 的
+   「体中重建该 ns 则跳过清扫」与 9.1 oracle 翻车——`namespace eval d
+   {namespace delete [namespace current]; namespace eval d {...}}` 体
+   退出后 oracle `namespace exists d`=0（重建树随僵尸消亡），rtcl=1。
+   定位：ns_eval 以 `namespaces.get(qualified).is_none()` 判自删，
+   裸名重建经 ensure_ns_path 复活祖先登记 → 跳过臂误入。修复 =
+   `Interp::ns_zombie_children`（(僵尸名, 新建名) 登记——相对名 ns
+   eval 父不在表中即记；**abs 路径（父=根）锚根存活，oracle 同**），
+   僵尸帧退出摘除重建登记 + 清扫照跑（vars/cmds/resurrect 全套）。
+   proc 调用内重建（定义 ns = 死 ns）同随消亡 ✓；体内重建 ns 体内
+   可见可用（E=1 Q=1）双端一致 ✓。钉形 = judge/probes/
+   ns_zombie_rebuild.tcl。
+3. **D-39 精化项——三处已修，一处定性归档**（详见 D-39 条目）：
+   - **链式进位**（原 OPEN）：leave/leavestep 回调正常返回成为序列
+     下一个回调的 result 实参——exec_fire_ids 改传 Chained（批内 +
+     exec_step_end 跨键批间）；code 实参不变；被追踪命令自身终结果
+     **不替换**（9.1 oracle 实测 `[foo]` 保持原结果——早前 8.6 时代
+     「返回值替换结果」的读法不成立）。
+   - **跨键序**（原未钉测）：leavestep = **位置序最内层先**（注册序
+     无关，oracle 实证）；enterstep 跨键 = 最外层先（原语义不变）。
+   - **流程完成码**：deferred return/break/continue 此前不走
+     leavestep（dispatch_dynamic `_` 臂漏）——补臂：一切 return 命令
+     层完成码 = 2（TCL_RETURN，-code error/0/3/4/7 都在 proc 边界才
+     转换——`return -code 4 cv` → `2 cv` 实测），result = 返回值文
+     本；break/continue = 3/4 空结果。
+   - **trace info execution** = 最新注册先（原注册序列表是分歧）。
+   - **定性归档（不动代码）**：enter 回调报错中断命令后，oracle 的
+     追踪栈残留**幻影态**——其后每条命令（含顶层任意命令，动态范围
+     外）永久触发该键 enterstep/leavestep（d39_stale* 四钉形；uncatchable
+     蔓延——首个幻影触发即以 `invalid command name` 终止顶层脚本，
+     trace-28.2/28.3 的致死根因）。rtcl 错误路径干净（catch 可收、
+     后续命令不受染）。复刻 = 在错误臂重放追踪栈残留（上游
+     trace.c 的错误路径工件，行为属 oracle bug 形状）；维持剪除策
+     略 + 归档，重开条件：上游修复或 corpus 出现该形需求。leave/
+     leavestep 回调报错无幻影（双端干净，d39_stale5）。
+4. **socket -async / AST-yield——只定性**（详见 2026-11-15 节 OPEN 组
+   与 2026-11-12b 节更新）：
+   - **socket -async 延迟报错**：现状复核——句柄即返、连接后台化、
+     首次 I/O 惰性补齐（EINPROGRESS→poll(POLLOUT)+SO_ERROR）已对
+     齐；残留 = **事件循环后台连接**（tclsh connect 完成由后台事件
+     推进、自动 flush connecting 期缓冲；rtcl 惰性补齐 + `-connecting`
+     有界探测近似）与 socket -server（无伺服面/事件泵）。feature 级
+     定性：需要 chan event/fileevent 回调面 + vwait/update 事件泵 + 
+     写就绪分发机制，属架构增量非语义缺陷。另记一处小分歧面（本轮
+     不动）：async 死路 `-peername` 文案 oracle = `can't get peername:
+     transport endpoint is not connected`（strerror 原文），rtcl =
+     `socket is not connected`（自定义串）——后续小批可收。
+   - **AST-yield**：**已结构性消失**（D3 单引擎收口——eval/uplevel/
+     ns eval/source 全字节码化，`yield cannot suspend across an eval
+     boundary` 的 AST 臂不可达）。复现
+     `coroutine c1 apply {{} { eval {yield 42} }}` 双端 SAME；深形态
+     （eval 三层嵌套/ns eval 体 yield）亦 SAME。条目更新见
+     2026-11-12b 节。
+
+门禁：corpus 95/95 逐字节 0 分歧；judge 95/95；quick-gates 10/11 步
+rc=0（probes 步 rc=1 = 本树既有 DIFF 名单 79 条逐名比对**不变**——
+HEAD 基线 80 条同单差一：objmech.tcl 计时噪声翻转，非语义面；新增
+lmap_scope/ns_zombie_rebuild/exec_trace_chain 全绿）；rest-gates
+（sweep 0 DIFF + workspace tests rc=0）。
+
 ## 2026-11-23 trv_p11 五处语义缺陷收口 + e8/e9 内层帧链式载体（cases 拆出）+ oo2 表述精确化（judge 88/88；workspace tests 1471/0；probes active 437 全绿 + known 11 归档）
 
 三项任务（trv_p11 主修 / e8-e9 帧记账 / oo2 表述）。代码两提交：
@@ -223,8 +294,11 @@ lands" 头注释移除（errorInfo 批早已落地）。known 每项在本节有
     extract.py 未提取的 traceExecute proc（tclsh 在 enterstep 触发时
     `invalid command name` 终止、后续 case 无 oracle；rtcl enterstep
     未触发继续跑）——剪除两个 case 后双端逐字节一致（含 rc）。
-    剪除的 28.2/28.3 记录在案：rtcl 的 execution trace enterstep
-    触发/错误传播面缺口仍是 OPEN 项（D-39 残差）。
+    剪除的 28.2/28.3 定性（2026-11-29 更新）：致死根因 = oracle 的
+    **enter 回调报错后幻影触发面**（追踪栈残留，其后每条命令永久触
+    发该键 enterstep——uncatchable 蔓延，详见 D-39 条目归档段），
+    非单纯的"rtcl enterstep 未触发"（F2 后 enterstep 触发面已对齐）。
+    维持剪除 + 归档，重开条件见 D-39。
 
 ### 归档移档（16 条，judge/probes-known/）
 
@@ -660,6 +734,17 @@ children 序/history 门控）。
   （connect 完成即自动 flush）；rtcl 惰性补齐 + `-connecting` 有界
   探测近似。慢网真实连接下 puts-without-flush 的数据要等下一次
   flush/读/close 才外送——loopback 全窗一致，记行为边界。
+  **[2026-11-29 定性精确化]** 为何是 feature 级而非语义缺陷：对齐面
+  需要①可写/可读就绪的**事件分发**（chan event/fileevent 回调注册
+  表 + 分发时机）；②**vwait/update 事件泵**内嵌 connect 轮询臂
+  （poll POLLOUT + SO_ERROR 归位）；③连接完成即**自动 flush**
+  connecting 期缓冲的回调链。三者是通道事件架构增量（rtcl 现有
+  after/vwait 是定时/变量唤醒面，无 fd 就绪分发），非逐条语义可修；
+  惰性补齐在 loopback 全窗已逐字节同形。另记一处小分歧面（本轮不
+  动代码）：async 死路 `-peername` 文案 oracle =
+  `can't get peername: transport endpoint is not connected`
+  （strerror(ENOTCONN) 原文），rtcl = `socket is not connected`
+  （自定义串）——后续小批可收。
 - **非 unix（net 特性可用的非 unix 平台）**：`-async` 回落 std 阻塞
   连接（无 libc 非阻塞 connect 路径）；原生 linux 为准。
 
@@ -891,9 +976,15 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
   截挂起、嵌套 proc 挂起（链式）、yieldto 外层执行（其结果=resume 命
   令结果，resume 参成为 yieldto 返回值）。探针 specs/coroutine.probes
   23/23。
-- **分歧（记 OPEN）**：嵌套 `eval` 的 AST 脚本内 yield 无法冻结 AST
-  续延——报 `yield cannot suspend across an eval boundary`（字节码层
-  的 yield——proc 体/循环体/if 臂——任意深度均可挂起）。
+- **分歧（记 OPEN → 已结构性消失，2026-11-29 复核）**：嵌套 `eval`
+  的 AST 脚本内 yield 无法冻结 AST 续延——曾报
+  `yield cannot suspend across an eval boundary`（字节码层的
+  yield——proc 体/循环体/if 臂——任意深度均可挂起）。
+  **[复核 2026-11-29]** D3 单引擎收口（步骤 6a–6e）后 eval/uplevel/
+  ns eval/source 全字节码化，AST 臂不可达：`coroutine c1 apply {{}
+  { eval {yield 42} }}` 与三层嵌套 eval、ns eval 体 yield 深形态对
+  tclsh9.1 逐字节 SAME（coro.rs 中的 boundary 报错仅剩防御路径）。
+  所需机制（AST 冻结续延）随树引擎退役不再需要。条目关闭。
 - **wasm 可选特性门控**（rtcl 定位=网页 command dispatcher）：`net`
   （socket，TCP 仅原生）与 `load-cmd`（load/unload 动态加载）从
   rtcl_std 拆出、默认仅原生；wasm 构建显式不含 → info commands 计数
@@ -1661,25 +1752,44 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
   variable/vdelete/vinfo 三子命令 split_elem 路由到 elem_traces】。
 - **严重度**：低。
 
-### D-39 execution trace 触发面（打包）[②③④+①非内联面 FIXED 2026-11-05]
+### D-39 execution trace 触发面（打包）[②③④+①非内联面 FIXED 2026-11-05；精化项收口 2026-11-29]
 - **Tcl 8.6**：① enter/leave 覆盖一切命令（内建/apply/namespace eval）；
   ② leave 在 body 以 return 结束也触发（`foo 0 1 leave`）；③ 回调
   出错替换命令结果且保留记录；④ enterstep/leavestep 覆盖栈上所有被
   追踪 proc 的动态范围。
 - **rtcl 修复态（2026-11-05）**：① dispatch_values Builtin 括号
   （invoke_builtin_traced，cache 命中臂+慢链两处）——非内联 builtin
-  的 enter/leave 与 tclsh 一致【精化项 OPEN：字节码内联的
-  set/incr/lappend/expr/while/foreach/槽 op 不经分派，需编译期 inline
-  抑制（top_slots 降级先例），工程量大】；② deferred return 解码后
-  进 leave（foo 0 1 leave）✓；③ handler 错误恒传播替换命令结果且
-  记录保留 ✓（旧 discard+auto-remove 是误读）；④ enterstep 栈范围
-  （ExecStepCtx.steps 收全栈）✓；⑤ 触发序矩阵实测钉死：enter/
-  enterstep 最新先、leave/leavestep 注册序最旧先（与变量 trace 的
-  latest-first 不同——trace-34.2 自洽所需）；⑥ firing 途中被 remove
-  的记录即时哑（34.1 恒等式全 op 通用）。
-- **精化项 OPEN**：leave 回调返回值链式进位（tclsh 实测 A 的返回成为
-  B 的 result 实参）；leavestep 序未单独钉测。
-- **严重度**：已关闭主体（精化项低）。
+  的 enter/leave 与 tclsh 一致【①的内联面精化项已收：F2 trace 态
+  编译全分派形（ec940a2，2026-11-28），折叠名不再绕过分派】；
+  ② deferred return 解码后进 leave（foo 0 1 leave）✓；③ handler
+  错误恒传播替换命令结果且记录保留 ✓（旧 discard+auto-remove 是
+  误读）；④ enterstep 栈范围（ExecStepCtx.steps 收全栈）✓；⑤ 触发
+  序矩阵实测钉死：enter/enterstep 最新先、leave/leavestep 注册序
+  最旧先（与变量 trace 的 latest-first 不同——trace-34.2 自洽所需）；
+  ⑥ firing 途中被 remove 的记录即时哑（34.1 恒等式全 op 通用）。
+- **精化项收口（2026-11-29，oracle 9.1 逐字节钉形）**：
+  - **链式进位 [FIXED]**：leave/leavestep 回调正常返回 = 序列下一个
+    回调的 result 实参（同键批内 + 跨键批间；code 实参不变）。被追踪
+    命令自身终结果**不替换**（`[foo]` 保持原结果——推翻 8.6 时代
+    「回调返回替换结果」旧读法）。
+  - **跨键 leavestep 序 [FIXED 钉死]**：位置序**最内层先**（outer 调
+    traced inner，inner 体命令先发 inner 再发 outer，注册序无关）；
+    enterstep 跨键 = 最外层先。同键批内注册序最旧先不变（⑤）。
+  - **流程完成码 [FIXED]**：return/break/continue 命令此前不走
+    leavestep——补臂：一切 return 命令层完成码 = 2（TCL_RETURN；
+    -code error/0/3/4/7 在 proc 边界才转换，`return -code 4 cv` →
+    `2 cv` 实测），result = 返回值文本；break/continue = 3/4 空结果。
+  - **info execution 序 [FIXED]**：列表 = 最新注册先（触发序⑤独立）。
+  - **幻影触发面 [归档 OPEN，定性]**：enter 回调报错中断命令后，
+    oracle 追踪栈残留幻影态——其后**每条命令（含顶层、动态范围外）
+    永久**触发该键 enterstep/leavestep，首个幻影触发即以
+    `invalid command name` 终止顶层脚本（uncatchable 蔓延；
+    trace-28.2/28.3 致死根因）。rtcl 错误路径干净（catch 可收、后续
+    命令不受染）。复刻 = 错误臂重放追踪栈残留（上游 trace.c 错误路
+    径工件，oracle bug 形状）；维持剪除策略。重开条件：上游修复或
+    corpus 出现该形需求。leave/leavestep 回调报错无幻影（双端干净）。
+  - 钉形：judge/probes/exec_trace_chain.tcl。
+- **严重度**：已关闭（幻影触发面为 oracle 侧 bug 形状，归档）。
 
 ### TclOO 面（oo.allium + specs/oo-deep.probes；2026-11-03 蒸馏轮）
 
@@ -1854,6 +1964,12 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
 ### [FIXED 2026-11-03] D-2 ns eval 体中自删后的 set 复活 ns 变量表
 - 体中自删后限定查询守卫 + ns_eval 退出清扫（commit d72465c）。
 - variables-deep.probes 17/17 SAME 复核通过（2026-11-03）。
+- **残差收口（2026-11-29）**：d72465c 的「体中重建该 ns 则跳过清扫」
+  翻车——裸名重建经 ensure_ns_path 复活祖先登记，体退出后重建树
+  存活（oracle=0）。修复 = `Interp::ns_zombie_children` 登记（相对名
+  ns eval 父不在表中即记；abs 路径锚根存活与 oracle 同），僵尸帧退出
+  摘登记 + 清扫照跑；proc 内重建（定义 ns=死 ns）同随消亡。钉形
+  judge/probes/ns_zombie_rebuild.tcl，详见 2026-11-29 节。
 
 ### [FIXED 2026-11-03（1dd2d81，工作区→已提交）] variables 深水区 3 例
 - DIFF-6 `upvar 0 ::a(e) x` 元素写丢失；DIFF-7 `upvar 0 ::d::v`（ns 已删）

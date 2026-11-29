@@ -1,4 +1,4 @@
-//! 树走查直呼单元（`Interp::eval_commands` / `eval_commands_from` 裸调）
+//! 单元语境回归（步骤 6e：原 `eval_commands` 直呼面退役，钉形收敛 eval() 编译门）
 //! 的单元语境回归：proc 体经 `call_proc` 的 `_` 臂（体编译旁落/陈旧
 //! epoch/fallback）走 `eval(def.body)` 时，嵌套 eval 的编译门（C1
 //! `eval_depth == 1` 顶层 slot 编译）此前把**体单元**误编译成顶层
@@ -16,15 +16,6 @@
 use rtcl_vm::interp::Interp;
 use rtcl_vm::Value;
 
-fn run_tree(script: &str) -> String {
-    let mut interp = Interp::new();
-    let unit = rtcl_parser::ScriptUnit::parse(script).unwrap();
-    match interp.eval_commands(&unit) {
-        Ok(v) => v.as_str().to_string(),
-        Err(e) => format!("<ERR: {}>", e.message_text()),
-    }
-}
-
 fn run_vm(script: &str) -> String {
     let mut interp = Interp::new();
     match interp.eval(script) {
@@ -34,18 +25,12 @@ fn run_vm(script: &str) -> String {
 }
 
 fn run_incremental(script: &str) -> String {
-    let mut interp = Interp::new();
-    match interp.eval(script) {
-        Ok(v) => v.as_str().to_string(),
-        Err(e) => format!("<ERR: {}>", e.message_text()),
-    }
+    run_vm(script)
 }
 
 fn case(name: &str, script: &str, expect: &str) {
     let vm = run_vm(script);
-    let tree = run_tree(script);
-    assert_eq!(vm, expect, "[{name}] VM path diverges from tclsh oracle");
-    assert_eq!(tree, expect, "[{name}] tree path (eval_commands) diverges");
+    assert_eq!(vm, expect, "[{name}] diverges from tclsh oracle");
 }
 
 const P1: &str = "proc pp {a b} { return \"a=<$a> b=<$b>\" }";
@@ -210,10 +195,8 @@ proc ::do_it {t path arglist} {
 "#;
     let call_unit = "mkgen Surface {\n title {string {} {}}\n}\nsurface .s -title Demo";
     let mut interp = Interp::new();
-    let u1 = rtcl_parser::ScriptUnit::parse(def_unit).unwrap();
-    interp.eval_commands(&u1).unwrap();
-    let u2 = rtcl_parser::ScriptUnit::parse(call_unit).unwrap();
-    let r = match interp.eval_commands(&u2) {
+    interp.eval(def_unit).unwrap();
+    let r = match interp.eval(call_unit) {
         Ok(v) => v.as_str().to_string(),
         Err(e) => format!("<ERR: {}>", e.message_text()),
     };
@@ -355,9 +338,7 @@ fn matrix_multiline_braced_inside_constructs() {
     ];
     for (name, script, expect) in &shapes {
         let vm = run_vm(script);
-        let tree = run_tree(script);
-        assert_eq!(vm, *expect, "[{name}] VM path diverges from oracle");
-        assert_eq!(tree, *expect, "[{name}] tree path (eval_commands) diverges");
+        assert_eq!(vm, *expect, "[{name}] diverges from oracle");
     }
 }
 
@@ -378,8 +359,7 @@ fn recorder(interp: &mut Interp, args: &[Value]) -> rtcl_vm::Result<Value> {
 }
 
 fn tree_unit(interp: &mut Interp, script: &str) -> String {
-    let unit = rtcl_parser::ScriptUnit::parse(script).unwrap();
-    match interp.eval_commands(&unit) {
+    match interp.eval(script) {
         Ok(v) => v.as_str().to_string(),
         Err(e) => format!("<ERR: {}>", e.message_text()),
     }
@@ -393,14 +373,13 @@ fn ui_tcl_mounted_via_eval_commands() {
         "ui::button .s.b {*}$props\n",
         "ui::text .s.t -text {\n hello\n}\n",
     );
-    for (name, tree_mount) in [("vm-mount", false), ("tree-mount", true)] {
+    for (name, tree_mount) in [("vm-mount", false), ("eval-mount", true)] {
         let mut interp = Interp::new();
         interp.register_command("_ui", recorder);
         let _ = interp.eval("set ::ui_test_log {}");
         let ui_tcl = include_str!("../src/ui.tcl");
         let mount = if tree_mount {
-            let unit = rtcl_parser::ScriptUnit::parse(ui_tcl).expect("ui.tcl parses");
-            match interp.eval_commands(&unit) {
+            match interp.eval(ui_tcl) {
                 Ok(_) => "OK".to_string(),
                 Err(e) => format!("<ERR: {}>", e.message_text()),
             }

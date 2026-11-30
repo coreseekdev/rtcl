@@ -655,8 +655,14 @@ workspace -j 1）；/tmp tmpfs 清理。
      ——0.897× 反超 tclsh，bench/scripts/gets_loop_bench.sh）。
    - t7 read-50k：rtcl ~17ms vs tclsh ~11ms（1.5–1.7×）——数组元素读
      面（D1-5 布局类自回归 +3.6~6.0% 仍在），需数组存储优化批。
-   - frame info_locals plain/after 面：rtcl 3–4× tclsh（5.35 vs 1.31
-     µs/op）——帧变量机制成本，需帧存储优化批。
+   - ~~frame info_locals plain/after 面：rtcl 3–4× tclsh（5.35 vs
+     1.31 µs/op）~~ 已修（IncrLocalLocal 融合 + format_int/TLS 哨兵
+     微观件：plain/after 3.7×→1.30×，list 0.69× 反超——2026-11-30
+     perf 制导批；余量 = 帧槽机制常数因子，随数组存储批同看）。
+   - t7 数组面余量（read-50k 1.5×、write-new 2.3×、micro-write
+     2.6×）＝ VarTable 机械（get_var/land_value/slot_of/top_flush
+     剖析合计 ~20%）+ split/format——**数组存储优化批**的结构性对
+     象，微观件已尽（ins −1~2%），需专批（帧槽/元素缓存布局）。
    - ~~string last 11.16×~~ 已修（D4 落地 + P15 复测 2.1× 达标）。
 2. **cfg 卫生**：bare `dynmod`（无 rtcl_std，io 关）组合三处未接线
    （host.rs:530 channel 根路径、introspect.rs:136 / proc.rs:1320

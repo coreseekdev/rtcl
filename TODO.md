@@ -703,6 +703,13 @@ workspace -j 1）；/tmp tmpfs 清理。
      + 常规守卫链），基址跨迭代缓存（hash→slot/gen 单条目）未做
      ——量级 ~5%，宁缺毋滥挂账。
    - ~~string last 11.16×~~ 已修（D4 落地 + P15 复测 2.1× 达标）。
+1b. **内存基线（2026-11-30 主会话实测，RSS KB，rtcl/oracle）**：
+   启动 0.98×；数组 80k/200k/500k = 0.69/0.64/0.62×（越大越优）；
+   列表 160k 0.93×；OO 10k 对象 1.02×（持平）；往返峰值（数组+对
+   列表同驻）1.01×；长跑 churn（30×20k 建取毁）0.93× 无碎裂膨胀
+   ——**原生 embed 内存全面 ≤ tclsh**；jemalloc A/B 中性、Value rep
+   惰性物化在案。**未测前沿 = wasm32 线性内存**（真 embed 配额面，
+   需 wasm 构建 + harness 读 wasmMemory——下一测量任务）。
 2. **cfg 卫生**：bare `dynmod`（无 rtcl_std，io 关）组合三处未接线
    （host.rs:530 channel 根路径、introspect.rs:136 / proc.rs:1320
    interp_cmd 引用）——不在支持矩阵（五特性门/core 轨均含 io），

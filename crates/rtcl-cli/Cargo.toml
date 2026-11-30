@@ -16,6 +16,9 @@ clap.workspace = true
 rustyline.workspace = true
 colored.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 default = []
 # Spencer 正则引擎（已默认经 rtcl_std 开启）：显式打开供

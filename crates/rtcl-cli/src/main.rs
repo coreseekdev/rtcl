@@ -54,17 +54,47 @@ impl std::ops::DerefMut for Session {
 }
 
 fn new_interp() -> Session {
-    // 原生栈量规预算按承载线程设定：OS 默认主线程栈 8MB → 预算 6MB
-    //（留 2MB 余量）——复合重入链（::unknown + namespace eval +
-    // uplevel，~3–6KB/层实测）的栈防线（ARCH-DEPTH-ACCOUNTING §4.1）。
-    // 嵌入宿主在未知栈尺寸的线程上构造时保持默认 1MB。
+    // 原生栈量规预算按承载线程设定：基准 6MB（OS 默认主线程栈 8MB，
+    // 留 2MB 余量）——复合重入链（::unknown + namespace eval + uplevel，
+    // ~3–6KB/层实测）的栈防线（ARCH-DEPTH-ACCOUNTING §4.1）。小栈环境
+    //（容器/CI 的 ulimit -s 收缩）读 RLIMIT_STACK 同步收缩——预算超出
+    // 真实栈则量规永不先于溢出触发（review M3）。嵌入宿主在未知栈
+    // 尺寸的线程上构造时保持默认 1MB。
     let mut interp = Interp::new();
-    interp.set_stack_budget(6 * 1024 * 1024);
+    interp.set_stack_budget(stack_budget());
     #[cfg(feature = "net")]
     {
         rtcl_native::net::install(&mut interp);
     }
     Session(interp)
+}
+
+/// 栈量规预算：基准 6MB，RLIMIT_STACK 收缩时取 min(基准, rlim_cur −
+/// 2MB)、下限 512KB；unlimited/读取失败保持基准。
+#[cfg(unix)]
+fn stack_budget() -> usize {
+    const BASE: usize = 6 * 1024 * 1024;
+    const HEADROOM: u64 = 2 * 1024 * 1024;
+    const FLOOR: usize = 512 * 1024;
+    let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut rl) } == 0
+        && rl.rlim_cur != libc::RLIM_INFINITY
+        && rl.rlim_cur > HEADROOM
+    {
+        return BASE.min(rl.rlim_cur as usize - HEADROOM as usize).max(FLOOR);
+    }
+    if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut rl) } == 0
+        && rl.rlim_cur != libc::RLIM_INFINITY
+    {
+        return FLOOR;
+    }
+    BASE
+}
+
+/// 非 unix（rtcl-cli 仅原生目标构建）：保持基准。
+#[cfg(not(unix))]
+fn stack_budget() -> usize {
+    6 * 1024 * 1024
 }
 
 #[derive(Parser, Debug)]

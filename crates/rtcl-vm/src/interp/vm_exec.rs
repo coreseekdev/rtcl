@@ -178,6 +178,14 @@ pub(crate) fn vm_diag_mode() -> bool {
     false
 }
 
+/// 脚本运行类内建的层级豁免（C39 eval-form 重钉）：eval/uplevel 的分
+/// 派括号 call_depth +1 与其**脚本**的 eval_depth +1 对同一逻辑层双
+/// 重计数（3/层 → c39 eval-form 333 ≠ oracle 499 = 2/层）。豁免后
+/// 该面的栈防线由原生栈量规承担（56MB 预算，重面前先于 64MB 溢出）。
+fn dispatch_counts_level(name: &str) -> bool {
+    !matches!(name, "eval" | "uplevel")
+}
+
 /// May the current call run its body through the bytecode executor?
 /// F2 后执行 trace 不再钉回（trace 态单元按 trace_mode 编译，Tier1
 /// 折叠名一律分派，每条命令经 dispatch 站点照发事件）；F4 后手动关
@@ -3209,6 +3217,7 @@ fn op_begin_cmd(
     if !interp.no_limit_dbg && interp.call_depth >= interp.max_call_depth {
         return Err(Error::recursion_limit());
     }
+    interp.stack_guard()?;
     let site = &code.sites[site_idx as usize];
     interp.cur_cmd_text = site.text;
     interp.cur_cmd_line = site.line_rel as usize;
@@ -3818,9 +3827,13 @@ fn dispatch_site(
                     // wrong-#-args post-fill. eval/uplevel 豁免（脚本层
                     // 由 eval_depth 计，见 dispatch_counts_level）。
                     interp.err_code_raised = false;
-                    interp.call_depth += 1;
+                    if dispatch_counts_level(name) {
+                        interp.call_depth += 1;
+                        let r = f(interp, &st.scratch);
+                        interp.call_depth -= 1;
+                        return interp.fill_wrong_args(name, r);
+                    }
                     let r = f(interp, &st.scratch);
-                    interp.call_depth -= 1;
                     return interp.fill_wrong_args(name, r);
                 }
                 Some(super::ResolvedCmd::Proc(key)) => {
@@ -3889,9 +3902,13 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         if let Some(f) = hit {
             let name = args[0].as_str();
-            interp.call_depth += 1;
+            if dispatch_counts_level(name) {
+                interp.call_depth += 1;
+                let r = f(interp, args);
+                interp.call_depth -= 1;
+                return interp.fill_wrong_args(name, r);
+            }
             let r = f(interp, args);
-            interp.call_depth -= 1;
             return interp.fill_wrong_args(name, r);
         }
     }

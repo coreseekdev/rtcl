@@ -16,7 +16,7 @@ fi
 run() { local name=$1; shift; local t0=$(date +%s); echo "=== $name" >> $log; "$@" >> $log 2>&1; local rc=$?; echo "=== $name rc=$rc ($(( $(date +%s) - t0 ))s)" >> $log; }
 run judge bash judge/run.sh
 run crash-gate bash judge/crash-gate.sh
-run probes bash judge/probes.sh
+run probes bash judge/gates/probes-with-baseline.sh
 run vm-lib bash -c 'ulimit -v 3400000; cargo test -p rtcl-vm --lib 2>&1 | grep -E "^test result|FAILED|panicked" | grep -v fn_addr_eq'
 run vm-lib-nostd bash -c 'ulimit -v 3400000; cargo test -p rtcl-vm --no-default-features --features rtcl_std --lib 2>&1 | grep -E "^test result|FAILED|panicked" | grep -v fn_addr_eq'
 run wasm-lib bash -c 'ulimit -v 3400000; cargo test -p rtcl-wasm 2>&1 | grep -E "^test result|FAILED|panicked|^error" | grep -v fn_addr_eq'

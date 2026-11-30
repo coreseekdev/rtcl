@@ -3458,3 +3458,20 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
 - **门禁**：judge 95/95、crash-gate、probes 79 DIFF 与基线二进制逐项一致
   （零新增）、vm-lib/vm-lib-nostd/wasm-lib、check-iofile/-noregexp/-lite/
   -nospencer、wasm32、sweep、workspace rc=0、f2/f4 绿。
+
+## 递归防护统一——栈量规 + 加权层数门（perf/wave2 @ 本批，2026-11-30，主会话）
+
+- **架构缺陷修复落地**（设计 specs/ARCH-DEPTH-ACCOUNTING.md §4）：
+  原生栈量规（Interp::new 锚定栈基址 + 各层数门入口 stack_guard 检
+  查；预算宿主可设）+ eval/uplevel 分派豁免（双计数消除）+ `>` 门
+  限 + enter_nested 门恢复（b01 类复合面终止机制保留）。
+- **oracle 对齐达成**：c39_recursion_forms 五形（998/499/998/998/
+  998）与 tclsh9.1 **逐字节一致**——探针出 DIFF 名单（c39 批收官）。
+  b01/b02/c40 crash 面同过。p9g/p10/c39e/c39p 复现形全部一致。
+- **预算设定**：rtcl-cli 64MB 栈线程 → set_stack_budget(56MB)；Interp
+  默认 1MB（未知线程安全）；wasm 量规不启用（层数门兜底，150 不变）。
+- **门禁**：judge 95/95、crash-gate 129/129（b01/b02/c40 回归面全
+  过）、probes 74 既有（c39 出名单）、sweep 0、workspace rc=0、
+  f2/f4 绿。
+- **门禁基建**：probe-baseline.txt 逐名对比门（probes-with-baseline.sh
+  ——rc=1 不判失败，新增 DIFF 名才判；第三次实证的流程加固落地）。

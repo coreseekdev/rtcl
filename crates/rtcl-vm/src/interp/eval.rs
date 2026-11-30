@@ -153,9 +153,10 @@ impl Interp {
         // recursionlimit（proc 帧 + eval 层共享），纯 eval 深套是
         // catchable 错误而非栈溢出（wasm 面栈溢出 = 实例不可用的
         // trap，见 default_max_call_depth 注）。
-        if !self.no_limit_dbg && self.call_depth + self.eval_depth >= self.max_call_depth {
+        if !self.no_limit_dbg && self.call_depth + self.eval_depth > self.max_call_depth {
             return Err(Error::recursion_limit());
         }
+        self.stack_guard()?;
         let saved_lexical = self.lexical_body;
         self.lexical_body = std::mem::take(&mut self.next_eval_lexical);
         // 文件执行语境逐单元消费：武装位只覆盖最外层文件单元；嵌套

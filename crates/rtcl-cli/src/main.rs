@@ -54,16 +54,16 @@ impl std::ops::DerefMut for Session {
 }
 
 fn new_interp() -> Session {
+    // 步骤 6 后置：解释器跑在 64MB 栈线程上（C39），原生栈量规预算
+    // 按承载线程设定 56MB（留 8MB 余量）——量规在层数门前保护复合
+    // 重入链的原生栈（ARCH-DEPTH-ACCOUNTING §4.1）。
+    let mut interp = Interp::new();
+    interp.set_stack_budget(56 * 1024 * 1024);
     #[cfg(feature = "net")]
     {
-        let mut interp = Interp::new();
         rtcl_native::net::install(&mut interp);
-        Session(interp)
     }
-    #[cfg(not(feature = "net"))]
-    {
-        Session(Interp::new())
-    }
+    Session(interp)
 }
 
 #[derive(Parser, Debug)]

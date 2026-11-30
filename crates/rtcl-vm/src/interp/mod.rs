@@ -531,6 +531,19 @@ fn default_max_call_depth() -> usize {
     }
 }
 
+/// 原生栈量规字节预算（ARCH-DEPTH-ACCOUNTING §4.1）：主线程栈典型
+/// 8MB，预算取 2MB（≈现行校准包络：limit 1000 × 最重面 970B ≈ 970KB
+/// 的 2 倍余量）。子线程（默认 2MB）构造 Interp 时由构造点锚定——
+/// 预算按线程栈余量收紧由宿主经 set_max_call_depth 同族机制承担。
+pub(crate) const STACK_GAUGE_BUDGET: usize = 2 * 1024 * 1024;
+
+/// 当前栈地址探针（栈向下生长平台上即「栈深度」坐标）。
+#[inline]
+pub(crate) fn stack_ptr() -> usize {
+    let probe = 0u8;
+    std::hint::black_box(&probe) as *const u8 as usize
+}
+
 pub struct Interp {
     /// D1 步骤 1（specs/ARCH-DESIGN-20261126.md D1）：全局变量表
     /// arena——`globals` 平表 + `phantom_globals` + `array_globals`
@@ -743,6 +756,15 @@ pub struct Interp {
     /// out (abort; wasm: a trap that kills the instance). One shared
     /// budget, sized like the recursion limit.
     pub(crate) nest_depth: usize,
+    /// 原生栈量规基址（ARCH-DEPTH-ACCOUNTING §4）：Interp::new 时记录
+    /// 构造点栈地址；各重入面入口取当前栈地址，消耗 = 基址 − 当前
+    /// （x86_64/aarch64 栈向下生长）。门：消耗 > 预算即拒——量规测的是
+    /// 真实栈消耗，与面混合无关，复合链（::unknown + namespace eval +
+    /// uplevel 等）自动覆盖。wasm 降级不启用（层数门兜底）。
+    pub(crate) gauge_base: usize,
+    /// 量规字节预算（宿主可设）：默认 1MB（未知线程安全值）；rtcl-cli
+    /// 的 64MB 栈线程设 56MB（留 8MB 余量）。
+    pub(crate) gauge_budget: usize,
     /// 测量桩（临时，架构分析批）：RTCL_NO_LIMITS 置位时三处层数门全
     /// 部失效，用于实测各重入面的原生栈每层成本。不进任何门禁。
     pub(crate) no_limit_dbg: bool,
@@ -1318,6 +1340,8 @@ impl Interp {
             call_depth: 0,
             max_call_depth: default_max_call_depth(),
             nest_depth: 0,
+            gauge_base: stack_ptr(),
+            gauge_budget: 1024 * 1024,
             no_limit_dbg: std::env::var_os("RTCL_NO_LIMITS").is_some(),
             steps: Rc::new(Cell::new(0)),
             max_steps: None,
@@ -1574,6 +1598,13 @@ impl Interp {
     /// [`default_max_call_depth`]；栈比缺省假设小的宿主（非主线程、
     /// 小栈的嵌入式线程）按栈预算下调，如
     /// `set_max_call_depth(stack_bytes / 5000)`。
+    /// 设定原生栈量规字节预算（ARCH-DEPTH-ACCOUNTING §4.1）：宿主在
+    /// 已知承载线程栈尺寸时设定（rtcl-cli 的 64MB 栈线程设 56MB——留
+    /// 8MB 余量）。默认 1MB（未知线程安全值）。
+    pub fn set_stack_budget(&mut self, bytes: usize) {
+        self.gauge_budget = bytes;
+    }
+
     pub fn set_max_call_depth(&mut self, max: usize) {
         self.max_call_depth = max.max(1);
         // Children never get to recurse deeper than their parent.
@@ -1615,6 +1646,21 @@ impl Interp {
     /// 比对两者判定折叠是否仍有效——不等则退回动态解析路径
     /// （namespace-41.1）。仅供嵌入式宿主/JIT 失效检查读取；bump 只
     /// 发生在解释器内部的注册/改名路径上，无 setter。
+    /// 原生栈量规门（ARCH-DEPTH-ACCOUNTING §4.1）：真实栈消耗超预算
+    /// 即拒。零记账漏洞——量规测物理栈，与计数器混合无关。wasm 降级
+    /// 不启用（wasm 线性内存栈语义待验证，层数门兜底）。
+    pub(crate) fn stack_guard(&self) -> std::result::Result<(), crate::error::Error> {
+        if cfg!(target_arch = "wasm32") || self.no_limit_dbg {
+            return Ok(());
+        }
+        let cur = stack_ptr();
+        let used = if cur < self.gauge_base { self.gauge_base - cur } else { 0 };
+        if used > self.gauge_budget {
+            return Err(crate::error::Error::recursion_limit());
+        }
+        Ok(())
+    }
+
     pub fn tier1_epoch(&self) -> u64 {
         self.tier1_epoch
     }

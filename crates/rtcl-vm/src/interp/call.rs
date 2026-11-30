@@ -45,9 +45,10 @@ impl Interp {
         // 9.1 边界（C39）：完成层数 998 @limit 1000——== 也要拒。
         // §3.5（步骤 6e 树删除后）：调用深度与求值嵌套合一记账——
         // tclsh 的 recursionlimit 是单一层数（proc 帧 + eval 层共享）。
-        if !self.no_limit_dbg && self.call_depth + self.eval_depth >= self.max_call_depth {
+        if !self.no_limit_dbg && self.call_depth + self.eval_depth > self.max_call_depth {
             return Err(Error::recursion_limit());
         }
+        self.stack_guard()?;
         // The def's params/body/compiled are read through a reference for
         // the whole call; only a tail-call rebind needs an owned def (the
         // loop's `tc_def`) — the three per-call Rc clones are gone.
@@ -1323,7 +1324,7 @@ impl Interp {
         // 名字借用调用方切片（call_proc 的 Cow::Borrowed 同款——每调用
         // 一次 Rc<str> 堆分配即 ~40ns，fib A/B 实证）。
         let key: &str = name;
-        if !self.no_limit_dbg && self.call_depth + self.eval_depth >= self.max_call_depth {
+        if !self.no_limit_dbg && self.call_depth + self.eval_depth > self.max_call_depth {
             return Some(Err(Error::recursion_limit()));
         }
         self.call_depth += 1;

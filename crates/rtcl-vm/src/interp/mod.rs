@@ -761,9 +761,15 @@ pub struct Interp {
     /// （x86_64/aarch64 栈向下生长）。门：消耗 > 预算即拒——量规测的是
     /// 真实栈消耗，与面混合无关，复合链（::unknown + namespace eval +
     /// uplevel 等）自动覆盖。wasm 降级不启用（层数门兜底）。
-    pub(crate) gauge_base: usize,
-    /// 量规字节预算（宿主可设）：默认 1MB（未知线程安全值）；rtcl-cli
-    /// 的 64MB 栈线程设 56MB（留 8MB 余量）。
+    pub(crate) gauge_base: Cell<usize>,
+    /// 量规锚定线程（review M2）：构造时记录；stack_guard 检测异线程
+    /// 即以当前栈位重锚——嵌入常见形态（主线程建引擎、worker 跑脚本）
+    /// 下跨线程栈区地址不可比，不重锚则量规恒 0（静默失效）或恒超
+    /// （假阳 recursion_limit）。
+    gauge_thread: std::thread::ThreadId,
+    /// 量规字节预算（宿主可设）：默认 1MB（未知线程安全值）。设定后
+    /// 向子 interp 传播（对照 set_max_call_depth）。宿主应按承载线程
+    /// 的栈尺寸校准——重锚换基不换预算。
     pub(crate) gauge_budget: usize,
     /// 测量桩（临时，架构分析批）：RTCL_NO_LIMITS 置位时三处层数门全
     /// 部失效，用于实测各重入面的原生栈每层成本。不进任何门禁。
@@ -1340,7 +1346,8 @@ impl Interp {
             call_depth: 0,
             max_call_depth: default_max_call_depth(),
             nest_depth: 0,
-            gauge_base: stack_ptr(),
+            gauge_base: Cell::new(stack_ptr()),
+            gauge_thread: std::thread::current().id(),
             gauge_budget: 1024 * 1024,
             no_limit_dbg: std::env::var_os("RTCL_NO_LIMITS").is_some(),
             steps: Rc::new(Cell::new(0)),
@@ -1599,10 +1606,16 @@ impl Interp {
     /// 小栈的嵌入式线程）按栈预算下调，如
     /// `set_max_call_depth(stack_bytes / 5000)`。
     /// 设定原生栈量规字节预算（ARCH-DEPTH-ACCOUNTING §4.1）：宿主在
-    /// 已知承载线程栈尺寸时设定（rtcl-cli 的 64MB 栈线程设 56MB——留
-    /// 8MB 余量）。默认 1MB（未知线程安全值）。
+    /// 已知承载线程栈尺寸时设定（下限见 rtcl-cli 的 rlimit 收缩——
+    /// 预算超出真实栈即量规永不先于溢出触发）。默认 1MB（未知线程
+    /// 安全值）。向子 interp 传播（对照 [`Self::set_max_call_depth`]）；
+    /// 重锚（异线程求值，见 gauge_thread）只换基不换预算——承载线程
+    /// 栈更小时宿主须按承载线程校准。
     pub fn set_stack_budget(&mut self, bytes: usize) {
         self.gauge_budget = bytes;
+        for child in self.child_interps.values_mut().flatten() {
+            child.gauge_budget = bytes;
+        }
     }
 
     pub fn set_max_call_depth(&mut self, max: usize) {
@@ -1654,7 +1667,14 @@ impl Interp {
             return Ok(());
         }
         let cur = stack_ptr();
-        let used = if cur < self.gauge_base { self.gauge_base - cur } else { 0 };
+        // 异线程（构造 ≠ 求值）：以当前栈位重锚（review M2）。重锚点
+        // 已在求值深处，锚后消耗从该点起算——方向保守（少计锚前段），
+        // 层数门仍是独立第二防线。
+        if std::thread::current().id() != self.gauge_thread {
+            self.gauge_base.set(cur);
+        }
+        let base = self.gauge_base.get();
+        let used = if cur < base { base - cur } else { 0 };
         if used > self.gauge_budget {
             return Err(crate::error::Error::recursion_limit());
         }

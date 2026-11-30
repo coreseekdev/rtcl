@@ -2078,11 +2078,15 @@ fn op_store_var(
             *st.stack.last_mut().expect("store keeps a value") = r;
         }
     }
-    // Pure 重分类补偿（步 2，t7 数组批）：本 op 现为边界外运行——裸名
-    // 写不触槽状态（槽名编译期即走槽形；数组基写只标 aliased 位）。
-    // 限定名（`::x`）写的是全局叶，可能与槽叶同名——槽值 stale，全槽
-    // 回落全局拉新（罕见路径，保守全失效）。
+    // Pure 重分类补偿（步 2，t7 数组批；合并验收修）：本 op 现为边界
+    // 外运行——裸名写不触槽状态（槽名编译期即走槽形；数组基写只标
+    // aliased 位）。限定名（`::x`）必须**全边界**（flush+invalidate）：
+    // set_var 的 ::leaf ts 臂把值写进**槽格**（leaf 与槽同名 = 同一变
+    // 量，pending 权威）——只 invalidate 不 flush 会把该写丢弃（
+    // `set ::y 7; set y` 读空实证，judge 限定名钉形在案）；flush 落
+    // pending 后 invalidate 兜住 set_var 其它臂的全局写面。
     if interp.top_slots.is_some() && has_ns_sep(name) {
+        interp.top_flush();
         interp.top_invalidate();
     }
     Ok(())
@@ -2943,11 +2947,13 @@ fn op_incr_var_pop(interp: &mut Interp, code: &ByteCode, idx: u16, amount: i64) 
             // the fallback owns its errors the same way.
             interp.err_code_raised = false;
             let _ = super::commands::misc::cmd_incr(interp, &args)?;
-            // Pure 重分类补偿（步 2）：fast 回落 = cmd_incr 全链——限定
-            // 名（`incr ::x`）写全局叶可能与槽叶同名 → 全槽回落（罕见
-            // 路径）。非限定名：cmd_incr → set_var 的 ts 臂本就写槽格
-            // （pending 纪律），无需失效。
+            // Pure 重分类补偿（步 2；合并验收修同 op_store_var）：fast
+            // 回落 = cmd_incr 全链——限定名（`incr ::x`）经 set_var 的
+            // ::leaf ts 臂写**槽格** → 必须 flush（落 pending）+ invalidate
+            // （全局写面兜底），只 invalidate 会丢写。非限定名：cmd_incr
+            // → set_var 的 ts 臂本就写槽格（pending 纪律），无需边界。
             if interp.top_slots.is_some() && has_ns_sep(name) {
+                interp.top_flush();
                 interp.top_invalidate();
             }
             Ok(())
@@ -5370,16 +5376,16 @@ mod classification_golden {
             "CLS|0|false|None|PUSH_FALSE",
             "CLS|0|false|None|POP",
             "CLS|0|false|None|DUP",
-            "CLS|1|false|None|LOAD_VAR 11",
-            "CLS|2|false|None|STORE_VAR 12",
-            "CLS|2|false|None|STORE_VAR_POP 13",
+            "CLS|0|false|None|LOAD_VAR 11",
+            "CLS|0|false|None|STORE_VAR 12",
+            "CLS|0|false|None|STORE_VAR_POP 13",
             "CLS|0|false|None|LOAD_LOCAL 14",
             "CLS|0|false|None|STORE_LOCAL 15",
             "CLS|0|false|None|STORE_LOCAL_POP 16",
             "CLS|1|false|None|LOAD_ARRAY_ELEM 17",
             "CLS|2|false|None|STORE_ARRAY_ELEM 18",
-            "CLS|2|false|None|INCR_VAR 19 -20",
-            "CLS|2|false|None|INCR_VAR_POP 21 22",
+            "CLS|0|false|None|INCR_VAR 19 -20",
+            "CLS|0|false|None|INCR_VAR_POP 21 22",
             "CLS|0|false|None|INCR_LOCAL 23 -24",
             "CLS|0|false|None|INCR_LOCAL_POP 25 26",
             "CLS|2|false|None|APPEND_VAR 27",
@@ -5480,7 +5486,7 @@ mod classification_golden {
             "CLS|0|true|Some(114)|BEGIN_CMD_INCR_L_POP 114 115 -116",
             "CLS|2|true|Some(117)|BEGIN_CMD_INCR_V_POP 117 118 -119",
             "CLS|0|true|Some(120)|FOR_NEXT_INCR_L 120 121 -122 -> 123",
-            "CLS|2|true|Some(124)|FOR_NEXT_INCR_V 124 125 -126 -> 127",
+            "CLS|0|true|Some(124)|FOR_NEXT_INCR_V 124 125 -126 -> 127",
             "CLS|2|false|None|FOREACH_NEXT_CLOSE 128 -> 129",
             "CLS|0|false|None|SET_SS_ADD 130 131 132 133 -> 134",
             "CLS|2|false|None|SET_VV_ADD 135 136 137 138 -> 139",

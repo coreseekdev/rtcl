@@ -1983,6 +1983,7 @@ mod tests {
             OpCode::IncrVarPop(21, 22),
             OpCode::IncrLocal(23, -24),
             OpCode::IncrLocalLocal(27, 28),
+            OpCode::StoreVarStk,
             OpCode::IncrLocalPop(25, 26),
             OpCode::AppendVar(27),
             OpCode::UnsetVar(28),

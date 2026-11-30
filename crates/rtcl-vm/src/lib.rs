@@ -30,6 +30,10 @@ pub mod types;
 pub mod interp;
 #[cfg(feature = "std")]
 pub mod channel;
+/// zlib push 活通道变换包装（ZlibTransformChannel——变换栈缝的实现体，
+/// 与 zlib 命令族/通道表配套；std 面）。
+#[cfg(feature = "std")]
+pub mod channel_zlib;
 // 遗留总账 #2 收口：bare dynmod（dynmod 而无 std）不在支持矩阵——
 // dynmod 的 dlopen 面 std-bound（libloading），下游会以三处互不相干
 // 的 unresolved-import 报错腐烂（host.rs channel 根路径 /

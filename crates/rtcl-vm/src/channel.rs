@@ -136,6 +136,41 @@ pub trait Channel: Send {
     fn poll_readiness(&mut self, _want_read: bool, _want_write: bool) -> Option<Readiness> {
         None
     }
+
+    // ── 变换栈缝（task/pushchan：zlib push 活通道变换）──
+
+    /// `chan pop` 解包缝：变换包装（zlib push 的
+    /// [`ZlibTransformChannel`]）返回 Some(内层通道)——解包前把滞留的
+    /// 压缩输出定稿写回内层（oracle：pop 对未 flush 数据隐式定稿），
+    /// 内层被占位换出（原包装随即被丢弃）；其余通道 None（原位不动，
+    /// 无操作成功面）。默认非变换。
+    fn unwrap_transform(&mut self) -> Option<Box<dyn Channel>> {
+        None
+    }
+
+    /// zlib 变换通道的 fconfigure 查询面。None = 非变换通道
+    /// （fconfigure 全查询不追加、-checksum/-dictionary/-header 单键
+    /// 查询落基础表报 bad option——oracle 同形）。
+    fn zlib_transform_info(&self) -> Option<ZlibTransformInfo> {
+        None
+    }
+}
+
+/// zlib 变换通道的 fconfigure 查询值（oracle 钉形，tclsh 9.1.0）：
+/// 全查询尾部追加 `-checksum <n>` 与 `-dictionary <回显>`（gunzip 换
+/// `-header <gz_header dict>`——memset-0 两态视图，与 `$s header` 同
+/// 源）。单键查询：-checksum 全模式、-dictionary 除 gunzip、-header
+/// 仅 gunzip（严格全名匹配；set 形一律 bad option——只读键）。
+#[derive(Clone, Debug)]
+pub struct ZlibTransformInfo {
+    /// z_stream.adler 视图（raw 恒 1、compress 输入向 adler32、
+    /// gunzip 排水向 crc32——流命令同源）。
+    pub checksum: u32,
+    /// `-dictionary` 回显（push 的 -dictionary 原值，缺省空串）；
+    /// gunzip 无此键（单键查询报 bad option）。
+    pub dict: Option<String>,
+    /// gunzip 的 `-header` 字典渲染；其余模式 None。
+    pub header: Option<String>,
 }
 
 /// poll(2) 就绪探测结果（通道就绪事件层的探测面）。
@@ -2953,6 +2988,23 @@ impl ChannelTable {
         self.configs.remove(id);
         self.untrack(id);
         self.channels.remove(id)
+    }
+
+    /// 变换栈缝（zlib push/pop）：取走通道对象，**config 与注册序原位
+    /// 保留**——oracle：push/pop 不动通道配置（继承面钉形）、通道名在
+    /// `chan names` 的位次不变。
+    pub fn take_keep_config(&mut self, id: &str) -> Option<Box<dyn Channel>> {
+        self.channels.remove(id)
+    }
+
+    /// 变换栈缝：换入包装/换回内层（config 与注册序原位保留）。读侧
+    /// 解码残段随层作废（clear_read_state——pop 后的数据面是新层）。
+    pub fn install_transformed(&mut self, id: &str, channel: Box<dyn Channel>) {
+        self.channels.insert(id.to_string(), channel);
+        if let Some(cfg) = self.configs.get_mut(id) {
+            cfg.clear_read_state();
+        }
+        self.track(id.to_string());
     }
 
     /// Live channel names in creation order.  This is the **insertion

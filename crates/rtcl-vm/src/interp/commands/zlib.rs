@@ -161,7 +161,7 @@ fn wide_of(v: &Value) -> std::result::Result<i64, Error> {
 
 // ── checksums ──────────────────────────────────────────────────────
 
-fn crc32(data: &[u8], seed: u32) -> u32 {
+pub(crate) fn crc32(data: &[u8], seed: u32) -> u32 {
     let mut crc = !seed;
     for &b in data {
         crc ^= b as u32;
@@ -173,7 +173,7 @@ fn crc32(data: &[u8], seed: u32) -> u32 {
     !crc
 }
 
-fn adler32(data: &[u8], seed: u32) -> u32 {
+pub(crate) fn adler32(data: &[u8], seed: u32) -> u32 {
     // zlib semantics: a startValue of 0 means "fresh" — s1 begins at 1.
     let (mut a, mut b) = if seed == 0 {
         (1u32, 0u32)
@@ -241,10 +241,11 @@ fn compress_feed(
 
 // ── errors ─────────────────────────────────────────────────────────
 
-/// A zlib failure with its oracle message + errorCode.
-struct ZErr {
-    message: &'static str,
-    code: &'static str,
+/// A zlib failure with its oracle message + errorCode.  pub(crate)：
+/// channel_zlib 的活通道变换包装按 oracle 文案重新分类（读侧裸消息）。
+pub(crate) struct ZErr {
+    pub(crate) message: &'static str,
+    pub(crate) code: &'static str,
 }
 
 fn zdata() -> ZErr {
@@ -617,9 +618,13 @@ fn gzip_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// ignored (oracle: `-header {bogus 1}` compresses fine).
 fn parse_gz_header_dict(interp: &mut Interp, dictv: &Value) -> Result<GzHeaderOpts> {
     let mut opts = GzHeaderOpts::default();
-    let map = dictv
-        .as_dict()
-        .ok_or_else(|| tcl_err("missing value to go with key"))?;
+    let map = dictv.as_dict().ok_or_else(|| {
+        // 奇数元素 dict（如裸词）：`missing value to go with key` +
+        // EC TCL VALUE DICTIONARY（oracle 实测：zlib push gunzip
+        // -header hd 与 stream 同面）。
+        set_error_code(interp, "TCL VALUE DICTIONARY");
+        tcl_err("missing value to go with key")
+    })?;
     let mut nonlatin1: Option<&'static str> = None;
     if let Some(v) = map.get("comment") {
         let s = v.as_str();
@@ -887,7 +892,38 @@ fn gunzip_one_shot(input: &[u8], bufsize: usize) -> std::result::Result<(Vec<u8>
     Ok((out, Value::from_list(&dict)))
 }
 
-// ── zlib push ──────────────────────────────────────────────────────
+// ── zlib push（活通道变换——channel_zlib.rs 的包装栈） ───────────────
+
+/// push mode 前缀解析（oracle 钉形）：bad mode 与 ambiguous mode 两案
+/// 分列（EC 均 TCL LOOKUP INDEX mode）。
+fn resolve_push_mode<'t>(interp: &mut Interp, table: &[&'t str], s: &str) -> Result<&'t str> {
+    let mut hit: Option<&'t str> = None;
+    let mut count = 0;
+    for t in table {
+        if *t == s {
+            return Ok(t);
+        }
+        if t.starts_with(s) {
+            hit = Some(t);
+            count += 1;
+        }
+    }
+    if count == 1 {
+        return Ok(hit.unwrap());
+    }
+    set_error_code(interp, &format!("TCL LOOKUP INDEX mode {}", s));
+    Err(tcl_err(if count > 1 {
+        format!(
+            "ambiguous mode \"{}\": must be compress, decompress, deflate, gunzip, gzip, or inflate",
+            s
+        )
+    } else {
+        format!(
+            "bad mode \"{}\": must be compress, decompress, deflate, gunzip, gzip, or inflate",
+            s
+        )
+    }))
+}
 
 fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const MODES: &[&str] = &[
@@ -896,31 +932,99 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 {
         return Err(wrong_args("zlib", "push mode channel ?options...?"));
     }
-    let mode = args[2].as_str();
-    resolve_prefix(MODES, mode).ok_or_else(|| {
-        set_error_code(interp, &format!("TCL LOOKUP INDEX mode {}", mode));
-        tcl_err(format!(
-            "bad mode \"{}\": must be compress, decompress, deflate, gunzip, gzip, or inflate",
-            mode
-        ))
-    })?;
-    let chan = args[3].as_str();
-    if interp.channels.get_mut(chan).is_none() {
-        return Err(super::chan_not_found(interp, chan));
+    let modename = args[2].as_str();
+    let modename = resolve_push_mode(interp, MODES, modename)?;
+    let zmode = match modename {
+        "compress" => ZMode::CompZlib,
+        "decompress" => ZMode::DecZlib,
+        "deflate" => ZMode::CompRaw,
+        "gunzip" => ZMode::DecGzip,
+        "gzip" => ZMode::CompGzip,
+        _ => ZMode::DecRaw,
+    };
+    let chan = args[3].as_str().to_string();
+    if !interp.channels.contains(&chan) {
+        return Err(super::chan_not_found(interp, &chan));
     }
-    // Channel transforms are archived (rtcl has no transform channel
-    // stack — see DIVERGENCES); a live channel name reaches here only.
-    Err(Error::runtime(
-        "zlib push is not supported in this rtcl build",
-        crate::error::ErrorCode::Generic,
-    ))
+    // 方向检查先于选项校验（oracle：`zlib push deflate stdin -level 99`
+    // 报方向错）。压缩面要可写、解压面要可读（EC TCL ZIP UNWRITABLE /
+    // UNREADABLE——与 chan 无关的 zlib 专属码）。
+    let (ch_read, ch_write) = {
+        let ch = interp.channels.get(&chan).unwrap();
+        (ch.is_readable(), ch.is_writable())
+    };
+    if zmode.compressing() && !ch_write {
+        set_error_code(interp, "TCL ZIP UNWRITABLE");
+        return Err(tcl_err("compression may only be applied to writable channels"));
+    }
+    if !zmode.compressing() && !ch_read {
+        set_error_code(interp, "TCL ZIP UNREADABLE");
+        return Err(tcl_err("decompression may only be applied to readable channels"));
+    }
+    // 选项在通道之后（`zlib push deflate -level 1 $w` 报 can not find
+    // channel named "-level"——oracle 实测）；三选项全模式同表。
+    let mut level: Option<u8> = None;
+    let mut gz_header: Option<GzHeaderOpts> = None;
+    let mut dict_echo = String::new();
+    let mut i = 4;
+    while i < args.len() {
+        let optname = args[i].as_str();
+        let opt = resolve_option(interp, &["-dictionary", "-header", "-level"], optname)?;
+        let Some(value) = args.get(i + 1) else {
+            // 值缺失：`value missing for <opt> option`（EC TCL ZIP NOVAL）。
+            set_error_code(interp, "TCL ZIP NOVAL");
+            return Err(tcl_err(format!("value missing for {} option", optname)));
+        };
+        match opt {
+            "-level" => level = Some(level_of(interp, Some(value))?),
+            "-dictionary" => {
+                // 解析 + 校验（BYTES 错误面）；miniz 无预置字典支持——
+                // 压缩效果未实现（DIVERGENCES），fconfigure -dictionary
+                // 回显原值。
+                bytes_of(interp, value)?;
+                dict_echo = value.as_str().to_string();
+            }
+            "-header" => {
+                // gzip 压缩头字段（写侧）；gunzip 侧也接受（校验 dict，
+                // 内容弃置——oracle 同形：传 dict 值、读侧自产）。
+                gz_header = Some(parse_gz_header_dict(interp, value)?);
+            }
+            _ => unreachable!("resolve_option 已收窄"),
+        }
+        i += 2;
+    }
+    let level = match level {
+        Some(l) => l,
+        None => level_of(interp, None)?,
+    };
+    let engine = ZStreamState::new(zmode, level, gz_header.clone());
+    let buffering_full = interp
+        .channels
+        .config(&chan)
+        .map(|c| c.buffering == crate::channel::Buffering::Full)
+        .unwrap_or(true);
+    let inner = interp
+        .channels
+        .take_keep_config(&chan)
+        .unwrap_or_else(|| unreachable!("contains 已核对"));
+    let wrapper = crate::channel_zlib::ZlibTransformChannel::new(
+        inner,
+        engine,
+        zmode,
+        dict_echo,
+        buffering_full,
+    );
+    interp.channels.install_transformed(&chan, Box::new(wrapper));
+    // tclsh 9.1：push 返回原通道名（名字不变，chan names 不增不减）。
+    Ok(Value::from_str(&chan))
 }
 
 // ── stream objects ─────────────────────────────────────────────────
 
-/// Stream mode (the six `zlib stream` modes).
+/// Stream mode (the six `zlib stream` modes).  pub(crate)：channel_zlib
+/// 的活通道变换包装复用同一引擎。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ZMode {
+pub(crate) enum ZMode {
     CompZlib, // compress
     DecZlib,  // decompress
     CompRaw,  // deflate
@@ -930,7 +1034,7 @@ enum ZMode {
 }
 
 impl ZMode {
-    fn compressing(self) -> bool {
+    pub(crate) fn compressing(self) -> bool {
         matches!(self, ZMode::CompZlib | ZMode::CompRaw | ZMode::CompGzip)
     }
     fn format(self) -> Option<DataFormat> {
@@ -942,13 +1046,13 @@ impl ZMode {
             _ => None,
         }
     }
-    fn uses_crc(self) -> bool {
+    pub(crate) fn uses_crc(self) -> bool {
         self == ZMode::CompGzip || self == ZMode::DecGzip
     }
 }
 
 #[derive(PartialEq)]
-enum PutFlush {
+pub(crate) enum PutFlush {
     None,
     Sync,
     Full,
@@ -975,13 +1079,17 @@ pub struct ZStreamState {
     gz_out_header: Option<GzHeaderOpts>,
     gz_header_emitted: bool,
     /// gunzip stream: header dict extracted from the data (no `size` —
-    /// the C's ExtractHeader only).
-    gz_header_dict: Option<Vec<Value>>,
+    /// the C's ExtractHeader only).  键值对（Send 面：channel_zlib 的
+    /// 变换包装持引擎，Value 非透线程——字符串形态足够三处渲染）。
+    gz_header_dict: Option<Vec<(String, String)>>,
     /// gunzip stream: full-body checksum/length for footer verification
     /// (independent of the drained window).
     gz_body_crc: u32,
     gz_body_len: u64,
     gz_phase: GzPhase,
+    /// gunzip 尾校验失败的具体面（channel_zlib 的 oracle 文案分类用：
+    /// crc → incorrect data check、ISIZE → incorrect length check）。
+    gz_footer_fail: Option<GzFooterFail>,
     /// Total input bytes fed to a compressing stream (gzip ISIZE).
     input_total: u64,
     finalized: bool,
@@ -989,15 +1097,22 @@ pub struct ZStreamState {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum GzPhase {
+pub(crate) enum GzPhase {
     NeedHeader,
     Body,
     Footer,
     Done,
 }
 
+/// gunzip 尾部校验失败面。
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub(crate) enum GzFooterFail {
+    Crc,
+    Length,
+}
+
 impl ZStreamState {
-    fn new(mode: ZMode, level: u8, gz_header: Option<GzHeaderOpts>) -> Self {
+    pub(crate) fn new(mode: ZMode, level: u8, gz_header: Option<GzHeaderOpts>) -> Self {
         // CompZlib also compresses RAW: the zlib wrapper (78xx header +
         // adler32 trailer) is written by hand around it, like gzip.
         let compressor = if mode.compressing() {
@@ -1022,9 +1137,64 @@ impl ZStreamState {
             gz_body_crc: 0,
             gz_body_len: 0,
             gz_phase: GzPhase::NeedHeader,
+            gz_footer_fail: None,
             input_total: 0,
             finalized: false,
             end_seen: false,
+        }
+    }
+
+    // ── channel_zlib（活通道变换包装）的引擎缝 ──────────────────────
+
+    /// 压缩侧累计输出的搬移（fconfig 用不到；包装的定稿写出用）。
+    pub(crate) fn take_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.out_buf)
+    }
+
+    /// z_stream.adler 视图（fconfigure -checksum 的值源）。
+    pub(crate) fn checksum(&self) -> u32 {
+        self.checksum
+    }
+
+    /// 解压流是否已收束（raw/zlib 尾块、gunzip 尾校验完成）。包装的
+    /// EOF 位 = 流收束且排水尽（oracle：流尾即变换通道 EOF，底层残余
+    /// 字节无视——trailing-bytes 钉形）。
+    pub(crate) fn stream_done(&self) -> bool {
+        !self.mode.compressing() && self.eof()
+    }
+
+    pub(crate) fn gz_phase(&self) -> GzPhase {
+        self.gz_phase
+    }
+
+    pub(crate) fn gz_footer_fail(&self) -> Option<GzFooterFail> {
+        self.gz_footer_fail
+    }
+
+    /// 是否 zlib 格式（DecZlib）——channel_zlib 的 CMF/FLG 前置头检查
+    /// 判定面（gunzip 容器头在 gzip 解析内、inflate 是 raw）。
+    pub(crate) fn zlib_format(&self) -> bool {
+        self.mode == ZMode::DecZlib
+    }
+
+    /// 压缩/解压侧判别（channel_zlib 的写/读路径分派面）。
+    pub(crate) fn compressing(&self) -> bool {
+        self.mode.compressing()
+    }
+
+    /// gunzip 的 `-header` 字典渲染：引擎未跑到 = memset-0 常量视图，
+    /// 跑到 = parse_gzip_header 的字典（与 `$s header` 两态同源——
+    /// fconfigure -header 全查询/单键查询的值面）。
+    pub(crate) fn gz_header_view(&self) -> String {
+        match &self.gz_header_dict {
+            Some(dict) => {
+                let v: Vec<Value> = dict
+                    .iter()
+                    .flat_map(|(k, val)| [Value::from_str(k), Value::from_str(val)])
+                    .collect();
+                Value::from_list(&v).as_str().to_string()
+            }
+            None => "comment {} crc 0 filename {} os 0 type binary".to_string(),
         }
     }
 
@@ -1052,6 +1222,7 @@ impl ZStreamState {
         self.gz_body_crc = 0;
         self.gz_body_len = 0;
         self.gz_phase = GzPhase::NeedHeader;
+        self.gz_footer_fail = None;
         self.input_total = 0;
         self.finalized = false;
         self.end_seen = false;
@@ -1062,7 +1233,7 @@ impl ZStreamState {
 
     /// `put ?-flush-opt? data`: feed input (compress) or buffer it
     /// (decompress; the work happens at get time).
-    fn put(&mut self, data: &[u8], flush: PutFlush) -> std::result::Result<(), ZErr> {
+    pub(crate) fn put(&mut self, data: &[u8], flush: PutFlush) -> std::result::Result<(), ZErr> {
         if self.mode.compressing() {
             if self.finalized {
                 return Err(zstream());
@@ -1129,7 +1300,7 @@ impl ZStreamState {
 
     /// `get ?count?`: drive the decompressor over pending input, then
     /// drain up to count bytes (count < 0 → all).
-    fn get(&mut self, count: i64) -> std::result::Result<Vec<u8>, ZErr> {
+    pub(crate) fn get(&mut self, count: i64) -> std::result::Result<Vec<u8>, ZErr> {
         if !self.mode.compressing() {
             self.process_pending()?;
         }
@@ -1223,7 +1394,13 @@ impl ZStreamState {
             match self.gz_phase {
                 GzPhase::NeedHeader => match parse_gzip_header(&self.pending) {
                     Ok((hdr_len, dict)) => {
-                        self.gz_header_dict = Some(dict);
+                        // 键值对化（Send 面之上渲染三处共用；值取字符串
+                        // 形态——os/time 的整型在列表渲染里同形）。
+                        let mut pairs = Vec::with_capacity(dict.len() / 2);
+                        for kv in dict.chunks(2) {
+                            pairs.push((kv[0].as_str().to_string(), kv[1].as_str().to_string()));
+                        }
+                        self.gz_header_dict = Some(pairs);
                         self.pending.drain(..hdr_len);
                         self.gz_phase = GzPhase::Body;
                     }
@@ -1277,6 +1454,14 @@ impl ZStreamState {
                         self.pending[4], self.pending[5], self.pending[6], self.pending[7],
                     ]);
                     if c != self.gz_body_crc || n != self.gz_body_len as u32 {
+                        // 具体失败面留档（channel_zlib 的 oracle 文案分类：
+                        // crc → incorrect data check / ISIZE → incorrect
+                        // length check）；stream/one-shot 仍归 data error。
+                        self.gz_footer_fail = Some(if c != self.gz_body_crc {
+                            GzFooterFail::Crc
+                        } else {
+                            GzFooterFail::Length
+                        });
                         return Err(zdata());
                     }
                     self.pending.drain(..8);
@@ -1404,15 +1589,13 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // the comment VALUE reads back empty — tcl copies it
                     // through a buffer zlib never fills on the stream
                     // path (one-shot -headerVar does report it).
-                    let mut v = Vec::with_capacity(d.len());
-                    let mut blank = false;
-                    for item in d {
-                        if blank {
+                    let mut v = Vec::with_capacity(d.len() * 2);
+                    for (k, val) in d {
+                        v.push(Value::from_str(k));
+                        if k == "comment" {
                             v.push(Value::empty());
-                            blank = false;
                         } else {
-                            blank = item.as_str() == "comment";
-                            v.push(item.clone());
+                            v.push(Value::from_str(val));
                         }
                     }
                     Ok(Value::from_list(&v))

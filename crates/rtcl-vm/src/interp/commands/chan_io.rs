@@ -12,7 +12,18 @@ fn io_err(msg: std::io::Error) -> Error {
 /// 读端 io::Error → tclsh 形：`error reading "<chan>": <strerror>` +
 /// POSIX errorCode（errno 已知时）。tclsh 实测：async 死路 gets →
 /// `error reading "sockX": socket is not connected`、EC POSIX ENOTCONN。
+///
+/// zlib push 变换通道的读错误走**裸消息**（oracle 钉形：坏流 read →
+/// `invalid block type` 等原文案、无 error reading 前缀、errorCode 不
+/// 带——rtcl 置 NONE 与 oracle 首错面一致），错误粘滞（后续读重复抛）。
 fn read_io_err(interp: &mut Interp, id: &str, e: &std::io::Error) -> Error {
+    if let Some(z) = e
+        .get_ref()
+        .and_then(|r| r.downcast_ref::<crate::channel_zlib::ZlibReadError>())
+    {
+        super::list::set_error_code(interp, "NONE");
+        return Error::runtime(z.0.clone(), crate::error::ErrorCode::Generic);
+    }
     super::io::posix_error(interp, format!("error reading \"{}\"", id), e)
 }
 
@@ -643,6 +654,18 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-blocking {} -buffering {} -buffersize {} -encoding {} -eofchar {} -translation {}",
             blocking, buffering, cfg.buffer_size, cfg.encoding, eof_field, trans_field,
         );
+        // zlib push 变换通道（task/pushchan）：全查询尾部追加
+        // `-checksum <n> -dictionary <回显>`；gunzip 换 `-header <dict>`
+        //（memset-0 两态视图——oracle 钉形，键序在 socket 键之前）。
+        if let Some(info) = interp.channels.get(chan_id).unwrap().zlib_transform_info() {
+            result.push_str(&format!(" -checksum {}", info.checksum));
+            if let Some(dict) = info.dict {
+                result.push_str(&format!(" -dictionary {}", crate::value::tcl_quote(&dict)));
+            }
+            if let Some(header) = info.header {
+                result.push_str(&format!(" -header {{{}}}", header));
+            }
+        }
         if is_socket {
             // tclsh：socket 全查询尾部追加带括引的 -peername/-sockname
             //（`-peername {127.0.0.1 localhost 36849}`）。取不到的选项
@@ -661,6 +684,30 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     if args.len() == 3 {
+        // zlib push 变换通道的变换键单键查询（task/pushchan）：严格
+        // 全名匹配（oracle：`-check` 前缀报 bad option）、只读（set 形
+        // 不截获，落基础表）。-checksum 全模式；-dictionary 除 gunzip；
+        // -header 仅 gunzip——模式外的键落基础表报 bad option（oracle
+        // 同形：gunzip 的 -dictionary、gzip 的 -header 均 bad option）。
+        let opt_raw = args[2].as_str();
+        if opt_raw == "-checksum" || opt_raw == "-dictionary" || opt_raw == "-header" {
+            if let Some(info) = interp.channels.get(chan_id).unwrap().zlib_transform_info() {
+                match opt_raw {
+                    "-checksum" => return Ok(Value::from_int(info.checksum as i64)),
+                    "-dictionary" => {
+                        if let Some(dict) = info.dict {
+                            return Ok(Value::from_str(&dict));
+                        }
+                    }
+                    "-header" => {
+                        if let Some(header) = info.header {
+                            return Ok(Value::from_str(&header));
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
         // Query a single option. socket 通道解析面含 -connecting/
         // -peername/-sockname（bad-option 文案按所在表渲染）。
         let table: &[&str] = if is_socket {
@@ -2502,6 +2549,12 @@ let ch = interp.channels.get_mut(chan_id).unwrap();
 }
 
 /// `chan pop channel ?direction?` — remove the topmost transform.
+///
+/// 层序：脚本变换（chan push，命令层拦截）在上，原生 zlib 变换
+/// （zlib push，通道表内包装）在下——pop 先摘脚本层、再解包包装层
+/// （一层一 pop；oracle：pop 对未 flush 的变换数据隐式定稿，返回空
+/// 串）。未知通道报 can not find（pushchan 批钉形）；无变换通道是
+/// 成功无操作（oracle 同形）。
 fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() || args.len() > 2 {
         return Err(Error::wrong_args_msg(
@@ -2509,7 +2562,18 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let chan_id = args[0].as_str();
-    interp.transforms.remove(chan_id);
+    if !interp.channels.contains(chan_id) {
+        return Err(chan_not_found(interp, chan_id));
+    }
+    if interp.transforms.remove(chan_id).is_some() {
+        return Ok(Value::empty());
+    }
+    // 原生 zlib 变换：解包一层（定稿输出写回内层）。非包装通道原位
+    // 不动（无操作成功面）。
+    let inner = interp.channels.get_mut(chan_id).and_then(|ch| ch.unwrap_transform());
+    if let Some(inner) = inner {
+        interp.channels.install_transformed(chan_id, inner);
+    }
     Ok(Value::empty())
 }
 

@@ -1,0 +1,568 @@
+//! zlib push 活通道变换 —— `ZlibTransformChannel` 包装实现。
+//!
+//! 设计（task/pushchan 批）：独立包装实现 [`Channel`]，不动 trait 面、
+//! 复用 ChannelReader 管线——`zlib push` 把表内通道换成本包装
+//! （config/注册序原位保留），`chan pop` 经 [`Channel::unwrap_transform`]
+//! 解包一层。全部读路径（read/gets/chan copy/fcopy/事件泵）对包装透明。
+//!
+//! oracle 钉形契约（tclsh 9.1.0，pushchan_* 探针为准）：
+//! - 写侧：全部压缩输出滞留包装内直至定稿；`flush` 不外送字节（65KB
+//!   大写 + flush 后文件 0 字节）；pop/close 定稿（Z_FINISH + 容器尾）
+//!   一次写出。字节面与 one-shot 全等（`zlib push gzip` + close 的文件
+//!   内容 == `zlib gzip` 同输入——小输入域）。
+//! - 读侧：增量排水（read N/gets 跨块）；流尾即变换通道 EOF（底层残余
+//!   字节无视，eof=1）；底层 EOF 而流未完 = **楔死态**：read 得已解前
+//!   缀后返回空、eof 恒 0、gets 恒 -1、不报错（oracle 实测）。
+//! - 错误面（读侧裸消息、errorCode 不动、错误粘滞可重复抛）：gunzip 坏
+//!   magic / zlib 坏头 → `incorrect header check`；gzip CRC / ISIZE 尾
+//!   校验 → `incorrect data check` / `incorrect length check`；首块
+//!   BTYPE=3 → `invalid block type`、stored LEN≠~NLEN → `invalid stored
+//!   block lengths`。其余破坏流形态 miniz 无位级分类（DIVERGENCES 归档）。
+//! - fconfigure：全查询尾部追加 `-checksum <n> -dictionary <回显>`；
+//!   gunzip 换 `-header <gz_header dict>`（memset-0 两态视图，与
+//!   `$s header` 同源）。单键查询 -checksum 全模式、-dictionary 除
+//!   gunzip、-header 仅 gunzip（严格全名匹配，`-check` 前缀报 bad
+//!   option）；set 形不收（只读）。
+
+use std::io;
+
+use crate::channel::{Channel, ZlibTransformInfo};
+use crate::interp::commands::zlib::{
+    adler32 as zlib_adler32, crc32 as zlib_crc32, GzFooterFail, GzPhase, PutFlush, ZErr, ZMode,
+    ZStreamState,
+};
+
+/// 读侧 zlib 错误的透传标记。read_io_err 以**裸消息**上抛（无
+/// `error reading` 前缀、errorCode 置 NONE——oracle 实测：变换通道的
+/// 读错误不走 chan 错误壳）。
+#[derive(Debug)]
+pub struct ZlibReadError(pub String);
+
+impl std::fmt::Display for ZlibReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ZlibReadError {}
+
+/// 解压侧一次底层读入的块长（与 P1/P9 的 READ_CHUNK 同量级）。
+const PULL_CHUNK: usize = 64 * 1024;
+
+/// zlib 变换包装：写侧 = 压缩器（输出滞留至定稿），读侧 = 增量解压
+/// 排水队列 + 楔死态。引擎复用 zlib.rs 的 [`ZStreamState`]（流命令同
+/// 源——字节面/容器尾/校验和语义天然一致）。
+pub struct ZlibTransformChannel {
+    inner: Box<dyn Channel>,
+    engine: ZStreamState,
+    /// push 的模式快照（gunzip 的 fconfigure 键面不同）。
+    is_gunzip: bool,
+    /// push 时 `-dictionary` 的原值（fconfigure 回显；压缩效果未实现
+    /// ——miniz 无预置字典支持，DIVERGENCES 在案）。
+    dict_echo: String,
+    // ── 读侧 ──
+    /// 已解压未排水的字节（fill_buf 从这里出）。
+    out: Vec<u8>,
+    out_pos: usize,
+    inner_eof: bool,
+    /// 流收束（尾块/尾校验完成）——此后 EOF，底层残余字节无视。
+    stream_done: bool,
+    at_eof: bool,
+    /// 粘滞错误（oracle：坏流后续读重复抛同一错误，eof 恒 0）。
+    read_error: Option<String>,
+    /// zlib 格式头检查一次性标记（CMF/FLG % 31——miniz 的同类检查在
+    /// 引擎内，包装前置检查为了 oracle 文案）。
+    zlib_header_checked: bool,
+    zlib_header_first_two: Vec<u8>,
+    /// 已喂引擎的次数（首块错误分类只在单块域内可信）。
+    feed_count: usize,
+    /// 首块前 5 字节（BTYPE/stored 长度判别）。
+    first_five: Vec<u8>,
+    // ── 写侧 ──
+    /// flush 前滞留的**原始输入**（oracle：变换 flush 时才喂引擎——
+    /// checksum-after-flush 钉形：puts 后 -checksum 恒初值，flush 后
+    /// 才动）。
+    in_buf: Vec<u8>,
+    /// 定稿前滞留的压缩输出（oracle：flush 不外送，pop/close 定稿一次写出）。
+    acc: Vec<u8>,
+    finalized: bool,
+    /// 内层 buffering 是否 full（flush_deferred 判定——rtcl 的 puts
+    /// 每次写后自动 flush；变换层在 full 缓冲下置 defer，让喂引擎的
+    /// 时序落在显式 flush（oracle checksum-after-flush 钉形）。
+    buffering_full: bool,
+    // ── 读侧校验和（z_stream.adler 视图）──
+    /// 解压侧按**引擎产出**累计（oracle 钉形：chan gunzip 中途读 3 字
+    /// 节，-checksum 已是全 body 的 crc32——产出向，与流命令的排水向
+    /// 不同源；raw inflate 初值恒 0 且不更新）。
+    read_checksum: u32,
+}
+
+impl ZlibTransformChannel {
+    pub fn new(
+        inner: Box<dyn Channel>,
+        engine: ZStreamState,
+        mode: ZMode,
+        dict_echo: String,
+        buffering_full: bool,
+    ) -> Self {
+        ZlibTransformChannel {
+            inner,
+            engine,
+            is_gunzip: mode == ZMode::DecGzip,
+            dict_echo,
+            out: Vec::new(),
+            out_pos: 0,
+            inner_eof: false,
+            stream_done: false,
+            at_eof: false,
+            read_error: None,
+            zlib_header_checked: false,
+            zlib_header_first_two: Vec::new(),
+            feed_count: 0,
+            first_five: Vec::new(),
+            in_buf: Vec::new(),
+            acc: Vec::new(),
+            finalized: false,
+            buffering_full,
+            // 解压侧 z_stream.adler 初值（oracle 钉形）：gzip crc 恒 0、
+            // **raw inflate 恒 0**（tcl 变换的解压向 raw 视图与流命令
+            // 的恒 1 不同源）、zlib 格式 adler 自 1 起；压缩侧走引擎
+            //（compress/gzip 初值与 one-shot 同源）。
+            read_checksum: if mode.uses_crc() || mode == ZMode::DecRaw { 0 } else { 1 },
+        }
+    }
+
+    /// 读侧错误 → 带 [`ZlibReadError`] 标记的 io::Error（read_io_err
+    /// 下浮转换后以裸消息上抛）。
+    fn zlib_read_error(msg: &str) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, ZlibReadError(msg.to_string()))
+    }
+
+    /// 引擎错误的 oracle 文案分类（读侧）。
+    fn classify_engine_error(&self, e: ZErr) -> String {
+        if self.engine.compressing() {
+            // 压缩侧引擎错误（写侧）——不经读路径，落通用文案。
+            return e.message.to_string();
+        }
+        // gz_phase 只在 gunzip 引擎里推进（raw/zlib 恒 NeedHeader——
+        // 不看相位，走首块分类）。
+        if self.is_gunzip && self.engine.gz_phase() == GzPhase::NeedHeader {
+            // gunzip 坏 magic / 头坏段。
+            return "incorrect header check".to_string();
+        }
+        if self.is_gunzip && self.engine.gz_phase() == GzPhase::Footer {
+            return match self.engine.gz_footer_fail() {
+                Some(GzFooterFail::Crc) => "incorrect data check".to_string(),
+                Some(GzFooterFail::Length) => "incorrect length check".to_string(),
+                None => "incorrect data check".to_string(),
+            };
+        }
+        // 首块形态分类（单块喂入、零输出域内可信）：BTYPE=3 与 stored
+        // LEN≠~NLEN 是 oracle 的两个钉形文案；其余破坏形态 miniz 无位级
+        // 分类，落 `invalid block type`（zlib 块级通用文案，归档分歧）。
+        if self.feed_count <= 1 && self.out.is_empty() && self.out_pos == 0 {
+            if let Some(&b0) = self.first_five.first() {
+                let btype = (b0 >> 1) & 3;
+                if btype == 3 {
+                    return "invalid block type".to_string();
+                }
+                if btype == 0 && self.first_five.len() >= 5 {
+                    let len = u16::from_le_bytes([self.first_five[1], self.first_five[2]]);
+                    let nlen = u16::from_le_bytes([self.first_five[3], self.first_five[4]]);
+                    if len != !nlen {
+                        return "invalid stored block lengths".to_string();
+                    }
+                }
+            }
+            return "invalid block type".to_string();
+        }
+        "invalid block type".to_string()
+    }
+
+    /// zlib 格式解压的 CMF/FLG 头检查（前置，为了 `incorrect header
+    /// check` 文案；跨块收集首两字节）。gunzip 的头检查在引擎的 gzip
+    /// 容器解析内；inflate 是 raw（无头）；只有 decompress（zlib 格式）
+    /// 走这里的检查。
+    fn pre_check_zlib_header(&mut self, chunk: &[u8]) -> std::result::Result<(), String> {
+        if !self.engine.zlib_format() || self.zlib_header_checked {
+            return Ok(());
+        }
+        let need = 2 - self.zlib_header_first_two.len();
+        self.zlib_header_first_two
+            .extend_from_slice(&chunk[..need.min(chunk.len())]);
+        if self.zlib_header_first_two.len() < 2 {
+            return Ok(()); // 头两字节未齐——引擎侧继续等
+        }
+        self.zlib_header_checked = true;
+        let cmf = self.zlib_header_first_two[0] as u32;
+        let flg = self.zlib_header_first_two[1] as u32;
+        if (cmf << 8 | flg) % 31 != 0 {
+            return Err("incorrect header check".to_string());
+        }
+        Ok(())
+    }
+
+    /// 从内层拉一块喂引擎、排水进 out。
+    fn pull_once(&mut self) -> std::result::Result<bool, String> {
+        let mut buf = [0u8; PULL_CHUNK];
+        let n = self.inner.read_bytes(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            self.inner_eof = true;
+            return Ok(false);
+        }
+        self.feed_count += 1;
+        if self.first_five.len() < 5 {
+            let take = 5 - self.first_five.len();
+            self.first_five.extend_from_slice(&buf[..take.min(n)]);
+        }
+        self.pre_check_zlib_header(&buf[..n])?;
+        if let Err(e) = self.engine.put(&buf[..n], PutFlush::None) {
+            return Err(self.classify_engine_error(e));
+        }
+        // get(-1) 驱动解压（处理 pending 入 out_buf）并整体排水。
+        let drained = match self.engine.get(-1) {
+            Ok(d) => d,
+            Err(e) => return Err(self.classify_engine_error(e)),
+        };
+        let produced = !drained.is_empty();
+        if produced {
+            // 解压侧 z_stream.adler 视图按引擎产出累计（oracle 钉形：
+            // 中途读 -checksum 已含全部产出——产出向；raw 不计）。
+            if !self.engine.compressing() {
+                match self.engine_mode_class() {
+                    ModeClass::Gzip => {
+                        self.read_checksum =
+                            zlib_crc32(&drained, self.read_checksum);
+                    }
+                    ModeClass::Zlib => {
+                        self.read_checksum =
+                            zlib_adler32(&drained, self.read_checksum);
+                    }
+                    ModeClass::Raw => {}
+                }
+            }
+            self.out.extend_from_slice(&drained);
+        }
+        if self.engine.stream_done() {
+            self.stream_done = true;
+        }
+        Ok(produced)
+    }
+
+    /// 解压侧格式判别（校验和函数选择：gunzip→crc32、decompress→
+    /// adler32、inflate(raw)→不计）。
+    fn engine_mode_class(&self) -> ModeClass {
+        if self.is_gunzip {
+            ModeClass::Gzip
+        } else if self.engine.zlib_format() {
+            ModeClass::Zlib
+        } else {
+            ModeClass::Raw
+        }
+    }
+
+    /// 保证 out 有可读数据（或到达 EOF/楔死态）。
+    fn ensure_data(&mut self) -> io::Result<()> {
+        if let Some(msg) = &self.read_error {
+            return Err(Self::zlib_read_error(msg));
+        }
+        loop {
+            if self.out_pos < self.out.len() {
+                return Ok(());
+            }
+            if self.stream_done {
+                // 流尾即变换通道 EOF（底层残余字节无视——oracle 钉形）。
+                self.at_eof = true;
+                return Ok(());
+            }
+            if self.inner_eof {
+                // 楔死态：流未完、底层已尽——不置 EOF、不报错，
+                // read 得空/gets 得 -1（oracle truncated 钉形）。
+                return Ok(());
+            }
+            match self.pull_once() {
+                Ok(_) => {}
+                Err(msg) => {
+                    self.read_error = Some(msg.clone());
+                    return Err(Self::zlib_read_error(&msg));
+                }
+            }
+        }
+    }
+
+    fn available(&self) -> &[u8] {
+        &self.out[self.out_pos.min(self.out.len())..]
+    }
+
+    fn consume(&mut self, n: usize) {
+        let n = n.min(self.out.len() - self.out_pos);
+        self.out_pos += n;
+        if self.out_pos == self.out.len() {
+            self.out.clear();
+            self.out_pos = 0;
+        }
+    }
+
+    /// 写侧定稿（pop/close）：滞留输入喂引擎 + Z_FINISH + 容器尾一次
+    /// 写出（oracle：输出滞留至此）。幂等——pop 解包与 close 共用。
+    fn finalize_write(&mut self) -> io::Result<()> {
+        if !self.finalized {
+            self.finalized = true;
+            if self.engine.compressing() {
+                self.feed_engine();
+                // 空输入的 Z_FINISH 是唯一放行的空 put（流引擎同款语义）；
+                // gzip/zlib 容器头在首个非空 put（或此处的 finalize）发出。
+                let _ = self.engine.put(&[], PutFlush::Finish);
+                self.acc.extend_from_slice(&self.engine.take_output());
+            }
+            let mut offset = 0usize;
+            while offset < self.acc.len() {
+                let n = self.inner.write_bytes(&self.acc[offset..])?;
+                if n == 0 {
+                    return Err(io::Error::new(io::ErrorKind::WriteZero, "write returned 0"));
+                }
+                offset += n;
+            }
+            self.inner.flush()?;
+            self.acc.clear();
+        }
+        Ok(())
+    }
+
+    /// 喂引擎（oracle 时序：变换 flush 时才把滞留输入交给引擎——
+    /// checksum-after-flush 钉形；产出滞留 acc，不外送）。
+    fn feed_engine(&mut self) {
+        if self.in_buf.is_empty() {
+            return;
+        }
+        let data = std::mem::take(&mut self.in_buf);
+        let _ = self.engine.put(&data, PutFlush::None);
+        self.acc.extend_from_slice(&self.engine.take_output());
+    }
+}
+
+/// 解压格式判别（校验和函数选择）。
+enum ModeClass {
+    Gzip,
+    Zlib,
+    Raw,
+}
+
+impl Channel for ZlibTransformChannel {
+    fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        self.ensure_data()?;
+        let avail = self.available();
+        let n = avail.len().min(buf.len());
+        buf[..n].copy_from_slice(&avail[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+
+    fn read_line(&mut self) -> io::Result<Option<String>> {
+        // 直读路径（trait 完备性兜底——rtcl 的文本读走 fill_buf 块面）。
+        let mut line = Vec::new();
+        loop {
+            self.ensure_data()?;
+            let avail = self.available();
+            if avail.is_empty() {
+                if line.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+            }
+            match avail.iter().position(|&b| b == b'\n') {
+                Some(k) => {
+                    line.extend_from_slice(&avail[..k]);
+                    self.consume(k + 1);
+                    return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+                }
+                None => {
+                    line.extend_from_slice(avail);
+                    let n = avail.len();
+                    self.consume(n);
+                    if self.at_eof || self.inner_eof {
+                        return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn read_all(&mut self) -> io::Result<String> {
+        let mut acc = Vec::new();
+        loop {
+            self.ensure_data()?;
+            let avail = self.available();
+            if avail.is_empty() {
+                break;
+            }
+            acc.extend_from_slice(avail);
+            let n = avail.len();
+            self.consume(n);
+            if self.at_eof {
+                break;
+            }
+        }
+        Ok(String::from_utf8_lossy(&acc).into_owned())
+    }
+
+    fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
+        // oracle 时序：变换把写入滞留到 flush 才喂引擎（checksum 在
+        // flush 后才动——checksum-after-flush 钉形）；压缩产出再滞留到
+        // 定稿才外送（65KB 大写 + flush 后文件 0 字节钉形）。
+        self.in_buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        // oracle：变换层 flush 喂引擎但**不外送**压缩字节（65KB 大写 +
+        // flush 后文件 0 字节钉形）；底层透传（其输出恒空，等价无操作）。
+        if self.engine.compressing() {
+            self.feed_engine();
+        }
+        self.inner.flush()
+    }
+
+    fn seek(&mut self, _whence: io::SeekFrom) -> io::Result<u64> {
+        // oracle：变换通道 seek → `error during seek on "x": invalid
+        // argument`（EINVAL）。
+        Err(io::Error::from_raw_os_error(22))
+    }
+
+    fn tell(&mut self) -> io::Result<u64> {
+        // oracle：`chan tell` 恒 -1（cmd_tell 把 Err 映射为 -1）。
+        Err(io::Error::new(io::ErrorKind::Unsupported, "no position on transform channel"))
+    }
+
+    fn eof(&self) -> bool {
+        self.at_eof
+    }
+
+    fn set_at_eof(&mut self) {
+        self.at_eof = true;
+    }
+
+    /// 读快路径的块面：返回已解压排水队列的连续片段。
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.ensure_data()?;
+        Ok(self.available())
+    }
+
+    fn buf_consume(&mut self, n: usize) {
+        self.consume(n);
+    }
+
+    fn close(mut self: Box<Self>) -> io::Result<()> {
+        self.finalize_write()?;
+        self.inner.close()
+    }
+
+    fn close_at_exit(mut self: Box<Self>) -> io::Result<()> {
+        // 进程离场路径同定稿（尽力而为，不阻塞离场）。
+        let _ = self.finalize_write();
+        self.inner.close_at_exit()
+    }
+
+    fn is_readable(&self) -> bool {
+        self.inner.is_readable()
+    }
+
+    fn is_writable(&self) -> bool {
+        self.inner.is_writable()
+    }
+
+    fn configure(&mut self, cfg: &crate::channel::ChannelConfig) {
+        self.buffering_full = cfg.buffering == crate::channel::Buffering::Full;
+        self.inner.configure(cfg);
+    }
+
+    fn channel_type(&self) -> &'static str {
+        self.inner.channel_type()
+    }
+
+    fn pids(&self) -> Vec<u32> {
+        self.inner.pids()
+    }
+
+    fn sock_peer_addr(&mut self) -> Option<io::Result<std::net::SocketAddr>> {
+        self.inner.sock_peer_addr()
+    }
+
+    fn sock_local_addr(&self) -> Option<io::Result<std::net::SocketAddr>> {
+        self.inner.sock_local_addr()
+    }
+
+    fn sock_connecting(&mut self) -> Option<bool> {
+        self.inner.sock_connecting()
+    }
+
+    fn flush_deferred(&self) -> bool {
+        // full 缓冲下 puts 的自动 flush 不喂引擎（oracle：full 缓冲把
+        // 数据扣在 tcl 缓冲里，显式 flush 才到变换——checksum-after-
+        // flush 钉形；none 即写即喂；line 的换行触发时序 rtcl 不可达
+        // ——归档分歧）。内层 async-connect 的 defer 面保留。
+        self.buffering_full || self.inner.flush_deferred()
+    }
+
+    fn accept_pending(&mut self) -> Vec<io::Result<(std::net::TcpStream, std::net::SocketAddr)>> {
+        self.inner.accept_pending()
+    }
+
+    fn sock_local_addrs(&self) -> Option<io::Result<Vec<std::net::SocketAddr>>> {
+        self.inner.sock_local_addrs()
+    }
+
+    #[cfg(feature = "net")]
+    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+        self.inner.watch_fds()
+    }
+
+    #[cfg(feature = "net")]
+    fn poll_readiness(
+        &mut self,
+        want_read: bool,
+        want_write: bool,
+    ) -> Option<crate::channel::Readiness> {
+        // 就绪语义近似：透传内层 socket 就绪（严格语义 = 变换后有数据，
+        // 需要引擎预驱——本批归档，见 DIVERGENCES 事件面注记）。
+        self.inner.poll_readiness(want_read, want_write)
+    }
+
+    // ── 变换栈缝 ──
+
+    fn unwrap_transform(&mut self) -> Option<Box<dyn Channel>> {
+        // 解包前定稿：滞留压缩输出写回内层（oracle：pop 对未 flush 数据
+        // 隐式定稿——pop-unflushed 钉形）。定稿失败不阻塞解包（pop 的
+        // oracle 成功面优先；内层状态不受影响）。内层占位换出（原包装
+        // 随 pop 丢弃，占位即终结态）。
+        let _ = self.finalize_write();
+        Some(std::mem::replace(&mut self.inner, Box::new(crate::channel::SinkChannel)))
+    }
+
+    fn zlib_transform_info(&self) -> Option<ZlibTransformInfo> {
+        Some(ZlibTransformInfo {
+            // z_stream.adler 视图：压缩侧 = 引擎输入向（flush 喂引擎时
+            // 更新——oracle checksum-after-flush 钉形）；解压侧 = 产出向
+            //（中途读即含全部产出——oracle gunzip-checksum-mid 钉形）。
+            checksum: if self.engine.compressing() {
+                self.engine.checksum()
+            } else {
+                self.read_checksum
+            },
+            // -dictionary 键：gunzip 无（单键查询报 bad option——oracle
+            // 钉形），其余模式有（回显 push 的 -dictionary 原值）。
+            dict: if self.is_gunzip { None } else { Some(self.dict_echo.clone()) },
+            // -header 键：仅 gunzip（memset-0 两态视图，流命令 $s header
+            // 同源）。gzip 写侧的 -header 不回显（oracle 单键查询 bad
+            // option 钉形）。
+            header: if self.is_gunzip {
+                Some(self.engine.gz_header_view())
+            } else {
+                None
+            },
+        })
+    }
+}

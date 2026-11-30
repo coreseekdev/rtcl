@@ -2359,10 +2359,12 @@ judge/probes/zlib91.tcl（113 形全绿，rtcl↔oracle 逐字节）。
    后端（如 zlib-rs 稳定后）重跑 zlib91 探针的钉形域即可。
 2. **`-dictionary`**：解析+校验（BYTES 错误面）但预置字典压缩效果未
    实现（miniz_oxide 无预置字典支持）。reopen = 上游支持后接入。
-3. **`zlib push` 通道变换**：mode 解析/坏模式/坏通道（`can not find
-   channel named ...`）钉形忠实；**活通道上的变换归档**（rtcl 无
-   transform 通道栈，报 rtcl 版 unsupported 文案）。reopen = chan
-   transform 基建落地批。
+3. **`zlib push` 通道变换**：~~mode 解析/坏模式/坏通道钉形忠实；活通
+   道上的变换归档~~ → **2026-11-30 pushchan 批转 FIXED**（见文末
+   pushchan 批节）：变换栈基建（`ZlibTransformChannel` 包装）+ 六模式
+   push/pop + fconfigure 变换键 + 读侧 oracle 文案错误面全量钉形
+   （pushchan_* 探针 5 文件）。残余分歧见 pushchan 批节归档。
+
 4. **raw `inflate` 尾部垃圾**：stock zlib 对流结束后的残余继续按
    deflate 解码（常以 data error 收场）；miniz 在流末干净停止。探针
    规避该形状。reopen = 在 inflate_all 消费端补解码-续走模拟。
@@ -2378,3 +2380,99 @@ error` 3:3 掷硬币（gzip 头 mtime=0 恒定，非字节差异；tclsh zlib �
 footer 面的分类不稳定，oracle bug 形状）。rtcl 恒 `stream error |
 TCL ZLIB STREAM` 稳定。探针撤形（zlib91 头注在案），reopen =
 oracle 侧修复后按稳定形重钉。
+
+## 2026-11-30 pushchan 批——zlib push 活通道变换落地（变换栈基建 + 六模式 push/pop；oracle 逐字节钉形 pushchan_* 探针 5 文件全绿；judge 97/97；无变换热径 ins +0.15%）
+
+**基建选型（评估后落独立包装）**：不动 `Channel` trait 的读写面，新增
+`crates/rtcl-vm/src/channel_zlib.rs` 的 [`ZlibTransformChannel`] 包装实
+现 `Channel`——`zlib push` 把表内通道对象换成本包装（config/注册序原
+位保留，`ChannelTable::take_keep_config`/`install_transformed` 两缝），
+`chan pop` 经 trait 新缝 `unwrap_transform`（默认 None、包装返回内层）
+解包一层。全部读路径（read/gets/chan copy/fcopy/事件泵）与写路径对包
+装透明——ChannelReader 管线（fill_buf 快/慢双轨）零改动复用，热径
+（无变换通道）指令数 +0.15%（perf stat 中位数，红线 ≤+1%）。引擎复用
+zlib.rs 的 `ZStreamState`（流命令同源——字节面/容器尾/校验和天然一
+致），仅增 pub(crate) 缝（put/get/take_output/checksum/stream_done/
+gz_phase/gz_footer_fail/gz_header_view/zlib_format）。
+
+**oracle 钉形要点**（pushchan_push/write/read/err/pipe 五文件，tclsh
+9.1.0 逐字节）：
+- **名字形**：push 返回**原通道名**（9.1 的变换即通道，名字/`chan
+  names` 位次不变）；通道名 fileN 归一（oracle 计数基座偏移 file3 vs
+  file5，既有分歧）；方向检查先于选项校验（`zlib push deflate stdin
+  -level 99` 报方向错）；通道字先于选项（`-level` 作通道字报 can not
+  find）。
+- **错误面**：坏模式/歧义模式（`d`）两案分列（EC `TCL LOOKUP INDEX
+  mode`）；方向 = 压缩要可写（`TCL ZIP UNWRITABLE`）/解压要可读
+  （`TCL ZIP UNREADABLE`）；选项缺值 = `value missing for <opt> option`
+  （`TCL ZIP NOVAL`）；坏选项表 `-dictionary, -header, or -level`；
+  `-level 99` = `level must be 0 to 9`；`-header` 奇 dict =
+  `missing value to go with key`（`TCL VALUE DICTIONARY`）；`chan pop`
+  未知通道 = can not find、无变换通道 = 无操作成功、返回空串。
+- **写侧滞留面**：压缩输出滞留包装至定稿——flush 后文件 0 字节（65KB
+  大写钉形）、pop/close 定稿（Z_FINISH + 容器尾）一次写出；pop 对未
+  flush 数据隐式定稿（pop-unflushed = flush-then-pop 同字节）；close
+  即定稿（不必先 pop）；零写入 close = deflate `0300`/compress 头+尾/
+  gzip 头+尾（容器头在 finalize 亦发出）；多次 puts 定稿 = 拼接输入
+  one-shot 同字节；字节面与 one-shot 全等域（小输入）逐字节钉形。
+- **喂引擎时序**：变换层把写入滞留到 flush 才喂引擎（oracle
+  checksum-after-flush 钉形：full 缓冲下 puts 后 `-checksum` 恒初值、
+  flush 后动）——rtcl 经 trait 缝 `flush_deferred`（full 缓冲置 defer，
+  rtcl 的 puts 每写自动 flush）对齐；`-buffering none` 即写即喂。
+- **读侧**：增量排水（read N 跨块/gets 逐行/chan copy）；**流尾即变换
+  通道 EOF**（底层残余字节无视，eof=1——双流文件钉形）；底层 EOF 而
+  流未完 = **楔死态**：read 得已解前缀后返空、eof 恒 0、gets 恒 -1、
+  不报错（raw/gzip 截断、空文件三形）；`chan tell` 恒 -1、seek EINVAL
+  （`error during seek on "x": invalid argument`）。
+- **读侧错误文案**（裸消息、无 `error reading` 前缀、EC 不带——rtcl
+  置 NONE、错误粘滞可重复抛、push 从不因内容报错）：gunzip 坏 magic/
+  zlib 坏头（CMF/FLG % 31）→ `incorrect header check`；gzip CRC/ISIZE
+  尾校验 → `incorrect data check`/`incorrect length check`；首块
+  BTYPE=3 → `invalid block type`；stored LEN≠~NLEN → `invalid stored
+  block lengths`。
+- **fconfigure 变换键**：全查询尾部追加 `-checksum <n> -dictionary
+  <回显>`；gunzip 换 `-header <gz_header dict>`（memset-0 两态视图与
+  `$s header` 同源）；单键查询严格全名（`-check` 前缀报 bad option）：
+  -checksum 全模式、-dictionary 除 gunzip、-header 仅 gunzip（模式外
+  落基础表报 bad option）；set 形一律 bad option（只读）。
+- **checksum 语义**（z_stream.adler 视图）：压缩侧 = 引擎输入向（喂引
+  擎时更新；raw 恒 1）；解压侧 = **引擎产出向**（中途读 3 字节
+  `-checksum` 已是全 body crc——与流命令的排水向**不同源**；raw inflate
+  恒 **0**——变换通道的解压向 raw 视图与流命令恒 1 亦不同源；gzip 恒
+  0 起、zlib 格式自 1 起）。
+- **三通道面**：文件面全量（write/read/err 探针）；管道读面
+  （`open |cat` 的 gzip 字节 gunzip 读回 + gets 循环）；socket 面
+  （server accept 通道 push gunzip、client one-shot gzip 写入解出）。
+- **配置继承**：push/pop 前后 `-encoding/-translation/-buffering` 原样
+  （oracle 无重置面）；编码/翻译在变换层之上（crlf 写入在压缩前、
+  utf-8 解码在解压后）。
+
+**批内归档分歧（reopen 条件附）**：
+1. **块级错误文案的覆盖域**：`invalid block type`/`invalid stored
+   block lengths` 仅在首块形态（单块喂入、零产出）下可判别（包装预扫
+   前 5 字节）；**中流破坏字节** rtcl 落通用 `invalid block type`——
+   miniz 无位级分类（BTYPE=3 与 stored 长度违例同报 MZError::Data）。
+   reopen = 换 byte-compatible 且带错误细分类的 inflate 后端。
+2. **变换通道事件就绪语义**：`poll_readiness` 透传内层 socket（内层
+   raw 可读即触发，非"变换后有数据"的严格语义——需引擎预驱）。文件/
+   管道/reflected 通道的事件触发本就归 sockev 批归档项；变换通道的
+   fileevent 处理器存储/查询面已钉（电平触发不钉）。reopen = sockev
+   就绪触发批 + 引擎预驱缝。
+3. **line 缓冲的喂引擎时序**：oracle 换行即 flush→喂引擎；rtcl 的
+   puts 不做换行判定（flush_deferred 缝只有 full/非 full 两态）——
+   line 缓冲下 `-checksum` 的 mid-stream 值与 oracle 有差（探针避用；
+   line 缓冲的输出滞留面已钉：0/0/17）。reopen = puts 的换行检测传入
+   变换层。
+4. **gunzip 读侧 `-header` 的 comment 值**：rtcl 按解析真值渲染（流命
+   令 `$s header` 的 comment 恒空怪癖未复制到 chan 面——oracle chan
+   侧带 comment 文件的形态未探到稳定形）。reopen = oracle 复钉后对齐。
+5. **管道写面**：`open "|cmd > redirect"` oracle 经 sh -c、rtcl exec
+   直拆词（**既有分歧**，chan write 探针以 cat 读面绕开）——zlib 压缩
+   字节→进程的写面钉形待 rtcl 管道 shell 形收口后补。
+6. **预置字典压缩效果**：`-dictionary` 解析+校验+回显（fconfigure
+   -dictionary），压缩效果未实现（miniz 上游限制——zlib 批归档 2 的
+   延续）。
+7. **`-stat`/`-profile`/`-flush` 基础表**：oracle 9.1 的 chan
+   configure/fconfigure bad-option 基础表含 `-stat`/`-flush`（全查询含
+   `-profile`）——rtcl 基础表六项（**既有分歧**，非本批引入；变换面
+   探针只钉 rc 不钉文案）。

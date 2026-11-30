@@ -32,6 +32,19 @@ run_one() {
     if [ "$o_out" = "$r_out" ] && [ "$o_code" = "$r_code" ]; then
         return 0
     fi
+    # 瞬态停顿沉淀（m3b-14 去噪彻底解，2026-12-01）：系统级停顿窗
+    # （sweep/workspace 的内存/CPU 风暴——stop-the-world 级换页/调度
+    # 停顿）会把**恰在窗内运行**的探针截断/中途杀取——翻转集随窗游走
+    # （m3b 当日=bn2/s_probe 等 14 名；本轮风暴实测=chan_io_p13/ic/
+    # objquad/oo1 等 6 名——与探针内容无关，纯窗内不幸者）。DIFF 复
+    # 核一轮：真发散（内容/语义差）重试仍 DIFF，原样上报；瞬态截断
+    # 重试翻绿。objmech 族计时值差恒 DIFF——重试不吸收，照走容忍正
+    # 则（probes-with-baseline.sh）。
+    o_out=$(timeout 15 "$ORACLE" "$f" 2>&1); o_code=$?
+    r_out=$(timeout 15 "$RTCL" -f "$f" 2>&1); r_code=$?
+    if [ "$o_out" = "$r_out" ] && [ "$o_code" = "$r_code" ]; then
+        return 0
+    fi
     return 1
 }
 

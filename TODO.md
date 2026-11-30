@@ -736,7 +736,7 @@ workspace -j 1）；/tmp tmpfs 清理。
    A/B info_locals 0.993×、fib 0.995×（零回归）；judge 97/97 +
    workspace 1529/0 + 三门真 rc 全绿。勘误注：whole-word 旧测
    ≈6.3KB/层系 sum 门截停的 budget/d 伪影（native 实为 3824B）、probes 基线
-   计时噪声族（m3b 已落地：基线 88→74 稳定集 + 14 名入容忍正则；彻底解 = 探针去计时化，挂账）、zlib push 活通道变换
+   计时噪声族（m3b 已落地：基线 88→74 稳定集 + 14 名入容忍正则；~~彻底解 = 探针去计时化，挂账~~ **已解（task/small-ledger 批 2026-12-01）**：14 名实为含非 ASCII 输出的确定性探针，根因=门脚本 `export LC_ALL=C` 泄漏引擎子进程改 oracle 系统编码（C 下 latin1 vs rtcl 恒 UTF-8，pbcheck 行 20 逐字节实证）——门钉 `LC_ALL=C.utf8` + probes.sh DIFF 复核沉淀，容忍正则 21→4（objmech/objsec/objtime/objquad 计时器校准工具族如实保留）；基线 74 名三轮（静默/自旋风暴/内存风暴+敌意调用者窗）逐字节复现）、zlib push 活通道变换
    （feature 批归档，reopen=chan transform 基建）、reflected/文件面
    就绪触发（sockev 批归档，注入缝 poll_readiness/watch_fds）：
    socket -async 完整语义 + ::tcl::zlib 全族已于 2026-11-30 合入

@@ -130,3 +130,64 @@ nest 门限（enter_nested 的 max）恢复原值并保留——b01 类复合面
   2/层的计权差）；
 - c39_recursion_forms 探针：暂入既有 DIFF 名单（§4.2 收口时按新门
   重钉）。
+
+## 7. 嵌入稳定性评估（2026-11-30，回归批收官后）
+
+**结论：内核结构与嵌入 API 稳定，可作为应用嵌入脚本引擎使用。**
+
+### API 面（rtcl-vm pub 面，嵌入方视角）
+
+- **求值入口**：`Interp::eval`（唯一主入口——6d 起 streaming/前缀流
+  语义已内敛至 eval 本体）；`eval_expr`/`eval_expr_cond`（表达式面）；
+  `arm_file_script` + `set_script_name`（文件语境）。
+- **配置**：`set_max_call_depth`（oracle 深度语义）、`set_stack_budget`
+  （本批新增，宿主按承载线程校准）、`set_max_steps`、
+  `set_bytecode_disabled`（诊断模式）。
+- **宿主注入**：`Box<dyn Host*>` 依赖注入族（Console/Http/Exec/FdFs/
+  Jobs/Clock/Fs）——trait 形状稳定。
+- **扩展**：`register_command`/`register_command_with_meta`
+  （`fn(&mut Interp, &[Value]) -> Result<Value>`）+ `load_ui/load_http/
+  load_log/load_rules`（内置扩展模块）。
+- **wasm 面**：`rtcl_abi_version`（版本化）+ RtclHandle
+  （new/exec/register_command/register_module/set_fs/is_complete/
+  set_step_budget/set_recursion_limit/set_output_handler）。
+
+近期 API 变更：`set_stack_budget` 新增（加法）；`eval_incremental`
+删除（语义并入 `eval`——6d 前缀流泛化后 eval 本体承担全部流式语义，
+workspace 内调用方全部迁移）；其余内核变更均为 pub(crate)/私有。
+
+### 行为契约面（allium spec 套件）
+
+41 份 spec（allium 3 格式）`allium check` 全量 0 findings；oracle =
+tclsh 9.1.0。本批实证的契约面：
+
+- interp-ensemble.allium I2 族 7 规则（recursionlimit 默认/设置/
+  强制/继承/正值/arity/子命令传播）——当前二进制 7/7 一致 ✓
+- memory-lifecycle.allium（内存卫生契约）——MEMORY-AUDIT.md 在案，
+  既往开放项全部已修
+- c39_recursion_forms（probes，五形 998/499/998/998/998）——oracle
+  逐字节一致 ✓
+
+### 语义红线（嵌入方依赖的稳定性边界）
+
+- 深度语义：proc 998 / eval 499 @ limit 1000（oracle 一致，c39 五形
+  钉形）；`interp recursionlimit` 契约 7 规则；catchable
+  too-many-nested 错误（永不 abort）。
+- 完成语义：control-flow.allium 全套（ok/error/return/break/continue/
+  exit 传播）——f2 探针 21 场景三引擎逐字节。
+- 诊断模式（RTCL_NO_BYTECODE）：同语义 no-cache/no-fuse 运行方式
+  （F4 语料 95/95 oracle 一致）。
+
+### 结构债（不阻塞嵌入，挂账跟踪）
+
+- Interp 126 字段（分解设计在 TODO——err_*/cur_cmd_*/词法标志收进
+  RAII 上下文）。
+- 双失效机制（cmd_generation/tier1_epoch）合并。
+- 数组容器索引（array size/exists 扫描 → base→元素集合索引）。
+
+### 超集属性
+
+rtcl 目标 = tcl 9.1 的超集：allium 套件定义 9.1 可观测语义（oracle
+钉形）；rtcl 扩展面（load_ui/load_http/load_rules/log.tcl/rules.tcl/
+http.tcl/stdlib_ext.tcl + jit_err_* JIT seam）为加法面，不在 9.1
+spec 范围内、不影响 9.1 语义钉形。

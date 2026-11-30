@@ -1808,7 +1808,7 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
   variable/vdelete/vinfo 三子命令 split_elem 路由到 elem_traces】。
 - **严重度**：低。
 
-### D-39 execution trace 触发面（打包）[②③④+①非内联面 FIXED 2026-11-05；精化项收口 2026-11-29；摘除残留+括号豁免统一 FIXED 2026-11-30；字节码站点事件缺口 FIXED 2026-11-30（traceev 批）]
+### D-39 execution trace 触发面（打包）[②③④+①非内联面 FIXED 2026-11-05；精化项收口 2026-11-29；摘除残留+括号豁免统一 FIXED 2026-11-30；字节码站点事件缺口 FIXED 2026-11-30（traceev 批）；ensemble 步双发+改写形 FIXED 2026-11-30（ensstep 批）]
 - **Tcl 8.6**：① enter/leave 覆盖一切命令（内建/apply/namespace eval）；
   ② leave 在 body 以 return 结束也触发（`foo 0 1 leave`）；③ 回调
   出错替换命令结果且保留记录；④ enterstep/leavestep 覆盖栈上所有被
@@ -1910,23 +1910,70 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
     - **同键多记录**：enter/enterstep 最新先、leave/leavestep 注册序
       最旧先（⑤）在 builtin 面同形（p14：eval 双 leavestep A B，
       B 见 A 的返回值作 result 实参）。
-  - **归档子面 [OPEN，定性]**：① **ensemble 命令步的双发 + 改写形**
-    ——oracle 9.1 的 string/namespace/dict/chan/file/info 等 ensemble
-    命令作 traced-eval 步时**双发**（cmdtext = `::tcl::string::toupper
-    ab` 解析形在前、原词形在后，p14 一命令两对事件）且 `trace add
-    execution ::namespace enterstep` 的 cmdtext 为
-    `::tcl::namespace::eval …`（p5）。rtcl 的 ensemble 族内建为原生
-    实现，单发原词形。复刻 = ensemble 族改 proc 承载的 ensemble 分派
-    （语义改造，不入本批）。重开条件：corpus 出现 ensemble 命令步
-    字节级需求，或 ensemble 族迁 proc 承载。② 幻影触发面（2026-11-29
-    归档段）维持剪除。
+  - **ensemble 步双发 + 改写形 [FIXED 2026-11-30，ensstep 批]**：
+    oracle 9.1 的标准族（string/dict/namespace/info/file/chan/clock/
+    array/binary/encoding/zlib）真身是 ensemble（`namespace ensemble
+    exists ::string` → 1；::tcl::<family>::<sub> 为 C 命令），子命令经
+    -map 分派——内层改写调用自身也是一次命令求值，动态范围内每命令
+    一步的语义下**多出一对步事件**。**oracle 触发矩阵（tclsh9.1 实测
+    钉形，2026-11-30）**：
+    - **次序**：enterstep = 原词形在前、改写形在后；leavestep 反序
+      （改写形先、原词形后）——**修正旧档「解析形在前」误读**。一命令
+      两对（traced-eval 内 `string toupper ab` → 原词 + `::tcl::string::
+      toupper ab` 各一对）。
+    - **改写形** = map 目标全名 + 子命令后余参（列表形转写，零实参 =
+      裸词 `::tcl::info::level` 不带花括号）；通式 `::tcl::<family>::
+      <sub>`，例外 chan configure → ::fconfigure、info object/class →
+      ::oo::InfoObject/::oo::InfoClass。全族 -prefixes 1（精确名优先、
+      唯一前缀可解析：`string len` → `::tcl::string::length`）；
+      binary encode/decode 自身又是 ensemble（-prefixes 0，仅精确名）
+      ——**级联**：`binary encode hex abc` 三事件
+      （…::binary::encode hex abc + …::binary::encode::hex abc），
+      leave 深度先。
+    - **用户 ensemble**：同构（map 目标全名 + 余参；-prefixes 1 时改写
+      形用全子命令名；-parameters 参数插排）；嵌套 ensemble 逐级改写
+      （三事件级联）；-unknown handler 调用与 handler 返回前缀的重试
+      分派**都发改写形**；unknown subcommand（解析失败）只发原词形对。
+    - **direct-trace**（`trace add execution <ensemble> …`）：enter/
+      leave = 原词形单发；enterstep/leavestep = 改写形步 + 目标体命令
+      延拓（本键；用户 ensemble 目标为 proc 时体命令照发）。
+    - **多键**：原词形只挂外层键；改写形 begin 对 step 栈**全部**
+      step 记录键各发一批（栈序）；体命令步同批。
+    - **流程码/链式**：改写对携带内层完成码（continue 穿透 → 4；wrong
+      args → 1 + 用语消息）；链式进位只在改写序列内——原词形 leavestep
+      的 result 实参**重新从命令结果起步**（回调返回值不跨序列进位）。
+    - **rtcl 修复态（路线 b：分派站点复刻，oracle 同构不改承载）**：
+      std 族 = invoke_builtin_traced 内 ens_step_rewrites 静态表
+      （oracle configure -map 逐族钉形）+ 改写对括号；用户 ensemble =
+      dispatch_ensemble wrapper（direct-trace enter/leave/step 面）+
+      解析臂/handler 调用/重试臂 ens_step_dispatch 括号。无 trace 会话
+      零新增开销：std 族 builtin 走 dispatch_call 快路径不进括号面，
+      用户 ensemble wrapper/改写臂入口 exec_traces.is_empty() 早退
+      （ensloop A/B ins 中位数 +0.38% ≤ +1% 红线；bench 全套 ≤+0.30%）。
+    - **残余面 [OPEN，非 trace 承载/消息面]**：① std 族承载差异保持
+      （rtcl 的 string/dict/… 为原生 builtin，`namespace ensemble
+      exists ::string` → 0；::tcl::<family>::* 命令族仅注册
+      ::tcl::dict::*）；② `string <未知子>` 候选表消息（rtcl 表含
+      bytelength、缺 insert/totitle）；③ wrong-args 用语文本（oracle
+      以解析目标名 `::tcl::string::toupper string ?first? ?last?`，
+      rtcl 用原词形）；④ enterstep handler 报错的 errorInfo 帧（oracle
+      专帧 `(enter trace on "<cmdtext>")`，rtcl 直挂命令帧——**预存
+      面、非 ensemble 专属**，eval 键同形复现）；⑤ 多词 map 目标首词
+      相对 ensemble 命名空间解析（oracle `uplevel #0 …` → 报
+      `::ens::uplevel` invalid command——rtcl 语义未对齐，边界探针
+      未钉）；⑥ encoding names 表 86 vs 95。②③④⑤⑥ 皆命令语义/
+      消息面，与触发矩阵无关；重开条件 = corpus 出现对应字节级需求。
+      ② 幻影触发面（2026-11-29 归档段）维持剪除。
   - 钉形：judge/probes/exec_trace_chain.tcl（既有链序）+
-    judge/probes/traceev_*.tcl（本批 4 件：builtin 分派事件、eval
-    步事件与动态范围、递归/嵌套去重、catch/while/apply 面与既有链序
-    共存）。trd5 形（深度 10000）oracle/rtcl 深度不同（d=498/333，
+    judge/probes/traceev_*.tcl（traceev 批 4 件；faces 件 2026-11-30
+    补 p5/p14 对应面——ensemble 平词命令换入共存矩阵）+
+    judge/probes/ensstep_*.tcl（ensstep 批 3 件：std 族双发/改写/级联/
+    direct-trace/多键/链式；用户 ensemble 全面含 -unknown 与
+    direct-trace；流程码穿透/-parameters/while·catch 体避用形补钉）。
+    trd5 形（深度 10000）oracle/rtcl 深度不同（d=498/333，
     资源界——摘除后双端回 base 999/997），钉形取小深度逐字节。
-- **严重度**：主体已关闭（幻影触发面与 ensemble 步双发/改写形为
-  oracle 侧形状/ensemble 承载差异，归档在案）。
+- **严重度**：主体已关闭（幻影触发面维持剪除；ensemble 步双发/改写形
+  已修，残余为承载/消息面，见上 OPEN 残余清单）。
 
 ### TclOO 面（oo.allium + specs/oo-deep.probes；2026-11-03 蒸馏轮）
 

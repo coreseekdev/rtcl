@@ -4064,8 +4064,9 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 /// Full dispatch — `dispatch_values` with the execution-step trace
-/// bracketing `eval_command` provides.
-fn dispatch_dynamic(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+/// bracketing `eval_command` provides.  D-39① ensstep 批起 ensemble 分派
+/// 面共用（用户 ensemble 的改写形步事件括号 = 本函数）。
+pub(crate) fn dispatch_dynamic(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let step = interp.exec_step_begin(args)?;
     let r = interp.dispatch_values(args);
     let r = match &step {

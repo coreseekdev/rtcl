@@ -994,6 +994,35 @@ impl Interp {
         if let Some(k) = &step_key {
             self.exec_step_stack.push(k.clone());
         }
+        // D-39① ensstep 批（2026-11-30）：std 族 ensemble 命令的改写形
+        // 步事件对。oracle 9.1 的 string/dict/namespace/info/file/chan/
+        // clock/array/binary/encoding/zlib 真身是 ensemble，子命令经
+        // -map 分派到 ::tcl::<family>::<sub>——内层改写调用自身也是一次
+        // 命令求值，动态范围内每命令一步的语义下多出一对步事件
+        // （a_string_step 钉形：原词形在前、改写形在后；leavestep 反序
+        // 且链式进位只在改写序列内——k_chain2 chain 钉形：原词形
+        // leavestep 的 result 实参重新从命令结果起步）。改写对挂本面
+        // （builtin 括号）的收口点：树走查与字节码分派共用。门 = 本键
+        // step 记录在册或 step 栈非空（动态范围内）——无 trace 会话在
+        // step_key None + 栈空处短路，零新增成本。子命令不解析（oracle
+        // ensemble 解析报错处）→ 无改写对，只发原词形对（d_errors
+        // unknown-sub 钉形）。binary encode/decode 级联两级（i_rewritten
+        // 钉形）。enterstep begin 的 handler 错误照 dispatch_dynamic 同
+        // 形传播（`?`）；leavestep end 的 handler 错误替换后**继续向外
+        // 发外层改写对**（嵌套漏斗：外层以内层替换后的结果完成）。
+        let ens_rw = if step_key.is_some() || !self.exec_step_stack.is_empty() {
+            super::commands::namespace::ens_step_rewrites(cmd_name, args)
+        } else {
+            None
+        };
+        let mut ens_ctxs: Vec<super::ExecStepCtx> = Vec::new();
+        if let Some(rws) = &ens_rw {
+            for rw in rws {
+                if let Some(ctx) = self.exec_step_begin(rw)? {
+                    ens_ctxs.push(ctx);
+                }
+            }
+        }
         // C39（9.1 口径）：内联循环命令（while/for/foreach——tclsh 把体
         // 内联编译进调用者单元，体不是求值层）不占递归深度：体递归的
         // 每层只有 proc 调用 +1，9.1 实测到 ~998 层；每次分派 +1 会让
@@ -1016,6 +1045,26 @@ impl Interp {
         let result = f(self, args);
         if !depth_free {
             self.call_depth -= 1;
+        }
+        // 改写形 leavestep：内层先（嵌套反序）；完成码映射与
+        // dispatch_dynamic 的原词形臂同口径（return 命令层完成码 2）。
+        let mut result = result;
+        if !ens_ctxs.is_empty() {
+            for ctx in ens_ctxs.iter().rev() {
+                let (code, res) = match &result {
+                    Ok(v) => ("0", v.as_str().to_string()),
+                    Err(e) if self.err_is_error(e) => {
+                        ("1", e.message_text().to_string())
+                    }
+                    Err(e) if e.is_return() => ("2", e.message_text().to_string()),
+                    Err(e) if e.is_break() => ("3", String::new()),
+                    Err(e) if e.is_continue() => ("4", String::new()),
+                    Err(e) => ("1", e.message_text()),
+                };
+                if let Err(le) = self.exec_step_end(ctx, code, &res) {
+                    result = Err(le);
+                }
+            }
         }
         // 弹出本帧推入的 step 键（f 同步执行、内层推入/弹出配平——栈顶
         // 恒为本帧键；错误路径照弹，与 call_proc 的无条件弹出同形）。

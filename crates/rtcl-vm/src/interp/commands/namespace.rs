@@ -1963,17 +1963,174 @@ fn ens_miss_error(
     )
 }
 
-/// Run `call` (a resolved command word list).  tclsh's EnsembleInvoke
-/// evaluates the implementation with TCL_EVAL_INVOKE — the *caller's*
-/// namespace context, no switch to the backing namespace (46.7: the impl
-/// `::namespace delete ns` must resolve `ns` where the caller resolves it).
-fn ens_run(
-    interp: &mut Interp,
-    ns: &str,
-    call: &[Value],
-) -> Result<Value> {
-    let _ = ns;
-    interp.dispatch_values(call)
+// ---------------------------------------------------------------------------
+// D-39① ensstep 批（2026-11-30，oracle tclsh9.1 实测钉形 /tmp/ensp 矩阵）：
+// ensemble 命令的 exec-trace 步事件双发 + cmdtext 改写形。
+//
+// oracle 9.1 的标准族（string/dict/namespace/info/file/chan/clock/array/
+// binary/encoding/zlib…）真身是 ensemble（`namespace ensemble exists
+// ::string` → 1），子命令经 -map 分派到 `::tcl::<family>::<sub>` 内部命令
+// （b_internals 钉形：::tcl::string::toupper 是 C 命令，::string 本体是
+// ensemble）。分派时内层改写调用自身也是一次命令求值——动态范围内每条
+// 命令一步的语义下**多出一对步事件**（cmdtext = 改写形，原词形在前、
+// 改写形在后；leavestep 反序：改写形先、原词形后——a_string_step 钉形，
+// 修正 D-39 旧档「解析形在前」的误读）。子命令不解析（unknown/ambiguous
+// ）时只发原词形对（d_errors unknown-sub 钉形）；改写对的 leave 携带内层
+// 完成码/结果（wrong-args 钉形：code 1 + 用语消息）。binary encode/decode
+// 自身又是 ensemble（i_rewritten 钉形：三事件级联）。
+//
+// rtcl 走分派站点复刻路线（D-39 路线 b）：std 族在
+// invoke_builtin_traced 的 builtin 括号内、用户 ensemble 在
+// dispatch_ensemble 的分派点，按改写形补一对 exec_step_begin/end。无
+// trace 会话零新增开销：std 族 builtin 走 dispatch_call 快路径（不进
+// invoke_builtin_traced）；用户 ensemble 在 wrapper 与改写臂入口各一个
+// exec_traces.is_empty() 早退（ensloop A/B：无早退 +1.54% 超红线，早退
+// 后复测归位）。
+// ---------------------------------------------------------------------------
+
+/// oracle 9.1 `::string` 的 -map 子命令表（configure 实测）。rtcl 独有的
+/// `byterange` 不在表内——oracle 对其报 unknown subcommand，不发改写对。
+const ENS_STRING_SUBS: &[&str] = &[
+    "cat", "compare", "equal", "first", "index", "insert", "is", "last",
+    "length", "map", "match", "range", "repeat", "replace", "reverse",
+    "tolower", "totitle", "toupper", "trim", "trimleft", "trimright",
+    "wordend", "wordstart",
+];
+const ENS_DICT_SUBS: &[&str] = &[
+    "append", "create", "exists", "filter", "for", "get", "getdef",
+    "getwithdefault", "incr", "info", "keys", "lappend", "map", "merge",
+    "remove", "replace", "set", "size", "unset", "update", "values", "with",
+];
+const ENS_NAMESPACE_SUBS: &[&str] = &[
+    "children", "code", "current", "delete", "ensemble", "eval", "exists",
+    "export", "forget", "import", "inscope", "origin", "parent", "path",
+    "qualifiers", "tail", "unknown", "upvar", "which",
+];
+const ENS_INFO_SUBS: &[&str] = &[
+    "args", "body", "cmdcount", "cmdtype", "commands", "complete",
+    "constant", "consts", "coroutine", "default", "errorstack", "exists",
+    "frame", "functions", "globals", "hostname", "level", "library",
+    "loaded", "locals", "nameofexecutable", "patchlevel", "procs", "script",
+    "sharedlibextension", "tclversion", "vars", "object", "class",
+];
+const ENS_FILE_SUBS: &[&str] = &[
+    "atime", "attributes", "channels", "copy", "delete", "dirname",
+    "executable", "exists", "extension", "home", "isdirectory", "isfile",
+    "join", "link", "lstat", "mtime", "mkdir", "nativename", "normalize",
+    "owned", "pathtype", "readable", "readlink", "rename", "rootname",
+    "separator", "size", "split", "stat", "system", "tail", "tempdir",
+    "tempfile", "tildeexpand", "type", "volumes", "writable",
+];
+const ENS_CHAN_SUBS: &[&str] = &[
+    "blocked", "close", "copy", "create", "eof", "event", "flush", "gets",
+    "isbinary", "names", "pending", "pipe", "pop", "postevent", "push",
+    "puts", "read", "seek", "tell", "truncate", "configure",
+];
+const ENS_CLOCK_SUBS: &[&str] = &[
+    "add", "clicks", "format", "microseconds", "milliseconds", "monotonic",
+    "scan", "seconds",
+];
+const ENS_ARRAY_SUBS: &[&str] = &[
+    "anymore", "default", "donesearch", "exists", "for", "get", "names",
+    "nextelement", "set", "size", "startsearch", "statistics", "unset",
+];
+const ENS_BINARY_SUBS: &[&str] = &["format", "scan", "encode", "decode"];
+const ENS_ENCODING_SUBS: &[&str] = &[
+    "convertfrom", "convertto", "dirs", "names", "profiles", "system",
+    "user",
+];
+const ENS_ZLIB_SUBS: &[&str] = &[
+    "adler32", "compress", "crc32", "decompress", "deflate", "gunzip",
+    "gzip", "inflate", "push", "stream",
+];
+/// `::tcl::binary::encode` / `::tcl::binary::decode` 的 -map（级联第二级
+/// ：configure 实测，-prefixes **0**——仅精确名）。
+const ENS_BINARY_ENCDEC_SUBS: &[&str] = &["hex", "uuencode", "base64"];
+
+/// std 族改写目标通式 `::tcl::<family>::<sub>` 的例外（configure 实测钉
+/// 形）：chan configure → ::fconfigure；info object/class → ::oo:: 组。
+fn ens_family_target(fam: &str, sub: &str) -> String {
+    match (fam, sub) {
+        ("chan", "configure") => "::fconfigure".to_string(),
+        ("info", "object") => "::oo::InfoObject".to_string(),
+        ("info", "class") => "::oo::InfoClass".to_string(),
+        _ => format!("::tcl::{}::{}", fam, sub),
+    }
+}
+
+fn ens_family_subs(fam: &str) -> Option<(&'static [&'static str], bool)> {
+    Some(match fam {
+        "string" => (ENS_STRING_SUBS, true),
+        "dict" => (ENS_DICT_SUBS, true),
+        "namespace" => (ENS_NAMESPACE_SUBS, true),
+        "info" => (ENS_INFO_SUBS, true),
+        "file" => (ENS_FILE_SUBS, true),
+        "chan" => (ENS_CHAN_SUBS, true),
+        "clock" => (ENS_CLOCK_SUBS, true),
+        "array" => (ENS_ARRAY_SUBS, true),
+        "binary" => (ENS_BINARY_SUBS, true),
+        "encoding" => (ENS_ENCODING_SUBS, true),
+        "zlib" => (ENS_ZLIB_SUBS, true),
+        _ => return None,
+    })
+}
+
+/// 子命令词解析（oracle 语义，Tcl_GetIndexFromObj）：精确名优先，其余在
+/// 表内唯一前缀（prefixes=false 时仅精确名）；无匹配/歧义 → None。
+fn ens_resolve_table_sub(
+    subs: &'static [&'static str],
+    word: &str,
+    prefixes: bool,
+) -> Option<&'static str> {
+    if let Some(hit) = subs.iter().find(|s| **s == word) {
+        return Some(hit);
+    }
+    if !prefixes || word.is_empty() {
+        return None;
+    }
+    let matches: Vec<&'static str> =
+        subs.iter().copied().filter(|s| s.starts_with(word)).collect();
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
+}
+
+/// std 族 builtin 分派的改写形（步事件 cmdtext 的词向量）。`None` = 子命
+/// 令不解析（oracle 只发原词形对）或非 ensemble 族命令。binary
+/// encode/decode 返回两级改写（级联，i_rewritten 钉形）。
+pub(crate) fn ens_step_rewrites(
+    cmd_name: &str,
+    args: &[Value],
+) -> Option<Vec<Vec<Value>>> {
+    if args.len() < 2 {
+        return None;
+    }
+    // 族名 = 命令名末段（bare / ::qualified 同形——std 族都是顶层命令）。
+    let fam = cmd_name.rsplit("::").next()?;
+    let (subs, prefixes) = ens_family_subs(fam)?;
+    let sub = ens_resolve_table_sub(subs, args[1].as_str(), prefixes)?;
+    let mut rw1: Vec<Value> =
+        vec![Value::from_str(&ens_family_target(fam, sub))];
+    rw1.extend(args[2..].iter().cloned());
+    let mut out = vec![rw1];
+    if fam == "binary" && (sub == "encode" || sub == "decode") {
+        // 第二级：args[2] 是内层 ensemble 的子命令词（仅精确名）。
+        if let Some(word2) = args.get(2) {
+            if let Some(sub2) =
+                ens_resolve_table_sub(ENS_BINARY_ENCDEC_SUBS, word2.as_str(), false)
+            {
+                let mut rw2: Vec<Value> = vec![Value::from_str(&format!(
+                    "::tcl::binary::{}::{}",
+                    sub, sub2
+                ))];
+                rw2.extend(args[3..].iter().cloned());
+                out.push(rw2);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// Seed the errorInfo for the bad-completion errors raised at the
@@ -1988,7 +2145,89 @@ fn ens_tag_handler_error(interp: &mut Interp, msg: &str, call_text: &str) {
 }
 
 /// Ensemble command dispatch: `ens sub ?args...?`.
+///
+/// D-39① ensstep 批：direct-trace 面（oracle direct-ue 钉形）——ensemble
+/// 命令自身在册时，enter/leave 以**原词形**发（与 builtin 面同形）；
+/// enterstep/leavestep 记录在册则把本键推入 step 栈（改写对与目标体命令
+/// 的步事件经 exec_step_begin 快照照发本键——oracle direct-ue-entstep：
+/// 改写步 + 目标 proc 体命令皆以本键发）。invoke_builtin_traced 的
+/// ensemble 对应面；无 trace 会话一个判空即走。
+#[inline]
 pub(crate) fn dispatch_ensemble(
+    interp: &mut Interp,
+    ens_key: &str,
+    def: crate::interp::EnsembleDef,
+    args: &[Value],
+) -> Result<Value> {
+    // 无 trace 会话零成本早退（ensloop 红线）——exec_step_running 的
+    // 装载也省掉。
+    if interp.exec_traces.is_empty() {
+        return dispatch_ensemble_resolved(interp, ens_key, def, args);
+    }
+    let traced = interp.exec_step_running == 0;
+    let (exec_key, cmdtext) = if traced {
+        if interp.exec_traces.contains_key(ens_key) {
+            let t = Value::from_list(args).as_str().to_string();
+            (Some(ens_key.to_string()), Some(t))
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+    if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
+        interp.exec_fire_enter(k, t)?;
+    }
+    let step_key = if let Some(k) = exec_key.as_ref() {
+        if interp.exec_traces.get(k).is_some_and(|v| {
+            v.iter()
+                .any(|t| t.ops.iter().any(|o| o == "enterstep" || o == "leavestep"))
+        }) {
+            Some(k.clone())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(k) = &step_key {
+        interp.exec_step_stack.push(k.clone());
+    }
+    let result = dispatch_ensemble_resolved(interp, ens_key, def, args);
+    if step_key.is_some() {
+        interp.exec_step_stack.pop();
+    }
+    if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
+        let (code, res) = match &result {
+            Ok(v) => ("0", v.as_str().to_string()),
+            Err(e) if interp.err_is_error(e) => ("1", e.message_text().to_string()),
+            Err(e) if e.is_break() => ("3", String::new()),
+            Err(e) if e.is_continue() => ("4", String::new()),
+            Err(e) => ("1", e.message_text()),
+        };
+        if let Err(le) = interp.exec_fire_leave(k, t, code, &res) {
+            return Err(le);
+        }
+    }
+    result
+}
+
+/// The ensemble dispatch proper (untraced path = the whole cost).
+///
+/// 改写形步括号共用站点（主解析臂 / -unknown 重试臂 / handler 前缀重试
+/// 臂 / handler 调用）：无 trace 会话直呼 dispatch_values（旧 ens_run
+/// 形，热臂零新增）；有 trace 走 dispatch_dynamic（exec_step_begin/end
+/// 括号，cmdtext = 改写形词向量）。
+#[inline]
+fn ens_step_dispatch(interp: &mut Interp, call: &[Value]) -> Result<Value> {
+    if interp.exec_traces.is_empty() {
+        interp.dispatch_values(call)
+    } else {
+        super::super::vm_exec::dispatch_dynamic(interp, call)
+    }
+}
+
+fn dispatch_ensemble_resolved(
     interp: &mut Interp,
     ens_key: &str,
     def: crate::interp::EnsembleDef,
@@ -2018,7 +2257,10 @@ pub(crate) fn dispatch_ensemble(
                 .collect();
             call.extend(params.iter().cloned());
             call.extend(rest[1..].iter().cloned());
-            return ens_run(interp, &def.namespace, &call);
+            // D-39① ensstep 批：改写形步事件对（u1/u7 钉形——解析成功
+            // 才发；ens_step_dispatch = 无 trace 直呼 / 有 trace 挂
+            // exec_step_begin/end 括号）。
+            return ens_step_dispatch(interp, &call);
         }
         Ok(None) => {}
     }
@@ -2046,7 +2288,9 @@ pub(crate) fn dispatch_ensemble(
             .map(|v| v.as_str().to_string())
             .collect::<Vec<_>>()
             .join(" ");
-        let handler_result = match interp.dispatch_values(&call) {
+        // D-39① ensstep 批：handler 调用本身也发改写形步事件（k_chain2
+        // unknown-ok 钉形：`::ens::magic ::ens::u mul 20 22` 一步）。
+        let handler_result = match ens_step_dispatch(interp, &call) {
             Err(e) if e.is_break() => {
                 ens_tag_handler_error(
                     interp,
@@ -2097,7 +2341,8 @@ pub(crate) fn dispatch_ensemble(
                         .collect();
                     call.extend(params.iter().cloned());
                     call.extend(rest[1..].iter().cloned());
-                    return ens_run(interp, &def2.namespace, &call);
+                    // 重试臂照发改写对（与主解析臂同形）。
+                    return ens_step_dispatch(interp, &call);
                 }
                 Ok(None) => {}
             }
@@ -2111,9 +2356,11 @@ pub(crate) fn dispatch_ensemble(
                 call.extend(rest[1..].iter().cloned());
                 // The returned prefix can lead straight back to this
                 // ensemble with another missing subcommand: each hop is
-                // one nesting level.
+                // one nesting level.  D-39① ensstep 批：重试分派发改写形
+                // 步事件（k_chain2 unknown-ok 钉形：`::ens::add2 20 22`
+                // 一步——handler 返回前缀 + 余参的合成分派）。
                 interp.enter_nested()?;
-                let r = ens_run(interp, &def.namespace, &call);
+                let r = ens_step_dispatch(interp, &call);
                 interp.leave_nested();
                 return r;
             }

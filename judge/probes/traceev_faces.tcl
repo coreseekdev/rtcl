@@ -48,3 +48,27 @@ trace add execution eval leavestep {apply {{c code res op} {lappend ::log "B:$c:
 set r [eval {pz2}]
 puts "r=$r"
 foreach e $::log {puts "  <$e>"}
+# ── D-39① ensstep 批补钉（2026-11-30）：p14 共存面换 ensemble 平词命令
+# （原批避用该形——ensemble 步双发在案）。proc 双 enterstep 记录 + eval
+# 双 leavestep + 体命令为 string（ensemble）：每步批 = proc 键双发（原词
+# 形 + 改写形各一，注册序最新先）+ eval 键不推；end 反序 + 链式进位。
+# p5 对应面同址：namespace eval 的改写形（::tcl::namespace::eval）在
+# eval 键步栈照发。
+set ::log {}
+proc pe2 {} {string toupper ab}
+trace add execution pe2 enterstep {apply {{c op} {lappend ::log "P1:$c"}}}
+trace add execution pe2 enterstep {apply {{c op} {lappend ::log "P2:$c"}}}
+trace add execution eval leavestep {apply {{c code res op} {lappend ::log "A:$c:$code:$res"; return RA}}}
+trace add execution eval leavestep {apply {{c code res op} {lappend ::log "B:$c:$code:$res"; return RB}}}
+set r [eval {pe2}]
+puts "ens-r=$r"
+foreach e $::log {puts "  <$e>"}
+trace remove execution pe2 enterstep {apply {{c op} {lappend ::log "P1:$c"}}}
+trace remove execution pe2 enterstep {apply {{c op} {lappend ::log "P2:$c"}}}
+trace remove execution eval leavestep {apply {{c code res op} {lappend ::log "A:$c:$code:$res"; return RA}}}
+trace remove execution eval leavestep {apply {{c code res op} {lappend ::log "B:$c:$code:$res"; return RB}}}
+set ::log {}
+trace add execution eval enterstep {apply {{c op} {lappend ::log "N:$c"}}}
+namespace eval qns {set k 1}
+foreach e $::log {puts "  <$e>"}
+trace remove execution eval enterstep {apply {{c op} {lappend ::log "N:$c"}}}

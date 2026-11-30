@@ -103,6 +103,58 @@ pub trait Channel: Send {
     fn flush_deferred(&self) -> bool {
         false
     }
+    // ── 通道就绪事件面（sockev 批：fileevent/chan event/vwait 驱动）──
+    // 只覆盖 native socket 面（TcpChannel/侦听通道）；host-mediated/
+    // reflected 通道面需 Host trait 扩展（事件回调进宿主事件循环），
+    // 本批不做——文件/管道/std 三件/reflected 的处理器保持"存储不
+    // 触发"（specs/DIVERGENCES.md sockev 节归档）。
+
+    /// 侦听面（`socket -server`）：连接就绪的 accept。非侦听通道为空。
+    fn accept_pending(&mut self) -> Vec<io::Result<(std::net::TcpStream, std::net::SocketAddr)>> {
+        Vec::new()
+    }
+
+    /// `-sockname` 多组形（tclsh 9.1 侦听通道按绑定地址逐组三元组，
+    /// wildcard 绑定出 v4+v6 两组）。None = 非 socket 通道；单组 socket
+    /// 也走这里（与 sock_local_addr 同源）。
+    fn sock_local_addrs(&self) -> Option<io::Result<Vec<std::net::SocketAddr>>> {
+        None
+    }
+
+    /// vwait/update 睡眠面的 poll 描述符（raw fd）。空 = 无可等事件。
+    #[cfg(feature = "net")]
+    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+        Vec::new()
+    }
+
+    /// 通道就绪探测（非阻塞 poll(2)，unix 面）。`want_*` 指明注册的
+    /// 关注方向；返回 None = 通道不可 poll（文件/管道/reflected）。探
+    /// 测可能顺带推进状态（async 连接完成/置 failed——就绪事件驱动的
+    /// 状态转换，tclsh 后台连接事件的 rtcl 近似）。非 unix（net 特性
+    /// 的退化构建）恒 None——事件泵自然零事。
+    #[cfg(feature = "net")]
+    fn poll_readiness(&mut self, _want_read: bool, _want_write: bool) -> Option<Readiness> {
+        None
+    }
+}
+
+/// poll(2) 就绪探测结果（通道就绪事件层的探测面）。
+#[cfg(feature = "net")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Readiness {
+    /// POLLIN/POLLHUP/POLLERR——EOF 也算 readable（tclsh readable 处理
+    /// 器在 eof 触发，gets 返空由脚本分支处理）。
+    pub readable: bool,
+    /// POLLOUT/POLLERR/POLLHUP——连接失败也是 writable 边沿（tclsh 实
+    /// 测：死路 async 的 writable 处理器照常触发）。
+    pub writable: bool,
+}
+
+/// 一次 poll(2) 探测（阻塞 ms：-1 永等、0 非阻塞）。
+#[cfg(all(feature = "net", unix))]
+fn poll_once(fd: std::os::fd::RawFd, events: std::os::raw::c_short, timeout_ms: i32) -> libc::c_int {
+    let mut pfd = libc::pollfd { fd, events, revents: 0 };
+    unsafe { libc::poll(&mut pfd as *mut _, 1, timeout_ms) }
 }
 
 /// 输出 EOL 翻译（写侧，字符级——编码之前）。
@@ -1617,7 +1669,7 @@ impl TcpChannel {
 
     /// 连接补齐（connecting → connected）。阻塞语义：poll(POLLOUT) 至
     /// 可写（`-blocking 1` 下的 I/O 等连接完成）；SO_ERROR 非 0 → 置
-    /// `failed` 终态并报 ENOTCONN（tclsh 不保留原始拒因）。补齐成功即
+    /// `failed` 终态并报 ENOTCONN（tclsh 不保留拒因）。补齐成功即
     /// 外送 connecting 期间缓冲的写出（tclsh：连接完成事件自动 flush
     /// 用户态写缓冲）。
     fn ensure_connected(&mut self) -> io::Result<()> {
@@ -1629,45 +1681,55 @@ impl TcpChannel {
             {
                 use std::os::unix::io::AsRawFd;
                 let fd = self.stream.as_ref().unwrap().as_raw_fd();
-                let mut pfd = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-                let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, -1) };
+                let rc = poll_once(fd, libc::POLLOUT, -1);
                 if rc < 0 {
                     let e = io::Error::last_os_error();
                     self.failed = true;
                     self.connecting = false;
                     return Err(e);
                 }
-                let mut err: libc::c_int = 0;
-                let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-                unsafe {
-                    libc::getsockopt(
-                        fd,
-                        libc::SOL_SOCKET,
-                        libc::SO_ERROR,
-                        &mut err as *mut _ as *mut libc::c_void,
-                        &mut len,
-                    );
-                }
-                if err != 0 {
-                    // tclsh：async 连接失败不保留拒因——状态即未连接。
-                    self.failed = true;
-                    self.connecting = false;
-                    return Err(io::Error::from_raw_os_error(107)); // ENOTCONN
-                }
-                // 恢复阻塞模式（-blocking 1 的通道语义）。
-                let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
-                if flags >= 0 {
-                    unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
-                }
+                self.complete_connect()?;
             }
             #[cfg(not(unix))]
             {
                 // 非 unix 无后台连接路径（new_async 已同步连好）。
+                self.connecting = false;
+                self.drain_out_buf()?;
             }
-            self.connecting = false;
-            self.drain_out_buf()?;
         }
         Ok(())
+    }
+
+    /// 连接完成核对（unix）：SO_ERROR 读取即状态转换——0 → connected
+    /// 并外送缓冲写出；非 0 → failed 终态（报 ENOTCONN，不保留拒因）。
+    /// 事件泵（poll 就绪后）与阻塞补齐（poll(-1) 后）共用。
+    #[cfg(unix)]
+    fn complete_connect(&mut self) -> io::Result<()> {
+        use std::os::unix::io::AsRawFd;
+        let fd = self.stream.as_ref().unwrap().as_raw_fd();
+        let mut err: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_ERROR,
+                &mut err as *mut _ as *mut libc::c_void,
+                &mut len,
+            );
+        }
+        self.connecting = false;
+        if err != 0 {
+            // tclsh：async 连接失败不保留拒因——状态即未连接。
+            self.failed = true;
+            return Err(io::Error::from_raw_os_error(107)); // ENOTCONN
+        }
+        // 恢复阻塞模式（-blocking 1 的通道语义）。
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+        if flags >= 0 {
+            unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+        }
+        self.drain_out_buf()
     }
 
     /// 非阻塞连接状态核对（`-connecting` 查询面）：poll(100ms) 看内核
@@ -1683,9 +1745,8 @@ impl TcpChannel {
         {
             use std::os::unix::io::AsRawFd;
             let fd = self.stream.as_ref().unwrap().as_raw_fd();
-            let mut pfd = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-            let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, 100) };
-            if rc > 0 && (pfd.revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP)) != 0 {
+            let rc = poll_once(fd, libc::POLLOUT, 100);
+            if rc > 0 {
                 let _ = self.ensure_connected();
             }
         }
@@ -1920,6 +1981,190 @@ impl Channel for TcpChannel {
     fn sock_connecting(&mut self) -> Option<bool> {
         Some(self.poll_connecting())
     }
+    fn sock_local_addrs(&self) -> Option<io::Result<Vec<std::net::SocketAddr>>> {
+        self.stream
+            .as_ref()
+            .map(|s| s.local_addr().map(|a| vec![a]))
+    }
+    #[cfg(all(feature = "net", unix))]
+    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+        use std::os::unix::io::AsRawFd;
+        self.stream.as_ref().map(|s| vec![s.as_raw_fd()]).unwrap_or_default()
+    }
+    /// 就绪探测（事件泵）：connecting 先行核对（完成/failed 状态转换——
+    /// 就绪事件驱动的连接补齐），connected 后按关注面 poll(0)。
+    #[cfg(feature = "net")]
+    fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
+        #[cfg(not(unix))]
+        {
+            let _ = (want_read, want_write);
+            return None;
+        }
+        #[cfg(unix)]
+        {
+        use std::os::unix::io::AsRawFd;
+        let fd = self.stream.as_ref()?.as_raw_fd();
+        if self.connecting {
+            // 就绪核对（POLLOUT/POLLERR/HUP 即连接结论落地）。
+            let rc = poll_once(fd, libc::POLLOUT, 0);
+            if rc > 0 {
+                let _ = self.complete_connect();
+            }
+            if self.connecting {
+                // 仍在连：无事件。
+                return Some(Readiness::default());
+            }
+        }
+        if self.failed {
+            // 失败通道 POLLERR 永真（tclsh：失败后 writable 处理器持续
+            // 就绪——探针 oracle_pin9 dead-fires=87641 钉形；readable 不
+            // 触发：read 面是 ENOTCONN 报错，不是 eof）。
+            return Some(Readiness { readable: false, writable: want_write });
+        }
+        let mut events = 0;
+        if want_read {
+            events |= libc::POLLIN;
+        }
+        if want_write {
+            events |= libc::POLLOUT;
+        }
+        if events == 0 {
+            return Some(Readiness::default());
+        }
+        let mut pfd = libc::pollfd { fd, events, revents: 0 };
+        let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, 0) };
+        let re = if rc > 0 { pfd.revents } else { 0 };
+        Some(Readiness {
+            readable: re & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0,
+            writable: re & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0,
+        })
+        }
+    }
+}
+
+/// `socket -server` 侦听通道：每地址族一个侦听 fd（tclsh 9.1 wildcard
+/// 同时侦听 v4+v6；TclCreateSocketAddress 的 v4 先 v6 后排序保持）。
+/// 不可读写（is_readable/is_writable=false——fileevent "channel is not
+/// readable/writable"、gets/puts "wasn't opened for …" 面由此免费）；
+/// accept 就绪由事件泵 poll(POLLIN) 驱动（tclsh：无事件循环就不
+/// accept——server sockets depend on the Tcl event mechanism）。
+#[cfg(feature = "net")]
+pub struct TcpServerChannel {
+    listeners: Vec<std::net::TcpListener>,
+}
+
+#[cfg(feature = "net")]
+impl TcpServerChannel {
+    pub fn new(listeners: Vec<std::net::TcpListener>) -> Self {
+        Self { listeners }
+    }
+}
+
+#[cfg(feature = "net")]
+impl Channel for TcpServerChannel {
+    fn read_bytes(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(107)) // ENOTCONN（命令面已挡）
+    }
+    fn read_line(&mut self) -> io::Result<Option<String>> {
+        Err(io::Error::from_raw_os_error(107))
+    }
+    fn read_all(&mut self) -> io::Result<String> {
+        Err(io::Error::from_raw_os_error(107))
+    }
+    fn write_bytes(&mut self, _data: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(107))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn seek(&mut self, _whence: io::SeekFrom) -> io::Result<u64> {
+        // tclsh：socket 通道驱动无 SeekProc，Tcl_Seek 报 EINVAL。
+        Err(io::Error::from_raw_os_error(22))
+    }
+    fn tell(&mut self) -> io::Result<u64> {
+        Err(io::Error::from_raw_os_error(22))
+    }
+    fn eof(&self) -> bool {
+        false
+    }
+    fn close(self: Box<Self>) -> io::Result<()> {
+        // listeners drop 即关（tclsh：关闭服务器通道即停 accept，
+        // 已建立的连接不受影响——各自是独立通道）。
+        Ok(())
+    }
+    fn is_readable(&self) -> bool {
+        false
+    }
+    fn is_writable(&self) -> bool {
+        false
+    }
+    fn channel_type(&self) -> &'static str {
+        "tcp-server"
+    }
+    fn sock_peer_addr(&mut self) -> Option<io::Result<std::net::SocketAddr>> {
+        // tclsh：-peername not supported by server sockets——实测报
+        // can't get peername: transport endpoint is not connected
+        //（EC POSIX ENOTCONN）。
+        Some(Err(io::Error::from_raw_os_error(107)))
+    }
+    fn sock_local_addrs(&self) -> Option<io::Result<Vec<std::net::SocketAddr>>> {
+        // 逐侦听 fd 一组（v4 先 v6 后）；wildcard 绑定出
+        // `0.0.0.0 0.0.0.0 PORT :: :: PORT` 六元组（tclsh 9.1 同）。
+        let mut out = Vec::new();
+        for l in &self.listeners {
+            match l.local_addr() {
+                Ok(a) => out.push(a),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        Some(Ok(out))
+    }
+    #[cfg(all(feature = "net", unix))]
+    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+        use std::os::unix::io::AsRawFd;
+        self.listeners.iter().map(|l| l.as_raw_fd()).collect()
+    }
+    /// accept 就绪探测：任一侦听 fd POLLIN 即 readable。
+    #[cfg(all(feature = "net", unix))]
+    fn poll_readiness(&mut self, _want_read: bool, _want_write: bool) -> Option<Readiness> {
+        use std::os::unix::io::AsRawFd;
+        let mut readable = false;
+        for l in &self.listeners {
+            let fd = l.as_raw_fd();
+            let rc = poll_once(fd, libc::POLLIN, 0);
+            if rc > 0 {
+                readable = true;
+            }
+        }
+        Some(Readiness { readable, writable: false })
+    }
+    /// accept 全部待决连接（侦听 fd 是 NONBLOCK——backlog 排空靠
+    /// WouldBlock 收口）。accept 落地的 fd 继承 NONBLOCK（Linux），先
+    /// 恢复阻塞（TcpChannel 的同步 I/O 语义）。
+    fn accept_pending(&mut self) -> Vec<io::Result<(std::net::TcpStream, std::net::SocketAddr)>> {
+        use std::os::unix::io::AsRawFd;
+        let mut out = Vec::new();
+        for l in &mut self.listeners {
+            loop {
+                match l.accept() {
+                    Ok((stream, addr)) => {
+                        let fd = stream.as_raw_fd();
+                        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+                        if flags >= 0 {
+                            unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+                        }
+                        out.push(Ok((stream, addr)));
+                    }
+                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => {
+                        out.push(Err(e));
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// `socket` 建通道失败面（tclsh 8.6.17 实测分形）：
@@ -1928,10 +2173,16 @@ impl Channel for TcpChannel {
 /// - 越界/负端口：message 自带 `couldn't open socket: …` 前缀，EC NONE；
 /// - 连接层（拒绝/DNS）：`os` 带 io::Error——`couldn't open socket:
 ///   <strerror>`，EC POSIX 随 errno（DNS 无 errno → EC NONE）。
+///
+/// `value_number`：**server 侧**端口解析形（tclsh Tcl_OpenTcpServerEx
+/// 覆写 TclSockGetPort 的结果为 "invalid port number"，EC 保留
+/// Tcl_GetInt 的 `TCL VALUE NUMBER`；越界整数消息同覆写、EC NONE）。
 #[cfg(feature = "net")]
 pub struct SocketOpenError {
     pub message: String,
     pub value_error: bool,
+    /// server 侧：EC 取 TCL VALUE NUMBER（9.1 钉形）。
+    pub value_number: bool,
     pub os: Option<io::Error>,
 }
 
@@ -2064,6 +2315,7 @@ impl ChannelTable {
                 return Err(SocketOpenError {
                     message: "couldn't open socket: port number too high".to_string(),
                     value_error: false,
+                    value_number: false,
                     os: None,
                 });
             }
@@ -2072,6 +2324,7 @@ impl ChannelTable {
                     message: "couldn't open socket: Servname not supported for ai_socktype"
                         .to_string(),
                     value_error: false,
+                    value_number: false,
                     os: None,
                 });
             }
@@ -2091,8 +2344,25 @@ impl ChannelTable {
         Err(SocketOpenError {
             message: format!("expected integer but got \"{}\"", port),
             value_error: true,
+            value_number: false,
             os: None,
         })
+    }
+
+    /// server 侧端口解析（tclsh Tcl_OpenTcpServerEx：TclSockGetPort 的
+    /// 结果被覆写为 "invalid port number"；EC 保留 GetInt 的
+    /// TCL VALUE NUMBER，越界整数 EC NONE——9.1 钉形）。
+    #[cfg(feature = "net")]
+    fn resolve_server_port(port: &str) -> std::result::Result<u16, SocketOpenError> {
+        match Self::resolve_socket_port(port) {
+            Ok(p) => Ok(p),
+            Err(mut e) => {
+                e.message = "couldn't open socket: invalid port number".to_string();
+                e.value_number = e.value_error;
+                e.value_error = false;
+                Err(e)
+            }
+        }
     }
 
     /// TCP client connect (`socket host port ?-myaddr ...? ?-myport ...?`).
@@ -2111,9 +2381,10 @@ impl ChannelTable {
         let stream = TcpStream::connect((host, port_n)).map_err(|e| SocketOpenError {
             message: String::new(),
             value_error: false,
+            value_number: false,
             os: Some(e),
         })?;
-        let id = self.install_socket(TcpChannel::new(stream));
+        let id = self.install_socket(Box::new(TcpChannel::new(stream)), false);
         Ok(id)
     }
 
@@ -2131,17 +2402,20 @@ impl ChannelTable {
         let ch = TcpChannel::new_async(host, port_n).map_err(|e| SocketOpenError {
             message: String::new(),
             value_error: false,
+            value_number: false,
             os: Some(e),
         })?;
-        let id = self.install_socket(ch);
+        let id = self.install_socket(Box::new(ch), false);
         Ok(id)
     }
 
     /// 注册 socket 通道（sockN、utf-8、translation auto/crlf——tclsh
     /// socket 的 fconfigure 全查询实测 `auto crlf`，写侧 \n 落线即 CRLF，
-    /// 区别于文件的 auto/平台 lf）。
+    /// 区别于文件的 auto/平台 lf）。`server=true`（侦听通道）translation
+    /// 出侧为 auto（tclsh 9.1 侦听通道全查询实测 `-translation auto`
+    /// 单形——rw 位皆 false 走出侧渲染）。
     #[cfg(feature = "net")]
-    fn install_socket(&mut self, ch: TcpChannel) -> ChannelId {
+    fn install_socket(&mut self, ch: Box<dyn Channel>, server: bool) -> ChannelId {
         let id = {
             let mut n: u32 = 0;
             loop {
@@ -2156,12 +2430,393 @@ impl ChannelTable {
         self.configs.insert(id.clone(), ChannelConfig {
             encoding: sys,
             translation_in: TranslationMode::Auto,
-            translation_out: TranslationMode::CrLf,
+            translation_out: if server {
+                TranslationMode::Auto
+            } else {
+                TranslationMode::CrLf
+            },
             ..ChannelConfig::default()
         });
         self.track(id.clone());
-        self.channels.insert(id.clone(), Box::new(ch));
+        self.channels.insert(id.clone(), ch);
         id
+    }
+
+    /// 事件泵的 accept 落地：`stream` 注册为常规客户端 socket 通道
+    ///（全语义——gets/puts/fconfigure/-peername/-sockname 同步建面），
+    /// 返回 (通道 id, 对端地址)。
+    #[cfg(feature = "net")]
+    pub fn install_accepted(
+        &mut self,
+        stream: std::net::TcpStream,
+    ) -> io::Result<(ChannelId, std::net::SocketAddr)> {
+        let peer = stream.peer_addr()?;
+        let id = self.install_socket(Box::new(TcpChannel::new(stream)), false);
+        Ok((id, peer))
+    }
+
+    // ── 通道就绪事件层：vwait/update 睡眠面的 poll 集成（sockev 批）──
+
+    /// 有无可等的 socket 面（vwait 的 would-wait-forever 错误抑制面：
+    /// 有侦听/处理器通道时 vwait 与 tclsh 同为"等事件"）。
+    #[cfg(all(feature = "net", unix))]
+    pub fn has_watchable_sockets(&mut self) -> bool {
+        let (pollfds, ready) = self.socket_watch_pollfds();
+        !pollfds.is_empty() || ready
+    }
+
+    /// 就绪核对 + 睡眠 poll。先逐通道 poll(0)（顺带推进 async 连接
+    /// 状态），已有就绪面即返回 true；否则 poll(2) 阻塞至 fd 就绪或
+    /// 超时（timeout_ms<0 永等）——vwait 的无事件睡眠即此（内核睡眠，
+    /// 非 busy-wait；fd 事件即时唤醒，计时器按时醒）。返回"有就绪面"。
+    #[cfg(all(feature = "net", unix))]
+    pub fn poll_socket_watch(&mut self, timeout_ms: i32) -> bool {
+        let (mut pollfds, ready_now) = self.socket_watch_pollfds();
+        if ready_now {
+            return true;
+        }
+        if pollfds.is_empty() {
+            return false;
+        }
+        let rc = unsafe {
+            libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, timeout_ms)
+        };
+        rc > 0
+    }
+
+    /// 侦听通道（channel_type）与带处理器的通道的 poll 集。第二返回值
+    /// = poll(0) 已见就绪面（连接完成/accept 就绪/可读/可写）。
+    #[cfg(all(feature = "net", unix))]
+    fn socket_watch_pollfds(&mut self) -> (Vec<libc::pollfd>, bool) {
+        use std::os::unix::io::AsRawFd;
+        let mut pollfds: Vec<libc::pollfd> = Vec::new();
+        let mut ready = false;
+        for (id, ch) in self.channels.iter_mut() {
+            let (want_read, want_write) = match self.configs.get(id) {
+                Some(cfg) => (!cfg.read_handler.is_empty(), !cfg.write_handler.is_empty()),
+                None => (false, false),
+            };
+            if ch.channel_type() == "tcp-server" {
+                // 侦听：POLLIN 即 accept 事件（无需处理器）。
+                for fd in ch.watch_fds() {
+                    pollfds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+                }
+                if ch.poll_readiness(false, false) == Some(Readiness { readable: true, writable: false }) {
+                    ready = true;
+                }
+                continue;
+            }
+            if !want_read && !want_write {
+                // 无处理器的客户端通道不可等（tclsh 同：无 handler 无
+                // 观察——连接完成态由 -connecting 查询自身的有界探测推
+                // 进，不占睡眠面）。
+                continue;
+            }
+            match ch.poll_readiness(want_read, want_write) {
+                None => continue,
+                Some(r) => {
+                    if (r.readable && want_read) || (r.writable && want_write) {
+                        ready = true;
+                    }
+                }
+            }
+            let fd = ch.watch_fds();
+            if fd.len() != 1 {
+                continue;
+            }
+            let fd = fd[0].as_raw_fd();
+            let mut events = 0;
+            if want_read {
+                events |= libc::POLLIN;
+            }
+            if want_write {
+                events |= libc::POLLOUT;
+            }
+            if events != 0 {
+                pollfds.push(libc::pollfd { fd, events, revents: 0 });
+            }
+        }
+        (pollfds, ready)
+    }
+
+    /// TCP server（`socket -server command ?-myaddr addr? port`，tclsh 9.1
+    /// Tcl_OpenTcpServerEx）：逐地址族 socket()+bind()+listen()——wildcard
+    /// （无 -myaddr）出 v4+v6 双侦听（部分失败降级，全部失败才报错，
+    /// howfar 最深者胜：LISTEN>BIND>SOCKET）；v6 一律 IPV6_V6ONLY；
+    /// SO_REUSEADDR 默认开（tclsh reusea 默认 1），SO_REUSEPORT 按选项。
+    /// 端口 0 跨族同步（首绑成功即钉端口）。错误面：全部 bind 失败 →
+    /// `couldn't open socket: <strerror>` EC POSIX 随 errno；解析失败
+    /// `couldn't open socket: invalid port number`（EC VALUE NUMBER /
+    /// 越界 NONE，见 [`Self::resolve_server_port`]）；域名解析失败
+    /// `couldn't open socket: <gai 文案>` 无 EC。
+    #[cfg(feature = "net")]
+    pub fn open_socket_server(
+        &mut self,
+        myaddr: Option<&str>,
+        port: &str,
+        backlog: i32,
+        reuseaddr: bool,
+        reuseport: bool,
+    ) -> std::result::Result<ChannelId, SocketOpenError> {
+        let port_n = Self::resolve_server_port(port)?;
+        let addrs = Self::resolve_server_addrs(myaddr, port_n).map_err(|msg| SocketOpenError {
+            message: msg,
+            value_error: false,
+            value_number: false,
+            os: None,
+        })?;
+        let mut listeners: Vec<std::net::TcpListener> = Vec::new();
+        // howfar 优先级（tcl 同名枚举）：LISTEN > BIND > SOCKET。
+        let mut worst = 0u8; // 0=LOOKUP 1=SOCKET 2=BIND 3=LISTEN
+        let mut my_errno: libc::c_int = 0;
+        let mut chosenport: u16 = 0;
+        for sa in &addrs {
+            let family = match sa {
+                std::net::SocketAddr::V4(_) => libc::AF_INET,
+                std::net::SocketAddr::V6(_) => libc::AF_INET6,
+            };
+            // NONBLOCK：accept_pending 的排空循环靠 WouldBlock 收口（阻塞
+            // 侦听 fd 的 accept 在 backlog 空时会挂死）；CLOEXEC 同 client。
+            let fd = unsafe {
+                libc::socket(family, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0)
+            };
+            if fd < 0 {
+                if worst < 1 {
+                    worst = 1;
+                    my_errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                }
+                continue;
+            }
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            if reuseaddr {
+                let one: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_REUSEADDR,
+                        &one as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+            }
+            if reuseport {
+                let one: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_REUSEPORT,
+                        &one as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+            }
+            // v6 一律 IPV6_V6ONLY（tcl 同——必须在 bind **之前**：Linux
+            // 对 0.0.0.0 已绑端口默认视 :: 为冲突，V6ONLY 先行才放行双族
+            // 侦听；Solaris 2.8 缺除外——rtcl 目标平台均有）。
+            if family == libc::AF_INET6 {
+                let v6only: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::IPPROTO_IPV6,
+                        libc::IPV6_V6ONLY,
+                        &v6only as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+            }
+            // 端口 0 跨族同步：首绑成功即取其端口，钉住后续族。
+            let mut sa = *sa;
+            if port_n == 0 && chosenport != 0 {
+                sa.set_port(chosenport);
+            }
+            let bind_rc = unsafe {
+                match &sa {
+                    std::net::SocketAddr::V4(a) => {
+                        let sin = libc::sockaddr_in {
+                            sin_family: libc::AF_INET as libc::sa_family_t,
+                            sin_port: a.port().to_be(),
+                            sin_addr: libc::in_addr {
+                                s_addr: u32::from_ne_bytes(a.ip().octets()),
+                            },
+                            sin_zero: [0; 8],
+                        };
+                        libc::bind(
+                            fd,
+                            std::ptr::addr_of!(sin) as *const libc::sockaddr,
+                            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                        )
+                    }
+                    std::net::SocketAddr::V6(a) => {
+                        let sin6 = libc::sockaddr_in6 {
+                            sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                            sin6_port: a.port().to_be(),
+                            sin6_flowinfo: a.flowinfo(),
+                            sin6_addr: libc::in6_addr { s6_addr: a.ip().octets() },
+                            sin6_scope_id: a.scope_id(),
+                        };
+                        libc::bind(
+                            fd,
+                            std::ptr::addr_of!(sin6) as *const libc::sockaddr,
+                            std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+                        )
+                    }
+                }
+            };
+            if bind_rc < 0 {
+                let e = io::Error::last_os_error();
+                if worst < 2 {
+                    worst = 2;
+                    my_errno = e.raw_os_error().unwrap_or(0);
+                }
+                unsafe { libc::close(fd) };
+                continue;
+            }
+            if port_n == 0 && chosenport == 0 {
+                // 首个绑定成功 → 同步端口（sockaddr_in/in6 端口字段同位）。
+                let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+                let mut slen = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+                if unsafe {
+                    libc::getsockname(
+                        fd,
+                        &mut ss as *mut _ as *mut libc::sockaddr,
+                        &mut slen,
+                    )
+                } == 0
+                {
+                    let port_be = unsafe { ss.ss_family as libc::c_int == libc::AF_INET }
+                        .then(|| unsafe { (*(&ss as *const _ as *const libc::sockaddr_in)).sin_port })
+                        .unwrap_or(unsafe {
+                            (*(&ss as *const _ as *const libc::sockaddr_in6)).sin6_port
+                        });
+                    chosenport = u16::from_be(port_be);
+                }
+            }
+            // tclsh：backlog < 0 → SOMAXCONN。
+            let backlog = if backlog < 0 { libc::SOMAXCONN } else { backlog };
+            if unsafe { libc::listen(fd, backlog) } < 0 {
+                let e = io::Error::last_os_error();
+                if worst < 3 {
+                    worst = 3;
+                    my_errno = e.raw_os_error().unwrap_or(0);
+                }
+                unsafe { libc::close(fd) };
+                continue;
+            }
+            let listener = unsafe {
+                // SAFETY: fd 由 socket() 新建、bind/listen 成功后移交。
+                std::os::unix::io::FromRawFd::from_raw_fd(fd)
+            };
+            listeners.push(listener);
+        }
+        if listeners.is_empty() {
+            return Err(SocketOpenError {
+                message: String::new(),
+                value_error: false,
+                value_number: false,
+                os: Some(io::Error::from_raw_os_error(my_errno)),
+            });
+        }
+        let id = self.install_socket(Box::new(TcpServerChannel::new(listeners)), true);
+        Ok(id)
+    }
+
+    /// server 侧地址解析（tcl TclCreateSocketAddress）：getaddrinfo
+    /// UNSPEC+STREAM+（绑定面）AI_PASSIVE，无 AI_ADDRCONFIG（tcl 源码
+    /// #if 0 注记在案）；结果 v4 先 v6 后（tcl 的 -sockname 兼容排序）。
+    /// 解析失败返回 gai 文案（`couldn't open socket: <msg>`，无 EC——
+    /// tclsh `Name or service not known` 钉形）。
+    #[cfg(feature = "net")]
+    fn resolve_server_addrs(
+        myaddr: Option<&str>,
+        port: u16,
+) -> std::result::Result<Vec<std::net::SocketAddr>, String> {
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            let host_c = match myaddr {
+                Some(h) if h != "*" => match CString::new(h) {
+                    Ok(c) => Some(c),
+                    Err(_) => {
+                        return Err("couldn't open socket: invalid address".to_string());
+                    }
+                },
+                _ => None,
+            };
+            let port_c = CString::new(port.to_string()).unwrap();
+            let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+            hints.ai_family = libc::AF_UNSPEC;
+            hints.ai_socktype = libc::SOCK_STREAM;
+            hints.ai_flags = libc::AI_PASSIVE;
+            let mut list: *mut libc::addrinfo = std::ptr::null_mut();
+            let rc = unsafe {
+                libc::getaddrinfo(
+                    host_c
+                        .as_ref()
+                        .map(|c| c.as_ptr())
+                        .unwrap_or(std::ptr::null()),
+                    port_c.as_ptr(),
+                    &hints,
+                    &mut list,
+                )
+            };
+            if rc != 0 {
+                let msg = if rc == libc::EAI_SYSTEM {
+                    io::Error::last_os_error().to_string()
+                } else {
+                    let p = unsafe { libc::gai_strerror(rc) };
+                    unsafe { std::ffi::CStr::from_ptr(p) }
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                return Err(format!("couldn't open socket: {}", msg));
+            }
+            let mut out = Vec::new();
+            let mut cur = list;
+            while !cur.is_null() {
+                let ai = unsafe { &*cur };
+                // 按族原尺寸读（ai_addr 指向族尺寸 sockaddr，不能按
+                // sockaddr_storage 跨界读——OOB）。
+                let addr = match ai.ai_family {
+                    libc::AF_INET => {
+                        let sin = unsafe { *(ai.ai_addr as *const libc::sockaddr_in) };
+                        Some(std::net::SocketAddr::V4(std::net::SocketAddrV4::new(
+                            std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)),
+                            u16::from_be(sin.sin_port),
+                        )))
+                    }
+                    libc::AF_INET6 => {
+                        let sin6 = unsafe { *(ai.ai_addr as *const libc::sockaddr_in6) };
+                        Some(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                            std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr),
+                            u16::from_be(sin6.sin6_port),
+                            sin6.sin6_flowinfo,
+                            sin6.sin6_scope_id,
+                        )))
+                    }
+                    _ => None,
+                };
+                if let Some(addr) = addr {
+                    out.push(addr);
+                }
+                cur = unsafe { *cur }.ai_next;
+            }
+            unsafe { libc::freeaddrinfo(list) };
+            // v4 先 v6 后（tcl 排序：-sockname 兼容形态）。
+            out.sort_by_key(|a| matches!(a, std::net::SocketAddr::V6(_)) as u8);
+            Ok(out)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = myaddr;
+            let host = myaddr.unwrap_or("0.0.0.0");
+            let _ = (host, port);
+            Err("couldn't open socket: no server support on this platform".to_string())
+        }
     }
 
     /// Register a channel with a specific ID (used for pipe channels from exec).

@@ -8,6 +8,62 @@
 > （本节）。条目后括注的
 > spec [D-x] 是规格文件内的 spec-local 编号，以本台账为准。
 
+## 2026-11-30 sockev 批——通道就绪事件层落地 + socket -server（tclsh9.1 逐字节；探针 +7 sockev_* 全绿；judge 95/95；既有探针 437 个 rtcl 输出逐字节不变）
+
+2026-11-29 节第 4 条 socket -async 残留的**事件循环后台连接**与
+**socket -server（无伺服面/事件泵）**本批收口（该条其余定性不变）：
+
+1. **通道就绪检测层**（native socket 面）：`Channel::poll_readiness`
+   （channel.rs，poll(2) timeout=0 + SO_ERROR）——TcpChannel/侦听通道
+   实现，文件/管道/std 三件与 reflected 通道返回 None（处理器保持
+   "存储不触发"；**reflected 面需 Host trait 扩展，后续批归档**——
+   就绪事件来源可替换的注入缝即此 trait 方法 + `watch_fds`）。
+   vwait/update 睡眠面 = `ChannelTable::poll_socket_watch`（内核
+   poll 阻塞，fd 事件即时唤醒、计时器按时醒——无 busy-wait 恶化）。
+2. **处理器语义（tclsh 9.1 钉形）**：fileevent 与 chan event 共用一
+   套处理器存储（互查同值）；触发**保持注册**（电平语义——oracle 实
+   测非消费 readable 处理器 30ms 热触发 41930 次），任务书"一次性触
+   发后摘除"的预设与 oracle 不符，按 oracle 落地；**错误触发一次即
+   摘除**（查询返空——oracle_pin17）；update/pump_events 一次进场每
+   处理器至多一次（tclsh 对常就绪 writable 是 update 内热旋 hang，
+   rtcl 取有界泵速——计数面不可钉形，sockev_loop 注记）；vwait 每轮
+   重臂（数据两次到达各触发一回，sockev_fileevent 钉形）。
+3. **socket -async 完成事件**：非阻塞 connect 的完成（writable +
+   SO_ERROR）由事件泵驱动 connecting → open/failed；失败也是
+   writable 边沿（死路 writable 照常触发——oracle 钉形）；完成即外
+   送 connecting 期缓冲；`-connecting`/`-peername`/`-sockname` 惰性
+   查询语义不变（既有钉形逐字节保留）。
+4. **socket -server 落地**（原"server sockets are not supported"面
+   退役）：`socket -server command ?-backlog n? ?-myaddr addr?
+   ?-reuseaddr bool? ?-reuseport bool? port`——9.1 选项面全集；
+   bind+listen（**逐地址族一侦听 fd**：wildcard 出 v4+v6 双侦听、
+   V6ONLY 先于 bind、部分绑定失败降级、全败报 howfar 最深 errno、
+   端口 0 跨族同步、SO_REUSEADDR 默认开=tclsh 默认）；accept 就绪由
+   事件泵驱动（无事件循环不 accept——tclsh 同）；accepted 通道 =
+   常规 sockN 客户端语义全量；`-sockname` 多组形（wildcard 六元组）；
+   server 通道不可读写（is_readable/writable=false——fileevent/gets/
+   puts 的 not-readable/writable 面免费）；错误面（EADDRINUSE/
+   invalid port number + EC VALUE NUMBER/选项互斥与缺参/wrong # args
+   双用法文案/bad host gai 文案）与 9.1 逐字节（sockev_server_err）。
+5. **bgerror stderr 转储**：after 事件错误补齐 tclsh 面（errorInfo +
+   `("after" script)` 尾帧；此前 rtcl 静默——既有探针无一触发该形
+   （old-vs-new 437 输出逐字节比对为 0 变化），纯增语义）；通道处理
+   器/accept 回调错误无尾帧；错误不中断脚本、errorCode 各按其面。
+   runner 限制：accept 回调转储的调用帧含通道名/端口（引擎固有差
+   异），无法归一化入钉形——结构面已人工对拍（sockev_bgerror 注记）。
+6. **已知边界（后续批）**：reflected/文件/管道面的就绪触发（Host
+   trait 扩展）；`-error`/`-keepalive`/`-nodelay` 选项（9.1 有、rtcl
+   无——全查询面的既有 DIFF 项之一）；**`encoding system` 不随
+   locale**（本批探针在 LC_ALL=C 下暴露的既有分歧：oracle 的系统编
+   码取自 locale——C locale → iso8859-1、en_US.UTF-8 → utf-8；rtcl
+   恒 utf-8——sockev 探针以 set+query 形绕开裸查询面，归档待后续
+   批）；server 端口 0 跨族 EADDRINUSE 的 tcl MAXRETRY 重试环（罕
+   见冲突形态未做）；非 unix（net 退化构建）事件泵自然零事
+   （poll_readiness 恒 None）；wasm 面需 HostNet 注入契约（见
+   sockev 批报告 wasm 设计注记）。
+   探针端口约定：sockev_* 族用固定高位端口 21880-21899（本机自清
+   理；与其他进程并发跑同端口会假 DIFF——runner 串行，安全）。
+
 ## 2026-11-29 语义残差批收口——lmap 体作用域复核 + D-2 僵尸重建残差 + D-39 链式/跨键序/流程码 + socket/AST-yield 定性（corpus 95/95 逐字节；探针 +3 全绿）
 
 遗留批四项「钉形→可修则修→不可修定性归档」，oracle =

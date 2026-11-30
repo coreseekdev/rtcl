@@ -1257,6 +1257,23 @@ impl Compiler {
                         Ok(n) if n.to_string() == *s => n,
                         _ => return self.compile_dyncall(cmd),
                     }
+                } else if self.locals_mode
+                    && slot_candidate(var_name)
+                    && matches!(&cmd.words[2], Word::VarRef(vn) if slot_candidate(vn))
+                {
+                    // 动态增量取自局部槽：IncrLocalLocal 融合——数量
+                    // 运行期读槽（LoadLocal 同读面），i64 快径槽内加，
+                    // 其余 cmd_incr 兜底持有全部错误语义。自增量天然
+                    // 正确（先读后加）。非 Var 形/非局部槽照旧 dyncall。
+                    let Word::VarRef(vn) = &cmd.words[2] else {
+                        unreachable!("matches! 已保证 Var 形")
+                    };
+                    self.note_array_base(var_name);
+                    let slot = self.bytecode.add_local(var_name);
+                    let amount_slot = self.bytecode.add_local(vn);
+                    self.bytecode
+                        .emit(OpCode::IncrLocalLocal(slot, amount_slot), line);
+                    return;
                 } else {
                     // Dynamic increment amount — dispatch the real `incr`
                     return self.compile_dyncall(cmd);
@@ -2042,6 +2059,7 @@ mod whitelist_golden {
             O::IncrVar(19, -20),
             O::IncrVarPop(21, 22),
             O::IncrLocal(23, -24),
+            O::IncrLocalLocal(27, 28),
             O::IncrLocalPop(25, 26),
             O::AppendVar(27),
             O::UnsetVar(28),

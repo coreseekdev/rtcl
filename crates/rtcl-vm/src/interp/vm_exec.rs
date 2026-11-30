@@ -540,6 +540,9 @@ fn write_op_inner_hint(code: &ByteCode, op: &OpCode) -> Option<&'static str> {
         OpCode::IncrLocal(s, _) | OpCode::IncrLocalStack(s) => {
             Some(incr_name(code, false, Some(*s as usize), true))
         }
+        OpCode::IncrLocalLocal(s, _) => {
+            Some(incr_name(code, false, Some(*s as usize), true))
+        }
         OpCode::IncrLocalPop(s, _)
         | OpCode::SubEndIncrLocalStack(s)
         | OpCode::BeginCmdIncrLocalPop(_, s, _)
@@ -1527,6 +1530,9 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             OpCode::StoreLocal(slot) => op_store_local(interp, code, st, *slot),
             OpCode::StoreLocalPop(slot) => op_store_local_pop(interp, code, st, *slot),
             OpCode::IncrLocal(slot, amount) => op_incr_local(interp, code, st, *slot, *amount),
+            OpCode::IncrLocalLocal(slot, amount_slot) => {
+                op_incr_local_local(interp, code, st, *slot, *amount_slot)
+            }
 
             // ── Slot superinstructions ──────────────────────────────────
             OpCode::AddSlotSlot(a, b) => op_add_slot_slot(interp, code, st, *a, *b),
@@ -2626,6 +2632,39 @@ fn op_incr_local(
     Ok(())
 }
 
+/// `incr <local> $<local>`（IncrLocalLocal）：数量槽读取与字面量形
+/// 同阶梯——i64 快径槽内加，其余（非整型/Big/trace 帧/槽不适用）
+/// cmd_incr 兜底持有（错误/创建/bignum 语义与分派版同形）。
+fn incr_local_local_value(
+    interp: &mut Interp,
+    code: &ByteCode,
+    slot: u32,
+    amount_slot: u32,
+) -> Result<Value> {
+    let amount = load_local_value(interp, code, amount_slot)?;
+    if let Some(crate::types::bignum::IntRep::I64(a)) = crate::types::bignum::int_rep(&amount) {
+        if let Some(v) = interp.frame_slot_incr(slot as usize, a) {
+            return Ok(v);
+        }
+    }
+    let name = code.locals().get(slot as usize).map(String::as_str).unwrap_or("");
+    interp.err_code_raised = false;
+    super::commands::misc::cmd_incr(interp, &[Value::from_str("incr"), Value::from_str(name), amount])
+}
+
+#[inline]
+fn op_incr_local_local(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    slot: u32,
+    amount_slot: u32,
+) -> Result<()> {
+    let v = incr_local_local_value(interp, code, slot, amount_slot)?;
+    st.stack.push(v);
+    Ok(())
+}
+
 // The fused [LoadLocal, LoadLocal/PushInt, ARITH-or-CMP] superinstructions'
 // bodies (see the executor arm docs for the fallback contract).
 
@@ -3396,6 +3435,9 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             st.stack.push(v);
         }
         OpCode::IncrLocal(slot, amount) => op_incr_local(interp, code, st, *slot, *amount)?,
+        OpCode::IncrLocalLocal(slot, amount_slot) => {
+            op_incr_local_local(interp, code, st, *slot, *amount_slot)?
+        }
 
         // ── Expansion ───────────────────────────────────────────────────
         OpCode::ExpandMark => {

@@ -296,7 +296,7 @@ static CMP_OPS: [OpIdx; 6] = [
 ];
 
 /// The table — one row per variant, [`ix`] order (= enum declaration order).
-pub static OPS: [OpSpec; 143] = [
+pub static OPS: [OpSpec; 144] = [
     OpSpec {
         name: "PUSH_CONST",
         args: &[a(Opnd::Const16)],
@@ -1585,6 +1585,15 @@ pub static OPS: [OpSpec; 143] = [
         lowers: &[],
     },
 
+    OpSpec {
+        name: "INCR_LOCAL_LOCAL",
+        args: &[a(Opnd::Slot32), a(Opnd::Slot32)],
+        top: OpClass::Pure,
+        site_open: false,
+        emittable: true,
+        fused: false,
+        lowers: &[],
+    },
 ];
 
 pub const OP_COUNT: usize = OPS.len();
@@ -1614,6 +1623,7 @@ pub fn decompose(op: &OpCode) -> (OpIdx, [u64; 5]) {
         OpCode::IncrVarPop(a0, a1) => (18, [*a0 as u64, *a1 as u64, 0, 0, 0]),
         OpCode::IncrLocal(a0, a1) => (19, [*a0 as u64, *a1 as u64, 0, 0, 0]),
         OpCode::IncrLocalPop(a0, a1) => (20, [*a0 as u64, *a1 as u64, 0, 0, 0]),
+        OpCode::IncrLocalLocal(a0, a1) => (143, [*a0 as u64, *a1 as u64, 0, 0, 0]),
         OpCode::AppendVar(a0) => (21, [*a0 as u64, 0, 0, 0, 0]),
         OpCode::UnsetVar(a0) => (22, [*a0 as u64, 0, 0, 0, 0]),
         OpCode::VarExists(a0) => (23, [*a0 as u64, 0, 0, 0, 0]),
@@ -1767,6 +1777,7 @@ pub fn compose(idx: OpIdx, f: &[u64; 5]) -> Option<OpCode> {
         18 => OpCode::IncrVarPop(g(0) as u16, g(1) as i64),
         19 => OpCode::IncrLocal(g(0) as u32, g(1) as i64),
         20 => OpCode::IncrLocalPop(g(0) as u16, g(1) as i64),
+        143 => OpCode::IncrLocalLocal(g(0) as u32, g(1) as u32),
         21 => OpCode::AppendVar(g(0) as u16),
         22 => OpCode::UnsetVar(g(0) as u16),
         23 => OpCode::VarExists(g(0) as u16),
@@ -1959,6 +1970,7 @@ mod tests {
             OpCode::IncrVar(19, -20),
             OpCode::IncrVarPop(21, 22),
             OpCode::IncrLocal(23, -24),
+            OpCode::IncrLocalLocal(27, 28),
             OpCode::IncrLocalPop(25, 26),
             OpCode::AppendVar(27),
             OpCode::UnsetVar(28),

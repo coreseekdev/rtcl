@@ -295,6 +295,13 @@ pub enum OpCode {
     /// stack round-trip of the discarded result is elided.
     IncrLocalPop(u16, i64),
 
+    /// `incr <local> $<local>`：动态增量槽融合——数量运行期读自另一
+    /// 局部槽（LoadLocal 同读面，unset 错误形同源），i64 快径槽内加
+    /// （frame_slot_incr，trace 帧自动退出），其余一切（非整型/Big/
+    /// 槽快速不适用）由 cmd_incr 兜底持有——错误/创建/bignum 语义
+    /// 与分派版逐字节同形。自增量（同槽）天然正确：先读后加。
+    IncrLocalLocal(u32, u32),
+
     /// Append TOS to the variable (constant-pool name index).
     /// Pops the append value, pushes the new variable value.
     AppendVar(u16),

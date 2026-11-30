@@ -668,7 +668,12 @@ workspace -j 1）；/tmp tmpfs 清理。
    oracle eval 面 fired 1494 vs rtcl 0——事件层与 enterstep
    「脚本内每步」语义同一批收口）、Concat 词内括号深度 976 vs 998
    （与 eval-form 计权对齐批同族，内核 review m4）、probes 基线
-   计时噪声族缩减（m3b，容忍名单机制已在）：
+   计时噪声族缩减（m3b，容忍名单机制已在）、zlib push 活通道变换
+   （feature 批归档，reopen=chan transform 基建）、reflected/文件面
+   就绪触发（sockev 批归档，注入缝 poll_readiness/watch_fds）：
+   socket -async 完整语义 + ::tcl::zlib 全族已于 2026-11-30 合入
+   主线（feature 两批，QUICK/PROBES/REST 全绿）——原「socket -async
+   延迟报错、::zlib 压缩实现」两条目关闭。
    socket -async 延迟报错、::zlib 压缩实现、socket 命名（sockN vs
    指针名）、嵌套 eval 的 AST 脚本 yield 冻结、D-39 残差
    （trace 触发/错误传播缺口）、dict info（hash internals 不可复

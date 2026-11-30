@@ -283,6 +283,18 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.mark_array(array_name)?;
                 return Ok(Value::empty());
             }
+            // arr-list 批：无 trace 宿主时整批直插（宿主解析上提一次、
+            // 桶数预配、元素对直落子表——逐对 format! + 全链 set_var
+            // 退役）；错误形状（ts 槽标量首对报错）批内前置复刻。返回
+            // false（标量宿主/ns 内顶层/env/限定名/const/死链别名）回
+            // 下方逐对慢径，语义原样。
+            if interp.n_trace_hosts == 0 {
+                match interp.array_set_batch(array_name, &list) {
+                    Ok(true) => return Ok(Value::empty()),
+                    Ok(false) => {}
+                    Err(e) => return Err(e),
+                }
+            }
             for chunk in list.chunks(2) {
                 let var_name = format!("{}({})", array_name, chunk[0].as_str());
                 interp.set_var(&var_name, chunk[1].clone())?;
@@ -294,7 +306,18 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(usage("array", "get", "arrayName ?pattern?"));
             }
             let pattern = if args.len() > 3 { Some(args[3].as_str()) } else { None };
-            let mut result: Vec<Value> = Vec::new();
+            // arr-list 批：无 trace 宿主时借用域批量装配——逐元素
+            // `array_get_element` 的平键拼接（format! ekey + 再拆解析
+            // + trace 收集双空 Vec）+ 逐键中间 String 是大数组 get 面
+            // （160k 元素列表）的主体开销。子表借用内一次完成枚举 +
+            // 过滤 + 直读 + 装配（(键, 值格) 列随 Tcl 哈希序整列直排
+            // ——免重探测；键 Value 由 &str 内联构造）。无宿主 = fire
+            // 可证空转（同 set_var 快径门）。trace 在席走下方慢径
+            // （交错 abort/skip 语义原样）。
+            if interp.n_trace_hosts == 0 {
+                let result = interp.array_get_pairs(array_name, pattern);
+                return Ok(Value::from_list_cached(result));
+            }
             // Resolve through upvar links to the owning table (`upvar a
             // x; array get x` lists the target's elements).
             let (owner_fi, base) = interp.array_owner(array_name);
@@ -309,6 +332,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .into_iter()
                 .filter(|elem| pattern.map(|pat| glob_match(pat, elem.as_str())).unwrap_or(true))
                 .collect();
+            let mut result: Vec<Value> = Vec::with_capacity(vars.len() * 2);
             for elem in vars {
                 // Each element is read through the traced access path —
                 // per-element read traces fire with tclsh's interleaved
@@ -316,14 +340,14 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // no values and fire none).
                 match interp.array_get_element(owner_fi, &base, &elem) {
                     Ok(Some(val)) => {
-                        result.push(Value::from_str(&elem));
+                        result.push(Value::from_string(elem));
                         result.push(val);
                     }
                     Ok(None) => {}
                     Err(e) => return Err(e),
                 }
             }
-            Ok(Value::from_list(&result))
+            Ok(Value::from_list_cached(result))
         }
         "names" => {
             // array names arrayName ?mode? ?pattern?

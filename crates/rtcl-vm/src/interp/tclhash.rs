@@ -33,17 +33,36 @@ pub(crate) fn tcl_hash(key: &str) -> u64 {
 /// One emulated Tcl string-key table.  The keys are borrowed: a listing
 /// has them already.  Kept generic enough to also serve `dict info`
 /// (bucket statistics).
-struct TclTable<'a> {
-    buckets: Vec<Vec<&'a str>>,
+///
+/// arr-list 批：平链存储（桶头 = 条目下标 + 1，条目 `Vec` 单表 + `next`
+/// 链）——原形每桶一个 `Vec<&str>`，80k 键面 ~50k 个小桶各一次堆分配
+/// + push 增长，rebuild 走 `Vec::remove/insert(0)` 的整链搬移；平链形
+/// 分配面只剩两张 `Vec` 的倍增，rebuild 为纯重挂链。序语义逐位保持
+/// （头插、rebuild 旧桶 0..N 链头→尾遍历逐条目头插、迭代桶 0..N 链
+/// 头→尾——oracle 钉形测试逐字节兜底）。
+struct TclTable<'a, K: Copy = &'a str> {
+    /// 桶头：条目下标 + 1（0 = 空桶）。
+    buckets: Vec<u32>,
+    /// 条目表（追加式——`next` 链接承载桶内序；下标即身份）。载荷
+    /// `K` 随键重排（tcl_order_payload 的重排域——array get 批径把
+    /// (键, Var) 对整列直排，免 80k 重探测）。
+    entries: Vec<TclEntry<'a, K>>,
     rebuild: u64,
     /// The entries in the table — counted as they come, not by walking
     /// every bucket on each insert, which made building a table quadratic.
-    entries: u64,
+    count: u64,
 }
 
-impl<'a> TclTable<'a> {
+struct TclEntry<'a, K: Copy = &'a str> {
+    key: &'a str,
+    payload: K,
+    /// 链内下一条目 + 1；0 = 链尾。
+    next: u32,
+}
+
+impl<'a, K: Copy> TclTable<'a, K> {
     fn new() -> Self {
-        Self { buckets: vec![Vec::new(); 4], rebuild: 12, entries: 0 }
+        Self { buckets: vec![0; 4], entries: Vec::new(), rebuild: 12, count: 0 }
     }
 
     /// Insert in insertion order.  A key the table already holds is one
@@ -51,35 +70,86 @@ impl<'a> TclTable<'a> {
     /// per (re)creation — a plain re-set never reaches a table): it takes
     /// a new place at the head of its bucket, as in Tcl, and the table is
     /// no fuller than before, so the rebuild threshold is not consulted.
-    fn insert(&mut self, key: &'a str) {
-        let size = self.buckets.len() as u64;
-        let idx = (tcl_hash(key) & (size - 1)) as usize;
-        let bucket = &mut self.buckets[idx];
-        if let Some(pos) = bucket.iter().position(|k| *k == key) {
-            bucket.remove(pos);
-            bucket.insert(0, key);
-            return;
-        }
-        bucket.insert(0, key);
-        self.entries += 1;
-        if self.entries >= self.rebuild {
-            // Walk old buckets 0..N, each chain head→tail; prepend each
-            // entry into the new table (tclHash.c RebuildTable).
-            let old: Vec<&'a str> =
-                self.buckets.iter().flat_map(|b| b.iter().copied()).collect();
-            let new_size = size * 4;
-            let mut fresh = vec![Vec::new(); new_size as usize];
-            for k in old {
-                let idx = (tcl_hash(&k) & (new_size - 1)) as usize;
-                fresh[idx].insert(0, k);
+    fn insert(&mut self, key: &'a str, payload: K) {
+        let size = self.buckets.len();
+        let idx = (tcl_hash(key) & (size as u64 - 1)) as usize;
+        // 链内查重（在席 = 删后重建键——摘链后头插，同 Vec 形的
+        // remove + insert(0)）。
+        let mut cur = self.buckets[idx];
+        let mut prev: u32 = 0;
+        while cur != 0 {
+            let e = &self.entries[(cur - 1) as usize];
+            if e.key == key {
+                break;
             }
-            self.buckets = fresh;
-            self.rebuild *= 4;
+            prev = cur;
+            cur = e.next;
+        }
+        if cur != 0 {
+            let next = self.entries[(cur - 1) as usize].next;
+            if prev == 0 {
+                self.buckets[idx] = next;
+            } else {
+                self.entries[(prev - 1) as usize].next = next;
+            }
+        } else {
+            self.count += 1;
+        }
+        let head = self.buckets[idx];
+        self.entries.push(TclEntry { key, payload, next: head });
+        self.buckets[idx] = self.entries.len() as u32;
+        if self.count >= self.rebuild {
+            self.rebuild(size as u64);
         }
     }
 
-    fn iteration_order(&self) -> Vec<&'a str> {
-        self.buckets.iter().flatten().copied().collect()
+    /// tclHash.c RebuildTable：旧桶 0..N、各链头→尾遍历，逐条目重哈希
+    /// 头插新表（×4）。条目在 `entries` 里原地不动，只重挂 `next` 链。
+    fn rebuild(&mut self, old_size: u64) {
+        let new_size = (old_size * 4) as usize;
+        let mut fresh: Vec<u32> = vec![0; new_size];
+        for b in 0..old_size as usize {
+            let mut cur = self.buckets[b];
+            while cur != 0 {
+                let (key, next) = {
+                    let e = &self.entries[(cur - 1) as usize];
+                    (e.key, e.next)
+                };
+                let nidx = (tcl_hash(key) & (new_size as u64 - 1)) as usize;
+                self.entries[(cur - 1) as usize].next = fresh[nidx];
+                fresh[nidx] = cur;
+                cur = next;
+            }
+        }
+        self.buckets = fresh;
+        self.rebuild *= 4;
+    }
+
+    /// 迭代序：桶 0..N，各链头→尾（载荷随键重排）。
+    fn iteration_order(&self) -> Vec<K> {
+        let mut out = Vec::with_capacity(self.count as usize);
+        for &head in &self.buckets {
+            let mut cur = head;
+            while cur != 0 {
+                let e = &self.entries[(cur - 1) as usize];
+                out.push(e.payload);
+                cur = e.next;
+            }
+        }
+        out
+    }
+
+    /// 各桶链长（`dict info` 统计域——平链形逐链走长度）。
+    fn bucket_chains(&self) -> impl Iterator<Item = u64> + '_ {
+        self.buckets.iter().map(|&head| {
+            let mut len = 0u64;
+            let mut cur = head;
+            while cur != 0 {
+                len += 1;
+                cur = self.entries[(cur - 1) as usize].next;
+            }
+            len
+        })
     }
 }
 
@@ -89,9 +159,17 @@ impl<'a> TclTable<'a> {
 /// (re)creation: a key that appears again was deleted in between, and
 /// takes a new place.
 pub(crate) fn tcl_order<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let items: Vec<&'a str> = keys.into_iter().collect();
+    tcl_order_payload(&items, |k| *k)
+}
+
+/// arr-list 批：同 [`tcl_order`] 的重放，但载荷 `K` 随键重排（调用方
+/// 免去重排后的二次查找/重探测——array get 批径把 (键, 值格) 对整列
+/// 直排）。
+pub(crate) fn tcl_order_payload<'a, K: Copy>(items: &[K], key_of: impl Fn(&K) -> &'a str) -> Vec<K> {
     let mut table = TclTable::new();
-    for key in keys {
-        table.insert(key);
+    for item in items {
+        table.insert(key_of(item), *item);
     }
     table.iteration_order()
 }
@@ -102,17 +180,17 @@ pub(crate) fn tcl_order<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<&'a 
 pub(crate) fn tcl_table_stats(keys: &[String]) -> (u64, [u64; 11], f64) {
     let mut table = TclTable::new();
     for key in keys {
-        table.insert(key.as_str());
+        table.insert(key.as_str(), key.as_str());
     }
     let mut hist = [0u64; 11];
     let mut entries = 0u64;
     let mut distance = 0u64;
-    for b in &table.buckets {
-        hist[b.len().min(10) as usize] += 1;
-        for (i, _) in b.iter().enumerate() {
-            distance += (i + 1) as u64;
+    for len in table.bucket_chains() {
+        hist[len.min(10) as usize] += 1;
+        for i in 1..=len {
+            distance += i;
         }
-        entries += b.len() as u64;
+        entries += len;
     }
     let avg = if entries > 0 { distance as f64 / entries as f64 } else { 0.0 };
     (table.buckets.len() as u64, hist, avg)

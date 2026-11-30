@@ -512,17 +512,30 @@ const FCONFIGURE_SOCKET_OPTIONS: &[&str] = &[
 
 /// `-peername`/`-sockname` 元素序（tclsh 8.6.17 实测）：{数字地址 主机名
 /// 端口}——第一元素是 NI_NUMERICHOST 数字、第二是 getnameinfo 反解名
-///（127.0.0.1 → localhost）。
+///（127.0.0.1 → localhost）。`addrs.len()>1` 为侦听通道的多组形
+///（tclsh 9.1：wildcard 侦听 v4+v6 → 六元组平铺单列表）。
 #[cfg(feature = "net")]
-fn sock_addr_value(addr: &std::net::SocketAddr) -> Value {
-    Value::from_list(&[
-        Value::from_str(&addr.ip().to_string()),
-        Value::from_str(&crate::channel::sock_hostname(addr)),
-        Value::from_int(addr.port() as i64),
-    ])
+fn sock_addr_value_multi(addrs: &[std::net::SocketAddr]) -> Value {
+    let mut elems = Vec::with_capacity(addrs.len() * 3);
+    for addr in addrs {
+        elems.push(Value::from_str(&addr.ip().to_string()));
+        elems.push(Value::from_str(&crate::channel::sock_hostname(addr)));
+        elems.push(Value::from_int(addr.port() as i64));
+    }
+    Value::from_list(&elems)
 }
 
-/// 非 net 构建：socket 通道不存在（sock_connecting 恒 None），不可达。
+#[cfg(feature = "net")]
+fn sock_addr_value(addr: &std::net::SocketAddr) -> Value {
+    sock_addr_value_multi(std::slice::from_ref(addr))
+}
+
+/// 非 net 构建：socket 通道不存在（sock_local_addrs 恒 None），不可达。
+#[cfg(not(feature = "net"))]
+fn sock_addr_value_multi(_addrs: &[std::net::SocketAddr]) -> Value {
+    Value::empty()
+}
+
 #[cfg(not(feature = "net"))]
 fn sock_addr_value(_addr: &std::net::SocketAddr) -> Value {
     Value::empty()
@@ -585,12 +598,14 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let ch = interp.channels.get(chan_id).unwrap();
         (ch.is_readable(), ch.is_writable())
     };
-    // socket 通道？（-peername/-sockname/-connecting 只对 socket 存在。）
+    // socket 通道？（-peername/-sockname/-connecting 只对 socket 存在。
+    // 判别用 -sockname 面（client/accepted/侦听通道都实现），不再借
+    // sock_connecting 的有界探测（副作用去掉）。）
     let is_socket = interp
         .channels
         .get_mut(chan_id)
         .unwrap()
-        .sock_connecting()
+        .sock_local_addrs()
         .is_some();
 
     if args.len() == 2 {
@@ -637,9 +652,9 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(Ok(peer_addr)) = peer {
                 result.push_str(&format!(" -peername {{{}}}", sock_addr_value(&peer_addr).as_str()));
             }
-            let local = interp.channels.get(chan_id).unwrap().sock_local_addr();
-            if let Some(Ok(local_addr)) = local {
-                result.push_str(&format!(" -sockname {{{}}}", sock_addr_value(&local_addr).as_str()));
+            let local = interp.channels.get(chan_id).unwrap().sock_local_addrs();
+            if let Some(Ok(local_addrs)) = local {
+                result.push_str(&format!(" -sockname {{{}}}", sock_addr_value_multi(&local_addrs).as_str()));
             }
         }
         return Ok(Value::from_str(&result));
@@ -704,10 +719,10 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .channels
                     .get(chan_id)
                     .unwrap()
-                    .sock_local_addr()
+                    .sock_local_addrs()
                     .unwrap();
                 match local {
-                    Ok(addr) => sock_addr_value(&addr),
+                    Ok(addrs) => sock_addr_value_multi(&addrs),
                     Err(e) => return Err(sock_addr_err(interp, "sockname", &e)),
                 }
             }
@@ -1067,54 +1082,231 @@ pub fn cmd_fcopy(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     chan_copy(interp, args)
 }
 
-/// `socket ?-myaddr addr? ?-myport myport? ?-async? host port` /
-/// `socket -server command ?-myaddr addr? port` — client connections
-/// only in rtcl (server sockets need an accept loop; DIVERGENCES).
-/// Native-only: wasm32 has no sockets (feature "net").
+/// `socket ?-async? ?-myaddr addr? ?-myport myport? host port` /
+/// `socket -server command ?-backlog count? ?-myaddr addr? ?-reuseaddr
+/// boolean? ?-reuseport boolean? port`（tclsh 9.1 选项面）。选项窗口
+/// 按词首 '-' 判定（Tcl_GetIndexFromObj EXACT：`-1` 这类词是 bad
+/// option 而非端口）；解析顺序即 tclsh：选项先行、随后 server 走单
+/// 端口参、client 走 host+port。Native-only：wasm32 无 socket
+///（feature "net"）。
 #[cfg(feature = "net")]
 pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    const USAGE: &str = "wrong # args: should be \"socket ?-async? ?-myaddr addr? ?-myport myport? host port\" or \"socket -server command ?-backlog count? ?-myaddr addr? ?-reuseaddr boolean? ?-reuseport boolean? port\"";
+    const OPTIONS: &[&str] = &[
+        "-async",
+        "-backlog",
+        "-myaddr",
+        "-myport",
+        "-reuseaddr",
+        "-reuseport",
+        "-server",
+    ];
+    let wrong_args = || Error::wrong_args_msg(USAGE.to_string());
     if args.len() < 2 {
-        return Err(Error::wrong_args_msg(
-            "wrong # args: should be \"socket ?-myaddr addr? ?-myport myport? ?-async? host port\" or \"socket -server command ?-myaddr addr? port\""
-                .to_string(),
-        ));
+        return Err(wrong_args());
     }
-    // Option window: leading -myaddr/-myport/-async words; `-server` is
-    // accepted as the two-form discriminator and rejected with tclsh's
-    // message only when it reaches the client path (server sockets are
-    // not supported).
+    // 选项解析（tclsh tclIOCmd.c SocketCmd 的词序语义）。
     let mut i = 1;
     let mut is_async = false;
+    let mut is_server = false;
+    let mut server_cmd: Option<Value> = None;
+    let mut myaddr: Option<Value> = None;
+    let mut myport: Option<i32> = None;
+    let mut reuseaddr: Option<bool> = None;
+    let mut reuseport: Option<bool> = None;
+    let mut backlog: Option<i32> = None;
     while i < args.len() && args[i].as_str().starts_with('-') {
         let o = args[i].as_str();
-        if o == "-async" {
-            is_async = true;
-            i += 1;
-        } else if o == "-myaddr" || o == "-myport" {
-            if i + 1 >= args.len() {
-                return Err(Error::wrong_args_msg(
-                    "wrong # args: should be \"socket ?-myaddr addr? ?-myport myport? ?-async? host port\" or \"socket -server command ?-myaddr addr? port\""
-                        .to_string(),
+        let opt = match resolve_prefix(OPTIONS, o) {
+            Ok(s) => s,
+            Err(()) => {
+                super::list::set_error_code(
+                    interp,
+                    &format!(
+                        "TCL LOOKUP INDEX option {}",
+                        crate::value::tcl_quote(o)
+                    ),
+                );
+                return Err(Error::runtime(
+                    format!(
+                        "bad option \"{}\": must be {}",
+                        o,
+                        must_be_list(OPTIONS)
+                    ),
+                    crate::error::ErrorCode::Generic,
                 ));
             }
-            i += 2;
-        } else if o == "-server" {
+        };
+        match opt {
+            "-async" => {
+                if is_server {
+                    return Err(Error::runtime(
+                        "cannot set -async option for server sockets",
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                is_async = true;
+                i += 1;
+            }
+            "-backlog" => {
+                if i + 1 >= args.len() {
+                    return Err(Error::runtime(
+                        "no argument given for -backlog option",
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                let v = args[i + 1].as_str();
+                backlog = Some(match v.parse::<i32>() {
+                    Ok(n) => n,
+                    Err(_) => {
+                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                        return Err(Error::runtime(
+                            format!("expected integer but got \"{}\"", v),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                });
+                i += 2;
+            }
+            "-myaddr" => {
+                if i + 1 >= args.len() {
+                    return Err(Error::runtime(
+                        "no argument given for -myaddr option",
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                myaddr = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "-myport" => {
+                if i + 1 >= args.len() {
+                    return Err(Error::runtime(
+                        "no argument given for -myport option",
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                let v = args[i + 1].as_str();
+                match v.parse::<i32>() {
+                    Ok(n) => myport = Some(n),
+                    Err(_) => {
+                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                        return Err(Error::runtime(
+                            format!("expected integer but got \"{}\"", v),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                }
+                i += 2;
+            }
+            "-reuseaddr" => {
+                if i + 1 >= args.len() {
+                    return Err(Error::runtime(
+                        "no argument given for -reuseaddr option",
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                let v = args[i + 1].as_str();
+                match parse_tcl_boolean(interp, v) {
+                    Some(b) => reuseaddr = Some(b),
+                    None => {
+                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                        return Err(Error::runtime(
+                            format!("expected boolean value but got \"{}\"", v),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                }
+                i += 2;
+            }
+            "-reuseport" => {
+                if i + 1 >= args.len() {
+                    return Err(Error::runtime(
+                        "no argument given for -reuseport option",
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                let v = args[i + 1].as_str();
+                match parse_tcl_boolean(interp, v) {
+                    Some(b) => reuseport = Some(b),
+                    None => {
+                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                        return Err(Error::runtime(
+                            format!("expected boolean value but got \"{}\"", v),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                }
+                i += 2;
+            }
+            "-server" => {
+                if is_async {
+                    return Err(Error::runtime(
+                        "cannot set -async option for server sockets",
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                if i + 1 >= args.len() {
+                    return Err(Error::runtime(
+                        "no argument given for -server option",
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                is_server = true;
+                server_cmd = Some(args[i + 1].clone());
+                i += 2;
+            }
+            _ => unreachable!("socket option"),
+        }
+    }
+    // tclsh：-backlog/-reuseaddr/-reuseport 仅 server 形（client 给出即
+    // 报错，无论值是否解析成功——先解析后判位的顺序钉在探针里）。
+    if !is_server && (backlog.is_some() || reuseaddr.is_some() || reuseport.is_some()) {
+        return Err(Error::runtime(
+            "options -backlog, -reuseaddr, and -reuseport are only valid for servers",
+            crate::error::ErrorCode::Generic,
+        ));
+    }
+    if is_server {
+        if myport.unwrap_or(0) != 0 {
             return Err(Error::runtime(
-                "server sockets are not supported in rtcl",
-                crate::error::ErrorCode::Io,
-            ));
-        } else {
-            return Err(Error::runtime(
-                format!("bad option \"{}\": must be -async, -myaddr, -myport, or -server", o),
+                "option -myport is not valid for servers",
                 crate::error::ErrorCode::Generic,
             ));
         }
+        // server 形：剩余词恰为 port 一个。
+        if args.len() - i != 1 {
+            return Err(wrong_args());
+        }
+        let port = args[i].as_str();
+        // 回调命令前缀按列表拆词（tclsh 的 command prefix 列表语义）。
+        let cmd_prefix = match Value::from_str(server_cmd.as_ref().unwrap().as_str())
+            .as_list_strict()
+        {
+            Ok(elems) => {
+                elems.iter().map(|v| v.as_str().to_string()).collect::<Vec<_>>()
+            }
+            Err(e) => {
+                super::list::set_error_code(interp, e.code);
+                return Err(Error::runtime(
+                    e.message.clone(),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+        };
+        let open = interp.channels.open_socket_server(
+            myaddr.as_ref().map(|v| v.as_str()),
+            port,
+            backlog.unwrap_or(-1),
+            reuseaddr.unwrap_or(true), // tclsh 默认 reuseaddr=1
+            reuseport.unwrap_or(false),
+        );
+        let id = open.map_err(|e| socket_open_err(interp, e))?;
+        interp.server_callbacks.insert(id.clone(), cmd_prefix);
+        return Ok(Value::from_str(id.as_str()));
     }
+    // client 形：host port 两词。
     if args.len() - i != 2 {
-        return Err(Error::wrong_args_msg(
-            "wrong # args: should be \"socket ?-myaddr addr? ?-myport myport? ?-async? host port\" or \"socket -server command ?-myaddr addr? port\""
-                .to_string(),
-        ));
+        return Err(wrong_args());
     }
     let host = args[i].as_str();
     let port = args[i + 1].as_str();
@@ -1127,18 +1319,38 @@ pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         interp.channels.open_socket(host, port)
     };
-    let id = open_result.map_err(|e| {
-        if e.value_error {
-            super::list::set_error_code(interp, "TCL VALUE INTEGER");
-            Error::runtime(e.message, crate::error::ErrorCode::Generic)
-        } else if let Some(ioe) = &e.os {
-            super::io::posix_error(interp, "couldn't open socket".to_string(), ioe)
-        } else {
-            super::list::set_error_code(interp, "NONE");
-            Error::runtime(e.message, crate::error::ErrorCode::Io)
-        }
-    })?;
+    let id = open_result.map_err(|e| socket_open_err(interp, e))?;
     Ok(Value::from_str(id.as_str()))
+}
+
+/// [`SocketOpenError`] → rtcl 错误面（client/server 共用的 EC 映射）：
+/// value_error → TCL VALUE INTEGER（8.6 钉形）、value_number →
+/// TCL VALUE NUMBER（9.1 server 钉形）、os → POSIX EC、其余 NONE。
+#[cfg(feature = "net")]
+fn socket_open_err(interp: &mut Interp, e: crate::channel::SocketOpenError) -> Error {
+    if e.value_error {
+        super::list::set_error_code(interp, "TCL VALUE INTEGER");
+        Error::runtime(e.message, crate::error::ErrorCode::Generic)
+    } else if e.value_number {
+        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+        Error::runtime(e.message, crate::error::ErrorCode::Generic)
+    } else if let Some(ioe) = &e.os {
+        super::io::posix_error(interp, "couldn't open socket".to_string(), ioe)
+    } else {
+        super::list::set_error_code(interp, "NONE");
+        Error::runtime(e.message, crate::error::ErrorCode::Io)
+    }
+}
+
+/// Tcl boolean 字面（GetBooleanFromObj 的窄面：0/1/true/false/yes/no
+/// 及大小写变体——探针面只需 0/1/true/false；其余即报错）。
+#[cfg(feature = "net")]
+fn parse_tcl_boolean(_interp: &mut Interp, v: &str) -> Option<bool> {
+    match v {
+        "0" | "false" | "no" | "off" => Some(false),
+        "1" | "true" | "yes" | "on" => Some(true),
+        _ => None,
+    }
 }
 
 /// Tcl's "must be a, b, or c" rendering of an option table.
@@ -1283,11 +1495,15 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             delegate!(cmd_eof, "eof")
         }
-        // Event watchers only fire from the event loop; with synchronous
-        // channels the script is simply remembered (never scheduled).
+        // Event watchers fire from the event loop (update/vwait 泵；sockev
+        // 批起 socket 通道的就绪触发——与 fileevent 同一套处理器存储)。
         "event" => {
             if n != 2 && n != 3 {
-                wrong_usage!("chan event channelId event ?script?");
+                wrong_usage!("chan event channel event ?script?");
+            }
+            let chan_id = rest[0].as_str();
+            if !interp.channels.contains(chan_id) {
+                return Err(chan_not_found(interp, chan_id));
             }
             let event = rest[1].as_str();
             const EVENTS: &[&str] = &["readable", "writable"];
@@ -1296,27 +1512,65 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .filter(|e| e.starts_with(event))
                 .count()
                 > 1;
-            if resolve_prefix(EVENTS, event).is_err() {
-                interp.global_insert(
-                    "errorCode".to_string(),
-                    Value::from_str(&format!(
-                        "TCL LOOKUP INDEX {{event name}} {}",
-                        crate::value::tcl_quote(event)
-                    )),
-                );
-                interp.err_code_raised = true;
-                // Empty string (or any shared prefix) is ambiguous in
-                // Tcl_GetIndexFromObj; only a non-matching word is "bad".
-                let kind = if ambiguous { "ambiguous" } else { "bad" };
+            let resolved = match resolve_prefix(EVENTS, event) {
+                Ok(r) => r,
+                Err(()) => {
+                    interp.global_insert(
+                        "errorCode".to_string(),
+                        Value::from_str(&format!(
+                            "TCL LOOKUP INDEX {{event name}} {}",
+                            crate::value::tcl_quote(event)
+                        )),
+                    );
+                    interp.err_code_raised = true;
+                    // Empty string (or any shared prefix) is ambiguous in
+                    // Tcl_GetIndexFromObj; only a non-matching word is "bad".
+                    let kind = if ambiguous { "ambiguous" } else { "bad" };
+                    return Err(Error::runtime(
+                        format!(
+                            "{} event name \"{}\": must be readable or writable",
+                            kind, event
+                        ),
+                        crate::error::ErrorCode::Io,
+                    ));
+                }
+            };
+            // 方向校验（tclsh：不可读通道的 readable 注册报
+            // "channel is not readable"，EC 不装——fileevent 同面）。
+            let (readable, writable) = {
+                let ch = interp.channels.get(chan_id).unwrap();
+                (ch.is_readable(), ch.is_writable())
+            };
+            if resolved == "readable" && !readable {
+                super::list::set_error_code(interp, "NONE");
                 return Err(Error::runtime(
-                    format!(
-                        "{} event name \"{}\": must be readable or writable",
-                        kind, event
-                    ),
-                    crate::error::ErrorCode::Io,
+                    "channel is not readable",
+                    crate::error::ErrorCode::Generic,
                 ));
             }
-            Ok(Value::empty())
+            if resolved == "writable" && !writable {
+                super::list::set_error_code(interp, "NONE");
+                return Err(Error::runtime(
+                    "channel is not writable",
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            let cfg = interp.channels.config_mut(chan_id).unwrap();
+            if n == 3 {
+                let script = rest[2].as_str().to_string();
+                if resolved == "readable" {
+                    cfg.read_handler = script;
+                } else {
+                    cfg.write_handler = script;
+                }
+                Ok(Value::empty())
+            } else {
+                Ok(Value::from_str(if resolved == "readable" {
+                    cfg.read_handler.as_str()
+                } else {
+                    cfg.write_handler.as_str()
+                }))
+            }
         }
         "flush" => {
             if n != 1 {
@@ -1930,6 +2184,175 @@ pub(crate) fn copy_busy_error(interp: &mut Interp, id: &str, reading: bool) -> E
         ),
         crate::error::ErrorCode::Io,
     )
+}
+
+// ── 通道就绪事件层（sockev 批：fileevent/chan event/vwait 驱动）──────
+//
+// native socket 面（TcpChannel + `socket -server` 侦听通道）的就绪探
+// 测是 poll(2)（channel.rs Readiness/poll_readiness）；文件/管道/std
+// 三件与 reflected 通道面不在本批——处理器保持"存储不触发"（reflected
+// 需 Host trait 扩展，DIVERGENCES 归档）。
+
+/// 事件脚本触发（tclsh bgerror 面）：非隔离 eval（errorInfo 需完整
+/// 链）+ 错误状态手动保存/恢复——等价 eval_isolated 的隔离语义（chan
+/// copy 回调同款）。错误时 errorInfo 转储 stderr **仅当调用方没给收
+/// 集槽**（控制台面 vwait/update——tclsh 后台错误打印点；宿主桥
+/// pump_events 只收集）。`suffix` 追加在转储尾部（after 事件的
+/// `("after" script)` 帧；通道处理器/accept 回调无尾帧——9.1 钉形）。
+pub(crate) fn fire_event_script(
+    interp: &mut Interp,
+    script: &str,
+    suffix: Option<&str>,
+    mut errors: Option<&mut Vec<String>>,
+) -> bool {
+    let mut errored = false;
+    let saved_info = interp.err_info.take();
+    let saved_fresh = std::mem::take(&mut interp.err_fresh);
+    let saved_subst = std::mem::take(&mut interp.err_from_subst);
+    let saved_pending = interp.err_pending_top.take();
+    let saved_chain = std::mem::take(&mut interp.err_pending_chain);
+    if let Err(e) = interp.eval(script) {
+        errored = true;
+        let mut dump = interp
+            .err_info
+            .take()
+            .unwrap_or_else(|| e.to_string());
+        if let Some(sfx) = suffix {
+            dump.push_str(sfx);
+        }
+        if errors.is_none() {
+            // tclsh bgerror：完整 errorInfo 链 → stderr；脚本继续。写失败
+            // （stderr 已关）静默——tclsh 同面（探针 sockev_bgerror 用
+            // `chan close stderr` 压 dump、只钉计数/EC 面）。
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "{}", dump);
+        }
+        if let Some(sink) = errors.as_deref_mut() {
+            sink.push(e.to_string());
+        }
+    }
+    interp.err_info = saved_info;
+    interp.err_fresh = saved_fresh;
+    interp.err_from_subst = saved_subst;
+    interp.err_pending_chain = saved_chain;
+    interp.err_pending_top = saved_pending;
+    errored
+}
+
+/// 泵送通道就绪事件（update/vwait/pump_events 的 process_events 集成
+/// 点；非 idle 面——`update idletasks` 不泵，通道事件非 idle 事件）。
+/// 两段，通道注册序：
+/// 1. **侦听 accept**（tclsh：server sockets depend on the Tcl event
+///    mechanism——无事件循环不 accept）。poll(0) 判就绪即 accept 全部
+///    待决连接，逐连接注册常规 socket 通道后回调 `前缀 chan host port`
+///    （host 数字地址、port 数字端口——9.1 钉形）。
+/// 2. **处理器触发**：poll(0) 就绪探测顺带推进 async 连接状态（完成
+///    置 connected 并外送缓冲写出；SO_ERROR 非 0 置 failed）；writable
+///    边沿（含失败 POLLERR——tclsh 实测死路 writable 照常触发）先于
+///    readable 触发。处理器电平语义（tclsh：注册保持、就绪持续触发
+///    ——oracle_pin8/9 钉形），rtcl 的泵速有界：批内每处理器至多一次
+///    （fired_handlers 批标记，update/pump 一次进场一清、vwait 每轮
+///    一清），update 循环不至于无限旋。
+/// 通道消失（处理器内 close）即静默跳过。
+#[cfg(feature = "net")]
+pub(crate) fn pump_channel_events(
+    interp: &mut Interp,
+    mut errors: Option<&mut Vec<String>>,
+) -> usize {
+    let mut fired = 0;
+    // 快照（触发可能改注册/关通道）。
+    let mut accepts: Vec<(String, Vec<String>)> = Vec::new();
+    let mut handlers: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    for id in interp.channels.channel_names() {
+        if let Some(prefix) = interp.server_callbacks.get(&id).cloned() {
+            if interp.channels.contains(&id) {
+                accepts.push((id.clone(), prefix));
+            } else {
+                interp.server_callbacks.remove(&id);
+            }
+        }
+        if let Some(cfg) = interp.channels.config(&id) {
+            let r = if cfg.read_handler.is_empty() { None } else { Some(cfg.read_handler.clone()) };
+            let w = if cfg.write_handler.is_empty() { None } else { Some(cfg.write_handler.clone()) };
+            if r.is_some() || w.is_some() {
+                handlers.push((id.clone(), r, w));
+            }
+        }
+    }
+    // 1) 侦听 accept。
+    for (id, prefix) in accepts {
+        if !interp.channels.contains(&id) {
+            continue;
+        }
+        let ready = {
+            let ch = interp.channels.get_mut(&id).unwrap();
+            ch.poll_readiness(false, false)
+                .map(|r| r.readable)
+                .unwrap_or(false)
+        };
+        if !ready {
+            continue;
+        }
+        let pending = interp.channels.get_mut(&id).unwrap().accept_pending();
+        for res in pending {
+            let Ok((stream, peer_addr)) = res else { continue };
+            let Ok((chan_id, peer_addr)) = interp.channels.install_accepted(stream) else {
+                continue;
+            };
+            fired += 1;
+            let host = peer_addr.ip().to_string();
+            let port = peer_addr.port().to_string();
+            let invocation = handler_script(&prefix, &[&chan_id, &host, &port]);
+            fire_event_script(interp, &invocation, None, errors.as_deref_mut());
+        }
+    }
+    // 2) 处理器触发（同通道写侧先行——连接完成边沿属写侧）。
+    for (id, r, w) in handlers {
+        if !interp.channels.contains(&id) {
+            continue;
+        }
+        let readiness = {
+            let ch = interp.channels.get_mut(&id).unwrap();
+            ch.poll_readiness(r.is_some(), w.is_some())
+        };
+        let Some(rd) = readiness else { continue };
+        if w.is_some() && rd.writable {
+            let key = (id.clone(), true);
+            if !interp.fired_handlers.contains(&key) {
+                interp.fired_handlers.insert(key);
+                fired += 1;
+                let script = w.unwrap();
+                let errored =
+                    fire_event_script(interp, &script, None, errors.as_deref_mut());
+                if errored {
+                    // tclsh 9.1：错误触发一次即摘除处理器（查询返空）。
+                    if let Some(cfg) = interp.channels.config_mut(&id) {
+                        cfg.write_handler.clear();
+                    }
+                }
+            }
+        }
+        // 处理器可能刚关掉了通道（close 面），读侧触发前复核。
+        if !interp.channels.contains(&id) {
+            continue;
+        }
+        if r.is_some() && rd.readable {
+            let key = (id.clone(), false);
+            if !interp.fired_handlers.contains(&key) {
+                interp.fired_handlers.insert(key);
+                fired += 1;
+                let script = r.unwrap();
+                let errored =
+                    fire_event_script(interp, &script, None, errors.as_deref_mut());
+                if errored {
+                    if let Some(cfg) = interp.channels.config_mut(&id) {
+                        cfg.read_handler.clear();
+                    }
+                }
+            }
+        }
+    }
+    fired
 }
 
 /// 泵送后台拷贝（LIFO——tclsh 三并发实测 C/B/A）。文件类通道一次泵

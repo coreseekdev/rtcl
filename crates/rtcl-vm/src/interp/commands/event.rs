@@ -299,6 +299,11 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let initial = interp.get_var(varname).ok().map(|v| v.as_str().to_string());
 
     loop {
+        // vwait 每轮重臂通道处理器批标记（tclsh 电平语义：注册保持、
+        // 就绪持续触发；泵速由下方睡眠面的 poll 粒度约束）。
+        #[cfg(feature = "net")]
+        interp.fired_handlers.clear();
+
         // Process at least one round of events
         let processed = process_events(interp, false, None)?;
 
@@ -310,7 +315,14 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // If no events were processed and variable hasn't changed, sleep briefly to avoid busy-wait
         if processed == 0 {
-            if interp.event_queue.is_empty() {
+            // socket 面（侦听/处理器通道）可等 → 与 tclsh 同为"等事件"，
+            // 不再 would-wait-forever（server sockets depend on the Tcl
+            // event mechanism；tclsh vwait 无事件时也是无限等待）。
+            #[cfg(all(feature = "net", unix))]
+            let watchable = interp.channels.has_watchable_sockets();
+            #[cfg(not(all(feature = "net", unix)))]
+            let watchable = false;
+            if interp.event_queue.is_empty() && !watchable {
                 // No events pending at all — variable can only change if we break out
                 return Err(Error::runtime(
                     format!(
@@ -320,27 +332,57 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ErrorCode::Generic,
                 ));
             }
-            // Sleep until the next timed event
+            // Sleep until the next timed event or channel event
             let next_fire = interp
                 .event_queue
                 .iter()
                 .filter(|ev| !ev.is_idle)
                 .map(|ev| ev.fire_at_ms)
                 .min();
-            if let Some(fire_at) = next_fire {
-                let now = now_ms(interp);
-                if fire_at > now {
-                    // Blocking wait. Hosts that cannot sleep (browser
-                    // Worker) reject this — waiting on external events
-                    // there must be event-driven, not `vwait`-driven.
-                    interp
-                        .clock
-                        .sleep_ms(fire_at - now)
-                        .map_err(|e| Error::runtime(format!("vwait: {e}"), ErrorCode::Generic))?;
+            match next_fire {
+                Some(fire_at) => {
+                    let now = now_ms(interp);
+                    if fire_at > now {
+                        let delta = fire_at - now;
+                        // 有 socket 面时用 poll 睡眠：fd 事件即时唤醒
+                        //（内核睡眠，非 busy-wait），计时器按时醒（超时
+                        // 即回泵）。无 socket 面保持纯 sleep（poll 空集
+                        // 不睡——会热旋）。
+                        #[cfg(all(feature = "net", unix))]
+                        if watchable {
+                            let timeout = if delta > i32::MAX as u64 {
+                                i32::MAX
+                            } else {
+                                delta as i32
+                            };
+                            let _ = interp.channels.poll_socket_watch(timeout);
+                            continue;
+                        }
+                        // Blocking wait. Hosts that cannot sleep (browser
+                        // Worker) reject this — waiting on external events
+                        // there must be event-driven, not `vwait`-driven.
+                        interp
+                            .clock
+                            .sleep_ms(delta)
+                            .map_err(|e| Error::runtime(format!("vwait: {e}"), ErrorCode::Generic))?;
+                    }
                 }
-            } else {
-                // Only idle events — process them
-                process_events(interp, true, None)?;
+                None => {
+                    #[cfg(all(feature = "net", unix))]
+                    if watchable {
+                        // 无计时器、有 socket 面：idle 先泵（不空转），
+                        // 然后阻塞 poll 等 socket 事件（tclsh vwait 无限
+                        // 等待面；变量只能由事件改）。
+                        if interp.event_queue.iter().any(|ev| ev.is_idle) {
+                            process_events(interp, true, None)?;
+                        } else {
+                            let _ = interp.channels.poll_socket_watch(-1);
+                        }
+                        continue;
+                    }
+                    // Only idle events — process them
+                    process_events(interp, true, None)?;
+                }
             }
         }
     }
@@ -379,6 +421,11 @@ pub fn cmd_update(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
 
     // Process all currently-ready events (non-blocking)
+    // update 一次进场：通道处理器每处理器至多一次（进程内的 process_events
+    // 循环不至于就绪常驻处理器无限旋——tclsh 的 update 对常就绪 writable
+    // 处理器是热旋，探针不可钉形，rtcl 取有界语义）。
+    #[cfg(feature = "net")]
+    interp.fired_handlers.clear();
     loop {
         let processed = process_events(interp, idle_only, None)?;
         if processed == 0 {
@@ -417,6 +464,9 @@ impl Interp {
     /// UI hosts use the count to re-render only when a timer or idle script
     /// actually ran.
     pub fn pump_events_counted(&mut self) -> (usize, Vec<String>) {
+        // 宿主桥进场：每处理器至多一次（sockev 批的批标记）。
+        #[cfg(feature = "net")]
+        self.fired_handlers.clear();
         let mut errors = Vec::new();
         let mut fired = 0;
         loop {
@@ -454,8 +504,11 @@ impl Interp {
 /// Process ready events from the queue. Returns the number of events fired.
 ///
 /// If `idle_only` is true, only idle events are processed.
-/// Script errors are ignored (like jimtcl's bgerror handling) unless
-/// `errors` is provided, in which case messages are collected there.
+/// Script errors: with an `errors` sink the messages are collected there
+/// (host bridge); without one (console `vwait`/`update`) the accumulated
+/// errorInfo is dumped to stderr — tclsh's bgerror face (after 事件实测：
+/// `boom\n    while executing\n"…"\n    ("after" script)`；通道处理器/
+/// accept 回调无尾帧——sockev 批钉形)。
 fn process_events(
     interp: &mut Interp,
     idle_only: bool,
@@ -470,6 +523,15 @@ fn process_events(
     // 转储（tclsh bgerror）并终止任务。
     if !idle_only {
         fired += crate::interp::commands::chan_io::pump_chan_copies(interp, errors.as_deref_mut());
+        // 通道就绪事件（侦听 accept + fileevent/chan event 处理器）——
+        // sockev 批。非 unix（net 退化构建）泵自然零事。
+        #[cfg(feature = "net")]
+        {
+            fired += crate::interp::commands::chan_io::pump_channel_events(
+                interp,
+                errors.as_deref_mut(),
+            );
+        }
     }
 
     // Collect indices of ready events (fire in order of scheduling)
@@ -489,12 +551,14 @@ fn process_events(
         let ev = interp.event_queue.remove(idx);
         fired += 1;
 
-        // Execute the script, ignoring errors (like jimtcl's bgerror handling)
-        if let Err(e) = interp.eval_isolated(&ev.script) {
-            if let Some(sink) = errors.as_deref_mut() {
-                sink.push(e.to_string());
-            }
-        }
+        // Execute the script; console face dumps errorInfo + ("after"
+        // script) 尾帧（tclsh bgerror 实测形），the host bridge collects.
+        crate::interp::commands::chan_io::fire_event_script(
+            interp,
+            &ev.script,
+            Some("\n    (\"after\" script)"),
+            errors.as_deref_mut(),
+        );
     }
 
     Ok(fired)

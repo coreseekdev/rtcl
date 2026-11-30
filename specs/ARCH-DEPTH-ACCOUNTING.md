@@ -191,3 +191,21 @@ rtcl 目标 = tcl 9.1 的超集：allium 套件定义 9.1 可观测语义（orac
 钉形）；rtcl 扩展面（load_ui/load_http/load_rules/log.tcl/rules.tcl/
 http.tcl/stdlib_ext.tcl + jit_err_* JIT seam）为加法面，不在 9.1
 spec 范围内、不影响 9.1 语义钉形。
+
+## 8. wasm socket -server 边界（2026-11-30，用户指示补注）
+
+浏览器 wasm **可以模拟 listen**（WebVM/container2wasm/dockerc 先例：
+SSH 入站进浏览器 VM）。三层模型：
+
+1. **Tcl 语义层**：bind/listen/accept 回调完整保留——listen 是虚拟网
+   络栈层的纯软件语义。
+2. **wasm 承载层**：worker 持有中继 WebSocket 隧道 + mux；中继接受
+   外联后经隧道投递进虚拟栈 accept（浏览器 wisp 类代理无入站——需
+   中继协议反向流或私有 relay 协议；Node direct 后端真 listen ✓）。
+3. **rtcl 通道就绪层**：就绪事件来源可替换（native poll / worker
+   postMessage / JS 回调）——process_events 的通道事件触发接口按来
+   源无关设计。
+
+rtcl-wasm 注入契约：HostNet 形（connect/lookup 必需，listen 可选
+能力位；不声明 → socket -server catchable 错误）。HostNet 实现 =
+后续批（通道事件批的 wasm 设计注记详述）。

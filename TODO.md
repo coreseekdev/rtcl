@@ -682,7 +682,13 @@ workspace -j 1）；/tmp tmpfs 清理。
      micro-read 0.731×、read-50k 0.722×、micro-append 0.723×——无
      回归；墙钟 read-50k 0.98× 反超、write-new 0.83×、micro-write
      0.73×、write-old 0.65×。judge 96/96 + QUICK/PROBES/REST 全绿。
-     余量定性：ins 对 oracle 仍 5–8.5×（进程级固定开销 + Value 模型
+     余量定性（**勘误 2026-11-30 主会话复核**：原「ins 对 oracle 仍
+     5–8.5×」系调用伪影——tclsh 无 `-f` 旗标即退，量到启动+报错；
+     修正调用后 ins 已平/反超：固定开销 +3%、read-50k +3.2%/CPU 更
+     低、micro-write 0.84×、write-old 0.80×；内存池方向同源 A/B
+     jemalloc 中性 ins 1.00×）。真余量 = 大数组构造面（80k array
+     get/set 装配 ~2.8× ins，Value/list 机械）+ info_locals plain
+     1.30×。原注：ins 对 oracle 仍 5–8.5×（进程级固定开销 + Value 模型
      + 常规守卫链），基址跨迭代缓存（hash→slot/gen 单条目）未做
      ——量级 ~5%，宁缺毋滥挂账。
    - ~~string last 11.16×~~ 已修（D4 落地 + P15 复测 2.1× 达标）。

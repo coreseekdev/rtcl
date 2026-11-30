@@ -123,6 +123,9 @@ impl Interp {
     /// 执行前缀命令直至 parse 失败点(或前缀中的执行错误),返回该错误。
     /// 调用方保持文件语境状态(in_file_script 已置位),本函数只在
     /// [`Interp::eval_impl`] 的整体 parse 失败分支使用。
+    /// 帧重优化批：parse 失败面的流式重放整体离驻留链（冷路径，
+    /// `#[inline(never)]`——IncrementalScript 装配不进 eval 热帧）。
+    #[inline(never)]
     fn eval_prefix_stream(&mut self, script: &str) -> Option<Error> {
         let source: Rc<str> = Rc::from(script);
         let mut reader = rtcl_parser::IncrementalScript::new(&source);
@@ -160,8 +163,8 @@ impl Interp {
         let saved_lexical = self.lexical_body;
         self.lexical_body = std::mem::take(&mut self.next_eval_lexical);
         // 文件执行语境逐单元消费：武装位只覆盖最外层文件单元；嵌套
-        // eval/catch 体/循环体单元回到编译语境（tclsh：Tcl_EvalObjEx
-        // 编译单元，无文件级逐命令帧）。
+        // eval/catch 体/循环体单元回到编译语境（tclsh：TclEvalEx 逐命令
+        // 语义）。
         let saved_file_ctx = self.in_file_script;
         let was_file_armed = std::mem::take(&mut self.file_script_armed);
         self.in_file_script = was_file_armed;
@@ -171,6 +174,118 @@ impl Interp {
         // its own dispatched unit, not an inlined one.
         let saved_inl = self.in_locals_unit;
         self.in_locals_unit = false;
+        // Bytecode fast path — the same gate as proc bodies (Site A).
+        // 帧重优化批（task/frame）：本函数是 concat 词求值每层驻留链的
+        // 一环，热帧只留探针活集——parse 装配/缓存写入（冷：首调一次，
+        // [`Self::eval_impl_uncached`]）、epoch 重编译（冷：每单元每世
+        // 代一次，[`Self::eval_impl_recompile`]）拆出 #[inline(never)]
+        // 驻留链，执行+语境恢复收口 [`Self::exec_unit_restore`]。查取面
+        // 等价：两缓存同族清空、同门写入——bytecode_cache 命中 ⇒ 缓存
+        // 语义与原「parse_cache 先探 + 快路径探」逐字一致；原实现每
+        // eval 先 clone 的 parse_cache Rc 不再驻留热帧。
+        // F4 诊断模式：小单元同样旁路 bytecode_cache，落到
+        // eval_impl_uncached 按请求编译即弃。
+        if script.len() <= parse_cache_max_script() && !super::vm_exec::vm_diag_mode() {
+            let code = match self.bytecode_cache.get(script).map(Rc::clone) {
+                Some(code) if !code.fallback && super::vm_exec::bytecode_applicable(self) => {
+                    if code.epoch == self.tier1_epoch {
+                        Some(code)
+                    } else {
+                        // D3 F3：epoch 失配的缓存单元重编译（同一 parse
+                        // 单元 + 同一形状决策 + 当前遮蔽面，epoch 戳对
+                        // 齐），换入 bytecode_cache 取代失效条目——不再
+                        // 落树。重编译是每单元每世代一次（换入后后续
+                        // eval 走缓存）；fallback / trace 照旧落树。
+                        return self.eval_impl_recompile(
+                            script,
+                            code,
+                            saved_lexical,
+                            saved_inl,
+                            saved_file_ctx,
+                        );
+                    }
+                }
+                _ => None,
+            };
+            if let Some(code) = code {
+                // exec_bytecode clears the lexical flag for the unit's
+                // DynCalls and restores this unit's context itself
+                // (and re-establishes the proc-context signal per its
+                // own locals_mode).
+                return self.exec_unit_restore(&code, saved_lexical, saved_inl, saved_file_ctx);
+            }
+        }
+        // miss/冷路径：parse 装配（含 parse 失败前缀流）、缓存写入、F5
+        // 尾——驻留链外执行，语义逐字保持。
+        self.eval_impl_uncached(script, saved_lexical, saved_inl, saved_file_ctx)
+    }
+
+    /// 执行一个已编译单元并恢复调用单元语境（帧重优化批：eval/proc 体
+    /// 执行出口的公共收口——热驻留帧的恢复活集压缩为一次出口调用）。
+    #[inline(never)]
+    fn exec_unit_restore(
+        &mut self,
+        code: &Rc<rtcl_parser::ByteCode>,
+        saved_lexical: bool,
+        saved_inl: bool,
+        saved_file_ctx: bool,
+    ) -> Result<Value> {
+        let r = super::vm_exec::exec_bytecode(self, code);
+        self.lexical_body = saved_lexical;
+        self.in_locals_unit = saved_inl;
+        self.in_file_script = saved_file_ctx;
+        r
+    }
+
+    /// epoch 失配缓存体的重编译执行（原 eval_impl 快路径重编译臂，逐字
+    /// 保持；unit 文本 = 缓存键 = `script`——bytecode 命中 ⇒ parse_cache
+    /// 同族在席，查不到时理论不达面回落 F5 同款按请求编译）。
+    #[inline(never)]
+    fn eval_impl_recompile(
+        &mut self,
+        script: &str,
+        stale: Rc<rtcl_parser::ByteCode>,
+        saved_lexical: bool,
+        saved_inl: bool,
+        saved_file_ctx: bool,
+    ) -> Result<Value> {
+        crate::interp::dbgtrace::event("recompile_eval", "");
+        let unit = match self.parse_cache.get(script).cloned() {
+            Some(rc) => rc,
+            None => match rtcl_parser::ScriptUnit::parse(script) {
+                Ok(unit) => Rc::new(unit),
+                Err(_) => {
+                    // 理论不达（诊断模式根本不进快路径）：语境恢复后按
+                    // 空结果退出，形状对齐 F4 关断面的旧行为半径。
+                    self.lexical_body = saved_lexical;
+                    self.in_locals_unit = saved_inl;
+                    self.in_file_script = saved_file_ctx;
+                    return Ok(Value::empty());
+                }
+            },
+        };
+        let fresh = Rc::new(Self::compile_eval_unit(self, &unit.source, &unit.commands));
+        let byte_cost = fresh.estimated_heap_size();
+        self.bytecode_cache_bytes = self
+            .bytecode_cache_bytes
+            .saturating_sub(stale.estimated_heap_size())
+            + byte_cost;
+        self.const_pool_insert(&fresh);
+        self.bytecode_cache
+            .insert(Rc::clone(&unit.source), Rc::clone(&fresh));
+        self.exec_unit_restore(&fresh, saved_lexical, saved_inl, saved_file_ctx)
+    }
+
+    /// miss/冷路径：parse 装配（含 parse 失败前缀流）、缓存写入、F5 按
+    /// 请求编译执行（原 eval_impl 的对应余部，逐字保持）。
+    #[inline(never)]
+    fn eval_impl_uncached(
+        &mut self,
+        script: &str,
+        saved_lexical: bool,
+        saved_inl: bool,
+        saved_file_ctx: bool,
+    ) -> Result<Value> {
         // Parse-tree cache: parsing is a pure function of the text, so a
         // cached tree is interchangeable with a fresh parse — substitutions
         // all happen after parse, and the AST retains each command's
@@ -259,46 +374,17 @@ impl Interp {
                 rc
             }
         };
-        // Bytecode fast path — the same gate as proc bodies (Site A).
-        // D3 F3：epoch 失配的缓存单元重编译（同一 parse 单元 + 同一形状
-        // 决策 + 当前遮蔽面，epoch 戳对齐），换入 bytecode_cache 取代失效
-        // 条目——不再落树。重编译是每单元每世代一次（换入后后续 eval 走
-        // 缓存）；fallback / trace 照旧落树（F4 后关断不再是钉回面）。
-        // F4 诊断模式：小单元同样旁路 bytecode_cache，落到下方 F5 臂按
-        // 请求编译即弃。
+        // 执行面：新装配体即插即用（原快路径的探针+执行，随装配在席，
+        // 与原流逐字一致）；fallback/诊断/大单元落 F5 尾。
         if script.len() <= parse_cache_max_script && !super::vm_exec::vm_diag_mode() {
-            let cached = self.bytecode_cache.get(script).map(Rc::clone);
-            let code = match cached {
+            let hit = match self.bytecode_cache.get(script).map(Rc::clone) {
                 Some(code) if !code.fallback && super::vm_exec::bytecode_applicable(self) => {
-                    if code.epoch == self.tier1_epoch {
-                        Some(code)
-                    } else {
-                        crate::interp::dbgtrace::event("recompile_eval", "");
-                        let fresh =
-                            Rc::new(Self::compile_eval_unit(self, &unit.source, &unit.commands));
-                        let byte_cost = fresh.estimated_heap_size();
-                        self.bytecode_cache_bytes = self
-                            .bytecode_cache_bytes
-                            .saturating_sub(code.estimated_heap_size())
-                            + byte_cost;
-                        self.const_pool_insert(&fresh);
-                        self.bytecode_cache
-                            .insert(Rc::clone(&unit.source), Rc::clone(&fresh));
-                        Some(fresh)
-                    }
+                    (code.epoch == self.tier1_epoch).then_some(code)
                 }
                 _ => None,
             };
-            if let Some(code) = code {
-                // exec_bytecode clears the lexical flag for the unit's
-                // DynCalls and restores this unit's context itself
-                // (and re-establishes the proc-context signal per its
-                // own locals_mode).
-                let r = super::vm_exec::exec_bytecode(self, &code);
-                self.lexical_body = saved_lexical;
-                self.in_locals_unit = saved_inl;
-                self.in_file_script = saved_file_ctx;
-                return r;
+            if let Some(code) = hit {
+                return self.exec_unit_restore(&code, saved_lexical, saved_inl, saved_file_ctx);
             }
         }
         // F5/F4/步骤 6a：一切门未中的单元按请求编译执行（同一形状决策
@@ -1061,6 +1147,23 @@ impl Interp {
             }
             None => {}
         }
+        // 帧重优化批：缓存未命中/陈旧即离驻留链——完整解析链
+        // （命名空间限定/import 别名/ensemble/unknown/未找到）拆出
+        // #[inline(never)]（[`Self::dispatch_values_resolve`]）。深
+        // 递归热路径每层只付探针活集，解析链的装配活集不驻留热帧。
+        self.dispatch_values_resolve(args, restore)
+    }
+
+    /// 完整命令解析链（原 dispatch_values_body 缓存探针后的余部，逐字
+    /// 保持）——缓存未命中（首调）/ ensemble / unknown / 陈旧条目的
+    /// 冷路径。
+    #[inline(never)]
+    fn dispatch_values_resolve(
+        &mut self,
+        args: &[Value],
+        mut restore: Option<&mut Option<Rc<str>>>,
+    ) -> Result<Value> {
+        let cmd_name = args[0].as_str();
 
         // Namespace-aware command lookup:
         // 1. Try the name as-is (handles fully-qualified "::ns::cmd" and global commands)

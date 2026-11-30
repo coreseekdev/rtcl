@@ -101,16 +101,15 @@ impl Interp {
         // do not instrument that invocation (probed 8.6.17: no enterstep,
         // no leave output; rtcl's former eager context fired them — a
         // divergence this fixes).
+        // 帧重优化批：trace 在席的 enterstep 装配（resolve+from_list+
+        // push）拆出驻留链（[`Self::proc_trace_enter`]）——无 trace 的
+        // 常规调用每层只留一个判空位。
         let traced_entry = !self.exec_traces.is_empty();
-        let mut leave_ctx: Option<(String, String)> = None;
-        if traced_entry {
-            let exec_key = super::commands::proc::resolve_command_key(self, proc_name)
-                .unwrap_or_else(|| proc_name.to_string());
-            let exec_cmdtext = Value::from_list(args).as_str().to_string();
-            self.exec_fire_enter(&exec_key, &exec_cmdtext)?;
-            self.exec_step_stack.push(exec_key.clone());
-            leave_ctx = Some((exec_key, exec_cmdtext));
-        }
+        let leave_ctx = if traced_entry {
+            Some(self.proc_trace_enter(proc_name, args)?)
+        } else {
+            None
+        };
 
         self.call_depth += 1;
 
@@ -337,39 +336,18 @@ impl Interp {
                     }
                 }
                 if !arity_ok {
-                    // Tcl list-quotes the command name ("{}", "{a b  c}")
-                    // but appends parameter descriptors verbatim ("?arg ...?").
-                    let name_word = if current_proc_name == "apply lambdaExpr" {
-                        // Synthetic apply frame: Tcl renders this prefix literally.
-                        current_proc_name.to_string()
-                    } else {
-                        crate::value::tcl_quote(&current_proc_name)
-                    };
-                    let mut usage = name_word;
-                    for (i, (p, d)) in def.params.iter().enumerate() {
-                        // `next` 帧：params[0] 是合成的方法名参数（实参
-                        // 里的方法词），tclsh 的 usage 不含它。
-                        if next_frame && i == 0 {
-                            continue;
-                        }
-                        usage.push(' ');
-                        if has_args && i == def.params.len() - 1 {
-                            usage.push_str("?arg ...?");
-                        } else if d.is_some() {
-                            usage.push('?');
-                            usage.push_str(p);
-                            usage.push('?');
-                        } else {
-                            usage.push_str(p);
-                        }
-                    }
                     // tclsh stamps errorCode `TCL WRONGARGS` on proc
                     // arity errors, like builtin wrong-#-args errors.
                     super::commands::list::set_error_code(self, "TCL WRONGARGS");
-                    break Err(Error::Msg(format!(
-                        "wrong # args: should be \"{}\"",
-                        usage
-                    )));
+                    // 帧重优化批：usage 装配（quote+push 循环+format）离
+                    // 驻留链（[`Self::proc_arity_error`]）——错误面冷路径
+                    // 不占热帧。
+                    break Err(proc_arity_error(
+                        &current_proc_name,
+                        &def.params,
+                        has_args,
+                        next_frame,
+                    ));
                 }
             }
 
@@ -570,29 +548,10 @@ impl Interp {
             match result {
                 Err(e) if e.is_tail_call() => {
                     // Write back statics before switching to tail-call target
-                    if !current_statics.is_empty() {
-                        if let Some(frame) = self.frames.last() {
-                            let snames: Vec<String> = current_statics.keys().cloned().collect();
-                            for sname in &snames {
-                                // D1 步骤 2：回写读走帧 vt（frame_local_get
-                                // ——vt 权威读 + debug 双读对拍）。
-                                if let Some(val) =
-                                    super::vars::frame_local_get(frame, sname)
-                                {
-                                    Rc::make_mut(&mut current_statics).insert(sname.clone(), val.clone());
-                                }
-                            }
-                        }
-                        if let Some(pdef) = self.procs.get_mut(current_proc_name.as_ref()) {
-                            Rc::make_mut(pdef).statics = Rc::clone(&current_statics);
-                            // The map entry was replaced: age every
-                            // call-site token / resolution-cache entry
-                            // holding a def clone.  Statics-bearing procs
-                            // are never hot-loop material — one u64 bump.
-                            self.note_cmd_mutation();
-                        }
-                        current_statics = Rc::new(HashMap::new());
-                    }
+                    // 帧重优化批：回写装配（keys collect + 逐名读帧）离驻
+                    // 留链（[`Self::statics_writeback`]）——tailcall 冷路
+                    // 径，热帧只留判空。
+                    statics_writeback(self, &mut current_statics, current_proc_name.as_ref());
                     let tc_args = match self.frames.last_mut().unwrap().tailcall.take() {
                         Some(a) => a,
                         None => e.into_tail_call_args().unwrap(),
@@ -743,22 +702,10 @@ impl Interp {
             && matches!(&final_result, Err(e) if self.err_is_error(e));
 
         // Write back static variables to the proc definition
+        // 帧重优化批：回写装配离驻留链（帧出口同款 helpers——判空后的
+        // keys collect + 逐名读帧不占热帧）。
         if !current_statics.is_empty() {
-            if let Some(frame) = self.frames.last() {
-                let mut updated = Rc::clone(&current_statics);
-                for sname in updated.keys().cloned().collect::<Vec<_>>() {
-                    // D1 步骤 2：回写读走帧 vt（frame_local_get 同上）。
-                    if let Some(val) = super::vars::frame_local_get(frame, &sname) {
-                        Rc::make_mut(&mut updated).insert(sname, val.clone());
-                    }
-                }
-                if let Some(pdef) = self.procs.get_mut(current_proc_name.as_ref()) {
-                    Rc::make_mut(pdef).statics = updated;
-                    // See the tail-call write-back: the entry was
-                    // replaced, so cached def handles must age out.
-                    self.note_cmd_mutation();
-                }
-            }
+            statics_writeback_epilogue(self, &current_statics, current_proc_name.as_ref());
         }
 
         // Execute deferred scripts (from `defer` command) in reverse order
@@ -1142,6 +1089,20 @@ impl Interp {
     /// The log event of a command dispatched from words alone — a `tailcall`
     /// target, once its frame is gone.  No script site records it, so the
     /// dispatcher does (tclsh `TEOV_Error` → `TclLogCommandInfo`): the
+    /// 帧重优化批：proc 入口的执行 trace 装配（原 call_proc 的
+    /// traced_entry 臂，逐字保持）——resolve_command_key 的多探 +
+    /// from_list 装配 + enterstep push 只在 trace 在席时驻留专帧，常规
+    /// 调用的热帧不再为它保留活集位。
+    #[inline(never)]
+    fn proc_trace_enter(&mut self, proc_name: &str, args: &[Value]) -> Result<(String, String)> {
+        let exec_key = super::commands::proc::resolve_command_key(self, proc_name)
+            .unwrap_or_else(|| proc_name.to_string());
+        let exec_cmdtext = Value::from_list(args).as_str().to_string();
+        self.exec_fire_enter(&exec_key, &exec_cmdtext)?;
+        self.exec_step_stack.push(exec_key.clone());
+        Ok((exec_key, exec_cmdtext))
+    }
+
     /// words in list form; `while executing` while the errorInfo is still
     /// empty, `invoked from within` once something deeper has logged,
     /// nothing when the raise site logged for itself (an `error` with its
@@ -1217,6 +1178,96 @@ fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, Str
         .procs
         .get(name)
         .map(|p| (Rc::clone(p), name.to_string()))
+}
+
+/// 帧重优化批：proc arity 错误的 usage 装配（原 call_proc arity 臂，
+/// 逐字保持）——Tcl list-quote 命令词（"{}"、"{a b  c}"）、参数描述符
+/// 原样拼（"?arg ...?"）；`next` 帧 params[0]（合成方法名词）不进
+/// usage。冷路径离驻留链：热帧只留判空与 errorCode 安装。
+#[inline(never)]
+fn proc_arity_error(
+    proc_name: &str,
+    params: &[(String, Option<String>)],
+    has_args: bool,
+    next_frame: bool,
+) -> Error {
+    // Tcl list-quotes the command name ("{}", "{a b  c}")
+    // but appends parameter descriptors verbatim ("?arg ...?").
+    let name_word = if proc_name == "apply lambdaExpr" {
+        // Synthetic apply frame: Tcl renders this prefix literally.
+        proc_name.to_string()
+    } else {
+        crate::value::tcl_quote(proc_name)
+    };
+    let mut usage = name_word;
+    for (i, (p, d)) in params.iter().enumerate() {
+        // `next` 帧：params[0] 是合成的方法名参数（实参里的方法词），
+        // tclsh 的 usage 不含它。
+        if next_frame && i == 0 {
+            continue;
+        }
+        usage.push(' ');
+        if has_args && i == params.len() - 1 {
+            usage.push_str("?arg ...?");
+        } else if d.is_some() {
+            usage.push('?');
+            usage.push_str(p);
+            usage.push('?');
+        } else {
+            usage.push_str(p);
+        }
+    }
+    Error::Msg(format!("wrong # args: should be \"{}\"", usage))
+}
+
+/// 帧重优化批：statics 回写（tailcall 重绑臂，原装配逐字保持）——keys
+/// collect + 逐名读帧离驻留链；回写后清表（重绑目标以空 statics 起步）。
+#[inline(never)]
+fn statics_writeback(interp: &mut Interp, statics: &mut Rc<HashMap<String, Value>>, proc_name: &str) {
+    if statics.is_empty() {
+        return;
+    }
+    if let Some(frame) = interp.frames.last() {
+        let snames: Vec<String> = statics.keys().cloned().collect();
+        for sname in &snames {
+            // D1 步骤 2：回写读走帧 vt（frame_local_get——vt 权威读 +
+            // debug 双读对拍）。
+            if let Some(val) = super::vars::frame_local_get(frame, sname) {
+                Rc::make_mut(statics).insert(sname.clone(), val.clone());
+            }
+        }
+    }
+    if let Some(pdef) = interp.procs.get_mut(proc_name) {
+        Rc::make_mut(pdef).statics = Rc::clone(statics);
+        // The map entry was replaced: age every
+        // call-site token / resolution-cache entry
+        // holding a def clone.  Statics-bearing procs
+        // are never hot-loop material — one u64 bump.
+        interp.note_cmd_mutation();
+    }
+    *statics = Rc::new(HashMap::new());
+}
+
+/// 帧重优化批：statics 回写（帧出口 epilogue 臂，原装配逐字保持——
+/// `updated` 副本写回 def，不动调用方的 current_statics）。冷路径离
+/// 驻留链。
+#[inline(never)]
+fn statics_writeback_epilogue(interp: &mut Interp, statics: &Rc<HashMap<String, Value>>, proc_name: &str) {
+    if let Some(frame) = interp.frames.last() {
+        let mut updated = Rc::clone(statics);
+        for sname in updated.keys().cloned().collect::<Vec<_>>() {
+            // D1 步骤 2：回写读走帧 vt（frame_local_get 同上）。
+            if let Some(val) = super::vars::frame_local_get(frame, &sname) {
+                Rc::make_mut(&mut updated).insert(sname, val.clone());
+            }
+        }
+        if let Some(pdef) = interp.procs.get_mut(proc_name) {
+            Rc::make_mut(pdef).statics = updated;
+            // See the tail-call write-back: the entry was
+            // replaced, so cached def handles must age out.
+            interp.note_cmd_mutation();
+        }
+    }
 }
 
 /// The namespace part of a qualified proc name: `::foo::p` → `::foo`,

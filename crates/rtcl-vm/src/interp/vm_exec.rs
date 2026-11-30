@@ -1247,24 +1247,10 @@ fn exec_bytecode_with(
         && interp.dead_flat.is_empty()
         && interp.flat_aliases.is_empty();
     if top_active {
-        let n = code.locals().len();
-        // aliased 初值 = 已是全局数组的名字（与 top_invalidate 同一规则
-        // ——槽 op 对数组名一律回落名路径，is-array 错误归属全链）。
-        // D1 步骤 1：数组位读经 arena（global_any_array/global_is_array
-        // ——守卫语义与旧 is_empty 全等）。
-        let aliased: Vec<bool> = if interp.global_any_array() {
-            code.locals()
-                .iter()
-                .map(|nm| interp.global_is_array(nm.as_str()))
-                .collect()
-        } else {
-            vec![false; n]
-        };
-        interp.top_slots = Some(crate::interp::TopSlots {
-            names: code.locals().to_vec(),
-            values: vec![crate::value::Value::unset(); n],
-            aliased,
-        });
+        // 帧重优化批：ts 装配（aliased 探测 + names/values 两个 Vec）离
+        // 驻留链（[`top_slots_setup`]）——顶层 slot 单元一次性装配，proc
+        // 递归链每层不再为它保留活集位。
+        top_slots_setup(interp, code);
     }
 
     // The executor state comes from the interp's pool: a proc call pays no
@@ -1293,19 +1279,10 @@ fn exec_bytecode_with(
             // dispatch took the full resolution chain (the dloop
             // profile: ~35% dispatch layer).  The caller always holds
             // the `Rc`, so a miss re-inserts lazily.
-            let (consts, cmd_sites) = match interp.const_pool_get(code) {
-                Some((v, s)) => (Some(v), Some(s)),
-                None => {
-                    interp.const_pool_insert(code);
-                    interp
-                        .const_pool_get(code)
-                        .map(|(v, s)| (Some(v), Some(s)))
-                        .unwrap_or((None, None))
-                }
-            };
-            st.consts = consts;
-            st.cmd_sites = cmd_sites;
-            st.consts_code = Some(Rc::clone(code));
+            // 帧重优化批：池取装配（consts/cmd_sites Rc 活集）拆出驻留
+            // 链（[`refresh_unit_consts`]）——递归每层的池取 miss 同样
+            // 不再把装配活集压进执行器热帧。
+            refresh_unit_consts(interp, code, &mut st);
         }
     let r = exec_inner(interp, code, &mut st);
         if r.as_ref().err().map(|e| e.is_suspend()).unwrap_or(false) {
@@ -1344,6 +1321,69 @@ fn exec_bytecode_with(
     interp.in_locals_unit = saved_inl;
     interp.lexical_ctx_unit = saved_lctx;
     r
+}
+
+/// 帧重优化批（task/frame）：以下两个执行器装配助手从
+/// [`exec_bytecode_with`] 的热帧拆出（`#[inline(never)]` 驻留链外）——
+/// 装配活集（aliased/names/values 三个 Vec、consts/cmd_sites 的 Rc 对）
+/// 不再压进深递归每层的执行器帧；热路径指令面不变（同一代码体，一次
+/// 出口调用）。
+
+/// 顶层 slot 单元（C2'）的 ts 装配：守卫集 = 全语义分岔条件（原
+/// exec_bytecode_with 内联块逐字保持）。返回是否在席（原 top_active）。
+#[inline(never)]
+fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
+    let top_active = code.toplevel_slots
+        && interp.frames.is_empty()
+        && interp.current_namespace.as_ref() == "::"
+        && interp.n_trace_hosts == 0
+        // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
+        // 降级名路径，与变量 trace 宿主同一守卫面。
+        && interp.exec_traces.is_empty()
+        && interp.dead_flat.is_empty()
+        && interp.flat_aliases.is_empty();
+    if !top_active {
+        return false;
+    }
+    let n = code.locals().len();
+    // aliased 初值 = 已是全局数组的名字（与 top_invalidate 同一规则
+    // ——槽 op 对数组名一律回落名路径，is-array 错误归属全链）。
+    // D1 步骤 1：数组位读经 arena（global_any_array/global_is_array
+    // ——守卫语义与旧 is_empty 全等）。
+    let aliased: Vec<bool> = if interp.global_any_array() {
+        code.locals()
+            .iter()
+            .map(|nm| interp.global_is_array(nm.as_str()))
+            .collect()
+    } else {
+        vec![false; n]
+    };
+    interp.top_slots = Some(crate::interp::TopSlots {
+        names: code.locals().to_vec(),
+        values: vec![crate::value::Value::unset(); n],
+        aliased,
+    });
+    true
+}
+
+/// 池取 miss 的字面量池/站点表装配（原 exec_bytecode_with 内联块逐字
+/// 保持）：字面量池封顶溢出即整族清空，miss 惰性回插——调用方恒持
+/// `Rc`，回插后必命中。
+#[inline(never)]
+fn refresh_unit_consts(interp: &mut Interp, code: &Rc<ByteCode>, st: &mut VmState) {
+    let (consts, cmd_sites) = match interp.const_pool_get(code) {
+        Some((v, s)) => (Some(v), Some(s)),
+        None => {
+            interp.const_pool_insert(code);
+            interp
+                .const_pool_get(code)
+                .map(|(v, s)| (Some(v), Some(s)))
+                .unwrap_or((None, None))
+        }
+    };
+    st.consts = consts;
+    st.cmd_sites = cmd_sites;
+    st.consts_code = Some(Rc::clone(code));
 }
 
 /// BeginCmd 系 op（含全部 PR#2 融合形态）的 site 下标——命令边界。

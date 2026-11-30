@@ -640,7 +640,14 @@ impl<'a> ChannelReader<'a> {
                 Err(e) => return Err(e),
             };
             if avail.is_empty() {
-                break; // EOF（实现已置 EOF 位）
+                // EOF（实现已置 EOF 位）：判废/不完整尾残留在
+                // cfg.read_bytes 的尾字节按 D-29 字节值出字排空
+                // （不排空即静默丢失，review M1）。有余则回到快
+                // 路径再收（fill_buf 复返空即残余尽）。
+                if self.text_slow(enc, cap - chars, &mut out)? > 0 {
+                    continue;
+                }
+                break;
             }
             let (valid, bad) = if utf8 { utf8_head(avail) } else { (avail.len(), None) };
             if valid > 0 {
@@ -719,7 +726,13 @@ impl<'a> ChannelReader<'a> {
                 Err(e) => return Err(e),
             };
             if avail.is_empty() {
-                break; // EOF（实现已置 EOF 位）
+                // EOF（实现已置 EOF 位）：快路径判废/不完整尾可能残留
+                // 在 cfg.read_bytes——排空按 D-29 字节值出字（不排空
+                // 即静默丢失，review M1）。
+                if !self.cfg.read_bytes.is_empty() {
+                    self.line_slow(enc, mode, &mut out, &mut saw)?;
+                }
+                break;
             }
             // 行界先行（原序「先验后扫」的等价重排）：界字节（LF/CR）
             // 是 ASCII，绝不出现在判废段/不完整尾里（那些字节全 ≥ 0x80），
@@ -1025,8 +1038,10 @@ pub(crate) fn channel_read_chars_cfg(
     if count == 0 {
         return Ok(String::new());
     }
-    // EOF 位已置的通道（eofchar 命中/真 EOF）：tclsh 后续读立即得空串。
-    if ch.eof() {
+    // EOF 位已置的通道（eofchar 命中/真 EOF）：tclsh 后续读立即得
+    // 空串。残余非空时不信任 EOF 位（review M1 防线：截断尾排空
+    // 前不得吞数据），落读路径排空后自然收束。
+    if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
         return Ok(String::new());
     }
     let enc = cfg.encoding.clone();
@@ -1054,8 +1069,9 @@ pub(crate) fn channel_read_line_cfg(
     ch: &mut dyn Channel,
     cfg: &mut ChannelConfig,
 ) -> io::Result<Option<String>> {
-    // EOF 位已置：gets 立即 -1（tclsh 状态机）。
-    if ch.eof() {
+    // EOF 位已置：gets 立即 -1（tclsh 状态机）。残余非空时不信任
+    // EOF 位（review M1 防线同 read 面）。
+    if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
         return Ok(None);
     }
     let enc = cfg.encoding.clone();
@@ -1078,8 +1094,9 @@ pub(crate) fn channel_read_all_cfg(
     ch: &mut dyn Channel,
     cfg: &mut ChannelConfig,
 ) -> io::Result<String> {
-    // EOF 位已置：读立即空串（tclsh 状态机）。
-    if ch.eof() {
+    // EOF 位已置：读立即空串（tclsh 状态机）。残余非空时不信任
+    // EOF 位（review M1 防线同 read 面）。
+    if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
         return Ok(String::new());
     }
     let enc = cfg.encoding.clone();
@@ -1105,7 +1122,8 @@ pub(crate) fn channel_read_translated_bytes_cfg(
     cfg: &mut ChannelConfig,
     max: usize,
 ) -> io::Result<Vec<u8>> {
-    if max == 0 || ch.eof() {
+    // 残余非空时不信任 EOF 位（review M1 防线同 read 面）。
+    if max == 0 || (ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty()) {
         return Ok(Vec::new());
     }
     // 快路径（前提同 fast_read_ok 的状态项）+ 实现支持块面：管线无

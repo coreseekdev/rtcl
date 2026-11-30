@@ -753,8 +753,14 @@ workspace -j 1）；/tmp tmpfs 清理。
    TransformChannel 包装 + 引擎缝 + push/pop 六模式，oracle 矩阵
    ~70 形逐字节 pushchan_* ×5；写侧滞留/楔死态/粘滞错误/fconfigure
    checksum 向全钉；红线无变换热径 ins +0.15%≤1%（主会话复测
-   read-50k 0.97-1.005×）；已知限制七项 DIVERGENCES 归档）、reflected/文件面
-   就绪触发（sockev 批归档，注入缝 poll_readiness/watch_fds）：
+   read-50k 0.97-1.005×）；已知限制七项 DIVERGENCES 归档）、~~reflected 就绪触发~~ 已修（reflected 批合入：**设计勘误**——
+   sockev 预注的轮询注入缝与 oracle 不符，tclIORChan.c 实证 reflected
+   就绪由 handler `chan postevent` **主动通告同步派发**（无事件循环
+   参与）——落地为纯 interp 内账务（watch_mask + chan_postevent），
+   事件泵零改动；oracle 矩阵 watch 协议/postevent 同步派发/错误转储
+   推迟/协议面补齐（blocking/truncate/read 溢出/写交付数）/zlib 叠
+   加全钉（reflected_* ×4 逐字节）；红线 ins ≤+0.26%；读缓冲模型等
+   五项限制如实归档；文件/管道面就绪触发仍开放（sockev 节）：
    socket -async 完整语义 + ::tcl::zlib 全族已于 2026-11-30 合入
    主线（feature 两批，QUICK/PROBES/REST 全绿）——原「socket -async
    延迟报错、::zlib 压缩实现」两条目关闭。

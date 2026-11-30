@@ -2690,7 +2690,26 @@ fn scan_backslash(s: &str, i: usize) -> (usize, String) {
 
 /// Format an integer for Tcl
 fn format_int(n: i64) -> String {
-    format!("{}", n)
+    // itoa 形十进制写出（t7 read-50k 剖析：core::fmt 装配族
+    // format_inner/write/write_str ≈6% 热径——int 渲染走 as_str 物化，
+    // 循环下标/元素键每迭代一发）。同语义含 i64::MIN。
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    let mut m = n.unsigned_abs();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (m % 10) as u8;
+        m /= 10;
+        if m == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    // 纯 ASCII（数字/负号）——lossy 转换零重分配路径。
+    String::from_utf8_lossy(&buf[i..]).into_owned()
 }
 
 /// Format a float for Tcl

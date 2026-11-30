@@ -534,6 +534,15 @@ fn default_max_call_depth() -> usize {
 
 /// 当前栈地址探针（栈向下生长平台上即「栈深度」坐标）。
 #[inline]
+/// 当前线程的 TLS 哨兵地址：每线程唯一且线程内恒定（TLS 布局），
+/// 作为零成本线程身份比对（stack_guard 异线程重锚检测热径用）。
+pub(crate) fn tls_sentinel_addr() -> usize {
+    thread_local! {
+        static SENTINEL: u8 = 0;
+    }
+    SENTINEL.with(|p| std::ptr::from_ref(&*p) as usize)
+}
+
 pub(crate) fn stack_ptr() -> usize {
     let probe = 0u8;
     std::hint::black_box(&probe) as *const u8 as usize
@@ -757,11 +766,11 @@ pub struct Interp {
     /// 真实栈消耗，与面混合无关，复合链（::unknown + namespace eval +
     /// uplevel 等）自动覆盖。wasm 降级不启用（层数门兜底）。
     pub(crate) gauge_base: Cell<usize>,
-    /// 量规锚定线程（review M2）：构造时记录；stack_guard 检测异线程
-    /// 即以当前栈位重锚——嵌入常见形态（主线程建引擎、worker 跑脚本）
-    /// 下跨线程栈区地址不可比，不重锚则量规恒 0（静默失效）或恒超
-    /// （假阳 recursion_limit）。
-    gauge_thread: std::thread::ThreadId,
+    /// 量规锚定线程哨兵地址（review M2）：构造线程的 TLS 哨兵地址；
+    /// stack_guard 检测异哨兵（异线程）即以当前栈位重锚——嵌入常见
+    /// 形态（主线程建引擎、worker 跑脚本）下跨线程栈区地址不可比，
+    /// 不重锚则量规恒 0（静默失效）或恒超（假阳 recursion_limit）。
+    gauge_tls_addr: Cell<usize>,
     /// 量规字节预算（宿主可设）：默认 1MB（未知线程安全值）。设定后
     /// 向子 interp 传播（对照 set_max_call_depth）。宿主应按承载线程
     /// 的栈尺寸校准——重锚换基不换预算。
@@ -1361,7 +1370,7 @@ impl Interp {
             max_call_depth: default_max_call_depth(),
             nest_depth: 0,
             gauge_base: Cell::new(stack_ptr()),
-            gauge_thread: std::thread::current().id(),
+            gauge_tls_addr: Cell::new(tls_sentinel_addr()),
             gauge_budget: 1024 * 1024,
             no_limit_dbg: std::env::var_os("RTCL_NO_LIMITS").is_some(),
             steps: Rc::new(Cell::new(0)),
@@ -1687,8 +1696,11 @@ impl Interp {
         let cur = stack_ptr();
         // 异线程（构造 ≠ 求值）：以当前栈位重锚（review M2）。重锚点
         // 已在求值深处，锚后消耗从该点起算——方向保守（少计锚前段），
-        // 层数门仍是独立第二防线。
-        if std::thread::current().id() != self.gauge_thread {
+        // 层数门仍是独立第二防线。线程身份用 TLS 哨兵地址（fs 段相对
+        // 一次取址，每线程唯一且恒定）——std::thread::current() 每调
+        // 走 TLS 表 + Arc 引用计数，守卫热径实测 3.4% 不可接受。
+        if tls_sentinel_addr() != self.gauge_tls_addr.get() {
+            self.gauge_tls_addr.set(tls_sentinel_addr());
             self.gauge_base.set(cur);
         }
         let base = self.gauge_base.get();

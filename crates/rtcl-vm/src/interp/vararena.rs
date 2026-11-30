@@ -981,6 +981,18 @@ impl VarTable {
                         let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
                         (var.has_value(), var.flags, var.elem_count)
                     };
+                    // 有值覆写快径（t7 剖析：land_value 4.9% + 整 Var
+                    // 重建/搬运）：无 trace/link 时原地覆值——flags/
+                    // elements/traces 本就挂在位，不重建不搬移。原全量
+                    // 重建臂保留给 trace/link 臂（值落地接管语义同前）。
+                    if was_valued {
+                        let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
+                        if var.traces.is_none() && var.link.is_none() {
+                            var.value = v;
+                            self.sync_elements(sidx);
+                            return (self.ref_of(sidx), false);
+                        }
+                    }
                     let mut var = Var::with_value(v);
                     var.flags = flags;
                     // 步骤 3：元素计数与子表随条目接管（ARRAY 基键的
@@ -1062,6 +1074,15 @@ impl VarTable {
                         let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
                         (var.has_value(), var.flags, var.elem_count)
                     };
+                    // 有值覆写快径（同 land_value）：无 trace/link 原地覆值。
+                    if was_valued {
+                        let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
+                        if var.traces.is_none() && var.link.is_none() {
+                            var.value = v;
+                            self.sync_elements(sidx);
+                            return None;
+                        }
+                    }
                     let mut var = Var::with_value(v);
                     var.flags = flags;
                     var.elem_count = elem_count;

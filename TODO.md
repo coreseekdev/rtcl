@@ -715,7 +715,13 @@ workspace -j 1）；/tmp tmpfs 清理。
    interp_cmd 引用）——不在支持矩阵（五特性门/core 轨均含 io），
    (std,dynmod) 编译过。随 MODULARIZATION 特性矩阵重整一并收。
 3. **语义 OPEN（设计差异/功能缺口，DIVERGENCES.md 在案）**：
-   ~~字节码分派站点 exec-trace 事件缺口~~ 已修（traceev 批合入
+   ~~ensemble 步双发~~ 已修（ensstep 批合入：oracle 触发矩阵实测钉死
+   （原词形/改写形 `::tcl::<族>::<子>` 次序、级联、用户 ensemble 同
+   构、direct-trace 三面、-unknown 重试双发），路线 b 分派站点复刻
+   +std 族静态表；红线 +0.3~0.5% ≤+1%（主会话 ins A/B 复核）；钉形
+   ensstep_* ×3 + traceev_faces 补钉 p5/p14 避用形——D-39 ensemble
+   段转 FIXED，残余（承载差异/候选表等）如实归档）、~~字节码分派
+   站点 exec-trace 事件缺口~~ 已修（traceev 批合入
    96412c2：被追踪 builtin 入 step 栈 + 同键多帧去重——真缺口两处
    经复核精化，enter/leave 面原已通；trd5 fired 0→996 与 oracle
    每层 3 步同构；ensemble 步双发归档 OPEN，钉形 traceev_* ×4）、

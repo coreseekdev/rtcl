@@ -3349,15 +3349,28 @@ fn op_load_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, idx: u32)
     Ok(())
 }
 
+/// 诊断门（RTCL_CONCAT_DBG）进程级缓存——原形每次 concat 一发
+/// `env::var_os`（走一遍 environ），大循环面（k$i/v$i 每迭代两发）
+/// 在剖析里占 ~3.6%。进程内 env 不变，OnceLock 同 RTCL_NO_BYTECODE 形。
+#[inline]
+fn concat_dbg_enabled() -> bool {
+    static CONCAT_DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CONCAT_DBG.get_or_init(|| std::env::var_os("RTCL_CONCAT_DBG").is_some())
+}
+
 #[inline]
 fn op_concat(st: &mut VmState, n: u16) {
     let n = n as usize;
     let from = st.stack.len() - n;
-    if std::env::var_os("RTCL_CONCAT_DBG").is_some() {
+    if concat_dbg_enabled() {
         let pieces: Vec<String> = st.stack[from..].iter().map(|v| format!("{:?}", v.as_str())).collect();
         eprintln!("[dbg-concat] n={} from={} pieces={:?}", n, from, pieces);
     }
     let mut s = String::new();
+    // 容量预配：两段式拼接（k$i 形）免一次 grow realloc；as_str 二趟
+    // 走的是缓存字符串，仅 len 遍历。
+    let cap: usize = st.stack[from..].iter().map(|v| v.as_str().len()).sum();
+    s.reserve(cap);
     for v in &st.stack[from..] {
         s.push_str(v.as_str());
     }

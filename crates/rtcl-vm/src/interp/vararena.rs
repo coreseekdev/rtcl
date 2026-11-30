@@ -1407,7 +1407,40 @@ impl VarTable {
         if (self.live as usize) <= self.buckets.len() {
             return;
         }
-        let new_len = (self.live as usize).next_power_of_two().max(8);
+        self.rehash_to((self.live as usize).next_power_of_two().max(8));
+    }
+
+    /// arr-list 批：批量落地前的桶数预配（array set 一批 n 对——
+    /// 逐对 maybe_grow_buckets 的 17 级倍增 + 全表重挂在 80k 面上
+    /// 白付 ~30M ins；一次扩到位，重挂语义同上）。
+    #[cfg(not(feature = "embedded"))]
+    pub(crate) fn reserve_buckets(&mut self, n: usize) {
+        let target = self.live as usize + n;
+        if target <= self.buckets.len() {
+            return;
+        }
+        self.rehash_to(target.next_power_of_two().max(8));
+    }
+
+    /// arr-list 批：槽/插入序向量预配（同上——逐对 push 的倍增搬移
+    /// 退役；capacity 直达，序语义无涉）。
+    pub(crate) fn reserve_slots(&mut self, n: usize) {
+        let target = self.live as usize + n;
+        if target > self.slots.len() {
+            self.slots.reserve(target - self.slots.len());
+        }
+        if target > self.order.len() {
+            self.order.reserve(target - self.order.len());
+        }
+        if self.history.len() == 0 && n > self.history.capacity() {
+            self.history.reserve(n);
+        }
+    }
+
+    /// 桶表重建到 new_len（槽不搬移；链头插按槽下标升序——确定性，
+    /// 与 maybe_grow_buckets 同形）。
+    #[cfg(not(feature = "embedded"))]
+    fn rehash_to(&mut self, new_len: usize) {
         self.buckets = vec![NO_SLOT; new_len];
         for i in 0..self.slots.len() {
             let b = match self.slots[i].key.as_deref() {

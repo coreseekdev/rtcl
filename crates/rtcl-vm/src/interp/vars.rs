@@ -6,7 +6,7 @@
 
 use super::util::{has_ns_sep, is_array_element_name, split_array_ref};
 use super::vararena::{TableId, Var, VarFlags, VarRef};
-use super::{tclhash, CallFrame, Interp, Rc, UpvarLink};
+use super::{glob_match, tclhash, CallFrame, Interp, Rc, UpvarLink};
 use crate::error::{Error, ErrorCode, Result};
 use crate::value::Value;
 
@@ -2424,25 +2424,45 @@ impl Interp {
                 && !has_ns_sep(name)
             {
                 let mut wrote = false;
+                let mut new_elem = false;
+                let mut new_elem_scope_global = false;
                 if let Some(frame) = self.var_frame_mut() {
                     if frame.upvars.is_empty() || !frame.upvars.contains_key(array_name) {
                         // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快
-                        // 径两跳）。
+                        // 径两跳）。arr-list 批：元素**新建**同径（镜像
+                        // 下方 arena 臂）——原形 proc 局部数组的新建一律
+                        // 落全链（base/idx 两次 to_string + resolve_loc
+                        // 全解析），setup 循环面每元素 ~3× 于 arena 新
+                        // 建。stamp 门控 + env 同步在写尾统走（frame 借
+                        // 用活着不能调 &mut self——挪出 if let）。
                         if let Some(host) = frame.vt.get_mut(array_name) {
                             if host.is_array() {
-                                let landed = match host
+                                let new = match host
                                     .elements
                                     .as_deref_mut()
                                     .and_then(|t| t.get_mut(index))
-                                    .filter(|v| v.has_value())
                                 {
-                                    Some(cell) => {
+                                    Some(cell) if cell.has_value() => {
                                         cell.value = value.clone();
-                                        true
+                                        false
                                     }
-                                    None => false,
+                                    _ => {
+                                        // miss（无格/占位格）：land_element
+                                        // 落新（占位上值 = 新建序位，同
+                                        // land_value_str 语义）。
+                                        let new = host
+                                            .elements
+                                            .as_deref_mut()
+                                            .map(|t| t.land_element(index, value.clone()))
+                                            .unwrap_or(false);
+                                        if new {
+                                            host.elem_count += 1;
+                                        }
+                                        new
+                                    }
                                 };
-                                wrote = landed;
+                                new_elem = new;
+                                wrote = true;
                             }
                         }
                     }
@@ -2456,23 +2476,17 @@ impl Interp {
                     // 喉内）；stamp 只在有搜索/戳账本在席时 bump（账本
                     // 空 = 无捕获戳可失效，跳过不可观察——array search
                     // 首启即建账，此后 bump 恢复）；env 同步照慢径。
-                    enum Outcome
-                    {
-                        No,
-                        Over,
-                        New,
-                    }
                     let outcome =
                         match self.var_arena.root_mut().get_mut(array_name) {
                             Some(host) if host.is_array() => {
-                                match host
+                                let new = match host
                                     .elements
                                     .as_deref_mut()
                                     .and_then(|t| t.get_mut(index))
                                 {
                                     Some(cell) if cell.has_value() => {
                                         cell.value = value.clone();
-                                        Outcome::Over
+                                        false
                                     }
                                     _ => {
                                         // miss（无格/占位格）：land_element
@@ -2485,28 +2499,35 @@ impl Interp {
                                             .unwrap_or(false);
                                         if new {
                                             host.elem_count += 1;
-                                            Outcome::New
-                                        } else {
-                                            Outcome::Over
                                         }
+                                        new
                                     }
+                                };
+                                if new {
+                                    new_elem_scope_global = true;
                                 }
+                                true
                             }
-                            _ => Outcome::No,
+                            _ => false,
                         };
-                    match outcome {
-                        Outcome::No => {}
-                        Outcome::Over => wrote = true,
-                        Outcome::New => {
-                            if !self.array_searches.is_empty()
-                                || !self.array_stamps.is_empty()
-                            {
-                                self.bump_stamp(&VarLoc::Global(array_name.to_string()));
-                            }
-                            self.env_proc_sync(array_name, index, Some(&value));
-                            wrote = true;
-                        }
+                    if outcome {
+                        new_elem = new_elem_scope_global;
+                        wrote = true;
                     }
+                }
+                if new_elem {
+                    // 两域新建尾注记（stamp 门控同前——账本空跳过；
+                    // env 同步照快径 New 臂）。
+                    if !self.array_searches.is_empty() || !self.array_stamps.is_empty() {
+                        let loc = if new_elem_scope_global {
+                            VarLoc::Global(array_name.to_string())
+                        } else {
+                            let fi = self.var_frame_idx().unwrap_or(usize::MAX);
+                            VarLoc::Frame(fi, array_name.to_string())
+                        };
+                        self.bump_stamp(&loc);
+                    }
+                    self.env_proc_sync(array_name, index, Some(&value));
                 }
                 if wrote {
                     // Same tail as the slow path: traces fire after the
@@ -2690,6 +2711,158 @@ impl Interp {
             });
         }
         Ok(value)
+    }
+
+    /// arr-list 批：`array set` 批量直插（tclsh objv 直插的对应面）。
+    ///
+    /// 原形逐对 `format!("{}({})")` + 全链 `set_var`：80k 对 ~420M ins
+    /// （oracle ~48M，8.7×）——每对付一次名字拼接 + 两次哈希探测 +
+    /// 守卫链扫描。批径把宿主解析上提一次、错误形状前置复刻、元素对
+    /// 直落子表（有值覆写格 / land_element 新建——与逐对快径同咽喉，
+    /// 计数/历史/插入序随之）。
+    ///
+    /// 前提（语义门控，任一不满足回逐对慢径 Ok(false)）：
+    /// - `n_trace_hosts == 0`（每对 write-fire 可证空转——慢径同门）；
+    /// - 无常量标记（const_globals/帧 consts 空——每对 const 检查空转）；
+    /// - 名字无 `::` 限定（check_parent_ns 对非限定名空转，前置已查）；
+    /// - 宿主解析只走 frame 域 / 顶层 :: 域（其余形态逐对慢径原样）；
+    /// - 死链/别名/瞬态不含基名（set_var 快径同守卫）。
+    /// 错误形状前置复刻（逐对语义首对报错即中止、无落对）：ts 槽标量
+    /// （`can't set "a(k)": variable isn't array`——set-old-8.35 面）。
+    /// 标量宿主回逐对（慢径给出 TCL LOOKUP VARNAME 形）。
+    ///
+    /// 返回 Ok(true)=批量完成；Ok(false)=回逐对慢径；Err=前置错误。
+    /// `env` 数组整批回逐对（env 同步逐对语义原样）。
+    pub(crate) fn array_set_batch(&mut self, array_name: &str, pairs: &[Value]) -> Result<bool> {
+        if pairs.is_empty() || array_name == "env" || has_ns_sep(array_name) {
+            return Ok(false);
+        }
+        if !self.const_globals.is_empty()
+            || self.dead_flat.iter().any(|k| k == array_name)
+            || self.flat_aliases.iter().any(|(k, _)| k == array_name)
+            || self.ns_transient.iter().any(|(k, _)| k == array_name)
+        {
+            return Ok(false);
+        }
+        if let Some(frame) = self.var_frame() {
+            if frame.consts.is_some() {
+                return Ok(false);
+            }
+            if !frame.upvars.is_empty() && frame.upvars.contains_key(array_name) {
+                return Ok(false);
+            }
+        }
+        // ts 槽位前置复刻（镜像 set_var 首臂：基名在席且未别名化且有
+        // 值 → 首对报错即中止；别名化/无值槽 → 落名域写）。无 pairs
+        // 空守卫已在函数头（ts 臂取 pairs[0] 需非空）。
+        if let Some(ts) = self.top_slots.as_mut() {
+            if let Some(i) = ts.names.iter().position(|n| n == array_name) {
+                if !ts.aliased[i] && !ts.values[i].is_unset() {
+                    let first = format!("{}({})", array_name, pairs[0].as_str());
+                    return Err(Error::runtime(
+                        format!("can't set \"{}\": variable isn't array", first),
+                        ErrorCode::Generic,
+                    ));
+                }
+                ts.aliased[i] = true;
+            }
+        }
+        // 宿主定位：一次 resolve_loc（ns 体帧等重定向形态与逐对慢径
+        // 同址——set_var 慢径同样以 loc 落写；裸名+帧域错位会让创建
+        // 与复查分家）。宿主形态：缺席 → 同 set_var 慢径建数组
+        // （degrade + mark + 空基值——数组化世代/插入序随之）；标量
+        // → 回逐对（慢径错误形状原样：TCL LOOKUP VARNAME + can't
+        // set）。
+        let loc = self.resolve_loc(array_name);
+        let (scope_i, base) = match &loc {
+            VarLoc::Frame(i, n) => (Some(*i), n.clone()),
+            VarLoc::Global(n) => (None, n.clone()),
+        };
+        let host_is_array = match scope_i {
+            Some(i) => self.frames[i].vt.get(&base).map(|v| v.is_array()),
+            None => self.var_arena.root().get(&base).map(|v| v.is_array()),
+        };
+        match host_is_array {
+            Some(true) => {}
+            Some(false) => return Ok(false),
+            None => {
+                self.degrade_frame_local_here(array_name);
+                let base_key = loc.base_name().to_string();
+                self.loc_mark_array(&loc);
+                self.loc_insert(&loc, base_key, Value::empty());
+            }
+        }
+        let host = match scope_i {
+            Some(i) => self.frames[i]
+                .vt
+                .get_mut(&base)
+                .expect("array host just verified"),
+            None => self.var_arena
+                .root_mut()
+                .get_mut(&base)
+                .expect("array host just verified"),
+        };
+        // 桶数/槽/插入序预配（一次到位——逐对倍增的重挂与搬移退役）。
+        if let Some(t) = host.elements.as_deref_mut() {
+            t.reserve_slots(pairs.len() / 2);
+            t.reserve_buckets(pairs.len() / 2);
+        }
+        let mut any_new = false;
+        // 空表直落快径（新建数组批 = 全新键——get_mut 预探测的那趟
+        // 链走与 land_element 内部重合，省一半哈希链）；首批落地后
+        // live > 0，批内重复键自然回落探测臂（覆盖语义不变）。
+        let mut table_empty = host
+            .elements
+            .as_deref()
+            .map(|t| t.is_empty())
+            .unwrap_or(false);
+        for pair in pairs.chunks_exact(2) {
+            let (k, v) = (&pair[0], &pair[1]);
+            let new = if table_empty {
+                let new = host
+                    .elements
+                    .as_deref_mut()
+                    .map(|t| t.land_element(k.as_str(), v.clone()))
+                    .unwrap_or(false);
+                if new {
+                    host.elem_count += 1;
+                    table_empty = false;
+                }
+                new
+            } else {
+                match host
+                    .elements
+                    .as_deref_mut()
+                    .and_then(|t| t.get_mut(k.as_str()))
+                {
+                    Some(cell) if cell.has_value() => {
+                        cell.value = v.clone();
+                        false
+                    }
+                    _ => {
+                        // miss（无格/占位格）：land_element 落新（占位上值
+                        // = 新建序位，同逐对快径语义——插入序 = 对序）。
+                        let new = host
+                            .elements
+                            .as_deref_mut()
+                            .map(|t| t.land_element(k.as_str(), v.clone()))
+                            .unwrap_or(false);
+                        if new {
+                            host.elem_count += 1;
+                        }
+                        new
+                    }
+                }
+            };
+            any_new |= new;
+        }
+        if any_new && (!self.array_searches.is_empty() || !self.array_stamps.is_empty()) {
+            // 逐对新建的 stamp 失效合并为一次 bump——stamp 只承载等值
+            // 比较（搜索戳 vs 现戳），次数不可观察；搜索清空/计数归零
+            // 幂等。env 已整批回逐对（门控），无逐对 env 同步面。
+            self.bump_stamp(&loc);
+        }
+        Ok(true)
     }
 
     /// The slot a change to the scalar `name` writes, for making the
@@ -4019,6 +4192,51 @@ impl Interp {
             Some(i) => self.frames.get(i).and_then(|f| frame_local_get(f, &ekey)).cloned(),
             None => self.global_get(&ekey).cloned(),
         })
+    }
+
+    /// arr-list 批：`array get` 无 trace 批径的借用域装配——子表借用
+    /// 内一次完成 Tcl 序枚举 + 模式过滤 + 直读 + 元素对产出（零中间
+    /// String：键 Value 由 &str 内联构造、值随重排列直取、无重探测）。
+    /// 序/过滤语义与 array_element_names → array_get_element 慢径逐
+    /// 位一致（live_only 过滤 + tcl_order 重放 + 模式过滤保序）。
+    /// 调用方门控 `n_trace_hosts == 0`（无 trace 才可绕逐元素触达径）。
+    pub(crate) fn array_get_pairs(&self, array_name: &str, pattern: Option<&str>) -> Vec<Value> {
+        let (owner_fi, base) = self.array_owner(array_name);
+        let sub = match owner_fi {
+            Some(i) => self
+                .frames
+                .get(i)
+                .and_then(|f| f.vt.get(&base))
+                .filter(|v| v.is_array())
+                .and_then(|v| v.elements()),
+            None => self
+                .var_arena
+                .root()
+                .get(&base)
+                .filter(|v| v.is_array())
+                .and_then(|v| v.elements()),
+        };
+        let Some(sub) = sub else {
+            return Vec::new();
+        };
+        // 活性键值列（插入序日志），Tcl 哈希序重放时 (键, 值格) 整列
+        // 直排——免重排后的逐键重探测。
+        let items: Vec<(&str, &Var)> = sub
+            .order_entries()
+            .filter(|(_, v)| v.has_value())
+            .map(|(k, v)| (k.as_ref(), v))
+            .collect();
+        let mut out = Vec::with_capacity(items.len() * 2);
+        for (k, v) in tclhash::tcl_order_payload(&items, |(k, _)| k) {
+            if let Some(pat) = pattern {
+                if !glob_match(pat, k) {
+                    continue;
+                }
+            }
+            out.push(Value::from_str(k));
+            out.push(v.value.clone());
+        }
+        out
     }
 
     pub(crate) fn bump_stamp_by_name(&mut self, name: &str) {

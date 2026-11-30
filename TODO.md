@@ -701,9 +701,16 @@ workspace -j 1）；/tmp tmpfs 清理。
    96412c2：被追踪 builtin 入 step 栈 + 同键多帧去重——真缺口两处
    经复核精化，enter/leave 面原已通；trd5 fired 0→996 与 oracle
    每层 3 步同构；ensemble 步双发归档 OPEN，钉形 traceev_* ×4）、
-   Concat 词内括号深度 976 vs 998
-   （与 eval-form 计权对齐批同族，内核 review m4）、probes 基线
-   计时噪声族缩减（m3b，容忍名单机制已在）、zlib push 活通道变换
+   Concat 词内括号深度 971 vs 999
+   （**机制勘误 2026-11-30 主会话定谳**：非「计层多计」——三计数器
+   插桩实证 concat 形为**量规先于层数门截停**（gauge-trip call=958
+   eval=2），每层持久原生帧链重 ~440B（词求值经 subst 机械 vs
+   whole-word 直呼）；oracle 侧同为栈限（999×~8KB≈8MB）。截停点随
+   环境尺寸漂移（RTCL_M4_DBG 串长即改栈基址 → d 971/959/956）——
+   env 依赖故不可钉形。对齐 = concat 词求值帧减重（subst 路径，
+   侵入面大挂账）或纯字面量+括号词折叠为 EvalScript 同形（编译器
+   侧，待评估）、probes 基线
+   计时噪声族（m3b 已落地：基线 88→74 稳定集 + 14 名入容忍正则；彻底解 = 探针去计时化，挂账）、zlib push 活通道变换
    （feature 批归档，reopen=chan transform 基建）、reflected/文件面
    就绪触发（sockev 批归档，注入缝 poll_readiness/watch_fds）：
    socket -async 完整语义 + ::tcl::zlib 全族已于 2026-11-30 合入

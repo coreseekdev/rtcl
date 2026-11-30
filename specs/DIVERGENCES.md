@@ -1808,7 +1808,7 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
   variable/vdelete/vinfo 三子命令 split_elem 路由到 elem_traces】。
 - **严重度**：低。
 
-### D-39 execution trace 触发面（打包）[②③④+①非内联面 FIXED 2026-11-05；精化项收口 2026-11-29；摘除残留+括号豁免统一 FIXED 2026-11-30；字节码站点事件缺口 OPEN]
+### D-39 execution trace 触发面（打包）[②③④+①非内联面 FIXED 2026-11-05；精化项收口 2026-11-29；摘除残留+括号豁免统一 FIXED 2026-11-30；字节码站点事件缺口 FIXED 2026-11-30（traceev 批）]
 - **Tcl 8.6**：① enter/leave 覆盖一切命令（内建/apply/namespace eval）；
   ② leave 在 body 以 return 结束也触发（`foo 0 1 leave`）；③ 回调
   出错替换命令结果且保留记录；④ enterstep/leavestep 覆盖栈上所有被
@@ -1860,17 +1860,65 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
     dispatch_counts_level）豁免 eval/uplevel，两口径不对称（review
     m1）。统一走 `dispatch_counts_level` 后：trace 态 eval 链 249→333
     （oracle 499，方向保守）、base 997（oracle 999）。
-  - **字节码分派站点事件缺口 [OPEN，新定谳]**：trace 态编译（Tier1
-    全分派形）下，字节码 VM 的 dispatch 站点（vm_exec
-    dispatch_call/dispatch_values 臂）**不触发 enter/leave 事件**
-    （F2 设计注「每条命令经 dispatch 站点照发事件」——实现缺位）。
-    实证：`trace add execution eval enterstep {cb}` + eval 链递归，
-    oracle fired=1494（eval 面每层 3 步），rtcl fired=0。事件层缺口
-    与 oracle 的「被追踪命令脚本内每步」enterstep 语义（内建命令
-    eval 的脚本即实参）需同一批次收口——挂 D-39① 精化项重开段，
-    钉形暂不入 probes（面发散）。
-- **严重度**：主体已关闭（幻影触发面为 oracle 侧 bug 形状，归档；
-  字节码站点事件缺口 OPEN 在案）。
+  - **字节码分派站点事件缺口 [FIXED 2026-11-30，traceev 批]**：trace
+    态编译（Tier1 全分派形）下，字节码 VM 的 dispatch 站点的 step 事件
+    面缺位。定谳复核（p1–p15 oracle 矩阵）后真根因有二，皆已修：
+    ① **被追踪 builtin 不入 step 栈**——`exec_step_stack` 只有 proc 面
+    （call_proc）推入，builtin（eval/catch/while/for/apply/uplevel…）
+    在册也不推 → 「trace add execution eval enterstep」+ eval 链递归
+    fired=0（oracle 1494）。修：`invoke_builtin_traced`（树走查与字节
+    码分派的共用括号面）在键在册且含 step op 记录时推入
+    `exec_step_stack`、命令结束弹出（leave 先弹后发与 proc 面同形）；
+    动态范围（脚本实参、if/while 体、proc 体、括号词）内的每条命令
+    分派经 `exec_step_begin/end` 照发本键 enterstep/leavestep。
+    ② **同键多帧未去重**——递归 traced proc / 嵌套 traced eval 使
+    `exec_step_stack` 同键叠多帧，旧形按帧倍发（oracle `r 2` 递归
+    fired=10，rtcl=18）。oracle 实测（p10/p11/p15）：enterstep/
+    leavestep **每步每键一批**（键序 = 栈内首现序，跨键跨批不变）。
+    修：`exec_step_begin` 快照同键去重（首现保留）。F2 设计注
+    （vm_exec bytecode_applicable「每条命令经 dispatch 站点照发事件」）
+    本批成立；enter/leave 面经 invoke_builtin_traced 原已通（p7 双端
+    逐字节一致，未动）。
+  - **oracle 触发矩阵（2026-11-30 tclsh9.1 实测钉形，p1–p15）**：
+    - **enterstep/leavestep 语义** = 被追踪命令**动态范围**内每条命令
+      一步：eval/catch/uplevel 的脚本实参内每命令（p1/p5）、if 体与
+      while 体嵌套命令（p2——`eval {if 1 {set q 5; set w 6}}` 3 步：
+      if 自身 + 两 set）、proc 体命令跨 proc 边界延拓（p3——
+      `eval {p}` 发 p 体命令）、括号词内命令（p10——`r [expr …]` 的
+      expr 步）、for 的 start/body/next 脚本命令各迭代一步（条件不发，
+      p12）、while 体命令每迭代一步（条件不发，p6）、apply 体命令
+      （p12）、namespace eval 体命令（p5）。被追踪命令**自身调用**不
+      发 step 事件（step 是「步」不是「调用」）；enter/leave 才是每
+      调用一次（p7、p13：内层 eval 既作外层步发 enterstep、又作调用
+      发 enter，序 = enterstep 先、enter 后）。范围外命令不发（p4
+      顶层步 0）。`error boom` 步照发 enterstep（p5）、leavestep 带
+      code=1/result=msg（p8）；break 步 code=3 空 result、return 命令
+      步 code=2 result=返回值（p8）。leavestep 实参形 =
+      (cmdtext, code, result, op)（p8b 原始实参钉死）。
+    - **去重**（p10/p11/p15）：同键多帧每步一批；批序 = 栈首现序
+      （最外层先），leavestep 反序 + 链式进位跨批跨键不变（p9：foo
+      含 traced eval，E-ent 在 F-ent 后、E-leave 在 F-leave 先，E 的
+      回调返回喂 F 的 result 实参）。
+    - **同键多记录**：enter/enterstep 最新先、leave/leavestep 注册序
+      最旧先（⑤）在 builtin 面同形（p14：eval 双 leavestep A B，
+      B 见 A 的返回值作 result 实参）。
+  - **归档子面 [OPEN，定性]**：① **ensemble 命令步的双发 + 改写形**
+    ——oracle 9.1 的 string/namespace/dict/chan/file/info 等 ensemble
+    命令作 traced-eval 步时**双发**（cmdtext = `::tcl::string::toupper
+    ab` 解析形在前、原词形在后，p14 一命令两对事件）且 `trace add
+    execution ::namespace enterstep` 的 cmdtext 为
+    `::tcl::namespace::eval …`（p5）。rtcl 的 ensemble 族内建为原生
+    实现，单发原词形。复刻 = ensemble 族改 proc 承载的 ensemble 分派
+    （语义改造，不入本批）。重开条件：corpus 出现 ensemble 命令步
+    字节级需求，或 ensemble 族迁 proc 承载。② 幻影触发面（2026-11-29
+    归档段）维持剪除。
+  - 钉形：judge/probes/exec_trace_chain.tcl（既有链序）+
+    judge/probes/traceev_*.tcl（本批 4 件：builtin 分派事件、eval
+    步事件与动态范围、递归/嵌套去重、catch/while/apply 面与既有链序
+    共存）。trd5 形（深度 10000）oracle/rtcl 深度不同（d=498/333，
+    资源界——摘除后双端回 base 999/997），钉形取小深度逐字节。
+- **严重度**：主体已关闭（幻影触发面与 ensemble 步双发/改写形为
+  oracle 侧形状/ensemble 承载差异，归档在案）。
 
 ### TclOO 面（oo.allium + specs/oo-deep.probes；2026-11-03 蒸馏轮）
 

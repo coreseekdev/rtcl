@@ -1815,6 +1815,58 @@ impl Value {
         self.bits.get() == other.bits.get()
     }
 
+    /// 独占字符串 → `Rc<str>` 移交（元素键面：tcl 的 objv 零拷贝共享
+    /// 形——键表保留计算所得对象本身，不再复制渲染一遍）。
+    ///
+    /// 值持**唯一堆串**（堆箱 rc==1、rep None、字节已物化且落在堆缓冲
+    /// ——长度超内联上限，即「无内联表示」）时：字节缓冲整体取出
+    /// （`OnceCell::take`——堆缓冲按 `SmallVec::into_vec` 移交，无二次
+    /// 拷贝），转 `Rc::from(String)`；值的旧箱随 `self` 落空壳回收，
+    /// 死串不滞留。其余形态（立即数、共享箱、非串 rep、内联短串——
+    /// 字节嵌在 ValueInner 箱体里，没有可移动的堆分配）回退
+    /// `Rc::from(as_str())` 拷贝。
+    ///
+    /// std 约束（诚实注）：`Rc<str>` 的引用计数头部必须前缀于字节，
+    /// stable 没有裸缓冲采纳入口（`From<String> for Rc<str>` 文档明言
+    /// copies）——「移交」省掉的是中间串的滞留（值侧缓冲即时归还），
+    /// RcBox 那一次分配与字节拷贝两形态都在。短键（≤23 字节——脚本
+    /// 元素键的主形态）恒走拷贝回退；键侧分配的真收口在 vararena 的
+    /// 键比较/索引实现（`land_element_kv` 单探测直落 + `key_eq` 内联
+    /// 比较 + 槽哈希缓存），见 interp/vararena.rs。
+    pub fn into_key_rc(self) -> Rc<str> {
+        // 堆箱、独占、平串、字节已物化在堆缓冲才谈得上「移交」。
+        if !self.is_imm() && !self.is_unset() {
+            let p = self.heap_ptr();
+            let handover_ok = unsafe {
+                let inner = &mut *p;
+                inner.rc.get() == 1
+                    && matches!(inner.rep, InternalRep::None)
+                    && inner.string.bytes.get().is_some_and(|b| {
+                        b.spilled() && core::str::from_utf8(b).is_ok()
+                    })
+            };
+            if handover_ok {
+                unsafe {
+                    let inner = &mut *p;
+                    // 堆缓冲整体取走（spilled 形 `into_vec` 归还同一份
+                    // 分配，无二次拷贝；`String::from_utf8` 直接收编
+                    // Vec 所有权）；UTF-8 已在上面验过（同一独占缓冲，
+                    // 中间无写入点），Err 臂不可达——lossy 兜底恒正确。
+                    // 取走后 `self` 的 Drop 照常回收箱体（rep None +
+                    // 空字节，零负担）。
+                    let buf = inner.string.bytes.take().expect("checked spilled");
+                    return match String::from_utf8(buf.into_vec()) {
+                        Ok(s) => Rc::from(s),
+                        Err(e) => {
+                            Rc::from(String::from_utf8_lossy(e.as_bytes()).into_owned())
+                        }
+                    };
+                }
+            }
+        }
+        Rc::from(self.as_str())
+    }
+
     /// Parse or return a dict as an owned DictMap.
     pub fn as_dict(&self) -> Option<DictMap> {
         if self.is_imm() {
@@ -2803,6 +2855,31 @@ mod tests {
     fn test_value_from_str() {
         let v = Value::from_str("hello");
         assert_eq!(v.as_str(), "hello");
+    }
+
+    #[test]
+    fn test_into_key_rc_handover_and_fallback() {
+        // 长键（>内联上限）：独占堆串 → 缓冲整体转手为 Rc<str>。
+        let long = "k".repeat(64);
+        let v = Value::from_string(long.clone());
+        let k = v.into_key_rc();
+        assert_eq!(&*k, long.as_str());
+        assert_eq!(std::rc::Rc::strong_count(&k), 1);
+
+        // 短键（内联字节，无可移缓冲）：回退拷贝形，语义同值。
+        let v = Value::from_str("k3");
+        assert_eq!(&*v.into_key_rc(), "k3");
+
+        // 共享箱（rc>1）：拷贝回退，原值不受影响。
+        let v = Value::from_str("shared");
+        let w = v.clone();
+        let k = v.into_key_rc();
+        assert_eq!(&*k, "shared");
+        assert_eq!(w.as_str(), "shared");
+
+        // 非串 rep（整数堆箱）：拷贝回退，按字符串形态。
+        let v = Value::from_int(123456);
+        assert_eq!(&*v.into_key_rc(), "123456");
     }
 
     #[test]

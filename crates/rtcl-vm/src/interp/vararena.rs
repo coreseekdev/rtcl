@@ -394,6 +394,12 @@ struct Slot {
     next: u32,
     /// 插入序向量中的位置（删除时置洞标记用）。
     order_pos: u32,
+    /// 键的**全宽**哈希（`hash_of` 的 finish 原值，桶号 = hash 掩低位）。
+    /// 入槽时算一次存档；倍增重挂/摘链免重哈希（大表构造面 rehash_to
+    /// 的逐键 Fx 重算退役——exists-80k 剖析 ~4.9% cycles）。
+    /// embedded 后备不用。
+    #[cfg(not(feature = "embedded"))]
+    hash: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -716,6 +722,29 @@ impl VarTable {
         false
     }
 
+    /// 元素条目落地（键整值形——`array set` 批径单探测直落）：键以
+    /// [`Value`] 整值进入（批内 move 消费——免逐对克隆），探测借用
+    /// 其字节；其余语义与 [`Self::land_element`] 逐字同（覆盖写零分
+    /// 配；新建 history 入档 + 按触发形压缩）。
+    ///
+    /// history 入档与 land_element 同构——**共享槽键 Rc**（引计克隆，
+    /// 零新增分配）。注：不走 [`Value::into_key_rc`]——槽键已由
+    /// land_value_str 新键臂物化，移交/拷贝形都会二次分配（std `Rc<str>`
+    /// 头部前缀于字节，stable 无裸缓冲采纳入口；短键的内联字节本就无
+    /// 缓冲可移）——键 Rc 单物化的真移交归 alloc_slot 收编形，挂账
+    /// key-adopt（需自定义键 Rc 或 Value 型键槽，见 Value::into_key_rc
+    /// 的诚实注）。
+    pub(crate) fn land_element_kv(&mut self, key: Value, v: Value) -> bool {
+        if let Some(sidx) = self.land_value_str(key.as_str(), v) {
+            if let Some(k) = self.slots[sidx as usize].key.clone() {
+                self.history.push(k);
+            }
+            self.history_compact();
+            return true;
+        }
+        false
+    }
+
     /// 元素键入档（元素表专属；新键才推——调用方在元素新建位点调
     /// 用），超限压缩（活性过滤 + 末次出现保留——共享日志压缩同形，
     /// 桶轨迹统计面的边界行为与旧日志重放一致）。
@@ -765,7 +794,7 @@ impl VarTable {
         let mut idx = self.buckets[bucket_of(key, self.buckets.len())];
         while idx != NO_SLOT {
             let slot = &self.slots[idx as usize];
-            if slot.key.as_deref() == Some(key) {
+            if slot.key.as_deref().is_some_and(|k| key_eq(k, key)) {
                 return Some(idx);
             }
             idx = slot.next;
@@ -802,10 +831,15 @@ impl VarTable {
     pub(crate) fn insert(&mut self, key: Rc<str>, var: Var) -> VarRef {
         #[cfg(not(feature = "embedded"))]
         {
-            let bidx = bucket_of(&key, self.buckets.len());
+            let h = hash_of(&key);
+            let bidx = h as usize & (self.buckets.len() - 1);
             let mut idx = self.buckets[bidx];
             while idx != NO_SLOT {
-                if self.slots[idx as usize].key.as_deref() == Some(&*key) {
+                if self.slots[idx as usize]
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| key_eq(k, &key))
+                {
                     let new_is_array = var.is_array();
                     let was_array = {
                         let slot = &mut self.slots[idx as usize];
@@ -839,7 +873,7 @@ impl VarTable {
                 }
                 idx = self.slots[idx as usize].next;
             }
-            let sidx = self.alloc_slot(key.clone(), bidx);
+            let sidx = self.alloc_slot(key.clone(), h);
             let is_array = {
                 let slot = &mut self.slots[sidx as usize];
                 slot.var = Some(var);
@@ -972,10 +1006,15 @@ impl VarTable {
     pub(crate) fn land_value(&mut self, key: String, v: Value) -> (VarRef, bool) {
         #[cfg(not(feature = "embedded"))]
         {
-            let bidx = bucket_of(&key, self.buckets.len());
+            let h = hash_of(&key);
+            let bidx = h as usize & (self.buckets.len() - 1);
             let mut idx = self.buckets[bidx];
             while idx != NO_SLOT {
-                if self.slots[idx as usize].key.as_deref() == Some(key.as_str()) {
+                if self.slots[idx as usize]
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| key_eq(k, &key))
+                {
                     let sidx = idx;
                     let (was_valued, flags, elem_count) = {
                         let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
@@ -983,13 +1022,15 @@ impl VarTable {
                     };
                     // 有值覆写快径（t7 剖析：land_value 4.9% + 整 Var
                     // 重建/搬运）：无 trace/link 时原地覆值——flags/
-                    // elements/traces 本就挂在位，不重建不搬移。原全量
+                    // elements/traces 本就挂在位，不重建不搬移，ARRAY
+                    // 位不动 → 子表配对不变式（is_array ⟺ elements
+                    // 在席）不受值覆写影响，sync_elements 可证空转，免
+                    // 调（批径覆写 80k 对白付的逐对双读退役）。原全量
                     // 重建臂保留给 trace/link 臂（值落地接管语义同前）。
                     if was_valued {
                         let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
                         if var.traces.is_none() && var.link.is_none() {
                             var.value = v;
-                            self.sync_elements(sidx);
                             return (self.ref_of(sidx), false);
                         }
                     }
@@ -1030,7 +1071,7 @@ impl VarTable {
                 }
                 idx = self.slots[idx as usize].next;
             }
-            let sidx = self.alloc_slot(Rc::from(key), bidx);
+            let sidx = self.alloc_slot(Rc::from(key), h);
             self.slots[sidx as usize].var = Some(Var::with_value(v));
             self.sync_elements(sidx);
             self.order.push(sidx);
@@ -1065,21 +1106,28 @@ impl VarTable {
     pub(crate) fn land_value_str(&mut self, key: &str, v: Value) -> Option<u32> {
         #[cfg(not(feature = "embedded"))]
         {
-            let bidx = bucket_of(key, self.buckets.len());
+            let h = hash_of(key);
+            let bidx = h as usize & (self.buckets.len() - 1);
             let mut idx = self.buckets[bidx];
             while idx != NO_SLOT {
-                if self.slots[idx as usize].key.as_deref() == Some(key) {
+                if self.slots[idx as usize]
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| key_eq(k, key))
+                {
                     let sidx = idx;
                     let (was_valued, flags, elem_count) = {
                         let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
                         (var.has_value(), var.flags, var.elem_count)
                     };
-                    // 有值覆写快径（同 land_value）：无 trace/link 原地覆值。
+                    // 有值覆写快径（同 land_value）：无 trace/link 原地
+                    // 覆值——ARRAY 位不动 → 子表配对不变式不受值覆写影
+                    // 响，sync_elements 可证空转免调（批径覆写逐对白付
+                    // 的双读退役）。
                     if was_valued {
                         let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
                         if var.traces.is_none() && var.link.is_none() {
                             var.value = v;
-                            self.sync_elements(sidx);
                             return None;
                         }
                     }
@@ -1117,7 +1165,7 @@ impl VarTable {
                 }
                 idx = self.slots[idx as usize].next;
             }
-            let sidx = self.alloc_slot(Rc::from(key), bidx);
+            let sidx = self.alloc_slot(Rc::from(key), h);
             self.slots[sidx as usize].var = Some(Var::with_value(v));
             self.sync_elements(sidx);
             self.order.push(sidx);
@@ -1328,15 +1376,18 @@ impl VarTable {
 
     // -- 内部维护 ------------------------------------------------------------
 
-    /// 分配槽（复用空洞或追加；键入槽、桶链接入）。
+    /// 分配槽（复用空洞或追加；键入槽、桶链接入）。`hash` = 键的全宽
+    /// 哈希（调用点的探测已算过——存档免重算，重挂/摘链复用）。
     #[cfg(not(feature = "embedded"))]
-    fn alloc_slot(&mut self, key: Rc<str>, bidx: usize) -> u32 {
+    fn alloc_slot(&mut self, key: Rc<str>, hash: u64) -> u32 {
+        let bidx = hash as usize & (self.buckets.len() - 1);
         let next = self.buckets[bidx];
         match self.free.pop() {
             Some(sidx) => {
                 let slot = &mut self.slots[sidx as usize];
                 slot.key = Some(key);
                 slot.next = next;
+                slot.hash = hash;
                 self.buckets[bidx] = sidx;
                 sidx
             }
@@ -1348,6 +1399,7 @@ impl VarTable {
                     var: None,
                     next,
                     order_pos: NO_SLOT,
+                    hash,
                 });
                 self.buckets[bidx] = sidx;
                 sidx
@@ -1377,11 +1429,11 @@ impl VarTable {
         }
     }
 
-    /// 桶链摘除（remove 前置）。
+    /// 桶链摘除（remove 前置）。桶号取槽存的**全宽哈希**（入槽已算
+    /// ——免重哈希；槽位兼作索引面，见 [`Slot::hash`]）。
     #[cfg(not(feature = "embedded"))]
     fn unlink_from_bucket(&mut self, sidx: u32) {
-        let key = self.slots[sidx as usize].key.clone().expect("live slot");
-        let bidx = bucket_of(&key, self.buckets.len());
+        let bidx = self.slots[sidx as usize].hash as usize & (self.buckets.len() - 1);
         let mut cur = self.buckets[bidx];
         let mut prev: u32 = NO_SLOT;
         while cur != NO_SLOT {
@@ -1438,15 +1490,16 @@ impl VarTable {
     }
 
     /// 桶表重建到 new_len（槽不搬移；链头插按槽下标升序——确定性，
-    /// 与 maybe_grow_buckets 同形）。
+    /// 与 maybe_grow_buckets 同形）。桶号取槽存的**全宽哈希**掩低位
+    /// （入槽已算——逐键重哈希退役）。
     #[cfg(not(feature = "embedded"))]
     fn rehash_to(&mut self, new_len: usize) {
         self.buckets = vec![NO_SLOT; new_len];
         for i in 0..self.slots.len() {
-            let b = match self.slots[i].key.as_deref() {
-                Some(k) => bucket_of(k, new_len),
-                None => continue,
-            };
+            if self.slots[i].key.is_none() {
+                continue; // 洞不在链上（remove 时已摘）。
+            }
+            let b = self.slots[i].hash as usize & (new_len - 1);
             let head = self.buckets[b];
             self.slots[i].next = head;
             self.buckets[b] = i as u32;
@@ -1481,9 +1534,43 @@ impl VarTable {
 /// 重放），故哈希质量只影响探测长度。
 #[cfg(not(feature = "embedded"))]
 fn bucket_of(key: &str, n_buckets: usize) -> usize {
+    hash_of(key) as usize & (n_buckets - 1)
+}
+
+/// 键的**全宽**哈希（桶号 = 掩低位；全值入槽存档——重挂/摘链免重算，
+/// 见 [`Slot::hash`]）。
+#[cfg(not(feature = "embedded"))]
+#[inline]
+fn hash_of(key: &str) -> u64 {
     let mut h = VarHasher::default();
     h.write(key.as_bytes());
-    (h.finish() & (n_buckets as u64 - 1)) as usize
+    h.finish()
+}
+
+/// 键相等（探测链逐节点比较）。`str == str` 对任意长度都外调 libc
+/// memcmp——脚本元素键多在个位数字节，调用开销大于比较本体（T7
+/// exists/write 剖析：__memcmp_evex_movbe ~10% cycles，逐元素 3-5
+/// 发）。≤8 字节内联比较（两个定宽 u32 字拍，越界位恒 0——全展开
+/// 无循环无外调），长键回退原生比较。
+#[inline]
+fn key_eq(a: &str, b: &str) -> bool {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let n = x.len();
+    if n != y.len() {
+        return false;
+    }
+    if n <= 8 {
+        let w = |s: &[u8], i: usize| -> u32 {
+            let b0 = if i < s.len() { s[i] } else { 0 };
+            let b1 = if i + 1 < s.len() { s[i + 1] } else { 0 };
+            let b2 = if i + 2 < s.len() { s[i + 2] } else { 0 };
+            let b3 = if i + 3 < s.len() { s[i + 3] } else { 0 };
+            u32::from_le_bytes([b0, b1, b2, b3])
+        };
+        w(x, 0) == w(y, 0) && w(x, 4) == w(y, 4)
+    } else {
+        x == y
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -3475,3 +3475,20 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
   f2/f4 绿。
 - **门禁基建**：probe-baseline.txt 逐名对比门（probes-with-baseline.sh
   ——rc=1 不判失败，新增 DIFF 名才判；第三次实证的流程加固落地）。
+
+## CLI 栈线程退役——OS 默认栈迁移（perf/wave2 @ 本批，2026-11-30，主会话）
+
+- **变更**：rtcl-cli 移除 C39 时代的 64MB 特设栈线程，解释器工作在
+  调用线程（OS 默认 8MB 主线程栈）。设线程理由（树走查 eval_command/
+  dispatch 链 ~8-17KB/层 × 1000 层）随步骤 6e 树执行器删除失效——
+  单引擎后各重入面实测 458–970B/层 × limit 1000 ≈ 0.5–1MB（五面成
+  本表 ARCH-DEPTH-ACCOUNTING §2），OS 默认栈余量充足。
+- **量规预算校准**：CLI 主线程 set_stack_budget(6MB)（8MB − 2MB 余
+  量）；Interp 默认 1MB（嵌入宿主未知线程安全值，setter 文档在案）。
+- **复合面验证**：b01/b02（::unknown + namespace eval + uplevel 复
+  合链 ~3–6KB/层）在 6MB 预算内由量规 catchable 截停（非 abort）✓。
+- **门禁**：crash-gate 130/130、judge 95/95、probes 名单 = 基线（逐
+  字节）、sweep 0、quick 11 rc=0（probes 基线门生效——rc=1 噪音消
+  失）、workspace rc=0、f2/f3/f4/f5/f6 全绿。
+- **嵌入语义**：脚本引擎构造即用，无需宿主特设大栈线程——wasm/嵌入
+  部署形态回归本位。宿主已知栈尺寸时可经 set_stack_budget 校准。

@@ -54,11 +54,12 @@ impl std::ops::DerefMut for Session {
 }
 
 fn new_interp() -> Session {
-    // 步骤 6 后置：解释器跑在 64MB 栈线程上（C39），原生栈量规预算
-    // 按承载线程设定 56MB（留 8MB 余量）——量规在层数门前保护复合
-    // 重入链的原生栈（ARCH-DEPTH-ACCOUNTING §4.1）。
+    // 原生栈量规预算按承载线程设定：OS 默认主线程栈 8MB → 预算 6MB
+    //（留 2MB 余量）——复合重入链（::unknown + namespace eval +
+    // uplevel，~3–6KB/层实测）的栈防线（ARCH-DEPTH-ACCOUNTING §4.1）。
+    // 嵌入宿主在未知栈尺寸的线程上构造时保持默认 1MB。
     let mut interp = Interp::new();
-    interp.set_stack_budget(56 * 1024 * 1024);
+    interp.set_stack_budget(6 * 1024 * 1024);
     #[cfg(feature = "net")]
     {
         rtcl_native::net::install(&mut interp);
@@ -106,30 +107,25 @@ fn main() {
         rtcl_core::interp::set_bytecode_disabled(true);
     }
 
-    // 解释器跑在 64MB 栈线程上（C39）：树走查引擎每层 Rust 栈
-    // ~8-17KB（eval_command/dispatch 链），主线程默认 8MB 只够 ~500 层
-    // 循环体递归——9.1 的递归上限语义（1000 层）需要 8MB+ 的树走查栈。
-    // 递归上限仍由 max_call_depth 把守（wasm 150 / 本机 1000，实测校准
-    // 不变）；线程栈是物理供给，不是限制机制。栈页懒分配，浅运行
-    // RSS 不变。
-    let result = std::thread::Builder::new()
-        .stack_size(64 * 1024 * 1024)
-        .spawn(move || {
-            if let Some(ref file) = args.file {
-                run_file(file, args.quiet).map(|()| 0)
-            } else if let Some(ref cmd) = args.command {
-                run_command(cmd, args.quiet).map(|()| 0)
-            } else if args.interactive {
-                run_repl(args.quiet)
-            } else {
-                // Default: show help
-                print_help();
-                Ok(0)
-            }
-        })
-        .expect("spawn interpreter thread")
-        .join()
-        .unwrap_or_else(|_| Ok(1));
+    // 解释器工作在调用线程（OS 默认栈——嵌入脚本引擎同语义）。C39
+    // 时代的 64MB 特设栈线程随树走查执行器（步骤 6e）退役：单引擎后
+    // 各重入面实测 458–970B/层 × limit 1000 ≈ 0.5–1MB，OS 默认 8MB
+    // 主线程栈余量充足；复合重入链的原生栈防线由栈量规承担
+    //（ARCH-DEPTH-ACCOUNTING §4.1，预算 6MB = 8MB − 2MB 余量）。
+    let moved_args = args;
+    let result = (|| {
+        if let Some(ref file) = moved_args.file {
+            run_file(file, moved_args.quiet).map(|()| 0)
+        } else if let Some(ref cmd) = moved_args.command {
+            run_command(cmd, moved_args.quiet).map(|()| 0)
+        } else if moved_args.interactive {
+            run_repl(moved_args.quiet)
+        } else {
+            // Default: show help
+            print_help();
+            Ok(0)
+        }
+    })();
 
     match result {
         Ok(0) => {}

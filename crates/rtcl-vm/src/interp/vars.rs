@@ -2437,30 +2437,20 @@ impl Interp {
                         // 用活着不能调 &mut self——挪出 if let）。
                         if let Some(host) = frame.vt.get_mut(array_name) {
                             if host.is_array() {
-                                let new = match host
+                                // 元素喉单探测直落（有值覆写原位 / 无格与
+                                // 占位格 land 新建——get_mut 预探测的那趟
+                                // 链走与 land_element 内部重合，新建面免
+                                // 双走链；键为名字的下标切片，无整值可移
+                                // 交，照走 &str 形）。占位上值 = 新建序位，
+                                // 同 land_value_str 语义。
+                                let new = host
                                     .elements
                                     .as_deref_mut()
-                                    .and_then(|t| t.get_mut(index))
-                                {
-                                    Some(cell) if cell.has_value() => {
-                                        cell.value = value.clone();
-                                        false
-                                    }
-                                    _ => {
-                                        // miss（无格/占位格）：land_element
-                                        // 落新（占位上值 = 新建序位，同
-                                        // land_value_str 语义）。
-                                        let new = host
-                                            .elements
-                                            .as_deref_mut()
-                                            .map(|t| t.land_element(index, value.clone()))
-                                            .unwrap_or(false);
-                                        if new {
-                                            host.elem_count += 1;
-                                        }
-                                        new
-                                    }
-                                };
+                                    .map(|t| t.land_element(index, value.clone()))
+                                    .unwrap_or(false);
+                                if new {
+                                    host.elem_count += 1;
+                                }
                                 new_elem = new;
                                 wrote = true;
                             }
@@ -2479,31 +2469,16 @@ impl Interp {
                     let outcome =
                         match self.var_arena.root_mut().get_mut(array_name) {
                             Some(host) if host.is_array() => {
-                                let new = match host
+                                // 元素喉单探测直落（帧域孪生臂同形——有值
+                                // 覆写原位 / 无格与占位格 land 新建，新建
+                                // 面免 get_mut 预探测的双走链）。
+                                let new = host
                                     .elements
                                     .as_deref_mut()
-                                    .and_then(|t| t.get_mut(index))
-                                {
-                                    Some(cell) if cell.has_value() => {
-                                        cell.value = value.clone();
-                                        false
-                                    }
-                                    _ => {
-                                        // miss（无格/占位格）：land_element
-                                        // 落新（占位上值 = 新建序位，同
-                                        // land_value_str 语义）。
-                                        let new = host
-                                            .elements
-                                            .as_deref_mut()
-                                            .map(|t| t.land_element(index, value.clone()))
-                                            .unwrap_or(false);
-                                        if new {
-                                            host.elem_count += 1;
-                                        }
-                                        new
-                                    }
-                                };
+                                    .map(|t| t.land_element(index, value.clone()))
+                                    .unwrap_or(false);
                                 if new {
+                                    host.elem_count += 1;
                                     new_elem_scope_global = true;
                                 }
                                 true
@@ -2733,7 +2708,12 @@ impl Interp {
     ///
     /// 返回 Ok(true)=批量完成；Ok(false)=回逐对慢径；Err=前置错误。
     /// `env` 数组整批回逐对（env 同步逐对语义原样）。
-    pub(crate) fn array_set_batch(&mut self, array_name: &str, pairs: &[Value]) -> Result<bool> {
+    ///
+    /// `pairs: &mut [Value]`：批内键/值对以**移交**消费（键 Value 经
+    /// [`Value::into_key_rc`] 移交给新键槽——tcl objv 语义：表保留计
+    /// 算所得对象；消费位以 unset 占位回填，调用方在 Ok(false) 回逐对
+    /// 时不会再读它们——Ok(false) 只在任何批内消费前返回）。
+    pub(crate) fn array_set_batch(&mut self, array_name: &str, pairs: &mut [Value]) -> Result<bool> {
         if pairs.is_empty() || array_name == "env" || has_ns_sep(array_name) {
             return Ok(false);
         }
@@ -2808,52 +2788,21 @@ impl Interp {
             t.reserve_buckets(pairs.len() / 2);
         }
         let mut any_new = false;
-        // 空表直落快径（新建数组批 = 全新键——get_mut 预探测的那趟
-        // 链走与 land_element 内部重合，省一半哈希链）；首批落地后
-        // live > 0，批内重复键自然回落探测臂（覆盖语义不变）。
-        let mut table_empty = host
-            .elements
-            .as_deref()
-            .map(|t| t.is_empty())
-            .unwrap_or(false);
-        for pair in pairs.chunks_exact(2) {
-            let (k, v) = (&pair[0], &pair[1]);
-            let new = if table_empty {
-                let new = host
-                    .elements
-                    .as_deref_mut()
-                    .map(|t| t.land_element(k.as_str(), v.clone()))
-                    .unwrap_or(false);
-                if new {
-                    host.elem_count += 1;
-                    table_empty = false;
-                }
-                new
-            } else {
-                match host
-                    .elements
-                    .as_deref_mut()
-                    .and_then(|t| t.get_mut(k.as_str()))
-                {
-                    Some(cell) if cell.has_value() => {
-                        cell.value = v.clone();
-                        false
-                    }
-                    _ => {
-                        // miss（无格/占位格）：land_element 落新（占位上值
-                        // = 新建序位，同逐对快径语义——插入序 = 对序）。
-                        let new = host
-                            .elements
-                            .as_deref_mut()
-                            .map(|t| t.land_element(k.as_str(), v.clone()))
-                            .unwrap_or(false);
-                        if new {
-                            host.elem_count += 1;
-                        }
-                        new
-                    }
-                }
-            };
+        // 键整值移交直落（键散值→key 元素喉单探测——get_mut 预探测的
+        // 那趟链走与 land_element 内部重合，新建/占位面免双走链；键
+        // Value 移交新键槽，覆盖面旧值原位覆写）。占位格上值 = 新建
+        // 序位，与逐对快径语义逐字同（插入序 = 对序）。
+        for pair in pairs.chunks_exact_mut(2) {
+            let k = std::mem::replace(&mut pair[0], Value::unset());
+            let v = std::mem::replace(&mut pair[1], Value::unset());
+            let new = host
+                .elements
+                .as_deref_mut()
+                .map(|t| t.land_element_kv(k, v))
+                .unwrap_or(false);
+            if new {
+                host.elem_count += 1;
+            }
             any_new |= new;
         }
         if any_new && (!self.array_searches.is_empty() || !self.array_stamps.is_empty()) {

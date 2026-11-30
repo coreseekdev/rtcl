@@ -257,7 +257,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::Generic,
                 ));
             }
-            let list = super::list::strict_list(interp, &args[3])?;
+            let mut list = super::list::strict_list(interp, &args[3])?;
             if !list.len().is_multiple_of(2) {
                 return Err(Error::runtime(
                     "list must have an even number of elements",
@@ -285,11 +285,12 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             // arr-list 批：无 trace 宿主时整批直插（宿主解析上提一次、
             // 桶数预配、元素对直落子表——逐对 format! + 全链 set_var
-            // 退役）；错误形状（ts 槽标量首对报错）批内前置复刻。返回
-            // false（标量宿主/ns 内顶层/env/限定名/const/死链别名）回
-            // 下方逐对慢径，语义原样。
+            // 退役；键整值移交新键槽）；错误形状（ts 槽标量首对报错）
+            // 批内前置复刻。返回 false（标量宿主/ns 内顶层/env/限定名/
+            // const/死链别名）回下方逐对慢径，语义原样——false 只在批
+            // 内消费前返回，list 原样可用。
             if interp.n_trace_hosts == 0 {
-                match interp.array_set_batch(array_name, &list) {
+                match interp.array_set_batch(array_name, &mut list) {
                     Ok(true) => return Ok(Value::empty()),
                     Ok(false) => {}
                     Err(e) => return Err(e),

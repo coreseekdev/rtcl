@@ -457,6 +457,14 @@ impl Interp {
         let cmdtext = Value::from_list(args).as_str().to_string();
         let mut steps: Vec<(String, Vec<u64>)> = Vec::new();
         for key in &self.exec_step_stack {
+            // 同键去重（traceev 批 2026-11-30，oracle 钉形 p10/p11/p15）：
+            // 递归 traced proc / 嵌套 traced eval 使同键在栈上叠多帧，
+            // 每步只发一批——批序 = 栈内首现序（最外层先），leavestep
+            // 端反序 + 链式进位不受影响。旧形按帧倍发（oracle `r 2`
+            // 递归 10 步 vs rtcl 18）。
+            if steps.iter().any(|(k, _)| k == key) {
+                continue;
+            }
             if let Some(v) = self.exec_traces.get(key) {
                 let ids: Vec<u64> = v.iter().map(|t| t.id).collect();
                 if !ids.is_empty() {

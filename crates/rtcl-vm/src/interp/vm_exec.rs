@@ -188,7 +188,10 @@ pub(crate) fn dispatch_counts_level(name: &str) -> bool {
 
 /// May the current call run its body through the bytecode executor?
 /// F2 后执行 trace 不再钉回（trace 态单元按 trace_mode 编译，Tier1
-/// 折叠名一律分派，每条命令经 dispatch 站点照发事件）；F4 后手动关
+/// 折叠名一律分派——traceev 批后事件层成立：step 面 = 分派站点
+/// `dispatch_dynamic` 的 exec_step_begin/end 括号，per-invocation 面 =
+/// dispatch_values → invoke_builtin_traced 的 enter/leave 括号 + 在册
+/// builtin 的 step 栈推入，见 DIVERGENCES.md D-39①）；F4 后手动关
 /// 断不再是钉回面（`vm_diag_mode` 承接为 no-cache/no-fusion 运行方
 /// 式）——本门恒真，保留为「可否字节码」的单一问询点（fallback 白
 /// 名单与 epoch 失配由各消费门自理）。

@@ -4,7 +4,10 @@
 # finder may choose different-but-valid bytes for larger inputs at
 # levels >= 1 — see specs/DIVERGENCES.md, zlib batch).  Shapes the
 # oracle segfaults on (bare [zlib gunzip], bare [zlib crc32]) and the
-# raw-inflate trailing-junk quirk are deliberately absent.
+# raw-inflate trailing-junk quirk are deliberately absent.  2026-11-30:
+# gunzip-nofooter 撤形——oracle 该面错误分类非确定（同输入 6 跑
+# data/stream 3:3 掷硬币，头字节恒定非 mtime），rtcl 恒 stream error
+# 稳定；见 DIVERGENCES zlib 节。
 
 proc hx {s} { binary encode hex $s }
 proc t {label script} {
@@ -120,7 +123,6 @@ t {gunzip-wa} {zlib gunzip zz -buffersize}
 t {gunzip-badopt} {zlib gunzip a b c}
 t {gunzip-badmagic} {zlib gunzip [binary decode hex 1e8b0800000000000003]}
 t {gunzip-badmethod} {zlib gunzip [binary decode hex 1f8b0900000000000003]}
-t {gunzip-nofooter} {zlib gunzip [string range [zlib gzip hello] 0 end-9]}
 t {gunzip-crc-corrupt} {
     set g [zlib gzip hello]
     set last [scan [string index $g end-4] %c]

@@ -2323,3 +2323,11 @@ judge/probes/zlib91.tcl（113 形全绿，rtcl↔oracle 逐字节）。
 性能（102KB 文本，level 6，release）：compress ≈ 420µs（~244MB/s），
 decompress ≈ 120µs（~850MB/s）——毫秒级要求达成。wasm 体积增量见
 提交报告。
+
+**gunzip-nofooter 撤形（2026-11-30，arrstore 合并验收期发现）**：
+无 footer 容器 `zlib gunzip [string range [zlib gzip hello] 0 end-9]`
+的错误分类 oracle **非确定**——同输入 6 跑 `data error`/`stream
+error` 3:3 掷硬币（gzip 头 mtime=0 恒定，非字节差异；tclsh zlib 无
+footer 面的分类不稳定，oracle bug 形状）。rtcl 恒 `stream error |
+TCL ZLIB STREAM` 稳定。探针撤形（zlib91 头注在案），reopen =
+oracle 侧修复后按稳定形重钉。

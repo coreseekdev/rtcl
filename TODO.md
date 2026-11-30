@@ -742,8 +742,11 @@ workspace -j 1）；/tmp tmpfs 清理。
    A/B info_locals 0.993×、fib 0.995×（零回归）；judge 97/97 +
    workspace 1529/0 + 三门真 rc 全绿。勘误注：whole-word 旧测
    ≈6.3KB/层系 sum 门截停的 budget/d 伪影（native 实为 3824B）、probes 基线
-   计时噪声族（m3b 已落地：基线 88→74 稳定集 + 14 名入容忍正则；彻底解 = 探针去计时化，挂账）、zlib push 活通道变换
-   （feature 批归档，reopen=chan transform 基建）、reflected/文件面
+   计时噪声族（m3b 已落地：基线 88→74 稳定集 + 14 名入容忍正则；彻底解 = 探针去计时化，挂账）、~~zlib push 活通道变换~~ 已修（pushchan 批合入：TransformChannel
+   包装 + 引擎缝 + push/pop 六模式，oracle 矩阵 ~70 形逐字节
+   pushchan_* ×5；写侧滞留/楔死态/粘滞错误/fconfigure checksum 向
+   全钉；红线无变换热径 ins +0.15%≤1%（主会话复测 read-50k
+   0.97-1.005×）；已知限制七项 DIVERGENCES 归档）、reflected/文件面
    就绪触发（sockev 批归档，注入缝 poll_readiness/watch_fds）：
    socket -async 完整语义 + ::tcl::zlib 全族已于 2026-11-30 合入
    主线（feature 两批，QUICK/PROBES/REST 全绿）——原「socket -async

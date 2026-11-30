@@ -709,7 +709,15 @@ workspace -j 1）；/tmp tmpfs 清理。
    环境尺寸漂移（RTCL_M4_DBG 串长即改栈基址 → d 971/959/956）——
    env 依赖故不可钉形。对齐 = concat 词求值帧减重（subst 路径，
    侵入面大挂账）或纯字面量+括号词折叠为 EvalScript 同形（编译器
-   侧，待评估）、probes 基线
+   侧，待评估）——**已修（task/frame 批 2026-11-30 合入）**：帧链
+   取证（gdb rbp 走查）定位 eval_impl 1552B 巨帧为链上大头，拆
+   eval_impl_uncached/eval_impl_recompile/exec_unit_restore +
+   dispatch_values_body 拆探针/解析 + call_proc 冷助手四件——
+   concat 形驻留链 6528→4208B/层、可达深度 966→**998 与 whole-word
+   及 oracle 999 对齐**（whole-word native 3824→2896B）；ins
+   A/B info_locals 0.993×、fib 0.995×（零回归）；judge 97/97 +
+   workspace 1529/0 + 三门真 rc 全绿。勘误注：whole-word 旧测
+   ≈6.3KB/层系 sum 门截停的 budget/d 伪影（native 实为 3824B）、probes 基线
    计时噪声族（m3b 已落地：基线 88→74 稳定集 + 14 名入容忍正则；彻底解 = 探针去计时化，挂账）、zlib push 活通道变换
    （feature 批归档，reopen=chan transform 基建）、reflected/文件面
    就绪触发（sockev 批归档，注入缝 poll_readiness/watch_fds）：

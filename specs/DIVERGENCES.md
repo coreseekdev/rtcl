@@ -1845,6 +1845,14 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
     径工件，oracle bug 形状）；维持剪除策略。重开条件：上游修复或
     corpus 出现该形需求。leave/leavestep 回调报错无幻影（双端干净）。
   - 钉形：judge/probes/exec_trace_chain.tcl。
+- **变量 trace handler 错误帧 [OPEN，2026-11-30 arrstore 批三方定谳
+  ——基线既有，非该批回归]**：变量**写** trace 的 handler 报错时，
+  oracle errorInfo 含专帧 `(write trace on "nn")` 且 errorCode =
+  `TCL WRITE VARNAME`；rtcl 帧缺失、ec=NONE（master 与 arrstore
+  改后双形一致，复现 /tmp/nnframe2.tcl 形：proc handler error →
+  `catch {set nn 6}` → info/ec 三方差分）。归 errorInfo 帧坍缩族
+  （内核 review M4 的 D-39 收口面）；对齐时 ec 面一并收（oracle
+  三词形需复核是否含变量名参）。
 - **摘除残留 + 括号豁免统一 [FIXED 2026-11-30，内核 review m2/m1]**：
   - **末条摘除空键残留 [FIXED]**：`trace remove execution`（与
     `trace remove command` 同族）摘走末条记录后**空 Vec 作为键残留**

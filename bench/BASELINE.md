@@ -3492,3 +3492,19 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
   失）、workspace rc=0、f2/f3/f4/f5/f6 全绿。
 - **嵌入语义**：脚本引擎构造即用，无需宿主特设大栈线程——wasm/嵌入
   部署形态回归本位。宿主已知栈尺寸时可经 set_stack_budget 校准。
+
+## 遗留清欠收官——ENOTCONN 文案对齐 + probes 逐名基线门固化（perf/wave2 @ 本批，2026-11-30，主会话）
+
+- **socket ENOTCONN 文案对齐**：errno 107 映射改 strerror(ENOTCONN)
+  原文 `transport endpoint is not connected`（tclsh9.1 async 死路
+  -peername 钉形逐字节一致；旧自定义串 `socket is not connected`
+  退役）。
+- **probes 逐名基线门固化**（第三次实证的流程加固落地）：judge/
+  gates/probe-baseline.txt（LC_ALL=C 排序）+ probes-with-baseline.sh
+  ——rc=1 不判失败，**新增 DIFF 名才判失败**；计时噪声族（objmech/
+  objsec/objtime/objquad/pw/pw2/bnprobe2）容忍名单（sweep 同款）。
+  排序伪差订正：旧 locale 排序曾漏计（74 实为 88）。
+- **6c 子窗口错位闭案**：C1 frames 门顺带解决（p9g/p10 复验一致）
+  ——非独立缺陷，归档改闭案。
+- **D4 审计闭案**：唯一原地写 append_str_in_place 有增量维护；换字
+  节三站点整体换新（结构性不可能漏计数）；debug 自检 4 点在岗。

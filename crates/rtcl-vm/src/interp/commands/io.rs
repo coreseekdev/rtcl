@@ -28,7 +28,9 @@ pub(crate) fn errno_text(code: i32) -> Option<(&'static str, &'static str)> {
         32 => ("broken pipe", "EPIPE"),
         36 => ("file name too long", "ENAMETOOLONG"),
         104 => ("connection reset by peer", "ECONNRESET"),
-        107 => ("socket is not connected", "ENOTCONN"),
+        // ENOTCONN 的 strerror 原文（tclsh 9.1 oracle：async 死路
+        // -peername 钉形 DIVERGENCES 2026-11-15 节）。
+        107 => ("transport endpoint is not connected", "ENOTCONN"),
         110 => ("connection timed out", "ETIMEDOUT"),
         111 => ("connection refused", "ECONNREFUSED"),
         98 => ("address already in use", "EADDRINUSE"),

@@ -22,6 +22,9 @@
 # deterministic (no clock/random) and self-contained.
 set -u
 cd "$(dirname "$0")/.."
+# 引擎窗编码钉定（小件批定谳：C 下 oracle 非 ASCII 输出落 latin1，
+# 与 rtcl 恒 UTF-8 翻语料面——probes 门同款）。
+export LC_ALL=C.utf8
 
 RTCL=./target/release/rtcl
 JITSH=./target/release/jitsh

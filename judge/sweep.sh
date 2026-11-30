@@ -14,6 +14,7 @@
 # polluted every variable-enumeration probe.
 set -u
 cd "$(dirname "$0")/.."
+export LC_ALL=C.utf8  # 引擎窗编码钉定（同 run.sh/probes 门——locale 泄漏防墙）
 RTCL=${RTCL:-./target/release/rtcl}
 diffs=0
 for f in judge/probes/*.tcl; do

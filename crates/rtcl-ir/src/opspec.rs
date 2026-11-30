@@ -296,7 +296,7 @@ static CMP_OPS: [OpIdx; 6] = [
 ];
 
 /// The table — one row per variant, [`ix`] order (= enum declaration order).
-pub static OPS: [OpSpec; 144] = [
+pub static OPS: [OpSpec; 145] = [
     OpSpec {
         name: "PUSH_CONST",
         args: &[a(Opnd::Const16)],
@@ -381,7 +381,7 @@ pub static OPS: [OpSpec; 144] = [
     OpSpec {
         name: "LOAD_VAR",
         args: &[a(Opnd::Const32)],
-        top: OpClass::FlushOnly,
+        top: OpClass::Pure,
         site_open: false,
         emittable: true,
         fused: false,
@@ -390,7 +390,7 @@ pub static OPS: [OpSpec; 144] = [
     OpSpec {
         name: "STORE_VAR",
         args: &[a(Opnd::Const32)],
-        top: OpClass::FlushInvalidate,
+        top: OpClass::Pure,
         site_open: false,
         emittable: true,
         fused: false,
@@ -399,7 +399,7 @@ pub static OPS: [OpSpec; 144] = [
     OpSpec {
         name: "STORE_VAR_POP",
         args: &[a(Opnd::Const16)],
-        top: OpClass::FlushInvalidate,
+        top: OpClass::Pure,
         site_open: false,
         emittable: true,
         fused: false,
@@ -453,7 +453,7 @@ pub static OPS: [OpSpec; 144] = [
     OpSpec {
         name: "INCR_VAR",
         args: &[a(Opnd::Const32), a(Opnd::Imm64)],
-        top: OpClass::FlushInvalidate,
+        top: OpClass::Pure,
         site_open: false,
         emittable: true,
         fused: false,
@@ -462,7 +462,7 @@ pub static OPS: [OpSpec; 144] = [
     OpSpec {
         name: "INCR_VAR_POP",
         args: &[a(Opnd::Const16), a(Opnd::Imm64)],
-        top: OpClass::FlushInvalidate,
+        top: OpClass::Pure,
         site_open: false,
         emittable: true,
         fused: true,
@@ -1371,7 +1371,7 @@ pub static OPS: [OpSpec; 144] = [
     OpSpec {
         name: "FOR_NEXT_INCR_V",
         args: &[a(Opnd::Site32), a(Opnd::Const16), a(Opnd::Imm32), p(Opnd::Target32, "-> ")],
-        top: OpClass::FlushInvalidate,
+        top: OpClass::Pure,
         site_open: true,
         emittable: true,
         fused: true,
@@ -1594,6 +1594,16 @@ pub static OPS: [OpSpec; 144] = [
         fused: false,
         lowers: &[],
     },
+
+    OpSpec {
+        name: "STORE_VAR_STK",
+        args: &[],
+        top: OpClass::FlushInvalidate,
+        site_open: false,
+        emittable: true,
+        fused: false,
+        lowers: &[],
+    },
 ];
 
 pub const OP_COUNT: usize = OPS.len();
@@ -1624,6 +1634,7 @@ pub fn decompose(op: &OpCode) -> (OpIdx, [u64; 5]) {
         OpCode::IncrLocal(a0, a1) => (19, [*a0 as u64, *a1 as u64, 0, 0, 0]),
         OpCode::IncrLocalPop(a0, a1) => (20, [*a0 as u64, *a1 as u64, 0, 0, 0]),
         OpCode::IncrLocalLocal(a0, a1) => (143, [*a0 as u64, *a1 as u64, 0, 0, 0]),
+        OpCode::StoreVarStk => (144, [0, 0, 0, 0, 0]),
         OpCode::AppendVar(a0) => (21, [*a0 as u64, 0, 0, 0, 0]),
         OpCode::UnsetVar(a0) => (22, [*a0 as u64, 0, 0, 0, 0]),
         OpCode::VarExists(a0) => (23, [*a0 as u64, 0, 0, 0, 0]),
@@ -1778,6 +1789,7 @@ pub fn compose(idx: OpIdx, f: &[u64; 5]) -> Option<OpCode> {
         19 => OpCode::IncrLocal(g(0) as u32, g(1) as i64),
         20 => OpCode::IncrLocalPop(g(0) as u16, g(1) as i64),
         143 => OpCode::IncrLocalLocal(g(0) as u32, g(1) as u32),
+        144 => OpCode::StoreVarStk,
         21 => OpCode::AppendVar(g(0) as u16),
         22 => OpCode::UnsetVar(g(0) as u16),
         23 => OpCode::VarExists(g(0) as u16),

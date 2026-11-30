@@ -302,6 +302,13 @@ pub enum OpCode {
     /// 与分派版逐字节同形。自增量（同槽）天然正确：先读后加。
     IncrLocalLocal(u32, u32),
 
+    /// `set <dyn-name> <value>`：双词写形态的运行期名存储——名词与
+    /// 值词栈上取（编译期 arity 已定形），set_var 全语义链（D-36 返回
+    /// 值、trace、isn't-array 错误、env 同步）。编译器只对非 `{*}` 展
+    /// 开词折叠；本 op 自带 FlushInvalidate 边界（动态名可写限定叶——
+    /// 与被替换的 DynCall 分派边界同强）。
+    StoreVarStk,
+
     /// Append TOS to the variable (constant-pool name index).
     /// Pops the append value, pushes the new variable value.
     AppendVar(u16),

@@ -284,7 +284,15 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // (var-1.16/1.17).  Model the link as a bare-name redirect +
             // keep-alive marker (dropped when this `namespace eval`
             // exits).
-            if !raw_name.contains("::") {
+            //
+            // t7 数组批补口：ns 为 :: 时重定向是**恒等映射**
+            // （raw → ::raw 同一变量），链接无任何可观察语义——却会让
+            // ns_transient 非空，全进程名路径快径守卫（with_var_slot/
+            // read_var_scalar_top/set_var 标量臂）永久婉拒。stdlib.tcl
+            // 顶层 `variable auto_execs_arr` 即此形（体帧缺席、永不恢
+            // 复——实测 trans 常驻 1 条，eval 层循环 incr 全价回落
+            // cmd_incr）。恒等重定向不落表。
+            if !raw_name.contains("::") && ns_part.as_ref() != "::" {
                 // 瞬态链接挂 ns_transient（体帧作用域——ns eval 体入口
                 // take/退出恢复），不进 flat_aliases：upvar 的 eval 级
                 // 别名是持久链接（var-3.10），variable 链接随声明体帧

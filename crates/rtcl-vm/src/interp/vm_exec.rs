@@ -19,6 +19,7 @@
 //! harness frame — through the word-error branch (`LoadVar`/`EvalScript`,
 //! honouring `err_from_subst`) or the dispatch branch (everything else).
 
+use super::util::has_ns_sep;
 use super::{CmdSites, Interp, Rc};
 use crate::error::{Error, Result};
 use crate::value::Value;
@@ -1517,6 +1518,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             // ── Variables ───────────────────────────────────────────────
             OpCode::LoadVar(idx) => op_load_var(interp, code, st, *idx),
             OpCode::StoreVar(idx) => op_store_var(interp, code, st, *idx, true),
+            OpCode::StoreVarStk => op_store_var_stk(interp, st),
             OpCode::StoreVarPop(idx) => {
                 op_store_var(interp, code, st, u32::from(*idx), false)
             }
@@ -2073,6 +2075,33 @@ fn op_store_var(
             *st.stack.last_mut().expect("store keeps a value") = r;
         }
     }
+    // Pure 重分类补偿（步 2，t7 数组批）：本 op 现为边界外运行——裸名
+    // 写不触槽状态（槽名编译期即走槽形；数组基写只标 aliased 位）。
+    // 限定名（`::x`）写的是全局叶，可能与槽叶同名——槽值 stale，全槽
+    // 回落全局拉新（罕见路径，保守全失效）。
+    if interp.top_slots.is_some() && has_ns_sep(name) {
+        interp.top_invalidate();
+    }
+    Ok(())
+}
+
+/// `set <dyn-name> <value>`（StoreVarStk，步 3b）：名词/值词栈上取，
+/// set 双词写的运行期语义面 = op_store_var 同体（运行期名）。编译器
+/// 只对非 `{*}` 展开词折叠（arity 编译期已确证为 3 词）。
+#[inline]
+fn op_store_var_stk(interp: &mut Interp, st: &mut VmState) -> Result<()> {
+    let value = st.pop_val();
+    let name = st.pop_val();
+    let n = name.as_str();
+    if interp.scalar_top_write_ok(n) {
+        // 顶层标量直写实路径（同 op_store_var）——`set` 返回写入值。
+        interp.set_var_scalar_top(n, value.clone());
+        st.stack.push(value);
+    } else {
+        // set_var 的返回 = trace 落地后的变量值（D-36）。
+        let r = interp.set_var(n, value)?;
+        st.stack.push(r);
+    }
     Ok(())
 }
 
@@ -2600,8 +2629,15 @@ fn incr_local_value(
         Some(v) => Ok(v),
         None => match interp.incr_var_fast(name(), amount) {
             Some(v) => {
-                // 名路径写全局 → ts 槽失效。
-                interp.top_slot_invalidate_one(slot);
+                // incr_var_fast 成功 = 新值已落**权威存储**：ts 槽名走
+                // ts 槽格（with_var_slot 的 ts 臂——unset 槽拉回后就地
+                // 加，挂 pending 纪律由边界 flush 落全局），非槽名走
+                // 全局格（该名本无槽）。此处**不得**再失效槽——原
+                // `top_slot_invalidate_one` 假设「名路径 = 写全局」，
+                // 对 ts 臂是错的（写的是槽，失效即丢新值、全局保 stale
+                // ——for 循环条件读全局旧值 → 永不达界死循环，t4/tf2
+                // 实证）。aliased 槽名时 incr_var_fast 的 ts 臂婉拒、
+                // 全局臂落格，槽读本就绕 ts——失效同样多余。
                 Ok(v)
             }
             None => {
@@ -2904,6 +2940,13 @@ fn op_incr_var_pop(interp: &mut Interp, code: &ByteCode, idx: u16, amount: i64) 
             // the fallback owns its errors the same way.
             interp.err_code_raised = false;
             let _ = super::commands::misc::cmd_incr(interp, &args)?;
+            // Pure 重分类补偿（步 2）：fast 回落 = cmd_incr 全链——限定
+            // 名（`incr ::x`）写全局叶可能与槽叶同名 → 全槽回落（罕见
+            // 路径）。非限定名：cmd_incr → set_var 的 ts 臂本就写槽格
+            // （pending 纪律），无需失效。
+            if interp.top_slots.is_some() && has_ns_sep(name) {
+                interp.top_invalidate();
+            }
             Ok(())
         }
     }
@@ -3368,6 +3411,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         // ── Variables ───────────────────────────────────────────────────
         OpCode::LoadVar(idx) => op_load_var(interp, code, st, *idx)?,
         OpCode::StoreVar(idx) => op_store_var(interp, code, st, *idx, true)?,
+        OpCode::StoreVarStk => op_store_var_stk(interp, st)?,
         OpCode::StoreVarPop(idx) => op_store_var(interp, code, st, u32::from(*idx), false)?,
         OpCode::IncrVar(idx, amount) => op_incr_var(interp, code, st, *idx, *amount)?,
         // 语句窗口四 op（`incr var [script]`）：单一表分派臂。刻意不进

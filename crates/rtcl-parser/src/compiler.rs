@@ -767,6 +767,17 @@ impl Compiler {
                 let idx = self.bytecode.add_const(name);
                 self.bytecode.emit(OpCode::StoreVar(idx), line);
             }
+        } else if !matches!(&cmd.words[1], Word::Expand(_)) {
+            // 动态名组（t7 数组批，步 3b）：名词 + 值词 + StoreVarStk
+            // ——双词写形态编译期定形（arity 已确证），运行期免
+            // DynCall 分派（词物化 ×2 + 命令解析 + canonical 探测 +
+            // scratch）。语义面 = set_var 全链（D-36 返回值、write
+            // trace、isn't-array 错误、env 同步）；`set` 重定义失效与
+            // 本文件字面折叠同伞（tier1 epoch——BeginCmd 站点兜底）。
+            // `{*}` 展开词照旧 dyncall（invokeExpanded 面不折叠）。
+            self.compile_word_spanned(&cmd.words[1], line, cmd, 1);
+            self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+            self.bytecode.emit(OpCode::StoreVarStk, line);
         } else {
             // Dynamic var name — dispatch the real `set`
             self.compile_dyncall(cmd);

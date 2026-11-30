@@ -126,6 +126,17 @@ impl Interp {
         arena_new
     }
 
+    /// [`Self::global_insert`] 的 `&str` 形（ts flush 咽喉——边界每
+    /// 命令一次，键 String 的逐界重分配是 t7 剖析的常驻项）：覆盖写
+    /// 零分配（land_value_str 的有值覆写快径），新键仍一处 Rc 分配。
+    /// 序位语义与 String 形逐字同。
+    pub(crate) fn global_insert_str(&mut self, key: &str, v: Value) -> bool {
+        if let Some((base, index)) = split_array_ref(key) {
+            return self.global_elem_insert(base, &index, v);
+        }
+        self.var_arena.root_mut().land_value_str(key, v).is_some()
+    }
+
     /// Remove from the global var table.  D1 步骤 1：arena 只摘有值
     /// 条目——占位条目归 [`Self::global_forget_phantom`]。D1 步骤 3：
     /// 元素形键经子表摘除（计数 −1）；宿主摘除（未经撤位的路径）时
@@ -643,39 +654,52 @@ impl Interp {
     /// (unset slots and name-keyed frames both miss — the callers fall
     /// back to the name path).
     /// 顶层 slot 边界（C2'）：ts set 槽 → 全局（分派读/链接写见最新）。
+    ///
+    /// t7 剖析改形：原 `Vec<(String, Value)>` 收集臂逐边界重分配键串
+    /// 与值（read-50k/micro 面每迭代一发）——就地按下标迭代 + 值克隆
+    /// 一发一槽，落表走 [`Self::global_insert_str`]（覆盖零分配）。
     pub(crate) fn top_flush(&mut self) {
-        let flush: Vec<(String, Value)> = {
-            let Some(ts) = self.top_slots.as_ref() else { return };
-            (0..ts.names.len())
-                .filter(|&i| !ts.values[i].is_unset())
-                .map(|i| (ts.names[i].clone(), ts.values[i].clone()))
-                .collect()
+        // 整体摘下（Option 指针移动，零堆分配）再放回：flush 体免
+        // ts 借用与 self.global_insert_str 的 &mut 冲突。
+        let mut ts = match self.top_slots.take() {
+            Some(ts) => ts,
+            None => return,
         };
-        crate::interp::dbgtrace::event("flush", &flush.len().to_string());
-        for (name, v) in flush {
-            self.global_insert(name, v);
+        let pending = ts.values.iter().filter(|v| !v.is_unset()).count();
+        crate::interp::dbgtrace::event("flush", &pending.to_string());
+        for i in 0..ts.names.len() {
+            if ts.values[i].is_unset() {
+                continue;
+            }
+            let v = ts.values[i].clone();
+            let name = ts.names[i].as_str();
+            self.global_insert_str(name, v);
         }
+        self.top_slots = Some(ts);
     }
 
     /// 顶层 slot 边界（C2'）：全槽 invalidate（分派可能改全局——槽读
     /// 回落全局拉新）。数组名标记 aliased（槽写回落名路径 → is-array
     /// 错误归属全链）。
+    ///
+    /// t7 剖析改形：原 `Vec<bool>` 收集臂逐边界分配（数组在场即发
+    /// ——bench 循环恒中）——就地重探（探测面语义逐字同：仅数组在场
+    /// 才付 per-name 探测，缺席全 false），零分配。
     pub(crate) fn top_invalidate(&mut self) {
         crate::interp::dbgtrace::event("invalidate", "");
         // D1 步骤 1：数组位读经 arena（global_any_array/global_is_array
-        // ——守卫语义与旧 `!array_globals.is_empty()` 全等）。
-        let aliased: Vec<bool> = match self.top_slots.as_ref() {
-            Some(ts) if self.global_any_array() => {
-                ts.names.iter().map(|n| self.global_is_array(n)).collect()
-            }
-            Some(ts) => vec![false; ts.names.len()],
+        // ——守卫语义与旧 `!array_globals.is_empty()` 全等）。整体摘下
+        // 再放回（同 top_flush——探测/写分离免借用冲突，零分配）。
+        let any_array = self.global_any_array();
+        let mut ts = match self.top_slots.take() {
+            Some(ts) => ts,
             None => return,
         };
-        let Some(ts) = self.top_slots.as_mut() else { return };
         for i in 0..ts.names.len() {
-            ts.aliased[i] = aliased[i];
+            ts.aliased[i] = if any_array { self.global_is_array(&ts.names[i]) } else { false };
             ts.values[i] = Value::unset();
         }
+        self.top_slots = Some(ts);
     }
 
     /// 顶层 slot 单元（C2'）：单槽失效（纯 op 回落名路径写全局后——
@@ -2424,34 +2448,85 @@ impl Interp {
                     }
                 } else if self.current_namespace.as_ref() == "::" {
                     // D1 步骤 3：arena 权威子表格写（宿主单探测）。
-                    let landed = {
+                    // t7 数组批（步 4）：元素**新建**同径——原形只覆盖
+                    // 既有元素，新建一律落下方全链（base/idx 两次
+                    // to_string + resolve_loc + bump_stamp 的 resolve）
+                    // ——write-new 面每迭代三配。子表 land_element 与
+                    // global_elem_insert 同一咽喉（计数/历史随新建在咽
+                    // 喉内）；stamp 只在有搜索/戳账本在席时 bump（账本
+                    // 空 = 无捕获戳可失效，跳过不可观察——array search
+                    // 首启即建账，此后 bump 恢复）；env 同步照慢径。
+                    enum Outcome
+                    {
+                        No,
+                        Over,
+                        New,
+                    }
+                    let outcome =
                         match self.var_arena.root_mut().get_mut(array_name) {
-                            Some(host) if host.is_array() => host
-                                .elements
-                                .as_deref_mut()
-                                .and_then(|t| t.get_mut(index))
-                                .filter(|v| v.has_value())
-                                .map(|cell| cell.value = value.clone())
-                                .is_some(),
-                            _ => false,
+                            Some(host) if host.is_array() => {
+                                match host
+                                    .elements
+                                    .as_deref_mut()
+                                    .and_then(|t| t.get_mut(index))
+                                {
+                                    Some(cell) if cell.has_value() => {
+                                        cell.value = value.clone();
+                                        Outcome::Over
+                                    }
+                                    _ => {
+                                        // miss（无格/占位格）：land_element
+                                        // 落新（占位上值 = 新建序位，同
+                                        // land_value_str 语义）。
+                                        let new = host
+                                            .elements
+                                            .as_deref_mut()
+                                            .map(|t| t.land_element(index, value.clone()))
+                                            .unwrap_or(false);
+                                        if new {
+                                            host.elem_count += 1;
+                                            Outcome::New
+                                        } else {
+                                            Outcome::Over
+                                        }
+                                    }
+                                }
+                            }
+                            _ => Outcome::No,
+                        };
+                    match outcome {
+                        Outcome::No => {}
+                        Outcome::Over => wrote = true,
+                        Outcome::New => {
+                            if !self.array_searches.is_empty()
+                                || !self.array_stamps.is_empty()
+                            {
+                                self.bump_stamp(&VarLoc::Global(array_name.to_string()));
+                            }
+                            self.env_proc_sync(array_name, index, Some(&value));
+                            wrote = true;
                         }
-                    };
-                    if landed {
-                        wrote = true;
                     }
                 }
                 if wrote {
                     // Same tail as the slow path: traces fire after the
                     // write; a fired write trace returns the variable's
-                    // new value (D-36).
-                    let fired = self.fire_traces(array_name, Some(index), "write").map_err(
-                        |e| {
-                            Error::runtime(
-                                format!("can't set \"{}\": {}", name, e),
-                                ErrorCode::Generic,
-                            )
-                        },
-                    )?;
+                    // new value (D-36).  无宿主（n_trace_hosts == 0）时
+                    // fire 一趟是可证空转且白付 resolve_loc/stamp_key 的
+                    // 两次分配——read_var 同款门控前置（t7 micro-write
+                    // 每迭代一发）。
+                    let fired = if self.n_trace_hosts != 0 {
+                        self.fire_traces(array_name, Some(index), "write").map_err(
+                            |e| {
+                                Error::runtime(
+                                    format!("can't set \"{}\": {}", name, e),
+                                    ErrorCode::Generic,
+                                )
+                            },
+                        )?
+                    } else {
+                        false
+                    };
                     if fired {
                         return Ok(
                             self.get_var(name).map(|v| v.clone()).unwrap_or_default()
@@ -2500,11 +2575,16 @@ impl Interp {
             }
             // Write traces fire after the write lands; a trace error is
             // reported as the set's failure (trace-0.0) but the write
-            // itself persists.
-            self.fire_traces(&base, Some(&idx), "write")
-                .map_err(|e| {
-                    Error::runtime(format!("can't set \"{}\": {}", name, e), ErrorCode::Generic)
-                })?;
+            // itself persists.  门控同快径（无宿主不付 resolve/stamp 分配）。
+            if self.n_trace_hosts != 0 {
+                self.fire_traces(&base, Some(&idx), "write")
+                    .map_err(|e| {
+                        Error::runtime(
+                            format!("can't set \"{}\": {}", name, e),
+                            ErrorCode::Generic,
+                        )
+                    })?;
+            }
         } else {
             // Fast path: unqualified scalar write hitting an existing
             // variable in the innermost frame (or the global table at
@@ -2646,14 +2726,33 @@ impl Interp {
             return None;
         }
         // 顶层 slot 单元（C2'）：名路径——ts 权威。
-        if let Some(ts) = self.top_slots.as_mut() {
+        if let Some(ts) = self.top_slots.as_ref() {
             if self.frames.is_empty() && self.current_namespace.as_ref() == "::" {
                 if let Some(i) = ts.names.iter().position(|n| n == name) {
                     if ts.aliased[i] {
                         return None;
                     }
-                    let cell = &mut ts.values[i];
-                    return if cell.is_unset() { None } else { Some(f(cell)) };
+                    if !ts.values[i].is_unset() {
+                        let cell = &mut self.top_slots.as_mut().unwrap().values[i];
+                        return Some(f(cell));
+                    }
+                    // unset 槽（分派边界 invalidate 后的首个名路径触达）：
+                    // 全局真值拉回槽后照常就地闭包——此前一律 None 回落
+                    // cmd_incr 全链（t7 剖析：分派循环每迭代付
+                    // cmd_incr+get_var+set_var 全价）。拉回即再驻，后续
+                    // 触达回槽快径。全局亦缺席 → None（建名语义归真
+                    // incr；非整数/溢出同样由闭包内 None 回落）。
+                    // 槽 unset ⟺ 全局真值（invalidate 恒随 flush 后）。
+                    let pulled = self.global_get(name).cloned();
+                    let ts = self.top_slots.as_mut().unwrap();
+                    match pulled {
+                        Some(v) => {
+                            ts.values[i] = v;
+                            let cell = &mut ts.values[i];
+                            return Some(f(cell));
+                        }
+                        None => return None,
+                    }
                 }
                 // 非槽名 → 落下方全局路径
             }
@@ -2934,8 +3033,10 @@ impl Interp {
                 return Ok(v);
             }
             if let Some(v) = self.incr_var_fast(name(), k) {
-                // 名路径写全局 → ts 槽失效。
-                self.top_slot_invalidate_one(slot);
+                // 同 incr_local_value：incr_var_fast 成功 = 新值已落权威
+                // 存储（ts 槽格或全局格），此处失效槽会把刚写的新值丢掉
+                // （全局保 stale → for 条件永不达界——见 vm_exec
+                // incr_local_value 内注）。
                 return Ok(v);
             }
         }

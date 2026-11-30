@@ -1599,14 +1599,110 @@ impl Interp {
             if name.ends_with(')') {
                 let raw = &name[open + 1..name.len() - 1];
                 if raw.contains('$') || raw.contains('[') || raw.contains('\\') {
+                    // Pure LoadVar 的边界补偿（步 2，t7 数组批）：LoadVar
+                    // 已重分类 Pure——$-only 下标经 get_var 的 ts 臂读
+                    // pending 槽（权威最新），零边界；`[cmd]` 下标会分派
+                    // 命令（读写全局）——subst 前flush（分派见 pending）、
+                    // 后 invalidate（槽读回落全局拉新）。反斜杠替换不触
+                    // 变量态，无需边界。
+                    if raw.contains('$') && !raw.contains('[') && !raw.contains('\\') {
+                        // 步 3（t7 数组批）：$-only 下标内联替换——原
+                        // cmd_subst 每读付 arg Value 对 + builtin 表探测
+                        // + Vec<char> 引擎装配。语义与 subst 全开模式逐
+                        // 字同（scan_var_name 字节镜像；$ 空名/尾 $ 字面；
+                        // 未闭合 ${ 吞到尾；非 ASCII 名字回落引擎）。
+                        // 读走 read_var（trace 面原样——n_trace_hosts 门
+                        // 控在读侧内部）。
+                        if let Some(idx) = self.subst_index_vars_only(raw)? {
+                            let full = format!("{}({})", &name[..open], idx);
+                            return self.read_var(&full);
+                        }
+                    }
+                    let boundary = raw.contains('[');
+                    if boundary {
+                        self.top_flush();
+                    }
                     let argv = [Value::from_str("subst"), Value::from_str(raw)];
                     let idx = crate::interp::commands::misc::cmd_subst(self, &argv)?;
+                    if boundary {
+                        self.top_invalidate();
+                    }
                     let full = format!("{}({})", &name[..open], idx.as_str());
                     return self.read_var(&full);
                 }
             }
         }
         self.read_var(name)
+    }
+
+    /// `$`-only 下标的内联变量替换（`eval_var_ref` 专用）。返回
+    /// `Ok(None)` = 无法内联（非 ASCII 名字域），调用方回落 cmd_subst
+    /// 全引擎。变量读走 get_var（trace 静默——与引擎同源；unset 读 =
+    /// 错误，subst-6.1，同源同错形）。
+    fn subst_index_vars_only(&mut self, raw: &str) -> Result<Option<String>> {
+        if !raw.is_ascii() {
+            return Ok(None);
+        }
+        let b = raw.as_bytes();
+        let mut out = String::with_capacity(raw.len() + 8);
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] != b'$' {
+                let start = i;
+                while i < b.len() && b[i] != b'$' {
+                    i += 1;
+                }
+                out.push_str(&raw[start..i]);
+                continue;
+            }
+            if i + 1 >= b.len() {
+                // 尾 '$'：引擎的字面臂（'$' if ci+1<len 不满足）。
+                out.push('$');
+                break;
+            }
+            let mut j = i + 1;
+            let mut name = String::new();
+            if b[j] == b'{' {
+                // ${name} 括名形（scan_var_name 同构：未闭合吞到尾）。
+                j += 1;
+                while j < b.len() && b[j] != b'}' {
+                    name.push(b[j] as char);
+                    j += 1;
+                }
+                if j < b.len() {
+                    j += 1;
+                }
+            } else {
+                while j < b.len() {
+                    let c = b[j];
+                    if c == b':' && j + 1 < b.len() && b[j + 1] == b':' {
+                        name.push_str("::");
+                        j += 2;
+                    } else if c.is_ascii_alphanumeric() || c == b'_' {
+                        name.push(c as char);
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if name.is_empty() {
+                // 引擎：空名 → '$' 字面（ci 已过名扫描点——括名形同）。
+                out.push('$');
+                i = j;
+                continue;
+            }
+            if j < b.len() && b[j] == b'(' {
+                // 数组引用下标（引擎递归词级替换 + return/break quirks
+                // ——罕见形，回落全引擎）。
+                return Ok(None);
+            }
+            // 引擎读面 = get_var（不触发 read trace——cmd_subst 同源）。
+            let v = self.get_var(&name)?;
+            out.push_str(v.as_str());
+            i = j;
+        }
+        Ok(Some(out))
     }
 
     /// ⑥ 数组下标公共入口（JIT 宿主路由用）：名字可携带**未替换**的下标

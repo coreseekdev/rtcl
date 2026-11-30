@@ -653,16 +653,38 @@ workspace -j 1）；/tmp tmpfs 清理。
 1. **性能挂账**（优化项，需 perf 制导会话，非缺陷；2026-11-30 实测）：
    - ~~gets 循环 2.6×~~ 已修（子代理 A：行界先行扫 + SWAR find_byte
      ——0.897× 反超 tclsh，bench/scripts/gets_loop_bench.sh）。
-   - t7 read-50k：rtcl ~17ms vs tclsh ~11ms（1.5–1.7×）——数组元素读
-     面（D1-5 布局类自回归 +3.6~6.0% 仍在），需数组存储优化批。
+   - ~~t7 read-50k：rtcl ~17ms vs tclsh ~11ms（1.5–1.7×）~~ 已修
+     （数组存储批：读面 0.98× 反超——2026-11-30 数组存储专批）。
    - ~~frame info_locals plain/after 面：rtcl 3–4× tclsh（5.35 vs
      1.31 µs/op）~~ 已修（IncrLocalLocal 融合 + format_int/TLS 哨兵
      微观件：plain/after 3.7×→1.30×，list 0.69× 反超——2026-11-30
      perf 制导批；余量 = 帧槽机制常数因子，随数组存储批同看）。
-   - t7 数组面余量（read-50k 1.5×、write-new 2.3×、micro-write
+   - ~~t7 数组面余量（read-50k 1.5×、write-new 2.3×、micro-write
      2.6×）＝ VarTable 机械（get_var/land_value/slot_of/top_flush
-     剖析合计 ~20%）+ split/format——**数组存储优化批**的结构性对
-     象，微观件已尽（ins −1~2%），需专批（帧槽/元素缓存布局）。
+     剖析合计 ~20%）+ split/format~~ 已修（**数组存储优化批**
+     2026-11-30，task/arr-store）：ts unset 槽全局拉回（with_var_slot
+     ts 臂——分派循环 incr 每迭代 cmd_incr 全价 → 槽内快径）；顶层
+     slot 边界零分配（flush/invalidate 就地迭代 + global_insert_str
+     覆写零分配）；LoadVar/StoreVar(+Pop)/IncrVar(+Pop)/ForNextIncr_V
+     重分类 Pure（处理器内补边界：`[cmd]` 下标 subst 前 flush 后
+     invalidate、限定名写全槽回落）；`$`-only 下标内联替换
+     （subst_index_vars_only——cmd_subst 引擎/分派/装配族退役，非
+     ASCII 回落全引擎）；StoreVarStk 新 op（tag 144，`set <动态名>`
+     双词写免 DynCall 分派）；set_var 元素新建快径（land_element
+     直落——base/idx to_string+resolve_loc+bump_stamp 三配退役，stamp
+     账本空跳过）；**ns_transient 泄漏修复**（stdlib.tcl 顶层
+     `variable auto_execs_arr` 恒等链接常驻——全进程名路径快径守卫
+     永久婉拒的毒源）；incr_var_fast 成功后错误的 top_slot_invalidate_
+     one 摘除（ts 臂写的是槽格，失效即丢新值——for 永不达界死循环
+     根因，潜伏面被拉回激活）。t7 全 10 案例 ins A/B（基线 d4c0513
+     逐轮交错中位数）：micro-write 0.395×、write-old 0.467×、
+     write-new 0.551×、micro-incr 0.666×、size/exists 0.68×、
+     micro-read 0.731×、read-50k 0.722×、micro-append 0.723×——无
+     回归；墙钟 read-50k 0.98× 反超、write-new 0.83×、micro-write
+     0.73×、write-old 0.65×。judge 96/96 + QUICK/PROBES/REST 全绿。
+     余量定性：ins 对 oracle 仍 5–8.5×（进程级固定开销 + Value 模型
+     + 常规守卫链），基址跨迭代缓存（hash→slot/gen 单条目）未做
+     ——量级 ~5%，宁缺毋滥挂账。
    - ~~string last 11.16×~~ 已修（D4 落地 + P15 复测 2.1× 达标）。
 2. **cfg 卫生**：bare `dynmod`（无 rtcl_std，io 关）组合三处未接线
    （host.rs:530 channel 根路径、introspect.rs:136 / proc.rs:1320

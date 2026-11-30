@@ -650,15 +650,14 @@ workspace -j 1）；/tmp tmpfs 清理。
 
 **仍开放的已知项（按类，均为有意识跟踪的待办而非遗忘项）**：
 
-1. **性能挂账**（优化项，需 perf 制导会话，非缺陷）：
-   - ~~gets 循环 2.6×~~（task/gets-perf 2026-11-29 收：line_scan Auto
-     CR 重扫 + utf8_head 整段验证，0.92× 反超，见 bench/BASELINE.md）。
-   - t7 read-50k +3.6~6.0%（D1-5 起三安静窗一致，零逻辑变化面——
-     布局类，需符号化构建定位）。
-   - frame `info locals` list 段 +12~13%（cycles min 持平——邻居满载
-     污染，挂观察）。
-   - `string last` miss 反超 0.34x（Value 字符长度缓存 D4 的下界
-     证据——随 D4 批）。
+1. **性能挂账**（优化项，需 perf 制导会话，非缺陷；2026-11-30 实测）：
+   - ~~gets 循环 2.6×~~ 已修（子代理 A：行界先行扫 + SWAR find_byte
+     ——0.897× 反超 tclsh，bench/scripts/gets_loop_bench.sh）。
+   - t7 read-50k：rtcl ~17ms vs tclsh ~11ms（1.5–1.7×）——数组元素读
+     面（D1-5 布局类自回归 +3.6~6.0% 仍在），需数组存储优化批。
+   - frame info_locals plain/after 面：rtcl 3–4× tclsh（5.35 vs 1.31
+     µs/op）——帧变量机制成本，需帧存储优化批。
+   - ~~string last 11.16×~~ 已修（D4 落地 + P15 复测 2.1× 达标）。
 2. **cfg 卫生**：bare `dynmod`（无 rtcl_std，io 关）组合三处未接线
    （host.rs:530 channel 根路径、introspect.rs:136 / proc.rs:1320
    interp_cmd 引用）——不在支持矩阵（五特性门/core 轨均含 io），

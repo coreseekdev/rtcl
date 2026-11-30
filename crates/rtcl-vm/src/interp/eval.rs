@@ -143,7 +143,7 @@ impl Interp {
     }
 
     fn eval_impl(&mut self, script: &str) -> Result<Value> {
-        // This eval IS the unit an armed "same unit" request names (a        // This eval IS the unit an armed "same unit" request names (a
+        // This eval IS the unit an armed "same unit" request names (a
         // construct's inline body, a `[...]` word): consume the flag for
         // the unit's duration, restoring the enclosing unit's context on
         // every exit.  A nested eval nobody armed runs non-lexical — a
@@ -890,7 +890,13 @@ impl Interp {
         // 计数当栈防线（资源上限机制不动；树走查循环体递归停在资源
         // 界 ~499，记账到 D3 树引擎删除时随根消掉）。其他 builtin 分派
         // 照旧 +1——同为树走查栈防线。
-        let depth_free = matches!(cmd_name, "while" | "for" | "foreach");
+        // 层级豁免统一走 dispatch_counts_level（review m1）：eval/uplevel
+        // 的分派括号与脚本 eval_depth 同层双计——树/trace 态面与字节码
+        // 分派臂（vm_exec 同名谓词）必须同口径，否则 trace 在册时每层
+        // 双计（oracle traced 499 vs rtcl 249）、摘除后 cmd cache 失效
+        // 期分派落本面残计（removed 卡 249 不回 996）。内联循环豁免
+        // （C39 体不内联计层）已含于谓词。
+        let depth_free = !super::vm_exec::dispatch_counts_level(cmd_name);
         if !depth_free {
             self.call_depth += 1;
         }

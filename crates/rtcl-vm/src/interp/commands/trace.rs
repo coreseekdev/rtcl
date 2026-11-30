@@ -671,6 +671,10 @@ fn remove_stored(
     if let Some(v) = table.get_mut(&key) {
         if let Some(i) = v.iter().position(|(o, s)| *o == ops && *s == script) {
             v.remove(i);
+            // 末条摘除即摘 key（同 remove_exec_trace：空 Vec 残留钉形状）。
+            if v.is_empty() {
+                table.remove(&key);
+            }
         }
     }
     Ok(Value::empty())
@@ -698,6 +702,12 @@ fn remove_exec_trace(
     if let Some(v) = table.get_mut(&key) {
         if let Some(i) = v.iter().position(|t| t.ops == ops && t.script == script) {
             v.remove(i);
+            // 末条摘除即摘 key：空 Vec 残留使 is_empty() 恒 false——
+            // trace_mode 编译形状永久钉住（review m2 真根因：oracle
+            // 回无 trace 世界，rtcl 卡 trace 形 3/层 记账不回）。
+            if v.is_empty() {
+                table.remove(&key);
+            }
         }
     }
     Ok(Value::empty())

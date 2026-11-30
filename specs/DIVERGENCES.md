@@ -1752,7 +1752,7 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
   variable/vdelete/vinfo 三子命令 split_elem 路由到 elem_traces】。
 - **严重度**：低。
 
-### D-39 execution trace 触发面（打包）[②③④+①非内联面 FIXED 2026-11-05；精化项收口 2026-11-29]
+### D-39 execution trace 触发面（打包）[②③④+①非内联面 FIXED 2026-11-05；精化项收口 2026-11-29；摘除残留+括号豁免统一 FIXED 2026-11-30；字节码站点事件缺口 OPEN]
 - **Tcl 8.6**：① enter/leave 覆盖一切命令（内建/apply/namespace eval）；
   ② leave 在 body 以 return 结束也触发（`foo 0 1 leave`）；③ 回调
   出错替换命令结果且保留记录；④ enterstep/leavestep 覆盖栈上所有被
@@ -1789,7 +1789,32 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
     径工件，oracle bug 形状）；维持剪除策略。重开条件：上游修复或
     corpus 出现该形需求。leave/leavestep 回调报错无幻影（双端干净）。
   - 钉形：judge/probes/exec_trace_chain.tcl。
-- **严重度**：已关闭（幻影触发面为 oracle 侧 bug 形状，归档）。
+- **摘除残留 + 括号豁免统一 [FIXED 2026-11-30，内核 review m2/m1]**：
+  - **末条摘除空键残留 [FIXED]**：`trace remove execution`（与
+    `trace remove command` 同族）摘走末条记录后**空 Vec 作为键残留**
+    在注册表——`is_empty()` 恒 false → trace_mode 编译形状永久钉住
+    （recompile 后仍 trace_mode=true；oracle 回无 trace 世界）。
+    实证：eval 链递归 add→递归→remove，removed 深度卡 traced 值
+    333 不回 base 997；`trace info` 遍历跳过空 vec 故显示"正常"。
+    修复：末条摘除即 `table.remove(&key)`（remove_exec_trace +
+    remove_stored 两族）。修复后 removed = base ✓。
+  - **层级豁免统一 [FIXED]**：`invoke_builtin_traced`（树/trace 态
+    面分派括号）此前只豁免 while/for/foreach——eval/uplevel 的分派
+    括号与脚本 eval_depth 同层双计；字节码分派臂（vm_exec
+    dispatch_counts_level）豁免 eval/uplevel，两口径不对称（review
+    m1）。统一走 `dispatch_counts_level` 后：trace 态 eval 链 249→333
+    （oracle 499，方向保守）、base 997（oracle 999）。
+  - **字节码分派站点事件缺口 [OPEN，新定谳]**：trace 态编译（Tier1
+    全分派形）下，字节码 VM 的 dispatch 站点（vm_exec
+    dispatch_call/dispatch_values 臂）**不触发 enter/leave 事件**
+    （F2 设计注「每条命令经 dispatch 站点照发事件」——实现缺位）。
+    实证：`trace add execution eval enterstep {cb}` + eval 链递归，
+    oracle fired=1494（eval 面每层 3 步），rtcl fired=0。事件层缺口
+    与 oracle 的「被追踪命令脚本内每步」enterstep 语义（内建命令
+    eval 的脚本即实参）需同一批次收口——挂 D-39① 精化项重开段，
+    钉形暂不入 probes（面发散）。
+- **严重度**：主体已关闭（幻影触发面为 oracle 侧 bug 形状，归档；
+  字节码站点事件缺口 OPEN 在案）。
 
 ### TclOO 面（oo.allium + specs/oo-deep.probes；2026-11-03 蒸馏轮）
 

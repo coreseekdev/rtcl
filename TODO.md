@@ -663,6 +663,12 @@ workspace -j 1）；/tmp tmpfs 清理。
    interp_cmd 引用）——不在支持矩阵（五特性门/core 轨均含 io），
    (std,dynmod) 编译过。随 MODULARIZATION 特性矩阵重整一并收。
 3. **语义 OPEN（设计差异/功能缺口，DIVERGENCES.md 在案）**：
+   字节码分派站点 exec-trace 事件缺口（D-39① 精化项重开段，
+   2026-11-30 定谳：trace 态 builtin 分派不触发 enter/leave，
+   oracle eval 面 fired 1494 vs rtcl 0——事件层与 enterstep
+   「脚本内每步」语义同一批收口）、Concat 词内括号深度 976 vs 998
+   （与 eval-form 计权对齐批同族，内核 review m4）、probes 基线
+   计时噪声族缩减（m3b，容忍名单机制已在）：
    socket -async 延迟报错、::zlib 压缩实现、socket 命名（sockN vs
    指针名）、嵌套 eval 的 AST 脚本 yield 冻结、D-39 残差
    （trace 触发/错误传播缺口）、dict info（hash internals 不可复

@@ -182,7 +182,7 @@ pub(crate) fn vm_diag_mode() -> bool {
 /// 派括号 call_depth +1 与其**脚本**的 eval_depth +1 对同一逻辑层双
 /// 重计数（3/层 → c39 eval-form 333 ≠ oracle 499 = 2/层）。豁免后
 /// 该面的栈防线由原生栈量规承担（56MB 预算，重面前先于 64MB 溢出）。
-fn dispatch_counts_level(name: &str) -> bool {
+pub(crate) fn dispatch_counts_level(name: &str) -> bool {
     !matches!(name, "eval" | "uplevel")
 }
 

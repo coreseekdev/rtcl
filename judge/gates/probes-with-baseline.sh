@@ -7,7 +7,14 @@
 # objquad/pw/pw2/bnprobe2 的 DIFF 在负载扰动下双向飘）。
 cd "$(dirname "$0")/../.."
 export LC_ALL=C
-bash judge/probes.sh 2>&1 | grep "DIFF:" | sed 's/.*DIFF: //' | sort > target/audit/probe-now.txt
+# 基建失败（rc>=2，如二进制缺失）不是基线信号——空 now 名单会
+# 假绿（review m3a）。rc=1 = 有 DIFF（正常，走逐名对比）。
+out=$(bash judge/probes.sh 2>&1); rc=$?
+if [ "$rc" -ge 2 ]; then
+    echo "probes: runner infrastructure failure (rc=$rc) — not a baseline signal"
+    exit 1
+fi
+echo "$out" | grep "DIFF:" | sed 's/.*DIFF: //' | sort > target/audit/probe-now.txt
 now=target/audit/probe-now.txt
 base=judge/gates/probe-baseline.txt
 tolerated="^(objmech|objsec|objtime|objquad|pw|pw2|bnprobe2)\.tcl$"

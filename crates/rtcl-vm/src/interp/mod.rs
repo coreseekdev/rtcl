@@ -531,11 +531,6 @@ fn default_max_call_depth() -> usize {
     }
 }
 
-/// 原生栈量规字节预算（ARCH-DEPTH-ACCOUNTING §4.1）：主线程栈典型
-/// 8MB，预算取 2MB（≈现行校准包络：limit 1000 × 最重面 970B ≈ 970KB
-/// 的 2 倍余量）。子线程（默认 2MB）构造 Interp 时由构造点锚定——
-/// 预算按线程栈余量收紧由宿主经 set_max_call_depth 同族机制承担。
-pub(crate) const STACK_GAUGE_BUDGET: usize = 2 * 1024 * 1024;
 
 /// 当前栈地址探针（栈向下生长平台上即「栈深度」坐标）。
 #[inline]

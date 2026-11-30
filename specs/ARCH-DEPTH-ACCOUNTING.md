@@ -118,7 +118,9 @@ nest 门限（enter_nested 的 max）恢复原值并保留——b01 类复合面
 | 11 | body memo | eval_body_value → eval | eval_depth |
 | 12 | coroutine resume | exec_bytecode adopt | （resume 不增层） |
 
-## 6. 本批处置（回归修复已入）
+## 6. 本批处置（回归修复已入；2026-11-30 review i5 校注——本节
+「豁免+`>` 门限（回退）」描述的是已回退的实验，代码现状 = §4 四件
+齐入（C1 门 + nest 门 + 量规 + 分派括号），以代码为准）
 
 - **C1 frames 门**（保留）：余段器 proc 语境非顶层槽形——p9g/p10
   oracle 逐字节一致；

@@ -199,8 +199,9 @@ fn utf8_head(buf: &[u8]) -> (usize, Option<usize>) {
 }
 
 fn find_byte(s: &[u8], b: u8) -> Option<usize> {
-    // SWAR（8 字节一步的零检测，broadcast 异或后 strlen 技巧；命中块
-    // 回退逐字节定位保证首现）。热路：line_scan 行界扫描 / 翻译扫描
+    // SWAR（8 字节一步的零检测，broadcast 异或后 trailing_zeros/8
+    // 即块内首现——首零字节下方无借记传播）。热路：line_scan 行界
+    // 扫描 / 翻译扫描
     // 的内容段——逐字节 position 循环在 8KB 块面上每行重扫是 gets 钉形
     // annotate 的第一热点（cmpb/bound/inc 三拍 36/35/24%）。
     const LO: u64 = 0x0101_0101_0101_0101;

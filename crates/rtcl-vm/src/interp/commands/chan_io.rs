@@ -899,19 +899,48 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 val
             )));
         }
+// -blocking 的 reflected 面（task/reflected）：布尔解析在前，随后调
+        // handler 的 `blocking <handle> 0|1` 方法（仅宣告了 blocking 的
+        // handler；未宣告 = 纯缓存面，静默）。方法错误**原样上抛且不落
+        // 账**（oracle blk-raise 钉形：查询保持旧值）；cfg 借用前完成。
+        let blocking_val: Option<bool> = if opt == "-blocking" {
+            match Value::from_str(val).as_bool() {
+                Some(b) => Some(b),
+                None => {
+                    super::list::set_error_code(interp, "TCL VALUE BOOLEAN");
+                    return Err(super::list::tcl_err(format!(
+                        "expected boolean value but got \"{}\"",
+                        val
+                    )));
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(feature = "io")]
+        if opt == "-blocking" {
+            if interp.reflected.contains_key(chan_id) {
+                let (prefix, handle, has_blocking) = {
+                    let info = interp.reflected.get(chan_id).unwrap();
+                    (
+                        info.prefix.clone(),
+                        info.handle.clone(),
+                        info.methods.iter().any(|m| m == "blocking"),
+                    )
+                };
+                if has_blocking {
+                    invoke_handler(
+                        interp,
+                        &prefix,
+                        &["blocking", &handle, if blocking_val.unwrap() { "1" } else { "0" }],
+                    )?;
+                }
+            }
+        }
 let cfg = interp.channels.config_mut(chan_id).unwrap();
         match opt {
             "-blocking" => {
-                cfg.blocking = match Value::from_str(val).as_bool() {
-                    Some(b) => b,
-                    None => {
-                        super::list::set_error_code(interp, "TCL VALUE BOOLEAN");
-                        return Err(super::list::tcl_err(format!(
-                            "expected boolean value but got \"{}\"",
-                            val
-                        )));
-                    }
-                };
+                cfg.blocking = blocking_val.unwrap();
             }
             "-buffering" => {
                 cfg.buffering = match val {
@@ -986,7 +1015,7 @@ const CHAN_SUBCOMMANDS: &[&str] = &[
 /// Methods a `chan create` handler may advertise.
 const REFLECTED_METHODS: &[&str] = &[
     "blocking", "cget", "cgetall", "configure", "finalize", "initialize",
-    "read", "seek", "watch", "write",
+    "read", "seek", "truncate", "watch", "write",
 ];
 
 /// Methods a `chan push` handler may advertise.
@@ -1008,6 +1037,17 @@ pub struct ReflectedChannel {
     pub methods: Vec<String>,
     /// Set once a handler read returned no data.
     pub at_eof: bool,
+    /// 当前 interest 掩码（tclIORChan rcPtr->interest）：fileevent/chan
+    /// event 注册的方向位（1=read、2=write）。`chan postevent` 的
+    /// not-interested 校验与 `watch` 方法的 eventspec 都以它为源；注册
+    /// 变化即重算并回灌 handler 的 `watch` 方法（mask 变化才调——oracle：
+    /// CreateScriptRecord/DeleteScriptRecord 各一次，同向替换不调）。
+    pub watch_mask: u8,
+    /// 两个方向处理器记录的注册序号（LIFO 派发序——tclsh 的
+    /// scriptRecordPtr 前插链：后注册者先派发；同向替换保位）。
+    pub order_read: u32,
+    pub order_write: u32,
+    pub order_seq: u32,
 }
 
 /// A transform pushed onto a channel with `chan push`.
@@ -1052,6 +1092,298 @@ fn handler_script(prefix: &[String], args: &[&str]) -> String {
 /// the handler raised them (tclsh: handler failures surface verbatim).
 fn invoke_handler(interp: &mut Interp, prefix: &[String], args: &[&str]) -> Result<Value> {
     interp.eval(&handler_script(prefix, args))
+}
+
+// ── reflected 就绪事件层（task/reflected：watch 协议 + postevent 同步派发）
+//
+// oracle 面（tclsh 9.1.0 逐字节钉形，tclIORChan.c）：
+// - fileevent/chan event 注册**非空**脚本 → CreateScriptRecord →
+//   UpdateInterest → handler 的 `watch <handle> <mask>`（mask = "read" /
+//   "write" / "read write" / ""，单参数）；注销（空脚本）→
+//   DeleteScriptRecord → watch(新掩码)；**同向替换不调 watch、不重排**。
+//   watch 方法错误完全吞掉（InvokeTclMethod 的 SaveInterpState /
+//   RestoreInterpState 全状态恢复——不留 errorInfo/errorCode 痕迹，
+//   注册照常成立，postevent 仍可用）。
+// - `chan postevent` 派发是**同步**的（Tcl_NotifyChannel 当场调处理器
+//   脚本，无事件循环参与）；每 postevent 逐向一发（无合并/去重——两次
+//   post = 两次触发）；方向派发序 = 处理器记录 **LIFO**（后注册先发，
+//   tclsh scriptRecordPtr 前插链；同向替换保位）。
+// - 派发脚本错误 → 该向处理器摘除（查询返空、postevent 转报
+//   not-interested）+ watch(新掩码) + 后台错误推迟转储
+//   （Tcl_BackgroundException：报错排队，下一次事件循环进场
+//   update/update idletasks/vwait 才落 stderr；脚本不经事件循环结束
+//   则静默）。errorInfo/errorCode 留存 interp（泄漏面——oracle 同形）。
+// - update/vwait 对 reflected 通道**零探测**（无 postevent 即无触发）；
+//   泵（pump_channel_events）不做 reflected 面——poll_readiness 注入缝
+//   保持 socket-only。
+
+/// interest 掩码快照（fileevent/chan event 变更前调用；非 reflected 通
+/// 道恒 0——热路径零额外账务）。
+#[cfg(feature = "io")]
+pub(crate) fn reflected_interest_mask(interp: &Interp, chan_id: &str) -> u8 {
+    interp.reflected.get(chan_id).map(|i| i.watch_mask).unwrap_or(0)
+}
+
+/// 掩码 → `watch` 方法 eventspec 串（单参数；oracle DecodeEventMask
+/// 渲染序 read 先于 write；空掩码 = 空串参数）。
+#[cfg(feature = "io")]
+fn reflected_mask_string(mask: u8) -> String {
+    match mask {
+        1 => "read".to_string(),
+        2 => "write".to_string(),
+        3 => "read write".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `watch` 方法回灌（tclIORChan ReflectWatch）：interest 先落账再调方
+/// 法；错误全状态吞掉——含 `::errorCode` 全局变量（oracle
+/// SaveInterpState/RestoreInterpState 恢复的是 interp 状态：结果 +
+/// errorInfo + errorCode 三件套）。
+#[cfg(feature = "io")]
+fn reflected_watch_invoke(interp: &mut Interp, prefix: &[String], handle: &str, mask: &str) {
+    let saved_ec = interp
+        .get_var("::errorCode")
+        .ok()
+        .map(|v| v.as_str().to_string());
+    let saved_info = interp.err_info.take();
+    let saved_fresh = std::mem::take(&mut interp.err_fresh);
+    let saved_subst = std::mem::take(&mut interp.err_from_subst);
+    let saved_pending = interp.err_pending_top.take();
+    let saved_chain = std::mem::take(&mut interp.err_pending_chain);
+    let saved_raised = interp.err_code_raised;
+    let _ = interp.eval(&handler_script(prefix, &["watch", handle, mask]));
+    interp.err_info = saved_info;
+    interp.err_fresh = saved_fresh;
+    interp.err_from_subst = saved_subst;
+    interp.err_pending_chain = saved_chain;
+    interp.err_pending_top = saved_pending;
+    interp.err_code_raised = saved_raised;
+    match saved_ec {
+        Some(v) => {
+            let _ = interp.set_var("::errorCode", Value::from_str(&v));
+        }
+        None => {
+            if interp.get_var("::errorCode").is_ok() {
+                let _ = interp.unset_var("::errorCode");
+            }
+        }
+    }
+}
+
+/// fileevent/chan event 注册账务（reflected 侧）：方向处理器变更后调用。
+/// 空→非空 = 注册（取 LIFO 新序号）；非空→空 = 注销（序号清零）；非空
+/// →非空 = 同向替换（保位、无 watch）。掩码变化即回灌 `watch`。
+/// `old_mask` = 变更前快照（[`reflected_interest_mask`]）。
+#[cfg(feature = "io")]
+pub(crate) fn reflected_event_registered(
+    interp: &mut Interp,
+    chan_id: &str,
+    direction: u8,
+    old_mask: u8,
+) {
+    if !interp.reflected.contains_key(chan_id) {
+        return;
+    }
+    let new_mask = {
+        let cfg = match interp.channels.config(chan_id) {
+            Some(c) => c,
+            None => return,
+        };
+        let mut m = 0u8;
+        if !cfg.read_handler.is_empty() {
+            m |= 1;
+        }
+        if !cfg.write_handler.is_empty() {
+            m |= 2;
+        }
+        m
+    };
+    let was = old_mask & direction != 0;
+    let now = new_mask & direction != 0;
+    let (prefix, handle, has_watch) = {
+        let info = match interp.reflected.get_mut(chan_id) {
+            Some(i) => i,
+            None => return,
+        };
+        match (was, now) {
+            (false, true) => {
+                info.order_seq += 1;
+                if direction == 1 {
+                    info.order_read = info.order_seq;
+                } else {
+                    info.order_write = info.order_seq;
+                }
+            }
+            (true, false) => {
+                if direction == 1 {
+                    info.order_read = 0;
+                } else {
+                    info.order_write = 0;
+                }
+            }
+            _ => {}
+        }
+        info.watch_mask = new_mask;
+        let has = info.methods.iter().any(|m| m == "watch");
+        (info.prefix.clone(), info.handle.clone(), has)
+    };
+    if new_mask != old_mask && has_watch {
+        reflected_watch_invoke(interp, &prefix, &handle, &reflected_mask_string(new_mask));
+    }
+}
+
+/// `chan postevent` 派发（oracle Tcl_NotifyChannel 同步面）：pending 掩
+/// 码内的**已注册**方向按处理器记录 LIFO 逐向派发；每向派发前复核通道
+/// 与处理器现值（派发脚本可能 close / 注销 / 重注册——oracle 的处理器
+/// 链同样在遍历中活更新）。派发脚本错误：摘除该向处理器（查询返空、
+/// 后续 postevent 报 not-interested）+ watch(新掩码) + 转储推迟入队
+/// （[`Interp::pending_bg_dumps`]）。err 状态不恢复（泄漏面——oracle
+/// BackgroundException 同形）。
+#[cfg(feature = "io")]
+fn reflected_postevent_dispatch(interp: &mut Interp, chan_id: &str, mut pending: u8) {
+    while pending != 0 {
+        if !interp.channels.contains(chan_id) || !interp.reflected.contains_key(chan_id) {
+            return;
+        }
+        // LIFO 头部：pending 掩码内已注册方向中序号最大者。
+        let dir = {
+            let info = interp.reflected.get(chan_id).unwrap();
+            let cfg = match interp.channels.config(chan_id) {
+                Some(c) => c,
+                None => return,
+            };
+            let read_ok = pending & 1 != 0
+                && !cfg.read_handler.is_empty()
+                && info.order_read > 0;
+            let write_ok = pending & 2 != 0
+                && !cfg.write_handler.is_empty()
+                && info.order_write > 0;
+            if read_ok && (!write_ok || info.order_read > info.order_write) {
+                1
+            } else if write_ok {
+                2
+            } else {
+                // 剩余方向已无注册处理器（派发中被注销）——静默止。
+                return;
+            }
+        };
+        pending &= !dir;
+        let script = {
+            let cfg = interp.channels.config(chan_id).unwrap();
+            if dir == 1 {
+                cfg.read_handler.clone()
+            } else {
+                cfg.write_handler.clone()
+            }
+        };
+        if script.is_empty() {
+            continue;
+        }
+        if let Err(e) = interp.eval(&script) {
+            let dump = interp.err_info.take().unwrap_or_else(|| e.to_string());
+            interp.pending_bg_dumps.push(dump);
+            // 摘除该向处理器 + interest 重算 + watch 回灌（错误同样吞）。
+            let old_mask = {
+                let cfg = interp.channels.config_mut(chan_id).unwrap();
+                if dir == 1 {
+                    cfg.read_handler.clear();
+                } else {
+                    cfg.write_handler.clear();
+                }
+                let info = interp.reflected.get_mut(chan_id).unwrap();
+                if dir == 1 {
+                    info.order_read = 0;
+                } else {
+                    info.order_write = 0;
+                }
+                let old = info.watch_mask;
+                info.watch_mask &= !dir;
+                old
+            };
+            let new_mask = old_mask & !dir;
+            if new_mask != old_mask {
+                if let Some(info) = interp.reflected.get(chan_id) {
+                    if info.methods.iter().any(|m| m == "watch") {
+                        let prefix = info.prefix.clone();
+                        let handle = info.handle.clone();
+                        reflected_watch_invoke(
+                            interp,
+                            &prefix,
+                            &handle,
+                            &reflected_mask_string(new_mask),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `chan postevent channel eventspec`（oracle TclChanPostEventObjCmd）：
+/// eventspec 按列表解析、元素**逆序**前缀匹配 {read, write}
+///（EncodeEventMask 的 listc-- 倒走——末元素先报错）；空列表、未注册
+/// 方向、非 reflected/未知/已关通道各有钉形错误面；通过即同步派发。
+#[cfg(feature = "io")]
+fn chan_postevent(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
+    if rest.len() != 2 {
+        return Err(Error::wrong_args_msg(
+            "wrong # args: should be \"chan postevent channel eventspec\"".to_string(),
+        ));
+    }
+    let chan_id = rest[0].as_str();
+    if !interp.reflected.contains_key(chan_id) {
+        return Err(chan_not_found_reflected(interp, chan_id));
+    }
+    let elems = match Value::from_str(rest[1].as_str()).as_list_strict() {
+        Ok(e) => e,
+        Err(e) => {
+            super::list::set_error_code(interp, e.code);
+            return Err(Error::runtime(e.message.clone(), crate::error::ErrorCode::Generic));
+        }
+    };
+    if elems.is_empty() {
+        super::list::set_error_code(interp, "NONE");
+        return Err(Error::runtime(
+            "bad event list: is empty",
+            crate::error::ErrorCode::Io,
+        ));
+    }
+    let mut events: u8 = 0;
+    for el in elems.iter().rev() {
+        let name = el.as_str();
+        match resolve_prefix(&["read", "write"], name) {
+            Ok("read") => events |= 1,
+            Ok("write") => events |= 2,
+            _ => {
+                interp.global_insert(
+                    "errorCode".to_string(),
+                    Value::from_str(&format!(
+                        "TCL LOOKUP INDEX event {}",
+                        crate::value::tcl_quote(name)
+                    )),
+                );
+                interp.err_code_raised = true;
+                return Err(Error::runtime(
+                    format!("bad event \"{}\": must be read or write", name),
+                    crate::error::ErrorCode::Io,
+                ));
+            }
+        }
+    }
+    let interest = interp.reflected.get(chan_id).map(|i| i.watch_mask).unwrap_or(0);
+    if events & !interest != 0 {
+        super::list::set_error_code(interp, "NONE");
+        return Err(Error::runtime(
+            format!(
+                "tried to post events channel \"{}\" is not interested in",
+                chan_id
+            ),
+            crate::error::ErrorCode::Io,
+        ));
+    }
+    reflected_postevent_dispatch(interp, chan_id, events);
+    Ok(Value::empty())
 }
 
 /// Render the `chan handler "..." does not support all required methods`
@@ -1542,8 +1874,10 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             delegate!(cmd_eof, "eof")
         }
-        // Event watchers fire from the event loop (update/vwait 泵；sockev
-        // 批起 socket 通道的就绪触发——与 fileevent 同一套处理器存储)。
+        // Event watchers: reflected 通道在注册/注销时回灌 handler 的
+        // `watch` 方法并支持 `chan postevent` 同步派发（task/reflected）；
+        // socket 通道走事件泵（sockev 批）。与 fileevent 共用一套处理器
+        // 存储。
         "event" => {
             if n != 2 && n != 3 {
                 wrong_usage!("chan event channel event ?script?");
@@ -1602,22 +1936,33 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::Generic,
                 ));
             }
-            let cfg = interp.channels.config_mut(chan_id).unwrap();
-            if n == 3 {
-                let script = rest[2].as_str().to_string();
-                if resolved == "readable" {
-                    cfg.read_handler = script;
+            // reflected 侧账务（watch 回灌 + LIFO 序号；io 面）。
+            #[cfg(feature = "io")]
+            let old_mask = reflected_interest_mask(interp, chan_id);
+            let result = {
+                let cfg = interp.channels.config_mut(chan_id).unwrap();
+                if n == 3 {
+                    let script = rest[2].as_str().to_string();
+                    if resolved == "readable" {
+                        cfg.read_handler = script;
+                    } else {
+                        cfg.write_handler = script;
+                    }
+                    Ok(Value::empty())
                 } else {
-                    cfg.write_handler = script;
+                    Ok(Value::from_str(if resolved == "readable" {
+                        cfg.read_handler.as_str()
+                    } else {
+                        cfg.write_handler.as_str()
+                    }))
                 }
-                Ok(Value::empty())
-            } else {
-                Ok(Value::from_str(if resolved == "readable" {
-                    cfg.read_handler.as_str()
-                } else {
-                    cfg.write_handler.as_str()
-                }))
+            };
+            #[cfg(feature = "io")]
+            if n == 3 {
+                let dir = if resolved == "readable" { 1 } else { 2 };
+                reflected_event_registered(interp, chan_id, dir, old_mask);
             }
+            result
         }
         "flush" => {
             if n != 1 {
@@ -1656,12 +2001,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             chan_pop(interp, rest)
         }
-        "postevent" => {
-            if n != 2 {
-                wrong_usage!("chan postevent channel eventspec");
-            }
-            Err(chan_not_found_reflected(interp, rest[0].as_str()))
-        }
+        "postevent" => chan_postevent(interp, rest),
         "push" => {
             if n != 2 {
                 wrong_usage!("chan push channel cmdprefix");
@@ -1904,6 +2244,12 @@ fn chan_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         modes,
         methods,
         at_eof: false,
+        // 初始 interest 零（oracle：create 时不调 watch——首个
+        // fileevent 注册才落账）。
+        watch_mask: 0,
+        order_read: 0,
+        order_write: 0,
+        order_seq: 0,
     };
     interp.channels.register(
         handle.clone(),
@@ -2593,6 +2939,15 @@ fn reflected_read(interp: &mut Interp, chan_id: &str, count: Option<i64>) -> Res
     // the first two bytes).
     let data = invoke_handler(interp, &info.prefix, &["read", &info.handle, "4096"])?;
     let mut data = data.as_str().to_string();
+    // 溢出面（tclIORChan ReadChannel 钉形）：handler 交付**多于**所要
+    // （4096）即错，不做截断（oracle EC 不装）。
+    if data.len() > 4096 {
+        super::list::set_error_code(interp, "NONE");
+        return Err(Error::runtime(
+            "read delivered more than requested",
+            crate::error::ErrorCode::Io,
+        ));
+    }
     if let Some(n) = count {
         let n = n.max(0) as usize;
         if data.len() > n {
@@ -2621,6 +2976,13 @@ fn transform_through_read(
 
 /// Write to a reflected channel through its handler. `Ok(false)` means the
 /// channel is not reflected (plain write should proceed).
+///
+/// task/reflected 写面补齐（tclIORChan ReflectWrite 钉形）：write 方法
+/// 的返回值 = 交付字节数，按整数解析——非整数 → interp 错误原样上抛
+/// （`expected integer but got "x"`，EC TCL VALUE NUMBER）；交付 0（而
+/// 所写 > 0）→ `write wrote nothing`；交付多于所写 → `write wrote
+/// more than requested`。oracle 的 puts 缓冲模型（错误报在 flush/
+/// close 时点）为既有残差——rtcl 即时写面报在写点。
 pub(crate) fn reflected_write(interp: &mut Interp, chan_id: &str, data: &str) -> Result<bool> {
     let Some(info) = interp.reflected.get(chan_id).cloned() else {
         return Ok(false);
@@ -2628,7 +2990,32 @@ pub(crate) fn reflected_write(interp: &mut Interp, chan_id: &str, data: &str) ->
     if !info.modes.iter().any(|m| m == "write") || !info.methods.iter().any(|m| m == "write") {
         return Err(not_opened(interp, chan_id, false));
     }
-    invoke_handler(interp, &info.prefix, &["write", &info.handle, data])?;
+    let ret = invoke_handler(interp, &info.prefix, &["write", &info.handle, data])?;
+    let raw = ret.as_str();
+    let written: i64 = match raw.parse() {
+        Ok(n) => n,
+        Err(_) => {
+            super::list::set_error_code(interp, "TCL VALUE NUMBER");
+            return Err(Error::runtime(
+                format!("expected integer but got \"{}\"", raw),
+                crate::error::ErrorCode::Generic,
+            ));
+        }
+    };
+    if written == 0 && !data.is_empty() {
+        super::list::set_error_code(interp, "NONE");
+        return Err(Error::runtime(
+            "write wrote nothing",
+            crate::error::ErrorCode::Io,
+        ));
+    }
+    if data.len() < written as usize {
+        super::list::set_error_code(interp, "NONE");
+        return Err(Error::runtime(
+            "write wrote more than requested",
+            crate::error::ErrorCode::Io,
+        ));
+    }
     Ok(true)
 }
 
@@ -2652,6 +3039,11 @@ pub(crate) fn transform_write(
 /// when the channel was a reflected one (its handler has been finalized).
 pub(crate) fn close_reflected(interp: &mut Interp, chan_id: &str) -> Result<bool> {
     if let Some(info) = interp.reflected.remove(chan_id) {
+        // close 撤 interest：watch ""（仅当有已注册方向——oracle 的
+        // UpdateInterest 在零 interest 时不触达 watch，直接 finalize）。
+        if info.watch_mask != 0 && info.methods.iter().any(|m| m == "watch") {
+            reflected_watch_invoke(interp, &info.prefix, &info.handle, "");
+        }
         if info.methods.iter().any(|m| m == "finalize") {
             invoke_handler(interp, &info.prefix, &["finalize", &info.handle])?;
         }

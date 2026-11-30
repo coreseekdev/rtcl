@@ -688,7 +688,18 @@ workspace -j 1）；/tmp tmpfs 清理。
      低、micro-write 0.84×、write-old 0.80×；内存池方向同源 A/B
      jemalloc 中性 ins 1.00×）。真余量 = 大数组构造面（80k array
      get/set 装配 ~2.8× ins，Value/list 机械）+ info_locals plain
-     1.30×。原注：ins 对 oracle 仍 5–8.5×（进程级固定开销 + Value 模型
+     1.30×。~~构造面~~ **已修（task/arr-list 批 2026-11-30 合入）**：
+     array_set_batch 批量回填（一次 resolve_loc + 桶/槽预配 + 直落
+     子表）、array_get_pairs 子表借用内整列直排（免逐对 format! 平
+     键拼接/整表克隆/tcl_order 每桶 Vec）、set_var frame 域元素新建
+     快径（arena 臂孪生）、op_concat 诊断门 OnceLock 化（environ
+     走查 debug 残留清除，read-50k −5.9%/write-new −17% 外溢向好）、
+     tcl_order 平链存储——exists-80k ins 2.68×→**1.32×**（验收线
+     ≤1.4×）、write-new 0.90×/read-50k 0.97×/micro-write 0.83× 对
+     oracle 平或反超；钉形 arrlist_* ×3 逐字节；合并验收真 rc 全绿
+     （主会话 ins 复测 exists-80k 1.316× 相符）。set 面残余余量在
+     元素键存储模型（Rc<str> 键分配 vs Tcl objv 零拷贝共享），挂账
+     明确。原注：ins 对 oracle 仍 5–8.5×（进程级固定开销 + Value 模型
      + 常规守卫链），基址跨迭代缓存（hash→slot/gen 单条目）未做
      ——量级 ~5%，宁缺毋滥挂账。
    - ~~string last 11.16×~~ 已修（D4 落地 + P15 复测 2.1× 达标）。

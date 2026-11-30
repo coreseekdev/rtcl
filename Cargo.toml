@@ -55,6 +55,10 @@ colored = "2.1"
 tikv-jemallocator = { version = "0.6", default-features = false, features = ["profiling", "unprefixed_malloc_on_supported_platforms"] }
 regex = "1"
 regex-lite = "0.1"
+# zlib 命令族（::tcl::zlib）的纯 Rust DEFLATE 后端：无 C 编译依赖、
+# wasm-safe（no_std + alloc 即可，rtcl-vm 关 default features 用 with-alloc）。
+# 版本锁定 0.8.9（2026-11 报告口径；与 oracle 字节一致性由 zlib91 探针批钉形）。
+miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
 # D5（specs/ARCH-DESIGN-20261126.md）：alloc-only（无 std/rand）——
 # 值表示层直接持 Rc<BigInt> 堆箱；no_std/wasm 兼容面由它保证。
 num-bigint = { version = "0.4", default-features = false }

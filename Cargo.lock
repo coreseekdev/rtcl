@@ -4684,6 +4684,7 @@ version = "0.1.0"
 dependencies = [
  "indexmap",
  "libc",
+ "miniz_oxide 0.8.9",
  "num-bigint",
  "num-integer",
  "num-traits",

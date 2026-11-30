@@ -8,6 +8,78 @@
 > （本节）。条目后括注的
 > spec [D-x] 是规格文件内的 spec-local 编号，以本台账为准。
 
+## 2026-12-01 reflected 批——reflected 通道就绪触发落地（watch 协议 + postevent 同步派发；tclsh9.1 逐字节；探针 +4 reflected_* 全绿；judge 97/97）
+
+sockev 批归档的 reflected OPEN 项转正式实现。**设计勘误在案**：sockev
+批预注的注入缝（Host trait 扩展 `poll_readiness`/`watch_fds` 轮询
+reflected 面）与 oracle 设计**不符**——tclIORChan.c 的 reflected 通道
+不轮询 handler，就绪事件由 handler 经 `chan postevent` **主动通告、
+同步派发**（Tcl_NotifyChannel 当场调处理器脚本，无事件循环参与）。
+落地面（纯 interp 内账务，无 trait 扩展、无泵改动）：
+
+1. **watch 协议**（oracle 逐字节，reflected_watch 钉形）：
+   fileevent/chan event 注册非空脚本 → `watch <handle> <mask>`（单参
+   数："read"/"write"/"read write"）；注销 → watch(余掩码)；同向替换
+   不调、不重排；无 prior 记录的空脚本注销不调；close 有 interest →
+   watch "" 后 finalize，零 interest 仅 finalize；**watch 错误全状态
+   吞掉**（InvokeTclMethod 的 SaveInterpState/RestoreInterpState——
+   不留 errorInfo/errorCode 痕迹、注册照常成立、postevent 仍可用）。
+   interest 掩码（`ReflectedChannel.watch_mask`）为 postevent 校验与
+   watch eventspec 的唯一源；注册账务缝 = `reflected_interest_mask`/
+   `reflected_event_registered`（chan_io.rs）。
+2. **postevent 同步派发**（reflected_postevent 钉形）：`chan postevent
+   channel eventspec`——eventspec 列表元素**逆序**前缀匹配
+   （EncodeEventMask 的 listc-- 倒走，{bogus x} 报末元素）；每
+   postevent 逐向一发（无合并：两 post = 两发；post 一次后续 update
+   不再发）；方向派发序 = 处理器记录 **LIFO**（后注册先发、同向替换
+   保位——scriptRecordPtr 前插链）；错误面四件（wrong # args、can not
+   find reflected channel、bad event "x": must be read or write（EC
+   TCL LOOKUP INDEX event x）、bad event list: is empty、tried to post
+   events channel ... is not interested in（EC NONE——泄漏 EC 重置））
+   全逐字节。派发脚本错误 → 该向处理器摘除（查询返空、后续 post 转
+   not-interested）+ watch(新掩码) + **后台转储推迟**
+   （Tcl_BackgroundException 面：报错入 `Interp::pending_bg_dumps`
+   队列，下一次 update/update idletasks/vwait/pump_events 进场才落
+   stderr；脚本不经事件循环结束则静默；errorInfo/errorCode 留存
+   interp——泄漏面 oracle 同形）。重入面：派发脚本内再 postevent、
+   注册时 watch 内 postevent（fileevent 即触发）自然递归成立；派发中
+   close/注销逐向复核。update/vwait 对 reflected **零探测**（无
+   postevent 即无触发）——事件泵（pump_channel_events）零改动，
+   sockev socket 面（poll_readiness/watch_fds 注入缝）保持 socket-only。
+3. **协议面补齐**（reflected_err/zlib 钉形）：fconfigure -blocking set
+   调 handler 的 `blocking <handle> 0|1`（同值也调；查询不调回缓存；
+   方法错误原样上抛且不落账；未宣告 blocking = 纯缓存面）；read 溢出
+   `read delivered more than requested`（EC 不装）；write 返回值 =
+   交付字节数（非整数 → expected integer but got ...（EC TCL VALUE
+   NUMBER）；交付 0 → write wrote nothing；超额 → write wrote more
+   than requested）；方法表补 `truncate`（9.1 表原缺——宣告即报
+   bad method 的既有分歧）。
+4. **zlib push 叠加面**（reflected_zlib 钉形）：`zlib push` 后通道名
+   不变（原地叠栈）；叠栈通道的 fileevent 注册落到底层 reflected
+   handler 的 watch；postevent 经同名通道派发照常；注销/双向 LIFO 与
+   裸通道一致。
+
+**批内归档残差（如实，reopen 条件附）**：
+- **读缓冲模型**：oracle = 缓冲流（gets 自适应多问 toRead 递减、
+  read 残留跨调用续读）；rtcl = 每次读独立问 handler（4096）——gets
+  的 oracle 溢出错（`read delivered more than requested` 经 toRead=1
+  耗尽路径）与 read 残留续读为残差。reopen = 读路径引入通道缓冲层。
+- **写缓冲时点**：oracle puts 缓冲、write 方法错误/计数错报在
+  flush/close；rtcl 即时写面报在写点。reopen = 写路径缓冲化。
+- **字节串模型**：二进制数据过 reflected handler（zlib 定稿 flush 的
+  deflate 字节）rtcl 为 String 模型（lossy）；zlib-over-reflected 的
+  pop/close 定稿输出走占位内层、不经 handler write。reopen = 字节串
+  通道模型。
+- **handler 方法错误帧**：oracle 错误链带 `(chan handler subcommand
+  "...")` 帧（InvokeTclMethod 返回臂追加）；rtcl 无——既有未钉分歧
+  （本批新路径 watch 臂按 oracle 全吞、不涉帧面）。reopen =
+  invoke_handler 包帧（全局面，涉既有 reflected 错误链钉形）。
+- **vwait 无事件边界**：仅 reflected 处理器注册、无计时器/socket 面
+  时 oracle 无限等；rtcl 保 "would wait forever" 界（sockev 批同款
+  有界语义——挂死不可钉形）。
+- **invalid-command EC 渲染**：多词命令名的 `TCL LOOKUP COMMAND` EC
+  oracle 列表括引、rtcl 平铺——既有一般面（探针级联暴露，非本批面）。
+
 ## 2026-11-30 sockev 批——通道就绪事件层落地 + socket -server（tclsh9.1 逐字节；探针 +7 sockev_* 全绿；judge 95/95；既有探针 437 个 rtcl 输出逐字节不变）
 
 2026-11-29 节第 4 条 socket -async 残留的**事件循环后台连接**与
@@ -15,9 +87,12 @@
 
 1. **通道就绪检测层**（native socket 面）：`Channel::poll_readiness`
    （channel.rs，poll(2) timeout=0 + SO_ERROR）——TcpChannel/侦听通道
-   实现，文件/管道/std 三件与 reflected 通道返回 None（处理器保持
-   "存储不触发"；**reflected 面需 Host trait 扩展，后续批归档**——
-   就绪事件来源可替换的注入缝即此 trait 方法 + `watch_fds`）。
+   实现，文件/管道/std 三件返回 None（处理器保持"存储不触发"；
+   ~~reflected 面需 Host trait 扩展，后续批归档~~
+   **[FIXED 2026-12-01]** reflected 面已落地——oracle 实证为 watch +
+   postevent **主动通告同步派发**模型（非轮询），注入缝改为
+   `ReflectedChannel.watch_mask` interest 账务 + `chan postevent`
+   派发（设计勘误与全量钉形见 2026-12-01 reflected 批节））。
    vwait/update 睡眠面 = `ChannelTable::poll_socket_watch`（内核
    poll 阻塞，fd 事件即时唤醒、计时器按时醒——无 busy-wait 恶化）。
 2. **处理器语义（tclsh 9.1 钉形）**：fileevent 与 chan event 共用一
@@ -51,8 +126,10 @@
    器/accept 回调错误无尾帧；错误不中断脚本、errorCode 各按其面。
    runner 限制：accept 回调转储的调用帧含通道名/端口（引擎固有差
    异），无法归一化入钉形——结构面已人工对拍（sockev_bgerror 注记）。
-6. **已知边界（后续批）**：reflected/文件/管道面的就绪触发（Host
-   trait 扩展）；`-error`/`-keepalive`/`-nodelay` 选项（9.1 有、rtcl
+6. **已知边界（后续批）**：~~reflected/文件/管道面的就绪触发（Host
+   trait 扩展）~~（reflected 面已落地——**[FIXED 2026-12-01]** 见
+   2026-12-01 reflected 批节；文件/管道面的就绪触发仍开放）；`-error`
+   /`-keepalive`/`-nodelay` 选项（9.1 有、rtcl
    无——全查询面的既有 DIFF 项之一）；**`encoding system` 不随
    locale**（本批探针在 LC_ALL=C 下暴露的既有分歧：oracle 的系统编
    码取自 locale——C locale → iso8859-1、en_US.UTF-8 → utf-8；rtcl

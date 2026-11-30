@@ -27,9 +27,11 @@ fn now_ms(interp: &Interp) -> u64 {
 
 /// `fileevent channelId readable|writable ?script?`
 ///
-/// rtcl 没有 OS 事件循环；这里做 tclsh 兼容的命令面：校验通道方向、
-/// 保存/查询处理器脚本（不派发）。方向错误/未知通道的错误形与
-/// tclsh 一致（TCL LOOKUP CHANNEL / TCL LOOKUP INDEX {event name}）。
+/// tclsh 兼容的命令面：校验通道方向、保存/查询处理器脚本。socket 通道
+/// 由事件泵派发（sockev 批）；reflected 通道在注册/注销时回灌 handler
+/// 的 `watch` 方法，事件由 handler 的 `chan postevent` **同步**派发
+/// （task/reflected）。方向错误/未知通道的错误形与 tclsh 一致
+///（TCL LOOKUP CHANNEL / TCL LOOKUP INDEX {event name}）。
 pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 || args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
@@ -57,13 +59,23 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::Generic,
                 ));
             }
-            let cfg = interp.channels.config_mut(chan_id).unwrap();
+            // reflected 侧账务（watch 回灌 + LIFO 序号；io 面）。
+            #[cfg(feature = "io")]
+            let old_mask = super::chan_io::reflected_interest_mask(interp, chan_id);
+            let result = {
+                let cfg = interp.channels.config_mut(chan_id).unwrap();
+                if args.len() == 4 {
+                    cfg.read_handler = args[3].as_str().to_string();
+                    Ok(Value::empty())
+                } else {
+                    Ok(Value::from_str(&cfg.read_handler))
+                }
+            };
+            #[cfg(feature = "io")]
             if args.len() == 4 {
-                cfg.read_handler = args[3].as_str().to_string();
-                Ok(Value::empty())
-            } else {
-                Ok(Value::from_str(&cfg.read_handler))
+                super::chan_io::reflected_event_registered(interp, chan_id, 1, old_mask);
             }
+            result
         }
         "writable" => {
             if !writable {
@@ -73,13 +85,22 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::Generic,
                 ));
             }
-            let cfg = interp.channels.config_mut(chan_id).unwrap();
+            #[cfg(feature = "io")]
+            let old_mask = super::chan_io::reflected_interest_mask(interp, chan_id);
+            let result = {
+                let cfg = interp.channels.config_mut(chan_id).unwrap();
+                if args.len() == 4 {
+                    cfg.write_handler = args[3].as_str().to_string();
+                    Ok(Value::empty())
+                } else {
+                    Ok(Value::from_str(&cfg.write_handler))
+                }
+            };
+            #[cfg(feature = "io")]
             if args.len() == 4 {
-                cfg.write_handler = args[3].as_str().to_string();
-                Ok(Value::empty())
-            } else {
-                Ok(Value::from_str(&cfg.write_handler))
+                super::chan_io::reflected_event_registered(interp, chan_id, 2, old_mask);
             }
+            result
         }
         other => {
             super::list::set_error_code(
@@ -516,6 +537,23 @@ fn process_events(
 ) -> Result<usize> {
     let now = now_ms(interp);
     let mut fired = 0;
+
+    // 推迟的后台错误转储（reflected `chan postevent` 派发脚本错误——
+    // tclsh Tcl_BackgroundException 面：报错排队，下一次事件循环进场
+    // 才落 stderr / 收集槽；脚本不经事件循环结束则静默）。队列空则零
+    // 动作（sockev 通道处理器路径的当场转储不受影响——既有钉形）。
+    // update idletasks 同样转储（oracle 实测）。
+    #[cfg(feature = "io")]
+    if !interp.pending_bg_dumps.is_empty() {
+        for dump in std::mem::take(&mut interp.pending_bg_dumps) {
+            if let Some(sink) = errors.as_deref_mut() {
+                sink.push(dump);
+            } else {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "{}", dump);
+            }
+        }
+    }
 
     // 后台 `chan copy -command` 泵送（tclsh：update/vwait 驱动
     // TclCopyChannel；通道事件非 idle 事件——update idletasks 不泵）。

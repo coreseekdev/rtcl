@@ -1245,6 +1245,14 @@ pub struct Interp {
     /// (`rc0`, `rc1`, ...). Reads/writes route through the handler script.
     #[cfg(feature = "io")]
     pub(crate) reflected: HashMap<String, commands::chan_io::ReflectedChannel>,
+    /// Deferred background-error dumps (reflected `chan postevent` 派发的
+    /// 处理器脚本错误——tclsh 的 Tcl_BackgroundException 面：报错不落
+    /// stderr、排入后台队列，下一次事件循环进场（update / update
+    /// idletasks / vwait / pump_events）才转储；脚本不经事件循环直接
+    /// 结束则静默。事件泵（sockev 批的通道处理器路径）不受影响——其
+    /// 错误仍当场转储（既有钉形）。
+    #[cfg(feature = "io")]
+    pub(crate) pending_bg_dumps: Vec<String>,
     /// Transforms pushed with `chan push`, keyed by the channel handle they
     /// wrap.
     #[cfg(feature = "io")]
@@ -1454,6 +1462,8 @@ impl Interp {
             oo: commands::oo::OoState::default(),
             #[cfg(feature = "io")]
             reflected: HashMap::new(),
+            #[cfg(feature = "io")]
+            pending_bg_dumps: Vec::new(),
             #[cfg(feature = "io")]
             transforms: HashMap::new(),
             in_rt_prelude: false,

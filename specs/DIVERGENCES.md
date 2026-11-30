@@ -2124,3 +2124,65 @@ B1 旧口径（调用深度与求值嵌套分开记账的边界数）；步骤 6
 门禁的 probes 步骤需**逐名对比**（对照名单固化到文件），不能只看
 rc。本批起对照名单以 /tmp/main-diff.txt 固化流程为准，长期落
 judge/gates/probe-baseline.txt。
+
+## 2026-11-30 ::tcl::zlib 全族落地（miniz_oxide 后端）——oracle 逐字节钉形 + 已知压缩机分叉归档
+
+子命令面从 tclsh 9.1.0 oracle 重钉（旧 stub 的表是 8.6 谣传版）：
+`adler32, compress, crc32, decompress, deflate, gunzip, gzip, inflate,
+push, stream`（有 deflate/inflate/gunzip，无 unzip/zip/ungzip）。
+实现 = crates/rtcl-vm/src/interp/commands/zlib.rs，miniz_oxide
+0.8.9（workspace 锁 `=0.8.9`，no_std+alloc，wasm-safe）。钉形 =
+judge/probes/zlib91.tcl（113 形全绿，rtcl↔oracle 逐字节）。
+
+**oracle 语义钉形要点**（探针为准）：
+- 数据面 = `Tcl_GetBytesFromObj`：每码点一字节；码点 >0xFF 报
+  `expected code point values below 0xff but value at byte offset N was
+  0xXXXX`（EC `TCL VALUE BYTES`）。rtcl 侧沿用 binary 族的 latin-1
+  字符视图（可逆映射），`binary encode hex`/`scan`/`string length`
+  语义与 oracle 全对齐。**既有 crc32/adler32 的 UTF-8 字节口径是隐性
+  分歧**（非 ASCII 输入与 oracle 不符），本批改为码点视图（无既有钉
+  形，ASCII 面不变）。
+- level 走 `Tcl_GetIntFromObj` 形（收 [-2^31, 2^32)，越界报
+  `integer value too large to represent`，EC `ARITH IOVERFLOW {...}`；
+  非整数 `expected integer but got "x"` EC `TCL VALUE NUMBER`）+ 0..9
+  域检查。decompress/inflate 第二参是 **bufferSize**（16..=65536，
+  wide 形），不是校验种子。
+- 容器：gzip XFL=level 9→2 / <2→4 / 其余 0；OS=有 `-header` 时取
+  `os` 键（缺省 0）、无 dict 恒 3（zlib OS_CODE）；HCRC 按 RFC1952
+  位于 FNAME/FCOMMENT 之后、覆盖全部前置头字节。zlib 包装头手写
+  （78xx FLEVEL 表），**miniz 自产的 zlib 头 level 0 会写 081d**，
+  不能用。
+- 空 data 的 put 一律丢弃（flush 指示一并作废，tclZlib.c
+  "Must not do a zero-length compress unless finalizing"）；仅
+  `$s finalize` 子命令对空输入施加 Z_FINISH。gzip/zlib 流的头在首次
+  put 发出，footer 在 finalize 时补写。
+- stream checksum = z_stream.adler：zlib 格式 adler32（压=入向、解=
+  排水向）、gzip 格式 crc32、**raw 恒 1**（zlib 对 raw 不算校验）。
+  gunzip 流 `$s header` 两态：引擎未跑到 = memset-0 常量视图
+  （`comment {} crc 0 filename {} os 0 type binary`）；跑到 = 真值但
+  **comment 值恒空**（tcl 经 zlib 未回填的缓冲读出；one-shot
+  `-headerVar` 则回真值）——两者均为 oracle 确定性怪癖，已照实钉形。
+- oracle 段错误两处（rtcl 改报 arity 错，不追钉）：裸 `zlib gunzip`、
+  裸 `zlib crc32`（空参 WrongNumArgs 越界读）。
+
+**已归档分歧（reopen 条件附）**：
+1. **压缩字节面（level≥1 的大输入）**：miniz_oxide 匹配器与 stock
+   zlib 逐字节分叉（例：18KB fox 文本 lvl6 113 vs 119 字节；40KB
+   "ab" 重复 96 vs 100）。**字节一致的域**：level 0（stored 块恒
+   等）、小输入（≤~60B）在 6/9 恒等——探针的逐字节钉形全部落在此域
+   内，其余用 round-trip+CRC 钉形（实现无关）。解压侧无分歧：oracle
+   产物的解压逐字节一致。reopen = 换 byte-compatible 纯 Rust deflate
+   后端（如 zlib-rs 稳定后）重跑 zlib91 探针的钉形域即可。
+2. **`-dictionary`**：解析+校验（BYTES 错误面）但预置字典压缩效果未
+   实现（miniz_oxide 无预置字典支持）。reopen = 上游支持后接入。
+3. **`zlib push` 通道变换**：mode 解析/坏模式/坏通道（`can not find
+   channel named ...`）钉形忠实；**活通道上的变换归档**（rtcl 无
+   transform 通道栈，报 rtcl 版 unsupported 文案）。reopen = chan
+   transform 基建落地批。
+4. **raw `inflate` 尾部垃圾**：stock zlib 对流结束后的残余继续按
+   deflate 解码（常以 data error 收场）；miniz 在流末干净停止。探针
+   规避该形状。reopen = 在 inflate_all 消费端补解码-续走模拟。
+
+性能（102KB 文本，level 6，release）：compress ≈ 420µs（~244MB/s），
+decompress ≈ 120µs（~850MB/s）——毫秒级要求达成。wasm 体积增量见
+提交报告。

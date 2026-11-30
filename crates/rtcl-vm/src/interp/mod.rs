@@ -1230,6 +1230,14 @@ pub struct Interp {
     /// wrap.
     #[cfg(feature = "io")]
     pub(crate) transforms: HashMap<String, commands::chan_io::ChannelTransform>,
+    /// `zlib stream` objects keyed by their instance command name
+    /// (`::tcl::zlib::streamcmd_N`); `close` removes both the entry and
+    /// the command.  Unconditional: the zlib command family is a
+    /// Standard-cat builtin (no feature gating).
+    pub(crate) zlib_streams: HashMap<String, commands::zlib::ZStreamState>,
+    /// `zlib stream` creation counter — names run streamcmd_1, _2, ...
+    /// (oracle-pinned: the first stream in an interp is streamcmd_1).
+    pub(crate) zlib_stream_seq: u64,
 }
 
 /// A scheduled time event (for `after ms script`).
@@ -1280,6 +1288,8 @@ impl Interp {
             err_info: None,
             err_fresh: false,
             err_code_raised: false,
+            zlib_streams: HashMap::new(),
+            zlib_stream_seq: 0,
             err_line: 1,
             err_boundary_line: None,
             line_offset: 0,

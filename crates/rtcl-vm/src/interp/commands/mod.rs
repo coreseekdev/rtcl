@@ -8,6 +8,7 @@ pub mod list_sort;
 pub mod dict;
 pub mod array;
 pub mod binary;
+pub mod zlib;
 pub mod proc;
 pub mod io;
 pub mod misc;

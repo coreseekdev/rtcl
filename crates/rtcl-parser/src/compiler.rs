@@ -2208,6 +2208,7 @@ mod whitelist_golden {
             "WL|true|INCR_VAR 19 -20",
             "WL|true|INCR_VAR_POP 21 22",
             "WL|true|INCR_LOCAL 23 -24",
+            "WL|true|INCR_LOCAL_LOCAL 27 28",
             "WL|true|INCR_LOCAL_POP 25 26",
             "WL|false|APPEND_VAR 27",
             "WL|false|UNSET_VAR 28",

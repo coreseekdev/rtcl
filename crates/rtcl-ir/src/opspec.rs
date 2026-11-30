@@ -2163,6 +2163,7 @@ mod tests {
             "INCR_VAR 19 -20",
             "INCR_VAR_POP 21 22",
             "INCR_LOCAL 23 -24",
+            "INCR_LOCAL_LOCAL 27 28",
             "INCR_LOCAL_POP 25 26",
             "APPEND_VAR 27",
             "UNSET_VAR 28",

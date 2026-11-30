@@ -856,9 +856,10 @@ impl Interp {
     /// enter 先行且其错误替换本次调用（trace-40.1）；leave 带解码后的
     /// (code, result)，handler 错误替换命令结果且记录保留（D-39③）。
     /// exec_fire_* 的 exec_step_running 守卫挡掉回调内重入。注册键经
-    /// 命名空间规范化（与 call_proc 的 exec_key 同一解析）。字节码内联
-    /// 的 set/incr/lappend/expr/while/foreach/槽 op 不经过分派——缺口
-    /// 记台账 D-39① 精化项。
+    /// 命名空间规范化（与 call_proc 的 exec_key 同一解析）。F2 trace 态
+    /// 编译全分派形（Tier1 折叠名一律 DynCall），树走查与字节码分派
+    /// （vm_exec dispatch_dynamic → dispatch_values）同经本面——事件层
+    /// 单一收口。
     fn invoke_builtin_traced(
         &mut self,
         cmd_name: &str,
@@ -880,6 +881,32 @@ impl Interp {
         };
         if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
             self.exec_fire_enter(k, t)?;
+        }
+        // D-39①（traceev 批 2026-11-30）：被追踪 builtin 入 step 栈。
+        // oracle 的 enterstep/leavestep 语义 = 「被追踪命令**动态范围**
+        // 内每条命令一步」（p1–p15 oracle 矩阵）：eval/catch/uplevel/
+        // apply 的脚本实参、if/while/for 体与 next 脚本、括号词、被调
+        // proc 体全部延拓；proc 面已在 call_proc 推入，builtin 面在此
+        // 补齐——键在册且含 step op（enterstep/leavestep）记录才推入
+        // （enter/leave-only 记录无 step 语义，推入无可观察效果，徒增
+        // 每分派 String 成本）。enterstep 先于本推入（分派站点的
+        // exec_step_begin 在 dispatch_values 之前）→ 被追踪命令自身
+        // 调用不发本键 step 事件，oracle 同形。命令结束先弹出再发
+        // leave（proc 面「frame gone 后 leave」同形）。
+        let step_key = if let Some(k) = exec_key.as_ref() {
+            if self.exec_traces.get(k).is_some_and(|v| {
+                v.iter()
+                    .any(|t| t.ops.iter().any(|o| o == "enterstep" || o == "leavestep"))
+            }) {
+                Some(k.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(k) = &step_key {
+            self.exec_step_stack.push(k.clone());
         }
         // C39（9.1 口径）：内联循环命令（while/for/foreach——tclsh 把体
         // 内联编译进调用者单元，体不是求值层）不占递归深度：体递归的
@@ -903,6 +930,11 @@ impl Interp {
         let result = f(self, args);
         if !depth_free {
             self.call_depth -= 1;
+        }
+        // 弹出本帧推入的 step 键（f 同步执行、内层推入/弹出配平——栈顶
+        // 恒为本帧键；错误路径照弹，与 call_proc 的无条件弹出同形）。
+        if step_key.is_some() {
+            self.exec_step_stack.pop();
         }
         let result = self.fill_wrong_args(cmd_name, result);
         if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {

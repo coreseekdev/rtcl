@@ -17,13 +17,13 @@ pub(crate) fn errno_text(code: i32) -> Option<(&'static str, &'static str)> {
         9 => ("bad file descriptor", "EBADF"),
         11 => ("resource temporarily unavailable", "EAGAIN"),
         13 => ("permission denied", "EACCES"),
-        17 => ("file already exists", "EEXIST"),
+        17 => ("file exists", "EEXIST"),
         20 => ("not a directory", "ENOTDIR"),
         21 => ("is a directory", "EISDIR"),
         22 => ("invalid argument", "EINVAL"),
         24 => ("too many open files", "EMFILE"),
         28 => ("no space left on device", "ENOSPC"),
-        29 => ("invalid seek", "ESPIPE"),
+        29 => ("illegal seek", "ESPIPE"),
         30 => ("read-only file system", "EROFS"),
         32 => ("broken pipe", "EPIPE"),
         36 => ("file name too long", "ENAMETOOLONG"),
@@ -79,10 +79,13 @@ pub(crate) fn posix_error(interp: &mut Interp, prefix: String, e: &std::io::Erro
 /// 其余按 POSIX 文本。
 #[cfg(feature = "std")]
 pub(crate) fn seek_error(interp: &mut Interp, chan: &str, e: &std::io::Error) -> Error {
+    // 非 seekable 面（管道/终端）：oracle 9.1 = EINVAL 文本 + POSIX
+    // EINVAL {invalid argument}（ESPIPE/invalid seek 是 8.6.17 形状，
+    // D-45 旧钉——9.1 重钉见本轮；errno_text 29 条目同步改）。
     if e.raw_os_error() == Some(29) || e.kind() == std::io::ErrorKind::Unsupported {
-        super::list::set_error_code(interp, "POSIX ESPIPE {invalid seek}");
+        super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
         return Error::runtime(
-            format!("error during seek on \"{}\": invalid seek", chan),
+            format!("error during seek on \"{}\": invalid argument", chan),
             crate::error::ErrorCode::Io,
         );
     }
@@ -608,7 +611,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     && interp.host_fs.is_dir(p)
                     && !interp.host_fs.list_dir(p).unwrap_or_default().is_empty()
                 {
-                    super::list::set_error_code(interp, "POSIX EEXIST {file already exists}");
+                    super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
                     return Err(Error::runtime(
                         format!("error deleting \"{}\": directory not empty", p),
                         crate::error::ErrorCode::Generic,
@@ -663,9 +666,9 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             if !force && interp.host_fs.exists(&dst) {
-                super::list::set_error_code(interp, "POSIX EEXIST {file already exists}");
+                super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
                 return Err(Error::runtime(
-                    format!("error renaming \"{}\" to \"{}\": file already exists", src, dst),
+                    format!("error renaming \"{}\" to \"{}\": file exists", src, dst),
                     crate::error::ErrorCode::Generic,
                 ));
             }
@@ -696,11 +699,11 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             if !force && interp.host_fs.exists(dst) {
-                super::list::set_error_code(interp, "POSIX EEXIST {file already exists}");
+                super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
                 return Err(Error::runtime(
                     // tclsh 消息形状（D-33）：error copying "src" to
-                    // "dst": file already exists。
-                    format!("error copying \"{}\" to \"{}\": file already exists", src, dst),
+                    // "dst": file exists。
+                    format!("error copying \"{}\" to \"{}\": file exists", src, dst),
                     crate::error::ErrorCode::Generic,
                 ));
             }

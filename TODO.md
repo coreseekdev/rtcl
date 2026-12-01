@@ -707,7 +707,16 @@ workspace -j 1）；/tmp tmpfs 清理。
    合法多行 define 的 P 类，n 存活对象时方法调用随 n 线性退化
    （n=1000 setv/getv 相位各 ~700ms；n=2500 总 7s；n=5000 >30s
    超时）——oracle 同负载 <1ms/41ms O(1) 分派。规模曲线 O(n^2.5)
-   总时长，embed 10k 对象场景不可用。**task/ooperf 批进行中**。
+   总时长，embed 10k 对象场景不可用。**已修（task/ooperf 批
+   2026-12-01 合入）**：两层根因——① `memoised_proc_def` 4 槽
+   evict 键含实例 ns（每实例 `::oo::ObjN` 键 >4 即全 miss → 每调
+   重装配+重编译）；② `shadowed_tier1_folds_in` 对 commands 全表
+   线性扫 × `canonical_builtin_fn` 逐表 find。修法 = memo 身份改
+   （方法名，owner-vars Rc）跨实例共享 + variable prelink 按实例
+   ns 分表；`canonical_builtin_fn` 惰性合并底表 O(1)；遮蔽扫描叶
+   名预筛。相位（n=5000）：new/setv/getv >30s 超时→**89/43/35ms**
+   （n=10000 全程 183ms 原不可用）；主会话复测相符（89/43/35）。
+   代价：每实例 links 表常驻 ~+380B（n=5000 RSS +17%）。
    勘误：原内存基线「OO 1.02× 持平」系无效基线——当时脚本为空格
    分隔命令的非法 Tcl（两引擎同报 wrong # args，量到错误路径 RSS；
    wasm 面同报=正确语义）。

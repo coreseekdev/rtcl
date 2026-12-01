@@ -1268,6 +1268,18 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
 
 ### 异常面（error-deep.allium + specs/error-deep.probes）
 
+## 2026-12-02 OO 小面两分歧（oomem 验收期探针笔误反成探针发现，主会话三方定谳）
+
+- **`oo::define <cls> mixin {}`（单空字参数）**：oracle 视 `{}` 为单个空串
+  类名 → `... does not refer to an object` 报错；rtcl 当作**清空 mixin
+  列表**静默通过。清空正形 = `oo::define <cls> mixin`（无参）双端一致。
+- **`<cls> new` 缺构造参数的 wrong-args 报错形**：oracle
+  `should be "CC new x"`（类名 + new + 形参谱）；rtcl
+  `should be "::oo::Obj26 constructor x"`（内部 ObjN 命令形）。属
+  消息文本族（同 ensstep 残余③ wrong-args 用语）。
+- 钉形：/tmp/oopins.tcl 形（main 钉形待入 judge——面小，随下一批）。
+
+
 ### D-3 catch options 字典缺 `-errorline` / `-errorstack`（spec [D-2]）[FIXED 2026-11-05；CALL/UP 模型 2026-11-06]
 - **Tcl 8.6**：error 完成的 options 字典 6 键齐全（含 -errorstack 的
   `INNER {invokeStk1 ...}` 栈项与 -errorline 行号）。

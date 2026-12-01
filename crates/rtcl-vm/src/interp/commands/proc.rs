@@ -1266,7 +1266,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         format!("::{}", old_key)
     };
-    if interp.oo.objects.contains_key(&oo_old) || interp.oo.classes.contains_key(&oo_old) {
+    if interp.oo.objects.contains_key(oo_old.as_str()) || interp.oo.classes.contains_key(&oo_old) {
         super::oo::oo_rename(interp, &old_key, &new_key)?;
         finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
         return Ok(Value::empty());
@@ -1320,6 +1320,11 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if let Err(e) = super::interp_cmd::rename_bound(interp, &old_key, &new_key, func) {
             interp.commands.insert(old_key.clone(), func);
             return Err(e);
+        }
+        if interp.oo.my_commands.contains_key(&old_key)
+            || interp.oo.my_commands.contains_key(&oo_old)
+        {
+            interp.oo.has_renamed_my = true;
         }
         let cat = interp.command_categories.remove(&old_key);
         let meta = interp.command_meta.remove(&old_key);

@@ -730,6 +730,11 @@ impl Interp {
         if let Some(meta) = self.command_meta.get(name) {
             return Some(meta.usage.to_string());
         }
+        // OO object commands omit per-instance command_meta entries to
+        // avoid O(instances) metadata memory overhead.
+        if crate::interp::commands::oo::is_object_command_key(self, name) {
+            return Some("methodName ?arg ...?".to_string());
+        }
         // Command exists but has no metadata
         if self.commands.contains_key(name) {
             return Some(String::new());
@@ -743,6 +748,9 @@ impl Interp {
     pub fn command_help(&self, name: &str) -> Option<String> {
         if let Some(meta) = self.command_meta.get(name) {
             return Some(meta.help.to_string());
+        }
+        if crate::interp::commands::oo::is_object_command_key(self, name) {
+            return Some("Object command".to_string());
         }
         if self.commands.contains_key(name) || self.procs.contains_key(name) {
             return Some(String::new());
@@ -801,6 +809,14 @@ impl Interp {
 
     /// Return the category for a command, if it exists.
     pub fn command_category(&self, name: &str) -> Option<CommandCategory> {
-        self.command_categories.get(name).copied()
+        if let Some(c) = self.command_categories.get(name).copied() {
+            return Some(c);
+        }
+        // OO object commands omit per-instance command_categories entries
+        // (task/oomem) — they are TclOO Extension commands.
+        if crate::interp::commands::oo::is_object_command_key(self, name) {
+            return Some(crate::command::CommandCategory::Extension);
+        }
+        None
     }
 }

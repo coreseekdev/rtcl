@@ -121,6 +121,31 @@ pub(crate) struct PrelinkEntry {
     /// body has no slot for it (name-keyed frames fall back).
     pub(crate) slot: Option<u32>,
 }
+
+/// Instance-independent specification of one OO-method `variable` prelink:
+/// computed once when the method's [`ProcDef`] compiles and shared across
+/// all instances of the class (zero per-instance memory).
+#[derive(Debug)]
+pub(crate) struct MethodVarSpec {
+    pub(crate) name: Rc<str>,
+    pub(crate) slot: Option<u32>,
+    pub(crate) has_colons: bool,
+}
+
+/// One-shot OO method `variable` prelink handed from `oo.rs` to `call_proc`.
+#[derive(Debug)]
+pub(crate) enum FramePrelink {
+    /// Hot-cache hit (repeated calls on the same instance): precomputed
+    /// `PrelinkEntry` slice, zero allocations per call.
+    Cached(Rc<Vec<PrelinkEntry>>),
+    /// Streaming/cold instance: instance namespace + shared method-level
+    /// var specs, resolved on a stack buffer in `call_proc` (zero resident
+    /// per-instance links cache overhead).
+    Direct {
+        ns: Rc<str>,
+        specs: Rc<Vec<MethodVarSpec>>,
+    },
+}
 #[cfg(feature = "embedded")]
 pub(crate) type UpvarMap = alloc::collections::BTreeMap<Rc<str>, UpvarLink>;
 
@@ -1275,7 +1300,7 @@ pub struct Interp {
     /// per call.  Prefix errors are unreachable: declaration names are
     /// validated by the `variable` define word and object namespaces
     /// always exist.
-    pub(crate) frame_prelink: Option<Rc<Vec<PrelinkEntry>>>,
+    pub(crate) frame_prelink: Option<FramePrelink>,
     /// One-shot level-0 word override for the next `call_proc` frame
     /// (`apply` renders `info level 0` as `apply {<term>} <args...>`,
     /// which the plain arg-list form can't express).
@@ -1955,7 +1980,14 @@ impl Interp {
 
     /// Whether `name` is currently hidden from listings.
     pub fn is_command_hidden(&self, name: &str) -> bool {
-        self.hidden_commands.contains(name.trim_start_matches("::"))
+        let trimmed = name.trim_start_matches("::");
+        if self.hidden_commands.contains(trimmed) {
+            return true;
+        }
+        // OO per-instance helpers (`::oo::ObjN::self/next/nextto/
+        // classvariable`) hide by shape, not by hidden_commands entries
+        // (task/oomem: no O(live instances) bookkeeping).
+        commands::oo::is_oo_helper_key(self, name)
     }
 
     /// Ensure a namespace and its ancestors exist, logging creation order

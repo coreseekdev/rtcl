@@ -878,6 +878,23 @@ impl Value {
     pub(crate) fn set_imm(&self, n: i64) {
         self.bits.set(((n as u64) << 1) | 1);
     }
+    #[inline(always)]
+    pub(crate) fn as_imm_i64(&self) -> Option<i64> {
+        if self.is_imm() {
+            Some(self.imm())
+        } else {
+            None
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn try_set_imm_i64(&mut self, n: i64) -> bool {
+        if self.is_imm() && ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&n) {
+            self.set_imm(n);
+            true
+        } else {
+            false
+        }
+    }
     /// # Safety
     /// `bits` must be a heap repr (low bit clear) from a live box.
     #[inline]
@@ -1828,6 +1845,7 @@ impl Value {
     /// Overwrite the integer rep in place (COW) — the `incr` fast path,
     /// tclsh's TclIncrObj on a refcnt==1 object: no allocation, and the
     /// cached string rendering is dropped instead of eagerly rebuilt.
+    #[inline]
     pub fn set_int_rep(&mut self, n: i64) {
         if self.is_imm() {
             // Immediate ints retag in place — no allocation, no refcount.

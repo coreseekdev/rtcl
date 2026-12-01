@@ -3381,11 +3381,18 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "system" => {
             if args.len() > 3 {
                 return Err(Error::wrong_args_with_usage(
-                    "encoding system", 2, args.len(), "?encodingName?",
+                    "encoding system", 2, args.len(), "?encoding?",
                 ));
             }
             if args.len() == 3 {
                 let name = args[2].as_str();
+                if name.is_empty() {
+                    // 9.1 面：`encoding system {}` 重置回 tcl 固定兜底
+                    // iso8859-1（oracle 钉形：C.utf8 启动 utf-8 下重置 →
+                    // iso8859-1，与 locale 推导值无关）。
+                    interp.channels.system_encoding = "iso8859-1".to_string();
+                    return Ok(Value::empty());
+                }
                 if !crate::encoding::known(name) {
                     super::list::set_error_code(
                         interp,
@@ -3393,6 +3400,9 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     );
                     return Err(Error::Msg(format!("unknown encoding \"{}\"", name)));
                 }
+                // 改设作用域（oracle 钉形）：convertfrom/convertto 缺省
+                // 编码随之；**新建**通道捕获新值；既有通道（含 std 三通道）
+                // 不变。wasm 侧 initial_system_encoding 恒 utf-8。
                 interp.channels.system_encoding = name.to_string();
                 return Ok(Value::empty());
             }
@@ -3422,28 +3432,59 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "convertfrom" | "convertto" => {
             let from = args[1].as_str().ends_with("from");
-            if args.len() < 4 || args.len() > 4 {
-                return Err(Error::wrong_args_with_usage(
-                    if from { "encoding convertfrom" } else { "encoding convertto" },
-                    4, args.len(),
-                    "encodingName data",
-                ));
-            }
-            let name = args[2].as_str();
-            if !crate::encoding::known(name) {
+            let sub = if from { "convertfrom" } else { "convertto" };
+            // 9.1 双形（oracle 钉形）：`?enc? data`（缺省 = 系统编码）与
+            // 单 data 形；-profile/-failindex 选项面未实现（先按 oracle
+            // 选项错形回报）。
+            let usage = format!(
+                "wrong # args: should be \"encoding {sub} ?-profile profile? \
+                 ?-failindex var? encoding data\" or \"encoding {sub} data\""
+            );
+            let name = match args.len() {
+                // 单 data 形（oracle：首参即 data，连 - 前缀也按 data——
+                // `encoding convertfrom -x` → "-x"）。
+                3 => interp.channels.system_encoding.clone(),
+                // ?enc? data 形（oracle：-x 也是编码名 → unknown encoding "-x"）。
+                4 => args[2].as_str().to_string(),
+                2 => return Err(Error::Msg(usage)),
+                // 3+ 余参：选项位解析错形（oracle：首 token 无论 - 前缀）。
+                _ => {
+                    let opt = args[2].as_str();
+                    super::list::set_error_code(
+                        interp,
+                        &format!("TCL LOOKUP INDEX option {}", opt),
+                    );
+                    return Err(Error::Msg(format!(
+                        "bad option \"{}\": must be -profile or -failindex",
+                        opt
+                    )));
+                }
+            };
+            if !crate::encoding::known(&name) {
                 super::list::set_error_code(
                     interp,
                     &format!("TCL LOOKUP ENCODING {}", name),
                 );
                 return Err(Error::Msg(format!("unknown encoding \"{}\"", name)));
             }
-            let data = args[3].as_str();
+            let data = args[args.len() - 1].as_str();
             if from {
                 let bytes = byte_str_to_bytes(data);
-                Ok(Value::from_str(&crate::encoding::decode(&bytes, name)))
+                match crate::encoding::decode_checked(&bytes, &name) {
+                    Ok(s) => Ok(Value::from_str(&s)),
+                    Err(e) => {
+                        super::list::set_error_code(interp, &e.error_code());
+                        Err(Error::Msg(e.message()))
+                    }
+                }
             } else {
-                let bytes = crate::encoding::encode(data, name);
-                Ok(Value::from_str(&bytes_to_byte_str(&bytes)))
+                match crate::encoding::encode_checked(data, &name) {
+                    Ok(bytes) => Ok(Value::from_str(&bytes_to_byte_str(&bytes))),
+                    Err(e) => {
+                        super::list::set_error_code(interp, &e.error_code());
+                        Err(Error::Msg(e.message()))
+                    }
+                }
             }
         }
         _ => unreachable!(),

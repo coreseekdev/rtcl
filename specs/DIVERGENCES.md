@@ -130,11 +130,11 @@ reflected 面）与 oracle 设计**不符**——tclIORChan.c 的 reflected 通�
    trait 扩展）~~（reflected 面已落地——**[FIXED 2026-12-01]** 见
    2026-12-01 reflected 批节；文件/管道面的就绪触发仍开放）；`-error`
    /`-keepalive`/`-nodelay` 选项（9.1 有、rtcl
-   无——全查询面的既有 DIFF 项之一）；**`encoding system` 不随
-   locale**（本批探针在 LC_ALL=C 下暴露的既有分歧：oracle 的系统编
-   码取自 locale——C locale → iso8859-1、en_US.UTF-8 → utf-8；rtcl
-   恒 utf-8——sockev 探针以 set+query 形绕开裸查询面，归档待后续
-   批）；server 端口 0 跨族 EADDRINUSE 的 tcl MAXRETRY 重试环（罕
+   无——全查询面的既有 DIFF 项之一）；~~**`encoding system` 不随
+   locale**~~（**[FIXED 2026-12-01 encsys 批]** oracle 矩阵逐字实测后
+   落地 locale 推导——见 D-29 节 2026-12-01 追记；探针面
+   judge/probes/encsys_system.tcl + 门外 locale 窗
+   judge/encsys-locale.sh 全 SAME）；server 端口 0 跨族 EADDRINUSE 的 tcl MAXRETRY 重试环（罕
    见冲突形态未做）；非 unix（net 退化构建）事件泵自然零事
    （poll_readiness 恒 None）；wasm 面需 HostNet 注入契约（见
    sockev 批报告 wasm 设计注记）。
@@ -1736,6 +1736,65 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
 - **残差**：无文件系统环境（wasm32-unknown-unknown、no_std、
   自定义 dirs 无 .enc）回退 iconv（若编入）/字节直映与 `?`；E 编码
   的通道写状态在 fconfigure -encoding 变更时重置（tclsh 同语义）。
+- **2026-12-01 encsys 批（oracle 9.1 再钉：names 95 + locale 推导 +
+  严格命令面）**：
+  * **names 86→95**：oracle 9.1 `encoding names` 实测精确 95 名与
+    顺序（两轮 md5 全同）＝ 8.6 表 − `identity` + 10 个 16/32 位族
+    名（utf-16/utf-16be/utf-16le、ucs-2/ucs-2be/ucs-2le、utf-32/
+    utf-32be/utf-32le、cesu-8）。`identity` 在 9.1 命令面已删
+    （convertfrom identity → unknown encoding "identity"；oracle
+    实测），rtcl 同删（内部字节直映路径保留给通道层）。钉形
+    judge/probes/encsys_names.tcl。
+  * **16/32 位族 builtin 直实现**（wasm/native 同形，不依赖
+    iconv/.enc——9.1 亦为 C 实现、无 .enc 表）：`unicode` =
+    `utf-16le`（oracle u-emoji 3dd800de 实测；**8.6 时代的
+    >U+FFFF→U+FFFD 替换面订正**）；`utf-16`/`utf-16le` 同 unicode、
+    `utf-16be` 大端——代理对合成/分解、无 BOM（fffb 字节按普通单元
+    → U+FBFF）；`ucs-2`（**无后缀 = 小端**，oracle 日本 → e5652c67
+    实测）/`ucs-2le`/`ucs-2be` 仅 BMP（>U+FFFF 编码报错）；`utf-32`
+    （无后缀 = 小端）/`utf-32be` 全域直映；`cesu-8` 代理对形 UTF-8
+    （😀 → eda0bdedb880；4 字节序列拒收）。逐编码往返钉形
+    encsys_utf16/ucs2/utf32/cesu 四件。通道层（宽松面）与增量解码
+    （残缺单元缓冲不消费）双面齐。
+  * **命令面转严格**（9.1 起 convertfrom/convertto 校验，oracle 逐字
+    钉形）：非法字节序列 → `unexpected byte sequence starting at
+    index N: '\xHH'`、不可编码字符 → `unexpected character at index
+    N: 'U+HHHHHH'`，errorCode `TCL ENCODING ILLEGALSEQUENCE N`。
+    `convertfrom utf-8` 改为**标准 UTF-8 严格校验**（oracle 9.1 实测
+    钉形：无效首字节/孤续行/截断尾/越长 c0-c1/modified-NUL c080/
+    代理形 eda0bd/5-6 字节形全部报序列首字节——8.6 时代的
+    modified-UTF-8 替换面**只保留在通道/内部层**）；ascii 编码越域
+    报错（8.6 时代 `?` 替换面订正）；iso8859-1 编码 >U+00FF 报错。
+    双形 `encoding convertfrom ?enc? data`（缺省 = 系统编码）落地；
+    `-profile`/`-failindex` 选项按 oracle 选项错形回报（功能未实现，
+    残差）。
+  * **`encoding system` 随 OS locale（sockev 归档订正 FIXED）**：
+    启动推导 = oracle 实测矩阵——LC_ALL > LC_CTYPE > LANG（空值视
+    同未设）；未设/C/POSIX → iso8859-1（ANSI_X3.4-1968 特映射）；
+    字符集 utf8 → utf-8；未知 locale → utf-8 兜底；表外字符集回落
+    utf-8。rtcl 以同优先级 env 解析（不调 setlocale——零进程副作
+    用），locale 变体 16 窗（judge/encsys-locale.sh，门外 env 前缀
+    驱动）双引擎逐字节 SAME + 期望值双保险。改设作用域（oracle 钉
+    形）：convertfrom/convertto 缺省随之、**新建**通道捕获新值、既有
+    通道（含 std 三通道）不变、`encoding system {}` 重置回**固定兜
+    底 iso8859-1**（非 locale 值，C.utf8 窗实测）。wasm 恒 utf-8
+    （cfg(target_family="wasm") 常量分支，rtcl-wasm 测试钉 +
+    wasm32 构建门）。
+  * **残差（encsys 批如实归档）**：(a) 宽表/iconv 编码（shiftjis/
+    big5/euc-*/cp* 等）的 convertfrom/convertto 仍为替换面——9.1
+    oracle 为严格报错形（oracle 实测 convertfrom shiftjis ff →
+    error；rtcl 字节直映继续），reopen=iconv 严格面批；(b) 非 UTF-8
+    locale 窗下的 env/argv/文件名转码面：oracle 按 locale 编解码
+    （C locale 下 env 写 é 落 e9 字节、读 latin1 字节出 é），rtcl
+    env/argv 面恒 UTF-8 字节透传（门钉 C.utf8 窗下双引擎同形，仅
+    门外 locale 窗可见）；(c) cesu-8 尾部孤高代理（无后随字节）
+    oracle 读越界垃圾字节（实测 26/0F/9B/F8 跨轮漂移）——不可对钉
+    面，rtcl 钉 index 同位、byte 恒 F8；(d) 解析器 `\U` 转义
+    （9.1 有、rtcl 无——语料/probe 以 utf-32le 反解构造 astral 字符
+    绕开，归 parser 批）；(e) wasm JS dynmod 面（www/encodingmod.js）
+    names 表仍 86 名、utf-32/cesu-8 无 WHATWG label 报
+    unsupported（该面无门禁覆盖，reopen=wasm 页面编码批；wasm32
+    Rust 编译面已 95 名同表 + utf-8 恒定钉）。
 - **严重度**：已关闭。
 
 ### D-44 `-translation` 的 EOL 实际改写未落地（原 D-29 残差）[FIXED 2026-11-06]

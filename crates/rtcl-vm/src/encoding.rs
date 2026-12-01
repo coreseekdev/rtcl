@@ -1,14 +1,26 @@
-//! 编码转换（D-29 宽表）：tclsh 8.6 的 86 个编码名。
+//! 编码转换（D-29 宽表）：tclsh 9.1 的 95 个编码名。
 //!
-//! Tcl 语义（2026-11-06 实测钉形）：
+//! Tcl 语义（2026-11-06 实测钉形 + 2026-12-01 9.1 再钉）：
 //! * 名字**区分大小写**、只收表内名（`UTF-8` 报 unknown encoding "UTF-8"）；
+//!   9.1 起 `identity` 已从命令面删除（`encoding convertfrom identity`
+//!   报 unknown encoding "identity"；内部字节直映路径保留给通道层）；
 //! * `utf-8` 解码是 Tcl 的 modified-UTF-8：无效字节/截断尾按**字节值**
 //!   出字符（`\xff` → U+00FF），编码为正常 UTF-8；
-//! * `ascii`/`iso8859-1` 解码逐字节直映；`ascii` 编码非 ASCII → `?`，
-//!   `iso8859-1` 编码 >U+00FF → `?`；
-//! * `identity` 解码逐字节直映、编码 = 内部 UTF-8 字节（`é` → c3 a9）；
+//! * 通道层（decode/encode/encode_cont）：`ascii`/`iso8859-1` 解码逐
+//!   字节直映、编码越域字符 → `?`（宽松替换面）；
+//! * 命令层（decode_checked/encode_checked）：9.1 起 convertfrom/
+//!   convertto 为**严格面**——非法字节序列/不可编码字符按 oracle 报
+//!   `unexpected byte sequence starting at index N: '\xHH'` /
+//!   `unexpected character at index N: 'U+HHHHHH'`（errorCode
+//!   `TCL ENCODING ILLEGALSEQUENCE N`）；宽表/iconv 编码暂持替换面
+//!   （残差，见 specs/DIVERGENCES.md encoding 节）；
 //! * `binary` 仅通道名（不在 names 表）：解码逐字节、编码取**低字节**；
-//! * `unicode` = UCS-2LE（>U+FFFF → U+FFFD；奇尾字节 → U+FFFD）；
+//! * 16/32 位族（9.1 新面，builtin 直实现，wasm/native 同形）：
+//!   `unicode` = utf-16le（代理对、无 BOM）；`utf-16`/`utf-16le` 同
+//!   unicode；`utf-16be` 大端；`ucs-2`（大端）/`ucs-2le`/`ucs-2be` 仅
+//!   BMP（>U+FFFF 编码报错）；`utf-32`/`utf-32le`/`utf-32be` 四字节
+//!   单元（>U+10FFFF/代理码点解码报错）；`cesu-8` 为代理对形 UTF-8
+//!   （😀 → eda0bd edb880；4 字节序列拒收）；
 //! * 其余（iconv 覆盖的多数编码）：解码经 libc iconv；无效字节按字节值
 //!   出字符继续；编码失败字符 → `?` 继续。
 //!
@@ -17,20 +29,22 @@
 //! 或关闭 feature 时，非内建编码退化为字节直映（decode）/UTF-8 直传
 //! （encode），名字表与命令面保持完整。
 
-/// tclsh 8.6 `encoding names` 的精确顺序（86 项）。
-pub const NAMES: [&str; 86] = [
-    "cp860", "cp861", "cp862", "cp863", "tis-620", "cp864", "cp865", "cp866", "gb12345",
-    "gb2312-raw", "cp949", "cp950", "cp869", "dingbats", "ksc5601", "macCentEuro", "cp874",
-    "cp165", "macUkraine", "jis0201", "gb2312", "euc-cn", "euc-jp", "macThai", "iso8859-10",
-    "iso2022-jp", "jis0208", "iso8859-11", "iso2022", "macIceland", "iso8859-13", "jis0212",
-    "iso8859-14", "iso8859-15", "cp737", "iso8859-16", "euc-kr", "big5", "macRomania",
-    "iso2022-kr", "gb1988", "macTurkish", "macGreek", "ascii", "cp437", "macRoman",
-    "iso8859-1", "iso8859-2", "iso8859-3", "koi8-r", "macCroatian", "ebcdic", "iso8859-4",
-    "iso8859-5", "cp1250", "koi8-t", "cp1251", "iso8859-6", "macCyrillic", "koi8-u", "cp1252",
-    "iso8859-7", "macDingbats", "cp1253", "iso8859-8", "iso8859-9", "koi8-ru", "cp1254",
-    "cp850", "cp1255", "cp932", "cp1256", "identity", "cp1257", "cp852", "cns11643",
-    "macJapan", "cp1258", "utf-8", "shiftjis", "cp936", "cp855", "cp775", "symbol", "cp857",
-    "unicode",
+/// tclsh 9.1 `encoding names` 的精确顺序（95 项；2026-12-01 oracle
+/// 逐字实测，两轮 md5 全同——8.6 表 + 10 个 16/32 位族名 − identity）。
+pub const NAMES: [&str; 95] = [
+    "cp860", "cp861", "cp862", "cp863", "cp864", "tis-620", "cp865", "cp866", "gb2312-raw",
+    "gb12345", "utf-32be", "cp950", "cp949", "cp869", "dingbats", "ksc5601", "cp874",
+    "macCentEuro", "cp165", "macUkraine", "gb2312", "jis0201", "euc-cn", "utf-16", "euc-jp",
+    "iso8859-10", "macThai", "jis0208", "iso8859-11", "iso2022-jp", "iso2022", "macIceland",
+    "iso8859-13", "utf-16be", "jis0212", "iso8859-14", "iso8859-15", "cp737", "iso8859-16",
+    "euc-kr", "big5", "macRomania", "utf-32", "ucs-2be", "utf-32le", "gb1988", "macTurkish",
+    "iso2022-kr", "macGreek", "ascii", "cp437", "ucs-2", "cesu-8", "macRoman", "iso8859-1",
+    "iso8859-2", "iso8859-3", "macCroatian", "iso8859-4", "koi8-r", "ebcdic", "cp1250",
+    "iso8859-5", "macCyrillic", "utf-16le", "cp1251", "koi8-t", "iso8859-6", "iso8859-7",
+    "koi8-u", "macDingbats", "cp1252", "cp1253", "iso8859-8", "iso8859-9", "cp1254",
+    "koi8-ru", "cp1255", "cp850", "cp932", "cp1256", "cp1257", "cp852", "cp1258", "cns11643",
+    "ucs-2le", "macJapan", "utf-8", "shiftjis", "cp936", "cp855", "cp775", "symbol",
+    "unicode", "cp857",
 ];
 
 /// `encoding` 命令可用的名字（精确、区分大小写）。
@@ -41,6 +55,622 @@ pub fn known(name: &str) -> bool {
 /// 通道 `-encoding` 可用的名字（额外接受 `binary`）。
 pub fn known_for_channel(name: &str) -> bool {
     name == "binary" || known(name)
+}
+
+// ── 启动期系统编码推导（9.1 对齐：native 随 OS locale；wasm 恒 utf-8）──
+//
+// oracle 实测矩阵（2026-12-01，glibc，tclsh9.1 `encoding system`）：
+//   LC_ALL/LC_CTYPE/LANG 全未设        → iso8859-1
+//   LC_ALL=C / LANG=C / LANG=POSIX     → iso8859-1（codeset
+//                                        ANSI_X3.4-1968 的 tcl 特映射）
+//   LC_ALL=C.utf8 / en_US.utf8         → utf-8
+//   LC_ALL=xx_XX.bogus（setlocale 失败）→ utf-8 兜底
+//   LC_ALL=（空值）                    → 视同未设，走 LC_CTYPE/LANG
+//   优先级 LC_ALL > LC_CTYPE > LANG（LC_ALL=en_US.utf8 LC_CTYPE=C → utf-8）
+//   派生面：`encoding system {}` 重置即回此值；启动通道（stdin/stdout/
+//   stderr）与后续新通道的缺省编码同取此值。
+//
+// rtcl 以同优先级解析 env（**不调 setlocale**——零进程副作用），字符集
+// 段能映射进 NAMES 的（iso8859-1/koi8-r/cp1252/euc-jp/big5…）用该名，
+// 否则一律回落 utf-8（与 oracle 对未知 locale 的兜底一致）。
+// **wasm 恒 utf-8**（硬性要求——wasm32 无 locale 语义）。
+#[cfg(any(target_family = "wasm", not(feature = "std")))]
+pub fn initial_system_encoding() -> String {
+    "utf-8".to_string()
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "std"))]
+pub fn initial_system_encoding() -> String {
+    let name = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+    match name {
+        Some(name) => locale_to_encoding(&name),
+        // 全未设：C locale → ANSI_X3.4-1968 → iso8859-1（oracle 实测）。
+        None => "iso8859-1".to_string(),
+    }
+}
+
+/// locale 名 → 编码名（native 推导用）。
+#[cfg(all(not(target_family = "wasm"), feature = "std"))]
+fn locale_to_encoding(name: &str) -> String {
+    let base = name.split('@').next().unwrap_or(name);
+    let (lang, charset) = match base.split_once('.') {
+        Some((l, c)) => (l, c),
+        None => (base, ""),
+    };
+    // 字符集段归一：去 -/_、小写（UTF-8 → utf8；ISO8859-15 → iso885915）。
+    let cs: String = charset
+        .chars()
+        .filter(|&c| c != '-' && c != '_')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match cs.as_str() {
+        "utf8" => return "utf-8".to_string(),
+        "" => {}
+        _ => {
+            // 直接命中表名（big5/cp1252/gb2312/koi8-r…glibc codeset 同形）。
+            if known(&cs) {
+                return cs;
+            }
+            // glibc 连写形 → rtcl 名（ISO8859-15 → iso8859-15；KOI8R →
+            // koi8-r；EUCJP → euc-jp；TIS620 → tis-620）。
+            let cand = if let Some(rest) = cs.strip_prefix("iso8859") {
+                format!("iso8859-{}", rest)
+            } else if let Some(rest) = cs.strip_prefix("koi8") {
+                format!("koi8-{}", rest)
+            } else if let Some(rest) = cs.strip_prefix("euc") {
+                format!("euc-{}", rest)
+            } else if cs == "tis620" {
+                "tis-620".to_string()
+            } else if cs == "latin1" {
+                "iso8859-1".to_string()
+            } else {
+                String::new()
+            };
+            if known(&cand) {
+                return cand;
+            }
+            // 表外字符集：utf-8 兜底（oracle 对不可用 codeset 同形）。
+            return "utf-8".to_string();
+        }
+    }
+    // 无字符集段：C/POSIX → iso8859-1；其余（setlocale 会失败的写法）
+    // → utf-8 兜底（oracle LANG=xx_XX.bogus 实测 utf-8）。
+    let lang = lang.to_ascii_lowercase();
+    if lang == "c" || lang == "posix" {
+        "iso8859-1".to_string()
+    } else {
+        "utf-8".to_string()
+    }
+}
+
+// ── 16/32 位族 + cesu-8：builtin 直实现（wasm/native 同形）───────────
+//
+// 9.1 命令面为严格面（oracle 2026-12-01 逐字钉形）：
+//   解码非法 → `unexpected byte sequence starting at index N: '\xHH'`
+//   编码越域 → `unexpected character at index N: 'U+HHHHHH'`
+//   errorCode 均 `TCL ENCODING ILLEGALSEQUENCE N`
+// 通道层走宽松替换面（U+FFFD），字节序按单元左对齐消费。
+
+/// 转换错误（命令面 checked 变体用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConvError {
+    /// 解码面：index 处字节序列非法（byte = 该处首字节）。
+    Byte { index: usize, byte: u8 },
+    /// 编码面：index 处字符不可编码（ch = 码点）。
+    Char { index: usize, ch: u32 },
+}
+
+impl ConvError {
+    /// oracle 同形错误消息。
+    pub fn message(&self) -> String {
+        match self {
+            ConvError::Byte { index, byte } => format!(
+                "unexpected byte sequence starting at index {}: '\\x{:02X}'",
+                index, byte
+            ),
+            ConvError::Char { index, ch } => {
+                format!("unexpected character at index {}: 'U+{:06X}'", index, ch)
+            }
+        }
+    }
+
+    /// oracle 同形 errorCode 列表字符串。
+    pub fn error_code(&self) -> String {
+        let index = match self {
+            ConvError::Byte { index, .. } | ConvError::Char { index, .. } => *index,
+        };
+        format!("TCL ENCODING ILLEGALSEQUENCE {}", index)
+    }
+}
+
+/// 16 位单元读取（字节序按 be）。
+fn unit16(bytes: &[u8], i: usize, be: bool) -> u32 {
+    if be {
+        ((bytes[i] as u32) << 8) | (bytes[i + 1] as u32)
+    } else {
+        (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8)
+    }
+}
+
+/// 16 位单元写出。
+fn push16(out: &mut Vec<u8>, u: u32, be: bool) {
+    if be {
+        out.push((u >> 8) as u8);
+        out.push((u & 0xFF) as u8);
+    } else {
+        out.push((u & 0xFF) as u8);
+        out.push((u >> 8) as u8);
+    }
+}
+
+/// utf-16 系解码（代理对合成；checked=命令严格面，宽松面替换 U+FFFD）。
+fn decode_utf16_any(bytes: &[u8], be: bool, checked: bool) -> Result<String, ConvError> {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if i + 1 >= bytes.len() {
+            // 奇尾字节（oracle 钉形：报该字节）。
+            if checked {
+                return Err(ConvError::Byte {
+                    index: i,
+                    byte: bytes[i],
+                });
+            }
+            out.push('\u{FFFD}');
+            break;
+        }
+        let u = unit16(bytes, i, be);
+        if (0xD800..0xDC00).contains(&u) {
+            // 高代理：需低代理续。
+            let has_pair = i + 3 < bytes.len();
+            let lo = if has_pair { unit16(bytes, i + 2, be) } else { 0 };
+            if has_pair && (0xDC00..0xE000).contains(&lo) {
+                let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+                out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+                i += 4;
+            } else {
+                if checked {
+                    return Err(ConvError::Byte {
+                        index: i,
+                        byte: bytes[i],
+                    });
+                }
+                out.push('\u{FFFD}');
+                i += 2;
+            }
+        } else if (0xDC00..0xE000).contains(&u) {
+            // 孤低代理。
+            if checked {
+                return Err(ConvError::Byte {
+                    index: i,
+                    byte: bytes[i],
+                });
+            }
+            out.push('\u{FFFD}');
+            i += 2;
+        } else {
+            out.push(char::from_u32(u).unwrap_or('\u{FFFD}'));
+            i += 2;
+        }
+    }
+    Ok(out)
+}
+
+/// utf-16 系编码（>U+FFFF 出代理对，无 BOM——oracle 钉形）。
+fn encode_utf16_any(text: &str, be: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 2 + 4);
+    for c in text.chars() {
+        let u = c as u32;
+        if u >= 0x10000 {
+            let v = u - 0x10000;
+            push16(&mut out, 0xD800 + (v >> 10), be);
+            push16(&mut out, 0xDC00 + (v & 0x3FF), be);
+        } else {
+            push16(&mut out, u, be);
+        }
+    }
+    out
+}
+
+/// ucs-2 系解码（纯 BMP 单元；代理码点 = 非法）。
+fn decode_ucs2_any(bytes: &[u8], be: bool, checked: bool) -> Result<String, ConvError> {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if i + 1 >= bytes.len() {
+            if checked {
+                return Err(ConvError::Byte {
+                    index: i,
+                    byte: bytes[i],
+                });
+            }
+            out.push('\u{FFFD}');
+            break;
+        }
+        let u = unit16(bytes, i, be);
+        if (0xD800..0xE000).contains(&u) {
+            if checked {
+                return Err(ConvError::Byte {
+                    index: i,
+                    byte: bytes[i],
+                });
+            }
+            out.push('\u{FFFD}');
+        } else {
+            out.push(char::from_u32(u).unwrap_or('\u{FFFD}'));
+        }
+        i += 2;
+    }
+    Ok(out)
+}
+
+/// ucs-2 系编码（仅 BMP；checked 面 >U+FFFF 报 oracle 钉形）。
+fn encode_ucs2_any(text: &str, be: bool, checked: bool) -> Result<Vec<u8>, ConvError> {
+    let mut out = Vec::with_capacity(text.len() * 2);
+    for (idx, c) in text.chars().enumerate() {
+        let u = c as u32;
+        if u > 0xFFFF {
+            if checked {
+                return Err(ConvError::Char { index: idx, ch: u });
+            }
+            push16(&mut out, 0xFFFD, be);
+        } else {
+            push16(&mut out, u, be);
+        }
+    }
+    Ok(out)
+}
+
+/// utf-32 系解码（>U+10FFFF/代理码点/1-3 字节尾 = 非法）。
+fn decode_utf32_any(bytes: &[u8], be: bool, checked: bool) -> Result<String, ConvError> {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i + 3 < bytes.len() {
+        let u = if be {
+            ((bytes[i] as u32) << 24)
+                | ((bytes[i + 1] as u32) << 16)
+                | ((bytes[i + 2] as u32) << 8)
+                | (bytes[i + 3] as u32)
+        } else {
+            (bytes[i] as u32)
+                | ((bytes[i + 1] as u32) << 8)
+                | ((bytes[i + 2] as u32) << 16)
+                | ((bytes[i + 3] as u32) << 24)
+        };
+        match char::from_u32(u) {
+            Some(c) => out.push(c),
+            None => {
+                if checked {
+                    return Err(ConvError::Byte {
+                        index: i,
+                        byte: bytes[i],
+                    });
+                }
+                out.push('\u{FFFD}');
+            }
+        }
+        i += 4;
+    }
+    if i < bytes.len() {
+        // 1-3 字节尾（oracle 钉形：报尾首字节）。
+        if checked {
+            return Err(ConvError::Byte {
+                index: i,
+                byte: bytes[i],
+            });
+        }
+        out.push('\u{FFFD}');
+    }
+    Ok(out)
+}
+
+/// utf-32 系编码。
+fn encode_utf32_any(text: &str, be: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 4);
+    for c in text.chars() {
+        let u = c as u32;
+        let b = [
+            (u >> 24) as u8,
+            ((u >> 16) & 0xFF) as u8,
+            ((u >> 8) & 0xFF) as u8,
+            (u & 0xFF) as u8,
+        ];
+        if be {
+            out.extend_from_slice(&b);
+        } else {
+            out.extend_from_slice(&[b[3], b[2], b[1], b[0]]);
+        }
+    }
+    out
+}
+
+fn is_utf8_cont(b: u8) -> bool {
+    (0x80..=0xBF).contains(&b)
+}
+
+/// 标准 UTF-8 严格校验解码（9.1 命令面；oracle 错形逐字对齐）。
+fn decode_utf8_strict(bytes: &[u8]) -> Result<String, ConvError> {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        let (need, lo, hi) = if (0xC2..=0xDF).contains(&b) {
+            (2usize, 0x80u8, 0xBFu8)
+        } else if b == 0xE0 {
+            (3, 0xA0, 0xBF)
+        } else if (0xE1..=0xEC).contains(&b) || (0xEE..=0xEF).contains(&b) {
+            (3, 0x80, 0xBF)
+        } else if b == 0xED {
+            (3, 0x80, 0x9F) // 代理区拒收
+        } else if b == 0xF0 {
+            (4, 0x90, 0xBF)
+        } else if (0xF1..=0xF3).contains(&b) {
+            (4, 0x80, 0xBF)
+        } else if b == 0xF4 {
+            (4, 0x80, 0x8F) // >U+10FFFF 拒收
+        } else {
+            // c0/c1（越长）、f5-ff（越界）、f8+（5-6 字节形）。
+            return Err(ConvError::Byte { index: i, byte: b });
+        };
+        if i + need > bytes.len() {
+            // 截断尾：报序列首字节。
+            return Err(ConvError::Byte { index: i, byte: b });
+        }
+        // 首续行字节限窗（E0/ED/F0/F4 特形）；其余续行恒 80-BF。
+        let ok = bytes[i + 1] >= lo
+            && bytes[i + 1] <= hi
+            && bytes[i + 2..i + need]
+                .iter()
+                .all(|&c| is_utf8_cont(c));
+        if !ok {
+            // 续行越形：报序列首字节（oracle 钉形）。
+            return Err(ConvError::Byte { index: i, byte: b });
+        }
+        let cp: u32 = match need {
+            2 => (((b & 0x1F) as u32) << 6) | ((bytes[i + 1] & 0x3F) as u32),
+            3 => {
+                (((b & 0x0F) as u32) << 12)
+                    | (((bytes[i + 1] & 0x3F) as u32) << 6)
+                    | ((bytes[i + 2] & 0x3F) as u32)
+            }
+            _ => {
+                (((b & 0x07) as u32) << 18)
+                    | (((bytes[i + 1] & 0x3F) as u32) << 12)
+                    | (((bytes[i + 2] & 0x3F) as u32) << 6)
+                    | ((bytes[i + 3] & 0x3F) as u32)
+            }
+        };
+        out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+        i += need;
+    }
+    Ok(out)
+}
+
+/// cesu-8 解码：ASCII 直映（含 NUL）、标准 2/3 字节序列、代理对 6 字节
+/// 合成；4 字节序列拒收（oracle 钉形）；孤高代理后随字节报该处（尾部
+/// 孤高代理 oracle 读越界垃圾字节不可钉——rtcl 钉 index 同位、byte 恒
+/// F8 形，见 DIVERGENCES）。
+fn decode_cesu8(bytes: &[u8], checked: bool) -> Result<String, ConvError> {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if (0x80..0xC2).contains(&b) || b >= 0xF5 {
+            // 孤续行字节 / 越界首字节。
+            if checked {
+                return Err(ConvError::Byte {
+                    index: i,
+                    byte: b,
+                });
+            }
+            out.push('\u{FFFD}');
+            i += 1;
+            continue;
+        }
+        if b < 0xE0 {
+            // 2 字节序列。
+            if i + 1 < bytes.len() && is_utf8_cont(bytes[i + 1]) {
+                let cp = (((b & 0x1F) as u32) << 6) | ((bytes[i + 1] & 0x3F) as u32);
+                out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+                i += 2;
+            } else {
+                if checked {
+                    return Err(ConvError::Byte {
+                        index: i,
+                        byte: b,
+                    });
+                }
+                out.push('\u{FFFD}');
+                i += if i + 1 < bytes.len() { 2 } else { bytes.len() - i };
+            }
+            continue;
+        }
+        if b < 0xF0 {
+            // 3 字节序列（含代理半）。
+            if !(i + 2 < bytes.len() && is_utf8_cont(bytes[i + 1]) && is_utf8_cont(bytes[i + 2]))
+            {
+                if checked {
+                    return Err(ConvError::Byte {
+                        index: i,
+                        byte: b,
+                    });
+                }
+                out.push('\u{FFFD}');
+                i += 1;
+                continue;
+            }
+            let u = (((b & 0x0F) as u32) << 12)
+                | (((bytes[i + 1] & 0x3F) as u32) << 6)
+                | ((bytes[i + 2] & 0x3F) as u32);
+            if (0xD800..0xDC00).contains(&u) {
+                // 高代理半：尝试与后随 3 字节低代理半配对。
+                let has_lo = i + 5 < bytes.len()
+                    && bytes[i + 3] == 0xED
+                    && (0xB0..=0xBF).contains(&bytes[i + 4])
+                    && is_utf8_cont(bytes[i + 5]);
+                if has_lo {
+                    let lo = 0xD000
+                        | (((bytes[i + 4] & 0x3F) as u32) << 6)
+                        | ((bytes[i + 5] & 0x3F) as u32);
+                    let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+                    out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+                    i += 6;
+                } else if checked {
+                    if i + 3 < bytes.len() {
+                        // 后随非低代理半：报该处字节（oracle 钉形 eda0bd41
+                        // → index 3 '\x41'）。
+                        return Err(ConvError::Byte {
+                            index: i + 3,
+                            byte: bytes[i + 3],
+                        });
+                    }
+                    // 尾部孤高代理：oracle 报 index 同位 + 越界垃圾字节；
+                    // rtcl 钉确定性 byte=F8（不可 oracle 对钉面）。
+                    return Err(ConvError::Byte {
+                        index: i + 3,
+                        byte: 0xF8,
+                    });
+                } else {
+                    out.push('\u{FFFD}');
+                    i += 3;
+                }
+            } else if (0xDC00..0xE000).contains(&u) {
+                // 孤低代理半。
+                if checked {
+                    return Err(ConvError::Byte {
+                        index: i,
+                        byte: b,
+                    });
+                }
+                out.push('\u{FFFD}');
+                i += 3;
+            } else {
+                out.push(char::from_u32(u).unwrap_or('\u{FFFD}'));
+                i += 3;
+            }
+            continue;
+        }
+        // 4 字节序列（f0-f4）：cesu-8 拒收（oracle 钉形 f0908080 →
+        // index 0 '\xF0'）。
+        if checked {
+            return Err(ConvError::Byte {
+                index: i,
+                byte: b,
+            });
+        }
+        out.push('\u{FFFD}');
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// cesu-8 编码：>U+FFFF 出代理对两段 3 字节（😀 → eda0bd edb880）。
+fn encode_cesu8(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 3);
+    for c in text.chars() {
+        let u = c as u32;
+        if u >= 0x10000 {
+            let v = u - 0x10000;
+            for half in [0xD800 + (v >> 10), 0xDC00 + (v & 0x3FF)] {
+                let b = half as u16;
+                out.push(0xE0 | (b >> 12) as u8);
+                out.push(0x80 | ((b >> 6) & 0x3F) as u8);
+                out.push(0x80 | (b & 0x3F) as u8);
+            }
+        } else if u >= 0x800 {
+            let b = u as u16;
+            out.push(0xE0 | (b >> 12) as u8);
+            out.push(0x80 | ((b >> 6) & 0x3F) as u8);
+            out.push(0x80 | (b & 0x3F) as u8);
+        } else if u >= 0x80 {
+            let b = u as u16;
+            out.push(0xC0 | (b >> 6) as u8);
+            out.push(0x80 | (b & 0x3F) as u8);
+        } else {
+            out.push(u as u8);
+        }
+    }
+    out
+}
+
+/// 命令层严格解码（`encoding convertfrom`）：builtin 族 oracle 同形报
+/// 错；宽表/iconv 族持替换面（残差）。
+pub fn decode_checked(bytes: &[u8], enc: &str) -> Result<String, ConvError> {
+    match enc {
+        // 9.1 命令面 = 标准 UTF-8 严格校验（oracle 钉形：无效首字节/
+        // 孤续行/截断尾/越长形/modified-NUL c080/代理形 eda0bd 全部
+        // 报序列首字节）；通道/内部面仍走 modified-UTF-8 宽松替换。
+        "utf-8" => decode_utf8_strict(bytes),
+        "ascii" => {
+            for (i, &b) in bytes.iter().enumerate() {
+                if b > 0x7F {
+                    return Err(ConvError::Byte { index: i, byte: b });
+                }
+            }
+            Ok(bytes.iter().map(|&b| b as char).collect())
+        }
+        "iso8859-1" | "identity" | "binary" => Ok(bytes.iter().map(|&b| b as char).collect()),
+        "unicode" | "utf-16" | "utf-16le" => decode_utf16_any(bytes, false, true),
+        "utf-16be" => decode_utf16_any(bytes, true, true),
+        // oracle 钉形：ucs-2（无后缀）= 小端（日本 → e5652c67）。
+        "ucs-2" | "ucs-2le" => decode_ucs2_any(bytes, false, true),
+        "ucs-2be" => decode_ucs2_any(bytes, true, true),
+        "utf-32" | "utf-32le" => decode_utf32_any(bytes, false, true),
+        "utf-32be" => decode_utf32_any(bytes, true, true),
+        "cesu-8" => decode_cesu8(bytes, true),
+        _ => Ok(decode(bytes, enc)),
+    }
+}
+
+/// 命令层严格编码（`encoding convertto`）：builtin 族 oracle 同形报
+/// 错；宽表/iconv 族持替换面（残差）。
+pub fn encode_checked(text: &str, enc: &str) -> Result<Vec<u8>, ConvError> {
+    match enc {
+        "utf-8" | "identity" => Ok(text.as_bytes().to_vec()),
+        "ascii" => {
+            let mut out = Vec::with_capacity(text.len());
+            for (idx, c) in text.chars().enumerate() {
+                let u = c as u32;
+                if u > 0x7F {
+                    return Err(ConvError::Char { index: idx, ch: u });
+                }
+                out.push(u as u8);
+            }
+            Ok(out)
+        }
+        "iso8859-1" => {
+            let mut out = Vec::with_capacity(text.len());
+            for (idx, c) in text.chars().enumerate() {
+                let u = c as u32;
+                if u > 0xFF {
+                    return Err(ConvError::Char { index: idx, ch: u });
+                }
+                out.push(u as u8);
+            }
+            Ok(out)
+        }
+        "binary" => Ok(text.chars().map(|c| (c as u32 & 0xFF) as u8).collect()),
+        "unicode" | "utf-16" | "utf-16le" => Ok(encode_utf16_any(text, false)),
+        "utf-16be" => Ok(encode_utf16_any(text, true)),
+        "ucs-2" | "ucs-2le" => encode_ucs2_any(text, false, true),
+        "ucs-2be" => encode_ucs2_any(text, true, true),
+        "utf-32" | "utf-32le" => Ok(encode_utf32_any(text, false)),
+        "utf-32be" => Ok(encode_utf32_any(text, true)),
+        "cesu-8" => Ok(encode_cesu8(text)),
+        _ => Ok(encode(text, enc)),
+    }
 }
 
 /// 是否编入 libc iconv 后端（native 默认；wasm / 无 libc / 关闭 feature
@@ -834,6 +1464,14 @@ fn wide_encode(text: &str, enc: &str, emit_init: bool) -> Vec<u8> {
 /// 增量解码一步（通道用）：优先 .enc 表（含 iso2022 转义状态），再
 /// iconv。`state` 仅转义编码使用（调用方持久化）。
 pub fn decode_step(bytes: &[u8], enc: &str, state: &mut u32) -> Option<(String, usize)> {
+    // 16/32 位族 + cesu-8：builtin 直实现（wasm 无 iconv 也同形）——
+    // 只消费完整单元，残缺尾留给下一读。
+    match enc {
+        "unicode" | "utf-16" | "utf-16le" | "utf-16be" | "ucs-2" | "ucs-2le" | "ucs-2be"
+        | "utf-32" | "utf-32le" | "utf-32be" => return decode_step_16_32(bytes, enc),
+        "cesu-8" => return decode_step_cesu8(bytes),
+        _ => {}
+    }
     #[cfg(feature = "std")]
     if let Some(t) = table::load(enc) {
         return t.decode_step(bytes, state);
@@ -862,14 +1500,108 @@ pub fn set_table_dirs(list: &[String]) {
     let _ = list;
 }
 
-/// 字节串 → 字符（Tcl 的字节值直映约定：每个输入字节出 0..255 的字符）。
+/// 16/32 位族的通道增量解码：只消费完整单元，残缺尾（1/2/3 字节）
+/// 不消费、留待下一读；本步无可解字符返回 None。
+fn decode_step_16_32(bytes: &[u8], enc: &str) -> Option<(String, usize)> {
+    let be = matches!(enc, "utf-16be" | "ucs-2be" | "utf-32be");
+    let size = if enc.starts_with("utf-32") { 4 } else { 2 };
+    let pairs = matches!(enc, "unicode" | "utf-16" | "utf-16le" | "utf-16be");
+    let n = bytes.len() / size;
+    if n == 0 {
+        return None;
+    }
+    // 代理对首半不完整时高代理单元先不解（留待配对字节）。
+    let mut units = n;
+    if pairs && size == 2 {
+        let last = unit16(bytes, (units - 1) * 2, be);
+        if (0xD800..0xDC00).contains(&last) {
+            units -= 1;
+        }
+    }
+    if units == 0 {
+        return None;
+    }
+    let consumed = units * size;
+    let text = match enc {
+        "utf-32" | "utf-32le" => decode_utf32_any(&bytes[..consumed], false, false),
+        "utf-32be" => decode_utf32_any(&bytes[..consumed], true, false),
+        "ucs-2" | "ucs-2le" => decode_ucs2_any(&bytes[..consumed], false, false),
+        "ucs-2be" => decode_ucs2_any(&bytes[..consumed], true, false),
+        "ucs-2le" => decode_ucs2_any(&bytes[..consumed], false, false),
+        _ => decode_utf16_any(&bytes[..consumed], be, false),
+    };
+    let text = text.unwrap_or_default();
+    if text.is_empty() {
+        None
+    } else {
+        Some((text, consumed))
+    }
+}
+
+/// cesu-8 的通道增量解码：逐序列消费，残缺尾不消费。
+fn decode_step_cesu8(bytes: &[u8]) -> Option<(String, usize)> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut consumed = 0usize;
+    while consumed < bytes.len() {
+        let b = bytes[consumed];
+        let need = if b < 0x80 {
+            1
+        } else if b < 0xE0 {
+            2
+        } else if b < 0xF0 {
+            3
+        } else {
+            1
+        };
+        if consumed + need > bytes.len() {
+            break;
+        }
+        // 3 字节序列里的孤高代理半：若后随还有低代理半的完整序列，
+        // 一并消费（6 字节）；否则先消费 3 字节（宽松替换面）。
+        let take = if b == 0xED
+            && need == 3
+            && consumed + 6 <= bytes.len()
+            && (0xA0..=0xBF).contains(&bytes[consumed + 1])
+            && bytes[consumed + 3] == 0xED
+            && (0xB0..=0xBF).contains(&bytes[consumed + 4])
+        {
+            6
+        } else {
+            need
+        };
+        consumed += take;
+    }
+    if consumed == 0 {
+        return None;
+    }
+    let text = decode_cesu8(&bytes[..consumed], false).unwrap_or_default();
+    if text.is_empty() {
+        None
+    } else {
+        Some((text, consumed))
+    }
+}
+
+/// 字节串 → 字符（通道层宽松面：非法序列替换 U+FFFD；命令层走
+/// `decode_checked`）。
 pub fn decode(bytes: &[u8], enc: &str) -> String {
     match enc {
         "utf-8" => decode_tcl_utf8(bytes),
         "ascii" | "iso8859-1" | "identity" | "binary" => {
             bytes.iter().map(|&b| b as char).collect()
         }
-        "unicode" => decode_ucs2le(bytes),
+        // 16/32 位族：宽松面（oracle 通道层同形；命令层走 checked）。
+        "unicode" | "utf-16" | "utf-16le" => {
+            decode_utf16_any(bytes, false, false).unwrap_or_default()
+        }
+        "utf-16be" => decode_utf16_any(bytes, true, false).unwrap_or_default(),
+        "ucs-2" | "ucs-2le" => decode_ucs2_any(bytes, false, false).unwrap_or_default(),
+        "ucs-2le" => decode_ucs2_any(bytes, false, false).unwrap_or_default(),
+        "utf-32" | "utf-32le" => decode_utf32_any(bytes, false, false).unwrap_or_default(),
+        "utf-32be" => decode_utf32_any(bytes, true, false).unwrap_or_default(),
+        "cesu-8" => decode_cesu8(bytes, false).unwrap_or_default(),
         _ => wide_decode(bytes, enc),
     }
 }
@@ -891,20 +1623,15 @@ pub fn encode(text: &str, enc: &str) -> Vec<u8> {
             .collect(),
         "identity" => text.as_bytes().to_vec(),
         "binary" => text.chars().map(|c| (c as u32 & 0xFF) as u8).collect(),
-        "unicode" => {
-            let mut out = Vec::with_capacity(text.len() * 2);
-            for c in text.chars() {
-                let u = c as u32;
-                if u <= 0xFFFF {
-                    out.push((u & 0xFF) as u8);
-                    out.push((u >> 8) as u8);
-                } else {
-                    out.push(0xFD);
-                    out.push(0xFF); // U+FFFD LE
-                }
-            }
-            out
-        }
+        // unicode = utf-16le（9.1 钉形：>U+FFFF 出代理对，不再 U+FFFD
+        // 替换——oracle u-emoji 实测 3dd800de）。
+        "unicode" | "utf-16" | "utf-16le" => encode_utf16_any(text, false),
+        "utf-16be" => encode_utf16_any(text, true),
+        "ucs-2" | "ucs-2le" => encode_ucs2_any(text, false, false).unwrap_or_default(),
+        "ucs-2be" => encode_ucs2_any(text, true, false).unwrap_or_default(),
+        "utf-32" | "utf-32le" => encode_utf32_any(text, false),
+        "utf-32be" => encode_utf32_any(text, true),
+        "cesu-8" => encode_cesu8(text),
         _ => wide_encode(text, enc, true),
     }
 }
@@ -927,20 +1654,14 @@ pub fn encode_cont(text: &str, enc: &str, emit_init: bool) -> Vec<u8> {
             .collect(),
         "identity" => text.as_bytes().to_vec(),
         "binary" => text.chars().map(|c| (c as u32 & 0xFF) as u8).collect(),
-        "unicode" => {
-            let mut out = Vec::with_capacity(text.len() * 2);
-            for c in text.chars() {
-                let u = c as u32;
-                if u <= 0xFFFF {
-                    out.push((u & 0xFF) as u8);
-                    out.push((u >> 8) as u8);
-                } else {
-                    out.push(0xFD);
-                    out.push(0xFF);
-                }
-            }
-            out
-        }
+        // unicode = utf-16le（9.1 钉形：代理对）。
+        "unicode" | "utf-16" | "utf-16le" => encode_utf16_any(text, false),
+        "utf-16be" => encode_utf16_any(text, true),
+        "ucs-2" | "ucs-2le" => encode_ucs2_any(text, false, false).unwrap_or_default(),
+        "ucs-2be" => encode_ucs2_any(text, true, false).unwrap_or_default(),
+        "utf-32" | "utf-32le" => encode_utf32_any(text, false),
+        "utf-32be" => encode_utf32_any(text, true),
+        "cesu-8" => encode_cesu8(text),
         _ => wide_encode(text, enc, emit_init),
     }
 }
@@ -974,20 +1695,6 @@ fn decode_tcl_utf8(bytes: &[u8]) -> String {
                 }
             }
         }
-    }
-    out
-}
-
-fn decode_ucs2le(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    let mut i = 0usize;
-    while i + 1 < bytes.len() {
-        let u = (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8);
-        out.push(char::from_u32(u).unwrap_or('\u{FFFD}'));
-        i += 2;
-    }
-    if i < bytes.len() {
-        out.push('\u{FFFD}'); // 奇尾字节
     }
     out
 }
@@ -1178,12 +1885,322 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_are_the_tcl_8_6_table() {
-        assert_eq!(NAMES.len(), 86);
+    fn names_are_the_tcl_9_1_table() {
+        assert_eq!(NAMES.len(), 95);
+        // oracle 9.1 逐字实测顺序（首尾 + 新族锚点）。
+        assert_eq!(NAMES[0], "cp860");
+        assert_eq!(NAMES[1], "cp861");
+        assert_eq!(NAMES[4], "cp864");
+        assert_eq!(NAMES[5], "tis-620");
+        assert_eq!(NAMES[10], "utf-32be");
+        assert_eq!(NAMES[23], "utf-16");
+        assert_eq!(NAMES[51], "ucs-2");
+        assert_eq!(NAMES[52], "cesu-8");
+        assert_eq!(NAMES[64], "utf-16le");
+        assert_eq!(NAMES[85], "ucs-2le");
+        assert_eq!(NAMES[87], "utf-8");
+        assert_eq!(NAMES[88], "shiftjis");
+        assert_eq!(NAMES[93], "unicode");
+        assert_eq!(NAMES[94], "cp857");
+        // 9.1 起 identity 移出命令面；binary 仅通道名。
+        assert!(!known("identity"));
         assert!(known("utf-8"));
         assert!(!known("UTF-8")); // Tcl 名大小写敏感
         assert!(known_for_channel("binary"));
         assert!(!known("binary"));
+        // 无重名。
+        let mut sorted = NAMES.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 95);
+    }
+
+    #[test]
+    fn locale_derivation_matches_oracle_matrix() {
+        // oracle 2026-12-01 实测矩阵（native）。
+        #[cfg(all(not(target_family = "wasm"), feature = "std"))]
+        {
+            assert_eq!(locale_to_encoding("C"), "iso8859-1");
+            assert_eq!(locale_to_encoding("POSIX"), "iso8859-1");
+            assert_eq!(locale_to_encoding("C.utf8"), "utf-8");
+            assert_eq!(locale_to_encoding("C.UTF-8"), "utf-8");
+            assert_eq!(locale_to_encoding("en_US.utf8"), "utf-8");
+            assert_eq!(locale_to_encoding("xx_XX.bogus"), "utf-8"); // 未知兜底
+            assert_eq!(locale_to_encoding("en_US"), "utf-8");
+            assert_eq!(locale_to_encoding("en_US.iso8859-1"), "iso8859-1");
+            assert_eq!(locale_to_encoding("ru_RU.KOI8-R"), "koi8-r");
+            // 无字符集段且非 C/POSIX：setlocale 会失败 → utf-8 兜底。
+            assert_eq!(locale_to_encoding("de_DE@euro"), "utf-8");
+        }
+        let _ = &NAMES; // wasm/no_std 构建亦编译
+    }
+
+    #[test]
+    fn wasm_and_nostd_are_utf8_fixed() {
+        // wasm / no_std 面：恒 utf-8（硬性要求）。
+        #[cfg(any(target_family = "wasm", not(feature = "std")))]
+        assert_eq!(initial_system_encoding(), "utf-8");
+        let _ = &NAMES;
+    }
+
+    #[test]
+    fn utf16_family_faces() {
+        // oracle 往返钉形（2026-12-01）：无 BOM、代理对、BE/LE 同值。
+        let s = "A\u{e9}\u{8a00}\u{1F600}";
+        assert_eq!(
+            encode_checked(s, "utf-16").unwrap(),
+            b"A\x00\xe9\x00\x00\x8a\x3d\xd8\x00\xde"
+        );
+        assert_eq!(encode_checked(s, "utf-16").unwrap(), encode_checked(s, "utf-16le").unwrap());
+        assert_eq!(
+            encode_checked(s, "utf-16be").unwrap(),
+            b"\x00A\x00\xe9\x8a\x00\xd8\x3d\xde\x00"
+        );
+        // unicode == utf-16le（oracle u-emoji 3dd800de）。
+        assert_eq!(
+            encode_checked("\u{1F600}", "unicode").unwrap(),
+            b"\x3d\xd8\x00\xde"
+        );
+        // 解码往返 + BOM 字节按普通单元（oracle fffb → U+FBFF）。
+        assert_eq!(
+            decode_checked(
+                &encode_checked(s, "utf-16be").unwrap(),
+                "utf-16be"
+            )
+            .unwrap(),
+            s
+        );
+        assert_eq!(
+            decode_checked(b"\xff\xfbA\x00", "utf-16le").unwrap(),
+            "\u{fbff}A"
+        );
+        // 合法代理对（oracle u16-lone 钉形 3dd800de → 😀）。
+        assert_eq!(
+            decode_checked(b"\x3d\xd8\x00\xde", "utf-16le").unwrap(),
+            "\u{1F600}"
+        );
+        // 钉形错误面：孤高代理/奇尾（index + 首字节）。
+        assert_eq!(
+            decode_checked(b"\x3d\xd8\x00\x41", "utf-16le"),
+            Err(ConvError::Byte { index: 0, byte: 0x3D })
+        );
+        assert_eq!(
+            decode_checked(b"A\x00\xe9", "utf-16le"),
+            Err(ConvError::Byte { index: 2, byte: 0xE9 })
+        );
+        assert_eq!(
+            decode_checked(b"\xd8\x3d\x00\x41", "utf-16be"),
+            Err(ConvError::Byte { index: 0, byte: 0xD8 })
+        );
+        assert_eq!(
+            decode_checked(b"\x3d\xd8\xde\xd8", "utf-16le"),
+            Err(ConvError::Byte { index: 0, byte: 0x3D })
+        );
+        // 错误消息 oracle 同形。
+        assert_eq!(
+            decode_checked(b"\x3d\xd8\x00\x41", "utf-16le").unwrap_err().message(),
+            "unexpected byte sequence starting at index 0: '\\x3D'"
+        );
+    }
+
+    #[test]
+    fn ucs2_family_faces() {
+        // ucs-2（无后缀 = 小端，oracle 钉形 日本 → e5652c67）/ucs-2le/
+        // ucs-2be（大端）：仅 BMP；>U+FFFF 编码报 oracle 钉形。
+        assert_eq!(encode_checked("\u{8a00}", "ucs-2").unwrap(), b"\x00\x8a");
+        assert_eq!(encode_checked("\u{8a00}", "ucs-2le").unwrap(), b"\x00\x8a");
+        assert_eq!(encode_checked("\u{8a00}", "ucs-2be").unwrap(), b"\x8a\x00");
+        assert_eq!(decode_checked(b"\x00\x8a", "ucs-2").unwrap(), "\u{8a00}");
+        assert_eq!(decode_checked(b"\x8a\x00", "ucs-2be").unwrap(), "\u{8a00}");
+        assert_eq!(
+            encode_checked("a\u{1F600}", "ucs-2be"),
+            Err(ConvError::Char { index: 1, ch: 0x1F600 })
+        );
+        assert_eq!(
+            encode_checked("ab\u{1F600}cd", "ucs-2").unwrap_err().message(),
+            "unexpected character at index 2: 'U+01F600'"
+        );
+        // LE 单元：0x4100 → U+4100（oracle dec-odd 钉形 䄀é）。
+        assert_eq!(
+            decode_checked(b"\x00\x41\xe9\x00", "ucs-2").unwrap(),
+            "\u{4100}\u{e9}"
+        );
+        assert_eq!(
+            decode_checked(b"\x00\x41\xe9", "ucs-2"),
+            Err(ConvError::Byte { index: 2, byte: 0xE9 })
+        );
+    }
+
+    #[test]
+    fn utf32_family_faces() {
+        let s = "A\u{e9}\u{8a00}\u{1F600}";
+        assert_eq!(
+            encode_checked(s, "utf-32").unwrap(),
+            b"A\x00\x00\x00\xe9\x00\x00\x00\x00\x8a\x00\x00\x00\xf6\x01\x00"
+        );
+        assert_eq!(
+            encode_checked(s, "utf-32be").unwrap(),
+            b"\x00\x00\x00A\x00\x00\x00\xe9\x00\x00\x8a\x00\x00\x01\xf6\x00"
+        );
+        assert_eq!(
+            decode_checked(encode_checked(s, "utf-32le").unwrap().as_slice(), "utf-32le")
+                .unwrap(),
+            s
+        );
+        // NUL 单元合法；代理码点/越界码点/短尾 = oracle 钉形错误面。
+        assert_eq!(decode_checked(b"\x00\x00\x00\x00", "utf-32le").unwrap(), "\0");
+        assert_eq!(
+            decode_checked(b"\x00\xd8\x00\x00", "utf-32le"),
+            Err(ConvError::Byte { index: 0, byte: 0x00 })
+        );
+        assert_eq!(
+            decode_checked(b"\x11\x00\x00\x00", "utf-32be"),
+            Err(ConvError::Byte { index: 0, byte: 0x11 })
+        );
+        assert_eq!(
+            decode_checked(b"\x00\x00\x00\x41\x00\x00", "utf-32be"),
+            Err(ConvError::Byte { index: 4, byte: 0x00 })
+        );
+        assert_eq!(
+            decode_checked(b"A\x00\x00\x00\xe9\x00\x00", "utf-32le")
+                .unwrap_err()
+                .message(),
+            "unexpected byte sequence starting at index 4: '\\xE9'"
+        );
+    }
+
+    #[test]
+    fn cesu8_family_faces() {
+        // 😀 → eda0bd edb880（oracle 钉形）；4 字节序列拒收。
+        assert_eq!(
+            encode_checked("\u{1F600}", "cesu-8").unwrap(),
+            b"\xed\xa0\xbd\xed\xb8\x80"
+        );
+        assert_eq!(
+            decode_checked(b"\xed\xa0\xbd\xed\xb8\x80", "cesu-8").unwrap(),
+            "\u{1F600}"
+        );
+        assert_eq!(decode_checked(b"\x00", "cesu-8").unwrap(), "\0");
+        assert_eq!(encode_checked("\u{0000}", "cesu-8").unwrap(), b"\x00");
+        assert_eq!(encode_checked("\u{8a00}", "cesu-8").unwrap(), b"\xe8\xa8\x80");
+        // f0 90 80 80（标准 UTF-8 的 4 字节形）→ index 0 '\xF0'。
+        assert_eq!(
+            decode_checked(b"\xf0\x90\x80\x80", "cesu-8"),
+            Err(ConvError::Byte { index: 0, byte: 0xF0 })
+        );
+        // 截断（eda0）→ index 0 '\xED'；孤高代理后随 A → index 3 '\x41'。
+        assert_eq!(
+            decode_checked(b"\xed\xa0", "cesu-8"),
+            Err(ConvError::Byte { index: 0, byte: 0xED })
+        );
+        assert_eq!(
+            decode_checked(b"\xed\xa0\xbd\x41", "cesu-8"),
+            Err(ConvError::Byte { index: 3, byte: 0x41 })
+        );
+    }
+
+    #[test]
+    fn ascii_iso8859_strict_faces() {
+        // 9.1 严格面（oracle 钉形）：ascii/iso8859-1 编码越域报错；
+        // ascii 解码 >0x7F 报错；iso8859-1 解码全域合法。
+        assert_eq!(
+            encode_checked("\u{e9}", "ascii"),
+            Err(ConvError::Char { index: 0, ch: 0xE9 })
+        );
+        assert_eq!(
+            encode_checked("\u{8a00}", "ascii").unwrap_err().message(),
+            "unexpected character at index 0: 'U+008A00'"
+        );
+        assert_eq!(
+            encode_checked("\u{100}", "iso8859-1"),
+            Err(ConvError::Char { index: 0, ch: 0x100 })
+        );
+        assert_eq!(
+            decode_checked(b"\xe9", "ascii"),
+            Err(ConvError::Byte { index: 0, byte: 0xE9 })
+        );
+        assert_eq!(decode_checked(b"\xe9", "iso8859-1").unwrap(), "\u{e9}");
+        // 通道层宽松面不变：替换 ?。
+        assert_eq!(encode("\u{e9}", "ascii"), b"?");
+    }
+
+    #[test]
+    fn decode_step_new_family_buffers_partial() {
+        // 增量解码：残缺尾不消费。
+        let mut state = 0u32;
+        assert_eq!(decode_step(b"\x3d\xd8", "utf-16le", &mut state), None);
+        assert_eq!(
+            decode_step(b"\x3d\xd8\x00\xde", "utf-16le", &mut state),
+            Some(("\u{1F600}".to_string(), 4))
+        );
+        // 孤高代理在单元级缓冲：末单元为高代理时不消费。
+        // 孤高代理在单元级缓冲：可解前缀先出（"A"），高代理单元留待
+        // 配对字节。
+        assert_eq!(
+            decode_step(b"A\x00\x3d\xd8", "utf-16le", &mut state),
+            Some(("A".to_string(), 2))
+        );
+        assert_eq!(
+            decode_step(b"\x41\x00", "ucs-2be", &mut state),
+            Some(("\u{4100}".to_string(), 2))
+        );
+        assert_eq!(decode_step(b"\x41", "ucs-2be", &mut state), None);
+    }
+
+    #[test]
+    fn utf8_command_face_strict() {
+        // 9.1 命令面 = 标准 UTF-8 严格校验（oracle 钉形逐字）。
+        assert_eq!(
+            decode_checked(b"\xff", "utf-8"),
+            Err(ConvError::Byte { index: 0, byte: 0xFF })
+        );
+        assert_eq!(
+            decode_checked(b"A\xe9", "utf-8"),
+            Err(ConvError::Byte { index: 1, byte: 0xE9 })
+        );
+        assert_eq!(
+            decode_checked(b"\xe8\xa8", "utf-8"),
+            Err(ConvError::Byte { index: 0, byte: 0xE8 })
+        );
+        // modified-NUL（c0 80）/代理形（eda0bd）/5 字节形/越长全拒。
+        assert_eq!(
+            decode_checked(b"\xc0\x80", "utf-8"),
+            Err(ConvError::Byte { index: 0, byte: 0xC0 })
+        );
+        assert_eq!(
+            decode_checked(b"\xed\xa0\xbd", "utf-8"),
+            Err(ConvError::Byte { index: 0, byte: 0xED })
+        );
+        assert_eq!(
+            decode_checked(b"\xf8\x80\x80\x80\x80", "utf-8"),
+            Err(ConvError::Byte { index: 0, byte: 0xF8 })
+        );
+        assert_eq!(
+            decode_checked(b"\xc1\x94", "utf-8"),
+            Err(ConvError::Byte { index: 0, byte: 0xC1 })
+        );
+        // 合法形照常（含 😀 四字节、NUL 一字节）。
+        assert_eq!(decode_checked(b"\xf0\x9f\x98\x80", "utf-8").unwrap(), "\u{1F600}");
+        assert_eq!(decode_checked(b"A\x00", "utf-8").unwrap(), "A\0");
+        // 错形消息逐字。
+        assert_eq!(
+            decode_checked(b"\xff", "utf-8").unwrap_err().message(),
+            "unexpected byte sequence starting at index 0: '\\xFF'"
+        );
+        // 通道/内部面仍是 modified-UTF-8 宽松替换（\xff → U+00FF）。
+        assert_eq!(decode(b"\xff", "utf-8"), "\u{ff}");
+    }
+
+    #[test]
+    fn conv_error_code_shape() {
+        assert_eq!(
+            ConvError::Byte { index: 2, byte: 0xE9 }.error_code(),
+            "TCL ENCODING ILLEGALSEQUENCE 2"
+        );
+        assert_eq!(
+            ConvError::Char { index: 1, ch: 0x1F600 }.message(),
+            "unexpected character at index 1: 'U+01F600'"
+        );
     }
 
     #[cfg(all(unix, feature = "iconv"))]

@@ -788,9 +788,11 @@ workspace -j 1）；/tmp tmpfs 清理。
    **当前维持的设计差异（2026-12-01 主会话逐项实证清理，旧尾单
    陈旧项订正）**：socket 命名（rtcl `sockN` 创建序 vs tclsh 指针名
    `sock646889354370`——指针名不可复现，探针归一化 chan_io_p23 内
-   置；维持为设计差异，改即破坏全部通道钉形）、encoding system 恒
-   utf-8 不随 locale（sockev 归档；reopen=embed 出现 locale 跟随
-   需求）。**旧尾单陈旧项订正（均已闭，实证在案）**：lmap 体作用域
+   置；维持为设计差异，改即破坏全部通道钉形）。~~encoding system 恒
+   utf-8 不随 locale~~（**[已闭 2026-12-01 encsys 批]** locale 推导
+   落地——native 随 OS locale、wasm 恒 utf-8；oracle 矩阵实测 +
+   judge/encsys-locale.sh 16 窗 SAME + encsys_* 六钉形；残差见
+   DIVERGENCES D-29 节追记）。**旧尾单陈旧项订正（均已闭，实证在案）**：lmap 体作用域
    quirk（lmap_scope 钉形 8 形状双端 SAME）、D-2 帧视图 vs 表复活
    （ns_zombie_rebuild 钉形 SAME，ns_zombie_children 修复在案）、
    dict info（tclhash 重放模型对齐，本日隔离复验 SAME）、嵌套 eval

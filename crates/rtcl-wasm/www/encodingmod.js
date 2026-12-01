@@ -4,8 +4,12 @@
 // 命令面（native io.rs cmd_encoding 同形）：
 //   encoding convertfrom ?-strict? encodingName data
 //   encoding convertto   ?-strict? encodingName string
-//   encoding names       → 86 名宽表（与 native NAMES 一致）
-//   encoding system      → utf-8（rtcl 固定；wasm 不支持改名）
+//   encoding names       → 86 名宽表（native NAMES 9.1 起为 95 名——
+//                         +16/32 位族 −identity；本 JS 面仍 86 名残差，
+//                         utf-32/cesu-8 无 WHATWG label，reopen=wasm
+//                         页面编码批）
+//   encoding system      → utf-8（wasm 恒 utf-8——无 locale 语义；
+//                         native 侧随 OS locale 推导，encsys 批）
 //   encoding dirs        → 空列表（native 为 icu 路径面）
 //
 // 字节串约定：latin-1 字符串（每字节 = U+0000..U+00FF）——与 rtcl 的

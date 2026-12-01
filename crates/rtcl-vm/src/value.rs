@@ -28,6 +28,7 @@
 //!   regenerated when `as_str()` is called.
 
 use core::fmt;
+use core::mem::MaybeUninit;
 use core::str::FromStr;
 use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
@@ -109,9 +110,6 @@ impl core::hash::Hasher for FxHasher {
 type FastBuild = std::hash::BuildHasherDefault<FxHasher>;
 type FastIndexMap = IndexMap<String, Value, FastBuild>;
 type FastHashMap = HashMap<String, Value, FastBuild>;
-
-/// Maximum inline string length before heap allocation
-const INLINE_SIZE: usize = 23;
 
 /// 9.1 lazy arithmetic series (lseq): keeps the abstract parameters so
 /// `lindex`/`llength` on huge series do not materialize.  `start/step`
@@ -683,6 +681,52 @@ fn heap_str_alloc(bytes: &[u8]) -> *mut HeapStrBuf {
 }
 
 #[inline]
+fn heap_str_alloc_pair(a: &[u8], b: &[u8]) -> *mut HeapStrBuf {
+    let total = a.len().checked_add(b.len()).expect("string length overflow");
+    let layout = heap_str_layout(total);
+    unsafe {
+        let raw = std::alloc::alloc(layout);
+        if raw.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        let h = raw.cast::<HeapStrBuf>();
+        std::ptr::write(
+            h,
+            HeapStrBuf {
+                len: total,
+                cap: total,
+                char_len: Cell::new(CHAR_LEN_UNKNOWN),
+            },
+        );
+        let dst = heap_str_data_ptr(h);
+        std::ptr::copy_nonoverlapping(a.as_ptr(), dst, a.len());
+        std::ptr::copy_nonoverlapping(b.as_ptr(), dst.add(a.len()), b.len());
+        h
+    }
+}
+
+/// Panic-safe guard for a freshly allocated `HeapStrBuf` while assembling
+/// multi-part concatenations.
+struct HeapStrGuard(*mut HeapStrBuf);
+
+impl HeapStrGuard {
+    #[inline]
+    fn into_raw(self) -> *mut HeapStrBuf {
+        let ptr = self.0;
+        std::mem::forget(self);
+        ptr
+    }
+}
+
+impl Drop for HeapStrGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { heap_str_dealloc(self.0) };
+        }
+    }
+}
+
+#[inline]
 unsafe fn heap_str_dealloc(h: *mut HeapStrBuf) {
     let cap = (*h).cap;
     std::alloc::dealloc(h.cast::<u8>(), heap_str_layout(cap));
@@ -707,12 +751,10 @@ unsafe fn heap_str_append(mut h: *mut HeapStrBuf, text: &str) -> *mut HeapStrBuf
     if new_len > old_cap {
         let new_cap = new_len.max(old_cap.saturating_mul(2)).max(32);
         let old_layout = heap_str_layout(old_cap);
-        let new_size = std::mem::size_of::<HeapStrBuf>()
-            .checked_add(new_cap)
-            .expect("HeapStrBuf size overflow");
-        let raw = std::alloc::realloc(h.cast::<u8>(), old_layout, new_size);
+        let new_layout = heap_str_layout(new_cap);
+        let raw = std::alloc::realloc(h.cast::<u8>(), old_layout, new_layout.size());
         if raw.is_null() {
-            std::alloc::handle_alloc_error(heap_str_layout(new_cap));
+            std::alloc::handle_alloc_error(new_layout);
         }
         h = raw.cast::<HeapStrBuf>();
         (*h).cap = new_cap;
@@ -739,11 +781,19 @@ struct ValueInner {
     inline_cl: Cell<u8>,
     _pad: u8,
     rep_payload: u64,
-    str_data: UnsafeCell<[u8; INLINE_STR_MAX]>,
+    str_data: UnsafeCell<MaybeUninit<[u8; INLINE_STR_MAX]>>,
 }
 
+const _: () = assert!(std::mem::size_of::<Value>() == 8);
 const _: () = assert!(std::mem::size_of::<ValueInner>() == 32);
 const _: () = assert!(std::mem::align_of::<ValueInner>() == 8);
+const _: () = assert!(std::mem::size_of::<*mut HeapStrBuf>() <= INLINE_STR_MAX);
+const _: () = assert!(std::mem::size_of::<HeapStrBuf>() == 3 * std::mem::size_of::<usize>());
+const _: () = assert!(std::mem::align_of::<HeapStrBuf>() == std::mem::align_of::<usize>());
+const _: () = assert!(std::mem::size_of::<HeapStrBuf>() % std::mem::align_of::<HeapStrBuf>() == 0);
+const _: () = assert!(std::mem::offset_of!(ValueInner, str_data) == 16);
+const _: () =
+    assert!(std::mem::offset_of!(ValueInner, str_data) % std::mem::align_of::<*mut HeapStrBuf>() == 0);
 
 impl fmt::Debug for ValueInner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -765,16 +815,23 @@ impl ValueInner {
             inline_cl: Cell::new(INLINE_CL_UNKNOWN),
             _pad: 0,
             rep_payload,
-            str_data: UnsafeCell::new([0u8; INLINE_STR_MAX]),
+            str_data: UnsafeCell::new(MaybeUninit::uninit()),
         }
     }
 
+    /// Construct a `ValueInner` from valid UTF-8 `bytes` without zero-filling
+    /// unused tail bytes of the 16-byte inline buffer.
     #[inline]
-    fn new_with_str(s: &str, rep_tag: RepTag, rep_payload: u64) -> Self {
-        let bytes = s.as_bytes();
-        let mut data = [0u8; INLINE_STR_MAX];
+    fn new_with_bytes(bytes: &[u8], rep_tag: RepTag, rep_payload: u64) -> Self {
+        let mut data = MaybeUninit::<[u8; INLINE_STR_MAX]>::uninit();
         let str_tag = if bytes.len() <= INLINE_STR_MAX {
-            data[..bytes.len()].copy_from_slice(bytes);
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    data.as_mut_ptr().cast::<u8>(),
+                    bytes.len(),
+                );
+            }
             bytes.len() as u8
         } else {
             let h = heap_str_alloc(bytes);
@@ -792,6 +849,11 @@ impl ValueInner {
             rep_payload,
             str_data: UnsafeCell::new(data),
         }
+    }
+
+    #[inline]
+    fn new_with_str(s: &str, rep_tag: RepTag, rep_payload: u64) -> Self {
+        Self::new_with_bytes(s.as_bytes(), rep_tag, rep_payload)
     }
 
     #[inline]
@@ -920,13 +982,13 @@ impl Drop for ValueInner {
 impl Clone for ValueInner {
     fn clone(&self) -> Self {
         let str_tag = self.str_tag.get();
-        let mut str_data = [0u8; INLINE_STR_MAX];
+        let mut str_data = MaybeUninit::<[u8; INLINE_STR_MAX]>::uninit();
         let inline_cl = self.inline_cl.get();
         if str_tag <= INLINE_STR_MAX as u8 {
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     self.str_data.get().cast::<u8>(),
-                    str_data.as_mut_ptr(),
+                    str_data.as_mut_ptr().cast::<u8>(),
                     str_tag as usize,
                 );
             }
@@ -1260,8 +1322,12 @@ impl Value {
             let deep = DROP_DEPTH
                 .try_with(|d| {
                     let depth = d.get();
-                    d.set(depth + 1);
-                    depth >= DROP_RECURSION_LIMIT
+                    if depth >= DROP_RECURSION_LIMIT {
+                        true
+                    } else {
+                        d.set(depth + 1);
+                        false
+                    }
                 })
                 .unwrap_or(true);
             if !deep {
@@ -1396,6 +1462,117 @@ impl Value {
     #[allow(clippy::should_implement_trait)]
     pub fn from_string(s: String) -> Self {
         Value::from_str(&s)
+    }
+
+    /// Concatenate a slice of values directly into a Delta-32 `Value` without
+    /// intermediate `String` allocations or immediate-integer heap upgrades.
+    ///
+    /// - 0 parts → cached empty value (0 allocs)
+    /// - 2 parts (dominant `v$i` / `k$i` interpolation shape) → single-pass
+    ///   exact-size write into inline `str_data` (≤16B) or exact `HeapStrBuf`
+    /// - N parts → inline assembly into `MaybeUninit<[u8; 16]>`, spilling to
+    ///   `HeapStrBuf` only when total bytes exceed 16.
+    pub fn concat_values(parts: &[Value]) -> Self {
+        match parts {
+            [] => Value::empty(),
+            [only] => {
+                if only.is_imm() {
+                    let mut int_buf = [MaybeUninit::<u8>::uninit(); 20];
+                    let bytes = format_int_into(only.imm(), &mut int_buf);
+                    Value::from_vptr(VPtr::new(ValueInner::new_with_bytes(bytes, RepTag::None, 0)))
+                } else {
+                    Value::from_str(only.as_str())
+                }
+            }
+            [a, b] => a.concat(b),
+            _ => {
+                let mut inline = MaybeUninit::<[u8; INLINE_STR_MAX]>::uninit();
+                let mut len = 0usize;
+                let mut heap: Option<HeapStrGuard> = None;
+                for v in parts {
+                    let mut int_buf = [MaybeUninit::<u8>::uninit(); 20];
+                    let bytes: &[u8] = if v.is_imm() {
+                        format_int_into(v.imm(), &mut int_buf)
+                    } else {
+                        v.as_str().as_bytes()
+                    };
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    if let Some(ref mut guard) = heap {
+                        unsafe {
+                            let s = core::str::from_utf8_unchecked(bytes);
+                            guard.0 = heap_str_append(guard.0, s);
+                        }
+                    } else {
+                        let new_len = len + bytes.len();
+                        if new_len <= INLINE_STR_MAX {
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(
+                                    bytes.as_ptr(),
+                                    inline.as_mut_ptr().cast::<u8>().add(len),
+                                    bytes.len(),
+                                );
+                            }
+                            len = new_len;
+                        } else {
+                            let cap = new_len.next_power_of_two().max(32);
+                            let layout = heap_str_layout(cap);
+                            unsafe {
+                                let raw = std::alloc::alloc(layout);
+                                if raw.is_null() {
+                                    std::alloc::handle_alloc_error(layout);
+                                }
+                                let h = raw.cast::<HeapStrBuf>();
+                                std::ptr::write(
+                                    h,
+                                    HeapStrBuf {
+                                        len: new_len,
+                                        cap,
+                                        char_len: Cell::new(CHAR_LEN_UNKNOWN),
+                                    },
+                                );
+                                let dst = heap_str_data_ptr(h);
+                                if len > 0 {
+                                    std::ptr::copy_nonoverlapping(
+                                        inline.as_ptr().cast::<u8>(),
+                                        dst,
+                                        len,
+                                    );
+                                }
+                                std::ptr::copy_nonoverlapping(
+                                    bytes.as_ptr(),
+                                    dst.add(len),
+                                    bytes.len(),
+                                );
+                                heap = Some(HeapStrGuard(h));
+                            }
+                        }
+                    }
+                }
+                let str_tag = if let Some(guard) = heap {
+                    let h = guard.into_raw();
+                    unsafe {
+                        std::ptr::write_unaligned(
+                            inline.as_mut_ptr().cast::<*mut HeapStrBuf>(),
+                            h,
+                        );
+                    }
+                    STR_TAG_HEAP
+                } else {
+                    len as u8
+                };
+                Value::from_vptr(VPtr::new(ValueInner {
+                    rc: Cell::new(1),
+                    rep_tag: RepTag::None,
+                    str_tag: Cell::new(str_tag),
+                    inline_cl: Cell::new(INLINE_CL_UNKNOWN),
+                    _pad: 0,
+                    rep_payload: 0,
+                    str_data: UnsafeCell::new(inline),
+                }))
+            }
+        }
     }
 
     /// Create a value from an integer
@@ -1581,8 +1758,9 @@ impl Value {
     pub fn as_str(&self) -> &str {
         if self.is_imm() {
             let n = self.imm();
-            let s = format_int(n);
-            let fresh = VPtr::new(ValueInner::new_with_str(&s, RepTag::Int, n as u64));
+            let mut buf = [MaybeUninit::<u8>::uninit(); 20];
+            let bytes = format_int_into(n, &mut buf);
+            let fresh = VPtr::new(ValueInner::new_with_bytes(bytes, RepTag::Int, n as u64));
             self.bits.set(fresh.0.as_ptr() as u64);
             std::mem::forget(fresh);
         }
@@ -1605,8 +1783,9 @@ impl Value {
                     inner.init_str_bytes(s.as_bytes())
                 }
                 RepTag::Int => {
-                    let s = format_int(inner.rep_payload as i64);
-                    inner.init_str_bytes(s.as_bytes())
+                    let mut buf = [MaybeUninit::<u8>::uninit(); 20];
+                    let bytes = format_int_into(inner.rep_payload as i64, &mut buf);
+                    inner.init_str_bytes(bytes)
                 }
                 RepTag::Big => {
                     let s = inner.big_ref().to_string();
@@ -2127,14 +2306,47 @@ impl Value {
         self.as_int().is_some() || self.as_float().is_some()
     }
 
-    /// Concatenate two values as strings
+    /// Concatenate two values as strings without intermediate `String`
+    /// allocation or immediate-integer heap upgrades.
+    #[inline]
     pub fn concat(&self, other: &Value) -> Value {
-        let a = self.to_str();
-        let b = other.to_str();
-        let mut result = String::with_capacity(a.len() + b.len());
-        result.push_str(&a);
-        result.push_str(&b);
-        Value::from_str(&result)
+        let mut int_a = [MaybeUninit::<u8>::uninit(); 20];
+        let mut int_b = [MaybeUninit::<u8>::uninit(); 20];
+        let a: &[u8] = if self.is_imm() {
+            format_int_into(self.imm(), &mut int_a)
+        } else {
+            self.as_str().as_bytes()
+        };
+        let b: &[u8] = if other.is_imm() {
+            format_int_into(other.imm(), &mut int_b)
+        } else {
+            other.as_str().as_bytes()
+        };
+        let mut inline = MaybeUninit::<[u8; INLINE_STR_MAX]>::uninit();
+        let total = a.len() + b.len();
+        let str_tag = if total <= INLINE_STR_MAX {
+            unsafe {
+                let dst = inline.as_mut_ptr().cast::<u8>();
+                std::ptr::copy_nonoverlapping(a.as_ptr(), dst, a.len());
+                std::ptr::copy_nonoverlapping(b.as_ptr(), dst.add(a.len()), b.len());
+            }
+            total as u8
+        } else {
+            let h = heap_str_alloc_pair(a, b);
+            unsafe {
+                std::ptr::write_unaligned(inline.as_mut_ptr().cast::<*mut HeapStrBuf>(), h);
+            }
+            STR_TAG_HEAP
+        };
+        Value::from_vptr(VPtr::new(ValueInner {
+            rc: Cell::new(1),
+            rep_tag: RepTag::None,
+            str_tag: Cell::new(str_tag),
+            inline_cl: Cell::new(INLINE_CL_UNKNOWN),
+            _pad: 0,
+            rep_payload: 0,
+            str_data: UnsafeCell::new(inline),
+        }))
     }
 
     /// Compare two values
@@ -2890,17 +3102,18 @@ fn scan_backslash(s: &str, i: usize) -> (usize, String) {
     }
 }
 
-/// Format an integer for Tcl
-fn format_int(n: i64) -> String {
+/// Format an integer directly into an uninitialized 20-byte stack buffer,
+/// returning the initialized ASCII decimal slice (valid UTF-8, handles `i64::MIN`).
+#[inline]
+fn format_int_into(n: i64, buf: &mut [MaybeUninit<u8>; 20]) -> &[u8] {
     // itoa 形十进制写出（t7 read-50k 剖析：core::fmt 装配族
-    // format_inner/write/write_str ≈6% 热径——int 渲染走 as_str 物化，
-    // 循环下标/元素键每迭代一发）。同语义含 i64::MIN。
-    let mut buf = [0u8; 20];
+    // format_inner/write/write_str ≈6% 热径——int 渲染走 as_str 物化或
+    // concat_values 栈缓冲直写，零堆分配且不零填充前导未用字节）。
     let mut i = buf.len();
     let mut m = n.unsigned_abs();
     loop {
         i -= 1;
-        buf[i] = b'0' + (m % 10) as u8;
+        buf[i].write(b'0' + (m % 10) as u8);
         m /= 10;
         if m == 0 {
             break;
@@ -2908,10 +3121,10 @@ fn format_int(n: i64) -> String {
     }
     if n < 0 {
         i -= 1;
-        buf[i] = b'-';
+        buf[i].write(b'-');
     }
-    // 纯 ASCII（数字/负号）——lossy 转换零重分配路径。
-    String::from_utf8_lossy(&buf[i..]).into_owned()
+    // Safety: buf[i..] was just initialized with pure ASCII digits and optional '-'.
+    unsafe { std::slice::from_raw_parts(buf.as_ptr().add(i).cast::<u8>(), buf.len() - i) }
 }
 
 /// Format a float for Tcl
@@ -3003,18 +3216,113 @@ mod tests {
 
     #[test]
     fn test_layout_sizes() {
-        use std::mem::{align_of, size_of};
+        use std::mem::{align_of, offset_of, size_of};
         assert_eq!(size_of::<Value>(), 8);
         assert_eq!(size_of::<ValueInner>(), 32);
         assert_eq!(align_of::<ValueInner>(), 8);
-        assert_eq!(size_of::<HeapStrBuf>(), 24);
+        assert_eq!(size_of::<HeapStrBuf>(), 3 * size_of::<usize>());
+        assert_eq!(align_of::<HeapStrBuf>(), align_of::<usize>());
+        assert_eq!(offset_of!(ValueInner, str_data), 16);
+        assert_eq!(offset_of!(ValueInner, str_data) % align_of::<*mut HeapStrBuf>(), 0);
         eprintln!(
-            "DELTA-32: Value={}B ValueInner={}B(align={}) HeapStrBuf={}B",
+            "DELTA-32: Value={}B ValueInner={}B(align={}) HeapStrBuf={}B(align={})",
             size_of::<Value>(),
             size_of::<ValueInner>(),
             align_of::<ValueInner>(),
-            size_of::<HeapStrBuf>()
+            size_of::<HeapStrBuf>(),
+            align_of::<HeapStrBuf>(),
         );
+    }
+
+    #[test]
+    fn test_delta32_concat_values_and_format_int() {
+        // 0 parts -> cached empty
+        assert_eq!(Value::concat_values(&[]).as_str(), "");
+        // 1 part -> imm does NOT upgrade original Value
+        let imm = Value::from_int(42);
+        assert!(imm.is_imm());
+        let single = Value::concat_values(&[imm.clone()]);
+        assert_eq!(single.as_str(), "42");
+        assert!(imm.is_imm());
+
+        // 2 parts -> dominant v$i shape (inline <= 16B) and imm untouched
+        let prefix = Value::from_str("v");
+        let idx = Value::from_int(159_999);
+        let joined = Value::concat_values(&[prefix.clone(), idx.clone()]);
+        assert_eq!(joined.as_str(), "v159999");
+        assert_eq!(joined.char_len(), 7);
+        assert!(idx.is_imm());
+
+        // Exact 16B boundary vs 17B heap spill (2 parts)
+        let b16 = Value::concat_values(&[Value::from_str("abcdefgh"), Value::from_str("12345678")]);
+        assert_eq!(b16.as_str(), "abcdefgh12345678");
+        assert_eq!(b16.char_len(), 16);
+        let b17 = Value::concat_values(&[Value::from_str("abcdefgh"), Value::from_str("123456789")]);
+        assert_eq!(b17.as_str(), "abcdefgh123456789");
+        assert_eq!(b17.char_len(), 17);
+
+        // Multi-part (>=3): inline, spill, and repeated heap append
+        let m_inline = Value::concat_values(&[
+            Value::from_str("a"),
+            Value::from_int(-99),
+            Value::from_str("z"),
+        ]);
+        assert_eq!(m_inline.as_str(), "a-99z");
+        let m_heap = Value::concat_values(&[
+            Value::from_str("prefix_"),
+            Value::from_int(12345),
+            Value::from_str("_middle_"),
+            Value::from_str("你好世界_tail_0123456789"),
+        ]);
+        assert_eq!(m_heap.as_str(), "prefix_12345_middle_你好世界_tail_0123456789");
+        assert_eq!(m_heap.char_len(), "prefix_12345_middle_你好世界_tail_0123456789".chars().count());
+
+        // Extreme i64 values (heap Int rep, 20 bytes for i64::MIN)
+        let vmin = Value::from_int(i64::MIN);
+        assert!(!vmin.is_imm());
+        assert_eq!(vmin.as_str(), "-9223372036854775808");
+        assert_eq!(vmin.as_int(), Some(i64::MIN));
+        let vmax = Value::from_int(i64::MAX);
+        assert!(!vmax.is_imm());
+        assert_eq!(vmax.as_str(), "9223372036854775807");
+        assert_eq!(vmax.as_int(), Some(i64::MAX));
+    }
+
+    #[test]
+    fn test_delta32_dismantle_deep_and_freelist_recycle() {
+        // Build nested list deeper than DROP_RECURSION_LIMIT (64) to exercise dismantle()
+        let mut deep_list = Value::from_str("leaf_longer_than_16_bytes_for_heap_str");
+        for i in 0..160 {
+            deep_list = Value::from_list_cached(vec![deep_list, Value::from_int(i)]);
+        }
+        // Keep one shared clone mid-chain to exercise rc > 1 decrement inside dismantle
+        let _shared = deep_list.clone();
+        drop(deep_list);
+        drop(_shared);
+
+        // Deep nested dict (> 64 levels)
+        let mut deep_dict = Value::from_str("dleaf");
+        for _ in 0..96 {
+            let mut m = DictMap::ordered();
+            m.insert("k".to_string(), deep_dict);
+            deep_dict = Value::from_dict_cached(m);
+        }
+        drop(deep_dict);
+
+        // Exercise FREELIST pop/push + HeapStrBuf realloc/COW/clone
+        let mut vals = Vec::with_capacity(64);
+        for i in 0..64 {
+            let mut v = Value::from_str("short");
+            let c = v.clone();
+            assert!(v.append_str_in_place(&format!("_grow_{}_0123456789abcdef", i)));
+            assert!(v.append_str_in_place("_more_bytes_to_trigger_realloc_0123456789"));
+            assert_eq!(c.as_str(), "short");
+            assert_eq!(v.char_len(), v.as_str().chars().count());
+            vals.push(v);
+        }
+        drop(vals);
+        // Verify DROP_DEPTH was not leaked by deep dismantle
+        DROP_DEPTH.with(|d| assert_eq!(d.get(), 0));
     }
 
     #[test]

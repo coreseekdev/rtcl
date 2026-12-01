@@ -9,6 +9,8 @@
 
 use std::borrow::Cow;
 
+use smallvec::SmallVec;
+
 use crate::error::{Error, Result};
 use crate::interp::{glob_match, Interp};
 use crate::value::{DictMap, Value};
@@ -302,7 +304,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // errors ("missing value to go with key" et al.).
             let updated = interp
                 .with_dict_slot(var_name, |v| {
-                    let keys: Vec<&str> = args[3..args.len() - 1]
+                    let keys: SmallVec<[&str; 4]> = args[3..args.len() - 1]
                         .iter()
                         .map(|av| av.as_str())
                         .collect();
@@ -319,7 +321,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Ok(result);
             }
             let value = args[args.len() - 1].clone();
-            let keys: Vec<&str> = args[3..args.len() - 1]
+            let keys: SmallVec<[&str; 4]> = args[3..args.len() - 1]
                 .iter()
                 .map(|v| v.as_str())
                 .collect();

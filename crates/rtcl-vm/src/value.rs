@@ -2452,6 +2452,18 @@ impl Value {
     pub fn is_shared(&self) -> bool {
         !self.is_imm() && unsafe { self.heap_inner().rc.get() > 1 }
     }
+
+    /// If this value is a heap box with `rc > 1`, returns its raw pointer bits;
+    /// otherwise `0` (unset, immediate, or uniquely owned `rc == 1`).
+    #[inline]
+    pub(crate) fn shared_heap_bits(&self) -> u64 {
+        let b = self.bits.get();
+        if b != 0 && (b & 1) == 0 && unsafe { self.heap_inner().rc.get() > 1 } {
+            b
+        } else {
+            0
+        }
+    }
 }
 
 impl fmt::Display for Value {

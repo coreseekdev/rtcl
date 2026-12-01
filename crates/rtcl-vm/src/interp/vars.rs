@@ -3054,23 +3054,47 @@ impl Interp {
                         return None;
                     }
                     if !ts.values[i].is_unset() {
+                        // 若 ts 槽与全局表双持同一堆箱（如 FlushOnly 或
+                        // LoadLocal cache-fill 留下的镜像拷贝），在就地变更前
+                        // 释放全局镜像的冗余引用（rc 2→1 免整表 COW）。ts 槽
+                        // 非 unset 时 ts 即权威存储，下次 top_flush 会写回真值；
+                        // 以立即数 0 占位（零分配，保持 has_value() 与插入序）。
+                        let shared_bits = ts.values[i].shared_heap_bits();
+                        if shared_bits != 0 {
+                            if let Some(var) = self.var_arena.root_mut().get_mut(name) {
+                                if var.has_value() && var.value.shared_heap_bits() == shared_bits {
+                                    var.value = Value::from_int(0);
+                                }
+                            }
+                        }
                         let cell = &mut self.top_slots.as_mut().unwrap().values[i];
                         return Some(f(cell));
                     }
                     // unset 槽（分派边界 invalidate 后的首个名路径触达）：
-                    // 全局真值拉回槽后照常就地闭包——此前一律 None 回落
-                    // cmd_incr 全链（t7 剖析：分派循环每迭代付
-                    // cmd_incr+get_var+set_var 全价）。拉回即再驻，后续
-                    // 触达回槽快径。全局亦缺席 → None（建名语义归真
-                    // incr；非整数/溢出同样由闭包内 None 回落）。
                     // 槽 unset ⟺ 全局真值（invalidate 恒随 flush 后）。
-                    let pulled = self.global_get(name).cloned();
-                    let ts = self.top_slots.as_mut().unwrap();
-                    match pulled {
-                        Some(v) => {
-                            ts.values[i] = v;
+                    // - 立即数（如 incr 循环计数器 i）：拉回 ts 槽后就地闭包，
+                    //   零引用计数共享，后续 LoadLocal 命中槽快径（保 t7 热径）；
+                    // - 堆箱值（Dict/List/String 等）：若克隆拉回 ts 会导致
+                    //   ts 与全局双持同一 VPtr（rc==2 → 每次就地改写触发整表
+                    //   COW 克隆，顶层 dict set/lappend/append 退化 O(N²)）；
+                    //   直接经 global_cell 原地修改全局唯一所有权格，槽维持 unset
+                    //   （后续 LoadLocal 回落全局拉新、flush 跳过 unset 槽）。
+                    if !self.flat_aliases.is_empty() || !self.ns_transient.is_empty() {
+                        return None;
+                    }
+                    if !self.arrays_env_only && self.global_is_array(name) {
+                        return None;
+                    }
+                    match self.global_get(name) {
+                        Some(v) if v.is_imm() => {
+                            let pulled = v.clone();
+                            let ts = self.top_slots.as_mut().unwrap();
+                            ts.values[i] = pulled;
                             let cell = &mut ts.values[i];
                             return Some(f(cell));
+                        }
+                        Some(_) => {
+                            return self.global_cell(name, f);
                         }
                         None => return None,
                     }

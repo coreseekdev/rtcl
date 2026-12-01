@@ -37,7 +37,9 @@ wasm32 199B/元素构成：slots ~131B（其中元素 Var 死字段 20B）+ Rc<s
 
 ## 三、机会清单（收益×风险排序）
 
-### 1.[P0-S] 顶层 dict set O(N²) COW 退化（缺陷级）
+### 1.[P0-S→已落地] 顶层 dict set O(N²) COW 退化（缺陷级）【FIXED 2026-12-01】
+> 实测终态：top10k allocs **50,079,219 → 44,220**（净 +50,065,186 → +30,187，3.02/元素，3.95GB → 1.11MB），ins **21.63B → 64.92M**（**333.2× 提速，0.484× oracle**）；top80k **>30s 超时 → 27.3ms**（净 +240,190 allocs = 3.00/元素线性，381.7M ins = **0.438× oracle**）；proc10k 净 allocs 4.03→3.03/元素（-1.0/元素）、ins 47.44M→47.06M（-0.80%，0.969× oracle）；t7 十案例 ins 最大漂移 +0.052%。
+> 根因与修法：`with_var_slot_res` 顶层 unset 槽原将全局值 `.cloned()` 拉回 `ts.values[i]`，导致 `top_slots` 与 `var_arena.root` 双持同一 `VPtr`（`rc==2`）→ 每次 `as_dict_mut()` 触发整表 COW 克隆。现按值态分流：unset 槽遇堆箱直走 `global_cell` 就地修改唯一所有权格（槽维持 unset，flush 自动跳过、下次读回落拉新），立即数仍拉回槽保 t7 热径；非 unset 槽若与全局镜像共享同一堆箱则先释放全局冗余引用（rc 2→1）；`dict.rs:305/322` `Vec<&str>` 改 `SmallVec<[&str;4]>` 消单键临时 Vec。
 with_dict_slot 未命中顶层槽位/top_slots 双持 Rc(rc==2) → 每迭代 parse_dict
 + dict_set_nested 整表重建。顶层 10k = 50M allocs/3.95GB、80k >30s；proc 内
 线性 5.0 allocs/元素。修：优先就地借用 top_slots 唯一所有权槽（与 lappend

@@ -1194,6 +1194,16 @@ impl Interp {
                     return self.call_proc(&def, args, &key, None);
                 }
             }
+            Some(super::ResolvedCmd::Ensemble(key)) => {
+                if let Some(def) = self.ensembles.get(key.as_ref()).cloned() {
+                    if let Some(r) = restore.as_deref_mut() {
+                        self.end_command_lookup(r);
+                    }
+                    return crate::interp::commands::namespace::dispatch_ensemble(
+                        self, &key, def, args,
+                    );
+                }
+            }
             None => {}
         }
         // 帧重优化批：缓存未命中/陈旧即离驻留链——完整解析链
@@ -1319,10 +1329,16 @@ impl Interp {
         }
 
         // Namespace ensembles: the command itself, or an import alias
-        // whose origin chain lands on one.
+        // whose origin chain lands on one.  Cache in cmd_cache (every
+        // ensemble create/configure/rename/delete/hide/expose bumps
+        // cmd_generation).
         if let Some((ens_key, ens_def)) =
             crate::interp::commands::namespace::find_ensemble(self, cmd_name)
         {
+            self.cmd_cache_put(
+                cmd_name,
+                super::ResolvedCmd::Ensemble(Rc::from(ens_key.as_str())),
+            );
             if let Some(r) = restore.as_deref_mut() {
                 self.end_command_lookup(r);
             }

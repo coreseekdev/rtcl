@@ -1690,6 +1690,7 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
     let mut def = crate::interp::EnsembleDef {
         namespace: ns.to_string(),
         map: Vec::new(),
+        map_vals: Vec::new(),
         prefixes: true,
         subcommands: None,
         unknown: None,
@@ -1714,7 +1715,7 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
         };
         match opt {
             "-command" => name = qualify(&ns, val.as_str()),
-            "-map" => def.map = parse_ens_map(interp, &ns, val)?,
+            "-map" => def.set_map(parse_ens_map(interp, &ns, val)?),
             "-parameters" => {
                 def.parameters = val
                     .as_list()
@@ -1754,21 +1755,21 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
     // （h3 探针定谳：tclsh/树遍历报 unknown subcommand，interp/jit=n=6）。
     // note_tier1_mutation 自带叶名过滤——非 Tier1 名的 ensemble 零成本。
     super::super::vm_exec::note_tier1_mutation(interp, &name);
-    if interp.ensembles.insert(name.clone(), def).is_none() {
+    if interp.ensembles.insert(name.clone(), Rc::new(def)).is_none() {
         interp.note_new_command(&name);
     }
     interp.note_cmd_mutation();
     Ok(Value::empty())
 }
 
-/// [`find_ensemble_key`] plus a clone of the ensemble's definition, for
-/// dispatch.
+/// [`find_ensemble_key`] plus an `Rc` handle to the ensemble's definition, for
+/// dispatch (O(1) refcount bump, zero deep clone).
 pub(crate) fn find_ensemble(
     interp: &Interp,
     name: &str,
-) -> Option<(String, crate::interp::EnsembleDef)> {
+) -> Option<(String, Rc<crate::interp::EnsembleDef>)> {
     let key = find_ensemble_key(interp, name)?;
-    let def = interp.ensembles.get(&key)?.clone();
+    let def = interp.ensembles.get(&key).cloned()?;
     Some((key, def))
 }
 
@@ -2156,13 +2157,13 @@ fn ens_tag_handler_error(interp: &mut Interp, msg: &str, call_text: &str) {
 pub(crate) fn dispatch_ensemble(
     interp: &mut Interp,
     ens_key: &str,
-    def: crate::interp::EnsembleDef,
+    def: Rc<crate::interp::EnsembleDef>,
     args: &[Value],
 ) -> Result<Value> {
     // 无 trace 会话零成本早退（ensloop 红线）——exec_step_running 的
     // 装载也省掉。
     if interp.exec_traces.is_empty() {
-        return dispatch_ensemble_resolved(interp, ens_key, def, args);
+        return dispatch_ensemble_resolved(interp, ens_key, &def, args);
     }
     let traced = interp.exec_step_running == 0;
     let (exec_key, cmdtext) = if traced {
@@ -2193,7 +2194,7 @@ pub(crate) fn dispatch_ensemble(
     if let Some(k) = &step_key {
         interp.exec_step_stack.push(k.clone());
     }
-    let result = dispatch_ensemble_resolved(interp, ens_key, def, args);
+    let result = dispatch_ensemble_resolved(interp, ens_key, &def, args);
     if step_key.is_some() {
         interp.exec_step_stack.pop();
     }
@@ -2230,7 +2231,7 @@ fn ens_step_dispatch(interp: &mut Interp, call: &[Value]) -> Result<Value> {
 fn dispatch_ensemble_resolved(
     interp: &mut Interp,
     ens_key: &str,
-    def: crate::interp::EnsembleDef,
+    def: &crate::interp::EnsembleDef,
     args: &[Value],
 ) -> Result<Value> {
     let words = &args[1..];
@@ -2248,13 +2249,35 @@ fn dispatch_ensemble_resolved(
     }
     let sub = rest[0].as_str();
 
-    match ens_resolve(interp, &def, sub) {
+    // 热径：精确命中 `-map` 条目——复用预建 Value 词前缀（免 Vec<String>
+    // 克隆与逐词 Value::from_str），栈上 SmallVec 装配调用向量（≤8 词零
+    // 堆分配）；无 trace 会话且首词为 `::` 规范 proc 时直入 call_proc
+    // （与 dispatch_values_resolve 首臂同序），有 trace 仍走 ens_step_dispatch
+    // 保持 ensstep 改写步事件逐字节同形。
+    if let Some(mi) = def.map.iter().position(|(k, _)| k == sub) {
+        let mut call: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
+        call.extend(def.map_vals[mi].iter().cloned());
+        call.extend(params.iter().cloned());
+        call.extend(rest[1..].iter().cloned());
+        if interp.exec_traces.is_empty() {
+            if let Some(target) = def.map[mi].1.first() {
+                if target.starts_with("::") {
+                    if let Some(proc_def) = interp.procs.get(target.as_str()).cloned() {
+                        interp.err_code_raised = false;
+                        return interp.call_proc(&proc_def, &call, target.as_str(), None);
+                    }
+                }
+            }
+            return interp.dispatch_values(&call);
+        }
+        return super::super::vm_exec::dispatch_dynamic(interp, &call);
+    }
+
+    match ens_resolve(interp, def, sub) {
         Err(e) => return Err(e),
         Ok(Some(impl_words)) => {
-            let mut call: Vec<Value> = impl_words
-                .iter()
-                .map(|w| Value::from_str(w.as_str()))
-                .collect();
+            let mut call: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
+            call.extend(impl_words.iter().map(|w| Value::from_str(w.as_str())));
             call.extend(params.iter().cloned());
             call.extend(rest[1..].iter().cloned());
             // D-39① ensstep 批：改写形步事件对（u1/u7 钉形——解析成功
@@ -2365,7 +2388,7 @@ fn dispatch_ensemble_resolved(
                 return r;
             }
             Ok(_) => {
-                return Err(ens_miss_error(interp, &def, sub));
+                return Err(ens_miss_error(interp, def, sub));
             }
             Err(e) => {
                 // The handler's result must parse as a list; unparseable
@@ -2380,7 +2403,7 @@ fn dispatch_ensemble_resolved(
         }
     }
 
-    Err(ens_miss_error(interp, &def, sub))
+    Err(ens_miss_error(interp, def, sub))
 }
 
 /// `namespace ensemble configure ensemble ?-option value ...?`
@@ -2549,10 +2572,10 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-map" => {
                 let ns = interp.ensembles.get(&key).unwrap().namespace.clone();
                 let parsed = parse_ens_map(interp, &ns, val)?;
-                interp.ensembles.get_mut(&key).unwrap().map = parsed;
+                Rc::make_mut(interp.ensembles.get_mut(&key).unwrap()).set_map(parsed);
             }
             _ => {
-                let def = interp.ensembles.get_mut(&key).unwrap();
+                let def = Rc::make_mut(interp.ensembles.get_mut(&key).unwrap());
                 match opt {
                 "-parameters" => {
                     def.parameters = val
@@ -2596,6 +2619,7 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
+        interp.note_cmd_mutation();
         i += 2;
     }
     Ok(Value::empty())

@@ -40,7 +40,7 @@ pub(crate) enum HiddenCmd {
     /// A built-in, with the name it went by — its arity errors name it.
     Builtin { func: CommandFunc, key: String },
     Proc(Rc<ProcDef>),
-    Ensemble(Box<EnsembleDef>),
+    Ensemble(Rc<EnsembleDef>),
 }
 
 /// An alias whose words run in another interpreter (`interp alias`):
@@ -775,7 +775,7 @@ impl Interp {
         } else if let Some(p) = self.procs.remove(&key) {
             HiddenCmd::Proc(p)
         } else {
-            HiddenCmd::Ensemble(Box::new(self.ensembles.remove(&key).expect("found above")))
+            HiddenCmd::Ensemble(self.ensembles.remove(&key).expect("found above"))
         };
         self.hidden_cmds.insert(token.to_string(), hidden);
         // Compiled bodies that folded this name, or resolved it, must not
@@ -823,7 +823,7 @@ impl Interp {
                 self.procs.insert(key.clone().into(), p);
             }
             HiddenCmd::Ensemble(d) => {
-                self.ensembles.insert(key.clone(), *d);
+                self.ensembles.insert(key.clone(), d);
             }
         }
         crate::interp::vm_exec::note_tier1_mutation(self, &key);
@@ -982,7 +982,7 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         HiddenCmd::Ensemble(d) => {
             // Back in place for the one call: an ensemble dispatches
             // through the tables.
-            interp.ensembles.insert(name.to_string(), (*d).clone());
+            interp.ensembles.insert(name.to_string(), Rc::clone(&d));
             interp.note_cmd_mutation();
             let r = interp.dispatch_values(args);
             interp.ensembles.remove(name);

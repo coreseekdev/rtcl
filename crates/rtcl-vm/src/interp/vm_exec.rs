@@ -4061,21 +4061,22 @@ fn dispatch_site(
     if interp.exec_traces.is_empty() {
         if let Some(slots) = st.cmd_sites.clone() {
             let name = st.scratch[0].as_str();
-            let (hit, site_def) = {
+            let (hit, site_def, site_ens_def) = {
                 let slots = slots.borrow();
                 match slots.binary_search_by_key(&pc, |(p, _)| *p) {
                     Ok(i) => {
                         let s = &slots[i].1;
-                        (
-                            (s.gen == interp.cmd_generation
-                                && s.name.as_ref() == name
-                                && (std::rc::Rc::ptr_eq(&s.ns, &interp.current_namespace)
-                                    || s.ns.as_ref() == interp.current_namespace.as_ref()))
-                                .then(|| s.target.clone()),
-                            s.def.clone(),
-                        )
+                        let valid = s.gen == interp.cmd_generation
+                            && s.name.as_ref() == name
+                            && (std::rc::Rc::ptr_eq(&s.ns, &interp.current_namespace)
+                                || s.ns.as_ref() == interp.current_namespace.as_ref());
+                        if valid {
+                            (Some(s.target.clone()), s.def.clone(), s.ens_def.clone())
+                        } else {
+                            (None, None, None)
+                        }
                     }
-                    Err(_) => (None, None),
+                    Err(_) => (None, None, None),
                 }
             };
             match hit {
@@ -4111,6 +4112,23 @@ fn dispatch_site(
                         return interp.call_proc(&def, &st.scratch, &key, None);
                     }
                 }
+                Some(super::ResolvedCmd::Ensemble(key)) => {
+                    // Ensemble site hit (untraced only — exec_traces.is_empty()
+                    // already checked above): skip procs/format!/find_ensemble
+                    // chain and ensembles hash probe completely.
+                    if let Some(def) = site_ens_def {
+                        interp.err_code_raised = false;
+                        return super::commands::namespace::dispatch_ensemble(
+                            interp, &key, def, &st.scratch,
+                        );
+                    }
+                    if let Some(def) = interp.ensembles.get(key.as_ref()).cloned() {
+                        interp.err_code_raised = false;
+                        return super::commands::namespace::dispatch_ensemble(
+                            interp, &key, def, &st.scratch,
+                        );
+                    }
+                }
                 None => {}
             }
         }
@@ -4123,9 +4141,12 @@ fn dispatch_site(
         if let Some(target) = interp.cmd_cache_get(name) {
             // A proc verdict carries its def: the probe runs on the miss
             // path only (cold), while every hit skips it forever.
-            let def = match &target {
-                super::ResolvedCmd::Proc(key) => interp.procs.get(key.as_ref()).cloned(),
-                _ => None,
+            let (def, ens_def) = match &target {
+                super::ResolvedCmd::Proc(key) => (interp.procs.get(key.as_ref()).cloned(), None),
+                super::ResolvedCmd::Ensemble(key) => {
+                    (None, interp.ensembles.get(key.as_ref()).cloned())
+                }
+                _ => (None, None),
             };
             if let Some(slots) = &st.cmd_sites {
                 let site = super::CmdSite {
@@ -4134,6 +4155,7 @@ fn dispatch_site(
                     ns: Rc::clone(&interp.current_namespace),
                     target,
                     def,
+                    ens_def,
                 };
                 let mut v = slots.borrow_mut();
                 match v.binary_search_by_key(&pc, |(p, _)| *p) {

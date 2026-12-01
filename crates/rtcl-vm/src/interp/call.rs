@@ -1275,9 +1275,27 @@ fn statics_writeback_epilogue(interp: &mut Interp, statics: &Rc<HashMap<String, 
 /// [`Interp::ns_root`] — a global-scope proc call allocates nothing here.
 fn ns_of_qualified(interp: &Interp, name: &str) -> Rc<str> {
     match rfind_ns_sep(name) {
-        Some(0) => Rc::clone(&interp.ns_root),
-        Some(pos) => Rc::from(format!("::{}", name[..pos].trim_start_matches("::"))),
-        None => Rc::clone(&interp.ns_root),
+        Some(0) | None => Rc::clone(&interp.ns_root),
+        Some(pos) => {
+            let prefix = &name[..pos];
+            // 快路径：已是规范 `::ns` 形态（非 `:::` 前缀），优先复用池化帧
+            // 保留的 `frame.ns` 或 `current_namespace`——免每调 format! +
+            // Rc<str> 分配与释放，且下游 `Rc::ptr_eq` 命中。
+            if prefix.starts_with("::") && !prefix[2..].starts_with(':') {
+                if let Some(f) = interp.frames.last() {
+                    if let Some(ns) = &f.ns {
+                        if ns.as_ref() == prefix {
+                            return Rc::clone(ns);
+                        }
+                    }
+                }
+                if interp.current_namespace.as_ref() == prefix {
+                    return Rc::clone(&interp.current_namespace);
+                }
+                return Rc::from(prefix);
+            }
+            Rc::from(format!("::{}", prefix.trim_start_matches("::")))
+        }
     }
 }
 

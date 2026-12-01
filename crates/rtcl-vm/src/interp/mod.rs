@@ -135,6 +135,11 @@ pub(crate) struct EnsembleDef {
     /// `-map`: subcommand → implementation command prefix (the prefix's
     /// first word is qualified against the backing namespace at set time).
     pub map: Vec<(String, Vec<String>)>,
+    /// Pre-built `Value` words parallel to `map` (`map_vals[i]` mirrors
+    /// `map[i].1`): ensemble dispatch clones cached `Value` handles into a
+    /// stack `SmallVec` instead of allocating `Vec<String>` + `Value::from_str`
+    /// on every call.
+    pub map_vals: Vec<Vec<Value>>,
     /// `-prefixes`: unique-prefix subcommand matching (default on).
     pub prefixes: bool,
     /// `-subcommands`: explicit candidate list overriding the namespace's
@@ -145,6 +150,17 @@ pub(crate) struct EnsembleDef {
     /// `-parameters` names — that many leading words are always consumed
     /// as parameter values and prepended to the impl's args.
     pub parameters: Vec<String>,
+}
+
+impl EnsembleDef {
+    /// Update `-map` and rebuild the parallel cached `Value` prefix table.
+    pub(crate) fn set_map(&mut self, map: Vec<(String, Vec<String>)>) {
+        self.map_vals = map
+            .iter()
+            .map(|(_, words)| words.iter().map(|w| Value::from_str(w.as_str())).collect())
+            .collect();
+        self.map = map;
+    }
 }
 
 /// The outcome of one command-name resolution (`dispatch_values`'s
@@ -173,6 +189,10 @@ pub(crate) enum ResolvedCmd {
     /// one probe.  The name doubles as what `call_proc` reports in
     /// frames (`(procedure "key")`).
     Proc(Rc<str>),
+    /// A namespace ensemble won, registered under `key` (canonical key in
+    /// `Interp::ensembles`).  Every ensemble mutation (`create`, `configure`,
+    /// `rename`, `delete`, `import`, `hide`/`expose`) bumps `cmd_generation`.
+    Ensemble(Rc<str>),
 }
 
 /// One [`Interp::cmd_cache`] entry: the target plus the command-table
@@ -439,6 +459,11 @@ pub(crate) struct CmdSite {
     /// that was the one unbumped mutation and the reason the def
     /// couldn't ride the token before).
     pub def: Option<Rc<ProcDef>>,
+    /// The ensemble def when `target` is `Ensemble` — every ensemble
+    /// mutation (`create`/`configure`/`rename`/`delete`/`hide`/`expose`)
+    /// bumps `cmd_generation`, so a valid site token skips `ensembles[key]`
+    /// completely.
+    pub ens_def: Option<Rc<EnsembleDef>>,
 }
 
 /// One live `array startsearch` iteration over an array's element names.
@@ -860,8 +885,9 @@ pub struct Interp {
     pub(crate) import_aliases: HashMap<String, String>,
     /// Per-namespace `namespace unknown` handler scripts (raw, as given).
     pub(crate) ns_unknown: HashMap<String, String>,
-    /// Live `namespace ensemble`s keyed by registered command name.
-    pub(crate) ensembles: HashMap<String, EnsembleDef>,
+    /// Live `namespace ensemble`s keyed by registered command name
+    /// (`VarMap` = FxHash + `Rc<EnsembleDef>` O(1) clone).
+    pub(crate) ensembles: VarMap<Rc<EnsembleDef>>,
     /// Live array searches keyed by the owning array's host handle
     /// (D1 步骤 3：搜索键 = 宿主 VarRef——TableId::Array(宿主句柄)，
     /// 代数守卫使旧数组亡后的残留键不可达；帧宿主随帧出清).
@@ -1418,7 +1444,7 @@ impl Interp {
             dyn_modules: varmap::FxHashedMap::default(),
             #[cfg(any(feature = "file", feature = "io"))]
             host_fs: Box::new(crate::host::NativeFs),
-            ensembles: HashMap::new(),
+            ensembles: VarMap::default(),
             #[cfg(feature = "std")]
             script_name: String::new(),
             #[cfg(feature = "std")]

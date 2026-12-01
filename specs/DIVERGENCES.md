@@ -59,17 +59,17 @@ reflected 面）与 oracle 设计**不符**——tclIORChan.c 的 reflected 通�
    handler 的 watch；postevent 经同名通道派发照常；注销/双向 LIFO 与
    裸通道一致。
 
-**批内归档残差（如实，reopen 条件附）**：
-- **读缓冲模型**：oracle = 缓冲流（gets 自适应多问 toRead 递减、
-  read 残留跨调用续读）；rtcl = 每次读独立问 handler（4096）——gets
-  的 oracle 溢出错（`read delivered more than requested` 经 toRead=1
-  耗尽路径）与 read 残留续读为残差。reopen = 读路径引入通道缓冲层。
-- **写缓冲时点**：oracle puts 缓冲、write 方法错误/计数错报在
-  flush/close；rtcl 即时写面报在写点。reopen = 写路径缓冲化。
-- **字节串模型**：二进制数据过 reflected handler（zlib 定稿 flush 的
+**批内归档残差（2026-12-02 chanres 批收口更新）**：
+- ~~**读缓冲模型**~~ **[FIXED 2026-12-02，chanres 批]**：`ReflectedChannel.read_buf`
+  落地——`read $ch N` 残留续读、`gets` 跨块多问与残留续读与 oracle 9.1 对齐
+  （钉形 `judge/probes/chanres_reflected_buf.tcl`）。
+- ~~**写缓冲时点**~~ **[FIXED 2026-12-02，chanres 批]**：`ReflectedChannel.write_buf`
+  落地——`-buffering full/line/none` 缓冲与 `flush`/`close` 隐式刷写报错时点
+  与 oracle 9.1 对齐（钉形 `judge/probes/chanres_reflected_buf.tcl`）。
+- **字节串模型 [归档 OPEN]**：二进制数据过 reflected handler（zlib 定稿 flush 的
   deflate 字节）rtcl 为 String 模型（lossy）；zlib-over-reflected 的
-  pop/close 定稿输出走占位内层、不经 handler write。reopen = 字节串
-  通道模型。
+  pop/close 定稿输出走占位内层、不经 handler write（`Channel::write_bytes`
+  不持 `&mut Interp`）。reopen = 字节串通道模型 + `&mut Interp` 回调缝。
 - **handler 方法错误帧 [FIXED 2026-12-01，errframe 批]**：oracle 错
   误链带 `(chan handler subcommand "...")` 帧（InvokeTclMethod 返回
   臂追加）——invoke_handler 错误臂已包帧（err_is_error 门控、sub =
@@ -78,9 +78,8 @@ reflected 面）与 oracle 设计**不符**——tclIORChan.c 的 reflected 通�
   handler 自留）；chan create 的 initialize 面同帧。钉形：
   judge/probes/errframe_chan.tcl（errframe 批；既有 reflected_err
   钉形不含 handler-error errorInfo 读点，零扰动实测）。
-- **vwait 无事件边界**：仅 reflected 处理器注册、无计时器/socket 面
-  时 oracle 无限等；rtcl 保 "would wait forever" 界（sockev 批同款
-  有界语义——挂死不可钉形）。
+- **vwait 无事件边界 [归档 OPEN，维持有界]**：仅 reflected 处理器注册、无计时器/socket 面
+  时 oracle 无限等；rtcl 维持 "would wait forever" 有界报错（挂死不可钉形）。
 - **invalid-command EC 渲染**：多词命令名的 `TCL LOOKUP COMMAND` EC
   oracle 列表括引、rtcl 平铺——既有一般面（探针级联暴露，非本批面）。
 
@@ -131,17 +130,20 @@ reflected 面）与 oracle 设计**不符**——tclIORChan.c 的 reflected 通�
    runner 限制：accept 回调转储的调用帧含通道名/端口（引擎固有差
    异），无法归一化入钉形——结构面已人工对拍（sockev_bgerror 注记）。
 6. **已知边界（后续批）**：~~reflected/文件/管道面的就绪触发（Host
-   trait 扩展）~~（reflected 面已落地——**[FIXED 2026-12-01]** 见
-   2026-12-01 reflected 批节；文件/管道面的就绪触发仍开放）；`-error`
-   /`-keepalive`/`-nodelay` 选项（9.1 有、rtcl
-   无——全查询面的既有 DIFF 项之一）；~~**`encoding system` 不随
+   trait 扩展）~~（reflected 面 **[FIXED 2026-12-01]** 见 2026-12-01
+   reflected 批节；文件/管道面就绪触发 **[FIXED 2026-12-02，chanres 批]**，
+   `FileChannel`/`PipeChannel` 接入 `watch_fds`/`poll_readiness` + 双 fd 管道
+   poll，钉形 `judge/probes/chanres_filepipe_ev.tcl`）；~~`-error`/`-keepalive`
+   /`-nodelay` 选项~~（**[FIXED 2026-12-02，chanres 批]**，client/server
+   getsockopt/setsockopt 实接 + `-error` 取走即清，钉形
+   `judge/probes/chanres_sockopt.tcl`）；~~**`encoding system` 不随
    locale**~~（**[FIXED 2026-12-01 encsys 批]** oracle 矩阵逐字实测后
    落地 locale 推导——见 D-29 节 2026-12-01 追记；探针面
    judge/probes/encsys_system.tcl + 门外 locale 窗
-   judge/encsys-locale.sh 全 SAME）；server 端口 0 跨族 EADDRINUSE 的 tcl MAXRETRY 重试环（罕
-   见冲突形态未做）；非 unix（net 退化构建）事件泵自然零事
-   （poll_readiness 恒 None）；wasm 面需 HostNet 注入契约（见
-   sockev 批报告 wasm 设计注记）。
+   judge/encsys-locale.sh 全 SAME）；~~server 端口 0 跨族 EADDRINUSE 的 tcl MAXRETRY 重试环~~
+   （**[FIXED 2026-12-02，chanres 批]**，`MAXRETRY = 10` 重试环已落地）；
+   非 unix（net 退化构建）事件泵自然零事（poll_readiness 恒 None）；
+   wasm 面需 HostNet 注入契约（见 sockev 批报告 wasm 设计注记）。
    探针端口约定：sockev_* 族用固定高位端口 21880-21899（本机自清
    理；与其他进程并发跑同端口会假 DIFF——runner 串行，安全）。
 
@@ -2642,32 +2644,31 @@ gz_phase/gz_footer_fail/gz_header_view/zlib_format）。
   （oracle 无重置面）；编码/翻译在变换层之上（crlf 写入在压缩前、
   utf-8 解码在解压后）。
 
-**批内归档分歧（reopen 条件附）**：
-1. **块级错误文案的覆盖域**：`invalid block type`/`invalid stored
+**批内归档分歧（2026-12-02 chanres 批收口更新，reopen 条件附）**：
+1. **块级错误文案的覆盖域 [归档 OPEN]**：`invalid block type`/`invalid stored
    block lengths` 仅在首块形态（单块喂入、零产出）下可判别（包装预扫
    前 5 字节）；**中流破坏字节** rtcl 落通用 `invalid block type`——
    miniz 无位级分类（BTYPE=3 与 stored 长度违例同报 MZError::Data）。
    reopen = 换 byte-compatible 且带错误细分类的 inflate 后端。
-2. **变换通道事件就绪语义**：`poll_readiness` 透传内层 socket（内层
-   raw 可读即触发，非"变换后有数据"的严格语义——需引擎预驱）。文件/
-   管道/reflected 通道的事件触发本就归 sockev 批归档项；变换通道的
-   fileevent 处理器存储/查询面已钉（电平触发不钉）。reopen = sockev
-   就绪触发批 + 引擎预驱缝。
-3. **line 缓冲的喂引擎时序**：oracle 换行即 flush→喂引擎；rtcl 的
-   puts 不做换行判定（flush_deferred 缝只有 full/非 full 两态）——
-   line 缓冲下 `-checksum` 的 mid-stream 值与 oracle 有差（探针避用；
-   line 缓冲的输出滞留面已钉：0/0/17）。reopen = puts 的换行检测传入
-   变换层。
-4. **gunzip 读侧 `-header` 的 comment 值**：rtcl 按解析真值渲染（流命
-   令 `$s header` 的 comment 恒空怪癖未复制到 chan 面——oracle chan
-   侧带 comment 文件的形态未探到稳定形）。reopen = oracle 复钉后对齐。
-5. **管道写面**：`open "|cmd > redirect"` oracle 经 sh -c、rtcl exec
+2. **变换通道事件就绪语义 [部分 FIXED 2026-12-02，chanres 批]**：`poll_readiness`
+   已补齐"已解压输出缓冲非空即 readable"（文件/管道/socket 叠栈 gunzip 逐行
+   fileevent 排水已钉 `judge/probes/chanres_zlib_push.tcl`）；纯"内层有不完整
+   压缩块但变换后无产出"的严格引擎预驱仍归档 OPEN（reopen = 非阻塞内层预读
+   + 引擎预驱缝）。
+3. ~~**line 缓冲的喂引擎时序**~~ **[FIXED 2026-12-02，chanres 批]**：
+   `ZlibTransformChannel` 跟踪 `Buffering::Line`，`write_bytes` 见 `\n` 即喂引擎、
+   无换行滞留——line 缓冲下 `-checksum` mid-stream 值与 oracle 9.1 逐字节对齐
+   （钉形 `judge/probes/chanres_zlib_push.tcl`）。
+4. ~~**gunzip 读侧 `-header` 的 comment 值**~~ **[FIXED 2026-12-02，chanres 批]**：
+   oracle 9.1 实测按解析真值渲染（comment/filename 与 rtcl 完全一致），已在
+   `judge/probes/chanres_zlib_push.tcl` 逐字节钉形。
+5. **管道写面 [归档 OPEN]**：`open "|cmd > redirect"` oracle 经 sh -c、rtcl exec
    直拆词（**既有分歧**，chan write 探针以 cat 读面绕开）——zlib 压缩
    字节→进程的写面钉形待 rtcl 管道 shell 形收口后补。
-6. **预置字典压缩效果**：`-dictionary` 解析+校验+回显（fconfigure
+6. **预置字典压缩效果 [归档 OPEN]**：`-dictionary` 解析+校验+回显（fconfigure
    -dictionary），压缩效果未实现（miniz 上游限制——zlib 批归档 2 的
    延续）。
-7. **`-stat`/`-profile`/`-flush` 基础表**：oracle 9.1 的 chan
-   configure/fconfigure bad-option 基础表含 `-stat`/`-flush`（全查询含
-   `-profile`）——rtcl 基础表六项（**既有分歧**，非本批引入；变换面
-   探针只钉 rc 不钉文案）。
+7. **`-stat`/`-profile`/`-flush` 基础表 [归档 OPEN]**：oracle 9.1 的 chan
+   configure/fconfigure 全查询含 `-profile strict`、文件通道含 `-stat`（`-flush`
+   非查询选项）——rtcl 基础表六项（**既有分歧**，改动将扰动全部既有 fconfigure
+   全查询钉形，维持归档；reopen = 统一升级 fconfigure 9.1 全表时同步重钉）。

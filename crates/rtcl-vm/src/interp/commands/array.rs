@@ -696,8 +696,24 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() < 3 || args.len() > 4 {
                 return Err(usage("array", "unset", "arrayName ?pattern?"));
             }
-            let (owner_fi, base) = interp.array_owner(array_name);
             let pattern = if args.len() > 3 { Some(args[3].as_str()) } else { None };
+            if pattern.is_none() {
+                // tclsh：无 pattern 的 array unset = 整数组 unset——变量
+                // 本身移除（D-35）、一次 {a {} unset}（n2= 空，9.1 实测）
+                // + 分派处 array op；元素 unset trace 随整数组 unset
+                // 逐元素触发（D-37③，unset_var 全链）。
+                // 9.1（C 阶段钉形）：变量不存在 → 静默成功（8.6 报
+                // can't unset；9.1 静默）；标量 → no-op（exists 保持
+                // 1）；trace 抛错不传播（tcl 忽略 trace 的 error）。
+                if interp.is_array_semantic(array_name)
+                    || interp.array_element_count(array_name).unwrap_or(0) > 0
+                {
+                    let _ = interp.unset_var(array_name);
+                }
+                return Ok(Value::empty());
+            }
+            let pat = pattern.unwrap();
+            let (owner_fi, base) = interp.array_owner(array_name);
             // D1 步骤 3：枚举经宿主 Var 的元素子表（插入序——逐元素
             // unset trace 的触发序 = 插入序，与旧平键枚举序逐字同）。
             let elements_to_remove: Vec<String> = {
@@ -719,30 +735,12 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Some(t) => t
                         .order_entries()
                         .filter(|(_, v)| v.has_value())
-                        .filter(|(k, _)| match pattern {
-                            Some(pat) => glob_match(pat, k),
-                            None => true,
-                        })
+                        .filter(|(k, _)| glob_match(pat, k))
                         .map(|(k, _)| k.to_string())
                         .collect(),
                     None => Vec::new(),
                 }
             };
-            if pattern.is_none() {
-                // tclsh：无 pattern 的 array unset = 整数组 unset——变量
-                // 本身移除（D-35）、一次 {a {} unset}（n2= 空，9.1 实测）
-                // + 分派处 array op；元素 unset trace 随整数组 unset
-                // 逐元素触发（D-37③，unset_var 全链）。
-                // 9.1（C 阶段钉形）：变量不存在 → 静默成功（8.6 报
-                // can't unset；9.1 静默）；标量 → no-op（exists 保持
-                // 1）；trace 抛错不传播（tcl 忽略 trace 的 error）。
-                if interp.is_array_semantic(array_name)
-                    || interp.array_element_count(array_name).unwrap_or(0) > 0
-                {
-                    let _ = interp.unset_var(array_name);
-                }
-                return Ok(Value::empty());
-            }
             for elem in elements_to_remove {
                 // Through the name as given: `array unset ::a 1` inside a
                 // proc reached a local `a(1)` when the key was spelled

@@ -217,11 +217,13 @@ rule ClockScanNamedFields {
 }
 
 rule ClockScanTwelveHourClock {
-    -- %I needs %p or %P; AM/PM is accepted case-insensitively.
-    when: Evaluates("list [clock scan {05:06:07 PM} -format {%I:%M:%S %p} -gmt 1] [clock scan {05:06:07 pm} -format {%I:%M:%S %p} -gmt 1] [clock scan {05:06:07 PM} -format {%I:%M:%S %P} -gmt 1]")
+    -- %I needs %p or %P; AM/PM is accepted case-insensitively. A time-only
+    -- input defaults its date to the base instant, so -base 0 pins it.
+    when: Evaluates("list [clock scan {05:06:07 PM} -format {%I:%M:%S %p} -gmt 1 -base 0] [clock scan {05:06:07 pm} -format {%I:%M:%S %p} -gmt 1 -base 0] [clock scan {05:06:07 PM} -format {%I:%M:%S %P} -gmt 1 -base 0]")
     ensures: completion.code = ok
-    ensures: completion.value = "1795885567 1795885567 1795885567"
-    -- probe: 2026-11-28 tclsh9.1
+    ensures: completion.value = "61567 61567 61567"
+    -- probe 2026-12-01 tclsh9.1 (base-0 form; the old absolute value
+    -- depended on the wall-clock date and drifted after the date change)
 }
 
 rule ClockScanEpochGroupWins {

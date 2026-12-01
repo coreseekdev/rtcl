@@ -224,6 +224,53 @@ rule ZlibPushBadMode {
     -- probe: 2026-11-28 tclsh9.1; doc/zlib.n "push"
 }
 
+rule ZlibPushWrongArgs {
+    when: Evaluates("catch {zlib push} m; set m")
+    ensures: completion.code = ok
+    ensures: completion.value = "wrong # args: should be \"zlib push mode channel ?options...?\""
+    -- probe 2026-12-01 tclsh9.1
+}
+
+rule ZlibPushReturnsChannel {
+    -- push installs the transform on the channel and returns that channel.
+    when: Evaluates("set f [open /tmp/rt_zp93 w]; set r [expr {[zlib push gzip $f] eq $f}]; close $f; file delete /tmp/rt_zp93; set r")
+    ensures: completion.code = ok
+    ensures: completion.value = "1"
+    -- probe 2026-12-01 tclsh9.1
+}
+
+rule ZlibPushGzipMagicAndGunzipRoundTrip {
+    -- gzip push writes a 1f8b header; gunzip push on a read channel
+    -- recovers the payload.
+    when: Evaluates("set f [open /tmp/rt_zp91 w]; zlib push gzip $f; puts -nonewline $f hello; close $f; set g [open /tmp/rt_zp91]; fconfigure $g -translation binary -encoding iso8859-1; set mag [binary encode hex [read $g 2]]; close $g; set g [open /tmp/rt_zp91]; zlib push gunzip $g; set data [read $g]; close $g; file delete /tmp/rt_zp91; list $mag $data")
+    ensures: completion.code = ok
+    ensures: completion.value = "1f8b hello"
+    -- probe 2026-12-01 tclsh9.1
+}
+
+rule ZlibPushDeflateInflateRoundTrip {
+    when: Evaluates("set f [open /tmp/rt_zp94 w]; zlib push deflate $f; puts -nonewline $f hello; close $f; set g [open /tmp/rt_zp94]; zlib push inflate $g; set d [read $g]; close $g; file delete /tmp/rt_zp94; set d")
+    ensures: completion.code = ok
+    ensures: completion.value = "hello"
+    -- probe 2026-12-01 tclsh9.1
+}
+
+rule ZlibPushCompressDecompressRoundTrip {
+    when: Evaluates("set f [open /tmp/rt_zp96 w]; zlib push compress $f; puts -nonewline $f hello; close $f; set g [open /tmp/rt_zp96]; zlib push decompress $g; set d [read $g]; close $g; file delete /tmp/rt_zp96; set d")
+    ensures: completion.code = ok
+    ensures: completion.value = "hello"
+    -- probe 2026-12-01 tclsh9.1
+}
+
+rule ZlibPushLevelOption {
+    -- -level is accepted after the channel; out-of-range levels are
+    -- rejected before any data is written.
+    when: Evaluates("set f [open /tmp/rt_zp95 w]; zlib push gzip $f -level 9; puts -nonewline $f hi; close $f; set g [open /tmp/rt_zp95]; zlib push gunzip $g; set d [read $g]; close $g; file delete /tmp/rt_zp95; set f [open /tmp/rt_zp97 w]; set bad [catch {zlib push gzip $f -level 10} m]; close $f; file delete /tmp/rt_zp97; list $d $bad $m")
+    ensures: completion.code = ok
+    ensures: completion.value = "hi 1 {level must be 0 to 9}"
+    -- probe 2026-12-01 tclsh9.1
+}
+
 rule ZlibDecompressBadDataErrors {
     when: Evaluates("catch {zlib decompress notzlibdata} m; set m")
     ensures: completion.code = ok

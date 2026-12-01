@@ -183,7 +183,7 @@ doc/*.n 章节）。
 - **OOM 纪律**（2026-11-28 用户口径：运行时触及 2G 即 bug；cargo/rustc
   构建放宽到 4G）：
   - 运行时（rtcl 二进制、测试执行、judge）：固定 `MemoryMax=2G`。
-    实测 `judge/run.sh` 95/95 峰值 **264MB**；`rtcl-vm --lib` 898 项
+    实测 `judge/run.sh` 97/97 峰值 **264MB**；`rtcl-vm --lib` 899 项
     峰值 **58MB**。任何运行触顶都按 bug 修（先定位分配点，再修或按
     值语义惰性化），不降门槛。
   - 构建（cargo/rustc）：允许 `MemoryMax=4G`，但**默认并行仍不够**：
@@ -401,11 +401,11 @@ doc/*.n 章节）。
     - `binary format c {2 5}` 报 `expected integer but got a list`
       （不是带值的引号形式）。
 34. 差分门禁 `specs/scripts/audit-rtcl.py`（2G 内运行）：
-    对全部 2029 条可执行规则逐条跑 tclsh9.1 与 rtcl，比较 catch 码+结果。
-    终态 **compared=2027, same=1463, diff=564, skipped=2**（2 条子进程
+    对全部 2038 条可执行规则逐条跑 tclsh9.1 与 rtcl，比较 catch 码+结果。
+    终态 **compared=2036, same=1492, diff=544, skipped=2**（2 条子进程
     exit 路径不可解析）。差异是 rtcl 迁移面/实现缺口，只登记、不修码；
     复跑：`python3 specs/scripts/audit-rtcl.py`。
-35. 差异簇（按域合并，`差异/规则`，合计 564）：
+35. 差异簇（按域合并，`差异/规则`，合计 544）：
 
     | 域（规格） | 差异/规则 | 主要簇 |
     |---|---:|---|
@@ -415,25 +415,25 @@ doc/*.n 章节）。
     | package | 39/54 | package/auto_* 面基本未实现 |
     | coroutine | 33/66 | yieldto/coroinject/coroprobe、info coroutine |
     | namespace | 29/140 | ensemble/import/export/unknown |
-    | process | 54/106 | glob/exec/env/open 模式 |
-    | utility | 27/35 | history/zlib 整面未实现 |
-    | channel(io+channel+aliases) | 50/103 | socket/chan 别名/fileevent |
+    | process | 53/106 | glob/exec/env/open 模式 |
+    | utility | 18/41 | history/zlib 整面未实现 |
+    | channel(io+channel+aliases) | 37/106 | socket/chan 别名/fileevent |
     | event | 23/42 | vwait 9.1 选项、timer/timerate |
     | clock | 21/39 | clock 子命令/格式/时区面不全 |
-    | file | 16/38 | link/readlink/stat/volumes/attributes |
-    | info | 12/30 | patchlevel 8.6.17、子命令选项与错误栈 |
+    | file | 15/38 | link/readlink/stat/volumes/attributes |
+    | info | 15/33 | patchlevel 8.6.17、子命令选项与错误栈 |
     | tcl-util | 12/36 | prefix/unknown/unsupported |
     | format | 10/58 | `%ll` bignum、`%p`、NaN、位置参数 |
     | math | 8/65 | mathfunc 命名空间与特殊值 |
     | binary | 8/37 | scan `u`/`C`、encode/decode 严格性 |
-    | array | 6/68 | default/statistics/search |
+    | array | 7/68 | default/statistics/search |
     | matching | 5/39 | scan 32 位截断、weekdays |
     | subst | 5/67 | 拒绝 `--`、选项混用 |
     | scan | 4/50 | `%n`/位置参数/字符集 |
     | oo | 7/55 | `classmethod`、`private variable` |
     | dict(+extra) | 4/88 | with/filter/merge 细节 |
     | string(+extra) | 20/114 | `string is` 类、Unicode 18 |
-    | list(+extra) | 2/110 | `lset` 越界文案 |
+    | list(+extra) | 2/111 | `lset` 越界文案 |
     | variables | 3/46 | `namespace which` 回退、`info vars`、uplevel |
     | error-deep | 2/13 | `try ... trap` 返回码、子进程 exit |
     | trace | 2/21 | `trace variable` 遗留形式 |
@@ -442,7 +442,7 @@ doc/*.n 章节）。
     | regexp-options | 2/68 | `-start end-N` 语义 |
 
 36. 内存门禁实测（用户口径：运行时触及 2G 即 bug；rustc 构建放宽
-    到 4G）：judge 95/95 峰值 **264MB**；`rtcl-vm --lib` 898 项
+    到 4G）：judge 97/97 峰值 **264MB**；`rtcl-vm --lib` 899 项
     峰值 **58MB**；运行时无触顶。冷构建默认并行在 4G 内仍 OOM
     （17.5s，多个 rustc 并发）；`-j2` 冷构建在 4G 内完成。门禁固定
     为 4G `--no-run -j2` → 2G 跑测试（§4）。
@@ -506,6 +506,14 @@ doc/*.n 章节）。
       （`expected number but got "1+1"`）；补 regexp `\z` 严格串尾锚。
     - 补 TclOO `method name -export/-unexport/-private` 的内部可调用、
       外部不可见、`info class methods -all` 也不列出。
+    - 补 `zlib push` 六个模式的正向变换（gzip/gunzip、deflate/inflate、
+      compress/decompress 往返，gzip 头 `1f8b`，`-level 0..9`，返回
+      通道名、错误 arity）。
+    - 差分从 564→544：同期 rtcl 已落地 reflected/zlib push 等面，
+      channel/utility/io/file 差异同步收窄。
+    - 修正时钟跨日暴露的**日期依赖规则**：`ClockScanTwelveHourClock`
+      原钉绝对秒数（默认 base=now），日期从 11-28 跳到 12-01 后漂移
+      3 天；改为 `-base 0` 并钉 `61567`，消除 wall-clock 依赖。
     - 本 build 不存在、无法建模（记录不臆造）：`tcl::idna::*`、
       `readFile/writeFile/foreachLine`、`tcl::registry`（Linux 静态构建）；
       `chan configure -inputmode` 在本 oracle 亦不存在。
@@ -605,23 +613,23 @@ doc/*.n 章节）。
   （743 比较 / 504 同 / 239 异 / 1 skip）；差异按簇记入 §7.35，
   属迁移面或实现缺口，本轮只登记不修码。
 - 门禁（构建 4G `-j2`，测试/judge 2G）：`cargo test -p rtcl-vm --lib`
-  898 passed；`cargo test --workspace` 全绿（64 个 test-result 块全部
-  ok）；`judge/run.sh` 95/95。运行时峰值：judge 264MB、vm lib 58MB。
+  899 passed；`cargo test --workspace` 全绿（63 个 test-result 块全部
+  ok）；`judge/run.sh` 97/97。运行时峰值：judge 264MB、vm lib 58MB。
 - 分支：`perf/wave2`，工作树干净；合并提交 `merge spec/*`、
   `merge audit/*` 与 `docs(specs)` 复核提交。
 
 ### 2026-11-28（全覆盖完成）
 
 - 交付：累计新增 26 份规格（第一波 9 + 全覆盖轮 17），语料
-  **41 份 / 2043 条**；2032 条可执行 `when` 全部自包含，自审
+  **41 份 / 2049 条**；2038 条可执行 `when` 全部自包含，自审
   **0 skipped / 0 mismatch**。
 - 覆盖：`coverage-91.py` 终态 **117/117 全局命令**至少 1 条规则；
   跟踪的 ensemble 子命令全部 ≥1；`options-91.py` 首轮 43 个
   option-face，补齐后 **gaps=0**。
 - 差分：`audit-rtcl.py` 全量重跑（1997 比较 / 1456 同 / 541 异 /
   2 skip），差异按域记入 §7.35，不修码。
-- 门禁：构建 4G `-j2`、测试/judge 2G；`rtcl-vm --lib` 898、
-  workspace 全绿、judge 95/95。
+- 门禁：构建 4G `-j2`、测试/judge 2G；`rtcl-vm --lib` 899、
+  workspace 全绿、judge 97/97。
 - 环境：`/tmp` tmpfs 配额被本机其它 45G 构建目录占满，审计/门禁用
   `specs/scripts/with-tmpfs.sh`（bwrap 私有 tmpfs）规避；已清理全部
   已合并 worktree/分支（`spec/*`、`spec2/*`、`spec3/*`）。
@@ -629,7 +637,7 @@ doc/*.n 章节）。
 ## 9. 全量复核（2026-11-28）
 
 41 份规格：40 份行为规格全部 `Oracle: tclsh 9.1.0 (core-9-1-0)`；
-`memory-lifecycle.allium` 为实现资源契约（Oracle n/a），规则总数 **2043**。
+`memory-lifecycle.allium` 为实现资源契约（Oracle n/a），规则总数 **2049**。
 
 | 规格 | 规则 | 覆盖 | 状态 |
 |---|---:|---|---|
@@ -671,7 +679,7 @@ doc/*.n 章节）。
 | switch | 13 | T4 exact/glob/regexp/integer/matchvar | 9.1 锚定 |
 | tcl-util | 36 | tcl::prefix/parray/unknown/unsupported | 9.1 锚定 |
 | trace | 22 | A5 + 现代 trace 面 | 9.1 锚定 |
-| utility | 35 | history/zlib/pid/tclLog/time | 9.1 锚定 |
+| utility | 41 | history/zlib/pid/tclLog/time | 9.1 锚定 |
 | variables | 46 | A3/A4 + T5 + T4 array/const | 9.1 锚定 |
 | zipfs | 36 | zipfs 14 子命令（mount/mkzip/mkimg/mkkey） | 9.1 锚定 |
 
@@ -681,16 +689,16 @@ doc/*.n 章节）。
   冲突时按实测（如 `invokeStk1`、`chan configure -inputmode`、
   `binary` 的 `t/n/m` native 字节序、tailcall 在 catch/uplevel 内可用、
   `subst` 拒绝 `--`、`glob` 无匹配不报错）。
-- 自审 `specs/scripts/audit-91.py`：**2032 条可执行 `when` 全部执行，
+- 自审 `specs/scripts/audit-91.py`：**2038 条可执行 `when` 全部执行，
   0 skipped，0 mismatch**（另 11 条为 memory-lifecycle 契约，无 Evaluates）。
 - 覆盖矩阵 `specs/scripts/coverage-91.py`：**117/117 全局命令**至少
   1 条规则；17 个跟踪 ensemble 的全部子命令均 ≥1。
-- 差分门禁 `specs/scripts/audit-rtcl.py`：oracle↔rtcl **2027 比较 /
-  1463 同 / 564 异 / 2 skip**，差异按域登记（§7.34-§7.35），不修码。
+- 差分门禁 `specs/scripts/audit-rtcl.py`：oracle↔rtcl **2036 比较 /
+  1492 同 / 544 异 / 2 skip**，差异按域登记（§7.34-§7.35），不修码。
 - 代码缺口：无（本轮规格-only）。OO bootstrap / property /
-  classvariable 已对齐（§10）；judge 95/95。
+  classvariable 已对齐（§10）；judge 97/97。
 - 内存门禁（运行时 2G、rustc 构建 4G）：judge 峰值 264MB、
-  `rtcl-vm --lib` 898 项峰值 58MB；冷构建固定 4G `--no-run -j2` →
+  `rtcl-vm --lib` 899 项峰值 58MB；冷构建固定 4G `--no-run -j2` →
   2G 跑测试（§4）。`/tmp` 配额问题用 `with-tmpfs.sh` 隔离（§7.42）。
 
 

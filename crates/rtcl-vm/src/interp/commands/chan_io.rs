@@ -280,14 +280,8 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let chan_id = args[1].as_str();
 
     // Reflected channels (chan create) read through their handler script.
-    if let Some(data) = reflected_read(interp, chan_id, None)? {
-        // A handler read produces whatever the handler returns; a whole
-        // "line" read takes everything available.
-        if let Some(line) = data.lines().next() {
-            let line = line.to_string();
-            return finish_gets(interp, args, Some(&line));
-        }
-        return finish_gets(interp, args, None);
+    if let Some(line_opt) = reflected_gets(interp, chan_id)? {
+        return finish_gets(interp, args, line_opt.as_deref());
     }
 
     if !interp.channels.contains(chan_id) {
@@ -460,6 +454,10 @@ pub fn cmd_flush(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let chan_id = args[1].as_str();
     if !interp.channels.contains(chan_id) {
         return Err(chan_not_found(interp, chan_id));
+    }
+    if interp.reflected.contains_key(chan_id) {
+        reflected_flush_write(interp, chan_id)?;
+        return Ok(Value::empty());
     }
     let ch = interp.channels.get_mut(chan_id).unwrap();
     if !ch.is_writable() {
@@ -1129,6 +1127,10 @@ pub struct ReflectedChannel {
     pub order_read: u32,
     pub order_write: u32,
     pub order_seq: u32,
+    /// 读残留缓冲（chanres 批：read N / gets 跨调用续读）。
+    pub read_buf: String,
+    /// 写缓冲（chanres 批：full/line 缓冲至 flush/close 才调 handler write）。
+    pub write_buf: String,
 }
 
 /// A transform pushed onto a channel with `chan push`.
@@ -2345,6 +2347,8 @@ fn chan_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         order_read: 0,
         order_write: 0,
         order_seq: 0,
+        read_buf: String::new(),
+        write_buf: String::new(),
     };
     interp.channels.register(
         handle.clone(),
@@ -3018,8 +3022,28 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::empty())
 }
 
-/// Read from a reflected channel through its handler. `Ok(None)` means the
-/// channel is not reflected (plain channel read should proceed).
+/// 向 reflected handler 拉取一块（最多 `ask` 字节），溢出报
+/// `read delivered more than requested`（EC NONE）。
+fn reflected_pull_chunk(
+    interp: &mut Interp,
+    info: &ReflectedChannel,
+    ask: usize,
+) -> Result<String> {
+    let ask_s = ask.to_string();
+    let data = invoke_handler(interp, &info.prefix, &["read", &info.handle, &ask_s])?;
+    let s = data.as_str().to_string();
+    if s.len() > ask {
+        super::list::set_error_code(interp, "NONE");
+        return Err(Error::runtime(
+            "read delivered more than requested",
+            crate::error::ErrorCode::Io,
+        ));
+    }
+    Ok(s)
+}
+
+/// Read from a reflected channel through its handler (buffered residual
+/// continuation). `Ok(None)` means the channel is not reflected.
 fn reflected_read(interp: &mut Interp, chan_id: &str, count: Option<i64>) -> Result<Option<String>> {
     let info = match interp.reflected.get(chan_id) {
         Some(i) => i.clone(),
@@ -3028,35 +3052,114 @@ fn reflected_read(interp: &mut Interp, chan_id: &str, count: Option<i64>) -> Res
     if !info.modes.iter().any(|m| m == "read") || !info.methods.iter().any(|m| m == "read") {
         return Err(not_opened(interp, chan_id, true));
     }
-    // Tcl always asks a reflected channel for a 4096-byte buffer; the
-    // caller's `read chan N` limit is applied to the returned data
-    // afterwards (`read $ch 2` invokes the handler with 4096 and returns
-    // the first two bytes).
-    let data = invoke_handler(interp, &info.prefix, &["read", &info.handle, "4096"])?;
-    let mut data = data.as_str().to_string();
-    // 溢出面（tclIORChan ReadChannel 钉形）：handler 交付**多于**所要
-    // （4096）即错，不做截断（oracle EC 不装）。
-    if data.len() > 4096 {
-        super::list::set_error_code(interp, "NONE");
-        return Err(Error::runtime(
-            "read delivered more than requested",
-            crate::error::ErrorCode::Io,
-        ));
-    }
+    let buf_size = interp
+        .channels
+        .config(chan_id)
+        .map(|c| c.buffer_size.max(1))
+        .unwrap_or(4096);
     if let Some(n) = count {
-        let n = n.max(0) as usize;
-        if data.len() > n {
-            let mut cut = n.min(data.len());
-            while cut > 0 && !data.is_char_boundary(cut) {
+        let want = n.max(0) as usize;
+        if want == 0 {
+            return Ok(Some(String::new()));
+        }
+        loop {
+            let have = interp
+                .reflected
+                .get(chan_id)
+                .map(|r| r.read_buf.len())
+                .unwrap_or(0);
+            if have >= want {
+                break;
+            }
+            let chunk = reflected_pull_chunk(interp, &info, buf_size)?;
+            if chunk.is_empty() {
+                if let Some(r) = interp.reflected.get_mut(chan_id) {
+                    r.at_eof = true;
+                }
+                break;
+            }
+            if let Some(r) = interp.reflected.get_mut(chan_id) {
+                r.read_buf.push_str(&chunk);
+            }
+        }
+        let out = if let Some(r) = interp.reflected.get_mut(chan_id) {
+            let mut cut = want.min(r.read_buf.len());
+            while cut > 0 && !r.read_buf.is_char_boundary(cut) {
                 cut -= 1;
             }
-            data.truncate(cut);
+            let tail = r.read_buf.split_off(cut);
+            let taken = std::mem::replace(&mut r.read_buf, tail);
+            taken
+        } else {
+            String::new()
+        };
+        return Ok(Some(out));
+    }
+
+    // read channelId (read all until EOF)
+    loop {
+        let chunk = reflected_pull_chunk(interp, &info, buf_size)?;
+        if chunk.is_empty() {
+            if let Some(r) = interp.reflected.get_mut(chan_id) {
+                r.at_eof = true;
+            }
+            break;
+        }
+        if let Some(r) = interp.reflected.get_mut(chan_id) {
+            r.read_buf.push_str(&chunk);
         }
     }
-    if let Some(r) = interp.reflected.get_mut(chan_id) {
-        r.at_eof = data.is_empty();
+    let out = interp
+        .reflected
+        .get_mut(chan_id)
+        .map(|r| std::mem::take(&mut r.read_buf))
+        .unwrap_or_default();
+    Ok(Some(out))
+}
+
+/// Line-oriented `gets` on a reflected channel (buffered, multi-chunk pull
+/// until `\n` or EOF, preserving residual bytes for subsequent reads).
+fn reflected_gets(interp: &mut Interp, chan_id: &str) -> Result<Option<Option<String>>> {
+    let info = match interp.reflected.get(chan_id) {
+        Some(i) => i.clone(),
+        None => return Ok(None),
+    };
+    if !info.modes.iter().any(|m| m == "read") || !info.methods.iter().any(|m| m == "read") {
+        return Err(not_opened(interp, chan_id, true));
     }
-    Ok(Some(data))
+    let buf_size = interp
+        .channels
+        .config(chan_id)
+        .map(|c| c.buffer_size.max(1))
+        .unwrap_or(4096);
+    loop {
+        if let Some(r) = interp.reflected.get_mut(chan_id) {
+            if let Some(nl) = r.read_buf.find('\n') {
+                let rest = r.read_buf.split_off(nl + 1);
+                let mut line = std::mem::replace(&mut r.read_buf, rest);
+                line.pop(); // strip '\n'
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+                return Ok(Some(Some(line)));
+            }
+        }
+        let chunk = reflected_pull_chunk(interp, &info, buf_size)?;
+        if chunk.is_empty() {
+            if let Some(r) = interp.reflected.get_mut(chan_id) {
+                r.at_eof = true;
+                if r.read_buf.is_empty() {
+                    return Ok(Some(None));
+                }
+                let line = std::mem::take(&mut r.read_buf);
+                return Ok(Some(Some(line)));
+            }
+            return Ok(Some(None));
+        }
+        if let Some(r) = interp.reflected.get_mut(chan_id) {
+            r.read_buf.push_str(&chunk);
+        }
+    }
 }
 
 /// Pass raw bytes through a transform's `read` handler.
@@ -3069,23 +3172,23 @@ fn transform_through_read(
     Ok(data.as_str().to_string())
 }
 
-/// Write to a reflected channel through its handler. `Ok(false)` means the
-/// channel is not reflected (plain write should proceed).
-///
-/// task/reflected 写面补齐（tclIORChan ReflectWrite 钉形）：write 方法
-/// 的返回值 = 交付字节数，按整数解析——非整数 → interp 错误原样上抛
-/// （`expected integer but got "x"`，EC TCL VALUE NUMBER）；交付 0（而
-/// 所写 > 0）→ `write wrote nothing`；交付多于所写 → `write wrote
-/// more than requested`。oracle 的 puts 缓冲模型（错误报在 flush/
-/// close 时点）为既有残差——rtcl 即时写面报在写点。
-pub(crate) fn reflected_write(interp: &mut Interp, chan_id: &str, data: &str) -> Result<bool> {
+/// Flush buffered write data of a reflected channel through its `write` handler.
+pub(crate) fn reflected_flush_write(interp: &mut Interp, chan_id: &str) -> Result<()> {
     let Some(info) = interp.reflected.get(chan_id).cloned() else {
-        return Ok(false);
+        return Ok(());
     };
     if !info.modes.iter().any(|m| m == "write") || !info.methods.iter().any(|m| m == "write") {
         return Err(not_opened(interp, chan_id, false));
     }
-    let ret = invoke_handler(interp, &info.prefix, &["write", &info.handle, data])?;
+    let data = interp
+        .reflected
+        .get_mut(chan_id)
+        .map(|r| std::mem::take(&mut r.write_buf))
+        .unwrap_or_default();
+    if data.is_empty() {
+        return Ok(());
+    }
+    let ret = invoke_handler(interp, &info.prefix, &["write", &info.handle, &data])?;
     let raw = ret.as_str();
     let written: i64 = match raw.parse() {
         Ok(n) => n,
@@ -3111,6 +3214,36 @@ pub(crate) fn reflected_write(interp: &mut Interp, chan_id: &str, data: &str) ->
             crate::error::ErrorCode::Io,
         ));
     }
+    Ok(())
+}
+
+/// Write to a reflected channel through its handler (buffered according to
+/// `-buffering`: full/line/none). `Ok(false)` means the channel is not
+/// reflected (plain write should proceed).
+pub(crate) fn reflected_write(interp: &mut Interp, chan_id: &str, data: &str) -> Result<bool> {
+    let Some(info) = interp.reflected.get(chan_id).cloned() else {
+        return Ok(false);
+    };
+    if !info.modes.iter().any(|m| m == "write") || !info.methods.iter().any(|m| m == "write") {
+        return Err(not_opened(interp, chan_id, false));
+    }
+    let (buffering, buf_size) = interp
+        .channels
+        .config(chan_id)
+        .map(|c| (c.buffering, c.buffer_size.max(1)))
+        .unwrap_or((crate::channel::Buffering::Full, 4096));
+    let should_flush = {
+        let r = interp.reflected.get_mut(chan_id).unwrap();
+        r.write_buf.push_str(data);
+        match buffering {
+            crate::channel::Buffering::None => true,
+            crate::channel::Buffering::Line => r.write_buf.contains('\n') || r.write_buf.len() >= buf_size,
+            crate::channel::Buffering::Full => r.write_buf.len() >= buf_size,
+        }
+    };
+    if should_flush {
+        reflected_flush_write(interp, chan_id)?;
+    }
     Ok(true)
 }
 
@@ -3133,14 +3266,29 @@ pub(crate) fn transform_write(
 /// Close out reflected/transform state for `close channelId`; returns true
 /// when the channel was a reflected one (its handler has been finalized).
 pub(crate) fn close_reflected(interp: &mut Interp, chan_id: &str) -> Result<bool> {
-    if let Some(info) = interp.reflected.remove(chan_id) {
+    if interp.reflected.contains_key(chan_id) {
+        // 先刷写缓冲（仅当有待刷数据时——read-only 通道 write_buf 恒空）。
+        let has_pending = interp
+            .reflected
+            .get(chan_id)
+            .is_some_and(|r| !r.write_buf.is_empty());
+        let flush_res = if has_pending {
+            reflected_flush_write(interp, chan_id)
+        } else {
+            Ok(())
+        };
+        let info = interp.reflected.remove(chan_id).unwrap();
         // close 撤 interest：watch ""（仅当有已注册方向——oracle 的
         // UpdateInterest 在零 interest 时不触达 watch，直接 finalize）。
         if info.watch_mask != 0 && info.methods.iter().any(|m| m == "watch") {
             reflected_watch_invoke(interp, &info.prefix, &info.handle, "");
         }
         if info.methods.iter().any(|m| m == "finalize") {
-            invoke_handler(interp, &info.prefix, &["finalize", &info.handle])?;
+            let fin_res = invoke_handler(interp, &info.prefix, &["finalize", &info.handle]);
+            flush_res?;
+            fin_res?;
+        } else {
+            flush_res?;
         }
         interp.transforms.remove(chan_id);
         return Ok(true);

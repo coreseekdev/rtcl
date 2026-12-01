@@ -281,7 +281,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let ns_override = if lambda.len() == 3 {
         let qualified =
             super::namespace::qualify(&interp.current_namespace, lambda[2].as_str());
-        if !interp.namespaces.contains_key(&qualified) {
+        if !interp.ns_exists(&qualified) {
             super::list::set_error_code(
                 interp,
                 &format!("TCL LOOKUP NAMESPACE {}", crate::value::tcl_quote(&qualified)),
@@ -751,7 +751,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let (quals, _) = crate::interp::commands::namespace::split_ns_tail(key);
                 if !quals.is_empty() {
                     let parent = crate::interp::commands::namespace::normalise(quals);
-                    if parent != "::" && !interp.namespaces.contains_key(&parent) {
+                    if parent != "::" && !interp.ns_exists(&parent) {
                         set_error_code(
                             interp,
                             &format!("TCL LOOKUP VARNAME {}", other_var),
@@ -854,7 +854,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let (quals, _) = crate::interp::commands::namespace::split_ns_tail(key);
                 if !quals.is_empty() {
                     let parent = crate::interp::commands::namespace::normalise(quals);
-                    if parent != "::" && !interp.namespaces.contains_key(&parent) {
+                    if parent != "::" && !interp.ns_exists(&parent) {
                         set_error_code(
                             interp,
                             &format!("TCL LOOKUP VARNAME {}", other_var),
@@ -886,7 +886,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         if !quals.is_empty() {
                             let parent =
                                 crate::interp::commands::namespace::normalise(quals);
-                            if parent != "::" && !interp.namespaces.contains_key(&parent) {
+                            if parent != "::" && !interp.ns_exists(&parent) {
                                 set_error_code(
                                     interp,
                                     &format!("TCL LOOKUP VARNAME {}", other_var),
@@ -1212,6 +1212,11 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let old_name = args[1].as_str().to_string();
     let new_name = args[2].as_str().to_string();
 
+    // Materialise a virtual lazy `::oo::ObjN::my` before command lookup so
+    // `rename [info object namespace o]::my newname` (oo-1.20) works
+    // identically to eager registration.
+    super::oo::materialize_virtual_my(interp, &old_name);
+
     // Command names resolve through the same fallback chain dispatch uses:
     // exact, namespace-qualified, then `::`-prefixed (tclsh: `rename
     // nb::pp nb::qq` finds the proc registered as `::nb::pp`).
@@ -1266,7 +1271,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         format!("::{}", old_key)
     };
-    if interp.oo.objects.contains_key(&oo_old) || interp.oo.classes.contains_key(&oo_old) {
+    if interp.oo.objects.contains_key(oo_old.as_str()) || interp.oo.classes.contains_key(&oo_old) {
         super::oo::oo_rename(interp, &old_key, &new_key)?;
         finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
         return Ok(Value::empty());
@@ -1321,11 +1326,27 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.commands.insert(old_key.clone(), func);
             return Err(e);
         }
+        let my_owner = interp
+            .oo
+            .my_commands
+            .remove(&old_key)
+            .or_else(|| interp.oo.my_commands.remove(&oo_old));
+        if my_owner.is_some() {
+            interp.oo.has_renamed_my = true;
+        }
         let cat = interp.command_categories.remove(&old_key);
         let meta = interp.command_meta.remove(&old_key);
         if !new_key.is_empty() {
             if interp.commands.insert(new_key.clone(), func).is_none() {
                 interp.note_new_command(&new_key);
+            }
+            if let Some(owner) = my_owner {
+                let canon_new = if new_key.starts_with("::") {
+                    new_key.clone()
+                } else {
+                    format!("::{}", new_key)
+                };
+                interp.oo.my_commands.insert(canon_new, owner);
             }
             if let Some(c) = cat {
                 interp.command_categories.insert(new_key.clone(), c);

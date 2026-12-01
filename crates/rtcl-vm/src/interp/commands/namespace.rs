@@ -233,6 +233,9 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // OO method-call bench).  The live checks below (parent exists,
         // variable-set insert, upvar link) stay per-call.
         let (qualified, ns_part) = resolve_var_link(interp, ns.as_ref(), raw_name);
+        if &*ns_part != "::" {
+            interp.ensure_ns_materialized(&ns_part);
+        }
         if &*ns_part != "::" && !interp.namespaces.contains_key(&*ns_part) {
             // 自删体帧窗口（namespace delete [namespace current] 后）：
             // `variable` 声明落进**垂死**的当前 ns——oracle 静默接受
@@ -382,7 +385,7 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         interp.current_namespace.to_string()
     };
-    let parent_dead = parent_ns != "::" && !interp.namespaces.contains_key(&parent_ns);
+    let parent_dead = parent_ns != "::" && !interp.ns_exists(&parent_ns);
     let mut zombie_chain: Vec<String> = Vec::new();
     if parent_dead {
         let mut node = String::new();
@@ -582,6 +585,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if qualified == "::" {
             continue;
         }
+        interp.ensure_ns_materialized(&qualified);
         if !interp.namespaces.contains_key(&qualified) {
             return Err(Error::runtime(
                 format!("unknown namespace \"{}\" in namespace delete command", typed),
@@ -870,7 +874,7 @@ fn ns_exists(interp: &Interp, args: &[Value]) -> Result<Value> {
     // NS_DYING reads as gone (GetNamespaceFromObj checks the flag) even
     // while the entity is still on the teardown path.
     Ok(Value::from_bool(
-        interp.namespaces.contains_key(&qualified)
+        interp.ns_exists(&qualified)
             && !interp.ns_dying.contains(&qualified),
     ))
 }
@@ -884,7 +888,7 @@ fn require_ns(interp: &Interp, raw: &str) -> Result<String> {
     // A dying namespace rejects new argument-resolution the same way a
     // missing one does (GetNamespaceFromObj's NS_DYING check) — only
     // command/var *lookups through* the tree keep working during teardown.
-    if interp.namespaces.contains_key(&qualified)
+    if interp.ns_exists(&qualified)
         && !interp.ns_dying.contains(&qualified)
     {
         return Ok(qualified);
@@ -963,13 +967,48 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
     }
     // The live children's names in their namespace, in the order the
     // namespaces came.
-    let tails: Vec<&str> = interp
+    let mut tails: Vec<&str> = interp
         .ns_order
         .iter()
         .enumerate()
         .filter(|(i, k)| seen.get(k.as_str()) == Some(i))
         .map(|(_, k)| k.strip_prefix(prefix.as_str()).unwrap_or(k))
         .collect();
+    // Lazy OO user object namespaces (`::oo::ObjN`, epoch >= 20) are not
+    // eagerly inserted into `interp.namespaces`/`ns_order` — surface them
+    // here in creation order so `namespace children ::oo` matches eager
+    // registration identically.
+    let mut lazy_oo: Vec<String> = Vec::new();
+    if ns == "::oo" {
+        for key in &interp.oo.creation_order {
+            let ns_opt = interp
+                .oo
+                .objects
+                .get(key.as_ref())
+                .filter(|o| o.epoch >= 20)
+                .map(|o| &o.ns)
+                .or_else(|| {
+                    interp
+                        .oo
+                        .classes
+                        .get(key.as_ref())
+                        .filter(|c| c.epoch >= 20)
+                        .map(|c| &c.ns)
+                });
+            if let Some(obj_ns) = ns_opt {
+                if !seen.contains_key(obj_ns.as_ref()) {
+                    if let Some(tail) = obj_ns.strip_prefix("::oo::") {
+                        if !tail.contains("::") {
+                            lazy_oo.push(tail.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        for t in &lazy_oo {
+            tails.push(t.as_str());
+        }
+    }
     let children = crate::interp::tclhash::tcl_order(tails.iter().copied())
         .into_iter()
         .filter(|tail| {
@@ -1055,27 +1094,25 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 || interp.import_aliases.contains_key(&qualified)
                 || interp.commands.contains_key(&qualified)
             {
-                // tclsh 的对象命名空间只露 `my`；`self`/`next` 经
-                // ::oo::Helpers（对象 ns 的 path）供给——裸名在对象 ns 内
-                // which 到 ::oo::Helpers::self/next（oo4 p12/p13），而
-                // 显式限定名 `::oo::ObjN::self` 在 tclsh 无此命令 → 空
-                // （2026-11-15 实测）。rtcl 无 path 解析，per-object
-                // self/next 以隐藏命令注册（列表面不可见）：which 时按
-                // my_commands 归属重映射/吞掉。**仅限** my_commands 键——
-                // 其余 hidden 命令（host bridge 等）照常 which 到
-                // （http.tcl::_require_bridge 依赖，不回归）。
-                if let Some(owner) = interp.oo.my_commands.get(&qualified) {
-                    let tail = qualified.rsplit("::").next().unwrap_or("");
-                    if matches!(tail, "self" | "next" | "nextto" | "classvariable") {
-                        let owner_ns =
-                            crate::interp::commands::oo::object_ns_owner(interp, owner);
-                        if owner_ns.as_ref() == interp.current_namespace.as_ref() {
-                            return Ok(Value::from_str(&format!("::oo::Helpers::{}", tail)));
-                        }
-                        return Ok(Value::empty());
-                    }
-                }
                 Ok(Value::from_str(&qualified))
+            } else if interp.oo.resolve_virtual_my_owner(&qualified).is_some() {
+                // Virtual lazy `::oo::ObjN::my` (both unqualified `my` inside
+                // the object ns and qualified `::oo::ObjN::my` from outside).
+                Ok(Value::from_str(&qualified))
+            } else if !name.contains("::")
+                && matches!(name, "self" | "next" | "nextto" | "classvariable")
+                && interp.oo.is_object_ns(&interp.current_namespace)
+            {
+                // `::oo::Helpers` path for object namespaces (oo4 p12/p13):
+                // unqualified `self`/`next`/`nextto`/`classvariable` inside an
+                // object ns resolve to `::oo::Helpers::<name>`; explicit
+                // `::oo::ObjN::self` does not exist (falls through to empty).
+                let helper = format!("::oo::Helpers::{}", name);
+                if interp.commands.contains_key(&helper) || interp.procs.contains_key(&helper) {
+                    Ok(Value::from_str(&helper))
+                } else {
+                    Ok(Value::empty())
+                }
             } else if interp.procs.contains_key(name)
                 || interp.import_aliases.contains_key(name)
                 || interp.commands.contains_key(name)
@@ -1123,7 +1160,12 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 .namespaces
                 .get(interp.current_namespace.as_ref())
                 .map(|info| info.variables.contains(&key))
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || interp.frames.last().is_some_and(|f| {
+                    f.upvars.values().any(|link| {
+                        matches!(link, crate::interp::UpvarLink::Global(t) if t.as_ref() == key.as_str())
+                    })
+                });
             // D1 步骤 1：读经 arena。
             if interp.global_has(&key)
                 || interp.var_nuke_pending.contains(&key)
@@ -1268,7 +1310,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // (imports nothing, silently) even though it resolves to `::e1`.
         let tail = ns_tail_str(p).to_string();
 
-        if !interp.namespaces.contains_key(&src) {
+        if !interp.ns_exists(&src) {
             return Err(Error::runtime(
                 format!("unknown namespace in import pattern \"{}\"", p),
                 ErrorCode::NotFound,
@@ -1405,7 +1447,7 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if q.is_empty() { "::".to_string() } else { q.to_string() }
         };
         let tail = ns_tail_str(p).to_string();
-        if !interp.namespaces.contains_key(&src) {
+        if !interp.ns_exists(&src) {
             return Err(Error::runtime(
                 format!("unknown namespace in namespace forget pattern \"{}\"", p),
                 ErrorCode::NotFound,

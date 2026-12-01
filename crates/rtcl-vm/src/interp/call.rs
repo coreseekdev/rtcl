@@ -1,7 +1,6 @@
 //! Procedure call and tail-call optimisation for [`Interp`].
 
 use std::borrow::Cow;
-use super::PrelinkEntry;
 
 use super::{CallFrame, Interp, ProcDef, UpvarMap};
 use super::util::rfind_ns_sep;
@@ -421,41 +420,78 @@ impl Interp {
             // lifecycle.
             if !prelink_done {
                 prelink_done = true;
-                let links: &[PrelinkEntry] = prelink.as_ref().map(|v| v.as_slice()).unwrap_or(&[]);
                 let frame_idx = self.frames.len() - 1;
-                for entry in links.iter() {
-                    let name = &entry.name;
-                    let (qualified, ns_part) = (&entry.qualified, &entry.ns_part);
-                    // The definition namespace always exists (the object
-                    // created it), so the parent-exists check the
-                    // `variable` command performs cannot fail here.  The
-                    // registration runs ONCE per memo (a flag beside the
-                    // entry) instead of probing the namespace's variable
-                    // set on every call; the entry is retired with the
-                    // chain memo, which the object namespace's lifetime
-                    // bounds.  The `(qualified, ns_part)` pair is
-                    // precomputed there too (pure string math).
-                    if !entry.registered.get() {
-                        if let Some(info) = self.namespaces.get_mut(&**ns_part) {
-                            if !info.variables.contains(&**qualified) {
-                                info.variables.insert(qualified.to_string());
+                match prelink.as_ref() {
+                    Some(crate::interp::FramePrelink::Cached(links)) => {
+                        for entry in links.iter() {
+                            let name = &entry.name;
+                            let (qualified, ns_part) = (&entry.qualified, &entry.ns_part);
+                            // The definition namespace always exists (the object
+                            // created it), so the parent-exists check the
+                            // `variable` command performs cannot fail here.  The
+                            // registration runs ONCE per memo (a flag beside the
+                            // entry) instead of probing the namespace's variable
+                            // set on every call; the entry is retired with the
+                            // chain memo, which the object namespace's lifetime
+                            // bounds.  The `(qualified, ns_part)` pair is
+                            // precomputed there too (pure string math).
+                            if !entry.registered.get() {
+                                if let Some(info) = self.namespaces.get_mut(&**ns_part) {
+                                    if !info.variables.contains(&**qualified) {
+                                        info.variables.insert(qualified.to_string());
+                                    }
+                                }
+                                entry.registered.set(true);
                             }
+                            // The alias name leaves the slot model (link-only
+                            // aliasing — the frame's other slots stay fast).
+                            let glink = crate::interp::UpvarLink::Global(Rc::clone(qualified));
+                            self.degrade_frame_link_at(frame_idx, name, entry.slot, &glink);
+                            self.frames[frame_idx].upvars.insert(
+                                Rc::clone(name),
+                                crate::interp::UpvarLink::Global(Rc::clone(qualified)),
+                            );
                         }
-                        entry.registered.set(true);
                     }
-                    // The alias name leaves the slot model (link-only
-                    // aliasing — the frame's other slots stay fast).
-                    let glink = crate::interp::UpvarLink::Global(Rc::clone(qualified));
-                    self.degrade_frame_link_at(frame_idx, name, entry.slot, &glink);
-                    self.frames[frame_idx].upvars.insert(
-                        Rc::clone(name),
-                        crate::interp::UpvarLink::Global(Rc::clone(qualified)),
-                    );
-                    // No seed: live reads go through the upvar link; the
-                    // seed copied the global and allocated a String key
-                    // per call. A frame whose target namespace dies
-                    // mid-method gets a dead-time copy instead
-                    // (`materialize_frame_links`).
+                    Some(crate::interp::FramePrelink::Direct { ns, specs }) => {
+                        let ns_stripped = ns.strip_prefix("::").unwrap_or(ns.as_ref());
+                        for spec in specs.iter() {
+                            let (qualified, ns_part): (Rc<str>, Rc<str>) = if !spec.has_colons
+                                && !spec.name.is_empty()
+                                && !ns_stripped.is_empty()
+                                && ns_stripped.len() + 2 + spec.name.len() <= 128
+                            {
+                                let mut buf = [0u8; 128];
+                                let a = ns_stripped.as_bytes();
+                                let b = spec.name.as_bytes();
+                                let n1 = a.len();
+                                buf[..n1].copy_from_slice(a);
+                                buf[n1] = b':';
+                                buf[n1 + 1] = b':';
+                                buf[n1 + 2..n1 + 2 + b.len()].copy_from_slice(b);
+                                let q = core::str::from_utf8(&buf[..n1 + 2 + b.len()]).unwrap();
+                                (Rc::from(q), Rc::clone(ns))
+                            } else {
+                                crate::interp::commands::namespace::resolve_var_link(
+                                    self,
+                                    ns,
+                                    &spec.name,
+                                )
+                            };
+                            if let Some(info) = self.namespaces.get_mut(&*ns_part) {
+                                if !info.variables.contains(&*qualified) {
+                                    info.variables.insert(qualified.to_string());
+                                }
+                            }
+                            let glink = crate::interp::UpvarLink::Global(Rc::clone(&qualified));
+                            self.degrade_frame_link_at(frame_idx, &spec.name, spec.slot, &glink);
+                            self.frames[frame_idx].upvars.insert(
+                                Rc::clone(&spec.name),
+                                crate::interp::UpvarLink::Global(qualified),
+                            );
+                        }
+                    }
+                    None => {}
                 }
             }
 

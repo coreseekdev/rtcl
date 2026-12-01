@@ -340,19 +340,13 @@ pub enum InternalRep {
     /// Boolean representation
     Bool(bool),
     /// Cached list of values (avoids re-parsing the string)
-    List(Vec<Value>),
+    List(Box<Vec<Value>>),
     /// Cached dict — supports both ordered (insertion-order) and unordered modes.
-    Dict(DictMap),
-    /// 宿主字符串池索引（lazy-string §6）：JS 起源的串保持宿主原生形态
-    /// （wasm32 = externref JsString，池在 rtcl-wasm 的 `JsStringBacking`），
-    /// 首次字节级语义经 `as_str` choke point 物化；Tcl→宿主反向穿越缓存
-    /// 池索引（Dual 态）。无人注册背板时此 variant 无人构造（运行期不出
-    /// 现，零成本——注册表即 `lazy-string` 开关，见 `host_string.rs`）。
-    /// `Clone`/`Drop` 是手工实现：池槽位引用计数跟随 ValueInner 的 COW 深
-    /// 拷贝与回收。
+    Dict(Box<DictMap>),
+    /// 宿主字符串池索引（lazy-string §6）
     HostStr(u32),
     /// 9.1 lazy arithmetic series (see [`SeriesRep`]).
-    Series(SeriesRep),
+    Series(Box<SeriesRep>),
     /// Lazy concatenation of series/value runs (linsert/lreplace).
     Concat(Rc<ConcatRep>),
     /// No internal representation yet
@@ -369,14 +363,10 @@ impl Clone for InternalRep {
             InternalRep::Bool(b) => InternalRep::Bool(*b),
             InternalRep::List(v) => InternalRep::List(v.clone()),
             InternalRep::Dict(m) => InternalRep::Dict(m.clone()),
-            InternalRep::Series(s) => InternalRep::Series(*s),
+            InternalRep::Series(s) => InternalRep::Series(s.clone()),
             InternalRep::Concat(c) => InternalRep::Concat(Rc::clone(c)),
             InternalRep::None => InternalRep::None,
             InternalRep::HostStr(idx) => {
-                // COW 深拷贝：两个 ValueInner 即将引用同一池槽位——加池引
-                // 用，配平各自的 release。背板缺位时（HostStr 只在有背板
-                // 时构造，此臂不可达）跳过；槽位泄漏给显式 acquire 不归还
-                // 的错误实现会在池侧暴露。
                 crate::host_string::with_backing(|b| b.acquire(*idx));
                 InternalRep::HostStr(*idx)
             }
@@ -608,13 +598,9 @@ const CHAR_LEN_UNKNOWN: usize = usize::MAX;
 /// 审计 §3.4 与 Agent.md——标记字余量不进位，指针掩码会污染全部热径）。
 #[derive(Debug, Clone)]
 struct StringRep {
-    /// Bytes — lazily materialized via `OnceCell`.  Empty cell means it
-    /// will be generated on first `as_str()` access from `rep` (like
-    /// jimtcl's `bytes == NULL`).
-    bytes: OnceCell<SmallVec<[u8; INLINE_SIZE]>>,
-    /// UTF-8 码点数（D4）：CHAR_LEN_UNKNOWN = 未算。语义按 rtcl 既有
-    /// 口径 = `chars().count()`（T7 的 SWAR 连续字节计数：合法 UTF-8
-    /// 中字符数 ≡ 非连续字节数，两者逐位同值）。
+    /// Bytes — lazily materialized via `OnceCell<Box<str>>` (16B via niche).
+    bytes: OnceCell<Box<str>>,
+    /// UTF-8 码点数（D4）：CHAR_LEN_UNKNOWN = 未算。
     char_len: Cell<usize>,
 }
 
@@ -625,11 +611,15 @@ impl StringRep {
         StringRep { bytes: OnceCell::new(), char_len: Cell::new(CHAR_LEN_UNKNOWN) }
     }
 
-    /// Fresh cell with known bytes; the count stays lazy (a big literal
-    /// nobody length-queries pays no eager scan).
+    /// Fresh cell with known bytes; the count stays lazy.
     #[inline]
-    fn with_bytes(b: SmallVec<[u8; INLINE_SIZE]>) -> Self {
-        StringRep { bytes: OnceCell::from(b), char_len: Cell::new(CHAR_LEN_UNKNOWN) }
+    fn with_str(s: &str) -> Self {
+        StringRep { bytes: OnceCell::from(Box::<str>::from(s)), char_len: Cell::new(CHAR_LEN_UNKNOWN) }
+    }
+
+    #[inline]
+    fn with_boxed_str(s: Box<str>) -> Self {
+        StringRep { bytes: OnceCell::from(s), char_len: Cell::new(CHAR_LEN_UNKNOWN) }
     }
 }
 
@@ -1072,8 +1062,8 @@ unsafe fn dismantle(p: *mut ValueInner, work: &mut Vec<Value>) {
     // Children out first, so `drop_in_place` below never enters a
     // `Vec<Value>`/dict drop that would recurse into them.
     match &mut (*p).rep {
-        InternalRep::List(items) => work.append(&mut std::mem::take(items)),
-        InternalRep::Dict(map) => match std::mem::take(map) {
+        InternalRep::List(items) => work.append(&mut std::mem::take(&mut **items)),
+        InternalRep::Dict(map) => match std::mem::take(&mut **map) {
             DictMap::Ordered(m) => work.extend(m.into_iter().map(|(_, v)| v)),
             DictMap::Unordered(m) => work.extend(m.into_iter().map(|(_, v)| v)),
         },
@@ -1101,19 +1091,19 @@ impl fmt::Debug for Value {
 
 thread_local! {
     static CACHED_EMPTY: VPtr = VPtr::new(ValueInner {
-        string: StringRep::with_bytes(SmallVec::new()),
+        string: StringRep::with_str(""),
         rep: InternalRep::None,
         rc: Cell::new(1),
     });
 
     static CACHED_BOOL_TRUE: VPtr = VPtr::new(ValueInner {
-        string: StringRep::with_bytes(SmallVec::from_slice(b"1")),
+        string: StringRep::with_str("1"),
         rep: InternalRep::Bool(true),
         rc: Cell::new(1),
     });
 
     static CACHED_BOOL_FALSE: VPtr = VPtr::new(ValueInner {
-        string: StringRep::with_bytes(SmallVec::from_slice(b"0")),
+        string: StringRep::with_str("0"),
         rep: InternalRep::Bool(false),
         rc: Cell::new(1),
     });
@@ -1135,7 +1125,7 @@ impl Value {
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         Value::from_vptr(VPtr::new(ValueInner {
-                string: StringRep::with_bytes(SmallVec::from_slice(s.as_bytes())),
+                string: StringRep::with_str(s),
                 rep: InternalRep::None,
                 rc: Cell::new(1),
             }))
@@ -1146,7 +1136,7 @@ impl Value {
     #[allow(clippy::should_implement_trait)]
     pub fn from_string(s: String) -> Self {
         Value::from_vptr(VPtr::new(ValueInner {
-                string: StringRep::with_bytes(SmallVec::from_vec(s.into_bytes())),
+                string: StringRep::with_boxed_str(s.into_boxed_str()),
                 rep: InternalRep::None,
                 rc: Cell::new(1),
             }))
@@ -1224,7 +1214,7 @@ impl Value {
     pub fn from_list_cached(items: Vec<Value>) -> Self {
         Value::from_vptr(VPtr::new(ValueInner {
             string: StringRep::new(), // lazy — generated on first as_str()
-            rep: InternalRep::List(items),
+            rep: InternalRep::List(Box::new(items)),
             rc: Cell::new(1),
         }))
     }
@@ -1235,7 +1225,7 @@ impl Value {
     pub fn from_dict_cached(entries: DictMap) -> Self {
         Value::from_vptr(VPtr::new(ValueInner {
                 string: StringRep::new(),
-                rep: InternalRep::Dict(entries),
+                rep: InternalRep::Dict(Box::new(entries)),
                 rc: Cell::new(1),
             }))
     }
@@ -1248,7 +1238,7 @@ impl Value {
         }
         Value::from_vptr(VPtr::new(ValueInner {
                 string: StringRep::new(),
-                rep: InternalRep::Dict(DictMap::Ordered(map)),
+                rep: InternalRep::Dict(Box::new(DictMap::Ordered(map))),
                 rc: Cell::new(1),
             }))
     }
@@ -1268,7 +1258,7 @@ impl Value {
     pub fn from_series(s: SeriesRep) -> Self {
         Value::from_vptr(VPtr::new(ValueInner {
             string: StringRep::new(),
-            rep: InternalRep::Series(s),
+            rep: InternalRep::Series(Box::new(s)),
             rc: Cell::new(1),
         }))
     }
@@ -1280,7 +1270,7 @@ impl Value {
         }
         let inner = unsafe { self.heap_inner() };
         match &inner.rep {
-            InternalRep::Series(s) => Some(*s),
+            InternalRep::Series(s) => Some(**s),
             _ => None,
         }
     }
@@ -1405,62 +1395,50 @@ impl Value {
     /// auto-generated from the internal representation via `OnceCell`.
     pub fn as_str(&self) -> &str {
         if self.is_imm() {
-            // Materialize: upgrade to a heap box (one-way, idempotent)
-            // and render into it — the returned &str borrows `self`,
-            // whose box now holds the rendering.
             let n = self.imm();
             let fresh = VPtr::new(ValueInner {
-                string: StringRep::with_bytes(SmallVec::from_slice(format_int(n).as_bytes())),
+                string: StringRep::with_boxed_str(format_int(n).into_boxed_str()),
                 rep: InternalRep::Int(n),
                 rc: Cell::new(1),
             });
             self.bits.set(fresh.0.as_ptr() as u64);
-            std::mem::forget(fresh); // rc 1 transfers into `bits`
+            std::mem::forget(fresh);
         }
         let inner = unsafe { self.heap_inner() };
-        let bytes = inner.string.bytes.get_or_init(|| {
+        let s = inner.string.bytes.get_or_init(|| {
             match &inner.rep {
                 InternalRep::List(items) => {
                     materialize_below(items.iter());
-                    SmallVec::from_slice(serialize_list(items).as_bytes())
+                    serialize_list(items).into_boxed_str()
                 }
                 InternalRep::Dict(map) => {
                     materialize_below(map.values());
-                    SmallVec::from_slice(serialize_dict(map).as_bytes())
+                    serialize_dict(map).into_boxed_str()
                 }
-                InternalRep::Int(n) => SmallVec::from_slice(format_int(*n).as_bytes()),
-                // D5：bignum 的 canonical 十进制（num-bigint 的 to_string
-                // 与 tclsh/libtommath 的十进制渲染一致，bnprobe2 钉形）。
-                InternalRep::Big(b) => SmallVec::from_slice(b.to_string().as_bytes()),
-                InternalRep::Float(n) => SmallVec::from_slice(format_float(*n).as_bytes()),
-                InternalRep::Bool(b) => {
-                    SmallVec::from_slice(if *b { b"1" } else { b"0" })
-                }
-                // lazy-string choke point（§6）：JsOnly 态的宿主串在此一处
-                // 物化（JsOnly ──首次字节操作──→ Dual）。强制物化清单
-                // （list/dict parse、string map/match/…、regexp、expr、
-                // binary、eval）无需显式代码——它们全经 as_str 取字节。
-                // 背板缺位（理论不可达：HostStr 只在有背板时构造）兜底空
-                // 串，绝不 panic。
+                InternalRep::Int(n) => format_int(*n).into_boxed_str(),
+                InternalRep::Big(b) => b.to_string().into_boxed_str(),
+                InternalRep::Float(n) => format_float(*n).into_boxed_str(),
+                InternalRep::Bool(b) => Box::<str>::from(if *b { "1" } else { "0" }),
                 InternalRep::HostStr(idx) => {
-                    crate::host_string::with_backing(|b| b.to_bytes(*idx))
-                        .unwrap_or_default()
+                    let bytes = crate::host_string::with_backing(|b| b.to_bytes(*idx))
+                        .unwrap_or_default();
+                    let s = unsafe { core::str::from_utf8_unchecked(&bytes) };
+                    Box::<str>::from(s)
                 }
                 InternalRep::Series(s) => {
                     let items = series_values(s);
                     materialize_below(items.iter());
-                    SmallVec::from_slice(serialize_list(&items).as_bytes())
+                    serialize_list(&items).into_boxed_str()
                 }
                 InternalRep::Concat(c) => {
                     let items = c.to_values();
                     materialize_below(items.iter());
-                    SmallVec::from_slice(serialize_list(&items).as_bytes())
+                    serialize_list(&items).into_boxed_str()
                 }
-                InternalRep::None => SmallVec::new(),
+                InternalRep::None => Box::<str>::from(""),
             }
         });
-        // Safety: we always store valid UTF-8
-        unsafe { core::str::from_utf8_unchecked(bytes) }
+        s
     }
 
     /// The string's length in characters (UTF-8 scalar values) — the D4
@@ -1515,15 +1493,14 @@ impl Value {
         if !matches!(inner.rep, InternalRep::None) {
             return false;
         }
-        // Materialised first: an empty string nobody has asked the bytes
-        // of has no buffer yet.
-        let _ = inner.string.bytes.get_or_init(SmallVec::new);
-        if let Some(bytes) = inner.string.bytes.get_mut() {
-            bytes.extend_from_slice(text.as_bytes());
-            let cl = inner.string.char_len.get();
-            if cl != CHAR_LEN_UNKNOWN {
-                inner.string.char_len.set(cl + char_len_of(text));
-            }
+        let old = inner.string.bytes.take().unwrap_or_else(|| Box::<str>::from(""));
+        let mut s = String::with_capacity(old.len() + text.len());
+        s.push_str(&old);
+        s.push_str(text);
+        let _ = inner.string.bytes.set(s.into_boxed_str());
+        let cl = inner.string.char_len.get();
+        if cl != CHAR_LEN_UNKNOWN {
+            inner.string.char_len.set(cl + char_len_of(text));
         }
         true
     }
@@ -1683,7 +1660,7 @@ impl Value {
         }
         let inner = unsafe { self.heap_inner() };
         match &inner.rep {
-            InternalRep::List(items) => Some(items.clone()),
+            InternalRep::List(items) => Some((**items).clone()),
             InternalRep::Dict(map) => {
                 Some(map.iter().flat_map(|(k, v)| [Value::from_str(k), v.clone()]).collect())
             }
@@ -1711,7 +1688,7 @@ impl Value {
         }
         let inner = unsafe { self.heap_inner() };
         match &inner.rep {
-            InternalRep::List(items) => Ok(items.clone()),
+            InternalRep::List(items) => Ok((**items).clone()),
             InternalRep::Dict(map) => {
                 Ok(map.iter().flat_map(|(k, v)| [Value::from_str(k), v.clone()]).collect())
             }
@@ -1834,36 +1811,6 @@ impl Value {
     /// 键比较/索引实现（`land_element_kv` 单探测直落 + `key_eq` 内联
     /// 比较 + 槽哈希缓存），见 interp/vararena.rs。
     pub fn into_key_rc(self) -> Rc<str> {
-        // 堆箱、独占、平串、字节已物化在堆缓冲才谈得上「移交」。
-        if !self.is_imm() && !self.is_unset() {
-            let p = self.heap_ptr();
-            let handover_ok = unsafe {
-                let inner = &mut *p;
-                inner.rc.get() == 1
-                    && matches!(inner.rep, InternalRep::None)
-                    && inner.string.bytes.get().is_some_and(|b| {
-                        b.spilled() && core::str::from_utf8(b).is_ok()
-                    })
-            };
-            if handover_ok {
-                unsafe {
-                    let inner = &mut *p;
-                    // 堆缓冲整体取走（spilled 形 `into_vec` 归还同一份
-                    // 分配，无二次拷贝；`String::from_utf8` 直接收编
-                    // Vec 所有权）；UTF-8 已在上面验过（同一独占缓冲，
-                    // 中间无写入点），Err 臂不可达——lossy 兜底恒正确。
-                    // 取走后 `self` 的 Drop 照常回收箱体（rep None +
-                    // 空字节，零负担）。
-                    let buf = inner.string.bytes.take().expect("checked spilled");
-                    return match String::from_utf8(buf.into_vec()) {
-                        Ok(s) => Rc::from(s),
-                        Err(e) => {
-                            Rc::from(String::from_utf8_lossy(e.as_bytes()).into_owned())
-                        }
-                    };
-                }
-            }
-        }
         Rc::from(self.as_str())
     }
 
@@ -1883,7 +1830,7 @@ impl Value {
         }
         let inner = unsafe { self.heap_inner() };
         match &inner.rep {
-            InternalRep::Dict(map) => Some(map.clone()),
+            InternalRep::Dict(map) => Some((**map).clone()),
             InternalRep::List(items) => {
                 if items.len() % 2 != 0 { return None; }
                 let mut map = DictMap::ordered_with_capacity(items.len() / 2);
@@ -2850,6 +2797,135 @@ pub fn tcl_quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_layout_sizes() {
+        use std::mem::{align_of, size_of};
+        eprintln!("=== CURRENT LAYOUT (64-bit) ===");
+        eprintln!("Value           : size={} align={}", size_of::<Value>(), align_of::<Value>());
+        eprintln!("ValueInner      : size={} align={}", size_of::<ValueInner>(), align_of::<ValueInner>());
+        eprintln!("  StringRep     : size={} align={}", size_of::<StringRep>(), align_of::<StringRep>());
+        eprintln!("    SmallVec<23>: size={} align={}", size_of::<SmallVec<[u8; 23]>>(), align_of::<SmallVec<[u8; 23]>>());
+        eprintln!("    OnceCell<SV>: size={} align={}", size_of::<OnceCell<SmallVec<[u8; 23]>>>(), align_of::<OnceCell<SmallVec<[u8; 23]>>>());
+        eprintln!("    char_len    : size={} align={}", size_of::<Cell<usize>>(), align_of::<Cell<usize>>());
+        eprintln!("  InternalRep   : size={} align={}", size_of::<InternalRep>(), align_of::<InternalRep>());
+        eprintln!("    DictMap     : size={} align={}", size_of::<DictMap>(), align_of::<DictMap>());
+        eprintln!("    FastIndexMap: size={} align={}", size_of::<FastIndexMap>(), align_of::<FastIndexMap>());
+        eprintln!("    FastHashMap : size={} align={}", size_of::<FastHashMap>(), align_of::<FastHashMap>());
+        eprintln!("    SeriesRep   : size={} align={}", size_of::<SeriesRep>(), align_of::<SeriesRep>());
+        eprintln!("    Vec<Value>  : size={} align={}", size_of::<Vec<Value>>(), align_of::<Vec<Value>>());
+        eprintln!("    Rc<BigInt>  : size={} align={}", size_of::<Rc<BigInt>>(), align_of::<Rc<BigInt>>());
+        eprintln!("    Rc<Concat>  : size={} align={}", size_of::<Rc<ConcatRep>>(), align_of::<Rc<ConcatRep>>());
+        eprintln!("  rc Cell<usize>: size={} align={}", size_of::<Cell<usize>>(), align_of::<Cell<usize>>());
+
+        // Candidate Alpha (32B): single enum, no bytes cache
+        #[allow(dead_code)]
+        enum RepAlpha {
+            Int(i64),
+            Float(f64),
+            Bool(bool),
+            Str(Box<str>),
+            List(Box<Vec<Value>>),
+            Dict(Box<DictMap>),
+            Series(Box<SeriesRep>),
+            Big(Rc<BigInt>),
+            Concat(Rc<ConcatRep>),
+            HostStr(u32),
+            None,
+        }
+        #[allow(dead_code)]
+        struct InnerAlpha {
+            rc: Cell<usize>,
+            rep: RepAlpha,
+        }
+        // Alpha with u32 rc + SmallStr(16B) or Box<str>+char_len?
+        #[allow(dead_code)]
+        struct InnerAlphaU32 {
+            rc: Cell<u32>,
+            rep: RepAlpha,
+        }
+        // Candidate Beta (40B): Alpha + IntStr(i64, OnceCell<Box<str>>)
+        #[allow(dead_code)]
+        enum RepBeta {
+            Int(i64),
+            IntStr(i64, OnceCell<Box<str>>),
+            Float(f64),
+            Bool(bool),
+            Str(Box<str>),
+            List(Box<Vec<Value>>),
+            Dict(Box<DictMap>),
+            Series(Box<SeriesRep>),
+            Big(Rc<BigInt>),
+            Concat(Rc<ConcatRep>),
+            HostStr(u32),
+            None,
+        }
+        #[allow(dead_code)]
+        struct InnerBeta {
+            rc: Cell<usize>,
+            rep: RepBeta,
+        }
+        // Candidate Gamma (48B Tcl_Obj clone):
+        // bytes: Cell<*mut u8> (8B) + len: Cell<usize> (8B) + rep(16B) + rc(8B) + char_len(8B) = 48B!
+        // Or bytes: OnceCell<Box<str>> (16B!) + rep(16B) + rc(8B) + char_len(8B) = 48B!
+        #[allow(dead_code)]
+        enum RepGamma {
+            None,
+            Int(i64),
+            Float(f64),
+            Bool(bool),
+            List(Box<Vec<Value>>),
+            Dict(Box<DictMap>),
+            Series(Box<SeriesRep>),
+            Big(Rc<BigInt>),
+            Concat(Rc<ConcatRep>),
+            HostStr(u32),
+        }
+        #[allow(dead_code)]
+        struct InnerGammaBoxStr {
+            bytes: OnceCell<Box<str>>,
+            rep: RepGamma,
+            rc: Cell<usize>,
+            char_len: Cell<usize>,
+        }
+        #[allow(dead_code)]
+        struct InnerGammaU32 {
+            bytes: OnceCell<Box<str>>,
+            rep: RepGamma,
+            rc: Cell<u32>,
+            char_len: Cell<u32>,
+        }
+        // Candidate Gamma-Inline (48B with inline short str up to 15B or 23B?)
+        // Wait: if bytes is String (24B) or raw ptr+len+cap, check sizes:
+        #[allow(dead_code)]
+        struct InnerGammaSmall15 {
+            // 16B compact inline-or-heap string?
+            // If tag is inside flags/len: 16B bytes + 16B rep + 8B rc + 8B char_len = 48B
+            bytes_word0: Cell<u64>,
+            bytes_word1: Cell<u64>,
+            rep: RepGamma,
+            rc: Cell<u32>,
+            char_len: Cell<u32>,
+        }
+        #[allow(dead_code)]
+        struct InnerGammaNoCharLen {
+            bytes: OnceCell<Box<str>>,
+            rep: RepGamma,
+            rc: Cell<usize>,
+        }
+        eprintln!("=== CANDIDATES (64-bit) ===");
+        eprintln!("RepAlpha          : size={} align={}", size_of::<RepAlpha>(), align_of::<RepAlpha>());
+        eprintln!("InnerAlpha        : size={} align={}", size_of::<InnerAlpha>(), align_of::<InnerAlpha>());
+        eprintln!("InnerAlphaU32     : size={} align={}", size_of::<InnerAlphaU32>(), align_of::<InnerAlphaU32>());
+        eprintln!("RepBeta           : size={} align={}", size_of::<RepBeta>(), align_of::<RepBeta>());
+        eprintln!("InnerBeta         : size={} align={}", size_of::<InnerBeta>(), align_of::<InnerBeta>());
+        eprintln!("RepGamma          : size={} align={}", size_of::<RepGamma>(), align_of::<RepGamma>());
+        eprintln!("OnceCell<Box<str>>: size={} align={}", size_of::<OnceCell<Box<str>>>(), align_of::<OnceCell<Box<str>>>());
+        eprintln!("InnerGammaBoxStr  : size={} align={}", size_of::<InnerGammaBoxStr>(), align_of::<InnerGammaBoxStr>());
+        eprintln!("InnerGammaU32     : size={} align={}", size_of::<InnerGammaU32>(), align_of::<InnerGammaU32>());
+        eprintln!("InnerGammaSmall15 : size={} align={}", size_of::<InnerGammaSmall15>(), align_of::<InnerGammaSmall15>());
+        eprintln!("InnerGammaNoCL    : size={} align={}", size_of::<InnerGammaNoCharLen>(), align_of::<InnerGammaNoCharLen>());
+    }
 
     #[test]
     fn test_value_from_str() {

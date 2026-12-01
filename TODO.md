@@ -703,13 +703,25 @@ workspace -j 1）；/tmp tmpfs 清理。
      + 常规守卫链），基址跨迭代缓存（hash→slot/gen 单条目）未做
      ——量级 ~5%，宁缺毋滥挂账。
    - ~~string last 11.16×~~ 已修（D4 落地 + P15 复测 2.1× 达标）。
+1c. **OO 方法分派线性退化（2026-12-01 主会话定谳，新缺陷）**：
+   合法多行 define 的 P 类，n 存活对象时方法调用随 n 线性退化
+   （n=1000 setv/getv 相位各 ~700ms；n=2500 总 7s；n=5000 >30s
+   超时）——oracle 同负载 <1ms/41ms O(1) 分派。规模曲线 O(n^2.5)
+   总时长，embed 10k 对象场景不可用。**task/ooperf 批进行中**。
+   勘误：原内存基线「OO 1.02× 持平」系无效基线——当时脚本为空格
+   分隔命令的非法 Tcl（两引擎同报 wrong # args，量到错误路径 RSS；
+   wasm 面同报=正确语义）。
 1b. **内存基线（2026-11-30 主会话实测，RSS KB，rtcl/oracle）**：
    启动 0.98×；数组 80k/200k/500k = 0.69/0.64/0.62×（越大越优）；
    列表 160k 0.93×；OO 10k 对象 1.02×（持平）；往返峰值（数组+对
    列表同驻）1.01×；长跑 churn（30×20k 建取毁）0.93× 无碎裂膨胀
    ——**原生 embed 内存全面 ≤ tclsh**；jemalloc A/B 中性、Value rep
-   惰性物化在案。**未测前沿 = wasm32 线性内存**（真 embed 配额面，
-   需 wasm 构建 + harness 读 wasmMemory——下一测量任务）。
+   惰性物化在案。**wasm32 线性内存基线（2026-12-01 已测，pkg=当前
+   master 构建，harness 读 InitOutput.memory，fresh 实例/工作负载）**：
+   启动 2.5MB（grow=0）；arr-80k grow 21.0MB；arr-500k grow 99.5MB
+   （~199B/元素）；list-160k grow 17.0MB（~106B/元素）；往返 80k 峰值
+   grow 38.2MB——线性内存无 oracle 对照（绝对配额面）。OO 面待 ooperf
+   修后补测（原 OO 行系非法脚本错误路径 RSS，无效已勘误）。
 2. **cfg 卫生**：bare `dynmod`（无 rtcl_std，io 关）组合三处未接线
    （host.rs:530 channel 根路径、introspect.rs:136 / proc.rs:1320
    interp_cmd 引用）——不在支持矩阵（五特性门/core 轨均含 io），

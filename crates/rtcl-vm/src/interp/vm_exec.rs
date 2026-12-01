@@ -2088,7 +2088,10 @@ impl VmPool {
         // consts/cmd_sites/consts_code deliberately stay: the next
         // execution of the SAME unit reuses them without touching the
         // const pool (the recursion hot path).
-        if self.spare.len() < 4 {
+        // Match `frame_pool`'s cap (32) so recursion deeper than 4 levels
+        // (e.g. fib26, max depth 26) reuses VmStates instead of allocating
+        // Box<VmState> + stack/bodies/scratch Vecs on every oscillation.
+        if self.spare.len() < 32 {
             self.spare.push(st);
         }
     }

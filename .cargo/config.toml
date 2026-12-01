@@ -1,3 +1,10 @@
 [target.aarch64-linux-android]
 linker = "/home/nzinfo/android-sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang"
 ar = "/home/nzinfo/android-sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+
+[target.wasm32-unknown-unknown]
+# Default 1MiB shadow stack tightened to 576KiB (9 wasm pages):
+# empirically worst-case crash-wasm probe (`expr 100k parens`) touches 412.2KiB
+# (384KiB traps on that probe); 576KiB preserves 1.40x (>=1.34x) safety margin
+# while saving 448KiB on startup linear memory.
+rustflags = ["-C", "link-arg=-zstack-size=589824"]

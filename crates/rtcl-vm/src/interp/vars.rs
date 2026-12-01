@@ -3558,10 +3558,23 @@ impl Interp {
                 // 主摘除离场，逐元素/整变量火从快照触发（记录在自身
                 // unset 触发期间对 trace info 不可见——oracle 钉形）。
                 let (sk, snap) = self.take_trace_set(&given);
-                let elems = self.array_element_names(&given);
-                for e in elems {
-                    let _ =
-                        self.fire_trace_snapshot(&sk, &given, Some(&e), "unset", snap.as_deref(), false);
+                let has_elem_unset = snap.as_ref().is_some_and(|s| {
+                    s.elem
+                        .iter()
+                        .any(|(_, ts)| ts.iter().any(|t| t.ops.iter().any(|o| o == "unset")))
+                });
+                if has_elem_unset {
+                    let elems = self.array_element_names(&given);
+                    for e in elems {
+                        let _ = self.fire_trace_snapshot(
+                            &sk,
+                            &given,
+                            Some(&e),
+                            "unset",
+                            snap.as_deref(),
+                            false,
+                        );
+                    }
                 }
                 // D1 步骤 3：搜索/戳键 = 宿主 VarRef——宿主句柄须在摘
                 // 除前解出（摘除后代数即失效）。

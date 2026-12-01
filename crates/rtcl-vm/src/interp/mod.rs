@@ -1528,7 +1528,7 @@ impl Interp {
     /// M4：加载期置 [`Interp::in_rt_prelude`]——预置层 proc 定义不触发
     /// JIT 定义点预编译（rumble 层口径，见字段注）。
     fn load_stdlib(&mut self) {
-        const STDLIB_TCL: &str = include_str!("../stdlib.tcl");
+        const STDLIB_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/stdlib.tcl"));
         self.in_rt_prelude = true;
         let r = self.eval(STDLIB_TCL);
         // std-only 扩展 proc（ensemble/popen/{file copy}/{file delete
@@ -1536,7 +1536,8 @@ impl Interp {
         // 才载——Core Profile（wasm core 轨）不注册这批名字。
         #[cfg(feature = "ext")]
         {
-            const STDLIB_EXT_TCL: &str = include_str!("../stdlib_ext.tcl");
+            const STDLIB_EXT_TCL: &str =
+                include_str!(concat!(env!("OUT_DIR"), "/stdlib_ext.tcl"));
             if r.is_ok() {
                 if let Err(e) = self.eval(STDLIB_EXT_TCL) {
                     self.in_rt_prelude = false;
@@ -1554,7 +1555,7 @@ impl Interp {
     /// 桥命令（wasm：JS op 汇聚点；原生测试：记录器）。词表命令在
     /// 调用时才解析 `_ui`，所以注册可以晚于加载。
     pub fn load_ui(&mut self) -> crate::error::Result<()> {
-        const UI_TCL: &str = include_str!("../ui.tcl");
+        const UI_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/ui.tcl"));
         // ui.tcl 同属预置层（见 in_rt_prelude 字段注）——同口径排除。
         self.in_rt_prelude = true;
         let r = self.eval(UI_TCL);
@@ -1567,14 +1568,14 @@ impl Interp {
     /// fetch 实现；原生：暂无，本方法仅供 wasm 宿主显式调用）。同样
     /// 调用时才解析桥命令，注册可晚于加载。
     pub fn load_http(&mut self) -> crate::error::Result<()> {
-        const HTTP_TCL: &str = include_str!("../http.tcl");
+        const HTTP_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/http.tcl"));
         self.eval(HTTP_TCL).map(|_| ())
     }
 
     /// 加载 log::* 词表层（内存 ring 事件存储 + 查询管道，
     /// docs/ROADMAP.md §3 起步版）。纯 Tcl，原生与 wasm 都可用。
     pub fn load_log(&mut self) -> crate::error::Result<()> {
-        const LOG_TCL: &str = include_str!("../log.tcl");
+        const LOG_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/log.tcl"));
         self.eval(LOG_TCL).map(|_| ())
     }
 
@@ -1582,7 +1583,7 @@ impl Interp {
     /// after 轮询驱动；wasm 主线程形态需要宿主心跳把到点的 after
     /// 事件泵出来（www/event-loop.js）。
     pub fn load_rules(&mut self) -> crate::error::Result<()> {
-        const RULES_TCL: &str = include_str!("../rules.tcl");
+        const RULES_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/rules.tcl"));
         self.eval(RULES_TCL).map(|_| ())
     }
 

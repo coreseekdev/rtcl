@@ -494,9 +494,13 @@ impl Interp {
                     // gets first shot at this body; None keeps the
                     // bytecode executor.  All downstream decoding (ret /
                     // (procedure …) frames / break conversion) is shared.
-                    match super::vm_exec::proc_body_executor(self, code) {
-                        Some(r) => r,
-                        None => super::vm_exec::exec_bytecode(self, code),
+                    if code.jit_skip.get() {
+                        super::vm_exec::exec_bytecode(self, code)
+                    } else {
+                        match super::vm_exec::proc_body_executor(self, code) {
+                            Some(r) => r,
+                            None => super::vm_exec::exec_bytecode(self, code),
+                        }
                     }
                 }
                 // The tree-walked body IS the proc's unit when a compiled
@@ -1570,9 +1574,13 @@ impl Interp {
         // effective 解析：epoch 失配已在上面重编译）。
         let result = match &effective {
             Some(code) => {
-                match super::vm_exec::proc_body_executor(self, code) {
-                    Some(r) => r,
-                    None => super::vm_exec::exec_bytecode(self, code),
+                if code.jit_skip.get() {
+                    super::vm_exec::exec_bytecode(self, code)
+                } else {
+                    match super::vm_exec::proc_body_executor(self, code) {
+                        Some(r) => r,
+                        None => super::vm_exec::exec_bytecode(self, code),
+                    }
                 }
             }
             _ => {

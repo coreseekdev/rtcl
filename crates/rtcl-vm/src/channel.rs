@@ -2266,10 +2266,16 @@ impl Drop for ChannelTable {
 
 impl ChannelTable {
     pub fn new() -> Self {
+        // 系统编码随 OS locale 推导（9.1 对齐；native：LC_ALL >
+        // LC_CTYPE > LANG，C/POSIX → iso8859-1、utf8 → utf-8、未知
+        // locale → utf-8 兜底；wasm 恒 utf-8）。启动通道（stdin/stdout/
+        // stderr）与新文件/socket 通道同取此值——oracle `encoding system`
+        // 改设前的通道捕获面一致（改设后新建通道用新值，既有通道不变）。
+        let sys_enc = crate::encoding::initial_system_encoding();
         let mut table = ChannelTable {
             channels: HashMap::new(),
             configs: HashMap::new(),
-            system_encoding: "utf-8".to_string(),
+            system_encoding: sys_enc.clone(),
             encoding_dirs: std::env::var("TCL_LIBRARY")
                 .map(|p| format!("{}/encoding", p))
                 .unwrap_or_else(|_| "/usr/share/tcltk/tcl8.6/encoding".to_string()),
@@ -2284,9 +2290,9 @@ impl ChannelTable {
         table.channels.insert("stdout".to_string(), Box::new(OsStdout));
         table.channels.insert("stderr".to_string(), Box::new(OsStderr));
         // stderr defaults to unbuffered (line); stdin to line; stdout to line
-        table.configs.insert("stdin".to_string(), ChannelConfig { buffering: Buffering::Line, ..Default::default() });
-        table.configs.insert("stdout".to_string(), ChannelConfig { buffering: Buffering::Line, ..Default::default() });
-        table.configs.insert("stderr".to_string(), ChannelConfig { buffering: Buffering::None, ..Default::default() });
+        table.configs.insert("stdin".to_string(), ChannelConfig { buffering: Buffering::Line, encoding: sys_enc.clone(), ..Default::default() });
+        table.configs.insert("stdout".to_string(), ChannelConfig { buffering: Buffering::Line, encoding: sys_enc.clone(), ..Default::default() });
+        table.configs.insert("stderr".to_string(), ChannelConfig { buffering: Buffering::None, encoding: sys_enc, ..Default::default() });
         table
     }
 

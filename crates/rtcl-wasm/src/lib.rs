@@ -308,6 +308,25 @@ mod native_tests {
         );
     }
 
+    // wasm 面 utf-8 恒定钉（encsys 批）：wasm32 编译面 initial_system_encoding
+    // 走 cfg(target_family = "wasm") 常量分支（"utf-8" 字面量，不读 env——
+    // wasm32 无 locale 语义）。本测试在 native 窗验证 interp 构造后
+    // `encoding system` 查询 = 推导函数值（同源一致性），wasm 分支本体由
+    // wasm32 构建门（quick-gates run wasm32）+ 本 cfg 门测试双钉。
+    #[test]
+    fn system_encoding_face_is_consistent_and_utf8_on_wasm() {
+        let mut handle = RtclHandle::new().expect("handle");
+        let sys = handle
+            .interp()
+            .eval("fconfigure stdout -encoding")
+            .expect("eval")
+            .to_string();
+        assert_eq!(sys, rtcl_vm::encoding::initial_system_encoding());
+        // wasm32 目标的常量分支（编译期钉；native 构建为空）。
+        #[cfg(target_family = "wasm")]
+        assert_eq!(sys, "utf-8");
+    }
+
     #[test]
     fn native_registration_is_isolated_from_js_bridge() {
         let mut handle = RtclHandle::new().expect("handle");

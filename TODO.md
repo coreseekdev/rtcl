@@ -795,7 +795,12 @@ workspace -j 1）；/tmp tmpfs 清理。
    事件泵零改动；oracle 矩阵 watch 协议/postevent 同步派发/错误转储
    推迟/协议面补齐（blocking/truncate/read 溢出/写交付数）/zlib 叠
    加全钉（reflected_* ×4 逐字节）；红线 ins ≤+0.26%；读缓冲模型等
-   五项限制如实归档；文件/管道面就绪触发仍开放（sockev 节）：
+   五项限制如实归档；~~文件/管道面就绪触发~~ 已修（chanres 批合入
+   2026-12-02：FileChannel/PipeChannel 接 watch_fds/poll_readiness +
+   双 fd 管道按方向挂 POLLIN/POLLOUT；socket 选项族 -error/-keepalive/
+   -nodelay + 端口 0 跨族 MAXRETRY 重试环；reflected 读缓冲续读/写
+   缓冲时点/zlib push line 喂引擎与 -header comment——钉形 chanres_*
+   ×4 逐字节）：
    socket -async 完整语义 + ::tcl::zlib 全族已于 2026-11-30 合入
    主线（feature 两批，QUICK/PROBES/REST 全绿）——原「socket -async
    延迟报错、::zlib 压缩实现」两条目关闭。

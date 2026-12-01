@@ -1043,7 +1043,12 @@ impl Clone for ValueInner {
 struct VPtr(NonNull<ValueInner>);
 
 /// Recycled-box cap.  Beyond this the box is genuinely freed; 8192
-/// boxes ≈ 0.6MB of hot ValueInner memory.
+/// boxes ≈ 0.6MB of hot ValueInner memory on native.  On wasm32 linear
+/// memory never shrinks and cross-type pinning keeps recycled boxes out
+/// of dlmalloc, so tighten to 2048 (~88KiB including pointer table).
+#[cfg(target_arch = "wasm32")]
+const FREELIST_CAP: usize = 2048;
+#[cfg(not(target_arch = "wasm32"))]
 const FREELIST_CAP: usize = 8192;
 
 struct FreeList(std::cell::RefCell<Vec<NonNull<ValueInner>>>);

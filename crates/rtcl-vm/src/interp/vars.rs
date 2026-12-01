@@ -237,7 +237,9 @@ impl Interp {
             None => {
                 let mut var = Var::with_value(Value::unset());
                 var.flags.insert(VarFlags::UNDEFINED);
-                self.var_arena.root_mut().insert(Rc::from(key), var);
+                self.var_arena
+                    .root_mut()
+                    .insert(super::vararena::key_from(key), var);
             }
         }
     }
@@ -319,8 +321,8 @@ impl Interp {
             .root()
             .order_entries()
             .filter(|(_, v)| v.has_value())
-            .filter(|(k, _)| k.as_ref().starts_with(prefix))
-            .map(|(k, v)| (k.as_ref().to_string(), v.value.clone()))
+            .filter(|(k, _)| k.starts_with(prefix))
+            .map(|(k, v)| (k.to_string(), v.value.clone()))
             .collect()
     }
 
@@ -474,7 +476,7 @@ pub(crate) fn frame_local_insert(f: &mut CallFrame, key: String, v: Value) -> bo
             .vt
             .order_entries()
             .filter(|(_, v)| v.has_value())
-            .map(|(k, _)| k.as_ref().to_string())
+            .map(|(k, _)| k.to_string())
             .collect();
         let livef = |k: &str| live.contains(k);
         compact_order(&mut f.locals_order, &livef);
@@ -4168,21 +4170,21 @@ impl Interp {
         let Some(sub) = sub else {
             return Vec::new();
         };
-        // 活性键值列（插入序日志），Tcl 哈希序重放时 (键, 值格) 整列
-        // 直排——免重排后的逐键重探测。
-        let items: Vec<(&str, &Var)> = sub
-            .order_entries()
+        // 活性键值列（插入序日志），Tcl 哈希序重放时 (槽键句柄, 值格)
+        // 整列直排——key-adopt 批：标准构建下槽键为 Value 句柄，出列直
+        // 接引计克隆（零新箱、零拷贝）。
+        let items: Vec<(&super::vararena::SlotKey, &Var)> = sub
+            .order_slot_entries()
             .filter(|(_, v)| v.has_value())
-            .map(|(k, v)| (k.as_ref(), v))
             .collect();
         let mut out = Vec::with_capacity(items.len() * 2);
-        for (k, v) in tclhash::tcl_order_payload(&items, |(k, _)| k) {
+        for (k, v) in tclhash::tcl_order_payload(&items, |(k, _)| super::vararena::key_bytes(k)) {
             if let Some(pat) = pattern {
-                if !glob_match(pat, k) {
+                if !glob_match(pat, super::vararena::key_bytes(k)) {
                     continue;
                 }
             }
-            out.push(Value::from_str(k));
+            out.push(super::vararena::key_to_value(k));
             out.push(v.value.clone());
         }
         out

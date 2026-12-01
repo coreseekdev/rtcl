@@ -4071,7 +4071,7 @@ extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Valu
                 .map(|t| {
                     t.order_entries()
                         .filter(|(_, ev)| ev.has_value())
-                        .map(|(ek, ev)| (ek.as_ref().to_string(), ev.value.clone()))
+                        .map(|(ek, ev)| (ek.to_string(), ev.value.clone()))
                         .collect()
                 })
                 .unwrap_or_default();

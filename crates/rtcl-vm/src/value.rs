@@ -1152,6 +1152,27 @@ impl Value {
             }))
     }
 
+    /// Create a value by concatenating a slice of values directly into a
+    /// `SmallVec<[u8; INLINE_SIZE]>` without intermediate `String` allocation
+    /// or immediate-integer box upgrades (`op_concat` 热径：短拼串 ≤23B 零
+    /// 堆分配、循环下标 `$i` 不触发 imm→堆箱升级).
+    pub fn concat_values(parts: &[Value]) -> Self {
+        let mut buf: SmallVec<[u8; INLINE_SIZE]> = SmallVec::new();
+        for v in parts {
+            if v.is_imm() {
+                let (tmp, start) = format_int_buf(v.imm());
+                buf.extend_from_slice(&tmp[start..]);
+            } else {
+                buf.extend_from_slice(v.as_str().as_bytes());
+            }
+        }
+        Value::from_vptr(VPtr::new(ValueInner {
+            string: StringRep::with_bytes(buf),
+            rep: InternalRep::None,
+            rc: Cell::new(1),
+        }))
+    }
+
     /// Create a value from an integer
     pub fn from_int(n: i64) -> Self {
         // Immediate for the whole i63 range — clone/drop/compare without
@@ -1410,7 +1431,7 @@ impl Value {
             // whose box now holds the rendering.
             let n = self.imm();
             let fresh = VPtr::new(ValueInner {
-                string: StringRep::with_bytes(SmallVec::from_slice(format_int(n).as_bytes())),
+                string: StringRep::with_bytes(format_int_smallvec(n)),
                 rep: InternalRep::Int(n),
                 rc: Cell::new(1),
             });
@@ -1428,7 +1449,7 @@ impl Value {
                     materialize_below(map.values());
                     SmallVec::from_slice(serialize_dict(map).as_bytes())
                 }
-                InternalRep::Int(n) => SmallVec::from_slice(format_int(*n).as_bytes()),
+                InternalRep::Int(n) => format_int_smallvec(*n),
                 // D5：bignum 的 canonical 十进制（num-bigint 的 to_string
                 // 与 tclsh/libtommath 的十进制渲染一致，bnprobe2 钉形）。
                 InternalRep::Big(b) => SmallVec::from_slice(b.to_string().as_bytes()),
@@ -1460,6 +1481,28 @@ impl Value {
             }
         });
         // Safety: we always store valid UTF-8
+        unsafe { core::str::from_utf8_unchecked(bytes) }
+    }
+
+    /// 槽键热径快读（key-adopt 批）：调用方保证本 Value 非 imm、非 unset
+    /// 且字节已物化（入槽前 `Value::from_str`/`from_string` 或 `as_str()`
+    /// 必已落实，槽驻留期受 COW 保护永不失效）。绕开 `is_imm()` 分支与
+    /// `OnceCell::get_or_init` 闭包装配，消除探测链每节点外调 `as_str`。
+    #[inline(always)]
+    pub(crate) fn as_materialized_str(&self) -> &str {
+        #[cold]
+        #[inline(never)]
+        fn fallback(v: &Value) -> &str {
+            v.as_str()
+        }
+        debug_assert!(!self.is_imm() && !self.is_unset());
+        let inner = unsafe { self.heap_inner() };
+        debug_assert!(inner.string.bytes.get().is_some());
+        let bytes = match inner.string.bytes.get() {
+            Some(b) => b.as_slice(),
+            None => return fallback(self),
+        };
+        // Safety: StringRep always stores valid UTF-8.
         unsafe { core::str::from_utf8_unchecked(bytes) }
     }
 
@@ -2740,11 +2783,11 @@ fn scan_backslash(s: &str, i: usize) -> (usize, String) {
     }
 }
 
-/// Format an integer for Tcl
-fn format_int(n: i64) -> String {
-    // itoa 形十进制写出（t7 read-50k 剖析：core::fmt 装配族
-    // format_inner/write/write_str ≈6% 热径——int 渲染走 as_str 物化，
-    // 循环下标/元素键每迭代一发）。同语义含 i64::MIN。
+/// Format an integer into a stack buffer `[u8; 20]`, returning `(buf, start)`.
+/// Pure ASCII decimal bytes (valid UTF-8, handles `i64::MIN`) with zero heap
+/// allocation and no `from_utf8_lossy` / `Utf8Chunks` scan.
+#[inline]
+fn format_int_buf(n: i64) -> ([u8; 20], usize) {
     let mut buf = [0u8; 20];
     let mut i = buf.len();
     let mut m = n.unsigned_abs();
@@ -2760,8 +2803,15 @@ fn format_int(n: i64) -> String {
         i -= 1;
         buf[i] = b'-';
     }
-    // 纯 ASCII（数字/负号）——lossy 转换零重分配路径。
-    String::from_utf8_lossy(&buf[i..]).into_owned()
+    (buf, i)
+}
+
+/// Format an integer directly into an inline `SmallVec<[u8; INLINE_SIZE]>`
+/// (zero heap allocation; max decimal `i64` is 20 bytes ≤ 23).
+#[inline]
+fn format_int_smallvec(n: i64) -> SmallVec<[u8; INLINE_SIZE]> {
+    let (buf, i) = format_int_buf(n);
+    SmallVec::from_slice(&buf[i..])
 }
 
 /// Format a float for Tcl

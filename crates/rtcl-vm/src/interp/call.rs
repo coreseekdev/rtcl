@@ -751,7 +751,7 @@ impl Interp {
                     .vt
                     .order_entries()
                     .filter(|(_, v)| v.traces.is_some())
-                    .map(|(k, _)| Rc::clone(k))
+                    .map(|(k, _)| Rc::from(k))
                     .collect();
                 let mut out = Vec::new();
                 for k in keys {
@@ -1658,7 +1658,7 @@ impl Interp {
                     .vt
                     .order_entries()
                     .filter(|(_, v)| v.traces.is_some())
-                    .map(|(k, _)| Rc::clone(k))
+                    .map(|(k, _)| Rc::from(k))
                     .collect();
                 let mut out = Vec::new();
                 for k in keys {

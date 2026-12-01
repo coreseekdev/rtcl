@@ -582,10 +582,14 @@ pub(crate) fn fast_try_wt(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rt
     if crate::fast::fast_in_call() {
         return None;
     }
+    let key2 = (Rc::as_ptr(code) as usize, code.epoch, code.serial);
+    if crate::fast::is_fast_rejected(key2) {
+        return None;
+    }
     drain_pending_retire();
     // 槽命中快臂（wasmi fast_try 同款）：免 PROC_MODULES 哈希 + Rc 克隆。
     let owner = interp as *mut Interp as usize;
-    let key = (owner, Rc::as_ptr(code) as usize, code.epoch, code.serial);
+    let key = (owner, key2.0, key2.1, key2.2);
     let cached = WT_FAST_STORE.with(|f| {
         let cell = f.borrow();
         let s = cell.as_ref()?;
@@ -597,9 +601,14 @@ pub(crate) fn fast_try_wt(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rt
     if cached.is_some() {
         return execute_fast_wt(interp, code, None);
     }
-    let key2 = (Rc::as_ptr(code) as usize, code.epoch, code.serial);
-    let module = crate::classic::compile_cached(code, key2)?;
-    let meta = module.fast?;
+    let Some(module) = crate::classic::compile_cached(code, key2) else {
+        crate::fast::record_fast_reject(key2);
+        return None;
+    };
+    let Some(meta) = module.fast else {
+        crate::fast::record_fast_reject(key2);
+        return None;
+    };
     execute_fast_wt(interp, code, Some((&module, meta)))
 }
 

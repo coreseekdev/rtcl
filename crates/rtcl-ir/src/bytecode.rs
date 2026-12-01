@@ -284,6 +284,12 @@ pub struct ByteCode {
     /// distinguish a freed unit's reused allocation from a new unit
     /// (raw-pointer keys alone can alias).
     pub serial: u64,
+    /// Per-unit JIT negative cache bit: set when the JIT hook has
+    /// deterministically declined this unit (e.g. failed `fast_gate` with
+    /// classic pool disabled), so subsequent calls skip the hook entirely
+    /// without indirect call / TLS lookup overhead.  Cleared naturally on
+    /// proc redefinition or epoch recompile (fresh `ByteCode`).
+    pub jit_skip: std::cell::Cell<bool>,
 }
 
 static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -312,6 +318,7 @@ impl Default for ByteCode {
             locals_mode: false,
             epoch: 0,
             serial: next_serial(),
+            jit_skip: std::cell::Cell::new(false),
         }
     }
 }
@@ -339,6 +346,7 @@ impl Clone for ByteCode {
             locals_mode: self.locals_mode,
             epoch: self.epoch,
             serial: next_serial(),
+            jit_skip: std::cell::Cell::new(false),
         }
     }
 }

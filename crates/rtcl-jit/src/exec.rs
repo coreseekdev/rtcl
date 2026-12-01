@@ -122,10 +122,13 @@ pub fn engine_from_env() -> EngineKind {
     // 含主 target wasm32-unknown-unknown 的 wasmi-in-wasm 路径）。
     // wasmtime = 显式 opt-in（RTCL_JIT_ENGINE=wasmtime + jit-native
     // feature；Cranelift 原生编译，native bench 档）。
-    match crate::env_value("RTCL_JIT_ENGINE").as_deref() {
+    // 一次读缓存：exec_proc_body 每 proc 调用都分派引擎，避免热路径
+    // 反复 getenv（与 proc_exec::fast_tier_enabled/pool_optin 同口径）。
+    static V: std::sync::OnceLock<EngineKind> = std::sync::OnceLock::new();
+    *V.get_or_init(|| match crate::env_value("RTCL_JIT_ENGINE").as_deref() {
         Some("wasmtime") if cfg!(feature = "jit-native") => EngineKind::Wasmtime,
         _ => EngineKind::Wasmi,
-    }
+    })
 }
 
 pub fn run_top_with(

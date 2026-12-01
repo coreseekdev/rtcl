@@ -58,7 +58,8 @@ pub(crate) fn aggressive_tier() -> bool {
     if cfg!(target_arch = "wasm32") {
         return true;
     }
-    env_value("RTCL_JIT_AGGRESSIVE").as_deref() == Some("1")
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| env_value("RTCL_JIT_AGGRESSIVE").as_deref() == Some("1"))
 }
 
 /// 同上：带值的 env 读取（wasm32 恒 None）。

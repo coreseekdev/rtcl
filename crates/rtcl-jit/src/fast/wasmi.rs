@@ -569,13 +569,17 @@ pub(crate) fn fast_try(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_
     if crate::fast::fast_in_call() {
         return None;
     }
+    let key2 = (Rc::as_ptr(code) as usize, code.epoch, code.serial);
+    if crate::fast::is_fast_rejected(key2) {
+        return None;
+    }
     drain_pending_retire();
     // 槽命中快臂：1 项缓存直查（fib/oo 单 proc 反复调用的形状）——
     // 免 PROC_MODULES 哈希查找 + Rc<Module> 克隆（每次调用的纯开销，
     // fib 差分剖析同款教训）。nparams 从 sh.nparams_of 取（实例化时
     // 与 codes 平行登记）。未命中 → 编译查找走全协议。
     let owner = interp as *mut Interp as usize;
-    let key = (owner, Rc::as_ptr(code) as usize, code.epoch, code.serial);
+    let key = (owner, key2.0, key2.1, key2.2);
     let cached = FAST_STORE.with(|f| {
         let cell = f.borrow();
         let s = cell.as_ref()?;
@@ -587,9 +591,14 @@ pub(crate) fn fast_try(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_
     if cached.is_some() {
         return execute_fast(interp, code, None);
     }
-    let key2 = (Rc::as_ptr(code) as usize, code.epoch, code.serial);
-    let module = compile_cached(code, key2)?;
-    let meta = module.fast?;
+    let Some(module) = compile_cached(code, key2) else {
+        crate::fast::record_fast_reject(key2);
+        return None;
+    };
+    let Some(meta) = module.fast else {
+        crate::fast::record_fast_reject(key2);
+        return None;
+    };
     execute_fast(interp, code, Some((&module, meta)))
 }
 

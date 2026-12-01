@@ -32,6 +32,7 @@ pub fn install() {
 /// the cache cap.
 fn retire_bytecode(code: *const rtcl_ir::ByteCode) {
     let ptr = code as usize;
+    crate::fast::retire_fast_reject(ptr);
     crate::classic::wasmi::retire_bytecode(ptr);
     #[cfg(feature = "jit-native")]
     crate::classic::wt::retire_bytecode(ptr);
@@ -48,6 +49,7 @@ fn teardown_interp(interp: *mut Interp) {
     // M4 统计挂点（env 门控 + 一次性守卫；exit 路径由 jitsh 显式补）。
     dump_autocompile_stats();
     let ptr = interp as usize;
+    crate::fast::clear_fast_rejects();
     crate::classic::wasmi::teardown_interp(ptr);
     #[cfg(feature = "jit-native")]
     crate::classic::wt::teardown_interp(ptr);
@@ -273,17 +275,19 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
     }
     // fast-only：非 fast 形状到此为止——退回解释器（None →
     // exec_bytecode），常规池路径仅在显式 RTCL_JIT_POOL=1 时走。
-    if fast_only() {
-        return None;
-    }
-    // 非 fast 体默认回落 exec_bytecode（rtcl 原生解释器）——classic
-    // wasm 模块的逐命令宿主分派对 dispatch 密集体 3-7× 慢于原生
-    // （tax1 foreach 6.9×/tax2 for+lindex 3.1× 实测；此前注释声称
-    // 「常规池仅在 RTCL_JIT_POOL=1 时走」但代码从未兑现）。classic
-    // 池 = 显式 opt-in（RTCL_JIT_POOL=1，旧行为全量保留）。
-    // aggressive（wasm32）：JIT 产物宿主引擎原生编译 vs 解释器 wasm
-    // 化——classic 保留（接近即保留，用户指令）。
-    if !crate::aggressive_tier() && !pool_optin() {
+    // 非重入态且已落入 fast 负缓存（或 fast 关断）时同步置位单元级
+    // jit_skip，后续调用直接在 call_proc 跳过钩子间接调用。
+    if fast_only() || (!crate::aggressive_tier() && !pool_optin()) {
+        if !fast_tier_enabled()
+            || (!crate::fast::fast_in_call()
+                && crate::fast::is_fast_rejected((
+                    Rc::as_ptr(code) as usize,
+                    code.epoch,
+                    code.serial,
+                )))
+        {
+            code.jit_skip.set(true);
+        }
         return None;
     }
     // 引擎分派（RTCL_JIT_ENGINE；默认 wasmi）。wasmtime 走 Cranelift

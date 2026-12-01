@@ -506,9 +506,9 @@ const FCONFIGURE_OPTIONS: &[&str] = &[
     "-translation",
 ];
 
-/// socket 通道的查询面（tclsh 8.6.17 实测 bad-option 文案序）：
-/// 基础六项 + `-connecting`/`-peername`/`-sockname`（查询专用——set 面
-/// 仍只认基础六项，tclsh 对只读项的 set 报基础表 bad option）。
+/// socket 通道的查询面（tclsh 9.1 实测 bad-option 文案序）：
+/// 基础项 + `-connecting`/`-keepalive`/`-nodelay`/`-peername`/`-sockname`
+///（`-error` 亦支持前缀查询但不出现在 bad-option 列举中，oracle 同形）。
 const FCONFIGURE_SOCKET_OPTIONS: &[&str] = &[
     "-blocking",
     "-buffering",
@@ -517,8 +517,22 @@ const FCONFIGURE_SOCKET_OPTIONS: &[&str] = &[
     "-eofchar",
     "-translation",
     "-connecting",
+    "-keepalive",
+    "-nodelay",
     "-peername",
     "-sockname",
+];
+
+/// socket 通道的设置面（tclsh 9.1 实测）：基础项 + `-keepalive`/`-nodelay`。
+const FCONFIGURE_SOCKET_SET_OPTIONS: &[&str] = &[
+    "-blocking",
+    "-buffering",
+    "-buffersize",
+    "-encoding",
+    "-eofchar",
+    "-translation",
+    "-keepalive",
+    "-nodelay",
 ];
 
 /// `-peername`/`-sockname` 元素序（tclsh 8.6.17 实测）：{数字地址 主机名
@@ -679,6 +693,12 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(Ok(local_addrs)) = local {
                 result.push_str(&format!(" -sockname {{{}}}", sock_addr_value_multi(&local_addrs).as_str()));
             }
+            if let Some(Ok(ka)) = interp.channels.get(chan_id).unwrap().sock_keepalive() {
+                result.push_str(&format!(" -keepalive {}", if ka { 1 } else { 0 }));
+            }
+            if let Some(Ok(nd)) = interp.channels.get(chan_id).unwrap().sock_nodelay() {
+                result.push_str(&format!(" -nodelay {}", if nd { 1 } else { 0 }));
+            }
         }
         return Ok(Value::from_str(&result));
     }
@@ -707,6 +727,15 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     _ => unreachable!(),
                 }
             }
+        }
+        // socket `-error` 查询（支持 `-er`/`-err`/`-erro`/`-error` 前缀，
+        // 不在 bad-option 列表中出现——tclsh 9.1 实测同形）。
+        if is_socket && opt_raw.len() >= 3 && "-error".starts_with(opt_raw) {
+            let err_opt = interp.channels.get_mut(chan_id).unwrap().sock_error();
+            return match err_opt {
+                Some(Some(e)) => Ok(Value::from_str(&super::io::io_error_text(&e, "i/o error"))),
+                _ => Ok(Value::empty()),
+            };
         }
         // Query a single option. socket 通道解析面含 -connecting/
         // -peername/-sockname（bad-option 文案按所在表渲染）。
@@ -753,6 +782,30 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .unwrap_or(false);
                 Value::from_str(if connecting { "1" } else { "0" })
             }
+            "-keepalive" => {
+                let ka = interp
+                    .channels
+                    .get(chan_id)
+                    .unwrap()
+                    .sock_keepalive()
+                    .unwrap_or(Ok(false));
+                match ka {
+                    Ok(b) => Value::from_str(if b { "1" } else { "0" }),
+                    Err(e) => return Err(sock_addr_err(interp, "keepalive", &e)),
+                }
+            }
+            "-nodelay" => {
+                let nd = interp
+                    .channels
+                    .get(chan_id)
+                    .unwrap()
+                    .sock_nodelay()
+                    .unwrap_or(Ok(false));
+                match nd {
+                    Ok(b) => Value::from_str(if b { "1" } else { "0" }),
+                    Err(e) => return Err(sock_addr_err(interp, "nodelay", &e)),
+                }
+            }
             "-peername" => {
                 let peer = interp.channels.get_mut(chan_id).unwrap().sock_peer_addr();
                 match peer {
@@ -793,15 +846,21 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
 
+    let set_table: &[&str] = if is_socket {
+        FCONFIGURE_SOCKET_SET_OPTIONS
+    } else {
+        FCONFIGURE_OPTIONS
+    };
     let mut i = 2;
     while i + 1 < args.len() {
-        let opt = match resolve_prefix(FCONFIGURE_OPTIONS, args[i].as_str()) {
+        let opt = match resolve_prefix(set_table, args[i].as_str()) {
             Ok(o) => o,
             Err(()) => {
                 super::list::set_error_code(interp, "NONE");
                 return Err(super::list::tcl_err(format!(
-                    "bad option \"{}\": should be one of -blocking, -buffering, -buffersize, -encoding, -eofchar, or -translation",
-                    args[i].as_str()
+                    "bad option \"{}\": should be one of {}",
+                    args[i].as_str(),
+                    must_be_list(set_table)
                 )));
             }
         };
@@ -937,7 +996,29 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
-let cfg = interp.channels.config_mut(chan_id).unwrap();
+        if opt == "-keepalive" || opt == "-nodelay" {
+            let b = match Value::from_str(val).as_bool() {
+                Some(b) => b,
+                None => {
+                    super::list::set_error_code(interp, "TCL VALUE BOOLEAN");
+                    return Err(super::list::tcl_err(format!(
+                        "expected boolean value but got \"{}\"",
+                        val
+                    )));
+                }
+            };
+            let res = if opt == "-keepalive" {
+                interp.channels.get_mut(chan_id).unwrap().set_sock_keepalive(b)
+            } else {
+                interp.channels.get_mut(chan_id).unwrap().set_sock_nodelay(b)
+            };
+            if let Some(Err(e)) = res {
+                return Err(sock_addr_err(interp, &opt[1..], &e));
+            }
+            i += 2;
+            continue;
+        }
+        let cfg = interp.channels.config_mut(chan_id).unwrap();
         match opt {
             "-blocking" => {
                 cfg.blocking = blocking_val.unwrap();

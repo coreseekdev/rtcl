@@ -97,6 +97,27 @@ pub trait Channel: Send {
     fn sock_connecting(&mut self) -> Option<bool> {
         None
     }
+    /// `-error`：取并清空 socket 待决错误（SO_ERROR / async 失败留存）。
+    /// None = 非 socket；Some(None) = 无错；Some(Some(e)) = 有错。
+    fn sock_error(&mut self) -> Option<Option<io::Error>> {
+        None
+    }
+    /// `-keepalive`：getsockopt(SO_KEEPALIVE)。
+    fn sock_keepalive(&self) -> Option<io::Result<bool>> {
+        None
+    }
+    /// `-keepalive` 设置：setsockopt(SO_KEEPALIVE)。
+    fn set_sock_keepalive(&mut self, _enable: bool) -> Option<io::Result<()>> {
+        None
+    }
+    /// `-nodelay`：getsockopt(TCP_NODELAY)。
+    fn sock_nodelay(&self) -> Option<io::Result<bool>> {
+        None
+    }
+    /// `-nodelay` 设置：setsockopt(TCP_NODELAY)。
+    fn set_sock_nodelay(&mut self, _enable: bool) -> Option<io::Result<()>> {
+        None
+    }
     /// 写出由驱动缓冲中（async connecting 期）：puts 不尾随 flush
     ///（tclsh -buffering full：缓冲成功即返回，外送在 flush/读补齐/
     /// close）。
@@ -1526,6 +1547,8 @@ pub struct TcpChannel {
     connecting: bool,
     /// 连接终态失败：所有 I/O 报 ENOTCONN（见上文）。
     failed: bool,
+    /// async connect 失败留存的 SO_ERROR errno（`-error` 首次查询返回并清空）。
+    last_error: Option<i32>,
     /// connecting 期间缓冲的写出（flush/关通道时外送）。
     out_buf: Vec<u8>,
     /// 预读块（P1：读一次系统调用进来一块，`fill_buf`/`read_bytes`
@@ -1601,7 +1624,7 @@ pub(crate) fn sock_hostname(addr: &std::net::SocketAddr) -> String {
 #[cfg(feature = "net")]
 impl TcpChannel {
     pub fn new(stream: std::net::TcpStream) -> Self {
-        Self { stream: Some(stream), connecting: false, failed: false, out_buf: Vec::new(), in_buf: Vec::new(), in_pos: 0, eof: false }
+        Self { stream: Some(stream), connecting: false, failed: false, last_error: None, out_buf: Vec::new(), in_buf: Vec::new(), in_pos: 0, eof: false }
     }
 
     /// `-async`：先建 socket（非阻塞 connect 发起），句柄立即返回。
@@ -1617,6 +1640,7 @@ impl TcpChannel {
                 stream: Some(stream),
                 connecting: true,
                 failed: false,
+                last_error: None,
                 out_buf: Vec::new(),
                 in_buf: Vec::new(),
                 in_pos: 0,
@@ -1755,8 +1779,9 @@ impl TcpChannel {
         }
         self.connecting = false;
         if err != 0 {
-            // tclsh：async 连接失败不保留拒因——状态即未连接。
+            // tclsh：async 连接失败置未连接，但 SO_ERROR 留给 `-error` 首次查询取走。
             self.failed = true;
+            self.last_error = Some(err);
             return Err(io::Error::from_raw_os_error(107)); // ENOTCONN
         }
         // 恢复阻塞模式（-blocking 1 的通道语义）。
@@ -2016,6 +2041,63 @@ impl Channel for TcpChannel {
     fn sock_connecting(&mut self) -> Option<bool> {
         Some(self.poll_connecting())
     }
+    fn sock_error(&mut self) -> Option<Option<io::Error>> {
+        if let Some(errno) = self.last_error.take() {
+            return Some(Some(io::Error::from_raw_os_error(errno)));
+        }
+        #[cfg(unix)]
+        if let Some(ref s) = self.stream {
+            use std::os::unix::io::AsRawFd;
+            if let Some(e) = getsockopt_error(s.as_raw_fd()) {
+                return Some(Some(e));
+            }
+        }
+        Some(None)
+    }
+    fn sock_keepalive(&self) -> Option<io::Result<bool>> {
+        if self.failed {
+            return Some(Ok(false));
+        }
+        #[cfg(unix)]
+        if let Some(ref s) = self.stream {
+            use std::os::unix::io::AsRawFd;
+            return Some(getsockopt_bool(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_KEEPALIVE));
+        }
+        Some(Ok(false))
+    }
+    fn set_sock_keepalive(&mut self, enable: bool) -> Option<io::Result<()>> {
+        if self.failed {
+            return Some(Ok(()));
+        }
+        #[cfg(unix)]
+        if let Some(ref s) = self.stream {
+            use std::os::unix::io::AsRawFd;
+            return Some(setsockopt_bool(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_KEEPALIVE, enable));
+        }
+        Some(Ok(()))
+    }
+    fn sock_nodelay(&self) -> Option<io::Result<bool>> {
+        if self.failed {
+            return Some(Ok(false));
+        }
+        #[cfg(unix)]
+        if let Some(ref s) = self.stream {
+            use std::os::unix::io::AsRawFd;
+            return Some(getsockopt_bool(s.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY));
+        }
+        Some(Ok(false))
+    }
+    fn set_sock_nodelay(&mut self, enable: bool) -> Option<io::Result<()>> {
+        if self.failed {
+            return Some(Ok(()));
+        }
+        #[cfg(unix)]
+        if let Some(ref s) = self.stream {
+            use std::os::unix::io::AsRawFd;
+            return Some(setsockopt_bool(s.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY, enable));
+        }
+        Some(Ok(()))
+    }
     fn sock_local_addrs(&self) -> Option<io::Result<Vec<std::net::SocketAddr>>> {
         self.stream
             .as_ref()
@@ -2074,6 +2156,70 @@ impl Channel for TcpChannel {
             writable: re & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0,
         })
         }
+    }
+}
+
+#[cfg(all(feature = "net", unix))]
+fn getsockopt_error(fd: std::os::fd::RawFd) -> Option<io::Error> {
+    let mut err: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ERROR,
+            &mut err as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc == 0 && err != 0 {
+        Some(io::Error::from_raw_os_error(err))
+    } else {
+        None
+    }
+}
+
+#[cfg(all(feature = "net", unix))]
+fn getsockopt_bool(fd: std::os::fd::RawFd, level: libc::c_int, optname: libc::c_int) -> io::Result<bool> {
+    let mut val: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            level,
+            optname,
+            &mut val as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(val != 0)
+    }
+}
+
+#[cfg(all(feature = "net", unix))]
+fn setsockopt_bool(
+    fd: std::os::fd::RawFd,
+    level: libc::c_int,
+    optname: libc::c_int,
+    enable: bool,
+) -> io::Result<()> {
+    let val: libc::c_int = if enable { 1 } else { 0 };
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            optname,
+            &val as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }
 
@@ -2153,6 +2299,52 @@ impl Channel for TcpServerChannel {
             }
         }
         Some(Ok(out))
+    }
+    fn sock_error(&mut self) -> Option<Option<io::Error>> {
+        #[cfg(unix)]
+        if let Some(l) = self.listeners.first() {
+            use std::os::unix::io::AsRawFd;
+            if let Some(e) = getsockopt_error(l.as_raw_fd()) {
+                return Some(Some(e));
+            }
+        }
+        Some(None)
+    }
+    fn sock_keepalive(&self) -> Option<io::Result<bool>> {
+        #[cfg(unix)]
+        if let Some(l) = self.listeners.first() {
+            use std::os::unix::io::AsRawFd;
+            return Some(getsockopt_bool(l.as_raw_fd(), libc::SOL_SOCKET, libc::SO_KEEPALIVE));
+        }
+        Some(Ok(false))
+    }
+    fn set_sock_keepalive(&mut self, enable: bool) -> Option<io::Result<()>> {
+        #[cfg(unix)]
+        for l in &self.listeners {
+            use std::os::unix::io::AsRawFd;
+            if let Err(e) = setsockopt_bool(l.as_raw_fd(), libc::SOL_SOCKET, libc::SO_KEEPALIVE, enable) {
+                return Some(Err(e));
+            }
+        }
+        Some(Ok(()))
+    }
+    fn sock_nodelay(&self) -> Option<io::Result<bool>> {
+        #[cfg(unix)]
+        if let Some(l) = self.listeners.first() {
+            use std::os::unix::io::AsRawFd;
+            return Some(getsockopt_bool(l.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY));
+        }
+        Some(Ok(false))
+    }
+    fn set_sock_nodelay(&mut self, enable: bool) -> Option<io::Result<()>> {
+        #[cfg(unix)]
+        for l in &self.listeners {
+            use std::os::unix::io::AsRawFd;
+            if let Err(e) = setsockopt_bool(l.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY, enable) {
+                return Some(Err(e));
+            }
+        }
+        Some(Ok(()))
     }
     #[cfg(all(feature = "net", unix))]
     fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
@@ -2606,12 +2798,21 @@ impl ChannelTable {
             value_number: false,
             os: None,
         })?;
+        // 端口 0 跨族 EADDRINUSE 重试环（tclUnixSock.c MAXRETRY = 10）：
+        // 首族选出临时端口后，次族若因同端口被占报 EADDRINUSE，关闭已绑
+        // fd 并重置 chosenport 重试整轮。
+        const MAXRETRY: usize = 10;
         let mut listeners: Vec<std::net::TcpListener> = Vec::new();
         // howfar 优先级（tcl 同名枚举）：LISTEN > BIND > SOCKET。
         let mut worst = 0u8; // 0=LOOKUP 1=SOCKET 2=BIND 3=LISTEN
         let mut my_errno: libc::c_int = 0;
-        let mut chosenport: u16 = 0;
-        for sa in &addrs {
+        for retry in 0..=MAXRETRY {
+            listeners.clear();
+            worst = 0;
+            my_errno = 0;
+            let mut chosenport: u16 = 0;
+            let mut need_retry = false;
+            for sa in &addrs {
             let family = match sa {
                 std::net::SocketAddr::V4(_) => libc::AF_INET,
                 std::net::SocketAddr::V6(_) => libc::AF_INET6,
@@ -2710,9 +2911,15 @@ impl ChannelTable {
             };
             if bind_rc < 0 {
                 let e = io::Error::last_os_error();
+                let raw = e.raw_os_error().unwrap_or(0);
+                if port_n == 0 && chosenport != 0 && raw == libc::EADDRINUSE && retry < MAXRETRY {
+                    unsafe { libc::close(fd) };
+                    need_retry = true;
+                    break;
+                }
                 if worst < 2 {
                     worst = 2;
-                    my_errno = e.raw_os_error().unwrap_or(0);
+                    my_errno = raw;
                 }
                 unsafe { libc::close(fd) };
                 continue;
@@ -2753,6 +2960,10 @@ impl ChannelTable {
                 std::os::unix::io::FromRawFd::from_raw_fd(fd)
             };
             listeners.push(listener);
+            }
+            if !need_retry {
+                break;
+            }
         }
         if listeners.is_empty() {
             return Err(SocketOpenError {

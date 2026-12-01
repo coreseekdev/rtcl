@@ -499,6 +499,26 @@ impl Channel for ZlibTransformChannel {
         self.inner.sock_connecting()
     }
 
+    fn sock_error(&mut self) -> Option<Option<io::Error>> {
+        self.inner.sock_error()
+    }
+
+    fn sock_keepalive(&self) -> Option<io::Result<bool>> {
+        self.inner.sock_keepalive()
+    }
+
+    fn set_sock_keepalive(&mut self, enable: bool) -> Option<io::Result<()>> {
+        self.inner.set_sock_keepalive(enable)
+    }
+
+    fn sock_nodelay(&self) -> Option<io::Result<bool>> {
+        self.inner.sock_nodelay()
+    }
+
+    fn set_sock_nodelay(&mut self, enable: bool) -> Option<io::Result<()>> {
+        self.inner.set_sock_nodelay(enable)
+    }
+
     fn flush_deferred(&self) -> bool {
         // full 缓冲下 puts 的自动 flush 不喂引擎（oracle：full 缓冲把
         // 数据扣在 tcl 缓冲里，显式 flush 才到变换——checksum-after-

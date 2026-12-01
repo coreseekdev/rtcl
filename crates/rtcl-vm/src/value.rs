@@ -3403,6 +3403,129 @@ mod tests {
     }
 
     #[test]
+    fn test_delta32_miri_full_coverage() {
+        // 1. UnsafeCell str_data three-state (Uninit -> Inline / Uninit -> Heap -> Uninit)
+        //    under shared aliasing (rc == 2): clone A materializes, clone B reads.
+        let mut m_small = DictMap::ordered();
+        m_small.insert("a".to_string(), Value::from_int(1));
+        let d_inline = Value::from_dict_cached(m_small);
+        let d_inline_alias = d_inline.clone();
+        assert_eq!(d_inline.as_str(), "a 1"); // Uninit -> Inline
+        assert_eq!(d_inline_alias.as_str(), "a 1");
+        assert_eq!(d_inline_alias.char_len(), 3);
+        let mut d_inline_mut = d_inline;
+        d_inline_mut.as_dict_mut().unwrap().insert("b".to_string(), Value::from_int(2));
+        assert_eq!(d_inline_mut.as_str(), "a 1 b 2"); // COW + Uninit -> Inline
+        assert_eq!(d_inline_alias.as_str(), "a 1");
+
+        let mut m_big = DictMap::ordered();
+        m_big.insert("long_key_alpha".to_string(), Value::from_str("long_value_beta_12345"));
+        let mut d_heap = Value::from_dict_cached(m_big);
+        let d_heap_alias = d_heap.clone();
+        assert!(d_heap.as_str().len() > INLINE_STR_MAX); // Uninit -> Heap
+        assert_eq!(d_heap.as_str(), d_heap_alias.as_str());
+        assert_eq!(d_heap_alias.char_len(), d_heap.as_str().chars().count());
+        drop(d_heap_alias);
+        // Sole owner mutation invalidates HeapStrBuf (Heap -> Uninit) and re-materializes.
+        d_heap.as_dict_mut().unwrap().insert("k2".to_string(), Value::from_str("v2"));
+        assert!(d_heap.as_str().contains("k2 v2"));
+
+        // Lazy Float / BigInt / List / Concat / Series materialization (Inline & Heap)
+        let f = Value::from_float(3.5);
+        let f2 = f.clone();
+        assert_eq!(f.as_str(), "3.5");
+        assert_eq!(f2.as_str(), "3.5");
+
+        let big = Value::from_bigint(num_bigint::BigInt::from(10u64).pow(30));
+        let big2 = big.clone();
+        assert_eq!(big.as_str().len(), 31); // Uninit -> Heap
+        assert_eq!(big2.as_str(), big.as_str());
+
+        let mut l = Value::from_list_cached(vec![
+            Value::from_str("elem_0123456789"),
+            Value::from_str("elem_abcdefghij"),
+        ]);
+        assert!(l.as_str().len() > INLINE_STR_MAX);
+        l.as_list_mut().unwrap().push(Value::from_int(7)); // Heap -> Uninit
+        assert!(l.as_str().ends_with(" 7"));
+
+        // Imm one-way upgrade & shared_heap_bits checks
+        let unset = Value::unset();
+        assert_eq!(unset.shared_heap_bits(), 0);
+        let imm = Value::from_int(12345);
+        assert_eq!(imm.shared_heap_bits(), 0);
+        assert_eq!(imm.as_str(), "12345");
+        assert_eq!(imm.as_imm_i64(), Some(12345));
+        assert_eq!(imm.shared_heap_bits(), 0); // rc == 1
+        let imm_clone = imm.clone();
+        assert_ne!(imm.shared_heap_bits(), 0);
+        assert_eq!(imm.shared_heap_bits(), imm_clone.shared_heap_bits());
+        drop(imm_clone);
+
+        // 2. HeapStrBuf alloc -> multi-realloc -> COW clone -> into_key_rc -> dealloc
+        let mut h = Value::from_str("0123456789abcdef_initial_heap");
+        assert_eq!(h.char_len(), 29);
+        for step in 0..8 {
+            assert!(h.append_str_in_place(&format!("_chunk{}_你好_0123456789", step)));
+            assert_eq!(h.char_len(), h.as_str().chars().count());
+        }
+        let h_cow = h.clone();
+        assert!(h.append_str_in_place("_forked_cow_tail")); // triggers heap_str_clone
+        assert_ne!(h.as_str(), h_cow.as_str());
+        assert_eq!(h.char_len(), h.as_str().chars().count());
+        assert_eq!(h_cow.char_len(), h_cow.as_str().chars().count());
+        let expected_h = h.as_str().to_string();
+        let rc_key = h.into_key_rc(); // cap > len handover
+        assert_eq!(&*rc_key, expected_h.as_str());
+        drop(h_cow);
+
+        // 3. FREELIST push-pop reuse across heterogeneous RepTags + thread-exit FreeList::drop
+        let handle = std::thread::spawn(|| {
+            for _ in 0..32 {
+                let d = Value::from_dict_cached(DictMap::unordered());
+                drop(d);
+                let s = Value::from_str("heap_string_exceeding_16_bytes_for_reuse");
+                drop(s);
+                let l = Value::from_list_cached(vec![Value::from_int(1), Value::empty()]);
+                drop(l);
+                let b = Value::from_bigint(num_bigint::BigInt::from(1u64) << 100);
+                let _ = b.as_str();
+                drop(b);
+            }
+            // Exercise FREELIST_CAP overflow -> direct std::alloc::dealloc path
+            let mut burst = Vec::with_capacity(FREELIST_CAP + 32);
+            for i in 0..(FREELIST_CAP + 32) {
+                burst.push(Value::from_str(if i % 2 == 0 { "s" } else { "longer_than_16_bytes_overflow" }));
+            }
+            drop(burst);
+        });
+        handle.join().unwrap();
+
+        // 4. Deep dismantle (>64 levels) mixing List, Dict (Ordered + Unordered),
+        //    materialized HeapStrBuf, RC_IMMORTAL (empty), and shared subtrees.
+        let mut mixed = Value::from_str("deep_leaf_longer_than_16_bytes_heap");
+        let mut kept_sub = Value::unset();
+        for i in 0..96 {
+            if i % 2 == 0 {
+                let mut m = if i % 4 == 0 { DictMap::ordered() } else { DictMap::unordered() };
+                m.insert("child".to_string(), mixed);
+                m.insert("immortal".to_string(), Value::empty());
+                mixed = Value::from_dict_cached(m);
+            } else {
+                mixed = Value::from_list_cached(vec![mixed, Value::from_int(i), Value::empty()]);
+            }
+            if i == 10 {
+                let _ = mixed.as_str(); // materialize deep intermediate node
+                kept_sub = mixed.clone();
+            }
+        }
+        drop(mixed);
+        assert!(!kept_sub.is_unset());
+        drop(kept_sub);
+        DROP_DEPTH.with(|d| assert_eq!(d.get(), 0));
+    }
+
+    #[test]
     fn test_value_from_str() {
         let v = Value::from_str("hello");
         assert_eq!(v.as_str(), "hello");

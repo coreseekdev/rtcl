@@ -46,7 +46,10 @@ with_dict_slot 未命中顶层槽位/top_slots 双持 Rc(rc==2) → 每迭代 pa
 顶层快径对齐）+ SmallVec<[&str;4]> 替代 dict.rs:305 Vec<&str>。
 收益：>300× 提速。风险低。文件：commands/dict.rs:281-331、vars.rs。
 
-### 2.[P1-S] ValueInner 瘦身（112B→64B，全箱 -35~43%）
+### 2.[P1-S→已落地（案 δ Delta-32）] ValueInner 瘦身（112B→32B，全箱 -71%）【FIXED 2026-12-01 a4b5910；Miri 实跑验证 2026-12-01】
+> 案 δ（Delta-32）落地与 Miri 补课实跑：32B 双表示布局（`UnsafeCell<MaybeUninit<[u8; 16]>>` 三态内联/堆串 + 单分配 `HeapStrBuf` + `FREELIST` 回收 + 深 `dismantle`）此前离线期以 ASan+LSan 替代验证；现已解锁 `rustc 1.102.0-nightly (2be539647 2026-11-29)` + `miri 0.1.0`，补全覆盖测试 `test_delta32_miri_full_coverage` 并实跑 `cargo +nightly miri test -p rtcl-vm --lib value::`：
+> - **Stacked Borrows（默认）**：**16 passed; 0 failed**（0 UB / 0 泄漏 / 0 未初始化读），覆盖 `UnsafeCell str_data` 三态转换与 `rc==2` 共享物化、`HeapStrBuf` alloc/realloc/COW clone/`into_key_rc`/dealloc、`FREELIST` 异构复用 + `FREELIST_CAP` 溢出直放 + 线程退出 `FreeList::drop`、深 `dismantle`（96 层混合 List/Ordered+Unordered Dict/HeapStrBuf/`RC_IMMORTAL`/共享子树 + `DROP_DEPTH==0`）。
+> - **Tree Borrows + 符号对齐检查**（`-Zmiri-tree-borrows -Zmiri-symbolic-alignment-check -Zmiri-permissive-provenance`）：**16 passed; 0 failed**（0 UB / 0 泄漏 / 0 对齐违例）。
 InternalRep::Dict/Series 改 Box 间接（最大臂降为 List 24B）；评估 StringRep
 OnceCell 紧凑化确保 ≤64B cacheline。收益：list160k_str 20MB→~12MB、缓存
 密度 1.7×、箱拷贝带宽减半。风险低（纯内部表示）。文件：value.rs:330-360、

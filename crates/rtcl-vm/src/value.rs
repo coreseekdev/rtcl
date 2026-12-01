@@ -29,7 +29,7 @@
 
 use core::fmt;
 use core::str::FromStr;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::Deref;
@@ -39,7 +39,6 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive as _;
-use smallvec::SmallVec;
 
 // ── dict-key hashing ───────────────────────────────────────────
 // Unkeyed multiply-mix hasher for dict keys — the same shape and
@@ -572,61 +571,9 @@ impl<'a> Iterator for DictValues<'a> {
 
 // ── D4：字符串 rep = 字节 + 惰性 char_len ─────────────────────
 
-/// Sentinel of [`StringRep::char_len`]: "not computed yet"（字符数达到
-/// usize::MAX 需要 2^63 字节的串，物理不可达）。
+/// Sentinel of [`HeapStrBuf::char_len`]: "not computed yet".
 const CHAR_LEN_UNKNOWN: usize = usize::MAX;
 
-/// The string representation of a heap box: the lazily materialized bytes
-/// and the lazily computed UTF-8 char length, bound into ONE unit (D4).
-///
-/// 绑定的理由（审计 §3.4 / HANDOFF §3.4「每个改写入口都要把计数作废」
-/// 的结构性解法）：改写入口清点的结论是——字节的**原地**写全仓只有
-/// `append_str_in_place` 一处（增量维护），其余三处让字节整体失效的
-/// 站点（`as_list_mut`/`as_dict_mut`/`set_int_rep`）写的都是
-/// `string = StringRep::new()` 整体换新。字节与计数捆绑后，「换了字节
-/// 忘了作废计数」在结构上不可能发生：计数要么随新字节归 UNKNOWN，要么
-/// 在 append 里跟字节一起长。此外全部其余改写入口（str_replace/map/
-/// trim 族/case 族/reverse/range 截断/format/binary/concat/…）产出的
-/// 都是新箱（`from_str`/`from_string`），缓存天然从 UNKNOWN 起步。
-///
-/// 共享箱（rc > 1）写 `char_len`（`Cell`，&self 可写）是安全的：字节
-/// 受 COW 保护不变（`heap_make_mut` 先深拷），缓存是字节的纯函数，
-/// 各共享者读到的字节相同，计数亦同。
-///
-/// 代价：`ValueInner` 每箱 +8 字节（box 池上限 8192 箱 → 最坏 +64KB，
-/// 热集后实际驻留远小于此）。`Value` 本体的 8 字节标记字不动（红线：
-/// 审计 §3.4 与 Agent.md——标记字余量不进位，指针掩码会污染全部热径）。
-#[derive(Debug, Clone)]
-struct StringRep {
-    /// Bytes — lazily materialized via `OnceCell<Box<str>>` (16B via niche).
-    bytes: OnceCell<Box<str>>,
-    /// UTF-8 码点数（D4）：CHAR_LEN_UNKNOWN = 未算。
-    char_len: Cell<usize>,
-}
-
-impl StringRep {
-    /// Fresh cell with no bytes and no count（改写失效与惰性构造共用）。
-    #[inline]
-    fn new() -> Self {
-        StringRep { bytes: OnceCell::new(), char_len: Cell::new(CHAR_LEN_UNKNOWN) }
-    }
-
-    /// Fresh cell with known bytes; the count stays lazy.
-    #[inline]
-    fn with_str(s: &str) -> Self {
-        StringRep { bytes: OnceCell::from(Box::<str>::from(s)), char_len: Cell::new(CHAR_LEN_UNKNOWN) }
-    }
-
-    #[inline]
-    fn with_boxed_str(s: Box<str>) -> Self {
-        StringRep { bytes: OnceCell::from(s), char_len: Cell::new(CHAR_LEN_UNKNOWN) }
-    }
-}
-
-/// The number of UTF-8 characters in `s` — its byte length where all its
-/// bytes are characters（ASCII 一步到位），otherwise T7's SWAR
-/// continuation count subtracted from the byte length（24KB 两字节文本
-/// 3.1µs 一档，重算地板）。
 #[inline]
 pub(crate) fn char_len_of(s: &str) -> usize {
     if s.is_ascii() {
@@ -636,12 +583,6 @@ pub(crate) fn char_len_of(s: &str) -> usize {
     }
 }
 
-/// UTF-8 continuation bytes (0x80..0xBF) in `bytes`, eight at a time:
-/// per u64 word, `(b ^ 0x80) & 0xC0 == 0` marks a continuation byte,
-/// and the strlen-style zero-byte mask `(w - 0x0101..) & !w & 0x8080..`
-/// marks exactly those (a borrow entering a non-zero byte keeps the
-/// marker clear: `y - 1 ≥ 0x80 ∧ y ≤ 0x7F` is impossible).  T7 实证
-/// 形（bench/BASELINE「P15 string last 三处」）。
 pub(crate) fn count_continuations(bytes: &[u8]) -> usize {
     const HI: u64 = 0x8080_8080_8080_8080;
     const LO: u64 = 0x0101_0101_0101_0101;
@@ -659,10 +600,6 @@ pub(crate) fn count_continuations(bytes: &[u8]) -> usize {
     cont
 }
 
-/// D4 等价红线自检（release 构建零成本——`cfg!` 常量假，整体消去）：
-/// debug 构建里每次 `char_len` 读取都与当场重算对拍，缓存失效漏网
-/// （改写入口置无效不全）当场断言，而不是等输出漂移。debug 测试套件
-/// （workspace 1481 项）因此全程带验。
 #[inline]
 fn d4_selfcheck(v: &Value, cached: usize) {
     if cfg!(debug_assertions) {
@@ -671,28 +608,362 @@ fn d4_selfcheck(v: &Value, cached: usize) {
     }
 }
 
-/// Inner data shared via `Rc`.
-///
-/// Corresponds to jimtcl's `Jim_Obj` minus the free-list pointers —
-/// Rust's allocator handles recycling.
-#[derive(Debug)]
+/// Maximum inline string length in the 32B ValueInner box (Delta-32 layout).
+const INLINE_STR_MAX: usize = 16;
+const STR_TAG_HEAP: u8 = 0xFE;
+const STR_TAG_UNINIT: u8 = 0xFF;
+const INLINE_CL_UNKNOWN: u8 = 0xFF;
+const RC_IMMORTAL: u32 = u32::MAX;
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepTag {
+    None = 0,
+    Int = 1,
+    Float = 2,
+    Bool = 3,
+    List = 4,    // rep_payload = *mut Vec<Value> (Box::into_raw)
+    Dict = 5,    // rep_payload = *mut DictMap (Box::into_raw)
+    Series = 6,  // rep_payload = *mut SeriesRep (Box::into_raw)
+    Big = 7,     // rep_payload = *const BigInt (Rc::into_raw)
+    Concat = 8,  // rep_payload = *const ConcatRep (Rc::into_raw)
+    HostStr = 9, // rep_payload = idx as u64
+}
+
+/// Single-allocation variable-length heap string buffer (>16B strings).
+/// Memory layout: `[HeapStrBuf header (24B on 64-bit) | cap UTF-8 bytes]`.
+#[repr(C)]
+struct HeapStrBuf {
+    len: usize,
+    cap: usize,
+    char_len: Cell<usize>,
+}
+
+#[inline]
+fn heap_str_layout(cap: usize) -> std::alloc::Layout {
+    let size = std::mem::size_of::<HeapStrBuf>()
+        .checked_add(cap)
+        .expect("HeapStrBuf size overflow");
+    std::alloc::Layout::from_size_align(size, std::mem::align_of::<HeapStrBuf>())
+        .expect("HeapStrBuf layout")
+}
+
+#[inline]
+unsafe fn heap_str_data_ptr(h: *mut HeapStrBuf) -> *mut u8 {
+    h.add(1).cast::<u8>()
+}
+
+#[inline]
+unsafe fn heap_str_as_bytes<'a>(h: *const HeapStrBuf) -> &'a [u8] {
+    let data = h.add(1).cast::<u8>();
+    std::slice::from_raw_parts(data, (*h).len)
+}
+
+#[inline]
+fn heap_str_alloc(bytes: &[u8]) -> *mut HeapStrBuf {
+    let cap = bytes.len();
+    let layout = heap_str_layout(cap);
+    unsafe {
+        let raw = std::alloc::alloc(layout);
+        if raw.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        let h = raw.cast::<HeapStrBuf>();
+        std::ptr::write(
+            h,
+            HeapStrBuf {
+                len: bytes.len(),
+                cap,
+                char_len: Cell::new(CHAR_LEN_UNKNOWN),
+            },
+        );
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), heap_str_data_ptr(h), bytes.len());
+        h
+    }
+}
+
+#[inline]
+unsafe fn heap_str_dealloc(h: *mut HeapStrBuf) {
+    let cap = (*h).cap;
+    std::alloc::dealloc(h.cast::<u8>(), heap_str_layout(cap));
+}
+
+#[inline]
+unsafe fn heap_str_clone(h: *const HeapStrBuf) -> *mut HeapStrBuf {
+    let bytes = heap_str_as_bytes(h);
+    let cloned = heap_str_alloc(bytes);
+    (*cloned).char_len.set((*h).char_len.get());
+    cloned
+}
+
+unsafe fn heap_str_append(mut h: *mut HeapStrBuf, text: &str) -> *mut HeapStrBuf {
+    let add = text.len();
+    if add == 0 {
+        return h;
+    }
+    let old_len = (*h).len;
+    let old_cap = (*h).cap;
+    let new_len = old_len.checked_add(add).expect("string length overflow");
+    if new_len > old_cap {
+        let new_cap = new_len.max(old_cap.saturating_mul(2)).max(32);
+        let old_layout = heap_str_layout(old_cap);
+        let new_size = std::mem::size_of::<HeapStrBuf>()
+            .checked_add(new_cap)
+            .expect("HeapStrBuf size overflow");
+        let raw = std::alloc::realloc(h.cast::<u8>(), old_layout, new_size);
+        if raw.is_null() {
+            std::alloc::handle_alloc_error(heap_str_layout(new_cap));
+        }
+        h = raw.cast::<HeapStrBuf>();
+        (*h).cap = new_cap;
+    }
+    std::ptr::copy_nonoverlapping(text.as_ptr(), heap_str_data_ptr(h).add(old_len), add);
+    (*h).len = new_len;
+    let cl = (*h).char_len.get();
+    if cl != CHAR_LEN_UNKNOWN {
+        (*h).char_len.set(cl + char_len_of(text));
+    }
+    h
+}
+
+/// 32-byte dual-representation ValueInner (Delta-32 layout):
+/// - Dual representation preserved (`str_data` + `rep_payload` orthogonal)
+/// - <=16B strings stored inline inside `str_data` (zero secondary malloc)
+/// - >16B strings stored in single-allocation `HeapStrBuf` (O(1) amortized append + D4 char_len)
+/// - Exact 32 bytes (half cache line), 8-byte aligned on 64-bit and wasm32.
+#[repr(C)]
 struct ValueInner {
-    /// String representation (bytes + lazy char length, D4) — bytes are
-    /// lazily materialized via `OnceCell`.
-    string: StringRep,
-    /// Cached typed representation.
-    rep: InternalRep,
-    /// Reference count (jimtcl's `refCount`).  Owned by [`VPtr`]; a
-    /// cloned payload always starts at 1 (the clone owns its box).
-    rc: Cell<usize>,
+    rc: Cell<u32>,
+    rep_tag: RepTag,
+    str_tag: Cell<u8>,
+    inline_cl: Cell<u8>,
+    _pad: u8,
+    rep_payload: u64,
+    str_data: UnsafeCell<[u8; INLINE_STR_MAX]>,
+}
+
+const _: () = assert!(std::mem::size_of::<ValueInner>() == 32);
+const _: () = assert!(std::mem::align_of::<ValueInner>() == 8);
+
+impl fmt::Debug for ValueInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValueInner")
+            .field("rc", &self.rc.get())
+            .field("rep_tag", &self.rep_tag)
+            .field("str_tag", &self.str_tag.get())
+            .finish()
+    }
+}
+
+impl ValueInner {
+    #[inline]
+    fn new_lazy(rep_tag: RepTag, rep_payload: u64) -> Self {
+        ValueInner {
+            rc: Cell::new(1),
+            rep_tag,
+            str_tag: Cell::new(STR_TAG_UNINIT),
+            inline_cl: Cell::new(INLINE_CL_UNKNOWN),
+            _pad: 0,
+            rep_payload,
+            str_data: UnsafeCell::new([0u8; INLINE_STR_MAX]),
+        }
+    }
+
+    #[inline]
+    fn new_with_str(s: &str, rep_tag: RepTag, rep_payload: u64) -> Self {
+        let bytes = s.as_bytes();
+        let mut data = [0u8; INLINE_STR_MAX];
+        let str_tag = if bytes.len() <= INLINE_STR_MAX {
+            data[..bytes.len()].copy_from_slice(bytes);
+            bytes.len() as u8
+        } else {
+            let h = heap_str_alloc(bytes);
+            unsafe {
+                std::ptr::write_unaligned(data.as_mut_ptr().cast::<*mut HeapStrBuf>(), h);
+            }
+            STR_TAG_HEAP
+        };
+        ValueInner {
+            rc: Cell::new(1),
+            rep_tag,
+            str_tag: Cell::new(str_tag),
+            inline_cl: Cell::new(INLINE_CL_UNKNOWN),
+            _pad: 0,
+            rep_payload,
+            str_data: UnsafeCell::new(data),
+        }
+    }
+
+    #[inline]
+    unsafe fn heap_str_ptr(&self) -> *mut HeapStrBuf {
+        std::ptr::read_unaligned(self.str_data.get().cast::<*mut HeapStrBuf>())
+    }
+
+    #[inline]
+    unsafe fn set_heap_str_ptr(&self, h: *mut HeapStrBuf) {
+        std::ptr::write_unaligned(self.str_data.get().cast::<*mut HeapStrBuf>(), h);
+    }
+
+    #[inline]
+    fn has_str(&self) -> bool {
+        self.str_tag.get() != STR_TAG_UNINIT
+    }
+
+    #[inline]
+    fn get_str_bytes(&self) -> Option<&[u8]> {
+        let tag = self.str_tag.get();
+        if tag <= INLINE_STR_MAX as u8 {
+            Some(unsafe { std::slice::from_raw_parts(self.str_data.get().cast::<u8>(), tag as usize) })
+        } else if tag == STR_TAG_HEAP {
+            Some(unsafe { heap_str_as_bytes(self.heap_str_ptr()) })
+        } else {
+            None
+        }
+    }
+
+    /// One-way idempotent string materialization (equivalent to OnceCell::get_or_init).
+    /// Must only be called when `self.str_tag.get() == STR_TAG_UNINIT`.
+    #[inline]
+    unsafe fn init_str_bytes(&self, bytes: &[u8]) -> &str {
+        if bytes.len() <= INLINE_STR_MAX {
+            let dst = self.str_data.get().cast::<u8>();
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+            self.inline_cl.set(INLINE_CL_UNKNOWN);
+            self.str_tag.set(bytes.len() as u8);
+            core::str::from_utf8_unchecked(std::slice::from_raw_parts(dst, bytes.len()))
+        } else {
+            let h = heap_str_alloc(bytes);
+            self.set_heap_str_ptr(h);
+            self.str_tag.set(STR_TAG_HEAP);
+            core::str::from_utf8_unchecked(heap_str_as_bytes(h))
+        }
+    }
+
+    #[inline]
+    fn invalidate_str(&mut self) {
+        if self.str_tag.get() == STR_TAG_HEAP {
+            unsafe { heap_str_dealloc(self.heap_str_ptr()) };
+        }
+        self.str_tag.set(STR_TAG_UNINIT);
+        self.inline_cl.set(INLINE_CL_UNKNOWN);
+    }
+
+    #[inline]
+    fn drop_rep(&mut self) {
+        unsafe {
+            match self.rep_tag {
+                RepTag::List => drop(Box::from_raw(self.rep_payload as *mut Vec<Value>)),
+                RepTag::Dict => drop(Box::from_raw(self.rep_payload as *mut DictMap)),
+                RepTag::Series => drop(Box::from_raw(self.rep_payload as *mut SeriesRep)),
+                RepTag::Big => drop(Rc::from_raw(self.rep_payload as *const BigInt)),
+                RepTag::Concat => drop(Rc::from_raw(self.rep_payload as *const ConcatRep)),
+                RepTag::HostStr => {
+                    crate::host_string::with_backing(|b| b.release(self.rep_payload as u32));
+                }
+                RepTag::None | RepTag::Int | RepTag::Float | RepTag::Bool => {}
+            }
+        }
+        self.rep_tag = RepTag::None;
+        self.rep_payload = 0;
+    }
+
+    #[inline]
+    fn set_rep(&mut self, tag: RepTag, payload: u64) {
+        self.drop_rep();
+        self.rep_tag = tag;
+        self.rep_payload = payload;
+    }
+
+    #[inline]
+    unsafe fn list_ref(&self) -> &Vec<Value> {
+        &*(self.rep_payload as *const Vec<Value>)
+    }
+
+    #[inline]
+    unsafe fn list_mut(&mut self) -> &mut Vec<Value> {
+        &mut *(self.rep_payload as *mut Vec<Value>)
+    }
+
+    #[inline]
+    unsafe fn dict_ref(&self) -> &DictMap {
+        &*(self.rep_payload as *const DictMap)
+    }
+
+    #[inline]
+    unsafe fn dict_mut(&mut self) -> &mut DictMap {
+        &mut *(self.rep_payload as *mut DictMap)
+    }
+
+    #[inline]
+    unsafe fn series_ref(&self) -> &SeriesRep {
+        &*(self.rep_payload as *const SeriesRep)
+    }
+
+    #[inline]
+    unsafe fn big_ref(&self) -> &BigInt {
+        &*(self.rep_payload as *const BigInt)
+    }
+
+    #[inline]
+    unsafe fn concat_ref(&self) -> &ConcatRep {
+        &*(self.rep_payload as *const ConcatRep)
+    }
+}
+
+impl Drop for ValueInner {
+    fn drop(&mut self) {
+        self.invalidate_str();
+        self.drop_rep();
+    }
 }
 
 impl Clone for ValueInner {
     fn clone(&self) -> Self {
+        let str_tag = self.str_tag.get();
+        let mut str_data = [0u8; INLINE_STR_MAX];
+        let inline_cl = self.inline_cl.get();
+        if str_tag <= INLINE_STR_MAX as u8 {
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    self.str_data.get().cast::<u8>(),
+                    str_data.as_mut_ptr(),
+                    str_tag as usize,
+                );
+            }
+        } else if str_tag == STR_TAG_HEAP {
+            unsafe {
+                let h = heap_str_clone(self.heap_str_ptr());
+                std::ptr::write_unaligned(str_data.as_mut_ptr().cast::<*mut HeapStrBuf>(), h);
+            }
+        }
+        let rep_payload = unsafe {
+            match self.rep_tag {
+                RepTag::None | RepTag::Int | RepTag::Float | RepTag::Bool => self.rep_payload,
+                RepTag::List => Box::into_raw(Box::new(self.list_ref().clone())) as u64,
+                RepTag::Dict => Box::into_raw(Box::new(self.dict_ref().clone())) as u64,
+                RepTag::Series => Box::into_raw(Box::new(*self.series_ref())) as u64,
+                RepTag::Big => {
+                    Rc::increment_strong_count(self.rep_payload as *const BigInt);
+                    self.rep_payload
+                }
+                RepTag::Concat => {
+                    Rc::increment_strong_count(self.rep_payload as *const ConcatRep);
+                    self.rep_payload
+                }
+                RepTag::HostStr => {
+                    crate::host_string::with_backing(|b| b.acquire(self.rep_payload as u32));
+                    self.rep_payload
+                }
+            }
+        };
         ValueInner {
-            string: self.string.clone(),
-            rep: self.rep.clone(),
             rc: Cell::new(1),
+            rep_tag: self.rep_tag,
+            str_tag: Cell::new(str_tag),
+            inline_cl: Cell::new(inline_cl),
+            _pad: 0,
+            rep_payload,
+            str_data: UnsafeCell::new(str_data),
         }
     }
 }
@@ -754,7 +1025,10 @@ impl Clone for VPtr {
     fn clone(&self) -> Self {
         unsafe {
             let p = self.0.as_ptr();
-            (*p).rc.set((*p).rc.get() + 1);
+            let n = (*p).rc.get();
+            if n != RC_IMMORTAL {
+                (*p).rc.set(n + 1);
+            }
         }
         VPtr(self.0)
     }
@@ -765,6 +1039,9 @@ impl Drop for VPtr {
         unsafe {
             let p = self.0.as_ptr();
             let n = (*p).rc.get();
+            if n == RC_IMMORTAL {
+                return;
+            }
             if n > 1 {
                 (*p).rc.set(n - 1);
                 return;
@@ -782,12 +1059,6 @@ impl Drop for VPtr {
                 }
             });
             if pushed != Ok(true) {
-                // Freelist full — or already torn down at thread exit
-                // (try_with fails there): free the BOX for real.  The
-                // payload was already dropped above, so this must be a
-                // bare dealloc — `drop(Box::from_raw(p))` would run
-                // drop_in_place a SECOND time (the double-free the
-                // gen_dict corpus caught at the freelist-cap threshold).
                 std::alloc::dealloc(
                     p.cast::<u8>(),
                     std::alloc::Layout::new::<ValueInner>(),
@@ -887,12 +1158,15 @@ impl Value {
     fn heap_make_mut(&mut self) -> &mut ValueInner {
         let p = self.heap_ptr();
         unsafe {
-            if (*p).rc.get() > 1 {
+            let n = (*p).rc.get();
+            if n > 1 {
                 let cloned = (*p).clone(); // payload deep-copy, rc starts at 1
                 let fresh = VPtr::new(cloned);
                 let new_bits = fresh.0.as_ptr();
                 std::mem::forget(fresh); // ownership transfers into `bits`
-                (*p).rc.set((*p).rc.get() - 1);
+                if n != RC_IMMORTAL {
+                    (*p).rc.set(n - 1);
+                }
                 self.bits.set(new_bits as u64);
                 &mut *new_bits
             } else {
@@ -911,7 +1185,11 @@ impl Value {
     #[inline]
     fn from_heap_clone(other: &VPtr) -> Value {
         unsafe {
-            (*other.0.as_ptr()).rc.set((*other.0.as_ptr()).rc.get() + 1);
+            let p = other.0.as_ptr();
+            let n = (*p).rc.get();
+            if n != RC_IMMORTAL {
+                (*p).rc.set(n + 1);
+            }
         }
         Value::with_bits(other.0.as_ptr() as u64)
     }
@@ -921,35 +1199,33 @@ impl Clone for Value {
     #[inline]
     fn clone(&self) -> Self {
         let bits = self.bits.get();
-        // Immediates copy; the UNSET sentinel (bits 0) copies; heap words
-        // bump the refcount.
         if bits & 1 == 1 || bits == 0 {
             return Value::with_bits(bits);
         }
         unsafe {
             let p = bits as *mut ValueInner;
-            (*p).rc.set((*p).rc.get() + 1);
+            let n = (*p).rc.get();
+            if n != RC_IMMORTAL {
+                (*p).rc.set(n + 1);
+            }
         }
         Value::with_bits(bits)
     }
 }
 
 impl Drop for Value {
-    /// Two inlined tiers before any call: the tag check (immediates and
-    /// the UNSET sentinel own no heap box) and a plain refcount decrement
-    /// for a shared box.  Every discarded immediate — each loop's popped
-    /// `incr`/`set`/`lappend` result — used to pay a `drop_glue` call;
-    /// only the last-owner free is outlined.
     #[inline]
     fn drop(&mut self) {
         let bits = self.bits.get();
-        // Immediates and the UNSET sentinel own no heap box.
         if bits & 1 == 1 || bits == 0 {
             return;
         }
         unsafe {
             let p = bits as *mut ValueInner;
             let n = (*p).rc.get();
+            if n == RC_IMMORTAL {
+                return;
+            }
             if n > 1 {
                 (*p).rc.set(n - 1);
                 return;
@@ -1005,6 +1281,9 @@ impl Value {
                 }
                 let q = cb as *mut ValueInner;
                 let n = (*q).rc.get();
+                if n == RC_IMMORTAL {
+                    continue;
+                }
                 if n > 1 {
                     (*q).rc.set(n - 1);
                     continue;
@@ -1059,11 +1338,9 @@ unsafe fn recycle(p: *mut ValueInner) {
 /// # Safety
 /// `p` is a live box whose refcount is 1; nobody else holds it.
 unsafe fn dismantle(p: *mut ValueInner, work: &mut Vec<Value>) {
-    // Children out first, so `drop_in_place` below never enters a
-    // `Vec<Value>`/dict drop that would recurse into them.
-    match &mut (*p).rep {
-        InternalRep::List(items) => work.append(&mut std::mem::take(&mut **items)),
-        InternalRep::Dict(map) => match std::mem::take(&mut **map) {
+    match (*p).rep_tag {
+        RepTag::List => work.append(&mut std::mem::take((*p).list_mut())),
+        RepTag::Dict => match std::mem::take((*p).dict_mut()) {
             DictMap::Ordered(m) => work.extend(m.into_iter().map(|(_, v)| v)),
             DictMap::Unordered(m) => work.extend(m.into_iter().map(|(_, v)| v)),
         },
@@ -1090,23 +1367,11 @@ impl fmt::Debug for Value {
 // becomes a simple reference-count increment.
 
 thread_local! {
-    static CACHED_EMPTY: VPtr = VPtr::new(ValueInner {
-        string: StringRep::with_str(""),
-        rep: InternalRep::None,
-        rc: Cell::new(1),
-    });
+    static CACHED_EMPTY: VPtr = VPtr::new(ValueInner::new_with_str("", RepTag::None, 0));
 
-    static CACHED_BOOL_TRUE: VPtr = VPtr::new(ValueInner {
-        string: StringRep::with_str("1"),
-        rep: InternalRep::Bool(true),
-        rc: Cell::new(1),
-    });
+    static CACHED_BOOL_TRUE: VPtr = VPtr::new(ValueInner::new_with_str("1", RepTag::Bool, 1));
 
-    static CACHED_BOOL_FALSE: VPtr = VPtr::new(ValueInner {
-        string: StringRep::with_str("0"),
-        rep: InternalRep::Bool(false),
-        rc: Cell::new(1),
-    });
+    static CACHED_BOOL_FALSE: VPtr = VPtr::new(ValueInner::new_with_str("0", RepTag::Bool, 0));
 }
 
 impl Default for Value {
@@ -1124,77 +1389,48 @@ impl Value {
     /// Create a value from a string
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
-        Value::from_vptr(VPtr::new(ValueInner {
-                string: StringRep::with_str(s),
-                rep: InternalRep::None,
-                rc: Cell::new(1),
-            }))
+        Value::from_vptr(VPtr::new(ValueInner::new_with_str(s, RepTag::None, 0)))
     }
 
-    /// Create a value from an owned string — the buffer moves into the
-    /// value (`from_str` copies it).
+    /// Create a value from an owned string
     #[allow(clippy::should_implement_trait)]
     pub fn from_string(s: String) -> Self {
-        Value::from_vptr(VPtr::new(ValueInner {
-                string: StringRep::with_boxed_str(s.into_boxed_str()),
-                rep: InternalRep::None,
-                rc: Cell::new(1),
-            }))
+        Value::from_str(&s)
     }
 
     /// Create a value from an integer
     pub fn from_int(n: i64) -> Self {
-        // Immediate for the whole i63 range — clone/drop/compare without
-        // the allocator or the refcount.  The extremes keep the heap
-        // fallback (full i64 range preserved); the lazy-string rule is
-        // tclsh's (an int renders never unless demanded).
         if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&n) {
             return Value::from_imm(n);
         }
-        Value::from_vptr(VPtr::new(ValueInner {
-            string: StringRep::new(),
-            rep: InternalRep::Int(n),
-            rc: Cell::new(1),
-        }))
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Int, n as u64)))
     }
 
     /// Create a value from an arbitrary-precision integer (D5).
-    ///
-    /// 三态下沉：i63 内落立即数（快路径零分配），i64 内落堆 Int 箱
-    /// （既有语义不动——`as_int` 等全兼容），超界才落 `Big(Rc<BigInt>)`
-    /// 箱。字符串形态惰性：首次 `as_str` 渲染 canonical 十进制。
     pub fn from_bigint(b: BigInt) -> Self {
         if let Some(n) = b.to_i64() {
             return Value::from_int(n);
         }
-        Value::from_vptr(VPtr::new(ValueInner {
-            string: StringRep::new(),
-            rep: InternalRep::Big(Rc::new(b)),
-            rc: Cell::new(1),
-        }))
+        let raw = Rc::into_raw(Rc::new(b)) as u64;
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Big, raw)))
     }
 
-    /// Exact integer view of a `Big`-rep value, `None` for every other
-    /// state（含立即数/i64 堆箱——`as_int`/`bignum::int_rep` 才是全谱
-    /// 入口）。借用形态：比较族免去弯路克隆。
     #[inline]
     pub fn as_big(&self) -> Option<&BigInt> {
         if self.is_imm() {
             return None;
         }
-        match &unsafe { self.heap_inner() }.rep {
-            InternalRep::Big(b) => Some(b),
-            _ => None,
+        let inner = unsafe { self.heap_inner() };
+        if inner.rep_tag == RepTag::Big {
+            Some(unsafe { inner.big_ref() })
+        } else {
+            None
         }
     }
 
     /// Create a value from a float
     pub fn from_float(n: f64) -> Self {
-        Value::from_vptr(VPtr::new(ValueInner {
-                string: StringRep::new(),
-                rep: InternalRep::Float(n),
-                rc: Cell::new(1),
-            }))
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Float, n.to_bits())))
     }
 
     /// Create a value from a boolean
@@ -1206,61 +1442,32 @@ impl Value {
         }
     }
 
-    /// Create a value directly from a cached list of values.
-    ///
-    /// The string representation is lazily generated on first `as_str()`
-    /// call — this avoids the serialize cost when the list is only ever
-    /// accessed structurally (e.g. `lindex`, `lappend`).
     pub fn from_list_cached(items: Vec<Value>) -> Self {
-        Value::from_vptr(VPtr::new(ValueInner {
-            string: StringRep::new(), // lazy — generated on first as_str()
-            rep: InternalRep::List(Box::new(items)),
-            rc: Cell::new(1),
-        }))
+        let raw = Box::into_raw(Box::new(items)) as u64;
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::List, raw)))
     }
 
-    /// Create a value directly from a cached dict.
-    ///
-    /// The string representation is lazily generated on first `as_str()`.
     pub fn from_dict_cached(entries: DictMap) -> Self {
-        Value::from_vptr(VPtr::new(ValueInner {
-                string: StringRep::new(),
-                rep: InternalRep::Dict(Box::new(entries)),
-                rc: Cell::new(1),
-            }))
+        let raw = Box::into_raw(Box::new(entries)) as u64;
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Dict, raw)))
     }
 
-    /// Create a dict value from key-value pairs (ordered).
     pub fn from_dict_pairs(pairs: &[(Value, Value)]) -> Self {
         let mut map = FastIndexMap::with_capacity_and_hasher(pairs.len(), FastBuild::default());
         for (k, v) in pairs {
             map.insert(k.as_str().to_string(), v.clone());
         }
-        Value::from_vptr(VPtr::new(ValueInner {
-                string: StringRep::new(),
-                rep: InternalRep::Dict(Box::new(DictMap::Ordered(map))),
-                rc: Cell::new(1),
-            }))
+        Self::from_dict_cached(DictMap::Ordered(map))
     }
 
-    /// Create a value from a list of values.
-    ///
-    /// The string form is generated lazily on first `as_str()` — eagerly
-    /// materializing it here retains every parent's serialization forever
-    /// in deeply nested lists (`set x [list $x {}]` grew to 24 GB RSS
-    /// because each level kept its own full-length string; tclsh keeps
-    /// the object tree structural and never stringifies, obj-32.1).
     pub fn from_list(items: &[Value]) -> Self {
         Self::from_list_cached(items.to_vec())
     }
 
     /// Build a lazy arithmetic series (lseq's abstract representation).
     pub fn from_series(s: SeriesRep) -> Self {
-        Value::from_vptr(VPtr::new(ValueInner {
-            string: StringRep::new(),
-            rep: InternalRep::Series(Box::new(s)),
-            rc: Cell::new(1),
-        }))
+        let raw = Box::into_raw(Box::new(s)) as u64;
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Series, raw)))
     }
 
     /// Borrow the arithmetic-series parameters, if this value has that rep.
@@ -1269,20 +1476,18 @@ impl Value {
             return None;
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::Series(s) => Some(**s),
-            _ => None,
+        if inner.rep_tag == RepTag::Series {
+            Some(*unsafe { inner.series_ref() })
+        } else {
+            None
         }
     }
 
     /// Build a lazy concatenation of segments.
     pub fn from_concat(segs: Vec<ListSegment>) -> Self {
         let len = segs.iter().map(ListSegment::len).sum();
-        Value::from_vptr(VPtr::new(ValueInner {
-            string: StringRep::new(),
-            rep: InternalRep::Concat(Rc::new(ConcatRep { segs, len })),
-            rc: Cell::new(1),
-        }))
+        let raw = Rc::into_raw(Rc::new(ConcatRep { segs, len })) as u64;
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Concat, raw)))
     }
 
     /// Borrow the lazy concat representation, if present.
@@ -1291,9 +1496,10 @@ impl Value {
             return None;
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::Concat(c) => Some(c),
-            _ => None,
+        if inner.rep_tag == RepTag::Concat {
+            Some(unsafe { inner.concat_ref() })
+        } else {
+            None
         }
     }
 
@@ -1343,39 +1549,22 @@ impl Value {
     /// 的 `insert`/`concat` 返回值，或显式 `acquire` 后移交）：构造以 1 池
     /// 引用起算。无背板注册时宿主侧根本拿不到 idx，此构造器不会被触达。
     pub fn from_host_str(idx: u32) -> Self {
-        Value::from_vptr(VPtr::new(ValueInner {
-            string: StringRep::new(), // JsOnly：字节未物化
-            rep: InternalRep::HostStr(idx),
-            rc: Cell::new(1),
-        }))
+        Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::HostStr, idx as u64)))
     }
 
-    /// 读取宿主池句柄（不物化、不建池引用）。
-    ///
-    /// JsOnly/Dual 态返回 `Some(idx)`；其余 rep 返回 `None`。白名单操作
-    /// （equal/concat/回传 JS/puts）与 rtcl-wasm 边界的零转码取串都用它
-    /// 探测。
     #[inline]
     pub fn host_str_handle(&self) -> Option<u32> {
         if self.is_imm() {
             return None;
         }
-        match unsafe { self.heap_inner() }.rep {
-            InternalRep::HostStr(idx) => Some(idx),
-            _ => None,
+        let inner = unsafe { self.heap_inner() };
+        if inner.rep_tag == RepTag::HostStr {
+            Some(inner.rep_payload as u32)
+        } else {
+            None
         }
     }
 
-    /// Tcl→JS 反向穿越（NativeOnly ──首次──→ Dual）：确保值持有宿主池
-    /// 句柄并返回它。
-    ///
-    /// - 已是 JsOnly/Dual：原句柄直返（二次穿越零成本）。
-    /// - NativeOnly 且背板已注册：先经 `as_str` 物化字节（Dual 保留字节，
-    ///   解释器侧不再重渲染），再 `insert` 入池、rep 指向槽位。
-    /// - 无背板：`None`（原生宿主没有 JS 形态可言）。
-    ///
-    /// COW 安全：`heap_make_mut` 的深拷贝会克隆字节 cell；此处旧 rep 恒非
-    /// HostStr（上面已早退），不触碰池引用计数。
     pub fn to_host_str(&mut self) -> Option<u32> {
         if let Some(idx) = self.host_str_handle() {
             return Some(idx);
@@ -1383,124 +1572,200 @@ impl Value {
         let bytes = self.as_str();
         let idx = crate::host_string::with_backing(|b| b.insert(bytes.as_bytes()))?;
         let inner = self.heap_make_mut();
-        inner.rep = InternalRep::HostStr(idx);
+        inner.set_rep(RepTag::HostStr, idx as u64);
         Some(idx)
     }
 
     // ── Accessors ──────────────────────────────────────────────
 
-    /// Get the string representation.
-    ///
-    /// If the string has not been materialized yet (lazy value), it is
-    /// auto-generated from the internal representation via `OnceCell`.
     pub fn as_str(&self) -> &str {
         if self.is_imm() {
             let n = self.imm();
-            let fresh = VPtr::new(ValueInner {
-                string: StringRep::with_boxed_str(format_int(n).into_boxed_str()),
-                rep: InternalRep::Int(n),
-                rc: Cell::new(1),
-            });
+            let s = format_int(n);
+            let fresh = VPtr::new(ValueInner::new_with_str(&s, RepTag::Int, n as u64));
             self.bits.set(fresh.0.as_ptr() as u64);
             std::mem::forget(fresh);
         }
         let inner = unsafe { self.heap_inner() };
-        let s = inner.string.bytes.get_or_init(|| {
-            match &inner.rep {
-                InternalRep::List(items) => {
+        if let Some(bytes) = inner.get_str_bytes() {
+            return unsafe { core::str::from_utf8_unchecked(bytes) };
+        }
+        unsafe {
+            match inner.rep_tag {
+                RepTag::List => {
+                    let items = inner.list_ref();
                     materialize_below(items.iter());
-                    serialize_list(items).into_boxed_str()
+                    let s = serialize_list(items);
+                    inner.init_str_bytes(s.as_bytes())
                 }
-                InternalRep::Dict(map) => {
+                RepTag::Dict => {
+                    let map = inner.dict_ref();
                     materialize_below(map.values());
-                    serialize_dict(map).into_boxed_str()
+                    let s = serialize_dict(map);
+                    inner.init_str_bytes(s.as_bytes())
                 }
-                InternalRep::Int(n) => format_int(*n).into_boxed_str(),
-                InternalRep::Big(b) => b.to_string().into_boxed_str(),
-                InternalRep::Float(n) => format_float(*n).into_boxed_str(),
-                InternalRep::Bool(b) => Box::<str>::from(if *b { "1" } else { "0" }),
-                InternalRep::HostStr(idx) => {
-                    let bytes = crate::host_string::with_backing(|b| b.to_bytes(*idx))
+                RepTag::Int => {
+                    let s = format_int(inner.rep_payload as i64);
+                    inner.init_str_bytes(s.as_bytes())
+                }
+                RepTag::Big => {
+                    let s = inner.big_ref().to_string();
+                    inner.init_str_bytes(s.as_bytes())
+                }
+                RepTag::Float => {
+                    let s = format_float(f64::from_bits(inner.rep_payload));
+                    inner.init_str_bytes(s.as_bytes())
+                }
+                RepTag::Bool => {
+                    let b = inner.rep_payload != 0;
+                    inner.init_str_bytes(if b { b"1" } else { b"0" })
+                }
+                RepTag::HostStr => {
+                    let idx = inner.rep_payload as u32;
+                    let bytes = crate::host_string::with_backing(|b| b.to_bytes(idx))
                         .unwrap_or_default();
-                    let s = unsafe { core::str::from_utf8_unchecked(&bytes) };
-                    Box::<str>::from(s)
+                    inner.init_str_bytes(&bytes)
                 }
-                InternalRep::Series(s) => {
-                    let items = series_values(s);
+                RepTag::Series => {
+                    let items = series_values(inner.series_ref());
                     materialize_below(items.iter());
-                    serialize_list(&items).into_boxed_str()
+                    let s = serialize_list(&items);
+                    inner.init_str_bytes(s.as_bytes())
                 }
-                InternalRep::Concat(c) => {
-                    let items = c.to_values();
+                RepTag::Concat => {
+                    let items = inner.concat_ref().to_values();
                     materialize_below(items.iter());
-                    serialize_list(&items).into_boxed_str()
+                    let s = serialize_list(&items);
+                    inner.init_str_bytes(s.as_bytes())
                 }
-                InternalRep::None => Box::<str>::from(""),
+                RepTag::None => inner.init_str_bytes(b""),
             }
-        });
-        s
+        }
     }
 
-    /// The string's length in characters (UTF-8 scalar values) — the D4
-    /// cached read.
-    ///
-    /// 命中 O(1)；未命中按 [`char_len_of`]（T7 SWAR）重算一次并缓存，
-    /// 计数落在本箱 `StringRep`（与字节同生命周期）。语义与既有口径
-    /// 逐位同值（`chars().count()` ≡ 字节数 − SWAR 连续字节数，合法
-    /// UTF-8 双射）；等价红线由 debug 构建的逐调用自检兜底（见
-    /// `d4_selfcheck`），探针与 fuzz 对 oracle 再对一层。
-    ///
-    /// 共享箱写缓存（`Cell`）的安全性：字节受 COW 保护，缓存是字节的
-    /// 纯函数——见 [`StringRep`] 文档。
     pub fn char_len(&self) -> usize {
         if self.is_imm() {
-            // 立即数渲染恒为 ASCII 十进制——字节长即字符长（顺带完成
-            // imm → 堆箱的一次性升级，与 as_str 同一状态机）。
             return self.as_str().len();
         }
         if self.is_unset() {
             return 0;
         }
-        let cached = unsafe { self.heap_inner() }.string.char_len.get();
-        if cached != CHAR_LEN_UNKNOWN {
-            d4_selfcheck(self, cached);
-            return cached;
+        let inner = unsafe { self.heap_inner() };
+        let tag = inner.str_tag.get();
+        if tag <= INLINE_STR_MAX as u8 {
+            let cached = inner.inline_cl.get();
+            if cached != INLINE_CL_UNKNOWN {
+                let n = cached as usize;
+                d4_selfcheck(self, n);
+                return n;
+            }
+            let s = unsafe {
+                core::str::from_utf8_unchecked(std::slice::from_raw_parts(
+                    inner.str_data.get().cast::<u8>(),
+                    tag as usize,
+                ))
+            };
+            let n = char_len_of(s);
+            inner.inline_cl.set(n as u8);
+            d4_selfcheck(self, n);
+            return n;
         }
-        let n = char_len_of(self.as_str());
-        unsafe { self.heap_inner() }.string.char_len.set(n);
+        if tag == STR_TAG_HEAP {
+            let h = unsafe { inner.heap_str_ptr() };
+            let cached = unsafe { (*h).char_len.get() };
+            if cached != CHAR_LEN_UNKNOWN {
+                d4_selfcheck(self, cached);
+                return cached;
+            }
+            let s = unsafe { core::str::from_utf8_unchecked(heap_str_as_bytes(h)) };
+            let n = char_len_of(s);
+            unsafe { (*h).char_len.set(n) };
+            d4_selfcheck(self, n);
+            return n;
+        }
+        // Uninit: materialize first, then store in whichever tier it landed on.
+        let s = self.as_str();
+        let n = char_len_of(s);
+        let new_tag = inner.str_tag.get();
+        if new_tag <= INLINE_STR_MAX as u8 {
+            inner.inline_cl.set(n as u8);
+        } else if new_tag == STR_TAG_HEAP {
+            unsafe { (*inner.heap_str_ptr()).char_len.set(n) };
+        }
         d4_selfcheck(self, n);
         n
     }
 
-    /// Append `text` to this value's string in place, and drop nothing
-    /// else: `false` when the value is anything but a plain string (an
-    /// integer, a list, …) or an immediate, and the caller must build the
-    /// new string some other way.  A value shared with other owners is
-    /// copied first, so the append never shows through to them (tclsh:
-    /// `Tcl_AppendToObj` on the variable's own object, a duplicate when
-    /// it is shared).  Appending in place is what keeps a loop of appends
-    /// linear: the variable's buffer grows instead of being rebuilt from
-    /// both halves on every call.
-    ///
-    /// D4：这是全仓唯一的**原地**字节改写入口（改写入口清点，见
-    /// StringRep 文档）——char_len 已知时增量维护（O(len(text))，与
-    /// extend 同阶；追加文本本就要过一遍），未知则保持惰性，不强算。
     pub(crate) fn append_str_in_place(&mut self, text: &str) -> bool {
         if self.is_imm() {
             return false;
         }
         let inner = self.heap_make_mut();
-        if !matches!(inner.rep, InternalRep::None) {
+        if inner.rep_tag != RepTag::None {
             return false;
         }
-        let old = inner.string.bytes.take().unwrap_or_else(|| Box::<str>::from(""));
-        let mut s = String::with_capacity(old.len() + text.len());
-        s.push_str(&old);
-        s.push_str(text);
-        let _ = inner.string.bytes.set(s.into_boxed_str());
-        let cl = inner.string.char_len.get();
-        if cl != CHAR_LEN_UNKNOWN {
-            inner.string.char_len.set(cl + char_len_of(text));
+        let tag = inner.str_tag.get();
+        let add = text.len();
+        if tag == STR_TAG_UNINIT {
+            unsafe {
+                let _ = inner.init_str_bytes(text.as_bytes());
+            }
+            return true;
+        }
+        if tag <= INLINE_STR_MAX as u8 {
+            let old_len = tag as usize;
+            let new_len = old_len + add;
+            if new_len <= INLINE_STR_MAX {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        text.as_ptr(),
+                        inner.str_data.get().cast::<u8>().add(old_len),
+                        add,
+                    );
+                }
+                inner.str_tag.set(new_len as u8);
+                let cl = inner.inline_cl.get();
+                if cl != INLINE_CL_UNKNOWN {
+                    inner.inline_cl.set(cl + char_len_of(text) as u8);
+                }
+                return true;
+            }
+            // Promote inline -> HeapStrBuf with growth room (amortized O(1)).
+            let old_cl = inner.inline_cl.get();
+            let cap = new_len.next_power_of_two().max(32);
+            let layout = heap_str_layout(cap);
+            unsafe {
+                let raw = std::alloc::alloc(layout);
+                if raw.is_null() {
+                    std::alloc::handle_alloc_error(layout);
+                }
+                let h = raw.cast::<HeapStrBuf>();
+                let new_cl = if old_cl != INLINE_CL_UNKNOWN {
+                    old_cl as usize + char_len_of(text)
+                } else {
+                    CHAR_LEN_UNKNOWN
+                };
+                std::ptr::write(
+                    h,
+                    HeapStrBuf {
+                        len: new_len,
+                        cap,
+                        char_len: Cell::new(new_cl),
+                    },
+                );
+                let dst = heap_str_data_ptr(h);
+                std::ptr::copy_nonoverlapping(inner.str_data.get().cast::<u8>(), dst, old_len);
+                std::ptr::copy_nonoverlapping(text.as_ptr(), dst.add(old_len), add);
+                inner.set_heap_str_ptr(h);
+                inner.str_tag.set(STR_TAG_HEAP);
+                inner.inline_cl.set(INLINE_CL_UNKNOWN);
+            }
+            return true;
+        }
+        // Already STR_TAG_HEAP
+        unsafe {
+            let h = heap_str_append(inner.heap_str_ptr(), text);
+            inner.set_heap_str_ptr(h);
         }
         true
     }
@@ -1528,150 +1793,116 @@ impl Value {
             return Some(self.imm());
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::Int(n) => Some(*n),
-            // D5：bignum 超出 i64 视为"非 i64 整数"——不物化字符串、不
-            // 走十进制重解析（精确视图走 `bignum::int_rep`/`as_big`）。
-            InternalRep::Big(_) => None,
-            // The cached bool rep's string is exactly "1"/"0" — the fast
-            // path every loop condition takes (Tcl_GetBooleanFromObj's
-            // numeric arm), not a from-scratch decimal parse.
-            InternalRep::Bool(b) => Some(*b as i64),
+        match inner.rep_tag {
+            RepTag::Int => Some(inner.rep_payload as i64),
+            RepTag::Big => None,
+            RepTag::Bool => Some((inner.rep_payload != 0) as i64),
             _ => self.as_int_from_string(),
         }
     }
 
-    /// The string-rep arm of [`Self::as_int`], outlined.
     #[inline(never)]
     fn as_int_from_string(&self) -> Option<i64> {
-        // One grammar for every caller (types::bignum::parse_int): an
-        // i64-range literal here, `None` for bignums (the wide re-parse is
-        // the caller's) and for everything that is not an integer.
         match crate::types::bignum::parse_int(self.to_str().trim())? {
             crate::types::bignum::IntRep::I64(i) => Some(i),
             crate::types::bignum::IntRep::Big(_) => None,
         }
     }
 
-    /// Try to get as float (numeric arms `#[inline]`, string arm outlined —
-    /// see [`Self::as_int`]).
     #[inline]
     pub fn as_float(&self) -> Option<f64> {
         if self.is_imm() {
             return Some(self.imm() as f64);
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::Float(n) => Some(*n),
-            InternalRep::Int(n) => Some(*n as f64),
-            // D5：bignum 的最近双精度值（round-to-even，tclsh 的
-            // bignum→double 路径同语义；超界给 ±Inf）。
-            InternalRep::Big(b) => Some(crate::types::bignum::to_f64(b)),
-            InternalRep::Bool(b) => Some(u8::from(*b) as f64),
+        match inner.rep_tag {
+            RepTag::Float => Some(f64::from_bits(inner.rep_payload)),
+            RepTag::Int => Some((inner.rep_payload as i64) as f64),
+            RepTag::Big => Some(crate::types::bignum::to_f64(unsafe { inner.big_ref() })),
+            RepTag::Bool => Some(u8::from(inner.rep_payload != 0) as f64),
             _ => self.as_float_from_string(),
         }
     }
 
-    /// The string-rep arm of [`Self::as_float`], outlined.
     #[inline(never)]
     fn as_float_from_string(&self) -> Option<f64> {
         let s = self.to_str();
         let s = s.trim();
-        // Tcl accepts Inf / -Inf / NaN (any case) as numeric strings.
         match s.to_ascii_lowercase().as_str() {
             "inf" | "infinity" => return Some(f64::INFINITY),
             "-inf" | "-infinity" => return Some(f64::NEG_INFINITY),
             "nan" => return Some(f64::NAN),
             _ => {}
         }
-        // The 9.1 number grammar: prefixed/wide integers coerce exactly
-        // (the digits of `0o777…` are not the decimal they look like);
-        // underscores in mantissa/fraction/exponent are separators
-        // (`"1_0.5" + 0` is 10.5). No invalid-octal arm — 9.1 has none.
         if let Some(f) = crate::types::bignum::parse_float_str(s) {
             return Some(f);
         }
         f64::from_str(s).ok()
     }
 
-    /// Float-rep-only read（C-float 守卫专用，§5「类型分派先于 opcode」）：
-    /// 只有缓存 rep 恰为 Float 才给值——字符串/整值/布尔一律 None，不
-    /// shimmer。JIT 的 `unbox_float` 守卫据此分派：Float rep 走 f64 内
-    /// 联快车道；`"1.5"`、整数、bignum 的全语义裁决留给 binary_op 宿主
-    /// 兜底（`"2"*"3"` 产 6 而非 6.0 的分界面就在这里）。
     pub fn as_float_rep(&self) -> Option<f64> {
         if self.is_imm() {
             return None;
         }
-        match &unsafe { self.heap_inner() }.rep {
-            InternalRep::Float(n) => Some(*n),
-            _ => None,
+        let inner = unsafe { self.heap_inner() };
+        if inner.rep_tag == RepTag::Float {
+            Some(f64::from_bits(inner.rep_payload))
+        } else {
+            None
         }
     }
 
-    /// Try to get as boolean
-    ///
-    /// Tcl rules (TclGetBooleanFromObj): any numeric value coerces by
-    /// zero-ness (2.5 → true, 0x10 → true, 00 → false); otherwise the
-    /// string must be an unambiguous prefix of true/false/yes/no/on/off
-    /// (`t`, `ye`, `of` are valid; `o` alone is ambiguous → None).
     pub fn as_bool(&self) -> Option<bool> {
         if self.is_imm() {
             return Some(self.imm() != 0);
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::Bool(b) => Some(*b),
-            _ => {
-                if let Some(i) = self.as_int() {
-                    return Some(i != 0);
-                }
-                if let Some(f) = self.as_float() {
-                    return if f.is_nan() { None } else { Some(f != 0.0) };
-                }
-                let s = self.to_str();
-                let s = s.trim();
-                if s.is_empty() {
-                    return None;
-                }
-                let lower = s.to_ascii_lowercase();
-                let mut candidates = ["true", "false", "yes", "no", "on", "off"]
-                    .iter()
-                    .filter(|word| word.starts_with(lower.as_str()));
-                let first = *candidates.next()?;
-                if candidates.next().is_some() {
-                    return None; // ambiguous prefix ("o")
-                }
-                Some(matches!(first, "true" | "yes" | "on"))
-            }
+        if inner.rep_tag == RepTag::Bool {
+            return Some(inner.rep_payload != 0);
         }
+        if let Some(i) = self.as_int() {
+            return Some(i != 0);
+        }
+        if let Some(f) = self.as_float() {
+            return if f.is_nan() { None } else { Some(f != 0.0) };
+        }
+        let s = self.to_str();
+        let s = s.trim();
+        if s.is_empty() {
+            return None;
+        }
+        let lower = s.to_ascii_lowercase();
+        let mut candidates = ["true", "false", "yes", "no", "on", "off"]
+            .iter()
+            .filter(|word| word.starts_with(lower.as_str()));
+        let first = *candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        Some(matches!(first, "true" | "yes" | "on"))
     }
 
-    /// Get the cached list if available, or parse from string.
-    ///
-    /// Returns a freshly parsed `Vec<Value>` — callers that need to
-    /// mutate should use the `_mut` helpers instead.
     pub fn as_list(&self) -> Option<Vec<Value>> {
         if self.is_imm() {
-            // An immediate's rendering is its list form ("5" -> {5}) —
-            // the same string-parse the old Int-rep `_` arm took.
             let s = self.as_str();
             return parse_list(s);
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::List(items) => Some((**items).clone()),
-            InternalRep::Dict(map) => {
+        match inner.rep_tag {
+            RepTag::List => Some(unsafe { inner.list_ref() }.clone()),
+            RepTag::Dict => {
+                let map = unsafe { inner.dict_ref() };
                 Some(map.iter().flat_map(|(k, v)| [Value::from_str(k), v.clone()]).collect())
             }
-            InternalRep::Series(s) => {
+            RepTag::Series => {
+                let s = unsafe { inner.series_ref() };
                 if s.len >= 0 && s.len <= SERIES_MATERIALIZE_MAX {
                     Some(series_values(s))
                 } else {
                     None
                 }
             }
-            InternalRep::Concat(c) => Some(c.to_values()),
+            RepTag::Concat => Some(unsafe { inner.concat_ref() }.to_values()),
             _ => {
                 let s = self.to_str();
                 parse_list(&s)
@@ -1679,20 +1910,20 @@ impl Value {
         }
     }
 
-    /// Like `as_list()`, but malformed list strings yield Tcl's parse
-    /// error (message + `::errorCode`) instead of `None`.
     pub fn as_list_strict(&self) -> std::result::Result<Vec<Value>, ListParseError> {
         if self.is_imm() {
             let s = self.as_str();
             return parse_list_full(s);
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::List(items) => Ok((**items).clone()),
-            InternalRep::Dict(map) => {
+        match inner.rep_tag {
+            RepTag::List => Ok(unsafe { inner.list_ref() }.clone()),
+            RepTag::Dict => {
+                let map = unsafe { inner.dict_ref() };
                 Ok(map.iter().flat_map(|(k, v)| [Value::from_str(k), v.clone()]).collect())
             }
-            InternalRep::Series(s) => {
+            RepTag::Series => {
+                let s = unsafe { inner.series_ref() };
                 if s.len >= 0 && s.len <= SERIES_MATERIALIZE_MAX {
                     Ok(series_values(s))
                 } else {
@@ -1702,7 +1933,7 @@ impl Value {
                     })
                 }
             }
-            InternalRep::Concat(c) => Ok(c.to_values()),
+            RepTag::Concat => Ok(unsafe { inner.concat_ref() }.to_values()),
             _ => {
                 let s = self.to_str();
                 parse_list_full(&s)
@@ -1710,75 +1941,54 @@ impl Value {
         }
     }
 
-    /// Get a reference to the dict's DictMap if the internal rep is Dict.
-    /// Zero-copy — does not clone.
     pub fn as_dict_ref(&self) -> Option<&DictMap> {
         if self.is_imm() {
             return None;
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::Dict(map) => Some(map),
-            _ => None,
+        if inner.rep_tag == RepTag::Dict {
+            Some(unsafe { inner.dict_ref() })
+        } else {
+            None
         }
     }
 
-    /// Get a mutable reference to the dict's DictMap (COW).
     pub fn as_dict_mut(&mut self) -> Option<&mut DictMap> {
         if self.is_imm() {
             return None;
         }
-        if !matches!(unsafe { self.heap_inner() }.rep, InternalRep::Dict(_)) {
+        if unsafe { self.heap_inner() }.rep_tag != RepTag::Dict {
             return None;
         }
         let inner = self.heap_make_mut();
-        inner.string = StringRep::new(); // invalidate string（D4：计数随字节一起作废）
-        match &mut inner.rep {
-            InternalRep::Dict(map) => Some(map),
-            _ => None,
-        }
+        inner.invalidate_str();
+        Some(unsafe { inner.dict_mut() })
     }
 
-    /// Get a mutable reference to the list items (COW) — the
-    /// `as_dict_mut` mirror for lists.  In-place when this handle is
-    /// the value's sole owner (the interpreter's mutation fast path
-    /// takes the variable out of its slot first, tclsh's refcnt==1
-    /// mutation); otherwise the `ValueInner` is cloned once.
     pub fn as_list_mut(&mut self) -> Option<&mut Vec<Value>> {
         if self.is_imm() {
             return None;
         }
-        if !matches!(unsafe { self.heap_inner() }.rep, InternalRep::List(_)) {
+        if unsafe { self.heap_inner() }.rep_tag != RepTag::List {
             return None;
         }
         let inner = self.heap_make_mut();
-        inner.string = StringRep::new(); // invalidate string（D4：计数随字节一起作废）
-        match &mut inner.rep {
-            InternalRep::List(items) => Some(items),
-            _ => None,
-        }
+        inner.invalidate_str();
+        Some(unsafe { inner.list_mut() })
     }
 
-    /// Overwrite the integer rep in place (COW) — the `incr` fast path,
-    /// tclsh's TclIncrObj on a refcnt==1 object: no allocation, and the
-    /// cached string rendering is dropped instead of eagerly rebuilt.
     pub fn set_int_rep(&mut self, n: i64) {
         if self.is_imm() {
-            // Immediate ints retag in place — no allocation, no refcount.
             if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&n) {
                 self.set_imm(n);
                 return;
             }
-            // 超出 i63 imm 域的结果（如 2^62-1 + 5）没有堆箱可复用：
-            // 整值换新（from_int 落回堆装箱）。不能落入 heap_make_mut——
-            // 那会把 imm 位型当 *mut ValueInner 解引用（f004649 的
-            // 未对齐崩溃根因）。
             *self = Value::from_int(n);
             return;
         }
         let inner = self.heap_make_mut();
-        inner.rep = InternalRep::Int(n);
-        inner.string = StringRep::new(); // invalidate string（D4：计数随字节一起作废）
+        inner.set_rep(RepTag::Int, n as u64);
+        inner.invalidate_str();
     }
 
     /// Do both handles point at the same `ValueInner` allocation?
@@ -1829,9 +2039,10 @@ impl Value {
             return Some(map);
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::Dict(map) => Some((**map).clone()),
-            InternalRep::List(items) => {
+        match inner.rep_tag {
+            RepTag::Dict => Some(unsafe { inner.dict_ref() }.clone()),
+            RepTag::List => {
+                let items = unsafe { inner.list_ref() };
                 if items.len() % 2 != 0 { return None; }
                 let mut map = DictMap::ordered_with_capacity(items.len() / 2);
                 for c in items.chunks(2) {
@@ -1859,9 +2070,10 @@ impl Value {
             return None;
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::Dict(map) => Some(std::borrow::Cow::Borrowed(map)),
-            InternalRep::List(items) => {
+        match inner.rep_tag {
+            RepTag::Dict => Some(std::borrow::Cow::Borrowed(unsafe { inner.dict_ref() })),
+            RepTag::List => {
+                let items = unsafe { inner.list_ref() };
                 if items.len() % 2 != 0 { return None; }
                 let mut map = DictMap::ordered_with_capacity(items.len() / 2);
                 for c in items.chunks(2) {
@@ -1888,17 +2100,15 @@ impl Value {
             return false;
         }
         let inner = unsafe { self.heap_inner() };
-        if let Some(bytes) = inner.string.bytes.get() {
+        if let Some(bytes) = inner.get_str_bytes() {
             bytes.is_empty()
         } else {
-            match &inner.rep {
-                InternalRep::List(items) => items.is_empty(),
-                InternalRep::Dict(map) => map.is_empty(),
-                InternalRep::None => true,
-                // JsOnly 态：免物化问池（合法串的字节空 ⇔ 宿主形态空）。
-                // `if $x` 等 is_true 兜底路径依赖空串为假。
-                InternalRep::HostStr(idx) => crate::host_string::with_backing(
-                    |b| b.is_empty(*idx),
+            match inner.rep_tag {
+                RepTag::List => unsafe { inner.list_ref() }.is_empty(),
+                RepTag::Dict => unsafe { inner.dict_ref() }.is_empty(),
+                RepTag::None => true,
+                RepTag::HostStr => crate::host_string::with_backing(
+                    |b| b.is_empty(inner.rep_payload as u32),
                 )
                 .unwrap_or(true),
                 _ => false,
@@ -1961,32 +2171,25 @@ impl Value {
             return "int";
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::None => "string",
-            // 宿主串就是 string rep 的宿主原生形态——对外类型名不变。
-            InternalRep::HostStr(_) => "string",
-            InternalRep::Int(_) | InternalRep::Big(_) => "int",
-            InternalRep::Float(_) => "float",
-            InternalRep::Bool(_) => "bool",
-            InternalRep::List(_) => "list",
-            InternalRep::Dict(_) => "dict",
-            InternalRep::Series(_) => "list",
-            InternalRep::Concat(_) => "list",
+        match inner.rep_tag {
+            RepTag::None | RepTag::HostStr => "string",
+            RepTag::Int | RepTag::Big => "int",
+            RepTag::Float => "float",
+            RepTag::Bool => "bool",
+            RepTag::List | RepTag::Series | RepTag::Concat => "list",
+            RepTag::Dict => "dict",
         }
     }
 
-    /// Borrow the list **only** if the internal rep is already `List`.
-    ///
-    /// Unlike `as_list()` this never parses a string into a list,
-    /// mirroring the semantics of `as_dict_ref()`.
     pub fn as_list_ref(&self) -> Option<&[Value]> {
         if self.is_imm() {
             return None;
         }
         let inner = unsafe { self.heap_inner() };
-        match &inner.rep {
-            InternalRep::List(items) => Some(items.as_slice()),
-            _ => None,
+        if inner.rep_tag == RepTag::List {
+            Some(unsafe { inner.list_ref() }.as_slice())
+        } else {
+            None
         }
     }
 
@@ -2106,12 +2309,12 @@ fn pending_frame(v: &Value) -> Option<Frame<'_>> {
         return None;
     }
     let inner = unsafe { v.heap_inner() };
-    if inner.string.bytes.get().is_some() {
+    if inner.has_str() {
         return None;
     }
-    match &inner.rep {
-        InternalRep::List(items) => Some(Frame { owner: v, kids: Kids::List(items.iter()) }),
-        InternalRep::Dict(map) => Some(Frame { owner: v, kids: Kids::Dict(map.values()) }),
+    match inner.rep_tag {
+        RepTag::List => Some(Frame { owner: v, kids: Kids::List(unsafe { inner.list_ref() }.iter()) }),
+        RepTag::Dict => Some(Frame { owner: v, kids: Kids::Dict(unsafe { inner.dict_ref() }.values()) }),
         _ => None,
     }
 }
@@ -2801,130 +3004,43 @@ mod tests {
     #[test]
     fn test_layout_sizes() {
         use std::mem::{align_of, size_of};
-        eprintln!("=== CURRENT LAYOUT (64-bit) ===");
-        eprintln!("Value           : size={} align={}", size_of::<Value>(), align_of::<Value>());
-        eprintln!("ValueInner      : size={} align={}", size_of::<ValueInner>(), align_of::<ValueInner>());
-        eprintln!("  StringRep     : size={} align={}", size_of::<StringRep>(), align_of::<StringRep>());
-        eprintln!("    SmallVec<23>: size={} align={}", size_of::<SmallVec<[u8; 23]>>(), align_of::<SmallVec<[u8; 23]>>());
-        eprintln!("    OnceCell<SV>: size={} align={}", size_of::<OnceCell<SmallVec<[u8; 23]>>>(), align_of::<OnceCell<SmallVec<[u8; 23]>>>());
-        eprintln!("    char_len    : size={} align={}", size_of::<Cell<usize>>(), align_of::<Cell<usize>>());
-        eprintln!("  InternalRep   : size={} align={}", size_of::<InternalRep>(), align_of::<InternalRep>());
-        eprintln!("    DictMap     : size={} align={}", size_of::<DictMap>(), align_of::<DictMap>());
-        eprintln!("    FastIndexMap: size={} align={}", size_of::<FastIndexMap>(), align_of::<FastIndexMap>());
-        eprintln!("    FastHashMap : size={} align={}", size_of::<FastHashMap>(), align_of::<FastHashMap>());
-        eprintln!("    SeriesRep   : size={} align={}", size_of::<SeriesRep>(), align_of::<SeriesRep>());
-        eprintln!("    Vec<Value>  : size={} align={}", size_of::<Vec<Value>>(), align_of::<Vec<Value>>());
-        eprintln!("    Rc<BigInt>  : size={} align={}", size_of::<Rc<BigInt>>(), align_of::<Rc<BigInt>>());
-        eprintln!("    Rc<Concat>  : size={} align={}", size_of::<Rc<ConcatRep>>(), align_of::<Rc<ConcatRep>>());
-        eprintln!("  rc Cell<usize>: size={} align={}", size_of::<Cell<usize>>(), align_of::<Cell<usize>>());
+        assert_eq!(size_of::<Value>(), 8);
+        assert_eq!(size_of::<ValueInner>(), 32);
+        assert_eq!(align_of::<ValueInner>(), 8);
+        assert_eq!(size_of::<HeapStrBuf>(), 24);
+        eprintln!(
+            "DELTA-32: Value={}B ValueInner={}B(align={}) HeapStrBuf={}B",
+            size_of::<Value>(),
+            size_of::<ValueInner>(),
+            align_of::<ValueInner>(),
+            size_of::<HeapStrBuf>()
+        );
+    }
 
-        // Candidate Alpha (32B): single enum, no bytes cache
-        #[allow(dead_code)]
-        enum RepAlpha {
-            Int(i64),
-            Float(f64),
-            Bool(bool),
-            Str(Box<str>),
-            List(Box<Vec<Value>>),
-            Dict(Box<DictMap>),
-            Series(Box<SeriesRep>),
-            Big(Rc<BigInt>),
-            Concat(Rc<ConcatRep>),
-            HostStr(u32),
-            None,
-        }
-        #[allow(dead_code)]
-        struct InnerAlpha {
-            rc: Cell<usize>,
-            rep: RepAlpha,
-        }
-        // Alpha with u32 rc + SmallStr(16B) or Box<str>+char_len?
-        #[allow(dead_code)]
-        struct InnerAlphaU32 {
-            rc: Cell<u32>,
-            rep: RepAlpha,
-        }
-        // Candidate Beta (40B): Alpha + IntStr(i64, OnceCell<Box<str>>)
-        #[allow(dead_code)]
-        enum RepBeta {
-            Int(i64),
-            IntStr(i64, OnceCell<Box<str>>),
-            Float(f64),
-            Bool(bool),
-            Str(Box<str>),
-            List(Box<Vec<Value>>),
-            Dict(Box<DictMap>),
-            Series(Box<SeriesRep>),
-            Big(Rc<BigInt>),
-            Concat(Rc<ConcatRep>),
-            HostStr(u32),
-            None,
-        }
-        #[allow(dead_code)]
-        struct InnerBeta {
-            rc: Cell<usize>,
-            rep: RepBeta,
-        }
-        // Candidate Gamma (48B Tcl_Obj clone):
-        // bytes: Cell<*mut u8> (8B) + len: Cell<usize> (8B) + rep(16B) + rc(8B) + char_len(8B) = 48B!
-        // Or bytes: OnceCell<Box<str>> (16B!) + rep(16B) + rc(8B) + char_len(8B) = 48B!
-        #[allow(dead_code)]
-        enum RepGamma {
-            None,
-            Int(i64),
-            Float(f64),
-            Bool(bool),
-            List(Box<Vec<Value>>),
-            Dict(Box<DictMap>),
-            Series(Box<SeriesRep>),
-            Big(Rc<BigInt>),
-            Concat(Rc<ConcatRep>),
-            HostStr(u32),
-        }
-        #[allow(dead_code)]
-        struct InnerGammaBoxStr {
-            bytes: OnceCell<Box<str>>,
-            rep: RepGamma,
-            rc: Cell<usize>,
-            char_len: Cell<usize>,
-        }
-        #[allow(dead_code)]
-        struct InnerGammaU32 {
-            bytes: OnceCell<Box<str>>,
-            rep: RepGamma,
-            rc: Cell<u32>,
-            char_len: Cell<u32>,
-        }
-        // Candidate Gamma-Inline (48B with inline short str up to 15B or 23B?)
-        // Wait: if bytes is String (24B) or raw ptr+len+cap, check sizes:
-        #[allow(dead_code)]
-        struct InnerGammaSmall15 {
-            // 16B compact inline-or-heap string?
-            // If tag is inside flags/len: 16B bytes + 16B rep + 8B rc + 8B char_len = 48B
-            bytes_word0: Cell<u64>,
-            bytes_word1: Cell<u64>,
-            rep: RepGamma,
-            rc: Cell<u32>,
-            char_len: Cell<u32>,
-        }
-        #[allow(dead_code)]
-        struct InnerGammaNoCharLen {
-            bytes: OnceCell<Box<str>>,
-            rep: RepGamma,
-            rc: Cell<usize>,
-        }
-        eprintln!("=== CANDIDATES (64-bit) ===");
-        eprintln!("RepAlpha          : size={} align={}", size_of::<RepAlpha>(), align_of::<RepAlpha>());
-        eprintln!("InnerAlpha        : size={} align={}", size_of::<InnerAlpha>(), align_of::<InnerAlpha>());
-        eprintln!("InnerAlphaU32     : size={} align={}", size_of::<InnerAlphaU32>(), align_of::<InnerAlphaU32>());
-        eprintln!("RepBeta           : size={} align={}", size_of::<RepBeta>(), align_of::<RepBeta>());
-        eprintln!("InnerBeta         : size={} align={}", size_of::<InnerBeta>(), align_of::<InnerBeta>());
-        eprintln!("RepGamma          : size={} align={}", size_of::<RepGamma>(), align_of::<RepGamma>());
-        eprintln!("OnceCell<Box<str>>: size={} align={}", size_of::<OnceCell<Box<str>>>(), align_of::<OnceCell<Box<str>>>());
-        eprintln!("InnerGammaBoxStr  : size={} align={}", size_of::<InnerGammaBoxStr>(), align_of::<InnerGammaBoxStr>());
-        eprintln!("InnerGammaU32     : size={} align={}", size_of::<InnerGammaU32>(), align_of::<InnerGammaU32>());
-        eprintln!("InnerGammaSmall15 : size={} align={}", size_of::<InnerGammaSmall15>(), align_of::<InnerGammaSmall15>());
-        eprintln!("InnerGammaNoCL    : size={} align={}", size_of::<InnerGammaNoCharLen>(), align_of::<InnerGammaNoCharLen>());
+    #[test]
+    fn test_delta32_inline_heap_append_and_charlen() {
+        // Inline boundary (0..=16) and heap promotion (>16)
+        let mut v = Value::from_str("hello");
+        assert_eq!(v.char_len(), 5);
+        assert!(v.append_str_in_place(" world!")); // 12B, stays inline
+        assert_eq!(v.as_str(), "hello world!");
+        assert_eq!(v.char_len(), 12);
+        assert!(v.append_str_in_place("1234")); // 16B exact boundary, stays inline
+        assert_eq!(v.as_str(), "hello world!1234");
+        assert_eq!(v.char_len(), 16);
+        let shared = v.clone(); // COW test across promotion
+        assert!(v.append_str_in_place("567890")); // 22B -> promotes to HeapStrBuf
+        assert_eq!(v.as_str(), "hello world!1234567890");
+        assert_eq!(v.char_len(), 22);
+        assert_eq!(shared.as_str(), "hello world!1234");
+        assert_eq!(shared.char_len(), 16);
+
+        // Multi-byte UTF-8 inline & heap
+        let mut u = Value::from_str("你好世界"); // 12B, 4 chars
+        assert_eq!(u.char_len(), 4);
+        assert!(u.append_str_in_place("测试字符")); // 24B, 8 chars -> HeapStrBuf
+        assert_eq!(u.char_len(), 8);
+        assert_eq!(u.as_str(), "你好世界测试字符");
     }
 
     #[test]

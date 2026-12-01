@@ -2277,7 +2277,10 @@ fn dispatch_ensemble_resolved(
             }
             return interp.dispatch_values(&call);
         }
-        return super::super::vm_exec::dispatch_dynamic(interp, &call);
+        // trace 在席路径统一经 ens_step_dispatch（置位 step_frame_override =
+        // 改写形文本，供 errframe 专帧 `(enter/leave trace on "::ue a")` 使用，
+        // 不可绕过直呼 dispatch_dynamic）。
+        return ens_step_dispatch(interp, &call);
     }
 
     match ens_resolve(interp, def, sub) {

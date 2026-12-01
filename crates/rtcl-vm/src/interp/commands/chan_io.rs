@@ -1089,9 +1089,23 @@ fn handler_script(prefix: &[String], args: &[&str]) -> String {
 }
 
 /// Invoke a reflected/transform handler method. Errors propagate exactly as
-/// the handler raised them (tclsh: handler failures surface verbatim).
+/// the handler raised them (tclsh: handler failures surface verbatim)，但
+/// errorInfo 在回调调用帧与触发命令帧之间落专帧
+/// `(chan handler subcommand "<sub>")`（errframe 批 2026-12-01，oracle
+/// 9.1 逐字节钉形 f4b/f4e——read/write/finalize/initialize 全方法面同
+/// 形；watch 臂全吞由调用点既有语义保持，帧无从观察）。errorCode 不装
+/// （= handler 自留）。
 fn invoke_handler(interp: &mut Interp, prefix: &[String], args: &[&str]) -> Result<Value> {
-    interp.eval(&handler_script(prefix, args))
+    let r = interp.eval(&handler_script(prefix, args));
+    if let Err(e) = r {
+        if interp.err_is_error(&e) {
+            let sub = args.first().copied().unwrap_or("");
+            interp.err_exit_frame_raw(&format!("chan handler subcommand \"{}\"", sub));
+        }
+        Err(e)
+    } else {
+        r
+    }
 }
 
 // ── reflected 就绪事件层（task/reflected：watch 协议 + postevent 同步派发）

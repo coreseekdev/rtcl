@@ -4067,7 +4067,18 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// bracketing `eval_command` provides.  D-39① ensstep 批起 ensemble 分派
 /// 面共用（用户 ensemble 的改写形步事件括号 = 本函数）。
 pub(crate) fn dispatch_dynamic(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let step = interp.exec_step_begin(args)?;
+    // errframe 批：改写形窗（ens_step_dispatch 置位）只属**本次**分派
+    // 的专帧——入口即取、不回填：被派发命令动态范围内的更深分派
+    // （proc 体命令等）各自取自己的源码片段（oracle f2g B 臂钉形：
+    // 体命令帧 = 体源码，非改写形文本）。
+    let own_frame = interp.step_frame_override.take();
+    let step = match interp.exec_step_begin(args, own_frame.as_deref()) {
+        Ok(s) => s,
+        Err(e) => {
+            interp.step_frame_override = None;
+            return Err(e);
+        }
+    };
     let r = interp.dispatch_values(args);
     let r = match &step {
         Some(ctx) => match &r {

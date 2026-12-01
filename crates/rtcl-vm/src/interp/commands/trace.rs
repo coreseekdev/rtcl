@@ -346,6 +346,7 @@ impl Interp {
         cmdtext: &str,
         op: &str,
         extra: &[&str],
+        frame_text: Option<&str>,
     ) -> Result<Option<String>> {
         let records: Vec<(u64, String)> = match self.exec_traces.get(key) {
             Some(v) => v
@@ -358,6 +359,31 @@ impl Interp {
         let q = |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
         let chaining = op == "leave" || op == "leavestep";
         let mut extra: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
+        // 专帧族文本（errframe 批 2026-12-01，oracle 9.1 钉形）：
+        // `(enter trace on "<源文本>")` / `(leave trace on "<源文本>")`
+        // ——帧文本 = 被追踪命令的**源码片段**（`g $v`，非替换后的
+        // `g 5`——f2c 钉形；ensstep 改写形由调用方传改写形文本），
+        // op 名只取 enter/leave 两形（enterstep→enter、leavestep→
+        // leave，oracle f2b/f2d 钉形）。
+        let frame_owned: String = match frame_text {
+            Some(t) => t.to_string(),
+            None => {
+                // 改写形分派窗覆写（ens_step_dispatch 置位）优先，其余
+                // = 命令源码片段。
+                match self.step_frame_override.clone() {
+                    Some(ov) => ov,
+                    None => self.cur_cmd_text.slice(&self.cur_source).to_string(),
+                }
+            }
+        };
+        let frame_text = frame_owned.as_str();
+        let frame_op = if op == "enterstep" {
+            "enter"
+        } else if op == "leavestep" {
+            "leave"
+        } else {
+            op
+        };
         // exec trace 触发序（2026-11-05 文件模式实测矩阵）：enter/
         // enterstep = 最新先（B A），leave/leavestep = 注册序最旧先
         // （A B——trace-34.2 自洽所需，bar 先跑才能摘掉 soom）。与
@@ -387,27 +413,72 @@ impl Interp {
             cmd.push(' ');
             cmd.push_str(op);
             self.exec_step_running += 1;
-            let r = self.eval_isolated(&cmd);
+            // errframe 批：handler 报错的 errorInfo 面按 oracle 形补齐。
+            // 旧形 eval_isolated 把 handler 自身链整体丢弃——错误直挂
+            // 被追踪命令帧（ensstep 归档④）。oracle 形（f2b/f2c/f2d
+            // 钉形）＝ handler 报错是一次**全新错误**：errorInfo 换成
+            // handler 自身链（msg + while executing + procedure 帧 +
+            // 回调调用帧），随后落专帧 `(enter/leave trace on …)`，
+            // 再由外层归属机制按 fresh 抑制恰好一帧补齐：
+            // - enter/enterstep/leavestep：被追踪命令的站点帧
+            //   （`while executing "<cmd>"`）被抑制，proc 出口帧
+            //   `(procedure …)` 与调用方帧 `invoked from within …`
+            //   照常（oracle 同序）；
+            // - enter/leave（入口/出口 fire）：调用方帧一并抑制——
+            //   链止于专帧（oracle f2b enter 臂 / f2d leave 臂）；
+            // - leave-after-error：被追踪命令自身的旧链整链**置换**
+            //   （fresh 错误语义，oracle f2d 臂一）。
+            let saved_info = self.err_info.take();
+            let saved_fresh = std::mem::take(&mut self.err_fresh);
+            let saved_subst = std::mem::take(&mut self.err_from_subst);
+            let saved_pending = self.err_pending_top.take();
+            let saved_chain = std::mem::take(&mut self.err_pending_chain);
+            let r = self.eval(&cmd);
+            self.err_from_subst = saved_subst;
+            self.err_pending_top = saved_pending;
+            self.err_pending_chain = saved_chain;
             self.exec_step_running -= 1;
-            match r {
-                Err(e) => return Err(e),
-                // D-39 精化项（2026-11-29 oracle 钉形）：leave/leavestep
-                // 回调的正常返回**链式进位**——成为序列中下一个回调的
-                // `result` 实参（同键注册序批内 + 跨键批间皆然）；code
-                // 实参不变；被追踪命令自身的终结果不替换（`[foo]` 仍是
-                // 原结果）。enter/enterstep 的返回照旧丢弃。
-                Ok(v) if chaining && !extra.is_empty() => {
+            let ok_val = match r {
+                Err(e) => {
+                    // 错误臂：不回填旧链（置换），补专帧 + fresh 抑制旗。
+                    self.err_exit_frame_raw(&format!(
+                        "{} trace on \"{}\"",
+                        frame_op, frame_text
+                    ));
+                    self.err_fresh = true;
+                    return Err(e);
+                }
+                // 成功臂：side-eval 不污染外层 errorInfo 态（旧形
+                // eval_isolated 同款隔离）。
+                Ok(v) => {
+                    self.err_info = saved_info;
+                    self.err_fresh = saved_fresh;
+                    Some(v)
+                }
+            };
+            // D-39 精化项（2026-11-29 oracle 钉形）：leave/leavestep
+            // 回调的正常返回**链式进位**——成为序列中下一个回调的
+            // `result` 实参（同键注册序批内 + 跨键批间皆然）；code
+            // 实参不变；被追踪命令自身的终结果不替换（`[foo]` 仍是
+            // 原结果）。enter/enterstep 的返回照旧丢弃。
+            if chaining && !extra.is_empty() {
+                if let Some(v) = ok_val {
                     extra[1] = v.as_str().to_string();
                 }
-                Ok(_) => {}
             }
         }
         Ok(if chaining { extra.into_iter().nth(1) } else { None })
     }
 
     /// Fire the `enter` execution traces for `key`; the callback's error
-    /// replaces the command's own invocation (trace-40.1).
-    pub(crate) fn exec_fire_enter(&mut self, key: &str, cmdtext: &str) -> Result<()> {
+    /// replaces the command's own invocation (trace-40.1).  `frame_text`：
+    /// 专帧文本（None = 命令源码片段）。
+    pub(crate) fn exec_fire_enter(
+        &mut self,
+        key: &str,
+        cmdtext: &str,
+        frame_text: Option<&str>,
+    ) -> Result<()> {
         if self.exec_step_running > 0 || self.exec_traces.is_empty() {
             return Ok(());
         }
@@ -415,7 +486,8 @@ impl Interp {
             Some(v) => v.iter().map(|t| t.id).collect(),
             None => return Ok(()),
         };
-        self.exec_fire_ids(key, &ids, cmdtext, "enter", &[]).map(|_| ())
+        self.exec_fire_ids(key, &ids, cmdtext, "enter", &[], frame_text)
+            .map(|_| ())
     }
 
     /// Fire the `leave` execution traces for `key`; a handler error
@@ -426,6 +498,7 @@ impl Interp {
         cmdtext: &str,
         code: &str,
         result: &str,
+        frame_text: Option<&str>,
     ) -> Result<()> {
         if self.exec_step_running > 0 || self.exec_traces.is_empty() {
             return Ok(());
@@ -437,7 +510,7 @@ impl Interp {
         // Chaining happens inside the batch; the command's own outcome is
         // NOT replaced (tclsh 9.1: `[foo]` keeps the original result even
         // when a leave callback returns one).
-        self.exec_fire_ids(key, &ids, cmdtext, "leave", &[code, result])
+        self.exec_fire_ids(key, &ids, cmdtext, "leave", &[code, result], frame_text)
             .map(|_| ())
     }
 
@@ -447,7 +520,11 @@ impl Interp {
     /// too, D-39④) and fire enterstep.  Handler errors propagate and
     /// replace the command (D-39③).  `None` when nothing can fire — no
     /// step bookkeeping needed.
-    pub(crate) fn exec_step_begin(&mut self, args: &[Value]) -> Result<Option<ExecStepCtx>> {
+    pub(crate) fn exec_step_begin(
+        &mut self,
+        args: &[Value],
+        frame_text: Option<&str>,
+    ) -> Result<Option<ExecStepCtx>> {
         if self.exec_step_running > 0 || self.exec_traces.is_empty() {
             return Ok(None);
         }
@@ -455,6 +532,20 @@ impl Interp {
             return Ok(None);
         }
         let cmdtext = Value::from_list(args).as_str().to_string();
+        // 专帧文本（errframe 批）：改写形 fire 由调用方传入改写形文本，
+        // 原词形 fire 缺省取命令源码片段（改写形分派窗覆写优先）。
+        let mut frame_owned;
+        let ft = match frame_text {
+            Some(t) => t,
+            None => match &self.step_frame_override {
+                Some(ov) => ov.as_str(),
+                None => {
+                    frame_owned = self.cur_cmd_text.slice(&self.cur_source).to_string();
+                    &frame_owned
+                }
+            },
+        }
+        .to_string();
         let mut steps: Vec<(String, Vec<u64>)> = Vec::new();
         for key in &self.exec_step_stack {
             // 同键去重（traceev 批 2026-11-30，oracle 钉形 p10/p11/p15）：
@@ -476,9 +567,13 @@ impl Interp {
             return Ok(None);
         }
         for (key, ids) in &steps {
-            self.exec_fire_ids(key, ids, &cmdtext, "enterstep", &[])?;
+            self.exec_fire_ids(key, ids, &cmdtext, "enterstep", &[], Some(&ft))?;
         }
-        Ok(Some(ExecStepCtx { steps, cmdtext }))
+        Ok(Some(ExecStepCtx {
+            steps,
+            cmdtext,
+            frame_text: ft,
+        }))
     }
 
     /// Leavestep half: fire each snapshot's records that are *still
@@ -502,7 +597,14 @@ impl Interp {
         let mut chained: Option<String> = None;
         for (key, ids) in ctx.steps.iter().rev() {
             let res: &str = chained.as_deref().unwrap_or(result);
-            chained = self.exec_fire_ids(key, ids, &ctx.cmdtext, "leavestep", &[code, res])?;
+            chained = self.exec_fire_ids(
+                key,
+                ids,
+                &ctx.cmdtext,
+                "leavestep",
+                &[code, res],
+                Some(&ctx.frame_text),
+            )?;
         }
         Ok(())
     }

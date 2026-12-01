@@ -889,8 +889,8 @@ impl Interp {
                         _ => None,
                     };
                     if let Some((code, res)) = pair {
-                        if let Err(le) =
-                            self.exec_fire_leave(exec_key, exec_cmdtext, code, &res)
+                        if let Err(le) = self
+                            .exec_fire_leave(exec_key, exec_cmdtext, code, &res, None)
                         {
                             return Err(le);
                         }
@@ -1098,7 +1098,7 @@ impl Interp {
         let exec_key = super::commands::proc::resolve_command_key(self, proc_name)
             .unwrap_or_else(|| proc_name.to_string());
         let exec_cmdtext = Value::from_list(args).as_str().to_string();
-        self.exec_fire_enter(&exec_key, &exec_cmdtext)?;
+        self.exec_fire_enter(&exec_key, &exec_cmdtext, None)?;
         self.exec_step_stack.push(exec_key.clone());
         Ok((exec_key, exec_cmdtext))
     }

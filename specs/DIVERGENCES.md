@@ -70,10 +70,14 @@ reflected 面）与 oracle 设计**不符**——tclIORChan.c 的 reflected 通�
   deflate 字节）rtcl 为 String 模型（lossy）；zlib-over-reflected 的
   pop/close 定稿输出走占位内层、不经 handler write。reopen = 字节串
   通道模型。
-- **handler 方法错误帧**：oracle 错误链带 `(chan handler subcommand
-  "...")` 帧（InvokeTclMethod 返回臂追加）；rtcl 无——既有未钉分歧
-  （本批新路径 watch 臂按 oracle 全吞、不涉帧面）。reopen =
-  invoke_handler 包帧（全局面，涉既有 reflected 错误链钉形）。
+- **handler 方法错误帧 [FIXED 2026-12-01，errframe 批]**：oracle 错
+  误链带 `(chan handler subcommand "...")` 帧（InvokeTclMethod 返回
+  臂追加）——invoke_handler 错误臂已包帧（err_is_error 门控、sub =
+  方法词；watch 臂调用点既有全吞语义保持，帧无从观察）。oracle 钉
+  形：read/write/finalize/initialize 全方法面同形、ec 不装（=
+  handler 自留）；chan create 的 initialize 面同帧。钉形：
+  judge/probes/errframe_chan.tcl（errframe 批；既有 reflected_err
+  钉形不含 handler-error errorInfo 读点，零扰动实测）。
 - **vwait 无事件边界**：仅 reflected 处理器注册、无计时器/socket 面
   时 oracle 无限等；rtcl 保 "would wait forever" 界（sockev 批同款
   有界语义——挂死不可钉形）。
@@ -629,16 +633,21 @@ HANDOFF §10.1 组 4（dict 残差）+ 组 5（小尾巴）+ 2026-11-14 节 5 �
     * dbg_trace【探针提取残缺 + 残差】：提取器丢了 traceExecute 回调
       proc，tclsh 中途 abort（rc=1）——另实测 rtcl 变量 write trace
       回调错误缺 `(write trace on "vv")` 退出帧、enter/enterstep/leave
-      回调错误归因链不同（tclsh 记回调命令链 + trace-on 帧）——记
-      OPEN 残差（B4，见下）。
-11. trace add 执行点【残差记账】：unset trace 回调错误吞掉已对齐；
-    write trace 回调错误的首帧已对齐；缺 `(write/read/unset trace on
-    "<name>")` 与 `(enter/leave/enterstep trace on "<cmd>")` 退出帧、
-    enter/enterstep/leave 回调错误的归因链（tclsh 记 `error eerr /
-    while executing "error eerr" / (procedure "bad" line 1) / invoked
-    from within "bad {foo q} enter" / (enter trace on "foo q")"`，rtcl
-    归因到 tracee 单帧）——trv_* 组基线不动的前提下未动 trace 帧机，
-    记 OPEN。
+      回调错误归因链不同（tclsh 记回调命令链 + trace-on 帧）——~~记
+      OPEN 残差（B4，见下）~~**[已闭 2026-12-01，errframe 批——见下
+      11 条]**。
+11. trace add 执行点【~~残差记账~~ → **FIXED 2026-12-01，errframe
+    批**】：unset trace 回调错误吞掉已对齐；write trace 回调错误的
+    首帧已对齐；`(write/read/unset trace on "<name>")` 与
+    `(enter/leave trace on "<cmd>")` 退出帧、enter/enterstep/leave
+    回调错误的归因链（tclsh 记 `error eerr / while executing "error
+    eerr" / (procedure "bad" line 1) / invoked from within "bad {foo
+    q} enter" / (enter trace on "foo q")"`，rtcl 旧形归因到 tracee
+    单帧）——全族收口：专帧 + handler 链置换 + fresh 抑制按 oracle
+    形补齐（fire_scripts 错误臂 / exec_fire_ids 错误臂 / array.rs
+    触发点 / unset 全状态恢复信封），trv_* 组基线零扰动（judge 97/97
+    + probes 无新增 DIFF 实测）。钉形 judge/probes/errframe_var.tcl +
+    errframe_step.tcl。
 12. `interp alias {}`（D-1）【对齐收口】：`interp alias {slavePath}
     slaveCmd ?{masterPath} targetCmd ?arg...??` 落地——{} 路径即主解释
     器，创建形转投别名表、查询形返回 {target ?prefix...?}；非空路径
@@ -1424,10 +1433,33 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
   return（error/break/continue→错误，值形式→正常完成），帧归属=
   「看到该完成的命令」（最外层胜）。-f/-c/REPL 三面统一；t1/t2/t3/
   t5/t6/ns 七形状与 tclsh 逐字节一致（foreach 体归属亦一致）。
-- **精化项（OPEN，先前即有）**：proc 内 break 经 call.rs 出口转换后
-  跨内联 if 体仍缺 `invoked from within "if {1} {f}"` 帧（
-  err_fresh-attribution：转换错误不应享受体内错误的抑制）。
-- **严重度**：已关闭（精化项低）。
+- **精化项（旧档 OPEN，先前即有）→ [FIXED 2026-12-01，errframe 批
+  实证钉形——双引擎当形即 oracle 形，无代码改动]**：proc 内 break 经
+  call.rs 出口转换跨内联 if 体的帧形，oracle 9.1 逐字节矩阵
+  （judge/probes/errframe_break_if.tcl 14 面）：catch 语境**无** if
+  体帧（内联体同层 catch 不落体帧——「转换错误不应享受体内错误的
+  抑制」旧读法不成立：oracle 对转换错误与体内错误同样抑制）；文件
+  顶层 `if {1} {f}` 懒帧链 `invoked from within "if {1} {f}"` +
+  `(file …)` 全落地；proc 内字面 break（出口转换成错误）与
+  `return -code break`（保码 3 穿透）双形、while/foreach/eval/
+  uplevel/apply/switch 跨体对照、continue 同族——rtcl 当形全部逐
+  字节一致。旧档所记缺帧形（8.6 时代或更早 rtcl 形）在当形已不存
+  在，维持无改动。
+  **同批新钉邻面 [OPEN 归档，err_fresh-attribution 族]**：**静态
+  switch 臂**与 **try 体**的帧抑制 rtcl 未对齐（oracle 9.1：catch
+  语境字面体不落 `("<pat>" arm line 1)`/`("try" body line 1)` 帧
+  ——无论体内直接错误还是跨 proc 错误；顶层懒帧链才落地，且 try
+  的顶层形只落体帧**不落** `invoked from within "try …"` 行、file
+  帧行号恒报 1 的怪形（m7/m9 双钉：try 在第 2/5 行均报 line 1；
+  switch 同形 file 帧行号正常取命令行）；rtcl 在臂/体 eval 点一律挂帧
+  （f3g/f3h 实测：catch {switch 1 {1 {f}}} rtcl 多
+  `("1" arm line 1)` + 命令帧两行、proc 帧行号取 switch 行非错误
+  命令行）。oracle 侧规则 = 字面 brace 体同层抑制、变量/拼接体
+  （`switch 1 $b`、pair-form）照常挂臂帧（rtcl 后者已对齐）。
+  邻面同族还有 proc 帧行号在 switch 臂内的归属差（oracle 臂内命令
+  行 = proc 相对行 8，rtcl = switch 命令行 2）。reopen = err_fresh
+  帧族再开工（涉 try 体帧的 8.6 对齐旧钉 D-10 需同批重钉）。
+- **严重度**：已关闭（精化项已闭）。
 
 ### dict 面（dict.allium + specs/dict-deep.probes）
 
@@ -1981,14 +2013,30 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
     径工件，oracle bug 形状）；维持剪除策略。重开条件：上游修复或
     corpus 出现该形需求。leave/leavestep 回调报错无幻影（双端干净）。
   - 钉形：judge/probes/exec_trace_chain.tcl。
-- **变量 trace handler 错误帧 [OPEN，2026-11-30 arrstore 批三方定谳
-  ——基线既有，非该批回归]**：变量**写** trace 的 handler 报错时，
-  oracle errorInfo 含专帧 `(write trace on "nn")` 且 errorCode =
-  `TCL WRITE VARNAME`；rtcl 帧缺失、ec=NONE（master 与 arrstore
-  改后双形一致，复现 /tmp/nnframe2.tcl 形：proc handler error →
-  `catch {set nn 6}` → info/ec 三方差分）。归 errorInfo 帧坍缩族
-  （内核 review M4 的 D-39 收口面）；对齐时 ec 面一并收（oracle
-  三词形需复核是否含变量名参）。
+- **变量 trace handler 错误帧 [FIXED 2026-12-01，errframe 批——
+  2026-11-30 arrstore 批三方定谳的面]**：变量**写** trace 的 handler
+  报错时，oracle errorInfo 含专帧 `(write trace on "nn")` 且
+  errorCode = `TCL WRITE VARNAME`。oracle 全族钉形（errframe 批逐字
+  节）：① write/read 的专帧落回调调用帧（`invoked from within
+  "boom nn {} write"`）与触发命令帧之间；元素形 `"a(k)"`、限定名按
+  书写形（`::nn`）；② ec = 三词列表 `TCL WRITE VARNAME` /
+  `TCL READ VARNAME`（**不含变量名参**——复核收口）；③ errorInfo
+  首行仍是 handler 原消息（catch 的 msg 才是 `can't set "nn": …` 包
+  裹形）；④ **array op 面**：六个触发子命令（set/get/names/size/
+  exists/unset）handler 报错同形**上抛**——帧 `(array trace on
+  "a0")`、消息包 `can't trace array "a0": …`、ec 不装（= handler
+  自留，`error` 默认 NONE）；⑤ **unset 面**：handler 报错**整吞 +
+  全状态恢复**——unset 照常完成（变量已删）、errorInfo/errorCode
+  不留痕（SaveInterpState/RestoreInterpState 形；h_teardown 3 旧钉
+  形因 ec 清除 + errorInfo 归一化掩蔽了 rtcl 的残留面，本批实测
+  `info exists errorCode` 差分才暴露）；⑥ append 非 trace op
+  （`bad operation "append": must be array, read, unset, or write`）
+  ——trace op 族 = array/read/unset/write 四形；⑦ 写失败后变量已落
+  新值（q=2，rtcl 既有同形）。rtcl 修复：fire_scripts 错误臂补帧 +
+  ec（write/read 两 op）、array.rs 触发点上抛包裹、unset 信封全状态
+  恢复。钉形：judge/probes/errframe_var.tcl（+ errframe_step.tcl）。
+  复现（旧档）：proc handler error → `catch {set nn 6}` → info/ec
+  三方差分（/tmp/nnframe2.tcl 形）。
 - **摘除残留 + 括号豁免统一 [FIXED 2026-11-30，内核 review m2/m1]**：
   - **末条摘除空键残留 [FIXED]**：`trace remove execution`（与
     `trace remove command` 同族）摘走末条记录后**空 Vec 作为键残留**
@@ -2092,9 +2140,20 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
       ::tcl::dict::*）；② `string <未知子>` 候选表消息（rtcl 表含
       bytelength、缺 insert/totitle）；③ wrong-args 用语文本（oracle
       以解析目标名 `::tcl::string::toupper string ?first? ?last?`，
-      rtcl 用原词形）；④ enterstep handler 报错的 errorInfo 帧（oracle
-      专帧 `(enter trace on "<cmdtext>")`，rtcl 直挂命令帧——**预存
-      面、非 ensemble 专属**，eval 键同形复现）；⑤ 多词 map 目标首词
+      rtcl 用原词形）；~~④ enterstep handler 报错的 errorInfo 帧~~
+      **[④ FIXED 2026-12-01，errframe 批]**（oracle 专帧
+      `(enter trace on "<cmdtext>")`——全族收口：enter/enterstep/
+      leave/leavestep 四 op 的 handler 报错 = **全新错误**（errorInfo
+      置换 handler 自身链）+ 专帧（帧文本 = 被追踪命令**源码片段**
+      `g $v`，非替换形；op 名归并 enterstep→enter、leavestep→leave）
+      + fresh 抑制恰好一帧（被追踪命令站点帧）；enter/leave 面调用方
+      帧一并抑制（链止于专帧）、leave-after-error 旧链整链置换；ens
+      改写形帧文本 = 改写形（std 族 `::tcl::string::toupper ab`、
+      用户 ens `::ue a`——ens_step_dispatch 改写形窗 + dispatch_dynamic
+      入口即取；体命令帧仍取体源码）；改写形 fire 的 handler 错误
+      先弹本帧推入的 step 键再传播（旧形 `?` 直穿留幻影——oracle
+      错误路径干净）。钉形 judge/probes/errframe_step.tcl；
+      ⑤ 多词 map 目标首词
       相对 ensemble 命名空间解析（oracle `uplevel #0 …` → 报
       `::ens::uplevel` invalid command——rtcl 语义未对齐，边界探针
       未钉）；⑥ encoding names 表 86 vs 95。②③④⑤⑥ 皆命令语义/

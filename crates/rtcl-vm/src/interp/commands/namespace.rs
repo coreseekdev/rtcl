@@ -2176,7 +2176,7 @@ pub(crate) fn dispatch_ensemble(
         (None, None)
     };
     if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
-        interp.exec_fire_enter(k, t)?;
+        interp.exec_fire_enter(k, t, None)?;
     }
     let step_key = if let Some(k) = exec_key.as_ref() {
         if interp.exec_traces.get(k).is_some_and(|v| {
@@ -2205,7 +2205,7 @@ pub(crate) fn dispatch_ensemble(
             Err(e) if e.is_continue() => ("4", String::new()),
             Err(e) => ("1", e.message_text()),
         };
-        if let Err(le) = interp.exec_fire_leave(k, t, code, &res) {
+        if let Err(le) = interp.exec_fire_leave(k, t, code, &res, None) {
             return Err(le);
         }
     }
@@ -2223,7 +2223,14 @@ fn ens_step_dispatch(interp: &mut Interp, call: &[Value]) -> Result<Value> {
     if interp.exec_traces.is_empty() {
         interp.dispatch_values(call)
     } else {
-        super::super::vm_exec::dispatch_dynamic(interp, call)
+        // 改写形分派窗（errframe 批）：被派发词向量是改写形，step fire
+        // 的专帧文本随之（oracle f2g 钉形 `::ue a`）——置位覆写、双路
+        // 恒清（错误路径不留窗）。
+        let ft = Value::from_list(call).as_str().to_string();
+        interp.step_frame_override = Some(ft);
+        let r = super::super::vm_exec::dispatch_dynamic(interp, call);
+        interp.step_frame_override = None;
+        r
     }
 }
 

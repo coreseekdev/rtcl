@@ -685,6 +685,10 @@ pub struct Interp {
     pub(crate) var_link_cache: VarMap<VarMap<(Rc<str>, Rc<str>)>>,
     /// Command-table generation: bumped at every command-table mutation.
     pub(crate) cmd_generation: u64,
+    /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
+    /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
+    /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
+    pub(crate) canonical_builtins: core::cell::RefCell<Option<Rc<registry::CanonMap>>>,
     /// Parse-tree cache: script text → AST (with the source text the
     /// commands' spans point into; the key `Rc<str>` shares the unit's
     /// source allocation).  Parsing is a pure function of the text
@@ -1361,6 +1365,7 @@ impl Interp {
             cmd_cache_len: 0,
             var_link_cache: VarMap::default(),
             cmd_generation: 0,
+            canonical_builtins: core::cell::RefCell::new(None),
             parse_cache: HashMap::new(),
             bytecode_cache: varmap::FxHashedMap::default(),
             parse_cache_bytes: 0,

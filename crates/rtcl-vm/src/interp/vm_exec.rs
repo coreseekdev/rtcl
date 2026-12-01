@@ -5176,6 +5176,15 @@ impl Interp {
             shadowed(k, false);
         }
         for k in self.commands.keys() {
+            // 叶名不在折叠名单先剪枝：无论 fn 与内建本体异同都进不了
+            // out——先探内建再筛叶会把每条注册命令键都送进底表探针
+            // （oo 每实例一条 `::oo::ObjN` 命令时，n 键 × 探针即编译缝
+            // 的 O(存活对象数) 面；task/ooperf）。剪枝后非折叠叶名的
+            // 键零探针，语义不变（`shadowed` 对这些键本就早退）。
+            let leaf0 = k.rsplit("::").next().unwrap_or(k);
+            if !rtcl_parser::compiler::TIER1_FOLD_LEAVES.contains(&leaf0) {
+                continue;
+            }
             let shadow = match self.commands.get(k) {
                 Some(&f) => self.canonical_builtin_fn(k) != Some(f),
                 None => true,

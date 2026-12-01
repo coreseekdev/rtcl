@@ -22,6 +22,15 @@ struct CmdEntry {
     help: &'static str,
 }
 
+/// 内建名 → 内建 fn 的合并底表（[`Interp::canonical_builtins` 的值类型]）：
+/// 全命令表一次性合并，键为表内 `&'static str`。embedded（no_std）轨
+/// 保序对数探针，语义同。
+#[cfg(not(feature = "embedded"))]
+pub(crate) type CanonMap =
+    std::collections::HashMap<&'static str, CommandFunc, std::hash::BuildHasherDefault<crate::interp::varmap::VarHasher>>;
+#[cfg(feature = "embedded")]
+pub(crate) type CanonMap = alloc::collections::BTreeMap<&'static str, CommandFunc>;
+
 /// Master command table — single source of truth for built-in commands.
 /// Both `register_builtins()` and `resolve_cmd()` are derived from this table.
 /// Commands that use native VM opcodes (set, if, while, for, break, continue,
@@ -458,34 +467,48 @@ impl Interp {
     /// alias dispatcher / oo 对象命令——都会经 note_tier1_mutation
     /// bump，扫描期仍在册者即活遮蔽）。与 register_builtins 同表集
     /// 同 cfg 门。
+    ///
+    /// 探针走 [`Interp::canonical_builtins`] 合并底表（首探惰性构建
+    /// 一次，其后 O(1)）；旧实现逐表 `iter().find`——未中名扫到表尾，
+    /// ~600 名 × 10 表，每未中键数千次字节比对。OO 每实例一条命令键
+    /// 的场景下，每次编译缝的遮蔽扫描对全表做 n 遍——task/ooperf 剖析
+    /// 75% 周期聚在此，O(存活对象数) 分派退化的第二元。
     pub(crate) fn canonical_builtin_fn(&self, name: &str) -> Option<CommandFunc> {
-        fn in_table(table: &[CmdEntry], name: &str) -> Option<CommandFunc> {
-            table
-                .iter()
-                .find(|e| e.name == name)
-                .map(|e| e.func)
+        if let Some(map) = self.canonical_builtins.borrow().as_ref() {
+            return map.get(name).copied();
         }
-        let f = in_table(CMD_TABLE, name);
+        // 未中底表：构建一次（表集进程内静态，永不失效）。fill 顺序 =
+        // 原 `or_else` 链顺序，`entry().or_insert` 即首表优先。
+        fn fill(map: &mut CanonMap, table: &[CmdEntry]) {
+            for e in table {
+                map.entry(e.name).or_insert(e.func);
+            }
+        }
+        let mut map = CanonMap::default();
+        fill(&mut map, CMD_TABLE);
         #[cfg(feature = "package")]
-        let f = f.or_else(|| in_table(CMD_TABLE_PKG, name));
+        fill(&mut map, CMD_TABLE_PKG);
         #[cfg(feature = "clock")]
-        let f = f.or_else(|| in_table(CMD_TABLE_CLOCK, name));
+        fill(&mut map, CMD_TABLE_CLOCK);
         #[cfg(feature = "file")]
-        let f = f.or_else(|| in_table(CMD_TABLE_FILE, name));
+        fill(&mut map, CMD_TABLE_FILE);
         #[cfg(feature = "io")]
-        let f = f.or_else(|| in_table(CMD_TABLE_IO, name));
+        fill(&mut map, CMD_TABLE_IO);
         #[cfg(feature = "exec")]
-        let f = f.or_else(|| in_table(CMD_TABLE_EXEC, name));
+        fill(&mut map, CMD_TABLE_EXEC);
         #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-        let f = f.or_else(|| in_table(CMD_TABLE_REGEXP, name));
+        fill(&mut map, CMD_TABLE_REGEXP);
         #[cfg(feature = "signal")]
-        let f = f.or_else(|| in_table(CMD_TABLE_SIGNAL, name));
+        fill(&mut map, CMD_TABLE_SIGNAL);
         #[cfg(feature = "env")]
-        let f = f.or_else(|| in_table(CMD_TABLE_ENV, name));
+        fill(&mut map, CMD_TABLE_ENV);
         #[cfg(feature = "std")]
-        let f = f.or_else(|| in_table(CMD_TABLE_EVENT, name));
-        let f = f.or_else(|| in_table(CMD_TABLE_ENSEMBLE, name));
-        f.or_else(|| in_table(CMD_TABLE_MATHFUNC, name))
+        fill(&mut map, CMD_TABLE_EVENT);
+        fill(&mut map, CMD_TABLE_ENSEMBLE);
+        fill(&mut map, CMD_TABLE_MATHFUNC);
+        let built = super::Rc::new(map);
+        *self.canonical_builtins.borrow_mut() = Some(super::Rc::clone(&built));
+        built.get(name).copied()
     }
 
     /// tclsh 9.1.0's `::` command-table registration sequence, recovered

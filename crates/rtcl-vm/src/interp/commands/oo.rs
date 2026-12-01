@@ -63,30 +63,53 @@ pub(crate) enum MethodKind {
     Builtin(&'static str),
 }
 
-/// 方法 proc 体 memo 的一条构建：`(owner vars, def namespace, method
-/// name, 定义, prelink entries)`。
+/// 方法 proc 体 memo 的一条构建：`(owner vars 快照, method 名, 定义,
+/// 各实例命名空间的 prelink links)`。
 ///
-/// The namespace is part of the identity: one `MethodDef` serves every
-/// instance of a class, and each instance's `variable` links resolve in
-/// its OWN namespace (`::oo::ObjN`) — the shared class `variables` list
-/// alone would let one instance's prelink resolution leak to another.
-/// The method NAME rides the key too: `renamemethod` moves the same
+/// The assembled+compiled [`ProcDef`] depends only on (the invoked
+/// method name, the def's params/body, the compile-time shadow surface)
+/// — NOT on the instance namespace — so one build serves every instance
+/// of the class.  Only the `variable` prelink list resolves per instance
+/// (each `::oo::ObjN` links its own names), and those ride a per-
+/// namespace map beside the shared def.  Keying whole entries by
+/// namespace (the old form) thrashed the 4-slot Vec once a class grew
+/// more than 4 live instances — every call paid a full ProcDef rebuild +
+/// recompile + a shadow scan over the whole command table (the
+/// task/ooperf O(surviving objects) dispatch degradation).
+/// The method NAME rides the identity: `renamemethod` moves the same
 /// `MethodDef` under a new name, and the arity text's `params[0]` must
-/// name the invoked method.
+/// name the invoked method.  The vars snapshot is by `Rc` identity: a
+/// `variable` declaration replaces the vector wholesale and bumps
+/// `mutation_ctr` (retiring the chain memo that could hold the old
+/// identity), so stale-identity entries become unreachable.
 #[derive(Debug, Clone)]
 pub(crate) struct ProcMemoEntry {
     vars: Option<Rc<Vec<String>>>,
-    ns: Rc<str>,
     method: Rc<str>,
+    /// Assembled+compiled ProcDef — instance-namespace independent,
+    /// shared by every instance of the owner (never written back: OO
+    /// statics are always empty, so `call_proc`'s `Rc::make_mut`
+    /// write-back cannot fire; a stale-epoch unit recompiles at the
+    /// call gate, same as a named proc's).
     def: Rc<ProcDef>,
-    links: Rc<Vec<crate::interp::PrelinkEntry>>,
+    /// Per-instance namespace → frame-prelink list.  Cleared (not the
+    /// def) on overflow: a links rebuild is string math + one
+    /// locals-table scan; a def rebuild is a full compile.
+    links: FxMapK<Rc<str>, Rc<Vec<crate::interp::PrelinkEntry>>>,
 }
 
-/// Capped evict-oldest: alternating instances of one class (and a
-/// `renamemethod`) each keep their own build instead of ping-ponging a
-/// single slot — a miss paid a full ProcDef rebuild + recompile.
+/// Capped evict-oldest on the (method, vars-identity) key: a
+/// `renamemethod` alternating two names (and a `variable`
+/// redeclaration) each keep their own build instead of ping-ponging a
+/// single slot.  Alternating *instances* no longer need separate
+/// entries — the def is shared and only the per-ns links rotate.
 type ProcMemo = Vec<ProcMemoEntry>;
 const PROC_MEMO_MAX: usize = 4;
+/// Per-entry namespace→links bound (embed: tens of thousands of live
+/// instances of one class).  Clear-on-overflow drops only link lists —
+/// the shared def survives, so the next call from a dropped namespace
+/// rebuilds links without compiling.
+const PROC_LINKS_MAX: usize = 4096;
 
 /// The [`MethodDef::head_cache`] cell: (typed name's `Value`, method
 /// name's `Rc`, the two head Values [typed, method]).
@@ -103,15 +126,17 @@ pub(crate) struct MethodDef {
     pub exported: bool,
     pub kind: MethodKind,
     /// Compiled form of the assembled method [`ProcDef`], memoised (see
-    /// `memoised_proc_def`): entries keyed `(owner `variable` snapshot,
-    /// instance ns, method name)`.  `Rc<RefCell<..>>` so chain
+    /// `memoised_proc_def`): entries keyed `(owner `variable` snapshot
+    /// identity, invoked method name)`, each carrying the def PLUS a
+    /// per-instance-namespace map of prelink lists — the def itself is
+    /// namespace-independent and shared by every instance of the class.
+    /// `Rc<RefCell<..>>` so chain
     /// clones share one cell; a redefinition installs a fresh `MethodDef`
     /// (fresh cell), retiring the memo with its inputs.  The vars snapshot
     /// is the `link_prefix` input — a `variable` declaration change
     /// rebuilds (the `define` word also bumps `mutation_ctr`, retiring the
-    /// chain memo with it).  The link list rides the same key: a hit hands
-    /// the frame-prelink list back as an `Rc`, so a method call allocates
-    /// nothing for its `variable` links.
+    /// chain memo with it).  A hit hands the frame-prelink list back as an
+    /// `Rc`, so a method call allocates nothing for its `variable` links.
     pub proc_memo: Rc<RefCell<ProcMemo>>,
     /// Cached argument head for the invoked method: (the typed name's
     /// `Value`, the method name's `Rc`, the two head Values [typed,
@@ -1423,8 +1448,8 @@ fn memoised_proc_def(
     // The live `variable` list is the memo key — one probe of the owner's
     // table, no allocation; the link list (owner's declared variables
     // minus parameter-bound names — the old `link_prefix` filter, the
-    // prefix text itself is gone) is built only on a rebuild and cached
-    // beside the ProcDef.
+    // prefix text itself is gone) is built only on a miss and cached
+    // beside the ProcDef, per instance namespace.
     // The owner's live `variable` list, by identity: the memo keys on the
     // `Rc`'s pointer (a declaration replaces the vector wholesale), so the
     // per-call check is one pointer compare — no table-content walk.
@@ -1432,81 +1457,115 @@ fn memoised_proc_def(
         Some(v) => Some(Rc::clone(v)),
         None => owner_variables(interp, owner, key).cloned(),
     };
+    // Memo identity: (invoked method name, owner-vars Rc identity) —
+    // namespace-independent (see [`ProcMemoEntry`]).
+    let same_identity = |e: &ProcMemoEntry| {
+        e.method.as_ref() == method
+            && match (&e.vars, &vars) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                _ => false,
+            }
+    };
+    // Hit: the shared def + this instance's prelink links — two O(1)
+    // probes, no allocation, no compile.
     {
         let memo = def.proc_memo.borrow();
-        if let Some(e) = memo.iter().find(|e| {
-            Rc::ptr_eq(&e.ns, ns)
-                && e.method.as_ref() == method
-                && match (&e.vars, &vars) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-                    _ => false,
-                }
-        }) {
-            return (Rc::clone(&e.def), Rc::clone(&e.links));
+        if let Some(e) = memo.iter().find(|e| same_identity(e)) {
+            if let Some(l) = e.links.get(ns.as_ref()) {
+                return (Rc::clone(&e.def), Rc::clone(l));
+            }
         }
     }
-    let names: Vec<&str> = def.params.iter().map(|(p, _)| p.as_str()).collect();
     let empty: Vec<String> = Vec::new();
     let vars_slice: &[String] = vars.as_deref().unwrap_or(&empty);
-    let mut pd = method_proc_def(&def.body, &def.params, method);
-    // Compile at the same seam named `proc`s use; the compiled form also
-    // unlocks call_proc's slot-locals binding (empty statics, params
-    // seeded in order — the synthetic name first, by construction).
-    // M3：遮蔽感知折叠与命名 proc 同源——方法体同样不得内联折叠
-    // 当前被遮蔽的 Tier1 叶名。
-    let shadows = interp.shadowed_tier1_folds();
-    let compiled = super::super::vm_exec::compile_proc_body(
-        &pd.params,
-        &def.body,
-        interp.tier1_epoch,
-        &shadows,
-        !interp.exec_traces.is_empty(),
-    );
-    // The prelink list lands here — after the compiled body exists, so
-    // each entry can carry the frame slot its name occupies (the install
-    // then skips the locals-table scan).
-    let links: Rc<Vec<crate::interp::PrelinkEntry>> = Rc::new(
-        vars_slice
-            .iter()
-            .filter(|v| !names.contains(&v.as_str()))
-            .map(|v| {
-                // Pure string math (see `resolve_var_link`) — precomputed
-                // here so the per-call install never probes the memo.
-                let (qualified, ns_part) =
-                    crate::interp::commands::namespace::resolve_var_link(interp, ns, v);
-                let slot = compiled.as_ref().and_then(|c| {
-                    c.locals()
-                        .iter()
-                        .position(|l| l == v.as_str())
-                        .map(|i| i as u32)
-                });
-                crate::interp::PrelinkEntry {
-                    name: Rc::from(v.as_str()),
-                    qualified,
-                    ns_part,
-                    registered: core::cell::Cell::new(false),
-                    slot,
+    // The def half may still be present (a links-only miss: first call
+    // from a new instance namespace, or after a links-overflow clear) —
+    // reuse it and skip the compile.  A full miss (new invoked name /
+    // fresh vars identity) assembles and compiles once, exactly like a
+    // named proc's define seam.
+    let proc_def: Rc<ProcDef> = {
+        let memo = def.proc_memo.borrow();
+        match memo.iter().find(|e| same_identity(e)) {
+            Some(e) => Rc::clone(&e.def),
+            None => {
+                drop(memo);
+                let mut pd = method_proc_def(&def.body, &def.params, method);
+                // Compile at the same seam named `proc`s use; the compiled
+                // form also unlocks call_proc's slot-locals binding (empty
+                // statics, params seeded in order — the synthetic name
+                // first, by construction).
+                // M3：遮蔽感知折叠与命名 proc 同源——方法体同样不得内联折叠
+                // 当前被遮蔽的 Tier1 叶名。
+                let shadows = interp.shadowed_tier1_folds();
+                let compiled = super::super::vm_exec::compile_proc_body(
+                    &pd.params,
+                    &def.body,
+                    interp.tier1_epoch,
+                    &shadows,
+                    !interp.exec_traces.is_empty(),
+                );
+                if let Some(code) = &compiled {
+                    interp.const_pool_insert(code);
                 }
-            })
-            .collect(),
-    );
-    if let Some(code) = &compiled {
-        interp.const_pool_insert(code);
-    }
-    pd.compiled = compiled;
-    let proc_def = Rc::new(pd);
-    let mut memo = def.proc_memo.borrow_mut();
-    if memo.len() >= PROC_MEMO_MAX {
-        memo.remove(0);
-    }
-    memo.push(ProcMemoEntry {
-        vars: vars.clone(),
-        ns: Rc::clone(ns),
-        method: Rc::from(method),
-        def: Rc::clone(&proc_def),
-        links: Rc::clone(&links),
-    });
+                pd.compiled = compiled;
+                let proc_def = Rc::new(pd);
+                let mut memo = def.proc_memo.borrow_mut();
+                if memo.len() >= PROC_MEMO_MAX {
+                    memo.remove(0);
+                }
+                memo.push(ProcMemoEntry {
+                    vars: vars.clone(),
+                    method: Rc::from(method),
+                    def: Rc::clone(&proc_def),
+                    links: FxMapK::default(),
+                });
+                proc_def
+            }
+        }
+    };
+    // This instance's prelink links: per-namespace string math + one
+    // locals-table scan (the prelink list lands after the compiled body
+    // exists, so each entry can carry the frame slot its name occupies —
+    // the install then skips the locals-table scan).  Cached beside the
+    // def keyed by the instance namespace, so steady-state calls allocate
+    // nothing.
+    let links: Rc<Vec<crate::interp::PrelinkEntry>> = {
+        let names: Vec<&str> = def.params.iter().map(|(p, _)| p.as_str()).collect();
+        let links: Rc<Vec<crate::interp::PrelinkEntry>> = Rc::new(
+            vars_slice
+                .iter()
+                .filter(|v| !names.contains(&v.as_str()))
+                .map(|v| {
+                    // Pure string math (see `resolve_var_link`) — precomputed
+                    // here so the per-call install never probes the memo.
+                    let (qualified, ns_part) =
+                        crate::interp::commands::namespace::resolve_var_link(interp, ns, v);
+                    let slot = proc_def.compiled.as_ref().and_then(|c| {
+                        c.locals()
+                            .iter()
+                            .position(|l| l == v.as_str())
+                            .map(|i| i as u32)
+                    });
+                    crate::interp::PrelinkEntry {
+                        name: Rc::from(v.as_str()),
+                        qualified,
+                        ns_part,
+                        registered: core::cell::Cell::new(false),
+                        slot,
+                    }
+                })
+                .collect(),
+        );
+        let mut memo = def.proc_memo.borrow_mut();
+        if let Some(e) = memo.iter_mut().find(|e| same_identity(e)) {
+            if e.links.len() >= PROC_LINKS_MAX {
+                e.links.clear();
+            }
+            e.links.insert(Rc::clone(ns), Rc::clone(&links));
+        }
+        links
+    };
     (proc_def, links)
 }
 

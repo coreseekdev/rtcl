@@ -705,7 +705,7 @@ fn resolve_info_pattern(interp: &Interp, pat: &str) -> Option<(String, Option<St
                     format!("{}::{}", ns, comp)
                 };
                 let child = super::namespace::normalise(&child);
-                if interp.namespaces.contains_key(&child) {
+                if interp.ns_exists(&child) {
                     ns = child;
                 } else {
                     return None;
@@ -784,6 +784,9 @@ fn list_commands_in(
         } else if merge_globals && ns == "::" {
             glob_keys.push((key.clone(), tail));
         }
+    }
+    if builtins && interp.oo.has_virtual_my(&eff) && !eff_keys.iter().any(|(_, t)| t == "my") {
+        eff_keys.push((format!("{}::my", eff), "my".to_string()));
     }
     let mut out: Vec<Value> = Vec::new();
     let mut listed: std::collections::HashSet<String> = std::collections::HashSet::new();

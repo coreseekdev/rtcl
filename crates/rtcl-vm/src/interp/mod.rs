@@ -1980,23 +1980,30 @@ impl Interp {
 
     /// Whether `name` is currently hidden from listings.
     pub fn is_command_hidden(&self, name: &str) -> bool {
-        let trimmed = name.trim_start_matches("::");
-        if self.hidden_commands.contains(trimmed) {
-            return true;
+        self.hidden_commands.contains(name.trim_start_matches("::"))
+    }
+
+    /// True iff `qualified` is an existing namespace — either materialised
+    /// in `self.namespaces` or a live lazy OO object namespace (`::oo::ObjN`).
+    #[inline]
+    pub(crate) fn ns_exists(&self, qualified: &str) -> bool {
+        self.namespaces.contains_key(qualified) || self.oo.is_object_ns(qualified)
+    }
+
+    /// Materialise a lazy OO object namespace into `self.namespaces` and
+    /// `self.ns_order` on first mutation/eval/variable/delete.
+    #[inline]
+    pub(crate) fn ensure_ns_materialized(&mut self, qualified: &str) {
+        if !self.namespaces.contains_key(qualified) && self.oo.is_object_ns(qualified) {
+            self.namespaces
+                .insert(qualified.to_string(), Default::default());
+            self.ns_order.push(qualified.to_string());
         }
-        // OO per-instance helpers (`::oo::ObjN::self/next/nextto/
-        // classvariable`) hide by shape, not by hidden_commands entries
-        // (task/oomem: no O(live instances) bookkeeping).
-        commands::oo::is_oo_helper_key(self, name)
     }
 
     /// Ensure a namespace and its ancestors exist, logging creation order
     /// for the `namespace children` replay.
     pub(crate) fn ensure_ns_path(&mut self, qualified: &str) {
-        #[cfg(feature = "std")]
-        if std::env::var_os("RTCL_DEBUG_NS").is_some() {
-            eprintln!("ensure_ns_path: {qualified:?}");
-        }
         if !self.namespaces.contains_key("::") {
             self.namespaces
                 .insert("::".to_string(), Default::default());
@@ -2005,10 +2012,8 @@ impl Interp {
         if qualified == "::" {
             return;
         }
-        let parts: Vec<&str> =
-            qualified.split("::").filter(|s| !s.is_empty()).collect();
-        let mut path = String::new();
-        for part in parts {
+        let mut path = String::with_capacity(qualified.len());
+        for part in qualified.split("::").filter(|s| !s.is_empty()) {
             path.push_str("::");
             path.push_str(part);
             if !self.namespaces.contains_key(&path) {

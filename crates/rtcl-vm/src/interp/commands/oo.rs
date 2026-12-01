@@ -527,9 +527,18 @@ pub(crate) struct OoState {
     /// Sound across inheritance and mixins: when false and the receiver
     /// has no object-level filters, `invoke_method` skips `linearize`.
     pub has_any_class_filter: bool,
-    /// True once any `my`/`self`/`next`/`nextto` command has been renamed
-    /// away — gates `detach_object`'s O(commands) orphan sweep.
+    /// True once any `my` command has been renamed away — gates
+    /// `detach_object`'s renamed-my cleanup.
     pub has_renamed_my: bool,
+    /// Object namespace → owner key for objects/classes whose command key
+    /// differs from their namespace (named `create` objects, classes,
+    /// renamed objects, `oo::copy` with custom ns, bootstrap objects).
+    /// Anonymous `[P new]` instances have `key == ns` and need NO entry
+    /// here (zero bytes/instance).
+    pub ns_to_owner: FxMapK<Rc<str>, Rc<str>>,
+    /// Object namespaces whose virtual `my` command has been explicitly
+    /// materialised/renamed/deleted (empty in normal programs).
+    pub my_detached: FxMapK<Rc<str>, ()>,
     /// The object dispatcher's cache entry — a single slot: its hot loops
     /// repeat one method, and a second probe costs a few instructions per
     /// call (measured).  See [`OoCallCache`].
@@ -546,6 +555,90 @@ pub(crate) struct OoState {
     pub key_memo: RefCell<FxMapK<Rc<str>, KeyMemo>>,
 }
 
+impl OoState {
+    /// Owner key of a live OO object/class namespace (`::oo::ObjN` or
+    /// custom `oo::copy` targetNamespace), or `None` if `ns` is not an
+    /// active object namespace.  O(1) with zero extra memory for
+    /// anonymous `[P new]` instances (where `key == ns`).
+    #[inline]
+    pub(crate) fn ns_owner(&self, ns: &str) -> Option<Rc<str>> {
+        if let Some((k, o)) = self.objects.get_key_value(ns) {
+            if o.ns.as_ref() == ns {
+                return Some(Rc::clone(k));
+            }
+        }
+        self.ns_to_owner.get(ns).cloned()
+    }
+
+    /// True iff `ns` is currently a live OO object/class namespace.
+    #[inline]
+    pub(crate) fn is_object_ns(&self, ns: &str) -> bool {
+        if let Some(o) = self.objects.get(ns) {
+            if o.ns.as_ref() == ns {
+                return true;
+            }
+        }
+        self.ns_to_owner.contains_key(ns)
+    }
+
+    /// True iff `ns` has a live virtual `my` command (not yet detached by
+    /// `rename`).
+    #[inline]
+    pub(crate) fn has_virtual_my(&self, ns: &str) -> bool {
+        self.is_object_ns(ns) && !self.my_detached.contains_key(ns)
+    }
+
+    /// If `qualified_cmd` is `<obj_ns>::my` for a live object whose `my`
+    /// has not been detached, return its owner key.
+    #[inline]
+    pub(crate) fn resolve_virtual_my_owner(&self, qualified_cmd: &str) -> Option<Rc<str>> {
+        let ns = qualified_cmd.strip_suffix("::my")?;
+        if self.my_detached.contains_key(ns) {
+            return None;
+        }
+        self.ns_owner(ns)
+    }
+}
+
+/// Dispatcher function pointer for virtual `::oo::ObjN::my` resolution
+/// in `eval.rs`.
+#[inline]
+pub(crate) fn cmd_oo_my_fn() -> crate::command::CommandFunc {
+    cmd_oo_my
+}
+
+/// Materialise a virtual `::oo::ObjN::my` into `interp.commands` and
+/// `interp.oo.my_commands` right before `rename` resolves `old_name`.
+pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
+    let cand = if old_name.starts_with("::") {
+        normalise(old_name)
+    } else if old_name.contains("::") {
+        let q = qualify(&interp.current_namespace, old_name);
+        if interp.oo.resolve_virtual_my_owner(&q).is_some() {
+            q
+        } else {
+            format!("::{}", old_name)
+        }
+    } else if old_name == "my" {
+        qualify(&interp.current_namespace, "my")
+    } else {
+        return;
+    };
+    let Some(owner) = interp.oo.resolve_virtual_my_owner(&cand) else {
+        return;
+    };
+    let Some(ns) = cand.strip_suffix("::my") else {
+        return;
+    };
+    if interp.commands.contains_key(&cand) || interp.procs.contains_key(&cand) {
+        return;
+    }
+    interp.oo.my_detached.insert(Rc::from(ns), ());
+    interp.commands.insert(cand.clone(), cmd_oo_my);
+    interp.oo.my_commands.insert(cand, owner.to_string());
+    interp.oo.has_renamed_my = true;
+}
+
 // ── init ───────────────────────────────────────────────────────────────
 
 fn builtin_method(name: &'static str) -> MethodDef {
@@ -557,47 +650,6 @@ fn builtin_method(name: &'static str) -> MethodDef {
 /// instance without per-instance metadata bookkeeping.
 pub(crate) fn is_object_command_key(interp: &Interp, key: &str) -> bool {
     interp.oo.objects.contains_key(key) || interp.oo.classes.contains_key(key)
-}
-
-/// Is this command key one of the per-instance OO helper commands
-/// (`::oo::ObjN::self/next/nextto/classvariable`) that is hidden from
-/// `info commands` listings (oo4 p4/p9: the object ns only surfaces
-/// `my`)?  形状判定（键由对象 ns + helper 尾名组成，且 my_commands
-/// 归属仍是本 ns 的活对象）替代 hidden_commands 条目（内存批：
-/// O(实例) → O(1)）。`my` 可见，不在判定内；`::oo::Helpers::*` 的
-/// 同名命令是列表面**可见**的供给面，也不判定为隐藏。
-pub(crate) fn is_oo_helper_key(interp: &Interp, key: &str) -> bool {
-    let Some((ns, tail)) = key.rsplit_once("::") else {
-        return false;
-    };
-    if !matches!(tail, "self" | "next" | "nextto" | "classvariable") {
-        return false;
-    }
-    if ns == "::oo::Helpers" || ns == "::" || !ns.starts_with("::") {
-        return false;
-    }
-    // 归属判定：my_commands 里这个键的 owner 还活着（其 ns 与键的 ns
-    // 一致）。rename away 的孤儿变体在 detach 时已从 my_commands 摘除
-    // ——孤儿不隐藏（与旧行为一致：hidden_commands.remove 同点）。
-    interp
-        .oo
-        .my_commands
-        .get(key)
-        .is_some_and(|owner| {
-            interp
-                .oo
-                .objects
-                .get(owner.as_str())
-                .map(|o| o.ns.as_ref() == ns)
-                .or_else(|| {
-                    interp
-                        .oo
-                        .classes
-                        .get(owner)
-                        .map(|c| c.ns.as_ref() == ns)
-                })
-                .unwrap_or(false)
-        })
 }
 
 fn register_object_command(interp: &mut Interp, key: &str, func: crate::command::CommandFunc) {
@@ -706,6 +758,7 @@ pub(crate) fn init(interp: &mut Interp) {
     }
     interp.oo.classes.insert("::oo::object".to_string(), root);
     interp.oo.creation_order.push(Rc::from("::oo::object"));
+    interp.oo.ns_to_owner.insert(Rc::from("::oo::Obj1"), Rc::from("::oo::object"));
 
     // ::oo::class — the metaclass.  Its instances are every class object:
     // the bootstrap trio (oo::object, oo::class, oo::Slot — creation
@@ -725,6 +778,7 @@ pub(crate) fn init(interp: &mut Interp) {
     metaclass.methods.push(("new".to_string(), builtin_method("new")));
     interp.oo.classes.insert("::oo::class".to_string(), metaclass);
     interp.oo.creation_order.push(Rc::from("::oo::class"));
+    interp.oo.ns_to_owner.insert(Rc::from("::oo::Obj2"), Rc::from("::oo::class"));
 
     // ::oo::Slot — the slot class tclsh ships as a direct subclass of
     // oo::object.  Its exported methods are the slot operations
@@ -747,6 +801,7 @@ pub(crate) fn init(interp: &mut Interp) {
         },
     );
     interp.oo.creation_order.push(Rc::from("::oo::Slot"));
+    interp.oo.ns_to_owner.insert(Rc::from("::oo::Obj3"), Rc::from("::oo::Slot"));
 
     // The eleven slot objects (instances of ::oo::Slot, namespaces
     // Obj4..14 — tclsh 9.1 burns Obj1..Obj14 on object+class+Slot+11
@@ -775,15 +830,16 @@ pub(crate) fn init(interp: &mut Interp) {
     let slot_class: Rc<str> = Rc::from("::oo::Slot");
     for (i, (key, ns, word)) in slots.into_iter().enumerate() {
         let key_rc: Rc<str> = Rc::from(key);
+        let ns_rc: Rc<str> = Rc::from(ns);
         interp.oo.objects.insert(
             Rc::clone(&key_rc),
-            OoObject::new(Rc::from(ns), i + 4, Rc::clone(&slot_class)),
+            OoObject::new(Rc::clone(&ns_rc), i + 4, Rc::clone(&slot_class)),
         );
+        interp.oo.ns_to_owner.insert(ns_rc, Rc::clone(&key_rc));
         interp.oo.creation_order.push(key_rc);
         if !word.is_empty() {
             interp.oo.slot_words.insert(key.to_string(), word.to_string());
         }
-        attach_ns_commands(interp, key, ns, true);
     }
 
     // ::oo commands, in the ::oo namespace-table insertion order
@@ -859,16 +915,19 @@ pub(crate) fn init(interp: &mut Interp) {
         ("::oo::configurable", "::oo::Obj19", 19, "::oo::class"),
     ];
     for (key, ns, epoch, superclass) in extra_classes {
+        let key_rc: Rc<str> = Rc::from(key);
+        let ns_rc: Rc<str> = Rc::from(ns);
         interp.oo.classes.insert(
             key.to_string(),
             OoClass {
-                ns: Rc::from(ns),
+                ns: Rc::clone(&ns_rc),
                 epoch,
                 superclasses: vec![superclass.to_string()],
                 ..Default::default()
             },
         );
-        interp.oo.creation_order.push(Rc::from(key));
+        interp.oo.ns_to_owner.insert(ns_rc, Rc::clone(&key_rc));
+        interp.oo.creation_order.push(key_rc);
         register_object_command(interp, key, cmd_oo_object);
     }
 
@@ -994,6 +1053,9 @@ fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
         || interp.import_aliases.contains_key(canonical)
         || interp.aliases.contains_key(canonical)
     {
+        return true;
+    }
+    if interp.oo.resolve_virtual_my_owner(canonical).is_some() {
         return true;
     }
     let bare = canonical.trim_start_matches(':');
@@ -1742,12 +1804,6 @@ fn memoised_proc_def(
     (proc_def, Some(crate::interp::FramePrelink::Cached(links)))
 }
 
-/// Object-namespace lookup for sibling modules (`namespace which`'s
-/// ::oo::Helpers remap).
-pub(crate) fn object_ns_owner(interp: &Interp, owner_key: &str) -> Rc<str> {
-    object_ns_of(interp, owner_key)
-}
-
 fn object_ns_of(interp: &Interp, key: &str) -> Rc<str> {
     if let Some(o) = interp.oo.objects.get(key) {
         return Rc::clone(&o.ns);
@@ -2248,9 +2304,14 @@ extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Result<Value>
     // qualified use, and with it `tailcall my …`, whose command runs once
     // the method's frame is gone but is looked up in the frame's namespace.
     let cmd_key = qualify(lookup_ns(interp), typed);
-    let key: Rc<str> = match interp.oo.my_commands.get(&cmd_key) {
-        Some(k) => Rc::from(k.as_str()),
-        None => return Err(Error::invalid_command(typed)),
+    let key: Rc<str> = if let Some(k) = interp.oo.my_commands.get(&cmd_key) {
+        Rc::from(k.as_str())
+    } else if let Some(k) = interp.oo.resolve_virtual_my_owner(&cmd_key) {
+        k
+    } else if let Some(k) = interp.oo.my_commands.get(typed) {
+        Rc::from(k.as_str())
+    } else {
+        return Err(Error::invalid_command(typed));
     };
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage("my", 2, args.len(), "method ?arg ...?"));
@@ -2552,26 +2613,6 @@ fn next_ns_rc(interp: &mut Interp) -> Rc<str> {
     Rc::from(s)
 }
 
-fn attach_ns_commands(interp: &mut Interp, key: &str, ns: &str, bump_cmd_gen: bool) {
-    for role in ["my", "self", "next", "nextto", "classvariable"] {
-        let cmd_key = format!("{}::{}", ns, role);
-        let func: crate::command::CommandFunc = match role {
-            "my" => cmd_oo_my,
-            "self" => cmd_oo_self,
-            "nextto" => cmd_oo_nextto,
-            "classvariable" => cmd_oo_classvariable,
-            _ => cmd_oo_next,
-        };
-        if interp.commands.insert(cmd_key.clone(), func).is_none() {
-            interp.note_new_command(&cmd_key);
-        }
-        interp.oo.my_commands.insert(cmd_key, key.to_string());
-    }
-    if bump_cmd_gen {
-        interp.note_cmd_mutation();
-    }
-}
-
 /// Remove everything a create/new (or destroy) attached for `key`.
 fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
     let was_class = interp.oo.classes.contains_key(key);
@@ -2599,15 +2640,29 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
         let bare = key.trim_start_matches(':');
         interp.commands.remove(bare);
     }
-    for role in ["my", "self", "next", "nextto", "classvariable"] {
-        let cmd_key = format!("{}::{}", ns, role);
-        interp.commands.remove(&cmd_key);
-        interp.oo.my_commands.remove(&cmd_key);
+    interp.oo.ns_to_owner.remove(ns);
+    interp.oo.my_detached.remove(ns);
+    // Sweep any materialised/renamed `my` commands owned by `key`
+    // (oo-1.20).  In the common case where `my` was never renamed,
+    // `my_commands` is empty and this does zero work.
+    if !interp.oo.my_commands.is_empty() {
+        let owned: Vec<String> = interp
+            .oo
+            .my_commands
+            .iter()
+            .filter(|(_, owner)| owner.as_str() == key)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in owned {
+            interp.oo.my_commands.remove(&k);
+            interp.commands.remove(&k);
+            if let Some(bare) = k.strip_prefix("::") {
+                if !bare.contains("::") {
+                    interp.commands.remove(bare);
+                }
+            }
+        }
     }
-    // Renamed-away my/self/next commands (same dispatcher, key no longer
-    // registered) are swept with their owner (oo-1.20).  Gated behind
-    // `has_renamed_my` so destroying N objects does not do N full scans
-    // of `interp.commands`.
     if interp.oo.has_renamed_my {
         let orphans: Vec<String> = interp
             .commands
@@ -2617,7 +2672,7 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
                     || **f as usize == cmd_oo_self as *const () as usize
                     || **f as usize == cmd_oo_next as *const () as usize
                     || **f as usize == cmd_oo_nextto as *const () as usize;
-                is_oo && !interp.oo.my_commands.contains_key(*k)
+                is_oo && !k.starts_with("::oo::Helpers::") && !interp.oo.my_commands.contains_key(*k)
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -2647,6 +2702,11 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
 /// Register a freshly created object/class in every table.  A global-scope
 /// object also gets its bare key (`::foo` is callable as `foo` from the
 /// global namespace — tclsh command lookup reaches `::name` unqualified).
+///
+/// Per-instance `::oo::ObjN` namespaces are lazy (materialised on first
+/// namespace mutation / eval / variable / delete), and `my` + `::oo::Helpers`
+/// (`self`/`next`/`nextto`/`classvariable`) resolve virtually without
+/// eager per-instance command-table entries.
 fn attach_object(interp: &mut Interp, key: &Rc<str>, ns: &Rc<str>, bump_cmd_gen: bool) {
     super::super::vm_exec::note_tier1_mutation(interp, key);
     if bump_cmd_gen {
@@ -2661,8 +2721,15 @@ fn attach_object(interp: &mut Interp, key: &Rc<str>, ns: &Rc<str>, bump_cmd_gen:
             interp.note_new_command(bare);
         }
     }
-    interp.ensure_ns_path(ns);
-    attach_ns_commands(interp, key, ns, bump_cmd_gen);
+    if key.as_ref() != ns.as_ref() {
+        interp.oo.ns_to_owner.insert(Rc::clone(ns), Rc::clone(key));
+    }
+    // `::oo::ObjN` namespaces are lazily materialised on demand; custom
+    // target namespaces (e.g. `oo::copy src dst ::custom::ns`) still
+    // ensure their ancestor chain eagerly.
+    if !ns.starts_with("::oo::Obj") {
+        interp.ensure_ns_path(ns);
+    }
     interp.oo.creation_order.push(Rc::clone(key));
 }
 
@@ -3945,7 +4012,7 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                 } else {
                     super::namespace::qualify(&caller, &ns_arg)
                 };
-                if !interp.namespaces.contains_key(&canon) {
+                if !interp.ns_exists(&canon) {
                     super::list::set_error_code(
                         interp,
                         &format!("TCL LOOKUP NAMESPACE {ns_arg}"),
@@ -4222,6 +4289,11 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     bump_mutation_stamp(interp);
     interp.oo.chain_memo.clear();
     interp.oo.chain_memo_priv.clear();
+    interp.oo.class_chain_memo.clear();
+    interp.oo.class_chain_memo_priv.clear();
+    interp.oo.obj_cache = None;
+    interp.oo.my_cache = [None, None];
+    interp.oo.key_memo.borrow_mut().clear();
     let move_cmd = |interp: &mut Interp, old_key: &str, new_key: &str| {
         for ov in [old_key.to_string(), canon(old_key)] {
             if let Some(func) = interp.commands.remove(&ov) {
@@ -4240,22 +4312,38 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
                 break;
             }
         }
+        let oo_old_c = canon(old_key);
+        let oo_new_c = canon(new_key);
+        for owner in interp.oo.my_commands.values_mut() {
+            if *owner == oo_old_c {
+                *owner = oo_new_c.clone();
+            }
+        }
         if let Some(p) = interp
             .oo
             .creation_order
             .iter_mut()
-            .find(|k| k.as_ref() == canon(old_key).as_str())
+            .find(|k| k.as_ref() == oo_old_c.as_str())
         {
-            *p = Rc::from(canon(new_key).as_str());
+            *p = Rc::from(oo_new_c.as_str());
         }
     };
     if let Some(o) = interp.oo.objects.remove(oo_old.as_str()) {
-        interp.oo.objects.insert(Rc::from(oo_new.as_str()), o);
+        let new_rc: Rc<str> = Rc::from(oo_new.as_str());
+        let ns = Rc::clone(&o.ns);
+        if new_rc.as_ref() == ns.as_ref() {
+            interp.oo.ns_to_owner.remove(ns.as_ref());
+        } else {
+            interp.oo.ns_to_owner.insert(ns, Rc::clone(&new_rc));
+        }
+        interp.oo.objects.insert(new_rc, o);
         move_cmd(interp, old_key, new_key);
         return Ok(());
     }
     if let Some(c) = interp.oo.classes.remove(&oo_old) {
         let new_rc: Rc<str> = Rc::from(oo_new.as_str());
+        let ns = Rc::clone(&c.ns);
+        interp.oo.ns_to_owner.insert(ns, Rc::clone(&new_rc));
         for o in interp.oo.objects.values_mut() {
             if o.class.as_ref() == oo_old.as_str() {
                 o.class = Rc::clone(&new_rc);
@@ -4303,7 +4391,7 @@ extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Valu
         // D-42④：tclsh 语义——targetNamespace 必须不存在（存在即报），
         // 作为副本的**底层命名空间**；命令落在当前 ns。
         let canon_ns = if ns.starts_with("::") { ns.clone() } else { format!("::{}", ns) };
-        if interp.namespaces.contains_key(&canon_ns) {
+        if interp.ns_exists(&canon_ns) {
             return Err(Error::Msg(format!(
                 "{} refers to an existing namespace",
                 ns
@@ -5555,6 +5643,8 @@ pub(crate) extern "Rust" fn cmd_namespace_entry(interp: &mut Interp, args: &[Val
                 }
             }
             for v in victims {
+                let vns = object_ns_of(interp, &v);
+                interp.ensure_ns_materialized(&vns);
                 destroy_object(interp, &v, true)?;
             }
         }

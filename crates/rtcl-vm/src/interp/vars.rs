@@ -2195,7 +2195,7 @@ impl Interp {
             let (quals, _) = super::commands::namespace::split_ns_tail(key);
             if !quals.is_empty() {
                 let containing = super::commands::namespace::normalise(quals);
-                if containing != "::" && !self.namespaces.contains_key(&containing) {
+                if containing != "::" && !self.ns_exists(&containing) {
                     return Err(Error::runtime(
                         format!("can't read \"{}\": no such variable", name),
                         ErrorCode::NotFound,
@@ -2518,7 +2518,7 @@ impl Interp {
         } else {
             super::commands::namespace::qualify(&self.current_namespace, quals)
         };
-        if ns_to_check == "::" || self.namespaces.contains_key(&ns_to_check) {
+        if ns_to_check == "::" || self.ns_exists(&ns_to_check) {
             return Ok(());
         }
         crate::interp::commands::list::set_error_code(
@@ -3668,7 +3668,7 @@ impl Interp {
             let (quals, _) = super::commands::namespace::split_ns_tail(key);
             if !quals.is_empty() {
                 let containing = super::commands::namespace::normalise(quals);
-                if containing != "::" && !self.namespaces.contains_key(&containing) {
+                if containing != "::" && !self.ns_exists(&containing) {
                     return false;
                 }
             }

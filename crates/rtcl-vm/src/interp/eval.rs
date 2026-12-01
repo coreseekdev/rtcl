@@ -1247,6 +1247,46 @@ impl Interp {
         // 2. If in a non-global namespace, try qualifying the name in the current namespace
         // 3. Fall back to global unqualified name
 
+        // OO object-namespace virtual `my` and `::oo::Helpers` path
+        // (`self`/`next`/`nextto`/`classvariable`): local procs/commands in
+        // the object namespace still take precedence, while global procs/
+        // commands do not shadow them (matching tclsh's namespace path).
+        if self.current_namespace.as_ref() != "::"
+            && !cmd_name.contains("::")
+            && matches!(cmd_name, "my" | "self" | "next" | "nextto" | "classvariable")
+            && self.oo.is_object_ns(&self.current_namespace)
+        {
+            let qualified = crate::interp::commands::namespace::qualify(
+                &self.current_namespace,
+                cmd_name,
+            );
+            if !self.procs.contains_key(&qualified) && !self.commands.contains_key(&qualified) {
+                let oo_fn = if cmd_name == "my" {
+                    if self.oo.has_virtual_my(&self.current_namespace) {
+                        Some(crate::interp::commands::oo::cmd_oo_my_fn())
+                    } else {
+                        None
+                    }
+                } else {
+                    let helper_key = match cmd_name {
+                        "self" => "::oo::Helpers::self",
+                        "next" => "::oo::Helpers::next",
+                        "nextto" => "::oo::Helpers::nextto",
+                        _ => "::oo::Helpers::classvariable",
+                    };
+                    self.commands.get(helper_key).copied()
+                };
+                if let Some(f) = oo_fn {
+                    self.cmd_cache_put(cmd_name, super::ResolvedCmd::Builtin(f));
+                    let looked_up_in = match restore.as_deref_mut() {
+                        Some(r) => self.end_command_lookup(r),
+                        None => None,
+                    };
+                    return self.invoke_looked_up(looked_up_in, cmd_name, args, f);
+                }
+            }
+        }
+
         // User-defined procs (including `namespace import` aliases, which
         // dispatch to the origin's *current* body and namespace).  The
         // carried name is a Cow: the hot plain-name hit borrows the
@@ -1411,6 +1451,27 @@ impl Interp {
                 let norm = crate::interp::commands::namespace::normalise(cmd_name);
                 if norm != cmd_name {
                     return self.commands.get(&norm).cloned();
+                }
+            }
+            None
+        }).or_else(|| {
+            // Qualified virtual `::oo::ObjN::my` (or relative `oo::ObjN::my`).
+            if cmd_name.ends_with("::my") {
+                let norm = if cmd_name.starts_with("::") {
+                    crate::interp::commands::namespace::normalise(cmd_name)
+                } else {
+                    let q = crate::interp::commands::namespace::qualify(
+                        &self.current_namespace,
+                        cmd_name,
+                    );
+                    if self.oo.resolve_virtual_my_owner(&q).is_some() {
+                        q
+                    } else {
+                        crate::interp::commands::namespace::normalise(&format!("::{}", cmd_name))
+                    }
+                };
+                if self.oo.resolve_virtual_my_owner(&norm).is_some() {
+                    return Some(crate::interp::commands::oo::cmd_oo_my_fn());
                 }
             }
             None

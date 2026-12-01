@@ -764,10 +764,16 @@ workspace -j 1）；/tmp tmpfs 清理。
    socket -async 完整语义 + ::tcl::zlib 全族已于 2026-11-30 合入
    主线（feature 两批，QUICK/PROBES/REST 全绿）——原「socket -async
    延迟报错、::zlib 压缩实现」两条目关闭。
-   socket -async 延迟报错、::zlib 压缩实现、socket 命名（sockN vs
-   指针名）、嵌套 eval 的 AST 脚本 yield 冻结、D-39 残差
-   （trace 触发/错误传播缺口）、dict info（hash internals 不可复
-   现）、lmap 体作用域 quirk、D-2 帧视图 vs 表复活。
+   **当前维持的设计差异（2026-12-01 主会话逐项实证清理，旧尾单
+   陈旧项订正）**：socket 命名（rtcl `sockN` 创建序 vs tclsh 指针名
+   `sock646889354370`——指针名不可复现，探针归一化 chan_io_p23 内
+   置；维持为设计差异，改即破坏全部通道钉形）、encoding system 恒
+   utf-8 不随 locale（sockev 归档；reopen=embed 出现 locale 跟随
+   需求）。**旧尾单陈旧项订正（均已闭，实证在案）**：lmap 体作用域
+   quirk（lmap_scope 钉形 8 形状双端 SAME）、D-2 帧视图 vs 表复活
+   （ns_zombie_rebuild 钉形 SAME，ns_zombie_children 修复在案）、
+   dict info（tclhash 重放模型对齐，本日隔离复验 SAME）、嵌套 eval
+   AST-yield 冻结（D3 单引擎收口后结构性消失，2026-11-29 复核）。
 4. **大项**（各自独立批）：T6 遗留 gets 面（子代理批进行中）、JIT
    重启（M3/M2 随 TASK-JIT-WASM）、Interp 分解（126 字段 + RAII 上
    下文）。~~D4 字符长度缓存~~（已落地合并 468742a/369276d——本清单

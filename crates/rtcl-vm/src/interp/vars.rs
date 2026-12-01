@@ -4049,6 +4049,24 @@ impl Interp {
         // 守卫位恒撤（旧形：fire_traces_inner 的 Result 原样回传，守卫
         // 在外层摘）——回调出错也不得把 VAR_TRACE_ACTIVE 留在场（留场
         // 即永久哑火：trace-5.6→5.8 序列实证）。
+        // unset 面（errframe 批 2026-12-01，oracle 9.1 钉形 f1c/f1d）：
+        // unset 的 handler 报错**整吞且全状态恢复**——errorInfo/errorCode
+        // 不留痕（oracle 吞后 `info exists errorCode` → 0、errorInfo 空
+        // ——SaveInterpState/RestoreInterpState 形；h_teardown 3 旧钉形
+        // 因归一化掩蔽了残留面）。信封只套 op=unset（write/read 的错误
+        // 照常上抛、array 面在 array.rs 自包）。
+        let unset_envelope = op == "unset";
+        let saved_ei = if unset_envelope { self.err_info.take() } else { None };
+        let saved_ec = if unset_envelope {
+            self.global_get("errorCode").map(|v| v.clone())
+        } else {
+            None
+        };
+        let saved_raised = if unset_envelope {
+            Some(self.err_code_raised)
+        } else {
+            None
+        };
         let run = || -> Result<bool> {
             for s in whole.into_iter().rev().chain(elems.into_iter().rev()) {
                 let cmd = format!("{} {} {} {}", s, q(n1), q(elem.unwrap_or("")), op);
@@ -4057,12 +4075,55 @@ impl Interp {
                 self.enter_nested()?;
                 let r = self.eval(&cmd);
                 self.leave_nested();
-                r?;
+                if let Err(e) = r {
+                    // 专帧族（errframe 批 2026-12-01，oracle 9.1 逐字节
+                    // 钉形）：write/read 的 handler 报错在回调调用帧与
+                    // 触发命令帧之间落 `(write trace on "nn")` /
+                    // `(read trace on "nn")`（元素形 `"a(k)"`），且
+                    // errorCode 收敛为三词列表 `TCL WRITE VARNAME` /
+                    // `TCL READ VARNAME`（oracle 实测不含变量名参）。
+                    // unset 的 handler 报错 oracle **整吞**（unset 照常
+                    // 完成、无帧无 ec 痕迹——h_teardown 3 钉形），array
+                    // 面由 array.rs 触发点自包（帧 `(array trace on …)`
+                    // + `can't trace array` 包裹、ec 不装）——此处两者
+                    // 不落痕迹。
+                    if op == "write" || op == "read" {
+                        let display = match elem {
+                            Some(el) => format!("{}({})", n1, el),
+                            None => n1.to_string(),
+                        };
+                        self.err_exit_frame_raw(&format!("{} trace on \"{}\"", op, display));
+                        crate::interp::commands::list::set_error_code(
+                            self,
+                            if op == "write" {
+                                "TCL WRITE VARNAME"
+                            } else {
+                                "TCL READ VARNAME"
+                            },
+                        );
+                    }
+                    return Err(e);
+                }
             }
             Ok(fired)
         };
         let result = run();
         self.trace_active.remove(&guard);
+        if unset_envelope {
+            // 全状态恢复（吞错不留痕）。
+            self.err_info = saved_ei;
+            match (saved_ec, saved_raised) {
+                (Some(v), Some(r)) => {
+                    self.global_insert("errorCode".to_string(), v);
+                    self.err_code_raised = r;
+                }
+                (None, Some(r)) => {
+                    self.global_remove("errorCode");
+                    self.err_code_raised = r;
+                }
+                _ => {}
+            }
+        }
         result
     }
 

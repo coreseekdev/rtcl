@@ -490,6 +490,10 @@ pub(crate) struct ExecStepCtx {
     pub steps: Vec<(String, Vec<u64>)>,
     /// The command's words, list-rendered (tclsh's substituted text).
     pub cmdtext: String,
+    /// Handler 错误专帧文本（errframe 批）：`(enter/leave trace on
+    /// "<frame_text>")` 的引述体——原词形 fire = 命令源码片段，ensstep
+    /// 改写形 fire = 改写形文本（oracle 钉形 f2c/ens 段）。
+    pub frame_text: String,
 }
 
 /// Tcl interpreter.
@@ -1006,6 +1010,13 @@ pub struct Interp {
     /// that need the raw invocation (`info level 0` inside
     /// `namespace eval`).  Span into [`Interp::cur_source`].
     pub(crate) cur_cmd_text: rtcl_parser::SrcSpan,
+    /// exec trace 专帧文本覆写（errframe 批）：ensstep 改写形经
+    /// ens_step_dispatch → dispatch_dynamic 分派，被派发词向量是改写形
+    /// （`::ue a`）而非当前源码命令——step fire 的
+    /// `(enter/leave trace on …)` 帧文本须随之（oracle f2g 钉形）。
+    /// 仅改写形分派窗内置位（调用方置/清），其余 fire 缺省取
+    /// `cur_cmd_text` 源码片段。
+    pub(crate) step_frame_override: Option<String>,
     /// Source text of the script unit the currently dispatching command
     /// was parsed from — [`Interp::cur_cmd_text`] and
     /// [`Interp::cur_cmd_word_srcs`] are spans into it.  Shared with the
@@ -1323,6 +1334,7 @@ impl Interp {
             cur_cmd_line: 0,
             cur_cmd_word_srcs: util::WordSrcs::empty(),
             cur_cmd_text: rtcl_parser::SrcSpan { start: 0, end: 0 },
+            step_frame_override: None,
             cur_source: Rc::from(""),
             err_from_subst: false,
             err_pending_unit_frame: false,

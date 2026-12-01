@@ -966,7 +966,7 @@ impl Interp {
             (None, None)
         };
         if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
-            self.exec_fire_enter(k, t)?;
+            self.exec_fire_enter(k, t, None)?;
         }
         // D-39①（traceev 批 2026-11-30）：被追踪 builtin 入 step 栈。
         // oracle 的 enterstep/leavestep 语义 = 「被追踪命令**动态范围**
@@ -1016,12 +1016,30 @@ impl Interp {
             None
         };
         let mut ens_ctxs: Vec<super::ExecStepCtx> = Vec::new();
+        let mut ens_err: Option<Error> = None;
         if let Some(rws) = &ens_rw {
             for rw in rws {
-                if let Some(ctx) = self.exec_step_begin(rw)? {
-                    ens_ctxs.push(ctx);
+                // 改写形 fire 的专帧文本 = 改写形文本（非命令源码片段）。
+                let ft = Value::from_list(rw).as_str().to_string();
+                match self.exec_step_begin(rw, Some(&ft)) {
+                    Ok(Some(ctx)) => ens_ctxs.push(ctx),
+                    Ok(None) => {}
+                    // 改写形 fire 的 handler 错误：先弹本帧推入的 step
+                    // 键再传播——旧形 `?` 直穿留下幻影态（errframe 批
+                    // f2e 钉形：错误后后续命令误发本键 enterstep；
+                    // oracle 错误路径干净，与幻影归档段的剪除策略同向）。
+                    Err(e) => {
+                        ens_err = Some(e);
+                        break;
+                    }
                 }
             }
+        }
+        if let Some(e) = ens_err {
+            if step_key.is_some() {
+                self.exec_step_stack.pop();
+            }
+            return Err(e);
         }
         // C39（9.1 口径）：内联循环命令（while/for/foreach——tclsh 把体
         // 内联编译进调用者单元，体不是求值层）不占递归深度：体递归的
@@ -1080,7 +1098,7 @@ impl Interp {
                 Err(e) if e.is_continue() => ("4", String::new()),
                 Err(e) => ("1", e.message_text()),
             };
-            if let Err(le) = self.exec_fire_leave(k, t, code, &res) {
+            if let Err(le) = self.exec_fire_leave(k, t, code, &res, None) {
                 return Err(le);
             }
         }

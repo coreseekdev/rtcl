@@ -129,7 +129,19 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         && !array_name.is_empty()
     {
         let n = array_name.to_string();
-        let _ = interp.fire_traces(&n, None, "array");
+        // 专帧族（errframe 批 2026-12-01，oracle 9.1 钉形）：array op
+        // 的 handler 报错**上抛**——帧 `(array trace on "a0")` 落回调
+        // 调用帧与触发命令帧之间，消息包 `can't trace array "a0": …`，
+        // errorCode 不装（= handler 自留，`error` 默认 NONE——六个触发
+        // 子命令 set/get/names/size/exists/unset 同形，f1f 钉形）。
+        if let Err(e) = interp.fire_traces(&n, None, "array") {
+            interp.err_exit_frame_raw(&format!("array trace on \"{}\"", n));
+            let msg = e.message_text().to_string();
+            return Err(Error::runtime(
+                format!("can't trace array \"{}\": {}", n, msg),
+                crate::error::ErrorCode::Generic,
+            ));
+        }
     }
 
     match subcmd.as_str() {

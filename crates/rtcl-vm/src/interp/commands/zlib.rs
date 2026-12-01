@@ -998,11 +998,11 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         None => level_of(interp, None)?,
     };
     let engine = ZStreamState::new(zmode, level, gz_header.clone());
-    let buffering_full = interp
+    let buffering = interp
         .channels
         .config(&chan)
-        .map(|c| c.buffering == crate::channel::Buffering::Full)
-        .unwrap_or(true);
+        .map(|c| c.buffering)
+        .unwrap_or(crate::channel::Buffering::Full);
     let inner = interp
         .channels
         .take_keep_config(&chan)
@@ -1012,7 +1012,7 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         engine,
         zmode,
         dict_echo,
-        buffering_full,
+        buffering,
     );
     interp.channels.install_transformed(&chan, Box::new(wrapper));
     // tclsh 9.1：push 返回原通道名（名字不变，chan names 不增不减）。

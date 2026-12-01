@@ -86,10 +86,8 @@ pub struct ZlibTransformChannel {
     /// 定稿前滞留的压缩输出（oracle：flush 不外送，pop/close 定稿一次写出）。
     acc: Vec<u8>,
     finalized: bool,
-    /// 内层 buffering 是否 full（flush_deferred 判定——rtcl 的 puts
-    /// 每次写后自动 flush；变换层在 full 缓冲下置 defer，让喂引擎的
-    /// 时序落在显式 flush（oracle checksum-after-flush 钉形）。
-    buffering_full: bool,
+    /// 内层 buffering 模式（Full：puts 滞留至显式 flush；Line：换行即喂引擎；None：即写即喂）。
+    buffering: crate::channel::Buffering,
     // ── 读侧校验和（z_stream.adler 视图）──
     /// 解压侧按**引擎产出**累计（oracle 钉形：chan gunzip 中途读 3 字
     /// 节，-checksum 已是全 body 的 crc32——产出向，与流命令的排水向
@@ -103,7 +101,7 @@ impl ZlibTransformChannel {
         engine: ZStreamState,
         mode: ZMode,
         dict_echo: String,
-        buffering_full: bool,
+        buffering: crate::channel::Buffering,
     ) -> Self {
         ZlibTransformChannel {
             inner,
@@ -123,7 +121,7 @@ impl ZlibTransformChannel {
             in_buf: Vec::new(),
             acc: Vec::new(),
             finalized: false,
-            buffering_full,
+            buffering,
             // 解压侧 z_stream.adler 初值（oracle 钉形）：gzip crc 恒 0、
             // **raw inflate 恒 0**（tcl 变换的解压向 raw 视图与流命令
             // 的恒 1 不同源）、zlib 格式 adler 自 1 起；压缩侧走引擎
@@ -411,9 +409,15 @@ impl Channel for ZlibTransformChannel {
 
     fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
         // oracle 时序：变换把写入滞留到 flush 才喂引擎（checksum 在
-        // flush 后才动——checksum-after-flush 钉形）；压缩产出再滞留到
-        // 定稿才外送（65KB 大写 + flush 后文件 0 字节钉形）。
+        // flush 后才动——checksum-after-flush 钉形）；line 缓冲见换行即
+        // 喂引擎（chanres 批钉形）；压缩产出再滞留到定稿才外送。
         self.in_buf.extend_from_slice(data);
+        if self.buffering == crate::channel::Buffering::Line
+            && self.engine.compressing()
+            && data.contains(&b'\n')
+        {
+            self.feed_engine();
+        }
         Ok(data.len())
     }
 
@@ -475,7 +479,7 @@ impl Channel for ZlibTransformChannel {
     }
 
     fn configure(&mut self, cfg: &crate::channel::ChannelConfig) {
-        self.buffering_full = cfg.buffering == crate::channel::Buffering::Full;
+        self.buffering = cfg.buffering;
         self.inner.configure(cfg);
     }
 
@@ -520,11 +524,9 @@ impl Channel for ZlibTransformChannel {
     }
 
     fn flush_deferred(&self) -> bool {
-        // full 缓冲下 puts 的自动 flush 不喂引擎（oracle：full 缓冲把
-        // 数据扣在 tcl 缓冲里，显式 flush 才到变换——checksum-after-
-        // flush 钉形；none 即写即喂；line 的换行触发时序 rtcl 不可达
-        // ——归档分歧）。内层 async-connect 的 defer 面保留。
-        self.buffering_full || self.inner.flush_deferred()
+        // full/line 缓冲下 puts 的自动 flush 不喂引擎（full 留到显式 flush；
+        // line 由 write_bytes 见 '\n' 喂引擎；none 即写即喂）。
+        self.buffering != crate::channel::Buffering::None || self.inner.flush_deferred()
     }
 
     fn accept_pending(&mut self) -> Vec<io::Result<(std::net::TcpStream, std::net::SocketAddr)>> {
@@ -546,9 +548,20 @@ impl Channel for ZlibTransformChannel {
         want_read: bool,
         want_write: bool,
     ) -> Option<crate::channel::Readiness> {
-        // 就绪语义近似：透传内层 socket 就绪（严格语义 = 变换后有数据，
-        // 需要引擎预驱——本批归档，见 DIVERGENCES 事件面注记）。
-        self.inner.poll_readiness(want_read, want_write)
+        let has_out = want_read && self.out_pos < self.out.len();
+        match self.inner.poll_readiness(want_read && !has_out, want_write) {
+            Some(mut r) => {
+                if has_out {
+                    r.readable = true;
+                }
+                Some(r)
+            }
+            None if has_out => Some(crate::channel::Readiness {
+                readable: true,
+                writable: false,
+            }),
+            None => None,
+        }
     }
 
     // ── 变换栈缝 ──

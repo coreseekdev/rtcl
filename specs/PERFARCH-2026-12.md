@@ -57,7 +57,11 @@ OnceCell 紧凑化确保 ≤64B cacheline。收益：list160k_str 20MB→~12MB�
 20B）。注意 VarKey::Int(42) 与 "42" 哈希等价、"042"≠"42"。文件：
 vararena.rs:286-430、vars.rs。
 
-### 4.[P1-M] Ensemble 分派零分配（18 allocs+2 reallocs/call → 0；ins 1.42×→~1.0×）
+### 4.[P1-M→已落地] Ensemble 分派零分配（18 allocs+2 reallocs/call → 0）【FIXED 2026-12-01 perf2③；合并交汇缺口修复 2c68bd9】
+> 实测终态：ensloop ins **0.632× oracle**（766.8M→369.2M）；perf2③×errframe
+> 合并交汇缺口（trace 臂绕过 ens_step_dispatch 致改写专帧丢失）由 2c68bd9
+> 修复（精确 -map 臂统一经 ens_step_dispatch 单入口，无 trace 热径零改动）。
+> 主会话复核：16+7 钉形全 SAME、ensloop 0.632×/exists 0.834× 维持。
 子命令目标缓存（subcmd→ResolvedTarget，cmd_epoch 失效）+ SmallVec<[Value;8]>
 参数重写。文件：commands/namespace.rs、eval.rs。
 

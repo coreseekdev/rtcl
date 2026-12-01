@@ -658,7 +658,9 @@ workspace -j 1）；/tmp tmpfs 清理。
    - ~~frame info_locals plain/after 面：rtcl 3–4× tclsh（5.35 vs
      1.31 µs/op）~~ 已修（IncrLocalLocal 融合 + format_int/TLS 哨兵
      微观件：plain/after 3.7×→1.30×，list 0.69× 反超——2026-11-30
-     perf 制导批；余量 = 帧槽机制常数因子，随数组存储批同看）。
+     perf 制导批）。**第二轮已修（task/perf2）**：惰性 op_begin_cmd
+     + 帧槽 imm 单跳快径 + op_cmp/add 借用直算——plain **0.870×**/
+     after 0.880×/whole 0.895× 全反超 oracle（2026-12-01）。
    - ~~t7 数组面余量（read-50k 1.5×、write-new 2.3×、micro-write
      2.6×）＝ VarTable 机械（get_var/land_value/slot_of/top_flush
      剖析合计 ~20%）+ split/format~~ 已修（**数组存储优化批**

@@ -720,10 +720,10 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         .order_entries()
                         .filter(|(_, v)| v.has_value())
                         .filter(|(k, _)| match pattern {
-                            Some(pat) => glob_match(pat, k.as_ref()),
+                            Some(pat) => glob_match(pat, k),
                             None => true,
                         })
-                        .map(|(k, _)| k.as_ref().to_string())
+                        .map(|(k, _)| k.to_string())
                         .collect(),
                     None => Vec::new(),
                 }

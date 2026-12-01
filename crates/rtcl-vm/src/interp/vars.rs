@@ -237,7 +237,9 @@ impl Interp {
             None => {
                 let mut var = Var::with_value(Value::unset());
                 var.flags.insert(VarFlags::UNDEFINED);
-                self.var_arena.root_mut().insert(Rc::from(key), var);
+                self.var_arena
+                    .root_mut()
+                    .insert(super::vararena::key_from(key), var);
             }
         }
     }
@@ -319,8 +321,8 @@ impl Interp {
             .root()
             .order_entries()
             .filter(|(_, v)| v.has_value())
-            .filter(|(k, _)| k.as_ref().starts_with(prefix))
-            .map(|(k, v)| (k.as_ref().to_string(), v.value.clone()))
+            .filter(|(k, _)| k.starts_with(prefix))
+            .map(|(k, v)| (k.to_string(), v.value.clone()))
             .collect()
     }
 
@@ -474,7 +476,7 @@ pub(crate) fn frame_local_insert(f: &mut CallFrame, key: String, v: Value) -> bo
             .vt
             .order_entries()
             .filter(|(_, v)| v.has_value())
-            .map(|(k, _)| k.as_ref().to_string())
+            .map(|(k, _)| k.to_string())
             .collect();
         let livef = |k: &str| live.contains(k);
         compact_order(&mut f.locals_order, &livef);
@@ -752,18 +754,39 @@ impl Interp {
         }
     }
 
+    #[inline(always)]
     pub(crate) fn frame_slot_value(&self, slot: usize) -> Option<Value> {
         // 顶层 slot 单元（C2'）：ts 权威读；unset → 名路径（全局拉取/
-        // 错误归属）。
-        if let Some(ts) = &self.top_slots {
-            let v = ts.values.get(slot)?;
-            if v.is_unset() || ts.aliased.get(slot).copied().unwrap_or(false) {
-                return None;
-            }
-            return Some(v.clone());
+        // 错误归属）。冷臂拆出，proc 帧热路径仅剩单次 frames.last() + 槽读。
+        if self.top_slots.is_some() {
+            return self.frame_slot_value_top(slot);
         }
         let f = self.frames.last()?;
-        if f.has_aliased && f.slot_aliased.get(slot).copied().unwrap_or(false) {
+        if f.has_aliased {
+            return self.frame_slot_value_aliased(f, slot);
+        }
+        let v = f.slots.get(slot)?;
+        if v.is_unset() {
+            return None;
+        }
+        Some(v.clone())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn frame_slot_value_top(&self, slot: usize) -> Option<Value> {
+        let ts = self.top_slots.as_ref()?;
+        let v = ts.values.get(slot)?;
+        if v.is_unset() || ts.aliased.get(slot).copied().unwrap_or(false) {
+            return None;
+        }
+        Some(v.clone())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn frame_slot_value_aliased(&self, f: &CallFrame, slot: usize) -> Option<Value> {
+        if f.slot_aliased.get(slot).copied().unwrap_or(false) {
             // Global link: ONE probe with the canonical key (the name
             // path would pay upvars + globals = two hashes).
             let key = f.link_keys.get(slot)?.as_ref()?;
@@ -774,6 +797,46 @@ impl Interp {
             return None;
         }
         Some(v.clone())
+    }
+
+    /// 借用式立即数槽读（比较/算术融合 op 热径）：非别名、无 top_slots、
+    /// 槽值为 i63 imm 时直返 i64——零 Value 克隆、零 cmp_bool 外调。
+    #[inline(always)]
+    pub(crate) fn frame_slot_imm(&self, slot: usize) -> Option<i64> {
+        if let Some(ts) = &self.top_slots {
+            if ts.aliased.get(slot).copied().unwrap_or(false) {
+                return None;
+            }
+            return ts.values.get(slot)?.as_imm_i64();
+        }
+        let f = self.frames.last()?;
+        if f.has_aliased {
+            return None;
+        }
+        f.slots.get(slot)?.as_imm_i64()
+    }
+
+    /// 双槽立即数直读（单次 frames.last() 解引用，供 AddSlotSlot /
+    /// CmpSlotSlotJump* 热径）。
+    #[inline(always)]
+    pub(crate) fn frame_slot_imm_pair(&self, a: usize, b: usize) -> Option<(i64, i64)> {
+        if let Some(ts) = &self.top_slots {
+            if ts.aliased.get(a).copied().unwrap_or(false)
+                || ts.aliased.get(b).copied().unwrap_or(false)
+            {
+                return None;
+            }
+            let va = ts.values.get(a)?.as_imm_i64()?;
+            let vb = ts.values.get(b)?.as_imm_i64()?;
+            return Some((va, vb));
+        }
+        let f = self.frames.last()?;
+        if f.has_aliased {
+            return None;
+        }
+        let va = f.slots.get(a)?.as_imm_i64()?;
+        let vb = f.slots.get(b)?.as_imm_i64()?;
+        Some((va, vb))
     }
 
     /// Write `value` into slot `slot` of the current frame.  `false` when
@@ -854,6 +917,45 @@ impl Interp {
             }
             None => false,
         }
+    }
+
+    /// `StoreLocalPop` 单跳合并快径：单次 `frames.last_mut()` 同时完成
+    /// `consts.is_none() && !has_aliased` 判定与槽写入（原路径 `frame_local_is_const`
+    /// + `frame_slot_write_move` 内部双查共 3 次 `frames.last()` 间接解引用）。
+    /// 命中 const/aliased/top_slots/非槽帧时退冷臂 `frame_slot_write_move_slow`。
+    #[inline(always)]
+    pub(crate) fn frame_slot_write_move_checked(
+        &mut self,
+        slot: usize,
+        value: Value,
+        code: &rtcl_parser::ByteCode,
+    ) -> core::result::Result<(), Value> {
+        if self.top_slots.is_none() {
+            if let Some(f) = self.frames.last_mut() {
+                if f.consts.is_none() && !f.has_aliased {
+                    if let Some(cell) = f.slots.get_mut(slot) {
+                        *cell = value;
+                        return Ok(());
+                    }
+                    return Err(value);
+                }
+            }
+        }
+        self.frame_slot_write_move_slow(slot, value, code)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn frame_slot_write_move_slow(
+        &mut self,
+        slot: usize,
+        value: Value,
+        code: &rtcl_parser::ByteCode,
+    ) -> core::result::Result<(), Value> {
+        if self.frame_local_is_const(slot, code) {
+            return Err(value);
+        }
+        self.frame_slot_write_move(slot, value)
     }
 
     /// The `StoreLocalPop` storage arm: same fast path and delegation
@@ -978,10 +1080,107 @@ impl Interp {
         if self.n_trace_hosts != 0 {
             return None;
         }
+        if self.top_slots.is_none() {
+            let f = self.frames.last_mut()?;
+            if !f.has_aliased {
+                let cell = f.slots.get_mut(slot)?;
+                if let Some(cur) = cell.as_imm_i64() {
+                    let next = cur.checked_add(amount)?;
+                    if cell.try_set_imm_i64(next) {
+                        return Some(Value::from_imm(next));
+                    }
+                }
+                if cell.is_unset() {
+                    return None;
+                }
+                let current = cell.as_int()?;
+                let next = current.checked_add(amount)?;
+                cell.set_int_rep(next);
+                return Some(cell.clone());
+            }
+        }
+        self.frame_slot_incr_slow(slot, amount)
+    }
+
+    /// 丢弃结果形 `incr`（`ForNextIncrLocal` / `IncrLocalPop` /
+    /// `BeginCmdIncrLocalPop`）：原地改写 i63 imm，免返回克隆。
+    #[inline(always)]
+    pub(crate) fn frame_slot_incr_discard(&mut self, slot: usize, amount: i64) -> bool {
+        if self.n_trace_hosts != 0 {
+            return false;
+        }
+        if self.top_slots.is_none() {
+            let Some(f) = self.frames.last_mut() else {
+                return false;
+            };
+            if !f.has_aliased {
+                let Some(cell) = f.slots.get_mut(slot) else {
+                    return false;
+                };
+                if let Some(cur) = cell.as_imm_i64() {
+                    if let Some(next) = cur.checked_add(amount) {
+                        if cell.try_set_imm_i64(next) {
+                            return true;
+                        }
+                    }
+                }
+                if cell.is_unset() {
+                    return false;
+                }
+                let Some(current) = cell.as_int() else {
+                    return false;
+                };
+                let Some(next) = current.checked_add(amount) else {
+                    return false;
+                };
+                cell.set_int_rep(next);
+                return true;
+            }
+        }
+        self.frame_slot_incr_slow(slot, amount).is_some()
+    }
+
+    /// `incr <slot> $<amt_slot>` 合并单跳快径：单次 `frames.last_mut()` 同时
+    /// 读立即数增量与原地改写目标槽——免 `load_local_value` 克隆、免
+    /// `bignum::int_rep` 外调与 `IntRep` 大返回、免 `set_int_rep` 外调。
+    #[inline(always)]
+    pub(crate) fn frame_slot_incr_local(
+        &mut self,
+        slot: usize,
+        amt_slot: usize,
+    ) -> Option<Value> {
+        if self.n_trace_hosts != 0 {
+            return None;
+        }
+        if self.top_slots.is_none() {
+            let f = self.frames.last_mut()?;
+            if !f.has_aliased {
+                let amt = f.slots.get(amt_slot)?.as_imm_i64()?;
+                let cell = f.slots.get_mut(slot)?;
+                if let Some(cur) = cell.as_imm_i64() {
+                    let next = cur.checked_add(amt)?;
+                    if cell.try_set_imm_i64(next) {
+                        return Some(Value::from_imm(next));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn frame_slot_incr_slow(&mut self, slot: usize, amount: i64) -> Option<Value> {
         if let Some(ts) = self.top_slots.as_mut() {
             let cell = ts.values.get_mut(slot)?;
             if cell.is_unset() || ts.aliased.get(slot).copied().unwrap_or(false) {
                 return None;
+            }
+            if let Some(cur) = cell.as_imm_i64() {
+                let next = cur.checked_add(amount)?;
+                if cell.try_set_imm_i64(next) {
+                    return Some(Value::from_imm(next));
+                }
             }
             let current = cell.as_int()?;
             let next = current.checked_add(amount)?;
@@ -4229,21 +4428,21 @@ impl Interp {
         let Some(sub) = sub else {
             return Vec::new();
         };
-        // 活性键值列（插入序日志），Tcl 哈希序重放时 (键, 值格) 整列
-        // 直排——免重排后的逐键重探测。
-        let items: Vec<(&str, &Var)> = sub
-            .order_entries()
+        // 活性键值列（插入序日志），Tcl 哈希序重放时 (槽键句柄, 值格)
+        // 整列直排——key-adopt 批：标准构建下槽键为 Value 句柄，出列直
+        // 接引计克隆（零新箱、零拷贝）。
+        let items: Vec<(&super::vararena::SlotKey, &Var)> = sub
+            .order_slot_entries()
             .filter(|(_, v)| v.has_value())
-            .map(|(k, v)| (k.as_ref(), v))
             .collect();
         let mut out = Vec::with_capacity(items.len() * 2);
-        for (k, v) in tclhash::tcl_order_payload(&items, |(k, _)| k) {
+        for (k, v) in tclhash::tcl_order_payload(&items, |(k, _)| super::vararena::key_bytes(k)) {
             if let Some(pat) = pattern {
-                if !glob_match(pat, k) {
+                if !glob_match(pat, super::vararena::key_bytes(k)) {
                     continue;
                 }
             }
-            out.push(Value::from_str(k));
+            out.push(super::vararena::key_to_value(k));
             out.push(v.value.clone());
         }
         out

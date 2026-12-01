@@ -1260,7 +1260,11 @@ fn exec_bytecode_with(
     let mut frozen: Option<Box<VmState>> = None;
     let r = {
         let mut st = match adopt {
-            Some(s) => s,
+            Some(mut s) => {
+                s.guard_ok = false;
+                s.pending_site = usize::MAX;
+                s
+            }
             None => interp.vm_pool.take(entry_offset),
         };
         // Same-unit fast path: the state remembers which unit's literal
@@ -1481,6 +1485,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                     // slate. With the slots still live its `set_var` took
                     // the slot arm, which neither fires a write trace
                     // registered after the bump nor honours an alias.
+                    sync_interp_site(interp, code, st);
                     interp.top_flush();
                     interp.top_slots = None;
                     break interp.eval_command_units_from(&unit, cmd_idx)?;
@@ -1665,9 +1670,16 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 Ok(())
             }
             OpCode::SubSlotImm(a, k) => op_sub_slot_imm(interp, code, st, *a, *k),
-            OpCode::SubEndDynCall(argc) => op_sub_end_dyn_call(interp, st, *argc),
+            OpCode::SubEndDynCall(argc) => {
+                sync_interp_site(interp, code, st);
+                let r = op_sub_end_dyn_call(interp, st, *argc);
+                st.guard_ok = false;
+                r
+            }
             OpCode::IncrLocalPop(slot, amount) => {
-                let _ = incr_local_value(interp, code, u32::from(*slot), *amount)?;
+                if !interp.frame_slot_incr_discard(usize::from(*slot), *amount) {
+                    let _ = incr_local_value(interp, code, u32::from(*slot), *amount)?;
+                }
                 Ok(())
             }
 
@@ -1783,9 +1795,15 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             OpCode::Nop | OpCode::Line(_) => Ok(()),
 
             // Everything else takes the table dispatch.
-            _ => exec_op(interp, code, op, st),
+            _ => {
+                sync_interp_site(interp, code, st);
+                let r = exec_op(interp, code, op, st);
+                st.guard_ok = false;
+                r
+            }
         };
         if let Err(e) = r {
+            sync_interp_site(interp, code, st);
             // Control-flow completions propagate framelessly — except
             // break/continue that crossed a *dispatched command* or
             // *nested script* boundary inside an inline loop: exactly
@@ -1978,6 +1996,12 @@ pub(crate) struct VmState {
     expand_base: usize,
     /// Site index of the `BeginCmd` most recently executed.
     pub(crate) cur_site: usize,
+    /// Site index recorded by lazy `op_begin_cmd` but not yet flushed to
+    /// `interp.cur_cmd_*` (`usize::MAX` = already synced).
+    pending_site: usize,
+    /// True once `call_depth`/`stack_guard` passed inside this flat loop
+    /// since entry or the most recent command dispatch (`exec_op`/`DynCall`).
+    guard_ok: bool,
     entry_offset: usize,
     pc: usize,
 }
@@ -1995,6 +2019,8 @@ impl VmState {
             consts_code: None,
             expand_base: 0,
             cur_site: usize::MAX,
+            pending_site: usize::MAX,
+            guard_ok: false,
             entry_offset,
             pc: 0,
         }
@@ -2043,6 +2069,8 @@ impl VmPool {
             Some(mut st) => {
                 st.expand_base = 0;
                 st.cur_site = usize::MAX;
+                st.pending_site = usize::MAX;
+                st.guard_ok = false;
                 st.entry_offset = entry_offset;
                 st.pc = 0;
                 st
@@ -2243,12 +2271,7 @@ fn op_store_local_pop(
 ) -> Result<()> {
     let slot = slot as usize;
     let v = st.pop_val();
-    if interp.frame_local_is_const(slot, code) {
-        let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
-        interp.set_var(name, v)?;
-        return Ok(());
-    }
-    if let Err(v) = interp.frame_slot_write_move(slot, v) {
+    if let Err(v) = interp.frame_slot_write_move_checked(slot, v, code) {
         let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
         interp.set_var(name, v)?;
         // 名路径写全局 → ts 槽失效。
@@ -2378,6 +2401,28 @@ fn op_for_next_incr_local(
     amount: i32,
     t: u32,
 ) -> Result<()> {
+    // 快径：扁平循环内 guard 已过且槽内整数加成功——跳过 Region::Next
+    // 的推入即弹出与 cur_site 的双写，直接截齐 bodies、恢复循环主站并回跳。
+    // 任一条件不满足时回落原四步序列，错误帧与递归门语义逐字节同构。
+    if st.guard_ok && interp.frame_slot_incr_discard(usize::from(slot), amount as i64) {
+        match st.loops.last() {
+            Some(l) => {
+                st.bodies.truncate(l.bodies_len);
+                st.cur_site = l.owner;
+            }
+            None => {
+                if let Some(region) = st.bodies.pop() {
+                    st.cur_site = region.site();
+                }
+            }
+        }
+        st.pending_site = site as usize;
+        if i64::from(t) < (st.pc + 2) as i64 {
+            interp.charge_step()?;
+        }
+        st.pc = t as usize;
+        return Ok(());
+    }
     op_swap_to_next_mark(st);
     op_begin_cmd(interp, code, st, site)?;
     let _ = incr_local_value(interp, code, u32::from(slot), amount as i64)?;
@@ -2427,7 +2472,9 @@ fn op_begin_cmd_incr_local_pop(
     amount: i64,
 ) -> Result<()> {
     op_begin_cmd(interp, code, st, site)?;
-    let _ = incr_local_value(interp, code, u32::from(slot), amount)?;
+    if !interp.frame_slot_incr_discard(usize::from(slot), amount) {
+        let _ = incr_local_value(interp, code, u32::from(slot), amount)?;
+    }
     Ok(())
 }
 
@@ -2544,6 +2591,14 @@ fn op_sub_slot_imm(
     a: u16,
     k: i64,
 ) -> Result<()> {
+    if let Some(va) = interp.frame_slot_imm(a as usize) {
+        if let Some(diff) = va.checked_sub(k) {
+            if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&diff) {
+                st.stack.push(Value::from_imm(diff));
+                return Ok(());
+            }
+        }
+    }
     let va = slot_read_or_name(interp, code, a as usize)?;
     let vb = Value::from_int(k);
     let v = crate::types::expr_ops::numeric_binop(&va, &vb, '-')?;
@@ -2743,6 +2798,10 @@ fn op_incr_local_local(
     slot: u32,
     amount_slot: u32,
 ) -> Result<()> {
+    if let Some(v) = interp.frame_slot_incr_local(slot as usize, amount_slot as usize) {
+        st.stack.push(v);
+        return Ok(());
+    }
     let v = incr_local_local_value(interp, code, slot, amount_slot)?;
     st.stack.push(v);
     Ok(())
@@ -2759,6 +2818,14 @@ fn op_add_slot_slot(
     a: u16,
     b: u16,
 ) -> Result<()> {
+    if let Some((va, vb)) = interp.frame_slot_imm_pair(a as usize, b as usize) {
+        if let Some(sum) = va.checked_add(vb) {
+            if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&sum) {
+                st.stack.push(Value::from_imm(sum));
+                return Ok(());
+            }
+        }
+    }
     let va = slot_read_or_name(interp, code, a as usize)?;
     let vb = slot_read_or_name(interp, code, b as usize)?;
     let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
@@ -2774,6 +2841,14 @@ fn op_add_slot_imm(
     a: u16,
     k: i64,
 ) -> Result<()> {
+    if let Some(va) = interp.frame_slot_imm(a as usize) {
+        if let Some(sum) = va.checked_add(k) {
+            if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&sum) {
+                st.stack.push(Value::from_imm(sum));
+                return Ok(());
+            }
+        }
+    }
     let va = slot_read_or_name(interp, code, a as usize)?;
     let vb = Value::from_int(k);
     let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
@@ -3019,6 +3094,18 @@ fn op_cmp_ss_jump(
     t: u32,
     want: bool,
 ) -> Result<()> {
+    if let Some((va, vb)) = interp.frame_slot_imm_pair(a as usize, b as usize) {
+        let cond = match cc {
+            0 => va < vb,
+            1 => va > vb,
+            2 => va <= vb,
+            3 => va >= vb,
+            4 => va == vb,
+            _ => va != vb,
+        };
+        jump_if_bool(interp, st, cond, t, want, st.pc)?;
+        return Ok(());
+    }
     let va = slot_read_or_name(interp, code, a as usize)?;
     let vb = slot_read_or_name(interp, code, b as usize)?;
     // The comparison's truth directly — no boolean `Value` round-trip
@@ -3046,6 +3133,18 @@ fn op_cmp_si_jump(
     t: u32,
     want: bool,
 ) -> Result<()> {
+    if let Some(va) = interp.frame_slot_imm(a as usize) {
+        let cond = match cc {
+            0 => va < k,
+            1 => va > k,
+            2 => va <= k,
+            3 => va >= k,
+            4 => va == k,
+            _ => va != k,
+        };
+        jump_if_bool(interp, st, cond, t, want, st.pc)?;
+        return Ok(());
+    }
     let va = slot_read_or_name(interp, code, a as usize)?;
     let cond = crate::types::expr_ops::cmp_bool(&va, &Value::from_int(k), cc);
     jump_if_bool(interp, st, cond, t, want, st.pc)?;
@@ -3338,24 +3437,42 @@ fn op_continue(interp: &mut Interp, st: &mut VmState) -> Result<()> {
     }
 }
 
+/// 把惰性 `op_begin_cmd` 挂起的站点信息同步到 `interp.cur_cmd_*`
+/// （仅在分派 `exec_op`/`DynCall`、变量 trace 在席、epoch 回退或错误
+/// 路径触发——热循环内联算术/比较/槽变量 op 零站点写入）。
 #[inline]
+fn sync_interp_site(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
+    let idx = st.pending_site;
+    if idx != usize::MAX {
+        let site = &code.sites[idx];
+        interp.cur_cmd_text = site.text;
+        interp.cur_cmd_line = site.line_rel as usize;
+        interp.cur_cmd_word_srcs = super::util::WordSrcs::from_rc(&site.word_srcs);
+        interp.line_offset = st.entry_offset + site.line_delta as usize;
+        interp.cur_cmd_line_abs = st.entry_offset + site.line as usize;
+        st.pending_site = usize::MAX;
+    }
+}
+
+#[inline(always)]
 fn op_begin_cmd(
     interp: &mut Interp,
     code: &ByteCode,
     st: &mut VmState,
     site_idx: u32,
 ) -> Result<()> {
-    if !interp.no_limit_dbg && interp.call_depth >= interp.max_call_depth {
-        return Err(Error::recursion_limit());
+    if !st.guard_ok {
+        if !interp.no_limit_dbg && interp.call_depth >= interp.max_call_depth {
+            return Err(Error::recursion_limit());
+        }
+        interp.stack_guard()?;
+        st.guard_ok = true;
     }
-    interp.stack_guard()?;
-    let site = &code.sites[site_idx as usize];
-    interp.cur_cmd_text = site.text;
-    interp.cur_cmd_line = site.line_rel as usize;
-    interp.cur_cmd_word_srcs = super::util::WordSrcs::from_rc(&site.word_srcs);
-    interp.line_offset = st.entry_offset + site.line_delta as usize;
-    interp.cur_cmd_line_abs = st.entry_offset + site.line as usize;
     st.cur_site = site_idx as usize;
+    st.pending_site = site_idx as usize;
+    if interp.n_trace_hosts != 0 {
+        sync_interp_site(interp, code, st);
+    }
     Ok(())
 }
 
@@ -3406,16 +3523,9 @@ fn op_concat(st: &mut VmState, n: u16) {
         let pieces: Vec<String> = st.stack[from..].iter().map(|v| format!("{:?}", v.as_str())).collect();
         eprintln!("[dbg-concat] n={} from={} pieces={:?}", n, from, pieces);
     }
-    let mut s = String::new();
-    // 容量预配：两段式拼接（k$i 形）免一次 grow realloc；as_str 二趟
-    // 走的是缓存字符串，仅 len 遍历。
-    let cap: usize = st.stack[from..].iter().map(|v| v.as_str().len()).sum();
-    s.reserve(cap);
-    for v in &st.stack[from..] {
-        s.push_str(v.as_str());
-    }
+    let out = Value::concat_values(&st.stack[from..]);
     st.stack.truncate(from);
-    st.stack.push(Value::from_str(&s));
+    st.stack.push(out);
 }
 
 #[inline]
@@ -3951,21 +4061,22 @@ fn dispatch_site(
     if interp.exec_traces.is_empty() {
         if let Some(slots) = st.cmd_sites.clone() {
             let name = st.scratch[0].as_str();
-            let (hit, site_def) = {
+            let (hit, site_def, site_ens_def) = {
                 let slots = slots.borrow();
                 match slots.binary_search_by_key(&pc, |(p, _)| *p) {
                     Ok(i) => {
                         let s = &slots[i].1;
-                        (
-                            (s.gen == interp.cmd_generation
-                                && s.name.as_ref() == name
-                                && (std::rc::Rc::ptr_eq(&s.ns, &interp.current_namespace)
-                                    || s.ns.as_ref() == interp.current_namespace.as_ref()))
-                                .then(|| s.target.clone()),
-                            s.def.clone(),
-                        )
+                        let valid = s.gen == interp.cmd_generation
+                            && s.name.as_ref() == name
+                            && (std::rc::Rc::ptr_eq(&s.ns, &interp.current_namespace)
+                                || s.ns.as_ref() == interp.current_namespace.as_ref());
+                        if valid {
+                            (Some(s.target.clone()), s.def.clone(), s.ens_def.clone())
+                        } else {
+                            (None, None, None)
+                        }
                     }
-                    Err(_) => (None, None),
+                    Err(_) => (None, None, None),
                 }
             };
             match hit {
@@ -4001,6 +4112,23 @@ fn dispatch_site(
                         return interp.call_proc(&def, &st.scratch, &key, None);
                     }
                 }
+                Some(super::ResolvedCmd::Ensemble(key)) => {
+                    // Ensemble site hit (untraced only — exec_traces.is_empty()
+                    // already checked above): skip procs/format!/find_ensemble
+                    // chain and ensembles hash probe completely.
+                    if let Some(def) = site_ens_def {
+                        interp.err_code_raised = false;
+                        return super::commands::namespace::dispatch_ensemble(
+                            interp, &key, def, &st.scratch,
+                        );
+                    }
+                    if let Some(def) = interp.ensembles.get(key.as_ref()).cloned() {
+                        interp.err_code_raised = false;
+                        return super::commands::namespace::dispatch_ensemble(
+                            interp, &key, def, &st.scratch,
+                        );
+                    }
+                }
                 None => {}
             }
         }
@@ -4013,9 +4141,12 @@ fn dispatch_site(
         if let Some(target) = interp.cmd_cache_get(name) {
             // A proc verdict carries its def: the probe runs on the miss
             // path only (cold), while every hit skips it forever.
-            let def = match &target {
-                super::ResolvedCmd::Proc(key) => interp.procs.get(key.as_ref()).cloned(),
-                _ => None,
+            let (def, ens_def) = match &target {
+                super::ResolvedCmd::Proc(key) => (interp.procs.get(key.as_ref()).cloned(), None),
+                super::ResolvedCmd::Ensemble(key) => {
+                    (None, interp.ensembles.get(key.as_ref()).cloned())
+                }
+                _ => (None, None),
             };
             if let Some(slots) = &st.cmd_sites {
                 let site = super::CmdSite {
@@ -4024,6 +4155,7 @@ fn dispatch_site(
                     ns: Rc::clone(&interp.current_namespace),
                     target,
                     def,
+                    ens_def,
                 };
                 let mut v = slots.borrow_mut();
                 match v.binary_search_by_key(&pc, |(p, _)| *p) {

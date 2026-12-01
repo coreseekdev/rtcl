@@ -2753,20 +2753,27 @@ impl ChannelTable {
                     }
                 }
             }
-            let fd = ch.watch_fds();
-            if fd.len() != 1 {
-                continue;
-            }
-            let fd = fd[0].as_raw_fd();
-            let mut events = 0;
-            if want_read {
-                events |= libc::POLLIN;
-            }
-            if want_write {
-                events |= libc::POLLOUT;
-            }
-            if events != 0 {
-                pollfds.push(libc::pollfd { fd, events, revents: 0 });
+            let fds = ch.watch_fds();
+            if fds.len() == 1 {
+                let fd = fds[0].as_raw_fd();
+                let mut events = 0;
+                if want_read {
+                    events |= libc::POLLIN;
+                }
+                if want_write {
+                    events |= libc::POLLOUT;
+                }
+                if events != 0 {
+                    pollfds.push(libc::pollfd { fd, events, revents: 0 });
+                }
+            } else if fds.len() == 2 {
+                // 双 fd 管道（r+：[stdout_fd, stdin_fd]）：按关注方向分别挂 poll。
+                if want_read {
+                    pollfds.push(libc::pollfd { fd: fds[0].as_raw_fd(), events: libc::POLLIN, revents: 0 });
+                }
+                if want_write {
+                    pollfds.push(libc::pollfd { fd: fds[1].as_raw_fd(), events: libc::POLLOUT, revents: 0 });
+                }
             }
         }
         (pollfds, ready)
@@ -3683,6 +3690,43 @@ impl Channel for FileChannel {
         }
     }
     fn channel_type(&self) -> &'static str { "file" }
+    #[cfg(all(feature = "net", unix))]
+    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+        use std::os::unix::io::AsRawFd;
+        let fd = match &self.mode {
+            FileMode::Read(r) => r.get_ref().as_raw_fd(),
+            FileMode::Write(f) => f.as_raw_fd(),
+            FileMode::ReadWrite(r) => r.get_ref().as_raw_fd(),
+        };
+        vec![fd]
+    }
+    #[cfg(all(feature = "net", unix))]
+    fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
+        use std::os::unix::io::AsRawFd;
+        let (fd, has_buf) = match &self.mode {
+            FileMode::Read(r) => (r.get_ref().as_raw_fd(), !r.buffer().is_empty()),
+            FileMode::Write(f) => (f.as_raw_fd(), false),
+            FileMode::ReadWrite(r) => (r.get_ref().as_raw_fd(), !r.buffer().is_empty()),
+        };
+        let mut events: libc::c_short = 0;
+        if want_read && !has_buf {
+            events |= libc::POLLIN;
+        }
+        if want_write {
+            events |= libc::POLLOUT;
+        }
+        let re = if events != 0 {
+            let mut pfd = libc::pollfd { fd, events, revents: 0 };
+            let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, 0) };
+            if rc > 0 { pfd.revents } else { 0 }
+        } else {
+            0
+        };
+        Some(Readiness {
+            readable: want_read && (has_buf || (re & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0)),
+            writable: want_write && (re & (libc::POLLOUT | libc::POLLHUP | libc::POLLERR) != 0),
+        })
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -3820,6 +3864,55 @@ impl Channel for PipeChannel {
     fn is_writable(&self) -> bool { self.writer.is_some() }
     fn channel_type(&self) -> &'static str { "pipe" }
     fn pids(&self) -> Vec<u32> { vec![self.child.id()] }
+    #[cfg(all(feature = "net", unix))]
+    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+        use std::os::unix::io::AsRawFd;
+        let mut fds = Vec::new();
+        if let Some(ref r) = self.reader {
+            fds.push(r.get_ref().as_raw_fd());
+        }
+        if let Some(ref w) = self.writer {
+            fds.push(w.as_raw_fd());
+        }
+        fds
+    }
+    #[cfg(all(feature = "net", unix))]
+    fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
+        use std::os::unix::io::AsRawFd;
+        let mut readable = false;
+        if want_read {
+            if let Some(ref r) = self.reader {
+                if !r.buffer().is_empty() {
+                    readable = true;
+                } else {
+                    let mut pfd = libc::pollfd {
+                        fd: r.get_ref().as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, 0) };
+                    if rc > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0) {
+                        readable = true;
+                    }
+                }
+            }
+        }
+        let mut writable = false;
+        if want_write {
+            if let Some(ref w) = self.writer {
+                let mut pfd = libc::pollfd {
+                    fd: w.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, 0) };
+                if rc > 0 && (pfd.revents & (libc::POLLOUT | libc::POLLHUP | libc::POLLERR) != 0) {
+                    writable = true;
+                }
+            }
+        }
+        Some(Readiness { readable, writable })
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════

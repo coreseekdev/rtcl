@@ -373,6 +373,85 @@ impl NameInterner {
     }
 }
 
+/// 可驻留的键输入（调用点可继续传 `&str`/`String`/`Rc<str>`，无需改写）。
+pub(crate) trait InternKey {
+    fn intern_str(&self) -> &str;
+}
+impl InternKey for str {
+    fn intern_str(&self) -> &str {
+        self
+    }
+}
+impl InternKey for &str {
+    fn intern_str(&self) -> &str {
+        self
+    }
+}
+impl InternKey for String {
+    fn intern_str(&self) -> &str {
+        self.as_str()
+    }
+}
+impl InternKey for Rc<str> {
+    fn intern_str(&self) -> &str {
+        &**self
+    }
+}
+
+/// 以 `NameId`(u32) 为内部键、对外呈 `&str` 键的映射（`HashMap` 同形子集）。
+/// 调用点基本不改写；每条目不再持一份 `Rc<str>`，键是驻留 id。
+#[derive(Debug)]
+pub(crate) struct NameMap<V> {
+    map: crate::interp::varmap::FxHashedMap<u32, V>,
+    intern: Rc<RefCell<NameInterner>>,
+}
+
+impl<V> NameMap<V> {
+    pub(crate) fn with(intern: Rc<RefCell<NameInterner>>) -> Self {
+        Self { map: Default::default(), intern }
+    }
+    #[inline]
+    pub(crate) fn get(&self, key: &str) -> Option<&V> {
+        let id = self.intern.borrow().lookup(key)?;
+        self.map.get(&id)
+    }
+    #[inline]
+    pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        let id = self.intern.borrow().lookup(key)?;
+        self.map.get_mut(&id)
+    }
+    #[inline]
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.intern.borrow().lookup(key).map_or(false, |id| self.map.contains_key(&id))
+    }
+    pub(crate) fn remove(&mut self, key: &str) -> Option<V> {
+        let id = self.intern.borrow().lookup(key)?;
+        self.map.remove(&id)
+    }
+    pub(crate) fn insert(&mut self, key: impl InternKey, v: V) -> Option<V> {
+        let id = self.intern.borrow_mut().intern(key.intern_str());
+        self.map.insert(id, v)
+    }
+    /// 键（驻留名 `&'static str`）+ 值。
+    pub(crate) fn get_key_value(&self, key: &str) -> Option<(&'static str, &V)> {
+        let id = self.intern.borrow().lookup(key)?;
+        let name = self.intern.borrow().name(id);
+        self.map.get(&id).map(|v| (name, v))
+    }
+    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+        self.map.values()
+    }
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.map.values_mut()
+    }
+}
+
+impl<V> Default for NameMap<V> {
+    fn default() -> Self {
+        Self { map: Default::default(), intern: Rc::new(RefCell::new(NameInterner::default())) }
+    }
+}
+
 /// A class (both the behaviour of its instances and, via `obj_*`, the
 /// class-as-object's own per-object definitions).
 #[derive(Debug, Default, Clone)]
@@ -521,8 +600,8 @@ pub(crate) struct OoState {
     // profile in `find<(String, OoClass)>`.  Never iterated for output
     // (`creation_order` drives listings), so the hash choice is
     // order-invisible.
-    pub objects: FxMapK<Rc<str>, OoObject>,
-    pub classes: FxMapK<String, OoClass>,
+    pub objects: NameMap<OoObject>,
+    pub classes: NameMap<OoClass>,
     /// Objects and classes in creation order (listing/cascade order) —
     /// `NameId`（u32）引用，不再每条目持 `Rc<str>`。
     pub creation_order: Vec<u32>,
@@ -624,8 +703,11 @@ impl OoState {
     /// 新实例（`interner` 为 creation_order 等身份账本共用；objects/
     /// classes 仍自带 `Rc<str>` 键，下一批再并入本 interner）。
     pub(crate) fn new() -> Self {
+        let interner = Rc::new(RefCell::new(NameInterner::default()));
         OoState {
-            interner: Rc::new(RefCell::new(NameInterner::default())),
+            interner: Rc::clone(&interner),
+            objects: NameMap::with(Rc::clone(&interner)),
+            classes: NameMap::with(interner),
             ..Default::default()
         }
     }
@@ -650,7 +732,7 @@ impl OoState {
     pub(crate) fn ns_owner(&self, ns: &str) -> Option<Rc<str>> {
         if let Some((k, o)) = self.objects.get_key_value(ns) {
             if o.ns.as_ref() == ns {
-                return Some(Rc::clone(k));
+                return Some(Rc::from(k));
             }
         }
         self.ns_to_owner.get(ns).cloned()
@@ -1088,10 +1170,10 @@ fn resolve_object_key(interp: &Interp, typed: &str) -> Option<Rc<str>> {
     // allocations and without polluting `key_memo`.
     if typed.starts_with("::") && !typed.contains(":::") {
         if let Some((k, _)) = interp.oo.objects.get_key_value(typed) {
-            return Some(Rc::clone(k));
+            return Some(Rc::from(k));
         }
         if let Some((k, _)) = interp.oo.classes.get_key_value(typed) {
-            return Some(Rc::from(k.as_str()));
+            return Some(Rc::from(k));
         }
         return None;
     }
@@ -1110,7 +1192,7 @@ fn resolve_object_key(interp: &Interp, typed: &str) -> Option<Rc<str>> {
     let resolved: Option<Rc<str>> = (|| {
         for cand in object_key_candidates(interp, typed) {
             if let Some((k, _)) = interp.oo.objects.get_key_value(cand.as_str()) {
-                return Some(Rc::clone(k));
+                return Some(Rc::from(k));
             }
             if interp.oo.classes.contains_key(&cand) {
                 return Some(Rc::from(cand.as_str()));
@@ -4750,7 +4832,7 @@ extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Valu
         return Ok(Value::from_str(&full));
     }
     let (source, ns) = {
-        let o = &interp.oo.objects[src.as_ref()];
+        let o = interp.oo.objects.get(src.as_ref()).expect("oo::copy source exists");
         (o.clone(), o.ns.clone())
     };
     interp.oo.next_obj_id += 1;

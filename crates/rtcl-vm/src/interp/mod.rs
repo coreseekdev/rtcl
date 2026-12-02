@@ -1999,7 +1999,9 @@ impl Interp {
     /// in `self.namespaces` or a live lazy OO object namespace (`::oo::ObjN`).
     #[inline]
     pub(crate) fn ns_exists(&self, qualified: &str) -> bool {
-        self.namespaces.contains_key(qualified) || self.oo.is_object_ns(qualified)
+        self.namespaces.contains_key(qualified)
+            || self.oo.is_object_ns(qualified)
+            || self.oo.delegate_nss.contains_key(qualified)
     }
 
     /// Materialise a lazy OO object namespace into `self.namespaces` and

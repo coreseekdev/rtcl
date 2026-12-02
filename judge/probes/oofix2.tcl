@@ -231,3 +231,13 @@ puts "ec=<[set ::errorCode]>"
 head "c7-ctor-arity-nonempty"
 oo::class create CK { constructor {x y} { set _ 1 } }
 set c [catch {CK create ck 1} m]; puts "c=$c m=<$m>"
+
+# ── ⑧ delegate 命名空间存在性/children（Tcl 9.1 每类隐含 delegate）─────
+head "c8-delegate-ns"
+oo::class create DN1
+oo::class create DN2
+set d1 [DN1 new]
+set cid [info object creationid DN1]
+puts "exists_delegate=[namespace exists ::oo::Obj[expr {$cid + 1}]]"
+puts "exists_bogus=[namespace exists ::oo::Obj999]"
+puts "children_sorted=[lsort [namespace children ::oo]]"

@@ -2838,7 +2838,7 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
             return Err(e);
         }
         let script = rest[1].as_str().to_string();
-        if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &script, true) {
+        if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &script, "class") {
             detach_object(interp, &canonical, &ns, false);
             return Err(e);
         }
@@ -3164,7 +3164,7 @@ fn run_define_script(
     interp: &mut Interp,
     target: DefineTarget,
     script: &str,
-    class_form: bool,
+    tag_kind: &str,
 ) -> Result<Value> {
     let name = match &target {
         DefineTarget::Class(c) | DefineTarget::Object(c) => c.clone(),
@@ -3176,11 +3176,10 @@ fn run_define_script(
     interp.oo.define_stack.pop();
     if let Err(e) = &r {
         if interp.err_is_error(e) {
-            let tag = if class_form {
-                format!("in definition script for class \"{}\"", name)
-            } else {
-                format!("in definition script for object \"{}\"", name)
-            };
+            // 出口标记词：oo::define 脚本 = "class"、oo::objdefine 脚本
+            // = "object"、类语境的 `self <script>`（对类跑 objdefine 语
+            // 境）= "class object"（oracle s1/s2 实测）。
+            let tag = format!("in definition script for {tag_kind} \"{name}\"");
             interp.err_exit_frame(&tag);
         }
     }
@@ -3209,7 +3208,7 @@ extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -> Result<Va
         // → ::ns1::inner）——进语境前捕获。
         let prev_caller =
             core::mem::replace(&mut interp.oo.define_caller_ns, Rc::clone(&interp.current_namespace));
-        let r = run_define_script(interp, DefineTarget::Class(canonical.to_string()), &script, true);
+        let r = run_define_script(interp, DefineTarget::Class(canonical.to_string()), &script, "class");
         interp.oo.define_caller_ns = prev_caller;
         r
     } else {
@@ -3248,7 +3247,7 @@ extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]) -> Result
         // caller-ns 捕获 — see cmd_oo_define.
         let prev_caller =
             core::mem::replace(&mut interp.oo.define_caller_ns, Rc::clone(&interp.current_namespace));
-        let r = run_define_script(interp, DefineTarget::Object(canonical.to_string()), &script, false);
+        let r = run_define_script(interp, DefineTarget::Object(canonical.to_string()), &script, "object");
         interp.oo.define_caller_ns = prev_caller;
         r
     } else {
@@ -3368,31 +3367,16 @@ extern "Rust" fn cmd_oo_slot(interp: &mut Interp, args: &[Value]) -> Result<Valu
     run_def_word(interp, &word, &args[1..])
 }
 
-/// def_dispatch 的调用外壳：tclsh 的定义词是核心命令——出错时错误帧
-/// 直接以 `method/constructor …` 起头，包装命令（`::tcl::oo::def` 或
-/// native 的 define 词键）不记帧（cmd_oo_def 同款抑制，EI 帧基线）。
+/// def_dispatch 的调用外壳。错误面三修②：多词形（`oo::define C mixin
+/// …`，define_cmd_prefix 在场）的 oracle 帧形是**单一外层帧**
+/// `while executing "oo::define C <word> …"`——直抛的槽错误（mixin/
+/// superclass/deletemethod/… 的查找失败、self-mix、constructor 元数）
+/// 在 rtcl 本就不落内层帧，外层语句帧即 oracle 形（旧代码在此的
+/// ::tcl::oo::def 漏斗式抑制/清除恰好把外层帧吞掉，已撤）。带子语境
+/// 求值的词（private <script>、self <script>）的内层帧 + 子语境出口
+/// 标记照 oracle 保留——清除会连它们一起抹掉（pw1/s1 实测）。
 fn run_def_word(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value> {
-    match def_dispatch(interp, word, rest) {
-        Ok(v) => Ok(v),
-        Err(e) => {
-            // 多词形（oo::define C method …，define_cmd_prefix 在场）：
-            // tclsh 只报外层 `oo::define C <word> …` 帧——抑制内层（旧
-            // cmd_oo_def 单一漏斗的行为）。定义**脚本**语境（无 prefix）
-            // 的裸词：native 自身的派发帧就是 `method …` 首帧，**不**
-            // 抑制（抑制会连 `while executing "method …"` 一起丢——
-            // oo8 回归教训：旧漏斗的抑制针对 ::tcl::oo::def 包装帧，
-            // native 无包装帧，照搬会把首帧一起清掉）。
-            if interp.oo.define_cmd_prefix.is_some() && interp.err_is_error(&e) {
-                interp.err_info = None;
-                interp.err_calls.clear();
-                interp.err_inner = None;
-                interp.err_fresh = false;
-                interp.err_from_subst = false;
-                interp.err_skip_log = true;
-            }
-            Err(e)
-        }
-    }
+    def_dispatch(interp, word, rest)
 }
 
 /// `::oo::UnknownDefinition` — tclsh's unknown-method machinery hook.
@@ -3967,7 +3951,7 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                     let obj_target = DefineTarget::Object(cname.clone());
                     let script = Value::from_list(rest);
                     *interp.oo.define_stack.last_mut().unwrap() = obj_target.clone();
-                    let r = run_define_script(interp, obj_target, script.as_str(), false);
+                    let r = run_define_script(interp, obj_target, script.as_str(), "class object");
                     // run_define_script 弹栈——恢复类目标（外层 define
                     // 脚本还开着）。
                     interp.oo.define_stack.push(DefineTarget::Class(cname));
@@ -4058,7 +4042,17 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             let saved = interp.oo.define_private;
             interp.oo.define_private = true;
             let r = if rest.len() == 1 {
-                interp.eval(rest[0].as_str())
+                // `private <script>` 求值是它自己的定义脚本语境——错误
+                // 出语境时带本语境的 `(in definition script …)` 出口帧
+                // （oracle pw1/pw2：多词形 `oo::define C private nosuch`
+                // 与脚本形 `{private nosuch}` 的帧序都含此标记）。
+                let tag = if matches!(target, DefineTarget::Class(_)) {
+                    "class"
+                } else {
+                    "object"
+                };
+                let t = target.clone();
+                run_define_script(interp, t, rest[0].as_str(), tag)
             } else {
                 def_dispatch(interp, rest[0].as_str(), &rest[1..])
             };

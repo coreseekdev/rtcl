@@ -996,10 +996,11 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
-        for key in &interp.oo.creation_order {
-            if let Some(o) = interp.oo.objects.get(key.as_ref()) {
+        for &kid in &interp.oo.creation_order {
+            let key = interp.oo.name_of(kid);
+            if let Some(o) = interp.oo.objects.get(key) {
                 push_oo_tail(&mut lazy_oo, &seen, o.ns.as_ref());
-            } else if let Some(c) = interp.oo.classes.get(key.as_ref()) {
+            } else if let Some(c) = interp.oo.classes.get(key) {
                 push_oo_tail(&mut lazy_oo, &seen, c.ns.as_ref());
                 if let Some(id) = c.delegate_id {
                     let full = format!("::oo::Obj{}", id);

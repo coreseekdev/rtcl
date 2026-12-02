@@ -1539,7 +1539,7 @@ impl Interp {
             #[cfg(feature = "std")]
             frame_level0_args: None,
             frame_prelink: None,
-            oo: commands::oo::OoState::default(),
+            oo: commands::oo::OoState::new(),
             #[cfg(feature = "io")]
             reflected: HashMap::new(),
             #[cfg(feature = "io")]

@@ -8,6 +8,59 @@
 > （本节）。条目后括注的
 > spec [D-x] 是规格文件内的 spec-local 编号，以本台账为准。
 
+## 2026-12-02 OO 报错面残差批六项收口（oofix 残差；tclsh9.1 逐字节；新钉形 `judge/probes/oofix2.tcl`；judge 97/97 + 三门真 rc 全绿）
+
+上批 OO 三修（mixin {} EC / define 槽帧 / new 缺参）之后残留六项，逐项
+以 oracle 9.1 钉形后修复；六项全部 **FIXED**，钉形与旧 37 形
+（`judge/probes/oofix.tcl`）同时保持逐字节：
+
+1. **`<cls> create` 缺构造参数报错形 [FIXED，d47a680]**：消息以
+   **create 调用词 + 类词 + 实参实例词 + 形参谱**渲染（`should be
+   "B create bb y z"`），既有 new 的重写器统一为 `ctor_arity_rewrite`
+   （mid = `["new"]` / `["create", 实例词]`，逐词 list 引号；`BB create
+   {bb cc} y z` 形）。附带：**meta create 的元数用法谱**与普通 create
+   同形 `create objectName ?arg ...?`（原 `?definitionScript?` 为
+   rtcl 误设，oracle `oo::class create` / 用户元类 `K create` 均不带）。
+2. **method 元数/选项谱 [FIXED，e0bdb8c]**：`method name ?option? args
+   body`（收 3 或 4 词）；选项按 `Tcl_GetIndexFromObj` 精确/唯一前缀匹配
+   `-export`/`-private`/`-unexport`，坏词/歧义词消息
+   `bad|ambiguous export flag "<w>": must be -export, -private, or
+   -unexport`（EC `TCL LOOKUP INDEX {export flag} <list 引号词>`）。
+   语境外的定义词直调：method 收 3/4 词后转语境错误；
+   **constructor/destructor 语境检查先于元数**（任意 n 均语境错误，EC
+   `TCL OO MONKEY_BUSINESS`——原 rtcl 对错误 n 先报元数且语境错误不装
+   EC，已对齐）。
+3. **private/self 多词形 arity 头携带中间词 [FIXED，3979516]**：
+   `oo::define C private method a` → `... private method name ?option?
+   args body`；`self` 同理。**单脚本形**（private/self 恰剩 1 词）按
+   tclsh 的 objc==2 分支重置为**裸词头**（`method name ?option? args
+   body`）；对象目标的带参 self 仍 `should be "<objcmd> self"`。
+4. **method 形参定义期校验 [FIXED，e0bdb8c]**：数组元素名
+   （`a(1)` → formal parameter "a(1)" is an array element）、非简单名
+   （`a::b`）、字段过多、空名，EC
+   `TCL OPERATION PROC FORMALARGUMENTFORMAT`；`method` 在脚本形/多词形/
+   `oo::class create` 定义脚本三种入口同形。**构造器定义期放行**
+   （`constructor {a(1)}` 定义不报错，校验推迟到实例化——见下方新 OPEN）。
+5. **含空格/空名 lookup 的 errorCode list 引号 [FIXED，f058941]**：
+   `does_not_refer!` 改用通用 `tcl_quote`——`TCL LOOKUP OBJECT {a b}` /
+   `TCL LOOKUP OBJECT {}` / `TCL LOOKUP CLASS {a b}`（原仅空名特判）。
+6. **类创建 delegate 计数消耗 [FIXED，6c07c35]**：tclsh 9.1 每个类伴随
+   一个隐式 `::delegate` 对象，类创建时烧 **+1** 匿名对象号；rtcl 无
+   delegate 但补烧该号，`::oo::ObjN` 链对齐。**oo-deep.probes 48 段对
+   tclsh9.1 全 SAME**（原 5 段 ObjN 偏移 DIFF 归零）。
+
+**新发现并如实归档的 OPEN 面**：
+- **构造器实例化期形参校验 [归档 OPEN]**：`oo::class create D
+  {constructor {a(1)} {…}}` 定义期双端同形（放行）；但 `D create d`
+  / `D new` 时 tclsh9.1 报 `formal parameter "a(1)" is an array element`
+  （EC `TCL OPERATION PROC FORMALARGUMENTFORMAT`），rtcl 把 `a(1)` 当
+  必选形参名报 `wrong # args: should be "D create d a(1)"`。属实例化
+  合成 proc 的形参校验缝（与 `method` 定义期校验不同路径），本轮未动，
+  留档待后续批处理。
+- **`namespace children ::oo` [维持归档]**：delegate 命名空间本身
+  （`::oo::ObjN::`）rtcl 未建，children 列表名集仍 DIFF；+1 计数后编号
+  不再错位，但命名空间存在性差异未变（基线既有 DIFF 名，非新增）。
+
 ## 2026-12-01 reflected 批——reflected 通道就绪触发落地（watch 协议 + postevent 同步派发；tclsh9.1 逐字节；探针 +4 reflected_* 全绿；judge 97/97）
 
 sockev 批归档的 reflected OPEN 项转正式实现。**设计勘误在案**：sockev

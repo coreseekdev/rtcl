@@ -3419,26 +3419,20 @@ extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Value]) -> Resu
         .map(|w| w.to_string())
         .unwrap_or_else(|| key.rsplit("::").next().unwrap_or(key).to_string());
     if interp.oo.define_stack.is_empty() {
-        // Arity shapes first for the words that check arity in-script
-        // (tclsh probes d1/d3/d5/d6); everything else goes straight to the
-        // context error (d7).
+        // P-D：语境外按谱判元数——`context_first` 词（constructor/
+        // destructor）语境检查先于元数（一律语境错误）；其余列名词元数
+        // 合格才落语境错误；未列名词直接语境错误。语境错误带
+        // `TCL OO MONKEY_BUSINESS`（tclsh 实测）。
         let n = args.len() - 1;
-        let bad = |usage: &str| {
-            Err(Error::wrong_args_with_usage(key, usage.split(' ').count() + 1, args.len(), usage))
-        };
-        return match word.as_str() {
-            "method" if n != 3 && n != 4 => bad("name ?option? args body"),
-            "forward" if n < 2 => bad("name cmdName ?arg ...?"),
-            "export" if n < 1 => bad("name ?name ...?"),
-            // constructor/destructor check the define context *before* arity
-            // (tclOODefineCmds.c), so any call outside a definition gets the
-            // context error.  The context error carries
-            // `TCL OO MONKEY_BUSINESS` in tclsh.
-            _ => {
-                super::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
-                Err(Error::Msg(DEF_CONTEXT_ERR.to_string()))
+        if let Some(spec) = def_word_spec(&word) {
+            if !spec.context_first && spec.arity_bad(n) {
+                return Err(Error::wrong_args_with_usage(
+                    key, spec.min + 1, args.len(), spec.usage,
+                ));
             }
-        };
+        }
+        super::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+        return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
     }
     run_def_word(interp, &word, &args[1..])
 }
@@ -3707,6 +3701,36 @@ fn take_method_place(interp: &mut Interp, target: &DefineTarget, name: &str) -> 
     }
 }
 
+/// 定义词的元数/语境谱（P-D）：`method`/`forward`/`export` 在语境外先查
+/// 元数、元数合格才落语境错误；`constructor`/`destructor` 语境检查**先于**
+/// 元数（语境外一律语境错误）。「语境直调」与「def_dispatch」两处共用此表，
+/// 不再各写一份 arity 分支。
+#[derive(Clone, Copy)]
+struct DefWordSpec {
+    min: usize,
+    max: Option<usize>,
+    usage: &'static str,
+    context_first: bool,
+}
+
+impl DefWordSpec {
+    #[inline]
+    fn arity_bad(&self, n: usize) -> bool {
+        n < self.min || self.max.map_or(false, |m| n > m)
+    }
+}
+
+fn def_word_spec(word: &str) -> Option<DefWordSpec> {
+    Some(match word {
+        "method" => DefWordSpec { min: 3, max: Some(4), usage: "name ?option? args body", context_first: false },
+        "forward" => DefWordSpec { min: 2, max: None, usage: "name cmdName ?arg ...?", context_first: false },
+        "export" => DefWordSpec { min: 1, max: None, usage: "name ?name ...?", context_first: false },
+        "constructor" => DefWordSpec { min: 2, max: Some(2), usage: "arguments body", context_first: true },
+        "destructor" => DefWordSpec { min: 1, max: Some(1), usage: "body", context_first: true },
+        _ => return None,
+    })
+}
+
 /// Apply a definition word to the open definition target.
 fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value> {
     let target = match interp.oo.define_stack.last() {
@@ -3720,15 +3744,21 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
         Some(prefix) => format!("{} {}", prefix, word),
         None => word.to_string(),
     };
+    // P-D：元数统一在入口按谱判定（语境检查先/后于元数的分叉已在
+    // `def_word_spec` 的 `context_first` 体现——此处是已入语境，一律先
+    // 元数；语境外由 [`cmd_oo_define_word`] 处理 context_first）。
+    if let Some(spec) = def_word_spec(word) {
+        if spec.arity_bad(rest.len()) {
+            return Err(Error::wrong_args_with_usage(
+                &cmd_name,
+                spec.min + 1,
+                rest.len() + 1,
+                spec.usage,
+            ));
+        }
+    }
     match word {
         "method" => {
-            // `method name ?option? args body`: the optional export flag
-            // sits between the name and the argument list.
-            if rest.len() != 3 && rest.len() != 4 {
-                return Err(Error::wrong_args_with_usage(
-                    &cmd_name, 4, rest.len() + 1, "name ?option? args body",
-                ));
-            }
             let name = rest[0].as_str().to_string();
             let exported = if rest.len() == 4 {
                 parse_export_flag(interp, rest[1].as_str())?
@@ -3748,11 +3778,6 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             set_method(interp, &target, &name, def)
         }
         "forward" => {
-            if rest.len() < 2 {
-                return Err(Error::wrong_args_with_usage(
-                    &cmd_name, 3, rest.len() + 1, "name cmdName ?arg ...?",
-                ));
-            }
             let name = rest[0].as_str().to_string();
             // TIP500：private 语境内的 forward 定义同样强制不导出。
             let exported = !interp.oo.define_private && name_exports(&name);
@@ -3891,11 +3916,6 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             if let DefineTarget::Object(_) = target {
                 return Err(Error::invalid_command(word));
             }
-            if rest.len() != 2 {
-                return Err(Error::wrong_args_with_usage(
-                    &cmd_name, 3, rest.len() + 1, "arguments body",
-                ));
-            }
             // 构造器 body **恰为空串**时 tclsh 根本不定义构造器（`info
             // class constructor` 返回空、默认构造器接受任意实参），并清除
             // 既有定义；body 非空（含仅空格/`;`）则与 method 同规校验
@@ -3929,9 +3949,6 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             if let DefineTarget::Object(_) = target {
                 return Err(Error::invalid_command(word));
             }
-            if rest.len() != 1 {
-                return Err(Error::wrong_args_with_usage(&cmd_name, 2, rest.len() + 1, "body"));
-            }
             if let DefineTarget::Class(name) = target {
                 if let Some(c) = interp.oo.classes.get_mut(&name) {
                     c.destructor = Some(MethodDef {
@@ -3947,9 +3964,6 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             Ok(Value::empty())
         }
         "export" => {
-            if rest.is_empty() {
-                return Err(Error::wrong_args_with_usage(&cmd_name, 2, 1, "name ?name ...?"));
-            }
             for arg in rest {
                 set_export(interp, &target, arg.as_str(), true);
                 record_mention(interp, &target, arg.as_str());

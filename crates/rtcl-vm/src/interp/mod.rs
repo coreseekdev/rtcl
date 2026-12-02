@@ -2001,7 +2001,10 @@ impl Interp {
     pub(crate) fn ns_exists(&self, qualified: &str) -> bool {
         self.namespaces.contains_key(qualified)
             || self.oo.is_object_ns(qualified)
-            || self.oo.delegate_nss.contains_key(qualified)
+            || qualified
+                .strip_prefix("::oo::Obj")
+                .and_then(|t| t.parse::<u32>().ok())
+                .is_some_and(|id| self.oo.delegate_nss.contains(&id))
     }
 
     /// Materialise a lazy OO object namespace into `self.namespaces` and

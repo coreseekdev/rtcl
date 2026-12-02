@@ -327,10 +327,11 @@ impl OoObject {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct OoClass {
     pub ns: Rc<str>,
-    /// 隐式 delegate 的命名空间名（`::oo::ObjN`）。Tcl 9.1 每建一个（用户）
-    /// 类即建一个 delegate 对象，其命名空间占一个 ObjN；rtcl 不建 delegate
-    /// 对象，但记录该名以在 `namespace children ::oo` 中对齐存在性。
-    pub delegate_ns: Option<Rc<str>>,
+    /// 隐式 delegate 的 ObjN 数值身份（Tcl 9.1 每个用户类建一个 delegate
+    /// 对象，其命名空间占一个 ObjN）。rtcl 不建 delegate 对象、也不存
+    /// `Rc<str>` 名——只记 u32 身份（零引用计数），需要名字时按
+    /// `::oo::Obj{id}` 派生。
+    pub delegate_id: Option<u32>,
     /// Creation epoch — see [`OoObject.epoch`].
     pub epoch: usize,
     pub superclasses: Vec<String>,
@@ -540,11 +541,11 @@ pub(crate) struct OoState {
     /// Anonymous `[P new]` instances have `key == ns` and need NO entry
     /// here (zero bytes/instance).
     pub ns_to_owner: FxMapK<Rc<str>, Rc<str>>,
-    /// 隐式 delegate 命名空间集合（`::oo::ObjN`，每用户类一个）。rtcl 不建
-    /// delegate 对象，仅让这些名字在 `namespace exists`/`children` 面「存在」。
-    /// 与 `ns_to_owner` 分开：delegate 不是可派发的对象 ns，不得影响 `my`
-    /// 解析/对象归属判定。
-    pub delegate_nss: FxMapK<Rc<str>, ()>,
+    /// 隐式 delegate 命名空间的**数值身份**集合（`ObjN` 的 N）。用 u32
+    /// 而非字符串：无 `Rc<str>`/无引用计数，`namespace exists` 由
+    /// `::oo::ObjN` 解析出 N 后做整数集合查。与 `ns_to_owner` 分开——
+    /// delegate 不是可派发对象 ns，不影响 `my` 解析/对象归属。
+    pub delegate_nss: std::collections::HashSet<u32>,
     /// Object namespaces whose virtual `my` command has been explicitly
     /// materialised/renamed/deleted (empty in normal programs).
     pub my_detached: FxMapK<Rc<str>, ()>,
@@ -2698,8 +2699,8 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
             interp.commands.remove(&k);
         }
     }
-    if let Some(d) = interp.oo.classes.get(key).and_then(|c| c.delegate_ns.clone()) {
-        interp.oo.delegate_nss.remove(d.as_ref());
+    if let Some(d) = interp.oo.classes.get(key).and_then(|c| c.delegate_id) {
+        interp.oo.delegate_nss.remove(&d);
     }
     interp.oo.objects.remove(key);
     interp.oo.classes.remove(key);
@@ -2810,9 +2811,8 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
         // but must still consume the number so later `::oo::ObjN` names
         // line up with tclsh (oo-deep D-43).
         interp.oo.next_obj_id += 1;
-        let delegate_ns: Rc<str> =
-            Rc::from(format!("::oo::Obj{}", interp.oo.next_obj_id));
-        interp.oo.delegate_nss.insert(Rc::clone(&delegate_ns), ());
+        let delegate_id = interp.oo.next_obj_id as u32;
+        interp.oo.delegate_nss.insert(delegate_id);
         let configurable = class_str == "::oo::configurable";
         let mut methods = Vec::new();
         if configurable {
@@ -2828,7 +2828,7 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
                 singleton_class: class_str == "::oo::singleton",
                 configurable,
                 methods,
-                delegate_ns: Some(delegate_ns),
+                delegate_id: Some(delegate_id),
                 ..Default::default()
             },
         );

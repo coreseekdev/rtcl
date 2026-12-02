@@ -828,10 +828,11 @@ workspace -j 1）；/tmp tmpfs 清理。
    oo_create 缺参形 + meta 用法谱 / method ?option? 元数谱 + export-flag
    前缀 / private·self 前缀传播 / method 形参定义期校验 / 含空格·空名
    EC list 引号 / 类创建 delegate 计数 +1；`judge/probes/oofix2.tcl`
-   逐字节；oo-deep 48 段对 9.1 全 SAME）。**新 OPEN**：构造器实例化期
-   形参校验（`D create` 时 oracle 报 array element，rtcl 当必选名），
-   `namespace children ::oo` delegate ns 存在性差异维持归档——见
-   DIVERGENCES 2026-12-02 节。
+   逐字节；oo-deep 48 段对 9.1 全 SAME）。**构造器形参语义已修**
+   （278344f）：空 body 不定义/清除构造器（info<>、默认接受任意实参），
+   非空 body 定义期校验形参——此前误记为「实例化期校验」，勘误见
+   DIVERGENCES 2026-12-02 节。`namespace children ::oo` delegate ns
+   存在性差异仍维持归档。
    socket -async 完整语义 + ::tcl::zlib 全族已于 2026-11-30 合入
    主线（feature 两批，QUICK/PROBES/REST 全绿）——原「socket -async
    延迟报错、::zlib 压缩实现」两条目关闭。

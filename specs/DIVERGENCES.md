@@ -49,14 +49,21 @@
    delegate 但补烧该号，`::oo::ObjN` 链对齐。**oo-deep.probes 48 段对
    tclsh9.1 全 SAME**（原 5 段 ObjN 偏移 DIFF 归零）。
 
-**新发现并如实归档的 OPEN 面**：
-- **构造器实例化期形参校验 [归档 OPEN]**：`oo::class create D
-  {constructor {a(1)} {…}}` 定义期双端同形（放行）；但 `D create d`
-  / `D new` 时 tclsh9.1 报 `formal parameter "a(1)" is an array element`
-  （EC `TCL OPERATION PROC FORMALARGUMENTFORMAT`），rtcl 把 `a(1)` 当
-  必选形参名报 `wrong # args: should be "D create d a(1)"`。属实例化
-  合成 proc 的形参校验缝（与 `method` 定义期校验不同路径），本轮未动，
-  留档待后续批处理。
+**构造器形参面（勘误 + FIXED 2026-12-02，commit 278344f）**：早期本条
+曾误记为「实例化期校验」——真正的规则是 **定义期按 body 是否为空串分叉**：
+- `constructor <args> {}`（body **恰为空串**）tclsh **根本不定义构造器**：
+  `info class constructor` 返回空、清除既有定义、默认构造器接受**任意**
+  实参。rtcl 原把空 body 存为 `{}` 定义（info 非空且拒绝实参），已修。
+- body **非空**（含仅空格 / `;`）则与 `method` 同规在**定义期**校验
+  形参（`a(1)` → `formal parameter "a(1)" is an array element`，EC
+  `TCL OPERATION PROC FORMALARGUMENTFORMAT`；多词 define 单外层帧、
+  脚本形/`oo::class create` 带 `(in definition script …)` 帧）。rtcl
+  原对构造器完全放行，已修。
+- 对照：`method {a(1)} {}`（空 body 方法）仍校验——空 body 跳过是
+  构造器专属。
+钉形 `judge/probes/oofix2.tcl` c4/c7 段，oracle 9.1 逐字节。
+
+**维持归档的 OPEN 面**：
 - **`namespace children ::oo` [维持归档]**：delegate 命名空间本身
   （`::oo::ObjN::`）rtcl 未建，children 列表名集仍 DIFF；+1 计数后编号
   不再错位，但命名空间存在性差异未变（基线既有 DIFF 名，非新增）。

@@ -728,7 +728,12 @@ workspace -j 1）；/tmp tmpfs 清理。
    **OO 面 1.43×（rtcl 19.2MB vs oracle 13.4MB @2000 对象，~5.5KB vs
    2.7KB/对象）——升格为最大内存余量面**（含构造 100 allocs/对象 +
    ooperf links 表 +380B/实例；task/ooperf 残余 + PERFARCH #7 合并
-   看待：构造惰性化 + links 表瘦身）。wasm32 线性内存复测：arr-500k
+   看待：构造惰性化 + links 表瘦身）。**勘误/复测 2026-12-02**：以
+   `P new` 生成后调用复测两形——简单形 0.64×（rtcl 8.6MB vs tclsh
+   13.4MB），`oo::objdefine method/variable` 覆盖形 0.85×（15.6MB vs
+   18.4MB）@2000，**rtcl 均低于 oracle**——旧 1.43× 系特定脚本/churn
+   峰值口径，待统一 bench 脚本后重钉；OO 内存暂不列最高余量面。wasm32
+   线性内存复测：arr-500k
    99.5→84.1MB（-15.6%）、list-160k 17.0→8.3MB（-51%，δ 红利）；
    数组面大头在 Slot/键表（PERFARCH #3 VarKey/ElemTable 内存侧，
    键槽 Value 化后重定性为元素 Var 死字段 20B/元素，低优先）。

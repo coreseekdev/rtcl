@@ -1444,23 +1444,20 @@ fn unknown_method_error(
 macro_rules! does_not_refer {
     ($interp:expr, $kind_obj:expr, $typed:expr) => {{
         let typed: &str = $typed;
-        // The empty name must carry an explicit `{}` element (tclsh
-        // renders `errorCode` as a 4-element list — the bare
-        // `TCL LOOKUP OBJECT ` string reparses as 3).  Non-empty names
-        // render bare (oo-call-1.17).
+        // errorCode is a 4-element Tcl list; the name element is rendered
+        // with ordinary list quoting (`{}` when empty, `{a b}` for a name
+        // with spaces, bare for a simple word).
         if $kind_obj {
-            if typed.is_empty() {
-                super::list::set_error_code($interp, "TCL LOOKUP OBJECT {}");
-            } else {
-                super::list::set_error_code($interp, &format!("TCL LOOKUP OBJECT {typed}"));
-            }
+            super::list::set_error_code(
+                $interp,
+                &format!("TCL LOOKUP OBJECT {}", crate::value::tcl_quote(typed)),
+            );
             Error::Msg(format!("{} does not refer to an object", typed))
         } else {
-            if typed.is_empty() {
-                super::list::set_error_code($interp, "TCL LOOKUP CLASS {}");
-            } else {
-                super::list::set_error_code($interp, &format!("TCL LOOKUP CLASS {typed}"));
-            }
+            super::list::set_error_code(
+                $interp,
+                &format!("TCL LOOKUP CLASS {}", crate::value::tcl_quote(typed)),
+            );
             Error::Msg(format!("{} does not refer to a class", typed))
         }
     }};

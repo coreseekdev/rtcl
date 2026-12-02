@@ -838,10 +838,16 @@ impl VarTable {
     /// 键 → 槽下标（仅活条目）。
     #[cfg(not(feature = "embedded"))]
     fn slot_of(&self, key: &str) -> Option<u32> {
-        let mut idx = self.buckets[hash_of(key) as usize & (self.buckets.len() - 1)];
+        let h = hash_of(key);
+        let mut idx = self.buckets[h as usize & (self.buckets.len() - 1)];
         while idx != NO_SLOT {
             let slot = &self.slots[idx as usize];
-            if slot.key.as_ref().is_some_and(|k| key_eq(key_bytes(k), key)) {
+            // Stored full-hash guard first: on a bucket-chain collision the
+            // 8-byte compare rejects without touching the key `Value` box
+            // (a likely cache miss) or running the byte compare.
+            if slot.hash == h
+                && slot.key.as_ref().is_some_and(|k| key_eq(key_bytes(k), key))
+            {
                 return Some(idx);
             }
             idx = slot.next;
@@ -884,10 +890,13 @@ impl VarTable {
             let bidx = h as usize & (self.buckets.len() - 1);
             let mut idx = self.buckets[bidx];
             while idx != NO_SLOT {
-                if self.slots[idx as usize]
-                    .key
-                    .as_ref()
-                    .is_some_and(|k| key_eq(key_bytes(k), key_bytes(&key)))
+                // Stored full-hash guard (see `slot_of`): a bucket-chain
+                // collision is rejected without dereferencing the key box.
+                if self.slots[idx as usize].hash == h
+                    && self.slots[idx as usize]
+                        .key
+                        .as_ref()
+                        .is_some_and(|k| key_eq(key_bytes(k), key_bytes(&key)))
                 {
                     let new_is_array = var.is_array();
                     let was_array = {

@@ -737,13 +737,16 @@ workspace -j 1）；/tmp tmpfs 清理。
    99.5→84.1MB（-15.6%）、list-160k 17.0→8.3MB（-51%，δ 红利）；
    数组面大头在 Slot/键表（PERFARCH #3 VarKey/ElemTable 内存侧，
    键槽 Value 化后重定性为元素 Var 死字段 20B/元素，低优先）。
-   **2026-12-02 vars perf 两批**（e065772 + 61d28c6）：①`top_invalidate`
-   以数组基集合扫描替代逐槽名哈希（aliased 语义不变，-1.5% 退役指令）；
-   ②**槽键短键内联**（≤7B 原位驻槽免 32B Value 箱与指针追逐，长键/
-   key-adopt 径保持 `Boxed` 零拷贝，adopt 钉形测试在案）——arr 8万元素
-   循环退役指令合计 1844.6M→1780.5M（**-3.5%**）、RSS 18228→14992KB
-   （**-18%**）；`array names/get/statistics` 序与 9.1 逐字节同形；
-   OO 2000 对象 RSS +0.8%（长名键不内联）。
+   **2026-12-02 vars perf 三批**（e065772 + 61d28c6 + fe8db90）：
+   ①`top_invalidate` 以数组基集合扫描替代逐槽名哈希（aliased 语义不变，
+   -1.5% 退役指令）；②**槽键短键内联**（≤7B 原位驻槽免 32B Value 箱与
+   指针追逐，长键/key-adopt 径保持 `Boxed` 零拷贝，adopt 钉形测试在案）；
+   ③**元素名路径单次解析**（get_var/set_var 的 `split_array_ref` 与
+   `has_ns_sep` 各只做一次并复用，原形逐分支重扫）——arr 8万元素循环
+   退役指令合计 **1844.6M→1705.2M（-7.6%）**、RSS 18228→14992KB
+   （**-18%**）；scalar 指令不变、OO 墙钟不变；`array names/get/
+   statistics` 序与 9.1 逐字节同形；OO 2000 对象 RSS +0.8%（长名键不
+   内联）。
 1bb.（旧基线存档 2026-11-30：启动 0.98×；数组 80k/200k/500k =
    0.69/0.64/0.62×；列表 160k 0.93×；churn 0.93×；往返 1.01×——
    旧 OO 1.02× 行系非法脚本错误路径 RSS，无效已勘误）原表：

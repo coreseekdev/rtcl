@@ -2142,11 +2142,16 @@ impl Interp {
 
     pub fn get_var(&self, name: &str) -> Result<&Value> {
         crate::interp::dbgtrace::event("get_var", name);
+        // P2：名字只解析一次——括号拆分与 `::` 扫描在本函数多处需要
+        // （顶层槽数组归属判定 + 元素分支），原形逐分支重扫，元素读热
+        // 径重复付 find_paren + rfind(')') + windows 扫描。
+        let split = split_array_ref(name);
+        let ns_sep = has_ns_sep(name);
         // 顶层 slot 单元（C2'）：ts 分支——标量直读 / 数组-标量归属 /
         // ::-资格读（顶层槽 = 全局，::leaf 同名可见）。
         if let Some(ts) = &self.top_slots {
-            if !has_ns_sep(name) {
-                if let Some((base, _)) = split_array_ref(name) {
+            if !ns_sep {
+                if let Some((base, _)) = split {
                     // 数组读：base 在 ts 且 set（标量）→ is-array 错误。
                     if let Some(i) = ts.names.iter().position(|n| n == base) {
                         if !ts.aliased[i] && !ts.values[i].is_unset() {
@@ -2204,7 +2209,7 @@ impl Interp {
         // 限定名父 ns 不存在 → 变量不可见（D-2：ns delete——含体中自
         // 删——后的帧视图对限定访问不可见，sd1-B/sd3 实证；裸名
         // keep-alive 链接不受影响）。
-        if name.contains("::") {
+        if ns_sep {
             // 宿主 ns 由 tclsh 分段给出（`::t4:::` 的宿主是 ::t4——尾
             // 串冒号 = 空名变量；旧 rsplit_once 把宿主算成 `::t4:` 恒
             // miss——读在查表前就报 no such variable，trv_p11 ②根因）。
@@ -2223,7 +2228,7 @@ impl Interp {
                 }
             }
         }
-        if let Some((array_name, index)) = split_array_ref(name) {
+        if let Some((array_name, index)) = split {
             // Fast path (T7 vars): a plain base+index whose flat element
             // key IS the name as spelled — a frame array-local, or a
             // global array at "::" — with nothing that reroutes
@@ -2553,6 +2558,10 @@ impl Interp {
 
     pub fn set_var(&mut self, name: &str, value: Value) -> Result<Value> {
         crate::interp::dbgtrace::event("set_var", name);
+        // P2：名字只解析一次（同 get_var）——顶层槽数组归属判定、元素
+        // 分支与 fast-path 守卫共用一次拆分/扫描。
+        let split = split_array_ref(name);
+        let ns_sep = has_ns_sep(name);
         // const 守卫（9.1 VAR_CONSTANT）：先于一切路径（ts 槽写也算写）。
         if let Some(e) = self.const_write_err(name) {
             return Err(e);
@@ -2560,8 +2569,8 @@ impl Interp {
         // 顶层 slot 单元（C2'）：ts 分支——标量写 / 数组-标量归属 /
         // ::-leaf 写（顶层槽 = 全局）。
         if let Some(ts) = self.top_slots.as_mut() {
-            if !has_ns_sep(name) {
-                if let Some((base, _)) = split_array_ref(name) {
+            if !ns_sep {
+                if let Some((base, _)) = split {
                     if let Some(i) = ts.names.iter().position(|n| n == base) {
                         if !ts.aliased[i] && !ts.values[i].is_unset() {
                             return Err(Error::runtime(
@@ -2619,7 +2628,7 @@ impl Interp {
             ));
         }
         self.check_parent_ns(name)?;
-        if let Some((array_name, index)) = split_array_ref(name) {
+        if let Some((array_name, index)) = split {
             // 顶层 slot 单元（C2'）：ts 名数组化 → 槽标记 aliased（后续
             // 槽写回落名路径——`set x 7` 的 is-array 错误归属与 tclsh
             // 一致；标记漏发会让槽写静默覆盖）。（快径同做——base 命中
@@ -2640,7 +2649,7 @@ impl Interp {
             if self.dead_flat.iter().all(|k| k != array_name)
                 && self.flat_aliases.iter().all(|(k, _)| k != array_name)
                 && self.ns_transient.iter().all(|(k, _)| k != array_name)
-                && !has_ns_sep(name)
+                && !ns_sep
             {
                 let mut wrote = false;
                 let mut new_elem = false;

@@ -57,26 +57,54 @@ use crate::value::Value;
 /// 空槽/空桶/序洞哨兵（`u32::MAX`）。
 const NO_SLOT: u32 = u32::MAX;
 
-/// 槽键形态（key-adopt 批）：标准构建 = [`Value`] 型键槽——键以 Value
-/// 句柄收编入槽（short 键 ≤23B 字节内联驻留于 freelist 回收的 ValueInner
-/// 箱，热后零分配器接触；批径 `land_element_kv` 直移键 Value 入槽——
-/// 零拷贝零新箱）。std `Rc<str>` 头部前缀于字节、stable 无裸缓冲采纳
-/// 入口（`From<String> for Rc<str>` 文档明言 copies），移交式 Rc 键
-/// （alloc_slot 收编移交的 Rc / 自定义键 Rc 两路线）无法消除短键的
-/// RcBox 分配——本形态即「键 Rc 单物化真收口」的落点（嵌入回退保持
-/// `Rc<str>`：BTreeMap 索引需要 Ord，Value 无全序）。
+/// 槽键形态（key-adopt 批 + 短键内联）：标准构建是短键内联 / 长键收编
+/// 的混合形。
+///
+/// - [`SlotKey::Small`]：≤7B 键的字节**内联驻槽**——不产 Value 箱、无
+///   指针追逐（键字节与 gen/hash/next 同处槽内存，探测命中免一次 32B
+///   箱的 cache miss）。`&str` 落地径（`set a($i)` 等脚本热径）走此形。
+/// - [`SlotKey::Boxed`]：长键或 key-adopt 径（`land_element_kv` 收编
+///   既有 `Value`）与传入 Value **共享同一箱**（same_allocation——objv
+///   零拷贝）。
+///
+/// 嵌入回退保持 `Rc<str>`（BTreeMap 索引需要 Ord）。
 #[cfg(not(feature = "embedded"))]
-pub(crate) type SlotKey = Value;
+#[derive(Clone, Debug)]
+pub(crate) enum SlotKey {
+    /// ≤[`INLINE_KEY_MAX`] 字节的键，字节内联。
+    Small { len: u8, buf: [u8; INLINE_KEY_MAX] },
+    /// 长键 / adopt 径：与 `Value` 共享箱体。
+    Boxed(Value),
+}
+/// 内联键最大字节数（7 字节：索引串、短变量名；长键走 `Boxed`）。
+#[cfg(not(feature = "embedded"))]
+const INLINE_KEY_MAX: usize = 7;
 #[cfg(feature = "embedded")]
 pub(crate) type SlotKey = Rc<str>;
 
-/// 槽键的字节读（探测/枚举共用——槽内 Value 入槽前均已物化，走
-/// `as_materialized_str` 内联快径，零外调零 `get_or_init` 装配）。
+#[cfg(not(feature = "embedded"))]
+impl SlotKey {
+    /// 与给定 `Value` 是否同箱（仅 `Boxed` 形；adopt 零拷贝钉形用）。
+    #[inline]
+    pub(crate) fn same_allocation(&self, v: &Value) -> bool {
+        matches!(self, SlotKey::Boxed(x) if x.same_allocation(v))
+    }
+}
+
+/// 槽键的字节读（探测/枚举共用）。内联键直接从槽内存切片（源为 `&str`
+/// 字节，UTF-8 有效性由构造不变式保证）；箱键走 `as_materialized_str`。
 #[inline(always)]
 pub(crate) fn key_bytes(k: &SlotKey) -> &str {
     #[cfg(not(feature = "embedded"))]
     {
-        k.as_materialized_str()
+        match k {
+            // SAFETY: `Small` 只在 `key_from*` 里由 `&str`/`String` 的字节
+            // 复制而来，始终是合法 UTF-8。
+            SlotKey::Small { len, buf } => unsafe {
+                core::str::from_utf8_unchecked(&buf[..*len as usize])
+            },
+            SlotKey::Boxed(v) => v.as_materialized_str(),
+        }
     }
     #[cfg(feature = "embedded")]
     {
@@ -84,12 +112,18 @@ pub(crate) fn key_bytes(k: &SlotKey) -> &str {
     }
 }
 
-/// `&str` → 槽键（新键落地通用形）。
+/// `&str` → 槽键（新键落地通用形）：短键内联，长键收编为箱。
 #[inline]
 pub(crate) fn key_from(s: &str) -> SlotKey {
     #[cfg(not(feature = "embedded"))]
     {
-        Value::from_str(s)
+        if s.len() <= INLINE_KEY_MAX {
+            let mut buf = [0u8; INLINE_KEY_MAX];
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            SlotKey::Small { len: s.len() as u8, buf }
+        } else {
+            SlotKey::Boxed(Value::from_str(s))
+        }
     }
     #[cfg(feature = "embedded")]
     {
@@ -97,12 +131,18 @@ pub(crate) fn key_from(s: &str) -> SlotKey {
     }
 }
 
-/// `String` → 槽键（拥有缓冲移交形：超 23B 长键零拷贝落 SmallVec 堆缓冲）。
+/// `String` → 槽键（拥有缓冲移交形）：短键内联并释放缓冲，长键移交箱。
 #[inline]
 pub(crate) fn key_from_string(s: String) -> SlotKey {
     #[cfg(not(feature = "embedded"))]
     {
-        Value::from_string(s)
+        if s.len() <= INLINE_KEY_MAX {
+            let mut buf = [0u8; INLINE_KEY_MAX];
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            SlotKey::Small { len: s.len() as u8, buf }
+        } else {
+            SlotKey::Boxed(Value::from_string(s))
+        }
     }
     #[cfg(feature = "embedded")]
     {
@@ -110,13 +150,15 @@ pub(crate) fn key_from_string(s: String) -> SlotKey {
     }
 }
 
-/// 槽键 → `Value`（`array_get_pairs` 零分配/零拷贝直出：标准构建 = 引计
-/// 克隆，嵌入回退 = `Value::from_str`）。
+/// 槽键 → `Value`。`Boxed` 引计克隆零新箱；`Small` 由内联字节构造。
 #[inline]
 pub(crate) fn key_to_value(k: &SlotKey) -> Value {
     #[cfg(not(feature = "embedded"))]
     {
-        k.clone()
+        match k {
+            SlotKey::Boxed(v) => v.clone(),
+            SlotKey::Small { .. } => Value::from_str(key_bytes(k)),
+        }
     }
     #[cfg(feature = "embedded")]
     {
@@ -1328,7 +1370,7 @@ impl VarTable {
             }
             h
         };
-        let sidx = self.alloc_slot(key, h);
+        let sidx = self.alloc_slot(SlotKey::Boxed(key), h);
         self.slots[sidx as usize].var = Some(Var::with_value(v));
         self.order.push(sidx);
         self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;

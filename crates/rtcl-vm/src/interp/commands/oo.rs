@@ -256,9 +256,9 @@ pub(crate) struct OoObjectExtra {
 /// [`OoObjectExtra`] on demand).
 #[derive(Debug, Clone)]
 pub(crate) struct OoObject {
-    /// Per-object namespace (`::oo::ObjN`).  `Rc<str>`: the dispatcher
-    /// hands it to `call_proc` (and `self namespace`) on every call.
-    pub ns: Rc<str>,
+    /// Per-object namespace（`::oo::ObjN`）的 `NameId`（驻留 arena 下标）。
+    /// 名以 `NameInterner` 单份存，实体只持 u32——无 `Rc<str>`、无计数。
+    pub ns: u32,
     /// Canonical class key (shared `Rc<str>` across all instances of a class).
     pub class: Rc<str>,
     /// Creation epoch（tclsh 的 `oPtr->creationEpoch`，TIP500）：与 ObjN
@@ -272,7 +272,7 @@ pub(crate) struct OoObject {
 
 impl OoObject {
     #[inline]
-    pub(crate) fn new(ns: Rc<str>, epoch: usize, class: Rc<str>) -> Self {
+    pub(crate) fn new(ns: u32, epoch: usize, class: Rc<str>) -> Self {
         Self { ns, class, epoch, extra: None }
     }
 
@@ -456,7 +456,7 @@ impl<V> Default for NameMap<V> {
 /// class-as-object's own per-object definitions).
 #[derive(Debug, Default, Clone)]
 pub(crate) struct OoClass {
-    pub ns: Rc<str>,
+    pub ns: u32,
     /// 隐式 delegate 的 ObjN 数值身份（Tcl 9.1 每个用户类建一个 delegate
     /// 对象，其命名空间占一个 ObjN）。rtcl 不建 delegate 对象、也不存
     /// `Rc<str>` 名——只记 u32 身份（零引用计数），需要名字时按
@@ -562,7 +562,7 @@ pub(crate) enum DefineTarget {
 /// names alternating — the one-entry form thrashed, Round AB).
 #[derive(Debug)]
 pub(crate) struct OoCallCache {
-    pub ns: Rc<str>,
+    pub ns: u32,
     pub stamp: u64,
     pub typed: Value,
     pub method: Value,
@@ -674,7 +674,7 @@ pub(crate) struct OoState {
     /// renamed objects, `oo::copy` with custom ns, bootstrap objects).
     /// Anonymous `[P new]` instances have `key == ns` and need NO entry
     /// here (zero bytes/instance).
-    pub ns_to_owner: FxMapK<Rc<str>, Rc<str>>,
+    pub ns_to_owner: FxMapK<u32, u32>,
     /// 隐式 delegate 命名空间的**数值身份**集合（`ObjN` 的 N）。用 u32
     /// 而非字符串：无 `Rc<str>`/无引用计数，`namespace exists` 由
     /// `::oo::ObjN` 解析出 N 后做整数集合查。与 `ns_to_owner` 分开——
@@ -731,22 +731,25 @@ impl OoState {
     #[inline]
     pub(crate) fn ns_owner(&self, ns: &str) -> Option<Rc<str>> {
         if let Some((k, o)) = self.objects.get_key_value(ns) {
-            if o.ns.as_ref() == ns {
+            if self.name_of(o.ns) == ns {
                 return Some(Rc::from(k));
             }
         }
-        self.ns_to_owner.get(ns).cloned()
+        if let Some(id) = self.interner.borrow().lookup(ns) {
+            return self.ns_to_owner.get(&id).map(|&v| Rc::from(self.name_of(v)));
+        }
+        None
     }
 
     /// True iff `ns` is currently a live OO object/class namespace.
     #[inline]
     pub(crate) fn is_object_ns(&self, ns: &str) -> bool {
         if let Some(o) = self.objects.get(ns) {
-            if o.ns.as_ref() == ns {
+            if self.name_of(o.ns) == ns {
                 return true;
             }
         }
-        self.ns_to_owner.contains_key(ns)
+        self.interner.borrow().lookup(ns).map_or(false, |id| self.ns_to_owner.contains_key(&id))
     }
 
     /// True iff `ns` has a live virtual `my` command (not yet detached by
@@ -910,7 +913,7 @@ pub(crate) fn init(interp: &mut Interp) {
     // must-be list ends with `destroy`.  TIP524 锁定值：oo::object 的
     // instance 定义命名空间锁在 ::oo::objdefine（oo-42.3）。
     let mut root = OoClass {
-        ns: Rc::from("::oo::Obj1"),
+        ns: interp.oo.intern_name("::oo::Obj1"),
         epoch: 1,
         defns_instance: Some("::oo::objdefine".to_string()),
         ..Default::default()
@@ -927,7 +930,7 @@ pub(crate) fn init(interp: &mut Interp) {
     interp.oo.classes.insert("::oo::object".to_string(), root);
     let oid = interp.oo.intern_name("::oo::object");
     interp.oo.creation_order.push(oid);
-    interp.oo.ns_to_owner.insert(Rc::from("::oo::Obj1"), Rc::from("::oo::object"));
+    { let a = interp.oo.intern_name("::oo::Obj1"); let b = interp.oo.intern_name("::oo::object"); interp.oo.ns_to_owner.insert(a, b); }
 
     // ::oo::class — the metaclass.  Its instances are every class object:
     // the bootstrap trio (oo::object, oo::class, oo::Slot — creation
@@ -935,7 +938,7 @@ pub(crate) fn init(interp: &mut Interp) {
     // classes (classes resolve to the metaclass via object_class_of).
     let mut metaclass =
         OoClass {
-            ns: Rc::from("::oo::Obj2"),
+            ns: interp.oo.intern_name("::oo::Obj2"),
             epoch: 2,
             superclasses: vec!["::oo::object".to_string()],
             // TIP524 锁定值：oo::class 的 class 定义命名空间锁在
@@ -948,7 +951,7 @@ pub(crate) fn init(interp: &mut Interp) {
     interp.oo.classes.insert("::oo::class".to_string(), metaclass);
     let cid = interp.oo.intern_name("::oo::class");
     interp.oo.creation_order.push(cid);
-    interp.oo.ns_to_owner.insert(Rc::from("::oo::Obj2"), Rc::from("::oo::class"));
+    { let a = interp.oo.intern_name("::oo::Obj2"); let b = interp.oo.intern_name("::oo::class"); interp.oo.ns_to_owner.insert(a, b); }
 
     // ::oo::Slot — the slot class tclsh ships as a direct subclass of
     // oo::object.  Its exported methods are the slot operations
@@ -959,7 +962,7 @@ pub(crate) fn init(interp: &mut Interp) {
     interp.oo.classes.insert(
         "::oo::Slot".to_string(),
         OoClass {
-            ns: Rc::from("::oo::Obj3"),
+            ns: interp.oo.intern_name("::oo::Obj3"),
             epoch: 3,
             superclasses: vec!["::oo::object".to_string()],
             methods: vec![
@@ -972,7 +975,7 @@ pub(crate) fn init(interp: &mut Interp) {
     );
     let sid = interp.oo.intern_name("::oo::Slot");
     interp.oo.creation_order.push(sid);
-    interp.oo.ns_to_owner.insert(Rc::from("::oo::Obj3"), Rc::from("::oo::Slot"));
+    { let a = interp.oo.intern_name("::oo::Obj3"); let b = interp.oo.intern_name("::oo::Slot"); interp.oo.ns_to_owner.insert(a, b); }
 
     // The eleven slot objects (instances of ::oo::Slot, namespaces
     // Obj4..14 — tclsh 9.1 burns Obj1..Obj14 on object+class+Slot+11
@@ -1004,9 +1007,9 @@ pub(crate) fn init(interp: &mut Interp) {
         let ns_rc: Rc<str> = Rc::from(ns);
         interp.oo.objects.insert(
             Rc::clone(&key_rc),
-            OoObject::new(Rc::clone(&ns_rc), i + 4, Rc::clone(&slot_class)),
+            OoObject::new(interp.oo.intern_name(ns_rc.as_ref()), i + 4, Rc::clone(&slot_class)),
         );
-        interp.oo.ns_to_owner.insert(ns_rc, Rc::clone(&key_rc));
+        { let nid = interp.oo.intern_name(ns_rc.as_ref()); let kid2 = interp.oo.intern_name(key_rc.as_ref()); interp.oo.ns_to_owner.insert(nid, kid2); }
         let kid = interp.oo.intern_name(key_rc.as_ref());
         interp.oo.creation_order.push(kid);
         if !word.is_empty() {
@@ -1092,13 +1095,13 @@ pub(crate) fn init(interp: &mut Interp) {
         interp.oo.classes.insert(
             key.to_string(),
             OoClass {
-                ns: Rc::clone(&ns_rc),
+                ns: interp.oo.intern_name(ns_rc.as_ref()),
                 epoch,
                 superclasses: vec![superclass.to_string()],
                 ..Default::default()
             },
         );
-        interp.oo.ns_to_owner.insert(ns_rc, Rc::clone(&key_rc));
+        { let nid = interp.oo.intern_name(ns_rc.as_ref()); let kid2 = interp.oo.intern_name(key_rc.as_ref()); interp.oo.ns_to_owner.insert(nid, kid2); }
         let kid = interp.oo.intern_name(key_rc.as_ref());
         interp.oo.creation_order.push(kid);
         register_object_command(interp, key, cmd_oo_object);
@@ -1988,10 +1991,10 @@ fn memoised_proc_def(
 
 fn object_ns_of(interp: &Interp, key: &str) -> Rc<str> {
     if let Some(o) = interp.oo.objects.get(key) {
-        return Rc::clone(&o.ns);
+        return Rc::from(interp.oo.name_of(o.ns));
     }
     if let Some(c) = interp.oo.classes.get(key) {
-        return Rc::clone(&c.ns);
+        return Rc::from(interp.oo.name_of(c.ns));
     }
     Rc::from("::")
 }
@@ -1999,7 +2002,7 @@ fn object_ns_of(interp: &Interp, key: &str) -> Rc<str> {
 /// Is the entry still the resolution this invocation would recompute?
 fn cache_entry_live(interp: &Interp, c: &OoCallCache, typed_val: &Value, method_val: &Value) -> bool {
     c.stamp == interp.oo.mutation_ctr
-        && Rc::ptr_eq(&c.ns, lookup_ns(interp))
+        && c.ns == interp.oo.intern_name(lookup_ns(interp).as_ref())
         && c.typed.same_allocation(typed_val)
         && c.method.same_allocation(method_val)
 }
@@ -2030,7 +2033,7 @@ fn cache_entry(
     chain: &Rc<Vec<ChainEntry>>,
 ) -> OoCallCache {
     OoCallCache {
-        ns: Rc::clone(lookup_ns(interp)),
+        ns: interp.oo.intern_name(lookup_ns(interp).as_ref()),
         stamp: interp.oo.mutation_ctr,
         typed: typed_val.clone(),
         method: method_val.clone(),
@@ -2435,9 +2438,9 @@ extern "Rust" fn cmd_oo_classvariable(interp: &mut Interp, args: &[Value]) -> Re
         None => (None, None),
     };
     let ns = match owner {
-        Some(Owner::Class(c)) => interp.oo.classes.get(&c).map(|x| x.ns.clone()),
+        Some(Owner::Class(c)) => interp.oo.classes.get(&c).map(|x| Rc::from(interp.oo.name_of(x.ns))),
         Some(Owner::Object) => obj_key
-            .and_then(|k| interp.oo.objects.get(k.as_ref()).map(|x| x.ns.clone())),
+            .and_then(|k| interp.oo.objects.get(k.as_ref()).map(|x| Rc::from(interp.oo.name_of(x.ns)))),
         None => None,
     };
     let ns = ns.ok_or_else(|| Error::Msg("classvariable: no active method".to_string()))?;
@@ -2822,7 +2825,7 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
         let bare = key.trim_start_matches(':');
         interp.commands.remove(bare);
     }
-    interp.oo.ns_to_owner.remove(ns);
+    { let nid = interp.oo.interner.borrow().lookup(ns); if let Some(nid) = nid { interp.oo.ns_to_owner.remove(&nid); } }
     interp.oo.my_detached.remove(ns);
     // Sweep any materialised/renamed `my` commands owned by `key`
     // (oo-1.20).  In the common case where `my` was never renamed,
@@ -2907,7 +2910,9 @@ fn attach_object(interp: &mut Interp, key: &Rc<str>, ns: &Rc<str>, bump_cmd_gen:
         }
     }
     if key.as_ref() != ns.as_ref() {
-        interp.oo.ns_to_owner.insert(Rc::clone(ns), Rc::clone(key));
+        let nid = interp.oo.intern_name(ns.as_ref());
+        let kid = interp.oo.intern_name(key.as_ref());
+        interp.oo.ns_to_owner.insert(nid, kid);
     }
     // `::oo::ObjN` namespaces are lazily materialised on demand; custom
     // target namespaces (e.g. `oo::copy src dst ::custom::ns`) still
@@ -2985,7 +2990,7 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
         interp.oo.classes.insert(
             canonical.clone(),
             OoClass {
-                ns: Rc::clone(&ns),
+                ns: interp.oo.intern_name(ns.as_ref()),
                 epoch,
                 superclasses: vec!["::oo::object".to_string()],
                 abstract_class: class_str == "::oo::abstract",
@@ -2999,7 +3004,7 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
     } else {
         interp.oo.objects.insert(
             Rc::clone(&canonical_rc),
-            OoObject::new(Rc::clone(&ns), epoch, Rc::clone(class_key)),
+            OoObject::new(interp.oo.intern_name(ns.as_ref()), epoch, Rc::clone(class_key)),
         );
     }
     bump_mutation_stamp(interp);
@@ -3115,7 +3120,7 @@ fn oo_new(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &str)
         || interp.import_aliases.contains_key(tail);
     interp.oo.objects.insert(
         Rc::clone(&ns),
-        OoObject::new(Rc::clone(&ns), epoch, Rc::clone(class_key)),
+        OoObject::new(interp.oo.intern_name(ns.as_ref()), epoch, Rc::clone(class_key)),
     );
     // Invalidate `key_memo` for `::oo` only if anything was cached under it.
     if interp.oo.key_memo.borrow().contains_key("::oo") {
@@ -4724,11 +4729,12 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     };
     if let Some(o) = interp.oo.objects.remove(oo_old.as_str()) {
         let new_rc: Rc<str> = Rc::from(oo_new.as_str());
-        let ns = Rc::clone(&o.ns);
-        if new_rc.as_ref() == ns.as_ref() {
-            interp.oo.ns_to_owner.remove(ns.as_ref());
+        let ns_id = o.ns;
+        if new_rc.as_ref() == interp.oo.name_of(ns_id) {
+            interp.oo.ns_to_owner.remove(&ns_id);
         } else {
-            interp.oo.ns_to_owner.insert(ns, Rc::clone(&new_rc));
+            let nk = interp.oo.intern_name(new_rc.as_ref());
+            interp.oo.ns_to_owner.insert(ns_id, nk);
         }
         interp.oo.objects.insert(new_rc, o);
         move_cmd(interp, old_key, new_key);
@@ -4736,8 +4742,9 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     }
     if let Some(c) = interp.oo.classes.remove(&oo_old) {
         let new_rc: Rc<str> = Rc::from(oo_new.as_str());
-        let ns = Rc::clone(&c.ns);
-        interp.oo.ns_to_owner.insert(ns, Rc::clone(&new_rc));
+        let ns_id = c.ns;
+        let nk = interp.oo.intern_name(new_rc.as_ref());
+        interp.oo.ns_to_owner.insert(ns_id, nk);
         for o in interp.oo.objects.values_mut() {
             if o.class.as_ref() == oo_old.as_str() {
                 o.class = Rc::clone(&new_rc);
@@ -4820,7 +4827,7 @@ extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Valu
         let new_ns = ns_override.unwrap_or_else(|| format!("::oo::Obj{}", interp.oo.next_obj_id));
         let new_ns_rc: Rc<str> = Rc::from(new_ns.as_str());
         let full_rc: Rc<str> = Rc::from(full.as_str());
-        c.ns = Rc::clone(&new_ns_rc);
+        c.ns = interp.oo.intern_name(new_ns_rc.as_ref());
         // tclOO.c：指定 ns 的分配路径也 `++nsCount` 记 epoch（与 ObjN
         // 名同计数器，指定名只是不渲染 ObjN 后缀）。
         c.epoch = interp.oo.next_obj_id;
@@ -4833,14 +4840,14 @@ extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Valu
     }
     let (source, ns) = {
         let o = interp.oo.objects.get(src.as_ref()).expect("oo::copy source exists");
-        (o.clone(), o.ns.clone())
+        (o.clone(), interp.oo.name_of(o.ns))
     };
     interp.oo.next_obj_id += 1;
     let new_ns = ns_override.unwrap_or_else(|| format!("::oo::Obj{}", interp.oo.next_obj_id));
     let new_ns_rc: Rc<str> = Rc::from(new_ns.as_str());
     let full_rc: Rc<str> = Rc::from(full.as_str());
     let mut copy = source.clone();
-    copy.ns = Rc::clone(&new_ns_rc);
+    copy.ns = interp.oo.intern_name(new_ns_rc.as_ref());
     copy.epoch = interp.oo.next_obj_id;
     interp.oo.objects.insert(Rc::clone(&full_rc), copy);
     bump_mutation_stamp(interp);

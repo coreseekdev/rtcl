@@ -2795,6 +2795,12 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
     let epoch = interp.oo.next_obj_id;
     let canonical_rc: Rc<str> = Rc::from(canonical.as_str());
     if is_meta {
+        // Tcl 9.1 gives every class a hidden `::delegate` object (visible as
+        // `info class instances oo::class`), which burns one anonymous
+        // object-number slot at class-creation time.  rtcl has no delegate,
+        // but must still consume the number so later `::oo::ObjN` names
+        // line up with tclsh (oo-deep D-43).
+        interp.oo.next_obj_id += 1;
         let configurable = class_str == "::oo::configurable";
         let mut methods = Vec::new();
         if configurable {

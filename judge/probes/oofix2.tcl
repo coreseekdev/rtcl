@@ -241,3 +241,11 @@ set cid [info object creationid DN1]
 puts "exists_delegate=[namespace exists ::oo::Obj[expr {$cid + 1}]]"
 puts "exists_bogus=[namespace exists ::oo::Obj999]"
 puts "children_sorted=[lsort [namespace children ::oo]]"
+
+# ── ⑨ renamemethod 元数用法谱（oldName newName）──────────────────
+head "c9-renamemethod-arity"
+oo::class create RM
+set c [catch {oo::define RM renamemethod} m]; puts "c0=$c m=<$m>"
+puts "ec=<[set ::errorCode]>"
+set c [catch {oo::define RM renamemethod a} m]; puts "c1=$c m=<$m>"
+set c [catch {oo::define RM {renamemethod a}} m]; puts "c2=$c m=<$m>"

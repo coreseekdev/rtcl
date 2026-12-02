@@ -3727,6 +3727,7 @@ fn def_word_spec(word: &str) -> Option<DefWordSpec> {
         "export" => DefWordSpec { min: 1, max: None, usage: "name ?name ...?", context_first: false },
         "constructor" => DefWordSpec { min: 2, max: Some(2), usage: "arguments body", context_first: true },
         "destructor" => DefWordSpec { min: 1, max: Some(1), usage: "body", context_first: true },
+        "renamemethod" => DefWordSpec { min: 2, max: Some(2), usage: "oldName newName", context_first: false },
         _ => return None,
     })
 }
@@ -4110,9 +4111,6 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             Ok(Value::empty())
         }
         "renamemethod" => {
-            if rest.len() != 2 {
-                return Err(Error::wrong_args_with_usage(&cmd_name, 3, rest.len() + 1, "fromName toName"));
-            }
             let from = rest[0].as_str().to_string();
             let to = rest[1].as_str().to_string();
             // 自有方法限定（tclsh p12：对继承名 renamemethod →

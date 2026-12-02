@@ -2895,7 +2895,7 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
 /// namespace mutation / eval / variable / delete), and `my` + `::oo::Helpers`
 /// (`self`/`next`/`nextto`/`classvariable`) resolve virtually without
 /// eager per-instance command-table entries.
-fn attach_object(interp: &mut Interp, key: &Rc<str>, ns: &Rc<str>, bump_cmd_gen: bool) {
+fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_gen: bool) {
     super::super::vm_exec::note_tier1_mutation(interp, key);
     if bump_cmd_gen {
         interp.note_cmd_mutation();
@@ -2909,9 +2909,9 @@ fn attach_object(interp: &mut Interp, key: &Rc<str>, ns: &Rc<str>, bump_cmd_gen:
             interp.note_new_command(bare);
         }
     }
-    if key.as_ref() != ns.as_ref() {
-        let nid = interp.oo.intern_name(ns.as_ref());
-        let kid = interp.oo.intern_name(key.as_ref());
+    if key != ns {
+        let nid = interp.oo.intern_name(ns);
+        let kid = interp.oo.intern_name(key);
         interp.oo.ns_to_owner.insert(nid, kid);
     }
     // `::oo::ObjN` namespaces are lazily materialised on demand; custom

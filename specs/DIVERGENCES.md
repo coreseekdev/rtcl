@@ -63,10 +63,19 @@
   构造器专属。
 钉形 `judge/probes/oofix2.tcl` c4/c7 段，oracle 9.1 逐字节。
 
-**维持归档的 OPEN 面**：
-- **`namespace children ::oo` [维持归档]**：delegate 命名空间本身
-  （`::oo::ObjN::`）rtcl 未建，children 列表名集仍 DIFF；+1 计数后编号
-  不再错位，但命名空间存在性差异未变（基线既有 DIFF 名，非新增）。
+**delegate 命名空间面（FIXED 2026-12-02，commit e032a00）**：
+- **`namespace children ::oo` [FIXED]**：surface 核心对象/类 ns（Obj11..19，
+  原先被 `epoch>=20` 过滤隐藏）与每用户类的隐含 delegate ns（建类时烧号
+  的 `::oo::ObjN`，记录在 `OoClass.delegate_ns`、按「类 ns → delegate ns」
+  的 tclsh 创建序补入），children 原始序与 `lsort` 序均与 tclsh9.1
+  逐字节一致（多类/多实例 Obj23..30 实测）。
+- **`namespace exists ::oo::ObjN` [FIXED]**：delegate ns 记入独立
+  `delegate_nss` 集合，`ns_exists` 咨询之——存在性=1，且不影响 `my`
+  解析/对象归属（与 `ns_to_owner` 分离）。
+- **`info class instances oo::class` [维持归档]**：delegate 仍是 tclsh 的
+  真实对象（`{::oo::ObjN:: oo ::delegate}`）；rtcl 只建模其命名空间、
+  未建 delegate 对象，该列表尾项仍差一个 `{…:: oo ::delegate}`（非
+  children 面，基线既有 DIFF）。reopen = 引入 delegate 对象实体。
 
 ## 2026-12-01 reflected 批——reflected 通道就绪触发落地（watch 协议 + postevent 同步派发；tclsh9.1 逐字节；探针 +4 reflected_* 全绿；judge 97/97）
 

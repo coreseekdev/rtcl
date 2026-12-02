@@ -1869,6 +1869,12 @@ impl Interp {
     /// Read the variable a `$name` word refers to.  Shared by
     /// [`Interp::eval_word`] and the bytecode executor's `LoadVar`.
     pub(crate) fn eval_var_ref(&mut self, name: &str) -> Result<Value> {
+        self.eval_var_ref_at(name, crate::interp::NO_VAR_SITE)
+    }
+
+    /// 站点化变量引用求值（P2″）：`site` 透传到 [`Self::read_var_at`]，
+    /// 元素读快径复用该点位基槽提示。
+    pub(crate) fn eval_var_ref_at(&mut self, name: &str, site: u32) -> Result<Value> {
         // $a(index): the index text takes full word-level
         // substitutions before the read — tclsh evaluates
         // `[winfo name $zz]` even when the array itself is
@@ -1894,7 +1900,7 @@ impl Interp {
                         // 控在读侧内部）。
                         if let Some(idx) = self.subst_index_vars_only(raw)? {
                             let full = format!("{}({})", &name[..open], idx);
-                            return self.read_var(&full);
+                            return self.read_var_at(&full, site);
                         }
                     }
                     let boundary = raw.contains('[');
@@ -1907,11 +1913,11 @@ impl Interp {
                         self.top_invalidate();
                     }
                     let full = format!("{}({})", &name[..open], idx.as_str());
-                    return self.read_var(&full);
+                    return self.read_var_at(&full, site);
                 }
             }
         }
-        self.read_var(name)
+        self.read_var_at(name, site)
     }
 
     /// `$`-only 下标的内联变量替换（`eval_var_ref` 专用）。返回

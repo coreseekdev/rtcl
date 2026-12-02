@@ -602,6 +602,12 @@ pub(crate) fn stack_ptr() -> usize {
     std::hint::black_box(&probe) as *const u8 as usize
 }
 
+/// 非站点调用（eval/命令面）的哨兵：变量读写走非站点提示路径。
+pub(crate) const NO_VAR_SITE: u32 = u32::MAX;
+/// 站点级基槽提示的直接映射路数（按执行点位 `pc` 取模）。
+const BASE_SITE_WAYS: usize = 8;
+const NO_SITE_HINT: (u32, u32) = (u32::MAX, 0);
+
 pub struct Interp {
     /// D1 步骤 1（specs/ARCH-DESIGN-20261126.md D1）：全局变量表
     /// arena——`globals` 平表 + `phantom_globals` + `array_globals`
@@ -727,6 +733,11 @@ pub struct Interp {
     /// Number of inner entries across `cmd_cache` (cheap overflow check;
     /// the cap keeps the clear-on-overflow amortised).
     pub(crate) cmd_cache_len: usize,
+    /// 站点级基槽提示（P2″）：按执行点位 `pc & (WAYS-1)` 直接映射的单格
+    /// 提示，元素变量读写命中即跳过根表 `slot_of`。每格以槽代数+键字节
+    /// 复核（纯提示，重入/覆写安全）。非站点面（eval/命令）走根表自带的
+    /// 2 路提示。
+    base_site_hints: [Cell<(u32, u32)>; BASE_SITE_WAYS],
     /// `variable`-link resolution memo: current namespace → declared name →
     /// (canonical variable key, parent-namespace part).  The resolution is
     /// a pure string function of (ns, name) — a hot loop's `variable acc;`
@@ -1426,6 +1437,7 @@ impl Interp {
             cmd_cache: VarMap::default(),
             cmd_cache_root: VarMap::default(),
             cmd_cache_len: 0,
+            base_site_hints: core::array::from_fn(|_| Cell::new(NO_SITE_HINT)),
             var_link_cache: VarMap::default(),
             cmd_generation: 0,
             canonical_builtins: core::cell::RefCell::new(None),

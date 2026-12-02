@@ -54,7 +54,6 @@ use std::vec::Vec;
 
 use crate::value::Value;
 
-#[cfg(not(feature = "embedded"))]
 use core::cell::Cell;
 
 /// 空槽/空桶/序洞哨兵（`u32::MAX`）。
@@ -1002,6 +1001,55 @@ impl VarTable {
         c[k] = (slot, gen);
         self.base_cache.set(c);
         self.base_next.set(((k + 1) & (BASE_HINT_WAYS - 1)) as u8);
+    }
+
+    /// 基名 → 宿主 Var（读，站点级单格提示）：`cell` 是该指令站点的私有
+    /// 提示格（调用方按站点点位选取）。命中（槽代数 + 键字节复核）即跳过
+    /// `slot_of`；未命中走一次并写回本格。复核兜底 → 任何人改写都安全。
+    #[inline]
+    pub(crate) fn host_for_read_site(&self, key: &str, cell: &Cell<(u32, u32)>) -> Option<&Var> {
+        let (slot, gen) = cell.get();
+        if slot != NO_SLOT {
+            if let Some(s) = self.slots.get(slot as usize) {
+                if s.gen == gen {
+                    if let Some(k) = s.key.as_ref() {
+                        if key_bytes(k) == key {
+                            return s.var.as_ref();
+                        }
+                    }
+                }
+            }
+        }
+        let slot = self.slot_of(key)?;
+        let s = &self.slots[slot as usize];
+        cell.set((slot, s.gen));
+        s.var.as_ref()
+    }
+
+    /// 站点级写提示（同 [`Self::host_for_read_site`] 的复核，经槽下标取
+    /// 可变引用）。
+    #[inline]
+    pub(crate) fn host_for_write_site(
+        &mut self,
+        key: &str,
+        cell: &Cell<(u32, u32)>,
+    ) -> Option<&mut Var> {
+        let (slot, gen) = cell.get();
+        if slot != NO_SLOT {
+            let ok = match self.slots.get(slot as usize) {
+                Some(s) if s.gen == gen => {
+                    s.key.as_ref().map(|k| key_bytes(k) == key).unwrap_or(false)
+                }
+                _ => false,
+            };
+            if ok {
+                return self.slots[slot as usize].var.as_mut();
+            }
+        }
+        let slot = self.slot_of(key)?;
+        let gen = self.slots[slot as usize].gen;
+        cell.set((slot, gen));
+        self.slots[slot as usize].var.as_mut()
     }
 
     #[cfg(feature = "embedded")]

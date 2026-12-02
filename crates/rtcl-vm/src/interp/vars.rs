@@ -2141,6 +2141,13 @@ impl Interp {
     // ── public API ─────────────────────────────────────────────
 
     pub fn get_var(&self, name: &str) -> Result<&Value> {
+        self.get_var_at(name, super::NO_VAR_SITE)
+    }
+
+    /// 站点化读（P2″）：`site` = 执行点位 `pc`（`NO_VAR_SITE` = 非站点面，
+    /// 走根表 2 路提示）。站点面按 `site & (WAYS-1)` 选私有提示格，命中
+    /// 跳过根表 `slot_of`。
+    pub(crate) fn get_var_at(&self, name: &str, site: u32) -> Result<&Value> {
         crate::interp::dbgtrace::event("get_var", name);
         // P2：名字只解析一次——括号拆分与 `::` 扫描在本函数多处需要
         // （顶层槽数组归属判定 + 元素分支），原形逐分支重扫，元素读热
@@ -2272,9 +2279,17 @@ impl Interp {
                         }
                     }
                 } else if self.current_namespace.as_ref() == "::" {
-                    // D1 步骤 3：宿主单探测（arena 位 + 子表）；P2′ 基槽
-                    // 提示命中时跳过根表 slot_of 哈希。
-                    if let Some(host) = self.var_arena.root().host_for_read(array_name) {
+                    // D1 步骤 3：宿主单探测（arena 位 + 子表）。P2″：站点面
+                    // 用该 pc 的私有提示格，命中跳过根表 slot_of；非站点面
+                    // 回落根表 2 路提示。
+                    let host = if site != super::NO_VAR_SITE {
+                        let cell = &self.base_site_hints
+                            [(site as usize) & (super::BASE_SITE_WAYS - 1)];
+                        self.var_arena.root().host_for_read_site(array_name, cell)
+                    } else {
+                        self.var_arena.root().host_for_read(array_name)
+                    };
+                    if let Some(host) = host {
                         if host.is_array() {
                             let hit = host
                                 .elements()
@@ -2558,6 +2573,12 @@ impl Interp {
     }
 
     pub fn set_var(&mut self, name: &str, value: Value) -> Result<Value> {
+        self.set_var_at(name, value, super::NO_VAR_SITE)
+    }
+
+    /// 站点化写（P2″）：语义同 [`Self::set_var`]，元素 arena 臂按站点
+    /// 提示格复用基槽（复核兜底）。
+    pub(crate) fn set_var_at(&mut self, name: &str, value: Value, site: u32) -> Result<Value> {
         crate::interp::dbgtrace::event("set_var", name);
         // P2：名字只解析一次（同 get_var）——顶层槽数组归属判定、元素
         // 分支与 fast-path 守卫共用一次拆分/扫描。
@@ -2695,8 +2716,14 @@ impl Interp {
                     // 喉内）；stamp 只在有搜索/戳账本在席时 bump（账本
                     // 空 = 无捕获戳可失效，跳过不可观察——array search
                     // 首启即建账，此后 bump 恢复）；env 同步照慢径。
-                    let outcome =
-                        match self.var_arena.root_mut().host_for_write(array_name) {
+                    let host_opt = if site != super::NO_VAR_SITE {
+                        let cell = &self.base_site_hints
+                            [(site as usize) & (super::BASE_SITE_WAYS - 1)];
+                        self.var_arena.root_mut().host_for_write_site(array_name, cell)
+                    } else {
+                        self.var_arena.root_mut().host_for_write(array_name)
+                    };
+                    let outcome = match host_opt {
                             Some(host) if host.is_array() => {
                                 // 元素喉单探测直落（帧域孪生臂同形——有值
                                 // 覆写原位 / 无格与占位格 land 新建，新建
@@ -4667,18 +4694,24 @@ impl Interp {
     /// callback may create the element (trace-1.7).  No fire when the
     /// array is missing or the base is a scalar (trace-1.8).
     pub fn read_var(&mut self, name: &str) -> Result<Value> {
+        self.read_var_at(name, super::NO_VAR_SITE)
+    }
+
+    /// 站点化读（P2″）：把指令点位 `site` 透传给 [`Self::get_var_at`]，
+    /// 元素快径得以复用该站点的基槽提示。
+    pub(crate) fn read_var_at(&mut self, name: &str, site: u32) -> Result<Value> {
         // T4 vars：两张 trace 表全空 → fire 一趟是可证空转（fire 也会
         // 为 stamp key 白付两次 resolve_loc 分配），base/index 拆分与
         // is-array 判定一并跳过——元素读走 get_var 的快径守卫。
         if self.n_trace_hosts == 0 {
-            return self.get_var(name).cloned();
+            return self.get_var_at(name, site).cloned();
         }
         // Fast path: scalar read with no variable traces registered — the
         // loop-body `$x` case.  The base-name allocation and the read
         // trace pass are both no-ops without traces, so skip them whole
         // (tclsh: scalar reads take the var-table direct hit).
         if !name.contains('(') && self.n_trace_hosts == 0 {
-            return self.get_var(name).cloned();
+            return self.get_var_at(name, site).cloned();
         }
         let (base, idx) = match split_array_ref(name) {
             Some((b, i)) => (b.to_string(), Some(i.to_string())),
@@ -4696,7 +4729,7 @@ impl Interp {
                 ));
             }
         }
-        self.get_var(name).cloned()
+        self.get_var_at(name, site).cloned()
     }
 
     /// 顶层标量直读快路径（name-keyed 热循环专用，var_read 咽喉）：

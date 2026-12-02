@@ -2144,7 +2144,7 @@ fn op_store_var(
     } else {
         // set_var 的返回 = trace 落地后的变量值（tclsh：write trace
         // 改写变量会改 set 的结果，D-36）——keep 时回写栈顶。
-        let r = interp.set_var(name, v)?;
+        let r = interp.set_var_at(name, v, st.pc as u32)?;
         if keep {
             *st.stack.last_mut().expect("store keeps a value") = r;
         }
@@ -2177,7 +2177,7 @@ fn op_store_var_stk(interp: &mut Interp, st: &mut VmState) -> Result<()> {
         st.stack.push(value);
     } else {
         // set_var 的返回 = trace 落地后的变量值（D-36）。
-        let r = interp.set_var(n, value)?;
+        let r = interp.set_var_at(n, value, st.pc as u32)?;
         st.stack.push(r);
     }
     Ok(())
@@ -2894,13 +2894,19 @@ fn op_cmp_slot_imm(
 /// errors) the unfused window's `LoadVar` would take.
 #[inline]
 fn var_read(interp: &mut Interp, code: &ByteCode, idx: u32) -> Result<Value> {
+    var_read_at(interp, code, idx, crate::interp::NO_VAR_SITE)
+}
+
+/// 站点化变量读（P2″）：`site` = 当前执行点位，透传到元素快径的基槽提示。
+#[inline]
+fn var_read_at(interp: &mut Interp, code: &ByteCode, idx: u32, site: u32) -> Result<Value> {
     let name = code.get_const(idx).unwrap_or("");
     // 顶层标量直读快路径（单扫描+单探测）；None → 全语义链
     //（下标替换/数组/traces/namespace）。
     if let Some(v) = interp.read_var_scalar_top(name) {
         return Ok(v.clone());
     }
-    let v = interp.eval_var_ref(name)?;
+    let v = interp.eval_var_ref_at(name, site)?;
     Ok(v)
 }
 
@@ -3504,7 +3510,7 @@ fn op_load_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, idx: u32)
     // eval_var_ref, not a raw read: `$a($i)` words compile to LoadVar with
     // the raw reference text and need the same index-substitution dance
     // eval_word does.（var_read = 同体 + 顶层标量直读快路径）
-    let v = var_read(interp, code, idx)?;
+    let v = var_read_at(interp, code, idx, st.pc as u32)?;
     st.stack.push(v);
     Ok(())
 }

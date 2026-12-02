@@ -800,7 +800,12 @@ workspace -j 1）；/tmp tmpfs 清理。
    双 fd 管道按方向挂 POLLIN/POLLOUT；socket 选项族 -error/-keepalive/
    -nodelay + 端口 0 跨族 MAXRETRY 重试环；reflected 读缓冲续读/写
    缓冲时点/zlib push line 喂引擎与 -header comment——钉形 chanres_*
-   ×4 逐字节）：
+   ×4 逐字节）；~~OO 报错面三面~~ 已修（oofix 批 2026-12-02：
+   mixin {} 空名 EC 补 {} 元素、define 槽错误补 while executing 帧、
+   new 缺参报错形以类调用词渲染——oofix.tcl 37 形 oracle 逐字节；
+   残余六项如实归档 DIVERGENCES：oo_create 缺参形/method 元数
+   TIP500 形/private 词/多词 method 参数校验/含空格名 EC 渲染/
+   ObjN 计数偏移）。
    socket -async 完整语义 + ::tcl::zlib 全族已于 2026-11-30 合入
    主线（feature 两批，QUICK/PROBES/REST 全绿）——原「socket -async
    延迟报错、::zlib 压缩实现」两条目关闭。

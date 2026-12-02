@@ -2951,6 +2951,14 @@ fn oo_new(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &str)
         );
         if let Err(e) = r {
             detach_object(interp, &ns, &ns, false);
+            // 错误面三修③：链首构造器的 arity 错误以类命令调用词渲染
+            // （tclsh：`wrong # args: should be "CC new x"`——内部
+            // `::oo::ObjN constructor x` 形不出 `new`）。仅重写
+            // wrong-args 形（EC TCL WRONGARGS + 消息恰为链首构造器的
+            // arity 谱）；构造器体内的真实错误原样传播。
+            if let Some(msg) = new_arity_rewrite(interp, e.to_string(), &chain, &ns, typed) {
+                return Err(Error::Msg(msg));
+            }
             return Err(e);
         }
     }
@@ -2960,6 +2968,63 @@ fn oo_new(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &str)
         }
     }
     Ok(Value::from_str(&ns))
+}
+
+/// `new` 的构造器 arity 错误重写（错误面三修③）：识别"链首构造器的
+/// wrong-args"——errorCode = `TCL WRONGARGS` 且消息恰为该构造器帧的
+/// arity 谱 `<ns> constructor <spec>`（call.rs `proc_arity_error` 对
+/// 合成方法帧的渲染）——重写为类命令调用词形 `wrong # args: should
+/// be "<typed> new <spec>"`。spec 逐参保序渲染：默认参 `?p?`、尾收
+/// 集参 `?arg ...?`、必选参裸名；全空构造器谱为空（消息无尾空格，
+/// oracle：`should be "EC new"`）。其他错误（`next` 调起的上游构造
+/// 器 arity——消息以 `next` 起头不匹配；构造器体内真实错误——EC 非
+/// WRONGARGS 或谱不匹配）返回 None 原样传播。`chain` 非空（ctor_chain
+/// 只在有链时进 Err 臂）。
+fn new_arity_rewrite(
+    interp: &Interp,
+    msg: String,
+    chain: &Rc<Vec<ChainEntry>>,
+    ns: &str,
+    typed: &str,
+) -> Option<String> {
+    if interp.global_get("errorCode").map(|v| v.as_str()) != Some("TCL WRONGARGS") {
+        return None;
+    }
+    let head = chain.first()?;
+    let has_args = head.def.params.last().map(|(p, _)| p.as_str()) == Some("args");
+    // 链首构造器帧的旧 arity 消息：合成方法 proc 的 params[0] 是方法词
+    // "constructor"（method_proc_def），def.params 是其后的形参谱——
+    // 渲染同 `proc_arity_error`（名字词 list 引号，逐参 ?p?/?arg ...?）。
+    let mut old = format!(
+        "wrong # args: should be \"{} constructor",
+        crate::value::tcl_quote(ns)
+    );
+    let mut spec: Vec<String> = Vec::new();
+    for (i, (p, d)) in head.def.params.iter().enumerate() {
+        let word = if has_args && i == head.def.params.len() - 1 {
+            "?arg ...?".to_string()
+        } else if d.is_some() {
+            format!("?{p}?")
+        } else {
+            p.clone()
+        };
+        old.push(' ');
+        old.push_str(&word);
+        spec.push(word);
+    }
+    old.push('"');
+    if msg != old {
+        return None;
+    }
+    if spec.is_empty() {
+        Some(format!("wrong # args: should be \"{} new\"", typed))
+    } else {
+        Some(format!(
+            "wrong # args: should be \"{} new {}\"",
+            typed,
+            spec.join(" ")
+        ))
+    }
 }
 
 /// Constructor chain: classes in linearisation order that define one.

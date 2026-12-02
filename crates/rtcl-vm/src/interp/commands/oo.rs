@@ -4119,7 +4119,20 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                     let obj_target = DefineTarget::Object(cname.clone());
                     let script = Value::from_list(rest);
                     *interp.oo.define_stack.last_mut().unwrap() = obj_target.clone();
+                    // 单脚本形（rest 只 1 词）走 tclsh 的 objc==2 分支，
+                    // 命令头即脚本首词；多词形经 ensemble 重写带上 `self`。
+                    let prev_prefix = if rest.len() == 1 {
+                        interp.oo.define_cmd_prefix.take()
+                    } else {
+                        let base = interp.oo.define_cmd_prefix.clone();
+                        interp.oo.define_cmd_prefix = Some(match base.as_deref() {
+                            Some(p) if !p.is_empty() => format!("{} self", p),
+                            _ => "self".to_string(),
+                        });
+                        base
+                    };
                     let r = run_define_script(interp, obj_target, script.as_str(), "class object");
+                    interp.oo.define_cmd_prefix = prev_prefix;
                     // run_define_script 弹栈——恢复类目标（外层 define
                     // 脚本还开着）。
                     interp.oo.define_stack.push(DefineTarget::Class(cname));
@@ -4214,15 +4227,29 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                 // 出语境时带本语境的 `(in definition script …)` 出口帧
                 // （oracle pw1/pw2：多词形 `oo::define C private nosuch`
                 // 与脚本形 `{private nosuch}` 的帧序都含此标记）。
+                // 单脚本形里命令头就是脚本自身首词（tclsh 走 objc==2
+                // 的 TclEvalObjEx 分支），故显示前缀置空。
                 let tag = if matches!(target, DefineTarget::Class(_)) {
                     "class"
                 } else {
                     "object"
                 };
                 let t = target.clone();
-                run_define_script(interp, t, rest[0].as_str(), tag)
+                let prev_prefix = interp.oo.define_cmd_prefix.take();
+                let r = run_define_script(interp, t, rest[0].as_str(), tag);
+                interp.oo.define_cmd_prefix = prev_prefix;
+                r
             } else {
-                def_dispatch(interp, rest[0].as_str(), &rest[1..])
+                // 多词形：tclsh 经 ensemble 重写，头含 `private` 词。
+                let prev_prefix = interp.oo.define_cmd_prefix.clone();
+                let joined = match prev_prefix.as_deref() {
+                    Some(p) if !p.is_empty() => format!("{} private", p),
+                    _ => "private".to_string(),
+                };
+                interp.oo.define_cmd_prefix = Some(joined);
+                let r = def_dispatch(interp, rest[0].as_str(), &rest[1..]);
+                interp.oo.define_cmd_prefix = prev_prefix;
+                r
             };
             interp.oo.define_private = saved;
             r

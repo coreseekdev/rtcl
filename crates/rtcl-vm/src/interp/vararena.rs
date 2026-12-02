@@ -631,6 +631,17 @@ impl VarTable {
         self.arrays
     }
 
+    /// 数组基名（`arr_index` 键）。`top_invalidate` 用它在（通常很小的）
+    /// 数组基集合上直接比对顶层槽名，避免对每个槽名各哈希一次。
+    #[cfg(not(feature = "embedded"))]
+    pub(crate) fn array_base_names(&self) -> impl Iterator<Item = &str> {
+        self.arr_index.keys().map(|s| s.as_str())
+    }
+    #[cfg(feature = "embedded")]
+    pub(crate) fn array_base_names(&self) -> impl Iterator<Item = &str> {
+        self.arr_index.keys().map(|s| s.as_ref())
+    }
+
     /// 数组基是否全为启动数组（env/tcl_platform）——`arrays_env_only`
     /// 重算的 arena 侧真源（旧形：镜像集 `iter().all(...)` 逐字同域）。
     pub(crate) fn arrays_all_startup(&self) -> bool {

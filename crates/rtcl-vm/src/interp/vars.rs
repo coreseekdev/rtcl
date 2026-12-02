@@ -698,8 +698,28 @@ impl Interp {
             None => return,
         };
         for i in 0..ts.names.len() {
-            ts.aliased[i] = if any_array { self.global_is_array(&ts.names[i]) } else { false };
+            ts.aliased[i] = false;
             ts.values[i] = Value::unset();
+        }
+        if any_array {
+            // `aliased ⟺ name ∈ arr_index`.  The array-base set is usually
+            // tiny, so scan it against the (also small) top-slot names
+            // instead of hashing every slot name once per dispatch
+            // boundary (the eager per-name `global_is_array` probe here
+            // was ~5% of an 80k-element read/write loop).  When there are
+            // many arrays, keep the bounded per-name probe.
+            let root = self.var_arena.root();
+            if root.array_count() as usize <= 64 {
+                for name in root.array_base_names() {
+                    if let Some(i) = ts.names.iter().position(|n| n == name) {
+                        ts.aliased[i] = true;
+                    }
+                }
+            } else {
+                for i in 0..ts.names.len() {
+                    ts.aliased[i] = root.is_array_base(&ts.names[i]);
+                }
+            }
         }
         self.top_slots = Some(ts);
     }

@@ -2272,8 +2272,9 @@ impl Interp {
                         }
                     }
                 } else if self.current_namespace.as_ref() == "::" {
-                    // D1 步骤 3：宿主单探测（arena 位 + 子表）。
-                    if let Some(host) = self.var_arena.root().get(array_name) {
+                    // D1 步骤 3：宿主单探测（arena 位 + 子表）；P2′ 基槽
+                    // 提示命中时跳过根表 slot_of 哈希。
+                    if let Some(host) = self.var_arena.root().host_for_read(array_name) {
                         if host.is_array() {
                             let hit = host
                                 .elements()
@@ -2695,7 +2696,7 @@ impl Interp {
                     // 空 = 无捕获戳可失效，跳过不可观察——array search
                     // 首启即建账，此后 bump 恢复）；env 同步照慢径。
                     let outcome =
-                        match self.var_arena.root_mut().get_mut(array_name) {
+                        match self.var_arena.root_mut().host_for_write(array_name) {
                             Some(host) if host.is_array() => {
                                 // 元素喉单探测直落（帧域孪生臂同形——有值
                                 // 覆写原位 / 无格与占位格 land 新建，新建
@@ -3469,8 +3470,8 @@ impl Interp {
                 if self.current_namespace.as_ref() != "::" {
                     return None;
                 }
-                // D1 步骤 3：arena 权威子表格（宿主单探测）。
-                let host = match self.var_arena.root_mut().get_mut(array_name) {
+                // D1 步骤 3：arena 权威子表格（宿主单探测；P2′ 基槽提示）。
+                let host = match self.var_arena.root_mut().host_for_write(array_name) {
                     Some(h) if h.is_array() => h,
                     _ => return None,
                 };
@@ -3724,7 +3725,7 @@ impl Interp {
                         }
                     }
                 } else if self.current_namespace.as_ref() == "::" {
-                    if let Some(host) = self.var_arena.root().get(array_name) {
+                    if let Some(host) = self.var_arena.root().host_for_read(array_name) {
                         if host.is_array() {
                             return host
                                 .elements()

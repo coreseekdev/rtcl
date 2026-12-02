@@ -54,8 +54,17 @@ use std::vec::Vec;
 
 use crate::value::Value;
 
+#[cfg(not(feature = "embedded"))]
+use core::cell::Cell;
+
 /// 空槽/空桶/序洞哨兵（`u32::MAX`）。
 const NO_SLOT: u32 = u32::MAX;
+
+/// 基槽提示的组相联路数（2 路覆盖常见的「两个数组交替访问」形）。
+#[cfg(not(feature = "embedded"))]
+const BASE_HINT_WAYS: usize = 2;
+#[cfg(not(feature = "embedded"))]
+const NO_HINT: (u32, u32) = (NO_SLOT, 0);
 
 /// 槽键形态（key-adopt 批 + 短键内联）：标准构建是短键内联 / 长键收编
 /// 的混合形。
@@ -565,6 +574,15 @@ pub(crate) struct VarTable {
     arr_index: super::varmap::VarMap<u32>,
     #[cfg(feature = "embedded")]
     arr_index: alloc::collections::BTreeMap<Rc<str>, u32>,
+    /// 基槽提示（根表元素访问面用）：最近解析到的基名槽下标+代数，2 路
+    /// 轮替（单数组命中 1 拍；交替两数组各占一路，避免单条被顶掉抖动）。
+    /// 每次访问以（代数 + 键字节）复核，命中即跳过根表 `slot_of` 的
+    /// 哈希/桶链。纯提示（复核兜底）→ 重入/覆写/换键都安全；`Cell`
+    /// 零开销（非 RefCell 运行时借计）。embedded 走 BTreeMap，不加。
+    #[cfg(not(feature = "embedded"))]
+    base_cache: Cell<[(u32, u32); BASE_HINT_WAYS]>,
+    #[cfg(not(feature = "embedded"))]
+    base_next: Cell<u8>,
 }
 
 impl Default for VarTable {
@@ -610,6 +628,10 @@ impl VarTable {
             arr_index: super::varmap::VarMap::default(),
             #[cfg(feature = "embedded")]
             arr_index: alloc::collections::BTreeMap::new(),
+            #[cfg(not(feature = "embedded"))]
+            base_cache: Cell::new([NO_HINT; BASE_HINT_WAYS]),
+            #[cfg(not(feature = "embedded"))]
+            base_next: Cell::new(0),
         }
     }
 
@@ -652,6 +674,11 @@ impl VarTable {
         self.free.extend((0..self.slots.len() as u32).rev());
         self.arrays = 0;
         self.arr_index.clear();
+        #[cfg(not(feature = "embedded"))]
+        {
+            self.base_cache.set([NO_HINT; BASE_HINT_WAYS]);
+            self.base_next.set(0);
+        }
     }
 
     /// 活条目数。
@@ -911,6 +938,84 @@ impl VarTable {
     #[cfg(feature = "embedded")]
     fn slot_of(&self, key: &str) -> Option<u32> {
         self.index.get(key).copied()
+    }
+
+    /// 基名 → 宿主 Var（读）。命中 `base_cache` 某一路（槽代数 + 键字节
+    /// 复核）即跳过 `slot_of` 的哈希/桶链；未命中走一次 `slot_of` 并
+    /// 轮替写入一路。复核兜底使缓存只是提示：槽删除/复用（代数变）或
+    /// 换键都判失效，重入/覆写安全。
+    #[cfg(not(feature = "embedded"))]
+    #[inline]
+    pub(crate) fn host_for_read(&self, key: &str) -> Option<&Var> {
+        for (slot, gen) in self.base_cache.get() {
+            if slot != NO_SLOT {
+                if let Some(s) = self.slots.get(slot as usize) {
+                    if s.gen == gen {
+                        if let Some(k) = s.key.as_ref() {
+                            if key_bytes(k) == key {
+                                return s.var.as_ref();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let slot = self.slot_of(key)?;
+        let s = &self.slots[slot as usize];
+        self.record_base_hint(slot, s.gen);
+        s.var.as_ref()
+    }
+
+    /// 基名 → 宿主 Var（写）。同 [`Self::host_for_read`] 的缓存路径，
+    /// 复核后经槽下标取可变引用（`&mut self`，无重入窗口）。
+    #[cfg(not(feature = "embedded"))]
+    #[inline]
+    pub(crate) fn host_for_write(&mut self, key: &str) -> Option<&mut Var> {
+        let mut hit = NO_SLOT;
+        for (slot, gen) in self.base_cache.get() {
+            if slot != NO_SLOT {
+                if let Some(s) = self.slots.get(slot as usize) {
+                    if s.gen == gen {
+                        if s.key.as_ref().map(|k| key_bytes(k) == key).unwrap_or(false) {
+                            hit = slot;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if hit != NO_SLOT {
+            return self.slots[hit as usize].var.as_mut();
+        }
+        let slot = self.slot_of(key)?;
+        let gen = self.slots[slot as usize].gen;
+        self.record_base_hint(slot, gen);
+        self.slots[slot as usize].var.as_mut()
+    }
+
+    /// 轮替记录一条基槽提示（2 路）。
+    #[cfg(not(feature = "embedded"))]
+    #[inline]
+    fn record_base_hint(&self, slot: u32, gen: u32) {
+        let mut c = self.base_cache.get();
+        let k = self.base_next.get() as usize & (BASE_HINT_WAYS - 1);
+        c[k] = (slot, gen);
+        self.base_cache.set(c);
+        self.base_next.set(((k + 1) & (BASE_HINT_WAYS - 1)) as u8);
+    }
+
+    #[cfg(feature = "embedded")]
+    #[inline]
+    pub(crate) fn host_for_read(&self, key: &str) -> Option<&Var> {
+        let slot = *self.index.get(key)?;
+        self.slots[slot as usize].var.as_ref()
+    }
+
+    #[cfg(feature = "embedded")]
+    #[inline]
+    pub(crate) fn host_for_write(&mut self, key: &str) -> Option<&mut Var> {
+        let slot = *self.index.get(key)?;
+        self.slots[slot as usize].var.as_mut()
     }
 
     /// 槽下标 → VarRef（表身份 + 代数入柄）。

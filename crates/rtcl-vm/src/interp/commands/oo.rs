@@ -3411,12 +3411,17 @@ extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Value]) -> Resu
             Err(Error::wrong_args_with_usage(key, usage.split(' ').count() + 1, args.len(), usage))
         };
         return match word.as_str() {
-            "method" if n != 3 => bad("name args body"),
+            "method" if n != 3 && n != 4 => bad("name ?option? args body"),
             "forward" if n < 2 => bad("name cmdName ?arg ...?"),
-            "constructor" if n != 2 => bad("arguments body"),
-            "destructor" if n != 1 => bad("body"),
             "export" if n < 1 => bad("name ?name ...?"),
-            _ => Err(Error::Msg(DEF_CONTEXT_ERR.to_string())),
+            // constructor/destructor check the define context *before* arity
+            // (tclOODefineCmds.c), so any call outside a definition gets the
+            // context error.  The context error carries
+            // `TCL OO MONKEY_BUSINESS` in tclsh.
+            _ => {
+                super::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                Err(Error::Msg(DEF_CONTEXT_ERR.to_string()))
+            }
         };
     }
     run_def_word(interp, &word, &args[1..])
@@ -3533,19 +3538,49 @@ extern "Rust" fn cmd_oo_infoobject_sub(interp: &mut Interp, args: &[Value]) -> R
 
 // ── definition words ───────────────────────────────────────────────────
 
-fn parse_param_list(text: &str) -> Result<Vec<(String, Option<String>)>> {
+fn parse_param_list(interp: &mut Interp, text: &str) -> Result<Vec<(String, Option<String>)>> {
     let items = Value::from_str(text).as_list().unwrap_or_else(|| vec![Value::from_str(text)]);
     let mut specs: Vec<(String, Option<String>)> = Vec::new();
+    let mut formal_error = |interp: &mut Interp, msg: String| -> Result<()> {
+        super::list::set_error_code(interp, "TCL OPERATION PROC FORMALARGUMENTFORMAT");
+        Err(Error::Msg(msg))
+    };
     for item in items {
         let parts = item.as_list().unwrap_or_else(|| vec![item.clone()]);
-        if parts.is_empty() {
-            return Err(Error::Msg("argument with no name".to_string()));
-        }
+        // tclProc.c definition-time validation order: too many fields →
+        // empty name → scan the name for an array element (`(` before a
+        // trailing `)`) or `::`.
         if parts.len() > 2 {
-            return Err(Error::Msg(format!(
-                "too many fields in argument specifier \"{}\"",
-                item.as_str()
-            )));
+            formal_error(
+                interp,
+                format!(
+                    "too many fields in argument specifier \"{}\"",
+                    item.as_str()
+                ),
+            )?;
+        }
+        if parts.is_empty() || parts[0].as_str().is_empty() {
+            formal_error(interp, "argument with no name".to_string())?;
+        }
+        let name = parts[0].as_str();
+        let bytes = name.as_bytes();
+        let last = bytes.len().saturating_sub(1);
+        let mut i = 0;
+        while i < last {
+            if bytes[i] == b'(' {
+                if bytes[last] == b')' {
+                    formal_error(
+                        interp,
+                        format!("formal parameter \"{}\" is an array element", name),
+                    )?;
+                }
+            } else if bytes[i] == b':' && bytes.get(i + 1) == Some(&b':') {
+                formal_error(
+                    interp,
+                    format!("formal parameter \"{}\" is not a simple name", name),
+                )?;
+            }
+            i += 1;
         }
         if parts.len() == 2 {
             specs.push((parts[0].as_str().to_string(), Some(parts[1].as_str().to_string())));
@@ -3554,6 +3589,46 @@ fn parse_param_list(text: &str) -> Result<Vec<(String, Option<String>)>> {
         }
     }
     Ok(specs)
+}
+
+/// Constructor formal parameters are stored verbatim: tclsh 9.1 does not
+/// validate them at definition time (the formal-argument checks fire only
+/// when the constructor is instantiated), unlike `method`.
+fn parse_param_list_unchecked(text: &str) -> Vec<(String, Option<String>)> {
+    let items = Value::from_str(text).as_list().unwrap_or_else(|| vec![Value::from_str(text)]);
+    let mut specs: Vec<(String, Option<String>)> = Vec::new();
+    for item in items {
+        let parts = item.as_list().unwrap_or_else(|| vec![item.clone()]);
+        let name = parts.first().map(|p| p.as_str().to_string()).unwrap_or_default();
+        let default = parts.get(1).map(|p| p.as_str().to_string());
+        specs.push((name, default));
+    }
+    specs
+}
+/// `Tcl_GetIndexFromObj`: exact match first, then a unique prefix;
+/// ambiguous or unknown words raise tclsh's `export flag` message with
+/// `TCL LOOKUP INDEX {export flag} <word>`.
+fn parse_export_flag(interp: &mut Interp, word: &str) -> Result<bool> {
+    const MODES: [&str; 3] = ["-export", "-private", "-unexport"];
+    if let Some(m) = MODES.iter().find(|m| **m == word) {
+        return Ok(*m == "-export");
+    }
+    let hits: Vec<&str> = MODES.iter().filter(|m| m.starts_with(word)).copied().collect();
+    if hits.len() == 1 {
+        return Ok(hits[0] == "-export");
+    }
+    let kind = if hits.is_empty() { "bad" } else { "ambiguous" };
+    super::list::set_error_code(
+        interp,
+        &format!(
+            "TCL LOOKUP INDEX {{export flag}} {}",
+            crate::value::tcl_quote(word)
+        ),
+    );
+    Err(Error::Msg(format!(
+        "{} export flag \"{}\": must be -export, -private, or -unexport",
+        kind, word
+    )))
 }
 
 fn name_exports(name: &str) -> bool {
@@ -3645,18 +3720,25 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
     };
     match word {
         "method" => {
-            if rest.len() != 3 {
+            // `method name ?option? args body`: the optional export flag
+            // sits between the name and the argument list.
+            if rest.len() != 3 && rest.len() != 4 {
                 return Err(Error::wrong_args_with_usage(
-                    &cmd_name, 4, rest.len() + 1, "name args body",
+                    &cmd_name, 4, rest.len() + 1, "name ?option? args body",
                 ));
             }
             let name = rest[0].as_str().to_string();
-            let params = parse_param_list(rest[1].as_str())?;
-            // TIP500：`private` 语境内的 method 定义强制不导出。
-            let exported = !interp.oo.define_private && name_exports(&name);
+            let exported = if rest.len() == 4 {
+                parse_export_flag(interp, rest[1].as_str())?
+            } else {
+                // TIP500：`private` 语境内的 method 定义强制不导出。
+                !interp.oo.define_private && name_exports(&name)
+            };
+            let arg_idx = rest.len() - 2;
+            let params = parse_param_list(interp, rest[arg_idx].as_str())?;
             let def = MethodDef {
                 params: params.into(),
-                body: Rc::from(rest[2].as_str()),
+                body: Rc::from(rest[arg_idx + 1].as_str()),
                 exported,
                 kind: MethodKind::Tcl,
                 proc_memo: fresh_memo(), head_cache: RefCell::new(None),
@@ -3812,7 +3894,7 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                     &cmd_name, 3, rest.len() + 1, "arguments body",
                 ));
             }
-            let params = parse_param_list(rest[0].as_str())?;
+            let params = parse_param_list_unchecked(rest[0].as_str());
             if let DefineTarget::Class(name) = target {
                 if let Some(c) = interp.oo.classes.get_mut(&name) {
                     c.constructor = Some(MethodDef {

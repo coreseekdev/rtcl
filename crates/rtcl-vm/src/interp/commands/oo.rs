@@ -3591,20 +3591,6 @@ fn parse_param_list(interp: &mut Interp, text: &str) -> Result<Vec<(String, Opti
     Ok(specs)
 }
 
-/// Constructor formal parameters are stored verbatim: tclsh 9.1 does not
-/// validate them at definition time (the formal-argument checks fire only
-/// when the constructor is instantiated), unlike `method`.
-fn parse_param_list_unchecked(text: &str) -> Vec<(String, Option<String>)> {
-    let items = Value::from_str(text).as_list().unwrap_or_else(|| vec![Value::from_str(text)]);
-    let mut specs: Vec<(String, Option<String>)> = Vec::new();
-    for item in items {
-        let parts = item.as_list().unwrap_or_else(|| vec![item.clone()]);
-        let name = parts.first().map(|p| p.as_str().to_string()).unwrap_or_default();
-        let default = parts.get(1).map(|p| p.as_str().to_string());
-        specs.push((name, default));
-    }
-    specs
-}
 /// `Tcl_GetIndexFromObj`: exact match first, then a unique prefix;
 /// ambiguous or unknown words raise tclsh's `export flag` message with
 /// `TCL LOOKUP INDEX {export flag} <word>`.
@@ -3894,7 +3880,21 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                     &cmd_name, 3, rest.len() + 1, "arguments body",
                 ));
             }
-            let params = parse_param_list_unchecked(rest[0].as_str());
+            // 构造器 body **恰为空串**时 tclsh 根本不定义构造器（`info
+            // class constructor` 返回空、默认构造器接受任意实参），并清除
+            // 既有定义；body 非空（含仅空格/`;`）则与 method 同规校验
+            // （定义期报 `formal parameter ... is an array element`，EC
+            // TCL OPERATION PROC FORMALARGUMENTFORMAT）。
+            if rest[1].as_str().is_empty() {
+                if let DefineTarget::Class(name) = &target {
+                    if let Some(c) = interp.oo.classes.get_mut(name) {
+                        c.constructor = None;
+                    }
+                }
+                bump_mutation_stamp(interp);
+                return Ok(Value::empty());
+            }
+            let params = parse_param_list(interp, rest[0].as_str())?;
             if let DefineTarget::Class(name) = target {
                 if let Some(c) = interp.oo.classes.get_mut(&name) {
                     c.constructor = Some(MethodDef {

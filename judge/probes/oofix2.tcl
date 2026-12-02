@@ -186,3 +186,48 @@ puts [oo::object new]
 oo::class create NC
 puts [NC create named]
 puts [info object name [NC new]]
+# ── ⑦ 构造器形参：空 body 不定义/清除，非空定义期校验 ──────────────
+# tclsh：`constructor <args> {}`（body 恰为空串）根本不定义构造器
+# （info class constructor 为空、清除既有定义、默认构造器接受任意实参）；
+# body 非空（含空格/`;`）则与 method 同规在定义期校验形参。
+
+head "c7-empty-body-not-defined"
+oo::class create CE { constructor {x} {} }
+puts "ctor=<[info class constructor CE]>"
+set c [catch {CE create ce0} m]; puts "c0=$c m=<$m>"
+set c [catch {CE create ce2 1 2} m]; puts "c2=$c m=<$m>"
+
+head "c7-empty-body-clears-existing"
+oo::class create CF { constructor {x} { set ::cf $x } }
+puts "before=<[info class constructor CF]>"
+oo::define CF constructor {} {}
+puts "after=<[info class constructor CF]>"
+set c [catch {CF new 1 2 3} m]; puts "new3=$c"
+
+head "c7-nonempty-body-validates-class-create"
+set c [catch {oo::class create CG { constructor {a(1)} { set z 1 } }} m]
+puts "c=$c m=<$m>"
+puts "ec=<[set ::errorCode]>"
+puts $::errorInfo
+
+head "c7-nonempty-body-validates-multi"
+oo::class create CH
+set c [catch {oo::define CH constructor {a(1)} { set z 1 }} m]
+puts "c=$c m=<$m>"
+puts "ec=<[set ::errorCode]>"
+
+head "c7-nonempty-body-whitespace-validates"
+oo::class create CI
+set c [catch {oo::define CI { constructor {a(1)} { } }} m]
+puts "c=$c m=<$m>"
+puts "ec=<[set ::errorCode]>"
+
+head "c7-method-empty-body-still-validates"
+oo::class create CJ
+set c [catch {oo::define CJ { method m {a(1)} {} }} m]
+puts "c=$c m=<$m>"
+puts "ec=<[set ::errorCode]>"
+
+head "c7-ctor-arity-nonempty"
+oo::class create CK { constructor {x y} { set _ 1 } }
+set c [catch {CK create ck 1} m]; puts "c=$c m=<$m>"

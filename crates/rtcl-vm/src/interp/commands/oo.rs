@@ -2773,12 +2773,9 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
         }
     }
     if rest.is_empty() {
-        let usage = if is_meta {
-            "create objectName ?definitionScript?"
-        } else {
-            "create objectName ?arg ...?"
-        };
-        return Err(Error::wrong_args_with_usage(typed, 2, 2, usage));
+        // tclsh names the create form identically for ordinary and meta
+        // classes (`objectName ?arg ...?`), never `?definitionScript?`.
+        return Err(Error::wrong_args_with_usage(typed, 2, 2, "create objectName ?arg ...?"));
     }
     let name_typed = rest[0].as_str().to_string();
     let canonical = qualify(&interp.current_namespace, &name_typed);
@@ -2876,6 +2873,22 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
             );
             if let Err(e) = r {
                 detach_object(interp, &canonical, &ns, false);
+                // 残差①：create 的链首构造器 arity 错误以 create 调用词
+                // 渲染（tclsh：`should be "B create bb y z"`——类词 +
+                // create + 实例词 + 谱，逐词 list 引号；内部
+                // `"bb constructor y z"` 形不出 create）。同 new 的重写
+                // 纪律：仅 wrong-args 形。旧消息头词 = 实例调用词（
+                // call_proc 的 proc_name = name_typed）。
+                if let Some(msg) = ctor_arity_rewrite(
+                    interp,
+                    e.to_string(),
+                    &chain,
+                    &name_typed,
+                    typed,
+                    &["create", name_typed.as_str()],
+                ) {
+                    return Err(Error::Msg(msg));
+                }
                 return Err(e);
             }
         }
@@ -2959,7 +2972,9 @@ fn oo_new(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &str)
             // `::oo::ObjN constructor x` 形不出 `new`）。仅重写
             // wrong-args 形（EC TCL WRONGARGS + 消息恰为链首构造器的
             // arity 谱）；构造器体内的真实错误原样传播。
-            if let Some(msg) = new_arity_rewrite(interp, e.to_string(), &chain, &ns, typed) {
+            if let Some(msg) =
+                ctor_arity_rewrite(interp, e.to_string(), &chain, &ns, typed, &["new"])
+            {
                 return Err(Error::Msg(msg));
             }
             return Err(e);
@@ -2973,22 +2988,25 @@ fn oo_new(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &str)
     Ok(Value::from_str(&ns))
 }
 
-/// `new` 的构造器 arity 错误重写（错误面三修③）：识别"链首构造器的
-/// wrong-args"——errorCode = `TCL WRONGARGS` 且消息恰为该构造器帧的
-/// arity 谱 `<ns> constructor <spec>`（call.rs `proc_arity_error` 对
-/// 合成方法帧的渲染）——重写为类命令调用词形 `wrong # args: should
-/// be "<typed> new <spec>"`。spec 逐参保序渲染：默认参 `?p?`、尾收
-/// 集参 `?arg ...?`、必选参裸名；全空构造器谱为空（消息无尾空格，
-/// oracle：`should be "EC new"`）。其他错误（`next` 调起的上游构造
-/// 器 arity——消息以 `next` 起头不匹配；构造器体内真实错误——EC 非
-/// WRONGARGS 或谱不匹配）返回 None 原样传播。`chain` 非空（ctor_chain
-/// 只在有链时进 Err 臂）。
-fn new_arity_rewrite(
+/// `new`/`create` 的构造器 arity 错误重写（错误面三修③ + 残差①）：
+/// 识别"链首构造器的 wrong-args"——errorCode = `TCL WRONGARGS` 且消息
+/// 恰为该构造器帧的 arity 谱 `<调用头词> constructor <spec>`（call.rs
+/// `proc_arity_error` 对合成方法帧的渲染；头词 new = 对象 ns，create =
+/// 实例调用词）——重写为调用词形 `wrong # args: should be "<typed>
+/// <mid...> <spec>"`（mid = ["new"] 或 ["create", 实例词]；逐词 list
+/// 引号——oracle：`BB create {bb cc} y z`）。spec 逐参保序渲染：默认
+/// 参 `?p?`、尾收集参 `?arg ...?`、必选参裸名；全空构造器谱为空（消
+/// 息无尾空格，oracle：`should be "EC new"` / `should be "EC3 create
+/// ee"`）。其他错误（`next` 调起的上游构造器 arity——消息以 `next`
+/// 起头不匹配；构造器体内真实错误——EC 非 WRONGARGS 或谱不匹配）返
+/// 回 None 原样传播。`chain` 非空（ctor_chain 只在有链时进 Err 臂）。
+fn ctor_arity_rewrite(
     interp: &Interp,
     msg: String,
     chain: &Rc<Vec<ChainEntry>>,
-    ns: &str,
+    old_head: &str,
     typed: &str,
+    mid: &[&str],
 ) -> Option<String> {
     if interp.global_get("errorCode").map(|v| v.as_str()) != Some("TCL WRONGARGS") {
         return None;
@@ -3000,7 +3018,7 @@ fn new_arity_rewrite(
     // 渲染同 `proc_arity_error`（名字词 list 引号，逐参 ?p?/?arg ...?）。
     let mut old = format!(
         "wrong # args: should be \"{} constructor",
-        crate::value::tcl_quote(ns)
+        crate::value::tcl_quote(old_head)
     );
     let mut spec: Vec<String> = Vec::new();
     for (i, (p, d)) in head.def.params.iter().enumerate() {
@@ -3019,15 +3037,15 @@ fn new_arity_rewrite(
     if msg != old {
         return None;
     }
-    if spec.is_empty() {
-        Some(format!("wrong # args: should be \"{} new\"", typed))
-    } else {
-        Some(format!(
-            "wrong # args: should be \"{} new {}\"",
-            typed,
-            spec.join(" ")
-        ))
-    }
+    // 新消息 = 调用词列表（类词 + mid 词 + 谱）逐词 list 引号后空格连接
+    // （tclsh 的 objv 词表重建——`BB create {bb cc} y z` 形）。
+    let mut parts: Vec<String> = vec![crate::value::tcl_quote(typed)];
+    parts.extend(mid.iter().map(|w| crate::value::tcl_quote(w)));
+    parts.extend(spec);
+    Some(format!(
+        "wrong # args: should be \"{}\"",
+        parts.join(" ")
+    ))
 }
 
 /// Constructor chain: classes in linearisation order that define one.

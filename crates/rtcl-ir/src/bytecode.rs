@@ -721,8 +721,15 @@ impl ByteCode {
         // values are distinct per round (one fusion per consumed index,
         // `i` advances past each window), so map lookup ≡ the old
         // single-pass sequential match.
-        let mut retargets: std::collections::HashMap<u32, u32> =
-            std::collections::HashMap::new();
+        // Flat O(1) retarget table indexed by source PC (u32::MAX = unmapped),
+        // allocated lazily on the first retargeting fusion (zero hashing / SipHash).
+        let mut retargets: Vec<u32> = Vec::new();
+        let mut set_retarget = |from: u32, to: u32| {
+            if retargets.is_empty() {
+                retargets.resize(len, u32::MAX);
+            }
+            retargets[from as usize] = to;
+        };
         let mut changed = false;
         let mut i = 0;
         while i + 1 < len {
@@ -947,7 +954,7 @@ impl ByteCode {
                     }
                 }
                 (OpCode::Jump(t), OpCode::NextMark) if *t as usize == i + 1 => {
-                    retargets.insert((i + 1) as u32, i as u32);
+                    set_retarget((i + 1) as u32, i as u32);
                     Some((OpCode::SwapToNextMark, 2))
                 }
                 // The body-mark folding requires the body entry to be a
@@ -963,7 +970,7 @@ impl ByteCode {
                             Some(OpCode::BodyMark | OpCode::BodyMarkFramed)
                         ) =>
                 {
-                    retargets.insert((i + 1) as u32, i as u32);
+                    set_retarget((i + 1) as u32, i as u32);
                     Some((OpCode::ForeachNextClose(*info, *body + 1), 2))
                 }
                 (OpCode::NextMark, OpCode::BeginCmd(site)) if !targets[i + 1] => {
@@ -1004,7 +1011,15 @@ impl ByteCode {
                 i += 1;
             }
         }
+        drop(set_retarget);
         if !retargets.is_empty() {
+            let remap = |slot: &mut u32| {
+                if let Some(&to) = retargets.get(*slot as usize) {
+                    if to != u32::MAX {
+                        *slot = to;
+                    }
+                }
+            };
             for op in self.ops.iter_mut() {
                 match op {
                     OpCode::Jump(t)
@@ -1025,33 +1040,21 @@ impl ByteCode {
                     // by invariant rather than by reachability).
                     | OpCode::ForNextIncrLocal(_, _, _, t)
                     | OpCode::ForNextIncrVar(_, _, _, t) => {
-                        if let Some(&to) = retargets.get(&*t) {
-                            *t = to;
-                        }
+                        remap(t);
                     }
                     OpCode::LoopEnter { cont, brk } => {
-                        for f in [cont, brk] {
-                            if let Some(&to) = retargets.get(&*f) {
-                                *f = to;
-                            }
-                        }
+                        remap(cont);
+                        remap(brk);
                     }
                     OpCode::ForeachStart { next, end, .. } => {
-                        for f in [next, end] {
-                            if let Some(&to) = retargets.get(&*f) {
-                                *f = to;
-                            }
-                        }
+                        remap(next);
+                        remap(end);
                     }
                     OpCode::ForeachNext { body, .. } => {
-                        if let Some(&to) = retargets.get(&*body) {
-                            *body = to;
-                        }
+                        remap(body);
                     }
                     OpCode::ForeachNextClose(_, body) => {
-                        if let Some(&to) = retargets.get(&*body) {
-                            *body = to;
-                        }
+                        remap(body);
                     }
                     _ => {}
                 }

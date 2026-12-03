@@ -308,7 +308,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // -stride group sanity; with -index, the leading index value becomes
     // the offset of the compared element within each group (TIP #351).
     let mut group_offset: i64 = 0;
-    if stride > 1 {
+    let index_specs: &[IndexSpec] = if stride > 1 {
         if list.len() as i64 % stride != 0 {
             set_error_code(interp, "TCL OPERATION LSEARCH BADSTRIDE");
             return Err(tcl_err("list size must be a multiple of the stride length"));
@@ -321,9 +321,13 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "when used with \"-stride\", the leading \"-index\" value must be within the group",
                 ));
             }
-            index_specs.remove(0);
+            &index_specs[1..]
+        } else {
+            &index_specs[..]
         }
-    }
+    } else {
+        &index_specs[..]
+    };
 
     // Resolve -start; a start past the end short-circuits ("did not match
     // anything at all") before the pattern is even examined.
@@ -539,7 +543,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // listc (not listc-1) — tclsh 8.6's TclIndexDecode in
                     // the result path is passed the bare list length.
                     let mut path = vec![Value::from_int(p + group_offset)];
-                    for spec in &index_specs {
+                    for spec in index_specs {
                         path.push(Value::from_int(spec.decode(list.len() as i64)));
                     }
                     all_results.push(Value::from_list(&path));
@@ -561,7 +565,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !inline {
         if subindices {
             let mut path = vec![Value::from_int(index + group_offset)];
-            for spec in &index_specs {
+            for spec in index_specs {
                 path.push(Value::from_int(spec.decode(list.len() as i64)));
             }
             return Ok(Value::from_list(&path));
@@ -572,7 +576,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Ok(Value::from_str(""));
     }
     if subindices {
-        return select_from_sublist(interp, &list.get((index + group_offset) as usize), &index_specs);
+        return select_from_sublist(interp, &list.get((index + group_offset) as usize), index_specs);
     }
     if stride > 1 {
         let ui = index as usize;
@@ -1240,7 +1244,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // With -stride, the leading -index value selects the in-group offset to
     // sort by; the rest index within each element.
     let mut group_offset: i64 = 0;
-    if group && !index_specs.is_empty() {
+    let index_specs: &[IndexSpec] = if group && !index_specs.is_empty() {
         group_offset = index_specs[0].decode(group_size - 1);
         if group_offset < 0 || group_offset >= group_size {
             super::list::set_error_code(interp, "TCL OPERATION LSORT BADINDEX");
@@ -1248,12 +1252,10 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "when used with \"-stride\", the leading \"-index\" value must be within the group",
             ));
         }
-        if index_specs.len() == 1 {
-            index_specs.clear();
-        } else {
-            index_specs.remove(0);
-        }
-    }
+        &index_specs[1..]
+    } else {
+        &index_specs[..]
+    };
 
     let mut st = SortState {
         mode,

@@ -293,15 +293,15 @@ pub(super) fn memoised_proc_def(
             let proc_def = Rc::new(pd);
             let mut memo = def.proc_memo.borrow_mut();
             if memo.len() >= PROC_MEMO_MAX {
-                memo.remove(0);
+                memo.pop_front();
             }
             let empty_specs = specs.is_empty();
-            memo.push(ProcMemoEntry {
+            memo.push_back(ProcMemoEntry {
                 vars: vars.clone(),
                 method: method_id,
                 def: Rc::clone(&proc_def),
                 var_specs: Rc::clone(&specs),
-                hot_links: Vec::new(),
+                hot_links: std::collections::VecDeque::new(),
                 last_miss_ns: if empty_specs { None } else { Some(ns_id) },
             });
             if empty_specs {
@@ -337,9 +337,9 @@ pub(super) fn memoised_proc_def(
                 e.hot_links.remove(pos);
             }
             if e.hot_links.len() >= PROC_HOT_LINKS_MAX {
-                e.hot_links.remove(0);
+                e.hot_links.pop_front();
             }
-            e.hot_links.push((ns_id, Rc::clone(&links)));
+            e.hot_links.push_back((ns_id, Rc::clone(&links)));
         }
     }
     (proc_def, Some(crate::interp::FramePrelink::Cached(links)))

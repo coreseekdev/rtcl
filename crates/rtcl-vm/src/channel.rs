@@ -667,7 +667,8 @@ impl<'a> ChannelReader<'a> {
                 }
             }
         }
-        let b = self.cfg.read_bytes.remove(0);
+        let b = self.cfg.read_bytes[0];
+        self.cfg.read_bytes.drain(..1);
         Some(b as char)
     }
 

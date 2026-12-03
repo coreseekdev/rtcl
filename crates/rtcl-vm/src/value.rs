@@ -712,9 +712,8 @@ struct HeapStrGuard(*mut HeapStrBuf);
 impl HeapStrGuard {
     #[inline]
     fn into_raw(self) -> *mut HeapStrBuf {
-        let ptr = self.0;
-        std::mem::forget(self);
-        ptr
+        let me = core::mem::ManuallyDrop::new(self);
+        me.0
     }
 }
 
@@ -1083,7 +1082,9 @@ impl VPtr {
                 unsafe { std::ptr::write(ptr.as_ptr(), inner) };
                 VPtr(ptr)
             }
-            _ => VPtr(NonNull::from(Box::leak(Box::new(inner)))),
+            // SAFETY: Box::into_raw always yields a non-null heap pointer;
+            // freed via Box::from_raw or recycled via FREELIST on refcount 0.
+            _ => VPtr(unsafe { NonNull::new_unchecked(Box::into_raw(Box::new(inner))) }),
         }
     }
 }
@@ -1267,9 +1268,8 @@ impl Value {
             let n = (*p).rc.get();
             if n > 1 {
                 let cloned = (*p).clone(); // payload deep-copy, rc starts at 1
-                let fresh = VPtr::new(cloned);
+                let fresh = core::mem::ManuallyDrop::new(VPtr::new(cloned));
                 let new_bits = fresh.0.as_ptr();
-                std::mem::forget(fresh); // ownership transfers into `bits`
                 if n != RC_IMMORTAL {
                     (*p).rc.set(n - 1);
                 }
@@ -1283,9 +1283,8 @@ impl Value {
     /// Take ownership of a freshly built heap box as a heap `Value`.
     #[inline]
     fn from_vptr(v: VPtr) -> Value {
-        let bits = v.0.as_ptr() as u64;
-        std::mem::forget(v);
-        Value::with_bits(bits)
+        let v = core::mem::ManuallyDrop::new(v);
+        Value::with_bits(v.0.as_ptr() as u64)
     }
     /// A heap `Value` sharing `other`'s box (refcount bump).
     #[inline]
@@ -1804,9 +1803,12 @@ impl Value {
             let n = self.imm();
             let mut buf = [MaybeUninit::<u8>::uninit(); 20];
             let bytes = format_int_into(n, &mut buf);
-            let fresh = VPtr::new(ValueInner::new_with_bytes(bytes, RepTag::Int, n as u64));
+            let fresh = core::mem::ManuallyDrop::new(VPtr::new(ValueInner::new_with_bytes(
+                bytes,
+                RepTag::Int,
+                n as u64,
+            )));
             self.bits.set(fresh.0.as_ptr() as u64);
-            std::mem::forget(fresh);
         }
         let inner = unsafe { self.heap_inner() };
         if let Some(bytes) = inner.get_str_bytes() {

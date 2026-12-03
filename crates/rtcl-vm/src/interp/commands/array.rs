@@ -172,13 +172,10 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                     Ok(Value::empty())
                 }
-                _ => {
-                    if search.elements.is_empty() {
-                        Ok(Value::empty())
-                    } else {
-                        Ok(Value::from_str(search.elements.remove(0).as_str()))
-                    }
-                }
+                _ => match search.elements.pop_front() {
+                    Some(elem) => Ok(Value::from_str(elem.as_str())),
+                    None => Ok(Value::empty()),
+                },
             }
         }
         "startsearch" => {
@@ -188,7 +185,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             require_array(interp, array_name)?;
             let key = interp.array_stamp_ref(array_name).expect("require_array");
             let stamp = interp.array_stamp(array_name);
-            let elements = interp.array_element_names(array_name);
+            let elements = std::collections::VecDeque::from(interp.array_element_names(array_name));
             let list = interp
                 .array_searches
                 .entry(key)

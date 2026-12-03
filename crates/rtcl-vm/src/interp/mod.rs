@@ -498,7 +498,7 @@ pub(crate) struct ArraySearch {
     /// Rendered identifier, e.g. `s-1-a` — includes the array name as given.
     pub rendered: String,
     /// Remaining element names, in snapshot order.
-    pub elements: Vec<String>,
+    pub elements: std::collections::VecDeque<String>,
     /// Snapshot of the array's stamp when the search started.
     pub stamp: u64,
 }
@@ -787,13 +787,13 @@ pub struct Interp {
     /// bodies inline into the surrounding bytecode and pays nothing per
     /// iteration).  Eviction never tree-falls (F3/F5 invariant): the
     /// miss path recompiles through `eval`'s cache gates.
-    pub(crate) body_memo: Vec<(Value, Rc<rtcl_parser::ByteCode>)>,
+    pub(crate) body_memo: std::collections::VecDeque<(Value, Rc<rtcl_parser::ByteCode>)>,
     /// F3：epoch 失配体的重编译 memo（键 = 失配单元的 `Rc` 身份——
     /// stale 副本被条目钉住所以键不悬垂；体重定义后旧键随 FIFO 有界
     /// 驻留，上限 [`crate::interp::vm_exec`] 侧 `STALE_RECOMPILE_MAX`）。
     /// 值 = 当前世代的重编译产物（epoch 戳对齐消费门，跨代即废）。
     pub(crate) stale_recompiles:
-        Vec<(Rc<rtcl_parser::ByteCode>, Rc<rtcl_parser::ByteCode>)>,
+        std::collections::VecDeque<(Rc<rtcl_parser::ByteCode>, Rc<rtcl_parser::ByteCode>)>,
     /// Compiled lambda bodies keyed by the apply term string — the term
     /// IS the lambda's identity, so params/body/bytecode are pure
     /// functions of it (tclsh caches the compiled form on the lambda
@@ -1451,8 +1451,8 @@ impl Interp {
             const_pool_bytes: 0,
             lambda_code_cache_bytes: 0,
             expr_check_cache_bytes: 0,
-            body_memo: Vec::new(),
-            stale_recompiles: Vec::new(),
+            body_memo: std::collections::VecDeque::new(),
+            stale_recompiles: std::collections::VecDeque::new(),
             lambda_code_cache: HashMap::new(),
             const_pool: HashMap::default(),
             in_locals_unit: false,

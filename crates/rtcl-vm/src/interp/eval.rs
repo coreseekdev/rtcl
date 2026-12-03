@@ -507,9 +507,9 @@ impl Interp {
             if let Some(code) = self.bytecode_cache.get(text) {
                 const BODY_MEMO_MAX: usize = 32;
                 if self.body_memo.len() == BODY_MEMO_MAX {
-                    self.body_memo.remove(0);
+                    self.body_memo.pop_front();
                 }
-                self.body_memo.push((body.clone(), Rc::clone(code)));
+                self.body_memo.push_back((body.clone(), Rc::clone(code)));
             }
         }
         r

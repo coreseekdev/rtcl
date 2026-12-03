@@ -576,14 +576,14 @@ pub fn cmd_case(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let string = args[1].as_str().to_string();
     let start = if args[2].as_str() == "in" { 3 } else { 2 };
-    let mut pairs: Vec<Value> = args[start..].to_vec();
-    if pairs.len() == 1 {
+    let pairs: Vec<Value> = if args.len() - start == 1 {
         // All pattern/command pairs lumped into a single list argument.
-        pairs = pairs
-            .remove(0)
+        args[start]
             .as_list_strict()
-            .map_err(|e| Error::runtime(e.message, crate::error::ErrorCode::Generic))?;
-    }
+            .map_err(|e| Error::runtime(e.message, crate::error::ErrorCode::Generic))?
+    } else {
+        args[start..].to_vec()
+    };
     let mut body: Option<usize> = None;
     let mut i = 0;
     while i < pairs.len() {

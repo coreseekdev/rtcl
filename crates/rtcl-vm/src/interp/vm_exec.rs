@@ -118,9 +118,9 @@ pub(crate) fn recompile_stale_body(
         Some(slot) => slot.1 = Rc::clone(&fresh),
         None => {
             if interp.stale_recompiles.len() >= STALE_RECOMPILE_MAX {
-                interp.stale_recompiles.remove(0);
+                interp.stale_recompiles.pop_front();
             }
-            interp.stale_recompiles.push((Rc::clone(stale), Rc::clone(&fresh)));
+            interp.stale_recompiles.push_back((Rc::clone(stale), Rc::clone(&fresh)));
         }
     }
     Some(fresh)

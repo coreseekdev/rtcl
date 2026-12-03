@@ -594,7 +594,7 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     values.push(Value::from_int(out));
                 }
                 let val =
-                    if count == 1 { values.remove(0) } else { Value::from_list(&values) };
+                    if count == 1 { values.pop().unwrap() } else { Value::from_list(&values) };
                 interp.set_var(&name, val)?;
                 sets += 1;
                 var_i += 1;
@@ -633,7 +633,7 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     values.push(Value::from_float(v));
                 }
                 let val =
-                    if count == 1 { values.remove(0) } else { Value::from_list(&values) };
+                    if count == 1 { values.pop().unwrap() } else { Value::from_list(&values) };
                 interp.set_var(&name, val)?;
                 sets += 1;
                 var_i += 1;

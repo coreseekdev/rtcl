@@ -2688,7 +2688,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     match stack.len() {
         0 => Ok(Value::empty()),
-        1 => Ok(stack.remove(0)),
+        1 => Ok(stack.pop().unwrap()),
         n => {
             set_error_code(interp, "TCL ASSEM BADSTACK");
             Err(Error::runtime(

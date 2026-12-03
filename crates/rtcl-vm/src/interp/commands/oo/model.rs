@@ -55,7 +55,7 @@ pub(crate) struct ProcMemoEntry {
     /// promoted via `last_miss_ns`): a single-pass sweep over N objects
     /// uses `Direct` with zero cache allocations, while any hot repeated
     /// instance promotes into `hot_links` on its second call.
-    pub(super) hot_links: Vec<(u32, Rc<Vec<crate::interp::PrelinkEntry>>)>,
+    pub(super) hot_links: std::collections::VecDeque<(u32, Rc<Vec<crate::interp::PrelinkEntry>>)>,
     pub(super) last_miss_ns: Option<u32>,
 }
 
@@ -67,7 +67,7 @@ pub(super) const PROC_HOT_LINKS_MAX: usize = 8;
 /// redeclaration) each keep their own build instead of ping-ponging a
 /// single slot.  Alternating *instances* no longer need separate
 /// entries — the def is shared and only the per-ns links rotate.
-pub(super) type ProcMemo = Vec<ProcMemoEntry>;
+pub(super) type ProcMemo = std::collections::VecDeque<ProcMemoEntry>;
 pub(super) const PROC_MEMO_MAX: usize = 4;
 
 /// The [`MethodDef::head_cache`] cell: (typed name's `Value`, method
@@ -111,7 +111,7 @@ pub(crate) struct MethodDef {
 
 /// A fresh [`MethodDef::proc_memo`] cell.
 pub(super) fn fresh_memo() -> Rc<RefCell<ProcMemo>> {
-    Rc::new(RefCell::new(Vec::new()))
+    Rc::new(RefCell::new(std::collections::VecDeque::new()))
 }
 
 /// Whose definition a chain entry comes from.  `variable` linking and

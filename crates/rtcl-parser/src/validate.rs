@@ -57,37 +57,19 @@ pub fn validate(code: &ByteCode) -> Vec<ValidationError> {
                 Opnd::Const16 => {
                     let v = fields[k] as u16;
                     if v >= pool_size {
-                        errors.push(ValidationError {
-                            pc,
-                            message: format!(
-                                "constant pool index {} out of range (pool size {})",
-                                v, pool_size,
-                            ),
-                        });
+                        errors.push(err_const16_oob(pc, v, pool_size));
                     }
                 }
                 Opnd::Const32 => {
                     let v = fields[k] as u32;
                     if v >= pool_size_wide {
-                        errors.push(ValidationError {
-                            pc,
-                            message: format!(
-                                "wide constant pool index {} out of range (pool size {})",
-                                v, pool_size_wide,
-                            ),
-                        });
+                        errors.push(err_const32_oob(pc, v, pool_size_wide));
                     }
                 }
                 Opnd::Target32 => {
                     let t = fields[k] as u32 as usize;
                     if t > len {
-                        errors.push(ValidationError {
-                            pc,
-                            message: format!(
-                                "jump target {} out of bounds (code length {})",
-                                t, len,
-                            ),
-                        });
+                        errors.push(err_target_oob(pc, t, len));
                     }
                 }
                 _ => {}
@@ -128,6 +110,39 @@ pub fn validate(code: &ByteCode) -> Vec<ValidationError> {
     }
 
     errors
+}
+
+#[cold]
+#[inline(never)]
+fn err_const16_oob(pc: usize, v: u16, pool_size: u16) -> ValidationError {
+    ValidationError {
+        pc,
+        message: format!(
+            "constant pool index {} out of range (pool size {})",
+            v, pool_size,
+        ),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn err_const32_oob(pc: usize, v: u32, pool_size_wide: u32) -> ValidationError {
+    ValidationError {
+        pc,
+        message: format!(
+            "wide constant pool index {} out of range (pool size {})",
+            v, pool_size_wide,
+        ),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn err_target_oob(pc: usize, t: usize, len: usize) -> ValidationError {
+    ValidationError {
+        pc,
+        message: format!("jump target {} out of bounds (code length {})", t, len),
+    }
 }
 
 // ---------------------------------------------------------------------------

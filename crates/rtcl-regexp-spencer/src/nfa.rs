@@ -42,7 +42,7 @@ pub struct Prog {
     /// 捕获组数（最大 subno）。
     pub nsubs: usize,
     /// lookahead 子程序（Lacon 弧按索引引用）。
-    pub lacons: Vec<Box<Prog>>,
+    pub lacons: Vec<Prog>,
     /// 含反向引用（需要回溯执行；NFA/DFA 不支持）。
     pub has_backref: bool,
     /// 每个匹配必然消耗的一个字面字符（无则 None）。用于在扫描前
@@ -55,7 +55,7 @@ pub struct Prog {
 
 struct Builder {
     states: Vec<State>,
-    lacons: Vec<Box<Prog>>,
+    lacons: Vec<Prog>,
     icase: bool,
 }
 
@@ -113,7 +113,7 @@ impl Builder {
             NodeKind::Look { negative, node } => {
                 let sub = compile(node, self.icase)?;
                 let idx = self.lacons.len();
-                self.lacons.push(Box::new(sub));
+                self.lacons.push(sub);
                 let st = self.new_state();
                 self.states[st].trans.push(Trans::Lacon {
                     negative: *negative,

@@ -267,9 +267,40 @@
     bench_pure_int 10.31×→**17.79×**（wasm 档近翻倍）；V8 60/60、
     WASI 19/19。教训记录：绕过 JS 包装层时必须盘点其隐藏职责
     （fuel 充值缺失曾致 0.03× 退化）。
-  - [ ] **C2 帧表（进行中→待实施）**：现行架构的复杂度全部源自
-  **隐式上下文**（会话栈 with_top 栈顶即真相 / cur_proc 单寄存器多路
-  复用 / thread_local 借用跨 interp 工作）。C2 主线：
+  - [ ] **C2 帧表（待实施；设计已定稿 2026-12-03）**：现行架构的
+  复杂度全部源自**隐式上下文**（会话栈 with_top 栈顶即真相 /
+  cur_proc 单寄存器多路复用 / thread_local 借用跨 interp 工作）。C2 主线：
+  (a) **wrapper 自持帧**：新增 FRAME_ENTER(slot, entry_id, argc, argv)
+      / FRAME_LEAVE 两个 funs 表 handler（复用 C1 通道）——wrapper
+      入口/出口调用，**每个 fast 帧（宿主分派 + 直连）都有帧**，栈顶
+      帧恒等于执行单元 → 名字/站点/info 按帧自身 ctx 解析。宿主分派
+      路径的钩子 marshal 并入 frame_enter（读 interp 形参 → tag →
+      PARAMS 切片）；直连路径 frame_enter 从调用方 SCRATCH 读 tagged
+      词 → 转挂到被调帧 arena（FRAMES.last() 在 push 前即调用方帧）。
+      经典模块由 module_entry 分派器进出帧。compile_and_run_app 的
+      钩子 push 同步退役（分派器统一）。
+  (b) **帧感知局部变量路由**：帧记录携带 has_interp_frame（宿主分派
+      = true，直连 = false）+ 槽区基址 + ctx 的 local_names——get_var/
+      set_var/incr_var/lappend_var/sync_var 对**局部名**直接读写帧
+      PARAMS 槽（无 interp 帧也语义正确——修掉 v2 的 unwritten-local
+      读残余与 foreach 闸）；非局部名走 interp 作用域链。drain_var_
+      cache 归帧（frame_leave 时按 ctx 的 l2_consts 清 M2 脏槽）。
+  (c) **删除清单**（C2 落地即退役）：BundleUnified/RemapOff/统一池
+      remap（每帧自身 ctx 解析后不再需要）、同源/同 ns/foreach/eval
+      四道安全门（foreach 由 (b) 覆盖；eval 的 ns 语境见 (d)）、
+      DIRECT_WORD_BASE 编码（帧表即出处；cur_proc 恒表槽）、深度
+      镜像字（route-down 读帧表长度——interp+fast 统一计数）、
+      abi_proc_exit_frame 的词柄解码（帧记录直存调用词；has_interp_
+      frame=false 才补帧，宿主帧仍由 call_proc 边界出）。
+  (d) **ns 语境**：直连帧无 interp 帧 → eval/unqualified 解析落在
+      外层帧 ns。若 rtcl-vm 有轻量 ns scope push API 则 frame_enter/
+      leave 按 ctx ns 进出（跨 ns app bundle 直连解锁）；否则保留
+      same-ns 门（仅 app 跨 ns 需要）。工作量大头：wasm_abi 帧表 +
+      25 handler 帧感知改造 + assemble wrapper 进出 + 分派器 + 钩子
+      简化 + jit-host mailbox 协议微调；预计 1-2 个专注会话。
+      v2 已落地的会话栈（SESSIONS/WasmSession/ARENA_POOL）就是帧表
+      的记录体——C2 是把它从「钩子推」改成「wrapper 推」+ handler
+      帧感知，不是推翻。
   (a) **显式帧身份**：guest jit 运行时维护共享内存帧表（frame_h 索引
       → {interp 指针, 单元语境, arena, 槽区, 深度}），wrapper 进出做
       frame_enter/frame_leave，全部 rtcl_jit_* handler 按当前 frame_h

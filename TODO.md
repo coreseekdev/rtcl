@@ -78,14 +78,21 @@
 
 ### T3 encoding / Unicode / 通道（~20 个探针）
 
-- [ ] **`-encoding binary` 移除**：报错文案 `unknown encoding "binary":
+- [x] **`-encoding binary` 移除（2026-12-04 落地）**：报错文案 `unknown encoding "binary":
   No longer supported. please use either "-translation binary" or
-  "-encoding iso8859-1"`（chan_copy_modes/chan_eofchar）；确认
+  "-encoding iso8859-1"`（chan_copy_modes/chan_eofchar 双探针转绿；
+  EC NONE）；chan copy 同编码**字节快路退役**——copy 全面字符化
+  （same-full 钉形 utf-8 "héllo" → 5）；确认
   `identity` encoding 同步移除。
-- [ ] **fconfigure 选项面**：`-profile`（默认 strict）+ `-stat` 进
-  选项清单；写通道 `-eofchar` 移除；`-eofchar` 错误文案 `must be
-  non-NUL ASCII character`（chan_io_p7/p8/p9/p16/p22）。
-- [ ] **`chan` 子命令面**：`chan isbinary`；`chan pending` wrong-args
+- [x] **fconfigure 选项面（2026-12-04 落地）**：`-profile`（默认
+  strict；replace/strict/tcl8 三值校验，坏值 `bad profile name "X":
+  must be replace, strict, or tcl8`）+ `-stat`（定形零值列表——trait
+  无路径面，真实 stat 待扩展）进选项清单；查询面含 stat/设置面不含
+  （p22 钉形）；buffersize/端口 EC INTEGER → NUMBER（p11/p23）；
+  channel 用语文案 channelId → channel 全扫——p7/p8/p9/p11/p15/
+  p16/p21/p22/p23/seek_tell/oo19 全绿。
+- [x] **`chan` 子命令面（2026-12-04 落地）**：`chan isbinary`（v1
+  恒 0——通道已解码为字符串面，oracle 钉形同值）；`chan pending` wrong-args
   文案（chan_io_p3/p4）。
 - [ ] **`chan names` 排序与通道命名计数**：标准通道优先排序；fileN
   计数口径（chan_names_order、chan_io_p15/p17/p18/p20、chan_seek_tell）。

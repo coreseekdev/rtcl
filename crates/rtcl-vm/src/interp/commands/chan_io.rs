@@ -153,7 +153,7 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
 
 pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("close", 2, args.len(), "close channelId"));
+        return Err(Error::wrong_args_with_usage("close", 2, args.len(), "close channel"));
     }
     let id = args[1].as_str();
     // Reflected/transform handlers run their finalize/drain methods first;
@@ -172,7 +172,7 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage("read", 2, args.len(), "read channelId ?numBytes?"));
+        return Err(Error::wrong_args_with_usage("read", 2, args.len(), "read channel ?numBytes?"));
     }
 
     let mut i = 1;
@@ -184,12 +184,12 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
 
     if i >= args.len() {
-        return Err(Error::wrong_args_with_usage("read", 2, args.len(), "read ?-nonewline? channelId ?numBytes?"));
+        return Err(Error::wrong_args_with_usage("read", 2, args.len(), "read ?-nonewline? channel ?numBytes?"));
     }
 
     let chan_id = args[i].as_str();
 
-    // `read channelId numBytes`
+    // `read channel numBytes`
     let count: Option<i64> = if i + 1 < args.len() {
         let raw = args[i + 1].as_str();
         let v = match args[i + 1].as_int() {
@@ -261,7 +261,7 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let s = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
         Ok(Value::from_str(&s))
     } else {
-        // read channelId  (read all)
+        // read channel  (read all)
         let r = crate::channel::channel_read_all_cfg(ch, cfg);
         let _ = cfg;
         let mut s = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
@@ -276,7 +276,7 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage("gets", 2, args.len(), "gets channelId ?varName?"));
+        return Err(Error::wrong_args_with_usage("gets", 2, args.len(), "gets channel ?varName?"));
     }
     let chan_id = args[1].as_str();
 
@@ -496,12 +496,28 @@ pub fn cmd_fblocked(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 // ---------- fconfigure ----------
 
 /// The `-option` set fconfigure accepts, in Tcl's report order.
+/// 查询面（单选项 bad-option 文案含 -stat——oracle p7 钉形；query-all
+/// 不出 -stat）。
 const FCONFIGURE_OPTIONS: &[&str] = &[
     "-blocking",
     "-buffering",
     "-buffersize",
     "-encoding",
     "-eofchar",
+    "-profile",
+    "-translation",
+    "-stat",
+];
+
+/// 设置面（不含 -stat——oracle p22 钉形：junk-pair/bogus-opt-pair 的
+/// should-be 列举止于 -translation）。
+const FCONFIGURE_SET_OPTIONS: &[&str] = &[
+    "-blocking",
+    "-buffering",
+    "-buffersize",
+    "-encoding",
+    "-eofchar",
+    "-profile",
     "-translation",
 ];
 
@@ -514,6 +530,7 @@ const FCONFIGURE_SOCKET_OPTIONS: &[&str] = &[
     "-buffersize",
     "-encoding",
     "-eofchar",
+    "-profile",
     "-translation",
     "-connecting",
     "-keepalive",
@@ -529,6 +546,7 @@ const FCONFIGURE_SOCKET_SET_OPTIONS: &[&str] = &[
     "-buffersize",
     "-encoding",
     "-eofchar",
+    "-profile",
     "-translation",
     "-keepalive",
     "-nodelay",
@@ -610,7 +628,7 @@ fn translation_query(
 
 pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage("fconfigure", 2, args.len(), "channelId ?-option value ...?"));
+        return Err(Error::wrong_args_with_usage("fconfigure", 2, args.len(), "channel ?-option value ...?"));
     }
     let chan_id = args[1].as_str();
 
@@ -637,6 +655,9 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 在 tclsh 的输出里带外层括引（`-translation {auto lf}` /
         // `-eofchar {{} {}}`），其余为裸词。
         let cfg = interp.channels.config(chan_id).cloned().unwrap_or_default();
+        // 9.1 query-all 序含 -profile（-eofchar 后、-translation 前）；
+        // -stat 不出现在 query-all（oracle full-cfg 钉形）。
+        let profile_elem = format!("-profile {}", cfg.profile);
         let buffering = match cfg.buffering {
             crate::channel::Buffering::Full => "full",
             crate::channel::Buffering::Line => "line",
@@ -664,8 +685,8 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             eof
         };
         let mut result = format!(
-            "-blocking {} -buffering {} -buffersize {} -encoding {} -eofchar {} -translation {}",
-            blocking, buffering, cfg.buffer_size, cfg.encoding, eof_field, trans_field,
+            "-blocking {} -buffering {} -buffersize {} -encoding {} -eofchar {} {} -translation {}",
+            blocking, buffering, cfg.buffer_size, cfg.encoding, eof_field, profile_elem, trans_field,
         );
         // zlib push 变换通道（task/pushchan）：全查询尾部追加
         // `-checksum <n> -dictionary <回显>`；gunzip 换 `-header <dict>`
@@ -766,6 +787,42 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-buffersize" => Value::from_int(cfg.buffer_size as i64),
             "-encoding" => Value::from_str(&cfg.encoding),
             "-eofchar" => eofchar_query(cfg.eofchar_in),
+            "-profile" => Value::from_str(&cfg.profile),
+            "-stat" => {
+                // 9.1 oracle：dev ino nlink uid gid size blocks blksize
+                // atime mtime ctime mode type。Channel trait 无路径面——
+                // 当前出零值定形列表（无探针查询；真实 stat 待 trait
+                // 扩展 file_path 面）。
+                let iv = |v: i64| Value::from_int(v);
+                Value::from_list(&[
+                    Value::from_str("dev"),
+                    iv(0),
+                    Value::from_str("ino"),
+                    iv(0),
+                    Value::from_str("nlink"),
+                    iv(0),
+                    Value::from_str("uid"),
+                    iv(0),
+                    Value::from_str("gid"),
+                    iv(0),
+                    Value::from_str("size"),
+                    iv(0),
+                    Value::from_str("blocks"),
+                    iv(0),
+                    Value::from_str("blksize"),
+                    iv(4096),
+                    Value::from_str("atime"),
+                    iv(0),
+                    Value::from_str("mtime"),
+                    iv(0),
+                    Value::from_str("ctime"),
+                    iv(0),
+                    Value::from_str("mode"),
+                    iv(0),
+                    Value::from_str("type"),
+                    Value::from_str("file"),
+                ])
+            }
             "-translation" => translation_query(
                 ch_read,
                 ch_write,
@@ -835,7 +892,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !(args.len() - 2).is_multiple_of(2) {
         return Err(Error::wrong_args_with_usage(
             "fconfigure", 2, args.len(),
-            "channelId ?-option value ...?",
+            "channel ?-option value ...?",
         ));
     }
     if args.len() > 3 && has_copy_job(interp, chan_id) {
@@ -848,7 +905,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let set_table: &[&str] = if is_socket {
         FCONFIGURE_SOCKET_SET_OPTIONS
     } else {
-        FCONFIGURE_OPTIONS
+        FCONFIGURE_SET_OPTIONS
     };
     let mut i = 2;
     while i + 1 < args.len() {
@@ -1039,7 +1096,9 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let size: i64 = match val.parse() {
                     Ok(v) => v,
                     Err(_) => {
-                        super::list::set_error_code(interp, "TCL VALUE INTEGER");
+                        // 9.1 oracle：buffersize 非整 → TCL VALUE NUMBER
+                        //（chan_io_p11 size-bad 钉形；8.6 为 INTEGER）
+                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
                         return Err(super::list::tcl_err(format!(
                             "expected integer but got \"{}\"",
                             val
@@ -1050,6 +1109,14 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 cfg.buffer_size = size.max(1) as usize;
             }
             "-encoding" => {
+                // 9.1：binary 编码已移除（TODO 勾销项）——oracle 双行
+                // 文案 + EC NONE（2026-12-04 钉形）。
+                if val == "binary" {
+                    super::list::set_error_code(interp, "NONE");
+                    return Err(super::list::tcl_err(
+                        "unknown encoding \"binary\": No longer supported.\n\tplease use either \"-translation binary\" or \"-encoding iso8859-1\"",
+                    ));
+                }
                 cfg.encoding = val.to_string();
                 // 转义编码的读写状态按新编码重置。
                 cfg.dec_state = 0;
@@ -1063,6 +1130,17 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 // 写侧通道：静默忽略（9.1 无写侧 eofchar，实测 stdout
                 // set x → 查询空、无错误）。eofchar_out 不再落值。
+            }
+            "-profile" => {
+                // replace/strict/tcl8；坏值 → bad profile name "X":
+                // must be replace, strict, or tcl8（oracle 钉形）。
+                if !matches!(val, "replace" | "strict" | "tcl8") {
+                    return Err(super::list::tcl_err(format!(
+                        "bad profile name \"{}\": must be replace, strict, or tcl8",
+                        val
+                    )));
+                }
+                cfg.profile = val.to_string();
             }
             "-translation" => {
                 // 已在上方 cfg 借用前解析/校验。
@@ -1088,8 +1166,8 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// The `chan` subcommand set, in Tcl's report order.
 const CHAN_SUBCOMMANDS: &[&str] = &[
     "blocked", "close", "configure", "copy", "create", "eof", "event", "flush",
-    "gets", "names", "pending", "pipe", "pop", "postevent", "push", "puts",
-    "read", "seek", "tell", "truncate",
+    "gets", "isbinary", "names", "pending", "pipe", "pop", "postevent", "push",
+    "puts", "read", "seek", "tell", "truncate",
 ];
 
 /// Methods a `chan create` handler may advertise.
@@ -1803,12 +1881,12 @@ pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 /// [`SocketOpenError`] → rtcl 错误面（client/server 共用的 EC 映射）：
-/// value_error → TCL VALUE INTEGER（8.6 钉形）、value_number →
-/// TCL VALUE NUMBER（9.1 server 钉形）、os → POSIX EC、其余 NONE。
+/// 端口类解析错 → TCL VALUE NUMBER（9.1 oracle 钉形——chan_io_p23
+/// port-bad/port-float；8.6 为 INTEGER）、os → POSIX EC、其余 NONE。
 #[cfg(feature = "net")]
 fn socket_open_err(interp: &mut Interp, e: crate::channel::SocketOpenError) -> Error {
     if e.value_error {
-        super::list::set_error_code(interp, "TCL VALUE INTEGER");
+        super::list::set_error_code(interp, "TCL VALUE NUMBER");
         Error::runtime(e.message, crate::error::ErrorCode::Generic)
     } else if e.value_number {
         super::list::set_error_code(interp, "TCL VALUE NUMBER");
@@ -1894,13 +1972,13 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match resolved {
         "blocked" => {
             if n != 1 {
-                wrong_usage!("chan blocked channelId");
+                wrong_usage!("chan blocked channel");
             }
             delegate!(cmd_fblocked, "fblocked")
         }
         "close" => {
             if n != 1 && n != 2 {
-                wrong_usage!("chan close channelId ?direction?");
+                wrong_usage!("chan close channel ?direction?");
             }
             let id = rest[0].as_str().to_string();
             if !interp.channels.contains(&id) {
@@ -1957,7 +2035,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // n == 1 queries everything, n == 2 queries one option, and any
             // larger count must be whole ?-option value? pairs.
             if n == 0 || (n >= 3 && !(n - 1).is_multiple_of(2)) {
-                wrong_usage!("chan configure channelId ?-option value ...?");
+                wrong_usage!("chan configure channel ?-option value ...?");
             }
             delegate!(cmd_fconfigure, "fconfigure")
         }
@@ -1970,7 +2048,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "eof" => {
             if n != 1 {
-                wrong_usage!("chan eof channelId");
+                wrong_usage!("chan eof channel");
             }
             delegate!(cmd_eof, "eof")
         }
@@ -2066,15 +2144,31 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "flush" => {
             if n != 1 {
-                wrong_usage!("chan flush channelId");
+                wrong_usage!("chan flush channel");
             }
             delegate!(cmd_flush, "flush")
         }
         "gets" => {
             if n != 1 && n != 2 {
-                wrong_usage!("chan gets channelId ?varName?");
+                wrong_usage!("chan gets channel ?varName?");
             }
             delegate!(cmd_gets, "gets")
+        }
+        "isbinary" => {
+            // 9.1：通道待解码数据是否二进制（oracle 钉形 2026-12-04：
+            // stdout/file 恒 0——rtcl 通道已解码为字符串面，v1 恒 0）；
+            // noargs → wrong # args: should be "chan isbinary channel"；
+            // 通道缺失 → can not find channel named "X"。
+            if args.len() != 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "chan isbinary", 3, args.len(), "channel",
+                ));
+            }
+            let target = args[2].as_str();
+            if !interp.channels.contains(target) {
+                return Err(chan_not_found(interp, target));
+            }
+            Ok(Value::from_str("0"))
         }
         "names" => {
             if n > 1 {
@@ -2084,7 +2178,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "pending" => {
             if n != 2 {
-                wrong_usage!("chan pending mode channelId");
+                wrong_usage!("chan pending mode channel");
             }
             chan_pending(interp, rest)
         }
@@ -2127,7 +2221,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             };
             if !ok {
                 return Err(Error::wrong_args_msg(
-                    "wrong # args: should be \"chan read channelId ?numChars?\" or \"chan read ?-nonewline? channelId\""
+                    "wrong # args: should be \"chan read channel ?numChars?\" or \"chan read ?-nonewline? channel\""
                         .to_string(),
                 ));
             }
@@ -2135,13 +2229,13 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "seek" => {
             if n != 2 && n != 3 {
-                wrong_usage!("chan seek channelId offset ?origin?");
+                wrong_usage!("chan seek channel offset ?origin?");
             }
             delegate!(cmd_seek, "seek")
         }
         "tell" => {
             if n != 1 {
-                wrong_usage!("chan tell channelId");
+                wrong_usage!("chan tell channel");
             }
             delegate!(cmd_tell, "tell")
         }
@@ -2220,12 +2314,12 @@ fn chan_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::from_list(&names))
 }
 
-/// `chan pending mode channelId` — bytes buffered for that direction, or
+/// `chan pending mode channel` — bytes buffered for that direction, or
 /// -1 when the channel is not open for it.
 fn chan_pending(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(Error::wrong_args_msg(
-            "wrong # args: should be \"chan pending mode channelId\"".to_string(),
+            "wrong # args: should be \"chan pending mode channel\"".to_string(),
         ));
     }
     let mode = args[0].as_str();
@@ -2560,7 +2654,10 @@ fn chan_copy(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let mut copied: i64 = 0;
-    if same_enc {
+    if false {
+        // （9.1 byte 快路退役：copy 全面字符化——same-full 钉形 utf-8
+        // "héllo" → 5；旧 -size 字节切分钉形随 `-encoding binary` 移除
+        // 后的验证读错误一并失效。保留死分支便于回看 8.6 语义。）
         // tclsh 的**字节快路**：-size 按字节限制（可切在多字节序列中间，
         // cut1：utf-8 "héllo" -size 2 → "h\xc3"）、返回字节计；输入侧
         // EOL 翻译照做，输出侧翻译/编码不套（crlf 目的地也不展开）。
@@ -2600,8 +2697,9 @@ fn chan_copy(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             };
             copied += written as i64;
         }
-    } else {
-        // 字符路径（跨编码）：-size/返回值按字符计；binary 源读到的是
+    }
+    {
+        // 字符路径（全路径）：-size/返回值按字符计；binary 源读到的是
         // 字节串对象：写真实编码通道时 tclsh 用它的**字符串表示**（把
         // 字节按 UTF-8 解码）——c3 a9 → é → utf-8 c3a9 / iso8859-1 e9。
         loop {
@@ -2651,7 +2749,10 @@ fn chan_copy(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let _ = ch.flush();
                 n
             };
-            copied += if same_enc { written as i64 } else { chars };
+            // 计数 = 字符数（oracle same-full 钉形：utf-8 "héllo" 6 字
+            // 节 5 字符 → 5；两种编码同一规则）。
+            let _ = written;
+            copied += chars;
         }
     }
     Ok(Value::from_int(copied))
@@ -2934,11 +3035,11 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> Option<i64> {
     }
 }
 
-/// `chan truncate channelId ?length?` — truncate a seekable channel.
+/// `chan truncate channel ?length?` — truncate a seekable channel.
 fn chan_truncate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() || args.len() > 2 {
         return Err(Error::wrong_args_msg(
-            "wrong # args: should be \"chan truncate channelId ?length?\"".to_string(),
+            "wrong # args: should be \"chan truncate channel ?length?\"".to_string(),
         ));
     }
     let chan_id = args[0].as_str();
@@ -3065,7 +3166,7 @@ fn reflected_read(interp: &mut Interp, chan_id: &str, count: Option<i64>) -> Res
         return Ok(Some(out));
     }
 
-    // read channelId (read all until EOF)
+    // read channel (read all until EOF)
     loop {
         let chunk = reflected_pull_chunk(interp, &info, buf_size)?;
         if chunk.is_empty() {
@@ -3232,7 +3333,7 @@ pub(crate) fn transform_write(
     Ok(Some(out.as_str().to_string()))
 }
 
-/// Close out reflected/transform state for `close channelId`; returns true
+/// Close out reflected/transform state for `close channel`; returns true
 /// when the channel was a reflected one (its handler has been finalized).
 pub(crate) fn close_reflected(interp: &mut Interp, chan_id: &str) -> Result<bool> {
     if interp.reflected.contains_key(chan_id) {
@@ -3283,7 +3384,7 @@ pub fn cmd_pid(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // pid — return current process ID
         Ok(Value::from_int(std::process::id() as i64))
     } else if args.len() == 2 {
-        // pid channelId — return PID(s) of pipe channel as a list
+        // pid channel — return PID(s) of pipe channel as a list
         let chan_id = args[1].as_str();
         let ch = interp.channels.get_mut(chan_id)
             .ok_or_else(|| io_err_str(format!("can not find channel named \"{}\"", chan_id)))?;

@@ -345,15 +345,15 @@ static CMD_TABLE_FILE: &[CmdEntry] = &[
 #[cfg(feature = "io")]
 static CMD_TABLE_IO: &[CmdEntry] = &[
     CmdEntry { name: "open",        func: chan_io::cmd_open,        cat: Extension, cmd_id: Some(CmdId::Open   as u16),        usage: "fileName ?access? ?permissions?", help: "Open a file or pipe" },
-    CmdEntry { name: "close",       func: chan_io::cmd_close,       cat: Extension, cmd_id: Some(CmdId::Close  as u16),        usage: "channelId ?direction?",              help: "Close a channel" },
-    CmdEntry { name: "read",        func: chan_io::cmd_read,        cat: Extension, cmd_id: Some(CmdId::Read   as u16),        usage: "channelId ?numChars?\" or \"read ?-nonewline? channelId", help: "Read from a channel" },
-    CmdEntry { name: "gets",        func: chan_io::cmd_gets,        cat: Extension, cmd_id: Some(CmdId::Gets   as u16),        usage: "channelId ?varName?",    help: "Read a line from a channel" },
-    CmdEntry { name: "seek",        func: chan_io::cmd_seek,        cat: Extension, cmd_id: Some(CmdId::Seek   as u16),        usage: "channelId offset ?origin?", help: "Set channel position" },
-    CmdEntry { name: "tell",        func: chan_io::cmd_tell,        cat: Extension, cmd_id: Some(CmdId::Tell   as u16),        usage: "channelId",              help: "Get channel position" },
-    CmdEntry { name: "eof",         func: chan_io::cmd_eof,         cat: Extension, cmd_id: Some(CmdId::Eof    as u16),        usage: "channelId",              help: "Check for end of file" },
-    CmdEntry { name: "flush",       func: chan_io::cmd_flush,       cat: Extension, cmd_id: Some(CmdId::Flush  as u16),        usage: "channelId",              help: "Flush channel output" },
-    CmdEntry { name: "fconfigure",  func: chan_io::cmd_fconfigure,  cat: Extension, cmd_id: Some(CmdId::Fconfigure as u16),    usage: "channelId ?-option value ...?", help: "Configure channel options" },
-    CmdEntry { name: "fblocked",    func: chan_io::cmd_fblocked,    cat: Extension, cmd_id: None,                              usage: "channelId",              help: "Check whether input data is buffered" },
+    CmdEntry { name: "close",       func: chan_io::cmd_close,       cat: Extension, cmd_id: Some(CmdId::Close  as u16),        usage: "channel ?direction?",              help: "Close a channel" },
+    CmdEntry { name: "read",        func: chan_io::cmd_read,        cat: Extension, cmd_id: Some(CmdId::Read   as u16),        usage: "channel ?numChars?\" or \"read ?-nonewline? channel", help: "Read from a channel" },
+    CmdEntry { name: "gets",        func: chan_io::cmd_gets,        cat: Extension, cmd_id: Some(CmdId::Gets   as u16),        usage: "channel ?varName?",    help: "Read a line from a channel" },
+    CmdEntry { name: "seek",        func: chan_io::cmd_seek,        cat: Extension, cmd_id: Some(CmdId::Seek   as u16),        usage: "channel offset ?origin?", help: "Set channel position" },
+    CmdEntry { name: "tell",        func: chan_io::cmd_tell,        cat: Extension, cmd_id: Some(CmdId::Tell   as u16),        usage: "channel",              help: "Get channel position" },
+    CmdEntry { name: "eof",         func: chan_io::cmd_eof,         cat: Extension, cmd_id: Some(CmdId::Eof    as u16),        usage: "channel",              help: "Check for end of file" },
+    CmdEntry { name: "flush",       func: chan_io::cmd_flush,       cat: Extension, cmd_id: Some(CmdId::Flush  as u16),        usage: "channel",              help: "Flush channel output" },
+    CmdEntry { name: "fconfigure",  func: chan_io::cmd_fconfigure,  cat: Extension, cmd_id: Some(CmdId::Fconfigure as u16),    usage: "channel ?-option value ...?", help: "Configure channel options" },
+    CmdEntry { name: "fblocked",    func: chan_io::cmd_fblocked,    cat: Extension, cmd_id: None,                              usage: "channel",              help: "Check whether input data is buffered" },
     CmdEntry { name: "chan",        func: chan_io::cmd_chan,        cat: Extension, cmd_id: None,                              usage: "subcommand ?arg ...?",   help: "Channel operations (ensemble)" },
     CmdEntry { name: "pid",         func: chan_io::cmd_pid,         cat: Extension, cmd_id: Some(CmdId::Pid    as u16),        usage: "?channel?",            help: "Get process ID" },
 ];
@@ -392,7 +392,7 @@ static CMD_TABLE_ENV: &[CmdEntry] = &[
 #[cfg(feature = "std")]
 static CMD_TABLE_EVENT: &[CmdEntry] = &[
     CmdEntry { name: "after",   func: event::cmd_after,   cat: Extension, cmd_id: Some(CmdId::After  as u16), usage: "option ?arg ...?",    help: "Schedule or sleep" },
-    CmdEntry { name: "fileevent", func: event::cmd_fileevent, cat: Extension, cmd_id: None, usage: "channelId event ?script?", help: "Channel event handler (fires from update/vwait on socket readiness)" },
+    CmdEntry { name: "fileevent", func: event::cmd_fileevent, cat: Extension, cmd_id: None, usage: "channel event ?script?", help: "Channel event handler (fires from update/vwait on socket readiness)" },
     CmdEntry { name: "vwait",   func: event::cmd_vwait,   cat: Extension, cmd_id: Some(CmdId::Vwait  as u16), usage: "name",             help: "Wait for variable change" },
     CmdEntry { name: "update",  func: event::cmd_update,  cat: Extension, cmd_id: Some(CmdId::Update as u16), usage: "?idletasks?",         help: "Process pending events" },
     CmdEntry { name: "interp",  func: interp_cmd::cmd_interp, cat: Extension, cmd_id: Some(CmdId::InterpCmd as u16), usage: "cmd ?arg ...?", help: "Create a child interpreter" },

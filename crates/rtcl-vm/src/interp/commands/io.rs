@@ -114,7 +114,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 nonewline = true;
                 msg_val = &args[2];
             } else {
-                // first is channelId
+                // first is channel
                 chan_id = first;
                 msg_val = &args[2];
             }

@@ -1419,6 +1419,11 @@ pub struct ChannelConfig {
     pub buffer_size: usize,
     pub blocking: bool,
     pub encoding: String,
+    /// 9.1 `fconfigure -profile`：replace/strict/tcl8（默认 strict——
+    /// oracle 实测 2026-12-04）。行为面：strict/tcl8 拒坏字节、replace
+    /// 换 U+FFFD；rtcl 解码器默认即 strict 形，此字段当前只承载查询/
+    /// 设置面。
+    pub profile: String,
     /// Input end-of-file character (`fconfigure -eofchar`), if set.
     /// Tcl only allows non-NUL ASCII characters here.
     pub eofchar_in: Option<char>,
@@ -1461,6 +1466,7 @@ impl Default for ChannelConfig {
             buffer_size: 4096,
             blocking: true,
             encoding: "utf-8".to_string(),
+            profile: "strict".to_string(),
             eofchar_in: None,
             eofchar_out: None,
             read_pending: VecDeque::new(),
@@ -3104,10 +3110,12 @@ impl ChannelTable {
     }
 
     /// Tcl's file-channel naming: stdio occupy 0..2, and each open takes
-    /// the lowest free `fileN` (closing `file3` makes the next open
-    /// `file3` again — tclsh 8.6.17).
+    /// the lowest free `fileN` (closing `file5` makes the next open
+    /// `file5` again). 9.1 oracle：启动时 zipfs 库挂载占用 file3/file4
+    ///（tcl_library zipfs 面），用户通道自 file5 起——byte-parity 钉形
+    ///（chan_io_p15/p10/p17 等全族 fileN 偏移）。
     fn next_file_name(&self) -> ChannelId {
-        let mut n: u32 = 3;
+        let mut n: u32 = 5;
         loop {
 // perf-lint:expect(PERF012, reason = "id-allocation probe loop — exits on the first free id")
             let id = format!("file{}", n);

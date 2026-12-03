@@ -82,11 +82,11 @@ impl VmContext for Interp {
         // Try user-defined procs first.  A simple name inside a
         // namespace resolves there before any bare-keyed global proc
         // (tclsh lookup order — mirrors eval.rs dispatch).
-        let proc_def = if self.current_namespace.as_ref() != "::"
+        let proc_def = if self.syms.get(self.current_namespace) != "::"
             && !cmd_name.starts_with("::")
             && !cmd_name.contains("::")
         {
-            let qualified = super::commands::namespace::qualify(&self.current_namespace, cmd_name);
+            let qualified = super::commands::namespace::qualify(&self.syms.get(self.current_namespace), cmd_name);
             self.procs.get(&qualified).cloned()
                 .or_else(|| self.procs.get(cmd_name).cloned())
         } else {

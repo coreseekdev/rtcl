@@ -15,7 +15,9 @@ pub(super) fn run_define_script(
         DefineTarget::Class(c) | DefineTarget::Object(c) => c.clone(),
     };
     interp.oo.define_stack.push(target);
-    let prev = core::mem::replace(&mut interp.current_namespace, Rc::from("::oo::define"));
+    let prev = interp.current_namespace;
+    let mut new_ns = interp.syms.intern("::oo::define");
+    core::mem::swap(&mut interp.current_namespace, &mut new_ns);
     let r = interp.eval(script);
     interp.current_namespace = prev;
     interp.oo.define_stack.pop();
@@ -51,7 +53,7 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
         // definitionnamespace 的 ns 参数按调用方 ns 解析（p18 实测：
         // `namespace eval ns1 {oo::define C definitionnamespace inner}`
         // → ::ns1::inner）——进语境前捕获。
-        let caller_id = interp.oo.intern_name(interp.current_namespace.as_ref());
+        let caller_id = interp.oo.intern_name(interp.syms.get(interp.current_namespace));
         let prev_caller =
             core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
         let r = run_define_script(interp, DefineTarget::Class(canonical), &script, "class");
@@ -63,8 +65,10 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
         // (tclsh: `oo::define C error foo` reports only the outer frame).
         interp.oo.define_stack.push(DefineTarget::Class(canonical.to_string()));
         let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::define {}", typed));
-        let prev = core::mem::replace(&mut interp.current_namespace, Rc::from("::oo::define"));
-        let caller_id = interp.oo.intern_name(prev.as_ref());
+        let prev = interp.current_namespace;
+    let mut new_ns = interp.syms.intern("::oo::define");
+    core::mem::swap(&mut interp.current_namespace, &mut new_ns);
+        let caller_id = interp.oo.intern_name(interp.syms.get(prev));
         let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
         let r = interp.dispatch_values(&args[2..]);
         interp.oo.define_caller_ns = prev_caller;
@@ -92,7 +96,7 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
     if args.len() == 3 {
         let script = args[2].as_str().to_string();
         // caller-ns 捕获 — see cmd_oo_define.
-        let caller_id = interp.oo.intern_name(interp.current_namespace.as_ref());
+        let caller_id = interp.oo.intern_name(interp.syms.get(interp.current_namespace));
         let prev_caller =
             core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
         let r = run_define_script(interp, DefineTarget::Object(canonical), &script, "object");
@@ -102,8 +106,10 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
         // Multi-word form — see cmd_oo_define.
         interp.oo.define_stack.push(DefineTarget::Object(canonical.to_string()));
         let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::objdefine {}", typed));
-        let prev = core::mem::replace(&mut interp.current_namespace, Rc::from("::oo::define"));
-        let caller_id = interp.oo.intern_name(prev.as_ref());
+        let prev = interp.current_namespace;
+    let mut new_ns = interp.syms.intern("::oo::define");
+    core::mem::swap(&mut interp.current_namespace, &mut new_ns);
+        let caller_id = interp.oo.intern_name(interp.syms.get(prev));
         let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
         let r = interp.dispatch_values(&args[2..]);
         interp.oo.define_caller_ns = prev_caller;

@@ -4525,7 +4525,6 @@ dependencies = [
  "libc",
  "rtcl-core",
  "rtcl-expect",
- "rtcl-jit",
  "rtcl-native",
  "rtcl-parser",
  "rtcl-tk-runtime",
@@ -4703,6 +4702,7 @@ name = "rtcl-wasi"
 version = "0.1.0"
 dependencies = [
  "rtcl-core",
+ "rtcl-jit",
 ]
 
 [[package]]

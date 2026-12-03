@@ -92,3 +92,41 @@ fn manifest_lists_abi() {
     assert!(art2.manifest.contains("proc-bodies: runtime-compiled"));
     assert!(art2.manifest.contains("func run"));
 }
+
+#[test]
+fn unit_fn_module_app_validate_and_embed_manifest() {
+    let src = r#"
+namespace eval math {
+    proc square {x} { expr {$x * $x} }
+    proc sum_sq {n} {
+        set s 0
+        for {set i 1} {$i <= $n} {incr i} {
+            set s [expr {$s + [::math::square $i]}]
+        }
+        return $s
+    }
+}
+set __tw_probe [::math::sum_sq 5]
+"#;
+    // 1. fn unit
+    let fn_art = rtcl_towasm::compile_fn(src, Some("::math::square")).expect("compile fn");
+    assert_eq!(fn_art.bundle.entries.len(), 1);
+    assert!(fn_art.manifest.contains("unit=fn"));
+    assert!(fn_art.manifest.contains("func proc_0"));
+
+    // 2. module unit
+    let mod_art = rtcl_towasm::compile_module("math", src).expect("compile module");
+    assert_eq!(mod_art.bundle.entries.len(), 2);
+    assert!(mod_art.manifest.contains("unit=module"));
+    assert!(mod_art.manifest.contains("func module_entry"));
+    assert!(mod_art.manifest.contains("func rtcl_jit_warm"));
+
+    // 3. app unit
+    let app_art = rtcl_towasm::compile_app("demo", src).expect("compile app");
+    assert!(app_art.bundle.has_top_run);
+    assert_eq!(app_art.bundle.entries.len(), 2);
+    assert!(app_art.manifest.contains("unit=app"));
+    assert!(app_art.manifest.contains("func run"));
+    assert!(app_art.manifest.contains("func module_entry"));
+}
+

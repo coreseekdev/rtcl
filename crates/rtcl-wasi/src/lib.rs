@@ -22,6 +22,41 @@ use std::cell::RefCell;
 
 mod host;
 
+// ── Unkernel-style Wasm-in-Wasm JIT (WASI host contract, feature = "jit") ───
+
+#[cfg(feature = "jit")]
+rtcl_jit::export_wasm_abi!();
+
+#[cfg(all(feature = "jit", target_family = "wasm"))]
+#[link(wasm_import_module = "rtcl_jit_host")]
+extern "C" {
+    fn jit_caps() -> u32;
+    fn jit_compile(ptr: *const u8, len: usize, table_slot: u32, flags: u32) -> i32;
+    fn jit_free(table_slot: u32);
+}
+
+#[cfg(feature = "jit")]
+fn install_wasi_jit(interp: &mut Interp) {
+    #[cfg(target_family = "wasm")]
+    {
+        fn bridge_caps() -> u32 {
+            unsafe { jit_caps() }
+        }
+        fn bridge_compile(ptr: *const u8, len: usize, slot: u32, flags: u32) -> i32 {
+            unsafe { jit_compile(ptr, len, slot, flags) }
+        }
+        fn bridge_free(slot: u32) {
+            unsafe { jit_free(slot) }
+        }
+        rtcl_jit::wasm_host::install(rtcl_jit::wasm_host::HostBridge {
+            caps: bridge_caps,
+            compile: bridge_compile,
+            free: bridge_free,
+        });
+    }
+    rtcl_jit::wasm_host::register_jit_command(interp);
+}
+
 /// examine bridge 词表（guest 内 Tcl；http.tcl 由 `load_http()` 提供）。
 const WASI_BRIDGE: &str = include_str!("../tcl/wasi-bridge.tcl");
 
@@ -102,6 +137,8 @@ pub extern "C" fn rtcl_init(abi: u32) -> u32 {
         let mut interp = Interp::new();
         host::register(&mut interp);
         interp.set_clock(Box::new(WasiClock));
+        #[cfg(feature = "jit")]
+        install_wasi_jit(&mut interp);
         // 词层失败仅警告（对齐 rtcl-native::net::install 的纪律：不静默但也
         // 不因可选词层失败阻断解释器本体）。
         if let Err(e) = interp.load_http() {

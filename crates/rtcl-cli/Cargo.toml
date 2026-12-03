@@ -25,11 +25,9 @@ default = []
 # --no-default-features 构建；RTCL_REGEX_ENGINE=fast 可回退旧引擎。
 regexp-spencer = ["rtcl-core/regexp-spencer"]
 expect = ["rtcl-expect"]
-# 可选 JIT（主线 opt-in）：proc-body fast-tier 直呼——命中 fast 形状
-# （纯参数读/无循环/无变量写的 proc）走 wasm 直呼，其余形状保持
-# 解释器（fast-only 策略，绝不落入比解释器慢的常规池路径；
-# RTCL_JIT_POOL=1 可全开）。默认构建零 JIT（不依赖 rtcl-jit）。
-jit = ["dep:rtcl-jit"]
+# Native builds always execute via the interpreter (failsafe branch).
+# JIT compilation is exclusively available on Wasm targets (wasm32/wasm64:
+# browser Wasm via rtcl-wasm and WASI via rtcl-wasi).
 # RTCL_DBG 逐写点插桩透传（诊断专用；默认剔除）
 rtcl-dbg = ["rtcl-core/rtcl-dbg"]
 # 可选全局分配计数包装（value-slim 测量专用；默认关闭，零开销）
@@ -51,12 +49,6 @@ net = ["dep:rtcl-native", "rtcl-native/net"]
 [dependencies.rtcl-tk-runtime]
 path = "../rtcl-tk-runtime"
 optional = true
-
-[dependencies.rtcl-jit]
-workspace = true
-optional = true
-default-features = false
-features = ["jit-exec"]
 
 # jemalloc 剖析分配器（Linux only；profiling = --enable-prof）。
 [target.'cfg(target_os = "linux")'.dependencies.tikv-jemallocator]

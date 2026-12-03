@@ -1,0 +1,1177 @@
+//! Unkernel-style Wasm-in-Wasm direct-table JIT runtime (`fn | module | app`)
+//! driven by [`crate::cost::CostOracle`].
+//!
+//! Design (modeled on `unkernel`'s `src/emu/jitcore.zig` + `js/core/jit.ts`):
+//! - **Pre-allocated `__indirect_function_table` stub pool**: `SLOT_COUNT`
+//!   distinct `extern "C" fn(i32) -> i32` stub functions live in the guest's
+//!   exported `__indirect_function_table`. No table growth, no JS closure
+//!   allocation on the hot path.
+//! - **Minimal 3-function Host Contract (`HostBridge`)**:
+//!   - `caps() -> u32`: host capability bitmask (`0` = JIT disabled / failsafe).
+//!   - `compile(ptr, len, table_slot, flags) -> i32`: host synchronously compiles
+//!     & instantiates the independent `.wasm` module, warms V8 Liftoff if
+//!     `FLAG_WARM`, and patches `table[table_slot] = exports.module_entry`.
+//!   - `free(table_slot)`: host restores the original stub and drops the module.
+//! - **Zero-trampoline invocation**: calling compiled Wasm code from inside
+//!   `rtcl.wasm` / `rtcl-wasi.wasm` is a direct `call_indirect` via
+//!   `(STUB_POOL[slot])(entry_idx)`.
+//! - **Dual-version cost routing**: every `proc` keeps its interpreter
+//!   `Rc<ByteCode>` and may also bind to a compiled `Fn` / `Module` / `App`
+//!   Wasm slot. [`CostOracle`] decides both when to compile and, per call,
+//!   whether interpreting or calling the Wasm slot is faster, incorporating
+//!   live guard-fallback telemetry and demotion hysteresis.
+//! - **Wasm-only execution**: runtime hooks in `rtcl-vm` are gated to
+//!   `cfg(target_family = "wasm")` (supporting both `wasm32` and `wasm64`).
+//!   Native Rust/C embeds always execute via the failsafe interpreter.
+
+#![allow(unsafe_code)]
+
+use crate::abi::{self, code};
+use crate::bundle::{self, BundleMember, CompiledEntry, UnitKind, WasmBundle};
+use crate::cost::{CostOracle, ExecTier, FnFeatures, JitMode, RuntimeProfile};
+use crate::pass::EmitConfig;
+use crate::wasm_abi::{self, SessionGuard, WasmSession};
+use rtcl_core::{Error, Interp, Value};
+use rtcl_ir::bytecode::ByteCode;
+use rtcl_parser::{Compiler, ScriptUnit, Word};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+// ── Capability & compile-flag bitmasks (aligned with unkernel) ──────────────
+
+/// Host offers synchronous Wasm-in-Wasm compilation & table patching.
+pub const CAP_AVAILABLE: u32 = 1 << 0;
+/// Guest linear memory is 32-bit (`0` = memory64).
+pub const CAP_MEM32: u32 = 1 << 1;
+/// Eager compilation mode (tests / benchmarks).
+pub const CAP_EAGER: u32 = 1 << 2;
+/// Host patches `__indirect_function_table` directly for zero-trampoline calls.
+pub const CAP_DIRECT_TABLE: u32 = 1 << 3;
+/// Host supports multi-entry `Module` / `App` dispatch (`module_entry`).
+pub const CAP_MULTI_UNIT: u32 = 1 << 4;
+/// Host engine supports fixed-width Wasm SIMD (v128).
+pub const CAP_SIMD: u32 = 1 << 5;
+
+/// Compile flag bit 0: module exports `rtcl_jit_warm() -> i32`; host calls it
+/// once inside `jit_compile` so V8 Liftoff compiles inside the compile window.
+pub const FLAG_WARM: u32 = 1 << 0;
+
+// ── Pre-allocated `__indirect_function_table` stub pool (128 slots) ─────────
+
+/// Number of pre-allocated indirect function table slots owned by `rtcl`.
+pub const SLOT_COUNT: usize = 128;
+
+/// Sentinel threshold: unpatched stub `i` returns `-(1000 + i as i32) < 0`.
+const STUB_SENTINEL_BASE: i32 = -1000;
+
+// Explicit 128 distinct stub functions without external macro dependencies.
+// Each stub returns a distinct negative sentinel via `black_box` so LLVM ICF /
+// `wasm-opt` cannot fold them into the same `__indirect_function_table` entry.
+macro_rules! gen_stubs {
+    ($($name:ident = $id:literal),* $(,)?) => {
+        $(
+            #[inline(never)]
+            extern "C" fn $name(_entry_idx: i32) -> i32 {
+                core::hint::black_box(STUB_SENTINEL_BASE - $id)
+            }
+        )*
+        static STUB_POOL: [extern "C" fn(i32) -> i32; SLOT_COUNT] = [
+            $($name),*
+        ];
+    };
+}
+
+gen_stubs!(
+    stub_0 = 0, stub_1 = 1, stub_2 = 2, stub_3 = 3,
+    stub_4 = 4, stub_5 = 5, stub_6 = 6, stub_7 = 7,
+    stub_8 = 8, stub_9 = 9, stub_10 = 10, stub_11 = 11,
+    stub_12 = 12, stub_13 = 13, stub_14 = 14, stub_15 = 15,
+    stub_16 = 16, stub_17 = 17, stub_18 = 18, stub_19 = 19,
+    stub_20 = 20, stub_21 = 21, stub_22 = 22, stub_23 = 23,
+    stub_24 = 24, stub_25 = 25, stub_26 = 26, stub_27 = 27,
+    stub_28 = 28, stub_29 = 29, stub_30 = 30, stub_31 = 31,
+    stub_32 = 32, stub_33 = 33, stub_34 = 34, stub_35 = 35,
+    stub_36 = 36, stub_37 = 37, stub_38 = 38, stub_39 = 39,
+    stub_40 = 40, stub_41 = 41, stub_42 = 42, stub_43 = 43,
+    stub_44 = 44, stub_45 = 45, stub_46 = 46, stub_47 = 47,
+    stub_48 = 48, stub_49 = 49, stub_50 = 50, stub_51 = 51,
+    stub_52 = 52, stub_53 = 53, stub_54 = 54, stub_55 = 55,
+    stub_56 = 56, stub_57 = 57, stub_58 = 58, stub_59 = 59,
+    stub_60 = 60, stub_61 = 61, stub_62 = 62, stub_63 = 63,
+    stub_64 = 64, stub_65 = 65, stub_66 = 66, stub_67 = 67,
+    stub_68 = 68, stub_69 = 69, stub_70 = 70, stub_71 = 71,
+    stub_72 = 72, stub_73 = 73, stub_74 = 74, stub_75 = 75,
+    stub_76 = 76, stub_77 = 77, stub_78 = 78, stub_79 = 79,
+    stub_80 = 80, stub_81 = 81, stub_82 = 82, stub_83 = 83,
+    stub_84 = 84, stub_85 = 85, stub_86 = 86, stub_87 = 87,
+    stub_88 = 88, stub_89 = 89, stub_90 = 90, stub_91 = 91,
+    stub_92 = 92, stub_93 = 93, stub_94 = 94, stub_95 = 95,
+    stub_96 = 96, stub_97 = 97, stub_98 = 98, stub_99 = 99,
+    stub_100 = 100, stub_101 = 101, stub_102 = 102, stub_103 = 103,
+    stub_104 = 104, stub_105 = 105, stub_106 = 106, stub_107 = 107,
+    stub_108 = 108, stub_109 = 109, stub_110 = 110, stub_111 = 111,
+    stub_112 = 112, stub_113 = 113, stub_114 = 114, stub_115 = 115,
+    stub_116 = 116, stub_117 = 117, stub_118 = 118, stub_119 = 119,
+    stub_120 = 120, stub_121 = 121, stub_122 = 122, stub_123 = 123,
+    stub_124 = 124, stub_125 = 125, stub_126 = 126, stub_127 = 127,
+);
+
+/// On Wasm targets, a function pointer's numeric value IS its index inside
+/// `__indirect_function_table`.
+#[inline]
+pub fn slot_table_index(slot: usize) -> u32 {
+    STUB_POOL[slot] as usize as u32
+}
+
+/// Invoke compiled code installed in `slot` via direct Wasm `call_indirect`.
+#[inline]
+fn call_slot(slot: usize, entry_idx: i32) -> i32 {
+    (STUB_POOL[slot])(entry_idx)
+}
+
+// ── Host bridge (browser JS or WASI host) ───────────────────────────────────
+
+/// Three-function host JIT contract (identical across Browser JS and WASI).
+#[derive(Clone, Copy)]
+pub struct HostBridge {
+    pub caps: fn() -> u32,
+    pub compile: fn(ptr: *const u8, len: usize, table_slot: u32, flags: u32) -> i32,
+    pub free: fn(table_slot: u32),
+}
+
+fn noop_caps() -> u32 {
+    0
+}
+fn noop_compile(_ptr: *const u8, _len: usize, _slot: u32, _flags: u32) -> i32 {
+    -1
+}
+fn noop_free(_slot: u32) {}
+
+const NOOP_BRIDGE: HostBridge = HostBridge {
+    caps: noop_caps,
+    compile: noop_compile,
+    free: noop_free,
+};
+
+// ── Runtime state & slot pool ───────────────────────────────────────────────
+
+type BcKey = (usize, u64, u64);
+
+#[derive(Clone)]
+struct SlotRecord {
+    in_use: bool,
+    ref_bit: bool,
+    kind: UnitKind,
+    name: String,
+    bytes_len: usize,
+    owners: Vec<BcKey>,
+}
+
+impl SlotRecord {
+    fn empty() -> Self {
+        Self {
+            in_use: false,
+            ref_bit: false,
+            kind: UnitKind::Fn,
+            name: String::new(),
+            bytes_len: 0,
+            owners: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CompiledBinding {
+    slot: usize,
+    entry_idx: i32,
+    unit_kind: UnitKind,
+    unfused: Rc<ByteCode>,
+    fails: Rc<Vec<crate::ir::FailInfo>>,
+}
+
+struct FnRecord {
+    name: Option<String>,
+    namespace: Option<String>,
+    features: FnFeatures,
+    profile: RuntimeProfile,
+    binding: Option<CompiledBinding>,
+    rejected: bool,
+}
+
+/// Aggregate JIT runtime statistics (surfaced via `::rtcl::jit stats` and JS/WASI API).
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeStats {
+    pub caps: u32,
+    pub mode: JitMode,
+    pub compiled_fns: u64,
+    pub compiled_modules: u64,
+    pub compiled_apps: u64,
+    pub compile_failures: u64,
+    pub active_slots: usize,
+    pub evictions: u64,
+    pub wasm_calls: u64,
+    pub interp_calls: u64,
+    pub demotions: u64,
+    pub total_bytes: u64,
+}
+
+/// Summary returned by explicit `compile fn | module | app`.
+#[derive(Debug, Clone)]
+pub struct CompileSummary {
+    pub kind: UnitKind,
+    pub name: String,
+    pub slot: Option<usize>,
+    pub table_idx: Option<u32>,
+    pub compiled_entries: usize,
+    pub skipped_entries: usize,
+    pub bytes: usize,
+    pub manifest: String,
+}
+
+struct WasmJitRuntime {
+    bridge: HostBridge,
+    oracle: CostOracle,
+    mode: JitMode,
+    slots: Vec<SlotRecord>,
+    clock_hand: usize,
+    fns: HashMap<BcKey, FnRecord>,
+    stats: RuntimeStats,
+}
+
+impl WasmJitRuntime {
+    fn new() -> Self {
+        Self {
+            bridge: NOOP_BRIDGE,
+            oracle: CostOracle::default(),
+            mode: JitMode::Auto,
+            slots: (0..SLOT_COUNT).map(|_| SlotRecord::empty()).collect(),
+            clock_hand: 0,
+            fns: HashMap::new(),
+            stats: RuntimeStats::default(),
+        }
+    }
+
+    fn caps(&mut self) -> u32 {
+        let c = (self.bridge.caps)();
+        self.stats.caps = c;
+        c
+    }
+
+    fn available(&mut self) -> bool {
+        (self.caps() & CAP_AVAILABLE) != 0
+    }
+
+    /// Allocate a stub slot using a clock (second-chance) eviction sweep.
+    fn alloc_slot(&mut self) -> usize {
+        for _ in 0..(SLOT_COUNT * 2) {
+            let idx = self.clock_hand;
+            self.clock_hand = (self.clock_hand + 1) % SLOT_COUNT;
+            if !self.slots[idx].in_use {
+                return idx;
+            }
+            if self.slots[idx].ref_bit {
+                self.slots[idx].ref_bit = false;
+            } else {
+                self.evict_slot(idx);
+                return idx;
+            }
+        }
+        let idx = self.clock_hand;
+        self.evict_slot(idx);
+        idx
+    }
+
+    fn evict_slot(&mut self, slot: usize) {
+        if !self.slots[slot].in_use {
+            return;
+        }
+        let owners = std::mem::take(&mut self.slots[slot].owners);
+        for key in owners {
+            if let Some(rec) = self.fns.get_mut(&key) {
+                if rec.binding.as_ref().is_some_and(|b| b.slot == slot) {
+                    rec.binding = None;
+                }
+            }
+        }
+        (self.bridge.free)(slot_table_index(slot));
+        self.slots[slot] = SlotRecord::empty();
+        self.stats.active_slots = self.stats.active_slots.saturating_sub(1);
+        self.stats.evictions = self.stats.evictions.saturating_add(1);
+    }
+
+    fn free_all_slots(&mut self) {
+        for idx in 0..SLOT_COUNT {
+            if self.slots[idx].in_use {
+                (self.bridge.free)(slot_table_index(idx));
+                self.slots[idx] = SlotRecord::empty();
+            }
+        }
+        self.fns.clear();
+        self.stats.active_slots = 0;
+    }
+
+    fn retire_bytecode(&mut self, ptr: usize) {
+        let mut drop_keys = Vec::new();
+        for (&k, rec) in &self.fns {
+            if k.0 == ptr {
+                drop_keys.push((k, rec.binding.as_ref().map(|b| b.slot)));
+            }
+        }
+        for (k, slot_opt) in drop_keys {
+            self.fns.remove(&k);
+            if let Some(slot) = slot_opt {
+                if self.slots[slot].in_use {
+                    self.slots[slot].owners.retain(|o| *o != k);
+                    if self.slots[slot].owners.is_empty() {
+                        self.evict_slot(slot);
+                    }
+                }
+            }
+        }
+    }
+
+    fn install_bundle(
+        &mut self,
+        bundle: &WasmBundle,
+        owners: Vec<BcKey>,
+    ) -> Result<(usize, u32), String> {
+        if !self.available() {
+            return Err("host JIT unavailable (caps == 0)".into());
+        }
+        let slot = self.alloc_slot();
+        let table_idx = slot_table_index(slot);
+        let rc = (self.bridge.compile)(
+            bundle.bytes.as_ptr(),
+            bundle.bytes.len(),
+            table_idx,
+            FLAG_WARM,
+        );
+        if rc != 0 {
+            self.stats.compile_failures = self.stats.compile_failures.saturating_add(1);
+            return Err(format!("host jit_compile failed (rc={rc})"));
+        }
+        self.slots[slot] = SlotRecord {
+            in_use: true,
+            ref_bit: true,
+            kind: bundle.kind,
+            name: bundle.name.clone(),
+            bytes_len: bundle.bytes.len(),
+            owners,
+        };
+        self.stats.active_slots += 1;
+        self.stats.total_bytes = self
+            .stats
+            .total_bytes
+            .saturating_add(bundle.bytes.len() as u64);
+        match bundle.kind {
+            UnitKind::Fn => self.stats.compiled_fns += 1,
+            UnitKind::Module => self.stats.compiled_modules += 1,
+            UnitKind::App => self.stats.compiled_apps += 1,
+        }
+        Ok((slot, table_idx))
+    }
+}
+
+thread_local! {
+    static RUNTIME: RefCell<WasmJitRuntime> = RefCell::new(WasmJitRuntime::new());
+}
+
+/// Register the host JIT bridge (`rtcl-wasm` JS host or `rtcl-wasi` WASI host)
+/// and install the Wasm-only `rtcl-vm` proc-body / retire / teardown hooks.
+///
+/// On non-Wasm native builds, `rtcl-vm` ignores proc-body hook registration so
+/// native embeds remain strictly on the interpreter failsafe path.
+pub fn install(bridge: HostBridge) {
+    RUNTIME.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        rt.bridge = bridge;
+        let _ = rt.caps();
+    });
+    rtcl_vm::interp::set_proc_body_executor(Some(exec_proc_body));
+    rtcl_vm::interp::set_bytecode_retire_hook(Some(retire_bytecode));
+    rtcl_vm::interp::set_interp_teardown_hook(Some(teardown_interp));
+}
+
+/// Update routing mode (`Auto`, `ForceInterpret`, `ForceWasm`).
+pub fn set_mode(mode: JitMode) {
+    RUNTIME.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        rt.mode = mode;
+        rt.stats.mode = mode;
+    });
+}
+
+/// Read current routing mode.
+pub fn mode() -> JitMode {
+    RUNTIME.with(|rt| rt.borrow().mode)
+}
+
+/// Read aggregate runtime JIT statistics.
+pub fn stats() -> RuntimeStats {
+    RUNTIME.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        let _ = rt.caps();
+        rt.stats.clone()
+    })
+}
+
+fn retire_bytecode(code: *const ByteCode) {
+    RUNTIME.with(|rt| rt.borrow_mut().retire_bytecode(code as usize));
+}
+
+fn teardown_interp(_interp: *mut Interp) {
+    RUNTIME.with(|rt| rt.borrow_mut().free_all_slots());
+}
+
+fn emit_config_for_wasm_host() -> EmitConfig {
+    EmitConfig {
+        mem_base: wasm_abi::jit_mem_base(),
+        import_memory: true,
+        ..EmitConfig::default()
+    }
+}
+
+fn namespace_of(proc_name: &str) -> Option<String> {
+    let trimmed = proc_name.trim_start_matches("::");
+    let pos = trimmed.rfind("::")?;
+    Some(format!("::{}", &trimmed[..pos]))
+}
+
+// ── Proc-body execution hook (dual-version CostOracle routing) ──────────────
+
+fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core::Result<Value>> {
+    // 1. Epoch & reentrancy sanity check.
+    if code.epoch != interp.tier1_epoch() {
+        return None;
+    }
+
+    let key: BcKey = (Rc::as_ptr(code) as usize, code.epoch, code.serial);
+
+    // 2. Consult CostOracle & decide whether to compile and/or run Wasm vs Interp.
+    enum Action {
+        RunInterp,
+        RunWasm {
+            slot: usize,
+            entry_idx: i32,
+            unfused: Rc<ByteCode>,
+            fails: Rc<Vec<crate::ir::FailInfo>>,
+        },
+        TryCompileThenMaybeRun {
+            proc_name: Option<String>,
+            ns: Option<String>,
+        },
+    }
+
+    let action = RUNTIME.with(|rt_cell| {
+        let mut rt = rt_cell.borrow_mut();
+        let caps = rt.caps();
+        if (caps & CAP_AVAILABLE) == 0 || rt.mode == JitMode::ForceInterpret {
+            if let Some(rec) = rt.fns.get_mut(&key) {
+                rec.profile.record_interp();
+            }
+            rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
+            return Action::RunInterp;
+        }
+        let eager = (caps & CAP_EAGER) != 0;
+
+        if !rt.fns.contains_key(&key) {
+            let pname = interp.jit_proc_name_of(code);
+            let ns = pname.as_deref().and_then(namespace_of);
+            let features = FnFeatures::analyze(code, pname.as_deref(), &[], true, None);
+            rt.fns.insert(
+                key,
+                FnRecord {
+                    name: pname,
+                    namespace: ns,
+                    features,
+                    profile: RuntimeProfile::default(),
+                    binding: None,
+                    rejected: false,
+                },
+            );
+        }
+
+        let mode = rt.mode;
+        let oracle = rt.oracle;
+        let rec = rt.fns.get_mut(&key).unwrap();
+        if rec.rejected {
+            rec.profile.record_interp();
+            rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
+            return Action::RunInterp;
+        }
+
+        let has_wasm = rec.binding.is_some();
+        let est = oracle.evaluate(&rec.features, &rec.profile, has_wasm, mode, eager);
+
+        if est.should_compile && !has_wasm {
+            return Action::TryCompileThenMaybeRun {
+                proc_name: rec.name.clone(),
+                ns: rec.namespace.clone(),
+            };
+        }
+
+        match est.recommended_tier {
+            ExecTier::CallWasm => {
+                if let Some(b) = &rec.binding {
+                    let slot = b.slot;
+                    let entry_idx = b.entry_idx;
+                    let unfused = Rc::clone(&b.unfused);
+                    let fails = Rc::clone(&b.fails);
+                    rt.slots[slot].ref_bit = true;
+                    Action::RunWasm {
+                        slot,
+                        entry_idx,
+                        unfused,
+                        fails,
+                    }
+                } else {
+                    rec.profile.record_interp();
+                    rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
+                    Action::RunInterp
+                }
+            }
+            ExecTier::Interpret => {
+                rec.profile.record_interp();
+                rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
+                Action::RunInterp
+            }
+        }
+    });
+
+    // 3. Perform synchronous compilation if CostOracle triggered tier-up.
+    let run_target = match action {
+        Action::RunInterp => return None,
+        Action::RunWasm {
+            slot,
+            entry_idx,
+            unfused,
+            fails,
+        } => (slot, entry_idx, unfused, fails),
+        Action::TryCompileThenMaybeRun { proc_name, ns } => {
+            // Check namespace-to-Module promotion (unkernel region growth analog).
+            let promoted = if let Some(ref ns_name) = ns {
+                let should_promote = RUNTIME.with(|rt_cell| {
+                    let rt = rt_cell.borrow();
+                    let hot_in_ns = rt
+                        .fns
+                        .values()
+                        .filter(|r| r.namespace.as_deref() == Some(ns_name.as_str()) && r.profile.calls >= 1)
+                        .count();
+                    let edges: usize = rt
+                        .fns
+                        .values()
+                        .filter(|r| r.namespace.as_deref() == Some(ns_name.as_str()))
+                        .map(|r| r.features.call_ops as usize)
+                        .sum();
+                    rt.oracle.should_promote_module(hot_in_ns, edges)
+                });
+                if should_promote {
+                    compile_module_in_interp(interp, ns_name).is_ok()
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if !promoted {
+                let pname = proc_name.as_deref().unwrap_or("anon");
+                let cfg = emit_config_for_wasm_host();
+                match bundle::compile_fn(pname, code, &cfg) {
+                    Ok(mut b) => {
+                        let entry = b.entries.remove(0);
+                        let install_res = RUNTIME.with(|rt_cell| {
+                            let mut rt = rt_cell.borrow_mut();
+                            let (slot, _) = rt.install_bundle(&b, vec![key])?;
+                            if let Some(rec) = rt.fns.get_mut(&key) {
+                                rec.features.wasm_bytes = b.bytes.len() as u32;
+                                rec.features.fast_eligible = entry.fast.is_some();
+                                rec.binding = Some(CompiledBinding {
+                                    slot,
+                                    entry_idx: entry.id as i32,
+                                    unit_kind: UnitKind::Fn,
+                                    unfused: Rc::new(entry.unfused),
+                                    fails: Rc::new(entry.l2.fails),
+                                });
+                            }
+                            Ok::<(), String>(())
+                        });
+                        if install_res.is_err() {
+                            RUNTIME.with(|rt_cell| {
+                                let mut rt = rt_cell.borrow_mut();
+                                if let Some(rec) = rt.fns.get_mut(&key) {
+                                    rec.rejected = true;
+                                    rec.profile.record_interp();
+                                }
+                                rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
+                            });
+                            return None;
+                        }
+                    }
+                    Err(_) => {
+                        RUNTIME.with(|rt_cell| {
+                            let mut rt = rt_cell.borrow_mut();
+                            if let Some(rec) = rt.fns.get_mut(&key) {
+                                rec.rejected = true;
+                                rec.profile.record_interp();
+                            }
+                            rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
+                        });
+                        return None;
+                    }
+                }
+            }
+
+            // Re-fetch newly installed binding (either Fn or promoted Module).
+            let binding = RUNTIME.with(|rt_cell| {
+                let mut rt = rt_cell.borrow_mut();
+                if let Some(rec) = rt.fns.get(&key) {
+                    if let Some(b) = &rec.binding {
+                        let slot = b.slot;
+                        let entry_idx = b.entry_idx;
+                        let unfused = Rc::clone(&b.unfused);
+                        let fails = Rc::clone(&b.fails);
+                        rt.slots[slot].ref_bit = true;
+                        return Some((slot, entry_idx, unfused, fails));
+                    }
+                }
+                rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
+                None
+            });
+            match binding {
+                Some(t) => t,
+                None => return None,
+            }
+        }
+    };
+
+    // 4. Execute via direct Wasm `call_indirect` with RAII session stack.
+    let (slot, entry_idx, unfused, fails) = run_target;
+    let session = WasmSession::new(
+        interp as *mut Interp,
+        &unfused,
+        (*fails).clone(),
+        abi::REFUEL_CHUNK,
+    );
+    let guard = SessionGuard::push(session);
+    let rc = call_slot(slot, entry_idx);
+    let outcome = guard.finish();
+
+    // 5. Unpatched stub (<0) or stale epoch → safe failsafe fallback to interpreter.
+    if rc < 0 || rc == code::STALE {
+        RUNTIME.with(|rt_cell| {
+            let mut rt = rt_cell.borrow_mut();
+            if let Some(rec) = rt.fns.get_mut(&key) {
+                rec.profile.record_interp();
+            }
+            rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
+        });
+        return None;
+    }
+
+    // 6. Feed live runtime telemetry back into CostOracle (demote on guard storm).
+    RUNTIME.with(|rt_cell| {
+        let mut rt = rt_cell.borrow_mut();
+        rt.stats.wasm_calls = rt.stats.wasm_calls.saturating_add(1);
+        let mode = rt.mode;
+        let oracle = rt.oracle;
+        let mut demoted = false;
+        if let Some(rec) = rt.fns.get_mut(&key) {
+            rec.profile.record_wasm(
+                outcome.guard_fallbacks,
+                outcome.host_bounces,
+                outcome.backedges,
+            );
+            if mode == JitMode::Auto && outcome.guard_fallbacks > 0 {
+                let est = oracle.evaluate(&rec.features, &rec.profile, true, mode, false);
+                if est.recommended_tier == ExecTier::Interpret {
+                    rec.profile.record_demotion(oracle.weights.demote_cooldown);
+                    demoted = true;
+                }
+            }
+        }
+        if demoted {
+            rt.stats.demotions = rt.stats.demotions.saturating_add(1);
+        }
+    });
+
+    // 7. Decode Tcl return code back to `rtcl_core::Result<Value>`.
+    Some(decode_outcome(rc, outcome))
+}
+
+fn decode_outcome(rc: i32, outcome: wasm_abi::SessionOutcome) -> rtcl_core::Result<Value> {
+    match rc {
+        code::OK => Ok(outcome.result.unwrap_or_else(Value::empty)),
+        code::RETURN => Ok(outcome.result.unwrap_or_else(Value::empty)),
+        code::BREAK => Err(outcome.pending.unwrap_or_else(Error::brk)),
+        code::CONTINUE => Err(outcome.pending.unwrap_or_else(Error::cont)),
+        code::EXIT => Err(outcome
+            .pending
+            .unwrap_or_else(|| Error::exit(outcome.pending_exit))),
+        _ => Err(outcome
+            .pending
+            .unwrap_or_else(|| Error::Msg("jit execution error".into()))),
+    }
+}
+
+// ── Explicit `fn | module | app` compilation & introspection APIs ───────────
+
+/// Explicitly compile a single named Tcl `proc` into an independent `.wasm`
+/// module and bind it into the guest slot pool (if host JIT is available).
+pub fn compile_fn_in_interp(interp: &mut Interp, name: &str) -> Result<CompileSummary, String> {
+    let code = interp
+        .jit_proc_code(name)
+        .ok_or_else(|| format!("proc '{name}' not found or not JIT-eligible"))?;
+    let key: BcKey = (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
+    let cfg = emit_config_for_wasm_host();
+    let mut b = bundle::compile_fn(name, &code, &cfg).map_err(|e| e.to_string())?;
+    let entry = b.entries.remove(0);
+
+    let (slot, table_idx) = RUNTIME.with(|rt_cell| {
+        let mut rt = rt_cell.borrow_mut();
+        if rt.available() {
+            let (s, tidx) = rt.install_bundle(&b, vec![key])?;
+            bind_compiled_entry(&mut rt, key, name, &code, s, entry, UnitKind::Fn, b.bytes.len());
+            Ok::<_, String>((Some(s), Some(tidx)))
+        } else {
+            Ok((None, None))
+        }
+    })?;
+
+    Ok(CompileSummary {
+        kind: UnitKind::Fn,
+        name: name.to_string(),
+        slot,
+        table_idx,
+        compiled_entries: 1,
+        skipped_entries: b.skipped.len(),
+        bytes: b.bytes.len(),
+        manifest: b.manifest,
+    })
+}
+
+/// Explicitly compile all eligible procs in a Tcl namespace into **one**
+/// independent `Module` `.wasm` binary and bind every member proc to its
+/// entry inside that shared slot.
+pub fn compile_module_in_interp(
+    interp: &mut Interp,
+    namespace: &str,
+) -> Result<CompileSummary, String> {
+    let procs = interp.jit_namespace_procs(namespace);
+    if procs.is_empty() {
+        return Err(format!("namespace '{namespace}' has no compilable procs"));
+    }
+    let members: Vec<BundleMember> = procs
+        .iter()
+        .map(|(n, bc)| BundleMember {
+            name: n.clone(),
+            code: (**bc).clone(),
+        })
+        .collect();
+    let cfg = emit_config_for_wasm_host();
+    let b = bundle::compile_module(namespace, &members, &cfg).map_err(|e| e.to_string())?;
+
+    let code_by_name: HashMap<&str, &Rc<ByteCode>> =
+        procs.iter().map(|(n, bc)| (n.as_str(), bc)).collect();
+    let owners: Vec<BcKey> = b
+        .entries
+        .iter()
+        .filter_map(|e| {
+            code_by_name
+                .get(e.name.as_str())
+                .map(|bc| (Rc::as_ptr(bc) as usize, bc.epoch, bc.serial))
+        })
+        .collect();
+
+    let compiled_entries = b.entries.len();
+    let skipped_entries = b.skipped.len();
+    let bytes_len = b.bytes.len();
+    let manifest = b.manifest.clone();
+
+    let (slot, table_idx) = RUNTIME.with(|rt_cell| {
+        let mut rt = rt_cell.borrow_mut();
+        if rt.available() {
+            let (s, tidx) = rt.install_bundle(&b, owners)?;
+            for entry in b.entries {
+                if let Some(bc) = code_by_name.get(entry.name.as_str()) {
+                    let key = (Rc::as_ptr(bc) as usize, bc.epoch, bc.serial);
+                    let ename = entry.name.clone();
+                    bind_compiled_entry(&mut rt, key, &ename, bc, s, entry, UnitKind::Module, bytes_len);
+                }
+            }
+            Ok::<_, String>((Some(s), Some(tidx)))
+        } else {
+            Ok((None, None))
+        }
+    })?;
+
+    Ok(CompileSummary {
+        kind: UnitKind::Module,
+        name: namespace.to_string(),
+        slot,
+        table_idx,
+        compiled_entries,
+        skipped_entries,
+        bytes: bytes_len,
+        manifest,
+    })
+}
+
+/// Explicitly compile a complete Tcl application script (top-level + static
+/// procs) into **one** independent `App` `.wasm` module and execute its
+/// top-level entry directly on the Wasm slot (or fall back to `interp.eval`
+/// when host JIT is unavailable).
+pub fn compile_and_run_app(
+    interp: &mut Interp,
+    app_name: &str,
+    script: &str,
+) -> Result<(CompileSummary, Value), String> {
+    let unit = ScriptUnit::parse(script).map_err(|e| format!("parse: {e:?}"))?;
+    let top_bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands, false).unfused();
+    let members = extract_static_procs(script, "")?;
+    let cfg = emit_config_for_wasm_host();
+    let b = bundle::compile_app(app_name, &top_bc, &members, &cfg).map_err(|e| e.to_string())?;
+
+    let compiled_entries = b.entries.len();
+    let skipped_entries = b.skipped.len();
+    let bytes_len = b.bytes.len();
+    let manifest = b.manifest.clone();
+    let (top_unfused, top_l2) = match b.top {
+        Some((ref u, ref l2, _)) => (u.clone(), l2.fails.clone()),
+        None => return Err("app has no top-level unit".into()),
+    };
+
+    let installed = RUNTIME.with(|rt_cell| {
+        let mut rt = rt_cell.borrow_mut();
+        if rt.available() {
+            rt.install_bundle(&b, Vec::new()).map(Some)
+        } else {
+            Ok(None)
+        }
+    })?;
+
+    let val = if let Some((slot, _tidx)) = installed {
+        let session = WasmSession::new(
+            interp as *mut Interp,
+            &top_unfused,
+            top_l2,
+            abi::REFUEL_CHUNK,
+        );
+        let guard = SessionGuard::push(session);
+        let rc = call_slot(slot, -1); // -1 = top-level App entry
+        let outcome = guard.finish();
+        if rc < 0 || rc == code::STALE {
+            interp.eval(script).map_err(|e| e.to_string())?
+        } else {
+            RUNTIME.with(|rt_cell| {
+                rt_cell.borrow_mut().stats.wasm_calls += 1;
+            });
+            decode_outcome(rc, outcome).map_err(|e| e.to_string())?
+        }
+    } else {
+        interp.eval(script).map_err(|e| e.to_string())?
+    };
+
+    Ok((
+        CompileSummary {
+            kind: UnitKind::App,
+            name: app_name.to_string(),
+            slot: installed.map(|(s, _)| s),
+            table_idx: installed.map(|(_, t)| t),
+            compiled_entries,
+            skipped_entries,
+            bytes: bytes_len,
+            manifest,
+        },
+        val,
+    ))
+}
+
+/// Inspect the cost model's current analysis & runtime profile for a named proc.
+pub fn cost_report_for_proc(interp: &mut Interp, name: &str) -> Result<String, String> {
+    let code = interp
+        .jit_proc_code(name)
+        .ok_or_else(|| format!("proc '{name}' not found"))?;
+    let key: BcKey = (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
+
+    let (est, prof, compiled, unit_kind) = RUNTIME.with(|rt_cell| {
+        let rt = rt_cell.borrow();
+        let eager = (rt.stats.caps & CAP_EAGER) != 0;
+        if let Some(rec) = rt.fns.get(&key) {
+            let has_wasm = rec.binding.is_some();
+            let est = rt
+                .oracle
+                .evaluate(&rec.features, &rec.profile, has_wasm, rt.mode, eager);
+            let uk = rec
+                .binding
+                .as_ref()
+                .map(|b| b.unit_kind.as_str())
+                .unwrap_or("none");
+            (est, rec.profile.clone(), has_wasm, uk)
+        } else {
+            let feat = FnFeatures::analyze(&code, Some(name), &[], true, None);
+            let prof = RuntimeProfile::default();
+            let est = rt.oracle.evaluate(&feat, &prof, false, rt.mode, eager);
+            (est, prof, false, "none")
+        }
+    });
+
+    let tier = match est.recommended_tier {
+        ExecTier::CallWasm => "wasm",
+        ExecTier::Interpret => "interp",
+    };
+    Ok(format!(
+        "proc {} interp_cost {} wasm_cost {} compile_cost {} saving {} break_even {} \
+         tier {} should_compile {} reason {} compiled {} unit {} calls {} wasm_calls {} \
+         interp_calls {} guard_fallbacks {} demotions {}",
+        name,
+        est.interp_cost,
+        est.wasm_cost,
+        est.compile_cost,
+        est.saving_per_call,
+        est.break_even_calls,
+        tier,
+        if est.should_compile { 1 } else { 0 },
+        est.reason,
+        if compiled { 1 } else { 0 },
+        unit_kind,
+        prof.calls,
+        prof.wasm_calls,
+        prof.interp_calls,
+        prof.guard_fallbacks,
+        prof.demotions,
+    ))
+}
+
+fn bind_compiled_entry(
+    rt: &mut WasmJitRuntime,
+    key: BcKey,
+    name: &str,
+    _bc: &Rc<ByteCode>,
+    slot: usize,
+    entry: CompiledEntry,
+    unit_kind: UnitKind,
+    bytes_len: usize,
+) {
+    let binding = CompiledBinding {
+        slot,
+        entry_idx: entry.id as i32,
+        unit_kind,
+        unfused: Rc::new(entry.unfused),
+        fails: Rc::new(entry.l2.fails),
+    };
+    let ns = namespace_of(name);
+    let mut features = entry.features;
+    features.wasm_bytes = bytes_len as u32;
+    if let Some(rec) = rt.fns.get_mut(&key) {
+        rec.features = features;
+        rec.binding = Some(binding);
+        rec.rejected = false;
+    } else {
+        rt.fns.insert(
+            key,
+            FnRecord {
+                name: Some(name.to_string()),
+                namespace: ns,
+                features,
+                profile: RuntimeProfile::default(),
+                binding: Some(binding),
+                rejected: false,
+            },
+        );
+    }
+}
+
+fn extract_static_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMember>, String> {
+    let unit = ScriptUnit::parse(script).map_err(|e| format!("parse: {e:?}"))?;
+    let mut out = Vec::new();
+    for cmd in &unit.commands {
+        let Some(Word::Literal(head)) = cmd.words.first() else {
+            continue;
+        };
+        if head == "proc" && cmd.words.len() >= 4 {
+            let (Some(Word::Literal(raw_name)), Some(Word::Literal(param_src)), Some(Word::Literal(body_src))) =
+                (cmd.words.get(1), cmd.words.get(2), cmd.words.get(cmd.words.len() - 1))
+            else {
+                continue;
+            };
+            let fq = if raw_name.starts_with("::") || ns_prefix.is_empty() {
+                raw_name.clone()
+            } else {
+                format!(
+                    "::{}::{}",
+                    ns_prefix.trim_matches(':'),
+                    raw_name.trim_start_matches(':')
+                )
+            };
+            let params: Vec<&str> = param_src.split_whitespace().collect();
+            let body_unit = ScriptUnit::parse(body_src).map_err(|e| format!("parse {fq}: {e:?}"))?;
+            let bc = Compiler::compile_unit_locals(
+                Rc::clone(&body_unit.source),
+                &body_unit.commands,
+                &params,
+            )
+            .unfused();
+            out.push(BundleMember { name: fq, code: bc });
+        } else if head == "namespace" && cmd.words.len() >= 4 {
+            if let (
+                Some(Word::Literal(sub)),
+                Some(Word::Literal(ns)),
+                Some(Word::Literal(body_src)),
+            ) = (cmd.words.get(1), cmd.words.get(2), cmd.words.get(3))
+            {
+                if sub == "eval" {
+                    let child = if ns.starts_with("::") || ns_prefix.is_empty() {
+                        ns.clone()
+                    } else {
+                        format!("::{}::{}", ns_prefix.trim_matches(':'), ns.trim_matches(':'))
+                    };
+                    out.extend(extract_static_procs(body_src, &child)?);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+// ── Tcl `::rtcl::jit` introspection & explicit compile command ──────────────
+
+/// Register the `::rtcl::jit` Tcl command on `interp` (Wasm JIT builds).
+///
+/// Subcommands:
+/// - `::rtcl::jit compile fn <procName>`
+/// - `::rtcl::jit compile module <namespace>`
+/// - `::rtcl::jit compile app <script> ?name?`
+/// - `::rtcl::jit cost <procName>`
+/// - `::rtcl::jit stats`
+/// - `::rtcl::jit mode ?auto|interp|wasm?`
+pub fn register_jit_command(interp: &mut Interp) {
+    interp.register_command("::rtcl::jit", cmd_rtcl_jit);
+}
+
+fn cmd_rtcl_jit(interp: &mut Interp, args: &[Value]) -> rtcl_core::Result<Value> {
+    let sub = args.get(1).map(|v| v.as_str()).unwrap_or("");
+    match sub {
+        "compile" => {
+            let kind = args.get(2).map(|v| v.as_str()).unwrap_or("");
+            let target = args.get(3).map(|v| v.as_str()).unwrap_or("");
+            if target.is_empty() {
+                return Err(Error::Msg(
+                    "usage: ::rtcl::jit compile fn|module|app <target>".into(),
+                ));
+            }
+            match kind {
+                "fn" => {
+                    let sum = compile_fn_in_interp(interp, target).map_err(Error::Msg)?;
+                    Ok(Value::from_str(&format!(
+                        "unit fn name {} bytes {} entries {} slot {}",
+                        sum.name,
+                        sum.bytes,
+                        sum.compiled_entries,
+                        sum.slot.map(|s| s as i64).unwrap_or(-1),
+                    )))
+                }
+                "module" => {
+                    let sum = compile_module_in_interp(interp, target).map_err(Error::Msg)?;
+                    Ok(Value::from_str(&format!(
+                        "unit module name {} bytes {} entries {} skipped {} slot {}",
+                        sum.name,
+                        sum.bytes,
+                        sum.compiled_entries,
+                        sum.skipped_entries,
+                        sum.slot.map(|s| s as i64).unwrap_or(-1),
+                    )))
+                }
+                "app" => {
+                    let app_name = args.get(4).map(|v| v.as_str()).unwrap_or("app");
+                    let (_sum, val) =
+                        compile_and_run_app(interp, app_name, target).map_err(Error::Msg)?;
+                    Ok(val)
+                }
+                _ => Err(Error::Msg(format!(
+                    "unknown compile unit '{kind}': expected fn, module, or app"
+                ))),
+            }
+        }
+        "cost" => {
+            let target = args.get(2).map(|v| v.as_str()).unwrap_or("");
+            if target.is_empty() {
+                return Err(Error::Msg("usage: ::rtcl::jit cost <procName>".into()));
+            }
+            let report = cost_report_for_proc(interp, target).map_err(Error::Msg)?;
+            Ok(Value::from_str(&report))
+        }
+        "stats" => {
+            let st = stats();
+            let mode_s = match st.mode {
+                JitMode::Auto => "auto",
+                JitMode::ForceInterpret => "interp",
+                JitMode::ForceWasm => "wasm",
+            };
+            Ok(Value::from_str(&format!(
+                "available {} caps {} mode {} compiled_fns {} compiled_modules {} \
+                 compiled_apps {} compile_failures {} active_slots {} evictions {} \
+                 wasm_calls {} interp_calls {} demotions {} total_bytes {}",
+                if (st.caps & CAP_AVAILABLE) != 0 { 1 } else { 0 },
+                st.caps,
+                mode_s,
+                st.compiled_fns,
+                st.compiled_modules,
+                st.compiled_apps,
+                st.compile_failures,
+                st.active_slots,
+                st.evictions,
+                st.wasm_calls,
+                st.interp_calls,
+                st.demotions,
+                st.total_bytes,
+            )))
+        }
+        "mode" => {
+            if let Some(m) = args.get(2) {
+                match m.as_str() {
+                    "auto" => set_mode(JitMode::Auto),
+                    "interp" => set_mode(JitMode::ForceInterpret),
+                    "wasm" => set_mode(JitMode::ForceWasm),
+                    other => {
+                        return Err(Error::Msg(format!(
+                            "unknown jit mode '{other}': expected auto, interp, or wasm"
+                        )));
+                    }
+                }
+            }
+            let cur = match mode() {
+                JitMode::Auto => "auto",
+                JitMode::ForceInterpret => "interp",
+                JitMode::ForceWasm => "wasm",
+            };
+            Ok(Value::from_str(cur))
+        }
+        _ => Err(Error::Msg(
+            "usage: ::rtcl::jit compile|cost|stats|mode ...".into(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stub_pool_entries_are_distinct_and_return_sentinels() {
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..SLOT_COUNT {
+            let r = call_slot(i, 0);
+            assert_eq!(r, STUB_SENTINEL_BASE - i as i32);
+            seen.insert(STUB_POOL[i] as usize);
+        }
+        assert_eq!(seen.len(), SLOT_COUNT, "every stub slot must be distinct");
+    }
+
+    #[test]
+    fn noop_bridge_reports_unavailable_and_fails_safe() {
+        let st = stats();
+        assert_eq!(st.caps & CAP_AVAILABLE, 0);
+    }
+}

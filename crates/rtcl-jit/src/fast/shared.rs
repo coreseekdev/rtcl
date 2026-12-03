@@ -83,13 +83,13 @@ impl FastShared {
     /// （oo_bench2 画像 2.25% cycles）；环境进程内不变 → 一次读缓存。
     pub(crate) fn ft_trace_on() -> bool {
         static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *V.get_or_init(|| std::env::var_os("JIT_FT").is_some())
+        *V.get_or_init(|| crate::env_enabled("JIT_FT"))
     }
 
     /// JIT_VM_TRACE 诊断开关（take_fail 跟踪）——同上一次读缓存。
     pub(crate) fn vm_trace_on() -> bool {
         static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *V.get_or_init(|| std::env::var_os("JIT_VM_TRACE").is_some())
+        *V.get_or_init(|| crate::env_enabled("JIT_VM_TRACE"))
     }
 
     /// execute_fast 入口态重置（防御性——下次入口也重置）。

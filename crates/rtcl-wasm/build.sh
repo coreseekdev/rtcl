@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build rtcl-wasm for the web: cargo -> wasm32 + wasm-bindgen JS bindings.
-# Usage: ./build.sh [--dev] [--size] [--core]
+# Usage: ./build.sh [--dev] [--size] [--core] [--jit]
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -8,12 +8,14 @@ PROFILE=release
 FLAGS=(--release)
 SIZE_TRACK=0
 CORE_TRACK=0
+JIT_TRACK=0
 for arg in "$@"; do
     case "$arg" in
         --dev) PROFILE=debug; FLAGS=() ;;
         --size) SIZE_TRACK=1 ;;
         --core) CORE_TRACK=1 ;;
-        *) echo "usage: $0 [--dev] [--size] [--core]" >&2; exit 2 ;;
+        --jit) JIT_TRACK=1 ;;
+        *) echo "usage: $0 [--dev] [--size] [--core] [--jit]" >&2; exit 2 ;;
     esac
 done
 if [[ $SIZE_TRACK == 1 && "$PROFILE" != release ]]; then
@@ -21,7 +23,12 @@ if [[ $SIZE_TRACK == 1 && "$PROFILE" != release ]]; then
     exit 2
 fi
 
-cargo build -p rtcl-wasm --target wasm32-unknown-unknown "${FLAGS[@]}"
+CARGO_EXTRA=()
+if [[ $JIT_TRACK == 1 ]]; then
+    CARGO_EXTRA+=(--features jit)
+fi
+
+cargo build -p rtcl-wasm --target wasm32-unknown-unknown "${FLAGS[@]}" "${CARGO_EXTRA[@]}"
 
 rm -rf pkg
 wasm-bindgen --target web \

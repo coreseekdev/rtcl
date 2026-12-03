@@ -29,11 +29,11 @@ js-sys = "0.3"
 rtcl-vm = { path = "../rtcl-vm", default-features = false }
 # json 外置：wasm 构建不含（页面经 register_module 注入 JS jsonmod，
 # 见 www/dynmod-test.html J 区段）；native 默认含（rtcl_std）。
-# wasm32 JIT 接线（⑧ 重入哨兵已就位）：wasmi 是纯 Rust——在
-# wasm32 里跑 wasm（解释器套解释器，比 JS WebAssembly API 路径慢
-# 但零 JS 侧代码，全量复用池/协议/错误帧）。默认关——wasm32 包体
-# 敏感，嵌入方按需开。
-rtcl-jit = { path = "../rtcl-jit", optional = true, features = ["jit-exec"] }
+# Unkernel-style Wasm-in-Wasm JIT (feature `jit`): emits independent `.wasm`
+# modules (fn | module | app) and runs them natively on the host engine
+# (V8 / JSC / SpiderMonkey) via pre-allocated `__indirect_function_table`
+# stub slots + 3-function `RtclJitHost` bridge. Zero wasmi/wasmtime bloat.
+rtcl-jit = { path = "../rtcl-jit", optional = true, default-features = false, features = ["wasm-host"] }
 
 [features]
 # std 默认轨（wasm dispatcher 全量面；默认构建行为不变）。

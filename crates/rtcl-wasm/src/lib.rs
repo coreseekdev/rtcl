@@ -48,11 +48,16 @@ impl RtclHandle {
         handle.interp.set_host_instance_id(handle.id);
         handle.interp.register_command("_js_dispatch", js_command::js_dispatch_cmd);
         handle.interp.set_clock(Box::new(clock::JsClock));
-        // wasm32 JIT 接线（feature `jit`）：进程级 proc-body 钩子——
-        // wasmi 在 wasm32 内执行编译体（池/协议与原生路径同源；⑧
-        // 重入哨兵在导出层拒绝 JIT 窗口内的 JS 重入）。
+        // Unkernel-style Wasm-in-Wasm JIT (feature `jit`, wasm targets only):
+        // registers the 3-import JS host bridge (`globalThis.__rtclJitHost`),
+        // direct `__indirect_function_table` stub pool, CostOracle routing,
+        // and the `::rtcl::jit` Tcl command. Falls back cleanly to the
+        // interpreter whenever no host JIT is attached (`caps == 0`).
         #[cfg(feature = "jit")]
-        rtcl_jit::proc_exec::install();
+        {
+            jit_abi::install_wasm_jit();
+            rtcl_jit::wasm_host::register_jit_command(&mut handle.interp);
+        }
         // ui/http/log/rules 词表层是 std 轨（网页 dispatcher 全量面）的
         // 加载面：三者都依赖 json（http.tcl 桥 opts、log.tcl 解码、
         // ui.tcl 序列化）与 open——Core Profile（core feature，json/file

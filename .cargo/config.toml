@@ -7,4 +7,14 @@ ar = "/home/nzinfo/android-sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-
 # empirically worst-case crash-wasm probe (`expr 100k parens`) touches 412.2KiB
 # (384KiB traps on that probe); 576KiB preserves 1.40x (>=1.34x) safety margin
 # while saving 448KiB on startup linear memory.
-rustflags = ["-C", "link-arg=-zstack-size=589824"]
+# --export-table exports `__indirect_function_table` so the host JIT bridge
+# (unkernel pattern) can patch pre-allocated stub slots directly via table.set.
+rustflags = ["-C", "link-arg=-zstack-size=589824", "-C", "link-arg=--export-table"]
+
+[target.wasm32-wasip1]
+# Export `__indirect_function_table` so WASI hosts offering `rtcl_jit_host`
+# can install compiled Wasm modules into pre-allocated stub slots.
+rustflags = ["-C", "link-arg=--export-table"]
+
+[target.wasm64-unknown-unknown]
+rustflags = ["-C", "link-arg=--export-table"]

@@ -1,0 +1,190 @@
+// End-to-end WASI Wasm-in-Wasm JIT test for rtcl-wasi (--features jit).
+// Exercises both:
+//   1. Bare WASI host failsafe (`jit_caps() == 0` -> pure interpreter), and
+//   2. WASI host with RtclJitHost (`rtcl_jit_host` 3-import contract -> direct
+//      __indirect_function_table Wasm-in-Wasm execution for fn / module / app).
+//
+// Run via:
+//   cargo build --release -p rtcl-wasi --features jit --target wasm32-wasip1
+//   node crates/rtcl-wasi/test-wasi-jit.mjs
+
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { WASI } from "node:wasi";
+import { RtclJitHost } from "../rtcl-wasm/www/jit-host.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const wasmPath = join(__dirname, "../../target/wasm32-wasip1/release/rtcl_wasi.wasm");
+
+let passed = 0;
+let failed = 0;
+
+function ok(cond, label, detail) {
+    if (cond) {
+        passed++;
+        console.log(`  ok  ${label}`);
+    } else {
+        failed++;
+        console.error(`FAIL  ${label}`);
+        if (detail !== undefined) console.error(`      ${detail}`);
+    }
+}
+
+function assertEq(actual, expected, label) {
+    ok(
+        actual === expected,
+        label,
+        `expected=${JSON.stringify(expected)} actual=${JSON.stringify(actual)}`,
+    );
+}
+
+function parseDict(str) {
+    const toks = String(str).trim().split(/\s+/);
+    const out = {};
+    for (let i = 0; i + 1 < toks.length; i += 2) out[toks[i]] = toks[i + 1];
+    return out;
+}
+
+async function instantiateWasi({ jitEnabled }) {
+    const bytes = readFileSync(wasmPath);
+    const mod = await WebAssembly.compile(bytes);
+    const wasi = new WASI({ version: "preview1" });
+    const jitHost = new RtclJitHost({
+        enabled: jitEnabled,
+        log: (m) => console.error(m),
+    });
+
+    // Minimal host stub for `host.host_call` / `host.host_read_result`.
+    let pending = new Uint8Array(0);
+    const hostImports = {
+        host_call: () => {
+            pending = new TextEncoder().encode("0");
+            return pending.length;
+        },
+        host_read_result: (outPtr, cap) => {
+            const mem = new Uint8Array(instance.exports.memory.buffer);
+            const n = Math.min(cap, pending.length);
+            mem.set(pending.subarray(0, n), outPtr);
+            return n;
+        },
+    };
+
+    const instance = await WebAssembly.instantiate(mod, {
+        wasi_snapshot_preview1: wasi.wasiImport,
+        host: hostImports,
+        rtcl_jit_host: jitHost.wasiImports(),
+    });
+    wasi.initialize(instance);
+    jitHost.attach(instance.exports, { registerGlobal: false });
+
+    const ex = instance.exports;
+    const abi = ex.rtcl_abi_version();
+    const handle = ex.rtcl_init(abi);
+    if (handle === 0) throw new Error("rtcl_init failed");
+
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    function evalTcl(script) {
+        const data = enc.encode(script);
+        const ptr = ex.rtcl_alloc(data.length);
+        new Uint8Array(ex.memory.buffer, ptr, data.length).set(data);
+        const status = ex.rtcl_eval(handle, ptr, data.length);
+        ex.rtcl_free(ptr, data.length);
+        if (status === 0) {
+            const n = ex.rtcl_result_len(handle);
+            const out = ex.rtcl_alloc(Math.max(n, 1));
+            const copied = ex.rtcl_result_copy(handle, out, n);
+            const s = dec.decode(new Uint8Array(ex.memory.buffer, out, copied));
+            ex.rtcl_free(out, Math.max(n, 1));
+            return s;
+        }
+        const n = ex.rtcl_error_len(handle);
+        const out = ex.rtcl_alloc(Math.max(n, 1));
+        const copied = ex.rtcl_error_copy(handle, out, n);
+        const err = dec.decode(new Uint8Array(ex.memory.buffer, out, copied));
+        ex.rtcl_free(out, Math.max(n, 1));
+        throw new Error(`Tcl error (${status}): ${err}`);
+    }
+
+    return { evalTcl, jitHost, exports: ex };
+}
+
+async function main() {
+    // 1. Failsafe mode: WASI host offers caps == 0 -> pure interpreter.
+    const safe = await instantiateWasi({ jitEnabled: false });
+    const stSafe = parseDict(safe.evalTcl("::rtcl::jit stats"));
+    assertEq(stSafe.available, "0", "WASI failsafe: available=0 when host declines JIT");
+    assertEq(
+        safe.evalTcl(`
+            proc sum_to {n} {
+                set s 0
+                for {set i 1} {$i <= $n} {incr i} { set s [expr {$s + $i}] }
+                return $s
+            }
+            sum_to 100
+        `),
+        "5050",
+        "WASI failsafe: interpreter executes proc cleanly",
+    );
+
+    // 2. WASI JIT-enabled mode: 3-import `rtcl_jit_host` + direct __indirect_function_table.
+    const jit = await instantiateWasi({ jitEnabled: true });
+    ok(
+        jit.exports.__indirect_function_table instanceof WebAssembly.Table,
+        "WASI exports __indirect_function_table",
+    );
+    const stJit = parseDict(jit.evalTcl("::rtcl::jit stats"));
+    assertEq(stJit.available, "1", "WASI JIT: available=1");
+
+    jit.evalTcl(`
+        proc sum_to {n} {
+            set s 0
+            for {set i 1} {$i <= $n} {incr i} { set s [expr {$s + $i}] }
+            return $s
+        }
+        namespace eval m {
+            proc dbl {x} { expr {$x * 2} }
+            proc acc {n} {
+                set s 0
+                for {set i 1} {$i <= $n} {incr i} { set s [expr {$s + [::m::dbl $i]}] }
+                return $s
+            }
+        }
+    `);
+
+    // fn auto-tier-up
+    assertEq(jit.evalTcl("sum_to 100"), "5050", "WASI fn call #1");
+    assertEq(jit.evalTcl("sum_to 200"), "20100", "WASI fn call #2 (Wasm)");
+    assertEq(jit.evalTcl("sum_to 300"), "45150", "WASI fn call #3 (Wasm)");
+    const cSum = parseDict(jit.evalTcl("::rtcl::jit cost sum_to"));
+    assertEq(cSum.compiled, "1", "WASI fn compiled");
+    ok(Number(cSum.wasm_calls) >= 2, `WASI fn ran on Wasm slot (wasm_calls=${cSum.wasm_calls})`);
+
+    // module compilation
+    const mRes = parseDict(jit.evalTcl("::rtcl::jit compile module ::m"));
+    assertEq(mRes.unit, "module", "WASI module compiled");
+    assertEq(mRes.entries, "2", "WASI module bundled 2 procs");
+    assertEq(jit.evalTcl("::m::acc 10"), "110", "WASI module execution ::m::acc 10 == 110");
+
+    // app compilation
+    const appOut = jit.evalTcl(`
+        ::rtcl::jit compile app {
+            set t 0
+            for {set i 1} {$i <= 50} {incr i} { set t [expr {$t + $i}] }
+            return $t
+        }
+    `);
+    assertEq(appOut, "1275", "WASI app execution == 1275");
+
+    console.log("[WASI RtclJitHost stats]", jit.jitHost.stats);
+    jit.jitHost.detach();
+
+    console.log(`\n${passed} passed, ${failed} failed`);
+    if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});

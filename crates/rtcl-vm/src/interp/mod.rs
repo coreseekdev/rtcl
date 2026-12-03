@@ -142,7 +142,7 @@ pub(crate) enum FramePrelink {
     /// var specs, resolved on a stack buffer in `call_proc` (zero resident
     /// per-instance links cache overhead).
     Direct {
-        ns: &'static str,
+        ns_id: u32,
         specs: Rc<Vec<MethodVarSpec>>,
     },
 }

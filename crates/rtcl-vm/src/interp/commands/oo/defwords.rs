@@ -42,7 +42,7 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
     }
     let typed = args[1].as_str().to_string();
     let canonical = match resolve_object_key(interp, &typed) {
-        Some(k) if interp.oo.is_class(k) => k,
+        Some(k) if interp.oo.is_class(k) => k.to_string(),
         Some(_) => return Err(does_not_refer!(interp, false, &typed)),
         None => return Err(does_not_refer!(interp, true, &typed)),
     };
@@ -54,7 +54,7 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
         let caller_id = interp.oo.intern_name(interp.current_namespace.as_ref());
         let prev_caller =
             core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
-        let r = run_define_script(interp, DefineTarget::Class(canonical.to_string()), &script, "class");
+        let r = run_define_script(interp, DefineTarget::Class(canonical), &script, "class");
         interp.oo.define_caller_ns = prev_caller;
         r
     } else {
@@ -86,7 +86,7 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
     }
     let typed = args[1].as_str().to_string();
     let canonical = match resolve_object_key(interp, &typed) {
-        Some(k) => k,
+        Some(k) => k.to_string(),
         None => return Err(does_not_refer!(interp, true, &typed)),
     };
     if args.len() == 3 {
@@ -95,7 +95,7 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
         let caller_id = interp.oo.intern_name(interp.current_namespace.as_ref());
         let prev_caller =
             core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
-        let r = run_define_script(interp, DefineTarget::Object(canonical.to_string()), &script, "object");
+        let r = run_define_script(interp, DefineTarget::Object(canonical), &script, "object");
         interp.oo.define_caller_ns = prev_caller;
         r
     } else {
@@ -343,7 +343,7 @@ pub(super) fn record_mention(interp: &mut Interp, target: &DefineTarget, name: &
             }
         }
         DefineTarget::Object(o) => {
-            if let Some(ob) = interp.oo.objects.get_mut(o.as_str()) {
+            if let Some(ob) = interp.oo.obj_get_mut(o.as_str()) {
                 let m = &mut ob.extra_mut().mentioned;
                 if !m.iter().any(|x| x == name) {
                     m.push(name.to_string());
@@ -366,7 +366,7 @@ pub(super) fn take_mention(interp: &mut Interp, target: &DefineTarget, name: &st
             }
         }
         DefineTarget::Object(o) => {
-            if let Some(ob) = interp.oo.objects.get_mut(o.as_str()) {
+            if let Some(ob) = interp.oo.obj_get_mut(o.as_str()) {
                 if let Some(ex) = ob.extra.as_deref_mut() {
                     if let Some(p) = ex.mentioned.iter().position(|m| m == name) {
                         ex.mentioned.remove(p);
@@ -383,18 +383,14 @@ pub(super) fn take_mention(interp: &mut Interp, target: &DefineTarget, name: &st
 pub(super) fn take_method_place(interp: &mut Interp, target: &DefineTarget, name: &str) -> bool {
     match target {
         DefineTarget::Class(c) => interp
-            .oo
-            .objects
-            .get(c)
+            .oo.obj_get(c)
             .map(|o| {
                 o.as_class().is_some_and(|cl| cl.methods.iter().any(|(n, _)| n == name))
                     || o.methods().iter().any(|(n, _)| n == name)
             })
             .unwrap_or(false),
         DefineTarget::Object(o) => interp
-            .oo
-            .objects
-            .get(o.as_str())
+            .oo.obj_get(o.as_str())
             .map(|ob| ob.methods().iter().any(|(n, _)| n == name))
             .unwrap_or(false),
     }
@@ -626,7 +622,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             }
             match target {
                 DefineTarget::Object(name) => {
-                    if let Some(o) = interp.oo.objects.get_mut(name.as_str()) {
+                    if let Some(o) = interp.oo.obj_get_mut(name.as_str()) {
                         o.extra_mut().mixins = mixins;
                     }
                 }
@@ -684,8 +680,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                             }
                         }
                     }
-                    let del_key = interp.oo.name_of(del_id);
-                    if let Some(del_cls) = interp.oo.class_of_mut(del_key) {
+                    if let Some(del_cls) = interp.oo.objects.get_mut(&del_id).and_then(|o| o.as_class_mut()) {
                         del_cls.superclasses = del_supers;
                     }
                 }
@@ -761,7 +756,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                             }
                         }
                         DefineTarget::Object(name) => {
-                            if let Some(o) = interp.oo.objects.get_mut(name.as_str()) {
+                            if let Some(o) = interp.oo.obj_get_mut(name.as_str()) {
                                 let h = &mut o.extra_mut().hidden;
                                 if !h.iter().any(|x| x == arg.as_str()) {
                                     h.push(arg.as_str().to_string());
@@ -822,7 +817,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                             }
                         }
                         DefineTarget::Object(name2) => {
-                            if let Some(o) = interp.oo.objects.get_mut(name2.as_str()) {
+                            if let Some(o) = interp.oo.obj_get_mut(name2.as_str()) {
                                 let pv = &mut o.extra_mut().private_variables;
                                 if !pv.contains(&name) {
                                     pv.push(name);
@@ -843,7 +838,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                         }
                     }
                     DefineTarget::Object(name2) => {
-                        if let Some(o) = interp.oo.objects.get_mut(name2.as_str()) {
+                        if let Some(o) = interp.oo.obj_get_mut(name2.as_str()) {
                             let ex = o.extra_mut();
                             let already = ex.variables.as_ref().is_some_and(|v| v.contains(&name));
                             if !already {
@@ -867,7 +862,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 }
                 // D-41②：对象级 filter 也生效（原静默吞掉）。
                 DefineTarget::Object(name) => {
-                    if let Some(o) = interp.oo.objects.get_mut(name.as_str()) {
+                    if let Some(o) = interp.oo.obj_get_mut(name.as_str()) {
                         o.extra_mut().filters =
                             rest.iter().map(|v| v.as_str().to_string()).collect();
                     }
@@ -956,11 +951,12 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 let caller = interp
                     .oo
                     .define_caller_ns
-                    .map_or("", |id| interp.oo.name_of(id));
+                    .map(|id| interp.oo.name_of(id).to_string())
+                    .unwrap_or_default();
                 let canon = if ns_arg.starts_with("::") {
                     ns_arg.clone()
                 } else {
-                    crate::interp::commands::namespace::qualify(caller, &ns_arg)
+                    crate::interp::commands::namespace::qualify(&caller, &ns_arg)
                 };
                 if !interp.ns_exists(&canon) {
                     crate::interp::commands::list::set_error_code(
@@ -1035,12 +1031,12 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 .oo
                 .class_of(&cname)
                 .and_then(|c| c.delegate)
-                .map(|id| interp.oo.name_of(id));
+                .map(|id| interp.oo.name_of(id).to_string());
             if rest.len() == 1 {
                 // 单参形：若 delegate 已有同名方法则在非 private 语境下确保导出。
                 if let Some(dk) = del_key {
                     if !interp.oo.define_private {
-                        let dtarget = DefineTarget::Class(dk.to_string());
+                        let dtarget = DefineTarget::Class(dk);
                         if take_method_place(interp, &dtarget, rest[0].as_str()) {
                             set_export(interp, &dtarget, rest[0].as_str(), true);
                         }
@@ -1060,7 +1056,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 head_cache: RefCell::new(None),
             };
             let dest = match del_key {
-                Some(dk) => DefineTarget::Class(dk.to_string()),
+                Some(dk) => DefineTarget::Class(dk),
                 None => DefineTarget::Object(cname),
             };
             set_method(interp, &dest, &name, def)
@@ -1068,14 +1064,16 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
         "initialise" | "initialize" => {
             // TIP500（Tcl 9.1）：在类对象命名空间内以空参 lambda 求值初始化体。
             let cname = def_target_name(&target);
-            let class_ns = object_ns_of(interp, &cname);
-            interp.ensure_ns_materialized(class_ns);
-            let lambda = Value::from_list(&[
-                Value::empty(),
-                rest[0].clone(),
-                Value::from_str(class_ns),
-            ]);
-            interp.dispatch_values(&[Value::from_str("apply"), lambda])
+            let class_ns_id = object_ns_id_of(interp, &cname);
+            with_oo_name(interp, class_ns_id, |interp, class_ns| {
+                interp.ensure_ns_materialized(class_ns);
+                let lambda = Value::from_list(&[
+                    Value::empty(),
+                    rest[0].clone(),
+                    Value::from_str(class_ns),
+                ]);
+                interp.dispatch_values(&[Value::from_str("apply"), lambda])
+            })
         }
         "property" => def_property(interp, &target, rest),
         _ => Err(Error::invalid_command(word)),
@@ -1086,7 +1084,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
 pub(super) fn def_property(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -> Result<Value> {
     let configurable = match target {
         DefineTarget::Class(c) => interp.oo.class_of(c).is_some_and(|x| x.configurable),
-        DefineTarget::Object(o) => interp.oo.objects.get(o.as_str()).is_some_and(|obj| {
+        DefineTarget::Object(o) => interp.oo.obj_get(o.as_str()).is_some_and(|obj| {
             interp
                 .oo
                 .class_of(interp.oo.name_of(obj.class))
@@ -1163,7 +1161,7 @@ pub(super) fn def_property(interp: &mut Interp, target: &DefineTarget, rest: &[V
                 }
             }
             DefineTarget::Object(o) => {
-                if let Some(obj) = interp.oo.objects.get_mut(o.as_str()) {
+                if let Some(obj) = interp.oo.obj_get_mut(o.as_str()) {
                     let props = &mut obj.extra_mut().properties;
                     props.retain(|q| q.name != p.name);
                     props.push(p);
@@ -1195,7 +1193,7 @@ pub(super) fn set_method(interp: &mut Interp, target: &DefineTarget, name: &str,
             }
         }
         DefineTarget::Object(on) => {
-            if let Some(o) = interp.oo.objects.get_mut(on.as_str()) {
+            if let Some(o) = interp.oo.obj_get_mut(on.as_str()) {
                 let methods = &mut o.extra_mut().methods;
                 if let Some(slot) = methods.iter_mut().find(|(n, _)| n == name) {
                     slot.1 = def;
@@ -1215,7 +1213,7 @@ pub(super) fn find_table_mut<'a>(
 ) -> Option<&'a mut Vec<(String, MethodDef)>> {
     match target {
         DefineTarget::Class(cn) => interp.oo.class_of_mut(cn).map(|c| &mut c.methods),
-        DefineTarget::Object(on) => interp.oo.objects.get_mut(on.as_str()).map(|o| &mut o.extra_mut().methods),
+        DefineTarget::Object(on) => interp.oo.obj_get_mut(on.as_str()).map(|o| &mut o.extra_mut().methods),
     }
 }
 
@@ -1224,7 +1222,7 @@ pub(super) fn set_export(interp: &mut Interp, target: &DefineTarget, name: &str,
     // D-41⑤：对象目标的 unexport 隐藏（继承方法也藏——hidden 名单），
     // export 解除。类目标的同名方法仍走 exported 位。
     if let DefineTarget::Object(oname) = target {
-        if let Some(o) = interp.oo.objects.get_mut(oname.as_str()) {
+        if let Some(o) = interp.oo.obj_get_mut(oname.as_str()) {
             let ex = o.extra_mut();
             // 对象自有方法：exported 位是权威（method Foo 定义的私有
             // 方法经 export Foo 转正——oo-4.1）。

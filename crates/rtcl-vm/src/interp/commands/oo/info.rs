@@ -114,7 +114,7 @@ pub(super) fn resolve_object_arg(interp: &mut Interp, typed: &str) -> std::resul
 /// 对象/类的 creation epoch（`info object creationid`）。0 只会出现在
 /// 非法键上——调用方先做对象解析。
 pub(super) fn object_epoch(interp: &Interp, key: &str) -> usize {
-    interp.oo.objects.get(key).map(|o| o.epoch).unwrap_or(0)
+    interp.oo.obj_get(key).map(|o| o.epoch).unwrap_or(0)
 }
 
 pub(super) fn methods_listing(
@@ -145,9 +145,7 @@ pub(super) fn methods_listing(
         }
     } else {
         let table: Vec<(String, bool)> = interp
-            .oo
-            .objects
-            .get(key)
+            .oo.obj_get(key)
             .map(|o| o.methods().iter().map(|(n, d)| (n.clone(), d.exported)).collect())
             .unwrap_or_default();
         for (name, exported) in table {
@@ -295,7 +293,7 @@ pub(super) fn call_unknown_item() -> Value {
     )
 }
 
-pub(super) fn owner_word(interp: &Interp, owner: &Owner) -> &'static str {
+pub(super) fn owner_word<'a>(interp: &'a Interp, owner: &Owner) -> &'a str {
     match owner {
         Owner::Object => "object",
         Owner::Class(cid) => interp.oo.name_of(*cid),
@@ -353,7 +351,7 @@ pub(super) fn call_filter_names(interp: &Interp, key: &str, class_instance: bool
                 order.push(c);
             }
         }
-    } else if let Some(obj) = interp.oo.objects.get(key) {
+    } else if let Some(obj) = interp.oo.obj_get(key) {
         for m in obj.mixins() {
             add_chain(interp, m, &mut order);
         }
@@ -417,7 +415,7 @@ pub(super) fn call_chain_desc(interp: &Interp, key: &str, method: &str, class_in
 pub(super) fn object_method_def(interp: &Interp, key: &str, method: &str) -> Option<MethodDef> {
     // methodtype/definition/forward 的对象侧只看**对象自有**方法表
     // （mt-b1-m/mt-b1-destroy/x4-x6/x11：继承面一律 `unknown method`）。
-    interp.oo.objects.get(key).and_then(|o| {
+    interp.oo.obj_get(key).and_then(|o| {
         o.methods()
             .iter()
             .find(|(n, _)| n == method)
@@ -562,9 +560,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                 }
                 "mixins" => {
                     let m = interp
-                        .oo
-                        .objects
-                        .get(key.as_str())
+                        .oo.obj_get(key.as_str())
                         .map(|o| o.mixins().to_vec())
                         .unwrap_or_default();
                     Ok(Value::from_list(&m.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))
@@ -625,7 +621,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                 false
             };
             let key = resolve_object_arg(interp, args[3].as_str())?;
-            let items: Vec<String> = match interp.oo.objects.get(key.as_str()) {
+            let items: Vec<String> = match interp.oo.obj_get(key.as_str()) {
                 Some(o) if private => o.private_variables().to_vec(),
                 Some(o) => o.variables_opt().map(|v| (**v).clone()).unwrap_or_default(),
                 None => vec![],
@@ -678,7 +674,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                     }
                 }
             }
-            if let Some(o) = interp.oo.objects.get(key.as_str()) {
+            if let Some(o) = interp.oo.obj_get(key.as_str()) {
                 push_props(o.properties(), &mut out);
             }
             out.sort();
@@ -746,7 +742,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
             };
             let result = match category {
                 "class" => interp.oo.is_class(&key),
-                "object" => interp.oo.objects.contains_key(key.as_str()),
+                "object" => interp.oo.obj_contains(key.as_str()),
                 "metaclass" => {
                     key == "::oo::class"
                         || interp.oo.is_class(&key)
@@ -757,9 +753,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                     let target = resolve_object_key(interp, &arg);
                     match target {
                         Some(t) => interp
-                            .oo
-                            .objects
-                            .get(key.as_str())
+                            .oo.obj_get(key.as_str())
                             .is_some_and(|o| o.mixins().iter().any(|m| m.as_str() == t)),
                         None => false,
                     }
@@ -786,12 +780,14 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                     "objName",
                 ));
             }
-            let key = resolve_object_key(interp, args[3].as_str())
-                .ok_or_else(|| does_not_refer!(interp, true, args[3].as_str()))?;
+            let key_id = match resolve_object_key_id(interp, args[3].as_str()) {
+                Some(id) => id,
+                None => return Err(does_not_refer!(interp, true, args[3].as_str())),
+            };
             let items = interp
                 .oo
                 .objects
-                .get(key)
+                .get(&key_id)
                 .map(|o| o.filters().to_vec())
                 .unwrap_or_default();
             Ok(Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))
@@ -810,12 +806,14 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                 ));
             }
             let typed = args[3].as_str();
-            let key = resolve_object_key(interp, typed).ok_or_else(|| {
-                // tclsh pairs the message with errorCode
-                // `TCL LOOKUP OBJECT <name>`.
-                crate::interp::commands::list::set_error_code(interp, &format!("TCL LOOKUP OBJECT {}", typed));
-                does_not_refer!(interp, true, typed)
-            })?;
+            let key_id = match resolve_object_key_id(interp, typed) {
+                Some(id) => id,
+                None => {
+                    crate::interp::commands::list::set_error_code(interp, &format!("TCL LOOKUP OBJECT {}", typed));
+                    return Err(does_not_refer!(interp, true, typed));
+                }
+            };
+            let key = interp.oo.name_of(key_id);
             Ok(call_chain_desc(interp, key, args[4].as_str(), false))
         }
         "methodtype" | "definition" => {
@@ -827,8 +825,11 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                     "objName methodName",
                 ));
             }
-            let key = resolve_object_key(interp, args[3].as_str())
-                .ok_or_else(|| does_not_refer!(interp, true, args[3].as_str()))?;
+            let key_id = match resolve_object_key_id(interp, args[3].as_str()) {
+                Some(id) => id,
+                None => return Err(does_not_refer!(interp, true, args[3].as_str())),
+            };
+            let key = interp.oo.name_of(key_id);
             let name = args[4].as_str();
             match object_method_def(interp, key, name) {
                 Some(def) if sub == "methodtype" => {
@@ -849,8 +850,11 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                     "objName methodName",
                 ));
             }
-            let key = resolve_object_key(interp, args[3].as_str())
-                .ok_or_else(|| does_not_refer!(interp, true, args[3].as_str()))?;
+            let key_id = match resolve_object_key_id(interp, args[3].as_str()) {
+                Some(id) => id,
+                None => return Err(does_not_refer!(interp, true, args[3].as_str())),
+            };
+            let key = interp.oo.name_of(key_id);
             let name = args[4].as_str();
             match object_method_def(interp, key, name) {
                 Some(def) => Ok(method_forward_words(interp, &def)),
@@ -1003,7 +1007,7 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
                 // tclsh lists objects whose class is exactly this one, or
                 // that carry it as an object mixin.  Classes are unified
                 // entities whose `o.class` is their metaclass.
-                if interp.oo.objects.get(kname).is_some_and(|o| {
+                if interp.oo.obj_get(kname).is_some_and(|o| {
                     o.class == key_id || o.mixins().iter().any(|m| *m == key)
                 }) {
                     out.push(kname.to_string());
@@ -1211,16 +1215,20 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
                 ));
             }
             let typed = args[3].as_str();
-            let key = resolve_object_key(interp, typed).ok_or_else(|| {
-                crate::interp::commands::list::set_error_code(interp, &format!("TCL LOOKUP OBJECT {}", typed));
-                does_not_refer!(interp, true, typed)
-            })?;
-            if !interp.oo.is_class(key) {
+            let key_id = match resolve_object_key_id(interp, typed) {
+                Some(id) => id,
+                None => {
+                    crate::interp::commands::list::set_error_code(interp, &format!("TCL LOOKUP OBJECT {}", typed));
+                    return Err(does_not_refer!(interp, true, typed));
+                }
+            };
+            if !interp.oo.objects.get(&key_id).is_some_and(|o| o.is_class()) {
                 // Not-a-class: `TCL LOOKUP CLASS <name>` accompanies the
                 // message.
                 crate::interp::commands::list::set_error_code(interp, &format!("TCL LOOKUP CLASS {}", typed));
                 return Err(Error::Msg(format!("\"{}\" is not a class", typed)));
             }
+            let key = interp.oo.name_of(key_id);
             Ok(call_chain_desc(interp, key, args[4].as_str(), true))
         }
         "methodtype" | "definition" => {

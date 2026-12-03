@@ -333,128 +333,31 @@ impl OoObject {
     }
 }
 
-/// 名字驻留器（interpreter-lifetime arena）：每个不同标识符只在 `names`
-/// 里存一份 `&'static str`，对外是 4 字节的 [`NameId`]（= arena 下标，
-/// 等价于 offset；长度由 `&str` 自带）。相等=整数相等，**无引用计数、
-/// 无逐串分配**（与 `Rc<str>` 的语义区别正在于此——缓冲所有权归 arena
-/// 一份，视图只记下标）。名字从进程生命周期常驻（arena 语义）。
-#[derive(Debug, Default)]
-pub(crate) struct NameInterner {
-    names: Vec<&'static str>,
-    /// 字节哈希 → 候选下标（同哈希用字节比较消歧）。
-    index: crate::interp::varmap::FxHashedMap<u64, Vec<u32>>,
+/// Convert a `u32` `NameId` into a `perf_guard::SymId` (all IDs are 1-based `NonZeroU32`).
+#[inline]
+pub(super) fn to_sym_id(id: u32) -> perf_guard::SymId {
+    perf_guard::SymId::from_u32(id).expect("valid non-zero OO NameId")
 }
 
-impl NameInterner {
-    fn hash(s: &str) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        s.hash(&mut h);
-        h.finish()
-    }
-
-    pub(crate) fn intern(&mut self, s: &str) -> u32 {
-        let h = Self::hash(s);
-        if let Some(v) = self.index.get(&h) {
-            for &id in v {
-                if self.names[id as usize] == s {
-                    return id;
-                }
-            }
-        }
-        let id = self.names.len() as u32;
-        let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-        self.names.push(leaked);
-        self.index.entry(h).or_default().push(id);
-        id
-    }
-
-    #[inline]
-    pub(crate) fn name(&self, id: u32) -> &'static str {
-        self.names[id as usize]
-    }
-
-    pub(crate) fn lookup(&self, s: &str) -> Option<u32> {
-        let h = Self::hash(s);
-        self.index
-            .get(&h)?
-            .iter()
-            .copied()
-            .find(|&id| self.names[id as usize] == s)
-    }
-}
-
-/// 可驻留的键输入（调用点可继续传 `&str`/`String`，无需改写）。
-pub(crate) trait InternKey {
-    fn intern_str(&self) -> &str;
-}
-impl InternKey for str {
-    fn intern_str(&self) -> &str {
-        self
-    }
-}
-impl InternKey for &str {
-    fn intern_str(&self) -> &str {
-        self
-    }
-}
-impl InternKey for String {
-    fn intern_str(&self) -> &str {
-        self.as_str()
-    }
-}
-
-/// 以 `NameId`(u32) 为内部键、对外呈 `&str` 键的映射（`HashMap` 同形子集）。
-/// 调用点基本不改写；每条目不再持一份 `Rc<str>`，键是驻留 id。
-#[derive(Debug)]
-pub(crate) struct NameMap<V> {
-    map: crate::interp::varmap::FxHashedMap<u32, V>,
-    intern: Rc<RefCell<NameInterner>>,
-}
-
-impl<V> NameMap<V> {
-    pub(crate) fn with(intern: Rc<RefCell<NameInterner>>) -> Self {
-        Self { map: Default::default(), intern }
-    }
-    #[inline]
-    pub(crate) fn get(&self, key: &str) -> Option<&V> {
-        let id = self.intern.borrow().lookup(key)?;
-        self.map.get(&id)
-    }
-    #[inline]
-    pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut V> {
-        let id = self.intern.borrow().lookup(key)?;
-        self.map.get_mut(&id)
-    }
-    #[inline]
-    pub(crate) fn contains_key(&self, key: &str) -> bool {
-        self.intern.borrow().lookup(key).map_or(false, |id| self.map.contains_key(&id))
-    }
-    pub(crate) fn remove(&mut self, key: &str) -> Option<V> {
-        let id = self.intern.borrow().lookup(key)?;
-        self.map.remove(&id)
-    }
-    pub(crate) fn insert(&mut self, key: impl InternKey, v: V) -> Option<V> {
-        let id = self.intern.borrow_mut().intern(key.intern_str());
-        self.map.insert(id, v)
-    }
-    /// 键（驻留名 `&'static str`）+ 值。
-    pub(crate) fn get_key_value(&self, key: &str) -> Option<(&'static str, &V)> {
-        let id = self.intern.borrow().lookup(key)?;
-        let name = self.intern.borrow().name(id);
-        self.map.get(&id).map(|v| (name, v))
-    }
-    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
-        self.map.values()
-    }
-    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
-        self.map.values_mut()
-    }
-}
-
-impl<V> Default for NameMap<V> {
-    fn default() -> Self {
-        Self { map: Default::default(), intern: Rc::new(RefCell::new(NameInterner::default())) }
+/// Pass the interned name for `id` alongside `&mut Interp` using a 64B stack buffer
+/// (zero heap allocation for common names <= 64 bytes; zero `Box::leak`).
+#[inline]
+pub(super) fn with_oo_name<R>(
+    interp: &mut Interp,
+    id: u32,
+    f: impl FnOnce(&mut Interp, &str) -> R,
+) -> R {
+    let s = interp.oo.name_of(id);
+    let len = s.len();
+    if len <= 64 {
+        let mut buf = [0u8; 64];
+        buf[..len].copy_from_slice(s.as_bytes());
+        // SAFETY: `StringArena::get` always returns valid UTF-8.
+        let copied = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
+        f(interp, copied)
+    } else {
+        let owned = s.to_string();
+        f(interp, &owned)
     }
 }
 
@@ -587,9 +490,9 @@ pub(crate) struct OoCaches {
     pub my_slots: [Option<OoCallCache>; 2],
     /// Alternating fill cursor for [`Self::my_slots`].
     pub my_slot_next: u8,
-    /// Flat `(ns_id, typed_id) -> (gen, canonical &'static str)` memo.
+    /// Flat `(ns_id, typed_id) -> (gen, canonical NameId u32)` memo.
     /// `RefCell` so `&Interp` read paths (`resolve_object_key`) can populate it.
-    pub keys: RefCell<FxMapK<(u32, u32), (u64, &'static str)>>,
+    pub keys: RefCell<FxMapK<(u32, u32), (u64, u32)>>,
     /// True iff `keys` may contain an entry resolved in `::oo` (lets `[P new]`
     /// skip scanning `keys` in the common case).
     pub has_oo_ns_key: core::cell::Cell<bool>,
@@ -663,9 +566,13 @@ impl OoCaches {
 #[derive(Debug, Default)]
 pub(crate) struct OoState {
     pub next_obj_id: usize,
-    /// 标识符驻留器（名字只存一份，视图=NameId；无 Rc<str>、无计数）。
-    /// `objects`/`classes`/`creation_order` 共用这一份 interner。
-    pub interner: Rc<RefCell<NameInterner>>,
+    /// 零泄漏连续字符串驻留器（`perf_guard::StringArena`）：随 `Interp` Drop 整体回收，
+    /// 无 `Box::leak`、无 `Rc<RefCell<...>>`、无每桶堆 `Vec`。
+    pub interner: perf_guard::StringArena,
+    /// 预驻留的 `"::"` 根命名空间 NameId（只读路径零查找）。
+    pub root_ns_id: u32,
+    /// 预驻留的空串 `""` NameId（builtin/plain 方法体零查找）。
+    pub empty_id: u32,
     /// `private` 定义语境标志（TIP500）：`oo::define C {private ...}`
     /// 求值期间为真，语境内的 method/forward 定义强制不导出、variable
     /// 声明进 private 名单。`private` 无参返回它（oracle
@@ -685,7 +592,7 @@ pub(crate) struct OoState {
     // Unified entity table (objects AND classes — classes carry `class_part`).
     // Fx-hashed via NameId(u32); never iterated for output (`creation_order`
     // drives listings).
-    pub objects: NameMap<OoObject>,
+    pub objects: FxMapK<u32, OoObject>,
     /// Objects and classes in creation order (listing/cascade order) —
     /// `NameId`（u32）引用，不再每条目持 `Rc<str>`。
     pub creation_order: Vec<u32>,
@@ -734,44 +641,88 @@ pub(crate) struct OoState {
 }
 
 impl OoState {
-    /// 新实例（`interner` 为 `objects` 与 `creation_order` 等身份账本共用）。
+    /// 新实例（`interner` 为单份 `perf_guard::StringArena`，预驻留 `"::"`）。
     pub(crate) fn new() -> Self {
-        let interner = Rc::new(RefCell::new(NameInterner::default()));
+        let mut interner = perf_guard::StringArena::new();
+        let root_ns_id = interner.intern("::").as_u32();
+        let empty_id = interner.intern("").as_u32();
         OoState {
-            interner: Rc::clone(&interner),
-            objects: NameMap::with(interner),
+            interner,
+            root_ns_id,
+            empty_id,
             ..Default::default()
         }
+    }
+
+    /// 按名字查实体（只读）。
+    #[inline]
+    pub(crate) fn obj_get(&self, key: &str) -> Option<&OoObject> {
+        let id = self.lookup_name(key)?;
+        self.objects.get(&id)
+    }
+
+    /// 按名字查实体（可变）。
+    #[inline]
+    pub(crate) fn obj_get_mut(&mut self, key: &str) -> Option<&mut OoObject> {
+        let id = self.lookup_name(key)?;
+        self.objects.get_mut(&id)
+    }
+
+    /// 按名字判实体存在。
+    #[inline]
+    pub(crate) fn obj_contains(&self, key: &str) -> bool {
+        self.lookup_name(key)
+            .is_some_and(|id| self.objects.contains_key(&id))
+    }
+
+    /// 按名字插入实体（自动驻留 key）。
+    #[inline]
+    pub(crate) fn obj_insert(&mut self, key: &str, v: OoObject) -> Option<OoObject> {
+        let id = self.intern_name(key);
+        self.objects.insert(id, v)
+    }
+
+    /// 按名字移除实体。
+    #[inline]
+    pub(crate) fn obj_remove(&mut self, key: &str) -> Option<OoObject> {
+        let id = self.lookup_name(key)?;
+        self.objects.remove(&id)
     }
 
     /// 若 `key` 是类实体，返回其 [`ClassPart`] 只读引用。
     #[inline]
     pub(crate) fn class_of(&self, key: &str) -> Option<&ClassPart> {
-        self.objects.get(key).and_then(|o| o.as_class())
+        self.obj_get(key).and_then(|o| o.as_class())
     }
 
     /// 若 `key` 是类实体，返回其 [`ClassPart`] 可变引用。
     #[inline]
     pub(crate) fn class_of_mut(&mut self, key: &str) -> Option<&mut ClassPart> {
-        self.objects.get_mut(key).and_then(|o| o.as_class_mut())
+        self.obj_get_mut(key).and_then(|o| o.as_class_mut())
     }
 
     /// `key` 是否是活跃类实体。
     #[inline]
     pub(crate) fn is_class(&self, key: &str) -> bool {
-        self.objects.get(key).is_some_and(|o| o.is_class())
+        self.obj_get(key).is_some_and(|o| o.is_class())
     }
 
-    /// 驻留名（`&'static str`，arena 常驻）。
+    /// 驻留名（借用 `&self.interner`，随 `Interp` Drop 回收，零泄漏）。
     #[inline]
-    pub(crate) fn name_of(&self, id: u32) -> &'static str {
-        self.interner.borrow().name(id)
+    pub(crate) fn name_of(&self, id: u32) -> &str {
+        self.interner.get(to_sym_id(id))
     }
 
-    /// 驻留一个名字（返回 `NameId`；同名字等 id）。
+    /// 只读查驻留 id（不分配）。
     #[inline]
-    pub(crate) fn intern_name(&self, s: &str) -> u32 {
-        self.interner.borrow_mut().intern(s)
+    pub(crate) fn lookup_name(&self, s: &str) -> Option<u32> {
+        self.interner.lookup(s).map(perf_guard::SymId::as_u32)
+    }
+
+    /// 驻留一个名字（返回 1-based `NameId`；同名字等 id）。
+    #[inline]
+    pub(crate) fn intern_name(&mut self, s: &str) -> u32 {
+        self.interner.intern(s).as_u32()
     }
 
     /// Owner key of a live OO object/class namespace (`::oo::ObjN` or
@@ -779,13 +730,13 @@ impl OoState {
     /// active object namespace.  O(1) with zero extra memory for
     /// anonymous `[P new]` instances (where `key == ns`).
     #[inline]
-    pub(crate) fn ns_owner(&self, ns: &str) -> Option<&'static str> {
-        if let Some((k, o)) = self.objects.get_key_value(ns) {
-            if self.name_of(o.ns) == ns {
-                return Some(k);
+    pub(crate) fn ns_owner(&self, ns: &str) -> Option<&str> {
+        if let Some(id) = self.lookup_name(ns) {
+            if let Some(o) = self.objects.get(&id) {
+                if o.ns == id {
+                    return Some(self.name_of(id));
+                }
             }
-        }
-        if let Some(id) = self.interner.borrow().lookup(ns) {
             return self.ns_to_owner.get(&id).map(|&v| self.name_of(v));
         }
         None
@@ -794,12 +745,15 @@ impl OoState {
     /// True iff `ns` is currently a live OO object/class namespace.
     #[inline]
     pub(crate) fn is_object_ns(&self, ns: &str) -> bool {
-        if let Some(o) = self.objects.get(ns) {
-            if self.name_of(o.ns) == ns {
+        let Some(id) = self.lookup_name(ns) else {
+            return false;
+        };
+        if let Some(o) = self.objects.get(&id) {
+            if o.ns == id {
                 return true;
             }
         }
-        self.interner.borrow().lookup(ns).map_or(false, |id| self.ns_to_owner.contains_key(&id))
+        self.ns_to_owner.contains_key(&id)
     }
 
     /// True iff `ns` is the object namespace of a live class owning a real
@@ -825,18 +779,16 @@ impl OoState {
     pub(crate) fn has_virtual_my(&self, ns: &str) -> bool {
         self.is_object_ns(ns)
             && self
-                .interner
-                .borrow()
-                .lookup(ns)
+                .lookup_name(ns)
                 .map_or(true, |id| !self.my_detached.contains_key(&id))
     }
 
     /// If `qualified_cmd` is `<obj_ns>::my` for a live object whose `my`
     /// has not been detached, return its owner key.
     #[inline]
-    pub(crate) fn resolve_virtual_my_owner(&self, qualified_cmd: &str) -> Option<&'static str> {
+    pub(crate) fn resolve_virtual_my_owner(&self, qualified_cmd: &str) -> Option<&str> {
         let ns = qualified_cmd.strip_suffix("::my")?;
-        if let Some(id) = self.interner.borrow().lookup(ns) {
+        if let Some(id) = self.lookup_name(ns) {
             if self.my_detached.contains_key(&id) {
                 return None;
             }
@@ -847,7 +799,7 @@ impl OoState {
     /// If `qualified_cmd` is `<obj_ns>::myclass` for a live object, return
     /// its owner key.
     #[inline]
-    pub(crate) fn resolve_virtual_myclass_owner(&self, qualified_cmd: &str) -> Option<&'static str> {
+    pub(crate) fn resolve_virtual_myclass_owner(&self, qualified_cmd: &str) -> Option<&str> {
         let ns = qualified_cmd.strip_suffix("::myclass")?;
         self.ns_owner(ns)
     }
@@ -884,7 +836,7 @@ pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
     } else {
         return;
     };
-    let Some(owner) = interp.oo.resolve_virtual_my_owner(&cand) else {
+    let Some(owner) = interp.oo.resolve_virtual_my_owner(&cand).map(str::to_string) else {
         return;
     };
     let Some(ns) = cand.strip_suffix("::my") else {
@@ -896,7 +848,7 @@ pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
     let ns_id = interp.oo.intern_name(ns);
     interp.oo.my_detached.insert(ns_id, ());
     interp.commands.insert(cand.clone(), cmd_oo_my);
-    interp.oo.my_commands.insert(cand, owner.to_string());
+    interp.oo.my_commands.insert(cand, owner);
     interp.oo.has_renamed_my = true;
 }
 

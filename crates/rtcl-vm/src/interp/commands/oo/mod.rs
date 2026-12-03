@@ -104,7 +104,7 @@ use resolve::*;
 fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
     MethodDef {
         params: Vec::new().into(),
-        body: interp.oo.intern_name(""),
+        body: interp.oo.empty_id,
         exported: true,
         kind: MethodKind::Builtin(name),
         proc_memo: fresh_memo(),
@@ -116,7 +116,7 @@ fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
 /// `oo.objects`/`oo.classes` — one O(1) probe answers for every
 /// instance without per-instance metadata bookkeeping.
 pub(crate) fn is_object_command_key(interp: &Interp, key: &str) -> bool {
-    interp.oo.objects.contains_key(key)
+    interp.oo.obj_contains(key)
 }
 
 fn register_object_command(interp: &mut Interp, key: &str, func: crate::command::CommandFunc) {
@@ -218,7 +218,7 @@ pub(crate) fn init(interp: &mut Interp) {
     }
     let root_ns = interp.oo.intern_name("::oo::Obj1");
     let oid = interp.oo.intern_name("::oo::object");
-    interp.oo.objects.insert("::oo::object", OoObject::new_class(root_ns, 1, metaclass_id, root));
+    interp.oo.obj_insert("::oo::object", OoObject::new_class(root_ns, 1, metaclass_id, root));
     interp.oo.creation_order.push(oid);
     interp.oo.ns_to_owner.insert(root_ns, oid);
 
@@ -236,7 +236,7 @@ pub(crate) fn init(interp: &mut Interp) {
     metaclass.methods.push(("create".to_string(), builtin_method(interp, "create")));
     metaclass.methods.push(("new".to_string(), builtin_method(interp, "new")));
     let cls_ns = interp.oo.intern_name("::oo::Obj2");
-    interp.oo.objects.insert("::oo::class", OoObject::new_class(cls_ns, 2, metaclass_id, metaclass));
+    interp.oo.obj_insert("::oo::class", OoObject::new_class(cls_ns, 2, metaclass_id, metaclass));
     interp.oo.creation_order.push(metaclass_id);
     interp.oo.ns_to_owner.insert(cls_ns, metaclass_id);
 
@@ -253,7 +253,7 @@ pub(crate) fn init(interp: &mut Interp) {
     ];
     let slot_ns = interp.oo.intern_name("::oo::Obj3");
     let sid = interp.oo.intern_name("::oo::Slot");
-    interp.oo.objects.insert(
+    interp.oo.obj_insert(
         "::oo::Slot",
         OoObject::new_class(
             slot_ns,
@@ -297,7 +297,7 @@ pub(crate) fn init(interp: &mut Interp) {
     for (i, (key, ns, word)) in slots.into_iter().enumerate() {
         let nid = interp.oo.intern_name(ns);
         let kid = interp.oo.intern_name(key);
-        interp.oo.objects.insert(key, OoObject::new(nid, i + 4, slot_class_id));
+        interp.oo.obj_insert(key, OoObject::new(nid, i + 4, slot_class_id));
         interp.oo.ns_to_owner.insert(nid, kid);
         interp.oo.creation_order.push(kid);
         if !word.is_empty() {
@@ -381,7 +381,7 @@ pub(crate) fn init(interp: &mut Interp) {
     for (key, ns, epoch, superclass) in extra_classes {
         let nid = interp.oo.intern_name(ns);
         let kid = interp.oo.intern_name(key);
-        interp.oo.objects.insert(
+        interp.oo.obj_insert(
             key,
             OoObject::new_class(
                 nid,
@@ -421,7 +421,7 @@ fn register_define_word(interp: &mut Interp, ns: &str, word: &str) {
 fn plain_method(interp: &Interp) -> MethodDef {
     MethodDef {
         params: Vec::new().into(),
-        body: interp.oo.intern_name(""),
+        body: interp.oo.empty_id,
         exported: true,
         kind: MethodKind::Tcl,
         proc_memo: fresh_memo(),

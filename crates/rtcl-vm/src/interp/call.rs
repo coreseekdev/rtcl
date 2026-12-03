@@ -467,7 +467,9 @@ impl Interp {
                             );
                         }
                     }
-                    Some(crate::interp::FramePrelink::Direct { ns, specs }) => {
+                    Some(crate::interp::FramePrelink::Direct { ns_id, specs }) => {
+                        let ns_owned = self.oo.name_of(*ns_id).to_string();
+                        let ns = ns_owned.as_str();
                         let ns_stripped = ns.strip_prefix("::").unwrap_or(ns);
                         for spec in specs.iter() {
                             let (qualified, ns_part): (Rc<str>, Cow<'_, str>) = if !spec.has_colons
@@ -484,7 +486,7 @@ impl Interp {
                                 buf[n1 + 1] = b':';
                                 buf[n1 + 2..n1 + 2 + b.len()].copy_from_slice(b);
                                 let q = core::str::from_utf8(&buf[..n1 + 2 + b.len()]).unwrap();
-                                (Rc::from(q), Cow::Borrowed(*ns))
+                                (Rc::from(q), Cow::Borrowed(ns))
                             } else {
                                 let (q, np) = crate::interp::commands::namespace::resolve_var_link(
                                     self,

@@ -31,57 +31,51 @@ pub(super) fn lookup_ns(interp: &Interp) -> &str {
         .unwrap_or(&interp.current_namespace)
 }
 
-/// Resolve an as-typed name to a canonical interned object/class key (`&'static str`).
-pub(super) fn resolve_object_key(interp: &Interp, typed: &str) -> Option<&'static str> {
-    // Fast path for already-canonical `::...` names (e.g. `::oo::ObjN`,
-    // `::P`, `::ns::o`): one O(1) FxHash probe directly against the
-    // object/class tables, returning the interned `&'static str` with zero
-    // allocations and without polluting `key_memo`.
+/// Resolve an as-typed name to a canonical interned object/class `NameId` (`u32`).
+pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32> {
     if typed.starts_with("::") && !typed.contains(":::") {
-        if let Some((k, _)) = interp.oo.objects.get_key_value(typed) {
-            return Some(k);
-        }
-        return None;
+        let id = interp.oo.lookup_name(typed)?;
+        return interp.oo.objects.contains_key(&id).then_some(id);
     }
-    // Unqualified name memo (only `Some` results cached so anonymous
-    // `oo_new` creation never invalidates a cached `None`).
-    {
-        let intern = interp.oo.interner.borrow();
-        if let (Some(ns_id), Some(typed_id)) = (
-            intern.lookup(lookup_ns(interp)),
-            intern.lookup(typed),
-        ) {
-            let memo = interp.oo.caches.keys.borrow();
-            if let Some(&(stamp, k)) = memo.get(&(ns_id, typed_id)) {
-                if stamp == interp.oo.mutation_ctr {
-                    return Some(k);
-                }
+    let ns_id = interp.oo.lookup_name(lookup_ns(interp));
+    let typed_id = interp.oo.lookup_name(typed);
+    if let (Some(ns_id), Some(typed_id)) = (ns_id, typed_id) {
+        let memo = interp.oo.caches.keys.borrow();
+        if let Some(&(stamp, kid)) = memo.get(&(ns_id, typed_id)) {
+            if stamp == interp.oo.mutation_ctr {
+                return Some(kid);
             }
         }
     }
-    let resolved: Option<&'static str> = (|| {
+    let resolved: Option<u32> = (|| {
         for cand in object_key_candidates(interp, typed) {
-            if let Some((k, _)) = interp.oo.objects.get_key_value(cand.as_str()) {
-                return Some(k);
+            if let Some(id) = interp.oo.lookup_name(cand.as_str()) {
+                if interp.oo.objects.contains_key(&id) {
+                    return Some(id);
+                }
             }
         }
         None
     })();
-    if let Some(res) = resolved {
-        let ns = lookup_ns(interp);
-        let ns_id = interp.oo.intern_name(ns);
-        let typed_id = interp.oo.intern_name(typed);
+    if let (Some(res), Some(ns_id), Some(typed_id)) = (resolved, ns_id, typed_id) {
         let mut memo = interp.oo.caches.keys.borrow_mut();
         if memo.len() >= KEYS_CACHE_MAX && !memo.contains_key(&(ns_id, typed_id)) {
             memo.clear();
             interp.oo.caches.has_oo_ns_key.set(false);
         }
-        if ns == "::oo" {
+        if lookup_ns(interp) == "::oo" {
             interp.oo.caches.has_oo_ns_key.set(true);
         }
         memo.insert((ns_id, typed_id), (interp.oo.mutation_ctr, res));
     }
     resolved
+}
+
+/// Resolve an as-typed name to a canonical interned object/class key (`&str`,
+/// borrowing `interp.oo.interner` with zero `Box::leak`).
+pub(super) fn resolve_object_key<'a>(interp: &'a Interp, typed: &str) -> Option<&'a str> {
+    let id = resolve_object_key_id(interp, typed)?;
+    Some(interp.oo.name_of(id))
 }
 
 /// Does a command (builtin, proc, ensemble or alias) exist under this
@@ -196,7 +190,7 @@ pub(super) fn push_class_entry(
         return;
     }
     if let Some((_, def)) = cls.methods.iter().find(|(n, _)| n == method) {
-        let cid = interp.oo.intern_name(class);
+        let cid = interp.oo.lookup_name(class).expect("class interned");
         if (def.exported || include_private)
             && !out.iter().any(|e| e.owner == Owner::Class(cid))
         {
@@ -216,7 +210,7 @@ pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_priv
     let mut out: Vec<ChainEntry> = Vec::new();
     let mut hidden: HashSet<String> = HashSet::default();
 
-    if let Some(obj) = interp.oo.objects.get(key) {
+    if let Some(obj) = interp.oo.obj_get(key) {
         // `oo::objdefine o unexport m` makes the method private to the
         // object: an outside call does not find it, `my m` still does.
         // The object's list feeds the same set the class-level `unexport`
@@ -271,7 +265,7 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
                     if !out.iter().any(|(n, _)| n == name) && !hidden.contains(name) {
                         out.push((name.clone(), ChainEntry {
                             vars: Some(Rc::clone(&cls.variables)),
-                            owner: Owner::Class(interp.oo.intern_name(&$class)),
+                            owner: Owner::Class(interp.oo.lookup_name(&$class).expect("linearized class interned")),
                             def: def.clone(),
                         }));
                         hidden.remove(name);
@@ -281,7 +275,7 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
         };
     }
 
-    if let Some(obj) = interp.oo.objects.get(key) {
+    if let Some(obj) = interp.oo.obj_get(key) {
         for m in obj.mixins() {
             for c in linearize(interp, m) {
                 take_class!(c);
@@ -317,7 +311,7 @@ pub(super) fn owner_variables<'a>(
 // perf-lint:expect(PERF009, reason = "returns Rc identity for O(1) pointer-eq memo lookup")
 ) -> Option<&'a Rc<Vec<String>>> {
     match owner {
-        Owner::Object => interp.oo.objects.get(key).and_then(|o| o.variables_opt()),
+        Owner::Object => interp.oo.obj_get(key).and_then(|o| o.variables_opt()),
         Owner::Class(cid) => interp.oo.class_of(interp.oo.name_of(*cid)).map(|cls| &cls.variables),
     }
 }
@@ -384,9 +378,7 @@ pub(super) fn unknown_method_error(
     include_private: bool,
 ) -> Error {
     let hidden: Vec<String> = interp
-        .oo
-        .objects
-        .get(key)
+        .oo.obj_get(key)
         .map(|o| o.hidden().to_vec())
         .unwrap_or_default();
     let walk = full_walk(interp, key);

@@ -998,7 +998,7 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
         }
         for &kid in &interp.oo.creation_order {
             let key = interp.oo.name_of(kid);
-            if let Some(o) = interp.oo.objects.get(key) {
+            if let Some(o) = interp.oo.obj_get(key) {
                 push_oo_tail(&mut lazy_oo, &seen, interp.oo.name_of(o.ns));
             }
         }

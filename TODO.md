@@ -301,6 +301,66 @@
       v2 已落地的会话栈（SESSIONS/WasmSession/ARENA_POOL）就是帧表
       的记录体——C2 是把它从「钩子推」改成「wrapper 推」+ handler
       帧感知，不是推翻。
+
+  - [x] **C2a 落地（2026-12-03，6513d90）**：直连臂帧协议——
+    FRAME_ENTER(entry_id, argc, SCRATCH, word_h) 直连臂入帧（三段转
+    挂：调用方解值→推帧→被调帧重挂 SCRATCH）；FRAME_RETAIN_LEAVE
+    合并式原子退帧（解值→弹帧→pending/exit/遥测向上传播→值转挂调用
+    方帧→回收——**RETAIN/LEAVE 两段式会产出悬垂句柄**，堆值直连返回
+    实测失败）；abi_proc_exit_frame 按帧记录（has_interp_frame=false
+    才补 procedure 帧）；slot_ctx 槽位索引（bind + 内联自动编译双路
+    登记——内联漏登记则 ctx MISS 永远回落）。
+    **运行时 bug 四连（帧协议验证期抓出，全部已修）**：
+    (a) **SessionGuard RAII 弹帧**——frame_enter 里 SessionGuard::
+        push 的返回 guard 在函数返回时 drop → !finished → 立即弹回
+        刚推的帧，全链帧净空（"no callee frame" 链实证）→ 直连帧
+        必须**裸 push**（生命周期归发射端显式管理）；
+    (b) RETAIN/LEAVE 两段式悬垂句柄（见上）；
+    (c) pending 留在被调帧不传播（错误退化为 generic）→ 合并式内
+        向上传播 pending/exit/遥测；
+    (d) 内联自动编译 binding 漏 slot_ctx 登记。
+    教训：RAII guard 与显式生命周期管理**不可混用**——推栈类 API
+    暴露 guard 返回值即埋雷。
+
+  - [ ] **C2b wrapper 自持帧（下一步，实施细节已定）**：
+    1. WORD_MIRROR 邮箱字（FAST_MAILBOX+12）：直连臂 call wrap 前写
+       调用词句柄；宿主分派写 0（帧 word=None）。
+    2. **帧协议移入 wrapper**（消除 C2a 的入帧/深度次序错位）：
+       wrapper 入口（depth++/镜像/闸/参数拷贝之后）调
+       FRAME_ENTER(entry_id=编译期常量, argc, SCRATCH, word)——此时
+       镜像=本帧深度，slot_base = PARAMS + mirror*STRIDE 精确，帧记
+       录新增 slot_base 字段；wrapper 出口（flush 之后、depth-- 之前）
+       调 FRAME_RETAIN_LEAVE(val-local)。
+    3. 直连臂回归 v2 简形：epoch/深度闸 + 词镜像写 + (cur_proc 转发
+       global.get 3, argc, SCRATCH) → call wrap（帧协议不再在臂上）。
+    4. 钩子保锚帧：exec 钩子保留 push（slot+has_interp_frame=true，
+       外层 wrapper 的 retain_leave 向锚帧传播，钩子照常读 outcome），
+       **marshal 删除**（wrapper 的 frame_enter 按 ctx param_names 读
+       interp 形参→tag→SCRATCH，等价替代钩子 marshal）。宿主分派
+       双帧（锚+wrapper 帧，同 tpl，语义等价，一次 push 代价可接受）。
+    5. SessionTemplate 增 fast_slot_names: Vec<String>（槽→名，bind
+       时从 unfused+l2 构建）+ WasmSession.slot_base——handler 局部
+       路由：get_var/set_var/incr_var/lappend_var/sync_var 对
+       has_interp_frame=false 帧的**局部名**直接读写
+       slot_base + k*8（k = fast_slot_names 线性扫描，nvars≤16），
+       非局部名走 interp 作用域链。修掉 unwritten-local 读残余 +
+       foreach 循环变量直连帧写错帧，foreach 闸随即可删。
+    6. 经典 module_entry 分派器暂不动（经典嵌套仍钩子推帧）。
+
+  **C2b 首轮实测（2026-12-03，WIP 已回退待重做）**：单递归（lin
+  10/100/140）+ 小深度两分支（fib 0-5，25 fastCalls）值全对；但
+  **两分支递归性能崩塌**（fib 10 = 27.8s，~157ms/调用，值仍对）。
+  已定位并修掉的坑（重做时直接带上）：
+  (a) **frame_enter 必须在 wrapper 参数拷贝之前**（次序颠倒会让
+      参数拷贝读到陈旧/未转挂 SCRATCH——宿主路径拷到旧值、直连
+      路径拷到调用方句柄 → 递归值错乱 → STALE 乒乓指数降级）；
+  (b) 内联自动编译 binding 漏 slot_ctx 登记（ctx MISS 永远回落）；
+  (c) RETAIN/LEAVE 两段式悬垂句柄（已并入 C2a 合并式）。
+  **待查（重做首务）**：157ms/调用不是 Rust 帧开销（应 ~1-2µs），
+  怀疑两分支形状的 STALE 乒乓或 SCRATCH 跨分支复用问题——重做后
+  首先在 wasi 上对 fib 做逐调用插桩（frame-enter/ret-leave/STALE
+  计数 + 每调用耗时），单递归绿后再跑两分支。回退版本 = 6513d90
+  （C2a 全绿基线）。
   (a) **显式帧身份**：guest jit 运行时维护共享内存帧表（frame_h 索引
       → {interp 指针, 单元语境, arena, 槽区, 深度}），wrapper 进出做
       frame_enter/frame_leave，全部 rtcl_jit_* handler 按当前 frame_h

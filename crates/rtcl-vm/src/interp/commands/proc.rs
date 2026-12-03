@@ -9,7 +9,7 @@ use super::super::Rc;
 use super::list::{set_error_code, strict_list, tcl_get_int};
 
 #[cfg(not(feature = "embedded"))]
-use std::collections::HashMap;
+use crate::interp::varmap::FxHashedMap as HashMap;
 
 #[cfg(feature = "embedded")]
 use alloc::collections::BTreeMap as HashMap;
@@ -116,7 +116,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
 
     // Parse statics list: each element is {varName ?initialValue?}
-    let mut statics = HashMap::new();
+    let mut statics = HashMap::default();
     if let Some(statics_val) = statics_arg {
         let static_list = statics_val.as_list().unwrap_or_default();
         for item in &static_list {
@@ -360,7 +360,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let proc_def = ProcDef {
         params: Rc::new(defaults),
         body: Rc::from(body),
-        statics: Rc::new(HashMap::new()),
+        statics: Rc::new(HashMap::default()),
         compiled,
     };
 

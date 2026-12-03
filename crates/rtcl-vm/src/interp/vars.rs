@@ -472,7 +472,7 @@ pub(crate) fn frame_local_insert(f: &mut CallFrame, key: String, v: Value) -> bo
     if f.locals_order.len() > 2 * f.vt.len() + 64 {
         // 活性集先行收集（vt 有值键），日志压缩期间不再借用 vt
         // （compact_order 的 &str 谓词形保持）。
-        let live: std::collections::HashSet<String> = f
+        let live: crate::interp::varmap::FxHashedSet<String> = f
             .vt
             .order_entries()
             .filter(|(_, v)| v.has_value())
@@ -579,8 +579,8 @@ pub(crate) fn frame_local_unmark_array(f: &mut CallFrame, key: &str) {
 /// recreated key must sit at its recreated place (a compiled local is not
 /// in this replay at all — it lists at its slot position).
 fn compact_order(order: &mut Vec<String>, live: &dyn Fn(&str) -> bool) {
-    let mut seen: std::collections::HashSet<&str> =
-        std::collections::HashSet::with_capacity(order.len());
+    let mut seen: crate::interp::varmap::FxHashedSet<&str> =
+        crate::interp::varmap::fx_set_with_cap(order.len());
     let mut keep = vec![false; order.len()];
     // Walking back from the end, the first occurrence met is the last.
     for (i, k) in order.iter().enumerate().rev() {
@@ -1443,7 +1443,7 @@ impl Interp {
         //    链接条目只入日志不入 vt，槽表序+建名序逐字节——vt 插入序
         //    单独承载需合流链接条目，迁移期对拍已证两序等价；重放源
         //    留任 + 见 BASELINE 记账）。
-        let is_compiled: std::collections::HashSet<&str> =
+        let is_compiled: crate::interp::varmap::FxHashedSet<&str> =
             compiled.iter().map(|s| s.as_str()).collect();
         let in_table = |k: &str| {
             frame_local_contains(frame, k) || frame.upvars.contains_key(k)

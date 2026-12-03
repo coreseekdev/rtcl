@@ -1149,7 +1149,7 @@ fn word_solver_says_impossible(tree: &Node) -> bool {
             at_end: false,
         },
     ];
-    let mut seen: std::collections::HashSet<WState> = std::collections::HashSet::new();
+    let mut seen: crate::fxhash::FxSet<WState> = crate::fxhash::FxSet::default();
     while let Some(st) = stack.pop() {
         if !seen.insert(st) {
             continue;

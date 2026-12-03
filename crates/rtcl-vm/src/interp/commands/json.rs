@@ -702,7 +702,7 @@ fn encode_object(value: &Value, fields: &[(String, Schema)], buf: &mut String) -
     sorted_keys.sort_unstable();
 
     // Build field lookup for named schemas
-    let mut field_map = std::collections::HashMap::new();
+    let mut field_map = crate::interp::varmap::FxHashedMap::default();
     let mut wildcard_schema: Option<&Schema> = None;
     for (name, schema) in fields {
         if name == "*" {

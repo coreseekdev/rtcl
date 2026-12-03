@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::value::Value;
 
 #[cfg(not(feature = "embedded"))]
-use std::collections::HashMap;
+use crate::interp::varmap::FxHashedMap as HashMap;
 
 #[cfg(feature = "embedded")]
 use alloc::collections::BTreeMap as HashMap;
@@ -1301,7 +1301,7 @@ fn statics_writeback(interp: &mut Interp, statics: &mut Rc<HashMap<String, Value
         // are never hot-loop material — one u64 bump.
         interp.note_cmd_mutation();
     }
-    *statics = Rc::new(HashMap::new());
+    *statics = Rc::new(HashMap::default());
 }
 
 /// 帧重优化批：statics 回写（帧出口 epilogue 臂，原装配逐字保持——

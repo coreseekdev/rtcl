@@ -174,7 +174,7 @@ pub(super) fn class_methods_listing(
         return Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>());
     }
     let mut names: Vec<String> = Vec::new();
-    let mut hidden: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut hidden: crate::interp::varmap::FxHashedSet<String> = crate::interp::varmap::FxHashedSet::default();
     if local_private {
         // -localprivate：仅本类自己的私有方法（tclsh 语义）。
         if let Some(cls) = interp.oo.class_of(key) {
@@ -308,7 +308,7 @@ pub(super) fn owner_word(interp: &Interp, owner: &Owner) -> &'static str {
 /// `unexport` hiding applies (an unexported name resolves to nothing).
 pub(super) fn class_call_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
     let mut out: Vec<ChainEntry> = Vec::new();
-    let mut hidden: HashSet<String> = HashSet::new();
+    let mut hidden: HashSet<String> = HashSet::default();
     if let Some(cls) = interp.oo.class_of(key) {
         for m in &cls.mixins {
             for c in linearize(interp, m) {

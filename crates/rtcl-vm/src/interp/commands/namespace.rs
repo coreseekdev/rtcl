@@ -959,7 +959,7 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
                 .unwrap_or(false)
             && interp.namespaces.contains_key(key)
     };
-    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut seen: crate::interp::varmap::FxHashedMap<&str, usize> = crate::interp::varmap::FxHashedMap::default();
     for (i, k) in interp.ns_order.iter().enumerate() {
         if live(k) {
             seen.insert(k.as_str(), i);
@@ -985,7 +985,7 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
         // 命名空间——与 tclsh 的建类→建 delegate 序一致。
         fn push_oo_tail(
             lazy: &mut Vec<String>,
-            seen: &std::collections::HashMap<&str, usize>,
+            seen: &crate::interp::varmap::FxHashedMap<&str, usize>,
             ns: &str,
         ) {
             if !seen.contains_key(ns) {

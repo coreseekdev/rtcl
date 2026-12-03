@@ -13,7 +13,8 @@
 //! - **MemoryOutputPipe** — writable to an `Arc<Mutex<Vec<u8>>>` buffer with capacity
 //! - **SinkChannel** — discards all writes (like `/dev/null`)
 
-use std::collections::{HashMap, VecDeque};
+use crate::interp::varmap::FxHashedMap as HashMap;
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, Write};
 use std::sync::{Arc, Mutex};
 
@@ -2466,8 +2467,8 @@ impl ChannelTable {
         // 改设前的通道捕获面一致（改设后新建通道用新值，既有通道不变）。
         let sys_enc = crate::encoding::initial_system_encoding();
         let mut table = ChannelTable {
-            channels: HashMap::new(),
-            configs: HashMap::new(),
+            channels: HashMap::default(),
+            configs: HashMap::default(),
             system_encoding: sys_enc.clone(),
             encoding_dirs: std::env::var("TCL_LIBRARY")
                 .map(|p| format!("{}/encoding", p))

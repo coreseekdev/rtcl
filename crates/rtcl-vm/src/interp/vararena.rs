@@ -46,7 +46,7 @@ use alloc::string::String;
 #[cfg(feature = "embedded")]
 use alloc::vec::Vec;
 #[cfg(not(feature = "embedded"))]
-use std::collections::HashSet as HistSet;
+use crate::interp::varmap::FxHashedSet as HistSet;
 #[cfg(not(feature = "embedded"))]
 use std::string::String;
 #[cfg(not(feature = "embedded"))]
@@ -887,7 +887,7 @@ impl VarTable {
             // 活性集先行（不可变阶段——history 的借用随块收口），
             // retain 前放借用。
             let keep: Vec<bool> = {
-                let mut seen: HistSet<&str> = HistSet::new();
+                let mut seen: HistSet<&str> = HistSet::default();
                 let mut keep = vec![false; self.history.len()];
                 for (i, k) in self.history.iter().enumerate().rev() {
                     let ks = key_bytes(k);

@@ -167,7 +167,7 @@ pub(super) fn method_proc_def(
     ProcDef {
         params: Rc::new(params),
         body: Rc::from(body),
-        statics: Rc::new(HashMap::new()),
+        statics: Rc::new(HashMap::default()),
         compiled: None,
     }
 }

@@ -7,7 +7,7 @@
 //! * **限制**：断言（^ $ \A ...）依赖位置，含断言时禁用 DFA 回退 NFA；
 //!   状态数超过上限返回 Err（调用方回退，防内存膨胀）。
 
-use std::collections::HashMap;
+use crate::fxhash::FxMap as HashMap;
 
 use super::charset::CharSet;
 use super::nfa::{Prog, Trans};
@@ -64,9 +64,9 @@ impl ColorInfo {
             icase: prog.icase,
             arcs,
             masks: Vec::new(),
-            mask_ids: HashMap::new(),
+            mask_ids: HashMap::default(),
             ascii: [0u32; 256],
-            cache: HashMap::new(),
+            cache: HashMap::default(),
         };
         for u in 0..256u32 {
             let c = char::from_u32(u).unwrap();
@@ -126,7 +126,7 @@ impl DfaCache {
             colors,
             states: Vec::new(),
             trans: Vec::new(),
-            index: HashMap::new(),
+            index: HashMap::default(),
             start: 0,
         };
         let mut bits = vec![0u64; (prog.states.len() + 63) / 64];

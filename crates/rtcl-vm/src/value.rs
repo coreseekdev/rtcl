@@ -31,7 +31,7 @@ use core::fmt;
 use core::mem::MaybeUninit;
 use core::str::FromStr;
 use std::cell::{Cell, UnsafeCell};
-use std::collections::HashMap;
+use crate::interp::varmap::FxHashedMap;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::ptr::NonNull;
@@ -109,7 +109,7 @@ impl core::hash::Hasher for FxHasher {
 
 type FastBuild = std::hash::BuildHasherDefault<FxHasher>;
 type FastIndexMap = IndexMap<String, Value, FastBuild>;
-type FastHashMap = HashMap<String, Value, FastBuild>;
+type FastHashMap = FxHashedMap<String, Value>;
 
 /// 9.1 lazy arithmetic series (lseq): keeps the abstract parameters so
 /// `lindex`/`llength` on huge series do not materialize.  `start/step`
@@ -406,7 +406,7 @@ impl DictMap {
         DictMap::Ordered(FastIndexMap::with_capacity_and_hasher(cap, FastBuild::default()))
     }
     pub fn unordered_with_capacity(cap: usize) -> Self {
-        DictMap::Unordered(FastHashMap::with_capacity_and_hasher(cap, FastBuild::default()))
+        DictMap::Unordered(FastHashMap::with_capacity_and_hasher(cap, Default::default()))
     }
 
     pub fn is_ordered(&self) -> bool { matches!(self, DictMap::Ordered(_)) }

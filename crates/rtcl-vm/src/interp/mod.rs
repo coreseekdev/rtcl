@@ -21,7 +21,7 @@ mod call;
 mod vm_bridge;
 mod vm_exec;
 pub(crate) mod util;
-mod varmap;
+pub(crate) mod varmap;
 // D1 变量表重写步骤 1（specs/ARCH-DESIGN-20261126.md D1）：基础设施先
 // 落（本模块自带测试）；读写面接线在步骤 1 迁移提交接入——接线后该
 // 模块顶部的 dead_code 暂免收窄到未接线句柄 API。
@@ -40,7 +40,7 @@ use crate::value::Value;
 use rtcl_parser::ByteCode;
 
 #[cfg(not(feature = "embedded"))]
-use std::collections::HashMap;
+use crate::interp::varmap::{FxHashedMap as HashMap, FxHashedSet};
 
 #[cfg(feature = "embedded")]
 use alloc::collections::BTreeMap as HashMap;
@@ -400,32 +400,6 @@ pub(crate) fn frame_level0(frame: &CallFrame) -> String {
         return String::new();
     }
     Value::from_list(&frame.level0).as_str().to_string()
-}
-
-/// Identity hasher for the const pool's pointer keys: ByteCode addresses
-/// are already unique and well-spread, so "hashing" is a move, not a mix
-/// (std's keyed SipHash on the per-`exec_bytecode` probe was ~1.5% of the
-/// fib profile).  Only `write_usize` is exercised (`Hash for usize`).
-#[cfg(not(feature = "embedded"))]
-#[derive(Default)]
-pub(crate) struct PtrHasher(u64);
-
-#[cfg(not(feature = "embedded"))]
-impl core::hash::Hasher for PtrHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    #[inline]
-    fn write_usize(&mut self, n: usize) {
-        self.0 = n as u64;
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        // Never reached through usize keys; kept total for safety.
-        for &b in bytes {
-            self.0 = self.0.rotate_left(8) ^ b as u64;
-        }
-    }
 }
 
 /// One unit's per-call-site resolved-command token table (keyed by the
@@ -807,10 +781,6 @@ pub struct Interp {
     /// is unique and stable for the entry's lifetime; bounded with
     /// clear-on-overflow (wasm32 is a target).  A miss simply falls back
     /// to `Value::from_str` — correctness never depends on residency.
-    #[cfg(not(feature = "embedded"))]
-    pub(crate) const_pool:
-        HashMap<usize, ConstPoolEntry, core::hash::BuildHasherDefault<PtrHasher>>,
-    #[cfg(feature = "embedded")]
     pub(crate) const_pool: HashMap<usize, ConstPoolEntry>,
     /// `check_expr` verdict memo: expr text → `Err(msg)` on syntax error,
     /// `Ok(())` when clean (see `types::expr::eval_expr`).  Pure function
@@ -900,13 +870,13 @@ pub struct Interp {
     /// the var/command delete traces have all fired — resolution walks the
     /// parent's child table without a flag check (TclGetNamespaceForQualName),
     /// so vars/commands of a dying tree stay reachable from trace callbacks.
-    pub(crate) ns_dying: std::collections::HashSet<String>,
+    pub(crate) ns_dying: FxHashedSet<String>,
     /// 自删语境（`namespace delete [namespace current]` 后、eval 体尚
     /// 未退出）的**可复活命令名**（ns 全名 → 体帧窗口开始时在该 ns 的
     /// 命令全名集）：窗口内同名重建任一名单上的命令即复活整个 ns
     /// （tclsh 基本语义：basic-15.3——同名 `proc p` 重建后 ns 以新空
     /// 表归位，exists=1；不同名新建命令只在体帧内可解析、随体消亡）。
-    pub(crate) ns_resurrect_cmds: HashMap<String, std::collections::HashSet<String>>,
+    pub(crate) ns_resurrect_cmds: HashMap<String, FxHashedSet<String>>,
     /// D-2 residual (oracle pins 2026-11-29): namespaces REBUILT under a
     /// self-deleted (zombie) namespace during its eval body —
     /// `(zombie qualified, created qualified)` in creation order.  The
@@ -921,7 +891,7 @@ pub struct Interp {
     /// UnsetVarStruct's "in-table but undefined" step): reads and `info vars`
     /// miss them, `namespace which -variable` still resolves them (the Var
     /// struct stays in the table until the trace returns).
-    pub(crate) var_nuke_pending: std::collections::HashSet<String>,
+    pub(crate) var_nuke_pending: FxHashedSet<String>,
     /// `namespace import` aliases: fully-qualified alias name → the fully
     /// qualified name of the original command.  Aliases stay separate from
     /// `procs` so the origin's *current* body always dispatches (tclsh
@@ -961,7 +931,7 @@ pub struct Interp {
     /// `W\0{stamp}` for whole-variable fires, `E\0{stamp}\0{elem}` for
     /// element fires.  A fire on an active target is skipped, so a
     /// callback reading/writing its own traced variable cannot recurse.
-    pub(crate) trace_active: std::collections::HashSet<String>,
+    pub(crate) trace_active: FxHashedSet<String>,
     /// `trace add command` registrations (stored; rename/delete traces).
     pub(crate) cmd_traces: HashMap<String, Vec<(Vec<String>, String)>>,
     /// `trace add execution` registrations (stored; enter/leave/step traces).
@@ -1216,7 +1186,7 @@ pub struct Interp {
     /// `wait` asked for them (exec/update/Drop reap finished children):
     /// pid → raw status. Read by `wait`, cleared past a cap.
     #[allow(dead_code)]
-    pub(crate) child_status: std::collections::HashMap<u32, i32>,
+    pub(crate) child_status: HashMap<u32, i32>,
     /// 宿主控制台服务：无 `io` 特性构建里 `puts` 的 stdout/stderr 落点
     /// （原生 stdio，或 wasm 宿主注入的 JS 实现）。
     /// `Rc`: a child interpreter shares its parent's (a child with the
@@ -1273,7 +1243,7 @@ pub struct Interp {
     /// pump_events 一次进场每处理器至多一次（update 的 process_events
     /// 循环不至于无限旋）；vwait 每轮清（tclsh 电平语义、泵速有界）。
     #[cfg(feature = "net")]
-    pub(crate) fired_handlers: std::collections::HashSet<(crate::channel::ChannelId, bool)>,
+    pub(crate) fired_handlers: FxHashedSet<(crate::channel::ChannelId, bool)>,
     /// Child interpreter table for `interp` command, keyed by the
     /// interpreter's name.  `None` while the interpreter is
     /// being evaluated (`interp eval` takes it out so that it and its
@@ -1375,13 +1345,13 @@ impl Interp {
             arrays_env_only: true,
             array_defaults: VarMap::default(),
             const_globals: Vec::new(),
-            array_searches: HashMap::new(),
-            array_stamps: HashMap::new(),
+            array_searches: HashMap::default(),
+            array_stamps: HashMap::default(),
             array_generation: 0,
             n_trace_hosts: 0,
-            trace_active: std::collections::HashSet::new(),
-            cmd_traces: HashMap::new(),
-            exec_traces: HashMap::new(),
+            trace_active: FxHashedSet::default(),
+            cmd_traces: HashMap::default(),
+            exec_traces: HashMap::default(),
             exec_trace_ids: 0,
             exec_step_stack: Vec::new(),
             exec_step_running: 0,
@@ -1395,7 +1365,7 @@ impl Interp {
             err_info: None,
             err_fresh: false,
             err_code_raised: false,
-            zlib_streams: HashMap::new(),
+            zlib_streams: HashMap::default(),
             zlib_stream_seq: 0,
             err_line: 1,
             err_boundary_line: None,
@@ -1434,8 +1404,8 @@ impl Interp {
             frame_pool: Vec::new(),
             vm_pool: vm_exec::VmPool::new(),
             commands: VarMap::default(),
-            command_categories: HashMap::new(),
-            command_meta: HashMap::new(),
+            command_categories: HashMap::default(),
+            command_meta: HashMap::default(),
             procs: VarMap::default(),
             cmd_cache: VarMap::default(),
             cmd_cache_root: VarMap::default(),
@@ -1444,7 +1414,7 @@ impl Interp {
             var_link_cache: VarMap::default(),
             cmd_generation: 0,
             canonical_builtins: core::cell::RefCell::new(None),
-            parse_cache: HashMap::new(),
+            parse_cache: HashMap::default(),
             bytecode_cache: varmap::FxHashedMap::default(),
             parse_cache_bytes: 0,
             bytecode_cache_bytes: 0,
@@ -1453,7 +1423,7 @@ impl Interp {
             expr_check_cache_bytes: 0,
             body_memo: std::collections::VecDeque::new(),
             stale_recompiles: std::collections::VecDeque::new(),
-            lambda_code_cache: HashMap::new(),
+            lambda_code_cache: HashMap::default(),
             const_pool: HashMap::default(),
             in_locals_unit: false,
             expr_check_cache: varmap::FxHashedMap::default(),
@@ -1468,16 +1438,16 @@ impl Interp {
             max_steps: None,
             result: Value::empty(),
             #[cfg(feature = "package")]
-            packages: HashMap::new(),
+            packages: HashMap::default(),
             current_namespace: Rc::from("::"),
             cmd_lookup_ns: None,
             cmd_lookup_in: None,
-            hidden_cmds: HashMap::new(),
+            hidden_cmds: HashMap::default(),
             is_safe: false,
-            cross_aliases: HashMap::new(),
+            cross_aliases: HashMap::default(),
             owner: std::ptr::null_mut(),
-            alias_tokens: HashMap::new(),
-            interp_path_names: HashMap::new(),
+            alias_tokens: HashMap::default(),
+            interp_path_names: HashMap::default(),
             // No instance: a value no host hands out.
             host_instance_id: u64::MAX,
             ns_root: Rc::from("::"),
@@ -1486,12 +1456,12 @@ impl Interp {
                 ns.insert("::".to_string(), commands::namespace::NamespaceInfo::default());
                 ns
             },
-            ns_dying: std::collections::HashSet::new(),
-            ns_resurrect_cmds: HashMap::new(),
+            ns_dying: FxHashedSet::default(),
+            ns_resurrect_cmds: HashMap::default(),
             ns_zombie_children: Vec::new(),
-            var_nuke_pending: std::collections::HashSet::new(),
-            import_aliases: HashMap::new(),
-            ns_unknown: HashMap::new(),
+            var_nuke_pending: FxHashedSet::default(),
+            import_aliases: HashMap::default(),
+            ns_unknown: HashMap::default(),
             command_order: Vec::new(),
             ns_order: vec!["::".to_string()],
             hidden_commands: VarSet::default(),
@@ -1508,7 +1478,7 @@ impl Interp {
             channels: crate::channel::ChannelTable::new(),
             #[cfg(feature = "exec")]
             background_children: Vec::new(),
-            child_status: std::collections::HashMap::new(),
+            child_status: HashMap::default(),
             console: {
                 #[cfg(feature = "std")]
                 let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NativeConsole);
@@ -1520,36 +1490,36 @@ impl Interp {
             exec: None,
             fd_fs: None,
             jobs: None,
-            aliases: HashMap::new(),
-            references: HashMap::new(),
+            aliases: HashMap::default(),
+            references: HashMap::default(),
             next_ref_id: 0,
-            saved_commands: HashMap::new(),
-            tainted_vars: HashMap::new(),
+            saved_commands: HashMap::default(),
+            tainted_vars: HashMap::default(),
             xtrace_callback: String::new(),
             #[cfg(feature = "std")]
             event_queue: Vec::new(),
             #[cfg(feature = "io")]
             copy_jobs: Vec::new(),
             #[cfg(feature = "net")]
-            server_callbacks: HashMap::new(),
+            server_callbacks: HashMap::default(),
             #[cfg(feature = "net")]
-            fired_handlers: std::collections::HashSet::new(),
+            fired_handlers: FxHashedSet::default(),
             #[cfg(feature = "std")]
             next_event_id: 0,  // tclsh 9.x: after/timer ids start at after#0 (8.6 was 1-based)
             #[cfg(feature = "std")]
             clock: Rc::new(crate::host::NativeClock),
             #[cfg(feature = "std")]
-            child_interps: HashMap::new(),
+            child_interps: HashMap::default(),
             #[cfg(feature = "std")]
             frame_level0_args: None,
             frame_prelink: None,
             oo: commands::oo::OoState::new(),
             #[cfg(feature = "io")]
-            reflected: HashMap::new(),
+            reflected: HashMap::default(),
             #[cfg(feature = "io")]
             pending_bg_dumps: Vec::new(),
             #[cfg(feature = "io")]
-            transforms: HashMap::new(),
+            transforms: HashMap::default(),
             in_rt_prelude: false,
         };
         commands::oo::init(&mut interp);

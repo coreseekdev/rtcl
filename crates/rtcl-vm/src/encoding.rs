@@ -689,7 +689,7 @@ pub const ICONV_BACKEND: bool = cfg!(all(unix, feature = "iconv"));
 // 子表名+转义字节）。仅 std 构建可用；wasm/无文件系统回退 iconv。
 #[cfg(feature = "std")]
 mod table {
-    use std::collections::HashMap;
+    use crate::interp::varmap::FxHashedMap as HashMap;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
@@ -1047,13 +1047,13 @@ mod table {
     fn cache() -> &'static Mutex<HashMap<String, Option<Arc<Codec>>>> {
         static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<Codec>>>>> =
             OnceLock::new();
-        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+        CACHE.get_or_init(|| Mutex::new(HashMap::default()))
     }
 
     fn table_cache() -> &'static Mutex<HashMap<String, Option<Arc<TableEncoding>>>> {
         static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<TableEncoding>>>>> =
             OnceLock::new();
-        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+        CACHE.get_or_init(|| Mutex::new(HashMap::default()))
     }
 
     /// `encoding dirs` 设置：更新全局搜索路径并清空已加载缓存
@@ -1202,7 +1202,7 @@ mod table {
         }
 
         // 反查表（Unicode → word）；后面的页覆盖前面的同码点（tclsh 同）。
-        let mut from: HashMap<u16, u16> = HashMap::new();
+        let mut from: HashMap<u16, u16> = HashMap::default();
         for hi in 0..256usize {
             if let Some(page) = to[hi].as_ref() {
                 for lo in 0..256usize {

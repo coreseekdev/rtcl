@@ -35,9 +35,9 @@ use crate::value::Value;
 use core::cell::RefCell;
 
 #[cfg(not(feature = "embedded"))]
-use std::collections::HashMap;
+use crate::interp::varmap::FxHashedMap as HashMap;
 type FxMapK<K, V> =
-    std::collections::HashMap<K, V, std::hash::BuildHasherDefault<crate::interp::varmap::VarHasher>>;
+    crate::interp::varmap::FxHashedMap<K, V>;
 #[cfg(feature = "embedded")]
 type FxMapK<K, V> = alloc::collections::BTreeMap<K, V>;
 
@@ -45,7 +45,7 @@ type FxMapK<K, V> = alloc::collections::BTreeMap<K, V>;
 use alloc::collections::BTreeMap as HashMap;
 
 #[cfg(not(feature = "embedded"))]
-use std::collections::HashSet;
+use crate::interp::varmap::FxHashedSet as HashSet;
 
 #[cfg(feature = "embedded")]
 use alloc::collections::BTreeSet as HashSet;

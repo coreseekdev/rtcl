@@ -342,7 +342,7 @@ impl OoObject {
 pub(crate) struct NameInterner {
     names: Vec<&'static str>,
     /// 字节哈希 → 候选下标（同哈希用字节比较消歧）。
-    index: std::collections::HashMap<u64, Vec<u32>>,
+    index: crate::interp::varmap::FxHashedMap<u64, Vec<u32>>,
 }
 
 impl NameInterner {
@@ -681,7 +681,7 @@ pub(crate) struct OoState {
     /// the same destruction once per instance until the recursion limit
     /// (`oo::class create C {destructor {C destroy}}`); a second request
     /// for a key in here does nothing.
-    pub destroying: std::collections::HashSet<String>,
+    pub destroying: crate::interp::varmap::FxHashedSet<String>,
     // Unified entity table (objects AND classes — classes carry `class_part`).
     // Fx-hashed via NameId(u32); never iterated for output (`creation_order`
     // drives listings).

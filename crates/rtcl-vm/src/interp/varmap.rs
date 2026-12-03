@@ -129,6 +129,7 @@ pub(crate) use fx::VarHasher;
 
 #[cfg(not(feature = "embedded"))]
 pub(crate) type VarMap<V> =
+    // perf-lint:expect(PERF007, reason = "central FxHash BuildHasherDefault alias (non-SipHash)")
     std::collections::HashMap<String, V, std::hash::BuildHasherDefault<VarHasher>>;
 
 /// Generic Fx-hashed map: same unkeyed fast hash, any key/value.  For
@@ -136,15 +137,53 @@ pub(crate) type VarMap<V> =
 /// (script text, names) — std's SipHash cost ~20ns/probe vs ~2ns.
 #[cfg(not(feature = "embedded"))]
 pub(crate) type FxHashedMap<K, V> =
+    // perf-lint:expect(PERF007, reason = "central FxHash BuildHasherDefault alias (non-SipHash)")
     std::collections::HashMap<K, V, std::hash::BuildHasherDefault<VarHasher>>;
+
+/// Generic Fx-hashed set: same unkeyed fast hash, any key.
+#[cfg(not(feature = "embedded"))]
+pub(crate) type FxHashedSet<K> =
+    // perf-lint:expect(PERF007, reason = "central FxHash BuildHasherDefault alias (non-SipHash)")
+    std::collections::HashSet<K, std::hash::BuildHasherDefault<VarHasher>>;
 
 #[cfg(not(feature = "embedded"))]
 pub(crate) type VarSet =
+    // perf-lint:expect(PERF007, reason = "central FxHash BuildHasherDefault alias (non-SipHash)")
     std::collections::HashSet<String, std::hash::BuildHasherDefault<VarHasher>>;
+
+#[cfg(not(feature = "embedded"))]
+#[inline]
+pub(crate) fn fx_map_with_cap<K, V>(cap: usize) -> FxHashedMap<K, V> {
+    FxHashedMap::with_capacity_and_hasher(cap, Default::default())
+}
+
+#[cfg(not(feature = "embedded"))]
+#[inline]
+pub(crate) fn fx_set_with_cap<K>(cap: usize) -> FxHashedSet<K> {
+    FxHashedSet::with_capacity_and_hasher(cap, Default::default())
+}
+
+#[cfg(feature = "embedded")]
+#[inline]
+pub(crate) fn fx_map_with_cap<K, V>(_cap: usize) -> FxHashedMap<K, V> {
+    FxHashedMap::new()
+}
+
+#[cfg(feature = "embedded")]
+#[inline]
+pub(crate) fn fx_set_with_cap<K>(_cap: usize) -> FxHashedSet<K> {
+    FxHashedSet::new()
+}
 
 /// The embedded (no_std) build keeps ordered maps — no hasher machinery.
 #[cfg(feature = "embedded")]
 pub(crate) type VarMap<V> = alloc::collections::BTreeMap<String, V>;
+
+#[cfg(feature = "embedded")]
+pub(crate) type FxHashedMap<K, V> = alloc::collections::BTreeMap<K, V>;
+
+#[cfg(feature = "embedded")]
+pub(crate) type FxHashedSet<K> = alloc::collections::BTreeSet<K>;
 
 #[cfg(feature = "embedded")]
 pub(crate) type VarSet = alloc::collections::BTreeSet<String>;

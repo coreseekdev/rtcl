@@ -38,7 +38,7 @@ pub fn event(kind: &str, detail: &str) {
 #[cfg(feature = "rtcl-dbg")]
 mod imp {
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use crate::interp::varmap::FxHashedMap as HashMap;
 
     pub struct Dbg {
         pub enabled: bool,
@@ -69,7 +69,7 @@ mod imp {
                 .ok()
                 .and_then(|n| n.parse::<u64>().ok())
                 .unwrap_or(20000);
-            Dbg { enabled, seq, seq_skip, seq_cap, emitted: 0, seen: 0, counts: HashMap::new(), order: Vec::new() }
+            Dbg { enabled, seq, seq_skip, seq_cap, emitted: 0, seen: 0, counts: HashMap::default(), order: Vec::new() }
         }
 
         fn bump(&mut self, key: &str) {

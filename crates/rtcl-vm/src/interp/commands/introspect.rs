@@ -5,7 +5,7 @@ use crate::interp::Interp;
 use crate::value::Value;
 
 #[cfg(not(feature = "embedded"))]
-use std::collections::HashSet;
+use crate::interp::varmap::FxHashedSet as HashSet;
 
 #[cfg(feature = "embedded")]
 use alloc::collections::BTreeSet as HashSet;
@@ -336,7 +336,7 @@ pub fn cmd_collect(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     work.push(interp.result.clone());
 
     let handles: HashSet<String> = interp.references.keys().cloned().collect();
-    let mut reachable: HashSet<String> = HashSet::new();
+    let mut reachable: HashSet<String> = HashSet::default();
     let mut found: Vec<String> = Vec::new();
     while let Some(value) = work.pop() {
         found.clear();

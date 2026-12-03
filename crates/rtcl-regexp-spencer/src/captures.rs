@@ -12,7 +12,7 @@
 //! 暂不支持（返回 false）。
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::fxhash::FxMap as HashMap;
 use std::rc::Rc;
 
 use super::ast::{Node, NodeKind, DUPINF};
@@ -53,7 +53,7 @@ pub fn exec_with(
         text,
         search_start,
         depth: core::cell::Cell::new(0),
-        progs: RefCell::new(HashMap::new()),
+        progs: RefCell::new(HashMap::default()),
     };
     let found = d.node(&prog.tree, m.start, m.end, true, &mut spans);
     if super::is_over_budget() {

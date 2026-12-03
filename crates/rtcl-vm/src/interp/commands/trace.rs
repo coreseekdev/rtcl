@@ -296,7 +296,7 @@ fn store_exec_trace(
     Ok(Value::empty())
 }
 
-use std::collections::HashMap;
+use crate::interp::varmap::FxHashedMap as HashMap;
 
 impl Interp {
     pub(crate) fn next_exec_trace_id(&mut self) -> u64 {

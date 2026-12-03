@@ -27,7 +27,7 @@ struct CmdEntry {
 /// 保序对数探针，语义同。
 #[cfg(not(feature = "embedded"))]
 pub(crate) type CanonMap =
-    std::collections::HashMap<&'static str, CommandFunc, std::hash::BuildHasherDefault<crate::interp::varmap::VarHasher>>;
+    crate::interp::varmap::FxHashedMap<&'static str, CommandFunc>;
 #[cfg(feature = "embedded")]
 pub(crate) type CanonMap = alloc::collections::BTreeMap<&'static str, CommandFunc>;
 
@@ -633,9 +633,9 @@ impl Interp {
                         || interp.import_aliases.contains_key(&alt)
                 }
         };
-        let canonical_names: std::collections::HashSet<&str> =
+        let canonical_names: crate::interp::varmap::FxHashedSet<&str> =
             Self::TCL_INIT_CMD_ORDER.iter().copied().collect();
-        let mut seen: std::collections::HashSet<String> =
+        let mut seen: crate::interp::varmap::FxHashedSet<String> =
             canonical_logged.iter().cloned().collect();
         for k in &old_log {
             if canonical_names.contains(k.as_str()) || seen.contains(k) {

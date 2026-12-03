@@ -764,7 +764,7 @@ fn list_commands_in(
             || (key.starts_with("::") && hit(&key[2..]))
             || hit(&format!("::{}", key))
     };
-    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut seen: crate::interp::varmap::FxHashedMap<&str, usize> = crate::interp::varmap::FxHashedMap::default();
     for (i, key) in interp.command_order.iter().enumerate() {
         if live(key) && !interp.is_command_hidden(key) {
             seen.insert(key.as_str(), i);
@@ -792,14 +792,14 @@ fn list_commands_in(
         eff_keys.push((format!("{}::myclass", eff), "myclass".to_string()));
     }
     let mut out: Vec<Value> = Vec::new();
-    let mut listed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut listed: crate::interp::varmap::FxHashedSet<String> = crate::interp::varmap::FxHashedSet::default();
     let push_matched = |keys: &[(String, String)], out: &mut Vec<Value>,
-                            listed: &mut std::collections::HashSet<String>,
+                            listed: &mut crate::interp::varmap::FxHashedSet<String>,
                             simple: Option<&String>, specific: bool| {
         // The fully-qualified key each tail came from — the first one, as
         // a search of `keys` found it, but found once.
-        let mut first_of: std::collections::HashMap<&str, &str> =
-            std::collections::HashMap::with_capacity(keys.len());
+        let mut first_of: crate::interp::varmap::FxHashedMap<&str, &str> =
+            crate::interp::varmap::fx_map_with_cap(keys.len());
         for (full, tail) in keys {
             first_of.entry(tail.as_str()).or_insert_with(|| full.as_str());
         }
@@ -1075,14 +1075,14 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // The stored name each listed tail came from (the first entry
             // with that tail, as a search of `entries` found it — for
             // every tail, which made `info vars` quadratic).
-            let mut stored_of: std::collections::HashMap<&str, &str> =
-                std::collections::HashMap::with_capacity(entries.len());
+            let mut stored_of: crate::interp::varmap::FxHashedMap<&str, &str> =
+                crate::interp::varmap::fx_map_with_cap(entries.len());
             for (stored, tail) in &entries {
                 stored_of.entry(tail.as_str()).or_insert_with(|| stored.as_str());
             }
             let mut vars: Vec<Value> = Vec::new();
-            let mut listed: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
+            let mut listed: crate::interp::varmap::FxHashedSet<String> =
+                crate::interp::varmap::FxHashedSet::default();
             for tail in ordered_tails {
                 let name = stored_of.get(tail).copied().unwrap_or(tail);
                 let rel: &str = match &ns_prefix {
@@ -2490,7 +2490,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // Second pass: resolve labels to instruction indices.
-    let mut labels: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut labels: crate::interp::varmap::FxHashedMap<String, usize> = crate::interp::varmap::FxHashedMap::default();
     for (i, ins) in raw.iter().enumerate() {
         if let RawAsmIns::Label(name) = ins {
             labels.insert(name.clone(), i);
@@ -2498,7 +2498,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // 重复 label 定义 → tclsh 同文错误（cmp_assemble a_dup_label）。
     {
-        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut seen: crate::interp::varmap::FxHashedSet<&str> = crate::interp::varmap::FxHashedSet::default();
         for ins in raw.iter() {
             if let RawAsmIns::Label(name) = ins {
                 if !seen.insert(name.as_str()) {

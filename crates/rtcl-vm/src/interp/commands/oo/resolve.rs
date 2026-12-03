@@ -110,7 +110,7 @@ pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
 // ── C3 linearisation ───────────────────────────────────────────────────
 
 pub(super) fn linearize(interp: &Interp, class: &str) -> Vec<String> {
-    let mut cache: HashMap<String, Vec<String>> = HashMap::new();
+    let mut cache: HashMap<String, Vec<String>> = HashMap::default();
     lin_rec(interp, class, &mut cache, 0)
 }
 
@@ -214,7 +214,7 @@ pub(super) fn push_class_entry(
 /// First match wins; the whole chain is kept for `next`.
 pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_private: bool) -> Vec<ChainEntry> {
     let mut out: Vec<ChainEntry> = Vec::new();
-    let mut hidden: HashSet<String> = HashSet::new();
+    let mut hidden: HashSet<String> = HashSet::default();
 
     if let Some(obj) = interp.oo.objects.get(key) {
         // `oo::objdefine o unexport m` makes the method private to the
@@ -257,7 +257,7 @@ pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_priv
 /// All (name, entry) pairs reachable from `key`, in resolution order.
 pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)> {
     let mut out: Vec<(String, ChainEntry)> = Vec::new();
-    let mut hidden: HashSet<String> = HashSet::new();
+    let mut hidden: HashSet<String> = HashSet::default();
 
     macro_rules! take_class {
         ($class:expr) => {

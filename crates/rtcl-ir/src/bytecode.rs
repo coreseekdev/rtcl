@@ -7,7 +7,61 @@
 use crate::opcode::OpCode;
 use crate::opspec;
 use core::fmt;
+use core::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
+
+#[derive(Default)]
+struct FxHasher {
+    hash: u64,
+}
+
+impl FxHasher {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let w = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            self.add(w);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let w = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
+            self.add(w);
+            bytes = &bytes[4..];
+        }
+        for &b in bytes {
+            self.add(b as u64);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add(i as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+}
+
+// perf-lint:expect(PERF007, reason = "central FxHash BuildHasherDefault alias (non-SipHash, zero external deps)")
+type FxMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 /// Result of a constant-folding operation.
 enum FoldResult {
@@ -211,7 +265,7 @@ pub struct ByteCode {
     /// `constants` by text → index. The pool used to be searched
     /// linearly on every insert, which made a unit with many distinct
     /// literals quadratic to compile (70,000 of them: seconds).
-    const_index: std::collections::HashMap<Box<str>, u32>,
+    const_index: FxMap<Box<str>, u32>,
     /// An operand passed what the instruction set can carry — a constant
     /// index handed to a `u16` opcode, a local slot past `u16::MAX`, an
     /// argument count likewise.
@@ -230,7 +284,7 @@ pub struct ByteCode {
     /// lines: ~90% of the whole run in the scan + memcmp). Insert order
     /// of `locals` (the slot numbering contract) is unchanged; the map
     /// only mirrors it.
-    local_index: std::collections::HashMap<Box<str>, u32>,
+    local_index: FxMap<Box<str>, u32>,
     /// Source line corresponding to each instruction (parallel to `ops`).
     line_map: Vec<u32>,
     /// foreach/lmap loop shapes, referenced by the `Foreach*` ops.
@@ -299,11 +353,11 @@ impl Default for ByteCode {
     fn default() -> Self {
         Self {
             constants: Vec::new(),
-            const_index: std::collections::HashMap::new(),
+            const_index: FxMap::default(),
             index_overflow: false,
             ops: Vec::new(),
             locals: Vec::new(),
-            local_index: std::collections::HashMap::new(),
+            local_index: FxMap::default(),
             line_map: Vec::new(),
             foreach_infos: Vec::new(),
             sites: Vec::new(),

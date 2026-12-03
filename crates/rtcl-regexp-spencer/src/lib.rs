@@ -9,6 +9,7 @@ mod backtrack;
 pub mod captures;
 pub mod charset;
 mod dfa;
+mod fxhash;
 pub mod matcher;
 pub mod nfa;
 pub mod parser;

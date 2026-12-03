@@ -21,10 +21,11 @@
   #[expect(clippy::disallowed_types, reason = "shared read-only compiled bytecode unit")]
   ```
 - **禁用永久泄漏、逐行堆分配与热路径环境/日志探测**：`Box::leak`、`Vec::leak`、`String::leak`、`core::mem::forget`、`std::env::var`、`std::env::var_os`、`std::io::BufRead::lines`、`std::dbg`、`std::eprintln`、`std::eprint`。
-- **值传递/克隆/字符串/集合细粒度 perf lint**：`format_push_string`（禁 `push_str(&format!(...))`）、`redundant_clone`、`inefficient_to_string`、`manual_string_new`、`trivially_copy_pass_by_ref`（≤ 16B `Copy` 按值走寄存器）、`needless_pass_by_value`、`unnecessary_box_returns`、`collection_is_never_read`、`zero_sized_map_values`（禁 `Map<K, ()>`）、`mutex_atomic`、`mutex_integer`、`suboptimal_flops`、`vec_box`。
+- **值传递/克隆/字符串/集合细粒度 perf lint**：`result_large_err`（`large-error-threshold = 64`，避免热路径 `Ok` 返回搬运巨大 `Err`）、`assigning_clones`（强制 `clone_from` 复用堆容量）、`cloned_ref_to_slice_refs`、`format_push_string`（禁 `push_str(&format!(...))`）、`string_add`、`string_add_assign`、`redundant_clone`、`inefficient_to_string`、`manual_string_new`、`trivially_copy_pass_by_ref`（≤ 16B `Copy` 按值走寄存器）、`needless_pass_by_value`、`unnecessary_box_returns`、`collection_is_never_read`、`zero_sized_map_values`（禁 `Map<K, ()>`）、`mutex_atomic`、`mutex_integer`、`significant_drop_tightening`、`large_include_file`、`suboptimal_flops`、`vec_box`。
 - **紧缩布局阈值**：
   - `avoid-breaking-exported-api = false`（对 `pub` 项同样生效）
   - `enum-variant-size-threshold = 64`（1 条 Cache Line）
+  - `large-error-threshold = 64`（`Result<T, E>` 的 `Err` 上限 1 条 Cache Line）
   - `pass-by-value-size-limit = 64`
   - `trivial-copy-size-limit = 16`（`u32`/`u64`/`SymId`/`Handle`/`Value` 直接按值传参）
   - `too-large-for-stack = 128`（小对象必须在栈上，`boxed_local`/`useless_vec` 拦截无谓堆化）
@@ -51,6 +52,9 @@ Clippy 的 `disallowed-types` 无法匹配泛型实参，也无法感知项目�
 | `PERF013` | `map.get(&k.to_string())` / `contains_key(&format!(...))` / `remove(&k.to_owned())` 仅为查表做一次性堆分配 | 直接传 `&str`（`Borrow<str>`），或走 `rtcl_perf_guard::StringArena::lookup(&str) -> Option<SymId>` |
 | `PERF014` | `vec.remove(0)` 头部 O(N) 搬移（循环内退化为 O(N²)） | 改用 `VecDeque::pop_front()`、无序时 `swap_remove(0)` 或反转后 `pop()` |
 | `PERF015` | `sort_by_key` / `sort_unstable_by_key` 闭包内 `.to_string()`/`.clone()`/`format!`（O(N log N) 次分配） | 改用 `sort_by_cached_key`（O(N)）或零分配 `sort_unstable_by` |
+| `PERF016` | `.chars().collect::<Vec<char>>()`（4× UTF-8 堆膨胀）与循环内 `.chars().nth(...)`（O(N²) 重复扫描） | 直接流式迭代 `.bytes()` / `.chars()` / `.char_indices()` |
+| `PERF017` | `.to_lowercase() == ...` / `.to_ascii_uppercase() != ...` 仅为比较做堆分配 | 改用零分配 `.eq_ignore_ascii_case(...)` 或预归一化一次 |
+| `PERF018` | 超过 25 行的大函数标注 `#[inline(always)]`（撑大 i-cache 与 wasm 576KiB shadow stack） | 改用 `#[inline]` 或把慢路径拆为 `#[cold] #[inline(never)]` |
 
 行内结构化豁免（仅在确有必要时使用，必须带非空 `reason`）：
 ```rust
@@ -94,6 +98,9 @@ bash judge/gates/perf-lint.sh --mode enforce --tier strict
 # 4. 未来确立棘轮基线（仅在重构稳定后执行，禁止新增任何违例）
 cargo run -p rtcl-lint -- --tier strict --write-baseline judge/gates/perf-lint-baseline.json
 bash judge/gates/perf-lint.sh --mode enforce --tier strict --baseline judge/gates/perf-lint-baseline.json
+
+# 5. 类型体积与 Padding 审计（依赖本机 nightly rustc -Zprint-type-sizes）
+bash judge/gates/type-size-audit.sh rtcl-vm 30
 ```
 
 ---
@@ -106,5 +113,15 @@ bash judge/gates/perf-lint.sh --mode enforce --tier strict --baseline judge/gate
 2. **缓冲复用与容量预留**：循环前预分配 `Vec::with_capacity` / `String::with_capacity`，复用已有集合时优先 `dst.clone_from(&src)` 与 `.clear()`；函数优先收 `&mut Vec<T>` 填充或返回 `impl Iterator` 而非每层新分配 `Vec`。
 3. **热/冷路径分离（Outlining）**：将错误处理、罕见回退分支抽离为 `#[cold] #[inline(never)]` 函数，避免撑大热循环指令缓存（i-cache）与挤占寄存器。
 4. **排序与 I/O**：不要求稳定性时优先 `sort_unstable` / `sort_unstable_by`（免辅助堆缓冲）；大批量文件/网络读写必包 `BufReader` / `BufWriter` 并显式 `flush()`；纯 ASCII/二进制按行读用 `BufRead::read_until` 跳过 UTF-8 校验。
-5. **分配器与编译配置**：Release 保持 `lto = true` + `codegen-units = 1` + `panic = "abort"`；用分配计数探针 / DHAT / `RUSTFLAGS=-Zprint-type-sizes` 周期性核验热点分配与结构体体积。
+5. **分配器与编译配置**：Release 保持 `lto = true` + `codegen-units = 1` + `panic = "abort"`；用分配计数探针 / DHAT / `judge/gates/type-size-audit.sh` 周期性核验热点分配与结构体体积。
+
+---
+
+## 5. 后续演进（TBD，暂不落地）
+
+- **Dylint（`rustc_middle::ty::Ty` 编译器插件自定义 Lint）— TBD**：
+  - **暂缓原因**：Dylint 强绑定特定 `nightly` 工具链版本，每次升级 Rust 工具链都需重编动态库，维护成本高；且当前 L1（`disallowed-types` 一刀切封禁 `Rc`/`Arc`/`RefCell`/`SipHash`）+ L2（`syn` AST `PERF001`–`PERF018`）+ L3（编译期布局断言）在 stable 上已覆盖绝大部分场景。
+  - **未来解锁能力**：若后续需要按真实编译期 `size_of::<T>()` 拦截任意自定义小结构体的 `Box<SmallStruct>`，或按 trait 自动约束所有实现满足 `align_of::<T>() >= 64`，再引入 Dylint 作为 L2-B 补强层。
+- **L4 运行期分配预算门禁（Allocation Budget Gate）— TBD**：
+  - 将 `specs/PERFARCH-2026-12.md` 的 `#[global_allocator]` 计数探针固化到 `judge/gates/`，对 `expr100k`、`ensloop`、`list160k_int`、`oo1000` 等核心负载设 `allocs/op` 红线，在 OO 与值表示重构收敛后确立基线。
 

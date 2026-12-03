@@ -1,12 +1,12 @@
-//! AST rule visitors implementing `PERF001`..=`PERF015`.
+//! AST rule visitors implementing `PERF001`..=`PERF018`.
 
 use crate::{Diagnostic, Tier};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprClosure, ExprForLoop, ExprLit, ExprLoop, ExprMacro, ExprPath,
-    ExprWhile, GenericArgument, ItemEnum, ItemFn, ItemMod, ItemStruct, Lit, Meta, Path,
-    PathArguments, Type, TypePath, TypeReference, TypeTuple, UseTree,
+    Attribute, BinOp, Expr, ExprBinary, ExprCall, ExprClosure, ExprForLoop, ExprLit, ExprLoop,
+    ExprMacro, ExprPath, ExprWhile, GenericArgument, ItemEnum, ItemFn, ItemMod, ItemStruct, Lit,
+    Meta, Path, PathArguments, Type, TypePath, TypeReference, TypeTuple, UseTree,
 };
 
 const MAP_TYPES: &[&str] = &[
@@ -78,7 +78,18 @@ const GUARDED_CLIPPY_LINTS: &[&str] = &[
     "clippy::zero_sized_map_values",
     "clippy::mutex_atomic",
     "clippy::mutex_integer",
+    "clippy::result_large_err",
+    "clippy::assigning_clones",
+    "clippy::string_add",
+    "clippy::string_add_assign",
+    "clippy::cloned_ref_to_slice_refs",
+    "clippy::significant_drop_tightening",
+    "clippy::large_include_file",
 ];
+
+/// Functions longer than this many lines should not carry `#[inline(always)]`
+/// (bloat risk for i-cache and wasm32 576KiB shadow stack).
+const INLINE_ALWAYS_MAX_LINES: usize = 25;
 
 pub fn check_file(
     file: &str,
@@ -180,6 +191,33 @@ impl<'a> PerfVisitor<'a> {
                     );
                 }
             }
+        }
+    }
+
+    fn check_inline_always_size(
+        &mut self,
+        fn_name: &str,
+        attrs: &[Attribute],
+        body_span: proc_macro2::Span,
+    ) {
+        let Some(attr) = attrs.iter().find(|a| {
+            a.path().is_ident("inline")
+                && matches!(&a.meta, Meta::List(l) if l.tokens.to_string().trim() == "always")
+        }) else {
+            return;
+        };
+        let start = body_span.start().line;
+        let end = body_span.end().line;
+        let span_lines = end.saturating_sub(start) + 1;
+        if span_lines > INLINE_ALWAYS_MAX_LINES {
+            self.emit(
+                attr.span().start().line,
+                "PERF018",
+                format!(
+                    "`#[inline(always)]` on large function `{fn_name}` ({span_lines} lines > {INLINE_ALWAYS_MAX_LINES}) risks i-cache bloat and wasm shadow-stack overflow"
+                ),
+                "use plain `#[inline]` or split the hot fast-path from a `#[cold] #[inline(never)]` slow-path",
+            );
         }
     }
 
@@ -527,6 +565,7 @@ impl<'ast, 'a> Visit<'ast> for PerfVisitor<'a> {
             return;
         }
         self.check_attrs(&node.attrs);
+        self.check_inline_always_size(&node.sig.ident.to_string(), &node.attrs, node.block.span());
         let prev_cold = self.in_cold_err;
         if is_cold_attr(&node.attrs) {
             self.in_cold_err = true;
@@ -543,6 +582,7 @@ impl<'ast, 'a> Visit<'ast> for PerfVisitor<'a> {
             return;
         }
         self.check_attrs(&node.attrs);
+        self.check_inline_always_size(&node.sig.ident.to_string(), &node.attrs, node.block.span());
         let prev_cold = self.in_cold_err;
         if is_cold_attr(&node.attrs) {
             self.in_cold_err = true;
@@ -760,7 +800,41 @@ impl<'ast, 'a> Visit<'ast> for PerfVisitor<'a> {
             }
         }
 
+        // PERF016: UTF-8 char traps — `.chars().collect::<Vec<char>>()` & loop `.chars().nth(...)`
+        if method == "collect" && is_chars_call(&node.receiver) && turbofish_is_vec_char(node) {
+            self.emit(
+                line,
+                "PERF016",
+                "`.chars().collect::<Vec<char>>()` allocates 4 bytes per char on the heap (4x UTF-8 bloat)",
+                "iterate `&str` directly via `.bytes()`, `.chars()`, or `.char_indices()` without materializing `Vec<char>`",
+            );
+        }
+        if self.loop_depth > 0 && method == "nth" && is_chars_call(&node.receiver) {
+            self.emit(
+                line,
+                "PERF016",
+                "`.chars().nth(...)` inside a loop rescans UTF-8 from byte 0 every iteration (O(N^2))",
+                "advance a single `.chars()` / `.char_indices()` iterator outside the loop, or index ASCII bytes directly",
+            );
+        }
+
         visit::visit_expr_method_call(self, node);
+    }
+
+    fn visit_expr_binary(&mut self, node: &'ast ExprBinary) {
+        // PERF017: Allocating case conversion solely for equality comparison
+        if matches!(node.op, BinOp::Eq(_) | BinOp::Ne(_)) {
+            if let Some(m) = case_alloc_method(&node.left).or_else(|| case_alloc_method(&node.right))
+            {
+                self.emit(
+                    node.op.span().start().line,
+                    "PERF017",
+                    format!("`.{m}()` allocates a heap `String` solely for an equality comparison"),
+                    "use zero-allocation `.eq_ignore_ascii_case(...)` for ASCII comparisons, or normalize once before comparing",
+                );
+            }
+        }
+        visit::visit_expr_binary(self, node);
     }
 }
 
@@ -917,4 +991,53 @@ fn closure_allocates_key(closure: &ExprClosure) -> bool {
     let mut finder = KeyAllocFinder { found: false };
     finder.visit_expr(&closure.body);
     finder.found
+}
+
+fn is_chars_call(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::MethodCall(mc) if mc.method == "chars" && mc.args.is_empty()
+    )
+}
+
+fn turbofish_is_vec_char(mc: &syn::ExprMethodCall) -> bool {
+    let Some(tf) = &mc.turbofish else {
+        return false;
+    };
+    tf.args.iter().any(|arg| {
+        if let GenericArgument::Type(Type::Path(tp)) = arg {
+            let Some(seg) = tp.path.segments.last() else {
+                return false;
+            };
+            if seg.ident != "Vec" {
+                return false;
+            }
+            if let PathArguments::AngleBracketed(inner) = &seg.arguments {
+                return inner.args.iter().any(|ia| {
+                    matches!(
+                        ia,
+                        GenericArgument::Type(t)
+                            if first_type_ident(t).is_some_and(|n| n == "char")
+                    )
+                });
+            }
+        }
+        false
+    })
+}
+
+fn case_alloc_method(expr: &Expr) -> Option<&'static str> {
+    let Expr::MethodCall(mc) = unwrap_ref_and_paren(expr) else {
+        return None;
+    };
+    if !mc.args.is_empty() {
+        return None;
+    }
+    match mc.method.to_string().as_str() {
+        "to_lowercase" => Some("to_lowercase"),
+        "to_ascii_lowercase" => Some("to_ascii_lowercase"),
+        "to_uppercase" => Some("to_uppercase"),
+        "to_ascii_uppercase" => Some("to_ascii_uppercase"),
+        _ => None,
+    }
 }

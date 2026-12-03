@@ -6,6 +6,8 @@
 # Enforce layout/allocation lints on `pub` items too (internal workspace crates).
 avoid-breaking-exported-api = false
 enum-variant-size-threshold = 64
+# Keep Result<T, E> compact so the 99.9% Ok path does not copy oversized Err frames on stack/WASM.
+large-error-threshold = 64
 pass-by-value-size-limit = 64
 # Pass small Copy types (<= 16B: u32/u64/SymId/Handle/Value) by value in registers, not by &ref.
 trivial-copy-size-limit = 16

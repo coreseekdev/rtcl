@@ -5,6 +5,7 @@
 
 avoid-breaking-exported-api = false
 enum-variant-size-threshold = 64
+large-error-threshold = 64
 pass-by-value-size-limit = 64
 trivial-copy-size-limit = 16
 too-large-for-stack = 128

@@ -253,6 +253,78 @@ fn catches_perf015_allocating_sort_by_key() {
 }
 
 #[test]
+fn catches_perf016_utf8_char_traps() {
+    let src = r#"
+        fn bad(s: &str) {
+            let _v = s.chars().collect::<Vec<char>>();
+            for i in 0..10 {
+                let _c = s.chars().nth(i);
+            }
+            let _ok = s.chars().nth(0);
+        }
+    "#;
+    let rules = rules_of(src, Tier::Strict);
+    // collect::<Vec<char>>() + loop chars().nth(i) = 2; outside-loop chars().nth(0) is allowed.
+    assert_eq!(rules.iter().filter(|r| r.as_str() == "PERF016").count(), 2);
+}
+
+#[test]
+fn catches_perf017_allocating_case_comparison() {
+    let src = r#"
+        fn bad(a: &str, b: &str) -> bool {
+            let c1 = a.to_lowercase() == "hello";
+            let c2 = "WORLD" != b.to_ascii_uppercase();
+            let c3 = a.eq_ignore_ascii_case(b);
+            c1 && c2 && c3
+        }
+    "#;
+    let rules = rules_of(src, Tier::Strict);
+    assert_eq!(rules.iter().filter(|r| r.as_str() == "PERF017").count(), 2);
+}
+
+#[test]
+fn catches_perf018_large_inline_always_allows_small() {
+    let src = r#"
+        #[inline(always)]
+        fn small_ok(x: u32) -> u32 {
+            x.wrapping_add(1)
+        }
+
+        #[inline(always)]
+        fn too_big(mut x: u32) -> u32 {
+            x += 1;
+            x += 2;
+            x += 3;
+            x += 4;
+            x += 5;
+            x += 6;
+            x += 7;
+            x += 8;
+            x += 9;
+            x += 10;
+            x += 11;
+            x += 12;
+            x += 13;
+            x += 14;
+            x += 15;
+            x += 16;
+            x += 17;
+            x += 18;
+            x += 19;
+            x += 20;
+            x += 21;
+            x += 22;
+            x += 23;
+            x += 24;
+            x += 25;
+            x
+        }
+    "#;
+    let rules = rules_of(src, Tier::Strict);
+    assert_eq!(rules, vec!["PERF018"]);
+}
+
+#[test]
 fn structured_expect_comment_suppresses_only_when_reason_present() {
     let src = r#"
         struct S {

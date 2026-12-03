@@ -6,6 +6,7 @@
 # while allowing std::env::var and boundary HashMap/Rc/Arc where appropriate.
 
 enum-variant-size-threshold = 128
+large-error-threshold = 128
 pass-by-value-size-limit = 128
 too-large-for-stack = 256
 vec-box-size-threshold = 1024

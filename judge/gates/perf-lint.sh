@@ -72,12 +72,18 @@ CLIPPY_STRICT_FLAGS=(
     -D clippy::linkedlist
     -D clippy::large_types_passed_by_value
     -D clippy::large_stack_arrays
+    -D clippy::large_include_file
+    -D clippy::result_large_err
     -D clippy::ptr_arg
     -D clippy::cloned_instead_of_copied
     -D clippy::implicit_clone
     -D clippy::redundant_clone
+    -D clippy::assigning_clones
+    -D clippy::cloned_ref_to_slice_refs
     -D clippy::needless_collect
     -D clippy::format_push_string
+    -D clippy::string_add
+    -D clippy::string_add_assign
     -D clippy::inefficient_to_string
     -D clippy::manual_string_new
     -D clippy::trivially_copy_pass_by_ref
@@ -87,6 +93,7 @@ CLIPPY_STRICT_FLAGS=(
     -D clippy::zero_sized_map_values
     -D clippy::mutex_atomic
     -D clippy::mutex_integer
+    -D clippy::significant_drop_tightening
     -D clippy::suboptimal_flops
     -D clippy::allow_attributes
     -D clippy::allow_attributes_without_reason
@@ -144,6 +151,10 @@ pub fn bad_redundant_clone(s: String) -> String { let t = s.clone(); t }
 pub fn bad_bufread_lines<R: BufRead>(r: R) -> usize { r.lines().count() }
 pub fn bad_dbg(x: u32) -> u32 { dbg!(x) }
 pub fn bad_zero_map() -> BTreeMap<u32, ()> { BTreeMap::new() }
+pub struct BigErr([u8; 96]);
+pub fn bad_large_err() -> Result<u32, BigErr> { Ok(1) }
+pub fn bad_assign_clone(a: &mut String, b: &str) { *a = b.to_owned(); }
+pub fn bad_string_add(s: String) -> String { s + "x" }
 #[allow(clippy::disallowed_types)]
 pub fn bad_allow_bypass() -> Rc<u32> { Rc::new(1) }
 EOF
@@ -178,6 +189,9 @@ EOF
         "std::io::BufRead::lines"
         "std::dbg"
         "zero_sized_map_values"
+        "result_large_err"
+        "assigning_clones"
+        "string_add"
         "allow_attributes"
     )
     for needle in "${expected[@]}"; do
@@ -187,7 +201,7 @@ EOF
             exit 1
         fi
     done
-    echo "[PASS] L1 Clippy negative fixture rejected all 17 anti-pattern classes (with StringArena replacement hint)"
+    echo "[PASS] L1 Clippy negative fixture rejected all 20 anti-pattern classes (with StringArena replacement hint)"
 }
 
 if [[ $SELF_TEST -eq 1 ]]; then
@@ -201,7 +215,7 @@ if [[ $SELF_TEST -eq 1 ]]; then
     echo "=== [SELF-TEST] L1 (negative): strict Clippy rejects synthetic anti-patterns ==="
     run_clippy_negative_fixture
 
-    echo "=== [SELF-TEST] L2: rtcl-lint AST linter tests (PERF001..PERF015 + ratchet) ==="
+    echo "=== [SELF-TEST] L2: rtcl-lint AST linter tests (PERF001..PERF018 + ratchet) ==="
     cargo test -p rtcl-lint --offline
 
     echo "=== [SELF-TEST] ALL PASSED ==="

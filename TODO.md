@@ -252,8 +252,10 @@
   wasm-host 共享缓冲 128KB 在 depth≈480 处越界（interp 递归上限
   1000）——需扩缓冲（192KB：depth≤990）+ 宿主侧深度上限协同
   （两处 ABI 面改动），或 guest wrapper 加深度闸回落。
-- [ ] **方案 C：ABI v3 显式帧句柄 + handler-table（大，2026-12-03 立项，
-  用户拍板直上）**
+- [x] **方案 C：ABI v3 显式帧句柄 + handler-table（2026-12-04 全段落地：
+    C1/C2a/C2b/C2b2/C2c/C2c2/C2d 自+跨尾调全绿；bench 17.79×、互递归
+    even/odd 9999 层 O(1) 栈双轨；judge 97/0 + workspace 全绿 +
+    V8/WASI 套件含回归 case）**
   - [x] **C1 handler-table（2026-12-03 落地）**：全部 ABI 宿主交互
     （33 发射点）由 import 改 `rtcl.funs` 表 call_indirect 直调 guest
     导出——零 JS 跳。EmitConfig.handler_table 门（wasm-in-wasm 轨
@@ -267,7 +269,8 @@
     bench_pure_int 10.31×→**17.79×**（wasm 档近翻倍）；V8 60/60、
     WASI 19/19。教训记录：绕过 JS 包装层时必须盘点其隐藏职责
     （fuel 充值缺失曾致 0.03× 退化）。
-  - [ ] **C2 帧表（待实施；设计已定稿 2026-12-03）**：现行架构的
+  - [x] **C2 帧表（2026-12-04 落地，C2a 6513d90 直连臂帧协议起步——
+    设计按原稿实施完毕）**：现行架构的
   复杂度全部源自**隐式上下文**（会话栈 with_top 栈顶即真相 /
   cur_proc 单寄存器多路复用 / thread_local 借用跨 interp 工作）。C2 主线：
   (a) **wrapper 自持帧**：新增 FRAME_ENTER(slot, entry_id, argc, argv)
@@ -322,7 +325,8 @@
     教训：RAII guard 与显式生命周期管理**不可混用**——推栈类 API
     暴露 guard 返回值即埋雷。
 
-  - [ ] **C2b wrapper 自持帧（下一步，实施细节已定）**：
+  - [x] **C2b wrapper 自持帧（2026-12-04 落地，dd3529c + 5f539ae 重做
+    收口——下方 WIP 实测记录即过程账）**：
     1. WORD_MIRROR 邮箱字（FAST_MAILBOX+12）：直连臂 call wrap 前写
        调用词句柄；宿主分派写 0（帧 word=None）。
     2. **帧协议移入 wrapper**（消除 C2a 的入帧/深度次序错位）：

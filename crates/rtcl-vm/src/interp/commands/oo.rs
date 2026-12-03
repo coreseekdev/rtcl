@@ -227,11 +227,31 @@ pub(crate) struct ChainEntry {
     pub vars: Option<Rc<Vec<String>>>,
 }
 
-/// 链解析 memo：类/对象 NameId → (方法 NameId → (stamp, 条目))。
-type ChainMemo = FxMapK<u32, (u64, Rc<Vec<ChainEntry>>)>;
+/// Scope discriminant of a unified resolution-chain cache key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub(crate) enum ChainKind {
+    /// Per-object chain (object with `extra` overrides), public dispatch.
+    ObjPublic = 0,
+    /// Per-object chain (object with `extra` overrides), private (`my`) dispatch.
+    ObjPrivate = 1,
+    /// Class-shared chain (plain instances with `is_plain_dispatch()`), public dispatch.
+    ClassPublic = 2,
+    /// Class-shared chain (plain instances with `is_plain_dispatch()`), private (`my`) dispatch.
+    ClassPrivate = 3,
+    /// Class constructor chain (`method == 0`; empty `Rc<Vec>` encodes "no constructor").
+    Ctor = 4,
+}
 
-/// 对象/类键解析 memo：ns NameId → (typed NameId → (stamp, 驻留规范名))。
-type KeyMemo = FxMapK<u32, (u64, Option<&'static str>)>;
+/// Flat resolution-chain cache key `(target NameId, method NameId, ChainKind)`:
+/// unifies the 5 former memos (`chain_memo*`, `class_chain_memo*`, `ctor_memo`)
+/// into a single FxHash probe with zero per-object inner HashMap allocations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ChainCacheKey {
+    pub target: u32,
+    pub method: u32,
+    pub kind: ChainKind,
+}
 
 /// Per-object override tables allocated lazily only when `oo::objdefine`
 /// customises an individual instance (99.9% of instances have `extra: None`).
@@ -586,6 +606,98 @@ pub(crate) struct OoCallCache {
     pub chain: Rc<Vec<ChainEntry>>,
 }
 
+/// Bounded unified OO resolution/dispatch caches under a single mutation
+/// generation (`OoState::mutation_ctr`).
+const CHAINS_CACHE_MAX: usize = 4096;
+const KEYS_CACHE_MAX: usize = 2048;
+
+#[derive(Debug, Default)]
+pub(crate) struct OoCaches {
+    /// Unified resolution-chain memo: `(target, method, ChainKind) -> (gen, chain)`.
+    pub chains: FxMapK<ChainCacheKey, (u64, Rc<Vec<ChainEntry>>)>,
+    /// Number of `ObjPublic`/`ObjPrivate` entries currently in `chains`
+    /// (lets `on_detach` skip scanning `chains` for plain instances).
+    pub obj_chain_count: usize,
+    /// Shared empty chain reused for unknown-method probes and no-ctor classes.
+    pub empty_chain: Rc<Vec<ChainEntry>>,
+    /// The object dispatcher's cache entry — single slot.
+    pub obj_slot: Option<OoCallCache>,
+    /// The `my` dispatcher's two-entry set (`my a` / `my b` recursion).
+    pub my_slots: [Option<OoCallCache>; 2],
+    /// Alternating fill cursor for [`Self::my_slots`].
+    pub my_slot_next: u8,
+    /// Flat `(ns_id, typed_id) -> (gen, canonical &'static str)` memo.
+    /// `RefCell` so `&Interp` read paths (`resolve_object_key`) can populate it.
+    pub keys: RefCell<FxMapK<(u32, u32), (u64, &'static str)>>,
+    /// True iff `keys` may contain an entry resolved in `::oo` (lets `[P new]`
+    /// skip scanning `keys` in the common case).
+    pub has_oo_ns_key: core::cell::Cell<bool>,
+}
+
+impl OoCaches {
+    #[inline]
+    pub(crate) fn get_chain(&self, key: ChainCacheKey, gen: u64) -> Option<Rc<Vec<ChainEntry>>> {
+        self.chains
+            .get(&key)
+            .filter(|(s, _)| *s == gen)
+            .map(|(_, c)| Rc::clone(c))
+    }
+
+    pub(crate) fn put_chain(&mut self, key: ChainCacheKey, gen: u64, chain: Rc<Vec<ChainEntry>>) {
+        if self.chains.len() >= CHAINS_CACHE_MAX && !self.chains.contains_key(&key) {
+            self.chains.clear();
+            self.obj_chain_count = 0;
+        }
+        let is_obj = matches!(key.kind, ChainKind::ObjPublic | ChainKind::ObjPrivate);
+        if self.chains.insert(key, (gen, chain)).is_none() && is_obj {
+            self.obj_chain_count += 1;
+        }
+    }
+
+    /// Release cached entries immediately on object/class destruction so
+    /// destroyed objects' `MethodDef`s/Values are not pinned.
+    pub(crate) fn on_detach(&mut self, kid: Option<u32>, was_class: bool) {
+        self.obj_slot = None;
+        self.my_slots = [None, None];
+        if was_class {
+            self.chains.clear();
+            self.obj_chain_count = 0;
+        } else if self.obj_chain_count > 0 {
+            if let Some(id) = kid {
+                let before = self.chains.len();
+                self.chains.retain(|k, _| {
+                    !(k.target == id
+                        && matches!(k.kind, ChainKind::ObjPublic | ChainKind::ObjPrivate))
+                });
+                self.obj_chain_count = self
+                    .obj_chain_count
+                    .saturating_sub(before - self.chains.len());
+            }
+        }
+        self.keys.borrow_mut().clear();
+        self.has_oo_ns_key.set(false);
+    }
+
+    /// Clear every cached entry immediately (rename).
+    pub(crate) fn clear_all(&mut self) {
+        self.chains.clear();
+        self.obj_chain_count = 0;
+        self.obj_slot = None;
+        self.my_slots = [None, None];
+        self.keys.borrow_mut().clear();
+        self.has_oo_ns_key.set(false);
+    }
+
+    /// Drop cached `::oo` namespace key resolutions on anonymous `[P new]`.
+    #[inline]
+    pub(crate) fn evict_oo_ns_keys(&self, oo_ns_id: u32) {
+        if self.has_oo_ns_key.get() {
+            self.keys.borrow_mut().retain(|(ns, _), _| *ns != oo_ns_id);
+            self.has_oo_ns_key.set(false);
+        }
+    }
+}
+
 /// All OO state, hanging off [`Interp`].
 #[derive(Debug, Default)]
 pub(crate) struct OoState {
@@ -636,43 +748,10 @@ pub(crate) struct OoState {
     /// `::oo::InfoClass::methods` → "methods", …  Populated at bootstrap
     /// and never mutated afterwards.
     pub slot_words: FxMapK<String, String>,
-    /// Structural mutation stamp: bumped at EVERY mutation of the class /
-    /// object tables (create, destroy, every define word — see the bump
-    /// sites in this module).  [`OoState::chain_memo`] entries validate
-    /// against it, the same pattern as `Interp::cmd_generation` ageing the
-    /// resolution cache.  Every write to `oo.classes`/`oo.objects`
-    /// structure lives in this file; a missed bump site would serve a
-    /// stale chain, so the grep audit is `classes.(insert|remove|get_mut)`
-    /// + `objects.(insert|remove|get_mut)`.
+    /// Structural mutation stamp: bumped at EVERY mutation of `oo.objects`
+    /// structure (create, destroy, every define word — see `bump_mutation_stamp`).
+    /// Every entry in [`OoState::caches`] validates against this single generation.
     pub mutation_ctr: u64,
-    /// Resolution-chain memo (tclsh caches the call context the same way):
-    /// object/class key → method → the chain as built, valid under the
-    /// `mutation_ctr` stamp it was built at (nested maps so a hit probes
-    /// by `&str` twice and allocates nothing — the flat
-    /// `(String, String)` key allocated two Strings per probe, visible in
-    /// the OO call profile).  `chain_memo` serves plain dispatch,
-    /// `chain_memo_priv` the `include_private` (`my`) one.  A mutation
-    /// anywhere retires every entry at once — conservative but exactly
-    /// tclsh's re-resolution semantics.  Bounded with clear-on-overflow
-    /// (wasm32 is a target).  The `Rc` chain is shared with the
-    /// `ActiveMethod` snapshots, so `next` also stops paying a
-    /// `to_vec` per invocation.
-    pub chain_memo: FxMapK<u32, ChainMemo>,
-    /// The `include_private` half of [`Self::chain_memo`].
-    pub chain_memo_priv: FxMapK<u32, ChainMemo>,
-    /// Shared instance-chain memo keyed by **class NameId** for plain
-    /// instances (`obj.is_plain_dispatch()`, i.e. no per-object methods,
-    /// mixins, or hidden list).  All instances of a class share one
-    /// entry — eliminating per-instance `ChainMemo` HashMaps and
-    /// `linearize` calls across N live instances.
-    pub class_chain_memo: FxMapK<u32, ChainMemo>,
-    /// The `include_private` half of [`Self::class_chain_memo`].
-    pub class_chain_memo_priv: FxMapK<u32, ChainMemo>,
-    /// 类构造器链 memo：类 NameId → (stamp, 有构造器的链序类名单)。构造器
-    /// 存在性随 `mutation_ctr` 失效（set_method / define word 同点清
-    /// ——见 `invalidate_class_shape_memo`）。None = 无构造器（常见
-    /// 形状：`P new` 零 linearize/ctor_chain 重建）。
-    pub ctor_memo: FxMapK<u32, (u64, Option<Rc<Vec<ChainEntry>>>)>,
     /// True iff at least one live class has a non-empty `filters` list.
     /// Sound across inheritance and mixins: when false and the receiver
     /// has no object-level filters, `invoke_method` skips `linearize`.
@@ -689,20 +768,8 @@ pub(crate) struct OoState {
     /// Object namespaces whose virtual `my` command has been explicitly
     /// materialised/renamed/deleted (empty in normal programs) — keyed by `NameId`.
     pub my_detached: FxMapK<u32, ()>,
-    /// The object dispatcher's cache entry — a single slot: its hot loops
-    /// repeat one method, and a second probe costs a few instructions per
-    /// call (measured).  See [`OoCallCache`].
-    pub obj_cache: Option<OoCallCache>,
-    /// The `my` dispatcher's two-entry set: method bodies alternate
-    /// `my a` / `my b` recursion, which a single slot thrashed (Round AB).
-    pub my_cache: [Option<OoCallCache>; 2],
-    /// Alternating fill cursor for [`Self::my_cache`].
-    pub my_cache_next: u8,
-    /// Typed-name → canonical object/class key memo (see
-    /// `resolve_object_key`): current namespace NameId → typed NameId →
-    /// (stamp, resolution).  `RefCell` so `&Interp` read paths can fill
-    /// it, the `proc_memo` precedent.
-    pub key_memo: RefCell<FxMapK<u32, KeyMemo>>,
+    /// Unified OO dispatch, chain-resolution, constructor, and key-lookup caches.
+    pub caches: OoCaches,
 }
 
 impl OoState {
@@ -1240,12 +1307,10 @@ fn resolve_object_key(interp: &Interp, typed: &str) -> Option<&'static str> {
             intern.lookup(lookup_ns(interp)),
             intern.lookup(typed),
         ) {
-            let memo = interp.oo.key_memo.borrow();
-            if let Some(inner) = memo.get(&ns_id) {
-                if let Some((stamp, k)) = inner.get(&typed_id) {
-                    if *stamp == interp.oo.mutation_ctr {
-                        return *k;
-                    }
+            let memo = interp.oo.caches.keys.borrow();
+            if let Some(&(stamp, k)) = memo.get(&(ns_id, typed_id)) {
+                if stamp == interp.oo.mutation_ctr {
+                    return Some(k);
                 }
             }
         }
@@ -1258,20 +1323,19 @@ fn resolve_object_key(interp: &Interp, typed: &str) -> Option<&'static str> {
         }
         None
     })();
-    if resolved.is_some() {
-        let ns_id = interp.oo.intern_name(lookup_ns(interp));
+    if let Some(res) = resolved {
+        let ns = lookup_ns(interp);
+        let ns_id = interp.oo.intern_name(ns);
         let typed_id = interp.oo.intern_name(typed);
-        let mut memo = interp.oo.key_memo.borrow_mut();
-        const KEY_MEMO_NS_MAX: usize = 64;
-        const KEY_MEMO_NAME_MAX: usize = 256;
-        if memo.len() >= KEY_MEMO_NS_MAX && !memo.contains_key(&ns_id) {
+        let mut memo = interp.oo.caches.keys.borrow_mut();
+        if memo.len() >= KEYS_CACHE_MAX && !memo.contains_key(&(ns_id, typed_id)) {
             memo.clear();
+            interp.oo.caches.has_oo_ns_key.set(false);
         }
-        let inner = memo.entry(ns_id).or_default();
-        if inner.len() >= KEY_MEMO_NAME_MAX {
-            inner.clear();
+        if ns == "::oo" {
+            interp.oo.caches.has_oo_ns_key.set(true);
         }
-        inner.insert(typed_id, (interp.oo.mutation_ctr, resolved));
+        memo.insert((ns_id, typed_id), (interp.oo.mutation_ctr, res));
     }
     resolved
 }
@@ -2004,12 +2068,12 @@ fn cache_entry_live(interp: &Interp, c: &OoCallCache, typed_val: &Value, method_
 
 /// Two-entry probe for the `my` dispatcher's set.
 fn my_cache_hit(interp: &Interp, typed_val: &Value, method_val: &Value) -> Option<usize> {
-    if let Some(c) = &interp.oo.my_cache[0] {
+    if let Some(c) = &interp.oo.caches.my_slots[0] {
         if cache_entry_live(interp, c, typed_val, method_val) {
             return Some(0);
         }
     }
-    if let Some(c) = &interp.oo.my_cache[1] {
+    if let Some(c) = &interp.oo.caches.my_slots[1] {
         if cache_entry_live(interp, c, typed_val, method_val) {
             return Some(1);
         }
@@ -2150,19 +2214,19 @@ fn invoke_method(
     }
     let key_id = interp.oo.intern_name(key);
     if include_private {
-        let idx = (interp.oo.my_cache_next & 1) as usize;
-        interp.oo.my_cache_next = (idx as u8 + 1) & 1;
+        let idx = (interp.oo.caches.my_slot_next & 1) as usize;
+        interp.oo.caches.my_slot_next = (idx as u8 + 1) & 1;
         let entry = cache_entry(interp, typed_val, method_val, key_id, method_id, &chain);
-        interp.oo.my_cache[idx] = Some(entry);
+        interp.oo.caches.my_slots[idx] = Some(entry);
     } else {
         let entry = cache_entry(interp, typed_val, method_val, key_id, method_id, &chain);
-        interp.oo.obj_cache = Some(entry);
+        interp.oo.caches.obj_slot = Some(entry);
     }
     exec_chain_entry(interp, key_id, method_id, 0, &chain, call_args, typed, typed_val, true)
 }
 
-/// The memoised [`build_chain`] for this invocation context.  Nested maps
-/// keyed by `NameId`(u32): a hit allocates nothing and holds no `Rc<str>`.
+/// The memoised [`build_chain`] for this invocation context.  Single flat
+/// `(target, method, ChainKind)` lookup under `OoCaches::chains`.
 fn chain_for(
     interp: &mut Interp,
     key: &str,
@@ -2170,58 +2234,40 @@ fn chain_for(
     include_private: bool,
 ) -> (Rc<Vec<ChainEntry>>, u32) {
     // Plain instances (no per-object methods, mixins, or hidden list)
-    // share their class's instance-chain memo so N instances of class P
-    // occupy one entry instead of N HashMaps + N linearize calls.
+    // share their class's instance-chain entries in `caches.chains`.
     let plain_class: Option<u32> = interp
         .oo
         .objects
         .get(key)
         .filter(|o| o.is_plain_dispatch())
         .map(|o| o.class);
+    let kind = match (plain_class.is_some(), include_private) {
+        (true, true) => ChainKind::ClassPrivate,
+        (true, false) => ChainKind::ClassPublic,
+        (false, true) => ChainKind::ObjPrivate,
+        (false, false) => ChainKind::ObjPublic,
+    };
     {
         let intern = interp.oo.interner.borrow();
-        let outer_opt = plain_class.or_else(|| intern.lookup(key));
+        let target_opt = plain_class.or_else(|| intern.lookup(key));
         let method_opt = intern.lookup(method);
-        if let (Some(outer_id), Some(method_id)) = (outer_opt, method_opt) {
-            let memo = match (plain_class.is_some(), include_private) {
-                (true, true) => &interp.oo.class_chain_memo_priv,
-                (true, false) => &interp.oo.class_chain_memo,
-                (false, true) => &interp.oo.chain_memo_priv,
-                (false, false) => &interp.oo.chain_memo,
-            };
-            if let Some((_, chain)) = memo
-                .get(&outer_id)
-                .and_then(|inner| inner.get(&method_id))
-                .filter(|(s, _)| *s == interp.oo.mutation_ctr)
-            {
-                return (Rc::clone(chain), method_id);
+        if let (Some(target), Some(method_id)) = (target_opt, method_opt) {
+            let ck = ChainCacheKey { target, method: method_id, kind };
+            if let Some(chain) = interp.oo.caches.get_chain(ck, interp.oo.mutation_ctr) {
+                return (chain, method_id);
             }
         }
     }
-    let chain = Rc::new(build_chain(interp, key, method, include_private));
-    let outer_id = plain_class.unwrap_or_else(|| interp.oo.intern_name(key));
+    let built = build_chain(interp, key, method, include_private);
+    let chain = if built.is_empty() {
+        Rc::clone(&interp.oo.caches.empty_chain)
+    } else {
+        Rc::new(built)
+    };
+    let target = plain_class.unwrap_or_else(|| interp.oo.intern_name(key));
     let method_id = interp.oo.intern_name(method);
-    const CHAIN_MEMO_MAX: usize = 512;
-    {
-        let memo = match (plain_class.is_some(), include_private) {
-            (true, true) => &mut interp.oo.class_chain_memo_priv,
-            (true, false) => &mut interp.oo.class_chain_memo,
-            (false, true) => &mut interp.oo.chain_memo_priv,
-            (false, false) => &mut interp.oo.chain_memo,
-        };
-        if memo.len() >= CHAIN_MEMO_MAX {
-            memo.clear();
-        }
-        const CHAIN_MEMO_INNER_MAX: usize = 64;
-        let inner = memo.entry(outer_id).or_insert_with(FxMapK::default);
-        if inner.len() >= CHAIN_MEMO_INNER_MAX {
-            // A long-lived object can be called with unbounded distinct
-            // method names (unknown-method probes memoise empty chains);
-            // bound the per-object map as well as the outer one.
-            inner.clear();
-        }
-        inner.insert(method_id, (interp.oo.mutation_ctr, Rc::clone(&chain)));
-    }
+    let ck = ChainCacheKey { target, method: method_id, kind };
+    interp.oo.caches.put_chain(ck, interp.oo.mutation_ctr, Rc::clone(&chain));
     (chain, method_id)
 }
 
@@ -2240,7 +2286,7 @@ extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -> Result<Va
     // resolution straight through.  `args.len() < 2` keeps falling into
     // the arity error below.
     if args.len() >= 2 {
-        if let Some(c) = interp.oo.obj_cache.as_ref() {
+        if let Some(c) = interp.oo.caches.obj_slot.as_ref() {
             if cache_entry_live(interp, c, &args[0], &args[1]) {
                 let (key_id, method_id, chain) = (c.key, c.method_id, Rc::clone(&c.chain));
                 let r = exec_chain_entry(
@@ -2454,7 +2500,7 @@ extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Result<Value>
     if args.len() >= 2 {
         if let Some(i) = my_cache_hit(interp, &args[0], &args[1]) {
             let (key_id, method_id, chain) = {
-                let c = interp.oo.my_cache[i].as_ref().unwrap();
+                let c = interp.oo.caches.my_slots[i].as_ref().unwrap();
                 (c.key, c.method_id, Rc::clone(&c.chain))
             };
             return exec_chain_entry(
@@ -2802,18 +2848,8 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
     // chain memos otherwise pin MethodDefs (body Rc<str>, proc_memo,
     // head_cache Values) of a dead object.  Destroying a class also
     // invalidates chains of its subclasses/instances, so clear both maps.
-    interp.oo.obj_cache = None;
-    interp.oo.my_cache = [None, None];
-    if was_class {
-        interp.oo.chain_memo.clear();
-        interp.oo.chain_memo_priv.clear();
-        interp.oo.class_chain_memo.clear();
-        interp.oo.class_chain_memo_priv.clear();
-    } else if let Some(kid) = interp.oo.interner.borrow().lookup(key) {
-        interp.oo.chain_memo.remove(&kid);
-        interp.oo.chain_memo_priv.remove(&kid);
-    }
-    interp.oo.key_memo.borrow_mut().clear();
+    let kid = interp.oo.interner.borrow().lookup(key);
+    interp.oo.caches.on_detach(kid, was_class);
     interp.commands.remove(key);
     if parent_of(key) == "::" {
         let bare = key.trim_start_matches(':');
@@ -3161,11 +3197,9 @@ fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed: &str) -> 
         ns,
         OoObject::new(ns_id, epoch, interp.oo.intern_name(class_str)),
     );
-    // Invalidate `key_memo` for `::oo` only if anything was cached under it.
+    // Invalidate cached `::oo` namespace keys only if anything was cached under it.
     if let Some(oo_ns_id) = interp.oo.interner.borrow().lookup("::oo") {
-        if interp.oo.key_memo.borrow().contains_key(&oo_ns_id) {
-            interp.oo.key_memo.borrow_mut().remove(&oo_ns_id);
-        }
+        interp.oo.caches.evict_oo_ns_keys(oo_ns_id);
     }
     attach_object(interp, ns, ns, need_cmd_gen_bump);
 
@@ -3275,15 +3309,14 @@ fn ctor_arity_rewrite(
 }
 
 /// Constructor chain: classes in linearisation order that define one.
-/// Memoised per class under `mutation_ctr` (see
-/// [`OoState::ctor_memo`]) — the common no-constructor shape skips both
+/// Memoised per class under `OoCaches::chains` (`ChainKind::Ctor`, single
+/// `mutation_ctr` generation) — the common no-constructor shape skips both
 /// the linearize and the table walk on every `new` with zero allocations.
 fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<Vec<ChainEntry>>> {
     if let Some(cid) = interp.oo.interner.borrow().lookup(class_key) {
-        if let Some((stamp, chain)) = interp.oo.ctor_memo.get(&cid) {
-            if *stamp == interp.oo.mutation_ctr {
-                return chain.as_ref().map(Rc::clone);
-            }
+        let ck = ChainCacheKey { target: cid, method: 0, kind: ChainKind::Ctor };
+        if let Some(chain) = interp.oo.caches.get_chain(ck, interp.oo.mutation_ctr) {
+            return if chain.is_empty() { None } else { Some(chain) };
         }
     }
     let mut out = Vec::new();
@@ -3298,36 +3331,21 @@ fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<Vec<ChainEntry>
             }
         }
     }
-    let entry = if out.is_empty() {
-        None
+    let chain = if out.is_empty() {
+        Rc::clone(&interp.oo.caches.empty_chain)
     } else {
-        Some(Rc::new(out))
+        Rc::new(out)
     };
     let cid = interp.oo.intern_name(class_key);
-    const CTOR_MEMO_MAX: usize = 1024;
-    if interp.oo.ctor_memo.len() >= CTOR_MEMO_MAX && !interp.oo.ctor_memo.contains_key(&cid)
-    {
-        interp.oo.ctor_memo.clear();
-    }
-    interp
-        .oo
-        .ctor_memo
-        .insert(cid, (interp.oo.mutation_ctr, entry.clone()));
-    entry
+    let ck = ChainCacheKey { target: cid, method: 0, kind: ChainKind::Ctor };
+    interp.oo.caches.put_chain(ck, interp.oo.mutation_ctr, Rc::clone(&chain));
+    if chain.is_empty() { None } else { Some(chain) }
 }
 
-/// `oo::define`/`oo::objdefine` word 改变类/对象形状后使 memo 失效。
-/// 单点覆盖所有结构面（method/constructor/destructor/filter/mixin/
-/// superclass/variable），比逐点登记遗漏面小。
-fn invalidate_class_shape_memo(interp: &mut Interp) {
-    interp.oo.ctor_memo.clear();
-}
-
-/// 结构变异戳 + 依赖 memo 的一致性失效（ctor_memo + has_any_class_filter）。
-/// 所有 `mutation_ctr` 提升点统一经此——一处漏记即过期链服务，集中单点消除。
+/// 结构变异戳 + 依赖缓存的一致性失效（单一 `mutation_ctr` 代数 + `has_any_class_filter`）。
+/// 所有结构写入点统一经此——一处漏记即过期链服务，集中单点消除。
 fn bump_mutation_stamp(interp: &mut Interp) {
     interp.oo.mutation_ctr += 1;
-    invalidate_class_shape_memo(interp);
     interp.oo.has_any_class_filter = interp
         .oo
         .objects
@@ -4741,13 +4759,7 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     }
     let oo_new = canon(new_key);
     bump_mutation_stamp(interp);
-    interp.oo.chain_memo.clear();
-    interp.oo.chain_memo_priv.clear();
-    interp.oo.class_chain_memo.clear();
-    interp.oo.class_chain_memo_priv.clear();
-    interp.oo.obj_cache = None;
-    interp.oo.my_cache = [None, None];
-    interp.oo.key_memo.borrow_mut().clear();
+    interp.oo.caches.clear_all();
     let move_cmd = |interp: &mut Interp, old_key: &str, new_key: &str| {
         for ov in [old_key.to_string(), canon(old_key)] {
             if let Some(func) = interp.commands.remove(&ov) {

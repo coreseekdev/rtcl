@@ -379,8 +379,10 @@
     interp 原路。未路由（随 C2c）：incr 非立即数慢路、lappend（闸
     已拒）、foreach bind（闸已排除）。
 
-  - [ ] **C2d 尾调用优化（设计方案已定，2026-12-04）**：尾位置模式
-    匹配（CallSite → dst 仅被 SetResult 消费 → ReturnCode(RETURN)）。
+  - [x] **C2d 尾调用优化（2026-12-04 落地，82cc44d；自尾调部分）**：
+    尾位置模式匹配（L3 线性化 + 块收尾标记——CallSite 后跨块边界
+    直抵 SetResult{src=dst} → ReturnCode(OK/RETURN)，隐式尾返回码
+    = OK 非 RETURN 的坑已踩）。实测 tsum 100000 = 6.5ms O(1) 栈。
     - 自尾调：同帧复用——srcs 写当前 slot_base 槽区 + 清局部段 +
       掩码清零 + fuel-1 + `return_call own_impl`（impl 入口按
       fast_depth 重算 slot_base，帧复用自动成立）——纯 wasm ~10 指
@@ -394,6 +396,10 @@
     - **oracle 门控**：tclsh 无隐式 TCO（tailcall 是显式命令）——
       深尾递归 tclsh 报递归上限错 vs 我们跑完 = judge 分歧。默认
       RTCL_JIT_TAIL=1 门控（judge 默认档不含），产品侧按需放开。
+    落地注记：门控改 \`::rtcl::jit tail on|off\` 运行时开关（wasm 轨
+    env 不可达，lib 根 AtomicBool；native 额外认 RTCL_JIT_TAIL 环
+    境）。跨成员尾调（FRAME_TAIL_REPLACE）未做——需时按同设计加
+    handler；towasm AOT 轨尾调用经 wasm-opt 尾调用特性确认待验。
   - [ ] **C2e 值表示共享前缀（返回值路径的真剩余成本）**：火焰图头
     部 = memory_copy/memmove（每调用 arena 前缀 memcpy 池化刷新）。
     改 `Rc<arena前缀>` 共享 + 尾部 Vec 写时分离（value_of 读前缀零

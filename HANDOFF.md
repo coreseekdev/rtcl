@@ -54,6 +54,21 @@
 >   NameId 迁移候选**，reason 已标注，届时删抑制即单调下降自动过）。全部以
 >   具体理由抑制入索引。工具侧同批修复：抑制回看窗口 1→3 行（多规则堆叠
 >   注释为真实模式）+ 回归测试（submodule `224fa5c`）。
+> - **阶段 4 工程就绪计划**（候选面 17 处标记：mod.rs 13 / namespace.rs 2 /
+>   dispatch 2）。核心 = current_namespace/ns_root/TableId::Global/CallFrame
+>   ns/UpvarMap/PrelinkEntry 的身份链 SymId 化。切片顺序：
+>   S1 `ns_root`+`current_namespace`+`TableId::Global(Rc<str>)`（Interp 字段
+>      + TableId 枚举；复用现有 `Interp::syms: StringArena`——命令名与命名
+>      空间名共享一个 arena 是安全的，等值语义互不干扰）；
+>   S2 CallFrame `ns`/`call_ns` + `jit_frame_epilogue_pop(prev_namespace)`
+>      签名（rtcl-jit relaxed 层同步改）+ dispatch.rs 两处
+>      `Rc::from(oo.name_of(ns_id))` 直接改为保留 NameId/SymId 不再落 Rc；
+>   S3 UpvarMap/PrelinkEntry/MethodVarSpec + resolve_var_link 返回对
+>      （namespace.rs 的字符串限定逻辑 `qualify` 在边界处
+>      `syms.get(id).as_str()` 取视图，内部全程 u32）。
+>   风险点：namespace.rs 2700+ 行字符串限定逻辑的每个 `::` 拼接边界都要
+>   resolve；`namespace children` 枚举序、glob 匹配、trace 输出是逐字节
+>   oracle 面——每片完成后 judge 97/97 必跑。
 > - **终态账本：strict 基线 237 = 0 实违例 + 237 豁免**（索引 237 条全
 >   accounted：PERF001 56 / 002 1 / 003 10 / 004 11 / 006 58 / 007 7 /
 >   009 21 / 012 73）。后续任何真实回归（新违例/新豁免/删索引条目）立即使

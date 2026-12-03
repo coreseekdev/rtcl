@@ -292,7 +292,7 @@ pub(super) fn memoised_proc_def(
                             .map(|i| i as u32)
                     });
                     crate::interp::MethodVarSpec {
-                        name: Rc::from(v.as_str()),
+                        name: interp.syms.intern(v.as_str()),
                         slot,
                         has_colons: v.contains(':'),
                     }
@@ -327,10 +327,11 @@ pub(super) fn memoised_proc_def(
         var_specs
             .iter()
             .map(|spec| {
+                let spec_name = interp.syms.get(spec.name).to_string();
                 let (qualified, ns_part) =
-                    crate::interp::commands::namespace::resolve_var_link(interp, ns, &spec.name);
+                    crate::interp::commands::namespace::resolve_var_link(interp, ns, &spec_name);
                 crate::interp::PrelinkEntry {
-                    name: Rc::clone(&spec.name),
+                    name: spec.name,
                     qualified,
                     ns_part,
                     registered: core::cell::Cell::new(false),

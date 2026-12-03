@@ -613,14 +613,15 @@ fn scope_frame_idx(frames: &[Box<CallFrame>], ns_open: usize) -> Option<usize> {
 enum VarLoc {
     /// Global scope: the :: table's entry `<name>` (canonical, no `::`).
     Global(String),
-    /// Frame slot: `frames[i].vt[<name>]`.
-    Frame(usize, String),
+    /// Frame slot: `frames[i].vt[<name>]` — name interned (SymId).
+    Frame(usize, perf_guard::SymId),
 }
 
 impl VarLoc {
-    fn base_name(&self) -> &str {
+    fn base_name<'a>(&'a self, syms: &'a perf_guard::StringArena) -> &'a str {
         match self {
-            VarLoc::Global(n) | VarLoc::Frame(_, n) => n,
+            VarLoc::Global(n) => n.as_str(),
+            VarLoc::Frame(_, n) => syms.get(*n),
         }
     }
 }
@@ -637,7 +638,7 @@ pub(crate) fn is_type_conflict(err: &Error) -> bool {
 fn stamp_key(loc: &VarLoc) -> String {
     match loc {
         VarLoc::Global(n) => format!("G:{}", n),
-        VarLoc::Frame(i, n) => format!("F{}:{}", i, n),
+        VarLoc::Frame(i, n) => format!("F{}:{}", i, n.index()),
     }
 }
 
@@ -1316,53 +1317,77 @@ impl Interp {
         slot: Option<u32>,
         link: &crate::interp::UpvarLink,
     ) {
-        let base = super::util::strip_paren(name);
-        let Some(f) = self.frames.get_mut(frame_idx) else { return };
-        if f.slots.is_empty() {
-            return;
-        }
-        let i = match slot {
-            Some(s) if (s as usize) < f.slots.len() => {
-                debug_assert_eq!(
-                    f.slot_table
-                        .as_ref()
-                        .and_then(|t| t.locals().get(s as usize))
-                        .map(|l| l.as_str()),
-                    Some(base),
-                    "prelink slot must name the same local"
-                );
-                s as usize
-            }
-            _ => match f.slot_index_of(base) {
-                Some(i) => i,
-                None => return,
-            },
-        };
-        if !f.slots[i].is_unset() {
-            let taken = std::mem::replace(&mut f.slots[i], Value::unset());
-            // D1 步骤 2：名键面落 vt（degrade_frame_local 同款单探测）。
-            frame_local_insert(f, base.to_string(), taken);
-        }
-        if f.slot_aliased.len() != f.slots.len() {
-            f.slot_aliased.clear();
-            f.slot_aliased.resize(f.slots.len(), false);
-        }
-        f.slot_aliased[i] = true;
-        f.has_aliased = true;
-        // Global links get the direct-key fast path: slot ops on this
-        // name resolve through ONE globals probe with the canonical key
-        // (frame/dead links keep None — their name paths handle the
-        // indirection).
-        if f.link_keys.len() != f.slots.len() {
-            f.link_keys.clear();
-            f.link_keys.resize(f.slots.len(), None);
-        }
-        f.link_keys[i] = match link {
-            // Intern target key as 4-byte `SymId` (zero Rc<str>, zero refcount traffic).
-            crate::interp::UpvarLink::Global(g) => Some(self.syms.intern(g.as_ref())),
-            _ => None,
-        };
+        degrade_frame_link_inner(&mut self.frames, frame_idx, name, slot, link);
     }
+
+    pub(crate) fn degrade_frame_link_sym(
+        &mut self,
+        frame_idx: usize,
+        name: perf_guard::SymId,
+        slot: Option<u32>,
+        link: &crate::interp::UpvarLink,
+    ) {
+        let name_s = self.syms.get(name);
+        degrade_frame_link_inner(&mut self.frames, frame_idx, name_s, slot, link);
+    }
+}
+
+fn degrade_frame_link_inner(
+    frames: &mut [Box<CallFrame>],
+    frame_idx: usize,
+    name: &str,
+    slot: Option<u32>,
+    link: &crate::interp::UpvarLink,
+) {
+    let base = super::util::strip_paren(name);
+    let Some(f) = frames.get_mut(frame_idx) else { return };
+    if f.slots.is_empty() {
+        return;
+    }
+    let i = match slot {
+        Some(s) if (s as usize) < f.slots.len() => {
+            debug_assert_eq!(
+                f.slot_table
+                    .as_ref()
+                    .and_then(|t| t.locals().get(s as usize))
+                    .map(|l| l.as_str()),
+                Some(base),
+                "prelink slot must name the same local"
+            );
+            s as usize
+        }
+        _ => match f.slot_index_of(base) {
+            Some(i) => i,
+            None => return,
+        },
+    };
+    if !f.slots[i].is_unset() {
+        let taken = std::mem::replace(&mut f.slots[i], Value::unset());
+        // D1 步骤 2：名键面落 vt（degrade_frame_local 同款单探测）。
+        frame_local_insert(f, base.to_string(), taken);
+    }
+    if f.slot_aliased.len() != f.slots.len() {
+        f.slot_aliased.clear();
+        f.slot_aliased.resize(f.slots.len(), false);
+    }
+    f.slot_aliased[i] = true;
+    f.has_aliased = true;
+    // Global links get the direct-key fast path: slot ops on this
+    // name resolve through ONE globals probe with the canonical key
+    // (frame/dead links keep None — their name paths handle the
+    // indirection).
+    if f.link_keys.len() != f.slots.len() {
+        f.link_keys.clear();
+        f.link_keys.resize(f.slots.len(), None);
+    }
+    f.link_keys[i] = match link {
+        // Target key is already an interned 4-byte `SymId` (zero Rc<str>, zero hash).
+        crate::interp::UpvarLink::Global(g) => Some(*g),
+        _ => None,
+    };
+}
+
+impl Interp {
 
     /// Frame-local names in tclsh's listing order, read straight off the
     /// slot storage — the frame is NOT degraded (the old
@@ -1475,7 +1500,7 @@ impl Interp {
     }
 
     /// Resolve the owning scope of a variable name (upvar links followed).
-    fn resolve_loc(&self, name: &str) -> VarLoc {
+    fn resolve_loc(&mut self, name: &str) -> VarLoc {
         if let Some(gname) = Self::split_global(name) {
             // Leading `::` is absolute: eval-level bare-name aliases
             // (`variable`/`upvar` at namespace-eval level) never rename a
@@ -1485,20 +1510,22 @@ impl Interp {
         }
         if let Some(idx) = self.var_frame_idx() {
             let frame = &self.frames[idx];
-            if let Some(link) = frame.upvar_get(self.syms, name) {
+            if let Some(link) = frame.upvar_get(&self.syms, name) {
                 return match link {
                     UpvarLink::Global(gname) => {
-                        VarLoc::Global(self.redirect_flat(gname.to_string()))
+                        VarLoc::Global(
+                            self.redirect_flat(self.syms.get(*gname).to_string()),
+                        )
                     }
                     UpvarLink::Frame { frame_index, var_name } => {
-                        VarLoc::Frame(*frame_index, var_name.clone())
+                        VarLoc::Frame(*frame_index, *var_name)
                     }
                     // A dead link reads (and exists) against the alias's
                     // seeded local copy; writes are rejected in set_var.
-                    UpvarLink::Dead { .. } => VarLoc::Frame(idx, name.to_string()),
+                    UpvarLink::Dead { .. } => VarLoc::Frame(idx, self.syms.intern(name)),
                 };
             }
-            return VarLoc::Frame(idx, name.to_string());
+            return VarLoc::Frame(idx, self.syms.intern(name));
         }
         // No proc variable frame: the current namespace's own table —
         // Tcl 9 resolved the bare name with TCL_NAMESPACE_ONLY whenever
@@ -1571,11 +1598,11 @@ impl Interp {
                 if let UpvarLink::Global(g) = link {
                     // 无值才谈得上瞬态条目；不在 phantom 表的键没有要
                     // 清的东西（有值的变量本来就该留下）。
-                    if !self.global_has(g.as_ref())
-                        && self.global_is_undefined(g.as_ref())
-                        && !keys.iter().any(|k| k == g.as_ref())
+                    if !self.global_has(self.syms.get(*g))
+                        && self.global_is_undefined(self.syms.get(*g))
+                        && !keys.iter().any(|k| k == self.syms.get(*g))
                     {
-                        keys.push(g.to_string());
+                        keys.push(self.syms.get(*g).to_string());
                     }
                 }
             }
@@ -1586,7 +1613,13 @@ impl Interp {
                     && f
                         .upvars
                         .values()
-                        .any(|l| matches!(l, UpvarLink::Global(g) if g.as_ref() == k.as_str()))
+                        .any(|l| {
+                        matches!(
+                            l,
+                            UpvarLink::Global(g)
+                                if self.syms.get(*g) == k.as_str()
+                        )
+                    })
             });
             if still_linked {
                 continue;
@@ -1620,7 +1653,7 @@ impl Interp {
                 return None;
             }
             let base = super::util::strip_paren(name);
-            match frame.upvar_get(self.syms, base) {
+            match frame.upvar_get(&self.syms, base) {
                 Some(UpvarLink::Dead { array, .. }) => Some(*array),
                 _ => None,
             }
@@ -1647,7 +1680,7 @@ impl Interp {
             VarLoc::Frame(i, n) => self
                 .frames
                 .get(*i)
-                .map(|f| frame_local_is_array(f, n))
+                .map(|f| frame_local_is_array(f, self.syms.get(*n)))
                 .unwrap_or(false),
         }
     }
@@ -1662,7 +1695,7 @@ impl Interp {
                 .get(*i)
                 .map(|f| {
                     // D1 步骤 2：在席判定走 vt（frame_local_contains）。
-                    frame_local_contains(f, n) || f.slot_value(n).is_some()
+                    frame_local_contains(f, self.syms.get(*n)) || f.slot_value(self.syms.get(*n)).is_some()
                 })
                 .unwrap_or(false),
         }
@@ -1685,7 +1718,7 @@ impl Interp {
             VarLoc::Frame(i, n) => self
                 .frames
                 .get(*i)
-                .and_then(|f| f.vt.get(n))
+                .and_then(|f| f.vt.get(self.syms.get(*n)))
                 .filter(|v| v.is_array())
                 .and_then(|v| v.elements())
                 .and_then(|t| t.get(index))
@@ -1701,7 +1734,7 @@ impl Interp {
         match loc {
             VarLoc::Global(n) => self.global_elem_insert(n, index, value),
             VarLoc::Frame(i, _) => match self.frames.get_mut(*i) {
-                Some(f) => frame_elem_insert(f, loc.base_name(), index, value),
+                Some(f) => frame_elem_insert(f, loc.base_name(&self.syms), index, value),
                 None => false,
             },
         }
@@ -1724,7 +1757,7 @@ impl Interp {
                 })
                 .is_some(),
             VarLoc::Frame(i, _) => match self.frames.get_mut(*i) {
-                Some(f) => frame_elem_remove(f, loc.base_name(), index),
+                Some(f) => frame_elem_remove(f, loc.base_name(&self.syms), index),
                 None => false,
             },
         };
@@ -1733,7 +1766,7 @@ impl Interp {
                 VarLoc::Global(n) => self.global_elem_bump(n, -1),
                 VarLoc::Frame(i, n) => {
                     if let Some(f) = self.frames.get_mut(*i) {
-                        if let Some(var) = f.vt.get_mut(n) {
+                        if let Some(var) = f.vt.get_mut(self.syms.get(*n)) {
                             var.elem_count = var.elem_count.saturating_sub(1);
                         }
                     }
@@ -1770,7 +1803,7 @@ impl Interp {
                 if let Some(f) = self.frames.get_mut(*i) {
                     // D1 步骤 2/3：数组基位走 vt（frame_local_mark_array
                     // ——权威位 + 计数 + 子表）。
-                    frame_local_mark_array(f, n);
+                    frame_local_mark_array(f, self.syms.get(*n));
                 }
             }
         }
@@ -1812,7 +1845,7 @@ impl Interp {
         // (generation bump at the end of this function)
         match loc {
             VarLoc::Global(_) => {
-                let base = loc.base_name().to_string();
+                let base = loc.base_name(&self.syms).to_string();
                 // A deleted array's default dies with it (probe: unset
                 // then recreate -> no default).
                 if !self.array_defaults.is_empty() {
@@ -1823,7 +1856,7 @@ impl Interp {
             }
             VarLoc::Frame(i, _) => {
                 if let Some(f) = self.frames.get_mut(*i) {
-                    let base = loc.base_name().to_string();
+                    let base = loc.base_name(&self.syms).to_string();
                     frame_local_unmark_array(f, &base);
                     frame_local_remove(f, &base);
                 }
@@ -1915,7 +1948,7 @@ impl Interp {
             return self.global_get(gname.as_str());
         }
         if let Some(frame) = self.var_frame() {
-            if let Some(link) = frame.upvar_get(self.syms, name) {
+            if let Some(link) = frame.upvar_get(&self.syms, name) {
                 return match link {
                     // A `variable`-linked name whose namespace variable was
                     // deleted mid-proc still reads the local copy the
@@ -1923,7 +1956,9 @@ impl Interp {
                     // refcounted; 46.8 `info exist x` → 1 after
                     // `namespace delete [namespace current]`).
                     UpvarLink::Global(gname) => self
-                        .global_get(self.redirect_flat(gname.to_string()).as_str())
+                        .global_get(
+                            self.redirect_flat(self.syms.get(*gname).to_string()).as_str(),
+                        )
                         .or_else(|| frame_local_get(frame, name)),
                     UpvarLink::Frame { frame_index, var_name } => {
                         // Link installation degrades the target frame, so
@@ -1933,9 +1968,11 @@ impl Interp {
                         // on reads (get_var); var_exists must stay 0 (the
                         // default never materializes), so the fallback
                         // lives in get_var's tail, not here.
-                        self.frames.get(*frame_index)
-                            .and_then(|f| f.slot_value(var_name.as_str())
-                                .or_else(|| frame_local_get(f, var_name.as_str())))
+                        self.frames.get(*frame_index).and_then(|f| {
+                            f.slot_value(self.syms.get(*var_name)).or_else(|| {
+                                frame_local_get(f, self.syms.get(*var_name))
+                            })
+                        })
                     }
                     UpvarLink::Dead { target, was_global, .. } => {
                         // 全局死链回退 globals（目标已 unset 的 `variable`
@@ -2003,21 +2040,21 @@ impl Interp {
             return;
         }
         let frame_idx = self.frames.len() - 1;
-        if let Some(link) = self.frames[frame_idx].upvar_get(self.syms, name).cloned() {
+        if let Some(link) = self.frames[frame_idx].upvar_get(&self.syms, name).cloned() {
             match link {
                 UpvarLink::Global(gname) => {
                     // A link write lands on the SAME global every time:
                     // probe in place first (one hash, no key churn) — the
                     // unconditional insert dropped and re-stored the key
                     // String per write.
-                    let key = self.redirect_flat(gname.to_string());
+                    let key = self.redirect_flat(self.syms.get(gname).to_string());
                     if !self.global_overwrite(&key, &value) {
                         self.global_insert(key, value);
                     }
                 }
                 UpvarLink::Frame { frame_index, var_name } => {
                     if let Some(f) = self.frames.get_mut(frame_index) {
-                        frame_local_insert(f, var_name, value);
+                        frame_local_insert(f, self.syms.get(var_name).to_string(), value);
                     }
                 }
                 // Writes through dead links error in set_var before
@@ -2057,8 +2094,8 @@ impl Interp {
             return true;
         }
         if let Some(frame) = self.var_frame() {
-            match frame.upvar_get(self.syms, name) {
-                Some(UpvarLink::Global(g)) => g.contains('('),
+            match frame.upvar_get(&self.syms, name) {
+                Some(UpvarLink::Global(g)) => self.syms.get(*g).contains('('),
                 _ => false,
             }
         } else {
@@ -2088,10 +2125,10 @@ impl Interp {
                         let flat = self
                             .flat_aliases
                             .iter()
-                            .find(|(k, _)| k.as_str() == &**g)
+                            .find(|(k, _)| k.as_str() == self.syms.get(*g))
                             .map(|(_, t)| t.as_str())
-                            .unwrap_or(&**g);
-                        (flat == key).then(|| n.to_string())
+                            .unwrap_or(self.syms.get(*g));
+                        (flat == key).then(|| self.syms.get(*n).to_string())
                     }
                     _ => None,
                 })
@@ -2124,15 +2161,15 @@ impl Interp {
             return;
         }
         let frame_idx = self.frames.len() - 1;
-        if let Some(link) = self.frames[frame_idx].upvar_get(self.syms, name).cloned() {
+        if let Some(link) = self.frames[frame_idx].upvar_get(&self.syms, name).cloned() {
             match link {
                 UpvarLink::Global(gname) => {
-                    let gname = self.redirect_flat(gname.to_string());
+                    let gname = self.redirect_flat(self.syms.get(gname).to_string());
                     self.global_remove(gname.as_str());
                 }
                 UpvarLink::Frame { frame_index, var_name } => {
                     if let Some(f) = self.frames.get_mut(frame_index) {
-                        frame_local_remove(f, &var_name);
+                        frame_local_remove(f, self.syms.get(var_name));
                     }
                 }
                 // Unset through a dead alias keeps its pre-deletion
@@ -2475,12 +2512,12 @@ impl Interp {
                     // host array's default; the link target is the flat
                     // element name (var-24.15).
                     if let Some(frame) = self.var_frame() {
-                        if let Some(link) = frame.upvar_get(self.syms, name) {
+                        if let Some(link) = frame.upvar_get(&self.syms, name) {
                             let target = match link {
                                 UpvarLink::Frame { var_name, .. } => {
-                                    Some(var_name.to_string())
+                                    Some(self.syms.get(*var_name).to_string())
                                 }
-                                UpvarLink::Global(g) => Some(g.to_string()),
+                                UpvarLink::Global(g) => Some(self.syms.get(*g).to_string()),
                                 _ => None,
                             };
                             if let Some(t) = target {
@@ -2692,8 +2729,11 @@ impl Interp {
                 let mut wrote = false;
                 let mut new_elem = false;
                 let mut new_elem_scope_global = false;
+                let array_sym = self.syms.lookup(array_name);
                 if let Some(frame) = self.var_frame_mut() {
-                    if frame.upvars.is_empty() || !frame.upvar_contains(&self.syms, array_name) {
+                    if frame.upvars.is_empty()
+                        || !array_sym.is_some_and(|s| frame.upvars.contains_key(&s))
+                    {
                         // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快
                         // 径两跳）。arr-list 批：元素**新建**同径（镜像
                         // 下方 arena 臂）——原形 proc 局部数组的新建一律
@@ -2770,7 +2810,7 @@ impl Interp {
                             VarLoc::Global(array_name.to_string())
                         } else {
                             let fi = self.var_frame_idx().unwrap_or(usize::MAX);
-                            VarLoc::Frame(fi, array_name.to_string())
+                            VarLoc::Frame(fi, self.syms.intern(array_name))
                         };
                         self.bump_stamp(&loc);
                     }
@@ -2835,7 +2875,7 @@ impl Interp {
             } else {
                 // Create the array: marker + base key (for enumeration and
                 // `info exists`) + the first element.
-                let base_key = loc.base_name().to_string();
+                let base_key = loc.base_name(&self.syms).to_string();
                 self.loc_mark_array(&loc);
                 self.loc_insert(&loc, base_key, Value::empty());
                 self.loc_elem_insert(&loc, index, value.clone());
@@ -2862,8 +2902,9 @@ impl Interp {
             // same trace firing).
             if !has_ns_sep(name) && self.dead_flat.is_empty() {
                 let mut wrote = false;
+                let nsym = self.syms.lookup(name);
                 if let Some(frame) = self.var_frame_mut() {
-                    if (frame.upvars.is_empty() || !frame.upvar_contains(self.syms, name))
+                    if (frame.upvars.is_empty() || !nsym.is_some_and(|s| frame.upvars.contains_key(&s)))
                         && !frame_local_is_array(frame, name)
                     {
                         match frame.slot_index_of(name) {
@@ -3027,7 +3068,7 @@ impl Interp {
         // set）。
         let loc = self.resolve_loc(array_name);
         let (scope_i, base) = match &loc {
-            VarLoc::Frame(i, n) => (Some(*i), n.clone()),
+            VarLoc::Frame(i, n) => (Some(*i), self.syms.get(*n).to_string()),
             VarLoc::Global(n) => (None, n.clone()),
         };
         let host_is_array = match scope_i {
@@ -3039,7 +3080,7 @@ impl Interp {
             Some(false) => return Ok(false),
             None => {
                 self.degrade_frame_local_here(array_name);
-                let base_key = loc.base_name().to_string();
+                let base_key = loc.base_name(&self.syms).to_string();
                 self.loc_mark_array(&loc);
                 self.loc_insert(&loc, base_key, Value::empty());
             }
@@ -3272,8 +3313,8 @@ impl Interp {
         // (1) Proc level: only the `variable` command's namespace link.
         //     Unlinked proc locals are handled by with_var_slot.
         if let Some(frame) = self.var_frame() {
-            let target = match frame.upvar_get(self.syms, name) {
-                Some(UpvarLink::Global(g)) => g.to_string(),
+            let target = match frame.upvar_get(&self.syms, name) {
+                Some(UpvarLink::Global(g)) => self.syms.get(*g).to_string(),
                 _ => return None,
             };
             // The link target is the owning namespace's qualified name;
@@ -3491,7 +3532,7 @@ impl Interp {
             }
             let next;
             if let Some(frame) = self.var_frame_mut() {
-                if !(frame.upvars.is_empty() || !frame.upvar_contains(self.syms, array_name)) {
+                if !(frame.upvars.is_empty() || !frame.upvar_contains(&self.syms, array_name)) {
                     return None;
                 }
                 // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快径两跳）。
@@ -3757,7 +3798,7 @@ impl Interp {
                 && self.ns_transient.iter().all(|(k, _)| k != array_name)
             {
                 if let Some(frame) = self.var_frame() {
-                    if frame.upvars.is_empty() || !frame.upvar_contains(self.syms, array_name) {
+                    if frame.upvars.is_empty() || !frame.upvar_contains(&self.syms, array_name) {
                         if let Some(host) = frame.vt.get(array_name) {
                             if host.is_array() {
                                 return host
@@ -3939,25 +3980,25 @@ impl Interp {
                 Some(fi) => self
                     .frames
                     .get(fi)
-                    .and_then(|f| f.upvar_get(self.syms, base.as_str()))
+                    .and_then(|f| f.upvar_get(&self.syms, base.as_str()))
                     .cloned(),
                 None => self
                     .flat_aliases
                     .iter()
                     .find(|(k, _)| *k == base)
-                    .map(|(_, t)| UpvarLink::Global(Rc::from(t.as_str()))),
+                    .map(|(_, t)| UpvarLink::Global(self.syms.intern(t.as_str()))),
             };
             match next {
                 Some(UpvarLink::Global(g)) => {
                     scope = None;
-                    base = g.to_string();
+                    base = self.syms.get(g).to_string();
                 }
                 Some(UpvarLink::Frame {
                     frame_index,
                     var_name,
                 }) => {
                     scope = Some(frame_index);
-                    base = var_name;
+                    base = self.syms.get(var_name).to_string();
                 }
                 // A dead link terminates the chain (var-1.17 semantics:
                 // the alias stands on its own seeded copy).
@@ -3998,7 +4039,7 @@ impl Interp {
             VarLoc::Frame(i, n) => self
                 .frames
                 .get(i)
-                .and_then(|f| f.vt.get(&n))
+                .and_then(|f| f.vt.get(self.syms.get(n)))
                 .and_then(|v| v.trace_set()),
         }
     }
@@ -4040,7 +4081,7 @@ impl Interp {
                     .get_mut(i)
                     .expect("frame alive at registration")
                     .vt
-                    .entry_ensure(&n);
+                    .entry_ensure(self.syms.get(n));
                 let (created, set) = var.traces_ensure();
                 if created {
                     self.n_trace_hosts += 1;
@@ -4067,7 +4108,7 @@ impl Interp {
             VarLoc::Frame(i, n) => self
                 .frames
                 .get_mut(i)
-                .and_then(|f| f.vt.get_mut(&n))
+                .and_then(|f| f.vt.get_mut(self.syms.get(n)))
                 .and_then(|v| v.traces.take()),
         };
         if taken.is_some() {
@@ -4210,7 +4251,7 @@ impl Interp {
                     .get_mut(i)
                     .expect("frame alive at registration")
                     .vt
-                    .entry_ensure(&n);
+                    .entry_ensure(self.syms.get(n));
                 let (created, set) = var.traces_ensure();
                 if created {
                     self.n_trace_hosts += 1;
@@ -4257,7 +4298,7 @@ impl Interp {
             VarLoc::Frame(i, n) => self
                 .frames
                 .get_mut(i)
-                .and_then(|f| f.vt.get_mut(&n))
+                .and_then(|f| f.vt.get_mut(self.syms.get(n)))
                 .and_then(|v| v.traces.as_deref_mut())
                 .is_some_and(|set| set.remove_first_var(ops, script)),
         };
@@ -4286,7 +4327,7 @@ impl Interp {
             VarLoc::Frame(i, n) => self
                 .frames
                 .get_mut(i)
-                .and_then(|f| f.vt.get_mut(&n))
+                .and_then(|f| f.vt.get_mut(self.syms.get(n)))
                 .and_then(|v| v.traces.as_deref_mut())
                 .is_some_and(|set| set.remove_first_elem(elem_id, ops, script)),
         };
@@ -4311,7 +4352,7 @@ impl Interp {
             VarLoc::Frame(i, n) => self
                 .frames
                 .get_mut(i)
-                .and_then(|f| f.vt.get_mut(&n))
+                .and_then(|f| f.vt.get_mut(self.syms.get(n)))
                 .and_then(|v| v.traces.as_deref_mut())
                 .map(|set| set.remove_elem_entry(elem_id))
                 .unwrap_or(0),
@@ -4589,7 +4630,7 @@ impl Interp {
     fn deaden_element_links(&mut self, loc: &VarLoc) {
         let (scope_idx, base) = match loc {
             VarLoc::Global(n) => (None, n.clone()),
-            VarLoc::Frame(i, n) => (Some(*i), n.clone()),
+            VarLoc::Frame(i, n) => (Some(*i), self.syms.get(*n).to_string()),
         };
         let elem_prefix = format!("{}(", base);
         for f in self.frames.iter_mut() {
@@ -4597,19 +4638,19 @@ impl Interp {
                 match link {
                     UpvarLink::Frame { frame_index, var_name }
                         if Some(*frame_index) == scope_idx
-                            && var_name.starts_with(&elem_prefix) =>
+                            && self.syms.get(*var_name).starts_with(&elem_prefix) =>
                     {
                         *link = UpvarLink::Dead {
                             array: true,
                             was_global: false,
-                            target: var_name.clone(),
+                            target: self.syms.get(*var_name).to_string(),
                         };
                     }
-                    UpvarLink::Global(g) if scope_idx.is_none() && g.starts_with(&elem_prefix) => {
+                    UpvarLink::Global(g) if scope_idx.is_none() && self.syms.get(*g).starts_with(&elem_prefix) => {
                         *link = UpvarLink::Dead {
                             array: true,
                             was_global: true,
-                            target: g.to_string(),
+                            target: self.syms.get(*g).to_string(),
                         };
                     }
                     _ => {}
@@ -4638,10 +4679,10 @@ impl Interp {
         for (fi, f) in self.frames.iter().enumerate() {
             for (name, link) in f.upvars.iter() {
                 if let UpvarLink::Global(g) = link {
-                    if g.trim_start_matches(':').starts_with(norm_prefix)
-                        && !frame_local_contains(f, name)
+                    if self.syms.get(*g).trim_start_matches(':').starts_with(norm_prefix)
+                        && !frame_local_contains(f, self.syms.get(*name))
                     {
-                        to_seed.push((fi, Rc::clone(name), g.to_string()));
+                        to_seed.push((fi, self.syms.get(*name).to_string(), self.syms.get(*g).to_string()));
                     }
                 }
             }
@@ -4693,17 +4734,17 @@ impl Interp {
                 .upvars
                 .iter()
                 .filter_map(|(n, l)| match l {
-                    UpvarLink::Global(g) => g.starts_with(var_prefix).then(|| n.to_string()),
+                    UpvarLink::Global(g) => self.syms.get(*g).starts_with(var_prefix).then(|| self.syms.get(*n).to_string()),
                     _ => None,
                 })
                 .collect();
             for link in f.upvars.values_mut() {
                 if let UpvarLink::Global(g) = link {
-                    if g.starts_with(var_prefix) {
+                    if self.syms.get(*g).starts_with(var_prefix) {
                         *link = UpvarLink::Dead {
                             array: false,
                             was_global: true,
-                            target: g.to_string(),
+                            target: self.syms.get(*g).to_string(),
                         };
                     }
                 }
@@ -4914,13 +4955,13 @@ impl Interp {
     /// `info exists b`=1 且 info locals 列 b；betest 定谳）。Global 面
     /// 的 mark_array(base) 既有，此为 Frame 面补口。
     pub(crate) fn mark_frame_array_base(&mut self, frame_index: usize, base: &str) {
-        let loc = VarLoc::Frame(frame_index, base.to_string());
+        let loc = VarLoc::Frame(frame_index, self.syms.intern(base));
         if !self.loc_is_array(&loc) {
             self.loc_mark_array(&loc);
         }
         // 存在锚（标记在席也可能缺锚——链接机制预置标记而无锚，即
         // d27 前置 betest 的 info exists b=0 面）；mark_array 同款。
-        let base_key = loc.base_name().to_string();
+        let base_key = loc.base_name(&self.syms).to_string();
         self.loc_insert(&loc, base_key, Value::empty());
     }
 
@@ -4932,7 +4973,7 @@ impl Interp {
         self.degrade_frame_local_here(name);
         let loc = self.resolve_loc(name);
         if !self.loc_is_array(&loc) {
-            let base_key = loc.base_name().to_string();
+            let base_key = loc.base_name(&self.syms).to_string();
             self.loc_mark_array(&loc);
             self.loc_insert(&loc, base_key, Value::empty());
         }
@@ -4959,7 +5000,7 @@ impl Interp {
         match loc {
             VarLoc::Global(n) => self.var_arena.root().resolve(n),
             VarLoc::Frame(i, n) => {
-                self.frames.get(*i).and_then(|f| f.vt.resolve(n))
+                self.frames.get(*i).and_then(|f| f.vt.resolve(self.syms.get(*n)))
             }
         }
     }
@@ -5032,7 +5073,7 @@ impl Interp {
     /// ——与旧共享日志的历史重放同形；日志对拍步骤 5 退役）。
     fn array_elements(&self, name: &str, live_only: bool) -> Vec<String> {
         let loc = self.resolve_loc(name);
-        let base = loc.base_name().to_string();
+        let base = loc.base_name(&self.syms).to_string();
         let sub = match &loc {
             VarLoc::Global(_) => self
                 .var_arena

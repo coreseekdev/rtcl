@@ -147,16 +147,18 @@ pub(crate) fn split_var_tail(name: &str) -> &str {
 /// method prelink (which installs the same link without dispatching the
 /// command per call).
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-pub(crate) fn resolve_var_link(interp: &mut Interp, ns: &str, raw_name: &str) -> (Rc<str>, Rc<str>) {
+pub(crate) fn resolve_var_link(
+    interp: &mut Interp,
+    ns: &str,
+    raw_name: &str,
+) -> (perf_guard::SymId, perf_guard::SymId) {
     const VAR_LINK_CACHE_MAX: usize = 1024;
     {
         let memo = interp.var_link_cache.get(ns);
-        if let Some((q, np)) = memo.and_then(|inner| inner.get(raw_name)) {
-            // `Rc`-valued memo: a hit is two refcount bumps, no text
-            // copies — the prelink loop runs this for every link name of
-            // every method call.
-            return (Rc::clone(q), Rc::clone(np));
+        if let Some(&(q, np)) = memo.and_then(|inner| inner.get(raw_name)) {
+            // `SymId`-valued memo: a hit copies two 4-byte handles, zero
+            // allocations and zero refcount traffic.
+            return (q, np);
         }
     }
     let qualified = if raw_name.is_empty() {
@@ -202,10 +204,8 @@ pub(crate) fn resolve_var_link(interp: &mut Interp, ns: &str, raw_name: &str) ->
     if interp.var_link_cache.len() >= VAR_LINK_CACHE_MAX {
         interp.var_link_cache.clear();
     }
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    let qrc: Rc<str> = Rc::from(qualified.as_str());
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-    let nprc: Rc<str> = Rc::from(ns_part.as_str());
+    let qid = interp.syms.intern(qualified.as_str());
+    let npid = interp.syms.intern(ns_part.as_str());
     const VAR_LINK_NS_MAX: usize = 256;
     let inner = interp.var_link_cache.entry(ns.to_string()).or_default();
     if inner.len() >= VAR_LINK_NS_MAX {
@@ -213,8 +213,8 @@ pub(crate) fn resolve_var_link(interp: &mut Interp, ns: &str, raw_name: &str) ->
         // but a script can declare unbounded distinct names in one ns.
         inner.clear();
     }
-    inner.insert(raw_name.to_string(), (Rc::clone(&qrc), Rc::clone(&nprc)));
-    (qrc, nprc)
+    inner.insert(raw_name.to_string(), (qid, npid));
+    (qid, npid)
 }
 
 pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -239,14 +239,16 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // variable-set insert, upvar link) stay per-call.
         let ns_s = interp.syms.get(ns).to_string();
         let (qualified, ns_part) = resolve_var_link(interp, &ns_s, raw_name);
-        if &*ns_part != "::" {
-            interp.ensure_ns_materialized(&ns_part);
+        let ns_part_is_root = ns_part == interp.ns_root;
+        if !ns_part_is_root {
+            let np_s = interp.syms.get(ns_part).to_string();
+            interp.ensure_ns_materialized(&np_s);
         }
-        if &*ns_part != "::" && !interp.namespaces.contains_key(&*ns_part) {
+        if !ns_part_is_root && !interp.namespaces.contains_key(interp.syms.get(ns_part)) {
             // 自删体帧窗口（namespace delete [namespace current] 后）：
             // `variable` 声明落进**垂死**的当前 ns——oracle 静默接受
             // （n8 tst3 钉形：不报错、随体消亡）；其他缺失 ns 仍报。
-            if ns_part.as_ref() != interp.syms.get(interp.current_namespace) {
+            if ns_part != interp.current_namespace {
                 crate::interp::commands::list::set_error_code(
                     interp,
                     &format!("TCL LOOKUP VARNAME {}", raw_name),
@@ -268,7 +270,8 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // `namespace eval n {variable v}; info exists n::v` → 0).
         let init_value = if i + 1 < args.len() {
             let val = args[i + 1].clone();
-            interp.global_insert(qualified.to_string(), val);
+            let q_owned = interp.syms.get(qualified).to_string();
+            interp.global_insert(q_owned, val);
             i += 2;
             Some(args[i - 1].clone())
         } else {
@@ -277,8 +280,8 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
 
         // Register the name in the OWNING namespace's variable table.
-        if let Some(info) = interp.namespaces.get_mut(&*ns_part) {
-            info.variables.insert(qualified.to_string());
+        if let Some(info) = interp.namespaces.get_mut(interp.syms.get(ns_part)) {
+            info.variables.insert(interp.syms.get(qualified).to_string());
         }
 
         // If we're inside a proc, create an upvar link from the local
@@ -301,23 +304,24 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 顶层 `variable auto_execs_arr` 即此形（体帧缺席、永不恢
             // 复——实测 trans 常驻 1 条，eval 层循环 incr 全价回落
             // cmd_incr）。恒等重定向不落表。
-            if !raw_name.contains("::") && ns_part.as_ref() != "::" {
+            if !raw_name.contains("::") && !ns_part_is_root {
                 // 瞬态链接挂 ns_transient（体帧作用域——ns eval 体入口
                 // take/退出恢复），不进 flat_aliases：upvar 的 eval 级
                 // 别名是持久链接（var-3.10），variable 链接随声明体帧
                 // 生灭、不漏入嵌套体（DIFF-8）。
+                let q_str = interp.syms.get(qualified);
                 let existing = interp
                     .ns_transient
                     .iter_mut()
                     .find(|(k, _)| *k == raw_name);
                 match existing {
-                    Some((_, t)) => *t = qualified.to_string(),
+                    Some((_, t)) => *t = q_str.to_string(),
                     None => interp
                         .ns_transient
-                        .push((raw_name.to_string(), qualified.to_string())),
+                        .push((raw_name.to_string(), q_str.to_string())),
                 }
-                if !interp.ns_variable_links.iter().any(|x| x.as_str() == &*qualified) {
-                    interp.ns_variable_links.push(qualified.to_string());
+                if !interp.ns_variable_links.iter().any(|x| x.as_str() == q_str) {
+                    interp.ns_variable_links.push(q_str.to_string());
                 }
             }
         } else {
@@ -326,11 +330,12 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // The alias name leaves the slot model (links and slot cells
             // don't alias) — link-only aliasing keeps the frame's other
             // slots on their compiled fast path.
-            let vlink = crate::interp::UpvarLink::Global(Rc::clone(&qualified));
+            let vlink = crate::interp::UpvarLink::Global(qualified);
             interp.degrade_frame_link(frame_idx, &local_name, &vlink);
+            let local_sym = interp.syms.intern(local_name.as_str());
             interp.frames[frame_idx].upvars.insert(
-                Rc::from(local_name.as_str()),
-                crate::interp::UpvarLink::Global(Rc::clone(&qualified)),
+                local_sym,
+                crate::interp::UpvarLink::Global(qualified),
             );
             // The alias name is in the proc's variable table (tclsh's
             // `info vars` lists linked variables — var-7.12's `{{}}`,
@@ -343,7 +348,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // D1 步骤 1：读经 arena。
             let seeded = match &init_value {
                 Some(val) => Some(val.clone()),
-                None => interp.global_get(&*qualified).cloned(),
+                None => interp.global_get(interp.syms.get(qualified)).cloned(),
             };
             match seeded {
                 Some(val) => {
@@ -1176,7 +1181,7 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 .unwrap_or(false)
                 || interp.frames.last().is_some_and(|f| {
                     f.upvars.values().any(|link| {
-                        matches!(link, crate::interp::UpvarLink::Global(t) if t.as_ref() == key.as_str())
+                        matches!(link, crate::interp::UpvarLink::Global(t) if interp.syms.get(*t) == key.as_str())
                     })
                 });
             // D1 步骤 1：读经 arena。
@@ -1568,9 +1573,11 @@ fn ns_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let my = args[i + 1].as_str();
         let target = var_key(&qualify(&nsq, other));
         if let Some(frame_idx) = interp.var_frame_idx() {
+            let my_sym = interp.syms.intern(my);
+            let target_sym = interp.syms.intern(&target);
             interp.frames[frame_idx]
                 .upvars
-                .insert(Rc::from(my), crate::interp::UpvarLink::Global(Rc::from(target)));
+                .insert(my_sym, crate::interp::UpvarLink::Global(target_sym));
         }
         i += 2;
     }

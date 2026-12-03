@@ -1013,7 +1013,8 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         if let UpvarLink::Global(gname) = &link {
             // The global has an entry from now on, value or not.
-            interp.note_global_key(interp.syms.get(*gname));
+            let gname_owned = interp.syms.get(*gname).to_string();
+            interp.note_global_key(&gname_owned);
         }
         interp.degrade_frame_link(current_idx, &local_var, &link);
 
@@ -1026,9 +1027,9 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if let UpvarLink::Global(gname) = &link {
             let gname_s = interp.syms.get(*gname);
             if let Some(paren) = super::super::util::find_paren(gname_s) {
-                let base = &gname_s[..paren];
-                if !interp.is_array_semantic(base) && !interp.var_exists(base) {
-                    let _ = interp.mark_array(base);
+                let base = gname_s[..paren].to_string();
+                if !interp.is_array_semantic(&base) && !interp.var_exists(&base) {
+                    let _ = interp.mark_array(&base);
                 }
             }
         }

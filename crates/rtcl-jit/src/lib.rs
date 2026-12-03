@@ -32,44 +32,41 @@
 // 收窄 unsafe 的范围（forbid 无法被覆盖）。
 #![deny(unsafe_code)]
 
-/// 环境开关读取（wasm32 安全）：std::env 在 wasm32-unknown-unknown 上
-/// 直接 panic（unsupported）——wasm32 构建恒 false（宿主可经 JS 侧的
-/// 其它通道配置，后续需要时再补 ABI）。
+/// 环境开关读取（wasm32/wasm64 安全）：std::env 在 wasm32-unknown-unknown 上
+/// 直接 panic（unsupported）——wasm 构建恒 false（宿主可经 JS/WASI 侧的
+/// 其它通道配置）。
 pub(crate) fn env_enabled(name: &str) -> bool {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     {
         let _ = name;
         false
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     {
         std::env::var_os(name).is_some()
     }
 }
 
-/// wasm32 目标策略（「接近即保留」）：解释器自身跑在宿主 wasm 引擎
+/// wasm 目标策略（「接近即保留」）：解释器自身跑在宿主 wasm 引擎
 /// 里（每 op 一次 wasm 间接分派），而 JIT 产物由宿主引擎原生编译
 /// ——基线对比从 native 的「jit vs 原生解释器」变为「jit vs wasm 化
-/// 解释器」，native 实测的平价/小亏形状在 wasm32 上反超。native 上
-/// v5 按钉核实测回落（每形状有数字背书）；wasm32 或
-/// RTCL_JIT_AGGRESSIVE=1 时保留全部 JIT 路径（用户指令：与 rtcl
-/// 性能接近也应保留——wasm32 基线不同）。
+/// 解释器」，native 实测的平价/小亏形状在 wasm 上反超。
 pub(crate) fn aggressive_tier() -> bool {
-    if cfg!(target_arch = "wasm32") {
+    if cfg!(target_family = "wasm") {
         return true;
     }
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| env_value("RTCL_JIT_AGGRESSIVE").as_deref() == Some("1"))
 }
 
-/// 同上：带值的 env 读取（wasm32 恒 None）。
+/// 同上：带值的 env 读取（wasm 恒 None）。
 pub(crate) fn env_value(name: &str) -> Option<String> {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     {
         let _ = name;
         None
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     {
         std::env::var(name).ok()
     }
@@ -77,12 +74,23 @@ pub(crate) fn env_value(name: &str) -> Option<String> {
 
 
 pub mod abi;
+#[cfg(feature = "aot")]
+pub mod aot;
+pub mod bundle;
 pub mod check;
+pub mod cost;
 pub mod ir;
 pub mod pass;
 
 pub mod emit;
 pub mod engine;
+
+#[cfg(feature = "wasm-host")]
+#[allow(unsafe_code)]
+pub mod wasm_abi;
+#[cfg(feature = "wasm-host")]
+#[allow(unsafe_code)]
+pub mod wasm_host;
 
 #[cfg(feature = "jit-exec")]
 pub mod exec;

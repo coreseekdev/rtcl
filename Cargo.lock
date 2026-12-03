@@ -4529,7 +4529,6 @@ dependencies = [
  "libc",
  "rtcl-core",
  "rtcl-expect",
- "rtcl-jit",
  "rtcl-native",
  "rtcl-parser",
  "rtcl-tk-runtime",
@@ -4582,6 +4581,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-encoder 0.261.0",
  "wasmi",
+ "wasmparser 0.261.0",
  "wasmtime",
 ]
 
@@ -4668,17 +4668,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rtcl-towasm"
-version = "0.1.0"
-dependencies = [
- "rtcl-core",
- "rtcl-jit",
- "rtcl-parser",
- "rtcl-vm",
- "wasmparser 0.261.0",
-]
-
-[[package]]
 name = "rtcl-unicode"
 version = "0.1.0"
 
@@ -4700,13 +4689,6 @@ dependencies = [
  "rtcl-regexp-spencer",
  "rtcl-unicode",
  "smallvec",
-]
-
-[[package]]
-name = "rtcl-wasi"
-version = "0.1.0"
-dependencies = [
- "rtcl-core",
 ]
 
 [[package]]

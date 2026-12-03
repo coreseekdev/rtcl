@@ -1399,23 +1399,89 @@ impl Interp {
         None
     }
 
+    /// 枚举命名空间内所有可 JIT 编译的 proc（module 级打包用）。
+    /// `ns` 如 `"::math"` 或 `"math"`（`"::"` 返回全局命名空间直接 proc）。
+    /// 返回按注册名排序的 `(fq_name, ByteCode)`，保证构建产物确定性。
+    pub fn jit_namespace_procs(&self, ns: &str) -> Vec<(String, Rc<rtcl_ir::bytecode::ByteCode>)> {
+        let trimmed = ns.trim();
+        let prefix = if trimmed.is_empty() || trimmed == "::" {
+            String::new()
+        } else {
+            let norm = trimmed.trim_start_matches("::").trim_end_matches("::");
+            format!("::{norm}::")
+        };
+        let mut out = Vec::new();
+        for (k, def) in self.procs.iter() {
+            if !def.statics.is_empty() {
+                continue;
+            }
+            let Some(cc) = &def.compiled else { continue };
+            let name: &str = k.as_ref();
+            let matched = if prefix.is_empty() {
+                // 全局命名空间：不含 "::" 或仅含前导 "::" 且无子命名空间。
+                !name.contains("::")
+                    || (name.starts_with("::") && !name[2..].contains("::"))
+            } else {
+                name.starts_with(&prefix) && !name[prefix.len()..].contains("::")
+            };
+            if matched {
+                out.push((name.to_string(), Rc::clone(cc)));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// 读取 proc 的形参列表（fn/module 打包与 cost 模型自省用）。
+    pub fn jit_proc_params(&self, name: &str) -> Option<Vec<String>> {
+        let def = self
+            .procs
+            .get(name)
+            .or_else(|| self.procs.get(name.trim_start_matches("::")))
+            .or_else(|| {
+                let fq = format!("::{}", name.trim_start_matches("::"));
+                self.procs.get(fq.as_str())
+            })?;
+        Some(def.params.iter().map(|(p, _)| p.clone()).collect())
+    }
+
     /// fast-tier 目标自省（rtcl-jit resolve_proc 冷融合用）：名字是
     /// 普通 proc（无 trace/statics）→ 其编译体 Rc（调用方再判 fast
     /// 形状）；否则 None（内建/未知/复杂形状走分派回落）。
+    ///
+    /// cmd_cache 未命中时**直接落 procs 表按限定名解析**（namespace eval /
+    /// generation bump 可在不经分派的情况下清空当前命名空间缓存——定义后
+    /// 未调用先编译的 proc 不能因此不可见）。
     pub fn jit_proc_code(&mut self, name: &str) -> Option<Rc<rtcl_ir::bytecode::ByteCode>> {
         if !self.exec_traces.is_empty() {
             return None;
         }
+        // 合并语义（master SymId 键 × wasm 缓存未命中回填）：命中 4B SymId
+        // 槽键直取编译体；未命中按限定名落 procs 表（裸名 / 当前命名空间
+        // 限定 / 全局限定三形——namespace eval / generation bump 可不经分
+        // 派清空当前命名空间缓存，定义后未调用先编译的 proc 不能因此不可见）。
         match self.cmd_cache_get(name) {
             Some(super::ResolvedCmd::Proc(key_id)) => {
                 let def = self.procs.get(self.syms.get(key_id))?;
                 if !def.statics.is_empty() {
                     return None;
                 }
-                def.compiled.clone()
+                return def.compiled.clone();
             }
-            _ => None,
+            _ => {}
         }
+        let qualified =
+            crate::interp::commands::namespace::qualify(&self.current_namespace, name);
+        let global = format!("::{}", name.trim_start_matches("::"));
+        for cand in [name.to_string(), qualified, global] {
+            if let Some(def) = self.procs.get(cand.as_str()) {
+                if !def.statics.is_empty() {
+                    return None;
+                }
+                return def.compiled.clone();
+            }
+        }
+        None
     }
 
     /// JIT 直呼快路径（call_argv 直连路由的 dispatch 免除层）：

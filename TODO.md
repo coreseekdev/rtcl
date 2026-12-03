@@ -179,6 +179,46 @@
 
 ## 性能优化（剩余杠杆）
 
+### Wasm-JIT 优化清单（2026-12-03，feat/wasm-jit 分支盘点）
+
+> 背景：Wasm-in-Wasm JIT（stub 池 + CostOracle + fn|module|app）已合入
+> feat/wasm-jit；`bench_pure_int(10000)` 基线：WASI 直表 10.79×、
+> V8 trampoline 8.30×。以下按收益排序。
+
+- [x] **WasmSession 零分配复用（2026-12-03 落地）**：per-binding
+  `SessionTemplate`（常量 arena 预驻留 + consts/local_names/fails/sites/
+  infos 全表一次构建），每次 Wasm 调用只 memcpy 刷新 arena 前缀（池化
+  `ARENA_POOL`，容量复用零堆分配）；`drain_var_cache` 改单遍内联
+  （原两次 with + 中间 Vec）。短 proc Wasm 入口成本显著下降。
+- [x] **删除 legacy_abi 遗留面（2026-12-03 落地）**：rtcl-wasm
+  jit_abi.rs 的手工 session 面（`rtcl_jit_session_begin/end` +
+  `jit_import_spec` + `jit_session_bind`，371 行）删除——被
+  `rtcl-jit::wasm_abi` 会话栈完全取代；无外部用户，不做兼容保留。
+- [ ] **浏览器 pkg 恢复零跳直表（CAP_DIRECT_TABLE）**：wasm-bindgen
+  0.2.129 重写产物时剥掉 `--export-table` 的 `__indirect_function_table`
+  导出（raw 有 table=true，pkg 变 false）→ 浏览器走 JS trampoline
+  （8.30× vs WASI 直表 10.79×）。方案：wasm-bindgen 后跑一个 ~60 行
+  section patcher（Export section 追加 table 0 导出项 + 重算 LEB）。
+- [ ] **现代 Wasm 特性指令**：wasm32-* 目标未传
+  `-C target-feature=+bulk-memory,+nontrapping-fptoint,+sign-ext,+simd128`
+  （主流引擎均支持）；打开后 memory.copy/fill 更快更紧凑。
+- [ ] **build.sh --wasi 补 wasm-opt -Oz**：rtcl_wasi.wasm raw 3.0MB
+  → -Oz 实测 2.6MB（gzip 964KB），-400KB；JS 轨 build.sh 已有 -Oz。
+- [ ] **预置 .tcl 构建期剥注释**：stdlib/ui/http/log/rules.tcl 合计
+  ~74KB 原文（含注释）include_str! 进 data 段（twiggy：data[0] 占
+  7.68%=236KB）；build.rs 剥注释省 ~30KB + 启动解析耗时。
+- [ ] **Module 内互调直连 + module_fast_entry 接线**：bundle 已打单
+  模块并生成 module_fast_entry，但模块内互调仍经 call_argv→宿主
+  dispatch_values 绕圈；lower 为模块内直接 call + fast-eligible proc
+  走 PARAMS 切片直传（免变量缓存/drain）。
+- [ ] **侧模块共享线性内存零拷贝**：spencermod 等侧模块仍经 JS 串
+  中转；ABI-V2.md 已预留 `--import-memory` 演进，可与 JIT 共用同一
+  共享线性内存通道。
+- [ ] **stdlib 构建期 AOT（可选）**：当前首次触发运行期编译一次
+  （~1.5ms）；要零启动成本可构建期 towasm --unit module 产出二进制
+  include_bytes!（指纹绑定 + pinned 槽协议直接复用）。
+
+
 - [x] **name-keyed 超指令（Round G，本批次提交）**：全局/eval 级循环的
   `CmpVar*Jump*`/`AddVar*`/`LappendVarVar`/`IncrVarPop`/`StoreLocalPop`；
   `ByteCode::unfused()` 桥保 JIT 全绿（`docs/JIT-OPCODE-DELTA.md`）。

@@ -29,6 +29,13 @@ pub struct EmitConfig {
     pub float_lane: bool,
     /// fuel 充值块大小（backedge 计步粒度，见 `abi::REFUEL_CHUNK`）。
     pub refuel_chunk: i64,
+    /// Shared linear-memory base offset inside the host guest's `memory`
+    /// (`0` for standalone/AOT modules; `&JIT_MEM_BUF[0]` for Wasm-in-Wasm
+    /// runtime modules sharing `rtcl.wasm` / `rtcl-wasi.wasm`'s linear memory).
+    pub mem_base: u32,
+    /// Always import `rtcl.memory` (even for classic non-fast units) so the
+    /// guest host and JIT module share one linear memory directly (unkernel model).
+    pub import_memory: bool,
 }
 
 impl Default for EmitConfig {
@@ -39,6 +46,8 @@ impl Default for EmitConfig {
         EmitConfig {
             float_lane: cfg!(feature = "jit-float-lane"),
             refuel_chunk: abi::REFUEL_CHUNK,
+            mem_base: 0,
+            import_memory: false,
         }
     }
 }
@@ -108,10 +117,9 @@ pub fn stack_effect(op: &rtcl_ir::opcode::OpCode) -> (u32, u32) {
     }
 }
 
-/// 全管线：L0 → L4 字节。层间校验默认开启。
-/// RTCL_JIT_PASS_TIMING=1 时打印每 pass 耗时（诊断大单元的规模病）。
-pub fn run(code: &ByteCode, cfg: &EmitConfig) -> Result<(Vec<u8>, L2, L3, Option<crate::emit::FastMeta>), Unsupported> {
-    // Instant::now 在 wasm32 上 panic——只在启用时取时。
+/// Nanopass L0 → L3 (without final single-unit Wasm assembly).
+/// Shared by single-unit `pass::run` and multi-unit `bundle::compile_*`.
+pub(crate) fn lower_to_l3(code: &ByteCode, cfg: &EmitConfig) -> Result<(L2, L3), Unsupported> {
     let timing = crate::env_enabled("RTCL_JIT_PASS_TIMING");
     let mut t0 = timing.then(std::time::Instant::now);
     macro_rules! mark {
@@ -143,8 +151,14 @@ pub fn run(code: &ByteCode, cfg: &EmitConfig) -> Result<(Vec<u8>, L2, L3, Option
     check::check_l3(&l3, l2.max_depth + 1, bregs)
         .map_err(|e| Unsupported(e.to_string()))?;
     mark!("check_l3");
-    let (bytes, fast) = assemble::run(&l3, &l2, code, cfg);
-    mark!("assemble");
     let _ = t0;
+    Ok((l2, l3))
+}
+
+/// 全管线：L0 → L4 字节。层间校验默认开启。
+/// RTCL_JIT_PASS_TIMING=1 时打印每 pass 耗时（诊断大单元的规模病）。
+pub fn run(code: &ByteCode, cfg: &EmitConfig) -> Result<(Vec<u8>, L2, L3, Option<crate::emit::FastMeta>), Unsupported> {
+    let (l2, l3) = lower_to_l3(code, cfg)?;
+    let (bytes, fast) = assemble::run(&l3, &l2, code, cfg);
     Ok((bytes, l2, l3, fast))
 }

@@ -17,7 +17,6 @@ relaxed = [
     "crates/rtcl-data",
     "crates/rtcl-wasm",
     "crates/rtcl-jit",
-    "crates/rtcl-towasm",
     "crates/rtcl-tk-core",
     "crates/rtcl-tk-runtime",
     "crates/rtcl-tk-nsh",
@@ -25,7 +24,7 @@ relaxed = [
 # Scope integrity：workspace 内不在上两层的一切 member 必须显式列在这里。
 # （tools/rust-perf-lint 不是 workspace member，无需列出。）
 excluded = [
-    "crates/rtcl-wasi",
+    # crates/rtcl-wasi 已并入 rtcl-wasm（feat/wasm-jit 合并），不再是 member
     "apps/rtcl-tk-demo",
     "apps/rtcl-tk-app/native",
 ]
@@ -46,7 +45,6 @@ relaxed_packages = [
     "rtcl-data",
     "rtcl-wasm",
     "rtcl-jit",
-    "rtcl-towasm",
 ]
 
 [rules]

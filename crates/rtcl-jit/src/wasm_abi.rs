@@ -1,0 +1,901 @@
+//! Shared ABI v2 bare `extern "C"` host exports for Wasm-in-Wasm JIT execution
+//! (consumed by both browser `rtcl-wasm` and WASI `rtcl-wasi`).
+//!
+//! Architecture (following `unkernel`'s shared-memory Wasm-in-Wasm model):
+//! - Guest allocates a stable, 8-byte-aligned linear-memory buffer (`JIT_MEM_BUF`,
+//!   lazily allocated on first JIT compile so zero startup overhead when unused).
+//! - Independent `.wasm` modules compiled at runtime set `EmitConfig::mem_base`
+//!   to `jit_mem_base()` and import `rtcl.memory` = the guest's OWN linear memory.
+//! - Therefore `rtcl_jit_call_argv`, `rtcl_jit_concat_n`, `rtcl_jit_foreach_start`
+//!   read argument slices directly from guest linear memory with zero copies and
+//!   zero JS trampolines.
+//! - Sessions live on a stack (`SESSIONS: Vec<WasmSession>`), supporting nested
+//!   and recursive JIT proc calls cleanly with RAII teardown and `jit_call_in_flight`
+//!   reentrancy protection.
+//! - Every slow-path guard fallback (`binary_op`, `bool_test`) and host bounce
+//!   increments session telemetry, which feeds directly back into [`crate::cost::RuntimeProfile`]
+//!   so [`crate::cost::CostOracle`] can dynamically demote guard-heavy procs back
+//!   to the interpreter.
+
+#![allow(unsafe_code)]
+
+use crate::abi::{self, BinOp};
+use crate::ir::FailInfo;
+use rtcl_core::value::Value;
+use rtcl_core::{Error, Interp};
+use rtcl_ir::bytecode::{ByteCode, ForeachInfo, SrcSpan};
+use rtcl_vm::VmContext;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Shared linear-memory scratch/cache/params buffer size (128 KiB, 8B-aligned).
+/// Covers `VALUES` (0..512), `STATE` (512..576), `SCRATCH` (1024..2048),
+/// `SITE_CACHE` (4096..69632), and `PARAMS` (69632..131072).
+const JIT_MEM_WORDS: usize = 16 * 1024; // 16384 * 8 = 131072 bytes
+
+thread_local! {
+    /// Stable lazily-allocated linear memory slice shared with compiled JIT modules.
+    /// Once allocated, the `Box<[u64]>` never moves, keeping `jit_mem_base()` constant.
+    static JIT_MEM_BUF: RefCell<Option<Box<[u64]>>> = const { RefCell::new(None) };
+
+    /// Stack of active Wasm-in-Wasm execution sessions (supports nested/recursive calls).
+    static SESSIONS: RefCell<Vec<WasmSession>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Stable linear-memory base address of the shared JIT scratch/cache buffer.
+/// Lazily allocates the 128 KiB buffer on first call.
+pub fn jit_mem_base() -> u32 {
+    JIT_MEM_BUF.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let buf = cell.get_or_insert_with(|| vec![0u64; JIT_MEM_WORDS].into_boxed_slice());
+        buf.as_ptr() as usize as u32
+    })
+}
+
+/// Telemetry returned when a [`SessionGuard`] completes.
+#[derive(Debug, Clone, Default)]
+pub struct SessionOutcome {
+    pub result: Option<Value>,
+    pub pending: Option<Error>,
+    pub pending_exit: Option<i32>,
+    pub guard_fallbacks: u32,
+    pub host_bounces: u32,
+    pub backedges: u32,
+}
+
+struct ForeachState {
+    lists: Vec<Vec<Value>>,
+    collected: Option<Vec<Value>>,
+}
+
+/// Per-binding immutable session prelude: everything derived from the
+/// compiled unit's `ByteCode` (const arena preseed, name tables, fail/site
+/// tables, foreach shapes). Built once when a binding is installed, shared by
+/// every subsequent Wasm call of that binding — the per-call hot path no
+/// longer re-derives any of it (previous `WasmSession::new` cloned all five
+/// tables on every proc invocation).
+pub struct SessionTemplate {
+    /// `arena[0..arena_base]` = [UNSET, sentinel, empty, consts..., locals...].
+    pub arena: Vec<Value>,
+    pub arena_base: usize,
+    pub consts: Vec<String>,
+    pub local_names: Vec<String>,
+    pub fails: Rc<Vec<FailInfo>>,
+    pub sites: Vec<SrcSpan>,
+    pub lines: Vec<u32>,
+    pub source: Rc<str>,
+    pub infos: Vec<ForeachInfo>,
+    pub refuel_chunk: i64,
+}
+
+impl SessionTemplate {
+    pub fn new(bc: &ByteCode, fails: Rc<Vec<FailInfo>>, refuel_chunk: i64) -> Self {
+        let mut arena = vec![Value::unset(), Value::unset(), Value::empty()];
+        for c in bc.constants() {
+            arena.push(Value::from_str(c));
+        }
+        for l in bc.locals() {
+            arena.push(Value::from_str(l));
+        }
+        let arena_base = arena.len();
+        let mut infos = Vec::with_capacity(bc.foreach_info_len() as usize);
+        for i in 0..bc.foreach_info_len() {
+            if let Some(fi) = bc.foreach_info(i) {
+                infos.push(fi.clone());
+            }
+        }
+        Self {
+            arena,
+            arena_base,
+            consts: bc.constants().to_vec(),
+            local_names: bc.locals().to_vec(),
+            fails,
+            sites: bc.sites.iter().map(|s| s.text).collect(),
+            lines: bc.sites.iter().map(|s| s.line).collect(),
+            source: Rc::clone(&bc.source),
+            infos,
+            refuel_chunk,
+        }
+    }
+}
+
+thread_local! {
+    /// Recycled per-call value arenas: `acquire` clones the template prefix
+    /// into a pooled buffer (memcpy, zero heap allocation), `release`
+    /// truncates back and returns it. Removes the two per-call `Vec`
+    /// allocations the previous design paid on every Wasm proc call.
+    static ARENA_POOL: RefCell<Vec<Vec<Value>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runtime metadata bound to one active Wasm-in-Wasm call frame. All
+/// immutable tables live in the shared [`SessionTemplate`]; only the mutable
+/// call state (arena tail, foreach stack, telemetry) is per-frame.
+pub struct WasmSession {
+    interp: *mut Interp,
+    tpl: Rc<SessionTemplate>,
+    arena: Vec<Value>,
+    foreaches: Vec<ForeachState>,
+    result: Option<Value>,
+    pending: Option<Error>,
+    pending_exit: Option<i32>,
+    guard_fallbacks: u32,
+    host_bounces: u32,
+    backedges: u32,
+}
+
+impl WasmSession {
+    pub fn new(interp: *mut Interp, tpl: Rc<SessionTemplate>) -> Self {
+        let arena = ARENA_POOL.with(|pool| {
+            let mut pool = pool.borrow_mut();
+            match pool.pop() {
+                // Recycled buffer: refresh the immutable prefix (memcpy of the
+                // const arena — no heap allocation, capacity already grown).
+                Some(mut a) => {
+                    a.clear();
+                    a.extend_from_slice(&tpl.arena);
+                    a
+                }
+                None => tpl.arena.clone(),
+            }
+        });
+        Self {
+            interp,
+            tpl,
+            arena,
+            foreaches: Vec::new(),
+            result: None,
+            pending: None,
+            pending_exit: None,
+            guard_fallbacks: 0,
+            host_bounces: 0,
+            backedges: 0,
+        }
+    }
+
+    #[inline]
+    fn irp(&self) -> &mut Interp {
+        unsafe { &mut *self.interp }
+    }
+
+    #[inline]
+    fn value_of(&self, tagged: i64) -> Value {
+        if tagged & 1 == 1 {
+            return Value::from_imm(abi::untag(tagged));
+        }
+        let idx = (tagged >> 1) as usize;
+        match self.arena.get(idx) {
+            Some(v) => {
+                let c = v.clone();
+                if c.is_unset() {
+                    Value::empty()
+                } else {
+                    c
+                }
+            }
+            None => Value::empty(),
+        }
+    }
+
+    #[inline]
+    fn tag_value(&mut self, v: &Value) -> i64 {
+        if v.is_imm() {
+            return abi::tag_imm(v.imm());
+        }
+        let idx = self.arena.len();
+        self.arena.push(v.clone());
+        abi::handle(idx as u32)
+    }
+
+    fn const_name(&self, name_h: i32) -> String {
+        let idx = ((name_h >> 1) as usize).saturating_sub(abi::CONST_ARENA_BASE as usize);
+        if idx < self.tpl.consts.len() {
+            self.tpl.consts[idx].clone()
+        } else {
+            self.tpl
+                .local_names
+                .get(idx - self.tpl.consts.len())
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    fn site_text(&self, site: u32) -> &str {
+        self.tpl.sites
+            .get(site as usize)
+            .map(|sp| sp.slice(&self.tpl.source))
+            .unwrap_or("")
+    }
+
+    fn read_words_from_mem(&self, base: i32, count: i32) -> Vec<Value> {
+        let n = count.max(0) as usize;
+        let mut out = Vec::with_capacity(n);
+        if n == 0 || base == 0 {
+            return out;
+        }
+        let ptr = base as usize as *const i64;
+        for i in 0..n {
+            let w = unsafe { core::ptr::read_unaligned(ptr.add(i)) };
+            out.push(self.value_of(w));
+        }
+        out
+    }
+
+    fn binary_op(&mut self, op: i32, a: i64, b: i64) -> Result<Value, Error> {
+        use rtcl_vm::types::expr_funcs::strict_bool;
+        use rtcl_vm::types::expr_ops as eo;
+        let va = self.value_of(a);
+        let vb = self.value_of(b);
+        match op {
+            x if x == BinOp::Add as i32 => eo::numeric_binop(&va, &vb, '+'),
+            x if x == BinOp::Sub as i32 => eo::numeric_binop(&va, &vb, '-'),
+            x if x == BinOp::Mul as i32 => eo::numeric_binop(&va, &vb, '*'),
+            x if x == BinOp::Div as i32 => eo::numeric_binop(&va, &vb, '/'),
+            x if x == BinOp::Mod as i32 => eo::int_mod(&va, &vb),
+            x if x == BinOp::Pow as i32 => eo::op_pow(va, vb),
+            x if x == BinOp::Neg as i32 => eo::op_neg(&va),
+            x if x == BinOp::Not as i32 => eo::op_not(&va),
+            x if x == BinOp::BitNot as i32 => eo::op_bitnot(&va),
+            x if x == BinOp::BitAnd as i32 => eo::int_bitop(&va, &vb, '&'),
+            x if x == BinOp::BitOr as i32 => eo::int_bitop(&va, &vb, '|'),
+            x if x == BinOp::BitXor as i32 => eo::int_bitop(&va, &vb, '^'),
+            x if x == BinOp::Shl as i32 => eo::int_shift(&va, &vb, true),
+            x if x == BinOp::Shr as i32 => eo::int_shift(&va, &vb, false),
+            x if x == BinOp::Eq as i32 => Ok(eo::op_eq(&va, &vb)),
+            x if x == BinOp::Ne as i32 => Ok(eo::op_ne(&va, &vb)),
+            x if x == BinOp::Lt as i32 => Ok(eo::op_rel(&va, &vb, "<")),
+            x if x == BinOp::Gt as i32 => Ok(eo::op_rel(&va, &vb, ">")),
+            x if x == BinOp::Le as i32 => Ok(eo::op_rel(&va, &vb, "<=")),
+            x if x == BinOp::Ge as i32 => Ok(eo::op_rel(&va, &vb, ">=")),
+            x if x == BinOp::StrEq as i32 => Ok(eo::op_str_eq(&va, &vb)),
+            x if x == BinOp::StrNe as i32 => Ok(eo::op_str_ne(&va, &vb)),
+            x if x == BinOp::And as i32 => {
+                if !strict_bool(&va)? {
+                    Ok(Value::from_bool(false))
+                } else {
+                    Ok(Value::from_bool(strict_bool(&vb)?))
+                }
+            }
+            x if x == BinOp::Or as i32 => {
+                if strict_bool(&va)? {
+                    Ok(Value::from_bool(true))
+                } else {
+                    Ok(Value::from_bool(strict_bool(&vb)?))
+                }
+            }
+            _ => Err(Error::Msg("jit: bad binary_op".into())),
+        }
+    }
+}
+
+/// RAII guard pushing a [`WasmSession`] onto the thread-local session stack
+/// and toggling `rtcl_vm::interp::set_jit_call_in_flight`.
+pub struct SessionGuard {
+    prev_in_flight: bool,
+    finished: bool,
+}
+
+impl SessionGuard {
+    pub fn push(session: WasmSession) -> Self {
+        let prev_in_flight = rtcl_vm::interp::jit_call_in_flight();
+        rtcl_vm::interp::set_jit_call_in_flight(true);
+        SESSIONS.with(|st| st.borrow_mut().push(session));
+        Self {
+            prev_in_flight,
+            finished: false,
+        }
+    }
+
+    /// Drain the executed unit's M2 var cache back into the interpreter
+    /// (classic-tier protocol: with `caching=1`, `StoreVar` only writes the
+    /// JIT module's linear-memory cache; dirty slots (`STATE==2`) must be
+    /// written back after the unit returns or cross-unit reads see stale
+    /// values — same contract as the classic wasmi driver's exit drain).
+    /// Must run before [`Self::finish`] so arena handles are still alive.
+    /// Zero-allocation: dirty slots are drained inline, no intermediate Vec.
+    pub fn drain_var_cache(&mut self, l2_consts: &[u32]) {
+        if l2_consts.is_empty() {
+            return;
+        }
+        let base = jit_mem_base() as usize;
+        SESSIONS.with(|st| {
+            let mut st = st.borrow_mut();
+            let Some(s) = st.last_mut() else { return };
+            for (k, &const_idx) in l2_consts.iter().enumerate() {
+                // SAFETY: the shared JIT buffer is 128 KiB at a stable base;
+                // slot k < l2_consts.len() <= cache::MAX_VARS stays in range.
+                #[allow(unsafe_code)]
+                let (state, word) = unsafe {
+                    let state = core::ptr::read_unaligned(
+                        (base + crate::abi::cache::STATE as usize + k) as *const u8,
+                    );
+                    let word = core::ptr::read_unaligned(
+                        (base + crate::abi::cache::VALUES as usize + k * 8) as *const i64,
+                    );
+                    (state, word)
+                };
+                if state != 2 {
+                    continue;
+                }
+                let name_h = crate::abi::const_handle(const_idx) as i32;
+                let name = s.const_name(name_h);
+                let val = s.value_of(word);
+                let _ = s.irp().set_var(&name, val);
+            }
+        });
+    }
+
+    pub fn finish(mut self) -> SessionOutcome {
+        self.finished = true;
+        rtcl_vm::interp::set_jit_call_in_flight(self.prev_in_flight);
+        SESSIONS.with(|st| {
+            let Some(mut s) = st.borrow_mut().pop() else {
+                return SessionOutcome::default();
+            };
+            // Recycle the call arena: truncate back to the immutable prefix
+            // and return the buffer to the pool (capacity retained — the
+            // next call of this binding reuses it allocation-free).
+            s.arena.truncate(s.tpl.arena_base);
+            ARENA_POOL.with(|pool| {
+                let mut pool = pool.borrow_mut();
+                if pool.len() < 8 {
+                    pool.push(std::mem::take(&mut s.arena));
+                }
+            });
+            SessionOutcome {
+                result: s.result,
+                pending: s.pending,
+                pending_exit: s.pending_exit,
+                guard_fallbacks: s.guard_fallbacks,
+                host_bounces: s.host_bounces,
+                backedges: s.backedges,
+            }
+        })
+    }
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            rtcl_vm::interp::set_jit_call_in_flight(self.prev_in_flight);
+            SESSIONS.with(|st| {
+                let _ = st.borrow_mut().pop();
+            });
+        }
+    }
+}
+
+#[inline]
+fn with_top<R>(f: impl FnOnce(&mut WasmSession) -> R) -> Option<R> {
+    SESSIONS.with(|st| {
+        let mut st = st.borrow_mut();
+        st.last_mut().map(f)
+    })
+}
+
+/// List of bare `extern "C"` ABI v2 function export names exposed on the guest
+/// Wasm instance for direct Wasm-to-Wasm import wiring (`rtcl.*`).
+pub const ABI_EXPORT_NAMES: &[(&str, &str)] = &[
+    ("box", "rtcl_jit_box"),
+    ("box_float", "rtcl_jit_box_float"),
+    ("binary_op", "rtcl_jit_binary_op"),
+    ("get_var", "rtcl_jit_get_var"),
+    ("set_var", "rtcl_jit_set_var"),
+    ("call", "rtcl_jit_call"),
+    ("set_result", "rtcl_jit_set_result"),
+    ("refuel", "rtcl_jit_refuel"),
+    ("fail", "rtcl_jit_fail"),
+    ("bool_test", "rtcl_jit_bool_test"),
+    ("incr_var", "rtcl_jit_incr_var"),
+    ("push_const", "rtcl_jit_push_const"),
+    ("exit", "rtcl_jit_exit"),
+    ("concat_n", "rtcl_jit_concat_n"),
+    ("foreach_start", "rtcl_jit_foreach_start"),
+    ("foreach_bind", "rtcl_jit_foreach_bind"),
+    ("foreach_collect", "rtcl_jit_foreach_collect"),
+    ("foreach_end", "rtcl_jit_foreach_end"),
+    ("eval_script", "rtcl_jit_eval_script"),
+    ("eval_expr", "rtcl_jit_eval_expr"),
+    ("lappend_var", "rtcl_jit_lappend_var"),
+    ("call_argv", "rtcl_jit_call_argv"),
+    ("resolve_proc", "rtcl_jit_resolve_proc"),
+    ("proc_exit_frame", "rtcl_jit_proc_exit_frame"),
+    ("sync_var", "rtcl_jit_sync_var"),
+];
+
+// ── ABI v2 implementation functions (re-exported via `export_wasm_abi!`) ─────
+
+pub fn abi_box(v: i64) -> i32 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let idx = s.arena.len();
+        s.arena.push(Value::from_int(v));
+        (idx as i32) << 1
+    })
+    .unwrap_or(abi::EMPTY_HANDLE as i32)
+}
+
+pub fn abi_box_float(v: f64) -> i32 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let idx = s.arena.len();
+        s.arena.push(Value::from_float(v));
+        (idx as i32) << 1
+    })
+    .unwrap_or(abi::EMPTY_HANDLE as i32)
+}
+
+pub fn abi_binary_op(op: i32, a: i64, b: i64) -> i64 {
+    with_top(|s| {
+        s.guard_fallbacks = s.guard_fallbacks.saturating_add(1);
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        match s.binary_op(op, a, b) {
+            Ok(v) => s.tag_value(&v),
+            Err(e) => {
+                s.pending = Some(e);
+                abi::ERR_SENTINEL
+            }
+        }
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_get_var(name_h: i32) -> i64 {
+    with_top(|s| {
+        let name = s.const_name(name_h);
+        match s.irp().jit_read_var_ref(&name) {
+            Ok(v) => s.tag_value(&v),
+            Err(e) => {
+                s.pending = Some(e);
+                abi::ERR_SENTINEL
+            }
+        }
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_set_var(name_h: i32, v: i64) -> i32 {
+    with_top(|s| {
+        let name = s.const_name(name_h);
+        let val = s.value_of(v);
+        match s.irp().set_var(&name, val) {
+            Ok(_) => 0,
+            Err(e) => {
+                s.pending = Some(e);
+                1
+            }
+        }
+    })
+    .unwrap_or(1)
+}
+
+pub fn abi_call(_cmd_id: i32, site: i32, _argc: i32) -> i64 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let text = s.site_text(site as u32).to_string();
+        match s.irp().eval(&text) {
+            Ok(v) => s.tag_value(&v),
+            Err(e) => {
+                s.pending = Some(e);
+                abi::ERR_SENTINEL
+            }
+        }
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_set_result(v: i64) {
+    let _ = with_top(|s| {
+        s.result = Some(s.value_of(v));
+    });
+}
+
+pub fn abi_refuel() -> i64 {
+    with_top(|s| {
+        s.backedges = s.backedges.saturating_add(s.tpl.refuel_chunk.max(1) as u32);
+        let chunk = s.tpl.refuel_chunk;
+        for _ in 0..chunk {
+            if let Err(e) = VmContext::charge_step(s.irp()) {
+                s.pending = Some(e);
+                return abi::ERR_SENTINEL;
+            }
+        }
+        0
+    })
+    .unwrap_or(0)
+}
+
+pub fn abi_fail(fail_id: i32) -> i32 {
+    with_top(|s| {
+        let _ = s.tpl.fails.get(fail_id as usize);
+        let _ = s.tpl.lines.len();
+        let Some(ref e) = s.pending else {
+            return 0;
+        };
+        if e.is_break() {
+            if e.loop_level() > 1 { 3 } else { 1 }
+        } else if e.is_continue() {
+            if e.loop_level() > 1 { 4 } else { 2 }
+        } else if e.is_return() {
+            5
+        } else if e.is_exit() {
+            6
+        } else {
+            0
+        }
+    })
+    .unwrap_or(0)
+}
+
+pub fn abi_bool_test(v: i64) -> i64 {
+    with_top(|s| {
+        s.guard_fallbacks = s.guard_fallbacks.saturating_add(1);
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let val = s.value_of(v);
+        match rtcl_vm::types::expr_funcs::strict_bool(&val) {
+            Ok(b) => abi::tag_imm(i64::from(b)),
+            Err(e) => {
+                s.pending = Some(e);
+                abi::ERR_SENTINEL
+            }
+        }
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_incr_var(name_h: i32, delta: i64) -> i64 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let name = s.const_name(name_h);
+        match s.irp().incr_var(&name, abi::untag(delta)) {
+            Ok(v) => s.tag_value(&v),
+            Err(e) => {
+                s.pending = Some(e);
+                abi::ERR_SENTINEL
+            }
+        }
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_push_const(idx: i32) -> i64 {
+    abi::const_handle(idx as u32)
+}
+
+pub fn abi_exit(code: i32) {
+    let _ = with_top(|s| {
+        s.pending_exit = Some(code);
+        s.pending = Some(Error::exit(Some(code)));
+    });
+}
+
+pub fn abi_concat_n(base: i32, n: i32) -> i64 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let vals = s.read_words_from_mem(base, n);
+        let mut out = String::new();
+        for v in &vals {
+            out.push_str(v.as_str());
+        }
+        let res = Value::from_str(&out);
+        s.tag_value(&res)
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let Some(info) = s.tpl.infos.get(info_idx as usize).cloned() else {
+            s.pending = Some(Error::Msg("jit: bad foreach info".into()));
+            return abi::ERR_SENTINEL;
+        };
+        let raw_vals = s.read_words_from_mem(base, ngroups);
+        let mut lists = Vec::with_capacity(raw_vals.len());
+        let mut max_iters: usize = 0;
+        for (gi, v) in raw_vals.iter().enumerate() {
+            let elems = match v.as_list() {
+                Some(l) => l,
+                None => {
+                    s.pending = Some(Error::Msg(format!(
+                        "unmatched open brace in list: {}",
+                        v.as_str()
+                    )));
+                    return abi::ERR_SENTINEL;
+                }
+            };
+            let nvars = info.groups.get(gi).map(|g| g.len().max(1)).unwrap_or(1);
+            let iters = elems.len().div_ceil(nvars);
+            max_iters = max_iters.max(iters);
+            lists.push(elems);
+        }
+        let collected = info.lmap.then(Vec::new);
+        s.foreaches.push(ForeachState { lists, collected });
+        abi::tag_imm(max_iters as i64)
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let Some(info) = s.tpl.infos.get(info_idx as usize).cloned() else {
+            s.pending = Some(Error::Msg("jit: bad foreach info".into()));
+            return abi::ERR_SENTINEL;
+        };
+        let it = iter.max(0) as usize;
+        let assignments: Vec<(String, Value)> = {
+            let Some(st) = s.foreaches.last() else {
+                return abi::ERR_SENTINEL;
+            };
+            let mut pairs = Vec::new();
+            for (gi, g) in info.groups.iter().enumerate() {
+                let nvars = g.len();
+                let list = st.lists.get(gi);
+                for (vi, vspec) in g.iter().enumerate() {
+                    let name = if let Some(slot) = vspec.slot {
+                        s.tpl.local_names
+                            .get(slot as usize)
+                            .cloned()
+                            .unwrap_or_default()
+                    } else {
+                        s.tpl.consts
+                            .get(vspec.name_idx as usize)
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    let val = list
+                        .and_then(|l| l.get(it * nvars + vi))
+                        .cloned()
+                        .unwrap_or_else(Value::empty);
+                    pairs.push((name, val));
+                }
+            }
+            pairs
+        };
+        for (name, val) in assignments {
+            if let Err(e) = s.irp().set_var(&name, val) {
+                s.pending = Some(e);
+                return abi::ERR_SENTINEL;
+            }
+        }
+        abi::tag_imm(0)
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_foreach_collect(v: i64) {
+    let _ = with_top(|s| {
+        let val = s.value_of(v);
+        if let Some(st) = s.foreaches.last_mut() {
+            if let Some(col) = &mut st.collected {
+                col.push(val);
+            }
+        }
+    });
+}
+
+pub fn abi_foreach_end() -> i64 {
+    with_top(|s| {
+        let Some(st) = s.foreaches.pop() else {
+            return abi::EMPTY_HANDLE;
+        };
+        match st.collected {
+            Some(items) => {
+                let list = Value::from_list(&items);
+                s.tag_value(&list)
+            }
+            None => abi::EMPTY_HANDLE,
+        }
+    })
+    .unwrap_or(abi::EMPTY_HANDLE)
+}
+
+pub fn abi_eval_script(v: i64) -> i64 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let val = s.value_of(v);
+        let src = val.as_str().to_string();
+        match s.irp().eval(&src) {
+            Ok(r) => s.tag_value(&r),
+            Err(e) => {
+                s.pending = Some(e);
+                abi::ERR_SENTINEL
+            }
+        }
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_eval_expr(v: i64) -> i64 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let val = s.value_of(v);
+        let src = val.as_str().to_string();
+        match s.irp().eval_expr(&src) {
+            Ok(r) => s.tag_value(&r),
+            Err(e) => {
+                s.pending = Some(e);
+                abi::ERR_SENTINEL
+            }
+        }
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_lappend_var(name_h: i32, v: i64) -> i64 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let name = s.const_name(name_h);
+        let elem = s.value_of(v);
+        let args = [Value::from_str("lappend"), Value::from_str(&name), elem];
+        match s.irp().dispatch_values(&args) {
+            Ok(r) => s.tag_value(&r),
+            Err(e) => {
+                s.pending = Some(e);
+                abi::ERR_SENTINEL
+            }
+        }
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_call_argv(base: i32, argc: i32, _site: i32) -> i64 {
+    with_top(|s| {
+        s.host_bounces = s.host_bounces.saturating_add(1);
+        let words = s.read_words_from_mem(base, argc);
+        match s.irp().dispatch_values(&words) {
+            Ok(r) => s.tag_value(&r),
+            Err(e) => {
+                s.pending = Some(e);
+                abi::ERR_SENTINEL
+            }
+        }
+    })
+    .unwrap_or(abi::ERR_SENTINEL)
+}
+
+pub fn abi_resolve_proc(site: i32, argc: i32, base: i32) -> i64 {
+    abi_call_argv(base, argc, site)
+}
+
+pub fn abi_proc_exit_frame(_slot: i32) {}
+
+pub fn abi_sync_var(name_h: i32) -> i64 {
+    with_top(|s| {
+        let name = s.const_name(name_h);
+        match s.irp().jit_read_var_ref(&name) {
+            Ok(v) => s.tag_value(&v),
+            Err(_) => 0,
+        }
+    })
+    .unwrap_or(0)
+}
+
+/// Emit the 25 bare `#[no_mangle] pub extern "C" fn rtcl_jit_*` exports
+/// directly in a Wasm `cdylib` crate (`rtcl-wasm` or `rtcl-wasi`) so `wasm-ld`
+/// exports them directly for zero-trampoline Wasm-to-Wasm calls.
+#[macro_export]
+macro_rules! export_wasm_abi {
+    () => {
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_box(v: i64) -> i32 {
+            $crate::wasm_abi::abi_box(v)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_box_float(v: f64) -> i32 {
+            $crate::wasm_abi::abi_box_float(v)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_binary_op(op: i32, a: i64, b: i64) -> i64 {
+            $crate::wasm_abi::abi_binary_op(op, a, b)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_get_var(name_h: i32) -> i64 {
+            $crate::wasm_abi::abi_get_var(name_h)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_set_var(name_h: i32, v: i64) -> i32 {
+            $crate::wasm_abi::abi_set_var(name_h, v)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_call(cmd_id: i32, site: i32, argc: i32) -> i64 {
+            $crate::wasm_abi::abi_call(cmd_id, site, argc)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_set_result(v: i64) {
+            $crate::wasm_abi::abi_set_result(v)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_refuel() -> i64 {
+            $crate::wasm_abi::abi_refuel()
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_fail(fail_id: i32) -> i32 {
+            $crate::wasm_abi::abi_fail(fail_id)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_bool_test(v: i64) -> i64 {
+            $crate::wasm_abi::abi_bool_test(v)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_incr_var(name_h: i32, delta: i64) -> i64 {
+            $crate::wasm_abi::abi_incr_var(name_h, delta)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_push_const(idx: i32) -> i64 {
+            $crate::wasm_abi::abi_push_const(idx)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_exit(code: i32) {
+            $crate::wasm_abi::abi_exit(code)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_concat_n(base: i32, n: i32) -> i64 {
+            $crate::wasm_abi::abi_concat_n(base, n)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64 {
+            $crate::wasm_abi::abi_foreach_start(info_idx, base, ngroups)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_foreach_bind(info_idx: i32, iter: i32) -> i64 {
+            $crate::wasm_abi::abi_foreach_bind(info_idx, iter)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_foreach_collect(v: i64) {
+            $crate::wasm_abi::abi_foreach_collect(v)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_foreach_end() -> i64 {
+            $crate::wasm_abi::abi_foreach_end()
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_eval_script(v: i64) -> i64 {
+            $crate::wasm_abi::abi_eval_script(v)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_eval_expr(v: i64) -> i64 {
+            $crate::wasm_abi::abi_eval_expr(v)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_lappend_var(name_h: i32, v: i64) -> i64 {
+            $crate::wasm_abi::abi_lappend_var(name_h, v)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_call_argv(base: i32, argc: i32, site: i32) -> i64 {
+            $crate::wasm_abi::abi_call_argv(base, argc, site)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_resolve_proc(site: i32, argc: i32, base: i32) -> i64 {
+            $crate::wasm_abi::abi_resolve_proc(site, argc, base)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_proc_exit_frame(slot: i32) {
+            $crate::wasm_abi::abi_proc_exit_frame(slot)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_sync_var(name_h: i32) -> i64 {
+            $crate::wasm_abi::abi_sync_var(name_h)
+        }
+    };
+}

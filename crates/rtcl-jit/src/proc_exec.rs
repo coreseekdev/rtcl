@@ -13,6 +13,7 @@ use rtcl_vm::interp::{
 use rtcl_ir::ByteCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
 
 /// fast-only 策略开关（RTCL_JIT_POOL=1 时恒 false——全开）。
@@ -176,9 +177,13 @@ fn autocompile_proc(_interp: &mut Interp, code: &Rc<ByteCode>) {
         return;
     }
     let key = (Rc::as_ptr(code) as usize, code.epoch, code.serial);
+    #[cfg(not(target_family = "wasm"))]
     let t0 = Instant::now();
     let ok = compile_cached(code, key).is_some();
+    #[cfg(not(target_family = "wasm"))]
     let ns = t0.elapsed().as_nanos() as u32;
+    #[cfg(target_family = "wasm")]
+    let ns = 0u32;
     if ok {
         AC_ACCEPTED.fetch_add(1, Ordering::Relaxed);
     } else {

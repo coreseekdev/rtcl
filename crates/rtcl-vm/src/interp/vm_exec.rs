@@ -1021,15 +1021,22 @@ fn defer_flow_frame(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &
 pub type ProcBodyExecutor =
     fn(&mut Interp, &Rc<ByteCode>) -> Option<crate::error::Result<Value>>;
 
+#[cfg(target_family = "wasm")]
 static PROC_BODY_EXECUTOR: std::sync::OnceLock<Option<ProcBodyExecutor>> =
     std::sync::OnceLock::new();
 
-/// Register the proc-body JIT hook.  First call wins (`OnceLock` — the
-/// engine installs at process start; re-registration is a no-op and
-/// `None` cannot unregister by design).  With no hook installed the
-/// interpreter behaves exactly as before (zero-change default).
+/// Register the proc-body JIT hook (Wasm targets only — wasm32/wasm64).
+/// Native builds always execute via the interpreter (failsafe branch) and
+/// ignore hook registration with zero runtime overhead.
 pub fn set_proc_body_executor(executor: Option<ProcBodyExecutor>) {
-    let _ = PROC_BODY_EXECUTOR.set(executor);
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = PROC_BODY_EXECUTOR.set(executor);
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let _ = executor;
+    }
 }
 
 /// Interpreter-teardown hook (optional JIT seam): called from
@@ -1095,48 +1102,73 @@ pub(crate) fn run_bytecode_retire_hook(code: *const ByteCode) {
 /// 门失败的体静默跳过（解释器兜底，零风险面）。
 pub type ProcPrecompileHook = fn(&mut Interp, &Rc<ByteCode>);
 
+#[cfg(target_family = "wasm")]
 static PROC_PRECOMPILE_HOOK: std::sync::OnceLock<Option<ProcPrecompileHook>> =
     std::sync::OnceLock::new();
 
-/// Register the definition-point precompile hook.  First call wins
-/// (`OnceLock` — the engine installs at process start); with no hook the
-/// interpreter behaves exactly as before (zero-change default).
+/// Register the definition-point precompile hook (Wasm targets only —
+/// wasm32/wasm64). Native builds always interpret and treat this as a no-op.
 pub fn set_proc_precompile_hook(hook: Option<ProcPrecompileHook>) {
-    let _ = PROC_PRECOMPILE_HOOK.set(hook);
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = PROC_PRECOMPILE_HOOK.set(hook);
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let _ = hook;
+    }
 }
 
 // perf-lint:expect(PERF009, reason = "forwards ByteCode Rc identity to JIT precompile hook")
 pub(crate) fn run_proc_precompile_hook(interp: &mut Interp, code: &Rc<ByteCode>) {
-    if code.fallback
-        || code.epoch != interp.tier1_epoch
-        || !bytecode_applicable(interp)
-        // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
-        || vm_diag_mode()
-        // 预置层（stdlib/ui.tcl）排除：每进程重放的同批定义，预发射是
-        // 纯启动税（见 in_rt_prelude 字段注）。字段在 Interp 构造器与
-        // 两个加载器之外无写点。
-        || interp.in_rt_prelude
+    #[cfg(not(target_family = "wasm"))]
     {
+        let _ = (interp, code);
         return;
     }
-    if let Some(Some(f)) = PROC_PRECOMPILE_HOOK.get() {
-        f(interp, code);
+    #[cfg(target_family = "wasm")]
+    {
+        if code.fallback
+            || code.epoch != interp.tier1_epoch
+            || !bytecode_applicable(interp)
+            // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
+            || vm_diag_mode()
+            // 预置层（stdlib/ui.tcl）排除：每进程重放的同批定义，预发射是
+            // 纯启动税（见 in_rt_prelude 字段注）。字段在 Interp 构造器与
+            // 两个加载器之外无写点。
+            || interp.in_rt_prelude
+        {
+            return;
+        }
+        if let Some(Some(f)) = PROC_PRECOMPILE_HOOK.get() {
+            f(interp, code);
+        }
     }
 }
 
 /// Site A hook probe: returns the JIT executor's result when one is
-/// installed and it accepts this body, `None` to run `exec_bytecode`.
+/// installed on a Wasm target (wasm32/wasm64) and it accepts this body;
+/// always `None` on native builds (native is the failsafe interpreter branch).
+#[inline]
 pub(crate) fn proc_body_executor(
     interp: &mut Interp,
     // perf-lint:expect(PERF009, reason = "forwards ByteCode Rc identity to JIT executor hook")
     code: &Rc<ByteCode>,
 ) -> Option<crate::error::Result<Value>> {
-    // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
-    if vm_diag_mode() {
-        return None;
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let _ = (interp, code);
+        None
     }
-    let f = (*PROC_BODY_EXECUTOR.get().unwrap_or(&None))?;
-    f(interp, code)
+    #[cfg(target_family = "wasm")]
+    {
+        // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
+        if vm_diag_mode() {
+            return None;
+        }
+        let f = (*PROC_BODY_EXECUTOR.get().unwrap_or(&None))?;
+        f(interp, code)
+    }
 }
 
 /// Execute a proc body's compiled bytecode on `interp`.

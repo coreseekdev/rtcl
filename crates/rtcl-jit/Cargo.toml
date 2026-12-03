@@ -11,6 +11,9 @@ rust-version.workspace = true
 [dependencies]
 rtcl-ir = { path = "../rtcl-ir" }
 wasm-encoder = "0.261"
+# aot（towasm 产物线）：wasmparser 校验 + 契约清单；原 rtcl-towasm
+# crate 的 lib 折入 src/aot.rs，CLI = src/bin/towasm.rs。
+wasmparser = { version = "0.261", optional = true }
 
 # jit-wasm: instantiation through the JS WebAssembly API (the primary
 # target — wasm32-unknown-unknown in browsers / node / bun).
@@ -31,18 +34,9 @@ wasm-bindgen = { version = "0.2", optional = true }
 # 原生联编 rtcl-cli 时特征并集自然补全 rtcl_std）。此前只开 std，
 # 单独构建 --bin jitsh 时 switch/lsearch -regexp 消失（gen_switch/
 # gen_regexp 差分实证——曾经的"绿门禁"跑的是 workspace 联编产物）。
-rtcl-core = { path = "../rtcl-core", optional = true, default-features = false, features = [
-    "std", "regexp", "regexp-spencer", "clock", "file", "io", "package", "iconv",
-] }
+rtcl-core = { path = "../rtcl-core", optional = true, default-features = false, features = ["std"] }
 rtcl-parser = { path = "../rtcl-parser", optional = true }
-# default-features=false：JIT 只用解释器核心（dispatch/charge/帧入口），
-# 不需要 rtcl_std 的 OS 侧特性——特性统一会把默认 rtcl_std（含 env）
-# 拉进 wasm32 构建（$env 镜像 std::env::vars 构造即 panic）。
-# 同上：安全子集（regexp 全量——switch/lsearch -regexp 的运行时；
-# wasm32 下 regex crate 纯 Rust 可编译）。
-rtcl-vm = { path = "../rtcl-vm", optional = true, default-features = false, features = [
-    "std", "regexp", "regexp-spencer", "clock", "file", "io", "package", "iconv",
-] }
+rtcl-vm = { path = "../rtcl-vm", optional = true, default-features = false, features = ["std"] }
 wasmi = { version = "2.0", optional = true }
 wasmtime = { version = "49", optional = true }
 
@@ -56,9 +50,27 @@ name = "jitsh"
 path = "src/bin/jitsh.rs"
 required-features = ["jit-exec"]
 
+[[bin]]
+name = "towasm"
+path = "src/bin/towasm.rs"
+required-features = ["aot", "jit-exec", "jit-native"]
+
+[[test]]
+name = "towasm_roundtrip"
+path = "tests/towasm_roundtrip.rs"
+required-features = ["aot", "jit-exec", "jit-native"]
+
 [features]
 default = []
+# AOT 产物线（towasm）：fn|module|app 独立 .wasm 编译 + wasmparser
+# 校验 + ABI 契约清单。纯编译，native 宿主即可产出。
+aot = ["dep:wasmparser", "dep:rtcl-parser"]
 jit-wasm = ["dep:js-sys", "dep:wasm-bindgen"]
+# Unkernel-style Wasm-in-Wasm runtime (direct __indirect_function_table stub
+# pool + CostOracle + fn/module/app bundler + bare extern "C" ABI v2 bridge).
+# Zero wasmi/wasmtime dependency — runs on the host's native Wasm engine in
+# browser Wasm (rtcl-wasm) and WASI (rtcl-wasi), supporting wasm32 & wasm64.
+wasm-host = ["dep:rtcl-core", "dep:rtcl-parser", "dep:rtcl-vm"]
 # C-float（§5）：f64 快车道（EmitConfig.float_lane）。默认 off——语义
 # 不依赖开关、性能才依赖；三向差分全绿后才评估翻默认（本轮不翻）。
 jit-float-lane = []
@@ -66,4 +78,23 @@ jit-float-lane = []
 # -j2 构建可行，见任务回报）。需同时开 jit-exec（驱动侧共享）。
 jit-native = ["jit-exec", "dep:wasmtime"]
 # wasmi 执行器 + jitsh 驱动（judge --engine jit 的引擎）。
-jit-exec = ["dep:wasmi", "dep:rtcl-core", "dep:rtcl-parser", "dep:rtcl-vm"]
+jit-exec = [
+    "dep:wasmi",
+    "dep:rtcl-core",
+    "dep:rtcl-parser",
+    "dep:rtcl-vm",
+    "rtcl-core/regexp",
+    "rtcl-core/regexp-spencer",
+    "rtcl-core/clock",
+    "rtcl-core/file",
+    "rtcl-core/io",
+    "rtcl-core/package",
+    "rtcl-core/iconv",
+    "rtcl-vm/regexp",
+    "rtcl-vm/regexp-spencer",
+    "rtcl-vm/clock",
+    "rtcl-vm/file",
+    "rtcl-vm/io",
+    "rtcl-vm/package",
+    "rtcl-vm/iconv",
+]

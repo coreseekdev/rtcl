@@ -57,6 +57,8 @@ struct State {
     interp: Interp,
     result: String,
     error: String,
+    /// 最近一次 `rtcl_eval` 是否以 Tcl `exit` 结束，以及退出码。
+    exit: Option<i32>,
 }
 
 thread_local! {
@@ -112,6 +114,7 @@ pub extern "C" fn rtcl_init(abi: u32) -> u32 {
             interp,
             result: String::new(),
             error: String::new(),
+            exit: None,
         });
     });
     1
@@ -137,9 +140,17 @@ pub extern "C" fn rtcl_eval(_handle: u32, ptr: *const u8, len: usize) -> i32 {
             Ok(v) => {
                 st.result = v.as_str().to_string();
                 st.error.clear();
+                st.exit = None;
                 STATUS_OK
             }
             Err(e) => {
+                // `exit` 是控制流，不应把错误文本当成普通错误打印；宿主可
+                // 在 `rtcl_eval` 返回非零后查 `rtcl_is_exit` / `rtcl_exit_code`。
+                st.exit = if e.is_exit() {
+                    Some(e.message_text().trim().parse::<i32>().unwrap_or(0))
+                } else {
+                    None
+                };
                 st.error = e.to_string();
                 st.result.clear();
                 STATUS_ERROR
@@ -164,6 +175,22 @@ pub extern "C" fn rtcl_result_copy(_handle: u32, out: *mut u8, cap: usize) -> us
 #[no_mangle]
 pub extern "C" fn rtcl_error_len(_handle: u32) -> usize {
     STATE.with(|s| s.borrow().as_ref().map_or(0, |st| st.error.len()))
+}
+
+/// 最近一次求值是否以 Tcl `exit` 结束（1 = 是，0 = 否）。
+#[no_mangle]
+pub extern "C" fn rtcl_is_exit(_handle: u32) -> u32 {
+    STATE.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map_or(0, |st| if st.exit.is_some() { 1 } else { 0 })
+    })
+}
+
+/// 最近一次 Tcl `exit ?code?` 的退出码（非 exit 错误返回 0）。
+#[no_mangle]
+pub extern "C" fn rtcl_exit_code(_handle: u32) -> i32 {
+    STATE.with(|s| s.borrow().as_ref().and_then(|st| st.exit).unwrap_or(0))
 }
 
 /// 拷贝错误文本到 `out`（最多 `cap` 字节）；返回实际写入长度。

@@ -1,9 +1,10 @@
 // End-to-end Wasm-in-Wasm JIT test + V8 benchmark for rtcl-wasm (--features jit).
 //
-// The Node harness exercises the JS-trampoline path (wasm-bindgen glue strips
-// the guest's table export): one JS hop enters the compiled module, whose body
-// runs as pure wasm→wasm against the guest's bare `rtcl_jit_*` exports.
-// The direct-table path (zero hop) is exercised in ../rtcl-wasi/test-wasi-jit.mjs.
+// The harness exercises the zero-hop direct-table path: build.sh patches
+// `__indirect_function_table` back onto the wasm-bindgen output, so the host
+// installs compiled entries straight into the guest's table (CAP_DIRECT_TABLE).
+// If the table is ever stripped again, the host falls back to CAP_TRAMPOLINE
+// (one JS hop) and this suite still passes its functional assertions.
 //
 // Run via:
 //   cd crates/rtcl-wasm && ./build.sh --jit && node test-jit.mjs
@@ -75,17 +76,20 @@ async function main() {
     `);
     assertEq(rtcl.exec("sum_to 100"), "5050", "failsafe: proc runs on interpreter w/o host JIT");
 
-    // 2. Attach RtclJitHost. Node glue has no table export -> trampoline mode
-    //    (CAP_TRAMPOLINE); the guest probes the slot after compile and routes
-    //    through `rtcl_jit_host_invoke` (one JS hop per proc call).
+    // 2. Attach RtclJitHost. With the table export restored by the build
+    //    patcher this negotiates CAP_DIRECT_TABLE: zero JS hop per proc call.
     const host = new RtclJitHost({ log: (m) => console.error(m) });
     host.attach(wasmExports);
 
     const stOn = parseDict(rtcl.exec("::rtcl::jit stats"));
     assertEq(stOn.available, "1", "host attached: available=1");
+    // Direct-table restored by tools/patch-table-export.mjs (build.sh runs it
+    // after wasm-bindgen). If a future bindgen change strips the table again,
+    // the host negotiates CAP_TRAMPOLINE and everything still works — but the
+    // zero-hop path is the expected state.
     ok(
-        Number(stOn.caps) & (1 << 6) && !(Number(stOn.caps) & (1 << 3)),
-        `trampoline mode negotiated (caps=${stOn.caps}, DIRECT_TABLE clear, TRAMPOLINE set)`,
+        Number(stOn.caps) & (1 << 3),
+        `direct-table mode negotiated (caps=${stOn.caps}, CAP_DIRECT_TABLE set — zero JS hop)`,
     );
 
     // 3. Automatic cost-model tier-up: hot numeric loop compiles & runs on Wasm.

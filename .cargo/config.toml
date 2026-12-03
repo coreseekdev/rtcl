@@ -9,12 +9,26 @@ ar = "/home/nzinfo/android-sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-
 # while saving 448KiB on startup linear memory.
 # --export-table exports `__indirect_function_table` so the host JIT bridge
 # (unkernel pattern) can patch pre-allocated stub slots directly via table.set.
-rustflags = ["-C", "link-arg=-zstack-size=589824", "-C", "link-arg=--export-table"]
+# Modern instruction features (bulk-memory / nontrapping-fptoint / sign-ext /
+# simd128): supported by all mainstream engines (V8 / SpiderMonkey / JSC /
+# Wasmtime) — memory.copy|fill faster & tighter, numeric conversions cheaper.
+rustflags = [
+    "-C", "link-arg=-zstack-size=589824",
+    "-C", "link-arg=--export-table",
+    "-C", "target-feature=+bulk-memory,+nontrapping-fptoint,+sign-ext,+simd128",
+]
 
 [target.wasm32-wasip1]
 # Export `__indirect_function_table` so WASI hosts offering `rtcl_jit_host`
 # can install compiled Wasm modules into pre-allocated stub slots.
-rustflags = ["-C", "link-arg=--export-table"]
+# Feature flags mirror the wasm32-unknown-unknown rationale above.
+rustflags = [
+    "-C", "link-arg=--export-table",
+    "-C", "target-feature=+bulk-memory,+nontrapping-fptoint,+sign-ext,+simd128",
+]
 
 [target.wasm64-unknown-unknown]
-rustflags = ["-C", "link-arg=--export-table"]
+rustflags = [
+    "-C", "link-arg=--export-table",
+    "-C", "target-feature=+bulk-memory,+nontrapping-fptoint,+sign-ext,+simd128",
+]

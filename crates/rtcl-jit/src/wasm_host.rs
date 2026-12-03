@@ -242,6 +242,10 @@ struct CompiledBinding {
     fails: Rc<Vec<crate::ir::FailInfo>>,
     /// `l2.vars` const-pool indices in cache-slot order (exit drain keys).
     l2_consts: Rc<Vec<u32>>,
+    /// Immutable per-binding session prelude (const arena preseed, name/
+    /// fail/site tables, foreach shapes) — built once at bind time, reused
+    /// by every Wasm call (previous design re-derived all of it per call).
+    tpl: Rc<crate::wasm_abi::SessionTemplate>,
 }
 
 struct FnRecord {
@@ -583,8 +587,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
         RunWasm {
             slot: usize,
             entry_idx: i32,
-            unfused: Rc<ByteCode>,
-            fails: Rc<Vec<crate::ir::FailInfo>>,
+            tpl: Rc<crate::wasm_abi::SessionTemplate>,
             l2_consts: Rc<Vec<u32>>,
         },
         TryCompileThenMaybeRun {
@@ -647,15 +650,13 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                 if let Some(b) = &rec.binding {
                     let slot = b.slot;
                     let entry_idx = b.entry_idx;
-                    let unfused = Rc::clone(&b.unfused);
-                    let fails = Rc::clone(&b.fails);
+                    let tpl = Rc::clone(&b.tpl);
                     let l2_consts = Rc::clone(&b.l2_consts);
                     rt.slots[slot].ref_bit = true;
                     Action::RunWasm {
                         slot,
                         entry_idx,
-                        unfused,
-                        fails,
+                        tpl,
                         l2_consts,
                     }
                 } else {
@@ -678,10 +679,9 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
         Action::RunWasm {
             slot,
             entry_idx,
-            unfused,
-            fails,
+            tpl,
             l2_consts,
-        } => (slot, entry_idx, unfused, fails, l2_consts),
+        } => (slot, entry_idx, tpl, l2_consts),
         Action::TryCompileThenMaybeRun { proc_name, ns } => {
             // Build the shared prelude (stdlib) snapshot on the first compile
             // trigger — no-op when already built, host unavailable, or
@@ -732,12 +732,21 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                     rec.owner_interp = interp as *mut Interp as usize;
                                     rec.features.wasm_bytes = b.bytes.len() as u32;
                                     rec.features.fast_eligible = entry.fast.is_some();
+                                    let unfused_rc =
+                                        Rc::new(entry.unfused.clone());
+                                    let tpl = Rc::new(
+                                        crate::wasm_abi::SessionTemplate::new(
+                                            &unfused_rc,
+                                            Rc::new(entry.l2.fails.clone()),
+                                            abi::REFUEL_CHUNK,
+                                        ),
+                                    );
                                     rec.binding = Some(CompiledBinding {
                                         slot,
                                         entry_idx: entry.id as i32,
                                         unit_kind: UnitKind::Fn,
-                                        unfused: Rc::new(entry.unfused),
-                                        fails: Rc::new(entry.l2.fails),
+                                        unfused: unfused_rc,
+                                        fails: Rc::new(entry.l2.fails.clone()),
                                         l2_consts: Rc::new(
                                             entry
                                                 .l2
@@ -746,6 +755,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                                 .map(|v| v.const_idx)
                                                 .collect(),
                                         ),
+                                        tpl,
                                     });
                                 }
                                 Ok::<(), String>(())
@@ -785,11 +795,10 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                     if let Some(b) = &rec.binding {
                         let slot = b.slot;
                         let entry_idx = b.entry_idx;
-                        let unfused = Rc::clone(&b.unfused);
-                        let fails = Rc::clone(&b.fails);
+                        let tpl = Rc::clone(&b.tpl);
                         let l2_consts = Rc::clone(&b.l2_consts);
                         rt.slots[slot].ref_bit = true;
-                        return Some((slot, entry_idx, unfused, fails, l2_consts));
+                        return Some((slot, entry_idx, tpl, l2_consts));
                     }
                 }
                 rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
@@ -803,13 +812,10 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
     };
 
     // 4. Execute via direct Wasm `call_indirect` with RAII session stack.
-    let (slot, entry_idx, unfused, fails, l2_consts) = run_target;
-    let session = WasmSession::new(
-        interp as *mut Interp,
-        &unfused,
-        (*fails).clone(),
-        abi::REFUEL_CHUNK,
-    );
+    //    Zero per-call derivation: tables live in the binding's shared
+    //    SessionTemplate; the value arena is pooled (memcpy prefix refresh).
+    let (slot, entry_idx, tpl, l2_consts) = run_target;
+    let session = WasmSession::new(interp as *mut Interp, Rc::clone(&tpl));
     let mut guard = SessionGuard::push(session);
     let rc = call_compiled(slot, entry_idx);
     // Classic-tier exit drain: write dirty var-cache slots back to the interp
@@ -891,12 +897,9 @@ pub fn compile_fn_in_interp(interp: &mut Interp, name: &str) -> Result<CompileSu
         let mut rt = rt_cell.borrow_mut();
         if rt.available() {
             let (s, tidx) = rt.install_bundle(&b, vec![key], false)?;
-            let (u, f, c, feat) = (
-                Rc::new(entry.unfused.clone()),
-                Rc::new(entry.l2.fails.clone()),
-                Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>()),
-                entry.features,
-            );
+            let u = Rc::new(entry.unfused.clone());
+            let f = Rc::new(entry.l2.fails.clone());
+            let c = Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>());
             bind_compiled_entry(
                 &mut rt,
                 key,
@@ -907,7 +910,7 @@ pub fn compile_fn_in_interp(interp: &mut Interp, name: &str) -> Result<CompileSu
                 u,
                 f,
                 c,
-                feat,
+                entry.features,
                 interp as *mut Interp as usize,
             );
             Ok::<_, String>((Some(s), Some(tidx)))
@@ -975,12 +978,9 @@ pub fn compile_module_in_interp(
                 if let Some(bc) = code_by_name.get(entry.name.as_str()) {
                     let key = (Rc::as_ptr(bc) as usize, bc.epoch, bc.serial);
                     let ename = entry.name.clone();
-                    let (u, f, c, feat) = (
-                        Rc::new(entry.unfused.clone()),
-                        Rc::new(entry.l2.fails.clone()),
-                        Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>()),
-                        entry.features,
-                    );
+                    let u = Rc::new(entry.unfused.clone());
+                    let f = Rc::new(entry.l2.fails.clone());
+                    let c = Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>());
                     bind_compiled_entry(
                         &mut rt,
                         key,
@@ -991,7 +991,7 @@ pub fn compile_module_in_interp(
                         u,
                         f,
                         c,
-                        feat,
+                        entry.features,
                         owner,
                     );
                 }
@@ -1033,10 +1033,13 @@ pub fn compile_and_run_app(
     let skipped_entries = b.skipped.len();
     let bytes_len = b.bytes.len();
     let manifest = b.manifest.clone();
-    let (top_unfused, top_fails, top_l2_consts) = match b.top {
+    let (top_tpl, top_l2_consts) = match b.top {
         Some((ref u, ref l2, _)) => (
-            u.clone(),
-            l2.fails.clone(),
+            Rc::new(crate::wasm_abi::SessionTemplate::new(
+                u,
+                Rc::new(l2.fails.clone()),
+                abi::REFUEL_CHUNK,
+            )),
             l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>(),
         ),
         None => return Err("app has no top-level unit".into()),
@@ -1052,12 +1055,7 @@ pub fn compile_and_run_app(
     })?;
 
     let val = if let Some((slot, _tidx)) = installed {
-        let session = WasmSession::new(
-            interp as *mut Interp,
-            &top_unfused,
-            top_fails,
-            abi::REFUEL_CHUNK,
-        );
+        let session = WasmSession::new(interp as *mut Interp, Rc::clone(&top_tpl));
         let mut guard = SessionGuard::push(session);
         let rc = call_compiled(slot, -1); // -1 = top-level App entry
         // Classic-tier exit drain (cross-unit var visibility).
@@ -1146,6 +1144,7 @@ pub fn cost_report_for_proc(interp: &mut Interp, name: &str) -> Result<String, S
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bind_compiled_entry(
     rt: &mut WasmJitRuntime,
     key: BcKey,
@@ -1163,9 +1162,10 @@ fn bind_compiled_entry(
         slot,
         entry_idx,
         unit_kind,
-        unfused,
-        fails,
+        unfused: Rc::clone(&unfused),
+        fails: Rc::clone(&fails),
         l2_consts,
+        tpl: Rc::new(crate::wasm_abi::SessionTemplate::new(&unfused, fails, abi::REFUEL_CHUNK)),
     };
     let ns = namespace_of(name);
     if let Some(rec) = rt.fns.get_mut(&key) {
@@ -1240,6 +1240,8 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                             let l2_consts: Rc<Vec<u32>> = Rc::new(
                                 entry.l2.vars.iter().map(|v| v.const_idx).collect(),
                             );
+                            let fails_rc = Rc::new(entry.l2.fails.clone());
+                            let unfused_rc = Rc::new(entry.unfused.clone());
                             let mut features = entry.features;
                             features.wasm_bytes = b.bytes.len() as u32;
                             let features_shared = features.clone();
@@ -1252,8 +1254,8 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                                     slot,
                                     entry.id as i32,
                                     UnitKind::Module,
-                                    Rc::new(entry.unfused.clone()),
-                                    Rc::new(entry.l2.fails.clone()),
+                                    Rc::clone(&unfused_rc),
+                                    Rc::clone(&fails_rc),
                                     Rc::clone(&l2_consts),
                                     features,
                                     owner,
@@ -1264,8 +1266,8 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                                 StdlibEntry {
                                     key,
                                     entry_idx: entry.id as i32,
-                                    unfused: Rc::new(entry.unfused),
-                                    fails: Rc::new(entry.l2.fails),
+                                    unfused: unfused_rc,
+                                    fails: fails_rc,
                                     l2_consts,
                                     features: features_shared,
                                 },

@@ -68,34 +68,28 @@ struct ForeachState {
     collected: Option<Vec<Value>>,
 }
 
-/// Runtime metadata bound to one active Wasm-in-Wasm call frame.
-pub struct WasmSession {
-    interp: *mut Interp,
-    arena: Vec<Value>,
-    consts: Vec<String>,
-    local_names: Vec<String>,
-    fails: Vec<FailInfo>,
-    sites: Vec<SrcSpan>,
-    lines: Vec<u32>,
-    source: Rc<str>,
-    infos: Vec<ForeachInfo>,
-    foreaches: Vec<ForeachState>,
-    result: Option<Value>,
-    pending: Option<Error>,
-    pending_exit: Option<i32>,
-    refuel_chunk: i64,
-    guard_fallbacks: u32,
-    host_bounces: u32,
-    backedges: u32,
+/// Per-binding immutable session prelude: everything derived from the
+/// compiled unit's `ByteCode` (const arena preseed, name tables, fail/site
+/// tables, foreach shapes). Built once when a binding is installed, shared by
+/// every subsequent Wasm call of that binding — the per-call hot path no
+/// longer re-derives any of it (previous `WasmSession::new` cloned all five
+/// tables on every proc invocation).
+pub struct SessionTemplate {
+    /// `arena[0..arena_base]` = [UNSET, sentinel, empty, consts..., locals...].
+    pub arena: Vec<Value>,
+    pub arena_base: usize,
+    pub consts: Vec<String>,
+    pub local_names: Vec<String>,
+    pub fails: Rc<Vec<FailInfo>>,
+    pub sites: Vec<SrcSpan>,
+    pub lines: Vec<u32>,
+    pub source: Rc<str>,
+    pub infos: Vec<ForeachInfo>,
+    pub refuel_chunk: i64,
 }
 
-impl WasmSession {
-    pub fn new(
-        interp: *mut Interp,
-        bc: &ByteCode,
-        fails: Vec<FailInfo>,
-        refuel_chunk: i64,
-    ) -> Self {
+impl SessionTemplate {
+    pub fn new(bc: &ByteCode, fails: Rc<Vec<FailInfo>>, refuel_chunk: i64) -> Self {
         let mut arena = vec![Value::unset(), Value::unset(), Value::empty()];
         for c in bc.constants() {
             arena.push(Value::from_str(c));
@@ -103,6 +97,7 @@ impl WasmSession {
         for l in bc.locals() {
             arena.push(Value::from_str(l));
         }
+        let arena_base = arena.len();
         let mut infos = Vec::with_capacity(bc.foreach_info_len() as usize);
         for i in 0..bc.foreach_info_len() {
             if let Some(fi) = bc.foreach_info(i) {
@@ -110,8 +105,8 @@ impl WasmSession {
             }
         }
         Self {
-            interp,
             arena,
+            arena_base,
             consts: bc.constants().to_vec(),
             local_names: bc.locals().to_vec(),
             fails,
@@ -119,11 +114,58 @@ impl WasmSession {
             lines: bc.sites.iter().map(|s| s.line).collect(),
             source: Rc::clone(&bc.source),
             infos,
+            refuel_chunk,
+        }
+    }
+}
+
+thread_local! {
+    /// Recycled per-call value arenas: `acquire` clones the template prefix
+    /// into a pooled buffer (memcpy, zero heap allocation), `release`
+    /// truncates back and returns it. Removes the two per-call `Vec`
+    /// allocations the previous design paid on every Wasm proc call.
+    static ARENA_POOL: RefCell<Vec<Vec<Value>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runtime metadata bound to one active Wasm-in-Wasm call frame. All
+/// immutable tables live in the shared [`SessionTemplate`]; only the mutable
+/// call state (arena tail, foreach stack, telemetry) is per-frame.
+pub struct WasmSession {
+    interp: *mut Interp,
+    tpl: Rc<SessionTemplate>,
+    arena: Vec<Value>,
+    foreaches: Vec<ForeachState>,
+    result: Option<Value>,
+    pending: Option<Error>,
+    pending_exit: Option<i32>,
+    guard_fallbacks: u32,
+    host_bounces: u32,
+    backedges: u32,
+}
+
+impl WasmSession {
+    pub fn new(interp: *mut Interp, tpl: Rc<SessionTemplate>) -> Self {
+        let arena = ARENA_POOL.with(|pool| {
+            let mut pool = pool.borrow_mut();
+            match pool.pop() {
+                // Recycled buffer: refresh the immutable prefix (memcpy of the
+                // const arena — no heap allocation, capacity already grown).
+                Some(mut a) => {
+                    a.clear();
+                    a.extend_from_slice(&tpl.arena);
+                    a
+                }
+                None => tpl.arena.clone(),
+            }
+        });
+        Self {
+            interp,
+            tpl,
+            arena,
             foreaches: Vec::new(),
             result: None,
             pending: None,
             pending_exit: None,
-            refuel_chunk,
             guard_fallbacks: 0,
             host_bounces: 0,
             backedges: 0,
@@ -166,20 +208,21 @@ impl WasmSession {
 
     fn const_name(&self, name_h: i32) -> String {
         let idx = ((name_h >> 1) as usize).saturating_sub(abi::CONST_ARENA_BASE as usize);
-        if idx < self.consts.len() {
-            self.consts[idx].clone()
+        if idx < self.tpl.consts.len() {
+            self.tpl.consts[idx].clone()
         } else {
-            self.local_names
-                .get(idx - self.consts.len())
+            self.tpl
+                .local_names
+                .get(idx - self.tpl.consts.len())
                 .cloned()
                 .unwrap_or_default()
         }
     }
 
     fn site_text(&self, site: u32) -> &str {
-        self.sites
+        self.tpl.sites
             .get(site as usize)
-            .map(|sp| sp.slice(&self.source))
+            .map(|sp| sp.slice(&self.tpl.source))
             .unwrap_or("")
     }
 
@@ -268,39 +311,31 @@ impl SessionGuard {
     /// written back after the unit returns or cross-unit reads see stale
     /// values — same contract as the classic wasmi driver's exit drain).
     /// Must run before [`Self::finish`] so arena handles are still alive.
+    /// Zero-allocation: dirty slots are drained inline, no intermediate Vec.
     pub fn drain_var_cache(&mut self, l2_consts: &[u32]) {
         if l2_consts.is_empty() {
             return;
         }
         let base = jit_mem_base() as usize;
-        let words: Vec<(u32, i64)> = l2_consts
-            .iter()
-            .enumerate()
-            .filter_map(|(k, &const_idx)| {
-                // SAFETY: the shared JIT buffer is 128 KiB at a stable base;
-                // slot k < l2_consts.len() <= cache::MAX_VARS stays in range.
-                #[allow(unsafe_code)]
-                unsafe {
-                    let state =
-                        core::ptr::read_unaligned((base + crate::abi::cache::STATE as usize + k)
-                            as *const u8);
-                    if state != 2 {
-                        return None;
-                    }
-                    let word = core::ptr::read_unaligned(
-                        (base + crate::abi::cache::VALUES as usize + k * 8) as *const i64,
-                    );
-                    Some((const_idx, word))
-                }
-            })
-            .collect();
-        if words.is_empty() {
-            return;
-        }
         SESSIONS.with(|st| {
             let mut st = st.borrow_mut();
             let Some(s) = st.last_mut() else { return };
-            for (const_idx, word) in words {
+            for (k, &const_idx) in l2_consts.iter().enumerate() {
+                // SAFETY: the shared JIT buffer is 128 KiB at a stable base;
+                // slot k < l2_consts.len() <= cache::MAX_VARS stays in range.
+                #[allow(unsafe_code)]
+                let (state, word) = unsafe {
+                    let state = core::ptr::read_unaligned(
+                        (base + crate::abi::cache::STATE as usize + k) as *const u8,
+                    );
+                    let word = core::ptr::read_unaligned(
+                        (base + crate::abi::cache::VALUES as usize + k * 8) as *const i64,
+                    );
+                    (state, word)
+                };
+                if state != 2 {
+                    continue;
+                }
                 let name_h = crate::abi::const_handle(const_idx) as i32;
                 let name = s.const_name(name_h);
                 let val = s.value_of(word);
@@ -313,9 +348,19 @@ impl SessionGuard {
         self.finished = true;
         rtcl_vm::interp::set_jit_call_in_flight(self.prev_in_flight);
         SESSIONS.with(|st| {
-            let Some(s) = st.borrow_mut().pop() else {
+            let Some(mut s) = st.borrow_mut().pop() else {
                 return SessionOutcome::default();
             };
+            // Recycle the call arena: truncate back to the immutable prefix
+            // and return the buffer to the pool (capacity retained — the
+            // next call of this binding reuses it allocation-free).
+            s.arena.truncate(s.tpl.arena_base);
+            ARENA_POOL.with(|pool| {
+                let mut pool = pool.borrow_mut();
+                if pool.len() < 8 {
+                    pool.push(std::mem::take(&mut s.arena));
+                }
+            });
             SessionOutcome {
                 result: s.result,
                 pending: s.pending,
@@ -466,8 +511,8 @@ pub fn abi_set_result(v: i64) {
 
 pub fn abi_refuel() -> i64 {
     with_top(|s| {
-        s.backedges = s.backedges.saturating_add(s.refuel_chunk.max(1) as u32);
-        let chunk = s.refuel_chunk;
+        s.backedges = s.backedges.saturating_add(s.tpl.refuel_chunk.max(1) as u32);
+        let chunk = s.tpl.refuel_chunk;
         for _ in 0..chunk {
             if let Err(e) = VmContext::charge_step(s.irp()) {
                 s.pending = Some(e);
@@ -481,8 +526,8 @@ pub fn abi_refuel() -> i64 {
 
 pub fn abi_fail(fail_id: i32) -> i32 {
     with_top(|s| {
-        let _ = s.fails.get(fail_id as usize);
-        let _ = s.lines.len();
+        let _ = s.tpl.fails.get(fail_id as usize);
+        let _ = s.tpl.lines.len();
         let Some(ref e) = s.pending else {
             return 0;
         };
@@ -560,7 +605,7 @@ pub fn abi_concat_n(base: i32, n: i32) -> i64 {
 pub fn abi_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64 {
     with_top(|s| {
         s.host_bounces = s.host_bounces.saturating_add(1);
-        let Some(info) = s.infos.get(info_idx as usize).cloned() else {
+        let Some(info) = s.tpl.infos.get(info_idx as usize).cloned() else {
             s.pending = Some(Error::Msg("jit: bad foreach info".into()));
             return abi::ERR_SENTINEL;
         };
@@ -593,7 +638,7 @@ pub fn abi_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64 {
 pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
     with_top(|s| {
         s.host_bounces = s.host_bounces.saturating_add(1);
-        let Some(info) = s.infos.get(info_idx as usize).cloned() else {
+        let Some(info) = s.tpl.infos.get(info_idx as usize).cloned() else {
             s.pending = Some(Error::Msg("jit: bad foreach info".into()));
             return abi::ERR_SENTINEL;
         };
@@ -608,12 +653,12 @@ pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
                 let list = st.lists.get(gi);
                 for (vi, vspec) in g.iter().enumerate() {
                     let name = if let Some(slot) = vspec.slot {
-                        s.local_names
+                        s.tpl.local_names
                             .get(slot as usize)
                             .cloned()
                             .unwrap_or_default()
                     } else {
-                        s.consts
+                        s.tpl.consts
                             .get(vspec.name_idx as usize)
                             .cloned()
                             .unwrap_or_default()

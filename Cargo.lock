@@ -4582,6 +4582,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtcl-lint"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "walkdir",
+]
+
+[[package]]
 name = "rtcl-native"
 version = "0.1.0"
 dependencies = [
@@ -4595,6 +4606,10 @@ version = "0.1.0"
 dependencies = [
  "rtcl-ir",
 ]
+
+[[package]]
+name = "rtcl-perf-guard"
+version = "0.1.0"
 
 [[package]]
 name = "rtcl-regexp-spencer"

@@ -14,6 +14,8 @@ members = [
     "crates/rtcl-towasm",
     "crates/rtcl-data", "crates/rtcl-tk-core", "crates/rtcl-tk-runtime", "crates/rtcl-tk-nsh",
     "crates/rtcl-native",
+    "crates/rtcl-perf-guard",
+    "tools/rtcl-lint",
     "apps/rtcl-tk-demo",
     "apps/rtcl-tk-app/native",
 ]
@@ -66,6 +68,7 @@ num-traits = "0.2"
 num-integer = "0.1"
 rtcl-data = { path = "crates/rtcl-data" }
 rtcl-native = { path = "crates/rtcl-native" }
+rtcl-perf-guard = { path = "crates/rtcl-perf-guard" }
 sha1 = "0.10"
 sha2 = "0.10"
 hex = "0.4"
@@ -101,3 +104,26 @@ opt-level = "s"
 
 [profile.dev]
 opt-level = 0
+
+# === High-Performance Rust Workspace Lint Policy ===
+# Opt-in per crate via `[lints] workspace = true` or enforced by `judge/gates/perf-lint.sh`.
+# Paired with `clippy.toml` / `tools/rtcl-lint/config/{strict,relaxed}/clippy.toml`.
+[workspace.lints.clippy]
+perf = { level = "deny", priority = -1 }
+disallowed_types = "deny"
+disallowed_methods = "deny"
+disallowed_macros = "deny"
+rc_buffer = "deny"
+rc_mutex = "deny"
+vec_box = "deny"
+linkedlist = "deny"
+large_types_passed_by_value = "deny"
+large_stack_arrays = "deny"
+large_futures = "deny"
+ptr_arg = "deny"
+cloned_instead_of_copied = "deny"
+implicit_clone = "deny"
+needless_collect = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+

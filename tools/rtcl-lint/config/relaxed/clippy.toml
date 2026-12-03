@@ -1,0 +1,22 @@
+# Relaxed Performance Profile for Clippy (CLIPPY_CONF_DIR=tools/rtcl-lint/config/relaxed)
+# Target crates:
+#   rtcl-cli, rtcl-expect, rtcl-data, rtcl-tk-core, rtcl-tk-runtime, rtcl-tk-nsh,
+#   rtcl-wasm, rtcl-jit, rtcl-towasm
+# Still bans memory leaks, LinkedList, double indirection, and oversized enums/stack objects,
+# while allowing std::env::var and boundary HashMap/Rc/Arc where appropriate.
+
+enum-variant-size-threshold = 128
+pass-by-value-size-limit = 128
+too-large-for-stack = 256
+vec-box-size-threshold = 1024
+array-size-threshold = 32768
+
+disallowed-types = [
+    { path = "std::collections::LinkedList", reason = "Pointer-chasing per node destroys cache locality. Use Vec, VecDeque, or SmallVec." },
+]
+
+disallowed-methods = [
+    { path = "alloc::boxed::Box::leak", reason = "Avoid leaking memory; tie allocations to an explicit owner or Arena." },
+    { path = "alloc::vec::Vec::leak", reason = "Avoid leaking memory; tie allocations to an explicit owner or Arena." },
+    { path = "alloc::string::String::leak", reason = "Avoid leaking memory; tie allocations to an explicit owner or StringArena." },
+]

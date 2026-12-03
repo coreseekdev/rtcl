@@ -1,0 +1,36 @@
+# rtcl Workspace Default Clippy Configuration (Strict Performance Profile)
+# Detailed tier configs live in tools/rtcl-lint/config/{strict,relaxed}/clippy.toml
+# and are invoked by judge/gates/perf-lint.sh.
+
+# === Cache-Line & Stack Discipline ===
+# Enforce layout/allocation lints on `pub` items too (internal workspace crates).
+avoid-breaking-exported-api = false
+enum-variant-size-threshold = 64
+pass-by-value-size-limit = 64
+too-large-for-stack = 128
+vec-box-size-threshold = 512
+array-size-threshold = 16384
+
+# === Disallowed Types (Zero-Rc / Zero-SipHash / Zero-LinkedList Policy) ===
+# Any legitimate shared read-only big object (e.g. Rc<ByteCode>, Rc<BigInt>)
+# must be justified explicitly with #[expect(clippy::disallowed_types, reason = "...")].
+disallowed-types = [
+    { path = "alloc::rc::Rc", reason = "Banned in strict crates (especially Rc<str>/Rc<Vec>/Rc<RefCell>). Use Arena + u32 Handle (rtcl_perf_guard::StringArena / PoolArena), or justify large read-only sharing via #[expect(clippy::disallowed_types, reason = \"...\")]." },
+    { path = "alloc::rc::Weak", reason = "Avoid Rc/Weak reference graphs; use Arena + u32 handles." },
+    { path = "alloc::sync::Arc", reason = "Avoid atomic refcounting overhead in single-threaded VM/host paths; justify cross-thread sharing via #[expect]." },
+    { path = "alloc::sync::Weak", reason = "Avoid Arc/Weak graphs; use explicit ownership or handles." },
+    { path = "core::cell::RefCell", reason = "Runtime borrow checking adds branches and hides ownership flaws. Split borrows or use Arena handles; justify exceptions via #[expect]." },
+    { path = "std::collections::HashMap", reason = "Default SipHash 1-3 is 4-84% slower on short keys. Use FxHashMap / hashbrown with a fast hasher." },
+    { path = "std::collections::HashSet", reason = "Default SipHash 1-3 is 4-84% slower on short keys. Use FxHashSet / hashbrown with a fast hasher." },
+    { path = "std::collections::LinkedList", reason = "Pointer-chasing per node destroys cache locality. Use Vec, VecDeque, SmallVec, or Arena." },
+]
+
+# === Disallowed Methods (No Leaks, No Hot-Path Env Probes) ===
+disallowed-methods = [
+    { path = "alloc::boxed::Box::leak", reason = "Permanent memory leak across Interp/WASM lifetimes. Store in an Interp-owned Arena that frees on Drop." },
+    { path = "alloc::vec::Vec::leak", reason = "Permanent memory leak across Interp/WASM lifetimes. Store in an Interp-owned Arena that frees on Drop." },
+    { path = "alloc::string::String::leak", reason = "Permanent memory leak across Interp/WASM lifetimes. Use rtcl_perf_guard::StringArena." },
+    { path = "core::mem::forget", reason = "Risks leaking allocations or bypassing Drop invariants; justify unsafe transfers via #[expect]." },
+    { path = "std::env::var", reason = "Hot-path env lookups caused 8x VM regressions. Read once at Host/CLI boundary or justify via #[expect]." },
+    { path = "std::env::var_os", reason = "Hot-path env lookups caused 8x VM regressions. Read once at Host/CLI boundary or justify via #[expect]." },
+]

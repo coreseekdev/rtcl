@@ -323,8 +323,9 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Some(c) => Some(Rc::clone(c)),
         None => {
             // M3 遮蔽感知折叠与命名 proc 同源（lambda 体同洞：定义后
-            // epoch 戳只防新遮蔽，既有遮蔽在此点名）。
-            let shadows = interp.shadowed_tier1_folds();
+            // epoch 戳只防新遮蔽，既有遮蔽在此点名）。lambda 体按词元
+            // 缓存且随调用者命名空间运行——用 any-ns 保守口径。
+            let shadows = interp.shadowed_tier1_folds_any_ns();
             let c = super::super::vm_exec::compile_proc_body(
                 &defaults,
                 &body,

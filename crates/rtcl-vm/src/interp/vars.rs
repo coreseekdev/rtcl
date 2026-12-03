@@ -635,10 +635,13 @@ pub(crate) fn is_type_conflict(err: &Error) -> bool {
 }
 
 /// Canonical identity key for a variable location (scope-aware).
-fn stamp_key(loc: &VarLoc) -> String {
+fn stamp_key(loc: &VarLoc, syms: &std::cell::RefCell<perf_guard::StringArena>) -> String {
     match loc {
         VarLoc::Global(n) => format!("G:{}", n),
-        VarLoc::Frame(i, n) => format!("F{}:{}", i, n.index()),
+        // String content, NOT SymId index — the trace registration stamp
+        // (call.rs traced vec) uses the name string, so the check must
+        // use the same format or traces never fire.
+        VarLoc::Frame(i, n) => format!("F{}:{}", i, syms.borrow().get(*n)),
     }
 }
 
@@ -1849,7 +1852,7 @@ impl Interp {
                 // A deleted array's default dies with it (probe: unset
                 // then recreate -> no default).
                 if !self.array_defaults.is_empty() {
-                    self.array_defaults.remove(&stamp_key(loc));
+                    self.array_defaults.remove(&stamp_key(loc, &self.syms));
                 }
                 self.global_unmark_array(&base);
                 self.global_remove(&base);
@@ -1861,7 +1864,7 @@ impl Interp {
                     frame_local_remove(f, &base);
                 }
                 if !self.array_defaults.is_empty() {
-                    self.array_defaults.remove(&stamp_key(loc));
+                    self.array_defaults.remove(&stamp_key(loc, &self.syms));
                 }
             }
         }
@@ -3881,7 +3884,7 @@ impl Interp {
         if self.array_defaults.is_empty() {
             return None;
         }
-        self.array_defaults.get(&stamp_key(&self.resolve_loc(base)))
+        self.array_defaults.get(&stamp_key(&self.resolve_loc(base), &self.syms))
     }
 
     pub(crate) fn array_default_of(&self, base: &str) -> Option<Value> {
@@ -3890,12 +3893,12 @@ impl Interp {
 
     pub(crate) fn set_array_default(&mut self, base: &str, value: Value) {
         self.array_defaults
-            .insert(stamp_key(&self.resolve_loc(base)), value);
+            .insert(stamp_key(&self.resolve_loc(base), &self.syms), value);
     }
 
     pub(crate) fn unset_array_default(&mut self, base: &str) {
         if !self.array_defaults.is_empty() {
-            self.array_defaults.remove(&stamp_key(&self.resolve_loc(base)));
+            self.array_defaults.remove(&stamp_key(&self.resolve_loc(base), &self.syms));
         }
     }
 
@@ -4038,7 +4041,7 @@ impl Interp {
     /// 名字的 trace 守卫键（stamp）——注册时算定的 F{idx}: 形与清场时
     /// 重解析形（跟链后可能已变 G:) 的对拍用。
     pub(crate) fn trace_stamp_of(&self, name: &str) -> String {
-        stamp_key(&self.resolve_loc(name))
+        stamp_key(&self.resolve_loc(name), &self.syms)
     }
 
     /// base 的宿主 TraceSet（在席 Var；缺席 → None——注册面保证有
@@ -4064,7 +4067,7 @@ impl Interp {
     /// `trace variable` 的 plain 无值宿主（基线不建 phantom——`info
     /// exists`/unset errorCode 形逐字同）。
     fn trace_set_ensure(&mut self, base: &str, phantom: bool) -> (String, &mut super::vararena::TraceSet) {
-        let stamp = stamp_key(&self.resolve_loc(base));
+        let stamp = stamp_key(&self.resolve_loc(base), &self.syms);
         match self.resolve_loc(base) {
             VarLoc::Global(n) => {
                 if phantom {
@@ -4108,7 +4111,7 @@ impl Interp {
         &mut self,
         base: &str,
     ) -> (String, Option<Box<super::vararena::TraceSet>>) {
-        let stamp = stamp_key(&self.resolve_loc(base));
+        let stamp = stamp_key(&self.resolve_loc(base), &self.syms);
         let taken = match self.resolve_loc(base) {
             VarLoc::Global(n) => self
                 .var_arena
@@ -4139,7 +4142,7 @@ impl Interp {
     /// 精确目标：整变量/元素各自独立（tclsh per-Var）——元素回调里的
     /// 整变量写仍触发整组，反之亦然。
     pub(crate) fn fire_traces(&mut self, base: &str, elem: Option<&str>, op: &str) -> Result<bool> {
-        let stamp = stamp_key(&self.resolve_loc(base));
+        let stamp = stamp_key(&self.resolve_loc(base), &self.syms);
         let elem_id = elem.and_then(|e| self.syms.borrow().lookup(e));
         let (whole, elems) = match self.trace_set_of(base) {
             Some(set) => set.firing_scripts(elem_id, op),
@@ -4157,7 +4160,7 @@ impl Interp {
         op: &str,
         name1: &str,
     ) -> Result<bool> {
-        let stamp = stamp_key(&self.resolve_loc(base));
+        let stamp = stamp_key(&self.resolve_loc(base), &self.syms);
         let elem_id = elem.and_then(|e| self.syms.borrow().lookup(e));
         let (whole, elems) = match self.trace_set_of(base) {
             Some(set) => set.firing_scripts(elem_id, op),
@@ -4177,7 +4180,7 @@ impl Interp {
         elem: &str,
         op: &str,
     ) -> Result<bool> {
-        let stamp = stamp_key(&self.resolve_loc(base));
+        let stamp = stamp_key(&self.resolve_loc(base), &self.syms);
         let elem_id = self.syms.borrow().lookup(elem);
         let (_, elems) = match self.trace_set_of(base) {
             Some(set) => set.firing_scripts(elem_id, op),

@@ -252,13 +252,13 @@ pub(crate) struct CallFrame {
     /// this namespace — only locals, upvar/`variable` links, and `::`-qualified
     /// names are visible in a proc frame.  `Rc<str>` — written per call.
 // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-    pub ns: Option<Rc<str>>,
+    pub ns: Option<perf_guard::SymId>,
     /// Namespace active at CALL time — the context of the caller's script
     /// (e.g. the body of a `namespace eval` this proc was invoked from).
     /// `uplevel` relative levels target this context when the caller is
     /// not a proc frame (tclsh 8.6.17).
 // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-    pub call_ns: Option<Rc<str>>,
+    pub call_ns: Option<perf_guard::SymId>,
     /// Commands created by `local` — deleted when this frame exits.
     pub local_procs: Vec<String>,
     /// Scripts registered by `defer` — executed in reverse order on frame exit.
@@ -849,14 +849,14 @@ pub struct Interp {
     /// `ns`/`call_ns` records.  Names built fresh (qualify, ns eval) move
     /// their String in via `Rc::from`, which reuses the allocation.
 // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-    pub(crate) current_namespace: Rc<str>,
+    pub(crate) current_namespace: perf_guard::SymId,
     /// tclsh's `lookupNsPtr`: the namespace the *next* command dispatch
     /// resolves its command name in, instead of the current one.  Set by a
     /// `tailcall` to anything but a proc (TclNRTailcallEval): the command
     /// is looked up in the namespace of the frame the tailcall ran in and
     /// runs in the caller's.  One dispatch consumes it.
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) cmd_lookup_ns: Option<Rc<str>>,
+    pub(crate) cmd_lookup_ns: Option<perf_guard::SymId>,
     /// The namespace the command now running was looked up in, while that
     /// is not the current one — i.e. during a command dispatched under
     /// [`Self::cmd_lookup_ns`], after the swap ended.  A command that
@@ -875,7 +875,7 @@ pub struct Interp {
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
 // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-    pub(crate) ns_root: Rc<str>,
+    pub(crate) ns_root: perf_guard::SymId,
     /// Known namespaces ("::" always present).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) namespaces: varmap::FxHashedMap<String, commands::namespace::NamespaceInfo>,
@@ -1373,6 +1373,9 @@ impl Default for Interp {
 impl Interp {
     /// Create a new interpreter.
     pub fn new() -> Self {
+        let mut syms = perf_guard::StringArena::new();
+        let root_ns_init = syms.intern("::");
+        let current_ns_init = root_ns_init;
         let mut interp = Interp {
             var_arena: vararena::VarArena::new(),
             arrays_env_only: true,
@@ -1472,7 +1475,7 @@ impl Interp {
             result: Value::empty(),
             #[cfg(feature = "package")]
             packages: HashMap::default(),
-            current_namespace: Rc::from("::"),
+            current_namespace: syms.intern("::"),
             cmd_lookup_ns: None,
             cmd_lookup_in: None,
             hidden_cmds: HashMap::default(),
@@ -1483,8 +1486,8 @@ impl Interp {
             interp_path_names: HashMap::default(),
             // No instance: a value no host hands out.
             host_instance_id: u64::MAX,
-            syms: perf_guard::StringArena::new(),
-            ns_root: Rc::from("::"),
+            syms,
+            ns_root: root_ns_init,
             namespaces: {
                 let mut ns = varmap::FxHashedMap::default();
                 ns.insert("::".to_string(), commands::namespace::NamespaceInfo::default());
@@ -2233,11 +2236,11 @@ impl Interp {
     /// in the current namespace, if one was cached under the live
     /// command-table generation.  Two Fx hashes, zero allocations.
     pub(crate) fn cmd_cache_get(&self, name: &str) -> Option<ResolvedCmd> {
-        if self.current_namespace.as_ref() == "::" {
+        if self.syms.get(self.current_namespace) == "::" {
             let cached = self.cmd_cache_root.get(name)?;
             return (cached.gen == self.cmd_generation).then(|| cached.target.clone());
         }
-        let inner = self.cmd_cache.get(self.current_namespace.as_ref())?;
+        let inner = self.cmd_cache.get(self.syms.get(self.current_namespace))?;
         let cached = inner.get(name)?;
         (cached.gen == self.cmd_generation).then(|| cached.target.clone())
     }
@@ -2253,13 +2256,13 @@ impl Interp {
             self.cmd_cache_len = 0;
         }
         let entry = CachedCmd { gen: self.cmd_generation, target };
-        if self.current_namespace.as_ref() == "::" {
+        if self.syms.get(self.current_namespace) == "::" {
             if self.cmd_cache_root.insert(name.to_string(), entry).is_none() {
                 self.cmd_cache_len += 1;
             }
             return;
         }
-        match self.cmd_cache.get_mut(self.current_namespace.as_ref()) {
+        match self.cmd_cache.get_mut(self.syms.get(self.current_namespace)) {
             Some(inner) => {
                 if inner.insert(name.to_string(), entry).is_none() {
                     self.cmd_cache_len += 1;
@@ -2269,7 +2272,7 @@ impl Interp {
                 let mut inner: VarMap<CachedCmd> = VarMap::default();
                 inner.insert(name.to_string(), entry);
                 self.cmd_cache
-                    .insert(self.current_namespace.to_string(), inner);
+                    .insert(self.syms.get(self.current_namespace).to_string(), inner);
                 self.cmd_cache_len += 1;
             }
         }

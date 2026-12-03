@@ -80,7 +80,7 @@ impl Interp {
         // A `tailcall` to anything but a proc, waiting for the frame to
         // go: the namespace its command is looked up in, and the words.
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-        let mut tailcall_deferred: Option<(Rc<str>, Vec<Value>)> = None;
+        let mut tailcall_deferred: Option<(perf_guard::SymId, Vec<Value>)> = None;
 
         // Execution traces (tclsh 8.6.17): `enter` fires before the frame
         // exists and its callback's error REPLACES this invocation
@@ -151,9 +151,9 @@ impl Interp {
         // assignments below are identity-checked, so a hot proc in one
         // namespace pays neither a drop nor a clone per call.  The frame
         // is only read after the definition namespace is (re)established.
-        if !matches!(&frame.call_ns, Some(n) if Rc::ptr_eq(n, &prev_namespace)) {
-            frame.call_ns = Some(Rc::clone(&prev_namespace));
-        }
+        // SymId 值等 + Copy：身份检查写化简为普通赋值（interned 语义下
+        // 同名同 id，ptr_eq 舞蹈不再需要）。
+        frame.call_ns = Some(prev_namespace);
         frame.ns_depth = self.ns_level0.len();
         self.frames.push(frame);
         // D1 步骤 2：帧表身份随栈位刷新（池化帧可换深度复用）。
@@ -267,32 +267,28 @@ impl Interp {
             {
                 let def_ns = match ns_override.take() {
                     Some(ov) => {
-                        if self.current_namespace.as_ref() == ov {
-                            Rc::clone(&self.current_namespace)
+                        if self.syms.get(self.current_namespace) == ov {
+                            self.current_namespace
                         } else if let Some(n) = self
                             .frames
                             .last()
-                            .and_then(|f| f.ns.as_ref())
-                            .filter(|n| n.as_ref() == ov)
+                            .and_then(|f| f.ns)
+                            .filter(|n| self.syms.get(*n) == ov)
                         {
-                            Rc::clone(n)
+                            n
                         } else {
-                            Rc::from(ov)
+                            self.syms.intern(&ov)
                         }
                     }
                     None => ns_of_qualified(self, &current_proc_name),
                 };
-                // Identity-checked writes: in a hot proc the namespace is
-                // the same allocation across calls (`Rc<str>` drops were
-                // 8% of `call_proc` self), so both the interpreter's
-                // current namespace and the frame's skip the churn.
-                if !Rc::ptr_eq(&self.current_namespace, &def_ns) {
-                    self.current_namespace = Rc::clone(&def_ns);
+                // SymId 值等 + Copy：原「同分配即免 clone」的身份检查写
+                // 化简为普通赋值（interned 同名同 id， churn 天然为零）。
+                if self.current_namespace != def_ns {
+                    self.current_namespace = def_ns;
                 }
                 let frame = self.frames.last_mut().unwrap();
-                if !matches!(&frame.ns, Some(n) if Rc::ptr_eq(n, &def_ns)) {
-                    frame.ns = Some(def_ns);
-                }
+                frame.ns = Some(def_ns);
                 // First pass: the frame's maps are empty (pool invariant);
                 // a tail-call rebind pass must empty the previous target's
                 // maps before binding its own.
@@ -665,7 +661,7 @@ impl Interp {
                         // stood, writing a local that died with it.)
                         let tc_values: Vec<Value> =
                             tc_args.iter().map(|s| Value::from_str(s)).collect();
-                        tailcall_deferred = Some((Rc::clone(&self.current_namespace), tc_values));
+                        tailcall_deferred = Some((self.current_namespace, tc_values));
                         break Ok(Value::empty());
                     }
                 }
@@ -1220,12 +1216,12 @@ impl Interp {
 /// and `a::p` that dispatched the wrong proc. Targets this misses (an
 /// import alias, a built-in) take the ordinary dispatch path.
 fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, String)> {
-    if interp.current_namespace.as_ref() != "::"
+    if interp.syms.get(interp.current_namespace) != "::"
         && !name.starts_with("::")
         && !name.contains("::")
     {
         let qualified =
-            super::commands::namespace::qualify(&interp.current_namespace, name);
+            super::commands::namespace::qualify(interp.syms.get(interp.current_namespace), name);
         if let Some(p) = interp.procs.get(&qualified) {
             return Some((Rc::clone(p), qualified));
         }
@@ -1334,28 +1330,29 @@ fn statics_writeback_epilogue(interp: &mut Interp, statics: &Rc<HashMap<String, 
 /// `::p` → `::`, bare `p` → `::`.  The root case hands out the shared
 /// [`Interp::ns_root`] — a global-scope proc call allocates nothing here.
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-fn ns_of_qualified(interp: &Interp, name: &str) -> Rc<str> {
+fn ns_of_qualified(interp: &mut Interp, name: &str) -> perf_guard::SymId {
     match rfind_ns_sep(name) {
-        Some(0) | None => Rc::clone(&interp.ns_root),
+        Some(0) | None => interp.ns_root,
         Some(pos) => {
             let prefix = &name[..pos];
             // 快路径：已是规范 `::ns` 形态（非 `:::` 前缀），优先复用池化帧
-            // 保留的 `frame.ns` 或 `current_namespace`——免每调 format! +
-            // Rc<str> 分配与释放，且下游 `Rc::ptr_eq` 命中。
+            // 保留的 `frame.ns` 或 `current_namespace`——SymId 值等比较命中
+            // 即零分配（interned 同名同 id）。
             if prefix.starts_with("::") && !prefix[2..].starts_with(':') {
                 if let Some(f) = interp.frames.last() {
-                    if let Some(ns) = &f.ns {
-                        if ns.as_ref() == prefix {
-                            return Rc::clone(ns);
+                    if let Some(ns) = f.ns {
+                        if interp.syms.get(ns) == prefix {
+                            return ns;
                         }
                     }
                 }
-                if interp.current_namespace.as_ref() == prefix {
-                    return Rc::clone(&interp.current_namespace);
+                if interp.syms.get(interp.current_namespace) == prefix {
+                    return interp.current_namespace;
                 }
-                return Rc::from(prefix);
+                return interp.syms.intern(prefix);
             }
-            Rc::from(format!("::{}", prefix.trim_start_matches("::")))
+            interp.syms
+                .intern(&format!("::{}", prefix.trim_start_matches("::")))
         }
     }
 }
@@ -1480,7 +1477,7 @@ impl Interp {
             _ => {}
         }
         let qualified =
-            crate::interp::commands::namespace::qualify(&self.current_namespace, name);
+            crate::interp::commands::namespace::qualify(self.syms.get(self.current_namespace), name);
         let global = format!("::{}", name.trim_start_matches("::"));
         for cand in [name.to_string(), qualified, global] {
             if let Some(def) = self.procs.get(cand.as_str()) {
@@ -1555,9 +1552,9 @@ impl Interp {
                 ns_depth: 0,
             }),
         };
-        if !matches!(&frame.call_ns, Some(n) if Rc::ptr_eq(n, &prev_namespace)) {
-            frame.call_ns = Some(Rc::clone(&prev_namespace));
-        }
+        // SymId 值等 + Copy：身份检查写化简为普通赋值（interned 语义下
+        // 同名同 id，ptr_eq 舞蹈不再需要）。
+        frame.call_ns = Some(prev_namespace);
         frame.ns_depth = self.ns_level0.len();
         self.frames.push(frame);
         // D1 步骤 2：帧表身份随栈位刷新（call_proc 同款）。
@@ -1605,13 +1602,11 @@ impl Interp {
         // 定义命名空间入帧（identity-checked 写，call_proc 同款）。
         {
             let def_ns = ns_of_qualified(self, &key);
-            if !Rc::ptr_eq(&self.current_namespace, &def_ns) {
-                self.current_namespace = Rc::clone(&def_ns);
+            if self.current_namespace != def_ns {
+                self.current_namespace = def_ns;
             }
             let frame = self.frames.last_mut().unwrap();
-            if !matches!(&frame.ns, Some(n) if Rc::ptr_eq(n, &def_ns)) {
-                frame.ns = Some(def_ns);
-            }
+            frame.ns = Some(def_ns);
         }
 
         let has_args = def.params.last().map(|(p, _)| p.as_str()) == Some("args");
@@ -1928,7 +1923,7 @@ impl Interp {
     /// 精简帧出口的弹帧+池归还+trace 键清理（epilogue 共用；命名空间
     /// 恢复由调用方持有 prev_namespace）。
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    fn jit_frame_epilogue_pop(&mut self, prev_namespace: Rc<str>) {
+    fn jit_frame_epilogue_pop(&mut self, prev_namespace: perf_guard::SymId) {
         // The frame's `global`/`upvar #0` links die with it (d27 p21).
         self.drop_frame_global_links(self.frames.len() - 1);
         let popped_idx = self.frames.len();

@@ -71,8 +71,8 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // namespace context — `proc e1::cmd` at global and `namespace eval e1
     // {proc cmd}` must land on the SAME registered key (`::e1::cmd`,
     // tclsh), otherwise redefinition splits into two commands.
-    let name = if raw_name.contains("::") || interp.current_namespace.as_ref() != "::" {
-        super::namespace::qualify(&interp.current_namespace, raw_name)
+    let name = if raw_name.contains("::") || interp.syms.get(interp.current_namespace) != "::" {
+        super::namespace::qualify(interp.syms.get(interp.current_namespace), raw_name)
     } else {
         raw_name.to_string()
     };
@@ -276,7 +276,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // (tclsh: `apply {{args} {body} ::ns}` — must already exist).
     let ns_override = if lambda.len() == 3 {
         let qualified =
-            super::namespace::qualify(&interp.current_namespace, lambda[2].as_str());
+            super::namespace::qualify(interp.syms.get(interp.current_namespace), lambda[2].as_str());
         if !interp.ns_exists(&qualified) {
             super::list::set_error_code(
                 interp,
@@ -559,7 +559,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let saved_ns_stack: Vec<_> = interp.ns_stack.split_off(ns_keep);
     let saved_l0: Vec<_> = interp.ns_level0.split_off(ns_keep);
     let saved_ns = interp.current_namespace.clone();
-    interp.current_namespace = Rc::from(target_ns);
+    interp.current_namespace = interp.syms.intern(target_ns);
     // D-3 -errorstack：uplevel 求值期间的错误日志事件记
     // `UP <framePtr.level - varFramePtr.level>`（tclsh Tcl_LogCommandInfo
     // 的 varFramePtr 分支），delta = 弹出的作用域数（proc 帧 + ns eval
@@ -610,11 +610,11 @@ fn uplevel_resolve(interp: &Interp, target: usize) -> (usize, usize, String, boo
     match (split, ns_at) {
         (Some(fi), _) => {
             let depth = interp.frames[fi].ns_depth.min(interp.ns_stack.len());
-            let ns = interp.frames[fi]
+            let ns = interp
+                .frames[fi]
                 .ns
-                .as_deref()
-                .unwrap_or("::")
-                .to_string();
+                .map(|id| interp.syms.get(id).to_string())
+                .unwrap_or_else(|| "::".to_string());
             // Frames strictly above the target pop; `uplevel 0` stays in
             // the running frame.
             (interp.frames.len() - fi - 1, depth, ns, false)
@@ -818,10 +818,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Fell off every scope: the CALLER's namespace context
             // (var-15.1: `namespace eval test A ...` + `upvar $name`
             // lands in ::test, not the proc's own ns).
-            let ns = interp.frames[current_idx]
-                .call_ns
-                .clone()
-                .unwrap_or_else(|| Rc::clone(&interp.ns_root));
+            let ns = interp.frames[current_idx].call_ns.unwrap_or(interp.ns_root);
             UpvarTarget::Ns(ns)
         }
         TargetScope::Idx(k) => upvar_target(interp, k),
@@ -1092,8 +1089,7 @@ enum UpvarTarget {
     /// The true global namespace (`upvar #0`, fell off everything).
     GlobalNs,
     /// An open `namespace eval`'s (or fallen-off caller's) variable table.
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    Ns(Rc<str>),
+    Ns(perf_guard::SymId),
     /// A proc frame by absolute index.
     Frame(usize),
 }
@@ -1230,12 +1226,12 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     })?;
     let new_key = if new_name.is_empty() {
         String::new()
-    } else if new_name.contains("::") || interp.current_namespace.as_ref() != "::" {
+    } else if new_name.contains("::") || interp.syms.get(interp.current_namespace) != "::" {
         // Namespace-qualified targets store fully-qualified, exactly like
         // `proc` definition does (basic-18.6: `rename q test_ns_basic::p`
         // must land on the key the ns-first dispatch — and the namespace
         // deletion sweep — looks up: ::test_ns_basic::p).
-        super::namespace::qualify(&interp.current_namespace, &new_name)
+        super::namespace::qualify(interp.syms.get(interp.current_namespace), &new_name)
     } else {
         new_name.clone()
     };
@@ -1295,7 +1291,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let record_key = [
             old_key.clone(),
             format!("::{}", old_key.trim_start_matches("::")),
-            super::namespace::qualify(&interp.current_namespace, &old_name),
+            super::namespace::qualify(interp.syms.get(interp.current_namespace), &old_name),
         ]
         .into_iter()
         .find(|k| interp.coroutines.contains_key(k));
@@ -1304,7 +1300,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 super::coro::destroy_record(interp, &record_key);
             } else {
                 let new_record_key =
-                    super::namespace::qualify(&interp.current_namespace, &new_name);
+                    super::namespace::qualify(interp.syms.get(interp.current_namespace), &new_name);
                 if let Some(rec) = interp.coroutines.remove(&record_key) {
                     interp.coroutines.insert(new_record_key.clone(), rec);
                 }
@@ -1503,11 +1499,11 @@ pub(crate) fn resolve_command_key(interp: &Interp, name: &str) -> Option<String>
     // bare-keyed global command: inside `namespace eval c` with both `h`
     // and `c::h`, `rename h {}` removed the global one where tclsh
     // removes `c::h` (and a `tailcall h` reached the global body).
-    let simple_in_ns = interp.current_namespace.as_ref() != "::"
+    let simple_in_ns = interp.syms.get(interp.current_namespace) != "::"
         && !name.starts_with("::")
         && !name.contains("::");
     if simple_in_ns {
-        let qualified = super::namespace::qualify(&interp.current_namespace, name);
+        let qualified = super::namespace::qualify(interp.syms.get(interp.current_namespace), name);
         if interp.procs.contains_key(&qualified) || interp.commands.contains_key(&qualified) {
             return Some(qualified);
         }
@@ -1515,9 +1511,9 @@ pub(crate) fn resolve_command_key(interp: &Interp, name: &str) -> Option<String>
     if interp.procs.contains_key(name) || interp.commands.contains_key(name) {
         return Some(name.to_string());
     }
-    if interp.current_namespace.as_ref() != "::" && !name.starts_with("::") {
+    if interp.syms.get(interp.current_namespace) != "::" && !name.starts_with("::") {
         let qualified =
-            super::namespace::qualify(&interp.current_namespace, name);
+            super::namespace::qualify(interp.syms.get(interp.current_namespace), name);
         if interp.procs.contains_key(&qualified) || interp.commands.contains_key(&qualified) {
             return Some(qualified);
         }
@@ -1551,7 +1547,7 @@ pub(crate) fn resolve_command_key(interp: &Interp, name: &str) -> Option<String>
     // Namespace ensembles resolve like commands for rename — same order.
     let mut keys: Vec<String> = if simple_in_ns {
         vec![
-            super::namespace::qualify(&interp.current_namespace, name),
+            super::namespace::qualify(interp.syms.get(interp.current_namespace), name),
             name.to_string(),
         ]
     } else {
@@ -1569,8 +1565,8 @@ pub(crate) fn resolve_command_key(interp: &Interp, name: &str) -> Option<String>
     // itself, not the origin (48.2).
     let alias_key = if name.starts_with("::") {
         name.to_string()
-    } else if interp.current_namespace.as_ref() != "::" {
-        super::namespace::qualify(&interp.current_namespace, name)
+    } else if interp.syms.get(interp.current_namespace) != "::" {
+        super::namespace::qualify(interp.syms.get(interp.current_namespace), name)
     } else {
         format!("::{}", name)
     };

@@ -1,5 +1,5 @@
 # Build artifacts
-/target/
+**/target/
 /.claude/
 **/*.rs.bk
 **/*.beam
@@ -63,3 +63,4 @@ crates/rtcl-wasm/pkg/
 !docs/MODULARIZATION.md
 !TASK-JIT-WASM.md
 bench/profile-out/
+apps/rtcl-tk-app/.nsh/

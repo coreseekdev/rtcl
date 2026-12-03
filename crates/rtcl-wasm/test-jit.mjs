@@ -126,6 +126,54 @@ async function main() {
         `fast entry exercised (host.stats.fastCalls=${hostFastCalls}；trivial 体随后按 cost 降级)`,
     );
 
+    // 4c. 经典层嵌套调度回归钉：`set r [rsum [expr …]]` 的调用实参带
+    //     括号 → 体落 eval_script → 经典层（非直连）。修复前 RefCell
+    //     已借 panic（with_top 持借跨 eval → 嵌套钩子 push 冲突），
+    //     修复后三段协议放行。深度口径：V8 wasm 栈总预算 ≈140 层
+    //     （纯 interp 同限——平台上限，非 JIT 回归；经典层每层另有
+    //     一次 call_argv 宿主往返）。dsr 同形状对照。
+    rtcl.exec(`
+        proc rsum {n} {
+            if {$n <= 0} { return 0 }
+            set rest [rsum [expr {$n - 1}]]
+            return [expr {$n + $rest}]
+        }
+    `);
+    const rsumComp = parseDict(rtcl.exec("::rtcl::jit compile fn rsum"));
+    assertEq(rsumComp.unit, "fn", "explicit compile fn rsum (classic nested dispatch)");
+    assertEq(rtcl.exec("rsum 10"), "55", "classic nested dispatch: rsum 10 == 55");
+    assertEq(rtcl.exec("rsum 100"), "5050", "classic nested dispatch: rsum 100 == 5050");
+
+    // 4d. 嵌套调度同形状对照（dsr）：set + 变量实参自调。
+    rtcl.exec(`
+        proc dsr {n} {
+            if {$n <= 0} { return 0 }
+            set m [expr {$n - 1}]
+            set v [dsr $m]
+            return [expr {$n + $v}]
+        }
+    `);
+    const dsrComp = parseDict(rtcl.exec("::rtcl::jit compile fn dsr"));
+    assertEq(dsrComp.unit, "fn", "explicit compile fn dsr (nested dispatch sibling)");
+    assertEq(rtcl.exec("dsr 10"), "55", "dsr 10 == 55");
+    assertEq(rtcl.exec("dsr 100"), "5050", "dsr 100 == 5050");
+
+    // 4e. fast 直连自递归（expr 内位自调 = fast 形状）：直连链覆盖。
+    //     lin(n)=n 线性深度；闸+镜像降档的端到端断言在 WASI 轨
+    //     （预算更宽，test-wasi-jit lin 160）。
+    rtcl.exec(`proc lin {n} { if {$n <= 0} { return 0 }; expr {1 + [lin [expr {$n - 1}]]} }`);
+    const linComp = parseDict(rtcl.exec("::rtcl::jit compile fn lin"));
+    assertEq(linComp.unit, "fn", "explicit compile fn lin (fast direct self-recursion)");
+    assertEq(rtcl.exec("lin 10"), "10", "direct chain: lin 10 == 10");
+    assertEq(rtcl.exec("lin 100"), "100", "direct chain: lin 100 == 100");
+    assertEq(rtcl.exec("lin 140"), "140", "direct chain: lin 140 == 140");
+
+    // 4f. fast 双分支自递归（fib 形状）小深度值正确性。
+    rtcl.exec(`proc fib {n} { if {$n < 2} { return $n }; expr {[fib [expr {$n - 1}]] + [fib [expr {$n - 2}]]} }`);
+    const fibComp = parseDict(rtcl.exec("::rtcl::jit compile fn fib"));
+    assertEq(fibComp.unit, "fn", "explicit compile fn fib (fast two-branch recursion)");
+    assertEq(rtcl.exec("fib 20"), "6765", "fib 20 == 6765 on wasm tier");
+
     // 5. Cost model keeps trivial & host-heavy procs on the interpreter.
     rtcl.exec(`
         proc id_fn {x} { return $x }
@@ -185,6 +233,33 @@ async function main() {
     assertEq(rtcl.exec("::math::sq 9"), "81", "module member ::math::sq 9 == 81");
     const modProcCost = parseDict(rtcl.exec("::rtcl::jit cost ::math::sum_sq"));
     assertEq(modProcCost.unit, "module", "member proc reports unit=module");
+
+    // 7b. 跨成员直连（统一常量池 + 共享 SessionTemplate）：成员互调
+    //     直接 `call <被调 wrapper>`——同 bundle 的名字柄/站点/info 统一
+    //     池重映射后，调用方会话语境解析对被调体同样成立。
+    //     - 限定名站点（::math::sq）与短名站点（sq）两种匹配形状；
+    //     - 调用方带槽写（set acc/i）——直连无帧单元的 flush/resync
+    //       由 cur_proc 编码门（≥128 = 无 interp 帧）跳过，槽值保持
+    //       本帧私有，出口语义与 interp 一致。
+    rtcl.exec(`
+        namespace eval math {
+            proc combo {n} {
+                set acc 0
+                set i 0
+                while {$i < $n} {
+                    set v [sq $i]
+                    set acc [expr {$acc + $v}]
+                    set i [expr {$i + 1}]
+                }
+                return $acc
+            }
+        }
+    `);
+    const modRes2 = parseDict(rtcl.exec("::rtcl::jit compile module ::math"));
+    assertEq(modRes2.unit, "module", "recompile module ::math with combo member");
+    assertEq(rtcl.exec("::math::combo 10"), "285", "cross-direct unqualified site + slot writes: combo 10 == 285");
+    assertEq(rtcl.exec("::math::combo 100"), "328350", "cross-direct: combo 100 == 328350");
+    assertEq(rtcl.exec("::math::sum_sq 100"), "338350", "cross-direct (qualified site): sum_sq 100 == 338350");
 
     // 8. Whole-script `app` -> single independent `.wasm` bundle & execution.
     rtcl.jit_compile_app(

@@ -158,6 +158,33 @@ impl SessionTemplate {
             refuel_chunk,
         }
     }
+
+    /// bundle 统一表构建（跨成员直连）：全部成员共享一份模板——常量
+    /// 池/locals/站点/info 为 bundle 级合并表（发射端经 `RemapOff` 重
+    /// 映射），直连调用词已由 bundler 追加在实常量段尾。自递归/跨成员
+    /// 直连进入的单元在调用方会话语境下解析，名字柄跨成员一致。
+    pub fn from_unified(u: &crate::bundle::BundleUnified, refuel_chunk: i64) -> Self {
+        let mut arena = vec![Value::unset(), Value::unset(), Value::empty()];
+        for c in &u.consts {
+            arena.push(Value::from_str(c));
+        }
+        for l in &u.locals {
+            arena.push(Value::from_str(l));
+        }
+        let arena_base = arena.len();
+        Self {
+            arena,
+            arena_base,
+            consts: u.consts.clone(),
+            local_names: u.locals.clone(),
+            fails: Rc::new(u.fails.clone()),
+            sites: u.sites.clone(),
+            lines: u.lines.clone(),
+            source: Rc::clone(&u.source),
+            infos: u.infos.clone(),
+            refuel_chunk,
+        }
+    }
 }
 
 thread_local! {
@@ -611,18 +638,14 @@ pub fn abi_set_var(name_h: i32, v: i64) -> i32 {
 }
 
 pub fn abi_call(_cmd_id: i32, site: i32, _argc: i32) -> i64 {
-    with_top(|s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
-        let text = s.site_text(site as u32).to_string();
-        match s.irp().eval(&text) {
-            Ok(v) => s.tag_value(&v),
-            Err(e) => {
-                s.pending = Some(e);
-                abi::ERR_SENTINEL
-            }
-        }
-    })
-    .unwrap_or(abi::ERR_SENTINEL)
+    detached_eval(
+        |s| {
+            s.host_bounces = s.host_bounces.saturating_add(1);
+            let text = s.site_text(site as u32).to_string();
+            (s.interp as usize, Some(text))
+        },
+        |irp, text| irp.eval(text),
+    )
 }
 
 pub fn abi_set_result(v: i64) {
@@ -832,36 +855,58 @@ pub fn abi_foreach_end() -> i64 {
     .unwrap_or(abi::EMPTY_HANDLE)
 }
 
+/// eval 类宿主交互的**三段协议**（会话栈借用拆分）：
+/// 1. 短借用取会话数据（interp 指针 + 实参/站点文本）→ 立即释放；
+/// 2. **无借用**运行 interp 调度——经典嵌套调用（eval → 命令分派 →
+///    钩子 → `SessionGuard::push`）与本借用不再冲突（旧实现的
+///    with_top(eval) 在嵌套 push 上 RefCell 已借 panic——t5 经典自调
+///    实证；直连时代之前无经典嵌套测试覆盖）；
+/// 3. 重借用 tag 结果 / 记 pending（嵌套 push/pop 对称，栈顶不变）。
+fn detached_eval(
+    prepare: impl FnOnce(&mut WasmSession) -> (usize, Option<String>),
+    run: impl FnOnce(&mut Interp, &str) -> Result<Value, Error>,
+) -> i64 {
+    let Some((addr, arg)) = with_top(prepare) else {
+        return abi::ERR_SENTINEL;
+    };
+    if addr == 0 {
+        return abi::ERR_SENTINEL;
+    }
+    // SAFETY: 栈顶会话在 eval 期间保持存活（嵌套只在其上 push/pop），
+    // interp 生命周期由调用方 Rust 栈帧保证（WasmSession 同款裸指针）。
+    let interp = unsafe { &mut *(addr as *mut Interp) };
+    let empty = String::new();
+    let arg = arg.as_deref().unwrap_or(&empty);
+    match run(interp, arg) {
+        Ok(v) => with_top(|s| s.tag_value(&v)).unwrap_or(abi::ERR_SENTINEL),
+        Err(e) => with_top(|s| {
+            s.pending = Some(e);
+            abi::ERR_SENTINEL
+        })
+        .unwrap_or(abi::ERR_SENTINEL),
+    }
+}
+
 pub fn abi_eval_script(v: i64) -> i64 {
-    with_top(|s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
-        let val = s.value_of(v);
-        let src = val.as_str().to_string();
-        match s.irp().eval(&src) {
-            Ok(r) => s.tag_value(&r),
-            Err(e) => {
-                s.pending = Some(e);
-                abi::ERR_SENTINEL
-            }
-        }
-    })
-    .unwrap_or(abi::ERR_SENTINEL)
+    detached_eval(
+        |s| {
+            s.host_bounces = s.host_bounces.saturating_add(1);
+            let src = s.value_of(v).as_str().to_string();
+            (s.interp as usize, Some(src))
+        },
+        |irp, src| irp.eval(src),
+    )
 }
 
 pub fn abi_eval_expr(v: i64) -> i64 {
-    with_top(|s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
-        let val = s.value_of(v);
-        let src = val.as_str().to_string();
-        match s.irp().eval_expr(&src) {
-            Ok(r) => s.tag_value(&r),
-            Err(e) => {
-                s.pending = Some(e);
-                abi::ERR_SENTINEL
-            }
-        }
-    })
-    .unwrap_or(abi::ERR_SENTINEL)
+    detached_eval(
+        |s| {
+            s.host_bounces = s.host_bounces.saturating_add(1);
+            let src = s.value_of(v).as_str().to_string();
+            (s.interp as usize, Some(src))
+        },
+        |irp, src| irp.eval_expr(src),
+    )
 }
 
 pub fn abi_lappend_var(name_h: i32, v: i64) -> i64 {
@@ -882,25 +927,53 @@ pub fn abi_lappend_var(name_h: i32, v: i64) -> i64 {
 }
 
 pub fn abi_call_argv(base: i32, argc: i32, _site: i32) -> i64 {
-    with_top(|s| {
+    // dispatch_values 同走三段协议——被调方可为任意 Tcl 级代码（proc/
+    // namespace eval/trace），嵌套钩子 push 不与本借用冲突。
+    let Some((addr, Some(words))) = with_top(|s| {
         s.host_bounces = s.host_bounces.saturating_add(1);
         let words = s.read_words_from_mem(base, argc);
-        match s.irp().dispatch_values(&words) {
-            Ok(r) => s.tag_value(&r),
-            Err(e) => {
-                s.pending = Some(e);
-                abi::ERR_SENTINEL
-            }
-        }
-    })
-    .unwrap_or(abi::ERR_SENTINEL)
+        (s.interp as usize, Some(words))
+    }) else {
+        return abi::ERR_SENTINEL;
+    };
+    if addr == 0 {
+        return abi::ERR_SENTINEL;
+    }
+    // SAFETY: 同 detached_eval——栈顶会话跨嵌套 dispatch 存活。
+    let interp = unsafe { &mut *(addr as *mut Interp) };
+    match interp.dispatch_values(&words) {
+        Ok(v) => with_top(|s| s.tag_value(&v)).unwrap_or(abi::ERR_SENTINEL),
+        Err(e) => with_top(|s| {
+            s.pending = Some(e);
+            abi::ERR_SENTINEL
+        })
+        .unwrap_or(abi::ERR_SENTINEL),
+    }
 }
 
 pub fn abi_resolve_proc(site: i32, argc: i32, base: i32) -> i64 {
     abi_call_argv(base, argc, site)
 }
 
-pub fn abi_proc_exit_frame(_slot: i32) {}
+/// fast 错误出口的 `(procedure "词" line N)` 帧装饰。
+///
+/// `slot` = wrapper 的 cur_proc 编码：宿主分派帧（< `DIRECT_WORD_BASE`，
+/// 表槽 0..127）由 `call_proc` 边界在 unwind 时追加出口帧——此处忽略；
+/// 直连进入的无帧单元（≥ 基址）没有 interp 边界，帧词 = 统一池句柄
+///（slot − 基址）解码的调用词，在此补挂（深度 >1 的 fail_path 才发射
+/// 本调用——每层直连帧恰好一帧，与 interp unwind 序一致；line 取
+/// err_line 现值 = 最内层日志命令行，与 vm 的出口帧同源）。
+pub fn abi_proc_exit_frame(slot: i32) {
+    const DIRECT_WORD_BASE: i32 = crate::pass::assemble::DIRECT_WORD_BASE;
+    if slot < DIRECT_WORD_BASE {
+        return;
+    }
+    let word_h = slot - DIRECT_WORD_BASE;
+    let _ = with_top(|s| {
+        let word = s.const_name(word_h);
+        s.irp().jit_err_exit_frame(&format!("procedure \"{word}\""));
+    });
+}
 
 pub fn abi_sync_var(name_h: i32) -> i64 {
     with_top(|s| {

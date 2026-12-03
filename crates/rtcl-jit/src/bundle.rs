@@ -19,11 +19,12 @@
 use crate::abi::{self, code, import, ty};
 use crate::cost::{CostEstimate, CostOracle, ExecTier, FnFeatures, JitMode, RuntimeProfile};
 use crate::emit::{FastMeta, Unsupported};
-use crate::ir::{L2, L3};
+use crate::ir::{FailInfo, L2, L3, RemapOff};
 use crate::pass::{self, assemble, EmitConfig};
-use rtcl_ir::bytecode::ByteCode;
+use rtcl_ir::bytecode::{ByteCode, ForeachInfo, SrcSpan};
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::rc::Rc;
 use wasm_encoder::{
     BlockType, CodeSection, CustomSection, ExportKind, ExportSection, Function, FunctionSection,
     GlobalSection, GlobalType, Instruction, MemorySection, MemoryType, Module, ValType,
@@ -83,6 +84,11 @@ pub struct CompiledEntry {
     /// Static cost features & initial `CostOracle` evaluation.
     pub features: FnFeatures,
     pub cost: CostEstimate,
+    /// 统一表重映射偏移（bundle 开启直连统一时 Some；宿主据此把
+    /// `l2.vars.const_idx` 映到统一池构建共享 l2_consts / 模板）。
+    pub remap: Option<RemapOff>,
+    /// 本单元发射的直连边数（自递归 + 跨成员；manifest 遥测）。
+    pub direct_edges: u32,
 }
 
 /// Member proc that could not be compiled to Wasm (kept on interpreter).
@@ -90,6 +96,24 @@ pub struct CompiledEntry {
 pub struct SkippedMember {
     pub name: String,
     pub reason: String,
+}
+
+/// 跨成员直连统一表（bundle 级共享 `SessionTemplate` 的原料）。
+///
+/// Module/App bundle 把全部成员的常量池 / locals 伪常量段 / 站点表 /
+/// foreach info 表 / fails 合并为单一池：各成员发射用 [`RemapOff`]
+/// 重映射索引，宿主按此构建一份共享 SessionTemplate——名字柄跨成员
+/// 一致后，会话单栈（with_top）解析在被直连进入的成员体内同样正确。
+/// 实常量段尾追加全部直连调用词（失败帧 `(procedure "词")` 的词源）。
+#[derive(Debug, Clone)]
+pub struct BundleUnified {
+    pub consts: Vec<String>,
+    pub locals: Vec<String>,
+    pub sites: Vec<SrcSpan>,
+    pub lines: Vec<u32>,
+    pub source: Rc<str>,
+    pub infos: Vec<ForeachInfo>,
+    pub fails: Vec<FailInfo>,
 }
 
 /// Compiled independent `.wasm` module for `Fn`, `Module`, or `App`.
@@ -109,6 +133,8 @@ pub struct WasmBundle {
     pub entries: Vec<CompiledEntry>,
     /// Member procs rejected by the emitter (gracefully stay interpreted).
     pub skipped: Vec<SkippedMember>,
+    /// 统一表（直连边存在时 Some；宿主据此构建共享 SessionTemplate）。
+    pub unified: Option<BundleUnified>,
     /// UTF-8 manifest text embedded in the `rtcl.manifest` custom section.
     pub manifest: String,
 }
@@ -229,6 +255,250 @@ pub fn compile_bundle(
     let any_fast = top_fast_ok || lowered_members.iter().any(|m| m.4);
     let cur_site_global = if any_fast { 7 } else { 3 };
 
+    // 3b. 直连边检测（自递归 + 跨成员，bundle 布局期静态判定）：站点
+    //     首词按名匹配本 bundle 成员（与运行期 dispatch 按名解析同判
+    //     据）。跨成员直连前置：统一常量池（RemapOff）+ 共享
+    //     SessionTemplate——名字柄/站点/info 跨成员一致后，会话单栈
+    //     （with_top）解析在被直连进入的成员体内同样正确。安全门：
+    //     - RTCL_JIT_NO_CROSS_DIRECT=1 关跨边（自边保留）；
+    //     - 调用方/被调方均无 foreach（bind 的循环变量名字写依赖
+    //       interp 帧；直连无帧单元写不到自己的帧）；
+    //     - 调用方无 EvalScript、无上下文改写站点（namespace/eval/
+    //       uplevel/interp 首词）——裸名匹配的解析语境一致性；
+    //     - 跨边另需全体成员同源（合并站点表切片同一 source）且同
+    //       命名空间；仅自边且源不一致 → 退回遗留编码（成员 id 作
+    //       cur_proc，行为与直连落地版一致，无帧词）。
+    //     任何直连边 + 门全过 → 统一表 Some：成员发射带 RemapOff，
+    //     宿主按 `WasmBundle.unified` 构建共享模板。
+    // 零成员 bundle（纯顶层 App）：无直连边可检，直接走原表路径。
+    let cross_allowed = !lowered_members.is_empty()
+        && !crate::env_enabled("RTCL_JIT_NO_CROSS_DIRECT");
+    let name_keys: Vec<(String, String)> = lowered_members
+        .iter()
+        .map(|(n, _, _, _, _)| {
+            let bare = n.trim_start_matches("::").to_string();
+            let short = bare.rsplit("::").next().unwrap_or("").to_string();
+            (bare, short)
+        })
+        .collect();
+    let ns_of = |bare: &str| -> String {
+        match bare.rfind("::") {
+            Some(p) => bare[..p].to_string(),
+            None => String::new(),
+        }
+    };
+    let same_ns = name_keys
+        .iter()
+        .all(|(b, _)| ns_of(b) == ns_of(&name_keys[0].0));
+    let dead_source: Rc<str> = Rc::from("");
+    let base_src: &Rc<str> = match lowered_members.first() {
+        Some((_, u, _, _, _)) => &u.source,
+        None => &dead_source,
+    };
+    let same_source = lowered_members
+        .iter()
+        .all(|(_, u, _, _, _)| Rc::ptr_eq(&u.source, base_src) || *u.source == **base_src);
+    let l3_has = |l3: &L3, pred: &dyn Fn(&L3) -> bool| -> bool {
+        let mut hit = false;
+        assemble::walk(l3, &mut |n| {
+            if pred(n) {
+                hit = true;
+            }
+        });
+        hit
+    };
+    let has_foreach = |l3: &L3| -> bool {
+        l3_has(l3, &|n| {
+            matches!(
+                n,
+                L3::Instr(crate::ir::Instr::ForeachStart { .. })
+                    | L3::Instr(crate::ir::Instr::ForeachBind { .. })
+            )
+        })
+    };
+    let foreach_free: Vec<bool> = lowered_members
+        .iter()
+        .map(|(_, _, _, l3, _)| !has_foreach(l3))
+        .collect();
+    let has_evalscript = |l3: &L3| -> bool {
+        l3_has(l3, &|n| matches!(n, L3::Instr(crate::ir::Instr::EvalScript { .. })))
+    };
+    let has_risky_sites = |u: &ByteCode| -> bool {
+        u.sites.iter().any(|s| {
+            let w = s
+                .text
+                .slice(u.source.as_ref())
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
+            matches!(w, "namespace" | "eval" | "uplevel" | "interp")
+        })
+    };
+    // fast 资格的目标参数量（跨边静态 argc 匹配 = 目标 np + 1）。
+    let np_of: Vec<Option<usize>> = lowered_members
+        .iter()
+        .map(|(_, u, l2, l3, fk)| if *fk { assemble::fast_nparams(l2, l3, u) } else { None })
+        .collect();
+
+    // 边收集：edges[i] = [(site, target_j, word, slot_arg 占位 0)]；
+    // target_j == i 即自边。匹配序：全限定裸名 → 短名（同 ns bundle
+    // 才启用短名——全限定匹配不受 ns 门约束）。
+    let mut edges: Vec<Vec<(u32, usize, String, i32)>> =
+        vec![Vec::new(); lowered_members.len()];
+    for (mi, (_, u, _l2, l3, fast_ok)) in lowered_members.iter().enumerate() {
+        if !*fast_ok {
+            continue;
+        }
+        assemble::walk(l3, &mut |n| {
+            if let L3::Instr(crate::ir::Instr::CallSite { site, .. }) = n {
+                let word = u
+                    .sites
+                    .get(*site as usize)
+                    .map(|sp| {
+                        sp.text
+                            .slice(u.source.as_ref())
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                if word.is_empty() {
+                    return;
+                }
+                let wtrim = word.trim_start_matches("::");
+                let (bare_i, short_i) = &name_keys[mi];
+                if wtrim == bare_i.as_str() {
+                    edges[mi].push((*site, mi, word, 0));
+                    return;
+                }
+                if let Some((tj, _)) = name_keys
+                    .iter()
+                    .enumerate()
+                    .find(|(j, (b, _))| *j != mi && b.as_str() == wtrim)
+                {
+                    edges[mi].push((*site, tj, word, 0));
+                    return;
+                }
+                // 短名匹配：bundle 级 same_ns 已保证全体同 ns（裸名
+                // 解析语境一致）；短名歧义风险与运行期 dispatch 同级。
+                if same_ns {
+                    if let Some((tj, _)) = name_keys
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (b, s))| s.as_str() == wtrim && b.as_str() != bare_i.as_str())
+                    {
+                        edges[mi].push((*site, tj, word, 0));
+                        return;
+                    }
+                    if short_i.as_str() == wtrim {
+                        edges[mi].push((*site, mi, word, 0));
+                    }
+                }
+            }
+        });
+    }
+    // 门过滤：跨边要求 cross_allowed + 同源 + 同 ns + 双端 foreach
+    // 自由 + 调用方 eval 自由 + 被调 fast（fast_ok 已保证——边只在
+    // fast 调用方收集，目标资格在下面 layout 时复核 np_of）。
+    for (mi, es) in edges.iter_mut().enumerate() {
+        let caller_ok = cross_allowed
+            && same_source
+            && same_ns
+            && foreach_free[mi]
+            && !has_evalscript(&lowered_members[mi].3)
+            && !has_risky_sites(&lowered_members[mi].1);
+        es.retain(|(_, tj, _, _)| {
+            if *tj == mi {
+                return true; // 自边恒保留
+            }
+            caller_ok && foreach_free[*tj] && np_of[*tj].is_some()
+        });
+    }
+    let has_direct = edges.iter().any(|e| !e.is_empty());
+    let unified_on = has_direct && same_source;
+
+    // 统一表构建 + 每成员 RemapOff + 直连词柄追加（实常量段尾）。
+    let mut unified: Option<BundleUnified> = None;
+    let mut remaps: Vec<Option<RemapOff>> = vec![None; lowered_members.len()];
+    if unified_on {
+        let mut consts: Vec<String> = Vec::new();
+        let mut locals: Vec<String> = Vec::new();
+        let mut sites: Vec<SrcSpan> = Vec::new();
+        let mut lines: Vec<u32> = Vec::new();
+        let mut infos: Vec<ForeachInfo> = Vec::new();
+        let mut fails: Vec<FailInfo> = Vec::new();
+        let mut offsets: Vec<RemapOff> = Vec::with_capacity(lowered_members.len());
+        for (mi, (_, u, l2, _l3, _fk)) in lowered_members.iter().enumerate() {
+            let consts_pfx = consts.len() as u32;
+            let locals_pfx = locals.len() as u32;
+            let sites_pfx = sites.len() as u32;
+            let infos_pfx = infos.len() as u32;
+            consts.extend(u.constants().iter().cloned());
+            locals.extend(u.locals().iter().cloned());
+            sites.extend(u.sites.iter().map(|s| s.text));
+            lines.extend(u.sites.iter().map(|s| s.line));
+            for ii in 0..u.foreach_info_len() {
+                if let Some(fi) = u.foreach_info(ii) {
+                    infos.push(fi.clone());
+                }
+            }
+            fails.extend(l2.fails.iter().cloned());
+            offsets.push(RemapOff {
+                consts_len: u.constants().len() as u32,
+                consts_pfx,
+                locals_pfx,
+                total_consts: 0, // 第二遍回填
+                sites_pfx,
+                infos_pfx,
+            });
+            remaps[mi] = Some(offsets[mi]);
+            let _ = mi;
+        }
+        let total_consts = consts.len() as u32;
+        for o in &mut offsets {
+            o.total_consts = total_consts;
+        }
+        for (mi, o) in offsets.iter().enumerate() {
+            remaps[mi] = Some(*o);
+        }
+        // 直连词追加：每条边首词（统一池尾；帧装饰 const_name 词源）。
+        // 统一池共享——词在任何成员会话语境下解析一致（同一份 consts
+        // 表）；wrapper slot 参数 = 词柄 + DIRECT_WORD_BASE（与宿主
+        // 表槽 0..127 数值域分离）。
+        let mut word_idx: rustc_hash::FxHashMap<String, u32> = rustc_hash::FxHashMap::default();
+        for es in edges.iter_mut() {
+            for (_, _, word, handle) in es.iter_mut() {
+                let idx = *word_idx.entry(word.clone()).or_insert_with(|| {
+                    let i = consts.len() as u32;
+                    consts.push(word.clone());
+                    i
+                });
+                *handle = crate::abi::const_handle(idx) as i32 + assemble::DIRECT_WORD_BASE;
+            }
+        }
+        unified = Some(BundleUnified {
+            consts,
+            locals,
+            sites,
+            lines,
+            source: Rc::clone(&lowered_members[0].1.source),
+            infos,
+            fails,
+        });
+    }
+    if !unified_on {
+        // 遗留自边编码：slot 参数 = 成员 id（cur_proc 旧语义；帧词
+        // 不可用——< DIRECT_WORD_BASE 被 proc_exit_frame 忽略）。
+        for (mi, es) in edges.iter_mut().enumerate() {
+            for e in es.iter_mut() {
+                if e.1 == mi {
+                    e.3 = mi as i32;
+                }
+            }
+        }
+    }
+
     // 4. Build TypeSection: standard ABI v2 types (0..23) + bundle dispatch types:
     //    - TY_MOD_ENTRY (24): (i32) -> (i32)
     //    - TY_MOD_FAST  (25): (i32, i32, i32, i32) -> (i64, i32)
@@ -254,7 +524,8 @@ pub fn compile_bundle(
         let run_idx = next_func_idx;
         next_func_idx += 1;
         let fast_impl_idx = next_func_idx;
-        // 顶层单元无注册名语境（App 顶层 / script），无自递归直连站点。
+        // 顶层单元无注册名语境（App 顶层 / script），无直连站点；
+        // 顶层保持原表（独立 SessionTemplate，见 compile_and_run_app）。
         let emitted = assemble::emit_unit_bodies(
             &l3,
             &l2,
@@ -262,8 +533,8 @@ pub fn compile_bundle(
             cfg,
             fast_impl_idx,
             cur_site_global,
-            &[],
-            0,
+            &assemble::DirectSpec::default(),
+            None,
         );
         funcs.function(ty::RUN);
         code_section.function(&emitted.run_body);
@@ -298,11 +569,16 @@ pub fn compile_bundle(
     // DynCall 站点（自递归；与运行期 dispatch 按名解析同判据），再逐成员
     // 发射。fast-eligible 成员才启用（fast 体槽读为 PARAMS 直取，纯参
     // 读形状下宿主名字柄解析不被触发）。
-    let mut layout: Vec<(u32, u32, u32, Vec<u32>)> = Vec::with_capacity(lowered_members.len());
+    // 索引预分配 + 直连边→发射参数装配（DirectSpec）。直连 `call
+    // <wrapper>` 需要在发射调用方 fast 体**之前**知道被调方 wrapper 的
+    // 函数段下标——先按确定性顺序分配全部索引，再逐成员发射。
+    // fast-eligible 成员才启用。
+    let mut layout: Vec<(u32, u32, u32, assemble::DirectSpec)> =
+        Vec::with_capacity(lowered_members.len());
     {
         let mut next = next_func_idx;
-        for (m_name, unfused, _l2, l3, fast_ok) in &lowered_members {
-            let run_idx = next;
+        let mut wrap_of: Vec<u32> = vec![0; lowered_members.len()];
+        for (mi, (_m_name, _unfused, _l2, _l3, fast_ok)) in lowered_members.iter().enumerate() {
             next += 1;
             let impl_idx = next;
             let mut wrap_idx = 0u32;
@@ -310,34 +586,46 @@ pub fn compile_bundle(
                 next += 2;
                 wrap_idx = impl_idx + 1;
             }
-            let bare = m_name.trim_start_matches("::");
-            let self_sites: Vec<u32> = if *fast_ok {
-                let mut sites = Vec::new();
-                assemble::walk(l3, &mut |n| {
-                    if let crate::ir::L3::Instr(crate::ir::Instr::CallSite { site, .. }) = n {
-                        let t = unfused
-                            .sites
-                            .get(*site as usize)
-                            .map(|sp| sp.text.slice(&unfused.source))
-                            .unwrap_or("");
-                        let first = t.trim_start().split_whitespace().next().unwrap_or("");
-                        if first.trim_start_matches("::") == bare {
-                            sites.push(*site);
-                        }
+            wrap_of[mi] = wrap_idx;
+        }
+        let mut next2 = next_func_idx;
+        for (mi, (_m_name, _unfused, _l2, _l3, fast_ok)) in lowered_members.iter().enumerate() {
+            let run_idx = next2;
+            next2 += 1;
+            let impl_idx = next2;
+            if *fast_ok {
+                next2 += 2;
+            }
+            let mut spec = assemble::DirectSpec::default();
+            if *fast_ok {
+                for (site, tj, _word, slot_arg) in &edges[mi] {
+                    if *tj == mi {
+                        // 自边：wrapper 下标发射期补全（fast_impl+1），
+                        // argc = 本单元 np+1。
+                        spec.self_sites.insert(*site, *slot_arg);
+                    } else if let Some(tnp) = np_of[*tj] {
+                        // 跨边：目标 wrapper 下标 + 静态 argc 门（不匹配
+                        // 交宿主分派给 wrong#args 规范错误）。
+                        spec.cross.insert(
+                            *site,
+                            assemble::DirectEdge {
+                                wrap_idx: wrap_of[*tj],
+                                slot_arg: *slot_arg,
+                                argc: tnp as u32 + 1,
+                            },
+                        );
                     }
-                });
-                sites
-            } else {
-                Vec::new()
-            };
-            layout.push((run_idx, impl_idx, wrap_idx, self_sites));
+                }
+            }
+            layout.push((run_idx, impl_idx, wrap_of[mi], spec));
         }
         next_func_idx = next;
     }
 
     for (idx, (m_name, unfused, l2, l3, _fast_ok)) in lowered_members.into_iter().enumerate() {
         let id = idx as u32;
-        let (run_idx, fast_impl_idx, wrap_idx, self_sites) = layout[idx].clone();
+        let (run_idx, fast_impl_idx, _wrap_idx, direct_spec) = layout[idx].clone();
+        let direct_edges = (direct_spec.self_sites.len() + direct_spec.cross.len()) as u32;
         let emitted = assemble::emit_unit_bodies(
             &l3,
             &l2,
@@ -345,8 +633,8 @@ pub fn compile_bundle(
             cfg,
             fast_impl_idx,
             cur_site_global,
-            &self_sites,
-            id as i32,
+            &direct_spec,
+            remaps[idx],
         );
 
         funcs.function(ty::RUN);
@@ -373,7 +661,8 @@ pub fn compile_bundle(
         let (export_fast, fast_meta) = if let Some((fb, fw, meta)) = emitted.fast {
             // wrap/impl/run 三连下标来自 layout 预分配（next_func_idx 已含
             // 全部成员位——循环内不得再递增，否则导出下标越界）。
-            debug_assert_eq!(wrap_idx, fast_impl_idx + 1);
+            debug_assert_eq!(_wrap_idx, fast_impl_idx + 1);
+            let wrap_idx = _wrap_idx;
             funcs.function(ty::PROC_IMPL);
             funcs.function(ty::PROC_MAIN);
             code_section.function(&fb);
@@ -420,6 +709,8 @@ pub fn compile_bundle(
             l3,
             features,
             cost,
+            remap: remaps[idx],
+            direct_edges,
         });
     }
 
@@ -526,6 +817,7 @@ pub fn compile_bundle(
         top: top_out,
         entries,
         skipped,
+        unified,
         manifest,
     })
 }
@@ -675,6 +967,39 @@ mod tests {
     }
 
     #[test]
+    fn probe_self_recursion_with_slot_writes_eligibility() {
+        std::env::set_var("JIT_FT", "1");
+        // 形状盘点：自递归 × 槽写 × fast 闸。eval_script（命令替换在
+        // set 词位/未知命令）会把体打成经典层——直连覆盖需要真正的
+        // fast 形状。
+        let shapes: &[(&str, &str)] = &[
+            // rsum 实测形状：eval_script 拒绝（经典层）。
+            ("set_call", "if {$n <= 0} { return 0 }; set r [sr [expr {$n - 1}]]; return [expr {$n + $r}]"),
+            // 语句位自调 + 简单变量实参（sum_sq 的 CallSite 形状）。
+            ("stmt_call", "if {$n <= 0} { return 0 }; set m [expr {$n - 1}]; sr $m; return 1"),
+            // set + 简单变量实参的自调（sum_sq 同构、自指）。
+            ("set_call_var", "if {$n <= 0} { return 0 }; set v [sr $n]; return $v"),
+            // 尾递归累加器（纯参读——无槽写对照组）。
+            ("tail_acc", "if {$n < 2} { return $n }; sr [expr {$n - 1}] [expr {$n + $n}]"),
+            // 可运行的直连自递归×槽写形状（dsr(n) = Σn；set + var 实参
+            // 自调——test-jit 4d 用）。
+            ("dsr", "if {$n <= 0} { return 0 }; set m [expr {$n - 1}]; set v [dsr $m]; return [expr {$n + $v}]"),
+        ];
+        for (label, body) in shapes {
+            let bc = proc_bc(&["n"], body);
+            match compile_fn("sr", &bc, &EmitConfig::default()) {
+                Ok(b) => eprintln!(
+                    "{label}: fast={} unified={} edges={}",
+                    b.entries[0].fast.is_some(),
+                    b.unified.is_some(),
+                    b.entries[0].direct_edges,
+                ),
+                Err(e) => eprintln!("{label}: rejected {e:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn compile_fn_produces_valid_wasm_with_manifest() {
         let bc = proc_bc(
             &["n"],
@@ -732,5 +1057,22 @@ mod tests {
         assert!(b.manifest.contains("unit=app"));
         let engine = wasmi::Engine::default();
         wasmi::Module::new(&engine, &b.bytes).expect("wasmi validates app wasm");
+    }
+
+    #[test]
+    fn compile_app_zero_members_validates() {
+        // 纯顶层 App（无成员 proc）：直连检测步的 name_keys/same_source
+        // 对空成员表曾索引越界 panic（demo_app 实测）——零成员回归钉。
+        let top_src = "set acc 0; for {set i 1} {$i <= 4} {incr i} { incr acc $i }";
+        let top_unit = ScriptUnit::parse(top_src).expect("parse top");
+        let top_bc = Compiler::compile_unit(Rc::clone(&top_unit.source), &top_unit.commands, false);
+        let b = compile_app("solo_app", &top_bc, &[], &EmitConfig::default())
+            .expect("compile zero-member app");
+        assert_eq!(b.kind, UnitKind::App);
+        assert!(b.has_top_run);
+        assert!(b.entries.is_empty());
+        assert!(b.unified.is_none(), "无成员即无直连边 → 无统一表");
+        let engine = wasmi::Engine::default();
+        wasmi::Module::new(&engine, &b.bytes).expect("wasmi validates zero-member app wasm");
     }
 }

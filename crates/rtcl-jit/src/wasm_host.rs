@@ -245,9 +245,14 @@ struct CompiledBinding {
     /// Immutable per-binding session prelude (const arena preseed, name/
     /// fail/site tables, foreach shapes) — built once at bind time, reused
     /// by every Wasm call (previous design re-derived all of it per call).
+    /// bundle 统一表开启时 = 全体成员共享同一份（RemapOff 口径一致）。
     tpl: Rc<crate::wasm_abi::SessionTemplate>,
     /// >0 = fast-eligible（proc_main wrapper 在席）；值 = 精确形参数。
     fast_nparams: u32,
+    /// 本单元形参名（unfused.locals()[0..nparams]）——marshal_fast_argv
+    /// 按帧读形参用。统一表下 tpl.local_names 是合并表（首段不再对应
+    /// 本单元形参），必须逐单元保存。
+    param_names: Rc<Vec<String>>,
 }
 
 struct FnRecord {
@@ -278,6 +283,8 @@ struct StdlibEntry {
 #[derive(Default)]
 struct StdlibAot {
     slot: usize,
+    /// 快照 bundle 的共享模板（统一表口径；全体成员同一份）。
+    tpl: Option<Rc<crate::wasm_abi::SessionTemplate>>,
     by_name: std::collections::HashMap<String, StdlibEntry>,
 }
 
@@ -559,6 +566,24 @@ fn teardown_interp(interp: *mut Interp) {
     });
 }
 
+/// bundle 统一表 → 共享 SessionTemplate（跨成员直连；None = 未统一）。
+fn bundle_shared_tpl(
+    b: &bundle::WasmBundle,
+) -> Option<Rc<crate::wasm_abi::SessionTemplate>> {
+    b.unified
+        .as_ref()
+        .map(|u| Rc::new(crate::wasm_abi::SessionTemplate::from_unified(u, abi::REFUEL_CHUNK)))
+}
+
+/// entry 的 exit-drain 键表：统一表开启时经 RemapOff 映到统一池（与
+/// 发射端 name_handle 同口径）；否则原池相对索引。
+fn entry_l2_consts(entry: &bundle::CompiledEntry) -> Rc<Vec<u32>> {
+    match entry.remap {
+        Some(o) => Rc::new(entry.l2.vars.iter().map(|v| o.map_const(v.const_idx)).collect()),
+        None => Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect()),
+    }
+}
+
 fn emit_config_for_wasm_host() -> EmitConfig {
     EmitConfig {
         mem_base: wasm_abi::jit_mem_base(),
@@ -599,6 +624,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             entry_idx: i32,
             tpl: Rc<crate::wasm_abi::SessionTemplate>,
             nparams: u32,
+            param_names: Rc<Vec<String>>,
         },
         TryCompileThenMaybeRun {
             proc_name: Option<String>,
@@ -638,6 +664,16 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
 
         let mode = rt.mode;
         let oracle = rt.oracle;
+        // 深度镜像降档（在 rec 借用前读）：直连深度闸之上的嵌套层路由
+        // interp——JS 边界每层 2 次往返的交替会打穿宿主 nested-eval 守卫
+        //（rsum 150+ 实证）；一次降档后其余层纯 interp。
+        #[allow(unsafe_code)]
+        let fast_depth: i32 = unsafe {
+            core::ptr::read_unaligned(
+                (crate::wasm_abi::jit_mem_base() + abi::cache::FAST_DEPTH_MIRROR) as *const i32,
+            )
+        };
+        let depth_route_interp = fast_depth >= crate::pass::assemble::DIRECT_DEPTH_LIMIT;
         let rec = rt.fns.get_mut(&key).unwrap();
         if rec.rejected {
             rec.profile.record_interp();
@@ -655,6 +691,17 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             };
         }
 
+        // 深度镜像降档（rec 借用内判定、返回在 rt.slots 触碰前）：直连
+        // 深度闸之上的嵌套层路由 interp——JS 边界每层 2 次往返的交替会
+        // 打穿宿主 nested-eval 守卫（rsum 150+ 实证）；一次降档后其余
+        // 层纯 interp（interp 递归上限照常给规范错误）。
+        let fast_binding = rec.binding.as_ref().map(|b| b.fast_nparams > 0).unwrap_or(false);
+        if depth_route_interp && fast_binding {
+            rec.profile.record_interp();
+            rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
+            return Action::RunInterp;
+        }
+
         match est.recommended_tier {
             ExecTier::CallWasm => {
                 if let Some(b) = &rec.binding {
@@ -662,6 +709,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                     let entry_idx = b.entry_idx;
                     let tpl = Rc::clone(&b.tpl);
                     let l2_consts = Rc::clone(&b.l2_consts);
+                    let param_names = Rc::clone(&b.param_names);
                     let fast = b.fast_nparams;
                     rt.slots[slot].ref_bit = true;
                     if fast > 0 {
@@ -670,6 +718,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                             entry_idx,
                             tpl,
                             nparams: fast,
+                            param_names,
                         }
                     } else {
                         Action::RunWasm {
@@ -707,7 +756,8 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             entry_idx,
             tpl,
             nparams,
-        } => (slot, entry_idx, tpl, None, Some((entry_idx, nparams))),
+            param_names,
+        } => (slot, entry_idx, tpl, None, Some((entry_idx, nparams, param_names))),
         Action::TryCompileThenMaybeRun { proc_name, ns } => {
             // Build the shared prelude (stdlib) snapshot on the first compile
             // trigger — no-op when already built, host unavailable, or
@@ -760,33 +810,39 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                     rec.features.fast_eligible = entry.fast.is_some();
                                     let unfused_rc =
                                         Rc::new(entry.unfused.clone());
-                                    let tpl = Rc::new(
-                                        crate::wasm_abi::SessionTemplate::new(
+                                    // 统一表（直连词柄）优先；回落 per-entry 原表。
+                                    let tpl = bundle_shared_tpl(&b).unwrap_or_else(|| {
+                                        Rc::new(crate::wasm_abi::SessionTemplate::new(
                                             &unfused_rc,
                                             Rc::new(entry.l2.fails.clone()),
                                             abi::REFUEL_CHUNK,
-                                        ),
-                                    );
+                                        ))
+                                    });
+                                    let np = entry
+                                        .fast
+                                        .as_ref()
+                                        .map(|m| m.nparams as u32)
+                                        .unwrap_or(0);
+                                    let param_names: Rc<Vec<String>> = if np > 0 {
+                                        Rc::new(unfused_rc
+                                            .locals()
+                                            .iter()
+                                            .take(np as usize)
+                                            .cloned()
+                                            .collect())
+                                    } else {
+                                        Rc::new(Vec::new())
+                                    };
                                     rec.binding = Some(CompiledBinding {
                                         slot,
                                         entry_idx: entry.id as i32,
                                         unit_kind: UnitKind::Fn,
                                         unfused: unfused_rc,
                                         fails: Rc::new(entry.l2.fails.clone()),
-                                        l2_consts: Rc::new(
-                                            entry
-                                                .l2
-                                                .vars
-                                                .iter()
-                                                .map(|v| v.const_idx)
-                                                .collect(),
-                                        ),
+                                        l2_consts: entry_l2_consts(&entry),
                                         tpl,
-                                        fast_nparams: entry
-                                            .fast
-                                            .as_ref()
-                                            .map(|m| m.nparams as u32)
-                                            .unwrap_or(0),
+                                        fast_nparams: np,
+                                        param_names,
                                     });
                                 }
                                 Ok::<(), String>(())
@@ -828,6 +884,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                         let entry_idx = b.entry_idx;
                         let tpl = Rc::clone(&b.tpl);
                         let l2_consts = Rc::clone(&b.l2_consts);
+                        let param_names = Rc::clone(&b.param_names);
                         let nparams = b.fast_nparams;
                         rt.slots[slot].ref_bit = true;
                         return Some((
@@ -835,7 +892,11 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                             entry_idx,
                             tpl,
                             if nparams > 0 { None } else { Some(l2_consts) },
-                            if nparams > 0 { Some((entry_idx, nparams)) } else { None },
+                            if nparams > 0 {
+                                Some((entry_idx, nparams, param_names))
+                            } else {
+                                None
+                            },
                         ));
                     }
                 }
@@ -857,8 +918,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
     let session = WasmSession::new(interp as *mut Interp, Rc::clone(&tpl));
     let mut guard = SessionGuard::push(session);
     let (rc, outcome);
-    if let Some((fast_entry, nparams)) = fast {
-        let param_names = tpl.local_names.clone();
+    if let Some((fast_entry, nparams, param_names)) = fast {
         if let Err(e) = guard.marshal_fast_argv(&param_names, nparams) {
             let _ = guard.finish();
             RUNTIME.with(|rt_cell| {
@@ -886,7 +946,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
         // Classic-tier exit drain: write dirty var-cache slots back to the
         // interp while the session arena is still alive.
         if let Some(l2c) = &l2_consts {
-            guard.drain_var_cache(&l2_consts.expect("classic l2_consts"));
+            guard.drain_var_cache(l2c);
         }
         outcome = guard.finish();
     }
@@ -967,7 +1027,7 @@ pub fn compile_fn_in_interp(interp: &mut Interp, name: &str) -> Result<CompileSu
             let (s, tidx) = rt.install_bundle(&b, vec![key], false)?;
             let u = Rc::new(entry.unfused.clone());
             let f = Rc::new(entry.l2.fails.clone());
-            let c = Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>());
+            let c = entry_l2_consts(&entry);
             bind_compiled_entry(
                 &mut rt,
                 key,
@@ -981,6 +1041,7 @@ pub fn compile_fn_in_interp(interp: &mut Interp, name: &str) -> Result<CompileSu
                 entry.features,
                 interp as *mut Interp as usize,
                 entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0),
+                bundle_shared_tpl(&b),
             );
             Ok::<_, String>((Some(s), Some(tidx)))
         } else {
@@ -1043,13 +1104,16 @@ pub fn compile_module_in_interp(
         if rt.available() {
             let (s, tidx) = rt.install_bundle(&b, owners, false)?;
             let owner = interp as *mut Interp as usize;
+            // 统一表：全体成员共享同一份模板 Rc（跨成员直连的名字柄
+            // /站点/info 一致性前提）。
+            let shared_tpl = bundle_shared_tpl(&b);
             for entry in b.entries {
                 if let Some(bc) = code_by_name.get(entry.name.as_str()) {
                     let key = (Rc::as_ptr(bc) as usize, bc.epoch, bc.serial);
                     let ename = entry.name.clone();
                     let u = Rc::new(entry.unfused.clone());
                     let f = Rc::new(entry.l2.fails.clone());
-                    let c = Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>());
+                    let c = entry_l2_consts(&entry);
                     bind_compiled_entry(
                         &mut rt,
                         key,
@@ -1063,6 +1127,7 @@ pub fn compile_module_in_interp(
                         entry.features,
                         owner,
                         entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0),
+                        shared_tpl.clone(),
                     );
                 }
             }
@@ -1215,7 +1280,6 @@ pub fn cost_report_for_proc(interp: &mut Interp, name: &str) -> Result<String, S
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn bind_compiled_entry(
     rt: &mut WasmJitRuntime,
     key: BcKey,
@@ -1229,7 +1293,19 @@ fn bind_compiled_entry(
     features: FnFeatures,
     owner_interp: usize,
     fast_nparams: u32,
+    tpl_override: Option<Rc<crate::wasm_abi::SessionTemplate>>,
 ) {
+    let param_names: Rc<Vec<String>> = if fast_nparams > 0 {
+        let v = unfused
+            .locals()
+            .iter()
+            .take(fast_nparams as usize)
+            .cloned()
+            .collect();
+        Rc::new(v)
+    } else {
+        Rc::new(Vec::new())
+    };
     let binding = CompiledBinding {
         slot,
         entry_idx,
@@ -1237,8 +1313,15 @@ fn bind_compiled_entry(
         unfused: Rc::clone(&unfused),
         fails: Rc::clone(&fails),
         l2_consts,
-        tpl: Rc::new(crate::wasm_abi::SessionTemplate::new(&unfused, fails, abi::REFUEL_CHUNK)),
+        tpl: tpl_override.unwrap_or_else(|| {
+            Rc::new(crate::wasm_abi::SessionTemplate::new(
+                &unfused,
+                fails,
+                abi::REFUEL_CHUNK,
+            ))
+        }),
         fast_nparams,
+        param_names,
     };
     let ns = namespace_of(name);
     if let Some(rec) = rt.fns.get_mut(&key) {
@@ -1300,8 +1383,10 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
             });
             match install {
                 Ok((slot, _table_idx)) => {
+                    let shared_tpl = bundle_shared_tpl(&b);
                     let mut aot = StdlibAot {
                         slot,
+                        tpl: shared_tpl.clone(),
                         by_name: std::collections::HashMap::new(),
                     };
                     let owner = interp as *mut Interp as usize;
@@ -1310,9 +1395,7 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                         if let Some(code) = interp.jit_proc_code(&entry.name) {
                             let key: BcKey =
                                 (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
-                            let l2_consts: Rc<Vec<u32>> = Rc::new(
-                                entry.l2.vars.iter().map(|v| v.const_idx).collect(),
-                            );
+                            let l2_consts = entry_l2_consts(&entry);
                             let fails_rc = Rc::new(entry.l2.fails.clone());
                             let unfused_rc = Rc::new(entry.unfused.clone());
                             let mut features = entry.features;
@@ -1333,6 +1416,7 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                                     features,
                                     owner,
                                     entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0),
+                                    shared_tpl.clone(),
                                 );
                             });
                             aot.by_name.insert(
@@ -1409,6 +1493,7 @@ fn stdlib_try_bind(interp: &Interp, code: &Rc<ByteCode>, key: BcKey, name: Optio
             return false;
         }
         rt.slots[slot].ref_bit = true;
+        let tpl = STD_LIB.with(|st| st.borrow().as_ref().and_then(|a| a.tpl.clone()));
         bind_compiled_entry(
             &mut rt,
             key,
@@ -1422,6 +1507,7 @@ fn stdlib_try_bind(interp: &Interp, code: &Rc<ByteCode>, key: BcKey, name: Optio
             features,
             owner,
             0,
+            tpl,
         );
         true
     })

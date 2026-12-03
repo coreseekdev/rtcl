@@ -211,13 +211,26 @@
   同 ByteCode ⇒ 常量池/名字柄/fail 表逐位一致，嵌套 wrapper 协议即
   递归机制；fast_depth ≥ 150 深度闸回落 resolve_proc（宿主递归限制
   给规范错误，防 wasm 栈 trap）。
-- [ ] **Module 内互调直连——跨成员（需统一常量池，大）**：经典体名字
-  柄按各自常量池编码是阻塞点。方案：bundle 时合并全部成员常量为
-  **单一池**，各成员发射用重映射索引、各 SessionTemplate.consts 指向
-  统一池——名字柄跨成员一致后会话单栈解析即正确。需 remap pass +
-  SessionTemplate 构建改造。另需宿主字节级 errorInfo 帧对拍
-  （judge oracle）背书后才可翻默认。
-- [ ] **module_fast_entry 接线（ABI 扩展，中）**：fast-eligible 捆绑
+- [x] **Module 内互调直连——跨成员（2026-12-03 落地）**：bundle 期合并
+  全部成员常量/locals/站点/info 为**单一池**（BundleUnified），各成员
+  发射经 RemapOff 重映射（名字柄/PushConst 句柄/站点/info 下标，发射
+  点重映射），全体成员共享一份 SessionTemplate——名字柄跨成员一致后
+  会话单栈解析正确。直连臂：epoch 门 + 深度闸（DIRECT_DEPTH_LIMIT
+  =150）+ 静态 argc 门（≠目标 np+1 交宿主分派给 wrong#args）→
+  `call <被调 wrapper>`；slot 参数携带调用词句柄 +DIRECT_WORD_BASE(128)
+  编码（宿主表槽 0..127 数值域分离），cur_proc ≥128 = 无 interp 帧的
+  直连单元 → flush/resync/出口落盘门跳过（嵌套帧槽私有，修掉直连
+  落地版嵌套 flush 落最外层帧的潜在错误）。安全门：跨成员要求同源
+  （合并站点表切同一 source）+ 同 ns + 双端无 foreach + 调用方无
+  EvalScript/namespace·eval·uplevel·interp 站点；RTCL_JIT_NO_CROSS_
+  DIRECT=1 关跨边（自边保留，源不一致退遗留编码）。实测 V8：combo/
+  sum_sq 跨成员（fastCalls≥1 直连生效）+ 槽写全绿。**残余（方案 C
+  主线解决）**：errorInfo 帧行号字节级对拍未做（帧计数已对齐——
+  abi_proc_exit_frame 补 (procedure "词") 帧）；自引用 set-值位调用
+  `[self [expr …]]` 实况落 eval_script（编译期自引用不可见）→ 经典
+  层；abi_set_var/foreach bind/drain 的 trace 回调借用仍单段（罕见
+  路径）。
+- [x] **module_fast_entry 接线（2026-12-03 落地，770644e/c2d0ea2）**：fast-eligible 捆绑
   成员从解释器 hook 改走 fast 入口。障碍：guest 函数表元素类型
   `(i32)->i32`，fast 分派器 `(i32,i32,i32,i32)->(i64,i32)` 进不了表；
   JS trampoline 也回不了多值。方案（mailbox 模式）：宿主 instantiate
@@ -239,13 +252,44 @@
   wasm-host 共享缓冲 128KB 在 depth≈480 处越界（interp 递归上限
   1000）——需扩缓冲（192KB：depth≤990）+ 宿主侧深度上限协同
   （两处 ABI 面改动），或 guest wrapper 加深度闸回落。
-- [ ] **侧模块共享线性内存零拷贝（大）**：spencermod 等侧模块改
+- [ ] **方案 C：ABI v3 显式帧句柄 + handler-table（大，2026-12-03 立项，
+  用户拍板直上）**：现行架构的复杂度全部源自**隐式上下文**（会话栈
+  with_top 栈顶即真相 / cur_proc 单寄存器多路复用 / thread_local 借用
+  跨 interp 工作）。v3 两条主线：
+  (a) **显式帧身份**：guest jit 运行时维护共享内存帧表（frame_h 索引
+      → {interp 指针, 单元语境, arena, 槽区, 深度}），wrapper 进出做
+      frame_enter/frame_leave，全部 rtcl_jit_* handler 按当前 frame_h
+      解析——统一池/RemapOff/四道安全门/flush·resync 运行期门/
+      DIRECT_WORD_BASE 编码/深度镜像**整体退役**；跨源跨 ns bundle
+      直连解锁；深度 = 帧表长度（route-down 读帧表，天然统一 interp
+      + wasm 计数）；errorInfo 帧词由帧记录直出。无 ABI 兼容包袱
+      （无外部用户）。
+  (b) **handler-table**：25 个 rtcl_jit_* 由 import 改为 funs 表
+      call_indirect（宿主 attach 时把 guest 导出注入 funs[0..24]）——
+      宿主交互**零 JS 跳**，经典层嵌套分派每层一次 JS 往返的放大消除
+      （V8 nested-eval 守卫 ~140 层天花板随之解除）。
+  附带：平台递归预算实测（2026-12-03）——V8 wasm-bindgen 轨 wasm 栈
+  ≈140 帧（纯 interp lin ≥150 即 "too many nested evaluations"，
+  与 JIT 无关的平台上限；rtcl interp 递归上限 1000 在此平台为名义值）
+  ——v3 帧表统一计数后，深递归应给 Tcl 规范 "too many nested calls"
+  错误而非引擎异常。jit-host.mjs memory.buffer 过期视图嫌疑**证伪**
+  （所有访问均重取 #memory.buffer，无缓存视图）。
+  **v1 镜像降档的教训（帧表要替掉的机制）**：fast_depth 镜像字必须
+  在 wrapper **所有** depth-- 出口回写（主出口/深度闸/fuel 错误/
+  flush 错误四处）——漏一处则错误或深递归后镜像滞留高值，exec 钩子
+  把后续 RunFast **永久**钉在 interp（lin 160 后 bench 0.79× 实证，
+  全出口回写后修复）。环境态同步写/读配平问题在 v3 帧表（结构化
+  push/pop）下天然消失。
+  前置收口已完成：经典嵌套分派借用冲突（abi_call/eval_script/
+  eval_expr/call_argv/resolve_proc 改三段 detached 协议——短借用取
+  会话数据 → 释放 → 无借用 eval → 重借用 tag）。
   `--import-memory` + 五函数数值 C ABI（MODULARIZATION §3.1 模式），
   dynmod 分派走共享内存 (ptr,len) 直传免 JS 串中转；涉及侧模块
   工具链重建。
-- [ ] **stdlib 构建期 AOT（可选，低）**：towasm --unit module 产物
-  include_bytes!（指纹绑定 + pinned 槽协议直接复用）；收益=省每次
-  启动 ~1.5ms 运行期编译。
+- [ ] **stdlib 构建期 AOT（可选，低；范围随方案 C 再评估）**：towasm
+  --unit module 产物 include_bytes!（指纹绑定 + pinned 槽协议直接复
+  用）；收益=省每次启动 ~1.5ms 运行期编译（主体为宿主侧编译，guest
+  发射仅一小部分；宿主侧 module 缓存按字节哈希可另行叠加）。
 - [x] **wasm data 段盘点（2026-12-03 完成）**：剥注释实测已省
   38KB（74KB→36KB，master build.rs 生效中），剩余 36KB 为不可约
   代码文本；data[0] 其余为其他静态串（命令帮助/错误文本），无可
@@ -255,7 +299,7 @@
   rtcl-jit 已 0；vm 425 disallowed_types（Rc<ByteCode> 等核心共享
   模型）+ wasm 宏 2 例为可见存量；按 baseline 棘轮分批收编或
   维持 report。
-- [ ] **WASI fast 路由排查（中，2026-12-03 发现）**：WASI 侧 binding
+- [x] **WASI fast 路由排查（2026-12-03 完成，c2d0ea2）**：WASI 侧 binding
   已建（cost: compiled=1 tier=wasm）但 exec 未走 wasm（wasm_calls=0、
   全部 interp；bench 1.04×）。V8 同代码 fast/classic 均正常
   （44/44 + 10.31×）——WASI 特有：bridge_fast_invoke 注册链

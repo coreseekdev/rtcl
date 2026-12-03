@@ -187,6 +187,19 @@ async function main() {
         "WASI stdlib proc correct via fingerprint binding",
     );
 
+    // 3b. 直连深度闸 + 镜像降档端到端：lin(n)=n 线性深度自递归
+    //     （expr 内位自调 = fast 直连形状）。直连闸
+    //    （DIRECT_DEPTH_LIMIT=150）trips 后镜像降档一次，其余层纯
+    //     interp。深度口径 = 平台 wasm 栈预算（Node/V8 ≈150-200 层
+    //     总量，纯 interp 同限——详见 TODO 方案 C 帧表统一计数）：
+    //     lin 160 恰跨闸（150 直连帧 + interp 续链），500 层超平台
+    //     预算不设断言。
+    jit.evalTcl(`proc lin {n} { if {$n <= 0} { return 0 }; expr {1 + [lin [expr {$n - 1}]]} }`);
+    for (let k = 0; k < 4; k++) jit.evalTcl("lin 10");
+    jit.evalTcl("::rtcl::jit compile fn lin");
+    assertEq(jit.evalTcl("lin 100"), "100", "direct chain: lin 100 == 100");
+    assertEq(jit.evalTcl("lin 160"), "160", "depth gate + route-down: lin 160 == 160");
+
     // 4. A/B benchmark: Wasm-hosted interpreter vs direct-table Wasm-in-Wasm.
     jit.evalTcl(`
         proc bench_pure_int {n} {

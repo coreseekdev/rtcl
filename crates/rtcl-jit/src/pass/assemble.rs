@@ -8,7 +8,8 @@
 //! `max_depth+3 .. +bregs = 布尔寄存器(i32)`、最后一枚 = FAIL kind(i32)。
 
 use crate::abi::{self, cache, code, import, ty, BinOp};
-use crate::ir::{CmpOp, Instr, L2, L3};
+use crate::ir::{
+    ConstWhat,CmpOp, Instr, L2, L3};
 use crate::pass::EmitConfig;
 use rtcl_ir::bytecode::ByteCode;
 use wasm_encoder::{
@@ -51,6 +52,9 @@ struct Env<'a> {
     /// 共享线性内存偏移基址（独立模块=0；Wasm-in-Wasm 共享宿主线性内存时
     /// 指向宿主静态 JIT 缓冲区，零指令代价经 MemArg.offset 偏置）。
     mem_base: u32,
+    /// 统一表重映射偏移（bundle 跨成员直连开启时 Some——名字句柄、
+    /// PushConst 句柄、站点/info 下标在发射点重映射到统一池）。
+    remap: Option<crate::ir::RemapOff>,
 }
 
 struct FastCtx {
@@ -89,13 +93,46 @@ struct FastCtx {
     res_reg: std::cell::Cell<Option<u32>>,
     /// 编译期 tier1 epoch（CallSite 槽缓存失效基准）。
     epoch: u64,
-    /// 自递归直连状态。Some 时，集合内的 CallSite 发射直接
-    /// `call <本单元 proc_main wrapper>`（取代 epoch/槽缓存
-    /// call_indirect + resolve_proc 序列）——被调方与调用方是**同一份
-    /// ByteCode**，常量池/名字柄/fail 表逐位一致，嵌套 wrapper 协议
-    /// （depth++、PARAMS 切片、fuel、flush）即递归机制本身。
-    /// `(wrap_fn_idx, slot_id, sites)`。
-    self_call: Option<(u32, i32, rustc_hash::FxHashSet<u32>)>,
+    /// 直连站点表（自递归 + 跨成员，bundle 布局期判定）：site → 目标
+    /// wrapper 直呼参数。取代旧 self_call 集合——跨成员直连要求统一
+    /// 常量池（RemapOff）后名字柄/站点跨成员一致，会话单栈解析即正确。
+    direct: rustc_hash::FxHashMap<u32, DirectEdge>,
+}
+
+/// 一条直连边（CallSite → 目标成员 wrapper）的发射参数。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DirectEdge {
+    /// 目标 proc_main wrapper 的函数段下标（自边 = 本单元 wrap，跨边 =
+    /// 被调成员 wrap）。
+    pub wrap_idx: u32,
+    /// wrapper 的 slot 参数实值：统一表开启时 = 调用词句柄 +
+    /// DIRECT_WORD_BASE（失败帧 (procedure "词") 的词源）；遗留自边
+    /// （无统一表）= 成员 id（旧编码，无帧词）。
+    pub slot_arg: i32,
+    /// 静态 argc 期望值（目标 nparams + 1）——不符则不走直连
+    /// （wrong#args 语义交宿主分派给规范错误）。
+    pub argc: u32,
+}
+
+/// 直连 wrapper 的 slot 参数编码基址：`word_h + DIRECT_WORD_BASE`（宿主
+/// 分派恒传表槽 0..127，直连词柄 ≥6 → ≥134，`cur_proc` 数值域分离）。
+/// `cur_proc >= DIRECT_WORD_BASE` ⇒ 当前 fast 帧是直连进入的**无 interp
+/// 帧**单元：flush/resync 对 interp 的名字读写会落到最外层帧——跳过。
+pub(crate) const DIRECT_WORD_BASE: i32 = 128;
+
+/// 直连深度闸（CallSite 直连臂 + exec 钩子镜像降档共用）：超过后不再
+/// 嵌套 wasm 帧——调用方回落宿主分派、钩子把更深层路由 interp。
+pub(crate) const DIRECT_DEPTH_LIMIT: i32 = 150;
+
+/// bundle 布局期下发给 [`emit_unit_bodies`] 的直连边集合。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DirectSpec {
+    /// 自递归边：site → slot 参数实值（统一表 = 词柄+基址；遗留 =
+    /// 成员 id。wrapper 下标 = fast_impl_idx+1，argc = 本单元
+    /// nparams+1，发射期补全）。
+    pub self_sites: rustc_hash::FxHashMap<u32, i32>,
+    /// 跨成员边：site → 完整直连参数。
+    pub cross: rustc_hash::FxHashMap<u32, DirectEdge>,
 }
 
 impl Env<'_> {
@@ -109,8 +146,27 @@ impl<'a> Env<'a> {
     fn b(&self, b: u32) -> u32 {
         self.bool_base + b
     }
+    /// 池相对 const 索引 → 统一池索引（无统一表时恒等）。
+    fn map_const(&self, idx: u32) -> u32 {
+        match &self.remap {
+            Some(o) => o.map_const(idx),
+            None => idx,
+        }
+    }
+    fn site_id(&self, site: u32) -> u32 {
+        match &self.remap {
+            Some(o) => o.map_site(site),
+            None => site,
+        }
+    }
+    fn info_id(&self, info: u32) -> u32 {
+        match &self.remap {
+            Some(o) => o.map_info(info),
+            None => info,
+        }
+    }
     fn name_handle(&self, var: u32) -> i32 {
-        crate::abi::const_handle(self.l2.vars[var as usize].const_idx) as i32
+        crate::abi::const_handle(self.map_const(self.l2.vars[var as usize].const_idx)) as i32
     }
 }
 
@@ -229,8 +285,8 @@ pub(crate) fn emit_unit_bodies(
     cfg: &EmitConfig,
     fast_impl_idx: u32,
     cur_site_global: u32,
-    self_call_sites: &[u32],
-    self_slot: i32,
+    direct: &DirectSpec,
+    remap: Option<crate::ir::RemapOff>,
 ) -> EmittedUnit {
     let nv = l2.max_depth + 1;
     #[cfg(not(target_family = "wasm"))]
@@ -264,6 +320,7 @@ pub(crate) fn emit_unit_bodies(
         fast: None,
         site_g: cur_site_global,
         mem_base: cfg.mem_base,
+        remap,
     };
 
     let mut body = Function::new(vec![
@@ -344,7 +401,7 @@ pub(crate) fn emit_unit_bodies(
         let vnh = {
             let mut v = vec![0i32; l2.vars.len()];
             for (vi, vv) in l2.vars.iter().enumerate() {
-                v[vi] = crate::abi::const_handle(vv.const_idx) as i32;
+                v[vi] = crate::abi::const_handle(env.map_const(vv.const_idx)) as i32;
             }
             v
         };
@@ -368,7 +425,8 @@ pub(crate) fn emit_unit_bodies(
             sl
         };
         // foreach info → [(fast_slot, name_h)]（循环变量定向 resync 表；
-        // 无 fast 槽的循环变量不在表内——其读取走宿主路由）。
+        // 无 fast 槽的循环变量不在表内——其读取走宿主路由）。键 = l3
+        // 发射口径的 info id（统一表开启时 +infos_pfx）。
         let foreach_var_handles = {
             let mut fh: rustc_hash::FxHashMap<u32, Vec<(u32, i32)>> =
                 rustc_hash::FxHashMap::default();
@@ -379,12 +437,12 @@ pub(crate) fn emit_unit_bodies(
                         for t in g {
                             if let Some(ls) = t.slot {
                                 if let Some(fs) = slot_of_local.get(&(ls as u32)) {
-                                    list.push((*fs, crate::abi::const_handle(t.name_idx as u32) as i32));
+                                    list.push((*fs, crate::abi::const_handle(env.map_const(t.name_idx as u32)) as i32));
                                 }
                             }
                         }
                     }
-                    fh.insert(ii, list);
+                    fh.insert(env.info_id(ii), list);
                 }
             }
             fh
@@ -446,21 +504,30 @@ pub(crate) fn emit_unit_bodies(
                 },
                 res_reg: std::cell::Cell::new(None),
                 epoch: code.epoch,
-                self_call: if self_call_sites.is_empty() {
-                    None
-                } else {
-                    Some((
-                        // 本单元 proc_main wrapper 的函数段下标（fast_impl
-                        // 之后一位——run/impl/wrap 三连布局，两条装配路径
-                        // 均成立）。
-                        fast_impl_idx + 1,
-                        self_slot,
-                        self_call_sites.iter().copied().collect(),
-                    ))
+                direct: {
+                    let mut d = rustc_hash::FxHashMap::default();
+                    for (site, word_h) in &direct.self_sites {
+                        // 自边：目标 = 本单元 proc_main wrapper（fast_impl
+                        // 之后一位——run/impl/wrap 三连布局）；调用词句柄
+                        // 由 bundle 布局期统一池分配。
+                        d.insert(
+                            *site,
+                            DirectEdge {
+                                wrap_idx: fast_impl_idx + 1,
+                                slot_arg: *word_h,
+                                argc: np as u32 + 1,
+                            },
+                        );
+                    }
+                    for (site, edge) in &direct.cross {
+                        d.insert(*site, *edge);
+                    }
+                    d
                 },
             }),
             site_g: cur_site_global,
             mem_base: cfg.mem_base,
+            remap,
         };
         // fast_impl：局部 = run 布局（无参数移位）+ slot_base i32
         // + M2 缓存组（icache i64 × nvars、ivalid i32 × nvars）。
@@ -508,12 +575,27 @@ pub(crate) fn emit_unit_bodies(
         fw.instruction(&Instruction::I32Const(1));
         fw.instruction(&Instruction::I32Sub);
         fw.instruction(&Instruction::GlobalSet(5));
+        // 镜像回写（闸出口）：镜像滞留高值会让 exec 钩子把后续全部
+        // RunFast 降档（lin 160 后 bench 恒 interp 实证）。
+        fw.instruction(&Instruction::I32Const(
+            (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
+        ));
+        fw.instruction(&Instruction::GlobalGet(5));
+        fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
         fw.instruction(&Instruction::LocalGet(3));
         fw.instruction(&Instruction::GlobalSet(3));
         fw.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
         fw.instruction(&Instruction::I32Const(code::STALE));
         fw.instruction(&Instruction::Return);
         fw.instruction(&Instruction::End);
+        // 深度镜像（exec 钩子读）：直连深度闸 trips 后的嵌套层路由
+        // interp——每层 2 次 JS 边界往返的交替会打穿宿主 nested-eval
+        // 守卫（rsum 150+ 实证），镜像后钩子一次降档、其余层纯 interp。
+        fw.instruction(&Instruction::I32Const(
+            (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
+        ));
+        fw.instruction(&Instruction::GlobalGet(5));
+        fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
         // param_base = mem_base + PARAMS + depth * PARAM_STRIDE
         fw.instruction(&Instruction::I32Const((cfg.mem_base + cache::PARAMS) as i32));
         fw.instruction(&Instruction::GlobalGet(5));
@@ -571,6 +653,13 @@ pub(crate) fn emit_unit_bodies(
         fw.instruction(&Instruction::I32Const(1));
         fw.instruction(&Instruction::I32Sub);
         fw.instruction(&Instruction::GlobalSet(5));
+        // 镜像回写（fuel 错误出口）——所有 depth-- 出口都回写，防
+        // 滞留高值把钩子后续 RunFast 永久钉在 interp。
+        fw.instruction(&Instruction::I32Const(
+            (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
+        ));
+        fw.instruction(&Instruction::GlobalGet(5));
+        fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
         fw.instruction(&Instruction::LocalGet(3));
         fw.instruction(&Instruction::GlobalSet(3));
         fw.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
@@ -588,8 +677,15 @@ pub(crate) fn emit_unit_bodies(
         // lazy-flush 出口落盘：调用方 resync（dirty 门）从 interp 帧拉
         // 真值——本帧脏槽必须先落（uv2：p2 经 upvar 写 p1 的槽，写停
         // 在 p2 槽掩码里，不落则 p1 拉回旧值）。纯读单元免；掩码空
-        // 早退——脏形状每调用只付一次 load+test。
+        // 早退——脏形状每调用只付一次 load+test。直连进入的单元
+        //（slot 参数 ≥ DIRECT_WORD_BASE）无 interp 帧——名字写会落最
+        // 外层帧，整段跳过（局部帧私有，随帧消亡）。
         if has_slot_writes {
+        fw.instruction(&Instruction::LocalGet(0));
+        fw.instruction(&Instruction::I32Const(DIRECT_WORD_BASE));
+        fw.instruction(&Instruction::I32GeU);
+        fw.instruction(&Instruction::If(BlockType::Empty));
+        fw.instruction(&Instruction::Else);
         fw.instruction(&Instruction::Block(BlockType::Empty)); // $noflush
         fw.instruction(&Instruction::LocalGet(4));
         fw.instruction(&Instruction::I64Load(MemArg {
@@ -621,7 +717,8 @@ pub(crate) fn emit_unit_bodies(
                 memory_index: 0,
             }));
             fw.instruction(&Instruction::Call(import::SET_VAR));
-            // 失败（pending 已由宿主置）：恢复栈，(哨兵, ERROR)
+            // 失败（pending 已由宿主置）：恢复栈，(哨兵, ERROR)。
+            // 镜像回写（flush 错误出口，同上）。
             fw.instruction(&Instruction::I32Const(0));
             fw.instruction(&Instruction::I32Ne);
             fw.instruction(&Instruction::If(BlockType::Empty));
@@ -629,6 +726,11 @@ pub(crate) fn emit_unit_bodies(
             fw.instruction(&Instruction::I32Const(1));
             fw.instruction(&Instruction::I32Sub);
             fw.instruction(&Instruction::GlobalSet(5));
+            fw.instruction(&Instruction::I32Const(
+                (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
+            ));
+            fw.instruction(&Instruction::GlobalGet(5));
+            fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
             fw.instruction(&Instruction::LocalGet(3));
             fw.instruction(&Instruction::GlobalSet(3));
             fw.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
@@ -645,12 +747,19 @@ pub(crate) fn emit_unit_bodies(
             memory_index: 0,
         }));
         fw.instruction(&Instruction::End); // $noflush
+        fw.instruction(&Instruction::End); // direct-skip if
         }
-        // 恢复栈；透传返回
+        // 恢复栈；透传返回。镜像回写（出口）：镜像反映退栈后的深度，
+        // 防滞留高值把 exec 钩子后续 RunFast 永久降档。
         fw.instruction(&Instruction::GlobalGet(5));
         fw.instruction(&Instruction::I32Const(1));
         fw.instruction(&Instruction::I32Sub);
         fw.instruction(&Instruction::GlobalSet(5));
+        fw.instruction(&Instruction::I32Const(
+            (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
+        ));
+        fw.instruction(&Instruction::GlobalGet(5));
+        fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
         fw.instruction(&Instruction::LocalGet(3));
         fw.instruction(&Instruction::GlobalSet(3));
         fw.instruction(&Instruction::LocalGet(5));
@@ -672,7 +781,16 @@ pub(crate) fn emit_unit_bodies(
 pub fn run(l3: &L3, l2: &L2, code: &ByteCode, cfg: &EmitConfig) -> (Vec<u8>, Option<crate::emit::FastMeta>) {
     let has_fast_probe = is_fast_eligible(l2, l3, code);
     let cur_site_global = if has_fast_probe { 7 } else { 3 };
-    let emitted = emit_unit_bodies(l3, l2, code, cfg, import::FAST_IMPL, cur_site_global, &[], 0);
+    let emitted = emit_unit_bodies(
+        l3,
+        l2,
+        code,
+        cfg,
+        import::FAST_IMPL,
+        cur_site_global,
+        &DirectSpec::default(),
+        None,
+    );
     let has_fast = emitted.fast.is_some();
     let import_mem = has_fast || cfg.import_memory;
     let types = build_types();
@@ -747,6 +865,12 @@ fn fast_gate(l2: &L2, l3: &L3, code: &ByteCode) -> Option<usize> {
         return Some(r);
     }
     None
+}
+
+/// bundle 布局期目标参数量查询（fast 闸同口径；跨成员直连的静态
+/// argc 匹配用）。
+pub(crate) fn fast_nparams(l2: &L2, l3: &L3, code: &ByteCode) -> Option<usize> {
+    fast_gate(l2, l3, code)
 }
 
 fn fast_gate_inner(l2: &L2, l3: &L3, code: &ByteCode) -> Option<usize> {
@@ -1419,6 +1543,21 @@ fn emit_resync_slots(e: &Env, f: &mut Function) {
             ));
         }
     }
+    // 直连无帧单元（cur_proc ≥ DIRECT_WORD_BASE）：名字读走最外层
+    // interp 帧——会拿别人的同名局部覆盖本帧私有槽。跳过同步，只清
+    // 掩码（本帧无 interp 对应，无人可写其槽）。
+    f.instruction(&Instruction::GlobalGet(3)); // cur_proc
+    f.instruction(&Instruction::I32Const(DIRECT_WORD_BASE));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    fast_slot_base(f, fc.slot_base);
+    f.instruction(&Instruction::I64Const(0));
+    f.instruction(&Instruction::I64Store(MemArg {
+        offset: cache::SLOT_MASK_OFF as u64,
+        align: 3,
+        memory_index: 0,
+    }));
+    f.instruction(&Instruction::Else);
     for (vi, _) in e.l2.vars.iter().enumerate() {
         let slot = fc.param_slot.get(&(vi as u32)).copied().unwrap_or(0);
         let name_h = fc.var_names.get(vi).copied().unwrap_or(0);
@@ -1441,6 +1580,7 @@ fn emit_resync_slots(e: &Env, f: &mut Function) {
         align: 3,
         memory_index: 0,
     }));
+    f.instruction(&Instruction::End);
 }
 
 /// 脏槽 flush：掩码逐位检查，命中即 set_var(名字, 槽值)（宿主帧对
@@ -1454,6 +1594,12 @@ fn emit_slot_flush(e: &Env, f: &mut Function, fail: u32) {
     }
     // 掩码空早退：一次 load+test（纯读形状每次调用边界 ~4 指令）。
     f.instruction(&Instruction::Block(BlockType::Empty)); // $noflush
+    // 直连无帧单元（cur_proc ≥ DIRECT_WORD_BASE）：set_var 名字写会落
+    // 最外层 interp 帧（本帧无 interp 对应，局部本就帧私有）——跳过。
+    f.instruction(&Instruction::GlobalGet(3)); // cur_proc
+    f.instruction(&Instruction::I32Const(DIRECT_WORD_BASE));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::BrIf(0));
     fast_slot_base(f, fc.slot_base);
     f.instruction(&Instruction::I64Load(MemArg {
         offset: cache::SLOT_MASK_OFF as u64,
@@ -1503,8 +1649,23 @@ fn emit_slot_flush(e: &Env, f: &mut Function, fail: u32) {
 
 fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
     match i {
-        Instr::Const { dst, bits, .. } => {
-            f.instruction(&Instruction::I64Const(*bits));
+        Instr::Const { dst, bits, what } => {
+            // Handle 形常量（PushConst/PushConstWide）：bits = 句柄 =
+            // const_handle(池相对 idx)——统一表开启时重映射到统一池
+            //（arena 前缀预驻留口径同步，SessionTemplate 统一池）。
+            let bits = match (what, e.remap) {
+                (ConstWhat::Handle, Some(o)) => {
+                    // idx < 0 = EMPTY_HANDLE（arena[2]，非池条目）→ 原样。
+                    let idx = (bits >> 1) - abi::CONST_ARENA_BASE as i64;
+                    if idx >= 0 {
+                        crate::abi::const_handle(o.map_const(idx as u32))
+                    } else {
+                        *bits
+                    }
+                }
+                _ => *bits,
+            };
+            f.instruction(&Instruction::I64Const(bits));
             f.instruction(&Instruction::LocalSet(dst.0));
         }
         Instr::Copy { dst, src } => {
@@ -1659,7 +1820,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 if let Some(slot) = fc.param_slot.get(&var) {
                     let tmp = fc.tmp64;
                     let sb = fc.slot_base;
-                    let mut slot_addr = |f: &mut Function| {
+                    let slot_addr = |f: &mut Function| {
                         f.instruction(&Instruction::LocalGet(sb));
                     };
                     f.instruction(&Instruction::Block(BlockType::Empty)); // done
@@ -1796,7 +1957,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             // interp 上把不存在/过期的变量当 0 创建（f004881/f002484）。
             emit_flush(e, f, *fail);
             f.instruction(&Instruction::I32Const(0));
-            f.instruction(&Instruction::I32Const(*site as i32));
+            f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
             f.instruction(&Instruction::I32Const(0));
             f.instruction(&Instruction::Call(import::CALL));
             f.instruction(&Instruction::LocalSet(dst.0));
@@ -1827,26 +1988,28 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                         memory_index: 0,
                     }));
                 }
-                // ── 自递归直连：site ∈ self_call 集合 → 直接
-                // `call <本单元 proc_main wrapper>`，跳过槽缓存/
-                // call_indirect/resolve_proc 全链。安全性三支柱：
-                // (a) 被调方 = 同一 ByteCode，常量池/名字柄/fail 表逐位
-                //     一致——嵌套 wrapper 的 sync_var/flush/slot_names 在
-                //     调用方会话语境下解析正确；
-                // (b) 嵌套 wrapper 协议即递归机制（fast_depth++、PARAMS
-                //     per-depth 切片、fuel 自减、出口 flush）；
+                // ── 直连（自递归 + 跨成员）：site ∈ direct 表且静态
+                // argc 匹配（argc != nparams+1 的站点交宿主分派给
+                // wrong#args 规范错误）→ 直接 `call <目标 wrapper>`，
+                // 跳过槽缓存/call_indirect/resolve_proc 全链。安全性
+                // 四支柱：
+                // (a) 同一 bundle：统一常量池（RemapOff）后名字柄/站点/
+                //     info 跨成员一致——嵌套 wrapper 的 sync_var/flush/
+                //     slot_names 在调用方会话语境（共享 SessionTemplate）
+                //     下解析正确；
+                // (b) 嵌套 wrapper 协议即帧机制（fast_depth++、PARAMS
+                //     per-depth 切片、fuel 自减）；slot 参数携带
+                //     word_h+DIRECT_WORD_BASE 编码 → cur_proc 数值域
+                //     区分宿主帧（<128，interp 帧在席，flush/resync
+                //     合法）与直连无帧单元（≥128，名字读写会落最外层
+                //     interp 帧——flush/resync/出口落盘全部跳过）；
                 // (c) 深度闸：direct 调用不过 interp 递归计数，wasm 栈
                 //     会被无限自递归打穿（trap = 实例报废）——fast_depth
                 //     ≥ 上限时回落 $fallback（resolve_proc → 宿主分派 →
-                //     interp 递归限制给出规范 Tcl 错误）。
-                // 跨成员直连暂不开放：经典体名柄按各自常量池编码，会话
-                // 单栈无法按 cur_proc 路由（native 侧 per-proc Host 等
-                // 价物缺失）——维持 call_argv 宿主重入路径。
-                const DIRECT_DEPTH_LIMIT: i32 = 150;
-                let self_direct = fc
-                    .self_call
-                    .as_ref()
-                    .is_some_and(|(_, _, sites)| sites.contains(site));
+                //     interp 递归限制给出规范 Tcl 错误）；
+                // (d) foreach/EvalScript 单元不参与直连（bundle 门）——
+                //     循环变量 bind 与 eval 的名字写依赖 interp 帧。
+                let direct_edge = fc.direct.get(site).filter(|ed| *argc as u32 == ed.argc);
                 f.instruction(&Instruction::Block(BlockType::Empty)); // $done
                 f.instruction(&Instruction::Block(BlockType::Empty)); // $fallback
                 // epoch 失配（宿主 impure 路由会刷新共享 epoch）→ 回落。
@@ -1854,21 +2017,19 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 f.instruction(&Instruction::I64Const(fc.epoch as i64));
                 f.instruction(&Instruction::I64Ne);
                 f.instruction(&Instruction::BrIf(0));
-                if self_direct {
-                    let (wrap_idx, slot_id, _) =
-                        fc.self_call.as_ref().expect("self_call checked above");
+                if let Some(ed) = direct_edge {
                     // 深度闸（见上）：超限回落宿主分派。
                     f.instruction(&Instruction::GlobalGet(5));
                     f.instruction(&Instruction::I32Const(DIRECT_DEPTH_LIMIT));
                     f.instruction(&Instruction::I32GeS);
                     f.instruction(&Instruction::BrIf(0));
-                    // (slot, argc, SCRATCH) → call wrapper → [val, rc]
-                    f.instruction(&Instruction::I32Const(*slot_id));
+                    // (word_h+基址, argc, SCRATCH) → call wrapper → [val, rc]
+                    f.instruction(&Instruction::I32Const(ed.slot_arg));
                     f.instruction(&Instruction::I32Const(*argc as i32));
                     f.instruction(&Instruction::I32Const(
                         (e.mem_base + cache::SCRATCH) as i32,
                     ));
-                    f.instruction(&Instruction::Call(*wrap_idx));
+                    f.instruction(&Instruction::Call(ed.wrap_idx));
                 } else {
                     // 槽缓存读：mem[site_cache_base + site*4]
                     f.instruction(&Instruction::GlobalGet(4));
@@ -1915,7 +2076,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 f.instruction(&Instruction::Return);
                 f.instruction(&Instruction::End); // $fallback:
                 // resolve_proc(site, argc, SCRATCH) → i64（冷融合）
-                f.instruction(&Instruction::I32Const(*site as i32));
+                f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
                 f.instruction(&Instruction::I32Const(*argc as i32));
                 f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
                 f.instruction(&Instruction::Call(import::RESOLVE_PROC));
@@ -2014,7 +2175,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             // 回退原路由（逐 shape 对照用）。
             if site_eval_fallback() {
                 f.instruction(&Instruction::I32Const(*cmd_id as i32));
-                f.instruction(&Instruction::I32Const(*site as i32));
+                f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
                 f.instruction(&Instruction::I32Const(*argc as i32));
                 f.instruction(&Instruction::Call(import::CALL));
             } else {
@@ -2029,7 +2190,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 }
                 f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
                 f.instruction(&Instruction::I32Const(*argc as i32));
-                f.instruction(&Instruction::I32Const(*site as i32));
+                f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
                 f.instruction(&Instruction::Call(import::CALL_ARGV));
             }
             f.instruction(&Instruction::LocalSet(dst.0));
@@ -2310,7 +2471,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             if e.fast.is_some() {
                 emit_slot_flush(e, f, *fail);
             }
-            f.instruction(&Instruction::I32Const(*info as i32));
+            f.instruction(&Instruction::I32Const(e.info_id(*info) as i32));
             f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
             f.instruction(&Instruction::I32Const(srcs.len() as i32));
             f.instruction(&Instruction::Call(import::FOREACH_START));
@@ -2330,7 +2491,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             // 首迭代循环变量槽 stale（a1：外层二轮内层首读 j=旧值，
             // t=11 实证）。Start 后定向 resync 拉回循环变量。
             if let Some(fc) = &e.fast {
-                emit_resync_foreach(f, fc, *info);
+                emit_resync_foreach(f, fc, e.info_id(*info));
             }
         }
         Instr::ForeachEntry { counter, b } => {
@@ -2363,7 +2524,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             if e.fast.is_some() {
                 emit_slot_flush(e, f, *fail);
             }
-            f.instruction(&Instruction::I32Const(*info as i32));
+            f.instruction(&Instruction::I32Const(e.info_id(*info) as i32));
             f.instruction(&Instruction::LocalGet(e.foreach_base + counter * 2));
             f.instruction(&Instruction::I32WrapI64);
             f.instruction(&Instruction::Call(import::FOREACH_BIND));
@@ -2375,7 +2536,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             // 定向 sync 循环变量拉回（无此步循环体 LoadVar 读旧值，
             // fe 形状实证）。
             if let Some(fc) = &e.fast {
-                emit_resync_foreach(f, fc, *info);
+                emit_resync_foreach(f, fc, e.info_id(*info));
             }
         }
         Instr::ForeachCollect { src } => {
@@ -2417,7 +2578,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             // fast 体不发 SetSite：cur_site 无 fast 侧读者（错误路径走
             // fails 表 + fail id），纯负载（fl 循环 2×2 指令/迭代）。
             if e.fast.is_none() {
-                f.instruction(&Instruction::I32Const(*k as i32));
+                f.instruction(&Instruction::I32Const(e.site_id(*k) as i32));
                 f.instruction(&Instruction::GlobalSet(e.site_global()));
             }
         }

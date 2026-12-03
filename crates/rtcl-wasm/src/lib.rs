@@ -62,7 +62,7 @@ pub fn rtcl_abi_version() -> u32 {
 
 /// 共享线性缓冲基址（fast 接线：宿主据此初始化 site_cache_base 全局、
 /// 基址相对写 mailbox。guest 线性内存内偏移，地址生命周期 = 实例）。
-#[cfg(not(target_os = "wasi"))]
+#[cfg(all(not(target_os = "wasi"), feature = "jit"))]
 #[wasm_bindgen]
 pub fn rtcl_guest_mem_base() -> u32 {
     rtcl_jit::wasm_abi::jit_mem_base()

@@ -244,6 +244,10 @@ pub mod cache {
     /// `rtcl_jit_host_invoke_fast` 的 rc 也经 mailbox+4 传回
     /// （JS 多值导出返回数组，i64 import 只能回一个返回值）。
     pub const FAST_MAILBOX: u32 = PARAMS + PARAM_STRIDE * 500;
+    /// fast 深度镜像（wrapper 入口写 fast_depth；exec 钩子读——直连
+    /// 深度闸 trips 后的路由降档：≥ 阈值的嵌套层路由 interp，免每层
+    /// JS 边界往返放大打穿宿主 nested-eval 守卫）。+4 = rc，+8 = 本字。
+    pub const FAST_DEPTH_MIRROR: u32 = FAST_MAILBOX + 8;
     pub const FAST_FUNS_SLOT: u32 = 255;
     /// 每 proc 的 site-cache 段长（i32 × 256 sites——fast gate 按
     /// sites.len()≤256 拒绝超长 proc）。

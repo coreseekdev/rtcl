@@ -90,6 +90,54 @@ pub struct Backedge {
     pub fail: u32,
 }
 
+/// 统一表重映射偏移（bundle 跨成员直连开启时随单元下发）。
+///
+/// Module/App bundle 把全部成员的常量池 / locals 伪常量段 / 站点表 /
+/// foreach info 表合并为单一池（`SessionTemplate` 共享一份），各成员
+/// 发射用重映射索引——名字句柄、PushConst 句柄、站点/(info) 下标跨成员
+/// 一致后，会话单栈（with_top）解析在被直连进入的成员体内同样正确。
+/// `l2.vars.const_idx` **保持池相对**（fast 槽推导 = const_idx − 本单元
+/// consts_len），重映射只在发射边界发生（`RemapOff::map_const`）。
+#[derive(Debug, Clone, Copy)]
+pub struct RemapOff {
+    /// 本单元常量数（池相对 ↔ 统一索引的分界）。
+    pub consts_len: u32,
+    /// 本单元实常量在统一池中的前缀偏移。
+    pub consts_pfx: u32,
+    /// 本单元 locals 伪常量段在统一 locals 段中的前缀偏移。
+    pub locals_pfx: u32,
+    /// 统一池实常量总数（统一伪常量段基址）。
+    pub total_consts: u32,
+    /// 本单元站点在统一站点表中的前缀偏移。
+    pub sites_pfx: u32,
+    /// 本单元 foreach info 在统一 info 表中的前缀偏移。
+    pub infos_pfx: u32,
+}
+
+impl RemapOff {
+    /// 池相对 const 索引（含 locals 伪常量段）→ 统一池索引。
+    #[inline]
+    pub fn map_const(&self, idx: u32) -> u32 {
+        if idx < self.consts_len {
+            self.consts_pfx + idx
+        } else {
+            self.total_consts + self.locals_pfx + (idx - self.consts_len)
+        }
+    }
+
+    /// 池相对站点索引 → 统一站点索引。
+    #[inline]
+    pub fn map_site(&self, site: u32) -> u32 {
+        self.sites_pfx + site
+    }
+
+    /// 池相对 foreach info 索引 → 统一 info 索引。
+    #[inline]
+    pub fn map_info(&self, info: u32) -> u32 {
+        self.infos_pfx + info
+    }
+}
+
 /// 失败点归属的 op 类别——case-a 帧构建器需要知道「站点帧已由嵌套
 /// eval 追加（Call）还是需要驱动补（EvalExpr）或走 pending 语义
 /// （EvalScript/LoadVar）」。

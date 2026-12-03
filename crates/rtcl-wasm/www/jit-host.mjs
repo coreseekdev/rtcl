@@ -17,6 +17,7 @@ const CAP_EAGER = 1 << 2;
 const CAP_DIRECT_TABLE = 1 << 3;
 const CAP_MULTI_UNIT = 1 << 4;
 const CAP_SIMD = 1 << 5;
+const CAP_TRAMPOLINE = 1 << 6;
 
 const FLAG_WARM = 1 << 0;
 const ABI_MAJOR_WANT = 2;
@@ -55,6 +56,8 @@ export class RtclJitHost {
     #rtclImports = null;
     #globals = null;
     #saved = new Map();
+    /** table slot -> the compiled module's `module_entry` JS function. */
+    #bindings = new Map();
     #fin = null;
     #nudgeAt;
     #limit;
@@ -131,6 +134,7 @@ export class RtclJitHost {
             }
         }
         this.#saved.clear();
+        this.#bindings.clear();
         this.stats.live = 0;
         if (globalThis.__rtclJitHost === this) {
             globalThis.__rtclJitHost = null;
@@ -143,16 +147,27 @@ export class RtclJitHost {
             jit_caps: () => this.caps(),
             jit_compile: (ptr, len, slot, flags) => this.compile(ptr, len, slot, flags),
             jit_free: (slot) => this.free(slot),
+            jit_invoke: (slot, entryIdx) => this.invoke(slot, entryIdx),
         };
     }
 
     /** Report host JIT capability bitmask (`0` disables JIT cleanly). */
     caps() {
         this.stats.requested = true;
-        if (!this.#enabled || !this.#table || !this.#memory) return 0;
+        if (!this.#enabled || !this.#memory || !this.#exports || !this.#rtclImports) {
+            return 0;
+        }
         if (this.#simd === undefined) this.#simd = jitSupportsSimd();
-        let bits = CAP_AVAILABLE | CAP_DIRECT_TABLE | CAP_MULTI_UNIT;
-        if (!this.#table64) bits |= CAP_MEM32;
+        let bits = CAP_AVAILABLE | CAP_MULTI_UNIT;
+        if (this.#table) {
+            // Direct Wasm-in-Wasm: patch the guest's exported table (zero hop).
+            bits |= CAP_DIRECT_TABLE;
+            if (!this.#table64) bits |= CAP_MEM32;
+        } else {
+            // Table not reachable (e.g. wasm-bindgen glue strips the export):
+            // calls enter via one JS hop; the hot body stays pure wasm→wasm.
+            bits |= CAP_TRAMPOLINE;
+        }
         if (this.#eager) bits |= CAP_EAGER;
         if (this.#simd) bits |= CAP_SIMD;
         return bits >>> 0;
@@ -172,13 +187,13 @@ export class RtclJitHost {
         }
         const t0 = performance.now();
         try {
-            if (!this.#enabled || !this.#table || !this.#memory || !this.#rtclImports) {
+            if (!this.#enabled || !this.#memory || !this.#rtclImports) {
                 throw new Error("JIT host not attached or disabled");
             }
             const p = Number(ptr) >>> 0;
             const n = Number(len) >>> 0;
             const s = Number(slot);
-            if (!this.#validSlot(s)) {
+            if (this.#table && !this.#validSlot(s)) {
                 throw new Error(`invalid table slot ${s}`);
             }
             const buf = this.#memory.buffer;
@@ -213,15 +228,22 @@ export class RtclJitHost {
                 ex.rtcl_jit_warm();
             }
 
-            const idx = this.#table64 ? BigInt(s) : s;
-            const prev = this.#table.get(idx);
-            this.#table.set(idx, entry);
-            this.#fin?.register(mod, 0);
+            // Bind the entry for this slot regardless of patch mode: the
+            // trampoline path (`invoke`) always needs it, and `free` drops it.
+            this.#bindings.set(s, entry);
 
-            if (this.#saved.has(s)) {
-                this.#markFreed();
+            if (this.#table) {
+                const idx = this.#table64 ? BigInt(s) : s;
+                const prev = this.#table.get(idx);
+                this.#table.set(idx, entry);
+                this.#fin?.register(mod, 0);
+                if (this.#saved.has(s)) {
+                    this.#markFreed();
+                } else {
+                    this.#saved.set(s, prev);
+                }
             } else {
-                this.#saved.set(s, prev);
+                this.#fin?.register(mod, 0);
             }
             st.compiled++;
             st.bytes += n;
@@ -242,7 +264,11 @@ export class RtclJitHost {
     /** Restore original stub in `table[slot]` and drop reference to module. */
     free(slot) {
         const s = Number(slot);
-        if (!this.#table || !this.#saved.has(s)) return;
+        this.#bindings.delete(s);
+        if (!this.#table || !this.#saved.has(s)) {
+            this.stats.live = this.#saved.size;
+            return;
+        }
         try {
             const orig = this.#saved.get(s);
             this.#table.set(this.#table64 ? BigInt(s) : s, orig);
@@ -253,6 +279,23 @@ export class RtclJitHost {
             this.#log?.(`[rtcl-jit] free slot ${s} failed: ${err?.message ?? err}`);
         } finally {
             this.stats.live = this.#saved.size;
+        }
+    }
+
+    /**
+     * Trampoline entry (CAP_TRAMPOLINE): call the compiled module's entry for
+     * `slot` from JS. One hop per proc invocation (~11ns); the compiled body
+     * itself stays pure wasm→wasm against direct `rtcl_jit_*` exports.
+     */
+    invoke(slot, entryIdx) {
+        const f = this.#bindings.get(Number(slot));
+        if (typeof f !== "function") return -1;
+        try {
+            return f(Number(entryIdx) | 0) | 0;
+        } catch (err) {
+            this.stats.failed++;
+            this.#log?.(`[rtcl-jit] invoke slot ${slot} trapped: ${err?.message ?? err}`);
+            return -1;
         }
     }
 

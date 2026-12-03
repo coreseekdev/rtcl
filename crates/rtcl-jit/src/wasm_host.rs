@@ -52,6 +52,10 @@ pub const CAP_DIRECT_TABLE: u32 = 1 << 3;
 pub const CAP_MULTI_UNIT: u32 = 1 << 4;
 /// Host engine supports fixed-width Wasm SIMD (v128).
 pub const CAP_SIMD: u32 = 1 << 5;
+/// Host cannot patch the guest's `__indirect_function_table` (e.g. the
+/// wasm-bindgen glue strips the table export) but holds the compiled entry as
+/// a JS function; calls go through one JS hop (`rtcl_jit_host_invoke`).
+pub const CAP_TRAMPOLINE: u32 = 1 << 6;
 
 /// Compile flag bit 0: module exports `rtcl_jit_warm() -> i32`; host calls it
 /// once inside `jit_compile` so V8 Liftoff compiles inside the compile window.
@@ -124,7 +128,51 @@ pub fn slot_table_index(slot: usize) -> u32 {
     STUB_POOL[slot] as usize as u32
 }
 
-/// Invoke compiled code installed in `slot` via direct Wasm `call_indirect`.
+/// Entry index used to probe whether the host patched a slot with real
+/// compiled code (`module_entry` returns `code::ERROR` for it) or the stub is
+/// still installed (returns the negative stub sentinel).
+const PROBE_ENTRY: i32 = -31337;
+
+thread_local! {
+    /// Per-slot execution mode: `false` = direct `call_indirect` through the
+    /// patched table slot, `true` = one JS hop via the host's invoke bridge.
+    static TRAMPOLINE: RefCell<[bool; SLOT_COUNT]> =
+        const { RefCell::new([false; SLOT_COUNT]) };
+    /// Host-provided trampoline dispatcher (`slot, entry_idx -> rc`). The
+    /// cdylib (`rtcl-wasm` inline JS / `rtcl-wasi` imports) injects this via
+    /// [`set_trampoline_invoke`]; `None` makes trampoline calls fail safely
+    /// (negative rc → interpreter fallback).
+    static TRAMP_INVOKE: RefCell<Option<fn(u32, i32) -> i32>> =
+        const { RefCell::new(None) };
+}
+
+/// Register the host's JS-trampoline dispatcher (called by each cdylib's
+/// `install` shim; plain `extern "C"` imports cannot live in this shared
+/// crate because WASI and wasm-bindgen use different import modules).
+pub fn set_trampoline_invoke(f: fn(u32, i32) -> i32) {
+    TRAMP_INVOKE.with(|cell| *cell.borrow_mut() = Some(f));
+}
+
+/// Invoke compiled code installed in `slot`, transparently using the JS
+/// trampoline when the host could not patch the guest's function table.
+/// Both paths key by the slot's TABLE index (`slot_table_index`), matching
+/// the `compile(ptr, len, table_slot, flags)` host contract.
+#[inline]
+fn call_compiled(slot: usize, entry_idx: i32) -> i32 {
+    let tramp = TRAMPOLINE.with(|t| t.borrow()[slot]);
+    if tramp {
+        let f = TRAMP_INVOKE.with(|cell| *cell.borrow());
+        match f {
+            Some(f) => f(slot_table_index(slot), entry_idx),
+            None => -1, // failsafe: interpreter fallback at the caller
+        }
+    } else {
+        (STUB_POOL[slot])(entry_idx)
+    }
+}
+
+/// Invoke compiled code installed in `slot` via direct Wasm `call_indirect`
+/// (unpatched stub = negative sentinel).
 #[inline]
 fn call_slot(slot: usize, entry_idx: i32) -> i32 {
     (STUB_POOL[slot])(entry_idx)
@@ -188,6 +236,8 @@ struct CompiledBinding {
     unit_kind: UnitKind,
     unfused: Rc<ByteCode>,
     fails: Rc<Vec<crate::ir::FailInfo>>,
+    /// `l2.vars` const-pool indices in cache-slot order (exit drain keys).
+    l2_consts: Rc<Vec<u32>>,
 }
 
 struct FnRecord {
@@ -296,6 +346,7 @@ impl WasmJitRuntime {
         }
         (self.bridge.free)(slot_table_index(slot));
         self.slots[slot] = SlotRecord::empty();
+        TRAMPOLINE.with(|t| t.borrow_mut()[slot] = false);
         self.stats.active_slots = self.stats.active_slots.saturating_sub(1);
         self.stats.evictions = self.stats.evictions.saturating_add(1);
     }
@@ -306,6 +357,7 @@ impl WasmJitRuntime {
                 (self.bridge.free)(slot_table_index(idx));
                 self.slots[idx] = SlotRecord::empty();
             }
+            TRAMPOLINE.with(|t| t.borrow_mut()[idx] = false);
         }
         self.fns.clear();
         self.stats.active_slots = 0;
@@ -369,6 +421,14 @@ impl WasmJitRuntime {
             UnitKind::Module => self.stats.compiled_modules += 1,
             UnitKind::App => self.stats.compiled_apps += 1,
         }
+        // Capability probe: call the slot with the probe entry. A patched
+        // slot returns `code::ERROR` (the dispatcher's negative guard); an
+        // unpatched stub returns its distinct negative sentinel — the host
+        // could not patch this guest's function table (e.g. wasm-bindgen
+        // glue strips the export) and calls go through the JS trampoline.
+        let probe = (STUB_POOL[slot])(PROBE_ENTRY);
+        let tramp = probe < 0;
+        TRAMPOLINE.with(|t| t.borrow_mut()[slot] = tramp);
         Ok((slot, table_idx))
     }
 }
@@ -456,6 +516,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             entry_idx: i32,
             unfused: Rc<ByteCode>,
             fails: Rc<Vec<crate::ir::FailInfo>>,
+            l2_consts: Rc<Vec<u32>>,
         },
         TryCompileThenMaybeRun {
             proc_name: Option<String>,
@@ -518,12 +579,14 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                     let entry_idx = b.entry_idx;
                     let unfused = Rc::clone(&b.unfused);
                     let fails = Rc::clone(&b.fails);
+                    let l2_consts = Rc::clone(&b.l2_consts);
                     rt.slots[slot].ref_bit = true;
                     Action::RunWasm {
                         slot,
                         entry_idx,
                         unfused,
                         fails,
+                        l2_consts,
                     }
                 } else {
                     rec.profile.record_interp();
@@ -547,7 +610,8 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             entry_idx,
             unfused,
             fails,
-        } => (slot, entry_idx, unfused, fails),
+            l2_consts,
+        } => (slot, entry_idx, unfused, fails, l2_consts),
         Action::TryCompileThenMaybeRun { proc_name, ns } => {
             // Check namespace-to-Module promotion (unkernel region growth analog).
             let promoted = if let Some(ref ns_name) = ns {
@@ -593,6 +657,14 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                     unit_kind: UnitKind::Fn,
                                     unfused: Rc::new(entry.unfused),
                                     fails: Rc::new(entry.l2.fails),
+                                    l2_consts: Rc::new(
+                                        entry
+                                            .l2
+                                            .vars
+                                            .iter()
+                                            .map(|v| v.const_idx)
+                                            .collect(),
+                                    ),
                                 });
                             }
                             Ok::<(), String>(())
@@ -632,8 +704,9 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                         let entry_idx = b.entry_idx;
                         let unfused = Rc::clone(&b.unfused);
                         let fails = Rc::clone(&b.fails);
+                        let l2_consts = Rc::clone(&b.l2_consts);
                         rt.slots[slot].ref_bit = true;
-                        return Some((slot, entry_idx, unfused, fails));
+                        return Some((slot, entry_idx, unfused, fails, l2_consts));
                     }
                 }
                 rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
@@ -647,15 +720,18 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
     };
 
     // 4. Execute via direct Wasm `call_indirect` with RAII session stack.
-    let (slot, entry_idx, unfused, fails) = run_target;
+    let (slot, entry_idx, unfused, fails, l2_consts) = run_target;
     let session = WasmSession::new(
         interp as *mut Interp,
         &unfused,
         (*fails).clone(),
         abi::REFUEL_CHUNK,
     );
-    let guard = SessionGuard::push(session);
-    let rc = call_slot(slot, entry_idx);
+    let mut guard = SessionGuard::push(session);
+    let rc = call_compiled(slot, entry_idx);
+    // Classic-tier exit drain: write dirty var-cache slots back to the interp
+    // while the session arena is still alive (cross-unit visibility).
+    guard.drain_var_cache(&l2_consts);
     let outcome = guard.finish();
 
     // 5. Unpatched stub (<0) or stale epoch → safe failsafe fallback to interpreter.
@@ -837,8 +913,12 @@ pub fn compile_and_run_app(
     let skipped_entries = b.skipped.len();
     let bytes_len = b.bytes.len();
     let manifest = b.manifest.clone();
-    let (top_unfused, top_l2) = match b.top {
-        Some((ref u, ref l2, _)) => (u.clone(), l2.fails.clone()),
+    let (top_unfused, top_fails, top_l2_consts) = match b.top {
+        Some((ref u, ref l2, _)) => (
+            u.clone(),
+            l2.fails.clone(),
+            l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>(),
+        ),
         None => return Err("app has no top-level unit".into()),
     };
 
@@ -855,11 +935,13 @@ pub fn compile_and_run_app(
         let session = WasmSession::new(
             interp as *mut Interp,
             &top_unfused,
-            top_l2,
+            top_fails,
             abi::REFUEL_CHUNK,
         );
-        let guard = SessionGuard::push(session);
-        let rc = call_slot(slot, -1); // -1 = top-level App entry
+        let mut guard = SessionGuard::push(session);
+        let rc = call_compiled(slot, -1); // -1 = top-level App entry
+        // Classic-tier exit drain (cross-unit var visibility).
+        guard.drain_var_cache(&top_l2_consts);
         let outcome = guard.finish();
         if rc < 0 || rc == code::STALE {
             interp.eval(script).map_err(|e| e.to_string())?
@@ -960,6 +1042,7 @@ fn bind_compiled_entry(
         unit_kind,
         unfused: Rc::new(entry.unfused),
         fails: Rc::new(entry.l2.fails),
+        l2_consts: Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect()),
     };
     let ns = namespace_of(name);
     let mut features = entry.features;

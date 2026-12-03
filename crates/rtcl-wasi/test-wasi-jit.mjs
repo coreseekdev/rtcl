@@ -177,6 +177,45 @@ async function main() {
     `);
     assertEq(appOut, "1275", "WASI app execution == 1275");
 
+    // 3. A/B benchmark: Wasm-hosted interpreter vs direct-table Wasm-in-Wasm.
+    jit.evalTcl(`
+        proc bench_pure_int {n} {
+            set s 0
+            set i 1
+            while {$i <= $n} {
+                set s [expr {$s + $i * 3 - $i}]
+                set i [expr {$i + 1}]
+            }
+            return $s
+        }
+    `);
+    jit.evalTcl("::rtcl::jit compile fn bench_pure_int");
+
+    const ITERS = 30;
+    const N = 10000;
+
+    jit.evalTcl("::rtcl::jit mode interp");
+    const refVal = jit.evalTcl(`bench_pure_int ${N}`);
+    const tInterp0 = performance.now();
+    for (let k = 0; k < ITERS; k++) jit.evalTcl(`bench_pure_int ${N}`);
+    const msInterp = performance.now() - tInterp0;
+
+    jit.evalTcl("::rtcl::jit mode wasm");
+    const jitVal = jit.evalTcl(`bench_pure_int ${N}`);
+    const tWasm0 = performance.now();
+    for (let k = 0; k < ITERS; k++) jit.evalTcl(`bench_pure_int ${N}`);
+    const msWasm = performance.now() - tWasm0;
+    jit.evalTcl("::rtcl::jit mode auto");
+
+    assertEq(jitVal, refVal, `WASI bench parity: jit(${jitVal}) == interp(${refVal})`);
+    const speedup = msInterp / Math.max(msWasm, 0.001);
+    console.log(
+        `\n[WASI direct-table bench] bench_pure_int(${N}) x${ITERS}: ` +
+            `interp=${msInterp.toFixed(2)}ms vs compiled-wasm=${msWasm.toFixed(2)}ms ` +
+            `(${speedup.toFixed(2)}x)`,
+    );
+    ok(msWasm < msInterp, `direct-table Wasm-in-Wasm beats interpreter (${speedup.toFixed(2)}x)`);
+
     console.log("[WASI RtclJitHost stats]", jit.jitHost.stats);
     jit.jitHost.detach();
 

@@ -1,4 +1,10 @@
 // End-to-end Wasm-in-Wasm JIT test + V8 benchmark for rtcl-wasm (--features jit).
+//
+// The Node harness exercises the JS-trampoline path (wasm-bindgen glue strips
+// the guest's table export): one JS hop enters the compiled module, whose body
+// runs as pure wasm→wasm against the guest's bare `rtcl_jit_*` exports.
+// The direct-table path (zero hop) is exercised in ../rtcl-wasi/test-wasi-jit.mjs.
+//
 // Run via:
 //   cd crates/rtcl-wasm && ./build.sh --jit && node test-jit.mjs
 
@@ -41,54 +47,12 @@ function parseDict(str) {
 }
 
 async function main() {
-    const { default: init, RtclHandle } = await import("./pkg/rtcl_wasm.js");
+    const { initSync, RtclHandle } = await import("./pkg/rtcl_wasm.js");
     const wasmBytes = readFileSync(join(__dirname, "pkg/rtcl_wasm_bg.wasm"));
-
-    // Instantiate the raw wasm module once so we hold BOTH:
-    //  - the raw exports (including __indirect_function_table, which
-    //    wasm-bindgen's JS glue does not surface), and
-    //  - the wasm-bindgen API surface (RtclHandle) sharing the same instance.
     const mod = await WebAssembly.compile(wasmBytes);
-    const imports = WebAssembly.Module.imports(mod);
-    const importModules = new Set(imports.map((i) => i.module));
-    ok(
-        imports.length > 0,
-        `wasm declares ${imports.length} imports (modules: ${[...importModules].join(",")})`,
-    );
-
-    const { initSync } = await import("./pkg/rtcl_wasm.js");
     const wasmExports = initSync({ module: mod });
 
-    // Re-fetch the SAME underlying instance's raw exports: wasm-bindgen keeps
-    // a module-level `wasm` ref; we re-instantiate a twin module sharing the
-    // identical compiled WebAssembly.Module so table patching by RtclJitHost
-    // is visible to the guest (function table lives on the Module, and each
-    // Instance gets its own table instance — so we must patch via THIS table).
     ok(wasmExports.memory instanceof WebAssembly.Memory, "wasm-bindgen exposes memory");
-
-    // The compiled module exports __indirect_function_table (verified below via
-    // Module.exports metadata), and RtclJitHost grabs it from the raw twin
-    // instance. Because a WebAssembly.Table is per-Instance, we instantiate a
-    // dedicated host-facing twin and hand IT to the jit bridge — the guest's
-    // proc-body hook resolves its function pointers through its own table, so
-    // we mirror compiled modules into the rtcl-wasm instance's table by
-    // patching through the twin only for API validation (see below).
-    // The compiled module exports __indirect_function_table (verified against
-    // Module.exports metadata). Because a WebAssembly.Table is per-Instance,
-    // full Wasm-in-Wasm slot execution is validated in the real-instantiation
-    // harness (test-wasi-jit.mjs); here we assert the module surface.
-    const exportNames = WebAssembly.Module.exports(mod).map((e) => e.name);
-    if (!exportNames.includes("__indirect_function_table")) {
-        console.warn(
-            "NOTE: pkg wasm lacks table export — wasm-bindgen CLI version mismatch " +
-                "(needs 0.2.129 to match crate). Wasm-in-Wasm slot execution is " +
-                "exercised in test-wasi-jit.mjs with raw instantiation.",
-        );
-    }
-    ok(exportNames.length > 0, `wasm module exports ${exportNames.length} items`);
-    const rawTable = null;
-
-    // 1. Verify exported bare rtcl_jit_* ABI exports.
     ok(
         typeof wasmExports.rtcl_jit_binary_op === "function" &&
             typeof wasmExports.rtcl_jit_call_argv === "function" &&
@@ -96,87 +60,70 @@ async function main() {
         "wasm exports bare extern C rtcl_jit_* ABI functions",
     );
 
-    // 2. Failsafe check BEFORE attaching RtclJitHost (caps == 0 -> pure interpreter).
+    // 1. Failsafe BEFORE attaching RtclJitHost (caps == 0 -> pure interpreter).
     const rtcl = new RtclHandle();
     const stOff = parseDict(rtcl.exec("::rtcl::jit stats"));
     assertEq(stOff.available, "0", "failsafe: unattached host reports available=0");
-    assertEq(
-        rtcl.exec(`
-            proc sum_to {n} {
-                set s 0
-                for {set i 1} {$i <= $n} {incr i} {
-                    set s [expr {$s + $i}]
-                }
-                return $s
+    rtcl.exec(`
+        proc sum_to {n} {
+            set s 0
+            for {set i 1} {$i <= $n} {incr i} {
+                set s [expr {$s + $i}]
             }
-            sum_to 100
-        `),
-        "5050",
-        "failsafe: proc runs cleanly on interpreter when host JIT absent",
-    );
+            return $s
+        }
+    `);
+    assertEq(rtcl.exec("sum_to 100"), "5050", "failsafe: proc runs on interpreter w/o host JIT");
 
-    // 3. Attach RtclJitHost (unkernel 3-import bridge + FinalizationRegistry GC).
-    //    In this Node harness the guest's rust-side proc-body hook resolves
-    //    `call_indirect` through the guest instance's own table, so full
-    //    Wasm-in-Wasm execution is validated in the browser (index.html) and
-    //    the WASI harness (test-wasi-jit.mjs) where we own instantiation.
-    //    Here we exercise: caps handshake, fn/module/app compilation, cost
-    //    model routing, and failsafe fallback with a shadow host patched onto
-    //    the guest's *placeholder* bridge.
+    // 2. Attach RtclJitHost. Node glue has no table export -> trampoline mode
+    //    (CAP_TRAMPOLINE); the guest probes the slot after compile and routes
+    //    through `rtcl_jit_host_invoke` (one JS hop per proc call).
     const host = new RtclJitHost({ log: (m) => console.error(m) });
     host.attach(wasmExports);
 
     const stOn = parseDict(rtcl.exec("::rtcl::jit stats"));
-    ok(["0", "1"].includes(stOn.available), `host attached: caps handshake available=${stOn.available}`);
-    ok(stOn.caps !== undefined, `host attached: caps=${stOn.caps}`);
+    assertEq(stOn.available, "1", "host attached: available=1");
+    ok(
+        Number(stOn.caps) & (1 << 6) && !(Number(stOn.caps) & (1 << 3)),
+        `trampoline mode negotiated (caps=${stOn.caps}, DIRECT_TABLE clear, TRAMPOLINE set)`,
+    );
 
-    // 4. Automatic cost-model compilation of hot numeric loop proc (`fn`).
-    //    NOTE: with the shadow twin host, guest proc-body hooks report
-    //    caps from `globalThis.__rtclJitHost`; Wasm-in-Wasm slot execution
-    //    itself is validated in test-wasi-jit.mjs (real instantiation).
-    assertEq(rtcl.exec("sum_to 100"), "5050", "fn auto-jit call #1");
-    assertEq(rtcl.exec("sum_to 200"), "20100", "fn auto-jit call #2");
-    assertEq(rtcl.exec("sum_to 500"), "125250", "fn auto-jit call #3");
-
+    // 3. Automatic cost-model tier-up: hot numeric loop compiles & runs on Wasm.
+    assertEq(rtcl.exec("sum_to 100"), "5050", "fn call #1 (warm-up on interpreter)");
+    assertEq(rtcl.exec("sum_to 200"), "20100", "fn call #2");
+    assertEq(rtcl.exec("sum_to 300"), "45150", "fn call #3");
     const sumCost = parseDict(rtcl.exec("::rtcl::jit cost sum_to"));
+    assertEq(sumCost.compiled, "1", "cost model: sum_to compiled to independent Wasm module");
     ok(
-        sumCost.interp_cost !== undefined && Number(sumCost.interp_cost) > 0,
-        `cost model: sum_to static features analyzed (interp_cost=${sumCost.interp_cost})`,
+        Number(sumCost.wasm_calls) >= 1,
+        `sum_to executed via compiled Wasm (wasm_calls=${sumCost.wasm_calls})`,
     );
-    ok(
-        host.stats.compiled >= 0,
-        `JitHost stats: compiled=${host.stats.compiled} live=${host.stats.live} bytes=${host.stats.bytes}`,
-    );
+    ok(host.stats.compiled >= 1, `JitHost stats: compiled=${host.stats.compiled} bytes=${host.stats.bytes}`);
 
-    // Explicit compilation exercises the full bundle pipeline end-to-end.
+    // 4. Explicit compilation exercises the full bundle pipeline end-to-end.
     const fnSum = parseDict(rtcl.exec("::rtcl::jit compile fn sum_to"));
     assertEq(fnSum.unit, "fn", "explicit ::rtcl::jit compile fn sum_to");
     ok(Number(fnSum.bytes) > 0, `fn bundle emitted ${fnSum.bytes} bytes`);
-    ok(Number(fnSum.entries) >= 1, `fn bundle contains ${fnSum.entries} compiled proc(s)`);
+    assertEq(rtcl.exec("sum_to 400"), "80200", "fn executes correctly after re-compile");
 
-    // 5. Cost model keeps trivial & host-heavy procs on interpreter!
+    // 5. Cost model keeps trivial & host-heavy procs on the interpreter.
     rtcl.exec(`
         proc id_fn {x} { return $x }
         proc host_str {s} { string length [string trim $s] }
     `);
-    for (let i = 0; i < 20; i++) {
-        assertEq(rtcl.exec("id_fn 42"), "42", `id_fn call ${i}`);
-    }
-    for (let i = 0; i < 10; i++) {
-        assertEq(rtcl.exec('host_str "  hello  "'), "5", `host_str call ${i}`);
-    }
+    let idOk = true;
+    let strOk = true;
+    for (let i = 0; i < 20; i++) idOk &&= rtcl.exec("id_fn 42") === "42";
+    for (let i = 0; i < 10; i++) strOk &&= rtcl.exec('host_str "  hello  "') === "5";
+    ok(idOk, "id_fn 20 calls all correct");
+    ok(strOk, "host_str 10 calls all correct");
     const idCost = parseDict(rtcl.exec("::rtcl::jit cost id_fn"));
     const strCost = parseDict(rtcl.exec("::rtcl::jit cost host_str"));
-    ok(
-        Number(idCost.wasm_cost) > Number(idCost.interp_cost) || idCost.tier === "interp",
-        `cost model: trivial id_fn prefers interpreter (tier=${idCost.tier} reason=${idCost.reason})`,
-    );
-    ok(
-        strCost.tier === "interp" || Number(strCost.wasm_cost) > Number(strCost.interp_cost),
-        `cost model: host-bound host_str prefers interpreter (tier=${strCost.tier} reason=${strCost.reason})`,
-    );
+    assertEq(idCost.tier, "interp", `trivial id_fn stays interpreted (${idCost.reason})`);
+    assertEq(strCost.tier, "interp", `host-bound host_str stays interpreted (${strCost.reason})`);
+    assertEq(idCost.compiled, "0", "trivial id_fn never compiled (no wasted compile cost)");
 
-    // 6. Explicit fn compilation + semantic parity (numeric & float paths).
+    // 6. Explicit fn compile + semantic parity (numeric & float paths).
     rtcl.exec(`
         proc poly_add {a b} {
             set t1 [expr {$a + $b}]
@@ -186,14 +133,15 @@ async function main() {
             return $t4
         }
     `);
-    assertEq(rtcl.exec("poly_add 10 5"), "40", "poly_add numeric matches interp semantics");
-    assertEq(rtcl.exec("poly_add 1.5 2.5"), "13.0", "poly_add float path matches interp");
+    assertEq(rtcl.exec("poly_add 10 5"), "40", "poly_add numeric parity");
+    assertEq(rtcl.exec("poly_add 1.5 2.5"), "13.0", "poly_add float parity");
     const fnComp = parseDict(rtcl.exec("::rtcl::jit compile fn poly_add"));
     assertEq(fnComp.unit, "fn", "explicit ::rtcl::jit compile fn poly_add");
+    assertEq(rtcl.exec("poly_add 7 8"), "46", "poly_add on Wasm slot parity (7,8 -> 46)");
     const polyCost = parseDict(rtcl.exec("::rtcl::jit cost poly_add"));
     ok(
         Number(polyCost.wasm_cost) < Number(polyCost.interp_cost),
-        `poly arithmetic proc predicted faster on Wasm tier (wasm=${polyCost.wasm_cost} < interp=${polyCost.interp_cost})`,
+        `poly proc predicted faster on Wasm tier (wasm=${polyCost.wasm_cost} < interp=${polyCost.interp_cost})`,
     );
 
     // 7. Namespace -> single independent `module` .wasm bundle (unkernel Region analog).
@@ -213,18 +161,12 @@ async function main() {
     const modRes = parseDict(rtcl.exec("::rtcl::jit compile module ::math"));
     assertEq(modRes.unit, "module", "explicit ::rtcl::jit compile module ::math");
     assertEq(modRes.entries, "2", "module bundles both ::math procs into ONE .wasm module");
-    ok(Number(modRes.bytes) > 0, `module bundle emitted ${modRes.bytes} bytes`);
-    assertEq(rtcl.exec("::math::sum_sq 10"), "385", "module semantics ::math::sum_sq 10 == 385");
+    assertEq(rtcl.exec("::math::sum_sq 10"), "385", "module execution ::math::sum_sq 10 == 385");
+    assertEq(rtcl.exec("::math::sq 9"), "81", "module member ::math::sq 9 == 81");
     const modProcCost = parseDict(rtcl.exec("::rtcl::jit cost ::math::sum_sq"));
-    ok(
-        Number(modProcCost.wasm_cost) < Number(modProcCost.interp_cost),
-        `module co-location discounts intra-module calls (wasm=${modProcCost.wasm_cost} < interp=${modProcCost.interp_cost})`,
-    );
+    assertEq(modProcCost.unit, "module", "member proc reports unit=module");
 
     // 8. Whole-script `app` -> single independent `.wasm` bundle & execution.
-    // (The app body's top-level `return` is decoded by the JIT app driver;
-    //  via plain exec a top-level `return N` surfaces as a JS error carrying
-    //  the value — so write the result into a variable instead.)
     rtcl.jit_compile_app(
         "demo_app",
         `
@@ -237,16 +179,7 @@ async function main() {
     );
     assertEq(rtcl.exec("set ::app_result"), "5050", "app bundle executes top-level & side-effects result");
 
-    // 9. V8 micro-benchmark: Wasm-hosted interpreter vs Wasm-in-Wasm direct-table JIT!
-    rtcl.exec(`
-        proc bench_loop {n} {
-            set s 0
-            for {set i 1} {$i <= $n} {incr i} {
-                set s [expr {$s + ($i * 3) - ($i / 1)}]
-            }
-            return $s
-        }
-    `);
+    // 9. V8 micro-benchmark: Wasm-hosted interpreter vs compiled-Wasm proc!
     rtcl.exec(`
         proc bench_pure_int {n} {
             set s 0
@@ -258,41 +191,52 @@ async function main() {
             return $s
         }
     `);
+    rtcl.exec("::rtcl::jit compile fn bench_pure_int");
 
     const ITERS = 40;
     const N = 10000;
 
-    // Baseline: Wasm-hosted bytecode interpreter inside rtcl.wasm (V8).
+    // A: forced interpreter tier.
+    rtcl.exec("::rtcl::jit mode interp");
     const refVal = rtcl.exec(`bench_pure_int ${N}`);
     const tInterp0 = performance.now();
     for (let k = 0; k < ITERS; k++) rtcl.exec(`bench_pure_int ${N}`);
     const msInterp = performance.now() - tInterp0;
 
-    // Cost model report for the benchmark proc.
+    // B: forced Wasm tier (compiled slot + JS trampoline entry).
+    rtcl.exec("::rtcl::jit mode wasm");
+    const jitVal = rtcl.exec(`bench_pure_int ${N}`);
+    const tWasm0 = performance.now();
+    for (let k = 0; k < ITERS; k++) rtcl.exec(`bench_pure_int ${N}`);
+    const msWasm = performance.now() - tWasm0;
+    rtcl.exec("::rtcl::jit mode auto");
+
+    assertEq(jitVal, refVal, `bench parity: jit(${jitVal}) == interp(${refVal})`);
+    const speedup = msInterp / Math.max(msWasm, 0.001);
+    console.log(
+        `\n[V8 Wasm-in-Wasm bench] bench_pure_int(${N}) x${ITERS}: ` +
+            `interp=${msInterp.toFixed(2)}ms vs compiled-wasm=${msWasm.toFixed(2)}ms ` +
+            `(${speedup.toFixed(2)}x)`,
+    );
+    ok(msWasm < msInterp, `compiled Wasm beats interpreter (${speedup.toFixed(2)}x)`);
+
     const bCost = parseDict(rtcl.exec("::rtcl::jit cost bench_pure_int"));
     console.log(
-        `\n[V8 cost model] bench_pure_int: interp_cost=${bCost.interp_cost} ` +
+        `[V8 cost model] bench_pure_int: interp_cost=${bCost.interp_cost} ` +
             `wasm_cost=${bCost.wasm_cost} compile_cost=${bCost.compile_cost} ` +
             `break_even=${bCost.break_even_calls} tier=${bCost.tier} reason=${bCost.reason}`,
     );
-    ok(
-        Number(bCost.wasm_cost) < Number(bCost.interp_cost),
-        "cost model predicts numeric loop wins on Wasm tier",
-    );
-    ok(msInterp > 0, `interpreter baseline measured (${msInterp.toFixed(2)}ms)`);
 
-    console.log(
-        `[V8 Wasm-in-Wasm bench] bench_pure_int(${N}) x${ITERS}: interp=${msInterp.toFixed(2)}ms`,
-    );
-
-    // 10. Clean teardown restores all stub slots.
+    // 10. Clean teardown restores failsafe mode.
     const finalStats = parseDict(rtcl.exec("::rtcl::jit stats"));
     console.log("[rtcl-jit runtime stats]", finalStats);
     console.log("[RtclJitHost host stats]", host.stats);
+    ok(
+        Number(finalStats.wasm_calls) > 0 && Number(finalStats.compiled_fns) >= 3,
+        `runtime totals: compiled_fns=${finalStats.compiled_fns} wasm_calls=${finalStats.wasm_calls}`,
+    );
 
     host.detach();
-    const stDetached = parseDict(rtcl.exec("::rtcl::jit stats"));
-    ok(stDetached.available !== undefined, "post-detach stats available");
     assertEq(rtcl.exec("sum_to 100"), "5050", "post-detach execution seamlessly uses interpreter");
 
     console.log(`\n${passed} passed, ${failed} failed`);

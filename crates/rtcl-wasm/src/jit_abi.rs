@@ -54,11 +54,16 @@ export function rtcl_jit_host_free(slot) {
     const h = globalThis.__rtclJitHost;
     if (h) h.free(slot >>> 0);
 }
+export function rtcl_jit_host_invoke(slot, entry_idx) {
+    const h = globalThis.__rtclJitHost;
+    return h ? (h.invoke(slot >>> 0, entry_idx | 0) | 0) : -1;
+}
 ")]
 extern "C" {
     fn rtcl_jit_host_caps() -> u32;
     fn rtcl_jit_host_compile(ptr: usize, len: usize, slot: u32, flags: u32) -> i32;
     fn rtcl_jit_host_free(slot: u32);
+    fn rtcl_jit_host_invoke(slot: u32, entry_idx: i32) -> i32;
 }
 
 #[cfg(feature = "jit")]
@@ -74,11 +79,20 @@ pub(crate) fn install_wasm_jit() {
         fn bridge_free(slot: u32) {
             rtcl_jit_host_free(slot)
         }
+        fn bridge_invoke(slot: u32, entry_idx: i32) -> i32 {
+            // SAFETY: `rtcl_jit_host_invoke` is the inline-JS dispatcher — a
+            // pure JS call into the bound compiled entry, no guest state.
+            #[allow(unsafe_code)]
+            unsafe {
+                rtcl_jit_host_invoke(slot, entry_idx)
+            }
+        }
         rtcl_jit::wasm_host::install(rtcl_jit::wasm_host::HostBridge {
             caps: bridge_caps,
             compile: bridge_compile,
             free: bridge_free,
         });
+        rtcl_jit::wasm_host::set_trampoline_invoke(bridge_invoke);
     }
 }
 

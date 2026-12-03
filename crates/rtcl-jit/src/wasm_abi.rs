@@ -262,6 +262,53 @@ impl SessionGuard {
         }
     }
 
+    /// Drain the executed unit's M2 var cache back into the interpreter
+    /// (classic-tier protocol: with `caching=1`, `StoreVar` only writes the
+    /// JIT module's linear-memory cache; dirty slots (`STATE==2`) must be
+    /// written back after the unit returns or cross-unit reads see stale
+    /// values — same contract as the classic wasmi driver's exit drain).
+    /// Must run before [`Self::finish`] so arena handles are still alive.
+    pub fn drain_var_cache(&mut self, l2_consts: &[u32]) {
+        if l2_consts.is_empty() {
+            return;
+        }
+        let base = jit_mem_base() as usize;
+        let words: Vec<(u32, i64)> = l2_consts
+            .iter()
+            .enumerate()
+            .filter_map(|(k, &const_idx)| {
+                // SAFETY: the shared JIT buffer is 128 KiB at a stable base;
+                // slot k < l2_consts.len() <= cache::MAX_VARS stays in range.
+                #[allow(unsafe_code)]
+                unsafe {
+                    let state =
+                        core::ptr::read_unaligned((base + crate::abi::cache::STATE as usize + k)
+                            as *const u8);
+                    if state != 2 {
+                        return None;
+                    }
+                    let word = core::ptr::read_unaligned(
+                        (base + crate::abi::cache::VALUES as usize + k * 8) as *const i64,
+                    );
+                    Some((const_idx, word))
+                }
+            })
+            .collect();
+        if words.is_empty() {
+            return;
+        }
+        SESSIONS.with(|st| {
+            let mut st = st.borrow_mut();
+            let Some(s) = st.last_mut() else { return };
+            for (const_idx, word) in words {
+                let name_h = crate::abi::const_handle(const_idx) as i32;
+                let name = s.const_name(name_h);
+                let val = s.value_of(word);
+                let _ = s.irp().set_var(&name, val);
+            }
+        });
+    }
+
     pub fn finish(mut self) -> SessionOutcome {
         self.finished = true;
         rtcl_vm::interp::set_jit_call_in_flight(self.prev_in_flight);

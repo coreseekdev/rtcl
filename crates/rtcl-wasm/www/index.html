@@ -59,6 +59,7 @@
 </div>
 <script type="module">
 import init, { RtclHandle } from '../pkg/rtcl_wasm.js';
+import { RtclJitHost } from './jit-host.mjs';
 
 const out = document.getElementById('out');
 const term = document.getElementById('term');
@@ -192,8 +193,18 @@ kbd.addEventListener('paste', (e) => {
 
 // ── Boot ──
 async function main() {
-  await init();
+  const exports = await init();
   rtcl = new RtclHandle();
+
+  // Wasm-in-Wasm JIT (unkernel pattern): attach the host bridge so hot procs
+  // compile to independent .wasm modules and run on the engine's own Wasm
+  // compiler. With the exported table reachable this is zero-hop direct
+  // call_indirect; when the wasm-bindgen glue strips the table export the
+  // host falls back to the one-JS-hop trampoline transparently.
+  const jitHost = new RtclJitHost({ log: console.warn });
+  jitHost.attach(exports);
+  const caps = jitHost.caps();
+  const jitMode = caps & 8 ? 'direct-table' : caps & 64 ? 'js-trampoline' : 'off';
 
   // puts → output pane (no `rename puts` hack — stdout channel is replaced)
   rtcl.set_output_handler((s) => print(s.replace(/\n$/, ''), 'puts'));
@@ -207,7 +218,9 @@ async function main() {
   rtcl.register_command('ticket', () => 'TCK-' + Math.random().toString(36).slice(2, 8).toUpperCase());
 
   window.rtcl = rtcl;
+  window.rtclJitHost = jitHost;
   print('rtcl ' + (rtcl.exec('info patchlevel') || '') + ' — WASM ready.', 'result');
+  print('JIT: ' + jitMode + ' (caps=' + caps + ') — ::rtcl::jit compile fn|module|app / cost / stats / mode', 'hint');
   print('JS-registered commands: add, now, ticket', 'hint');
   print('try:  % add 1 2   |   % proc f {x} {', 'hint');
   print('        expr {$x*$x}', 'hint');
@@ -218,7 +231,7 @@ async function main() {
   activeLine.style.display = 'flex';
   kbd.focus();
   render();
-  status.textContent = 'ready';
+  status.textContent = 'ready · jit:' + jitMode;
   status.className = 'ok';
 }
 

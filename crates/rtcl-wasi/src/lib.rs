@@ -33,6 +33,7 @@ extern "C" {
     fn jit_caps() -> u32;
     fn jit_compile(ptr: *const u8, len: usize, table_slot: u32, flags: u32) -> i32;
     fn jit_free(table_slot: u32);
+    fn jit_invoke(table_slot: u32, entry_idx: i32) -> i32;
 }
 
 #[cfg(feature = "jit")]
@@ -48,11 +49,15 @@ fn install_wasi_jit(interp: &mut Interp) {
         fn bridge_free(slot: u32) {
             unsafe { jit_free(slot) }
         }
+        fn bridge_invoke(slot: u32, entry_idx: i32) -> i32 {
+            unsafe { jit_invoke(slot, entry_idx) }
+        }
         rtcl_jit::wasm_host::install(rtcl_jit::wasm_host::HostBridge {
             caps: bridge_caps,
             compile: bridge_compile,
             free: bridge_free,
         });
+        rtcl_jit::wasm_host::set_trampoline_invoke(bridge_invoke);
     }
     rtcl_jit::wasm_host::register_jit_command(interp);
 }

@@ -473,6 +473,15 @@ pub fn compile_bundle(
 /// When `top_run_idx` is `Some(idx)`, `entry_idx == -1` dispatches top-level `run()`.
 fn emit_classic_dispatch(run_indices: &[u32], top_run_idx: Option<u32>) -> Function {
     let mut f = Function::new(vec![]);
+    // Probe guard: any entry < -1 (e.g. the JIT slot probe -31337) must
+    // return cleanly instead of trapping on an out-of-range br_table index.
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(-1));
+    f.instruction(&Instruction::I32LtS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(code::ERROR));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
     if let Some(top_idx) = top_run_idx {
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::I32Const(-1));
@@ -505,6 +514,15 @@ fn emit_classic_dispatch(run_indices: &[u32], top_run_idx: Option<u32>) -> Funct
 /// Emit `module_fast_entry(entry_idx, slot, argc, argv) -> (i64, i32)` as a `br_table`.
 fn emit_fast_dispatch(fast_indices: &[Option<u32>]) -> Function {
     let mut f = Function::new(vec![]);
+    // Probe guard (same contract as classic dispatch): entry < -1 → STALE pair.
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(-1));
+    f.instruction(&Instruction::I32LtS);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
+    f.instruction(&Instruction::I32Const(code::STALE));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
     let k = fast_indices.len();
     for _ in 0..=k {
         f.instruction(&Instruction::Block(BlockType::Empty));

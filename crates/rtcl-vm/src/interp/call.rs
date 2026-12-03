@@ -1449,20 +1449,35 @@ impl Interp {
     /// fast-tier 目标自省（rtcl-jit resolve_proc 冷融合用）：名字是
     /// 普通 proc（无 trace/statics）→ 其编译体 Rc（调用方再判 fast
     /// 形状）；否则 None（内建/未知/复杂形状走分派回落）。
+    ///
+    /// cmd_cache 未命中时**直接落 procs 表按限定名解析**（namespace eval /
+    /// generation bump 可在不经分派的情况下清空当前命名空间缓存——定义后
+    /// 未调用先编译的 proc 不能因此不可见）。
     pub fn jit_proc_code(&mut self, name: &str) -> Option<Rc<rtcl_ir::bytecode::ByteCode>> {
         if !self.exec_traces.is_empty() {
             return None;
         }
-        match self.cmd_cache_get(name) {
-            Some(super::ResolvedCmd::Proc(key)) => {
-                let def = self.procs.get(key.as_ref())?;
+        if let Some(super::ResolvedCmd::Proc(key)) = self.cmd_cache_get(name) {
+            let def = self.procs.get(key.as_ref())?;
+            if !def.statics.is_empty() {
+                return None;
+            }
+            return def.compiled.clone();
+        }
+        // 缓存未命中：按限定名直接查 procs 表（裸名 / 当前命名空间限定 /
+        // 全局限定三形）。
+        let qualified =
+            crate::interp::commands::namespace::qualify(&self.current_namespace, name);
+        let global = format!("::{}", name.trim_start_matches("::"));
+        for cand in [name.to_string(), qualified, global] {
+            if let Some(def) = self.procs.get(cand.as_str()) {
                 if !def.statics.is_empty() {
                     return None;
                 }
-                def.compiled.clone()
+                return def.compiled.clone();
             }
-            _ => None,
         }
+        None
     }
 
     /// JIT 直呼快路径（call_argv 直连路由的 dispatch 免除层）：

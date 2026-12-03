@@ -40,7 +40,7 @@ use crate::value::Value;
 use rtcl_parser::ByteCode;
 
 use crate::interp::varmap::{FxHashedMap as HashMap, FxHashedSet};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A procedure definition.
@@ -99,19 +99,22 @@ impl CallFrame {
     #[inline]
     pub(crate) fn upvar_get<'a>(
         &'a self,
-        syms: &'a perf_guard::StringArena,
+        syms: &'a std::cell::RefCell<perf_guard::StringArena>,
         name: &str,
     ) -> Option<&'a UpvarLink> {
-        syms.lookup(name).and_then(|id| self.upvars.get(&id))
+        let id = syms.borrow().lookup(name)?;
+        self.upvars.get(&id)
     }
 
     #[inline]
     pub(crate) fn upvar_contains(
         &self,
-        syms: &perf_guard::StringArena,
+        syms: &std::cell::RefCell<perf_guard::StringArena>,
         name: &str,
     ) -> bool {
-        syms.lookup(name).is_some_and(|id| self.upvars.contains_key(&id))
+        syms.borrow()
+            .lookup(name)
+            .is_some_and(|id| self.upvars.contains_key(&id))
     }
 }
 
@@ -888,7 +891,7 @@ pub struct Interp {
     pub(crate) host_instance_id: u64,
     /// Interpreter-owned zero-leak symbol arena (`perf_guard::StringArena`):
     /// single contiguous UTF-8 buffer addressed by 4-byte `SymId`, freed on `Drop`.
-    pub(crate) syms: perf_guard::StringArena,
+    pub(crate) syms: std::cell::RefCell<perf_guard::StringArena>,
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
 // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
@@ -1503,7 +1506,7 @@ impl Interp {
             interp_path_names: HashMap::default(),
             // No instance: a value no host hands out.
             host_instance_id: u64::MAX,
-            syms,
+            syms: std::cell::RefCell::new(syms),
             ns_root: root_ns_init,
             namespaces: {
                 let mut ns = varmap::FxHashedMap::default();
@@ -1868,13 +1871,13 @@ impl Interp {
     /// Intern a symbol into the interpreter's contiguous `StringArena` (4B `SymId`, freed on Drop).
     #[inline]
     pub(crate) fn sym_intern(&mut self, s: &str) -> perf_guard::SymId {
-        self.syms.intern(s)
+        self.syms.borrow_mut().intern(s)
     }
 
     /// Resolve a `SymId` to its UTF-8 string slice in O(1).
     #[inline]
     pub(crate) fn sym_str(&self, id: perf_guard::SymId) -> &str {
-        self.syms.get(id)
+        self.syms.borrow().get(id)
     }
 
     /// Pass the string for `id` alongside `&mut self` without heap allocation
@@ -1885,12 +1888,12 @@ impl Interp {
         id: perf_guard::SymId,
         f: impl FnOnce(&mut Self, &str) -> R,
     ) -> R {
-        let s = self.syms.get(id);
+        let s = self.syms.borrow().get(id);
         let len = s.len();
         if len <= 64 {
             let mut buf = [0u8; 64];
             buf[..len].copy_from_slice(s.as_bytes());
-            // SAFETY: `self.syms.get(id)` is guaranteed valid UTF-8.
+            // SAFETY: `self.syms.borrow().get(id)` is guaranteed valid UTF-8.
             let copied = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
             f(self, copied)
         } else {
@@ -2253,11 +2256,11 @@ impl Interp {
     /// in the current namespace, if one was cached under the live
     /// command-table generation.  Two Fx hashes, zero allocations.
     pub(crate) fn cmd_cache_get(&self, name: &str) -> Option<ResolvedCmd> {
-        if self.syms.get(self.current_namespace) == "::" {
+        if self.syms.borrow().get(self.current_namespace) == "::" {
             let cached = self.cmd_cache_root.get(name)?;
             return (cached.gen == self.cmd_generation).then(|| cached.target.clone());
         }
-        let inner = self.cmd_cache.get(self.syms.get(self.current_namespace))?;
+        let inner = self.cmd_cache.get(self.syms.borrow().get(self.current_namespace))?;
         let cached = inner.get(name)?;
         (cached.gen == self.cmd_generation).then(|| cached.target.clone())
     }
@@ -2273,13 +2276,13 @@ impl Interp {
             self.cmd_cache_len = 0;
         }
         let entry = CachedCmd { gen: self.cmd_generation, target };
-        if self.syms.get(self.current_namespace) == "::" {
+        if self.syms.borrow().get(self.current_namespace) == "::" {
             if self.cmd_cache_root.insert(name.to_string(), entry).is_none() {
                 self.cmd_cache_len += 1;
             }
             return;
         }
-        match self.cmd_cache.get_mut(self.syms.get(self.current_namespace)) {
+        match self.cmd_cache.get_mut(self.syms.borrow().get(self.current_namespace)) {
             Some(inner) => {
                 if inner.insert(name.to_string(), entry).is_none() {
                     self.cmd_cache_len += 1;
@@ -2289,7 +2292,7 @@ impl Interp {
                 let mut inner: VarMap<CachedCmd> = VarMap::default();
                 inner.insert(name.to_string(), entry);
                 self.cmd_cache
-                    .insert(self.syms.get(self.current_namespace).to_string(), inner);
+                    .insert(self.syms.borrow().get(self.current_namespace).to_string(), inner);
                 self.cmd_cache_len += 1;
             }
         }

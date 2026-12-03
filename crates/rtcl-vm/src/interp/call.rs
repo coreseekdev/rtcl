@@ -267,17 +267,17 @@ impl Interp {
             {
                 let def_ns = match ns_override.take() {
                     Some(ov) => {
-                        if self.syms.get(self.current_namespace) == ov {
+                        if self.syms.borrow().get(self.current_namespace) == ov {
                             self.current_namespace
                         } else if let Some(n) = self
                             .frames
                             .last()
                             .and_then(|f| f.ns)
-                            .filter(|n| self.syms.get(*n) == ov)
+                            .filter(|n| self.syms.borrow().get(*n) == ov)
                         {
                             n
                         } else {
-                            self.syms.intern(&ov)
+                            self.syms.borrow_mut().intern(&ov)
                         }
                     }
                     None => ns_of_qualified(self, &current_proc_name),
@@ -442,9 +442,9 @@ impl Interp {
                             // precomputed there too (pure string math).
                             if !entry.registered.get() {
                                 if let Some(info) =
-                                    self.namespaces.get_mut(self.syms.get(ns_part))
+                                    self.namespaces.get_mut(self.syms.borrow().get(ns_part))
                                 {
-                                    let qs = self.syms.get(qualified);
+                                    let qs = self.syms.borrow().get(qualified);
                                     if !info.variables.contains(qs) {
                                         info.variables.insert(qs.to_string());
                                     }
@@ -464,10 +464,10 @@ impl Interp {
                         let ns_owned = self.oo.name_of(*ns_id).to_string();
                         let ns = ns_owned.as_str();
                         let ns_stripped = ns.strip_prefix("::").unwrap_or(ns);
-                        let ns_sym = self.syms.intern(ns);
+                        let ns_sym = self.syms.borrow_mut().intern(ns);
                         for spec in specs.iter() {
                             let (qualified, ns_part) = {
-                                let name_s = self.syms.get(spec.name);
+                                let name_s = self.syms.borrow().get(spec.name);
                                 if !spec.has_colons
                                     && !name_s.is_empty()
                                     && !ns_stripped.is_empty()
@@ -482,7 +482,7 @@ impl Interp {
                                     buf[n1 + 1] = b':';
                                     buf[n1 + 2..n1 + 2 + b.len()].copy_from_slice(b);
                                     let q = core::str::from_utf8(&buf[..n1 + 2 + b.len()]).unwrap();
-                                    (self.syms.intern(q), ns_sym)
+                                    (self.syms.borrow_mut().intern(q), ns_sym)
                                 } else {
                                     let name_owned = name_s.to_string();
                                     crate::interp::commands::namespace::resolve_var_link(
@@ -492,8 +492,8 @@ impl Interp {
                                     )
                                 }
                             };
-                            if let Some(info) = self.namespaces.get_mut(self.syms.get(ns_part)) {
-                                let qs = self.syms.get(qualified);
+                            if let Some(info) = self.namespaces.get_mut(self.syms.borrow().get(ns_part)) {
+                                let qs = self.syms.borrow().get(qualified);
                                 if !info.variables.contains(qs) {
                                     info.variables.insert(qs.to_string());
                                 }
@@ -1221,12 +1221,12 @@ impl Interp {
 /// and `a::p` that dispatched the wrong proc. Targets this misses (an
 /// import alias, a built-in) take the ordinary dispatch path.
 fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, String)> {
-    if interp.syms.get(interp.current_namespace) != "::"
+    if interp.syms.borrow().get(interp.current_namespace) != "::"
         && !name.starts_with("::")
         && !name.contains("::")
     {
         let qualified =
-            super::commands::namespace::qualify(interp.syms.get(interp.current_namespace), name);
+            super::commands::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
         if let Some(p) = interp.procs.get(&qualified) {
             return Some((Rc::clone(p), qualified));
         }
@@ -1346,15 +1346,15 @@ fn ns_of_qualified(interp: &mut Interp, name: &str) -> perf_guard::SymId {
             if prefix.starts_with("::") && !prefix[2..].starts_with(':') {
                 if let Some(f) = interp.frames.last() {
                     if let Some(ns) = f.ns {
-                        if interp.syms.get(ns) == prefix {
+                        if interp.syms.borrow().get(ns) == prefix {
                             return ns;
                         }
                     }
                 }
-                if interp.syms.get(interp.current_namespace) == prefix {
+                if interp.syms.borrow().get(interp.current_namespace) == prefix {
                     return interp.current_namespace;
                 }
-                return interp.syms.intern(prefix);
+                return interp.syms.borrow_mut().intern(prefix);
             }
             interp.syms
                 .intern(&format!("::{}", prefix.trim_start_matches("::")))
@@ -1473,7 +1473,7 @@ impl Interp {
         // 派清空当前命名空间缓存，定义后未调用先编译的 proc 不能因此不可见）。
         match self.cmd_cache_get(name) {
             Some(super::ResolvedCmd::Proc(key_id)) => {
-                let def = self.procs.get(self.syms.get(key_id))?;
+                let def = self.procs.get(self.syms.borrow().get(key_id))?;
                 if !def.statics.is_empty() {
                     return None;
                 }
@@ -1482,7 +1482,7 @@ impl Interp {
             _ => {}
         }
         let qualified =
-            crate::interp::commands::namespace::qualify(self.syms.get(self.current_namespace), name);
+            crate::interp::commands::namespace::qualify(self.syms.borrow().get(self.current_namespace), name);
         let global = format!("::{}", name.trim_start_matches("::"));
         for cand in [name.to_string(), qualified, global] {
             if let Some(def) = self.procs.get(cand.as_str()) {
@@ -1516,7 +1516,7 @@ impl Interp {
         }
         let def = match self.cmd_cache_get(name) {
             Some(super::ResolvedCmd::Proc(key_id)) => {
-                self.procs.get(self.syms.get(key_id)).cloned()?
+                self.procs.get(self.syms.borrow().get(key_id)).cloned()?
             }
             _ => return None,
         };

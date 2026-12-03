@@ -727,10 +727,11 @@ fn test_scan_validator_errors_and_codes() {
         .eval("catch {scan 5 %zn v} m; list $m [set ::errorCode]")
         .unwrap()
     ;
-    // %z is a bad conversion character in 8.6 (z/t arrived in 9.0)
+    // 9.1: z/t 是合法修饰符（8.6 为 BADTYPE），对 %n 报 BADSIZE
+    //（oracle 2026-12-04 实测钉形）
     assert_eq!(
         r.as_str(),
-        "{bad scan conversion character \"z\"} {TCL FORMAT BADTYPE}"
+        "{field size modifier may not be specified in %n conversion} {TCL FORMAT BADSIZE}"
     );
     let r = interp
         .eval("catch {scan 5 %ln v} m; list $m [set ::errorCode]")
@@ -772,33 +773,51 @@ fn test_scan_validator_errors_and_codes() {
 #[test]
 fn test_scan_integer_semantics() {
     let mut interp = Interp::new();
-    // u64 wrap then sign-apply
+    // 9.1 32 位窗口（oracle 2026-12-04 钉形；见 win32_from 注释）：
+    // u64 位重释出 -1 界内直取；负向越界钳 INT32_MIN；16+1 位 f 溢出
+    // bignum → 字符串符号钳 INT32_MAX
     assert_eq!(
         interp.eval("scan ffffffffffffffff %x").unwrap().as_str(),
         "-1"
     );
     assert_eq!(
         interp.eval("scan -ffffffffffffffff %x").unwrap().as_str(),
-        "1"
+        "-2147483648"
     );
     assert_eq!(
         interp
             .eval("scan fffffffffffffffff %x")
             .unwrap()
             .as_str(),
-        "9223372036854775807"
+        "2147483647"
     );
-    // decimal saturation
+    // decimal overflow → bignum → 字符串符号钳 INT32_MAX
     assert_eq!(
         interp
             .eval("scan 99999999999999999999 %d")
             .unwrap()
             .as_str(),
-        "9223372036854775807"
+        "2147483647"
+    );
+    // [INT_MIN, UINT_MAX] 界内 C-cast：2^64-2 → -2、2^63+…→ 钳 INT32_MAX
+    assert_eq!(
+        interp
+            .eval("scan 18446744073709551614 %d")
+            .unwrap()
+            .as_str(),
+        "-2"
+    );
+    assert_eq!(
+        interp
+            .eval("scan 9999999999999999999 %d")
+            .unwrap()
+            .as_str(),
+        "2147483647"
     );
     // %d stops at underscore, no 32-bit clamp
     assert_eq!(interp.eval("scan 1_000 %d").unwrap().as_str(), "1");
-    assert_eq!(interp.eval("scan 2147483648 %d").unwrap().as_str(), "2147483648");
+    assert_eq!(interp.eval("scan 2147483648 %d").unwrap().as_str(), "-2147483648");
+    assert_eq!(interp.eval("scan -1 %u").unwrap().as_str(), "18446744073709551615");
     // %i: 0x hex, leading-0 octal, no 0b/0o; junk prefix accepts the "0"
     assert_eq!(interp.eval("scan 0x1f %i").unwrap().as_str(), "31");
     assert_eq!(interp.eval("scan 010 %i").unwrap().as_str(), "8");

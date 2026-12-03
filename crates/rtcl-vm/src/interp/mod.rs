@@ -2192,7 +2192,7 @@ impl Interp {
             "tcl_rcFileName".to_string(),
             Value::from_str("~/.tclshrc"),
         );
-        self.global_insert("tcl_version".to_string(), Value::from_str("8.6"));
+        self.global_insert("tcl_version".to_string(), Value::from_str("9.1"));
         self.global_insert("argv0".to_string(), Value::from_str(""));
         self.global_insert("argv".to_string(), Value::from_str(""));
         self.global_insert("tcl_interactive".to_string(), Value::from_int(0));
@@ -2207,7 +2207,7 @@ impl Interp {
             ),
         );
         self.global_insert("auto_path".to_string(), Value::from_str(""));
-        self.global_insert("tcl_patchLevel".to_string(), Value::from_str("8.6.17"));
+        self.global_insert("tcl_patchLevel".to_string(), Value::from_str("9.1.0"));
         self.global_insert("tcl_library".to_string(), Value::from_str("/usr/share/tcltk/tcl8.6"));
         self.global_insert("tcl_platform".to_string(), Value::empty());
     }

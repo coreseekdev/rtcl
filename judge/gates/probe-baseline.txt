@@ -25,14 +25,12 @@ cmp_assemble.tcl
 cmp_globals.tcl
 dict_p40.tcl
 dict_p42.tcl
-format_grammarD.tcl
 globprobe2.tcl
 globprobe3.tcl
 globprobe4.tcl
 ic.tcl
 ic2.tcl
 info2.tcl
-info4.tcl
 namespace_varmodel2.tcl
 oo19.tcl
 oo21.tcl
@@ -41,10 +39,6 @@ oo4.tcl
 p-uplevel-ns.tcl
 p40.tcl
 p42.tcl
-p44.tcl
-p45.tcl
-p48.tcl
-p51.tcl
 pkgconfig_probe.tcl
 probe1.tcl
 probe3.tcl
@@ -52,11 +46,6 @@ probe5.tcl
 probe6.tcl
 probe9.tcl
 q114b.tcl
-scan_consumption.tcl
-scan_numeric.tcl
-scan_numeric2.tcl
-scan_overflow.tcl
-scan_validation.tcl
 smallface_p24.tcl
 tclns.tcl
 topcmds.tcl

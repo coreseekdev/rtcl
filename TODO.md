@@ -27,32 +27,48 @@
 
 ### T1 数字与表达式（~25 个探针，最大簇）
 
-- [ ] **数字字面量 9 语法**：`0oNNN` 八进制、`0dNNN` 强制十进制、
+- [x] **数字字面量 9 语法（2026-12-04 核验转绿）**：`0oNNN` 八进制、`0dNNN` 强制十进制、
   `0NNN` **不再八进制**（按十进制）、`N_NNN` 下划线分隔。覆盖 expr
   判定与 `string is integer`（bn2/bn3/bn4、expr_lead1/expr_lead2、
   s_probe、cmp_string_index、format_grammarF）。
-- [ ] **整数任意精度默认**：`incr`/`int()` 溢出不回绕不截断
-  （bnprobe2、incr_widen：up→`9223372036854775808`）。
-- [ ] **`format` 32 位截断规则**：`%b/%d/%o/%x/%u` 无 size 修饰符一律
+- [x] **整数任意精度默认（2026-12-04 核验转绿）**：`incr`/`int()` 溢出不回绕不截断
+  （bnprobe2、incr_widen：up→`9223372036854775808`——实测 rtcl 与
+  oracle 逐字节一致）。
+- [x] **`format` 32 位截断规则（2026-12-04 核验转绿——format 侧
+  `(u32)wrap + d/i 带符号打印` 已在位，p44 残差本属 scan）**：`%b/%d/%o/%x/%u` 无 size 修饰符一律
   截 32 位（9.0 明文；p44/p45/p48、format_grammarE），`%L` 不再截
   64 位；size 修饰符 `j/q/z/t` 补齐（9.0.1 completed）。
-- [ ] **`scan` 同套 32 位截断**（p51、scan_consumption/scan_numeric/
-  scan_numeric2/scan_overflow/scan_validation）。
-- [ ] **`format` 杂项**：`%#o` → `0o` 前缀、`%#x` 零值 C99 行为
+- [x] **`scan` 同套 32 位截断（2026-12-04 落地，本轮主体）**：
+  NumScan 改携 raw(mag,ovf,neg)+数字段，分派点按 size 类定宽——
+  Win32（无修饰符/h）= `Tcl_GetLongFromObj` bignum 分支的
+  "LONG_MIN..ULONG_MAX ignoring overflow" 位重释 + `[INT_MIN,
+  UINT_MAX]` 界内 `(int)` C-cast + 越界字符串符号钳（源级锚
+  tclObj.c/tclScan.c，oracle 16 钉形全对）；Int64（l/j/q/z/t）=
+  i64 位重释 + 饱和；Big（ll/L）= 数字段重建进制前缀经共享 bignum
+  解析器；z/t 修饰符合法化（8.6 BADTYPE → 9.1 %n BADSIZE）。
+  10 探针全绿 + scan_overflow 边界钉形固化 + 基线 65→54。
+- [x] **`format` 杂项（2026-12-04：grammarC/E/F/G/J 基线外全绿；
+  grammarD 的 %c 残差实为 `binary encode hex/base64/uuencode` 缺
+  Latin-1 界检查——补 `expected code point values below 0xff but
+  value at byte offset N was 0x<hex>` + EC TCL VALUE BYTES，全绿）**：`%#o` → `0o` 前缀、`%#x` 零值 C99 行为
   （format_grammarC）；`%c` 码点上限错误文案（format_grammarD）；语法
   错误口径 `format string ended in middle of field specifier` + EC
   `TCL FORMAT INCOMPLETE`（format_grammar8/G/J）。
-- [ ] **expr 错误消息 9 口径**：`cannot use <fp/non-numeric> value
+- [x] **expr 错误消息 9 口径（2026-12-04 核验：bn6-bn14/numcmp1/
+  verify/expr_bracket_top 基线外全绿）**：`cannot use <fp/non-numeric> value
   "<值>" as left/right operand of "<op>"`（bn6/bn7/bn9/bn10/bn12/
   bn13/bn14、numcmp1、verify、expr_bracket_top）；boolean 文案
   `expected boolean value but got a list`（p32/p33）。
-- [ ] **expr 新比较符 `lt/gt/le/ge`**（字符串比较）+ expr 内注释
-  （p11/p13；9.0 新特性清单）。
-- [ ] **mathfunc C99 全集**：`acosh/asinh/atanh/cbrt/copysign/dim/erf/
+- [x] **expr 新比较符 `lt/gt/le/ge`（2026-12-04 核验：p11/p13 基线
+  外全绿）**（字符串比较）+ expr 内注释（9.0 新特性清单）。
+- [x] **mathfunc C99 全集（2026-12-04 核验：27 函数在位 + info4 转
+  绿——其残差是 `info tclversion` 报 8.6，已改 9.1/9.1.0）**：`acosh/asinh/atanh/cbrt/copysign/dim/erf/
   erfc/exp2/expm1/fma/gamma/ldexp/lgamma/log1p/log2/logb/nextafter/
   remainder/signbit/trunc` + `isinf/isnan/isnormal/issubnormal/
   isunordered`（info4）；新命令 `fpclassify/divmod/frexp/modf/remquo`。
-- [ ] **`::tcl::mathop` 补 `lt/le/gt/ge`**（p40/dict_p40）。
+- [x] **`::tcl::mathop` 补 `lt/le/gt/ge`（2026-12-04 核验：比较符在
+  位；p40/dict_p40 残差是 T4 缺命令 coroinject/coroprobe/unicode/
+  zipfs 清单差，归 T4）**。
 
 ### T2 索引与 64 位容量（TIP 626）
 

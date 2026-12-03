@@ -12,6 +12,8 @@
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
+use super::list::tcl_err;
+use super::list::set_error_code;
 use crate::value::Value;
 
 /// Maximum Tcl value size; larger format results are refused (8.6.17:
@@ -24,6 +26,23 @@ const MAXOBJ: usize = 2147483647;
 /// `€` → 0xac).
 fn string_to_bytes(s: &str) -> Vec<u8> {
     s.chars().map(|c| c as u32 as u8).collect()
+}
+
+/// 9.1 encode 面（hex/base64/uuencode）的 Latin-1 界检查——oracle 实测
+/// 2026-12-04：码点 > 0xFF 报 `expected code point values below 0xff
+/// but value at byte offset <N> was 0x<hex>`（N = 字符偏移），EC
+/// `TCL VALUE BYTES`。
+fn check_latin1(interp: &mut Interp, s: &str) -> Result<()> {
+    for (i, c) in s.chars().enumerate() {
+        let cp = c as u32;
+        if cp > 0xFF {
+            set_error_code(interp, "TCL VALUE BYTES");
+            return Err(tcl_err(format!(
+                "expected code point values below 0xff but value at byte offset {i} was 0x{cp:x}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Bytes → string: one character per byte (latin-1), so the mapping is
@@ -132,7 +151,7 @@ pub fn cmd_binary(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match resolve_prefix(args[1].as_str(), &["decode", "encode", "format", "scan"]) {
         Some("format") => binary_format(&args[2..]),
         Some("scan") => binary_scan(interp, &args[2..]),
-        Some("encode") => binary_encode(&args[2..]),
+        Some("encode") => binary_encode(interp, &args[2..]),
         Some("decode") => binary_decode(&args[2..]),
         _ => Err(Error::runtime(
             format!(
@@ -647,7 +666,7 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 // ── encode ─────────────────────────────────────────────────────────────
 
-fn binary_encode(args: &[Value]) -> Result<Value> {
+fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
         return Err(Error::wrong_args_with_usage(
             "binary", 1, args.len(),
@@ -672,6 +691,7 @@ fn binary_encode(args: &[Value]) -> Result<Value> {
                     "encode hex data",
                 ));
             }
+            check_latin1(interp, args[1].as_str())?;
             let data = string_to_bytes(args[1].as_str());
             let mut s = String::with_capacity(data.len() * 2);
             for b in data {
@@ -688,6 +708,7 @@ fn binary_encode(args: &[Value]) -> Result<Value> {
                 ));
             }
             let (maxlen, wrapchar) = parse_encode_opts(args, false)?;
+            check_latin1(interp, args[args.len() - 1].as_str())?;
             let data = string_to_bytes(args[args.len() - 1].as_str());
             let encoded = base64_encode(&data);
             Ok(Value::from_str(&wrap_encoded(&encoded, maxlen, &wrapchar)))
@@ -701,6 +722,7 @@ fn binary_encode(args: &[Value]) -> Result<Value> {
                 ));
             }
             let (line_length, wrapchar) = parse_encode_opts(args, true)?;
+            check_latin1(interp, args[args.len() - 1].as_str())?;
             // Bytes of raw data encoded per line (line_length includes the
             // leading count character).
             let raw_len = (line_length - 1) * 3 / 4;

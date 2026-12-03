@@ -1392,8 +1392,8 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             chans.sort_by(|a, b| a.as_str().cmp(b.as_str()));
             Ok(Value::from_list(&chans))
         }
-        "version" => Ok(Value::from_str("8.6")),
-        "patchlevel" => Ok(Value::from_str("8.6.17")),
+        "version" => Ok(Value::from_str("9.1")),
+        "patchlevel" => Ok(Value::from_str("9.1.0")),
         // info constant varName — 9.1 (tclInfo.c InfoConstantCmd): 1 when
         // the name is const-marked in the reading scope.  A missing
         // variable reads 0 (pinned: `info constant foo` -> 0).
@@ -2742,6 +2742,16 @@ struct ScanSpec {
     width: Option<usize>,
     /// 1-based XPG `%n$` slot, when given.
     xpg: Option<usize>,
+    /// 整数定宽类（9.1 oracle 实测 2026-12-04）：None/h = 32 位窗口
+    /// （±INT32 钳 + wrap）；l/j/q/z/t = i64 钳；ll/L = 无界 bignum。
+    size: ScanSize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanSize {
+    Win32,
+    Int64,
+    Big,
 }
 
 fn scan_err(msg: &str, code: &str, interp: &mut Interp) -> Error {
@@ -2806,7 +2816,7 @@ fn validate_scan_format(
             // reaches the width parser and then errors on '$'.
             ch = next_ch!();
         }
-        let mut spec = ScanSpec { op: 0, suppress, width: None, xpg: None };
+        let mut spec = ScanSpec { op: 0, suppress, width: None, xpg: None, size: ScanSize::Win32 };
         let mut xpg_slot: Option<usize> = None;
         let mut size_mod = false; // SCAN_LONGER|SCAN_BIG seen (not 'h')
 
@@ -2882,19 +2892,28 @@ fn validate_scan_format(
             ch = next_ch!();
         }
 
-        // Size modifiers: 8.6 accepts L, l, ll, j, q (each rejecting
-        // %c/%n/%s/%[ below) and h (allowed everywhere). z and t are 9.0
-        // additions — 8.6.17 rejects them as bad conversion characters.
+        // Size modifiers: 9.1 accepts h（无宽效应）、l、ll、j、q、z、t、
+        // L——z/t 是 9.0 新增（8.6.17 拒绝）；宽类落 spec.size（%c/%n/
+        // %s/%[ 对 l/ll/j/q/z/t/L 报 BADSIZE，h 放行——oracle 实测）。
         match ch {
-            'L' | 'j' | 'q' => {
+            'L' => {
                 size_mod = true;
+                spec.size = ScanSize::Big;
                 ch = next_ch!();
             }
             'l' => {
                 size_mod = true;
                 if i < chars.len() && chars[i] == 'l' {
                     i += 1;
+                    spec.size = ScanSize::Big;
+                } else {
+                    spec.size = ScanSize::Int64;
                 }
+                ch = next_ch!();
+            }
+            'j' | 'q' | 'z' | 't' => {
+                size_mod = true;
+                spec.size = ScanSize::Int64;
                 ch = next_ch!();
             }
             'h' => {
@@ -3086,28 +3105,73 @@ fn is_tcl_space_ch(c: char) -> bool {
 /// Result of a numeric scan attempt. `Fail` carries the char position the
 /// parse stopped at (the offending char is NOT consumed).
 enum NumScan {
-    Ok(i64, usize),
+    /// Raw parse state（未定宽）：u64 有效数字 + 溢出位 + 符号 + 消耗
+    /// 长度。定宽在分派点按 size 类完成（Win32/Int64/Big 各自管线）。
+    Ok { mag: u64, ovf: bool, neg: bool, n: usize, ds: usize },
     Fail(usize),
 }
 
-/// Turn an accumulated u64 significand into the scan result value.
-/// Values fitting u64 wrap through the i64 reinterpretation with the sign
-/// applied afterwards (tclsh: 0xffffffffffffffff → -1 but
-/// -0xffffffffffffffff → 1); bigger magnitudes saturate.
-fn finish_u64(mag: u64, overflow: bool, neg: bool) -> i64 {
-    if overflow {
+/// Int64 类（l/j/q/z/t）——tclScan.c SCAN_LONGER 臂：
+/// `TclGetWideIntFromObj`——bignum ≤ u64::MAX 时 `Tcl_SetBignumObj`
+/// 以 `(Tcl_WideInt)` C-cast 位重释（"IGNORING OVERFLOW" 同源语义：
+/// 19 个 9 → -8446744073709551617，非饱和）；> u64::MAX（ovf）或负向
+/// mag > 2^63 → long 提取失败 → 字符串符号饱和 ±WIDE。
+fn int64_from(mag: u64, ovf: bool, neg: bool) -> i64 {
+    if ovf {
         if neg {
             i64::MIN
         } else {
             i64::MAX
         }
-    } else {
-        let v = mag as i64;
-        if neg {
-            v.wrapping_neg()
+    } else if neg {
+        if mag > (1u64 << 63) {
+            i64::MIN
         } else {
-            v
+            (mag as i64).wrapping_neg()
         }
+    } else {
+        mag as i64
+    }
+}
+
+/// Win32 类（无修饰符/h）——tclScan.c 默认臂 + TclGetIntFromObj。
+/// 源级锚（tclObj.c Tcl_GetLongFromObj bignum 分支注释原话 "We return
+/// any integer in the range LONG_MIN to ULONG_MAX converted to a long,
+/// ignoring overflow"）：bignum ≤ ULONG_MAX 经 `(long)` C-cast 位重释
+/// （u64::MAX → -1、19 个 9 → -8446744073709551617）；再过
+/// `[INT_MIN, UINT_MAX]` 界检查——界内 `(int)` C-cast（4294967295 →
+/// -1），越界按**字符串符号**定钳（tclScan 检查 TclGetString[0] ==
+/// '-'，正数恒钳 INT_MAX）。
+/// oracle 钉形 2026-12-04：%d 4294967295→-1、4294967296→2147483647、
+/// 3000000000→-1294967296、-2147483649→-2147483648、19×9→2147483647、
+/// 18446744073709551614→-2、%x 17×f→2147483647、16×f→-1、
+/// -16×f→-2147483648、%u 18446744073709551615→18446744073709551615、
+/// -4294967296→18446744071562067968。
+fn win32_from(mag: u64, ovf: bool, neg: bool) -> i64 {
+    if ovf {
+        return if neg {
+            i32::MIN as i64
+        } else {
+            i32::MAX as i64
+        };
+    }
+    let l: i64 = if neg {
+        if mag > (1u64 << 63) {
+            return i32::MIN as i64;
+        } else {
+            (mag as i64).wrapping_neg()
+        }
+    } else {
+        mag as i64
+    };
+    if l > u32::MAX as i64 || l < i32::MIN as i64 {
+        if neg {
+            i32::MIN as i64
+        } else {
+            i32::MAX as i64
+        }
+    } else {
+        (l as i32) as i64
     }
 }
 
@@ -3156,7 +3220,7 @@ fn scan_decimal(s: &[char], start: usize, limit: usize) -> NumScan {
     if i == ds {
         return NumScan::Fail(i);
     }
-    NumScan::Ok(finish_u64(mag, ovf, neg), i - start)
+    NumScan::Ok { mag, ovf, neg, n: i - start, ds }
 }
 
 /// %x/%X: hex digits with optional sign; a 0x/0X prefix is skipped when
@@ -3170,17 +3234,17 @@ fn scan_x(s: &[char], start: usize, limit: usize) -> NumScan {
         let ds = j;
         let (mag, ovf) = acc_radix(s, &mut j, end, 16);
         if j > ds {
-            return NumScan::Ok(finish_u64(mag, ovf, neg), j - start);
+            return NumScan::Ok { mag, ovf, neg, n: j - start, ds };
         }
         // Bare or junk prefix: only the "0" was accepted.
-        return NumScan::Ok(0, i + 1 - start);
+        return NumScan::Ok { mag: 0, ovf: false, neg: false, n: i + 1 - start, ds: i };
     }
     let ds = i;
     let (mag, ovf) = acc_radix(s, &mut i, end, 16);
     if i == ds {
         return NumScan::Fail(i);
     }
-    NumScan::Ok(finish_u64(mag, ovf, neg), i - start)
+    NumScan::Ok { mag, ovf, neg, n: i - start, ds }
 }
 
 /// %b: binary digits with optional sign; a 0b/0B prefix is skipped when
@@ -3194,16 +3258,16 @@ fn scan_b(s: &[char], start: usize, limit: usize) -> NumScan {
         let ds = j;
         let (mag, ovf) = acc_radix(s, &mut j, end, 2);
         if j > ds {
-            return NumScan::Ok(finish_u64(mag, ovf, neg), j - start);
+            return NumScan::Ok { mag, ovf, neg, n: j - start, ds };
         }
-        return NumScan::Ok(0, i + 1 - start);
+        return NumScan::Ok { mag: 0, ovf: false, neg: false, n: i + 1 - start, ds: i };
     }
     let ds = i;
     let (mag, ovf) = acc_radix(s, &mut i, end, 2);
     if i == ds {
         return NumScan::Fail(i);
     }
-    NumScan::Ok(finish_u64(mag, ovf, neg), i - start)
+    NumScan::Ok { mag, ovf, neg, n: i - start, ds }
 }
 
 /// %i: TclParseNumber SCAN_PREFIXES — decimal, 0x hex, leading-0 octal.
@@ -3223,15 +3287,15 @@ fn scan_i(s: &[char], start: usize, limit: usize) -> NumScan {
             let ds = j;
             let (mag, ovf) = acc_radix(s, &mut j, end, 16);
             if j > ds {
-                return NumScan::Ok(finish_u64(mag, ovf, neg), j - start);
+                return NumScan::Ok { mag, ovf, neg, n: j - start, ds };
             }
-            return NumScan::Ok(0, i + 1 - start);
+            return NumScan::Ok { mag: 0, ovf: false, neg: false, n: i + 1 - start, ds: i };
         }
         // ZERO → zeroo: leading-0 octal ('0' always accepted).
         let ds = i;
         let (mag, ovf) = acc_radix(s, &mut i, end, 8);
         let _ = ds;
-        return NumScan::Ok(finish_u64(mag, ovf, neg), i - start);
+        return NumScan::Ok { mag, ovf, neg, n: i - start, ds };
     }
     if s[i].is_ascii_digit() {
         let ds = i;
@@ -3239,7 +3303,7 @@ fn scan_i(s: &[char], start: usize, limit: usize) -> NumScan {
         if i == ds {
             return NumScan::Fail(i);
         }
-        return NumScan::Ok(finish_u64(mag, ovf, neg), i - start);
+        return NumScan::Ok { mag, ovf, neg, n: i - start, ds };
     }
     NumScan::Fail(i)
 }
@@ -3404,7 +3468,7 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // mirrors the main loop of Tcl_ScanObjCmd).
         let mut ch = fmt[fi];
         fi += 1;
-        let mut spec = ScanSpec { op: 0, suppress: false, width: None, xpg: None };
+        let mut spec = ScanSpec { op: 0, suppress: false, width: None, xpg: None, size: ScanSize::Win32 };
         if ch == '%' {
             // "%%" literal
             if pos >= s.len() {
@@ -3458,10 +3522,16 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 fi += 1;
             }
         }
-        // Skip size modifiers (validated already).
-        if matches!(ch, 'L' | 'l' | 'j' | 'q' | 'h') {
+        // Size modifiers (validated already) — 宽类落 spec.size：
+        // L/ll = Big；l（单个）/j/q/z/t = Int64；h = Win32 无宽效应。
+        if matches!(ch, 'L' | 'l' | 'j' | 'q' | 'z' | 't' | 'h') {
             if ch == 'l' && fi < fmt.len() && fmt[fi] == 'l' {
                 fi += 1;
+                spec.size = ScanSize::Big;
+            } else if ch == 'L' {
+                spec.size = ScanSize::Big;
+            } else if ch != 'h' {
+                spec.size = ScanSize::Int64;
             }
             if fi < fmt.len() {
                 ch = fmt[fi];
@@ -3552,17 +3622,31 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     _ => unreachable!(),
                 };
                 match r {
-                    NumScan::Ok(v, n) => {
+                    NumScan::Ok { mag, ovf, neg, n, ds } => {
                         pos += n;
                         if !spec.suppress {
-                            if op == b'u' {
-                                // %u reports the u64 reinterpretation
-                                // (tclsh stores a bignum; the decimal
-                                // string matches byte-for-byte).
-                                let u = v as u64;
-                                store!(spec, Value::from_str(&u.to_string()));
+                            // 定宽管线（9.1 oracle 实测 2026-12-04）：
+                            // Win32 = 32 位窗口；Int64 = i64 钳；
+                            // Big（ll/L）= 无界 bignum（数字段经共享
+                            // bignum 解析器）。
+                            if spec.size == ScanSize::Big {
+                                if let Some(bv) = big_from_span(&s, ds, pos, op, neg) {
+                                    store!(spec, bv);
+                                }
                             } else {
-                                store!(spec, Value::from_int(v));
+                                let v = match spec.size {
+                                    ScanSize::Win32 => win32_from(mag, ovf, neg),
+                                    _ => int64_from(mag, ovf, neg),
+                                };
+                                if op == b'u' {
+                                    // %u reports the u64 reinterpretation
+                                    // (tclsh stores a bignum; the decimal
+                                    // string matches byte-for-byte).
+                                    let u = v as u64;
+                                    store!(spec, Value::from_str(&u.to_string()));
+                                } else {
+                                    store!(spec, Value::from_int(v));
+                                }
                             }
                         }
                     }
@@ -3647,6 +3731,36 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 /// %o helper: plain base-8 digits with optional sign (no prefixes at all).
+/// Big 类（ll/L）：把数字段重建为带进制前缀的整数文本，经共享
+/// bignum 解析器出无界值。`ds` 指向数字起点（0x/0b 前缀已跳过——
+/// 重建时补回；%i 前导 0 八进制段以 "0o" 替换前导 0）。
+fn big_from_span(s: &[char], ds: usize, end: usize, op: u8, neg: bool) -> Option<Value> {
+    use crate::types::bignum::{parse_int, to_value};
+    let lo = ds.min(end);
+    let hi = end.min(s.len());
+    if lo > hi {
+        return None;
+    }
+    let digits: String = s[lo..hi].iter().collect();
+    let mut text = String::with_capacity(digits.len() + 4);
+    if neg {
+        text.push('-');
+    }
+    match op {
+        b'x' | b'X' => text.push_str("0x"),
+        b'o' => text.push_str("0o"),
+        b'b' => text.push_str("0b"),
+        b'i' if digits.starts_with('0') && digits.len() > 1 => text.push_str("0o"),
+        _ => {}
+    }
+    if matches!(op, b'i') && digits.starts_with('0') && digits.len() > 1 {
+        text.push_str(&digits[1..]);
+    } else {
+        text.push_str(&digits);
+    }
+    parse_int(&text).map(to_value)
+}
+
 fn acc_signed(s: &[char], start: usize, limit: usize, base: u32) -> NumScan {
     let end = start.saturating_add(limit).min(s.len());
     let mut i = start;
@@ -3656,7 +3770,7 @@ fn acc_signed(s: &[char], start: usize, limit: usize, base: u32) -> NumScan {
     if i == ds {
         return NumScan::Fail(i);
     }
-    NumScan::Ok(finish_u64(mag, ovf, neg), i - start)
+    NumScan::Ok { mag, ovf, neg, n: i - start, ds }
 }
 
 // ── ::tcl::pkgconfig ────────────────────────────────────────────────────

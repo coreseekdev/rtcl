@@ -32,6 +32,7 @@ pub(crate) mod jit {
         pub fn jit_compile(ptr: *const u8, len: usize, table_slot: u32, flags: u32) -> i32;
         pub fn jit_free(table_slot: u32);
         pub fn jit_invoke(table_slot: u32, entry_idx: i32) -> i32;
+        pub fn jit_invoke_fast(entry: i32, slot: i32, argc: i32, argv: i32) -> i64;
     }
 
     pub fn install(interp: &mut rtcl_core::Interp) {
@@ -49,12 +50,16 @@ pub(crate) mod jit {
             fn bridge_invoke(slot: u32, entry_idx: i32) -> i32 {
                 unsafe { jit_invoke(slot, entry_idx) }
             }
+            fn bridge_invoke_fast(entry: i32, slot: i32, argc: i32, argv: i32) -> i64 {
+                unsafe { jit_invoke_fast(entry, slot, argc, argv) }
+            }
             rtcl_jit::wasm_host::install(rtcl_jit::wasm_host::HostBridge {
                 caps: bridge_caps,
                 compile: bridge_compile,
                 free: bridge_free,
             });
             rtcl_jit::wasm_host::set_trampoline_invoke(bridge_invoke);
+            rtcl_jit::wasm_abi::set_fast_invoke(bridge_invoke_fast);
         }
         rtcl_jit::wasm_host::register_jit_command(interp);
     }

@@ -286,6 +286,9 @@ pub mod cache {
     /// 深度闸 trips 后的路由降档：≥ 阈值的嵌套层路由 interp，免每层
     /// JS 边界往返放大打穿宿主 nested-eval 守卫）。+4 = rc，+8 = 本字。
     pub const FAST_DEPTH_MIRROR: u32 = FAST_MAILBOX + 8;
+    /// C2b 调用词镜像：直连臂 call wrap 前写调用词句柄（裸值），宿主
+    /// 分派写 0；wrapper 的 frame_enter 读之记入帧记录（失败帧词源）。
+    pub const WORD_MIRROR: u32 = FAST_MAILBOX + 12;
     pub const FAST_FUNS_SLOT: u32 = 255;
     /// 每 proc 的 site-cache 段长（i32 × 256 sites——fast gate 按
     /// sites.len()≤256 拒绝超长 proc）。
@@ -325,7 +328,7 @@ pub mod ty {
     /// 注意：RUN..CONCAT 共 22 项（0-21）——fast 两型在表尾。
     pub const PROC_MAIN: u32 = 22;
     /// C2a 帧协议：FRAME_ENTER(entry_id, argc, scratch, word_h) -> i32
-    ///（0 = 入帧成功；实参句柄跨帧转挂内置）。
+    ///（0 = 入帧成功；实参句柄跨帧转挂/宿主形参填装内置）。
     pub const FRAME_ENTER: u32 = 24;
     /// C2a 帧协议：FRAME_LEAVE() -> ()（无参无返回——I32_VOID 带 i32
     /// 参数，不能复用）。

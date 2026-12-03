@@ -1000,16 +1000,38 @@ pub fn abi_proc_exit_frame(_slot: i32) {
 ///   3. 被调帧（新栈顶）：tag_value 重挂写回 SCRATCH。
 /// 返回 0 = 入帧成功；非 0 = 失败（发射端回落宿主分派）。
 pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, word_h: i32) -> i32 {
-    // 1) 调用方帧：interp 地址、表槽、调用词、实参值集。
+    // 1) 调用方帧（当时栈顶）：interp 地址、表槽、调用词 + 实参值集。
+    //    - 直连（word_h != 0）：实参 = SCRATCH tagged 词，按调用方帧
+    //      arena 解值（随后被调帧重挂）。
+    //    - 宿主分派（word_h == 0）：SCRATCH 未填——按 ctx 形参名读
+    //      interp 帧（call_proc 已绑定实参），替代旧钩子 marshal。
     let packed = with_top(|s| {
-        #[allow(unsafe_code)]
-        let vals: Vec<Value> = (0..argc.max(0))
-            .map(|i| {
-                let w = unsafe { core::ptr::read_unaligned((scratch + i * 8) as *const i64) };
-                s.value_of(w)
-            })
-            .collect();
-        (s.interp as usize, s.slot, s.const_name(word_h), vals)
+        let n = argc.max(0) as usize;
+        let mut vals: Vec<Value> = Vec::with_capacity(n);
+        if word_h == 0 {
+            vals.push(Value::empty()); // argv[0] 命令名占位
+            for i in 0..n.saturating_sub(1) {
+                let name = s.tpl.local_names.get(i).cloned().unwrap_or_default();
+                vals.push(match s.irp().jit_read_var_ref(&name) {
+                    Ok(v) => v,
+                    Err(_) => Value::empty(),
+                });
+            }
+        } else {
+            #[allow(unsafe_code)]
+            for i in 0..n {
+                let w = unsafe {
+                    core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64)
+                };
+                vals.push(s.value_of(w));
+            }
+        }
+        let word = if word_h == 0 {
+            None
+        } else {
+            Some(s.const_name(word_h))
+        };
+        (s.interp as usize, s.slot, word, vals)
     });
     let Some((addr, slot, word, vals)) = packed else {
         return 1;
@@ -1025,7 +1047,7 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, word_h: i32) -> i
     let mut session = WasmSession::new(interp, tpl);
     session.slot = slot;
     session.has_interp_frame = false;
-    session.word = Some(word);
+    session.word = word;
     // **裸 push**（不经 SessionGuard）：guard 是 RAII 弹帧语义——
     // frame_enter 返回时 guard 立即 drop 会把刚推的帧弹回（净零），
     // 全链帧泄漏 + 栈空（"no callee frame" 链实证）。直连帧的生命

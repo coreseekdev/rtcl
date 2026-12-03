@@ -646,6 +646,51 @@ pub(crate) fn emit_unit_bodies(
         ));
         fw.instruction(&Instruction::GlobalGet(5));
         fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
+        // C2b：帧协议入帧（handler_table 轨）——depth++/镜像/闸之后、
+        // **参数拷贝之前**（frame_enter 负责 SCRATCH 实参就位：直连 =
+        // 调用方句柄转挂，宿主 = 按 ctx 形参名读 interp 帧填入——次序
+        // 颠倒会让参数拷贝读到陈旧/未转挂 SCRATCH，递归值错乱 STALE
+        // 乒乓实证）。此时镜像 = 本帧深度。宿主分派同样入帧（词=0，
+        // 帧 word=None；双帧锚定语义见 TODO C2b ④）。入帧失败 →
+        // (哨兵, STALE)：调用方回落宿主分派。
+        if cfg.handler_table {
+            fw.instruction(&Instruction::I32Const(direct.self_entry_id));
+            fw.instruction(&Instruction::I32Const(np as i32 + 1));
+            fw.instruction(&Instruction::I32Const(
+                (cfg.mem_base + cache::SCRATCH) as i32,
+            ));
+            // word 实参 = WORD_MIRROR 镜像读值（直连臂写调用词；宿主 0）
+            fw.instruction(&Instruction::I32Const(
+                (cfg.mem_base + cache::WORD_MIRROR) as i32,
+            ));
+            fw.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
+            fw.instruction(&Instruction::I32Const(
+                crate::abi::funs::FRAME_ENTER as i32,
+            ));
+            fw.instruction(&Instruction::CallIndirect {
+                type_index: ty::FRAME_ENTER,
+                table_index: 0,
+            });
+            fw.instruction(&Instruction::I32Const(0));
+            fw.instruction(&Instruction::I32Ne);
+            fw.instruction(&Instruction::If(BlockType::Empty));
+            // 入帧失败：恢复 depth/cur_proc（回写镜像），(哨兵, STALE)
+            fw.instruction(&Instruction::GlobalGet(5));
+            fw.instruction(&Instruction::I32Const(1));
+            fw.instruction(&Instruction::I32Sub);
+            fw.instruction(&Instruction::GlobalSet(5));
+            fw.instruction(&Instruction::I32Const(
+                (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
+            ));
+            fw.instruction(&Instruction::GlobalGet(5));
+            fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
+            fw.instruction(&Instruction::LocalGet(3));
+            fw.instruction(&Instruction::GlobalSet(3));
+            fw.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
+            fw.instruction(&Instruction::I32Const(code::STALE));
+            fw.instruction(&Instruction::Return);
+            fw.instruction(&Instruction::End);
+        }
         // param_base = mem_base + PARAMS + depth * PARAM_STRIDE
         fw.instruction(&Instruction::I32Const((cfg.mem_base + cache::PARAMS) as i32));
         fw.instruction(&Instruction::GlobalGet(5));
@@ -819,6 +864,20 @@ pub(crate) fn emit_unit_bodies(
         }));
         fw.instruction(&Instruction::End); // $noflush
         fw.instruction(&Instruction::End); // direct-skip if
+        }
+        // C2b：帧协议退帧（handler_table 轨）——flush 之后、depth-- 之
+        // 前：解值（本帧 arena）→ 弹本帧 → pending/exit/遥测向上传播 →
+        // 值转挂调用方帧 arena → 回收本帧。ret = 转挂后句柄。
+        if cfg.handler_table {
+            fw.instruction(&Instruction::LocalGet(5));
+            fw.instruction(&Instruction::I32Const(
+                crate::abi::funs::FRAME_RETAIN_LEAVE as i32,
+            ));
+            fw.instruction(&Instruction::CallIndirect {
+                type_index: ty::I64_TO_I64,
+                table_index: 0,
+            });
+            fw.instruction(&Instruction::LocalSet(5));
         }
         // 恢复栈；透传返回。镜像回写（出口）：镜像反映退栈后的深度，
         // 防滞留高值把 exec 钩子后续 RunFast 永久降档。
@@ -2122,29 +2181,20 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     // return，跳过即泄漏帧）。入帧失败回落宿主分派。
                     // import 轨（native 驱动）保持 v2 裸 call（同会话
                     // 解析，无帧协议）。
-                    let frame_proto = e.handler_table;
-                    if frame_proto {
-                        f.instruction(&Instruction::I32Const(ed.entry_id));
-                        f.instruction(&Instruction::I32Const(*argc as i32));
+                    // C2b：调用词写 WORD_MIRROR 镜像（wrapper 的
+                    // frame_enter 读之记入帧记录；裸句柄，无基址编码）。
+                    if e.handler_table {
                         f.instruction(&Instruction::I32Const(
-                            (e.mem_base + cache::SCRATCH) as i32,
+                            (e.mem_base + cache::WORD_MIRROR) as i32,
                         ));
-                        // 词参数 = 裸句柄（slot_arg 含 DIRECT_WORD_BASE
-                        // wrapper 编码——帧记录 const_name 解码要裸值）。
                         f.instruction(&Instruction::I32Const(
                             ed.slot_arg - DIRECT_WORD_BASE,
                         ));
-                        f.instruction(&Instruction::I32Const(
-                            crate::abi::funs::FRAME_ENTER as i32,
-                        ));
-                        f.instruction(&Instruction::CallIndirect {
-                            type_index: ty::FRAME_ENTER,
-                            table_index: 0,
-                        });
-                        f.instruction(&Instruction::I32Const(0));
-                        f.instruction(&Instruction::I32Ne);
-                        f.instruction(&Instruction::BrIf(0));
+                        f.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
                     }
+                    // (word_h+基址, argc, SCRATCH) → call wrapper → [val, rc]
+                    //（帧协议在 wrapper 内：入帧/退帧均由 wrapper 自持——
+                    // C2b 起直连臂不再操作帧）
                     f.instruction(&Instruction::I32Const(ed.slot_arg));
                     f.instruction(&Instruction::I32Const(*argc as i32));
                     f.instruction(&Instruction::I32Const(
@@ -2154,19 +2204,6 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     // [i64 val, i32 rc] → kind=rc，dst=val
                     f.instruction(&Instruction::LocalSet(e.kind));
                     f.instruction(&Instruction::LocalSet(dst.0));
-                    if frame_proto {
-                        // RETAIN+LEAVE 合并式（解值→弹帧→传播→转挂→回收，
-                        // 两段式会产出悬垂句柄）。
-                        f.instruction(&Instruction::LocalGet(dst.0));
-                        f.instruction(&Instruction::I32Const(
-                            crate::abi::funs::FRAME_RETAIN_LEAVE as i32,
-                        ));
-                        f.instruction(&Instruction::CallIndirect {
-                            type_index: ty::I64_TO_I64,
-                            table_index: 0,
-                        });
-                        f.instruction(&Instruction::LocalSet(dst.0));
-                    }
                 } else {
                     // 槽缓存读：mem[site_cache_base + site*4]
                     f.instruction(&Instruction::GlobalGet(4));

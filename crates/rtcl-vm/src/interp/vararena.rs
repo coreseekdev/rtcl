@@ -16,9 +16,6 @@
 //!   「删除后重建的键取新位、纯覆盖保持原位」——与既有平表 + 插入日
 //!   志重放（`var_order` + `tclhash::tcl_order`）的顺序语义逐字节一致
 //!   （D1 步骤 1 的对拍由 `vars.rs` 的读路径在 debug 下断言）。
-//! - **嵌入兼容**：`embedded` 特性下键索引退化为 `BTreeMap`（同
-//!   `varmap.rs` 的既有模式），无桶链与哈希器。
-//!
 //! 表实例身份：每张 [`VarTable`] 携带自己的 [`TableId`]——0 号根表
 //! （`::`，平键域与现 `globals` 同域）为 [`TableId::Global`]；步骤 2
 //! 的帧表驻 [`super::CallFrame`]（池化归还时 [`VarTable::reset`] 清空
@@ -27,27 +24,10 @@
 //! 帧自身（arena 不持有帧表；[`VarArena::get`] 的 Frame 臂保持 None
 //! 占位）。
 
-#[cfg(not(feature = "embedded"))]
 use super::varmap::VarHasher;
-#[cfg(not(feature = "embedded"))]
 use std::hash::Hasher as _;
-#[cfg(feature = "embedded")]
-use alloc::boxed::Box;
-#[cfg(feature = "embedded")]
-use alloc::collections::BTreeSet as HistSet;
-#[cfg(feature = "embedded")]
-use alloc::rc::Rc;
-#[cfg(feature = "embedded")]
-use alloc::vec;
-#[cfg(feature = "embedded")]
-use alloc::string::String;
-#[cfg(feature = "embedded")]
-use alloc::vec::Vec;
-#[cfg(not(feature = "embedded"))]
 use crate::interp::varmap::FxHashedSet as HistSet;
-#[cfg(not(feature = "embedded"))]
 use std::string::String;
-#[cfg(not(feature = "embedded"))]
 use std::vec::Vec;
 
 use crate::value::Value;
@@ -58,9 +38,7 @@ use core::cell::Cell;
 const NO_SLOT: u32 = u32::MAX;
 
 /// 基槽提示的组相联路数（2 路覆盖常见的「两个数组交替访问」形）。
-#[cfg(not(feature = "embedded"))]
 const BASE_HINT_WAYS: usize = 2;
-#[cfg(not(feature = "embedded"))]
 const NO_HINT: (u32, u32) = (NO_SLOT, 0);
 
 /// 槽键形态（key-adopt 批 + 短键内联）：标准构建是短键内联 / 长键收编
@@ -72,9 +50,6 @@ const NO_HINT: (u32, u32) = (NO_SLOT, 0);
 /// - [`SlotKey::Boxed`]：长键或 key-adopt 径（`land_element_kv` 收编
 ///   既有 `Value`）与传入 Value **共享同一箱**（same_allocation——objv
 ///   零拷贝）。
-///
-/// 嵌入回退保持 `Rc<str>`（BTreeMap 索引需要 Ord）。
-#[cfg(not(feature = "embedded"))]
 #[derive(Clone, Debug)]
 pub(crate) enum SlotKey {
     /// ≤[`INLINE_KEY_MAX`] 字节的键，字节内联。
@@ -83,12 +58,8 @@ pub(crate) enum SlotKey {
     Boxed(Value),
 }
 /// 内联键最大字节数（7 字节：索引串、短变量名；长键走 `Boxed`）。
-#[cfg(not(feature = "embedded"))]
 const INLINE_KEY_MAX: usize = 7;
-#[cfg(feature = "embedded")]
-pub(crate) type SlotKey = Rc<str>;
 
-#[cfg(not(feature = "embedded"))]
 impl SlotKey {
     /// 与给定 `Value` 是否同箱（仅 `Boxed` 形；adopt 零拷贝钉形用）。
     #[inline]
@@ -102,74 +73,46 @@ impl SlotKey {
 /// 字节，UTF-8 有效性由构造不变式保证）；箱键走 `as_materialized_str`。
 #[inline(always)]
 pub(crate) fn key_bytes(k: &SlotKey) -> &str {
-    #[cfg(not(feature = "embedded"))]
-    {
-        match k {
-            // SAFETY: `Small` 只在 `key_from*` 里由 `&str`/`String` 的字节
-            // 复制而来，始终是合法 UTF-8。
-            SlotKey::Small { len, buf } => unsafe {
-                core::str::from_utf8_unchecked(&buf[..*len as usize])
-            },
-            SlotKey::Boxed(v) => v.as_materialized_str(),
-        }
-    }
-    #[cfg(feature = "embedded")]
-    {
-        k.as_ref()
+    match k {
+        // SAFETY: `Small` 只在 `key_from*` 里由 `&str`/`String` 的字节
+        // 复制而来，始终是合法 UTF-8。
+        SlotKey::Small { len, buf } => unsafe {
+            core::str::from_utf8_unchecked(&buf[..*len as usize])
+        },
+        SlotKey::Boxed(v) => v.as_materialized_str(),
     }
 }
 
 /// `&str` → 槽键（新键落地通用形）：短键内联，长键收编为箱。
 #[inline]
 pub(crate) fn key_from(s: &str) -> SlotKey {
-    #[cfg(not(feature = "embedded"))]
-    {
-        if s.len() <= INLINE_KEY_MAX {
-            let mut buf = [0u8; INLINE_KEY_MAX];
-            buf[..s.len()].copy_from_slice(s.as_bytes());
-            SlotKey::Small { len: s.len() as u8, buf }
-        } else {
-            SlotKey::Boxed(Value::from_str(s))
-        }
-    }
-    #[cfg(feature = "embedded")]
-    {
-        Rc::from(s)
+    if s.len() <= INLINE_KEY_MAX {
+        let mut buf = [0u8; INLINE_KEY_MAX];
+        buf[..s.len()].copy_from_slice(s.as_bytes());
+        SlotKey::Small { len: s.len() as u8, buf }
+    } else {
+        SlotKey::Boxed(Value::from_str(s))
     }
 }
 
 /// `String` → 槽键（拥有缓冲移交形）：短键内联并释放缓冲，长键移交箱。
 #[inline]
 pub(crate) fn key_from_string(s: String) -> SlotKey {
-    #[cfg(not(feature = "embedded"))]
-    {
-        if s.len() <= INLINE_KEY_MAX {
-            let mut buf = [0u8; INLINE_KEY_MAX];
-            buf[..s.len()].copy_from_slice(s.as_bytes());
-            SlotKey::Small { len: s.len() as u8, buf }
-        } else {
-            SlotKey::Boxed(Value::from_string(s))
-        }
-    }
-    #[cfg(feature = "embedded")]
-    {
-        Rc::from(s)
+    if s.len() <= INLINE_KEY_MAX {
+        let mut buf = [0u8; INLINE_KEY_MAX];
+        buf[..s.len()].copy_from_slice(s.as_bytes());
+        SlotKey::Small { len: s.len() as u8, buf }
+    } else {
+        SlotKey::Boxed(Value::from_string(s))
     }
 }
 
 /// 槽键 → `Value`。`Boxed` 引计克隆零新箱；`Small` 由内联字节构造。
 #[inline]
 pub(crate) fn key_to_value(k: &SlotKey) -> Value {
-    #[cfg(not(feature = "embedded"))]
-    {
-        match k {
-            SlotKey::Boxed(v) => v.clone(),
-            SlotKey::Small { .. } => Value::from_str(key_bytes(k)),
-        }
-    }
-    #[cfg(feature = "embedded")]
-    {
-        Value::from_str(k.as_ref())
+    match k {
+        SlotKey::Boxed(v) => v.clone(),
+        SlotKey::Small { .. } => Value::from_str(key_bytes(k)),
     }
 }
 
@@ -504,16 +447,13 @@ struct Slot {
     key: Option<SlotKey>,
     /// 表项（`None` = 洞；与 `key` 同步生死）。
     var: Option<Var>,
-    /// 桶链 next（槽下标；[`NO_SLOT`] = 链尾）。embedded 后备不用。
-    #[cfg(not(feature = "embedded"))]
+    /// 桶链 next（槽下标；[`NO_SLOT`] = 链尾）。
     next: u32,
     /// 插入序向量中的位置（删除时置洞标记用）。
     order_pos: u32,
     /// 键的**全宽**哈希（`hash_of` 的 finish 原值，桶号 = hash 掩低位）。
     /// 入槽时算一次存档；倍增重挂/摘链免重哈希（大表构造面 rehash_to
     /// 的逐键 Fx 重算退役——exists-80k 剖析 ~4.9% cycles）。
-    /// embedded 后备不用。
-    #[cfg(not(feature = "embedded"))]
     hash: u64,
 }
 
@@ -527,8 +467,7 @@ struct Slot {
 /// 顺序语义：插入序向量 + 跳洞枚举 = 「每个活键恰一次，在它最后一次
 /// 创建的位置」——与 `var_order` 日志的 liveness 过滤 + 保留末次出现
 /// （`global_var_order`/`compact_order` 的既有语义）一致，经
-/// `tclhash::tcl_order` 重放即 tclsh 的表枚举序。`embedded` 后备：
-/// 键索引退化为 `BTreeMap`（无桶链、无哈希器——同 varmap.rs 模式）。
+/// `tclhash::tcl_order` 重放即 tclsh 的表枚举序。
 #[derive(Debug, Clone)]
 pub(crate) struct VarTable {
     /// 表身份（句柄产出与句柄读的归属校验）。根表 = Global(0)；帧表
@@ -536,12 +475,8 @@ pub(crate) struct VarTable {
     owner: TableId,
     /// 槽 arena（只增；删除置洞，空洞槽位入 free 复用）。
     slots: Vec<Slot>,
-    /// 桶链头（槽下标；[`NO_SLOT`] = 空桶）。embedded 后备不用。
-    #[cfg(not(feature = "embedded"))]
+    /// 桶链头（槽下标；[`NO_SLOT`] = 空桶）。
     buckets: Vec<u32>,
-    /// embedded 后备键索引：键 → 槽下标。
-    #[cfg(feature = "embedded")]
-    index: alloc::collections::BTreeMap<Rc<str>, u32>,
     /// 插入序：槽下标序列；删除置 [`NO_SLOT`] 洞标记，枚举跳洞。
     order: Vec<u32>,
     /// 活条目数。
@@ -566,18 +501,13 @@ pub(crate) struct VarTable {
     /// 近乎免费；元素平键与基键同表期间（步骤 3 拆元素表前），对 8 万
     /// 元素大表探测基键是 T7 快径的成本回退——本索引保持旧成本形）。
     /// 维护点：mark/unmark/remove（位变化即同步）。
-    #[cfg(not(feature = "embedded"))]
     arr_index: super::varmap::VarMap<u32>,
-    #[cfg(feature = "embedded")]
-    arr_index: alloc::collections::BTreeMap<Rc<str>, u32>,
     /// 基槽提示（根表元素访问面用）：最近解析到的基名槽下标+代数，2 路
     /// 轮替（单数组命中 1 拍；交替两数组各占一路，避免单条被顶掉抖动）。
     /// 每次访问以（代数 + 键字节）复核，命中即跳过根表 `slot_of` 的
     /// 哈希/桶链。纯提示（复核兜底）→ 重入/覆写/换键都安全；`Cell`
-    /// 零开销（非 RefCell 运行时借计）。embedded 走 BTreeMap，不加。
-    #[cfg(not(feature = "embedded"))]
+    /// 零开销（非 RefCell 运行时借计）。
     base_cache: Cell<[(u32, u32); BASE_HINT_WAYS]>,
-    #[cfg(not(feature = "embedded"))]
     base_next: Cell<u8>,
 }
 
@@ -611,22 +541,14 @@ impl VarTable {
         Self {
             owner,
             slots: Vec::new(),
-            #[cfg(not(feature = "embedded"))]
             buckets: vec![NO_SLOT; 8],
-            #[cfg(feature = "embedded")]
-            index: alloc::collections::BTreeMap::new(),
             order: Vec::new(),
             live: 0,
             free: Vec::new(),
             history: Vec::new(),
             arrays: 0,
-            #[cfg(not(feature = "embedded"))]
             arr_index: super::varmap::VarMap::default(),
-            #[cfg(feature = "embedded")]
-            arr_index: alloc::collections::BTreeMap::new(),
-            #[cfg(not(feature = "embedded"))]
             base_cache: Cell::new([NO_HINT; BASE_HINT_WAYS]),
-            #[cfg(not(feature = "embedded"))]
             base_next: Cell::new(0),
         }
     }
@@ -647,20 +569,10 @@ impl VarTable {
             slot.gen = slot.gen.wrapping_add(1);
             slot.key = None;
             slot.var = None;
-            #[cfg(not(feature = "embedded"))]
-            {
-                slot.next = NO_SLOT;
-            }
+            slot.next = NO_SLOT;
             slot.order_pos = NO_SLOT;
         }
-        #[cfg(not(feature = "embedded"))]
-        {
-            self.buckets.fill(NO_SLOT);
-        }
-        #[cfg(feature = "embedded")]
-        {
-            self.index.clear();
-        }
+        self.buckets.fill(NO_SLOT);
         self.order.clear();
         self.live = 0;
         self.free.clear();
@@ -670,11 +582,8 @@ impl VarTable {
         self.free.extend((0..self.slots.len() as u32).rev());
         self.arrays = 0;
         self.arr_index.clear();
-        #[cfg(not(feature = "embedded"))]
-        {
-            self.base_cache.set([NO_HINT; BASE_HINT_WAYS]);
-            self.base_next.set(0);
-        }
+        self.base_cache.set([NO_HINT; BASE_HINT_WAYS]);
+        self.base_next.set(0);
     }
 
     /// 活条目数。
@@ -698,13 +607,8 @@ impl VarTable {
 
     /// 数组基名（`arr_index` 键）。`top_invalidate` 用它在（通常很小的）
     /// 数组基集合上直接比对顶层槽名，避免对每个槽名各哈希一次。
-    #[cfg(not(feature = "embedded"))]
     pub(crate) fn array_base_names(&self) -> impl Iterator<Item = &str> {
         self.arr_index.keys().map(|s| s.as_str())
-    }
-    #[cfg(feature = "embedded")]
-    pub(crate) fn array_base_names(&self) -> impl Iterator<Item = &str> {
-        self.arr_index.keys().map(|s| s.as_ref())
     }
 
     /// 数组基是否全为启动数组（env/tcl_platform）——`arrays_env_only`
@@ -853,10 +757,7 @@ impl VarTable {
     /// 销毁，tcl objv 零拷贝共享同构）；覆盖写原位覆值；history 共享
     /// 槽键句柄（引计克隆零分配）。
     pub(crate) fn land_element_kv(&mut self, key: Value, v: Value) -> bool {
-        #[cfg(not(feature = "embedded"))]
         let new_sidx = self.land_value_adopted(key, v);
-        #[cfg(feature = "embedded")]
-        let new_sidx = self.land_value_str(key.as_str(), v);
         if let Some(sidx) = new_sidx {
             if let Some(k) = self.slots[sidx as usize].key.clone() {
                 self.history.push(k);
@@ -912,7 +813,6 @@ impl VarTable {
     // -- 键索引 ------------------------------------------------------------
 
     /// 键 → 槽下标（仅活条目）。
-    #[cfg(not(feature = "embedded"))]
     fn slot_of(&self, key: &str) -> Option<u32> {
         let h = hash_of(key);
         let mut idx = self.buckets[h as usize & (self.buckets.len() - 1)];
@@ -931,16 +831,10 @@ impl VarTable {
         None
     }
 
-    #[cfg(feature = "embedded")]
-    fn slot_of(&self, key: &str) -> Option<u32> {
-        self.index.get(key).copied()
-    }
-
     /// 基名 → 宿主 Var（读）。命中 `base_cache` 某一路（槽代数 + 键字节
     /// 复核）即跳过 `slot_of` 的哈希/桶链；未命中走一次 `slot_of` 并
     /// 轮替写入一路。复核兜底使缓存只是提示：槽删除/复用（代数变）或
     /// 换键都判失效，重入/覆写安全。
-    #[cfg(not(feature = "embedded"))]
     #[inline]
     pub(crate) fn host_for_read(&self, key: &str) -> Option<&Var> {
         for (slot, gen) in self.base_cache.get() {
@@ -964,7 +858,6 @@ impl VarTable {
 
     /// 基名 → 宿主 Var（写）。同 [`Self::host_for_read`] 的缓存路径，
     /// 复核后经槽下标取可变引用（`&mut self`，无重入窗口）。
-    #[cfg(not(feature = "embedded"))]
     #[inline]
     pub(crate) fn host_for_write(&mut self, key: &str) -> Option<&mut Var> {
         let mut hit = NO_SLOT;
@@ -990,7 +883,6 @@ impl VarTable {
     }
 
     /// 轮替记录一条基槽提示（2 路）。
-    #[cfg(not(feature = "embedded"))]
     #[inline]
     fn record_base_hint(&self, slot: u32, gen: u32) {
         let mut c = self.base_cache.get();
@@ -1049,20 +941,6 @@ impl VarTable {
         self.slots[slot as usize].var.as_mut()
     }
 
-    #[cfg(feature = "embedded")]
-    #[inline]
-    pub(crate) fn host_for_read(&self, key: &str) -> Option<&Var> {
-        let slot = *self.index.get(key)?;
-        self.slots[slot as usize].var.as_ref()
-    }
-
-    #[cfg(feature = "embedded")]
-    #[inline]
-    pub(crate) fn host_for_write(&mut self, key: &str) -> Option<&mut Var> {
-        let slot = *self.index.get(key)?;
-        self.slots[slot as usize].var.as_mut()
-    }
-
     /// 槽下标 → VarRef（表身份 + 代数入柄）。
     fn ref_of(&self, idx: u32) -> VarRef {
         VarRef {
@@ -1087,135 +965,82 @@ impl VarTable {
     /// 型键槽——调用点的 `Rc::from(key)` 改 `key_from(key)`，短键字节
     /// 内联驻留回收箱）。
     pub(crate) fn insert(&mut self, key: SlotKey, var: Var) -> VarRef {
-        #[cfg(not(feature = "embedded"))]
-        {
-            let h = hash_of(key_bytes(&key));
-            let bidx = h as usize & (self.buckets.len() - 1);
-            let mut idx = self.buckets[bidx];
-            while idx != NO_SLOT {
-                // Stored full-hash guard (see `slot_of`): a bucket-chain
-                // collision is rejected without dereferencing the key box.
-                if self.slots[idx as usize].hash == h
-                    && self.slots[idx as usize]
-                        .key
-                        .as_ref()
-                        .is_some_and(|k| key_eq(key_bytes(k), key_bytes(&key)))
-                {
-                    let new_is_array = var.is_array();
-                    let was_array = {
-                        let slot = &mut self.slots[idx as usize];
-                        let was = slot.var.as_ref().is_some_and(|v| v.is_array());
-                        // 步骤 3：接管旧 Var 的子表（纯覆盖不丢元素——
-                        // 元素读写已迁子表，宿主覆盖只发生在基键空值
-                        // 落地等少数路径；换入 Var 自带子表时以换入为
-                        // 准）。步骤 4：trace 集同法接管（值落地不得
-                        // 断 trace——phantom/占位宿主上值的主径）。
-                        let mut var = var;
-                        if var.elements.is_none() {
-                            if let Some(old) = slot.var.as_mut() {
-                                var.elements = old.elements.take();
-                            }
+        let h = hash_of(key_bytes(&key));
+        let bidx = h as usize & (self.buckets.len() - 1);
+        let mut idx = self.buckets[bidx];
+        while idx != NO_SLOT {
+            // Stored full-hash guard (see `slot_of`): a bucket-chain
+            // collision is rejected without dereferencing the key box.
+            if self.slots[idx as usize].hash == h
+                && self.slots[idx as usize]
+                    .key
+                    .as_ref()
+                    .is_some_and(|k| key_eq(key_bytes(k), key_bytes(&key)))
+            {
+                let new_is_array = var.is_array();
+                let was_array = {
+                    let slot = &mut self.slots[idx as usize];
+                    let was = slot.var.as_ref().is_some_and(|v| v.is_array());
+                    // 步骤 3：接管旧 Var 的子表（纯覆盖不丢元素——
+                    // 元素读写已迁子表，宿主覆盖只发生在基键空值
+                    // 落地等少数路径；换入 Var 自带子表时以换入为
+                    // 准）。步骤 4：trace 集同法接管（值落地不得
+                    // 断 trace——phantom/占位宿主上值的主径）。
+                    let mut var = var;
+                    if var.elements.is_none() {
+                        if let Some(old) = slot.var.as_mut() {
+                            var.elements = old.elements.take();
                         }
-                        if var.traces.is_none() {
-                            if let Some(old) = slot.var.as_mut() {
-                                var.traces = old.traces.take();
-                            }
-                        }
-                        slot.var = Some(var);
-                        was
-                    };
-                    if was_array != new_is_array {
-                        self.arrays += u32::from(new_is_array);
-                        self.arrays -= u32::from(was_array);
-                        self.reconcile_arr_index(key_bytes(&key), idx, was_array);
                     }
-                    self.sync_elements(idx);
-                    return self.ref_of(idx);
+                    if var.traces.is_none() {
+                        if let Some(old) = slot.var.as_mut() {
+                            var.traces = old.traces.take();
+                        }
+                    }
+                    slot.var = Some(var);
+                    was
+                };
+                if was_array != new_is_array {
+                    self.arrays += u32::from(new_is_array);
+                    self.arrays -= u32::from(was_array);
+                    self.reconcile_arr_index(key_bytes(&key), idx, was_array);
                 }
-                idx = self.slots[idx as usize].next;
+                self.sync_elements(idx);
+                return self.ref_of(idx);
             }
-            let key_arr = if var.is_array() {
-                Some(key_bytes(&key).to_string())
-            } else {
-                None
-            };
-            let sidx = self.alloc_slot(key, h);
-            let is_array = {
-                let slot = &mut self.slots[sidx as usize];
-                slot.var = Some(var);
-                slot.var.as_ref().is_some_and(|v| v.is_array())
-            };
-            if is_array {
-                self.arrays += 1;
-                if let Some(k) = key_arr {
-                    self.arr_index.insert(k, sidx);
-                }
-            }
-            self.sync_elements(sidx);
-            self.order.push(sidx);
-            self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-            self.live += 1;
-            self.maybe_grow_buckets();
-            self.maybe_compact_order();
-            self.ref_of(sidx)
+            idx = self.slots[idx as usize].next;
         }
-        #[cfg(feature = "embedded")]
-        {
-            match self.index.get(&key).copied() {
-                Some(sidx) => {
-                    let new_is_array = var.is_array();
-                    let was_array = {
-                        let slot = &mut self.slots[sidx as usize];
-                        let was = slot.var.as_ref().is_some_and(|v| v.is_array());
-                        let mut var = var;
-                        if var.elements.is_none() {
-                            if let Some(old) = slot.var.as_mut() {
-                                var.elements = old.elements.take();
-                            }
-                        }
-                        if var.traces.is_none() {
-                            if let Some(old) = slot.var.as_mut() {
-                                var.traces = old.traces.take();
-                            }
-                        }
-                        slot.var = Some(var);
-                        was
-                    };
-                    if was_array != new_is_array {
-                        self.arrays += u32::from(new_is_array);
-                        self.arrays -= u32::from(was_array);
-                        self.reconcile_arr_index(&key, sidx, was_array);
-                    }
-                    self.sync_elements(sidx);
-                    self.ref_of(sidx)
-                }
-                None => {
-                    let sidx = self.alloc_slot(key.clone());
-                    let is_array = {
-                        let slot = &mut self.slots[sidx as usize];
-                        slot.var = Some(var);
-                        slot.var.as_ref().is_some_and(|v| v.is_array())
-                    };
-                    if is_array {
-                        self.arrays += 1;
-                        self.arr_index.insert(key, sidx);
-                    }
-                    self.sync_elements(sidx);
-                    self.order.push(sidx);
-                    self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-                    self.live += 1;
-                    self.maybe_compact_order();
-                    self.ref_of(sidx)
-                }
+        let key_arr = if var.is_array() {
+            Some(key_bytes(&key).to_string())
+        } else {
+            None
+        };
+        let sidx = self.alloc_slot(key, h);
+        let is_array = {
+            let slot = &mut self.slots[sidx as usize];
+            slot.var = Some(var);
+            slot.var.as_ref().is_some_and(|v| v.is_array())
+        };
+        if is_array {
+            self.arrays += 1;
+            if let Some(k) = key_arr {
+                self.arr_index.insert(k, sidx);
             }
         }
+        self.sync_elements(sidx);
+        self.order.push(sidx);
+        self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
+        self.live += 1;
+        self.maybe_grow_buckets();
+        self.maybe_compact_order();
+        self.ref_of(sidx)
     }
 
     /// 上值到既有**无值**条目（phantom 占位/启动数组标记）：序位按新
     /// 建处理——移到插入序末尾、旧位留洞。与平表镜像的日志语义逐字
     /// 同（map-insert-new 必进插入日志；无值条目不列——它此前从未在
     /// 列举域出现过）。槽与代数不动（指针稳定不变式）。
-    #[allow(dead_code)] // not(embedded) 下 land_value 单探测接管；本形为 embedded 臂
+    #[allow(dead_code)] // land_value 单探测接管新键；本形为占位上值/启动数组径
     pub(crate) fn insert_moving(&mut self, key: SlotKey, var: Var) -> VarRef {
         if let Some(sidx) = self.slot_of(key_bytes(&key)) {
             let old_pos = self.slots[sidx as usize].order_pos as usize;
@@ -1272,194 +1097,159 @@ impl VarTable {
     /// 调用方据此免掉一次先行存在性探测）。键 String 在新键臂被
     /// `Rc::from` 挪用（零拷贝）。
     pub(crate) fn land_value(&mut self, key: String, v: Value) -> (VarRef, bool) {
-        #[cfg(not(feature = "embedded"))]
-        {
-            let h = hash_of(&key);
-            let bidx = h as usize & (self.buckets.len() - 1);
-            let mut idx = self.buckets[bidx];
-            while idx != NO_SLOT {
-                if self.slots[idx as usize]
-                    .key
-                    .as_ref()
-                    .is_some_and(|k| key_eq(key_bytes(k), &key))
-                {
-                    let sidx = idx;
-                    let (was_valued, flags, elem_count) = {
-                        let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
-                        (var.has_value(), var.flags, var.elem_count)
-                    };
-                    // 有值覆写快径（t7 剖析：land_value 4.9% + 整 Var
-                    // 重建/搬运）：无 trace/link 时原地覆值——flags/
-                    // elements/traces 本就挂在位，不重建不搬移，ARRAY
-                    // 位不动 → 子表配对不变式（is_array ⟺ elements
-                    // 在席）不受值覆写影响，sync_elements 可证空转，免
-                    // 调（批径覆写 80k 对白付的逐对双读退役）。原全量
-                    // 重建臂保留给 trace/link 臂（值落地接管语义同前）。
-                    if was_valued {
-                        let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
-                        if var.traces.is_none() && var.link.is_none() {
-                            var.value = v;
-                            return (self.ref_of(sidx), false);
-                        }
-                    }
-                    let mut var = Var::with_value(v);
-                    var.flags = flags;
-                    // 步骤 3：元素计数与子表随条目接管（ARRAY 基键的
-                    // 值落地不得清账——计数/子表挂宿主 Var）。步骤 4：
-                    // trace 集同法接管（值落地不得断 trace）。
-                    var.elem_count = elem_count;
-                    let old_elements = self.slots[sidx as usize]
-                        .var
-                        .as_mut()
-                        .expect("live slot")
-                        .elements
-                        .take();
-                    if var.elements.is_none() {
-                        var.elements = old_elements;
-                    }
-                    var.traces = self.slots[sidx as usize]
-                        .var
-                        .as_mut()
-                        .expect("live slot")
-                        .traces
-                        .take();
-                    if was_valued {
-                        self.slots[sidx as usize].var = Some(var);
-                        self.sync_elements(sidx);
+        let h = hash_of(&key);
+        let bidx = h as usize & (self.buckets.len() - 1);
+        let mut idx = self.buckets[bidx];
+        while idx != NO_SLOT {
+            if self.slots[idx as usize]
+                .key
+                .as_ref()
+                .is_some_and(|k| key_eq(key_bytes(k), &key))
+            {
+                let sidx = idx;
+                let (was_valued, flags, elem_count) = {
+                    let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
+                    (var.has_value(), var.flags, var.elem_count)
+                };
+                // 有值覆写快径（t7 剖析：land_value 4.9% + 整 Var
+                // 重建/搬运）：无 trace/link 时原地覆值——flags/
+                // elements/traces 本就挂在位，不重建不搬移，ARRAY
+                // 位不动 → 子表配对不变式（is_array ⟺ elements
+                // 在席）不受值覆写影响，sync_elements 可证空转，免
+                // 调（批径覆写 80k 对白付的逐对双读退役）。原全量
+                // 重建臂保留给 trace/link 臂（值落地接管语义同前）。
+                if was_valued {
+                    let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
+                    if var.traces.is_none() && var.link.is_none() {
+                        var.value = v;
                         return (self.ref_of(sidx), false);
                     }
-                    let old_pos = self.slots[sidx as usize].order_pos as usize;
-                    self.order[old_pos] = NO_SLOT;
+                }
+                let mut var = Var::with_value(v);
+                var.flags = flags;
+                // 步骤 3：元素计数与子表随条目接管（ARRAY 基键的
+                // 值落地不得清账——计数/子表挂宿主 Var）。步骤 4：
+                // trace 集同法接管（值落地不得断 trace）。
+                var.elem_count = elem_count;
+                let old_elements = self.slots[sidx as usize]
+                    .var
+                    .as_mut()
+                    .expect("live slot")
+                    .elements
+                    .take();
+                if var.elements.is_none() {
+                    var.elements = old_elements;
+                }
+                var.traces = self.slots[sidx as usize]
+                    .var
+                    .as_mut()
+                    .expect("live slot")
+                    .traces
+                    .take();
+                if was_valued {
                     self.slots[sidx as usize].var = Some(var);
                     self.sync_elements(sidx);
-                    self.order.push(sidx);
-                    self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-                    self.maybe_compact_order();
-                    return (self.ref_of(sidx), true);
+                    return (self.ref_of(sidx), false);
                 }
-                idx = self.slots[idx as usize].next;
+                let old_pos = self.slots[sidx as usize].order_pos as usize;
+                self.order[old_pos] = NO_SLOT;
+                self.slots[sidx as usize].var = Some(var);
+                self.sync_elements(sidx);
+                self.order.push(sidx);
+                self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
+                self.maybe_compact_order();
+                return (self.ref_of(sidx), true);
             }
-            let sidx = self.alloc_slot(key_from_string(key), h);
-            self.slots[sidx as usize].var = Some(Var::with_value(v));
-            self.order.push(sidx);
-            self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-            self.live += 1;
-            self.maybe_grow_buckets();
-            self.maybe_compact_order();
-            (self.ref_of(sidx), true)
+            idx = self.slots[idx as usize].next;
         }
-        #[cfg(feature = "embedded")]
-        {
-            let existing = self.get(&key);
-            let (was_valued, flags) = existing
-                .map(|x| (x.has_value(), x.flags))
-                .unwrap_or((false, VarFlags::default()));
-            let mut var = Var::with_value(v);
-            var.flags = flags;
-            if was_valued {
-                let r = self.insert(key_from(key.as_str()), var);
-                (r, false)
-            } else {
-                let r = self.insert_moving(key_from(key.as_str()), var);
-                (r, true)
-            }
-        }
+        let sidx = self.alloc_slot(key_from_string(key), h);
+        self.slots[sidx as usize].var = Some(Var::with_value(v));
+        self.order.push(sidx);
+        self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
+        self.live += 1;
+        self.maybe_grow_buckets();
+        self.maybe_compact_order();
+        (self.ref_of(sidx), true)
     }
 
     /// [`Self::land_value`] 的 `&str` 形（元素写热径）：键 [`SlotKey`]
     /// 只在新键臂构造——覆盖写零分配（与 String 形同序位语义）。返回
     /// `Some(槽号)` = 新建（新键/占位上值的移位新建），`None` = 有值
-    /// 覆盖。embedded 后备退 get+insert 双探测。
+    /// 覆盖。
     pub(crate) fn land_value_str(&mut self, key: &str, v: Value) -> Option<u32> {
-        #[cfg(not(feature = "embedded"))]
-        {
-            let h = hash_of(key);
-            let bidx = h as usize & (self.buckets.len() - 1);
-            let mut idx = self.buckets[bidx];
-            while idx != NO_SLOT {
-                if self.slots[idx as usize]
-                    .key
-                    .as_ref()
-                    .is_some_and(|k| key_eq(key_bytes(k), key))
-                {
-                    let sidx = idx;
-                    let (was_valued, flags, elem_count) = {
-                        let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
-                        (var.has_value(), var.flags, var.elem_count)
-                    };
-                    // 有值覆写快径（同 land_value）：无 trace/link 原地
-                    // 覆值——ARRAY 位不动 → 子表配对不变式不受值覆写影
-                    // 响，sync_elements 可证空转免调（批径覆写逐对白付
-                    // 的双读退役）。
-                    if was_valued {
-                        let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
-                        if var.traces.is_none() && var.link.is_none() {
-                            var.value = v;
-                            return None;
-                        }
-                    }
-                    let mut var = Var::with_value(v);
-                    var.flags = flags;
-                    var.elem_count = elem_count;
-                    let old_elements = self.slots[sidx as usize]
-                        .var
-                        .as_mut()
-                        .expect("live slot")
-                        .elements
-                        .take();
-                    if var.elements.is_none() {
-                        var.elements = old_elements;
-                    }
-                    var.traces = self.slots[sidx as usize]
-                        .var
-                        .as_mut()
-                        .expect("live slot")
-                        .traces
-                        .take();
-                    if was_valued {
-                        self.slots[sidx as usize].var = Some(var);
-                        self.sync_elements(sidx);
+        let h = hash_of(key);
+        let bidx = h as usize & (self.buckets.len() - 1);
+        let mut idx = self.buckets[bidx];
+        while idx != NO_SLOT {
+            if self.slots[idx as usize]
+                .key
+                .as_ref()
+                .is_some_and(|k| key_eq(key_bytes(k), key))
+            {
+                let sidx = idx;
+                let (was_valued, flags, elem_count) = {
+                    let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
+                    (var.has_value(), var.flags, var.elem_count)
+                };
+                // 有值覆写快径（同 land_value）：无 trace/link 原地
+                // 覆值——ARRAY 位不动 → 子表配对不变式不受值覆写影
+                // 响，sync_elements 可证空转免调（批径覆写逐对白付
+                // 的双读退役）。
+                if was_valued {
+                    let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
+                    if var.traces.is_none() && var.link.is_none() {
+                        var.value = v;
                         return None;
                     }
-                    let old_pos = self.slots[sidx as usize].order_pos as usize;
-                    self.order[old_pos] = NO_SLOT;
+                }
+                let mut var = Var::with_value(v);
+                var.flags = flags;
+                var.elem_count = elem_count;
+                let old_elements = self.slots[sidx as usize]
+                    .var
+                    .as_mut()
+                    .expect("live slot")
+                    .elements
+                    .take();
+                if var.elements.is_none() {
+                    var.elements = old_elements;
+                }
+                var.traces = self.slots[sidx as usize]
+                    .var
+                    .as_mut()
+                    .expect("live slot")
+                    .traces
+                    .take();
+                if was_valued {
                     self.slots[sidx as usize].var = Some(var);
                     self.sync_elements(sidx);
-                    self.order.push(sidx);
-                    self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-                    self.maybe_compact_order();
-                    return Some(sidx);
+                    return None;
                 }
-                idx = self.slots[idx as usize].next;
+                let old_pos = self.slots[sidx as usize].order_pos as usize;
+                self.order[old_pos] = NO_SLOT;
+                self.slots[sidx as usize].var = Some(var);
+                self.sync_elements(sidx);
+                self.order.push(sidx);
+                self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
+                self.maybe_compact_order();
+                return Some(sidx);
             }
-            let sidx = self.alloc_slot(key_from(key), h);
-            self.slots[sidx as usize].var = Some(Var::with_value(v));
-            self.order.push(sidx);
-            self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-            self.live += 1;
-            self.maybe_grow_buckets();
-            self.maybe_compact_order();
-            Some(sidx)
+            idx = self.slots[idx as usize].next;
         }
-        #[cfg(feature = "embedded")]
-        {
-            let existing = self.get(key);
-            let was_valued = existing.is_some_and(|x| x.has_value());
-            if was_valued {
-                self.insert(key_from(key), Var::with_value(v));
-                None
-            } else {
-                let r = self.insert_moving(key_from(key), Var::with_value(v));
-                Some(r.slot)
-            }
-        }
+        let sidx = self.alloc_slot(key_from(key), h);
+        self.slots[sidx as usize].var = Some(Var::with_value(v));
+        self.order.push(sidx);
+        self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
+        self.live += 1;
+        self.maybe_grow_buckets();
+        self.maybe_compact_order();
+        Some(sidx)
     }
 
     /// key-adopt 真零分配咽喉（`land_element_kv` 专用）：键 [`Value`]
     /// 整值进入，新键臂直接把 `key` 收编入 `Slot::key`（零新分配、零
     /// 拷贝、零旧箱销毁）；`key.as_str()` 先物化字节（含 imm 升级），
     /// 槽驻留期间受 Value COW 语义保护，字节永不改写。
-    #[cfg(not(feature = "embedded"))]
     fn land_value_adopted(&mut self, key: Value, v: Value) -> Option<u32> {
         let h = {
             let ks = key.as_str();
@@ -1542,12 +1332,7 @@ impl VarTable {
         {
             return None;
         }
-        #[cfg(not(feature = "embedded"))]
         self.unlink_from_bucket(sidx);
-        #[cfg(feature = "embedded")]
-        {
-            self.index.remove(key);
-        }
         let (var, was_array) = {
             let slot = &mut self.slots[sidx as usize];
             let var = slot.var.take().expect("live slot");
@@ -1582,12 +1367,7 @@ impl VarTable {
     /// 删除（置洞 + 代数 +1 + 槽入复用队）。返回被删的表项。
     pub(crate) fn remove(&mut self, key: &str) -> Option<Var> {
         let sidx = self.slot_of(key)?;
-        #[cfg(not(feature = "embedded"))]
         self.unlink_from_bucket(sidx);
-        #[cfg(feature = "embedded")]
-        {
-            self.index.remove(key);
-        }
         let (var, was_array) = {
             let slot = &mut self.slots[sidx as usize];
             let var = slot.var.take().expect("live slot");
@@ -1732,7 +1512,6 @@ impl VarTable {
 
     /// 分配槽（复用空洞或追加；键入槽、桶链接入）。`hash` = 键的全宽
     /// 哈希（调用点的探测已算过——存档免重算，重挂/摘链复用）。
-    #[cfg(not(feature = "embedded"))]
     fn alloc_slot(&mut self, key: SlotKey, hash: u64) -> u32 {
         let bidx = hash as usize & (self.buckets.len() - 1);
         let next = self.buckets[bidx];
@@ -1761,31 +1540,8 @@ impl VarTable {
         }
     }
 
-    #[cfg(feature = "embedded")]
-    fn alloc_slot(&mut self, key: Rc<str>) -> u32 {
-        match self.free.pop() {
-            Some(sidx) => {
-                self.index.insert(Rc::clone(&key), sidx);
-                self.slots[sidx as usize].key = Some(key);
-                sidx
-            }
-            None => {
-                let sidx = self.slots.len() as u32;
-                self.index.insert(Rc::clone(&key), sidx);
-                self.slots.push(Slot {
-                    gen: 0,
-                    key: Some(key),
-                    var: None,
-                    order_pos: NO_SLOT,
-                });
-                sidx
-            }
-        }
-    }
-
     /// 桶链摘除（remove 前置）。桶号取槽存的**全宽哈希**（入槽已算
     /// ——免重哈希；槽位兼作索引面，见 [`Slot::hash`]）。
-    #[cfg(not(feature = "embedded"))]
     fn unlink_from_bucket(&mut self, sidx: u32) {
         let bidx = self.slots[sidx as usize].hash as usize & (self.buckets.len() - 1);
         let mut cur = self.buckets[bidx];
@@ -1808,7 +1564,6 @@ impl VarTable {
 
     /// 桶数倍增（负载因子 1 触发）。桶链重挂按槽下标升序——确定性；
     /// 槽不搬移（指针稳定不变式）。
-    #[cfg(not(feature = "embedded"))]
     fn maybe_grow_buckets(&mut self) {
         if (self.live as usize) <= self.buckets.len() {
             return;
@@ -1819,7 +1574,6 @@ impl VarTable {
     /// arr-list 批：批量落地前的桶数预配（array set 一批 n 对——
     /// 逐对 maybe_grow_buckets 的 17 级倍增 + 全表重挂在 80k 面上
     /// 白付 ~30M ins；一次扩到位，重挂语义同上）。
-    #[cfg(not(feature = "embedded"))]
     pub(crate) fn reserve_buckets(&mut self, n: usize) {
         let target = self.live as usize + n;
         if target <= self.buckets.len() {
@@ -1846,7 +1600,6 @@ impl VarTable {
     /// 桶表重建到 new_len（槽不搬移；链头插按槽下标升序——确定性，
     /// 与 maybe_grow_buckets 同形）。桶号取槽存的**全宽哈希**掩低位
     /// （入槽已算——逐键重哈希退役）。
-    #[cfg(not(feature = "embedded"))]
     fn rehash_to(&mut self, new_len: usize) {
         self.buckets = vec![NO_SLOT; new_len];
         for i in 0..self.slots.len() {
@@ -1885,7 +1638,6 @@ impl VarTable {
 
 /// 键的**全宽**哈希（桶号 = 掩低位；全值入槽存档——重挂/摘链免重算，
 /// 探测链先比全宽哈希免不匹配节点解引用槽键，见 [`Slot::hash`]）。
-#[cfg(not(feature = "embedded"))]
 #[inline]
 fn hash_of(key: &str) -> u64 {
     let mut h = VarHasher::default();
@@ -2013,7 +1765,7 @@ impl VarArena {
 // 测试
 // ---------------------------------------------------------------------------
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

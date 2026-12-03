@@ -2691,6 +2691,8 @@ pub(crate) fn copy_busy_error(interp: &mut Interp, id: &str, reading: bool) -> E
 /// 集槽**（控制台面 vwait/update——tclsh 后台错误打印点；宿主桥
 /// pump_events 只收集）。`suffix` 追加在转储尾部（after 事件的
 /// `("after" script)` 帧；通道处理器/accept 回调无尾帧——9.1 钉形）。
+/// 使用面全部在 `net` 门控段内（socket accept / 通道读写处理器）。
+#[cfg(feature = "net")]
 pub(crate) use super::event::fire_event_script;
 
 /// 泵送通道就绪事件（update/vwait/pump_events 的 process_events 集成

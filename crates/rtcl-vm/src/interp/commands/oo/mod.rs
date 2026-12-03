@@ -34,22 +34,11 @@ use crate::interp::{Interp, ProcDef, Rc};
 use crate::value::Value;
 use core::cell::RefCell;
 
-#[cfg(not(feature = "embedded"))]
 use crate::interp::varmap::FxHashedMap as HashMap;
 type FxMapK<K, V> =
     crate::interp::varmap::FxHashedMap<K, V>;
-#[cfg(feature = "embedded")]
-type FxMapK<K, V> = alloc::collections::BTreeMap<K, V>;
 
-#[cfg(feature = "embedded")]
-use alloc::collections::BTreeMap as HashMap;
-
-#[cfg(not(feature = "embedded"))]
 use crate::interp::varmap::FxHashedSet as HashSet;
-
-#[cfg(feature = "embedded")]
-use alloc::collections::BTreeSet as HashSet;
-
 
 /// `X does not refer to an object` — or `… to a class` — with tclsh's
 /// errorCode (`TCL LOOKUP OBJECT X` / `TCL LOOKUP CLASS X`, the name as
@@ -428,7 +417,6 @@ fn plain_method(interp: &Interp) -> MethodDef {
         head_cache: RefCell::new(None),
     }
 }
-
 
 // ── tests ──────────────────────────────────────────────────────────────
 

@@ -25,7 +25,6 @@ use crate::error::{Error, Result};
 use crate::value::Value;
 use rtcl_parser::{ByteCode, Compiler, OpCode};
 
-#[cfg(not(feature = "embedded"))]
 use std::sync::OnceLock;
 
 /// Compile a proc body once, at definition time.  `None` when the body
@@ -171,13 +170,8 @@ pub(crate) fn vm_diag_mode() -> bool {
     if BYTECODE_FORCED_OFF.load(core::sync::atomic::Ordering::Relaxed) {
         return true;
     }
-    #[cfg(not(feature = "embedded"))]
-    {
-        static DIAG: OnceLock<bool> = OnceLock::new();
-        *DIAG.get_or_init(|| std::env::var_os("RTCL_NO_BYTECODE").is_some())
-    }
-    #[cfg(feature = "embedded")]
-    false
+    static DIAG: OnceLock<bool> = OnceLock::new();
+    *DIAG.get_or_init(|| std::env::var_os("RTCL_NO_BYTECODE").is_some())
 }
 
 /// 脚本运行类内建的层级豁免（C39 eval-form 重钉）：eval/uplevel 的分
@@ -204,7 +198,6 @@ pub(crate) fn bytecode_applicable(_interp: &Interp) -> bool {
 // ---------------------------------------------------------------------------
 // Executor state
 // ---------------------------------------------------------------------------
-
 
 /// One active bytecode loop (`LoopEnter` … `LoopExit`).
 struct LoopFrame {
@@ -387,7 +380,6 @@ fn loop_signal(st: &mut VmState, e: Error) -> Result<()> {
         None => Err(e),
     }
 }
-
 
 /// Deferred/appended frames for the inlined `[...]` regions an error
 /// crosses on its way out of the unit: pop the region stack — a word
@@ -2219,7 +2211,6 @@ fn op_incr_var(
     }
     Ok(())
 }
-
 
 /// `LoadLocal`'s value, without the stack push — the fused
 /// `LoadLocal + JumpTrue/JumpFalse` and `LoadLocal + LappendLocal` arms
@@ -5280,7 +5271,6 @@ set acc
         );
     }
 }
-
 
 impl Interp {
     /// M3 遮蔽感知折叠的探测面：Tier1 折叠名单中**当前被遮蔽**的叶名。

@@ -8,11 +8,7 @@ use super::super::Rc;
 
 use super::list::{set_error_code, strict_list, tcl_get_int};
 
-#[cfg(not(feature = "embedded"))]
 use crate::interp::varmap::FxHashedMap as HashMap;
-
-#[cfg(feature = "embedded")]
-use alloc::collections::BTreeMap as HashMap;
 
 /// Parse a proc/lambda parameter list into (name, default) pairs.
 /// Tcl validates the specifiers at definition time, per parameter, in

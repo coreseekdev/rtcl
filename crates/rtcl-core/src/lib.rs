@@ -11,14 +11,9 @@
 //! ## Features
 //!
 //! - `std` - Enable standard library support (default)
-//! - `alloc` - Enable allocation support for no-std targets
-//! - `embedded` - Enable embedded mode with spin locks
+//! - `embedded` - Embedded-interpreter profile for Rust hosts: interpret-only
+//!   (no JIT), core scripting surface without process/network escape hatches
 //! - `debug` - Enable extra diagnostics
-
-#![cfg_attr(feature = "embedded", no_std)]
-
-#[cfg(feature = "embedded")]
-extern crate alloc;
 
 // Core modules — error and value re-export from rtcl-vm
 // The interpreter and its supporting modules live in `rtcl-vm`; this

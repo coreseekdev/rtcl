@@ -321,6 +321,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "signal")] // sleep 命令注册在 signal 特性下（embedded 内嵌子集不含）
     fn test_sleep_zero() {
         let mut interp = Interp::new();
         let result = interp.eval("sleep 0").unwrap();
@@ -328,6 +329,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "signal")] // 同上
     fn test_sleep_fractional() {
         let mut interp = Interp::new();
         let result = interp.eval("sleep 0.01").unwrap();

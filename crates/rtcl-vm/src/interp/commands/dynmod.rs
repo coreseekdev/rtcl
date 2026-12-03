@@ -258,7 +258,9 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-#[cfg(test)]
+// `load` 命令注册在 `load-cmd` 特性下——测试经注册表 eval `load`，
+// 特性缺席（如 embedded 内嵌子集）时命令面不存在，整套用例随之门控。
+#[cfg(all(test, feature = "load-cmd"))]
 mod tests {
     use crate::interp::Interp;
     use crate::interp::commands::dynmod::DynAbi;

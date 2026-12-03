@@ -47,8 +47,7 @@ package = ["rtcl-vm/package", "std"]
 signal = ["rtcl-vm/signal", "std"]
 # 原生 libc iconv 后端（默认开；wasm 依赖方 default-features=false 关闭）。
 iconv = ["rtcl-vm/iconv"]
-alloc = ["rtcl-vm/alloc"]
-embedded = ["rtcl-vm/embedded"]
+embedded = ["rtcl-vm/embedded", "std"]
 debug = ["rtcl-vm/debug"]
 # Native HTTP 宿主服务接缝（rogo R0）：HostHttp trait 无条件编译（见
 # rtcl-vm/src/host.rs）；本 feature 只是 CLI 侧转发/门控标记，供

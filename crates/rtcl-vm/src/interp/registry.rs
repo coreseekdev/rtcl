@@ -25,11 +25,8 @@ struct CmdEntry {
 /// 内建名 → 内建 fn 的合并底表（[`Interp::canonical_builtins` 的值类型]）：
 /// 全命令表一次性合并，键为表内 `&'static str`。embedded（no_std）轨
 /// 保序对数探针，语义同。
-#[cfg(not(feature = "embedded"))]
 pub(crate) type CanonMap =
     crate::interp::varmap::FxHashedMap<&'static str, CommandFunc>;
-#[cfg(feature = "embedded")]
-pub(crate) type CanonMap = alloc::collections::BTreeMap<&'static str, CommandFunc>;
 
 /// Master command table — single source of truth for built-in commands.
 /// Both `register_builtins()` and `resolve_cmd()` are derived from this table.
@@ -211,7 +208,6 @@ static CMD_TABLE: &[CmdEntry] = &[
     CmdEntry { name: "modf",       func: fpmath::cmd_modf,       cat: Standard, cmd_id: None, usage: "floatValue",       help: "Split float into {integer fraction} parts" },
     CmdEntry { name: "remquo",     func: fpmath::cmd_remquo,     cat: Standard, cmd_id: None, usage: "dividend divisor", help: "IEEE remainder and quadrant bits" },
 ];
-
 
 /// `tcl::dict::*` ensemble (tclsh exposes every dict subcommand under the
 /// tcl::dict namespace) plus the tcl::mathop operators the corpus uses.

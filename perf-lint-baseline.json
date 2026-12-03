@@ -153,7 +153,7 @@
       "PERF012": 3
     },
     "crates/rtcl-vm/src/interp/mod.rs": {
-      "PERF001": 21,
+      "PERF001": 20,
       "PERF002": 3,
       "PERF003": 3,
       "PERF004": 5,
@@ -164,12 +164,8 @@
     "crates/rtcl-vm/src/interp/registry.rs": {
       "PERF012": 1
     },
-    "crates/rtcl-vm/src/interp/vararena.rs": {
-      "PERF001": 15,
-      "PERF019": 1
-    },
     "crates/rtcl-vm/src/interp/varmap.rs": {
-      "PERF006": 4,
+      "PERF006": 2,
       "PERF007-SUPPRESSED": 4
     },
     "crates/rtcl-vm/src/interp/vars.rs": {

@@ -19,6 +19,9 @@ run crash-gate bash judge/crash-gate.sh
 run probes bash judge/gates/probes-with-baseline.sh
 run vm-lib bash -c 'ulimit -v 3400000; cargo test -p rtcl-vm --lib 2>&1 | grep -E "^test result|FAILED|panicked" | grep -v fn_addr_eq'
 run vm-lib-nostd bash -c 'ulimit -v 3400000; cargo test -p rtcl-vm --no-default-features --features rtcl_std --lib 2>&1 | grep -E "^test result|FAILED|panicked" | grep -v fn_addr_eq'
+# 内嵌解释器子集（Rust 宿主内嵌、仅解释执行）：embedded 臂曾有「无门禁
+# 保活 → 烂 4655 错」的前科——本行是它的防腐剂，不许再摘。
+run vm-embedded bash -c 'ulimit -v 3400000; cargo test -p rtcl-vm --no-default-features --features embedded --lib 2>&1 | grep -E "^test result|FAILED|panicked" | grep -v fn_addr_eq'
 run wasm-lib bash -c 'ulimit -v 3400000; cargo test -p rtcl-wasm 2>&1 | grep -E "^test result|FAILED|panicked|^error" | grep -v fn_addr_eq'
 # A compile error must fail the step: the rc of a pipeline into grep/head
 # is grep's, not cargo's (a broken wasm build passed here once).

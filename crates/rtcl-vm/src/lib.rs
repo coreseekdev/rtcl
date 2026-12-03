@@ -13,11 +13,22 @@
 //! Bytecode definitions ([`OpCode`], [`ByteCode`]) live in [`rtcl_ir`]
 //! and the compiler in [`rtcl_parser`]; `rtcl-core` re-exports this crate
 //! as a compatibility facade.
-
-#![cfg_attr(feature = "embedded", no_std)]
-
-#[cfg(feature = "embedded")]
-extern crate alloc;
+//!
+//! ## Embedding (interpret-only)
+//!
+//! A Rust host embeds the engine in-process: create an [`Interp`], register
+//! host commands (`Interp::register_command` — note the Tcl objv convention,
+//! `args[0]` is the command name), move state across with
+//! [`Interp::set_var`](interp::Interp::set_var) /
+//! [`Interp::get_var`](interp::Interp::get_var), and drive scripts with
+//! [`Interp::eval`](interp::Interp::eval). See
+//! `examples/embedded_demo.rs`.
+//!
+//! The `embedded` feature is the curated profile for this use: interpret-only
+//! (the JIT lives in `rtcl-jit` and is never pulled), core scripting surface
+//! without the process/network escape hatches:
+//! `cargo test -p rtcl-vm --no-default-features --features embedded --lib`
+//! (gate `vm-embedded` in `judge/gates/quick-gates.sh`).
 
 pub mod error;
 pub mod value;

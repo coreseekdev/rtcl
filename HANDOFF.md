@@ -1,5 +1,26 @@
 # rtcl 工程 Handoff — 多轮修正 → JIT 全任务交接
 
+> **状态横幅（2026-12-03 晚，master）**：lint 反糊弄升级接入 + **embedded 特性重铸**。
+> - 反糊弄：submodule 升至 de81409（堆字符串等价类 `{Rc,Arc,Box}×{str,String}` 共用
+>   PERF001——换型降计数被规则面封死；PERF019 别名逃逸；豁免记账入棘轮；scope
+>   integrity——全部 workspace member 须归类 strict/relaxed/excluded；perf-lint.sh
+>   工具完整性 + 策略守卫）。`perf-lint.toml` 补 excluded（rtcl-wasi/apps 三 member）；
+>   `perf-lint-baseline.json` 冻结 strict 棘轮（339 = 311 实违例 + 28 历史豁免现形）。
+> - embedded 重铸：旧 no_std 臂（`6181bdd` wasm/wasi 客户机开关：alloc+spin+BTreeMap
+>   +`SlotKey = Rc<str>`）此前从未被任何门禁构建、烂至 4655 错——**整体删除**（115 处
+>   cfg + spin/alloc 特性 + no_std 门控），`SlotKey` 统一为 `Small`(≤7B 内联)/`Boxed(Value)`
+>   枚举。新 `embedded` = **Rust 宿主内嵌解释器（仅解释执行）**：std 子集
+>   `["file","io","clock","regexp","regexp-spencer","env","package","json","encoding","ext"]`，
+>   不含 exec/signal/net/load-cmd/dynmod 逃逸面（按需显式开启）；示例
+>   `examples/embedded_demo.rs`（注意 CommandFunc 的 objv 约定：`args[0]` 是命令名）；
+>   **quick-gates 新增 `vm-embedded` 门禁**（embedded 871/871；摘门禁 = 再腐烂）。
+>   同批顺手：`dynmod`/`os::sleep` 单测补特性门控、chan_io `fire_event_script` 重导出
+>   补 `net` 门控（消子集构建警告）。strict 实违例 **311→292**（含 28 条历史豁免的
+>   基线总计 **339→320**：PERF001 72→56、PERF006 60→58、PERF019 1→0 清零——首个
+>   战果即 `vararena::SlotKey = Rc<str>` 别名，`vararena.rs` 全文件清零），PERF012
+>   循环内 `format!` 129 项仍是最大块。全门禁绿：judge 97/97、crash-gate 130/130、
+>   probes rc=0、vm-lib/nostd 914、vm-embedded 871、wasm-lib 3、4 特性组合、wasm32。
+
 > **状态横幅（2026-12-03，分支 `fix/perf-lint-batch1`）**：高性能 Rust lint 体系
 > 经共享 submodule `tools/rust-perf-lint`（coreseekdev/rust-perf-lint）落地，并完成
 > **三批存量清障**（PERF009 25→0、PERF007 47→0、PERF013/014/016/017/018 全清零、

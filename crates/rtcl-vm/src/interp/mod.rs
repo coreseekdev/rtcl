@@ -39,21 +39,9 @@ use crate::command::{CommandFunc, CommandCategory, CommandMeta};
 use crate::value::Value;
 use rtcl_parser::ByteCode;
 
-#[cfg(not(feature = "embedded"))]
 use crate::interp::varmap::{FxHashedMap as HashMap, FxHashedSet};
-
-#[cfg(feature = "embedded")]
-use alloc::collections::BTreeMap as HashMap;
-
-#[cfg(feature = "embedded")]
-use alloc::collections::BTreeSet as HashSet;
-
-#[cfg(not(feature = "embedded"))]
 use std::cell::Cell;
 use std::rc::Rc;
-
-#[cfg(feature = "embedded")]
-use alloc::rc::Rc;
 
 /// A procedure definition.
 #[derive(Debug, Clone)]
@@ -99,7 +87,6 @@ pub(crate) enum UpvarLink {
 /// Frame upvar links.  `Rc<str>` keys: a prelinked method's link names
 /// are memoised (`ProcMemo`) and re-inserted on every call, so the key is
 /// a refcount bump rather than a fresh `String`.
-#[cfg(not(feature = "embedded"))]
 pub(crate) type UpvarMap = varmap::FxHashedMap<Rc<str>, UpvarLink>;
 
 /// One OO-method `variable` prelink: the declared name plus the
@@ -146,8 +133,6 @@ pub(crate) enum FramePrelink {
         specs: Rc<Vec<MethodVarSpec>>,
     },
 }
-#[cfg(feature = "embedded")]
-pub(crate) type UpvarMap = alloc::collections::BTreeMap<Rc<str>, UpvarLink>;
 
 /// A live `namespace ensemble` — the ensemble command's dispatch table
 /// (tclsh 8.6.17).  Keyed in `Interp::ensembles` by the ensemble's
@@ -551,7 +536,6 @@ fn default_max_call_depth() -> usize {
         1000
     }
 }
-
 
 /// 当前栈地址探针（栈向下生长平台上即「栈深度」坐标）。
 #[inline]
@@ -1669,7 +1653,6 @@ impl Interp {
         self.max_steps = parent.max_steps;
         self.max_call_depth = parent.max_call_depth;
     }
-
 
     /// A1 eval 步数预算：武装 `Some(n)` = 每次 eval 的命令步数上限，
     /// 超限抛 `ErrorCode::Timeout`；`None` = 不限（缺省）。武装即清零

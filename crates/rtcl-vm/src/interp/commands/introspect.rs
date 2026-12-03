@@ -4,11 +4,7 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
 use crate::value::Value;
 
-#[cfg(not(feature = "embedded"))]
 use crate::interp::varmap::FxHashedSet as HashSet;
-
-#[cfg(feature = "embedded")]
-use alloc::collections::BTreeSet as HashSet;
 
 // ---------- exists ----------
 

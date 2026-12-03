@@ -38,10 +38,6 @@ optional = true
 workspace = true
 optional = true
 
-[dependencies.spin]
-workspace = true
-optional = true
-
 [features]
 default = ["rtcl_std", "iconv"]
 # RTCL_DBG 逐写点插桩（诊断专用；默认剔除，零常驻开销）
@@ -89,9 +85,13 @@ regexp-spencer = ["dep:rtcl-regexp-spencer"]
 # （名字表仍完整，convertfrom/to 对非内建编码退化为逐字节/UTF-8 直传）。
 # 编码 backend 仅在 cfg(all(unix, feature = "iconv")) 下编译。
 iconv = []
-# For embedded/no-std targets
-alloc = []
-embedded = ["alloc", "dep:spin"]
+# Embedded-interpreter profile: a Rust host embeds the engine in-process,
+# interpret-only — the JIT lives in rtcl-jit and is never pulled by this
+# feature. Core scripting value (channels/files/clock/env/regexp/json/
+# encoding/package + the std-only extension lines) WITHOUT the process-
+# control / network / dynamic-loading escape hatches (exec/signal/net/
+# load-cmd/dynmod) — an embedder opts into those explicitly per-feature.
+embedded = ["file", "io", "clock", "regexp", "regexp-spencer", "env", "package", "json", "encoding", "ext"]
 # Enable extra diagnostics
 debug = []
 

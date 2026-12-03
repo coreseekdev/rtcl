@@ -7,14 +7,7 @@ use super::util::rfind_ns_sep;
 use crate::error::{Error, Result};
 use crate::value::Value;
 
-#[cfg(not(feature = "embedded"))]
 use crate::interp::varmap::FxHashedMap as HashMap;
-
-#[cfg(feature = "embedded")]
-use alloc::collections::BTreeMap as HashMap;
-
-#[cfg(feature = "embedded")]
-use alloc::collections::BTreeSet as HashSet;
 
 use super::Rc;
 

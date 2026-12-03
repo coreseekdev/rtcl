@@ -233,6 +233,7 @@ pub(crate) fn emit_unit_bodies(
     self_slot: i32,
 ) -> EmittedUnit {
     let nv = l2.max_depth + 1;
+    #[cfg(not(target_family = "wasm"))]
     if crate::env_enabled("JIT_L3") {
         crate::diag_line(&format!(
             "=== L3 (sites={}) ===\n{}",

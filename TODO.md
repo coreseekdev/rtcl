@@ -194,29 +194,52 @@
   jit_abi.rs 的手工 session 面（`rtcl_jit_session_begin/end` +
   `jit_import_spec` + `jit_session_bind`，371 行）删除——被
   `rtcl-jit::wasm_abi` 会话栈完全取代；无外部用户，不做兼容保留。
-- [ ] **浏览器 pkg 恢复零跳直表（CAP_DIRECT_TABLE）**：wasm-bindgen
-  0.2.129 重写产物时剥掉 `--export-table` 的 `__indirect_function_table`
-  导出（raw 有 table=true，pkg 变 false）→ 浏览器走 JS trampoline
-  （8.30× vs WASI 直表 10.79×）。方案：wasm-bindgen 后跑一个 ~60 行
-  section patcher（Export section 追加 table 0 导出项 + 重算 LEB）。
-- [ ] **现代 Wasm 特性指令**：wasm32-* 目标未传
-  `-C target-feature=+bulk-memory,+nontrapping-fptoint,+sign-ext,+simd128`
-  （主流引擎均支持）；打开后 memory.copy/fill 更快更紧凑。
-- [ ] **build.sh --wasi 补 wasm-opt -Oz**：rtcl_wasi.wasm raw 3.0MB
-  → -Oz 实测 2.6MB（gzip 964KB），-400KB；JS 轨 build.sh 已有 -Oz。
-- [ ] **预置 .tcl 构建期剥注释**：stdlib/ui/http/log/rules.tcl 合计
-  ~74KB 原文（含注释）include_str! 进 data 段（twiggy：data[0] 占
-  7.68%=236KB）；build.rs 剥注释省 ~30KB + 启动解析耗时。
-- [ ] **Module 内互调直连 + module_fast_entry 接线**：bundle 已打单
-  模块并生成 module_fast_entry，但模块内互调仍经 call_argv→宿主
-  dispatch_values 绕圈；lower 为模块内直接 call + fast-eligible proc
-  走 PARAMS 切片直传（免变量缓存/drain）。
-- [ ] **侧模块共享线性内存零拷贝**：spencermod 等侧模块仍经 JS 串
-  中转；ABI-V2.md 已预留 `--import-memory` 演进，可与 JIT 共用同一
-  共享线性内存通道。
-- [ ] **stdlib 构建期 AOT（可选）**：当前首次触发运行期编译一次
-  （~1.5ms）；要零启动成本可构建期 towasm --unit module 产出二进制
-  include_bytes!（指纹绑定 + pinned 槽协议直接复用）。
+- [x] **浏览器 pkg 恢复零跳直表（2026-12-03 落地）**：
+  tools/patch-table-export.mjs（~130 行 section patcher：Export section
+  追加 table 0 导出 + LEB 重算），build.sh 在 wasm-bindgen 后自动运行；
+  wasm-opt 保留导出已核验。实测 caps=59 含 CAP_DIRECT_TABLE，
+  bench 8.30×→10.93×。
+- [x] **现代 Wasm 特性指令（2026-12-03 落地）**：wasm32-unknown-unknown /
+  wasip1 / wasm64 三目标 `-C target-feature=+bulk-memory,+nontrapping-fptoint,
+  +sign-ext,+simd128`（.cargo/config.toml）。
+- [x] **build.sh --wasi 补 wasm-opt -Oz（2026-12-03 落地）**：wasi
+  3.14MB→2.64MB（-494KB，gzip 982KB）；JS 轨 3.08→2.79MB。
+- [x] **预置 .tcl 构建期剥注释（master 线已落地）**：rtcl-vm build.rs
+  经 OUT_DIR 剥注释/空白（行号保真）。本清单原登记为跨线重复项，订正。
+- [x] **Module 内互调直连——自递归子集（2026-12-03 落地）**：fast 体
+  内「站点首词 == 自身裸名」的 DynCall 直接 `call <本单元 wrapper>`；
+  同 ByteCode ⇒ 常量池/名字柄/fail 表逐位一致，嵌套 wrapper 协议即
+  递归机制；fast_depth ≥ 150 深度闸回落 resolve_proc（宿主递归限制
+  给规范错误，防 wasm 栈 trap）。
+- [ ] **Module 内互调直连——跨成员（需统一常量池，大）**：经典体名字
+  柄按各自常量池编码是阻塞点。方案：bundle 时合并全部成员常量为
+  **单一池**，各成员发射用重映射索引、各 SessionTemplate.consts 指向
+  统一池——名字柄跨成员一致后会话单栈解析即正确。需 remap pass +
+  SessionTemplate 构建改造。另需宿主字节级 errorInfo 帧对拍
+  （judge oracle）背书后才可翻默认。
+- [ ] **module_fast_entry 接线（ABI 扩展，中）**：fast-eligible 捆绑
+  成员从解释器 hook 改走 fast 入口。障碍：guest 函数表元素类型
+  `(i32)->i32`，fast 分派器 `(i32,i32,i32,i32)->(i64,i32)` 进不了表；
+  JS trampoline 也回不了多值。方案（mailbox 模式）：宿主 instantiate
+  后把 `module_fast_entry` 写进 guest 导出 `rtcl.funs` 表（PROC_MAIN
+  类型匹配）固定槽位，槽位号写线性内存 mailbox（abi::cache 新增
+  FAST_MAILBOX 偏移）；guest 直连臂读 mailbox → 非零则
+  `call_indirect funs[mailbox]`。前置：wasm_abi 的 proc_exit_frame
+  补 (procedure) 帧装饰（当前 no-op，接线前必须补齐 errorInfo 语义）。
+- [ ] **侧模块共享线性内存零拷贝（大）**：spencermod 等侧模块改
+  `--import-memory` + 五函数数值 C ABI（MODULARIZATION §3.1 模式），
+  dynmod 分派走共享内存 (ptr,len) 直传免 JS 串中转；涉及侧模块
+  工具链重建。
+- [ ] **stdlib 构建期 AOT（可选，低）**：towasm --unit module 产物
+  include_bytes!（指纹绑定 + pinned 槽协议直接复用）；收益=省每次
+  启动 ~1.5ms 运行期编译。
+- [ ] **wasm data 段盘点（低）**：twiggy data[0] 7.68%=236KB 成分
+  待查；ir.rs Display（L1/L2/L3/BodyKind）已 cfg 门控（本次落地，
+  仅 native 测试与 wasm 上恒死的 JIT_L3 诊断消费）。
+- [ ] **perf-lint AST 存量收编（低，report-mode）**：strict clippy
+  rtcl-jit 已 0；vm 425 disallowed_types（Rc<ByteCode> 等核心共享
+  模型）+ wasm 宏 2 例为可见存量；按 baseline 棘轮分批收编或
+  维持 report。
 
 
 - [x] **name-keyed 超指令（Round G，本批次提交）**：全局/eval 级循环的

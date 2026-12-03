@@ -41,6 +41,9 @@ pub struct L1 {
     pub ops: Vec<L1Op>,
 }
 
+// strict-lint/体积：Display 仅被 native golden 测试与 JIT_L3 诊断消费
+//（wasm 上 env 门恒关）；wasm 目标编译时整体剔除，省 data/format 段。
+#[cfg(not(target_family = "wasm"))]
 impl fmt::Display for L1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "L1 ({} ops):", self.ops.len())?;
@@ -138,6 +141,7 @@ pub enum BodyKind {
     BodyFramed(bool),
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl fmt::Display for BodyKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -180,6 +184,7 @@ pub struct L2 {
     pub const_base: u32,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl fmt::Display for L2 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
@@ -359,6 +364,7 @@ pub enum CmpOp {
     Ge,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl fmt::Display for L3 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_l3(self, f, 0)

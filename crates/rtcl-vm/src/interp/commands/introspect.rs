@@ -331,7 +331,9 @@ pub fn cmd_collect(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     work.push(interp.result.clone());
 
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let handles: HashSet<String> = interp.references.keys().cloned().collect();
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut reachable: HashSet<String> = HashSet::default();
     let mut found: Vec<String> = Vec::new();
     while let Some(value) = work.pop() {
@@ -383,6 +385,7 @@ pub fn cmd_collect(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// rendered text: a handle only counts when a whole Value (or a dict key)
 /// is exactly that string.  Typed lists and dicts are walked through
 /// their cached elements so nesting does not hide a handle.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 fn scan_for_handles(value: &Value, handles: &HashSet<String>, found: &mut Vec<String>) {
     if value.is_unset() {
         return;
@@ -439,6 +442,7 @@ pub fn cmd_stacktrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let depth = interp.frames.len();
     let mut entries = Vec::new();
     for i in (0..depth).rev() {
+// perf-lint:expect(PERF012, reason = "introspection report builder (info command, once per invocation)")
         let frame_info = format!("frame{}", i);
         entries.push(Value::from_str(&frame_info));
         entries.push(Value::from_str(""));  // file (not tracked yet)

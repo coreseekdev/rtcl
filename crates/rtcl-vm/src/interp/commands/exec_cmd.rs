@@ -822,6 +822,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ExitKind::Code(code) => {
                 failed = true;
                 abnormal_exit = true;
+// perf-lint:expect(PERF012, reason = "cold child-exit errorCode construction")
                 error_code = Some(format!("CHILDSTATUS {} {}", pid, code));
             }
             ExitKind::Signal(sig) => {
@@ -837,6 +838,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .as_str()
                     .to_string(),
                 );
+// perf-lint:expect(PERF012, reason = "cold error/termination message construction")
                 reason = format!("child killed: {}\n", msg);
             }
         }
@@ -1238,6 +1240,7 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             if tty::TSTP.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 if std::env::var_os("ROGO_JOB_DEBUG").is_some() {
+// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
                     eprintln!("exec-host: tstp requested");
                 }
                 for h in &mut handles {
@@ -1338,6 +1341,7 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Some(code) => {
                 failed = true;
                 abnormal_exit = true;
+// perf-lint:expect(PERF012, reason = "cold child-exit errorCode construction")
                 error_code = Some(format!("CHILDSTATUS {} {}", p.id(), code));
             }
         }
@@ -1429,7 +1433,9 @@ fn job_prompt(handles: &mut [Box<dyn HostProcess>], command: &str) -> PromptActi
             .filter_map(|h| h.state().ok())
             .next_back()
             .unwrap_or(JobState::Running);
+// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
         println!("[{id}]+ {} {command}", state.label());
+// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
         print!("job% ");
         let _ = std::io::stdout().flush();
 
@@ -1461,11 +1467,14 @@ fn job_prompt(handles: &mut [Box<dyn HostProcess>], command: &str) -> PromptActi
             "jobs" | "list" => {
                 for h in handles.iter_mut() {
                     let st = h.state().unwrap_or(JobState::Running);
+// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
                     println!("{} {} {command}", h.id(), st.label());
                 }
             }
             "kill" => return PromptAction::Kill,
+// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
             "help" => println!("job prompt: fg | bg | jobs | kill | help"),
+// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
             other => println!("job prompt: unknown command \"{other}\" (fg|bg|jobs|kill|help)"),
         }
     }
@@ -1757,6 +1766,7 @@ mod tests {
     }
 
     struct TestPipe {
+// perf-lint:expect(PERF003, reason = "job table shared with the SIGCHLD reaper — Arc<Mutex> is the thread-safety contract")
         buf: Arc<Mutex<PipeBuf>>,
         writer: bool,
     }

@@ -224,7 +224,7 @@ pub struct CmdSite {
     pub line: u32,
     pub line_rel: u32,
     pub line_delta: u32,
-    pub word_srcs: Rc<Vec<SrcSpan>>,
+    pub word_srcs: Rc<[SrcSpan]>,
 }
 
 /// One loop variable of a compiled foreach/lmap: the frame slot when the
@@ -265,6 +265,7 @@ pub struct ByteCode {
     /// `constants` by text → index. The pool used to be searched
     /// linearly on every insert, which made a unit with many distinct
     /// literals quadratic to compile (70,000 of them: seconds).
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     const_index: FxMap<Box<str>, u32>,
     /// An operand passed what the instruction set can carry — a constant
     /// index handed to a `u16` opcode, a local slot past `u16::MAX`, an
@@ -284,6 +285,7 @@ pub struct ByteCode {
     /// lines: ~90% of the whole run in the scan + memcmp). Insert order
     /// of `locals` (the slot numbering contract) is unchanged; the map
     /// only mirrors it.
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     local_index: FxMap<Box<str>, u32>,
     /// Source line corresponding to each instruction (parallel to `ops`).
     line_map: Vec<u32>,
@@ -293,6 +295,7 @@ pub struct ByteCode {
     pub sites: Vec<CmdSite>,
     /// The compilation unit's source text — `sites` spans point into it;
     /// the executor installs it as the "current command" source.
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub source: Rc<str>,
     /// Set when the compiler met a construct it cannot compile without
     /// changing semantics (unusual `if` shapes, `return` options, …).

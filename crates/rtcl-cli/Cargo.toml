@@ -31,7 +31,7 @@ expect = ["rtcl-expect"]
 # RTCL_DBG 逐写点插桩透传（诊断专用；默认剔除）
 rtcl-dbg = ["rtcl-core/rtcl-dbg"]
 # 可选全局分配计数包装（value-slim 测量专用；默认关闭，零开销）
-alloc-stats = []
+alloc-stats = ["dep:alloc-probe"]
 # 可选 jemalloc 分配器（剖析 opt-in）：内存剖析用——构建时带
 # --enable-prof（tikv-jemallocator 的 profiling feature），运行期
 # MALLOC_CONF="prof:true,prof_prefix=..." 出堆快照，jeprof 出
@@ -63,5 +63,9 @@ optional = true
 # net feature：native 宿主服务（HostHttp + __rtcl_http 桥，实现在
 # crates/rtcl-native；rtcl-cli 只负责装配）。
 [dependencies.rtcl-native]
+workspace = true
+optional = true
+
+[dependencies.alloc-probe]
 workspace = true
 optional = true

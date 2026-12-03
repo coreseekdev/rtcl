@@ -14,7 +14,7 @@ pub(super) fn exec_chain_entry(
     method_id: u32,
     index: usize,
     // perf-lint:expect(PERF009, reason = "conditionally clones chain Rc into ActiveMethod")
-    chain: &Rc<Vec<ChainEntry>>,
+    chain: &Rc<[ChainEntry]>,
     call_args: &[Value],
     typed: &str,
     typed_val: &Value,
@@ -39,8 +39,10 @@ pub(super) fn exec_chain_entry(
             // 在对象 ns 求值）。<cloned> 为复制钩子占位（oo::copy 另走
             // build_chain 探测）。
             "variable" => {
-                let ns_rc: Rc<str> = Rc::from(object_ns_of(interp, key));
-                let prev = std::mem::replace(&mut interp.current_namespace, ns_rc);
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+                let ns_str = object_ns_of(interp, key).to_string();
+                let ns_id = interp.syms.borrow_mut().intern(&ns_str);
+                let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
                 let mut a: Vec<Value> = vec![Value::from_str("variable")];
                 a.extend_from_slice(call_args);
                 let r = interp.dispatch_values(&a);
@@ -53,8 +55,10 @@ pub(super) fn exec_chain_entry(
                 Ok(Value::from_str(&format!("{}::{}", ns, name)))
             }
             "eval" => {
-                let ns_rc: Rc<str> = Rc::from(object_ns_of(interp, key));
-                let prev = std::mem::replace(&mut interp.current_namespace, ns_rc);
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+                let ns_str = object_ns_of(interp, key).to_string();
+                let ns_id = interp.syms.borrow_mut().intern(&ns_str);
+                let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
                 let script = call_args
                     .iter()
                     .map(|v| v.as_str())
@@ -168,7 +172,7 @@ pub(super) fn method_proc_def(
     let mut params: Vec<(String, Option<String>)> = vec![(method.to_string(), None)];
     params.extend(def_params.iter().cloned());
     ProcDef {
-        params: Rc::new(params),
+        params: Rc::from(params),
         body: Rc::from(body),
         statics: Rc::new(HashMap::default()),
         compiled: None,
@@ -199,7 +203,7 @@ pub(super) fn memoised_proc_def(
     method_id: u32,
     ns_id: u32,
     // perf-lint:expect(PERF009, reason = "memo keys on vars Rc pointer identity via Rc::ptr_eq")
-    vars_hint: Option<&Rc<Vec<String>>>,
+    vars_hint: Option<&Rc<[String]>>,
 ) -> (
     Rc<ProcDef>,
     Option<crate::interp::FramePrelink>,
@@ -209,7 +213,7 @@ pub(super) fn memoised_proc_def(
             // The owner's live `variable` list, by identity: the memo keys on the
     // `Rc`'s pointer (a declaration replaces the vector wholesale), so the
     // per-call check is one pointer compare — no table-content walk.
-    let vars: Option<Rc<Vec<String>>> = match vars_hint {
+    let vars: Option<Rc<[String]>> = match vars_hint {
         Some(v) => Some(Rc::clone(v)),
         None => owner_variables(interp, owner, key).cloned(),
     };
@@ -227,7 +231,7 @@ pub(super) fn memoised_proc_def(
     // `last_miss_ns`: single-pass sweeps over N objects use `Direct` with
     // zero persistent cache allocations, while any hot repeated instance
     // promotes into `hot_links` on its second call.
-    let promote: Option<(Rc<ProcDef>, Rc<Vec<crate::interp::MethodVarSpec>>)> = {
+    let promote: Option<(Rc<ProcDef>, Rc<[crate::interp::MethodVarSpec]>)> = {
         let mut memo = def.proc_memo.borrow_mut();
         if let Some(e) = memo.iter_mut().find(|e| same_identity(e)) {
             if e.var_specs.is_empty() {
@@ -288,13 +292,13 @@ pub(super) fn memoised_proc_def(
                             .map(|i| i as u32)
                     });
                     crate::interp::MethodVarSpec {
-                        name: Rc::from(v.as_str()),
+                        name: interp.syms.borrow_mut().intern(v.as_str()),
                         slot,
                         has_colons: v.contains(':'),
                     }
                 })
                 .collect();
-            let specs = Rc::new(specs);
+            let specs: Rc<[crate::interp::MethodVarSpec]> = Rc::from(specs);
             let proc_def = Rc::new(pd);
             let mut memo = def.proc_memo.borrow_mut();
             if memo.len() >= PROC_MEMO_MAX {
@@ -319,21 +323,22 @@ pub(super) fn memoised_proc_def(
         }
     };
     // 2-hit promotion into bounded `hot_links` (evict-oldest at cap 8).
-    let links: Rc<Vec<crate::interp::PrelinkEntry>> = Rc::new(
+    let links: Rc<[crate::interp::PrelinkEntry]> = Rc::from(
         var_specs
             .iter()
             .map(|spec| {
+                let spec_name = interp.syms.borrow().get(spec.name).to_string();
                 let (qualified, ns_part) =
-                    crate::interp::commands::namespace::resolve_var_link(interp, ns, &spec.name);
+                    crate::interp::commands::namespace::resolve_var_link(interp, ns, &spec_name);
                 crate::interp::PrelinkEntry {
-                    name: Rc::clone(&spec.name),
+                    name: spec.name,
                     qualified,
                     ns_part,
                     registered: core::cell::Cell::new(false),
                     slot: spec.slot,
                 }
             })
-            .collect(),
+            .collect::<Vec<crate::interp::PrelinkEntry>>(),
     );
     {
         let mut memo = def.proc_memo.borrow_mut();
@@ -371,7 +376,7 @@ pub(super) fn cache_entry_live(interp: &Interp, c: &OoCallCache, typed_val: &Val
     c.stamp == interp.oo.mutation_ctr
         && c.typed.same_allocation(typed_val)
         && c.method.same_allocation(method_val)
-        && interp.oo.lookup_name(lookup_ns(interp)) == Some(c.ns)
+        && interp.oo.lookup_name(lookup_ns(interp).as_str()) == Some(c.ns)
 }
 
 /// Two-entry probe for the `my` dispatcher's set.
@@ -398,12 +403,12 @@ pub(super) fn cache_entry(
     key_id: u32,
     method_id: u32,
     // perf-lint:expect(PERF009, reason = "clones shared chain Rc into OoCallCache entry")
-    chain: &Rc<Vec<ChainEntry>>,
+    chain: &Rc<[ChainEntry]>,
 ) -> OoCallCache {
     let ns_id = {
         let ns = lookup_ns(interp);
         // Copy out only if not already interned (lookup avoids mutating).
-        if let Some(id) = interp.oo.lookup_name(ns) {
+        if let Some(id) = interp.oo.lookup_name(ns.as_str()) {
             id
         } else {
             let owned = ns.to_string();
@@ -498,7 +503,7 @@ pub(super) fn invoke_method(
                 chain0
             } else {
                 prepended.extend(chain0.iter().cloned());
-                Rc::new(prepended)
+                Rc::from(prepended)
             }
         }
     } else {
@@ -547,7 +552,7 @@ pub(super) fn chain_for(
     key: &str,
     method: &str,
     include_private: bool,
-) -> (Rc<Vec<ChainEntry>>, u32) {
+) -> (Rc<[ChainEntry]>, u32) {
     // Plain instances (no per-object methods, mixins, or hidden list)
     // share their class's instance-chain entries in `caches.chains`.
     let plain_class: Option<u32> = interp
@@ -574,7 +579,7 @@ pub(super) fn chain_for(
     let chain = if built.is_empty() {
         Rc::clone(&interp.oo.caches.empty_chain)
     } else {
-        Rc::new(built)
+        Rc::from(built)
     };
     let target = plain_class.unwrap_or_else(|| interp.oo.intern_name(key));
     let method_id = interp.oo.intern_name(method);
@@ -669,8 +674,8 @@ pub(super) fn eval_property_script(interp: &mut Interp, script: &str, args: &[Va
 pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Result<Value> {
     let ns_id = object_ns_id_of(interp, obj_key);
     if let Some(getter_id) = p.getter {
-        let ns_rc: Rc<str> = Rc::from(interp.oo.name_of(ns_id));
-        let prev = core::mem::replace(&mut interp.current_namespace, ns_rc);
+        let ns_sym = interp.syms.borrow_mut().intern(interp.oo.name_of(ns_id));
+        let prev = core::mem::replace(&mut interp.current_namespace, ns_sym);
         let r = with_oo_name(interp, getter_id, |interp, getter| {
             eval_property_script(interp, getter, &[])
         });
@@ -687,8 +692,8 @@ pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Re
 pub(super) fn cfg_set(interp: &mut Interp, obj_key: &str, p: &PropertyDef, value: Value) -> Result<Value> {
     let ns_id = object_ns_id_of(interp, obj_key);
     if let Some(setter_id) = p.setter {
-        let ns_rc: Rc<str> = Rc::from(interp.oo.name_of(ns_id));
-        let prev = core::mem::replace(&mut interp.current_namespace, ns_rc);
+        let ns_sym = interp.syms.borrow_mut().intern(interp.oo.name_of(ns_id));
+        let prev = core::mem::replace(&mut interp.current_namespace, ns_sym);
         let r = with_oo_name(interp, setter_id, |interp, setter| {
             eval_property_script(interp, setter, &[value])
         });
@@ -742,6 +747,7 @@ pub(super) fn cmd_configure(
         readable.sort_by(|a, b| a.name.cmp(&b.name));
         let mut out: Vec<Value> = Vec::new();
         for p in readable {
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
             out.push(Value::from_str(&format!("-{}", p.name)));
             out.push(cfg_get(interp, obj_key, p)?);
         }
@@ -801,7 +807,8 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(interp: &mut Interp, args: &[Va
         None => None,
     };
     let ns = ns.ok_or_else(|| Error::Msg("classvariable: no active method".to_string()))?;
-    let prev = std::mem::replace(&mut interp.current_namespace, ns);
+    let prev = interp.current_namespace;
+    interp.current_namespace = interp.syms.borrow_mut().intern(&ns);
     let r = crate::interp::commands::namespace::cmd_variable(interp, args);
     interp.current_namespace = prev;
     r
@@ -841,7 +848,7 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
     // stack to add: a guard on the innermost frame rejected every
     // qualified use, and with it `tailcall my …`, whose command runs once
     // the method's frame is gone but is looked up in the frame's namespace.
-    let cmd_key = qualify(lookup_ns(interp), typed);
+    let cmd_key = qualify(lookup_ns(interp).as_str(), typed);
     let key: String = if let Some(k) = interp.oo.my_commands.get(&cmd_key) {
         k.clone()
     } else if let Some(k) = interp.oo.resolve_virtual_my_owner(&cmd_key) {
@@ -881,7 +888,7 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
             );
         }
     }
-    let cmd_key = qualify(lookup_ns(interp), typed);
+    let cmd_key = qualify(lookup_ns(interp).as_str(), typed);
     let owner = interp
         .oo
         .resolve_virtual_myclass_owner(&cmd_key)

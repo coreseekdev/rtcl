@@ -144,6 +144,7 @@ fn path_names(path: &str) -> Fallible<Vec<String>> {
 }
 
 /// The value under `name`, or under its `::`-qualified spelling.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 fn lookup<'a, T>(map: &'a crate::interp::varmap::FxHashedMap<String, T>, name: &str) -> Option<&'a T> {
     map.get(name)
         .or_else(|| crate::interp::util::with_joined_str("::", name, |k| map.get(k)))
@@ -419,7 +420,7 @@ pub(crate) fn alias_target_head_is_proc(interp: &Interp, head: &str) -> bool {
     if head.is_empty() {
         return false;
     }
-    let qualified = super::namespace::qualify(&interp.current_namespace, head);
+    let qualified = super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), head);
     let dotted = format!("::{}", head);
     let keys = [head, dotted.as_str(), qualified.as_str()];
     keys.iter()

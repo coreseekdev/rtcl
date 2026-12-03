@@ -27,6 +27,9 @@ authors = ["rtcl contributors"]
 rust-version = "1.70"
 
 [workspace.dependencies]
+# 性能工具箱（tools/rust-perf-lint L5）：全局分配器记账
+alloc-probe = { path = "tools/rust-perf-lint/crates/alloc-probe" }
+
 rtcl-ir = { path = "crates/rtcl-ir" }
 rtcl-parser = { path = "crates/rtcl-parser" }
 rtcl-unicode = { path = "crates/rtcl-unicode" }

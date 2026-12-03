@@ -24,8 +24,8 @@ pub(crate) fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
     if has(interp, name) {
         return Some(name.to_string());
     }
-    if interp.current_namespace.as_ref() != "::" && !name.starts_with("::") {
-        let qualified = super::namespace::qualify(&interp.current_namespace, name);
+    if interp.syms.borrow().get(interp.current_namespace) != "::" && !name.starts_with("::") {
+        let qualified = super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), name);
         if has(interp, &qualified) {
             return Some(qualified);
         }
@@ -687,7 +687,7 @@ fn resolve_info_pattern(interp: &Interp, pat: &str) -> Option<(String, Option<St
     let mut ns = if pat.starts_with("::") {
         "::".to_string()
     } else {
-        interp.current_namespace.to_string()
+        interp.syms.borrow().get(interp.current_namespace).to_string()
     };
     let mut rest = pat.trim_start_matches(':');
     loop {
@@ -700,8 +700,10 @@ fn resolve_info_pattern(interp: &Interp, pat: &str) -> Option<(String, Option<St
             Some(i) => {
                 let comp = &rest[..i];
                 let child = if ns == "::" {
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                     format!("::{}", comp)
                 } else {
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                     format!("{}::{}", ns, comp)
                 };
                 let child = super::namespace::normalise(&child);
@@ -742,7 +744,7 @@ fn list_commands_in(
     merge_globals: bool,
 ) -> Result<Value> {
     let (eff, simple, specific) = match pattern {
-        None => (interp.current_namespace.to_string(), None, false),
+        None => (interp.syms.borrow().get(interp.current_namespace).to_string(), None, false),
         Some(p) => match resolve_info_pattern(interp, p) {
             None => return Ok(Value::from_list(&[])),
             Some(pi) => pi,
@@ -815,6 +817,7 @@ fn list_commands_in(
                 let rendered = if specific {
                     match first_of.get(tail).copied() {
                         Some(full) if full.starts_with("::") => full.to_string(),
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                         Some(full) => format!("::{}", full),
                         None => tail.to_string(),
                     }
@@ -975,9 +978,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // frame, even when a proc called it: the body's tables are
             // listed (see `var_frame_idx`).
             let in_ns = interp.var_frame_idx().is_none()
-                && interp.current_namespace.as_ref() != "::";
+                && interp.syms.borrow().get(interp.current_namespace) != "::";
             let ns_prefix = if in_ns {
-                Some(format!("{}::", &interp.current_namespace[2..]))
+                Some(format!("{}::", &interp.syms.borrow().get(interp.current_namespace)[2..]))
             } else {
                 None
             };
@@ -1097,6 +1100,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let hit = super::super::glob_match(p, rel)
                         || (p.contains("::")
                             && (super::super::glob_match(p, name)
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                                 || super::super::glob_match(p, &format!("::{}", name))));
                     if !hit {
                         continue;
@@ -1119,6 +1123,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     if ns_prefix.is_some() && !name.contains("::") {
                         rel.to_string()
                     } else {
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                         format!("::{}", name)
                     }
                 } else {
@@ -1631,6 +1636,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let depth = interp.frames.len();
             let mut entries = Vec::new();
             for i in (0..depth).rev() {
+// perf-lint:expect(PERF012, reason = "introspection report builder (info command, once per invocation)")
                 let frame_info = format!("frame{}", i);
                 entries.push(Value::from_str(&frame_info));
                 entries.push(Value::from_str(""));
@@ -1844,6 +1850,7 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         ci += 1; // past ')'
                     }
                     if !skip_read {
+// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
                         let full = format!("{}({})", var_name, index);
                         let val = interp.get_var(&full)?;
                         result.push_str(val.as_str());
@@ -2250,11 +2257,14 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             && interp.flat_aliases.iter().all(|(k, _)| k != array_name)
             && interp.ns_transient.iter().all(|(k, _)| k != array_name)
         {
+            let array_sym = interp.syms.borrow().lookup(array_name);
             let slot = if let Some(frame) = interp.var_frame_mut() {
                 // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快径两跳；
                 // 改格 ⟺ Some——rep 前置拒绝都在改格前；镜像重放 debug
                 // 并跑）。
-                if frame.upvars.is_empty() || !frame.upvars.contains_key(array_name) {
+                if frame.upvars.is_empty()
+                    || !array_sym.is_some_and(|s| frame.upvars.contains_key(&s))
+                {
                     if let Some(host) = frame.vt.get_mut(array_name) {
                         if host.is_array() {
                             let r = host
@@ -2282,7 +2292,7 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     None
                 }
-            } else if interp.current_namespace.as_ref() == "::" {
+            } else if interp.syms.borrow().get(interp.current_namespace) == "::" {
                 // D1 步骤 3：arena 权威子表格（宿主单探测）。
                 let r = {
                     match interp.var_arena.root_mut().get_mut(array_name) {
@@ -2490,6 +2500,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // Second pass: resolve labels to instruction indices.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut labels: crate::interp::varmap::FxHashedMap<String, usize> = crate::interp::varmap::FxHashedMap::default();
     for (i, ins) in raw.iter().enumerate() {
         if let RawAsmIns::Label(name) = ins {

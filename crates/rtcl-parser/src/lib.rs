@@ -57,6 +57,7 @@ pub use rtcl_ir::SrcSpan;
 /// function source the same way).
 #[derive(Debug, Clone)]
 pub struct ScriptUnit {
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub source: std::rc::Rc<str>,
     pub commands: Vec<Command>,
 }
@@ -86,7 +87,7 @@ pub struct Command {
     /// Byte span of each word's raw source, aligned with `words` (braced
     /// words keep their braces) — used for `eval`-style errorInfo frames
     /// and loop-body line rebasing.
-    pub word_srcs: std::rc::Rc<Vec<SrcSpan>>,
+    pub word_srcs: std::rc::Rc<[SrcSpan]>,
 }
 
 /// A word in a Tcl command.

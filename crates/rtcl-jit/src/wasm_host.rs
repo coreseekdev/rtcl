@@ -239,9 +239,9 @@ struct CompiledBinding {
     entry_idx: i32,
     unit_kind: UnitKind,
     unfused: Rc<ByteCode>,
-    fails: Rc<Vec<crate::ir::FailInfo>>,
+    fails: Rc<[crate::ir::FailInfo]>,
     /// `l2.vars` const-pool indices in cache-slot order (exit drain keys).
-    l2_consts: Rc<Vec<u32>>,
+    l2_consts: Rc<[u32]>,
     /// Immutable per-binding session prelude (const arena preseed, name/
     /// fail/site tables, foreach shapes) — built once at bind time, reused
     /// by every Wasm call (previous design re-derived all of it per call).
@@ -275,8 +275,8 @@ struct StdlibEntry {
     key: BcKey,
     entry_idx: i32,
     unfused: Rc<ByteCode>,
-    fails: Rc<Vec<crate::ir::FailInfo>>,
-    l2_consts: Rc<Vec<u32>>,
+    fails: Rc<[crate::ir::FailInfo]>,
+    l2_consts: Rc<[u32]>,
     features: FnFeatures,
 }
 
@@ -609,10 +609,10 @@ fn bundle_shared_tpl(
 
 /// entry 的 exit-drain 键表：统一表开启时经 RemapOff 映到统一池（与
 /// 发射端 name_handle 同口径）；否则原池相对索引。
-fn entry_l2_consts(entry: &bundle::CompiledEntry) -> Rc<Vec<u32>> {
+fn entry_l2_consts(entry: &bundle::CompiledEntry) -> Rc<[u32]> {
     match entry.remap {
-        Some(o) => Rc::new(entry.l2.vars.iter().map(|v| o.map_const(v.const_idx)).collect()),
-        None => Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect()),
+        Some(o) => Rc::from(entry.l2.vars.iter().map(|v| o.map_const(v.const_idx)).collect::<Vec<_>>()),
+        None => entry.l2.vars.iter().map(|v| v.const_idx).collect(),
     }
 }
 
@@ -649,7 +649,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             slot: usize,
             entry_idx: i32,
             tpl: Rc<crate::wasm_abi::SessionTemplate>,
-            l2_consts: Rc<Vec<u32>>,
+            l2_consts: Rc<[u32]>,
         },
         /// fast-eligible binding：经宿主 invoke_fast 直进 wrapper
         ///（PARAMS 切片 + 多值返回），免 classic run 全链。
@@ -843,7 +843,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                 let tpl = bundle_shared_tpl(&b).unwrap_or_else(|| {
                                     Rc::new(crate::wasm_abi::SessionTemplate::new(
                                         &unfused_rc,
-                                        Rc::new(entry.l2.fails.clone()),
+                                        entry.l2.fails.clone().into(),
                                         abi::REFUEL_CHUNK,
                                     ))
                                 });
@@ -887,7 +887,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                         entry_idx: entry.id as i32,
                                         unit_kind: UnitKind::Fn,
                                         unfused: unfused_rc,
-                                        fails: Rc::new(entry.l2.fails.clone()),
+                                        fails: entry.l2.fails.clone().into(),
                                         l2_consts: entry_l2_consts(&entry),
                                         tpl,
                                         fast_nparams: np,
@@ -1077,7 +1077,7 @@ pub fn compile_fn_in_interp(interp: &mut Interp, name: &str) -> Result<CompileSu
         if rt.available() {
             let (s, tidx) = rt.install_bundle(&b, vec![key], false)?;
             let u = Rc::new(entry.unfused.clone());
-            let f = Rc::new(entry.l2.fails.clone());
+            let f = entry.l2.fails.clone().into();
             let c = entry_l2_consts(&entry);
             bind_compiled_entry(
                 &mut rt,
@@ -1163,7 +1163,7 @@ pub fn compile_module_in_interp(
                     let key = (Rc::as_ptr(bc) as usize, bc.epoch, bc.serial);
                     let ename = entry.name.clone();
                     let u = Rc::new(entry.unfused.clone());
-                    let f = Rc::new(entry.l2.fails.clone());
+                    let f = entry.l2.fails.clone().into();
                     let c = entry_l2_consts(&entry);
                     bind_compiled_entry(
                         &mut rt,
@@ -1223,7 +1223,7 @@ pub fn compile_and_run_app(
         Some((ref u, ref l2, _)) => (
             Rc::new(crate::wasm_abi::SessionTemplate::new(
                 u,
-                Rc::new(l2.fails.clone()),
+                l2.fails.clone().into(),
                 abi::REFUEL_CHUNK,
             )),
             l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>(),
@@ -1341,8 +1341,8 @@ fn bind_compiled_entry(
     entry_idx: i32,
     unit_kind: UnitKind,
     unfused: Rc<ByteCode>,
-    fails: Rc<Vec<crate::ir::FailInfo>>,
-    l2_consts: Rc<Vec<u32>>,
+    fails: Rc<[crate::ir::FailInfo]>,
+    l2_consts: Rc<[u32]>,
     features: FnFeatures,
     owner_interp: usize,
     fast_nparams: u32,
@@ -1462,7 +1462,7 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                             let key: BcKey =
                                 (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
                             let l2_consts = entry_l2_consts(&entry);
-                            let fails_rc = Rc::new(entry.l2.fails.clone());
+                            let fails_rc = entry.l2.fails.clone().into();
                             let unfused_rc = Rc::new(entry.unfused.clone());
                             let mut features = entry.features;
                             features.wasm_bytes = b.bytes.len() as u32;

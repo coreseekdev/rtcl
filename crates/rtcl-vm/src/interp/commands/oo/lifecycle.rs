@@ -226,7 +226,7 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
         return Err(Error::wrong_args_with_usage(typed, 2, 2, "create objectName ?arg ...?"));
     }
     let name_typed = rest[0].as_str().to_string();
-    let canonical = qualify(&interp.current_namespace, &name_typed);
+    let canonical = qualify(&interp.syms.borrow().get(interp.current_namespace), &name_typed);
     ensure_parent_namespaces(interp, &canonical);
     if command_exists_any(interp, &canonical) {
         // tclsh raises this one with its own code (TclOOCreateObject).
@@ -492,6 +492,7 @@ pub(super) fn ctor_arity_rewrite(
         let word = if has_args && i == head.def.params.len() - 1 {
             "?arg ...?".to_string()
         } else if d.is_some() {
+// perf-lint:expect(PERF012, reason = "once-per-object rename/migrate op")
             format!("?{p}?")
         } else {
             p.clone()
@@ -519,7 +520,7 @@ pub(super) fn ctor_arity_rewrite(
 /// Memoised per class under `OoCaches::chains` (`ChainKind::Ctor`, single
 /// `mutation_ctr` generation) — the common no-constructor shape skips both
 /// the linearize and the table walk on every `new` with zero allocations.
-pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<Vec<ChainEntry>>> {
+pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[ChainEntry]>> {
     if let Some(cid) = interp.oo.lookup_name(class_key) {
         let ck = ChainCacheKey { target: cid, method: 0, kind: ChainKind::Ctor };
         if let Some(chain) = interp.oo.caches.get_chain(ck, interp.oo.mutation_ctr) {
@@ -541,7 +542,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<Vec<
     let chain = if out.is_empty() {
         Rc::clone(&interp.oo.caches.empty_chain)
     } else {
-        Rc::new(out)
+        Rc::from(out)
     };
     let cid = interp.oo.intern_name(class_key);
     let ck = ChainCacheKey { target: cid, method: 0, kind: ChainKind::Ctor };
@@ -644,7 +645,7 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
     let mut dtor_result = Value::empty();
     // D-40①：只跑最具体一个析构器，`next` 沿链继续（tclsh 语义）。类若由
     // 带析构器的自定义元类创建，亦先执行元类析构器再级联实例/子类。
-    let chain = Rc::new(dtor_chain(interp, interp.oo.name_of(class_key)));
+    let chain: Rc<[ChainEntry]> = Rc::from(dtor_chain(interp, interp.oo.name_of(class_key)));
     if !chain.is_empty() {
         let key_id = interp.oo.intern_name(key);
         let method_id = interp.oo.intern_name("destructor");
@@ -849,11 +850,11 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
                 ns
             )));
         }
-        let full = qualify(&interp.current_namespace, &name);
+        let full = qualify(&interp.syms.borrow().get(interp.current_namespace), &name);
         (name, full, Some(canon_ns))
     } else if args.len() == 3 {
         let name = args[2].as_str().to_string();
-        let full = qualify(&interp.current_namespace, &name);
+        let full = qualify(&interp.syms.borrow().get(interp.current_namespace), &name);
         (name, full, None)
     } else {
         interp.oo.next_obj_id += 1;
@@ -930,6 +931,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
     // 制经元素写入的计数位点自然长成）。
     let moving: Vec<(String, Value)> = interp.global_entries_with_prefix(&src_prefix);
     for (k, v) in moving {
+// perf-lint:expect(PERF012, reason = "once-per-object rename/migrate op")
         let new_key = format!("{}{}", dst_prefix, &k[src_prefix.len()..]);
         let is_array = interp.global_is_array(&k);
         interp.global_insert(new_key.clone(), v);
@@ -948,13 +950,14 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
                 })
                 .unwrap_or_default();
             for (idx, ev) in elems {
+// perf-lint:expect(PERF012, reason = "once-per-object rename/migrate op")
                 interp.global_insert(format!("{new_key}({idx})"), ev);
             }
         }
     }
 
     // `<cloned>` hook on the copy, with the source name as the sole argument.
-    let chain = Rc::new(build_chain(interp, &full, "<cloned>", true));
+    let chain: Rc<[ChainEntry]> = Rc::from(build_chain(interp, &full, "<cloned>", true));
     if !chain.is_empty() {
         let key_id = interp.oo.intern_name(&full);
         let method_id = interp.oo.intern_name("<cloned>");
@@ -999,7 +1002,8 @@ pub(crate) extern "Rust" fn cmd_namespace_entry(interp: &mut Interp, args: &[Val
         if is_delete {
             let mut victims: Vec<u32> = Vec::new();
             for arg in &args[2..] {
-                let qualified = qualify(&interp.current_namespace, arg.as_str());
+                let qualified = qualify(&interp.syms.borrow().get(interp.current_namespace), arg.as_str());
+// perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
                 let cmd_prefix = format!("{}::", qualified);
                 for &id in &interp.oo.creation_order {
                     if victims.contains(&id) {

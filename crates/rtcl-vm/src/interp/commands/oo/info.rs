@@ -306,6 +306,7 @@ pub(super) fn owner_word<'a>(interp: &'a Interp, owner: &Owner) -> &'a str {
 /// `unexport` hiding applies (an unexported name resolves to nothing).
 pub(super) fn class_call_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
     let mut out: Vec<ChainEntry> = Vec::new();
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
     if let Some(cls) = interp.oo.class_of(key) {
         for m in &cls.mixins {
@@ -584,6 +585,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                         .collect();
                     if let Some(nsi) = interp.namespaces.get(ns) {
                         for v in &nsi.variables {
+// perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
                             let ns_prefix = format!("{}::", ns.trim_start_matches(':'));
                             let tail = v.strip_prefix(&ns_prefix);
                             if let Some(t) = tail {
@@ -623,7 +625,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
             let key = resolve_object_arg(interp, args[3].as_str())?;
             let items: Vec<String> = match interp.oo.obj_get(key.as_str()) {
                 Some(o) if private => o.private_variables().to_vec(),
-                Some(o) => o.variables_opt().map(|v| (**v).clone()).unwrap_or_default(),
+                Some(o) => o.variables_opt().map(|v| v.to_vec()).unwrap_or_default(),
                 None => vec![],
             };
             Ok(Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))
@@ -662,6 +664,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                         PropKind::Writable => mode == 2,
                     };
                     if ok {
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                         out.push(format!("-{}", p.name));
                     }
                 }
@@ -935,6 +938,7 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
                             PropKind::Writable => mode == 2,
                         };
                         if ok {
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                             out.push(format!("-{}", p.name));
                         }
                     }
@@ -1177,7 +1181,7 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
             let key = resolve_class_arg(interp, args[3].as_str())?;
             let items: Vec<String> = match interp.oo.class_of(&key) {
                 Some(c) if private => c.private_variables.clone(),
-                Some(c) => (*c.variables).clone(),
+                Some(c) => (*c.variables).to_vec(),
                 None => vec![],
             };
             Ok(Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))

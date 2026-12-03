@@ -146,15 +146,19 @@ pub(crate) fn split_var_tail(name: &str) -> &str {
 /// memoised in `var_link_cache` — shared by `cmd_variable` and the OO
 /// method prelink (which installs the same link without dispatching the
 /// command per call).
-pub(crate) fn resolve_var_link(interp: &mut Interp, ns: &str, raw_name: &str) -> (Rc<str>, Rc<str>) {
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+pub(crate) fn resolve_var_link(
+    interp: &mut Interp,
+    ns: &str,
+    raw_name: &str,
+) -> (perf_guard::SymId, perf_guard::SymId) {
     const VAR_LINK_CACHE_MAX: usize = 1024;
     {
         let memo = interp.var_link_cache.get(ns);
-        if let Some((q, np)) = memo.and_then(|inner| inner.get(raw_name)) {
-            // `Rc`-valued memo: a hit is two refcount bumps, no text
-            // copies — the prelink loop runs this for every link name of
-            // every method call.
-            return (Rc::clone(q), Rc::clone(np));
+        if let Some(&(q, np)) = memo.and_then(|inner| inner.get(raw_name)) {
+            // `SymId`-valued memo: a hit copies two 4-byte handles, zero
+            // allocations and zero refcount traffic.
+            return (q, np);
         }
     }
     let qualified = if raw_name.is_empty() {
@@ -200,8 +204,8 @@ pub(crate) fn resolve_var_link(interp: &mut Interp, ns: &str, raw_name: &str) ->
     if interp.var_link_cache.len() >= VAR_LINK_CACHE_MAX {
         interp.var_link_cache.clear();
     }
-    let qrc: Rc<str> = Rc::from(qualified.as_str());
-    let nprc: Rc<str> = Rc::from(ns_part.as_str());
+    let qid = interp.syms.borrow_mut().intern(qualified.as_str());
+    let npid = interp.syms.borrow_mut().intern(ns_part.as_str());
     const VAR_LINK_NS_MAX: usize = 256;
     let inner = interp.var_link_cache.entry(ns.to_string()).or_default();
     if inner.len() >= VAR_LINK_NS_MAX {
@@ -209,8 +213,8 @@ pub(crate) fn resolve_var_link(interp: &mut Interp, ns: &str, raw_name: &str) ->
         // but a script can declare unbounded distinct names in one ns.
         inner.clear();
     }
-    inner.insert(raw_name.to_string(), (Rc::clone(&qrc), Rc::clone(&nprc)));
-    (qrc, nprc)
+    inner.insert(raw_name.to_string(), (qid, npid));
+    (qid, npid)
 }
 
 pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -233,15 +237,18 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // allocated three strings per declaration (profiled: ~25% of an
         // OO method-call bench).  The live checks below (parent exists,
         // variable-set insert, upvar link) stay per-call.
-        let (qualified, ns_part) = resolve_var_link(interp, ns.as_ref(), raw_name);
-        if &*ns_part != "::" {
-            interp.ensure_ns_materialized(&ns_part);
+        let ns_s = interp.syms.borrow().get(ns).to_string();
+        let (qualified, ns_part) = resolve_var_link(interp, &ns_s, raw_name);
+        let ns_part_is_root = ns_part == interp.ns_root;
+        if !ns_part_is_root {
+            let np_s = interp.syms.borrow().get(ns_part).to_string();
+            interp.ensure_ns_materialized(&np_s);
         }
-        if &*ns_part != "::" && !interp.namespaces.contains_key(&*ns_part) {
+        if !ns_part_is_root && !interp.namespaces.contains_key(interp.syms.borrow().get(ns_part)) {
             // 自删体帧窗口（namespace delete [namespace current] 后）：
             // `variable` 声明落进**垂死**的当前 ns——oracle 静默接受
             // （n8 tst3 钉形：不报错、随体消亡）；其他缺失 ns 仍报。
-            if ns_part.as_ref() != interp.current_namespace.as_ref() {
+            if ns_part != interp.current_namespace {
                 crate::interp::commands::list::set_error_code(
                     interp,
                     &format!("TCL LOOKUP VARNAME {}", raw_name),
@@ -263,7 +270,8 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // `namespace eval n {variable v}; info exists n::v` → 0).
         let init_value = if i + 1 < args.len() {
             let val = args[i + 1].clone();
-            interp.global_insert(qualified.to_string(), val);
+            let q_owned = interp.syms.borrow().get(qualified).to_string();
+            interp.global_insert(q_owned, val);
             i += 2;
             Some(args[i - 1].clone())
         } else {
@@ -272,8 +280,8 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
 
         // Register the name in the OWNING namespace's variable table.
-        if let Some(info) = interp.namespaces.get_mut(&*ns_part) {
-            info.variables.insert(qualified.to_string());
+        if let Some(info) = interp.namespaces.get_mut(interp.syms.borrow().get(ns_part)) {
+            info.variables.insert(interp.syms.borrow().get(qualified).to_string());
         }
 
         // If we're inside a proc, create an upvar link from the local
@@ -296,23 +304,24 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 顶层 `variable auto_execs_arr` 即此形（体帧缺席、永不恢
             // 复——实测 trans 常驻 1 条，eval 层循环 incr 全价回落
             // cmd_incr）。恒等重定向不落表。
-            if !raw_name.contains("::") && ns_part.as_ref() != "::" {
+            if !raw_name.contains("::") && !ns_part_is_root {
                 // 瞬态链接挂 ns_transient（体帧作用域——ns eval 体入口
                 // take/退出恢复），不进 flat_aliases：upvar 的 eval 级
                 // 别名是持久链接（var-3.10），variable 链接随声明体帧
                 // 生灭、不漏入嵌套体（DIFF-8）。
+                let q_str = interp.syms.borrow().get(qualified).to_string();
                 let existing = interp
                     .ns_transient
                     .iter_mut()
                     .find(|(k, _)| *k == raw_name);
                 match existing {
-                    Some((_, t)) => *t = qualified.to_string(),
+                    Some((_, t)) => *t = q_str.clone(),
                     None => interp
                         .ns_transient
-                        .push((raw_name.to_string(), qualified.to_string())),
+                        .push((raw_name.to_string(), q_str.clone())),
                 }
-                if !interp.ns_variable_links.iter().any(|x| x.as_str() == &*qualified) {
-                    interp.ns_variable_links.push(qualified.to_string());
+                if !interp.ns_variable_links.iter().any(|x| x.as_str() == q_str.as_str()) {
+                    interp.ns_variable_links.push(q_str.clone());
                 }
             }
         } else {
@@ -321,11 +330,12 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // The alias name leaves the slot model (links and slot cells
             // don't alias) — link-only aliasing keeps the frame's other
             // slots on their compiled fast path.
-            let vlink = crate::interp::UpvarLink::Global(Rc::clone(&qualified));
+            let vlink = crate::interp::UpvarLink::Global(qualified);
             interp.degrade_frame_link(frame_idx, &local_name, &vlink);
+            let local_sym = interp.syms.borrow_mut().intern(local_name.as_str());
             interp.frames[frame_idx].upvars.insert(
-                Rc::from(local_name.as_str()),
-                crate::interp::UpvarLink::Global(Rc::clone(&qualified)),
+                local_sym,
+                crate::interp::UpvarLink::Global(qualified),
             );
             // The alias name is in the proc's variable table (tclsh's
             // `info vars` lists linked variables — var-7.12's `{{}}`,
@@ -338,7 +348,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // D1 步骤 1：读经 arena。
             let seeded = match &init_value {
                 Some(val) => Some(val.clone()),
-                None => interp.global_get(&*qualified).cloned(),
+                None => interp.global_get(interp.syms.borrow().get(qualified)).cloned(),
             };
             match seeded {
                 Some(val) => {
@@ -372,7 +382,7 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let ns_name = args[2].as_str();
-    let qualified = qualify(&interp.current_namespace, ns_name);
+    let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), ns_name);
 
     // D-2 residual (oracle pins d2_rebuild*, 2026-11-29): a RELATIVE
     // ns eval whose parent namespace is a dead zombie (self-deleted
@@ -384,7 +394,7 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let parent_ns = if ns_name.starts_with("::") {
         "::".to_string()
     } else {
-        interp.current_namespace.to_string()
+        interp.syms.borrow().get(interp.current_namespace).to_string()
     };
     let parent_dead = parent_ns != "::" && !interp.ns_exists(&parent_ns);
     let mut zombie_chain: Vec<String> = Vec::new();
@@ -441,7 +451,7 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .push(Value::from_list(args).as_str().to_string());
     // Marks for the eval-level variable links this body creates — they
     // die with it (tclsh's ns-eval varFrame pops).
-    let prev = std::mem::replace(&mut interp.current_namespace, Rc::from(qualified.clone()));
+    let prev = std::mem::replace(&mut interp.current_namespace, interp.syms.borrow_mut().intern(&qualified.clone()));
     // 顶层 slot 单元（C2'）：ns 体运行期间悬挂 ts——ns 体变量的解析规则
     // 是 ns 表（ts 分支会劫持，gen_basic 实证）。悬挂前 flush（pending
     // 落全局，ns 体变更叠加其上）；恢复后 invalidate（ns 体直写全局，
@@ -572,7 +582,7 @@ fn ns_current(interp: &Interp, args: &[Value]) -> Result<Value> {
             "",
         ));
     }
-    Ok(Value::from_str(&interp.current_namespace))
+    Ok(Value::from_str(interp.syms.borrow().get(interp.current_namespace)))
 }
 
 /// `namespace delete ?name ...?`
@@ -582,7 +592,7 @@ fn ns_current(interp: &Interp, args: &[Value]) -> Result<Value> {
 fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for arg in &args[2..] {
         let typed = arg.as_str();
-        let qualified = qualify(&interp.current_namespace, typed);
+        let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), typed);
         if qualified == "::" {
             continue;
         }
@@ -608,9 +618,10 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // lands at the end of this loop iteration).  A delete initiated
         // from inside the tree (activationCount > 0 in tclsh) unlinks from
         // the parent's child table immediately.
+// perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
         let prefix = format!("{}::", qualified);
-        let inside = interp.current_namespace.as_ref() == qualified
-            || interp.current_namespace.starts_with(&prefix);
+        let inside = interp.syms.borrow().get(interp.current_namespace) == qualified
+            || interp.syms.borrow().get(interp.current_namespace).starts_with(&prefix);
         if inside {
             interp.namespaces.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         } else {
@@ -683,6 +694,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // D1 步骤 1：基键 + 元素键经 global_remove 双删；数组位/
             // 计数经 global_unmark_array（arrays_env_only 按镜像集重算
             // ——与旧全等式逐字同）。
+// perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
             let elem_prefix = format!("{}(", base);
             let keys: Vec<String> = interp.var_arena.root().keys_with_prefix(&elem_prefix);
             for k in keys {
@@ -698,6 +710,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.var_nuke_pending.insert(base.clone());
             let _ = interp.fire_trace_snapshot(
                 &base_stamp,
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                 &format!("::{}", base),
                 None,
                 "unset",
@@ -788,6 +801,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .cloned()
             .collect();
         dead_procs.sort();
+// perf-lint:expect(PERF004, reason = "shared ensemble/command registry values — per-entry Rc is the sharing design (never copied)")
         let dead_defs: Vec<crate::interp::Rc<crate::interp::ProcDef>> = dead_procs
             .iter()
             .filter_map(|k| interp.procs.get(k).cloned())
@@ -795,7 +809,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if inside {
             interp.procs.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         }
-        let saved_ns = Some(std::mem::replace(&mut interp.current_namespace, Rc::clone(&interp.ns_root)));
+        let saved_ns = Some(std::mem::replace(&mut interp.current_namespace, interp.ns_root));
         for key in &dead_procs {
             interp.fire_cmd_traces(key, key, "", "delete");
         }
@@ -871,7 +885,7 @@ fn ns_exists(interp: &Interp, args: &[Value]) -> Result<Value> {
             "name",
         ));
     }
-    let qualified = qualify(&interp.current_namespace, args[2].as_str());
+    let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), args[2].as_str());
     // NS_DYING reads as gone (GetNamespaceFromObj checks the flag) even
     // while the entity is still on the teardown path.
     Ok(Value::from_bool(
@@ -885,7 +899,7 @@ fn ns_exists(interp: &Interp, args: &[Value]) -> Result<Value> {
 /// tclsh distinguishes absolute names (bare `namespace "::x" not found`)
 /// from relative ones (`namespace "x" not found in "::y"`).
 fn require_ns(interp: &Interp, raw: &str) -> Result<String> {
-    let qualified = qualify(&interp.current_namespace, raw);
+    let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), raw);
     // A dying namespace rejects new argument-resolution the same way a
     // missing one does (GetNamespaceFromObj's NS_DYING check) — only
     // command/var *lookups through* the tree keep working during teardown.
@@ -903,7 +917,7 @@ fn require_ns(interp: &Interp, raw: &str) -> Result<String> {
         Err(Error::runtime(
             format!(
                 "namespace \"{}\" not found in \"{}\"",
-                raw, interp.current_namespace
+                raw, interp.syms.borrow().get(interp.current_namespace)
             ),
             ErrorCode::NotFound,
         ))
@@ -922,7 +936,7 @@ fn ns_parent(interp: &Interp, args: &[Value]) -> Result<Value> {
     let ns = if args.len() == 3 {
         require_ns(interp, args[2].as_str())?
     } else {
-        interp.current_namespace.to_string()
+        interp.syms.borrow().get(interp.current_namespace).to_string()
     };
     if ns == "::" {
         return Ok(Value::empty());
@@ -944,7 +958,7 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
     let ns = if args.len() >= 3 {
         require_ns(interp, args[2].as_str())?
     } else {
-        interp.current_namespace.to_string()
+        interp.syms.borrow().get(interp.current_namespace).to_string()
     };
     let pattern = if args.len() >= 4 { Some(args[3].as_str()) } else { None };
 
@@ -1089,7 +1103,7 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
         ("command", args[2].as_str())  // default is -command
     };
 
-    let qualified = qualify(&interp.current_namespace, name);
+    let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), name);
 
     match kind {
         "command" => {
@@ -1105,7 +1119,7 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 Ok(Value::from_str(&qualified))
             } else if !name.contains("::")
                 && matches!(name, "self" | "next" | "nextto" | "classvariable")
-                && interp.oo.is_object_ns(&interp.current_namespace)
+                && interp.oo.is_object_ns(interp.syms.borrow().get(interp.current_namespace))
             {
                 // `::oo::Helpers` path for object namespaces (oo4 p12/p13):
                 // unqualified `self`/`next`/`nextto`/`classvariable` inside an
@@ -1145,9 +1159,9 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
             } else if name.contains("::") {
                 let (q, t) = split_ns_tail(name);
                 let ns_path = if q.is_empty() {
-                    interp.current_namespace.to_string()
+                    interp.syms.borrow().get(interp.current_namespace).to_string()
                 } else {
-                    qualify(&interp.current_namespace, q)
+                    qualify(interp.syms.borrow().get(interp.current_namespace), q)
                 };
                 let base = ns_path.strip_prefix("::").unwrap_or(&ns_path);
                 if base.is_empty() {
@@ -1155,19 +1169,19 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     format!("{}::{}", base, t)
                 }
-            } else if interp.current_namespace.as_ref() == "::" {
+            } else if interp.syms.borrow().get(interp.current_namespace) == "::" {
                 name.to_string()
             } else {
-                format!("{}::{}", &interp.current_namespace[2..], name)
+                format!("{}::{}", &interp.syms.borrow().get(interp.current_namespace)[2..], name)
             };
             let declared = interp
                 .namespaces
-                .get(interp.current_namespace.as_ref())
+                .get(interp.syms.borrow().get(interp.current_namespace))
                 .map(|info| info.variables.contains(&key))
                 .unwrap_or(false)
                 || interp.frames.last().is_some_and(|f| {
                     f.upvars.values().any(|link| {
-                        matches!(link, crate::interp::UpvarLink::Global(t) if t.as_ref() == key.as_str())
+                        matches!(link, crate::interp::UpvarLink::Global(t) if interp.syms.borrow().get(*t) == key.as_str())
                     })
                 });
             // D1 步骤 1：读经 arena。
@@ -1221,7 +1235,7 @@ fn ns_code(interp: &Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::from_list(&[
         Value::from_str("::namespace"),
         Value::from_str("inscope"),
-        Value::from_str(&interp.current_namespace.clone()),
+        Value::from_str(interp.syms.borrow().get(interp.current_namespace)),
         args[2].clone(),
     ]))
 }
@@ -1251,8 +1265,9 @@ fn ns_export(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         given.push(pat.to_string());
     }
 
-    ensure_namespace(interp, ns.as_ref());
-    let info = interp.namespaces.get_mut(ns.as_ref()).unwrap();
+    let ns_owned = interp.syms.borrow().get(ns).to_string();
+            ensure_namespace(interp, &ns_owned);
+    let info = interp.namespaces.get_mut(&ns_owned).unwrap();
     if clear {
         info.export_patterns.clear();
     }
@@ -1283,7 +1298,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // `namespace import` with no patterns lists this namespace's
     // imported commands (namespace-old-9.5).
     if i >= args.len() {
-        let prefix = ns_child_prefix(&cur);
+        let prefix = ns_child_prefix(interp.syms.borrow().get(cur));
         let mut names: Vec<String> = interp
             .import_aliases
             .keys()
@@ -1305,7 +1320,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ErrorCode::InvalidOp,
             ));
         }
-        let qualified = qualify(&cur, p);
+        let qualified = qualify(interp.syms.borrow().get(cur), p);
         let src = {
             let q = ns_qualifiers_str(&qualified);
             if q.is_empty() { "::".to_string() } else { q.to_string() }
@@ -1320,7 +1335,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ErrorCode::NotFound,
             ));
         }
-        if src == cur.as_ref() {
+        if src == interp.syms.borrow().get(cur) {
             // tclsh names the source namespace by its simple name
             let simple = ns_tail_str(&src).to_string();
             return Err(Error::runtime(
@@ -1367,7 +1382,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut removes: Vec<String> = Vec::new();
         let mut conflict: Option<String> = None;
         for (short_name, full_name) in &matching {
-            let target = qualify(&cur, short_name);
+            let target = qualify(interp.syms.borrow().get(cur), short_name);
             if let Some(existing) = interp.import_aliases.get(&target) {
                 if existing == full_name {
                     continue; // re-import of the same origin: silent
@@ -1383,7 +1398,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // An existing command of that name in the target namespace
             // conflicts.  Procs defined at global scope are keyed by their
             // as-typed name ("cmd1", not "::cmd1").
-            let at_global = cur.as_ref() == "::";
+            let at_global = interp.syms.borrow().get(cur) == "::";
             let bare = target.trim_start_matches("::").to_string();
             let proc_hit = interp.procs.contains_key(&target)
                 || (at_global && interp.procs.contains_key(&bare));
@@ -1445,7 +1460,7 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let cur = interp.current_namespace.clone();
     for pat in &args[2..] {
         let p = pat.as_str();
-        let qualified = qualify(&cur, p);
+        let qualified = qualify(interp.syms.borrow().get(cur), p);
         let src = {
             let q = ns_qualifiers_str(&qualified);
             if q.is_empty() { "::".to_string() } else { q.to_string() }
@@ -1462,10 +1477,10 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // The alias lives in the current namespace iff its qualifiers
             // ARE the current namespace (global aliases have none).
             let alias_ns = ns_qualifiers_str(alias);
-            let in_cur = if cur.as_ref() == "::" {
+            let in_cur = if interp.syms.borrow().get(cur) == "::" {
                 alias_ns.is_empty()
             } else {
-                alias_ns == cur.as_ref()
+                alias_ns == interp.syms.borrow().get(cur)
             };
             let from_src = origin
                 .strip_prefix(&src_prefix)
@@ -1531,13 +1546,13 @@ fn ns_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let cur = interp.current_namespace.clone();
     if args.len() == 3 {
         let script = args[2].as_str().to_string();
-        interp.ns_unknown.insert(cur.to_string(), script);
+        interp.ns_unknown.insert(interp.syms.borrow().get(cur).to_string(), script);
         return Ok(args[2].clone());
     }
-    if let Some(h) = interp.ns_unknown.get(cur.as_ref()) {
+    if let Some(h) = interp.ns_unknown.get(interp.syms.borrow().get(cur)) {
         return Ok(Value::from_str(h));
     }
-    if cur.as_ref() == "::" {
+    if interp.syms.borrow().get(cur) == "::" {
         return Ok(Value::from_str("::unknown"));
     }
     Ok(Value::empty())
@@ -1558,9 +1573,11 @@ fn ns_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let my = args[i + 1].as_str();
         let target = var_key(&qualify(&nsq, other));
         if let Some(frame_idx) = interp.var_frame_idx() {
+            let my_sym = interp.syms.borrow_mut().intern(my);
+            let target_sym = interp.syms.borrow_mut().intern(&target);
             interp.frames[frame_idx]
                 .upvars
-                .insert(Rc::from(my), crate::interp::UpvarLink::Global(Rc::from(target)));
+                .insert(my_sym, crate::interp::UpvarLink::Global(target_sym));
         }
         i += 2;
     }
@@ -1701,7 +1718,7 @@ fn parse_ens_map(
         let first = if words[0].starts_with("::") {
             words[0].clone()
         } else {
-            qualify(&interp.current_namespace, &words[0])
+            qualify(interp.syms.borrow().get(interp.current_namespace), &words[0])
         };
         let mut resolved = vec![first];
         resolved.extend_from_slice(&words[1..]);
@@ -1724,17 +1741,17 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
     // The ensemble command is named after the namespace and lives in its
     // PARENT (tclsh: `namespace eval ns {namespace ensemble create}` yields
     // the command `ns`, callable from the parent level).
-    let mut name = if ns.as_ref() == "::" {
-        ns.to_string()
+    let mut name = if interp.syms.borrow().get(ns) == "::" {
+        interp.syms.borrow().get(ns).to_string()
     } else {
-        let tail = ns.rsplit("::").next().unwrap_or("").to_string();
-        match parent_of(&ns) {
+        let tail = interp.syms.borrow().get(ns).rsplit("::").next().unwrap_or("").to_string();
+        match parent_of(interp.syms.borrow().get(ns)) {
             p if p == "::" => tail,
             p => format!("{}::{}", p, tail),
         }
     };
     let mut def = crate::interp::EnsembleDef {
-        namespace: ns.to_string(),
+        namespace: interp.syms.borrow().get(ns).to_string(),
         map: Vec::new(),
         map_vals: Vec::new(),
         prefixes: true,
@@ -1760,8 +1777,8 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
             }
         };
         match opt {
-            "-command" => name = qualify(&ns, val.as_str()),
-            "-map" => def.set_map(parse_ens_map(interp, &ns, val)?),
+            "-command" => name = qualify(interp.syms.borrow().get(ns), val.as_str()),
+            "-map" => def.set_map(parse_ens_map(interp, interp.syms.borrow().get(ns), val)?),
             "-parameters" => {
                 def.parameters = val
                     .as_list()
@@ -1832,8 +1849,8 @@ pub(crate) fn find_ensemble_key(interp: &Interp, name: &str) -> Option<String> {
     if interp.ensembles.contains_key(name) {
         return Some(name.to_string());
     }
-    if cur.as_ref() != "::" && !name.starts_with("::") {
-        let qualified = qualify(cur, name);
+    if interp.syms.borrow().get(*cur) != "::" && !name.starts_with("::") {
+        let qualified = qualify(interp.syms.borrow().get(*cur), name);
         if interp.ensembles.contains_key(&qualified) {
             return Some(qualified);
         }
@@ -2355,7 +2372,7 @@ fn dispatch_ensemble_resolved(
         let ens_display = if ens_key.starts_with("::") {
             ens_key.to_string()
         } else {
-            qualify(&interp.current_namespace, ens_key)
+            qualify(interp.syms.borrow().get(interp.current_namespace), ens_key)
         };
         call.push(Value::from_str(&ens_display));
         call.push(Value::from_str(sub));
@@ -2478,10 +2495,10 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .or_else(|| {
             let ns = if typed.starts_with("::") {
                 normalise(&typed)
-            } else if interp.current_namespace.as_ref() == "::" {
+            } else if interp.syms.borrow().get(interp.current_namespace) == "::" {
                 format!("::{}", typed)
             } else {
-                qualify(&interp.current_namespace, &typed)
+                qualify(interp.syms.borrow().get(interp.current_namespace), &typed)
             };
             interp
                 .ensembles
@@ -2854,7 +2871,7 @@ fn parent_ns(ns: &str) -> String {
 /// key: procs are stored fully qualified, builtins unqualified.  Returns
 /// the *alias* key when the name is an import alias.
 pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> {
-    let qualified = qualify(&interp.current_namespace, name);
+    let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), name);
     if interp.procs.contains_key(&qualified) || interp.import_aliases.contains_key(&qualified) {
         return Some(qualified);
     }

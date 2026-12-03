@@ -2436,6 +2436,7 @@ fn set_match_var_groups(
                 if indices {
                     interp.set_var(
                         var.as_str(),
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                         Value::from_str(&format!(
                             "{} {}",
                             byte_to_char(full, s) as i64 + index_delta,

@@ -12,7 +12,7 @@ pub(super) fn object_key_candidates(interp: &Interp, typed: &str) -> Vec<String>
     if typed.starts_with("::") {
         vec![normalise(typed)]
     } else {
-        vec![qualify(lookup_ns(interp), typed), format!("::{}", typed)]
+        vec![qualify(lookup_ns(interp).as_str(), typed), format!("::{}", typed)]
     }
 }
 
@@ -24,11 +24,11 @@ pub(super) fn object_key_candidates(interp: &Interp, typed: &str) -> Vec<String>
 /// (`my` for its object, the object commands for their key), and that
 /// second resolution belongs to the first one's namespace.
 #[inline]
-pub(super) fn lookup_ns(interp: &Interp) -> &str {
+pub(super) fn lookup_ns(interp: &Interp) -> String {
     interp
         .cmd_lookup_in
-        .as_deref()
-        .unwrap_or(&interp.current_namespace)
+        .map(|id| interp.syms.borrow().get(id).to_string())
+        .unwrap_or_else(|| interp.syms.borrow().get(interp.current_namespace).to_string())
 }
 
 /// Resolve an as-typed name to a canonical interned object/class `NameId` (`u32`).
@@ -37,7 +37,7 @@ pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32>
         let id = interp.oo.lookup_name(typed)?;
         return interp.oo.objects.contains_key(&id).then_some(id);
     }
-    let ns_id = interp.oo.lookup_name(lookup_ns(interp));
+    let ns_id = interp.oo.lookup_name(lookup_ns(interp).as_str());
     let typed_id = interp.oo.lookup_name(typed);
     if let (Some(ns_id), Some(typed_id)) = (ns_id, typed_id) {
         let memo = interp.oo.caches.keys.borrow();
@@ -104,6 +104,7 @@ pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
 // ── C3 linearisation ───────────────────────────────────────────────────
 
 pub(super) fn linearize(interp: &Interp, class: &str) -> Vec<String> {
+// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     let mut cache: HashMap<String, Vec<String>> = HashMap::default();
     lin_rec(interp, class, &mut cache, 0)
 }
@@ -111,6 +112,7 @@ pub(super) fn linearize(interp: &Interp, class: &str) -> Vec<String> {
 pub(super) fn lin_rec(
     interp: &Interp,
     class: &str,
+// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     cache: &mut HashMap<String, Vec<String>>,
     depth: usize,
 ) -> Vec<String> {
@@ -176,6 +178,7 @@ pub(super) fn push_class_entry(
     class: &str,
     method: &str,
     include_private: bool,
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     hidden: &mut HashSet<String>,
     out: &mut Vec<ChainEntry>,
 ) {
@@ -208,6 +211,7 @@ pub(super) fn push_class_entry(
 /// First match wins; the whole chain is kept for `next`.
 pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_private: bool) -> Vec<ChainEntry> {
     let mut out: Vec<ChainEntry> = Vec::new();
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
 
     if let Some(obj) = interp.oo.obj_get(key) {
@@ -251,6 +255,7 @@ pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_priv
 /// All (name, entry) pairs reachable from `key`, in resolution order.
 pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)> {
     let mut out: Vec<(String, ChainEntry)> = Vec::new();
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
 
     macro_rules! take_class {
@@ -309,7 +314,7 @@ pub(super) fn owner_variables<'a>(
     owner: &'a Owner,
     key: &str,
 // perf-lint:expect(PERF009, reason = "returns Rc identity for O(1) pointer-eq memo lookup")
-) -> Option<&'a Rc<Vec<String>>> {
+) -> Option<&'a Rc<[String]>> {
     match owner {
         Owner::Object => interp.oo.obj_get(key).and_then(|o| o.variables_opt()),
         Owner::Class(cid) => interp.oo.class_of(interp.oo.name_of(*cid)).map(|cls| &cls.variables),

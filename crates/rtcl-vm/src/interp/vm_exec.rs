@@ -1270,7 +1270,7 @@ fn exec_bytecode_with(
     let ts_saved = interp.top_slots.take();
     let top_active = code.toplevel_slots
         && interp.frames.is_empty()
-        && interp.current_namespace.as_ref() == "::"
+        && interp.syms.borrow().get(interp.current_namespace) == "::"
         && interp.n_trace_hosts == 0
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
@@ -1370,7 +1370,7 @@ fn exec_bytecode_with(
 fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
     let top_active = code.toplevel_slots
         && interp.frames.is_empty()
-        && interp.current_namespace.as_ref() == "::"
+        && interp.syms.borrow().get(interp.current_namespace) == "::"
         && interp.n_trace_hosts == 0
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
@@ -1889,6 +1889,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 ])
                 .as_str()
                 .to_string();
+// perf-lint:expect(PERF012, reason = "cold error decoration")
                 interp.err_pending_inner = Some(format!(
                     "syntax {} {}",
                     crate::value::tcl_quote(msg),
@@ -2088,6 +2089,7 @@ pub(crate) struct VmPool {
     // Deliberate Box (see struct doc): pool pop/push must move an
     // 8-byte pointer, not the ~168-byte state.
     #[allow(clippy::vec_box)]
+// perf-lint:expect(PERF004, reason = "VmState pool pop/push moves an 8B pointer, not the ~168B state — deliberate Box (clippy vec_box whitelisted)")
     spare: Vec<Box<VmState>>,
 }
 
@@ -4041,6 +4043,7 @@ fn foreach_bind(
                                 // and the command frame (tclsh top-level
                                 // shape).
                                 let what = if info.lmap { "lmap" } else { "foreach" };
+// perf-lint:expect(PERF012, reason = "cold error decoration")
                                 let deco = format!(
                                     "\n    (setting {} loop variable \"{}\")",
                                     what,
@@ -4108,8 +4111,7 @@ fn dispatch_site(
                         let s = &slots[i].1;
                         let valid = s.gen == interp.cmd_generation
                             && s.name.as_ref() == name
-                            && (std::rc::Rc::ptr_eq(&s.ns, &interp.current_namespace)
-                                || s.ns.as_ref() == interp.current_namespace.as_ref());
+                            && s.ns == interp.current_namespace;
                         if valid {
                             (Some(s.target.clone()), s.def.clone(), s.ens_def.clone())
                         } else {
@@ -4142,7 +4144,10 @@ fn dispatch_site(
                             this.call_proc(&def, &st.scratch, key, None)
                         });
                     }
-                    if let Some(def) = interp.procs.get(interp.syms.get(key_id)).cloned() {
+                    if let Some(def) = {
+                            let ks = interp.syms.borrow().get(key_id).to_string();
+                            interp.procs.get(ks.as_str()).cloned()
+                        } {
                         interp.err_code_raised = false;
                         return interp.with_sym_str(key_id, |this, key| {
                             this.call_proc(&def, &st.scratch, key, None)
@@ -4161,7 +4166,10 @@ fn dispatch_site(
                             )
                         });
                     }
-                    if let Some(def) = interp.ensembles.get(interp.syms.get(key_id)).cloned() {
+                    if let Some(def) = {
+                            let ks = interp.syms.borrow().get(key_id).to_string();
+                            interp.ensembles.get(ks.as_str()).cloned()
+                        } {
                         interp.err_code_raised = false;
                         return interp.with_sym_str(key_id, |this, key| {
                             super::commands::namespace::dispatch_ensemble(
@@ -4187,10 +4195,10 @@ fn dispatch_site(
             // path only (cold), while every hit skips it forever.
             let (def, ens_def) = match &target {
                 super::ResolvedCmd::Proc(key_id) => {
-                    (interp.procs.get(interp.syms.get(*key_id)).cloned(), None)
+                    (interp.procs.get(interp.syms.borrow().get(*key_id)).cloned(), None)
                 }
                 super::ResolvedCmd::Ensemble(key_id) => {
-                    (None, interp.ensembles.get(interp.syms.get(*key_id)).cloned())
+                    (None, interp.ensembles.get(interp.syms.borrow().get(*key_id)).cloned())
                 }
                 _ => (None, None),
             };
@@ -4198,7 +4206,7 @@ fn dispatch_site(
                 let site = super::CmdSite {
                     gen: interp.cmd_generation,
                     name: Rc::from(name),
-                    ns: Rc::clone(&interp.current_namespace),
+                    ns: interp.current_namespace,
                     target,
                     def,
                     ens_def,
@@ -5318,7 +5326,7 @@ impl Interp {
     /// cur 语义即运行语义；编译后新出现的遮蔽由 epoch bump 退役。
     /// 定义点非热路径。
     pub(crate) fn shadowed_tier1_folds(&self) -> Vec<String> {
-        self.shadowed_tier1_folds_in(Some(self.current_namespace.as_ref()))
+        self.shadowed_tier1_folds_in(Some(self.syms.borrow().get(self.current_namespace)))
     }
 
     /// [`Self::shadowed_tier1_folds`] 的保守口径（任意命名空间的叶名

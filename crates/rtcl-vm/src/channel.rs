@@ -2654,6 +2654,7 @@ impl ChannelTable {
         let id = {
             let mut n: u32 = 0;
             loop {
+// perf-lint:expect(PERF012, reason = "id-allocation probe loop — exits on the first free id")
                 let cand = format!("sock{}", n);
                 if !self.channels.contains_key(&cand) {
                     break cand;
@@ -3108,6 +3109,7 @@ impl ChannelTable {
     fn next_file_name(&self) -> ChannelId {
         let mut n: u32 = 3;
         loop {
+// perf-lint:expect(PERF012, reason = "id-allocation probe loop — exits on the first free id")
             let id = format!("file{}", n);
             if !self.channels.contains_key(&id) {
                 return id;
@@ -3934,6 +3936,7 @@ impl Channel for PipeChannel {
 /// ```
 #[derive(Clone)]
 pub struct MemoryInputPipe {
+// perf-lint:expect(PERF003, reason = "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge")
     buf: Arc<Mutex<Cursor<Vec<u8>>>>,
 }
 
@@ -3944,6 +3947,7 @@ impl MemoryInputPipe {
     }
 
     /// Create from a shared buffer (allows external writes after creation).
+// perf-lint:expect(PERF003, reason = "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge")
     pub fn from_shared(buf: Arc<Mutex<Cursor<Vec<u8>>>>) -> Self {
         Self { buf }
     }
@@ -4194,6 +4198,7 @@ impl Channel for PlaceholderChannel {
 /// ```
 #[derive(Clone)]
 pub struct MemoryOutputPipe {
+// perf-lint:expect(PERF003, reason = "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge")
     buf: Arc<Mutex<Vec<u8>>>,
     capacity: usize,
 }
@@ -4206,6 +4211,7 @@ impl MemoryOutputPipe {
     }
 
     /// Create an output pipe backed by a shared buffer.
+// perf-lint:expect(PERF003, reason = "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge")
     pub fn from_shared(buf: Arc<Mutex<Vec<u8>>>, capacity: usize) -> Self {
         Self { buf, capacity }
     }

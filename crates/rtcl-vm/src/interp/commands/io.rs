@@ -2109,6 +2109,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     'd' | 'i' | 'u' | 'b' | 'o' | 'x' | 'X' | 'p' | 'c' | 's'
                         | 'e' | 'E' | 'f' | 'g' | 'G'
                 ) {
+// perf-lint:expect(PERF012, reason = "cold error/termination message construction")
                     let msg = format!("bad field specifier \"{}\"", ch);
                     return fmt_err!(msg, "TCL FORMAT BADTYPE");
                 }
@@ -2147,6 +2148,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     'd' | 'i' | 'u' | 'b' | 'o' | 'x' | 'X' | 'p' | 'c' | 's'
                         | 'e' | 'E' | 'f' | 'g' | 'G'
                 ) {
+// perf-lint:expect(PERF012, reason = "cold error/termination message construction")
                     let msg = format!("bad field specifier \"{}\"", ch);
                     return fmt_err!(msg, "TCL FORMAT BADTYPE");
                 }
@@ -2315,6 +2317,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 "ARITH IOVERFLOW {integer value too large to represent}"
                             );
                         }
+// perf-lint:expect(PERF012, reason = "cold error/termination message construction")
                         let msg = format!("expected integer but got \"{}\"", arg.as_str());
                         return fmt_err!(msg, "TCL VALUE NUMBER");
                     }
@@ -2710,6 +2713,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let raw_pattern = args[j].as_str();
 
         let full_pattern = match &directory {
+// perf-lint:expect(PERF012, reason = "cold glob path construction")
             Some(dir) => format!("{}/{}", dir, raw_pattern),
             None => raw_pattern.to_string(),
         };

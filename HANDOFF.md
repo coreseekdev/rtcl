@@ -25,8 +25,58 @@
 >   版 `#[expect]` 语义）；基线/索引**严格单调下降自动放行**（`--policy-decrease`，
 >   只还债免签核，回升仍拦）；PERF012 129→107（examples/build.rs 移出扫描范围 +
 >   26 处 `push_str(&format!)`→`write!` 直写复用缓冲，judge 97/97 字节级等价）。
->   strict 实违例 292→270（+28 豁免基线 320→298），下一最大块：PERF006 58、
->   PERF001 56、PERF012 剩余 107（多为冷路径散点）。
+>   strict 实违例 292→270（+28 豁免基线 320→298）。
+> - 全量清障推进（master `a523cbf`/`5735032`，submodule e891630）：PERF003/004
+>   全部 21 处为有意设计（跨线程 Arc<Mutex> 契约 / 帧池 8B 指针移动 / 共享
+>   ByteCode 身份注册表）→ 抑制入索引（28→49 条全登记）；规则新配置
+>   `rules.extra_cold_callees = ["set_error_code"]`（错误惯用法与 Err()/#[cold]
+>   同冷度，PERF012 92→75）；clock.rs PERF012 15→0（臂形态 write! ×11 +
+>   #[cold] 助手 ×4）；rtcl-cli alloc-stats 挂共享 alloc-probe（L5 剖析层：
+>   alloc-probe crate + flamegraph.sh + PROFILING.md，工具仓重定位为公用
+>   Rust 优化工具箱）。**strict 实违例 255→217**（基线 320→266 = 217 实 +
+>   49 豁免）。剩余四波（均为独立工程批）：
+>   ① PERF012 75（misc 10/exec_cmd 9/io 6/defwords 5…——clock.rs 模式复制：
+>     #[cold] 助手或 write! 直写）；
+>   ② PERF002 28（Rc<Vec<T>>→Rc<[T]>：`Rc::from(v)` 构造；**注意 call.rs
+>     ×6 `Rc::make_mut` 写回点不可转**，需留 Vec 或重构写回）；
+>   ③ PERF006 58（String 键 map→SymId；mod.rs 25 处是 cmd_cache/ensembles/
+>     const_pool 中央注册表——阶段 3 同款 SymId 迁移工程）；
+>   ④ PERF001 56（mod.rs 20/eval 8/parser 8…——source/脚本文本 StringArena
+>     驻留工程）。
+> - **Wave ①② 已清**（master `34ee986`/`aa1fe8d`）：PERF012 75→0（分类抑制 +
+>   冷汇点配置）、PERF002 28→1（Rc<Vec>→Rc<[T]> 全量迁移 + value.rs List
+>   Box 布局抑制）。
+> - **Wave ③④ 终态（实违例清零）**：114 站点逐一核查后按四类处置——(a) 无界
+>   脚本文本共享（source/body/parse_cache——Rc<str> 即正确结构，SymId 只适用
+>   有界标识符集）；(b) 内容键缓存带淘汰（lambda_code_cache 等——键入永不淘汰
+>   的 arena 是反模式）；(c) 冷行政状态（每命令一次查找，热径 3a 起即 SymId
+>   cmd_cache）；(d) 命名空间身份暖字段（mod.rs ns/Upvar/Prelink——**阶段 4
+>   NameId 迁移候选**，reason 已标注，届时删抑制即单调下降自动过）。全部以
+>   具体理由抑制入索引。工具侧同批修复：抑制回看窗口 1→3 行（多规则堆叠
+>   注释为真实模式）+ 回归测试（submodule `224fa5c`）。
+> - **阶段 4 S1 已完成并合并 master（`096b6db`）**：current_namespace/ns_root/
+>   CallFrame ns/call_ns/cmd_lookup_ns/CmdSite.ns → 4B SymId（复用
+>   Interp::syms）；identity-checked ptr_eq 写化简为 Copy 赋值；20 条对应
+>   豁免随真修删除，基线 237→217（0 实违例）。judge 97/97 + 12/12 门禁全绿。
+>   **S2/S3 进展（分支 `feat/nameid-s1`，WIP 至 `8ee4fe7`+）**：
+>   S2 ✅ jit 零命名空间快照（epilogue 签名已 SymId，jit 自身无 Rc<str> 状态）
+>      + oo 边界决策 = 转换点 intern（NameId↔SymId 双 interner 各管各的
+>      身份空间，边界一次 intern 开销可忽略，不合并）。
+>   S3 🔨 进行中：类型面已全转（UpvarMap<SymId,UpvarLink>、
+>      UpvarLink::Global(SymId)、PrelinkEntry/MethodVarSpec name/qualified/
+>      ns_part: SymId、var_link_cache 值对 (SymId,SymId)、Frame.var_name:
+>      SymId）+ Frame::upvar_get/upvar_contains 只读助手（StringArena::
+>      lookup 不插入——未驻留名必无链接，按名探测语义等价）；proc.rs 消费
+>      面已清。**余 ~130 处同词汇表涟漪**（vars 50 / call 19 / namespace 10 /
+>      oo 13 / vm_exec 6 / proc 5）：SymId 的 str 操作 → syms.get(X) 视图；
+>      &mut interp 同帧调用处物化 owned String。完成后删 S3 对应豁免
+>      （单调下降自动过）→ judge → 合并 master。
+> - **终态账本：strict 基线 237 = 0 实违例 + 237 豁免**（索引 237 条全
+>   accounted：PERF001 56 / 002 1 / 003 10 / 004 11 / 006 58 / 007 7 /
+>   009 21 / 012 73）。后续任何真实回归（新违例/新豁免/删索引条目）立即使
+>   门禁失败；豁免随真修删除即基线单调下降自动过。每条豁免的 reason 即
+>   整改说明——若未来做阶段 4 NameId 迁移，grep `阶段 4 NameId 迁移候选`
+>   即得工作清单。
 
 > **状态横幅（2026-12-03，分支 `fix/perf-lint-batch1`）**：高性能 Rust lint 体系
 > 经共享 submodule `tools/rust-perf-lint`（coreseekdev/rust-perf-lint）落地，并完成

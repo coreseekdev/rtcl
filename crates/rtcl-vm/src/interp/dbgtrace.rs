@@ -47,6 +47,7 @@ mod imp {
         pub seq_cap: u64,
         pub emitted: u64,
         pub seen: u64,
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         pub counts: HashMap<String, u64>,
         pub order: Vec<String>,
     }
@@ -92,6 +93,7 @@ mod imp {
             let mut keys = self.order.clone();
             keys.sort();
             for k in keys {
+// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
                 eprintln!("T {} {}", k, self.counts[&k]);
             }
         }

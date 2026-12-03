@@ -228,17 +228,18 @@ pub struct WasmSession {
 
 impl WasmSession {
     pub fn new(interp: *mut Interp, tpl: Rc<SessionTemplate>) -> Self {
+        // C2e：tail-only arena——会话 arena 只存**尾部**（tag_value 追加
+        // 的值）；前缀（[UNSET, sentinel, empty, consts..., locals...]）
+        // 不变且 value_of 读时克隆，直读 tpl.arena 零拷贝。消除每调用
+        // 的前缀 memcpy（火焰图头部 memory_copy 主导项）。
         let arena = ARENA_POOL.with(|pool| {
             let mut pool = pool.borrow_mut();
             match pool.pop() {
-                // Recycled buffer: refresh the immutable prefix (memcpy of the
-                // const arena — no heap allocation, capacity already grown).
                 Some(mut a) => {
                     a.clear();
-                    a.extend_from_slice(&tpl.arena);
                     a
                 }
-                None => tpl.arena.clone(),
+                None => Vec::new(),
             }
         });
         Self {
@@ -303,7 +304,13 @@ impl WasmSession {
             return Value::from_imm(abi::untag(tagged));
         }
         let idx = (tagged >> 1) as usize;
-        match self.arena.get(idx) {
+        // C2e：前缀直读模板（共享，零拷贝源）；尾部读会话 Vec。
+        let slot = if idx < self.tpl.arena_base {
+            self.tpl.arena.get(idx)
+        } else {
+            self.arena.get(idx - self.tpl.arena_base)
+        };
+        match slot {
             Some(v) => {
                 let c = v.clone();
                 if c.is_unset() {
@@ -321,7 +328,9 @@ impl WasmSession {
         if v.is_imm() {
             return abi::tag_imm(v.imm());
         }
-        let idx = self.arena.len();
+        // C2e：尾部下标 + 前缀基址 = 全局 arena 下标（句柄编码不变，
+        // wasm 侧零感知）。
+        let idx = self.tpl.arena_base + self.arena.len();
         self.arena.push(v.clone());
         abi::handle(idx as u32)
     }
@@ -507,7 +516,7 @@ impl SessionGuard {
             let Some(mut s) = st.borrow_mut().pop() else {
                 return SessionOutcome::default();
             };
-            s.arena.truncate(s.tpl.arena_base);
+            s.arena.clear();
             ARENA_POOL.with(|pool| {
                 let mut pool = pool.borrow_mut();
                 if pool.len() < 8 {
@@ -544,7 +553,7 @@ impl SessionGuard {
             // Recycle the call arena: truncate back to the immutable prefix
             // and return the buffer to the pool (capacity retained — the
             // next call of this binding reuses it allocation-free).
-            s.arena.truncate(s.tpl.arena_base);
+            s.arena.clear();
             ARENA_POOL.with(|pool| {
                 let mut pool = pool.borrow_mut();
                 if pool.len() < 8 {
@@ -1188,7 +1197,7 @@ pub fn abi_frame_retain_leave(val: i64) -> i64 {
         top.backedges = top.backedges.saturating_add(be);
         let handle = top.tag_value(&v);
         // 4) 回收被调 arena。
-        popped.arena.truncate(popped.tpl.arena_base);
+        popped.arena.clear();
         ARENA_POOL.with(|pool| {
             let mut pool = pool.borrow_mut();
             if pool.len() < 8 {

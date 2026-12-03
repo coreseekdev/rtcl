@@ -2357,12 +2357,16 @@ pub fn cmd_disassemble(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// tclsh's exact `bad instruction` candidate list (sorted, as ensemble
 /// lists are), captured verbatim from 8.6.17.
-const ASSEMBLE_OPCODES: &str = "push, add, append, appendArray, appendArrayStk, appendStk, arrayExistsImm, arrayExistsStk, arrayMakeImm, arrayMakeStk, beginCatch, bitand, bitnot, bitor, bitxor, clockRead, concat, concatStk, coroName, currentNamespace, dictAppend, dictExists, dictExpand, dictGet, dictIncrImm, dictLappend, dictRecombineStk, dictRecombineImm, dictSet, dictUnset, div, dup, endCatch, eq, eval, evalStk, exist, existArray, existArrayStk, existStk, expon, expr, exprStk, ge, gt, incr, incrArray, incrArrayImm, incrArrayStk, incrArrayStkImm, incrImm, incrStk, incrStkImm, infoLevelArgs, infoLevelNumber, invokeStk, jump, jump4, jumpFalse, jumpFalse4, jumpTable, jumpTrue, jumpTrue4, label, land, lappend, lappendArray, lappendArrayStk, lappendList, lappendListArray, lappendListArrayStk, lappendListStk, lappendStk, le, lindexMulti, list, listConcat, listIn, listIndex, listIndexImm, listLength, listNotIn, load, loadArray, loadArrayStk, loadStk, lor, lsetFlat, lsetList, lshift, lt, mod, mult, neq, nop, not, nsupvar, numericType, originCmd, over, pop, pushReturnCode, pushReturnOpts, pushResult, regexp, resolveCmd, reverse, rshift, store, storeArray, storeArrayStk, storeStk, strcaseLower, strcaseTitle, strcaseUpper, strcmp, strcat, streq, strfind, strindex, strlen, strmap, strmatch, strneq, strrange, strreplace, strrfind, strtrim, strtrimLeft, strtrimRight, sub, tclooClass, tclooIsObject, tclooNamespace, tclooSelf, tryCvtToBoolean, tryCvtToNumeric, uminus, unset, unsetArray, unsetArrayStk, unsetStk, uplus, upvar, variable, verifyDict, or yield";
+/// tclsh 9.1 的 `bad instruction` 候选清单（逐字捕获 2026-12-04
+/// oracle：新增 dictGetDef/dictPut/dictRemove/isEmpty/jumpTableNum/
+/// strge/strgt/strle/strlt/swap/tclooId；8.6 的 land/lor 已除名）。
+const ASSEMBLE_OPCODES: &str = "push, add, append, appendArray, appendArrayStk, appendStk, arrayExistsImm, arrayExistsStk, arrayMakeImm, arrayMakeStk, beginCatch, bitand, bitnot, bitor, bitxor, clockRead, concat, concatStk, coroName, currentNamespace, dictAppend, dictExists, dictExpand, dictGet, dictGetDef, dictIncrImm, dictLappend, dictPut, dictRecombineStk, dictRecombineImm, dictRemove, dictSet, dictUnset, div, dup, endCatch, eq, eval, evalStk, exist, existArray, existArrayStk, existStk, expon, expr, exprStk, ge, gt, incr, incrArray, incrArrayImm, incrArrayStk, incrArrayStkImm, incrImm, incrStk, incrStkImm, infoLevelArgs, infoLevelNumber, invokeStk, isEmpty, jump, jump4, jumpFalse, jumpFalse4, jumpTable, jumpTableNum, jumpTrue, jumpTrue4, label, lappend, lappendArray, lappendArrayStk, lappendList, lappendListArray, lappendListArrayStk, lappendListStk, lappendStk, le, lindexMulti, list, listConcat, listIn, listIndex, listIndexImm, listLength, listNotIn, load, loadArray, loadArrayStk, loadStk, lsetFlat, lsetList, lshift, lt, mod, mult, neq, nop, not, nsupvar, numericType, originCmd, over, pop, pushReturnCode, pushReturnOpts, pushResult, regexp, resolveCmd, reverse, rshift, store, storeArray, storeArrayStk, storeStk, strcaseLower, strcaseTitle, strcaseUpper, strcmp, strcat, streq, strfind, strge, strgt, strindex, strle, strlen, strlt, strmap, strmatch, strneq, strrange, strreplace, strrfind, strtrim, strtrimLeft, strtrimRight, sub, swap, tclooClass, tclooId, tclooIsObject, tclooNamespace, tclooSelf, tryCvtToBoolean, tryCvtToNumeric, uminus, unset, unsetArray, unsetArrayStk, unsetStk, uplus, upvar, variable, verifyDict, or yield";
 
 enum AsmIns {
     Push(Value),
     Pop,
     Nop,
+    Swap,
     Over(i64),
     Invoke(usize),
     Jump(usize),
@@ -2376,6 +2380,7 @@ enum RawAsmIns {
     Push(Value),
     Pop,
     Nop,
+    Swap,
     Over(i64),
     Invoke(usize),
     Jump(String),
@@ -2426,6 +2431,9 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 raw.push(RawAsmIns::Push(v));
             }
             "pop" => raw.push(RawAsmIns::Pop),
+            // 9.1 新增指令（TIP720）：交换栈顶两值
+            //（assemble {push a; push b; swap; pop} → b）。
+            "swap" => raw.push(RawAsmIns::Swap),
             "over" => {
                 if arity != 2 {
                     return Err(Error::wrong_args_with_usage("over", 2, arity, "count"));
@@ -2538,6 +2546,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         code.push(match ins {
             RawAsmIns::Push(v) => AsmIns::Push(v),
             RawAsmIns::Pop => AsmIns::Pop,
+            RawAsmIns::Swap => AsmIns::Swap,
             RawAsmIns::Nop => AsmIns::Nop,
             RawAsmIns::Invoke(n) => AsmIns::Invoke(n),
             RawAsmIns::Over(n) => AsmIns::Over(n),
@@ -2646,6 +2655,16 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         crate::error::ErrorCode::Generic,
                     ));
                 }
+            }
+            AsmIns::Swap => {
+                let n = stack.len();
+                if n < 2 {
+                    return Err(Error::runtime(
+                        "stack underflow".to_string(),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                stack.swap(n - 1, n - 2);
             }
             AsmIns::Nop | AsmIns::Label => {}
             AsmIns::Over(depth) => {

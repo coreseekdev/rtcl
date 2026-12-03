@@ -182,7 +182,7 @@
 
 ### T7 内部口径 / unsupported（低优先级）
 
-- [ ] **`tcl::unsupported::assemble` 指令集对 9.1**（TIP 720：新增
+- [~] **`tcl::unsupported::assemble` 指令集对 9.1（2026-12-04 部分：bad-instruction 候选清单逐字更新 9.1（+dictGetDef/dictPut/dictRemove/isEmpty/jumpTableNum/strge/strgt/strle/strlt/swap/tclooId；8.6 的 land/lor 除名）+ swap 指令执行落地（a_swap）。残差：a_getbc 的 info bytecode 形态（push1 融合 op vs oracle push、指令编号、codefrom/codeto——字节码表示层对齐，独立项目）+ 其余新指令执行体**（TIP 720：新增（TIP 720：新增
   `swap/isEmpty/strge/strgt/strle/strlt/jumpTableNum/dictGetDef/
   dictPut/dictRemove/tclooId`，移除 `land/lor/lshift`；cmp_assemble/
   unsupported_assemble）。

@@ -834,9 +834,9 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                     DefineTarget::Class(name2) => {
                         if let Some(c) = interp.oo.class_of_mut(name2) {
                             if !c.variables.contains(&name) {
-                                let mut v = (*c.variables).clone();
+                                let mut v = (*c.variables).to_vec();
                                 v.push(name);
-                                c.variables = Rc::new(v);
+                                c.variables = Rc::from(v);
                             }
                         }
                     }
@@ -845,9 +845,9 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                             let ex = o.extra_mut();
                             let already = ex.variables.as_ref().is_some_and(|v| v.contains(&name));
                             if !already {
-                                let mut v = ex.variables.as_deref().cloned().unwrap_or_default();
+                                let mut v = ex.variables.as_deref().map(|s| s.to_vec()).unwrap_or_default();
                                 v.push(name);
-                                ex.variables = Some(Rc::new(v));
+                                ex.variables = Some(Rc::from(v));
                             }
                         }
                     }

@@ -37,7 +37,7 @@ pub(crate) enum MethodKind {
 /// identity), so stale-identity entries become unreachable.
 #[derive(Debug, Clone)]
 pub(crate) struct ProcMemoEntry {
-    pub(super) vars: Option<Rc<Vec<String>>>,
+    pub(super) vars: Option<Rc<[String]>>,
     pub(super) method: u32,
     /// Assembled+compiled ProcDef — instance-namespace independent,
     /// shared by every instance of the owner (never written back: OO
@@ -50,12 +50,12 @@ pub(crate) struct ProcMemoEntry {
     /// occupies in the compiled body.  Per-instance resolution
     /// (`::oo::ObjN::v` string math) happens at frame install on a stack
     /// buffer — no per-instance map is kept resident.
-    pub(super) var_specs: Rc<Vec<crate::interp::MethodVarSpec>>,
+    pub(super) var_specs: Rc<[crate::interp::MethodVarSpec]>,
     /// Hot-cache of per-instance resolved prelink lists (bounded, 2-hit
     /// promoted via `last_miss_ns`): a single-pass sweep over N objects
     /// uses `Direct` with zero cache allocations, while any hot repeated
     /// instance promotes into `hot_links` on its second call.
-    pub(super) hot_links: std::collections::VecDeque<(u32, Rc<Vec<crate::interp::PrelinkEntry>>)>,
+    pub(super) hot_links: std::collections::VecDeque<(u32, Rc<[crate::interp::PrelinkEntry]>)>,
     pub(super) last_miss_ns: Option<u32>,
 }
 
@@ -179,7 +179,7 @@ pub(crate) struct ChainEntry {
     /// (`oo::define variable`) swaps the Rc and bumps the counter, and
     /// chains handed out are stamped by it.  `None` (chains not from the
     /// stamp-checked memo) falls back to the per-call probe.
-    pub vars: Option<Rc<Vec<String>>>,
+    pub vars: Option<Rc<[String]>>,
 }
 
 /// Scope discriminant of a unified resolution-chain cache key.
@@ -225,7 +225,7 @@ pub(crate) struct OoObjectExtra {
     /// `variable` declarations (definition order).  `Rc`: the method-call
     /// fast path memoises on this list's identity (a declaration replaces
     /// the whole vector, so a pointer compare detects it).
-    pub variables: Option<Rc<Vec<String>>>,
+    pub variables: Option<Rc<[String]>>,
     /// TIP500 `private variable` 声明（见 [`OoClass.private_variables`]）。
     pub private_variables: Vec<String>,
     /// 9.1 `oo::configurable` 的属性定义（实例级）。
@@ -308,7 +308,7 @@ impl OoObject {
 
     #[inline]
     // perf-lint:expect(PERF009, reason = "returns Rc identity for O(1) pointer-eq memo lookup")
-    pub(crate) fn variables_opt(&self) -> Option<&Rc<Vec<String>>> {
+    pub(crate) fn variables_opt(&self) -> Option<&Rc<[String]>> {
         self.extra.as_deref().and_then(|e| e.variables.as_ref())
     }
 
@@ -377,7 +377,7 @@ pub(crate) struct ClassPart {
     pub mixins: Vec<String>,
     /// Methods of *instances* of this class.
     pub methods: Vec<(String, MethodDef)>,
-    pub variables: Rc<Vec<String>>,
+    pub variables: Rc<[String]>,
     /// Names hidden by `unexport` of a method this class does not itself
     /// define (hides the inherited implementation).
     pub hidden: Vec<String>,
@@ -435,7 +435,7 @@ pub(crate) struct ActiveMethod {
     /// 对象规范名与调用方法名的 `NameId`（u32，无 `Rc<str>` / 无引用计数）。
     pub obj: u32,
     pub method: u32,
-    pub chain: Rc<Vec<ChainEntry>>,
+    pub chain: Rc<[ChainEntry]>,
     pub index: usize,
     /// `frames.len()` before the method's frame was pushed; the entry is
     /// live while `frames.len() > frame_depth`.
@@ -469,7 +469,7 @@ pub(crate) struct OoCallCache {
     pub method: Value,
     pub key: u32,
     pub method_id: u32,
-    pub chain: Rc<Vec<ChainEntry>>,
+    pub chain: Rc<[ChainEntry]>,
 }
 
 /// Bounded unified OO resolution/dispatch caches under a single mutation
@@ -480,12 +480,12 @@ pub(super) const KEYS_CACHE_MAX: usize = 2048;
 #[derive(Debug, Default)]
 pub(crate) struct OoCaches {
     /// Unified resolution-chain memo: `(target, method, ChainKind) -> (gen, chain)`.
-    pub chains: FxMapK<ChainCacheKey, (u64, Rc<Vec<ChainEntry>>)>,
+    pub chains: FxMapK<ChainCacheKey, (u64, Rc<[ChainEntry]>)>,
     /// Number of `ObjPublic`/`ObjPrivate` entries currently in `chains`
     /// (lets `on_detach` skip scanning `chains` for plain instances).
     pub obj_chain_count: usize,
     /// Shared empty chain reused for unknown-method probes and no-ctor classes.
-    pub empty_chain: Rc<Vec<ChainEntry>>,
+    pub empty_chain: Rc<[ChainEntry]>,
     /// The object dispatcher's cache entry — single slot.
     pub obj_slot: Option<OoCallCache>,
     /// The `my` dispatcher's two-entry set (`my a` / `my b` recursion).
@@ -502,14 +502,14 @@ pub(crate) struct OoCaches {
 
 impl OoCaches {
     #[inline]
-    pub(crate) fn get_chain(&self, key: ChainCacheKey, gen: u64) -> Option<Rc<Vec<ChainEntry>>> {
+    pub(crate) fn get_chain(&self, key: ChainCacheKey, gen: u64) -> Option<Rc<[ChainEntry]>> {
         self.chains
             .get(&key)
             .filter(|(s, _)| *s == gen)
             .map(|(_, c)| Rc::clone(c))
     }
 
-    pub(crate) fn put_chain(&mut self, key: ChainCacheKey, gen: u64, chain: Rc<Vec<ChainEntry>>) {
+    pub(crate) fn put_chain(&mut self, key: ChainCacheKey, gen: u64, chain: Rc<[ChainEntry]>) {
         if self.chains.len() >= CHAINS_CACHE_MAX && !self.chains.contains_key(&key) {
             self.chains.clear();
             self.obj_chain_count = 0;

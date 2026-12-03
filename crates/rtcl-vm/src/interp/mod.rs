@@ -50,7 +50,7 @@ pub(crate) struct ProcDef {
     /// fields are `Rc` themselves — a call then bumps pointers instead of
     /// deep-copying the parameter list, the body text and the statics map
     /// (tclsh's proc record is likewise shared until redefined).
-    pub params: Rc<Vec<(String, Option<String>)>>,
+    pub params: Rc<[(String, Option<String>)]>,
     pub body: Rc<str>,
     /// Static variables: persist across calls. Key = var name, value = current value.
     pub statics: Rc<HashMap<String, Value>>,
@@ -124,13 +124,13 @@ pub(crate) struct MethodVarSpec {
 pub(crate) enum FramePrelink {
     /// Hot-cache hit (repeated calls on the same instance): precomputed
     /// `PrelinkEntry` slice, zero allocations per call.
-    Cached(Rc<Vec<PrelinkEntry>>),
+    Cached(Rc<[PrelinkEntry]>),
     /// Streaming/cold instance: instance namespace + shared method-level
     /// var specs, resolved on a stack buffer in `call_proc` (zero resident
     /// per-instance links cache overhead).
     Direct {
         ns_id: u32,
-        specs: Rc<Vec<MethodVarSpec>>,
+        specs: Rc<[MethodVarSpec]>,
     },
 }
 

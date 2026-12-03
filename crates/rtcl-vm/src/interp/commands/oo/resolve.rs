@@ -309,7 +309,7 @@ pub(super) fn owner_variables<'a>(
     owner: &'a Owner,
     key: &str,
 // perf-lint:expect(PERF009, reason = "returns Rc identity for O(1) pointer-eq memo lookup")
-) -> Option<&'a Rc<Vec<String>>> {
+) -> Option<&'a Rc<[String]>> {
     match owner {
         Owner::Object => interp.oo.obj_get(key).and_then(|o| o.variables_opt()),
         Owner::Class(cid) => interp.oo.class_of(interp.oo.name_of(*cid)).map(|cls| &cls.variables),

@@ -175,6 +175,6 @@ fn parse_command(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Command> {
         words,
         line,
         text: SrcSpan { start: start as u32, end: end as u32 },
-        word_srcs: std::rc::Rc::new(word_srcs),
+        word_srcs: std::rc::Rc::from(word_srcs),
     })
 }

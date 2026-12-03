@@ -2,15 +2,13 @@
   "counts": {
     "crates/rtcl-ir/src/bytecode.rs": {
       "PERF001": 3,
-      "PERF002": 1,
       "PERF007-SUPPRESSED": 1
     },
     "crates/rtcl-parser/src/compiler.rs": {
       "PERF001": 8
     },
     "crates/rtcl-parser/src/lib.rs": {
-      "PERF001": 1,
-      "PERF002": 1
+      "PERF001": 1
     },
     "crates/rtcl-regexp-spencer/src/captures.rs": {
       "PERF004-SUPPRESSED": 1
@@ -76,7 +74,6 @@
     },
     "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs": {
       "PERF001": 4,
-      "PERF002": 7,
       "PERF009-SUPPRESSED": 3,
       "PERF012-SUPPRESSED": 1
     },
@@ -85,20 +82,17 @@
       "PERF012-SUPPRESSED": 3
     },
     "crates/rtcl-vm/src/interp/commands/oo/lifecycle.rs": {
-      "PERF002": 1,
       "PERF012-SUPPRESSED": 4
     },
     "crates/rtcl-vm/src/interp/commands/oo/mod.rs": {
       "PERF012-SUPPRESSED": 4
     },
     "crates/rtcl-vm/src/interp/commands/oo/model.rs": {
-      "PERF002": 13,
       "PERF003-SUPPRESSED": 2,
       "PERF006": 2,
       "PERF009-SUPPRESSED": 1
     },
     "crates/rtcl-vm/src/interp/commands/oo/resolve.rs": {
-      "PERF002": 1,
       "PERF006": 5,
       "PERF009-SUPPRESSED": 1
     },
@@ -126,7 +120,6 @@
     },
     "crates/rtcl-vm/src/interp/mod.rs": {
       "PERF001": 20,
-      "PERF002": 3,
       "PERF003-SUPPRESSED": 3,
       "PERF004-SUPPRESSED": 5,
       "PERF006": 25,
@@ -150,7 +143,7 @@
       "PERF012-SUPPRESSED": 2
     },
     "crates/rtcl-vm/src/value.rs": {
-      "PERF002": 1,
+      "PERF002-SUPPRESSED": 1,
       "PERF006": 4
     }
   }

@@ -624,7 +624,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
             let key = resolve_object_arg(interp, args[3].as_str())?;
             let items: Vec<String> = match interp.oo.obj_get(key.as_str()) {
                 Some(o) if private => o.private_variables().to_vec(),
-                Some(o) => o.variables_opt().map(|v| (**v).clone()).unwrap_or_default(),
+                Some(o) => o.variables_opt().map(|v| v.to_vec()).unwrap_or_default(),
                 None => vec![],
             };
             Ok(Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))
@@ -1180,7 +1180,7 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
             let key = resolve_class_arg(interp, args[3].as_str())?;
             let items: Vec<String> = match interp.oo.class_of(&key) {
                 Some(c) if private => c.private_variables.clone(),
-                Some(c) => (*c.variables).clone(),
+                Some(c) => (*c.variables).to_vec(),
                 None => vec![],
             };
             Ok(Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))

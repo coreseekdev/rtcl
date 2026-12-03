@@ -146,7 +146,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         super::super::vm_exec::run_proc_precompile_hook(interp, code);
     }
     let proc_def = ProcDef {
-        params: Rc::new(defaults),
+        params: Rc::from(defaults),
         body: Rc::from(body),
         statics: Rc::new(statics),
         compiled,
@@ -354,7 +354,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
 
     let proc_def = ProcDef {
-        params: Rc::new(defaults),
+        params: Rc::from(defaults),
         body: Rc::from(body),
         statics: Rc::new(HashMap::default()),
         compiled,

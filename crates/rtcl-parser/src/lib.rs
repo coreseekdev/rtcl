@@ -86,7 +86,7 @@ pub struct Command {
     /// Byte span of each word's raw source, aligned with `words` (braced
     /// words keep their braces) — used for `eval`-style errorInfo frames
     /// and loop-body line rebasing.
-    pub word_srcs: std::rc::Rc<Vec<SrcSpan>>,
+    pub word_srcs: std::rc::Rc<[SrcSpan]>,
 }
 
 /// A word in a Tcl command.

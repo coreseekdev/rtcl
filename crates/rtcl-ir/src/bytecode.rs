@@ -224,7 +224,7 @@ pub struct CmdSite {
     pub line: u32,
     pub line_rel: u32,
     pub line_delta: u32,
-    pub word_srcs: Rc<Vec<SrcSpan>>,
+    pub word_srcs: Rc<[SrcSpan]>,
 }
 
 /// One loop variable of a compiled foreach/lmap: the frame slot when the

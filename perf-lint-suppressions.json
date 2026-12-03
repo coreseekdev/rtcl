@@ -853,6 +853,13 @@
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "cold error decoration",
       "line": 4047
+    },
+    {
+      "file": "crates/rtcl-vm/src/value.rs",
+      "rule": "PERF002",
+      "message": "`Box<Vec<T>>` creates needless double heap indirection",
+      "reason": "Value enum layout is engineered to pointer width (cache-line packing, assert_cache_line_packed) — Box keeps the List variant at 16B; inlining Vec would bloat every Value by 16B",
+      "line": 341
     }
   ]
 }

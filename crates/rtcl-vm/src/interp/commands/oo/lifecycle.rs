@@ -520,7 +520,7 @@ pub(super) fn ctor_arity_rewrite(
 /// Memoised per class under `OoCaches::chains` (`ChainKind::Ctor`, single
 /// `mutation_ctr` generation) — the common no-constructor shape skips both
 /// the linearize and the table walk on every `new` with zero allocations.
-pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<Vec<ChainEntry>>> {
+pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[ChainEntry]>> {
     if let Some(cid) = interp.oo.lookup_name(class_key) {
         let ck = ChainCacheKey { target: cid, method: 0, kind: ChainKind::Ctor };
         if let Some(chain) = interp.oo.caches.get_chain(ck, interp.oo.mutation_ctr) {
@@ -542,7 +542,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<Vec<
     let chain = if out.is_empty() {
         Rc::clone(&interp.oo.caches.empty_chain)
     } else {
-        Rc::new(out)
+        Rc::from(out)
     };
     let cid = interp.oo.intern_name(class_key);
     let ck = ChainCacheKey { target: cid, method: 0, kind: ChainKind::Ctor };
@@ -645,7 +645,7 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
     let mut dtor_result = Value::empty();
     // D-40①：只跑最具体一个析构器，`next` 沿链继续（tclsh 语义）。类若由
     // 带析构器的自定义元类创建，亦先执行元类析构器再级联实例/子类。
-    let chain = Rc::new(dtor_chain(interp, interp.oo.name_of(class_key)));
+    let chain: Rc<[ChainEntry]> = Rc::from(dtor_chain(interp, interp.oo.name_of(class_key)));
     if !chain.is_empty() {
         let key_id = interp.oo.intern_name(key);
         let method_id = interp.oo.intern_name("destructor");
@@ -957,7 +957,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
     }
 
     // `<cloned>` hook on the copy, with the source name as the sole argument.
-    let chain = Rc::new(build_chain(interp, &full, "<cloned>", true));
+    let chain: Rc<[ChainEntry]> = Rc::from(build_chain(interp, &full, "<cloned>", true));
     if !chain.is_empty() {
         let key_id = interp.oo.intern_name(&full);
         let method_id = interp.oo.intern_name("<cloned>");

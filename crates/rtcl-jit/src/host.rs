@@ -38,7 +38,7 @@ pub(crate) struct Host {
     lines: Vec<u32>,
     /// 每站点的词源跨度（vm unwind_subs 体帧的 while/for/if 判别与
     /// 体首行计算——fuzz f000022 族）。
-    site_words: Vec<std::rc::Rc<Vec<rtcl_parser::SrcSpan>>>,
+    site_words: Vec<std::rc::Rc<[rtcl_parser::SrcSpan]>>,
     source: Rc<str>,
     pub(crate) result: Option<Value>,
     pub(crate) pending: Option<Pending>,

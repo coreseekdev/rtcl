@@ -14,7 +14,7 @@ pub(super) fn exec_chain_entry(
     method_id: u32,
     index: usize,
     // perf-lint:expect(PERF009, reason = "conditionally clones chain Rc into ActiveMethod")
-    chain: &Rc<Vec<ChainEntry>>,
+    chain: &Rc<[ChainEntry]>,
     call_args: &[Value],
     typed: &str,
     typed_val: &Value,
@@ -168,7 +168,7 @@ pub(super) fn method_proc_def(
     let mut params: Vec<(String, Option<String>)> = vec![(method.to_string(), None)];
     params.extend(def_params.iter().cloned());
     ProcDef {
-        params: Rc::new(params),
+        params: Rc::from(params),
         body: Rc::from(body),
         statics: Rc::new(HashMap::default()),
         compiled: None,
@@ -199,7 +199,7 @@ pub(super) fn memoised_proc_def(
     method_id: u32,
     ns_id: u32,
     // perf-lint:expect(PERF009, reason = "memo keys on vars Rc pointer identity via Rc::ptr_eq")
-    vars_hint: Option<&Rc<Vec<String>>>,
+    vars_hint: Option<&Rc<[String]>>,
 ) -> (
     Rc<ProcDef>,
     Option<crate::interp::FramePrelink>,
@@ -209,7 +209,7 @@ pub(super) fn memoised_proc_def(
             // The owner's live `variable` list, by identity: the memo keys on the
     // `Rc`'s pointer (a declaration replaces the vector wholesale), so the
     // per-call check is one pointer compare — no table-content walk.
-    let vars: Option<Rc<Vec<String>>> = match vars_hint {
+    let vars: Option<Rc<[String]>> = match vars_hint {
         Some(v) => Some(Rc::clone(v)),
         None => owner_variables(interp, owner, key).cloned(),
     };
@@ -227,7 +227,7 @@ pub(super) fn memoised_proc_def(
     // `last_miss_ns`: single-pass sweeps over N objects use `Direct` with
     // zero persistent cache allocations, while any hot repeated instance
     // promotes into `hot_links` on its second call.
-    let promote: Option<(Rc<ProcDef>, Rc<Vec<crate::interp::MethodVarSpec>>)> = {
+    let promote: Option<(Rc<ProcDef>, Rc<[crate::interp::MethodVarSpec]>)> = {
         let mut memo = def.proc_memo.borrow_mut();
         if let Some(e) = memo.iter_mut().find(|e| same_identity(e)) {
             if e.var_specs.is_empty() {
@@ -294,7 +294,7 @@ pub(super) fn memoised_proc_def(
                     }
                 })
                 .collect();
-            let specs = Rc::new(specs);
+            let specs: Rc<[crate::interp::MethodVarSpec]> = Rc::from(specs);
             let proc_def = Rc::new(pd);
             let mut memo = def.proc_memo.borrow_mut();
             if memo.len() >= PROC_MEMO_MAX {
@@ -319,7 +319,7 @@ pub(super) fn memoised_proc_def(
         }
     };
     // 2-hit promotion into bounded `hot_links` (evict-oldest at cap 8).
-    let links: Rc<Vec<crate::interp::PrelinkEntry>> = Rc::new(
+    let links: Rc<[crate::interp::PrelinkEntry]> = Rc::from(
         var_specs
             .iter()
             .map(|spec| {
@@ -333,7 +333,7 @@ pub(super) fn memoised_proc_def(
                     slot: spec.slot,
                 }
             })
-            .collect(),
+            .collect::<Vec<crate::interp::PrelinkEntry>>(),
     );
     {
         let mut memo = def.proc_memo.borrow_mut();
@@ -398,7 +398,7 @@ pub(super) fn cache_entry(
     key_id: u32,
     method_id: u32,
     // perf-lint:expect(PERF009, reason = "clones shared chain Rc into OoCallCache entry")
-    chain: &Rc<Vec<ChainEntry>>,
+    chain: &Rc<[ChainEntry]>,
 ) -> OoCallCache {
     let ns_id = {
         let ns = lookup_ns(interp);
@@ -498,7 +498,7 @@ pub(super) fn invoke_method(
                 chain0
             } else {
                 prepended.extend(chain0.iter().cloned());
-                Rc::new(prepended)
+                Rc::from(prepended)
             }
         }
     } else {
@@ -547,7 +547,7 @@ pub(super) fn chain_for(
     key: &str,
     method: &str,
     include_private: bool,
-) -> (Rc<Vec<ChainEntry>>, u32) {
+) -> (Rc<[ChainEntry]>, u32) {
     // Plain instances (no per-object methods, mixins, or hidden list)
     // share their class's instance-chain entries in `caches.chains`.
     let plain_class: Option<u32> = interp
@@ -574,7 +574,7 @@ pub(super) fn chain_for(
     let chain = if built.is_empty() {
         Rc::clone(&interp.oo.caches.empty_chain)
     } else {
-        Rc::new(built)
+        Rc::from(built)
     };
     let target = plain_class.unwrap_or_else(|| interp.oo.intern_name(key));
     let method_id = interp.oo.intern_name(method);

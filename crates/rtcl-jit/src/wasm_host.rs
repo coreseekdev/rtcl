@@ -239,9 +239,9 @@ struct CompiledBinding {
     entry_idx: i32,
     unit_kind: UnitKind,
     unfused: Rc<ByteCode>,
-    fails: Rc<Vec<crate::ir::FailInfo>>,
+    fails: Rc<[crate::ir::FailInfo]>,
     /// `l2.vars` const-pool indices in cache-slot order (exit drain keys).
-    l2_consts: Rc<Vec<u32>>,
+    l2_consts: Rc<[u32]>,
     /// Immutable per-binding session prelude (const arena preseed, name/
     /// fail/site tables, foreach shapes) — built once at bind time, reused
     /// by every Wasm call (previous design re-derived all of it per call).
@@ -268,8 +268,8 @@ struct StdlibEntry {
     key: BcKey,
     entry_idx: i32,
     unfused: Rc<ByteCode>,
-    fails: Rc<Vec<crate::ir::FailInfo>>,
-    l2_consts: Rc<Vec<u32>>,
+    fails: Rc<[crate::ir::FailInfo]>,
+    l2_consts: Rc<[u32]>,
     features: FnFeatures,
 }
 
@@ -588,7 +588,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             slot: usize,
             entry_idx: i32,
             tpl: Rc<crate::wasm_abi::SessionTemplate>,
-            l2_consts: Rc<Vec<u32>>,
+            l2_consts: Rc<[u32]>,
         },
         TryCompileThenMaybeRun {
             proc_name: Option<String>,
@@ -1153,8 +1153,8 @@ fn bind_compiled_entry(
     entry_idx: i32,
     unit_kind: UnitKind,
     unfused: Rc<ByteCode>,
-    fails: Rc<Vec<crate::ir::FailInfo>>,
-    l2_consts: Rc<Vec<u32>>,
+    fails: Rc<[crate::ir::FailInfo]>,
+    l2_consts: Rc<[u32]>,
     features: FnFeatures,
     owner_interp: usize,
 ) {
@@ -1237,7 +1237,7 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                         if let Some(code) = interp.jit_proc_code(&entry.name) {
                             let key: BcKey =
                                 (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
-                            let l2_consts: Rc<Vec<u32>> = Rc::new(
+                            let l2_consts: Rc<[u32]> = Rc::new(
                                 entry.l2.vars.iter().map(|v| v.const_idx).collect(),
                             );
                             let fails_rc = Rc::new(entry.l2.fails.clone());

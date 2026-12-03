@@ -80,7 +80,7 @@ pub struct SessionTemplate {
     pub arena_base: usize,
     pub consts: Vec<String>,
     pub local_names: Vec<String>,
-    pub fails: Rc<Vec<FailInfo>>,
+    pub fails: Rc<[FailInfo]>,
     pub sites: Vec<SrcSpan>,
     pub lines: Vec<u32>,
     pub source: Rc<str>,
@@ -89,7 +89,7 @@ pub struct SessionTemplate {
 }
 
 impl SessionTemplate {
-    pub fn new(bc: &ByteCode, fails: Rc<Vec<FailInfo>>, refuel_chunk: i64) -> Self {
+    pub fn new(bc: &ByteCode, fails: Rc<[FailInfo]>, refuel_chunk: i64) -> Self {
         let mut arena = vec![Value::unset(), Value::unset(), Value::empty()];
         for c in bc.constants() {
             arena.push(Value::from_str(c));

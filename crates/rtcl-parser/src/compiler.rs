@@ -390,11 +390,11 @@ impl Compiler {
         let word_srcs = if base == 0 {
             Rc::clone(&cmd.word_srcs)
         } else {
-            Rc::new(
+            Rc::from(
                 cmd.word_srcs
                     .iter()
                     .map(|s| SrcSpan { start: s.start + base, end: s.end + base })
-                    .collect(),
+                    .collect::<Vec<SrcSpan>>(),
             )
         };
         self.bytecode.sites.push(CmdSite {

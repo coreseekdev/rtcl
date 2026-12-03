@@ -194,7 +194,7 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
 /// Borrowed word source spans of the command currently dispatching: a raw
 /// slice into the owning unit's/AST's `word_srcs` vector.
 ///
-/// The interpreter used to hold an `Rc<Vec<SrcSpan>>` and clone it on
+/// The interpreter used to hold an `Rc<[SrcSpan]>` and clone it on
 /// every `BeginCmd` — refcount traffic on the hottest path in the VM even
 /// though the spans are immutable for their owner's lifetime.  Every
 /// reader (`Interp::cur_cmd_word_srcs` consumers: the word-span readers

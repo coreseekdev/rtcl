@@ -337,6 +337,7 @@ pub enum InternalRep {
     /// Boolean representation
     Bool(bool),
     /// Cached list of values (avoids re-parsing the string)
+    // perf-lint:expect(PERF002, reason = "Value enum layout is engineered to pointer width (cache-line packing, assert_cache_line_packed) — Box keeps the List variant at 16B; inlining Vec would bloat every Value by 16B")
     List(Box<Vec<Value>>),
     /// Cached dict — supports both ordered (insertion-order) and unordered modes.
     Dict(Box<DictMap>),

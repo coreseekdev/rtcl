@@ -14,6 +14,9 @@ pub(crate) enum MethodKind {
     Forward { cmd: String, prefix: Vec<String> },
     /// Core behaviour reached through the chain (`create`, `new`, `destroy`).
     Builtin(&'static str),
+    /// oo::Slot 槽操作（-clear/-append/…）——methodtype 形
+    /// `core method: <name> slot`（oo21 sl8 钉形，无引号带 slot 尾词）。
+    Slot(&'static str),
 }
 
 /// 方法 proc 体 memo 的一条构建：`(owner vars 快照, method 名, 定义,
@@ -591,6 +594,9 @@ pub(crate) struct OoState {
     /// (`oo::class create C {destructor {C destroy}}`); a second request
     /// for a key in here does nothing.
     pub destroying: crate::interp::varmap::FxHashedSet<String>,
+    /// rtcl 扩展命令的清单隐藏集（::oo::define::property 等注册为
+    /// 命令但 oracle `info commands ::oo::*` 无此名）。
+    pub oo_hidden_ns_cmds: crate::interp::varmap::FxHashedSet<String>,
     // Unified entity table (objects AND classes — classes carry `class_part`).
     // Fx-hashed via NameId(u32); never iterated for output (`creation_order`
     // drives listings).

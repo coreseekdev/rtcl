@@ -147,16 +147,25 @@ fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func
 /// `info commands ::oo::define::*` / `::oo::objdefine::*`).  9.1 新增
 /// `definitionnamespace`（仅 define 侧——objdefine 词表没有它）与
 /// `private`（TIP500，两侧都有）。
+/// 注册序 = tclsh 源级两段 C 表序（tclOO.c defineCmds[] 字母序 +
+/// tclOODefineCmds.c slots[] 追加段 filter/mixin/superclass/variable）
+/// ——模拟哈希（tcl_order）在此序上重放出 oracle oo4 p5 清单。
+/// `property` 是 rtcl 扩展（oo::configurable 面），**不入**
+/// ::oo::define/::oo::objdefine 命名空间（oracle 无此命令；define 体
+/// 经 defwords 词表仍可用）。
 const DEFINE_WORDS: &[&str] = &[
-    "method", "forward", "unexport", "mixin", "superclass", "variable", "self",
-    "renamemethod", "filter", "export", "deletemethod", "destructor", "constructor",
-    "definitionnamespace", "private", "property", "classmethod", "initialise", "initialize",
+    "classmethod", "constructor", "definitionnamespace", "deletemethod",
+    "destructor", "export", "forward", "initialise", "initialize", "method",
+    "private", "renamemethod", "self", "unexport", "filter", "mixin",
+    "superclass", "variable",
 ];
 /// Slot words: implemented by `::oo::Slot` instance objects.
 const DEFINE_SLOTS: &[&str] = &["mixin", "superclass", "variable", "filter"];
+/// 注册序 = tclsh objdefCmds[]（字母序）+ slots[] 追加段
+/// （objdefine::filter/mixin/variable）——oo22 k5 钉形重放。
 const OBJDEFINE_WORDS: &[&str] = &[
-    "class", "forward", "export", "method", "renamemethod", "filter", "variable",
-    "unexport", "deletemethod", "mixin", "private", "property",
+    "class", "deletemethod", "export", "forward", "method", "private",
+    "renamemethod", "self", "unexport", "filter", "mixin", "variable",
 ];
 const OBJDEFINE_SLOTS: &[&str] = &["filter", "variable", "mixin"];
 /// `::oo::InfoClass` / `::oo::InfoObject` subcommand words, in the
@@ -230,15 +239,23 @@ pub(crate) fn init(interp: &mut Interp) {
     interp.oo.ns_to_owner.insert(cls_ns, metaclass_id);
 
     // ::oo::Slot — the slot class tclsh ships as a direct subclass of
-    // oo::object.  Its exported methods are the slot operations
-    // (`-clear`/`-append`/`-set`, insertion order replaying to tclsh's
-    // `-clear -append -set` iteration); its instances are the eleven slot
-    // objects below (creation order = tclsh's `info class instances
-    // oo::Slot`).
+    // oo::object.  Its exported methods are the six slot operations
+    // (-prepend/-remove/-clear/-appendifnew/-set/-append, oracle sl1
+    // order); its instances are the eleven slot objects below (creation
+    // order = tclsh's `info class instances oo::Slot`).
+    // 注册序 = oracle `info class methods oo::Slot`（oo21 sl1 钉形
+    // 2026-12-04）。
+    let slot_op = |n: &'static str| MethodDef {
+        kind: MethodKind::Slot(n),
+        ..plain_method(interp)
+    };
     let slot_methods = vec![
-        ("-clear".to_string(), plain_method(interp)),
-        ("-set".to_string(), plain_method(interp)),
-        ("-append".to_string(), plain_method(interp)),
+        ("-append".to_string(), slot_op("-append")),
+        ("-appendifnew".to_string(), slot_op("-appendifnew")),
+        ("-clear".to_string(), slot_op("-clear")),
+        ("-prepend".to_string(), slot_op("-prepend")),
+        ("-remove".to_string(), slot_op("-remove")),
+        ("-set".to_string(), slot_op("-set")),
     ];
     let slot_ns = interp.oo.intern_name("::oo::Obj3");
     let sid = interp.oo.intern_name("::oo::Slot");
@@ -321,6 +338,12 @@ pub(crate) fn init(interp: &mut Interp) {
             register_define_word(interp, "::oo::define", word);
         }
     }
+    // rtcl 扩展 property（oo::configurable 体路径）——注册为命令但
+    // **对清单隐藏**（oracle `info commands ::oo::define::*` 无此名；
+    // oo_hidden_ns_cmds 摘除）。
+    register_define_word(interp, "::oo::define", "property");
+    interp.oo.oo_hidden_ns_cmds.insert("::oo::define::property".to_string());
+    interp.oo.oo_hidden_ns_cmds.insert("::oo::objdefine::property".to_string());
     for word in OBJDEFINE_WORDS {
 // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
         let key = format!("::oo::objdefine::{}", word);
@@ -330,6 +353,7 @@ pub(crate) fn init(interp: &mut Interp) {
             register_define_word(interp, "::oo::objdefine", word);
         }
     }
+    register_define_word(interp, "::oo::objdefine", "property");
 
     // ::oo::Helpers — self/next/nextto (nextto newly implemented).
     register_oo_command(interp, "::oo::Helpers::nextto", "className ?arg ...?", cmd_oo_nextto);

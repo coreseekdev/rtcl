@@ -757,10 +757,13 @@ fn list_commands_in(
     // mechanics (tclsh's iteration order), then filter by glob.
     let live = |key: &str| -> bool {
         let hit = |k: &str| {
-            interp.procs.contains_key(k)
+            (interp.procs.contains_key(k)
                 || interp.import_aliases.contains_key(k)
                 || interp.ensembles.contains_key(k)
-                || (builtins && interp.commands.contains_key(k))
+                || (builtins && interp.commands.contains_key(k)))
+                // rtcl 扩展命令隐藏面（::oo::define::property 等——
+                // oracle 清单无此名，oo22 k4/oo4 p5 钉形）。
+                && !interp.oo.oo_hidden_ns_cmds.contains(k)
         };
         hit(key)
             || (key.starts_with("::") && hit(&key[2..]))

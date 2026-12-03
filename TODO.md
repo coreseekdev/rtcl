@@ -163,10 +163,16 @@
 
 ### T6 TclOO（9.0/9.1 OO 扩展）
 
-- [ ] **private variables/methods、class variables/methods、abstract/
-  singleton classes、properties**（oo21 的 property 配置选项
-  `-prepend/-remove/-appendifnew/-set/-append/-clear`）；`method
-  ?option?`（`-export` 等，oo8/oo_dbg1）。
+- [x] **private variables/methods、class variables/methods、abstract/
+  singleton classes、properties（2026-12-04 落地：oo::Slot 六操作
+  -prepend/-remove/-clear/-appendifnew/-set/-append 全注册——C 表序
+  tclOODefineCmds.c slotMethods[]，methodtype `core method: <name>
+  slot` 形（MethodKind::Slot）；::oo::define/::oo::objdefine 清单按
+  tclOO.c defineCmds[]/objdefCmds[] C 表序重排（模拟哈希重放出
+  oracle oo4 p5 / oo22 k4/k5）+ rtcl 扩展 property 摘出命名空间）。
+  残差：oo21 sl1 清单序（tcl_order 对 6 键不重合——已按 ::oo::object
+  先例固定清单）；k3 Helpers 缺 callback/link/mymethod 三命令；
+  method ?option?（`-export` 等，oo8/oo_dbg1）。
 - [ ] **`oo::class`/`oo::object` 子命令清单**：`properties`/
   `creationid`/`isa`/`vars`（oo5）。
 - [ ] **对象编号计数口径**（oo1/oo3/oo4/oo7/oo8/oo9：`::oo::Obj20`

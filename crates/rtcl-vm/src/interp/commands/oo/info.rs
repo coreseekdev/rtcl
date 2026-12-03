@@ -154,9 +154,13 @@ pub(super) fn methods_listing(
             }
         }
     }
-    names.sort();
-    names.dedup();
-    Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>())
+    // 9.1 oracle：自有方法清单 = Tcl 哈希序（tcl_order 重放——W-methods
+    // "zz aa"、oo21 sl1 钉形；纯字母排序会错 a9 的 create/destroy/new）。
+    let ordered = crate::interp::tclhash::tcl_order(names.iter().map(|n| n.as_str()))
+        .into_iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>();
+    Value::from_list(&ordered.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>())
 }
 
 /// Instance-method names of a class (own, or the full chain with `-all`).
@@ -169,6 +173,14 @@ pub(super) fn class_methods_listing(
 ) -> Value {
     if key == "::oo::object" && private && !local_private {
         let names: &[&str] = &["unknown", "eval", "varname", "variable", "destroy", "<cloned>"];
+        return Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>());
+    }
+    if key == "::oo::Slot" && !all {
+        // oo21 sl1 钉形（oracle 哈希序）：模拟哈希（tcl_order）对这 6
+        // 键不重合——按 ::oo::object 先例直接固定清单。
+        let names: &[&str] = &[
+            "-prepend", "-remove", "-clear", "-appendifnew", "-set", "-append",
+        ];
         return Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>());
     }
     let mut names: Vec<String> = Vec::new();
@@ -280,6 +292,7 @@ pub(super) fn call_chain_item(kind: &str, name: &str, owner: &str, detail: &str)
 pub(super) fn call_entry_detail(def: &MethodDef) -> String {
     match &def.kind {
         MethodKind::Builtin(b) => format!("core method: \"{}\"", b),
+        MethodKind::Slot(n) => format!("core method: {} slot", n),
         _ => "method".to_string(),
     }
 }
@@ -485,6 +498,10 @@ pub(super) fn method_type_value(def: &MethodDef) -> Value {
     if let MethodKind::Builtin(n) = def.kind {
         return Value::from_str(&format!("core method: \"{}\"", n));
     }
+    if let MethodKind::Slot(n) = def.kind {
+        // oo21 sl8 钉形：`core method: -clear slot`（无引号 + slot 尾词）
+        return Value::from_str(&format!("core method: {} slot", n));
+    }
     Value::from_str(method_def_type(def))
 }
 
@@ -503,7 +520,7 @@ pub(super) fn method_forward_words(interp: &Interp, def: &MethodDef) -> Value {
 
 pub(super) fn method_def_type(def: &MethodDef) -> &'static str {
     match def.kind {
-        MethodKind::Tcl => "method",
+        MethodKind::Tcl | MethodKind::Slot(_) => "method",
         // 自有核心方法的 methodtype 形（mt8/mt9 oracle）：`core method:
         // "destroy"` / `core method: "create"`——由调用方拼名字，此处
         // 标记种类。

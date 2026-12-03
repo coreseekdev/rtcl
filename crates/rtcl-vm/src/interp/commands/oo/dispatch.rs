@@ -79,6 +79,11 @@ pub(super) fn exec_chain_entry(
             args.extend_from_slice(call_args);
             interp.dispatch_values(&args)
         }
+        MethodKind::Slot(_) => {
+            // 槽操作（-clear/-append/…）在 rtcl 经槽变量路径执行
+            //（cmd_oo_slot），分发面不达此处——防御性按空体处理。
+            Ok(Value::empty())
+        }
         MethodKind::Tcl => {
             // tclsh compiles a method body once and caches the compiled
             // form on the method record; rtcl rebuilt this ProcDef per

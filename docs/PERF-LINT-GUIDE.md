@@ -20,10 +20,13 @@
   ```rust
   #[expect(clippy::disallowed_types, reason = "shared read-only compiled bytecode unit")]
   ```
-- **禁用永久泄漏与热路径环境探测**：`Box::leak`、`Vec::leak`、`String::leak`、`core::mem::forget`、`std::env::var`、`std::env::var_os`。
+- **禁用永久泄漏、逐行堆分配与热路径环境/日志探测**：`Box::leak`、`Vec::leak`、`String::leak`、`core::mem::forget`、`std::env::var`、`std::env::var_os`、`std::io::BufRead::lines`、`std::dbg`、`std::eprintln`、`std::eprint`。
+- **值传递/克隆/字符串/集合细粒度 perf lint**：`format_push_string`（禁 `push_str(&format!(...))`）、`redundant_clone`、`inefficient_to_string`、`manual_string_new`、`trivially_copy_pass_by_ref`（≤ 16B `Copy` 按值走寄存器）、`needless_pass_by_value`、`unnecessary_box_returns`、`collection_is_never_read`、`zero_sized_map_values`（禁 `Map<K, ()>`）、`mutex_atomic`、`mutex_integer`、`suboptimal_flops`、`vec_box`。
 - **紧缩布局阈值**：
+  - `avoid-breaking-exported-api = false`（对 `pub` 项同样生效）
   - `enum-variant-size-threshold = 64`（1 条 Cache Line）
   - `pass-by-value-size-limit = 64`
+  - `trivial-copy-size-limit = 16`（`u32`/`u64`/`SymId`/`Handle`/`Value` 直接按值传参）
   - `too-large-for-stack = 128`（小对象必须在栈上，`boxed_local`/`useless_vec` 拦截无谓堆化）
   - `vec-box-size-threshold = 512`（拦截 `Vec<Box<T>>`）
 - **防 AI 静默绕过**：启用 `clippy::allow_attributes = "deny"` 与 `clippy::allow_attributes_without_reason = "deny"`，强制使用带 `reason` 的 `#[expect(...)]`。
@@ -44,6 +47,10 @@ Clippy 的 `disallowed-types` 无法匹配泛型实参，也无法感知项目�
 | `PERF009` | 函数签名中的 `&Rc<T>`, `&Arc<T>`, `&Box<T>`, `&String`, `&Vec<T>` | 改为 `&T` / `&str` / `&[T]` |
 | `PERF010` | 标注 `/// @hot-layout` 或 `/// @cache-line` 的类型未满足 64B Cache Line 对齐（或子行整除对齐 + 编译期断言 / `@cache-line-exempt(...)`） | `#[repr(C, align(64))]` + `assert_cache_line_aligned!` 或子行 `assert_cache_line_packed!` |
 | `PERF011` | 裸 `#[allow(clippy::...)]` 绕过性能/禁用 lint | 改用 `#[expect(..., reason = "...")]` |
+| `PERF012` | 循环内重复编译正则（`Regex::new`）、循环内无缓冲 `println!`/`eprintln!` 反复加锁、Strict 热循环内 `format!`（自动放行 `Err(...)` 与 `#[cold]`） | 提升正则编译到循环外 / `OnceLock`；循环外 `BufWriter::new(stdout().lock())`；复用 `String` 缓冲 + `buf.clear(); write!(buf, ...)` |
+| `PERF013` | `map.get(&k.to_string())` / `contains_key(&format!(...))` / `remove(&k.to_owned())` 仅为查表做一次性堆分配 | 直接传 `&str`（`Borrow<str>`），或走 `rtcl_perf_guard::StringArena::lookup(&str) -> Option<SymId>` |
+| `PERF014` | `vec.remove(0)` 头部 O(N) 搬移（循环内退化为 O(N²)） | 改用 `VecDeque::pop_front()`、无序时 `swap_remove(0)` 或反转后 `pop()` |
+| `PERF015` | `sort_by_key` / `sort_unstable_by_key` 闭包内 `.to_string()`/`.clone()`/`format!`（O(N log N) 次分配） | 改用 `sort_by_cached_key`（O(N)）或零分配 `sort_unstable_by` |
 
 行内结构化豁免（仅在确有必要时使用，必须带非空 `reason`）：
 ```rust
@@ -88,3 +95,16 @@ bash judge/gates/perf-lint.sh --mode enforce --tier strict
 cargo run -p rtcl-lint -- --tier strict --write-baseline judge/gates/perf-lint-baseline.json
 bash judge/gates/perf-lint.sh --mode enforce --tier strict --baseline judge/gates/perf-lint-baseline.json
 ```
+
+---
+
+## 4. 静态 Lint 之外的高性能 Rust 实践清单（架构 / 剖析期）
+
+以下实践依赖运行期画像或编译器优化判断，无法无误报静态封死，应在 code review 与性能调优时配合落实：
+
+1. **迭代器与边界检查消除**：优先使用迭代器与 `slice::chunks_exact`（而非 `chunks`），循环前先将 `Vec` 切片化（`let s = &v[..n]`）或在循环外加 `assert!(idx < s.len())` 帮 LLVM 消除每次边界检查；自定义迭代器务必实现 `size_hint` / `ExactSizeIterator`。
+2. **缓冲复用与容量预留**：循环前预分配 `Vec::with_capacity` / `String::with_capacity`，复用已有集合时优先 `dst.clone_from(&src)` 与 `.clear()`；函数优先收 `&mut Vec<T>` 填充或返回 `impl Iterator` 而非每层新分配 `Vec`。
+3. **热/冷路径分离（Outlining）**：将错误处理、罕见回退分支抽离为 `#[cold] #[inline(never)]` 函数，避免撑大热循环指令缓存（i-cache）与挤占寄存器。
+4. **排序与 I/O**：不要求稳定性时优先 `sort_unstable` / `sort_unstable_by`（免辅助堆缓冲）；大批量文件/网络读写必包 `BufReader` / `BufWriter` 并显式 `flush()`；纯 ASCII/二进制按行读用 `BufRead::read_until` 跳过 UTF-8 校验。
+5. **分配器与编译配置**：Release 保持 `lto = true` + `codegen-units = 1` + `panic = "abort"`；用分配计数探针 / DHAT / `RUSTFLAGS=-Zprint-type-sizes` 周期性核验热点分配与结构体体积。
+

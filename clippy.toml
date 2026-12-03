@@ -7,6 +7,8 @@
 avoid-breaking-exported-api = false
 enum-variant-size-threshold = 64
 pass-by-value-size-limit = 64
+# Pass small Copy types (<= 16B: u32/u64/SymId/Handle/Value) by value in registers, not by &ref.
+trivial-copy-size-limit = 16
 too-large-for-stack = 128
 vec-box-size-threshold = 512
 array-size-threshold = 16384
@@ -33,4 +35,12 @@ disallowed-methods = [
     { path = "core::mem::forget", reason = "Risks leaking allocations or bypassing Drop invariants; justify unsafe transfers via #[expect]." },
     { path = "std::env::var", reason = "Hot-path env lookups caused 8x VM regressions. Read once at Host/CLI boundary or justify via #[expect]." },
     { path = "std::env::var_os", reason = "Hot-path env lookups caused 8x VM regressions. Read once at Host/CLI boundary or justify via #[expect]." },
+    { path = "std::io::BufRead::lines", reason = "Allocates a new heap String per line. Reuse one String buffer with BufRead::read_line (or read_until for raw bytes).", replacement = "std::io::BufRead::read_line" },
+]
+
+# === Disallowed Macros (No Debug Probes or Unbuffered Stderr Locks in Strict Crates) ===
+disallowed-macros = [
+    { path = "std::dbg", reason = "Never leave dbg!() debug probes in strict crates." },
+    { path = "std::eprintln", reason = "Acquires global stderr lock per call and leaks debug output into VM paths. Use structured diagnostics or justify via #[expect]." },
+    { path = "std::eprint", reason = "Acquires global stderr lock per call and leaks debug output into VM paths. Use structured diagnostics or justify via #[expect]." },
 ]

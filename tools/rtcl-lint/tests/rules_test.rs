@@ -194,6 +194,65 @@ fn catches_perf011_bare_allow_bypass() {
 }
 
 #[test]
+fn catches_perf012_loop_traps_and_allows_cold_err() {
+    let src = r#"
+        fn bad(items: &[&str]) -> Result<(), String> {
+            for s in items {
+                let _re = Regex::new(r"^\d+$").unwrap();
+                println!("{s}");
+                let _tmp = format!("k:{s}");
+                if s.is_empty() {
+                    return Err(format!("cold err: {s}"));
+                }
+            }
+            Ok(())
+        }
+    "#;
+    let rules = rules_of(src, Tier::Strict);
+    // Regex::new + println! + hot format! = 3; Err(format!(...)) is cold and allowed.
+    assert_eq!(rules.iter().filter(|r| r.as_str() == "PERF012").count(), 3);
+}
+
+#[test]
+fn catches_perf013_throwaway_lookup_alloc() {
+    let src = r#"
+        fn bad(m: &FxHashMap<String, u32>, k: &str) {
+            let _ = m.get(&k.to_string());
+            let _ = m.contains_key(&k.to_owned());
+            let _ = m.remove(&format!("::{k}"));
+            let _ = m.get(k);
+        }
+    "#;
+    let rules = rules_of(src, Tier::Strict);
+    assert_eq!(rules.iter().filter(|r| r.as_str() == "PERF013").count(), 3);
+}
+
+#[test]
+fn catches_perf014_vec_remove_zero_not_map_remove_ref_zero() {
+    let src = r#"
+        fn bad(v: &mut Vec<u32>, m: &mut FxHashMap<u32, u32>) {
+            let _ = v.remove(0);
+            let _ = m.remove(&0);
+        }
+    "#;
+    let rules = rules_of(src, Tier::Strict);
+    assert_eq!(rules.iter().filter(|r| r.as_str() == "PERF014").count(), 1);
+}
+
+#[test]
+fn catches_perf015_allocating_sort_by_key() {
+    let src = r#"
+        fn bad(v: &mut [u32]) {
+            v.sort_by_key(|x| x.to_string());
+            v.sort_unstable_by_key(|x| format!("{x}"));
+            v.sort_unstable_by_key(|&x| x);
+        }
+    "#;
+    let rules = rules_of(src, Tier::Strict);
+    assert_eq!(rules.iter().filter(|r| r.as_str() == "PERF015").count(), 2);
+}
+
+#[test]
 fn structured_expect_comment_suppresses_only_when_reason_present() {
     let src = r#"
         struct S {

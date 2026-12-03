@@ -1,12 +1,12 @@
-//! AST rule visitors implementing `PERF001`..=`PERF011`.
+//! AST rule visitors implementing `PERF001`..=`PERF015`.
 
 use crate::{Diagnostic, Tier};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Expr, ExprCall, ExprLit, ExprPath, GenericArgument, ItemEnum, ItemFn, ItemMod,
-    ItemStruct, Lit, Meta, Path, PathArguments, Type, TypePath, TypeReference, TypeTuple,
-    UseTree,
+    Attribute, Expr, ExprCall, ExprClosure, ExprForLoop, ExprLit, ExprLoop, ExprMacro, ExprPath,
+    ExprWhile, GenericArgument, ItemEnum, ItemFn, ItemMod, ItemStruct, Lit, Meta, Path,
+    PathArguments, Type, TypePath, TypeReference, TypeTuple, UseTree,
 };
 
 const MAP_TYPES: &[&str] = &[
@@ -69,6 +69,15 @@ const GUARDED_CLIPPY_LINTS: &[&str] = &[
     "clippy::boxed_local",
     "clippy::linkedlist",
     "clippy::ptr_arg",
+    "clippy::format_push_string",
+    "clippy::redundant_clone",
+    "clippy::trivially_copy_pass_by_ref",
+    "clippy::needless_pass_by_value",
+    "clippy::unnecessary_box_returns",
+    "clippy::inefficient_to_string",
+    "clippy::zero_sized_map_values",
+    "clippy::mutex_atomic",
+    "clippy::mutex_integer",
 ];
 
 pub fn check_file(
@@ -91,6 +100,8 @@ pub fn check_file(
         include_tests,
         has_layout_assert,
         in_fn_sig: false,
+        loop_depth: 0,
+        in_cold_err: false,
         diagnostics: Vec::new(),
     };
     visitor.visit_file(ast);
@@ -104,6 +115,8 @@ struct PerfVisitor<'a> {
     include_tests: bool,
     has_layout_assert: bool,
     in_fn_sig: bool,
+    loop_depth: usize,
+    in_cold_err: bool,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -514,10 +527,15 @@ impl<'ast, 'a> Visit<'ast> for PerfVisitor<'a> {
             return;
         }
         self.check_attrs(&node.attrs);
+        let prev_cold = self.in_cold_err;
+        if is_cold_attr(&node.attrs) {
+            self.in_cold_err = true;
+        }
         self.in_fn_sig = true;
         visit::visit_signature(self, &node.sig);
         self.in_fn_sig = false;
         visit::visit_block(self, &node.block);
+        self.in_cold_err = prev_cold;
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
@@ -525,10 +543,15 @@ impl<'ast, 'a> Visit<'ast> for PerfVisitor<'a> {
             return;
         }
         self.check_attrs(&node.attrs);
+        let prev_cold = self.in_cold_err;
+        if is_cold_attr(&node.attrs) {
+            self.in_cold_err = true;
+        }
         self.in_fn_sig = true;
         visit::visit_signature(self, &node.sig);
         self.in_fn_sig = false;
         visit::visit_block(self, &node.block);
+        self.in_cold_err = prev_cold;
     }
 
     fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
@@ -563,10 +586,64 @@ impl<'ast, 'a> Visit<'ast> for PerfVisitor<'a> {
         visit::visit_type(self, node);
     }
 
+    fn visit_expr_for_loop(&mut self, node: &'ast ExprForLoop) {
+        visit::visit_expr(self, &node.expr);
+        self.loop_depth += 1;
+        visit::visit_block(self, &node.body);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_expr_while(&mut self, node: &'ast ExprWhile) {
+        self.loop_depth += 1;
+        visit::visit_expr(self, &node.cond);
+        visit::visit_block(self, &node.body);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_expr_loop(&mut self, node: &'ast ExprLoop) {
+        self.loop_depth += 1;
+        visit::visit_block(self, &node.body);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if self.loop_depth > 0 {
+            if let Some(mac_name) = last_ident(&mac.path) {
+                let line = mac.path.span().start().line;
+                match mac_name.as_str() {
+                    "println" | "print" | "eprintln" | "eprint" => {
+                        self.emit(
+                            line,
+                            "PERF012",
+                            format!("`{mac_name}!` inside a loop acquires the global stdio lock on every iteration"),
+                            "lock stdout/stderr once before the loop (`let mut out = BufWriter::new(io::stdout().lock());`) and use `writeln!(out, ...)`",
+                        );
+                    }
+                    "format" if self.tier == Tier::Strict && !self.in_cold_err => {
+                        self.emit(
+                            line,
+                            "PERF012",
+                            "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+                            "hoist a reusable `String` buffer outside the loop (`buf.clear(); write!(buf, ...)`) or mark the cold error path `#[cold]`",
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        visit::visit_macro(self, mac);
+    }
+
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        let mut enters_cold_err = false;
         if let Expr::Path(ExprPath { path, .. }) = node.func.as_ref() {
             let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
             let line = path.span().start().line;
+            if let Some(last) = segs.last() {
+                if last == "Err" || (segs.len() >= 2 && segs[segs.len() - 2] == "Error") {
+                    enters_cold_err = true;
+                }
+            }
             let tail2 = if segs.len() >= 2 {
                 Some((segs[segs.len() - 2].as_str(), segs[segs.len() - 1].as_str()))
             } else {
@@ -600,21 +677,89 @@ impl<'ast, 'a> Visit<'ast> for PerfVisitor<'a> {
                         "keep small values directly on the stack instead of boxing",
                     );
                 }
+
+                // PERF012: Regex compilation inside loops
+                if self.loop_depth > 0
+                    && matches!(ty_name, "Regex" | "RegexBuilder" | "RegexSet")
+                    && fn_name == "new"
+                {
+                    self.emit(
+                        line,
+                        "PERF012",
+                        format!("`{ty_name}::new` inside a loop recompiles the regex on every iteration"),
+                        "compile the regex once outside the loop (or cache with `OnceLock` / compiled cache)",
+                    );
+                }
             }
         }
+        let prev_cold = self.in_cold_err;
+        if enters_cold_err {
+            self.in_cold_err = true;
+        }
         visit::visit_expr_call(self, node);
+        self.in_cold_err = prev_cold;
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        let method = node.method.to_string();
+        let line = node.method.span().start().line;
+
         // PERF008: `.leak()` on String/Vec/Box
-        if node.method == "leak" && node.args.is_empty() {
+        if method == "leak" && node.args.is_empty() {
             self.emit(
-                node.method.span().start().line,
+                line,
                 "PERF008",
                 "`.leak()` permanently leaks heap memory across Interp/WASM lifetimes",
                 "recommended: store strings in `rtcl_perf_guard::StringArena` (4-byte `SymId`) or objects in `rtcl_perf_guard::{DenseArena, PoolArena}` — freed on `Drop`",
             );
         }
+
+        // PERF013: Throwaway String allocation solely for map/set lookup
+        if matches!(
+            method.as_str(),
+            "get" | "get_mut" | "contains_key" | "remove" | "remove_entry" | "get_key_value" | "contains"
+        ) && node.args.len() == 1
+        {
+            if let Some(arg) = node.args.first() {
+                if is_throwaway_string_alloc(arg) {
+                    self.emit(
+                        line,
+                        "PERF013",
+                        format!("`.{method}(...)` allocates a temporary heap `String` solely for lookup"),
+                        "pass `&str` directly via `Borrow<str>`, or look up via `rtcl_perf_guard::StringArena::lookup(&str) -> Option<SymId>`",
+                    );
+                }
+            }
+        }
+
+        // PERF014: O(N) front shift via Vec::remove(0) (bare 0, never map.remove(&0))
+        if method == "remove" && node.args.len() == 1 {
+            if let Some(arg) = node.args.first() {
+                if is_bare_zero_lit(arg) {
+                    self.emit(
+                        line,
+                        "PERF014",
+                        "`.remove(0)` shifts all remaining elements (O(N) memmove; O(N^2) in loops)",
+                        "use `VecDeque::pop_front()`, `swap_remove(0)` when order does not matter, or reverse + `pop()`",
+                    );
+                }
+            }
+        }
+
+        // PERF015: Allocating key extractor inside sort_by_key / sort_unstable_by_key
+        if matches!(method.as_str(), "sort_by_key" | "sort_unstable_by_key") && node.args.len() == 1 {
+            if let Some(Expr::Closure(closure)) = node.args.first() {
+                if closure_allocates_key(closure) {
+                    self.emit(
+                        line,
+                        "PERF015",
+                        format!("`.{method}(|...| ...)` allocates a key on every comparison (O(N log N) allocations)"),
+                        "use `.sort_by_cached_key(...)` (O(N)) or zero-allocation `.sort_unstable_by(|a, b| ...)`",
+                    );
+                }
+            }
+        }
+
         visit::visit_expr_method_call(self, node);
     }
 }
@@ -698,4 +843,78 @@ fn is_test_fn(attrs: &[Attribute]) -> bool {
             .last()
             .is_some_and(|s| s.ident == "test")
     })
+}
+
+fn is_cold_attr(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("cold"))
+}
+
+fn unwrap_ref_and_paren(mut expr: &Expr) -> &Expr {
+    loop {
+        match expr {
+            Expr::Reference(r) => expr = &r.expr,
+            Expr::Paren(p) => expr = &p.expr,
+            Expr::Group(g) => expr = &g.expr,
+            _ => return expr,
+        }
+    }
+}
+
+fn is_throwaway_string_alloc(arg: &Expr) -> bool {
+    match unwrap_ref_and_paren(arg) {
+        Expr::MethodCall(mc) => {
+            let m = mc.method.to_string();
+            matches!(m.as_str(), "to_string" | "to_owned") && mc.args.is_empty()
+        }
+        Expr::Macro(m) => last_ident(&m.mac.path).is_some_and(|n| n == "format"),
+        Expr::Call(call) => {
+            if let Expr::Path(ExprPath { path, .. }) = call.func.as_ref() {
+                let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+                segs.len() >= 2
+                    && segs[segs.len() - 2] == "String"
+                    && segs[segs.len() - 1] == "from"
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+fn is_bare_zero_lit(arg: &Expr) -> bool {
+    matches!(
+        arg,
+        Expr::Lit(ExprLit {
+            lit: Lit::Int(i),
+            ..
+        }) if i.base10_digits() == "0"
+    )
+}
+
+fn closure_allocates_key(closure: &ExprClosure) -> bool {
+    struct KeyAllocFinder {
+        found: bool,
+    }
+    impl<'ast> Visit<'ast> for KeyAllocFinder {
+        fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+            if matches!(
+                node.method.to_string().as_str(),
+                "to_string" | "to_owned" | "clone"
+            ) {
+                self.found = true;
+                return;
+            }
+            visit::visit_expr_method_call(self, node);
+        }
+        fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
+            if last_ident(&node.mac.path).is_some_and(|n| n == "format") {
+                self.found = true;
+                return;
+            }
+            visit::visit_expr_macro(self, node);
+        }
+    }
+    let mut finder = KeyAllocFinder { found: false };
+    finder.visit_expr(&closure.body);
+    finder.found
 }

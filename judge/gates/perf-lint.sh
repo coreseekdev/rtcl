@@ -75,7 +75,19 @@ CLIPPY_STRICT_FLAGS=(
     -D clippy::ptr_arg
     -D clippy::cloned_instead_of_copied
     -D clippy::implicit_clone
+    -D clippy::redundant_clone
     -D clippy::needless_collect
+    -D clippy::format_push_string
+    -D clippy::inefficient_to_string
+    -D clippy::manual_string_new
+    -D clippy::trivially_copy_pass_by_ref
+    -D clippy::needless_pass_by_value
+    -D clippy::unnecessary_box_returns
+    -D clippy::collection_is_never_read
+    -D clippy::zero_sized_map_values
+    -D clippy::mutex_atomic
+    -D clippy::mutex_integer
+    -D clippy::suboptimal_flops
     -D clippy::allow_attributes
     -D clippy::allow_attributes_without_reason
 )
@@ -84,10 +96,14 @@ CLIPPY_RELAXED_FLAGS=(
     -D clippy::perf
     -D clippy::disallowed_types
     -D clippy::disallowed_methods
+    -D clippy::disallowed_macros
     -D clippy::rc_buffer
     -D clippy::rc_mutex
     -D clippy::vec_box
     -D clippy::linkedlist
+    -D clippy::format_push_string
+    -D clippy::redundant_clone
+    -D clippy::zero_sized_map_values
 )
 
 run_clippy_negative_fixture() {
@@ -105,7 +121,8 @@ EOF
     cat > "$tmpd/src/lib.rs" <<'EOF'
 use std::rc::Rc;
 use std::cell::RefCell;
-use std::collections::{HashMap, LinkedList};
+use std::collections::{BTreeMap, HashMap, LinkedList};
+use std::io::BufRead;
 
 pub enum HugeEnum {
     Small(u8),
@@ -120,6 +137,13 @@ pub fn bad_leak(v: Vec<u8>) -> &'static [u8] { v.leak() }
 pub fn bad_box_local(b: Box<u64>) -> u64 { *b }
 pub fn bad_box_collection(v: Box<Vec<u32>>) -> usize { v.len() }
 pub fn bad_vec_box(v: Vec<Box<u64>>) -> usize { v.len() }
+pub fn bad_format_push(s: &mut String, x: u32) { s.push_str(&format!("v={x}")); }
+pub fn bad_triv_copy(x: &u32) -> u32 { *x }
+pub fn bad_pass_by_val(s: String) -> usize { s.len() }
+pub fn bad_redundant_clone(s: String) -> String { let t = s.clone(); t }
+pub fn bad_bufread_lines<R: BufRead>(r: R) -> usize { r.lines().count() }
+pub fn bad_dbg(x: u32) -> u32 { dbg!(x) }
+pub fn bad_zero_map() -> BTreeMap<u32, ()> { BTreeMap::new() }
 #[allow(clippy::disallowed_types)]
 pub fn bad_allow_bypass() -> Rc<u32> { Rc::new(1) }
 EOF
@@ -147,6 +171,13 @@ EOF
         "local variable"
         "box_collection"
         "vec_box"
+        "format_push_string"
+        "trivially_copy_pass_by_ref"
+        "needless_pass_by_value"
+        "redundant_clone"
+        "std::io::BufRead::lines"
+        "std::dbg"
+        "zero_sized_map_values"
         "allow_attributes"
     )
     for needle in "${expected[@]}"; do
@@ -156,7 +187,7 @@ EOF
             exit 1
         fi
     done
-    echo "[PASS] L1 Clippy negative fixture rejected all 10 anti-pattern classes (with StringArena replacement hint)"
+    echo "[PASS] L1 Clippy negative fixture rejected all 17 anti-pattern classes (with StringArena replacement hint)"
 }
 
 if [[ $SELF_TEST -eq 1 ]]; then
@@ -170,7 +201,7 @@ if [[ $SELF_TEST -eq 1 ]]; then
     echo "=== [SELF-TEST] L1 (negative): strict Clippy rejects synthetic anti-patterns ==="
     run_clippy_negative_fixture
 
-    echo "=== [SELF-TEST] L2: rtcl-lint AST linter tests (PERF001..PERF011 + ratchet) ==="
+    echo "=== [SELF-TEST] L2: rtcl-lint AST linter tests (PERF001..PERF015 + ratchet) ==="
     cargo test -p rtcl-lint --offline
 
     echo "=== [SELF-TEST] ALL PASSED ==="

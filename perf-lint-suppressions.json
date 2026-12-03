@@ -8,6 +8,13 @@
       "line": 64
     },
     {
+      "file": "crates/rtcl-regexp-spencer/src/captures.rs",
+      "rule": "PERF004",
+      "message": "`HashMap<_, Rc<V>>` scatters map values across per-entry heap allocations",
+      "reason": "shared compile cache values — per-entry Rc is the sharing design",
+      "line": 88
+    },
+    {
       "file": "crates/rtcl-regexp-spencer/src/fxhash.rs",
       "rule": "PERF007",
       "message": "`std::collections::HashMap` uses slow SipHash 1-3",
@@ -22,32 +29,95 @@
       "line": 63
     },
     {
+      "file": "crates/rtcl-vm/src/channel.rs",
+      "rule": "PERF003",
+      "message": "`Arc<Mutex<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
+      "reason": "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge",
+      "line": 3938
+    },
+    {
+      "file": "crates/rtcl-vm/src/channel.rs",
+      "rule": "PERF003",
+      "message": "`Arc<Mutex<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
+      "reason": "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge",
+      "line": 3949
+    },
+    {
+      "file": "crates/rtcl-vm/src/channel.rs",
+      "rule": "PERF003",
+      "message": "`Arc<Mutex<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
+      "reason": "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge",
+      "line": 4200
+    },
+    {
+      "file": "crates/rtcl-vm/src/channel.rs",
+      "rule": "PERF003",
+      "message": "`Arc<Mutex<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
+      "reason": "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge",
+      "line": 4213
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF004",
+      "message": "`Vec<Rc<T>>` scatters bulk objects across individual heap allocations",
+      "reason": "shared compiled ByteCode identity across cache entries — Rc sharing is the design (O(1) clone + ptr_eq memo)",
+      "line": 801
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF004",
+      "message": "`Vec<Rc<T>>` scatters bulk objects across individual heap allocations",
+      "reason": "shared compiled ByteCode identity across cache entries — Rc sharing is the design (O(1) clone + ptr_eq memo)",
+      "line": 1803
+    },
+    {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "conditionally clones Rc<HashMap> for epilogue writeback",
-      "line": 1307
+      "line": 1308
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "mutates Rc<HashMap> in place via Rc::make_mut and replaces pointer",
-      "line": 1277
+      "line": 1278
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "uses Rc::ptr_eq identity against def.compiled",
-      "line": 1391
+      "line": 1392
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "uses Rc::ptr_eq identity against frame.slot_table",
-      "line": 1366
+      "line": 1367
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/coro.rs",
+      "rule": "PERF004",
+      "message": "`Vec<Box<T>>` scatters bulk objects across individual heap allocations",
+      "reason": "coroutine suspend/resume moves frame lists by 8B pointer — deliberate Box (clippy vec_box whitelisted)",
+      "line": 57
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
+      "rule": "PERF003",
+      "message": "`Arc<Mutex<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
+      "reason": "job table shared with the SIGCHLD reaper — Arc<Mutex> is the thread-safety contract",
+      "line": 1761
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
+      "rule": "PERF004",
+      "message": "`Vec<Rc<T>>` scatters bulk objects across individual heap allocations",
+      "reason": "shared ensemble/command registry values — per-entry Rc is the sharing design (never copied)",
+      "line": 792
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
@@ -72,10 +142,24 @@
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/model.rs",
+      "rule": "PERF003",
+      "message": "`Rc<RefCell<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
+      "reason": "interp-local interior mutability behind &self accessors — single-threaded by Interp contract",
+      "line": 101
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/model.rs",
+      "rule": "PERF003",
+      "message": "`Rc<RefCell<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
+      "reason": "interp-local interior mutability behind &self accessors — single-threaded by Interp contract",
+      "line": 115
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/model.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "returns Rc identity for O(1) pointer-eq memo lookup",
-      "line": 309
+      "line": 311
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/resolve.rs",
@@ -89,35 +173,91 @@
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "clones shared script source Rc into ByteCode",
-      "line": 54
+      "line": 55
     },
     {
       "file": "crates/rtcl-vm/src/interp/eval.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "clones shared script source Rc into single-cmd unit",
-      "line": 929
+      "line": 930
     },
     {
       "file": "crates/rtcl-vm/src/interp/eval.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "forwards shared ByteCode Rc identity to exec_bytecode",
-      "line": 230
+      "line": 231
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF003",
+      "message": "`Rc<RefCell<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
+      "reason": "interp-local interior mutability behind &self accessors — single-threaded by Interp contract",
+      "line": 388
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF003",
+      "message": "`Rc<RefCell<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
+      "reason": "interp-local interior mutability behind &self accessors — single-threaded by Interp contract",
+      "line": 394
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF003",
+      "message": "`Rc<RefCell<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
+      "reason": "interp-local interior mutability behind &self accessors — single-threaded by Interp contract",
+      "line": 417
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF004",
+      "message": "`FxHashedMap<_, Rc<V>>` scatters map values across per-entry heap allocations",
+      "reason": "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)",
+      "line": 729
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF004",
+      "message": "`HashMap<_, Rc<V>>` scatters map values across per-entry heap allocations",
+      "reason": "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)",
+      "line": 721
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF004",
+      "message": "`HashMap<_, Rc<V>>` scatters map values across per-entry heap allocations",
+      "reason": "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)",
+      "line": 760
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF004",
+      "message": "`Vec<Box<T>>` scatters bulk objects across individual heap allocations",
+      "reason": "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)",
+      "line": 600
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF004",
+      "message": "`Vec<Box<T>>` scatters bulk objects across individual heap allocations",
+      "reason": "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)",
+      "line": 609
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "keys const_pool by Rc::as_ptr and pins Rc::clone(code)",
-      "line": 2241
+      "line": 2249
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "matches cached CallSite entries by Rc::ptr_eq(def)",
-      "line": 2280
+      "line": 2288
     },
     {
       "file": "crates/rtcl-vm/src/interp/varmap.rs",
@@ -149,52 +289,59 @@
     },
     {
       "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
-      "rule": "PERF009",
-      "message": "function signature passes reference to heap container `&Rc`",
-      "reason": "borrows ByteCode Rc for const_pool lookup and conditional clone",
-      "line": 1172
+      "rule": "PERF004",
+      "message": "`Vec<Box<T>>` scatters bulk objects across individual heap allocations",
+      "reason": "VmState pool pop/push moves an 8B pointer, not the ~168B state — deliberate Box (clippy vec_box whitelisted)",
+      "line": 2092
     },
     {
       "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "borrows ByteCode Rc for const_pool lookup and conditional clone",
-      "line": 1181
+      "line": 1205
     },
     {
       "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "borrows ByteCode Rc for const_pool lookup and conditional clone",
-      "line": 1190
+      "line": 1214
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "borrows ByteCode Rc for const_pool lookup and conditional clone",
+      "line": 1223
     },
     {
       "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "const_pool lookup by Rc::as_ptr and pins Rc::clone into VmState",
-      "line": 1376
+      "line": 1409
     },
     {
       "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "forwards ByteCode Rc identity to JIT executor hook",
-      "line": 1131
+      "line": 1156
     },
     {
       "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "forwards ByteCode Rc identity to JIT precompile hook",
-      "line": 1108
+      "line": 1123
     },
     {
       "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "keys stale_recompiles by Rc::ptr_eq and pins Rc::clone",
-      "line": 90
+      "line": 91
     }
   ]
 }

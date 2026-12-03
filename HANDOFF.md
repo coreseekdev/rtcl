@@ -17,9 +17,16 @@
 >   同批顺手：`dynmod`/`os::sleep` 单测补特性门控、chan_io `fire_event_script` 重导出
 >   补 `net` 门控（消子集构建警告）。strict 实违例 **311→292**（含 28 条历史豁免的
 >   基线总计 **339→320**：PERF001 72→56、PERF006 60→58、PERF019 1→0 清零——首个
->   战果即 `vararena::SlotKey = Rc<str>` 别名，`vararena.rs` 全文件清零），PERF012
->   循环内 `format!` 129 项仍是最大块。全门禁绿：judge 97/97、crash-gate 130/130、
->   probes rc=0、vm-lib/nostd 914、vm-embedded 871、wasm-lib 3、4 特性组合、wasm32。
+>   战果即 `vararena::SlotKey = Rc<str>` 别名，`vararena.rs` 全文件清零）。全门禁绿：
+>   judge 97/97、crash-gate 130/130、probes rc=0、vm-lib/nostd 914、vm-embedded 871、
+>   wasm-lib 3、4 特性组合、wasm32。
+> - 豁免索引 + 单调自动放行 + PERF012 第一批（submodule 1037d3c，master `4afece2`）：
+>   28 条历史豁免登记入 `perf-lint-suppressions.json`（陈旧/未登记都强制失败——注释
+>   版 `#[expect]` 语义）；基线/索引**严格单调下降自动放行**（`--policy-decrease`，
+>   只还债免签核，回升仍拦）；PERF012 129→107（examples/build.rs 移出扫描范围 +
+>   26 处 `push_str(&format!)`→`write!` 直写复用缓冲，judge 97/97 字节级等价）。
+>   strict 实违例 292→270（+28 豁免基线 320→298），下一最大块：PERF006 58、
+>   PERF001 56、PERF012 剩余 107（多为冷路径散点）。
 
 > **状态横幅（2026-12-03，分支 `fix/perf-lint-batch1`）**：高性能 Rust lint 体系
 > 经共享 submodule `tools/rust-perf-lint`（coreseekdev/rust-perf-lint）落地，并完成

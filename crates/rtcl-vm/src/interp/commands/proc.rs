@@ -864,7 +864,8 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 UpvarLink::Global(interp.syms.borrow_mut().intern(key))
             }
             UpvarTarget::Ns(ns) => {
-                UpvarLink::Global(interp.syms.borrow_mut().intern(&interp.canonical_global_in(interp.syms.borrow().get(*ns), &other_var)))
+                let canonical = interp.canonical_global_in(interp.syms.borrow().get(*ns), &other_var);
+                UpvarLink::Global(interp.syms.borrow_mut().intern(&canonical))
             }
             UpvarTarget::Frame(fi) => {
                 // 帧目标的**根限定**名穿 ns 规则解析（tclsh level-N 帧

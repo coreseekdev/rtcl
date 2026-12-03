@@ -2221,11 +2221,10 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 // `return_call own_impl`（impl 入口按 fast_depth 重算
                 // slot_base，帧复用自动成立）——O(1) wasm 栈，深度闸天
                 // 然不需要。epoch 失配/直接边缺失 → 落入既有直连路径。
-                let tail_edge = if e.handler_table {
-                    fc.direct.get(site).filter(|ed| *argc as u32 == ed.argc)
-                } else {
-                    None
-                };
+                // 尾调用不限于 handler_table 轨（AOT/import 轨同样
+                // 发射——fuel 经 call_import 双模式；RTCL_JIT_TAIL 门
+                // 控语义安全）。
+                let tail_edge = fc.direct.get(site).filter(|ed| *argc as u32 == ed.argc);
                 let tail_hit =
                     e.tail_sites.contains(&(*site, dst.0)) && tail_edge.is_some();
                 if tail_hit {
@@ -2245,13 +2244,13 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     f.instruction(&Instruction::I64Const(0));
                     f.instruction(&Instruction::I64LtS);
                     f.instruction(&Instruction::If(BlockType::Empty));
-                    f.instruction(&Instruction::I32Const(
-                        crate::abi::funs::REFUEL as i32,
-                    ));
-                    f.instruction(&Instruction::CallIndirect {
-                        type_index: ty::REFUEL,
-                        table_index: 0,
-                    });
+                    e.call_import(
+                        f,
+                        import::REFUEL,
+                        ty::REFUEL,
+                        crate::abi::funs::REFUEL,
+                        false,
+                    );
                     f.instruction(&Instruction::LocalSet(fc.tmp64));
                     // 充值（r != 哨兵 → fuel = CHUNK）
                     f.instruction(&Instruction::LocalGet(fc.tmp64));

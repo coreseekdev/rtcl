@@ -29,6 +29,21 @@ const REFUEL_CHUNK = 1024n;
 const MAX_MODULE_BYTES = 4 << 20; // 4 MiB safety cap
 
 // Small v128 probe identical to unkernel's SIMD_PROBE.
+// FNV-1a 双通道 64 位 + 长度 —— 编译缓存键（碰撞域 ~2^64，远超
+// 模块基数；键值不含堆引用，Map 不阻止 bytes GC）。
+function jitModHash(bytes) {
+    let h1 = 0x811c9dc5 | 0;
+    let h2 = 0x01000193 | 0;
+    const n = bytes.length;
+    for (let i = 0; i < n; i++) {
+        h1 = Math.imul(h1 ^ bytes[i], 0x01000193);
+        h2 = Math.imul(h2 ^ bytes[n - 1 - i], 0x85ebca6b);
+    }
+    h1 ^= n >>> 0;
+    h2 = Math.imul(h2 ^ (n >>> 16), 0xc2b2ae35);
+    return `${h1 >>> 0}:${h2 >>> 0}:${n}`;
+}
+
 const SIMD_PROBE = new Uint8Array([
     0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1,
     8, 0, 65, 0, 253, 15, 253, 98, 11,
@@ -54,6 +69,9 @@ export class RtclJitHost {
     #eager;
     #log;
     #memory = null;
+    // C2 叠加：编译产物缓存（bytes hash → WebAssembly.Module）——同字
+    // 节模块（stdlib AOT/重复 compile）跳过 V8 编译，仅重新实例化。
+    #modCache = new Map();
     #table = null;
     #table64 = false;
     #exports = null;
@@ -223,7 +241,20 @@ export class RtclJitHost {
                 typeof SharedArrayBuffer !== "undefined" && buf instanceof SharedArrayBuffer
                     ? view.slice()
                     : view;
-            const mod = new WebAssembly.Module(bytes);
+            // 按字节哈希缓存已编译 Module（FNV-1a ×2 64 位 + 长度）：
+            // stdlib/重复 compile 场景 V8 编译跳过，仅重新实例化。
+            const hkey = jitModHash(bytes);
+            let mod = this.#modCache.get(hkey);
+            if (!mod) {
+                mod = new WebAssembly.Module(bytes);
+                // FIFO 容量上限（64——超限淘汰首键；stdlib/测试场景
+                // 常驻 1-2 条，上限只防病态批量）
+                if (this.#modCache.size >= 64) {
+                    const first = this.#modCache.keys().next().value;
+                    this.#modCache.delete(first);
+                }
+                this.#modCache.set(hkey, mod);
+            }
             const inst = new WebAssembly.Instance(mod, { rtcl: this.#rtclImports });
             const ex = inst.exports;
 

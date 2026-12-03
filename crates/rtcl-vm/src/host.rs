@@ -674,6 +674,7 @@ impl HostFs for NativeFs {
                 .unwrap_or(0)
         };
         let ft = meta.file_type();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut s = FsStat {
             size: meta.len() as i64,
             mtime: secs(meta.modified()),

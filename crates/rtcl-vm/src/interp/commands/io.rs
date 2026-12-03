@@ -1,4 +1,5 @@
 //! I/O and file commands: puts, source, file, format, glob.
+#![cfg_attr(not(any(feature = "io", feature = "file")), allow(dead_code))]
 
 #[cfg(feature = "io")]
 use super::chan_io;
@@ -1571,10 +1572,10 @@ fn libc_enoent() -> i32 {
 #[derive(Clone, Copy)]
 pub(crate) enum AccessCheck { Read, Write, Exec }
 
-// any(file, io)：NativeFs（host.rs，any(file, io) 编译）的 readable/
-// writable/executable 探测走这里——wasm Core Profile（io 无 file）
-// 组合同样需要（2026-11-28 D6 双轨拆分时实证的潜伏 cfg 断裂）。
-#[cfg(any(feature = "file", feature = "io"))]
+// any(std, file, io)：NativeFs（host.rs）的 readable/writable/executable
+// 探测走这里——覆盖完整宿主（file）、wasm Core Profile（io 无 file）以及
+// rtcl-wasi guest（std 无 io/file）全部组合。实现纯 std。
+#[cfg(any(feature = "std", feature = "file", feature = "io"))]
 pub(crate) fn fs_access(path: &str, check: AccessCheck) -> bool {
     let p = std::path::Path::new(path);
     if !p.exists() { return false; }

@@ -226,6 +226,15 @@
   FAST_MAILBOX 偏移）；guest 直连臂读 mailbox → 非零则
   `call_indirect funs[mailbox]`。前置：wasm_abi 的 proc_exit_frame
   补 (procedure) 帧装饰（当前 no-op，接线前必须补齐 errorInfo 语义）。
+  **细化（2026-12-03 第二轮）**：guest 定义不了 PROC_MAIN 签名的
+  stub（stable Rust 不支持 wasm 多值返回）也 import 不了表——guest
+  侧经**新 import `rtcl_jit_host_invoke_fast(entry, slot, argc, argv)
+  -> i64`**（rtcl-wasm inline_js / rtcl-wasi link 块）；JS 侧调
+  module_fast_entry（多值**导出**从 JS 返回数组 `[val, rc]`），rc 写
+  共享内存 FAST_MAILBOX+4，返回 val（BigInt=i64 import 合法）；guest
+  从 mailbox+4 读 rc。缓冲已扩 135,168B（depth≤500，abi.rs
+  FAST_MAILBOX = PARAMS+500*STRIDE 落缓冲末字）。前置于 wrapper 深
+  度闸（fast_depth≥490 回落）防 PARAMS 越界。
   **新发现阻塞（2026-12-03）**：PARAMS 切片按 fast_depth×128B 增长，
   wasm-host 共享缓冲 128KB 在 depth≈480 处越界（interp 递归上限
   1000）——需扩缓冲（192KB：depth≤990）+ 宿主侧深度上限协同

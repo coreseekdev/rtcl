@@ -237,6 +237,14 @@ pub mod cache {
     /// i32×site。槽位上限 = MAX_FAST_SLOTS（容量与 OOB 防线——超出
     /// 的 proc 不 fast 化，回解释器）。
     pub const SITE_CACHE_BASE: u32 = 4096;
+    /// fast 接线 mailbox（2026-12-03 设计定稿，wasm_host 待接线）：
+    /// u32 slot 号（0 = 未接线/回落 classic）。宿主 instantiate 后把
+    /// `module_fast_entry` 写进 guest 导出 `rtcl.funs` 表固定槽位
+    /// （FAST_FUNS_SLOT），并把槽位号写到共享线性内存的本偏移；
+    /// `rtcl_jit_host_invoke_fast` 的 rc 也经 mailbox+4 传回
+    /// （JS 多值导出返回数组，i64 import 只能回一个返回值）。
+    pub const FAST_MAILBOX: u32 = PARAMS + PARAM_STRIDE * 500;
+    pub const FAST_FUNS_SLOT: u32 = 255;
     /// 每 proc 的 site-cache 段长（i32 × 256 sites——fast gate 按
     /// sites.len()≤256 拒绝超长 proc）。
     pub const SITE_STRIDE: u32 = 1024;

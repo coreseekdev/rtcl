@@ -28,10 +28,14 @@ use rtcl_vm::VmContext;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Shared linear-memory scratch/cache/params buffer size (128 KiB, 8B-aligned).
+/// Shared linear-memory scratch/cache/params buffer, 8B-aligned.
 /// Covers `VALUES` (0..512), `STATE` (512..576), `SCRATCH` (1024..2048),
-/// `SITE_CACHE` (4096..69632), and `PARAMS` (69632..131072).
-const JIT_MEM_WORDS: usize = 16 * 1024; // 16384 * 8 = 131072 bytes
+/// `SITE_CACHE` (4096..69632), `PARAMS` (69632..=FAST_MAILBOX) and the
+/// fast-mailbox word pair. SIZED FOR FAST WIRING: PARAMS slices grow with
+/// `fast_depth × PARAM_STRIDE`; 135,168 bytes bounds depth ≤ 500 (the
+/// guest wrapper must cap depth below this — see TODO module_fast_entry
+/// 深度闸注记; interp 递归限制兜底其余路径)。
+const JIT_MEM_WORDS: usize = 16896; // 16896 * 8 = 135168 bytes
 
 thread_local! {
     /// Stable lazily-allocated linear memory slice shared with compiled JIT modules.
@@ -43,7 +47,7 @@ thread_local! {
 }
 
 /// Stable linear-memory base address of the shared JIT scratch/cache buffer.
-/// Lazily allocates the 128 KiB buffer on first call.
+/// Lazily allocates the 135,168-byte buffer on first call.
 pub fn jit_mem_base() -> u32 {
     JIT_MEM_BUF.with(|cell| {
         let mut cell = cell.borrow_mut();

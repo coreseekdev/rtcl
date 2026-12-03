@@ -73,7 +73,7 @@ pub(crate) enum UpvarLink {
     /// installed on every method call allocated four strings here.
     Global(perf_guard::SymId),
     /// Link to `frames[frame_index].locals[name]`.
-    Frame { frame_index: usize, var_name: String },
+    Frame { frame_index: usize, var_name: perf_guard::SymId },
     /// The link's target was destroyed by a `namespace delete` (or the
     /// containing array was unset) while the alias was live.  Reads keep
     /// working against the alias's seeded local copy; writes error

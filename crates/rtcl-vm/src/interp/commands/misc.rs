@@ -2261,7 +2261,8 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快径两跳；
                 // 改格 ⟺ Some——rep 前置拒绝都在改格前；镜像重放 debug
                 // 并跑）。
-                if frame.upvars.is_empty() || !frame.upvars.contains_key(array_name) {
+                let array_sym = interp.syms.intern(array_name);
+        if frame.upvars.is_empty() || !frame.upvars.contains_key(&array_sym) {
                     if let Some(host) = frame.vt.get_mut(array_name) {
                         if host.is_array() {
                             let r = host

@@ -864,7 +864,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 UpvarLink::Global(interp.syms.intern(key))
             }
             UpvarTarget::Ns(ns) => {
-                UpvarLink::Global(interp.syms.intern(interp.canonical_global_in(interp.syms.get(*ns), &other_var)))
+                UpvarLink::Global(interp.syms.intern(&interp.canonical_global_in(interp.syms.get(*ns), &other_var)))
             }
             UpvarTarget::Frame(fi) => {
                 // 帧目标的**根限定**名穿 ns 规则解析（tclsh level-N 帧
@@ -897,7 +897,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                     None => UpvarLink::Frame {
                         frame_index: *fi,
-                        var_name: other_var.clone(),
+                        var_name: interp.syms.intern(&other_var),
                     },
                 }
             }
@@ -907,7 +907,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 UpvarLink::Frame { frame_index, var_name } => interp
                     .frames
                     .get(*frame_index)
-                    .and_then(|f| f.upvars.get(&var_name))
+                    .and_then(|f| f.upvars.get(var_name))
                     .cloned(),
                 UpvarLink::Global(_) | UpvarLink::Dead { .. } => None,
             };
@@ -921,7 +921,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // (slot cells and upvar links do not alias): degrade the target
         // frame when the linked name sits in its slot table.
         if let UpvarLink::Frame { frame_index, var_name } = &link {
-            interp.degrade_frame_local(*frame_index, var_name);
+            interp.degrade_frame_local(*frame_index, &interp.syms.get(*var_name).to_string());
             // tclsh ObjMakeUpvar 的 otherVar 帧内解析（createPart1/2=1）：
             // 元素形的基缺**帧局部**容器时建占位数组——容器存在、元素
             // 未定义（S2 钉形：`upvar 0 nosuch(1) foo` → array exists
@@ -930,8 +930,9 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // （S1 钉形）；全局同名不顶替（S3：链落帧局部占位）。宿主
             // unset 后别名转 dangling（deaden_element_links → Dead），
             // 写报 element in deleted array（var-1.17/trv_p11 ③④）。
-                if let Some(paren) = var_name.find('(') {
-                    let base = var_name[..paren].to_string();
+                let vn_c = interp.syms.get(*var_name).to_string();
+                if let Some(paren) = vn_c.find('(') {
+                    let base = vn_c[..paren].to_string();
                     if let Some(f) = interp.frames.get_mut(*frame_index) {
                         // D1 步骤 2：在席/数组基位走帧 vt 咽喉（debug 双
                         // 读对拍）。占位（flag-only 数组基）入日志——
@@ -958,7 +959,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // Self-reference, direct or through a link chain.
         if let UpvarLink::Frame { frame_index, var_name } = &link {
-            if *frame_index == current_idx && *var_name == local_var {
+            if *frame_index == current_idx && interp.syms.get(*var_name) == local_var {
                 set_error_code(interp, "TCL UPVAR SELF");
                 return Err(Error::Msg(
                     "can't upvar from variable to itself".to_string(),
@@ -997,7 +998,8 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // link-only aliasing: the frame's other slots keep their
         // compiled fast path, and this frame's own reads/writes of the
         // alias re-resolve through the upvar guards.
-        let has_link = interp.frames[current_idx].upvars.contains_key(local_var.as_str());
+        let local_sym = interp.syms.intern(local_var.as_str());
+        let has_link = interp.frames[current_idx].upvars.contains_key(&local_sym);
         if !has_link
             && (super::super::vars::frame_local_contains(&interp.frames[current_idx], &local_var)
                 || super::super::vars::frame_local_is_array(&interp.frames[current_idx], &local_var)
@@ -1011,19 +1013,20 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         if let UpvarLink::Global(gname) = &link {
             // The global has an entry from now on, value or not.
-            interp.note_global_key(gname);
+            interp.note_global_key(interp.syms.get(*gname));
         }
         interp.degrade_frame_link(current_idx, &local_var, &link);
 
         interp.frames[current_idx]
             .upvars
-            .insert(Rc::from(local_var.as_str()), link.clone());
+            .insert(local_sym, link.clone());
         // Linking to an ELEMENT of a missing array still creates the
         // array container (not the element) in tclsh (probed:
         // `upvar 0 a(e) x` → `array exists a` = 1, `info exists x` = 0).
         if let UpvarLink::Global(gname) = &link {
-            if let Some(paren) = super::super::util::find_paren(gname) {
-                let base = &gname[..paren];
+            let gname_s = interp.syms.get(*gname);
+            if let Some(paren) = super::super::util::find_paren(gname_s) {
+                let base = &gname_s[..paren];
                 if !interp.is_array_semantic(base) && !interp.var_exists(base) {
                     let _ = interp.mark_array(base);
                 }
@@ -1033,9 +1036,9 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 层，链接落 Frame 域——base 数组化此前只盖 Global 面，tclsh
         // 安装即建基：info exists b=1 + info locals 列 b）。
         if let UpvarLink::Frame { frame_index, var_name } = &link {
-            if let Some(paren) = super::super::util::find_paren(var_name) {
-                let base = var_name[..paren].to_string();
-                interp.mark_frame_array_base(*frame_index, &base);
+            let vn_a = interp.syms.get(*var_name).to_string();
+            if let Some(paren) = super::super::util::find_paren(&vn_a) {
+                interp.mark_frame_array_base(*frame_index, &vn_a[..paren]);
             }
         }
         // The linked name is in the proc's variable table (tclsh `info
@@ -1044,12 +1047,12 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // link.
         let mirror: Option<Value> = match &link {
             // D1 步骤 1：读经 arena。
-            UpvarLink::Global(gname) => interp.global_get(&**gname).cloned(),
+            UpvarLink::Global(gname) => interp.global_get(interp.syms.get(*gname)).cloned(),
             // D1 步骤 2：帧目标值读走 vt（frame_local_get）。
             UpvarLink::Frame { frame_index, var_name } => interp
                 .frames
                 .get(*frame_index)
-                .and_then(|f| super::super::vars::frame_local_get(f, var_name.as_str()))
+                .and_then(|f| super::super::vars::frame_local_get(f, interp.syms.get(*var_name)))
                 .cloned(),
             UpvarLink::Dead { .. } => None,
         };
@@ -1150,13 +1153,14 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // on their compiled fast path — the frame's own ops on the name
         // re-resolve through the upvar guards, the way tclsh's linked
         // compiledLocal does.
-        let glink = UpvarLink::Global(Rc::from(target.as_str()));
+        let glink = UpvarLink::Global(interp.syms.intern(target.as_str()));
         // A defined local (map entry, array container, or a defined
         // slot — the compiler registers `global` names as locals, so a
         // preceding `set x` lands in the slot) blocks the link, exactly
         // like `upvar` (tclsh TclPtrObjMakeUpvarIdx "variable already
         // exists").  Checked before the alias touches the slot.
-        let has_link = interp.frames[current_idx].upvars.contains_key(local.as_str());
+        let local_sym = interp.syms.intern(local.as_str());
+        let has_link = interp.frames[current_idx].upvars.contains_key(&local_sym);
         if !has_link
             && (super::super::vars::frame_local_contains(&interp.frames[current_idx], &local)
                 || super::super::vars::frame_local_is_array(&interp.frames[current_idx], &local)
@@ -1171,7 +1175,7 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // The global has an entry from now on, value or not.
         interp.note_global_key(&target);
         interp.degrade_frame_link(current_idx, &local, &glink);
-        interp.frames[current_idx].upvars.insert(Rc::from(local.as_str()), glink);
+        interp.frames[current_idx].upvars.insert(local_sym, glink);
         // The linked name lives in the proc's variable table (tclsh's
         // `info vars` lists it) — mirror the current value when one
         // exists; reads/writes still go through the link.  With no

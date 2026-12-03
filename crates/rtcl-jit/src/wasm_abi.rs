@@ -492,6 +492,17 @@ impl SessionGuard {
     /// 实参绑进帧槽）。
     pub fn marshal_fast_argv(&mut self, param_names: &[String], np: u32) -> Result<(), Error> {
         let base = jit_mem_base() as usize + crate::abi::cache::SCRATCH as usize;
+        // WORD_MIRROR = -1（宿主分派哨兵）：wrapper 的 frame_enter 读此
+        // 镜像判定入帧模式——遗漏会让宿主分派按直连臂解 SCRATCH 陈旧
+        // 词（镜像残留上次直连的站点索引），形参整体错位（odd 1 空串
+        // 实证）。镜像语义见 abi::cache::WORD_MIRROR。
+        #[allow(unsafe_code)]
+        unsafe {
+            core::ptr::write_unaligned(
+                (jit_mem_base() + crate::abi::cache::WORD_MIRROR) as *mut i32,
+                -1,
+            );
+        }
         // SAFETY: SCRATCH 区固定 1 KiB（cache::SCRATCH..1024+1024），np
         // ≤ abi::cache::MAX_FAST_SLOTS 槽位上限内写入保持有界。
         #[allow(unsafe_code)]
@@ -646,6 +657,7 @@ pub const ABI_EXPORT_NAMES: &[(&str, &str)] = &[
     ("frame_enter", "rtcl_jit_frame_enter"),
     ("frame_retain_leave", "rtcl_jit_frame_retain_leave"),
     ("frame_leave", "rtcl_jit_frame_leave"),
+    ("frame_tail_replace", "rtcl_jit_frame_tail_replace"),
 ];
 
 // ── ABI v2 implementation functions (re-exported via `export_wasm_abi!`) ─────
@@ -1182,6 +1194,81 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
     0
 }
 
+/// C2d 跨成员尾调——栈顶帧**原地替换**（不 push/pop：O(1) 帧与槽区）：
+/// 1. 被替换帧（当时栈顶 = 调用方）解 SCRATCH 实参（tag 为调用方
+///    arena——替换后失效）；
+/// 2. 按 (slot, entry_id) 解析被调 ctx，原地改写栈顶帧（新 arena 出
+///    池、新 tpl/槽名表/形参数/调用词；**slot_base 不变**——同深度 =
+///    同槽区，被调 impl 入口重算亦得同值）；
+/// 3. 实参转挂进新 arena 写回 SCRATCH；DIRECT_FLAG = 1。
+/// 返回 0 = 替换成功；非 0 = 失败（发射端回落既有直连路径）。
+pub fn abi_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32 {
+    SESSIONS.with(|st| {
+        let mut st = st.borrow_mut();
+        // 1) 调用方帧：解值 + 表槽（slot_base 不变——同深度同槽区）。
+        let Some(old) = st.last_mut() else {
+            return 1;
+        };
+        let slot = old.slot;
+        let n = argc.max(0) as usize;
+        #[allow(unsafe_code)]
+        let vals: Vec<Value> = (0..n)
+            .map(|i| {
+                let w = unsafe {
+                    core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64)
+                };
+                old.value_of(w)
+            })
+            .collect();
+        if slot == usize::MAX {
+            return 1;
+        }
+        // 2) 解析被调 ctx。
+        let Ok(fc) = crate::wasm_host::jit_frame_ctx_tpl(slot, entry_id) else {
+            return 1;
+        };
+        let (tpl, fast_slot_names, nparams) = match Rc::try_unwrap(fc) {
+            Ok(fc) => (fc.tpl, fc.fast_slot_names, fc.nparams),
+            Err(rc) => (Rc::clone(&rc.tpl), Rc::clone(&rc.fast_slot_names), rc.nparams),
+        };
+        // 3) 原地替换：新 arena 出池；ctx/词（站点文本首词）/槽名表。
+        let mut new_arena = ARENA_POOL.with(|pool| {
+            let mut pool = pool.borrow_mut();
+            match pool.pop() {
+                Some(mut a) => {
+                    a.clear();
+                    a
+                }
+                None => Vec::new(),
+            }
+        });
+        std::mem::swap(&mut old.arena, &mut new_arena);
+        old.tpl = tpl;
+        old.fast_slot_names = fast_slot_names;
+        old.nparams = nparams;
+        old.word = Some(
+            old.site_text(site as u32)
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+        );
+        old.has_interp_frame = false;
+        // slot_base 不变——同深度 = 同槽区，被调 impl 入口重算亦得同值。
+        // 4) 实参转挂进新 arena，写回 SCRATCH。
+        for (i, v) in vals.iter().enumerate() {
+            let w = old.tag_value(v);
+            // SAFETY: SCRATCH 固定 1KiB 暂存区。
+            #[allow(unsafe_code)]
+            unsafe {
+                core::ptr::write_unaligned((scratch + (i as i32) * 8) as *mut i64, w);
+            }
+        }
+        WasmSession::direct_flag_write(1);
+        0
+    })
+}
+
 /// C2a 帧协议——退帧合并式（先转挂后弹帧，原子完成）：val 是被调帧
 /// arena 句柄——先在被调帧（当时栈顶）解值，弹帧并向上传播错误态
 ///（v2 同会话共享 pending；帧拆分后 pending/exit 留在被调帧，不传播
@@ -1363,6 +1450,21 @@ macro_rules! export_wasm_abi {
         #[no_mangle]
         pub extern "C" fn rtcl_jit_frame_retain_leave(val: i64) -> i64 {
             $crate::wasm_abi::abi_frame_retain_leave(val)
+        }
+        // funs[27]：FRAME_LEAVE 独立退帧已并入 frame_retain_leave（26）
+        // ——槽位编号对齐保留，无实现体（调用即无操作）。
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_frame_leave() {}
+        // funs[28]：C2d 跨成员尾调——栈顶帧原地替换（emit 端 call_indirect
+        // funs::FRAME_TAIL_REPLACE）。
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_frame_tail_replace(
+            entry_id: i32,
+            argc: i32,
+            scratch: i32,
+            site: i32,
+        ) -> i32 {
+            $crate::wasm_abi::abi_frame_tail_replace(entry_id, argc, scratch, site)
         }
     };
 }

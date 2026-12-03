@@ -274,6 +274,24 @@ async function main() {
     );
     assertEq(rtcl.exec("set ::app_result"), "5050", "app bundle executes top-level & side-effects result");
 
+    // 8b. C2d cross-member tail calls (FRAME_TAIL_REPLACE): mutual
+    //     recursion even_t<->odd_t runs O(1) wasm stack — depth 9999 far
+    //     exceeds interp recursion limits and would otherwise error.
+    //     Guard inverts per depth so tail on/off parity is checkable.
+    rtcl.exec(`proc even_t {n} { if {$n == 0} { return 1 }; odd_t [expr {$n - 1}] }`);
+    rtcl.exec(`proc odd_t {n} { if {$n == 0} { return 0 }; even_t [expr {$n - 1}] }`);
+    rtcl.exec("::rtcl::jit mode interp");
+    assertEq(rtcl.exec("odd_t 5"), "1", "mutual tail procs correct under interp tier (baseline)");
+    rtcl.exec("::rtcl::jit tail on");
+    rtcl.exec("::rtcl::jit compile module ::");
+    rtcl.exec("::rtcl::jit mode wasm");
+    assertEq(rtcl.exec("odd_t 1"), "1", "cross-member tail: odd_t 1 == 1");
+    assertEq(rtcl.exec("odd_t 99"), "1", "cross-member tail: odd_t 99 == 1");
+    assertEq(rtcl.exec("odd_t 9999"), "1", "cross-member tail O(1) stack: odd_t 9999 == 1");
+    assertEq(rtcl.exec("even_t 10000"), "1", "cross-member tail O(1) stack: even_t 10000 == 1");
+    rtcl.exec("::rtcl::jit tail off");
+    rtcl.exec("::rtcl::jit mode auto");
+
     // 9. V8 micro-benchmark: Wasm-hosted interpreter vs compiled-Wasm proc!
     rtcl.exec(`
         proc bench_pure_int {n} {

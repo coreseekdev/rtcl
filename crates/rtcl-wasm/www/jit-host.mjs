@@ -409,8 +409,10 @@ export class RtclJitHost {
             "exit", "concat_n", "foreach_start", "foreach_bind", "foreach_collect",
             "foreach_end", "eval_script", "eval_expr", "lappend_var", "call_argv",
             "resolve_proc", "proc_exit_frame", "sync_var",
-            // C2a 帧协议（25/26/27，abi::funs 顺序一致；26 = 合并式）
+            // C2a 帧协议（25..28，abi::funs 顺序一致；26 = 合并式，
+            // 28 = C2d 跨成员尾调原地换帧）
             "frame_enter", "frame_retain_leave", "frame_leave",
+            "frame_tail_replace",
         ];
         HANDLERS.forEach((name, i) => {
             const fn = ex[`rtcl_jit_${name}`];
@@ -483,6 +485,11 @@ export class RtclJitHost {
             call_argv: impure(need("rtcl_jit_call_argv")),
             resolve_proc: impure(need("rtcl_jit_resolve_proc")),
         };
+    }
+
+    /** 诊断视图：共享全局（fuel/epoch/caching/…）当前值。 */
+    get globals() {
+        return this.#globals;
     }
 
     #validSlot(slot) {

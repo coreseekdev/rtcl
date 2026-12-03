@@ -111,13 +111,15 @@ pub mod funs {
     pub const RESOLVE_PROC: u32 = 22;
     pub const PROC_EXIT_FRAME: u32 = 23;
     pub const SYNC_VAR: u32 = 24;
-    /// handler 槽总数（表实例须 >= 256：28..254 保留给分派槽）。
-    pub const ABI_COUNT: u32 = 28;
+    /// handler 槽总数（表实例须 >= 256：29..254 保留给分派槽）。
+    pub const ABI_COUNT: u32 = 29;
     // ── C2a 帧协议 handler（直连臂推/转挂/弹帧）──
     pub const FRAME_ENTER: u32 = 25;
     /// RETAIN+LEAVE 合并式（顺序不可拆——见 wasm_abi 注释）。
     pub const FRAME_RETAIN_LEAVE: u32 = 26;
     pub const FRAME_LEAVE: u32 = 27;
+    /// C2d 跨成员尾调：栈顶帧原地替换（不 push/pop——O(1) 帧与槽区）。
+    pub const FRAME_TAIL_REPLACE: u32 = 28;
 }
 
 /// arena 句柄编码：句柄字（tagged word 形态，bit0=0）= `arena 下标 << 1`。

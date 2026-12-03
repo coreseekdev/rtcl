@@ -102,6 +102,8 @@ struct FastCtx {
     /// wrapper 直呼参数。取代旧 self_call 集合——跨成员直连要求统一
     /// 常量池（RemapOff）后名字柄/站点跨成员一致，会话单栈解析即正确。
     direct: rustc_hash::FxHashMap<u32, DirectEdge>,
+    /// 本单元的 entry id（C2d 跨成员尾调的自/跨判别键）。
+    self_entry_id: i32,
 }
 
 /// 一条直连边（CallSite → 目标成员 wrapper）的发射参数。
@@ -346,7 +348,8 @@ pub(crate) fn emit_unit_bodies(
     // 允许结构收尾（If/Loop/Block 的 End）。隐式尾返回码 = OK(0)，
     // `return` = RETURN(2)——两者都算尾位置。
     let mut tail_sites: rustc_hash::FxHashSet<(u32, u32)> = rustc_hash::FxHashSet::default();
-    if crate::tail_enabled() {
+    let tail_on = crate::tail_enabled();
+    if tail_on {
         // 线性化：Seq 展开；If/Loop/Block 追加子体后落 END 标记。
         enum Item<'x> {
             Op(&'x L3),
@@ -622,6 +625,7 @@ pub(crate) fn emit_unit_bodies(
                     }
                     d
                 },
+                self_entry_id: direct.self_entry_id,
             }),
             site_g: cur_site_global,
             mem_base: cfg.mem_base,
@@ -2229,12 +2233,46 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     e.tail_sites.contains(&(*site, dst.0)) && tail_edge.is_some();
                 if tail_hit {
                     let ed = tail_edge.as_ref().expect("tail_edge checked above");
-                    f.instruction(&Instruction::Block(BlockType::Empty)); // $tail_fallback（epoch 失配）
+                    // 自边 = 同帧（tag 本帧 arena 有效，直写槽区）；跨边 =
+                    // SCRATCH + FRAME_TAIL_REPLACE 原地换帧（O(1) 帧与槽
+                    // 区；被调 ctx/词经 handler 原地改写）。
+                    let is_self = ed.entry_id == fc.self_entry_id;
+                    f.instruction(&Instruction::Block(BlockType::Empty)); // $tail_fallback（epoch 失配 / 换帧失败）
                     // epoch 门（失配 → br 到块后 = 既有直连路径）
                     f.instruction(&Instruction::GlobalGet(1));
                     f.instruction(&Instruction::I64Const(fc.epoch as i64));
                     f.instruction(&Instruction::I64Ne);
                     f.instruction(&Instruction::BrIf(0));
+                    if !is_self {
+                        // 跨成员：实参 → SCRATCH[0..argc]（tag 为调用方
+                        // arena——handler 内解值 + 重挂写回）
+                        for (i, r) in srcs.iter().enumerate() {
+                            f.instruction(&Instruction::I32Const(0));
+                            f.instruction(&Instruction::LocalGet(r.0));
+                            f.instruction(&Instruction::I64Store(MemArg {
+                                offset: (e.mem_base + cache::SCRATCH + (i as u32) * 8) as u64,
+                                align: 3,
+                                memory_index: 0,
+                            }));
+                        }
+                        // FRAME_TAIL_REPLACE(entry_id, argc, SCRATCH, site)
+                        f.instruction(&Instruction::I32Const(ed.entry_id));
+                        f.instruction(&Instruction::I32Const(*argc as i32));
+                        f.instruction(&Instruction::I32Const(
+                            (e.mem_base + cache::SCRATCH) as i32,
+                        ));
+                        f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
+                        f.instruction(&Instruction::I32Const(
+                            crate::abi::funs::FRAME_TAIL_REPLACE as i32,
+                        ));
+                        f.instruction(&Instruction::CallIndirect {
+                            type_index: ty::FRAME_ENTER,
+                            table_index: 0,
+                        });
+                        f.instruction(&Instruction::I32Const(0));
+                        f.instruction(&Instruction::I32Ne);
+                        f.instruction(&Instruction::BrIf(0));
+                    }
                     // fuel：扣 1，空 → refuel（哨兵 → (哨兵, ERROR) 透传）
                     f.instruction(&Instruction::GlobalGet(0));
                     f.instruction(&Instruction::I64Const(1));
@@ -2269,13 +2307,34 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     f.instruction(&Instruction::Return);
                     f.instruction(&Instruction::End);
                     f.instruction(&Instruction::End);
-                    // 实参 → 槽区（slot j = srcs[j+1]，srcs[0] = 命令词）
-                    for j in 0..fc.nparams as usize {
-                        if let Some(src) = srcs.get(j + 1) {
+                    if is_self {
+                        // 自尾调：实参 → 槽区（tag 本帧 arena 有效，直写）
+                        for j in 0..fc.nparams as usize {
+                            if let Some(src) = srcs.get(j + 1) {
+                                f.instruction(&Instruction::LocalGet(fc.slot_base));
+                                f.instruction(&Instruction::LocalGet(src.0));
+                                f.instruction(&Instruction::I64Store(MemArg {
+                                    offset: (j * 8) as u64,
+                                    align: 3,
+                                    memory_index: 0,
+                                }));
+                            }
+                        }
+                    } else {
+                        // 跨成员尾调：转挂后 SCRATCH → 槽区（被调布局）。
+                        // 栈序 = addr 先、value 后（I64Store 契约）。
+                        for j in 0..fc.nparams as usize {
                             f.instruction(&Instruction::LocalGet(fc.slot_base));
-                            f.instruction(&Instruction::LocalGet(src.0));
+                            f.instruction(&Instruction::I32Const(
+                                (e.mem_base + cache::SCRATCH + ((j + 1) as u32) * 8) as i32,
+                            ));
+                            f.instruction(&Instruction::I64Load(MemArg {
+                                offset: 0,
+                                align: 3,
+                                memory_index: 0,
+                            }));
                             f.instruction(&Instruction::I64Store(MemArg {
-                                offset: (j * 8) as u64,
+                                offset: 0,
                                 align: 3,
                                 memory_index: 0,
                             }));
@@ -2298,7 +2357,8 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                         align: 3,
                         memory_index: 0,
                     }));
-                    // return_call own_impl（impl = wrapper - 1）
+                    // return_call：自 = own_impl；跨 = 被调 impl
+                    //（impl = wrapper - 1，调用方帧被 return_call 复用）
                     f.instruction(&Instruction::ReturnCall(ed.wrap_idx - 1));
                     f.instruction(&Instruction::End); // $tail_fallback
                 }

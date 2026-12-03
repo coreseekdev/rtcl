@@ -200,6 +200,20 @@ async function main() {
     assertEq(jit.evalTcl("lin 100"), "100", "direct chain: lin 100 == 100");
     assertEq(jit.evalTcl("lin 160"), "160", "depth gate + route-down: lin 160 == 160");
 
+    // 3c. C2d 跨成员尾调（FRAME_TAIL_REPLACE）：互递归 even_t<->odd_t
+    //     O(1) wasm 栈——9999 层远超 interp 递归上限，尾调未触发即错。
+    jit.evalTcl(`proc even_t {n} { if {$n == 0} { return 1 }; odd_t [expr {$n - 1}] }`);
+    jit.evalTcl(`proc odd_t {n} { if {$n == 0} { return 0 }; even_t [expr {$n - 1}] }`);
+    jit.evalTcl("::rtcl::jit tail on");
+    jit.evalTcl("::rtcl::jit compile module ::");
+    jit.evalTcl("::rtcl::jit mode wasm");
+    assertEq(jit.evalTcl("odd_t 1"), "1", "cross-member tail: odd_t 1 == 1");
+    assertEq(jit.evalTcl("odd_t 99"), "1", "cross-member tail: odd_t 99 == 1");
+    assertEq(jit.evalTcl("odd_t 9999"), "1", "cross-member tail O(1) stack: odd_t 9999 == 1");
+    assertEq(jit.evalTcl("even_t 10000"), "1", "cross-member tail O(1) stack: even_t 10000 == 1");
+    jit.evalTcl("::rtcl::jit tail off");
+    jit.evalTcl("::rtcl::jit mode auto");
+
     // 4. A/B benchmark: Wasm-hosted interpreter vs direct-table Wasm-in-Wasm.
     jit.evalTcl(`
         proc bench_pure_int {n} {

@@ -400,6 +400,21 @@
     env 不可达，lib 根 AtomicBool；native 额外认 RTCL_JIT_TAIL 环
     境）。跨成员尾调（FRAME_TAIL_REPLACE）未做——需时按同设计加
     handler；towasm AOT 轨尾调用经 wasm-opt 尾调用特性确认待验。
+
+  - [x] **C2d 跨成员尾调（2026-12-04 落地）**：FRAME_TAIL_REPLACE
+    handler（funs 28）——栈顶帧原地替换（新 arena 出池 + tpl/
+    fast_slot_names/nparams/词（站点文本首词）原地改写；slot_base
+    不变——同深度同槽区），SCRATCH 实参调用方 tag 解值 → 新 arena
+    重挂写回；发射端自/跨边判别（ed.entry_id == self_entry_id）：
+    自边直写槽区、跨边 SCRATCH 中转 + return_call 被调 impl（= wrap
+    -1）。实测互递归 even/odd 9999 层 = O(1) 栈双轨（V8 10ms / WASI
+    66ms，interp_calls=0）。落地踩坑三件：export_wasm_abi! 清单声明
+    了 frame_leave/frame_tail_replace 但宏体漏生成（funs 27/28 NULL
+    ——尾调静默失效成空串返回）；marshal_fast_argv 漏写 WORD_MIRROR
+    = -1（宿主分派被 frame_enter 误判直连臂，SCRATCH 残留词形参整
+    体错位）；同帧两命令不加换行/分号本就是 Tcl 规范错误（tclsh 同
+    拒，前判 "wasi def 失败" 系误报）。towasm AOT 轨尾调用已确认：
+    raw/opt 各 1 条 return_call，wasmi 校验通过（tests/opt_check）。
   - [ ] **C2e 值表示共享前缀（返回值路径的真剩余成本）**：火焰图头
     部 = memory_copy/memmove（每调用 arena 前缀 memcpy 池化刷新）。
     改 `Rc<arena前缀>` 共享 + 尾部 Vec 写时分离（value_of 读前缀零

@@ -86,7 +86,7 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let raw_name = args[1].as_str();
-    let name = super::namespace::qualify(&interp.syms.get(interp.current_namespace), raw_name);
+    let name = super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), raw_name);
     // tclsh allows re-creating a live coroutine of the same name: the
     // new one replaces the old (its resume command is overwritten too).
     interp.coroutines.insert(

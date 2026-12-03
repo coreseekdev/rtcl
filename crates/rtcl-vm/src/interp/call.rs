@@ -267,17 +267,17 @@ impl Interp {
             {
                 let def_ns = match ns_override.take() {
                     Some(ov) => {
-                        if self.syms.get(self.current_namespace) == ov {
+                        if self.syms.borrow().get(self.current_namespace) == ov {
                             self.current_namespace
                         } else if let Some(n) = self
                             .frames
                             .last()
                             .and_then(|f| f.ns)
-                            .filter(|n| self.syms.get(*n) == ov)
+                            .filter(|n| self.syms.borrow().get(*n) == ov)
                         {
                             n
                         } else {
-                            self.syms.intern(&ov)
+                            self.syms.borrow_mut().intern(&ov)
                         }
                     }
                     None => ns_of_qualified(self, &current_proc_name),
@@ -429,8 +429,8 @@ impl Interp {
                 match prelink.as_ref() {
                     Some(crate::interp::FramePrelink::Cached(links)) => {
                         for entry in links.iter() {
-                            let name = &entry.name;
-                            let (qualified, ns_part) = (&entry.qualified, &entry.ns_part);
+                            let name = entry.name;
+                            let (qualified, ns_part) = (entry.qualified, entry.ns_part);
                             // The definition namespace always exists (the object
                             // created it), so the parent-exists check the
                             // `variable` command performs cannot fail here.  The
@@ -441,63 +441,68 @@ impl Interp {
                             // bounds.  The `(qualified, ns_part)` pair is
                             // precomputed there too (pure string math).
                             if !entry.registered.get() {
-                                if let Some(info) = self.namespaces.get_mut(&**ns_part) {
-                                    if !info.variables.contains(&**qualified) {
-                                        info.variables.insert(qualified.to_string());
+                                if let Some(info) =
+                                    self.namespaces.get_mut(self.syms.borrow().get(ns_part))
+                                {
+                                    let qs = self.syms.borrow().get(qualified).to_string();
+                                    if !info.variables.contains(qs.as_str()) {
+                                        info.variables.insert(qs);
                                     }
                                 }
                                 entry.registered.set(true);
                             }
                             // The alias name leaves the slot model (link-only
                             // aliasing — the frame's other slots stay fast).
-                            let glink = crate::interp::UpvarLink::Global(Rc::clone(qualified));
-                            self.degrade_frame_link_at(frame_idx, name, entry.slot, &glink);
-                            self.frames[frame_idx].upvars.insert(
-                                Rc::clone(name),
-                                crate::interp::UpvarLink::Global(Rc::clone(qualified)),
-                            );
+                            let glink = crate::interp::UpvarLink::Global(qualified);
+                            self.degrade_frame_link_sym(frame_idx, name, entry.slot, &glink);
+                            self.frames[frame_idx]
+                                .upvars
+                                .insert(name, crate::interp::UpvarLink::Global(qualified));
                         }
                     }
                     Some(crate::interp::FramePrelink::Direct { ns_id, specs }) => {
                         let ns_owned = self.oo.name_of(*ns_id).to_string();
                         let ns = ns_owned.as_str();
                         let ns_stripped = ns.strip_prefix("::").unwrap_or(ns);
+                        let ns_sym = self.syms.borrow_mut().intern(ns);
                         for spec in specs.iter() {
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-                            let (qualified, ns_part): (Rc<str>, Cow<'_, str>) = if !spec.has_colons
-                                && !spec.name.is_empty()
-                                && !ns_stripped.is_empty()
-                                && ns_stripped.len() + 2 + spec.name.len() <= 128
-                            {
-                                let mut buf = [0u8; 128];
-                                let a = ns_stripped.as_bytes();
-                                let b = spec.name.as_bytes();
-                                let n1 = a.len();
-                                buf[..n1].copy_from_slice(a);
-                                buf[n1] = b':';
-                                buf[n1 + 1] = b':';
-                                buf[n1 + 2..n1 + 2 + b.len()].copy_from_slice(b);
-                                let q = core::str::from_utf8(&buf[..n1 + 2 + b.len()]).unwrap();
-                                (Rc::from(q), Cow::Borrowed(ns))
-                            } else {
-                                let (q, np) = crate::interp::commands::namespace::resolve_var_link(
-                                    self,
-                                    ns,
-                                    &spec.name,
-                                );
-                                (q, Cow::Owned(np.to_string()))
+                            let (qualified, ns_part) = {
+                                let name_s = self.syms.borrow().get(spec.name).to_string();
+                                if !spec.has_colons
+                                    && !name_s.is_empty()
+                                    && !ns_stripped.is_empty()
+                                    && ns_stripped.len() + 2 + name_s.len() <= 128
+                                {
+                                    let mut buf = [0u8; 128];
+                                    let a = ns_stripped.as_bytes();
+                                    let b = name_s.as_bytes();
+                                    let n1 = a.len();
+                                    buf[..n1].copy_from_slice(a);
+                                    buf[n1] = b':';
+                                    buf[n1 + 1] = b':';
+                                    buf[n1 + 2..n1 + 2 + b.len()].copy_from_slice(b);
+                                    let q = core::str::from_utf8(&buf[..n1 + 2 + b.len()]).unwrap();
+                                    (self.syms.borrow_mut().intern(q), ns_sym)
+                                } else {
+                                    let name_owned = name_s.to_string();
+                                    crate::interp::commands::namespace::resolve_var_link(
+                                        self,
+                                        ns,
+                                        &name_owned,
+                                    )
+                                }
                             };
-                            if let Some(info) = self.namespaces.get_mut(ns_part.as_ref()) {
-                                if !info.variables.contains(&*qualified) {
-                                    info.variables.insert(qualified.to_string());
+                            if let Some(info) = self.namespaces.get_mut(self.syms.borrow().get(ns_part)) {
+                                let qs = self.syms.borrow().get(qualified).to_string();
+                                if !info.variables.contains(qs.as_str()) {
+                                    info.variables.insert(qs);
                                 }
                             }
-                            let glink = crate::interp::UpvarLink::Global(Rc::clone(&qualified));
-                            self.degrade_frame_link_at(frame_idx, &spec.name, spec.slot, &glink);
-                            self.frames[frame_idx].upvars.insert(
-                                Rc::clone(&spec.name),
-                                crate::interp::UpvarLink::Global(qualified),
-                            );
+                            let glink = crate::interp::UpvarLink::Global(qualified);
+                            self.degrade_frame_link_sym(frame_idx, spec.name, spec.slot, &glink);
+                            self.frames[frame_idx]
+                                .upvars
+                                .insert(spec.name, crate::interp::UpvarLink::Global(qualified));
                         }
                     }
                     None => {}
@@ -1216,12 +1221,12 @@ impl Interp {
 /// and `a::p` that dispatched the wrong proc. Targets this misses (an
 /// import alias, a built-in) take the ordinary dispatch path.
 fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, String)> {
-    if interp.syms.get(interp.current_namespace) != "::"
+    if interp.syms.borrow().get(interp.current_namespace) != "::"
         && !name.starts_with("::")
         && !name.contains("::")
     {
         let qualified =
-            super::commands::namespace::qualify(interp.syms.get(interp.current_namespace), name);
+            super::commands::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
         if let Some(p) = interp.procs.get(&qualified) {
             return Some((Rc::clone(p), qualified));
         }
@@ -1341,17 +1346,18 @@ fn ns_of_qualified(interp: &mut Interp, name: &str) -> perf_guard::SymId {
             if prefix.starts_with("::") && !prefix[2..].starts_with(':') {
                 if let Some(f) = interp.frames.last() {
                     if let Some(ns) = f.ns {
-                        if interp.syms.get(ns) == prefix {
+                        if interp.syms.borrow().get(ns) == prefix {
                             return ns;
                         }
                     }
                 }
-                if interp.syms.get(interp.current_namespace) == prefix {
+                if interp.syms.borrow().get(interp.current_namespace) == prefix {
                     return interp.current_namespace;
                 }
-                return interp.syms.intern(prefix);
+                return interp.syms.borrow_mut().intern(prefix);
             }
             interp.syms
+                .borrow_mut()
                 .intern(&format!("::{}", prefix.trim_start_matches("::")))
         }
     }
@@ -1468,7 +1474,7 @@ impl Interp {
         // 派清空当前命名空间缓存，定义后未调用先编译的 proc 不能因此不可见）。
         match self.cmd_cache_get(name) {
             Some(super::ResolvedCmd::Proc(key_id)) => {
-                let def = self.procs.get(self.syms.get(key_id))?;
+                let def = self.procs.get(self.syms.borrow().get(key_id))?;
                 if !def.statics.is_empty() {
                     return None;
                 }
@@ -1477,7 +1483,7 @@ impl Interp {
             _ => {}
         }
         let qualified =
-            crate::interp::commands::namespace::qualify(self.syms.get(self.current_namespace), name);
+            crate::interp::commands::namespace::qualify(self.syms.borrow().get(self.current_namespace), name);
         let global = format!("::{}", name.trim_start_matches("::"));
         for cand in [name.to_string(), qualified, global] {
             if let Some(def) = self.procs.get(cand.as_str()) {
@@ -1511,7 +1517,7 @@ impl Interp {
         }
         let def = match self.cmd_cache_get(name) {
             Some(super::ResolvedCmd::Proc(key_id)) => {
-                self.procs.get(self.syms.get(key_id)).cloned()?
+                self.procs.get(self.syms.borrow().get(key_id)).cloned()?
             }
             _ => return None,
         };

@@ -226,7 +226,7 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
         return Err(Error::wrong_args_with_usage(typed, 2, 2, "create objectName ?arg ...?"));
     }
     let name_typed = rest[0].as_str().to_string();
-    let canonical = qualify(&interp.syms.get(interp.current_namespace), &name_typed);
+    let canonical = qualify(&interp.syms.borrow().get(interp.current_namespace), &name_typed);
     ensure_parent_namespaces(interp, &canonical);
     if command_exists_any(interp, &canonical) {
         // tclsh raises this one with its own code (TclOOCreateObject).
@@ -850,11 +850,11 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
                 ns
             )));
         }
-        let full = qualify(&interp.syms.get(interp.current_namespace), &name);
+        let full = qualify(&interp.syms.borrow().get(interp.current_namespace), &name);
         (name, full, Some(canon_ns))
     } else if args.len() == 3 {
         let name = args[2].as_str().to_string();
-        let full = qualify(&interp.syms.get(interp.current_namespace), &name);
+        let full = qualify(&interp.syms.borrow().get(interp.current_namespace), &name);
         (name, full, None)
     } else {
         interp.oo.next_obj_id += 1;
@@ -1002,7 +1002,7 @@ pub(crate) extern "Rust" fn cmd_namespace_entry(interp: &mut Interp, args: &[Val
         if is_delete {
             let mut victims: Vec<u32> = Vec::new();
             for arg in &args[2..] {
-                let qualified = qualify(&interp.syms.get(interp.current_namespace), arg.as_str());
+                let qualified = qualify(&interp.syms.borrow().get(interp.current_namespace), arg.as_str());
 // perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
                 let cmd_prefix = format!("{}::", qualified);
                 for &id in &interp.oo.creation_order {

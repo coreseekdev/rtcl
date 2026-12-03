@@ -420,7 +420,7 @@ pub(crate) fn alias_target_head_is_proc(interp: &Interp, head: &str) -> bool {
     if head.is_empty() {
         return false;
     }
-    let qualified = super::namespace::qualify(&interp.syms.get(interp.current_namespace), head);
+    let qualified = super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), head);
     let dotted = format!("::{}", head);
     let keys = [head, dotted.as_str(), qualified.as_str()];
     keys.iter()

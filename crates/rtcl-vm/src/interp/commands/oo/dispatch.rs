@@ -41,7 +41,7 @@ pub(super) fn exec_chain_entry(
             "variable" => {
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
                 let ns_str = object_ns_of(interp, key).to_string();
-                let ns_id = interp.syms.intern(&ns_str);
+                let ns_id = interp.syms.borrow_mut().intern(&ns_str);
                 let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
                 let mut a: Vec<Value> = vec![Value::from_str("variable")];
                 a.extend_from_slice(call_args);
@@ -57,7 +57,7 @@ pub(super) fn exec_chain_entry(
             "eval" => {
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
                 let ns_str = object_ns_of(interp, key).to_string();
-                let ns_id = interp.syms.intern(&ns_str);
+                let ns_id = interp.syms.borrow_mut().intern(&ns_str);
                 let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
                 let script = call_args
                     .iter()
@@ -292,7 +292,7 @@ pub(super) fn memoised_proc_def(
                             .map(|i| i as u32)
                     });
                     crate::interp::MethodVarSpec {
-                        name: Rc::from(v.as_str()),
+                        name: interp.syms.borrow_mut().intern(v.as_str()),
                         slot,
                         has_colons: v.contains(':'),
                     }
@@ -327,10 +327,11 @@ pub(super) fn memoised_proc_def(
         var_specs
             .iter()
             .map(|spec| {
+                let spec_name = interp.syms.borrow().get(spec.name).to_string();
                 let (qualified, ns_part) =
-                    crate::interp::commands::namespace::resolve_var_link(interp, ns, &spec.name);
+                    crate::interp::commands::namespace::resolve_var_link(interp, ns, &spec_name);
                 crate::interp::PrelinkEntry {
-                    name: Rc::clone(&spec.name),
+                    name: spec.name,
                     qualified,
                     ns_part,
                     registered: core::cell::Cell::new(false),
@@ -375,7 +376,7 @@ pub(super) fn cache_entry_live(interp: &Interp, c: &OoCallCache, typed_val: &Val
     c.stamp == interp.oo.mutation_ctr
         && c.typed.same_allocation(typed_val)
         && c.method.same_allocation(method_val)
-        && interp.oo.lookup_name(lookup_ns(interp)) == Some(c.ns)
+        && interp.oo.lookup_name(lookup_ns(interp).as_str()) == Some(c.ns)
 }
 
 /// Two-entry probe for the `my` dispatcher's set.
@@ -407,7 +408,7 @@ pub(super) fn cache_entry(
     let ns_id = {
         let ns = lookup_ns(interp);
         // Copy out only if not already interned (lookup avoids mutating).
-        if let Some(id) = interp.oo.lookup_name(ns) {
+        if let Some(id) = interp.oo.lookup_name(ns.as_str()) {
             id
         } else {
             let owned = ns.to_string();
@@ -674,7 +675,7 @@ pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Re
     let ns_id = object_ns_id_of(interp, obj_key);
     if let Some(getter_id) = p.getter {
 // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-        let ns_sym = interp.syms.intern(interp.oo.name_of(ns_id));
+        let ns_sym = interp.syms.borrow_mut().intern(interp.oo.name_of(ns_id));
         let prev = core::mem::replace(&mut interp.current_namespace, ns_sym);
         let r = with_oo_name(interp, getter_id, |interp, getter| {
             eval_property_script(interp, getter, &[])
@@ -693,7 +694,7 @@ pub(super) fn cfg_set(interp: &mut Interp, obj_key: &str, p: &PropertyDef, value
     let ns_id = object_ns_id_of(interp, obj_key);
     if let Some(setter_id) = p.setter {
 // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-        let ns_sym = interp.syms.intern(interp.oo.name_of(ns_id));
+        let ns_sym = interp.syms.borrow_mut().intern(interp.oo.name_of(ns_id));
         let prev = core::mem::replace(&mut interp.current_namespace, ns_sym);
         let r = with_oo_name(interp, setter_id, |interp, setter| {
             eval_property_script(interp, setter, &[value])
@@ -809,7 +810,7 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(interp: &mut Interp, args: &[Va
     };
     let ns = ns.ok_or_else(|| Error::Msg("classvariable: no active method".to_string()))?;
     let prev = interp.current_namespace;
-    interp.current_namespace = interp.syms.intern(&ns);
+    interp.current_namespace = interp.syms.borrow_mut().intern(&ns);
     let r = crate::interp::commands::namespace::cmd_variable(interp, args);
     interp.current_namespace = prev;
     r
@@ -849,7 +850,7 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
     // stack to add: a guard on the innermost frame rejected every
     // qualified use, and with it `tailcall my …`, whose command runs once
     // the method's frame is gone but is looked up in the frame's namespace.
-    let cmd_key = qualify(lookup_ns(interp), typed);
+    let cmd_key = qualify(lookup_ns(interp).as_str(), typed);
     let key: String = if let Some(k) = interp.oo.my_commands.get(&cmd_key) {
         k.clone()
     } else if let Some(k) = interp.oo.resolve_virtual_my_owner(&cmd_key) {
@@ -889,7 +890,7 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
             );
         }
     }
-    let cmd_key = qualify(lookup_ns(interp), typed);
+    let cmd_key = qualify(lookup_ns(interp).as_str(), typed);
     let owner = interp
         .oo
         .resolve_virtual_myclass_owner(&cmd_key)

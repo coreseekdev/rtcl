@@ -24,8 +24,8 @@ pub(crate) fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
     if has(interp, name) {
         return Some(name.to_string());
     }
-    if interp.syms.get(interp.current_namespace) != "::" && !name.starts_with("::") {
-        let qualified = super::namespace::qualify(&interp.syms.get(interp.current_namespace), name);
+    if interp.syms.borrow().get(interp.current_namespace) != "::" && !name.starts_with("::") {
+        let qualified = super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), name);
         if has(interp, &qualified) {
             return Some(qualified);
         }
@@ -687,7 +687,7 @@ fn resolve_info_pattern(interp: &Interp, pat: &str) -> Option<(String, Option<St
     let mut ns = if pat.starts_with("::") {
         "::".to_string()
     } else {
-        interp.syms.get(interp.current_namespace).to_string()
+        interp.syms.borrow().get(interp.current_namespace).to_string()
     };
     let mut rest = pat.trim_start_matches(':');
     loop {
@@ -744,7 +744,7 @@ fn list_commands_in(
     merge_globals: bool,
 ) -> Result<Value> {
     let (eff, simple, specific) = match pattern {
-        None => (interp.syms.get(interp.current_namespace).to_string(), None, false),
+        None => (interp.syms.borrow().get(interp.current_namespace).to_string(), None, false),
         Some(p) => match resolve_info_pattern(interp, p) {
             None => return Ok(Value::from_list(&[])),
             Some(pi) => pi,
@@ -978,9 +978,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // frame, even when a proc called it: the body's tables are
             // listed (see `var_frame_idx`).
             let in_ns = interp.var_frame_idx().is_none()
-                && interp.syms.get(interp.current_namespace) != "::";
+                && interp.syms.borrow().get(interp.current_namespace) != "::";
             let ns_prefix = if in_ns {
-                Some(format!("{}::", &interp.syms.get(interp.current_namespace)[2..]))
+                Some(format!("{}::", &interp.syms.borrow().get(interp.current_namespace)[2..]))
             } else {
                 None
             };
@@ -2257,11 +2257,14 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             && interp.flat_aliases.iter().all(|(k, _)| k != array_name)
             && interp.ns_transient.iter().all(|(k, _)| k != array_name)
         {
+            let array_sym = interp.syms.borrow().lookup(array_name);
             let slot = if let Some(frame) = interp.var_frame_mut() {
                 // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快径两跳；
                 // 改格 ⟺ Some——rep 前置拒绝都在改格前；镜像重放 debug
                 // 并跑）。
-                if frame.upvars.is_empty() || !frame.upvars.contains_key(array_name) {
+                if frame.upvars.is_empty()
+                    || !array_sym.is_some_and(|s| frame.upvars.contains_key(&s))
+                {
                     if let Some(host) = frame.vt.get_mut(array_name) {
                         if host.is_array() {
                             let r = host
@@ -2289,7 +2292,7 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     None
                 }
-            } else if interp.syms.get(interp.current_namespace) == "::" {
+            } else if interp.syms.borrow().get(interp.current_namespace) == "::" {
                 // D1 步骤 3：arena 权威子表格（宿主单探测）。
                 let r = {
                     match interp.var_arena.root_mut().get_mut(array_name) {

@@ -40,7 +40,7 @@ use crate::value::Value;
 use rtcl_parser::ByteCode;
 
 use crate::interp::varmap::{FxHashedMap as HashMap, FxHashedSet};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A procedure definition.
@@ -71,10 +71,9 @@ pub(crate) enum UpvarLink {
     /// in `var_link_cache` and handed to the frame's upvar map, slot
     /// `link_keys` and `globals` probes by refcount — a `variable` link
     /// installed on every method call allocated four strings here.
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-    Global(Rc<str>),
+    Global(perf_guard::SymId),
     /// Link to `frames[frame_index].locals[name]`.
-    Frame { frame_index: usize, var_name: String },
+    Frame { frame_index: usize, var_name: perf_guard::SymId },
     /// The link's target was destroyed by a `namespace delete` (or the
     /// containing array was unset) while the alias was live.  Reads keep
     /// working against the alias's seeded local copy; writes error
@@ -91,7 +90,33 @@ pub(crate) enum UpvarLink {
 /// are memoised (`ProcMemo`) and re-inserted on every call, so the key is
 /// a refcount bump rather than a fresh `String`.
 // perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
-pub(crate) type UpvarMap = varmap::FxHashedMap<Rc<str>, UpvarLink>;
+pub(crate) type UpvarMap = varmap::FxHashedMap<perf_guard::SymId, UpvarLink>;
+
+impl CallFrame {
+    /// By-name upvar probe without interning: a never-interned name cannot
+    /// hold a link (links are installed through interned keys), so
+    /// `lookup → get` is exactly equivalent to a string-keyed probe.
+    #[inline]
+    pub(crate) fn upvar_get<'a>(
+        &'a self,
+        syms: &'a std::cell::RefCell<perf_guard::StringArena>,
+        name: &str,
+    ) -> Option<&'a UpvarLink> {
+        let id = syms.borrow().lookup(name)?;
+        self.upvars.get(&id)
+    }
+
+    #[inline]
+    pub(crate) fn upvar_contains(
+        &self,
+        syms: &std::cell::RefCell<perf_guard::StringArena>,
+        name: &str,
+    ) -> bool {
+        syms.borrow()
+            .lookup(name)
+            .is_some_and(|id| self.upvars.contains_key(&id))
+    }
+}
 
 /// One OO-method `variable` prelink: the declared name plus the
 /// once-ness flag of its namespace-set registration (the registering
@@ -99,15 +124,12 @@ pub(crate) type UpvarMap = varmap::FxHashedMap<Rc<str>, UpvarLink>;
 /// re-created namespace implies a retired chain memo).
 #[derive(Debug)]
 pub(crate) struct PrelinkEntry {
-// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
-    pub(crate) name: Rc<str>,
+    pub(crate) name: perf_guard::SymId,
     /// `resolve_var_link`'s deterministic result — pure string math
     /// memoised by that call; precomputed with the prelink list so the
     /// per-call install skips the probe entirely.
-// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
-    pub(crate) qualified: Rc<str>,
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) ns_part: Rc<str>,
+    pub(crate) qualified: perf_guard::SymId,
+    pub(crate) ns_part: perf_guard::SymId,
     pub(crate) registered: core::cell::Cell<bool>,
     /// The frame slot holding `name` in the linked body's compiled locals
     /// (precomputed with the list; the installing frame IS that body's, so
@@ -121,8 +143,7 @@ pub(crate) struct PrelinkEntry {
 /// all instances of the class (zero per-instance memory).
 #[derive(Debug)]
 pub(crate) struct MethodVarSpec {
-// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
-    pub(crate) name: Rc<str>,
+    pub(crate) name: perf_guard::SymId,
     pub(crate) slot: Option<u32>,
     pub(crate) has_colons: bool,
 }
@@ -719,7 +740,7 @@ pub struct Interp {
     /// caches (wasm32 is a target).
 // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
 // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
-    pub(crate) var_link_cache: VarMap<VarMap<(Rc<str>, Rc<str>)>>,
+    pub(crate) var_link_cache: VarMap<VarMap<(perf_guard::SymId, perf_guard::SymId)>>,
     /// Command-table generation: bumped at every command-table mutation.
     pub(crate) cmd_generation: u64,
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
@@ -870,7 +891,7 @@ pub struct Interp {
     pub(crate) host_instance_id: u64,
     /// Interpreter-owned zero-leak symbol arena (`perf_guard::StringArena`):
     /// single contiguous UTF-8 buffer addressed by 4-byte `SymId`, freed on `Drop`.
-    pub(crate) syms: perf_guard::StringArena,
+    pub(crate) syms: std::cell::RefCell<perf_guard::StringArena>,
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
 // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
@@ -1485,7 +1506,7 @@ impl Interp {
             interp_path_names: HashMap::default(),
             // No instance: a value no host hands out.
             host_instance_id: u64::MAX,
-            syms,
+            syms: std::cell::RefCell::new(syms),
             ns_root: root_ns_init,
             namespaces: {
                 let mut ns = varmap::FxHashedMap::default();
@@ -1850,13 +1871,14 @@ impl Interp {
     /// Intern a symbol into the interpreter's contiguous `StringArena` (4B `SymId`, freed on Drop).
     #[inline]
     pub(crate) fn sym_intern(&mut self, s: &str) -> perf_guard::SymId {
-        self.syms.intern(s)
+        self.syms.borrow_mut().intern(s)
     }
 
-    /// Resolve a `SymId` to its UTF-8 string slice in O(1).
+    /// Resolve a `SymId` to an owned UTF-8 string in O(1) (plus one allocation).
+    /// `RefCell` guard cannot outlive the method — callers receive owned data.
     #[inline]
-    pub(crate) fn sym_str(&self, id: perf_guard::SymId) -> &str {
-        self.syms.get(id)
+    pub(crate) fn sym_str(&self, id: perf_guard::SymId) -> String {
+        self.syms.borrow().get(id).to_string()
     }
 
     /// Pass the string for `id` alongside `&mut self` without heap allocation
@@ -1867,18 +1889,8 @@ impl Interp {
         id: perf_guard::SymId,
         f: impl FnOnce(&mut Self, &str) -> R,
     ) -> R {
-        let s = self.syms.get(id);
-        let len = s.len();
-        if len <= 64 {
-            let mut buf = [0u8; 64];
-            buf[..len].copy_from_slice(s.as_bytes());
-            // SAFETY: `self.syms.get(id)` is guaranteed valid UTF-8.
-            let copied = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
-            f(self, copied)
-        } else {
-            let owned = s.to_string();
-            f(self, &owned)
-        }
+        let s = self.syms.borrow().get(id).to_string();
+        f(self, &s)
     }
 
     /// 同上：行号直设（exit_frame 前置读取的口径）。
@@ -2235,11 +2247,11 @@ impl Interp {
     /// in the current namespace, if one was cached under the live
     /// command-table generation.  Two Fx hashes, zero allocations.
     pub(crate) fn cmd_cache_get(&self, name: &str) -> Option<ResolvedCmd> {
-        if self.syms.get(self.current_namespace) == "::" {
+        if self.syms.borrow().get(self.current_namespace) == "::" {
             let cached = self.cmd_cache_root.get(name)?;
             return (cached.gen == self.cmd_generation).then(|| cached.target.clone());
         }
-        let inner = self.cmd_cache.get(self.syms.get(self.current_namespace))?;
+        let inner = self.cmd_cache.get(self.syms.borrow().get(self.current_namespace))?;
         let cached = inner.get(name)?;
         (cached.gen == self.cmd_generation).then(|| cached.target.clone())
     }
@@ -2255,13 +2267,13 @@ impl Interp {
             self.cmd_cache_len = 0;
         }
         let entry = CachedCmd { gen: self.cmd_generation, target };
-        if self.syms.get(self.current_namespace) == "::" {
+        if self.syms.borrow().get(self.current_namespace) == "::" {
             if self.cmd_cache_root.insert(name.to_string(), entry).is_none() {
                 self.cmd_cache_len += 1;
             }
             return;
         }
-        match self.cmd_cache.get_mut(self.syms.get(self.current_namespace)) {
+        match self.cmd_cache.get_mut(self.syms.borrow().get(self.current_namespace)) {
             Some(inner) => {
                 if inner.insert(name.to_string(), entry).is_none() {
                     self.cmd_cache_len += 1;
@@ -2271,7 +2283,7 @@ impl Interp {
                 let mut inner: VarMap<CachedCmd> = VarMap::default();
                 inner.insert(name.to_string(), entry);
                 self.cmd_cache
-                    .insert(self.syms.get(self.current_namespace).to_string(), inner);
+                    .insert(self.syms.borrow().get(self.current_namespace).to_string(), inner);
                 self.cmd_cache_len += 1;
             }
         }

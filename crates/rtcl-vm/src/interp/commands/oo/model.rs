@@ -829,14 +829,14 @@ pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
     let cand = if old_name.starts_with("::") {
         normalise(old_name)
     } else if old_name.contains("::") {
-        let q = qualify(&interp.syms.get(interp.current_namespace), old_name);
+        let q = qualify(&interp.syms.borrow().get(interp.current_namespace), old_name);
         if interp.oo.resolve_virtual_my_owner(&q).is_some() {
             q
         } else {
             format!("::{}", old_name)
         }
     } else if old_name == "my" {
-        qualify(&interp.syms.get(interp.current_namespace), "my")
+        qualify(&interp.syms.borrow().get(interp.current_namespace), "my")
     } else {
         return;
     };

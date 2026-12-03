@@ -454,10 +454,23 @@
   `--import-memory` + 五函数数值 C ABI（MODULARIZATION §3.1 模式），
   dynmod 分派走共享内存 (ptr,len) 直传免 JS 串中转；涉及侧模块
   工具链重建。
-- [ ] **stdlib 构建期 AOT（可选，低；范围随方案 C 再评估）**：towasm
-  --unit module 产物 include_bytes!（指纹绑定 + pinned 槽协议直接复
-  用）；收益=省每次启动 ~1.5ms 运行期编译（主体为宿主侧编译，guest
-  发射仅一小部分；宿主侧 module 缓存按字节哈希可另行叠加）。
+- [ ] **stdlib 构建期 AOT（实测后暂缓，2026-12-04 数据驱动）**：
+  release 实测（中位数 30 次口径）：jitsh（stdlib snapshot + wasmi
+  引擎全链）5.0ms vs rtcl-cli（纯解释）1.6ms——**全链差值 3.4ms**，
+  其中 AOT 可消除部分（guest 发射 + 宿主编译）≈1-2ms，剩余为
+  wasmi 引擎 init（AOT 不消除）。wasm 轨同量级（宿主 V8 编译占主
+  体）。工程代价：嵌入 manifest 需序列化 fails 表/l2 常量索引/
+  features（绑定必需——SessionTemplate/tpl.fails 从运行期 ByteCode
+  免 lowering 构建不可行）+ 构建/运行指纹同步（rtcl-wasm build.rs
+  需 rtcl-vm/rtcl-jit 为 build-deps 原生跑 emission）。收益/代价比
+  不成立，暂缓；若未来启动预算收紧再按上述配方实施。
+- [ ] **大项3 侧模块共享线性内存（外部依赖，暂缓）**：spencermod
+  改 --import-memory + 五函数数值 C ABI、dynmod 走 (ptr,len) 直传
+  免 JS 串中转——**spencermod.wasm 为外部工具链预构建产物**（本仓
+  仅存 www/ 预构建二进制 + 装载胶水；HANDOFF §10tredecimus），重
+  建需外部 Spencer 工具链 + 共享内存堆基协调（guest allocator 与
+  侧模块 heap 同内存不冲突——侧模块需固定偏移或宿主预增长）。
+  外部工具链就绪后按 MODULARIZATION §3.1 模式实施。
 - [x] **wasm data 段盘点（2026-12-03 完成）**：剥注释实测已省
   38KB（74KB→36KB，master build.rs 生效中），剩余 36KB 为不可约
   代码文本；data[0] 其余为其他静态串（命令帮助/错误文本），无可

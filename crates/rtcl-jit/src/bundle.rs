@@ -257,20 +257,14 @@ pub fn compile_bundle(
 
     // 3b. 直连边检测（自递归 + 跨成员，bundle 布局期静态判定）：站点
     //     首词按名匹配本 bundle 成员（与运行期 dispatch 按名解析同判
-    //     据）。跨成员直连前置：统一常量池（RemapOff）+ 共享
-    //     SessionTemplate——名字柄/站点/info 跨成员一致后，会话单栈
-    //     （with_top）解析在被直连进入的成员体内同样正确。安全门：
-    //     - RTCL_JIT_NO_CROSS_DIRECT=1 关跨边（自边保留）；
-    //     - 调用方/被调方均无 foreach（bind 的循环变量名字写依赖
-    //       interp 帧；直连无帧单元写不到自己的帧）；
-    //     - 调用方无 EvalScript、无上下文改写站点（namespace/eval/
-    //       uplevel/interp 首词）——裸名匹配的解析语境一致性；
-    //     - 跨边另需全体成员同源（合并站点表切片同一 source）且同
-    //       命名空间；仅自边且源不一致 → 退回遗留编码（成员 id 作
-    //       cur_proc，行为与直连落地版一致，无帧词）。
-    //     任何直连边 + 门全过 → 统一表 Some：成员发射带 RemapOff，
-    //     宿主按 `WasmBundle.unified` 构建共享模板。
-    // 零成员 bundle（纯顶层 App）：无直连边可检，直接走原表路径。
+    //     据）。C2c：帧协议（每成员独立 tpl + 站点文本调用词）落地后
+    //     **统一池退役**——无 BundleUnified/RemapOff/词柄入池；直连
+    //     帧按自身 ctx 解析，名字柄/站点/info 天然成员本地。
+    //     残留安全门：RTCL_JIT_NO_CROSS_DIRECT=1 关跨边；双端无
+    //     foreach（bind 的循环变量帧路由待 C2c2）；调用方无 EvalScript、
+    //     无上下文改写站点（namespace/eval/uplevel/interp 首词）；同
+    //     ns（裸名/短名解析语境一致性；跨源已不必——站点表按成员自
+    //     身，同源门删除）。
     let cross_allowed = !lowered_members.is_empty()
         && !crate::env_enabled("RTCL_JIT_NO_CROSS_DIRECT");
     let name_keys: Vec<(String, String)> = lowered_members
@@ -281,23 +275,15 @@ pub fn compile_bundle(
             (bare, short)
         })
         .collect();
-    let ns_of = |bare: &str| -> String {
-        match bare.rfind("::") {
-            Some(p) => bare[..p].to_string(),
-            None => String::new(),
-        }
-    };
     let same_ns = name_keys
         .iter()
-        .all(|(b, _)| ns_of(b) == ns_of(&name_keys[0].0));
-    let dead_source: Rc<str> = Rc::from("");
-    let base_src: &Rc<str> = match lowered_members.first() {
-        Some((_, u, _, _, _)) => &u.source,
-        None => &dead_source,
-    };
-    let same_source = lowered_members
-        .iter()
-        .all(|(_, u, _, _, _)| Rc::ptr_eq(&u.source, base_src) || *u.source == **base_src);
+        .all(|(b, _)| {
+            let ns = |x: &str| match x.rfind("::") {
+                Some(p) => x[..p].to_string(),
+                None => String::new(),
+            };
+            ns(b) == ns(&name_keys[0].0)
+        });
     let l3_has = |l3: &L3, pred: &dyn Fn(&L3) -> bool| -> bool {
         let mut hit = false;
         assemble::walk(l3, &mut |n| {
@@ -307,18 +293,17 @@ pub fn compile_bundle(
         });
         hit
     };
-    let has_foreach = |l3: &L3| -> bool {
-        l3_has(l3, &|n| {
-            matches!(
-                n,
-                L3::Instr(crate::ir::Instr::ForeachStart { .. })
-                    | L3::Instr(crate::ir::Instr::ForeachBind { .. })
-            )
-        })
-    };
     let foreach_free: Vec<bool> = lowered_members
         .iter()
-        .map(|(_, _, _, l3, _)| !has_foreach(l3))
+        .map(|(_, _, _, l3, _)| {
+            !l3_has(l3, &|n| {
+                matches!(
+                    n,
+                    L3::Instr(crate::ir::Instr::ForeachStart { .. })
+                        | L3::Instr(crate::ir::Instr::ForeachBind { .. })
+                )
+            })
+        })
         .collect();
     let has_evalscript = |l3: &L3| -> bool {
         l3_has(l3, &|n| matches!(n, L3::Instr(crate::ir::Instr::EvalScript { .. })))
@@ -334,15 +319,12 @@ pub fn compile_bundle(
             matches!(w, "namespace" | "eval" | "uplevel" | "interp")
         })
     };
-    // fast 资格的目标参数量（跨边静态 argc 匹配 = 目标 np + 1）。
     let np_of: Vec<Option<usize>> = lowered_members
         .iter()
         .map(|(_, u, l2, l3, fk)| if *fk { assemble::fast_nparams(l2, l3, u) } else { None })
         .collect();
 
-    // 边收集：edges[i] = [(site, target_j, word, slot_arg 占位 0)]；
-    // target_j == i 即自边。匹配序：全限定裸名 → 短名（同 ns bundle
-    // 才启用短名——全限定匹配不受 ns 门约束）。
+    // 边收集：edges[i] = [(site, target_j, word, slot_arg=DIRECT_WORD_BASE)]。
     let mut edges: Vec<Vec<(u32, usize, String, i32)>> =
         vec![Vec::new(); lowered_members.len()];
     for (mi, (_, u, _l2, l3, fast_ok)) in lowered_members.iter().enumerate() {
@@ -380,8 +362,6 @@ pub fn compile_bundle(
                     edges[mi].push((*site, tj, word, 0));
                     return;
                 }
-                // 短名匹配：bundle 级 same_ns 已保证全体同 ns（裸名
-                // 解析语境一致）；短名歧义风险与运行期 dispatch 同级。
                 if same_ns {
                     if let Some((tj, _)) = name_keys
                         .iter()
@@ -398,12 +378,8 @@ pub fn compile_bundle(
             }
         });
     }
-    // 门过滤：跨边要求 cross_allowed + 同源 + 同 ns + 双端 foreach
-    // 自由 + 调用方 eval 自由 + 被调 fast（fast_ok 已保证——边只在
-    // fast 调用方收集，目标资格在下面 layout 时复核 np_of）。
     for (mi, es) in edges.iter_mut().enumerate() {
         let caller_ok = cross_allowed
-            && same_source
             && same_ns
             && foreach_free[mi]
             && !has_evalscript(&lowered_members[mi].3)
@@ -414,90 +390,19 @@ pub fn compile_bundle(
             }
             caller_ok && foreach_free[*tj] && np_of[*tj].is_some()
         });
+        // slot_arg = DIRECT_WORD_BASE 常量（cur_proc 出处编码——帧协议
+        // 的调用词已改走站点镜像，cur_proc 数值域分离仍需要）。
+        for e in es.iter_mut() {
+            e.3 = assemble::DIRECT_WORD_BASE;
+        }
     }
     let has_direct = edges.iter().any(|e| !e.is_empty());
-    let unified_on = has_direct && same_source;
+    let unified_on = false; // C2c：统一池退役
+    let _ = (has_direct, unified_on);
 
-    // 统一表构建 + 每成员 RemapOff + 直连词柄追加（实常量段尾）。
-    let mut unified: Option<BundleUnified> = None;
-    let mut remaps: Vec<Option<RemapOff>> = vec![None; lowered_members.len()];
-    if unified_on {
-        let mut consts: Vec<String> = Vec::new();
-        let mut locals: Vec<String> = Vec::new();
-        let mut sites: Vec<SrcSpan> = Vec::new();
-        let mut lines: Vec<u32> = Vec::new();
-        let mut infos: Vec<ForeachInfo> = Vec::new();
-        let mut fails: Vec<FailInfo> = Vec::new();
-        let mut offsets: Vec<RemapOff> = Vec::with_capacity(lowered_members.len());
-        for (mi, (_, u, l2, _l3, _fk)) in lowered_members.iter().enumerate() {
-            let consts_pfx = consts.len() as u32;
-            let locals_pfx = locals.len() as u32;
-            let sites_pfx = sites.len() as u32;
-            let infos_pfx = infos.len() as u32;
-            consts.extend(u.constants().iter().cloned());
-            locals.extend(u.locals().iter().cloned());
-            sites.extend(u.sites.iter().map(|s| s.text));
-            lines.extend(u.sites.iter().map(|s| s.line));
-            for ii in 0..u.foreach_info_len() {
-                if let Some(fi) = u.foreach_info(ii) {
-                    infos.push(fi.clone());
-                }
-            }
-            fails.extend(l2.fails.iter().cloned());
-            offsets.push(RemapOff {
-                consts_len: u.constants().len() as u32,
-                consts_pfx,
-                locals_pfx,
-                total_consts: 0, // 第二遍回填
-                sites_pfx,
-                infos_pfx,
-            });
-            remaps[mi] = Some(offsets[mi]);
-            let _ = mi;
-        }
-        let total_consts = consts.len() as u32;
-        for o in &mut offsets {
-            o.total_consts = total_consts;
-        }
-        for (mi, o) in offsets.iter().enumerate() {
-            remaps[mi] = Some(*o);
-        }
-        // 直连词追加：每条边首词（统一池尾；帧装饰 const_name 词源）。
-        // 统一池共享——词在任何成员会话语境下解析一致（同一份 consts
-        // 表）；wrapper slot 参数 = 词柄 + DIRECT_WORD_BASE（与宿主
-        // 表槽 0..127 数值域分离）。
-        let mut word_idx: rustc_hash::FxHashMap<String, u32> = rustc_hash::FxHashMap::default();
-        for es in edges.iter_mut() {
-            for (_, _, word, handle) in es.iter_mut() {
-                let idx = *word_idx.entry(word.clone()).or_insert_with(|| {
-                    let i = consts.len() as u32;
-                    consts.push(word.clone());
-                    i
-                });
-                *handle = crate::abi::const_handle(idx) as i32 + assemble::DIRECT_WORD_BASE;
-            }
-        }
-        unified = Some(BundleUnified {
-            consts,
-            locals,
-            sites,
-            lines,
-            source: Rc::clone(&lowered_members[0].1.source),
-            infos,
-            fails,
-        });
-    }
-    if !unified_on {
-        // 遗留自边编码：slot 参数 = 成员 id（cur_proc 旧语义；帧词
-        // 不可用——< DIRECT_WORD_BASE 被 proc_exit_frame 忽略）。
-        for (mi, es) in edges.iter_mut().enumerate() {
-            for e in es.iter_mut() {
-                if e.1 == mi {
-                    e.3 = mi as i32;
-                }
-            }
-        }
-    }
+    // 每成员 remap = None（恒等）；无统一表。
+    let remaps: Vec<Option<RemapOff>> = vec![None; lowered_members.len()];
+    let unified: Option<BundleUnified> = None;
 
     // 4. Build TypeSection: standard ABI types (0..25, 24=FRAME_ENTER
     //    25=FRAME_LEAVE) + bundle dispatch types:

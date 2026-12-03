@@ -659,7 +659,8 @@ pub(crate) fn emit_unit_bodies(
             fw.instruction(&Instruction::I32Const(
                 (cfg.mem_base + cache::SCRATCH) as i32,
             ));
-            // word 实参 = WORD_MIRROR 镜像读值（直连臂写调用词；宿主 0）
+            // word 实参 = WORD_MIRROR 镜像读值（直连臂写**站点索引**，
+            // frame_enter 按调用方帧站点表取首词；宿主 -1）
             fw.instruction(&Instruction::I32Const(
                 (cfg.mem_base + cache::WORD_MIRROR) as i32,
             ));
@@ -2181,15 +2182,14 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     // return，跳过即泄漏帧）。入帧失败回落宿主分派。
                     // import 轨（native 驱动）保持 v2 裸 call（同会话
                     // 解析，无帧协议）。
-                    // C2b：调用词写 WORD_MIRROR 镜像（wrapper 的
-                    // frame_enter 读之记入帧记录；裸句柄，无基址编码）。
+                    // C2c：调用**站点索引**写 WORD_MIRROR 镜像
+                    //（wrapper 的 frame_enter 按调用方帧站点表取首词
+                    // 为帧记录调用词——统一池词柄退役）。
                     if e.handler_table {
                         f.instruction(&Instruction::I32Const(
                             (e.mem_base + cache::WORD_MIRROR) as i32,
                         ));
-                        f.instruction(&Instruction::I32Const(
-                            ed.slot_arg - DIRECT_WORD_BASE,
-                        ));
+                        f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
                         f.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
                     }
                     // (word_h+基址, argc, SCRATCH) → call wrapper → [val, rc]

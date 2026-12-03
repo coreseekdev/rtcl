@@ -1069,16 +1069,26 @@ pub fn abi_proc_exit_frame(_slot: i32) {
 ///   2. 推被调帧（jit_frame_ctx_push）；
 ///   3. 被调帧（新栈顶）：tag_value 重挂写回 SCRATCH。
 /// 返回 0 = 入帧成功；非 0 = 失败（发射端回落宿主分派）。
-pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, word_h: i32) -> i32 {
+pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32 {
     // 1) 调用方帧（当时栈顶）：interp 地址、表槽、调用词 + 实参值集。
-    //    - 直连（word_h != 0）：实参 = SCRATCH tagged 词，按调用方帧
-    //      arena 解值（随后被调帧重挂）。
-    //    - 宿主分派（word_h == 0）：SCRATCH 未填——按 ctx 形参名读
+    //    - 直连（site >= 0）：实参 = SCRATCH tagged 词，按调用方帧
+    //      arena 解值（随后被调帧重挂）；调用词 = **站点文本首词**
+    //      （调用方帧自身的站点表——C2c 统一池退役后词不再进常量池）。
+    //    - 宿主分派（site < 0）：SCRATCH 未填——按 ctx 形参名读
     //      interp 帧（call_proc 已绑定实参），替代旧钩子 marshal。
     let packed = with_top(|s| {
         let n = argc.max(0) as usize;
         let mut vals: Vec<Value> = Vec::with_capacity(n);
-        if word_h == 0 {
+        let direct = site >= 0;
+        if direct {
+            #[allow(unsafe_code)]
+            for i in 0..n {
+                let w = unsafe {
+                    core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64)
+                };
+                vals.push(s.value_of(w));
+            }
+        } else {
             vals.push(Value::empty()); // argv[0] 命令名占位
             for i in 0..n.saturating_sub(1) {
                 let name = s.tpl.local_names.get(i).cloned().unwrap_or_default();
@@ -1087,19 +1097,14 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, word_h: i32) -> i
                     Err(_) => Value::empty(),
                 });
             }
-        } else {
-            #[allow(unsafe_code)]
-            for i in 0..n {
-                let w = unsafe {
-                    core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64)
-                };
-                vals.push(s.value_of(w));
-            }
         }
-        let word = if word_h == 0 {
-            None
+        let word = if direct {
+            s.site_text(site as u32)
+                .split_whitespace()
+                .next()
+                .map(|w| w.to_string())
         } else {
-            Some(s.const_name(word_h))
+            None
         };
         (s.interp as usize, s.slot, word, vals)
     });

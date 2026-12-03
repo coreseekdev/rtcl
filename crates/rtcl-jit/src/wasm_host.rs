@@ -1359,13 +1359,13 @@ fn bind_compiled_entry(
     } else {
         Rc::new(Vec::new())
     };
-    let tpl = tpl_override.unwrap_or_else(|| {
-        Rc::new(crate::wasm_abi::SessionTemplate::new(
-            &unfused,
-            Rc::clone(&fails),
-            abi::REFUEL_CHUNK,
-        ))
-    });
+    // C2c：帧协议就位后每成员独立 tpl（直连帧按自身 ctx 解析——统一
+    // 池退役；tpl_override 参数保留占位待删）。
+    let tpl = Rc::new(crate::wasm_abi::SessionTemplate::new(
+        &unfused,
+        Rc::clone(&fails),
+        abi::REFUEL_CHUNK,
+    ));
     // C2b2：fast 槽名表 = locals() 表序（params 先、locals 后 = 槽序）。
     let fast_slot_names: Rc<Vec<String>> = Rc::new(unfused.locals().to_vec());
     let binding = CompiledBinding {

@@ -1,0 +1,1214 @@
+//! TclOO definition machinery: `oo::define`, `oo::objdefine`, `DefWordSpec`
+//! table, slot dispatch, `def_dispatch`, and `property` definitions.
+
+use super::*;
+
+// ── oo::define / oo::objdefine ─────────────────────────────────────────
+
+pub(super) fn run_define_script(
+    interp: &mut Interp,
+    target: DefineTarget,
+    script: &str,
+    tag_kind: &str,
+) -> Result<Value> {
+    let name = match &target {
+        DefineTarget::Class(c) | DefineTarget::Object(c) => c.clone(),
+    };
+    interp.oo.define_stack.push(target);
+    let prev = core::mem::replace(&mut interp.current_namespace, Rc::from("::oo::define"));
+    let r = interp.eval(script);
+    interp.current_namespace = prev;
+    interp.oo.define_stack.pop();
+    if let Err(e) = &r {
+        if interp.err_is_error(e) {
+            // 出口标记词：oo::define 脚本 = "class"、oo::objdefine 脚本
+            // = "object"、类语境的 `self <script>`（对类跑 objdefine 语
+            // 境）= "class object"（oracle s1/s2 实测）。
+            let tag = format!("in definition script for {tag_kind} \"{name}\"");
+            interp.err_exit_frame(&tag);
+        }
+    }
+    r
+}
+
+pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 3 {
+        return Err(Error::wrong_args_with_usage(
+            "oo::define",
+            3,
+            args.len(),
+            "className arg ?arg ...?",
+        ));
+    }
+    let typed = args[1].as_str().to_string();
+    let canonical = match resolve_object_key(interp, &typed) {
+        Some(k) if interp.oo.is_class(k) => k,
+        Some(_) => return Err(does_not_refer!(interp, false, &typed)),
+        None => return Err(does_not_refer!(interp, true, &typed)),
+    };
+    if args.len() == 3 {
+        let script = args[2].as_str().to_string();
+        // definitionnamespace 的 ns 参数按调用方 ns 解析（p18 实测：
+        // `namespace eval ns1 {oo::define C definitionnamespace inner}`
+        // → ::ns1::inner）——进语境前捕获。
+        let caller_id = interp.oo.intern_name(interp.current_namespace.as_ref());
+        let prev_caller =
+            core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
+        let r = run_define_script(interp, DefineTarget::Class(canonical.to_string()), &script, "class");
+        interp.oo.define_caller_ns = prev_caller;
+        r
+    } else {
+        // Multi-word form: the words form a single command evaluated in the
+        // definition context, with no definition-script error frame
+        // (tclsh: `oo::define C error foo` reports only the outer frame).
+        interp.oo.define_stack.push(DefineTarget::Class(canonical.to_string()));
+        let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::define {}", typed));
+        let prev = core::mem::replace(&mut interp.current_namespace, Rc::from("::oo::define"));
+        let caller_id = interp.oo.intern_name(prev.as_ref());
+        let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
+        let r = interp.dispatch_values(&args[2..]);
+        interp.oo.define_caller_ns = prev_caller;
+        interp.current_namespace = prev;
+        interp.oo.define_cmd_prefix = prev_prefix;
+        interp.oo.define_stack.pop();
+        r
+    }
+}
+
+pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 3 {
+        return Err(Error::wrong_args_with_usage(
+            "oo::objdefine",
+            3,
+            args.len(),
+            "objectName arg ?arg ...?",
+        ));
+    }
+    let typed = args[1].as_str().to_string();
+    let canonical = match resolve_object_key(interp, &typed) {
+        Some(k) => k,
+        None => return Err(does_not_refer!(interp, true, &typed)),
+    };
+    if args.len() == 3 {
+        let script = args[2].as_str().to_string();
+        // caller-ns 捕获 — see cmd_oo_define.
+        let caller_id = interp.oo.intern_name(interp.current_namespace.as_ref());
+        let prev_caller =
+            core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
+        let r = run_define_script(interp, DefineTarget::Object(canonical.to_string()), &script, "object");
+        interp.oo.define_caller_ns = prev_caller;
+        r
+    } else {
+        // Multi-word form — see cmd_oo_define.
+        interp.oo.define_stack.push(DefineTarget::Object(canonical.to_string()));
+        let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::objdefine {}", typed));
+        let prev = core::mem::replace(&mut interp.current_namespace, Rc::from("::oo::define"));
+        let caller_id = interp.oo.intern_name(prev.as_ref());
+        let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
+        let r = interp.dispatch_values(&args[2..]);
+        interp.oo.define_caller_ns = prev_caller;
+        interp.current_namespace = prev;
+        interp.oo.define_cmd_prefix = prev_prefix;
+        interp.oo.define_stack.pop();
+        r
+    }
+}
+
+/// `::tcl::oo::def word ?arg...?` — hidden dispatcher behind the
+/// definition-word procs.
+pub(super) extern "Rust" fn cmd_oo_def(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 {
+        return Err(Error::wrong_args_with_usage("::tcl::oo::def", 2, args.len(), "word ?arg ...?"));
+    }
+    let word = args[1].as_str().to_string();
+    match def_dispatch(interp, &word, &args[2..]) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            // tclsh's definition words are core commands: the failing
+            // definition script command is the FIRST logged frame
+            // (`while executing "method ..."`), with no internal
+            // `::tcl::oo::def`/proc-wrapper frames.
+            if interp.err_is_error(&e) {
+                interp.err_info = None;
+                interp.err_calls.clear();
+                interp.err_inner = None;
+                interp.err_fresh = false;
+                interp.err_from_subst = false;
+                // The wrapper command (`::tcl::oo::def ...`) must not log
+                // its own frame either; the definition-script harness
+                // outside logs the real `method/constructor ...` command.
+                interp.err_skip_log = true;
+            }
+            Err(e)
+        }
+    }
+}
+
+// ── the ::oo::define / ::oo::objdefine word commands ───────────────────
+
+/// The context error tclsh prints for every definition word / slot command
+/// invoked outside `oo::define`/`oo::objdefine`.
+pub(super) const DEF_CONTEXT_ERR: &str = "this command may only be called from within the context of an ::oo::define or ::oo::objdefine command";
+
+/// `::oo::define::<word>` / `::oo::objdefine::<word>` — the definition
+/// words as native commands (tclsh's `info procs ::oo::define::*` is
+/// empty).  Inside a definition context the word defers to the def
+/// machinery; outside it, non-slot words check arity first (tclsh:
+/// `::oo::define::constructor x` → wrong # args naming the invoked
+/// command) and then raise the context error; slot words raise the
+/// context error immediately.
+pub(super) extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let key = args[0].as_str();
+    let word = interp
+        .oo
+        .slot_words
+        .get(key)
+        .map(|w| w.to_string())
+        .unwrap_or_else(|| key.rsplit("::").next().unwrap_or(key).to_string());
+    if interp.oo.define_stack.is_empty() {
+        // P-D：语境外按谱判元数——`context_first` 词（constructor/
+        // destructor）语境检查先于元数（一律语境错误）；其余列名词元数
+        // 合格才落语境错误；未列名词直接语境错误。语境错误带
+        // `TCL OO MONKEY_BUSINESS`（tclsh 实测）。
+        let n = args.len() - 1;
+        if let Some(spec) = def_word_spec(&word) {
+            if !spec.context_first && spec.arity_bad(n) {
+                return Err(Error::wrong_args_with_usage(
+                    key, spec.min + 1, args.len(), spec.usage,
+                ));
+            }
+        }
+        crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+        return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
+    }
+    run_def_word(interp, &word, &args[1..])
+}
+
+/// The slot objects (`::oo::define::variable` etc — instances of
+/// `::oo::Slot`).  Inside a definition context the slot defers to the def
+/// machinery; outside it a **no-arg** call on the defaultOp=NULL slots
+/// （filter/variable + 4 个 property slot）走 unknown → --default-
+/// operation → `my -append`（0 值即返回，Slot_Append 的 skip==objc 短路
+/// ——oracle p12：`::oo::define::variable` → {}；dw5）；其余（-set
+/// 默认的 mixin/superclass、任何带参调用）→ 语境错误。
+pub(super) extern "Rust" fn cmd_oo_slot(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let key = args[0].as_str();
+    if interp.oo.define_stack.is_empty() {
+        let word = interp.oo.slot_words.get(key).map(|w| w.as_str());
+        // 默认操作为 -append（即 defaultOp=NULL 的槽）：filter/variable
+        // 两个词 + 4 个 property slot。mixin/superclass 的默认是 -set
+        // （带语境要求）。
+        let outside_get = args.len() == 1
+            && (matches!(word, Some("filter") | Some("variable"))
+                || key.starts_with("::oo::configuresupport::"));
+        if outside_get {
+            return Ok(Value::empty());
+        }
+        return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
+    }
+    let word = interp
+        .oo
+        .slot_words
+        .get(key)
+        .map(|w| w.to_string())
+        .unwrap_or_else(|| key.rsplit("::").next().unwrap_or(key).to_string());
+    run_def_word(interp, &word, &args[1..])
+}
+
+/// def_dispatch 的调用外壳。错误面三修②：多词形（`oo::define C mixin
+/// …`，define_cmd_prefix 在场）的 oracle 帧形是**单一外层帧**
+/// `while executing "oo::define C <word> …"`——直抛的槽错误（mixin/
+/// superclass/deletemethod/… 的查找失败、self-mix、constructor 元数）
+/// 在 rtcl 本就不落内层帧，外层语句帧即 oracle 形（旧代码在此的
+/// ::tcl::oo::def 漏斗式抑制/清除恰好把外层帧吞掉，已撤）。带子语境
+/// 求值的词（private <script>、self <script>）的内层帧 + 子语境出口
+/// 标记照 oracle 保留——清除会连它们一起抹掉（pw1/s1 实测）。
+pub(super) fn run_def_word(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value> {
+    def_dispatch(interp, word, rest)
+}
+
+/// `::oo::UnknownDefinition` — tclsh's unknown-method machinery hook.
+/// Direct calls: 0 args → `bad call of unknown handler`; anything else →
+/// the define-context error (oracle ud/ud2).
+pub(super) extern "Rust" fn cmd_oo_unknown_definition(interp: &mut Interp, _args: &[Value]) -> Result<Value> {
+    let _ = interp;
+    Err(Error::Msg(
+        if _args.len() <= 1 {
+            "bad call of unknown handler".to_string()
+        } else {
+            DEF_CONTEXT_ERR.to_string()
+        },
+    ))
+}
+
+
+// ── definition words ───────────────────────────────────────────────────
+
+pub(super) fn parse_param_list(interp: &mut Interp, text: &str) -> Result<Vec<(String, Option<String>)>> {
+    let items = Value::from_str(text).as_list().unwrap_or_else(|| vec![Value::from_str(text)]);
+    let mut specs: Vec<(String, Option<String>)> = Vec::new();
+    let mut formal_error = |interp: &mut Interp, msg: String| -> Result<()> {
+        crate::interp::commands::list::set_error_code(interp, "TCL OPERATION PROC FORMALARGUMENTFORMAT");
+        Err(Error::Msg(msg))
+    };
+    for item in items {
+        let parts = item.as_list().unwrap_or_else(|| vec![item.clone()]);
+        // tclProc.c definition-time validation order: too many fields →
+        // empty name → scan the name for an array element (`(` before a
+        // trailing `)`) or `::`.
+        if parts.len() > 2 {
+            formal_error(
+                interp,
+                format!(
+                    "too many fields in argument specifier \"{}\"",
+                    item.as_str()
+                ),
+            )?;
+        }
+        if parts.is_empty() || parts[0].as_str().is_empty() {
+            formal_error(interp, "argument with no name".to_string())?;
+        }
+        let name = parts[0].as_str();
+        let bytes = name.as_bytes();
+        let last = bytes.len().saturating_sub(1);
+        let mut i = 0;
+        while i < last {
+            if bytes[i] == b'(' {
+                if bytes[last] == b')' {
+                    formal_error(
+                        interp,
+                        format!("formal parameter \"{}\" is an array element", name),
+                    )?;
+                }
+            } else if bytes[i] == b':' && bytes.get(i + 1) == Some(&b':') {
+                formal_error(
+                    interp,
+                    format!("formal parameter \"{}\" is not a simple name", name),
+                )?;
+            }
+            i += 1;
+        }
+        if parts.len() == 2 {
+            specs.push((parts[0].as_str().to_string(), Some(parts[1].as_str().to_string())));
+        } else {
+            specs.push((parts[0].as_str().to_string(), None));
+        }
+    }
+    Ok(specs)
+}
+
+/// `Tcl_GetIndexFromObj`: exact match first, then a unique prefix;
+/// ambiguous or unknown words raise tclsh's `export flag` message with
+/// `TCL LOOKUP INDEX {export flag} <word>`.
+pub(super) fn parse_export_flag(interp: &mut Interp, word: &str) -> Result<bool> {
+    const MODES: [&str; 3] = ["-export", "-private", "-unexport"];
+    if let Some(m) = MODES.iter().find(|m| **m == word) {
+        return Ok(*m == "-export");
+    }
+    let hits: Vec<&str> = MODES.iter().filter(|m| m.starts_with(word)).copied().collect();
+    if hits.len() == 1 {
+        return Ok(hits[0] == "-export");
+    }
+    let kind = if hits.is_empty() { "bad" } else { "ambiguous" };
+    crate::interp::commands::list::set_error_code(
+        interp,
+        &format!(
+            "TCL LOOKUP INDEX {{export flag}} {}",
+            crate::value::tcl_quote(word)
+        ),
+    );
+    Err(Error::Msg(format!(
+        "{} export flag \"{}\": must be -export, -private, or -unexport",
+        kind, word
+    )))
+}
+
+pub(super) fn name_exports(name: &str) -> bool {
+    matches!(name.as_bytes().first(), Some(c) if c.is_ascii_lowercase())
+}
+
+/// Record an `export`/`unexport` mention of a name with no own method
+/// (the target's mentioned bookkeeping list).
+pub(super) fn record_mention(interp: &mut Interp, target: &DefineTarget, name: &str) {
+    let own = take_method_place(interp, target, name);
+    if own {
+        return;
+    }
+    match target {
+        DefineTarget::Class(c) => {
+            if let Some(cl) = interp.oo.class_of_mut(c) {
+                if !cl.mentioned.iter().any(|m| m == name) {
+                    cl.mentioned.push(name.to_string());
+                }
+            }
+        }
+        DefineTarget::Object(o) => {
+            if let Some(ob) = interp.oo.objects.get_mut(o.as_str()) {
+                let m = &mut ob.extra_mut().mentioned;
+                if !m.iter().any(|x| x == name) {
+                    m.push(name.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// Consume a mention (deletemethod/renamemethod on a name that only
+/// export/unexport bookkept).  true ⇒ name was mentioned.
+pub(super) fn take_mention(interp: &mut Interp, target: &DefineTarget, name: &str) -> bool {
+    match target {
+        DefineTarget::Class(c) => {
+            if let Some(cl) = interp.oo.class_of_mut(c) {
+                if let Some(p) = cl.mentioned.iter().position(|m| m == name) {
+                    cl.mentioned.remove(p);
+                    return true;
+                }
+            }
+        }
+        DefineTarget::Object(o) => {
+            if let Some(ob) = interp.oo.objects.get_mut(o.as_str()) {
+                if let Some(ex) = ob.extra.as_deref_mut() {
+                    if let Some(p) = ex.mentioned.iter().position(|m| m == name) {
+                        ex.mentioned.remove(p);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Own-method existence probe (no take).
+pub(super) fn take_method_place(interp: &mut Interp, target: &DefineTarget, name: &str) -> bool {
+    match target {
+        DefineTarget::Class(c) => interp
+            .oo
+            .objects
+            .get(c)
+            .map(|o| {
+                o.as_class().is_some_and(|cl| cl.methods.iter().any(|(n, _)| n == name))
+                    || o.methods().iter().any(|(n, _)| n == name)
+            })
+            .unwrap_or(false),
+        DefineTarget::Object(o) => interp
+            .oo
+            .objects
+            .get(o.as_str())
+            .map(|ob| ob.methods().iter().any(|(n, _)| n == name))
+            .unwrap_or(false),
+    }
+}
+
+/// 定义词的元数/语境谱（P-D）：`method`/`forward`/`export` 在语境外先查
+/// 定义词的元数/语境/目标先序谱（P-D）：
+/// - `context_first == false`（method/forward/export/unexport/deletemethod/
+///   renamemethod）：语境外先查元数、元数合格才落语境错误；
+/// - `context_first == true`（constructor/destructor/superclass/
+///   definitionnamespace/self/private/mixin/variable/filter）：语境外一律先报语境错误；
+/// - `class_only == true`：仅允许类目标，对象目标先于元数报 `invalid command name`；
+/// - `root_guard_first == true`（definitionnamespace）：语境内根类锁检查先于元数；
+/// - `obj_max`（self）：对象目标收紧最大元数（仅允许无参）。
+/// 「语境直调」与「def_dispatch」两处共用此表，不再各写一份 arity/target 分支。
+#[derive(Clone, Copy)]
+pub(super) struct DefWordSpec {
+    min: usize,
+    max: Option<usize>,
+    usage: &'static str,
+    context_first: bool,
+    class_only: bool,
+    root_guard_first: bool,
+    obj_max: Option<usize>,
+}
+
+impl DefWordSpec {
+    const fn simple(min: usize, max: Option<usize>, usage: &'static str, context_first: bool) -> Self {
+        Self {
+            min,
+            max,
+            usage,
+            context_first,
+            class_only: false,
+            root_guard_first: false,
+            obj_max: None,
+        }
+    }
+
+    #[inline]
+    fn arity_bad(&self, n: usize) -> bool {
+        n < self.min || self.max.map_or(false, |m| n > m)
+    }
+
+    #[inline]
+    fn arity_bad_for_target(&self, n: usize, is_obj: bool) -> bool {
+        let max = if is_obj { self.obj_max.or(self.max) } else { self.max };
+        n < self.min || max.map_or(false, |m| n > m)
+    }
+}
+
+pub(super) fn def_word_spec(word: &str) -> Option<DefWordSpec> {
+    Some(match word {
+        "method" => DefWordSpec::simple(3, Some(4), "name ?option? args body", false),
+        "forward" => DefWordSpec::simple(2, None, "name cmdName ?arg ...?", false),
+        "export" => DefWordSpec::simple(1, None, "name ?name ...?", false),
+        "unexport" => DefWordSpec::simple(1, None, "name ?name ...?", false),
+        "deletemethod" => DefWordSpec::simple(1, None, "name ?name ...?", false),
+        "renamemethod" => DefWordSpec::simple(2, Some(2), "oldName newName", false),
+        "constructor" => DefWordSpec {
+            class_only: true,
+            ..DefWordSpec::simple(2, Some(2), "arguments body", true)
+        },
+        "destructor" => DefWordSpec {
+            class_only: true,
+            ..DefWordSpec::simple(1, Some(1), "body", true)
+        },
+        "superclass" => DefWordSpec {
+            class_only: true,
+            ..DefWordSpec::simple(0, None, "?className ...?", true)
+        },
+        "definitionnamespace" => DefWordSpec {
+            class_only: true,
+            root_guard_first: true,
+            ..DefWordSpec::simple(1, Some(2), "?kind? namespace", true)
+        },
+        "self" => DefWordSpec {
+            obj_max: Some(0),
+            ..DefWordSpec::simple(0, None, "", true)
+        },
+        "private" | "mixin" | "variable" | "filter" => DefWordSpec::simple(0, None, "", true),
+        _ => return None,
+    })
+}
+
+/// Apply a definition word to the open definition target.
+pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value> {
+    let target = match interp.oo.define_stack.last() {
+        Some(t) => t.clone(),
+        None => return Err(Error::invalid_command(word)),
+    };
+    // Multi-word form: tclsh's arity messages name the outer definition
+    // command (`oo::define C method name args body`); inside a definition
+    // script the bare word is named instead.
+    let cmd_name = match &interp.oo.define_cmd_prefix {
+        Some(prefix) => format!("{} {}", prefix, word),
+        None => word.to_string(),
+    };
+    // P-D：目标限制、根类保护与元数判定统一在入口按谱执行。
+    if let Some(spec) = def_word_spec(word) {
+        let is_obj = matches!(target, DefineTarget::Object(_));
+        if spec.class_only && is_obj {
+            return Err(Error::invalid_command(word));
+        }
+        if spec.root_guard_first
+            && matches!(def_target_name(&target).as_str(), "::oo::object" | "::oo::class")
+        {
+            crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+            return Err(Error::Msg(
+                "may not modify the definition namespace of the root classes".to_string(),
+            ));
+        }
+        if spec.arity_bad_for_target(rest.len(), is_obj) {
+            return Err(Error::wrong_args_with_usage(
+                &cmd_name,
+                spec.min + 1,
+                rest.len() + 1,
+                spec.usage,
+            ));
+        }
+    }
+    match word {
+        "method" => {
+            let name = rest[0].as_str().to_string();
+            let exported = if rest.len() == 4 {
+                parse_export_flag(interp, rest[1].as_str())?
+            } else {
+                // TIP500：`private` 语境内的 method 定义强制不导出。
+                !interp.oo.define_private && name_exports(&name)
+            };
+            let arg_idx = rest.len() - 2;
+            let params = parse_param_list(interp, rest[arg_idx].as_str())?;
+            let def = MethodDef {
+                params: params.into(),
+                body: interp.oo.intern_name(rest[arg_idx + 1].as_str()),
+                exported,
+                kind: MethodKind::Tcl,
+                proc_memo: fresh_memo(), head_cache: RefCell::new(None),
+            };
+            set_method(interp, &target, &name, def)
+        }
+        "forward" => {
+            let name = rest[0].as_str().to_string();
+            // TIP500：private 语境内的 forward 定义同样强制不导出。
+            let exported = !interp.oo.define_private && name_exports(&name);
+            let def = MethodDef {
+                params: Vec::new().into(),
+                body: interp.oo.intern_name(""),
+                exported,
+                kind: MethodKind::Forward {
+                    cmd: rest[1].as_str().to_string(),
+                    prefix: rest[2..].iter().map(|v| v.as_str().to_string()).collect(),
+                },
+                proc_memo: fresh_memo(), head_cache: RefCell::new(None),
+            };
+            set_method(interp, &target, &name, def)
+        }
+        "mixin" => {
+            let mut mixins: Vec<String> = Vec::new();
+            for arg in rest {
+                let typed = arg.as_str();
+                let canonical = match resolve_object_key(interp, typed) {
+                    Some(k) => k,
+                    None => return Err(does_not_refer!(interp, true, typed)),
+                };
+                if !interp.oo.is_class(canonical) {
+                    if canonical == def_target_name(&target) {
+                        return Err(Error::Msg("may not mix a class into itself".to_string()));
+                    }
+                    crate::interp::commands::list::set_error_code(
+                        interp,
+                        &format!("TCL LOOKUP CLASS {}", typed),
+                    );
+                    return Err(Error::Msg("may only mix in classes".to_string()));
+                }
+                if canonical == def_target_name(&target) {
+                    return Err(Error::Msg("may not mix a class into itself".to_string()));
+                }
+                mixins.push(canonical.to_string());
+            }
+            // D-41⑦：间接环（M mixin A、A 的 superclass 是 M）在定义时
+            // 即报——沿 mixin+superclass 边从新 mixin 名单出发，回到
+            // 目标类即环（linearize 的深度 64 截断不再静默吞）。
+            if let DefineTarget::Class(cname) = &target {
+                // seen 不预置目标——目标由 c == cname 判定（预置会把
+                // 回边挡掉，环永远查不出来）。
+                let mut seen: Vec<String> = Vec::new();
+                let mut frontier = mixins.clone();
+                let mut cyc = false;
+                let mut depth = 0;
+                while !frontier.is_empty() && depth < 64 {
+                    depth += 1;
+                    let mut next: Vec<String> = Vec::new();
+                    for c in &frontier {
+                        if c == cname {
+                            cyc = true;
+                            break;
+                        }
+                        if let Some(cls) = interp.oo.class_of(c) {
+                            for m in cls.mixins.iter().chain(cls.superclasses.iter()) {
+                                if !seen.contains(m) {
+                                    seen.push(m.clone());
+                                    next.push(m.clone());
+                                }
+                            }
+                        }
+                    }
+                    if cyc {
+                        break;
+                    }
+                    frontier = next;
+                }
+                if cyc {
+                    return Err(Error::Msg(
+                        "may not mix a class into itself".to_string(),
+                    ));
+                }
+            }
+            match target {
+                DefineTarget::Object(name) => {
+                    if let Some(o) = interp.oo.objects.get_mut(name.as_str()) {
+                        o.extra_mut().mixins = mixins;
+                    }
+                }
+                DefineTarget::Class(name) => {
+                    if let Some(c) = interp.oo.class_of_mut(&name) {
+                        c.mixins = mixins;
+                    }
+                }
+            }
+            bump_mutation_stamp(interp);
+            Ok(Value::empty())
+        }
+        "superclass" => {
+            let target_name = def_target_name(&target);
+            let mut supers: Vec<String> = Vec::new();
+            for arg in rest {
+                let typed = arg.as_str();
+                let canonical = match resolve_object_key(interp, typed) {
+                    Some(k) => k,
+                    None => return Err(does_not_refer!(interp, true, typed)),
+                };
+                if !interp.oo.is_class(canonical) {
+                    crate::interp::commands::list::set_error_code(
+                        interp,
+                        &format!("TCL LOOKUP CLASS {}", typed),
+                    );
+                    return Err(Error::Msg("only a class can be a superclass".to_string()));
+                }
+                if canonical == target_name
+                    || linearize(interp, canonical).contains(&target_name)
+                {
+                    return Err(Error::Msg(
+                        "attempt to form circular dependency graph".to_string(),
+                    ));
+                }
+                supers.push(canonical.to_string());
+            }
+            if let DefineTarget::Class(name) = target {
+                // D-40⑥：`oo::define C {superclass}`（空名单）重置为
+                // ::oo::object（tclsh 语义——实例从此保有 destroy）。
+                if supers.is_empty() {
+                    supers.push("::oo::object".to_string());
+                }
+                let del_id = interp.oo.class_of(&name).and_then(|c| c.delegate);
+                if let Some(c) = interp.oo.class_of_mut(&name) {
+                    c.superclasses = supers.clone();
+                }
+                if let Some(del_id) = del_id {
+                    let mut del_supers = vec!["::oo::object".to_string()];
+                    for s in &supers {
+                        if let Some(sd_id) = interp.oo.class_of(s).and_then(|sc| sc.delegate) {
+                            let sd = interp.oo.name_of(sd_id).to_string();
+                            if !del_supers.contains(&sd) {
+                                del_supers.push(sd);
+                            }
+                        }
+                    }
+                    let del_key = interp.oo.name_of(del_id);
+                    if let Some(del_cls) = interp.oo.class_of_mut(del_key) {
+                        del_cls.superclasses = del_supers;
+                    }
+                }
+            }
+            bump_mutation_stamp(interp);
+            Ok(Value::empty())
+        }
+        "constructor" => {
+            // 构造器 body **恰为空串**时 tclsh 根本不定义构造器（`info
+            // class constructor` 返回空、默认构造器接受任意实参），并清除
+            // 既有定义；body 非空（含仅空格/`;`）则与 method 同规校验
+            // （定义期报 `formal parameter ... is an array element`，EC
+            // TCL OPERATION PROC FORMALARGUMENTFORMAT）。
+            if rest[1].as_str().is_empty() {
+                if let DefineTarget::Class(name) = &target {
+                    if let Some(c) = interp.oo.class_of_mut(name) {
+                        c.constructor = None;
+                    }
+                }
+                bump_mutation_stamp(interp);
+                return Ok(Value::empty());
+            }
+            let params = parse_param_list(interp, rest[0].as_str())?;
+            let body_id = interp.oo.intern_name(rest[1].as_str());
+            if let DefineTarget::Class(name) = target {
+                if let Some(c) = interp.oo.class_of_mut(&name) {
+                    c.constructor = Some(MethodDef {
+                        params: params.into(),
+                        body: body_id,
+                        exported: false,
+                        kind: MethodKind::Tcl,
+                        proc_memo: fresh_memo(), head_cache: RefCell::new(None),
+                    });
+                }
+            }
+            bump_mutation_stamp(interp);
+            Ok(Value::empty())
+        }
+        "destructor" => {
+            let body_id = interp.oo.intern_name(rest[0].as_str());
+            if let DefineTarget::Class(name) = target {
+                if let Some(c) = interp.oo.class_of_mut(&name) {
+                    c.destructor = Some(MethodDef {
+                        params: Vec::new().into(),
+                        body: body_id,
+                        exported: false,
+                        kind: MethodKind::Tcl,
+                        proc_memo: fresh_memo(), head_cache: RefCell::new(None),
+                    });
+                }
+            }
+            bump_mutation_stamp(interp);
+            Ok(Value::empty())
+        }
+        "export" => {
+            for arg in rest {
+                set_export(interp, &target, arg.as_str(), true);
+                record_mention(interp, &target, arg.as_str());
+            }
+            Ok(Value::empty())
+        }
+        "unexport" => {
+            for arg in rest {
+                if !set_export(interp, &target, arg.as_str(), false) {
+                    // Hiding a method this class does not define shadows the
+                    // inherited implementation.
+                    match &target {
+                        DefineTarget::Class(name) => {
+                            if let Some(c) = interp.oo.class_of_mut(name) {
+                                if !c.hidden.iter().any(|h| h == arg.as_str()) {
+                                    c.hidden.push(arg.as_str().to_string());
+                                }
+                            }
+                        }
+                        DefineTarget::Object(name) => {
+                            if let Some(o) = interp.oo.objects.get_mut(name.as_str()) {
+                                let h = &mut o.extra_mut().hidden;
+                                if !h.iter().any(|x| x == arg.as_str()) {
+                                    h.push(arg.as_str().to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                record_mention(interp, &target, arg.as_str());
+            }
+            bump_mutation_stamp(interp);
+            Ok(Value::empty())
+        }
+        "deletemethod" => {
+            for arg in rest {
+                // 自有方法限定（tclsh p13：对继承名 deletemethod →
+                // `method m does not exist`，类创建脚本中止）。但
+                // export/unexport **提及过**的名字静默消费（oo7 d15/
+                // u2：unexport nosuchmeth 后 deletemethod 同名 → 无事；
+                // u5/u6/n3：未提及 → 报错）。
+                if take_method(interp, &target, arg.as_str()).is_none()
+                    && !take_mention(interp, &target, arg.as_str())
+                {
+                    return Err(Error::Msg(format!("method {} does not exist", arg.as_str())));
+                }
+                delete_method(interp, &target, arg.as_str());
+            }
+            Ok(Value::empty())
+        }
+        "variable" => {
+            // Validate every name first (tclsh adds none on error).
+            for arg in rest {
+                let name = arg.as_str();
+                if name.contains("::") {
+                    return Err(Error::Msg(format!(
+                        "invalid declared variable name \"{}\": must not contain namespace separators",
+                        name
+                    )));
+                }
+                if name.contains('(') {
+                    return Err(Error::Msg(format!(
+                        "invalid declared variable name \"{}\": must not refer to an array element",
+                        name
+                    )));
+                }
+            }
+            for arg in rest {
+                let name = arg.as_str().to_string();
+                // TIP500：private 语境的 variable 声明进私有名单（标准
+                // variables 清单不列——oracle p18 实测）。
+                if interp.oo.define_private {
+                    match &target {
+                        DefineTarget::Class(name2) => {
+                            if let Some(c) = interp.oo.class_of_mut(name2) {
+                                if !c.private_variables.contains(&name) {
+                                    c.private_variables.push(name);
+                                }
+                            }
+                        }
+                        DefineTarget::Object(name2) => {
+                            if let Some(o) = interp.oo.objects.get_mut(name2.as_str()) {
+                                let pv = &mut o.extra_mut().private_variables;
+                                if !pv.contains(&name) {
+                                    pv.push(name);
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                match &target {
+                    DefineTarget::Class(name2) => {
+                        if let Some(c) = interp.oo.class_of_mut(name2) {
+                            if !c.variables.contains(&name) {
+                                let mut v = (*c.variables).clone();
+                                v.push(name);
+                                c.variables = Rc::new(v);
+                            }
+                        }
+                    }
+                    DefineTarget::Object(name2) => {
+                        if let Some(o) = interp.oo.objects.get_mut(name2.as_str()) {
+                            let ex = o.extra_mut();
+                            let already = ex.variables.as_ref().is_some_and(|v| v.contains(&name));
+                            if !already {
+                                let mut v = ex.variables.as_deref().cloned().unwrap_or_default();
+                                v.push(name);
+                                ex.variables = Some(Rc::new(v));
+                            }
+                        }
+                    }
+                }
+            }
+            bump_mutation_stamp(interp);
+            Ok(Value::empty())
+        }
+        "filter" => {
+            match target {
+                DefineTarget::Class(name) => {
+                    if let Some(c) = interp.oo.class_of_mut(&name) {
+                        c.filters = rest.iter().map(|v| v.as_str().to_string()).collect();
+                    }
+                }
+                // D-41②：对象级 filter 也生效（原静默吞掉）。
+                DefineTarget::Object(name) => {
+                    if let Some(o) = interp.oo.objects.get_mut(name.as_str()) {
+                        o.extra_mut().filters =
+                            rest.iter().map(|v| v.as_str().to_string()).collect();
+                    }
+                }
+            }
+            bump_mutation_stamp(interp);
+            Ok(Value::empty())
+        }
+        "renamemethod" => {
+            let from = rest[0].as_str().to_string();
+            let to = rest[1].as_str().to_string();
+            // 自有方法限定（tclsh p12：对继承名 renamemethod →
+            // `method m does not exist`）。
+            let def = take_method(interp, &target, &from);
+            match def {
+                Some(mut def) => {
+                    def.exported = name_exports(&to);
+                    set_method(interp, &target, &to, def)?;
+                }
+                None if take_mention(interp, &target, &from) => {}
+                None => {
+                    return Err(Error::Msg(format!("method {} does not exist", from)));
+                }
+            }
+            Ok(Value::empty())
+        }
+        "self" => {
+            // 定义语境的 self（TIP470/500，define.n METHOD: self）：
+            // 无参 → 当前定义目标名；对象目标带参已在入口谱按 obj_max=0 拒绝。
+            if rest.is_empty() {
+                return Ok(Value::from_str(&def_target_name(&target)));
+            }
+            if let DefineTarget::Class(cname) = target {
+                let obj_target = DefineTarget::Object(cname.clone());
+                let script = Value::from_list(rest);
+                *interp.oo.define_stack.last_mut().unwrap() = obj_target.clone();
+                // 单脚本形（rest 只 1 词）走 tclsh 的 objc==2 分支，
+                // 命令头即脚本首词；多词形经 ensemble 重写带上 `self`。
+                let prev_prefix = if rest.len() == 1 {
+                    interp.oo.define_cmd_prefix.take()
+                } else {
+                    let base = interp.oo.define_cmd_prefix.clone();
+                    interp.oo.define_cmd_prefix = Some(match base.as_deref() {
+                        Some(p) if !p.is_empty() => format!("{} self", p),
+                        _ => "self".to_string(),
+                    });
+                    base
+                };
+                let r = run_define_script(interp, obj_target, script.as_str(), "class object");
+                interp.oo.define_cmd_prefix = prev_prefix;
+                // run_define_script 弹栈——恢复类目标（外层 define
+                // 脚本还开着）。
+                interp.oo.define_stack.push(DefineTarget::Class(cname));
+                return r;
+            }
+            Ok(Value::empty())
+        }
+        "definitionnamespace" => {
+            // TIP524（define.n METHOD: definitionnamespace）：class_only、
+            // 根类锁检查与 1..=2 元数均已由入口 DefWordSpec 先序完成。
+            let kind = if rest.len() == 2 {
+                const KINDS: &[&str] = &["-class", "-instance"];
+                match resolve_sub(rest[0].as_str(), KINDS) {
+                    Some(k) => k,
+                    None => {
+                        crate::interp::commands::list::set_error_code(
+                            interp,
+                            &format!("TCL LOOKUP INDEX kind {}", rest[0].as_str()),
+                        );
+                        return Err(Error::Msg(format!(
+                            "bad kind \"{}\": must be -class or -instance",
+                            rest[0].as_str()
+                        )));
+                    }
+                }
+            } else {
+                "-class"
+            };
+            // ns 以**调用方** ns 解析（GetNamespaceInOuterContext；
+            // define_caller_ns 由 cmd_oo_define/objdefine 捕获）。空串 =
+            // 解除（doc：namespaceName 为空即断开）。
+            let ns_arg = rest[rest.len() - 1].as_str().to_string();
+            let ns_value = if ns_arg.is_empty() {
+                None
+            } else {
+                let caller = interp
+                    .oo
+                    .define_caller_ns
+                    .map_or("", |id| interp.oo.name_of(id));
+                let canon = if ns_arg.starts_with("::") {
+                    ns_arg.clone()
+                } else {
+                    crate::interp::commands::namespace::qualify(caller, &ns_arg)
+                };
+                if !interp.ns_exists(&canon) {
+                    crate::interp::commands::list::set_error_code(
+                        interp,
+                        &format!("TCL LOOKUP NAMESPACE {ns_arg}"),
+                    );
+                    return Err(Error::Msg(format!(
+                        "namespace \"{}\" not found in \"{}\"",
+                        ns_arg, caller
+                    )));
+                }
+                Some(canon)
+            };
+            if let DefineTarget::Class(cname) = &target {
+                if let Some(c) = interp.oo.class_of_mut(cname) {
+                    match kind {
+                        "-class" => c.defns_class = ns_value,
+                        _ => c.defns_instance = ns_value,
+                    }
+                }
+            }
+            Ok(Value::empty())
+        }
+        "private" => {
+            // TIP500（define.n METHOD: private）：无参 → 私有语境布尔
+            // （C 源 IsPrivateDefine；oracle p13：`oo::define C1 private`
+            // → 0）；`private <script>` / `private <cmd> <args...>` 在
+            // 私有语境里求值——语境内的 method/forward 定义不导出、
+            // variable 声明进私有名单。嵌套 private 无累积效应。
+            if rest.is_empty() {
+                return Ok(Value::from_str(if interp.oo.define_private { "1" } else { "0" }));
+            }
+            let saved = interp.oo.define_private;
+            interp.oo.define_private = true;
+            let r = if rest.len() == 1 {
+                // `private <script>` 求值是它自己的定义脚本语境——错误
+                // 出语境时带本语境的 `(in definition script …)` 出口帧
+                // （oracle pw1/pw2：多词形 `oo::define C private nosuch`
+                // 与脚本形 `{private nosuch}` 的帧序都含此标记）。
+                // 单脚本形里命令头就是脚本自身首词（tclsh 走 objc==2
+                // 的 TclEvalObjEx 分支），故显示前缀置空。
+                let tag = if matches!(target, DefineTarget::Class(_)) {
+                    "class"
+                } else {
+                    "object"
+                };
+                let t = target.clone();
+                let prev_prefix = interp.oo.define_cmd_prefix.take();
+                let r = run_define_script(interp, t, rest[0].as_str(), tag);
+                interp.oo.define_cmd_prefix = prev_prefix;
+                r
+            } else {
+                // 多词形：tclsh 经 ensemble 重写，头含 `private` 词。
+                let prev_prefix = interp.oo.define_cmd_prefix.clone();
+                let joined = match prev_prefix.as_deref() {
+                    Some(p) if !p.is_empty() => format!("{} private", p),
+                    _ => "private".to_string(),
+                };
+                interp.oo.define_cmd_prefix = Some(joined);
+                let r = def_dispatch(interp, rest[0].as_str(), &rest[1..]);
+                interp.oo.define_cmd_prefix = prev_prefix;
+                r
+            };
+            interp.oo.define_private = saved;
+            r
+        }
+        "property" => def_property(interp, &target, rest),
+        _ => Err(Error::invalid_command(word)),
+    }
+}
+
+/// 9.1 `property` definition word (oo::configurable classes/instances).
+pub(super) fn def_property(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -> Result<Value> {
+    let configurable = match target {
+        DefineTarget::Class(c) => interp.oo.class_of(c).is_some_and(|x| x.configurable),
+        DefineTarget::Object(o) => interp.oo.objects.get(o.as_str()).is_some_and(|obj| {
+            interp
+                .oo
+                .class_of(interp.oo.name_of(obj.class))
+                .is_some_and(|c| c.configurable)
+                || obj.as_class().is_some_and(|c| c.configurable)
+        }),
+    };
+    if !configurable {
+        return Err(Error::invalid_command("property"));
+    }
+    if rest.is_empty() {
+        return Err(Error::wrong_args_with_usage(
+            "property",
+            2,
+            rest.len() + 1,
+            "name ?-kind kind? ?-get script? ?-set script? ?name ...?",
+        ));
+    }
+    let mut props: Vec<PropertyDef> = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        let name = rest[i].as_str().to_string();
+        if name.starts_with('-') {
+            return Err(Error::Msg(format!("bad property name \"{}\"", name)));
+        }
+        i += 1;
+        let mut kind = PropKind::ReadWrite;
+        let mut getter = None;
+        let mut setter = None;
+        while i < rest.len() && rest[i].as_str().starts_with('-') {
+            let opt = rest[i].as_str().to_string();
+            if i + 1 >= rest.len() {
+                return Err(Error::wrong_args_with_usage(
+                    "property",
+                    3,
+                    rest.len() + 1,
+                    "name ?-kind kind? ?-get script? ?-set script? ?name ...?",
+                ));
+            }
+            let val = rest[i + 1].as_str().to_string();
+            i += 2;
+            match opt.as_str() {
+                "-kind" => {
+                    kind = match val.as_str() {
+                        "readable" => PropKind::Readable,
+                        "writable" => PropKind::Writable,
+                        "readwrite" => PropKind::ReadWrite,
+                        _ => {
+                            return Err(Error::Msg(format!(
+                                "bad property kind \"{}\": must be readable, writable, or readwrite",
+                                val
+                            )))
+                        }
+                    }
+                }
+                "-get" => getter = Some(interp.oo.intern_name(val.as_str())),
+                "-set" => setter = Some(interp.oo.intern_name(val.as_str())),
+                _ => {
+                    return Err(Error::Msg(format!(
+                        "bad option \"{}\": must be -get, -kind, or -set",
+                        opt
+                    )))
+                }
+            }
+        }
+        props.push(PropertyDef { name, kind, getter, setter });
+    }
+    for p in props {
+        match target {
+            DefineTarget::Class(c) => {
+                if let Some(cl) = interp.oo.class_of_mut(c) {
+                    cl.properties.retain(|q| q.name != p.name);
+                    cl.properties.push(p);
+                }
+            }
+            DefineTarget::Object(o) => {
+                if let Some(obj) = interp.oo.objects.get_mut(o.as_str()) {
+                    let props = &mut obj.extra_mut().properties;
+                    props.retain(|q| q.name != p.name);
+                    props.push(p);
+                }
+            }
+        }
+    }
+    bump_mutation_stamp(interp);
+    Ok(Value::empty())
+}
+
+pub(super) fn def_target_name(target: &DefineTarget) -> String {
+    match target {
+        DefineTarget::Class(c) | DefineTarget::Object(c) => c.clone(),
+    }
+}
+
+/// Insert or replace a method in the target's own table (redefinition
+/// resets the export state to the name-derived default).
+pub(super) fn set_method(interp: &mut Interp, target: &DefineTarget, name: &str, def: MethodDef) -> Result<Value> {
+    match target {
+        DefineTarget::Class(cn) => {
+            if let Some(c) = interp.oo.class_of_mut(cn) {
+                if let Some(slot) = c.methods.iter_mut().find(|(n, _)| n == name) {
+                    slot.1 = def;
+                } else {
+                    c.methods.push((name.to_string(), def));
+                }
+            }
+        }
+        DefineTarget::Object(on) => {
+            if let Some(o) = interp.oo.objects.get_mut(on.as_str()) {
+                let methods = &mut o.extra_mut().methods;
+                if let Some(slot) = methods.iter_mut().find(|(n, _)| n == name) {
+                    slot.1 = def;
+                } else {
+                    methods.push((name.to_string(), def));
+                }
+            }
+        }
+    }
+    bump_mutation_stamp(interp);
+    Ok(Value::empty())
+}
+
+pub(super) fn find_table_mut<'a>(
+    interp: &'a mut Interp,
+    target: &DefineTarget,
+) -> Option<&'a mut Vec<(String, MethodDef)>> {
+    match target {
+        DefineTarget::Class(cn) => interp.oo.class_of_mut(cn).map(|c| &mut c.methods),
+        DefineTarget::Object(on) => interp.oo.objects.get_mut(on.as_str()).map(|o| &mut o.extra_mut().methods),
+    }
+}
+
+pub(super) fn set_export(interp: &mut Interp, target: &DefineTarget, name: &str, exported: bool) -> bool {
+    bump_mutation_stamp(interp);
+    // D-41⑤：对象目标的 unexport 隐藏（继承方法也藏——hidden 名单），
+    // export 解除。类目标的同名方法仍走 exported 位。
+    if let DefineTarget::Object(oname) = target {
+        if let Some(o) = interp.oo.objects.get_mut(oname.as_str()) {
+            let ex = o.extra_mut();
+            // 对象自有方法：exported 位是权威（method Foo 定义的私有
+            // 方法经 export Foo 转正——oo-4.1）。
+            if let Some(slot) = ex.methods.iter_mut().find(|(n, _)| n == name) {
+                slot.1.exported = exported;
+                if exported {
+                    ex.hidden.retain(|h| h != name);
+                }
+                return true;
+            }
+            // 未定义名：unexport 隐藏继承实现；export 解除隐藏。
+            if exported {
+                ex.hidden.retain(|h| h != name);
+            } else if !ex.hidden.iter().any(|h| h == name) {
+                ex.hidden.push(name.to_string());
+            }
+            return true;
+        }
+        return false;
+    }
+    if let Some(table) = find_table_mut(interp, target) {
+        if let Some(slot) = table.iter_mut().find(|(n, _)| n == name) {
+            slot.1.exported = exported;
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn take_method(interp: &mut Interp, target: &DefineTarget, name: &str) -> Option<MethodDef> {
+    bump_mutation_stamp(interp);
+    if let Some(table) = find_table_mut(interp, target) {
+        if let Some(pos) = table.iter().position(|(n, _)| n == name) {
+            return Some(table.remove(pos).1);
+        }
+    }
+    None
+}
+
+pub(super) fn delete_method(interp: &mut Interp, target: &DefineTarget, name: &str) {
+    bump_mutation_stamp(interp);
+    if let Some(table) = find_table_mut(interp, target) {
+        if let Some(pos) = table.iter().position(|(n, _)| n == name) {
+            table.remove(pos);
+        }
+    }
+}
+

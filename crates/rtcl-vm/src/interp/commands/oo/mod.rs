@@ -1,0 +1,601 @@
+//! TclOO — the object system (`oo::object`, `oo::class`, `oo::define`,
+//! `oo::objdefine`, `oo::copy`, `info object`, `info class`).
+//!
+//! Semantics pinned against tclsh 8.6.17 (see `judge/probes/oo_probe*.tcl`):
+//!
+//! * Objects are commands backed by a per-object namespace `::oo::ObjN`
+//!   (auto-generated for BOTH `create` and `new` — `oo::object create
+//!   ::one::two::three` still gets `::oo::ObjN` as its namespace).
+//! * Method resolution order: the object's own methods, then the object's
+//!   mixins (C3), then the class chain (C3) with each chain class's mixins
+//!   ahead of the class itself.  A class-level mixin beats a superclass.
+//! * Only methods whose name starts with a lowercase letter are exported;
+//!   `unknown method "x": must be ...` lists the *exported* chain methods
+//!   plus `destroy` (sorted, `a, b or c`), with `new` suppressed on
+//!   `::oo::class` itself.
+//! * Method bodies run through the ordinary proc machinery with a synthetic
+//!   first parameter carrying the method name, so `wrong # args: should be
+//!   "inst1 m a b"` and `info level 0` = `inst1 m x` both come out right;
+//!   the frame namespace is the object's namespace.
+//! * `variable` declarations link by *defining* owner only (an inherited
+//!   class's variables are not visible in a subclass method).
+//! * Definition scripts (`oo::define C { ... }`) evaluate in the
+//!   `::oo::define` namespace; errors gain an
+//!   `(in definition script for class "::C" line N)` frame.  The multi-word
+//!   form (`oo::define C method nm {a} {b}`) dispatches the definition word
+//!   directly and adds no such frame.
+//! * Destroying a class destroys every object whose chain contains it plus
+//!   every class (subclass or class-mixin user) whose chain contains it.
+
+use crate::error::{Error, ErrorCode, Result};
+use crate::interp::commands::misc;
+use crate::interp::commands::namespace::{normalise, parent_of, qualify};
+use crate::interp::{Interp, ProcDef, Rc};
+use crate::value::Value;
+use core::cell::RefCell;
+
+#[cfg(not(feature = "embedded"))]
+use std::collections::HashMap;
+type FxMapK<K, V> =
+    std::collections::HashMap<K, V, std::hash::BuildHasherDefault<crate::interp::varmap::VarHasher>>;
+#[cfg(feature = "embedded")]
+type FxMapK<K, V> = alloc::collections::BTreeMap<K, V>;
+
+#[cfg(feature = "embedded")]
+use alloc::collections::BTreeMap as HashMap;
+
+#[cfg(not(feature = "embedded"))]
+use std::collections::HashSet;
+
+#[cfg(feature = "embedded")]
+use alloc::collections::BTreeSet as HashSet;
+
+
+/// `X does not refer to an object` — or `… to a class` — with tclsh's
+/// errorCode (`TCL LOOKUP OBJECT X` / `TCL LOOKUP CLASS X`, the name as
+/// typed): every TclOO lookup failure raises both, whatever command it is
+/// that wanted the object.  A macro, not a function: it installs the code
+/// on the interpreter and hands back the error, and most callers are in a
+/// position to borrow neither twice.
+macro_rules! does_not_refer {
+    ($interp:expr, $kind_obj:expr, $typed:expr) => {{
+        let typed: &str = $typed;
+        // errorCode is a 4-element Tcl list; the name element is rendered
+        // with ordinary list quoting (`{}` when empty, `{a b}` for a name
+        // with spaces, bare for a simple word).
+        if $kind_obj {
+            crate::interp::commands::list::set_error_code(
+                $interp,
+                &format!("TCL LOOKUP OBJECT {}", crate::value::tcl_quote(typed)),
+            );
+            Error::Msg(format!("{} does not refer to an object", typed))
+        } else {
+            crate::interp::commands::list::set_error_code(
+                $interp,
+                &format!("TCL LOOKUP CLASS {}", crate::value::tcl_quote(typed)),
+            );
+            Error::Msg(format!("{} does not refer to a class", typed))
+        }
+    }};
+}
+
+mod defwords;
+mod dispatch;
+mod info;
+mod lifecycle;
+mod model;
+mod resolve;
+
+pub(crate) use info::cmd_info_entry;
+pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
+pub(crate) use model::{
+    cmd_oo_my_fn, materialize_virtual_my, oo_method_exit_tag, OoState,
+};
+
+use defwords::*;
+use dispatch::*;
+use info::*;
+use lifecycle::*;
+use model::*;
+use resolve::*;
+
+// ── init ───────────────────────────────────────────────────────────────
+
+fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
+    MethodDef {
+        params: Vec::new().into(),
+        body: interp.oo.intern_name(""),
+        exported: true,
+        kind: MethodKind::Builtin(name),
+        proc_memo: fresh_memo(),
+        head_cache: RefCell::new(None),
+    }
+}
+
+/// The object dispatcher's canonical keys: object commands live in
+/// `oo.objects`/`oo.classes` — one O(1) probe answers for every
+/// instance without per-instance metadata bookkeeping.
+pub(crate) fn is_object_command_key(interp: &Interp, key: &str) -> bool {
+    interp.oo.objects.contains_key(key)
+}
+
+fn register_object_command(interp: &mut Interp, key: &str, func: crate::command::CommandFunc) {
+    if interp.commands.insert(key.to_string(), func).is_none() {
+        interp.note_new_command(key);
+    }
+    // 内存批（task/oomem）：per-instance 的 command_categories/
+    // command_meta 条目不再写（每实例 3 个表 × ~100B 是 ooperf 后第
+    // 二大常驻面）。可见面走补查：
+    // - usage/help：`command_usage`/`command_help` 对对象键回固定文本；
+    // - category：`command_category()` 对对象键回 Extension。
+    interp.note_cmd_mutation();
+}
+
+fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func: crate::command::CommandFunc) {
+    if interp.commands.insert(key.to_string(), func).is_none() {
+        interp.note_new_command(key);
+    }
+    interp
+        .command_categories
+        .insert(key.to_string(), crate::command::CommandCategory::Extension);
+    interp.command_meta.insert(
+        key.to_string(),
+        crate::command::CommandMeta { usage, help: "TclOO command" },
+    );
+    interp.note_cmd_mutation();
+}
+
+/// The definition words.  tclsh 8.6.17 exposes them as *native* commands
+/// in `::oo::define` / `::oo::objdefine` (`info procs ::oo::define::*` is
+/// empty), with the four slot words (`variable`/`filter`/`mixin`/
+/// `superclass` and the objdefine triple minus `superclass`/`class`)
+/// implemented by slot *objects* — instances of `::oo::Slot`.  rtcl keeps
+/// the same shape: every word is a native command whose dispatcher defers
+/// to the def machinery; the slot objects additionally exist in the object
+/// table so `info object class ::oo::define::variable` → `::oo::Slot`.
+///
+/// Insertion order per namespace table (tclhash replay-verified against
+/// `info commands ::oo::define::*` / `::oo::objdefine::*`).  9.1 新增
+/// `definitionnamespace`（仅 define 侧——objdefine 词表没有它）与
+/// `private`（TIP500，两侧都有）。
+const DEFINE_WORDS: &[&str] = &[
+    "method", "forward", "unexport", "mixin", "superclass", "variable", "self",
+    "renamemethod", "filter", "export", "deletemethod", "destructor", "constructor",
+    "definitionnamespace", "private", "property",
+];
+/// Slot words: implemented by `::oo::Slot` instance objects.
+const DEFINE_SLOTS: &[&str] = &["mixin", "superclass", "variable", "filter"];
+const OBJDEFINE_WORDS: &[&str] = &[
+    "class", "forward", "export", "method", "renamemethod", "filter", "variable",
+    "unexport", "deletemethod", "mixin", "private", "property",
+];
+const OBJDEFINE_SLOTS: &[&str] = &["filter", "variable", "mixin"];
+/// `::oo::Helpers` — the per-method helpers.  tclsh puts `self`/`next`/
+/// `nextto` in this namespace and puts it on every object namespace's
+/// path; rtcl keeps its per-object registration (dispatch-identical) but
+/// exposes the namespace with the same three commands and remaps
+/// `namespace which` (the visibility surface is what's user-visible).
+const HELPERS_ORDER: &[&str] = &["nextto", "self", "next"];
+/// `::oo::InfoClass` / `::oo::InfoObject` subcommand words, in the
+/// namespace-table insertion order (== iteration order; replay-verified).
+const INFOCLASS_ORDER: &[&str] = &[
+    "instances", "mixins", "subclasses", "variables", "definition", "filters",
+    "methodtype", "call", "forward", "superclasses", "constructor", "destructor",
+    "methods", "properties", "definitionnamespace",
+];
+const INFOOBJECT_ORDER: &[&str] = &[
+    "mixins", "definition", "filters", "variables", "methodtype", "call",
+    "forward", "isa", "namespace", "methods", "vars", "class", "creationid",
+];
+
+/// Create the core classes and commands.  Called once from `Interp::new`.
+pub(crate) fn init(interp: &mut Interp) {
+    interp.ensure_ns_path("::oo");
+    // ::oo child-namespace insertion order — solved (specs/tclhash fit
+    // machinery) to reproduce tclsh 8.6.17's `namespace children ::oo` in
+    // BOTH the fresh-boot state (15 children) and the oo4 x2 state (33
+    // children after user objects); replay-verified.
+    for ns in [
+        "::oo::Obj7", "::oo::Obj6", "::oo::define", "::oo::Obj10", "::oo::Helpers",
+        "::oo::Obj9", "::oo::Obj2", "::oo::InfoObject", "::oo::InfoClass",
+        "::oo::Obj5", "::oo::Obj1", "::oo::Obj3", "::oo::Obj8", "::oo::objdefine",
+        "::oo::Obj4",
+    ] {
+        interp.ensure_ns_path(ns);
+    }
+
+    // ::oo::object — the root class.  `destroy` is its own (core) method so
+    // that `info class methods oo::object` shows it and every instance's
+    // must-be list ends with `destroy`.  TIP524 锁定值：oo::object 的
+    let metaclass_id = interp.oo.intern_name("::oo::class");
+    // instance 定义命名空间锁在 ::oo::objdefine（oo-42.3）。
+    let mut root = ClassPart {
+        defns_instance: Some("::oo::objdefine".to_string()),
+        ..Default::default()
+    };
+    root.methods.push(("destroy".to_string(), builtin_method(interp, "destroy")));
+    // D-43⑤：oo::object 私有核心方法（tclsh must-be 清单含它们）。
+    // D-43⑤：这四个是**私有**核心方法（tclsh：外部 o varname 报
+    // unknown；must-be 清单仅在 my 私有调用路径列出）。
+    for core in ["variable", "varname", "eval", "<cloned>"] {
+        let mut md = builtin_method(interp, core);
+        md.exported = false;
+        root.methods.push((core.to_string(), md));
+    }
+    let root_ns = interp.oo.intern_name("::oo::Obj1");
+    let oid = interp.oo.intern_name("::oo::object");
+    interp.oo.objects.insert("::oo::object", OoObject::new_class(root_ns, 1, metaclass_id, root));
+    interp.oo.creation_order.push(oid);
+    interp.oo.ns_to_owner.insert(root_ns, oid);
+
+    // ::oo::class — the metaclass.  Its instances are every class object:
+    // the bootstrap trio (oo::object, oo::class, oo::Slot — creation
+    // order, `info class instances oo::class` oracle) plus all user
+    // classes (classes resolve to the metaclass via object_class_of).
+    let mut metaclass = ClassPart {
+        superclasses: vec!["::oo::object".to_string()],
+        // TIP524 锁定值：oo::class 的 class 定义命名空间锁在
+        // ::oo::define（oo-42.6/42.7）。
+        defns_class: Some("::oo::define".to_string()),
+        ..Default::default()
+    };
+    metaclass.methods.push(("create".to_string(), builtin_method(interp, "create")));
+    metaclass.methods.push(("new".to_string(), builtin_method(interp, "new")));
+    let cls_ns = interp.oo.intern_name("::oo::Obj2");
+    interp.oo.objects.insert("::oo::class", OoObject::new_class(cls_ns, 2, metaclass_id, metaclass));
+    interp.oo.creation_order.push(metaclass_id);
+    interp.oo.ns_to_owner.insert(cls_ns, metaclass_id);
+
+    // ::oo::Slot — the slot class tclsh ships as a direct subclass of
+    // oo::object.  Its exported methods are the slot operations
+    // (`-clear`/`-append`/`-set`, insertion order replaying to tclsh's
+    // `-clear -append -set` iteration); its instances are the eleven slot
+    // objects below (creation order = tclsh's `info class instances
+    // oo::Slot`).
+    let slot_methods = vec![
+        ("-clear".to_string(), plain_method(interp)),
+        ("-set".to_string(), plain_method(interp)),
+        ("-append".to_string(), plain_method(interp)),
+    ];
+    let slot_ns = interp.oo.intern_name("::oo::Obj3");
+    let sid = interp.oo.intern_name("::oo::Slot");
+    interp.oo.objects.insert(
+        "::oo::Slot",
+        OoObject::new_class(
+            slot_ns,
+            3,
+            metaclass_id,
+            ClassPart {
+                superclasses: vec!["::oo::object".to_string()],
+                methods: slot_methods,
+                ..Default::default()
+            },
+        ),
+    );
+    interp.oo.creation_order.push(sid);
+    interp.oo.ns_to_owner.insert(slot_ns, sid);
+
+    // The eleven slot objects (instances of ::oo::Slot, namespaces
+    // Obj4..14 — tclsh 9.1 burns Obj1..Obj14 on object+class+Slot+11
+    // slots, then Obj15..Obj19 on singleton/SingletonInstance/abstract/
+    // configuresupport::configurable/configurable (created below); the
+    // first user object is ::oo::Obj20).  Creation order (drives
+    // `info class instances oo::Slot` — oo-34.2 的 11 元清单含 4 个
+    // configuresupport property slot) — their COMMAND registration notes
+    // land at the definition word positions below.
+    let slots: [(&str, &str, &str); 11] = [
+        ("::oo::define::filter", "::oo::Obj4", "filter"),
+        ("::oo::define::mixin", "::oo::Obj5", "mixin"),
+        ("::oo::define::superclass", "::oo::Obj6", "superclass"),
+        ("::oo::define::variable", "::oo::Obj7", "variable"),
+        ("::oo::objdefine::filter", "::oo::Obj8", "filter"),
+        ("::oo::objdefine::mixin", "::oo::Obj9", "mixin"),
+        ("::oo::objdefine::variable", "::oo::Obj10", "variable"),
+        ("::oo::configuresupport::readableproperties", "::oo::Obj11", ""),
+        ("::oo::configuresupport::writableproperties", "::oo::Obj12", ""),
+        ("::oo::configuresupport::objreadableproperties", "::oo::Obj13", ""),
+        ("::oo::configuresupport::objwritableproperties", "::oo::Obj14", ""),
+    ];
+    // ::oo::configuresupport — 9.1 boot 即建的 ns（tclOO.c
+    // InitFoundation），4 个 property slot 对象住在这里。
+    interp.ensure_ns_path("::oo::configuresupport");
+    let slot_class_id = interp.oo.intern_name("::oo::Slot");
+    for (i, (key, ns, word)) in slots.into_iter().enumerate() {
+        let nid = interp.oo.intern_name(ns);
+        let kid = interp.oo.intern_name(key);
+        interp.oo.objects.insert(key, OoObject::new(nid, i + 4, slot_class_id));
+        interp.oo.ns_to_owner.insert(nid, kid);
+        interp.oo.creation_order.push(kid);
+        if !word.is_empty() {
+            interp.oo.slot_words.insert(key.to_string(), word.to_string());
+        }
+    }
+
+    // ::oo commands, in the ::oo namespace-table insertion order
+    // (tclhash replay of `info commands ::oo::*`).
+    register_oo_command(interp, "::oo::UnknownDefinition", "?arg ...?", cmd_oo_unknown_definition);
+    register_object_command(interp, "::oo::class", cmd_oo_object);
+    register_oo_command(interp, "::oo::objdefine", "objectName arg ?arg ...?", cmd_oo_objdefine);
+    register_oo_command(interp, "::oo::InfoClass", "subcommand ?arg ...?", cmd_oo_infoclass);
+    register_object_command(interp, "::oo::Slot", cmd_oo_object);
+    register_object_command(interp, "::oo::object", cmd_oo_object);
+    register_oo_command(interp, "::oo::define", "className arg ?arg ...?", cmd_oo_define);
+    register_oo_command(interp, "::oo::copy", "sourceName ?targetName? ?targetNamespace?", cmd_oo_copy);
+    register_oo_command(interp, "::oo::InfoObject", "subcommand ?arg ...?", cmd_oo_infoobject);
+    register_oo_command(interp, "::tcl::oo::def", "word ?arg ...?", cmd_oo_def);
+
+    // Definition words as native commands in ::oo::define / ::oo::objdefine
+    // (tclsh: `info procs ::oo::define::*` is empty), in the namespace
+    // table insertion order; slot words register their slot OBJECT's
+    // command (cmd_oo_slot) at the word's position.
+    for word in DEFINE_WORDS {
+        let key = format!("::oo::define::{}", word);
+        if DEFINE_SLOTS.contains(&word) {
+            register_object_command(interp, &key, cmd_oo_slot);
+        } else {
+            register_define_word(interp, "::oo::define", word);
+        }
+    }
+    for word in OBJDEFINE_WORDS {
+        let key = format!("::oo::objdefine::{}", word);
+        if OBJDEFINE_SLOTS.contains(&word) {
+            register_object_command(interp, &key, cmd_oo_slot);
+        } else {
+            register_define_word(interp, "::oo::objdefine", word);
+        }
+    }
+
+    // ::oo::Helpers — self/next/nextto (nextto newly implemented).
+    register_oo_command(interp, "::oo::Helpers::nextto", "className ?arg ...?", cmd_oo_nextto);
+    register_oo_command(interp, "::oo::Helpers::self", "subcommand ?arg ...?", cmd_oo_self);
+    register_oo_command(interp, "::oo::Helpers::next", "?arg ...?", cmd_oo_next);
+    register_oo_command(
+        interp,
+        "::oo::Helpers::classvariable",
+        "variableName ?arg ...?",
+        cmd_oo_classvariable,
+    );
+
+    // ::oo::InfoClass / ::oo::InfoObject subcommand natives — direct
+    // delegation to the info machinery with the invoked name as the usage
+    // prefix (tclsh: `::oo::InfoClass::forward A` names itself in wrong-args).
+    for word in INFOCLASS_ORDER {
+        let key = format!("::oo::InfoClass::{}", word);
+        register_oo_command(interp, &key, "?arg ...?", cmd_oo_infoclass_sub);
+        interp.oo.slot_words.insert(key, word.to_string());
+    }
+    for word in INFOOBJECT_ORDER {
+        let key = format!("::oo::InfoObject::{}", word);
+        register_oo_command(interp, &key, "?arg ...?", cmd_oo_infoobject_sub);
+        interp.oo.slot_words.insert(key, word.to_string());
+    }
+
+    // The nine 9.1 TclOO additions are created before user code:
+    // Obj15 oo::singleton, Obj16 oo::SingletonInstance, Obj17
+    // oo::abstract, Obj18 oo::configuresupport::configurable, Obj19
+    // oo::configurable.  singleton/abstract/configurable are metaclasses
+    // (superclass oo::class); SingletonInstance and
+    // configuresupport::configurable are plain classes.
+    let extra_classes: [(&str, &str, usize, &str); 5] = [
+        ("::oo::singleton", "::oo::Obj15", 15, "::oo::class"),
+        ("::oo::SingletonInstance", "::oo::Obj16", 16, "::oo::object"),
+        ("::oo::abstract", "::oo::Obj17", 17, "::oo::class"),
+        ("::oo::configuresupport::configurable", "::oo::Obj18", 18, "::oo::object"),
+        ("::oo::configurable", "::oo::Obj19", 19, "::oo::class"),
+    ];
+    for (key, ns, epoch, superclass) in extra_classes {
+        let nid = interp.oo.intern_name(ns);
+        let kid = interp.oo.intern_name(key);
+        interp.oo.objects.insert(
+            key,
+            OoObject::new_class(
+                nid,
+                epoch,
+                metaclass_id,
+                ClassPart {
+                    superclasses: vec![superclass.to_string()],
+                    ..Default::default()
+                },
+            ),
+        );
+        interp.oo.ns_to_owner.insert(nid, kid);
+        interp.oo.creation_order.push(kid);
+        register_object_command(interp, key, cmd_oo_object);
+    }
+
+    // tclsh 9.1 的 ObjN 计数器在用户代码前已消耗到 19（object/class/
+    // Slot=Obj1..3、11 个 slot=Obj4..14、singleton 系 5 个=Obj15..19；
+    // 可观察的核心名仍是 oo::object=Obj1 / oo::class=Obj2）。首个用户
+    // 对象是 ::oo::Obj20（tclsh 9.1.0 实测）。
+    interp.oo.next_obj_id = 19;
+}
+
+/// Register one definition word as a native command under `ns`.
+fn register_define_word(interp: &mut Interp, ns: &str, word: &str) {
+    let key = format!("{}::{}", ns, word);
+    register_oo_command(interp, &key, "?arg ...?", cmd_oo_define_word);
+    interp.oo.slot_words.insert(key, word.to_string());
+}
+
+/// A plain (Tcl-bodied, exported) method with an empty body — the slot
+/// operations (-clear/-append/-set) are exported so `info class methods
+/// oo::Slot` lists them (tclsh oracle); they never execute via dispatch
+/// (the Slot object's own dispatch walks its class chain oo::class→
+/// oo::object, not its own method table — `::oo::Slot -clear` stays
+/// `unknown method "-clear": must be create, destroy or new`).
+fn plain_method(interp: &Interp) -> MethodDef {
+    MethodDef {
+        params: Vec::new().into(),
+        body: interp.oo.intern_name(""),
+        exported: true,
+        kind: MethodKind::Tcl,
+        proc_memo: fresh_memo(),
+        head_cache: RefCell::new(None),
+    }
+}
+
+
+// ── tests ──────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use crate::interp::Interp;
+
+    fn eval(script: &str) -> String {
+        let mut interp = Interp::new();
+        interp.eval(script).unwrap().as_str().to_string()
+    }
+
+    fn eval_err(script: &str) -> String {
+        let mut interp = Interp::new();
+        interp.eval(script).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn test_oo_object_create_destroy() {
+        assert_eq!(
+            eval("set r [list [oo::object create foo]]; foo destroy; lappend r [info commands foo]; set r"),
+            "::foo {}"
+        );
+        assert_eq!(eval("oo::object new"), "::oo::Obj20");
+    }
+
+    #[test]
+    fn test_oo_9_1_bootstrap_objects() {
+        // Obj11-14 property slots, Obj15-19 additional classes.
+        assert_eq!(
+            eval("list [info object creationid ::oo::configuresupport::readableproperties] [info object creationid ::oo::configuresupport::writableproperties] [info object creationid ::oo::configuresupport::objreadableproperties] [info object creationid ::oo::configuresupport::objwritableproperties]"),
+            "11 12 13 14"
+        );
+        assert_eq!(
+            eval("list [info object creationid oo::singleton] [info object creationid oo::SingletonInstance] [info object creationid oo::abstract] [info object creationid oo::configuresupport::configurable] [info object creationid oo::configurable]"),
+            "15 16 17 18 19"
+        );
+        assert_eq!(
+            eval("list [info class superclasses oo::singleton] [info class superclasses oo::SingletonInstance] [info class superclasses oo::abstract] [info class superclasses oo::configurable] [info class superclasses oo::configuresupport::configurable]"),
+            "::oo::class ::oo::object ::oo::class ::oo::class ::oo::object"
+        );
+        assert_eq!(eval("llength [info class instances oo::Slot]"), "11");
+        assert_eq!(
+            eval_err("oo::abstract create A {}; A create x"),
+            "unknown method \"create\": must be destroy"
+        );
+        assert_eq!(
+            eval("oo::singleton create S {}; expr {[S new] eq [S new]}"),
+            "1"
+        );
+    }
+
+    #[test]
+    fn test_oo_9_1_classvariable() {
+        assert_eq!(
+            eval("oo::class create Counted {variable number; constructor {} {classvariable count; set number [incr count]}; method report {} {classvariable count; list $number $count}}; set a [Counted new]; set b [Counted new]; list [$a report] [$b report]"),
+            "{1 2} {2 2}"
+        );
+    }
+
+    #[test]
+    fn test_oo_9_1_properties() {
+        assert_eq!(
+            eval("oo::configurable create K {property a -kind readable; property b -kind writable; property c -kind readwrite}; list [info class properties K] [info class properties K -readable] [info class properties K -writable]"),
+            "{-a -c} {-a -c} {-b -c}"
+        );
+        assert_eq!(
+            eval("oo::configurable create C {property p}; C create c; set w [c configure -p 1]; list $w [c configure -p] [c configure]"),
+            "{} 1 {-p 1}"
+        );
+        assert_eq!(
+            eval("oo::configurable create Q {property p}; Q create q; catch {q configure -q 1} m; set m"),
+            "bad property \"-q\": must be -p"
+        );
+        assert_eq!(
+            eval("oo::configurable create G {property x -get {return 9} -set {set ::setv $value}}; G create g; list [g configure -x] [g configure -x 5] $::setv"),
+            "9 {} 5"
+        );
+        assert_eq!(
+            eval_err("oo::class create P {property x}"),
+            "invalid command name \"property\""
+        );
+    }
+
+    #[test]
+    fn test_oo_class_methods_and_inheritance() {
+        assert_eq!(
+            eval("oo::class create A {method m {a b} {return \"$a-$b\"}}; A create i; i m x y"),
+            "x-y"
+        );
+        assert_eq!(
+            eval_err("oo::class create A {method m {a b} {}}; A create i; i m x"),
+            "wrong # args: should be \"i m a b\""
+        );
+        assert_eq!(
+            eval_err("oo::class create A {method pub {} {return 1}; method priv {} {return 2}}; A create i; i nosuch"),
+            "unknown method \"nosuch\": must be destroy, priv or pub"
+        );
+    }
+
+    #[test]
+    fn test_oo_inheritance_and_mixin() {
+        assert_eq!(
+            eval("oo::class create B {method bm {} {return bm}}; oo::class create D {superclass B; method dm {} {return dm}}; D create i; list [i bm] [i dm]"),
+            "bm dm"
+        );
+        assert_eq!(
+            eval("oo::class create M {method mm {} {return mm}}; oo::class create C {mixin M; method cc {} {return cc}}; C create i; list [i mm] [i cc]"),
+            "mm cc"
+        );
+        assert_eq!(
+            eval("oo::class create M {method who {} {return mixin}}; oo::class create S {method who {} {return class}}; oo::class create U {superclass S; mixin M}; U create i; i who"),
+            "mixin"
+        );
+    }
+
+    #[test]
+    fn test_oo_next_and_self() {
+        assert_eq!(
+            eval("oo::class create A {method m {} {return A}}; oo::class create N {superclass A; method m {} {return \"N<[next]>\"}}; N create i; i m"),
+            "N<A>"
+        );
+        assert_eq!(
+            eval("oo::class create A {method m {} {return [self object]}}; A create obj; obj m"),
+            "::obj"
+        );
+    }
+
+    #[test]
+    fn test_oo_copy_and_destroy_cascade() {
+        assert_eq!(
+            eval("oo::class create C {method t {} {return [self object]}}; C create a; oo::copy a b; b t"),
+            "::b"
+        );
+        assert_eq!(
+            eval_err("oo::copy"),
+            "wrong # args: should be \"oo::copy sourceName ?targetName? ?targetNamespace?\""
+        );
+        assert_eq!(
+            eval("oo::class create B {}; oo::class create D {superclass B}; D create di; B destroy; list [info commands D] [info commands di]"),
+            "{} {}"
+        );
+    }
+
+    #[test]
+    fn test_oo_variable_linking() {
+        assert_eq!(
+            eval("oo::class create V {variable x; constructor {} {set x 5}; method get {} {return $x}}; V create v; v get"),
+            "5"
+        );
+        assert_eq!(
+            eval_err("oo::class create W {variable wx; method get {} {return $wx}}; W create w; w get"),
+            "can't read \"wx\": no such variable"
+        );
+    }
+
+    #[test]
+    fn test_oo_define_script_frames() {
+        let mut interp = Interp::new();
+        let r = interp.eval("catch {oo::define oo::object {error foo}} msg; set errorInfo");
+        let out = r.unwrap().as_str().to_string();
+        assert!(out.contains("(in definition script for class \"::oo::object\" line 1)"), "{out}");
+        assert!(out.contains("invoked from within\n\"oo::define oo::object {error foo}\""), "{out}");
+    }
+}

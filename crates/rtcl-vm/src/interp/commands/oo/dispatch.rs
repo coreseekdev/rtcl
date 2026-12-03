@@ -674,7 +674,6 @@ pub(super) fn eval_property_script(interp: &mut Interp, script: &str, args: &[Va
 pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Result<Value> {
     let ns_id = object_ns_id_of(interp, obj_key);
     if let Some(getter_id) = p.getter {
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
         let ns_sym = interp.syms.borrow_mut().intern(interp.oo.name_of(ns_id));
         let prev = core::mem::replace(&mut interp.current_namespace, ns_sym);
         let r = with_oo_name(interp, getter_id, |interp, getter| {
@@ -693,7 +692,6 @@ pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Re
 pub(super) fn cfg_set(interp: &mut Interp, obj_key: &str, p: &PropertyDef, value: Value) -> Result<Value> {
     let ns_id = object_ns_id_of(interp, obj_key);
     if let Some(setter_id) = p.setter {
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
         let ns_sym = interp.syms.borrow_mut().intern(interp.oo.name_of(ns_id));
         let prev = core::mem::replace(&mut interp.current_namespace, ns_sym);
         let r = with_oo_name(interp, setter_id, |interp, setter| {

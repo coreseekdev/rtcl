@@ -89,7 +89,6 @@ pub(crate) enum UpvarLink {
 /// Frame upvar links.  `Rc<str>` keys: a prelinked method's link names
 /// are memoised (`ProcMemo`) and re-inserted on every call, so the key is
 /// a refcount bump rather than a fresh `String`.
-// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
 pub(crate) type UpvarMap = varmap::FxHashedMap<perf_guard::SymId, UpvarLink>;
 
 impl CallFrame {
@@ -272,13 +271,11 @@ pub(crate) struct CallFrame {
     /// inside the proc resolves here).  Variable *reads* do NOT fall back to
     /// this namespace — only locals, upvar/`variable` links, and `::`-qualified
     /// names are visible in a proc frame.  `Rc<str>` — written per call.
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     pub ns: Option<perf_guard::SymId>,
     /// Namespace active at CALL time — the context of the caller's script
     /// (e.g. the body of a `namespace eval` this proc was invoked from).
     /// `uplevel` relative levels target this context when the caller is
     /// not a proc frame (tclsh 8.6.17).
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     pub call_ns: Option<perf_guard::SymId>,
     /// Commands created by `local` — deleted when this frame exits.
     pub local_procs: Vec<String>,
@@ -868,7 +865,6 @@ pub struct Interp {
     /// is a refcount bump rather than a heap copy; same for the frame's
     /// `ns`/`call_ns` records.  Names built fresh (qualify, ns eval) move
     /// their String in via `Rc::from`, which reuses the allocation.
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     pub(crate) current_namespace: perf_guard::SymId,
     /// tclsh's `lookupNsPtr`: the namespace the *next* command dispatch
     /// resolves its command name in, instead of the current one.  Set by a
@@ -894,7 +890,6 @@ pub struct Interp {
     pub(crate) syms: std::cell::RefCell<perf_guard::StringArena>,
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     pub(crate) ns_root: perf_guard::SymId,
     /// Known namespaces ("::" always present).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")

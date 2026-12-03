@@ -1,8 +1,8 @@
-//! 跨引擎产物回环门禁：同一份 .wasm 字节在 wasmi 与 wasmtime 上执行
+//! towasm（aot）跨引擎产物回环门禁：同一份 .wasm 字节在 wasmi 与 wasmtime 上执行
 //! 必须与解释器等值（产物即产品——towasm 线的核心主张）。
 
 use rtcl_core::Interp;
-use rtcl_towasm::compile_script;
+use rtcl_jit::aot::compile_script;
 
 fn probe(interp: &Interp) -> String {
     match interp.get_var("__tw_probe") {
@@ -109,20 +109,20 @@ namespace eval math {
 set __tw_probe [::math::sum_sq 5]
 "#;
     // 1. fn unit
-    let fn_art = rtcl_towasm::compile_fn(src, Some("::math::square")).expect("compile fn");
+    let fn_art = rtcl_jit::aot::compile_fn(src, Some("::math::square")).expect("compile fn");
     assert_eq!(fn_art.bundle.entries.len(), 1);
     assert!(fn_art.manifest.contains("unit=fn"));
     assert!(fn_art.manifest.contains("func proc_0"));
 
     // 2. module unit
-    let mod_art = rtcl_towasm::compile_module("math", src).expect("compile module");
+    let mod_art = rtcl_jit::aot::compile_module("math", src).expect("compile module");
     assert_eq!(mod_art.bundle.entries.len(), 2);
     assert!(mod_art.manifest.contains("unit=module"));
     assert!(mod_art.manifest.contains("func module_entry"));
     assert!(mod_art.manifest.contains("func rtcl_jit_warm"));
 
     // 3. app unit
-    let app_art = rtcl_towasm::compile_app("demo", src).expect("compile app");
+    let app_art = rtcl_jit::aot::compile_app("demo", src).expect("compile app");
     assert!(app_art.bundle.has_top_run);
     assert_eq!(app_art.bundle.entries.len(), 2);
     assert!(app_art.manifest.contains("unit=app"));

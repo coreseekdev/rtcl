@@ -74,6 +74,8 @@ pub(crate) fn env_value(name: &str) -> Option<String> {
 
 
 pub mod abi;
+#[cfg(feature = "aot")]
+pub mod aot;
 pub mod bundle;
 pub mod check;
 pub mod cost;

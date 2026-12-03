@@ -1,4 +1,4 @@
-//! towasm CLI —— Tcl → wasm 产物编译器。
+//! towasm CLI —— Tcl → wasm 产物编译器（rtcl-jit 的 aot feature bin）。
 //!
 //! 用法：
 //!   towasm app.tcl -o app.wasm                          # 顶层脚本（默认）
@@ -9,7 +9,7 @@
 //!   towasm app.tcl --verify                             # 跨引擎回环验证
 
 use rtcl_core::Interp;
-use rtcl_towasm::{compile_app, compile_fn, compile_module, compile_script};
+use rtcl_jit::aot::{compile_app, compile_fn, compile_module, compile_script};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -139,7 +139,7 @@ fn main() {
 /// 跨引擎回环：解释器 vs wasmi 产物执行 vs wasmtime 产物执行——
 /// 末值 + `__tw_probe` 探针变量三方对值。产物即产品：同一份字节
 /// 在不同引擎必须等价。
-fn verify_roundtrip(script: &str, art: &rtcl_towasm::Artifact) -> Result<(), String> {
+fn verify_roundtrip(script: &str, art: &rtcl_jit::aot::Artifact) -> Result<(), String> {
     let probe_of = |interp: &Interp| -> String {
         match interp.get_var("__tw_probe") {
             Ok(v) => v.as_str().to_string(),

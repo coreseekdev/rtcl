@@ -17,7 +17,6 @@ relaxed = [
     "crates/rtcl-data",
     "crates/rtcl-wasm",
     "crates/rtcl-jit",
-    "crates/rtcl-towasm",
     "crates/rtcl-tk-core",
     "crates/rtcl-tk-runtime",
     "crates/rtcl-tk-nsh",
@@ -39,7 +38,6 @@ relaxed_packages = [
     "rtcl-data",
     "rtcl-wasm",
     "rtcl-jit",
-    "rtcl-towasm",
 ]
 
 [rules]

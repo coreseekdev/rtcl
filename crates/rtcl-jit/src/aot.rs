@@ -1,16 +1,18 @@
-//! towasm —— Tcl → wasm 产物编译库（独立线）。
+//! AOT artifact line (`towasm`) — Tcl → independent `.wasm` products.
 //!
 //! 产品 = .wasm 字节 + rtcl.* 运行时契约：任意 WASM 引擎（浏览器
 //! V8/JSC、wasmtime、wasmi、Node）拿到同一份产物皆可实例化执行，
 //! 宿主以 `rtcl.*` 导入提供运行时（契约全文 = docs/JIT-WASM-GC.md
 //! ABI v2；机器真值 = crates/rtcl-jit/src/abi.rs）。
 //!
-//! 与进程内 JIT（rtcl-jit fast-tier）共享同一 emit 管线；本 crate
-//! 只做产物封装（编译 + 清单 + 回环验证），不承载执行机器。
+//! 与进程内 JIT 共享同一 emit 管线与 `bundle` 组装器；本模块只做
+//! 产物封装（编译 + wasmparser 校验 + 清单），不承载执行机器。
+//! 原独立 crate `rtcl-towasm` 已折入本 crate 的 `aot` feature；
+//! `towasm` CLI = src/bin/towasm.rs（jitsh 先例）。
 
-use rtcl_jit::bundle::{self, BundleMember, WasmBundle};
-use rtcl_jit::emit;
-use rtcl_jit::pass::EmitConfig;
+use crate::bundle::{self, BundleMember, WasmBundle};
+use crate::emit;
+use crate::pass::EmitConfig;
 use rtcl_parser::{ByteCode, Compiler, ScriptUnit, Word};
 use std::rc::Rc;
 
@@ -177,8 +179,6 @@ fn validate_and_wrap(bundle: WasmBundle) -> Result<BundleArtifact, String> {
     manifest.push_str(&bundle.manifest);
     Ok(BundleArtifact { bundle, manifest })
 }
-
-pub use rtcl_jit::bundle::UnitKind as TowasmUnitKind;
 
 pub struct Artifact {
     /// Tcl 语义体（执行引擎按名读帧/重分派需要）。

@@ -4577,6 +4577,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-encoder 0.261.0",
  "wasmi",
+ "wasmparser 0.261.0",
  "wasmtime",
 ]
 
@@ -4660,17 +4661,6 @@ dependencies = [
  "rtcl-core",
  "rtcl-tk-core",
  "serde_json",
-]
-
-[[package]]
-name = "rtcl-towasm"
-version = "0.1.0"
-dependencies = [
- "rtcl-core",
- "rtcl-jit",
- "rtcl-parser",
- "rtcl-vm",
- "wasmparser 0.261.0",
 ]
 
 [[package]]

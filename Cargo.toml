@@ -11,7 +11,6 @@ members = [
     "crates/rtcl-expect",
     "crates/rtcl-wasm",
     "crates/rtcl-jit",
-    "crates/rtcl-towasm",
     "crates/rtcl-data", "crates/rtcl-tk-core", "crates/rtcl-tk-runtime", "crates/rtcl-tk-nsh",
     "crates/rtcl-native",
     "apps/rtcl-tk-demo",

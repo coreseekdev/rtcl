@@ -28,6 +28,15 @@ tclsh。生产就绪状态见 [docs/PRODUCTION.md](docs/PRODUCTION.md)。
   （算术/自增/字符串/字典 0.6-0.8×、过程调用 0.52×、重型
   1.05-2.26×）是 tclsh 8.6.17 时代建立，9.1 全套重测列 TODO
   「对标迁移 T9」
+- **高性能 Rust lint 体系**（submodule
+  [coreseekdev/rust-perf-lint](https://github.com/coreseekdev/rust-perf-lint)）：
+  L1 Clippy 严格规则（禁 `Rc`/`Arc`/`RefCell`/SipHash/`LinkedList`/`Box::leak`、
+  64B `Result` Err 上限、16B Copy 按值传参）+ L2 syn AST 检查器
+  `PERF001`–`PERF018`（`Rc<str>`、双重堆间接、散落堆对象集合、小对象堆化、
+  查表临时串、循环内正则/stdio/`format!`、UTF-8 陷阱、Cache Line 标签）+
+  L3 `perf-guard` 零依赖 no_std crate（64B Cache Line 对齐宏、4B `SymId`
+  零泄漏 `StringArena`/`PoolArena`/`DenseArena`）。入口：
+  `bash judge/gates/perf-lint.sh --self-test` / `--mode report|enforce`
 - **36 项扩展**：`lambda`/`curry`/`function`/`loop`/`ensemble`/`defer`/
   `json`/`ref`/`flow` 等（经裁定的超出标准 Tcl 部分）
 
@@ -107,6 +116,13 @@ rtcl/
 ├── bench/             # 性能台账 BASELINE.md + 基准脚本
 └── docs/PRODUCTION.md # 生产就绪状态
 ```
+
+## 高性能 Rust 规范
+
+工程规范全文见 submodule `tools/rust-perf-lint/docs/PERF-LINT-GUIDE.md`。要点：
+标识符一律驻留 `Interp::syms` / `OoState.interner`（4B `SymId`，随 Drop 回收），
+禁 `Rc<str>`/`Box<str>`/`Box::leak`；热结构 64B Cache Line 对齐或整除对齐 +
+编译期断言；大量小对象走 `DenseArena`/`PoolArena`；哈希表统一 FxHash。
 
 ## 质量门槛（提交纪律）
 

@@ -1,9 +1,21 @@
 # rtcl 工程 Handoff — 多轮修正 → JIT 全任务交接
 
-> **OO 架构重构专用交接（2026-12-03，分支 `arch/oo-model`，HEAD `cce5779`）**：
-> 见文末「**HANDOFF — OO 架构重构（Rc<str> 清零 / 类=对象归一 / P-C·P-D / 9.1 对齐）**」一节——
-> 组 A–C `Rc<str>` 清零、P-C 统一 Entity / delegate 真对象 / 缓存收敛、P-D 收尾、`oo/` 7 模块拆分、
-> 活跃 crate 与 `sweep.sh` 0 warning 及 Tcl 9.1 OO 核心特性对齐（9 个 OO 探针转 SAME，基线 74→65）均已落地并推送。
+> **状态横幅（2026-12-03，分支 `fix/perf-lint-batch1`）**：高性能 Rust lint 体系
+> 经共享 submodule `tools/rust-perf-lint`（coreseekdev/rust-perf-lint）落地，并完成
+> **三批存量清障**（PERF009 25→0、PERF007 47→0、PERF013/014/016/017/018 全清零、
+> PERF008 6→0、PERF001 66→29），strict 总违例 **495→244**。全门禁绿：judge 97/97、
+> crash-gate 130/130、probes 基线 rc=0、vm-lib/nostd 914、wasm-lib 3、4 特性组合
+> check、wasm32。核心结构改造：
+> - `ResolvedCmd::{Proc,Ensemble}`/`TraceSet::elem`/`CallFrame::link_keys` → 4B
+>   `perf_guard::SymId`（`Option<SymId>` 同 4B niche）；
+> - OO `NameInterner`（原 `Box::leak` + `HashMap<u64,Vec<u32>>` + `Rc<RefCell<..>>`）
+>   → `OoState.interner: perf_guard::StringArena`（连续单段缓冲，随 Interp Drop 整体
+>   回收，零泄漏）；
+> - 全仓 `std::collections::{HashMap,HashSet}` 默认 SipHash → FxHash（`FxHashedMap`
+>   /`FxHashedSet`，ir/spencer 各自内置零依赖 FxHasher 以兼容 wasm 侧模块）。
+> 门禁入口：`bash judge/gates/perf-lint.sh --self-test`（L1 Clippy 正反夹具 + L2 AST
+> 23 测试 + L3 perf-guard 布局宏）与 `--mode report|enforce --tier strict`。
+> 存量 244 项基线**未冻结**（`--write-baseline` 棘轮模式可用，重构稳态后按需启用）。
 
 > **状态横幅（2026-11-25）**：对标版本改为 **Tcl 9.1.0**（oracle 是仓内
 > 构建的 `.refer/tcl910/inst/bin/tclsh9.1`；`JUDGE_ORACLE=tclsh` 指回
@@ -17,7 +29,7 @@
 > 与 BASELINE 为准）；JIT 保持暂停（2026-10-17 内存管理/编译管线设计
 > 定稿 = 路线 C，见 `docs/JIT-WASM-GC.md`，实现仍暂停）。
 >
-> 最后更新：2026-11-26（横幅与「审计后续轮」一节）；其余各节按各自日期。
+> 最后更新：2026-12-03（lint 体系 + 三批存量清障）；其余各节按各自日期。
 > **W-B 进行中（2026-11-26）**：B2 已落地（exec 宿主路径 9.1 对齐、file
 > attributes/tildeexpand/home、S38 HTTP 加固、S21 大小守卫、objsec flake
 > 根治——记录见 BASELINE 2026-11-26 B2 节）；B1（C16/C28/C38/C39/C47 等
@@ -2260,7 +2272,7 @@ MSVC 矩阵、macOS 平台——每项均标注 rtcl 侧已就绪的接线点。
 
 ---
 
-# HANDOFF — OO 架构重构（Rc<str> 清零 / 类=对象归一 / P-C·P-D / 9.1 对齐）
+# HANDOFF — OO 架构重构（Rc<str> 清零【已由 feat/perf-lint 批次收口：PERF001 66→29】/ 类=对象归一 / P-C·P-D / 9.1 对齐）
 
 > 目的：记录 `arch/oo-model` 上 TclOO 架构重构、全仓告警清零与 Tcl 9.1 特性对齐的当前终态与剩余尾项，供新 session 无缝接手。
 > 分支：`arch/oo-model`（已推 `origin/arch/oo-model`，与本地同步）

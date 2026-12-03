@@ -811,7 +811,7 @@ impl Interp {
             // Global link: ONE probe with the canonical key (the name
             // path would pay upvars + globals = two hashes).
             let key_id = (*f.link_keys.get(slot)?)?;
-            return self.global_get(self.sym_str(key_id)).cloned();
+            return self.global_get(self.sym_str(key_id).as_str()).cloned();
         }
         let v = f.slots.get(slot)?;
         if v.is_unset() {
@@ -1327,8 +1327,8 @@ impl Interp {
         slot: Option<u32>,
         link: &crate::interp::UpvarLink,
     ) {
-        let name_s = self.syms.borrow().get(name);
-        degrade_frame_link_inner(&mut self.frames, frame_idx, name_s, slot, link);
+        let name_s = self.syms.borrow().get(name).to_string();
+        degrade_frame_link_inner(&mut self.frames, frame_idx, &name_s, slot, link);
     }
 }
 
@@ -1500,7 +1500,7 @@ impl Interp {
     }
 
     /// Resolve the owning scope of a variable name (upvar links followed).
-    fn resolve_loc(&mut self, name: &str) -> VarLoc {
+    fn resolve_loc(&self, name: &str) -> VarLoc {
         if let Some(gname) = Self::split_global(name) {
             // Leading `::` is absolute: eval-level bare-name aliases
             // (`variable`/`upvar` at namespace-eval level) never rename a
@@ -1734,7 +1734,7 @@ impl Interp {
         match loc {
             VarLoc::Global(n) => self.global_elem_insert(n, index, value),
             VarLoc::Frame(i, _) => match self.frames.get_mut(*i) {
-                Some(f) => frame_elem_insert(f, loc.base_name(&self.syms), index, value),
+                Some(f) => frame_elem_insert(f, loc.base_name(&self.syms.borrow()), index, value),
                 None => false,
             },
         }
@@ -1757,7 +1757,7 @@ impl Interp {
                 })
                 .is_some(),
             VarLoc::Frame(i, _) => match self.frames.get_mut(*i) {
-                Some(f) => frame_elem_remove(f, loc.base_name(&self.syms), index),
+                Some(f) => frame_elem_remove(f, loc.base_name(&self.syms.borrow()), index),
                 None => false,
             },
         };
@@ -1845,7 +1845,7 @@ impl Interp {
         // (generation bump at the end of this function)
         match loc {
             VarLoc::Global(_) => {
-                let base = loc.base_name(&self.syms).to_string();
+                let base = loc.base_name(&self.syms.borrow()).to_string();
                 // A deleted array's default dies with it (probe: unset
                 // then recreate -> no default).
                 if !self.array_defaults.is_empty() {
@@ -1856,7 +1856,7 @@ impl Interp {
             }
             VarLoc::Frame(i, _) => {
                 if let Some(f) = self.frames.get_mut(*i) {
-                    let base = loc.base_name(&self.syms).to_string();
+                    let base = loc.base_name(&self.syms.borrow()).to_string();
                     frame_local_unmark_array(f, &base);
                     frame_local_remove(f, &base);
                 }
@@ -2126,8 +2126,8 @@ impl Interp {
                             .flat_aliases
                             .iter()
                             .find(|(k, _)| k.as_str() == self.syms.borrow().get(*g))
-                            .map(|(_, t)| t.as_str())
-                            .unwrap_or(self.syms.borrow().get(*g));
+                            .map(|(_, t)| t.to_string())
+                            .unwrap_or_else(|| self.syms.borrow().get(*g).to_string());
                         (flat == key).then(|| self.syms.borrow().get(*n).to_string())
                     }
                     _ => None,
@@ -2484,7 +2484,10 @@ impl Interp {
                     // （valueless 条目的 errorCode、is-array 文本）。
                     let mut buf = [0u8; 64];
                     if let Some(key) =
-                        stack_ns_key(self.syms.borrow().get(self.current_namespace), name, &mut buf)
+                        {
+                let cns = self.syms.borrow().get(self.current_namespace).to_string();
+                stack_ns_key(&cns, name, &mut buf)
+            }
                     {
                         if let Some(v) = self.global_get(key) {
                             if self.global_any_array() && self.global_is_array(key) {
@@ -2875,7 +2878,7 @@ impl Interp {
             } else {
                 // Create the array: marker + base key (for enumeration and
                 // `info exists`) + the first element.
-                let base_key = loc.base_name(&self.syms).to_string();
+                let base_key = loc.base_name(&self.syms.borrow()).to_string();
                 self.loc_mark_array(&loc);
                 self.loc_insert(&loc, base_key, Value::empty());
                 self.loc_elem_insert(&loc, index, value.clone());
@@ -2944,7 +2947,10 @@ impl Interp {
                     // 点归下方全链（store_var 的 9.1 落点）。
                     let mut buf = [0u8; 64];
                     if let Some(key) =
-                        stack_ns_key(self.syms.borrow().get(self.current_namespace), name, &mut buf)
+                        {
+                let cns = self.syms.borrow().get(self.current_namespace).to_string();
+                stack_ns_key(&cns, name, &mut buf)
+            }
                     {
                         if self.global_any_array() && self.global_is_array(key) {
                             // 数组语义（is-array 错误文本归属全链）。
@@ -3080,7 +3086,7 @@ impl Interp {
             Some(false) => return Ok(false),
             None => {
                 self.degrade_frame_local_here(array_name);
-                let base_key = loc.base_name(&self.syms).to_string();
+                let base_key = loc.base_name(&self.syms.borrow()).to_string();
                 self.loc_mark_array(&loc);
                 self.loc_insert(&loc, base_key, Value::empty());
             }
@@ -3258,7 +3264,10 @@ impl Interp {
             // 直写守卫同一构造；数组语义与超长回落真 incr（其建名、
             // 非整数与溢出错误文本归它）。
             let mut buf = [0u8; 64];
-            let key = stack_ns_key(self.syms.borrow().get(self.current_namespace), name, &mut buf)?;
+            let key = {
+                let cns = self.syms.borrow().get(self.current_namespace).to_string();
+                stack_ns_key(&cns, name, &mut buf)
+            }?;
             if !self.arrays_env_only && self.global_is_array(key) {
                 return None;
             }
@@ -3530,9 +3539,10 @@ impl Interp {
             {
                 return None;
             }
+            let array_sym = self.syms.borrow().lookup(array_name);
             let next;
             if let Some(frame) = self.var_frame_mut() {
-                if !(frame.upvars.is_empty() || !frame.upvar_contains(&self.syms, array_name)) {
+                if !(frame.upvars.is_empty() || !array_sym.is_some_and(|s| frame.upvars.contains_key(&s))) {
                     return None;
                 }
                 // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快径两跳）。
@@ -4675,7 +4685,7 @@ impl Interp {
     pub(crate) fn materialize_frame_links(&mut self, var_prefix: &str) {
         let norm_prefix = var_prefix.trim_start_matches(':');
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-        let mut to_seed: Vec<(usize, Rc<str>, String)> = Vec::new();
+        let mut to_seed: Vec<(usize, String, String)> = Vec::new();
         for (fi, f) in self.frames.iter().enumerate() {
             for (name, link) in f.upvars.iter() {
                 if let UpvarLink::Global(g) = link {
@@ -4869,7 +4879,10 @@ impl Interp {
             return None;
         }
         let mut buf = [0u8; 64];
-        let key = stack_ns_key(self.syms.borrow().get(self.current_namespace), name, &mut buf)?;
+        let key = {
+                let cns = self.syms.borrow().get(self.current_namespace).to_string();
+                stack_ns_key(&cns, name, &mut buf)
+            }?;
         if self.global_any_array() && self.global_is_array(key) {
             return None; // 数组语义（is-array 错误文本归属全链）
         }
@@ -4907,7 +4920,8 @@ impl Interp {
             return false;
         }
         let mut buf = [0u8; 64];
-        let Some(key) = stack_ns_key(self.syms.borrow().get(self.current_namespace), name, &mut buf) else {
+        let cns = self.syms.borrow().get(self.current_namespace).to_string();
+        let Some(key) = stack_ns_key(&cns, name, &mut buf) else {
             return false;
         };
         !(self.global_any_array() && self.global_is_array(key)) && self.global_has(key)
@@ -4921,7 +4935,10 @@ impl Interp {
     pub(crate) fn set_var_scalar_top(&mut self, name: &str, value: Value) {
         if self.syms.borrow().get(self.current_namespace) != "::" {
             let mut buf = [0u8; 64];
-            if let Some(key) = stack_ns_key(self.syms.borrow().get(self.current_namespace), name, &mut buf) {
+            if let Some(key) = {
+                let cns = self.syms.borrow().get(self.current_namespace).to_string();
+                stack_ns_key(&cns, name, &mut buf)
+            } {
                 if self.global_overwrite(key, &value) {
                     return;
                 }
@@ -4961,7 +4978,7 @@ impl Interp {
         }
         // 存在锚（标记在席也可能缺锚——链接机制预置标记而无锚，即
         // d27 前置 betest 的 info exists b=0 面）；mark_array 同款。
-        let base_key = loc.base_name(&self.syms).to_string();
+        let base_key = loc.base_name(&self.syms.borrow()).to_string();
         self.loc_insert(&loc, base_key, Value::empty());
     }
 
@@ -4973,7 +4990,7 @@ impl Interp {
         self.degrade_frame_local_here(name);
         let loc = self.resolve_loc(name);
         if !self.loc_is_array(&loc) {
-            let base_key = loc.base_name(&self.syms).to_string();
+            let base_key = loc.base_name(&self.syms.borrow()).to_string();
             self.loc_mark_array(&loc);
             self.loc_insert(&loc, base_key, Value::empty());
         }
@@ -5073,7 +5090,7 @@ impl Interp {
     /// ——与旧共享日志的历史重放同形；日志对拍步骤 5 退役）。
     fn array_elements(&self, name: &str, live_only: bool) -> Vec<String> {
         let loc = self.resolve_loc(name);
-        let base = loc.base_name(&self.syms).to_string();
+        let base = loc.base_name(&self.syms.borrow()).to_string();
         let sub = match &loc {
             VarLoc::Global(_) => self
                 .var_arena

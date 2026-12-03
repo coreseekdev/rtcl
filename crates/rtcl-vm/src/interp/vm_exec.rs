@@ -4144,7 +4144,10 @@ fn dispatch_site(
                             this.call_proc(&def, &st.scratch, key, None)
                         });
                     }
-                    if let Some(def) = interp.procs.get(interp.syms.borrow().get(key_id)).cloned() {
+                    if let Some(def) = {
+                            let ks = interp.syms.borrow().get(key_id).to_string();
+                            interp.procs.get(ks.as_str()).cloned()
+                        } {
                         interp.err_code_raised = false;
                         return interp.with_sym_str(key_id, |this, key| {
                             this.call_proc(&def, &st.scratch, key, None)
@@ -4163,7 +4166,10 @@ fn dispatch_site(
                             )
                         });
                     }
-                    if let Some(def) = interp.ensembles.get(interp.syms.borrow().get(key_id)).cloned() {
+                    if let Some(def) = {
+                            let ks = interp.syms.borrow().get(key_id).to_string();
+                            interp.ensembles.get(ks.as_str()).cloned()
+                        } {
                         interp.err_code_raised = false;
                         return interp.with_sym_str(key_id, |this, key| {
                             super::commands::namespace::dispatch_ensemble(

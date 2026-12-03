@@ -376,7 +376,7 @@ pub(super) fn cache_entry_live(interp: &Interp, c: &OoCallCache, typed_val: &Val
     c.stamp == interp.oo.mutation_ctr
         && c.typed.same_allocation(typed_val)
         && c.method.same_allocation(method_val)
-        && interp.oo.lookup_name(lookup_ns(interp)) == Some(c.ns)
+        && interp.oo.lookup_name(lookup_ns(interp).as_str()) == Some(c.ns)
 }
 
 /// Two-entry probe for the `my` dispatcher's set.
@@ -408,7 +408,7 @@ pub(super) fn cache_entry(
     let ns_id = {
         let ns = lookup_ns(interp);
         // Copy out only if not already interned (lookup avoids mutating).
-        if let Some(id) = interp.oo.lookup_name(ns) {
+        if let Some(id) = interp.oo.lookup_name(ns.as_str()) {
             id
         } else {
             let owned = ns.to_string();
@@ -850,7 +850,7 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
     // stack to add: a guard on the innermost frame rejected every
     // qualified use, and with it `tailcall my …`, whose command runs once
     // the method's frame is gone but is looked up in the frame's namespace.
-    let cmd_key = qualify(lookup_ns(interp), typed);
+    let cmd_key = qualify(lookup_ns(interp).as_str(), typed);
     let key: String = if let Some(k) = interp.oo.my_commands.get(&cmd_key) {
         k.clone()
     } else if let Some(k) = interp.oo.resolve_virtual_my_owner(&cmd_key) {
@@ -890,7 +890,7 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
             );
         }
     }
-    let cmd_key = qualify(lookup_ns(interp), typed);
+    let cmd_key = qualify(lookup_ns(interp).as_str(), typed);
     let owner = interp
         .oo
         .resolve_virtual_myclass_owner(&cmd_key)

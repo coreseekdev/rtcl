@@ -444,9 +444,9 @@ impl Interp {
                                 if let Some(info) =
                                     self.namespaces.get_mut(self.syms.borrow().get(ns_part))
                                 {
-                                    let qs = self.syms.borrow().get(qualified);
-                                    if !info.variables.contains(qs) {
-                                        info.variables.insert(qs.to_string());
+                                    let qs = self.syms.borrow().get(qualified).to_string();
+                                    if !info.variables.contains(qs.as_str()) {
+                                        info.variables.insert(qs);
                                     }
                                 }
                                 entry.registered.set(true);
@@ -467,7 +467,7 @@ impl Interp {
                         let ns_sym = self.syms.borrow_mut().intern(ns);
                         for spec in specs.iter() {
                             let (qualified, ns_part) = {
-                                let name_s = self.syms.borrow().get(spec.name);
+                                let name_s = self.syms.borrow().get(spec.name).to_string();
                                 if !spec.has_colons
                                     && !name_s.is_empty()
                                     && !ns_stripped.is_empty()
@@ -493,9 +493,9 @@ impl Interp {
                                 }
                             };
                             if let Some(info) = self.namespaces.get_mut(self.syms.borrow().get(ns_part)) {
-                                let qs = self.syms.borrow().get(qualified);
-                                if !info.variables.contains(qs) {
-                                    info.variables.insert(qs.to_string());
+                                let qs = self.syms.borrow().get(qualified).to_string();
+                                if !info.variables.contains(qs.as_str()) {
+                                    info.variables.insert(qs);
                                 }
                             }
                             let glink = crate::interp::UpvarLink::Global(qualified);
@@ -1357,6 +1357,7 @@ fn ns_of_qualified(interp: &mut Interp, name: &str) -> perf_guard::SymId {
                 return interp.syms.borrow_mut().intern(prefix);
             }
             interp.syms
+                .borrow_mut()
                 .intern(&format!("::{}", prefix.trim_start_matches("::")))
         }
     }

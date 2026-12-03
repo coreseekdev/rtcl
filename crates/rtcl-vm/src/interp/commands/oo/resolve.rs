@@ -12,7 +12,7 @@ pub(super) fn object_key_candidates(interp: &Interp, typed: &str) -> Vec<String>
     if typed.starts_with("::") {
         vec![normalise(typed)]
     } else {
-        vec![qualify(lookup_ns(interp), typed), format!("::{}", typed)]
+        vec![qualify(lookup_ns(interp).as_str(), typed), format!("::{}", typed)]
     }
 }
 
@@ -24,11 +24,11 @@ pub(super) fn object_key_candidates(interp: &Interp, typed: &str) -> Vec<String>
 /// (`my` for its object, the object commands for their key), and that
 /// second resolution belongs to the first one's namespace.
 #[inline]
-pub(super) fn lookup_ns(interp: &Interp) -> &str {
+pub(super) fn lookup_ns(interp: &Interp) -> String {
     interp
         .cmd_lookup_in
-        .map(|id| interp.syms.borrow().get(id))
-        .unwrap_or(interp.syms.borrow().get(interp.current_namespace))
+        .map(|id| interp.syms.borrow().get(id).to_string())
+        .unwrap_or_else(|| interp.syms.borrow().get(interp.current_namespace).to_string())
 }
 
 /// Resolve an as-typed name to a canonical interned object/class `NameId` (`u32`).
@@ -37,7 +37,7 @@ pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32>
         let id = interp.oo.lookup_name(typed)?;
         return interp.oo.objects.contains_key(&id).then_some(id);
     }
-    let ns_id = interp.oo.lookup_name(lookup_ns(interp));
+    let ns_id = interp.oo.lookup_name(lookup_ns(interp).as_str());
     let typed_id = interp.oo.lookup_name(typed);
     if let (Some(ns_id), Some(typed_id)) = (ns_id, typed_id) {
         let memo = interp.oo.caches.keys.borrow();

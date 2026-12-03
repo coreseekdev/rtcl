@@ -309,19 +309,19 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // take/退出恢复），不进 flat_aliases：upvar 的 eval 级
                 // 别名是持久链接（var-3.10），variable 链接随声明体帧
                 // 生灭、不漏入嵌套体（DIFF-8）。
-                let q_str = interp.syms.borrow().get(qualified);
+                let q_str = interp.syms.borrow().get(qualified).to_string();
                 let existing = interp
                     .ns_transient
                     .iter_mut()
                     .find(|(k, _)| *k == raw_name);
                 match existing {
-                    Some((_, t)) => *t = q_str.to_string(),
+                    Some((_, t)) => *t = q_str.clone(),
                     None => interp
                         .ns_transient
-                        .push((raw_name.to_string(), q_str.to_string())),
+                        .push((raw_name.to_string(), q_str.clone())),
                 }
-                if !interp.ns_variable_links.iter().any(|x| x.as_str() == q_str) {
-                    interp.ns_variable_links.push(q_str.to_string());
+                if !interp.ns_variable_links.iter().any(|x| x.as_str() == q_str.as_str()) {
+                    interp.ns_variable_links.push(q_str.clone());
                 }
             }
         } else {

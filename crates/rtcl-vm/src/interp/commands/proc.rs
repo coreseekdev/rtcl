@@ -921,7 +921,8 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // (slot cells and upvar links do not alias): degrade the target
         // frame when the linked name sits in its slot table.
         if let UpvarLink::Frame { frame_index, var_name } = &link {
-            interp.degrade_frame_local(*frame_index, &interp.syms.borrow().get(*var_name).to_string());
+            let vn = interp.syms.borrow().get(*var_name).to_string();
+            interp.degrade_frame_local(*frame_index, &vn);
             // tclsh ObjMakeUpvar 的 otherVar 帧内解析（createPart1/2=1）：
             // 元素形的基缺**帧局部**容器时建占位数组——容器存在、元素
             // 未定义（S2 钉形：`upvar 0 nosuch(1) foo` → array exists
@@ -1025,8 +1026,8 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // array container (not the element) in tclsh (probed:
         // `upvar 0 a(e) x` → `array exists a` = 1, `info exists x` = 0).
         if let UpvarLink::Global(gname) = &link {
-            let gname_s = interp.syms.borrow().get(*gname);
-            if let Some(paren) = super::super::util::find_paren(gname_s) {
+            let gname_s = interp.syms.borrow().get(*gname).to_string();
+            if let Some(paren) = super::super::util::find_paren(&gname_s) {
                 let base = gname_s[..paren].to_string();
                 if !interp.is_array_semantic(&base) && !interp.var_exists(&base) {
                     let _ = interp.mark_array(&base);

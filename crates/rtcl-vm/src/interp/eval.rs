@@ -1219,14 +1219,16 @@ impl Interp {
                 // A generation-valid hit implies the key is still
                 // registered (every procs mutation bumps); the defensive
                 // fall-through covers a stale entry anyway.
-                if let Some(def) = self.procs.get(self.syms.borrow().get(key_id)).cloned() {
+                let key_str = self.syms.borrow().get(key_id).to_string();
+                if let Some(def) = self.procs.get(key_str.as_str()).cloned() {
                     return self.with_sym_str(key_id, |this, key| {
                         this.call_proc(&def, args, key, None)
                     });
                 }
             }
             Some(super::ResolvedCmd::Ensemble(key_id)) => {
-                if let Some(def) = self.ensembles.get(self.syms.borrow().get(key_id)).cloned() {
+                let ens_str = self.syms.borrow().get(key_id).to_string();
+                if let Some(def) = self.ensembles.get(ens_str.as_str()).cloned() {
                     if let Some(r) = restore.as_deref_mut() {
                         self.end_command_lookup(r);
                     }
@@ -1590,11 +1592,10 @@ impl Interp {
                         if self.syms.borrow().get(anc) == "::" {
                             break None;
                         }
-                        anc = self
-                            .syms
-                            .intern(&crate::interp::commands::namespace::parent_of(
-                                self.syms.borrow().get(anc),
-                            ));
+                        let anc_s = self.syms.borrow().get(anc).to_string();
+                        anc = self.syms.borrow_mut().intern(
+                            &crate::interp::commands::namespace::parent_of(&anc_s),
+                        );
                     };
                     if let Some(words) = handler {
                         let mut call: Vec<Value> = words

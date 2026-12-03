@@ -1874,10 +1874,11 @@ impl Interp {
         self.syms.borrow_mut().intern(s)
     }
 
-    /// Resolve a `SymId` to its UTF-8 string slice in O(1).
+    /// Resolve a `SymId` to an owned UTF-8 string in O(1) (plus one allocation).
+    /// `RefCell` guard cannot outlive the method — callers receive owned data.
     #[inline]
-    pub(crate) fn sym_str(&self, id: perf_guard::SymId) -> &str {
-        self.syms.borrow().get(id)
+    pub(crate) fn sym_str(&self, id: perf_guard::SymId) -> String {
+        self.syms.borrow().get(id).to_string()
     }
 
     /// Pass the string for `id` alongside `&mut self` without heap allocation
@@ -1888,18 +1889,8 @@ impl Interp {
         id: perf_guard::SymId,
         f: impl FnOnce(&mut Self, &str) -> R,
     ) -> R {
-        let s = self.syms.borrow().get(id);
-        let len = s.len();
-        if len <= 64 {
-            let mut buf = [0u8; 64];
-            buf[..len].copy_from_slice(s.as_bytes());
-            // SAFETY: `self.syms.borrow().get(id)` is guaranteed valid UTF-8.
-            let copied = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
-            f(self, copied)
-        } else {
-            let owned = s.to_string();
-            f(self, &owned)
-        }
+        let s = self.syms.borrow().get(id).to_string();
+        f(self, &s)
     }
 
     /// 同上：行号直设（exit_frame 前置读取的口径）。

@@ -171,7 +171,7 @@ impl RtclHandle {
         JsValue::from_str(&format!(
             "available {} caps {} mode {} compiled_fns {} compiled_modules {} \
              compiled_apps {} compile_failures {} active_slots {} evictions {} \
-             wasm_calls {} interp_calls {} demotions {} total_bytes {}",
+             wasm_calls {} interp_calls {} demotions {} total_bytes {} stdlib_procs {}",
             if (st.caps & rtcl_jit::wasm_host::CAP_AVAILABLE) != 0 { 1 } else { 0 },
             st.caps,
             mode_s,
@@ -185,6 +185,7 @@ impl RtclHandle {
             st.interp_calls,
             st.demotions,
             st.total_bytes,
+            st.stdlib_procs,
         ))
     }
 }

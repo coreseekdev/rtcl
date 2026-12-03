@@ -227,7 +227,42 @@ async function main() {
             `break_even=${bCost.break_even_calls} tier=${bCost.tier} reason=${bCost.reason}`,
     );
 
-    // 10. Clean teardown restores failsafe mode.
+    // 10. Stdlib precompile: the embedded prelude snapshot compiles ONCE per
+    //     process into a pinned shared module; a second RtclHandle (re-parsed
+    //     prelude, different ByteCode identity) binds by content fingerprint
+    //     with zero additional host compiles.
+    const stBefore = parseDict(rtcl.exec("::rtcl::jit stats"));
+    ok(
+        Number(stBefore.stdlib_procs) > 0,
+        `stdlib snapshot built (${stBefore.stdlib_procs} prelude procs in shared wasm module)`,
+    );
+    const compiledBeforeSecondHandle = host.stats.compiled;
+    const rtcl2 = new RtclHandle();
+    assertEq(
+        rtcl2.exec("function hello"),
+        "hello",
+        "second handle: stdlib proc (function) correct via fingerprint binding",
+    );
+    ok(
+        host.stats.compiled === compiledBeforeSecondHandle,
+        `second handle reuses pinned prelude module (compiled ${compiledBeforeSecondHandle} -> ${host.stats.compiled}, no growth)`,
+    );
+    // ForceWasm routes a fingerprint-bound prelude proc through the shared
+    // module's Wasm entry — proves the compiled stdlib actually executes.
+    rtcl2.exec("::rtcl::jit mode wasm");
+    assertEq(
+        rtcl2.exec("function 42"),
+        "42",
+        "prelude proc executes on shared Wasm slot (mode=wasm parity)",
+    );
+    rtcl2.exec("::rtcl::jit mode auto");
+    assertEq(
+        rtcl2.exec("function 42"),
+        "42",
+        "prelude proc back on cost-model routing (mode=auto parity)",
+    );
+
+    // 11. Clean teardown restores failsafe mode.
     const finalStats = parseDict(rtcl.exec("::rtcl::jit stats"));
     console.log("[rtcl-jit runtime stats]", finalStats);
     console.log("[RtclJitHost host stats]", host.stats);

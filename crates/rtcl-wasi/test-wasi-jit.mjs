@@ -177,7 +177,17 @@ async function main() {
     `);
     assertEq(appOut, "1275", "WASI app execution == 1275");
 
-    // 3. A/B benchmark: Wasm-hosted interpreter vs direct-table Wasm-in-Wasm.
+    // 3. Stdlib precompile snapshot: one shared module for the whole process,
+    //    fingerprint-bound across interps.
+    const stStd = parseDict(jit.evalTcl("::rtcl::jit stats"));
+    ok(Number(stStd.stdlib_procs) > 0, `WASI stdlib snapshot: ${stStd.stdlib_procs} prelude procs`);
+    assertEq(
+        jit.evalTcl("function hello"),
+        "hello",
+        "WASI stdlib proc correct via fingerprint binding",
+    );
+
+    // 4. A/B benchmark: Wasm-hosted interpreter vs direct-table Wasm-in-Wasm.
     jit.evalTcl(`
         proc bench_pure_int {n} {
             set s 0

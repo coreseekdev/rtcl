@@ -214,6 +214,9 @@ struct SlotRecord {
     name: String,
     bytes_len: usize,
     owners: Vec<BcKey>,
+    /// Shared prelude/stdlib module: survives individual proc retirements and
+    /// is preferred for retention under clock eviction.
+    pinned: bool,
 }
 
 impl SlotRecord {
@@ -225,6 +228,7 @@ impl SlotRecord {
             name: String::new(),
             bytes_len: 0,
             owners: Vec::new(),
+            pinned: false,
         }
     }
 }
@@ -247,6 +251,28 @@ struct FnRecord {
     profile: RuntimeProfile,
     binding: Option<CompiledBinding>,
     rejected: bool,
+    /// Interp that created this record (bindings are keyed by ByteCode
+    /// identity; teardown evicts exactly the dying interp's records).
+    owner_interp: usize,
+}
+
+/// One prelude (stdlib) proc snapshot: the AOT-time lowered unit plus the
+/// ByteCode identity observed at snapshot time. Later interps re-bind by
+/// content fingerprint (ops + const pool equality), so a re-parse of the same
+/// source shares the same compiled Wasm entry.
+struct StdlibEntry {
+    key: BcKey,
+    entry_idx: i32,
+    unfused: Rc<ByteCode>,
+    fails: Rc<Vec<crate::ir::FailInfo>>,
+    l2_consts: Rc<Vec<u32>>,
+    features: FnFeatures,
+}
+
+#[derive(Default)]
+struct StdlibAot {
+    slot: usize,
+    by_name: std::collections::HashMap<String, StdlibEntry>,
 }
 
 /// Aggregate JIT runtime statistics (surfaced via `::rtcl::jit stats` and JS/WASI API).
@@ -264,6 +290,8 @@ pub struct RuntimeStats {
     pub interp_calls: u64,
     pub demotions: u64,
     pub total_bytes: u64,
+    /// Procs in the shared prelude (stdlib) snapshot; 0 = not built.
+    pub stdlib_procs: usize,
 }
 
 /// Summary returned by explicit `compile fn | module | app`.
@@ -313,18 +341,24 @@ impl WasmJitRuntime {
     }
 
     /// Allocate a stub slot using a clock (second-chance) eviction sweep.
+    /// Pinned (shared prelude) slots are only taken as a last resort.
     fn alloc_slot(&mut self) -> usize {
-        for _ in 0..(SLOT_COUNT * 2) {
-            let idx = self.clock_hand;
-            self.clock_hand = (self.clock_hand + 1) % SLOT_COUNT;
-            if !self.slots[idx].in_use {
-                return idx;
-            }
-            if self.slots[idx].ref_bit {
-                self.slots[idx].ref_bit = false;
-            } else {
-                self.evict_slot(idx);
-                return idx;
+        for pinned_pass in [false, true] {
+            for _ in 0..(SLOT_COUNT * 2) {
+                let idx = self.clock_hand;
+                self.clock_hand = (self.clock_hand + 1) % SLOT_COUNT;
+                if !self.slots[idx].in_use {
+                    return idx;
+                }
+                if self.slots[idx].pinned != pinned_pass {
+                    continue;
+                }
+                if self.slots[idx].ref_bit {
+                    self.slots[idx].ref_bit = false;
+                } else {
+                    self.evict_slot(idx);
+                    return idx;
+                }
             }
         }
         let idx = self.clock_hand;
@@ -345,22 +379,21 @@ impl WasmJitRuntime {
             }
         }
         (self.bridge.free)(slot_table_index(slot));
+        let was_pinned = self.slots[slot].pinned;
         self.slots[slot] = SlotRecord::empty();
         TRAMPOLINE.with(|t| t.borrow_mut()[slot] = false);
         self.stats.active_slots = self.stats.active_slots.saturating_sub(1);
         self.stats.evictions = self.stats.evictions.saturating_add(1);
-    }
-
-    fn free_all_slots(&mut self) {
-        for idx in 0..SLOT_COUNT {
-            if self.slots[idx].in_use {
-                (self.bridge.free)(slot_table_index(idx));
-                self.slots[idx] = SlotRecord::empty();
-            }
-            TRAMPOLINE.with(|t| t.borrow_mut()[idx] = false);
+        // A pinned (prelude) slot died: its snapshot is stale — re-precompile lazily.
+        if was_pinned {
+            STD_LIB.with(|s| {
+                if let Some(a) = s.borrow_mut().as_ref() {
+                    if a.slot == slot {
+                        *s.borrow_mut() = None;
+                    }
+                }
+            });
         }
-        self.fns.clear();
-        self.stats.active_slots = 0;
     }
 
     fn retire_bytecode(&mut self, ptr: usize) {
@@ -373,12 +406,14 @@ impl WasmJitRuntime {
         for (k, slot_opt) in drop_keys {
             self.fns.remove(&k);
             if let Some(slot) = slot_opt {
-                if self.slots[slot].in_use {
+                if self.slots[slot].in_use && !self.slots[slot].pinned {
                     self.slots[slot].owners.retain(|o| *o != k);
                     if self.slots[slot].owners.is_empty() {
                         self.evict_slot(slot);
                     }
                 }
+                // Pinned (prelude) slots keep their module: other interps'
+                // fingerprint bindings still reference it.
             }
         }
     }
@@ -387,6 +422,7 @@ impl WasmJitRuntime {
         &mut self,
         bundle: &WasmBundle,
         owners: Vec<BcKey>,
+        pinned: bool,
     ) -> Result<(usize, u32), String> {
         if !self.available() {
             return Err("host JIT unavailable (caps == 0)".into());
@@ -410,6 +446,7 @@ impl WasmJitRuntime {
             name: bundle.name.clone(),
             bytes_len: bundle.bytes.len(),
             owners,
+            pinned,
         };
         self.stats.active_slots += 1;
         self.stats.total_bytes = self
@@ -435,6 +472,10 @@ impl WasmJitRuntime {
 
 thread_local! {
     static RUNTIME: RefCell<WasmJitRuntime> = RefCell::new(WasmJitRuntime::new());
+    /// Process-wide prelude snapshot (compile once, fingerprint-bind everywhere).
+    static STD_LIB: RefCell<Option<StdlibAot>> = const { RefCell::new(None) };
+    /// Negative cache: prelude emission is deterministic — never retry in-process.
+    static STD_LIB_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Register the host JIT bridge (`rtcl-wasm` JS host or `rtcl-wasi` WASI host)
@@ -469,9 +510,13 @@ pub fn mode() -> JitMode {
 
 /// Read aggregate runtime JIT statistics.
 pub fn stats() -> RuntimeStats {
+    let stdlib_procs = STD_LIB.with(|s| {
+        s.borrow().as_ref().map(|a| a.by_name.len()).unwrap_or(0)
+    });
     RUNTIME.with(|rt| {
         let mut rt = rt.borrow_mut();
         let _ = rt.caps();
+        rt.stats.stdlib_procs = stdlib_procs;
         rt.stats.clone()
     })
 }
@@ -480,8 +525,32 @@ fn retire_bytecode(code: *const ByteCode) {
     RUNTIME.with(|rt| rt.borrow_mut().retire_bytecode(code as usize));
 }
 
-fn teardown_interp(_interp: *mut Interp) {
-    RUNTIME.with(|rt| rt.borrow_mut().free_all_slots());
+fn teardown_interp(interp: *mut Interp) {
+    // Targeted cleanup: drop exactly the dying interp's fn records. Shared
+    // slots (pinned prelude module, other live interps' user bundles) survive;
+    // per-ByteCode retirement already ran through the retire hook.
+    let dying = interp as usize;
+    RUNTIME.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        let drop_keys: Vec<BcKey> = rt
+            .fns
+            .iter()
+            .filter(|(_, rec)| rec.owner_interp == dying)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in drop_keys {
+            if let Some(rec) = rt.fns.remove(&k) {
+                if let Some(b) = rec.binding {
+                    if rt.slots[b.slot].in_use && !rt.slots[b.slot].pinned {
+                        rt.slots[b.slot].owners.retain(|o| *o != k);
+                        if rt.slots[b.slot].owners.is_empty() {
+                            rt.evict_slot(b.slot);
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn emit_config_for_wasm_host() -> EmitConfig {
@@ -549,6 +618,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                     profile: RuntimeProfile::default(),
                     binding: None,
                     rejected: false,
+                    owner_interp: interp as *mut Interp as usize,
                 },
             );
         }
@@ -613,6 +683,11 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             l2_consts,
         } => (slot, entry_idx, unfused, fails, l2_consts),
         Action::TryCompileThenMaybeRun { proc_name, ns } => {
+            // Build the shared prelude (stdlib) snapshot on the first compile
+            // trigger — no-op when already built, host unavailable, or
+            // negatively cached. `interp` is the only `&mut` here.
+            ensure_stdlib(interp);
+
             // Check namespace-to-Module promotion (unkernel region growth analog).
             let promoted = if let Some(ref ns_name) = ns {
                 let should_promote = RUNTIME.with(|rt_cell| {
@@ -640,36 +715,55 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             };
 
             if !promoted {
-                let pname = proc_name.as_deref().unwrap_or("anon");
-                let cfg = emit_config_for_wasm_host();
-                match bundle::compile_fn(pname, code, &cfg) {
-                    Ok(mut b) => {
-                        let entry = b.entries.remove(0);
-                        let install_res = RUNTIME.with(|rt_cell| {
-                            let mut rt = rt_cell.borrow_mut();
-                            let (slot, _) = rt.install_bundle(&b, vec![key])?;
-                            if let Some(rec) = rt.fns.get_mut(&key) {
-                                rec.features.wasm_bytes = b.bytes.len() as u32;
-                                rec.features.fast_eligible = entry.fast.is_some();
-                                rec.binding = Some(CompiledBinding {
-                                    slot,
-                                    entry_idx: entry.id as i32,
-                                    unit_kind: UnitKind::Fn,
-                                    unfused: Rc::new(entry.unfused),
-                                    fails: Rc::new(entry.l2.fails),
-                                    l2_consts: Rc::new(
-                                        entry
-                                            .l2
-                                            .vars
-                                            .iter()
-                                            .map(|v| v.const_idx)
-                                            .collect(),
-                                    ),
+                // Prelude AOT first: fingerprint match binds into the shared
+                // pinned module with zero per-proc compilation.
+                if stdlib_try_bind(interp, code, key, proc_name.as_deref()) {
+                    // fall through to the shared binding re-fetch below.
+                } else {
+                    let pname = proc_name.as_deref().unwrap_or("anon");
+                    let cfg = emit_config_for_wasm_host();
+                    match bundle::compile_fn(pname, code, &cfg) {
+                        Ok(mut b) => {
+                            let entry = b.entries.remove(0);
+                            let install_res = RUNTIME.with(|rt_cell| {
+                                let mut rt = rt_cell.borrow_mut();
+                                let (slot, _) = rt.install_bundle(&b, vec![key], false)?;
+                                if let Some(rec) = rt.fns.get_mut(&key) {
+                                    rec.owner_interp = interp as *mut Interp as usize;
+                                    rec.features.wasm_bytes = b.bytes.len() as u32;
+                                    rec.features.fast_eligible = entry.fast.is_some();
+                                    rec.binding = Some(CompiledBinding {
+                                        slot,
+                                        entry_idx: entry.id as i32,
+                                        unit_kind: UnitKind::Fn,
+                                        unfused: Rc::new(entry.unfused),
+                                        fails: Rc::new(entry.l2.fails),
+                                        l2_consts: Rc::new(
+                                            entry
+                                                .l2
+                                                .vars
+                                                .iter()
+                                                .map(|v| v.const_idx)
+                                                .collect(),
+                                        ),
+                                    });
+                                }
+                                Ok::<(), String>(())
+                            });
+                            if install_res.is_err() {
+                                RUNTIME.with(|rt_cell| {
+                                    let mut rt = rt_cell.borrow_mut();
+                                    if let Some(rec) = rt.fns.get_mut(&key) {
+                                        rec.rejected = true;
+                                        rec.profile.record_interp();
+                                    }
+                                    rt.stats.interp_calls =
+                                        rt.stats.interp_calls.saturating_add(1);
                                 });
+                                return None;
                             }
-                            Ok::<(), String>(())
-                        });
-                        if install_res.is_err() {
+                        }
+                        Err(_) => {
                             RUNTIME.with(|rt_cell| {
                                 let mut rt = rt_cell.borrow_mut();
                                 if let Some(rec) = rt.fns.get_mut(&key) {
@@ -680,17 +774,6 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                             });
                             return None;
                         }
-                    }
-                    Err(_) => {
-                        RUNTIME.with(|rt_cell| {
-                            let mut rt = rt_cell.borrow_mut();
-                            if let Some(rec) = rt.fns.get_mut(&key) {
-                                rec.rejected = true;
-                                rec.profile.record_interp();
-                            }
-                            rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
-                        });
-                        return None;
                     }
                 }
             }
@@ -807,8 +890,26 @@ pub fn compile_fn_in_interp(interp: &mut Interp, name: &str) -> Result<CompileSu
     let (slot, table_idx) = RUNTIME.with(|rt_cell| {
         let mut rt = rt_cell.borrow_mut();
         if rt.available() {
-            let (s, tidx) = rt.install_bundle(&b, vec![key])?;
-            bind_compiled_entry(&mut rt, key, name, &code, s, entry, UnitKind::Fn, b.bytes.len());
+            let (s, tidx) = rt.install_bundle(&b, vec![key], false)?;
+            let (u, f, c, feat) = (
+                Rc::new(entry.unfused.clone()),
+                Rc::new(entry.l2.fails.clone()),
+                Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>()),
+                entry.features,
+            );
+            bind_compiled_entry(
+                &mut rt,
+                key,
+                name,
+                s,
+                entry.id as i32,
+                UnitKind::Fn,
+                u,
+                f,
+                c,
+                feat,
+                interp as *mut Interp as usize,
+            );
             Ok::<_, String>((Some(s), Some(tidx)))
         } else {
             Ok((None, None))
@@ -868,12 +969,31 @@ pub fn compile_module_in_interp(
     let (slot, table_idx) = RUNTIME.with(|rt_cell| {
         let mut rt = rt_cell.borrow_mut();
         if rt.available() {
-            let (s, tidx) = rt.install_bundle(&b, owners)?;
+            let (s, tidx) = rt.install_bundle(&b, owners, false)?;
+            let owner = interp as *mut Interp as usize;
             for entry in b.entries {
                 if let Some(bc) = code_by_name.get(entry.name.as_str()) {
                     let key = (Rc::as_ptr(bc) as usize, bc.epoch, bc.serial);
                     let ename = entry.name.clone();
-                    bind_compiled_entry(&mut rt, key, &ename, bc, s, entry, UnitKind::Module, bytes_len);
+                    let (u, f, c, feat) = (
+                        Rc::new(entry.unfused.clone()),
+                        Rc::new(entry.l2.fails.clone()),
+                        Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>()),
+                        entry.features,
+                    );
+                    bind_compiled_entry(
+                        &mut rt,
+                        key,
+                        &ename,
+                        s,
+                        entry.id as i32,
+                        UnitKind::Module,
+                        u,
+                        f,
+                        c,
+                        feat,
+                        owner,
+                    );
                 }
             }
             Ok::<_, String>((Some(s), Some(tidx)))
@@ -925,7 +1045,7 @@ pub fn compile_and_run_app(
     let installed = RUNTIME.with(|rt_cell| {
         let mut rt = rt_cell.borrow_mut();
         if rt.available() {
-            rt.install_bundle(&b, Vec::new()).map(Some)
+            rt.install_bundle(&b, Vec::new(), false).map(Some)
         } else {
             Ok(None)
         }
@@ -1030,27 +1150,29 @@ fn bind_compiled_entry(
     rt: &mut WasmJitRuntime,
     key: BcKey,
     name: &str,
-    _bc: &Rc<ByteCode>,
     slot: usize,
-    entry: CompiledEntry,
+    entry_idx: i32,
     unit_kind: UnitKind,
-    bytes_len: usize,
+    unfused: Rc<ByteCode>,
+    fails: Rc<Vec<crate::ir::FailInfo>>,
+    l2_consts: Rc<Vec<u32>>,
+    features: FnFeatures,
+    owner_interp: usize,
 ) {
     let binding = CompiledBinding {
         slot,
-        entry_idx: entry.id as i32,
+        entry_idx,
         unit_kind,
-        unfused: Rc::new(entry.unfused),
-        fails: Rc::new(entry.l2.fails),
-        l2_consts: Rc::new(entry.l2.vars.iter().map(|v| v.const_idx).collect()),
+        unfused,
+        fails,
+        l2_consts,
     };
     let ns = namespace_of(name);
-    let mut features = entry.features;
-    features.wasm_bytes = bytes_len as u32;
     if let Some(rec) = rt.fns.get_mut(&key) {
         rec.features = features;
         rec.binding = Some(binding);
         rec.rejected = false;
+        rec.owner_interp = owner_interp;
     } else {
         rt.fns.insert(
             key,
@@ -1061,9 +1183,172 @@ fn bind_compiled_entry(
                 profile: RuntimeProfile::default(),
                 binding: Some(binding),
                 rejected: false,
+                owner_interp,
             },
         );
     }
+}
+
+// ── Prelude (stdlib) AOT snapshot: compile once per process ─────────────────
+
+/// Snapshot all currently-defined global procs (at registration time = the
+/// embedded stdlib prelude; at a later lazy trigger, any global procs defined
+/// so far) into ONE shared `Module` bundle, install it into a pinned slot, and
+/// eagerly bind the snapshotting interp's ByteCodes by key. Every later
+/// `Interp` re-binds lazily by content fingerprint. Safe to call repeatedly:
+/// negative-cached on failure, no-op after success.
+pub fn ensure_stdlib(interp: &mut Interp) -> bool {
+    let ready = STD_LIB.with(|s| s.borrow().is_some() || STD_LIB_FAILED.with(|f| f.get()));
+    if ready {
+        return STD_LIB.with(|s| s.borrow().is_some());
+    }
+    if !RUNTIME.with(|rt| rt.borrow_mut().available()) {
+        return false;
+    }
+
+    let members: Vec<BundleMember> = interp
+        .jit_namespace_procs("")
+        .into_iter()
+        .map(|(n, bc)| BundleMember {
+            name: n,
+            code: (*bc).clone(),
+        })
+        .collect();
+    if members.is_empty() {
+        return false;
+    }
+
+    let cfg = emit_config_for_wasm_host();
+    match bundle::compile_module("::rtcl::prelude", &members, &cfg) {
+        Ok(b) => {
+            let install = RUNTIME.with(|rt_cell| {
+                let mut rt = rt_cell.borrow_mut();
+                rt.install_bundle(&b, Vec::new(), true)
+            });
+            match install {
+                Ok((slot, _table_idx)) => {
+                    let mut aot = StdlibAot {
+                        slot,
+                        by_name: std::collections::HashMap::new(),
+                    };
+                    let owner = interp as *mut Interp as usize;
+                    for entry in b.entries {
+                        // Eager key binding for the snapshotting interp.
+                        if let Some(code) = interp.jit_proc_code(&entry.name) {
+                            let key: BcKey =
+                                (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
+                            let l2_consts: Rc<Vec<u32>> = Rc::new(
+                                entry.l2.vars.iter().map(|v| v.const_idx).collect(),
+                            );
+                            let mut features = entry.features;
+                            features.wasm_bytes = b.bytes.len() as u32;
+                            let features_shared = features.clone();
+                            RUNTIME.with(|rt_cell| {
+                                let mut rt = rt_cell.borrow_mut();
+                                bind_compiled_entry(
+                                    &mut rt,
+                                    key,
+                                    &entry.name,
+                                    slot,
+                                    entry.id as i32,
+                                    UnitKind::Module,
+                                    Rc::new(entry.unfused.clone()),
+                                    Rc::new(entry.l2.fails.clone()),
+                                    Rc::clone(&l2_consts),
+                                    features,
+                                    owner,
+                                );
+                            });
+                            aot.by_name.insert(
+                                entry.name,
+                                StdlibEntry {
+                                    key,
+                                    entry_idx: entry.id as i32,
+                                    unfused: Rc::new(entry.unfused),
+                                    fails: Rc::new(entry.l2.fails),
+                                    l2_consts,
+                                    features: features_shared,
+                                },
+                            );
+                        }
+                    }
+                    let n = aot.by_name.len();
+                    STD_LIB.with(|s| *s.borrow_mut() = Some(aot));
+                    RUNTIME.with(|rt_cell| {
+                        rt_cell.borrow_mut().stats.compiled_modules += 1;
+                    });
+                    true
+                }
+                Err(_) => {
+                    STD_LIB_FAILED.with(|f| f.set(true));
+                    false
+                }
+            }
+        }
+        Err(_) => {
+            STD_LIB_FAILED.with(|f| f.set(true));
+            false
+        }
+    }
+}
+
+/// Bind `key`/`name` to the shared prelude module when the runtime ByteCode
+/// matches the snapshot (same interpreter key, or same ops+const fingerprint
+/// for a re-parse in another `Interp`). Returns true when bound. The snapshot
+/// itself is built by [`ensure_stdlib`] (registration-time eager, or first
+/// compile trigger).
+fn stdlib_try_bind(interp: &Interp, code: &Rc<ByteCode>, key: BcKey, name: Option<&str>) -> bool {
+    let Some(name) = name else { return false };
+    let hit = STD_LIB.with(|s| {
+        let s = s.borrow();
+        let Some(a) = s.as_ref() else {
+            return None;
+        };
+        let e = a.by_name.get(name)?;
+        if e.key != key {
+            // Re-parsed copy: verify content fingerprint before sharing the
+            // compiled entry (a user redefinition with a different body must
+            // NOT be routed into the prelude module).
+            let unfused = code.unfused();
+            if unfused.ops() != e.unfused.ops() || unfused.constants() != e.unfused.constants() {
+                return None;
+            }
+        }
+        Some((
+            e.entry_idx,
+            Rc::clone(&e.unfused),
+            Rc::clone(&e.fails),
+            Rc::clone(&e.l2_consts),
+            e.features.clone(),
+        ))
+    });
+    let Some((entry_idx, unfused, fails, l2_consts, features)) = hit else {
+        return false;
+    };
+    let slot = STD_LIB.with(|s| s.borrow().as_ref().map(|a| a.slot));
+    let Some(slot) = slot else { return false };
+    let owner = interp as *const Interp as usize;
+    RUNTIME.with(|rt_cell| {
+        let mut rt = rt_cell.borrow_mut();
+        if !rt.slots[slot].in_use {
+            return false;
+        }
+        rt.slots[slot].ref_bit = true;
+        bind_compiled_entry(
+            &mut rt,
+            key,
+            name,
+            slot,
+            entry_idx,
+            UnitKind::Module,
+            unfused,
+            fails,
+            l2_consts,
+            features,
+            owner,
+        );
+        true
+    })
 }
 
 fn extract_static_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMember>, String> {
@@ -1130,6 +1415,10 @@ fn extract_static_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMembe
 /// - `::rtcl::jit stats`
 /// - `::rtcl::jit mode ?auto|interp|wasm?`
 pub fn register_jit_command(interp: &mut Interp) {
+    // Eager prelude snapshot: at registration time (right after Interp::new)
+    // the global namespace holds exactly the embedded stdlib procs — one
+    // shared wasm module for the whole process, fingerprint-bound per interp.
+    let _ = ensure_stdlib(interp);
     interp.register_command("::rtcl::jit", cmd_rtcl_jit);
 }
 
@@ -1195,7 +1484,7 @@ fn cmd_rtcl_jit(interp: &mut Interp, args: &[Value]) -> rtcl_core::Result<Value>
             Ok(Value::from_str(&format!(
                 "available {} caps {} mode {} compiled_fns {} compiled_modules {} \
                  compiled_apps {} compile_failures {} active_slots {} evictions {} \
-                 wasm_calls {} interp_calls {} demotions {} total_bytes {}",
+                 wasm_calls {} interp_calls {} demotions {} total_bytes {} stdlib_procs {}",
                 if (st.caps & CAP_AVAILABLE) != 0 { 1 } else { 0 },
                 st.caps,
                 mode_s,
@@ -1209,6 +1498,7 @@ fn cmd_rtcl_jit(interp: &mut Interp, args: &[Value]) -> rtcl_core::Result<Value>
                 st.interp_calls,
                 st.demotions,
                 st.total_bytes,
+                st.stdlib_procs,
             )))
         }
         "mode" => {

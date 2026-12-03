@@ -1123,9 +1123,30 @@ impl Interp {
     }
 
     /// 丢弃结果形 `incr`（`ForNextIncrLocal` / `IncrLocalPop` /
-    /// `BeginCmdIncrLocalPop`）：原地改写 i63 imm，免返回克隆。
+    /// `BeginCmdIncrLocalPop`）：原地改写 i63 imm，免返回克隆；非立即数慢路径外提。
     #[inline(always)]
     pub(crate) fn frame_slot_incr_discard(&mut self, slot: usize, amount: i64) -> bool {
+        if self.n_trace_hosts == 0 && self.top_slots.is_none() {
+            if let Some(f) = self.frames.last_mut() {
+                if !f.has_aliased {
+                    if let Some(cell) = f.slots.get_mut(slot) {
+                        if let Some(cur) = cell.as_imm_i64() {
+                            if let Some(next) = cur.checked_add(amount) {
+                                if cell.try_set_imm_i64(next) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.frame_slot_incr_discard_slow(slot, amount)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn frame_slot_incr_discard_slow(&mut self, slot: usize, amount: i64) -> bool {
         if self.n_trace_hosts != 0 {
             return false;
         }
@@ -1137,13 +1158,6 @@ impl Interp {
                 let Some(cell) = f.slots.get_mut(slot) else {
                     return false;
                 };
-                if let Some(cur) = cell.as_imm_i64() {
-                    if let Some(next) = cur.checked_add(amount) {
-                        if cell.try_set_imm_i64(next) {
-                            return true;
-                        }
-                    }
-                }
                 if cell.is_unset() {
                     return false;
                 }

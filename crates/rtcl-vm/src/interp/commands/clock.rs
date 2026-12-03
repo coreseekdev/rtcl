@@ -748,10 +748,30 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
     }
 
     fn digits_of(cs: &[char]) -> Option<i64> {
-        if cs.is_empty() || !cs.iter().all(|c| c.is_ascii_digit()) {
+        if cs.is_empty() {
             return None;
         }
-        cs.iter().collect::<String>().parse::<i64>().ok()
+        let mut acc: i64 = 0;
+        for &c in cs {
+            if !c.is_ascii_digit() {
+                return None;
+            }
+            acc = acc.checked_mul(10)?.checked_add((c as u8 - b'0') as i64)?;
+        }
+        Some(acc)
+    }
+    fn digits_of_str(s: &str) -> Option<i64> {
+        if s.is_empty() {
+            return None;
+        }
+        let mut acc: i64 = 0;
+        for &b in s.as_bytes() {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            acc = acc.checked_mul(10)?.checked_add((b - b'0') as i64)?;
+        }
+        Some(acc)
     }
     fn take_num(cs: &[char], p: &mut usize, min: usize, max: usize) -> Option<i64> {
         let st = *p;
@@ -1095,9 +1115,9 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                 return Err(syntax_err(input, e, e));
             };
             let nraw = joined(nt);
-            let ncore = nraw.trim_end_matches(',').to_string();
+            let ncore = nraw.trim_end_matches(',');
             let ncomma = ncore.len() != nraw.len();
-            let Some(d) = digits_of(&ncore.chars().collect::<Vec<char>>()) else {
+            let Some(d) = digits_of_str(ncore) else {
                 return Err(syntax_err(input, toks[ti].0, toks[ti].1 - 1));
             };
             let mut adv = 2usize;
@@ -1137,7 +1157,7 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
             continue;
         }
         // 6) 日优先：D Mon [YYYY]
-        if let Some(d) = digits_of(&core.chars().collect::<Vec<char>>()) {
+        if let Some(d) = digits_of_str(&core) {
             if let Some(nt) = toks.get(ti + 1).copied() {
                 let nlow = joined(nt).to_ascii_lowercase();
                 if let Some(mo) = free_month(&nlow) {
@@ -1357,7 +1377,7 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                     // "2 days 3 hours ago" = -(2d+3h)，"2 days ago 3 hours"
                     // 只否定 2 days（tclsh 实测）。
                     if let Some(agt) = toks.get(ti + 2).copied() {
-                        if joined(agt).to_ascii_lowercase() == "ago" {
+                        if joined(agt).eq_ignore_ascii_case("ago") {
                             for t in &mut rel[ago_watermark..] {
                                 t.0 = -t.0;
                             }

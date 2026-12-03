@@ -108,7 +108,7 @@ pub(crate) fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Valu
     let info = interp
         .aliases
         .get(name)
-        .or_else(|| interp.aliases.get(&format!("::{}", name)))
+        .or_else(|| crate::interp::util::with_joined_str("::", name, |k| interp.aliases.get(k)))
         .cloned()
         .ok_or_else(|| {
         Error::runtime(format!("alias \"{}\" not found", name), ErrorCode::NotFound)

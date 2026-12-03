@@ -37,7 +37,6 @@
 
 use rtcl_core::host::{HostHttp, HttpRequest, HttpResponse};
 use rtcl_core::{Interp, Value};
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -230,10 +229,26 @@ fn reqwest_err(e: reqwest::Error) -> String {
     err_chain(&e)
 }
 
-/// 协作取消标记表（Interp 非 Send，桥命令与读取循环同线程，无跨线程需求）。
-fn cancels() -> &'static Mutex<HashSet<String>> {
-    static CANCELS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    CANCELS.get_or_init(|| Mutex::new(HashSet::new()))
+/// 协作取消标记表（在途 HTTP 请求极少，Vec 线性扫描免 SipHash 与每条目哈希桶开销）。
+fn cancels() -> &'static Mutex<Vec<String>> {
+    static CANCELS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    CANCELS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn take_cancel(id: &str) -> bool {
+    let mut guard = cancels().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(pos) = guard.iter().position(|x| x == id) {
+        guard.swap_remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn body_exceeded_err(max_body: u64) -> String {
+    format!("http response body exceeded the {} byte limit", max_body)
 }
 
 /// `__rtcl_http id method url body optsJson ?headers?`（wasm 桥同签名；
@@ -289,10 +304,7 @@ pub fn bridge(interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Result<V
         follow_redirects: true,
     };
 
-    cancels()
-        .lock()
-        .expect("cancel table lock")
-        .remove(&id);
+    let _ = take_cancel(&id);
 
     // 取服务借用立即结束（返回拥有的响应体）；随后读取循环可 re-entrant eval。
     let mut resp = match interp.host_http().request(&req) {
@@ -308,17 +320,14 @@ pub fn bridge(interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Result<V
     let mut error: Option<String> = None;
 
     loop {
-        if cancels().lock().unwrap_or_else(|p| p.into_inner()) /* was expect("cancel table lock") */.remove(&id) {
+        if take_cancel(&id) {
             error = Some("cancelled".to_string());
             break;
         }
         match resp.read_chunk() {
             Ok(Some(chunk)) => {
                 if max_body > 0 && acc.len().saturating_add(chunk.len()) as u64 > max_body {
-                    error = Some(format!(
-                        "http response body exceeded the {} byte limit",
-                        max_body
-                    ));
+                    error = Some(body_exceeded_err(max_body));
                     break;
                 }
                 acc.extend_from_slice(&chunk);
@@ -352,10 +361,11 @@ pub fn bridge(interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Result<V
 /// `__rtcl_http_cancel id`：置协作取消标记（读取循环下一块边界检查）。
 pub fn bridge_cancel(_interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Result<Value> {
     if let Some(id) = args.get(1) {
-        cancels()
-            .lock()
-            .expect("cancel table lock")
-            .insert(id.as_str().to_string());
+        let s = id.as_str();
+        let mut guard = cancels().lock().unwrap_or_else(|p| p.into_inner());
+        if !guard.iter().any(|x| x == s) {
+            guard.push(s.to_string());
+        }
     }
     Ok(Value::empty())
 }

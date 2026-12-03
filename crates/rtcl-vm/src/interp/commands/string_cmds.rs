@@ -488,7 +488,12 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let a = truncate_chars(s1, length);
             let b = truncate_chars(s2, length);
             if nocase {
-                Ok(Value::from_bool(a.to_lowercase() == b.to_lowercase()))
+                let eq = if a.is_ascii() && b.is_ascii() {
+                    a.eq_ignore_ascii_case(&b)
+                } else {
+                    unicode_eq_nocase(&a, &b)
+                };
+                Ok(Value::from_bool(eq))
             } else {
                 Ok(Value::from_bool(a == b))
             }
@@ -962,6 +967,14 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// tclsh's C loop: with exactly two words left after the subcommand no
 /// option parsing happens at all (`string compare -nocase a` compares the
 /// literal strings), and with more words every word before the final two
+#[cold]
+#[inline(never)]
+fn unicode_eq_nocase(a: &str, b: &str) -> bool {
+    let al = a.to_lowercase();
+    let bl = b.to_lowercase();
+    al == bl
+}
+
 /// must be a recognized option (`string compare a b c` → bad option "a").
 fn parse_compare_args<'a>(
     interp: &mut Interp,

@@ -188,7 +188,23 @@ fn kill_process(pid: u32, signal: &str) -> Result<Value> {
                 .output()
                 .map_err(|e| Error::runtime(format!("kill: {}", e), ErrorCode::Io))?;
             let stdout = String::from_utf8_lossy(&output.stdout);
-            if stdout.contains(&pid.to_string()) {
+            let mut pid_buf = [0u8; 20];
+            let pid_str = {
+                let mut n = pid as u64;
+                let mut idx = pid_buf.len();
+                if n == 0 {
+                    idx -= 1;
+                    pid_buf[idx] = b'0';
+                } else {
+                    while n > 0 {
+                        idx -= 1;
+                        pid_buf[idx] = b'0' + (n % 10) as u8;
+                        n /= 10;
+                    }
+                }
+                std::str::from_utf8(&pid_buf[idx..]).unwrap_or("")
+            };
+            if stdout.contains(pid_str) {
                 Ok(Value::empty())
             } else {
                 Err(Error::runtime("kill: no such process".to_string(), ErrorCode::Io))

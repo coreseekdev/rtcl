@@ -105,7 +105,9 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
     interp.global_purge_prefix(&var_prefix);
     if !keep_ns {
         interp.namespaces.remove(ns);
-        interp.namespaces.remove(&format!("{}:: oo ", ns));
+        crate::interp::util::with_joined_str(ns, ":: oo ", |k| {
+            interp.namespaces.remove(k);
+        });
     }
 }
 

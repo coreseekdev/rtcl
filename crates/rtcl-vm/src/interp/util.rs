@@ -39,6 +39,27 @@ pub(crate) fn strip_paren(name: &str) -> &str {
     }
 }
 
+/// Stack-buffered two-part `&str` concatenation for zero-allocation map/set lookups.
+/// Uses a 64-byte stack buffer for common short keys and falls back to `String` only
+/// when `a.len() + b.len() > 64`.
+#[inline]
+pub(crate) fn with_joined_str<R>(a: &str, b: &str, f: impl FnOnce(&str) -> R) -> R {
+    let total = a.len() + b.len();
+    if total <= 64 {
+        let mut buf = [0u8; 64];
+        buf[..a.len()].copy_from_slice(a.as_bytes());
+        buf[a.len()..total].copy_from_slice(b.as_bytes());
+        // SAFETY: concatenating two valid UTF-8 `&str` slices always yields valid UTF-8.
+        let s = unsafe { std::str::from_utf8_unchecked(&buf[..total]) };
+        f(s)
+    } else {
+        let mut s = String::with_capacity(total);
+        s.push_str(a);
+        s.push_str(b);
+        f(&s)
+    }
+}
+
 /// Variable enumeration (`info vars/globals/locals`) lists variable names,
 /// not array elements: `set a(1) x` reports only `a` (tclsh 8.6.17).
 pub(crate) fn is_array_element_name(name: &str) -> bool {

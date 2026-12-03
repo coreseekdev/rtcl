@@ -4275,31 +4275,25 @@ pub(crate) fn dispatch_dynamic(interp: &mut Interp, args: &[Value]) -> Result<Va
 /// linked-slot resolution, canonical errors — all owned by the name path).
 #[inline(always)]
 fn slot_read_or_name(interp: &mut Interp, code: &ByteCode, slot: usize) -> Result<Value> {
-    // 顶层 slot 单元（C2'）：ts 权威读；unset → 名路径（全局拉取）。
     if let Some(ts) = &interp.top_slots {
-        let Some(v) = ts.values.get(slot) else {
-            let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
-            return interp.eval_var_ref(name);
-        };
-        if v.is_unset() {
-            let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
-            return interp.eval_var_ref(name);
+        if let Some(v) = ts.values.get(slot).filter(|v| !v.is_unset()) {
+            return Ok(v.clone());
         }
-        return Ok(v.clone());
+        return slot_read_name_fallback(interp, code, slot);
     }
     if let Some(f) = interp.frames.last() {
         if !(f.has_aliased && f.slot_aliased.get(slot).copied().unwrap_or(false)) {
-            if let Some(v) = f.slots.get(slot) {
-                if v.is_unset() {
-                    // Unset cell: LoadLocal falls through to the name path —
-                    // which for an unset table name errors identically.
-                    let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
-                    return interp.eval_var_ref(name);
-                }
+            if let Some(v) = f.slots.get(slot).filter(|v| !v.is_unset()) {
                 return Ok(v.clone());
             }
         }
     }
+    slot_read_name_fallback(interp, code, slot)
+}
+
+#[cold]
+#[inline(never)]
+fn slot_read_name_fallback(interp: &mut Interp, code: &ByteCode, slot: usize) -> Result<Value> {
     let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
     interp.eval_var_ref(name)
 }

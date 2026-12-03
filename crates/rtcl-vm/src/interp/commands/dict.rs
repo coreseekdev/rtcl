@@ -141,7 +141,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let subcmd = match matches.as_slice() {
         [one] => (*one).to_string(),
         [] => {
-            if interp.procs.contains_key(&format!("dict {}", raw)) {
+            if crate::interp::util::with_joined_str("dict ", raw, |k| interp.procs.contains_key(k))
+            {
                 raw.to_string()
             } else {
                 super::list::set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", raw));

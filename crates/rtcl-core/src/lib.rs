@@ -62,16 +62,3 @@ pub mod prelude {
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[cfg(not(feature = "embedded"))]
-mod platform {
-    use std::collections::HashMap as Map;
-    #[allow(dead_code)]
-    pub type HashMap<K, V> = Map<K, V>;
-}
-
-#[cfg(feature = "embedded")]
-mod platform {
-    use alloc::collections::BTreeMap;
-    pub type HashMap<K, V> = BTreeMap<K, V>;
-}

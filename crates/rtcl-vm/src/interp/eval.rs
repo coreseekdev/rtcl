@@ -1416,7 +1416,9 @@ impl Interp {
             && !cmd_name.starts_with("::")
             && !cmd_name.contains("::")
         {
-            self.commands.get(&format!("::oo::define::{}", cmd_name)).cloned()
+            crate::interp::util::with_joined_str("::oo::define::", cmd_name, |k| {
+                self.commands.get(k).cloned()
+            })
         } else {
             None
         };
@@ -1433,7 +1435,9 @@ impl Interp {
             }
         }).or_else(|| {
             if !cmd_name.starts_with("::") && cmd_name.contains("::") {
-                self.commands.get(&format!("::{}", cmd_name)).cloned()
+                crate::interp::util::with_joined_str("::", cmd_name, |k| {
+                    self.commands.get(k).cloned()
+                })
             } else {
                 None
             }

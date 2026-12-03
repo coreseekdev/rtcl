@@ -146,7 +146,7 @@ fn path_names(path: &str) -> Fallible<Vec<String>> {
 /// The value under `name`, or under its `::`-qualified spelling.
 fn lookup<'a, T>(map: &'a std::collections::HashMap<String, T>, name: &str) -> Option<&'a T> {
     map.get(name)
-        .or_else(|| map.get(&format!("::{}", name)))
+        .or_else(|| crate::interp::util::with_joined_str("::", name, |k| map.get(k)))
 }
 
 /// The interpreter named `name` in `parent`'s table — or, while another

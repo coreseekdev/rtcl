@@ -3952,32 +3952,81 @@ fn take_method_place(interp: &mut Interp, target: &DefineTarget, name: &str) -> 
 }
 
 /// 定义词的元数/语境谱（P-D）：`method`/`forward`/`export` 在语境外先查
-/// 元数、元数合格才落语境错误；`constructor`/`destructor` 语境检查**先于**
-/// 元数（语境外一律语境错误）。「语境直调」与「def_dispatch」两处共用此表，
-/// 不再各写一份 arity 分支。
+/// 定义词的元数/语境/目标先序谱（P-D）：
+/// - `context_first == false`（method/forward/export/unexport/deletemethod/
+///   renamemethod）：语境外先查元数、元数合格才落语境错误；
+/// - `context_first == true`（constructor/destructor/superclass/
+///   definitionnamespace/self/private/mixin/variable/filter）：语境外一律先报语境错误；
+/// - `class_only == true`：仅允许类目标，对象目标先于元数报 `invalid command name`；
+/// - `root_guard_first == true`（definitionnamespace）：语境内根类锁检查先于元数；
+/// - `obj_max`（self）：对象目标收紧最大元数（仅允许无参）。
+/// 「语境直调」与「def_dispatch」两处共用此表，不再各写一份 arity/target 分支。
 #[derive(Clone, Copy)]
 struct DefWordSpec {
     min: usize,
     max: Option<usize>,
     usage: &'static str,
     context_first: bool,
+    class_only: bool,
+    root_guard_first: bool,
+    obj_max: Option<usize>,
 }
 
 impl DefWordSpec {
+    const fn simple(min: usize, max: Option<usize>, usage: &'static str, context_first: bool) -> Self {
+        Self {
+            min,
+            max,
+            usage,
+            context_first,
+            class_only: false,
+            root_guard_first: false,
+            obj_max: None,
+        }
+    }
+
     #[inline]
     fn arity_bad(&self, n: usize) -> bool {
         n < self.min || self.max.map_or(false, |m| n > m)
+    }
+
+    #[inline]
+    fn arity_bad_for_target(&self, n: usize, is_obj: bool) -> bool {
+        let max = if is_obj { self.obj_max.or(self.max) } else { self.max };
+        n < self.min || max.map_or(false, |m| n > m)
     }
 }
 
 fn def_word_spec(word: &str) -> Option<DefWordSpec> {
     Some(match word {
-        "method" => DefWordSpec { min: 3, max: Some(4), usage: "name ?option? args body", context_first: false },
-        "forward" => DefWordSpec { min: 2, max: None, usage: "name cmdName ?arg ...?", context_first: false },
-        "export" => DefWordSpec { min: 1, max: None, usage: "name ?name ...?", context_first: false },
-        "constructor" => DefWordSpec { min: 2, max: Some(2), usage: "arguments body", context_first: true },
-        "destructor" => DefWordSpec { min: 1, max: Some(1), usage: "body", context_first: true },
-        "renamemethod" => DefWordSpec { min: 2, max: Some(2), usage: "oldName newName", context_first: false },
+        "method" => DefWordSpec::simple(3, Some(4), "name ?option? args body", false),
+        "forward" => DefWordSpec::simple(2, None, "name cmdName ?arg ...?", false),
+        "export" => DefWordSpec::simple(1, None, "name ?name ...?", false),
+        "unexport" => DefWordSpec::simple(1, None, "name ?name ...?", false),
+        "deletemethod" => DefWordSpec::simple(1, None, "name ?name ...?", false),
+        "renamemethod" => DefWordSpec::simple(2, Some(2), "oldName newName", false),
+        "constructor" => DefWordSpec {
+            class_only: true,
+            ..DefWordSpec::simple(2, Some(2), "arguments body", true)
+        },
+        "destructor" => DefWordSpec {
+            class_only: true,
+            ..DefWordSpec::simple(1, Some(1), "body", true)
+        },
+        "superclass" => DefWordSpec {
+            class_only: true,
+            ..DefWordSpec::simple(0, None, "?className ...?", true)
+        },
+        "definitionnamespace" => DefWordSpec {
+            class_only: true,
+            root_guard_first: true,
+            ..DefWordSpec::simple(1, Some(2), "?kind? namespace", true)
+        },
+        "self" => DefWordSpec {
+            obj_max: Some(0),
+            ..DefWordSpec::simple(0, None, "", true)
+        },
+        "private" | "mixin" | "variable" | "filter" => DefWordSpec::simple(0, None, "", true),
         _ => return None,
     })
 }
@@ -3995,11 +4044,21 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
         Some(prefix) => format!("{} {}", prefix, word),
         None => word.to_string(),
     };
-    // P-D：元数统一在入口按谱判定（语境检查先/后于元数的分叉已在
-    // `def_word_spec` 的 `context_first` 体现——此处是已入语境，一律先
-    // 元数；语境外由 [`cmd_oo_define_word`] 处理 context_first）。
+    // P-D：目标限制、根类保护与元数判定统一在入口按谱执行。
     if let Some(spec) = def_word_spec(word) {
-        if spec.arity_bad(rest.len()) {
+        let is_obj = matches!(target, DefineTarget::Object(_));
+        if spec.class_only && is_obj {
+            return Err(Error::invalid_command(word));
+        }
+        if spec.root_guard_first
+            && matches!(def_target_name(&target).as_str(), "::oo::object" | "::oo::class")
+        {
+            super::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+            return Err(Error::Msg(
+                "may not modify the definition namespace of the root classes".to_string(),
+            ));
+        }
+        if spec.arity_bad_for_target(rest.len(), is_obj) {
             return Err(Error::wrong_args_with_usage(
                 &cmd_name,
                 spec.min + 1,
@@ -4121,9 +4180,6 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             Ok(Value::empty())
         }
         "superclass" => {
-            if let DefineTarget::Object(_) = target {
-                return Err(Error::invalid_command(word));
-            }
             let target_name = def_target_name(&target);
             let mut supers: Vec<String> = Vec::new();
             for arg in rest {
@@ -4178,9 +4234,6 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             Ok(Value::empty())
         }
         "constructor" => {
-            if let DefineTarget::Object(_) = target {
-                return Err(Error::invalid_command(word));
-            }
             // 构造器 body **恰为空串**时 tclsh 根本不定义构造器（`info
             // class constructor` 返回空、默认构造器接受任意实参），并清除
             // 既有定义；body 非空（含仅空格/`;`）则与 method 同规校验
@@ -4212,9 +4265,6 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             Ok(Value::empty())
         }
         "destructor" => {
-            if let DefineTarget::Object(_) = target {
-                return Err(Error::invalid_command(word));
-            }
             let body_id = interp.oo.intern_name(rest[0].as_str());
             if let DefineTarget::Class(name) = target {
                 if let Some(c) = interp.oo.class_of_mut(&name) {
@@ -4386,62 +4436,38 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
         }
         "self" => {
             // 定义语境的 self（TIP470/500，define.n METHOD: self）：
-            // 无参 → 当前定义目标名（oo-36.1：`oo::define oo::object
-            // self` → ::oo::object）。类定义语境（oo::define）的其余
-            // 形态 = 对该类做 oo::objdefine（`self <script>` 求值脚本、
-            // `self <word> <args>` 词派发，落到 obj_methods 表）；对象
-            // 定义语境（oo::objdefine）的 self 是 TIP470 原形——只收
-            // 无参，带参 → `wrong # args: should be "self"`（p7 实测）。
+            // 无参 → 当前定义目标名；对象目标带参已在入口谱按 obj_max=0 拒绝。
             if rest.is_empty() {
                 return Ok(Value::from_str(&def_target_name(&target)));
             }
-            match target {
-                DefineTarget::Object(_) => {
-                    return Err(Error::wrong_args_with_usage(&cmd_name, 1, rest.len() + 1, ""));
-                }
-                DefineTarget::Class(cname) => {
-                    let obj_target = DefineTarget::Object(cname.clone());
-                    let script = Value::from_list(rest);
-                    *interp.oo.define_stack.last_mut().unwrap() = obj_target.clone();
-                    // 单脚本形（rest 只 1 词）走 tclsh 的 objc==2 分支，
-                    // 命令头即脚本首词；多词形经 ensemble 重写带上 `self`。
-                    let prev_prefix = if rest.len() == 1 {
-                        interp.oo.define_cmd_prefix.take()
-                    } else {
-                        let base = interp.oo.define_cmd_prefix.clone();
-                        interp.oo.define_cmd_prefix = Some(match base.as_deref() {
-                            Some(p) if !p.is_empty() => format!("{} self", p),
-                            _ => "self".to_string(),
-                        });
-                        base
-                    };
-                    let r = run_define_script(interp, obj_target, script.as_str(), "class object");
-                    interp.oo.define_cmd_prefix = prev_prefix;
-                    // run_define_script 弹栈——恢复类目标（外层 define
-                    // 脚本还开着）。
-                    interp.oo.define_stack.push(DefineTarget::Class(cname));
-                    r
-                }
+            if let DefineTarget::Class(cname) = target {
+                let obj_target = DefineTarget::Object(cname.clone());
+                let script = Value::from_list(rest);
+                *interp.oo.define_stack.last_mut().unwrap() = obj_target.clone();
+                // 单脚本形（rest 只 1 词）走 tclsh 的 objc==2 分支，
+                // 命令头即脚本首词；多词形经 ensemble 重写带上 `self`。
+                let prev_prefix = if rest.len() == 1 {
+                    interp.oo.define_cmd_prefix.take()
+                } else {
+                    let base = interp.oo.define_cmd_prefix.clone();
+                    interp.oo.define_cmd_prefix = Some(match base.as_deref() {
+                        Some(p) if !p.is_empty() => format!("{} self", p),
+                        _ => "self".to_string(),
+                    });
+                    base
+                };
+                let r = run_define_script(interp, obj_target, script.as_str(), "class object");
+                interp.oo.define_cmd_prefix = prev_prefix;
+                // run_define_script 弹栈——恢复类目标（外层 define
+                // 脚本还开着）。
+                interp.oo.define_stack.push(DefineTarget::Class(cname));
+                return r;
             }
+            Ok(Value::empty())
         }
         "definitionnamespace" => {
-            // TIP524（define.n METHOD: definitionnamespace）：仅
-            // oo::define 语境的词（objdefine 词表没有它——oracle p8：
-            // `oo::objdefine C1 definitionnamespace` → invalid command
-            // name）。根类锁定（C 源：ROOT_OBJECT|ROOT_CLASS 检查在
-            // 元数/kind 之前）→ `may not modify the definition namespace
-            // of the root classes`（EC TCL OO MONKEY_BUSINESS）。
-            if matches!(def_target_name(&target).as_str(), "::oo::object" | "::oo::class") {
-                super::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
-                return Err(Error::Msg(
-                    "may not modify the definition namespace of the root classes".to_string(),
-                ));
-            }
-            if rest.len() != 1 && rest.len() != 2 {
-                return Err(Error::wrong_args_with_usage(
-                    &cmd_name, 2, rest.len() + 1, "?kind? namespace",
-                ));
-            }
+            // TIP524（define.n METHOD: definitionnamespace）：class_only、
+            // 根类锁检查与 1..=2 元数均已由入口 DefWordSpec 先序完成。
             let kind = if rest.len() == 2 {
                 const KINDS: &[&str] = &["-class", "-instance"];
                 match resolve_sub(rest[0].as_str(), KINDS) {

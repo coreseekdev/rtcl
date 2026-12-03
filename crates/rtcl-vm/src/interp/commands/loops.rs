@@ -7,6 +7,7 @@ use crate::interp::Interp;
 use crate::value::{ConcatRep, SeriesRep, Value};
 
 use super::list::{set_error_code, strict_list, strict_list_cow, tcl_err};
+use core::fmt::Write as _;
 
 /// Foreach/lmap/lfilter source: an ordinary list slice, a lazy `lseq`
 /// series, or a lazy concat (linsert/lreplace result).
@@ -333,10 +334,10 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             interp.err_info = Some(e.message_text());
                         }
                         if let Some(info) = &mut interp.err_info {
-                            info.push_str(&format!(
+                            let _ = write!(info, 
                                 "\n    (setting foreach loop variable \"{}\")",
                                 var
-                            ));
+                            );
                         }
                     }
                     return Err(e);

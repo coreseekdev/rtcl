@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use crate::error::{Error, Result};
 use crate::interp::Interp;
 use crate::value::{is_tcl_space, SeriesRep, Value};
+use core::fmt::Write as _;
 
 
 /// Build an error whose message survives `catch` verbatim (the interp
@@ -838,10 +839,10 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             interp.err_info = Some(e.message_text());
                         }
                         if let Some(info) = &mut interp.err_info {
-                            info.push_str(&format!(
+                            let _ = write!(info, 
                                 "\n    (setting lmap loop variable \"{}\")",
                                 var
-                            ));
+                            );
                         }
                     }
                     return Err(e);
@@ -944,10 +945,10 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             interp.err_info = Some(e.message_text());
                         }
                         if let Some(info) = &mut interp.err_info {
-                            info.push_str(&format!(
+                            let _ = write!(info, 
                                 "\n    (setting lfilter loop variable \"{}\")",
                                 var
-                            ));
+                            );
                         }
                     }
                     return Err(e);

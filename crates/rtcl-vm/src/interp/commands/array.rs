@@ -6,6 +6,7 @@ use crate::interp::{glob_match, split_array_ref, ArraySearch, ArraySearchList, I
 use crate::value::Value;
 
 use super::list::{set_error_code, strict_list, tcl_err};
+use core::fmt::Write as _;
 
 /// tclsh 9.1.0's `array` subcommand list, in the order it prints on an
 /// unknown-or-ambiguous error (`default` and `for` are 9.x additions).
@@ -233,19 +234,19 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut report = format!("{} entries in table, {} buckets\n", live.len(), buckets);
             for (n, count) in hist.iter().enumerate() {
                 if n == 10 {
-                    report.push_str(&format!(
+                    let _ = write!(report, 
                         "number of buckets with 10 or more entries: {}\n",
                         count
-                    ));
+                    );
                 } else {
-                    report.push_str(&format!(
+                    let _ = write!(report, 
                         "number of buckets with {} entries: {}\n",
                         n, count
-                    ));
+                    );
                 }
             }
             // (No newline after the last line, as tclsh prints it.)
-            report.push_str(&format!("average search distance for entry: {:.1}", avg));
+            let _ = write!(report, "average search distance for entry: {:.1}", avg);
             Ok(Value::from_str(&report))
         }
         "set" => {

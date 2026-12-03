@@ -26,6 +26,7 @@ use crate::value::Value;
 use rtcl_parser::{ByteCode, Compiler, OpCode};
 
 use std::sync::OnceLock;
+use core::fmt::Write as _;
 
 /// Compile a proc body once, at definition time.  `None` when the body
 /// does not parse — the tree-walk reproduces the per-call parse error
@@ -885,7 +886,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                 })
                                 .unwrap_or_else(|| pending_line.unwrap_or(interp.err_line));
                             if let Some(info) = &mut interp.err_info {
-                                info.push_str(&format!("\n    (\"while\" body line {})", n));
+                                let _ = write!(info, "\n    (\"while\" body line {})", n);
                             }
                             let line = st.entry_offset + site.line as usize;
                             interp.err_harness_frame_words(
@@ -918,7 +919,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                     })
                                     .unwrap_or_else(|| pending_line.unwrap_or(interp.err_line));
                                 if let Some(info) = &mut interp.err_info {
-                                    info.push_str(&format!("\n    (\"for\" body line {})", n));
+                                    let _ = write!(info, "\n    (\"for\" body line {})", n);
                                 }
                             }
                             let line = st.entry_offset + site.line as usize;

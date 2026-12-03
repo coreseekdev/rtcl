@@ -1,0 +1,200 @@
+{
+  "suppressions": [
+    {
+      "file": "crates/rtcl-ir/src/bytecode.rs",
+      "rule": "PERF007",
+      "message": "`std::collections::HashMap` uses slow SipHash 1-3",
+      "reason": "central FxHash BuildHasherDefault alias (non-SipHash, zero external deps)",
+      "line": 64
+    },
+    {
+      "file": "crates/rtcl-regexp-spencer/src/fxhash.rs",
+      "rule": "PERF007",
+      "message": "`std::collections::HashMap` uses slow SipHash 1-3",
+      "reason": "central FxHash BuildHasherDefault alias (non-SipHash, zero external deps)",
+      "line": 61
+    },
+    {
+      "file": "crates/rtcl-regexp-spencer/src/fxhash.rs",
+      "rule": "PERF007",
+      "message": "`std::collections::HashSet` uses slow SipHash 1-3",
+      "reason": "central FxHash BuildHasherDefault alias (non-SipHash, zero external deps)",
+      "line": 63
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "conditionally clones Rc<HashMap> for epilogue writeback",
+      "line": 1307
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "mutates Rc<HashMap> in place via Rc::make_mut and replaces pointer",
+      "line": 1277
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "uses Rc::ptr_eq identity against def.compiled",
+      "line": 1391
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "uses Rc::ptr_eq identity against frame.slot_table",
+      "line": 1366
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "clones shared chain Rc into OoCallCache entry",
+      "line": 401
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "conditionally clones chain Rc into ActiveMethod",
+      "line": 17
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "memo keys on vars Rc pointer identity via Rc::ptr_eq",
+      "line": 202
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/model.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "returns Rc identity for O(1) pointer-eq memo lookup",
+      "line": 309
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/resolve.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "returns Rc identity for O(1) pointer-eq memo lookup",
+      "line": 312
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "clones shared script source Rc into ByteCode",
+      "line": 54
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "clones shared script source Rc into single-cmd unit",
+      "line": 929
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "forwards shared ByteCode Rc identity to exec_bytecode",
+      "line": 230
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "keys const_pool by Rc::as_ptr and pins Rc::clone(code)",
+      "line": 2241
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "matches cached CallSite entries by Rc::ptr_eq(def)",
+      "line": 2280
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/varmap.rs",
+      "rule": "PERF007",
+      "message": "`std::collections::HashMap` uses slow SipHash 1-3",
+      "reason": "central FxHash BuildHasherDefault alias (non-SipHash)",
+      "line": 130
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/varmap.rs",
+      "rule": "PERF007",
+      "message": "`std::collections::HashMap` uses slow SipHash 1-3",
+      "reason": "central FxHash BuildHasherDefault alias (non-SipHash)",
+      "line": 137
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/varmap.rs",
+      "rule": "PERF007",
+      "message": "`std::collections::HashSet` uses slow SipHash 1-3",
+      "reason": "central FxHash BuildHasherDefault alias (non-SipHash)",
+      "line": 142
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/varmap.rs",
+      "rule": "PERF007",
+      "message": "`std::collections::HashSet` uses slow SipHash 1-3",
+      "reason": "central FxHash BuildHasherDefault alias (non-SipHash)",
+      "line": 146
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "borrows ByteCode Rc for const_pool lookup and conditional clone",
+      "line": 1172
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "borrows ByteCode Rc for const_pool lookup and conditional clone",
+      "line": 1181
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "borrows ByteCode Rc for const_pool lookup and conditional clone",
+      "line": 1190
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "const_pool lookup by Rc::as_ptr and pins Rc::clone into VmState",
+      "line": 1376
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "forwards ByteCode Rc identity to JIT executor hook",
+      "line": 1131
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "forwards ByteCode Rc identity to JIT precompile hook",
+      "line": 1108
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
+      "rule": "PERF009",
+      "message": "function signature passes reference to heap container `&Rc`",
+      "reason": "keys stale_recompiles by Rc::ptr_eq and pins Rc::clone",
+      "line": 90
+    }
+  ]
+}

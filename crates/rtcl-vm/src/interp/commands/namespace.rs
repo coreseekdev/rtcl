@@ -18,6 +18,7 @@ use crate::interp::Interp;
 use crate::interp::Rc;
 use crate::interp::commands::proc::move_alias_origins;
 use crate::value::Value;
+use core::fmt::Write as _;
 
 /// Metadata for a single namespace.
 #[derive(Debug, Clone, Default)]
@@ -2396,10 +2397,10 @@ fn dispatch_ensemble_resolved(
             Err(e) => {
                 if interp.err_is_error(&e) {
                     if let Some(info) = &mut interp.err_info {
-                        info.push_str(&format!(
+                        let _ = write!(info, 
                             "\n    invoked from within\n\"{}\"\n    (ensemble unknown subcommand handler)",
                             call_text
-                        ));
+                        );
                     }
                 }
                 return Err(e);

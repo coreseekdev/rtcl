@@ -7,6 +7,7 @@ use crate::error::{ControlFlow, Error, Result};
 use crate::parser::{Command, Word};
 use crate::value::Value;
 use rtcl_parser::Compiler;
+use core::fmt::Write as _;
 
 /// tclsh's TclMaxLogLength: the command/script excerpt logged in errorInfo
 /// is capped at `min(max(len,100),150)` — so anything longer than 150
@@ -639,11 +640,11 @@ impl Interp {
                 } else {
                     "invoked from within"
                 };
-                info.push_str(&format!(
+                let _ = write!(info, 
                     "\n    {}\n\"{}\"",
                     kw,
                     tcl_log_excerpt(text)
-                ));
+                );
                 self.err_line = line;
                 // -errorinfo 物化后的首个调用方站点：设 INNER 并清栈
                 // （tclsh resetErrorStack），随后照常记 CALL。
@@ -750,7 +751,7 @@ impl Interp {
     /// No-op when no error info is accumulating.
     pub(crate) fn err_exit_frame(&mut self, tag: &str) {
         if let Some(info) = &mut self.err_info {
-            info.push_str(&format!("\n    ({} line {})", tag, self.err_line));
+            let _ = write!(info, "\n    ({} line {})", tag, self.err_line);
         }
     }
 
@@ -760,14 +761,14 @@ impl Interp {
     /// proc's unit; tclsh's errorLine at that boundary is body-relative).
     pub(crate) fn err_exit_frame_at(&mut self, tag: &str, line: usize) {
         if let Some(info) = &mut self.err_info {
-            info.push_str(&format!("\n    ({} line {})", tag, line));
+            let _ = write!(info, "\n    ({} line {})", tag, line);
         }
     }
 
     /// 无行号的错误出口帧（tclsh：`("for" loop-end command)`）。
     pub(crate) fn err_exit_frame_raw(&mut self, text: &str) {
         if let Some(info) = &mut self.err_info {
-            info.push_str(&format!("\n    ({})", text));
+            let _ = write!(info, "\n    ({})", text);
         }
     }
 
@@ -790,10 +791,10 @@ impl Interp {
         let chain = std::mem::take(&mut self.err_pending_chain);
         for (text, line) in chain {
             if let Some(info) = &mut self.err_info {
-                info.push_str(&format!(
+                let _ = write!(info, 
                     "\n    invoked from within\n\"{}\"",
                     tcl_log_excerpt(&text)
-                ));
+                );
                 self.err_line = line;
             }
         }
@@ -1680,10 +1681,10 @@ impl Interp {
             self.err_pending_chain_commit();
             if let Some((text, line, _unit_rel)) = self.err_pending_top.take() {
                 if let Some(info) = &mut self.err_info {
-                    info.push_str(&format!(
+                    let _ = write!(info, 
                         "\n    invoked from within\n\"{}\"",
                         tcl_log_excerpt(&text)
-                    ));
+                    );
                     // 追加即日志事件：errorLine 更新为该命令的行
                     // （tclsh TclEvalEx 错误路径）。
                     self.err_line = line;

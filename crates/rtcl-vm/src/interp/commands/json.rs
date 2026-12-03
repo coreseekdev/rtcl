@@ -10,6 +10,7 @@
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
 use crate::value::{DictMap, Value};
+use core::fmt::Write as _;
 
 // ── Public entry points ────────────────────────────────────────
 
@@ -654,7 +655,7 @@ fn encode_string(s: &str, buf: &mut String) {
             '\r' => buf.push_str("\\r"),
             '\t' => buf.push_str("\\t"),
             c if c < '\u{20}' => {
-                buf.push_str(&format!("\\u{:04x}", c as u32));
+                let _ = write!(buf, "\\u{:04x}", c as u32);
             }
             c => buf.push(c),
         }

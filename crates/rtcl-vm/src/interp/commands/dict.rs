@@ -14,6 +14,7 @@ use smallvec::SmallVec;
 use crate::error::{Error, Result};
 use crate::interp::{glob_match, Interp};
 use crate::value::{DictMap, Value};
+use core::fmt::Write as _;
 
 /// Parse a value as a dict, returning an owned DictMap (for mutation).
 /// Apply `dict with` write-back updates at the end of a (possibly nested)
@@ -891,12 +892,12 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10 or more",
             ];
             for (i, label) in LABELS.iter().enumerate() {
-                out.push_str(&format!(
+                let _ = write!(out, 
                     "number of buckets with {} entries: {}\n",
                     label, hist[i]
-                ));
+                );
             }
-            out.push_str(&format!("average search distance for entry: {:.1}", avg));
+            let _ = write!(out, "average search distance for entry: {:.1}", avg);
             Ok(Value::from_str(&out))
         }
 

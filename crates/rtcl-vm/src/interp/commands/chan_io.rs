@@ -4,6 +4,7 @@
 use crate::error::{Error, Result};
 use crate::interp::Interp;
 use crate::value::Value;
+use core::fmt::Write as _;
 
 fn io_err(msg: std::io::Error) -> Error {
     Error::runtime(msg.to_string(), crate::error::ErrorCode::Io)
@@ -670,12 +671,12 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // `-checksum <n> -dictionary <回显>`；gunzip 换 `-header <dict>`
         //（memset-0 两态视图——oracle 钉形，键序在 socket 键之前）。
         if let Some(info) = interp.channels.get(chan_id).unwrap().zlib_transform_info() {
-            result.push_str(&format!(" -checksum {}", info.checksum));
+            let _ = write!(result, " -checksum {}", info.checksum);
             if let Some(dict) = info.dict {
-                result.push_str(&format!(" -dictionary {}", crate::value::tcl_quote(&dict)));
+                let _ = write!(result, " -dictionary {}", crate::value::tcl_quote(&dict));
             }
             if let Some(header) = info.header {
-                result.push_str(&format!(" -header {{{}}}", header));
+                let _ = write!(result, " -header {{{}}}", header);
             }
         }
         if is_socket {
@@ -685,17 +686,17 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // -peername 缺席，rc=0）；单选项查询才报 can't get peername。
             let peer = interp.channels.get_mut(chan_id).unwrap().sock_peer_addr();
             if let Some(Ok(peer_addr)) = peer {
-                result.push_str(&format!(" -peername {{{}}}", sock_addr_value(&peer_addr).as_str()));
+                let _ = write!(result, " -peername {{{}}}", sock_addr_value(&peer_addr).as_str());
             }
             let local = interp.channels.get(chan_id).unwrap().sock_local_addrs();
             if let Some(Ok(local_addrs)) = local {
-                result.push_str(&format!(" -sockname {{{}}}", sock_addr_value_multi(&local_addrs).as_str()));
+                let _ = write!(result, " -sockname {{{}}}", sock_addr_value_multi(&local_addrs).as_str());
             }
             if let Some(Ok(ka)) = interp.channels.get(chan_id).unwrap().sock_keepalive() {
-                result.push_str(&format!(" -keepalive {}", if ka { 1 } else { 0 }));
+                let _ = write!(result, " -keepalive {}", if ka { 1 } else { 0 });
             }
             if let Some(Ok(nd)) = interp.channels.get(chan_id).unwrap().sock_nodelay() {
-                result.push_str(&format!(" -nodelay {}", if nd { 1 } else { 0 }));
+                let _ = write!(result, " -nodelay {}", if nd { 1 } else { 0 });
             }
         }
         return Ok(Value::from_str(&result));
@@ -2839,10 +2840,10 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                         .unwrap_or_else(|| e.to_string());
                     let mut dump = info;
                     if !dump.contains("invoked from within") {
-                        dump.push_str(&format!(
+                        let _ = write!(dump, 
                             "\n    invoked from within\n\"{}\"",
                             invocation
-                        ));
+                        );
                     }
                     eprintln!("{}", dump);
                     if let Some(sink) = errors.as_deref_mut() {

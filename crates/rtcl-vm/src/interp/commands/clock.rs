@@ -9,6 +9,7 @@ use crate::error::{Error, Result};
 use crate::interp::commands::list::set_error_code;
 use crate::interp::Interp;
 use crate::value::Value;
+use core::fmt::Write as _;
 
 const CLOCK_SUBCMDS: &str = "add, clicks, format, microseconds, milliseconds, scan, or seconds";
 
@@ -2222,7 +2223,7 @@ fn format_timestamp(epoch: i64, fmt: &str, gmt: bool) -> String {
                     } else {
                         dt.hour
                     };
-                    result.push_str(&format!("{:02}", h));
+                    let _ = write!(result, "{:02}", h);
                 }
                 'M' => result.push_str(&format!("{:02}", dt.minute)),
                 'S' => result.push_str(&format!("{:02}", dt.second)),
@@ -2242,7 +2243,7 @@ fn format_timestamp(epoch: i64, fmt: &str, gmt: bool) -> String {
                 's' => result.push_str(&format!("{}", epoch)),
                 'c' => {
                     // Locale date/time: %a %b %e %H:%M:%S %Y
-                    result.push_str(&format!(
+                    let _ = write!(result, 
                         "{} {} {:>2} {:02}:{:02}:{:02} {:04}",
                         short_days[dt.wday as usize],
                         short_months[(dt.month - 1) as usize],
@@ -2251,20 +2252,20 @@ fn format_timestamp(epoch: i64, fmt: &str, gmt: bool) -> String {
                         dt.minute,
                         dt.second,
                         dt.year
-                    ));
+                    );
                 }
                 'D' => {
                     // %m/%d/%y
-                    result.push_str(&format!(
+                    let _ = write!(result, 
                         "{:02}/{:02}/{:02}",
                         dt.month,
                         dt.day,
                         dt.year % 100
-                    ));
+                    );
                 }
                 'T' => {
                     // %H:%M:%S
-                    result.push_str(&format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second));
+                    let _ = write!(result, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
                 }
                 other => {
                     result.push('%');

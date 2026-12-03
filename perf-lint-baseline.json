@@ -18,15 +18,6 @@
     "crates/rtcl-regexp-spencer/src/fxhash.rs": {
       "PERF007-SUPPRESSED": 2
     },
-    "crates/rtcl-vm/build.rs": {
-      "PERF012": 1
-    },
-    "crates/rtcl-vm/examples/spencer_bench.rs": {
-      "PERF012": 5
-    },
-    "crates/rtcl-vm/examples/spencer_captures.rs": {
-      "PERF012": 1
-    },
     "crates/rtcl-vm/src/channel.rs": {
       "PERF003": 4,
       "PERF012": 2
@@ -43,19 +34,19 @@
       "PERF012": 2
     },
     "crates/rtcl-vm/src/interp/commands/array.rs": {
-      "PERF012": 5
+      "PERF012": 3
     },
     "crates/rtcl-vm/src/interp/commands/chan_io.rs": {
-      "PERF012": 7
+      "PERF012": 6
     },
     "crates/rtcl-vm/src/interp/commands/clock.rs": {
-      "PERF012": 19
+      "PERF012": 15
     },
     "crates/rtcl-vm/src/interp/commands/coro.rs": {
       "PERF004": 1
     },
     "crates/rtcl-vm/src/interp/commands/dict.rs": {
-      "PERF012": 2
+      "PERF012": 1
     },
     "crates/rtcl-vm/src/interp/commands/dynmod.rs": {
       "PERF012": 4
@@ -74,17 +65,8 @@
     "crates/rtcl-vm/src/interp/commands/io.rs": {
       "PERF012": 6
     },
-    "crates/rtcl-vm/src/interp/commands/json.rs": {
-      "PERF012": 1
-    },
-    "crates/rtcl-vm/src/interp/commands/list.rs": {
-      "PERF012": 2
-    },
     "crates/rtcl-vm/src/interp/commands/list_sort.rs": {
       "PERF012": 2
-    },
-    "crates/rtcl-vm/src/interp/commands/loops.rs": {
-      "PERF012": 1
     },
     "crates/rtcl-vm/src/interp/commands/misc.rs": {
       "PERF006": 1,
@@ -150,7 +132,7 @@
     "crates/rtcl-vm/src/interp/eval.rs": {
       "PERF001": 8,
       "PERF009-SUPPRESSED": 3,
-      "PERF012": 3
+      "PERF012": 2
     },
     "crates/rtcl-vm/src/interp/mod.rs": {
       "PERF001": 20,
@@ -175,7 +157,7 @@
     "crates/rtcl-vm/src/interp/vm_exec.rs": {
       "PERF004": 1,
       "PERF009-SUPPRESSED": 7,
-      "PERF012": 4
+      "PERF012": 2
     },
     "crates/rtcl-vm/src/value.rs": {
       "PERF002": 1,

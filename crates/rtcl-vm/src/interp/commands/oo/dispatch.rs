@@ -40,8 +40,9 @@ pub(super) fn exec_chain_entry(
             // build_chain 探测）。
             "variable" => {
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-                let ns_rc: Rc<str> = Rc::from(object_ns_of(interp, key));
-                let prev = std::mem::replace(&mut interp.current_namespace, ns_rc);
+                let ns_str = object_ns_of(interp, key).to_string();
+                let ns_id = interp.syms.intern(&ns_str);
+                let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
                 let mut a: Vec<Value> = vec![Value::from_str("variable")];
                 a.extend_from_slice(call_args);
                 let r = interp.dispatch_values(&a);
@@ -55,8 +56,9 @@ pub(super) fn exec_chain_entry(
             }
             "eval" => {
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-                let ns_rc: Rc<str> = Rc::from(object_ns_of(interp, key));
-                let prev = std::mem::replace(&mut interp.current_namespace, ns_rc);
+                let ns_str = object_ns_of(interp, key).to_string();
+                let ns_id = interp.syms.intern(&ns_str);
+                let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
                 let script = call_args
                     .iter()
                     .map(|v| v.as_str())
@@ -672,8 +674,8 @@ pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Re
     let ns_id = object_ns_id_of(interp, obj_key);
     if let Some(getter_id) = p.getter {
 // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-        let ns_rc: Rc<str> = Rc::from(interp.oo.name_of(ns_id));
-        let prev = core::mem::replace(&mut interp.current_namespace, ns_rc);
+        let ns_sym = interp.syms.intern(interp.oo.name_of(ns_id));
+        let prev = core::mem::replace(&mut interp.current_namespace, ns_sym);
         let r = with_oo_name(interp, getter_id, |interp, getter| {
             eval_property_script(interp, getter, &[])
         });
@@ -691,8 +693,8 @@ pub(super) fn cfg_set(interp: &mut Interp, obj_key: &str, p: &PropertyDef, value
     let ns_id = object_ns_id_of(interp, obj_key);
     if let Some(setter_id) = p.setter {
 // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-        let ns_rc: Rc<str> = Rc::from(interp.oo.name_of(ns_id));
-        let prev = core::mem::replace(&mut interp.current_namespace, ns_rc);
+        let ns_sym = interp.syms.intern(interp.oo.name_of(ns_id));
+        let prev = core::mem::replace(&mut interp.current_namespace, ns_sym);
         let r = with_oo_name(interp, setter_id, |interp, setter| {
             eval_property_script(interp, setter, &[value])
         });
@@ -806,7 +808,8 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(interp: &mut Interp, args: &[Va
         None => None,
     };
     let ns = ns.ok_or_else(|| Error::Msg("classvariable: no active method".to_string()))?;
-    let prev = std::mem::replace(&mut interp.current_namespace, ns);
+    let prev = interp.current_namespace;
+    interp.current_namespace = interp.syms.intern(&ns);
     let r = crate::interp::commands::namespace::cmd_variable(interp, args);
     interp.current_namespace = prev;
     r

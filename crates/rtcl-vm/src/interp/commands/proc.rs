@@ -558,8 +558,8 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let ns_keep = ns_trim + usize::from(target_is_ns);
     let saved_ns_stack: Vec<_> = interp.ns_stack.split_off(ns_keep);
     let saved_l0: Vec<_> = interp.ns_level0.split_off(ns_keep);
-    let saved_ns = interp.current_namespace.clone();
-    interp.current_namespace = interp.syms.intern(target_ns);
+    let saved_ns = interp.current_namespace;
+    interp.current_namespace = interp.syms.intern(&target_ns);
     // D-3 -errorstack：uplevel 求值期间的错误日志事件记
     // `UP <framePtr.level - varFramePtr.level>`（tclsh Tcl_LogCommandInfo
     // 的 varFramePtr 分支），delta = 弹出的作用域数（proc 帧 + ns eval
@@ -718,7 +718,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "::".to_string()
                 }
                 UpvarTarget::GlobalNs => "::".to_string(),
-                UpvarTarget::Ns(ns) => ns.to_string(),
+                UpvarTarget::Ns(ns) => interp.syms.get(ns).to_string(),
             },
         };
         let mut i = start;
@@ -864,7 +864,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 UpvarLink::Global(Rc::from(key))
             }
             UpvarTarget::Ns(ns) => {
-                UpvarLink::Global(Rc::from(interp.canonical_global_in(ns, &other_var)))
+                UpvarLink::Global(Rc::from(interp.canonical_global_in(interp.syms.get(*ns), &other_var)))
             }
             UpvarTarget::Frame(fi) => {
                 // 帧目标的**根限定**名穿 ns 规则解析（tclsh level-N 帧
@@ -1095,12 +1095,12 @@ enum UpvarTarget {
 }
 
 /// Map a scope-chain index (bottom→top) to its upvar target.
-fn upvar_target(interp: &Interp, target: usize) -> UpvarTarget {
+fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
     let mut idx = target;
     for (i, f) in interp.frames.iter().enumerate() {
         let below = f.ns_depth.min(interp.ns_stack.len());
         if idx < below {
-            return UpvarTarget::Ns(Rc::from(interp.ns_stack[idx].as_str()));
+            return UpvarTarget::Ns(interp.syms.intern(interp.ns_stack[idx].as_str()));
         }
         idx -= below;
         if idx == 0 {
@@ -1109,7 +1109,7 @@ fn upvar_target(interp: &Interp, target: usize) -> UpvarTarget {
         idx -= 1;
     }
     if idx < interp.ns_stack.len() {
-        UpvarTarget::Ns(Rc::from(interp.ns_stack[idx].as_str()))
+        UpvarTarget::Ns(interp.syms.intern(interp.ns_stack[idx].as_str()))
     } else {
         UpvarTarget::GlobalNs
     }

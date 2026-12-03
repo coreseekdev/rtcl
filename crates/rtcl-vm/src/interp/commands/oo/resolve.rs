@@ -27,8 +27,8 @@ pub(super) fn object_key_candidates(interp: &Interp, typed: &str) -> Vec<String>
 pub(super) fn lookup_ns(interp: &Interp) -> &str {
     interp
         .cmd_lookup_in
-        .as_deref()
-        .unwrap_or(&interp.current_namespace)
+        .map(|id| interp.syms.get(id))
+        .unwrap_or(interp.syms.get(interp.current_namespace))
 }
 
 /// Resolve an as-typed name to a canonical interned object/class `NameId` (`u32`).

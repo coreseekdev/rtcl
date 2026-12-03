@@ -1270,7 +1270,7 @@ fn exec_bytecode_with(
     let ts_saved = interp.top_slots.take();
     let top_active = code.toplevel_slots
         && interp.frames.is_empty()
-        && interp.current_namespace.as_ref() == "::"
+        && interp.syms.get(interp.current_namespace) == "::"
         && interp.n_trace_hosts == 0
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
@@ -1370,7 +1370,7 @@ fn exec_bytecode_with(
 fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
     let top_active = code.toplevel_slots
         && interp.frames.is_empty()
-        && interp.current_namespace.as_ref() == "::"
+        && interp.syms.get(interp.current_namespace) == "::"
         && interp.n_trace_hosts == 0
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
@@ -4111,8 +4111,7 @@ fn dispatch_site(
                         let s = &slots[i].1;
                         let valid = s.gen == interp.cmd_generation
                             && s.name.as_ref() == name
-                            && (std::rc::Rc::ptr_eq(&s.ns, &interp.current_namespace)
-                                || s.ns.as_ref() == interp.current_namespace.as_ref());
+                            && s.ns == interp.current_namespace;
                         if valid {
                             (Some(s.target.clone()), s.def.clone(), s.ens_def.clone())
                         } else {
@@ -4201,7 +4200,7 @@ fn dispatch_site(
                 let site = super::CmdSite {
                     gen: interp.cmd_generation,
                     name: Rc::from(name),
-                    ns: Rc::clone(&interp.current_namespace),
+                    ns: interp.current_namespace,
                     target,
                     def,
                     ens_def,
@@ -5321,7 +5320,7 @@ impl Interp {
     /// cur 语义即运行语义；编译后新出现的遮蔽由 epoch bump 退役。
     /// 定义点非热路径。
     pub(crate) fn shadowed_tier1_folds(&self) -> Vec<String> {
-        self.shadowed_tier1_folds_in(Some(self.current_namespace.as_ref()))
+        self.shadowed_tier1_folds_in(Some(self.syms.get(self.current_namespace)))
     }
 
     /// [`Self::shadowed_tier1_folds`] 的保守口径（任意命名空间的叶名

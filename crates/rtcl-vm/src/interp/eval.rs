@@ -1164,7 +1164,7 @@ impl Interp {
     /// looked up in when an override was in force.
 // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    fn end_command_lookup(&mut self, restore: &mut Option<Rc<str>>) -> Option<Rc<str>> {
+    fn end_command_lookup(&mut self, restore: &mut Option<perf_guard::SymId>) -> Option<perf_guard::SymId> {
         restore.take().map(|saved| {
             let lookup = std::mem::replace(&mut self.current_namespace, saved);
             lookup
@@ -1177,7 +1177,7 @@ impl Interp {
     fn invoke_looked_up(
         &mut self,
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-        looked_up_in: Option<Rc<str>>,
+        looked_up_in: Option<perf_guard::SymId>,
         cmd_name: &str,
         args: &[Value],
         f: crate::command::CommandFunc,
@@ -1197,7 +1197,7 @@ impl Interp {
         &mut self,
         args: &[Value],
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-        mut restore: Option<&mut Option<Rc<str>>>,
+        mut restore: Option<&mut Option<perf_guard::SymId>>,
     ) -> Result<Value> {
         let cmd_name = args[0].as_str();
 
@@ -1252,7 +1252,7 @@ impl Interp {
         &mut self,
         args: &[Value],
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-        mut restore: Option<&mut Option<Rc<str>>>,
+        mut restore: Option<&mut Option<perf_guard::SymId>>,
     ) -> Result<Value> {
         let cmd_name = args[0].as_str();
 
@@ -1265,18 +1265,18 @@ impl Interp {
         // (`self`/`next`/`nextto`/`classvariable`): local procs/commands in
         // the object namespace still take precedence, while global procs/
         // commands do not shadow them (matching tclsh's namespace path).
-        if self.current_namespace.as_ref() != "::"
+        if self.syms.get(self.current_namespace) != "::"
             && !cmd_name.contains("::")
             && matches!(cmd_name, "my" | "myclass" | "self" | "next" | "nextto" | "classvariable")
-            && self.oo.is_object_ns(&self.current_namespace)
+            && self.oo.is_object_ns(self.syms.get(self.current_namespace))
         {
             let qualified = crate::interp::commands::namespace::qualify(
-                &self.current_namespace,
+                self.syms.get(self.current_namespace),
                 cmd_name,
             );
             if !self.procs.contains_key(&qualified) && !self.commands.contains_key(&qualified) {
                 let oo_fn = if cmd_name == "my" {
-                    if self.oo.has_virtual_my(&self.current_namespace) {
+                    if self.oo.has_virtual_my(self.syms.get(self.current_namespace)) {
                         Some(crate::interp::commands::oo::cmd_oo_my_fn())
                     } else {
                         None
@@ -1307,7 +1307,7 @@ impl Interp {
         // dispatch to the origin's *current* body and namespace).  The
         // carried name is a Cow: the hot plain-name hit borrows the
         // invocation word instead of allocating a String per call.
-        let proc_lookup = if self.current_namespace.as_ref() != "::"
+        let proc_lookup = if self.syms.get(self.current_namespace) != "::"
             && !cmd_name.starts_with("::")
             && !cmd_name.contains("::")
         {
@@ -1316,7 +1316,7 @@ impl Interp {
             // the namespace-local one (tclsh: `p` inside ::tns calls
             // ::tns::p, with a global ::p only the fallback).
             let qualified = crate::interp::commands::namespace::qualify(
-                &self.current_namespace, cmd_name,
+                self.syms.get(self.current_namespace), cmd_name,
             );
             self.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
                 .or_else(|| self.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name))))
@@ -1324,9 +1324,9 @@ impl Interp {
             self.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name)))
         }
             .or_else(|| {
-                if self.current_namespace.as_ref() != "::" && !cmd_name.starts_with("::") {
+                if self.syms.get(self.current_namespace) != "::" && !cmd_name.starts_with("::") {
                     let qualified = crate::interp::commands::namespace::qualify(
-                        &self.current_namespace, cmd_name,
+                        self.syms.get(self.current_namespace), cmd_name,
                     );
                     self.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
                 } else {
@@ -1422,7 +1422,7 @@ impl Interp {
         // 等槽字遮蔽全局内建——须先于全局裸名臂探测，否则 `variable`
         // 落到全局内建 variable）。
         let define_word_gate = if !self.oo.define_stack.is_empty()
-            && self.current_namespace.as_ref() == "::oo::define"
+            && self.syms.get(self.current_namespace) == "::oo::define"
             && !cmd_name.starts_with("::")
             && !cmd_name.contains("::")
         {
@@ -1435,9 +1435,9 @@ impl Interp {
         let func = define_word_gate.or_else(|| {
             self.commands.get(cmd_name).cloned()
         }).or_else(|| {
-            if self.current_namespace.as_ref() != "::" && !cmd_name.starts_with("::") {
+            if self.syms.get(self.current_namespace) != "::" && !cmd_name.starts_with("::") {
                 let qualified = crate::interp::commands::namespace::qualify(
-                    &self.current_namespace, cmd_name,
+                    self.syms.get(self.current_namespace), cmd_name,
                 );
                 self.commands.get(&qualified).cloned()
             } else {
@@ -1477,7 +1477,7 @@ impl Interp {
                     crate::interp::commands::namespace::normalise(cmd_name)
                 } else {
                     let q = crate::interp::commands::namespace::qualify(
-                        &self.current_namespace,
+                        self.syms.get(self.current_namespace),
                         cmd_name,
                     );
                     if self.oo.resolve_virtual_my_owner(&q).is_some()
@@ -1575,9 +1575,9 @@ impl Interp {
                 // to ::).  An explicitly-set value stops the walk even
                 // when it parses to an empty prefix.
                 if cmd_name != "unknown" {
-                    let mut anc = self.current_namespace.clone();
+                    let mut anc = self.current_namespace;
                     let handler = loop {
-                        if let Some(v) = self.ns_unknown.get(anc.as_ref()) {
+                        if let Some(v) = self.ns_unknown.get(self.syms.get(anc)) {
                             let words: Vec<String> =
                                 crate::value::Value::from_str(v.as_str())
                                     .as_list()
@@ -1587,10 +1587,14 @@ impl Interp {
                                     .unwrap_or_default();
                             break if words.is_empty() { None } else { Some(words) };
                         }
-                        if anc.as_ref() == "::" {
+                        if self.syms.get(anc) == "::" {
                             break None;
                         }
-                        anc = Rc::from(crate::interp::commands::namespace::parent_of(anc.as_ref()));
+                        anc = self
+                            .syms
+                            .intern(&crate::interp::commands::namespace::parent_of(
+                                self.syms.get(anc),
+                            ));
                     };
                     if let Some(words) = handler {
                         let mut call: Vec<Value> = words
@@ -2268,7 +2272,7 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
         Value::from_str("script"),
         Value::from_str(script_text),
         Value::from_str("namespace"),
-        Value::from_str(interp.current_namespace.as_ref()),
+        Value::from_str(interp.syms.get(interp.current_namespace)),
         Value::from_str("stackdepth"),
         Value::from_int(max_depth as i64),
         Value::from_str("exceptdepth"),
@@ -2284,9 +2288,9 @@ fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
     if interp.procs.contains_key(name) {
         return Some(name.to_string());
     }
-    if interp.current_namespace.as_ref() != "::" && !name.starts_with("::") {
+    if interp.syms.get(interp.current_namespace) != "::" && !name.starts_with("::") {
         let qualified =
-            crate::interp::commands::namespace::qualify(&interp.current_namespace, name);
+            crate::interp::commands::namespace::qualify(interp.syms.get(interp.current_namespace), name);
         if interp.procs.contains_key(&qualified) {
             return Some(qualified);
         }

@@ -439,8 +439,7 @@ pub(crate) struct CmdSite {
 // perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
     pub name: Rc<str>,
     /// Namespace the resolution ran under (`cmd_cache`'s outer key).
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-    pub ns: Rc<str>,
+    pub ns: perf_guard::SymId,
     pub target: ResolvedCmd,
     /// The proc def when `target` is `Proc` — the token hands the def
     /// straight to `call_proc`, skipping the per-call `procs[key]`
@@ -863,7 +862,7 @@ pub struct Interp {
     /// resolves its own word again (`my`, the object commands) resolves it
     /// here.
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) cmd_lookup_in: Option<Rc<str>>,
+    pub(crate) cmd_lookup_in: Option<perf_guard::SymId>,
     /// Which host instance this interpreter is, in the tables its host
     /// keeps *outside* it (the wasm JS callback buckets).  Only the host
     /// sets it; no script can — a dispatch bridge looks the bucket up by

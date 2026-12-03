@@ -526,7 +526,7 @@ pub(crate) fn frame_local_remove(f: &mut CallFrame, key: &str) -> Option<Value> 
 // 是 UTF-8。64 字节封顶：更长的名字回落全链（正确性不变，慢一点）。
 
 /// 拼出 `<ns>::<name>`（`ns` 恒规整形 `::x`——与 ns_var_declared 的
-/// `&self.current_namespace[2..]` 同一拆法），返回入缓冲的切片。
+/// `&self.syms.get(self.current_namespace)[2..]` 同一拆法），返回入缓冲的切片。
 fn stack_ns_key<'b>(ns: &str, name: &str, buf: &'b mut [u8]) -> Option<&'b str> {
     let base = &ns[2..];
     let len = base.len() + 2 + name.len();
@@ -1868,7 +1868,7 @@ impl Interp {
     /// name character — var-1.14); names at the global level pass
     /// through.
     pub(crate) fn canonical_global(&self, name: &str) -> String {
-        self.canonical_global_in(&self.current_namespace.clone(), name)
+        self.canonical_global_in(&self.syms.get(self.current_namespace), name)
     }
 
     /// [`Self::split_global`] for callers outside `vars.rs` (`global`'s
@@ -1979,9 +1979,9 @@ impl Interp {
     /// Is `name` (plain, no `::`) declared by the current namespace's
     /// `variable` command?
     fn ns_var_declared(&self, name: &str) -> bool {
-        let key = format!("{}::{}", &self.current_namespace[2..], name);
+        let key = format!("{}::{}", &self.syms.get(self.current_namespace)[2..], name);
         self.namespaces
-            .get(self.current_namespace.as_ref())
+            .get(self.syms.get(self.current_namespace))
             .map(|info| info.variables.contains(&key))
             .unwrap_or(false)
     }
@@ -2118,7 +2118,7 @@ impl Interp {
             // `namespace which -variable` afterwards is empty).  Tcl 9:
             // a later read does NOT fall through to a same-named global
             // — the name is simply absent from the namespace's table.
-            if let Some(info) = self.namespaces.get_mut(self.current_namespace.as_ref()) {
+            if let Some(info) = self.namespaces.get_mut(self.syms.get(self.current_namespace)) {
                 info.variables.remove(&key);
             }
             return;
@@ -2294,7 +2294,7 @@ impl Interp {
                             }
                         }
                     }
-                } else if self.current_namespace.as_ref() == "::" {
+                } else if self.syms.get(self.current_namespace) == "::" {
                     // D1 步骤 3：宿主单探测（arena 位 + 子表）。P2″：站点面
                     // 用该 pc 的私有提示格，命中跳过根表 slot_of；非站点面
                     // 回落根表 2 路提示。
@@ -2324,7 +2324,7 @@ impl Interp {
                             ));
                         }
                     }
-                } else if self.current_namespace.as_ref() != "::"
+                } else if self.syms.get(self.current_namespace) != "::"
                     && !has_ns_sep(array_name)
                     && self.flat_aliases.is_empty()
                     && self.ns_transient.is_empty()
@@ -2336,7 +2336,7 @@ impl Interp {
                     // ——S8 已收敛为 ns-only）原样保留。
                     let mut buf = [0u8; 64];
                     if let Some(host) =
-                        stack_ns_key(self.current_namespace.as_ref(), array_name, &mut buf)
+                        stack_ns_key(self.syms.get(self.current_namespace), array_name, &mut buf)
                     {
                         // 宿主不是死链别名（deaden 后的裸名读不得穿到旧
                         // 目标——T7 守卫同款，对 canonical 键再查一遍）。
@@ -2427,7 +2427,7 @@ impl Interp {
                             return Ok(v);
                         }
                     }
-                } else if self.current_namespace.as_ref() == "::" && self.flat_aliases.is_empty() {
+                } else if self.syms.get(self.current_namespace) == "::" && self.flat_aliases.is_empty() {
                     if let Some(v) = self.global_get(name) {
                         if self.global_any_array() && self.global_is_array(name) {
                             return Err(Error::runtime(
@@ -2437,7 +2437,7 @@ impl Interp {
                         }
                         return Ok(v);
                     }
-                } else if self.current_namespace.as_ref() != "::"
+                } else if self.syms.get(self.current_namespace) != "::"
                     && self.flat_aliases.is_empty()
                     && self.ns_transient.is_empty()
                 {
@@ -2447,7 +2447,7 @@ impl Interp {
                     // （valueless 条目的 errorCode、is-array 文本）。
                     let mut buf = [0u8; 64];
                     if let Some(key) =
-                        stack_ns_key(self.current_namespace.as_ref(), name, &mut buf)
+                        stack_ns_key(self.syms.get(self.current_namespace), name, &mut buf)
                     {
                         if let Some(v) = self.global_get(key) {
                             if self.global_any_array() && self.global_is_array(key) {
@@ -2531,7 +2531,7 @@ impl Interp {
                         .get("::")
                         .is_some_and(|i| i.variables.contains(&key))
             })
-        } else if self.current_namespace.as_ref() == "::" {
+        } else if self.syms.get(self.current_namespace) == "::" {
             self.global_entry_exists(name)
         } else {
             // Inside a namespace: only that namespace's own entries
@@ -2573,7 +2573,7 @@ impl Interp {
         let ns_to_check = if var.starts_with("::") {
             super::commands::namespace::normalise(quals)
         } else {
-            super::commands::namespace::qualify(&self.current_namespace, quals)
+            super::commands::namespace::qualify(self.syms.get(self.current_namespace), quals)
         };
         if ns_to_check == "::" || self.ns_exists(&ns_to_check) {
             return Ok(());
@@ -2722,7 +2722,7 @@ impl Interp {
                             }
                         }
                     }
-                } else if self.current_namespace.as_ref() == "::" {
+                } else if self.syms.get(self.current_namespace) == "::" {
                     // D1 步骤 3：arena 权威子表格写（宿主单探测）。
                     // t7 数组批（步 4）：元素**新建**同径——原形只覆盖
                     // 既有元素，新建一律落下方全链（base/idx 两次
@@ -2887,14 +2887,14 @@ impl Interp {
                             }
                         }
                     }
-                } else if self.current_namespace.as_ref() == "::"
+                } else if self.syms.get(self.current_namespace) == "::"
                     && self.flat_aliases.is_empty()
                     && (self.arrays_env_only || !self.global_is_array(name))
                 {
                     if self.global_overwrite(name, &value) {
                         wrote = true;
                     }
-                } else if self.current_namespace.as_ref() != "::"
+                } else if self.syms.get(self.current_namespace) != "::"
                     && self.flat_aliases.is_empty()
                     && self.ns_transient.is_empty()
                 {
@@ -2903,7 +2903,7 @@ impl Interp {
                     // 点归下方全链（store_var 的 9.1 落点）。
                     let mut buf = [0u8; 64];
                     if let Some(key) =
-                        stack_ns_key(self.current_namespace.as_ref(), name, &mut buf)
+                        stack_ns_key(self.syms.get(self.current_namespace), name, &mut buf)
                     {
                         if self.global_any_array() && self.global_is_array(key) {
                             // 数组语义（is-array 错误文本归属全链）。
@@ -3121,7 +3121,7 @@ impl Interp {
         }
         // 顶层 slot 单元（C2'）：名路径——ts 权威。
         if let Some(ts) = self.top_slots.as_ref() {
-            if self.frames.is_empty() && self.current_namespace.as_ref() == "::" {
+            if self.frames.is_empty() && self.syms.get(self.current_namespace) == "::" {
                 if let Some(i) = ts.names.iter().position(|n| n == name) {
                     if ts.aliased[i] {
                         return None;
@@ -3207,7 +3207,7 @@ impl Interp {
             if !self.flat_aliases.is_empty() || !self.ns_transient.is_empty() {
                 return None;
             }
-            if self.current_namespace.as_ref() == "::" {
+            if self.syms.get(self.current_namespace) == "::" {
                 if !self.arrays_env_only && self.global_is_array(name) {
                     return None;
                 }
@@ -3217,7 +3217,7 @@ impl Interp {
             // 直写守卫同一构造；数组语义与超长回落真 incr（其建名、
             // 非整数与溢出错误文本归它）。
             let mut buf = [0u8; 64];
-            let key = stack_ns_key(self.current_namespace.as_ref(), name, &mut buf)?;
+            let key = stack_ns_key(self.syms.get(self.current_namespace), name, &mut buf)?;
             if !self.arrays_env_only && self.global_is_array(key) {
                 return None;
             }
@@ -3510,7 +3510,7 @@ impl Interp {
                 next = current.checked_add(amount)?;
                 cell.value.set_int_rep(next);
             } else {
-                if self.current_namespace.as_ref() != "::" {
+                if self.syms.get(self.current_namespace) != "::" {
                     return None;
                 }
                 // D1 步骤 3：arena 权威子表格（宿主单探测；P2′ 基槽提示）。
@@ -3684,7 +3684,7 @@ impl Interp {
                 // no longer resolve there (the chain needs the variable).
                 let _ = self.fire_trace_snapshot(&sk, &given, None, "unset", snap.as_deref(), true);
                                 Ok(())
-            } else if self.current_namespace.as_ref() != "::" && self.ns_var_declared(&given) {
+            } else if self.syms.get(self.current_namespace) != "::" && self.ns_var_declared(&given) {
                 // `variable`-declared but valueless (or declared with the
                 // value living in the namespace's own slot): unset removes
                 // the declaration and succeeds (tclsh 8.6.17).  占位条目
@@ -3767,7 +3767,7 @@ impl Interp {
                             }
                         }
                     }
-                } else if self.current_namespace.as_ref() == "::" {
+                } else if self.syms.get(self.current_namespace) == "::" {
                     if let Some(host) = self.var_arena.root().host_for_read(array_name) {
                         if host.is_array() {
                             return host
@@ -4809,7 +4809,7 @@ impl Interp {
         if has_ns_sep(name) {
             return None;
         }
-        if self.current_namespace.as_ref() == "::" {
+        if self.syms.get(self.current_namespace) == "::" {
             // 原 `::` 顶层裸名臂（守卫原样）。
             if !self.flat_aliases.is_empty() {
                 return None;
@@ -4828,7 +4828,7 @@ impl Interp {
             return None;
         }
         let mut buf = [0u8; 64];
-        let key = stack_ns_key(self.current_namespace.as_ref(), name, &mut buf)?;
+        let key = stack_ns_key(self.syms.get(self.current_namespace), name, &mut buf)?;
         if self.global_any_array() && self.global_is_array(key) {
             return None; // 数组语义（is-array 错误文本归属全链）
         }
@@ -4855,7 +4855,7 @@ impl Interp {
         if !self.const_globals.is_empty() && self.const_globals.iter().any(|c| c == name) {
             return false;
         }
-        if self.current_namespace.as_ref() == "::" {
+        if self.syms.get(self.current_namespace) == "::" {
             // 旧形 `array_globals.is_empty() || !contains(name)` 的等价
             // （启动数组在场时 is_empty 恒假——守卫即 `!contains`）。
             return self.flat_aliases.is_empty()
@@ -4866,7 +4866,7 @@ impl Interp {
             return false;
         }
         let mut buf = [0u8; 64];
-        let Some(key) = stack_ns_key(self.current_namespace.as_ref(), name, &mut buf) else {
+        let Some(key) = stack_ns_key(self.syms.get(self.current_namespace), name, &mut buf) else {
             return false;
         };
         !(self.global_any_array() && self.global_is_array(key)) && self.global_has(key)
@@ -4878,9 +4878,9 @@ impl Interp {
     /// T4：ns 体臂按守卫同一构造取 `get_mut` 原地写（键已存在，键串
     /// 不动、不进堆）；防御臂 store_var 即 9.1 的落点语义。
     pub(crate) fn set_var_scalar_top(&mut self, name: &str, value: Value) {
-        if self.current_namespace.as_ref() != "::" {
+        if self.syms.get(self.current_namespace) != "::" {
             let mut buf = [0u8; 64];
-            if let Some(key) = stack_ns_key(self.current_namespace.as_ref(), name, &mut buf) {
+            if let Some(key) = stack_ns_key(self.syms.get(self.current_namespace), name, &mut buf) {
                 if self.global_overwrite(key, &value) {
                     return;
                 }

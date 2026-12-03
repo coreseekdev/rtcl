@@ -60,6 +60,14 @@ pub fn rtcl_abi_version() -> u32 {
     RTCL_ABI_VERSION
 }
 
+/// 共享线性缓冲基址（fast 接线：宿主据此初始化 site_cache_base 全局、
+/// 基址相对写 mailbox。guest 线性内存内偏移，地址生命周期 = 实例）。
+#[cfg(not(target_os = "wasi"))]
+#[wasm_bindgen]
+pub fn rtcl_guest_mem_base() -> u32 {
+    rtcl_jit::wasm_abi::jit_mem_base()
+}
+
 #[cfg(not(target_os = "wasi"))]
 // strict lint 豁免：wasm-bindgen 宏展开的实例簿记含 Rc——单线程 JS
 // 互操作的标准模式，归因到本 item。

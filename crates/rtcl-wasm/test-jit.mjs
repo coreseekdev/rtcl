@@ -110,6 +110,22 @@ async function main() {
     ok(Number(fnSum.bytes) > 0, `fn bundle emitted ${fnSum.bytes} bytes`);
     assertEq(rtcl.exec("sum_to 400"), "80200", "fn executes correctly after re-compile");
 
+    // 4b. Fast wiring (module_fast_entry mailbox): params-only proc →
+    //     fast-eligible → exec hook routes through invoke_fast directly.
+    rtcl.exec(`proc sqf {x} { expr {$x * $x} }`);
+    const sqComp = parseDict(rtcl.exec("::rtcl::jit compile fn sqf"));
+    assertEq(sqComp.unit, "fn", "fast wiring: explicit compile fn sqf");
+    assertEq(rtcl.exec("sqf 7"), "49", "fast entry parity: sqf 7 == 49");
+    assertEq(rtcl.exec("sqf 12"), "144", "fast entry parity: sqf 12 == 144");
+    // fastCalls ≥ 1 即证明 fast 入口被走过；trivial 体（sqf 仅 1 op）随后
+    // 被 cost 模型降级回 interp（wasm 入口开销 > 收益）是设计行为——
+    // 降级由 jit_cost 的 demotions 字段可观测。
+    const hostFastCalls = host.stats.fastCalls ?? 0;
+    ok(
+        hostFastCalls >= 1,
+        `fast entry exercised (host.stats.fastCalls=${hostFastCalls}；trivial 体随后按 cost 降级)`,
+    );
+
     // 5. Cost model keeps trivial & host-heavy procs on the interpreter.
     rtcl.exec(`
         proc id_fn {x} { return $x }

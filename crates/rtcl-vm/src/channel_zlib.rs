@@ -96,7 +96,7 @@ pub struct ZlibTransformChannel {
 }
 
 impl ZlibTransformChannel {
-    pub fn new(
+    pub(crate) fn new(
         inner: Box<dyn Channel>,
         engine: ZStreamState,
         mode: ZMode,

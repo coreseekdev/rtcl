@@ -548,7 +548,7 @@ fn inflate_all(
 // ── gzip container ─────────────────────────────────────────────────
 
 #[derive(Clone, Default)]
-struct GzHeaderOpts {
+pub(crate) struct GzHeaderOpts {
     comment: Option<Vec<u8>>,
     filename: Option<Vec<u8>>,
     hcrc: bool,

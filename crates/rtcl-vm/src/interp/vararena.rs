@@ -54,29 +54,66 @@ use std::vec::Vec;
 
 use crate::value::Value;
 
+use core::cell::Cell;
+
 /// 空槽/空桶/序洞哨兵（`u32::MAX`）。
 const NO_SLOT: u32 = u32::MAX;
 
-/// 槽键形态（key-adopt 批）：标准构建 = [`Value`] 型键槽——键以 Value
-/// 句柄收编入槽（short 键 ≤23B 字节内联驻留于 freelist 回收的 ValueInner
-/// 箱，热后零分配器接触；批径 `land_element_kv` 直移键 Value 入槽——
-/// 零拷贝零新箱）。std `Rc<str>` 头部前缀于字节、stable 无裸缓冲采纳
-/// 入口（`From<String> for Rc<str>` 文档明言 copies），移交式 Rc 键
-/// （alloc_slot 收编移交的 Rc / 自定义键 Rc 两路线）无法消除短键的
-/// RcBox 分配——本形态即「键 Rc 单物化真收口」的落点（嵌入回退保持
-/// `Rc<str>`：BTreeMap 索引需要 Ord，Value 无全序）。
+/// 基槽提示的组相联路数（2 路覆盖常见的「两个数组交替访问」形）。
 #[cfg(not(feature = "embedded"))]
-pub(crate) type SlotKey = Value;
+const BASE_HINT_WAYS: usize = 2;
+#[cfg(not(feature = "embedded"))]
+const NO_HINT: (u32, u32) = (NO_SLOT, 0);
+
+/// 槽键形态（key-adopt 批 + 短键内联）：标准构建是短键内联 / 长键收编
+/// 的混合形。
+///
+/// - [`SlotKey::Small`]：≤7B 键的字节**内联驻槽**——不产 Value 箱、无
+///   指针追逐（键字节与 gen/hash/next 同处槽内存，探测命中免一次 32B
+///   箱的 cache miss）。`&str` 落地径（`set a($i)` 等脚本热径）走此形。
+/// - [`SlotKey::Boxed`]：长键或 key-adopt 径（`land_element_kv` 收编
+///   既有 `Value`）与传入 Value **共享同一箱**（same_allocation——objv
+///   零拷贝）。
+///
+/// 嵌入回退保持 `Rc<str>`（BTreeMap 索引需要 Ord）。
+#[cfg(not(feature = "embedded"))]
+#[derive(Clone, Debug)]
+pub(crate) enum SlotKey {
+    /// ≤[`INLINE_KEY_MAX`] 字节的键，字节内联。
+    Small { len: u8, buf: [u8; INLINE_KEY_MAX] },
+    /// 长键 / adopt 径：与 `Value` 共享箱体。
+    Boxed(Value),
+}
+/// 内联键最大字节数（7 字节：索引串、短变量名；长键走 `Boxed`）。
+#[cfg(not(feature = "embedded"))]
+const INLINE_KEY_MAX: usize = 7;
 #[cfg(feature = "embedded")]
 pub(crate) type SlotKey = Rc<str>;
 
-/// 槽键的字节读（探测/枚举共用——槽内 Value 入槽前均已物化，走
-/// `as_materialized_str` 内联快径，零外调零 `get_or_init` 装配）。
+#[cfg(not(feature = "embedded"))]
+impl SlotKey {
+    /// 与给定 `Value` 是否同箱（仅 `Boxed` 形；adopt 零拷贝钉形用）。
+    #[inline]
+    #[allow(dead_code)]
+    pub(crate) fn same_allocation(&self, v: &Value) -> bool {
+        matches!(self, SlotKey::Boxed(x) if x.same_allocation(v))
+    }
+}
+
+/// 槽键的字节读（探测/枚举共用）。内联键直接从槽内存切片（源为 `&str`
+/// 字节，UTF-8 有效性由构造不变式保证）；箱键走 `as_materialized_str`。
 #[inline(always)]
 pub(crate) fn key_bytes(k: &SlotKey) -> &str {
     #[cfg(not(feature = "embedded"))]
     {
-        k.as_materialized_str()
+        match k {
+            // SAFETY: `Small` 只在 `key_from*` 里由 `&str`/`String` 的字节
+            // 复制而来，始终是合法 UTF-8。
+            SlotKey::Small { len, buf } => unsafe {
+                core::str::from_utf8_unchecked(&buf[..*len as usize])
+            },
+            SlotKey::Boxed(v) => v.as_materialized_str(),
+        }
     }
     #[cfg(feature = "embedded")]
     {
@@ -84,12 +121,18 @@ pub(crate) fn key_bytes(k: &SlotKey) -> &str {
     }
 }
 
-/// `&str` → 槽键（新键落地通用形）。
+/// `&str` → 槽键（新键落地通用形）：短键内联，长键收编为箱。
 #[inline]
 pub(crate) fn key_from(s: &str) -> SlotKey {
     #[cfg(not(feature = "embedded"))]
     {
-        Value::from_str(s)
+        if s.len() <= INLINE_KEY_MAX {
+            let mut buf = [0u8; INLINE_KEY_MAX];
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            SlotKey::Small { len: s.len() as u8, buf }
+        } else {
+            SlotKey::Boxed(Value::from_str(s))
+        }
     }
     #[cfg(feature = "embedded")]
     {
@@ -97,12 +140,18 @@ pub(crate) fn key_from(s: &str) -> SlotKey {
     }
 }
 
-/// `String` → 槽键（拥有缓冲移交形：超 23B 长键零拷贝落 SmallVec 堆缓冲）。
+/// `String` → 槽键（拥有缓冲移交形）：短键内联并释放缓冲，长键移交箱。
 #[inline]
 pub(crate) fn key_from_string(s: String) -> SlotKey {
     #[cfg(not(feature = "embedded"))]
     {
-        Value::from_string(s)
+        if s.len() <= INLINE_KEY_MAX {
+            let mut buf = [0u8; INLINE_KEY_MAX];
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            SlotKey::Small { len: s.len() as u8, buf }
+        } else {
+            SlotKey::Boxed(Value::from_string(s))
+        }
     }
     #[cfg(feature = "embedded")]
     {
@@ -110,13 +159,15 @@ pub(crate) fn key_from_string(s: String) -> SlotKey {
     }
 }
 
-/// 槽键 → `Value`（`array_get_pairs` 零分配/零拷贝直出：标准构建 = 引计
-/// 克隆，嵌入回退 = `Value::from_str`）。
+/// 槽键 → `Value`。`Boxed` 引计克隆零新箱；`Small` 由内联字节构造。
 #[inline]
 pub(crate) fn key_to_value(k: &SlotKey) -> Value {
     #[cfg(not(feature = "embedded"))]
     {
-        k.clone()
+        match k {
+            SlotKey::Boxed(v) => v.clone(),
+            SlotKey::Small { .. } => Value::from_str(key_bytes(k)),
+        }
     }
     #[cfg(feature = "embedded")]
     {
@@ -523,6 +574,15 @@ pub(crate) struct VarTable {
     arr_index: super::varmap::VarMap<u32>,
     #[cfg(feature = "embedded")]
     arr_index: alloc::collections::BTreeMap<Rc<str>, u32>,
+    /// 基槽提示（根表元素访问面用）：最近解析到的基名槽下标+代数，2 路
+    /// 轮替（单数组命中 1 拍；交替两数组各占一路，避免单条被顶掉抖动）。
+    /// 每次访问以（代数 + 键字节）复核，命中即跳过根表 `slot_of` 的
+    /// 哈希/桶链。纯提示（复核兜底）→ 重入/覆写/换键都安全；`Cell`
+    /// 零开销（非 RefCell 运行时借计）。embedded 走 BTreeMap，不加。
+    #[cfg(not(feature = "embedded"))]
+    base_cache: Cell<[(u32, u32); BASE_HINT_WAYS]>,
+    #[cfg(not(feature = "embedded"))]
+    base_next: Cell<u8>,
 }
 
 impl Default for VarTable {
@@ -568,6 +628,10 @@ impl VarTable {
             arr_index: super::varmap::VarMap::default(),
             #[cfg(feature = "embedded")]
             arr_index: alloc::collections::BTreeMap::new(),
+            #[cfg(not(feature = "embedded"))]
+            base_cache: Cell::new([NO_HINT; BASE_HINT_WAYS]),
+            #[cfg(not(feature = "embedded"))]
+            base_next: Cell::new(0),
         }
     }
 
@@ -610,6 +674,11 @@ impl VarTable {
         self.free.extend((0..self.slots.len() as u32).rev());
         self.arrays = 0;
         self.arr_index.clear();
+        #[cfg(not(feature = "embedded"))]
+        {
+            self.base_cache.set([NO_HINT; BASE_HINT_WAYS]);
+            self.base_next.set(0);
+        }
     }
 
     /// 活条目数。
@@ -629,6 +698,17 @@ impl VarTable {
     #[inline]
     pub(crate) fn array_count(&self) -> u32 {
         self.arrays
+    }
+
+    /// 数组基名（`arr_index` 键）。`top_invalidate` 用它在（通常很小的）
+    /// 数组基集合上直接比对顶层槽名，避免对每个槽名各哈希一次。
+    #[cfg(not(feature = "embedded"))]
+    pub(crate) fn array_base_names(&self) -> impl Iterator<Item = &str> {
+        self.arr_index.keys().map(|s| s.as_str())
+    }
+    #[cfg(feature = "embedded")]
+    pub(crate) fn array_base_names(&self) -> impl Iterator<Item = &str> {
+        self.arr_index.keys().map(|s| s.as_ref())
     }
 
     /// 数组基是否全为启动数组（env/tcl_platform）——`arrays_env_only`
@@ -838,10 +918,16 @@ impl VarTable {
     /// 键 → 槽下标（仅活条目）。
     #[cfg(not(feature = "embedded"))]
     fn slot_of(&self, key: &str) -> Option<u32> {
-        let mut idx = self.buckets[hash_of(key) as usize & (self.buckets.len() - 1)];
+        let h = hash_of(key);
+        let mut idx = self.buckets[h as usize & (self.buckets.len() - 1)];
         while idx != NO_SLOT {
             let slot = &self.slots[idx as usize];
-            if slot.key.as_ref().is_some_and(|k| key_eq(key_bytes(k), key)) {
+            // Stored full-hash guard first: on a bucket-chain collision the
+            // 8-byte compare rejects without touching the key `Value` box
+            // (a likely cache miss) or running the byte compare.
+            if slot.hash == h
+                && slot.key.as_ref().is_some_and(|k| key_eq(key_bytes(k), key))
+            {
                 return Some(idx);
             }
             idx = slot.next;
@@ -852,6 +938,133 @@ impl VarTable {
     #[cfg(feature = "embedded")]
     fn slot_of(&self, key: &str) -> Option<u32> {
         self.index.get(key).copied()
+    }
+
+    /// 基名 → 宿主 Var（读）。命中 `base_cache` 某一路（槽代数 + 键字节
+    /// 复核）即跳过 `slot_of` 的哈希/桶链；未命中走一次 `slot_of` 并
+    /// 轮替写入一路。复核兜底使缓存只是提示：槽删除/复用（代数变）或
+    /// 换键都判失效，重入/覆写安全。
+    #[cfg(not(feature = "embedded"))]
+    #[inline]
+    pub(crate) fn host_for_read(&self, key: &str) -> Option<&Var> {
+        for (slot, gen) in self.base_cache.get() {
+            if slot != NO_SLOT {
+                if let Some(s) = self.slots.get(slot as usize) {
+                    if s.gen == gen {
+                        if let Some(k) = s.key.as_ref() {
+                            if key_bytes(k) == key {
+                                return s.var.as_ref();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let slot = self.slot_of(key)?;
+        let s = &self.slots[slot as usize];
+        self.record_base_hint(slot, s.gen);
+        s.var.as_ref()
+    }
+
+    /// 基名 → 宿主 Var（写）。同 [`Self::host_for_read`] 的缓存路径，
+    /// 复核后经槽下标取可变引用（`&mut self`，无重入窗口）。
+    #[cfg(not(feature = "embedded"))]
+    #[inline]
+    pub(crate) fn host_for_write(&mut self, key: &str) -> Option<&mut Var> {
+        let mut hit = NO_SLOT;
+        for (slot, gen) in self.base_cache.get() {
+            if slot != NO_SLOT {
+                if let Some(s) = self.slots.get(slot as usize) {
+                    if s.gen == gen {
+                        if s.key.as_ref().map(|k| key_bytes(k) == key).unwrap_or(false) {
+                            hit = slot;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if hit != NO_SLOT {
+            return self.slots[hit as usize].var.as_mut();
+        }
+        let slot = self.slot_of(key)?;
+        let gen = self.slots[slot as usize].gen;
+        self.record_base_hint(slot, gen);
+        self.slots[slot as usize].var.as_mut()
+    }
+
+    /// 轮替记录一条基槽提示（2 路）。
+    #[cfg(not(feature = "embedded"))]
+    #[inline]
+    fn record_base_hint(&self, slot: u32, gen: u32) {
+        let mut c = self.base_cache.get();
+        let k = self.base_next.get() as usize & (BASE_HINT_WAYS - 1);
+        c[k] = (slot, gen);
+        self.base_cache.set(c);
+        self.base_next.set(((k + 1) & (BASE_HINT_WAYS - 1)) as u8);
+    }
+
+    /// 基名 → 宿主 Var（读，站点级单格提示）：`cell` 是该指令站点的私有
+    /// 提示格（调用方按站点点位选取）。命中（槽代数 + 键字节复核）即跳过
+    /// `slot_of`；未命中走一次并写回本格。复核兜底 → 任何人改写都安全。
+    #[inline]
+    pub(crate) fn host_for_read_site(&self, key: &str, cell: &Cell<(u32, u32)>) -> Option<&Var> {
+        let (slot, gen) = cell.get();
+        if slot != NO_SLOT {
+            if let Some(s) = self.slots.get(slot as usize) {
+                if s.gen == gen {
+                    if let Some(k) = s.key.as_ref() {
+                        if key_bytes(k) == key {
+                            return s.var.as_ref();
+                        }
+                    }
+                }
+            }
+        }
+        let slot = self.slot_of(key)?;
+        let s = &self.slots[slot as usize];
+        cell.set((slot, s.gen));
+        s.var.as_ref()
+    }
+
+    /// 站点级写提示（同 [`Self::host_for_read_site`] 的复核，经槽下标取
+    /// 可变引用）。
+    #[inline]
+    pub(crate) fn host_for_write_site(
+        &mut self,
+        key: &str,
+        cell: &Cell<(u32, u32)>,
+    ) -> Option<&mut Var> {
+        let (slot, gen) = cell.get();
+        if slot != NO_SLOT {
+            let ok = match self.slots.get(slot as usize) {
+                Some(s) if s.gen == gen => {
+                    s.key.as_ref().map(|k| key_bytes(k) == key).unwrap_or(false)
+                }
+                _ => false,
+            };
+            if ok {
+                return self.slots[slot as usize].var.as_mut();
+            }
+        }
+        let slot = self.slot_of(key)?;
+        let gen = self.slots[slot as usize].gen;
+        cell.set((slot, gen));
+        self.slots[slot as usize].var.as_mut()
+    }
+
+    #[cfg(feature = "embedded")]
+    #[inline]
+    pub(crate) fn host_for_read(&self, key: &str) -> Option<&Var> {
+        let slot = *self.index.get(key)?;
+        self.slots[slot as usize].var.as_ref()
+    }
+
+    #[cfg(feature = "embedded")]
+    #[inline]
+    pub(crate) fn host_for_write(&mut self, key: &str) -> Option<&mut Var> {
+        let slot = *self.index.get(key)?;
+        self.slots[slot as usize].var.as_mut()
     }
 
     /// 槽下标 → VarRef（表身份 + 代数入柄）。
@@ -884,10 +1097,13 @@ impl VarTable {
             let bidx = h as usize & (self.buckets.len() - 1);
             let mut idx = self.buckets[bidx];
             while idx != NO_SLOT {
-                if self.slots[idx as usize]
-                    .key
-                    .as_ref()
-                    .is_some_and(|k| key_eq(key_bytes(k), key_bytes(&key)))
+                // Stored full-hash guard (see `slot_of`): a bucket-chain
+                // collision is rejected without dereferencing the key box.
+                if self.slots[idx as usize].hash == h
+                    && self.slots[idx as usize]
+                        .key
+                        .as_ref()
+                        .is_some_and(|k| key_eq(key_bytes(k), key_bytes(&key)))
                 {
                     let new_is_array = var.is_array();
                     let was_array = {
@@ -1308,7 +1524,7 @@ impl VarTable {
             }
             h
         };
-        let sidx = self.alloc_slot(key, h);
+        let sidx = self.alloc_slot(SlotKey::Boxed(key), h);
         self.slots[sidx as usize].var = Some(Var::with_value(v));
         self.order.push(sidx);
         self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;

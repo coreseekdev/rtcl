@@ -37,8 +37,9 @@ mod tty {
     impl Guard {
         pub fn install() -> Self {
             let old_tstp =
-                unsafe { libc::signal(libc::SIGTSTP, on_tstp as libc::sighandler_t) };
-            let old_int = unsafe { libc::signal(libc::SIGINT, on_int as libc::sighandler_t) };
+                unsafe { libc::signal(libc::SIGTSTP, on_tstp as *const () as libc::sighandler_t) };
+            let old_int =
+                unsafe { libc::signal(libc::SIGINT, on_int as *const () as libc::sighandler_t) };
             Self { old_tstp, old_int }
         }
     }

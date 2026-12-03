@@ -36,10 +36,6 @@ pub fn next_interp_id() -> u64 {
 /// jit_call_in_flight` 哨兵以明确错误拒绝——重入检测集中在导出层，
 /// 此处不再重复拦截（JIT 于 wasm32 接线后如需收紧可在此补）。
 pub fn js_dispatch_cmd(_interp: &mut rtcl_core::Interp, args: &[Value]) -> rtcl_core::error::Result<Value> {
-    #[cfg(feature = "std")]
-    if std::env::var_os("RTCL_DEBUG_DISPATCH").is_some() {
-        eprintln!("[dispatch] n={} words={:?}", args.len(), args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-    }
     if args.len() < 3 {
         return Err(rtcl_core::error::Error::wrong_args("_js_dispatch", 3, args.len()));
     }

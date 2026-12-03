@@ -599,6 +599,7 @@ impl Compiler {
     /// `set` target in a proc body gains a slot here (params seed the
     /// first slots; `set` targets append in compilation order — the same
     /// order the tree-walk would insert them at runtime).
+    #[allow(dead_code)]
     fn emit_var_store(&mut self, name: &str, line: u32) {
         self.note_array_base(name);
         if self.locals_mode && slot_candidate(name) {

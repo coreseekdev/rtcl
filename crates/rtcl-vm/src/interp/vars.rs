@@ -663,7 +663,7 @@ impl Interp {
     pub(crate) fn top_flush(&mut self) {
         // 整体摘下（Option 指针移动，零堆分配）再放回：flush 体免
         // ts 借用与 self.global_insert_str 的 &mut 冲突。
-        let mut ts = match self.top_slots.take() {
+        let ts = match self.top_slots.take() {
             Some(ts) => ts,
             None => return,
         };
@@ -698,8 +698,28 @@ impl Interp {
             None => return,
         };
         for i in 0..ts.names.len() {
-            ts.aliased[i] = if any_array { self.global_is_array(&ts.names[i]) } else { false };
+            ts.aliased[i] = false;
             ts.values[i] = Value::unset();
+        }
+        if any_array {
+            // `aliased ⟺ name ∈ arr_index`.  The array-base set is usually
+            // tiny, so scan it against the (also small) top-slot names
+            // instead of hashing every slot name once per dispatch
+            // boundary (the eager per-name `global_is_array` probe here
+            // was ~5% of an 80k-element read/write loop).  When there are
+            // many arrays, keep the bounded per-name probe.
+            let root = self.var_arena.root();
+            if root.array_count() as usize <= 64 {
+                for name in root.array_base_names() {
+                    if let Some(i) = ts.names.iter().position(|n| n == name) {
+                        ts.aliased[i] = true;
+                    }
+                }
+            } else {
+                for i in 0..ts.names.len() {
+                    ts.aliased[i] = root.is_array_base(&ts.names[i]);
+                }
+            }
         }
         self.top_slots = Some(ts);
     }
@@ -2121,12 +2141,24 @@ impl Interp {
     // ── public API ─────────────────────────────────────────────
 
     pub fn get_var(&self, name: &str) -> Result<&Value> {
+        self.get_var_at(name, super::NO_VAR_SITE)
+    }
+
+    /// 站点化读（P2″）：`site` = 执行点位 `pc`（`NO_VAR_SITE` = 非站点面，
+    /// 走根表 2 路提示）。站点面按 `site & (WAYS-1)` 选私有提示格，命中
+    /// 跳过根表 `slot_of`。
+    pub(crate) fn get_var_at(&self, name: &str, site: u32) -> Result<&Value> {
         crate::interp::dbgtrace::event("get_var", name);
+        // P2：名字只解析一次——括号拆分与 `::` 扫描在本函数多处需要
+        // （顶层槽数组归属判定 + 元素分支），原形逐分支重扫，元素读热
+        // 径重复付 find_paren + rfind(')') + windows 扫描。
+        let split = split_array_ref(name);
+        let ns_sep = has_ns_sep(name);
         // 顶层 slot 单元（C2'）：ts 分支——标量直读 / 数组-标量归属 /
         // ::-资格读（顶层槽 = 全局，::leaf 同名可见）。
         if let Some(ts) = &self.top_slots {
-            if !has_ns_sep(name) {
-                if let Some((base, _)) = split_array_ref(name) {
+            if !ns_sep {
+                if let Some((base, _)) = split {
                     // 数组读：base 在 ts 且 set（标量）→ is-array 错误。
                     if let Some(i) = ts.names.iter().position(|n| n == base) {
                         if !ts.aliased[i] && !ts.values[i].is_unset() {
@@ -2184,7 +2216,7 @@ impl Interp {
         // 限定名父 ns 不存在 → 变量不可见（D-2：ns delete——含体中自
         // 删——后的帧视图对限定访问不可见，sd1-B/sd3 实证；裸名
         // keep-alive 链接不受影响）。
-        if name.contains("::") {
+        if ns_sep {
             // 宿主 ns 由 tclsh 分段给出（`::t4:::` 的宿主是 ::t4——尾
             // 串冒号 = 空名变量；旧 rsplit_once 把宿主算成 `::t4:` 恒
             // miss——读在查表前就报 no such variable，trv_p11 ②根因）。
@@ -2203,7 +2235,7 @@ impl Interp {
                 }
             }
         }
-        if let Some((array_name, index)) = split_array_ref(name) {
+        if let Some((array_name, index)) = split {
             // Fast path (T7 vars): a plain base+index whose flat element
             // key IS the name as spelled — a frame array-local, or a
             // global array at "::" — with nothing that reroutes
@@ -2247,8 +2279,17 @@ impl Interp {
                         }
                     }
                 } else if self.current_namespace.as_ref() == "::" {
-                    // D1 步骤 3：宿主单探测（arena 位 + 子表）。
-                    if let Some(host) = self.var_arena.root().get(array_name) {
+                    // D1 步骤 3：宿主单探测（arena 位 + 子表）。P2″：站点面
+                    // 用该 pc 的私有提示格，命中跳过根表 slot_of；非站点面
+                    // 回落根表 2 路提示。
+                    let host = if site != super::NO_VAR_SITE {
+                        let cell = &self.base_site_hints
+                            [(site as usize) & (super::BASE_SITE_WAYS - 1)];
+                        self.var_arena.root().host_for_read_site(array_name, cell)
+                    } else {
+                        self.var_arena.root().host_for_read(array_name)
+                    };
+                    if let Some(host) = host {
                         if host.is_array() {
                             let hit = host
                                 .elements()
@@ -2532,7 +2573,17 @@ impl Interp {
     }
 
     pub fn set_var(&mut self, name: &str, value: Value) -> Result<Value> {
+        self.set_var_at(name, value, super::NO_VAR_SITE)
+    }
+
+    /// 站点化写（P2″）：语义同 [`Self::set_var`]，元素 arena 臂按站点
+    /// 提示格复用基槽（复核兜底）。
+    pub(crate) fn set_var_at(&mut self, name: &str, value: Value, site: u32) -> Result<Value> {
         crate::interp::dbgtrace::event("set_var", name);
+        // P2：名字只解析一次（同 get_var）——顶层槽数组归属判定、元素
+        // 分支与 fast-path 守卫共用一次拆分/扫描。
+        let split = split_array_ref(name);
+        let ns_sep = has_ns_sep(name);
         // const 守卫（9.1 VAR_CONSTANT）：先于一切路径（ts 槽写也算写）。
         if let Some(e) = self.const_write_err(name) {
             return Err(e);
@@ -2540,8 +2591,8 @@ impl Interp {
         // 顶层 slot 单元（C2'）：ts 分支——标量写 / 数组-标量归属 /
         // ::-leaf 写（顶层槽 = 全局）。
         if let Some(ts) = self.top_slots.as_mut() {
-            if !has_ns_sep(name) {
-                if let Some((base, _)) = split_array_ref(name) {
+            if !ns_sep {
+                if let Some((base, _)) = split {
                     if let Some(i) = ts.names.iter().position(|n| n == base) {
                         if !ts.aliased[i] && !ts.values[i].is_unset() {
                             return Err(Error::runtime(
@@ -2599,7 +2650,7 @@ impl Interp {
             ));
         }
         self.check_parent_ns(name)?;
-        if let Some((array_name, index)) = split_array_ref(name) {
+        if let Some((array_name, index)) = split {
             // 顶层 slot 单元（C2'）：ts 名数组化 → 槽标记 aliased（后续
             // 槽写回落名路径——`set x 7` 的 is-array 错误归属与 tclsh
             // 一致；标记漏发会让槽写静默覆盖）。（快径同做——base 命中
@@ -2620,7 +2671,7 @@ impl Interp {
             if self.dead_flat.iter().all(|k| k != array_name)
                 && self.flat_aliases.iter().all(|(k, _)| k != array_name)
                 && self.ns_transient.iter().all(|(k, _)| k != array_name)
-                && !has_ns_sep(name)
+                && !ns_sep
             {
                 let mut wrote = false;
                 let mut new_elem = false;
@@ -2665,8 +2716,14 @@ impl Interp {
                     // 喉内）；stamp 只在有搜索/戳账本在席时 bump（账本
                     // 空 = 无捕获戳可失效，跳过不可观察——array search
                     // 首启即建账，此后 bump 恢复）；env 同步照慢径。
-                    let outcome =
-                        match self.var_arena.root_mut().get_mut(array_name) {
+                    let host_opt = if site != super::NO_VAR_SITE {
+                        let cell = &self.base_site_hints
+                            [(site as usize) & (super::BASE_SITE_WAYS - 1)];
+                        self.var_arena.root_mut().host_for_write_site(array_name, cell)
+                    } else {
+                        self.var_arena.root_mut().host_for_write(array_name)
+                    };
+                    let outcome = match host_opt {
                             Some(host) if host.is_array() => {
                                 // 元素喉单探测直落（帧域孪生臂同形——有值
                                 // 覆写原位 / 无格与占位格 land 新建，新建
@@ -3440,8 +3497,8 @@ impl Interp {
                 if self.current_namespace.as_ref() != "::" {
                     return None;
                 }
-                // D1 步骤 3：arena 权威子表格（宿主单探测）。
-                let host = match self.var_arena.root_mut().get_mut(array_name) {
+                // D1 步骤 3：arena 权威子表格（宿主单探测；P2′ 基槽提示）。
+                let host = match self.var_arena.root_mut().host_for_write(array_name) {
                     Some(h) if h.is_array() => h,
                     _ => return None,
                 };
@@ -3695,7 +3752,7 @@ impl Interp {
                         }
                     }
                 } else if self.current_namespace.as_ref() == "::" {
-                    if let Some(host) = self.var_arena.root().get(array_name) {
+                    if let Some(host) = self.var_arena.root().host_for_read(array_name) {
                         if host.is_array() {
                             return host
                                 .elements()
@@ -4637,18 +4694,24 @@ impl Interp {
     /// callback may create the element (trace-1.7).  No fire when the
     /// array is missing or the base is a scalar (trace-1.8).
     pub fn read_var(&mut self, name: &str) -> Result<Value> {
+        self.read_var_at(name, super::NO_VAR_SITE)
+    }
+
+    /// 站点化读（P2″）：把指令点位 `site` 透传给 [`Self::get_var_at`]，
+    /// 元素快径得以复用该站点的基槽提示。
+    pub(crate) fn read_var_at(&mut self, name: &str, site: u32) -> Result<Value> {
         // T4 vars：两张 trace 表全空 → fire 一趟是可证空转（fire 也会
         // 为 stamp key 白付两次 resolve_loc 分配），base/index 拆分与
         // is-array 判定一并跳过——元素读走 get_var 的快径守卫。
         if self.n_trace_hosts == 0 {
-            return self.get_var(name).cloned();
+            return self.get_var_at(name, site).cloned();
         }
         // Fast path: scalar read with no variable traces registered — the
         // loop-body `$x` case.  The base-name allocation and the read
         // trace pass are both no-ops without traces, so skip them whole
         // (tclsh: scalar reads take the var-table direct hit).
         if !name.contains('(') && self.n_trace_hosts == 0 {
-            return self.get_var(name).cloned();
+            return self.get_var_at(name, site).cloned();
         }
         let (base, idx) = match split_array_ref(name) {
             Some((b, i)) => (b.to_string(), Some(i.to_string())),
@@ -4666,7 +4729,7 @@ impl Interp {
                 ));
             }
         }
-        self.get_var(name).cloned()
+        self.get_var_at(name, site).cloned()
     }
 
     /// 顶层标量直读快路径（name-keyed 热循环专用，var_read 咽喉）：

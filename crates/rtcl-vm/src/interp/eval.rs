@@ -907,7 +907,7 @@ impl Interp {
         unit: &rtcl_parser::ScriptUnit,
         k: usize,
     ) -> Result<Value> {
-        let inherit_locals = self.in_locals_unit;
+        let _inherit_locals = self.in_locals_unit;
         let mut result = Value::empty();
         let from = k.min(unit.commands.len());
         for cmd in &unit.commands[from..] {
@@ -1253,7 +1253,7 @@ impl Interp {
         // commands do not shadow them (matching tclsh's namespace path).
         if self.current_namespace.as_ref() != "::"
             && !cmd_name.contains("::")
-            && matches!(cmd_name, "my" | "self" | "next" | "nextto" | "classvariable")
+            && matches!(cmd_name, "my" | "myclass" | "self" | "next" | "nextto" | "classvariable")
             && self.oo.is_object_ns(&self.current_namespace)
         {
             let qualified = crate::interp::commands::namespace::qualify(
@@ -1267,6 +1267,8 @@ impl Interp {
                     } else {
                         None
                     }
+                } else if cmd_name == "myclass" {
+                    Some(crate::interp::commands::oo::cmd_oo_myclass_fn())
                 } else {
                     let helper_key = match cmd_name {
                         "self" => "::oo::Helpers::self",
@@ -1455,8 +1457,8 @@ impl Interp {
             }
             None
         }).or_else(|| {
-            // Qualified virtual `::oo::ObjN::my` (or relative `oo::ObjN::my`).
-            if cmd_name.ends_with("::my") {
+            // Qualified virtual `::oo::ObjN::my` / `::oo::ObjN::myclass`.
+            if cmd_name.ends_with("::my") || cmd_name.ends_with("::myclass") {
                 let norm = if cmd_name.starts_with("::") {
                     crate::interp::commands::namespace::normalise(cmd_name)
                 } else {
@@ -1464,7 +1466,9 @@ impl Interp {
                         &self.current_namespace,
                         cmd_name,
                     );
-                    if self.oo.resolve_virtual_my_owner(&q).is_some() {
+                    if self.oo.resolve_virtual_my_owner(&q).is_some()
+                        || self.oo.resolve_virtual_myclass_owner(&q).is_some()
+                    {
                         q
                     } else {
                         crate::interp::commands::namespace::normalise(&format!("::{}", cmd_name))
@@ -1472,6 +1476,9 @@ impl Interp {
                 };
                 if self.oo.resolve_virtual_my_owner(&norm).is_some() {
                     return Some(crate::interp::commands::oo::cmd_oo_my_fn());
+                }
+                if self.oo.resolve_virtual_myclass_owner(&norm).is_some() {
+                    return Some(crate::interp::commands::oo::cmd_oo_myclass_fn());
                 }
             }
             None
@@ -1791,7 +1798,7 @@ impl Interp {
     /// Concat part or a `{*}` word compiles through `compile_word` →
     /// `EvalScript` (a nested unit); those recurse with `same_unit = false`
     /// and their brackets start fresh, non-lexical units.
-    fn eval_word_ctx(&mut self, word: &Word, same_unit: bool, word_idx: Option<usize>) -> Result<Value> {
+    fn eval_word_ctx(&mut self, word: &Word, same_unit: bool, _word_idx: Option<usize>) -> Result<Value> {
         match word {
             Word::Literal(s) => Ok(Value::from_str(s)),
             Word::VarRef(name) => self.eval_var_ref(name),
@@ -1869,6 +1876,12 @@ impl Interp {
     /// Read the variable a `$name` word refers to.  Shared by
     /// [`Interp::eval_word`] and the bytecode executor's `LoadVar`.
     pub(crate) fn eval_var_ref(&mut self, name: &str) -> Result<Value> {
+        self.eval_var_ref_at(name, crate::interp::NO_VAR_SITE)
+    }
+
+    /// 站点化变量引用求值（P2″）：`site` 透传到 [`Self::read_var_at`]，
+    /// 元素读快径复用该点位基槽提示。
+    pub(crate) fn eval_var_ref_at(&mut self, name: &str, site: u32) -> Result<Value> {
         // $a(index): the index text takes full word-level
         // substitutions before the read — tclsh evaluates
         // `[winfo name $zz]` even when the array itself is
@@ -1894,7 +1907,7 @@ impl Interp {
                         // 控在读侧内部）。
                         if let Some(idx) = self.subst_index_vars_only(raw)? {
                             let full = format!("{}({})", &name[..open], idx);
-                            return self.read_var(&full);
+                            return self.read_var_at(&full, site);
                         }
                     }
                     let boundary = raw.contains('[');
@@ -1907,11 +1920,11 @@ impl Interp {
                         self.top_invalidate();
                     }
                     let full = format!("{}({})", &name[..open], idx.as_str());
-                    return self.read_var(&full);
+                    return self.read_var_at(&full, site);
                 }
             }
         }
-        self.read_var(name)
+        self.read_var_at(name, site)
     }
 
     /// `$`-only 下标的内联变量替换（`eval_var_ref` 专用）。返回
@@ -2292,6 +2305,7 @@ pub(crate) fn is_ensemble_name(name: &str) -> bool {
 }
 
 /// AST 词是否编译期已知字面（tclsh TclWordKnownAtCompileTime 近似）。
+#[allow(dead_code)]
 fn ast_word_literal(w: &rtcl_parser::Word) -> bool {
     match w {
         rtcl_parser::Word::Literal(_) => true,

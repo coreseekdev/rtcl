@@ -280,6 +280,7 @@ pub(crate) fn channel_write_str_utf8_cfg(
 
 /// 一次系统调用读入的预读块大小（P1/P9：读按块走——`read`/`gets`/
 /// `chan copy` 与慢路径的 `read_byte` 都从块里取字节，块空才碰底层）。
+#[allow(dead_code)]
 const READ_CHUNK: usize = 64 * 1024;
 
 /// 字节型编码（1 字节 = 1 字符，无解码状态）。
@@ -854,7 +855,6 @@ impl<'a> ChannelReader<'a> {
                     if !utf8 {
                         emit_text(&mut out, &avail[..content], false);
                         self.ch.buf_consume(consumed);
-                        saw = true;
                         return Ok(Some(out));
                     }
                     // 只验行界前的字节。切片把多字节序列截在界上时
@@ -864,7 +864,6 @@ impl<'a> ChannelReader<'a> {
                         Ok(_) => {
                             emit_text(&mut out, &avail[..content], true);
                             self.ch.buf_consume(consumed);
-                            saw = true;
                             return Ok(Some(out));
                         }
                         Err(e) => {
@@ -2811,6 +2810,7 @@ impl ChannelTable {
         const MAXRETRY: usize = 10;
         let mut listeners: Vec<std::net::TcpListener> = Vec::new();
         // howfar 优先级（tcl 同名枚举）：LISTEN > BIND > SOCKET。
+        #[allow(unused_assignments)]
         let mut worst = 0u8; // 0=LOOKUP 1=SOCKET 2=BIND 3=LISTEN
         let mut my_errno: libc::c_int = 0;
         for retry in 0..=MAXRETRY {
@@ -2943,7 +2943,7 @@ impl ChannelTable {
                     )
                 } == 0
                 {
-                    let port_be = unsafe { ss.ss_family as libc::c_int == libc::AF_INET }
+                    let port_be = (ss.ss_family as libc::c_int == libc::AF_INET)
                         .then(|| unsafe { (*(&ss as *const _ as *const libc::sockaddr_in)).sin_port })
                         .unwrap_or(unsafe {
                             (*(&ss as *const _ as *const libc::sockaddr_in6)).sin6_port

@@ -788,9 +788,12 @@ fn list_commands_in(
     if builtins && interp.oo.has_virtual_my(&eff) && !eff_keys.iter().any(|(_, t)| t == "my") {
         eff_keys.push((format!("{}::my", eff), "my".to_string()));
     }
+    if builtins && interp.oo.is_object_ns(&eff) && !eff_keys.iter().any(|(_, t)| t == "myclass") {
+        eff_keys.push((format!("{}::myclass", eff), "myclass".to_string()));
+    }
     let mut out: Vec<Value> = Vec::new();
     let mut listed: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut push_matched = |keys: &[(String, String)], out: &mut Vec<Value>,
+    let push_matched = |keys: &[(String, String)], out: &mut Vec<Value>,
                             listed: &mut std::collections::HashSet<String>,
                             simple: Option<&String>, specific: bool| {
         // The fully-qualified key each tail came from — the first one, as
@@ -4020,7 +4023,7 @@ pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             invoked
         )));
     }
-    let mut get_opt = |interp: &mut Interp, key: &str| -> Result<(Value, i64)> {
+    let get_opt = |interp: &mut Interp, key: &str| -> Result<(Value, i64)> {
         let v = Value::from_str(args[2].as_str())
             .as_dict()
             .and_then(|d| d.get(key).cloned())

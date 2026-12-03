@@ -1527,7 +1527,6 @@ fn decode_step_16_32(bytes: &[u8], enc: &str) -> Option<(String, usize)> {
         "utf-32be" => decode_utf32_any(&bytes[..consumed], true, false),
         "ucs-2" | "ucs-2le" => decode_ucs2_any(&bytes[..consumed], false, false),
         "ucs-2be" => decode_ucs2_any(&bytes[..consumed], true, false),
-        "ucs-2le" => decode_ucs2_any(&bytes[..consumed], false, false),
         _ => decode_utf16_any(&bytes[..consumed], be, false),
     };
     let text = text.unwrap_or_default();
@@ -1598,7 +1597,6 @@ pub fn decode(bytes: &[u8], enc: &str) -> String {
         }
         "utf-16be" => decode_utf16_any(bytes, true, false).unwrap_or_default(),
         "ucs-2" | "ucs-2le" => decode_ucs2_any(bytes, false, false).unwrap_or_default(),
-        "ucs-2le" => decode_ucs2_any(bytes, false, false).unwrap_or_default(),
         "utf-32" | "utf-32le" => decode_utf32_any(bytes, false, false).unwrap_or_default(),
         "utf-32be" => decode_utf32_any(bytes, true, false).unwrap_or_default(),
         "cesu-8" => decode_cesu8(bytes, false).unwrap_or_default(),

@@ -8,6 +8,75 @@
 > （本节）。条目后括注的
 > spec [D-x] 是规格文件内的 spec-local 编号，以本台账为准。
 
+## 2026-12-02 OO 报错面残差批六项收口（oofix 残差；tclsh9.1 逐字节；新钉形 `judge/probes/oofix2.tcl`；judge 97/97 + 三门真 rc 全绿）
+
+上批 OO 三修（mixin {} EC / define 槽帧 / new 缺参）之后残留六项，逐项
+以 oracle 9.1 钉形后修复；六项全部 **FIXED**，钉形与旧 37 形
+（`judge/probes/oofix.tcl`）同时保持逐字节：
+
+1. **`<cls> create` 缺构造参数报错形 [FIXED，d47a680]**：消息以
+   **create 调用词 + 类词 + 实参实例词 + 形参谱**渲染（`should be
+   "B create bb y z"`），既有 new 的重写器统一为 `ctor_arity_rewrite`
+   （mid = `["new"]` / `["create", 实例词]`，逐词 list 引号；`BB create
+   {bb cc} y z` 形）。附带：**meta create 的元数用法谱**与普通 create
+   同形 `create objectName ?arg ...?`（原 `?definitionScript?` 为
+   rtcl 误设，oracle `oo::class create` / 用户元类 `K create` 均不带）。
+2. **method 元数/选项谱 [FIXED，e0bdb8c]**：`method name ?option? args
+   body`（收 3 或 4 词）；选项按 `Tcl_GetIndexFromObj` 精确/唯一前缀匹配
+   `-export`/`-private`/`-unexport`，坏词/歧义词消息
+   `bad|ambiguous export flag "<w>": must be -export, -private, or
+   -unexport`（EC `TCL LOOKUP INDEX {export flag} <list 引号词>`）。
+   语境外的定义词直调：method 收 3/4 词后转语境错误；
+   **constructor/destructor 语境检查先于元数**（任意 n 均语境错误，EC
+   `TCL OO MONKEY_BUSINESS`——原 rtcl 对错误 n 先报元数且语境错误不装
+   EC，已对齐）。
+3. **private/self 多词形 arity 头携带中间词 [FIXED，3979516]**：
+   `oo::define C private method a` → `... private method name ?option?
+   args body`；`self` 同理。**单脚本形**（private/self 恰剩 1 词）按
+   tclsh 的 objc==2 分支重置为**裸词头**（`method name ?option? args
+   body`）；对象目标的带参 self 仍 `should be "<objcmd> self"`。
+4. **method 形参定义期校验 [FIXED，e0bdb8c]**：数组元素名
+   （`a(1)` → formal parameter "a(1)" is an array element）、非简单名
+   （`a::b`）、字段过多、空名，EC
+   `TCL OPERATION PROC FORMALARGUMENTFORMAT`；`method` 在脚本形/多词形/
+   `oo::class create` 定义脚本三种入口同形。**构造器定义期放行**
+   （`constructor {a(1)}` 定义不报错，校验推迟到实例化——见下方新 OPEN）。
+5. **含空格/空名 lookup 的 errorCode list 引号 [FIXED，f058941]**：
+   `does_not_refer!` 改用通用 `tcl_quote`——`TCL LOOKUP OBJECT {a b}` /
+   `TCL LOOKUP OBJECT {}` / `TCL LOOKUP CLASS {a b}`（原仅空名特判）。
+6. **类创建 delegate 计数消耗 [FIXED，6c07c35]**：tclsh 9.1 每个类伴随
+   一个隐式 `::delegate` 对象，类创建时烧 **+1** 匿名对象号；rtcl 无
+   delegate 但补烧该号，`::oo::ObjN` 链对齐。**oo-deep.probes 48 段对
+   tclsh9.1 全 SAME**（原 5 段 ObjN 偏移 DIFF 归零）。
+
+**构造器形参面（勘误 + FIXED 2026-12-02，commit 278344f）**：早期本条
+曾误记为「实例化期校验」——真正的规则是 **定义期按 body 是否为空串分叉**：
+- `constructor <args> {}`（body **恰为空串**）tclsh **根本不定义构造器**：
+  `info class constructor` 返回空、清除既有定义、默认构造器接受**任意**
+  实参。rtcl 原把空 body 存为 `{}` 定义（info 非空且拒绝实参），已修。
+- body **非空**（含仅空格 / `;`）则与 `method` 同规在**定义期**校验
+  形参（`a(1)` → `formal parameter "a(1)" is an array element`，EC
+  `TCL OPERATION PROC FORMALARGUMENTFORMAT`；多词 define 单外层帧、
+  脚本形/`oo::class create` 带 `(in definition script …)` 帧）。rtcl
+  原对构造器完全放行，已修。
+- 对照：`method {a(1)} {}`（空 body 方法）仍校验——空 body 跳过是
+  构造器专属。
+钉形 `judge/probes/oofix2.tcl` c4/c7 段，oracle 9.1 逐字节。
+
+**delegate 命名空间面（FIXED 2026-12-02，commit e032a00）**：
+- **`namespace children ::oo` [FIXED]**：surface 核心对象/类 ns（Obj11..19，
+  原先被 `epoch>=20` 过滤隐藏）与每用户类的隐含 delegate ns（建类时烧号
+  的 `::oo::ObjN`，记录在 `OoClass.delegate_ns`、按「类 ns → delegate ns」
+  的 tclsh 创建序补入），children 原始序与 `lsort` 序均与 tclsh9.1
+  逐字节一致（多类/多实例 Obj23..30 实测）。
+- **`namespace exists ::oo::ObjN` [FIXED]**：delegate ns 记入独立
+  `delegate_nss` 集合，`ns_exists` 咨询之——存在性=1，且不影响 `my`
+  解析/对象归属（与 `ns_to_owner` 分离）。
+- **`info class instances oo::class` [维持归档]**：delegate 仍是 tclsh 的
+  真实对象（`{::oo::ObjN:: oo ::delegate}`）；rtcl 只建模其命名空间、
+  未建 delegate 对象，该列表尾项仍差一个 `{…:: oo ::delegate}`（非
+  children 面，基线既有 DIFF）。reopen = 引入 delegate 对象实体。
+
 ## 2026-12-01 reflected 批——reflected 通道就绪触发落地（watch 协议 + postevent 同步派发；tclsh9.1 逐字节；探针 +4 reflected_* 全绿；judge 97/97）
 
 sockev 批归档的 reflected OPEN 项转正式实现。**设计勘误在案**：sockev

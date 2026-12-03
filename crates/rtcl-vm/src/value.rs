@@ -1382,7 +1382,7 @@ impl Value {
             }
             let mut work: Vec<Value> = Vec::new();
             dismantle(p, &mut work);
-            while let Some(mut child) = work.pop() {
+            while let Some(child) = work.pop() {
                 // Neutralize the handle first: its box is about to be
                 // recycled, and the handle's own Drop must not touch it.
                 let cb = child.bits.replace(0);
@@ -2759,6 +2759,7 @@ fn convert_element(out: &mut Vec<u8>, s: &[u8], quote_hash: bool) {
 }
 
 /// Check if a string needs braces for list representation
+#[allow(dead_code)]
 fn needs_braces(s: &str) -> bool {
     if s.is_empty() {
         return true;

@@ -1,5 +1,10 @@
 # rtcl 工程 Handoff — 多轮修正 → JIT 全任务交接
 
+> **OO 架构重构专用交接（2026-12-03，分支 `arch/oo-model`，HEAD `cce5779`）**：
+> 见文末「**HANDOFF — OO 架构重构（Rc<str> 清零 / 类=对象归一 / P-C·P-D / 9.1 对齐）**」一节——
+> 组 A–C `Rc<str>` 清零、P-C 统一 Entity / delegate 真对象 / 缓存收敛、P-D 收尾、`oo/` 7 模块拆分、
+> 活跃 crate 与 `sweep.sh` 0 warning 及 Tcl 9.1 OO 核心特性对齐（9 个 OO 探针转 SAME，基线 74→65）均已落地并推送。
+
 > **状态横幅（2026-11-25）**：对标版本改为 **Tcl 9.1.0**（oracle 是仓内
 > 构建的 `.refer/tcl910/inst/bin/tclsh9.1`；`JUDGE_ORACLE=tclsh` 指回
 > 8.6.17）。2026-11-23..25 做了一轮代码审计，按清单修了 22 个提交
@@ -2251,3 +2256,94 @@ MSVC 矩阵、macOS 平台——每项均标注 rtcl 侧已就绪的接线点。
 ## 9. 本文件维护
 
 每完成一轮修正或一个 JIT 里程碑：更新 §3 的数字、§4/§5 的完成状态、补充新裁决。handoff 文件自身入库（`HANDOFF.md` 在仓库根）。
+
+
+---
+
+# HANDOFF — OO 架构重构（Rc<str> 清零 / 类=对象归一 / P-C·P-D / 9.1 对齐）
+
+> 目的：记录 `arch/oo-model` 上 TclOO 架构重构、全仓告警清零与 Tcl 9.1 特性对齐的当前终态与剩余尾项，供新 session 无缝接手。
+> 分支：`arch/oo-model`（已推 `origin/arch/oo-model`，与本地同步）
+> 基点：从 `perf/wave2`(`3ebc4dd`) 拉出
+> 当前 HEAD：`cce5779`（**绿**：judge 97/97、crash-gate 130/130、probes 基线 74→65 (-9 OO)、vm-lib/nostd 914/914、wasm-lib 3/3、四特性+wasm32 全 0 warning rc=0、sweep 0 DIFF 无 warning、workspace 0 fail）
+> 工作树：干净（仅遗留无关草稿 `sk.tcl`，未跟踪、勿动）
+
+---
+
+## 0. 路线方针（用户明确要求，务必遵守）
+1. **禁止 `Rc<str>` 作为标识/身份**。标识符一律驻留进解释器生命周期的 `NameInterner` arena，用 4 字节 `NameId(u32)` 表示；函数参数用 `&str`（无 `'static` 约束），存储字段用 `u32`，相等=整数比较。**OO 自有结构/缓存/签名已全部清零**。
+2. **类与对象归一**：统一 `Entity = OoObject { ns, class, epoch, extra, class_part: Option<Box<ClassPart>> }`，单一表 `OoState.objects`，类对象持真实元类；`delegate` 为真实子对象 `<class_ns>:: oo ::delegate`。**已全部落地**。
+3. 行为逐字节对齐 oracle `tclsh9.1`（`.refer/tcl910/inst/bin/tclsh9.1`）；每步过 `quick-gates.sh` + `rest-gates.sh` 后 commit & push（只推 `arch/oo-model`）。
+
+---
+
+## 1. 已完成（`arch/oo-model` 全量提交序列，均过全门禁并推送）
+
+| commit | 内容 |
+|---|---|
+| `a0a2af1` | P-D `DefWordSpec` 初版：定义词元数/用法/语境先序统一表 |
+| `4409945` | P-D 纳入 `renamemethod` + 用法修正为 `oldName newName` |
+| `7bbc869` | delegate 身份改数值 `ObjId(u32)`（过渡步，已于 `dc6c618` 升级为真对象） |
+| `b08f5c2` | `NameInterner` + `creation_order: Vec<u32>` |
+| `0882814` | `objects`/`classes` 键迁 `NameMap<NameId>` |
+| `7b29af8` | `ns` 身份面与 `ns_to_owner` 迁 `NameId(u32)` |
+| `c82c340` | `OoObject.class` 迁 `NameId(u32)` |
+| `f06d43d` | `attach_object(key, ns)` 参数改 `&str` |
+| `58779f4` | 上一轮交接文档 |
+| `47cb37e` | **组 A–C 清零 OO 自有 `Rc<str>`**：`ActiveMethod`/`OoCallCache`/`HeadCache`/`ProcMemoEntry`/`ChainMemo`/`KeyMemo`/`my_detached`/`Owner::Class`/`MethodDef.body`/`PropertyDef`/`define_caller_ns` 全迁 `NameId(u32)`；`exec_chain_entry`/`cache_entry` 直收 `(key_id, method_id)`；`resolve_object_key`/`object_ns_of`/`ns_owner` 返回 `&'static str`；`call_proc` 的 `ns_override` 改 `Option<&str>` 且热循环复用已有 `Rc<str>` |
+| `afbf54c` | **P-C① 统一 Entity 表**：`OoObject`（32B 内联）新增 `class_part: Option<Box<ClassPart>>`，移除 `OoState.classes` 与 `obj_methods`/`obj_variables`/`obj_mixins` 平行字段；类持真实元类；区分 `class_hierarchy_contains` 与 `object_is_instance_of`，对齐自定义元类派发、`info object class`/`isa typeof`、`info class instances` 与元类析构级联 |
+| `dc6c618` | **P-C② delegate 真对象**：每用户类（含 `oo::copy` 类复制）创建真实 `<class_ns>:: oo ::delegate` 类实体，删 `delegate_id`/`delegate_nss` 伪造与 `mod.rs`/`namespace.rs` 特判；联动 `superclass`、`destroy` 级联与失败回滚；修 `ns_children` 返回 `Value::from_list`；彻底消除 `info class instances ::oo::class` 尾项差异 |
+| `45fe7ff` | **P-C③ 缓存收敛**：将 5 张链/构造器 memo 与嵌套 `key_memo` 收敛为单一 `OoCaches`（扁平 `ChainCacheKey(target, method, kind)` + 扁平 `(ns_id, typed_id)` + 共享 `empty_chain` + 单一 `mutation_ctr` 失效代数） |
+| `21c9e98` | **P-D 收尾**：扩展 `DefWordSpec`（`class_only`/`root_guard_first`/`obj_max`），剩余定义词（`unexport`/`deletemethod`/`superclass`/`definitionnamespace`/`self`/`private`/`mixin`/`variable`/`filter`）全量纳入谱表 |
+| `5802785` | **模块拆分**：将 6,288 行单文件 `oo.rs` 按职责拆分为 `crates/rtcl-vm/src/interp/commands/oo/{mod,model,resolve,dispatch,lifecycle,defwords,info}.rs`（7 个模块，对外仅 9 个 `pub(crate)` 符号） |
+| `b5f4bfb` | **告警清零 + `sweep.sh` 修复**：`judge/sweep.sh` 改用临时文件 + `cmp -s` 消除 Bash `$(...)` 丢弃 NUL 字节的 16 行 warning 并实现真正逐字节差分；清零全部活跃 crate（`rtcl-ir`/`rtcl-parser`/`rtcl-vm` 全特性矩阵与单测/`rtcl-core`/`rtcl-cli`/`rtcl-wasm`/`rtcl-tk-*`）编译与测试警告（暂停维护的 `rtcl-jit` 按仓规未动） |
+| `cce5779` | **Tcl 9.1 OO 特性对齐 + 基线缩减**：实现 `::oo::DelegateName`、`oo::define::classmethod`（落真实 delegate 实体 + 修 `lin_rec` C3 父类回退择头）、`oo::define::initialise`/`initialize`、虚拟 `<obj_ns>::myclass`、`info class/object variables ?-private?`、`info object properties`；**9 个 OO 探针转全量 SAME**（`oo1`/`oo3`/`oo5`/`oo7`/`oo8`/`oo9`/`oo_dbg1`/`oo_features91`/`oo_objcount91`），`probe-baseline.txt` 由 74 缩减至 65（-9） |
+
+---
+
+## 2. 当前代码地图（`crates/rtcl-vm/src/interp/commands/oo/`）
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `oo/mod.rs` | ~600 | 公共引入、`does_not_refer!` 宏、`init`（核心类/槽/命令注册）、单测、对外 10 项 `pub(crate)` 导出 |
+| `oo/model.rs` | ~900 | `OoObject`（32B 内联 + `Option<Box<ClassPart>>`）、`NameInterner`/`NameMap`、`OoCaches`/`ChainCacheKey`、`ActiveMethod`、`OoState`、虚拟 `my`/`myclass` 归属解析 |
+| `oo/resolve.rs` | ~430 | `resolve_object_key`、C3 `linearize`（含 delegate 父类回退）、`build_chain`、`full_walk`、`owner_variables`、active 栈、`unknown_method_error` |
+| `oo/dispatch.rs` | ~1160 | `exec_chain_entry`、`memoised_proc_def`、`invoke_method`、`chain_for`、`cmd_oo_object`/`cmd_oo_my`/`cmd_oo_myclass`/`cmd_oo_self`/`cmd_oo_next`/`cmd_oo_nextto`/`cmd_oo_classvariable`、`cmd_configure` |
+| `oo/lifecycle.rs` | ~996 | `next_ns`、`attach_object`/`detach_object`、`create_class_delegate`、`oo_create`/`oo_new`、`ctor_chain`/`dtor_chain`、`destroy_object`、`oo_rename`、`cmd_oo_copy`、`cmd_namespace_entry` |
+| `oo/defwords.rs` | ~1270 | `oo::define`/`oo::objdefine`、`DefWordSpec` 谱表、`cmd_oo_define_word`/`cmd_oo_slot`、`def_dispatch`（含 `classmethod`/`initialise`/`initialize`）、`def_property` |
+| `oo/info.rs` | ~1210 | `cmd_oo_delegate_name`、`cmd_info_entry`、`info_object`（含 `properties` 与声明型 `variables ?-private?`）、`info_class`（含 `variables ?-private?`）、`::oo::InfoObject`/`::oo::InfoClass` |
+
+关联跨模块接线点：
+- `crates/rtcl-vm/src/interp/mod.rs`：`ns_exists` / `ensure_ns_materialized` 支持对象 ns 与 `<class_ns>:: oo ` 虚拟父 ns；`FramePrelink::Direct.ns: &'static str`。
+- `crates/rtcl-vm/src/interp/call.rs`：`call_proc` 收 `ns_override: Option<&str>` 并优先复用当前/池化帧 `Rc<str>`。
+- `crates/rtcl-vm/src/interp/eval.rs` / `commands/namespace.rs` / `commands/misc.rs`：虚拟 `my` 与 `myclass` 解析与列表暴露；`ns_children` 经 `Value::from_list` 正确引号渲染含空格命名空间 `{::oo::ObjN:: oo }`。
+
+---
+
+## 3. 剩余 Tcl 9.1 OO 尾项（仅剩 4 个探针，其中 `oo19` 非 OO）
+
+经实测，`judge/gates/probe-baseline.txt` 中原 13 个 OO 探针已清零 9 个，仅余 4 个：
+1. **`oo22.tcl`**：
+   - `k3`：`::oo::Helpers` 尚缺 9.1 的 `callback`、`link`、`mymethod` 三个辅助命令；
+   - `k4`/`k5`：`property` 目前挂在 `::oo::define`/`::oo::objdefine`，而 Tcl 9.1 将其隔离在 `::oo::configuresupport::configurableclass` / `configurableobject` 定义命名空间中（`oo4.tcl` 的 `p5` 同源）。
+2. **`oo21.tcl`**：
+   - `::oo::Slot` 9.1 新增的 3 个槽方法 `-prepend`、`-remove`、`-appendifnew` 及 `info class methodtype ::oo::Slot -clear` 返回 `core method: -clear slot`。
+3. **`oo4.tcl`**：
+   - `p5`（同 `oo22` `property` 命名空间归属）；`x2`（`Obj20`/`Obj19` 邻位序）；`p8`（全局非 OO 命令 `coroinject`/`coroprobe`/`zipfs`/`unicode`）。
+4. **`oo19.tcl`**：
+   - 非 OO 差异：`puts` 用法文案 `?channelId?` vs Tcl 9.1 `?channel?`。
+
+另可选项：
+- `arch/oo-model` 与 `perf/wave2` 对比跑 OO 性能基准（`bench/scripts/oo_*`），随后准备合入主线。
+
+---
+
+## 4. 验证与门禁（每步提交前）
+```bash
+cd /home/nzinfo/src.note/rtcl
+bash -c 'ulimit -v 8388608; cargo build --release -p rtcl-cli -j 2'
+bash judge/gates/quick-gates.sh <tag>   # judge 97/97 + crash-gate 130/130 + probes(基线65) + vm-lib/nostd 914 + wasm-lib 3 + 4特性 + wasm32
+bash judge/gates/rest-gates.sh  <tag>   # sweep(0 DIFF 无 warning) + workspace(-j 1 0 fail)
+```
+- oracle：`.refer/tcl910/inst/bin/tclsh9.1 <file>`；rtcl：`./target/release/rtcl -f <file>`。
+- 纪律：8G 帽、显式 cd、oracle 位置参数、timeout 包裹、tmp 即用即删、逐件 commit（只推 `arch/oo-model`）。

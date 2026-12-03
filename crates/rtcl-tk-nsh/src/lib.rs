@@ -2443,7 +2443,6 @@ fn render_menubutton(tree: &TkTree, path: &str) -> AnyElement {
 /// 1×1 trigger at the point anchors nsh's menu overlay, opened under the
 /// runtime's control and closed by an item, a press outside or Escape.
 fn render_popup_menu(menu_path: &str, x: f64, y: f64) -> AnyElement {
-    let close_path = menu_path.to_string();
     let mut posted = menu()
         .open(Some(true))
         .on_open_change(move |event: &MenuEvent| {

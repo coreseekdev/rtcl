@@ -260,7 +260,6 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use crate::error::Error;
     use crate::interp::Interp;
     use crate::interp::commands::dynmod::DynAbi;
     use crate::value::Value;

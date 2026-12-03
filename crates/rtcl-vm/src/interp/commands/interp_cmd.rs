@@ -2114,7 +2114,7 @@ mod tests {
     #[test]
     fn alias_loops_are_refused() {
         let mut interp = Interp::new();
-        let loop_error = |interp: &mut Interp, name: &str| {
+        let loop_error = |_interp: &mut Interp, name: &str| {
             format!(
                 "ERR:cannot define or rename alias \"{}\": would create a loop",
                 name

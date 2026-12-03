@@ -415,6 +415,7 @@ pub(crate) enum LoopKind {
 
 impl LoopKind {
     /// The lower-case name tclsh prints in NEEDVARS / body-exit frames.
+    #[allow(dead_code)]
     fn name(self) -> &'static str {
         match self {
             LoopKind::Foreach => "foreach",

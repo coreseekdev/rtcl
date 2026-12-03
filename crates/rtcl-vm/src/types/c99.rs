@@ -34,7 +34,7 @@ pub(crate) mod sys {
     /// 真实 libm 符号名集中在一个子模块里，避免与上面的安全包装同名
     /// （E0428）；`lgamma` 等 POSIX 符号在 glibc 里带版本别名，直接用
     /// 默认符号名链接即可。
-    #[allow(non_snake_case)]
+    #[allow(non_snake_case, dead_code)]
     mod ffi {
         extern "C" {
             pub fn acosh(x: f64) -> f64;

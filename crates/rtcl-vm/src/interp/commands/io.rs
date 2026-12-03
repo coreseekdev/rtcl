@@ -236,8 +236,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let defer = ch.flush_deferred();
         let wr = crate::channel::channel_write_str_cfg(ch, cfg, &out);
         let fl = if wr.is_ok() && !defer { ch.flush().err() } else { None };
-        drop(ch);
-        drop(cfg);
+        let _ = (ch, cfg);
         // tclsh 形：`error writing "<chan>": <strerror>` /
         // `error flushing "<chan>": <strerror>` + POSIX errorCode。
         wr.map_err(|e| posix_error(interp, format!("error writing \"{}\"", chan_id), &e))?;
@@ -797,7 +796,7 @@ fn file_tempfile(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let mut path = std::path::PathBuf::new();
     let template = args.get(3).map(|v| v.as_str());
-    let mut make_name = || match template {
+    let make_name = || match template {
         None => std::env::temp_dir().join(format!("tcl_{}", random_suffix())),
         Some(t) => tempfile_name(t),
     };
@@ -912,7 +911,7 @@ fn file_normalize(cwd: &str, path: &str) -> Result<Value> {
     if path.is_empty() {
         return Ok(Value::empty());
     }
-    let mut path = path.to_string();
+    let path = path.to_string();
     // Tcl 9 起路径名里的 `~` 不再展开（9.0 不兼容清单："Ended
     // interpretation of `~` as home directory in pathnames"）——`~` 与
     // `~user` 是普通路径分量；展开只有 `file tildeexpand`（与
@@ -1681,7 +1680,7 @@ fn parse_tcl_int_strict(s: &str) -> Option<i64> {
     if !scan.full {
         return None;
     }
-    let crate::types::bignum::NumPayload::Int { radix, run } = scan.payload else {
+    let crate::types::bignum::NumPayload::Int { radix, .. } = scan.payload else {
         return None;
     };
     let digits = scan.int_digits(s.trim());
@@ -1714,7 +1713,7 @@ fn parse_tcl_int_ext(s: &str) -> Option<(bool, u128)> {
     if !scan.full {
         return None;
     }
-    let crate::types::bignum::NumPayload::Int { radix, run } = scan.payload else {
+    let crate::types::bignum::NumPayload::Int { radix, .. } = scan.payload else {
         return None;
     };
     let digits = scan.int_digits(s.trim());

@@ -23,7 +23,7 @@ impl Interp {
     ///
     /// `ns_override` pins the frame's namespace for `apply {p b ::ns}`
     /// (the lambda runs in `::ns` regardless of its synthetic name).
-    pub(crate) fn call_proc(&mut self, proc_def: &ProcDef, args: &[Value], proc_name: &str, ns_override: Option<Rc<str>>) -> Result<Value> {
+    pub(crate) fn call_proc(&mut self, proc_def: &ProcDef, args: &[Value], proc_name: &str, ns_override: Option<&str>) -> Result<Value> {
 
         // Apply's one-shot `info level 0` word (consumed even when the
         // arity check fails, so it can't leak into a later call).
@@ -270,9 +270,23 @@ impl Interp {
             // The override (apply's ::ns element) applies to the first frame
             // only; tail-call targets recompute from their own names.
             {
-                let def_ns = ns_override
-                    .take()
-                    .unwrap_or_else(|| ns_of_qualified(self, &current_proc_name));
+                let def_ns = match ns_override.take() {
+                    Some(ov) => {
+                        if self.current_namespace.as_ref() == ov {
+                            Rc::clone(&self.current_namespace)
+                        } else if let Some(n) = self
+                            .frames
+                            .last()
+                            .and_then(|f| f.ns.as_ref())
+                            .filter(|n| n.as_ref() == ov)
+                        {
+                            Rc::clone(n)
+                        } else {
+                            Rc::from(ov)
+                        }
+                    }
+                    None => ns_of_qualified(self, &current_proc_name),
+                };
                 // Identity-checked writes: in a hot proc the namespace is
                 // the same allocation across calls (`Rc<str>` drops were
                 // 8% of `call_proc` self), so both the interpreter's
@@ -454,9 +468,9 @@ impl Interp {
                         }
                     }
                     Some(crate::interp::FramePrelink::Direct { ns, specs }) => {
-                        let ns_stripped = ns.strip_prefix("::").unwrap_or(ns.as_ref());
+                        let ns_stripped = ns.strip_prefix("::").unwrap_or(ns);
                         for spec in specs.iter() {
-                            let (qualified, ns_part): (Rc<str>, Rc<str>) = if !spec.has_colons
+                            let (qualified, ns_part): (Rc<str>, Cow<'_, str>) = if !spec.has_colons
                                 && !spec.name.is_empty()
                                 && !ns_stripped.is_empty()
                                 && ns_stripped.len() + 2 + spec.name.len() <= 128
@@ -470,15 +484,16 @@ impl Interp {
                                 buf[n1 + 1] = b':';
                                 buf[n1 + 2..n1 + 2 + b.len()].copy_from_slice(b);
                                 let q = core::str::from_utf8(&buf[..n1 + 2 + b.len()]).unwrap();
-                                (Rc::from(q), Rc::clone(ns))
+                                (Rc::from(q), Cow::Borrowed(*ns))
                             } else {
-                                crate::interp::commands::namespace::resolve_var_link(
+                                let (q, np) = crate::interp::commands::namespace::resolve_var_link(
                                     self,
                                     ns,
                                     &spec.name,
-                                )
+                                );
+                                (q, Cow::Owned(np.to_string()))
                             };
-                            if let Some(info) = self.namespaces.get_mut(&*ns_part) {
+                            if let Some(info) = self.namespaces.get_mut(ns_part.as_ref()) {
                                 if !info.variables.contains(&*qualified) {
                                     info.variables.insert(qualified.to_string());
                                 }

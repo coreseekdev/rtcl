@@ -722,6 +722,7 @@ pub fn bareword_hint(token: &str) -> &'static str {
 
 /// Parse a Tcl integer literal at arbitrary width (bignum form; an
 /// i64-range literal is widened to its `BigInt`).
+#[allow(dead_code)]
 pub fn parse_literal(s: &str) -> Option<BigInt> {
     Some(match parse_int(s)? {
         IntRep::I64(i) => BigInt::from(i),

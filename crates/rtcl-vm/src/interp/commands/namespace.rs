@@ -980,45 +980,47 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
     // registration identically.
     let mut lazy_oo: Vec<String> = Vec::new();
     if ns == "::oo" {
-        for key in &interp.oo.creation_order {
-            let ns_opt = interp
-                .oo
-                .objects
-                .get(key.as_ref())
-                .filter(|o| o.epoch >= 20)
-                .map(|o| &o.ns)
-                .or_else(|| {
-                    interp
-                        .oo
-                        .classes
-                        .get(key.as_ref())
-                        .filter(|c| c.epoch >= 20)
-                        .map(|c| &c.ns)
-                });
-            if let Some(obj_ns) = ns_opt {
-                if !seen.contains_key(obj_ns.as_ref()) {
-                    if let Some(tail) = obj_ns.strip_prefix("::oo::") {
-                        if !tail.contains("::") {
-                            lazy_oo.push(tail.to_string());
-                        }
+        // 把每个 OO 对象/类（含核心类）的命名空间按 creation 序取出；类
+        // 若带隐式 delegate（9.1 每类一个 `::oo::ObjN`），紧接其后补上其
+        // 命名空间——与 tclsh 的建类→建 delegate 序一致。
+        fn push_oo_tail(
+            lazy: &mut Vec<String>,
+            seen: &std::collections::HashMap<&str, usize>,
+            ns: &str,
+        ) {
+            if !seen.contains_key(ns) {
+                if let Some(tail) = ns.strip_prefix("::oo::") {
+                    if !tail.contains("::") {
+                        lazy.push(tail.to_string());
                     }
                 }
+            }
+        }
+        for &kid in &interp.oo.creation_order {
+            let key = interp.oo.name_of(kid);
+            if let Some(o) = interp.oo.objects.get(key) {
+                push_oo_tail(&mut lazy_oo, &seen, interp.oo.name_of(o.ns));
             }
         }
         for t in &lazy_oo {
             tails.push(t.as_str());
         }
+    } else if interp.oo.ns_has_delegate_child(&ns) {
+        let del_parent = format!("{}:: oo ", ns);
+        if !seen.contains_key(del_parent.as_str()) {
+            tails.push(" oo ");
+        }
     }
-    let children = crate::interp::tclhash::tcl_order(tails.iter().copied())
+    let children: Vec<Value> = crate::interp::tclhash::tcl_order(tails.iter().copied())
         .into_iter()
         .filter(|tail| {
             pattern
                 .map(|p| crate::interp::glob_match(p, tail))
                 .unwrap_or(true)
         })
-        .map(|tail| format!("{}{}", prefix, tail))
-        .collect::<Vec<_>>();
-    Ok(Value::from_str(&children.join(" ")))
+        .map(|tail| Value::from_str(&format!("{}{}", prefix, tail)))
+        .collect();
+    Ok(Value::from_list(&children))
 }
 
 /// `namespace qualifiers string` — everything before the final colon run.
@@ -1095,9 +1097,10 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 || interp.commands.contains_key(&qualified)
             {
                 Ok(Value::from_str(&qualified))
-            } else if interp.oo.resolve_virtual_my_owner(&qualified).is_some() {
-                // Virtual lazy `::oo::ObjN::my` (both unqualified `my` inside
-                // the object ns and qualified `::oo::ObjN::my` from outside).
+            } else if interp.oo.resolve_virtual_my_owner(&qualified).is_some()
+                || interp.oo.resolve_virtual_myclass_owner(&qualified).is_some()
+            {
+                // Virtual lazy `::oo::ObjN::my` / `::oo::ObjN::myclass`.
                 Ok(Value::from_str(&qualified))
             } else if !name.contains("::")
                 && matches!(name, "self" | "next" | "nextto" | "classvariable")

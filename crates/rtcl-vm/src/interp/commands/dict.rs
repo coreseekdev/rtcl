@@ -899,29 +899,6 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str(&out))
         }
 
-        // ── dict getwithdefault dictionary ?key ...? key default
-        "getwithdefault" => {
-            if args.len() < 5 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict getwithdefault",
-                    5,
-                    args.len(),
-                    "dictionary ?key ...? key default",
-                ));
-            }
-            let default = &args[args.len() - 1];
-            let mut current = args[2].clone();
-            let keys = &args[3..args.len() - 1];
-            for key in keys {
-                let entries = borrow_dict(interp, &current)?;
-                match entries.get(key.as_str()) {
-                    Some(v) => current = v.clone(),
-                    None => return Ok(default.clone()),
-                }
-            }
-            Ok(current)
-        }
-
         // ── dict update dictVariable key varName ?key varName ...? body
         "update" => {
             if args.len() < 5 || (args.len() - 3).is_multiple_of(2) {
@@ -1278,7 +1255,6 @@ mod tests {
         assert_eq!(interp.eval("set result").unwrap().as_str(), "a=1 b=2");
     }
 
-    #[test]
     // D-16 收口：getdef/getwithdefault 非 8.6 子命令——tclsh 报
     // unknown or ambiguous + TCL LOOKUP SUBCOMMAND。
     #[test]

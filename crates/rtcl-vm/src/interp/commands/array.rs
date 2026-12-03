@@ -394,7 +394,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     pattern = Some(first);
                 }
             }
-            let prefix = format!(
+            let _prefix = format!(
                 "{}(",
                 interp.array_owner(array_name).1
             );

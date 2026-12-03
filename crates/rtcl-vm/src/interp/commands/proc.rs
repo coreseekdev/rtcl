@@ -291,7 +291,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 crate::error::ErrorCode::NotFound,
             ));
         }
-        Some(Rc::from(qualified))
+        Some(qualified)
     } else {
         None
     };
@@ -378,7 +378,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     level0.extend(args[2..].iter().cloned());
     interp.frame_level0_args = Some(level0);
 
-    let r = interp.call_proc(&proc_def, &call_args, "apply lambdaExpr", ns_override);
+    let r = interp.call_proc(&proc_def, &call_args, "apply lambdaExpr", ns_override.as_deref());
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             // F5: `(lambda term "{} {boomap}" line N)` — the lambda TERM's
@@ -1271,7 +1271,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         format!("::{}", old_key)
     };
-    if interp.oo.objects.contains_key(oo_old.as_str()) || interp.oo.classes.contains_key(&oo_old) {
+    if interp.oo.objects.contains_key(oo_old.as_str()) {
         super::oo::oo_rename(interp, &old_key, &new_key)?;
         finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
         return Ok(Value::empty());
@@ -1287,7 +1287,12 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let is_coro_resume = interp
         .commands
         .get(&old_key)
-        .map(|f| *f == super::coro::cmd_coro_resume)
+        .map(|f| {
+            core::ptr::fn_addr_eq(
+                *f,
+                super::coro::cmd_coro_resume as crate::command::CommandFunc,
+            )
+        })
         .unwrap_or(false);
     if is_coro_resume {
         let record_key = [

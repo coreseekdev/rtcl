@@ -728,10 +728,31 @@ workspace -j 1）；/tmp tmpfs 清理。
    **OO 面 1.43×（rtcl 19.2MB vs oracle 13.4MB @2000 对象，~5.5KB vs
    2.7KB/对象）——升格为最大内存余量面**（含构造 100 allocs/对象 +
    ooperf links 表 +380B/实例；task/ooperf 残余 + PERFARCH #7 合并
-   看待：构造惰性化 + links 表瘦身）。wasm32 线性内存复测：arr-500k
+   看待：构造惰性化 + links 表瘦身）。**勘误/复测 2026-12-02**：以
+   `P new` 生成后调用复测两形——简单形 0.64×（rtcl 8.6MB vs tclsh
+   13.4MB），`oo::objdefine method/variable` 覆盖形 0.85×（15.6MB vs
+   18.4MB）@2000，**rtcl 均低于 oracle**——旧 1.43× 系特定脚本/churn
+   峰值口径，待统一 bench 脚本后重钉；OO 内存暂不列最高余量面。wasm32
+   线性内存复测：arr-500k
    99.5→84.1MB（-15.6%）、list-160k 17.0→8.3MB（-51%，δ 红利）；
    数组面大头在 Slot/键表（PERFARCH #3 VarKey/ElemTable 内存侧，
    键槽 Value 化后重定性为元素 Var 死字段 20B/元素，低优先）。
+   **2026-12-02 vars perf 五批**（e065772 + 61d28c6 + fe8db90 + c823a09 + 906de8f）：
+   ①`top_invalidate` 以数组基集合扫描替代逐槽名哈希（aliased 语义不变，
+   -1.5% 退役指令）；②**槽键短键内联**（≤7B 原位驻槽免 32B Value 箱与
+   指针追逐，长键/key-adopt 径保持 `Boxed` 零拷贝，adopt 钉形测试在案）；
+   ③**元素名路径单次解析**（get_var/set_var 的 `split_array_ref` 与
+   `has_ns_sep` 各只做一次并复用，原形逐分支重扫）；④**基槽提示缓存**
+   （P2′：2 路轮替，槽代数+键字节复核，命中跳过根表 `slot_of` 哈希；
+   1 路在交替双数组面抖动 +1.1%，2 路消除，单数组 -0.67%/交替 -0.45%，
+   纯提示复核兜底、重入/覆写安全）；⑤**站点级基槽提示**（P2″：
+   执行点位 pc 贯穿 var_read/get_var/set_var，按 pc&7 直接映射私有
+   提示格，站点隔离消除交替争用——交替双数组再 -0.53%、单数组持平、
+   墙钟无回归）——arr 8万元素循环
+   退役指令合计 **1844.6M→1692.4M（-8.25%）**、RSS 18228→14992KB
+   （**-18%**）；scalar 指令不变、OO 墙钟不变；`array names/get/
+   statistics` 序与 9.1 逐字节同形；OO 2000 对象 RSS +0.8%（长名键不
+   内联）。
 1bb.（旧基线存档 2026-11-30：启动 0.98×；数组 80k/200k/500k =
    0.69/0.64/0.62×；列表 160k 0.93×；churn 0.93×；往返 1.01×——
    旧 OO 1.02× 行系非法脚本错误路径 RSS，无效已勘误）原表：
@@ -802,10 +823,16 @@ workspace -j 1）；/tmp tmpfs 清理。
    缓冲时点/zlib push line 喂引擎与 -header comment——钉形 chanres_*
    ×4 逐字节）；~~OO 报错面三面~~ 已修（oofix 批 2026-12-02：
    mixin {} 空名 EC 补 {} 元素、define 槽错误补 while executing 帧、
-   new 缺参报错形以类调用词渲染——oofix.tcl 37 形 oracle 逐字节；
-   残余六项如实归档 DIVERGENCES：oo_create 缺参形/method 元数
-   TIP500 形/private 词/多词 method 参数校验/含空格名 EC 渲染/
-   ObjN 计数偏移）。
+   new 缺参报错形以类调用词渲染——oofix.tcl 37 形 oracle 逐字节）。
+   **残余六项已全修**（oofix2 批 2026-12-02 合入 origin/perf/wave2——
+   oo_create 缺参形 + meta 用法谱 / method ?option? 元数谱 + export-flag
+   前缀 / private·self 前缀传播 / method 形参定义期校验 / 含空格·空名
+   EC list 引号 / 类创建 delegate 计数 +1；`judge/probes/oofix2.tcl`
+   逐字节；oo-deep 48 段对 9.1 全 SAME）。**构造器形参语义已修**
+   （278344f）：空 body 不定义/清除构造器（info<>、默认接受任意实参），
+   非空 body 定义期校验形参——此前误记为「实例化期校验」，勘误见
+   DIVERGENCES 2026-12-02 节。`namespace children ::oo` delegate ns
+   存在性差异仍维持归档。
    socket -async 完整语义 + ::tcl::zlib 全族已于 2026-11-30 合入
    主线（feature 两批，QUICK/PROBES/REST 全绿）——原「socket -async
    延迟报错、::zlib 压缩实现」两条目关闭。

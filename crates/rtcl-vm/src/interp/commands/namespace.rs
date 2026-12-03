@@ -788,6 +788,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .cloned()
             .collect();
         dead_procs.sort();
+// perf-lint:expect(PERF004, reason = "shared ensemble/command registry values — per-entry Rc is the sharing design (never copied)")
         let dead_defs: Vec<crate::interp::Rc<crate::interp::ProcDef>> = dead_procs
             .iter()
             .filter_map(|k| interp.procs.get(k).cloned())

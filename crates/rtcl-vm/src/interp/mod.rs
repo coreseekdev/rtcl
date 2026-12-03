@@ -384,11 +384,13 @@ pub(crate) fn frame_level0(frame: &CallFrame) -> String {
 /// op index of the `Call`/`DynCall` op, sorted): shared through the pool
 /// entry so one pool probe per `exec_bytecode` reaches every depth
 /// executing the unit.
+// perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
 pub(crate) type CmdSites = Rc<core::cell::RefCell<Vec<(u32, CmdSite)>>>;
 
 /// One loaded unit's pooled constants plus its call-site token table —
 /// the pair [`Interp::const_pool_get`] hands the executor (a single pool
 /// probe serves both halves, so they travel together).
+// perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
 pub(crate) type LoadedUnitParts = (Rc<[Value]>, CmdSites);
 
 /// One [`Interp::const_pool`] entry: a compiled unit's string constants
@@ -411,6 +413,7 @@ pub(crate) struct ConstPoolEntry {
     /// op index of the `Call`/`DynCall` op, sorted.  Shared through the
     /// entry so one pool probe per `exec_bytecode` reaches both the
     /// constants and these — the executor pays no per-call hashing.
+// perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
     pub sites: CmdSites,
 }
 
@@ -593,6 +596,7 @@ pub struct Interp {
     // Deliberate Box: see above — frame moves must stay pointer copies
     // (the pool rides them per call); clippy's size heuristic disagrees.
     #[allow(clippy::vec_box)]
+// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub(crate) frames: Vec<Box<CallFrame>>,
     /// Recycled call frames: proc return pushes its (emptied) frame here
     /// and the next call pops it, keeping the locals-map allocation and
@@ -601,6 +605,7 @@ pub struct Interp {
     // Deliberate Box: same as `frames` — the recycled frame must not be
     // memcpy'd on pool pop/push.
     #[allow(clippy::vec_box)]
+// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub(crate) frame_pool: Vec<Box<CallFrame>>,
     /// Recycled bytecode-executor states (vm_exec): every exec_bytecode
     /// call borrows one and returns it emptied, so proc calls pay no
@@ -712,6 +717,7 @@ pub struct Interp {
     /// interchangeable with a fresh parse; bodies re-evaluated per
     /// call/iteration (procs, loops) skip re-tokenization.  Entries are
     /// bounded (see `eval`) — wasm32 is a target.
+// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub(crate) parse_cache: HashMap<Rc<str>, Rc<rtcl_parser::ScriptUnit>>,
     /// Compiled-form cache: script text → bytecode (keyed by the same
     /// shared source allocation as [`Interp::parse_cache`]).  Compiled
@@ -719,6 +725,7 @@ pub struct Interp {
     /// frames exactly (see `vm_exec`), so a cached unit running op-by-op
     /// is interchangeable with the AST walk.  Bound and cleared together
     /// with the parse cache (see `eval`).
+// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub(crate) bytecode_cache: varmap::FxHashedMap<Rc<str>, Rc<rtcl_parser::ByteCode>>,
     /// Approximate byte budgets for the compile caches (embedding
     /// high-water guard): source/AST, bytecode, materialised literal
@@ -749,6 +756,7 @@ pub struct Interp {
     /// IS the lambda's identity, so params/body/bytecode are pure
     /// functions of it (tclsh caches the compiled form on the lambda
     /// obj).  Bounded like the parse cache (wasm32 is a target).
+// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub(crate) lambda_code_cache: HashMap<String, Rc<rtcl_parser::ByteCode>>,
     /// Literal value pool: compiled unit (by `Rc` allocation address) →
     /// its constants as ready `Value`s.  `PushConst` then pushes an

@@ -50,3 +50,6 @@ relaxed_packages = [
 [rules]
 extra_small_types = ["Value", "SrcSpan", "NameId", "ObjId"]
 inline_always_max_lines = 25
+# PERF012 冷汇点：set_error_code(interp, &format!(...)) + Err(...) 是本仓
+# 的错误处理惯用法——分配在退出循环前发生一次，与 Err()/#[cold] 豁免同冷度。
+extra_cold_callees = ["set_error_code"]

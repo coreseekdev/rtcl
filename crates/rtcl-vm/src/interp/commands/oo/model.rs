@@ -97,6 +97,7 @@ pub(crate) struct MethodDef {
     /// rebuilds (the `define` word also bumps `mutation_ctr`, retiring the
     /// chain memo with it).  A hit hands the frame-prelink list back as an
     /// `Rc`, so a method call allocates nothing for its `variable` links.
+// perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
     pub proc_memo: Rc<RefCell<ProcMemo>>,
     /// Cached argument head for the invoked method: (the typed name's
     /// `Value`, the method name's `Rc`, the two head Values [typed,
@@ -110,6 +111,7 @@ pub(crate) struct MethodDef {
 }
 
 /// A fresh [`MethodDef::proc_memo`] cell.
+// perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
 pub(super) fn fresh_memo() -> Rc<RefCell<ProcMemo>> {
     Rc::new(RefCell::new(std::collections::VecDeque::new()))
 }

@@ -1757,6 +1757,7 @@ mod tests {
     }
 
     struct TestPipe {
+// perf-lint:expect(PERF003, reason = "job table shared with the SIGCHLD reaper — Arc<Mutex> is the thread-safety contract")
         buf: Arc<Mutex<PipeBuf>>,
         writer: bool,
     }

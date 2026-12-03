@@ -797,6 +797,7 @@ impl Interp {
             let fi = self.frames.len() - 1;
             let traced: Vec<(String, String, Box<super::vararena::TraceSet>)> = {
                 let frame = self.frames.last_mut().expect("teardown frame");
+// perf-lint:expect(PERF004, reason = "shared compiled ByteCode identity across cache entries — Rc sharing is the design (O(1) clone + ptr_eq memo)")
                 let keys: Vec<Rc<str>> = frame
                     .vt
                     .order_entries()
@@ -1798,6 +1799,7 @@ impl Interp {
             let fi = self.frames.len() - 1;
             let traced: Vec<(String, String, Box<super::vararena::TraceSet>)> = {
                 let frame = self.frames.last_mut().expect("teardown frame");
+// perf-lint:expect(PERF004, reason = "shared compiled ByteCode identity across cache entries — Rc sharing is the design (O(1) clone + ptr_eq memo)")
                 let keys: Vec<Rc<str>> = frame
                     .vt
                     .order_entries()

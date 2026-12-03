@@ -84,6 +84,7 @@ struct Dissect<'a> {
     depth: core::cell::Cell<u32>,
     /// NFA programs of the backreference-free subtrees, by node address
     /// (see [`Dissect::split_points`]).
+// perf-lint:expect(PERF004, reason = "shared compile cache values — per-entry Rc is the sharing design")
     progs: RefCell<HashMap<usize, Rc<Prog>>>,
 }
 

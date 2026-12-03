@@ -13,13 +13,13 @@
       "PERF002": 1
     },
     "crates/rtcl-regexp-spencer/src/captures.rs": {
-      "PERF004": 1
+      "PERF004-SUPPRESSED": 1
     },
     "crates/rtcl-regexp-spencer/src/fxhash.rs": {
       "PERF007-SUPPRESSED": 2
     },
     "crates/rtcl-vm/src/channel.rs": {
-      "PERF003": 4,
+      "PERF003-SUPPRESSED": 4,
       "PERF012": 2
     },
     "crates/rtcl-vm/src/encoding.rs": {
@@ -28,7 +28,7 @@
     },
     "crates/rtcl-vm/src/interp/call.rs": {
       "PERF001": 6,
-      "PERF004": 2,
+      "PERF004-SUPPRESSED": 2,
       "PERF006": 3,
       "PERF009-SUPPRESSED": 4,
       "PERF012": 2
@@ -37,19 +37,16 @@
       "PERF012": 3
     },
     "crates/rtcl-vm/src/interp/commands/chan_io.rs": {
-      "PERF012": 6
+      "PERF012": 4
     },
     "crates/rtcl-vm/src/interp/commands/coro.rs": {
-      "PERF004": 1
-    },
-    "crates/rtcl-vm/src/interp/commands/dict.rs": {
-      "PERF012": 1
+      "PERF004-SUPPRESSED": 1
     },
     "crates/rtcl-vm/src/interp/commands/dynmod.rs": {
       "PERF012": 4
     },
     "crates/rtcl-vm/src/interp/commands/exec_cmd.rs": {
-      "PERF003": 1,
+      "PERF003-SUPPRESSED": 1,
       "PERF012": 9
     },
     "crates/rtcl-vm/src/interp/commands/interp_cmd.rs": {
@@ -63,19 +60,19 @@
       "PERF012": 6
     },
     "crates/rtcl-vm/src/interp/commands/list_sort.rs": {
-      "PERF012": 2
+      "PERF012": 1
     },
     "crates/rtcl-vm/src/interp/commands/misc.rs": {
       "PERF006": 1,
-      "PERF012": 10
+      "PERF012": 7
     },
     "crates/rtcl-vm/src/interp/commands/namespace.rs": {
       "PERF001": 4,
-      "PERF004": 1,
-      "PERF012": 4
+      "PERF004-SUPPRESSED": 1,
+      "PERF012": 3
     },
     "crates/rtcl-vm/src/interp/commands/oo/defwords.rs": {
-      "PERF012": 5
+      "PERF012": 3
     },
     "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs": {
       "PERF001": 4,
@@ -96,7 +93,7 @@
     },
     "crates/rtcl-vm/src/interp/commands/oo/model.rs": {
       "PERF002": 13,
-      "PERF003": 2,
+      "PERF003-SUPPRESSED": 2,
       "PERF006": 2,
       "PERF009-SUPPRESSED": 1
     },
@@ -109,14 +106,10 @@
       "PERF012": 2
     },
     "crates/rtcl-vm/src/interp/commands/proc.rs": {
-      "PERF001": 1,
-      "PERF012": 4
+      "PERF001": 1
     },
     "crates/rtcl-vm/src/interp/commands/regexp_cmds.rs": {
-      "PERF012": 2
-    },
-    "crates/rtcl-vm/src/interp/commands/string_cmds.rs": {
-      "PERF012": 2
+      "PERF012": 1
     },
     "crates/rtcl-vm/src/interp/commands/trace.rs": {
       "PERF006": 6,
@@ -134,8 +127,8 @@
     "crates/rtcl-vm/src/interp/mod.rs": {
       "PERF001": 20,
       "PERF002": 3,
-      "PERF003": 3,
-      "PERF004": 5,
+      "PERF003-SUPPRESSED": 3,
+      "PERF004-SUPPRESSED": 5,
       "PERF006": 25,
       "PERF009-SUPPRESSED": 2,
       "PERF012": 1
@@ -152,7 +145,7 @@
       "PERF012": 4
     },
     "crates/rtcl-vm/src/interp/vm_exec.rs": {
-      "PERF004": 1,
+      "PERF004-SUPPRESSED": 1,
       "PERF009-SUPPRESSED": 7,
       "PERF012": 2
     },

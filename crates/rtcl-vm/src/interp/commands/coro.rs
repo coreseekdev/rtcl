@@ -53,6 +53,7 @@ pub(crate) struct CoroCtx {
 pub(crate) struct Coroutine {
     /// Frames above the entry base, moved out at suspension and pushed
     /// back on resume (empty while running).
+// perf-lint:expect(PERF004, reason = "coroutine suspend/resume moves frame lists by 8B pointer — deliberate Box (clippy vec_box whitelisted)")
     pub frames: Vec<Box<crate::interp::CallFrame>>,
     /// Frozen bytecode levels, innermost LAST (resume pops the tail).
     pub levels: Vec<(Rc<rtcl_parser::ByteCode>, crate::interp::vm_exec::SuspendedState)>,

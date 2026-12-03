@@ -2088,6 +2088,7 @@ pub(crate) struct VmPool {
     // Deliberate Box (see struct doc): pool pop/push must move an
     // 8-byte pointer, not the ~168-byte state.
     #[allow(clippy::vec_box)]
+// perf-lint:expect(PERF004, reason = "VmState pool pop/push moves an 8B pointer, not the ~168B state — deliberate Box (clippy vec_box whitelisted)")
     spare: Vec<Box<VmState>>,
 }
 

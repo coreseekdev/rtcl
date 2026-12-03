@@ -72,9 +72,9 @@
 
 ### T2 索引与 64 位容量（TIP 626）
 
-- [ ] **索引解析放宽**：`string index/range`/`lindex` 等接受 64 位与
-  超大整数索引（越界返回空而非 `bad index` 报错）+ bad index 文案
-  （ix1/ix2/ix3/ix4/ix5）。
+- [x] **索引解析放宽（2026-12-04 核验：ix1-ix6 全绿）**：`string
+  index/range`/`lindex` 等接受 64 位与超大整数索引（越界返回空而非
+  `bad index` 报错）。
 
 ### T3 encoding / Unicode / 通道（~20 个探针）
 

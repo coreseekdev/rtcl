@@ -51,10 +51,20 @@ bash -c 'ulimit -v 3400000; cargo build --release -j 2'
 cargo test --workspace -j 2
 ```
 
+- **最小默认构建（2026-12-04 起）**：根 Cargo.toml 有 `default-members`
+  = tcl core（ir/parser/unicode/spencer/vm/core）+ rtcl-cli + rtcl-wasm
+  （web / web designer 面）。裸 `cargo build` / `cargo test` 只覆盖
+  这 8 个成员——Tk 三件套 + 两个 app（GTK4/nsh）、rtcl-data、
+  rtcl-expect、rtcl-native、rtcl-jit 都要显式 `-p` / `--workspace` /
+  feature 组合（README「最小默认构建」表）。门禁脚本全用显式
+  `-p` / `--workspace`，行为不变；`judge/gates/minimal-default.sh`
+  （已挂 quick-gates）断言 opt-in 重物（nsh/GTK4/reqwest/…）不回流
+  默认依赖图。
 - **门禁脚本已入仓**（原 target/audit/ 下的散件，worktree 相对路径，
   任何 worktree 直接用；日志写 `<worktree>/target/audit/`）：
   `bash judge/gates/quick-gates.sh <tag>`（judge、crash-gate、probes、
-  rtcl-vm lib 两种特性、五种特性组合 check、wasm32 构建，约 5 分钟，
+  rtcl-vm lib 两种特性、五种特性组合 check、wasm32 构建、
+  minimal-default 默认图防腐剂，约 5 分钟，
   日志 quick-<tag>.log）；`bash judge/gates/all-gates.sh <tag>`（上面
   加 sweep 与 workspace 测试，约 25 分钟，放后台，末行 `ALLDONE`）；
   `bash judge/gates/rest-gates.sh <tag>`（只 sweep + workspace 测试）；

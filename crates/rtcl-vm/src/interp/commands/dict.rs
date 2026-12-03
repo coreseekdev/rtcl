@@ -1054,6 +1054,8 @@ dict_ensemble! {
     cmd_dict_ens_filter => "filter",
     cmd_dict_ens_for => "for",
     cmd_dict_ens_get => "get",
+    cmd_dict_ens_getdef => "getdef",
+    cmd_dict_ens_getwithdefault => "getwithdefault",
     cmd_dict_ens_incr => "incr",
     cmd_dict_ens_info => "info",
     cmd_dict_ens_keys => "keys",

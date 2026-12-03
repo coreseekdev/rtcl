@@ -29,22 +29,22 @@
 //! 或关闭 feature 时，非内建编码退化为字节直映（decode）/UTF-8 直传
 //! （encode），名字表与命令面保持完整。
 
-/// tclsh 9.1 `encoding names` 的精确顺序（95 项；2026-12-01 oracle
-/// 逐字实测，两轮 md5 全同——8.6 表 + 10 个 16/32 位族名 − identity）。
+/// tclsh 9.1 `encoding names` 的精确顺序（95 项；2026-12-04 本仓
+/// oracle 构建（.refer/tcl910，非 zipfs 内嵌版）逐字实测重排——表序
+/// 随 oracle 构建的注册序而定）。
 pub const NAMES: [&str; 95] = [
-    "cp860", "cp861", "cp862", "cp863", "cp864", "tis-620", "cp865", "cp866", "gb2312-raw",
-    "gb12345", "utf-32be", "cp950", "cp949", "cp869", "dingbats", "ksc5601", "cp874",
-    "macCentEuro", "cp165", "macUkraine", "gb2312", "jis0201", "euc-cn", "utf-16", "euc-jp",
-    "iso8859-10", "macThai", "jis0208", "iso8859-11", "iso2022-jp", "iso2022", "macIceland",
-    "iso8859-13", "utf-16be", "jis0212", "iso8859-14", "iso8859-15", "cp737", "iso8859-16",
-    "euc-kr", "big5", "macRomania", "utf-32", "ucs-2be", "utf-32le", "gb1988", "macTurkish",
-    "iso2022-kr", "macGreek", "ascii", "cp437", "ucs-2", "cesu-8", "macRoman", "iso8859-1",
-    "iso8859-2", "iso8859-3", "macCroatian", "iso8859-4", "koi8-r", "ebcdic", "cp1250",
-    "iso8859-5", "macCyrillic", "utf-16le", "cp1251", "koi8-t", "iso8859-6", "iso8859-7",
-    "koi8-u", "macDingbats", "cp1252", "cp1253", "iso8859-8", "iso8859-9", "cp1254",
-    "koi8-ru", "cp1255", "cp850", "cp932", "cp1256", "cp1257", "cp852", "cp1258", "cns11643",
-    "ucs-2le", "macJapan", "utf-8", "shiftjis", "cp936", "cp855", "cp775", "symbol",
-    "unicode", "cp857",
+    "cp860", "cp861", "cp862", "cp863", "cp864", "tis-620", "cp865", "cp866",
+    "gb12345", "gb2312-raw", "utf-32be", "cp949", "cp950", "cp869", "dingbats", "ksc5601",
+    "macCentEuro", "cp874", "cp165", "macUkraine", "gb2312", "jis0201", "euc-cn", "utf-16",
+    "euc-jp", "iso8859-10", "macThai", "iso8859-11", "iso2022-jp", "jis0208", "iso2022", "macIceland",
+    "iso8859-13", "utf-16be", "jis0212", "iso8859-14", "cp737", "iso8859-15", "iso8859-16", "euc-kr",
+    "big5", "macRomania", "utf-32", "ucs-2be", "utf-32le", "gb1988", "macTurkish", "iso2022-kr",
+    "macGreek", "cp437", "ascii", "ucs-2", "cesu-8", "macRoman", "iso8859-1", "iso8859-2",
+    "iso8859-3", "koi8-r", "ebcdic", "macCroatian", "iso8859-4", "iso8859-5", "cp1250", "macCyrillic",
+    "utf-16le", "cp1251", "iso8859-6", "koi8-t", "macDingbats", "koi8-u", "iso8859-7", "cp1252",
+    "cp1253", "iso8859-8", "koi8-ru", "cp1254", "iso8859-9", "cp1255", "cp850", "cp932",
+    "cp1256", "cp1257", "cp852", "macJapan", "ucs-2le", "cp1258", "cns11643", "shiftjis",
+    "utf-8", "cp855", "cp936", "cp775", "symbol", "unicode", "cp857",
 ];
 
 /// `encoding` 命令可用的名字（精确、区分大小写）。
@@ -1890,19 +1890,21 @@ mod tests {
     #[test]
     fn names_are_the_tcl_9_1_table() {
         assert_eq!(NAMES.len(), 95);
-        // oracle 9.1 逐字实测顺序（首尾 + 新族锚点）。
+        // oracle 9.1 逐字实测顺序（2026-12-04 本仓 oracle 构建重排；
+        // 首尾 + 新族锚点）。
         assert_eq!(NAMES[0], "cp860");
         assert_eq!(NAMES[1], "cp861");
         assert_eq!(NAMES[4], "cp864");
         assert_eq!(NAMES[5], "tis-620");
+        assert_eq!(NAMES[8], "gb12345");
         assert_eq!(NAMES[10], "utf-32be");
         assert_eq!(NAMES[23], "utf-16");
         assert_eq!(NAMES[51], "ucs-2");
         assert_eq!(NAMES[52], "cesu-8");
         assert_eq!(NAMES[64], "utf-16le");
-        assert_eq!(NAMES[85], "ucs-2le");
-        assert_eq!(NAMES[87], "utf-8");
-        assert_eq!(NAMES[88], "shiftjis");
+        assert_eq!(NAMES[84], "ucs-2le");
+        assert_eq!(NAMES[85], "cp1258");
+        assert_eq!(NAMES[86], "cns11643");
         assert_eq!(NAMES[93], "unicode");
         assert_eq!(NAMES[94], "cp857");
         // 9.1 起 identity 移出命令面；binary 仅通道名。

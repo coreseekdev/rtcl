@@ -97,7 +97,7 @@ pub(crate) fn seek_error(interp: &mut Interp, chan: &str, e: &std::io::Error) ->
 
 #[cfg(feature = "std")]
 pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // puts ?-nonewline? ?channelId? string
+    // puts ?-nonewline? ?channel? string
     let mut nonewline = false;
     let mut chan_id = "stdout";
     // lazy-string（§6）：消息值保持未物化引用——wasm stdout 快路径直取
@@ -120,21 +120,21 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         4 => {
-            // 4 词形只允许 `puts -nonewline ?channelId? string`；
+            // 4 词形只允许 `puts -nonewline ?channel? string`；
             // `puts stderr -nonewline hi` 在 tclsh 是 wrong # args。
             if args[1].as_str() != "-nonewline" {
                 return Err(Error::wrong_args_with_usage(
                     "puts",
                     2,
                     args.len(),
-                    "?-nonewline? ?channelId? string",
+                    "?-nonewline? ?channel? string",
                 ));
             }
             nonewline = true;
             chan_id = args[2].as_str();
             msg_val = &args[3];
         }
-        _ => return Err(Error::wrong_args_with_usage("puts", 2, args.len(), "?-nonewline? ?channelId? string")),
+        _ => return Err(Error::wrong_args_with_usage("puts", 2, args.len(), "?-nonewline? ?channel? string")),
     }
 
     // ── 非 io 构建：宿主控制台路径 ─────────────────────────────────

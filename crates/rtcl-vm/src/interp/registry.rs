@@ -137,7 +137,7 @@ static CMD_TABLE: &[CmdEntry] = &[
     CmdEntry { name: "namespace", func: oo::cmd_namespace_entry, cat: Language,  cmd_id: Some(CmdId::Namespace as u16),  usage: "subcommand ?arg ...?",             help: "Namespace operations" },
     CmdEntry { name: "variable",  func: namespace::cmd_variable,  cat: Language,  cmd_id: Some(CmdId::Variable as u16),  usage: "?name value ...? name ?value?",    help: "Declare namespace variable" },
     // ── Extension commands (always available) ──────────────────────────────
-    CmdEntry { name: "puts",        func: io::cmd_puts,           cat: Extension, cmd_id: Some(CmdId::Puts        as u16), usage: "?-nonewline? ?channelId? string", help: "Output a string" },
+    CmdEntry { name: "puts",        func: io::cmd_puts,           cat: Extension, cmd_id: Some(CmdId::Puts        as u16), usage: "?-nonewline? ?channel? string", help: "Output a string" },
     #[cfg(feature = "ext")]
     CmdEntry { name: "disassemble", func: misc::cmd_disassemble,  cat: Extension, cmd_id: Some(CmdId::Disassemble as u16), usage: "procName",                       help: "Show bytecode for a procedure" },
     // ── Introspection commands ─────────────────────────────────────────────
@@ -218,6 +218,8 @@ static CMD_TABLE_ENSEMBLE: &[CmdEntry] = &[
     CmdEntry { name: "::tcl::dict::filter", func: dict::cmd_dict_ens_filter, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
     CmdEntry { name: "::tcl::dict::for", func: dict::cmd_dict_ens_for, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
     CmdEntry { name: "::tcl::dict::get", func: dict::cmd_dict_ens_get, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
+    CmdEntry { name: "::tcl::dict::getdef", func: dict::cmd_dict_ens_getdef, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
+    CmdEntry { name: "::tcl::dict::getwithdefault", func: dict::cmd_dict_ens_getwithdefault, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
     CmdEntry { name: "::tcl::dict::incr", func: dict::cmd_dict_ens_incr, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
     CmdEntry { name: "::tcl::dict::info", func: dict::cmd_dict_ens_info, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
     CmdEntry { name: "::tcl::dict::keys", func: dict::cmd_dict_ens_keys, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
@@ -351,7 +353,7 @@ static CMD_TABLE_IO: &[CmdEntry] = &[
     CmdEntry { name: "fconfigure",  func: chan_io::cmd_fconfigure,  cat: Extension, cmd_id: Some(CmdId::Fconfigure as u16),    usage: "channelId ?-option value ...?", help: "Configure channel options" },
     CmdEntry { name: "fblocked",    func: chan_io::cmd_fblocked,    cat: Extension, cmd_id: None,                              usage: "channelId",              help: "Check whether input data is buffered" },
     CmdEntry { name: "chan",        func: chan_io::cmd_chan,        cat: Extension, cmd_id: None,                              usage: "subcommand ?arg ...?",   help: "Channel operations (ensemble)" },
-    CmdEntry { name: "pid",         func: chan_io::cmd_pid,         cat: Extension, cmd_id: Some(CmdId::Pid    as u16),        usage: "?channelId?",            help: "Get process ID" },
+    CmdEntry { name: "pid",         func: chan_io::cmd_pid,         cat: Extension, cmd_id: Some(CmdId::Pid    as u16),        usage: "?channel?",            help: "Get process ID" },
 ];
 
 /// Process execution commands gated behind `feature = "exec"`.

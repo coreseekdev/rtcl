@@ -51,6 +51,27 @@ cargo build --release
 ./target/release/rtcl -i              # REPL
 ```
 
+### 最小默认构建（default-members）
+
+根 workspace 的 `default-members` 只含 tcl core（ir/parser/unicode/
+regexp-spencer/vm/core）+ rtcl-cli（`rtcl` 二进制）+ rtcl-wasm
+（web / web designer 依赖面）——裸 `cargo build` / `cargo test` 不再
+编译与 core 无关的成员。其余仍在 workspace 里（`cargo build
+--workspace` / `-p <name>` 行为不变，门禁不受影响），按需显式构建：
+
+| 内容 | 显式构建 |
+|---|---|
+| Tk 本地 UI（GTK4/nsh 三件套 + 两个 app） | `cargo build -p rtcl-tk-demo -p rtcl-tk-app-native`，或 rtcl-cli `--features tk`（仅 runtime，无 GTK） |
+| expect 自动化 | `cargo build -p rtcl-cli --features expect` |
+| native HTTP（reqwest） | `cargo build -p rtcl-cli --features net` |
+| JIT | `cargo build -p rtcl-wasm --features jit` / `cargo build -p rtcl-jit` |
+| 数据原语（yaml/sha/url） | `cargo build -p rtcl-data` |
+
+防腐剂：`bash judge/gates/minimal-default.sh`（已挂 quick-gates）用
+`cargo tree` 断言 cli / wasm 默认依赖图无 opt-in 重物回流。已知边界：
+nsh 的 git patch 仍是 workspace 级，Cargo.lock 仍含 Tk/reqwest 条目
+（仅解析需要，默认构建不编译它们）。
+
 ### 浏览器 WASM
 
 ```bash

@@ -37,23 +37,26 @@ fn test_escape_big_unicode_no_digits() {
 /// against tclsh 8.6.17 (`\U0001F600` is U+FFFD, not the emoji).
 #[test]
 fn test_escape_big_unicode_8_digits() {
+    // 9.1 全 Unicode：\U0001f600 = 😀（8.6 时代为 U+FFFD；oracle
+    // 2026-12-04 复核 scan %c = 128512）
     let cmds = parse("set x \"\\U0001f600\"").unwrap();
     match &cmds[0].words[2] {
-        Word::Literal(s) => assert_eq!(s, "\u{fffd}"),
-        w => panic!("expected U+FFFD, got {:?}", w),
+        Word::Literal(s) => assert_eq!(s, "\u{1F600}"),
+        w => panic!("expected U+1F600, got {:?}", w),
     }
 }
 
 /// \UFFFFFFFF: ParseHex (tclParse.c) stops consuming digits once the
 /// accumulator exceeds 0x10FFF, so only 5 digits are eaten — the value
-/// clamps to U+FFFD and the remaining "FFF" stays in the stream as
-/// literal characters (probed: tclsh gives U+FFFD + "FFF").
+/// 0xFFFFF 是合法的 16 平面私用区字符（9.1 oracle 逐字复核
+/// 2026-12-04：len=4，码点 1048575 + 字面 "FFF"；8.6 时代为
+/// U+FFFD + "FFF"）。
 #[test]
 fn test_escape_big_unicode_invalid_codepoint() {
     let cmds = parse("set x \"\\UFFFFFFFF\"").unwrap();
     match &cmds[0].words[2] {
-        Word::Literal(s) => assert_eq!(s, "\u{fffd}FFF"),
-        w => panic!("expected U+FFFD + \"FFF\", got {:?}", w),
+        Word::Literal(s) => assert_eq!(s, "\u{FFFFF}FFF"),
+        w => panic!("expected U+FFFFF + \"FFF\", got {:?}", w),
     }
 }
 

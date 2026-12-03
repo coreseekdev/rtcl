@@ -2115,7 +2115,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 _ => false,
             };
             if !ok {
-                wrong_usage!("chan puts ?-nonewline? ?channelId? string");
+                wrong_usage!("chan puts ?-nonewline? ?channel? string");
             }
             delegate!(super::io::cmd_puts, "puts")
         }
@@ -3295,7 +3295,7 @@ pub fn cmd_pid(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_list(&pid_strs))
         }
     } else {
-        Err(Error::wrong_args_with_usage("pid", 1, args.len(), "?channelId?"))
+        Err(Error::wrong_args_with_usage("pid", 1, args.len(), "?channel?"))
     }
 }
 

@@ -2208,8 +2208,8 @@ impl Interp {
         );
         self.global_insert("auto_path".to_string(), Value::from_str(""));
         self.global_insert("tcl_patchLevel".to_string(), Value::from_str("9.1.0"));
-        self.global_insert("tcl_library".to_string(), Value::from_str("/usr/share/tcltk/tcl8.6"));
         self.global_insert("tcl_platform".to_string(), Value::empty());
+        self.global_insert("tcl_library".to_string(), Value::from_str("/usr/share/tcltk/tcl8.6"));
     }
 
     /// Drop the `history` command wrapper (tclsh registers it only for

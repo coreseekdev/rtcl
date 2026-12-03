@@ -123,11 +123,10 @@ fn parse_hex(cur: &mut Cursor, max: usize) -> Option<u32> {
 /// round-trip through a script), so both become U+FFFD. This makes
 /// "\UD842" and "\uD842" compare equal, as in tclsh.
 fn escape_char(value: u32) -> char {
-    if value > 0xFFFF || (0xD800..=0xDFFF).contains(&value) {
-        '\u{FFFD}'
-    } else {
-        char::from_u32(value).unwrap_or('\u{FFFD}')
-    }
+    // 9.1 全 Unicode 码点（\U0001E950 Adlam 等——旧 0xFFFF 上限是
+    // BMP 时代遗留）；代理区与 > 0x10FFFF 仍落替换符（tclParse.c：
+    // "\U00110000" 是 U+FFFD 后跟 '0'）。
+    char::from_u32(value).unwrap_or('\u{FFFD}')
 }
 
 /// Handle `\<newline><whitespace>` → single space inside braced content.

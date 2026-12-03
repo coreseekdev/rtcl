@@ -16,6 +16,31 @@ members = [
     "apps/rtcl-tk-demo",
     "apps/rtcl-tk-app/native",
 ]
+# 最小默认构建面（2026-12-04）：裸 `cargo build` / `cargo test` 只编
+# tcl core（ir/parser/unicode/spencer/vm/core）+ rtcl-cli（tclsh 等价
+# 二进制，judge/bench 依赖）+ rtcl-wasm（web / web designer〔ui/designer
+# 分支〕依赖面，std-track 默认含 load_ui/dispatch_event）。
+# 其余 members 不进默认面，仍属 workspace（`cargo build --workspace`
+# 与既有门禁行为不变，显式 `-p` / feature 组合照常可用）：
+#   - Tk 本地 UI 三件套 + 两个 app（GTK4/nsh）：cli `--features tk` 或
+#     `-p rtcl-tk-demo` / `-p rtcl-tk-app-native`；
+#   - rtcl-expect：cli `--features expect`；
+#   - rtcl-native（reqwest）：cli `--features net`；
+#   - rtcl-jit（wasm-encoder/wasmi）：rtcl-wasm `--features jit` 或
+#     `-p rtcl-jit`；
+#   - rtcl-data（serde_yaml/sha1/sha2/url）：workspace 内无消费者，
+#     仅外部 path 依赖（rogo），`-p rtcl-data` 显式构建。
+# 路径依赖不需要 membership——排除出默认面不影响 feature 组合解析。
+default-members = [
+    "crates/rtcl-ir",
+    "crates/rtcl-parser",
+    "crates/rtcl-unicode",
+    "crates/rtcl-regexp-spencer",
+    "crates/rtcl-vm",
+    "crates/rtcl-core",
+    "crates/rtcl-cli",
+    "crates/rtcl-wasm",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -35,8 +60,9 @@ rtcl-parser = { path = "crates/rtcl-parser" }
 rtcl-unicode = { path = "crates/rtcl-unicode" }
 rtcl-regexp-spencer = { path = "crates/rtcl-regexp-spencer" }
 rtcl-vm = { path = "crates/rtcl-vm" }
-# 供 rtcl-cli 的可选 jit 特性经 workspace 继承引用（安全子集与
-# rtcl-jit 自身声明一致——env/exec/signal 排除）。
+# 供后续成员经 workspace 继承引用（安全子集与 rtcl-jit 自身声明
+# 一致——env/exec/signal 排除）。当前无成员使用（rtcl-wasm/jit 的
+# jit 组合走显式 path + features = ["wasm-host"]）。
 rtcl-jit = { path = "crates/rtcl-jit", default-features = false }
 rtcl-core = { path = "crates/rtcl-core" }
 rtcl-expect = { path = "crates/rtcl-expect" }
@@ -66,7 +92,6 @@ miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-
 num-bigint = { version = "0.4", default-features = false }
 num-traits = "0.2"
 num-integer = "0.1"
-rtcl-data = { path = "crates/rtcl-data" }
 rtcl-native = { path = "crates/rtcl-native" }
 # Shared no_std layout guards & zero-leak Arena primitives (via git submodule)
 perf-guard = { path = "tools/rust-perf-lint/crates/perf-guard" }

@@ -1033,10 +1033,10 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     entries.push((name.clone(), name));
                 }
             } else if let Some(pfx) = &ns_prefix {
-                // Namespace scope: that namespace's own table, then the
-                // global :: table（tclsh InfoVarsCmd 的可见集合并——
-                // IVP 钉形 `argx a g1` 仅 proc 局部、IVQ 钉形 ns 体 =
-                // ns 表 + 全部全局裸名）。plain globals 列裸 tail。
+                // Namespace scope: that namespace's own table ONLY。
+                // 9.1 oracle 实测（2026-12-04，q114b 钉形）：子 ns 体
+                // 内 info vars 不含全局表（8.6 时代"ns 表 + 全局裸名"
+                // fallback 已退役——ns2-sees-g1 为空、ns3-vars-g = 0）。
                 for k in interp.global_var_order() {
                     let tail = match k.strip_prefix(pfx.as_str()) {
                         Some(t) if !t.contains("::") => t.to_string(),
@@ -1044,12 +1044,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     };
                     entries.push((k.to_string(), tail));
                 }
-                global_split = Some(entries.len());
-                for k in interp.global_var_order() {
-                    if !k.contains("::") {
-                        entries.push((k.to_string(), k.to_string()));
-                    }
-                }
+                let _ = global_split;
             } else {
                 for k in interp.global_var_order() {
                     if !k.contains("::") {

@@ -49,9 +49,10 @@ fn resolve_string_subcmd(raw: &str) -> Result<String> {
 /// tclsh's `string is` class names, in the exact order used by its
 /// "must be ..." message (which is not alphabetical).
 const STRING_IS_CLASSES: &[&str] = &[
-    "alnum", "alpha", "ascii", "control", "boolean", "digit", "double",
-    "entier", "false", "graph", "integer", "list", "lower", "print",
-    "punct", "space", "true", "upper", "wideinteger", "wordchar", "xdigit",
+    "alnum", "alpha", "ascii", "control", "boolean", "dict", "digit",
+    "double", "entier", "false", "graph", "integer", "list", "lower",
+    "print", "punct", "space", "true", "upper", "wideinteger", "wordchar",
+    "xdigit",
 ];
 
 fn string_is_class_list() -> String {
@@ -116,7 +117,7 @@ fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
         // tclsh 8.6 的 `string is digit` = 手工滞后的 Nd 旧表（devanagari
         // ९ = 1 而 mathematical 𝟘 U+1D7D8 / Adlam = 0——probe6 钉形）；
         // 完整 Nd 保留给 \d/[[:digit:]] 的 regexp 面（re:digit 行）。
-        "digit" => char_class(unicode::is_digit_classic),
+        "digit" => char_class(unicode::is_digit),
         "graph" => char_class(unicode::is_graph),
         // tclsh 8.6 分类 = 类别表本身（Lu/Ll），不是 Rust 的
         // Other_Lowercase 扩集（modifier letter ˡ U+02E1 tclsh = 0，

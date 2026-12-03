@@ -226,6 +226,10 @@
   FAST_MAILBOX 偏移）；guest 直连臂读 mailbox → 非零则
   `call_indirect funs[mailbox]`。前置：wasm_abi 的 proc_exit_frame
   补 (procedure) 帧装饰（当前 no-op，接线前必须补齐 errorInfo 语义）。
+  **新发现阻塞（2026-12-03）**：PARAMS 切片按 fast_depth×128B 增长，
+  wasm-host 共享缓冲 128KB 在 depth≈480 处越界（interp 递归上限
+  1000）——需扩缓冲（192KB：depth≤990）+ 宿主侧深度上限协同
+  （两处 ABI 面改动），或 guest wrapper 加深度闸回落。
 - [ ] **侧模块共享线性内存零拷贝（大）**：spencermod 等侧模块改
   `--import-memory` + 五函数数值 C ABI（MODULARIZATION §3.1 模式），
   dynmod 分派走共享内存 (ptr,len) 直传免 JS 串中转；涉及侧模块
@@ -233,9 +237,11 @@
 - [ ] **stdlib 构建期 AOT（可选，低）**：towasm --unit module 产物
   include_bytes!（指纹绑定 + pinned 槽协议直接复用）；收益=省每次
   启动 ~1.5ms 运行期编译。
-- [ ] **wasm data 段盘点（低）**：twiggy data[0] 7.68%=236KB 成分
-  待查；ir.rs Display（L1/L2/L3/BodyKind）已 cfg 门控（本次落地，
-  仅 native 测试与 wasm 上恒死的 JIT_L3 诊断消费）。
+- [x] **wasm data 段盘点（2026-12-03 完成）**：剥注释实测已省
+  38KB（74KB→36KB，master build.rs 生效中），剩余 36KB 为不可约
+  代码文本；data[0] 其余为其他静态串（命令帮助/错误文本），无可
+  快速精简项。ir.rs Display（L1/L2/L3/BodyKind）cfg 门控已落地
+  （源头保证剔除，产物体积不变——wasm-opt 本就 DCE 未引用代码）。
 - [ ] **perf-lint AST 存量收编（低，report-mode）**：strict clippy
   rtcl-jit 已 0；vm 425 disallowed_types（Rc<ByteCode> 等核心共享
   模型）+ wasm 宏 2 例为可见存量；按 baseline 棘轮分批收编或

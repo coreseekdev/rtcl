@@ -67,7 +67,15 @@ fn strip_tcl_preserving_lines(src: &str) -> String {
 }
 
 fn main() {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "build script：cargo 注入的标准环境变量，编译期一次性读取"
+    )]
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR not set");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "build script：cargo 注入的标准环境变量，编译期一次性读取"
+    )]
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
 
     for name in EMBEDDED_TCL {

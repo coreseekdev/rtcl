@@ -291,7 +291,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 crate::error::ErrorCode::NotFound,
             ));
         }
-        Some(Rc::from(qualified))
+        Some(qualified)
     } else {
         None
     };
@@ -378,7 +378,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     level0.extend(args[2..].iter().cloned());
     interp.frame_level0_args = Some(level0);
 
-    let r = interp.call_proc(&proc_def, &call_args, "apply lambdaExpr", ns_override);
+    let r = interp.call_proc(&proc_def, &call_args, "apply lambdaExpr", ns_override.as_deref());
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             // F5: `(lambda term "{} {boomap}" line N)` — the lambda TERM's

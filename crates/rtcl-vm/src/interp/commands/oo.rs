@@ -85,7 +85,7 @@ pub(crate) enum MethodKind {
 #[derive(Debug, Clone)]
 pub(crate) struct ProcMemoEntry {
     vars: Option<Rc<Vec<String>>>,
-    method: Rc<str>,
+    method: u32,
     /// Assembled+compiled ProcDef — instance-namespace independent,
     /// shared by every instance of the owner (never written back: OO
     /// statics are always empty, so `call_proc`'s `Rc::make_mut`
@@ -102,8 +102,8 @@ pub(crate) struct ProcMemoEntry {
     /// promoted via `last_miss_ns`): a single-pass sweep over N objects
     /// uses `Direct` with zero cache allocations, while any hot repeated
     /// instance promotes into `hot_links` on its second call.
-    hot_links: Vec<(Rc<str>, Rc<Vec<crate::interp::PrelinkEntry>>)>,
-    last_miss_ns: Option<Rc<str>>,
+    hot_links: Vec<(u32, Rc<Vec<crate::interp::PrelinkEntry>>)>,
+    last_miss_ns: Option<u32>,
 }
 
 /// Hot-links entries kept per [`ProcMemoEntry`].
@@ -118,17 +118,18 @@ type ProcMemo = Vec<ProcMemoEntry>;
 const PROC_MEMO_MAX: usize = 4;
 
 /// The [`MethodDef::head_cache`] cell: (typed name's `Value`, method
-/// name's `Rc`, the two head Values [typed, method]).
-type HeadCache = (Value, Rc<str>, Value, Value);
+/// `NameId`, the two head Values [typed, method]).
+type HeadCache = (Value, u32, Value, Value);
 
 /// A method definition (own methods, forwards, constructors, destructors).
 #[derive(Debug, Clone)]
 pub(crate) struct MethodDef {
     /// Shared (immutable once defined): chain building / `chain.to_vec()`
     /// / constructor clones bump references instead of copying every
-    /// parameter name and the whole body string per method call.
+    /// parameter name per method call.
     pub params: Rc<[(String, Option<String>)]>,
-    pub body: Rc<str>,
+    /// Method body text interned in `OoState::interner` (`NameId`).
+    pub body: u32,
     pub exported: bool,
     pub kind: MethodKind,
     /// Compiled form of the assembled method [`ProcDef`], memoised (see
@@ -162,13 +163,13 @@ fn fresh_memo() -> Rc<RefCell<ProcMemo>> {
 
 /// Whose definition a chain entry comes from.  `variable` linking and
 /// `self class` follow this.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Owner {
     /// The object's own per-object table.
     Object,
-    /// A class in the resolution order (its `variable`s, not its
+    /// A class in the resolution order (`NameId`; its `variable`s, not its
     /// superclass's, are linked).
-    Class(String),
+    Class(u32),
 }
 
 /// D-43（errorInfo 族）：OO 方法/构造器/析构器帧的错误出口帧——
@@ -181,17 +182,21 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
         return None;
     }
     let a = interp.oo.active.last()?;
-    match &a.chain.get(a.index)?.owner {
-        Owner::Class(c) => Some(match a.method.as_ref() {
-            "destructor" => format!("class \"{}\" destructor", c),
-            "constructor" => format!("class \"{}\" constructor", c),
-            m => format!("class \"{}\" method \"{}\"", c, m),
-        }),
+    let method = interp.oo.name_of(a.method);
+    match a.chain.get(a.index)?.owner {
+        Owner::Class(cid) => {
+            let c = interp.oo.name_of(cid);
+            Some(match method {
+                "destructor" => format!("class \"{}\" destructor", c),
+                "constructor" => format!("class \"{}\" constructor", c),
+                m => format!("class \"{}\" method \"{}\"", c, m),
+            })
+        }
         Owner::Object => Some(format!(
             // 对象自有方法（oo::objdefine）：tclsh 出口帧用对象名——
             // `(object "::oo::Obj12" method "m" line N)`。
             "object \"{}\" method \"{}\"",
-            a.obj, a.method
+            interp.oo.name_of(a.obj), method
         )),
     }
 }
@@ -222,11 +227,11 @@ pub(crate) struct ChainEntry {
     pub vars: Option<Rc<Vec<String>>>,
 }
 
-/// 链解析 memo：类键 → (成员/父类键 → (stamp, 条目))。
-type ChainMemo = FxMapK<Rc<str>, (u64, Rc<Vec<ChainEntry>>)>;
+/// 链解析 memo：类/对象 NameId → (方法 NameId → (stamp, 条目))。
+type ChainMemo = FxMapK<u32, (u64, Rc<Vec<ChainEntry>>)>;
 
-/// 对象/类键解析 memo：ns 键 → (typed 名 → (stamp, 解析结果))。
-type KeyMemo = FxMapK<Rc<str>, (u64, Option<Rc<str>>)>;
+/// 对象/类键解析 memo：ns NameId → (typed NameId → (stamp, 驻留规范名))。
+type KeyMemo = FxMapK<u32, (u64, Option<&'static str>)>;
 
 /// Per-object override tables allocated lazily only when `oo::objdefine`
 /// customises an individual instance (99.9% of instances have `extra: None`).
@@ -373,7 +378,7 @@ impl NameInterner {
     }
 }
 
-/// 可驻留的键输入（调用点可继续传 `&str`/`String`/`Rc<str>`，无需改写）。
+/// 可驻留的键输入（调用点可继续传 `&str`/`String`，无需改写）。
 pub(crate) trait InternKey {
     fn intern_str(&self) -> &str;
 }
@@ -390,11 +395,6 @@ impl InternKey for &str {
 impl InternKey for String {
     fn intern_str(&self) -> &str {
         self.as_str()
-    }
-}
-impl InternKey for Rc<str> {
-    fn intern_str(&self) -> &str {
-        &**self
     }
 }
 
@@ -518,8 +518,8 @@ pub enum PropKind {
 pub struct PropertyDef {
     pub name: String,
     pub kind: PropKind,
-    pub getter: Option<Rc<str>>,
-    pub setter: Option<Rc<str>>,
+    pub getter: Option<u32>,
+    pub setter: Option<u32>,
 }
 
 /// A method execution in progress (`self`/`my`/`next` context).  The
@@ -528,12 +528,9 @@ pub struct PropertyDef {
 /// redefinitions (the old `to_vec` copy's semantics, without the copy).
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveMethod {
-    /// `Rc<str>`: the hot dispatcher shares the resolved key and the
-    /// chain-memo's method key instead of allocating two Strings per
-    /// method call (profile: ~1.5% malloc + ~1.5% free under
-    /// `invoke_method`/`exec_chain_entry`, plus their drops).
-    pub obj: Rc<str>,
-    pub method: Rc<str>,
+    /// 对象规范名与调用方法名的 `NameId`（u32，无 `Rc<str>` / 无引用计数）。
+    pub obj: u32,
+    pub method: u32,
     pub chain: Rc<Vec<ChainEntry>>,
     pub index: usize,
     /// `frames.len()` before the method's frame was pushed; the entry is
@@ -566,8 +563,8 @@ pub(crate) struct OoCallCache {
     pub stamp: u64,
     pub typed: Value,
     pub method: Value,
-    pub key: Rc<str>,
-    pub method_rc: Rc<str>,
+    pub key: u32,
+    pub method_id: u32,
     pub chain: Rc<Vec<ChainEntry>>,
 }
 
@@ -583,10 +580,10 @@ pub(crate) struct OoState {
     /// 声明进 private 名单。`private` 无参返回它（oracle
     /// IsPrivateDefine 布尔）。
     pub define_private: bool,
-    /// 打开 `oo::define`/`oo::objdefine` 时的调用方命名空间：
+    /// 打开 `oo::define`/`oo::objdefine` 时的调用方命名空间（`NameId`）：
     /// `definitionnamespace` 的 ns 参数以**调用方** ns 解析
     /// （GetNamespaceInOuterContext；`::oo::define` 语境自身的 ns 不对）。
-    pub define_caller_ns: Rc<str>,
+    pub define_caller_ns: Option<u32>,
     /// Objects and classes whose destruction is in progress. Destruction
     /// cascades (a class onto its instances) and runs destructors before
     /// the tables let go, so a destructor naming its own class re-entered
@@ -646,22 +643,22 @@ pub(crate) struct OoState {
     /// (wasm32 is a target).  The `Rc` chain is shared with the
     /// `ActiveMethod` snapshots, so `next` also stops paying a
     /// `to_vec` per invocation.
-    pub chain_memo: FxMapK<Rc<str>, ChainMemo>,
+    pub chain_memo: FxMapK<u32, ChainMemo>,
     /// The `include_private` half of [`Self::chain_memo`].
-    pub chain_memo_priv: FxMapK<Rc<str>, ChainMemo>,
-    /// Shared instance-chain memo keyed by **class key** for plain
+    pub chain_memo_priv: FxMapK<u32, ChainMemo>,
+    /// Shared instance-chain memo keyed by **class NameId** for plain
     /// instances (`obj.is_plain_dispatch()`, i.e. no per-object methods,
     /// mixins, or hidden list).  All instances of a class share one
     /// entry — eliminating per-instance `ChainMemo` HashMaps and
     /// `linearize` calls across N live instances.
-    pub class_chain_memo: FxMapK<Rc<str>, ChainMemo>,
+    pub class_chain_memo: FxMapK<u32, ChainMemo>,
     /// The `include_private` half of [`Self::class_chain_memo`].
-    pub class_chain_memo_priv: FxMapK<Rc<str>, ChainMemo>,
-    /// 类构造器链 memo：类键 → (stamp, 有构造器的链序类名单)。构造器
+    pub class_chain_memo_priv: FxMapK<u32, ChainMemo>,
+    /// 类构造器链 memo：类 NameId → (stamp, 有构造器的链序类名单)。构造器
     /// 存在性随 `mutation_ctr` 失效（set_method / define word 同点清
     /// ——见 `invalidate_class_shape_memo`）。None = 无构造器（常见
     /// 形状：`P new` 零 linearize/ctor_chain 重建）。
-    pub ctor_memo: FxMapK<Rc<str>, (u64, Option<Rc<Vec<ChainEntry>>>)>,
+    pub ctor_memo: FxMapK<u32, (u64, Option<Rc<Vec<ChainEntry>>>)>,
     /// True iff at least one live class has a non-empty `filters` list.
     /// Sound across inheritance and mixins: when false and the receiver
     /// has no object-level filters, `invoke_method` skips `linearize`.
@@ -681,8 +678,8 @@ pub(crate) struct OoState {
     /// delegate 不是可派发对象 ns，不影响 `my` 解析/对象归属。
     pub delegate_nss: std::collections::HashSet<u32>,
     /// Object namespaces whose virtual `my` command has been explicitly
-    /// materialised/renamed/deleted (empty in normal programs).
-    pub my_detached: FxMapK<Rc<str>, ()>,
+    /// materialised/renamed/deleted (empty in normal programs) — keyed by `NameId`.
+    pub my_detached: FxMapK<u32, ()>,
     /// The object dispatcher's cache entry — a single slot: its hot loops
     /// repeat one method, and a second probe costs a few instructions per
     /// call (measured).  See [`OoCallCache`].
@@ -693,10 +690,10 @@ pub(crate) struct OoState {
     /// Alternating fill cursor for [`Self::my_cache`].
     pub my_cache_next: u8,
     /// Typed-name → canonical object/class key memo (see
-    /// `resolve_object_key`): current namespace → typed name →
+    /// `resolve_object_key`): current namespace NameId → typed NameId →
     /// (stamp, resolution).  `RefCell` so `&Interp` read paths can fill
     /// it, the `proc_memo` precedent.
-    pub key_memo: RefCell<FxMapK<Rc<str>, KeyMemo>>,
+    pub key_memo: RefCell<FxMapK<u32, KeyMemo>>,
 }
 
 impl OoState {
@@ -729,14 +726,14 @@ impl OoState {
     /// active object namespace.  O(1) with zero extra memory for
     /// anonymous `[P new]` instances (where `key == ns`).
     #[inline]
-    pub(crate) fn ns_owner(&self, ns: &str) -> Option<Rc<str>> {
+    pub(crate) fn ns_owner(&self, ns: &str) -> Option<&'static str> {
         if let Some((k, o)) = self.objects.get_key_value(ns) {
             if self.name_of(o.ns) == ns {
-                return Some(Rc::from(k));
+                return Some(k);
             }
         }
         if let Some(id) = self.interner.borrow().lookup(ns) {
-            return self.ns_to_owner.get(&id).map(|&v| Rc::from(self.name_of(v)));
+            return self.ns_to_owner.get(&id).map(|&v| self.name_of(v));
         }
         None
     }
@@ -756,16 +753,23 @@ impl OoState {
     /// `rename`).
     #[inline]
     pub(crate) fn has_virtual_my(&self, ns: &str) -> bool {
-        self.is_object_ns(ns) && !self.my_detached.contains_key(ns)
+        self.is_object_ns(ns)
+            && self
+                .interner
+                .borrow()
+                .lookup(ns)
+                .map_or(true, |id| !self.my_detached.contains_key(&id))
     }
 
     /// If `qualified_cmd` is `<obj_ns>::my` for a live object whose `my`
     /// has not been detached, return its owner key.
     #[inline]
-    pub(crate) fn resolve_virtual_my_owner(&self, qualified_cmd: &str) -> Option<Rc<str>> {
+    pub(crate) fn resolve_virtual_my_owner(&self, qualified_cmd: &str) -> Option<&'static str> {
         let ns = qualified_cmd.strip_suffix("::my")?;
-        if self.my_detached.contains_key(ns) {
-            return None;
+        if let Some(id) = self.interner.borrow().lookup(ns) {
+            if self.my_detached.contains_key(&id) {
+                return None;
+            }
         }
         self.ns_owner(ns)
     }
@@ -804,7 +808,8 @@ pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
     if interp.commands.contains_key(&cand) || interp.procs.contains_key(&cand) {
         return;
     }
-    interp.oo.my_detached.insert(Rc::from(ns), ());
+    let ns_id = interp.oo.intern_name(ns);
+    interp.oo.my_detached.insert(ns_id, ());
     interp.commands.insert(cand.clone(), cmd_oo_my);
     interp.oo.my_commands.insert(cand, owner.to_string());
     interp.oo.has_renamed_my = true;
@@ -812,8 +817,15 @@ pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
 
 // ── init ───────────────────────────────────────────────────────────────
 
-fn builtin_method(name: &'static str) -> MethodDef {
-    MethodDef { params: Vec::new().into(), body: Rc::from(""), exported: true, kind: MethodKind::Builtin(name), proc_memo: fresh_memo(), head_cache: RefCell::new(None) }
+fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
+    MethodDef {
+        params: Vec::new().into(),
+        body: interp.oo.intern_name(""),
+        exported: true,
+        kind: MethodKind::Builtin(name),
+        proc_memo: fresh_memo(),
+        head_cache: RefCell::new(None),
+    }
 }
 
 /// The object dispatcher's canonical keys: object commands live in
@@ -918,12 +930,12 @@ pub(crate) fn init(interp: &mut Interp) {
         defns_instance: Some("::oo::objdefine".to_string()),
         ..Default::default()
     };
-    root.methods.push(("destroy".to_string(), builtin_method("destroy")));
+    root.methods.push(("destroy".to_string(), builtin_method(interp, "destroy")));
     // D-43⑤：oo::object 私有核心方法（tclsh must-be 清单含它们）。
     // D-43⑤：这四个是**私有**核心方法（tclsh：外部 o varname 报
     // unknown；must-be 清单仅在 my 私有调用路径列出）。
     for core in ["variable", "varname", "eval", "<cloned>"] {
-        let mut md = builtin_method(core);
+        let mut md = builtin_method(interp, core);
         md.exported = false;
         root.methods.push((core.to_string(), md));
     }
@@ -946,8 +958,8 @@ pub(crate) fn init(interp: &mut Interp) {
             defns_class: Some("::oo::define".to_string()),
             ..Default::default()
         };
-    metaclass.methods.push(("create".to_string(), builtin_method("create")));
-    metaclass.methods.push(("new".to_string(), builtin_method("new")));
+    metaclass.methods.push(("create".to_string(), builtin_method(interp, "create")));
+    metaclass.methods.push(("new".to_string(), builtin_method(interp, "new")));
     interp.oo.classes.insert("::oo::class".to_string(), metaclass);
     let cid = interp.oo.intern_name("::oo::class");
     interp.oo.creation_order.push(cid);
@@ -959,17 +971,18 @@ pub(crate) fn init(interp: &mut Interp) {
     // `-clear -append -set` iteration); its instances are the eleven slot
     // objects below (creation order = tclsh's `info class instances
     // oo::Slot`).
+    let slot_methods = vec![
+        ("-clear".to_string(), plain_method(interp)),
+        ("-set".to_string(), plain_method(interp)),
+        ("-append".to_string(), plain_method(interp)),
+    ];
     interp.oo.classes.insert(
         "::oo::Slot".to_string(),
         OoClass {
             ns: interp.oo.intern_name("::oo::Obj3"),
             epoch: 3,
             superclasses: vec!["::oo::object".to_string()],
-            methods: vec![
-                ("-clear".to_string(), plain_method("-clear")),
-                ("-set".to_string(), plain_method("-set")),
-                ("-append".to_string(), plain_method("-append")),
-            ],
+            methods: slot_methods,
             ..Default::default()
         },
     );
@@ -1001,16 +1014,12 @@ pub(crate) fn init(interp: &mut Interp) {
     // ::oo::configuresupport — 9.1 boot 即建的 ns（tclOO.c
     // InitFoundation），4 个 property slot 对象住在这里。
     interp.ensure_ns_path("::oo::configuresupport");
-    let slot_class: Rc<str> = Rc::from("::oo::Slot");
+    let slot_class_id = interp.oo.intern_name("::oo::Slot");
     for (i, (key, ns, word)) in slots.into_iter().enumerate() {
-        let key_rc: Rc<str> = Rc::from(key);
-        let ns_rc: Rc<str> = Rc::from(ns);
-        interp.oo.objects.insert(
-            Rc::clone(&key_rc),
-            OoObject::new(interp.oo.intern_name(ns_rc.as_ref()), i + 4, interp.oo.intern_name(slot_class.as_ref())),
-        );
-        { let nid = interp.oo.intern_name(ns_rc.as_ref()); let kid2 = interp.oo.intern_name(key_rc.as_ref()); interp.oo.ns_to_owner.insert(nid, kid2); }
-        let kid = interp.oo.intern_name(key_rc.as_ref());
+        let nid = interp.oo.intern_name(ns);
+        let kid = interp.oo.intern_name(key);
+        interp.oo.objects.insert(key, OoObject::new(nid, i + 4, slot_class_id));
+        interp.oo.ns_to_owner.insert(nid, kid);
         interp.oo.creation_order.push(kid);
         if !word.is_empty() {
             interp.oo.slot_words.insert(key.to_string(), word.to_string());
@@ -1090,19 +1099,18 @@ pub(crate) fn init(interp: &mut Interp) {
         ("::oo::configurable", "::oo::Obj19", 19, "::oo::class"),
     ];
     for (key, ns, epoch, superclass) in extra_classes {
-        let key_rc: Rc<str> = Rc::from(key);
-        let ns_rc: Rc<str> = Rc::from(ns);
+        let nid = interp.oo.intern_name(ns);
+        let kid = interp.oo.intern_name(key);
         interp.oo.classes.insert(
-            key.to_string(),
+            key,
             OoClass {
-                ns: interp.oo.intern_name(ns_rc.as_ref()),
+                ns: nid,
                 epoch,
                 superclasses: vec![superclass.to_string()],
                 ..Default::default()
             },
         );
-        { let nid = interp.oo.intern_name(ns_rc.as_ref()); let kid2 = interp.oo.intern_name(key_rc.as_ref()); interp.oo.ns_to_owner.insert(nid, kid2); }
-        let kid = interp.oo.intern_name(key_rc.as_ref());
+        interp.oo.ns_to_owner.insert(nid, kid);
         interp.oo.creation_order.push(kid);
         register_object_command(interp, key, cmd_oo_object);
     }
@@ -1127,13 +1135,14 @@ fn register_define_word(interp: &mut Interp, ns: &str, word: &str) {
 /// (the Slot object's own dispatch walks its class chain oo::class→
 /// oo::object, not its own method table — `::oo::Slot -clear` stays
 /// `unknown method "-clear": must be create, destroy or new`).
-fn plain_method(name: &'static str) -> MethodDef {
+fn plain_method(interp: &Interp) -> MethodDef {
     MethodDef {
         params: Vec::new().into(),
-        body: Rc::from(""),
+        body: interp.oo.intern_name(""),
         exported: true,
         kind: MethodKind::Tcl,
-        proc_memo: fresh_memo(), head_cache: RefCell::new(None),
+        proc_memo: fresh_memo(),
+        head_cache: RefCell::new(None),
     }
 }
 
@@ -1158,64 +1167,71 @@ fn object_key_candidates(interp: &Interp, typed: &str) -> Vec<String> {
 /// (`my` for its object, the object commands for their key), and that
 /// second resolution belongs to the first one's namespace.
 #[inline]
-fn lookup_ns(interp: &Interp) -> &Rc<str> {
+fn lookup_ns(interp: &Interp) -> &str {
     interp
         .cmd_lookup_in
-        .as_ref()
+        .as_deref()
         .unwrap_or(&interp.current_namespace)
 }
 
-/// Resolve an as-typed name to an object/class key.
-fn resolve_object_key(interp: &Interp, typed: &str) -> Option<Rc<str>> {
+/// Resolve an as-typed name to a canonical interned object/class key (`&'static str`).
+fn resolve_object_key(interp: &Interp, typed: &str) -> Option<&'static str> {
     // Fast path for already-canonical `::...` names (e.g. `::oo::ObjN`,
     // `::P`, `::ns::o`): one O(1) FxHash probe directly against the
-    // object/class tables, returning a cloned key `Rc<str>` with zero
+    // object/class tables, returning the interned `&'static str` with zero
     // allocations and without polluting `key_memo`.
     if typed.starts_with("::") && !typed.contains(":::") {
         if let Some((k, _)) = interp.oo.objects.get_key_value(typed) {
-            return Some(Rc::from(k));
+            return Some(k);
         }
         if let Some((k, _)) = interp.oo.classes.get_key_value(typed) {
-            return Some(Rc::from(k));
+            return Some(k);
         }
         return None;
     }
     // Unqualified name memo (only `Some` results cached so anonymous
     // `oo_new` creation never invalidates a cached `None`).
     {
-        let memo = interp.oo.key_memo.borrow();
-        if let Some(inner) = memo.get(lookup_ns(interp).as_ref()) {
-            if let Some((stamp, k)) = inner.get(typed) {
-                if *stamp == interp.oo.mutation_ctr {
-                    return k.clone();
+        let intern = interp.oo.interner.borrow();
+        if let (Some(ns_id), Some(typed_id)) = (
+            intern.lookup(lookup_ns(interp)),
+            intern.lookup(typed),
+        ) {
+            let memo = interp.oo.key_memo.borrow();
+            if let Some(inner) = memo.get(&ns_id) {
+                if let Some((stamp, k)) = inner.get(&typed_id) {
+                    if *stamp == interp.oo.mutation_ctr {
+                        return *k;
+                    }
                 }
             }
         }
     }
-    let resolved: Option<Rc<str>> = (|| {
+    let resolved: Option<&'static str> = (|| {
         for cand in object_key_candidates(interp, typed) {
             if let Some((k, _)) = interp.oo.objects.get_key_value(cand.as_str()) {
-                return Some(Rc::from(k));
+                return Some(k);
             }
-            if interp.oo.classes.contains_key(&cand) {
-                return Some(Rc::from(cand.as_str()));
+            if let Some((k, _)) = interp.oo.classes.get_key_value(cand.as_str()) {
+                return Some(k);
             }
         }
         None
     })();
     if resolved.is_some() {
+        let ns_id = interp.oo.intern_name(lookup_ns(interp));
+        let typed_id = interp.oo.intern_name(typed);
         let mut memo = interp.oo.key_memo.borrow_mut();
         const KEY_MEMO_NS_MAX: usize = 64;
         const KEY_MEMO_NAME_MAX: usize = 256;
-        let ns = lookup_ns(interp);
-        if memo.len() >= KEY_MEMO_NS_MAX && !memo.contains_key(ns.as_ref()) {
+        if memo.len() >= KEY_MEMO_NS_MAX && !memo.contains_key(&ns_id) {
             memo.clear();
         }
-        let inner = memo.entry(Rc::clone(ns)).or_default();
+        let inner = memo.entry(ns_id).or_default();
         if inner.len() >= KEY_MEMO_NAME_MAX {
             inner.clear();
         }
-        inner.insert(Rc::from(typed), (interp.oo.mutation_ctr, resolved.clone()));
+        inner.insert(typed_id, (interp.oo.mutation_ctr, resolved));
     }
     resolved
 }
@@ -1319,12 +1335,13 @@ fn push_class_entry(
         return;
     }
     if let Some((_, def)) = cls.methods.iter().find(|(n, _)| n == method) {
+        let cid = interp.oo.intern_name(class);
         if (def.exported || include_private)
-            && !out.iter().any(|e| e.owner == Owner::Class(class.to_string()))
+            && !out.iter().any(|e| e.owner == Owner::Class(cid))
         {
             out.push(ChainEntry {
                 vars: Some(Rc::clone(&cls.variables)),
-                owner: Owner::Class(class.to_string()),
+                owner: Owner::Class(cid),
                 def: def.clone(),
             });
             hidden.remove(method);
@@ -1421,7 +1438,7 @@ fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)> {
                     if !out.iter().any(|(n, _)| n == name) && !hidden.contains(name) {
                         out.push((name.clone(), ChainEntry {
                             vars: Some(Rc::clone(&cls.variables)),
-                            owner: Owner::Class($class.clone()),
+                            owner: Owner::Class(interp.oo.intern_name(&$class)),
                             def: def.clone(),
                         }));
                         hidden.remove(name);
@@ -1497,7 +1514,7 @@ fn owner_variables<'a>(
             Some(o) => o.variables_opt(),
             None => interp.oo.classes.get(key).map(|c| &c.obj_variables),
         },
-        Owner::Class(c) => interp.oo.classes.get(c).map(|cls| &cls.variables),
+        Owner::Class(cid) => interp.oo.classes.get(interp.oo.name_of(*cid)).map(|cls| &cls.variables),
     }
 }
 
@@ -1646,8 +1663,8 @@ macro_rules! does_not_refer {
 #[allow(clippy::too_many_arguments)]
 fn exec_chain_entry(
     interp: &mut Interp,
-    key: &Rc<str>,
-    method: &Rc<str>,
+    key_id: u32,
+    method_id: u32,
     index: usize,
     chain: &Rc<Vec<ChainEntry>>,
     call_args: &[Value],
@@ -1655,6 +1672,8 @@ fn exec_chain_entry(
     typed_val: &Value,
     fresh_chain: bool,
 ) -> Result<Value> {
+    let key: &'static str = interp.oo.name_of(key_id);
+    let method: &'static str = interp.oo.name_of(method_id);
     let entry = &chain[index];
     match entry.def.kind.clone() {
         MethodKind::Builtin(name) => match name {
@@ -1722,13 +1741,14 @@ fn exec_chain_entry(
             // The def namespace rides the same value the frame install
             // would use (the object's namespace) — computed before the
             // memo build so the prelink list can pre-resolve each name.
-            let ns = object_ns_of(interp, key);
+            let ns_id = object_ns_id_of(interp, key);
+            let ns = interp.oo.name_of(ns_id);
             let (proc_def, prelink) = {
                 // Hint only for chains straight from the stamp-checked
                 // memo; `next`/cold paths keep the live probe so a
                 // mid-body `variable` declaration is observed there.
                 let vars_hint = if fresh_chain { entry.vars.as_ref() } else { None };
-                memoised_proc_def(interp, &entry.owner, key, &entry.def, method, &ns, vars_hint)
+                memoised_proc_def(interp, &entry.owner, key, &entry.def, method_id, ns_id, vars_hint)
             };
             if let Some(pl) = prelink {
                 interp.frame_prelink = Some(pl);
@@ -1751,7 +1771,7 @@ fn exec_chain_entry(
                     // under a new name, and the old head would replay the
                     // stale name in `info level 0`.
                     Some((t, m, h0, h1))
-                        if t.same_allocation(typed_val) && Rc::ptr_eq(m, method) =>
+                        if t.same_allocation(typed_val) && *m == method_id =>
                     {
                         args.push(h0.clone());
                         args.push(h1.clone());
@@ -1761,15 +1781,15 @@ fn exec_chain_entry(
                         let h1 = Value::from_str(method);
                         args.push(h0.clone());
                         args.push(h1.clone());
-                        *hc = Some((typed_val.clone(), Rc::clone(method), h0, h1));
+                        *hc = Some((typed_val.clone(), method_id, h0, h1));
                     }
                 }
             }
             args.extend_from_slice(call_args);
 
             interp.oo.active.push(ActiveMethod {
-                obj: Rc::clone(key),
-                method: Rc::clone(method),
+                obj: key_id,
+                method: method_id,
                 chain: Rc::clone(chain),
                 index,
                 frame_depth: interp.frames.len(),
@@ -1825,13 +1845,15 @@ fn memoised_proc_def(
     owner: &Owner,
     key: &str,
     def: &MethodDef,
-    method: &str,
-    ns: &Rc<str>,
+    method_id: u32,
+    ns_id: u32,
     vars_hint: Option<&Rc<Vec<String>>>,
 ) -> (
     Rc<ProcDef>,
     Option<crate::interp::FramePrelink>,
 ) {
+    let method: &'static str = interp.oo.name_of(method_id);
+    let ns: &'static str = interp.oo.name_of(ns_id);
     // The owner's live `variable` list, by identity: the memo keys on the
     // `Rc`'s pointer (a declaration replaces the vector wholesale), so the
     // per-call check is one pointer compare — no table-content walk.
@@ -1839,10 +1861,10 @@ fn memoised_proc_def(
         Some(v) => Some(Rc::clone(v)),
         None => owner_variables(interp, owner, key).cloned(),
     };
-    // Memo identity: (invoked method name, owner-vars Rc identity) —
+    // Memo identity: (invoked method NameId, owner-vars Rc identity) —
     // namespace-independent (see [`ProcMemoEntry`]).
     let same_identity = |e: &ProcMemoEntry| {
-        e.method.as_ref() == method
+        e.method == method_id
             && match (&e.vars, &vars) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -1859,29 +1881,22 @@ fn memoised_proc_def(
             if e.var_specs.is_empty() {
                 return (Rc::clone(&e.def), None);
             }
-            if let Some((_, l)) = e
-                .hot_links
-                .iter()
-                .find(|(k, _)| Rc::ptr_eq(k, ns) || k.as_ref() == ns.as_ref())
-            {
+            if let Some((_, l)) = e.hot_links.iter().find(|(k, _)| *k == ns_id) {
                 return (
                     Rc::clone(&e.def),
                     Some(crate::interp::FramePrelink::Cached(Rc::clone(l))),
                 );
             }
-            let second_hit = e
-                .last_miss_ns
-                .as_ref()
-                .is_some_and(|prev| Rc::ptr_eq(prev, ns) || prev.as_ref() == ns.as_ref());
+            let second_hit = e.last_miss_ns == Some(ns_id);
             if second_hit {
                 e.last_miss_ns = None;
                 Some((Rc::clone(&e.def), Rc::clone(&e.var_specs)))
             } else {
-                e.last_miss_ns = Some(Rc::clone(ns));
+                e.last_miss_ns = Some(ns_id);
                 return (
                     Rc::clone(&e.def),
                     Some(crate::interp::FramePrelink::Direct {
-                        ns: Rc::clone(ns),
+                        ns,
                         specs: Rc::clone(&e.var_specs),
                     }),
                 );
@@ -1895,11 +1910,12 @@ fn memoised_proc_def(
         None => {
             let empty: Vec<String> = Vec::new();
             let vars_slice: &[String] = vars.as_deref().unwrap_or(&empty);
-            let mut pd = method_proc_def(&def.body, &def.params, method);
+            let body = interp.oo.name_of(def.body);
+            let mut pd = method_proc_def(body, &def.params, method);
             let shadows = interp.shadowed_tier1_folds();
             let compiled = super::super::vm_exec::compile_proc_body(
                 &pd.params,
-                &def.body,
+                body,
                 interp.tier1_epoch,
                 &shadows,
                 !interp.exec_traces.is_empty(),
@@ -1935,21 +1951,18 @@ fn memoised_proc_def(
             let empty_specs = specs.is_empty();
             memo.push(ProcMemoEntry {
                 vars: vars.clone(),
-                method: Rc::from(method),
+                method: method_id,
                 def: Rc::clone(&proc_def),
                 var_specs: Rc::clone(&specs),
                 hot_links: Vec::new(),
-                last_miss_ns: if empty_specs { None } else { Some(Rc::clone(ns)) },
+                last_miss_ns: if empty_specs { None } else { Some(ns_id) },
             });
             if empty_specs {
                 return (proc_def, None);
             }
             return (
                 proc_def,
-                Some(crate::interp::FramePrelink::Direct {
-                    ns: Rc::clone(ns),
-                    specs,
-                }),
+                Some(crate::interp::FramePrelink::Direct { ns, specs }),
             );
         }
     };
@@ -1973,38 +1986,44 @@ fn memoised_proc_def(
     {
         let mut memo = def.proc_memo.borrow_mut();
         if let Some(e) = memo.iter_mut().find(|e| same_identity(e)) {
-            if let Some(pos) = e
-                .hot_links
-                .iter()
-                .position(|(k, _)| k.as_ref() == ns.as_ref())
-            {
+            if let Some(pos) = e.hot_links.iter().position(|(k, _)| *k == ns_id) {
                 e.hot_links.remove(pos);
             }
             if e.hot_links.len() >= PROC_HOT_LINKS_MAX {
                 e.hot_links.remove(0);
             }
-            e.hot_links.push((Rc::clone(ns), Rc::clone(&links)));
+            e.hot_links.push((ns_id, Rc::clone(&links)));
         }
     }
     (proc_def, Some(crate::interp::FramePrelink::Cached(links)))
 }
 
-fn object_ns_of(interp: &Interp, key: &str) -> Rc<str> {
+fn object_ns_id_of(interp: &Interp, key: &str) -> u32 {
     if let Some(o) = interp.oo.objects.get(key) {
-        return Rc::from(interp.oo.name_of(o.ns));
+        return o.ns;
     }
     if let Some(c) = interp.oo.classes.get(key) {
-        return Rc::from(interp.oo.name_of(c.ns));
+        return c.ns;
     }
-    Rc::from("::")
+    interp.oo.intern_name("::")
+}
+
+fn object_ns_of(interp: &Interp, key: &str) -> &'static str {
+    if let Some(o) = interp.oo.objects.get(key) {
+        return interp.oo.name_of(o.ns);
+    }
+    if let Some(c) = interp.oo.classes.get(key) {
+        return interp.oo.name_of(c.ns);
+    }
+    "::"
 }
 
 /// Is the entry still the resolution this invocation would recompute?
 fn cache_entry_live(interp: &Interp, c: &OoCallCache, typed_val: &Value, method_val: &Value) -> bool {
     c.stamp == interp.oo.mutation_ctr
-        && c.ns == interp.oo.intern_name(lookup_ns(interp).as_ref())
         && c.typed.same_allocation(typed_val)
         && c.method.same_allocation(method_val)
+        && interp.oo.interner.borrow().lookup(lookup_ns(interp)) == Some(c.ns)
 }
 
 /// Two-entry probe for the `my` dispatcher's set.
@@ -2028,17 +2047,17 @@ fn cache_entry(
     interp: &Interp,
     typed_val: &Value,
     method_val: &Value,
-    key: &Rc<str>,
-    method_rc: &Rc<str>,
+    key_id: u32,
+    method_id: u32,
     chain: &Rc<Vec<ChainEntry>>,
 ) -> OoCallCache {
     OoCallCache {
-        ns: interp.oo.intern_name(lookup_ns(interp).as_ref()),
+        ns: interp.oo.intern_name(lookup_ns(interp)),
         stamp: interp.oo.mutation_ctr,
         typed: typed_val.clone(),
         method: method_val.clone(),
-        key: Rc::clone(key),
-        method_rc: Rc::clone(method_rc),
+        key: key_id,
+        method_id,
         chain: Rc::clone(chain),
     }
 }
@@ -2053,7 +2072,7 @@ fn cache_entry(
 #[allow(clippy::too_many_arguments)]
 fn invoke_method(
     interp: &mut Interp,
-    key: &Rc<str>,
+    key: &str,
     method: &str,
     method_val: &Value,
     call_args: &[Value],
@@ -2066,7 +2085,7 @@ fn invoke_method(
     // hidden 方法调用仍**先进 filter**（filter 链可含对象级 hidden 的
     // 方法——filter 名在私有视图解析），filter 用尽才落 unknown 错误，
     // 故此处不再提前返回，交给链空兜底。
-    let (chain0, method_rc) = chain_for(interp, key, method, include_private);
+    let (chain0, method_id) = chain_for(interp, key, method, include_private);
     // D-41②：filter 前置进链——对象 filters 最先、类链 filter 按
     // linearize 序（最具体先），每个 filter 名在对象全链上解析取其
     // 最具体实现。filter 体内 `next` 顺着 (filter…→真实方法) 走，
@@ -2082,18 +2101,18 @@ fn invoke_method(
         let any_obj_filters = interp
             .oo
             .objects
-            .get(key.as_ref())
+            .get(key)
             .is_some_and(|o| !o.filters().is_empty());
         let mut flist: Vec<String> = Vec::new();
         if any_obj_filters || interp.oo.has_any_class_filter {
-            if let Some(o) = interp.oo.objects.get(key.as_ref()) {
+            if let Some(o) = interp.oo.objects.get(key) {
                 flist.extend(o.filters().iter().cloned());
             }
             if interp.oo.has_any_class_filter {
                 let chain_root = interp
                     .oo
                     .objects
-                    .get(key.as_ref())
+                    .get(key)
                     .map(|o| interp.oo.name_of(o.class).to_string())
                     .unwrap_or_else(|| key.to_string());
                 for c in linearize(interp, &chain_root) {
@@ -2134,14 +2153,15 @@ fn invoke_method(
         // D-41①：未命中转调类的 `unknown` 方法（tclsh 语义——unknown
         // 收到 {原方法名 实参...}）；unknown 自身未命中才报
         // unknown-method 错误（此处不再二次转调，防递归）。
-        let (uchain, umethod) = chain_for(interp, key, "unknown", include_private);
+        let (uchain, umethod_id) = chain_for(interp, key, "unknown", include_private);
         if !uchain.is_empty() {
+            let key_id = interp.oo.intern_name(key);
             let mut uargs: Vec<Value> = vec![Value::from_str(method)];
             uargs.extend_from_slice(call_args);
             return exec_chain_entry(
                 interp,
-                key,
-                &umethod,
+                key_id,
+                umethod_id,
                 0,
                 &uchain,
                 &uargs,
@@ -2152,85 +2172,81 @@ fn invoke_method(
         }
         return Err(unknown_method_error(interp, key, typed, method, include_private));
     }
+    let key_id = interp.oo.intern_name(key);
     if include_private {
         let idx = (interp.oo.my_cache_next & 1) as usize;
         interp.oo.my_cache_next = (idx as u8 + 1) & 1;
-        let entry = cache_entry(interp, typed_val, method_val, key, &method_rc, &chain);
+        let entry = cache_entry(interp, typed_val, method_val, key_id, method_id, &chain);
         interp.oo.my_cache[idx] = Some(entry);
     } else {
-        let entry = cache_entry(interp, typed_val, method_val, key, &method_rc, &chain);
+        let entry = cache_entry(interp, typed_val, method_val, key_id, method_id, &chain);
         interp.oo.obj_cache = Some(entry);
     }
-    exec_chain_entry(interp, key, &method_rc, 0, &chain, call_args, typed, typed_val, true)
+    exec_chain_entry(interp, key_id, method_id, 0, &chain, call_args, typed, typed_val, true)
 }
 
 /// The memoised [`build_chain`] for this invocation context.  Nested maps
-/// probed by `&str`: a hit allocates nothing (the flat `(String, String)`
-/// key allocated two Strings per probe — see [`OoState::chain_memo`]).
+/// keyed by `NameId`(u32): a hit allocates nothing and holds no `Rc<str>`.
 fn chain_for(
     interp: &mut Interp,
     key: &str,
     method: &str,
     include_private: bool,
-) -> (Rc<Vec<ChainEntry>>, Rc<str>) {
+) -> (Rc<Vec<ChainEntry>>, u32) {
     // Plain instances (no per-object methods, mixins, or hidden list)
     // share their class's instance-chain memo so N instances of class P
     // occupy one entry instead of N HashMaps + N linearize calls.
-    let plain_class: Option<Rc<str>> = interp
+    let plain_class: Option<u32> = interp
         .oo
         .objects
         .get(key)
         .filter(|o| o.is_plain_dispatch())
-        .map(|o| Rc::from(interp.oo.name_of(o.class)));
-    let memo_key: &str = plain_class.as_deref().unwrap_or(key);
+        .map(|o| o.class);
     {
-        let memo = match (&plain_class, include_private) {
-            (Some(_), true) => &interp.oo.class_chain_memo_priv,
-            (Some(_), false) => &interp.oo.class_chain_memo,
-            (None, true) => &interp.oo.chain_memo_priv,
-            (None, false) => &interp.oo.chain_memo,
-        };
-        // Hit: hand back the memo's own method-name Rc — the dispatcher's
-        // ActiveMethod shares it, so a hit allocates nothing.
-        if let Some((k, (_, chain))) = memo
-            .get(memo_key)
-            .and_then(|inner| inner.get_key_value(method))
-            .filter(|(_, (s, _))| *s == interp.oo.mutation_ctr)
-        {
-            return (Rc::clone(chain), Rc::clone(k));
+        let intern = interp.oo.interner.borrow();
+        let outer_opt = plain_class.or_else(|| intern.lookup(key));
+        let method_opt = intern.lookup(method);
+        if let (Some(outer_id), Some(method_id)) = (outer_opt, method_opt) {
+            let memo = match (plain_class.is_some(), include_private) {
+                (true, true) => &interp.oo.class_chain_memo_priv,
+                (true, false) => &interp.oo.class_chain_memo,
+                (false, true) => &interp.oo.chain_memo_priv,
+                (false, false) => &interp.oo.chain_memo,
+            };
+            if let Some((_, chain)) = memo
+                .get(&outer_id)
+                .and_then(|inner| inner.get(&method_id))
+                .filter(|(s, _)| *s == interp.oo.mutation_ctr)
+            {
+                return (Rc::clone(chain), method_id);
+            }
         }
     }
     let chain = Rc::new(build_chain(interp, key, method, include_private));
-    let method_rc: Rc<str> = Rc::from(method);
+    let outer_id = plain_class.unwrap_or_else(|| interp.oo.intern_name(key));
+    let method_id = interp.oo.intern_name(method);
     const CHAIN_MEMO_MAX: usize = 512;
     {
-        let memo = match (&plain_class, include_private) {
-            (Some(_), true) => &mut interp.oo.class_chain_memo_priv,
-            (Some(_), false) => &mut interp.oo.class_chain_memo,
-            (None, true) => &mut interp.oo.chain_memo_priv,
-            (None, false) => &mut interp.oo.chain_memo,
+        let memo = match (plain_class.is_some(), include_private) {
+            (true, true) => &mut interp.oo.class_chain_memo_priv,
+            (true, false) => &mut interp.oo.class_chain_memo,
+            (false, true) => &mut interp.oo.chain_memo_priv,
+            (false, false) => &mut interp.oo.chain_memo,
         };
         if memo.len() >= CHAIN_MEMO_MAX {
             memo.clear();
         }
         const CHAIN_MEMO_INNER_MAX: usize = 64;
-        let outer_key = match plain_class {
-            Some(c) => c,
-            None => Rc::from(key),
-        };
-        let inner = memo.entry(outer_key).or_insert_with(FxMapK::default);
+        let inner = memo.entry(outer_id).or_insert_with(FxMapK::default);
         if inner.len() >= CHAIN_MEMO_INNER_MAX {
             // A long-lived object can be called with unbounded distinct
             // method names (unknown-method probes memoise empty chains);
             // bound the per-object map as well as the outer one.
             inner.clear();
         }
-        inner.insert(
-            Rc::clone(&method_rc),
-            (interp.oo.mutation_ctr, Rc::clone(&chain)),
-        );
+        inner.insert(method_id, (interp.oo.mutation_ctr, Rc::clone(&chain)));
     }
-    (chain, method_rc)
+    (chain, method_id)
 }
 
 // ── the object dispatcher ──────────────────────────────────────────────
@@ -2250,15 +2266,11 @@ extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -> Result<Va
     if args.len() >= 2 {
         if let Some(c) = interp.oo.obj_cache.as_ref() {
             if cache_entry_live(interp, c, &args[0], &args[1]) {
-                let (key, method_rc, chain) = (
-                    Rc::clone(&c.key),
-                    Rc::clone(&c.method_rc),
-                    Rc::clone(&c.chain),
-                );
+                let (key_id, method_id, chain) = (c.key, c.method_id, Rc::clone(&c.chain));
                 let r = exec_chain_entry(
                     interp,
-                    &key,
-                    &method_rc,
+                    key_id,
+                    method_id,
                     0,
                     &chain,
                     &args[2..],
@@ -2283,7 +2295,7 @@ extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -> Result<Va
         ));
     }
     let method = args[1].as_str();
-    invoke_method(interp, &key, method, &args[1], &args[2..], typed, &args[0], false)
+    invoke_method(interp, key, method, &args[1], &args[2..], typed, &args[0], false)
 }
 
 // ── my / self / next ───────────────────────────────────────────────────
@@ -2320,8 +2332,9 @@ fn eval_property_script(interp: &mut Interp, script: &str, args: &[Value]) -> Re
 
 fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Result<Value> {
     let ns = object_ns_of(interp, obj_key);
-    if let Some(getter) = &p.getter {
-        let prev = core::mem::replace(&mut interp.current_namespace, ns);
+    if let Some(getter_id) = p.getter {
+        let getter = interp.oo.name_of(getter_id);
+        let prev = core::mem::replace(&mut interp.current_namespace, Rc::from(ns));
         let r = eval_property_script(interp, getter, &[]);
         interp.current_namespace = prev;
         return r;
@@ -2335,8 +2348,9 @@ fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Result<Value>
 
 fn cfg_set(interp: &mut Interp, obj_key: &str, p: &PropertyDef, value: Value) -> Result<Value> {
     let ns = object_ns_of(interp, obj_key);
-    if let Some(setter) = &p.setter {
-        let prev = core::mem::replace(&mut interp.current_namespace, ns);
+    if let Some(setter_id) = p.setter {
+        let setter = interp.oo.name_of(setter_id);
+        let prev = core::mem::replace(&mut interp.current_namespace, Rc::from(ns));
         let r = eval_property_script(interp, setter, &[value]);
         interp.current_namespace = prev;
         return r;
@@ -2430,17 +2444,22 @@ fn cmd_configure(
 /// link names to the namespace of the class that defined the running
 /// method (all instances share it).  Object-defined methods link to the
 /// object namespace, matching the doc's namespace-upvar equivalence.
-extern "Rust" fn cmd_oo_classvariable(interp: &mut Interp, args: &[Value]) -> Result<Value> {    let (owner, obj_key) = match interp.oo.active.last() {
+extern "Rust" fn cmd_oo_classvariable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let (owner, obj_id) = match interp.oo.active.last() {
         Some(a) => (
-            a.chain.get(a.index).map(|e| e.owner.clone()),
-            Some(Rc::clone(&a.obj)),
+            a.chain.get(a.index).map(|e| e.owner),
+            Some(a.obj),
         ),
         None => (None, None),
     };
     let ns = match owner {
-        Some(Owner::Class(c)) => interp.oo.classes.get(&c).map(|x| Rc::from(interp.oo.name_of(x.ns))),
-        Some(Owner::Object) => obj_key
-            .and_then(|k| interp.oo.objects.get(k.as_ref()).map(|x| Rc::from(interp.oo.name_of(x.ns)))),
+        Some(Owner::Class(cid)) => interp
+            .oo
+            .classes
+            .get(interp.oo.name_of(cid))
+            .map(|x| Rc::from(interp.oo.name_of(x.ns))),
+        Some(Owner::Object) => obj_id
+            .and_then(|id| interp.oo.objects.get(interp.oo.name_of(id)).map(|x| Rc::from(interp.oo.name_of(x.ns)))),
         None => None,
     };
     let ns = ns.ok_or_else(|| Error::Msg("classvariable: no active method".to_string()))?;
@@ -2458,18 +2477,14 @@ extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Result<Value>
     // `my_commands` probe) and the chain.
     if args.len() >= 2 {
         if let Some(i) = my_cache_hit(interp, &args[0], &args[1]) {
-            let (key, method_rc, chain) = {
+            let (key_id, method_id, chain) = {
                 let c = interp.oo.my_cache[i].as_ref().unwrap();
-                (
-                    Rc::clone(&c.key),
-                    Rc::clone(&c.method_rc),
-                    Rc::clone(&c.chain),
-                )
+                (c.key, c.method_id, Rc::clone(&c.chain))
             };
             return exec_chain_entry(
                 interp,
-                &key,
-                &method_rc,
+                key_id,
+                method_id,
                 0,
                 &chain,
                 &args[2..],
@@ -2489,12 +2504,15 @@ extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Result<Value>
     // qualified use, and with it `tailcall my …`, whose command runs once
     // the method's frame is gone but is looked up in the frame's namespace.
     let cmd_key = qualify(lookup_ns(interp), typed);
-    let key: Rc<str> = if let Some(k) = interp.oo.my_commands.get(&cmd_key) {
-        Rc::from(k.as_str())
+    let owned_key: String;
+    let key: &str = if let Some(k) = interp.oo.my_commands.get(&cmd_key) {
+        owned_key = k.clone();
+        &owned_key
     } else if let Some(k) = interp.oo.resolve_virtual_my_owner(&cmd_key) {
         k
     } else if let Some(k) = interp.oo.my_commands.get(typed) {
-        Rc::from(k.as_str())
+        owned_key = k.clone();
+        &owned_key
     } else {
         return Err(Error::invalid_command(typed));
     };
@@ -2502,7 +2520,7 @@ extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Result<Value>
         return Err(Error::wrong_args_with_usage("my", 2, args.len(), "method ?arg ...?"));
     }
     let method = args[1].as_str();
-    invoke_method(interp, &key, method, &args[1], &args[2..], typed, &args[0], true)
+    invoke_method(interp, key, method, &args[1], &args[2..], typed, &args[0], true)
 }
 
 const SELF_SUBCMDS: &[&str] = &[
@@ -2522,15 +2540,15 @@ fn resolve_sub<'a>(word: &str, list: &[&'a str]) -> Option<&'a str> {
     None
 }
 
-fn chain_desc(entry: &ChainEntry, method: &str) -> Value {
-    let owner = match &entry.owner {
-        Owner::Object => String::new(),
-        Owner::Class(c) => c.clone(),
+fn chain_desc(interp: &Interp, entry: &ChainEntry, method: &str) -> Value {
+    let owner = match entry.owner {
+        Owner::Object => "",
+        Owner::Class(cid) => interp.oo.name_of(cid),
     };
     Value::from_list(&[
         Value::from_str("method"),
         Value::from_str(method),
-        Value::from_str(&owner),
+        Value::from_str(owner),
         Value::from_str("method"),
     ])
 }
@@ -2540,7 +2558,7 @@ extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> Result<Valu
         // `self` with no arguments is the object's fully-qualified name —
         // the same value `self object` yields (tclsh 8.6.17).
         return match top_active(interp) {
-            Some(a) => Ok(Value::from_str(&a.obj)),
+            Some(a) => Ok(Value::from_str(interp.oo.name_of(a.obj))),
             None => Err(context_required(interp, "self")),
         };
     }
@@ -2570,18 +2588,20 @@ extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> Result<Valu
         Some(a) => a,
         None => return Err(context_required(interp, "self")),
     };
+    let obj_name = interp.oo.name_of(act.obj);
+    let method_name = interp.oo.name_of(act.method);
     match sub {
-        "object" => Ok(Value::from_str(&act.obj)),
-        "class" => Ok(Value::from_str(&object_class_of(interp, &act.obj))),
-        "namespace" => Ok(Value::from_str(&object_ns_of(interp, &act.obj))),
-        "method" => Ok(Value::from_str(&act.method)),
+        "object" => Ok(Value::from_str(obj_name)),
+        "class" => Ok(Value::from_str(&object_class_of(interp, obj_name))),
+        "namespace" => Ok(Value::from_str(object_ns_of(interp, obj_name))),
+        "method" => Ok(Value::from_str(method_name)),
         "call" => {
             // tclsh 形状（D-43⑥ 深链实测）：{全链描述符列表 当前索引}
             // ——描述符覆盖整条调用链（B 的链含 A 的条目）。
             let descs: Vec<Value> = act
                 .chain
                 .iter()
-                .map(|e| chain_desc(e, act.method.as_ref()))
+                .map(|e| chain_desc(interp, e, method_name))
                 .collect();
             Ok(Value::from_list(&[
                 Value::from_list(&descs),
@@ -2593,12 +2613,12 @@ extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> Result<Valu
             // 平铺两元素（Cc→B→A 链上只报 ::B m，不含更远）。
             let mut items: Vec<Value> = Vec::new();
             if let Some(e) = act.chain.get(act.index + 1) {
-                let owner = match &e.owner {
-                    Owner::Object => String::new(),
-                    Owner::Class(c) => c.clone(),
+                let owner = match e.owner {
+                    Owner::Object => "",
+                    Owner::Class(cid) => interp.oo.name_of(cid),
                 };
-                items.push(Value::from_str(&owner));
-                items.push(Value::from_str(act.method.as_ref()));
+                items.push(Value::from_str(owner));
+                items.push(Value::from_str(method_name));
             }
             Ok(Value::from_list(&items))
         }
@@ -2629,7 +2649,7 @@ extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> Result<Valu
         // D-3：next 自身的分派失败 → INNER 记为 tclooNext（tclsh 实测）。
         set_tcloo_next_inner(interp);
         return Err(Error::Msg(
-            match act.method.as_ref() {
+            match interp.oo.name_of(act.method) {
                 "destructor" => "no next destructor implementation",
                 "constructor" => "no next constructor implementation",
                 _ => "no next method implementation",
@@ -2656,8 +2676,8 @@ extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> Result<Valu
     let typed = "next";
     let r = exec_chain_entry(
         interp,
-        &act.obj,
-        &act.method,
+        act.obj,
+        act.method,
         next_index,
         &act.chain,
         &call_args,
@@ -2705,20 +2725,18 @@ extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -> Result<Va
     let target = resolve_object_key(interp, typed)
         .ok_or_else(|| does_not_refer!(interp, true, typed))?;
     // 从当前实现的下一站起，找 owner == 目标类的首个链条目。
+    let target_id = interp.oo.intern_name(target);
     let start = act.index + 1;
     let hit = act.chain[start..]
         .iter()
-        .position(|e| match &e.owner {
-            Owner::Class(c) => c.as_str() == target.as_ref(),
-            Owner::Object => false,
-        })
+        .position(|e| e.owner == Owner::Class(target_id))
         .map(|p| start + p);
     let next_index = match hit {
         Some(i) => i,
         None => {
             set_tcloo_next_inner(interp);
             return Err(Error::Msg(
-                match act.method.as_ref() {
+                match interp.oo.name_of(act.method) {
                     "destructor" => "no next destructor implementation",
                     "constructor" => "no next constructor implementation",
                     _ => "no next method implementation",
@@ -2739,8 +2757,8 @@ extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -> Result<Va
     let typed_word = "next";
     let r = exec_chain_entry(
         interp,
-        &act.obj,
-        &act.method,
+        act.obj,
+        act.method,
         next_index,
         &act.chain,
         &call_args,
@@ -2774,7 +2792,7 @@ fn set_tcloo_next_inner(interp: &mut Interp) {
 
 // ── create / new / destroy builtins ────────────────────────────────────
 
-fn next_ns_rc(interp: &mut Interp) -> Rc<str> {
+fn next_ns(interp: &mut Interp) -> (u32, &'static str) {
     interp.oo.next_obj_id += 1;
     let id = interp.oo.next_obj_id;
     let mut buf = [0u8; 40];
@@ -2795,7 +2813,8 @@ fn next_ns_rc(interp: &mut Interp) -> Rc<str> {
         buf[9 + i] = digits[dlen - 1 - i];
     }
     let s = core::str::from_utf8(&buf[..9 + dlen]).unwrap();
-    Rc::from(s)
+    let nid = interp.oo.intern_name(s);
+    (nid, interp.oo.name_of(nid))
 }
 
 /// Remove everything a create/new (or destroy) attached for `key`.
@@ -2815,9 +2834,9 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
         interp.oo.chain_memo_priv.clear();
         interp.oo.class_chain_memo.clear();
         interp.oo.class_chain_memo_priv.clear();
-    } else {
-        interp.oo.chain_memo.remove(key);
-        interp.oo.chain_memo_priv.remove(key);
+    } else if let Some(kid) = interp.oo.interner.borrow().lookup(key) {
+        interp.oo.chain_memo.remove(&kid);
+        interp.oo.chain_memo_priv.remove(&kid);
     }
     interp.oo.key_memo.borrow_mut().clear();
     interp.commands.remove(key);
@@ -2825,8 +2844,10 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
         let bare = key.trim_start_matches(':');
         interp.commands.remove(bare);
     }
-    { let nid = interp.oo.interner.borrow().lookup(ns); if let Some(nid) = nid { interp.oo.ns_to_owner.remove(&nid); } }
-    interp.oo.my_detached.remove(ns);
+    if let Some(nid) = interp.oo.interner.borrow().lookup(ns) {
+        interp.oo.ns_to_owner.remove(&nid);
+        interp.oo.my_detached.remove(&nid);
+    }
     // Sweep any materialised/renamed `my` commands owned by `key`
     // (oo-1.20).  In the common case where `my` was never renamed,
     // `my_commands` is empty and this does zero work.
@@ -2935,8 +2956,8 @@ fn ensure_parent_namespaces(interp: &mut Interp, full: &str) {
     }
 }
 
-fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &str) -> Result<Value> {
-    let class_str: &str = class_key.as_ref();
+fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], typed: &str) -> Result<Value> {
+    let class_str: &str = class_key;
     // D-41④：元类判定 = 类链含 ::oo::class（用户元类 K{superclass
     // oo::class} 的 create 定义脚本照常求值；::oo::class 自身线性化
     // 含自身，天然为真）。
@@ -2970,9 +2991,8 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
             name_typed
         )));
     }
-    let ns = next_ns_rc(interp);
+    let (ns_id, ns) = next_ns(interp);
     let epoch = interp.oo.next_obj_id;
-    let canonical_rc: Rc<str> = Rc::from(canonical.as_str());
     if is_meta {
         // Tcl 9.1 gives every class a hidden `::delegate` object (visible as
         // `info class instances oo::class`), which burns one anonymous
@@ -2985,12 +3005,12 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
         let configurable = class_str == "::oo::configurable";
         let mut methods = Vec::new();
         if configurable {
-            methods.push(("configure".to_string(), builtin_method("configure")));
+            methods.push(("configure".to_string(), builtin_method(interp, "configure")));
         }
         interp.oo.classes.insert(
             canonical.clone(),
             OoClass {
-                ns: interp.oo.intern_name(ns.as_ref()),
+                ns: ns_id,
                 epoch,
                 superclasses: vec!["::oo::object".to_string()],
                 abstract_class: class_str == "::oo::abstract",
@@ -3003,12 +3023,12 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
         );
     } else {
         interp.oo.objects.insert(
-            Rc::clone(&canonical_rc),
-            OoObject::new(interp.oo.intern_name(ns.as_ref()), epoch, interp.oo.intern_name(class_key.as_ref())),
+            canonical.as_str(),
+            OoObject::new(ns_id, epoch, interp.oo.intern_name(class_str)),
         );
     }
     bump_mutation_stamp(interp);
-    attach_object(interp, &canonical_rc, &ns, true);
+    attach_object(interp, &canonical, ns, true);
 
     // Definition script (metaclass create only).
     if is_meta && rest.len() > 1 {
@@ -3019,12 +3039,12 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
                 2 + rest.len(),
                 format!("create {} ?definitionScript?", name_typed),
             );
-            detach_object(interp, &canonical, &ns, false);
+            detach_object(interp, &canonical, ns, false);
             return Err(e);
         }
         let script = rest[1].as_str().to_string();
         if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &script, "class") {
-            detach_object(interp, &canonical, &ns, false);
+            detach_object(interp, &canonical, ns, false);
             return Err(e);
         }
     }
@@ -3035,7 +3055,8 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
     // 方法同机制。
     if !is_meta {
         if let Some(chain) = ctor_chain(interp, class_str) {
-            let method: Rc<str> = Rc::from("constructor");
+            let key_id = interp.oo.intern_name(&canonical);
+            let method_id = interp.oo.intern_name("constructor");
             let typed_val = Value::from_str(&name_typed);
             let call_args: Vec<Value> = rest[1..].to_vec();
             // tclsh 构造器帧的 level0 = **类命令调用词**（实测
@@ -3047,8 +3068,8 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
             }
             let r = exec_chain_entry(
                 interp,
-                &canonical_rc,
-                &method,
+                key_id,
+                method_id,
                 0,
                 &chain,
                 &call_args,
@@ -3057,7 +3078,7 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
                 false,
             );
             if let Err(e) = r {
-                detach_object(interp, &canonical, &ns, false);
+                detach_object(interp, &canonical, ns, false);
                 // 残差①：create 的链首构造器 arity 错误以 create 调用词
                 // 渲染（tclsh：`should be "B create bb y z"`——类词 +
                 // create + 实例词 + 谱，逐词 list 引号；内部
@@ -3081,8 +3102,8 @@ fn oo_create(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &s
     Ok(Value::from_str(&canonical))
 }
 
-fn oo_new(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &str) -> Result<Value> {
-    let class_str: &str = class_key.as_ref();
+fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed: &str) -> Result<Value> {
+    let class_str: &str = class_key;
     // D-41③：oo::class 自身只有 create/destroy——`oo::class new` 会
     // 造出非类对象（info object isa class = 0 的坏实例），tclsh 拒绝。
     if class_str == "::oo::class" {
@@ -3103,35 +3124,37 @@ fn oo_new(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &str)
     if let Some(inst) = existing {
         return Ok(Value::from_str(&inst));
     }
-    let ns = next_ns_rc(interp);
+    let (ns_id, ns) = next_ns(interp);
     let epoch = interp.oo.next_obj_id;
     // Anonymous `::oo::ObjN` cannot shadow any existing command unless
     // `::oo::ObjN` or bare `ObjN` already existed — skip bumping
     // `cmd_generation` and `mutation_ctr` so `[P new]` loops keep
     // `obj_cache`, `ctor_memo`, `class_chain_memo`, and `cmd_sites` hot.
     let tail = &ns[6..]; // "ObjN"
-    let need_cmd_gen_bump = interp.commands.contains_key(ns.as_ref())
-        || interp.procs.contains_key(ns.as_ref())
-        || interp.ensembles.contains_key(ns.as_ref())
-        || interp.import_aliases.contains_key(ns.as_ref())
+    let need_cmd_gen_bump = interp.commands.contains_key(ns)
+        || interp.procs.contains_key(ns)
+        || interp.ensembles.contains_key(ns)
+        || interp.import_aliases.contains_key(ns)
         || interp.commands.contains_key(tail)
         || interp.procs.contains_key(tail)
         || interp.ensembles.contains_key(tail)
         || interp.import_aliases.contains_key(tail);
     interp.oo.objects.insert(
-        Rc::clone(&ns),
-        OoObject::new(interp.oo.intern_name(ns.as_ref()), epoch, interp.oo.intern_name(class_key.as_ref())),
+        ns,
+        OoObject::new(ns_id, epoch, interp.oo.intern_name(class_str)),
     );
     // Invalidate `key_memo` for `::oo` only if anything was cached under it.
-    if interp.oo.key_memo.borrow().contains_key("::oo") {
-        interp.oo.key_memo.borrow_mut().remove("::oo");
+    if let Some(oo_ns_id) = interp.oo.interner.borrow().lookup("::oo") {
+        if interp.oo.key_memo.borrow().contains_key(&oo_ns_id) {
+            interp.oo.key_memo.borrow_mut().remove(&oo_ns_id);
+        }
     }
-    attach_object(interp, &ns, &ns, need_cmd_gen_bump);
+    attach_object(interp, ns, ns, need_cmd_gen_bump);
 
     // D-40②③：与 oo_create 同——链上最具体构造器 + owner 变量链接。
     if let Some(chain) = ctor_chain(interp, class_str) {
-        let method: Rc<str> = Rc::from("constructor");
-        let typed_val = Value::from_str(&ns);
+        let method_id = interp.oo.intern_name("constructor");
+        let typed_val = Value::from_str(ns);
         let call_args: Vec<Value> = rest.to_vec();
         // tclsh 构造器帧的 level0 = 类命令调用词（`FF new 5`）。
         {
@@ -3141,24 +3164,24 @@ fn oo_new(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &str)
         }
         let r = exec_chain_entry(
             interp,
-            &ns,
-            &method,
+            ns_id,
+            method_id,
             0,
             &chain,
             &call_args,
-            &ns,
+            ns,
             &typed_val,
             false,
         );
         if let Err(e) = r {
-            detach_object(interp, &ns, &ns, false);
+            detach_object(interp, ns, ns, false);
             // 错误面三修③：链首构造器的 arity 错误以类命令调用词渲染
             // （tclsh：`wrong # args: should be "CC new x"`——内部
             // `::oo::ObjN constructor x` 形不出 `new`）。仅重写
             // wrong-args 形（EC TCL WRONGARGS + 消息恰为链首构造器的
             // arity 谱）；构造器体内的真实错误原样传播。
             if let Some(msg) =
-                ctor_arity_rewrite(interp, e.to_string(), &chain, &ns, typed, &["new"])
+                ctor_arity_rewrite(interp, e.to_string(), &chain, ns, typed, &["new"])
             {
                 return Err(Error::Msg(msg));
             }
@@ -3170,7 +3193,7 @@ fn oo_new(interp: &mut Interp, class_key: &Rc<str>, rest: &[Value], typed: &str)
             c.singleton_instance = Some(ns.to_string());
         }
     }
-    Ok(Value::from_str(&ns))
+    Ok(Value::from_str(ns))
 }
 
 /// `new`/`create` 的构造器 arity 错误重写（错误面三修③ + 残差①）：
@@ -3238,9 +3261,11 @@ fn ctor_arity_rewrite(
 /// [`OoState::ctor_memo`]) — the common no-constructor shape skips both
 /// the linearize and the table walk on every `new` with zero allocations.
 fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<Vec<ChainEntry>>> {
-    if let Some((stamp, chain)) = interp.oo.ctor_memo.get(class_key) {
-        if *stamp == interp.oo.mutation_ctr {
-            return chain.as_ref().map(Rc::clone);
+    if let Some(cid) = interp.oo.interner.borrow().lookup(class_key) {
+        if let Some((stamp, chain)) = interp.oo.ctor_memo.get(&cid) {
+            if *stamp == interp.oo.mutation_ctr {
+                return chain.as_ref().map(Rc::clone);
+            }
         }
     }
     let mut out = Vec::new();
@@ -3249,7 +3274,7 @@ fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<Vec<ChainEntry>
             if let Some(def) = &cls.constructor {
                 out.push(ChainEntry {
                     vars: Some(Rc::clone(&cls.variables)),
-                    owner: Owner::Class(c.clone()),
+                    owner: Owner::Class(interp.oo.intern_name(&c)),
                     def: def.clone(),
                 });
             }
@@ -3260,15 +3285,16 @@ fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<Vec<ChainEntry>
     } else {
         Some(Rc::new(out))
     };
+    let cid = interp.oo.intern_name(class_key);
     const CTOR_MEMO_MAX: usize = 1024;
-    if interp.oo.ctor_memo.len() >= CTOR_MEMO_MAX && !interp.oo.ctor_memo.contains_key(class_key)
+    if interp.oo.ctor_memo.len() >= CTOR_MEMO_MAX && !interp.oo.ctor_memo.contains_key(&cid)
     {
         interp.oo.ctor_memo.clear();
     }
     interp
         .oo
         .ctor_memo
-        .insert(Rc::from(class_key), (interp.oo.mutation_ctr, entry.clone()));
+        .insert(cid, (interp.oo.mutation_ctr, entry.clone()));
     entry
 }
 
@@ -3294,7 +3320,7 @@ fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {
             if let Some(def) = &cls.destructor {
                 out.push(ChainEntry {
                     vars: Some(Rc::clone(&cls.variables)),
-                    owner: Owner::Class(c.clone()),
+                    owner: Owner::Class(interp.oo.intern_name(&c)),
                     def: def.clone(),
                 });
             }
@@ -3395,8 +3421,8 @@ fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool) -> Result
         let class_key = interp.oo.objects.get(key).map(|o| interp.oo.name_of(o.class).to_string()).unwrap_or_default();
         let chain = Rc::new(dtor_chain(interp, &class_key));
         if !chain.is_empty() {
-            let method: Rc<str> = Rc::from("destructor");
-            let key_rc: Rc<str> = Rc::from(key);
+            let key_id = interp.oo.intern_name(key);
+            let method_id = interp.oo.intern_name("destructor");
             let typed_val = Value::from_str(key);
             // tclsh 析构器帧是 **objc=0 特殊帧**（TclLogCommandInfo 的
             // "Special frame, nothing to report"）：info level 0 为空、
@@ -3404,8 +3430,8 @@ fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool) -> Result
             interp.frame_level0_empty = true;
             match exec_chain_entry(
                 interp,
-                &key_rc,
-                &method,
+                key_id,
+                method_id,
                 0,
                 &chain,
                 &[],
@@ -3420,7 +3446,7 @@ fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool) -> Result
     }
 
     let ns = object_ns_of(interp, key);
-    detach_object(interp, key, &ns, keep_ns);
+    detach_object(interp, key, ns, keep_ns);
     match dtor_error {
         Some(e) => Err(e),
         // tclsh's destroy returns the destructor chain's result (`next`
@@ -3468,7 +3494,7 @@ extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -> Result<Va
     }
     let typed = args[1].as_str().to_string();
     let canonical = match resolve_object_key(interp, &typed) {
-        Some(k) if interp.oo.classes.contains_key(k.as_ref()) => k,
+        Some(k) if interp.oo.classes.contains_key(k) => k,
         Some(_) => return Err(does_not_refer!(interp, false, &typed)),
         None => return Err(does_not_refer!(interp, true, &typed)),
     };
@@ -3477,8 +3503,9 @@ extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -> Result<Va
         // definitionnamespace 的 ns 参数按调用方 ns 解析（p18 实测：
         // `namespace eval ns1 {oo::define C definitionnamespace inner}`
         // → ::ns1::inner）——进语境前捕获。
+        let caller_id = interp.oo.intern_name(interp.current_namespace.as_ref());
         let prev_caller =
-            core::mem::replace(&mut interp.oo.define_caller_ns, Rc::clone(&interp.current_namespace));
+            core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
         let r = run_define_script(interp, DefineTarget::Class(canonical.to_string()), &script, "class");
         interp.oo.define_caller_ns = prev_caller;
         r
@@ -3489,7 +3516,8 @@ extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -> Result<Va
         interp.oo.define_stack.push(DefineTarget::Class(canonical.to_string()));
         let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::define {}", typed));
         let prev = core::mem::replace(&mut interp.current_namespace, Rc::from("::oo::define"));
-        let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, prev.clone());
+        let caller_id = interp.oo.intern_name(prev.as_ref());
+        let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
         let r = interp.dispatch_values(&args[2..]);
         interp.oo.define_caller_ns = prev_caller;
         interp.current_namespace = prev;
@@ -3516,8 +3544,9 @@ extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]) -> Result
     if args.len() == 3 {
         let script = args[2].as_str().to_string();
         // caller-ns 捕获 — see cmd_oo_define.
+        let caller_id = interp.oo.intern_name(interp.current_namespace.as_ref());
         let prev_caller =
-            core::mem::replace(&mut interp.oo.define_caller_ns, Rc::clone(&interp.current_namespace));
+            core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
         let r = run_define_script(interp, DefineTarget::Object(canonical.to_string()), &script, "object");
         interp.oo.define_caller_ns = prev_caller;
         r
@@ -3526,7 +3555,8 @@ extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]) -> Result
         interp.oo.define_stack.push(DefineTarget::Object(canonical.to_string()));
         let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::objdefine {}", typed));
         let prev = core::mem::replace(&mut interp.current_namespace, Rc::from("::oo::define"));
-        let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, prev.clone());
+        let caller_id = interp.oo.intern_name(prev.as_ref());
+        let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
         let r = interp.dispatch_values(&args[2..]);
         interp.oo.define_caller_ns = prev_caller;
         interp.current_namespace = prev;
@@ -3940,7 +3970,7 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             let params = parse_param_list(interp, rest[arg_idx].as_str())?;
             let def = MethodDef {
                 params: params.into(),
-                body: Rc::from(rest[arg_idx + 1].as_str()),
+                body: interp.oo.intern_name(rest[arg_idx + 1].as_str()),
                 exported,
                 kind: MethodKind::Tcl,
                 proc_memo: fresh_memo(), head_cache: RefCell::new(None),
@@ -3953,7 +3983,7 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             let exported = !interp.oo.define_private && name_exports(&name);
             let def = MethodDef {
                 params: Vec::new().into(),
-                body: Rc::from(""),
+                body: interp.oo.intern_name(""),
                 exported,
                 kind: MethodKind::Forward {
                     cmd: rest[1].as_str().to_string(),
@@ -3971,8 +4001,8 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                     Some(k) => k,
                     None => return Err(does_not_refer!(interp, true, typed)),
                 };
-                if !interp.oo.classes.contains_key(canonical.as_ref()) {
-                    if canonical.as_ref() == def_target_name(&target) {
+                if !interp.oo.classes.contains_key(canonical) {
+                    if canonical == def_target_name(&target) {
                         return Err(Error::Msg("may not mix a class into itself".to_string()));
                     }
                     super::list::set_error_code(
@@ -3981,7 +4011,7 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                     );
                     return Err(Error::Msg("may only mix in classes".to_string()));
                 }
-                if canonical.as_ref() == def_target_name(&target) {
+                if canonical == def_target_name(&target) {
                     return Err(Error::Msg("may not mix a class into itself".to_string()));
                 }
                 mixins.push(canonical.to_string());
@@ -4053,15 +4083,15 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                     Some(k) => k,
                     None => return Err(does_not_refer!(interp, true, typed)),
                 };
-                if !interp.oo.classes.contains_key(canonical.as_ref()) {
+                if !interp.oo.classes.contains_key(canonical) {
                     super::list::set_error_code(
                         interp,
                         &format!("TCL LOOKUP CLASS {}", typed),
                     );
                     return Err(Error::Msg("only a class can be a superclass".to_string()));
                 }
-                if canonical.as_ref() == target_name
-                    || linearize(interp, &canonical).contains(&target_name)
+                if canonical == target_name
+                    || linearize(interp, canonical).contains(&target_name)
                 {
                     return Err(Error::Msg(
                         "attempt to form circular dependency graph".to_string(),
@@ -4101,11 +4131,12 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                 return Ok(Value::empty());
             }
             let params = parse_param_list(interp, rest[0].as_str())?;
+            let body_id = interp.oo.intern_name(rest[1].as_str());
             if let DefineTarget::Class(name) = target {
                 if let Some(c) = interp.oo.classes.get_mut(&name) {
                     c.constructor = Some(MethodDef {
                         params: params.into(),
-                        body: Rc::from(rest[1].as_str()),
+                        body: body_id,
                         exported: false,
                         kind: MethodKind::Tcl,
                         proc_memo: fresh_memo(), head_cache: RefCell::new(None),
@@ -4119,11 +4150,12 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             if let DefineTarget::Object(_) = target {
                 return Err(Error::invalid_command(word));
             }
+            let body_id = interp.oo.intern_name(rest[0].as_str());
             if let DefineTarget::Class(name) = target {
                 if let Some(c) = interp.oo.classes.get_mut(&name) {
                     c.destructor = Some(MethodDef {
                         params: Vec::new().into(),
-                        body: Rc::from(rest[0].as_str()),
+                        body: body_id,
                         exported: false,
                         kind: MethodKind::Tcl,
                         proc_memo: fresh_memo(), head_cache: RefCell::new(None),
@@ -4380,11 +4412,14 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
             let ns_value = if ns_arg.is_empty() {
                 None
             } else {
-                let caller = interp.oo.define_caller_ns.to_string();
+                let caller = interp
+                    .oo
+                    .define_caller_ns
+                    .map_or("", |id| interp.oo.name_of(id));
                 let canon = if ns_arg.starts_with("::") {
                     ns_arg.clone()
                 } else {
-                    super::namespace::qualify(&caller, &ns_arg)
+                    super::namespace::qualify(caller, &ns_arg)
                 };
                 if !interp.ns_exists(&canon) {
                     super::list::set_error_code(
@@ -4520,8 +4555,8 @@ fn def_property(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -> R
                         }
                     }
                 }
-                "-get" => getter = Some(Rc::from(val.as_str())),
-                "-set" => setter = Some(Rc::from(val.as_str())),
+                "-get" => getter = Some(interp.oo.intern_name(val.as_str())),
+                "-set" => setter = Some(interp.oo.intern_name(val.as_str())),
                 _ => {
                     return Err(Error::Msg(format!(
                         "bad option \"{}\": must be -get, -kind, or -set",
@@ -4728,25 +4763,22 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
         }
     };
     if let Some(o) = interp.oo.objects.remove(oo_old.as_str()) {
-        let new_rc: Rc<str> = Rc::from(oo_new.as_str());
         let ns_id = o.ns;
-        if new_rc.as_ref() == interp.oo.name_of(ns_id) {
+        if oo_new.as_str() == interp.oo.name_of(ns_id) {
             interp.oo.ns_to_owner.remove(&ns_id);
         } else {
-            let nk = interp.oo.intern_name(new_rc.as_ref());
+            let nk = interp.oo.intern_name(oo_new.as_str());
             interp.oo.ns_to_owner.insert(ns_id, nk);
         }
-        interp.oo.objects.insert(new_rc, o);
+        interp.oo.objects.insert(oo_new.as_str(), o);
         move_cmd(interp, old_key, new_key);
         return Ok(());
     }
     if let Some(c) = interp.oo.classes.remove(&oo_old) {
-        let new_rc: Rc<str> = Rc::from(oo_new.as_str());
         let ns_id = c.ns;
-        let nk = interp.oo.intern_name(new_rc.as_ref());
-        interp.oo.ns_to_owner.insert(ns_id, nk);
         let old_cls = interp.oo.intern_name(oo_old.as_str());
-        let new_cls = interp.oo.intern_name(new_rc.as_ref());
+        let new_cls = interp.oo.intern_name(oo_new.as_str());
+        interp.oo.ns_to_owner.insert(ns_id, new_cls);
         for o in interp.oo.objects.values_mut() {
             if o.class == old_cls {
                 o.class = new_cls;
@@ -4784,10 +4816,10 @@ extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Valu
     }
     let src_typed = args[1].as_str().to_string();
     let src = match resolve_object_key(interp, &src_typed) {
-        Some(k) if interp.oo.objects.contains_key(k.as_ref()) || interp.oo.classes.contains_key(k.as_ref()) => k,
+        Some(k) if interp.oo.objects.contains_key(k) || interp.oo.classes.contains_key(k) => k,
         _ => return Err(does_not_refer!(interp, true, &src_typed)),
     };
-    let is_class_src = interp.oo.classes.contains_key(src.as_ref());
+    let is_class_src = interp.oo.classes.contains_key(src);
     let (target_typed, full, ns_override) = if args.len() == 4 {
         let name = args[2].as_str().to_string();
         let ns = args[3].as_str().to_string();
@@ -4824,36 +4856,32 @@ extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Valu
     // superclasses 全 clone；不迁移实例与子类关系）。D-42④：三参形
     // 的副本底层 ns = targetNamespace（新建），命令在当前 ns。
     if is_class_src {
-        let mut c = interp.oo.classes.get(src.as_ref()).cloned().unwrap_or_default();
+        let mut c = interp.oo.classes.get(src).cloned().unwrap_or_default();
         interp.oo.next_obj_id += 1;
         let new_ns = ns_override.unwrap_or_else(|| format!("::oo::Obj{}", interp.oo.next_obj_id));
-        let new_ns_rc: Rc<str> = Rc::from(new_ns.as_str());
-        let full_rc: Rc<str> = Rc::from(full.as_str());
-        c.ns = interp.oo.intern_name(new_ns_rc.as_ref());
+        c.ns = interp.oo.intern_name(new_ns.as_str());
         // tclOO.c：指定 ns 的分配路径也 `++nsCount` 记 epoch（与 ObjN
         // 名同计数器，指定名只是不渲染 ObjN 后缀）。
         c.epoch = interp.oo.next_obj_id;
         interp.oo.classes.insert(full.clone(), c);
-        let child = interp.oo.intern_name(full_rc.as_ref());
+        let child = interp.oo.intern_name(full.as_str());
         interp.oo.creation_order.push(child);
         bump_mutation_stamp(interp);
-        attach_object(interp, &full_rc, &new_ns_rc, true);
+        attach_object(interp, &full, &new_ns, true);
         return Ok(Value::from_str(&full));
     }
     let (source, ns) = {
-        let o = interp.oo.objects.get(src.as_ref()).expect("oo::copy source exists");
+        let o = interp.oo.objects.get(src).expect("oo::copy source exists");
         (o.clone(), interp.oo.name_of(o.ns))
     };
     interp.oo.next_obj_id += 1;
     let new_ns = ns_override.unwrap_or_else(|| format!("::oo::Obj{}", interp.oo.next_obj_id));
-    let new_ns_rc: Rc<str> = Rc::from(new_ns.as_str());
-    let full_rc: Rc<str> = Rc::from(full.as_str());
     let mut copy = source.clone();
-    copy.ns = interp.oo.intern_name(new_ns_rc.as_ref());
+    copy.ns = interp.oo.intern_name(new_ns.as_str());
     copy.epoch = interp.oo.next_obj_id;
-    interp.oo.objects.insert(Rc::clone(&full_rc), copy);
+    interp.oo.objects.insert(full.as_str(), copy);
     bump_mutation_stamp(interp);
-    attach_object(interp, &full_rc, &new_ns_rc, true);
+    attach_object(interp, &full, &new_ns, true);
 
     // Copy namespace variables.
     let src_prefix = format!("{}::", ns.trim_start_matches(':'));
@@ -4892,10 +4920,12 @@ extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Valu
     // `<cloned>` hook on the copy, with the source name as the sole argument.
     let chain = Rc::new(build_chain(interp, &full, "<cloned>", true));
     if !chain.is_empty() {
+        let key_id = interp.oo.intern_name(&full);
+        let method_id = interp.oo.intern_name("<cloned>");
         let r = exec_chain_entry(
             interp,
-            &Rc::from(full.as_str()),
-            &Rc::from("<cloned>"),
+            key_id,
+            method_id,
             0,
             &chain,
             &[Value::from_str(&src)],
@@ -5142,10 +5172,10 @@ fn call_unknown_item() -> Value {
     )
 }
 
-fn owner_word(owner: &Owner) -> String {
+fn owner_word(interp: &Interp, owner: &Owner) -> &'static str {
     match owner {
-        Owner::Object => "object".to_string(),
-        Owner::Class(c) => c.clone(),
+        Owner::Object => "object",
+        Owner::Class(cid) => interp.oo.name_of(*cid),
     }
 }
 
@@ -5255,7 +5285,7 @@ fn call_chain_desc(interp: &Interp, key: &str, method: &str, class_instance: boo
             items.push(call_chain_item(
                 "filter",
                 &fname,
-                &owner_word(&e.owner),
+                owner_word(interp, &e.owner),
                 &call_entry_detail(&e.def),
             ));
         }
@@ -5264,7 +5294,7 @@ fn call_chain_desc(interp: &Interp, key: &str, method: &str, class_instance: boo
         Some(e) => items.push(call_chain_item(
             "method",
             method,
-            &owner_word(&e.owner),
+            owner_word(interp, &e.owner),
             &call_entry_detail(&e.def),
         )),
         None => items.push(call_unknown_item()),
@@ -5314,7 +5344,7 @@ fn class_method_def(interp: &Interp, class_key: &str, method: &str) -> Option<Me
     None
 }
 
-fn method_def_value(def: &MethodDef) -> Value {
+fn method_def_value(interp: &Interp, def: &MethodDef) -> Value {
     let params: Vec<Value> = def
         .params
         .iter()
@@ -5325,7 +5355,7 @@ fn method_def_value(def: &MethodDef) -> Value {
         .collect();
     Value::from_list(&[
         Value::from_list(&params),
-        Value::from_str(&def.body),
+        Value::from_str(interp.oo.name_of(def.body)),
     ])
 }
 
@@ -5352,13 +5382,13 @@ fn method_type_value(def: &MethodDef) -> Value {
 /// forward 定义在此不可达（forward 子命令只认自有 forward 名——其余
 /// 名在 miss 路径已报错，plain/ctor/dtor 类名字不会进这里——防御性
 /// 回退到 method_def_value）。
-fn method_forward_words(def: &MethodDef) -> Value {
+fn method_forward_words(interp: &Interp, def: &MethodDef) -> Value {
     if let MethodKind::Forward { cmd, prefix } = &def.kind {
         let mut words = vec![Value::from_str(cmd)];
         words.extend(prefix.iter().map(|w| Value::from_str(w)));
         return Value::from_list(&words);
     }
-    method_def_value(def)
+    method_def_value(interp, def)
 }
 
 fn method_def_type(def: &MethodDef) -> &'static str {
@@ -5399,7 +5429,7 @@ fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Valu
             let typed = args[3].as_str();
             let key = resolve_object_arg(interp, typed)?;
             match sub {
-                "namespace" => Ok(Value::from_str(&object_ns_of(interp, &key))),
+                "namespace" => Ok(Value::from_str(object_ns_of(interp, &key))),
                 "class" => Ok(Value::from_str(&object_class_of(interp, &key))),
                 "methods" => {
                     let mut all = false;
@@ -5446,7 +5476,7 @@ fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Valu
                         })
                         .filter(|n| !n.is_empty())
                         .collect();
-                    if let Some(nsi) = interp.namespaces.get(ns.as_ref()) {
+                    if let Some(nsi) = interp.namespaces.get(ns) {
                         for v in &nsi.variables {
                             let ns_prefix = format!("{}::", ns.trim_start_matches(':'));
                             let tail = v.strip_prefix(&ns_prefix);
@@ -5543,7 +5573,7 @@ fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Valu
                             } else {
                                 vec![]
                             };
-                            mixins.iter().any(|m| m.as_str() == t.as_ref())
+                            mixins.iter().any(|m| m.as_str() == t)
                         }
                         None => false,
                     }
@@ -5552,7 +5582,7 @@ fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Valu
                     let arg = args[5].as_str().to_string();
                     let target = resolve_object_key(interp, &arg);
                     match target {
-                        Some(t) => chain_contains(interp, &key, &t),
+                        Some(t) => chain_contains(interp, &key, t),
                         None => false,
                     }
                 }
@@ -5575,7 +5605,7 @@ fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Valu
             let items = interp
                 .oo
                 .objects
-                .get(key.as_ref())
+                .get(key)
                 .map(|o| o.filters().to_vec())
                 .unwrap_or_default();
             Ok(Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))
@@ -5600,7 +5630,7 @@ fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Valu
                 super::list::set_error_code(interp, &format!("TCL LOOKUP OBJECT {}", typed));
                 does_not_refer!(interp, true, typed)
             })?;
-            Ok(call_chain_desc(interp, &key, args[4].as_str(), false))
+            Ok(call_chain_desc(interp, key, args[4].as_str(), false))
         }
         "methodtype" | "definition" => {
             if args.len() != 5 {
@@ -5614,11 +5644,11 @@ fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Valu
             let key = resolve_object_key(interp, args[3].as_str())
                 .ok_or_else(|| does_not_refer!(interp, true, args[3].as_str()))?;
             let name = args[4].as_str();
-            match object_method_def(interp, &key, name) {
+            match object_method_def(interp, key, name) {
                 Some(def) if sub == "methodtype" => {
                     Ok(method_type_value(&def))
                 }
-                Some(def) => Ok(method_def_value(&def)),
+                Some(def) => Ok(method_def_value(interp, &def)),
                 None => Err(Error::Msg(format!("unknown method \"{}\"", name))),
             }
         }
@@ -5636,8 +5666,8 @@ fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Valu
             let key = resolve_object_key(interp, args[3].as_str())
                 .ok_or_else(|| does_not_refer!(interp, true, args[3].as_str()))?;
             let name = args[4].as_str();
-            match object_method_def(interp, &key, name) {
-                Some(def) => Ok(method_forward_words(&def)),
+            match object_method_def(interp, key, name) {
+                Some(def) => Ok(method_forward_words(interp, &def)),
                 None => Err(Error::Msg(format!("unknown method \"{}\"", name))),
             }
         }
@@ -5646,12 +5676,11 @@ fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Valu
 }
 
 fn resolve_class_arg(interp: &mut Interp, typed: &str) -> std::result::Result<String, Error> {
-    // (cold define-time path: the Rc key materializes to String here)
     let key = match resolve_object_key(interp, typed) {
         Some(k) => k,
         None => return Err(does_not_refer!(interp, true, typed)),
     };
-    if interp.oo.classes.contains_key(key.as_ref()) {
+    if interp.oo.classes.contains_key(key) {
         Ok(key.to_string())
     } else {
         // tclsh（TclOOGetClassFromObj）：存在但不是类 → `"X" is not a
@@ -5886,7 +5915,7 @@ fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Value
             // 列表）；constructor = {参数 体} 两元素列表（ct1）。
             if sub == "destructor" {
                 return match cls.and_then(|c| c.destructor.as_ref()) {
-                    Some(d) => Ok(Value::from_str(&d.body)),
+                    Some(d) => Ok(Value::from_str(interp.oo.name_of(d.body))),
                     None => Ok(Value::empty()),
                 };
             }
@@ -5907,7 +5936,7 @@ fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Value
                                 })
                                 .collect::<Vec<_>>(),
                         );
-                        vec![params.as_str().to_string(), d.body.to_string()]
+                        vec![params.as_str().to_string(), interp.oo.name_of(d.body).to_string()]
                     }
                     None => vec![],
                 },
@@ -5932,7 +5961,7 @@ fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Value
             let key = resolve_class_arg(interp, args[3].as_str())?;
             let name = args[4].as_str();
             match own_class_method_def(interp, &key, name) {
-                Some(def) => Ok(method_forward_words(&def)),
+                Some(def) => Ok(method_forward_words(interp, &def)),
                 None => Err(Error::Msg(format!("unknown method \"{}\"", name))),
             }
         }
@@ -5974,13 +6003,13 @@ fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Value
                 super::list::set_error_code(interp, &format!("TCL LOOKUP OBJECT {}", typed));
                 does_not_refer!(interp, true, typed)
             })?;
-            if !interp.oo.classes.contains_key(key.as_ref()) {
+            if !interp.oo.classes.contains_key(key) {
                 // Not-a-class: `TCL LOOKUP CLASS <name>` accompanies the
                 // message.
                 super::list::set_error_code(interp, &format!("TCL LOOKUP CLASS {}", typed));
                 return Err(Error::Msg(format!("\"{}\" is not a class", typed)));
             }
-            Ok(call_chain_desc(interp, &key, args[4].as_str(), true))
+            Ok(call_chain_desc(interp, key, args[4].as_str(), true))
         }
         "methodtype" | "definition" => {
             if args.len() != 5 {
@@ -6001,7 +6030,7 @@ fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Value
                 Some(def) if sub == "methodtype" => {
                     Ok(method_type_value(&def))
                 }
-                Some(def) => Ok(method_def_value(&def)),
+                Some(def) => Ok(method_def_value(interp, &def)),
                 None => Err(Error::Msg(format!("unknown method \"{}\"", name))),
             }
         }
@@ -6037,7 +6066,7 @@ pub(crate) extern "Rust" fn cmd_namespace_entry(interp: &mut Interp, args: &[Val
                         continue;
                     }
                     let ns = object_ns_of(interp, k);
-                    let hit = ns.as_ref() == qualified.as_str()
+                    let hit = ns == qualified.as_str()
                         || ns.starts_with(&cmd_prefix)
                         || k == qualified.as_str()
                         || k.starts_with(&cmd_prefix);
@@ -6048,7 +6077,7 @@ pub(crate) extern "Rust" fn cmd_namespace_entry(interp: &mut Interp, args: &[Val
             }
             for v in victims {
                 let vns = object_ns_of(interp, v);
-                interp.ensure_ns_materialized(&vns);
+                interp.ensure_ns_materialized(vns);
                 destroy_object(interp, v, true)?;
             }
         }

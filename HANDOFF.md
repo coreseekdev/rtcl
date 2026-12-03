@@ -58,11 +58,19 @@
 >   CallFrame ns/call_ns/cmd_lookup_ns/CmdSite.ns → 4B SymId（复用
 >   Interp::syms）；identity-checked ptr_eq 写化简为 Copy 赋值；20 条对应
 >   豁免随真修删除，基线 237→217（0 实违例）。judge 97/97 + 12/12 门禁全绿。
->   **S2/S3 待续**：S2 = jit 侧 prev_namespace 传递点确认（jit_frame_epilogue
->   _pop 签名已 SymId，rtcl-jit 内部若还有 Rc<str> 快照需同步）+ oo resolve
->   边界（Rc::from(oo.name_of) 已在 S1 直转 intern，剩 NameId↔SymId 双
->   interner 合并决策）；S3 = UpvarMap/PrelinkEntry/var_link_cache/
->   resolve_var_link 返回对（namespace.rs qualify 边界 resolve）。
+>   **S2/S3 进展（分支 `feat/nameid-s1`，WIP 至 `8ee4fe7`+）**：
+>   S2 ✅ jit 零命名空间快照（epilogue 签名已 SymId，jit 自身无 Rc<str> 状态）
+>      + oo 边界决策 = 转换点 intern（NameId↔SymId 双 interner 各管各的
+>      身份空间，边界一次 intern 开销可忽略，不合并）。
+>   S3 🔨 进行中：类型面已全转（UpvarMap<SymId,UpvarLink>、
+>      UpvarLink::Global(SymId)、PrelinkEntry/MethodVarSpec name/qualified/
+>      ns_part: SymId、var_link_cache 值对 (SymId,SymId)、Frame.var_name:
+>      SymId）+ Frame::upvar_get/upvar_contains 只读助手（StringArena::
+>      lookup 不插入——未驻留名必无链接，按名探测语义等价）；proc.rs 消费
+>      面已清。**余 ~130 处同词汇表涟漪**（vars 50 / call 19 / namespace 10 /
+>      oo 13 / vm_exec 6 / proc 5）：SymId 的 str 操作 → syms.get(X) 视图；
+>      &mut interp 同帧调用处物化 owned String。完成后删 S3 对应豁免
+>      （单调下降自动过）→ judge → 合并 master。
 > - **终态账本：strict 基线 237 = 0 实违例 + 237 豁免**（索引 237 条全
 >   accounted：PERF001 56 / 002 1 / 003 10 / 004 11 / 006 58 / 007 7 /
 >   009 21 / 012 73）。后续任何真实回归（新违例/新豁免/删索引条目）立即使

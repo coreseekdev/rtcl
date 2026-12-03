@@ -361,6 +361,23 @@
   首先在 wasi 上对 fib 做逐调用插桩（frame-enter/ret-leave/STALE
   计数 + 每调用耗时），单递归绿后再跑两分支。回退版本 = 6513d90
   （C2a 全绿基线）。
+
+  **火焰图管线已打通（2026-12-03，rust-perf-lint 子模块更新后）**：
+  - 工具：tools/rust-perf-lint @ c46a3d3（scripts/flamegraph.sh 三通
+    道 + alloc-probe + perf-compare.sh；注意 harness 的 paranoid 检查
+    把 -1 误判为不可用——perf 实际可用，手动 perf record 即可）。
+  - node/wasm 负载配方：负载脚本 bench/profile/fib-wasm-load.mjs
+    （fib 18 链打满时间窗，PROF_MS 环境变量）；node v22 不认
+    --wasm-write-code-pages/--perf-prof（bad option），coarse 归因
+    直接 `perf record -F 997 --call-graph dwarf -- node 负载.mjs` +
+    inferno-collapse-perf 折叠。
+  - **C2a 基线发现**（bench/profile/c2a-fib18-*）：fib 18 链持续负载
+    的头部占比几乎全是 `v8::internal::wasm::memory_copy_wrapper` +
+    memmove（guest bulk-memory = 帧协议 arena 前缀 memcpy + 参数拷
+    贝）+ 显著 V8 compiler 帧（TurboFan 活动）。C2b 重做后跑同负载
+    **diff 折叠栈**（c2a vs c2b），回归热点直接现形。
+  - 重做流程：git stash pop（若保留）或按本节配方重写 → 建负载 →
+    perf record → 折叠 → 与 c2a-fib18-collapsed.txt diff。
   (a) **显式帧身份**：guest jit 运行时维护共享内存帧表（frame_h 索引
       → {interp 指针, 单元语境, arena, 槽区, 深度}），wrapper 进出做
       frame_enter/frame_leave，全部 rtcl_jit_* handler 按当前 frame_h

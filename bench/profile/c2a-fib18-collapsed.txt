@@ -1,0 +1,397 @@
+DelayedTaskSche;[unknown];uv__io_poll;epoll_pwait;__syscall_cancel;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 1567
+DelayedTaskSche;[unknown];uv__io_poll;epoll_pwait;__syscall_cancel;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+DelayedTaskSche;__vdso_clock_gettime 39299
+node;K256_shaext;v8::internal::(anonymous namespace)::ParallelClearingJob::Run;[unknown];v8::internal::InternalizedStringTableCleaner::VisitRootPointers 2264775
+node;K256_shaext;v8::internal::compiler::CodeGenerator::AssembleArchInstruction 2088999
+node;K256_shaext;v8::internal::compiler::LiveRange::SplitAt 6222223
+node;K256_shaext;v8::internal::compiler::NodeProperties::IsEffectEdge;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2419
+node;K256_shaext;v8::internal::compiler::NodeProperties::IsEffectEdge;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;K256_shaext;void v8::internal::compiler::DoubleEndedSplitVector<v8::internal::compiler::UseInterval>::GrowAt<(v8::internal::compiler::GrowthDirection)1> 1865901
+node;[[vdso]] 4534658
+node;[unknown] 34010279
+node;[unknown];[node];v8::internal::wasm::memory_copy_wrapper 4543488
+node;[unknown];[unknown];[unknown] 13739550
+node;[unknown];[unknown];[unknown];[unknown] 4300436
+node;[unknown];[unknown];[unknown];[unknown];[unknown] 13195306
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 15693160
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 7587931
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 12249
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 17557828
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 24084840
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 43581167
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 11770991
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2812577
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 3024
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 3118267
+node;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 38511
+node;[unknown];[unknown];v8::internal::compiler::AreUseIntervalsIntersectingVector 2346063
+node;[unknown];[unknown];v8::internal::compiler::LinearScanAllocator::PickRegisterThatIsAvailableLongest 1991059
+node;[unknown];[unknown];v8::internal::compiler::ValueNumberingReducer::Grow 6829473
+node;[unknown];[unknown];v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::FullValidationTag, v8::internal::wasm::EmptyInterface, (v8::internal::wasm::DecodingMode)0>::DecodeStoreMem 9294944
+node;[unknown];[unknown];v8::internal::wasm::memory_copy_wrapper 4561193
+node;[unknown];__memmove_avx512_unaligned_erms 991273255
+node;[unknown];memmove@plt 24144340
+node;[unknown];simdutf::icelake::implementation::validate_utf8_with_errors 3847511
+node;[unknown];std::deque<v8::internal::SafepointTableBuilder::EntryBuilder, v8::internal::RecyclingZoneAllocator<v8::internal::SafepointTableBuilder::EntryBuilder> >::_M_erase 1886815
+node;[unknown];uv_thread_setname;uv__thread_setname;pthread_setname_np@@GLIBC_2.34;__GI___prctl_time64;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 49718
+node;[unknown];v8::internal::AccountingAllocator::AllocateSegment;v8::internal::compiler::Schedule::AddNode 1671214
+node;[unknown];v8::internal::AllocAtLeastWithRetry;__libc_malloc2;_int_malloc;sysmalloc;grow_heap;__mprotect;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2299937
+node;[unknown];v8::internal::AllocAtLeastWithRetry;__libc_malloc2;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::VisitCall 1958516
+node;[unknown];v8::internal::ConcurrentMarking::RunMajor;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2033
+node;[unknown];v8::internal::ConcurrentMarking::RunMajor;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;[unknown];v8::internal::GCTracer::Output;v8::internal::wasm::memory_copy_wrapper 4374686
+node;[unknown];v8::internal::Map::EnsureDescriptorSlack;v8::internal::Map::ShareDescriptor 4786971
+node;[unknown];v8::internal::MutablePageMetadata::MutablePageMetadata 10621715
+node;[unknown];v8::internal::Zone::Expand 1914011
+node;[unknown];v8::internal::Zone::Expand;v8::internal::AllocAtLeastWithRetry;__libc_malloc2 2349650
+node;[unknown];v8::internal::Zone::Expand;v8::internal::ZoneVector<v8::internal::compiler::BasicBlock*>::Grow 2310640
+node;[unknown];v8::internal::compiler::GraphReducer::Reduce 15964712
+node;[unknown];v8::internal::compiler::GraphReducer::ReduceTop 8682766
+node;[unknown];v8::internal::compiler::LiveRange::SplitAt 2338101
+node;[unknown];v8::internal::compiler::LiveRangeBuilder::ProcessInstructions 3376258
+node;[unknown];v8::internal::compiler::LoopFinder::FindSmallInnermostLoopFromHeader 4633815
+node;[unknown];v8::internal::compiler::MachineOperatorReducer::Reduce 4294628
+node;[unknown];v8::internal::compiler::RegisterAllocationData::HasFixedUse 11888733
+node;[unknown];v8::internal::compiler::Scheduler::ScheduleLate 6758950
+node;[unknown];v8::internal::compiler::SpillRange::TryMerge 4537610
+node;[unknown];v8::internal::compiler::X64OperandGeneratorT<v8::internal::compiler::TurbofanAdapter>::GenerateMemoryOperandInputs 2041906
+node;[unknown];v8::internal::compiler::ZoneStats::ReturnZone;v8::internal::compiler::TopLevelLiveRange::AddUseInterval 6771882
+node;[unknown];v8::internal::wasm::(anonymous namespace)::WasmGraphBuildingInterface::BuildNestedLoopExits 2409353
+node;[unknown];v8::internal::wasm::(anonymous namespace)::WasmGraphBuildingInterface::Goto 4866740
+node;[unknown];v8::internal::wasm::FastZoneVector<v8::internal::wasm::(anonymous namespace)::WasmGraphBuildingInterface::Control>::Grow 95701
+node;[unknown];v8::internal::wasm::NativeModule::AddCodeWithCodeSpace;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2787603
+node;[unknown];v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::FullValidationTag, v8::internal::wasm::EmptyInterface, (v8::internal::wasm::DecodingMode)0>::DecodeFunctionBody 7611190
+node;[unknown];v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::NoValidationTag, v8::internal::wasm::(anonymous namespace)::WasmGraphBuildingInterface, (v8::internal::wasm::DecodingMode)0>::DecodeI32Sub;v8::internal::compiler::WasmGraphBuilder::Binop 73224
+node;[unknown];v8::internal::wasm::memory_copy_wrapper 895622140
+node;[unknown];v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms 96944413
+node;[unknown];v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4519529
+node;[unknown];v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 3279079
+node;[unknown];v8::internal::wasm::memory_copy_wrapper;v8::internal::wasm::memory_copy_wrapper 3946069
+node;[unknown];v8::internal::wasm::word64_rol_wrapper 4890155
+node;__GI___clone3;start_thread;[unknown];[unknown];[unknown];[unknown];[unknown] 36521
+node;__GI___clone3;start_thread;advise_stack_range;__madvise;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 123005
+node;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;pthread_setname_np@@GLIBC_2.34;__GI___prctl_time64;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 39504
+node;__cxa_pure_virtual@plt;uv_cond_signal;pthread_cond_signal@@GLIBC_2.3.2;futex_wake;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4864993
+node;__memmove_avx512_unaligned_erms 491430186
+node;__memset_avx512_unaligned_erms 4828678
+node;_int_free_maybe_trim 3939762
+node;_int_malloc;v8::internal::compiler::LiveRangeBuilder::AddInitialIntervals 2309127
+node;_int_malloc;v8::internal::compiler::Schedule::AddNode 2196078
+node;_start;_dl_start;_dl_start_final;_dl_sysdep_start;dl_main;_dl_map_object_deps;__GI__dl_catch_exception;openaux;_dl_map_new_object;_dl_map_object_from_fd;_dl_map_segments;mmap64;__mmap64;[unknown] 2209197
+node;_start;_dl_start;_dl_start_final;_dl_sysdep_start;dl_main;_dl_map_object_deps;__GI__dl_catch_exception;openaux;_dl_map_new_object;_dl_map_object_from_fd;_dl_map_segments;mmap64;__mmap64;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 973067
+node;_start;_dl_start;_dl_start_final;_dl_sysdep_start;dl_main;_dl_map_object_deps;__GI__dl_catch_exception;openaux;_dl_map_new_object;_dl_map_object_from_fd;elf_get_dynamic_info;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 3327
+node;_start;_dl_start;_dl_start_final;_dl_sysdep_start;dl_main;_dl_map_object_deps;__GI__dl_catch_exception;openaux;_dl_map_new_object;_dl_map_object_from_fd;elf_get_dynamic_info;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;_start;_dl_start;_dl_start_final;_dl_sysdep_start;dl_main;_dl_map_object_deps;__GI__dl_catch_exception;openaux;_dl_map_new_object;open_path;open_verify;__GI___open64_nocancel;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 132213
+node;_start;_dl_start;_dl_start_final;_dl_sysdep_start;dl_main;_dl_relocate_object;_dl_relocate_object_no_relro;elf_dynamic_do_Rela;elf_machine_rela;resolve_map;_dl_lookup_symbol_x;_dl_new_hash;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 5351427
+node;auto v8::internal::compiler::PipelineImpl::Run<v8::internal::compiler::InstructionSelectionPhase, v8::internal::compiler::Linkage*&>;[unknown];v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::StartBlock 2705359
+node;memmove@plt 76600044
+node;mise::backend::arg_to_backend.cold.0;mise::backend::asdf::AsdfBackend::from_arg;mise::plugins::asdf_plugin::AsdfPlugin::new;mise::plugins::script_manager::ScriptManager::new;std::sys::sync::once::futex::Once::call;std::sync::once::Once::call_once_force::{{closure}};core::ops::function::FnOnce::call_once;num_cpus::linux::get_num_cpus;std::sys::sync::once::futex::Once::call;std::sync::once::Once::call_once::{{closure}};std::fs::OpenOptions::_open;std::sys::fs::unix::File::open_c;__GI___libc_open;__syscall_cancel;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4726199
+node;mise::cli::Cli::run_inner::{{closure}};mise::cli::shim::handle_shim::{{closure}}.cold.0;mise::config::Config::get::{{closure}}.194649;std::thread::local::LocalKey<T>::with;async_backtrace::frame::Frame::initialize_unchecked;once_cell::imp::initialize_or_wait;once_cell::imp::OnceCell<T>::initialize::{{closure}};<dashmap::set::DashSet<K,S> as core::default::Default>::default;once_cell::imp::initialize_or_wait;once_cell::imp::OnceCell<T>::initialize::{{closure}};std::thread::functions::available_parallelism;__close;__syscall_cancel;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 118209
+node;mise::cli::Cli::run_inner::{{closure}};mise::cli::shim::handle_shim::{{closure}}.cold.0;mise::config::Config::get::{{closure}}.194649;std::thread::local::LocalKey<T>::with;async_backtrace::frame::Frame::initialize_unchecked;once_cell::imp::initialize_or_wait;once_cell::imp::OnceCell<T>::initialize::{{closure}};<dashmap::set::DashSet<K,S> as core::default::Default>::default;once_cell::imp::initialize_or_wait;once_cell::imp::OnceCell<T>::initialize::{{closure}};std::thread::functions::available_parallelism;std::sys::fs::unix::File::open_c;__GI___libc_open;__syscall_cancel;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2612
+node;mise::cli::Cli::run_inner::{{closure}};mise::cli::shim::handle_shim::{{closure}}.cold.0;mise::config::Config::get::{{closure}}.194649;std::thread::local::LocalKey<T>::with;async_backtrace::frame::Frame::initialize_unchecked;once_cell::imp::initialize_or_wait;once_cell::imp::OnceCell<T>::initialize::{{closure}};<dashmap::set::DashSet<K,S> as core::default::Default>::default;once_cell::imp::initialize_or_wait;once_cell::imp::OnceCell<T>::initialize::{{closure}};std::thread::functions::available_parallelism;std::sys::fs::unix::File::open_c;__GI___libc_open;__syscall_cancel;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;mise::cli::shim::handle_shim::{{closure}}.cold.0;mise::cli::exec::Exec::run_with_context::{{closure}};exec::Command::exec;__execvpe;__execvpe_common;__GI___execve;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 52068
+node;mise::cli::shim::handle_shim::{{closure}}.cold.0;mise::cli::exec::Exec::run_with_context::{{closure}};exec::Command::exec;__execvpe;__execvpe_common;__GI___execve;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 1671
+node;mise::cli::shim::handle_shim::{{closure}}.cold.0;mise::cli::exec::Exec::run_with_context::{{closure}};exec::Command::exec;__execvpe;__execvpe_common;__GI___execve;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;mise::cli::shim::handle_shim::{{closure}}.cold.0;mise::cli::exec::Exec::run_with_context::{{closure}};exec::Command::exec;__execvpe;__execvpe_common;__GI___execve;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;mise::main;tokio::runtime::builder::Builder::build;parking_lot::raw_mutex::RawMutex::lock_slow;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 3140
+node;mise::main;tokio::runtime::builder::Builder::build;parking_lot::raw_mutex::RawMutex::lock_slow;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;mise::main;tokio::runtime::builder::Builder::build;std::thread::builder::Builder::spawn_unchecked;pthread_create@GLIBC_2.2.5;create_thread;__GI___clone3;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 77592
+node;node::encoding_binding::BindingData::DecodeUTF8 9291846
+node;node::fs::Read;uv_fs_read;uv__fs_work;uv__fs_read;read;__syscall_cancel;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4767228
+node;node::performance::FastPerformanceNow;[[vdso]] 3234513
+node;operator delete[] 28319990
+node;operator new 10924721
+node;pthread_mutex_unlock@@GLIBC_2.2.5;__GI___pthread_mutex_unlock_usercnt 58204
+node;ssl_sort_cipher_list;__GI___qsort_r;qsort_r_malloc;qsort_r_mergesort;qsort_r_mergesort;indirect_msort_with_tmp;__GI_memcpy;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 6483765
+node;std::_Deque_base<v8::internal::compiler::RpoNumber, v8::internal::RecyclingZoneAllocator<v8::internal::compiler::RpoNumber> >::_M_initialize_map 2951425
+node;std::_Hashtable<unsigned int, std::pair<unsigned int const, v8::internal::compiler::VirtualObject*>, v8::internal::ZoneAllocator<std::pair<unsigned int const, v8::internal::compiler::VirtualObject*> >, std::__detail::_Select1st, std::equal_to<unsigned int>, v8::base::hash<unsigned int>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<true, false, true> >::find 2774460
+node;std::_Rb_tree_iterator<v8::internal::compiler::LiveRange*> std::_Rb_tree<v8::internal::compiler::LiveRange*, v8::internal::compiler::LiveRange*, std::_Identity<v8::internal::compiler::LiveRange*>, v8::internal::compiler::LinearScanAllocator::UnhandledLiveRangeOrdering, v8::internal::ZoneAllocator<v8::internal::compiler::LiveRange*> >::_M_insert_equal<v8::internal::compiler::LiveRange* const&> 11170442
+node;std::_Rb_tree_rebalance_for_erase 5015488
+node;std::pair<std::_Rb_tree_iterator<std::pair<int const, v8::internal::compiler::RegisterAllocationData::PhiMapValue*> >, bool> std::_Rb_tree<int, std::pair<int const, v8::internal::compiler::RegisterAllocationData::PhiMapValue*>, std::_Select1st<std::pair<int const, v8::internal::compiler::RegisterAllocationData::PhiMapValue*> >, std::less<int>, v8::internal::ZoneAllocator<std::pair<int const, v8::internal::compiler::RegisterAllocationData::PhiMapValue*> > >::_M_emplace_unique<std::pair<int, v8::internal::compiler::RegisterAllocationData::PhiMapValue*> > 2093856
+node;std::pair<std::_Rb_tree_iterator<std::pair<std::tuple<unsigned int, unsigned int, unsigned int> const, v8::internal::compiler::WasmAddressReassociation::CandidateBaseAddr> >, bool> std::_Rb_tree<std::tuple<unsigned int, unsigned int, unsigned int>, std::pair<std::tuple<unsigned int, unsigned int, unsigned int> const, v8::internal::compiler::WasmAddressReassociation::CandidateBaseAddr>, std::_Select1st<std::pair<std::tuple<unsigned int, unsigned int, unsigned int> const, v8::internal::compiler::WasmAddressReassociation::CandidateBaseAddr> >, std::less<std::tuple<unsigned int, unsigned int, unsigned int> >, v8::internal::ZoneAllocator<std::pair<std::tuple<unsigned int, unsigned int, unsigned int> const, v8::internal::compiler::WasmAddressReassociation::CandidateBaseAddr> > >::_M_emplace_unique<std::tuple<unsigned int, unsigned int, unsigned int>&, v8::internal::compiler::WasmAddressReassociation::CandidateBaseAddr>;std::_Rb_tree<std::tuple<unsigned int, unsigned int, unsigned int>, std::pair<std::tuple<unsigned int, unsigned int, unsigned int> const, v8::internal::compiler::WasmAddressReassociation::CandidateBaseAddr>, std::_Select1st<std::pair<std::tuple<unsigned int, unsigned int, unsigned int> const, v8::internal::compiler::WasmAddressReassociation::CandidateBaseAddr> >, std::less<std::tuple<unsigned int, unsigned int, unsigned int> >, v8::internal::ZoneAllocator<std::pair<std::tuple<unsigned int, unsigned int, unsigned int> const, v8::internal::compiler::WasmAddressReassociation::CandidateBaseAddr> > >::_M_get_insert_unique_pos 2277696
+node;std::pair<std::_Rb_tree_iterator<std::pair<unsigned int const, v8::internal::ZoneVector<v8::internal::compiler::MemoryLowering::AllocationState const*> > >, bool> std::_Rb_tree<unsigned int, std::pair<unsigned int const, v8::internal::ZoneVector<v8::internal::compiler::MemoryLowering::AllocationState const*> >, std::_Select1st<std::pair<unsigned int const, v8::internal::ZoneVector<v8::internal::compiler::MemoryLowering::AllocationState const*> > >, std::less<unsigned int>, v8::internal::ZoneAllocator<std::pair<unsigned int const, v8::internal::ZoneVector<v8::internal::compiler::MemoryLowering::AllocationState const*> > > >::_M_emplace_unique<std::pair<unsigned int, v8::internal::ZoneVector<v8::internal::compiler::MemoryLowering::AllocationState const*> > > 2866372
+node;unsigned int v8::internal::wasm::WasmDecoder<v8::internal::wasm::Decoder::NoValidationTag, (v8::internal::wasm::DecodingMode)0>::OpcodeLength<> 2377301
+node;uv__slurp;uv__open_cloexec;__GI___libc_open;__syscall_cancel;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 13824879
+node;uv_cond_wait;pthread_cond_wait@@GLIBC_2.3.2;__pthread_cond_wait_common;__GI___futex_abstimed_wait_cancelable64;__futex_abstimed_wait_common;__futex_abstimed_wait_common64;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown] 2992
+node;uv_cond_wait;pthread_cond_wait@@GLIBC_2.3.2;__pthread_cond_wait_common;__GI___futex_abstimed_wait_cancelable64;__futex_abstimed_wait_common;__futex_abstimed_wait_common64;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown] 3633
+node;uv_cond_wait;pthread_cond_wait@@GLIBC_2.3.2;__pthread_cond_wait_common;__GI___futex_abstimed_wait_cancelable64;__futex_abstimed_wait_common;__futex_abstimed_wait_common64;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;uv_cond_wait;pthread_cond_wait@@GLIBC_2.3.2;__pthread_cond_wait_common;__GI___futex_abstimed_wait_cancelable64;__futex_abstimed_wait_common;__futex_abstimed_wait_common64;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 6226
+node;uv_cond_wait;pthread_cond_wait@@GLIBC_2.3.2;__pthread_cond_wait_common;__GI___futex_abstimed_wait_cancelable64;__futex_abstimed_wait_common;__futex_abstimed_wait_common64;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 1982
+node;uv_cond_wait;pthread_cond_wait@@GLIBC_2.3.2;__pthread_cond_wait_common;__GI___futex_abstimed_wait_cancelable64;__futex_abstimed_wait_common;__futex_abstimed_wait_common64;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2323518
+node;uv_cond_wait;pthread_cond_wait@@GLIBC_2.3.2;__pthread_cond_wait_common;__GI___futex_abstimed_wait_cancelable64;__futex_abstimed_wait_common;__futex_abstimed_wait_common64;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4224
+node;uv_mutex_lock;pthread_mutex_lock@@GLIBC_2.2.5;lll_mutex_lock_optimized;__GI___lll_lock_wait;futex_wait;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2160
+node;uv_mutex_lock;pthread_mutex_lock@@GLIBC_2.2.5;lll_mutex_lock_optimized;__GI___lll_lock_wait;futex_wait;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2131
+node;uv_mutex_lock;pthread_mutex_lock@@GLIBC_2.2.5;lll_mutex_lock_optimized;__GI___lll_lock_wait;futex_wait;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 864
+node;uv_mutex_unlock;pthread_mutex_unlock@@GLIBC_2.2.5;__GI___pthread_mutex_unlock_usercnt;lll_mutex_unlock_optimized;[unknown] 23978
+node;uv_sem_wait;uv__sem_wait;sem_wait@@GLIBC_2.34;sem_wait@@GLIBC_2.34 47600
+node;v8::base::OS::Free;__munmap;[unknown];[unknown];[unknown];[unknown] 4426154
+node;v8::internal::AllocAtLeastWithRetry 48694
+node;v8::internal::AllocAtLeastWithRetry;__libc_malloc2;_int_malloc 93007
+node;v8::internal::AllocAtLeastWithRetry;__libc_malloc2;_int_malloc;sysmalloc;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2283394
+node;v8::internal::AllocAtLeastWithRetry;__libc_malloc2;_int_malloc;sysmalloc;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2338087
+node;v8::internal::AllocAtLeastWithRetry;__libc_malloc2;_int_malloc;sysmalloc;grow_heap;__mprotect;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 6782277
+node;v8::internal::AllocAtLeastWithRetry;__libc_malloc2;arena_get2;arena_get2;_int_new_arena;new_heap;alloc_new_heap;__mprotect;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 85030
+node;v8::internal::AllocAtLeastWithRetry;__libc_malloc2;arena_get2;arena_get2;_int_new_arena;new_heap;alloc_new_heap;mmap;__GI___mmap64;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 51543
+node;v8::internal::AllocAtLeastWithRetry;__libc_malloc2;v8::internal::AllocAtLeastWithRetry;__libc_malloc2;_int_malloc 2942281
+node;v8::internal::AllocAtLeastWithRetry;v8::internal::compiler::LiveRangeBuilder::ComputeLiveOut 4460626
+node;v8::internal::AllocAtLeastWithRetry;v8::internal::compiler::LiveRangeBuilder::ComputeLiveOut;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2292952
+node;v8::internal::Assembler::Align 223080
+node;v8::internal::Assembler::emit_mov 14751332
+node;v8::internal::Assembler::ret 1946212
+node;v8::internal::Builtin_BigIntAsIntN;v8::internal::wasm::memory_copy_wrapper 14085361
+node;v8::internal::DeclarationScope::DeclarationScope 4800179
+node;v8::internal::Deserializer<v8::internal::Isolate>::ReadObject;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 7071413
+node;v8::internal::Factory::NewMap;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4821094
+node;v8::internal::Factory::NewStringFromUtf8 4839326
+node;v8::internal::FactoryBase<v8::internal::Factory>::NewRawOneByteString 4390297
+node;v8::internal::FreeListManyCachedFastPathBase::Allocate 2428100
+node;v8::internal::Heap::CreateFillerObjectAt;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 103221
+node;v8::internal::HeapObjectIterator::NextObject 8223102
+node;v8::internal::HeapProfiler::RemoveBuildEmbedderGraphCallback 4788065
+node;v8::internal::JSFunction::CalculateExpectedNofProperties 5923938
+node;v8::internal::Literal::Hash 9313711
+node;v8::internal::OptimizedCompilationInfo::GetOutputStackFrameType 2169426
+node;v8::internal::PagedSpaceBase::InitializePage;v8::internal::PageMetadata::AllocateFreeListCategories;__libc_malloc2 9246671
+node;v8::internal::RegExpCaseFolding::IgnoreSet;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 5915883
+node;v8::internal::SafepointTableBuilder::RemoveDuplicates 4582717
+node;v8::internal::Signature<v8::internal::LinkageLocation>* v8::internal::compiler::BuildLocations<v8::internal::wasm::ValueType>;v8::internal::compiler::Scheduler::ScheduleLate 15251420
+node;v8::internal::Zone::DeleteAll;_int_free_chunk;_int_free_maybe_trim;heap_trim;shrink_heap;__madvise;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2777610
+node;v8::internal::Zone::DeleteAll;_int_free_chunk;_int_free_maybe_trim;heap_trim;shrink_heap;__madvise;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4569975
+node;v8::internal::Zone::DeleteAll;_int_free_chunk;v8::internal::compiler::CodeGenerator::AssembleInstruction 2351591
+node;v8::internal::Zone::DeleteAll;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::UpdateRenamesInPhi 1869971
+node;v8::internal::ZoneVector<v8::internal::compiler::ControlPathState<v8::internal::compiler::BranchCondition, (v8::internal::compiler::NodeUniqueness)0> >::Grow;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4514472
+node;v8::internal::ZoneVector<v8::internal::compiler::ControlPathState<v8::internal::compiler::BranchCondition, (v8::internal::compiler::NodeUniqueness)0> >::Grow;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 1933109
+node;v8::internal::ZoneVector<v8::internal::compiler::Node*>::Grow 2643747
+node;v8::internal::ZoneVector<v8::internal::compiler::Node*>::Grow;__memmove_avx512_unaligned_erms 2599643
+node;v8::internal::ZoneVector<v8::internal::compiler::Node*>::Grow;__memmove_avx512_unaligned_erms;[unknown] 3939762
+node;v8::internal::ZoneVector<v8::internal::compiler::RpoNumber>::Grow 5969540
+node;v8::internal::compiler::(anonymous namespace)::SearchAllocatingNode;[unknown];v8::internal::compiler::(anonymous namespace)::CanAllocate 17503048
+node;v8::internal::compiler::AdvancedReducerWithControlPathState<v8::internal::compiler::BranchCondition, (v8::internal::compiler::NodeUniqueness)0>::UpdateStates;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2329
+node;v8::internal::compiler::AdvancedReducerWithControlPathState<v8::internal::compiler::BranchCondition, (v8::internal::compiler::NodeUniqueness)0>::UpdateStates;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;v8::internal::compiler::AllNodes::Mark 27022877
+node;v8::internal::compiler::AreUseIntervalsIntersectingVector 3646087
+node;v8::internal::compiler::BinopMatcher<v8::internal::compiler::IntMatcher<long, (v8::internal::compiler::IrOpcode::Value)27>, v8::internal::compiler::IntMatcher<long, (v8::internal::compiler::IrOpcode::Value)27>, (v8::internal::MachineRepresentation)5>::BinopMatcher 2217792
+node;v8::internal::compiler::BitcastElider::VisitNode 16737421
+node;v8::internal::compiler::BranchConditionDuplicator::VisitNode 5585459
+node;v8::internal::compiler::BranchElimination::BranchElimination;[unknown];[unknown];[unknown];[unknown] 2337594
+node;v8::internal::compiler::BranchElimination::ReduceIf 2349017
+node;v8::internal::compiler::CFGBuilder::ConnectBlocks 2293757
+node;v8::internal::compiler::CFGBuilder::Run 6650393
+node;v8::internal::compiler::CodeGenerator::AssembleCode 1999988
+node;v8::internal::compiler::CodeGenerator::AssembleInstruction 2167320
+node;v8::internal::compiler::CodeGenerator::AssembleMove 2103098
+node;v8::internal::compiler::CodeGenerator::CodeGenerator 2056165
+node;v8::internal::compiler::CommonNodeCache::CommonNodeCache 1849878
+node;v8::internal::compiler::CommonOperatorBuilder::Merge;v8::internal::compiler::WasmGraphBuilder::LoadMemSize;v8::internal::compiler::Node::InsertInput 3939762
+node;v8::internal::compiler::CommonOperatorReducer::ReduceTrapConditional 87212
+node;v8::internal::compiler::ConstraintBuilder::MeetConstraintsAfter 1705917
+node;v8::internal::compiler::ConstraintBuilder::MeetConstraintsBefore 9075845
+node;v8::internal::compiler::ConstraintBuilder::ResolvePhis 2671364
+node;v8::internal::compiler::DeadCodeElimination::DeadCodeElimination 7194751
+node;v8::internal::compiler::DeadCodeElimination::Reduce 2180346
+node;v8::internal::compiler::DeadCodeElimination::ReduceBranchOrSwitch 4259339
+node;v8::internal::compiler::DeadCodeElimination::ReduceEffectNode 17076948
+node;v8::internal::compiler::DeadCodeElimination::ReduceEnd 4580966
+node;v8::internal::compiler::DeadCodeElimination::ReduceNode 17268730
+node;v8::internal::compiler::GapResolver::Resolve 2938727
+node;v8::internal::compiler::GetWasmCallDescriptor;v8::internal::compiler::LinearScanAllocator::ReloadLiveRanges 1811995
+node;v8::internal::compiler::GetWasmCallDescriptor;v8::internal::compiler::LinearScanAllocator::SpillNotLiveRanges 4290060
+node;v8::internal::compiler::GetWasmCallDescriptor;v8::internal::compiler::LinearScanAllocator::SpillNotLiveRanges;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2419
+node;v8::internal::compiler::GetWasmCallDescriptor;v8::internal::compiler::LinearScanAllocator::SpillNotLiveRanges;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;v8::internal::compiler::Graph::CloneNode;[unknown];v8::internal::compiler::Node::Clone;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2341978
+node;v8::internal::compiler::Graph::NewNode 2201156
+node;v8::internal::compiler::GraphAssembler::AddNode 14717759
+node;v8::internal::compiler::GraphReducer::Reduce 24876063
+node;v8::internal::compiler::GraphReducer::ReduceTop 13111527
+node;v8::internal::compiler::GraphTrimmer::TrimGraph 67029831
+node;v8::internal::compiler::Instruction::AreMovesRedundant 2349058
+node;v8::internal::compiler::Instruction::Instruction;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 1963776
+node;v8::internal::compiler::InstructionOperand::InterferesWith 2433604
+node;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::Emit 4194957
+node;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::GetVirtualRegister 4254245
+node;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::IsUsed 2219276
+node;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::MarkAsDefined 2170331
+node;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::MarkAsUsed 2124026
+node;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::SelectInstructions 4534705
+node;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::UpdateRenames 2184816
+node;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::VisitBlock 4306756
+node;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurbofanAdapter>::VisitNode 13230794
+node;v8::internal::compiler::InstructionSelectorT<v8::internal::compiler::TurboshaftAdapter>::VisitCall 2665525
+node;v8::internal::compiler::InstructionSequence::GetSourcePosition 4678108
+node;v8::internal::compiler::InstructionSequence::InstructionBlocksFor 6074233
+node;v8::internal::compiler::InstructionSequence::SetSourcePosition 2030237
+node;v8::internal::compiler::JSGraph::Constant 200789
+node;v8::internal::compiler::JumpThreading::ApplyForwarding;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2051890
+node;v8::internal::compiler::LinearScanAllocator::AllocateBlockedReg 10749870
+node;v8::internal::compiler::LinearScanAllocator::AllocateRegisters 4531360
+node;v8::internal::compiler::LinearScanAllocator::AllocateRegisters;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2520466
+node;v8::internal::compiler::LinearScanAllocator::AllocateRegisters;std::_Rb_tree_rebalance_for_erase 6275982
+node;v8::internal::compiler::LinearScanAllocator::ChooseOneOfTwoPredecessorStates 2651417
+node;v8::internal::compiler::LinearScanAllocator::ComputeStateFromManyPredecessors 8915243
+node;v8::internal::compiler::LinearScanAllocator::FindFreeRegistersForRange 11796855
+node;v8::internal::compiler::LinearScanAllocator::ForwardStateTo 8247669
+node;v8::internal::compiler::LinearScanAllocator::PickRegisterThatIsAvailableLongest 3138456
+node;v8::internal::compiler::LinearScanAllocator::ProcessCurrentRange 6615795
+node;v8::internal::compiler::LinearScanAllocator::SetLiveRangeAssignedRegister 2096119
+node;v8::internal::compiler::LinearScanAllocator::TryAllocateFreeReg 2218936
+node;v8::internal::compiler::LiveRange::Covers 19246799
+node;v8::internal::compiler::LiveRange::NextEndAfter 8573131
+node;v8::internal::compiler::LiveRange::NextUsePositionRegisterIsBeneficial 2583370
+node;v8::internal::compiler::LiveRange::RegisterFromFirstHint 12836677
+node;v8::internal::compiler::LiveRange::SplitAt 10735651
+node;v8::internal::compiler::LiveRange::SplitAt;[unknown];[unknown];[unknown];[unknown];[unknown] 4708139
+node;v8::internal::compiler::LiveRange::SplitAt;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2034563
+node;v8::internal::compiler::LiveRangeBuilder::AddInitialIntervals 8696144
+node;v8::internal::compiler::LiveRangeBuilder::ProcessInstructions 16148218
+node;v8::internal::compiler::LiveRangeBuilder::ProcessLoopHeader 4639868
+node;v8::internal::compiler::LiveRangeBuilder::ProcessPhis 2171187
+node;v8::internal::compiler::LiveRangeBundle::AddRange 2080600
+node;v8::internal::compiler::LiveRangeConnector::ConnectRanges 8804372
+node;v8::internal::compiler::LiveRangeConnector::ConnectRanges;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2351871
+node;v8::internal::compiler::LiveRangeConnector::ResolveControlFlow 67859889
+node;v8::internal::compiler::LiveRangeConnector::ResolveControlFlow;v8::internal::AllocAtLeastWithRetry;__libc_malloc2;_int_malloc;sysmalloc;grow_heap;__mprotect;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4403593
+node;v8::internal::compiler::LoadElimination::ReduceStoreElement 2218662
+node;v8::internal::compiler::LoopFinder::FindSmallInnermostLoopFromHeader 4034757
+node;v8::internal::compiler::LoopFinder::FindSmallInnermostLoopFromHeader;[unknown];std::pair<std::__detail::_Node_iterator<v8::internal::compiler::Node*, true, true>, bool> std::_Hashtable<v8::internal::compiler::Node*, v8::internal::compiler::Node*, v8::internal::ZoneAllocator<v8::internal::compiler::Node*>, std::__detail::_Identity, std::equal_to<v8::internal::compiler::Node*>, v8::base::hash<v8::internal::compiler::Node*>, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits<true, true, true> >::_M_insert<v8::internal::compiler::Node* const&, std::__detail::_AllocNode<v8::internal::ZoneAllocator<std::__detail::_Hash_node<v8::internal::compiler::Node*, true> > > >;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 11471730
+node;v8::internal::compiler::MachineOperatorReducer::ReduceInt32Add 2002403
+node;v8::internal::compiler::MemoryOptimizationPhase::Run;v8::internal::compiler::MemoryOptimizer::Optimize 2286088
+node;v8::internal::compiler::MemoryOptimizer::EnqueueMerge 69679
+node;v8::internal::compiler::MemoryOptimizer::EnqueueMerge;[unknown];v8::internal::compiler::(anonymous namespace)::CanAllocate 3976721
+node;v8::internal::compiler::MoveOptimizer::FinalizeMoves 6737350
+node;v8::internal::compiler::MoveOptimizer::MigrateMoves 2344881
+node;v8::internal::compiler::MoveOptimizer::OptimizeMerge 2332395
+node;v8::internal::compiler::MoveOptimizer::RemoveClobberedDestinations 2210662
+node;v8::internal::compiler::Node::AppendInput;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 3476
+node;v8::internal::compiler::Node::AppendInput;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;v8::internal::compiler::Node::AppendInput;v8::internal::compiler::Graph::NewNode;v8::internal::compiler::MemoryOptimizer::EnqueueUses 3038812
+node;v8::internal::compiler::Node::ClearInputs 2015208
+node;v8::internal::compiler::Node::New 4208630
+node;v8::internal::compiler::Node::New;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 1898610
+node;v8::internal::compiler::Node::OutOfLineInputs::ExtractFrom 4163586
+node;v8::internal::compiler::Node::RemoveInput;v8::internal::compiler::ValueNumberingReducer::Reduce;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2354
+node;v8::internal::compiler::Node::RemoveInput;v8::internal::compiler::ValueNumberingReducer::Reduce;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;v8::internal::compiler::NodeMatcher::IsComparison 83217
+node;v8::internal::compiler::NodeProperties::CollectControlProjections;v8::internal::compiler::NodeProperties::CollectControlProjections 4064869
+node;v8::internal::compiler::NodeProperties::HashCode 10482765
+node;v8::internal::compiler::NodeProperties::HashCode;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2626
+node;v8::internal::compiler::NodeProperties::HashCode;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;v8::internal::compiler::NodeProperties::IsExceptionalCall 4247494
+node;v8::internal::compiler::ObjectRef::HoleType;[unknown];[unknown];[unknown] 3271
+node;v8::internal::compiler::ObjectRef::HoleType;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;v8::internal::compiler::OperandAssigner::CommitAssignment 9287684
+node;v8::internal::compiler::OperandAssigner::DecideSpillingMode 2349115
+node;v8::internal::compiler::Operator1<v8::internal::compiler::ParameterInfo, v8::internal::compiler::OpEqualTo<v8::internal::compiler::ParameterInfo>, v8::internal::compiler::OpHash<v8::internal::compiler::ParameterInfo> >::HashCode 2162107
+node;v8::internal::compiler::OperatorProperties::HasContextInput 2163907
+node;v8::internal::compiler::ReferenceMapPopulator::PopulateReferenceMaps 2353446
+node;v8::internal::compiler::RegisterAllocationData::HasFixedUse 4246833
+node;v8::internal::compiler::RegisterAllocationData::RegisterAllocationData 5910244
+node;v8::internal::compiler::RegisterAllocationData::RegisterAllocationData;[unknown];[unknown];[unknown];[unknown] 4601800
+node;v8::internal::compiler::RegisterAllocator::SplitAndSpillRangesDefinedByMemoryOperand 2885786
+node;v8::internal::compiler::ScaleMatcher<v8::internal::compiler::BinopMatcher<v8::internal::compiler::IntMatcher<long, (v8::internal::compiler::IrOpcode::Value)27>, v8::internal::compiler::IntMatcher<long, (v8::internal::compiler::IrOpcode::Value)27>, (v8::internal::MachineRepresentation)5>, (v8::internal::compiler::IrOpcode::Value)399, (v8::internal::compiler::IrOpcode::Value)388>::ScaleMatcher 1982072
+node;v8::internal::compiler::Schedule::IsScheduled 5308476
+node;v8::internal::compiler::ScheduleLateNodeVisitor::SplitNode 25122304
+node;v8::internal::compiler::ScheduleLateNodeVisitor::SplitNode;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 1924032
+node;v8::internal::compiler::Scheduler::GetCommonDominator 9990860
+node;v8::internal::compiler::Scheduler::IncrementUnscheduledUseCount 10553276
+node;v8::internal::compiler::Scheduler::PrepareUses 9638618
+node;v8::internal::compiler::Scheduler::ScheduleEarly 14398950
+node;v8::internal::compiler::Scheduler::ScheduleLate 2222728
+node;v8::internal::compiler::Scheduler::ScheduleLate;v8::internal::compiler::Scheduler::UpdatePlacement 2260235
+node;v8::internal::compiler::Scheduler::Scheduler;[unknown] 2240481
+node;v8::internal::compiler::Scheduler::SealFinalSchedule 2237964
+node;v8::internal::compiler::Scheduler::UpdatePlacement 1651109
+node;v8::internal::compiler::SourcePositionTable::GetSourcePosition 2850046
+node;v8::internal::compiler::SpecialRPONumberer::ComputeAndInsertSpecialRPO 7047378
+node;v8::internal::compiler::SpillPlacer::Add 2340485
+node;v8::internal::compiler::SpillPlacer::GetOrCreateIndexForLatestVreg 2163342
+node;v8::internal::compiler::SpillRange::TryMerge;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2123130
+node;v8::internal::compiler::TopLevelLiveRange::AddUseInterval 1711315
+node;v8::internal::compiler::TopLevelLiveRange::AddUsePosition 16185067
+node;v8::internal::compiler::UnwindingInfoWriter::EndInstructionBlock 2273521
+node;v8::internal::compiler::ValueNumberingReducer::Reduce 2517939
+node;v8::internal::compiler::WasmAddressReassociation::AddCandidate 2171435
+node;v8::internal::compiler::WasmGraphBuilder::CreateOrMergeIntoEffectPhi;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2289361
+node;v8::internal::compiler::WasmGraphBuilder::CreateOrMergeIntoPhi 154102
+node;v8::internal::compiler::WasmGraphBuilder::CreateOrMergeIntoPhi;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2558
+node;v8::internal::compiler::WasmGraphBuilder::CreateOrMergeIntoPhi;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;v8::internal::compiler::X64OperandConverter::MemoryOperand;[unknown];[unknown];[unknown];[unknown];[unknown] 3724
+node;v8::internal::compiler::X64OperandConverter::MemoryOperand;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;v8::internal::compiler::X64OperandGeneratorT<v8::internal::compiler::TurbofanAdapter>::CanBeImmediate 2318342
+node;v8::internal::compiler::X64OperandGeneratorT<v8::internal::compiler::TurbofanAdapter>::GetEffectiveAddressMemoryOperand 2040222
+node;v8::internal::compiler::turboshaft::MemoryAnalyzer::ProcessBlockTerminator 2850046
+node;v8::internal::interpreter::BytecodeArrayIterator::GetRegisterOperand 2159775
+node;v8::internal::interpreter::BytecodeGenerator::ControlScopeForTryCatch::Execute 5630168
+node;v8::internal::libc_memset 49349
+node;v8::internal::wasm::(anonymous namespace)::BackgroundCompileJob::GetMaxConcurrency 21040
+node;v8::internal::wasm::(anonymous namespace)::CompilationUnitQueues::GetNextUnit;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 1617
+node;v8::internal::wasm::(anonymous namespace)::CompilationUnitQueues::GetNextUnit;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;v8::internal::wasm::(anonymous namespace)::ExecuteCompilationUnits;v8::internal::(anonymous namespace)::DefaultAssemblerBuffer::~DefaultAssemblerBuffer;_int_free_chunk;_int_free_maybe_trim;heap_trim;shrink_heap;__madvise;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2348854
+node;v8::internal::wasm::(anonymous namespace)::ExecuteCompilationUnits;v8::internal::(anonymous namespace)::DefaultAssemblerBuffer::~DefaultAssemblerBuffer;_int_free_chunk;_int_free_maybe_trim;heap_trim;shrink_heap;__madvise;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2345451
+node;v8::internal::wasm::(anonymous namespace)::LiftoffCompiler::FinishOneArmedIf;[unknown];v8::internal::wasm::LiftoffAssembler::MergeFullStackWith 7710134
+node;v8::internal::wasm::(anonymous namespace)::WasmGraphBuildingInterface::BuildNestedLoopExits 457185
+node;v8::internal::wasm::(anonymous namespace)::WasmGraphBuildingInterface::Goto 2313788
+node;v8::internal::wasm::AsyncCompileJob::CompileTask::RunInternal;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 128869
+node;v8::internal::wasm::ExecuteLiftoffCompilation;operator new;__libc_malloc2;_int_malloc;[unknown];[unknown];[unknown];[unknown] 4609768
+node;v8::internal::wasm::InstanceBuilder::LoadDataSegments 4712423
+node;v8::internal::wasm::LiftoffAssembler::CacheState::Split;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown] 4759527
+node;v8::internal::wasm::LiftoffAssembler::CacheState::Split;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 198074
+node;v8::internal::wasm::LiftoffAssembler::Move 4586018
+node;v8::internal::wasm::NativeModule::~NativeModule;_int_free_chunk;__munmap;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4708537
+node;v8::internal::wasm::ValidateFunctionBody;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::FullValidationTag, v8::internal::wasm::EmptyInterface, (v8::internal::wasm::DecodingMode)0>::DecodeLocalSet 3287667
+node;v8::internal::wasm::WasmCodeLookupCache::GetCacheEntry;free@plt 4529998
+node;v8::internal::wasm::WasmCompilationUnit::ExecuteFunctionCompilation 2596000
+node;v8::internal::wasm::WasmEngine::AsyncCompile;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4693779
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::FullValidationTag, v8::internal::wasm::EmptyInterface, (v8::internal::wasm::DecodingMode)0>::DecodeEnd 3035818
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::FullValidationTag, v8::internal::wasm::EmptyInterface, (v8::internal::wasm::DecodingMode)0>::DecodeFunctionBody 8418674
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::FullValidationTag, v8::internal::wasm::EmptyInterface, (v8::internal::wasm::DecodingMode)0>::DecodeGlobalSet 1034653
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::FullValidationTag, v8::internal::wasm::EmptyInterface, (v8::internal::wasm::DecodingMode)0>::DecodeI32LtS 2797329
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::FullValidationTag, v8::internal::wasm::EmptyInterface, (v8::internal::wasm::DecodingMode)0>::PushControl 8139850
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::NoValidationTag, v8::internal::wasm::(anonymous namespace)::LiftoffCompiler, (v8::internal::wasm::DecodingMode)0>::Decode 7045537
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::NoValidationTag, v8::internal::wasm::(anonymous namespace)::LiftoffCompiler, (v8::internal::wasm::DecodingMode)0>::DecodeIf;[unknown];[unknown];[unknown];[unknown] 3920
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::NoValidationTag, v8::internal::wasm::(anonymous namespace)::LiftoffCompiler, (v8::internal::wasm::DecodingMode)0>::DecodeIf;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::NoValidationTag, v8::internal::wasm::(anonymous namespace)::LiftoffCompiler, (v8::internal::wasm::DecodingMode)0>::DecodeLoadMem 4658145
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::NoValidationTag, v8::internal::wasm::(anonymous namespace)::LiftoffCompiler, (v8::internal::wasm::DecodingMode)0>::PopControl 4528575
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::NoValidationTag, v8::internal::wasm::(anonymous namespace)::WasmGraphBuildingInterface, (v8::internal::wasm::DecodingMode)0>::DecodeCallFunction 4660691
+node;v8::internal::wasm::WasmFullDecoder<v8::internal::wasm::Decoder::NoValidationTag, v8::internal::wasm::(anonymous namespace)::WasmGraphBuildingInterface, (v8::internal::wasm::DecodingMode)0>::DecodeSimd 2220096
+node;v8::internal::wasm::memory_copy_wrapper 1710223019
+node;v8::internal::wasm::memory_copy_wrapper;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4581360
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms 301665032
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown] 4835
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4704007
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4800782
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 6464999
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 13139299
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4617403
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 3093186
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 864
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4605570
+node;v8::internal::wasm::memory_copy_wrapper;__memmove_avx512_unaligned_erms;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4992786
+node;v8::internal::wasm::word64_rol_wrapper 9587325
+node;v8::platform::DefaultJobHandle::NotifyConcurrencyIncrease 6489030
+node;v8::platform::DefaultJobState::CanRunFirstTask;pthread_mutex_lock@@GLIBC_2.2.5;lll_mutex_lock_optimized;__GI___lll_lock_wait;futex_wait;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 4233577
+node;void v8::internal::BodyDescriptorBase::IteratePointers<v8::internal::MainMarkingVisitor>;[[vdso]] 4793710
+node;void v8::internal::MarkingVisitorBase<v8::internal::ConcurrentMarkingVisitor>::ProcessStrongHeapObject<v8::internal::FullHeapObjectSlot> 2192389
+node;void v8::internal::compiler::(anonymous namespace)::VisitCompare<v8::internal::compiler::TurboshaftAdapter> 2439573
+node;void v8::internal::compiler::(anonymous namespace)::VisitStoreCommon<v8::internal::compiler::TurbofanAdapter> 2244624
+node;void v8::internal::compiler::PersistentMap<std::pair<v8::internal::compiler::Node*, unsigned long>, v8::internal::compiler::BranchCondition, v8::base::hash<std::pair<v8::internal::compiler::Node*, unsigned long> > >::Modify<v8::internal::compiler::PersistentMap<std::pair<v8::internal::compiler::Node*, unsigned long>, v8::internal::compiler::BranchCondition, v8::base::hash<std::pair<v8::internal::compiler::Node*, unsigned long> > >::Set(std::pair<v8::internal::compiler::Node*, unsigned long>, v8::internal::compiler::BranchCondition)::{lambda(v8::internal::compiler::BranchCondition*)#1}>;__memmove_avx512_unaligned_erms 7842028
+perf-exec;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 1354
+perf-exec;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;parking_lot::raw_mutex::RawMutex::lock_slow;syscall;[unknown];[unknown];[unknown];[unknown] 12928
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;parking_lot::raw_mutex::RawMutex::lock_slow;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2588
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;parking_lot::raw_mutex::RawMutex::lock_slow;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 108650
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;parking_lot::raw_mutex::RawMutex::lock_slow;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 432
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;tokio::runtime::context::runtime::enter_runtime;syscall;[unknown];[unknown];[unknown];[unknown] 2545
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;tokio::runtime::context::runtime::enter_runtime;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2198
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;tokio::runtime::context::runtime::enter_runtime;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2460
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;tokio::runtime::context::runtime::enter_runtime;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 92197
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;tokio::runtime::context::runtime::enter_runtime;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 6401
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;tokio::runtime::context::runtime::enter_runtime;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 2160
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;tokio::runtime::context::runtime::enter_runtime;syscall;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 3632
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;core::ops::function::FnOnce::call_once{{vtable.shim}};std::sys::backtrace::__rust_begin_short_backtrace;tokio::runtime::context::runtime::enter_runtime;tokio::runtime::time::Driver::park_internal;tokio::runtime::io::driver::Driver::turn;epoll_wait;__syscall_cancel;__internal_syscall_cancel;__syscall_cancel_arch_end;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 81040
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;pthread_setname_np@@GLIBC_2.34;__GI___prctl_time64;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 42362
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;tcache_free_init;tcache_init;__libc_malloc2;arena_get2;arena_get2;_int_new_arena;new_heap;alloc_new_heap;__mprotect;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 75049
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;tcache_free_init;tcache_init;__libc_malloc2;arena_get2;arena_get2;_int_new_arena;new_heap;alloc_new_heap;__munmap;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 96390
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;tcache_free_init;tcache_init;__libc_malloc2;arena_get2;arena_get2;_int_new_arena;new_heap;alloc_new_heap;__munmap;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 49718
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;tcache_free_init;tcache_init;__libc_malloc2;arena_get2;arena_get2;_int_new_arena;new_heap;alloc_new_heap;__munmap;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 83095
+tokio-rt-worker;__GI___clone3;start_thread;std::sys::thread::unix::Thread::new::thread_start;tcache_free_init;tcache_init;__libc_malloc2;arena_get2;arena_get2;_int_new_arena;new_heap;alloc_new_heap;mmap;__GI___mmap64;[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown];[unknown] 48748
+tokio-rt-worker;std::sys::backtrace::__rust_begin_short_backtrace 3520

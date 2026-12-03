@@ -1,0 +1,34 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+Warning:
+Kernel address maps (/proc/{kallsyms,modules}) were restricted.
+
+Check /proc/sys/kernel/kptr_restrict before running 'perf record'.
+
+As no suitable kallsyms nor vmlinux was found, kernel samples
+can't be resolved.
+
+Samples in kernel modules can't be resolved as well.
+
+#
+# Total Lost Samples: 0
+#
+# Samples: 13K of event 'cpu/cycles/P'
+# Event count (approx.): 58353397819
+#
+# Overhead  Command          Shared Object        Symbol                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        
+# ........  ...............  ...................  ..............................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................
+#
+     4.52%  node             node                 [.] v8::internal::wasm::memory_copy_wrapper(unsigned long, unsigned int, unsigned int, unsigned long, unsigned long, unsigned long)
+            |
+            ---v8::internal::wasm::memory_copy_wrapper(unsigned long, unsigned int, unsigned int, unsigned long, unsigned long, unsigned long)
+
+     3.22%  node             libc.so.6            [.] __memmove_avx512_unaligned_erms
+            |
+            ---__memmove_avx512_unaligned_erms
+
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

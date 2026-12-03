@@ -357,6 +357,11 @@ pub(crate) fn init(interp: &mut Interp) {
 
     // ::oo::Helpers — self/next/nextto (nextto newly implemented).
     register_oo_command(interp, "::oo::Helpers::nextto", "className ?arg ...?", cmd_oo_nextto);
+    // 9.1 Helpers 增补（tclOO.c helpCmds[]：callback/mymethod 同实现、
+    // link 对象 ns 变量链接）。
+    register_oo_command(interp, "::oo::Helpers::callback", "cmd ?arg ...?", cmd_oo_callback);
+    register_oo_command(interp, "::oo::Helpers::mymethod", "name ?arg ...?", cmd_oo_mymethod);
+    register_oo_command(interp, "::oo::Helpers::link", "?name...?", cmd_oo_link);
     register_oo_command(interp, "::oo::Helpers::self", "subcommand ?arg ...?", cmd_oo_self);
     register_oo_command(interp, "::oo::Helpers::next", "?arg ...?", cmd_oo_next);
     register_oo_command(

@@ -171,8 +171,7 @@
   tclOO.c defineCmds[]/objdefCmds[] C 表序重排（模拟哈希重放出
   oracle oo4 p5 / oo22 k4/k5）+ rtcl 扩展 property 摘出命名空间）。
   残差：oo21 sl1 清单序（tcl_order 对 6 键不重合——已按 ::oo::object
-  先例固定清单）；k3 Helpers 缺 callback/link/mymethod 三命令；
-  method ?option?（`-export` 等，oo8/oo_dbg1）。
+  先例固定清单）。
 - [ ] **`oo::class`/`oo::object` 子命令清单**：`properties`/
   `creationid`/`isa`/`vars`（oo5）。
 - [ ] **对象编号计数口径**（oo1/oo3/oo4/oo7/oo8/oo9：`::oo::Obj20`

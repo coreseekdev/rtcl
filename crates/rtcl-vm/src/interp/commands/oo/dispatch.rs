@@ -819,6 +819,77 @@ pub(super) extern "Rust" fn cmd_oo_classvariable(interp: &mut Interp, args: &[Va
     r
 }
 
+/// 当前方法语境的对象命名空间（TclOOCallback/TclOOLink 的语境探针
+/// 同族——`interp.oo.active` 栈顶）。None = 不在方法内。
+pub(crate) fn active_obj_ns(interp: &Interp) -> Option<String> {
+    let a = interp.oo.active.last()?;
+    Some(
+        interp
+            .oo
+            .obj_get(interp.oo.name_of(a.obj))
+            .map(|x| interp.oo.name_of(x.ns).to_string()),
+    )
+    .flatten()
+}
+
+/// 9.1 `::oo::Helpers::mymethod`/`::oo::Helpers::callback`
+/// （TclOOCallbackObjCmd——两者同实现）：生成 `<objns>::my <name>
+/// ?arg...?` 命令前缀（oracle 钉形 2026-12-04：
+/// `{::oo::Obj22::my m x y}`）。方法外 → `<cmd> may only be called
+/// from inside a method`。
+fn oo_callback_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let typed = args[0].as_str();
+    let ns = active_obj_ns(interp).ok_or_else(|| {
+        Error::Msg(format!(
+            "{} may only be called from inside a method",
+            typed
+        ))
+    })?;
+    let mut out = vec![Value::from_str(&format!("{}::my", ns))];
+    out.extend_from_slice(&args[1..]);
+    Ok(Value::from_list(&out))
+}
+
+pub(crate) extern "Rust" fn cmd_oo_mymethod(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    oo_callback_impl(interp, args)
+}
+
+pub(crate) extern "Rust" fn cmd_oo_callback(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    oo_callback_impl(interp, args)
+}
+
+/// 9.1 `::oo::Helpers::link ?name...?`（TclOOLinkObjCmd）：把对象命名
+/// 空间变量与局部名链接（classvariable 的对象 ns 版——cmd_variable
+/// 指向对象 ns）；每参 = 1-2 元素列表 [src ?dst?]（1 元 = 同名）。
+/// 返回最后一个 dst 的对象 ns 全名（oracle 钉形：link q →
+/// ::oo::Obj22::q、link q p2 → ::oo::Obj22::p2）。
+pub(crate) extern "Rust" fn cmd_oo_link(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let ns = active_obj_ns(interp).ok_or_else(|| {
+        Error::Msg("link may only be called from inside a method".to_string())
+    })?;
+    if args.len() < 2 {
+        return Err(Error::wrong_args_with_usage(
+            "link", 2, args.len(), "?name...?",
+        ));
+    }
+    let prev = interp.current_namespace;
+    interp.current_namespace = interp.syms.borrow_mut().intern(&ns);
+    let mut last: Option<String> = None;
+    for raw in &args[1..] {
+        let (src, dst) = match raw.as_list_strict() {
+            Ok(pair) if pair.len() == 2 => {
+                (pair[0].as_str().to_string(), pair[1].as_str().to_string())
+            }
+            _ => (raw.as_str().to_string(), raw.as_str().to_string()),
+        };
+        let one = [Value::from_str(&src)];
+        let _ = crate::interp::commands::namespace::cmd_variable(interp, &one);
+        last = Some(format!("{}::{}", ns, dst));
+    }
+    interp.current_namespace = prev;
+    Ok(Value::from_str(&last.unwrap_or_default()))
+}
+
 pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Borrowed throughout (see cmd_oo_object).
     let typed = args[0].as_str();

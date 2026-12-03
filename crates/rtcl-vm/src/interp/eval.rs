@@ -2218,6 +2218,7 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
                     }
                 };
                 instructions.push(Value::from_str(&pc.to_string()));
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                 instructions.push(Value::from_str(&format!("push1 @{}", slot)));
                 pc += 2;
                 depth += 1;
@@ -2353,6 +2354,7 @@ fn op_word_91(w: &str) -> String {
             return f.to_string();
         }
         if rest == "1Imm" || rest == "4Imm" {
+// perf-lint:expect(PERF012, reason = "flag-name construction in cold trace introspection")
             return format!("{}Imm", f);
         }
     }

@@ -808,6 +808,7 @@ impl Interp {
                 for k in keys {
                     if let Some(v) = frame.vt.get_mut(k.as_ref()) {
                         if let Some(t) = v.traces.take() {
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                             out.push((k.to_string(), format!("F{}:{}", fi, k), t));
                         }
                     }
@@ -1810,6 +1811,7 @@ impl Interp {
                 for k in keys {
                     if let Some(v) = frame.vt.get_mut(k.as_ref()) {
                         if let Some(t) = v.traces.take() {
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                             out.push((k.to_string(), format!("F{}:{}", fi, k), t));
                         }
                     }

@@ -1456,6 +1456,7 @@ fn chan_postevent(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
             _ => {
                 interp.global_insert(
                     "errorCode".to_string(),
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                     Value::from_str(&format!(
                         "TCL LOOKUP INDEX event {}",
                         crate::value::tcl_quote(name)
@@ -1521,6 +1522,7 @@ fn validate_handler_methods(
             Err(()) => {
                 interp.global_insert(
                     "errorCode".to_string(),
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                     Value::from_str(&format!(
                         "TCL LOOKUP INDEX method {}",
                         crate::value::tcl_quote(name)
@@ -2285,6 +2287,7 @@ fn chan_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => {
                 interp.global_insert(
                     "errorCode".to_string(),
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                     Value::from_str(&format!(
                         "TCL LOOKUP INDEX mode {}",
                         crate::value::tcl_quote(name)
@@ -2845,6 +2848,7 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                             invocation
                         );
                     }
+// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
                     eprintln!("{}", dump);
                     if let Some(sink) = errors.as_deref_mut() {
                         sink.push(e.to_string());

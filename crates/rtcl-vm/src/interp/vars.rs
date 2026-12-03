@@ -4393,6 +4393,7 @@ impl Interp {
         };
         let run = || -> Result<bool> {
             for s in whole.into_iter().rev().chain(elems.into_iter().rev()) {
+// perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
                 let cmd = format!("{} {} {} {}", s, q(n1), q(elem.unwrap_or("")), op);
                 // The callback writes another traced variable, which fires
                 // again from inside this frame: one nesting level per fire.
@@ -4413,9 +4414,11 @@ impl Interp {
                     // 不落痕迹。
                     if op == "write" || op == "read" {
                         let display = match elem {
+// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
                             Some(el) => format!("{}({})", n1, el),
                             None => n1.to_string(),
                         };
+// perf-lint:expect(PERF012, reason = "cold error-exit construction")
                         self.err_exit_frame_raw(&format!("{} trace on \"{}\"", op, display));
                         crate::interp::commands::list::set_error_code(
                             self,
@@ -4500,6 +4503,7 @@ impl Interp {
         // 元素读取 trace：整变量组先、元素组后（A1E1 同序），组内
         // latest-first（tclsh per-Var 触发、Tcl 列表序）。
         for s in whole.into_iter().rev().chain(elems.into_iter().rev()) {
+// perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
             let cmd = format!("{} {} {} {}", s, q(base), q(elem), "read");
             if self.eval(&cmd).is_err() {
                 return Ok(None);

@@ -2654,6 +2654,7 @@ impl ChannelTable {
         let id = {
             let mut n: u32 = 0;
             loop {
+// perf-lint:expect(PERF012, reason = "id-allocation probe loop — exits on the first free id")
                 let cand = format!("sock{}", n);
                 if !self.channels.contains_key(&cand) {
                     break cand;
@@ -3108,6 +3109,7 @@ impl ChannelTable {
     fn next_file_name(&self) -> ChannelId {
         let mut n: u32 = 3;
         loop {
+// perf-lint:expect(PERF012, reason = "id-allocation probe loop — exits on the first free id")
             let id = format!("file{}", n);
             if !self.channels.contains_key(&id) {
                 return id;

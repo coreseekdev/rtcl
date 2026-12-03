@@ -742,6 +742,7 @@ pub(super) fn cmd_configure(
         readable.sort_by(|a, b| a.name.cmp(&b.name));
         let mut out: Vec<Value> = Vec::new();
         for p in readable {
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
             out.push(Value::from_str(&format!("-{}", p.name)));
             out.push(cfg_get(interp, obj_key, p)?);
         }

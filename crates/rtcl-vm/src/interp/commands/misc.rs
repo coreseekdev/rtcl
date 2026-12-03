@@ -700,8 +700,10 @@ fn resolve_info_pattern(interp: &Interp, pat: &str) -> Option<(String, Option<St
             Some(i) => {
                 let comp = &rest[..i];
                 let child = if ns == "::" {
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                     format!("::{}", comp)
                 } else {
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                     format!("{}::{}", ns, comp)
                 };
                 let child = super::namespace::normalise(&child);
@@ -815,6 +817,7 @@ fn list_commands_in(
                 let rendered = if specific {
                     match first_of.get(tail).copied() {
                         Some(full) if full.starts_with("::") => full.to_string(),
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                         Some(full) => format!("::{}", full),
                         None => tail.to_string(),
                     }
@@ -1097,6 +1100,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let hit = super::super::glob_match(p, rel)
                         || (p.contains("::")
                             && (super::super::glob_match(p, name)
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                                 || super::super::glob_match(p, &format!("::{}", name))));
                     if !hit {
                         continue;
@@ -1119,6 +1123,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     if ns_prefix.is_some() && !name.contains("::") {
                         rel.to_string()
                     } else {
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                         format!("::{}", name)
                     }
                 } else {
@@ -1631,6 +1636,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let depth = interp.frames.len();
             let mut entries = Vec::new();
             for i in (0..depth).rev() {
+// perf-lint:expect(PERF012, reason = "introspection report builder (info command, once per invocation)")
                 let frame_info = format!("frame{}", i);
                 entries.push(Value::from_str(&frame_info));
                 entries.push(Value::from_str(""));
@@ -1844,6 +1850,7 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         ci += 1; // past ')'
                     }
                     if !skip_read {
+// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
                         let full = format!("{}({})", var_name, index);
                         let val = interp.get_var(&full)?;
                         result.push_str(val.as_str());

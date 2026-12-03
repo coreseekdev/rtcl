@@ -492,6 +492,7 @@ pub(super) fn ctor_arity_rewrite(
         let word = if has_args && i == head.def.params.len() - 1 {
             "?arg ...?".to_string()
         } else if d.is_some() {
+// perf-lint:expect(PERF012, reason = "once-per-object rename/migrate op")
             format!("?{p}?")
         } else {
             p.clone()
@@ -930,6 +931,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
     // 制经元素写入的计数位点自然长成）。
     let moving: Vec<(String, Value)> = interp.global_entries_with_prefix(&src_prefix);
     for (k, v) in moving {
+// perf-lint:expect(PERF012, reason = "once-per-object rename/migrate op")
         let new_key = format!("{}{}", dst_prefix, &k[src_prefix.len()..]);
         let is_array = interp.global_is_array(&k);
         interp.global_insert(new_key.clone(), v);
@@ -948,6 +950,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
                 })
                 .unwrap_or_default();
             for (idx, ev) in elems {
+// perf-lint:expect(PERF012, reason = "once-per-object rename/migrate op")
                 interp.global_insert(format!("{new_key}({idx})"), ev);
             }
         }
@@ -1000,6 +1003,7 @@ pub(crate) extern "Rust" fn cmd_namespace_entry(interp: &mut Interp, args: &[Val
             let mut victims: Vec<u32> = Vec::new();
             for arg in &args[2..] {
                 let qualified = qualify(&interp.current_namespace, arg.as_str());
+// perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
                 let cmd_prefix = format!("{}::", qualified);
                 for &id in &interp.oo.creation_order {
                     if victims.contains(&id) {

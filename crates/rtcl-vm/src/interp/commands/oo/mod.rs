@@ -313,6 +313,7 @@ pub(crate) fn init(interp: &mut Interp) {
     // table insertion order; slot words register their slot OBJECT's
     // command (cmd_oo_slot) at the word's position.
     for word in DEFINE_WORDS {
+// perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
         let key = format!("::oo::define::{}", word);
         if DEFINE_SLOTS.contains(&word) {
             register_object_command(interp, &key, cmd_oo_slot);
@@ -321,6 +322,7 @@ pub(crate) fn init(interp: &mut Interp) {
         }
     }
     for word in OBJDEFINE_WORDS {
+// perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
         let key = format!("::oo::objdefine::{}", word);
         if OBJDEFINE_SLOTS.contains(&word) {
             register_object_command(interp, &key, cmd_oo_slot);
@@ -344,11 +346,13 @@ pub(crate) fn init(interp: &mut Interp) {
     // delegation to the info machinery with the invoked name as the usage
     // prefix (tclsh: `::oo::InfoClass::forward A` names itself in wrong-args).
     for word in INFOCLASS_ORDER {
+// perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
         let key = format!("::oo::InfoClass::{}", word);
         register_oo_command(interp, &key, "?arg ...?", cmd_oo_infoclass_sub);
         interp.oo.slot_words.insert(key, word.to_string());
     }
     for word in INFOOBJECT_ORDER {
+// perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
         let key = format!("::oo::InfoObject::{}", word);
         register_oo_command(interp, &key, "?arg ...?", cmd_oo_infoobject_sub);
         interp.oo.slot_words.insert(key, word.to_string());

@@ -584,6 +584,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                         .collect();
                     if let Some(nsi) = interp.namespaces.get(ns) {
                         for v in &nsi.variables {
+// perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
                             let ns_prefix = format!("{}::", ns.trim_start_matches(':'));
                             let tail = v.strip_prefix(&ns_prefix);
                             if let Some(t) = tail {
@@ -662,6 +663,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                         PropKind::Writable => mode == 2,
                     };
                     if ok {
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                         out.push(format!("-{}", p.name));
                     }
                 }
@@ -935,6 +937,7 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
                             PropKind::Writable => mode == 2,
                         };
                         if ok {
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                             out.push(format!("-{}", p.name));
                         }
                     }

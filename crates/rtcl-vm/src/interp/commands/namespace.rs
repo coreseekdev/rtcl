@@ -608,6 +608,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // lands at the end of this loop iteration).  A delete initiated
         // from inside the tree (activationCount > 0 in tclsh) unlinks from
         // the parent's child table immediately.
+// perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
         let prefix = format!("{}::", qualified);
         let inside = interp.current_namespace.as_ref() == qualified
             || interp.current_namespace.starts_with(&prefix);
@@ -683,6 +684,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // D1 步骤 1：基键 + 元素键经 global_remove 双删；数组位/
             // 计数经 global_unmark_array（arrays_env_only 按镜像集重算
             // ——与旧全等式逐字同）。
+// perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
             let elem_prefix = format!("{}(", base);
             let keys: Vec<String> = interp.var_arena.root().keys_with_prefix(&elem_prefix);
             for k in keys {
@@ -698,6 +700,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.var_nuke_pending.insert(base.clone());
             let _ = interp.fire_trace_snapshot(
                 &base_stamp,
+// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                 &format!("::{}", base),
                 None,
                 "unset",

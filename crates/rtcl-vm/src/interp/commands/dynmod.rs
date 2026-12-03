@@ -109,6 +109,7 @@ impl Interp {
                 // Also uninstall the commands (the instance is gone).
                 let installed = rec.installed.clone();
                 for full in installed {
+// perf-lint:expect(PERF012, reason = "once-per-invocation eval construction")
                     let _ = self.eval(&format!("rename {} \"\"", crate::value::tcl_quote(&full)));
                 }
             }
@@ -174,6 +175,7 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         let mut installed = Vec::new();
         for (cmd, words) in &snapshot {
+            // perf-lint:expect(PERF012, reason = "once-per-module-command name construction")
             let full = format!("::{}::{}", key, cmd);
             let mut call = String::new();
             for w in words {
@@ -187,6 +189,7 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 DynAbi::V2List => call.push_str("{*}$args"),
                 DynAbi::V1Join => call.push_str("[join $args \"\\u0001\"]"),
             }
+// perf-lint:expect(PERF012, reason = "once-per-invocation eval script construction")
             let script = format!(
                 "proc {} {{args}} {{ {} }}",
                 crate::value::tcl_quote(&full),
@@ -238,6 +241,7 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         let installed = rec.installed.clone();
         for full in installed {
+// perf-lint:expect(PERF012, reason = "once-per-invocation eval construction")
             let _ = interp.eval(&format!("rename {} \"\"", crate::value::tcl_quote(&full)));
         }
         let rec = interp.dyn_modules.get_mut(&key).expect("record");

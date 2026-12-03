@@ -406,6 +406,7 @@ impl Interp {
             } else {
                 break;
             }
+// perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
             let mut cmd = format!("{} {}", script, q(cmdtext));
             for e in &extra {
                 cmd.push(' ');
@@ -442,6 +443,7 @@ impl Interp {
             let ok_val = match r {
                 Err(e) => {
                     // 错误臂：不回填旧链（置换），补专帧 + fresh 抑制旗。
+// perf-lint:expect(PERF012, reason = "cold error-exit construction")
                     self.err_exit_frame_raw(&format!(
                         "{} trace on \"{}\"",
                         frame_op, frame_text
@@ -637,6 +639,7 @@ impl Interp {
             |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
         let (oldq, newq) = (qual(old), qual(new));
         for s in scripts.into_iter().rev() {
+// perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
             let cmd = format!("{} {} {} {}", s, q(&oldq), q(&newq), op);
             let _ = self.eval_isolated(&cmd);
         }

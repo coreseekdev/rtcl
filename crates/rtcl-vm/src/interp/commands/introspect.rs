@@ -439,6 +439,7 @@ pub fn cmd_stacktrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let depth = interp.frames.len();
     let mut entries = Vec::new();
     for i in (0..depth).rev() {
+// perf-lint:expect(PERF012, reason = "introspection report builder (info command, once per invocation)")
         let frame_info = format!("frame{}", i);
         entries.push(Value::from_str(&frame_info));
         entries.push(Value::from_str(""));  // file (not tracked yet)

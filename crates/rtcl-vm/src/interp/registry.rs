@@ -715,6 +715,7 @@ impl Interp {
                 if param == "args" {
                     parts.push("?arg ...?".to_string());
                 } else if default.is_some() {
+// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                     parts.push(format!("?{}?", param));
                 } else {
                     parts.push(param.clone());

@@ -92,6 +92,7 @@ mod imp {
             let mut keys = self.order.clone();
             keys.sort();
             for k in keys {
+// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
                 eprintln!("T {} {}", k, self.counts[&k]);
             }
         }

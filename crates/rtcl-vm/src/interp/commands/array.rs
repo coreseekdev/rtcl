@@ -307,6 +307,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
             for chunk in list.chunks(2) {
+// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
                 let var_name = format!("{}({})", array_name, chunk[0].as_str());
                 interp.set_var(&var_name, chunk[1].clone())?;
             }
@@ -640,6 +641,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // default-answer array reads defaults; a vanished element
                 // errors).
                 let value = interp
+// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
                     .get_var(&format!("{}({})", array_name2, key))
                     .cloned();
                 let value = match value {
@@ -746,6 +748,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 整数组扫描的元素 unset trace 的 name1 = 裸数组名
                 // （9.1 实测 {tb j unset}，与 unset tb(j) 直元素的
                 // {tb(j) j unset} 相对，C 阶段钉形）。
+// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
                 let _ = interp.unset_var_form(&format!("{}({})", array_name, elem), false);
             }
             Ok(Value::empty())

@@ -2073,6 +2073,7 @@ impl Interp {
         let mut env_elems = 0usize;
         #[cfg(feature = "env")]
         for (key, val) in std::env::vars_os() {
+// perf-lint:expect(PERF012, reason = "once-per-env-key name construction")
             let full = format!("env({})", key.to_string_lossy());
             self.global_insert(full, Value::from_str(&val.to_string_lossy()));
             env_elems += 1;

@@ -1889,6 +1889,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 ])
                 .as_str()
                 .to_string();
+// perf-lint:expect(PERF012, reason = "cold error decoration")
                 interp.err_pending_inner = Some(format!(
                     "syntax {} {}",
                     crate::value::tcl_quote(msg),
@@ -4042,6 +4043,7 @@ fn foreach_bind(
                                 // and the command frame (tclsh top-level
                                 // shape).
                                 let what = if info.lmap { "lmap" } else { "foreach" };
+// perf-lint:expect(PERF012, reason = "cold error decoration")
                                 let deco = format!(
                                     "\n    (setting {} loop variable \"{}\")",
                                     what,

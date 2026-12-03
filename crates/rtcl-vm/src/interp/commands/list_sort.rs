@@ -472,6 +472,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 select_from_sublist(interp, &list.get(ui), &index_specs)?
             };
             let mut m = if let Some(ref cmd) = command {
+// perf-lint:expect(PERF012, reason = "once-per-invocation eval script construction")
                 let script = format!(
                     "{} {} {}",
                     cmd,

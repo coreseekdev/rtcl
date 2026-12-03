@@ -90,9 +90,11 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if !auto_path.is_empty() {
             if let Some(list) = Value::from_str(&auto_path).as_list() {
                 for dir in &list {
+// perf-lint:expect(PERF012, reason = "once-per-package-directory scan")
                     let pkgindex = format!("{}/pkgIndex.tcl", dir.as_str());
                     if std::path::Path::new(&pkgindex).exists() {
                         // Source the pkgIndex.tcl (it may call `package provide`)
+// perf-lint:expect(PERF012, reason = "once-per-package-directory scan")
                         let _ = interp.eval_isolated(&format!("source {{{}}}", pkgindex));
                         // Check if now available
                         if let Some(v) = interp.packages.get(name) {

@@ -1074,6 +1074,7 @@ mod table {
     fn read_enc(name: &str) -> Option<String> {
         let dirs = dirs().read().ok()?;
         for dir in dirs.iter() {
+// perf-lint:expect(PERF012, reason = "cold filesystem probe path construction")
             let path = dir.join(format!("{}.enc", name));
             if let Ok(d) = std::fs::read_to_string(&path) {
                 return Some(d);

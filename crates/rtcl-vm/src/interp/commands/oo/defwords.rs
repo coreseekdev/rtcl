@@ -259,6 +259,7 @@ pub(super) fn parse_param_list(interp: &mut Interp, text: &str) -> Result<Vec<(S
         if parts.len() > 2 {
             formal_error(
                 interp,
+// perf-lint:expect(PERF012, reason = "cold message construction")
                 format!(
                     "too many fields in argument specifier \"{}\"",
                     item.as_str()
@@ -277,12 +278,14 @@ pub(super) fn parse_param_list(interp: &mut Interp, text: &str) -> Result<Vec<(S
                 if bytes[last] == b')' {
                     formal_error(
                         interp,
+// perf-lint:expect(PERF012, reason = "cold parameter-validation error construction")
                         format!("formal parameter \"{}\" is an array element", name),
                     )?;
                 }
             } else if bytes[i] == b':' && bytes.get(i + 1) == Some(&b':') {
                 formal_error(
                     interp,
+// perf-lint:expect(PERF012, reason = "cold parameter-validation error construction")
                     format!("formal parameter \"{}\" is not a simple name", name),
                 )?;
             }

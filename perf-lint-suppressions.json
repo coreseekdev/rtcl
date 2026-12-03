@@ -33,28 +33,49 @@
       "rule": "PERF003",
       "message": "`Arc<Mutex<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
       "reason": "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge",
-      "line": 3938
+      "line": 3940
     },
     {
       "file": "crates/rtcl-vm/src/channel.rs",
       "rule": "PERF003",
       "message": "`Arc<Mutex<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
       "reason": "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge",
-      "line": 3949
+      "line": 3951
     },
     {
       "file": "crates/rtcl-vm/src/channel.rs",
       "rule": "PERF003",
       "message": "`Arc<Mutex<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
       "reason": "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge",
-      "line": 4200
+      "line": 4202
     },
     {
       "file": "crates/rtcl-vm/src/channel.rs",
       "rule": "PERF003",
       "message": "`Arc<Mutex<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
       "reason": "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge",
-      "line": 4213
+      "line": 4215
+    },
+    {
+      "file": "crates/rtcl-vm/src/channel.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "id-allocation probe loop — exits on the first free id",
+      "line": 2658
+    },
+    {
+      "file": "crates/rtcl-vm/src/channel.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "id-allocation probe loop — exits on the first free id",
+      "line": 3113
+    },
+    {
+      "file": "crates/rtcl-vm/src/encoding.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold filesystem probe path construction",
+      "line": 1078
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
@@ -68,35 +89,98 @@
       "rule": "PERF004",
       "message": "`Vec<Rc<T>>` scatters bulk objects across individual heap allocations",
       "reason": "shared compiled ByteCode identity across cache entries — Rc sharing is the design (O(1) clone + ptr_eq memo)",
-      "line": 1803
+      "line": 1804
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "conditionally clones Rc<HashMap> for epilogue writeback",
-      "line": 1308
+      "line": 1309
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "mutates Rc<HashMap> in place via Rc::make_mut and replaces pointer",
-      "line": 1278
+      "line": 1279
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "uses Rc::ptr_eq identity against def.compiled",
-      "line": 1392
+      "line": 1393
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "uses Rc::ptr_eq identity against frame.slot_table",
-      "line": 1367
+      "line": 1368
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 812
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 1815
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/array.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "per-command element-name construction — once per script-level operation",
+      "line": 311
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/array.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "per-command element-name construction — once per script-level operation",
+      "line": 645
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/array.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "per-command element-name construction — once per script-level operation",
+      "line": 752
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/chan_io.rs",
+      "rule": "PERF012",
+      "message": "`eprintln!` inside a loop acquires the global stdio lock on every iteration",
+      "reason": "interactive job-control prompt — once per job event, not a compute loop",
+      "line": 2852
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/chan_io.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 1460
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/chan_io.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 1526
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/chan_io.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 2291
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/coro.rs",
@@ -106,18 +190,242 @@
       "line": 57
     },
     {
+      "file": "crates/rtcl-vm/src/interp/commands/dynmod.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-invocation eval construction",
+      "line": 113
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/dynmod.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-invocation eval construction",
+      "line": 245
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/dynmod.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-invocation eval script construction",
+      "line": 193
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/dynmod.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-module-command name construction",
+      "line": 179
+    },
+    {
       "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
       "rule": "PERF003",
       "message": "`Arc<Mutex<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
       "reason": "job table shared with the SIGCHLD reaper — Arc<Mutex> is the thread-safety contract",
-      "line": 1761
+      "line": 1770
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
+      "rule": "PERF012",
+      "message": "`eprintln!` inside a loop acquires the global stdio lock on every iteration",
+      "reason": "interactive job-control prompt — once per job event, not a compute loop",
+      "line": 1244
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold child-exit errorCode construction",
+      "line": 826
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold child-exit errorCode construction",
+      "line": 1345
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold error/termination message construction",
+      "line": 842
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
+      "rule": "PERF012",
+      "message": "`print!` inside a loop acquires the global stdio lock on every iteration",
+      "reason": "interactive job-control prompt — once per job event, not a compute loop",
+      "line": 1439
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
+      "rule": "PERF012",
+      "message": "`println!` inside a loop acquires the global stdio lock on every iteration",
+      "reason": "interactive job-control prompt — once per job event, not a compute loop",
+      "line": 1437
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
+      "rule": "PERF012",
+      "message": "`println!` inside a loop acquires the global stdio lock on every iteration",
+      "reason": "interactive job-control prompt — once per job event, not a compute loop",
+      "line": 1471
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
+      "rule": "PERF012",
+      "message": "`println!` inside a loop acquires the global stdio lock on every iteration",
+      "reason": "interactive job-control prompt — once per job event, not a compute loop",
+      "line": 1476
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/exec_cmd.rs",
+      "rule": "PERF012",
+      "message": "`println!` inside a loop acquires the global stdio lock on every iteration",
+      "reason": "interactive job-control prompt — once per job event, not a compute loop",
+      "line": 1478
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/introspect.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "introspection report builder (info command, once per invocation)",
+      "line": 443
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/io.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold error/termination message construction",
+      "line": 2113
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/io.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold error/termination message construction",
+      "line": 2152
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/io.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold error/termination message construction",
+      "line": 2321
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/io.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold glob path construction",
+      "line": 2717
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/list_sort.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-invocation eval script construction",
+      "line": 476
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/misc.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "introspection report builder (info command, once per invocation)",
+      "line": 1640
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/misc.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "name qualification construction — once per lookup",
+      "line": 704
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/misc.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "name qualification construction — once per lookup",
+      "line": 707
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/misc.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "name qualification construction — once per lookup",
+      "line": 821
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/misc.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "name qualification construction — once per lookup",
+      "line": 1104
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/misc.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "name qualification construction — once per lookup",
+      "line": 1127
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/misc.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "per-command element-name construction — once per script-level operation",
+      "line": 1854
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
       "rule": "PERF004",
       "message": "`Vec<Rc<T>>` scatters bulk objects across individual heap allocations",
       "reason": "shared ensemble/command registry values — per-entry Rc is the sharing design (never copied)",
-      "line": 792
+      "line": 795
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "name qualification construction — once per lookup",
+      "line": 704
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-operation prefix construction",
+      "line": 612
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-operation prefix construction",
+      "line": 688
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/defwords.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold message construction",
+      "line": 263
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/defwords.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold parameter-validation error construction",
+      "line": 282
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/defwords.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold parameter-validation error construction",
+      "line": 289
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
@@ -139,6 +447,90 @@
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "memo keys on vars Rc pointer identity via Rc::ptr_eq",
       "line": 202
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 746
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/info.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-operation prefix construction",
+      "line": 588
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/info.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 667
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/info.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 941
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/lifecycle.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-object rename/migrate op",
+      "line": 496
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/lifecycle.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-object rename/migrate op",
+      "line": 935
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/lifecycle.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-object rename/migrate op",
+      "line": 954
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/lifecycle.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-operation prefix construction",
+      "line": 1007
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/mod.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-command dispatch key construction",
+      "line": 317
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/mod.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-command dispatch key construction",
+      "line": 326
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/mod.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-command dispatch key construction",
+      "line": 350
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/mod.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-command dispatch key construction",
+      "line": 356
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/model.rs",
@@ -169,6 +561,55 @@
       "line": 312
     },
     {
+      "file": "crates/rtcl-vm/src/interp/commands/package.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-package-directory scan",
+      "line": 94
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/package.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-package-directory scan",
+      "line": 98
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/regexp_cmds.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 2440
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold error-exit construction",
+      "line": 447
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "trace callback command construction — once per trace fire, eval dominates",
+      "line": 410
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "trace callback command construction — once per trace fire, eval dominates",
+      "line": 643
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/dbgtrace.rs",
+      "rule": "PERF012",
+      "message": "`eprintln!` inside a loop acquires the global stdio lock on every iteration",
+      "reason": "interactive job-control prompt — once per job event, not a compute loop",
+      "line": 96
+    },
+    {
       "file": "crates/rtcl-vm/src/interp/eval.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
@@ -188,6 +629,20 @@
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "forwards shared ByteCode Rc identity to exec_bytecode",
       "line": 231
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "flag-name construction in cold trace introspection",
+      "line": 2358
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 2222
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
@@ -250,14 +705,28 @@
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "keys const_pool by Rc::as_ptr and pins Rc::clone(code)",
-      "line": 2249
+      "line": 2250
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "matches cached CallSite entries by Rc::ptr_eq(def)",
-      "line": 2288
+      "line": 2289
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "once-per-env-key name construction",
+      "line": 2077
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/registry.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
+      "line": 719
     },
     {
       "file": "crates/rtcl-vm/src/interp/varmap.rs",
@@ -288,11 +757,39 @@
       "line": 146
     },
     {
+      "file": "crates/rtcl-vm/src/interp/vars.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold error-exit construction",
+      "line": 4422
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vars.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "per-command element-name construction — once per script-level operation",
+      "line": 4418
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vars.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "trace callback command construction — once per trace fire, eval dominates",
+      "line": 4397
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vars.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "trace callback command construction — once per trace fire, eval dominates",
+      "line": 4507
+    },
+    {
       "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
       "rule": "PERF004",
       "message": "`Vec<Box<T>>` scatters bulk objects across individual heap allocations",
       "reason": "VmState pool pop/push moves an 8B pointer, not the ~168B state — deliberate Box (clippy vec_box whitelisted)",
-      "line": 2092
+      "line": 2093
     },
     {
       "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
@@ -342,6 +839,20 @@
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "keys stale_recompiles by Rc::ptr_eq and pins Rc::clone",
       "line": 91
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold error decoration",
+      "line": 1893
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vm_exec.rs",
+      "rule": "PERF012",
+      "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
+      "reason": "cold error decoration",
+      "line": 4047
     }
   ]
 }

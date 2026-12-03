@@ -861,10 +861,10 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         ));
                     }
                 }
-                UpvarLink::Global(Rc::from(key))
+                UpvarLink::Global(interp.syms.intern(key))
             }
             UpvarTarget::Ns(ns) => {
-                UpvarLink::Global(Rc::from(interp.canonical_global_in(interp.syms.get(*ns), &other_var)))
+                UpvarLink::Global(interp.syms.intern(interp.canonical_global_in(interp.syms.get(*ns), &other_var)))
             }
             UpvarTarget::Frame(fi) => {
                 // 帧目标的**根限定**名穿 ns 规则解析（tclsh level-N 帧
@@ -893,7 +893,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 ));
                             }
                         }
-                        UpvarLink::Global(Rc::from(key))
+                        UpvarLink::Global(interp.syms.intern(key))
                     }
                     None => UpvarLink::Frame {
                         frame_index: *fi,
@@ -907,7 +907,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 UpvarLink::Frame { frame_index, var_name } => interp
                     .frames
                     .get(*frame_index)
-                    .and_then(|f| f.upvars.get(var_name.as_str()))
+                    .and_then(|f| f.upvars.get(&var_name))
                     .cloned(),
                 UpvarLink::Global(_) | UpvarLink::Dead { .. } => None,
             };

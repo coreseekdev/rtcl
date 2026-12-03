@@ -71,8 +71,7 @@ pub(crate) enum UpvarLink {
     /// in `var_link_cache` and handed to the frame's upvar map, slot
     /// `link_keys` and `globals` probes by refcount — a `variable` link
     /// installed on every method call allocated four strings here.
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
-    Global(Rc<str>),
+    Global(perf_guard::SymId),
     /// Link to `frames[frame_index].locals[name]`.
     Frame { frame_index: usize, var_name: String },
     /// The link's target was destroyed by a `namespace delete` (or the
@@ -91,7 +90,7 @@ pub(crate) enum UpvarLink {
 /// are memoised (`ProcMemo`) and re-inserted on every call, so the key is
 /// a refcount bump rather than a fresh `String`.
 // perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
-pub(crate) type UpvarMap = varmap::FxHashedMap<Rc<str>, UpvarLink>;
+pub(crate) type UpvarMap = varmap::FxHashedMap<perf_guard::SymId, UpvarLink>;
 
 /// One OO-method `variable` prelink: the declared name plus the
 /// once-ness flag of its namespace-set registration (the registering
@@ -99,15 +98,12 @@ pub(crate) type UpvarMap = varmap::FxHashedMap<Rc<str>, UpvarLink>;
 /// re-created namespace implies a retired chain memo).
 #[derive(Debug)]
 pub(crate) struct PrelinkEntry {
-// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
-    pub(crate) name: Rc<str>,
+    pub(crate) name: perf_guard::SymId,
     /// `resolve_var_link`'s deterministic result — pure string math
     /// memoised by that call; precomputed with the prelink list so the
     /// per-call install skips the probe entirely.
-// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
-    pub(crate) qualified: Rc<str>,
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) ns_part: Rc<str>,
+    pub(crate) qualified: perf_guard::SymId,
+    pub(crate) ns_part: perf_guard::SymId,
     pub(crate) registered: core::cell::Cell<bool>,
     /// The frame slot holding `name` in the linked body's compiled locals
     /// (precomputed with the list; the installing frame IS that body's, so
@@ -121,8 +117,7 @@ pub(crate) struct PrelinkEntry {
 /// all instances of the class (zero per-instance memory).
 #[derive(Debug)]
 pub(crate) struct MethodVarSpec {
-// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
-    pub(crate) name: Rc<str>,
+    pub(crate) name: perf_guard::SymId,
     pub(crate) slot: Option<u32>,
     pub(crate) has_colons: bool,
 }
@@ -719,7 +714,7 @@ pub struct Interp {
     /// caches (wasm32 is a target).
 // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
 // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
-    pub(crate) var_link_cache: VarMap<VarMap<(Rc<str>, Rc<str>)>>,
+    pub(crate) var_link_cache: VarMap<VarMap<(perf_guard::SymId, perf_guard::SymId)>>,
     /// Command-table generation: bumped at every command-table mutation.
     pub(crate) cmd_generation: u64,
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探

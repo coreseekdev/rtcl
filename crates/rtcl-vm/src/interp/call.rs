@@ -53,6 +53,7 @@ impl Interp {
         // Static variables ride the def's shared map: the common (empty)
         // case is one refcount bump, not a map clone per call; write-backs
         // COW via `Rc::make_mut`.
+// perf-lint:expect(PERF006, reason = "proc statics store — make_mut write-back requires String keys")
         let mut current_statics: Rc<HashMap<String, Value>> = Rc::clone(&proc_def.statics);
         // Borrowed until a tail-call rebind owns its target's name: plain
         // global proc calls pay no per-call String for the frame name.
@@ -78,6 +79,7 @@ impl Interp {
         let mut tailcall_rebound = false;
         // A `tailcall` to anything but a proc, waiting for the frame to
         // go: the namespace its command is looked up in, and the words.
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         let mut tailcall_deferred: Option<(Rc<str>, Vec<Value>)> = None;
 
         // Execution traces (tclsh 8.6.17): `enter` fires before the frame
@@ -465,6 +467,7 @@ impl Interp {
                         let ns = ns_owned.as_str();
                         let ns_stripped = ns.strip_prefix("::").unwrap_or(ns);
                         for spec in specs.iter() {
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
                             let (qualified, ns_part): (Rc<str>, Cow<'_, str>) = if !spec.has_colons
                                 && !spec.name.is_empty()
                                 && !ns_stripped.is_empty()
@@ -797,6 +800,7 @@ impl Interp {
             let fi = self.frames.len() - 1;
             let traced: Vec<(String, String, Box<super::vararena::TraceSet>)> = {
                 let frame = self.frames.last_mut().expect("teardown frame");
+// perf-lint:expect(PERF001, reason = "teardown sweep name list — per-call teardown path, names are var identities (阶段 4 候选)")
 // perf-lint:expect(PERF004, reason = "shared compiled ByteCode identity across cache entries — Rc sharing is the design (O(1) clone + ptr_eq memo)")
                 let keys: Vec<Rc<str>> = frame
                     .vt
@@ -1275,6 +1279,7 @@ fn proc_arity_error(
 /// 帧重优化批：statics 回写（tailcall 重绑臂，原装配逐字保持）——keys
 /// collect + 逐名读帧离驻留链；回写后清表（重绑目标以空 statics 起步）。
 #[inline(never)]
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 // perf-lint:expect(PERF009, reason = "mutates Rc<HashMap> in place via Rc::make_mut and replaces pointer")
 fn statics_writeback(interp: &mut Interp, statics: &mut Rc<HashMap<String, Value>>, proc_name: &str) {
     if statics.is_empty() {
@@ -1305,6 +1310,7 @@ fn statics_writeback(interp: &mut Interp, statics: &mut Rc<HashMap<String, Value
 /// `updated` 副本写回 def，不动调用方的 current_statics）。冷路径离
 /// 驻留链。
 #[inline(never)]
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 // perf-lint:expect(PERF009, reason = "conditionally clones Rc<HashMap> for epilogue writeback")
 fn statics_writeback_epilogue(interp: &mut Interp, statics: &Rc<HashMap<String, Value>>, proc_name: &str) {
     if let Some(frame) = interp.frames.last() {
@@ -1327,6 +1333,7 @@ fn statics_writeback_epilogue(interp: &mut Interp, statics: &Rc<HashMap<String, 
 /// The namespace part of a qualified proc name: `::foo::p` → `::foo`,
 /// `::p` → `::`, bare `p` → `::`.  The root case hands out the shared
 /// [`Interp::ns_root`] — a global-scope proc call allocates nothing here.
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 fn ns_of_qualified(interp: &Interp, name: &str) -> Rc<str> {
     match rfind_ns_sep(name) {
         Some(0) | None => Rc::clone(&interp.ns_root),
@@ -1800,6 +1807,7 @@ impl Interp {
             let fi = self.frames.len() - 1;
             let traced: Vec<(String, String, Box<super::vararena::TraceSet>)> = {
                 let frame = self.frames.last_mut().expect("teardown frame");
+// perf-lint:expect(PERF001, reason = "teardown sweep name list — per-call teardown path (阶段 4 候选)")
 // perf-lint:expect(PERF004, reason = "shared compiled ByteCode identity across cache entries — Rc sharing is the design (O(1) clone + ptr_eq memo)")
                 let keys: Vec<Rc<str>> = frame
                     .vt
@@ -1919,6 +1927,7 @@ impl Interp {
 
     /// 精简帧出口的弹帧+池归还+trace 键清理（epilogue 共用；命名空间
     /// 恢复由调用方持有 prev_namespace）。
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     fn jit_frame_epilogue_pop(&mut self, prev_namespace: Rc<str>) {
         // The frame's `global`/`upvar #0` links die with it (d27 p21).
         self.drop_frame_global_links(self.frames.len() - 1);

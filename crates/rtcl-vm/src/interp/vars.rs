@@ -4633,6 +4633,7 @@ impl Interp {
     /// leading `::` both match (the two call sites spell it differently).
     pub(crate) fn materialize_frame_links(&mut self, var_prefix: &str) {
         let norm_prefix = var_prefix.trim_start_matches(':');
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         let mut to_seed: Vec<(usize, Rc<str>, String)> = Vec::new();
         for (fi, f) in self.frames.iter().enumerate() {
             for (name, link) in f.upvars.iter() {

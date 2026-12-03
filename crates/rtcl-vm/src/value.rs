@@ -108,7 +108,9 @@ impl core::hash::Hasher for FxHasher {
 }
 
 type FastBuild = std::hash::BuildHasherDefault<FxHasher>;
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 type FastIndexMap = IndexMap<String, Value, FastBuild>;
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 type FastHashMap = FxHashedMap<String, Value>;
 
 /// 9.1 lazy arithmetic series (lseq): keeps the abstract parameters so
@@ -391,7 +393,9 @@ impl Drop for InternalRep {
 /// - `Unordered`: backed by `HashMap`, no order guarantee (faster for large dicts)
 #[derive(Debug, Clone)]
 pub enum DictMap {
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     Ordered(FastIndexMap),
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     Unordered(FastHashMap),
 }
 

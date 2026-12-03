@@ -1044,13 +1044,17 @@ mod table {
         DIRS.get_or_init(|| RwLock::new(default_dirs()))
     }
 
+// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     fn cache() -> &'static Mutex<HashMap<String, Option<Arc<Codec>>>> {
+// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
         static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<Codec>>>>> =
             OnceLock::new();
         CACHE.get_or_init(|| Mutex::new(HashMap::default()))
     }
 
+// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     fn table_cache() -> &'static Mutex<HashMap<String, Option<Arc<TableEncoding>>>> {
+// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
         static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<TableEncoding>>>>> =
             OnceLock::new();
         CACHE.get_or_init(|| Mutex::new(HashMap::default()))

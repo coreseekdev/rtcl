@@ -306,6 +306,7 @@ pub(super) fn owner_word<'a>(interp: &'a Interp, owner: &Owner) -> &'a str {
 /// `unexport` hiding applies (an unexported name resolves to nothing).
 pub(super) fn class_call_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
     let mut out: Vec<ChainEntry> = Vec::new();
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
     if let Some(cls) = interp.oo.class_of(key) {
         for m in &cls.mixins {

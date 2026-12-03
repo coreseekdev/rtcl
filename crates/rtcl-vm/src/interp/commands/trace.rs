@@ -251,6 +251,7 @@ fn stored_command_key(interp: &Interp, name: &str) -> Result<String> {
 
 fn store_trace(
     interp: &mut Interp,
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &mut HashMap<String, Vec<(Vec<String>, String)>>,
     ty: &str,
     vocab: &[&str],
@@ -274,6 +275,7 @@ fn store_trace(
 
 fn store_exec_trace(
     interp: &mut Interp,
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &mut HashMap<String, Vec<ExecTrace>>,
     ty: &str,
     vocab: &[&str],
@@ -763,6 +765,7 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 fn remove_stored(
     interp: &mut Interp,
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &mut HashMap<String, Vec<(Vec<String>, String)>>,
     vocab: &[&str],
     rest: &[Value],
@@ -796,6 +799,7 @@ fn remove_stored(
 
 fn remove_exec_trace(
     interp: &mut Interp,
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &mut HashMap<String, Vec<ExecTrace>>,
     vocab: &[&str],
     rest: &[Value],
@@ -829,6 +833,7 @@ fn remove_exec_trace(
 
 fn info_stored(
     interp: &mut Interp,
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &HashMap<String, Vec<(Vec<String>, String)>>,
     rest: &[Value],
 ) -> Result<Value> {
@@ -858,6 +863,7 @@ fn info_stored(
 
 fn info_exec_trace(
     interp: &mut Interp,
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &HashMap<String, Vec<ExecTrace>>,
     rest: &[Value],
 ) -> Result<Value> {

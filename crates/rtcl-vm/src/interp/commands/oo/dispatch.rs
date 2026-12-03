@@ -39,6 +39,7 @@ pub(super) fn exec_chain_entry(
             // 在对象 ns 求值）。<cloned> 为复制钩子占位（oo::copy 另走
             // build_chain 探测）。
             "variable" => {
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
                 let ns_rc: Rc<str> = Rc::from(object_ns_of(interp, key));
                 let prev = std::mem::replace(&mut interp.current_namespace, ns_rc);
                 let mut a: Vec<Value> = vec![Value::from_str("variable")];
@@ -53,6 +54,7 @@ pub(super) fn exec_chain_entry(
                 Ok(Value::from_str(&format!("{}::{}", ns, name)))
             }
             "eval" => {
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
                 let ns_rc: Rc<str> = Rc::from(object_ns_of(interp, key));
                 let prev = std::mem::replace(&mut interp.current_namespace, ns_rc);
                 let script = call_args
@@ -669,6 +671,7 @@ pub(super) fn eval_property_script(interp: &mut Interp, script: &str, args: &[Va
 pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Result<Value> {
     let ns_id = object_ns_id_of(interp, obj_key);
     if let Some(getter_id) = p.getter {
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
         let ns_rc: Rc<str> = Rc::from(interp.oo.name_of(ns_id));
         let prev = core::mem::replace(&mut interp.current_namespace, ns_rc);
         let r = with_oo_name(interp, getter_id, |interp, getter| {
@@ -687,6 +690,7 @@ pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Re
 pub(super) fn cfg_set(interp: &mut Interp, obj_key: &str, p: &PropertyDef, value: Value) -> Result<Value> {
     let ns_id = object_ns_id_of(interp, obj_key);
     if let Some(setter_id) = p.setter {
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
         let ns_rc: Rc<str> = Rc::from(interp.oo.name_of(ns_id));
         let prev = core::mem::replace(&mut interp.current_namespace, ns_rc);
         let r = with_oo_name(interp, setter_id, |interp, setter| {

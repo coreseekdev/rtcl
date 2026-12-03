@@ -1092,6 +1092,7 @@ enum UpvarTarget {
     /// The true global namespace (`upvar #0`, fell off everything).
     GlobalNs,
     /// An open `namespace eval`'s (or fallen-off caller's) variable table.
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     Ns(Rc<str>),
     /// A proc frame by absolute index.
     Frame(usize),

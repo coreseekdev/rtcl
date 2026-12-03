@@ -2,10 +2,94 @@
   "suppressions": [
     {
       "file": "crates/rtcl-ir/src/bytecode.rs",
+      "rule": "PERF001",
+      "message": "`Box<str>` is in the same heap-string class as `Rc<str>`/`Arc<str>`: still pays 16B fat-ptr + per-string heap alloc + full copy on clone",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 269
+    },
+    {
+      "file": "crates/rtcl-ir/src/bytecode.rs",
+      "rule": "PERF001",
+      "message": "`Box<str>` is in the same heap-string class as `Rc<str>`/`Arc<str>`: still pays 16B fat-ptr + per-string heap alloc + full copy on clone",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 289
+    },
+    {
+      "file": "crates/rtcl-ir/src/bytecode.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 299
+    },
+    {
+      "file": "crates/rtcl-ir/src/bytecode.rs",
       "rule": "PERF007",
       "message": "`std::collections::HashMap` uses slow SipHash 1-3",
       "reason": "central FxHash BuildHasherDefault alias (non-SipHash, zero external deps)",
       "line": 64
+    },
+    {
+      "file": "crates/rtcl-parser/src/compiler.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 57
+    },
+    {
+      "file": "crates/rtcl-parser/src/compiler.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 211
+    },
+    {
+      "file": "crates/rtcl-parser/src/compiler.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 220
+    },
+    {
+      "file": "crates/rtcl-parser/src/compiler.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 230
+    },
+    {
+      "file": "crates/rtcl-parser/src/compiler.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 243
+    },
+    {
+      "file": "crates/rtcl-parser/src/compiler.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 258
+    },
+    {
+      "file": "crates/rtcl-parser/src/compiler.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 269
+    },
+    {
+      "file": "crates/rtcl-parser/src/compiler.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 281
+    },
+    {
+      "file": "crates/rtcl-parser/src/lib.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 61
     },
     {
       "file": "crates/rtcl-regexp-spencer/src/captures.rs",
@@ -72,66 +156,157 @@
     },
     {
       "file": "crates/rtcl-vm/src/encoding.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern",
+      "line": 1048
+    },
+    {
+      "file": "crates/rtcl-vm/src/encoding.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern",
+      "line": 1050
+    },
+    {
+      "file": "crates/rtcl-vm/src/encoding.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern",
+      "line": 1056
+    },
+    {
+      "file": "crates/rtcl-vm/src/encoding.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern",
+      "line": 1058
+    },
+    {
+      "file": "crates/rtcl-vm/src/encoding.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "cold filesystem probe path construction",
-      "line": 1078
+      "line": 1082
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 83
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 471
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1337
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1931
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "teardown sweep name list — per-call teardown path (阶段 4 候选)",
+      "line": 1812
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "teardown sweep name list — per-call teardown path, names are var identities (阶段 4 候选)",
+      "line": 805
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF004",
       "message": "`Vec<Rc<T>>` scatters bulk objects across individual heap allocations",
       "reason": "shared compiled ByteCode identity across cache entries — Rc sharing is the design (O(1) clone + ptr_eq memo)",
-      "line": 801
+      "line": 805
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF004",
       "message": "`Vec<Rc<T>>` scatters bulk objects across individual heap allocations",
       "reason": "shared compiled ByteCode identity across cache entries — Rc sharing is the design (O(1) clone + ptr_eq memo)",
-      "line": 1804
+      "line": 1812
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1284
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1315
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/call.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "proc statics store — make_mut write-back requires String keys",
+      "line": 57
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "conditionally clones Rc<HashMap> for epilogue writeback",
-      "line": 1309
+      "line": 1315
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "mutates Rc<HashMap> in place via Rc::make_mut and replaces pointer",
-      "line": 1279
+      "line": 1284
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "uses Rc::ptr_eq identity against def.compiled",
-      "line": 1393
+      "line": 1400
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "uses Rc::ptr_eq identity against frame.slot_table",
-      "line": 1368
+      "line": 1375
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
-      "line": 812
+      "line": 816
     },
     {
       "file": "crates/rtcl-vm/src/interp/call.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
-      "line": 1815
+      "line": 1823
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/array.rs",
@@ -288,11 +463,39 @@
       "line": 1478
     },
     {
+      "file": "crates/rtcl-vm/src/interp/commands/interp_cmd.rs",
+      "rule": "PERF006",
+      "message": "`FxHashedMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 148
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/introspect.rs",
+      "rule": "PERF006",
+      "message": "`HashSet<String>` allocates a heap String per entry",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 335
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/introspect.rs",
+      "rule": "PERF006",
+      "message": "`HashSet<String>` allocates a heap String per entry",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 337
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/introspect.rs",
+      "rule": "PERF006",
+      "message": "`HashSet<String>` allocates a heap String per entry",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 389
+    },
+    {
       "file": "crates/rtcl-vm/src/interp/commands/introspect.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "introspection report builder (info command, once per invocation)",
-      "line": 443
+      "line": 446
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/io.rs",
@@ -328,6 +531,13 @@
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "once-per-invocation eval script construction",
       "line": 476
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/misc.rs",
+      "rule": "PERF006",
+      "message": "`FxHashedMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 2501
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/misc.rs",
@@ -380,31 +590,59 @@
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 206
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 151
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 151
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 208
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
       "rule": "PERF004",
       "message": "`Vec<Rc<T>>` scatters bulk objects across individual heap allocations",
       "reason": "shared ensemble/command registry values — per-entry Rc is the sharing design (never copied)",
-      "line": 795
+      "line": 799
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "name qualification construction — once per lookup",
-      "line": 704
+      "line": 708
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "once-per-operation prefix construction",
-      "line": 612
+      "line": 616
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/namespace.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "once-per-operation prefix construction",
-      "line": 688
+      "line": 692
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/defwords.rs",
@@ -429,10 +667,38 @@
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 43
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 58
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 675
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 694
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "clones shared chain Rc into OoCallCache entry",
-      "line": 401
+      "line": 403
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
@@ -446,35 +712,42 @@
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "memo keys on vars Rc pointer identity via Rc::ptr_eq",
-      "line": 202
+      "line": 204
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/dispatch.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
-      "line": 746
+      "line": 750
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/info.rs",
+      "rule": "PERF006",
+      "message": "`HashSet<String>` allocates a heap String per entry",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 310
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/info.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "once-per-operation prefix construction",
-      "line": 588
+      "line": 589
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/info.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
-      "line": 667
+      "line": 668
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/info.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
-      "line": 941
+      "line": 942
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/lifecycle.rs",
@@ -548,6 +821,20 @@
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/model.rs",
+      "rule": "PERF006",
+      "message": "`FxMapK<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 615
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/model.rs",
+      "rule": "PERF006",
+      "message": "`FxMapK<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 622
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/model.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "returns Rc identity for O(1) pointer-eq memo lookup",
@@ -555,10 +842,45 @@
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/oo/resolve.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern",
+      "line": 108
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/resolve.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern",
+      "line": 116
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/resolve.rs",
+      "rule": "PERF006",
+      "message": "`HashSet<String>` allocates a heap String per entry",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 182
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/resolve.rs",
+      "rule": "PERF006",
+      "message": "`HashSet<String>` allocates a heap String per entry",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 215
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/resolve.rs",
+      "rule": "PERF006",
+      "message": "`HashSet<String>` allocates a heap String per entry",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 259
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/oo/resolve.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "returns Rc identity for O(1) pointer-eq memo lookup",
-      "line": 312
+      "line": 317
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/package.rs",
@@ -575,6 +897,13 @@
       "line": 98
     },
     {
+      "file": "crates/rtcl-vm/src/interp/commands/proc.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1096
+    },
+    {
       "file": "crates/rtcl-vm/src/interp/commands/regexp_cmds.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
@@ -583,143 +912,563 @@
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 255
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 279
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 769
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 803
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 837
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 867
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "cold error-exit construction",
-      "line": 447
+      "line": 449
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "trace callback command construction — once per trace fire, eval dominates",
-      "line": 410
+      "line": 412
     },
     {
       "file": "crates/rtcl-vm/src/interp/commands/trace.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "trace callback command construction — once per trace fire, eval dominates",
-      "line": 643
+      "line": 645
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/dbgtrace.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 51
     },
     {
       "file": "crates/rtcl-vm/src/interp/dbgtrace.rs",
       "rule": "PERF012",
       "message": "`eprintln!` inside a loop acquires the global stdio lock on every iteration",
       "reason": "interactive job-control prompt — once per job event, not a compute loop",
-      "line": 96
+      "line": 97
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1167
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1167
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1180
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1200
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1255
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure",
+      "line": 56
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 134
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/eval.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text",
+      "line": 933
     },
     {
       "file": "crates/rtcl-vm/src/interp/eval.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "clones shared script source Rc into ByteCode",
-      "line": 55
+      "line": 56
     },
     {
       "file": "crates/rtcl-vm/src/interp/eval.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "clones shared script source Rc into single-cmd unit",
-      "line": 930
+      "line": 933
     },
     {
       "file": "crates/rtcl-vm/src/interp/eval.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "forwards shared ByteCode Rc identity to exec_bytecode",
-      "line": 231
+      "line": 233
     },
     {
       "file": "crates/rtcl-vm/src/interp/eval.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "flag-name construction in cold trace introspection",
-      "line": 2358
+      "line": 2366
     },
     {
       "file": "crates/rtcl-vm/src/interp/eval.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "result-list element construction — the per-item allocation IS the output value, not loop waste",
-      "line": 2222
+      "line": 2230
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 110
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 859
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 866
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern",
+      "line": 723
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern",
+      "line": 723
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选",
+      "line": 739
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选",
+      "line": 748
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 75
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 255
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 261
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 443
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 852
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）",
+      "line": 878
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选",
+      "line": 94
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选",
+      "line": 103
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选",
+      "line": 108
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选",
+      "line": 125
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选",
+      "line": 440
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 55
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text",
+      "line": 1081
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF003",
       "message": "`Rc<RefCell<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
       "reason": "interp-local interior mutability behind &self accessors — single-threaded by Interp contract",
-      "line": 388
+      "line": 398
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF003",
       "message": "`Rc<RefCell<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
       "reason": "interp-local interior mutability behind &self accessors — single-threaded by Interp contract",
-      "line": 394
+      "line": 404
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF003",
       "message": "`Rc<RefCell<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code",
       "reason": "interp-local interior mutability behind &self accessors — single-threaded by Interp contract",
-      "line": 417
+      "line": 427
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF004",
       "message": "`FxHashedMap<_, Rc<V>>` scatters map values across per-entry heap allocations",
       "reason": "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)",
-      "line": 729
+      "line": 748
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF004",
       "message": "`HashMap<_, Rc<V>>` scatters map values across per-entry heap allocations",
       "reason": "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)",
-      "line": 721
+      "line": 739
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF004",
       "message": "`HashMap<_, Rc<V>>` scatters map values across per-entry heap allocations",
       "reason": "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)",
-      "line": 760
+      "line": 780
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF004",
       "message": "`Vec<Box<T>>` scatters bulk objects across individual heap allocations",
       "reason": "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)",
-      "line": 600
+      "line": 612
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF004",
       "message": "`Vec<Box<T>>` scatters bulk objects across individual heap allocations",
       "reason": "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)",
-      "line": 609
+      "line": 621
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`FxHashedMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 681
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`FxHashedMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 881
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`FxHashedMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "content-keyed cache with bounded eviction — interning arbitrary script-text keys into a non-evicting arena is an anti-pattern",
+      "line": 794
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 631
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 634
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 845
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 895
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 916
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 919
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 955
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 958
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1237
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1240
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1245
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1248
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1279
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1287
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1294
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1303
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1308
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1328
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1341
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 1347
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern",
+      "line": 780
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/mod.rs",
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "proc statics store — make_mut write-back requires String keys",
+      "line": 58
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "keys const_pool by Rc::as_ptr and pins Rc::clone(code)",
-      "line": 2250
+      "line": 2295
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF009",
       "message": "function signature passes reference to heap container `&Rc`",
       "reason": "matches cached CallSite entries by Rc::ptr_eq(def)",
-      "line": 2289
+      "line": 2334
     },
     {
       "file": "crates/rtcl-vm/src/interp/mod.rs",
       "rule": "PERF012",
       "message": "`format!` inside a hot loop allocates a fresh heap `String` on every iteration",
       "reason": "once-per-env-key name construction",
-      "line": 2077
+      "line": 2122
     },
     {
       "file": "crates/rtcl-vm/src/interp/registry.rs",
@@ -730,31 +1479,52 @@
     },
     {
       "file": "crates/rtcl-vm/src/interp/varmap.rs",
-      "rule": "PERF007",
-      "message": "`std::collections::HashMap` uses slow SipHash 1-3",
-      "reason": "central FxHash BuildHasherDefault alias (non-SipHash)",
-      "line": 130
+      "rule": "PERF006",
+      "message": "`HashMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "central FxHashedMap<String,V> alias — varmap 的既有键形态（键内容为任意用户变量名，非有界标识符集）",
+      "line": 131
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/varmap.rs",
+      "rule": "PERF006",
+      "message": "`HashSet<String>` allocates a heap String per entry",
+      "reason": "central FxHashedSet<String> alias — 同上，任意用户名集合",
+      "line": 148
     },
     {
       "file": "crates/rtcl-vm/src/interp/varmap.rs",
       "rule": "PERF007",
       "message": "`std::collections::HashMap` uses slow SipHash 1-3",
       "reason": "central FxHash BuildHasherDefault alias (non-SipHash)",
-      "line": 137
+      "line": 131
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/varmap.rs",
+      "rule": "PERF007",
+      "message": "`std::collections::HashMap` uses slow SipHash 1-3",
+      "reason": "central FxHash BuildHasherDefault alias (non-SipHash)",
+      "line": 138
     },
     {
       "file": "crates/rtcl-vm/src/interp/varmap.rs",
       "rule": "PERF007",
       "message": "`std::collections::HashSet` uses slow SipHash 1-3",
       "reason": "central FxHash BuildHasherDefault alias (non-SipHash)",
-      "line": 142
+      "line": 143
     },
     {
       "file": "crates/rtcl-vm/src/interp/varmap.rs",
       "rule": "PERF007",
       "message": "`std::collections::HashSet` uses slow SipHash 1-3",
       "reason": "central FxHash BuildHasherDefault alias (non-SipHash)",
-      "line": 146
+      "line": 148
+    },
+    {
+      "file": "crates/rtcl-vm/src/interp/vars.rs",
+      "rule": "PERF001",
+      "message": "`Rc<str>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 4637
     },
     {
       "file": "crates/rtcl-vm/src/interp/vars.rs",
@@ -859,7 +1629,35 @@
       "rule": "PERF002",
       "message": "`Box<Vec<T>>` creates needless double heap indirection",
       "reason": "Value enum layout is engineered to pointer width (cache-line packing, assert_cache_line_packed) — Box keeps the List variant at 16B; inlining Vec would bloat every Value by 16B",
-      "line": 341
+      "line": 343
+    },
+    {
+      "file": "crates/rtcl-vm/src/value.rs",
+      "rule": "PERF006",
+      "message": "`FxHashedMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 114
+    },
+    {
+      "file": "crates/rtcl-vm/src/value.rs",
+      "rule": "PERF006",
+      "message": "`FxHashedMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 399
+    },
+    {
+      "file": "crates/rtcl-vm/src/value.rs",
+      "rule": "PERF006",
+      "message": "`IndexMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 112
+    },
+    {
+      "file": "crates/rtcl-vm/src/value.rs",
+      "rule": "PERF006",
+      "message": "`IndexMap<String, _>` allocates a heap String per key and hashes bytes on lookup",
+      "reason": "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a",
+      "line": 397
     }
   ]
 }

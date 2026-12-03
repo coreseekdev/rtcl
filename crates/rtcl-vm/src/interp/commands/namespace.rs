@@ -146,6 +146,8 @@ pub(crate) fn split_var_tail(name: &str) -> &str {
 /// memoised in `var_link_cache` — shared by `cmd_variable` and the OO
 /// method prelink (which installs the same link without dispatching the
 /// command per call).
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
 pub(crate) fn resolve_var_link(interp: &mut Interp, ns: &str, raw_name: &str) -> (Rc<str>, Rc<str>) {
     const VAR_LINK_CACHE_MAX: usize = 1024;
     {
@@ -200,7 +202,9 @@ pub(crate) fn resolve_var_link(interp: &mut Interp, ns: &str, raw_name: &str) ->
     if interp.var_link_cache.len() >= VAR_LINK_CACHE_MAX {
         interp.var_link_cache.clear();
     }
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let qrc: Rc<str> = Rc::from(qualified.as_str());
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     let nprc: Rc<str> = Rc::from(ns_part.as_str());
     const VAR_LINK_NS_MAX: usize = 256;
     let inner = interp.var_link_cache.entry(ns.to_string()).or_default();

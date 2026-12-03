@@ -53,6 +53,7 @@ pub struct Compiler {
     /// The compilation unit's source text — every emitted [`CmdSite`] span
     /// points into it.  Inline-compiled bodies rebase their (body-relative)
     /// spans by [`Compiler::span_base`] so all sites share this one string.
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     source: Rc<str>,
     /// Delta added to the AST spans of the text currently being compiled
     /// (0 at unit top level; body-value start offset inside a braced body).
@@ -206,6 +207,7 @@ impl Compiler {
     /// [`Compiler::trace_mode`]）——执行面带 exec trace 的单元编译入
     /// 口传 `true`，树遍历逐字节同形的分派单元。非解释器调用方
     /// （jitsh/towasm/inspect 工具）传 `false` 与旧行为同形。
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit(source: Rc<str>, commands: &[Command], trace_mode: bool) -> ByteCode {
         Self::compile_impl(source, commands, false, &[], false, &[], trace_mode, false)
     }
@@ -214,6 +216,7 @@ impl Compiler {
     /// + 顶层语义保留——framed 错误帧、foreach/lmap 保持分派（bind 写
     /// 帧槽的顶层背衬 = C2）、运行时非 proc 语境信号
     ///（ByteCode.toplevel_slots）。
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit_toplevel(source: Rc<str>, commands: &[Command]) -> ByteCode {
         Self::compile_impl(source, commands, true, &[], true, &[], false, false)
     }
@@ -223,6 +226,7 @@ impl Compiler {
     /// + 恒 epoch 0」——当前被遮蔽的折叠名分派活绑定（编译产物与树遍历
     /// 逐字节同语义），epoch 戳由调用方（解释器）盖章为当前代。
     pub fn compile_unit_skipping(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         skip_folds: &[String],
@@ -235,6 +239,7 @@ impl Compiler {
     /// [`Self::compile_unit_toplevel`] + M3 遮蔽感知折叠（见
     /// [`Compiler::skip_folds`]）。
     pub fn compile_unit_toplevel_skipping(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         skip_folds: &[String],
@@ -249,6 +254,7 @@ impl Compiler {
     /// of table names compile to slot form.  The frame-side caller binds
     /// parameters positionally into slots — the order here is the contract.
     pub fn compile_unit_locals(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         param_names: &[&str],
@@ -259,6 +265,7 @@ impl Compiler {
     /// [`Self::compile_unit_locals`] + M3 遮蔽感知折叠：`skip_folds`
     /// 里的叶名不内联折叠（分派活绑定）。见 [`Compiler::skip_folds`]。
     pub fn compile_unit_locals_skipping(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         param_names: &[&str],
@@ -270,6 +277,7 @@ impl Compiler {
     }
 
     fn compile_impl(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         locals_mode: bool,

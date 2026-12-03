@@ -2497,6 +2497,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // Second pass: resolve labels to instruction indices.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut labels: crate::interp::varmap::FxHashedMap<String, usize> = crate::interp::varmap::FxHashedMap::default();
     for (i, ins) in raw.iter().enumerate() {
         if let RawAsmIns::Label(name) = ins {

@@ -57,6 +57,7 @@ pub use rtcl_ir::SrcSpan;
 /// function source the same way).
 #[derive(Debug, Clone)]
 pub struct ScriptUnit {
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub source: std::rc::Rc<str>,
     pub commands: Vec<Command>,
 }

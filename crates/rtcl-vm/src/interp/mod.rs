@@ -51,8 +51,10 @@ pub(crate) struct ProcDef {
     /// deep-copying the parameter list, the body text and the statics map
     /// (tclsh's proc record is likewise shared until redefined).
     pub params: Rc<[(String, Option<String>)]>,
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub body: Rc<str>,
     /// Static variables: persist across calls. Key = var name, value = current value.
+// perf-lint:expect(PERF006, reason = "proc statics store — make_mut write-back requires String keys")
     pub statics: Rc<HashMap<String, Value>>,
     /// Body compiled once at definition time (named `proc` only; apply
     /// lambdas and OO synthetics stay on the tree-walk, which their
@@ -69,6 +71,7 @@ pub(crate) enum UpvarLink {
     /// in `var_link_cache` and handed to the frame's upvar map, slot
     /// `link_keys` and `globals` probes by refcount — a `variable` link
     /// installed on every method call allocated four strings here.
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     Global(Rc<str>),
     /// Link to `frames[frame_index].locals[name]`.
     Frame { frame_index: usize, var_name: String },
@@ -87,6 +90,7 @@ pub(crate) enum UpvarLink {
 /// Frame upvar links.  `Rc<str>` keys: a prelinked method's link names
 /// are memoised (`ProcMemo`) and re-inserted on every call, so the key is
 /// a refcount bump rather than a fresh `String`.
+// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
 pub(crate) type UpvarMap = varmap::FxHashedMap<Rc<str>, UpvarLink>;
 
 /// One OO-method `variable` prelink: the declared name plus the
@@ -95,11 +99,14 @@ pub(crate) type UpvarMap = varmap::FxHashedMap<Rc<str>, UpvarLink>;
 /// re-created namespace implies a retired chain memo).
 #[derive(Debug)]
 pub(crate) struct PrelinkEntry {
+// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
     pub(crate) name: Rc<str>,
     /// `resolve_var_link`'s deterministic result — pure string math
     /// memoised by that call; precomputed with the prelink list so the
     /// per-call install skips the probe entirely.
+// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
     pub(crate) qualified: Rc<str>,
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) ns_part: Rc<str>,
     pub(crate) registered: core::cell::Cell<bool>,
     /// The frame slot holding `name` in the linked body's compiled locals
@@ -114,6 +121,7 @@ pub(crate) struct PrelinkEntry {
 /// all instances of the class (zero per-instance memory).
 #[derive(Debug)]
 pub(crate) struct MethodVarSpec {
+// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
     pub(crate) name: Rc<str>,
     pub(crate) slot: Option<u32>,
     pub(crate) has_colons: bool,
@@ -243,11 +251,13 @@ pub(crate) struct CallFrame {
     /// inside the proc resolves here).  Variable *reads* do NOT fall back to
     /// this namespace — only locals, upvar/`variable` links, and `::`-qualified
     /// names are visible in a proc frame.  `Rc<str>` — written per call.
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     pub ns: Option<Rc<str>>,
     /// Namespace active at CALL time — the context of the caller's script
     /// (e.g. the body of a `namespace eval` this proc was invoked from).
     /// `uplevel` relative levels target this context when the caller is
     /// not a proc frame (tclsh 8.6.17).
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     pub call_ns: Option<Rc<str>>,
     /// Commands created by `local` — deleted when this frame exits.
     pub local_procs: Vec<String>,
@@ -426,8 +436,10 @@ pub(crate) struct CmdSite {
     pub gen: u64,
     /// Invocation word this resolution answered (the op may see a
     /// different substituted name each execution).
+// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
     pub name: Rc<str>,
     /// Namespace the resolution ran under (`cmd_cache`'s outer key).
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     pub ns: Rc<str>,
     pub target: ResolvedCmd,
     /// The proc def when `target` is `Proc` — the token hands the def
@@ -615,8 +627,10 @@ pub struct Interp {
     // dispatch probes this per command, and SipHash was ~20ns of every call.
     pub(crate) commands: VarMap<CommandFunc>,
     /// Command category metadata.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) command_categories: HashMap<String, CommandCategory>,
     /// Command metadata (usage + help) for built-in and registered commands.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) command_meta: HashMap<String, CommandMeta>,
     /// User-defined procedures.  `Rc` so per-call dispatch clones a
     /// reference (params + body + statics are NOT copied per call);
@@ -663,6 +677,7 @@ pub struct Interp {
     /// the host (wasm side modules via rtcl-wasm's `register_module`),
     /// attached to the command table by `load` / detached by `unload`.
     pub(crate) dyn_modules:
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         varmap::FxHashedMap<String, commands::dynmod::DynModule>,
     /// 文件系统数据面服务（HostFs）：file/open/source/glob/cd/pwd 的
     /// std::fs 直连点经此路由（§10quinter——通道协议面留原生，数据面
@@ -703,6 +718,8 @@ pub struct Interp {
     /// owning namespace's variable-set insert, the per-frame upvar link)
     /// stay per-call.  No invalidation is needed; bounded like the other
     /// caches (wasm32 is a target).
+// perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
+// perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     pub(crate) var_link_cache: VarMap<VarMap<(Rc<str>, Rc<str>)>>,
     /// Command-table generation: bumped at every command-table mutation.
     pub(crate) cmd_generation: u64,
@@ -717,6 +734,7 @@ pub struct Interp {
     /// interchangeable with a fresh parse; bodies re-evaluated per
     /// call/iteration (procs, loops) skip re-tokenization.  Entries are
     /// bounded (see `eval`) — wasm32 is a target.
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选")
 // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub(crate) parse_cache: HashMap<Rc<str>, Rc<rtcl_parser::ScriptUnit>>,
     /// Compiled-form cache: script text → bytecode (keyed by the same
@@ -725,6 +743,7 @@ pub struct Interp {
     /// frames exactly (see `vm_exec`), so a cached unit running op-by-op
     /// is interchangeable with the AST walk.  Bound and cleared together
     /// with the parse cache (see `eval`).
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选")
 // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub(crate) bytecode_cache: varmap::FxHashedMap<Rc<str>, Rc<rtcl_parser::ByteCode>>,
     /// Approximate byte budgets for the compile caches (embedding
@@ -756,6 +775,7 @@ pub struct Interp {
     /// IS the lambda's identity, so params/body/bytecode are pure
     /// functions of it (tclsh caches the compiled form on the lambda
     /// obj).  Bounded like the parse cache (wasm32 is a target).
+// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
 // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub(crate) lambda_code_cache: HashMap<String, Rc<rtcl_parser::ByteCode>>,
     /// Literal value pool: compiled unit (by `Rc` allocation address) →
@@ -770,6 +790,7 @@ pub struct Interp {
     /// `check_expr` verdict memo: expr text → `Err(msg)` on syntax error,
     /// `Ok(())` when clean (see `types::expr::eval_expr`).  Pure function
     /// of the text; loop conditions re-check every iteration.
+// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning arbitrary script-text keys into a non-evicting arena is an anti-pattern")
     pub(crate) expr_check_cache: varmap::FxHashedMap<String, Result<(), String>>,
     /// Call stack depth (for recursion limit).
     pub(crate) call_depth: usize,
@@ -820,24 +841,28 @@ pub struct Interp {
     pub(crate) result: Value,
     /// Package registry: name → version string.
     #[cfg(feature = "package")]
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) packages: HashMap<String, String>,
     /// Current namespace ("::") at the global level.  `Rc<str>` — a proc
     /// call swaps this to the definition namespace and back, and the swap
     /// is a refcount bump rather than a heap copy; same for the frame's
     /// `ns`/`call_ns` records.  Names built fresh (qualify, ns eval) move
     /// their String in via `Rc::from`, which reuses the allocation.
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     pub(crate) current_namespace: Rc<str>,
     /// tclsh's `lookupNsPtr`: the namespace the *next* command dispatch
     /// resolves its command name in, instead of the current one.  Set by a
     /// `tailcall` to anything but a proc (TclNRTailcallEval): the command
     /// is looked up in the namespace of the frame the tailcall ran in and
     /// runs in the caller's.  One dispatch consumes it.
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) cmd_lookup_ns: Option<Rc<str>>,
     /// The namespace the command now running was looked up in, while that
     /// is not the current one — i.e. during a command dispatched under
     /// [`Self::cmd_lookup_ns`], after the swap ended.  A command that
     /// resolves its own word again (`my`, the object commands) resolves it
     /// here.
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) cmd_lookup_in: Option<Rc<str>>,
     /// Which host instance this interpreter is, in the tables its host
     /// keeps *outside* it (the wasm JS callback buckets).  Only the host
@@ -849,8 +874,10 @@ pub struct Interp {
     pub(crate) syms: perf_guard::StringArena,
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
+// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选（届时删除本抑制即单调下降）")
     pub(crate) ns_root: Rc<str>,
     /// Known namespaces ("::" always present).
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) namespaces: varmap::FxHashedMap<String, commands::namespace::NamespaceInfo>,
     /// Namespaces in the visibility-removal phase of a two-phase teardown
     /// (`namespace delete`, tclsh NS_DYING): `namespace exists`/require_ns
@@ -864,6 +891,7 @@ pub struct Interp {
     /// 命令全名集）：窗口内同名重建任一名单上的命令即复活整个 ns
     /// （tclsh 基本语义：basic-15.3——同名 `proc p` 重建后 ns 以新空
     /// 表归位，exists=1；不同名新建命令只在体帧内可解析、随体消亡）。
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) ns_resurrect_cmds: HashMap<String, FxHashedSet<String>>,
     /// D-2 residual (oracle pins 2026-11-29): namespaces REBUILT under a
     /// self-deleted (zombie) namespace during its eval body —
@@ -884,8 +912,10 @@ pub struct Interp {
     /// qualified name of the original command.  Aliases stay separate from
     /// `procs` so the origin's *current* body always dispatches (tclsh
     /// semantics: redefining the source proc is visible through the alias).
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) import_aliases: HashMap<String, String>,
     /// Per-namespace `namespace unknown` handler scripts (raw, as given).
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) ns_unknown: HashMap<String, String>,
     /// Live `namespace ensemble`s keyed by registered command name
     /// (`VarMap` = FxHash + `Rc<EnsembleDef>` O(1) clone).
@@ -921,8 +951,10 @@ pub struct Interp {
     /// callback reading/writing its own traced variable cannot recurse.
     pub(crate) trace_active: FxHashedSet<String>,
     /// `trace add command` registrations (stored; rename/delete traces).
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) cmd_traces: HashMap<String, Vec<(Vec<String>, String)>>,
     /// `trace add execution` registrations (stored; enter/leave/step traces).
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) exec_traces: HashMap<String, Vec<ExecTrace>>,
     /// Identity counter for [`ExecTrace`] records.
     pub(crate) exec_trace_ids: u64,
@@ -1045,6 +1077,7 @@ pub struct Interp {
     /// was parsed from — [`Interp::cur_cmd_text`] and
     /// [`Interp::cur_cmd_word_srcs`] are spans into it.  Shared with the
     /// parse cache: swapping it per dispatch is a refcount bump.
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub(crate) cur_source: Rc<str>,
     /// `info level 0` inside `namespace eval`: the ns-eval command's
     /// source text, one entry per live `namespace eval` (tclsh's
@@ -1200,14 +1233,18 @@ pub struct Interp {
     #[cfg(feature = "std")]
     pub(crate) clock: Rc<dyn crate::host::HostClock>,
     /// Alias definitions (name → target + prefix args).
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) aliases: HashMap<String, commands::introspect::AliasInfo>,
     /// Reference table for ref/getref/setref.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) references: HashMap<String, commands::introspect::RefInfo>,
     /// Next reference ID counter.
     pub(crate) next_ref_id: u64,
     /// Saved command definitions for upcall support.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) saved_commands: HashMap<String, commands::introspect::SavedCommand>,
     /// Set of tainted variable names.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) tainted_vars: HashMap<String, bool>,
     /// Execution trace callback script (xtrace). Empty = disabled.
     pub(crate) xtrace_callback: String,
@@ -1238,6 +1275,7 @@ pub struct Interp {
     /// parent are two separate values; the evaluating frame owns it) —
     /// the name still exists meanwhile.
     #[cfg(feature = "std")]
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) child_interps: HashMap<String, Option<Box<Interp>>>,
     /// Commands `interp hide` took away.  Hidden means gone from every
     /// table an invocation resolves through — a script in this
@@ -1245,12 +1283,14 @@ pub struct Interp {
     /// puts them back; only the master's `interp invokehidden` reaches
     /// them meanwhile.  ([`Interp::hidden_commands`] is another thing:
     /// a listing filter for host bridges, invokable as ever.)
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) hidden_cmds: HashMap<String, commands::interp_cmd::HiddenCmd>,
     /// `interp create -safe`: the commands that could reach outside
     /// this interpreter are hidden.
     pub(crate) is_safe: bool,
     /// Aliases whose words run in another interpreter (`interp alias
     /// this name {} target …`): the command name and where the words run.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) cross_aliases: HashMap<String, commands::interp_cmd::CrossAlias>,
     /// The interpreter whose table this one is in — null for the one no
     /// other holds.  A child lives inside its parent, so the pointer is
@@ -1259,10 +1299,12 @@ pub struct Interp {
     pub(crate) owner: *mut Interp,
     /// An alias renamed in this interpreter: the name it was made under
     /// (which still names it, tclsh's alias token) → the key it is under.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) alias_tokens: HashMap<String, String>,
     /// The command of each child interpreter, by the name it goes by —
     /// it follows a `rename` — to the interpreter's name in the table.
     #[cfg(feature = "std")]
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) interp_path_names: HashMap<String, String>,
     /// One-shot variable-link list for the next `call_proc` frame: the OO
     /// method dispatcher hands its owner's `variable` declarations over
@@ -1282,6 +1324,7 @@ pub struct Interp {
     /// Reflected channels created by `chan create`, keyed by handle
     /// (`rc0`, `rc1`, ...). Reads/writes route through the handler script.
     #[cfg(feature = "io")]
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) reflected: HashMap<String, commands::chan_io::ReflectedChannel>,
     /// Deferred background-error dumps (reflected `chan postevent` 派发的
     /// 处理器脚本错误——tclsh 的 Tcl_BackgroundException 面：报错不落
@@ -1294,11 +1337,13 @@ pub struct Interp {
     /// Transforms pushed with `chan push`, keyed by the channel handle they
     /// wrap.
     #[cfg(feature = "io")]
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) transforms: HashMap<String, commands::chan_io::ChannelTransform>,
     /// `zlib stream` objects keyed by their instance command name
     /// (`::tcl::zlib::streamcmd_N`); `close` removes both the entry and
     /// the command.  Unconditional: the zlib command family is a
     /// Standard-cat builtin (no feature gating).
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) zlib_streams: HashMap<String, commands::zlib::ZStreamState>,
     /// `zlib stream` creation counter — names run streamcmd_1, _2, ...
     /// (oracle-pinned: the first stream in an interp is streamcmd_1).

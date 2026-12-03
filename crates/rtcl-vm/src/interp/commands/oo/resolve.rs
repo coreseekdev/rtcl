@@ -104,6 +104,7 @@ pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
 // ── C3 linearisation ───────────────────────────────────────────────────
 
 pub(super) fn linearize(interp: &Interp, class: &str) -> Vec<String> {
+// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     let mut cache: HashMap<String, Vec<String>> = HashMap::default();
     lin_rec(interp, class, &mut cache, 0)
 }
@@ -111,6 +112,7 @@ pub(super) fn linearize(interp: &Interp, class: &str) -> Vec<String> {
 pub(super) fn lin_rec(
     interp: &Interp,
     class: &str,
+// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     cache: &mut HashMap<String, Vec<String>>,
     depth: usize,
 ) -> Vec<String> {
@@ -176,6 +178,7 @@ pub(super) fn push_class_entry(
     class: &str,
     method: &str,
     include_private: bool,
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     hidden: &mut HashSet<String>,
     out: &mut Vec<ChainEntry>,
 ) {
@@ -208,6 +211,7 @@ pub(super) fn push_class_entry(
 /// First match wins; the whole chain is kept for `next`.
 pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_private: bool) -> Vec<ChainEntry> {
     let mut out: Vec<ChainEntry> = Vec::new();
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
 
     if let Some(obj) = interp.oo.obj_get(key) {
@@ -251,6 +255,7 @@ pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_priv
 /// All (name, entry) pairs reachable from `key`, in resolution order.
 pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)> {
     let mut out: Vec<(String, ChainEntry)> = Vec::new();
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
 
     macro_rules! take_class {

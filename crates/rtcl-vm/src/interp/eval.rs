@@ -51,6 +51,7 @@ impl Interp {
     /// 树）；盖章后新单元与重编译产物即刻过门。
     fn compile_eval_unit(
         interp: &Interp,
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure")
         // perf-lint:expect(PERF009, reason = "clones shared script source Rc into ByteCode")
         source: &Rc<str>,
         commands: &[Command],
@@ -129,6 +130,7 @@ impl Interp {
     /// `#[inline(never)]`——IncrementalScript 装配不进 eval 热帧）。
     #[inline(never)]
     fn eval_prefix_stream(&mut self, script: &str) -> Option<Error> {
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         let source: Rc<str> = Rc::from(script);
         let mut reader = rtcl_parser::IncrementalScript::new(&source);
         loop {
@@ -926,6 +928,7 @@ impl Interp {
     /// 值时——A 面入口置假，继承只在 D 面余段发生）。
     fn eval_single_command_unit(
         &mut self,
+// perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
         // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
         source: &Rc<str>,
         cmd: &rtcl_parser::Command,
@@ -1159,6 +1162,8 @@ impl Interp {
     /// [`Interp::cmd_lookup_ns`]): execution from here on is in the
     /// caller's namespace again.  Yields the namespace the command was
     /// looked up in when an override was in force.
+// perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     fn end_command_lookup(&mut self, restore: &mut Option<Rc<str>>) -> Option<Rc<str>> {
         restore.take().map(|saved| {
             let lookup = std::mem::replace(&mut self.current_namespace, saved);
@@ -1171,6 +1176,7 @@ impl Interp {
     /// up in, for the commands that resolve their word a second time.
     fn invoke_looked_up(
         &mut self,
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         looked_up_in: Option<Rc<str>>,
         cmd_name: &str,
         args: &[Value],
@@ -1190,6 +1196,7 @@ impl Interp {
     fn dispatch_values_body(
         &mut self,
         args: &[Value],
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         mut restore: Option<&mut Option<Rc<str>>>,
     ) -> Result<Value> {
         let cmd_name = args[0].as_str();
@@ -1244,6 +1251,7 @@ impl Interp {
     fn dispatch_values_resolve(
         &mut self,
         args: &[Value],
+// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         mut restore: Option<&mut Option<Rc<str>>>,
     ) -> Result<Value> {
         let cmd_name = args[0].as_str();

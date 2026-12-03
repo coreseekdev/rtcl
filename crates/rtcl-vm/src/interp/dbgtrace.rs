@@ -47,6 +47,7 @@ mod imp {
         pub seq_cap: u64,
         pub emitted: u64,
         pub seen: u64,
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         pub counts: HashMap<String, u64>,
         pub order: Vec<String>,
     }

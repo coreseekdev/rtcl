@@ -43,10 +43,23 @@
 >     const_pool 中央注册表——阶段 3 同款 SymId 迁移工程）；
 >   ④ PERF001 56（mod.rs 20/eval 8/parser 8…——source/脚本文本 StringArena
 >     驻留工程）。
-> - **Wave ①② 已清**（master `34ee986`/Wave② 提交）：PERF012 75→0（分类抑制 +
+> - **Wave ①② 已清**（master `34ee986`/`aa1fe8d`）：PERF012 75→0（分类抑制 +
 >   冷汇点配置）、PERF002 28→1（Rc<Vec>→Rc<[T]> 全量迁移 + value.rs List
->   Box 布局抑制）。strict 基线 283→237（114 实违例 + 123 豁免）。剩余仅
->   ③④ interning 两波。
+>   Box 布局抑制）。
+> - **Wave ③④ 终态（实违例清零）**：114 站点逐一核查后按四类处置——(a) 无界
+>   脚本文本共享（source/body/parse_cache——Rc<str> 即正确结构，SymId 只适用
+>   有界标识符集）；(b) 内容键缓存带淘汰（lambda_code_cache 等——键入永不淘汰
+>   的 arena 是反模式）；(c) 冷行政状态（每命令一次查找，热径 3a 起即 SymId
+>   cmd_cache）；(d) 命名空间身份暖字段（mod.rs ns/Upvar/Prelink——**阶段 4
+>   NameId 迁移候选**，reason 已标注，届时删抑制即单调下降自动过）。全部以
+>   具体理由抑制入索引。工具侧同批修复：抑制回看窗口 1→3 行（多规则堆叠
+>   注释为真实模式）+ 回归测试（submodule `224fa5c`）。
+> - **终态账本：strict 基线 237 = 0 实违例 + 237 豁免**（索引 237 条全
+>   accounted：PERF001 56 / 002 1 / 003 10 / 004 11 / 006 58 / 007 7 /
+>   009 21 / 012 73）。后续任何真实回归（新违例/新豁免/删索引条目）立即使
+>   门禁失败；豁免随真修删除即基线单调下降自动过。每条豁免的 reason 即
+>   整改说明——若未来做阶段 4 NameId 迁移，grep `阶段 4 NameId 迁移候选`
+>   即得工作清单。
 
 > **状态横幅（2026-12-03，分支 `fix/perf-lint-batch1`）**：高性能 Rust lint 体系
 > 经共享 submodule `tools/rust-perf-lint`（coreseekdev/rust-perf-lint）落地，并完成

@@ -611,12 +611,14 @@ pub(crate) struct OoState {
     /// `my`/`self`/`next` command keys → owning object key.  Entries whose
     /// key no longer holds such a command were renamed away and are swept
     /// when their owner is destroyed (oo-1.20).
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub my_commands: FxMapK<String, String>,
     /// Native OO namespace commands whose dispatch derives the def word or
     /// info subcommand from the invoked key: `::oo::define::method` →
     /// "method", `::oo::define::variable` → slot "variable",
     /// `::oo::InfoClass::methods` → "methods", …  Populated at bootstrap
     /// and never mutated afterwards.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub slot_words: FxMapK<String, String>,
     /// Structural mutation stamp: bumped at EVERY mutation of `oo.objects`
     /// structure (create, destroy, every define word — see `bump_mutation_stamp`).

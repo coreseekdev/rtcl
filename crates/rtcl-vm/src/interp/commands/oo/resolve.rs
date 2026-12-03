@@ -95,7 +95,9 @@ pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
     {
         return true;
     }
-    if interp.oo.resolve_virtual_my_owner(canonical).is_some() {
+    if interp.oo.resolve_virtual_my_owner(canonical).is_some()
+        || interp.oo.resolve_virtual_myclass_owner(canonical).is_some()
+    {
         return true;
     }
     let bare = canonical.trim_start_matches(':');
@@ -146,6 +148,17 @@ pub(super) fn lin_rec(
                     break 'outer;
                 }
             }
+        }
+        if picked.is_none() {
+            // Inconsistent C3 order (e.g. Tcl 9.1 delegate superclasses list
+            // `::oo::object` ahead of superclass delegates): pick the first
+            // remaining non-root head so ancestors are never silently dropped.
+            picked = lists
+                .iter()
+                .filter_map(|l| l.first())
+                .find(|h| h.as_str() != "::oo::object")
+                .or_else(|| lists.iter().filter_map(|l| l.first()).next())
+                .cloned();
         }
         match picked {
             Some(p) => {

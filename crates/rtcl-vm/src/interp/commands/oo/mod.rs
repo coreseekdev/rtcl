@@ -89,7 +89,7 @@ mod resolve;
 pub(crate) use info::cmd_info_entry;
 pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use model::{
-    cmd_oo_my_fn, materialize_virtual_my, oo_method_exit_tag, OoState,
+    cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, oo_method_exit_tag, OoState,
 };
 
 use defwords::*;
@@ -161,7 +161,7 @@ fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func
 const DEFINE_WORDS: &[&str] = &[
     "method", "forward", "unexport", "mixin", "superclass", "variable", "self",
     "renamemethod", "filter", "export", "deletemethod", "destructor", "constructor",
-    "definitionnamespace", "private", "property",
+    "definitionnamespace", "private", "property", "classmethod", "initialise", "initialize",
 ];
 /// Slot words: implemented by `::oo::Slot` instance objects.
 const DEFINE_SLOTS: &[&str] = &["mixin", "superclass", "variable", "filter"];
@@ -179,7 +179,7 @@ const INFOCLASS_ORDER: &[&str] = &[
 ];
 const INFOOBJECT_ORDER: &[&str] = &[
     "mixins", "definition", "filters", "variables", "methodtype", "call",
-    "forward", "isa", "namespace", "methods", "vars", "class", "creationid",
+    "forward", "isa", "namespace", "methods", "vars", "class", "creationid", "properties",
 ];
 
 /// Create the core classes and commands.  Called once from `Interp::new`.
@@ -316,6 +316,7 @@ pub(crate) fn init(interp: &mut Interp) {
     register_oo_command(interp, "::oo::define", "className arg ?arg ...?", cmd_oo_define);
     register_oo_command(interp, "::oo::copy", "sourceName ?targetName? ?targetNamespace?", cmd_oo_copy);
     register_oo_command(interp, "::oo::InfoObject", "subcommand ?arg ...?", cmd_oo_infoobject);
+    register_oo_command(interp, "::oo::DelegateName", "class", cmd_oo_delegate_name);
     register_oo_command(interp, "::tcl::oo::def", "word ?arg ...?", cmd_oo_def);
 
     // Definition words as native commands in ::oo::define / ::oo::objdefine

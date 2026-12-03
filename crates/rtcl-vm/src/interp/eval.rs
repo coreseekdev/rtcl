@@ -1253,7 +1253,7 @@ impl Interp {
         // commands do not shadow them (matching tclsh's namespace path).
         if self.current_namespace.as_ref() != "::"
             && !cmd_name.contains("::")
-            && matches!(cmd_name, "my" | "self" | "next" | "nextto" | "classvariable")
+            && matches!(cmd_name, "my" | "myclass" | "self" | "next" | "nextto" | "classvariable")
             && self.oo.is_object_ns(&self.current_namespace)
         {
             let qualified = crate::interp::commands::namespace::qualify(
@@ -1267,6 +1267,8 @@ impl Interp {
                     } else {
                         None
                     }
+                } else if cmd_name == "myclass" {
+                    Some(crate::interp::commands::oo::cmd_oo_myclass_fn())
                 } else {
                     let helper_key = match cmd_name {
                         "self" => "::oo::Helpers::self",
@@ -1455,8 +1457,8 @@ impl Interp {
             }
             None
         }).or_else(|| {
-            // Qualified virtual `::oo::ObjN::my` (or relative `oo::ObjN::my`).
-            if cmd_name.ends_with("::my") {
+            // Qualified virtual `::oo::ObjN::my` / `::oo::ObjN::myclass`.
+            if cmd_name.ends_with("::my") || cmd_name.ends_with("::myclass") {
                 let norm = if cmd_name.starts_with("::") {
                     crate::interp::commands::namespace::normalise(cmd_name)
                 } else {
@@ -1464,7 +1466,9 @@ impl Interp {
                         &self.current_namespace,
                         cmd_name,
                     );
-                    if self.oo.resolve_virtual_my_owner(&q).is_some() {
+                    if self.oo.resolve_virtual_my_owner(&q).is_some()
+                        || self.oo.resolve_virtual_myclass_owner(&q).is_some()
+                    {
                         q
                     } else {
                         crate::interp::commands::namespace::normalise(&format!("::{}", cmd_name))
@@ -1472,6 +1476,9 @@ impl Interp {
                 };
                 if self.oo.resolve_virtual_my_owner(&norm).is_some() {
                     return Some(crate::interp::commands::oo::cmd_oo_my_fn());
+                }
+                if self.oo.resolve_virtual_myclass_owner(&norm).is_some() {
+                    return Some(crate::interp::commands::oo::cmd_oo_myclass_fn());
                 }
             }
             None

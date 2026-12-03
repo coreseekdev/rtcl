@@ -56,11 +56,29 @@ pub(super) extern "Rust" fn cmd_oo_infoobject_sub(interp: &mut Interp, args: &[V
 }
 
 
+/// `::oo::DelegateName class` (Tcl 9.1): returns the canonical delegate class
+/// command name (`<class_ns>:: oo ::delegate`) for `class`.
+pub(super) extern "Rust" fn cmd_oo_delegate_name(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 2 {
+        return Err(Error::wrong_args_with_usage(
+            "oo::DelegateName",
+            2,
+            args.len(),
+            "class",
+        ));
+    }
+    let key = resolve_class_arg(interp, args[1].as_str())?;
+    Ok(Value::from_str(&format!(
+        "{}:: oo ::delegate",
+        object_ns_of(interp, &key)
+    )))
+}
+
 // ── info object / info class ───────────────────────────────────────────
 
 pub(super) const OBJECT_SUBCMDS: &[&str] = &[
     "call", "class", "creationid", "definition", "filters", "forward", "isa", "methods", "methodtype",
-    "mixins", "namespace", "variables", "vars",
+    "mixins", "namespace", "properties", "variables", "vars",
 ];
 
 pub(super) const CLASS_SUBCMDS: &[&str] = &[
@@ -510,7 +528,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
         None => return Err(unknown_sub_error(word, OBJECT_SUBCMDS)),
     };
     match sub {
-        "namespace" | "class" | "methods" | "mixins" | "vars" | "variables" => {
+        "namespace" | "class" | "methods" | "mixins" | "vars" => {
             if args.len() != 4 && !(sub == "methods" && args.len() >= 4) {
                 return Err(Error::wrong_args_with_usage(
                     usage_of(prefix, sub),
@@ -552,7 +570,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                     Ok(Value::from_list(&m.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))
                 }
                 _ => {
-                    // vars / variables: names in the object namespace.
+                    // vars: live variable names in the object namespace.
                     let ns = object_ns_of(interp, &key);
                     let prefix = format!("{}::", ns.trim_start_matches(':'));
                     // D1 步骤 1：枚举经 arena 前缀扫描（值条目域同旧
@@ -584,6 +602,90 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                     Ok(Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>()))
                 }
             }
+        }
+        "variables" => {
+            if args.len() < 4 || args.len() > 5 {
+                return Err(Error::wrong_args_with_usage(
+                    usage_of(prefix, "variables"),
+                    4,
+                    args.len(),
+                    "objName ?-private?",
+                ));
+            }
+            let private = if args.len() == 5 {
+                let opt = args[4].as_str();
+                if opt != "-private" {
+                    return Err(Error::Msg(format!(
+                        "option \"{}\" is not exactly \"-private\"",
+                        opt
+                    )));
+                }
+                true
+            } else {
+                false
+            };
+            let key = resolve_object_arg(interp, args[3].as_str())?;
+            let items: Vec<String> = match interp.oo.objects.get(key.as_str()) {
+                Some(o) if private => o.private_variables().to_vec(),
+                Some(o) => o.variables_opt().map(|v| (**v).clone()).unwrap_or_default(),
+                None => vec![],
+            };
+            Ok(Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))
+        }
+        "properties" => {
+            if args.len() < 4 {
+                return Err(Error::wrong_args_with_usage(
+                    usage_of(prefix, "properties"),
+                    4,
+                    args.len(),
+                    "objName ?options...?",
+                ));
+            }
+            let key = resolve_object_arg(interp, args[3].as_str())?;
+            let mut all = false;
+            let mut mode = 0u8; // 0/1 = readable (default), 2 = writable
+            for flag in &args[4..] {
+                match flag.as_str() {
+                    "-all" => all = true,
+                    "-readable" => mode = 1,
+                    "-writable" => mode = 2,
+                    other => {
+                        return Err(Error::Msg(format!(
+                            "bad option \"{}\": must be -all, -readable, or -writable",
+                            other
+                        )))
+                    }
+                }
+            }
+            let mut out: Vec<String> = Vec::new();
+            let push_props = |props: &[PropertyDef], out: &mut Vec<String>| {
+                for p in props {
+                    let ok = match p.kind {
+                        PropKind::ReadWrite => true,
+                        PropKind::Readable => mode != 2,
+                        PropKind::Writable => mode == 2,
+                    };
+                    if ok {
+                        out.push(format!("-{}", p.name));
+                    }
+                }
+            };
+            if all {
+                let class_key = object_class_of(interp, &key);
+                for c in linearize(interp, &class_key) {
+                    if let Some(cl) = interp.oo.class_of(&c) {
+                        push_props(&cl.properties, &mut out);
+                    }
+                }
+            }
+            if let Some(o) = interp.oo.objects.get(key.as_str()) {
+                push_props(o.properties(), &mut out);
+            }
+            out.sort();
+            out.dedup();
+            Ok(Value::from_list(
+                &out.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>(),
+            ))
         }
         "creationid" => {
             // TIP500：`info object creationid objName`—— creationEpoch
@@ -1047,7 +1149,36 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
                 None => Err(Error::Msg(format!("unknown method \"{}\"", name))),
             }
         }
-        "mixins" | "variables" | "filters" => {
+        "variables" => {
+            if args.len() < 4 || args.len() > 5 {
+                return Err(Error::wrong_args_with_usage(
+                    usage_of(prefix, "variables"),
+                    4,
+                    args.len(),
+                    "className ?-private?",
+                ));
+            }
+            let private = if args.len() == 5 {
+                let opt = args[4].as_str();
+                if opt != "-private" {
+                    return Err(Error::Msg(format!(
+                        "option \"{}\" is not exactly \"-private\"",
+                        opt
+                    )));
+                }
+                true
+            } else {
+                false
+            };
+            let key = resolve_class_arg(interp, args[3].as_str())?;
+            let items: Vec<String> = match interp.oo.class_of(&key) {
+                Some(c) if private => c.private_variables.clone(),
+                Some(c) => (*c.variables).clone(),
+                None => vec![],
+            };
+            Ok(Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))
+        }
+        "mixins" | "filters" => {
             if args.len() != 4 {
                 return Err(Error::wrong_args_with_usage(
                     usage_of(prefix, sub),
@@ -1060,7 +1191,6 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
             let cls = interp.oo.class_of(&key);
             let items: Vec<String> = match (sub, cls) {
                 ("mixins", Some(c)) => c.mixins.clone(),
-                ("variables", Some(c)) => (*c.variables).clone(),
                 ("filters", Some(c)) => c.filters.clone(),
                 _ => vec![],
             };

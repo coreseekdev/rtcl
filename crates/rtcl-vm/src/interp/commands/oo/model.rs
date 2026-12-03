@@ -310,6 +310,13 @@ impl OoObject {
     }
 
     #[inline]
+    pub(crate) fn private_variables(&self) -> &[String] {
+        self.extra
+            .as_deref()
+            .map_or(&[], |e| e.private_variables.as_slice())
+    }
+
+    #[inline]
     pub(crate) fn properties(&self) -> &[PropertyDef] {
         self.extra.as_deref().map_or(&[], |e| e.properties.as_slice())
     }
@@ -835,6 +842,14 @@ impl OoState {
         }
         self.ns_owner(ns)
     }
+
+    /// If `qualified_cmd` is `<obj_ns>::myclass` for a live object, return
+    /// its owner key.
+    #[inline]
+    pub(crate) fn resolve_virtual_myclass_owner(&self, qualified_cmd: &str) -> Option<&'static str> {
+        let ns = qualified_cmd.strip_suffix("::myclass")?;
+        self.ns_owner(ns)
+    }
 }
 
 /// Dispatcher function pointer for virtual `::oo::ObjN::my` resolution
@@ -842,6 +857,13 @@ impl OoState {
 #[inline]
 pub(crate) fn cmd_oo_my_fn() -> crate::command::CommandFunc {
     cmd_oo_my
+}
+
+/// Dispatcher function pointer for virtual `::oo::ObjN::myclass` resolution
+/// in `eval.rs`.
+#[inline]
+pub(crate) fn cmd_oo_myclass_fn() -> crate::command::CommandFunc {
+    cmd_oo_myclass
 }
 
 /// Materialise a virtual `::oo::ObjN::my` into `interp.commands` and

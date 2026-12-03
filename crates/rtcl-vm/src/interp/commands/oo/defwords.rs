@@ -414,6 +414,7 @@ pub(super) fn take_method_place(interp: &mut Interp, target: &DefineTarget, name
 pub(super) struct DefWordSpec {
     min: usize,
     max: Option<usize>,
+    bad_arity: Option<usize>,
     usage: &'static str,
     context_first: bool,
     class_only: bool,
@@ -426,6 +427,7 @@ impl DefWordSpec {
         Self {
             min,
             max,
+            bad_arity: None,
             usage,
             context_first,
             class_only: false,
@@ -436,13 +438,13 @@ impl DefWordSpec {
 
     #[inline]
     fn arity_bad(&self, n: usize) -> bool {
-        n < self.min || self.max.map_or(false, |m| n > m)
+        n < self.min || self.max.map_or(false, |m| n > m) || self.bad_arity == Some(n)
     }
 
     #[inline]
     fn arity_bad_for_target(&self, n: usize, is_obj: bool) -> bool {
         let max = if is_obj { self.obj_max.or(self.max) } else { self.max };
-        n < self.min || max.map_or(false, |m| n > m)
+        n < self.min || max.map_or(false, |m| n > m) || self.bad_arity == Some(n)
     }
 }
 
@@ -454,6 +456,15 @@ pub(super) fn def_word_spec(word: &str) -> Option<DefWordSpec> {
         "unexport" => DefWordSpec::simple(1, None, "name ?name ...?", false),
         "deletemethod" => DefWordSpec::simple(1, None, "name ?name ...?", false),
         "renamemethod" => DefWordSpec::simple(2, Some(2), "oldName newName", false),
+        "classmethod" => DefWordSpec {
+            class_only: true,
+            bad_arity: Some(2),
+            ..DefWordSpec::simple(1, Some(3), "name ?args body?", false)
+        },
+        "initialise" | "initialize" => DefWordSpec {
+            class_only: true,
+            ..DefWordSpec::simple(1, Some(1), "body", false)
+        },
         "constructor" => DefWordSpec {
             class_only: true,
             ..DefWordSpec::simple(2, Some(2), "arguments body", true)
@@ -1015,6 +1026,56 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             };
             interp.oo.define_private = saved;
             r
+        }
+        "classmethod" => {
+            // TIP500（Tcl 9.1）：定义类方法在所属类的真实 delegate 类实体上
+            // （子类通过 delegate 继承链自动继承）；`private classmethod` 强制不导出。
+            let cname = def_target_name(&target);
+            let del_key = interp
+                .oo
+                .class_of(&cname)
+                .and_then(|c| c.delegate)
+                .map(|id| interp.oo.name_of(id));
+            if rest.len() == 1 {
+                // 单参形：若 delegate 已有同名方法则在非 private 语境下确保导出。
+                if let Some(dk) = del_key {
+                    if !interp.oo.define_private {
+                        let dtarget = DefineTarget::Class(dk.to_string());
+                        if take_method_place(interp, &dtarget, rest[0].as_str()) {
+                            set_export(interp, &dtarget, rest[0].as_str(), true);
+                        }
+                    }
+                }
+                return Ok(Value::empty());
+            }
+            let name = rest[0].as_str().to_string();
+            let exported = !interp.oo.define_private && name_exports(&name);
+            let params = parse_param_list(interp, rest[1].as_str())?;
+            let def = MethodDef {
+                params: params.into(),
+                body: interp.oo.intern_name(rest[2].as_str()),
+                exported,
+                kind: MethodKind::Tcl,
+                proc_memo: fresh_memo(),
+                head_cache: RefCell::new(None),
+            };
+            let dest = match del_key {
+                Some(dk) => DefineTarget::Class(dk.to_string()),
+                None => DefineTarget::Object(cname),
+            };
+            set_method(interp, &dest, &name, def)
+        }
+        "initialise" | "initialize" => {
+            // TIP500（Tcl 9.1）：在类对象命名空间内以空参 lambda 求值初始化体。
+            let cname = def_target_name(&target);
+            let class_ns = object_ns_of(interp, &cname);
+            interp.ensure_ns_materialized(class_ns);
+            let lambda = Value::from_list(&[
+                Value::empty(),
+                rest[0].clone(),
+                Value::from_str(class_ns),
+            ]);
+            interp.dispatch_values(&[Value::from_str("apply"), lambda])
         }
         "property" => def_property(interp, &target, rest),
         _ => Err(Error::invalid_command(word)),

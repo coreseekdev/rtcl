@@ -846,6 +846,52 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
     invoke_method(interp, key, method, &args[1], &args[2..], typed, &args[0], true)
 }
 
+/// 9.1 `::oo::ObjN::myclass methodName ?arg ...?` — 面向当前对象所属类的
+/// 私有派发（含其 delegate 上的 `classmethod` 与私有类方法）。
+pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let typed = args[0].as_str();
+    if args.len() >= 2 {
+        if let Some(i) = my_cache_hit(interp, &args[0], &args[1]) {
+            let (key_id, method_id, chain) = {
+                let c = interp.oo.caches.my_slots[i].as_ref().unwrap();
+                (c.key, c.method_id, Rc::clone(&c.chain))
+            };
+            return exec_chain_entry(
+                interp,
+                key_id,
+                method_id,
+                0,
+                &chain,
+                &args[2..],
+                typed,
+                &args[0],
+                true,
+            );
+        }
+    }
+    let cmd_key = qualify(lookup_ns(interp), typed);
+    let owner = interp
+        .oo
+        .resolve_virtual_myclass_owner(&cmd_key)
+        .ok_or_else(|| Error::invalid_command(typed))?;
+    if args.len() < 2 {
+        return Err(Error::wrong_args_with_usage(
+            typed,
+            2,
+            args.len(),
+            "methodName ?arg ...?",
+        ));
+    }
+    let class_key = interp
+        .oo
+        .objects
+        .get(owner)
+        .map(|o| interp.oo.name_of(o.class))
+        .ok_or_else(|| Error::invalid_command(typed))?;
+    let method = args[1].as_str();
+    invoke_method(interp, class_key, method, &args[1], &args[2..], typed, &args[0], true)
+}
+
 pub(super) const SELF_SUBCMDS: &[&str] = &[
     "call", "caller", "class", "filter", "method", "namespace", "next", "object", "target",
 ];

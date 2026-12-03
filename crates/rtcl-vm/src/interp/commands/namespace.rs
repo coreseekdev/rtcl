@@ -1097,9 +1097,10 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 || interp.commands.contains_key(&qualified)
             {
                 Ok(Value::from_str(&qualified))
-            } else if interp.oo.resolve_virtual_my_owner(&qualified).is_some() {
-                // Virtual lazy `::oo::ObjN::my` (both unqualified `my` inside
-                // the object ns and qualified `::oo::ObjN::my` from outside).
+            } else if interp.oo.resolve_virtual_my_owner(&qualified).is_some()
+                || interp.oo.resolve_virtual_myclass_owner(&qualified).is_some()
+            {
+                // Virtual lazy `::oo::ObjN::my` / `::oo::ObjN::myclass`.
                 Ok(Value::from_str(&qualified))
             } else if !name.contains("::")
                 && matches!(name, "self" | "next" | "nextto" | "classvariable")

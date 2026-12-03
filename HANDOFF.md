@@ -43,6 +43,10 @@
 >     const_pool 中央注册表——阶段 3 同款 SymId 迁移工程）；
 >   ④ PERF001 56（mod.rs 20/eval 8/parser 8…——source/脚本文本 StringArena
 >     驻留工程）。
+> - **Wave ①② 已清**（master `34ee986`/Wave② 提交）：PERF012 75→0（分类抑制 +
+>   冷汇点配置）、PERF002 28→1（Rc<Vec>→Rc<[T]> 全量迁移 + value.rs List
+>   Box 布局抑制）。strict 基线 283→237（114 实违例 + 123 豁免）。剩余仅
+>   ③④ interning 两波。
 
 > **状态横幅（2026-12-03，分支 `fix/perf-lint-batch1`）**：高性能 Rust lint 体系
 > 经共享 submodule `tools/rust-perf-lint`（coreseekdev/rust-perf-lint）落地，并完成

@@ -92,6 +92,29 @@ pub(crate) enum UpvarLink {
 // perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
 pub(crate) type UpvarMap = varmap::FxHashedMap<perf_guard::SymId, UpvarLink>;
 
+impl CallFrame {
+    /// By-name upvar probe without interning: a never-interned name cannot
+    /// hold a link (links are installed through interned keys), so
+    /// `lookup → get` is exactly equivalent to a string-keyed probe.
+    #[inline]
+    pub(crate) fn upvar_get<'a>(
+        &'a self,
+        syms: &'a perf_guard::StringArena,
+        name: &str,
+    ) -> Option<&'a UpvarLink> {
+        syms.lookup(name).and_then(|id| self.upvars.get(&id))
+    }
+
+    #[inline]
+    pub(crate) fn upvar_contains(
+        &self,
+        syms: &perf_guard::StringArena,
+        name: &str,
+    ) -> bool {
+        syms.lookup(name).is_some_and(|id| self.upvars.contains_key(&id))
+    }
+}
+
 /// One OO-method `variable` prelink: the declared name plus the
 /// once-ness flag of its namespace-set registration (the registering
 /// namespace is the object's own, whose lifetime is the memo's — a

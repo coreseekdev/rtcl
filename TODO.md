@@ -362,6 +362,46 @@
   计数 + 每调用耗时），单递归绿后再跑两分支。回退版本 = 6513d90
   （C2a 全绿基线）。
 
+  **C2b/C2b2 已落地重做（2026-12-04，dd3529c + 5f539ae）**：帧协议
+  移入 wrapper（入帧在 depth++/镜像后、**参数拷贝之前**；出口在
+  flush 后 depth-- 前）+ 钩子 marshal 退役（frame_enter 双模式：直
+  连=转挂、宿主=按 ctx 形参名读 interp 帧）+ 直连臂回归简形 + 词镜
+  像。首茬 157ms/调用回归根因 = frame_enter 在参数拷贝之后（拷到未
+  转挂 SCRATCH → STALE 乒乓指数级联）+ slot_ctx 内联漏登记；重做后
+  fib 10 = 1ms（前 27.8s）、fib 20 套件绿、火焰 diff 与 C2a 形状
+  一致（无新热点）。全门禁绿（V8 60/WASI 19/test.js 26/crash 52/
+  judge 97/workspace 0 FAILED）。
+
+  - [x] **C2b2 帧感知局部路由（5f539ae）**：FrameCtx（tpl +
+    fast_slot_names + nparams）+ 帧记录 slot_base（WORD_MIRROR 深度
+    镜像精确计算）+ get_var/set_var/sync_var 对直连帧局部名直读写
+    帧槽（含掩码置位 + 规范 can't-read NotFound 错误）——宿主帧恒
+    interp 原路。未路由（随 C2c）：incr 非立即数慢路、lappend（闸
+    已拒）、foreach bind（闸已排除）。
+
+  - [ ] **C2d 尾调用优化（设计方案已定，2026-12-04）**：尾位置模式
+    匹配（CallSite → dst 仅被 SetResult 消费 → ReturnCode(RETURN)）。
+    - 自尾调：同帧复用——srcs 写当前 slot_base 槽区 + 清局部段 +
+      掩码清零 + fuel-1 + `return_call own_impl`（impl 入口按
+      fast_depth 重算 slot_base，帧复用自动成立）——纯 wasm ~10 指
+      令、零新 handler、O(1) 栈、深度闸天然不需要。~100-150 行。
+    - 跨成员尾调：FRAME_TAIL_REPLACE(ctx) handler（栈顶帧原地替换
+      tpl/fast_slot_names/word，同槽区不同布局）+ impl 间
+      return_call；基 cases 的 RETAIN_LEAVE 只弹一次帧。~200 行。
+    - 启用前置：rustc target-feature +tail-call（.cargo/config.toml）
+      + Binaryen wasm-opt 尾调用特性确认；V8/Node 22/wasmtime 已支
+      持。
+    - **oracle 门控**：tclsh 无隐式 TCO（tailcall 是显式命令）——
+      深尾递归 tclsh 报递归上限错 vs 我们跑完 = judge 分歧。默认
+      RTCL_JIT_TAIL=1 门控（judge 默认档不含），产品侧按需放开。
+  - [ ] **C2e 值表示共享前缀（返回值路径的真剩余成本）**：火焰图头
+    部 = memory_copy/memmove（每调用 arena 前缀 memcpy 池化刷新）。
+    改 `Rc<arena前缀>` 共享 + 尾部 Vec 写时分离（value_of 读前缀零
+    拷贝，tag_value 写尾部）——每调用 memcpy → 引用计数提升。属既
+    有"表示层重构"清单项，火焰图可量化前后。返回链其余环节（imm
+    tagging / res_reg 单跳 / [val,rc] 直透 / 掩码门控 flush /
+    RETAIN_LEAVE 引用计数）已最优，无进一步动作。
+
   **火焰图管线已打通（2026-12-03，rust-perf-lint 子模块更新后）**：
   - 工具：tools/rust-perf-lint @ c46a3d3（scripts/flamegraph.sh 三通
     道 + alloc-probe + perf-compare.sh；注意 harness 的 paranoid 检查

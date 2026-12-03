@@ -26,6 +26,10 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[cfg(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc"))))]
 use alloc_probe as alloc_counter;
 
+#[cfg(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc"))))]
+#[global_allocator]
+static GLOBAL: alloc_probe::CountingAlloc = alloc_probe::CountingAlloc;
+
 /// 构建解释器：`net` feature 下注入 native 宿主服务（rtcl-native 的
 /// HostHttp 实现 + `__rtcl_http`/`__rtcl_http_cancel` 桥 + `http::*` 词表）。
 /// The CLI's interpreter.  When a run ends — the script ran to its end,

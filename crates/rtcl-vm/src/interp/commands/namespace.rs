@@ -1000,9 +1000,7 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
             let key = interp.oo.name_of(kid);
             if let Some(o) = interp.oo.objects.get(key) {
                 push_oo_tail(&mut lazy_oo, &seen, interp.oo.name_of(o.ns));
-            } else if let Some(c) = interp.oo.classes.get(key) {
-                push_oo_tail(&mut lazy_oo, &seen, interp.oo.name_of(c.ns));
-                if let Some(id) = c.delegate_id {
+                if let Some(id) = o.as_class().and_then(|c| c.delegate_id) {
                     let full = format!("::oo::Obj{}", id);
                     push_oo_tail(&mut lazy_oo, &seen, &full);
                 }

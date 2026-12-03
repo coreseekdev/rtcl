@@ -1271,7 +1271,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         format!("::{}", old_key)
     };
-    if interp.oo.objects.contains_key(oo_old.as_str()) || interp.oo.classes.contains_key(&oo_old) {
+    if interp.oo.objects.contains_key(oo_old.as_str()) {
         super::oo::oo_rename(interp, &old_key, &new_key)?;
         finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
         return Ok(Value::empty());

@@ -1,4 +1,8 @@
 //! Regular expression commands: regexp, regsub.
+#![cfg_attr(
+    not(all(feature = "regexp", feature = "regexp-spencer")),
+    allow(dead_code, unused_imports)
+)]
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;

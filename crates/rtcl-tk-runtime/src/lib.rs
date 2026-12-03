@@ -1191,8 +1191,8 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let requested = text_index(args[2].as_str(), &content, cursor, &marks)?;
                     let total = content.chars().count();
                     let logical_lines = content.split('\n').count();
-                    let (index, line_no) = if requested >= total {
-                        let (line_no, _) = char_to_linecol(&content, total.saturating_sub(1))
+                    let (index, _line_no) = if requested >= total {
+                        let (_line_no, _) = char_to_linecol(&content, total.saturating_sub(1))
                             .split_once('.')
                             .map(|(line, _)| {
                                 (line.parse::<usize>().unwrap_or(1), 0usize)
@@ -2319,7 +2319,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // "disabled" only; the set form returns the flags'
                     // previous state as a list (Tk returns {!disabled}
                     // for a change from normal).
-                    let disabled = with_state(interp, |rt| {
+                    let disabled = with_state(interp, |_rt| {
                         effective_option(interp, path, "-state") == "disabled"
                     })
                     .unwrap_or(false);
@@ -2357,7 +2357,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     if args.len() < 3 {
                         return Err(wrong("instate", "stateSpec ?script?", args.len() + 2));
                     }
-                    let disabled = with_state(interp, |rt| {
+                    let disabled = with_state(interp, |_rt| {
                         effective_option(interp, path, "-state") == "disabled"
                     })
                     .unwrap_or(false);
@@ -3773,14 +3773,6 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let (w, h) = requested_size(interp, path);
             Ok(Value::from_str(&format!("{w}x{h}+0+0")))
         }
-        // The layout position is the renderer's to report; the runtime
-        // model packs top-down from +0+0.
-        "x" | "y" | "rootx" | "rooty" => {
-            if args.len() != 3 {
-                return Err(wrong(&format!("winfo {sub}"), "window", args.len()));
-            }
-            Ok(Value::from_int(0))
-        }
         "id" => {
             if args.len() != 3 {
                 return Err(wrong(&format!("winfo {sub}"), "window", args.len()));
@@ -3813,23 +3805,6 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "visualsavailable" => Ok(Value::from_str("{{truecolor 24}}")),
         "colormapfull" => Ok(Value::from_int(0)),
         "visualid" => Ok(Value::from_str("0x21")),
-        "screenmmwidth" | "screenmmheight" => {
-            // The screen's pixel size at the 96 dpi logical scale, in mm.
-            let pixels = SCREEN_METRICS
-                .with(|cell| cell.get())
-                .map_or(1920, |f| f().0);
-            Ok(Value::from_int(pixels * 254 / 96 / 10))
-        }
-        "vrootx" | "vrooty" => Ok(Value::from_int(0)),
-        "vrootwidth" => Ok(Value::from_int(
-            SCREEN_METRICS.with(|cell| cell.get()).map_or(1920, |f| f().0),
-        )),
-        "vrootheight" => Ok(Value::from_int(
-            SCREEN_METRICS.with(|cell| cell.get()).map_or(1080, |f| f().1),
-        )),
-        // The live pointer position is the platform's to report; the
-        // runtime has no global pointer model, so 0,0.
-        "pointerx" | "pointery" => Ok(Value::from_int(0)),
         "pointerxy" => Ok(Value::from_str("0 0")),
         _ => Err(generic(format!(
             "bad option \"{sub}\": must be cells, children, class, colormapfull, depth, geometry, height, id, ismapped, manager, name, parent, pointerx, pointery, pointerxy, reqheight, reqwidth, rootx, rooty, screen, screencells, screendepth, screenheight, screenwidth, screenmmheight, screenmmwidth, screenvisual, server, toplevel, viewable, visual, visualid, vrootheight, vrootwidth, vrootx, vrooty, width, x, y, atom, atomname, containing, interps, pathname, exists, fpixels, pixels, rgb, or visualsavailable"
@@ -3939,10 +3914,6 @@ fn wm_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "-modified",
                 "-toolwindow",
             ];
-            let default = |name: &str| match name {
-                "-alpha" => "1.0",
-                _ => "0",
-            };
             let default = |name: &str| match name {
                 "-alpha" => "1.0",
                 _ => "0",
@@ -4477,7 +4448,7 @@ fn parse_sequence(sequence: &str) -> EventPattern {
         "unmap" => pattern.kind = EventKind::Unmap,
         "destroy" => pattern.kind = EventKind::Destroy,
         "expose" => pattern.kind = EventKind::Expose,
-        "visibility" | "mousewheel" => pattern.kind = EventKind::Other,
+        "visibility" => pattern.kind = EventKind::Other,
         other if other.len() == 2 && other.starts_with('b') && !rest.is_empty() => {
             // <B1-Motion>: motion with button `1` down.
             let button = &other[1..];
@@ -5198,7 +5169,7 @@ fn bindtags_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(wrong("bindtags", "window ?tagList?", args.len()));
     }
     let path = args[1].as_str().to_string();
-    let (kind, node_class, top) = with_state(interp, |rt| {
+    let (_kind, node_class, top) = with_state(interp, |rt| {
         rt.tree.get(&path).map(|n| {
             let mut top = path.clone();
             let mut p = path.clone();
@@ -5419,8 +5390,7 @@ fn parse_font_description(spec: &str) -> FontSpec {
     font
 }
 
-/// Resolve a `-font` value (a named font or a Tk font description) to
-/// family, point size and bold.
+// Backend hooks for font measurement and window attributes.
 thread_local! {
     /// The backend's font measurer (pango on Linux): real text metrics
     /// for the font queries and geometry that otherwise approximate.
@@ -6214,7 +6184,7 @@ fn ttk_style_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "{Button.focus -sticky nswe -children {Button.padding -sticky nswe -children {Button.label -sticky nswe}}}".to_string(),
                     ]
                 });
-                let mut layout: Vec<String> = with_state(_interp, |rt| {
+                let layout: Vec<String> = with_state(_interp, |rt| {
                     rt.ttk_theme_layouts
                         .get(&theme)
                         .and_then(|styles| styles.get(&style).cloned())
@@ -6642,7 +6612,7 @@ fn panedwindow_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resul
         return Err(wrong("panedwindow", "option ?arg ...?", rest.len() + 2));
     }
     let sub = rest[0].as_str();
-    let mut parse_add = |tokens: &[Value]| -> Result<(Vec<String>, BTreeMap<String, String>)> {
+    let parse_add = |tokens: &[Value]| -> Result<(Vec<String>, BTreeMap<String, String>)> {
         let mut children = Vec::new();
         let mut options = BTreeMap::new();
         let mut index = 0;
@@ -7365,8 +7335,10 @@ pub fn set_clipboard_sink(sink: fn(&str)) {
 
 #[derive(Debug, Clone)]
 struct SelectionHandler {
+    #[allow(dead_code)]
     window: String,
     command: String,
+    #[allow(dead_code)]
     format: String,
 }
 
@@ -8051,7 +8023,7 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "copy: zoom and subsample factors must be positive",
                 ));
             }
-            let source = with_state(interp, |rt| rt.images.get(name).cloned())
+            let _source = with_state(interp, |rt| rt.images.get(name).cloned())
                 .flatten()
                 .ok_or_else(|| generic(format!("image \"{name}\" doesn't exist")))?;
             let src_name = args[2].as_str();
@@ -8271,7 +8243,7 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let at = ((y * image.pixel_w + x) * 4) as usize;
                     let pixel = &image.pixels[at..at + 4];
                     if grayscale {
-                        let luma = |c: u8| {
+                        let luma = |_c: u8| {
                             ((u16::from(pixel[0]) * 3 + u16::from(pixel[1]) * 4
                                 + u16::from(pixel[2]))
                                 / 8) as u8
@@ -8545,7 +8517,7 @@ fn png_encode(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     }
     zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    let mut chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+    let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());
         let start = out.len();
         out.extend_from_slice(kind);
@@ -8585,7 +8557,7 @@ fn photo_refresh(image: &mut PhotoImage) -> Result<()> {
     let bytes = if !file.is_empty() {
         let mut bytes = Vec::new();
         std::fs::File::open(&file)
-            .and_then(|mut f| f.take(4 << 20).read_to_end(&mut bytes))
+            .and_then(|f| f.take(4 << 20).read_to_end(&mut bytes))
             .map_err(|e| generic(format!("couldn't open \"{file}\": {e}")))?;
         bytes
     } else if !data.is_empty() {
@@ -9329,7 +9301,7 @@ pub fn menu_menubar_mnemonic(key: char) -> bool {
     })
     .flatten();
     with_state_mut(interp, |rt| {
-        let opening = match target {
+        let _opening = match target {
             Some(sub) => {
                 rt.open_menu = if rt.open_menu.as_deref() == Some(&sub) {
                     None
@@ -11817,6 +11789,7 @@ pub fn close_window(path: &str) {
 // Entry / Text / Listbox editing
 // ---------------------------------------------------------------------------
 
+#[allow(dead_code)]
 fn char_slice(content: &str, start: usize, end: usize) -> String {
     content
         .chars()
@@ -13837,7 +13810,6 @@ fn text_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<V
             });
             Ok(Value::empty())
         }
-        "bind" | "raise" | "lower" => Ok(Value::empty()),
         other => Err(generic(format!(
             "bad option \"{other}\": must be add, bind, cget, configure, delete, names, nextrange, prevrange, ranges, or remove"
         ))),
@@ -14404,8 +14376,7 @@ fn text_count(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> 
     if wanted.is_empty() {
         wanted.push("chars");
     }
-    let chars = content.chars().collect::<Vec<_>>();
-    let slice = &chars[a.min(chars.len())..b.min(chars.len())];
+    let _chars = content.chars().collect::<Vec<_>>();
     let counts = wanted
         .iter()
         .map(|kind| match *kind {
@@ -14462,7 +14433,6 @@ fn text_dump(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
                 command = Some(script.as_str().to_string());
                 index += 1;
             }
-            "-window" => {}
             other => {
                 return Err(generic(format!(
                     "bad option \"{other}\": must be -all, -image, -mark, -tag, -text, or -window"

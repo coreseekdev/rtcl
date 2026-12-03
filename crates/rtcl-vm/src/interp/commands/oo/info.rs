@@ -421,6 +421,7 @@ pub(super) fn own_class_method_def(interp: &Interp, class_key: &str, method: &st
 /// Definition of an instance method of `class_key` (its own table, then
 /// the linearized superclass chain) — dispatch-side helper (skips core
 /// builtins, which never enter the executable chain).
+#[allow(dead_code)]
 pub(super) fn class_method_def(interp: &Interp, class_key: &str, method: &str) -> Option<MethodDef> {
     for c in linearize(interp, class_key) {
         if let Some((_, def)) = interp

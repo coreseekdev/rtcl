@@ -170,12 +170,6 @@ const OBJDEFINE_WORDS: &[&str] = &[
     "unexport", "deletemethod", "mixin", "private", "property",
 ];
 const OBJDEFINE_SLOTS: &[&str] = &["filter", "variable", "mixin"];
-/// `::oo::Helpers` — the per-method helpers.  tclsh puts `self`/`next`/
-/// `nextto` in this namespace and puts it on every object namespace's
-/// path; rtcl keeps its per-object registration (dispatch-identical) but
-/// exposes the namespace with the same three commands and remaps
-/// `namespace which` (the visibility surface is what's user-visible).
-const HELPERS_ORDER: &[&str] = &["nextto", "self", "next"];
 /// `::oo::InfoClass` / `::oo::InfoObject` subcommand words, in the
 /// namespace-table insertion order (== iteration order; replay-verified).
 const INFOCLASS_ORDER: &[&str] = &[

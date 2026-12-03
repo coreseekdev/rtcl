@@ -907,7 +907,7 @@ impl Interp {
         unit: &rtcl_parser::ScriptUnit,
         k: usize,
     ) -> Result<Value> {
-        let inherit_locals = self.in_locals_unit;
+        let _inherit_locals = self.in_locals_unit;
         let mut result = Value::empty();
         let from = k.min(unit.commands.len());
         for cmd in &unit.commands[from..] {
@@ -1791,7 +1791,7 @@ impl Interp {
     /// Concat part or a `{*}` word compiles through `compile_word` →
     /// `EvalScript` (a nested unit); those recurse with `same_unit = false`
     /// and their brackets start fresh, non-lexical units.
-    fn eval_word_ctx(&mut self, word: &Word, same_unit: bool, word_idx: Option<usize>) -> Result<Value> {
+    fn eval_word_ctx(&mut self, word: &Word, same_unit: bool, _word_idx: Option<usize>) -> Result<Value> {
         match word {
             Word::Literal(s) => Ok(Value::from_str(s)),
             Word::VarRef(name) => self.eval_var_ref(name),
@@ -2298,6 +2298,7 @@ pub(crate) fn is_ensemble_name(name: &str) -> bool {
 }
 
 /// AST 词是否编译期已知字面（tclsh TclWordKnownAtCompileTime 近似）。
+#[allow(dead_code)]
 fn ast_word_literal(w: &rtcl_parser::Word) -> bool {
     match w {
         rtcl_parser::Word::Literal(_) => true,

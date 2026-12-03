@@ -427,6 +427,7 @@ fn format_int_values(args: &[Value], argi: &mut usize, f: &Field) -> Result<Vec<
         .collect()
 }
 
+#[allow(dead_code)]
 fn format_float_values(args: &[Value], argi: &mut usize, f: &Field) -> Result<Vec<f64>> {
     select_numeric_args(args, argi, f)?
         .iter()

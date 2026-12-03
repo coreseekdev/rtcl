@@ -17,14 +17,17 @@ cd "$(dirname "$0")/.."
 export LC_ALL=C.utf8  # 引擎窗编码钉定（同 run.sh/probes 门——locale 泄漏防墙）
 RTCL=${RTCL:-./target/release/rtcl}
 diffs=0
+ta=$(mktemp)
+te=$(mktemp)
+trap 'rm -f "$ta" "$te"' EXIT
 for f in judge/probes/*.tcl; do
     b=$(basename "$f" .tcl)
     case "$b" in
         pw|pw2|bnprobe2|objmech|objsec|objtime|objquad) continue;;
     esac
-    a=$(timeout 120 "$RTCL" -f "$f" 2>&1; echo "EXIT=$?")
-    e=$(timeout 120 "$RTCL" --no-bytecode -f "$f" 2>&1; echo "EXIT=$?")
-    if [ "$a" != "$e" ]; then
+    { timeout 120 "$RTCL" -f "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$ta"
+    { timeout 120 "$RTCL" --no-bytecode -f "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$te"
+    if ! cmp -s "$ta" "$te"; then
         echo "DIFF: $b"
         diffs=$((diffs+1))
     fi

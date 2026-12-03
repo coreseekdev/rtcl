@@ -94,6 +94,7 @@ pub(crate) type SlotKey = Rc<str>;
 impl SlotKey {
     /// 与给定 `Value` 是否同箱（仅 `Boxed` 形；adopt 零拷贝钉形用）。
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn same_allocation(&self, v: &Value) -> bool {
         matches!(self, SlotKey::Boxed(x) if x.same_allocation(v))
     }

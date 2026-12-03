@@ -1287,7 +1287,12 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let is_coro_resume = interp
         .commands
         .get(&old_key)
-        .map(|f| *f == super::coro::cmd_coro_resume)
+        .map(|f| {
+            core::ptr::fn_addr_eq(
+                *f,
+                super::coro::cmd_coro_resume as crate::command::CommandFunc,
+            )
+        })
         .unwrap_or(false);
     if is_coro_resume {
         let record_key = [

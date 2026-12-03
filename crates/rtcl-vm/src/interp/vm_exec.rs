@@ -5296,6 +5296,7 @@ impl Interp {
     /// 元缓存（lambda_code_cache），无第三元时随调用者命名空间运行
     /// （proc.rs ns_override 臂）——定义时点无法钉住运行语境，按
     /// any-ns 收窄折叠。保守正确（少折叠 = 多分派，语义不缺）。
+    #[allow(dead_code)]
     pub(crate) fn shadowed_tier1_folds_any_ns(&self) -> Vec<String> {
         self.shadowed_tier1_folds_in(None)
     }
@@ -5337,9 +5338,9 @@ impl Interp {
             if !rtcl_parser::compiler::TIER1_FOLD_LEAVES.contains(&leaf0) {
                 continue;
             }
-            let shadow = match self.commands.get(k) {
-                Some(&f) => self.canonical_builtin_fn(k) != Some(f),
-                None => true,
+            let shadow = match (self.commands.get(k).copied(), self.canonical_builtin_fn(k)) {
+                (Some(f), Some(c)) => !core::ptr::fn_addr_eq(f, c),
+                _ => true,
             };
             shadowed(k, !shadow);
         }
@@ -5379,8 +5380,11 @@ impl Interp {
                                 || self.import_aliases.contains_key(&key)
                                 || self.ensembles.contains_key(&key)
                                 || self.hidden_cmds.contains_key(&key)
-                                || self.commands.get(&key).copied()
-                                    != self.canonical_builtin_fn(&key)
+                                || !match (self.commands.get(&key).copied(), self.canonical_builtin_fn(&key)) {
+                                    (Some(f), Some(c)) => core::ptr::fn_addr_eq(f, c),
+                                    (None, None) => true,
+                                    _ => false,
+                                }
                         }
                         None => true,
                     }

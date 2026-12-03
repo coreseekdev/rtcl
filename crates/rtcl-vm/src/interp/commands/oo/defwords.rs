@@ -247,7 +247,7 @@ pub(super) extern "Rust" fn cmd_oo_unknown_definition(interp: &mut Interp, _args
 pub(super) fn parse_param_list(interp: &mut Interp, text: &str) -> Result<Vec<(String, Option<String>)>> {
     let items = Value::from_str(text).as_list().unwrap_or_else(|| vec![Value::from_str(text)]);
     let mut specs: Vec<(String, Option<String>)> = Vec::new();
-    let mut formal_error = |interp: &mut Interp, msg: String| -> Result<()> {
+    let formal_error = |interp: &mut Interp, msg: String| -> Result<()> {
         crate::interp::commands::list::set_error_code(interp, "TCL OPERATION PROC FORMALARGUMENTFORMAT");
         Err(Error::Msg(msg))
     };

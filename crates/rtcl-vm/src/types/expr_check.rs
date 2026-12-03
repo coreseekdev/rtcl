@@ -694,9 +694,7 @@ fn probe_lexeme(rest: &[u8]) -> Option<Lx> {
     }
 }
 
-/// Scan a quoted string from its opening `"`.  Returns the index of the
-/// closing quote, or the scan error inside it.  Quoted strings process
-/// `$` references, `[` scripts, and backslash escapes.
+// Mutual scanner nesting guard for quoted strings / `[...]` scripts below.
 thread_local! {
     /// Nesting open in the scanners below.
     static SCAN_DEPTH: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };

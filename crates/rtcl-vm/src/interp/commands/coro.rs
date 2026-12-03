@@ -34,6 +34,7 @@ pub(crate) enum Pending {
 
 /// Context of the coroutine currently running on the interpreter.
 pub(crate) struct CoroCtx {
+    #[allow(dead_code)]
     pub name: String,
     /// `interp.frames.len()` when the coroutine's (or the resume's) body
     /// started — frames above belong to the coroutine and move into the

@@ -45,9 +45,6 @@ impl FoldV {
             FoldV::Float(f) => Some(*f),
         }
     }
-    fn is_zero(&self) -> bool {
-        self.as_int() == Some(0) || self.as_float() == Some(0.0)
-    }
 }
 
 /// The operator byte an [`OpCode::ExprFoldError`] carries, keyed to the
@@ -379,6 +376,7 @@ fn cmp_cc_of(op: &OpCode) -> Option<u8> {
 /// Inverse of [`cmp_cc_of`] — the comparison op for a `cc` value (cc is
 /// compiler-generated, 0..=5; anything else degrades to `Ne`, whose only
 /// reachable source is corruption the validator would have rejected).
+#[allow(dead_code)]
 fn cmp_op_of(cc: u8) -> OpCode {
     match cc {
         0 => OpCode::Lt,

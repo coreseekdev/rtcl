@@ -1215,6 +1215,7 @@ pub struct Interp {
     /// Exit status (raw) of background children already reaped before a
     /// `wait` asked for them (exec/update/Drop reap finished children):
     /// pid → raw status. Read by `wait`, cleared past a cap.
+    #[allow(dead_code)]
     pub(crate) child_status: std::collections::HashMap<u32, i32>,
     /// 宿主控制台服务：无 `io` 特性构建里 `puts` 的 stdout/stderr 落点
     /// （原生 stdio，或 wasm 宿主注入的 JS 实现）。

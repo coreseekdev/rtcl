@@ -72,7 +72,7 @@ pub(crate) fn trim_tcl_space(s: &str) -> &str {
 /// index terms; a partial scan yields the accepted prefix.
 pub(crate) fn scan_tcl_int(s: &str) -> Option<(i64, usize)> {
     let scan = crate::types::bignum::scan_number(s, true)?;
-    let crate::types::bignum::NumPayload::Int { radix, run } = scan.payload else {
+    let crate::types::bignum::NumPayload::Int { radix, .. } = scan.payload else {
         return None;
     };
     let digits = scan.int_digits(s);
@@ -254,7 +254,7 @@ pub(crate) fn parse_tcl_index(s: &str, len: usize) -> Option<i64> {
     // 3. "integer[+-]integer"：首项是前缀扫描（剩余留给第二项）。
     //    量级在 i64 内攒 u64（与 parse_int 同法），溢出转 bignum。
     let scan = scan_number(t, true)?;
-    let NumPayload::Int { radix, run } = scan.payload else {
+    let NumPayload::Int { radix, .. } = scan.payload else {
         return None;
     };
     let digits = scan.int_digits(t);
@@ -1104,6 +1104,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // ── Shape dispatch (arg_key) ────────────────────────────────────────
+    #[allow(unused_assignments)]
     let mut start: Option<Value> = None;
     let mut end: Option<Value> = None;
     let mut step: Option<Value> = None;
@@ -1422,7 +1423,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let precision = prec_of(&start_obj).max(prec_of(&step_obj));
         len = count_val.unwrap_or(1);
         if len > 0 {
-            dend = arith_round(dstart + dstep * ((len - 1) as f64), precision);
+            let _ = arith_round(dstart + dstep * ((len - 1) as f64), precision);
         }
     } else {
         len = count_val.unwrap_or(1);

@@ -256,13 +256,13 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     if let Some(count) = count {
         let r = crate::channel::channel_read_chars_cfg(ch, cfg, count as usize);
-        drop(cfg);
+        let _ = cfg;
         let s = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
         Ok(Value::from_str(&s))
     } else {
         // read channelId  (read all)
         let r = crate::channel::channel_read_all_cfg(ch, cfg);
-        drop(cfg);
+        let _ = cfg;
         let mut s = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
         if nonewline && s.ends_with('\n') {
             s.pop();
@@ -317,7 +317,7 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
 
     let r = crate::channel::channel_read_line_cfg(ch, cfg);
-    drop(cfg);
+    let _ = cfg;
     let line = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
     finish_gets(interp, args, line.as_deref())
 }
@@ -464,7 +464,7 @@ pub fn cmd_flush(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(not_opened(interp, chan_id, false));
     }
     let r = ch.flush();
-    drop(ch);
+    let _ = ch;
     r.map_err(|e| flush_io_err(interp, chan_id, &e))?;
     Ok(Value::empty())
 }
@@ -2787,7 +2787,7 @@ pub(crate) fn pump_channel_events(
         }
         let pending = interp.channels.get_mut(&id).unwrap().accept_pending();
         for res in pending {
-            let Ok((stream, peer_addr)) = res else { continue };
+            let Ok((stream, _peer_addr)) = res else { continue };
             let Ok((chan_id, peer_addr)) = interp.channels.install_accepted(stream) else {
                 continue;
             };

@@ -112,6 +112,7 @@ fn canon_var_ops(mut ops: Vec<String>) -> Vec<String> {
 
 /// D-37：remove 每次只删第一条精确匹配（tclsh 逐条删，重复注册需
 /// 逐条 remove）。
+#[allow(dead_code)]
 fn remove_first_trace(v: &mut Vec<VarTrace>, ops: &[String], script: &str) {
     if let Some(i) = v.iter().position(|t| t.ops == ops && t.script == script) {
         v.remove(i);
@@ -534,7 +535,7 @@ impl Interp {
         let cmdtext = Value::from_list(args).as_str().to_string();
         // 专帧文本（errframe 批）：改写形 fire 由调用方传入改写形文本，
         // 原词形 fire 缺省取命令源码片段（改写形分派窗覆写优先）。
-        let mut frame_owned;
+        let frame_owned;
         let ft = match frame_text {
             Some(t) => t,
             None => match &self.step_frame_override {

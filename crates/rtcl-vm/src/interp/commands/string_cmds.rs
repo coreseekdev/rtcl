@@ -195,7 +195,7 @@ fn scan_tcl_integer(s: &str) -> std::result::Result<(bool, bool, u128), usize> {
     if !scan.full {
         return Err(char_at(scan.stop));
     }
-    let crate::types::bignum::NumPayload::Int { radix, run } = scan.payload else {
+    let crate::types::bignum::NumPayload::Int { radix, .. } = scan.payload else {
         return Err(char_at(scan.stop));
     };
     let digits = scan.int_digits(s);

@@ -663,7 +663,7 @@ impl Interp {
     pub(crate) fn top_flush(&mut self) {
         // 整体摘下（Option 指针移动，零堆分配）再放回：flush 体免
         // ts 借用与 self.global_insert_str 的 &mut 冲突。
-        let mut ts = match self.top_slots.take() {
+        let ts = match self.top_slots.take() {
             Some(ts) => ts,
             None => return,
         };

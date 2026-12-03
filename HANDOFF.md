@@ -25,8 +25,24 @@
 >   版 `#[expect]` 语义）；基线/索引**严格单调下降自动放行**（`--policy-decrease`，
 >   只还债免签核，回升仍拦）；PERF012 129→107（examples/build.rs 移出扫描范围 +
 >   26 处 `push_str(&format!)`→`write!` 直写复用缓冲，judge 97/97 字节级等价）。
->   strict 实违例 292→270（+28 豁免基线 320→298），下一最大块：PERF006 58、
->   PERF001 56、PERF012 剩余 107（多为冷路径散点）。
+>   strict 实违例 292→270（+28 豁免基线 320→298）。
+> - 全量清障推进（master `a523cbf`/`5735032`，submodule e891630）：PERF003/004
+>   全部 21 处为有意设计（跨线程 Arc<Mutex> 契约 / 帧池 8B 指针移动 / 共享
+>   ByteCode 身份注册表）→ 抑制入索引（28→49 条全登记）；规则新配置
+>   `rules.extra_cold_callees = ["set_error_code"]`（错误惯用法与 Err()/#[cold]
+>   同冷度，PERF012 92→75）；clock.rs PERF012 15→0（臂形态 write! ×11 +
+>   #[cold] 助手 ×4）；rtcl-cli alloc-stats 挂共享 alloc-probe（L5 剖析层：
+>   alloc-probe crate + flamegraph.sh + PROFILING.md，工具仓重定位为公用
+>   Rust 优化工具箱）。**strict 实违例 255→217**（基线 320→266 = 217 实 +
+>   49 豁免）。剩余四波（均为独立工程批）：
+>   ① PERF012 75（misc 10/exec_cmd 9/io 6/defwords 5…——clock.rs 模式复制：
+>     #[cold] 助手或 write! 直写）；
+>   ② PERF002 28（Rc<Vec<T>>→Rc<[T]>：`Rc::from(v)` 构造；**注意 call.rs
+>     ×6 `Rc::make_mut` 写回点不可转**，需留 Vec 或重构写回）；
+>   ③ PERF006 58（String 键 map→SymId；mod.rs 25 处是 cmd_cache/ensembles/
+>     const_pool 中央注册表——阶段 3 同款 SymId 迁移工程）；
+>   ④ PERF001 56（mod.rs 20/eval 8/parser 8…——source/脚本文本 StringArena
+>     驻留工程）。
 
 > **状态横幅（2026-12-03，分支 `fix/perf-lint-batch1`）**：高性能 Rust lint 体系
 > 经共享 submodule `tools/rust-perf-lint`（coreseekdev/rust-perf-lint）落地，并完成

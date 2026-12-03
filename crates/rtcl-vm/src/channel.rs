@@ -3129,8 +3129,8 @@ impl ChannelTable {
         id
     }
 
-    pub fn get_mut(&mut self, id: &str) -> Option<&mut Box<dyn Channel>> {
-        self.channels.get_mut(id)
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut (dyn Channel + 'static)> {
+        self.channels.get_mut(id).map(|ch| ch.as_mut())
     }
 
     pub fn get(&self, id: &str) -> Option<&dyn Channel> {
@@ -4386,7 +4386,7 @@ mod tests {
         let mut table = ChannelTable::new();
         table.set_stdout(Box::new(MemoryOutputPipe::from_shared(capture.clone(), usize::MAX)));
         let ch = table.get_mut("stdout").unwrap();
-        channel_write_str_cfg(ch.as_mut(), &mut ChannelConfig::default(), "captured!\n").unwrap();
+        channel_write_str_cfg(ch, &mut ChannelConfig::default(), "captured!\n").unwrap();
         assert_eq!(capture.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), b"captured!\n");
     }
 

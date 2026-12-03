@@ -223,13 +223,13 @@ impl WordSrcs {
         }
     }
 
-    /// Borrow `rc`'s spans; the caller guarantees `rc` outlives every
-    /// read of the result (see the type's contract).
+    /// Borrow `spans`; the caller guarantees the backing allocation outlives
+    /// every read of the result (see the type's contract).
     #[inline]
-    pub(crate) fn from_rc(rc: &std::rc::Rc<Vec<rtcl_parser::SrcSpan>>) -> Self {
+    pub(crate) fn from_slice(spans: &[rtcl_parser::SrcSpan]) -> Self {
         Self {
-            ptr: rc.as_ptr(),
-            len: rc.len(),
+            ptr: spans.as_ptr(),
+            len: spans.len(),
         }
     }
 }

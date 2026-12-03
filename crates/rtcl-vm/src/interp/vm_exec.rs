@@ -87,6 +87,7 @@ pub(crate) fn compile_proc_body(
 /// 它的折叠面可能对当前世界是错的（失效的原因）。
 pub(crate) fn recompile_stale_body(
     interp: &mut Interp,
+    // perf-lint:expect(PERF009, reason = "keys stale_recompiles by Rc::ptr_eq and pins Rc::clone")
     stale: &Rc<ByteCode>,
     params: &[(String, Option<String>)],
     body: &str,
@@ -1111,6 +1112,7 @@ pub fn set_proc_precompile_hook(hook: Option<ProcPrecompileHook>) {
     let _ = PROC_PRECOMPILE_HOOK.set(hook);
 }
 
+// perf-lint:expect(PERF009, reason = "forwards ByteCode Rc identity to JIT precompile hook")
 pub(crate) fn run_proc_precompile_hook(interp: &mut Interp, code: &Rc<ByteCode>) {
     if code.fallback
         || code.epoch != interp.tier1_epoch
@@ -1133,6 +1135,7 @@ pub(crate) fn run_proc_precompile_hook(interp: &mut Interp, code: &Rc<ByteCode>)
 /// installed and it accepts this body, `None` to run `exec_bytecode`.
 pub(crate) fn proc_body_executor(
     interp: &mut Interp,
+    // perf-lint:expect(PERF009, reason = "forwards ByteCode Rc identity to JIT executor hook")
     code: &Rc<ByteCode>,
 ) -> Option<crate::error::Result<Value>> {
     // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
@@ -1173,6 +1176,7 @@ impl SuspendedState {
 /// into [`Interp::coro_chain`] instead of returning to the pool.
 pub(crate) fn exec_bytecode(
     interp: &mut Interp,
+    // perf-lint:expect(PERF009, reason = "borrows ByteCode Rc for const_pool lookup and conditional clone")
     code: &Rc<ByteCode>,
 ) -> Result<Value> {
     crate::interp::dbgtrace::event("unit", "");
@@ -1181,6 +1185,7 @@ pub(crate) fn exec_bytecode(
 
 pub(crate) fn exec_bytecode_adopt(
     interp: &mut Interp,
+    // perf-lint:expect(PERF009, reason = "borrows ByteCode Rc for const_pool lookup and conditional clone")
     code: &Rc<ByteCode>,
     state: SuspendedState,
 ) -> Result<Value> {
@@ -1189,6 +1194,7 @@ pub(crate) fn exec_bytecode_adopt(
 
 fn exec_bytecode_with(
     interp: &mut Interp,
+    // perf-lint:expect(PERF009, reason = "borrows ByteCode Rc for const_pool lookup and conditional clone")
     code: &Rc<ByteCode>,
     adopt: Option<Box<VmState>>,
 ) -> Result<Value> {
@@ -1374,6 +1380,7 @@ fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
 /// 保持）：字面量池封顶溢出即整族清空，miss 惰性回插——调用方恒持
 /// `Rc`，回插后必命中。
 #[inline(never)]
+// perf-lint:expect(PERF009, reason = "const_pool lookup by Rc::as_ptr and pins Rc::clone into VmState")
 fn refresh_unit_consts(interp: &mut Interp, code: &Rc<ByteCode>, st: &mut VmState) {
     let (consts, cmd_sites) = match interp.const_pool_get(code) {
         Some((v, s)) => (Some(v), Some(s)),
@@ -3456,7 +3463,7 @@ fn sync_interp_site(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
         let site = &code.sites[idx];
         interp.cur_cmd_text = site.text;
         interp.cur_cmd_line = site.line_rel as usize;
-        interp.cur_cmd_word_srcs = super::util::WordSrcs::from_rc(&site.word_srcs);
+        interp.cur_cmd_word_srcs = super::util::WordSrcs::from_slice(&site.word_srcs);
         interp.line_offset = st.entry_offset + site.line_delta as usize;
         interp.cur_cmd_line_abs = st.entry_offset + site.line as usize;
         st.pending_site = usize::MAX;

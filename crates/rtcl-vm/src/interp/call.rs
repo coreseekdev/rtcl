@@ -1278,6 +1278,7 @@ fn proc_arity_error(
 /// 帧重优化批：statics 回写（tailcall 重绑臂，原装配逐字保持）——keys
 /// collect + 逐名读帧离驻留链；回写后清表（重绑目标以空 statics 起步）。
 #[inline(never)]
+// perf-lint:expect(PERF009, reason = "mutates Rc<HashMap> in place via Rc::make_mut and replaces pointer")
 fn statics_writeback(interp: &mut Interp, statics: &mut Rc<HashMap<String, Value>>, proc_name: &str) {
     if statics.is_empty() {
         return;
@@ -1307,6 +1308,7 @@ fn statics_writeback(interp: &mut Interp, statics: &mut Rc<HashMap<String, Value
 /// `updated` 副本写回 def，不动调用方的 current_statics）。冷路径离
 /// 驻留链。
 #[inline(never)]
+// perf-lint:expect(PERF009, reason = "conditionally clones Rc<HashMap> for epilogue writeback")
 fn statics_writeback_epilogue(interp: &mut Interp, statics: &Rc<HashMap<String, Value>>, proc_name: &str) {
     if let Some(frame) = interp.frames.last() {
         let mut updated = Rc::clone(statics);
@@ -1365,6 +1367,7 @@ impl Interp {
     /// slots[i]（slot_index_of 线性扫描）——直读与逐名同源。
     pub fn jit_frame_param_values(
         &self,
+        // perf-lint:expect(PERF009, reason = "uses Rc::ptr_eq identity against frame.slot_table")
         code: &Rc<rtcl_ir::bytecode::ByteCode>,
         n: usize,
     ) -> Option<Vec<crate::value::Value>> {
@@ -1389,6 +1392,7 @@ impl Interp {
     }
 
     /// 编译体 → 注册名反查（fast 错误冷路径的 (procedure "name") 帧）。
+    // perf-lint:expect(PERF009, reason = "uses Rc::ptr_eq identity against def.compiled")
     pub fn jit_proc_name_of(&self, code: &Rc<rtcl_ir::bytecode::ByteCode>) -> Option<String> {
         for (k, def) in self.procs.iter() {
             if let Some(cc) = &def.compiled {

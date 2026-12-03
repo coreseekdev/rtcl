@@ -458,7 +458,7 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
 pub(super) fn ctor_arity_rewrite(
     interp: &Interp,
     msg: String,
-    chain: &Rc<Vec<ChainEntry>>,
+    chain: &[ChainEntry],
     old_head: &str,
     typed: &str,
     mid: &[&str],

@@ -305,6 +305,7 @@ impl OoObject {
     }
 
     #[inline]
+    // perf-lint:expect(PERF009, reason = "returns Rc identity for O(1) pointer-eq memo lookup")
     pub(crate) fn variables_opt(&self) -> Option<&Rc<Vec<String>>> {
         self.extra.as_deref().and_then(|e| e.variables.as_ref())
     }

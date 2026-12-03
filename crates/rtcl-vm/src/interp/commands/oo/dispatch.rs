@@ -13,6 +13,7 @@ pub(super) fn exec_chain_entry(
     key_id: u32,
     method_id: u32,
     index: usize,
+    // perf-lint:expect(PERF009, reason = "conditionally clones chain Rc into ActiveMethod")
     chain: &Rc<Vec<ChainEntry>>,
     call_args: &[Value],
     typed: &str,
@@ -194,6 +195,7 @@ pub(super) fn memoised_proc_def(
     def: &MethodDef,
     method_id: u32,
     ns_id: u32,
+    // perf-lint:expect(PERF009, reason = "memo keys on vars Rc pointer identity via Rc::ptr_eq")
     vars_hint: Option<&Rc<Vec<String>>>,
 ) -> (
     Rc<ProcDef>,
@@ -390,6 +392,7 @@ pub(super) fn cache_entry(
     method_val: &Value,
     key_id: u32,
     method_id: u32,
+    // perf-lint:expect(PERF009, reason = "clones shared chain Rc into OoCallCache entry")
     chain: &Rc<Vec<ChainEntry>>,
 ) -> OoCallCache {
     OoCallCache {

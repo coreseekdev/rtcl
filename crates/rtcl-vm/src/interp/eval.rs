@@ -50,6 +50,7 @@ impl Interp {
     /// 树）；盖章后新单元与重编译产物即刻过门。
     fn compile_eval_unit(
         interp: &Interp,
+        // perf-lint:expect(PERF009, reason = "clones shared script source Rc into ByteCode")
         source: &Rc<str>,
         commands: &[Command],
     ) -> rtcl_parser::ByteCode {
@@ -225,6 +226,7 @@ impl Interp {
     #[inline(never)]
     fn exec_unit_restore(
         &mut self,
+        // perf-lint:expect(PERF009, reason = "forwards shared ByteCode Rc identity to exec_bytecode")
         code: &Rc<rtcl_parser::ByteCode>,
         saved_lexical: bool,
         saved_inl: bool,
@@ -923,6 +925,7 @@ impl Interp {
     /// 值时——A 面入口置假，继承只在 D 面余段发生）。
     fn eval_single_command_unit(
         &mut self,
+        // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
         source: &Rc<str>,
         cmd: &rtcl_parser::Command,
     ) -> Result<Value> {

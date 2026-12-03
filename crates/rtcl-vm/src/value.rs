@@ -936,7 +936,7 @@ impl ValueInner {
     }
 
     #[inline]
-    unsafe fn list_ref(&self) -> &Vec<Value> {
+    unsafe fn list_ref(&self) -> &[Value] {
         &*(self.rep_payload as *const Vec<Value>)
     }
 
@@ -1000,7 +1000,7 @@ impl Clone for ValueInner {
         let rep_payload = unsafe {
             match self.rep_tag {
                 RepTag::None | RepTag::Int | RepTag::Float | RepTag::Bool => self.rep_payload,
-                RepTag::List => Box::into_raw(Box::new(self.list_ref().clone())) as u64,
+                RepTag::List => Box::into_raw(Box::new(self.list_ref().to_vec())) as u64,
                 RepTag::Dict => Box::into_raw(Box::new(self.dict_ref().clone())) as u64,
                 RepTag::Series => Box::into_raw(Box::new(*self.series_ref())) as u64,
                 RepTag::Big => {
@@ -2114,7 +2114,7 @@ impl Value {
         }
         let inner = unsafe { self.heap_inner() };
         match inner.rep_tag {
-            RepTag::List => Some(unsafe { inner.list_ref() }.clone()),
+            RepTag::List => Some(unsafe { inner.list_ref() }.to_vec()),
             RepTag::Dict => {
                 let map = unsafe { inner.dict_ref() };
                 Some(map.iter().flat_map(|(k, v)| [Value::from_str(k), v.clone()]).collect())
@@ -2142,7 +2142,7 @@ impl Value {
         }
         let inner = unsafe { self.heap_inner() };
         match inner.rep_tag {
-            RepTag::List => Ok(unsafe { inner.list_ref() }.clone()),
+            RepTag::List => Ok(unsafe { inner.list_ref() }.to_vec()),
             RepTag::Dict => {
                 let map = unsafe { inner.dict_ref() };
                 Ok(map.iter().flat_map(|(k, v)| [Value::from_str(k), v.clone()]).collect())
@@ -2445,7 +2445,7 @@ impl Value {
         }
         let inner = unsafe { self.heap_inner() };
         if inner.rep_tag == RepTag::List {
-            Some(unsafe { inner.list_ref() }.as_slice())
+            Some(unsafe { inner.list_ref() })
         } else {
             None
         }

@@ -2253,6 +2253,7 @@ impl Interp {
     /// overwrite; units without constants skip the pool entirely).
     /// Called once at each compile seam — a cached unit then serves every
     /// later execution.
+    // perf-lint:expect(PERF009, reason = "keys const_pool by Rc::as_ptr and pins Rc::clone(code)")
     pub(crate) fn const_pool_insert(&mut self, code: &Rc<ByteCode>) {
         // 2048: a stdlib load inserts several hundred proc bodies; 512
         // overflowed mid-session and the clear-on-overflow evicted the
@@ -2291,6 +2292,7 @@ impl Interp {
     /// clear any CmdSite token that still points at its `ProcDef`.  Called
     /// on redefinition/deletion so old bodies/bytecode are not pinned until
     /// the 2048-entry pool clear.
+    // perf-lint:expect(PERF009, reason = "matches cached CallSite entries by Rc::ptr_eq(def)")
     pub(crate) fn purge_proc_artifacts(&mut self, def: &Rc<ProcDef>) {
         if let Some(code) = &def.compiled {
             self.const_pool.remove(&(Rc::as_ptr(code) as usize));

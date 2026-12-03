@@ -499,12 +499,14 @@ pub fn compile_bundle(
         }
     }
 
-    // 4. Build TypeSection: standard ABI v2 types (0..23) + bundle dispatch types:
-    //    - TY_MOD_ENTRY (24): (i32) -> (i32)
-    //    - TY_MOD_FAST  (25): (i32, i32, i32, i32) -> (i64, i32)
+    // 4. Build TypeSection: standard ABI types (0..25, 24=FRAME_ENTER
+    //    25=FRAME_LEAVE) + bundle dispatch types:
+    //    - TY_MOD_ENTRY (26): (i32) -> (i32)
+    //    - TY_MOD_FAST  (27): (i32, i32, i32, i32) -> (i64, i32)
     let mut types = assemble::build_types();
-    let ty_mod_entry: u32 = 24;
-    let ty_mod_fast: u32 = 25;
+    // 分派类型下标 = build_types 的 24（FRAME_ENTER）之后追加。
+    let ty_mod_entry: u32 = 26;
+    let ty_mod_fast: u32 = 27;
     types.ty().function(vec![I32], vec![I32]);
     types.ty().function(vec![I32, I32, I32, I32], vec![I64, I32]);
 
@@ -597,6 +599,7 @@ pub fn compile_bundle(
                 next2 += 2;
             }
             let mut spec = assemble::DirectSpec::default();
+            spec.self_entry_id = mi as i32;
             if *fast_ok {
                 for (site, tj, _word, slot_arg) in &edges[mi] {
                     if *tj == mi {
@@ -610,6 +613,7 @@ pub fn compile_bundle(
                             *site,
                             assemble::DirectEdge {
                                 wrap_idx: wrap_of[*tj],
+                                entry_id: *tj as i32,
                                 slot_arg: *slot_arg,
                                 argc: tnp as u32 + 1,
                             },
@@ -964,6 +968,63 @@ mod tests {
     fn proc_bc(params: &[&str], body: &str) -> ByteCode {
         let unit = ScriptUnit::parse(body).expect("parse proc body");
         Compiler::compile_unit_locals(Rc::clone(&unit.source), &unit.commands, params)
+    }
+
+    #[test]
+    #[cfg(feature = "wasm-host")]
+    fn probe_lin_direct_frame_validation() {
+        // lin：expr 内位自调（fast 直连边）——C2a 帧协议发射的 wasmi 校验。
+        let bc = proc_bc(
+            &["n"],
+            "if {$n <= 0} { return 0 }; expr {1 + [lin [expr {$n - 1}]]}",
+        );
+        // handler_table 轨（wasm-host 同配置）——C2a 帧协议发射路径。
+        let cfg = EmitConfig {
+            mem_base: crate::wasm_abi::jit_mem_base(),
+            import_memory: true,
+            handler_table: true,
+            ..EmitConfig::default()
+        };
+        let b = compile_fn("lin", &bc, &cfg).expect("compile fn lin");
+        let engine = wasmi::Engine::default();
+        match wasmi::Module::new(&engine, &b.bytes) {
+            Ok(_) => eprintln!("lin module validates OK"),
+            Err(e) => eprintln!("lin module VALIDATION FAIL: {e}"),
+        }
+        std::fs::write("/tmp/lin-ht.wasm", &b.bytes).expect("dump module");
+        // 指令级 dump：impl 体（code section 第 2 个 body = 函数 #28）
+        // 0xa40..0xb20 区间的操作符 + 偏移。
+        use wasmparser::{Parser, Payload, Operator};
+        let mut body_idx = -1i64;
+        for payload in Parser::new(0).parse_all(&b.bytes) {
+            if let Payload::CodeSectionEntry(body) = payload.expect("parse") {
+                body_idx += 1;
+                let rd = match body.get_operators_reader() {
+                    Ok(rd) => rd,
+                    Err(_) => continue,
+                };
+                let mut ops: Vec<(u64, String)> = Vec::new();
+                for item in rd.into_iter_with_offsets() {
+                    let (op, o) = match item {
+                        Ok(pair) => pair,
+                        Err(e) => {
+                            eprintln!("  READ ERR: {e}");
+                            break;
+                        }
+                    };
+                    ops.push((o, format!("{op:?}")));
+                    if matches!(op, Operator::End) {
+                        break;
+                    }
+                }
+                let base = ops.first().map(|x| x.0).unwrap_or(0);
+                let opn = ops.len();
+                eprintln!("  [body {body_idx}] ops={opn} base={base:#x}");
+                for (o, txt) in &ops {
+                    eprintln!("    {o:#06x} {} {}", o - base, txt);
+                }
+            }
+        }
     }
 
     #[test]

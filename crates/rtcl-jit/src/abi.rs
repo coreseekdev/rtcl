@@ -111,8 +111,13 @@ pub mod funs {
     pub const RESOLVE_PROC: u32 = 22;
     pub const PROC_EXIT_FRAME: u32 = 23;
     pub const SYNC_VAR: u32 = 24;
-    /// handler 槽总数（表实例须 >= 256：24..255 保留给分派槽）。
-    pub const ABI_COUNT: u32 = 25;
+    /// handler 槽总数（表实例须 >= 256：28..254 保留给分派槽）。
+    pub const ABI_COUNT: u32 = 28;
+    // ── C2a 帧协议 handler（直连臂推/转挂/弹帧）──
+    pub const FRAME_ENTER: u32 = 25;
+    /// RETAIN+LEAVE 合并式（顺序不可拆——见 wasm_abi 注释）。
+    pub const FRAME_RETAIN_LEAVE: u32 = 26;
+    pub const FRAME_LEAVE: u32 = 27;
 }
 
 /// arena 句柄编码：句柄字（tagged word 形态，bit0=0）= `arena 下标 << 1`。
@@ -319,6 +324,12 @@ pub mod ty {
     /// ——多值返回贯穿 wasm 层（控制流经 rc 传播免宿主）。
     /// 注意：RUN..CONCAT 共 22 项（0-21）——fast 两型在表尾。
     pub const PROC_MAIN: u32 = 22;
+    /// C2a 帧协议：FRAME_ENTER(entry_id, argc, scratch, word_h) -> i32
+    ///（0 = 入帧成功；实参句柄跨帧转挂内置）。
+    pub const FRAME_ENTER: u32 = 24;
+    /// C2a 帧协议：FRAME_LEAVE() -> ()（无参无返回——I32_VOID 带 i32
+    /// 参数，不能复用）。
+    pub const FRAME_LEAVE: u32 = 25;
     /// fast-tier fast_impl（无参，局部布局与 run 完全一致——proc_main
     /// 参数占 local 0-2 会推移值栈寄存器，故薄 wrapper + 独立体函数）。
     pub const PROC_IMPL: u32 = 23;

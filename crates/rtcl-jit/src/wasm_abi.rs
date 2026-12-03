@@ -201,6 +201,14 @@ thread_local! {
 pub struct WasmSession {
     interp: *mut Interp,
     tpl: Rc<SessionTemplate>,
+    /// 本帧的 JIT 表槽（ctx/槽位解析键；钩子推帧时由 exec 钩子填）。
+    pub(crate) slot: usize,
+    /// 本帧是否有对应 interp 帧（宿主分派 = true——call_proc 边界已
+    /// 推帧，(procedure …) 出口帧归它；直连帧 = false——错误出口帧由
+    /// abi_proc_exit_frame 按本帧的 word 补挂）。
+    pub(crate) has_interp_frame: bool,
+    /// 直连帧的调用词（失败帧 `(procedure "词")` 的词源；宿主帧 None）。
+    pub(crate) word: Option<String>,
     arena: Vec<Value>,
     foreaches: Vec<ForeachState>,
     result: Option<Value>,
@@ -229,6 +237,9 @@ impl WasmSession {
         Self {
             interp,
             tpl,
+            slot: usize::MAX,
+            has_interp_frame: true,
+            word: None,
             arena,
             foreaches: Vec::new(),
             result: None,
@@ -569,6 +580,9 @@ pub const ABI_EXPORT_NAMES: &[(&str, &str)] = &[
     ("resolve_proc", "rtcl_jit_resolve_proc"),
     ("proc_exit_frame", "rtcl_jit_proc_exit_frame"),
     ("sync_var", "rtcl_jit_sync_var"),
+    ("frame_enter", "rtcl_jit_frame_enter"),
+    ("frame_retain_leave", "rtcl_jit_frame_retain_leave"),
+    ("frame_leave", "rtcl_jit_frame_leave"),
 ];
 
 // ── ABI v2 implementation functions (re-exported via `export_wasm_abi!`) ─────
@@ -963,16 +977,124 @@ pub fn abi_resolve_proc(site: i32, argc: i32, base: i32) -> i64 {
 ///（slot − 基址）解码的调用词，在此补挂（深度 >1 的 fail_path 才发射
 /// 本调用——每层直连帧恰好一帧，与 interp unwind 序一致；line 取
 /// err_line 现值 = 最内层日志命令行，与 vm 的出口帧同源）。
-pub fn abi_proc_exit_frame(slot: i32) {
-    const DIRECT_WORD_BASE: i32 = crate::pass::assemble::DIRECT_WORD_BASE;
-    if slot < DIRECT_WORD_BASE {
-        return;
-    }
-    let word_h = slot - DIRECT_WORD_BASE;
-    let _ = with_top(|s| {
-        let word = s.const_name(word_h);
-        s.irp().jit_err_exit_frame(&format!("procedure \"{word}\""));
+pub fn abi_proc_exit_frame(_slot: i32) {
+    // C2a：帧记录出处。直连帧（has_interp_frame=false）没有 interp
+    // 边界——出口帧在此按帧记录的调用词补挂；宿主帧的 (procedure …)
+    // 帧由 call_proc 边界在 unwind 时追加，此处忽略（_slot 参数为
+    // v2 cur_proc 编码遗留，帧记录落地后不再依赖）。
+    with_top(|s| {
+        if s.has_interp_frame {
+            return;
+        }
+        if let Some(word) = &s.word {
+            s.irp().jit_err_exit_frame(&format!("procedure \"{word}\""));
+        }
     });
+}
+
+/// C2a 帧协议——直连臂入帧：按 (表槽, 成员 entry_id) 解析被调单元
+/// ctx（SessionTemplate）。SCRATCH 里的 tagged 实参词是**调用方帧**
+/// arena 下标——入帧后失效，故内置三段转挂：
+///   1. 调用方帧（当时栈顶）：借 interp + 按值读出 argc 个实参；
+///   2. 推被调帧（jit_frame_ctx_push）；
+///   3. 被调帧（新栈顶）：tag_value 重挂写回 SCRATCH。
+/// 返回 0 = 入帧成功；非 0 = 失败（发射端回落宿主分派）。
+pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, word_h: i32) -> i32 {
+    // 1) 调用方帧：interp 地址、表槽、调用词、实参值集。
+    let packed = with_top(|s| {
+        #[allow(unsafe_code)]
+        let vals: Vec<Value> = (0..argc.max(0))
+            .map(|i| {
+                let w = unsafe { core::ptr::read_unaligned((scratch + i * 8) as *const i64) };
+                s.value_of(w)
+            })
+            .collect();
+        (s.interp as usize, s.slot, s.const_name(word_h), vals)
+    });
+    let Some((addr, slot, word, vals)) = packed else {
+        return 1;
+    };
+    if slot == usize::MAX {
+        return 1;
+    }
+    // 2) 解析 ctx，推被调帧（记录槽位 + 无 interp 帧 + 调用词）。
+    let Ok(tpl) = crate::wasm_host::jit_frame_ctx_tpl(slot, entry_id) else {
+        return 1;
+    };
+    let interp = addr as *mut Interp;
+    let mut session = WasmSession::new(interp, tpl);
+    session.slot = slot;
+    session.has_interp_frame = false;
+    session.word = Some(word);
+    // **裸 push**（不经 SessionGuard）：guard 是 RAII 弹帧语义——
+    // frame_enter 返回时 guard 立即 drop 会把刚推的帧弹回（净零），
+    // 全链帧泄漏 + 栈空（"no callee frame" 链实证）。直连帧的生命
+    // 周期由发射端 FRAME_RETAIN_LEAVE 显式管理。
+    SESSIONS.with(|st| st.borrow_mut().push(session));
+    // 3) 被调帧（新栈顶）：实参重挂写回 SCRATCH（wrapper 参数拷贝读新句柄）。
+    with_top(|s| {
+        for (i, v) in vals.iter().enumerate() {
+            let w = s.tag_value(v);
+            // SAFETY: SCRATCH 固定 1KiB 暂存区，i < argc <= 上限。
+            #[allow(unsafe_code)]
+            unsafe {
+                core::ptr::write_unaligned((scratch + (i as i32) * 8) as *mut i64, w);
+            }
+        }
+    });
+    0
+}
+
+/// C2a 帧协议——退帧合并式（先转挂后弹帧，原子完成）：val 是被调帧
+/// arena 句柄——先在被调帧（当时栈顶）解值，弹帧并向上传播错误态
+///（v2 同会话共享 pending；帧拆分后 pending/exit 留在被调帧，不传播
+/// 则调用方 fail_path 与钩子 decode 拿到 None——错误消息退化为
+/// "jit execution error"），再把值 tag 进调用方帧 arena，最后回收
+/// 被调 arena。**顺序不可拆**：RETAIN/LEAVE 两段式会把句柄 tag 进被
+/// 调 arena，LEAVE 回收后句柄悬垂（堆值直连返回实测失败）。
+pub fn abi_frame_retain_leave(val: i64) -> i64 {
+    SESSIONS.with(|st| {
+        let mut st = st.borrow_mut();
+        // 1) 被调帧（当时栈顶）：解值 + 取错误态。
+        let Some(callee) = st.last_mut() else {
+            return abi::ERR_SENTINEL;
+        };
+        let v = callee.value_of(val);
+        let pending = callee.pending.take();
+        let pending_exit = callee.pending_exit.take();
+        let (gf, hb, be) = (
+            callee.guard_fallbacks,
+            callee.host_bounces,
+            callee.backedges,
+        );
+        // 2) 弹帧。
+        let Some(mut popped) = st.pop() else {
+            return abi::ERR_SENTINEL;
+        };
+        // 3) 调用方帧：传播 + 转挂。
+        let Some(top) = st.last_mut() else {
+            return abi::ERR_SENTINEL;
+        };
+        if top.pending.is_none() {
+            top.pending = pending;
+        }
+        if top.pending_exit.is_none() {
+            top.pending_exit = pending_exit;
+        }
+        top.guard_fallbacks = top.guard_fallbacks.saturating_add(gf);
+        top.host_bounces = top.host_bounces.saturating_add(hb);
+        top.backedges = top.backedges.saturating_add(be);
+        let handle = top.tag_value(&v);
+        // 4) 回收被调 arena。
+        popped.arena.truncate(popped.tpl.arena_base);
+        ARENA_POOL.with(|pool| {
+            let mut pool = pool.borrow_mut();
+            if pool.len() < 8 {
+                pool.push(std::mem::take(&mut popped.arena));
+            }
+        });
+        handle
+    })
 }
 
 pub fn abi_sync_var(name_h: i32) -> i64 {
@@ -1091,6 +1213,14 @@ macro_rules! export_wasm_abi {
         #[no_mangle]
         pub extern "C" fn rtcl_jit_sync_var(name_h: i32) -> i64 {
             $crate::wasm_abi::abi_sync_var(name_h)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_frame_enter(slot: i32, entry_id: i32, argc: i32, scratch: i32) -> i32 {
+            $crate::wasm_abi::abi_frame_enter(slot, entry_id, argc, scratch)
+        }
+        #[no_mangle]
+        pub extern "C" fn rtcl_jit_frame_retain_leave(val: i64) -> i64 {
+            $crate::wasm_abi::abi_frame_retain_leave(val)
         }
     };
 }

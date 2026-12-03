@@ -327,6 +327,9 @@ struct WasmJitRuntime {
     slots: Vec<SlotRecord>,
     clock_hand: usize,
     fns: HashMap<BcKey, FnRecord>,
+    /// C2a 帧协议：slot → (entry_id → 单元 ctx)。frame_enter 按
+    /// (slot, entry_id) O(1) 解析被调单元 SessionTemplate。
+    slot_ctx: HashMap<usize, HashMap<i32, Rc<crate::wasm_abi::SessionTemplate>>>,
     stats: RuntimeStats,
 }
 
@@ -337,6 +340,7 @@ impl WasmJitRuntime {
             oracle: CostOracle::default(),
             mode: JitMode::Auto,
             slots: (0..SLOT_COUNT).map(|_| SlotRecord::empty()).collect(),
+            slot_ctx: HashMap::new(),
             clock_hand: 0,
             fns: HashMap::new(),
             stats: RuntimeStats::default(),
@@ -564,6 +568,24 @@ fn teardown_interp(interp: *mut Interp) {
             }
         }
     });
+}
+
+/// C2a 帧协议（直连臂）：按 (表槽, 成员 entry_id) 解析被调单元 ctx，
+/// 以 `interp_addr`（当前栈顶帧的 interp）推入新帧。SCRATCH 实参句柄
+/// 的跨帧转挂由发射端随后在帧内完成（调用方帧在 push 前为栈顶——
+/// 转挂走 [帧顶=被调] 的 value_of→tag，需调用方 arena……故这里把
+/// 转挂所需的调用方句柄表一并交给帧协议：frame_enter 在 push 前先
+/// 在调用方帧上完成 SCRATCH 的重标——实现见 wasm_abi::abi_frame_enter
+/// 的调用序列）。
+pub(crate) fn jit_frame_ctx_tpl(slot: usize, entry_id: i32) -> Result<Rc<crate::wasm_abi::SessionTemplate>, ()> {
+    RUNTIME.with(|rt_cell| {
+        let rt = rt_cell.borrow_mut();
+        rt.slot_ctx
+            .get(&slot)
+            .and_then(|m| m.get(&entry_id))
+            .map(Rc::clone)
+            .ok_or(())
+    })
 }
 
 /// bundle 统一表 → 共享 SessionTemplate（跨成员直连；None = 未统一）。
@@ -806,35 +828,43 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                             let install_res = RUNTIME.with(|rt_cell| {
                                 let mut rt = rt_cell.borrow_mut();
                                 let (slot, _) = rt.install_bundle(&b, vec![key], false)?;
-                                if let Some(rec) = rt.fns.get_mut(&key) {
-                                    rec.owner_interp = interp as *mut Interp as usize;
-                                    rec.features.wasm_bytes = b.bytes.len() as u32;
-                                    rec.features.fast_eligible = entry.fast.is_some();
-                                    let unfused_rc =
-                                        Rc::new(entry.unfused.clone());
-                                    // 统一表（直连词柄）优先；回落 per-entry 原表。
-                                    let tpl = bundle_shared_tpl(&b).unwrap_or_else(|| {
-                                        Rc::new(crate::wasm_abi::SessionTemplate::new(
-                                            &unfused_rc,
-                                            Rc::new(entry.l2.fails.clone()),
-                                            abi::REFUEL_CHUNK,
-                                        ))
-                                    });
-                                    let np = entry
-                                        .fast
-                                        .as_ref()
-                                        .map(|m| m.nparams as u32)
-                                        .unwrap_or(0);
-                                    let param_names: Rc<Vec<String>> = if np > 0 {
-                                        Rc::new(unfused_rc
+                                let unfused_rc = Rc::new(entry.unfused.clone());
+                                // 统一表（直连词柄）优先；回落 per-entry 原表。
+                                let tpl = bundle_shared_tpl(&b).unwrap_or_else(|| {
+                                    Rc::new(crate::wasm_abi::SessionTemplate::new(
+                                        &unfused_rc,
+                                        Rc::new(entry.l2.fails.clone()),
+                                        abi::REFUEL_CHUNK,
+                                    ))
+                                });
+                                let np = entry
+                                    .fast
+                                    .as_ref()
+                                    .map(|m| m.nparams as u32)
+                                    .unwrap_or(0);
+                                let param_names: Rc<Vec<String>> = if np > 0 {
+                                    Rc::new(
+                                        unfused_rc
                                             .locals()
                                             .iter()
                                             .take(np as usize)
                                             .cloned()
-                                            .collect())
-                                    } else {
-                                        Rc::new(Vec::new())
-                                    };
+                                            .collect(),
+                                    )
+                                } else {
+                                    Rc::new(Vec::new())
+                                };
+                                // C2a：内联 binding 同样登记槽位 ctx
+                                //（frame_enter 的 (slot, entry) 解析键——
+                                // 漏登记则直连帧 ctx MISS 永远回落）。
+                                rt.slot_ctx
+                                    .entry(slot)
+                                    .or_default()
+                                    .insert(entry.id as i32, Rc::clone(&tpl));
+                                if let Some(rec) = rt.fns.get_mut(&key) {
+                                    rec.owner_interp = interp as *mut Interp as usize;
+                                    rec.features.wasm_bytes = b.bytes.len() as u32;
+                                    rec.features.fast_eligible = entry.fast.is_some();
                                     rec.binding = Some(CompiledBinding {
                                         slot,
                                         entry_idx: entry.id as i32,
@@ -917,7 +947,9 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
     //    pooled (memcpy prefix refresh). fast_nparams = Some → wrapper 直呼
     //    （invoke_fast：形参 tag 后写 SCRATCH argv，多值返回 rc 经 mailbox）。
     let (slot, entry_idx, tpl, l2_consts, fast) = run_target;
-    let session = WasmSession::new(interp as *mut Interp, Rc::clone(&tpl));
+    let mut session = WasmSession::new(interp as *mut Interp, Rc::clone(&tpl));
+    session.slot = slot;
+    session.has_interp_frame = true;
     let mut guard = SessionGuard::push(session);
     let (rc, outcome);
     if let Some((fast_entry, nparams, param_names)) = fast {
@@ -1192,7 +1224,9 @@ pub fn compile_and_run_app(
     })?;
 
     let val = if let Some((slot, _tidx)) = installed {
-        let session = WasmSession::new(interp as *mut Interp, Rc::clone(&top_tpl));
+        let mut session = WasmSession::new(interp as *mut Interp, Rc::clone(&top_tpl));
+        session.slot = slot;
+        session.has_interp_frame = true;
         let mut guard = SessionGuard::push(session);
         let rc = call_compiled(slot, -1); // -1 = top-level App entry
         // Classic-tier exit drain (cross-unit var visibility).
@@ -1325,6 +1359,8 @@ fn bind_compiled_entry(
         fast_nparams,
         param_names,
     };
+    // C2a：槽位级 ctx 索引（frame_enter 按 (slot, entry_id) O(1) 解析）。
+    rt.slot_ctx.entry(slot).or_default().insert(entry_idx, Rc::clone(&binding.tpl));
     let ns = namespace_of(name);
     if let Some(rec) = rt.fns.get_mut(&key) {
         rec.features = features;

@@ -378,6 +378,8 @@ export class RtclJitHost {
             "exit", "concat_n", "foreach_start", "foreach_bind", "foreach_collect",
             "foreach_end", "eval_script", "eval_expr", "lappend_var", "call_argv",
             "resolve_proc", "proc_exit_frame", "sync_var",
+            // C2a 帧协议（25/26/27，abi::funs 顺序一致；26 = 合并式）
+            "frame_enter", "frame_retain_leave", "frame_leave",
         ];
         HANDLERS.forEach((name, i) => {
             const fn = ex[`rtcl_jit_${name}`];

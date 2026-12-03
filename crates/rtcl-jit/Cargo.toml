@@ -47,6 +47,8 @@ wasmtime = { version = "49", optional = true }
 rtcl-parser = { path = "../rtcl-parser" }
 # Test-only engine for emitter round-trips (also the jit-exec engine).
 wasmi = "2.0"
+# 校验诊断（发射器回归 dump 用；towasm 同款依赖）。
+wasmparser = "0.261"
 
 [[bin]]
 name = "jitsh"

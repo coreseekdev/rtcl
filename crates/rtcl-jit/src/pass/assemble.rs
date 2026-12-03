@@ -108,6 +108,8 @@ pub(crate) struct DirectEdge {
     /// 目标 proc_main wrapper 的函数段下标（自边 = 本单元 wrap，跨边 =
     /// 被调成员 wrap）。
     pub wrap_idx: u32,
+    /// 目标成员 entry_id（C2a 帧协议 FRAME_ENTER 的 ctx 解析键）。
+    pub entry_id: i32,
     /// wrapper 的 slot 参数实值：统一表开启时 = 调用词句柄 +
     /// DIRECT_WORD_BASE（失败帧 (procedure "词") 的词源）；遗留自边
     /// （无统一表）= 成员 id（旧编码，无帧词）。
@@ -134,6 +136,8 @@ pub(crate) struct DirectSpec {
     /// 成员 id。wrapper 下标 = fast_impl_idx+1，argc = 本单元
     /// nparams+1，发射期补全）。
     pub self_sites: rustc_hash::FxHashMap<u32, i32>,
+    /// 自边的 entry_id（C2a 帧协议 ctx 解析键；单单元 = 0）。
+    pub self_entry_id: i32,
     /// 跨成员边：site → 完整直连参数。
     pub cross: rustc_hash::FxHashMap<u32, DirectEdge>,
 }
@@ -231,6 +235,8 @@ pub(crate) fn build_types() -> TypeSection {
     types.ty().function(vec![I32, I32], vec![I64]); // CONCAT (21)
     types.ty().function(vec![I32, I32, I32], vec![I64, I32]); // PROC_MAIN (22)
     types.ty().function(vec![], vec![I64, I32]); // PROC_IMPL (23)
+    types.ty().function(vec![I32, I32, I32, I32], vec![I32]); // FRAME_ENTER (24)
+    types.ty().function(vec![], vec![]); // FRAME_LEAVE (25)
     types
 }
 
@@ -553,6 +559,7 @@ pub(crate) fn emit_unit_bodies(
                             *site,
                             DirectEdge {
                                 wrap_idx: fast_impl_idx + 1,
+                                entry_id: direct.self_entry_id,
                                 slot_arg: *word_h,
                                 argc: np as u32 + 1,
                             },
@@ -2107,12 +2114,59 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     f.instruction(&Instruction::I32GeS);
                     f.instruction(&Instruction::BrIf(0));
                     // (word_h+基址, argc, SCRATCH) → call wrapper → [val, rc]
+                    // C2a 帧协议（handler_table 轨）：FRAME_ENTER
+                    // (entry_id, argc, SCRATCH, word_h) 入帧（顶层帧取表槽
+                    // + interp，实参句柄跨帧转挂，帧记调用词），返回后
+                    // FRAME_RETAIN（被调帧句柄 → 调用方帧句柄）+ FRAME_LEAVE
+                    //（弹帧归池）——先于 rc 分派 divergence（各错误臂直接
+                    // return，跳过即泄漏帧）。入帧失败回落宿主分派。
+                    // import 轨（native 驱动）保持 v2 裸 call（同会话
+                    // 解析，无帧协议）。
+                    let frame_proto = e.handler_table;
+                    if frame_proto {
+                        f.instruction(&Instruction::I32Const(ed.entry_id));
+                        f.instruction(&Instruction::I32Const(*argc as i32));
+                        f.instruction(&Instruction::I32Const(
+                            (e.mem_base + cache::SCRATCH) as i32,
+                        ));
+                        // 词参数 = 裸句柄（slot_arg 含 DIRECT_WORD_BASE
+                        // wrapper 编码——帧记录 const_name 解码要裸值）。
+                        f.instruction(&Instruction::I32Const(
+                            ed.slot_arg - DIRECT_WORD_BASE,
+                        ));
+                        f.instruction(&Instruction::I32Const(
+                            crate::abi::funs::FRAME_ENTER as i32,
+                        ));
+                        f.instruction(&Instruction::CallIndirect {
+                            type_index: ty::FRAME_ENTER,
+                            table_index: 0,
+                        });
+                        f.instruction(&Instruction::I32Const(0));
+                        f.instruction(&Instruction::I32Ne);
+                        f.instruction(&Instruction::BrIf(0));
+                    }
                     f.instruction(&Instruction::I32Const(ed.slot_arg));
                     f.instruction(&Instruction::I32Const(*argc as i32));
                     f.instruction(&Instruction::I32Const(
                         (e.mem_base + cache::SCRATCH) as i32,
                     ));
                     f.instruction(&Instruction::Call(ed.wrap_idx));
+                    // [i64 val, i32 rc] → kind=rc，dst=val
+                    f.instruction(&Instruction::LocalSet(e.kind));
+                    f.instruction(&Instruction::LocalSet(dst.0));
+                    if frame_proto {
+                        // RETAIN+LEAVE 合并式（解值→弹帧→传播→转挂→回收，
+                        // 两段式会产出悬垂句柄）。
+                        f.instruction(&Instruction::LocalGet(dst.0));
+                        f.instruction(&Instruction::I32Const(
+                            crate::abi::funs::FRAME_RETAIN_LEAVE as i32,
+                        ));
+                        f.instruction(&Instruction::CallIndirect {
+                            type_index: ty::I64_TO_I64,
+                            table_index: 0,
+                        });
+                        f.instruction(&Instruction::LocalSet(dst.0));
+                    }
                 } else {
                     // 槽缓存读：mem[site_cache_base + site*4]
                     f.instruction(&Instruction::GlobalGet(4));
@@ -2131,10 +2185,11 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
                     f.instruction(&Instruction::LocalGet(e.kind));
                     f.instruction(&Instruction::CallIndirect { type_index: ty::PROC_MAIN as u32, table_index: 0 });
+                    // [i64 val, i32 rc] → kind=rc，dst=val（分支内——直连
+                    // 分支在 RETAIN/LEAVE 前已各自落 local）
+                    f.instruction(&Instruction::LocalSet(e.kind));
+                    f.instruction(&Instruction::LocalSet(dst.0));
                 }
-                // [i64 val, i32 rc] → kind=rc，dst=val
-                f.instruction(&Instruction::LocalSet(e.kind));
-                f.instruction(&Instruction::LocalSet(dst.0));
                 // rc == OK(0) 或 RETURN(2) → done
                 f.instruction(&Instruction::LocalGet(e.kind));
                 f.instruction(&Instruction::I32Eqz);

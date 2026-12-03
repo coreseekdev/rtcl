@@ -1729,6 +1729,20 @@ fn cmd_rtcl_jit(interp: &mut Interp, args: &[Value]) -> rtcl_core::Result<Value>
                 st.stdlib_procs,
             )))
         }
+        "tail" => {
+            // C2d 尾调用运行时开关（wasm 轨唯一开启途径）
+            match args.get(2).map(|v| v.as_str()) {
+                Some("on") => crate::jit_tail_set(true),
+                Some("off") => crate::jit_tail_set(false),
+                other => {
+                    return Err(Error::Msg(format!(
+                        "unknown jit tail '{:?}': expected on or off",
+                        other
+                    )));
+                }
+            }
+            Ok(Value::empty())
+        }
         "mode" => {
             if let Some(m) = args.get(2) {
                 match m.as_str() {

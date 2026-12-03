@@ -903,12 +903,48 @@ mod tests {
                 }
                 let base = ops.first().map(|x| x.0).unwrap_or(0);
                 let opn = ops.len();
-                eprintln!("  [body {body_idx}] ops={opn} base={base:#x}");
-                for (o, txt) in &ops {
-                    eprintln!("    {o:#06x} {} {}", o - base, txt);
+                let _ = (opn, base);
+            }
+        }
+        // C2d：尾调用发射 + wasmi 校验（RTCL_JIT_TAIL/jit_tail_set →
+        // return_call）。
+        std::env::set_var("RTCL_JIT_TAIL", "1");
+        crate::jit_tail_set(true);
+        let bc2 = proc_bc(
+            &["n", "acc"],
+            "if {$n <= 0} { return $acc }; tsum [expr {$n - 1}] [expr {$acc + $n}]",
+        );
+        let b2 = compile_fn("tsum", &bc2, &cfg).expect("compile fn tsum");
+        // L3 模式诊断：CallSite 后是否紧跟 SetResult + ReturnCode(RETURN)
+        {
+            let _ = &bc2;
+            // 复用 lower：从 entry 拿 l3
+            let e0 = &b2.entries[0];
+            let l3 = &e0.l3;
+            println!("=== tsum L3 ===\n{l3:?}");
+        }
+        let mut found = 0usize;
+        for payload in Parser::new(0).parse_all(&b2.bytes) {
+            if let Payload::CodeSectionEntry(body) = payload.expect("parse") {
+                let rd = match body.get_operators_reader() {
+                    Ok(rd) => rd,
+                    Err(_) => continue,
+                };
+                for item in rd.into_iter_with_offsets() {
+                    let (op, _) = match item {
+                        Ok(pair) => pair,
+                        Err(_) => break,
+                    };
+                    if matches!(op, wasmparser::Operator::ReturnCall { .. }) {
+                        found += 1;
+                    }
                 }
             }
         }
+        assert!(found >= 1, "tail emission expected (return_call)");
+        let engine = wasmi::Engine::default();
+        wasmi::Module::new(&engine, &b2.bytes)
+            .expect("wasmi validates tsum (return_call 尾调用)");
     }
 
     #[test]

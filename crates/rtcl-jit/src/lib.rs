@@ -53,6 +53,30 @@ pub(crate) fn env_enabled(name: &str) -> bool {
 }
 
 
+/// C2d 尾调用开关：native 默认随 RTCL_JIT_TAIL 环境变量；wasm 轨默认
+/// 关（env 不可达），经 `::rtcl::jit tail on|off` 运行时切换。原子读
+/// 进发射门（每单元发射期一次，非热路径）。
+static TAIL_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 尾调用发射门（RTCL_JIT_TAIL / ::rtcl::jit tail）。
+pub(crate) fn tail_enabled() -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        TAIL_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *V.get_or_init(|| std::env::var_os("RTCL_JIT_TAIL").is_some())
+            || TAIL_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// `::rtcl::jit tail on|off` 运行时切换（wasm 轨唯一开启途径）。
+pub fn jit_tail_set(v: bool) {
+    TAIL_ENABLED.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 环境门控的开发者诊断输出统一出口（JIT_L3 / JIT_FT / RTCL_JIT_PASS_TIMING
 /// 等——全部 read-once 缓存、绝不进每 op 路径）。集中一处挂 strict clippy
 /// 豁免（eprintln 全局 stderr 锁按规约只在宿主边界出现）。

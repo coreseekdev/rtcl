@@ -58,6 +58,8 @@ struct Env<'a> {
     /// handler-table 模式（C1）：宿主交互 call_indirect rtcl.funs
     /// 直调 guest 导出（零 JS 跳）；false = import 面。
     handler_table: bool,
+    /// C2d 尾位置站点集（见 FastCtx 同名字段）。
+    tail_sites: &'a rustc_hash::FxHashSet<(u32, u32)>,
 }
 
 struct FastCtx {
@@ -339,6 +341,66 @@ pub(crate) fn emit_unit_bodies(
     }
     let nparams = fast_gate(l2, l3, code);
     let nvars = l2.vars.len() as u32;
+    // C2d：尾位置扫描（RTCL_JIT_TAIL=1 且 fast 发射）——CallSite 后
+    // 跨块边界直抵 SetResult{src=dst} → ReturnCode(OK/RETURN)：块间仅
+    // 允许结构收尾（If/Loop/Block 的 End）。隐式尾返回码 = OK(0)，
+    // `return` = RETURN(2)——两者都算尾位置。
+    let mut tail_sites: rustc_hash::FxHashSet<(u32, u32)> = rustc_hash::FxHashSet::default();
+    if crate::tail_enabled() {
+        // 线性化：Seq 展开；If/Loop/Block 追加子体后落 END 标记。
+        enum Item<'x> {
+            Op(&'x L3),
+            End,
+        }
+        fn collect<'x>(n: &'x L3, out: &mut Vec<Item<'x>>) {
+            match n {
+                L3::Seq(items) => items.iter().for_each(|i| collect(i, out)),
+                L3::If { then_, else_, .. } => {
+                    collect(then_, out);
+                    collect(else_, out);
+                    out.push(Item::End);
+                }
+                L3::Loop { body, .. } | L3::Block { body, .. } => {
+                    collect(body, out);
+                    out.push(Item::End);
+                }
+                other => out.push(Item::Op(other)),
+            }
+        }
+        let mut lin: Vec<Item> = Vec::new();
+        collect(l3, &mut lin);
+        for i in 0..lin.len() {
+            // 仅 CallSite 参与匹配
+            let L3::Instr(Instr::CallSite { dst, site, .. }) = (match &lin[i] {
+                Item::Op(op) => *op,
+                _ => continue,
+            }) else {
+                continue;
+            };
+            let ok = (|| {
+                let mut j = i + 1;
+                while j < lin.len() && matches!(lin[j], Item::End) {
+                    j += 1;
+                }
+                let (L3::Instr(Instr::SetResult { src }), L3::Instr(Instr::ReturnCode { code })) = (
+                    match &lin.get(j)? {
+                        Item::Op(op) => *op,
+                        _ => return None,
+                    },
+                    match &lin.get(j + 1)? {
+                        Item::Op(op) => *op,
+                        _ => return None,
+                    },
+                ) else {
+                    return None;
+                };
+                (src.0 == dst.0 && (*code == code::OK || *code == code::RETURN)).then_some(())
+            })();
+            if ok.is_some() {
+                tail_sites.insert((*site, dst.0));
+            }
+        }
+    }
     let env = Env {
         l2,
         foreach_base,
@@ -356,6 +418,7 @@ pub(crate) fn emit_unit_bodies(
         mem_base: cfg.mem_base,
         remap,
         handler_table: cfg.handler_table,
+        tail_sites: &tail_sites,
     };
 
     let mut body = Function::new(vec![
@@ -564,6 +627,7 @@ pub(crate) fn emit_unit_bodies(
             mem_base: cfg.mem_base,
             remap,
             handler_table: cfg.handler_table,
+            tail_sites: &tail_sites,
         };
         // fast_impl：局部 = run 布局（无参数移位）+ slot_base i32
         // + M2 缓存组（icache i64 × nvars、ivalid i32 × nvars）。
@@ -2151,6 +2215,94 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 //     interp 递归限制给出规范 Tcl 错误）；
                 // (d) foreach/EvalScript 单元不参与直连（bundle 门）——
                 //     循环变量 bind 与 eval 的名字写依赖 interp 帧。
+                // ── C2d 尾调用（RTCL_JIT_TAIL + handler_table 轨）：
+                // 尾位置直连 = **同帧复用**——实参写当前 slot_base 槽区
+                //（tag 本帧 arena 有效，零转挂）+ 清局部段/掩码 + fuel +
+                // `return_call own_impl`（impl 入口按 fast_depth 重算
+                // slot_base，帧复用自动成立）——O(1) wasm 栈，深度闸天
+                // 然不需要。epoch 失配/直接边缺失 → 落入既有直连路径。
+                let tail_edge = if e.handler_table {
+                    fc.direct.get(site).filter(|ed| *argc as u32 == ed.argc)
+                } else {
+                    None
+                };
+                let tail_hit =
+                    e.tail_sites.contains(&(*site, dst.0)) && tail_edge.is_some();
+                if tail_hit {
+                    let ed = tail_edge.as_ref().expect("tail_edge checked above");
+                    f.instruction(&Instruction::Block(BlockType::Empty)); // $tail_fallback（epoch 失配）
+                    // epoch 门（失配 → br 到块后 = 既有直连路径）
+                    f.instruction(&Instruction::GlobalGet(1));
+                    f.instruction(&Instruction::I64Const(fc.epoch as i64));
+                    f.instruction(&Instruction::I64Ne);
+                    f.instruction(&Instruction::BrIf(0));
+                    // fuel：扣 1，空 → refuel（哨兵 → (哨兵, ERROR) 透传）
+                    f.instruction(&Instruction::GlobalGet(0));
+                    f.instruction(&Instruction::I64Const(1));
+                    f.instruction(&Instruction::I64Sub);
+                    f.instruction(&Instruction::GlobalSet(0));
+                    f.instruction(&Instruction::GlobalGet(0));
+                    f.instruction(&Instruction::I64Const(0));
+                    f.instruction(&Instruction::I64LtS);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    f.instruction(&Instruction::I32Const(
+                        crate::abi::funs::REFUEL as i32,
+                    ));
+                    f.instruction(&Instruction::CallIndirect {
+                        type_index: ty::REFUEL,
+                        table_index: 0,
+                    });
+                    f.instruction(&Instruction::LocalSet(fc.tmp64));
+                    // 充值（r != 哨兵 → fuel = CHUNK）
+                    f.instruction(&Instruction::LocalGet(fc.tmp64));
+                    f.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
+                    f.instruction(&Instruction::I64Ne);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    f.instruction(&Instruction::I64Const(abi::REFUEL_CHUNK));
+                    f.instruction(&Instruction::GlobalSet(0));
+                    f.instruction(&Instruction::End);
+                    f.instruction(&Instruction::LocalGet(fc.tmp64));
+                    f.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
+                    f.instruction(&Instruction::I64Eq);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    f.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
+                    f.instruction(&Instruction::I32Const(code::ERROR));
+                    f.instruction(&Instruction::Return);
+                    f.instruction(&Instruction::End);
+                    f.instruction(&Instruction::End);
+                    // 实参 → 槽区（slot j = srcs[j+1]，srcs[0] = 命令词）
+                    for j in 0..fc.nparams as usize {
+                        if let Some(src) = srcs.get(j + 1) {
+                            f.instruction(&Instruction::LocalGet(fc.slot_base));
+                            f.instruction(&Instruction::LocalGet(src.0));
+                            f.instruction(&Instruction::I64Store(MemArg {
+                                offset: (j * 8) as u64,
+                                align: 3,
+                                memory_index: 0,
+                            }));
+                        }
+                    }
+                    // 局部段清零 [np, nslots) + 掩码清零（同 wrapper 语义）
+                    for k in fc.nparams as usize..fc.nslots as usize {
+                        f.instruction(&Instruction::LocalGet(fc.slot_base));
+                        f.instruction(&Instruction::I64Const(0));
+                        f.instruction(&Instruction::I64Store(MemArg {
+                            offset: (k * 8) as u64,
+                            align: 3,
+                            memory_index: 0,
+                        }));
+                    }
+                    fast_slot_base(f, fc.slot_base);
+                    f.instruction(&Instruction::I64Const(0));
+                    f.instruction(&Instruction::I64Store(MemArg {
+                        offset: cache::SLOT_MASK_OFF as u64,
+                        align: 3,
+                        memory_index: 0,
+                    }));
+                    // return_call own_impl（impl = wrapper - 1）
+                    f.instruction(&Instruction::ReturnCall(ed.wrap_idx - 1));
+                    f.instruction(&Instruction::End); // $tail_fallback
+                }
                 let direct_edge = fc.direct.get(site).filter(|ed| *argc as u32 == ed.argc);
                 f.instruction(&Instruction::Block(BlockType::Empty)); // $done
                 f.instruction(&Instruction::Block(BlockType::Empty)); // $fallback

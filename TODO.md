@@ -115,7 +115,13 @@
 - [ ] **const 族**：`const` + `info constant`/`info consts`；`info
   commandtype`（cmdtype）；`info line`（c5_l2/sub_inline_semantics
   清单核对）。
-- [ ] **协程**：`coroinject`/`coroprobe`（替代 `::tcl::unsupported::inject`）。
+- [x] **协程**：`coroinject`/`coroprobe`（2026-12-04 落地，TIP383
+  语义对拍全绿）：probe = 冻结帧链临时回栈于协程语境执行（帧**归
+  还记录**——drain 不归还得首探针后全空的坑）；inject = 栈序队列
+  （后注入先执行），resume 回栈后、重放前处理，追加
+  <suspendCmd, 续值> 两尾参，注入错误**消息文本即结果**不传播
+  （oracle 钉形），注入内可再 yield（coro_ctx 在席自然接管）。
+  替代 `::tcl::unsupported::inject`。
 - [ ] **时间**：`timer`（单调钟、微秒）/`timerate`。
 - [ ] **`unicode`**（normalize：`tonfc/tonfd/tonfkc/tonfkd`）。
 - [ ] **`zipfs`**。

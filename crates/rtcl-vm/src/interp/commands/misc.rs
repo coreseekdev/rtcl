@@ -1582,7 +1582,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "frame" => {
-            // info frame ?level? — return call frame details as a dict-style list
+            // info frame ?level?——9.1 oracle 钉形（2026-12-04）：裸形 =
+            // 层计数（顶层 1、proc 内 2——frames.len() + 1）；带层数 = 该
+            // 层 dict（1 = 最内层……）；越界 `bad level "N"`（含层数）。
             let depth = interp.frames.len();
             let level = if args.len() > 2 {
                 let n = args[2].as_int().ok_or_else(|| {
@@ -1596,27 +1598,28 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let abs = (depth as i64 + n) as usize;
                     if abs >= depth {
                         return Err(Error::runtime(
-                            "bad level",
+                            format!("bad level \"{}\"", n),
                             crate::error::ErrorCode::Generic,
                         ));
                     }
                     abs
                 } else {
-                    let abs = n as usize;
-                    if abs >= depth {
+                    // oracle 层号：0 = 当前帧（最内层 dict），1..depth = 自
+                // 内向外；越界 bad level "N"（含层数）。
+                if n < 0 || n as usize > depth {
                         return Err(Error::runtime(
-                            "bad level",
+                            format!("bad level \"{}\"", n),
                             crate::error::ErrorCode::Generic,
                         ));
                     }
-                    abs
+                    if n == 0 {
+                        depth.saturating_sub(1)
+                    } else {
+                        depth - n as usize
+                    }
                 }
             } else {
-                if depth == 0 {
-                    // At global level
-                    return Ok(Value::from_str("type source level 0 cmd {}"));
-                }
-                depth - 1
+                return Ok(Value::from_int(depth as i64 + 1));
             };
             // Frame locals in tclsh order (compiled table first, then
             // the hash-order dynamic names; links included), read

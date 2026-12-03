@@ -326,9 +326,9 @@ fn test_info_help_wrong_args() {
 #[test]
 fn test_info_frame_global() {
     let mut interp = Interp::new();
+    // 9.1 oracle 钉形（2026-12-04）：裸形 = 层计数（顶层 1）
     let r = interp.eval("info frame").unwrap();
-    assert!(r.as_str().contains("type source"));
-    assert!(r.as_str().contains("level 0"));
+    assert_eq!(r.as_str(), "1");
 }
 
 #[test]
@@ -336,8 +336,8 @@ fn test_info_frame_in_proc() {
     let mut interp = Interp::new();
     interp.eval("proc myp {} { info frame }").unwrap();
     let r = interp.eval("myp").unwrap();
-    assert!(r.as_str().contains("type proc"));
-    assert!(r.as_str().contains("level"));
+    // proc 内 = 2（oracle：顶层 1、proc 内 2）
+    assert_eq!(r.as_str(), "2");
 }
 
 #[test]

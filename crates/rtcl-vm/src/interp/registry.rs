@@ -43,6 +43,8 @@ static CMD_TABLE: &[CmdEntry] = &[
     #[cfg(feature = "ext")]
     CmdEntry { name: "case",      func: control::cmd_case,      cat: Language, cmd_id: None,                             usage: "string ?in? ?pattern body ...?",     help: "Obsolete glob case dispatch (tclsh 8.6 keeps it)" },
     CmdEntry { name: "coroutine", func: coro::cmd_coroutine,    cat: Standard, cmd_id: None,                             usage: "name cmd ?arg ...?",                 help: "Create a coroutine and run its first invocation" },
+CmdEntry { name: "coroinject", func: coro::cmd_coroinject,    cat: Standard, cmd_id: None,                             usage: "coroName cmd ?arg1 arg2 ...?",                 help: "Queue a command to run in a suspended coroutine on resume" },
+CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_id: None,                             usage: "coroName cmd ?arg1 arg2 ...?",                 help: "Run a command in a suspended coroutine without resuming" },
     #[cfg(feature = "io")]
     CmdEntry { name: "fcopy",     func: chan_io::cmd_fcopy,     cat: Standard, cmd_id: None,                             usage: "input output ?-size size? ?-command callback?", help: "Copy between channels" },
     #[cfg(feature = "dynmod")]

@@ -67,6 +67,13 @@ pub(crate) struct Coroutine {
     /// Whether the frame chain currently sits on `interp.frames` (resume
     /// replay in flight) versus frozen in the record (suspended).
     pub on_stack: bool,
+    /// TIP383 coroinject 队列（栈语义：后注入先执行）；每项 =
+    /// [cmd, ?arg...?]（resume 时追加 <suspendCmd, resumptionValue>
+    /// 两尾参后于协程语境执行，结果作为该次 yield 的返回）。
+    pub injections: Vec<Vec<Value>>,
+    /// 挂起时的暂停命令名（"yield"/"yieldto"）——注入命令的两个
+    /// 追加尾参之一。
+    pub suspend_cmd: String,
 }
 
 use std::rc::Rc;
@@ -91,7 +98,14 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // new one replaces the old (its resume command is overwritten too).
     interp.coroutines.insert(
         name.clone(),
-        Coroutine { frames: Vec::new(), levels: Vec::new(), depth: 0, on_stack: false },
+        Coroutine {
+            frames: Vec::new(),
+            levels: Vec::new(),
+            depth: 0,
+            on_stack: false,
+            injections: Vec::new(),
+            suspend_cmd: String::new(),
+        },
     );
     // Register the resume command (visible, like any user command).
     let resume_name = name.trim_start_matches("::").to_string();
@@ -155,6 +169,11 @@ fn collect_suspend(interp: &mut Interp, name: &str, r: Result<Value>) -> Result<
                 ));
             }
             let record = interp.coroutines.get_mut(name).expect("record");
+            record.suspend_cmd = match &pending {
+                Some(Pending::Yield(_)) => "yield".to_string(),
+                Some(Pending::YieldTo(_)) => "yieldto".to_string(),
+                None => String::new(),
+            };
             // The chain unwound innermost-first; store outermost-first so
             // resume pops the INNERMOST from the tail.
             let mut chain = chain;
@@ -285,7 +304,29 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
         depth_base,
         pending: None,
     });
+    // TIP383 coroinject：注入命令于恢复时在协程语境执行（栈序——后
+    // 注入先执行），追加 <suspendCmd, 当前续值> 两尾参；前一支的
+    // 结果即下一支的续值，末支结果为被挂起 yield 的返回。注入内可
+    // 再 yield（coro_ctx 在席，挂起机制自然接管）。
     let mut feed = resume_arg;
+    {
+        let injected = interp.coroutines.get_mut(name).unwrap().injections.drain(..).collect::<Vec<_>>();
+        for mut cmd_vals in injected.into_iter().rev() {
+            cmd_vals.push(Value::from_str(&interp
+                .coroutines
+                .get(name)
+                .map(|r| r.suspend_cmd.clone())
+                .unwrap_or_default()));
+            cmd_vals.push(feed.clone());
+            // 注入错误不传播——错误**消息文本**即该支结果（oracle 钉形
+            // 2026-12-04：coroinject string toupper ... 的 wrong#args
+            // 文本成为续值喂给下一支，协程照常续走）。
+            feed = match interp.dispatch_values(&cmd_vals) {
+                Ok(v) => v,
+                Err(e) => Value::from_str(e.message_text().as_str()),
+            };
+        }
+    }
     loop {
         // Adopt the innermost frozen level.
         let level = interp
@@ -344,6 +385,11 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
                     ));
                 }
                 let record = interp.coroutines.get_mut(name).expect("record");
+                record.suspend_cmd = match &pending {
+                    Some(Pending::Yield(_)) => "yield".to_string(),
+                    Some(Pending::YieldTo(_)) => "yieldto".to_string(),
+                    None => String::new(),
+                };
                 let mut chain = chain;
                 chain.reverse();
                 record.levels.extend(chain);
@@ -437,4 +483,83 @@ pub fn cmd_yieldto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ErrorCode::Generic,
         )),
     }
+}
+
+/// `coroprobe coroName cmd ?arg ...?`（TIP383）——于**活挂起协程**
+/// 语境立即执行 `cmd ?arg...?`，结果即 coroprobe 结果；协程粗状态
+/// 不变（仍挂起于原 yield/yieldto，变量可被改动）。
+/// 语境 = 冻结帧链临时回栈（变量/名字空间解析走协程自身帧），
+/// 执行后原样归还记录。
+pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 3 {
+        return Err(Error::wrong_args_with_usage(
+            "coroprobe",
+            3,
+            args.len(),
+            "coroName cmd ?arg1 arg2 ...?",
+        ));
+    }
+    let raw_name = args[1].as_str();
+    let name = match resolve_record(interp, raw_name) {
+        Some(n) if !interp.coroutines.get(&n).unwrap().levels.is_empty() => n,
+        _ => {
+            return Err(Error::runtime(
+                "can only inject a probe command into a coroutine",
+                ErrorCode::Generic,
+            ))
+        }
+    };
+    let cmd_vals: Vec<Value> = args[2..].to_vec();
+    // 冻结帧回栈（不触 levels/on_stack——非 resume，重放状态原样）。
+    let (frames, depth) = {
+        let rec = interp.coroutines.get_mut(&name).unwrap();
+        (rec.frames.drain(..).collect::<Vec<_>>(), rec.depth)
+    };
+    let saved_depth = interp.call_depth;
+    interp.call_depth += depth;
+    let frames_base = interp.frames.len();
+    interp.frames.extend(frames);
+    for (i, f) in interp.frames.iter_mut().enumerate().skip(frames_base) {
+        f.bind_var_table(i);
+    }
+    let saved_ns = interp.current_namespace;
+    // 协程语境的名字空间 = 栈顶帧的 ns（帧推进器维护的语境）。
+    let r = interp.dispatch_values(&cmd_vals);
+    // 原样归还：帧（**回到记录**——drain 走的帧必须归还，否则记录
+    // 失帧，后续 probe/resume 全空）/深度/名字空间。
+    let restored = interp.frames.drain(frames_base..).collect::<Vec<_>>();
+    interp.call_depth = saved_depth;
+    interp.current_namespace = saved_ns;
+    if let Some(rec) = interp.coroutines.get_mut(&name) {
+        rec.frames = restored;
+    }
+    r
+}
+
+/// `coroinject coroName cmd ?arg ...?`（TIP383）——把命令**入队**（不
+/// 立即恢复；多次注入按栈序 = 后注入先执行）。恢复时于协程语境执
+/// 行，追加 <suspendCmd, 当前续值> 两尾参；注入结果取代该次 yield/
+/// yieldto 的返回值。注入一次性，执行后不保留。
+pub fn cmd_coroinject(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 3 {
+        return Err(Error::wrong_args_with_usage(
+            "coroinject",
+            3,
+            args.len(),
+            "coroName cmd ?arg1 arg2 ...?",
+        ));
+    }
+    let raw_name = args[1].as_str();
+    let name = match resolve_record(interp, raw_name) {
+        Some(n) if !interp.coroutines.get(&n).unwrap().levels.is_empty() => n,
+        _ => {
+            return Err(Error::runtime(
+                "can only inject a command into a coroutine",
+                ErrorCode::Generic,
+            ))
+        }
+    };
+    let rec = interp.coroutines.get_mut(&name).unwrap();
+    rec.injections.push(args[2..].to_vec());
+    Ok(Value::empty())
 }

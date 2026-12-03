@@ -483,9 +483,9 @@ impl<V> Default for NameMap<V> {
 /// live on the enclosing [`OoObject`] — no parallel `obj_*` fields.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ClassPart {
-    /// 隐式 delegate 的 ObjN 数值身份（Tcl 9.1 每个用户类建一个 delegate
-    /// 对象，其命名空间占一个 ObjN；P-C② 将替换为真实 delegate 子对象）。
-    pub delegate_id: Option<u32>,
+    /// 所属类的真实 delegate 子对象规范名 `NameId`（`::oo::ObjN:: oo ::delegate`）。
+    /// 核心引导类与 delegate 类自身为 `None`（不递归建子 delegate）。
+    pub delegate: Option<u32>,
     pub superclasses: Vec<String>,
     /// Class-level mixins.
     pub mixins: Vec<String>,
@@ -682,15 +682,10 @@ pub(crate) struct OoState {
     pub has_renamed_my: bool,
     /// Object namespace → owner key for objects/classes whose command key
     /// differs from their namespace (named `create` objects, classes,
-    /// renamed objects, `oo::copy` with custom ns, bootstrap objects).
-    /// Anonymous `[P new]` instances have `key == ns` and need NO entry
-    /// here (zero bytes/instance).
+    /// delegate objects, renamed objects, `oo::copy` with custom ns, bootstrap
+    /// objects).  Anonymous `[P new]` instances have `key == ns` and need NO
+    /// entry here (zero bytes/instance).
     pub ns_to_owner: FxMapK<u32, u32>,
-    /// 隐式 delegate 命名空间的**数值身份**集合（`ObjN` 的 N）。用 u32
-    /// 而非字符串：无 `Rc<str>`/无引用计数，`namespace exists` 由
-    /// `::oo::ObjN` 解析出 N 后做整数集合查。与 `ns_to_owner` 分开——
-    /// delegate 不是可派发对象 ns，不影响 `my` 解析/对象归属。
-    pub delegate_nss: std::collections::HashSet<u32>,
     /// Object namespaces whose virtual `my` command has been explicitly
     /// materialised/renamed/deleted (empty in normal programs) — keyed by `NameId`.
     pub my_detached: FxMapK<u32, ()>,
@@ -777,6 +772,23 @@ impl OoState {
             }
         }
         self.interner.borrow().lookup(ns).map_or(false, |id| self.ns_to_owner.contains_key(&id))
+    }
+
+    /// True iff `ns` is the object namespace of a live class owning a real
+    /// delegate child entity (`<ns>:: oo ::delegate`).
+    #[inline]
+    pub(crate) fn ns_has_delegate_child(&self, ns: &str) -> bool {
+        self.ns_owner(ns)
+            .and_then(|owner| self.class_of(owner))
+            .is_some_and(|c| c.delegate.is_some())
+    }
+
+    /// True iff `ns` is the virtual parent namespace `<class_ns>:: oo `
+    /// housing a live class's delegate command.
+    #[inline]
+    pub(crate) fn is_delegate_parent_ns(&self, ns: &str) -> bool {
+        ns.strip_suffix(":: oo ")
+            .is_some_and(|parent| self.ns_has_delegate_child(parent))
     }
 
     /// True iff `ns` has a live virtual `my` command (not yet detached by
@@ -2849,9 +2861,6 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
             interp.commands.remove(&k);
         }
     }
-    if let Some(d) = interp.oo.class_of(key).and_then(|c| c.delegate_id) {
-        interp.oo.delegate_nss.remove(&d);
-    }
     interp.oo.objects.remove(key);
     bump_mutation_stamp(interp);
     { let intern = Rc::clone(&interp.oo.interner); interp.oo.creation_order.retain(|k| intern.borrow().name(*k) != key); }
@@ -2867,6 +2876,7 @@ fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
     interp.global_purge_prefix(&var_prefix);
     if !keep_ns {
         interp.namespaces.remove(ns);
+        interp.namespaces.remove(&format!("{}:: oo ", ns));
     }
 }
 
@@ -2918,6 +2928,46 @@ fn ensure_parent_namespaces(interp: &mut Interp, full: &str) {
     }
 }
 
+/// 为用户类 `class_key`（命名空间 `class_ns`）创建 Tcl 9.1 真实的
+/// `<class_ns>:: oo ::delegate` 类实体，并将其挂入 `class_key` 的对象
+/// mixin 名单与 `ClassPart.delegate`。delegate 自身 `delegate = None`，
+/// 不递归创建子 delegate。返回 `(delegate_key, delegate_ns)`。
+fn create_class_delegate(
+    interp: &mut Interp,
+    class_key: &str,
+    class_ns: &str,
+) -> (&'static str, &'static str) {
+    let del_key_owned = format!("{}:: oo ::delegate", class_ns);
+    let del_key_id = interp.oo.intern_name(&del_key_owned);
+    let del_key = interp.oo.name_of(del_key_id);
+    let (del_ns_id, del_ns) = next_ns(interp);
+    let del_epoch = interp.oo.next_obj_id;
+    let oo_class_id = interp.oo.intern_name("::oo::class");
+    interp.oo.objects.insert(
+        del_key,
+        OoObject::new_class(
+            del_ns_id,
+            del_epoch,
+            oo_class_id,
+            ClassPart {
+                superclasses: vec!["::oo::object".to_string()],
+                ..Default::default()
+            },
+        ),
+    );
+    attach_object(interp, del_key, del_ns, false);
+    if let Some(o) = interp.oo.objects.get_mut(class_key) {
+        if let Some(cp) = o.as_class_mut() {
+            cp.delegate = Some(del_key_id);
+        }
+        let mixins = &mut o.extra_mut().mixins;
+        if !mixins.iter().any(|m| m == del_key) {
+            mixins.push(del_key.to_string());
+        }
+    }
+    (del_key, del_ns)
+}
+
 fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], typed: &str) -> Result<Value> {
     let class_str: &str = class_key;
     // D-41④：元类判定 = 类链含 ::oo::class（用户元类 K{superclass
@@ -2956,14 +3006,8 @@ fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], typed: &str) 
     let (ns_id, ns) = next_ns(interp);
     let epoch = interp.oo.next_obj_id;
     let class_id = interp.oo.intern_name(class_str);
+    let mut created_delegate: Option<(&'static str, &'static str)> = None;
     if is_meta {
-        // Tcl 9.1 gives every class a hidden `::delegate` object (visible as
-        // `info class instances oo::class`), which burns one anonymous
-        // object-number slot at class-creation time.  P-C② will model it as
-        // a real child entity.
-        interp.oo.next_obj_id += 1;
-        let delegate_id = interp.oo.next_obj_id as u32;
-        interp.oo.delegate_nss.insert(delegate_id);
         let configurable = class_str == "::oo::configurable";
         let mut methods = Vec::new();
         if configurable {
@@ -2981,19 +3025,22 @@ fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], typed: &str) 
                     singleton_class: class_str == "::oo::singleton",
                     configurable,
                     methods,
-                    delegate_id: Some(delegate_id),
                     ..Default::default()
                 },
             ),
         );
+        attach_object(interp, &canonical, ns, true);
+        // Tcl 9.1：每个用户类同步建一个真实 `<class_ns>:: oo ::delegate`
+        // 类实体（ns 紧随类占 Obj{N+1}），挂为本类的对象 mixin。
+        created_delegate = Some(create_class_delegate(interp, &canonical, ns));
     } else {
         interp.oo.objects.insert(
             canonical.as_str(),
             OoObject::new(ns_id, epoch, class_id),
         );
+        attach_object(interp, &canonical, ns, true);
     }
     bump_mutation_stamp(interp);
-    attach_object(interp, &canonical, ns, true);
 
     // Definition script (metaclass create only).
     if is_meta && rest.len() > 1 {
@@ -3004,11 +3051,17 @@ fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], typed: &str) 
                 2 + rest.len(),
                 format!("create {} ?definitionScript?", name_typed),
             );
+            if let Some((dk, dns)) = created_delegate {
+                detach_object(interp, dk, dns, false);
+            }
             detach_object(interp, &canonical, ns, false);
             return Err(e);
         }
         let script = rest[1].as_str().to_string();
         if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &script, "class") {
+            if let Some((dk, dns)) = created_delegate {
+                detach_object(interp, dk, dns, false);
+            }
             detach_object(interp, &canonical, ns, false);
             return Err(e);
         }
@@ -3352,12 +3405,15 @@ fn destroy_object(interp: &mut Interp, key: &str, keep_ns: bool) -> Result<Value
 }
 
 fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool) -> Result<Value> {
-    let Some((is_class, class_key)) = interp
-        .oo
-        .objects
-        .get(key)
-        .map(|o| (o.is_class(), interp.oo.name_of(o.class)))
-    else {
+    let Some((is_class, class_key, delegate_key)) = interp.oo.objects.get(key).map(|o| {
+        (
+            o.is_class(),
+            interp.oo.name_of(o.class),
+            o.as_class()
+                .and_then(|c| c.delegate)
+                .map(|id| interp.oo.name_of(id)),
+        )
+    }) else {
         return Ok(Value::empty());
     };
 
@@ -3391,7 +3447,7 @@ fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool) -> Result
     }
     if is_class {
         // Non-class instances first (creation order), then subclasses /
-        // metaclass-instance classes.
+        // metaclass-instance classes, then the class's own delegate child.
         let victims: Vec<&'static str> = interp
             .oo
             .creation_order
@@ -3413,6 +3469,9 @@ fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool) -> Result
             .collect();
         for v in subvictims {
             destroy_object(interp, v, false)?;
+        }
+        if let Some(dk) = delegate_key {
+            destroy_object(interp, dk, false)?;
         }
     }
 
@@ -4072,13 +4131,29 @@ fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value
                 supers.push(canonical.to_string());
             }
             if let DefineTarget::Class(name) = target {
+                // D-40⑥：`oo::define C {superclass}`（空名单）重置为
+                // ::oo::object（tclsh 语义——实例从此保有 destroy）。
+                if supers.is_empty() {
+                    supers.push("::oo::object".to_string());
+                }
+                let del_id = interp.oo.class_of(&name).and_then(|c| c.delegate);
                 if let Some(c) = interp.oo.class_of_mut(&name) {
-                    // D-40⑥：`oo::define C {superclass}`（空名单）重置为
-                    // ::oo::object（tclsh 语义——实例从此保有 destroy）。
-                    if supers.is_empty() {
-                        supers.push("::oo::object".to_string());
+                    c.superclasses = supers.clone();
+                }
+                if let Some(del_id) = del_id {
+                    let mut del_supers = vec!["::oo::object".to_string()];
+                    for s in &supers {
+                        if let Some(sd_id) = interp.oo.class_of(s).and_then(|sc| sc.delegate) {
+                            let sd = interp.oo.name_of(sd_id).to_string();
+                            if !del_supers.contains(&sd) {
+                                del_supers.push(sd);
+                            }
+                        }
                     }
-                    c.superclasses = supers;
+                    let del_key = interp.oo.name_of(del_id);
+                    if let Some(del_cls) = interp.oo.class_of_mut(del_key) {
+                        del_cls.superclasses = del_supers;
+                    }
                 }
             }
             bump_mutation_stamp(interp);
@@ -4800,10 +4875,16 @@ extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Valu
     }
 
     // D-42③④：类与普通对象统一经同一复制入口（保留 class_part / extra；
-    // 三参形的副本底层 ns = targetNamespace，命令在当前 ns）。
-    let (source, ns, is_class_src) = {
+    // 三参形的副本底层 ns = targetNamespace，命令在当前 ns）。类副本按
+    // Tcl 9.1 语义创建独立的新 delegate 子对象并复制原 delegate 内容。
+    let (source, ns, is_class_src, src_del_key, src_del_part) = {
         let o = interp.oo.objects.get(src).expect("oo::copy source exists");
-        (o.clone(), interp.oo.name_of(o.ns), o.is_class())
+        let del_key = o
+            .as_class()
+            .and_then(|cl| cl.delegate)
+            .map(|id| interp.oo.name_of(id));
+        let del_part = del_key.and_then(|dk| interp.oo.class_of(dk).cloned());
+        (o.clone(), interp.oo.name_of(o.ns), o.is_class(), del_key, del_part)
     };
     interp.oo.next_obj_id += 1;
     let new_ns = ns_override.unwrap_or_else(|| format!("::oo::Obj{}", interp.oo.next_obj_id));
@@ -4813,14 +4894,27 @@ extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Valu
     // 名同计数器，指定名只是不渲染 ObjN 后缀）。
     copy.epoch = interp.oo.next_obj_id;
     if let Some(cl) = copy.as_class_mut() {
-        cl.delegate_id = None;
+        cl.delegate = None;
+    }
+    if let Some(old_dk) = src_del_key {
+        if let Some(ex) = copy.extra.as_deref_mut() {
+            ex.mixins.retain(|m| m != old_dk);
+        }
     }
     interp.oo.objects.insert(full.as_str(), copy);
-    bump_mutation_stamp(interp);
     attach_object(interp, &full, &new_ns, true);
     if is_class_src {
+        let (new_dk, _) = create_class_delegate(interp, &full, &new_ns);
+        if let Some(mut dp) = src_del_part {
+            dp.delegate = None;
+            if let Some(new_dcls) = interp.oo.class_of_mut(new_dk) {
+                *new_dcls = dp;
+            }
+        }
+        bump_mutation_stamp(interp);
         return Ok(Value::from_str(&full));
     }
+    bump_mutation_stamp(interp);
 
     // Copy namespace variables.
     let src_prefix = format!("{}::", ns.trim_start_matches(':'));

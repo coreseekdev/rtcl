@@ -1000,26 +1000,27 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
             let key = interp.oo.name_of(kid);
             if let Some(o) = interp.oo.objects.get(key) {
                 push_oo_tail(&mut lazy_oo, &seen, interp.oo.name_of(o.ns));
-                if let Some(id) = o.as_class().and_then(|c| c.delegate_id) {
-                    let full = format!("::oo::Obj{}", id);
-                    push_oo_tail(&mut lazy_oo, &seen, &full);
-                }
             }
         }
         for t in &lazy_oo {
             tails.push(t.as_str());
         }
+    } else if interp.oo.ns_has_delegate_child(&ns) {
+        let del_parent = format!("{}:: oo ", ns);
+        if !seen.contains_key(del_parent.as_str()) {
+            tails.push(" oo ");
+        }
     }
-    let children = crate::interp::tclhash::tcl_order(tails.iter().copied())
+    let children: Vec<Value> = crate::interp::tclhash::tcl_order(tails.iter().copied())
         .into_iter()
         .filter(|tail| {
             pattern
                 .map(|p| crate::interp::glob_match(p, tail))
                 .unwrap_or(true)
         })
-        .map(|tail| format!("{}{}", prefix, tail))
-        .collect::<Vec<_>>();
-    Ok(Value::from_str(&children.join(" ")))
+        .map(|tail| Value::from_str(&format!("{}{}", prefix, tail)))
+        .collect();
+    Ok(Value::from_list(&children))
 }
 
 /// `namespace qualifiers string` — everything before the final colon run.

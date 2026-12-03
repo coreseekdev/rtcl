@@ -2001,20 +2001,26 @@ impl Interp {
     pub(crate) fn ns_exists(&self, qualified: &str) -> bool {
         self.namespaces.contains_key(qualified)
             || self.oo.is_object_ns(qualified)
-            || qualified
-                .strip_prefix("::oo::Obj")
-                .and_then(|t| t.parse::<u32>().ok())
-                .is_some_and(|id| self.oo.delegate_nss.contains(&id))
+            || self.oo.is_delegate_parent_ns(qualified)
     }
 
     /// Materialise a lazy OO object namespace into `self.namespaces` and
     /// `self.ns_order` on first mutation/eval/variable/delete.
     #[inline]
     pub(crate) fn ensure_ns_materialized(&mut self, qualified: &str) {
-        if !self.namespaces.contains_key(qualified) && self.oo.is_object_ns(qualified) {
-            self.namespaces
-                .insert(qualified.to_string(), Default::default());
-            self.ns_order.push(qualified.to_string());
+        if !self.namespaces.contains_key(qualified) {
+            if self.oo.is_object_ns(qualified) {
+                self.namespaces
+                    .insert(qualified.to_string(), Default::default());
+                self.ns_order.push(qualified.to_string());
+            } else if self.oo.is_delegate_parent_ns(qualified) {
+                if let Some(parent) = qualified.strip_suffix(":: oo ") {
+                    self.ensure_ns_materialized(parent);
+                }
+                self.namespaces
+                    .insert(qualified.to_string(), Default::default());
+                self.ns_order.push(qualified.to_string());
+            }
         }
     }
 

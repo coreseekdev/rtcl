@@ -201,28 +201,21 @@ impl EnsembleDef {
 /// unresolved names re-run the chain every time (they sit outside hot
 /// loops, and their outcomes depend on maps worth keeping out of the
 /// staleness audit).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum ResolvedCmd {
     /// A built-in won.  Which arm of the fallback chain found it doesn't
     /// matter — the cached outcome is "call this fn".
     Builtin(CommandFunc),
-    /// A proc won, registered under `key` — tclsh's command token.  The
-    /// def is NOT cached here (unlike the call-site token, whose
-    /// generation check now covers the statics write-back bump): the
-    /// resolution cache outlives many generations of nothing in
-    /// particular and `call_proc`'s per-hit re-fetch of `procs[key]` is
-    /// one probe.  The name doubles as what `call_proc` reports in
-    /// frames (`(procedure "key")`).
-    Proc(Rc<str>),
-    /// A namespace ensemble won, registered under `key` (canonical key in
-    /// `Interp::ensembles`).  Every ensemble mutation (`create`, `configure`,
-    /// `rename`, `delete`, `import`, `hide`/`expose`) bumps `cmd_generation`.
-    Ensemble(Rc<str>),
+    /// A proc won, registered under `key` interned in [`Interp::syms`]
+    /// (4-byte [`perf_guard::SymId`], zero `Rc<str>` refcount traffic).
+    Proc(perf_guard::SymId),
+    /// A namespace ensemble won, registered under `key` interned in [`Interp::syms`].
+    Ensemble(perf_guard::SymId),
 }
 
 /// One [`Interp::cmd_cache`] entry: the target plus the command-table
 /// generation it was resolved under.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct CachedCmd {
     pub gen: u64,
     pub target: ResolvedCmd,
@@ -307,7 +300,7 @@ pub(crate) struct CallFrame {
     /// the name path's two (upvars probe + globals probe).  `None` for
     /// non-linked slots and for link kinds the direct path can't serve
     /// (frame-to-frame upvar, dead targets).
-    pub link_keys: Vec<Option<std::rc::Rc<str>>>,
+    pub link_keys: Vec<Option<perf_guard::SymId>>,
     /// The compiled unit the slots belong to; its `locals()` table names
     /// slot i.  `Rc` — one bump per call, taken on degrade.
     pub slot_table: Option<Rc<ByteCode>>,
@@ -859,6 +852,9 @@ pub struct Interp {
     /// sets it; no script can — a dispatch bridge looks the bucket up by
     /// this, never by an argument the script passed.
     pub(crate) host_instance_id: u64,
+    /// Interpreter-owned zero-leak symbol arena (`perf_guard::StringArena`):
+    /// single contiguous UTF-8 buffer addressed by 4-byte `SymId`, freed on `Drop`.
+    pub(crate) syms: perf_guard::StringArena,
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
     pub(crate) ns_root: Rc<str>,
@@ -1098,7 +1094,7 @@ pub struct Interp {
     /// 停在最内层日志命令（可能在嵌套 proc 单元）的行，属主命令的行
     /// 显式携带（we5 钉形；JIT 路径的挂起帧无相对行，置 None 走
     /// err_line 旧口径）。
-    pub(crate) err_pending_top: Option<(Rc<str>, usize, Option<usize>)>,
+    pub(crate) err_pending_top: Option<(String, usize, Option<usize>)>,
     /// [`Interp::err_pending_top`] 被更外层 defer **顶替**时，原单元边界
     /// 帧（内层替换单元的命令帧）的**链式载体**（e8/e9）：嵌套替换词
     /// `set x [[ [[a]b]c]d]` 的每层单元出口帧按顶替序入链，顶层报告
@@ -1107,7 +1103,7 @@ pub struct Interp {
     /// 清空、harness 直落帧清空（ERR_ALREADY_LOGGED 单次消费的同款
     /// 纪律）、eval_isolated/trace 回调 save-restore 同步、flow 转换
     /// 丢弃（tclsh 的 `set x [break]` 不落替换帧）。
-    pub(crate) err_pending_chain: Vec<(Rc<str>, usize)>,
+    pub(crate) err_pending_chain: Vec<(String, usize)>,
     /// [`Interp::err_pending_top`] 的来源标记：true = 替换**单元边界**
     /// 写入（bytecode 的 Sub 区弹出 / 词级 defer、tree-walk 的词级
     /// defer）——该 pending 是内层单元的出口帧，可在下一个单元边界
@@ -1450,6 +1446,7 @@ impl Interp {
             interp_path_names: HashMap::default(),
             // No instance: a value no host hands out.
             host_instance_id: u64::MAX,
+            syms: perf_guard::StringArena::new(),
             ns_root: Rc::from("::"),
             namespaces: {
                 let mut ns = varmap::FxHashedMap::default();
@@ -1808,8 +1805,42 @@ impl Interp {
     /// 不动 err_line：构造出口帧读的是最内层日志命令的行，tclsh 的
     /// errorLine 只在日志事件处更新）。
     pub fn jit_err_set_pending(&mut self, text: &str, line: usize) {
-        self.err_pending_top = Some((Rc::from(text), line, None));
+        self.err_pending_top = Some((text.to_string(), line, None));
         self.err_pending_unit_frame = true;
+    }
+
+    /// Intern a symbol into the interpreter's contiguous `StringArena` (4B `SymId`, freed on Drop).
+    #[inline]
+    pub(crate) fn sym_intern(&mut self, s: &str) -> perf_guard::SymId {
+        self.syms.intern(s)
+    }
+
+    /// Resolve a `SymId` to its UTF-8 string slice in O(1).
+    #[inline]
+    pub(crate) fn sym_str(&self, id: perf_guard::SymId) -> &str {
+        self.syms.get(id)
+    }
+
+    /// Pass the string for `id` alongside `&mut self` without heap allocation
+    /// for symbols <= 64 bytes (stack copy in L1).
+    #[inline]
+    pub(crate) fn with_sym_str<R>(
+        &mut self,
+        id: perf_guard::SymId,
+        f: impl FnOnce(&mut Self, &str) -> R,
+    ) -> R {
+        let s = self.syms.get(id);
+        let len = s.len();
+        if len <= 64 {
+            let mut buf = [0u8; 64];
+            buf[..len].copy_from_slice(s.as_bytes());
+            // SAFETY: `self.syms.get(id)` is guaranteed valid UTF-8.
+            let copied = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
+            f(self, copied)
+        } else {
+            let owned = s.to_string();
+            f(self, &owned)
+        }
     }
 
     /// 同上：行号直设（exit_frame 前置读取的口径）。

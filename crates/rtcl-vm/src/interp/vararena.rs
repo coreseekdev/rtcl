@@ -31,8 +31,6 @@
 use super::varmap::VarHasher;
 #[cfg(not(feature = "embedded"))]
 use std::hash::Hasher as _;
-#[cfg(not(feature = "embedded"))]
-use std::rc::Rc;
 #[cfg(feature = "embedded")]
 use alloc::boxed::Box;
 #[cfg(feature = "embedded")]
@@ -280,10 +278,8 @@ pub(crate) struct TraceSet {
     /// 只看整变量族——元素 trace 走 exists 检查，oracle upvar_levels
     /// u24 钉形）。
     pub var_linger: bool,
-    /// 元素族：元素名 → 该元素名下的 trace（注册序）。小集合线性扫
-    /// （被追踪的元素数以个位数计；顺序确定、无哈希器依赖——嵌入
-    /// 构建同形）。
-    pub elem: Vec<(Rc<str>, Vec<super::VarTrace>)>,
+    /// 元素族：元素名（`Interp::syms` 4 字节 `SymId`）→ 该元素名下的 trace（注册序）。
+    pub elem: Vec<(perf_guard::SymId, Vec<super::VarTrace>)>,
 }
 
 impl TraceSet {
@@ -300,12 +296,12 @@ impl TraceSet {
     }
 
     /// 元素族追加（注册）。返回该元素的 vec（无则新建尾条目）。
-    pub(crate) fn elem_entry_mut(&mut self, elem: &str) -> &mut Vec<super::VarTrace> {
-        if let Some(pos) = self.elem.iter().position(|(k, _)| k.as_ref() == elem) {
+    pub(crate) fn elem_entry_mut(&mut self, elem: perf_guard::SymId) -> &mut Vec<super::VarTrace> {
+        if let Some(pos) = self.elem.iter().position(|(k, _)| *k == elem) {
             let last = &mut self.elem[pos];
             return &mut last.1;
         }
-        self.elem.push((Rc::from(elem), Vec::new()));
+        self.elem.push((elem, Vec::new()));
         let pos = self.elem.len() - 1;
         let last = &mut self.elem[pos];
         &mut last.1
@@ -326,11 +322,11 @@ impl TraceSet {
     /// 返回是否摘到。
     pub(crate) fn remove_first_elem(
         &mut self,
-        elem: &str,
+        elem: perf_guard::SymId,
         ops: &[String],
         script: &str,
     ) -> bool {
-        let Some(pos) = self.elem.iter().position(|(k, _)| k.as_ref() == elem) else {
+        let Some(pos) = self.elem.iter().position(|(k, _)| *k == elem) else {
             return false;
         };
         let v = &mut self.elem[pos].1;
@@ -346,8 +342,8 @@ impl TraceSet {
 
     /// 元素族的整条摘除（缺失元素 unset 抹记录——trace-14.17 族）。
     /// 返回摘掉的记录数。
-    pub(crate) fn remove_elem_entry(&mut self, elem: &str) -> usize {
-        let Some(pos) = self.elem.iter().position(|(k, _)| k.as_ref() == elem) else {
+    pub(crate) fn remove_elem_entry(&mut self, elem: perf_guard::SymId) -> usize {
+        let Some(pos) = self.elem.iter().position(|(k, _)| *k == elem) else {
             return 0;
         };
         let n = self.elem[pos].1.len();
@@ -357,10 +353,10 @@ impl TraceSet {
 
     /// 元素族条目读（触发收集面）。
     #[inline]
-    pub(crate) fn elem_vec(&self, elem: &str) -> Option<&[super::VarTrace]> {
+    pub(crate) fn elem_vec(&self, elem: perf_guard::SymId) -> Option<&[super::VarTrace]> {
         self.elem
             .iter()
-            .find(|(k, _)| k.as_ref() == elem)
+            .find(|(k, _)| *k == elem)
             .map(|(_, v)| v.as_slice())
     }
 
@@ -369,7 +365,7 @@ impl TraceSet {
     /// 由 vars.rs 的火循环统一施加。
     pub(crate) fn firing_scripts(
         &self,
-        elem: Option<&str>,
+        elem: Option<perf_guard::SymId>,
         op: &str,
     ) -> (Vec<String>, Vec<String>) {
         let whole: Vec<String> = self
@@ -1725,10 +1721,10 @@ impl VarTable {
 
     /// 前缀匹配的活键（枚举序 = 插入序；purge 面用——调用方自行排序
     /// 或无序消费，与旧 `globals.keys()` 扫描同构）。
-    pub(crate) fn keys_with_prefix(&self, prefix: &str) -> Vec<Rc<str>> {
+    pub(crate) fn keys_with_prefix(&self, prefix: &str) -> Vec<String> {
         self.order_entries()
             .filter(|(k, _)| k.starts_with(prefix))
-            .map(|(k, _)| Rc::from(k))
+            .map(|(k, _)| k.to_string())
             .collect()
     }
 
@@ -2123,7 +2119,7 @@ mod tests {
         }
         let pre = t.keys_with_prefix("n::");
         assert_eq!(
-            pre.iter().map(|k| k.as_ref()).collect::<Vec<_>>(),
+            pre.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
             vec!["n::a", "n::b(1)", "n::b(2)"]
         );
         assert_eq!(t.values().count(), 4);

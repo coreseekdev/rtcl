@@ -647,7 +647,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         for k in interp.var_arena.root().keys_with_prefix(&var_prefix) {
             let base = match k.find('(') {
                 Some(i) => k[..i].to_string(),
-                None => k.as_ref().to_string(),
+                None => k,
             };
             if !bases.contains(&base) {
                 bases.push(base);
@@ -683,7 +683,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 计数经 global_unmark_array（arrays_env_only 按镜像集重算
             // ——与旧全等式逐字同）。
             let elem_prefix = format!("{}(", base);
-            let keys: Vec<Rc<str>> = interp.var_arena.root().keys_with_prefix(&elem_prefix);
+            let keys: Vec<String> = interp.var_arena.root().keys_with_prefix(&elem_prefix);
             for k in keys {
                 interp.global_remove(&k);
             }
@@ -712,7 +712,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Var）。D1 步骤 3：搜索/戳键 = 宿主 VarRef——宿主名经表反查
         // （key_of；全局宿主），宿主已亡的条目一并清（死数组的搜索/
         // 戳不可达——垃圾；可达面与旧 G: 前缀扫描同域）。
-        let sweep: Vec<Rc<str>> = interp.var_arena.root().keys_with_prefix(&var_prefix);
+        let sweep: Vec<String> = interp.var_arena.root().keys_with_prefix(&var_prefix);
         for k in sweep {
             let host_only = interp
                 .var_arena
@@ -821,12 +821,12 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ::), except the ones a live variable link keeps alive.
         // D1 步骤 1：retain 的 arena 等价（枚举 + 保留名单过滤 + 双删）。
         {
-            let doomed: Vec<Rc<str>> = interp
+            let doomed: Vec<String> = interp
                 .var_arena
                 .root()
                 .keys_with_prefix(&var_prefix)
                 .into_iter()
-                .filter(|k| !kept.iter().any(|b| b == k.as_ref()))
+                .filter(|k| !kept.iter().any(|b| b == k))
                 .collect();
             for k in doomed {
                 interp.global_remove(&k);

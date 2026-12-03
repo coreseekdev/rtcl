@@ -1207,22 +1207,24 @@ impl Interp {
                 };
                 return self.invoke_looked_up(looked_up_in, cmd_name, args, f);
             }
-            Some(super::ResolvedCmd::Proc(key)) => {
+            Some(super::ResolvedCmd::Proc(key_id)) => {
                 // A generation-valid hit implies the key is still
                 // registered (every procs mutation bumps); the defensive
                 // fall-through covers a stale entry anyway.
-                if let Some(def) = self.procs.get(key.as_ref()).cloned() {
-                    return self.call_proc(&def, args, &key, None);
+                if let Some(def) = self.procs.get(self.syms.get(key_id)).cloned() {
+                    return self.with_sym_str(key_id, |this, key| {
+                        this.call_proc(&def, args, key, None)
+                    });
                 }
             }
-            Some(super::ResolvedCmd::Ensemble(key)) => {
-                if let Some(def) = self.ensembles.get(key.as_ref()).cloned() {
+            Some(super::ResolvedCmd::Ensemble(key_id)) => {
+                if let Some(def) = self.ensembles.get(self.syms.get(key_id)).cloned() {
                     if let Some(r) = restore.as_deref_mut() {
                         self.end_command_lookup(r);
                     }
-                    return crate::interp::commands::namespace::dispatch_ensemble(
-                        self, &key, def, args,
-                    );
+                    return self.with_sym_str(key_id, |this, key| {
+                        crate::interp::commands::namespace::dispatch_ensemble(this, key, def, args)
+                    });
                 }
             }
             None => {}
@@ -1384,10 +1386,8 @@ impl Interp {
                 None
             });
         if let Some((proc_def, resolved_name)) = proc_lookup {
-            self.cmd_cache_put(
-                cmd_name,
-                super::ResolvedCmd::Proc(Rc::from(resolved_name.as_ref())),
-            );
+            let sym = self.sym_intern(resolved_name.as_ref());
+            self.cmd_cache_put(cmd_name, super::ResolvedCmd::Proc(sym));
             return self.call_proc(&proc_def, args, &resolved_name, None);
         }
 
@@ -1398,10 +1398,8 @@ impl Interp {
         if let Some((ens_key, ens_def)) =
             crate::interp::commands::namespace::find_ensemble(self, cmd_name)
         {
-            self.cmd_cache_put(
-                cmd_name,
-                super::ResolvedCmd::Ensemble(Rc::from(ens_key.as_str())),
-            );
+            let sym = self.sym_intern(ens_key.as_str());
+            self.cmd_cache_put(cmd_name, super::ResolvedCmd::Ensemble(sym));
             if let Some(r) = restore.as_deref_mut() {
                 self.end_command_lookup(r);
             }

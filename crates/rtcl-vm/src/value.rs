@@ -2245,6 +2245,7 @@ impl Value {
     /// 元素键的主形态）恒走拷贝回退；键侧分配的真收口在 vararena 的
     /// 键比较/索引实现（`land_element_kv` 单探测直落 + `key_eq` 内联
     /// 比较 + 槽哈希缓存），见 interp/vararena.rs。
+    #[cfg(test)]
     pub fn into_key_rc(self) -> Rc<str> {
         Rc::from(self.as_str())
     }

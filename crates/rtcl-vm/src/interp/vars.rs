@@ -337,7 +337,7 @@ impl Interp {
                 self.global_unmark_array(&k);
             }
             self.global_remove(&k);
-            out.push(k.as_ref().to_string());
+            out.push(k);
         }
         out
     }
@@ -809,8 +809,8 @@ impl Interp {
         if f.slot_aliased.get(slot).copied().unwrap_or(false) {
             // Global link: ONE probe with the canonical key (the name
             // path would pay upvars + globals = two hashes).
-            let key = f.link_keys.get(slot)?.as_ref()?;
-            return self.global_get(key.as_ref()).cloned();
+            let key_id = (*f.link_keys.get(slot)?)?;
+            return self.global_get(self.sym_str(key_id)).cloned();
         }
         let v = f.slots.get(slot)?;
         if v.is_unset() {
@@ -911,13 +911,13 @@ impl Interp {
             // canonical key (one probe; creation goes through the name
             // path — the link install seeded the variable, so the hot
             // case is always the hit).
-            let key = self
+            let key_id = self
                 .frames
                 .last()
                 .and_then(|f| f.link_keys.get(slot))
-                .and_then(|k| k.clone());
-            if let Some(key) = key {
-                if self.global_overwrite(key.as_ref(), &value) {
+                .and_then(|k| *k);
+            if let Some(key_id) = key_id {
+                if self.with_sym_str(key_id, |this, key| this.global_overwrite(key, &value)) {
                     return true;
                 }
                 let name = self.frames.last().and_then(|f| {
@@ -1016,13 +1016,13 @@ impl Interp {
             // canonical key (one probe; creation goes through the name
             // path — the link install seeded the variable, so the hot
             // case is always the hit).
-            let key = self
+            let key_id = self
                 .frames
                 .last()
                 .and_then(|f| f.link_keys.get(slot))
-                .and_then(|k| k.clone());
-            if let Some(key) = key {
-                if self.global_overwrite(key.as_ref(), &value) {
+                .and_then(|k| *k);
+            if let Some(key_id) = key_id {
+                if self.with_sym_str(key_id, |this, key| this.global_overwrite(key, &value)) {
                     return Ok(());
                 }
                 let name = self.frames.last().and_then(|f| {
@@ -1230,17 +1230,19 @@ impl Interp {
                 .map(|f| f.has_aliased && f.slot_aliased.get(slot).copied().unwrap_or(false))
                 .unwrap_or(false);
             if aliased {
-                let key = self
+                let key_id = self
                     .frames
                     .last()
                     .and_then(|f| f.link_keys.get(slot))
-                    .and_then(|k| k.clone())?;
+                    .and_then(|k| *k)?;
                 return self
-                    .global_cell(key.as_ref(), |cell| {
-                        let current = cell.as_int()?;
-                        let next = current.checked_add(amount)?;
-                        cell.set_int_rep(next);
-                        Some(cell.clone())
+                    .with_sym_str(key_id, |this, key| {
+                        this.global_cell(key, |cell| {
+                            let current = cell.as_int()?;
+                            let next = current.checked_add(amount)?;
+                            cell.set_int_rep(next);
+                            Some(cell.clone())
+                        })
                     })
                     .flatten();
             }
@@ -1356,8 +1358,8 @@ impl Interp {
             f.link_keys.resize(f.slots.len(), None);
         }
         f.link_keys[i] = match link {
-            // The cached `Rc<str>` target, by refcount.
-            crate::interp::UpvarLink::Global(g) => Some(std::rc::Rc::clone(g)),
+            // Intern target key as 4-byte `SymId` (zero Rc<str>, zero refcount traffic).
+            crate::interp::UpvarLink::Global(g) => Some(self.syms.intern(g.as_ref())),
             _ => None,
         };
     }
@@ -4087,8 +4089,9 @@ impl Interp {
     /// 整变量写仍触发整组，反之亦然。
     pub(crate) fn fire_traces(&mut self, base: &str, elem: Option<&str>, op: &str) -> Result<bool> {
         let stamp = stamp_key(&self.resolve_loc(base));
+        let elem_id = elem.and_then(|e| self.syms.lookup(e));
         let (whole, elems) = match self.trace_set_of(base) {
-            Some(set) => set.firing_scripts(elem, op),
+            Some(set) => set.firing_scripts(elem_id, op),
             None => (Vec::new(), Vec::new()),
         };
         self.fire_scripts(&stamp, base, elem, op, true, None, whole, elems)
@@ -4104,8 +4107,9 @@ impl Interp {
         name1: &str,
     ) -> Result<bool> {
         let stamp = stamp_key(&self.resolve_loc(base));
+        let elem_id = elem.and_then(|e| self.syms.lookup(e));
         let (whole, elems) = match self.trace_set_of(base) {
-            Some(set) => set.firing_scripts(elem, op),
+            Some(set) => set.firing_scripts(elem_id, op),
             None => (Vec::new(), Vec::new()),
         };
         self.fire_scripts(&stamp, base, elem, op, true, Some(name1), whole, elems)
@@ -4123,8 +4127,9 @@ impl Interp {
         op: &str,
     ) -> Result<bool> {
         let stamp = stamp_key(&self.resolve_loc(base));
+        let elem_id = self.syms.lookup(elem);
         let (_, elems) = match self.trace_set_of(base) {
-            Some(set) => set.firing_scripts(Some(elem), op),
+            Some(set) => set.firing_scripts(elem_id, op),
             None => (Vec::new(), Vec::new()),
         };
         self.fire_scripts(&stamp, base, Some(elem), op, false, None, Vec::new(), elems)
@@ -4142,8 +4147,9 @@ impl Interp {
         snap: Option<&super::vararena::TraceSet>,
         include_whole: bool,
     ) -> Result<bool> {
+        let elem_id = elem.and_then(|e| self.syms.lookup(e));
         let (whole, elems) = match snap {
-            Some(set) => set.firing_scripts(elem, op),
+            Some(set) => set.firing_scripts(elem_id, op),
             None => (Vec::new(), Vec::new()),
         };
         self.fire_scripts(
@@ -4185,6 +4191,7 @@ impl Interp {
                 if self.var_arena.root().get(&n).is_none() {
                     self.var_arena.root_mut().entry_ensure(&n);
                 }
+                let elem_id = self.syms.intern(elem);
                 let var = self
                     .var_arena
                     .root_mut()
@@ -4194,9 +4201,10 @@ impl Interp {
                 if created {
                     self.n_trace_hosts += 1;
                 }
-                set.elem_entry_mut(elem).push(t);
+                set.elem_entry_mut(elem_id).push(t);
             }
             VarLoc::Frame(i, n) => {
+                let elem_id = self.syms.intern(elem);
                 let var = self
                     .frames
                     .get_mut(i)
@@ -4207,7 +4215,7 @@ impl Interp {
                 if created {
                     self.n_trace_hosts += 1;
                 }
-                set.elem_entry_mut(elem).push(t);
+                set.elem_entry_mut(elem_id).push(t);
             }
         }
     }
@@ -4265,19 +4273,22 @@ impl Interp {
         ops: &[String],
         script: &str,
     ) -> bool {
+        let Some(elem_id) = self.syms.lookup(elem) else {
+            return false;
+        };
         let removed = match self.resolve_loc(base) {
             VarLoc::Global(n) => self
                 .var_arena
                 .root_mut()
                 .get_mut(&n)
                 .and_then(|v| v.traces.as_deref_mut())
-                .is_some_and(|set| set.remove_first_elem(elem, ops, script)),
+                .is_some_and(|set| set.remove_first_elem(elem_id, ops, script)),
             VarLoc::Frame(i, n) => self
                 .frames
                 .get_mut(i)
                 .and_then(|f| f.vt.get_mut(&n))
                 .and_then(|v| v.traces.as_deref_mut())
-                .is_some_and(|set| set.remove_first_elem(elem, ops, script)),
+                .is_some_and(|set| set.remove_first_elem(elem_id, ops, script)),
         };
         let _ = removed;
         removed
@@ -4286,20 +4297,23 @@ impl Interp {
     /// 元素族整条摘除（缺失元素 unset 抹记录——trace-14.17 族）。
     /// 返回摘掉的记录数。
     pub(crate) fn trace_wipe_elem(&mut self, base: &str, elem: &str) -> usize {
+        let Some(elem_id) = self.syms.lookup(elem) else {
+            return 0;
+        };
         let removed = match self.resolve_loc(base) {
             VarLoc::Global(n) => self
                 .var_arena
                 .root_mut()
                 .get_mut(&n)
                 .and_then(|v| v.traces.as_deref_mut())
-                .map(|set| set.remove_elem_entry(elem))
+                .map(|set| set.remove_elem_entry(elem_id))
                 .unwrap_or(0),
             VarLoc::Frame(i, n) => self
                 .frames
                 .get_mut(i)
                 .and_then(|f| f.vt.get_mut(&n))
                 .and_then(|v| v.traces.as_deref_mut())
-                .map(|set| set.remove_elem_entry(elem))
+                .map(|set| set.remove_elem_entry(elem_id))
                 .unwrap_or(0),
         };
         removed
@@ -4314,8 +4328,11 @@ impl Interp {
 
     /// base 的指定元素族信息读取（注册序）。
     pub(crate) fn trace_info_elem(&self, base: &str, elem: &str) -> Vec<crate::interp::VarTrace> {
+        let Some(elem_id) = self.syms.lookup(elem) else {
+            return Vec::new();
+        };
         self.trace_set_of(base)
-            .and_then(|s| s.elem_vec(elem).map(|v| v.to_vec()))
+            .and_then(|s| s.elem_vec(elem_id).map(|v| v.to_vec()))
             .unwrap_or_default()
     }
 
@@ -4443,8 +4460,9 @@ impl Interp {
         elem: Option<&str>,
         op: &str,
     ) -> (Vec<String>, Vec<String>) {
+        let elem_id = elem.and_then(|e| self.syms.lookup(e));
         match self.trace_set_of(base) {
-            Some(set) => set.firing_scripts(elem, op),
+            Some(set) => set.firing_scripts(elem_id, op),
             None => (Vec::new(), Vec::new()),
         }
     }

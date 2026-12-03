@@ -17,6 +17,7 @@ libc = { version = "0.2", optional = true }
 rtcl-ir.workspace = true
 rtcl-parser.workspace = true
 rtcl-unicode.workspace = true
+perf-guard.workspace = true
 smallvec.workspace = true
 indexmap.workspace = true
 

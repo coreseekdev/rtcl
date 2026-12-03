@@ -796,7 +796,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 // 行号随帧走（append 时才更新 err_line）。体相对行 =
                 // 属主行 + 内容坐标日志行 - 1（we5/D 双钉形同式）。
                 interp.err_pending_top = Some((
-                    Rc::from(text),
+                    text.to_string(),
                     st.entry_offset + site.line as usize,
                     Some(site.line as usize + interp.err_line.saturating_sub(1)),
                 ));
@@ -819,7 +819,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     || std::mem::take(&mut interp.err_from_subst);
                 if flow || substitution_origin {
                     interp.err_pending_top =
-                        Some((Rc::from(text), line, Some(site.line as usize)));
+                        Some((text.to_string(), line, Some(site.line as usize)));
                     // expr 抑制帧：tclsh 对替换源错误不落 `expr {...}`
                     // 帧——本 unwind 内后续 Sub 区的越界提交全部跳过
                     // （e8/e9 与 expr 帧抑制的正交性；flag 同时标记
@@ -838,7 +838,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 if flow {
                     let site = &code.sites[site_idx];
                     interp.err_pending_top = Some((
-                        Rc::from(site.text.slice(&code.source)),
+                        site.text.slice(&code.source).to_string(),
                         st.entry_offset + site.line as usize,
                         Some(site.line as usize),
                     ));
@@ -960,7 +960,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 let line = st.entry_offset + site.line as usize;
                 if flow {
                     interp.err_pending_top =
-                        Some((Rc::from(text), line, Some(site.line as usize)));
+                        Some((text.to_string(), line, Some(site.line as usize)));
                 } else {
                     // 体帧行基 = 词括号 defer 行（见上方 Body/Next 臂注）：
                     // foreach 体内词括号失败的 err_line 是内层括号单元的
@@ -1009,7 +1009,7 @@ fn defer_flow_frame(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &
     if st.cur_site != usize::MAX {
         let site = &code.sites[st.cur_site];
         interp.err_pending_top = Some((
-            Rc::from(site.text.slice(&code.source)),
+            site.text.slice(&code.source).to_string(),
             st.entry_offset + site.line as usize,
             Some(site.line as usize),
         ));
@@ -1914,7 +1914,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 // [[a]b]c]d]` 的 [A]×3 → [B] → 报告五帧）。
                 interp.err_pending_supersede();
                 interp.err_pending_top = Some((
-                    Rc::from(text),
+                    text.to_string(),
                     line,
                     Some(site.line as usize + interp.err_line.saturating_sub(1)),
                 ));
@@ -4111,38 +4111,42 @@ fn dispatch_site(
                     let r = f(interp, &st.scratch);
                     return interp.fill_wrong_args(name, r);
                 }
-                Some(super::ResolvedCmd::Proc(key)) => {
-                    // The def rides the token: every `procs` mutation —
-                    // the statics write-backs included, which was the one
-                    // unbumped gap — increments `cmd_generation`, and this
-                    // site's gen check already ran above, so the carried
-                    // def IS the live map entry.
+                Some(super::ResolvedCmd::Proc(key_id)) => {
                     if let Some(def) = site_def {
                         interp.err_code_raised = false;
-                        return interp.call_proc(&def, &st.scratch, &key, None);
+                        return interp.with_sym_str(key_id, |this, key| {
+                            this.call_proc(&def, &st.scratch, key, None)
+                        });
                     }
-                    // A token from the pre-def transition window: fetch
-                    // once, and the next backfill rewrites the slot.
-                    if let Some(def) = interp.procs.get(key.as_ref()).cloned() {
+                    if let Some(def) = interp.procs.get(interp.syms.get(key_id)).cloned() {
                         interp.err_code_raised = false;
-                        return interp.call_proc(&def, &st.scratch, &key, None);
+                        return interp.with_sym_str(key_id, |this, key| {
+                            this.call_proc(&def, &st.scratch, key, None)
+                        });
                     }
                 }
-                Some(super::ResolvedCmd::Ensemble(key)) => {
-                    // Ensemble site hit (untraced only — exec_traces.is_empty()
-                    // already checked above): skip procs/format!/find_ensemble
-                    // chain and ensembles hash probe completely.
+                Some(super::ResolvedCmd::Ensemble(key_id)) => {
                     if let Some(def) = site_ens_def {
                         interp.err_code_raised = false;
-                        return super::commands::namespace::dispatch_ensemble(
-                            interp, &key, def, &st.scratch,
-                        );
+                        return interp.with_sym_str(key_id, |this, key| {
+                            super::commands::namespace::dispatch_ensemble(
+                                this,
+                                key,
+                                def,
+                                &st.scratch,
+                            )
+                        });
                     }
-                    if let Some(def) = interp.ensembles.get(key.as_ref()).cloned() {
+                    if let Some(def) = interp.ensembles.get(interp.syms.get(key_id)).cloned() {
                         interp.err_code_raised = false;
-                        return super::commands::namespace::dispatch_ensemble(
-                            interp, &key, def, &st.scratch,
-                        );
+                        return interp.with_sym_str(key_id, |this, key| {
+                            super::commands::namespace::dispatch_ensemble(
+                                this,
+                                key,
+                                def,
+                                &st.scratch,
+                            )
+                        });
                     }
                 }
                 None => {}
@@ -4158,9 +4162,11 @@ fn dispatch_site(
             // A proc verdict carries its def: the probe runs on the miss
             // path only (cold), while every hit skips it forever.
             let (def, ens_def) = match &target {
-                super::ResolvedCmd::Proc(key) => (interp.procs.get(key.as_ref()).cloned(), None),
-                super::ResolvedCmd::Ensemble(key) => {
-                    (None, interp.ensembles.get(key.as_ref()).cloned())
+                super::ResolvedCmd::Proc(key_id) => {
+                    (interp.procs.get(interp.syms.get(*key_id)).cloned(), None)
+                }
+                super::ResolvedCmd::Ensemble(key_id) => {
+                    (None, interp.ensembles.get(interp.syms.get(*key_id)).cloned())
                 }
                 _ => (None, None),
             };

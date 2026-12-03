@@ -1412,8 +1412,8 @@ impl Interp {
             return None;
         }
         match self.cmd_cache_get(name) {
-            Some(super::ResolvedCmd::Proc(key)) => {
-                let def = self.procs.get(key.as_ref())?;
+            Some(super::ResolvedCmd::Proc(key_id)) => {
+                let def = self.procs.get(self.syms.get(key_id))?;
                 if !def.statics.is_empty() {
                     return None;
                 }
@@ -1443,7 +1443,9 @@ impl Interp {
             return None;
         }
         let def = match self.cmd_cache_get(name) {
-            Some(super::ResolvedCmd::Proc(key)) => self.procs.get(key.as_ref()).cloned()?,
+            Some(super::ResolvedCmd::Proc(key_id)) => {
+                self.procs.get(self.syms.get(key_id)).cloned()?
+            }
             _ => return None,
         };
         if !def.statics.is_empty() {

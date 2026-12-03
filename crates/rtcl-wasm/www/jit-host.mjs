@@ -370,6 +370,19 @@ export class RtclJitHost {
         this.#globals = { fuel, epoch, caching, cur_proc, site_cache_base, fast_depth, dirty };
 
         const funs = new WebAssembly.Table({ initial: 256, element: "anyfunc" });
+        // 方案 C1：handler 槽 funs[0..24] 直装 guest 导出——模块侧全部
+        // 宿主交互 call_indirect 直调（零 JS 跳）。
+        const HANDLERS = [
+            "box", "box_float", "binary_op", "get_var", "set_var", "call",
+            "set_result", "refuel", "fail", "bool_test", "incr_var", "push_const",
+            "exit", "concat_n", "foreach_start", "foreach_bind", "foreach_collect",
+            "foreach_end", "eval_script", "eval_expr", "lappend_var", "call_argv",
+            "resolve_proc", "proc_exit_frame", "sync_var",
+        ];
+        HANDLERS.forEach((name, i) => {
+            const fn = ex[`rtcl_jit_${name}`];
+            if (typeof fn === "function") funs.set(i, fn);
+        });
         const need = (name) => {
             const fn = ex[name];
             if (typeof fn !== "function") {

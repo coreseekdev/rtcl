@@ -82,6 +82,39 @@ pub mod code {
     pub const EXIT: i32 = 6;
 }
 
+/// handler-table 槽位（方案 C1：`rtcl.funs` 表 call_indirect 直调
+/// guest 导出，零 JS 跳）。槽 0..24 = `wasm_abi::ABI_EXPORT_NAMES`
+/// 顺序；255 = module_fast_entry 分派槽（cache::FAST_FUNS_SLOT）。
+pub mod funs {
+    pub const BOX: u32 = 0;
+    pub const BOX_FLOAT: u32 = 1;
+    pub const BINARY_OP: u32 = 2;
+    pub const GET_VAR: u32 = 3;
+    pub const SET_VAR: u32 = 4;
+    pub const CALL: u32 = 5;
+    pub const SET_RESULT: u32 = 6;
+    pub const REFUEL: u32 = 7;
+    pub const FAIL: u32 = 8;
+    pub const BOOL_TEST: u32 = 9;
+    pub const INCR_VAR: u32 = 10;
+    pub const PUSH_CONST: u32 = 11;
+    pub const EXIT: u32 = 12;
+    pub const CONCAT_N: u32 = 13;
+    pub const FOREACH_START: u32 = 14;
+    pub const FOREACH_BIND: u32 = 15;
+    pub const FOREACH_COLLECT: u32 = 16;
+    pub const FOREACH_END: u32 = 17;
+    pub const EVAL_SCRIPT: u32 = 18;
+    pub const EVAL_EXPR: u32 = 19;
+    pub const LAPPEND_VAR: u32 = 20;
+    pub const CALL_ARGV: u32 = 21;
+    pub const RESOLVE_PROC: u32 = 22;
+    pub const PROC_EXIT_FRAME: u32 = 23;
+    pub const SYNC_VAR: u32 = 24;
+    /// handler 槽总数（表实例须 >= 256：24..255 保留给分派槽）。
+    pub const ABI_COUNT: u32 = 25;
+}
+
 /// arena 句柄编码：句柄字（tagged word 形态，bit0=0）= `arena 下标 << 1`。
 /// arena[0]=UNSET（永不产出）、arena[1]=哨兵保留（句柄 2 = 错误哨兵，
 /// 永不作为值出现）、arena[2]=空值（句柄 4）、arena[3..]=常量池。

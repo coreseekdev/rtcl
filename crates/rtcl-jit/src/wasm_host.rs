@@ -588,6 +588,8 @@ fn emit_config_for_wasm_host() -> EmitConfig {
     EmitConfig {
         mem_base: wasm_abi::jit_mem_base(),
         import_memory: true,
+        // 方案 C1：wasm-in-wasm 轨宿主交互走 funs 表直调（零 JS 跳）。
+        handler_table: true,
         ..EmitConfig::default()
     }
 }

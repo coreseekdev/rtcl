@@ -36,6 +36,10 @@ pub struct EmitConfig {
     /// Always import `rtcl.memory` (even for classic non-fast units) so the
     /// guest host and JIT module share one linear memory directly (unkernel model).
     pub import_memory: bool,
+    /// handler-table 模式（方案 C1）：全部 ABI 宿主交互经 `rtcl.funs`
+    /// 表 call_indirect 直调 guest 导出（零 JS 跳）；false = 既有 import
+    /// 面（native wasmi/wasmtime 驱动与 AOT 产物默认）。
+    pub handler_table: bool,
 }
 
 impl Default for EmitConfig {
@@ -48,6 +52,7 @@ impl Default for EmitConfig {
             refuel_chunk: abi::REFUEL_CHUNK,
             mem_base: 0,
             import_memory: false,
+            handler_table: false,
         }
     }
 }

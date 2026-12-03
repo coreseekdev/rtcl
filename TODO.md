@@ -253,9 +253,23 @@
   1000）——需扩缓冲（192KB：depth≤990）+ 宿主侧深度上限协同
   （两处 ABI 面改动），或 guest wrapper 加深度闸回落。
 - [ ] **方案 C：ABI v3 显式帧句柄 + handler-table（大，2026-12-03 立项，
-  用户拍板直上）**：现行架构的复杂度全部源自**隐式上下文**（会话栈
-  with_top 栈顶即真相 / cur_proc 单寄存器多路复用 / thread_local 借用
-  跨 interp 工作）。v3 两条主线：
+  用户拍板直上）**
+  - [x] **C1 handler-table（2026-12-03 落地）**：全部 ABI 宿主交互
+    （33 发射点）由 import 改 `rtcl.funs` 表 call_indirect 直调 guest
+    导出——零 JS 跳。EmitConfig.handler_table 门（wasm-in-wasm 轨
+    true；native wasmi/wasmtime 驱动与 AOT 产物默认 false 不受影响）。
+    **两个 JS 包装器职责搬进 wasm**：(a) refuel 充值——`r != 哨兵(2)`
+    → `fuel = REFUEL_CHUNK`（impl 臂用 e.scratch、wrapper 追加尾部
+    i64 local 7）；(b) impure 名单（call/foreach_start/foreach_bind/
+    eval_script/eval_expr/lappend_var/call_argv/resolve_proc）进场前置
+    `caching=0`——JS impure 是 M2 缓存失效承重墙（invalidate_int_caches
+    只清 icache 有效位且 fast 臂 no-op），丢失即陈旧值。实测 V8
+    bench_pure_int 10.31×→**17.79×**（wasm 档近翻倍）；V8 60/60、
+    WASI 19/19。教训记录：绕过 JS 包装层时必须盘点其隐藏职责
+    （fuel 充值缺失曾致 0.03× 退化）。
+  - [ ] **C2 帧表（进行中→待实施）**：现行架构的复杂度全部源自
+  **隐式上下文**（会话栈 with_top 栈顶即真相 / cur_proc 单寄存器多路
+  复用 / thread_local 借用跨 interp 工作）。C2 主线：
   (a) **显式帧身份**：guest jit 运行时维护共享内存帧表（frame_h 索引
       → {interp 指针, 单元语境, arena, 槽区, 深度}），wrapper 进出做
       frame_enter/frame_leave，全部 rtcl_jit_* handler 按当前 frame_h

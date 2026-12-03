@@ -508,7 +508,7 @@ pub fn compile_bundle(
     types.ty().function(vec![I32], vec![I32]);
     types.ty().function(vec![I32, I32, I32, I32], vec![I64, I32]);
 
-    let imports = assemble::build_imports(any_fast, cfg.import_memory);
+    let imports = assemble::build_imports(any_fast, cfg.import_memory, cfg.handler_table);
     let import_mem = any_fast || cfg.import_memory;
 
     // 5. Assign function indices sequentially after the 27 imported functions.

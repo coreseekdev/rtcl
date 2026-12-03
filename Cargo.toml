@@ -14,8 +14,6 @@ members = [
     "crates/rtcl-towasm",
     "crates/rtcl-data", "crates/rtcl-tk-core", "crates/rtcl-tk-runtime", "crates/rtcl-tk-nsh",
     "crates/rtcl-native",
-    "crates/rtcl-perf-guard",
-    "tools/rtcl-lint",
     "apps/rtcl-tk-demo",
     "apps/rtcl-tk-app/native",
 ]
@@ -68,7 +66,8 @@ num-traits = "0.2"
 num-integer = "0.1"
 rtcl-data = { path = "crates/rtcl-data" }
 rtcl-native = { path = "crates/rtcl-native" }
-rtcl-perf-guard = { path = "crates/rtcl-perf-guard" }
+# Shared no_std layout guards & zero-leak Arena primitives (via git submodule)
+perf-guard = { path = "tools/rust-perf-lint/crates/perf-guard" }
 sha1 = "0.10"
 sha2 = "0.10"
 hex = "0.4"

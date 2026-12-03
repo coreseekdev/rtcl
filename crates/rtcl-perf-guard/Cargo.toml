@@ -1,9 +1,0 @@
-[package]
-name = "rtcl-perf-guard"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-description = "Zero-dependency no_std performance layout assertions (cache-line, stack-size) and leak-free Arena primitives for rtcl"
-
-[lints]
-workspace = true

@@ -1,0 +1,3 @@
+[submodule "tools/rust-perf-lint"]
+	path = tools/rust-perf-lint
+	url = https://github.com/coreseekdev/rust-perf-lint.git

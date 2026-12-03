@@ -110,20 +110,10 @@ pub(crate) struct DirectEdge {
     pub wrap_idx: u32,
     /// 目标成员 entry_id（C2a 帧协议 FRAME_ENTER 的 ctx 解析键）。
     pub entry_id: i32,
-    /// wrapper 的 slot 参数实值：统一表开启时 = 调用词句柄 +
-    /// DIRECT_WORD_BASE（失败帧 (procedure "词") 的词源）；遗留自边
-    /// （无统一表）= 成员 id（旧编码，无帧词）。
-    pub slot_arg: i32,
     /// 静态 argc 期望值（目标 nparams + 1）——不符则不走直连
     /// （wrong#args 语义交宿主分派给规范错误）。
     pub argc: u32,
 }
-
-/// 直连 wrapper 的 slot 参数编码基址：`word_h + DIRECT_WORD_BASE`（宿主
-/// 分派恒传表槽 0..127，直连词柄 ≥6 → ≥134，`cur_proc` 数值域分离）。
-/// `cur_proc >= DIRECT_WORD_BASE` ⇒ 当前 fast 帧是直连进入的**无 interp
-/// 帧**单元：flush/resync 对 interp 的名字读写会落到最外层帧——跳过。
-pub(crate) const DIRECT_WORD_BASE: i32 = 128;
 
 /// 直连深度闸（CallSite 直连臂 + exec 钩子镜像降档共用）：超过后不再
 /// 嵌套 wasm 帧——调用方回落宿主分派、钩子把更深层路由 interp。
@@ -551,7 +541,7 @@ pub(crate) fn emit_unit_bodies(
                 epoch: code.epoch,
                 direct: {
                     let mut d = rustc_hash::FxHashMap::default();
-                    for (site, word_h) in &direct.self_sites {
+                    for (site, _word_h) in &direct.self_sites {
                         // 自边：目标 = 本单元 proc_main wrapper（fast_impl
                         // 之后一位——run/impl/wrap 三连布局）；调用词句柄
                         // 由 bundle 布局期统一池分配。
@@ -560,7 +550,6 @@ pub(crate) fn emit_unit_bodies(
                             DirectEdge {
                                 wrap_idx: fast_impl_idx + 1,
                                 entry_id: direct.self_entry_id,
-                                slot_arg: *word_h,
                                 argc: np as u32 + 1,
                             },
                         );
@@ -790,12 +779,13 @@ pub(crate) fn emit_unit_bodies(
         // 真值——本帧脏槽必须先落（uv2：p2 经 upvar 写 p1 的槽，写停
         // 在 p2 槽掩码里，不落则 p1 拉回旧值）。纯读单元免；掩码空
         // 早退——脏形状每调用只付一次 load+test。直连进入的单元
-        //（slot 参数 ≥ DIRECT_WORD_BASE）无 interp 帧——名字写会落最
-        // 外层帧，整段跳过（局部帧私有，随帧消亡）。
+        //（DIRECT_FLAG 置位）无 interp 帧——名字写会落最外层帧，整
+        // 段跳过（局部帧私有，随帧消亡）。
         if has_slot_writes {
-        fw.instruction(&Instruction::LocalGet(0));
-        fw.instruction(&Instruction::I32Const(DIRECT_WORD_BASE));
-        fw.instruction(&Instruction::I32GeU);
+        fw.instruction(&Instruction::I32Const(
+            (cfg.mem_base + crate::abi::cache::DIRECT_FLAG) as i32,
+        ));
+        fw.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
         fw.instruction(&Instruction::If(BlockType::Empty));
         fw.instruction(&Instruction::Else);
         fw.instruction(&Instruction::Block(BlockType::Empty)); // $noflush
@@ -1693,12 +1683,13 @@ fn emit_resync_slots(e: &Env, f: &mut Function) {
             ));
         }
     }
-    // 直连无帧单元（cur_proc ≥ DIRECT_WORD_BASE）：名字读走最外层
-    // interp 帧——会拿别人的同名局部覆盖本帧私有槽。跳过同步，只清
-    // 掩码（本帧无 interp 对应，无人可写其槽）。
-    f.instruction(&Instruction::GlobalGet(3)); // cur_proc
-    f.instruction(&Instruction::I32Const(DIRECT_WORD_BASE));
-    f.instruction(&Instruction::I32GeU);
+    // 直连无帧单元（DIRECT_FLAG）：名字读走最外层 interp 帧——会拿
+    // 别人的同名局部覆盖本帧私有槽。跳过同步，只清掩码（本帧无
+    // interp 对应，无人可写其槽）。
+    f.instruction(&Instruction::I32Const(
+        (e.mem_base + crate::abi::cache::DIRECT_FLAG) as i32,
+    ));
+    f.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
     f.instruction(&Instruction::If(BlockType::Empty));
     fast_slot_base(f, fc.slot_base);
     f.instruction(&Instruction::I64Const(0));
@@ -1744,11 +1735,12 @@ fn emit_slot_flush(e: &Env, f: &mut Function, fail: u32) {
     }
     // 掩码空早退：一次 load+test（纯读形状每次调用边界 ~4 指令）。
     f.instruction(&Instruction::Block(BlockType::Empty)); // $noflush
-    // 直连无帧单元（cur_proc ≥ DIRECT_WORD_BASE）：set_var 名字写会落
-    // 最外层 interp 帧（本帧无 interp 对应，局部本就帧私有）——跳过。
-    f.instruction(&Instruction::GlobalGet(3)); // cur_proc
-    f.instruction(&Instruction::I32Const(DIRECT_WORD_BASE));
-    f.instruction(&Instruction::I32GeU);
+    // 直连无帧单元（DIRECT_FLAG）：set_var 名字写会落最外层 interp
+    // 帧（本帧无 interp 对应，局部本就帧私有）——跳过。
+    f.instruction(&Instruction::I32Const(
+        (e.mem_base + crate::abi::cache::DIRECT_FLAG) as i32,
+    ));
+    f.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
     f.instruction(&Instruction::BrIf(0));
     fast_slot_base(f, fc.slot_base);
     f.instruction(&Instruction::I64Load(MemArg {
@@ -2192,10 +2184,12 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                         f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
                         f.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
                     }
-                    // (word_h+基址, argc, SCRATCH) → call wrapper → [val, rc]
-                    //（帧协议在 wrapper 内：入帧/退帧均由 wrapper 自持——
-                    // C2b 起直连臂不再操作帧）
-                    f.instruction(&Instruction::I32Const(ed.slot_arg));
+                    // (slot=cur_proc 转发, argc, SCRATCH) → call wrapper
+                    // → [val, rc]（帧协议在 wrapper 内：入帧/退帧均由
+                    // wrapper 自持——C2b 起直连臂不再操作帧；C2c2 起槽
+                    // 参数恒真表槽——cur_proc 数值域统一，出处归
+                    // DIRECT_FLAG）
+                    f.instruction(&Instruction::GlobalGet(3));
                     f.instruction(&Instruction::I32Const(*argc as i32));
                     f.instruction(&Instruction::I32Const(
                         (e.mem_base + cache::SCRATCH) as i32,

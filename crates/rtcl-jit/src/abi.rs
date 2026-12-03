@@ -286,9 +286,14 @@ pub mod cache {
     /// 深度闸 trips 后的路由降档：≥ 阈值的嵌套层路由 interp，免每层
     /// JS 边界往返放大打穿宿主 nested-eval 守卫）。+4 = rc，+8 = 本字。
     pub const FAST_DEPTH_MIRROR: u32 = FAST_MAILBOX + 8;
-    /// C2b 调用词镜像：直连臂 call wrap 前写调用词句柄（裸值），宿主
-    /// 分派写 0；wrapper 的 frame_enter 读之记入帧记录（失败帧词源）。
+    /// C2b 调用**站点索引**镜像：直连臂 call wrap 前写站点索引，
+    /// 宿主分派写 -1；wrapper 的 frame_enter 读之（帧记录调用词 =
+    /// 调用方帧站点表首词，C2c 词柄退役）。-1 = 宿主帧哨兵。
     pub const WORD_MIRROR: u32 = FAST_MAILBOX + 12;
+    /// C2c2 直连旗：当前栈顶帧是否无 interp 帧（frame_enter/
+    /// RETAIN_LEAVE 维护）——wasm 侧 flush/resync/出口 flush 门读它，
+    /// 取代 cur_proc ≥128 编码（编码随帧协议退役）。
+    pub const DIRECT_FLAG: u32 = FAST_MAILBOX + 16;
     pub const FAST_FUNS_SLOT: u32 = 255;
     /// 每 proc 的 site-cache 段长（i32 × 256 sites——fast gate 按
     /// sites.len()≤256 拒绝超长 proc）。

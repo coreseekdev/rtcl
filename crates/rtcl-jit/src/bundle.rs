@@ -260,11 +260,10 @@ pub fn compile_bundle(
     //     据）。C2c：帧协议（每成员独立 tpl + 站点文本调用词）落地后
     //     **统一池退役**——无 BundleUnified/RemapOff/词柄入池；直连
     //     帧按自身 ctx 解析，名字柄/站点/info 天然成员本地。
-    //     残留安全门：RTCL_JIT_NO_CROSS_DIRECT=1 关跨边；双端无
-    //     foreach（bind 的循环变量帧路由待 C2c2）；调用方无 EvalScript、
-    //     无上下文改写站点（namespace/eval/uplevel/interp 首词）；同
-    //     ns（裸名/短名解析语境一致性；跨源已不必——站点表按成员自
-    //     身，同源门删除）。
+    //     残留安全门：RTCL_JIT_NO_CROSS_DIRECT=1 关跨边；调用方无
+    //     EvalScript、无上下文改写站点（namespace/eval/uplevel/interp
+    //     首词）；同 ns（裸名/短名解析语境一致性）。foreach 闸已删
+    //     （C2c2：bind 循环变量帧路由——直连帧局部名直写帧槽）。
     let cross_allowed = !lowered_members.is_empty()
         && !crate::env_enabled("RTCL_JIT_NO_CROSS_DIRECT");
     let name_keys: Vec<(String, String)> = lowered_members
@@ -293,18 +292,6 @@ pub fn compile_bundle(
         });
         hit
     };
-    let foreach_free: Vec<bool> = lowered_members
-        .iter()
-        .map(|(_, _, _, l3, _)| {
-            !l3_has(l3, &|n| {
-                matches!(
-                    n,
-                    L3::Instr(crate::ir::Instr::ForeachStart { .. })
-                        | L3::Instr(crate::ir::Instr::ForeachBind { .. })
-                )
-            })
-        })
-        .collect();
     let has_evalscript = |l3: &L3| -> bool {
         l3_has(l3, &|n| matches!(n, L3::Instr(crate::ir::Instr::EvalScript { .. })))
     };
@@ -325,8 +312,7 @@ pub fn compile_bundle(
         .collect();
 
     // 边收集：edges[i] = [(site, target_j, word, slot_arg=DIRECT_WORD_BASE)]。
-    let mut edges: Vec<Vec<(u32, usize, String, i32)>> =
-        vec![Vec::new(); lowered_members.len()];
+    let mut edges: Vec<Vec<(u32, usize)>> = vec![Vec::new(); lowered_members.len()];
     for (mi, (_, u, _l2, l3, fast_ok)) in lowered_members.iter().enumerate() {
         if !*fast_ok {
             continue;
@@ -351,7 +337,7 @@ pub fn compile_bundle(
                 let wtrim = word.trim_start_matches("::");
                 let (bare_i, short_i) = &name_keys[mi];
                 if wtrim == bare_i.as_str() {
-                    edges[mi].push((*site, mi, word, 0));
+                    edges[mi].push((*site, mi));
                     return;
                 }
                 if let Some((tj, _)) = name_keys
@@ -359,7 +345,7 @@ pub fn compile_bundle(
                     .enumerate()
                     .find(|(j, (b, _))| *j != mi && b.as_str() == wtrim)
                 {
-                    edges[mi].push((*site, tj, word, 0));
+                    edges[mi].push((*site, tj));
                     return;
                 }
                 if same_ns {
@@ -368,11 +354,11 @@ pub fn compile_bundle(
                         .enumerate()
                         .find(|(_, (b, s))| s.as_str() == wtrim && b.as_str() != bare_i.as_str())
                     {
-                        edges[mi].push((*site, tj, word, 0));
+                        edges[mi].push((*site, tj));
                         return;
                     }
                     if short_i.as_str() == wtrim {
-                        edges[mi].push((*site, mi, word, 0));
+                        edges[mi].push((*site, mi));
                     }
                 }
             }
@@ -381,20 +367,14 @@ pub fn compile_bundle(
     for (mi, es) in edges.iter_mut().enumerate() {
         let caller_ok = cross_allowed
             && same_ns
-            && foreach_free[mi]
             && !has_evalscript(&lowered_members[mi].3)
             && !has_risky_sites(&lowered_members[mi].1);
-        es.retain(|(_, tj, _, _)| {
+        es.retain(|(_, tj)| {
             if *tj == mi {
                 return true; // 自边恒保留
             }
-            caller_ok && foreach_free[*tj] && np_of[*tj].is_some()
+            caller_ok && np_of[*tj].is_some()
         });
-        // slot_arg = DIRECT_WORD_BASE 常量（cur_proc 出处编码——帧协议
-        // 的调用词已改走站点镜像，cur_proc 数值域分离仍需要）。
-        for e in es.iter_mut() {
-            e.3 = assemble::DIRECT_WORD_BASE;
-        }
     }
     let has_direct = edges.iter().any(|e| !e.is_empty());
     let unified_on = false; // C2c：统一池退役
@@ -506,11 +486,11 @@ pub fn compile_bundle(
             let mut spec = assemble::DirectSpec::default();
             spec.self_entry_id = mi as i32;
             if *fast_ok {
-                for (site, tj, _word, slot_arg) in &edges[mi] {
+                for (site, tj) in &edges[mi] {
                     if *tj == mi {
                         // 自边：wrapper 下标发射期补全（fast_impl+1），
                         // argc = 本单元 np+1。
-                        spec.self_sites.insert(*site, *slot_arg);
+                        spec.self_sites.insert(*site, 0);
                     } else if let Some(tnp) = np_of[*tj] {
                         // 跨边：目标 wrapper 下标 + 静态 argc 门（不匹配
                         // 交宿主分派给 wrong#args 规范错误）。
@@ -519,7 +499,6 @@ pub fn compile_bundle(
                             assemble::DirectEdge {
                                 wrap_idx: wrap_of[*tj],
                                 entry_id: *tj as i32,
-                                slot_arg: *slot_arg,
                                 argc: tnp as u32 + 1,
                             },
                         );

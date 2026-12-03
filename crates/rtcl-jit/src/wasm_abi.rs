@@ -285,6 +285,19 @@ impl WasmSession {
         unsafe { core::ptr::read_unaligned((self.slot_base + (k as u32) * 8) as *const i64) }
     }
 
+    /// C2c2：直连旗写共享内存（wasm 侧门读）。
+    #[inline]
+    #[allow(unsafe_code)]
+    fn direct_flag_write(v: i32) {
+        unsafe {
+            core::ptr::write_unaligned(
+                (crate::wasm_abi::jit_mem_base() + crate::abi::cache::DIRECT_FLAG)
+                    as *mut i32,
+                v,
+            );
+        }
+    }
+
     #[inline]
     #[allow(unsafe_code)]
     fn slot_write(&self, k: usize, w: i64) {
@@ -902,6 +915,13 @@ pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
             pairs
         };
         for (name, val) in assignments {
+            // C2c2：直连帧局部名 → 帧槽直写（循环变量 = 本帧局部——
+            // 名字写落 interp 会落错帧；路由后 foreach 闸随即可删）。
+            if let Some(k) = s.frame_local_slot(&name) {
+                let w = s.tag_value(&val);
+                s.slot_write(k, w);
+                continue;
+            }
             if let Err(e) = s.irp().set_var(&name, val) {
                 s.pending = Some(e);
                 return abi::ERR_SENTINEL;
@@ -1147,6 +1167,7 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
     // 全链帧泄漏 + 栈空（"no callee frame" 链实证）。直连帧的生命
     // 周期由发射端 FRAME_RETAIN_LEAVE 显式管理。
     SESSIONS.with(|st| st.borrow_mut().push(session));
+    WasmSession::direct_flag_write(if site >= 0 { 1 } else { 0 });
     // 3) 被调帧（新栈顶）：实参重挂写回 SCRATCH（wrapper 参数拷贝读新句柄）。
     with_top(|s| {
         for (i, v) in vals.iter().enumerate() {

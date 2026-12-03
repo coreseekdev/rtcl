@@ -1346,7 +1346,7 @@ fn bind_compiled_entry(
     features: FnFeatures,
     owner_interp: usize,
     fast_nparams: u32,
-    tpl_override: Option<Rc<crate::wasm_abi::SessionTemplate>>,
+    _tpl_override: Option<Rc<crate::wasm_abi::SessionTemplate>>,
 ) {
     let param_names: Rc<Vec<String>> = if fast_nparams > 0 {
         let v = unfused

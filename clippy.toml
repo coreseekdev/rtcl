@@ -1,0 +1,38 @@
+# Strict Performance Profile for Clippy (CLIPPY_CONF_DIR=<submodule>/config/strict)
+# Enforce on VM / compiler / parser / IR / engine / native hot-path crates.
+
+avoid-breaking-exported-api = false
+enum-variant-size-threshold = 64
+large-error-threshold = 64
+pass-by-value-size-limit = 64
+trivial-copy-size-limit = 16
+too-large-for-stack = 128
+vec-box-size-threshold = 512
+array-size-threshold = 16384
+
+disallowed-types = [
+    { path = "alloc::rc::Rc", reason = "Never use Rc<str>/Rc<String>/Rc<Vec>/Rc<RefCell>. Recommended for strings/identifiers: perf_guard::StringArena + 4-byte SymId (or &str); for bulk objects use perf_guard::PoolArena/DenseArena + Handle<T>; justify large read-only sharing via #[expect(clippy::disallowed_types, reason = \"...\")].", replacement = "perf_guard::StringArena" },
+    { path = "alloc::rc::Weak", reason = "Avoid Rc/Weak reference graphs; use perf_guard::StringArena / PoolArena + 4-byte handles.", replacement = "perf_guard::Handle" },
+    { path = "alloc::sync::Arc", reason = "Avoid atomic refcounting overhead in single-threaded engine/VM hot paths. For shared strings use perf_guard::StringArena + SymId; justify cross-thread sharing via #[expect].", replacement = "perf_guard::StringArena" },
+    { path = "alloc::sync::Weak", reason = "Avoid Arc/Weak graphs; use explicit ownership or perf_guard::Handle." },
+    { path = "core::cell::RefCell", reason = "Runtime borrow checking adds branches and hides ownership flaws. Split borrows or use perf_guard::PoolArena/StringArena handles; justify exceptions via #[expect]." },
+    { path = "std::collections::HashMap", reason = "Default SipHash 1-3 is 4-84% slower on short keys. Use FxHashMap / hashbrown with a fast hasher (and perf_guard::SymId keys for strings)." },
+    { path = "std::collections::HashSet", reason = "Default SipHash 1-3 is 4-84% slower on short keys. Use FxHashSet / hashbrown with a fast hasher (and perf_guard::SymId keys for strings)." },
+    { path = "std::collections::LinkedList", reason = "Pointer-chasing per node destroys cache locality. Use Vec, VecDeque, SmallVec, or perf_guard::PoolArena." },
+]
+
+disallowed-methods = [
+    { path = "alloc::boxed::Box::leak", reason = "Permanent memory leak across instance/WASM lifetimes. Recommended: perf_guard::StringArena (for strings) or DenseArena/PoolArena (for objects), freed on Drop.", replacement = "perf_guard::StringArena::intern" },
+    { path = "alloc::vec::Vec::leak", reason = "Permanent memory leak across instance/WASM lifetimes. Recommended: perf_guard::StringArena / DenseArena / PoolArena, freed on Drop.", replacement = "perf_guard::DenseArena::alloc" },
+    { path = "alloc::string::String::leak", reason = "Permanent memory leak across instance/WASM lifetimes. Recommended: intern strings in perf_guard::StringArena (4-byte SymId, freed on Drop).", replacement = "perf_guard::StringArena::intern" },
+    { path = "core::mem::forget", reason = "Risks leaking allocations or bypassing Drop invariants; justify unsafe transfers via #[expect]." },
+    { path = "std::env::var", reason = "Hot-path env lookups cause severe regressions. Read once at CLI/host boundary or justify via #[expect]." },
+    { path = "std::env::var_os", reason = "Hot-path env lookups cause severe regressions. Read once at CLI/host boundary or justify via #[expect]." },
+    { path = "std::io::BufRead::lines", reason = "Allocates a new heap String per line. Reuse one String buffer with BufRead::read_line (or read_until for raw bytes).", replacement = "std::io::BufRead::read_line" },
+]
+
+disallowed-macros = [
+    { path = "std::dbg", reason = "Never leave dbg!() debug probes in strict crates." },
+    { path = "std::eprintln", reason = "Acquires global stderr lock per call and leaks debug output into hot paths. Use structured diagnostics or justify via #[expect]." },
+    { path = "std::eprint", reason = "Acquires global stderr lock per call and leaks debug output into hot paths. Use structured diagnostics or justify via #[expect]." },
+]

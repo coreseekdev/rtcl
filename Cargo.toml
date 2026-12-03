@@ -66,6 +66,8 @@ num-traits = "0.2"
 num-integer = "0.1"
 rtcl-data = { path = "crates/rtcl-data" }
 rtcl-native = { path = "crates/rtcl-native" }
+# Shared no_std layout guards & zero-leak Arena primitives (via git submodule)
+perf-guard = { path = "tools/rust-perf-lint/crates/perf-guard" }
 sha1 = "0.10"
 sha2 = "0.10"
 hex = "0.4"
@@ -101,3 +103,44 @@ opt-level = "s"
 
 [profile.dev]
 opt-level = 0
+
+# === High-Performance Rust Workspace Lint Policy ===
+# Opt-in per crate via `[lints] workspace = true` or enforced by `judge/gates/perf-lint.sh`.
+# Paired with `clippy.toml` / `tools/rtcl-lint/config/{strict,relaxed}/clippy.toml`.
+[workspace.lints.clippy]
+perf = { level = "deny", priority = -1 }
+disallowed_types = "deny"
+disallowed_methods = "deny"
+disallowed_macros = "deny"
+rc_buffer = "deny"
+rc_mutex = "deny"
+vec_box = "deny"
+linkedlist = "deny"
+large_types_passed_by_value = "deny"
+large_stack_arrays = "deny"
+large_futures = "deny"
+large_include_file = "deny"
+result_large_err = "deny"
+ptr_arg = "deny"
+cloned_instead_of_copied = "deny"
+implicit_clone = "deny"
+redundant_clone = "deny"
+assigning_clones = "deny"
+cloned_ref_to_slice_refs = "deny"
+needless_collect = "deny"
+format_push_string = "deny"
+string_add = "deny"
+string_add_assign = "deny"
+inefficient_to_string = "deny"
+manual_string_new = "deny"
+trivially_copy_pass_by_ref = "deny"
+needless_pass_by_value = "deny"
+unnecessary_box_returns = "deny"
+collection_is_never_read = "deny"
+zero_sized_map_values = "deny"
+mutex_atomic = "deny"
+mutex_integer = "deny"
+significant_drop_tightening = "deny"
+suboptimal_flops = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

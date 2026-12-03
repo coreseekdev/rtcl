@@ -329,7 +329,7 @@ struct WasmJitRuntime {
     fns: HashMap<BcKey, FnRecord>,
     /// C2a 帧协议：slot → (entry_id → 单元 ctx)。frame_enter 按
     /// (slot, entry_id) O(1) 解析被调单元 SessionTemplate。
-    slot_ctx: HashMap<usize, HashMap<i32, Rc<crate::wasm_abi::SessionTemplate>>>,
+    slot_ctx: HashMap<usize, HashMap<i32, Rc<FrameCtx>>>,
     stats: RuntimeStats,
 }
 
@@ -577,7 +577,17 @@ fn teardown_interp(interp: *mut Interp) {
 /// 转挂所需的调用方句柄表一并交给帧协议：frame_enter 在 push 前先
 /// 在调用方帧上完成 SCRATCH 的重标——实现见 wasm_abi::abi_frame_enter
 /// 的调用序列）。
-pub(crate) fn jit_frame_ctx_tpl(slot: usize, entry_id: i32) -> Result<Rc<crate::wasm_abi::SessionTemplate>, ()> {
+/// C2b2：帧 ctx（frame_enter 的解析产物）——模板 + fast 槽名表
+///（槽 → 局部名；handler 帧感知局部路由的键）+ 形参数。
+pub(crate) struct FrameCtx {
+    pub tpl: Rc<crate::wasm_abi::SessionTemplate>,
+    /// fast 槽下标 → 局部名（params 先、locals 后 = locals() 表序；
+    /// 非 fast 单元为空表）。
+    pub fast_slot_names: Rc<Vec<String>>,
+    pub nparams: u32,
+}
+
+pub(crate) fn jit_frame_ctx_tpl(slot: usize, entry_id: i32) -> Result<Rc<FrameCtx>, ()> {
     RUNTIME.with(|rt_cell| {
         let rt = rt_cell.borrow_mut();
         rt.slot_ctx
@@ -857,10 +867,17 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                 // C2a：内联 binding 同样登记槽位 ctx
                                 //（frame_enter 的 (slot, entry) 解析键——
                                 // 漏登记则直连帧 ctx MISS 永远回落）。
+                                let fc = Rc::new(FrameCtx {
+                                    tpl: Rc::clone(&tpl),
+                                    fast_slot_names: Rc::new(
+                                        unfused_rc.locals().to_vec(),
+                                    ),
+                                    nparams: np,
+                                });
                                 rt.slot_ctx
                                     .entry(slot)
                                     .or_default()
-                                    .insert(entry.id as i32, Rc::clone(&tpl));
+                                    .insert(entry.id as i32, fc);
                                 if let Some(rec) = rt.fns.get_mut(&key) {
                                     rec.owner_interp = interp as *mut Interp as usize;
                                     rec.features.wasm_bytes = b.bytes.len() as u32;
@@ -1342,6 +1359,15 @@ fn bind_compiled_entry(
     } else {
         Rc::new(Vec::new())
     };
+    let tpl = tpl_override.unwrap_or_else(|| {
+        Rc::new(crate::wasm_abi::SessionTemplate::new(
+            &unfused,
+            Rc::clone(&fails),
+            abi::REFUEL_CHUNK,
+        ))
+    });
+    // C2b2：fast 槽名表 = locals() 表序（params 先、locals 后 = 槽序）。
+    let fast_slot_names: Rc<Vec<String>> = Rc::new(unfused.locals().to_vec());
     let binding = CompiledBinding {
         slot,
         entry_idx,
@@ -1349,18 +1375,20 @@ fn bind_compiled_entry(
         unfused: Rc::clone(&unfused),
         fails: Rc::clone(&fails),
         l2_consts,
-        tpl: tpl_override.unwrap_or_else(|| {
-            Rc::new(crate::wasm_abi::SessionTemplate::new(
-                &unfused,
-                fails,
-                abi::REFUEL_CHUNK,
-            ))
-        }),
+        tpl: Rc::clone(&tpl),
         fast_nparams,
         param_names,
     };
+    let fc = Rc::new(FrameCtx {
+        tpl,
+        fast_slot_names,
+        nparams: fast_nparams,
+    });
     // C2a：槽位级 ctx 索引（frame_enter 按 (slot, entry_id) O(1) 解析）。
-    rt.slot_ctx.entry(slot).or_default().insert(entry_idx, Rc::clone(&binding.tpl));
+    rt.slot_ctx
+        .entry(slot)
+        .or_default()
+        .insert(entry_idx, fc);
     let ns = namespace_of(name);
     if let Some(rec) = rt.fns.get_mut(&key) {
         rec.features = features;

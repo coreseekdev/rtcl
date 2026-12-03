@@ -209,6 +209,13 @@ pub struct WasmSession {
     pub(crate) has_interp_frame: bool,
     /// 直连帧的调用词（失败帧 `(procedure "词")` 的词源；宿主帧 None）。
     pub(crate) word: Option<String>,
+    /// 本帧的 fast 槽区基址（PARAMS + mirror*STRIDE；frame_enter 时
+    /// 镜像已 = 本帧深度——0 = 未知/宿主帧）。
+    pub(crate) slot_base: u32,
+    /// 本单元 fast 槽名表（槽下标 → 局部名；handler 帧感知路由键）。
+    pub(crate) fast_slot_names: Rc<Vec<String>>,
+    /// 本单元形参数。
+    pub(crate) nparams: u32,
     arena: Vec<Value>,
     foreaches: Vec<ForeachState>,
     result: Option<Value>,
@@ -240,6 +247,9 @@ impl WasmSession {
             slot: usize::MAX,
             has_interp_frame: true,
             word: None,
+            slot_base: 0,
+            fast_slot_names: Rc::new(Vec::new()),
+            nparams: 0,
             arena,
             foreaches: Vec::new(),
             result: None,
@@ -254,6 +264,37 @@ impl WasmSession {
     #[inline]
     fn irp(&self) -> &mut Interp {
         unsafe { &mut *self.interp }
+    }
+
+    /// C2b2：帧感知局部路由判定——无 interp 帧且名字是本帧 fast 槽
+    /// 局部名 → Some(槽下标)。宿主帧恒 None（名字走 interp 帧，语义
+    /// 不变）。
+    #[inline]
+    fn frame_local_slot(&self, name: &str) -> Option<usize> {
+        if self.has_interp_frame || self.slot_base == 0 {
+            return None;
+        }
+        self.fast_slot_names.iter().position(|n| n == name)
+    }
+
+    /// SAFETY: slot_base 落在共享 JIT 缓冲且 k < 槽容量（16）。
+    #[inline]
+    #[allow(unsafe_code)]
+    fn slot_read(&self, k: usize) -> i64 {
+        unsafe { core::ptr::read_unaligned((self.slot_base + (k as u32) * 8) as *const i64) }
+    }
+
+    #[inline]
+    #[allow(unsafe_code)]
+    fn slot_write(&self, k: usize, w: i64) {
+        unsafe {
+            core::ptr::write_unaligned((self.slot_base + (k as u32) * 8) as *mut i64, w);
+            // 脏位掩码置位（与 wasm fast 臂同款；直连帧出口 flush 被门
+            // 跳过——掩码在下一同深度 wrapper 清零前保持一致性即可）。
+            let maddr = (self.slot_base + crate::abi::cache::SLOT_MASK_OFF) as *mut i64;
+            let m = core::ptr::read_unaligned(maddr);
+            core::ptr::write_unaligned(maddr, m | (1i64 << k));
+        }
     }
 
     #[inline]
@@ -625,6 +666,19 @@ pub fn abi_binary_op(op: i32, a: i64, b: i64) -> i64 {
 pub fn abi_get_var(name_h: i32) -> i64 {
     with_top(|s| {
         let name = s.const_name(name_h);
+        // C2b2：直连帧局部名 → 帧槽直读（无 interp 帧语境下语义正确；
+        // 未写槽 = 本帧局部尚不存在 → 规范读错误）。
+        if let Some(k) = s.frame_local_slot(&name) {
+            let w = s.slot_read(k);
+            if w != 0 {
+                return w;
+            }
+            s.pending = Some(Error::runtime(
+                format!("can't read \"{name}\": no such variable"),
+                rtcl_vm::ErrorCode::NotFound,
+            ));
+            return abi::ERR_SENTINEL;
+        }
         match s.irp().jit_read_var_ref(&name) {
             Ok(v) => s.tag_value(&v),
             Err(e) => {
@@ -639,6 +693,13 @@ pub fn abi_get_var(name_h: i32) -> i64 {
 pub fn abi_set_var(name_h: i32, v: i64) -> i32 {
     with_top(|s| {
         let name = s.const_name(name_h);
+        // C2b2：直连帧局部名 → 帧槽直写 + 脏位（值不落 interp——本帧
+        // 无 interp 帧，名字写本来就会落错帧）。
+        if let Some(k) = s.frame_local_slot(&name) {
+            let w = if v == abi::ERR_SENTINEL { 0 } else { v };
+            s.slot_write(k, w);
+            return 0;
+        }
         let val = s.value_of(v);
         match s.irp().set_var(&name, val) {
             Ok(_) => 0,
@@ -1043,11 +1104,30 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, word_h: i32) -> i
     let Ok(tpl) = crate::wasm_host::jit_frame_ctx_tpl(slot, entry_id) else {
         return 1;
     };
+    // 镜像 = 本帧深度（wrapper 在 depth++ 后写）→ 本帧槽区基址。
+    #[allow(unsafe_code)]
+    let mirror = unsafe {
+        core::ptr::read_unaligned(
+            (crate::wasm_abi::jit_mem_base() + crate::abi::cache::FAST_DEPTH_MIRROR)
+                as *const i32,
+        )
+    };
+    let slot_base = crate::wasm_abi::jit_mem_base()
+        + crate::abi::cache::PARAMS
+        + (mirror.max(0) as u32) * crate::abi::cache::PARAM_STRIDE;
     let interp = addr as *mut Interp;
+    let (tpl, fast_slot_names, nparams) = match Rc::try_unwrap(tpl) {
+        // 唯一持有（常规路径）：直接拆出三件，零克隆。
+        Ok(fc) => (fc.tpl, fc.fast_slot_names, fc.nparams),
+        Err(rc) => (Rc::clone(&rc.tpl), Rc::clone(&rc.fast_slot_names), rc.nparams),
+    };
     let mut session = WasmSession::new(interp, tpl);
     session.slot = slot;
     session.has_interp_frame = false;
     session.word = word;
+    session.fast_slot_names = fast_slot_names;
+    session.nparams = nparams;
+    session.slot_base = slot_base;
     // **裸 push**（不经 SessionGuard）：guard 是 RAII 弹帧语义——
     // frame_enter 返回时 guard 立即 drop 会把刚推的帧弹回（净零），
     // 全链帧泄漏 + 栈空（"no callee frame" 链实证）。直连帧的生命
@@ -1122,6 +1202,11 @@ pub fn abi_frame_retain_leave(val: i64) -> i64 {
 pub fn abi_sync_var(name_h: i32) -> i64 {
     with_top(|s| {
         let name = s.const_name(name_h);
+        // C2b2：直连帧局部名 → 槽直读（名字读落错帧的残余路径封死）。
+        if let Some(k) = s.frame_local_slot(&name) {
+            let w = s.slot_read(k);
+            return if w == 0 { 0 } else { w };
+        }
         match s.irp().jit_read_var_ref(&name) {
             Ok(v) => s.tag_value(&v),
             Err(_) => 0,

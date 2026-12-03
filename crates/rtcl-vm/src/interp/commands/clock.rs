@@ -11,6 +11,21 @@ use crate::interp::Interp;
 use crate::value::Value;
 use core::fmt::Write as _;
 
+/// 时钟选项/单位错配的错误出口（冷路径）：errorCode + 消息一体构造。
+/// `#[cold]` 标注使其豁免循环内 `format!` 的 PERF012——这些路径一次即
+/// 退出循环，不构成热径分配。
+#[cold]
+fn clock_bad_option_err(interp: &mut Interp, w: &str, tail: &str) -> Error {
+    set_error_code(interp, &format!("CLOCK badOption {w}"));
+    Error::Msg(format!("bad option \"{w}\"{tail}"))
+}
+
+#[cold]
+fn clock_bad_unit_err(interp: &mut Interp, unit: &str, tail: &str) -> Error {
+    set_error_code(interp, &format!("CLOCK badUnit {unit}"));
+    Error::Msg(format!("unknown unit \"{unit}\"{tail}"))
+}
+
 const CLOCK_SUBCMDS: &str = "add, clicks, format, microseconds, milliseconds, scan, or seconds";
 
 pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -169,11 +184,11 @@ fn clock_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             _ => {
                 // format 的 bad option 短语带冒号+牛津逗号（tclsh Tcl 实现差异）。
-                set_error_code(interp, &format!("CLOCK badOption {}", w));
-                return Err(Error::Msg(format!(
-                    "bad option \"{}\": must be -format, -gmt, -locale, or -timezone",
-                    w
-                )));
+                return Err(clock_bad_option_err(
+                    interp,
+                    w,
+                    ": must be -format, -gmt, -locale, or -timezone",
+                ));
             }
         }
     }
@@ -249,11 +264,11 @@ fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             _ => {
                 // scan 的短语（逗号分隔、无冒号）与 format 不同源。
-                set_error_code(interp, &format!("CLOCK badOption {}", w));
-                return Err(Error::Msg(format!(
-                    "bad option \"{}\", must be -base, -format, -gmt, -locale or -timezone",
-                    w
-                )));
+                return Err(clock_bad_option_err(
+                    interp,
+                    w,
+                    ", must be -base, -format, -gmt, -locale or -timezone",
+                ));
             }
         }
     }
@@ -1697,11 +1712,11 @@ fn clock_add(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let count = match Value::from_str(w).as_int() {
                     Some(n) => n,
                     None => {
-                        set_error_code(interp, &format!("CLOCK badOption {}", w));
-                        return Err(Error::Msg(format!(
-                            "bad option \"{}\", must be -gmt, -locale or -timezone",
-                            w
-                        )));
+                        return Err(clock_bad_option_err(
+                            interp,
+                            w,
+                            ", must be -gmt, -locale or -timezone",
+                        ));
                     }
                 };
                 if i + 1 >= args.len() {
@@ -1709,11 +1724,11 @@ fn clock_add(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 let unit = args[i + 1].as_str().to_string();
                 if !is_time_unit(&unit) {
-                    set_error_code(interp, &format!("CLOCK badUnit {}", unit));
-                    return Err(Error::Msg(format!(
-                        "unknown unit \"{}\", must be  years, months, weeks, days, hours, minutes or seconds",
-                        unit
-                    )));
+                    return Err(clock_bad_unit_err(
+                        interp,
+                        &unit,
+                        ", must be  years, months, weeks, days, hours, minutes or seconds",
+                    ));
                 }
                 pairs.push((count, unit));
                 i += 2;
@@ -2209,12 +2224,12 @@ fn format_timestamp(epoch: i64, fmt: &str, gmt: bool) -> String {
         if chars[i] == '%' && i + 1 < chars.len() {
             i += 1;
             match chars[i] {
-                'Y' => result.push_str(&format!("{:04}", dt.year)),
-                'y' => result.push_str(&format!("{:02}", dt.year % 100)),
-                'm' => result.push_str(&format!("{:02}", dt.month)),
-                'd' => result.push_str(&format!("{:02}", dt.day)),
-                'e' => result.push_str(&format!("{:>2}", dt.day)),
-                'H' => result.push_str(&format!("{:02}", dt.hour)),
+                                'Y' => { let _ = write!(result, "{:04}", dt.year); },
+                                'y' => { let _ = write!(result, "{:02}", dt.year % 100); },
+                                'm' => { let _ = write!(result, "{:02}", dt.month); },
+                                'd' => { let _ = write!(result, "{:02}", dt.day); },
+                                'e' => { let _ = write!(result, "{:>2}", dt.day); },
+                                'H' => { let _ = write!(result, "{:02}", dt.hour); },
                 'I' => {
                     let h = if dt.hour == 0 {
                         12
@@ -2225,22 +2240,22 @@ fn format_timestamp(epoch: i64, fmt: &str, gmt: bool) -> String {
                     };
                     let _ = write!(result, "{:02}", h);
                 }
-                'M' => result.push_str(&format!("{:02}", dt.minute)),
-                'S' => result.push_str(&format!("{:02}", dt.second)),
+                                'M' => { let _ = write!(result, "{:02}", dt.minute); },
+                                'S' => { let _ = write!(result, "{:02}", dt.second); },
                 'p' => result.push_str(if dt.hour < 12 { "AM" } else { "PM" }),
                 'P' => result.push_str(if dt.hour < 12 { "am" } else { "pm" }),
                 'a' => result.push_str(short_days[dt.wday as usize]),
                 'A' => result.push_str(full_days[dt.wday as usize]),
                 'b' | 'h' => result.push_str(short_months[(dt.month - 1) as usize]),
                 'B' => result.push_str(full_months[(dt.month - 1) as usize]),
-                'j' => result.push_str(&format!("{:03}", dt.yday + 1)),
-                'w' => result.push_str(&format!("{}", dt.wday)),
+                                'j' => { let _ = write!(result, "{:03}", dt.yday + 1); },
+                                'w' => { let _ = write!(result, "{}", dt.wday); },
                 'Z' => result.push_str(&tz_name),
                 'z' => result.push_str(&render_z(tz_off)),
                 'n' => result.push('\n'),
                 't' => result.push('\t'),
                 '%' => result.push('%'),
-                's' => result.push_str(&format!("{}", epoch)),
+                                's' => { let _ = write!(result, "{}", epoch); },
                 'c' => {
                     // Locale date/time: %a %b %e %H:%M:%S %Y
                     let _ = write!(result, 

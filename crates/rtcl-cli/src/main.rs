@@ -24,110 +24,7 @@ mod repl;
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[cfg(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc"))))]
-mod alloc_counter {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
-
-    pub struct CountingAlloc;
-
-    pub static ALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
-    pub static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
-    pub static DEALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
-    pub static DEALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
-    pub static REALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
-    pub static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
-    pub static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
-    pub static BUCKET_16: AtomicU64 = AtomicU64::new(0);
-    pub static BUCKET_32: AtomicU64 = AtomicU64::new(0);
-    pub static BUCKET_48: AtomicU64 = AtomicU64::new(0);
-    pub static BUCKET_64: AtomicU64 = AtomicU64::new(0);
-    pub static BUCKET_128: AtomicU64 = AtomicU64::new(0);
-    pub static BUCKET_256: AtomicU64 = AtomicU64::new(0);
-    pub static BUCKET_BIG: AtomicU64 = AtomicU64::new(0);
-
-    #[inline]
-    fn record_bucket(sz: usize) {
-        if sz <= 16 { BUCKET_16.fetch_add(1, Relaxed); }
-        else if sz <= 32 { BUCKET_32.fetch_add(1, Relaxed); }
-        else if sz <= 48 { BUCKET_48.fetch_add(1, Relaxed); }
-        else if sz <= 64 { BUCKET_64.fetch_add(1, Relaxed); }
-        else if sz <= 128 { BUCKET_128.fetch_add(1, Relaxed); }
-        else if sz <= 256 { BUCKET_256.fetch_add(1, Relaxed); }
-        else { BUCKET_BIG.fetch_add(1, Relaxed); }
-    }
-
-    #[inline]
-    fn add_live(sz: usize) {
-        let cur = LIVE_BYTES.fetch_add(sz, Relaxed) + sz;
-        let mut peak = PEAK_BYTES.load(Relaxed);
-        while cur > peak {
-            match PEAK_BYTES.compare_exchange_weak(peak, cur, Relaxed, Relaxed) {
-                Ok(_) => break,
-                Err(p) => peak = p,
-            }
-        }
-    }
-
-    unsafe impl GlobalAlloc for CountingAlloc {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let p = unsafe { System.alloc(layout) };
-            if !p.is_null() {
-                let sz = layout.size();
-                ALLOC_COUNT.fetch_add(1, Relaxed);
-                ALLOC_BYTES.fetch_add(sz as u64, Relaxed);
-                record_bucket(sz);
-                add_live(sz);
-            }
-            p
-        }
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            let sz = layout.size();
-            DEALLOC_COUNT.fetch_add(1, Relaxed);
-            DEALLOC_BYTES.fetch_add(sz as u64, Relaxed);
-            LIVE_BYTES.fetch_sub(sz, Relaxed);
-            unsafe { System.dealloc(ptr, layout) };
-        }
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            let p = unsafe { System.realloc(ptr, layout, new_size) };
-            if !p.is_null() {
-                let old_sz = layout.size();
-                REALLOC_COUNT.fetch_add(1, Relaxed);
-                if new_size >= old_sz {
-                    ALLOC_BYTES.fetch_add((new_size - old_sz) as u64, Relaxed);
-                    add_live(new_size - old_sz);
-                } else {
-                    DEALLOC_BYTES.fetch_add((old_sz - new_size) as u64, Relaxed);
-                    LIVE_BYTES.fetch_sub(old_sz - new_size, Relaxed);
-                }
-            }
-            p
-        }
-    }
-
-    #[global_allocator]
-    static GLOBAL: CountingAlloc = CountingAlloc;
-
-    pub fn print_stats() {
-        if std::env::var_os("RTCL_ALLOC_STATS").is_some() {
-            eprintln!(
-                "ALLOC_STATS allocs={} alloc_bytes={} deallocs={} dealloc_bytes={} reallocs={} peak_bytes={} buckets=[<=16:{},<=32:{},<=48:{},<=64:{},<=128:{},<=256:{},>256:{}]",
-                ALLOC_COUNT.load(Relaxed),
-                ALLOC_BYTES.load(Relaxed),
-                DEALLOC_COUNT.load(Relaxed),
-                DEALLOC_BYTES.load(Relaxed),
-                REALLOC_COUNT.load(Relaxed),
-                PEAK_BYTES.load(Relaxed),
-                BUCKET_16.load(Relaxed),
-                BUCKET_32.load(Relaxed),
-                BUCKET_48.load(Relaxed),
-                BUCKET_64.load(Relaxed),
-                BUCKET_128.load(Relaxed),
-                BUCKET_256.load(Relaxed),
-                BUCKET_BIG.load(Relaxed),
-            );
-        }
-    }
-}
+use alloc_probe as alloc_counter;
 
 /// 构建解释器：`net` feature 下注入 native 宿主服务（rtcl-native 的
 /// HostHttp 实现 + `__rtcl_http`/`__rtcl_http_cancel` 桥 + `http::*` 词表）。
@@ -259,7 +156,7 @@ fn main() {
     })();
 
     #[cfg(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc"))))]
-    alloc_counter::print_stats();
+    alloc_counter::print_stats_if_env("RTCL_ALLOC_STATS");
 
     match result {
         Ok(0) => {}

@@ -39,9 +39,6 @@
     "crates/rtcl-vm/src/interp/commands/chan_io.rs": {
       "PERF012": 6
     },
-    "crates/rtcl-vm/src/interp/commands/clock.rs": {
-      "PERF012": 15
-    },
     "crates/rtcl-vm/src/interp/commands/coro.rs": {
       "PERF004": 1
     },

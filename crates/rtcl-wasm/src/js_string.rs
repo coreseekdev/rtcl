@@ -17,6 +17,14 @@
 //! 池翻新（§6 的反向 Dual 形态保留在 `Value::to_host_str`，留给显式
 //! 复用场景）。
 
+// strict lint 豁免（模块级）：wasm 单线程 lazy-string 背衬——thread_local
+// RefCell 池 + Rc<JsString> 句柄为 wasm-bindgen 标准模式。
+#![expect(
+    clippy::disallowed_types,
+    reason = "wasm 单线程 lazy-string 背衬：RefCell 池 + Rc<JsString> 句柄为 wasm-bindgen 标准模式"
+)]
+
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -178,6 +186,10 @@ pub fn js_string_to_value(s: &JsString) -> Value {
 ///   含孤立代理则有损转码（U+FFFD 兜底）走原生值。
 /// - 非字符串值：保持既有 `String()` 兜底语义（结果同样是 JS 字符串，
 ///   同样过校验入池）。
+#[expect(
+    clippy::result_large_err,
+    reason = "rtcl_core::Error 是全解释器统一错误通道——wasm-bindgen 边界直传，不改签名"
+)]
 pub fn value_from_js(cmd_name: &str, v: JsValue) -> Result<Value, rtcl_core::Error> {
     if v.is_string() {
         // JsValue → JsString 不转码（同一 externref 重包）。

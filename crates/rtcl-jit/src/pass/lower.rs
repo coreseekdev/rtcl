@@ -51,7 +51,7 @@ pub fn run(l2: &L2, code: &ByteCode) -> Result<(L3, u32), Unsupported> {
         placed: vec![false; n],
         bregs: 0,
         loops: Vec::new(),
-        idom: idom.clone(),
+        idom,
         fcounters: 0,
     };
     // 可达集（从 0 出发沿 edges）。
@@ -425,6 +425,12 @@ fn foreach_counter_of(_ctx: &Ctx, info: u32) -> u32 {
 }
 
 thread_local! {
+    // strict lint 豁免：编译期一次性 foreach 计数器（每个 LoopEnter 站点
+    // 恰好 touch 一次，冷路径）；单线程编译器上下文无争用。
+    #[expect(
+        clippy::disallowed_types,
+        reason = "编译期一次性计数器：单线程 cold path，thread_local RefCell 为最小形态"
+    )]
     static FOREACH_COUNTERS: std::cell::RefCell<Vec<(u32, u32)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }

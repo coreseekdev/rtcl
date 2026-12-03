@@ -1,3 +1,11 @@
+// strict lint 豁免（模块级）：wasm 单线程 JS 互操作胶水——thread_local
+// RefCell 回调桶 + HashMap 实例索引为 wasm-bindgen 标准模式，热路径无锁。
+#![expect(
+    clippy::disallowed_types,
+    reason = "wasm 单线程 JS 互操作胶水：RefCell 回调桶 + HashMap 实例索引为 wasm-bindgen 标准模式"
+)]
+
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
@@ -35,6 +43,10 @@ pub fn next_interp_id() -> u64 {
 /// `dispatch_event`/`register_command` 等导出）会被 `rtcl_vm::interp::
 /// jit_call_in_flight` 哨兵以明确错误拒绝——重入检测集中在导出层，
 /// 此处不再重复拦截（JIT 于 wasm32 接线后如需收紧可在此补）。
+#[expect(
+    clippy::result_large_err,
+    reason = "rtcl_core::Error 是全解释器统一错误通道——wasm-bindgen 边界直传，不改签名"
+)]
 pub fn js_dispatch_cmd(_interp: &mut rtcl_core::Interp, args: &[Value]) -> rtcl_core::error::Result<Value> {
     if args.len() < 3 {
         return Err(rtcl_core::error::Error::wrong_args("_js_dispatch", 3, args.len()));

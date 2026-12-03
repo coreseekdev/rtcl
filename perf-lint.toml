@@ -10,13 +10,15 @@ strict = [
     "crates/rtcl-regexp-spencer",
     "crates/rtcl-unicode",
     "crates/rtcl-native",
+    # feat/wasm-jit：wasm/jit 面回到 strict（此前 relaxed 豁免）——
+    # JIT 运行时（stub 池/CostOracle/会话栈）与打包器同为热路径。
+    "crates/rtcl-jit",
+    "crates/rtcl-wasm",
 ]
 relaxed = [
     "crates/rtcl-cli",
     "crates/rtcl-expect",
     "crates/rtcl-data",
-    "crates/rtcl-wasm",
-    "crates/rtcl-jit",
     "crates/rtcl-tk-core",
     "crates/rtcl-tk-runtime",
     "crates/rtcl-tk-nsh",
@@ -38,13 +40,13 @@ strict_packages = [
     "rtcl-vm",
     "rtcl-core",
     "rtcl-native",
+    "rtcl-jit",
+    "rtcl-wasm",
 ]
 relaxed_packages = [
     "rtcl-cli",
     "rtcl-expect",
     "rtcl-data",
-    "rtcl-wasm",
-    "rtcl-jit",
 ]
 
 [rules]

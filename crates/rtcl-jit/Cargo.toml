@@ -11,6 +11,9 @@ rust-version.workspace = true
 [dependencies]
 rtcl-ir = { path = "../rtcl-ir" }
 wasm-encoder = "0.261"
+# strict lint（perf-lint）：std HashMap/HashSet（SipHash）→ FxHash 快散列。
+# 依赖 rustc-hash（无 std 特性需求，编译零负担）。
+rustc-hash = "2"
 # aot（towasm 产物线）：wasmparser 校验 + 契约清单；原 rtcl-towasm
 # crate 的 lib 折入 src/aot.rs，CLI = src/bin/towasm.rs。
 wasmparser = { version = "0.261", optional = true }

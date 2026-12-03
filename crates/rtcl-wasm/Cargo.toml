@@ -8,6 +8,8 @@ description = "WASM bindings for rtcl Tcl interpreter"
 [dependencies]
 rtcl-core = { path = "../rtcl-core", default-features = false, features = ["std"] }
 rtcl-parser = { path = "../rtcl-parser" }
+# strict lint（perf-lint）：fs 桥/js 回调索引的 std HashMap → FxHash。
+rustc-hash = "2"
 # default-features=false：rtcl-vm 默认 rtcl_std 含 env（$env 镜像在
 # Interp::new 里 std::env::vars()——wasm32-unknown-unknown 无 env 支持，
 # 构造即 panic）。显式子集去掉 env/exec/signal（无 OS 语义）；regexp

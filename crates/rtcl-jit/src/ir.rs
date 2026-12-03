@@ -238,6 +238,10 @@ pub struct BReg(pub u32);
 /// phase B 按标签栈解析后生效；`backedge` 由 lower 依据目标回边判定
 /// （`instrument` 只读该标记）。
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "AST 树形容器变体（Seq/Loop/If 持 Vec 与分支表）天然大于叶子；Box 化会给每节点热路径加间接与堆分配"
+)]
 pub enum L3 {
     Seq(Vec<L3>),
     /// `cond != 0` → then，否则 else；`j` = 汇合点 pc（自身的 br 标签）。

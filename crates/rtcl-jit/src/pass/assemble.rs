@@ -57,17 +57,17 @@ struct FastCtx {
     /// var（l2.vars 下标）→ slot（per-depth 参数区偏移 = slot*8）；
     /// 两段布局：[0,nparams) 参数段（wrapper 预填非 0），[nparams,)
     /// 局部段（wrapper 清零 = 未写）。
-    param_slot: std::collections::HashMap<u32, u32>,
+    param_slot: rustc_hash::FxHashMap<u32, u32>,
     nparams: u32,
     /// 槽数（= nvars，≤ MAX_SLOTS_PER_PROC——末槽保留给脏位掩码）。
     nslots: u32,
     /// slot → name handle（lazy-flush 逆查；param_slot 的反转）。
     slot_names: Vec<i32>,
     /// 字节码 locals 槽 → fast 槽（foreach 循环变量定向 resync 用）。
-    slot_of_local: std::collections::HashMap<u32, u32>,
+    slot_of_local: rustc_hash::FxHashMap<u32, u32>,
     /// foreach info → [(fast_slot, name_h)]（循环变量定向 resync 表；
     /// 无 fast 槽的循环变量不在表内——其读取走宿主路由）。
-    foreach_var_handles: std::collections::HashMap<u32, Vec<(u32, i32)>>,
+    foreach_var_handles: rustc_hash::FxHashMap<u32, Vec<(u32, i32)>>,
     /// var_idx → 名字句柄（调用后槽重同步）。
     var_names: Vec<i32>,
     /// resync 临时 i64 local 下标（fast_impl 的 i64 组末尾追加位）。
@@ -81,7 +81,7 @@ struct FastCtx {
     /// Cmp-BoolOfBool 融合表（Cmp dst reg -> 目标 BReg）：Cmp 结果仅被
     /// 紧随 BoolOfBool 消费（全单元 use-count==1）时，fast 臂 i32 比较
     /// 结果直写 b 寄存器、BoolOfBool 空转（循环条件省 ~7 指令/迭代）。
-    fused_cmp: std::collections::HashMap<u32, u32>,
+    fused_cmp: rustc_hash::FxHashMap<u32, u32>,
     /// 体含 CallSite 才需要调用后 resync（纯算术叶子无人可写本帧
     /// 槽——fib 内层叶路径免 per-var 宿主读，性能关键）。
     resync_on: bool,
@@ -89,6 +89,13 @@ struct FastCtx {
     res_reg: std::cell::Cell<Option<u32>>,
     /// 编译期 tier1 epoch（CallSite 槽缓存失效基准）。
     epoch: u64,
+    /// 自递归直连状态。Some 时，集合内的 CallSite 发射直接
+    /// `call <本单元 proc_main wrapper>`（取代 epoch/槽缓存
+    /// call_indirect + resolve_proc 序列）——被调方与调用方是**同一份
+    /// ByteCode**，常量池/名字柄/fail 表逐位一致，嵌套 wrapper 协议
+    /// （depth++、PARAMS 切片、fuel、flush）即递归机制本身。
+    /// `(wrap_fn_idx, slot_id, sites)`。
+    self_call: Option<(u32, i32, rustc_hash::FxHashSet<u32>)>,
 }
 
 impl Env<'_> {
@@ -222,15 +229,23 @@ pub(crate) fn emit_unit_bodies(
     cfg: &EmitConfig,
     fast_impl_idx: u32,
     cur_site_global: u32,
+    self_call_sites: &[u32],
+    self_slot: i32,
 ) -> EmittedUnit {
     let nv = l2.max_depth + 1;
     if crate::env_enabled("JIT_L3") {
-        eprintln!("=== L3 (sites={}) ===\n{}", code.sites.len(), l3);
+        crate::diag_line(&format!(
+            "=== L3 (sites={}) ===\n{}",
+            code.sites.len(),
+            l3
+        ));
     }
     let bregs = count_bregs(l3);
     let nf = count_foreach(l3);
     let foreach_base = nv + 3;
-    if crate::env_enabled("JIT_FT") { eprintln!("[gate] {:?}", fast_gate(l2,l3,code)); }
+    if crate::env_enabled("JIT_FT") {
+        crate::diag_line(&format!("[gate] {:?}", fast_gate(l2, l3, code)));
+    }
     let nparams = fast_gate(l2, l3, code);
     let nvars = l2.vars.len() as u32;
     let env = Env {
@@ -302,7 +317,7 @@ pub(crate) fn emit_unit_bodies(
     let mut fast_wrap: Option<Function> = None;
     if let Some(np) = nparams {
         // 参数 var 映射：l2.vars 中 const_idx ∈ [const_base, const_base+np)
-        let mut param_slot = std::collections::HashMap::new();
+        let mut param_slot = rustc_hash::FxHashMap::default();
         let consts_len2 = code.constants().len() as u32;
         let mut nvars2 = 0usize;
         for (vi, v) in l2.vars.iter().enumerate() {
@@ -341,7 +356,7 @@ pub(crate) fn emit_unit_bodies(
         };
         // 字节码 locals 槽 → fast 槽（foreach 循环变量定向 resync 用）。
         let slot_of_local = {
-            let mut sl = std::collections::HashMap::new();
+            let mut sl = rustc_hash::FxHashMap::default();
             for (vi, v) in l2.vars.iter().enumerate() {
                 if let Some(fs) = param_slot.get(&(vi as u32)) {
                     if let Some(ls) = v.const_idx.checked_sub(consts_len2) {
@@ -354,8 +369,8 @@ pub(crate) fn emit_unit_bodies(
         // foreach info → [(fast_slot, name_h)]（循环变量定向 resync 表；
         // 无 fast 槽的循环变量不在表内——其读取走宿主路由）。
         let foreach_var_handles = {
-            let mut fh: std::collections::HashMap<u32, Vec<(u32, i32)>> =
-                std::collections::HashMap::new();
+            let mut fh: rustc_hash::FxHashMap<u32, Vec<(u32, i32)>> =
+                rustc_hash::FxHashMap::default();
             for ii in 0..code.foreach_info_len() {
                 if let Some(fi) = code.foreach_info(ii) {
                     let mut list = Vec::new();
@@ -430,6 +445,18 @@ pub(crate) fn emit_unit_bodies(
                 },
                 res_reg: std::cell::Cell::new(None),
                 epoch: code.epoch,
+                self_call: if self_call_sites.is_empty() {
+                    None
+                } else {
+                    Some((
+                        // 本单元 proc_main wrapper 的函数段下标（fast_impl
+                        // 之后一位——run/impl/wrap 三连布局，两条装配路径
+                        // 均成立）。
+                        fast_impl_idx + 1,
+                        self_slot,
+                        self_call_sites.iter().copied().collect(),
+                    ))
+                },
             }),
             site_g: cur_site_global,
             mem_base: cfg.mem_base,
@@ -625,7 +652,7 @@ pub(crate) fn emit_unit_bodies(
 pub fn run(l3: &L3, l2: &L2, code: &ByteCode, cfg: &EmitConfig) -> (Vec<u8>, Option<crate::emit::FastMeta>) {
     let has_fast_probe = is_fast_eligible(l2, l3, code);
     let cur_site_global = if has_fast_probe { 7 } else { 3 };
-    let emitted = emit_unit_bodies(l3, l2, code, cfg, import::FAST_IMPL, cur_site_global);
+    let emitted = emit_unit_bodies(l3, l2, code, cfg, import::FAST_IMPL, cur_site_global, &[], 0);
     let has_fast = emitted.fast.is_some();
     let import_mem = has_fast || cfg.import_memory;
     let types = build_types();
@@ -711,7 +738,7 @@ fn fast_gate_inner(l2: &L2, l3: &L3, code: &ByteCode) -> Option<usize> {
         Some(np) => np,
         None => {
             if crate::env_enabled("JIT_FT") {
-                eprintln!("[gate] reject: params_aligned=None");
+                crate::diag_line("[gate] reject: params_aligned=None");
             }
             return None;
         }
@@ -726,7 +753,7 @@ fn fast_gate_inner(l2: &L2, l3: &L3, code: &ByteCode) -> Option<usize> {
             Some(s) => s as usize,
             None => {
                 if crate::env_enabled("JIT_FT") {
-                    eprintln!("[gate] reject: var const_idx below consts_len (非局部变量)");
+                    crate::diag_line("[gate] reject: var const_idx below consts_len (非局部变量)");
                 }
                 return None;
             }
@@ -735,7 +762,7 @@ fn fast_gate_inner(l2: &L2, l3: &L3, code: &ByteCode) -> Option<usize> {
     }
     if nvars > crate::abi::cache::MAX_SLOTS_PER_PROC {
         if crate::env_enabled("JIT_FT") {
-            eprintln!("[gate] reject: nvars={nvars} > cap");
+            crate::diag_line(&format!("[gate] reject: nvars={nvars} > cap"));
         }
         return None;
     }
@@ -781,7 +808,7 @@ fn fast_gate_inner(l2: &L2, l3: &L3, code: &ByteCode) -> Option<usize> {
     });
     if bad.is_some() {
         if crate::env_enabled("JIT_FT") {
-            eprintln!("[gate] reject: {}", bad.unwrap());
+            crate::diag_line(&format!("[gate] reject: {}", bad.unwrap()));
         }
         return None;
     }
@@ -795,7 +822,7 @@ fn fast_gate_inner(l2: &L2, l3: &L3, code: &ByteCode) -> Option<usize> {
     // 后反转，平价形状按用户指令保留 JIT 路径，不拒绝。
     if !crate::aggressive_tier() && callsite_in_loop(l3) {
         if crate::env_enabled("JIT_FT") {
-            eprintln!("[gate] reject: callsite-in-loop");
+            crate::diag_line("[gate] reject: callsite-in-loop");
         }
         return None;
     }
@@ -862,7 +889,7 @@ fn count_bregs(l3: &L3) -> u32 {
     max
 }
 
-fn walk(n: &L3, f: &mut impl FnMut(&L3)) {
+pub(crate) fn walk(n: &L3, f: &mut impl FnMut(&L3)) {
     f(n);
     match n {
         L3::Seq(items) => items.iter().for_each(|i| walk(i, f)),
@@ -921,9 +948,9 @@ fn reg_use_def(i: &Instr, r: u32, uses: &mut usize, defs: &mut usize) {
 
 /// Cmp-BoolOfBool 融合扫描：同层相邻、v==dst、全单元 defs==1 且
 /// uses==1（唯一读者就是紧随的转换）。
-fn scan_fused_cmps(l3: &L3) -> std::collections::HashMap<u32, u32> {
-    let mut out = std::collections::HashMap::new();
-    fn go(n: &L3, root: &L3, out: &mut std::collections::HashMap<u32, u32>) {
+fn scan_fused_cmps(l3: &L3) -> rustc_hash::FxHashMap<u32, u32> {
+    let mut out = rustc_hash::FxHashMap::default();
+    fn go(n: &L3, root: &L3, out: &mut rustc_hash::FxHashMap<u32, u32>) {
         match n {
             L3::Seq(items) => {
                 for w in items.windows(2) {
@@ -1364,12 +1391,12 @@ fn emit_resync_slots(e: &Env, f: &mut Function) {
     if crate::env_enabled("JIT_FT") {
         for (vi, v) in e.l2.vars.iter().enumerate() {
             let slot = fc.param_slot.get(&(vi as u32)).copied();
-            eprintln!(
+            crate::diag_line(&format!(
                 "[resync-map] vi={vi} slot={:?} name_h={} const_idx={}",
                 slot,
                 fc.var_names.get(vi).copied().unwrap_or(-1),
                 v.const_idx
-            );
+            ));
         }
     }
     for (vi, _) in e.l2.vars.iter().enumerate() {
@@ -1780,6 +1807,26 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                         memory_index: 0,
                     }));
                 }
+                // ── 自递归直连：site ∈ self_call 集合 → 直接
+                // `call <本单元 proc_main wrapper>`，跳过槽缓存/
+                // call_indirect/resolve_proc 全链。安全性三支柱：
+                // (a) 被调方 = 同一 ByteCode，常量池/名字柄/fail 表逐位
+                //     一致——嵌套 wrapper 的 sync_var/flush/slot_names 在
+                //     调用方会话语境下解析正确；
+                // (b) 嵌套 wrapper 协议即递归机制（fast_depth++、PARAMS
+                //     per-depth 切片、fuel 自减、出口 flush）；
+                // (c) 深度闸：direct 调用不过 interp 递归计数，wasm 栈
+                //     会被无限自递归打穿（trap = 实例报废）——fast_depth
+                //     ≥ 上限时回落 $fallback（resolve_proc → 宿主分派 →
+                //     interp 递归限制给出规范 Tcl 错误）。
+                // 跨成员直连暂不开放：经典体名柄按各自常量池编码，会话
+                // 单栈无法按 cur_proc 路由（native 侧 per-proc Host 等
+                // 价物缺失）——维持 call_argv 宿主重入路径。
+                const DIRECT_DEPTH_LIMIT: i32 = 150;
+                let self_direct = fc
+                    .self_call
+                    .as_ref()
+                    .is_some_and(|(_, _, sites)| sites.contains(site));
                 f.instruction(&Instruction::Block(BlockType::Empty)); // $done
                 f.instruction(&Instruction::Block(BlockType::Empty)); // $fallback
                 // epoch 失配（宿主 impure 路由会刷新共享 epoch）→ 回落。
@@ -1787,23 +1834,40 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 f.instruction(&Instruction::I64Const(fc.epoch as i64));
                 f.instruction(&Instruction::I64Ne);
                 f.instruction(&Instruction::BrIf(0));
-                // 槽缓存读：mem[site_cache_base + site*4]
-                f.instruction(&Instruction::GlobalGet(4));
-                f.instruction(&Instruction::I32Const((*site as i32) * 4));
-                f.instruction(&Instruction::I32Add);
-                f.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
-                f.instruction(&Instruction::LocalTee(e.kind));
-                f.instruction(&Instruction::I32Const(-1));
-                f.instruction(&Instruction::I32Eq);
-                f.instruction(&Instruction::BrIf(0));
-                // call_indirect (slot, argc, SCRATCH, 表idx=slot)——
-                // 表下标是**第 4 个**栈操作数（独立实验踩坑：漏压则
-                // "expected i32 but nothing on stack"）。
-                f.instruction(&Instruction::LocalGet(e.kind));
-                f.instruction(&Instruction::I32Const(*argc as i32));
-                f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
-                f.instruction(&Instruction::LocalGet(e.kind));
-                f.instruction(&Instruction::CallIndirect { type_index: ty::PROC_MAIN as u32, table_index: 0 });
+                if self_direct {
+                    let (wrap_idx, slot_id, _) =
+                        fc.self_call.as_ref().expect("self_call checked above");
+                    // 深度闸（见上）：超限回落宿主分派。
+                    f.instruction(&Instruction::GlobalGet(5));
+                    f.instruction(&Instruction::I32Const(DIRECT_DEPTH_LIMIT));
+                    f.instruction(&Instruction::I32GeS);
+                    f.instruction(&Instruction::BrIf(0));
+                    // (slot, argc, SCRATCH) → call wrapper → [val, rc]
+                    f.instruction(&Instruction::I32Const(*slot_id));
+                    f.instruction(&Instruction::I32Const(*argc as i32));
+                    f.instruction(&Instruction::I32Const(
+                        (e.mem_base + cache::SCRATCH) as i32,
+                    ));
+                    f.instruction(&Instruction::Call(*wrap_idx));
+                } else {
+                    // 槽缓存读：mem[site_cache_base + site*4]
+                    f.instruction(&Instruction::GlobalGet(4));
+                    f.instruction(&Instruction::I32Const((*site as i32) * 4));
+                    f.instruction(&Instruction::I32Add);
+                    f.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
+                    f.instruction(&Instruction::LocalTee(e.kind));
+                    f.instruction(&Instruction::I32Const(-1));
+                    f.instruction(&Instruction::I32Eq);
+                    f.instruction(&Instruction::BrIf(0));
+                    // call_indirect (slot, argc, SCRATCH, 表idx=slot)——
+                    // 表下标是**第 4 个**栈操作数（独立实验踩坑：漏压则
+                    // "expected i32 but nothing on stack"）。
+                    f.instruction(&Instruction::LocalGet(e.kind));
+                    f.instruction(&Instruction::I32Const(*argc as i32));
+                    f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
+                    f.instruction(&Instruction::LocalGet(e.kind));
+                    f.instruction(&Instruction::CallIndirect { type_index: ty::PROC_MAIN as u32, table_index: 0 });
+                }
                 // [i64 val, i32 rc] → kind=rc，dst=val
                 f.instruction(&Instruction::LocalSet(e.kind));
                 f.instruction(&Instruction::LocalSet(dst.0));

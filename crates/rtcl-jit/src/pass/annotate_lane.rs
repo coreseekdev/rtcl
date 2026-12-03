@@ -5,7 +5,7 @@
 use crate::ir::{L1, L1Op, Lane};
 use rtcl_ir::bytecode::ByteCode;
 use rtcl_ir::opcode::OpCode;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 /// 二元/一元运算是否作用于 lane 假设（数值/逻辑域）。
 fn lane_tracked(op: &OpCode) -> bool {
@@ -42,7 +42,7 @@ pub fn run(code: &ByteCode) -> L1 {
     let n = code.ops().len();
     let mut depth_at = vec![0u32; n + 1];
     let mut stack: Vec<Lane> = Vec::new();
-    let mut join_lane: HashMap<u32, Lane> = HashMap::new();
+    let mut join_lane: FxHashMap<u32, Lane> = FxHashMap::default();
 
     let mut ops = Vec::with_capacity(n);
     for (pc, op) in code.ops().iter().enumerate() {

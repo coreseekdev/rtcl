@@ -43,7 +43,33 @@ pub(crate) fn env_enabled(name: &str) -> bool {
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        std::env::var_os(name).is_some()
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "宿主边界开关：进程生命周期内 OnceLock 只读一次，非热路径"
+        )]
+        let v = std::env::var_os(name);
+        v.is_some()
+    }
+}
+
+
+/// 环境门控的开发者诊断输出统一出口（JIT_L3 / JIT_FT / RTCL_JIT_PASS_TIMING
+/// 等——全部 read-once 缓存、绝不进每 op 路径）。集中一处挂 strict clippy
+/// 豁免（eprintln 全局 stderr 锁按规约只在宿主边界出现）。
+pub(crate) fn diag_line(msg: &str) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        #[expect(
+            clippy::disallowed_macros,
+            reason = "env 门控开发者诊断：read-once 开关 + 冷路径，非热路径输出"
+        )]
+        {
+            eprintln!("{msg}");
+        }
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = msg;
     }
 }
 
@@ -68,7 +94,12 @@ pub(crate) fn env_value(name: &str) -> Option<String> {
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        std::env::var(name).ok()
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "宿主边界开关：进程生命周期内 OnceLock 只读一次，非热路径"
+        )]
+        let v = std::env::var(name);
+        v.ok()
     }
 }
 

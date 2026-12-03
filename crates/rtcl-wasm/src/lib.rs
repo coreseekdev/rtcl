@@ -61,6 +61,12 @@ pub fn rtcl_abi_version() -> u32 {
 }
 
 #[cfg(not(target_os = "wasi"))]
+// strict lint 豁免：wasm-bindgen 宏展开的实例簿记含 Rc——单线程 JS
+// 互操作的标准模式，归因到本 item。
+#[expect(
+    clippy::disallowed_types,
+    reason = "wasm-bindgen 宏展开簿记含 Rc：单线程 JS 互操作标准模式"
+)]
 #[wasm_bindgen]
 pub struct RtclHandle {
     interp: rtcl_core::Interp,
@@ -68,6 +74,11 @@ pub struct RtclHandle {
 }
 
 #[cfg(not(target_os = "wasi"))]
+// 同上：BindgenedStruct 展开的实例簿记 Rc——单线程 JS 互操作标准模式。
+#[expect(
+    clippy::disallowed_types,
+    reason = "wasm-bindgen 宏展开簿记含 Rc：单线程 JS 互操作标准模式"
+)]
 #[wasm_bindgen]
 impl RtclHandle {
     #[wasm_bindgen(constructor)]
@@ -165,6 +176,10 @@ impl RtclHandle {
     /// `::<name>::<export>` commands that dispatch to those functions —
     /// `unload <name>` removes them.  Function results convert to Tcl
     /// values via JS String(); arguments arrive as strings.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "JS ABI 面：wasm-bindgen 生成签名即 JS 契约，owned Object 为必要形态"
+    )]
     pub fn register_module(&mut self, name: &str, exports: js_sys::Object) -> Result<(), JsValue> {
         if rtcl_vm::interp::jit_call_in_flight() {
             return Err(JsValue::from_str(

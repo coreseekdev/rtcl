@@ -126,7 +126,7 @@ pub(crate) fn lower_to_l3(code: &ByteCode, cfg: &EmitConfig) -> Result<(L2, L3),
         ($name:expr) => {
             if let (true, Some(t)) = (timing, t0.take()) {
                 t0 = Some(std::time::Instant::now());
-                eprintln!("[pass] {}: {:?}", $name, t.elapsed());
+                crate::diag_line(&format!("[pass] {}: {:?}", $name, t.elapsed()));
             }
         };
     }

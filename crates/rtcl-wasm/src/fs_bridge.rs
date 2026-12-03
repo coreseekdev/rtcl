@@ -34,8 +34,14 @@
 //!   tell() -> number         eof() -> bool      close()
 //! ```
 
+// strict lint 豁免（模块级）：wasm 单线程 JS 互操作胶水——thread_local
+// RefCell 持 js_sys::Object 句柄表是 wasm-bindgen 标准模式；热路径无锁。
+#![expect(
+    clippy::disallowed_types,
+    reason = "wasm 单线程 JS 互操作胶水：RefCell<HashMap> 句柄表为 wasm-bindgen 标准模式，热路径无锁"
+)]
+
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -46,8 +52,10 @@ use rtcl_vm::channel::Channel;
 use rtcl_vm::host::HostFs;
 
 thread_local! {
-    static FS_OBJECTS: RefCell<HashMap<u64, js_sys::Object>> = RefCell::new(HashMap::new());
-    static FILE_OBJECTS: RefCell<HashMap<u64, js_sys::Object>> = RefCell::new(HashMap::new());
+    static FS_OBJECTS: RefCell<rustc_hash::FxHashMap<u64, js_sys::Object>> =
+        RefCell::new(rustc_hash::FxHashMap::default());
+    static FILE_OBJECTS: RefCell<rustc_hash::FxHashMap<u64, js_sys::Object>> =
+        RefCell::new(rustc_hash::FxHashMap::default());
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 }
 
@@ -64,8 +72,8 @@ fn call_unit(obj: &js_sys::Object, method: &str, args: &[&JsValue]) -> io::Resul
         .map_err(|e| js_err(&e))?
         .dyn_into::<js_sys::Function>()
         .map_err(|_| io::Error::new(io::ErrorKind::Other, format!("fs.{} is not a function", method)))?;
-    let argv: Vec<JsValue> = args.iter().map(|a| (*a).clone()).collect();
-    f.apply(&JsValue::NULL, &js_sys::Array::from(&js_sys::Array::from_iter(argv.into_iter())))
+    let argv = js_sys::Array::from_iter(args.iter().map(|a| (*a).clone()));
+    f.apply(&JsValue::NULL, &js_sys::Array::from(&argv))
         .map_err(|e| js_err(&e))?;
     Ok(())
 }
@@ -75,8 +83,8 @@ fn call_ret(obj: &js_sys::Object, method: &str, args: &[&JsValue]) -> io::Result
         .map_err(|e| js_err(&e))?
         .dyn_into::<js_sys::Function>()
         .map_err(|_| io::Error::new(io::ErrorKind::Other, format!("fs.{} is not a function", method)))?;
-    let argv: Vec<JsValue> = args.iter().map(|a| (*a).clone()).collect();
-    f.apply(&JsValue::NULL, &js_sys::Array::from(&js_sys::Array::from_iter(argv.into_iter())))
+    let argv = js_sys::Array::from_iter(args.iter().map(|a| (*a).clone()));
+    f.apply(&JsValue::NULL, &js_sys::Array::from(&argv))
         .map_err(|e| js_err(&e))
 }
 

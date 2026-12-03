@@ -4578,6 +4578,7 @@ dependencies = [
  "rtcl-ir",
  "rtcl-parser",
  "rtcl-vm",
+ "rustc-hash 2.1.3",
  "wasm-bindgen",
  "wasm-encoder 0.261.0",
  "wasmi",
@@ -4700,6 +4701,7 @@ dependencies = [
  "rtcl-jit",
  "rtcl-parser",
  "rtcl-vm",
+ "rustc-hash 2.1.3",
  "wasm-bindgen",
 ]
 

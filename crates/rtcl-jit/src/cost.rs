@@ -450,8 +450,8 @@ pub struct CostOracle {
 }
 
 impl CostOracle {
-    pub const fn new(weights: CostWeights) -> Self {
-        Self { weights }
+    pub const fn new(weights: &CostWeights) -> Self {
+        Self { weights: *weights }
     }
 
     /// One-time compile + instantiate + first-call warm-up cost for `wasm_bytes`.

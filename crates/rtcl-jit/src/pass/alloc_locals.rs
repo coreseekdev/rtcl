@@ -10,7 +10,7 @@ use crate::ir::{Backedge, BodyKind, FailInfo, FailKind, L1, L2, VarSlot};
 use crate::pass::{classify, stack_effect, Flow};
 use rtcl_ir::bytecode::ByteCode;
 use rtcl_ir::opcode::OpCode;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 /// 常量句柄基址：0=UNSET 永不分配，1=错误哨兵保留，2=空值，
 /// 常量池 i → `CONST_BASE + i`（emit 与 exec 两侧同一公式）。
@@ -157,7 +157,7 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
     let mut loops: Vec<(u32, u32, usize, u32)> = Vec::new(); // (cont, brk, bodies_len, owner)
     let mut foreaches: Vec<(u32, bool)> = Vec::new(); // (info_idx, lmap)
     let mut vars: Vec<VarSlot> = Vec::new();
-    let mut var_of_const: HashMap<u32, u32> = HashMap::new();
+    let mut var_of_const: rustc_hash::FxHashMap<u32, u32> = FxHashMap::default();
     let mut fails: Vec<FailInfo> = Vec::new();
     let mut fail_of: Vec<Option<u32>> = Vec::with_capacity(n);
     let mut used_consts: Vec<u32> = Vec::new();
@@ -254,7 +254,7 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
         // 变量槽与常量引用。
         let intern_var = |idx: u32,
                               vars: &mut Vec<VarSlot>,
-                              var_of_const: &mut HashMap<u32, u32>|
+                              var_of_const: &mut rustc_hash::FxHashMap<u32, u32>|
          -> Result<(), Unsupported> {
             if var_of_const.contains_key(&idx) {
                 return Ok(());
@@ -276,7 +276,7 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
                 return Err(Unsupported(format!("> {} distinct vars", abi::cache::MAX_VARS)));
             }
             let cache = vars.len() as u32;
-            vars.push(VarSlot { const_idx: idx, name: name.to_string(), cache });
+            vars.push(VarSlot { const_idx: idx, name, cache });
             var_of_const.insert(idx, cache);
             Ok(())
         };

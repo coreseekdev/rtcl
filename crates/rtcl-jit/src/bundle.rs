@@ -23,6 +23,7 @@ use crate::ir::{L2, L3};
 use crate::pass::{self, assemble, EmitConfig};
 use rtcl_ir::bytecode::ByteCode;
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use wasm_encoder::{
     BlockType, CodeSection, CustomSection, ExportKind, ExportSection, Function, FunctionSection,
     GlobalSection, GlobalType, Instruction, MemorySection, MemoryType, Module, ValType,
@@ -253,7 +254,17 @@ pub fn compile_bundle(
         let run_idx = next_func_idx;
         next_func_idx += 1;
         let fast_impl_idx = next_func_idx;
-        let emitted = assemble::emit_unit_bodies(&l3, &l2, &unfused, cfg, fast_impl_idx, cur_site_global);
+        // 顶层单元无注册名语境（App 顶层 / script），无自递归直连站点。
+        let emitted = assemble::emit_unit_bodies(
+            &l3,
+            &l2,
+            &unfused,
+            cfg,
+            fast_impl_idx,
+            cur_site_global,
+            &[],
+            0,
+        );
         funcs.function(ty::RUN);
         code_section.function(&emitted.run_body);
         exports.export("run", ExportKind::Func, run_idx);
@@ -273,7 +284,7 @@ pub fn compile_bundle(
     let mut run_indices: Vec<u32> = Vec::with_capacity(lowered_members.len());
     let mut fast_indices: Vec<Option<u32>> = Vec::with_capacity(lowered_members.len());
     let mut entries: Vec<CompiledEntry> = Vec::with_capacity(lowered_members.len());
-    let mut used_export_names = std::collections::HashSet::new();
+    let mut used_export_names = rustc_hash::FxHashSet::default();
     used_export_names.insert("run".to_string());
     used_export_names.insert("proc_main".to_string());
     used_export_names.insert("module_entry".to_string());
@@ -281,13 +292,62 @@ pub fn compile_bundle(
     used_export_names.insert("rtcl_abi_version".to_string());
     used_export_names.insert("rtcl_jit_warm".to_string());
 
+    // 索引预分配 + 自递归直连站点检测：直连 `call <wrapper>` 需要在发射
+    // 调用方 fast 体**之前**知道被调方 wrapper 的函数段下标——先按确定性
+    // 顺序分配全部索引，并扫出每个成员的「站点首词 == 自身裸名」的
+    // DynCall 站点（自递归；与运行期 dispatch 按名解析同判据），再逐成员
+    // 发射。fast-eligible 成员才启用（fast 体槽读为 PARAMS 直取，纯参
+    // 读形状下宿主名字柄解析不被触发）。
+    let mut layout: Vec<(u32, u32, u32, Vec<u32>)> = Vec::with_capacity(lowered_members.len());
+    {
+        let mut next = next_func_idx;
+        for (m_name, unfused, _l2, l3, fast_ok) in &lowered_members {
+            let run_idx = next;
+            next += 1;
+            let impl_idx = next;
+            let mut wrap_idx = 0u32;
+            if *fast_ok {
+                next += 2;
+                wrap_idx = impl_idx + 1;
+            }
+            let bare = m_name.trim_start_matches("::");
+            let self_sites: Vec<u32> = if *fast_ok {
+                let mut sites = Vec::new();
+                assemble::walk(l3, &mut |n| {
+                    if let crate::ir::L3::Instr(crate::ir::Instr::CallSite { site, .. }) = n {
+                        let t = unfused
+                            .sites
+                            .get(*site as usize)
+                            .map(|sp| sp.text.slice(&unfused.source))
+                            .unwrap_or("");
+                        let first = t.trim_start().split_whitespace().next().unwrap_or("");
+                        if first.trim_start_matches("::") == bare {
+                            sites.push(*site);
+                        }
+                    }
+                });
+                sites
+            } else {
+                Vec::new()
+            };
+            layout.push((run_idx, impl_idx, wrap_idx, self_sites));
+        }
+        next_func_idx = next;
+    }
+
     for (idx, (m_name, unfused, l2, l3, _fast_ok)) in lowered_members.into_iter().enumerate() {
         let id = idx as u32;
-        let run_idx = next_func_idx;
-        next_func_idx += 1;
-        let fast_impl_idx = next_func_idx;
-        let emitted =
-            assemble::emit_unit_bodies(&l3, &l2, &unfused, cfg, fast_impl_idx, cur_site_global);
+        let (run_idx, fast_impl_idx, wrap_idx, self_sites) = layout[idx].clone();
+        let emitted = assemble::emit_unit_bodies(
+            &l3,
+            &l2,
+            &unfused,
+            cfg,
+            fast_impl_idx,
+            cur_site_global,
+            &self_sites,
+            id as i32,
+        );
 
         funcs.function(ty::RUN);
         code_section.function(&emitted.run_body);
@@ -311,12 +371,13 @@ pub fn compile_bundle(
         }
 
         let (export_fast, fast_meta) = if let Some((fb, fw, meta)) = emitted.fast {
-            let wrap_idx = next_func_idx + 1;
+            // wrap/impl/run 三连下标来自 layout 预分配（next_func_idx 已含
+            // 全部成员位——循环内不得再递增，否则导出下标越界）。
+            debug_assert_eq!(wrap_idx, fast_impl_idx + 1);
             funcs.function(ty::PROC_IMPL);
             funcs.function(ty::PROC_MAIN);
             code_section.function(&fb);
             code_section.function(&fw);
-            next_func_idx += 2;
 
             let fexp = format!("proc_fast_{id}");
             exports.export(&fexp, ExportKind::Func, wrap_idx);
@@ -569,9 +630,7 @@ fn build_manifest_text(
     out.push_str("name=");
     out.push_str(name);
     out.push('\n');
-    out.push_str("abi=");
-    out.push_str(&format!("0x{:08x}", abi::ABI_VERSION));
-    out.push('\n');
+    let _ = writeln!(out, "abi=0x{:08x}", abi::ABI_VERSION);
     out.push_str("has_run=");
     out.push_str(if has_top_run { "1" } else { "0" });
     out.push('\n');
@@ -585,8 +644,9 @@ fn build_manifest_text(
         };
         let nparams = e.fast.map(|m| m.nparams).unwrap_or(e.features.nparams as usize);
         let fexp = e.export_fast.as_deref().unwrap_or("-");
-        out.push_str(&format!(
-            "entry id={} name={} run={} fast={} nparams={} c_interp={} c_wasm={} tier={}\n",
+        let _ = writeln!(
+            out,
+            "entry id={} name={} run={} fast={} nparams={} c_interp={} c_wasm={} tier={}",
             e.id,
             e.name,
             e.export_run,
@@ -595,10 +655,10 @@ fn build_manifest_text(
             e.cost.interp_cost,
             e.cost.wasm_cost,
             tier,
-        ));
+        );
     }
     for s in skipped {
-        out.push_str(&format!("skipped name={} reason={}\n", s.name, s.reason));
+        let _ = writeln!(out, "skipped name={} reason={}", s.name, s.reason);
     }
     out
 }

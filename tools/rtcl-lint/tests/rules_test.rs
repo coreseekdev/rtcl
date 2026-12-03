@@ -19,8 +19,15 @@ fn catches_perf001_rc_str_and_arc_string() {
             d: Arc<String>,
         }
     "#;
-    let rules = rules_of(src, Tier::Strict);
-    assert_eq!(rules.iter().filter(|r| r.as_str() == "PERF001").count(), 4);
+    let diags = lint_source("fixture.rs", src, Tier::Strict, false).expect("fixture should parse");
+    assert_eq!(diags.iter().filter(|d| d.rule == "PERF001").count(), 4);
+    assert!(
+        diags
+            .iter()
+            .filter(|d| d.rule == "PERF001")
+            .all(|d| d.help.contains("rtcl_perf_guard::StringArena")),
+        "PERF001 help must explicitly recommend rtcl_perf_guard::StringArena"
+    );
 }
 
 #[test]

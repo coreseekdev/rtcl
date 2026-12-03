@@ -138,6 +138,7 @@ EOF
 
     local expected=(
         "alloc::rc::Rc"
+        "rtcl_perf_guard::StringArena"
         "core::cell::RefCell"
         "std::collections::HashMap"
         "std::collections::LinkedList"
@@ -155,7 +156,7 @@ EOF
             exit 1
         fi
     done
-    echo "[PASS] L1 Clippy negative fixture rejected all 10 anti-pattern classes"
+    echo "[PASS] L1 Clippy negative fixture rejected all 10 anti-pattern classes (with StringArena replacement hint)"
 }
 
 if [[ $SELF_TEST -eq 1 ]]; then

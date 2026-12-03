@@ -266,9 +266,9 @@ impl<'a> PerfVisitor<'a> {
                 "PERF009",
                 format!("function signature passes reference to heap container `&{ident}`"),
                 match ident.as_str() {
-                    "String" => "take `&str` instead of `&String`",
+                    "String" => "take `&str` (or 4-byte `rtcl_perf_guard::SymId` backed by `rtcl_perf_guard::StringArena`) instead of `&String`",
                     "Vec" => "take `&[T]` instead of `&Vec<T>`",
-                    _ => "take `&T` / `&str` / `&[T]` instead of `&Rc<T>` / `&Arc<T>` / `&Box<T>`",
+                    _ => "take `&T` / `&str` / `&[T]` (or `rtcl_perf_guard::SymId` from `rtcl_perf_guard::StringArena` for strings) instead of `&Rc<T>` / `&Arc<T>` / `&Box<T>`",
                 },
             );
         }
@@ -324,8 +324,8 @@ impl<'a> PerfVisitor<'a> {
                         self.emit(
                             line,
                             "PERF001",
-                            format!("`{outer}<{inner_name}>` wastes 16B fat-ptr + per-string heap alloc + refcount traffic"),
-                            "store identifiers in `rtcl_perf_guard::StringArena` and pass 4-byte `SymId` (or `&str`)",
+                            format!("`{outer}<{inner_name}>` is never recommended: wastes 16B fat-ptr + per-string heap alloc + refcount traffic"),
+                            "recommended: use `rtcl_perf_guard::StringArena` + 4-byte `rtcl_perf_guard::SymId` (single contiguous buffer, O(1) u32 eq, freed on Drop), or borrow `&str`",
                         );
                     }
                     "Vec" | "Box" => {
@@ -341,7 +341,7 @@ impl<'a> PerfVisitor<'a> {
                             line,
                             "PERF003",
                             format!("`{outer}<{inner_name}<...>>` adds runtime borrow/lock overhead and heap indirection in strict VM/host code"),
-                            "keep ownership in the parent struct or use `PoolArena<T>` + 4-byte `Handle<T>`",
+                            "keep ownership in the parent struct or use `rtcl_perf_guard::PoolArena<T>` + 4-byte `Handle<T>`",
                         );
                     }
                     _ => {}
@@ -353,11 +353,16 @@ impl<'a> PerfVisitor<'a> {
         if outer == "Box" {
             if let Some(inner_name) = first_type_ident(type_args[0]) {
                 if inner_name == "Vec" || inner_name == "String" {
+                    let hint = if inner_name == "String" {
+                        "recommended: use `rtcl_perf_guard::StringArena` + 4-byte `SymId`, or `String` / `&str` directly"
+                    } else {
+                        "use `Vec<T>` / `Box<[T]>` directly"
+                    };
                     self.emit(
                         line,
                         "PERF002",
                         format!("`Box<{inner_name}>` creates needless double heap indirection"),
-                        "use `Vec<T>` / `Box<[T]>` / `String` / `Box<str>` directly",
+                        hint,
                     );
                 }
             }
@@ -411,7 +416,7 @@ impl<'a> PerfVisitor<'a> {
                         line,
                         "PERF006",
                         format!("`{outer}<String, _>` allocates a heap String per key and hashes bytes on lookup"),
-                        "intern keys in `StringArena` and key the map by 4-byte `SymId` (or `u32`)",
+                        "recommended: intern keys in `rtcl_perf_guard::StringArena` and key the map by 4-byte `rtcl_perf_guard::SymId`",
                     );
                 }
             }
@@ -424,7 +429,7 @@ impl<'a> PerfVisitor<'a> {
                             line,
                             "PERF004",
                             format!("`{outer}<_, {val_ident}<V>>` scatters map values across per-entry heap allocations"),
-                            "store values in `PoolArena<V>` and map keys to 4-byte `Handle<V>` (or inline `V`)",
+                            "store values in `rtcl_perf_guard::PoolArena<V>` and map keys to 4-byte `Handle<V>` (or inline `V`)",
                         );
                     }
                 }
@@ -439,7 +444,7 @@ impl<'a> PerfVisitor<'a> {
                         line,
                         "PERF006",
                         format!("`{outer}<String>` allocates a heap String per entry"),
-                        "intern names in `StringArena` and store 4-byte `SymId` (`FxHashSet<SymId>`)",
+                        "recommended: intern names in `rtcl_perf_guard::StringArena` and store 4-byte `rtcl_perf_guard::SymId` (`FxHashSet<SymId>`)",
                     );
                 }
             }
@@ -577,7 +582,7 @@ impl<'ast, 'a> Visit<'ast> for PerfVisitor<'a> {
                         line,
                         "PERF008",
                         format!("`{ty_name}::{fn_name}` permanently leaks memory across Interp/WASM lifetimes"),
-                        "own allocations in an `Interp`-scoped `StringArena` / `PoolArena` that frees on `Drop`",
+                        "recommended: store strings in `rtcl_perf_guard::StringArena` (4-byte `SymId`) or objects in `rtcl_perf_guard::PoolArena` — freed on `Drop`",
                     );
                 }
 
@@ -607,7 +612,7 @@ impl<'ast, 'a> Visit<'ast> for PerfVisitor<'a> {
                 node.method.span().start().line,
                 "PERF008",
                 "`.leak()` permanently leaks heap memory across Interp/WASM lifetimes",
-                "store owned data in `StringArena` / `DenseArena` / `PoolArena` that frees on `Drop`",
+                "recommended: store strings in `rtcl_perf_guard::StringArena` (4-byte `SymId`) or objects in `rtcl_perf_guard::{DenseArena, PoolArena}` — freed on `Drop`",
             );
         }
         visit::visit_expr_method_call(self, node);

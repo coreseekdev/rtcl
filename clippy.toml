@@ -15,21 +15,21 @@ array-size-threshold = 16384
 # Any legitimate shared read-only big object (e.g. Rc<ByteCode>, Rc<BigInt>)
 # must be justified explicitly with #[expect(clippy::disallowed_types, reason = "...")].
 disallowed-types = [
-    { path = "alloc::rc::Rc", reason = "Banned in strict crates (especially Rc<str>/Rc<Vec>/Rc<RefCell>). Use Arena + u32 Handle (rtcl_perf_guard::StringArena / PoolArena), or justify large read-only sharing via #[expect(clippy::disallowed_types, reason = \"...\")]." },
-    { path = "alloc::rc::Weak", reason = "Avoid Rc/Weak reference graphs; use Arena + u32 handles." },
-    { path = "alloc::sync::Arc", reason = "Avoid atomic refcounting overhead in single-threaded VM/host paths; justify cross-thread sharing via #[expect]." },
-    { path = "alloc::sync::Weak", reason = "Avoid Arc/Weak graphs; use explicit ownership or handles." },
-    { path = "core::cell::RefCell", reason = "Runtime borrow checking adds branches and hides ownership flaws. Split borrows or use Arena handles; justify exceptions via #[expect]." },
-    { path = "std::collections::HashMap", reason = "Default SipHash 1-3 is 4-84% slower on short keys. Use FxHashMap / hashbrown with a fast hasher." },
-    { path = "std::collections::HashSet", reason = "Default SipHash 1-3 is 4-84% slower on short keys. Use FxHashSet / hashbrown with a fast hasher." },
-    { path = "std::collections::LinkedList", reason = "Pointer-chasing per node destroys cache locality. Use Vec, VecDeque, SmallVec, or Arena." },
+    { path = "alloc::rc::Rc", reason = "Never use Rc<str>/Rc<String>/Rc<Vec>/Rc<RefCell>. Recommended for strings/identifiers: rtcl_perf_guard::StringArena + 4-byte SymId (or &str); for bulk objects use rtcl_perf_guard::PoolArena/DenseArena + Handle<T>; justify large read-only sharing via #[expect(clippy::disallowed_types, reason = \"...\")].", replacement = "rtcl_perf_guard::StringArena" },
+    { path = "alloc::rc::Weak", reason = "Avoid Rc/Weak reference graphs; use rtcl_perf_guard::StringArena / PoolArena + 4-byte handles.", replacement = "rtcl_perf_guard::Handle" },
+    { path = "alloc::sync::Arc", reason = "Avoid atomic refcounting overhead in single-threaded VM/host paths. For shared strings use rtcl_perf_guard::StringArena + SymId; justify cross-thread sharing via #[expect].", replacement = "rtcl_perf_guard::StringArena" },
+    { path = "alloc::sync::Weak", reason = "Avoid Arc/Weak graphs; use explicit ownership or rtcl_perf_guard::Handle." },
+    { path = "core::cell::RefCell", reason = "Runtime borrow checking adds branches and hides ownership flaws. Split borrows or use rtcl_perf_guard::PoolArena/StringArena handles; justify exceptions via #[expect]." },
+    { path = "std::collections::HashMap", reason = "Default SipHash 1-3 is 4-84% slower on short keys. Use FxHashMap / hashbrown with a fast hasher (and rtcl_perf_guard::SymId keys for strings)." },
+    { path = "std::collections::HashSet", reason = "Default SipHash 1-3 is 4-84% slower on short keys. Use FxHashSet / hashbrown with a fast hasher (and rtcl_perf_guard::SymId keys for strings)." },
+    { path = "std::collections::LinkedList", reason = "Pointer-chasing per node destroys cache locality. Use Vec, VecDeque, SmallVec, or rtcl_perf_guard::PoolArena." },
 ]
 
 # === Disallowed Methods (No Leaks, No Hot-Path Env Probes) ===
 disallowed-methods = [
-    { path = "alloc::boxed::Box::leak", reason = "Permanent memory leak across Interp/WASM lifetimes. Store in an Interp-owned Arena that frees on Drop." },
-    { path = "alloc::vec::Vec::leak", reason = "Permanent memory leak across Interp/WASM lifetimes. Store in an Interp-owned Arena that frees on Drop." },
-    { path = "alloc::string::String::leak", reason = "Permanent memory leak across Interp/WASM lifetimes. Use rtcl_perf_guard::StringArena." },
+    { path = "alloc::boxed::Box::leak", reason = "Permanent memory leak across Interp/WASM lifetimes. Recommended: rtcl_perf_guard::StringArena (for strings) or DenseArena/PoolArena (for objects), freed on Drop.", replacement = "rtcl_perf_guard::StringArena::intern" },
+    { path = "alloc::vec::Vec::leak", reason = "Permanent memory leak across Interp/WASM lifetimes. Recommended: rtcl_perf_guard::StringArena / DenseArena / PoolArena, freed on Drop.", replacement = "rtcl_perf_guard::DenseArena::alloc" },
+    { path = "alloc::string::String::leak", reason = "Permanent memory leak across Interp/WASM lifetimes. Recommended: intern strings in rtcl_perf_guard::StringArena (4-byte SymId, freed on Drop).", replacement = "rtcl_perf_guard::StringArena::intern" },
     { path = "core::mem::forget", reason = "Risks leaking allocations or bypassing Drop invariants; justify unsafe transfers via #[expect]." },
     { path = "std::env::var", reason = "Hot-path env lookups caused 8x VM regressions. Read once at Host/CLI boundary or justify via #[expect]." },
     { path = "std::env::var_os", reason = "Hot-path env lookups caused 8x VM regressions. Read once at Host/CLI boundary or justify via #[expect]." },

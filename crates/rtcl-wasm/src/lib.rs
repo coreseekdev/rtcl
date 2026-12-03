@@ -385,9 +385,13 @@ mod native_tests {
         let mut handle = RtclHandle::new().expect("handle");
         handle.interp().set_clock(Box::new(rtcl_vm::host::NativeClock));
         handle
-            .exec("proc ::regexp {args} { return 1 }")
+            .interp()
+            .eval("proc ::regexp {args} { return 1 }")
             .expect("stub regexp");
-        handle.exec("proc _ui {args} { return }").expect("noop _ui");
+        handle
+            .interp()
+            .eval("proc _ui {args} { return }")
+            .expect("noop _ui");
         handle
     }
 

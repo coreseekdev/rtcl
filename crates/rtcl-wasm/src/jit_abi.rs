@@ -36,9 +36,9 @@ use crate::RtclHandle;
 use wasm_bindgen::prelude::*;
 
 // ── Unkernel-style Wasm-in-Wasm host bridge (`feature = "jit"`) ──────────────
-
-#[cfg(feature = "jit")]
-rtcl_jit::export_wasm_abi!();
+// NOTE: the 25 bare `rtcl_jit_*` ABI exports are emitted once at the crate
+// root (lib.rs → `rtcl_jit::export_wasm_abi!()`) so the WASI target surface
+// shares them; this module is the JS-target bridge only.
 
 #[cfg(all(feature = "jit", target_family = "wasm"))]
 #[wasm_bindgen(inline_js = "

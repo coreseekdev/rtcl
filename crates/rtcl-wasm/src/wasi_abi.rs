@@ -1,9 +1,6 @@
-//! rtcl-wasi —— rtcl 解释器的 WASI（wasm32-wasip1）C ABI v0。
-//!
-//! 目标（见 rogo `docs/superpowers/specs/2026-10-18-rtcl-wasi-abi.md`）：
-//! 解释器作为**可替换的 wasm 组件**由宿主（rogo / wasmtime）加载，实现
-//! 解释器独立于宿主二进制的动态升级；能力（fs/net/console/clock）后续以
-//! 宿主 imports 白名单形式注入，本 crate 只给 ABI 骨架。
+//! WASI (wasm32-wasip1) C ABI surface — merged from the former `rtcl-wasi`
+//! crate. Active only under `#[cfg(target_os = "wasi")]`; the browser/Node
+//! JS surface (`js` modules) is compiled out on this target.
 //!
 //! ABI v0（UTF-8 字节跨界，句柄式调用）：
 //! - `rtcl_abi_version() -> u32`
@@ -12,65 +9,59 @@
 //! - `rtcl_eval(h, ptr, len) -> i32`（0=ok / 1=error / 2=参数或状态错）
 //! - `rtcl_result_len(h) -> usize` / `rtcl_result_copy(h, out, cap) -> usize`
 //! - `rtcl_error_len(h) -> usize` / `rtcl_error_copy(h, out, cap) -> usize`
+//! - `rtcl_is_exit(h) -> u32` / `rtcl_exit_code(h) -> i32`
 //!
-//! 宿主加载流程：校验 `rtcl_abi_version` → `rtcl_alloc` 写入脚本 →
-//! `rtcl_init` → `rtcl_eval` → 两次调用 `*_len`/`*_copy` 取回文本。
+//! JIT（feature `jit`）：宿主以 `rtcl_jit_host` import 模块提供
+//! `jit_caps / jit_compile / jit_free / jit_invoke` 四函数（unkernel 式
+//! Wasm-in-Wasm；caps==0 干净回落解释器）。
 
+use crate::RTCL_ABI_VERSION;
 use rtcl_core::host::HostClock;
 use rtcl_core::Interp;
-use std::cell::RefCell;
-
-mod host;
-
-// ── Unkernel-style Wasm-in-Wasm JIT (WASI host contract, feature = "jit") ───
 
 #[cfg(feature = "jit")]
-rtcl_jit::export_wasm_abi!();
+pub(crate) mod jit {
+    // NOTE: the 25 bare `rtcl_jit_*` ABI exports are emitted once at the
+    // crate root (lib.rs → `rtcl_jit::export_wasm_abi!()`), shared by both
+    // wasm targets. This module is the WASI bridge only.
 
-#[cfg(all(feature = "jit", target_family = "wasm"))]
-#[link(wasm_import_module = "rtcl_jit_host")]
-extern "C" {
-    fn jit_caps() -> u32;
-    fn jit_compile(ptr: *const u8, len: usize, table_slot: u32, flags: u32) -> i32;
-    fn jit_free(table_slot: u32);
-    fn jit_invoke(table_slot: u32, entry_idx: i32) -> i32;
-}
-
-#[cfg(feature = "jit")]
-fn install_wasi_jit(interp: &mut Interp) {
     #[cfg(target_family = "wasm")]
-    {
-        fn bridge_caps() -> u32 {
-            unsafe { jit_caps() }
-        }
-        fn bridge_compile(ptr: *const u8, len: usize, slot: u32, flags: u32) -> i32 {
-            unsafe { jit_compile(ptr, len, slot, flags) }
-        }
-        fn bridge_free(slot: u32) {
-            unsafe { jit_free(slot) }
-        }
-        fn bridge_invoke(slot: u32, entry_idx: i32) -> i32 {
-            unsafe { jit_invoke(slot, entry_idx) }
-        }
-        rtcl_jit::wasm_host::install(rtcl_jit::wasm_host::HostBridge {
-            caps: bridge_caps,
-            compile: bridge_compile,
-            free: bridge_free,
-        });
-        rtcl_jit::wasm_host::set_trampoline_invoke(bridge_invoke);
+    #[link(wasm_import_module = "rtcl_jit_host")]
+    extern "C" {
+        pub fn jit_caps() -> u32;
+        pub fn jit_compile(ptr: *const u8, len: usize, table_slot: u32, flags: u32) -> i32;
+        pub fn jit_free(table_slot: u32);
+        pub fn jit_invoke(table_slot: u32, entry_idx: i32) -> i32;
     }
-    rtcl_jit::wasm_host::register_jit_command(interp);
+
+    pub fn install(interp: &mut rtcl_core::Interp) {
+        #[cfg(target_family = "wasm")]
+        {
+            fn bridge_caps() -> u32 {
+                unsafe { jit_caps() }
+            }
+            fn bridge_compile(ptr: *const u8, len: usize, slot: u32, flags: u32) -> i32 {
+                unsafe { jit_compile(ptr, len, slot, flags) }
+            }
+            fn bridge_free(slot: u32) {
+                unsafe { jit_free(slot) }
+            }
+            fn bridge_invoke(slot: u32, entry_idx: i32) -> i32 {
+                unsafe { jit_invoke(slot, entry_idx) }
+            }
+            rtcl_jit::wasm_host::install(rtcl_jit::wasm_host::HostBridge {
+                caps: bridge_caps,
+                compile: bridge_compile,
+                free: bridge_free,
+            });
+            rtcl_jit::wasm_host::set_trampoline_invoke(bridge_invoke);
+        }
+        rtcl_jit::wasm_host::register_jit_command(interp);
+    }
 }
 
 /// examine bridge 词表（guest 内 Tcl；http.tcl 由 `load_http()` 提供）。
 const WASI_BRIDGE: &str = include_str!("../tcl/wasi-bridge.tcl");
-
-/// ABI 版本（宿主加载时必须相等）。
-///
-/// v0 语义：单整数即**主版本**（接受 `== 1`）。将来扩展时低 16 位作次版本、
-/// 高 16 位作主版本（宿主届时按主版本协商）。
-/// feature `abi-v2` 仅供 S3 演练（装成 2，验证宿主回退路径），不发布。
-pub const ABI_VERSION: u32 = if cfg!(feature = "abi-v2") { 2 } else { 1 };
 
 const STATUS_OK: i32 = 0;
 const STATUS_ERROR: i32 = 1;
@@ -102,13 +93,16 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static STATE: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) };
 }
 
-/// 解释器 ABI 版本。
+/// 解释器 ABI 版本（宿主加载时必须相等）。
+///
+/// v0 语义：单整数即**主版本**（接受 `== 1`）。将来扩展时低 16 位作次版本、
+/// 高 16 位作主版本。与 JS 面（js 模块）共用 crate 根的 [`crate::RTCL_ABI_VERSION`]。
 #[no_mangle]
 pub extern "C" fn rtcl_abi_version() -> u32 {
-    ABI_VERSION
+    RTCL_ABI_VERSION
 }
 
 /// 分配 `len` 字节缓冲（宿主把脚本/数据写进去后交回）。
@@ -131,11 +125,12 @@ pub extern "C" fn rtcl_free(ptr: *mut u8, len: usize) {
     }
 }
 
-/// 初始化解释器：`abi` 必须等于 [`ABI_VERSION`]；返回 handle（v0 恒为 1），0 = 失败。
-/// 同时装配 guest 词层：http.tcl（native 契约）+ `__rtcl_http` 桥 + `host::*` 原语。
+/// 初始化解释器：`abi` 必须等于 [`RTCL_ABI_VERSION`]；返回 handle（v0 恒为 1），
+/// 0 = 失败。同时装配 guest 词层：http.tcl（native 契约）+ `__rtcl_http` 桥 +
+/// `host::*` 原语；JIT 构建下注册 Wasm-in-Wasm 运行时（caps==0 回落解释器）。
 #[no_mangle]
 pub extern "C" fn rtcl_init(abi: u32) -> u32 {
-    if abi != ABI_VERSION {
+    if abi != RTCL_ABI_VERSION {
         return 0;
     }
     STATE.with(|s| {
@@ -143,7 +138,7 @@ pub extern "C" fn rtcl_init(abi: u32) -> u32 {
         host::register(&mut interp);
         interp.set_clock(Box::new(WasiClock));
         #[cfg(feature = "jit")]
-        install_wasi_jit(&mut interp);
+        jit::install(&mut interp);
         // 词层失败仅警告（对齐 rtcl-native::net::install 的纪律：不静默但也
         // 不因可选词层失败阻断解释器本体）。
         if let Err(e) = interp.load_http() {
@@ -162,7 +157,7 @@ pub extern "C" fn rtcl_init(abi: u32) -> u32 {
     1
 }
 
-/// 求值一段脚本（UTF-8 字节）。见模块头状态码。
+/// 求值一段脚本（UTF-8 字节）。状态码见模块头。
 #[no_mangle]
 pub extern "C" fn rtcl_eval(_handle: u32, ptr: *const u8, len: usize) -> i32 {
     if ptr.is_null() {
@@ -258,3 +253,5 @@ fn copy_out(pick: impl Fn(&State) -> &String, out: *mut u8, cap: usize) -> usize
         n
     })
 }
+
+pub(crate) use crate::wasi_host as host;

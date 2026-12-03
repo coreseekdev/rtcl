@@ -1,21 +1,21 @@
-// End-to-end WASI Wasm-in-Wasm JIT test for rtcl-wasi (--features jit).
+// End-to-end WASI Wasm-in-Wasm JIT test (rtcl-wasm --wasi track).
 // Exercises both:
 //   1. Bare WASI host failsafe (`jit_caps() == 0` -> pure interpreter), and
 //   2. WASI host with RtclJitHost (`rtcl_jit_host` 3-import contract -> direct
 //      __indirect_function_table Wasm-in-Wasm execution for fn / module / app).
 //
 // Run via:
-//   cargo build --release -p rtcl-wasi --features jit --target wasm32-wasip1
-//   node crates/rtcl-wasi/test-wasi-jit.mjs
+//   cargo build --release -p rtcl-wasm --no-default-features --features wasi,jit --target wasm32-wasip1
+//   node crates/rtcl-wasm/test-wasi-jit.mjs
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WASI } from "node:wasi";
-import { RtclJitHost } from "../rtcl-wasm/www/jit-host.mjs";
+import { RtclJitHost } from "./www/jit-host.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const wasmPath = join(__dirname, "../../target/wasm32-wasip1/release/rtcl_wasi.wasm");
+const wasmPath = join(__dirname, "../../target/wasm32-wasip1/release/rtcl_wasm.wasm");
 
 let passed = 0;
 let failed = 0;

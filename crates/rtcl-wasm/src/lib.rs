@@ -1,13 +1,16 @@
-mod js_command;
-mod fs_bridge;
-mod clock;
-mod output;
-pub mod jit_abi;
-pub mod js_string;
-
-use wasm_bindgen::prelude::*;
-use rtcl_core::Interp;
-use rtcl_vm::interp::commands::dynmod::DynAbi;
+//! rtcl-wasm —— 单一 cdylib，两个 wasm 目标产物（merged from rtcl-wasi）：
+//!
+//! - `wasm32-unknown-unknown`（浏览器/Node）：wasm-bindgen JS 面
+//!   （`RtclHandle`、dynmod、externref lazy-string、OPFS fs 桥）。
+//! - `wasm32-wasip1`（rogo/wasmtime 宿主）：裸 C ABI（`rtcl_init` /
+//!   `rtcl_eval` / `rtcl_result_*`，`host.call` 帧协议）——原 rtcl-wasi。
+//!
+//! 构建轨道（build.sh）：默认轨 = JS 面；`--wasi` =
+//! `--no-default-features --features wasi[,jit]` → `pkg/rtcl_wasi.wasm`
+//! （产物名保留：外部宿主按名消费）。
+//!
+//! 共享：ABI 版本常量、JIT Wasm-in-Wasm 运行时（`rtcl-jit` wasm-host：
+//! stub 池 / CostOracle / ::rtcl::jit 命令 / 25 个裸 `rtcl_jit_*` 导出）。
 
 /// ABI 版本 export（wasi 蓝本的版本协商模式移植，docs/ABI-OPT-NOTES.md
 /// §3a）。pkg 模块与 `www/rtcl-worker.js` 的配对面：worker 加载后
@@ -15,22 +18,56 @@ use rtcl_vm::interp::commands::dynmod::DynAbi;
 /// 错配（`?v=` 参数只是缓解，这是硬校验）。
 ///
 /// 编码约定与 `rtcl_jit::abi::ABI_VERSION` 同款：低 16 位 minor /
-/// 高 16 位 major（`v2.0 = 0x0002_0000`）。pkg 的 wasm-bindgen 面与
-/// JIT 发射面同仓同发布，取单一版本空间（同值常量，独立声明避免
-/// 引擎依赖——jit_abi.rs 的 ERR_SENTINEL 同款处理）。
+/// 高 16 位 major（`v2.0 = 0x0002_0000`）。JS 面（wasm-bindgen）与
+/// WASI 面（C ABI）共用本常量。
 pub const RTCL_ABI_VERSION: u32 = (2 << 16) | 0;
 
+// JIT 的 25 个裸 `extern "C"` `rtcl_jit_*` 导出：两个 wasm 目标共用
+// （wasm-bindgen 与 C ABI 互不冲突——不同 target 从不同时链接）。
+#[cfg(all(feature = "jit", target_family = "wasm"))]
+rtcl_jit::export_wasm_abi!();
+
+// ── JS 面（浏览器 / Node；wasm32-unknown-unknown + native 测试宿主）──────
+#[cfg(not(target_os = "wasi"))]
+mod js_command;
+#[cfg(not(target_os = "wasi"))]
+mod fs_bridge;
+#[cfg(not(target_os = "wasi"))]
+mod clock;
+#[cfg(not(target_os = "wasi"))]
+mod output;
+#[cfg(not(target_os = "wasi"))]
+pub mod jit_abi;
+#[cfg(not(target_os = "wasi"))]
+pub mod js_string;
+
+// ── WASI 面（wasm32-wasip1；原 rtcl-wasi）───────────────────────────────
+#[cfg(target_os = "wasi")]
+mod wasi_abi;
+#[cfg(target_os = "wasi")]
+mod wasi_host;
+
+#[cfg(not(target_os = "wasi"))]
+use wasm_bindgen::prelude::*;
+#[cfg(not(target_os = "wasi"))]
+use rtcl_core::Interp;
+#[cfg(not(target_os = "wasi"))]
+use rtcl_vm::interp::commands::dynmod::DynAbi;
+
+#[cfg(not(target_os = "wasi"))]
 #[wasm_bindgen]
 pub fn rtcl_abi_version() -> u32 {
     RTCL_ABI_VERSION
 }
 
+#[cfg(not(target_os = "wasi"))]
 #[wasm_bindgen]
 pub struct RtclHandle {
-    interp: Interp,
+    interp: rtcl_core::Interp,
     id: u64,
 }
 
+#[cfg(not(target_os = "wasi"))]
 #[wasm_bindgen]
 impl RtclHandle {
     #[wasm_bindgen(constructor)]
@@ -270,6 +307,7 @@ impl RtclHandle {
 /// Rust Drop——桶里的 `js_sys::Function` 不再钉住 JS 侧对象图；长跑
 /// worker 反复建/弃 handle 时桶不再按 id 单调增长。条目级即时清理
 /// 仍由 `unregister_command`/`unregister_module` 提供，两者互补。
+#[cfg(not(target_os = "wasi"))]
 impl Drop for RtclHandle {
     fn drop(&mut self) {
         js_command::drop_interp_bucket(self.id);
@@ -281,6 +319,7 @@ impl Drop for RtclHandle {
 /// internally in `RtclHandle::new()` — registering native `CommandFunc`s —
 /// plus full interpreter configuration, so a host embedding rtcl does not
 /// need to maintain a parallel binding stack.
+#[cfg(not(target_os = "wasi"))]
 impl RtclHandle {
     /// Direct access to the underlying interpreter, e.g.
     /// `handle.interp().register_command("my.cmd", my_cmd_func)`.
@@ -289,7 +328,7 @@ impl RtclHandle {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "wasi")))]
 mod native_tests {
     use super::*;
     use rtcl_core::Value;

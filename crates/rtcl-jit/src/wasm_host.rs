@@ -27,7 +27,7 @@
 #![allow(unsafe_code)]
 
 use crate::abi::{self, code};
-use crate::bundle::{self, BundleMember, CompiledEntry, UnitKind, WasmBundle};
+use crate::bundle::{self, BundleMember, UnitKind, WasmBundle};
 use crate::cost::{CostOracle, ExecTier, FnFeatures, JitMode, RuntimeProfile};
 use crate::pass::EmitConfig;
 use crate::wasm_abi::{self, SessionGuard, WasmSession};
@@ -1272,7 +1272,6 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                             );
                         }
                     }
-                    let n = aot.by_name.len();
                     STD_LIB.with(|s| *s.borrow_mut() = Some(aot));
                     RUNTIME.with(|rt_cell| {
                         rt_cell.borrow_mut().stats.compiled_modules += 1;

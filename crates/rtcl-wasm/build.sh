@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build rtcl-wasm for the web: cargo -> wasm32 + wasm-bindgen JS bindings.
-# Usage: ./build.sh [--dev] [--size] [--core] [--jit]
+# Usage: ./build.sh [--dev] [--size] [--core] [--jit] [--wasi]
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -9,18 +9,39 @@ FLAGS=(--release)
 SIZE_TRACK=0
 CORE_TRACK=0
 JIT_TRACK=0
+WASI_TRACK=0
 for arg in "$@"; do
     case "$arg" in
         --dev) PROFILE=debug; FLAGS=() ;;
         --size) SIZE_TRACK=1 ;;
         --core) CORE_TRACK=1 ;;
         --jit) JIT_TRACK=1 ;;
-        *) echo "usage: $0 [--dev] [--size] [--core] [--jit]" >&2; exit 2 ;;
+        --wasi) WASI_TRACK=1 ;;
+        *) echo "usage: $0 [--dev] [--size] [--core] [--jit] [--wasi]" >&2; exit 2 ;;
     esac
 done
 if [[ $SIZE_TRACK == 1 && "$PROFILE" != release ]]; then
     echo "--size requires the release profile（debug 面无尺寸意义）" >&2
     exit 2
+fi
+
+# ── WASI 轨（原 rtcl-wasi；单一 crate 双 target 产物）────────────────
+# 裸 C ABI（rtcl_init/rtcl_eval/...），宿主以 host.call 帧协议 +
+# rtcl_jit_host 四函数提供服务与 JIT。产物名保留 rtcl_wasi.wasm
+# （rogo/wasmtime 外部宿主按名消费）。无 wasm-bindgen 步骤。
+if [[ $WASI_TRACK == 1 ]]; then
+    CARGO_FEATURES="wasi"
+    if [[ $JIT_TRACK == 1 ]]; then
+        CARGO_FEATURES="wasi,jit"
+    fi
+    cargo build -p rtcl-wasm --release --no-default-features \
+        --features "$CARGO_FEATURES" --target wasm32-wasip1
+    mkdir -p pkg
+    cp "../../target/wasm32-wasip1/release/rtcl_wasm.wasm" pkg/rtcl_wasi.wasm
+    echo "── wasi 轨数字链（pkg/rtcl_wasi.wasm）──"
+    echo "raw: $(stat -c%s pkg/rtcl_wasi.wasm) bytes"
+    echo "gzip: $(gzip -c9 pkg/rtcl_wasi.wasm | wc -c) bytes"
+    exit 0
 fi
 
 CARGO_EXTRA=()

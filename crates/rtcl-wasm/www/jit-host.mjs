@@ -20,6 +20,10 @@ const CAP_SIMD = 1 << 5;
 const CAP_TRAMPOLINE = 1 << 6;
 
 const FLAG_WARM = 1 << 0;
+// fast 接线 mailbox 常量（abi.rs cache::FAST_MAILBOX/FAST_FUNS_SLOT 镜像）。
+const FAST_MAILBOX = 133632; // PARAMS + 500*PARAM_STRIDE（guest 基址相对）
+const FAST_FUNS_SLOT = 255;
+const SITE_CACHE_BASE = 4096; // abi::cache::SITE_CACHE_BASE
 const ABI_MAJOR_WANT = 2;
 const REFUEL_CHUNK = 1024n;
 const MAX_MODULE_BYTES = 4 << 20; // 4 MiB safety cap
@@ -58,6 +62,10 @@ export class RtclJitHost {
     #saved = new Map();
     /** table slot -> the compiled module's `module_entry` JS function. */
     #bindings = new Map();
+    /** table slot -> the compiled module's `module_fast_entry` (multi-value). */
+    #fastBySlot = new Map();
+    /** 共享线性缓冲基址（guest 导出 rtcl_guest_mem_base）。 */
+    #guestBase = 0;
     #fin = null;
     #nudgeAt;
     #limit;
@@ -82,6 +90,7 @@ export class RtclJitHost {
             enabled: this.#enabled,
             requested: false,
             compiled: 0,
+            fastCalls: 0,
             live: 0,
             maxLive: 0,
             freed: 0,
@@ -108,6 +117,12 @@ export class RtclJitHost {
      */
     attach(exports, { registerGlobal = true } = {}) {
         this.#exports = exports;
+        // fast 接线：共享缓冲基址（site_cache_base 全局在
+        // #buildRtclImports 里初始化——fast 体 CallSite 槽缓存读 =
+        // 全局值 + site*4，必须指向预填 -1 的槽区）。
+        if (typeof exports.rtcl_guest_mem_base === "function") {
+            this.#guestBase = Number(exports.rtcl_guest_mem_base()) >>> 0;
+        }
         this.#memory = exports.memory instanceof WebAssembly.Memory ? exports.memory : null;
         this.#table =
             exports.__indirect_function_table instanceof WebAssembly.Table
@@ -135,6 +150,7 @@ export class RtclJitHost {
         }
         this.#saved.clear();
         this.#bindings.clear();
+        this.#fastBySlot.clear();
         this.stats.live = 0;
         if (globalThis.__rtclJitHost === this) {
             globalThis.__rtclJitHost = null;
@@ -148,6 +164,8 @@ export class RtclJitHost {
             jit_compile: (ptr, len, slot, flags) => this.compile(ptr, len, slot, flags),
             jit_free: (slot) => this.free(slot),
             jit_invoke: (slot, entryIdx) => this.invoke(slot, entryIdx),
+            jit_invoke_fast: (entry, slot, argc, argv) =>
+                this.invokeFast(entry, slot, argc, argv),
         };
     }
 
@@ -231,6 +249,21 @@ export class RtclJitHost {
             // Bind the entry for this slot regardless of patch mode: the
             // trampoline path (`invoke`) always needs it, and `free` drops it.
             this.#bindings.set(s, entry);
+            // fast 接线：绑定 module_fast_entry（若导出），写 funs[255]
+            // 并把槽位号写 mailbox（guest 直连臂读 mailbox → 非零走 fast）。
+            if (typeof ex.module_fast_entry === "function") {
+                this.#fastBySlot.set(s, ex.module_fast_entry);
+                try {
+                    this.#rtclImports.funs.set(FAST_FUNS_SLOT, ex.module_fast_entry);
+                    if (this.#guestBase) {
+                        new Uint32Array(this.#memory.buffer, this.#guestBase + FAST_MAILBOX, 1)[0] =
+                            FAST_FUNS_SLOT;
+                    }
+                } catch {
+                    // mailbox write is best-effort; fast entries fall back to
+                    // classic when the memory write races a grow.
+                }
+            }
 
             if (this.#table) {
                 const idx = this.#table64 ? BigInt(s) : s;
@@ -283,6 +316,28 @@ export class RtclJitHost {
     }
 
     /**
+     * fast 接线（exec hook → wrapper 直呼）：调 module_fast_entry 多值导出
+     * （JS 返回数组 [val, rc]），rc 写 FAST_MAILBOX+4，返回 val（BigInt，
+     * i64 import 合法）。宿主（guest）从 mailbox+4 读 rc。
+     */
+    invokeFast(entryIdx, slot, argc, argv) {
+        const f = this.#fastBySlot.get(Number(slot));
+        if (typeof f !== "function") return 0n;
+        this.stats.fastCalls++;
+        try {
+            const [val, rc] = f(Number(entryIdx) | 0, Number(slot) | 0, Number(argc) | 0, Number(argv) >>> 0);
+            if (this.#guestBase) {
+                new Int32Array(this.#memory.buffer, this.#guestBase + FAST_MAILBOX + 4, 1)[0] = rc | 0;
+            }
+            return BigInt.asIntN(64, val);
+        } catch (err) {
+            this.stats.failed++;
+            this.#log?.(`[rtcl-jit] invokeFast slot ${slot} trapped: ${err?.message ?? err}`);
+            return 0n;
+        }
+    }
+
+    /**
      * Trampoline entry (CAP_TRAMPOLINE): call the compiled module's entry for
      * `slot` from JS. One hop per proc invocation (~11ns); the compiled body
      * itself stays pure wasm→wasm against direct `rtcl_jit_*` exports.
@@ -307,6 +362,11 @@ export class RtclJitHost {
         const site_cache_base = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
         const fast_depth = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
         const dirty = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
+        // fast 接线：site_cache_base 指向共享缓冲预填 -1 的槽区
+        // （fast 体 CallSite 槽缓存读 = 全局值 + site*4）。
+        if (this.#guestBase) {
+            site_cache_base.value = (this.#guestBase + SITE_CACHE_BASE) | 0;
+        }
         this.#globals = { fuel, epoch, caching, cur_proc, site_cache_base, fast_depth, dirty };
 
         const funs = new WebAssembly.Table({ initial: 256, element: "anyfunc" });

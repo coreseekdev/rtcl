@@ -255,6 +255,15 @@
   rtcl-jit 已 0；vm 425 disallowed_types（Rc<ByteCode> 等核心共享
   模型）+ wasm 宏 2 例为可见存量；按 baseline 棘轮分批收编或
   维持 report。
+- [ ] **WASI fast 路由排查（中，2026-12-03 发现）**：WASI 侧 binding
+  已建（cost: compiled=1 tier=wasm）但 exec 未走 wasm（wasm_calls=0、
+  全部 interp；bench 1.04×）。V8 同代码 fast/classic 均正常
+  （44/44 + 10.31×）——WASI 特有：bridge_fast_invoke 注册链
+  （wasi_abi jit::install → set_fast_invoke）或 invoke_fast 返回
+  None（rc=STALE → 静默回落）。排查入口：/tmp/probe-wasi.mjs
+  （逐 call stats dump）；预期 wasm_calls 随 RunFast/RunWasm 递增。
+  （vm build.rs env::var 已修——vm strict lib lint 现可真正运行，
+  其 425 例 report 存量随之可见。）
 
 
 - [x] **name-keyed 超指令（Round G，本批次提交）**：全局/eval 级循环的

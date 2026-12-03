@@ -246,6 +246,8 @@ struct CompiledBinding {
     /// fail/site tables, foreach shapes) — built once at bind time, reused
     /// by every Wasm call (previous design re-derived all of it per call).
     tpl: Rc<crate::wasm_abi::SessionTemplate>,
+    /// >0 = fast-eligible（proc_main wrapper 在席）；值 = 精确形参数。
+    fast_nparams: u32,
 }
 
 struct FnRecord {
@@ -590,6 +592,14 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             tpl: Rc<crate::wasm_abi::SessionTemplate>,
             l2_consts: Rc<Vec<u32>>,
         },
+        /// fast-eligible binding：经宿主 invoke_fast 直进 wrapper
+        ///（PARAMS 切片 + 多值返回），免 classic run 全链。
+        RunFast {
+            slot: usize,
+            entry_idx: i32,
+            tpl: Rc<crate::wasm_abi::SessionTemplate>,
+            nparams: u32,
+        },
         TryCompileThenMaybeRun {
             proc_name: Option<String>,
             ns: Option<String>,
@@ -652,12 +662,22 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                     let entry_idx = b.entry_idx;
                     let tpl = Rc::clone(&b.tpl);
                     let l2_consts = Rc::clone(&b.l2_consts);
+                    let fast = b.fast_nparams;
                     rt.slots[slot].ref_bit = true;
-                    Action::RunWasm {
-                        slot,
-                        entry_idx,
-                        tpl,
-                        l2_consts,
+                    if fast > 0 {
+                        Action::RunFast {
+                            slot,
+                            entry_idx,
+                            tpl,
+                            nparams: fast,
+                        }
+                    } else {
+                        Action::RunWasm {
+                            slot,
+                            entry_idx,
+                            tpl,
+                            l2_consts,
+                        }
                     }
                 } else {
                     rec.profile.record_interp();
@@ -681,7 +701,13 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             entry_idx,
             tpl,
             l2_consts,
-        } => (slot, entry_idx, tpl, l2_consts),
+        } => (slot, entry_idx, tpl, Some(l2_consts), None),
+        Action::RunFast {
+            slot,
+            entry_idx,
+            tpl,
+            nparams,
+        } => (slot, entry_idx, tpl, None, Some((entry_idx, nparams))),
         Action::TryCompileThenMaybeRun { proc_name, ns } => {
             // Build the shared prelude (stdlib) snapshot on the first compile
             // trigger — no-op when already built, host unavailable, or
@@ -756,6 +782,11 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                                 .collect(),
                                         ),
                                         tpl,
+                                        fast_nparams: entry
+                                            .fast
+                                            .as_ref()
+                                            .map(|m| m.nparams as u32)
+                                            .unwrap_or(0),
                                     });
                                 }
                                 Ok::<(), String>(())
@@ -797,8 +828,15 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                         let entry_idx = b.entry_idx;
                         let tpl = Rc::clone(&b.tpl);
                         let l2_consts = Rc::clone(&b.l2_consts);
+                        let nparams = b.fast_nparams;
                         rt.slots[slot].ref_bit = true;
-                        return Some((slot, entry_idx, tpl, l2_consts));
+                        return Some((
+                            slot,
+                            entry_idx,
+                            tpl,
+                            if nparams > 0 { None } else { Some(l2_consts) },
+                            if nparams > 0 { Some((entry_idx, nparams)) } else { None },
+                        ));
                     }
                 }
                 rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
@@ -811,17 +849,47 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
         }
     };
 
-    // 4. Execute via direct Wasm `call_indirect` with RAII session stack.
-    //    Zero per-call derivation: tables live in the binding's shared
-    //    SessionTemplate; the value arena is pooled (memcpy prefix refresh).
-    let (slot, entry_idx, tpl, l2_consts) = run_target;
+    // 4. Execute with RAII session stack. Zero per-call derivation: tables
+    //    live in the binding's shared SessionTemplate; the value arena is
+    //    pooled (memcpy prefix refresh). fast_nparams = Some → wrapper 直呼
+    //    （invoke_fast：形参 tag 后写 SCRATCH argv，多值返回 rc 经 mailbox）。
+    let (slot, entry_idx, tpl, l2_consts, fast) = run_target;
     let session = WasmSession::new(interp as *mut Interp, Rc::clone(&tpl));
     let mut guard = SessionGuard::push(session);
-    let rc = call_compiled(slot, entry_idx);
-    // Classic-tier exit drain: write dirty var-cache slots back to the interp
-    // while the session arena is still alive (cross-unit visibility).
-    guard.drain_var_cache(&l2_consts);
-    let outcome = guard.finish();
+    let (rc, outcome);
+    if let Some((fast_entry, nparams)) = fast {
+        let param_names = tpl.local_names.clone();
+        if let Err(e) = guard.marshal_fast_argv(&param_names, nparams) {
+            let _ = guard.finish();
+            RUNTIME.with(|rt_cell| {
+                if let Some(rec) = rt_cell.borrow_mut().fns.get_mut(&key) {
+                    rec.profile.record_interp();
+                }
+            });
+            return Some(Err(e));
+        }
+        let _ = entry_idx;
+        let scratch = (crate::wasm_abi::jit_mem_base() + abi::cache::SCRATCH) as i32;
+        let slot_idx = slot_table_index(slot) as i32;
+        match crate::wasm_abi::fast_invoke(fast_entry, slot_idx, nparams as i32 + 1, scratch) {
+            Some(val) => {
+                rc = crate::wasm_abi::SessionGuard::fast_rc();
+                outcome = guard.finish_fast(val);
+            }
+            None => {
+                rc = code::STALE;
+                outcome = guard.finish();
+            }
+        }
+    } else {
+        rc = call_compiled(slot, entry_idx);
+        // Classic-tier exit drain: write dirty var-cache slots back to the
+        // interp while the session arena is still alive.
+        if let Some(l2c) = &l2_consts {
+            guard.drain_var_cache(&l2_consts.expect("classic l2_consts"));
+        }
+        outcome = guard.finish();
+    }
 
     // 5. Unpatched stub (<0) or stale epoch → safe failsafe fallback to interpreter.
     if rc < 0 || rc == code::STALE {
@@ -912,6 +980,7 @@ pub fn compile_fn_in_interp(interp: &mut Interp, name: &str) -> Result<CompileSu
                 c,
                 entry.features,
                 interp as *mut Interp as usize,
+                entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0),
             );
             Ok::<_, String>((Some(s), Some(tidx)))
         } else {
@@ -993,6 +1062,7 @@ pub fn compile_module_in_interp(
                         c,
                         entry.features,
                         owner,
+                        entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0),
                     );
                 }
             }
@@ -1145,6 +1215,7 @@ pub fn cost_report_for_proc(interp: &mut Interp, name: &str) -> Result<String, S
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn bind_compiled_entry(
     rt: &mut WasmJitRuntime,
     key: BcKey,
@@ -1157,6 +1228,7 @@ fn bind_compiled_entry(
     l2_consts: Rc<Vec<u32>>,
     features: FnFeatures,
     owner_interp: usize,
+    fast_nparams: u32,
 ) {
     let binding = CompiledBinding {
         slot,
@@ -1166,6 +1238,7 @@ fn bind_compiled_entry(
         fails: Rc::clone(&fails),
         l2_consts,
         tpl: Rc::new(crate::wasm_abi::SessionTemplate::new(&unfused, fails, abi::REFUEL_CHUNK)),
+        fast_nparams,
     };
     let ns = namespace_of(name);
     if let Some(rec) = rt.fns.get_mut(&key) {
@@ -1259,6 +1332,7 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                                     Rc::clone(&l2_consts),
                                     features,
                                     owner,
+                                    entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0),
                                 );
                             });
                             aot.by_name.insert(
@@ -1347,6 +1421,7 @@ fn stdlib_try_bind(interp: &Interp, code: &Rc<ByteCode>, key: BcKey, name: Optio
             l2_consts,
             features,
             owner,
+            0,
         );
         true
     })

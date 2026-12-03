@@ -105,6 +105,13 @@ pub extern "C" fn rtcl_abi_version() -> u32 {
     RTCL_ABI_VERSION
 }
 
+/// 共享线性缓冲基址（fast 接线：宿主据此初始化 site_cache_base 全局、
+/// 基址相对写 mailbox）。
+#[no_mangle]
+pub extern "C" fn rtcl_guest_mem_base() -> u32 {
+    rtcl_jit::wasm_abi::jit_mem_base()
+}
+
 /// 分配 `len` 字节缓冲（宿主把脚本/数据写进去后交回）。
 #[no_mangle]
 pub extern "C" fn rtcl_alloc(len: usize) -> *mut u8 {

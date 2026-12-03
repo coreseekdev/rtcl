@@ -39,12 +39,18 @@ export function rtcl_jit_host_invoke(slot, entry_idx) {
     const h = globalThis.__rtclJitHost;
     return h ? (h.invoke(slot >>> 0, entry_idx | 0) | 0) : -1;
 }
+export function rtcl_jit_host_invoke_fast(entry, slot, argc, argv) {
+    const h = globalThis.__rtclJitHost;
+    if (!h) return 0n;
+    return h.invokeFast(entry | 0, slot >>> 0, argc | 0, argv >>> 0);
+}
 ")]
 extern "C" {
     fn rtcl_jit_host_caps() -> u32;
     fn rtcl_jit_host_compile(ptr: usize, len: usize, slot: u32, flags: u32) -> i32;
     fn rtcl_jit_host_free(slot: u32);
     fn rtcl_jit_host_invoke(slot: u32, entry_idx: i32) -> i32;
+    fn rtcl_jit_host_invoke_fast(entry: i32, slot: i32, argc: i32, argv: i32) -> i64;
 }
 
 #[cfg(feature = "jit")]
@@ -74,6 +80,15 @@ pub(crate) fn install_wasm_jit() {
             free: bridge_free,
         });
         rtcl_jit::wasm_host::set_trampoline_invoke(bridge_invoke);
+        fn bridge_invoke_fast(entry: i32, slot: i32, argc: i32, argv: i32) -> i64 {
+            // SAFETY: inline-JS dispatcher——调绑定 module_fast_entry 多值
+            // 导出，rc 经 mailbox+4 回传，返回 val BigInt。
+            #[allow(unsafe_code)]
+            unsafe {
+                rtcl_jit_host_invoke_fast(entry, slot, argc, argv)
+            }
+        }
+        rtcl_jit::wasm_abi::set_fast_invoke(bridge_invoke_fast);
     }
 }
 

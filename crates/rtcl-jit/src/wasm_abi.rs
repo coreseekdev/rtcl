@@ -46,12 +46,49 @@ thread_local! {
     static SESSIONS: RefCell<Vec<WasmSession>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Guest-linear address of the fast-mailbox word pair:
+/// `[FAST_MAILBOX] = funs slot (0 = unwired)`, `[FAST_MAILBOX+4] = rc`.
+pub fn fast_mailbox_addr() -> u32 {
+    jit_mem_base() + crate::abi::cache::FAST_MAILBOX
+}
+
+thread_local! {
+    /// Host-provided fast dispatcher (`entry, slot, argc, argv -> val`，
+    /// rc 经 mailbox+4 回传）。cdylib 注册；`None` = 未接线（回落 classic）。
+    static FAST_INVOKE: RefCell<Option<fn(i32, i32, i32, i32) -> i64>> =
+        const { RefCell::new(None) };
+}
+
+/// Register the host's fast dispatcher（cdylib install shim 调用；裸
+/// `extern "C"` import 不能进共享 crate——WASI 与 wasm-bindgen 的 import
+/// module 不同）。
+pub fn set_fast_invoke(f: fn(i32, i32, i32, i32) -> i64) {
+    FAST_INVOKE.with(|cell| *cell.borrow_mut() = Some(f));
+}
+
+/// Host-provided fast dispatcher；`None` = 未接线（调用方回落 classic）。
+#[inline]
+pub fn fast_invoke(entry: i32, slot: i32, argc: i32, argv: i32) -> Option<i64> {
+    FAST_INVOKE.with(|cell| *cell.borrow()).map(|f| f(entry, slot, argc, argv))
+}
+
 /// Stable linear-memory base address of the shared JIT scratch/cache buffer.
 /// Lazily allocates the 135,168-byte buffer on first call.
 pub fn jit_mem_base() -> u32 {
     JIT_MEM_BUF.with(|cell| {
         let mut cell = cell.borrow_mut();
-        let buf = cell.get_or_insert_with(|| vec![0u64; JIT_MEM_WORDS].into_boxed_slice());
+        let buf = cell.get_or_insert_with(|| {
+            let mut b = vec![0u64; JIT_MEM_WORDS].into_boxed_slice();
+            // site_cache 槽位预填 -1（0xFFFFFFFF）：-1 = 未解析（miss →
+            // resolve_proc 冷融合回填）。0 会被打成合法 funs 槽 0 打穿表。
+            for word in b[crate::abi::cache::SITE_CACHE_BASE as usize / 8
+                ..crate::abi::cache::PARAMS as usize / 8]
+                .iter_mut()
+            {
+                *word = u64::MAX;
+            }
+            b
+        });
         buf.as_ptr() as usize as u32
     })
 }
@@ -348,6 +385,76 @@ impl SessionGuard {
         });
     }
 
+    /// fast 接线：把形参值 tag 后写入 guest SCRATCH 的 argv 布局
+    /// （argv[0] = 命令名占位 0；argv[i+1] = 第 i 个形参 tagged word）。
+    /// 形参经 interp 作用域链读取（jit_read_var_ref——call_proc 已把
+    /// 实参绑进帧槽）。
+    pub fn marshal_fast_argv(&mut self, param_names: &[String], np: u32) -> Result<(), Error> {
+        let base = jit_mem_base() as usize + crate::abi::cache::SCRATCH as usize;
+        // SAFETY: SCRATCH 区固定 1 KiB（cache::SCRATCH..1024+1024），np
+        // ≤ abi::cache::MAX_FAST_SLOTS 槽位上限内写入保持有界。
+        #[allow(unsafe_code)]
+        unsafe {
+            core::ptr::write_unaligned(base as *mut i64, 0); // argv[0] 占位
+        }
+        for (i, name) in param_names.iter().take(np as usize).enumerate() {
+            let v = self_session(|s| s.irp().jit_read_var_ref(name))?;
+            let word = SESSIONS.with(|st| {
+                let mut st = st.borrow_mut();
+                let Some(s) = st.last_mut() else {
+                    return abi::ERR_SENTINEL;
+                };
+                s.tag_value(&v)
+            });
+            if word == abi::ERR_SENTINEL {
+                return Err(Error::Msg("fast marshal: tag failed".into()));
+            }
+            // SAFETY: 同上，i+1 ≤ np ≤ 上限。
+            #[allow(unsafe_code)]
+            unsafe {
+                core::ptr::write_unaligned((base + (i + 1) * 8) as *mut i64, word);
+            }
+        }
+        Ok(())
+    }
+
+    /// fast 接线收束：val = wrapper 多值返回的 tagged 结果（调用方会话
+    /// arena 解析），rc 已由宿主写 FAST_MAILBOX+4。构建与 classic 同形
+    /// 的 SessionOutcome（result/pending/遥测）。
+    pub fn finish_fast(mut self, val: i64) -> SessionOutcome {
+        self.finished = true;
+        rtcl_vm::interp::set_jit_call_in_flight(self.prev_in_flight);
+        SESSIONS.with(|st| {
+            let Some(mut s) = st.borrow_mut().pop() else {
+                return SessionOutcome::default();
+            };
+            s.arena.truncate(s.tpl.arena_base);
+            ARENA_POOL.with(|pool| {
+                let mut pool = pool.borrow_mut();
+                if pool.len() < 8 {
+                    pool.push(std::mem::take(&mut s.arena));
+                }
+            });
+            SessionOutcome {
+                result: Some(s.value_of(val)),
+                pending: s.pending,
+                pending_exit: s.pending_exit,
+                guard_fallbacks: s.guard_fallbacks,
+                host_bounces: s.host_bounces,
+                backedges: s.backedges,
+            }
+        })
+    }
+
+    /// 读宿主写在 FAST_MAILBOX+4 的 rc（fast 接线专用）。
+    pub fn fast_rc() -> i32 {
+        // SAFETY: mailbox 落缓冲末字，稳定基址。
+        #[allow(unsafe_code)]
+        unsafe {
+            core::ptr::read_unaligned((crate::wasm_abi::fast_mailbox_addr() + 4) as *const i32)
+        }
+    }
+
     pub fn finish(mut self) -> SessionOutcome {
         self.finished = true;
         rtcl_vm::interp::set_jit_call_in_flight(self.prev_in_flight);
@@ -386,6 +493,17 @@ impl Drop for SessionGuard {
             });
         }
     }
+}
+
+/// 栈顶会话的一次性访问（marshal 用；Err 穿透返回调用方）。
+fn self_session<T>(f: impl FnOnce(&mut WasmSession) -> Result<T, Error>) -> Result<T, Error> {
+    SESSIONS.with(|st| {
+        let mut st = st.borrow_mut();
+        match st.last_mut() {
+            Some(s) => f(s),
+            None => Err(Error::Msg("fast marshal: no session".into())),
+        }
+    })
 }
 
 #[inline]

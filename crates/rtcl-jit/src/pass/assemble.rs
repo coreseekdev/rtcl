@@ -495,6 +495,25 @@ pub(crate) fn emit_unit_bodies(
         fw.instruction(&Instruction::I32Const(1));
         fw.instruction(&Instruction::I32Add);
         fw.instruction(&Instruction::GlobalSet(5));
+        // 深度闸（2026-12-03 fast 接线前置）：PARAMS 切片按 depth×128B
+        // 增长，宿主共享缓冲按 depth≤500 尺寸化——超限递归若不挡，
+        // PARAMS 写会越出缓冲末字（trap = 实例报废）。恢复 depth 与
+        // cur_proc 后返回 (哨兵, STALE)：调用方 resolve_proc → 宿主
+        // 分派 → interp 递归限制给规范错误。
+        fw.instruction(&Instruction::GlobalGet(5));
+        fw.instruction(&Instruction::I32Const(490));
+        fw.instruction(&Instruction::I32GeS);
+        fw.instruction(&Instruction::If(BlockType::Empty));
+        fw.instruction(&Instruction::GlobalGet(5));
+        fw.instruction(&Instruction::I32Const(1));
+        fw.instruction(&Instruction::I32Sub);
+        fw.instruction(&Instruction::GlobalSet(5));
+        fw.instruction(&Instruction::LocalGet(3));
+        fw.instruction(&Instruction::GlobalSet(3));
+        fw.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
+        fw.instruction(&Instruction::I32Const(code::STALE));
+        fw.instruction(&Instruction::Return);
+        fw.instruction(&Instruction::End);
         // param_base = mem_base + PARAMS + depth * PARAM_STRIDE
         fw.instruction(&Instruction::I32Const((cfg.mem_base + cache::PARAMS) as i32));
         fw.instruction(&Instruction::GlobalGet(5));

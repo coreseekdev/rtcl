@@ -348,6 +348,16 @@
   `::tcl::history` proc（stdlib.tcl:388）。`info procs ::tcl::*` 面
   不一致——随 tcl91-stdlib 特性（真实 history.tcl）收口，或默认构建
   内补形。
+- [~] **`::tcl::unsupported` 可见性重构**（2026-12-04 半收口）：
+  getbytecode/disassemble/representation = eval.rs unknown 漏斗的
+  **虚拟命令**（按名分派——可调用但 `info commands` 不可列，oracle
+  可列）；loadIcu + icu::* 六面已注册真命令（loadIcu =
+  tclIcu.c:1538 逐字 arity 面；icu::normalize = rtcl-unicode NFC/
+  detect = 恒 UTF-8 陈述/convertto-from = encoding 同源/converters·
+  aliases = encoding names·aliases——oracle converters 232 项 = 系统
+  ICU 绑定非可移植面）。**残差**：漏斗三面（getbytecode/
+  disassemble/representation）从 eval.rs 抽取为注册实体（info
+  commands 可列性 + icu_matrix 探针回填 probes）。
 - [x] **`::tcl::unsupported::corotype`** [FIXED 2026-12-04，源移植
   tclBasic.c:9662 CoroTypeObjCmd：非协程名 → `can only get coroutine
   type of a coroutine` + TCL LOOKUP COROUTINE；on_stack → "active"；

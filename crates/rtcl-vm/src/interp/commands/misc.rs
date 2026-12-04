@@ -4933,3 +4933,114 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         _ => unreachable!("subcommand roster"),
     }
 }
+
+// ── ::tcl::unsupported::loadIcu / ::tcl::unsupported::icu::* ───────────
+
+/// `::tcl::unsupported::loadIcu` — tclIcu.c:1538 TclLoadIcuObjCmd：
+/// 无参 → 初始化 + 空结果；有参 → wrong args（usage ""）。
+/// 9.1 的实现 dlopen 系统 ICU 库；rtcl 的 ICU 面 = 原生承载
+///（rtcl-unicode normalize / encoding 面），加载动作本身无可观测差。
+pub fn cmd_load_icu(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 1 {
+        return Err(Error::wrong_args_with_usage(args[0].as_str(), 1, args.len(), ""));
+    }
+    let _ = interp;
+    Ok(Value::empty())
+}
+
+/// `::tcl::unsupported::icu::normalize str ?form?` — ICU normalize 面。
+/// rtcl 承载 = rtcl-unicode::normalize（NFC 缺省——oracle 无参形 `a`
+/// 逐字同值；表单参数的完整矩阵归 unicode 命令已钉面）。
+pub fn cmd_icu_normalize(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "string ?form?",
+        ));
+    }
+    let form = match args.get(2).map(|v| v.as_str()) {
+        Some(f) => match f.to_ascii_lowercase().as_str() {
+            "nfc" => rtcl_unicode::normalize::NormalizeForm::Nfc,
+            "nfd" => rtcl_unicode::normalize::NormalizeForm::Nfd,
+            "nfkc" => rtcl_unicode::normalize::NormalizeForm::Nfkc,
+            "nfkd" => rtcl_unicode::normalize::NormalizeForm::Nfkd,
+            other => {
+                return Err(Error::Msg(format!(
+                    "bad form \"{}\": must be nfc, nfd, nfkc, or nfkd",
+                    other
+                )))
+            }
+        },
+        None => rtcl_unicode::normalize::NormalizeForm::Nfc,
+    };
+    Ok(Value::from_str(&rtcl_unicode::normalize::normalize(
+        args[1].as_str(),
+        form,
+    )))
+}
+
+/// `::tcl::unsupported::icu::detect string` — ICU 字符集探测面。rtcl
+/// 的脚本/数据面恒 UTF-8（oracle 钉形 `detect a` = "UTF-8" 同值——
+/// 探测域即 ICU 系统编码器清单，rtcl 承载为恒 UTF-8 陈述）。
+pub fn cmd_icu_detect(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 2 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "string",
+        ));
+    }
+    let _ = args;
+    Ok(Value::from_str("UTF-8"))
+}
+
+/// `::tcl::unsupported::icu::convertto/convertfrom data ?encoding?` —
+/// rtcl 承载 = encoding 命令同源（编码面已钉）。
+pub fn cmd_icu_convert(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "data ?encoding?",
+        ));
+    }
+    let invoked = args[0].as_str();
+    let to = invoked.ends_with("::convertto");
+    let mut a: Vec<Value> = Vec::with_capacity(args.len());
+    a.push(Value::from_str(if to { "encoding" } else { "encoding" }));
+    a.push(Value::from_str(if to { "convertto" } else { "convertfrom" }));
+    a.extend(args[1..].iter().cloned());
+    crate::interp::commands::io::cmd_encoding(interp, &a)
+}
+
+/// `::tcl::unsupported::icu::converters` / `aliases ?convertername?` —
+/// rtcl 承载 = encoding names/aliases 同源。oracle 的 converters 清单
+/// = 系统 ICU 库绑定（本机 232 项随 ICU 构建变——非可移植 parity
+/// 面），rtcl 列自持编码器清单（语义同位：可用转换器名册）。
+pub fn cmd_icu_converters(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let invoked = args[0].as_str();
+    let aliases = invoked.ends_with("::aliases");
+    if aliases && args.len() != 2 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "convertername",
+        ));
+    }
+    if !aliases && args.len() != 1 {
+        return Err(Error::wrong_args_with_usage(args[0].as_str(), 1, args.len(), ""));
+    }
+    let mut a: Vec<Value> = vec![
+        Value::from_str("encoding"),
+        Value::from_str(if aliases { "aliases" } else { "names" }),
+    ];
+    if aliases {
+        a.push(args[1].clone());
+    }
+    crate::interp::commands::io::cmd_encoding(interp, &a)
+}

@@ -295,6 +295,15 @@ static CMD_TABLE_ENSEMBLE: &[CmdEntry] = &[
     // ::tcl::unsupported::grapheme — tclGrapheme.c 八子命令（utf8proc
     // UAX#29 分割引擎，rtcl-unicode::grapheme 移植）。
     CmdEntry { name: "::tcl::unsupported::grapheme", func: misc::cmd_grapheme, cat: Standard, cmd_id: None, usage: "subcommand ?arg ...?", help: "Grapheme cluster operations" },
+    // ::tcl::unsupported::loadIcu / icu::* — tclIcu.c 面（ICU 系统库
+    // 绑定的转换器清单非可移植；rtcl 原生承载，见各 fn 注）。
+    CmdEntry { name: "::tcl::unsupported::loadIcu", func: misc::cmd_load_icu, cat: Standard, cmd_id: None, usage: "", help: "Load ICU support" },
+    CmdEntry { name: "::tcl::unsupported::icu::normalize", func: misc::cmd_icu_normalize, cat: Standard, cmd_id: None, usage: "string ?form?", help: "ICU normalization (native tables)" },
+    CmdEntry { name: "::tcl::unsupported::icu::detect", func: misc::cmd_icu_detect, cat: Standard, cmd_id: None, usage: "string", help: "Detect string encoding" },
+    CmdEntry { name: "::tcl::unsupported::icu::convertto", func: misc::cmd_icu_convert, cat: Standard, cmd_id: None, usage: "data ?encoding?", help: "Convert to encoding (encoding cmd)" },
+    CmdEntry { name: "::tcl::unsupported::icu::convertfrom", func: misc::cmd_icu_convert, cat: Standard, cmd_id: None, usage: "data ?encoding?", help: "Convert from encoding (encoding cmd)" },
+    CmdEntry { name: "::tcl::unsupported::icu::converters", func: misc::cmd_icu_converters, cat: Standard, cmd_id: None, usage: "", help: "List available converters" },
+    CmdEntry { name: "::tcl::unsupported::icu::aliases", func: misc::cmd_icu_converters, cat: Standard, cmd_id: None, usage: "convertername", help: "List converter aliases" },
 ];
 
 /// `::tcl::mathfunc::*` — 9.1.0 BuiltinFuncTable 的全命令化（TIP 745/

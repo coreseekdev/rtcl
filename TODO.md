@@ -357,6 +357,14 @@
   `::tcl::history` proc（stdlib.tcl:388）。`info procs ::tcl::*` 面
   不一致——随 tcl91-stdlib 特性（真实 history.tcl）收口，或默认构建
   内补形。
+- [ ] **expr 命令替换的 bracket_term 契约**（tcltest Skipped 面新
+  暴露，验收阻塞项）：`if {[string match {*[$\[]*} $c] != 0} …` 于
+  proc/top 均炸 brace-extra——expr 的 `[...]` 求值把内容当独立脚本
+  （bracket_term=false）解析，`]` 成了字面尾随垃圾撞上尾随检查；
+  正解 = expr 的命令替换求值带 bracket_term=true（rtcl_parser 入口
+  需透传旗标）。最小复现：sm.tcl（proc + braced-if + 模式含转义
+  方括号）。tcltest 的 Skipped/约束面全依赖此形——tcltest 验收的
+  首个阻塞项。
 - [~] **objv 战役余量（2026-12-05 首批落地）**：顶层 wrong-args 三
   分歧修复（chan seek 通道查证先于 offset 整数解析、info frame 上限
   先于整数解析、file atime/mtime 上限 name+time）——ua2 电池对齐。

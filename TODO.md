@@ -203,6 +203,28 @@
   探针豁免。
 - [ ] **OO 错误文案**：`method name ?option? args body` 等。
 
+### T8 parser 手写对齐（2026-12-04 差分审计，rd/ ↔ tclParse.c）
+
+> 审计方法：oracle 9.1 vs rtcl 差分矩阵 7 批 ~110 钉形（词边界/引
+> 号/花括号/${}名/命令替换/expr 编译器/数字字面量/转义/CRLF），矩
+> 阵存 `~/src.note/parse-audit/{A..F}.tcl`（持久目录，非 /tmp——
+> tmpfs 会回收），审计二进制从干净 worktree（HEAD）构建。本轮修出
+> 两例并已合入：${名} 花括号嵌套配对（37377425）、八进制转义 0xFF
+> 溢出即停（eb75230c）。以下为**剩余未对齐项**（有钉形、待修）：
+
+- [ ] **expr 连续非折叠 bug**（audit-D d14）：`expr {!!5}` → rtcl 5
+  / oracle 1（双重取反）；`! !5`（带空格）同样错；奇数个碰巧正确
+  （`!!!5` → 0）。定位 expr_compile.rs——连续 `!` 偶数个被折叠为恒
+  等，应逐个取反。
+- [ ] **`[ ` 未闭合错误优先级**（audit-A a10）：`puts [list
+  {unbalanced}`（跨行吞并形态）oracle 报 `extra characters after
+  close-brace`、rtcl 报 `missing close-bracket`——tclParse.c 的错误
+  归类优先序依赖扫描推进位置，对照同形组 `catch {puts [list
+  {unbalanced}} e`（两侧一致 missing close-bracket，v1 钉形）。
+- [ ] **引号内 CRLF 未折叠**（audit-F f02）：`"a\r\nb"`（字面
+  CRLF 在引号内）oracle 长 3（CRLF → 单 LF）、rtcl 长 4（两字符保
+  留）——tclParse.c 引号词内 CRLF 归一化。
+
 ### T7 内部口径 / unsupported（低优先级）
 
 - [~] **`tcl::unsupported::assemble` 指令集对 9.1（2026-12-04 部分：bad-instruction 候选清单逐字更新 9.1（+dictGetDef/dictPut/dictRemove/isEmpty/jumpTableNum/strge/strgt/strle/strlt/swap/tclooId；8.6 的 land/lor 除名）+ swap 指令执行落地（a_swap）。残差：a_getbc 的 info bytecode 形态（push1 融合 op vs oracle push、指令编号、codefrom/codeto——字节码表示层对齐，独立项目）+ 其余新指令执行体**（TIP 720：新增（TIP 720：新增

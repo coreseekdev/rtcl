@@ -535,11 +535,44 @@ pub fn parse_cmd_sub(cur: &mut Cursor, _bracket_term: bool) -> ParseResult<Strin
                 cur.advance();
             }
             Token::LeftBrace if startofword => {
+                // `{*}` word-expansion marker (tclParse.c:344-357): a
+                // braced word whose contents are exactly `*` followed by a
+                // non-whitespace, non-command-end char is the expansion
+                // prefix — the word parse continues after it (`concat
+                // {*}$args x` must not trip the close-brace follower
+                // check).  With whitespace/EOF after, it is just the
+                // literal word `*`.
+                let is_expand_marker = cur.peek_at(1) == Token::Asterisk
+                    && cur.peek_at(2) == Token::RightBrace
+                    && !matches!(
+                        cur.peek_at(3),
+                        Token::Whitespace
+                            | Token::CarriageReturn
+                            | Token::Newline
+                            | Token::Semicolon
+                            | Token::Eof
+                    );
+                if is_expand_marker {
+                    cur.advance(); // '{'
+                    cur.advance(); // '*'
+                    cur.advance(); // '}'
+                    startofword = true; // the expanded word starts here
+                    continue;
+                }
                 skip_braced(cur)?;
+                // tclParse.c:279 — each per-command parse raises "extra
+                // characters after close-brace" the moment a braced word
+                // closes without whitespace/terminator following, BEFORE
+                // the bracket loop ever discovers a missing `]` (audit-A
+                // a10: `t a12 {puts }extra}` inside an unclosed `[` must
+                // error brace-extra, not missing close-bracket).  The scan
+                // is always bracket context, so `]` counts as terminator.
+                check_no_trailing_garbage(cur, true, "close-brace")?;
                 startofword = false;
             }
             Token::DoubleQuote if startofword => {
                 skip_quoted_in_cmd(cur)?;
+                check_no_trailing_garbage(cur, true, "close-quote")?;
                 startofword = false;
             }
             Token::Whitespace | Token::CarriageReturn | Token::Newline | Token::Semicolon => {
@@ -548,10 +581,14 @@ pub fn parse_cmd_sub(cur: &mut Cursor, _bracket_term: bool) -> ParseResult<Strin
             }
             Token::Backslash => {
                 cur.advance(); // skip '\'
+                let continuation = !cur.at_end() && cur.peek() == Token::Newline;
                 if !cur.at_end() {
                     cur.advance(); // skip escaped char
                 }
-                startofword = false;
+                // backslash-newline is whitespace (line continuation): the
+                // next token starts a fresh word (`list a\<NL>{b]}` keeps
+                // `{b]}` atomic instead of misclosing at its `]`).
+                startofword = continuation;
             }
             _ => {
                 startofword = false;

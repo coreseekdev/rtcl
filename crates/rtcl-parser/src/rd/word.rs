@@ -542,16 +542,18 @@ pub fn parse_cmd_sub(cur: &mut Cursor, _bracket_term: bool) -> ParseResult<Strin
                 // {*}$args x` must not trip the close-brace follower
                 // check).  With whitespace/EOF after, it is just the
                 // literal word `*`.
-                let is_expand_marker = cur.peek_at(1) == Token::Asterisk
-                    && cur.peek_at(2) == Token::RightBrace
-                    && !matches!(
-                        cur.peek_at(3),
-                        Token::Whitespace
-                            | Token::CarriageReturn
-                            | Token::Newline
-                            | Token::Semicolon
-                            | Token::Eof
-                    );
+                // 4 字节源码直查——peek_at(1..3) 是全量 tokenizer 克隆
+                //（subst 扫描里每花括号词起步都走这里，三连克隆曾成
+                // 热路径衰退点）；`{*}` 全 ASCII，字节比对同义。
+                // rest() = 当前 token 起至源尾（slice(start) 是
+                // [start..token_start) 恒空——首版误用令 {*} 全灭，
+                // zd9 钉形；slice_range 是 assert 边界，incr_window_p19
+                // 钉形）。len>=4 守 EOF（`{*}` 于源尾 = 字面词 `*`）。
+                let rest = cur.rest().as_bytes();
+                let is_expand_marker = rest.len() >= 4
+                    && rest[1] == b'*'
+                    && rest[2] == b'}'
+                    && !matches!(rest[3], b' ' | b'\t' | b'\r' | b'\n' | b';');
                 if is_expand_marker {
                     cur.advance(); // '{'
                     cur.advance(); // '*'

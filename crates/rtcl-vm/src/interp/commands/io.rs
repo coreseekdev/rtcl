@@ -568,7 +568,8 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 例，zipfs find 的 `.{2}` 守卫即栽在这）；"/" → "/"。
             let t = path.trim_end_matches('/');
             if t.is_empty() {
-                return Ok(Value::from_str(if path.is_empty() { "" } else { "/" }));
+                // oracle：`file tail /` = ""（根无末段）；"" 同形。
+                return Ok(Value::empty());
             }
             Ok(Value::from_str(match t.rfind('/') {
                 Some(i) => &t[i + 1..],

@@ -1754,6 +1754,14 @@ impl Interp {
         let hist = files.get("history.tcl").map(|b| String::from_utf8_lossy(b).to_string())
             .ok_or_else(|| "vendored tcl stdlib missing history.tcl".to_string())?;
         self.eval_lib_script(&hist, "history.tcl")?;
+        // ③b zipfs_procs.tcl：tclZipfs.c findproc 内嵌串的 vendored
+        //    物化（::tcl::zipfs::Find/find——oracle 在 ZipfsSetup 每
+        //    interp eval 同文）。架构红线：脚本实现不得 Rust 重写，
+        //    cmd_zipfs 的 find 臂委托到此。
+        if let Some(zp) = files.get("zipfs_procs.tcl") {
+            let zp = String::from_utf8_lossy(zp).to_string();
+            self.eval_lib_script(&zp, "zipfs_procs.tcl")?;
+        }
         // ④ ::tcl_library / auto_path：oracle 实测形——
         //    tcl_library = //zipfs:/app/tcl_library
         //    auto_path   = {tcl_library, //zipfs:/app}

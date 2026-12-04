@@ -562,20 +562,32 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "tail" => {
-            let p = std::path::Path::new(path);
-            Ok(Value::from_str(
-                p.file_name().and_then(|s| s.to_str()).unwrap_or(""),
-            ))
+            // tclPathPart 逐字段语义（oracle 矩阵 2026-12-04）：尾部 '/'
+            // 去除后取最后一段；`.`/`..` **保真**（`file tail /a/b/.` =
+            // "."——std::path 的 file_name 归一化出 "b" 是 8.6/9.1 双违
+            // 例，zipfs find 的 `.{2}` 守卫即栽在这）；"/" → "/"。
+            let t = path.trim_end_matches('/');
+            if t.is_empty() {
+                return Ok(Value::from_str(if path.is_empty() { "" } else { "/" }));
+            }
+            Ok(Value::from_str(match t.rfind('/') {
+                Some(i) => &t[i + 1..],
+                None => t,
+            }))
         }
         "dirname" | "dir" => {
-            // tclsh：`file dirname /` = "/"（根的 parent 是根）。
+            // tclPathPart 逐字段语义：末段前的**逐字**前缀（不归一——
+            // `file dirname /a/b/./c` = "/a/b/."）；裸名（含 "." ".."）
+            // → "."；"/a" → "/"；"/" → "/"（根的 parent 是根）。
             if path == "/" {
                 return Ok(Value::from_str("/"));
             }
-            let p = std::path::Path::new(path);
-            Ok(Value::from_str(
-                p.parent().and_then(|s| s.to_str()).unwrap_or("."),
-            ))
+            let t = path.trim_end_matches('/');
+            Ok(Value::from_str(match t.rfind('/') {
+                Some(0) => "/",
+                Some(i) => &t[..i],
+                None => ".",
+            }))
         }
         "rootname" => {
             let p = std::path::Path::new(path);
@@ -2888,15 +2900,41 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
+    // -types 解码（tclFileName.c:1393-1450）：arg 是 Tcl **列表**——
+    // 元素 ∈ r/w/x/b/c/d/p/f/l/s/readonly/hidden；类型字母组 OR、
+    // perm 组 AND（tclUnixFile.c UnixMatchType）。
+    let types_list: Vec<String> = types
+        .as_ref()
+        .and_then(|t| Value::from_str(t).as_list())
+        .map(|v| v.iter().map(|x| x.as_str().to_string()).collect())
+        .unwrap_or_default();
+    let want_hidden = types_list.iter().any(|t| t == "hidden");
+    let want_readonly = types_list.iter().any(|t| t == "readonly");
+    let want_r = types_list.iter().any(|t| t == "r");
+    let want_w = types_list.iter().any(|t| t == "w");
+    let want_x = types_list.iter().any(|t| t == "x");
+    let type_letters: Vec<&str> = types_list
+        .iter()
+        .filter(|t| {
+            matches!(t.as_str(), "b" | "c" | "d" | "p" | "f" | "l" | "s")
+        })
+        .map(|t| t.as_str())
+        .collect();
+    let want_dir = type_letters.contains(&"d");
+    let want_file = type_letters.contains(&"f");
+    let has_type_letters = !type_letters.is_empty();
+
     // D-26：Tcl glob 语义（弃 glob crate——其 ** 递归 / {a,b} 交替 /
     // 前导点匹配 / 排序输出全部与 tclsh 相悖）：
     //   * 模式段用 string match 语义（* ? [...]）
-    //   * `*`/`?`/`[...]` 不匹配前导点（除非模式段字面以 . 开头）
+    //   * `*`/`?`/`[...]` 不匹配前导点——除非 matchHidden（模式段字面
+    //     以 . 开头，或 -types 含 hidden——tclUnixFile.c:362-367
+    //     matchHiddenPat/matchHidden）
     //   * 目录遍历按 read_dir 序（tclsh 不排序——同文件系统上与
     //     readdir 输出字节对齐）
     //   * 无 ** 递归、无 {a,b} 交替（字面字符）
-    fn seg_match(pattern: &str, name: &str) -> bool {
-        if name.starts_with('.') && !pattern.starts_with('.') {
+    fn seg_match(pattern: &str, name: &str, match_hidden: bool) -> bool {
+        if name.starts_with('.') && !pattern.starts_with('.') && !match_hidden {
             return false;
         }
         crate::interp::util::glob_match(pattern, name)
@@ -2912,22 +2950,39 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect_entry(
         host: &dyn crate::host::HostFs,
         path: &str,
+        name: &str,
         rest: &[&str],
-        types: &Option<String>,
+        gt: &GlobTypes<'_>,
         out: &mut Vec<String>,
     ) {
         if rest.is_empty() {
-            let is_dir = host.is_dir(path);
-            if let Some(ty) = types {
-                let want_dir = ty.contains('d');
-                let want_file = ty.contains('f');
-                if want_dir && !is_dir {
-                    return;
-                }
-                if want_file && is_dir {
+            // UnixMatchType（tclUnixFile.c:490-545）：perm 组 AND——
+            // hidden = 首点拒绝非点（:513）；readonly/r/w/x = 位探针；
+            // 类型字母组 OR（bcdpsfl 任一命中即过；l/b/c/p/s 面挂账
+            // HostFs trait 扩展）。
+            if gt.hidden && !name.starts_with('.') {
+                return;
+            }
+            if gt.readonly && host.writable(path) {
+                return;
+            }
+            if gt.r && !host.readable(path) {
+                return;
+            }
+            if gt.w && !host.writable(path) {
+                return;
+            }
+            if gt.x && !host.executable(path) {
+                return;
+            }
+            if gt.has_type_letters {
+                let is_dir = host.is_dir(path);
+                let ok = (gt.want_dir && is_dir) || (gt.want_file && !is_dir);
+                if !ok {
                     return;
                 }
             }
@@ -2935,37 +2990,62 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return;
         }
         if host.is_dir(path) {
-            walk_dir(host, path, rest, types, out);
+            walk_dir(host, path, rest, gt, out);
         }
     }
 
+    struct GlobTypes<'a> {
+        /// 仅 -types hidden（UnixMatchType 的 PERM_HIDDEN 过滤——模式
+        /// 首点不算 perm，只影响 matchHiddenPat 的点闸旁路）。
+        hidden: bool,
+        readonly: bool,
+        r: bool,
+        w: bool,
+        x: bool,
+        want_dir: bool,
+        want_file: bool,
+        has_type_letters: bool,
+        _marker: std::marker::PhantomData<&'a ()>,
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn walk_dir(
         host: &dyn crate::host::HostFs,
         dir: &str,
         segs: &[&str],
-        types: &Option<String>,
+        gt: &GlobTypes<'_>,
         out: &mut Vec<String>,
     ) {
         let (seg, rest) = (segs[0], &segs[1..]);
+        // matchHidden = 段首点（matchHiddenPat）或 -types hidden
+        //（tclUnixFile.c:362-367）。
+        let match_hidden = gt.hidden || seg.starts_with('.');
         let literal = !seg.contains('*') && !seg.contains('?') && !seg.contains('[');
         if literal {
             let path = join(dir, seg);
-            if seg_match(seg, seg) && host.exists(&path) {
-                collect_entry(host, &path, rest, types, out);
+            if seg_match(seg, seg, match_hidden) && host.exists(&path) {
+                collect_entry(host, &path, seg, rest, gt, out);
             }
             return;
         }
         let read_dir_path = if dir.is_empty() { ".".to_string() } else { dir.to_string() };
-        let rd = match host.list_dir(&read_dir_path) {
+        let mut rd = match host.list_dir(&read_dir_path) {
             Ok(rd) => rd,
             Err(_) => return,
         };
+        // matchHidden 下 readdir 的 `.`/`..` 天然在列（tclUnixFile.c:368
+        // 起 while(readdir) 不剔除——只有非 matchHidden 才 continue 跳
+        // 点项）；rtcl 的 list_dir 不含二者，这里补射。
+        if match_hidden {
+            rd.insert(0, ".".to_string());
+            rd.insert(1, "..".to_string());
+        }
         for name in rd {
-            if !seg_match(seg, &name) {
+            if !seg_match(seg, &name, match_hidden) {
                 continue;
             }
             let path = join(dir, &name);
-            collect_entry(host, &path, rest, types, out);
+            collect_entry(host, &path, &name, rest, gt, out);
         }
     }
 
@@ -2983,11 +3063,24 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             continue;
         }
         let absolute = full_pattern.starts_with('/');
+        // matchHiddenPat = 逐段的段首点（tclUnixFile.c:362）——在
+        // walk_dir 按段判定；此处不再全局置 hidden。
+        let gt = GlobTypes {
+            hidden: want_hidden,
+            readonly: want_readonly,
+            r: want_r,
+            w: want_w,
+            x: want_x,
+            want_dir,
+            want_file,
+            has_type_letters,
+            _marker: std::marker::PhantomData,
+        };
         let mut matched: Vec<String> = Vec::new();
         if absolute {
-            walk_dir(interp.host_fs.as_ref(), "/", &segs, &types, &mut matched);
+            walk_dir(interp.host_fs.as_ref(), "/", &segs, &gt, &mut matched);
         } else {
-            walk_dir(interp.host_fs.as_ref(), "", &segs, &types, &mut matched);
+            walk_dir(interp.host_fs.as_ref(), "", &segs, &gt, &mut matched);
         }
         for p in matched {
             let s = if tails {

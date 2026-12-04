@@ -12,6 +12,17 @@
 > 失败 697 case/37 文件已按 T1-T7 工作组归好（T4 命令清单 374、T1
 > 数字 266、T7 内部 24、T6 OO 19、T5 ns 11、T3 2）——这就是本节的
 > 迁移面工作清单。探针档案 **317/437**（122 项）。
+> **架构红线（2026-12-04 用户定调）**：tcl 9.1 里**脚本实现的函数，
+> rtcl 不得 Rust 实现**——判定器 = C 源（ensemble impl-map 的 NULL
+> proc 项 / library/*.tcl / C 内嵌 findproc 串）+ `info procs` 形态
+> 面。承载 = vendored 真实库（tcl-stdlib/ 整树，boot 定向 source）
+> 或 rtcl_ext.tcl（rtcl-only 扩展）；Rust 侧仅 C 内建才实现。已按
+> 此治理：zipfs find/Find（tclZipfs.c:6428 findproc 内嵌串 →
+> tcl-stdlib/zipfs_procs.tcl 物化，cmd_zipfs find 臂仅留 ensemble
+> objv 重写的 arity 面 + 委托）、throw（C 内建 ✓ Rust 正当）。
+> 审计仪：`info procs` 顶层/::tcl::/children 三面 oracle 对拍——
+> 2026-12-04 实测零差分（vendored init.tcl/history.tcl 装载 +
+> throw C 形 + zipfs_procs 的合力）。
 > **::tcl:: 平行拆分族 197 名落地（2026-12-04）**：单转发器 + 精确
 > 名册 + children 序逆搜钉序——`info commands ::tcl::*` 全族清单、
 > `namespace children ::tcl` 枚举序、调用/坏名形 oracle 全对齐；close
@@ -385,10 +396,30 @@
   专属**（oracle 钉形：顶层 `zipfs Find`/`zipfs tcl_library_init` =
   unknown-or-ambiguous，列表不含二者——split_invocation 判别分表）。
   mkimg 族能力面挂账见拆分族条目残差③。
-- [ ] **`zipfs find` 真实文件系统行走**：oracle `zipfs find /tmp` 列
-  49206 项（走真实 FS 目录树）；rtcl 仅扫 ZipFS 挂载（0 项）——
-  find 的 FS 行走引擎 + -pattern/-chroot 语义待移植（tclZipfs.c
-  ZipFSFindCmd 考古）。
+- [x] **`zipfs find` 真实文件系统行走** [FIXED 2026-12-04，按架构
+  红线以脚本承载]：9.1 的 find = **脚本 proc**（tclZipfs.c:6428
+  findproc 内嵌串——C ensemble 表 `{"find", NULL}` 无 Rust 对应物
+  的资格）——物化为 tcl-stdlib/zipfs_procs.tcl（逐字：glob 两遍
+  `-nocomplain *` + `-types hidden *`、try-on-error 层空、先序递归
+  跳 . ..、find = lsort 全表），boot 载（load_tcl_library ③b）；
+  cmd_zipfs find 臂 = ensemble objv 重写的 arity 面 + 委托
+  （`::tcl::zipfs::find {dir}`）。oracle 电池全对齐：arity 形
+  （顶层 zipfs find/拆分 ::tcl::zipfs::find 双形）、不存在/文件参
+  → 空表、/tmp 全量行走、`info procs ::tcl::zipfs::find` 在册；
+  /etc/alternatives 符号链接树全量行走 12324/35 两引擎同数（oracle
+  脚本本无环防护——PATH_MAX 兜底，rtcl 语义同源）。
+  **连带修复两枚 8.6/9.1 双违例**：①`file tail`/`file dirname` 的
+  std::path 归一化（`file tail /a/b/.` 出 "b" 而非 "."；`file
+  dirname /a/b/./c` 丢 "/." 尾）→ tclPathPart 逐字段语义（`.`/`..`
+  保真、dirname 逐字前缀、裸名 → "."、根自返）——zipfs find 的
+  `{. ..}` 守卫即栽在 tail 归一化上（/././. 无限递归 → 深度闸）；
+  ②`glob -types` 全层重写（tclFileName.c:1393-1450 参数=**列表** +
+  tclUnixFile.c:362-367/490-545 UnixMatchType）：hidden = 首点拒绝
+  非点（此前 "hidden".contains('d') 误判成仅目录！）、matchHidden =
+  段首点或 hidden 型（逐段）、matchHidden 下 readdir 的 `.`/`..`
+  天然在列（rtcl list_dir 无二者——合成）、perm 组 AND/类型字母组
+  OR（d/f 经 stat 解链接；l/b/c/p/s 待 HostFs trait 扩展挂账）。
+  readdir 原始序（hidden 直列的 . .. 先后）= fs 相关非可移植面。
 - [x] **`::tcl::clock` 名字空间（boot C 面 14）** [FIXED 2026-12-04，
   随拆分族批次]：14 名全在册；add/catch/clicks/format/getenv/
   microseconds/milliseconds/monotonic/scan/seconds 经转发器落

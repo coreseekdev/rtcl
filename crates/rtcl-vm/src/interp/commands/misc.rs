@@ -634,22 +634,27 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str(&format!("//zipfs:/{}", p)))
         }
         "find" => {
-            // zipfs find dir ?pattern?——目录内清单（通配可选）。
-            if args.len() < 3 {
+            // `zipfs find directoryName` — 9.1 的 find = **脚本 proc**
+            //（tclZipfs.c:6428 findproc 内嵌串 → vendored
+            // zipfs_procs.tcl，boot 载）。架构红线：脚本实现不得
+            // Rust 重写——这里只做 ensemble objv 重写的 arity 面
+            //（脚本 proc 内检查不触发；oracle 顶层形 = "zipfs find
+            // directoryName"、拆分形 = "::tcl::zipfs::find …"），命中
+            // 路径委托 vendored proc。脚本缺位（无 stdlib 构建）= 与
+            // oracle 未初始化同形的 unknown。
+            if args.len() != 3 {
                 return Err(Error::wrong_args_with_usage(
-                    "zipfs find", 3, args.len(), "directory ?pattern?",
+                    format!("{} find", args[0].as_str()),
+                    3,
+                    args.len(),
+                    "directoryName",
                 ));
             }
-            let dir = args[2].as_str();
-            let pattern = args.get(3).map(|v| v.as_str()).unwrap_or("*");
-            Ok(Value::from_list(
-                &interp
-                    .zipfs
-                    .find(dir, pattern)
-                    .into_iter()
-                    .map(|p| Value::from_str(&p))
-                    .collect::<Vec<_>>(),
-            ))
+            let script = format!(
+                "::tcl::zipfs::find {}",
+                crate::value::tcl_quote(args[2].as_str())
+            );
+            interp.eval(&script)
         }
         "mount" => {
             // zipfs mount mountpoint fileOrData ?password?——rtcl v1：

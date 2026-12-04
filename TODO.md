@@ -447,15 +447,31 @@
 - [ ] **里程碑 C——clock.tcl 脚本层**（stretch）：`::tcl::clock`
   boot C 面 14 命中按名挂载（rtcl clock.rs 原语别名）→ tzdata 读取 →
   clock format/scan/add 往返；依赖面已在（tzdata/ 经 file+source）。
-- [ ] **余项**：-f 模式摘除真实 history.tcl 的 Hist\* 族
-  （drop_stdin_history 键名单补 9 名——probe1/tclns 的 16 vs 7 面）；
-  `::tcl_library`/pkgconfig 的 zipfs 报告形态裁定（oracle 报
-  //zipfs:/app/tcl_library，rtcl 报 vendored 磁盘路径——cmp_globals/
-  pkgconfig_probe DIFF 回归；可选 zipfs mount_tree 仿真）；
-  default 构建 `::tcl::Pkg` 已入 stdlib.tcl（boot 面复核）；
-  msgs/*.msg 的 msgcat locale 面；**stdlib.tcl/stdlib_ext.tcl 收口
-  删除计划**（移植完成后仅留兼容垫片）；wasm 构建的 vendored 库
-  内嵌面（无磁盘——build.rs zipfs 化或维持 rtcl stdlib 回落）。
+- [x] **zipfs 报告形态对齐（2026-12-04 落地，cmp_globals 收口）**：
+  vendored 树 boot 整体 mount 为 `//zipfs:/app/tcl_library`（rtcl 自有
+  zipfs 子系统 mount_tree；tzdata/encoding/msgs/tclIndex 数据面一并
+  入卷）——`::tcl_library`/`auto_path`/`tcl_lib_path` 报 oracle 同形
+  zipfs 面；pkgIndex 递归扫描与 `source` 补 zipfs 感知（挂载清单
+  展开 + resolve 直读；pkgIndex 归属凭证与磁盘扫描同构）；pkgconfig
+  scriptdir 同源。`tcl_pkgPath` 旧 8.6 种子清退（rtcl 无安装前缀，
+  置空——oracle 的第三 auto_path 项为其安装 libdir，环境面）。
+- [x] **扩展层独立 + 垫片清零（2026-12-04 用户定调落地）**：
+  **stdlib.tcl / stdlib_ext.tcl 删除**——标准面全量移交 vendored 真
+  实库（parray/auto_\*×6/tclLog/::tcl::CopyDirectory/readFile 族/
+  ::tcl::tm 族/history/::tcl::Pkg 全部来自官方脚本，无让位 dance）；
+  rtcl-only 扩展合并为 **`rtcl_ext.tcl`**（throw/lambda/
+  lambda.finalizer/curry/function/ensemble/popen/{file copy}/{file
+  delete force}/stackdump/errorInfo——36 项裁定保留面的脚本部分），
+  挂专属卷 `//zipfs:/app/rtcl_ext`（embed-stdlib 5 文件，标准库卷
+  分离）；`{namespace inscope}` 垫片删除（namespace.rs inscope 原生
+  覆盖）；`::tcl::dict/mathop/unsupported/mathfunc` 名字空间改由
+  **注册面 ensure**（stdlib.tcl namespace eval 退役——tclsh 的 C
+  注册即建空间同构，p35/p42/dict_p35/dict_p42/mf_mathop91 五探针
+  转绿）。boot 序：真实库 → rtcl_ext 叠加（无重叠）。
+- [ ] **余项**：msgs/*.msg 的 msgcat locale 深度面；throw 下沉 Rust
+  builtin（可选，现为 ext 层脚本 proc、corpus 逐字节验证）；wasm 的
+  vendored 卷内存驻留面（5.9MB blob 已随构建内嵌，运行时懒解压
+  待评估）。
 - [ ] **里程碑 C——clock.tcl 脚本层**（stretch，收益重估：rtcl 原生
   clock 已与 oracle 逐字节一致，脚本层只补 `::tcl::clock` 名字空间
   形态——`::tcl::clock` boot C 面 14 命中按名挂载（rtcl clock.rs

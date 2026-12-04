@@ -27,8 +27,7 @@ OUTDIR = os.path.join(ROOT, "docs", "commands")
 DIVERGENCES = os.path.join(ROOT, "specs", "DIVERGENCES.md")
 PROBE_BASELINE = os.path.join(ROOT, "judge", "gates", "probe-baseline.txt")
 REGISTRY = os.path.join(ROOT, "crates", "rtcl-vm", "src", "interp", "registry.rs")
-STDLIB = [os.path.join(ROOT, "crates", "rtcl-vm", "src", "stdlib.tcl"),
-          os.path.join(ROOT, "crates", "rtcl-vm", "src", "stdlib_ext.tcl")]
+STDLIB = [os.path.join(ROOT, "crates", "rtcl-vm", "src", "rtcl_ext.tcl")]
 
 # ---------------------------------------------------------------- 名册 ----
 
@@ -310,14 +309,51 @@ def rtcl_extensions():
 
 
 def divergence_refs(cmd):
-    """DIVERGENCES.md / probe-baseline 中提及该命令的引用（弱关联）。"""
+    """DIVERGENCES.md / probe-baseline 中提及该命令的引用。
+
+    口径（2026-12-04 收紧）：词边界匹配（`for` 不得撞上 platform/
+    format 的英文正文）；**跳过已修复条目**（引用行近旁含 [FIXED]
+    标记的历史 D-x 不再打 🧪——它们不是开放差异）。probe-baseline
+    的 4 个基线 DIFF 文件名仍如实引用（环境/迭代序面，非命令语义）。
+    """
     refs = []
+    pat = re.compile(rf"(?<![\w]){re.escape(cmd)}(?![\w])")
+    resolved_pat = re.compile(
+        r"\[FIXED|已对齐|已收口|收口|全部 FIXED|大部分 FIXED|已转 SAME")
     try:
         with open(DIVERGENCES, encoding="utf-8") as f:
-            for i, ln in enumerate(f, 1):
-                if cmd in ln and "D-" in ln:
-                    refs.append(f"DIVERGENCES.md:{i}")
-                    break
+            lines = f.read().splitlines()
+        first_heading = next(
+            (i for i, ln in enumerate(lines, 1) if ln.startswith("## ")), None)
+        # 节级判定：### D-x 小节内含任何收口标记 → 整节视为已修复
+        # （D-37 trace「①-⑧ 全部 FIXED」、D-9 try「已对齐」类——标记
+        # 常在节头/节尾，±行窗漏判）。
+        section_resolved = {}
+        sec_start = None
+        for i, ln in enumerate(lines, 1):
+            if ln.startswith("### D-") or ln.startswith("## "):
+                sec_start = i
+            elif sec_start is not None and (ln.startswith("### D-") or ln.startswith("## ")):
+                body = "\n".join(lines[sec_start - 1:i - 1])
+                section_resolved[sec_start] = bool(resolved_pat.search(body))
+                sec_start = i
+        for i, ln in enumerate(lines, 1):
+            if pat.search(ln) and "D-" in ln:
+                # 命中行在文件头引言（首个 ## 标题之前）= 历史叙述，
+                # 跳过（trace:6 类——头注提及 D-36 崩溃属蒸馏叙事）。
+                if first_heading is None or i < first_heading:
+                    continue
+                # 命中行自身是小节标题（## / ### 收口段头）→ 该节已收口。
+                if ln.startswith(("###", "##")):
+                    continue
+                # 命中行所属小节 = 其上方最近的 ### D- 标题
+                sec = max((j for j in section_resolved if j <= i), default=None)
+                if sec is not None and section_resolved[sec]:
+                    continue
+                if resolved_pat.search(ln):
+                    continue
+                refs.append(f"DIVERGENCES.md:{i}")
+                break
     except OSError:
         pass
     try:
@@ -325,7 +361,7 @@ def divergence_refs(cmd):
             for ln in f:
                 n = ln.strip()
                 if n and cmd in n:
-                    refs.append(f"probe-baseline: {n}")
+                    refs.append(f"probe-baseline: {n}（基线内 DIFF 文件名）")
     except OSError:
         pass
     return refs

@@ -912,11 +912,16 @@ mod tests {
     }
 
     #[test]
-    fn double_negation_eliminated() {
+    fn double_negation_preserved() {
+        // 9.1 oracle：!!5 = 1（数值取反逐个生效）——Not+Not **不消除**
+        // （旧恒等折叠对非 0/1 操作数错误，2026-12-04 退役）。
         let ops = compile_expr_with_peephole("!!$x").unwrap();
-        // Double negation should be eliminated — only LoadVar remains
         assert!(ops.iter().any(|o| matches!(o, OpCode::LoadVar(_))));
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::Not)));
+        let nots = ops
+            .iter()
+            .filter(|o| matches!(o, OpCode::Not))
+            .count();
+        assert_eq!(nots, 2, "both Not ops must survive: {ops:?}");
     }
 
     // -- Folding only when exact: Tcl widens i64 overflow to bignum,

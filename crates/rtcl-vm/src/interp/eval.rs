@@ -1632,10 +1632,16 @@ impl Interp {
                         self.global_insert("auto_index".to_string(), Value::empty());
                         self.global_mark_array("auto_index", None);
                     }
-                    let has_unknown = self.procs.contains_key("unknown")
+                    // 隐藏命令**存在但不可调**——不触发 unknown 回落
+                // （interp hide set 后 ::unknown 体里的 set 调用若再入
+                // unknown 即无限递归；hiding_is_thorough 钉形）。real
+                // tclsh 的隐藏命令对 unknown 同样不可见。
+                    let hidden_hit = self.hidden_cmds.contains_key(cmd_name);
+                    let has_unknown = !hidden_hit
+                        && (self.procs.contains_key("unknown")
                         || self.procs.contains_key("::unknown")
                         || self.ensembles.contains_key("unknown")
-                        || self.ensembles.contains_key("::unknown");
+                        || self.ensembles.contains_key("::unknown"));
                     if has_unknown {
                         let mut unknown_args = vec![Value::from_str("::unknown")];
                         unknown_args.extend(args.iter().cloned());

@@ -179,7 +179,58 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .unwrap_or_default();
         if !auto_path.is_empty() {
             if let Some(list) = Value::from_str(&auto_path).as_list() {
+                // zipfs 卷根（//zipfs:/app）——pkgIndex 也可能在挂载卷内
+                // （oracle 的库 = zipfs 内嵌同形）；walk 以挂载文件清单
+                // 展开（zipfs 只读，无子目录物化）。
+                let mut zipfs_files: Vec<String> = Vec::new();
                 for dir in &list {
+                    if dir.as_str().starts_with("//zipfs:") {
+                        let prefix = dir.as_str().trim_end_matches('/').to_string();
+                        for f in interp.zipfs.list_all() {
+                            if f.starts_with(&prefix) {
+                                zipfs_files.push(f);
+                            }
+                        }
+                    }
+                }
+                if !zipfs_files.is_empty() {
+// perf-lint:expect(PERF012, reason = "once-per-package-directory scan — zipfs 卷 pkgIndex 冷路径")
+                    for f in &zipfs_files {
+                        if !f.ends_with("/pkgIndex.tcl") {
+                            continue;
+                        }
+                        let dir = f
+                            .rsplit_once('/')
+                            .map(|(d, _)| d.to_string())
+                            .unwrap_or_default();
+                        // 归属凭证：source 期间登记捕捉本 pkgIndex（与
+                        // 磁盘扫描同构）。
+                        interp.pkg_sourcing_pkgindex = Some(f.clone());
+                        let _ = interp.eval_isolated(&format!(
+                            "set dir {{{d}}}; source {{{f}}}",
+                            d = dir,
+                            f = f
+                        ));
+                        interp.pkg_sourcing_pkgindex = None;
+                        if let Some(v) = interp.packages.get(&name).cloned() {
+                            if satisfied(&v) {
+                                commit_package_files(interp, &name, None);
+                                return Ok(Value::from_str(&v));
+                            }
+                        }
+                        let ran = run_ifneeded(interp, &name, &satisfied);
+                        if let RanIfneeded::Provided { script } = &ran {
+                            if let Some(v) = interp.packages.get(&name).cloned() {
+                                commit_package_files(interp, &name, Some(script));
+                                return Ok(Value::from_str(&v));
+                            }
+                        }
+                    }
+                }
+                for dir in &list {
+                    if dir.as_str().starts_with("//zipfs:") {
+                        continue;
+                    }
                     let mut stack: Vec<(std::path::PathBuf, usize)> =
                         vec![(std::path::PathBuf::from(dir.as_str()), 0)];
                     // perf-lint:expect(PERF012, reason = "once-per-package-directory scan — require 的冷路径 pkgIndex 树扫描")

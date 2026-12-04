@@ -325,12 +325,16 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 走文本面；native 文件按编码字节读。
     let contents = if let Some(enc) = &encoding {
         if path.starts_with("//zipfs:") {
-            interp.host_fs.read_file(path).map_err(|e| {
-                Error::runtime(
-                    format!("couldn't read file \"{}\": {}", path, e),
-                    crate::error::ErrorCode::Io,
-                )
-            })?
+            // zipfs 卷 = 已解码文本（挂载内容 UTF-8）——resolve 直读。
+            match interp.zipfs.resolve(path) {
+                Some(b) => String::from_utf8_lossy(&b).to_string(),
+                None => {
+                    return Err(Error::runtime(
+                        format!("couldn't read file \"{}\": no such file or directory", path),
+                        crate::error::ErrorCode::Io,
+                    ))
+                }
+            }
         } else {
             if !crate::encoding::known(enc) {
                 super::list::set_error_code(
@@ -349,6 +353,16 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 super::list::set_error_code(interp, &e.error_code());
                 Error::Msg(e.message())
             })?
+        }
+    } else if path.starts_with("//zipfs:") {
+        match interp.zipfs.resolve(path) {
+            Some(b) => String::from_utf8_lossy(&b).to_string(),
+            None => {
+                return Err(Error::runtime(
+                    format!("couldn't read file \"{}\": no such file or directory", path),
+                    crate::error::ErrorCode::Io,
+                ))
+            }
         }
     } else {
         interp.host_fs.read_file(path).map_err(|e| {
@@ -3375,8 +3389,11 @@ mod tests {
         let mut interp = Interp::new();
         let result = interp.eval("file bogus /path");
         assert!(result.is_err());
+        // 9.1 oracle 钉形：file 是 ensemble——坏子命令报
+        // unknown or ambiguous subcommand（8.6 为 "bad option"）。
         let msg = format!("{}", result.unwrap_err());
-        assert!(msg.contains("bad option"));
+        assert!(msg.contains("unknown or ambiguous subcommand"));
+        assert!(msg.contains("must be atime"));
     }
 
     // ── file stat array fields ────────────────────────────────────────────────

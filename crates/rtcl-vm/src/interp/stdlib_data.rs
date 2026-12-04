@@ -40,25 +40,29 @@ pub fn tcl_library_dir() -> Option<String> {
     }
 }
 
-/// `::tcl_library`/pkgconfig scriptdir 的生效报告值：vendored 库可用时
-/// 报告真实目录，否则回落内嵌 zipfs 布局。调用点局部解析（路径是
-/// 运行期值，不做静态化）。
+/// `::tcl_library`/pkgconfig scriptdir 的生效报告值：vendored 库可用
+/// （磁盘目录**或**构建期内嵌 blob）即报 oracle 同形 zipfs 面
+/// `//zipfs:/app/tcl_library`（卷由 load_tcl_library mount）。None =
+/// 两者皆缺（回落 embed-stdlib 布局）。
 #[cfg(feature = "tcl-stdlib")]
 pub fn tcl_library_report() -> Option<String> {
-    tcl_library_dir()
+    if tcl_library_dir().is_some() || !vendored_tcl_tree().is_empty() {
+        Some("//zipfs:/app/tcl_library".to_string())
+    } else {
+        None
+    }
 }
 
 /// 内嵌脚本树：`<库相对路径>` → 剥注释后的脚本全文（与启动预置同源）。
+/// tcl-stdlib 默认后本树 = **rtcl 扩展层**（rtcl_ext + ui/http/log/
+/// rules），挂 `//zipfs:/app/rtcl_ext`——标准库面来自 vendored 真实库
+/// （`vendored_tcl_tree`，挂 `//zipfs:/app/tcl_library`），两者不混。
 #[cfg(feature = "embed-stdlib")]
 pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] {
     &[
         (
-            "stdlib.tcl",
-            include_str!(concat!(env!("OUT_DIR"), "/stdlib.tcl")),
-        ),
-        (
-            "stdlib_ext.tcl",
-            include_str!(concat!(env!("OUT_DIR"), "/stdlib_ext.tcl")),
+            "rtcl_ext.tcl",
+            include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl")),
         ),
         ("ui.tcl", include_str!(concat!(env!("OUT_DIR"), "/ui.tcl"))),
         ("http.tcl", include_str!(concat!(env!("OUT_DIR"), "/http.tcl"))),
@@ -75,9 +79,39 @@ pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] {
     &[]
 }
 
-/// `//zipfs:/app/tcl_library/<name>` 命中内嵌树？（file exists 面）。
+/// vendored 真实 Tcl 标准库（build.rs `vendor_tcl_stdlib` 打包）：
+/// `tcl-stdlib` feature 下从 blob/index 还原 `<相对路径> → 字节`。
+/// native 有磁盘时 `tcl_library_dir` 优先，本树为 wasm/无磁盘回落。
+// GENERATED（build.rs）：blob + (path, offset, len) 索引（模块级
+// include——items 不能在表达式位置粘贴）。
+#[cfg(feature = "tcl-stdlib")]
+mod vendored_stdlib {
+    include!(concat!(env!("OUT_DIR"), "/tcl_stdlib_index.rs"));
+}
+
+#[cfg(feature = "tcl-stdlib")]
+pub fn vendored_tcl_tree() -> Vec<(String, Vec<u8>)> {
+    use vendored_stdlib::{BLOB, INDEX};
+    INDEX
+        .iter()
+        .map(|(name, off, len)| {
+            (
+                (*name).to_string(),
+                BLOB[*off as usize..(*off + *len) as usize].to_vec(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "tcl-stdlib"))]
+pub fn vendored_tcl_tree() -> Vec<(String, Vec<u8>)> {
+    Vec::new()
+}
+
+/// `//zipfs:/app/rtcl_ext/<name>` 命中内嵌树？（file exists 面——
+/// rtcl 扩展层专属挂载，标准库面走 vendored 卷）。
 pub fn embedded_exists(path: &str) -> bool {
-    let prefix = "app/tcl_library/";
+    let prefix = "app/rtcl_ext/";
     let Some(rel) = path.strip_prefix(prefix) else {
         return false;
     };
@@ -86,7 +120,7 @@ pub fn embedded_exists(path: &str) -> bool {
 
 /// 内嵌脚本内容（`file read`/`source` 面的支撑；未命中 = None）。
 pub fn embedded_read(path: &str) -> Option<&'static str> {
-    let prefix = "app/tcl_library/";
+    let prefix = "app/rtcl_ext/";
     let rel = path.strip_prefix(prefix)?;
     embedded_tcl_tree()
         .iter()

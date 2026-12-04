@@ -346,7 +346,9 @@ fn test_crlf_in_quoted() {
     let cmds = parse("set x \"line1\r\nline2\"").unwrap();
     match &cmds[0].words[2] {
         Word::Literal(s) => {
-            assert!(s.contains("\r\n"), "quoted should preserve CRLF: {:?}", s);
+            // tclParse.c 引号内 CRLF 归一化 → 单 \n（oracle 钉形
+            // 2026-12-04：引号内字面 CRLF 长 3）。
+            assert_eq!(s, "line1\nline2", "CRLF must fold to LF: {:?}", s);
         }
         w => panic!("expected literal, got {:?}", w),
     }

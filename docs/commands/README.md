@@ -10,11 +10,11 @@
 
 | 状态 | 数量 |
 |---|---|
-| ✅ | 280 |
-| 🧪 | 42 |
+| ✅ | 317 |
+| 🧪 | 5 |
 | ❌ | 213 |
-| ➕ | 46 |
-| 合计 | 581 |
+| ➕ | 44 |
+| 合计 | 579 |
 
 双端一致面：顶层命令 117/117、`::tcl::mathop` 27、`::tcl::dict` 22、
 `::oo` 全家（14+18+12+7+15+14）、`patchlevel` 9.1.0。
@@ -66,7 +66,7 @@
 `specs/DIVERGENCES.md`（D-x 台账）、TODO.md T1-T10 工作组。
 涉及命令（🧪）：
 
-`append`、`array`、`break`、`catch`、`chan`、`clock`、`const`、`dict`、`encoding`、`eof`、`error`、`eval`、`exec`、`exit`、`file`、`fileevent`、`for`、`format`、`glob`、`global`、`incr`、`info`、`interp`、`lappend`、`lmap`、`proc`、`read`、`regsub`、`return`、`scan`、`set`、`socket`、`string`、`throw`、`time`、`trace`、`try`、`unknown`、`unset`、`update`、`vwait`、`yield`
+`regsub`、`return`、`string`、`try`、`unknown`
 
 ## ③ 参数面差异
 
@@ -78,7 +78,7 @@ PRODUCTION.md D-1（占位形式 wrong # args）。待补：逐命令 synopsis
 
 ## ④ rtcl-only（➕）
 
-`*`、`+`、`-`、`/`、`::history`、`alias`、`case`、`collect`、`debug`、`defer`、`disassemble`、`env`、`exists`、`finalize`、`getref`、`job`、`json`、`json::decode`、`json::encode`、`kill`、`local`、`loop`、`lsubst`、`pack`、`rand`、`range`、`readdir`、`ref`、`setref`、`sleep`、`stacktrace`、`taint`、`tcl::process`、`tcl_endOfWord`、`tcl_startOfNextWord`、`tcl_startOfPreviousWord`、`tcl_wordBreakAfter`、`tcl_wordBreakBefore`、`unpack`、`untaint`、`upcall`、`wait`、`xtrace`、`{file copy}`、`{file delete force}`、`{namespace inscope}`
+`*`、`+`、`-`、`/`、`alias`、`case`、`collect`、`debug`、`defer`、`disassemble`、`env`、`exists`、`finalize`、`getref`、`job`、`json`、`json::decode`、`json::encode`、`kill`、`local`、`loop`、`lsubst`、`pack`、`rand`、`range`、`readdir`、`ref`、`setref`、`sleep`、`stacktrace`、`taint`、`tcl::process`、`tcl_endOfWord`、`tcl_startOfNextWord`、`tcl_startOfPreviousWord`、`tcl_wordBreakAfter`、`tcl_wordBreakBefore`、`unpack`、`untaint`、`upcall`、`wait`、`xtrace`、`{file copy}`、`{file delete force}`
 
 ## ⑤ 名字空间与包面差异
 

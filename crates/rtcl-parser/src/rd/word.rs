@@ -160,6 +160,18 @@ fn parse_quoted_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word> 
                 tokens.push_char(backslash_subst(cur));
                 start = cur.pos();
             }
+            Token::Newline => {
+                // tclParse.c 引号内 CRLF 归一化：\r\n 对 → 单 \n
+                // （oracle 钉形 2026-12-04：引号内字面 CRLF 长 3 非 4）。
+                // **advance 必须在席**——遗漏即游标停在 Newline 上
+                // 无限 push '\n'（系统级 OOM 81GB 实证 2026-12-04）。
+                if cur.pos() != start {
+                    tokens.push_str(cur.slice(start));
+                }
+                tokens.push_char('\n');
+                cur.advance();
+                start = cur.pos();
+            }
             _ => {
                 cur.advance();
             }

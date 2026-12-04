@@ -688,7 +688,6 @@ impl ByteCode {
     /// Patterns (2-op):
     /// - `StoreVar(x) + Pop` → `StoreVarPop(x)` + `Nop`
     /// - `PushInt(0/1)` before `JumpTrue/JumpFalse` → `PushFalse/PushTrue`
-    /// - `Not + Not` → `Nop + Nop` (double negation elimination)
     ///
     /// Patterns (3-op constant folding):
     /// - `PushInt(a) + PushInt(b) + ArithOp` → `PushInt(result)` + `Nop + Nop`
@@ -1481,13 +1480,9 @@ impl ByteCode {
                     changed = true;
                     i += 1;
                 }
-                // Double negation elimination
-                (OpCode::Not, OpCode::Not) => {
-                    self.ops[i] = OpCode::Nop;
-                    self.ops[i + 1] = OpCode::Nop;
-                    changed = true;
-                    i += 2;
-                }
+                // 注意：Not+Not **不消除**——tcl 的 `!` 是数值真值取反
+                // （!5=0），`!!5` = !(!5) = 1 ≠ 5（oracle 钉形
+                // 2026-12-04）；对 0/1 操作数恒等成立、一般数值不成立。
                 _ => {
                     i += 1;
                 }

@@ -3,7 +3,8 @@
 
 use super::Interp;
 use crate::command::{CommandFunc, CommandCategory, CommandMeta};
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCode, Result};
+use crate::value::Value;
 use rtcl_parser::CmdId;
 
 use super::commands::*;
@@ -404,6 +405,222 @@ static CMD_TABLE_EVENT: &[CmdEntry] = &[
     CmdEntry { name: "interp",  func: interp_cmd::cmd_interp, cat: Extension, cmd_id: Some(CmdId::InterpCmd as u16), usage: "cmd ?arg ...?", help: "Create a child interpreter" },
 ];
 
+// ── ::tcl::<family>::<sub> 平行拆分命令族（T10 清单面，2026-12-04）────
+//
+// tclsh 把全局 ensemble 同时以名字空间拆分命令形态注册（`::tcl::
+// string::length abc` 直接可调）。钉形（oracle 9.1）：拆分命令是
+// **独立命令**——坏子命令 = 普通 `invalid command name "::tcl::
+// string::lengt"`（非 ensemble bad-option），usage 消息嵌**调用名**
+// （`wrong # args: should be "::tcl::string::length string"`）。
+//
+// 实现 = 单一通用转发器（::tcl::mathop 的「多行一 fn、调用名派生」
+// 同构）：调用名剥 `::tcl::<fam>::` 得 sub，argv[0] 保调用名、argv[1]
+// 插 sub 复调家族 ensemble 本体——usage/error 拼写自动随 objv[0]。
+// 子命令实现缺口（file home/tempdir、array default/for、info const
+// 族等）随拆分注册变为**调用面可见**，语义补齐归 T4 对应条目。
+
+/// `::tcl::<family>::<sub>` 通用转发——家族分派表见下方 match。
+fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let invoked = args[0].as_str();
+    let rest = invoked.strip_prefix("::").unwrap_or(invoked);
+    let (fam, sub) = rest
+        .strip_prefix("tcl::")
+        .and_then(|r| r.split_once("::"))
+        .ok_or(Error::InvalidCommand { name: invoked.to_string() })?;
+    // 拆分命令是**精确名**（oracle 钉形：`::tcl::array::def` = invalid
+    // command name——ensemble 顶层的前缀解析在拆分形态不存在）。不在
+    // 册子命令按未知命令报错，与未注册形态逐字节同形（InvalidCommand
+    // 的 TCL LOOKUP COMMAND errorCode 同路）。
+    let in_registry = NS_SPLIT_FWD_SUBS
+        .iter()
+        .chain(NS_SPLIT_FWD_SUBS_GATED.iter())
+        .any(|(f, subs)| *f == fam && subs.contains(&sub));
+    if !in_registry {
+        return Err(Error::InvalidCommand { name: invoked.to_string() });
+    }
+    let mut a: Vec<Value> = Vec::with_capacity(args.len() + 1);
+    a.push(args[0].clone());
+    a.push(Value::from_str(sub));
+    a.extend(args[1..].iter().cloned());
+    match fam {
+        "array" => array::cmd_array(interp, &a),
+        "binary" => binary::cmd_binary(interp, &a),
+        "info" => oo::cmd_info_entry(interp, &a),
+        "namespace" => oo::cmd_namespace_entry(interp, &a),
+        "string" => string_cmds::cmd_string(interp, &a),
+        "unicode" => misc::cmd_unicode(interp, &a),
+        "zipfs" => misc::cmd_zipfs(interp, &a),
+        "prefix" => misc::cmd_tcl_prefix(interp, &a),
+        "zlib" => zlib::cmd_zlib(interp, &a),
+        #[cfg(feature = "clock")]
+        "clock" => clock::cmd_clock(interp, &a),
+        #[cfg(feature = "file")]
+        "file" => io::cmd_file(interp, &a),
+        #[cfg(feature = "file")]
+        "encoding" => io::cmd_encoding(interp, &a),
+        #[cfg(feature = "io")]
+        "chan" => chan_io::cmd_chan(interp, &a),
+        #[cfg(feature = "exec")]
+        "process" => exec_cmd::cmd_tcl_process(interp, &a),
+        #[cfg(feature = "std")]
+        "timer" => event::cmd_timer(interp, &a),
+        _ => Err(Error::runtime(
+            format!("invalid namespace-split command name \"{invoked}\""),
+            ErrorCode::NotFound,
+        )),
+    }
+}
+
+/// 拆分行宏摊平：整表展开（数组字面量须整体出自宏——单宏位不能膨胀
+/// 为多元素）。`ns_split_parts! { fam, usage, [subs...]; ... }` →
+/// `(&[CmdEntry...], &[(&str, &[&str])])`——行表 + 族×子命令精确名册
+/// （转发器的在册校验同源，双表单点维护）。
+macro_rules! ns_split_parts {
+    ($($fam:literal, $usage:literal, [$($sub:literal),* $(,)?];)*) => {
+        (
+            &[
+                $(
+                    $(
+                        CmdEntry {
+                            name: concat!("::tcl::", $fam, "::", $sub),
+                            func: cmd_ns_split_forward,
+                            cat: Standard,
+                            cmd_id: None,
+                            usage: $usage,
+                            help: concat!("Namespace-split form of ", $fam),
+                        }
+                    ),*
+                ,)*
+            ],
+            &[
+                $( ($fam, &[$($sub),*]) ),*
+            ],
+        )
+    };
+}
+
+/// 无 feature 门槛的族（对应顶层命令在 CMD_TABLE 主表注册）。
+static CMD_TABLE_NS_SPLIT_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
+    "array", "subcommand ?arg ...?", ["anymore", "default", "donesearch",
+        "exists", "for", "get", "names", "nextelement", "set", "size",
+        "startsearch", "statistics", "unset"];
+    "binary", "subcommand ?arg ...?", ["decode", "encode", "format", "scan"];
+    "info", "subcommand ?arg ...?", ["args", "body", "cmdcount", "cmdtype",
+        "commands", "complete", "constant", "consts", "coroutine", "default",
+        "errorstack", "exists", "frame", "functions", "globals", "hostname",
+        "level", "library", "loaded", "locals", "nameofexecutable", "patchlevel",
+        "procs", "script", "sharedlibextension", "tclversion", "vars"];
+    "namespace", "subcommand ?arg ...?", ["children", "code", "current",
+        "delete", "ensemble", "eval", "exists", "export", "forget", "import",
+        "inscope", "origin", "parent", "path", "qualifiers", "tail", "unknown",
+        "upvar", "which"];
+    "prefix", "subcommand ?arg ...?", ["all", "longest", "match"];
+    "string", "subcommand ?arg ...?", ["cat", "compare", "equal", "first",
+        "index", "insert", "is", "last", "length", "map", "match", "range",
+        "repeat", "replace", "reverse", "tolower", "totitle", "toupper",
+        "trim", "trimleft", "trimright", "wordend", "wordstart"];
+    "unicode", "tonfc|tonfd|tonfkc|tonfkd ?-profile PROFILE? STRING",
+        ["tonfc", "tonfd", "tonfkc", "tonfkd"];
+    "zipfs", "subcommand ?arg ...?", ["Find", "canonical", "exists",
+        "find", "info", "list", "lmkimg", "lmkzip", "mkimg", "mkkey", "mkzip",
+        "mount", "mountdata", "root", "tcl_library_init", "unmount"];
+    "zlib", "subcommand ?arg ...?", ["adler32", "compress", "crc32",
+        "decompress", "deflate", "gunzip", "gzip", "inflate", "push", "stream"];
+};
+static CMD_TABLE_NS_SPLIT: &[CmdEntry] = CMD_TABLE_NS_SPLIT_PARTS.0;
+static CMD_TABLE_NS_SPLIT_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_PARTS.1;
+
+/// 转发器在册校验的名册并集：无门槛族 + 门槛族（gate 缺席时空表，
+/// 校验恒 false——与该族命令未注册同形）。
+static NS_SPLIT_FWD_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_SUBS;
+#[cfg(any(
+    feature = "clock",
+    feature = "file",
+    feature = "io",
+    feature = "exec",
+    feature = "std"
+))]
+static NS_SPLIT_FWD_SUBS_GATED: &[(&str, &[&str])] = &[
+    #[cfg(feature = "clock")]
+    ("clock", CMD_TABLE_NS_SPLIT_CLOCK_SUBS[0].1),
+    #[cfg(all(feature = "file", feature = "encoding"))]
+    ("encoding", CMD_TABLE_NS_SPLIT_ENCODING_SUBS[0].1),
+    #[cfg(feature = "file")]
+    ("file", CMD_TABLE_NS_SPLIT_FILE_SUBS[0].1),
+    #[cfg(feature = "io")]
+    ("chan", CMD_TABLE_NS_SPLIT_IO_SUBS[0].1),
+    #[cfg(feature = "exec")]
+    ("process", CMD_TABLE_NS_SPLIT_EXEC_SUBS[0].1),
+    #[cfg(feature = "std")]
+    ("timer", CMD_TABLE_NS_SPLIT_EVENT_SUBS[0].1),
+];
+#[cfg(not(any(
+    feature = "clock",
+    feature = "file",
+    feature = "io",
+    feature = "exec",
+    feature = "std"
+)))]
+static NS_SPLIT_FWD_SUBS_GATED: &[(&str, &[&str])] = &[];
+
+/// feature 门槛族——与各自顶层命令同 gate（registry register_builtins
+/// 的分表注册同构）。
+#[cfg(feature = "clock")]
+static CMD_TABLE_NS_SPLIT_CLOCK_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
+    "clock", "subcommand ?arg ...?", ["ConvertLocalToUTC", "GetDateFields",
+        "GetJulianDayFromEraYearMonthDay", "GetJulianDayFromEraYearWeekDay",
+        "add", "catch", "clicks", "format", "getenv", "microseconds",
+        "milliseconds", "monotonic", "scan", "seconds"];
+};
+#[cfg(feature = "clock")]
+static CMD_TABLE_NS_SPLIT_CLOCK: &[CmdEntry] = CMD_TABLE_NS_SPLIT_CLOCK_PARTS.0;
+static CMD_TABLE_NS_SPLIT_CLOCK_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_CLOCK_PARTS.1;
+#[cfg(feature = "file")]
+static CMD_TABLE_NS_SPLIT_FILE_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
+    "file", "subcommand ?arg ...?", ["atime", "attributes", "channels",
+        "copy", "delete", "dirname", "executable", "exists", "extension",
+        "home", "isdirectory", "isfile", "join", "link", "lstat", "mkdir",
+        "mtime", "nativename", "normalize", "owned", "pathtype", "readable",
+        "readlink", "rename", "rootname", "separator", "size", "split", "stat",
+        "system", "tail", "tempdir", "tempfile", "tildeexpand", "type",
+        "volumes", "writable"];
+};
+#[cfg(feature = "file")]
+static CMD_TABLE_NS_SPLIT_FILE: &[CmdEntry] = CMD_TABLE_NS_SPLIT_FILE_PARTS.0;
+static CMD_TABLE_NS_SPLIT_FILE_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_FILE_PARTS.1;
+#[cfg(all(feature = "file", feature = "encoding"))]
+static CMD_TABLE_NS_SPLIT_ENCODING_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
+    "encoding", "option ?arg ...?", ["convertfrom", "convertto", "dirs",
+        "names", "profiles", "system", "user"];
+};
+#[cfg(all(feature = "file", feature = "encoding"))]
+static CMD_TABLE_NS_SPLIT_ENCODING: &[CmdEntry] = CMD_TABLE_NS_SPLIT_ENCODING_PARTS.0;
+static CMD_TABLE_NS_SPLIT_ENCODING_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_ENCODING_PARTS.1;
+#[cfg(feature = "io")]
+static CMD_TABLE_NS_SPLIT_IO_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
+    "chan", "subcommand ?arg ...?", ["blocked", "close", "copy", "create",
+        "eof", "event", "flush", "gets", "isbinary", "names", "pending",
+        "pipe", "pop", "postevent", "push", "puts", "read", "seek", "tell",
+        "truncate"];
+};
+#[cfg(feature = "io")]
+static CMD_TABLE_NS_SPLIT_IO: &[CmdEntry] = CMD_TABLE_NS_SPLIT_IO_PARTS.0;
+static CMD_TABLE_NS_SPLIT_IO_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_IO_PARTS.1;
+#[cfg(feature = "exec")]
+static CMD_TABLE_NS_SPLIT_EXEC_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
+    "process", "subcommand ?arg ...?", ["autopurge", "list", "purge", "status"];
+};
+#[cfg(feature = "exec")]
+static CMD_TABLE_NS_SPLIT_EXEC: &[CmdEntry] = CMD_TABLE_NS_SPLIT_EXEC_PARTS.0;
+static CMD_TABLE_NS_SPLIT_EXEC_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_EXEC_PARTS.1;
+#[cfg(feature = "std")]
+static CMD_TABLE_NS_SPLIT_EVENT_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
+    "timer", "subcommand ?arg ...?", ["at", "cancel", "idle", "in", "info", "sleep"];
+};
+#[cfg(feature = "std")]
+static CMD_TABLE_NS_SPLIT_EVENT: &[CmdEntry] = CMD_TABLE_NS_SPLIT_EVENT_PARTS.0;
+static CMD_TABLE_NS_SPLIT_EVENT_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_EVENT_PARTS.1;
+
 impl Interp {
     /// tcl-stdlib：官方 9.1 标准库有**脚本实现**、rtcl 以 Rust builtin
     /// 抢注的命令名——feature 开时跳过注册，由真实库经 tclIndex
@@ -483,19 +700,73 @@ impl Interp {
         for entry in CMD_TABLE_MATHFUNC {
             self.register_entry(entry);
         }
+        // T10 平行拆分族（2026-12-04）：::tcl::<family>::<sub> 转发注册
+        // ——独立命令形态（oracle 钉形：坏子命令 = invalid command name
+        // 非 ensemble bad-option），usage 嵌调用名。
+        for entry in CMD_TABLE_NS_SPLIT {
+            self.register_entry(entry);
+        }
+        #[cfg(feature = "clock")]
+        for entry in CMD_TABLE_NS_SPLIT_CLOCK {
+            self.register_entry(entry);
+        }
+        #[cfg(feature = "file")]
+        for entry in CMD_TABLE_NS_SPLIT_FILE {
+            self.register_entry(entry);
+        }
+        #[cfg(all(feature = "file", feature = "encoding"))]
+        for entry in CMD_TABLE_NS_SPLIT_ENCODING {
+            self.register_entry(entry);
+        }
+        #[cfg(feature = "io")]
+        for entry in CMD_TABLE_NS_SPLIT_IO {
+            self.register_entry(entry);
+        }
+        #[cfg(feature = "exec")]
+        for entry in CMD_TABLE_NS_SPLIT_EXEC {
+            self.register_entry(entry);
+        }
+        #[cfg(feature = "std")]
+        for entry in CMD_TABLE_NS_SPLIT_EVENT {
+            self.register_entry(entry);
+        }
         // tclsh 的 BuiltinFuncTable 注册即创建 ::tcl::mathfunc 名字空间
         // ——没有它 `info commands ::tcl::mathfunc::*` 列出 0 项（命令
         // 在、可调用，唯独不可列；oracle 58 项）。::tcl::dict/::tcl::
         // mathop/::tcl::unsupported 同理（stdlib.tcl 的 namespace eval
         // 退役后由注册面直接建——ensemble 表命令的可列性依赖）。
-        for ns in [
-            "::tcl::mathfunc",
-            "::tcl::dict",
-            "::tcl::mathop",
-            "::tcl::unsupported",
-        ] {
+        //
+        // 序红线（2026-12-04）：`namespace children ::tcl` 的枚举 =
+        // tcl_order 重放本表**插入序**（Pkg 由 vendored init.tcl 尾
+        // 插）——oracle 枚举序 `file timer zipfs clock info binary
+        // namespace array encoding mathop zlib unsupported Pkg chan
+        // dict mathfunc prefix unicode process string` 经 tcl_order
+        // 逆搜钉得本序（三段：file/namespace 先行 → dict/mathop/
+        // mathfunc 原组 → 其余族尾段；feature 缺席的族自然跳过）。
+        #[cfg(feature = "file")]
+        self.ensure_ns_path("::tcl::file");
+        self.ensure_ns_path("::tcl::namespace");
+        for ns in ["::tcl::dict", "::tcl::mathop", "::tcl::mathfunc"] {
             self.ensure_ns_path(ns);
         }
+        for ns in ["::tcl::prefix", "::tcl::string", "::tcl::info", "::tcl::zlib"] {
+            self.ensure_ns_path(ns);
+        }
+        #[cfg(feature = "std")]
+        self.ensure_ns_path("::tcl::timer");
+        self.ensure_ns_path("::tcl::unsupported");
+        #[cfg(all(feature = "file", feature = "encoding"))]
+        self.ensure_ns_path("::tcl::encoding");
+        #[cfg(feature = "exec")]
+        self.ensure_ns_path("::tcl::process");
+        #[cfg(feature = "clock")]
+        self.ensure_ns_path("::tcl::clock");
+        self.ensure_ns_path("::tcl::unicode");
+        for ns in ["::tcl::array", "::tcl::binary", "::tcl::zipfs"] {
+            self.ensure_ns_path(ns);
+        }
+        #[cfg(feature = "io")]
+        self.ensure_ns_path("::tcl::chan");
     }
 
     /// 内建名 → 内建本体 fn（M3 遮蔽感知折叠的判别基准）：`commands`

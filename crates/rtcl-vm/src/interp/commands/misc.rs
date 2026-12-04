@@ -557,18 +557,30 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "canonical", "exists", "find", "info", "list", "lmkimg", "lmkzip",
         "mkimg", "mkkey", "mkzip", "mount", "mountdata", "root", "unmount",
     ];
+    // 拆分形态（::tcl::zipfs::<sub>，tclZipfs.c 双注册面）的子命令表比
+    // 顶层 ensemble 多 `Find` 别名与 `tcl_library_init`——oracle 钉形：
+    // 顶层 `zipfs Find` / `zipfs tcl_library_init` = unknown-or-ambiguous
+    // （列表不含二者），仅拆分命令在册。
+    const SUBS_SPLIT: &[&str] = &[
+        "canonical", "exists", "find", "info", "list", "lmkimg", "lmkzip",
+        "mkimg", "mkkey", "mkzip", "mount", "mountdata", "root",
+        "tcl_library_init", "unmount",
+    ];
     if args.len() < 2 {
         return Err(Error::wrong_args_msg(
             "wrong # args: should be \"zipfs subcommand ?arg ...?\"".to_string(),
         ));
     }
+    let split_invocation = args[0].as_str().contains("::zipfs::");
+    let subs: &[&str] = if split_invocation { SUBS_SPLIT } else { SUBS };
     let sub_word = args[1].as_str();
-    // 精确匹配恒优先于前缀（tclsh Tcl_GetIndexFromObj 同律——
-    // "mount" 命中自身而非 mountdata）。
-    let sub = if SUBS.contains(&sub_word) {
-        sub_word
+    // `Find` = find 的旧版别名（仅拆分形态）。精确匹配恒优先于前缀
+    // （tclsh Tcl_GetIndexFromObj 同律——"mount" 命中自身而非 mountdata）。
+    let normalized = if split_invocation && sub_word == "Find" { "find" } else { sub_word };
+    let sub = if subs.contains(&normalized) {
+        normalized
     } else {
-        let matches: Vec<&str> = SUBS
+        let matches: Vec<&str> = subs
             .iter()
             .copied()
             .filter(|s| s.starts_with(sub_word))
@@ -585,6 +597,16 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     match sub {
         "root" => Ok(Value::from_str("//zipfs:/")),
+        // tclZipfs.c TclZipfsTclLibraryInit：返回内嵌脚本库挂载点
+        // （oracle 钉形 `::tcl::zipfs::tcl_library_init` →
+        // //zipfs:/app/tcl_library）——::tcl_library 报告值同源。
+        "tcl_library_init" => {
+            #[cfg(feature = "tcl-stdlib")]
+            if let Some(p) = crate::interp::stdlib_data::tcl_library_report() {
+                return Ok(Value::from_str(&p));
+            }
+            Ok(Value::from_str(crate::interp::stdlib_data::TCL_LIBRARY_PATH))
+        }
         "list" => Ok(Value::from_list(
             &interp
                 .zipfs
@@ -1606,6 +1628,28 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             };
             interp.set_var(args[4].as_str(), value)?;
             Ok(Value::from_bool(param.is_some()))
+        }
+        // `info loaded ?interp? ?prefix?`（9.1；oracle 钉形）：rtcl 无
+        // load 面 → 当前 interp 恒空表；非空 interp 名不存在则
+        // `could not find interpreter "X"`（interp children 同源校验）。
+        "loaded" => {
+            if args.len() > 4 {
+                return Err(Error::wrong_args_with_usage(
+                    "info loaded",
+                    2,
+                    args.len(),
+                    "?interp? ?prefix?",
+                ));
+            }
+            if let Some(name) = args.get(2).map(|v| v.as_str()) {
+                if !name.is_empty() && !interp.child_interps.contains_key(name) {
+                    return Err(Error::runtime(
+                        format!("could not find interpreter \"{name}\""),
+                        crate::error::ErrorCode::NotFound,
+                    ));
+                }
+            }
+            Ok(Value::from_list(&[]))
         }
         "functions" => {
             if args.len() > 3 {

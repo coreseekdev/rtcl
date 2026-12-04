@@ -478,6 +478,180 @@ pub fn cmd_const(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::empty())
 }
 
+/// `unicode tonfc|tonfd|tonfkc|tonfkd ?-profile PROFILE? STRING`
+/// （9.1 新增；oracle 钉形 2026-12-04）。前缀解析子命令
+///（unknown or ambiguous + must be tonfc, tonfd, tonfkc, or tonfkd）；
+/// -profile strict/replace 校验（Invalid value "X" supplied for
+/// option "-profile". Must be "strict" or "replace".——句点结尾）。
+/// rtcl 解码面恒 strict 形，profile 当前只承载校验。
+pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    const SUBS: &[&str] = &["tonfc", "tonfd", "tonfkc", "tonfkd"];
+    if args.len() < 2 {
+        return Err(Error::wrong_args_msg(
+            "wrong # args: should be \"unicode subcommand ?arg ...?\"".to_string(),
+        ));
+    }
+    let sub_word = args[1].as_str();
+    // 前缀解析（ensemble 风格，与 oracle resolveSub 同律）。
+    let matches: Vec<&str> = SUBS
+        .iter()
+        .copied()
+        .filter(|s| s.starts_with(sub_word))
+        .collect();
+    let sub = match matches.as_slice() {
+        [one] => *one,
+        _ => {
+            return Err(Error::Msg(format!(
+                "unknown or ambiguous subcommand \"{}\": must be tonfc, tonfd, tonfkc, or tonfkd",
+                sub_word
+            )))
+        }
+    };
+    let mut i = 2usize;
+    let mut profile = "strict".to_string();
+    while i + 1 < args.len() {
+        if args[i].as_str() == "-profile" {
+            let v = args[i + 1].as_str();
+            if !matches!(v, "strict" | "replace") {
+                return Err(Error::runtime(
+                    format!(
+                        "Invalid value \"{}\" supplied for option \"-profile\". Must be \"strict\" or \"replace\".",
+                        v
+                    ),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            profile = v.to_string();
+            i += 2;
+        } else {
+            break;
+        }
+    }
+    if i != args.len() - 1 {
+        let _ = profile;
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"unicode {} ?-profile PROFILE? STRING\"",
+            sub
+        )));
+    }
+    let form = match sub {
+        "tonfc" => rtcl_unicode::normalize::NormalizeForm::Nfc,
+        "tonfd" => rtcl_unicode::normalize::NormalizeForm::Nfd,
+        "tonfkc" => rtcl_unicode::normalize::NormalizeForm::Nfkc,
+        _ => rtcl_unicode::normalize::NormalizeForm::Nfkd,
+    };
+    Ok(Value::from_str(&rtcl_unicode::normalize::normalize(
+        args[i].as_str(),
+        form,
+    )))
+}
+
+
+/// `zipfs`——9.1 的 ZipFS 归档/挂载 ensemble。rtcl v1：清单面齐全
+/// （14 子命令前缀解析 + bare/未知钉形），`list` = 空表（无挂载）、
+/// `root` = //zipfs:/、`exists` = 0、`canonical` = //zipfs:/ 前缀规
+/// 整；mount/lm* 系列尚未实现（无探针依赖——oracle 钉形 2026-12-04）。
+pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    const SUBS: &[&str] = &[
+        "canonical", "exists", "find", "info", "list", "lmkimg", "lmkzip",
+        "mkimg", "mkkey", "mkzip", "mount", "mountdata", "root", "unmount",
+    ];
+    if args.len() < 2 {
+        return Err(Error::wrong_args_msg(
+            "wrong # args: should be \"zipfs subcommand ?arg ...?\"".to_string(),
+        ));
+    }
+    let sub_word = args[1].as_str();
+    let matches: Vec<&str> = SUBS
+        .iter()
+        .copied()
+        .filter(|s| s.starts_with(sub_word))
+        .collect();
+    let sub = match matches.as_slice() {
+        [one] => *one,
+        _ => {
+            return Err(Error::Msg(format!(
+                "unknown or ambiguous subcommand \"{}\": must be canonical, exists, find, info, list, lmkimg, lmkzip, mkimg, mkkey, mkzip, mount, mountdata, root, or unmount",
+                sub_word
+            )))
+        }
+    };
+    match sub {
+        "root" => Ok(Value::from_str("//zipfs:/")),
+        "list" => Ok(Value::from_list(&[])),
+        "exists" => {
+            if args.len() != 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "zipfs exists", 3, args.len(), "fileName",
+                ));
+            }
+            let mount = args[2].as_str();
+            let mounted = mount == "//zipfs:/" || mount.starts_with("//zipfs:/");
+            Ok(Value::from_int(mounted as i64))
+        }
+        "canonical" => {
+            if args.len() < 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "zipfs canonical", 3, args.len(), "fileName",
+                ));
+            }
+            let p = args[2].as_str();
+            let p = p.trim_start_matches('/');
+            Ok(Value::from_str(&format!("//zipfs:/{}", p)))
+        }
+        "unmount" => Err(Error::runtime(
+            format!("zipfs unmount: mount not found \"{}\"", args.get(2).map(|v| v.as_str()).unwrap_or("")),
+            crate::error::ErrorCode::Generic,
+        )),
+        _ => Err(Error::runtime(
+            format!("zipfs {} not supported in this build", sub),
+            crate::error::ErrorCode::Generic,
+        )),
+    }
+}
+
+
+/// `::tcl::build-info`——9.1 构建指纹命令（无参；oracle 形
+/// `9.1.0+unknown.gcc-1502.static.tommath-0103`——rtcl 用自身
+/// 版本+工具链形，探针钉的是命令存在性与无参面）。
+pub fn cmd_tcl_build_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let _ = interp;
+    if !args.is_empty() {
+        // oracle：带参走 option 解析（ba 人程序面），rtcl v1 恒同值。
+        return Ok(Value::from_str("9.1.0+unknown.rust.static"));
+    }
+    Ok(Value::from_str("9.1.0+unknown.rust.static"))
+}
+
+/// `::tcl::InitAutoPath ?dir?`——tclsh 引导 proc（9.1）：把目录前置
+/// 追加进 auto_path（oracle 实测三次调用后 auto_path = //zipfs: 库
+/// 目录链）。rtcl：无 zipfs——每参 unshift 进 ::auto_path 头部。
+pub fn cmd_tcl_init_auto_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let dirs = if args.is_empty() {
+        Value::from_list(&[])
+    } else {
+        args[args.len() - 1].clone()
+    };
+    for d in dirs.as_list_strict().unwrap_or_default().iter().rev() {
+        let cur = interp.get_var("::auto_path").cloned().unwrap_or_default();
+        let mut items = cur
+            .as_list_strict()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| v.as_str().to_string())
+            .collect::<Vec<_>>();
+        let ds = d.as_str().to_string();
+        if !items.contains(&ds) {
+            items.insert(0, ds);
+        }
+        let _ = interp.set_var(
+            "::auto_path",
+            Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()),
+        );
+    }
+    Ok(interp.get_var("::auto_path").cloned().unwrap_or_default())
+}
+
 pub fn cmd_set(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match args.len() {
         2 => interp.read_var(args[1].as_str()),

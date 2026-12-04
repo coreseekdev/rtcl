@@ -22,11 +22,11 @@
 //! Tables are sorted inclusive code-point ranges, generated from
 //! UnicodeData (Python unicodedata); searched by binary search.
 
+pub mod normalize;
+pub mod normalize_tables;
 use std::cmp::Ordering;
-
 /// Inclusive, sorted, non-overlapping code-point ranges.
 type Ranges = &'static [(u32, u32)];
-
 fn in_ranges(table: Ranges, c: char) -> bool {
     let cp = c as u32;
     table
@@ -41,7 +41,6 @@ fn in_ranges(table: Ranges, c: char) -> bool {
         })
         .is_ok()
 }
-
 /// Letters: Lu, Ll, Lt, Lm, Lo.
 static L: &[(u32, u32)] = &[
     (0x41, 0x5a), (0x61, 0x7a), (0xaa, 0xaa), (0xb5, 0xb5), (0xba, 0xba),
@@ -181,7 +180,6 @@ static L: &[(u32, u32)] = &[
     (0x2b740, 0x2b81d), (0x2b820, 0x2cea1), (0x2ceb0, 0x2ebe0), (0x2ebf0, 0x2ee5d), (0x2f800, 0x2fa1d),
     (0x30000, 0x3134a), (0x31350, 0x323af),
 ];
-
 /// Lowercase letters: Ll.
 static LL: &[(u32, u32)] = &[
     (0x61, 0x7a), (0xb5, 0xb5), (0xdf, 0xf6), (0xf8, 0xff), (0x101, 0x101),
@@ -318,13 +316,11 @@ static LL: &[(u32, u32)] = &[
     (0x1d7aa, 0x1d7c2), (0x1d7c4, 0x1d7c9), (0x1d7cb, 0x1d7cb), (0x1df00, 0x1df09), (0x1df0b, 0x1df1e),
     (0x1df25, 0x1df2a), (0x1e922, 0x1e943),
 ];
-
 /// Titlecase letters: Lt (the digraph/title forms, e.g. U+01C5).
 static LT: &[(u32, u32)] = &[
     (0x1c5, 0x1c5), (0x1c8, 0x1c8), (0x1cb, 0x1cb), (0x1f2, 0x1f2), (0x1f88, 0x1f8f),
     (0x1f98, 0x1f9f), (0x1fa8, 0x1faf), (0x1fbc, 0x1fbc), (0x1fcc, 0x1fcc), (0x1ffc, 0x1ffc),
 ];
-
 /// Decimal digits: Nd.
 static ND: &[(u32, u32)] = &[
     (0x30, 0x39), (0x660, 0x669), (0x6f0, 0x6f9), (0x7c0, 0x7c9), (0x966, 0x96f),
@@ -343,7 +339,6 @@ static ND: &[(u32, u32)] = &[
     (0x1e140, 0x1e149), (0x1e2f0, 0x1e2f9), (0x1e4f0, 0x1e4f9), (0x1e5f1, 0x1e5fa), (0x1e950, 0x1e959),
     (0x1fbf0, 0x1fbf9),
 ];
-
 /// Numbers: Nd, Nl, No.
 static N: &[(u32, u32)] = &[
     (0x30, 0x39), (0xb2, 0xb3), (0xb9, 0xb9), (0xbc, 0xbe), (0x660, 0x669),
@@ -376,7 +371,6 @@ static N: &[(u32, u32)] = &[
     (0x1e8c7, 0x1e8cf), (0x1e950, 0x1e959), (0x1ec71, 0x1ecab), (0x1ecad, 0x1ecaf), (0x1ecb1, 0x1ecb4),
     (0x1ed01, 0x1ed2d), (0x1ed2f, 0x1ed3d), (0x1f100, 0x1f10c), (0x1fbf0, 0x1fbf9),
 ];
-
 /// Marks: Mn, Mc, Me.
 static M: &[(u32, u32)] = &[
     (0x300, 0x36f), (0x483, 0x489), (0x591, 0x5bd), (0x5bf, 0x5bf), (0x5c1, 0x5c2),
@@ -445,7 +439,6 @@ static M: &[(u32, u32)] = &[
     (0x1e2ec, 0x1e2ef), (0x1e4ec, 0x1e4ef), (0x1e5ee, 0x1e5ef), (0x1e8d0, 0x1e8d6), (0x1e944, 0x1e94a),
     (0xe0100, 0xe01ef),
 ];
-
 /// Punctuation: Pc, Pd, Ps, Pe, Pi, Pf, Po.
 static P: &[(u32, u32)] = &[
     (0x21, 0x23), (0x25, 0x2a), (0x2c, 0x2f), (0x3a, 0x3b), (0x3f, 0x40),
@@ -489,7 +482,6 @@ static P: &[(u32, u32)] = &[
     (0x16b44, 0x16b44), (0x16d6d, 0x16d6f), (0x16e97, 0x16e9a), (0x16fe2, 0x16fe2), (0x1bc9f, 0x1bc9f),
     (0x1da87, 0x1da8b), (0x1e5ff, 0x1e5ff), (0x1e95e, 0x1e95f),
 ];
-
 /// Symbols: Sm, Sc, Sk, So.
 static S: &[(u32, u32)] = &[
     (0x24, 0x24), (0x2b, 0x2b), (0x3c, 0x3e), (0x5e, 0x5e), (0x60, 0x60),
@@ -541,7 +533,6 @@ static S: &[(u32, u32)] = &[
     (0x1fa8f, 0x1fac6), (0x1face, 0x1fadc), (0x1fadf, 0x1fae9), (0x1faf0, 0x1faf8), (0x1fb00, 0x1fb92),
     (0x1fb94, 0x1fbef),
 ];
-
 /// Format characters: Cf.
 static CF: &[(u32, u32)] = &[
     (0xad, 0xad), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f),
@@ -550,25 +541,20 @@ static CF: &[(u32, u32)] = &[
     (0x110cd, 0x110cd), (0x13430, 0x1343f), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0001, 0xe0001),
     (0xe0020, 0xe007f),
 ];
-
 /// Connector punctuation: Pc.
 static PC: &[(u32, u32)] = &[
     (0x5f, 0x5f), (0x203f, 0x2040), (0x2054, 0x2054), (0xfe33, 0xfe34), (0xfe4d, 0xfe4f),
     (0xff3f, 0xff3f),
 ];
-
 /// Separators: Zs, Zl, Zp.
 static Z: &[(u32, u32)] = &[
     (0x20, 0x20), (0xa0, 0xa0), (0x1680, 0x1680), (0x2000, 0x200a), (0x2028, 0x2029),
     (0x202f, 0x202f), (0x205f, 0x205f), (0x3000, 0x3000),
 ];
-
 /// Any letter (Lu Ll Lt Lm Lo): `string is alpha`, `[[:alpha:]]`.
 pub fn is_alpha(c: char) -> bool {
     in_ranges(L, c)
 }
-
-
 /// An uppercase letter (Lu): Tcl's `string is upper`.  tclsh 8.6.17 的
 /// 分类 = Unicode 通用类别 Lu 本身（不含 Rust `char::is_uppercase` 的
 /// Other_Uppercase 扩集——Roman numerals Ⅷ U+2167、circled letters 等
@@ -576,7 +562,6 @@ pub fn is_alpha(c: char) -> bool {
 pub fn is_lu(c: char) -> bool {
     in_ranges(LU, c)
 }
-
 static LU: &[(u32, u32)] = &[
     (0x41, 0x5a), (0xc0, 0xd6), (0xd8, 0xde), (0x100, 0x100), (0x102, 0x102), (0x104, 0x104), 
     (0x106, 0x106), (0x108, 0x108), (0x10a, 0x10a), (0x10c, 0x10c), (0x10e, 0x10e), 
@@ -711,24 +696,19 @@ static LU: &[(u32, u32)] = &[
     (0x1d63c, 0x1d655), (0x1d670, 0x1d689), (0x1d6a8, 0x1d6c0), (0x1d6e2, 0x1d6fa), 
     (0x1d71c, 0x1d734), (0x1d756, 0x1d76e), (0x1d790, 0x1d7a8), (0x1d7ca, 0x1d7ca), 
     (0x1e900, 0x1e921), ];
-
 /// A lowercase letter (Ll): Tcl's `string is lower`, `[[:lower:]]`.
 pub fn is_ll(c: char) -> bool {
     in_ranges(LL, c)
 }
-
 /// A titlecase letter (Lt): the digraph/title forms U+01C5, U+01F2, ...; Tcl's
 /// case modes give them neither an upper nor a lower delta of their own.
 pub fn is_lt(c: char) -> bool {
     in_ranges(LT, c)
 }
-
 /// A decimal digit (Nd): `string is digit`, `\\d`, `[[:digit:]]`.
 pub fn is_digit(c: char) -> bool {
     in_ranges(ND, c)
 }
-
-
 /// tclsh 8.6.17 `string is digit` 的实际集：**手工滞后的 Nd 旧表**
 /// （Tcl 8.x 的 unidata 手写分段）——完整 Nd 减去 Unicode 10+ 新增段
 /// （mathematical bold U+1D7CE、Adlam U+1E950 等全 0；probe6/
@@ -737,7 +717,6 @@ pub fn is_digit(c: char) -> bool {
 pub fn is_digit_classic(c: char) -> bool {
     in_ranges(DIGIT_CLASSIC, c)
 }
-
 static DIGIT_CLASSIC: &[(u32, u32)] = &[
     (0x30, 0x39), (0x660, 0x669), (0x6f0, 0x6f9), (0x966, 0x96f), (0x9e6, 0x9ef), 
     (0xa66, 0xa6f), (0xbe6, 0xbef), (0xc66, 0xc6f), (0xd66, 0xd6f), (0xe50, 0xe59), 
@@ -747,23 +726,19 @@ static DIGIT_CLASSIC: &[(u32, u32)] = &[
     (0xa8d0, 0xa8d9), (0xa900, 0xa909), (0xa9d0, 0xa9d9), (0xaa50, 0xaa59), (0xabf0, 0xabf9), 
     (0xff10, 0xff19), 
 ];
-
 /// A letter or decimal digit: `string is alnum`, `[[:alnum:]]`.
 pub fn is_alnum(c: char) -> bool {
     in_ranges(L, c) || in_ranges(ND, c)
 }
-
 /// A word character (letters + Nd + Pc): `\\w`, `[[:word:]]`, \\y word
 /// boundaries (WORD_BITS).
 pub fn is_word(c: char) -> bool {
     in_ranges(L, c) || in_ranges(ND, c) || in_ranges(PC, c)
 }
-
 /// Punctuation (Pc Pd Ps Pe Pi Pf Po): `string is punct`, `[[:punct:]]`.
 pub fn is_punct(c: char) -> bool {
     in_ranges(P, c)
 }
-
 /// Tcl's whitespace: ASCII space/\\t-\\r, the Z* separators, plus the explicit
 /// Tcl_UniCharIsSpace list. `string is space`, `\\s`, `[[:space:]]`.
 pub fn is_space(c: char) -> bool {
@@ -776,23 +751,19 @@ pub fn is_space(c: char) -> bool {
             '\u{85}' | '\u{180E}' | '\u{200B}' | '\u{202F}' | '\u{2060}' | '\u{FEFF}'
         )
 }
-
 /// A control or format character (Cc | Cf): `string is control`, `[[:cntrl:]]`.
 pub fn is_control(c: char) -> bool {
     matches!(c, '\u{0}'..='\u{1F}' | '\u{7F}'..='\u{9F}') || in_ranges(CF, c)
 }
-
 /// A visible character (GRAPH_BITS): `string is graph`, `[[:graph:]]`.
 /// Everything but Cc, Cf, Cs, Co, separators and unassigned code points.
 pub fn is_graph(c: char) -> bool {
     in_ranges(L, c) || in_ranges(M, c) || in_ranges(N, c) || in_ranges(P, c) || in_ranges(S, c)
 }
-
 /// Printable per `string is print`: graph plus the Z* separators.
 pub fn is_print(c: char) -> bool {
     is_graph(c) || in_ranges(Z, c)
 }
-
 /// Printable per the regexp class `[[:print:]]`: graph, Z*, and Tcl's extra
 /// space-list characters (U+0085 U+180E U+200B U+2060 U+FEFF count here even
 /// though they are Cf; ASCII tabs do not).
@@ -803,25 +774,20 @@ pub fn is_print_re(c: char) -> bool {
             '\u{85}' | '\u{180E}' | '\u{200B}' | '\u{202F}' | '\u{2060}' | '\u{FEFF}'
         )
 }
-
 /// A space or tab: `[[:blank:]]` (ASCII only, per tclsh).
 pub fn is_blank(c: char) -> bool {
     c == ' ' || c == '\t'
 }
-
 /// An ASCII hexadecimal digit: `string is xdigit`, `[[:xdigit:]]`.
 pub fn is_xdigit(c: char) -> bool {
     c.is_ascii_hexdigit()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn ch(cp: u32) -> char {
         char::from_u32(cp).unwrap()
     }
-
     #[test]
     fn categories() {
         assert!(is_digit(ch(0x1040)) && is_digit(ch(0xABF0)));
@@ -830,7 +796,6 @@ mod tests {
         assert!(is_alpha(ch(0x037F)) && is_alpha(ch(0x052F)));
         assert!(is_alnum(ch(0x1040)));
     }
-
     #[test]
     fn control_and_space() {
         for cp in [0x00AD, 0x0605, 0x061C, 0x180E, 0x2066, 0xFEFF, 0x200B, 0x2060, 0x85] {
@@ -842,7 +807,6 @@ mod tests {
         }
         assert!(is_space('\t') && !is_graph('\t'));
     }
-
     #[test]
     fn graph_print_punct_word() {
         assert!(is_graph(ch(0xFBC1))); // Sk
@@ -856,7 +820,6 @@ mod tests {
         assert!(!is_word(ch(0x0300)));
         assert!(is_blank(' ') && is_blank('\t') && !is_blank('\n'));
     }
-
     #[test]
     fn letters() {
         assert!(is_ll('a') && is_ll(ch(0x10D0)) && !is_ll(ch(0x1C90)));

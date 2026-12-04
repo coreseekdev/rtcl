@@ -131,6 +131,15 @@
   替代 `::tcl::unsupported::inject`。
 - [ ] **时间**：`timer`（单调钟、微秒）/`timerate`。
 - [ ] **`unicode`**（normalize：`tonfc/tonfd/tonfkc/tonfkd`）。
+- [x] **`unicode`**（normalize：`tonfc/tonfd/tonfkc/tonfkd`）。
+  [2026-12-04 落地]：normalize.rs（Python unicodedata 16 生成的
+  DECOMP_NFD/DECOMP_NFKD/CCC/COMPOSE 四表 + 标准算法——分解/排序/
+  组合 + Hangul 算法式）+ `unicode` 命令注册（前缀解析子命令、
+  -profile strict/replace 校验、17 oracle 钉形对拍全绿）；
+  ::tcl::build-info（构建指纹）+ ::tcl::InitAutoPath（auto_path 前
+  插）补齐 ::tcl:: 清单——ic/cmds/topcmds/info2/p40/dict_p40/probe1
+  全绿，tclns 残 2 行（InitAutoPath/prefix 迭代序对调——跨表注册
+  的命令日志序不受行序控制，低优）。
 - [ ] **`zipfs`**。
 - [ ] **`switch -integer`**（p25，9.1 新增）。
 - [ ] **新选项线**（探针未覆盖，按 9.1 文档钉）：`regsub -command`、

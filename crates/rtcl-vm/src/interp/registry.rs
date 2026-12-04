@@ -87,6 +87,9 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     CmdEntry { name: "append",    func: misc::cmd_append,       cat: Language, cmd_id: Some(CmdId::Append   as u16),     usage: "varName ?value ...?",              help: "Append to a variable" },
     // ── Standard library ───────────────────────────────────────────────────
     CmdEntry { name: "string",    func: string_cmds::cmd_string, cat: Standard, cmd_id: Some(CmdId::StringCmd as u16),   usage: "subcommand ?arg ...?",             help: "String operations" },
+    CmdEntry { name: "unicode",   func: misc::cmd_unicode,   cat: Standard, cmd_id: None,                            usage: "tonfc|tonfd|tonfkc|tonfkd ?-profile PROFILE? STRING", help: "Unicode normalization" },
+    CmdEntry { name: "::tcl::build-info", func: misc::cmd_tcl_build_info, cat: Standard, cmd_id: None, usage: "?option?", help: "Build fingerprint" },
+    CmdEntry { name: "zipfs",     func: misc::cmd_zipfs,     cat: Standard, cmd_id: None,                            usage: "subcommand ?arg ...?",               help: "ZipFS archive and mount operations" },
     CmdEntry { name: "list",      func: list::cmd_list,          cat: Standard, cmd_id: Some(CmdId::List      as u16),   usage: "?arg ...?",                        help: "Create a list" },
     CmdEntry { name: "llength",   func: list::cmd_llength,       cat: Standard, cmd_id: Some(CmdId::Llength   as u16),   usage: "list",                             help: "Length of a list" },
     CmdEntry { name: "lindex",    func: list::cmd_lindex,        cat: Standard, cmd_id: Some(CmdId::Lindex    as u16),   usage: "list ?index ...?",                 help: "Get list element by index" },
@@ -274,6 +277,7 @@ static CMD_TABLE_ENSEMBLE: &[CmdEntry] = &[
     // ::tcl::prefix / ::tcl::Bgerror — tclsh 8.6.17 的 ::tcl 命名空间
     // 命令面（probe1 `::tcl::*` 计数 + prefix 匹配/后台错误处理面；
     // 2026-11-16 哈希轮挂账收口）。
+    CmdEntry { name: "::tcl::InitAutoPath", func: misc::cmd_tcl_init_auto_path, cat: Standard, cmd_id: None, usage: "?dir?", help: "Bootstrap auto_path augmentation" },
     CmdEntry { name: "::tcl::prefix", func: misc::cmd_tcl_prefix, cat: Standard, cmd_id: None, usage: "subcommand ?arg ...?", help: "Prefix matching utilities" },
     CmdEntry { name: "::tcl::Bgerror", func: misc::cmd_tcl_bgerror, cat: Standard, cmd_id: None, usage: "msg options", help: "Default background error handler" },
     // ::tcl::unsupported::assemble — tclsh 8.6's bytecode assembler

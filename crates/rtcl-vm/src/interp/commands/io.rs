@@ -287,16 +287,77 @@ pub fn cmd_puts(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
 
 #[cfg(feature = "file")]
 pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(Error::wrong_args("source", 2, args.len()));
+    // 9.1 旗标面（真实库生态依赖）：`source -nopkg file`（init.tcl 的
+    // ::tcl::Pkg::source 绕过形）、`source -encoding name file`
+    // （auto_mkindex 写进 tclIndex 的形）。-encoding 真解码：字节读 +
+    // 命名编码表转储（crate::encoding::decode_checked；UTF-8 走严格
+    // 校验——oracle 对无效字节报错而非替换）。
+    let mut i = 1;
+    let mut encoding: Option<String> = None;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-nopkg" => i += 1,
+            "-encoding" if i + 1 < args.len() => {
+                encoding = Some(args[i + 1].as_str().to_string());
+                i += 2;
+            }
+            s if s.starts_with('-') && s != "--" => {
+                return Err(Error::wrong_args_with_usage(
+                    "source",
+                    2,
+                    args.len(),
+                    "?-encoding name? ?-nopkg? fileName",
+                ));
+            }
+            _ => break,
+        }
     }
-    let path = args[1].as_str();
-    let contents = interp.host_fs.read_file(path).map_err(|e| {
-        Error::runtime(
-            format!("couldn't read file \"{}\": {}", path, e),
-            crate::error::ErrorCode::Io,
-        )
-    })?;
+    if args.len() - i != 1 {
+        return Err(Error::wrong_args_with_usage(
+            "source",
+            2,
+            args.len(),
+            "?-encoding name? ?-nopkg? fileName",
+        ));
+    }
+    let path = args[i].as_str();
+    // 内嵌 zipfs 树 = 已解码文本（UTF-8），-encoding 对其无意义——照旧
+    // 走文本面；native 文件按编码字节读。
+    let contents = if let Some(enc) = &encoding {
+        if path.starts_with("//zipfs:") {
+            interp.host_fs.read_file(path).map_err(|e| {
+                Error::runtime(
+                    format!("couldn't read file \"{}\": {}", path, e),
+                    crate::error::ErrorCode::Io,
+                )
+            })?
+        } else {
+            if !crate::encoding::known(enc) {
+                super::list::set_error_code(
+                    interp,
+                    &format!("TCL LOOKUP ENCODING {enc}"),
+                );
+                return Err(Error::Msg(format!("unknown encoding \"{enc}\"")));
+            }
+            let bytes = interp.host_fs.read_file_bytes(path).map_err(|e| {
+                Error::runtime(
+                    format!("couldn't read file \"{}\": {}", path, e),
+                    crate::error::ErrorCode::Io,
+                )
+            })?;
+            crate::encoding::decode_checked(&bytes, enc).map_err(|e| {
+                super::list::set_error_code(interp, &e.error_code());
+                Error::Msg(e.message())
+            })?
+        }
+    } else {
+        interp.host_fs.read_file(path).map_err(|e| {
+            Error::runtime(
+                format!("couldn't read file \"{}\": {}", path, e),
+                crate::error::ErrorCode::Io,
+            )
+        })?
+    };
     // tclsh sources a file incrementally: earlier commands execute even if a
     // later one has a syntax error (the compile-run entry point, `rtcl -f`,
     // still parses the whole script by design).  Sourced files run in the
@@ -334,6 +395,46 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let subcmd = args[1].as_str();
+
+    // 9.1 ensemble 语义：exact 命中优先，否则**唯一前缀缩写**（`file
+    // isdir` → isdirectory——tcltest.tcl 等真实库脚本依赖缩写形；oracle
+    // 坏词消息同形 `unknown or ambiguous subcommand ...`）。
+    const FILE_SUBCMDS: &[&str] = &[
+        "atime", "attributes", "channels", "copy", "delete", "dirname",
+        "executable", "exists", "extension", "home", "isdirectory", "isfile",
+        "join", "link", "lstat", "mkdir", "mtime", "nativename", "normalize",
+        "owned", "pathtype", "readable", "readlink", "readdir", "rename",
+        "rootname", "separator", "size", "split", "stat", "system", "tail",
+        "tempdir", "tempfile", "tildeexpand", "type", "volumes", "writable",
+    ];
+    let subcmd_expanded: String;
+    let subcmd: &str = if FILE_SUBCMDS.contains(&subcmd) {
+        subcmd
+    } else {
+        let hits: Vec<&str> = FILE_SUBCMDS
+            .iter()
+            .filter(|s| s.starts_with(subcmd))
+            .copied()
+            .collect();
+        match hits.as_slice() {
+            [one] => {
+                subcmd_expanded = (*one).to_string();
+                &subcmd_expanded
+            }
+            _ => {
+                let mut names = FILE_SUBCMDS.to_vec();
+                names.sort_unstable();
+                let last = names.pop().unwrap_or_default();
+                return Err(Error::runtime(
+                    format!(
+                        "unknown or ambiguous subcommand \"{subcmd}\": must be {}",
+                        format!("{}, or {}", names.join(", "), last)
+                    ),
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+        }
+    };
 
     // Subcommands that need no path argument
     match subcmd {

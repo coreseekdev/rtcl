@@ -49,6 +49,9 @@ signal = ["rtcl-vm/signal", "std"]
 iconv = ["rtcl-vm/iconv"]
 embedded = ["rtcl-vm/embedded", "std"]
 debug = ["rtcl-vm/debug"]
+# tcl-stdlib passthrough：屏蔽自有实现、加载真实 Tcl 9.1.0 库脚本
+# （rtcl-vm 同名 feature；库目录缺省仓内 crates/rtcl-vm/tcl-stdlib/）。
+tcl-stdlib = ["rtcl-vm/tcl-stdlib", "std"]
 # Native HTTP 宿主服务接缝（rogo R0）：HostHttp trait 无条件编译（见
 # rtcl-vm/src/host.rs）；本 feature 只是 CLI 侧转发/门控标记，供
 # rtcl-native 的 reqwest 实现挂线。刻意**不进** rtcl_std——默认构建零

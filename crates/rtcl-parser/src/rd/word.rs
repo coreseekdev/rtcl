@@ -258,7 +258,29 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
             // ${var_name}
             cur.advance(); // skip '{'
             let start = cur.pos();
-            while !cur.at_end() && !cur.is(Token::RightBrace) {
+            // tclParse.c 的 ${} 扫描：花括号**嵌套配对**（内层 { 加
+            // 深、} 递减，终止于深度归零的首个 }——oracle 钉形
+            // ${x{y}z} 名 = x{y}z）；反斜杠跳过其后字符（`\}` 不终
+            // 止、反斜杠字面保留——${a\}b} 名 = a\}b）；无转义解码。
+            let mut depth = 1usize;
+            while !cur.at_end() {
+                match cur.peek() {
+                    Token::LeftBrace => depth += 1,
+                    Token::RightBrace => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Token::Backslash => {
+                        cur.advance();
+                        if !cur.at_end() {
+                            cur.advance();
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
                 cur.advance();
             }
             if cur.at_end() {

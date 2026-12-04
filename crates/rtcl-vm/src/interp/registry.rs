@@ -403,6 +403,20 @@ static CMD_TABLE_EVENT: &[CmdEntry] = &[
 ];
 
 impl Interp {
+    /// tcl-stdlib：官方 9.1 标准库有**脚本实现**、rtcl 以 Rust builtin
+    /// 抢注的命令名——feature 开时跳过注册，由真实库经 tclIndex
+    /// auto_load（word.tcl）以 proc 形态接管。feature 关 = 空表（零开销）。
+    #[cfg(feature = "tcl-stdlib")]
+    const SCRIPT_IMPL_CMDS: &[&str] = &[
+        "tcl_endOfWord",
+        "tcl_startOfNextWord",
+        "tcl_startOfPreviousWord",
+        "tcl_wordBreakAfter",
+        "tcl_wordBreakBefore",
+    ];
+    #[cfg(not(feature = "tcl-stdlib"))]
+    const SCRIPT_IMPL_CMDS: &[&str] = &[];
+
     /// Insert a `CmdEntry` into the interpreter tables.
     fn register_entry(&mut self, entry: &CmdEntry) {
         if self.commands.insert(entry.name.to_string(), entry.func).is_none() {
@@ -419,6 +433,10 @@ impl Interp {
     /// Register all built-in commands from the master table.
     pub(super) fn register_builtins(&mut self) {
         for entry in CMD_TABLE {
+            // tcl-stdlib：官方脚本实现的命令让位（见 SCRIPT_IMPL_CMDS 注）。
+            if Self::SCRIPT_IMPL_CMDS.contains(&entry.name) {
+                continue;
+            }
             self.register_entry(entry);
         }
         #[cfg(feature = "package")]

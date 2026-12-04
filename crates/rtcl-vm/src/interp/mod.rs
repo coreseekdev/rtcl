@@ -861,6 +861,30 @@ pub struct Interp {
     #[cfg(feature = "package")]
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) packages: HashMap<String, String>,
+    /// `package ifneeded` 登记：name → [(version, script,
+    /// source_pkgindex)]（**注册序**——`package versions` 按 oracle 语义
+    /// 回放注册序，specs/package.allium
+    /// PackageIfneededVersionsListsRegistered；第三元 = 注册发生时正在
+    /// source 的 pkgIndex（`package files` 的归属凭证，oracle 跨 require
+    /// 归属同形）。require 在 provided 未命中时按最高满足版本取脚本执行。
+    #[cfg(feature = "package")]
+    pub(crate) packages_ifneeded:
+        HashMap<String, Vec<(String, String, Option<String>)>>,
+    /// pkgIndex 递归扫描的当前 source 对象（`package ifneeded` 登记时
+    /// 捕捉归属——扫描循环置位/清位）。
+    #[cfg(feature = "package")]
+    pub(crate) pkg_sourcing_pkgindex: Option<String>,
+    /// `package prefer`（latest|stable；oracle 默认 stable）。
+    #[cfg(feature = "package")]
+    pub(crate) package_prefer: String,
+    /// `package files` 追踪：name → 装载路径上 source 的文件（pkgIndex
+    /// 在前、包主脚本在后——oracle `package files msgcat` 钉形）。
+    #[cfg(feature = "package")]
+    pub(crate) package_files: HashMap<String, Vec<String>>,
+    /// `package unknown ?script?` —— 找不到包时的兜底处理器（init.tcl
+    /// 设 `::tcl::tm::UnknownHandler ::tclPkgUnknown`，tm 集成入口）。
+    #[cfg(feature = "package")]
+    pub(crate) package_unknown_handler: Option<String>,
     /// Current namespace ("::") at the global level.  `Rc<str>` — a proc
     /// call swaps this to the definition namespace and back, and the swap
     /// is a refcount bump rather than a heap copy; same for the frame's
@@ -1493,6 +1517,16 @@ impl Interp {
             result: Value::empty(),
             #[cfg(feature = "package")]
             packages: HashMap::default(),
+            #[cfg(feature = "package")]
+            packages_ifneeded: HashMap::default(),
+            #[cfg(feature = "package")]
+            pkg_sourcing_pkgindex: None,
+            #[cfg(feature = "package")]
+            package_prefer: "stable".to_string(),
+            #[cfg(feature = "package")]
+            package_files: HashMap::default(),
+            #[cfg(feature = "package")]
+            package_unknown_handler: None,
             current_namespace: syms.intern("::"),
             cmd_lookup_ns: None,
             cmd_lookup_in: None,
@@ -1579,6 +1613,20 @@ impl Interp {
             in_rt_prelude: false,
         };
         commands::oo::init(&mut interp);
+        // 内建 provide（oracle 9.1.0 启动面，`package names` 6 项——
+        // specs/package.allium PackageRequireTcl* 族 + TODO T10-5）。
+        // FxHashedMap 无 From<[_; N]>，构造后插入。
+        #[cfg(feature = "package")]
+        for (name, ver) in [
+            ("Tcl", "9.1.0"),
+            ("tcl", "9.1.0"),
+            ("tcl::tommath", "9.1.0"),
+            ("TclOO", "1.3.1"),
+            ("tcl::oo", "1.3.1"),
+            ("tcl::zlib", "2.0.1"),
+        ] {
+            interp.packages.insert(name.to_string(), ver.to_string());
+        }
         interp.ensure_ns_path("::zlib");
         interp.register_builtins();
         interp.init_special_vars();
@@ -1594,6 +1642,13 @@ impl Interp {
     /// Load the Tcl-level standard library (embedded at compile time).
     /// M4：加载期置 [`Interp::in_rt_prelude`]——预置层 proc 定义不触发
     /// JIT 定义点预编译（rumble 层口径，见字段注）。
+    ///
+    /// tcl-stdlib：默认内嵌 stdlib.tcl 照常先载（rtcl-only 扩展
+    /// lambda/curry/throw 等无官方对应物），随后**删除**官方库有脚本
+    /// 实现的重叠 proc（parray/auto_*/tm 族/readFile 族/history——
+    /// `rename x {}`），再 source 真实 9.1 库的 init.tcl + history.tcl
+    /// ——unknown/auto_*/tclLog/::tcl::Pkg 由真实 init.tcl 落地，惰性
+    /// 面（word.tcl/parray.tcl/tm.tcl）经 tclIndex auto_load 首用即载。
     fn load_stdlib(&mut self) {
         const STDLIB_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/stdlib.tcl"));
         self.in_rt_prelude = true;
@@ -1612,9 +1667,97 @@ impl Interp {
                 }
             }
         }
+        #[cfg(feature = "tcl-stdlib")]
+        if r.is_ok() {
+            if let Err(e) = self.load_tcl_library() {
+                self.in_rt_prelude = false;
+                panic!("tcl-stdlib: {e}");
+            }
+        }
         self.in_rt_prelude = false;
         if let Err(e) = r {
             panic!("stdlib.tcl failed to load: {e}");
+        }
+    }
+
+    /// tcl-stdlib：从磁盘加载真实 Tcl 9.1.0 标准库脚本。库目录 =
+    /// `RTCL_TCL_LIBRARY`，缺省仓内 `crates/rtcl-vm/tcl-stdlib/`
+    /// （缺失 → 报错并提示 `tools/setup-tcl91.sh` 备齐参考树）。
+    #[cfg(feature = "tcl-stdlib")]
+    fn load_tcl_library(&mut self) -> Result<(), String> {
+        use crate::interp::stdlib_data::tcl_library_dir;
+        let dir = tcl_library_dir().ok_or_else(|| {
+            "library dir not found: set RTCL_TCL_LIBRARY or run bash tools/setup-tcl91.sh"
+                .to_string()
+        })?;
+        // 官方库有脚本实现、rtcl stdlib.tcl 抢注的 proc——删除让位。
+        // 保留：throw（官方为 C builtin，rtcl 无对应 builtin，删了就没了；
+        // 形态差已台账 T10）、lambda/curry/ensemble 等 rtcl-only 扩展。
+        const YIELD_TO_REAL_LIB: &[&str] = &[
+            "parray",
+            "auto_qualify",
+            "auto_load",
+            "auto_load_index",
+            "auto_import",
+            "auto_execok",
+            "tclLog",
+            "::tcl::CopyDirectory",
+            "readFile",
+            "writeFile",
+            "foreachLine",
+            "::tcl::tm::add",
+            "::tcl::tm::remove",
+            "::tcl::tm::list",
+            "::tcl::tm::roots",
+            "::tcl::tm::path",
+            "::history",
+            "::tcl::history",
+        ];
+        // perf-lint:expect(PERF012, reason = "boot-time yield-to-real-lib renames — once per interpreter construction, not a compute loop")
+        for name in YIELD_TO_REAL_LIB {
+            // 存在才 rename（**不得走失败路径**）：失败的 rename 会把
+            // ::errorCode 污染成 TCL LOOKUP COMMAND ""（errorCode 保留
+            // 上一次错误码直至下一错误——oracle 语义）——boot 面所有
+            // `EC=NONE` 探针随之 DIFF。
+            let _ = self.eval(&format!(
+                "if {{[namespace which {name}] ne \"\"}} {{rename {name} {{}}}}"
+            ));
+        }
+        // ::tcl::tm 壳：stdlib.tcl 的 namespace eval 建空壳——procs 已
+        // 让位，壳一并删除（oracle boot 面无 tm 名字空间；真实 tm.tcl
+        // 惰性重建）。tcl-eager KNOWN 项就此收口。
+        let _ = self.eval("if {[namespace exists ::tcl::tm]} {namespace delete ::tcl::tm}");
+        // 真实 init.tcl：unknown/auto_*/tclLog(缺失才定义)/::tcl::Pkg/
+        // ::tcl::CopyDirectory + `package require -exact tcl 9.1.0`
+        // （内建 provide 见 package 初始化）。
+        let init = std::fs::read_to_string(format!("{dir}/init.tcl")).map_err(|e| {
+            format!("can't read {dir}/init.tcl: {e}（bash tools/setup-tcl91.sh 备齐）")
+        })?;
+        self.eval_lib_script(&init, "init.tcl")?;
+        // history.tcl：oracle stdin 语境同样 boot 载（`history add` 自动
+        // 装载）；-f 文件模式由 CLI 的 drop_stdin_history 摘除。
+        let hist = std::fs::read_to_string(format!("{dir}/history.tcl"))
+            .map_err(|e| format!("can't read {dir}/history.tcl: {e}"))?;
+        self.eval_lib_script(&hist, "history.tcl")?;
+        // auto_path：InitAutoPath（init.tcl 首行已调，rtcl Rust 版无参
+        // no-op）语义 = {tcl_library, 父目录} ∪ TCLLIBPATH——这里按
+        // oracle 实测形补齐前两级。
+        let auto_path = format!(
+            "set auto_path [list {{{d}}} [file dirname {{{d}}}]]",
+            d = dir
+        );
+        self.eval_lib_script(&auto_path, "auto_path")?;
+        Ok(())
+    }
+
+    /// 库脚本装载：顶层 `return`/`break`/`continue` 完成码 = 正常完成
+    /// （tclsh source 语义，history.tcl 的守卫形即靠它），真错误才上抛。
+    #[cfg(feature = "tcl-stdlib")]
+    fn eval_lib_script(&mut self, script: &str, what: &str) -> Result<(), String> {
+        match self.eval(script) {
+            Ok(_) => Ok(()),
+            Err(e) if !self.err_is_error(&e) => Ok(()),
+            Err(e) => Err(format!("{what}: {e}")),
         }
     }
 
@@ -2142,7 +2285,15 @@ impl Interp {
             Value::from_str(if cfg!(target_endian = "little") { "littleEndian" } else { "bigEndian" }));
         self.global_insert("tcl_platform(pointerSize)".to_string(),
             Value::from_int(std::mem::size_of::<*const ()>() as i64));
-        self.global_insert("tcl_platform(osVersion)".to_string(), Value::from_str(""));
+        // osVersion：oracle = `uname -r` 形（Linux /proc 单读，启动一
+        // 次；无探针钉空值——2026-12-04 stdlib91 对拍）。
+        #[cfg(all(feature = "std", target_os = "linux"))]
+        let os_version: String = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        #[cfg(not(all(feature = "std", target_os = "linux")))]
+        let os_version: String = String::new();
+        self.global_insert("tcl_platform(osVersion)".to_string(), Value::from_str(&os_version));
         self.global_insert(
             "tcl_platform(platform)".to_string(),
             Value::from_str(if cfg!(unix) { "unix" } else if cfg!(windows) { "windows" } else { "unknown" }),
@@ -2151,10 +2302,18 @@ impl Interp {
             "tcl_platform(machine)".to_string(),
             Value::from_str(std::env::consts::ARCH),
         );
-        self.global_insert("tcl_platform(threaded)".to_string(), Value::from_int(1));
-        self.global_insert("tcl_platform(engine)".to_string(), Value::from_str("rtcl"));
-        self.global_insert("tcl_platform(os)".to_string(),
-            Value::from_str(std::env::consts::OS));
+        // threaded：9.1 boot 面无此元素（8.6 有；2026-12-04 对拍 parray
+        // tcl_platform——9 个元素）。pkgconfig 的 threaded 键不受影响。
+        // engine：oracle 面为 "Tcl"（同批对拍）。无探针钉旧值。
+        self.global_insert("tcl_platform(engine)".to_string(), Value::from_str("Tcl"));
+        // os：oracle = `uname -s` 形（Linux/Darwin/Windows 首字母大写）。
+        self.global_insert("tcl_platform(os)".to_string(), Value::from_str(if cfg!(target_os = "linux") {
+            "Linux"
+        } else if cfg!(target_os = "macos") {
+            "Darwin"
+        } else {
+            std::env::consts::OS
+        }));
         self.global_insert("tcl_platform(pathSeparator)".to_string(), Value::from_str(":"));
         self.global_insert("tcl_platform(wordSize)".to_string(),
             Value::from_int(std::mem::size_of::<usize>() as i64));
@@ -2197,7 +2356,15 @@ impl Interp {
             Value::from_str("~/.tclshrc"),
         );
         self.global_insert("tcl_version".to_string(), Value::from_str("9.1"));
-        self.global_insert("argv0".to_string(), Value::from_str(""));
+        // argv0：oracle 启动形 = 调用方二进制路径（stdin/-c/交互语境）；
+        // 文件模式由 CLI 覆写为脚本路径（tclsh Tcl_Main 同语义）。空串
+        // 会让 `$argv0 eq [info script]` 双空误真——platform.tcl 的
+        // Demo 块因此在 require 时误跑（2026-12-04 stdlib91 里程碑）。
+        #[cfg(feature = "std")]
+        let argv0_default: String = std::env::args().next().unwrap_or_else(|| "rtcl".to_string());
+        #[cfg(not(feature = "std"))]
+        let argv0_default: String = "rtcl".to_string();
+        self.global_insert("argv0".to_string(), Value::from_str(&argv0_default));
         self.global_insert("argv".to_string(), Value::from_str(""));
         self.global_insert("tcl_interactive".to_string(), Value::from_int(0));
         self.global_insert("argc".to_string(), Value::from_int(0));
@@ -2213,10 +2380,15 @@ impl Interp {
         self.global_insert("auto_path".to_string(), Value::from_str(""));
         self.global_insert("tcl_patchLevel".to_string(), Value::from_str("9.1.0"));
         self.global_insert("tcl_platform".to_string(), Value::empty());
-        self.global_insert(
-            "tcl_library".to_string(),
-            Value::from_str(crate::interp::stdlib_data::TCL_LIBRARY_PATH),
-        );
+        // tcl-stdlib：真实库可用时 ::tcl_library 报真实目录（否则回落
+        // embed-stdlib 的 zipfs 布局）。
+        #[cfg(feature = "tcl-stdlib")]
+        let tcl_library_value: String = crate::interp::stdlib_data::tcl_library_report()
+            .unwrap_or_else(|| crate::interp::stdlib_data::TCL_LIBRARY_PATH.to_string());
+        #[cfg(not(feature = "tcl-stdlib"))]
+        let tcl_library_value: String =
+            crate::interp::stdlib_data::TCL_LIBRARY_PATH.to_string();
+        self.global_insert("tcl_library".to_string(), Value::from_str(&tcl_library_value));
         // embed-stdlib：内嵌脚本库挂载为 zipfs 卷（9.1 oracle 布局同
         // 形——::tcl_library 路径由真实挂载数据支撑）。
         #[cfg(feature = "embed-stdlib")]
@@ -2241,8 +2413,23 @@ impl Interp {
         // ::tcl::history 实体同随 stdin 语境消失（tclsh 文件模式
         // `info commands ::tcl::*` = Bgerror/CopyDirectory/pkgconfig/
         // prefix 四项——history proc 由 history add 触发 auto-load，
-        // probe1 面计数对齐）。
-        for key in ["::history", "history", "::tcl::history"] {
+        // probe1 面计数对齐）。tcl-stdlib 默认后 history.tcl 是 boot
+        // 显式装载——真实 Hist* 族 9 proc 一并摘除（oracle 文件模式
+        // 面无任何 history 残留）。
+        for key in [
+            "::history",
+            "history",
+            "::tcl::history",
+            "::tcl::HistAdd",
+            "::tcl::HistKeep",
+            "::tcl::HistClear",
+            "::tcl::HistInfo",
+            "::tcl::HistRedo",
+            "::tcl::HistIndex",
+            "::tcl::HistEvent",
+            "::tcl::HistChange",
+            "::tcl::HistNextID",
+        ] {
             self.procs.remove(key);
             self.commands.remove(key);
             self.import_aliases.remove(key);

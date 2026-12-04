@@ -547,6 +547,12 @@ pub trait HostFs: Send {
     fn cd(&mut self, path: &str) -> std::io::Result<()>;
     /// `source`/`file tempfile` 的整文件读取与临时路径。
     fn read_file(&mut self, path: &str) -> std::io::Result<String>;
+    /// `source -encoding` 的字节读取面（解码前置）。默认经文本面
+    /// （lossy UTF-8——宿主未覆写时 `-encoding` 退化为字节直转）；
+    /// 原生实现覆写为真字节读。
+    fn read_file_bytes(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.read_file(path).map(|s| s.into_bytes())
+    }
     fn tempfile(&mut self, prefix: &str) -> std::io::Result<String>;
     /// `file stat`/`lstat` 全形（follow=false 为 lstat 语义）。
     /// NotFound 错误 = 不存在。
@@ -648,6 +654,9 @@ impl HostFs for NativeFs {
     }
     fn read_file(&mut self, path: &str) -> std::io::Result<String> {
         std::fs::read_to_string(path)
+    }
+    fn read_file_bytes(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
+        std::fs::read(path)
     }
     fn tempfile(&mut self, prefix: &str) -> std::io::Result<String> {
         // 与路由前 file_tempfile 同形：temp 目录 + <prefix><纳秒时间戳>。

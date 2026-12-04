@@ -3789,8 +3789,13 @@ impl Interp {
         // `info exists e::y` 对已删 ns 恒 0，sd1-B/C/sd2 实证）。宿主
         // ns 按 tclsh 分段（`::t4:::` 的宿主是 ::t4——旧 rsplit 把
         // verbatim 键的尾串切出 `::t4:` 恒 0，trv_p11 ①族）。
-        if name.contains("::") {
-            let key = self.canonical_global(name);
+        // **元素形守卫只看 base**（index 是不透明键——
+        // `auto_index(::tcl::tm::path)` 的下标 `::` 不是 ns 限定；
+        // 整名守卫曾把守卫键切坏 → 存在性误 0 → 真实 auto_load 对
+        // `::` 键条目全盲）。
+        let guard_name = crate::interp::util::strip_paren(name);
+        if guard_name.contains("::") {
+            let key = self.canonical_global(guard_name);
             let key = key.strip_prefix("::").unwrap_or(&key);
             let (quals, _) = super::commands::namespace::split_ns_tail(key);
             if !quals.is_empty() {
@@ -4070,11 +4075,15 @@ impl Interp {
         let stamp = stamp_key(&self.resolve_loc(base), &self.syms);
         match self.resolve_loc(base) {
             VarLoc::Global(n) => {
-                if phantom {
-                    if !self.global_has(&n) {
-                        self.global_note_phantom(&n);
-                    }
-                } else if self.var_arena.root().get(&n).is_none() {
+                // phantom：新式 `trace add` 的 keep-alive 注记（缺席才记）。
+                // 宿主确保**无条件补齐**——`variable` 预链声明与 phantom
+                // 注记都不保证 arena 物化（tcltest.tcl 的
+                // `variable $v; trace add variable $v` 组合曾在此
+                // expect("host ensured") 崩溃）。
+                if phantom && !self.global_has(&n) {
+                    self.global_note_phantom(&n);
+                }
+                if self.var_arena.root().get(&n).is_none() {
                     self.var_arena.root_mut().entry_ensure(&n);
                 }
                 let var = self
@@ -5140,6 +5149,13 @@ impl Interp {
     #[cfg(feature = "std")]
     pub fn set_script_name(&mut self, name: &str) {
         self.script_name = name.to_string();
+    }
+
+    /// `$argv0` 文件模式覆写（tclsh Tcl_Main 语义：脚本运行时 argv0 =
+    /// 脚本路径；stdin/-c/交互 = 二进制路径，启动种子见
+    /// [`Interp::init_special_vars`]）。原位覆写保持 `info globals` 序。
+    pub fn set_argv0(&mut self, v: &str) {
+        self.global_insert_str("argv0", crate::value::Value::from_str(v));
     }
 
     #[cfg(feature = "std")]

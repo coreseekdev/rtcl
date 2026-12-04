@@ -17,6 +17,37 @@ pub const TCL_LIBRARY_PATH: &str = "//zipfs:/app/tcl_library";
 #[cfg(not(feature = "embed-stdlib"))]
 pub const TCL_LIBRARY_PATH: &str = "/usr/share/tcltk/tcl8.6";
 
+/// vendored Tcl 标准库目录（`RTCL_TCL_LIBRARY` 覆盖；缺省仓内
+/// `crates/rtcl-vm/tcl-stdlib/`——license.terms 随拷）。版本 = 目录内
+/// VERSION 文件（可选变量，命名不钉版本）。不存在 → None（调用方
+/// 回落 rtcl 自带 stdlib 路径——wasm 无磁盘构建同此）。
+#[cfg(feature = "tcl-stdlib")]
+pub fn tcl_library_dir() -> Option<String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "启动期一次性配置读取（库目录覆盖），非计算热路径"
+    )]
+    if let Ok(d) = std::env::var("RTCL_TCL_LIBRARY") {
+        if !d.is_empty() {
+            return Some(d);
+        }
+    }
+    let default = concat!(env!("CARGO_MANIFEST_DIR"), "/tcl-stdlib");
+    if std::path::Path::new(default).join("init.tcl").exists() {
+        Some(default.to_string())
+    } else {
+        None
+    }
+}
+
+/// `::tcl_library`/pkgconfig scriptdir 的生效报告值：vendored 库可用时
+/// 报告真实目录，否则回落内嵌 zipfs 布局。调用点局部解析（路径是
+/// 运行期值，不做静态化）。
+#[cfg(feature = "tcl-stdlib")]
+pub fn tcl_library_report() -> Option<String> {
+    tcl_library_dir()
+}
+
 /// 内嵌脚本树：`<库相对路径>` → 剥注释后的脚本全文（与启动预置同源）。
 #[cfg(feature = "embed-stdlib")]
 pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] {

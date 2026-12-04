@@ -4169,6 +4169,8 @@ const PKG_CONFIG: &[(&str, &str)] = &[
     ("mem_debug", "0"),
     ("compile_debug", "0"),
     ("compile_stats", "0"),
+    // tcl-stdlib：scriptdir 与 ::tcl_library 同源（运行期覆盖见
+    // pkgconfig get 的 fallback——表值是默认构建占位）。
     ("libdir,runtime", "/usr/lib/x86_64-linux-gnu"),
     ("bindir,runtime", "/usr/bin"),
     ("scriptdir,runtime", "/usr/share/tcltk/tcl8.6"),
@@ -4232,8 +4234,22 @@ pub fn cmd_pkgconfig(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             )),
             3 => {
                 let key = args[2].as_str();
+                // tcl-stdlib：scriptdir,* 与 ::tcl_library 同源（运行期
+                // 真实库目录）；其余键走表值。
+                #[cfg(feature = "tcl-stdlib")]
+                let scriptdir: Option<String> = if key.starts_with("scriptdir,") {
+                    crate::interp::stdlib_data::tcl_library_report()
+                } else {
+                    None
+                };
                 match PKG_CONFIG.iter().find(|(k, _)| *k == key) {
-                    Some((_, val)) => Ok(Value::from_str(val)),
+                    Some((_, val)) => {
+                        #[cfg(feature = "tcl-stdlib")]
+                        if let Some(d) = scriptdir.as_deref() {
+                            return Ok(Value::from_str(d));
+                        }
+                        Ok(Value::from_str(val))
+                    }
                     None => {
                         set_error_code(interp, &pkgconfig_code(&["TCL", "LOOKUP", "CONFIG", key]));
                         Err(tcl_err("key not known"))

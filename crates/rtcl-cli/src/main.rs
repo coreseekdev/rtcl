@@ -181,6 +181,9 @@ fn run_file(path: &PathBuf, quiet: bool) -> Result<(), String> {
 
     // Set script name for info script command
     interp.set_script_name(&path.to_string_lossy());
+    // tclsh Tcl_Main 语义：脚本运行 argv0 = 脚本路径（启动种子是二进制
+    // 路径；`$argv0 eq [info script]` 的 platform.tcl Demo 块依赖区分）。
+    interp.set_argv0(&path.to_string_lossy());
 
     let script = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read file '{}': {}", path.display(), e))?;

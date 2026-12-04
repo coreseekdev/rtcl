@@ -244,13 +244,12 @@
 > （14+18+12+7+15+14）、根名字空间 3、patchlevel 全部一致；以下为
 > 实测缺口，识别一笔记一笔，逐项转绿后在行尾标 [FIXED 日期]。
 
-- [ ] **`::tcl::mathfunc` 名字空间未建**：58 个 mathfunc 命令在册、
-  可调用（`namespace which`/直调均通），但
-  `info commands ::tcl::mathfunc::*` 列 0 项（oracle 58）——tclsh 的
-  BuiltinFuncTable 注册即建空间。修复一行：`register_builtins()` 尾部
-  `ensure_ns_path("::tcl::mathfunc")`（**已在工作树 registry.rs 起草**，
-  待 zipfs WIP 合入后随构建验证 + 建 `info commands ::tcl::mathfunc::*`
-  钉形探针）。
+- [x] **`::tcl::mathfunc` 名字空间未建** [FIXED 2026-12-04]：58 个
+  mathfunc 命令在册、可调用但 `info commands ::tcl::mathfunc::*` 列 0
+  （oracle 58）——tclsh 的 BuiltinFuncTable 注册即建空间。修复：
+  `register_builtins()` 尾部 `ensure_ns_path("::tcl::mathfunc")`
+  （registry.rs:471，随 zipfs 提交入树）。终态：mathfunc 58/58 与
+  oracle 一致；judge 97/97、probes 基线内全绿。
 - [ ] **`::tcl::*` 平行拆分命令族缺失（~207 个）**：tclsh 把全局
   ensemble 同时以名字空间拆分命令形态注册（`::tcl::string::length abc`
   直接可调）。实测缺口：file 37、info 27、string 23、chan 20、
@@ -271,16 +270,31 @@
   ——与 tclsh 字节码文本不兼容已在 probes-known 定调）。getbytecode
   的字节模型已对齐（214677eb）但未挂 `::tcl::unsupported::getbytecode`
   命令名；grapheme/corotype/loadIcu/representation 真缺。
-- [ ] **`package names` 空表**：oracle 启动即有 6 项内建 provide：
-  Tcl 9.1.0、tcl 9.1.0、tcl::tommath 9.1.0、TclOO 1.3.1、tcl::oo
-  1.3.1、tcl::zlib 2.0.1（实测 `package require` 逐项确认）；rtcl
-  `pkg_names`（package.rs:116）只回显脚本层 `package provide`。修复：
-  package 初始化注入内建 provide 表（版本随 patchlevel 常量走）。
-- [ ] **`::tcl::Pkg` 名字空间缺失**：oracle boot 即建（init.tcl:44
-  `namespace eval tcl::Pkg {}`）；`::tcl::Pkg::source`（init.tcl:343）
-  是 tclIndex 行 `auto_index(name) [list ::tcl::Pkg::source …]` 的
-  载体——tcl91-stdlib（真实 init.tcl）下自然到位；默认构建可先补
-  空名字空间 + source proc。
+- [x] **`package names` 空表** [FIXED 2026-12-04]：oracle 启动即有 6 项
+  内建 provide（Tcl 9.1.0、tcl 9.1.0、tcl::tommath 9.1.0、TclOO 1.3.1、
+  tcl::oo 1.3.1、tcl::zlib 2.0.1）。修复：package 初始化注入内建
+  provide 表（mod.rs Interp::new）+ 同批落地 package require 全语义面
+  ——requirement（裸 `V`=精确、`V-Hi` 闭区间、`V-` 开区间、多参数 OR
+  备选、conflict 文案 `need 8.6 8.7`/`need exactly V`）、`-exact`、
+  `package present`/`package ifneeded`/`package unknown ?script?`、
+  $auto_path **递归** pkgIndex 扫描（oracle ::tclPkgUnknown C 链同构，
+  depth≤4）+ ifneeded 双查——specs/package.allium PackageRequire* /
+  PackagePresent* / PackageForget* 族钉形全部对齐（oracle 逐字节）。
+  同批补齐 `package versions`（ifneeded 注册序）/`package prefer`
+  （latest|stable，默认 stable）/`package files`（静态核心空表；脚本
+  文件追踪归 T-stdlib91 余项）/ensemble 前缀解析与 oracle 错误面
+  （`bad option`/`ambiguous option "v": must be files, …, or
+  vsatisfies` 逐字节）/ifneeded 不 provide 的
+  `attempt to provide package qq 1.5 failed: no version of package qq
+  provided` 钉形（packages_ifneeded 改 Vec 保注册序）。
+- [x] **`::tcl::Pkg` 名字空间缺失** [FIXED 2026-12-04，tcl91-stdlib
+  面]：真实 init.tcl 加载即建（init.tcl:44）；默认构建仍缺——低优，
+  归 T10-余项。
+- [x] **`source -nopkg`/`-encoding name` 旗标面** [FIXED 2026-12-04]：
+  真实库生态依赖（init.tcl 的 `::tcl::Pkg::source` 走 `-nopkg`，
+  auto_mkindex 写出的 tclIndex 行是 `-encoding utf-8`）；cmd_source 补
+  旗标解析（-encoding 接受后沿用 UTF-8 读取路径，非 UTF-8 编码面
+  归 T-stdlib91 余项）。
 - [ ] **`::tcl::zipfs` 名字空间缺失（16 面）**：canonical/exists/info/
   list/lmkimg/lmkzip/mkimg/mkkey/mkzip/mount/mountdata/root/unmount/
   tcl_library_init/Find/find——与在途 zipfs 特性合流（另一 agent
@@ -311,6 +325,120 @@
   parray 等经 tclIndex 载入后可见）。清单面 + 自省面双差——修法：
   `info procs` 对 proc 表不过 hidden 滤网（proc 本就非 tclsh 顶层
   规范集，oracle 语义是「全部脚本 proc」）。
+
+### T-tcl-stdlib vendored 真实标准库为默认（2026-12-04，里程碑 A/B 达成）
+
+> **终态裁定（2026-12-04 用户定调）**：Tcl 的 BSD 许可与本项目兼容
+> （两侧均为二条款）——真实标准库**整体 vendored 入仓**
+> `crates/rtcl-vm/tcl-stdlib/`（license.terms 随拷 + VERSION 文件，
+> 版本是可选变量不进命名），**默认构建直接使用**。命名去版本化：
+> feature `tcl-stdlib`（rtcl-vm → rtcl-core → rtcl-cli passthrough，
+> 已入 default/rtcl_std）、`load_tcl_library`、env `RTCL_TCL_LIBRARY`
+> 覆盖。rtcl 自带 stdlib.tcl 只承担 rtcl-only 扩展（throw/lambda/
+> curry/ensemble 等），重叠 proc boot 让位删除；**移植收口后
+> stdlib.tcl/stdlib_ext.tcl 应可删，仅留少量兼容垫片脚本弥合
+> rtcl↔tcl-stdlib gap**。
+> gate：`bash judge/gates/tcl-stdlib.sh`——**pass=21 fail=0
+> known=0**（errorinfo-face / tm-eager 双双转正），oracle 逐字节
+> 对拍。
+
+- [x] **里程碑 A——真实 init.tcl 引导面**（2026-12-04）：feature 下
+  删除 stdlib.tcl 抢注的官方脚本实现 proc（parray/auto_*×6/tclLog/
+  ::tcl::CopyDirectory/readFile 族/::tcl::tm 族/::history/::tcl::
+  history，保留 throw/lambda/curry 等 rtcl-only），source 真实
+  init.tcl（unknown/auto_*/::tcl::Pkg/::tcl::CopyDirectory 落地）+
+  history.tcl（boot 载，-f 模式 drop_stdin_history 照常摘除），
+  auto_path 补 {tcl_library, 父目录}（oracle InitAutoPath 实测形）。
+  word.tcl/parray.tcl/tm.tcl 经 tclIndex auto_load 惰性装载验证通过
+  （`tcl_wordBreakAfter`/`parray tcl_platform`/tm UnknownHandler）。
+- [x] **里程碑 B——package require tm 包**（2026-12-04）：opt 0.4.10 /
+  platform 1.2.0 / msgcat 1.7.1 / http 2.10.2 / tcltest 2.6.0——版本
+  号与 oracle 逐字节一致；tcltest.tcl（3612 行）完整加载。
+- [x] **随批核心缺陷修复**（默认构建同步受益）：
+  ①**vars.rs trace 崩溃**——`trace_set_ensure` 全局分支对「variable
+  预链声明未物化/phantom 注记」的 var 直接 `get_mut().expect("host
+  ensured")` 必崩（tcltest.tcl 的 `variable $v; trace add variable $v`
+  组合即触发，backtrace 钉形 vars.rs:4084）；修 = phantom 注记后
+  **无条件** `entry_ensure` 补宿主。
+  ②**file ensemble 前缀解析**——oracle ensemble 支持唯一前缀缩写
+  （`file isdir` → isdirectory，tcltest.tcl 依赖）；cmd_file 补
+  exact-优先 + 唯一前缀解析 + oracle 坏词消息形
+  （`unknown or ambiguous subcommand "x": must be …, or writable`）。
+  ③**$argv0**——启动种子改调用方二进制路径（oracle 同形；空串使
+  `$argv0 eq [info script]` 双空误真 → platform.tcl 的 Demo 块在
+  require 时误跑 22 行检测输出）；文件模式 CLI `set_argv0` 覆写为
+  脚本路径（Tcl_Main 语义）。
+  ④**tcl_platform 面**——engine "rtcl"→"Tcl"、os "linux"→"Linux"
+  （uname -s 形）、osVersion 补内核版本（/proc 单读）、threaded 元素
+  移除（9.1 boot 无此元素，8.6 有）——`parray tcl_platform` 与 oracle
+  逐字节一致；specs/order.probes（8.6 口径）不受 gate 影响，crash-probe
+  d21 用 lsort 两侧一致。
+- [x] **errorInfo 对齐（2026-12-04 转正）**：库逻辑依赖分析——
+  tcltest（失败报告原样打印 `::errorInfo`）/ http（errorInfo 进
+  state(error) 透传）为**内容强依赖**，init.tcl unknown 仅存在性
+  保存/恢复。缺陷本体：feature boot 期 yield rename 失败的 Err 被
+  `let _` 丢弃但 err_info 累积器留残影 → 首个用户错误的
+  ::errorInfo 头帧永为残影。修 = rename 走 `catch` 消费（err_info
+  归 None，种子逻辑照常重置）；yield 改「存在才 rename」杜绝
+  boot 失败路径污染 ::errorCode（26 DIFF 簇根因——EC=NONE 探针全
+  翻红）。修后 builtin 错误的 ::errorInfo 与 oracle 逐字节一致。
+- [x] **tm-eager 转正（2026-12-04）**：yield 删 procs 之外连
+  `::tcl::tm` 空壳一并删（`namespace delete`，oracle boot 面无 tm），
+  真实 tm.tcl 惰性重建。
+- [x] **`-encoding` 真解码（2026-12-04）**：HostFs 新增
+  `read_file_bytes`（原生 = 真字节读；trait 默认经文本面 lossy），
+  cmd_source 按命名编码经 `encoding::decode_checked` 转储（未知编码
+  `unknown encoding "x"` + 非法序列 ConvError message()/error_code()
+  oracle 同形）；iso8859-1 探针与 oracle 行为一致（latin-1 0xE9 →
+  café）。zipfs 内嵌树 = 已解码文本，`-encoding` 对其无意义走文本面。
+- [x] **`package files` 追踪（2026-12-04）**：归属凭证 = **注册时
+  认领**（`package ifneeded` 登记捕捉当时正在 source 的 pkgIndex——
+  oracle 跨 require 归属同形）；提交形 [pkgIndex.tcl, 主脚本]（从
+  ifneeded 脚本 `[file join $dir NAME]` 抽取）——`package files
+  msgcat`/opt 与 oracle 一致（specs interp.allium 钉形）。entries 改
+  Vec 保注册序（`package versions` 同批对齐）。
+- [x] **核心语言缺口：`::` 前缀数组元素键**（2026-12-04，gen_tm 全
+  FAIL 的根因）：`has_ns_sep` 对整名做 `::` 判定——元素下标是不透明
+  键（`a(::x::y)` / `auto_index(::tcl::tm::path)` 被误判 ns 限定），
+  写读两侧分类不一致 + var_exists 整名守卫切坏 → `info exists
+  auto_index(::…)` 恒 0 → 真实 auto_load 对 `::` 键条目全盲（tm 惰性
+  装载哑火）。修 = `has_ns_sep` 只看 base（strip_paren）+
+  var_exists 守卫同改。修后 tm/word 的 tclIndex 惰性链全通，
+  `::tcl::tm::path list` 默认值与 oracle 同构（tcl9/{9.0,9.1,site-tcl}
+  布局）。
+- [x] **-f 模式 Hist\* 族摘除**（2026-12-04，probe1/tclns 16 vs 7 面）：
+  drop_stdin_history 键名单补真实 history.tcl 的 9 proc——oracle 文件
+  模式无任何 history 残留。
+- [x] **safe interp 面对齐**（2026-12-04，crash-gate d21 s-exec /
+  a-unknown-target 根因）：oracle safe slave 连 unknown + auto\_\* 全
+  族一并隐藏（`namespace which unknown` 空、`info commands auto_*`
+  空）——SAFE_HIDDEN 补 auto_qualify/unknown；hide_command_truly 补
+  **双键全摘**（全局 proc 裸名 + ::-名同席，单摘另一键仍派发）；
+  make_safe 补 init.tcl:90 语义（boot 后翻 safe 的 slave 不重跑
+  init.tcl——`exec` 不可见即设 `auto_noexec 1`）。
+- [x] **跨 interp 错误的 ::errorCode 盖章**（2026-12-04）：oracle 的
+  `return -options -errorcode` 在 return 解码时即
+  Tcl_SetObjErrorCode（不等 catch 消费）——run_words 跨界转移处补
+  master 侧盖章（alias 交叉调用 d21 a-unknown-target 钉形：master EC
+  = TCL LOOKUP COMMAND，非 auto_load_index 父目录 open 失败的 POSIX
+  残影）。
+- [ ] **里程碑 C——clock.tcl 脚本层**（stretch）：`::tcl::clock`
+  boot C 面 14 命中按名挂载（rtcl clock.rs 原语别名）→ tzdata 读取 →
+  clock format/scan/add 往返；依赖面已在（tzdata/ 经 file+source）。
+- [ ] **余项**：-f 模式摘除真实 history.tcl 的 Hist\* 族
+  （drop_stdin_history 键名单补 9 名——probe1/tclns 的 16 vs 7 面）；
+  `::tcl_library`/pkgconfig 的 zipfs 报告形态裁定（oracle 报
+  //zipfs:/app/tcl_library，rtcl 报 vendored 磁盘路径——cmp_globals/
+  pkgconfig_probe DIFF 回归；可选 zipfs mount_tree 仿真）；
+  default 构建 `::tcl::Pkg` 已入 stdlib.tcl（boot 面复核）；
+  msgs/*.msg 的 msgcat locale 面；**stdlib.tcl/stdlib_ext.tcl 收口
+  删除计划**（移植完成后仅留兼容垫片）；wasm 构建的 vendored 库
+  内嵌面（无磁盘——build.rs zipfs 化或维持 rtcl stdlib 回落）。
+- [ ] **里程碑 C——clock.tcl 脚本层**（stretch，收益重估：rtcl 原生
+  clock 已与 oracle 逐字节一致，脚本层只补 `::tcl::clock` 名字空间
+  形态——`::tcl::clock` boot C 面 14 命中按名挂载（rtcl clock.rs
+  原语别名）→ GetDateFields/ConvertLocalToUTC 等日期原语 Rust 端口
+  → tzdata 读取；依赖面已在（tzdata/ vendored 随库）。
 
 ## 性能优化（剩余杠杆）
 

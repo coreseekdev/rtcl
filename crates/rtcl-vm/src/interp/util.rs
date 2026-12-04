@@ -76,7 +76,13 @@ pub(crate) fn is_array_element_name(name: &str) -> bool {
 /// profile — the needle is two bytes and the haystacks are 1-4).
 #[inline]
 pub(crate) fn has_ns_sep(name: &str) -> bool {
-    name.as_bytes().windows(2).any(|w| w == b"::")
+    // 数组元素形只对 **base** 做 `::` 判定——index 是不透明键
+    // （`a(::x::y)` 的下标含 `::` 不是 ns 限定名；tclsh 语义）。此前
+    // 全串判定使 `set a(::x::y)` 写读两侧分类不一致（读 miss =
+    // real auto_load 的 `info exists auto_index(::tcl::tm::path)`
+    // 失明 → tm/word 等带 `::` 键的 tclIndex 惰性装载全哑）。
+    let base = strip_paren(name);
+    base.as_bytes().windows(2).any(|w| w == b"::")
 }
 
 /// Byte offset of the LAST `::` in `name` — `str::rfind("::")` without

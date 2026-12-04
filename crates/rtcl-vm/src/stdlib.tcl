@@ -261,6 +261,16 @@ namespace eval ::tcl::dict {}
 namespace eval ::tcl::mathop {}
 namespace eval ::tcl::unsupported {}
 
+# ::tcl::Pkg — oracle init.tcl:44 boot 形（namespace eval tcl::Pkg {}）。
+# Pkg::source（init.tcl:343 同体）是 tclIndex 行
+# `auto_index(name) [list ::tcl::Pkg::source [file join $dir x.tcl]]`
+# 的装载载体（-nopkg 绕过包系统再入）。
+namespace eval ::tcl::Pkg {}
+
+proc ::tcl::Pkg::source {filename} {
+    uplevel 1 [list ::source -nopkg $filename]
+}
+
 # ── tclsh init.tcl surfaces (canonical registration order, rtcl port) ──
 # tclsh 8.6.17 defines these at startup in init.tcl; the iteration-order
 # corpus needs the same names visible in the same :: table.  rtcl is

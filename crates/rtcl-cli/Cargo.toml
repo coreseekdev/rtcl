@@ -25,6 +25,10 @@ default = []
 # --no-default-features 构建；RTCL_REGEX_ENGINE=fast 可回退旧引擎。
 regexp-spencer = ["rtcl-core/regexp-spencer"]
 expect = ["rtcl-expect"]
+# tcl-stdlib：直接使用 vendored Tcl 标准库脚本（rtcl-core → rtcl-vm
+# passthrough；库目录 = RTCL_TCL_LIBRARY，缺省仓内
+# crates/rtcl-vm/tcl-stdlib/，license.terms 随拷）
+tcl-stdlib = ["rtcl-core/tcl-stdlib"]
 # Native builds always execute via the interpreter (failsafe branch).
 # JIT compilation is exclusively available on Wasm targets (wasm32/wasm64:
 # browser Wasm via rtcl-wasm and WASI via rtcl-wasi).

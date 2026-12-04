@@ -60,9 +60,9 @@ pub(crate) struct CrossAlias {
 /// (`exec`, `job`, `wait`, `signal`), the network (`http`) and the library
 /// search tclsh's safe interpreter never gets (`auto_*`).
 const SAFE_HIDDEN: &[&str] = &[
-    "auto_execok", "auto_import", "auto_load", "auto_load_index", "cd", "encoding", "exec",
-    "exit", "fconfigure", "file", "glob", "http", "job", "load", "open", "pwd", "signal",
-    "socket", "source", "unload", "wait",
+    "auto_execok", "auto_import", "auto_load", "auto_load_index", "auto_qualify", "cd",
+    "encoding", "exec", "exit", "fconfigure", "file", "glob", "http", "job", "load", "open",
+    "pwd", "signal", "socket", "source", "unknown", "unload", "wait",
 ];
 
 struct InFlight {
@@ -497,6 +497,14 @@ fn run_words(source: &mut Interp, target: *mut Interp, words: &[Value]) -> Resul
     };
     target.error_end(&r);
     if r.is_err() {
+        // master 侧 ::errorCode 盖章：oracle 的 `return -options
+        // -errorcode` 在 return 解码时即 Tcl_SetObjErrorCode（不等
+        // catch 消费）——跨 interp 转移不豁免（alias 交叉调用的
+        // d21 a-unknown-target 钉形：master EC = TCL LOOKUP COMMAND，
+        // 不是 auto_load_index 父目录 open 失败的 POSIX 残影）。
+        if let Err(Error::ControlFlow { error_code: Some(code), .. }) = &r {
+            target.global_insert("errorCode".to_string(), Value::from_str(code));
+        }
         source.take_error_state(target);
     }
     target.error_restore(saved);
@@ -675,6 +683,12 @@ fn make_safe(child: &mut Interp) {
         let _ = child.hide_command_truly(name, name);
     }
     child.is_safe = true;
+    // init.tcl:90 语义（safe 分支）：boot 后才翻 safe 的 slave 不会重跑
+    // init.tcl——这里补 `exec` 不可见 → `auto_noexec 1`（oracle：safe
+    // slave 的 unknown 直接报 invalid command，不闯 auto_execs 路径——
+    // auto_load 族已隐藏，闯入即 self-referential recursion，
+    // crash-probe d21 s-exec 钉形）。
+    let _ = child.eval("if {[namespace which -command exec] eq \"\"} {set auto_noexec 1}");
     let _ = child.eval(
         "catch {unset env}; catch {unset tcl_platform(os)}; catch {unset tcl_platform(osVersion)}; \
          catch {unset tcl_platform(machine)}; catch {unset tcl_platform(user)}; \
@@ -778,6 +792,15 @@ impl Interp {
         } else {
             HiddenCmd::Ensemble(self.ensembles.remove(&key).expect("found above"))
         };
+        // 全局 proc 的**双键**存储（裸名 + ::-名——`proc unknown` 落
+        // "::unknown"，裸键同席）只摘一个时另一键仍可派发/被
+        // `namespace which` 看到——同名全部摘除（expose 回原 key）。
+        for alias in [name.to_string(), format!("::{}", name)] {
+            self.commands.remove(&alias);
+            self.procs.remove(&alias);
+            self.ensembles.remove(&alias);
+            self.import_aliases.remove(&alias);
+        }
         self.hidden_cmds.insert(token.to_string(), hidden);
         // Compiled bodies that folded this name, or resolved it, must not
         // keep doing so.

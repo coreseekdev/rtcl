@@ -22,7 +22,7 @@ from collections import OrderedDict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 INV = os.path.join(ROOT, "docs", "commands", "inventory.json")
-MANN = os.path.join(ROOT, ".refer", "tcl910", "inst", "share", "mann")
+MANN = os.path.join(ROOT, ".refer", "tcl910", "inst", "share", "man", "mann")
 OUTDIR = os.path.join(ROOT, "docs", "commands")
 DIVERGENCES = os.path.join(ROOT, "specs", "DIVERGENCES.md")
 PROBE_BASELINE = os.path.join(ROOT, "judge", "gates", "probe-baseline.txt")
@@ -238,7 +238,7 @@ def man_available(page):
 ROFF_SUB = [
     (re.compile(r"\\f[BIRP]"), ""), (re.compile(r"\\fR"), ""),
     (re.compile(r"\\-"), "-"), (re.compile(r"\\&"), ""),
-    (re.compile(r"\\\."), "."), (re.compile(r"\\e"), "\\"),
+    (re.compile(r"\\\."), "."), (re.compile(r"\\e"), "\\\\"),
 ]
 
 
@@ -261,7 +261,7 @@ def man_synopsis(page, method=None):
             if in_syn:
                 out.append(ln)
     else:
-        marker = f'." METHOD: {method}'
+        marker = f'.\\" METHOD: {method}'
         i = 0
         while i < len(lines):
             if lines[i].strip() == marker:
@@ -359,10 +359,11 @@ def file_slug(cmd):
 # -------------------------------------------------------------- 生成 ----
 
 
-def status_of(cmd, o, r):
+def status_of(cmd, o, r, ext=None):
     """(badge, badge_zh, notes) — 清单面状态判定。"""
     oc, rc = set(o.get("COMMANDS", [])), set(r.get("COMMANDS", []))
-    # 全面集合（含名字空间族）
+
+    # 全面集合（含名字空间族；只收命令面标签）
     def faces(inv):
         s = set(inv.get("COMMANDS", [])) | set(inv.get("TCL-CMDS", [])) | \
             set(inv.get("MATHOP", [])) | set(inv.get("MATHFUNC", [])) | \
@@ -383,17 +384,32 @@ def status_of(cmd, o, r):
         return ("✅", "两端一致（清单面）", [])
     if in_o and not in_r:
         return ("❌", "rtcl 缺失", [])
-    if in_r and not in_o:
+    # 9.1 惰性装载面（tclIndex 首用才载，boot 清单不含）：rtcl 已在册
+    LAZY_91 = {
+        "tcl_endOfWord", "tcl_startOfNextWord", "tcl_startOfPreviousWord",
+        "tcl_wordBreakAfter", "tcl_wordBreakBefore", "tcl_findLibrary",
+        "auto_mkindex", "auto_mkindex_old", "auto_reset",
+        "::tcl::tm::add", "::tcl::tm::remove", "::tcl::tm::list",
+        "::tcl::tm::roots", "::tcl::tm::path", "::tcl::Pkg::source",
+        "parray", "readFile", "writeFile", "foreachLine", "safe",
+    }
+    is_rtcl_ext = bool(ext) and cmd in ext
+    if in_r and not in_o and is_rtcl_ext:
+        base = cmd.split("::")[-1]
+        if base in LAZY_91 or cmd in LAZY_91:
+            return ("✅", "两端一致（9.1 惰性装载面；boot 清单不含）", [])
+    if is_rtcl_ext:
+        if cmd == "case":
+            return ("➕", "rtcl 兼容遗留（Tcl 9.0 已移除 case，rtcl 保留）", [])
+        if "::" not in cmd and cmd in MATHOP_SYMBOLS:
+            return ("➕", "rtcl 名内注册（tclsh 9.1 仅 ::tcl::mathop:: 前缀形）", [])
         return ("➕", "rtcl 扩展（tclsh 9.1 无）", [])
-    # 双方顶层直查
     if cmd in oc and cmd in rc:
         return ("✅", "两端一致（顶层）", [])
-    if cmd in oc and cmd in rc:
-        return ("✅", "两端一致", [])
     return ("❓", "待查", [])
 
 
-def impl_note(cmd, r):
+def impl_note(cmd, r, is_ext=False):
     """「实现形态」行。"""
     parts = []
     if cmd in RTCL_IMPL:
@@ -411,6 +427,9 @@ def impl_note(cmd, r):
                      "修复已起草**）")
     elif re.match(r"^::oo::", cmd):
         parts.append("Rust builtin — OO 机制（`commands/oo/`）")
+    elif is_ext:
+        parts.append("rtcl 扩展 — `registry.rs` CMD_TABLE 名册 / 内嵌 "
+                     "`stdlib*.tcl`（对 `info commands` 隐藏）")
     else:
         parts.append("—（缺失）")
     if cmd in SCRIPT_IMPL_91:
@@ -419,9 +438,9 @@ def impl_note(cmd, r):
     return "；".join(parts)
 
 
-def write_cmd_doc(cmd, o, r, ext_usage):
+def write_cmd_doc(cmd, o, r, ext_usage, ext):
     slug = file_slug(cmd)
-    badge, badge_zh, refs = status_of(cmd, o, r)
+    badge, badge_zh, refs = status_of(cmd, o, r, ext)
     page = mann_page_for(cmd)
     usage = r.get("USAGE", {}).get(cmd, "")
     isproc_r = r.get("ISPROC", {}).get(cmd)
@@ -433,7 +452,7 @@ def write_cmd_doc(cmd, o, r, ext_usage):
         lines.append(f"**9.1 手册**：[{page}.n](../../.refer/tcl910/inst/share/man/mann/{page}.n)")
     else:
         lines.append(f"**9.1 手册**：无独立页" + (f"（族页 {page}.n）" if page else ""))
-    lines.append(f"**实现**：{impl_note(cmd, r)}")
+    lines.append(f"**实现**：{impl_note(cmd, r, is_ext=(ext is not None and cmd in ext))}")
     if usage:
         lines.append(f"**rtcl usage**：`{usage}`")
     shape = []
@@ -445,7 +464,16 @@ def write_cmd_doc(cmd, o, r, ext_usage):
         lines.append(f"**实现形态差**：{' / '.join(shape)}（`info procs` 清单面不一致——TODO T10）")
     lines.append("")
 
-    syn = man_synopsis(page) if man_available(page) else None
+    syn = None
+    if man_available(page):
+        # 族拆分/oo 定义词：按 METHOD: 锚取子命令级 synopsis
+        m = re.match(r"^::tcl::(?:string|array|binary|chan|clock|encoding|file|"
+                     r"info|namespace|prefix|process|timer|unicode|zipfs|zlib|"
+                     r"dict|mathop)::(.+)$", cmd)
+        m2 = re.match(r"^::oo::(?:define|objdefine)::(.+)$", cmd)
+        m3 = re.match(r"^::oo::Info(?:Class|Object)::(.+)$", cmd)
+        method = (m or m2 or m3).group(1) if (m or m2 or m3) else None
+        syn = man_synopsis(page, method=method) or man_synopsis(page)
     if syn:
         lines += ["## 9.1 SYNOPSIS", "", "```", syn, "```", ""]
     elif page and man_available(page):
@@ -464,14 +492,146 @@ def write_cmd_doc(cmd, o, r, ext_usage):
                   "「T10 清单对齐」对应条目。", ""]
     if badge == "➕":
         eu = ext_usage.get(cmd, "")
-        lines += ["## rtcl 扩展说明", "",
-                  "超出标准 Tcl 9.1 的 rtcl 扩展（36 项裁定保留面；对 `info"
-                  " commands` 隐藏、直接调用可用）。" +
-                  (f"usage：`{eu}`" if eu else ""), ""]
+        note = "超出标准 Tcl 9.1 的 rtcl 面（对 `info commands` 隐藏、直接调用可用）。"
+        if "兼容遗留" in badge_zh:
+            note = ("Tcl 8.6 的 `case` 命令——9.0 起官方移除（tcl90-changes"
+                    " Incompatibilities），rtcl 保留以兼容旧脚本。新脚本应改"
+                    "用 `switch`。")
+        elif "名内注册" in badge_zh:
+            note = ("rtcl 把 `::tcl::mathop` 符号以裸名注册进顶层命令表"
+                    "（tclsh 仅 `::tcl::mathop::<sym>` 前缀形）——调用面等价，"
+                    "清单面 rtcl-only。")
+        elif "惰性" in badge_zh:
+            note = ("tclsh 9.1 经 tclIndex 惰性装载（boot 清单不含，首用即"
+                    "载）；rtcl 默认构建已在册。")
+        lines += ["## rtcl 扩展说明", "", note +
+                  (f" usage：`{eu}`" if eu else ""), ""]
     path = os.path.join(OUTDIR, slug + ".md")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     return slug, badge
+
+
+def gen_readme(by_badge, o, r):
+    """docs/commands/README.md — 总索引 + 差异三表 + 统计。"""
+    n_total = sum(len(v) for v in by_badge.values())
+
+    def flow(names, limit=0):
+        xs = sorted(names)
+        if limit and len(xs) > limit:
+            return "、".join(f"`{x}`" for x in xs[:limit]) + f" …（共 {len(xs)}）"
+        return "、".join(f"`{x}`" for x in xs)
+
+    # 缺失分组：按族聚合
+    fam_groups = {}
+    for c in by_badge.get("❌", []):
+        m = re.match(r"^::tcl::(\w+)::", c)
+        if m:
+            fam_groups.setdefault(f"::tcl::{m.group(1)}::*", []).append(c)
+        elif c.startswith("::tcl::Hist"):
+            fam_groups.setdefault("::tcl::Hist*（history.tcl）", []).append(c)
+        elif c.startswith("::tcl::unsupported::"):
+            fam_groups.setdefault("::tcl::unsupported::*", []).append(c)
+        else:
+            fam_groups.setdefault("（顶层/其他）", []).append(c)
+
+    L = []
+    L.append("# rtcl ↔ Tcl 9.1 命令参考（docs/commands）")
+    L.append("")
+    L.append("> 对标 oracle：tclsh **9.1.0**（`.refer/tcl910/inst/bin/tclsh9.1`，")
+    L.append("> `bash tools/setup-tcl91.sh` 备齐参考树）。每命令一个文件，名字空间")
+    L.append("> 作前缀（`::` → `-`）：`string.md`、`oo-define-method.md`、")
+    L.append("> `tcl-mathop-op-add.md`。状态徽章：")
+    L.append("> ✅ 两端一致 ｜ 🧪 在册但有已知差异记录 ｜ ❌ rtcl 缺失 ｜ ➕ rtcl 扩展。")
+    L.append("")
+    L.append("## 统计（boot 清单面，实测口径）")
+    L.append("")
+    L.append(f"| 状态 | 数量 |")
+    L.append(f"|---|---|")
+    for b in ("✅", "🧪", "❌", "➕"):
+        L.append(f"| {b} | {len(by_badge.get(b, []))} |")
+    L.append(f"| 合计 | {n_total} |")
+    L.append("")
+    L.append("双端一致面：顶层命令 117/117、`::tcl::mathop` 27、`::tcl::dict` 22、")
+    L.append("`::oo` 全家（14+18+12+7+15+14）、`patchlevel` 9.1.0。")
+    L.append("")
+    L.append("## ① 缺失（oracle 在册、rtcl 缺面）")
+    L.append("")
+    L.append("归属 TODO.md「T10 清单对齐」逐项台账；按族聚合：")
+    L.append("")
+    L.append("| 族 | 数量 |")
+    L.append("|---|---|")
+    for fam in sorted(fam_groups, key=lambda k: -len(fam_groups[k])):
+        L.append(f"| `{fam}` | {len(fam_groups[fam])} |")
+    L.append("")
+    L.append("最大族明细（`::tcl::*` 平行拆分命令形态，如 `::tcl::string::length`）：")
+    L.append("")
+    for fam in sorted(fam_groups, key=lambda k: -len(fam_groups[k])):
+        if fam.startswith("::tcl::") and fam not in ("::tcl::unsupported::*",):
+            L.append(f"- `{fam}`：{flow(fam_groups[fam])}")
+    L.append("")
+    L.append("## ② 行为差异（在册，有台账记录）")
+    L.append("")
+    L.append("来源：`judge/gates/probe-baseline.txt`（当前 4 项基线 DIFF）、")
+    L.append("`specs/DIVERGENCES.md`（D-x 台账）、TODO.md T1-T10 工作组。")
+    L.append("涉及命令（🧪）：")
+    L.append("")
+    L.append(flow(by_badge.get("🧪", [])))
+    L.append("")
+    L.append("## ③ 参数面差异")
+    L.append("")
+    L.append("每命令文件含 9.1 手册 SYNOPSIS（METHOD 锚定到子命令级）与 rtcl")
+    L.append("`info usage` 并排，可直接人工比对；规则化 diff 未自动化——已知")
+    L.append("参数面条目见 TODO T1（format/scan size 修饰符）、T4（子命令面）、")
+    L.append("PRODUCTION.md D-1（占位形式 wrong # args）。待补：逐命令 synopsis")
+    L.append("→ usage 结构化比对器。")
+    L.append("")
+    L.append("## ④ rtcl-only（➕）")
+    L.append("")
+    L.append(flow(by_badge.get("➕", [])))
+    L.append("")
+    L.append("## ⑤ 名字空间与包面差异")
+    L.append("")
+    diffs = inv_diff(o, r)
+    L.append(f"- `children ::tcl`：oracle 多 {len(diffs.get('CHILDREN-TCL', {}).get('oracle_only', []))} 个"
+             "（`::tcl::Pkg/array/binary/chan/clock/encoding/file/info/mathfunc/"
+             "namespace/prefix/process/string/timer/unicode/zipfs/zlib`），"
+             "rtcl 多 `::tcl::tm`（eager）。")
+    L.append(f"- `package names`：oracle 6 项内建 provide"
+             "（Tcl 9.1.0 / tcl 9.1.0 / tcl::tommath 9.1.0 / TclOO 1.3.1 /"
+             " tcl::oo 1.3.1 / tcl::zlib 2.0.1），rtcl 空表。")
+    L.append("- 顶层 `info procs` 形态：oracle `unknown`（init.tcl proc）/"
+             "rtcl `throw`（stdlib proc）；见 T10。")
+    L.append("")
+    L.append("## 文件名映射")
+    L.append("")
+    L.append("- `::` → `-`；空格/花括号去除（`{file copy}` → `file-copy.md`）。")
+    L.append("- mathop 符号：`+ → tcl-mathop-op-add`、`* → op-mul`、`/ → op-div`、"
+             "`% → op-mod`、`** → op-pow`、`& → op-band`、`| → op-bor`、`^ → op-bxor`、"
+             "`~ → op-bnot`、`! → op-not`、`<< → op-shl`、`>> → op-shr`、"
+             "`< <= > >= → op-lt/le/gt/ge`、`== != → op-eq/ne`；词形（eq/ne/in/ni/lt/"
+             "le/gt/ge）直用原名。")
+    L.append("- 个别名字串产生同文件（别名收敛，如 `::history` → `history.md`）。")
+    L.append("")
+    L.append("## 再生成")
+    L.append("")
+    L.append("```bash")
+    L.append("bash tools/setup-tcl91.sh            # 备齐 .refer/tcl910（幂等）")
+    L.append("python3 tools/cmddoc/inventory.py --update   # 实测清单 → inventory.json")
+    L.append("python3 tools/cmddoc/gen_docs.py     # 本目录全部 md")
+    L.append("```")
+    L.append("")
+    with open(os.path.join(OUTDIR, "README.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(L))
+
+
+def inv_diff(o, r):
+    out = {}
+    for tag in set(o) | set(r):
+        ov, rv = set(o.get(tag, [])), set(r.get(tag, []))
+        if ov != rv:
+            out[tag] = {"oracle_only": sorted(ov - rv), "rtcl_only": sorted(rv - ov)}
+    return out
 
 
 def main():
@@ -484,20 +644,19 @@ def main():
 
     os.makedirs(OUTDIR, exist_ok=True)
     ext = rtcl_extensions()
+    ext_usage = {name: u for name, (u, _h) in ext.items()}
 
-    # 命令全集 = oracle 面 ∪ rtcl 面 ∪ rtcl-only 扩展名册
+    # 命令全集 = oracle 面 ∪ rtcl 面 ∪ rtcl-only 扩展名册。
+    # 只收命令面标签：CHILDREN-*/PKG-NAMES/PATCHLEVEL 是名字空间/包/
+    # 版本，进 README 差异表，不产命令文件。
     universe = OrderedDict()
     def add(cmds, tag):
         for c in cmds:
             universe.setdefault(c, tag)
-    add(o.get("COMMANDS", []), "oracle-top")
-    add(r.get("COMMANDS", []), "rtcl-top")
-    add(o.get("TCL-CMDS", []) + r.get("TCL-CMDS", []), "tcl-ns")
-    add(o.get("MATHOP", []) + r.get("MATHOP", []), "mathop")
-    add(o.get("MATHFUNC", []) + r.get("MATHFUNC", []), "mathfunc")
-    add(o.get("UNSUPPORTED", []) + r.get("UNSUPPORTED", []), "unsupported")
-    add(o.get("TCL-PROCS", []) + r.get("TCL-PROCS", []), "tcl-procs")
-    add(o.get("PROCS", []) + r.get("PROCS", []), "top-procs")
+    CMD_TAGS = ("COMMANDS", "TCL-CMDS", "MATHOP", "MATHFUNC", "UNSUPPORTED",
+                "TCL-PROCS", "PROCS")
+    for tag in CMD_TAGS:
+        add(o.get(tag, []) + r.get(tag, []), tag)
     for tag, vals in list(o.items()) + list(r.items()):
         if tag.startswith("FAM-"):
             add(vals, tag)
@@ -508,16 +667,20 @@ def main():
             universe.setdefault(c, "rtcl-ext")
 
     counts = {}
+    by_badge = {}
     skipped = []
     for cmd in sorted(universe):
         slug = file_slug(cmd)
         if slug is None:
             skipped.append(cmd)
             continue
-        slug, badge = write_cmd_doc(cmd, o, r, ext)
+        slug, badge = write_cmd_doc(cmd, o, r, ext_usage, ext)
         counts[badge] = counts.get(badge, 0) + 1
+        by_badge.setdefault(badge, []).append(cmd)
     if skipped:
         print(f"  跳过非命令名: {skipped}")
+    gen_readme(by_badge, o, r)
+    print("  README.md 已生成")
 
     print(f"gen_docs: 写 {len(universe)} 个命令文件 → docs/commands/")
     print("  状态分布:", {k: v for k, v in sorted(counts.items())})

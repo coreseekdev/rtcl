@@ -39,18 +39,28 @@ workspace = true
 optional = true
 
 [features]
-default = ["rtcl_std", "iconv"]
+default = ["rtcl_std", "iconv", "tcl-stdlib"]
 # RTCL_DBG 逐写点插桩（诊断专用；默认剔除，零常驻开销）
 rtcl-dbg = []
 # OS-level platform features (time, hostname, channels, filesystem)
 std = []
 # Tcl standard library — all extensions combined
-rtcl_std = ["file", "io", "exec", "clock", "regexp", "regexp-spencer", "env", "signal", "package", "net", "load-cmd", "dynmod", "json", "encoding", "ext", "embed-stdlib"]
+rtcl_std = ["file", "io", "exec", "clock", "regexp", "regexp-spencer", "env", "signal", "package", "net", "load-cmd", "dynmod", "json", "encoding", "ext", "embed-stdlib", "tcl-stdlib"]
 # 内嵌脚本库作为数据（embed-stdlib）：::tcl_library 报虚拟挂载布局
 # //zipfs:/app/tcl_library（9.1 oracle 同形），数据源 = build.rs 经
 # OUT_DIR 剥注释的 6 份 .tcl（与预置 eval 同源）；file exists 对
 # //zipfs:/app/tcl_library/* 命中内嵌树。大小敏感构建可关。
 embed-stdlib = []
+# tcl-stdlib：直接使用 vendored 的真实 Tcl 标准库脚本（默认开——
+# 许可 BSD 二条款与本项目兼容，已整体拷入 crates/rtcl-vm/tcl-stdlib/
+# 含 license.terms）：官方库有脚本实现的 rtcl 自有实现让位（word 词族
+# Rust builtin 不注册；stdlib.tcl 的 auto_*/tm/parray 等 proc 改名
+# 删除），boot 装载真实 init.tcl/history.tcl，惰性面（tm/word/parray/
+# readfile 族）经 tclIndex auto_load。库目录 = 环境变量 RTCL_TCL_LIBRARY
+# 覆盖，缺省仓内 vendored 目录；缺失时回落 rtcl 自带 stdlib.tcl 路径
+# （wasm 无磁盘的构建维持 embed-stdlib 形）。版本 = 目录内 VERSION 文件
+# （可选变量，非命名的一部分）。
+tcl-stdlib = ["std", "file"]
 # rtcl 超 Tcl 面的 36 项扩展里 std-only 的部分（lambda/curry/ref/alias
 # 家族 core-in——见 wasm Core Profile D6；本 feature 只钉住裁定为
 # std-only 的行）。native（rtcl_std）恒开；wasm core 轨关闭。

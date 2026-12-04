@@ -2,7 +2,6 @@
  "diff": {
   "CHILDREN-TCL": {
    "oracle_only": [
-    "::tcl::Pkg",
     "::tcl::array",
     "::tcl::binary",
     "::tcl::chan",
@@ -19,10 +18,9 @@
     "::tcl::zipfs",
     "::tcl::zlib"
    ],
-   "rtcl_only": [
-    "::tcl::tm"
-   ],
+   "rtcl_only": [],
    "same": [
+    "::tcl::Pkg",
     "::tcl::dict",
     "::tcl::mathfunc",
     "::tcl::mathop",
@@ -449,22 +447,8 @@
     "zlib"
    ]
   },
-  "PKG-NAMES": {
-   "oracle_only": [
-    "Tcl",
-    "TclOO",
-    "tcl",
-    "tcl::oo",
-    "tcl::tommath",
-    "tcl::zlib"
-   ],
-   "rtcl_only": [],
-   "same": []
-  },
   "PROCS": {
-   "oracle_only": [
-    "unknown"
-   ],
+   "oracle_only": [],
    "rtcl_only": [
     "throw"
    ],
@@ -475,50 +459,26 @@
     "auto_load_index",
     "auto_qualify",
     "history",
-    "tclLog"
-   ]
-  },
-  "TCL-CMDS": {
-   "oracle_only": [
-    "::tcl::HistAdd",
-    "::tcl::HistChange",
-    "::tcl::HistClear",
-    "::tcl::HistEvent",
-    "::tcl::HistIndex",
-    "::tcl::HistInfo",
-    "::tcl::HistKeep",
-    "::tcl::HistNextID",
-    "::tcl::HistRedo"
-   ],
-   "rtcl_only": [],
-   "same": [
-    "::tcl::Bgerror",
-    "::tcl::CopyDirectory",
-    "::tcl::InitAutoPath",
-    "::tcl::build-info",
-    "::tcl::history",
-    "::tcl::pkgconfig",
-    "::tcl::prefix",
-    "::tcl::process"
+    "tclLog",
+    "unknown"
    ]
   },
   "TCL-PROCS": {
-   "oracle_only": [
-    "::tcl::HistAdd",
-    "::tcl::HistChange",
-    "::tcl::HistClear",
-    "::tcl::HistEvent",
-    "::tcl::HistIndex",
-    "::tcl::HistInfo",
-    "::tcl::HistKeep",
-    "::tcl::HistNextID",
-    "::tcl::HistRedo"
-   ],
+   "oracle_only": [],
    "rtcl_only": [
     "::tcl::history"
    ],
    "same": [
-    "::tcl::CopyDirectory"
+    "::tcl::CopyDirectory",
+    "::tcl::HistAdd",
+    "::tcl::HistChange",
+    "::tcl::HistClear",
+    "::tcl::HistEvent",
+    "::tcl::HistIndex",
+    "::tcl::HistInfo",
+    "::tcl::HistKeep",
+    "::tcl::HistNextID",
+    "::tcl::HistRedo"
    ]
   },
   "UNSUPPORTED": {
@@ -1491,10 +1451,10 @@
    "::zlib"
   ],
   "CHILDREN-TCL": [
+   "::tcl::Pkg",
    "::tcl::dict",
    "::tcl::mathfunc",
    "::tcl::mathop",
-   "::tcl::tm",
    "::tcl::unsupported"
   ],
   "COMMANDS": [
@@ -1760,7 +1720,7 @@
    "trace": false,
    "try": false,
    "unicode": false,
-   "unknown": false,
+   "unknown": true,
    "unload": false,
    "unset": false,
    "update": false,
@@ -1959,7 +1919,14 @@
   "PATCHLEVEL": [
    "9.1.0"
   ],
-  "PKG-NAMES": [],
+  "PKG-NAMES": [
+   "Tcl",
+   "TclOO",
+   "tcl",
+   "tcl::oo",
+   "tcl::tommath",
+   "tcl::zlib"
+  ],
   "PROCS": [
    "auto_execok",
    "auto_import",
@@ -1968,11 +1935,21 @@
    "auto_qualify",
    "history",
    "tclLog",
-   "throw"
+   "throw",
+   "unknown"
   ],
   "TCL-CMDS": [
    "::tcl::Bgerror",
    "::tcl::CopyDirectory",
+   "::tcl::HistAdd",
+   "::tcl::HistChange",
+   "::tcl::HistClear",
+   "::tcl::HistEvent",
+   "::tcl::HistIndex",
+   "::tcl::HistInfo",
+   "::tcl::HistKeep",
+   "::tcl::HistNextID",
+   "::tcl::HistRedo",
    "::tcl::InitAutoPath",
    "::tcl::build-info",
    "::tcl::history",
@@ -1982,6 +1959,15 @@
   ],
   "TCL-PROCS": [
    "::tcl::CopyDirectory",
+   "::tcl::HistAdd",
+   "::tcl::HistChange",
+   "::tcl::HistClear",
+   "::tcl::HistEvent",
+   "::tcl::HistIndex",
+   "::tcl::HistInfo",
+   "::tcl::HistKeep",
+   "::tcl::HistNextID",
+   "::tcl::HistRedo",
    "::tcl::history"
   ],
   "UNSUPPORTED": [
@@ -1992,7 +1978,7 @@
    "append": "append varName ?value ...?",
    "apply": "apply lambdaExpr ?arg ...?",
    "array": "array subcommand ?arg ...?",
-   "auto_execok": "auto_execok name",
+   "auto_execok": "auto_execok arg",
    "auto_import": "auto_import pattern",
    "auto_load": "auto_load cmd ?namespace?",
    "auto_load_index": "auto_load_index",
@@ -2092,7 +2078,7 @@
    "trace": "trace option ?arg ...?",
    "try": "try body ?handler ...? ?finally script?",
    "unicode": "unicode tonfc|tonfd|tonfkc|tonfkd ?-profile PROFILE? STRING",
-   "unknown": "unknown cmdName ?arg ...?",
+   "unknown": "unknown ?arg ...?",
    "unload": "unload ?-switch ...? fileName ?packageName? ?interp?",
    "unset": "unset ?-nocomplain? ?--? varName ?varName ...?",
    "update": "update ?idletasks?",

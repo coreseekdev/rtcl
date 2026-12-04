@@ -401,7 +401,10 @@ fn requirement_satisfied(have: &str, req: &str, exact: bool) -> bool {
         // 第一 '-' 切分。
         !(!hi.is_empty() && compare_versions(have, hi) > 0)
     } else {
-        compare_versions(have, req) == 0
+        // 单形 `V` = **下界**（oracle 实测 2026-12-05：vsatisfies
+        // 2.6.0 2.5 = 1；require tcltest 2.5 于 2.6.0 在席 = 2.6.0——
+        // tcl 经典最低版语义，-exact 才是字面等值）。
+        compare_versions(have, req) >= 0
     }
 }
 

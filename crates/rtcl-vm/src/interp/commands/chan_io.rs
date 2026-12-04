@@ -93,6 +93,35 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return open_pipe(interp, cmd_str.trim(), mode);
     }
 
+    // ZipFS 挂载面（//zipfs:/ 前缀）：只读内存通道（读/gets/eof/seek
+    // 全套；写面 ReadOnlyFilesystem 错误）。写模式显式拒绝。
+    if path.starts_with("//zipfs:/") {
+        if mode.chars().any(|c| "wa+".contains(c)) {
+            return Err(Error::runtime(
+                format!("channel \"{}\" isn't writable", path),
+                crate::error::ErrorCode::Io,
+            ));
+        }
+        match interp.zipfs.resolve(path) {
+            Some(data) => {
+                let chan = Box::new(crate::zipfs::InMemChannel::new(data));
+                let id = interp
+                    .channels
+                    .install_opened(chan, false)
+                    .map_err(|e| {
+                        super::io::posix_error(interp, format!("couldn't open \"{}\"", path), &e)
+                    })?;
+                return Ok(Value::from_str(&id));
+            }
+            None => {
+                return Err(Error::runtime(
+                    format!("couldn't open \"{}\": no such file or directory", path),
+                    crate::error::ErrorCode::Io,
+                ));
+            }
+        }
+    }
+
     let (chan, binary) = interp.host_fs.open(path, mode).map_err(|e| {
         let msg = e.to_string();
         if e.kind() == std::io::ErrorKind::InvalidInput

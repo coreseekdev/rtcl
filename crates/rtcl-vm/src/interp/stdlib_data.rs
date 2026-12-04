@@ -1,0 +1,64 @@
+//! 内嵌脚本库作为数据（`embed-stdlib` feature，9.1 zipfs 布局对齐）。
+//!
+//! tclsh 9.1 把标准库打包内嵌进二进制并挂载在 `//zipfs:/app/tcl_library`
+//! （`tcl_library` 即此路径）。rtcl 的脚本库本就在构建期内嵌（build.rs
+//! 剥注释 → OUT_DIR → include_str!，与启动预置 eval 同源）——本模块把
+//! 同一份**数据**以“路径树”接口暴露：
+//!
+//! - [`TCL_LIBRARY_PATH`]：`::tcl_library`/pkgconfig scriptdir 的报告值；
+//! - [`embedded_tcl_tree`]：`//zipfs:/app/tcl_library/<name>` → 脚本内容
+//!   （`file exists`/`source` 面的支撑）。
+//!
+//! feature 关闭时路径回退 `/usr/share/tcltk/tcl8.6` 旧占位、树为空。
+
+/// `::tcl_library` 的报告值（embed-stdlib 开 = zipfs 虚拟布局）。
+#[cfg(feature = "embed-stdlib")]
+pub const TCL_LIBRARY_PATH: &str = "//zipfs:/app/tcl_library";
+#[cfg(not(feature = "embed-stdlib"))]
+pub const TCL_LIBRARY_PATH: &str = "/usr/share/tcltk/tcl8.6";
+
+/// 内嵌脚本树：`<库相对路径>` → 剥注释后的脚本全文（与启动预置同源）。
+#[cfg(feature = "embed-stdlib")]
+pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] {
+    &[
+        (
+            "stdlib.tcl",
+            include_str!(concat!(env!("OUT_DIR"), "/stdlib.tcl")),
+        ),
+        (
+            "stdlib_ext.tcl",
+            include_str!(concat!(env!("OUT_DIR"), "/stdlib_ext.tcl")),
+        ),
+        ("ui.tcl", include_str!(concat!(env!("OUT_DIR"), "/ui.tcl"))),
+        ("http.tcl", include_str!(concat!(env!("OUT_DIR"), "/http.tcl"))),
+        ("log.tcl", include_str!(concat!(env!("OUT_DIR"), "/log.tcl"))),
+        (
+            "rules.tcl",
+            include_str!(concat!(env!("OUT_DIR"), "/rules.tcl")),
+        ),
+    ]
+}
+
+#[cfg(not(feature = "embed-stdlib"))]
+pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] {
+    &[]
+}
+
+/// `//zipfs:/app/tcl_library/<name>` 命中内嵌树？（file exists 面）。
+pub fn embedded_exists(path: &str) -> bool {
+    let prefix = "app/tcl_library/";
+    let Some(rel) = path.strip_prefix(prefix) else {
+        return false;
+    };
+    embedded_tcl_tree().iter().any(|(n, _)| *n == rel)
+}
+
+/// 内嵌脚本内容（`file read`/`source` 面的支撑；未命中 = None）。
+pub fn embedded_read(path: &str) -> Option<&'static str> {
+    let prefix = "app/tcl_library/";
+    let rel = path.strip_prefix(prefix)?;
+    embedded_tcl_tree()
+        .iter()
+        .find(|(n, _)| *n == rel)
+        .map(|(_, c)| *c)
+}

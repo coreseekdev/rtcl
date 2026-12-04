@@ -45,7 +45,12 @@ rtcl-dbg = []
 # OS-level platform features (time, hostname, channels, filesystem)
 std = []
 # Tcl standard library — all extensions combined
-rtcl_std = ["file", "io", "exec", "clock", "regexp", "regexp-spencer", "env", "signal", "package", "net", "load-cmd", "dynmod", "json", "encoding", "ext"]
+rtcl_std = ["file", "io", "exec", "clock", "regexp", "regexp-spencer", "env", "signal", "package", "net", "load-cmd", "dynmod", "json", "encoding", "ext", "embed-stdlib"]
+# 内嵌脚本库作为数据（embed-stdlib）：::tcl_library 报虚拟挂载布局
+# //zipfs:/app/tcl_library（9.1 oracle 同形），数据源 = build.rs 经
+# OUT_DIR 剥注释的 6 份 .tcl（与预置 eval 同源）；file exists 对
+# //zipfs:/app/tcl_library/* 命中内嵌树。大小敏感构建可关。
+embed-stdlib = []
 # rtcl 超 Tcl 面的 36 项扩展里 std-only 的部分（lambda/curry/ref/alias
 # 家族 core-in——见 wasm Core Profile D6；本 feature 只钉住裁定为
 # std-only 的行）。native（rtcl_std）恒开；wasm core 轨关闭。

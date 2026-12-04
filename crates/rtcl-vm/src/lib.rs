@@ -41,6 +41,7 @@ pub mod types;
 pub mod interp;
 #[cfg(feature = "std")]
 pub mod channel;
+pub mod zipfs;
 /// zlib push 活通道变换包装（ZlibTransformChannel——变换栈缝的实现体，
 /// 与 zlib 命令族/通道表配套；std 面）。
 #[cfg(feature = "std")]

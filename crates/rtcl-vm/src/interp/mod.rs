@@ -15,6 +15,7 @@ pub mod commands;
 // 分类/大小写表）——re-export 保持 crate::interp::unicode 路径不变。
 pub use rtcl_unicode as unicode;
 mod registry;
+pub(crate) mod stdlib_data;
 mod vars;
 mod eval;
 mod call;
@@ -1336,6 +1337,8 @@ pub struct Interp {
     pub(crate) frame_level0_args: Option<Vec<Value>>,
     /// TclOO object-system state (`oo::` commands, objects, classes).
     pub(crate) oo: commands::oo::OoState,
+    /// ZipFS 挂载注册表（`zipfs` 命令族 + //zipfs:/ 路径的 file 面）。
+    pub zipfs: crate::zipfs::ZipFs,
     /// Reflected channels created by `chan create`, keyed by handle
     /// (`rc0`, `rc1`, ...). Reads/writes route through the handler script.
     #[cfg(feature = "io")]
@@ -1566,6 +1569,7 @@ impl Interp {
             frame_level0_args: None,
             frame_prelink: None,
             oo: commands::oo::OoState::new(),
+            zipfs: crate::zipfs::ZipFs::default(),
             #[cfg(feature = "io")]
             reflected: HashMap::default(),
             #[cfg(feature = "io")]
@@ -2209,7 +2213,22 @@ impl Interp {
         self.global_insert("auto_path".to_string(), Value::from_str(""));
         self.global_insert("tcl_patchLevel".to_string(), Value::from_str("9.1.0"));
         self.global_insert("tcl_platform".to_string(), Value::empty());
-        self.global_insert("tcl_library".to_string(), Value::from_str("/usr/share/tcltk/tcl8.6"));
+        self.global_insert(
+            "tcl_library".to_string(),
+            Value::from_str(crate::interp::stdlib_data::TCL_LIBRARY_PATH),
+        );
+        // embed-stdlib：内嵌脚本库挂载为 zipfs 卷（9.1 oracle 布局同
+        // 形——::tcl_library 路径由真实挂载数据支撑）。
+        #[cfg(feature = "embed-stdlib")]
+        {
+            use std::sync::Arc;
+            let mut files = std::collections::BTreeMap::new();
+            for (name, content) in crate::interp::stdlib_data::embedded_tcl_tree() {
+                files.insert(name.to_string(), Arc::new(content.as_bytes().to_vec()));
+            }
+            self.zipfs
+                .mount_tree("//zipfs:/app/tcl_library", files);
+        }
     }
 
     /// Drop the `history` command wrapper (tclsh registers it only for

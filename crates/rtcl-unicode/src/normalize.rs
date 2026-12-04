@@ -96,7 +96,6 @@ fn compose(s: Vec<char>) -> String {
         // Hangul 算法式组合（L+V、LV+T）
         let l_range = L_BASE..L_BASE + L_COUNT;
         let v_range = V_BASE..V_BASE + V_COUNT;
-        let t_range = T_BASE + 1..T_BASE + T_COUNT;
         let s_range = S_BASE..S_BASE + S_COUNT;
         let last_cp = starter_char as u32;
         let composed_hangul: Option<char> = if l_range.contains(&last_cp) && v_range.contains(&cp) {

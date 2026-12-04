@@ -226,6 +226,77 @@
 - [ ] **迁移完成后**：docs/PRODUCTION.md 差异分析改写为对 9.1；
   `JUDGE_ORACLE=tclsh` 保留为 8.6 历史基线入口。
 
+### T10 清单对齐（2026-12-04 盘点，双端 runtime 实测）
+
+> 识别工具：`tools/cmddoc/inventory.py`（oracle tclsh9.1 ↔ rtcl
+> release 双端 `info commands`/`namespace children`/`info procs`/
+> `package names` 逐面比对，产出 `docs/commands/inventory.json`）。
+> 顶层 117 命令、`::tcl::mathop` 27、`::tcl::dict` 22、`::oo` 全家
+> （14+18+12+7+15+14）、根名字空间 3、patchlevel 全部一致；以下为
+> 实测缺口，识别一笔记一笔，逐项转绿后在行尾标 [FIXED 日期]。
+
+- [ ] **`::tcl::mathfunc` 名字空间未建**：58 个 mathfunc 命令在册、
+  可调用（`namespace which`/直调均通），但
+  `info commands ::tcl::mathfunc::*` 列 0 项（oracle 58）——tclsh 的
+  BuiltinFuncTable 注册即建空间。修复一行：`register_builtins()` 尾部
+  `ensure_ns_path("::tcl::mathfunc")`（**已在工作树 registry.rs 起草**，
+  待 zipfs WIP 合入后随构建验证 + 建 `info commands ::tcl::mathfunc::*`
+  钉形探针）。
+- [ ] **`::tcl::*` 平行拆分命令族缺失（~207 个）**：tclsh 把全局
+  ensemble 同时以名字空间拆分命令形态注册（`::tcl::string::length abc`
+  直接可调）。实测缺口：file 37、info 27、string 23、chan 20、
+  namespace 19、zipfs 16、array 13、clock 14（boot C 面）、zlib 10、
+  encoding 7、timer 6、binary 4、process 4、unicode 4、prefix 3。
+  实现路径：registry 侧按 family×subcommand 表注册转发 trampoline
+  （复用各 ensemble builtin fn），clock C 面与 zipfs 面分别合流
+  T-stdlib91-C / 在途 zipfs 特性。
+- [ ] **`::tcl::Hist*` 9 proc 族缺失**：oracle（stdin 口径）有
+  HistAdd/HistKeep/HistClear/HistInfo/HistRedo/HistIndex/HistEvent/
+  HistChange/HistNextID（history.tcl）；rtcl 形态为单
+  `::tcl::history` proc（stdlib.tcl:388）。`info procs ::tcl::*` 面
+  不一致——随 tcl91-stdlib 特性（真实 history.tcl）收口，或默认构建
+  内补形。
+- [ ] **`::tcl::unsupported` 缺 6**：corotype、disassemble、
+  getbytecode、grapheme、loadIcu、representation（rtcl 在册仅
+  assemble；`disassemble` 以顶层隐藏名存在，输出为 rtcl 自有指令集
+  ——与 tclsh 字节码文本不兼容已在 probes-known 定调）。getbytecode
+  的字节模型已对齐（214677eb）但未挂 `::tcl::unsupported::getbytecode`
+  命令名；grapheme/corotype/loadIcu/representation 真缺。
+- [ ] **`package names` 空表**：oracle 启动即有 6 项内建 provide：
+  Tcl 9.1.0、tcl 9.1.0、tcl::tommath 9.1.0、TclOO 1.3.1、tcl::oo
+  1.3.1、tcl::zlib 2.0.1（实测 `package require` 逐项确认）；rtcl
+  `pkg_names`（package.rs:116）只回显脚本层 `package provide`。修复：
+  package 初始化注入内建 provide 表（版本随 patchlevel 常量走）。
+- [ ] **`::tcl::Pkg` 名字空间缺失**：oracle boot 即建（init.tcl:44
+  `namespace eval tcl::Pkg {}`）；`::tcl::Pkg::source`（init.tcl:343）
+  是 tclIndex 行 `auto_index(name) [list ::tcl::Pkg::source …]` 的
+  载体——tcl91-stdlib（真实 init.tcl）下自然到位；默认构建可先补
+  空名字空间 + source proc。
+- [ ] **`::tcl::zipfs` 名字空间缺失（16 面）**：canonical/exists/info/
+  list/lmkimg/lmkzip/mkimg/mkkey/mkzip/mount/mountdata/root/unmount/
+  tcl_library_init/Find/find——与在途 zipfs 特性合流（另一 agent
+  开发中，本项待其合入后对 `::tcl::zipfs::` 前缀面补齐）。
+- [ ] **`::tcl::clock` 名字空间缺失（boot C 面 14）**：add/catch/
+  clicks/ConvertLocalToUTC/format/GetDateFields/getenv/
+  GetJulianDayFromEraYearMonthDay/GetJulianDayFromEraYearWeekDay/
+  microseconds/milliseconds/monotonic/scan/seconds——clock.tcl 脚本层
+  （T-stdlib91-C）的直接依赖，rtcl clock.rs 已有对应内部实现，
+  需按名挂 `::tcl::clock::` 前缀。
+- [ ] **顶层 proc 形态差 2 项**：①`unknown`——oracle 为 init.tcl 定
+  义的脚本 proc（`info procs` 含），rtcl 为内建 stub（eval.rs 内联
+  unknown 链）——`info procs` 面不一致；②`throw`——rtcl 为
+  stdlib.tcl proc（stdlib.tcl:11），oracle 为 C 内建——同面不一致。
+  两项均为可观测清单面（tclns 族），实现形态对调或 proc 影子补齐
+  待裁定。
+- [ ] **`info procs` 对非规范名隐藏**：rtcl 的 `info procs`（含 glob
+  形）沿用 `hidden_commands` 过滤——自有脚本 proc（parray/readFile/
+  writeFile/foreachLine/throw/lambda/ensemble 等约 30 名）在册可调
+  （`namespace which` 命中）但不可列；oracle 的 `info procs` 列出全
+  部脚本 proc（boot 面 auto_*×6/history/tclLog/unknown，惰性面
+  parray 等经 tclIndex 载入后可见）。清单面 + 自省面双差——修法：
+  `info procs` 对 proc 表不过 hidden 滤网（proc 本就非 tclsh 顶层
+  规范集，oracle 语义是「全部脚本 proc」）。
+
 ## 性能优化（剩余杠杆）
 
 ### Wasm-JIT 优化清单（2026-12-03，feat/wasm-jit 分支盘点）

@@ -390,8 +390,25 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     match subcmd {
         // ── existence / type checks ─────────────────────────────────
+        // embed-stdlib：//zipfs:/app/tcl_library/* 命中内嵌树（9.1
+        // zipfs 布局对齐——路径由内嵌数据支撑）。
+        "exists" if path == "//zipfs:/app/tcl_library" => {
+            Ok(Value::from_bool(cfg!(feature = "embed-stdlib")))
+        }
+        "exists" if path.starts_with("//zipfs:/app/tcl_library/") => Ok(Value::from_bool(
+            cfg!(feature = "embed-stdlib")
+                && crate::interp::stdlib_data::embedded_exists(
+                    path.trim_start_matches("//zipfs:/"),
+                ),
+        )),
         "exists" => Ok(Value::from_bool(interp.host_fs.exists(path))),
+        "isfile" if path.starts_with("//zipfs:/app/tcl_library") => {
+            Ok(Value::from_bool(cfg!(feature = "embed-stdlib") && !path.ends_with("/app/tcl_library")))
+        }
         "isfile" => Ok(Value::from_bool(interp.host_fs.is_file(path))),
+        "isdirectory" if path == "//zipfs:/app/tcl_library" => {
+            Ok(Value::from_bool(cfg!(feature = "embed-stdlib")))
+        }
         "isdirectory" => Ok(Value::from_bool(interp.host_fs.is_dir(path))),
         "readable" => Ok(Value::from_bool(interp.host_fs.readable(path))),
         "writable" => Ok(Value::from_bool(interp.host_fs.writable(path))),

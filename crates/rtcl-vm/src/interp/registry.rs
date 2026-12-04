@@ -463,6 +463,13 @@ impl Interp {
         for entry in CMD_TABLE_MATHFUNC {
             self.register_entry(entry);
         }
+        // tclsh 的 BuiltinFuncTable 注册即创建 ::tcl::mathfunc 名字空间
+        // ——没有它 `info commands ::tcl::mathfunc::*` 列出 0 项（命令
+        // 在、可调用，唯独不可列；oracle 58 项）。::tcl::dict/::tcl::
+        // mathop 由 stdlib.tcl 的 namespace eval 建，无需此处。
+        if !CMD_TABLE_MATHFUNC.is_empty() {
+            self.ensure_ns_path("::tcl::mathfunc");
+        }
     }
 
     /// 内建名 → 内建本体 fn（M3 遮蔽感知折叠的判别基准）：`commands`

@@ -8,7 +8,11 @@ puts "children=[llength [namespace children ::tcl]]"
 puts "call=[::tcl::string::length hello]"
 puts "badsub: [catch {::tcl::string::lengt abc} m] <$m>"
 puts "badname: [catch {::tcl::array::def x} m2] <$m2>"
-# （arity usage 拼写 = 已挂账 objv 重写战役面——不入本探针）
+# arity usage（objv 重写战役 string/file 中心渲染器收口后对齐）：
+puts "arity-str: [catch {::tcl::string::length} m3] <$m3>"
+puts "arity-map: [catch {::tcl::string::map} m5] <$m5>"
+puts "arity-file: [catch {::tcl::file::tail} m6] <$m6>"
+puts "arity-top: [catch {string map} m7] <$m7>"
 puts "zipfs-Find-top: [catch {zipfs Find /tmp} m4] [string range $m4 0 30]"
 puts "zipfs-Find-split: [catch {::tcl::zipfs::Find /nonexistent-zz} m5] <$m5>"
 puts "tli-split: [::tcl::zipfs::tcl_library_init]"

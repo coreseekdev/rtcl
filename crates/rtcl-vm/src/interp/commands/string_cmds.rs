@@ -393,8 +393,16 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let subcmd = resolve_string_subcmd(args[1].as_str())?;
     if let Some((min, max, usage)) = string_subcmd_usage(&subcmd) {
         if args.len() < min || max.is_some_and(|m| args.len() > m) {
+            // usage 头：拆分调用名（args[0] 以 ::<sub> 结尾）逐字
+            //（oracle objv[0] 嵌调用名——::tcl::string::map 形）；顶层
+            // = 字面 "string <sub>"（零字节变化）。
+            let head = if args[0].as_str().ends_with(&format!("::{}", subcmd)) {
+                args[0].as_str().to_string()
+            } else {
+                format!("string {}", subcmd)
+            };
             return Err(Error::wrong_args_with_usage(
-                format!("string {}", subcmd), min, args.len(), usage,
+                head, min, args.len(), usage,
             ));
         }
     }
@@ -657,7 +665,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "map" => {
             if args.len() < 4 || args.len() > 5 {
-                return Err(Error::wrong_args_with_usage("string map", 4, args.len(), "?-nocase? mapping string"));
+                return Err(Error::wrong_args_with_usage(
+                    if args[0].as_str().ends_with("::map") { args[0].as_str().to_string() } else { "string map".to_string() },
+                    4, args.len(), "?-nocase? mapping string"));
             }
             let (nocase, idx) = if args.len() == 5 {
                 if args[2].as_str() != "-nocase" {
@@ -785,7 +795,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "replace" => {
             if args.len() < 5 {
-                return Err(Error::wrong_args_with_usage("string replace", 5, args.len(), "string first last ?newString?"));
+                return Err(Error::wrong_args_with_usage(
+                    if args[0].as_str().ends_with("::replace") { args[0].as_str().to_string() } else { "string replace".to_string() },
+                    5, args.len(), "string first last ?newString?"));
             }
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len() as i64;

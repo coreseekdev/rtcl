@@ -483,7 +483,16 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "delete" if args.len() == 2 => return Ok(Value::empty()),
         "rename" | "copy" if args.len() == 2 => {
             return Err(Error::wrong_args_with_usage(
-                format!("file {}", args[1].as_str()),
+                // usage 头：拆分调用名逐字（::tcl::file::<sub> 形）；
+                // 顶层 = "file <sub>"。
+                if args[0]
+                    .as_str()
+                    .ends_with(&format!("::{}", args[1].as_str()))
+                {
+                    args[0].as_str().to_string()
+                } else {
+                    format!("file {}", args[1].as_str())
+                },
                 3,
                 args.len(),
                 "?-option value ...? source ?source ...? target",
@@ -496,10 +505,27 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // All other subcommands need at least one path argument
+    //
+    // per-sub usage（C 各 impl fn 的 WrongNumArgs 逐字——atime/mtime
+    // = "name ?time?"（tclCmdAH.c:1170/1252）、tail = "name"
+    // （tclFCmd.c:1367）；未列者走通用近似）+ usage 头 = objv 重写形
+    //（顶层 "file <sub>"/拆分调用名逐字——oracle objv[0] 嵌调用名）。
+    let sub_usage: String = match subcmd {
+        "tail" => "name".to_string(),
+        "atime" | "mtime" => "name ?time?".to_string(),
+        _ => format!("{} name ?arg ...?", subcmd),
+    };
     if args.len() < 3 {
+        let head = if args[0]
+            .as_str()
+            .ends_with(&format!("::{}", subcmd))
+        {
+            args[0].as_str().to_string()
+        } else {
+            format!("file {}", subcmd)
+        };
         return Err(Error::wrong_args_with_usage(
-            "file", 3, args.len(),
-            format!("{} name ?arg ...?", subcmd),
+            head, 3, args.len(), &sub_usage,
         ));
     }
 

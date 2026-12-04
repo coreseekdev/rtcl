@@ -2649,14 +2649,11 @@ fn clock_get_date_fields(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let (start, offset, name) = &rows[idx];
             let _ = start;
             f.tz_offset = *offset;
-            // 3 格行（name 缺省格）：tzName = 调用名泄漏 quirk
-            //（oracle split 形 = objv[0] 逐字；顶层形 oracle **段错误**
-            // ——不可追随的崩溃面，rtcl 取 head 形）。
-            f.tz_name = if name.is_empty() {
-                clock_helper_head(args)
-            } else {
-                name.clone()
-            };
+            // 3 格行（name 缺省格）：oracle 的 tzName = 未初始化泄漏
+            //（随调用史变——clk2 干净态 {}、矩阵探针调用史后 = 调用
+            // 名；顶层形甚至段错误）= **UB 面，不可钉**。rtcl 取空串
+            //（干净态形）；可移植 parity 走 4 格行（探针已改）。
+            f.tz_name = name.clone();
         }
         None => {
             return Err(Error::Msg(

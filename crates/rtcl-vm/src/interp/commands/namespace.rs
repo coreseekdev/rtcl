@@ -1329,15 +1329,20 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
         if src == interp.syms.borrow().get(cur) {
-            // tclsh names the source namespace by its simple name
-            let simple = ns_tail_str(&src).to_string();
-            return Err(Error::runtime(
-                format!(
-                    "import pattern \"{}\" tries to import from namespace \"{}\" into itself",
-                    p, simple
-                ),
-                ErrorCode::InvalidOp,
-            ));
+            // 自导入双形（oracle 钉形）：无 -force = 报 into itself
+            //（官方 namespace-9.3）；有 -force = 合法静默无操作
+            //（nsimp 钉形——error.test 的全局 testConstraint 导入）。
+            if !force {
+                let simple = ns_tail_str(&src).to_string();
+                return Err(Error::runtime(
+                    format!(
+                        "import pattern \"{}\" tries to import from namespace \"{}\" into itself",
+                        p, simple
+                    ),
+                    ErrorCode::InvalidOp,
+                ));
+            }
+            continue;
         }
 
         let exports = interp
@@ -2871,11 +2876,43 @@ pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> 
     if interp.commands.contains_key(&qualified) {
         return Some(qualified);
     }
+    // 裸名直查（内建/全局 proc 键未限定）——置于父链走查**之前**：
+    // 走查只服务「限定命中失败且裸名亦未命中」的冷路径（perf-gate
+    // 首测：走查前置曾致内建分发 +560% 热路径衰退）。
     if interp.procs.contains_key(name)
         || interp.import_aliases.contains_key(name)
         || interp.commands.contains_key(name)
     {
         return Some(qualify("::", name));
+    }
+    // 父链逐级走查（tcl 命令解析：子 ns → 父链 → ::——error.test 钉
+    // 形：全局导入的 testConstraint 于 ::tcl::test::error 内不可见，
+    // rtcl 曾缺此走查）。
+    let mut ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+    loop {
+        match ns.rfind("::") {
+            Some(0) => {
+                let q = qualify("::", name);
+                if interp.procs.contains_key(&q)
+                    || interp.import_aliases.contains_key(&q)
+                    || interp.commands.contains_key(&q)
+                {
+                    return Some(q);
+                }
+                break;
+            }
+            Some(i) => {
+                ns.truncate(i);
+                let q = format!("{}::{}", ns, name);
+                if interp.procs.contains_key(&q)
+                    || interp.import_aliases.contains_key(&q)
+                    || interp.commands.contains_key(&q)
+                {
+                    return Some(q);
+                }
+            }
+            None => break,
+        }
     }
     // Builtins are keyed unqualified: `::set` resolves to `set`
     let stripped = qualified.strip_prefix("::")?;

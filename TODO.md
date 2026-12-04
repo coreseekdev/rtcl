@@ -387,7 +387,8 @@
 - [~] **objv 战役余量（2026-12-05 首批落地）**：顶层 wrong-args 三
   分歧修复（chan seek 通道查证先于 offset 整数解析、info frame 上限
   先于整数解析、file atime/mtime 上限 name+time）——ua2 电池对齐。
-  **拆分形 sweep 设计**（下批）：各 family 分发器的 usage 头规则 =
+  **拆分形 sweep 设计**（下批；perf-gate 须在无后台任务静默机跑——
+  后台 sweep 争抢曾致 +30-60% 假旗）：各 family 分发器的 usage 头规则 =
   调用名 ≠ 族根名（"chan"）→ args[0] 逐字；否则字面（顶层零变化）
   ——chan 37 / namespace 20 / array 7 / info·zlib·binary·encoding
   等位点逐一过；判别式备选 args[0].ends_with("::<sub>")。

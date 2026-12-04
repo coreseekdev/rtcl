@@ -368,6 +368,13 @@
   tcltest 2.6.0 装载 + 官方 library 树直用（RTCL_TCL_LIBRARY 指向
   9.1 library）。runner：tools/acceptance.sh（逐文件 burndown →
   judge/acceptance/burndown.txt）。
+- [ ] **namespace import 自导入拒判 + 父链解析**（error.test ERR 因
+  下钻）：①`namespace import -force ::gcmd`（:: 自导入）rtcl 报
+  "tries to import from namespace '' into itself"、oracle 合法；②
+  `namespace eval ::tcl::test::error { testConstraint … }`——全局导
+  入命令在子 ns eval 内不可解析（tcl 命令解析 = 子 ns → 父链 → ::，
+  rtcl 未达 :: 的导入命令）——error.test 第 23 行起全断。最小复现
+  /tmp/nsimp.tcl、/tmp/imp.tcl。
 - [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
   passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
   （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info

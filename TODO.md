@@ -119,8 +119,14 @@
   chan_io_p11/p23、incr_window_p02/p07/p27、smallface_p24、v_err 全绿。
 - [ ] **rtcl-unicode 数据升级 Unicode 18.0**（9.1 bundled；Adlam 等
   新 script 的 digit 类，probe5/probe6）。
-- [ ] **`string is dict`** + 字符类清单与 `ambiguous class` 文案
-  （probe5/probe9）。
+- [x] **`string is dict`** + 字符类清单与 `ambiguous class` 文案
+  [FIXED 2026-12-04，源移植 tclCmdMZ.c:1700-1747 STR_IS_DICT：
+  DictObjSize 试解析（错误吞掉 ResetResult）+ 奇偶失败 failindex
+  恒 -1（:1720 初始化不动）+ 元素解析失败 failindex = 元素起点
+  （:1737 前导空白再跳，value.rs list_first_element_fail_offset）；
+  strict 空串豁免面扩至 dict（DictObjSize("") case 内即 1——
+  `string is dict -strict ""` = 1）。八形态电池 oracle 全对齐；
+  类清单/ambiguous 文案此前已绿]。
 - [ ] **`source` 默认 UTF-8**（9.0 国际化线；rtcl 读脚本编码路径核对）。
 - [ ] **通道读坏字节的 9.x 严格解码**：tclsh9.1 对 `read` 遇坏字节报
   `error reading ...: invalid or incomplete multibyte or wide character`，
@@ -331,12 +337,22 @@
   `::tcl::history` proc（stdlib.tcl:388）。`info procs ::tcl::*` 面
   不一致——随 tcl91-stdlib 特性（真实 history.tcl）收口，或默认构建
   内补形。
-- [ ] **`::tcl::unsupported` 缺 6**：corotype、disassemble、
-  getbytecode、grapheme、loadIcu、representation（rtcl 在册仅
-  assemble；`disassemble` 以顶层隐藏名存在，输出为 rtcl 自有指令集
-  ——与 tclsh 字节码文本不兼容已在 probes-known 定调）。getbytecode
-  的字节模型已对齐（214677eb）但未挂 `::tcl::unsupported::getbytecode`
-  命令名；grapheme/corotype/loadIcu/representation 真缺。
+- [x] **`::tcl::unsupported::corotype`** [FIXED 2026-12-04，源移植
+  tclBasic.c:9662 CoroTypeObjCmd：非协程名 → `can only get coroutine
+  type of a coroutine` + TCL LOOKUP COROUTINE；on_stack → "active"；
+  挂起 → suspend_cmd 形态 yield/yieldto（注册表键 = 限定名——resume
+  同源 resolve_record 规范化）；coro.tcl 九形态 oracle 全对齐]。
+- [ ] **`::tcl::unsupported` 仍缺 5**：disassemble（拆分层挂名——
+  rtcl 自有指令集文本不兼容已定调）、getbytecode（字节模型已对齐
+  214677eb，未挂命令名）、**grapheme**（9.1 = vendored utf8proc：
+  tclGrapheme.c 1030 行八子命令 index/length/next/offset/prev/range/
+  reverse/split + UAX#29 断算法（GB1-999 + GB9c InCB + GB11 状态机 +
+  GB12/13 RI 配对，utf8proc.c:261-343）+ 数据链 stage1table→
+  stage2table→properties[boundclass/indic_conjunct_break]（需生成器
+  解 utf8proc_data.c 的 properties 结构体表 → Rust 范围表）；
+  prev = 安全回扫（IsPossibleContinuation/IsPossiblePrefix 前向重扫，
+  tclGrapheme.c:449-470）——rtcl-unicode grapheme_tables 子系统）、
+  loadIcu、representation。
 - [x] **`package names` 空表** [FIXED 2026-12-04]：oracle 启动即有 6 项
   内建 provide（Tcl 9.1.0、tcl 9.1.0、tcl::tommath 9.1.0、TclOO 1.3.1、
   tcl::oo 1.3.1、tcl::zlib 2.0.1）。修复：package 初始化注入内建

@@ -490,6 +490,44 @@ pub fn cmd_yieldto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// 不变（仍挂起于原 yield/yieldto，变量可被改动）。
 /// 语境 = 冻结帧链临时回栈（变量/名字空间解析走协程自身帧），
 /// 执行后原样归还记录。
+/// `::tcl::unsupported::corotype coroName` — tclBasic.c:9662
+/// CoroTypeObjCmd 源移植（2026-12-04）：非协程命令（含不存在名）→
+/// `can only get coroutine type of a coroutine` + `TCL LOOKUP
+/// COROUTINE <name>`；运行中（帧链在栈上，COR_IS_SUSPENDED 否）→
+/// "active"；挂起 → 按挂命令形态 yield/yieldto（suspend_cmd 同源）；
+/// 其余形态 → "unknown coroutine type"。
+pub fn cmd_coro_type(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 2 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "coroName",
+        ));
+    }
+    let raw = args[1].as_str();
+    // 协程注册表键 = 限定名——resume 同源规范化（resolve_record）。
+    let Some(key) = resolve_record(interp, raw) else {
+        super::list::set_error_code(
+            interp,
+            &format!("TCL LOOKUP COROUTINE {}", crate::value::tcl_quote(raw)),
+        );
+        return Err(Error::Msg(
+            "can only get coroutine type of a coroutine".to_string(),
+        ));
+    };
+    let rec = &interp.coroutines[&key];
+    if rec.on_stack {
+        // 运行中：无法预知其未来的挂起形态（源注释 "Can't tell what it
+        // might do in the future"）。
+        return Ok(Value::from_str("active"));
+    }
+    Ok(Value::from_str(match rec.suspend_cmd.as_str() {
+        "yield" | "yieldto" => &rec.suspend_cmd,
+        _ => "unknown coroutine type",
+    }))
+}
+
 pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
         return Err(Error::wrong_args_with_usage(

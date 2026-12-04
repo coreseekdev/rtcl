@@ -15,14 +15,8 @@
 # 前身：stdlib.tcl（rtcl-only 段）+ stdlib_ext.tcl（2026-11-28 拆出），
 # 2026-12-04 stdlib 面移交真实库后合并更名；原文逐字保留。
 
-# ── throw（官方为 C 内建；rtcl 脚本实现，corpus 逐字节验证）────────────
-
-proc throw {code {msg ""} {info ""}} {
-    if {[string length $info]} {
-        return -code error -errorcode $code -errorinfo $info $msg
-    }
-    return -code error -errorcode $code $msg
-}
+# ── throw：官方 C 内建形态已内建注册（tclCmdMZ.c Tcl_ThrowObjCmd
+#    移植，control.rs cmd_throw）——proc 形退役（info procs/body 面）。
 
 # ── lambda / curry / function 家族（core-in；jimtcl 风格）───────────────
 

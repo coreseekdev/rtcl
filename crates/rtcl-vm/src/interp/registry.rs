@@ -84,6 +84,9 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     CmdEntry { name: "subst",     func: misc::cmd_subst,        cat: Language, cmd_id: Some(CmdId::Subst    as u16),     usage: "?-nobackslashes? ?-nocommands? ?-novariables? string", help: "Perform substitutions" },
     CmdEntry { name: "info",      func: oo::cmd_info_entry,         cat: Language, cmd_id: Some(CmdId::Info     as u16),     usage: "subcommand ?arg ...?",             help: "Interpreter introspection" },
     CmdEntry { name: "error",     func: control::cmd_error,     cat: Language, cmd_id: Some(CmdId::Error    as u16),     usage: "message ?errorInfo? ?errorCode?",            help: "Raise an error" },
+    // throw — tclCmdMZ.c Tcl_ThrowObjCmd（9.1 C 内建；rtcl 的 stdlib
+    // proc 形退役——info procs/body 面同构）。
+    CmdEntry { name: "throw",      func: control::cmd_throw,      cat: Language, cmd_id: None,                             usage: "type message",                               help: "Throw a typed error" },
     CmdEntry { name: "tailcall",  func: control::cmd_tailcall,  cat: Language, cmd_id: Some(CmdId::Tailcall as u16),     usage: "command ?arg ...?",                help: "Tail call optimisation" },
     CmdEntry { name: "append",    func: misc::cmd_append,       cat: Language, cmd_id: Some(CmdId::Append   as u16),     usage: "varName ?value ...?",              help: "Append to a variable" },
     // ── Standard library ───────────────────────────────────────────────────
@@ -286,6 +289,9 @@ static CMD_TABLE_ENSEMBLE: &[CmdEntry] = &[
     // ::tcl::unsupported::assemble — tclsh 8.6's bytecode assembler
     // (assemble-52.1 exception-range pattern; stack-machine interpreter).
     CmdEntry { name: "::tcl::unsupported::assemble", func: misc::cmd_assemble, cat: Extension, cmd_id: None, usage: "bytecodeList", help: "Assemble and execute bytecode instructions" },
+    // ::tcl::unsupported::corotype — tclBasic.c:9662 CoroTypeObjCmd
+    // （9.1 新增；挂起形态面，coroinject 的注入定位依赖）。
+    CmdEntry { name: "::tcl::unsupported::corotype", func: coro::cmd_coro_type, cat: Standard, cmd_id: None, usage: "coroName", help: "Coroutine suspension type" },
 ];
 
 /// `::tcl::mathfunc::*` — 9.1.0 BuiltinFuncTable 的全命令化（TIP 745/

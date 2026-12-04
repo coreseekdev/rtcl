@@ -2914,6 +2914,28 @@ fn junk_error(s: &str, i: usize, kind: &str, dict: bool) -> ListParseError {
     }
 }
 
+/// STR_IS_DICT 的 failindex 步进（tclCmdMZ.c:1707-1745 源移植）：
+/// 逐元素 `find_element`（dict 模式）前进；首败偏移 = 元素起点
+/// （:1737 的前导空白再跳）。全部走通 = None。
+pub(crate) fn list_first_element_fail_offset(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        let mut j = i;
+        while j < b.len() && is_tcl_space(b[j]) {
+            j += 1;
+        }
+        if j >= b.len() {
+            return None;
+        }
+        match find_element(s, j, true) {
+            Ok((_, next)) => i = next,
+            Err(_) => return Some(s[..j].chars().count()),
+        }
+    }
+    None
+}
+
 /// Locate the list element starting at byte `start` (which must not be
 /// whitespace). Returns the element value and the position just past any
 /// whitespace following the element.

@@ -1988,3 +1988,37 @@ mod switch_tests {
         );
     }
 }
+
+/// `throw type message` — tclCmdMZ.c:4006 Tcl_ThrowObjCmd 源移植
+/// （2026-12-04 C 内建化，替换 rtcl_ext.tcl 的 proc 形——info procs/
+/// body/compile 面与 9.1 同构）。objc != 3 → wrong args（Tcl_
+/// WrongNumArgs 嵌调用名）；type 须为列表（解析错误原样透传——
+/// `unmatched open quote in list`，EC 为 ListParseError.code）；空
+/// 列表 → `type must be non-empty list` + `TCL OPERATION THROW
+/// BADEXCEPTION`；命中 = result=message、errorCode=<type>——rtcl 的
+/// error 漏斗与 proc 形 `return -code error -errorcode` 同路（a2 形
+/// corpus 已逐字节钉：r/ec/code/-level/errorInfo 全等）。
+pub fn cmd_throw(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 3 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            3,
+            args.len(),
+            "type message",
+        ));
+    }
+    match args[1].as_list_strict() {
+        Err(e) => {
+            super::list::set_error_code(interp, e.code);
+            Err(Error::Msg(e.message))
+        }
+        Ok(elems) if elems.is_empty() => {
+            super::list::set_error_code(interp, "TCL OPERATION THROW BADEXCEPTION");
+            Err(Error::Msg("type must be non-empty list".to_string()))
+        }
+        Ok(_) => {
+            super::list::set_error_code(interp, args[1].as_str());
+            Err(Error::Msg(args[2].as_str().to_string()))
+        }
+    }
+}

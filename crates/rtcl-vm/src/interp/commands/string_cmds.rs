@@ -96,8 +96,11 @@ fn resolve_is_class(interp: &mut Interp, raw: &str) -> Result<String> {
 fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
     if s.is_empty() {
         // Empty strings satisfy every class unless -strict is given; the
-        // list class is the sole exception (the empty list is valid).
-        if strict && class != "list" {
+        // list and dict classes are exempt (tclCmdMZ.c:1877 的 list 注释
+        // "empty strings are always well-formed lists"；dict 的
+        // DictObjSize("") 在 case 内部直接成立——strict 无关，9.1 钉形
+        // `string is dict -strict ""` = 1)。
+        if strict && class != "list" && class != "dict" {
             return (false, Some(0));
         }
         return (true, None);
@@ -165,6 +168,19 @@ fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
         "list" => match Value::from_str(s).as_list() {
             Some(_) => (true, None),
             None => (false, Some(usize::MAX)),
+        },
+        // STR_IS_DICT（tclCmdMZ.c:1700-1747 源钉）：Tcl_DictObjSize 试
+        // 解析（错误吞掉——ResetResult，不传播）；步进走通而元素数奇
+        // → failat 恒 -1（:1720 初始化不动）；元素解析失败 → failindex
+        // = 元素起点偏移（:1737 前导空白再跳——TclFindElement 步进）。
+        "dict" => match Value::from_str(s).as_list_strict() {
+            Ok(elems) if elems.len() % 2 != 0 => (false, Some(usize::MAX)),
+            Ok(_) => (true, None),
+            Err(_) => (
+                false,
+                Some(crate::value::list_first_element_fail_offset(s)
+                    .unwrap_or(usize::MAX)),
+            ),
         },
         _ => (false, Some(0)),
     }

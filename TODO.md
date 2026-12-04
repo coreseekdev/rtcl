@@ -12,6 +12,14 @@
 > 失败 697 case/37 文件已按 T1-T7 工作组归好（T4 命令清单 374、T1
 > 数字 266、T7 内部 24、T6 OO 19、T5 ns 11、T3 2）——这就是本节的
 > 迁移面工作清单。探针档案 **317/437**（122 项）。
+> **性能门禁（2026-12-05）**：tools/perf-gate.sh = 基准套件
+> （judge/bench/suite.tcl 17 面：解析/分发/字符串/列表/dict/glob/
+> close/catch/clock 助手/拆分面/pkgconfig）vs 记录基线
+> （judge/bench/baseline.txt）——回归 >25% 非零退出；record 子命令
+> 换基线。对齐批次改动面全覆盖（parse_cmd_sub/glob types/file
+> tail/dirname/string is dict/clock 助手/拆分分发/pkgconfig exe）；
+> <3µs 面不裁决（time 整数分辨率）。根因史：{*} peek_at 三连
+> tokenizer 克隆（字节化修）。
 > **架构红线（2026-12-04 用户定调）**：tcl 9.1 里**脚本实现的函数，
 > rtcl 不得 Rust 实现**——判定器 = C 源（ensemble impl-map 的 NULL
 > proc 项 / library/*.tcl / C 内嵌 findproc 串）+ `info procs` 形态
@@ -335,13 +343,14 @@
   调用形/坏名形 oracle 全对齐。
   **残差挂账**：①拆分调用的 wrong-args usage 拼写（oracle 嵌调用名
   `::tcl::string::length string` vs rtcl 顶层形 `string length
-  string`）——需 objv 重写战役：ensemble 分发点重写 argv0 =
-  调用名+sub、~93 个 wrong_args 位点改 args[0] 派生前缀（顶层零字
-  节变化）；②clock 5 个 C-helper 面（ConvertLocalToUTC/GetDateFields/
-  GetJulianDayFromEraYearMonthDay/GetJulianDayFromEraYearWeekDay/
-  catch/getenv——真实签名需 clock.tcl 调用点考古，现挂 cmd_clock
-  bad-option）；③zipfs mkimg/lmkimg/lmkzip/mkkey/mountdata 能力面
-  （rtcl 报 not supported in this build——oracle 为真实现）。
+  string`）——objv 重写战役设计已定：ensemble 分发臂按子命令重写
+  argv0 =「调用名 子命令」（顶层）/「调用名」（拆分），~93 个
+  wrong_args 位点前缀改 args[0] 直用（顶层零字节变化；split_family
+  探针的 arity 行随战役回填）；②clock C-helper 五面 ✓ 已收口
+  （clock_helper_matrix.tcl——ConvertLocalToUTC 钉死错形/GetDateFields
+  全字段字典/JulDay 双面/catch 委托）；③zipfs mkimg/lmkimg/lmkzip/
+  mkkey/mountdata 能力面（rtcl 报 not supported in this build——
+  oracle 为真实现）。
 - [ ] **`::tcl::Hist*` 9 proc 族缺失**：oracle（stdin 口径）有
   HistAdd/HistKeep/HistClear/HistInfo/HistRedo/HistIndex/HistEvent/
   HistChange/HistNextID（history.tcl）；rtcl 形态为单

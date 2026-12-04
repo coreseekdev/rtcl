@@ -65,19 +65,28 @@ pub fn backslash_subst(cur: &mut Cursor) -> char {
             }
         }
         Token::Other(c) if c.is_ascii_digit() && c <= '7' => {
+            // tclParse.c 八进制转义：逐位累加，**值将超 0xFF 即停**
+            // ——未消耗的数位留作字面字符（oracle 钉形 2026-12-04：
+            // \777 → \77 = '?' + 字面 '7'；\400 → \40 = ' ' + '0'；
+            // 旧实现吞满 3 位后 u8 解析失败落 NUL）。
             let start = cur.pos();
+            let mut value: u32 = 0;
             let mut count = 0;
             while count < 3 {
                 match cur.peek() {
                     Token::Other(d) if d.is_ascii_digit() && d <= '7' => {
+                        let digit = (d as u32) - ('0' as u32);
+                        if value * 8 + digit > 0xFF {
+                            break;
+                        }
+                        value = value * 8 + digit;
                         cur.advance();
                         count += 1;
                     }
                     _ => break,
                 }
             }
-            let oct = cur.slice(start);
-            u8::from_str_radix(oct, 8).map(|v| v as char).unwrap_or('\0')
+            char::from_u32(value).unwrap_or('\0')
         }
         _ => {
             // Unknown escape: return the character literally

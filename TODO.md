@@ -146,7 +146,16 @@
   插）补齐 ::tcl:: 清单——ic/cmds/topcmds/info2/p40/dict_p40/probe1
   全绿，tclns 残 2 行（InitAutoPath/prefix 迭代序对调——跨表注册
   的命令日志序不受行序控制，低优）。
-- [ ] **`zipfs`**。
+- [x] **`zipfs`（2026-12-04 落地：真实 ZipFS 挂载子系统）**：ZIP
+  容器解析（EOCD/中央目录/本地头 + miniz 原始 deflate；加密报错）+
+  构造（stored/CRC32）+ ZipFs 挂载注册表（严格前缀 locate）+
+  InMemChannel（open/read/gets/seek 全套只读）+ 全套命令（mount/
+  unmount/list/exists/find/canonical/root/info/mkzip；lmkimg/mkimg/
+  lmkzip/mkkey/mountdata 本 build 未支持——无探针依赖）；embed-stdlib
+  feature：内嵌脚本库启动挂载 //zipfs:/app/tcl_library（::tcl_library
+  由真实挂载支撑，oracle 布局同形）；file exists/isfile/isdirectory
+  overlay。全链路回环 mkzip→mount→open+read→unmount 全过。oracle
+  重建流程固化 tools/setup-tcl91.sh。
 - [ ] **`switch -integer`**（p25，9.1 新增）。
 - [ ] **新选项线**（探针未覆盖，按 9.1 文档钉）：`regsub -command`、
   `lsearch -stride`、`clock add weekdays`、`clock scan -validate`、
@@ -288,6 +297,12 @@
   stdlib.tcl proc（stdlib.tcl:11），oracle 为 C 内建——同面不一致。
   两项均为可观测清单面（tclns 族），实现形态对调或 proc 影子补齐
   待裁定。
+- [ ] **`::tcl::tm` eager vs 惰性**：rtcl 启动即建 `::tcl::tm`
+  namespace + 5 proc（stdlib.tcl:192-254，含 rtcl 特有
+  `::tcl::tm::path`）；oracle 的 tm.tcl 经 tclIndex 首用才载
+  （boot 面 `children ::tcl` 无 tm）——清单面 rtcl-only 项，随
+  tcl91-stdlib 真实 tm.tcl 收口或裁定保持 eager（rtcl 无 tclIndex
+  扫描时惰性无意义）。
 - [ ] **`info procs` 对非规范名隐藏**：rtcl 的 `info procs`（含 glob
   形）沿用 `hidden_commands` 过滤——自有脚本 proc（parray/readFile/
   writeFile/foreachLine/throw/lambda/ensemble 等约 30 名）在册可调

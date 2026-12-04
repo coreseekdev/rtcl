@@ -12,9 +12,17 @@
 > 失败 697 case/37 文件已按 T1-T7 工作组归好（T4 命令清单 374、T1
 > 数字 266、T7 内部 24、T6 OO 19、T5 ns 11、T3 2）——这就是本节的
 > 迁移面工作清单。探针档案 **317/437**（122 项）。
-> **探针差异基线 65 → 4（2026-12-04）**：cmp_globals/
-> pkgconfig_probe（oracle zipfs 内嵌构建的安装路径——环境裁定）、
-> oo4（Obj19/20 引导序）、tclns（InitAutoPath/prefix 迭代序对调）。
+> **探针差异基线 65 → 1（2026-12-04）**：pkgconfig_probe（oracle
+> zipfs 内嵌构建的安装前缀——**构造性不可字节相等**：8 个目录键烘焙
+> 自 oracle 自身构建前缀；rtcl 语义裁定 = bindir,*/get 报运行中二进
+> 制所在目录（唯一为真的安装陈述），探针永久基线化）。oo4（Obj19/20
+> 引导序）与 tclns（InitAutoPath/prefix 迭代序对调）已收口：oo 子表
+> **事件史单日志**（四漏斗 ensure_ns_path/ensure_ns_materialized/
+> attach_object/detach_object + 在席尾集去重）+ `tcl_order_events`
+> 事件重放（删除原位摘链 + 计数回落——live-only 重放会移位 rebuild
+> 里程碑、整表洗牌）；tclns = registry 注册序对齐 oracle 插入序。
+> 挂账：`namespace delete` 命名子路径（`::oo::<命名>` 被显式删除）
+> 尚无 delete 事件钩子——无探针覆盖面，立案待补。
 > cmp_assemble 全绿（a_getbc 字节模型：push=5 字节/nop=1/done=末
 > 偏移/codeto=pc-1/push1 融合名退役 + 退出深度 >1 拒装）。命令清单差 17 缺 → 0
 >（coroinject/coroprobe/unicode/zipfs/::tcl::build-info/
@@ -144,8 +152,9 @@
   -profile strict/replace 校验、17 oracle 钉形对拍全绿）；
   ::tcl::build-info（构建指纹）+ ::tcl::InitAutoPath（auto_path 前
   插）补齐 ::tcl:: 清单——ic/cmds/topcmds/info2/p40/dict_p40/probe1
-  全绿，tclns 残 2 行（InitAutoPath/prefix 迭代序对调——跨表注册
-  的命令日志序不受行序控制，低优）。
+  全绿，tclns 已收口（2026-12-04：InitAutoPath/prefix 迭代序对调
+  = registry 注册序与 oracle ::tcl 子表插入序相反，声明序对调即
+  头插链序复原）。
 - [x] **`zipfs`（2026-12-04 落地：真实 ZipFS 挂载子系统）**：ZIP
   容器解析（EOCD/中央目录/本地头 + miniz 原始 deflate；加密报错）+
   构造（stored/CRC32）+ ZipFs 挂载注册表（严格前缀 locate）+
@@ -208,22 +217,27 @@
 > 审计方法：oracle 9.1 vs rtcl 差分矩阵 7 批 ~110 钉形（词边界/引
 > 号/花括号/${}名/命令替换/expr 编译器/数字字面量/转义/CRLF），矩
 > 阵存 `~/src.note/parse-audit/{A..F}.tcl`（持久目录，非 /tmp——
-> tmpfs 会回收），审计二进制从干净 worktree（HEAD）构建。本轮修出
-> 两例并已合入：${名} 花括号嵌套配对（37377425）、八进制转义 0xFF
-> 溢出即停（eb75230c）。以下为**剩余未对齐项**（有钉形、待修）：
+> tmpfs 会回收），审计二进制从干净 worktree（HEAD）构建。**三残差
+> 全部收口（2026-12-04）**：${名} 花括号嵌套配对（37377425）、八进
+> 制转义 0xFF 溢出即停（eb75230c）、expr 连续 `!` 双非折叠退役
+> （bytecode.rs Not+Not 恒等规则删除——`!` 是数值真值否定，`!!5`=1）、
+> 引号内 CRLF 归一化（word.rs Newline 分支）。最后一项 a10：
 
-- [ ] **expr 连续非折叠 bug**（audit-D d14）：`expr {!!5}` → rtcl 5
-  / oracle 1（双重取反）；`! !5`（带空格）同样错；奇数个碰巧正确
-  （`!!!5` → 0）。定位 expr_compile.rs——连续 `!` 偶数个被折叠为恒
-  等，应逐个取反。
-- [ ] **`[ ` 未闭合错误优先级**（audit-A a10）：`puts [list
-  {unbalanced}`（跨行吞并形态）oracle 报 `extra characters after
-  close-brace`、rtcl 报 `missing close-bracket`——tclParse.c 的错误
-  归类优先序依赖扫描推进位置，对照同形组 `catch {puts [list
-  {unbalanced}} e`（两侧一致 missing close-bracket，v1 钉形）。
-- [ ] **引号内 CRLF 未折叠**（audit-F f02）：`"a\r\nb"`（字面
-  CRLF 在引号内）oracle 长 3（CRLF → 单 LF）、rtcl 长 4（两字符保
-  留）——tclParse.c 引号词内 CRLF 归一化。
+- [x] **`[ ` 未闭合错误优先级**（audit-A a10，2026-12-04 收口）：
+  `puts [list {unbalanced}`（跨行吞并形态）oracle 报 `extra
+  characters after close-brace`、rtcl 报 `missing close-bracket`。
+  考古（tclParse.c:270-298）：ParseTokens bracket 分支**逐命令**解析
+  ——每命令完成时 `scanned==0`（花括号/引号词闭合后无空白尾随）即
+  抛 brace-extra/quote-extra，**先于** bracket 循环发现缺失 `]`；EOF
+  例外（270 行 terminator 检查先行，命令解析成功返回 → missing-]
+  路径保留）。修复：`parse_cmd_sub` 扁平扫描在 `skip_braced`/
+  `skip_quoted_in_cmd` 后接 `check_no_trailing_garbage`（与顶层词路
+  径同惯用法）+ `{*}` 展开标记特判（tclParse.c:344-357：内容恰 `*`
+  且后随非空白非命令终结符 = 词前缀，尾随检查豁免；`concat {*}$args
+  [break]` 编译面 case 曾被打红后钉正）+ Backslash 换行续行
+  startofword 语义（续行 = 空白，后随 `{b]}` 保持原子）。oracle 钉形
+  电池 9/9、矩阵 A-F 6/6 全对齐。
+  审计 runner 固化：`tools/parse-audit.sh`（整文件双引擎对拍）。
 
 ### T7 内部口径 / unsupported（低优先级）
 

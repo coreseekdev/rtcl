@@ -218,6 +218,7 @@ pub(crate) fn init(interp: &mut Interp) {
     let oid = interp.oo.intern_name("::oo::object");
     interp.oo.obj_insert("::oo::object", OoObject::new_class(root_ns, 1, metaclass_id, root));
     interp.oo.creation_order.push(oid);
+    interp.oo.record_ns_insert("::oo::Obj1");
     interp.oo.ns_to_owner.insert(root_ns, oid);
 
     // ::oo::class — the metaclass.  Its instances are every class object:
@@ -236,6 +237,7 @@ pub(crate) fn init(interp: &mut Interp) {
     let cls_ns = interp.oo.intern_name("::oo::Obj2");
     interp.oo.obj_insert("::oo::class", OoObject::new_class(cls_ns, 2, metaclass_id, metaclass));
     interp.oo.creation_order.push(metaclass_id);
+    interp.oo.record_ns_insert("::oo::Obj2");
     interp.oo.ns_to_owner.insert(cls_ns, metaclass_id);
 
     // ::oo::Slot — the slot class tclsh ships as a direct subclass of
@@ -273,6 +275,7 @@ pub(crate) fn init(interp: &mut Interp) {
         ),
     );
     interp.oo.creation_order.push(sid);
+    interp.oo.record_ns_insert("::oo::Obj3");
     interp.oo.ns_to_owner.insert(slot_ns, sid);
 
     // The eleven slot objects (instances of ::oo::Slot, namespaces
@@ -306,6 +309,7 @@ pub(crate) fn init(interp: &mut Interp) {
         interp.oo.obj_insert(key, OoObject::new(nid, i + 4, slot_class_id));
         interp.oo.ns_to_owner.insert(nid, kid);
         interp.oo.creation_order.push(kid);
+        interp.oo.record_ns_insert(ns);
         if !word.is_empty() {
             interp.oo.slot_words.insert(key.to_string(), word.to_string());
         }
@@ -417,6 +421,7 @@ pub(crate) fn init(interp: &mut Interp) {
         );
         interp.oo.ns_to_owner.insert(nid, kid);
         interp.oo.creation_order.push(kid);
+        interp.oo.record_ns_insert(ns);
         register_object_command(interp, key, cmd_oo_object);
     }
 

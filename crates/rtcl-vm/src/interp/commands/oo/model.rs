@@ -604,6 +604,17 @@ pub(crate) struct OoState {
     /// Objects and classes in creation order (listing/cascade order) —
     /// `NameId`（u32）引用，不再每条目持 `Rc<str>`。
     pub creation_order: Vec<u32>,
+    /// ::oo 子表事件史（audit oo4 x2）：每个子命名空间的插入与删除，
+    /// 按**真实表事件序**记录（三漏斗：`ensure_ns_path` 命名子 ns、
+    /// `attach_object` 对象 ns、`detach_object` 删除——含 bootstrap 交
+    /// 错序）。真实 Tcl 子表的删除是原位摘链（其余键链序不变），死键
+    /// 存活期间仍计入 rebuild 里程碑——live-only 重放会移位里程碑、
+    /// 整表洗牌（dd1 destroy 快照钉形）。尾串在事件时点捕获（销毁后
+    /// 对象离表，派生不可达）。
+    pub oo_ns_events: Vec<(bool, String)>,
+    /// 事件史的在席尾集：同一尾的重复插入（物质化路径二次 ensure、
+    /// 对象表重复 attach）不入史——真实表对在席 ns 的再插入是无操作。
+    pub oo_ns_live: crate::interp::varmap::FxHashedSet<String>,
     pub active: Vec<ActiveMethod>,
     /// Pooled argument vectors for method invocation: taken at dispatch,
     /// returned after the call — steady-state method calls allocate
@@ -676,6 +687,28 @@ impl OoState {
     pub(crate) fn obj_get_mut(&mut self, key: &str) -> Option<&mut OoObject> {
         let id = self.lookup_name(key)?;
         self.objects.get_mut(&id)
+    }
+
+    /// ::oo 子表插入事件（尾串在事件时点捕获——销毁后对象离表）。
+    /// 仅 `::oo::<单段>` 命名空间是 ::oo 的子表成员；自定义目标命名
+    /// 空间（`oo::copy src dst ::custom::ns`）不是。在席尾去重：真实
+    /// 表对在席 ns 的再插入是无操作（物质化路径二次 ensure 不入史）。
+    pub(crate) fn record_ns_insert(&mut self, ns: &str) {
+        if let Some(tail) = ns.strip_prefix("::oo::").filter(|t| !t.contains("::")) {
+            if self.oo_ns_live.insert(tail.to_string()) {
+                self.oo_ns_events.push((true, tail.to_string()));
+            }
+        }
+    }
+
+    /// ::oo 子表删除事件（`detach_object` 的 keep_ns=false 路径、
+    /// `namespace delete` 命名子路径）。
+    pub(crate) fn record_ns_delete(&mut self, ns: &str) {
+        if let Some(tail) = ns.strip_prefix("::oo::").filter(|t| !t.contains("::")) {
+            if self.oo_ns_live.remove(tail) {
+                self.oo_ns_events.push((false, tail.to_string()));
+            }
+        }
     }
 
     /// 按名字判实体存在。

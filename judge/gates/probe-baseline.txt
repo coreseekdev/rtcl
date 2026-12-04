@@ -1,3 +1,1 @@
-oo4.tcl
 pkgconfig_probe.tcl
-tclns.tcl

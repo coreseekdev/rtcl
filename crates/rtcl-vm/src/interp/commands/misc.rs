@@ -4171,6 +4171,9 @@ const PKG_CONFIG: &[(&str, &str)] = &[
     ("compile_stats", "0"),
     // tcl-stdlib：scriptdir 与 ::tcl_library 同源（运行期覆盖见
     // pkgconfig get 的 fallback——表值是默认构建占位）。
+    // bindir,* 同理运行期覆盖：rtcl 是自包含单二进制、无 configure
+    // 前缀，唯一为真的安装陈述 = 运行中二进制所在目录（见
+    // pkgconfig_bindir）；表值是 exe 路径不可得时的回退占位。
     ("libdir,runtime", "/usr/lib/x86_64-linux-gnu"),
     ("bindir,runtime", "/usr/bin"),
     ("scriptdir,runtime", "/usr/share/tcltk/tcl8.6"),
@@ -4182,6 +4185,24 @@ const PKG_CONFIG: &[(&str, &str)] = &[
     ("includedir,install", "/usr/include/tcl8.6"),
     ("docdir,install", "/usr/share/man"),
 ];
+
+/// `bindir,runtime` / `bindir,install`: the directory holding the running
+/// rtcl binary — the only install-path statement rtcl can make truthfully
+/// (self-contained binary, no configure prefix; mirrors the oracle reporting
+/// its own build-time bindir). Falls back to the table's `/usr/bin` when the
+/// exe path is unavailable (wasm, unlinked exe).
+fn pkgconfig_bindir() -> Option<String> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()))
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        None
+    }
+}
 
 /// `::tcl::pkgconfig subcommand ?arg ...?` — build-configuration query.
 /// Decoded from tclsh 8.6.17 (probes in judge/probes/pkgconfig_probe.tcl):
@@ -4242,10 +4263,18 @@ pub fn cmd_pkgconfig(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     None
                 };
+                let bindir: Option<String> = if key.starts_with("bindir,") {
+                    pkgconfig_bindir()
+                } else {
+                    None
+                };
                 match PKG_CONFIG.iter().find(|(k, _)| *k == key) {
                     Some((_, val)) => {
                         #[cfg(feature = "tcl-stdlib")]
                         if let Some(d) = scriptdir.as_deref() {
+                            return Ok(Value::from_str(d));
+                        }
+                        if let Some(d) = bindir.as_deref() {
                             return Ok(Value::from_str(d));
                         }
                         Ok(Value::from_str(val))

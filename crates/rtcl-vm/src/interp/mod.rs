@@ -2228,6 +2228,9 @@ impl Interp {
                 self.namespaces
                     .insert(qualified.to_string(), Default::default());
                 self.ns_order.push(qualified.to_string());
+                // ::oo 子表插入事件（audit oo4 x2）：懒物质化漏斗与
+                // ensure_ns_path 同一在席尾集去重。
+                self.oo.record_ns_insert(qualified);
             } else if self.oo.is_delegate_parent_ns(qualified) {
                 if let Some(parent) = qualified.strip_suffix(":: oo ") {
                     self.ensure_ns_materialized(parent);
@@ -2258,6 +2261,10 @@ impl Interp {
                 self.namespaces
                     .insert(path.clone(), Default::default());
                 self.ns_order.push(path.clone());
+                // ::oo 子表插入事件（audit oo4 x2）：命名子命名空间的
+                // 真实表插入时点在这里——与对象 ns 事件同一日志、同一
+                // 交错史（在席尾集去重物质化二次 ensure）。
+                self.oo.record_ns_insert(&path);
             }
         }
     }
@@ -2860,12 +2867,18 @@ mod tests {
                 .as_str(),
             "18"
         );
+        // bindir,* 报告运行中二进制所在目录（真实安装陈述；exe 路径
+        // 不可得时回退表值 /usr/bin）——期望值同源计算。
+        let expected_bindir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "/usr/bin".to_string());
         assert_eq!(
             interp
                 .eval("::tcl::pkgconfig get bindir,install")
                 .unwrap()
                 .as_str(),
-            "/usr/bin"
+            expected_bindir
         );
         assert_eq!(
             interp

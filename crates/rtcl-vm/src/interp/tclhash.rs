@@ -13,7 +13,9 @@
 //!
 //! Iteration surfaces (`info commands`, `info vars`, `array names`, `chan
 //! names`, `namespace children`, …) replay the table's insertion sequence
-//! through [`tcl_order`]; storage maps stay unordered.
+//! through [`tcl_order`]; surfaces whose tables see deletions replay the
+//! full insert/delete history through [`tcl_order_events`].  Storage maps
+//! stay unordered.
 
 /// `TclHashStringKey` — multiply by 9, add byte, over UTF-8 bytes.
 pub(crate) fn tcl_hash(key: &str) -> u64 {
@@ -151,6 +153,31 @@ impl<'a, K: Copy> TclTable<'a, K> {
             len
         })
     }
+
+    /// tclHash.c Tcl_DeleteHashEntry：摘链 + 计数回落。条目槽仍在
+    /// `entries`（追加式）但不可达——迭代与 rebuild 只走链，死键不再
+    /// 参与后续 rebuild 的重挂链，而它存活期间的计数曾推过里程碑。
+    fn delete(&mut self, key: &str) {
+        let size = self.buckets.len();
+        let idx = (tcl_hash(key) & (size as u64 - 1)) as usize;
+        let mut cur = self.buckets[idx];
+        let mut prev: u32 = 0;
+        while cur != 0 {
+            let e = &self.entries[(cur - 1) as usize];
+            if e.key == key {
+                let next = e.next;
+                if prev == 0 {
+                    self.buckets[idx] = next;
+                } else {
+                    self.entries[(prev - 1) as usize].next = next;
+                }
+                self.count -= 1;
+                return;
+            }
+            prev = cur;
+            cur = e.next;
+        }
+    }
 }
 
 /// Replay the Tcl hash-table mechanics over `keys` in insertion order and
@@ -170,6 +197,27 @@ pub(crate) fn tcl_order_payload<'a, K: Copy>(items: &[K], key_of: impl Fn(&K) ->
     let mut table = TclTable::new();
     for item in items {
         table.insert(key_of(item), *item);
+    }
+    table.iteration_order()
+}
+
+/// 事件史重放：`(true, key)` = 插入、`(false, key)` = 删除，按序处理，
+/// 返回活键的迭代序。
+///
+/// [`tcl_order`] 的 live-only 重放有个结构性盲区（audit oo4 x2 钉形）：
+/// 真实表的删除是**原位摘链**（其余键的链序不变），死键存活期间仍计入
+/// rebuild 里程碑（计数在删除点回落）——只重放活键会把里程碑移位、整表
+/// 洗牌（dd1 destroy 快照钉形：oracle 保序去一，rtcl 全表重排）。事件史
+/// 重放逐条复刻：插入头插 + 里程碑检查（`count >= rebuildSize`），删除
+/// 摘链减计数——活键链序与真实表逐位一致。
+pub(crate) fn tcl_order_events<'a>(events: &[(bool, &'a str)]) -> Vec<&'a str> {
+    let mut table = TclTable::new();
+    for &(insert, key) in events {
+        if insert {
+            table.insert(key, key);
+        } else {
+            table.delete(key);
+        }
     }
     table.iteration_order()
 }

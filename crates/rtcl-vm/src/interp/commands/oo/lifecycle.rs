@@ -105,6 +105,10 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
     // 逐键重算同终值）。
     interp.global_purge_prefix(&var_prefix);
     if !keep_ns {
+        // ::oo children-table delete event（audit oo4 x2）：真实子表的
+        // 删除是原位摘链 + 计数回落——死键存活期间的计数曾推过 rebuild
+        // 里程碑，事件史重放靠这条记录还原里程碑轨迹。
+        interp.oo.record_ns_delete(ns);
         interp.namespaces.remove(ns);
         crate::interp::util::with_joined_str(ns, ":: oo ", |k| {
             interp.namespaces.remove(k);
@@ -147,6 +151,7 @@ pub(super) fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_g
     }
     let kid = interp.oo.intern_name(key.as_ref());
     interp.oo.creation_order.push(kid);
+    interp.oo.record_ns_insert(ns);
 }
 
 /// Create the namespace path of a qualified object command's parent

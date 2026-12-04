@@ -989,37 +989,30 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
         .filter(|(i, k)| seen.get(k.as_str()) == Some(i))
         .map(|(_, k)| k.strip_prefix(prefix.as_str()).unwrap_or(k))
         .collect();
-    // Lazy OO user object namespaces (`::oo::ObjN`, epoch >= 20) are not
-    // eagerly inserted into `interp.namespaces`/`ns_order` — surface them
-    // here in creation order so `namespace children ::oo` matches eager
-    // registration identically.
-    let mut lazy_oo: Vec<String> = Vec::new();
     if ns == "::oo" {
-        // 把每个 OO 对象/类（含核心类）的命名空间按 creation 序取出；类
-        // 若带隐式 delegate（9.1 每类一个 `::oo::ObjN`），紧接其后补上其
-        // 命名空间——与 tclsh 的建类→建 delegate 序一致。
-        fn push_oo_tail(
-            lazy: &mut Vec<String>,
-            seen: &crate::interp::varmap::FxHashedMap<&str, usize>,
-            ns: &str,
-        ) {
-            if !seen.contains_key(ns) {
-                if let Some(tail) = ns.strip_prefix("::oo::") {
-                    if !tail.contains("::") {
-                        lazy.push(tail.to_string());
-                    }
-                }
-            }
-        }
-        for &kid in &interp.oo.creation_order {
-            let key = interp.oo.name_of(kid);
-            if let Some(o) = interp.oo.obj_get(key) {
-                push_oo_tail(&mut lazy_oo, &seen, interp.oo.name_of(o.ns));
-            }
-        }
-        for t in &lazy_oo {
-            tails.push(t.as_str());
-        }
+        // ::oo 子表事件史重放（audit oo4 x2）：`oo_ns_events` 是命名子
+        // ns（ensure_ns_path 漏斗）与对象 ns（attach_object 漏斗）的
+        // **真实表事件交错序**单日志，删除（detach_object 漏斗）原位
+        // 摘链 + 计数回落——live-only 重放会移位 rebuild 里程碑、整表
+        // 洗牌（dd1 destroy 快照钉形：oracle 保序去一，rtcl 全表重
+        // 排）。重放即真实表，无前缀拼排。
+        let events: Vec<(bool, &str)> = interp
+            .oo
+            .oo_ns_events
+            .iter()
+            .map(|(ins, t)| (*ins, t.as_str()))
+            .collect();
+        let ordered = crate::interp::tclhash::tcl_order_events(&events);
+        let children: Vec<Value> = ordered
+            .into_iter()
+            .filter(|tail| {
+                pattern
+                    .map(|p| crate::interp::glob_match(p, tail))
+                    .unwrap_or(true)
+            })
+            .map(|tail| Value::from_str(&format!("{}{}", prefix, tail)))
+            .collect();
+        return Ok(Value::from_list(&children));
     } else if interp.oo.ns_has_delegate_child(&ns) {
         let del_parent = format!("{}:: oo ", ns);
         if !seen.contains_key(del_parent.as_str()) {

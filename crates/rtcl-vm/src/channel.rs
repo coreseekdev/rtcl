@@ -3262,6 +3262,15 @@ impl ChannelTable {
         self.channels.contains_key(id)
     }
 
+    /// `close channel ?direction?` 的方向承载查询（半关闭面）：
+    /// (readable, writable)。
+    pub fn directions(&self, id: &str) -> (bool, bool) {
+        match self.get(id) {
+            Some(ch) => (ch.is_readable(), ch.is_writable()),
+            None => (false, false),
+        }
+    }
+
     /// Get the configuration for a channel.
     pub fn config(&self, id: &str) -> Option<&ChannelConfig> {
         self.configs.get(id)

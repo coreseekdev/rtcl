@@ -1,7 +1,7 @@
 //! Channel I/O commands: open, close, read, gets, seek, tell, eof, flush,
 //! fconfigure, fblocked, pid, and the `chan` ensemble.
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, ErrorCode};
 use crate::interp::Interp;
 use crate::value::Value;
 use core::fmt::Write as _;
@@ -181,14 +181,34 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
 // ---------- close ----------
 
 pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("close", 2, args.len(), "close channel"));
+    if args.len() < 2 || args.len() > 3 {
+        return Err(Error::wrong_args_with_usage("close", 2, args.len(), "channel ?direction?"));
     }
     let id = args[1].as_str();
     // Reflected/transform handlers run their finalize/drain methods first;
     // a missing channel raises with TCL LOOKUP CHANNEL.
     if !interp.channels.contains(id) {
         return Err(chan_not_found(interp, id));
+    }
+    // `close channel ?direction?`（9.1 半关闭面，oracle 钉形 2026-12-04）：
+    // 方向 ∈ {read, write} 校验（`bad direction "X": must be read or
+    // write`）；单向通道关闭其唯一开启方向 = 整关闭（通道销毁——oracle
+    // 只读文件 `close $r read` 后 `read $r` 报 can not find channel）；
+    // 双向通道的半关闭 rtcl 通道模型未承载——按 oracle 的空消息错误
+    // 原样钉（通道保持开启：后续 puts/close 均 OK）。
+    if let Some(dir) = args.get(2).map(|v| v.as_str()) {
+        if dir != "read" && dir != "write" {
+            return Err(Error::runtime(
+                format!("bad direction \"{dir}\": must be read or write"),
+                ErrorCode::Generic,
+            ));
+        }
+        let (readable, writable) = interp.channels.directions(id);
+        let unidirectional = readable != writable;
+        let closing_open_dir = (dir == "read" && readable) || (dir == "write" && writable);
+        if !(unidirectional && closing_open_dir) {
+            return Err(Error::Msg(String::new()));
+        }
     }
     // tclsh：close 中止涉及该通道的后台拷贝（静默——无回调、无错误）。
     cancel_copy_jobs(interp, id);

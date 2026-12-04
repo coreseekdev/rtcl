@@ -453,6 +453,8 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Subcommands that need no path argument
     match subcmd {
         "tempfile" => return file_tempfile(interp, args),
+        // `file tempdir ?template?` — 见 file_tempdir（9.1 源码移植）。
+        "tempdir" => return file_tempdir(interp, args),
         // C33（9.1 实测钉形）：`file attributes name ?-option value ...?`、
         // `file tildeexpand path`、`file home ?user?`——各自的 arity 与
         // 用法文本独立于通用路径检查。
@@ -918,6 +920,133 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// first (a symlink to something else) and have it written, and it was
 /// world-readable.
 #[cfg(feature = "file")]
+/// `file tempdir ?template?` — tcl 9.1 源码移植（2026-12-04 考古：
+/// tclFCmd.c TclFileTempDirCmd 通用层模板拆分 + unix/tclUnixFCmd.c
+/// TclpCreateTemporaryDirectory 平台引擎）。
+///
+/// 通用层（tclFCmd.c:1589-1664）：空串模板 = 未指定；无目录分隔符 =
+/// 仅名部；非末位分隔符 = 目录部（TclPathPart dirname）+ 名部（tail）；
+/// 末位分隔符 = 仅目录部。空名部/空目录部归未指定。
+///
+/// 引擎层（tclUnixFCmd.c:2506-2559）：目录 = 模板目录部或
+/// DefaultTempDir()（TMPDIR 非空且存在/目录/可写 → P_tmpdir=/tmp →
+/// /tmp）；无尾分隔符补 "/"；名部缺省 "tcl"
+/// （DEFAULT_TEMP_DIR_PREFIX）；接字面 "_XXXXXX"；mkdtemp 语义
+/// （mode 0700、glibc [A-Za-z0-9]^6 随机替换，EEXIST 重试、其余
+/// errno 立即放弃——glibc __gen_tempname 同构，此处 1000 次上限）。
+/// 失败 = `can't create temporary directory: {posix}` + POSIX EC。
+#[cfg(feature = "std")]
+fn file_tempdir(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() > 3 {
+        return Err(Error::wrong_args_with_usage(
+            "file tempdir",
+            2,
+            args.len(),
+            "?template?",
+        ));
+    }
+    // 通用层模板拆分（tclFCmd.c:1589-1664）
+    let mut base_dir: Option<String> = None;
+    let mut name_base: Option<String> = None;
+    if let Some(t) = args.get(2).map(|v| v.as_str()) {
+        if !t.is_empty() {
+            if !t.contains('/') {
+                // 无目录分隔符：仅名部（tclFCmd.c:1609-1620——Windows 的
+                // 磁盘名前缀边缘让位 OS，posix 面只有 '/' 判定）
+                name_base = Some(t.to_string());
+            } else if !t.ends_with('/') {
+                // 非末位分隔符：dirname + tail（tclFCmd.c:1621-1629）
+                let (d, tail) = t.rsplit_once('/').unwrap_or(("", t));
+                base_dir = Some(d.to_string());
+                name_base = Some(tail.to_string());
+            } else {
+                // 末位分隔符：仅目录部（tclFCmd.c:1630-1638）
+                base_dir = Some(t.to_string());
+            }
+            // 空部归未指定（tclFCmd.c:1653-1664）
+            if name_base.as_deref() == Some("") {
+                name_base = None;
+            }
+            if base_dir.as_deref() == Some("") {
+                base_dir = None;
+            }
+        }
+    }
+    // 引擎层模板构建（tclUnixFCmd.c:2506-2538）
+    let mut templ = match base_dir {
+        Some(d) => d,
+        None => default_temp_dir(),
+    };
+    if !templ.ends_with('/') {
+        templ.push('/');
+    }
+    templ.push_str(&name_base.unwrap_or_else(|| "tcl".to_string()));
+    templ.push_str("_XXXXXX");
+    // mkdtemp（tclUnixFCmd.c:2544）：mode 0700、[A-Za-z0-9]^6 随机、
+    // EEXIST 重试 / 其余 errno 立即放弃。
+    let mut last_err: Option<std::io::Error> = None;
+    for _ in 0..1000 {
+        let candidate = format!("{}{}", &templ[..templ.len() - 6], random_suffix());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut b = std::fs::DirBuilder::new();
+            b.mode(0o700);
+            match b.create(&candidate) {
+                Ok(()) => return Ok(Value::from_str(&candidate)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last_err = Some(e);
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    break;
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok(Value::from_str(&candidate)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+            }
+            Err(e) => {
+                last_err = Some(e);
+                break;
+            }
+        }
+    }
+    let e = last_err.unwrap_or_else(|| {
+        std::io::Error::from(std::io::ErrorKind::AlreadyExists)
+    });
+    Err(posix_error(interp, "can't create temporary directory".to_string(), &e))
+}
+
+/// tclUnixFCmd.c DefaultTempDir（:2445-2471）：TMPDIR（非空、存在、
+/// 目录、可写）→ P_tmpdir（glibc = /tmp）→ TCL_TEMPORARY_FILE_DIRECTORY
+/// （/tmp）。access(W_OK) 以 mode 写位近似（ACL/属主语义的边缘偏离
+/// 见注释——mkdtemp 的真实失败路径最终兜底报 posix 文本）。
+#[cfg(feature = "std")]
+fn default_temp_dir() -> String {
+    #[cfg(unix)]
+    fn stat_dir_writable(path: &str) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|md| md.is_dir() && md.permissions().mode() & 0o222 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    fn stat_dir_writable(path: &str) -> bool {
+        std::fs::metadata(path).map(|md| md.is_dir()).unwrap_or(false)
+    }
+    if let Some(d) = std::env::var_os("TMPDIR") {
+        let d = d.to_string_lossy().into_owned();
+        if !d.is_empty() && stat_dir_writable(&d) {
+            return d;
+        }
+    }
+    "/tmp".to_string()
+}
+
 fn file_tempfile(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 4 {
         return Err(Error::wrong_args_with_usage(

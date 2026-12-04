@@ -12,6 +12,11 @@
 > 失败 697 case/37 文件已按 T1-T7 工作组归好（T4 命令清单 374、T1
 > 数字 266、T7 内部 24、T6 OO 19、T5 ns 11、T3 2）——这就是本节的
 > 迁移面工作清单。探针档案 **317/437**（122 项）。
+> **::tcl:: 平行拆分族 197 名落地（2026-12-04）**：单转发器 + 精确
+> 名册 + children 序逆搜钉序——`info commands ::tcl::*` 全族清单、
+> `namespace children ::tcl` 枚举序、调用/坏名形 oracle 全对齐；close
+> 半关闭面（方向校验/单向整关闭/双向空错误钉形）+ file tempdir
+> （tclFCmd.c/tclUnixFCmd.c 逐段移植）+ info loaded 同批。
 > **探针差异基线 65 → 1（2026-12-04）**：pkgconfig_probe（oracle
 > zipfs 内嵌构建的安装前缀——**构造性不可字节相等**：8 个目录键烘焙
 > 自 oracle 自身构建前缀；rtcl 语义裁定 = bindir,*/get 报运行中二进
@@ -108,11 +113,10 @@
 - [x] **`chan` 子命令面（2026-12-04 落地）**：`chan isbinary`（v1
   恒 0——通道已解码为字符串面，oracle 钉形同值）；`chan pending` wrong-args
   文案（chan_io_p3/p4）。
-- [ ] **`chan names` 排序与通道命名计数**：标准通道优先排序；fileN
-  计数口径（chan_names_order、chan_io_p15/p17/p18/p20、chan_seek_tell）。
-- [ ] **errorCode 统一 `TCL VALUE NUMBER`**（rtcl 现发 `TCL VALUE
-  INTEGER`；chan_io_p11/p23、incr_window_p02/p07/p27、smallface d2、
-  v_err）。
+- [x] **`chan names` 排序与通道命名计数** [FIXED 2026-12-04 复验]：
+  chan_names_order/chan_io_p15/p17/p18/p20/chan_seek_tell 全绿。
+- [x] **errorCode 统一 `TCL VALUE NUMBER`** [FIXED 2026-12-04 复验]：
+  chan_io_p11/p23、incr_window_p02/p07/p27、smallface_p24、v_err 全绿。
 - [ ] **rtcl-unicode 数据升级 Unicode 18.0**（9.1 bundled；Adlam 等
   新 script 的 digit 类，probe5/probe6）。
 - [ ] **`string is dict`** + 字符类清单与 `ambiguous class` 文案
@@ -127,15 +131,24 @@
 
 - [ ] **列表族**：`lpop`/`lremove`/`ledit`/`lseq`（注意 9.1 TIP 746
   已去掉 expr 行为）/`lfilter`。
-- [ ] **dict**：`dict getdef`/`dict getwithdefault`（dict_p42、
-  smallface_p24）。
+- [x] **dict**：`dict getdef`/`dict getwithdefault` [FIXED 2026-12-04
+  复验]：dict_p42/smallface_p24 全绿（::tcl::dict::getdef 拆分名同步
+  在册）。
 - [ ] **array**：`array default`（会改变 `append`/`incr`/`lappend`
   行为——单独钉语义）/`array for`。
-- [ ] **file**：`file home`/`file tempdir`/`file tildeexpand`；`~`
-  不再自动展开（9.0 不兼容，路径各命令核对）。
-- [ ] **const 族**：`const` + `info constant`/`info consts`；`info
-  commandtype`（cmdtype）；`info line`（c5_l2/sub_inline_semantics
-  清单核对）。
+- [x] **file**：`file home`/`file tempdir`/`file tildeexpand` [FIXED
+  2026-12-04：tempdir 按 tclFCmd.c TclFileTempDirCmd +
+  tclUnixFCmd.c TclpCreateTemporaryDirectory 逐段移植——模板四态
+  拆分（空/裸名/带目录/尾分隔符）、DefaultTempDir 链（TMPDIR 存在/
+  目录/可写 → P_tmpdir → /tmp）、名部缺省 "tcl"、字面 "_XXXXXX"、
+  mkdtemp 语义（0700、[A-Za-z0-9]^6、EEXIST 重试/其余 errno 立即
+  弃）、`can't create temporary directory: {posix}`+POSIX EC；oracle
+  六形态×TMPDIR 两态全对齐]。`~` 不展开语义随路径面核对。
+- [x] **const 族**：`const` + `info constant`/`info consts`；`info
+  commandtype`（cmdtype）[FIXED 2026-12-04 复验绿]；`info loaded
+  ?interp? ?prefix?` 同日补齐（rtcl 无 load 面 → 当前 interp 恒空表；
+  不存在 interp 名 → `could not find interpreter "X"`，oracle 钉形）；
+  `info line` 待 c5_l2/sub_inline_semantics 清单核对。
 - [x] **协程**：`coroinject`/`coroprobe`（2026-12-04 落地，TIP383
   语义对拍全绿）：probe = 冻结帧链临时回栈于协程语境执行（帧**归
   还记录**——drain 不归还得首探针后全空的坑）；inject = 栈序队列
@@ -143,8 +156,9 @@
   <suspendCmd, 续值> 两尾参，注入错误**消息文本即结果**不传播
   （oracle 钉形），注入内可再 yield（coro_ctx 在席自然接管）。
   替代 `::tcl::unsupported::inject`。
-- [ ] **时间**：`timer`（单调钟、微秒）/`timerate`。
-- [ ] **`unicode`**（normalize：`tonfc/tonfd/tonfkc/tonfkd`）。
+- [x] **时间**：`timer`（at/cancel/idle/in/info/sleep 全子命令）/
+  `timerate` [FIXED 2026-12-04 复验：timer 六子命令 + ::tcl::timer::
+  拆分面全绿]。
 - [x] **`unicode`**（normalize：`tonfc/tonfd/tonfkc/tonfkd`）。
   [2026-12-04 落地]：normalize.rs（Python unicodedata 16 生成的
   DECOMP_NFD/DECOMP_NFKD/CCC/COMPOSE 四表 + 标准算法——分解/排序/
@@ -165,7 +179,7 @@
   由真实挂载支撑，oracle 布局同形）；file exists/isfile/isdirectory
   overlay。全链路回环 mkzip→mount→open+read→unmount 全过。oracle
   重建流程固化 tools/setup-tcl91.sh。
-- [ ] **`switch -integer`**（p25，9.1 新增）。
+- [x] **`switch -integer`**（p25，9.1 新增）[FIXED 2026-12-04 复验]。
 - [ ] **新选项线**（探针未覆盖，按 9.1 文档钉）：`regsub -command`、
   `lsearch -stride`、`clock add weekdays`、`clock scan -validate`、
   `socket -nodelay/-keepalive`、`vwait` 新选项、`chan configure
@@ -248,10 +262,10 @@
 - [x] **errorstack 词法**（2026-11-26 完成：eval.rs funnel 处
   `op_word_91` 归一化——9.1 弃用窄形指令，`loadScalar1→loadScalar`、
   `invokeStk1→invokeStk` 等全词族；crash-gate 126/126）。
-- [ ] **`binary format` 浮点 Inf/NaN 位保真**（pbr5：`7f800000` vs
-  rtcl `7f7fffff` 饱和）。
-- [ ] **regexp 编译错误文案**：`cannot compile regular expression
-  pattern`（9.1 用 cannot；rtcl 用 couldn't；p6/v_re/utf_char_classes）。
+- [x] **`binary format` 浮点 Inf/NaN 位保真**（pbr5）[FIXED 2026-12-04
+  复验：f/d 双精度 Inf/-Inf/NaN 位形全绿]。
+- [x] **regexp 编译错误文案**（9.1 cannot 形）[FIXED 2026-12-04 复验：
+  p6/v_re/utf_char_classes 全绿]。
 - [ ] **`tcl_library` 等系统变量值语义**（cmp_globals：9.1 为
   zipfs 布局——裁定 rtcl 保持自有布局还是模拟 zipfs 值）。
 
@@ -286,14 +300,31 @@
   `register_builtins()` 尾部 `ensure_ns_path("::tcl::mathfunc")`
   （registry.rs:471，随 zipfs 提交入树）。终态：mathfunc 58/58 与
   oracle 一致；judge 97/97、probes 基线内全绿。
-- [ ] **`::tcl::*` 平行拆分命令族缺失（~207 个）**：tclsh 把全局
-  ensemble 同时以名字空间拆分命令形态注册（`::tcl::string::length abc`
-  直接可调）。实测缺口：file 37、info 27、string 23、chan 20、
-  namespace 19、zipfs 16、array 13、clock 14（boot C 面）、zlib 10、
-  encoding 7、timer 6、binary 4、process 4、unicode 4、prefix 3。
-  实现路径：registry 侧按 family×subcommand 表注册转发 trampoline
-  （复用各 ensemble builtin fn），clock C 面与 zipfs 面分别合流
-  T-stdlib91-C / 在途 zipfs 特性。
+- [x] **`::tcl::*` 平行拆分命令族（197 项注册，2026-12-04 落地）**：
+  [FIXED 2026-12-04] tclsh 把全局 ensemble 同时以名字空间拆分命令
+  形态注册（`::tcl::string::length abc` 直接可调）。实现 = registry
+  侧**单一通用转发器** `cmd_ns_split_forward`（::tcl::mathop「多行
+  一 fn、调用名派生」同构）：调用名剥 `::tcl::<fam>::` 得 sub，
+  argv[0] 保调用名、argv[1] 插 sub 复调家族本体——usage/error 拼写
+  随 objv[0]。`ns_split_parts!` 宏摊平行表 + 族×子命令**精确名册**
+  （转发器在册校验：拆分命令是精确名——oracle 钉形 `::tcl::array::
+  def` = invalid command name 非 ensemble 前缀解析；InvalidCommand
+  的 TCL LOOKUP COMMAND EC 同路）。`children ::tcl` 枚举序 = tcl_order
+  重放插入序，oracle 序（file timer zipfs clock info binary namespace
+  array encoding mathop zlib unsupported Pkg chan dict mathfunc prefix
+  unicode process string）经 tcl_order 逆搜（Pkg 受 init.tcl 时点压
+  尾）钉得 ensure 序。zipfs 补 Find 别名 + tcl_library_init（返回
+  ::tcl_library 报告值同源）。终态：15 族 197 行注册、清单/枚举序/
+  调用形/坏名形 oracle 全对齐。
+  **残差挂账**：①拆分调用的 wrong-args usage 拼写（oracle 嵌调用名
+  `::tcl::string::length string` vs rtcl 顶层形 `string length
+  string`）——需 objv 重写战役：ensemble 分发点重写 argv0 =
+  调用名+sub、~93 个 wrong_args 位点改 args[0] 派生前缀（顶层零字
+  节变化）；②clock 5 个 C-helper 面（ConvertLocalToUTC/GetDateFields/
+  GetJulianDayFromEraYearMonthDay/GetJulianDayFromEraYearWeekDay/
+  catch/getenv——真实签名需 clock.tcl 调用点考古，现挂 cmd_clock
+  bad-option）；③zipfs mkimg/lmkimg/lmkzip/mkkey/mountdata 能力面
+  （rtcl 报 not supported in this build——oracle 为真实现）。
 - [ ] **`::tcl::Hist*` 9 proc 族缺失**：oracle（stdin 口径）有
   HistAdd/HistKeep/HistClear/HistInfo/HistRedo/HistIndex/HistEvent/
   HistChange/HistNextID（history.tcl）；rtcl 形态为单
@@ -331,16 +362,25 @@
   auto_mkindex 写出的 tclIndex 行是 `-encoding utf-8`）；cmd_source 补
   旗标解析（-encoding 接受后沿用 UTF-8 读取路径，非 UTF-8 编码面
   归 T-stdlib91 余项）。
-- [ ] **`::tcl::zipfs` 名字空间缺失（16 面）**：canonical/exists/info/
-  list/lmkimg/lmkzip/mkimg/mkkey/mkzip/mount/mountdata/root/unmount/
-  tcl_library_init/Find/find——与在途 zipfs 特性合流（另一 agent
-  开发中，本项待其合入后对 `::tcl::zipfs::` 前缀面补齐）。
-- [ ] **`::tcl::clock` 名字空间缺失（boot C 面 14）**：add/catch/
-  clicks/ConvertLocalToUTC/format/GetDateFields/getenv/
-  GetJulianDayFromEraYearMonthDay/GetJulianDayFromEraYearWeekDay/
-  microseconds/milliseconds/monotonic/scan/seconds——clock.tcl 脚本层
-  （T-stdlib91-C）的直接依赖，rtcl clock.rs 已有对应内部实现，
-  需按名挂 `::tcl::clock::` 前缀。
+- [x] **`::tcl::zipfs` 名字空间（16 面）** [FIXED 2026-12-04，随拆分
+  族批次]：canonical/exists/info/list/lmkimg/lmkzip/mkimg/mkkey/mkzip/
+  mount/mountdata/root/unmount/tcl_library_init/Find/find 全部在册；
+  Find 别名与 tcl_library_init（::tcl_library 同源）落地为**拆分层
+  专属**（oracle 钉形：顶层 `zipfs Find`/`zipfs tcl_library_init` =
+  unknown-or-ambiguous，列表不含二者——split_invocation 判别分表）。
+  mkimg 族能力面挂账见拆分族条目残差③。
+- [ ] **`zipfs find` 真实文件系统行走**：oracle `zipfs find /tmp` 列
+  49206 项（走真实 FS 目录树）；rtcl 仅扫 ZipFS 挂载（0 项）——
+  find 的 FS 行走引擎 + -pattern/-chroot 语义待移植（tclZipfs.c
+  ZipFSFindCmd 考古）。
+- [x] **`::tcl::clock` 名字空间（boot C 面 14）** [FIXED 2026-12-04，
+  随拆分族批次]：14 名全在册；add/catch/clicks/format/getenv/
+  microseconds/milliseconds/monotonic/scan/seconds 经转发器落
+  cmd_clock 真实现。残差：5 个 C-helper（ConvertLocalToUTC/
+  GetDateFields/GetJulianDayFromEraYearMonthDay/
+  GetJulianDayFromEraYearWeekDay + catch 签名）调 virtual tcl9.1
+  C 面——签名需 clock.tcl 调用点考古后单独挂名（挂账见拆分族条目
+  残差②）。
 - [ ] **顶层 proc 形态差 2 项**：①`unknown`——oracle 为 init.tcl 定
   义的脚本 proc（`info procs` 含），rtcl 为内建 stub（eval.rs 内联
   unknown 链）——`info procs` 面不一致；②`throw`——rtcl 为

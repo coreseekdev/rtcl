@@ -834,6 +834,14 @@ fn read_zip_bytes(interp: &mut Interp, path: &str) -> Result<Vec<u8>> {
 /// 工具链形，探针钉的是命令存在性与无参面）。
 pub fn cmd_tcl_build_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let _ = interp;
+    if args.len() >= 2 {
+        // `<flag>` = 构建期旗标查询（no-deprecate/no-threaded/no-*，
+        // oracle 标准构建 12/12 = 0——binary.test 的 `expr {![::tcl::
+        // build-info no-deprecate]}` 面）。rtcl 构建无 no-* 选项，同 0。
+        return Ok(Value::from_int(0));
+    }
+    // 无参指纹 = 构建机器绑定（gcc 版本等——非可移植 parity 面），
+    // rtcl 自持。
     Ok(Value::from_str("9.1.0+unknown.rust.static"))
 }
 

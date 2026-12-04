@@ -368,6 +368,15 @@
   tcltest 2.6.0 装载 + 官方 library 树直用（RTCL_TCL_LIBRARY 指向
   9.1 library）。runner：tools/acceptance.sh（逐文件 burndown →
   judge/acceptance/burndown.txt）。
+- [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
+  passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
+  （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info
+  no-deprecate` 等旗标面应返回布尔（rtcl 返回版本串 → `expr {![…]}`
+  炸——binary.test 等）；②`testConstraint` 经 `namespace import
+  -force ::tcltest::*` 后仍 invalid（导入面缺口——error.test 等）；
+  ③套件中段中止（basic 的 DeleteInterpProc、scan 4.60 后——中止点
+  待逐一）；④interp 机器面。**failed 894** = 行为缺口主表
+  （burndown.txt 逐文件）。
 - [~] **objv 战役余量（2026-12-05 首批落地）**：顶层 wrong-args 三
   分歧修复（chan seek 通道查证先于 offset 整数解析、info frame 上限
   先于整数解析、file atime/mtime 上限 name+time）——ua2 电池对齐。

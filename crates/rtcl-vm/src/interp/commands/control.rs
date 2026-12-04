@@ -942,8 +942,10 @@ pub fn cmd_exit(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 4 {
+        // usage 前缀 = 调用名（args[0]）——顶层 "catch" 同值；::tcl::
+        // clock::catch 拆分/委托面报自己的调用拼写（oracle 同形）。
         return Err(Error::wrong_args_with_usage(
-            "catch",
+            args[0].as_str(),
             2,
             args.len(),
             "script ?resultVarName? ?optionVarName?",

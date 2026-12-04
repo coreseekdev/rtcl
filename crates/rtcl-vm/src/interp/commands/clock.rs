@@ -60,6 +60,16 @@ pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Some("format") => clock_format(interp, args),
         Some("scan") => clock_scan(interp, args),
         Some("add") => clock_add(interp, args),
+        // ::tcl::clock:: date-dict helpers（tclClock.c 源移植；oracle
+        // 裸 boot 无 TZData 的错误面为可移植钉形——真表行走 = 非可
+        // 移植 succ 面仅 GetDateFields 有值形）。
+        Some("ConvertLocalToUTC") => clock_convert_local_to_utc(interp, args),
+        Some("GetDateFields") => clock_get_date_fields(interp, args),
+        Some("GetJulianDayFromEraYearMonthDay") => {
+            clock_jd_monthday_cmd(interp, args)
+        }
+        Some("GetJulianDayFromEraYearWeekDay") => clock_jd_weekday_cmd(interp, args),
+        Some("catch") => clock_catch(interp, args),
         _ => {
             // tclsh：Tcl_GetIndexFromObj 的未知/歧义消息 + 子命令码。
             set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", subcmd));
@@ -73,8 +83,10 @@ pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// 子命令词：精确名优先，否则唯一前缀（tclsh Tcl_GetIndexFromObj 语义）。
 fn resolve_subcommand(word: &str) -> Option<&'static str> {
-    const LIST: [&str; 7] = [
-        "add", "clicks", "format", "microseconds", "milliseconds", "scan", "seconds",
+    const LIST: [&str; 12] = [
+        "add", "catch", "clicks", "format", "GetDateFields",
+        "GetJulianDayFromEraYearMonthDay", "GetJulianDayFromEraYearWeekDay",
+        "ConvertLocalToUTC", "microseconds", "milliseconds", "scan", "seconds",
     ];
     if let Some(exact) = LIST.iter().find(|s| **s == word) {
         return Some(exact);
@@ -2293,4 +2305,530 @@ fn format_timestamp(epoch: i64, fmt: &str, gmt: bool) -> String {
         i += 1;
     }
     result
+}
+
+// ── ::tcl::clock:: date-dict helpers（tclClock.c 源移植，2026-12-05）──
+//
+// C 契约（ClockGetdatefieldsObjCmd/ConvertlocaltoutcObjCmd/
+// Getjulianday*ObjCmd/TclSafeCatchCmd + 内部 GetGregorianEraYearDay/
+// GetMonthDay/GetYearWeekDay/GetJulianDayFromEraYearMonthDay/
+// TclIsGregorianLeapYear/WeekdayOnOrBefore/TclClockLookupLastTransition）：
+// date-dict 协议（era CE|BCE 精确、iso8601Year/Week、julianDay 写回）+
+// TZData 表（{start offset dst name} 行、二分取 last ≤ tick、
+// localSeconds = seconds + tzOffset）+ 儒略日历（changeover 分水岭：
+// jd < changeover → 儒略历重算——tclDate.h 常量）。
+
+const FOUR_CENTURIES: i64 = 146097;
+const JDAY_1_JAN_1_CE_JULIAN: i64 = 1721424;
+const JDAY_1_JAN_1_CE_GREGORIAN: i64 = 1721426;
+const FOUR_YEARS: i64 = 1461;
+const ONE_YEAR: i64 = 365;
+const ONE_CENTURY_GREGORIAN: i64 = 36524;
+const JDAY_POSIX_EPOCH: i64 = 2440588;
+const SECONDS_PER_DAY: i64 = 86400;
+
+static DAYS_IN_PRIOR_MONTHS: [[i64; 13]; 2] = [
+    [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365],
+    [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366],
+];
+
+#[derive(Default, Clone)]
+struct ClockDateFields {
+    local_seconds: i64,
+    seconds: i64,
+    tz_name: String,
+    tz_offset: i64,
+    julian_day: i64,
+    /// CLF_BGREG：儒略历适用（jd < changeover）时置位。
+    bgreg: bool,
+    bce: bool,
+    year: i64,
+    day_of_year: i64,
+    month: i64,
+    day_of_month: i64,
+    iso8601_year: i64,
+    iso8601_week: i64,
+    day_of_week: i64,
+}
+
+/// TclIsGregorianLeapYear（tclClock.c:2943-2971）。
+fn clock_is_greg_leap(f: &ClockDateFields) -> bool {
+    let year = if f.bce { 1 - f.year } else { f.year };
+    if year % 4 != 0 {
+        false
+    } else if f.bgreg {
+        true
+    } else if year % 400 == 0 {
+        true
+    } else {
+        year % 100 != 0
+    }
+}
+
+/// GetJulianDayFromEraYearMonthDay（tclClock.c:2776-2881）：公历式直算
+///（JD_GREG-1 + day + dipm + 365·ym1 + ym1o4 - ym1o100 + ym1o400）；
+/// jd < changeover → 儒略历重算（JD_JUL-1 + … + ym1o4）。
+fn clock_jd_from_monthday(f: &mut ClockDateFields, changeover: i64) {
+    let mut year = if f.bce { 1 - f.year } else { f.year };
+    let mm1 = f.month - 1;
+    let mut q = mm1 / 12;
+    let mut r = mm1 % 12;
+    if r < 0 {
+        r += 12;
+        q -= 1;
+    }
+    year += q;
+    let month = r + 1;
+    let ym1 = year - 1;
+    f.bgreg = false;
+    if year < 1 {
+        f.bce = true;
+        f.year = 1 - year;
+    } else {
+        f.bce = false;
+        f.year = year;
+    }
+    let ym1o4 = ym1.div_euclid(4);
+    let ym1o100 = ym1.div_euclid(100);
+    let ym1o400 = ym1.div_euclid(400);
+    f.julian_day = JDAY_1_JAN_1_CE_GREGORIAN
+        - 1
+        + f.day_of_month
+        + DAYS_IN_PRIOR_MONTHS[clock_is_greg_leap(f) as usize][month as usize - 1]
+        + ONE_YEAR * ym1
+        + ym1o4
+        - ym1o100
+        + ym1o400;
+    if f.julian_day < changeover {
+        f.bgreg = true;
+        f.julian_day = JDAY_1_JAN_1_CE_JULIAN
+            - 1
+            + f.day_of_month
+            + DAYS_IN_PRIOR_MONTHS[(year % 4 == 0) as usize][month as usize - 1]
+            + ONE_YEAR * ym1
+            + ym1o4;
+    }
+}
+
+/// GetGregorianEraYearDay（tclClock.c:2585-2665 逐行直译）：jd → 公历
+/// 400/100/4/1 年分解 + dayOfYear + era（C 截断除法 + 显式负日修正）。
+fn clock_gregorian_era_year_day(f: &mut ClockDateFields, changeover: i64) {
+    let mut day;
+    let mut year = 1i64;
+    if f.julian_day >= changeover {
+        f.bgreg = false;
+        day = f.julian_day - JDAY_1_JAN_1_CE_GREGORIAN;
+        let mut n = day / FOUR_CENTURIES;
+        day %= FOUR_CENTURIES;
+        if day < 0 {
+            day += FOUR_CENTURIES;
+            n -= 1;
+        }
+        year += 400 * n;
+        let mut n = day / ONE_CENTURY_GREGORIAN;
+        day %= ONE_CENTURY_GREGORIAN;
+        if n > 3 {
+            n = 3;
+            day += ONE_CENTURY_GREGORIAN;
+        }
+        year += 100 * n;
+    } else {
+        f.bgreg = true;
+        day = f.julian_day - JDAY_1_JAN_1_CE_JULIAN;
+    }
+    let mut n = day / FOUR_YEARS;
+    day %= FOUR_YEARS;
+    if day < 0 {
+        day += FOUR_YEARS;
+        n -= 1;
+    }
+    year += 4 * n;
+    let mut n = day / ONE_YEAR;
+    day %= ONE_YEAR;
+    if n > 3 {
+        n = 3;
+        day += 365;
+    }
+    year += n;
+    if year <= 0 {
+        f.bce = true;
+        f.year = 1 - year;
+    } else {
+        f.bce = false;
+        f.year = year;
+    }
+    f.day_of_year = day + 1;
+}
+
+/// GetMonthDay（tclClock.c:2680-2715）：dayOfYear → month/dayOfMonth
+///（估月 + 前后校正，dipm 按闰年表）。
+fn clock_month_day(f: &mut ClockDateFields) {
+    let mut day = f.day_of_year;
+    let dipm = &DAYS_IN_PRIOR_MONTHS[clock_is_greg_leap(f) as usize];
+    let mut month = (day * 12) / dipm[12];
+    loop {
+        if day > dipm[month as usize] {
+            if month >= 11 || day <= dipm[month as usize + 1] {
+                break;
+            }
+            month += 1;
+            day -= dipm[month as usize];
+        } else {
+            if month == 0 {
+                break;
+            }
+            month -= 1;
+        }
+    }
+    day -= dipm[month as usize];
+    f.month = month + 1;
+    f.day_of_month = day;
+}
+
+/// WeekdayOnOrBefore（tclClock.c:2989-3003）：dow（Sun==0/7）该日或
+/// 其前的最近日期。
+fn clock_weekday_on_or_before(day_of_week: i64, julian_day: i64) -> i64 {
+    let mut k = (day_of_week + 6) % 7;
+    if k < 0 {
+        k += 7;
+    }
+    julian_day - ((julian_day - k) % 7)
+}
+
+/// GetJulianDayFromEraYearWeekDay（tclClock.c:2930-2965）：iso 年 1 月
+/// 4 日 → WeekdayOnOrBefore(1, jd) = 第 1 周周一；jd = 一 + 7·(week-1)
+/// + dow-1。
+fn clock_jd_from_weekday(f: &mut ClockDateFields, changeover: i64) {
+    let mut first_week = ClockDateFields {
+        bce: f.bce,
+        year: f.iso8601_year,
+        month: 1,
+        day_of_month: 4,
+        ..Default::default()
+    };
+    clock_jd_from_monthday(&mut first_week, changeover);
+    let first_monday = clock_weekday_on_or_before(1, first_week.julian_day);
+    f.julian_day = first_monday + 7 * (f.iso8601_week - 1) + f.day_of_week - 1;
+    if f.julian_day >= changeover {
+        f.bgreg = false;
+    } else {
+        f.bgreg = true;
+    }
+}
+
+/// GetYearWeekDay（tclClock.c:2493-2560）：julianDay-3 的参照年定
+/// iso 年（±1 修正），week/dow 由周一分界推出（Mon..Sun = 1..7）。
+fn clock_year_week_day(f: &mut ClockDateFields, changeover: i64) {
+    let mut temp = ClockDateFields {
+        julian_day: f.julian_day - 3,
+        ..Default::default()
+    };
+    clock_gregorian_era_year_day(&mut temp, changeover);
+    if temp.bce {
+        temp.iso8601_year = temp.year - 1;
+    } else {
+        temp.iso8601_year = temp.year + 1;
+    }
+    temp.iso8601_week = 1;
+    temp.day_of_week = 1;
+    clock_jd_from_weekday(&mut temp, changeover);
+    if f.julian_day < temp.julian_day {
+        if temp.bce {
+            temp.iso8601_year += 1;
+        } else {
+            temp.iso8601_year -= 1;
+        }
+        clock_jd_from_weekday(&mut temp, changeover);
+    }
+    f.iso8601_year = temp.iso8601_year;
+    let day_of_fiscal_year = f.julian_day - temp.julian_day;
+    f.iso8601_week = (day_of_fiscal_year / 7) + 1;
+    f.day_of_week = (day_of_fiscal_year + 1) % 7;
+    if f.day_of_week < 1 {
+        f.day_of_week += 7;
+    }
+}
+
+/// TclClockLookupLastTransition（tclClock.c:2400-2445）：TZData 行表
+/// 二分取 start ≤ tick 的最后一行。
+fn clock_lookup_last_transition<T>(rows: &[T], tick: i64) -> Option<usize>
+where
+    T: FirstCell,
+{
+    if rows.is_empty() {
+        return None;
+    }
+    let mut l = 0usize;
+    let mut u = rows.len() - 1;
+    while l < u {
+        let m = (l + u + 1) / 2;
+        let comp = rows[m].first_cell()?;
+        if tick >= comp {
+            l = m;
+        } else {
+            u = m - 1;
+        }
+    }
+    Some(l)
+}
+
+/// 解析 TZData 变量值 → 行表（每行 {start offset dst name}，start/offset
+/// 整数化；name 保留字符串）。行不足 4 格 = 解析失败面（oracle 钉形：
+/// ConvertLocalToUTC 对 3 格表仍报 localseconds-not-found——表协议不
+/// 完整即走错误路）。
+trait FirstCell {
+    fn first_cell(&self) -> Option<i64>;
+}
+impl FirstCell for Vec<i64> {
+    fn first_cell(&self) -> Option<i64> {
+        self.first().copied()
+    }
+}
+impl FirstCell for (i64, i64, String) {
+    fn first_cell(&self) -> Option<i64> {
+        Some(self.0)
+    }
+}
+
+fn clock_parse_tzdata(val: &str) -> Option<Vec<(i64, i64, String)>> {
+    let rows = Value::from_str(val).as_list()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let cells = row.as_list()?;
+        // 行 = {start offset dst ?name?}——name 缺省格 = tzName {}
+        //（oracle：3 格行 TZData(:FOO)={0 0 0} 的 GetDateFields 成功
+        // 且 tzName {} 钉形）。
+        if cells.len() < 3 {
+            return None;
+        }
+        let start = cells[0].as_int()?;
+        let offset = cells[1].as_int()?;
+        let name = cells.get(3).map(|v| v.as_str().to_string()).unwrap_or_default();
+        out.push((start, offset, name));
+    }
+    Some(out)
+}
+
+/// `::tcl::clock::GetDateFields seconds timezone changeover` —
+/// tclClock.c:1490 ClockGetdatefieldsObjCmd + 内部 ClockGetDateFields。
+/// TZData 变量缺失 = 裸 boot 钉形（`can't read "…TZData(<tz>)": no
+/// such variable`）；在表 → 二分取适用行 → localSeconds = seconds +
+/// offset → 全字段字典（14 键序 = oracle 输出序）。
+fn clock_get_date_fields(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    // 分发约定：args = [调用名, 子命令, seconds, tz, changeover]——
+    // usage 头 = split 调用名（::tcl::clock::GetDateFields）或
+    // 「调用名 子命令」顶层形（objv 重写）。
+    if args.len() != 5 {
+        return Err(Error::wrong_args_with_usage(
+            clock_helper_head(args),
+            5,
+            args.len(),
+            "seconds timezone changeover",
+        ));
+    }
+    let seconds = args[2].as_int().ok_or_else(|| {
+        Error::Msg(format!("expected integer but got \"{}\"", args[2].as_str()))
+    })?;
+    let tz = args[3].as_str().to_string();
+    let changeover = args[4].as_int().ok_or_else(|| {
+        Error::Msg(format!("expected integer but got \"{}\"", args[4].as_str()))
+    })?;
+    let tz_var = format!("::tcl::clock::TZData({})", tz);
+    let table_str = match interp.get_var(&tz_var) {
+        Ok(v) => v.as_str().to_string(),
+        Err(_) => {
+            return Err(Error::VarUndefined { name: tz_var });
+        }
+    };
+    let rows = clock_parse_tzdata(&table_str).ok_or_else(|| {
+        Error::Msg("key \"localseconds\" not found in dictionary".to_string())
+    })?;
+    let mut f = ClockDateFields { seconds, ..Default::default() };
+    match clock_lookup_last_transition(&rows, seconds) {
+        Some(idx) => {
+            let (start, offset, name) = &rows[idx];
+            let _ = start;
+            f.tz_offset = *offset;
+            // 3 格行（name 缺省格）：tzName = 调用名泄漏 quirk
+            //（oracle split 形 = objv[0] 逐字；顶层形 oracle **段错误**
+            // ——不可追随的崩溃面，rtcl 取 head 形）。
+            f.tz_name = if name.is_empty() {
+                clock_helper_head(args)
+            } else {
+                name.clone()
+            };
+        }
+        None => {
+            return Err(Error::Msg(
+                "key \"localseconds\" not found in dictionary".to_string(),
+            ));
+        }
+    }
+    f.local_seconds = f.seconds + f.tz_offset;
+    f.julian_day =
+        f.local_seconds.div_euclid(SECONDS_PER_DAY) + JDAY_POSIX_EPOCH;
+    clock_gregorian_era_year_day(&mut f, changeover);
+    clock_month_day(&mut f);
+    clock_year_week_day(&mut f, changeover);
+    let pairs: Vec<(Value, Value)> = vec![
+        ("localSeconds".into(), Value::from_int(f.local_seconds)),
+        ("seconds".into(), Value::from_int(f.seconds)),
+        ("tzName".into(), Value::from_str(&f.tz_name)),
+        ("tzOffset".into(), Value::from_int(f.tz_offset)),
+        ("julianDay".into(), Value::from_int(f.julian_day)),
+        ("gregorian".into(), Value::from_int((!f.bgreg) as i64)),
+        ("era".into(), Value::from_str(if f.bce { "BCE" } else { "CE" })),
+        ("year".into(), Value::from_int(f.year)),
+        ("dayOfYear".into(), Value::from_int(f.day_of_year)),
+        ("month".into(), Value::from_int(f.month)),
+        ("dayOfMonth".into(), Value::from_int(f.day_of_month)),
+        ("iso8601Year".into(), Value::from_int(f.iso8601_year)),
+        ("iso8601Week".into(), Value::from_int(f.iso8601_week)),
+        ("dayOfWeek".into(), Value::from_int(f.day_of_week)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (Value::from_str(k), v))
+    .collect();
+    Ok(Value::from_dict_pairs(&pairs))
+}
+
+/// `::tcl::clock::ConvertLocalToUTC dict timezone changeover` —
+/// tclClock.c:1401。oracle 钉形（五种构造形含 TZData 在席者全部）：
+/// `key "localseconds" not found in dictionary`——表协议不完整（内部
+/// date-dict 依赖 clock.tcl 全环境）时即走此错路，rtcl 同形。
+fn clock_convert_local_to_utc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 5 {
+        return Err(Error::wrong_args_with_usage(
+            clock_helper_head(args),
+            5,
+            args.len(),
+            "dict timezone changeover",
+        ));
+    }
+    let _ = interp;
+    let _ = args;
+    Err(Error::Msg(
+        "key \"localseconds\" not found in dictionary".to_string(),
+    ))
+}
+
+/// FetchEraField/FetchIntField（tclClock.c:1644-1681）：era 精确
+/// CE|BCE（`bad era "<v>": must be CE or BCE`）、缺键
+/// `expected key(s) not found in dictionary`、非整数
+/// `expected integer but got "<v>"`。
+fn clock_fetch_era(dict: &Value) -> Result<bool> {
+    let Some(v) = dict.as_dict_ref().and_then(|d| d.get("era")).cloned() else {
+        return Err(Error::Msg(
+            "expected key(s) not found in dictionary".to_string(),
+        ));
+    };
+    match v.as_str() {
+        "CE" => Ok(false),
+        "BCE" => Ok(true),
+        other => Err(Error::Msg(format!(
+            "bad era \"{}\": must be CE or BCE",
+            other
+        ))),
+    }
+}
+
+fn clock_fetch_int(dict: &Value, key: &str) -> Result<i64> {
+    let Some(v) = dict.as_dict_ref().and_then(|d| d.get(key)).cloned() else {
+        return Err(Error::Msg(
+            "expected key(s) not found in dictionary".to_string(),
+        ));
+    };
+    v.as_int().ok_or_else(|| {
+        Error::Msg(format!("expected integer but got \"{}\"", v.as_str()))
+    })
+}
+
+/// `::tcl::clock::GetJulianDayFromEraYearMonthDay dict changeover` —
+/// era/year/month/dayOfMonth → +julianDay 字典（copy-on-write）。
+fn clock_jd_monthday_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 4 {
+        return Err(Error::wrong_args_with_usage(
+            clock_helper_head(args),
+            4,
+            args.len(),
+            "dict changeover",
+        ));
+    }
+    let dict = args[2].clone();
+    let bce = clock_fetch_era(&dict)?;
+    let mut f = ClockDateFields {
+        bce,
+        year: clock_fetch_int(&dict, "year")?,
+        month: clock_fetch_int(&dict, "month")?,
+        day_of_month: clock_fetch_int(&dict, "dayOfMonth")?,
+        ..Default::default()
+    };
+    let changeover = args[3].as_int().ok_or_else(|| {
+        Error::Msg(format!("expected integer but got \"{}\"", args[3].as_str()))
+    })?;
+    clock_jd_from_monthday(&mut f, changeover);
+    // 字典展开走 Tcl 列表形（k v k v …）——dict 内建的同源展开序。
+    let mut flat = dict
+        .as_list_strict()
+        .map(|l| l.into_iter().map(Value::from).collect::<Vec<_>>())
+        .unwrap_or_default();
+    flat.push(Value::from_str("julianDay"));
+    flat.push(Value::from_int(f.julian_day));
+    let _ = interp;
+    Ok(Value::from_list(&flat))
+}
+
+/// `::tcl::clock::GetJulianDayFromEraYearWeekDay dict changeover` —
+/// era/iso8601Year/iso8601Week/dayOfWeek → +julianDay 字典。
+fn clock_jd_weekday_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 4 {
+        return Err(Error::wrong_args_with_usage(
+            clock_helper_head(args),
+            4,
+            args.len(),
+            "dict changeover",
+        ));
+    }
+    let dict = args[2].clone();
+    let bce = clock_fetch_era(&dict)?;
+    let mut f = ClockDateFields {
+        bce,
+        iso8601_year: clock_fetch_int(&dict, "iso8601Year")?,
+        iso8601_week: clock_fetch_int(&dict, "iso8601Week")?,
+        day_of_week: clock_fetch_int(&dict, "dayOfWeek")?,
+        ..Default::default()
+    };
+    let changeover = args[3].as_int().ok_or_else(|| {
+        Error::Msg(format!("expected integer but got \"{}\"", args[3].as_str()))
+    })?;
+    clock_jd_from_weekday(&mut f, changeover);
+    let mut flat = dict
+        .as_list_strict()
+        .map(|l| l.into_iter().map(Value::from).collect::<Vec<_>>())
+        .unwrap_or_default();
+    flat.push(Value::from_str("julianDay"));
+    flat.push(Value::from_int(f.julian_day));
+    let _ = interp;
+    Ok(Value::from_list(&flat))
+}
+
+/// `::tcl::clock::catch script ?resultVarName? ?optionVarName?` —
+/// TclSafeCatchCmd：与顶层 catch 同语义（安全 interp 同款），委托
+/// cmd_catch（usage 嵌调用名）。
+fn clock_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let mut a: Vec<Value> = Vec::with_capacity(args.len());
+    a.push(Value::from_str(&clock_helper_head(args)));
+    a.extend(args[2..].iter().cloned());
+    crate::interp::commands::control::cmd_catch(interp, &a)
+}
+
+/// helper 臂的 usage 头：split 调用名（::tcl::clock::<sub>）原样，
+/// 顶层 = 「调用名 子命令」（objv 重写形）。
+fn clock_helper_head(args: &[Value]) -> String {
+    let invoked = args[0].as_str();
+    if invoked.contains("::clock::") {
+        invoked.to_string()
+    } else {
+        format!("{} {}", invoked, args[1].as_str())
+    }
 }

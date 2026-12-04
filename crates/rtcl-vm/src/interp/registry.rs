@@ -1,6 +1,7 @@
 //! Command registry — single-source command table, built-in registration, and
 //! CmdId dispatch.
 
+use super::eval;
 use super::Interp;
 use crate::command::{CommandFunc, CommandCategory, CommandMeta};
 use crate::error::{Error, ErrorCode, Result};
@@ -304,6 +305,14 @@ static CMD_TABLE_ENSEMBLE: &[CmdEntry] = &[
     CmdEntry { name: "::tcl::unsupported::icu::convertfrom", func: misc::cmd_icu_convert, cat: Standard, cmd_id: None, usage: "data ?encoding?", help: "Convert from encoding (encoding cmd)" },
     CmdEntry { name: "::tcl::unsupported::icu::converters", func: misc::cmd_icu_converters, cat: Standard, cmd_id: None, usage: "", help: "List available converters" },
     CmdEntry { name: "::tcl::unsupported::icu::aliases", func: misc::cmd_icu_converters, cat: Standard, cmd_id: None, usage: "convertername", help: "List converter aliases" },
+    // ::tcl::unsupported::representation / disassemble / getbytecode —
+    // 可见性重构（2026-12-04）：eval.rs unknown 漏斗的虚拟命令转注册
+    // 实体——`info commands` 可列（oracle 同形；漏斗分支保留为遮蔽态
+    // 回退）。注意 disassemble 与顶层 disassemble 不同：此处为 9.1
+    // unsupported 语义（rtcl 自有指令集文本，probes-known 定调）。
+    CmdEntry { name: "::tcl::unsupported::representation", func: eval::cmd_unsupported_representation, cat: Standard, cmd_id: None, usage: "value", help: "Internal representation debug view" },
+    CmdEntry { name: "::tcl::unsupported::disassemble", func: eval::cmd_unsupported_bytecode, cat: Standard, cmd_id: None, usage: "procName", help: "Show bytecode listing (rtcl instruction set)" },
+    CmdEntry { name: "::tcl::unsupported::getbytecode", func: eval::cmd_unsupported_bytecode, cat: Standard, cmd_id: None, usage: "procName", help: "Show bytecode listing (rtcl instruction set)" },
 ];
 
 /// `::tcl::mathfunc::*` — 9.1.0 BuiltinFuncTable 的全命令化（TIP 745/

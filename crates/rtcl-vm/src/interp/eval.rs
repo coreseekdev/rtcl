@@ -1531,32 +1531,11 @@ impl Interp {
                     .or_else(|| cmd_name.strip_prefix("tcl::unsupported::"))
                     == Some("representation")
                 {
-                    if args.len() != 2 {
-                        return Err(Error::wrong_args(
-                            "::tcl::unsupported::representation value",
-                            1,
-                            args.len().saturating_sub(1),
-                        ));
-                    }
-                    let v = &args[1];
-                    let ptr = v as *const _ as usize;
-                    let tn = v.type_name();
-                    let text = if tn == "list" || tn == "dict" {
-                        format!(
-                            "value is a {tn} with a refcount of 2, object pointer at 0x{ptr:x}, internal representation: {tn}, no string representation"
-                        )
-                    } else {
-                        let sv = v.as_str();
-                        // tclsh Tcl_AppendLimitedToObj(limit=16, "...")：
-                        // >16 字节截为前 13 字符 + "..."（UtfPrev 对齐，
-                        // ASCII = 13+3=16）。
-                        let head: String = sv.chars().take(13).collect();
-                        let dots = if sv.chars().count() > 16 { "..." } else { "" };
-                        format!(
-                            "value is a pure string with a refcount of 2, object pointer at 0x{ptr:x}, string representation \"{head}{dots}\""
-                        )
-                    };
-                    return Ok(Value::from_str(&text));
+                    // 可见性重构（2026-12-04）：同名注册实体（registry
+                    // 表）为主分派面——info commands 可列（oracle 同形）；
+                    // 此漏斗分支保留为相对名/遮蔽态回退（注册实体先于
+                    // unknown 漏斗命中，常态不达）。
+                    return cmd_unsupported_representation(self, args);
                 }
                 // ::tcl::unsupported::disassemble / getbytecode — Tcl 8.6's
                 // compiler introspection (compile-18.x).  The type/argument/
@@ -2077,7 +2056,49 @@ impl Interp {
 /// probes/cmp_unsupported.tcl); the success paths print rtcl's own
 /// listing because tclsh's embeds raw pointers, so the corpus never pins
 /// them.
-fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+/// `::tcl::unsupported::representation value` — 内部表示调试视图
+///（expr-52.1 string-matches "*no string representation*" 对未生成
+/// 字符串形的值，如列表）。由 registry 注册实体与 unknown 漏斗共用。
+pub(crate) fn cmd_unsupported_representation(
+    _interp: &mut Interp,
+    args: &[Value],
+) -> Result<Value> {
+    if args.len() != 2 {
+        // wrong_args_with_usage（usage 渲染形 = "… value"——wrong_args
+        // 的 None-usage 形会渲染成 "value 1 args"，探针首钉即偏）。
+        return Err(Error::wrong_args_with_usage(
+            "::tcl::unsupported::representation",
+            1,
+            args.len().saturating_sub(1),
+            "value",
+        ));
+    }
+    let v = &args[1];
+    let ptr = v as *const _ as usize;
+    let tn = v.type_name();
+    let text = if tn == "list" || tn == "dict" {
+        format!(
+            "value is a {tn} with a refcount of 2, object pointer at 0x{ptr:x}, internal representation: {tn}, no string representation"
+        )
+    } else {
+        let sv = v.as_str();
+        // tclsh Tcl_AppendLimitedToObj(limit=16, "...")：>16 字节截为
+        // 前 13 字符 + "..."（UtfPrev 对齐，ASCII = 13+3=16）。
+        let head: String = sv.chars().take(13).collect();
+        let dots = if sv.chars().count() > 16 { "..." } else { "" };
+        format!(
+            "value is a pure string with a refcount of 2, object pointer at 0x{ptr:x}, string representation \"{head}{dots}\""
+        )
+    };
+    Ok(Value::from_str(&text))
+}
+
+/// registry 注册实体入口（漏斗同体——args[0] = 调用名）。
+pub(crate) fn cmd_unsupported_bytecode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    unsupported_bytecode_cmd(interp, args)
+}
+
+pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let invoked = args[0].as_str();
     let wrong = |usage: &str| {
         Error::Msg(format!("wrong # args: should be \"{} {}\"", invoked, usage))

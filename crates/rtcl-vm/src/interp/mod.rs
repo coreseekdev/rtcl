@@ -17,7 +17,7 @@ pub use rtcl_unicode as unicode;
 mod registry;
 pub(crate) mod stdlib_data;
 mod vars;
-mod eval;
+pub(crate) mod eval;
 mod call;
 mod vm_bridge;
 mod vm_exec;

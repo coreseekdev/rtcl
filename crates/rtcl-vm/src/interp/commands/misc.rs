@@ -4721,3 +4721,210 @@ pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 #[cfg(test)]
 #[path = "misc_tests.rs"]
 mod tests;
+
+// ── ::tcl::unsupported::grapheme ────────────────────────────────────────
+
+/// `::tcl::unsupported::grapheme sub ?args?` — tclGrapheme.c 八子命令源
+/// 移植（2026-12-04）：utf8proc 分割引擎（rtcl-unicode::grapheme）+
+/// GetIndexFromObj 形子命令表（oracle：unknown-or-ambiguous 八名精确
+/// 列表）。索引语义：index/offset/range 的 end 锚 grLen-1、next/prev
+/// 的锚 uniLen（TclGetIntForIndexM 各自的 max）。
+///
+/// - index：`string grIndex`——越界 → 空结果
+/// - length：`string`
+/// - next：`string indexVar`——读索引（<0 → 0），结果 = 该字符位簇
+///   （越位 → 空），var = 位 + 簇宽（迭代协议）
+/// - prev：`string indexVar`——var 缺省 = 字符长；结果 = 其前簇，
+///   var = 簇起点（GraphemePrev 的安全回扫+前向重扫）
+/// - offset：`string grIndex`——→ 字符偏移；越界 → -1
+/// - range：`string grFirst grLast`——grLast 截到 grLen-1；grFirst 越
+///   界或 grLast < grFirst → 空
+/// - reverse：`string`——簇序反转
+/// - split：`string` → 簇列表
+pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    const SUBS: &[&str] = &[
+        "index", "length", "next", "offset", "prev", "range", "reverse", "split",
+    ];
+    if args.len() < 2 {
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{} subcommand ?arg ...?\"",
+            args[0].as_str()
+        )));
+    }
+    let sub_word = args[1].as_str();
+    let sub = if SUBS.contains(&sub_word) {
+        sub_word
+    } else {
+        let matches: Vec<&str> =
+            SUBS.iter().copied().filter(|s| s.starts_with(sub_word)).collect();
+        match matches.as_slice() {
+            [one] => *one,
+            _ => {
+                super::list::set_error_code(
+                    interp,
+                    &format!(
+                        "TCL LOOKUP INDEX subcommand {}",
+                        crate::value::tcl_quote(sub_word)
+                    ),
+                );
+                return Err(Error::Msg(format!(
+                    "unknown or ambiguous subcommand \"{}\": must be {}",
+                    sub_word,
+                    SUBS.join(", ").replacen(", split", ", or split", 1)
+                )));
+            }
+        }
+    };
+    let need = |n: usize| -> std::result::Result<(), Error> {
+        if args.len() != n + 2 {
+            Err(Error::wrong_args_with_usage(
+                format!("{} {}", args[0].as_str(), sub),
+                n + 2,
+                args.len(),
+                match sub {
+                    "index" | "offset" => "string grIndex",
+                    "range" => "string grFirst grLast",
+                    "next" | "prev" => "string indexVar",
+                    _ => "string",
+                },
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match sub {
+        "length" => {
+            need(1)?;
+            let s = args[2].as_str();
+            let chars: Vec<char> = s.chars().collect();
+            let starts = rtcl_unicode::grapheme::cluster_starts(&chars);
+            Ok(Value::from_int(starts.len() as i64))
+        }
+        "index" | "offset" => {
+            need(2)?;
+            let s = args[2].as_str();
+            let chars: Vec<char> = s.chars().collect();
+            let starts = rtcl_unicode::grapheme::cluster_starts(&chars);
+            let gr_len = starts.len();
+            let gr_index = super::list::parse_tcl_index(args[3].as_str(), gr_len)
+                .ok_or_else(|| Error::Msg(format!("bad index \"{}\"", args[3].as_str())))?;
+            if gr_index < 0 || gr_index >= gr_len as i64 {
+                if sub == "offset" {
+                    return Ok(Value::from_int(-1));
+                }
+                return Ok(Value::empty());
+            }
+            let gi = gr_index as usize;
+            let start = starts[gi];
+            let end = start
+                + rtcl_unicode::grapheme::cluster_len_at(&chars, start);
+            if sub == "offset" {
+                return Ok(Value::from_int(start as i64));
+            }
+            Ok(Value::from_str(&chars[start..end].iter().collect::<String>()))
+        }
+        "next" | "prev" => {
+            need(2)?;
+            let s = args[2].as_str();
+            let chars: Vec<char> = s.chars().collect();
+            let uni_len = chars.len() as i64;
+            let var = args[3].as_str().to_string();
+            if sub == "next" {
+                let mut str_index = match interp.get_var(&var) {
+                    // next 的 end 锚 = uniLen（TclGetIntForIndexM max）——
+                    // parse_tcl_index 的 end = len-1，传 len+1 抵消。
+                    Ok(v) => {
+                        super::list::parse_tcl_index(v.as_str(), chars.len() + 1)
+                            .ok_or_else(|| {
+                                Error::Msg(format!("bad index \"{}\"", v.as_str()))
+                            })?
+                    }
+                    Err(_) => 0,
+                };
+                if str_index < 0 {
+                    str_index = 0;
+                }
+                let mut width = 0i64;
+                let mut out = Value::empty();
+                if (str_index as usize) < chars.len() {
+                    let si = str_index as usize;
+                    width = rtcl_unicode::grapheme::cluster_len_at(&chars, si) as i64;
+                    out = Value::from_str(
+                        &chars[si..si + width as usize].iter().collect::<String>(),
+                    );
+                }
+                // C 面：结果 = 簇（越位空）、var = strIndex + grWidth
+                //（越位也推进——GraphemeNextCmd 的迭代协议）。
+                interp.set_var(&var, Value::from_int(str_index + width))?;
+                return Ok(out);
+            }
+            // prev
+            let mut str_index = match interp.get_var(&var) {
+                // prev 的 end 锚 = uniLen（同 next）。
+                Ok(v) => super::list::parse_tcl_index(v.as_str(), chars.len() + 1)
+                    .unwrap_or(uni_len),
+                Err(_) => uni_len,
+            };
+            str_index = str_index.clamp(0, uni_len);
+            if str_index == 0 {
+                interp.set_var(&var, Value::from_int(0))?;
+                return Ok(Value::empty());
+            }
+            let end = str_index as usize;
+            let start = rtcl_unicode::grapheme::prev_cluster_start(&chars, end);
+            let out = chars[start..end].iter().collect::<String>();
+            interp.set_var(&var, Value::from_int(start as i64))?;
+            Ok(Value::from_str(&out))
+        }
+        "range" => {
+            need(3)?;
+            let s = args[2].as_str();
+            let chars: Vec<char> = s.chars().collect();
+            let starts = rtcl_unicode::grapheme::cluster_starts(&chars);
+            let gr_len = starts.len();
+            let first = super::list::parse_tcl_index(args[3].as_str(), gr_len)
+                .ok_or_else(|| Error::Msg(format!("bad index \"{}\"", args[3].as_str())))?;
+            let mut last = super::list::parse_tcl_index(args[4].as_str(), gr_len)
+                .ok_or_else(|| Error::Msg(format!("bad index \"{}\"", args[4].as_str())))?;
+            if last >= gr_len as i64 {
+                last = gr_len as i64 - 1;
+            }
+            if first >= gr_len as i64 || last < first {
+                return Ok(Value::empty());
+            }
+            let fs = starts[first as usize];
+            let ls = starts[last as usize];
+            let le = ls + rtcl_unicode::grapheme::cluster_len_at(&chars, ls);
+            Ok(Value::from_str(&chars[fs..le].iter().collect::<String>()))
+        }
+        "reverse" => {
+            need(1)?;
+            let s = args[2].as_str();
+            let chars: Vec<char> = s.chars().collect();
+            let starts = rtcl_unicode::grapheme::cluster_starts(&chars);
+            let mut out = String::new();
+            for &st in starts.iter().rev() {
+                let e = st + rtcl_unicode::grapheme::cluster_len_at(&chars, st);
+                out.extend(&chars[st..e]);
+            }
+            Ok(Value::from_str(&out))
+        }
+        "split" => {
+            need(1)?;
+            let s = args[2].as_str();
+            let chars: Vec<char> = s.chars().collect();
+            let starts = rtcl_unicode::grapheme::cluster_starts(&chars);
+            let mut out = Vec::with_capacity(starts.len());
+            for (k, &st) in starts.iter().enumerate() {
+                let e = if k + 1 < starts.len() {
+                    starts[k + 1]
+                } else {
+                    chars.len()
+                };
+                out.push(Value::from_str(&chars[st..e].iter().collect::<String>()));
+            }
+            Ok(Value::from_list(&out))
+        }
+        _ => unreachable!("subcommand roster"),
+    }
+}

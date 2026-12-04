@@ -22,6 +22,8 @@
 //! Tables are sorted inclusive code-point ranges, generated from
 //! UnicodeData (Python unicodedata); searched by binary search.
 
+pub mod grapheme;
+pub mod grapheme_tables;
 pub mod normalize;
 pub mod normalize_tables;
 use std::cmp::Ordering;

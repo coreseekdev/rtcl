@@ -292,6 +292,9 @@ static CMD_TABLE_ENSEMBLE: &[CmdEntry] = &[
     // ::tcl::unsupported::corotype — tclBasic.c:9662 CoroTypeObjCmd
     // （9.1 新增；挂起形态面，coroinject 的注入定位依赖）。
     CmdEntry { name: "::tcl::unsupported::corotype", func: coro::cmd_coro_type, cat: Standard, cmd_id: None, usage: "coroName", help: "Coroutine suspension type" },
+    // ::tcl::unsupported::grapheme — tclGrapheme.c 八子命令（utf8proc
+    // UAX#29 分割引擎，rtcl-unicode::grapheme 移植）。
+    CmdEntry { name: "::tcl::unsupported::grapheme", func: misc::cmd_grapheme, cat: Standard, cmd_id: None, usage: "subcommand ?arg ...?", help: "Grapheme cluster operations" },
 ];
 
 /// `::tcl::mathfunc::*` — 9.1.0 BuiltinFuncTable 的全命令化（TIP 745/

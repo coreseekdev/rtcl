@@ -11,9 +11,14 @@
 > judge 新基线（9.1 oracle）：**58/95 文件、case 级 4152/4849=85.6%**，
 > 失败 697 case/37 文件已按 T1-T7 工作组归好（T4 命令清单 374、T1
 > 数字 266、T7 内部 24、T6 OO 19、T5 ns 11、T3 2）——这就是本节的
-> 迁移面工作清单。探针档案 **317/437**（122 项）。命令清单差 **17 缺
-> 1 多**（`case` 多）。8.6 oracle 口径：83/95（rtcl 残留 8.6 语义与
-> tclsh8.6 同错则逐字节一致，越绿=离 8.6 越近）。以下按工作组拆解；每项标注探针证据（`judge/probes/`
+> 迁移面工作清单。探针档案 **317/437**（122 项）。
+> **探针差异基线 65 → 5（2026-12-04 战役收官）**：cmp_assemble
+> （a_getbc 字节码表示层）、cmp_globals/pkgconfig_probe（oracle
+> zipfs 内嵌构建的安装路径——环境裁定）、oo4（Obj19/20 引导序）、
+> tclns（InitAutoPath/prefix 迭代序对调）。命令清单差 17 缺 → 0
+>（coroinject/coroprobe/unicode/zipfs/::tcl::build-info/
+> ::tcl::InitAutoPath 全落地）。8.6 oracle 口径：83/95（rtcl 残留
+> 8.6 语义与 tclsh8.6 同错则逐字节一致，越绿=离 8.6 越近）。以下按工作组拆解；每项标注探针证据（`judge/probes/`
 > 文件名）。权威变更清单：9.0 vs 8.6 见 `.refer/tcl910/tcl90-changes.md`
 > （内嵌 9.0.0 段），9.1 vs 9.0 见 `.refer/tcl910/tcl9.1.0/changes.md`。
 > 每完成一项：对应探针转绿 + `judge/run.sh`（9.1 oracle）保持 88/88。

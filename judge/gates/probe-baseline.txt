@@ -1,16 +1,5 @@
-cmds.tcl
 cmp_assemble.tcl
 cmp_globals.tcl
-dict_p40.tcl
-ic.tcl
-ic2.tcl
-info2.tcl
-oo21.tcl
-oo22.tcl
 oo4.tcl
-p40.tcl
 pkgconfig_probe.tcl
-probe1.tcl
 tclns.tcl
-topcmds.tcl
-unsupported_assemble.tcl

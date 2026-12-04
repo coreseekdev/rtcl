@@ -515,7 +515,13 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "atime" | "mtime" => "name ?time?".to_string(),
         _ => format!("{} name ?arg ...?", subcmd),
     };
-    if args.len() < 3 {
+    // per-sub 上限（ua2 钉形：atime/mtime ≤ name+time——wrong-args
+    // 先于执行）。
+    let sub_max: Option<usize> = match subcmd {
+        "atime" | "mtime" => Some(4),
+        _ => None,
+    };
+    if args.len() < 3 || sub_max.is_some_and(|m| args.len() > m) {
         let head = if args[0]
             .as_str()
             .ends_with(&format!("::{}", subcmd))

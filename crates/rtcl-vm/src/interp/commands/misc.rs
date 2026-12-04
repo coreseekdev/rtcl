@@ -1994,6 +1994,13 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "frame" => {
+            if args.len() > 3 {
+                // ua2 钉形：`info frame xx yy zz` = wrong-args 先于整数
+                // 解析（上限 2 = cmd + level）。
+                return Err(Error::wrong_args_with_usage(
+                    "info frame", 3, args.len(), "?number?",
+                ));
+            }
             // info frame ?level?——9.1 oracle 钉形（2026-12-04）：裸形 =
             // 层计数（顶层 1、proc 内 2——frames.len() + 1）；带层数 = 该
             // 层 dict（1 = 最内层……）；越界 `bad level "N"`（含层数）。

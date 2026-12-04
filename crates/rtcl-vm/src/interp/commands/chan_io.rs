@@ -401,6 +401,11 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(Error::wrong_args_with_usage("seek", 3, args.len(), "channel offset ?origin?"));
     }
     let chan_id = args[1].as_str();
+    // oracle 次序（ua2 钉形）：通道查证**先于** offset 整数解析
+    //（`chan seek xx yy zz` = can not find channel named "xx"）。
+    if !interp.channels.contains(chan_id) {
+        return Err(chan_not_found(interp, chan_id));
+    }
     let offset = args[2].as_int().ok_or_else(|| {
         // Tcl_GetInt 失败：TCL VALUE NUMBER（read 计数同款）。
         super::list::set_error_code(interp, "TCL VALUE NUMBER");
@@ -426,9 +431,6 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         (std::io::SeekFrom::Start(offset.max(0) as u64), offset < 0)
     };
 
-    if !interp.channels.contains(chan_id) {
-        return Err(chan_not_found(interp, chan_id));
-    }
     if has_copy_job(interp, chan_id) {
         // tclsh：后台拷贝期间 seek → file busy（EC POSIX EBUSY）。
         super::list::set_error_code(interp, "POSIX EBUSY {file busy}");
@@ -460,6 +462,8 @@ pub fn cmd_tell(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(Error::wrong_args_with_usage("tell", 2, args.len(), "channel"));
     }
     let chan_id = args[1].as_str();
+    // 通道查证（曾与 seek 的次序修正在同形守卫处被连带删除——tell 的
+    // 缺失通道会 unwrap panic）。
     if !interp.channels.contains(chan_id) {
         return Err(chan_not_found(interp, chan_id));
     }

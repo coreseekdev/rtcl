@@ -1036,21 +1036,80 @@ impl<'a> ExprParser<'a> {
 
     /// Collect the body of a `[...]` command substitution (the leading `[`
     /// is already consumed). Returns the script between balanced brackets.
+    ///
+    /// 引号/花括号/转义感知（tclParse 的括号配对语义，tclParse.c
+    /// ParseTokens）：花括号字面区内 `[`/`]` 不计数（转义的花括号亦
+    /// 不参与嵌套）、双引号内同、字面区 `\X` 跳过后续字符——字符盲
+    /// 计会把模式中的字面方括号当配对算符（tcltest Skipped 面
+    /// `{*[$\[]*}` 钉形：`[` 计 +1 而 `]` 只消 -1 → 扫描越界吞掉真
+    /// 闭符，string match 收到 1 参）。
     fn collect_bracket_command(&mut self) -> String {
         let mut cmd = String::new();
         let mut depth = 1;
-        while !self.is_at_end() && depth > 0 {
-            let c = self.advance();
-            if c == '[' {
-                depth += 1;
+        let mut braces = 0i32;
+        let mut in_quote = false;
+        while !self.is_at_end() {
+            if in_quote {
+                let c = self.advance();
+                if c == '\\' && !self.is_at_end() {
+                    cmd.push(c);
+                    cmd.push(self.advance());
+                    continue;
+                }
+                if c == '"' {
+                    in_quote = false;
+                }
                 cmd.push(c);
-            } else if c == ']' {
-                depth -= 1;
-                if depth > 0 {
+                continue;
+            }
+            if braces > 0 {
+                let c = self.advance();
+                if c == '\\' && !self.is_at_end() {
+                    cmd.push(c);
+                    cmd.push(self.advance());
+                    continue;
+                }
+                if c == '{' {
+                    braces += 1;
+                } else if c == '}' {
+                    braces -= 1;
+                }
+                cmd.push(c);
+                continue;
+            }
+            let c = self.peek();
+            match c {
+                '"' => {
+                    in_quote = true;
+                    cmd.push(self.advance());
+                }
+                '{' => {
+                    braces += 1;
+                    cmd.push(self.advance());
+                }
+                '}' => {
+                    braces -= 1;
+                    cmd.push(self.advance());
+                }
+                '[' => {
+                    depth += 1;
+                    cmd.push(self.advance());
+                }
+                ']' => {
+                    depth -= 1;
+                    let c = self.advance();
+                    if depth == 0 {
+                        return cmd;
+                    }
                     cmd.push(c);
                 }
-            } else {
-                cmd.push(c);
+                '\\' => {
+                    cmd.push(self.advance());
+                    if !self.is_at_end() {
+                        cmd.push(self.advance());
+                    }
+                }
+                _ => cmd.push(self.advance()),
             }
         }
         cmd

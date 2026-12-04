@@ -357,14 +357,17 @@
   `::tcl::history` proc（stdlib.tcl:388）。`info procs ::tcl::*` 面
   不一致——随 tcl91-stdlib 特性（真实 history.tcl）收口，或默认构建
   内补形。
-- [ ] **expr 命令替换的 bracket_term 契约**（tcltest Skipped 面新
-  暴露，验收阻塞项）：`if {[string match {*[$\[]*} $c] != 0} …` 于
-  proc/top 均炸 brace-extra——expr 的 `[...]` 求值把内容当独立脚本
-  （bracket_term=false）解析，`]` 成了字面尾随垃圾撞上尾随检查；
-  正解 = expr 的命令替换求值带 bracket_term=true（rtcl_parser 入口
-  需透传旗标）。最小复现：sm.tcl（proc + braced-if + 模式含转义
-  方括号）。tcltest 的 Skipped/约束面全依赖此形——tcltest 验收的
-  首个阻塞项。
+- [x] **expr 命令替换的括号配对契约** [FIXED 2026-12-05，验收阻塞
+  项解除]：collect_bracket_command 字符盲计 `[`/`]`——模式字面区
+  （花括号内）的方括号被当配对算符（`{*[$\[]*}` 的 `[` 计 +1、`]`
+  只消 -1 → 扫描越界吞真闭符），tcltest Skipped/约束面全数炸
+  brace-extra。修复 = 引号/花括号/转义感知扫描（tclParse 配对语义：
+  花括号字面区不计数、转义括号/花括号不参与、双引号内同）。
+  **验收里程碑**：append.test 于 rtcl 全跑（Total 52/Passed
+  44/Skipped 3 testbytestring 同 oracle/Failed 5 = 真缺口入册）；
+  tcltest 2.6.0 装载 + 官方 library 树直用（RTCL_TCL_LIBRARY 指向
+  9.1 library）。runner：tools/acceptance.sh（逐文件 burndown →
+  judge/acceptance/burndown.txt）。
 - [~] **objv 战役余量（2026-12-05 首批落地）**：顶层 wrong-args 三
   分歧修复（chan seek 通道查证先于 offset 整数解析、info frame 上限
   先于整数解析、file atime/mtime 上限 name+time）——ua2 电池对齐。

@@ -12,10 +12,11 @@
 > 失败 697 case/37 文件已按 T1-T7 工作组归好（T4 命令清单 374、T1
 > 数字 266、T7 内部 24、T6 OO 19、T5 ns 11、T3 2）——这就是本节的
 > 迁移面工作清单。探针档案 **317/437**（122 项）。
-> **探针差异基线 65 → 5（2026-12-04 战役收官）**：cmp_assemble
-> （a_getbc 字节码表示层）、cmp_globals/pkgconfig_probe（oracle
-> zipfs 内嵌构建的安装路径——环境裁定）、oo4（Obj19/20 引导序）、
-> tclns（InitAutoPath/prefix 迭代序对调）。命令清单差 17 缺 → 0
+> **探针差异基线 65 → 4（2026-12-04）**：cmp_globals/
+> pkgconfig_probe（oracle zipfs 内嵌构建的安装路径——环境裁定）、
+> oo4（Obj19/20 引导序）、tclns（InitAutoPath/prefix 迭代序对调）。
+> cmp_assemble 全绿（a_getbc 字节模型：push=5 字节/nop=1/done=末
+> 偏移/codeto=pc-1/push1 融合名退役 + 退出深度 >1 拒装）。命令清单差 17 缺 → 0
 >（coroinject/coroprobe/unicode/zipfs/::tcl::build-info/
 > ::tcl::InitAutoPath 全落地）。8.6 oracle 口径：83/95（rtcl 残留
 > 8.6 语义与 tclsh8.6 同错则逐字节一致，越绿=离 8.6 越近）。以下按工作组拆解；每项标注探针证据（`judge/probes/`

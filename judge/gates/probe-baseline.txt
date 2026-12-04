@@ -1,4 +1,3 @@
-cmp_assemble.tcl
 cmp_globals.tcl
 oo4.tcl
 pkgconfig_probe.tcl

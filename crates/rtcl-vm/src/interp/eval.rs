@@ -2212,7 +2212,8 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
                     return None;
                 }
                 instructions.push(Value::from_str(&pc.to_string()));
-                instructions.push(Value::from_str("nop1"));
+                // oracle：nop = 裸名（8.6 的 nop1 是 rtcl 旧融合名）
+                instructions.push(Value::from_str("nop"));
                 pc += 1;
             }
             "push" => {
@@ -2232,13 +2233,20 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
                 };
                 instructions.push(Value::from_str(&pc.to_string()));
 // perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
-                instructions.push(Value::from_str(&format!("push1 @{}", slot)));
-                pc += 2;
+                // oracle：INST_PUSH = 5 字节（1 操作码 + 4 操作数），pc
+                // 按字节偏移推进（a_getbc 钉形 {push @0} 5 done）。
+                instructions.push(Value::from_str(&format!("push @{}", slot)));
+                pc += 5;
                 depth += 1;
                 max_depth = max_depth.max(depth);
             }
             _ => return None,
         }
+    }
+    // 退出深度 > 1 = 装配错误（oracle BADSTACK）——不在此伪装 shape，
+    // 落回常规编译路径（其错误面为 tclsh 编译期错误嵌入，深项目）。
+    if depth > 1 {
+        return None;
     }
     instructions.push(Value::from_str(&pc.to_string()));
     instructions.push(Value::from_str("done"));
@@ -2247,7 +2255,9 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
         Value::from_str("codefrom"),
         Value::from_int(0),
         Value::from_str("codeto"),
-        Value::from_int(literals.len() as i64),
+        // oracle：codeto = 末字节偏移（pc_final - 1；a_getbc 4、
+        // nop 形 5 = done 偏移 - 1）。
+        Value::from_int(pc as i64 - 1),
         Value::from_str("scriptfrom"),
         Value::from_int(0),
         Value::from_str("scriptto"),

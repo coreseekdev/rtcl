@@ -17,7 +17,7 @@ clock-ivm: ERR
 clock-no-tzdata: ERR
 clock: ERR
 cmdAH: ERR
-cmdIL: cmdIL.test:	Total	168	Passed	160	Skipped	6	Failed	2
+cmdIL: cmdIL.test:	Total	168	Passed	160	Skipped	5	Failed	3
 cmdInfo: cmdInfo.test:	Total	12	Passed	0	Skipped	12	Failed	0
 cmdMZ: cmdMZ.test:	Total	97	Passed	67	Skipped	1	Failed	29
 compExpr-old: compExpr-old.test:	Total	184	Passed	183	Skipped	1	Failed	0
@@ -31,7 +31,7 @@ dict: dict.test:	Total	375	Passed	347	Skipped	6	Failed	22
 dstring: dstring.test:	Total	46	Passed	0	Skipped	46	Failed	0
 encoding: ERR
 env: env.test:	Total	32	Passed	12	Skipped	6	Failed	14
-error: ERR
+error: error.test:	Total	326	Passed	245	Skipped	8	Failed	73
 eval: eval.test:	Total	12	Passed	12	Skipped	0	Failed	0
 event: event.test:	Total	65	Passed	22	Skipped	29	Failed	14
 exec: ERR
@@ -54,7 +54,7 @@ httpcookie: httpcookie.test:	Total	60	Passed	0	Skipped	60	Failed	0
 httpPipeline: httpPipeline.test:	Total	3992	Passed	0	Skipped	3992	Failed	0
 httpProxy: ERR
 http: ERR
-icu: ERR
+icu: icu.test:	Total	58	Passed	0	Skipped	0	Failed	58
 idna: idna.test:	Total	101	Passed	93	Skipped	0	Failed	8
 if-old: if-old.test:	Total	33	Passed	33	Skipped	0	Failed	0
 if: if.test:	Total	73	Passed	64	Skipped	0	Failed	9
@@ -76,11 +76,11 @@ linsert: linsert.test:	Total	28	Passed	28	Skipped	0	Failed	0
 listObj: listObj.test:	Total	50	Passed	42	Skipped	8	Failed	0
 listRep: listRep.test:	Total	231	Passed	4	Skipped	227	Failed	0
 list: list.test:	Total	78	Passed	78	Skipped	0	Failed	0
-listTypes: ERR
+listTypes: listTypes.test:	Total	9607	Passed	0	Skipped	9607	Failed	0
 llength: llength.test:	Total	6	Passed	6	Skipped	0	Failed	0
 lmap: lmap.test:	Total	66	Passed	64	Skipped	0	Failed	2
 load: ERR
-lpop: ERR
+lpop: lpop.test:	Total	38	Passed	30	Skipped	4	Failed	4
 lrange: lrange.test:	Total	1766	Passed	1760	Skipped	2	Failed	4
 lrepeat: lrepeat.test:	Total	12	Passed	11	Skipped	1	Failed	0
 lreplace: lreplace.test:	Total	3579	Passed	3579	Skipped	0	Failed	0
@@ -92,12 +92,12 @@ macOSXFCmd: macOSXFCmd.test:	Total	14	Passed	0	Skipped	14	Failed	0
 macOSXLoad: macOSXLoad.test:	Total	0	Passed	0	Skipped	0	Failed	0
 main: main.test:	Total	67	Passed	1	Skipped	36	Failed	30
 mathfunc: mathfunc.test:	Total	98	Passed	98	Skipped	0	Failed	0
-mathop: ERR
+mathop: mathop.test:	Total	385	Passed	92	Skipped	0	Failed	293
 misc: misc.test:	Total	301	Passed	1	Skipped	299	Failed	1
 msgcat: ERR
 mutex: mutex.test:	Total	12	Passed	0	Skipped	12	Failed	0
 namespace-old: ERR
-namespace: namespace.test:	Total	314	Passed	258	Skipped	3	Failed	53
+namespace: namespace.test:	Total	314	Passed	257	Skipped	3	Failed	54
 notify: notify.test:	Total	23	Passed	0	Skipped	23	Failed	0
 nre: ERR
 obj: obj.test:	Total	84	Passed	8	Skipped	76	Failed	0
@@ -173,4 +173,4 @@ winPipe: winPipe.test:	Total	56	Passed	0	Skipped	56	Failed	0
 winTime: winTime.test:	Total	3	Passed	0	Skipped	3	Failed	0
 word: word.test:	Total	55	Passed	55	Skipped	0	Failed	0
 zipfs: ERR
-zlib: zlib.test:	Total	74	Passed	44	Skipped	3	Failed	27
+zlib: ERR

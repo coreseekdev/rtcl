@@ -375,6 +375,11 @@
   入命令在子 ns eval 内不可解析（tcl 命令解析 = 子 ns → 父链 → ::，
   rtcl 未达 :: 的导入命令）——error.test 第 23 行起全断。最小复现
   /tmp/nsimp.tcl、/tmp/imp.tcl。
+- [ ] **mathop.test 293 失败根因链**（二测 ERR 解除后进主表）：oracle
+  顶层裸 `+` = invalid command name（mathop 仅在导入 ns 可用）；rtcl
+  全局暴露 = 结构性分歧（拆分面注册名的非限定可见性）。TestOp 助手
+  uplevel 形 + `+` 空参恒等（= 0）需在导入语境逐面过。lpop.test ERR
+  修复：lremove 空索引 panic 守卫（38 测试 30 过）。
 - [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
   passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
   （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info

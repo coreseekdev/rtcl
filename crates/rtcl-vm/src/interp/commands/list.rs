@@ -1579,6 +1579,11 @@ fn lindex_flat(interp: &mut Interp, list: &[Value], indices: &[Value]) -> Result
 /// `index "raw" out of range` at the failing level, list-parse errors for
 /// malformed intermediates.
 fn lremove_flat(interp: &mut Interp, list: &[Value], indices: &[Value]) -> Result<Value> {
+    if indices.is_empty() {
+        // 无索引 = 无移除（oracle：lremove {} 原样返回；rtcl 曾 index
+        // [0] 越界 panic——lpop.test ERR 因）。
+        return Ok(crate::value::Value::from_list(&list.to_vec()));
+    }
     let idx_str = indices[0].as_str();
     let raw = parse_tcl_index(idx_str, list.len()).ok_or_else(|| bad_index(interp, idx_str))?;
     if raw < 0 || raw >= list.len() as i64 {

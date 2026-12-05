@@ -1341,7 +1341,16 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 
 ## 5. 统一命令表（A1–A5 的共同目标）
 
-> **续作注记（2026-12-06，rename path 臂 = f23ff2e7 已落）**：
+> **续作注记（2026-12-06，step-1 冷路径核 = c06a45cf 已落）**：
+> `resolve_command_common`（namespace.rs）= 单一臂序（①当前 ns 限定
+> ②path ③全局裸键 ④::foo ⑤abs-simple，每级四表，返回 (键,facet
+> 四型)）；lookup_command_key/rename 委托（lookup 契约 = 恒 ::-限定
+> 键；rename = 键按注册原形）。**序缺陷修正**：rename 的 path 臂曾
+> 插位 bare 之后——双存在案（全局 p + ::z::p + path ::z）oracle
+> 钉形 `rename p q` 迁 ::z::p，rtcl 曾错拿全局版（矩阵探针第 9 段
+> 守卫）。dispatch 热路径链臂序已对齐（A2 批），同源化随 step-2
+> 统一表。
+> 原注记：
 > 三解析器审计——dispatch（eval.rs）/lookup_command_key（origin/which/
 > import）/resolve_command_key（rename）的臂序在 A2 止血后已一致
 > （当前 ns → path → 全局），但**臂集仍是超集关系**：dispatch 含

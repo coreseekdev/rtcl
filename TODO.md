@@ -391,6 +391,11 @@
   → rename assemble 也连错）；需候选集含 commands（oracle 同形）。
   resolve_command_key 的 import_aliases 补丁已落（rename 面就绪等导
   入修复联动）。
+- [ ] **ERR 文件挂起深度表（2026-12-05 timeout 15 采样）**：
+  init 完成（573 行 HAS_TOTAL——burndown 需重测刷除）；encoding 1909
+  行后挂、exec 606 行、interp 490、ioCmd 680、fCmd 0 行（引导即
+  挂）——挂点各异（event/exec/fcmd bootstrap），能力缺口需逐一。
+  chan.test = chan-16.9 socket accept 面（已定位）。
 - [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
   passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
   （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info

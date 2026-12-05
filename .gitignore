@@ -20,6 +20,7 @@ Thumbs.db
 /tmp/
 *.tmp
 *.temp
+__pycache__/
 
 # Documentation
 *.md

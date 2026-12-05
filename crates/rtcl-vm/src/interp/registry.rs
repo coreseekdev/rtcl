@@ -750,10 +750,6 @@ impl Interp {
         for entry in CMD_TABLE_ENSEMBLE {
             self.register_entry(entry);
         }
-        #[cfg(feature = "test-support")]
-        for entry in CMD_TABLE_TEST_SUPPORT {
-            self.register_entry(entry);
-        }
         for entry in CMD_TABLE_MATHFUNC {
             self.register_entry(entry);
         }

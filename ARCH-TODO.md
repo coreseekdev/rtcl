@@ -109,7 +109,7 @@ rtcl CLI 不接受脚本参数（`rtcl -f s.tcl a b` 报 usage，见 §3 I8）�
 
 ### A. 命令模型
 
-#### A1 `info commands` 是白名单，不是枚举 `P0`
+#### A1 `info commands` 是白名单，不是枚举 `P0`（结构部分未动）
 
 **结论**。rtcl 的 `info commands` / `info procs` 枚举的不是命令表，而是一份
 手写的 101 个名字的清单 `TCL_INIT_CMD_ORDER`，按 tclsh 的注册序排列；凡是在
@@ -205,7 +205,7 @@ rtcl: (空) | ::lambda | 117
   （可写成一个 Rust 单测：遍历表，断言 `!is_command_hidden`）。
 - acceptance：`assemble`/`error`/`grapheme` 三个文件的约束翻转情况。
 
-#### A2 三个命令解析器，四张表 `P0`
+#### A2 三个命令解析器，四张表 `P0` [止血已完成 a2e1156b]
 
 **结论**。同一个“把命令名解析成实现”的问题有三份实现，各自手拼回退链，在
 `procs` / `commands` / `ensembles` / `import_aliases` 四张字符串键的表上用不同
@@ -709,7 +709,7 @@ numRemovedObjs / numInsertedObjs`（`generic/tclEnsemble.c:2074-2130`
 - **立案为已知分歧**：写进一个机器可读的 `KNOWN_STUBS` 清单，有测试守着它
   不会被当成已对齐。
 
-#### E1 `::tcl::clock::ConvertLocalToUTC` 无条件报错 `P0` `[实测]`
+#### E1 `::tcl::clock::ConvertLocalToUTC` 无条件报错 `P0` `[实测]` [已完成 b135ee6a]
 
 - `commands/clock.rs:2697-2708`：
   ```rust
@@ -736,7 +736,7 @@ numRemovedObjs / numInsertedObjs`（`generic/tclEnsemble.c:2074-2130`
   `judge/probes/clock_helper_matrix.tcl`，并把现有 24 个钉形里用错键名的
   那几条改掉。
 
-#### E2 `icu::*` `P0` `[实测]`
+#### E2 `icu::*` `P0` `[实测]` [已完成 b135ee6a]
 
 | 位置 | 现状 | oracle |
 |---|---|---|
@@ -766,7 +766,7 @@ rtcl 可调用。
   保留。
 - 源码参考：`generic/tclIcu.c`（`TclLoadIcuObjCmd`、`IcuDetectObjCmd`）。
 
-#### E3 `::tcl::unsupported::clock::configure` `P0` `[实测]`
+#### E3 `::tcl::unsupported::clock::configure` `P0` `[实测]` [已完成 b135ee6a]
 
 - `commands/clock.rs:2845`：`static CLK_VALIDATE: AtomicU8 = AtomicU8::new(0);`
   ——进程级全局，不是 per-Interp。
@@ -837,7 +837,7 @@ rtcl:   bad instruction "add": must be push, add, ...
 标准库和 tcltest 能跑的必要条件。建议在 `tcl_platform` 里加一个 rtcl 自有的
 版本/标识键并在文档里声明“rtcl 以 Tcl 9.1.0 身份运行”，其余照旧。
 
-#### E6 `chan isbinary` 恒 0 `P0` `[实测]`
+#### E6 `chan isbinary` 恒 0 `P0` `[实测]` [已完成 b135ee6a]
 
 - `commands/chan_io.rs:2238-2250`：校验完参数个数和通道存在后
   `Ok(Value::from_str("0"))`。注释：“stdout/file 恒 0…v1 恒 0”。
@@ -1076,7 +1076,7 @@ rtcl 一致，所以 G1 原先记的是“今天没有分歧”；补上 `info c
 
 ### H. 流程与卫生
 
-#### H1 门禁引用率 `P0` `[实测]`
+#### H1 门禁引用率 `P0` `[实测]` [已完成 d00b1362/f55aee1c]
 
 Agent.md 规定的提交门槛：judge + crash-gate + sweep（双引擎差分，0 新增
 DIFF）+ tests + wasm32 构建 + crash-wasm + node test。窗口 76 个提交的说明里：

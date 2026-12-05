@@ -2451,13 +2451,31 @@ fn check_bracket_tail(chars: &[char], ci: &mut usize, nobackslashes: bool) -> Re
 fn scan_var_name(chars: &[char], ci: &mut usize) -> String {
     let mut name = String::new();
     if chars[*ci] == '{' {
+        // ARCH-TODO G1 止血（2026-12-06）：braced 变量名做花括号深度
+        // 配对 + 反斜杠跳字（原盲扫首 `}` 即停——`${a{b}c}` 读成
+        // "a{b"，oracle 读 "a{b}c"；tclVar.c Tcl_ParseVarName 同律）。
         *ci += 1;
-        while *ci < chars.len() && chars[*ci] != '}' {
-            name.push(chars[*ci]);
+        let mut depth = 1usize;
+        while *ci < chars.len() {
+            let c = chars[*ci];
+            if c == '\\' && *ci + 1 < chars.len() {
+                name.push(c);
+                *ci += 1;
+                name.push(chars[*ci]);
+                *ci += 1;
+                continue;
+            }
+            if c == '{' {
+                depth += 1;
+            } else if c == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    *ci += 1; // skip '}'
+                    return name;
+                }
+            }
+            name.push(c);
             *ci += 1;
-        }
-        if *ci < chars.len() {
-            *ci += 1; // skip '}'
         }
         return name;
     }

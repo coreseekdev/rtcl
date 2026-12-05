@@ -256,9 +256,12 @@ fn run_stdin(quiet: bool) -> Result<(), String> {
             },
         }
     }
-    // EOF：残余未配齐缓冲按 tclMain 收尾求值（feed 的 buffer 直取）。
+    // EOF：残余缓冲**完整才收尾求值**，残缺整块静默丢弃（ARCH-TODO
+    // G1 止血第 4 条，2026-12-06——原无条件求值把残缺缓冲的错误打印
+    // 出来；oracle 非终端 stdin 实测：`printf 'set x {\n' | tclsh`
+    // 无输出、`printf 'puts final-ok'`（完整无尾换行）照常求值）。
     let rest = input.buffer().to_string();
-    if !rest.trim().is_empty() {
+    if !rest.trim().is_empty() && rtcl_parser::is_complete(&rest) {
         let _ = eval_repl_line(&mut interp, &rest);
     }
     Ok(())

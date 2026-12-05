@@ -768,12 +768,7 @@ impl<'a> ExprParser<'a> {
             self.note_event();
             if self.peek() == '{' {
                 // ${varname}
-                self.advance();
-                let mut name = String::new();
-                while !self.is_at_end() && self.peek() != '}' {
-                    name.push(self.advance());
-                }
-                if !self.is_at_end() { self.advance(); } // consume '}'
+                let name = self.scan_braced_var_name();
                 return self.interp.get_var(&name).cloned();
             }
             let name = self.parse_var_name();
@@ -1153,13 +1148,7 @@ impl<'a> ExprParser<'a> {
                         self.advance();
                         let name = if self.peek() == '{' {
                             // ${varname}
-                            self.advance();
-                            let mut name = String::new();
-                            while !self.is_at_end() && self.peek() != '}' {
-                                name.push(self.advance());
-                            }
-                            if !self.is_at_end() { self.advance(); } // consume '}'
-                            name
+                            self.scan_braced_var_name()
                         } else {
                             self.parse_var_name()
                         };
@@ -1319,6 +1308,37 @@ impl<'a> ExprParser<'a> {
     }
 
     /// Parse a variable name after `$`.
+    /// `${name}` 的 braced 变量名扫描：花括号深度配对 + 反斜杠跳字
+    /// （ARCH-TODO G1 止血，2026-12-06——原盲扫首 `}` 即停，
+    /// `${a{b}c}` 读成 "a{b"；oracle 读 "a{b}c"。tclVar.c
+    /// Tcl_ParseVarName 同律）。进入时 self 指在 `{`。
+    fn scan_braced_var_name(&mut self) -> String {
+        self.advance(); // consume '{'
+        let mut name = String::new();
+        let mut depth = 1usize;
+        while !self.is_at_end() {
+            let c = self.peek();
+            if c == '\\' {
+                name.push(self.advance());
+                if !self.is_at_end() {
+                    name.push(self.advance());
+                }
+                continue;
+            }
+            if c == '{' {
+                depth += 1;
+            } else if c == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    self.advance(); // consume '}'
+                    return name;
+                }
+            }
+            name.push(self.advance());
+        }
+        name
+    }
+
     fn parse_var_name(&mut self) -> String {
         let mut s = String::new();
         while !self.is_at_end() {

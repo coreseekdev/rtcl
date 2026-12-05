@@ -1,9 +1,9 @@
-//! JSON extension — jimtcl-compatible `json::decode` and `json::encode`.
+//! JSON extension — jimtcl-compatible `::rtcl::json::decode` and `::rtcl::json::encode`.
 //!
 //! ## Commands
 //!
-//! - `json::decode ?-index? ?-null string? ?-schema? json-string`
-//! - `json::encode value ?schema?`
+//! - `::rtcl::json::decode ?-index? ?-null string? ?-schema? json-string`
+//! - `::rtcl::json::encode value ?schema?`
 //!
 //! Also available as ensemble: `json decode ...`, `json encode ...`.
 
@@ -29,7 +29,7 @@ pub fn cmd_json(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-/// `json::decode ?-index? ?-null string? ?-schema? json-string`
+/// `::rtcl::json::decode ?-index? ?-null string? ?-schema? json-string`
 pub fn cmd_json_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Parse options — skip args[0] ("json") and args[1] ("decode")
     let start = if args.len() > 1 && args[1].as_str() == "decode" { 2 } else { 1 };
@@ -56,7 +56,7 @@ pub fn cmd_json_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     if i >= args.len() {
         return Err(Error::wrong_args_with_usage(
-            "json::decode", 1, 0, "?-index? ?-null string? ?-schema? json-string"));
+            "::rtcl::json::decode", 1, 0, "?-index? ?-null string? ?-schema? json-string"));
     }
     let json_str = args[i].as_str();
 
@@ -74,12 +74,12 @@ pub fn cmd_json_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-/// `json::encode value ?schema?`
+/// `::rtcl::json::encode value ?schema?`
 pub fn cmd_json_encode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let start = if args.len() > 1 && args[1].as_str() == "encode" { 2 } else { 1 };
     if args.len() <= start {
         return Err(Error::wrong_args_with_usage(
-            "json::encode", 1, 0, "value ?schema?"));
+            "::rtcl::json::encode", 1, 0, "value ?schema?"));
     }
     let value = &args[start];
     let schema_str = if args.len() > start + 1 {
@@ -767,12 +767,12 @@ mod tests {
     /// This avoids Tcl quoting issues with braces/brackets in JSON.
     fn decode(interp: &mut Interp, json: &str) -> crate::error::Result<crate::value::Value> {
         interp.set_var("_json_", crate::value::Value::from_str(json))?;
-        interp.eval("json::decode $_json_")
+        interp.eval("::rtcl::json::decode $_json_")
     }
 
     fn decode_opts(interp: &mut Interp, opts: &str, json: &str) -> crate::error::Result<crate::value::Value> {
         interp.set_var("_json_", crate::value::Value::from_str(json))?;
-        interp.eval(&format!("json::decode {} $_json_", opts))
+        interp.eval(&format!("::rtcl::json::decode {} $_json_", opts))
     }
 
     // ── Decode tests ───────────────────────────────────────────
@@ -780,6 +780,7 @@ mod tests {
     #[test]
     fn test_decode_empty_object() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, "{}").unwrap();
         assert_eq!(r.as_str(), "");
     }
@@ -787,6 +788,7 @@ mod tests {
     #[test]
     fn test_decode_empty_array() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, "[]").unwrap();
         assert_eq!(r.as_str(), "");
     }
@@ -794,6 +796,7 @@ mod tests {
     #[test]
     fn test_decode_simple_object() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"{"name":"Jim","age":30}"#).unwrap();
         interp.set_var("d", r).unwrap();
         assert_eq!(interp.eval("dict get $d name").unwrap().as_str(), "Jim");
@@ -803,6 +806,7 @@ mod tests {
     #[test]
     fn test_decode_simple_array() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, "[1, 2, 3]").unwrap();
         interp.set_var("r", r).unwrap();
         assert_eq!(interp.eval("llength $r").unwrap().as_str(), "3");
@@ -813,6 +817,7 @@ mod tests {
     #[test]
     fn test_decode_string_values() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"{"greeting":"hello world"}"#).unwrap();
         interp.set_var("d", r).unwrap();
         assert_eq!(interp.eval("dict get $d greeting").unwrap().as_str(), "hello world");
@@ -821,6 +826,7 @@ mod tests {
     #[test]
     fn test_decode_nested_object() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"{"a":{"x":10,"y":20}}"#).unwrap();
         interp.set_var("d", r).unwrap();
         assert_eq!(interp.eval("dict get $d a x").unwrap().as_str(), "10");
@@ -830,6 +836,7 @@ mod tests {
     #[test]
     fn test_decode_bool_values() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"{"on":true,"off":false}"#).unwrap();
         interp.set_var("d", r).unwrap();
         assert_eq!(interp.eval("dict get $d on").unwrap().as_str(), "true");
@@ -839,6 +846,7 @@ mod tests {
     #[test]
     fn test_decode_null_default() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"{"val":null}"#).unwrap();
         interp.set_var("d", r).unwrap();
         assert_eq!(interp.eval("dict get $d val").unwrap().as_str(), "null");
@@ -847,6 +855,7 @@ mod tests {
     #[test]
     fn test_decode_null_custom() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode_opts(&mut interp, "-null NULL", r#"{"val":null}"#).unwrap();
         interp.set_var("d", r).unwrap();
         assert_eq!(interp.eval("dict get $d val").unwrap().as_str(), "NULL");
@@ -855,6 +864,7 @@ mod tests {
     #[test]
     fn test_decode_unicode_escape() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"{"key":"\u2022"}"#).unwrap();
         interp.set_var("d", r).unwrap();
         assert_eq!(interp.eval("dict get $d key").unwrap().as_str(), "\u{2022}");
@@ -863,6 +873,7 @@ mod tests {
     #[test]
     fn test_decode_backslash_escapes() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"{"a":"line1\nline2","b":"tab\there"}"#).unwrap();
         interp.set_var("d", r).unwrap();
         assert_eq!(interp.eval("dict get $d a").unwrap().as_str(), "line1\nline2");
@@ -872,6 +883,7 @@ mod tests {
     #[test]
     fn test_decode_number_forms() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, "[1, 2, 3.0, 1e5, -1e-5]").unwrap();
         interp.set_var("r", r).unwrap();
         assert_eq!(interp.eval("lindex $r 0").unwrap().as_str(), "1");
@@ -881,6 +893,7 @@ mod tests {
     #[test]
     fn test_decode_infinity_nan() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, "[Infinity, -Infinity, NaN]").unwrap();
         interp.set_var("r", r).unwrap();
         assert_eq!(interp.eval("lindex $r 0").unwrap().as_str(), "Inf");
@@ -891,6 +904,7 @@ mod tests {
     #[test]
     fn test_decode_schema_mode() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode_opts(&mut interp, "-schema", r#"{"a":1,"b":"hello"}"#).unwrap();
         interp.set_var("result", r).unwrap();
         let schema = interp.eval("lindex $result 1").unwrap();
@@ -900,6 +914,7 @@ mod tests {
     #[test]
     fn test_decode_schema_array_homogeneous() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode_opts(&mut interp, "-schema", "[1, 2, 3]").unwrap();
         interp.set_var("result", r).unwrap();
         let schema = interp.eval("lindex $result 1").unwrap();
@@ -909,6 +924,7 @@ mod tests {
     #[test]
     fn test_decode_schema_array_mixed() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode_opts(&mut interp, "-schema", r#"[1, "hello"]"#).unwrap();
         interp.set_var("result", r).unwrap();
         let schema = interp.eval("lindex $result 1").unwrap();
@@ -918,6 +934,7 @@ mod tests {
     #[test]
     fn test_decode_index_mode() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode_opts(&mut interp, "-index", "[10, 20, 30]").unwrap();
         interp.set_var("d", r).unwrap();
         assert_eq!(interp.eval("dict get $d 0").unwrap().as_str(), "10");
@@ -928,24 +945,28 @@ mod tests {
     #[test]
     fn test_decode_error_empty() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         assert!(decode(&mut interp, "").is_err());
     }
 
     #[test]
     fn test_decode_error_bare_value() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         assert!(decode(&mut interp, "42").is_err());
     }
 
     #[test]
     fn test_decode_error_invalid() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         assert!(decode(&mut interp, r#"{"key"}"#).is_err());
     }
 
     #[test]
     fn test_decode_array_of_objects() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"[{"a":1},{"b":2}]"#).unwrap();
         interp.set_var("r", r).unwrap();
         assert_eq!(interp.eval("dict get [lindex $r 0] a").unwrap().as_str(), "1");
@@ -955,6 +976,7 @@ mod tests {
     #[test]
     fn test_decode_deeply_nested() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"{"a":{"b":{"c":42}}}"#).unwrap();
         interp.set_var("d", r).unwrap();
         assert_eq!(interp.eval("dict get $d a b c").unwrap().as_str(), "42");
@@ -965,98 +987,112 @@ mod tests {
     #[test]
     fn test_encode_string_default() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"json::encode "hello world""#).unwrap();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        let r = interp.eval(r#"::rtcl::json::encode "hello world""#).unwrap();
         assert_eq!(r.as_str(), r#""hello world""#);
     }
 
     #[test]
     fn test_encode_num() {
         let mut interp = Interp::new();
-        let r = interp.eval("json::encode 42 num").unwrap();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        let r = interp.eval("::rtcl::json::encode 42 num").unwrap();
         assert_eq!(r.as_str(), "42");
     }
 
     #[test]
     fn test_encode_bool_true() {
         let mut interp = Interp::new();
-        assert_eq!(interp.eval("json::encode 1 bool").unwrap().as_str(), "true");
-        assert_eq!(interp.eval("json::encode yes bool").unwrap().as_str(), "true");
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        assert_eq!(interp.eval("::rtcl::json::encode 1 bool").unwrap().as_str(), "true");
+        assert_eq!(interp.eval("::rtcl::json::encode yes bool").unwrap().as_str(), "true");
     }
 
     #[test]
     fn test_encode_bool_false() {
         let mut interp = Interp::new();
-        assert_eq!(interp.eval("json::encode 0 bool").unwrap().as_str(), "false");
-        assert_eq!(interp.eval("json::encode no bool").unwrap().as_str(), "false");
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        assert_eq!(interp.eval("::rtcl::json::encode 0 bool").unwrap().as_str(), "false");
+        assert_eq!(interp.eval("::rtcl::json::encode no bool").unwrap().as_str(), "false");
     }
 
     #[test]
     fn test_encode_list_of_strings() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"json::encode {a b c} list"#).unwrap();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        let r = interp.eval(r#"::rtcl::json::encode {a b c} list"#).unwrap();
         assert_eq!(r.as_str(), r#"["a", "b", "c"]"#);
     }
 
     #[test]
     fn test_encode_list_of_nums() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"json::encode {1 2 3} {list num}"#).unwrap();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        let r = interp.eval(r#"::rtcl::json::encode {1 2 3} {list num}"#).unwrap();
         assert_eq!(r.as_str(), "[1, 2, 3]");
     }
 
     #[test]
     fn test_encode_object_simple() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"json::encode {a 1 b hello} obj"#).unwrap();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        let r = interp.eval(r#"::rtcl::json::encode {a 1 b hello} obj"#).unwrap();
         assert_eq!(r.as_str(), r#"{"a": "1", "b": "hello"}"#);
     }
 
     #[test]
     fn test_encode_object_typed() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"json::encode {a 1 b hello} {obj a num b str}"#).unwrap();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        let r = interp.eval(r#"::rtcl::json::encode {a 1 b hello} {obj a num b str}"#).unwrap();
         assert_eq!(r.as_str(), r#"{"a": 1, "b": "hello"}"#);
     }
 
     #[test]
     fn test_encode_object_wildcard() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"json::encode {a 1 b 2 c hello} {obj c str * num}"#).unwrap();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        let r = interp.eval(r#"::rtcl::json::encode {a 1 b 2 c hello} {obj c str * num}"#).unwrap();
         assert_eq!(r.as_str(), r#"{"a": 1, "b": 2, "c": "hello"}"#);
     }
 
     #[test]
     fn test_encode_mixed() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"json::encode {{a b c} 42} {mixed list num}"#).unwrap();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        let r = interp.eval(r#"::rtcl::json::encode {{a b c} 42} {mixed list num}"#).unwrap();
         assert_eq!(r.as_str(), r#"[["a", "b", "c"], 42]"#);
     }
 
     #[test]
     fn test_encode_string_escapes() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         interp.eval(r#"set s "line1\nline2""#).unwrap();
-        let r = interp.eval("json::encode $s str").unwrap();
+        let r = interp.eval("::rtcl::json::encode $s str").unwrap();
         assert_eq!(r.as_str(), r#""line1\nline2""#);
     }
 
     #[test]
     fn test_encode_infinity() {
         let mut interp = Interp::new();
-        assert_eq!(interp.eval("json::encode Inf num").unwrap().as_str(), "Infinity");
-        assert_eq!(interp.eval("json::encode -Inf num").unwrap().as_str(), "-Infinity");
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        assert_eq!(interp.eval("::rtcl::json::encode Inf num").unwrap().as_str(), "Infinity");
+        assert_eq!(interp.eval("::rtcl::json::encode -Inf num").unwrap().as_str(), "-Infinity");
     }
 
     #[test]
     fn test_encode_null() {
         let mut interp = Interp::new();
-        assert_eq!(interp.eval("json::encode null num").unwrap().as_str(), "null");
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        assert_eq!(interp.eval("::rtcl::json::encode null num").unwrap().as_str(), "null");
     }
 
     #[test]
     fn test_encode_booleans_list() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"json::encode {1 0 yes no true false} {list bool}"#).unwrap();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
+        let r = interp.eval(r#"::rtcl::json::encode {1 0 yes no true false} {list bool}"#).unwrap();
         assert_eq!(r.as_str(), "[true, false, true, false, true, false]");
     }
 
@@ -1065,9 +1101,10 @@ mod tests {
     #[test]
     fn test_roundtrip_object() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let d = decode(&mut interp, r#"{"name":"test","count":42}"#).unwrap();
         interp.set_var("d", d).unwrap();
-        let encoded = interp.eval(r#"json::encode $d {obj count num name str}"#).unwrap();
+        let encoded = interp.eval(r#"::rtcl::json::encode $d {obj count num name str}"#).unwrap();
         assert!(encoded.as_str().contains(r#""count": 42"#));
         assert!(encoded.as_str().contains(r#""name": "test""#));
     }
@@ -1075,11 +1112,12 @@ mod tests {
     #[test]
     fn test_roundtrip_with_schema() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode_opts(&mut interp, "-schema", r#"{"x":1,"y":"hello"}"#).unwrap();
         interp.set_var("result", r).unwrap();
         interp.eval("set data [lindex $result 0]").unwrap();
         interp.eval("set schema [lindex $result 1]").unwrap();
-        let encoded = interp.eval("json::encode $data $schema").unwrap();
+        let encoded = interp.eval("::rtcl::json::encode $data $schema").unwrap();
         assert!(encoded.as_str().contains(r#""x": 1"#));
         assert!(encoded.as_str().contains(r#""y": "hello""#));
     }
@@ -1089,6 +1127,7 @@ mod tests {
     #[test]
     fn test_ensemble_decode() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let d = decode(&mut interp, r#"{"a":1}"#).unwrap();
         interp.set_var("d", d).unwrap();
         assert_eq!(interp.eval("dict get $d a").unwrap().as_str(), "1");
@@ -1097,6 +1136,7 @@ mod tests {
     #[test]
     fn test_ensemble_encode() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = interp.eval(r#"json encode "hello""#).unwrap();
         assert_eq!(r.as_str(), r#""hello""#);
     }
@@ -1106,6 +1146,7 @@ mod tests {
     #[test]
     fn test_decode_surrogate_pair() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         // U+1F600 (😀) = \uD83D\uDE00 in UTF-16
         let r = decode(&mut interp, r#"{"emoji":"\uD83D\uDE00"}"#).unwrap();
         interp.set_var("d", r).unwrap();
@@ -1115,6 +1156,7 @@ mod tests {
     #[test]
     fn test_decode_lone_surrogate_error() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         // Lone high surrogate without low pair
         assert!(decode(&mut interp, r#"{"x":"\uD83D"}"#).is_err());
         // Lone low surrogate
@@ -1126,6 +1168,7 @@ mod tests {
     #[test]
     fn test_decode_utf8_multibyte() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         // CJK characters directly embedded in JSON (multi-byte UTF-8)
         let r = decode(&mut interp, r#"{"name":"你好世界"}"#).unwrap();
         interp.set_var("d", r).unwrap();
@@ -1137,6 +1180,7 @@ mod tests {
     #[test]
     fn test_decode_complex_nested() {
         let mut interp = Interp::new();
+        let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let json = r#"{"users":[{"name":"Alice","scores":[95,87,92]},{"name":"Bob","scores":[78,88]}]}"#;
         let d = decode(&mut interp, json).unwrap();
         interp.set_var("d", d).unwrap();

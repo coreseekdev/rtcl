@@ -58,7 +58,7 @@ proc ::log::ingest {event args} {
             error "log::ingest: unknown option \"$k\""
         }
     }
-    if {$event eq "" || [string index $event 0] ne "\{" || [catch {json decode $event}]} {
+    if {$event eq "" || [string index $event 0] ne "\{" || [catch {::rtcl::json decode $event}]} {
         error "log::ingest: event must be a JSON object text"
     }
     lappend events $event
@@ -188,7 +188,7 @@ proc ::log::stats {field args} {
     }
     set counts [dict create]
     foreach idx [::log::_select $source] {
-        set d [json decode [lindex $events $idx]]
+        set d [::rtcl::json decode [lindex $events $idx]]
         if {![dict exists $d $field]} { continue }
         set v [dict get $d $field]
         if {[dict exists $counts $v]} {
@@ -231,7 +231,7 @@ proc ::log::hist {field buckets args} {
     }
     set vals [list]
     foreach idx [::log::_select $source] {
-        set d [json decode [lindex $events $idx]]
+        set d [::rtcl::json decode [lindex $events $idx]]
         if {![dict exists $d $field]} { continue }
         set v [dict get $d $field]
         # 只收数值（true/false 不是 double；注意不能再用 string is

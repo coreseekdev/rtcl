@@ -996,7 +996,7 @@ fn list_commands_in(
     };
     let mut seen: crate::interp::varmap::FxHashedMap<&str, usize> = crate::interp::varmap::FxHashedMap::default();
     for (i, key) in interp.command_order.iter().enumerate() {
-        if live(key) && !interp.is_command_hidden(key) {
+        if live(key) {
             seen.insert(key.as_str(), i);
         }
     }

@@ -109,7 +109,19 @@ rtcl CLI 不接受脚本参数（`rtcl -f s.tcl a b` 报 usage，见 §3 I8）�
 
 ### A. 命令模型
 
-#### A1 `info commands` 是白名单，不是枚举 `P0`（结构部分未动）
+#### A1 `info commands` 是白名单，不是枚举 `P0` [已完成 0490190d + 后续批]
+
+> **实测（2026-12-06，用户裁定 = 必须 import）**：28 个 rtcl 专属注册
+> 名 + rtcl_ext.tcl 的 10 个 proc 迁 ::rtcl（::rtcl ns 于
+> register_builtins 在席 + 全量导出）；tcl::process 反向分歧顺手修；
+> lambda/curry 匿名命令固定全局裸键 + ensemble 命令建调用方作用域；
+> json 族迁 ::rtcl::json（A1-b）；`hidden_commands` 集退役（宿主
+> hide/show API 改走 oracle 的 hidden_cmds——dynmod 包装层迁移）；
+> 34 个 ext 测试 #[cfg(feature = "ext")] 门控——**no-ext 组合
+> （rtcl_std 减 ext）864/0 首次全绿**；::rtcl ns 枚举可见性 3 探针
+> 归档 probes-known（DIVERGENCES 2026-12-06 节）。oo_hidden_ns_cmds
+> 随 OO 收敛批（property 的 oracle 家迁移）。TCL_INIT_CMD_ORDER 保
+> 留排序职责（B1-a 统一表时退役）。
 
 **结论**。rtcl 的 `info commands` / `info procs` 枚举的不是命令表，而是一份
 手写的 101 个名字的清单 `TCL_INIT_CMD_ORDER`，按 tclsh 的注册序排列；凡是在

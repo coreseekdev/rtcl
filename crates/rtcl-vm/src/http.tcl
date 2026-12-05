@@ -82,10 +82,10 @@ proc ::http::_request {method url body optargs} {
     variable calls
     set id [incr nextid]
     dict set calls $id [list $command $stream]
-    # 选项以 JSON 过桥（JS 侧 JSON.parse；手搓小对象——json encode
+    # 选项以 JSON 过桥（JS 侧 JSON.parse；手搓小对象——::rtcl::json encode
     # 无 schema 时按字符串编码，见 ui.tcl 同款做法）。-stream 仅在
     # 需要时出现，保持既有线格式不变。
-    set opts "\{\"timeout\":$timeout,\"ctype\":[json encode $ctype str]"
+    set opts "\{\"timeout\":$timeout,\"ctype\":[::rtcl::json encode $ctype str]"
     if {$stream ne ""} { append opts ",\"stream\":true" }
     append opts "\}"
     if {[catch {__rtcl_http $id $method $url $body $opts $headers} err]} {

@@ -42,14 +42,14 @@ proc ::ui::_parent {path} {
 
 # 模型值过线：本身能 parse 为 JSON 的原样过（数字/列表/对象），
 # 否则按字符串编码。渲染器侧声明自己期望的类型。
-# 注意 rtcl 的 json decode 对齐 Tcl json 包、要求根为 object/array，
+# 注意 rtcl 的 ::rtcl::json decode 对齐 Tcl json 包、要求根为 object/array，
 # 但 RFC 8259 允许裸标量——true/false/null 与 JSON number 同样原样过线，
 # 否则 "false" 到 JS 侧真值化出错（!!"false" === true）。
 proc ::ui::_json_or_string {value} {
-    if {![catch {json decode $value}]} { return $value }
+    if {![catch {::rtcl::json decode $value}]} { return $value }
     if {$value eq "true" || $value eq "false" || $value eq "null"} { return $value }
     if {[regexp {^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$} $value]} { return $value }
-    json encode $value str
+    ::rtcl::json encode $value str
 }
 
 proc ::ui::_check_value {type opt kind meta value} {
@@ -76,10 +76,10 @@ proc ::ui::_check_value {type opt kind meta value} {
         }
         json {
             # 原样过桥的 JSON payload（-vegalite/-preview）：词表层先验
-            # 语法，坏了就是 Tcl 错误。json decode 只收对象/数组为根
+            # 语法，坏了就是 Tcl 错误。::rtcl::json decode 只收对象/数组为根
             # （rtcl 语义），故包一层数组再解——标量 JSON 也合法；空串
             # 不是任何 JSON 值。
-            if {$value eq "" || [catch {json decode "\[$value\]"}]} {
+            if {$value eq "" || [catch {::rtcl::json decode "\[$value\]"}]} {
                 error "bad value \"$value\" for $opt on $type: expected JSON"
             }
         }
@@ -88,22 +88,22 @@ proc ::ui::_check_value {type opt kind meta value} {
 
 proc ::ui::_encode_value {kind value} {
     switch -- $kind {
-        number  { json encode $value num }
-        bool    { json encode $value bool }
+        number  { ::rtcl::json encode $value num }
+        bool    { ::rtcl::json encode $value bool }
         json    { return $value }
         list {
             # Tcl 列表 → JSON 数组（-columns 等键名列表；元素各自编码）
             set parts [list]
-            foreach e $value { lappend parts [json encode $e str] }
+            foreach e $value { lappend parts [::rtcl::json encode $e str] }
             return "\[[join $parts ,]\]"
         }
-        default { json encode $value str }
+        default { ::rtcl::json encode $value str }
     }
 }
 
 proc ::ui::_encode_events {evlist} {
     set parts [list]
-    foreach e $evlist { lappend parts [json encode $e str] }
+    foreach e $evlist { lappend parts [::rtcl::json encode $e str] }
     return "\[[join $parts ,]\]"
 }
 
@@ -115,7 +115,7 @@ proc ::ui::_props_json {type props} {
         set kind string
         if {[dict exists $spec $k]} { set kind [lindex [dict get $spec $k] 0] }
         if {$k eq "bind"} { set kind string }
-        lappend parts "[json encode $k str]:[::ui::_encode_value $kind $v]"
+        lappend parts "[::rtcl::json encode $k str]:[::ui::_encode_value $kind $v]"
     }
     return "\{[join $parts ,]\}"
 }
@@ -135,17 +135,17 @@ proc ::ui::_emit {opjson} {
 proc ::ui::_emit_create {type path props evlist} {
     set pj [::ui::_props_json $type $props]
     set ej [::ui::_encode_events $evlist]
-    ::ui::_emit "\{\"op\":\"create\",\"path\":[json encode $path str],\"type\":[json encode $type str],\"props\":$pj,\"events\":$ej\}"
+    ::ui::_emit "\{\"op\":\"create\",\"path\":[::rtcl::json encode $path str],\"type\":[::rtcl::json encode $type str],\"props\":$pj,\"events\":$ej\}"
 }
 
 proc ::ui::_emit_set {path props evlist} {
     set pj [::ui::_props_json [dict get $::ui::widgets $path] $props]
     set ej [::ui::_encode_events $evlist]
-    ::ui::_emit "\{\"op\":\"set\",\"path\":[json encode $path str],\"props\":$pj,\"events\":$ej\}"
+    ::ui::_emit "\{\"op\":\"set\",\"path\":[::rtcl::json encode $path str],\"props\":$pj,\"events\":$ej\}"
 }
 
 proc ::ui::_emit_delete {path} {
-    ::ui::_emit "\{\"op\":\"delete\",\"path\":[json encode $path str]\}"
+    ::ui::_emit "\{\"op\":\"delete\",\"path\":[::rtcl::json encode $path str]\}"
 }
 
 # ── catalog 定义与词表命令生成 ─────────────────────────────
@@ -513,11 +513,11 @@ proc ::ui::model {sub args} {
             # 模型里的字符串与 Tcl 侧直接 set 的字符串同形（get 不带引
             # 号；回推 JS 时再编码回 JSON 串）。其余值（对象/数组/数/
             # 布尔/null 文本）按原文本存（行 JSON 串的既有约定）。
-            if {[string index $value 0] eq "\"" && ![catch {json decode "\[$value\]"} arr]} {
+            if {[string index $value 0] eq "\"" && ![catch {::rtcl::json decode "\[$value\]"} arr]} {
                 set value [lindex $arr 0]
             }
             dict set model {*}[::ui::_model_keys $path] $value
-            ::ui::_emit "\{\"op\":\"model\",\"sub\":\"set\",\"path\":[json encode $path str],\"value\":[::ui::_json_or_string $value]\}"
+            ::ui::_emit "\{\"op\":\"model\",\"sub\":\"set\",\"path\":[::rtcl::json encode $path str],\"value\":[::ui::_json_or_string $value]\}"
             return $value
         }
         get {
@@ -534,7 +534,7 @@ proc ::ui::model {sub args} {
             set path [lindex $args 0]
             set keys [::ui::_model_keys $path]
             if {[dict exists $model {*}$keys]} { dict unset model {*}$keys }
-            ::ui::_emit "\{\"op\":\"model\",\"sub\":\"unset\",\"path\":[json encode $path str]\}"
+            ::ui::_emit "\{\"op\":\"model\",\"sub\":\"unset\",\"path\":[::rtcl::json encode $path str]\}"
             return
         }
         default {

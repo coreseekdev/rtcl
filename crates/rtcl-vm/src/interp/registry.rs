@@ -199,11 +199,11 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     CmdEntry { name: "::rtcl::untaint",   func: introspect::cmd_untaint,    cat: Extension, cmd_id: None, usage: "varName",                    help: "Remove taint from a variable" },
     // ── JSON extension ─────────────────────────────────────────────────────
     #[cfg(feature = "json")]
-    CmdEntry { name: "json",        func: json::cmd_json,            cat: Extension, cmd_id: None, usage: "subcommand ?arg ...?",       help: "JSON encode/decode" },
+    CmdEntry { name: "::rtcl::json",        func: json::cmd_json,            cat: Extension, cmd_id: None, usage: "subcommand ?arg ...?",       help: "JSON encode/decode" },
     #[cfg(feature = "json")]
-    CmdEntry { name: "json::decode", func: json::cmd_json_decode,    cat: Extension, cmd_id: None, usage: "?-index? ?-null string? ?-schema? json-string", help: "Decode JSON to Tcl value" },
+    CmdEntry { name: "::rtcl::json::decode", func: json::cmd_json_decode,    cat: Extension, cmd_id: None, usage: "?-index? ?-null string? ?-schema? json-string", help: "Decode JSON to Tcl value" },
     #[cfg(feature = "json")]
-    CmdEntry { name: "json::encode", func: json::cmd_json_encode,    cat: Extension, cmd_id: None, usage: "value ?schema?",             help: "Encode Tcl value to JSON" },
+    CmdEntry { name: "::rtcl::json::encode", func: json::cmd_json_encode,    cat: Extension, cmd_id: None, usage: "value ?schema?",             help: "Encode Tcl value to JSON" },
     // ── 9.1 新增数学命令（TIP 521/745；tclBasic.c 的 builtin 注册面）──
     CmdEntry { name: "divmod",     func: fpmath::cmd_divmod,     cat: Standard, cmd_id: None, usage: "dividend divisor", help: "Integer division: {quotient remainder} list" },
     CmdEntry { name: "fpclassify", func: fpmath::cmd_fpclassify, cat: Standard, cmd_id: None, usage: "floatValue",       help: "Floating point classification word" },
@@ -707,7 +707,13 @@ impl Interp {
         // 全量导出（namespace import ::rtcl::* 的前提——注册的内建
         // 不自动导出）。
         self.ensure_ns_path("::rtcl");
+        self.ensure_ns_path("::rtcl::json");
         if let Some(info) = self.namespaces.get_mut("::rtcl") {
+            if info.export_patterns.is_empty() {
+                info.export_patterns.push("*".to_string());
+            }
+        }
+        if let Some(info) = self.namespaces.get_mut("::rtcl::json") {
             if info.export_patterns.is_empty() {
                 info.export_patterns.push("*".to_string());
             }
@@ -957,7 +963,6 @@ impl Interp {
     /// (present builtins in tclsh sequence), then append rtcl's superset
     /// commands and hide them from `info commands`.
     pub(crate) fn seed_command_order(&mut self) {
-        self.hidden_commands.clear();
         // The pre-seed log holds the REGISTRATION order (CMD_TABLE,
         // stdlib defs, ensemble/proc creations) — keep it; the canonical
         // names are re-emitted in tclsh's sequence first, the remaining
@@ -987,19 +992,6 @@ impl Interp {
         // ::tcl::tm::roots) are visible inside their namespaces, exactly
         // like tclsh.
         let canonical = |k: &str| Self::TCL_INIT_CMD_ORDER.contains(&k);
-        let hideable = |k: &str| -> bool {
-            let (ns, tail) = match k.rsplit_once("::") {
-                Some((p, t)) if !p.is_empty() => {
-                    (format!("::{}", p), t.to_string())
-                }
-                _ => (
-                    "::".to_string(),
-                    k.trim_start_matches("::").to_string(),
-                ),
-            };
-            ns == "::" && !canonical(&tail)
-        };
-
         // Canonical pass: tclsh's registration sequence (the log carries
         // the CANONICAL text; the listing walk maps stored `::`-prefixed
         // variants back onto it).
@@ -1040,9 +1032,6 @@ impl Interp {
                 continue;
             }
             seen.insert(k.clone());
-            if hideable(k) {
-                self.hidden_commands.insert(k.clone());
-            }
             self.command_order.push(k.clone());
         }
     }
@@ -1050,15 +1039,12 @@ impl Interp {
     // -- Command registration ------------------------------------------------
 
     /// Register an external command (always categorised as Extension).
-    /// Host-side extras are hidden from `info commands` (tclsh's visible
-    /// surface is exactly the canonical 101); a host overriding a
-    /// canonical name stays visible.
+    /// ARCH-TODO A1（2026-12-06）：宿主扩展不再默认隐藏——:: 面如实
+    /// 列举（oracle 语义：存在即可见）；宿主要不可见走 oracle 的
+    /// interp hide 面（hidden_cmds）。
     pub fn register_command(&mut self, name: &str, func: CommandFunc) {
         if self.commands.insert(name.to_string(), func).is_none() {
             self.note_new_command(name);
-        }
-        if !Self::TCL_INIT_CMD_ORDER.contains(&name) {
-            self.hide_command(name);
         }
         self.command_categories.insert(name.to_string(), CommandCategory::Extension);
         // A host command shadowing a Tier-1 name (`set`/`if`/…) must
@@ -1077,9 +1063,6 @@ impl Interp {
     ) {
         if self.commands.insert(name.to_string(), func).is_none() {
             self.note_new_command(name);
-        }
-        if !Self::TCL_INIT_CMD_ORDER.contains(&name) {
-            self.hidden_commands.insert(name.to_string());
         }
         self.command_categories.insert(name.to_string(), CommandCategory::Extension);
         self.command_meta.insert(name.to_string(), meta);

@@ -94,12 +94,12 @@ thread_local! {
 /// below run with the child in hand and raise on the parent, so the code
 /// travels with the message and is installed when it gets there.
 #[derive(Debug)]
-struct Failure {
+pub(crate) struct Failure {
     msg: String,
     code: Option<String>,
 }
 
-type Fallible<T> = std::result::Result<T, Failure>;
+pub(crate) type Fallible<T> = std::result::Result<T, Failure>;
 
 impl Failure {
     fn new(msg: impl Into<String>, code: &str) -> Self {
@@ -747,7 +747,7 @@ impl Interp {
     /// `commands`, `procs` and `ensembles` — nothing an invocation resolves
     /// through keeps it — and is kept under `token` for `interp expose`
     /// and `interp invokehidden`.
-    fn hide_command_truly(&mut self, name: &str, token: &str) -> Fallible<()> {
+    pub(crate) fn hide_command_truly(&mut self, name: &str, token: &str) -> Fallible<()> {
         if token.contains("::") {
             return Err(Failure::new(
                 "cannot use namespace qualifiers in hidden command token (rename)",
@@ -810,7 +810,7 @@ impl Interp {
     }
 
     /// `interp expose`: the hidden command `token` goes back, as `name`.
-    fn expose_command_truly(&mut self, token: &str, name: &str) -> Fallible<()> {
+    pub(crate) fn expose_command_truly(&mut self, token: &str, name: &str) -> Fallible<()> {
         if name.contains("::") {
             return Err(Failure::new(
                 "cannot expose to a namespace (use expose to toplevel, then rename)",

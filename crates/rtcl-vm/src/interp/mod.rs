@@ -674,10 +674,6 @@ pub struct Interp {
     pub(crate) in_rt_prelude: bool,
     /// Namespace creation order (`namespace children` replay).
     pub(crate) ns_order: Vec<String>,
-    /// rtcl-superset commands hidden from `info commands`: tclsh 8.6.17
-    /// exposes exactly 101 globals; rtcl's extra commands stay invokable
-    /// but invisible, matching the oracle's listing surface.
-    pub(crate) hidden_commands: VarSet,
     /// Live coroutines (`coroutine name cmd` → record).  A suspended
     /// record owns the coroutine's frames and the frozen bytecode-level
     /// chain (innermost last); a running record is empty (state lives in
@@ -1350,7 +1346,7 @@ pub struct Interp {
     /// table an invocation resolves through — a script in this
     /// interpreter gets `invalid command name` — until `interp expose`
     /// puts them back; only the master's `interp invokehidden` reaches
-    /// them meanwhile.  ([`Interp::hidden_commands`] is another thing:
+    /// them meanwhile.  (the oracle `interp hide` set is another thing:
     /// a listing filter for host bridges, invokable as ever.)
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) hidden_cmds: HashMap<String, commands::interp_cmd::HiddenCmd>,
@@ -1591,7 +1587,6 @@ impl Interp {
             ens_rewrite: None,
             command_order: Vec::new(),
             ns_order: vec!["::".to_string()],
-            hidden_commands: VarSet::default(),
             coroutines: VarMap::default(),
             coro_ctx: None,
             coro_chain: Vec::new(),
@@ -2264,7 +2259,6 @@ impl Interp {
     fn rebuild_command_order_live(&mut self) {
         let Self {
             command_order,
-            hidden_commands,
             commands,
             procs,
             ensembles,
@@ -2283,7 +2277,6 @@ impl Interp {
                 || import_aliases.contains_key(&alt)
         };
         command_order.retain(|k| is_live(k));
-        hidden_commands.retain(|k| is_live(k));
     }
 
     /// 注入文件系统数据面服务（wasm 宿主由此把 open/file/source 的
@@ -2293,24 +2286,29 @@ impl Interp {
         self.host_fs = fs;
     }
 
-    /// Hide a command from `info commands` (invokable but invisible —
-    /// the mechanism behind host bridges and internal dispatch wrappers;
-    /// probe with `namespace which`, not `info commands`).
+    /// Hide a command from `info commands` (oracle `interp hide`
+    /// semantics: moved out of the command tables, invokable only via
+    /// `interp invokehidden`). The mechanism behind host bridges'
+    /// internal dispatch wrappers. ARCH-TODO A1（2026-12-06）：原
+    /// rtcl-internal `hidden_commands` 集退役，宿主面统一走 oracle 的
+    /// hidden_cmds——`namespace which` 探测面不变。
     pub fn hide_command(&mut self, name: &str) {
-        self.hidden_commands.insert(name.trim_start_matches("::").to_string());
+        let bare = name.trim_start_matches(':').to_string();
+        // 内部名（__dynmodv2:… 等）无 `::`，token = 裸名本身。
+        if self.hide_command_truly(&bare, &bare).is_err() {
+            return;
+        }
     }
 
-    /// Un-hide a command from `info commands` (the inverse of
-    /// `hide_command`): wish lists its widget constructors and paths
-    /// (`button`, `.b`, `.m` clone children) among the visible surface,
-    /// so a Tk host bridge opts its registrations back in.
+    /// Un-hide a command hidden via [`Self::hide_command`] (oracle
+    /// `interp expose` semantics): restored at its original global
+    /// bare key.  Tk 宿主桥把部件构造器/路径（`button`、`.b`）选回
+    /// 可见面时用。
     pub fn show_command(&mut self, name: &str) {
-        self.hidden_commands.remove(name.trim_start_matches("::"));
-    }
-
-    /// Whether `name` is currently hidden from listings.
-    pub fn is_command_hidden(&self, name: &str) -> bool {
-        self.hidden_commands.contains(name.trim_start_matches("::"))
+        let bare = name.trim_start_matches(':').to_string();
+        if self.expose_command_truly(&bare, &bare).is_err() {
+            return;
+        }
     }
 
     /// True iff `qualified` is an existing namespace — either materialised
@@ -3143,7 +3141,7 @@ mod tests {
     #[test]
     fn test_stdlib_json_encode_string() {
         let mut interp = Interp::new();
-        let result = interp.eval(r#"json::encode "hello world""#).unwrap();
+        let result = interp.eval(r#"::rtcl::json::encode "hello world""#).unwrap();
         assert_eq!(result.as_str(), "\"hello world\"");
     }
 
@@ -3151,7 +3149,7 @@ mod tests {
     fn test_stdlib_json_encode_num() {
         let mut interp = Interp::new();
     let _ = interp.eval("namespace import ::rtcl::*");
-        let result = interp.eval("json::encode 42 num").unwrap();
+        let result = interp.eval("::rtcl::json::encode 42 num").unwrap();
         assert_eq!(result.as_str(), "42");
     }
 

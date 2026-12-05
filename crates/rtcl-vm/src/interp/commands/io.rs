@@ -521,7 +521,10 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "atime" | "mtime" => Some(4),
         _ => None,
     };
-    if args.len() < 3 || sub_max.is_some_and(|m| args.len() > m) {
+    // file mkdir 零路径 = 静默成功（oracle 钉形 2026-12-06：
+    // catch {file mkdir} = 0；mkdir 臂的零迭代循环即全语义）。
+    let mkdir_zero_ok = subcmd == "mkdir" && args.len() == 2;
+    if !mkdir_zero_ok && (args.len() < 3 || sub_max.is_some_and(|m| args.len() > m)) {
         let head = if args[0]
             .as_str()
             .ends_with(&format!("::{}", subcmd))
@@ -533,6 +536,19 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(Error::wrong_args_with_usage(
             head, 3, args.len(), &sub_usage,
         ));
+    }
+
+    // file mkdir 零路径 = 静默成功（oracle 钉形）——mkdir 臂循环
+    // 零迭代即全语义，不落单路径快径（args[2] 越界）。
+    if subcmd == "mkdir" {
+        for j in 2..args.len() {
+            let p = args[j].as_str();
+            interp
+                .host_fs
+                .mkdir(p, true)
+                .map_err(|e| posix_error(interp, format!("can't create directory \"{}\"", p), &e))?;
+        }
+        return Ok(Value::empty());
     }
 
     let path = args[2].as_str();

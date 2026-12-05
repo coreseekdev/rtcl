@@ -502,7 +502,12 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             format!("invalid namespace-split command name \"{invoked}\""),
             ErrorCode::NotFound,
         )),
-    };
+    }
+    .map_err(|e| {
+        // D1：wrong-args 于作用域内即席渲染（头 = 拆分调用名）——
+        // restore 后渲染则状态已清、头回平面形（首批实测回归案）。
+        super::commands::namespace::render_ens_wrong_args(interp, e)
+    });
     interp.ens_rewrite = saved_rewrite;
     out
 }

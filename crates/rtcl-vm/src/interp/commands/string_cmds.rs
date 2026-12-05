@@ -407,16 +407,15 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let subcmd = resolve_string_subcmd(args[1].as_str())?;
     if let Some((min, max, usage)) = string_subcmd_usage(&subcmd) {
         if args.len() < min || max.is_some_and(|m| args.len() > m) {
-            // usage 头：拆分调用名（args[0] 以 ::<sub> 结尾）逐字
-            //（oracle objv[0] 嵌调用名——::tcl::string::map 形）；顶层
-            // = 字面 "string <sub>"（零字节变化）。
-            let head = if args[0].as_str().ends_with(&format!("::{}", subcmd)) {
-                args[0].as_str().to_string()
-            } else {
-                format!("string {}", subcmd)
-            };
+            // D1 argv 契约（2026-12-06）：头 = 平面形「string <sub>」；
+            // split 形（::tcl::string::<sub>）的头由 ns_split 转发器的
+            // EnsRewrite 统一还原为调用名（原 ends_with 判别式退役——
+            // 集中化后字面位点同步生效，见本文件各字面头位点）。
             return Err(Error::wrong_args_with_usage(
-                head, min, args.len(), usage,
+                format!("string {}", subcmd),
+                min,
+                args.len(),
+                usage,
             ));
         }
     }

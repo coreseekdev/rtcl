@@ -3109,7 +3109,7 @@ fn parent_ns(ns: &str) -> String {
 /// gets too complicated"——ens3-C 钉形：-parameters ensemble 的 0 参
 /// proc 回原名；状态留待作用域出口 restore）；其余 wrong-args 形常
 /// 规渲染，非 wrong-args 原样返回。
-fn render_ens_wrong_args(interp: &Interp, e: Error) -> Error {
+pub(crate) fn render_ens_wrong_args(interp: &Interp, e: Error) -> Error {
     let is_wrong_args = match &e {
         Error::WrongNumArgs { .. } => true,
         Error::WrongArgsMsg(m) => m.starts_with("wrong # args: should be \""),

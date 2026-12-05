@@ -474,8 +474,11 @@
   + 读路径对已声明变量触发 read trace。clock-ivm 首面已落（2026-12-05）：::tcl::unsupported::clock::configure
   注册（tclClock.c ClockConfigureObjCmd 同构：选项循环 + 唯一前缀解析
   （-valid ≡ -validate）+ -validate 存储/GET 布尔（defFlags 初始 0 形））
-  ——首行已过；下一缺面 = ::tcl::clock::DataDir（9.1 clock.tcl 的
-  ns-eval 内 variable init 声明在 rtcl 的读链，另案续）。
+  ——首行已过；级联下一环 = ::tcl::clock::DataDir（clock.test 的
+  `$::tcl::clock::DataDir` 读——clock.tcl 直声形在 rtcl 已对
+  （dv4 探针：ns-eval 两段 variable init + qualified 读 ✓）——分歧在
+  clock-ivm 全语境（-valid 翻转 + source clock.test 的组合态），需
+  clock.test 首个 DataDir 读的实际命令定位后另案续）。
 - [ ] **errorInfo 行号族深钻定标（2026-12-05 插桩结论）**：error-2.3/
   2.6 形（3 参 error 传 $errorInfo + 外层 catch）rtcl 帧
   "(procedure \"foo2\" line 1)" vs oracle line 3。插桩定标：①

@@ -2561,3 +2561,28 @@ var_link_matrix（基线立案）。
   （RtclHandle 模块化重构后复跑确认）。
 - 会话终态 tip = a3839e97；0.8 F1/F2 与 0.11 G1 为余项（ARCH-TODO
   已标注）。
+
+---
+
+## ARCH-TODO 1.1（2026-12-06）：B1-a/B1-b 测量与决策
+
+**测量**（judge 语料 + 探针的未排序输出依赖面）：
+- judge 语料（97 文件，逐字节对拍）：裸打印/裸比较迭代面的用例仅
+  **2 处**——`dict_basic.tcl` 的 `puts [dict keys $d]` ×2（小表，
+  序面稳定）；其余 14 个文件对迭代面的引用全部序不敏感
+  （llength/exists/包含判断形）。
+- 探针：8 个文件有裸迭代输出钉形（cmds/ic/ivars2/ns_zombie_rebuild/
+  probe1/q114b/trv_d13/trv_d22）；另有 oo 子表序（B1 止血的
+  TclTableOwned）、`info commands` 枚举序（TCL_INIT_CMD_ORDER 重放）、
+  `array names` 序（tcl_order 重放）与 tclhash 单测的 oracle 序钉形
+  ——这些是 rtcl 对齐质量的**主动承载面**，不是负担。
+
+**决策：B1-a（保序容器）**。理由：
+- B1-b（声明序不保证 + 期望侧排序）= 把「逐字节对齐 oracle」这一
+  核心质量主张清零——judge 是运行期求值 + 逐字节比对，语料的期望
+  直接由 oracle 生成，序一旦不保证，上述钉形面永久转红。
+- B1-a 的机制已由 B1 止血验证（TclTableOwned：插入/删除/重建的
+  Tcl 力学增量维护，序与重放逐位一致、内存以活键为界）。
+- 落点 = 1.2 §5 统一命令表（命令表本身即保序表），随后变量表/
+  子命名空间表跟进；tcl_order*、command_order、ns_order、
+  TCL_INIT_CMD_ORDER 随统一表落地逐层退役。

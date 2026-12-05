@@ -450,6 +450,14 @@
   死锁——禁用）。附 vm_exec dispatch_site/scratch 空 vector 守卫
   （basic-48.7 {*} 展开错误路径曾 panic）。
   acceptance：total 35237→35376（basic 解锁 +139）、failed 1509→1496。
+- [x] **ext feature 族拆分（2026-12-05 用户指令）**：ext = rtcl +
+  jimtcl 扩展并集（rtcl_std 兼容面不变）；ext_rtcl / ext_jimtcl 分别
+  开放各自的——ext_rtcl = rtcl 专属（rtcl_ext.tcl 脚本层 + case/
+  disassemble/xtrace/taint/untaint）；ext_jimtcl = jimtcl 兼容
+  （range/exists/local/upcall/defer/stacktrace/pack/unpack/loop/
+  lsubst/rand）。三 Cargo（vm/core/cli）贯通 + registry 16 门按族
+  cfg。矩阵：default（并集）✓、--features ext ✓、vm 级减一组合
+  （ext_jimtcl-only / ext_rtcl-only）各 0 error ✓。门禁全绿。
 - [x] **upvar 重定向首段（2026-12-05）**：`variable` 声明的 ns 变量经
   cmd_upvar 重定向时改写全局别名而非覆写帧链接（ns_declared_globals
   来源标记判据——judge gen_upvar-7.1 陈旧别名污染钉形）。judge 97/0。

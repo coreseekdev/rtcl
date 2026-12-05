@@ -1329,6 +1329,21 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 
 ## 5. 统一命令表（A1–A5 的共同目标）
 
+> **续作注记（2026-12-06，rename path 臂 = f23ff2e7 已落）**：
+> 三解析器审计——dispatch（eval.rs）/lookup_command_key（origin/which/
+> import）/resolve_command_key（rename）的臂序在 A2 止血后已一致
+> （当前 ns → path → 全局），但**臂集仍是超集关系**：dispatch 含
+> colon-runs 归一、`::pp` 裸键绝对名、import 链等臂，lookup 缺
+> colon-runs/`::pp`，rename 缺 `::set` 剥前缀臂。step-1 = 抽公共核
+> `resolve_command_all`（返回 key + facet：Proc/Builtin/Ensemble/
+> Alias），三解析器全部委托（各保留自己的 facet 后处理：dispatch
+> 的 cmd_cache/JIT 折叠、origin 的链跟进、rename 的 ensemble 键形）；
+> 每个臂启用前先 oracle 钉形验证（arm 的新增只允许在「oracle 也
+> 解析」的前提下发生——否则不启）。step-2 = B1-a 命令表（枚举序从
+> 重放转增量，TCL_INIT_CMD_ORDER/hidden 随 A1 退役）。**step-3 =
+> A1 的 ::rtcl:: 迁移需要用户裁定（委托可见 vs 必须 import——文档
+> 明言）**，未裁定前 A1 不动。
+
 **数据**
 
 ```rust

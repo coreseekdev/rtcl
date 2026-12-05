@@ -465,7 +465,18 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     a.push(args[0].clone());
     a.push(Value::from_str(sub));
     a.extend(args[1..].iter().cloned());
-    match fam {
+    // D1 argv 契约（ARCH-TODO，2026-12-06）：split 形的 wrong-args 头
+    // 由**分发器统一重写一次**（EnsRewrite——头 = 拆分调用名），实现
+    // 面不再看调用名形状（原逐位点 ends_with 判别式退役）。set/
+    // restore 配对（A1-b 后载体 = Interp::ens_rewrite）；actual <
+    // inserted 的放弃守卫由 render 侧同律。
+    let saved_rewrite = interp.ens_rewrite.take();
+    interp.ens_rewrite = Some(crate::error::EnsRewrite {
+        source: vec![invoked.to_string()],
+        removed: 1,
+        inserted: 1,
+    });
+    let out = match fam {
         "array" => array::cmd_array(interp, &a),
         "binary" => binary::cmd_binary(interp, &a),
         "info" => oo::cmd_info_entry(interp, &a),
@@ -491,7 +502,9 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             format!("invalid namespace-split command name \"{invoked}\""),
             ErrorCode::NotFound,
         )),
-    }
+    };
+    interp.ens_rewrite = saved_rewrite;
+    out
 }
 
 /// 拆分行宏摊平：整表展开（数组字面量须整体出自宏——单宏位不能膨胀

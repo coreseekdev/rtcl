@@ -679,7 +679,10 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "map" => {
             if args.len() < 4 || args.len() > 5 {
                 return Err(Error::wrong_args_with_usage(
-                    if args[0].as_str().ends_with("::map") { args[0].as_str().to_string() } else { "string map".to_string() },
+                    // D1 argv 契约（2026-12-06）：头 = 平面形；split 形
+                    // 的头由 ns_split 转发器的 EnsRewrite 统一还原为调
+                    // 用名（原 ends_with 判别式退役）。
+                    "string map",
                     4, args.len(), "?-nocase? mapping string"));
             }
             let (nocase, idx) = if args.len() == 5 {
@@ -809,7 +812,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "replace" => {
             if args.len() < 5 {
                 return Err(Error::wrong_args_with_usage(
-                    if args[0].as_str().ends_with("::replace") { args[0].as_str().to_string() } else { "string replace".to_string() },
+                    "string replace",
                     5, args.len(), "string first last ?newString?"));
             }
             let chars: Vec<char> = str_val.chars().collect();

@@ -1689,7 +1689,7 @@ pub fn cmd_fcopy(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .to_string(),
         ));
     }
-    chan_copy(interp, args)
+    chan_copy(interp, "fcopy", &args[1..])
 }
 
 /// `socket ?-async? ?-myaddr addr? ?-myport myport? host port` /
@@ -2008,7 +2008,27 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ($usage:expr) => {
             return Err(Error::wrong_args_msg(format!(
                 "wrong # args: should be \"{}\"",
-                $usage
+                // usage 头 objv 重写形（oracle objv[0] 嵌调用名）：顶层
+                // 调用名 = "chan" 时字面逐字（零变化）；拆分调用名
+                //（::tcl::chan::<sub>）= 调用名 + usage 去族根/子命令段
+                //（站点字面混有 "chan <sub> …" 与裸 "<sub> …" 两式，
+                // 逐段剥离）。sub = args[1]（分发处已解析）。
+                if args[0].as_str() == "chan" {
+                    $usage.to_string()
+                } else {
+                    let mut u: &str = $usage;
+                    if let Some(r) = u.strip_prefix("chan ") {
+                        u = r;
+                    }
+                    let sub_word = args[1].as_str();
+                    if let Some(r) = u.strip_prefix(sub_word) {
+                        u = r;
+                    }
+                    if let Some(r) = u.strip_prefix(' ') {
+                        u = r;
+                    }
+                    format!("{} {}", args[0].as_str(), u)
+                }
             )))
         };
     }
@@ -2092,7 +2112,15 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             delegate!(cmd_fconfigure, "fconfigure")
         }
-        "copy" => chan_copy(interp, rest),
+        "copy" => {
+            // usage 头 objv 重写形：顶层 "chan copy"/拆分调用名逐字。
+            let head = if args[0].as_str() == "chan" {
+                "chan copy".to_string()
+            } else {
+                args[0].as_str().to_string()
+            };
+            chan_copy(interp, &head, rest)
+        }
         "create" => {
             if n != 2 {
                 wrong_usage!("chan create mode cmdprefix");
@@ -2273,10 +2301,16 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 _ => false,
             };
             if !ok {
-                return Err(Error::wrong_args_msg(
-                    "wrong # args: should be \"chan read channel ?numChars?\" or \"chan read ?-nonewline? channel\""
-                        .to_string(),
-                ));
+                // usage 头 objv 重写形（拆分调用名 ::tcl::chan::read
+                // 逐字 / 顶层 "chan read"）。
+                let head = if args[0].as_str() == "chan" {
+                    "chan read".to_string()
+                } else {
+                    args[0].as_str().to_string()
+                };
+                return Err(Error::wrong_args_msg(format!(
+                    "wrong # args: should be \"{head} channel ?numChars?\" or \"{head} ?-nonewline? channel\""
+                )));
             }
             delegate!(cmd_read, "read")
         }
@@ -2292,7 +2326,15 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             delegate!(cmd_tell, "tell")
         }
-        "truncate" => chan_truncate(interp, rest),
+        "truncate" => {
+            // usage 头 objv 重写形：顶层 "chan truncate"/拆分调用名逐字。
+            let head = if args[0].as_str() == "chan" {
+                "chan truncate".to_string()
+            } else {
+                args[0].as_str().to_string()
+            };
+            chan_truncate(interp, &head, rest)
+        }
         _ => unreachable!(),
     }
 }
@@ -2580,12 +2622,13 @@ fn chan_pipe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// copy from a readable channel to a writable one. Options are matched the
 /// way tclsh does: any prefix of "-size"/"-command" is accepted, and junk
 /// at the option position is a wrong-args (or bad-option) error.
-fn chan_copy(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
+    // head = 调用名头（objv 重写形：顶层 "chan copy"/拆分调用名逐字）
+    // ——由分发臂合成传入，操作数自 args[0] 起。
     let wrong_args = || {
-        Error::wrong_args_msg(
-            "wrong # args: should be \"chan copy input output ?-size size? ?-command callback?\""
-                .to_string(),
-        )
+        Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{head} input output ?-size size? ?-command callback?\""
+        ))
     };
     if args.len() < 2 || args.len() > 6 {
         return Err(wrong_args());
@@ -3089,11 +3132,11 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> Option<i64> {
 }
 
 /// `chan truncate channel ?length?` — truncate a seekable channel.
-fn chan_truncate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+fn chan_truncate(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
     if args.is_empty() || args.len() > 2 {
-        return Err(Error::wrong_args_msg(
-            "wrong # args: should be \"chan truncate channel ?length?\"".to_string(),
-        ));
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{head} channel ?length?\""
+        )));
     }
     let chan_id = args[0].as_str();
     let length = if args.len() == 2 {

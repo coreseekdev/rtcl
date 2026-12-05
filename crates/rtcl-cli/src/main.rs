@@ -131,6 +131,7 @@ struct Args {
 }
 
 fn main() {
+    use std::io::IsTerminal;
     // Native rtcl is the failsafe interpreter branch — JIT execution is
     // exclusively enabled on Wasm targets (browser Wasm / WASI).
     let args = Args::parse();
@@ -152,6 +153,12 @@ fn main() {
             run_command(cmd, moved_args.quiet).map(|()| 0)
         } else if moved_args.interactive {
             run_repl(moved_args.quiet)
+        } else if !std::io::stdin().is_terminal() {
+            // tclsh 同构：无参 + 非 TTY stdin = stdin 作为脚本求值
+            // （tclMain.c：非交互 stdin 逐段读入 eval——`echo 'puts
+            // hi' | tclsh` 打 hi；rtcl 原打帮助使 open |[interpreter]
+            // 子进程面挂起——basic-46 族钉形）。
+            run_stdin(moved_args.quiet).map(|()| 0)
         } else {
             // Default: show help
             print_help();
@@ -223,6 +230,37 @@ fn run_file(path: &PathBuf, quiet: bool) -> Result<(), String> {
 
     let _ = quiet;
 
+    Ok(())
+}
+
+/// 无参 + 非 TTY stdin：逐行读入、括号配齐即求值（tclMain.c 非交互
+/// 语义——**不可 read_to_string 等 EOF**：`open |[interpreter]` 子进程
+/// 面父进程持管道续喂，等 EOF 即死锁，basic-46 族钉形）。非交互不回
+/// 显结果；错误落 stderr 且继续（tclsh 管道同构）。
+fn run_stdin(quiet: bool) -> Result<(), String> {
+    use std::io::BufRead;
+    let _ = quiet;
+    let mut interp = new_interp();
+    let mut input = repl::ReplInput::new();
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| format!("stdin read: {}", e))?;
+        match input.feed(&line) {
+            None => continue,
+            Some(script) => match eval_repl_line(&mut interp, &script) {
+                Ok(()) => {}
+                Err(code) => {
+                    drop(interp);
+                    std::process::exit(code); // top-level exit N
+                }
+            },
+        }
+    }
+    // EOF：残余未配齐缓冲按 tclMain 收尾求值（feed 的 buffer 直取）。
+    let rest = input.buffer().to_string();
+    if !rest.trim().is_empty() {
+        let _ = eval_repl_line(&mut interp, &rest);
+    }
     Ok(())
 }
 

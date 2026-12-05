@@ -442,6 +442,14 @@
   try 侧 opts -errorcode 读 NONE（error-12.4 钉形 bar,FOO）、多 handler
   trap FOO 不匹配（error-14.3 钉形 d e f）。余 40 = errorInfo 行号族 +
   errorstack 族 + try 深水面（见 triage）。
+- [x] **run_stdin 逐行求值（2026-12-05，basic ERR→147/56/14）**：
+  无参 + 非 TTY stdin 原打 REPL 帮助——`open |[interpreter]` 子进程面
+  （basic-46 族起十余测试）父进程 while-gets 永挂 → basic.test 等多文件
+  ERR。修 = tclMain.c 同构：无参非 TTY 逐行读入、括号配齐即求值、非交互
+  不回显、错误落 stderr 继续（read_to_string 等 EOF 会与持管道的父进程
+  死锁——禁用）。附 vm_exec dispatch_site/scratch 空 vector 守卫
+  （basic-48.7 {*} 展开错误路径曾 panic）。
+  acceptance：total 35237→35376（basic 解锁 +139）、failed 1509→1496。
 - [ ] **errorInfo 行号族深钻定标（2026-12-05 插桩结论）**：error-2.3/
   2.6 形（3 参 error 传 $errorInfo + 外层 catch）rtcl 帧
   "(procedure \"foo2\" line 1)" vs oracle line 3。插桩定标：①

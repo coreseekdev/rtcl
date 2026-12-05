@@ -7,7 +7,7 @@ assemble: assemble.test:	Total	281	Passed	31	Skipped	4	Failed	246
 assocd: assocd.test:	Total	11	Passed	0	Skipped	11	Failed	0
 async: async.test:	Total	12	Passed	0	Skipped	12	Failed	0
 autoMkindex: ERR
-basic: ERR
+basic: basic.test:	Total	147	Passed	56	Skipped	77	Failed	14
 bigdata: bigdata.test:	Total	113	Passed	0	Skipped	113	Failed	0
 binary: binary.test:	Total	751	Passed	628	Skipped	90	Failed	33
 brodnik: brodnik.test:	Total	422	Passed	0	Skipped	422	Failed	0
@@ -17,12 +17,12 @@ clock-ivm: ERR
 clock-no-tzdata: ERR
 clock: ERR
 cmdAH: ERR
-cmdIL: cmdIL.test:	Total	168	Passed	160	Skipped	5	Failed	3
+cmdIL: cmdIL.test:	Total	168	Passed	160	Skipped	6	Failed	2
 cmdInfo: cmdInfo.test:	Total	12	Passed	0	Skipped	12	Failed	0
 cmdMZ: cmdMZ.test:	Total	97	Passed	67	Skipped	1	Failed	29
 compExpr-old: compExpr-old.test:	Total	184	Passed	183	Skipped	1	Failed	0
 compExpr: compExpr.test:	Total	82	Passed	75	Skipped	2	Failed	5
-compile: compile.test:	Total	171	Passed	106	Skipped	33	Failed	32
+compile: compile.test:	Total	171	Passed	107	Skipped	33	Failed	31
 concat: concat.test:	Total	9	Passed	9	Skipped	0	Failed	0
 config: config.test:	Total	9	Passed	9	Skipped	0	Failed	0
 coroutine: ERR
@@ -48,14 +48,14 @@ for-old: for-old.test:	Total	9	Passed	9	Skipped	0	Failed	0
 for: ERR
 get: get.test:	Total	23	Passed	6	Skipped	17	Failed	0
 grapheme: ERR
-history: history.test:	Total	62	Passed	53	Skipped	0	Failed	9
+history: history.test:	Total	62	Passed	60	Skipped	0	Failed	2
 http11: http11.test:	Total	98	Passed	0	Skipped	12	Failed	86
 httpcookie: httpcookie.test:	Total	60	Passed	0	Skipped	60	Failed	0
 httpPipeline: httpPipeline.test:	Total	3992	Passed	0	Skipped	3992	Failed	0
 httpProxy: ERR
 http: ERR
-icu: icu.test:	Total	58	Passed	2	Skipped	0	Failed	56
-idna: idna.test:	Total	101	Passed	93	Skipped	0	Failed	8
+icu: icu.test:	Total	58	Passed	4	Skipped	0	Failed	54
+idna: idna.test:	Total	101	Passed	95	Skipped	0	Failed	6
 if-old: if-old.test:	Total	33	Passed	33	Skipped	0	Failed	0
 if: if.test:	Total	73	Passed	64	Skipped	0	Failed	9
 incr-old: incr-old.test:	Total	14	Passed	14	Skipped	0	Failed	0
@@ -90,14 +90,14 @@ lsetComp: lsetComp.test:	Total	19	Passed	17	Skipped	0	Failed	2
 lset: lset.test:	Total	89	Passed	0	Skipped	89	Failed	0
 macOSXFCmd: macOSXFCmd.test:	Total	14	Passed	0	Skipped	14	Failed	0
 macOSXLoad: macOSXLoad.test:	Total	0	Passed	0	Skipped	0	Failed	0
-main: main.test:	Total	67	Passed	1	Skipped	36	Failed	30
+main: main.test:	Total	67	Passed	4	Skipped	36	Failed	27
 mathfunc: mathfunc.test:	Total	98	Passed	98	Skipped	0	Failed	0
 mathop: mathop.test:	Total	385	Passed	378	Skipped	0	Failed	7
 misc: misc.test:	Total	301	Passed	1	Skipped	299	Failed	1
 msgcat: ERR
 mutex: mutex.test:	Total	12	Passed	0	Skipped	12	Failed	0
 namespace-old: ERR
-namespace: namespace.test:	Total	314	Passed	262	Skipped	3	Failed	49
+namespace: namespace.test:	Total	314	Passed	264	Skipped	3	Failed	47
 notify: notify.test:	Total	23	Passed	0	Skipped	23	Failed	0
 nre: ERR
 obj: obj.test:	Total	84	Passed	8	Skipped	76	Failed	0
@@ -139,20 +139,20 @@ split: split.test:	Total	18	Passed	18	Skipped	0	Failed	0
 stack: stack.test:	Total	3	Passed	0	Skipped	0	Failed	3
 stringObj: stringObj.test:	Total	85	Passed	0	Skipped	85	Failed	0
 string: string.test:	Total	705	Passed	615	Skipped	12	Failed	78
-subst: subst.test:	Total	71	Passed	66	Skipped	1	Failed	4
+subst: subst.test:	Total	71	Passed	69	Skipped	1	Failed	1
 switch: switch.test:	Total	144	Passed	144	Skipped	0	Failed	0
 tailcall: ERR
 tcltest: ERR
 thread: thread.test:	Total	52	Passed	0	Skipped	52	Failed	0
 timer: ERR
-tm: tm.test:	Total	21	Passed	20	Skipped	0	Failed	1
+tm: tm.test:	Total	21	Passed	21	Skipped	0	Failed	0
 trace: trace.test:	Total	290	Passed	218	Skipped	17	Failed	55
 unicodeNormalize: ERR
 unicodeProperties: unicodeProperties.test:	Total	21	Passed	0	Skipped	21	Failed	0
 unixFCmd: ERR
 unixFile: unixFile.test:	Total	7	Passed	0	Skipped	7	Failed	0
 unixForkEvent: unixForkEvent.test:	Total	1	Passed	0	Skipped	1	Failed	0
-unixInit: unixInit.test:	Total	8	Passed	1	Skipped	2	Failed	5
+unixInit: ERR
 unixNotfy: unixNotfy.test:	Total	4	Passed	0	Skipped	4	Failed	0
 unknown: unknown.test:	Total	7	Passed	7	Skipped	0	Failed	0
 unload: unload.test:	Total	27	Passed	0	Skipped	20	Failed	7

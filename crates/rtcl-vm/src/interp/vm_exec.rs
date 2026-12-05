@@ -4103,7 +4103,9 @@ fn dispatch_site(
     let pc = (st.pc - 1) as u32;
     if interp.exec_traces.is_empty() {
         if let Some(slots) = st.cmd_sites.clone() {
-            let name = st.scratch[0].as_str();
+            // scratch 空 = 畸形序列（{*} 展开 error 路径 basic-48.7 钉形）
+            // ——防御性直落 full 分发，不 panic。
+            let name = st.scratch.first().map(|v| v.as_str()).unwrap_or("");
             let (hit, site_def, site_ens_def) = {
                 let slots = slots.borrow();
                 match slots.binary_search_by_key(&pc, |(p, _)| *p) {
@@ -4184,6 +4186,14 @@ fn dispatch_site(
                 None => {}
             }
         }
+    }
+    // scratch 空 = 畸形序列（同 dispatch_site 首臂守卫）——full 分发的
+    // 词向量也需非空才合法；空时按无词错误直返（不 panic）。
+    if st.scratch.is_empty() {
+        return Err(Error::runtime(
+            "invalid command: empty command word",
+            crate::error::ErrorCode::Generic,
+        ));
     }
     let name = st.scratch[0].as_str();
     let r = full(interp, &st.scratch);

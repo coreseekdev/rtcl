@@ -3844,11 +3844,22 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
             let rest = &args[idx..];
+            if rest.is_empty() {
+                return Err(Error::Msg(usage));
+            }
             let name = match rest.len() {
                 1 => interp.channels.system_encoding.clone(),
                 2 => rest[0].as_str().to_string(),
                 _ => {
-                    return Err(Error::Msg(usage));
+                    let opt = rest[0].as_str();
+                    super::list::set_error_code(
+                        interp,
+                        &format!("TCL LOOKUP INDEX option {}", opt),
+                    );
+                    return Err(Error::Msg(format!(
+                        "bad option \"{}\": must be -profile or -failindex",
+                        opt
+                    )));
                 }
             };
             if !crate::encoding::known(&name) {

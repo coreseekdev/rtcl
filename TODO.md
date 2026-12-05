@@ -414,6 +414,12 @@
   程面；④**interp.test stack overflow**（interp-15.8 后 uplevel 1
   $script 递归——interp 机器深度核算缺口）；⑤ioCmd 中止于
   iocmd-21.19 后。interp stack overflow = 崩溃级最高优先。
+- [ ] **encoding convertfrom 单参 = bad option（非 wrong args）**：
+  oracle `encoding convertfrom a` = bad option "a"（Tcl_GetIndexFromObj
+  检测选项名先行——即使无 - 前缀也当选项名解析）；rtcl = wrong # args。
+  encsys_system 探针由此 fail（pre-existing 分歧，encoding -profile
+  重构暴露）。修：单参非选项时走 bad option 错形（rest.len()==1 &&
+  !starts_with("-") → bad option）。
 - [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
   passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
   （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info

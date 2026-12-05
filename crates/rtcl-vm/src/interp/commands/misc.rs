@@ -1664,6 +1664,19 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Ok(Value::from_list(&[]))
         }
+        // `info sharedlibextension` — tclCmdMZ.c: .so/.dll 后缀（oracle
+        // = ".so" on unix）。rtcl 无 load 面 → 静态字面同形。
+        "sharedlibextension" => {
+            if args.len() != 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "info sharedlibextension",
+                    2,
+                    args.len(),
+                    "",
+                ));
+            }
+            Ok(Value::from_str(".so"))
+        }
         "functions" => {
             if args.len() > 3 {
                 return Err(Error::wrong_args_with_usage(

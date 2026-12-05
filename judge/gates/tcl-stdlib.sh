@@ -15,13 +15,42 @@
 # 用法：bash judge/gates/tcl-stdlib.sh
 #   RTCL_TCL_BIN=/path/to/rtcl 可覆盖（默认 ./target/release/rtcl——
 #   vendored 库已是默认构建行为）。
+#
+# F4 批（ARCH-TODO，2026-12-05）：E. 完整性校验——MANIFEST.sha256
+# 先行（54b694f4 规矩「不修改 9.1 测试/标准库任何文件」的门禁化；
+# 上游 tag core-9-1-0，多出项 = VERSION / license.terms /
+# zipfs_procs.tcl——后者为 tclZipfs.c 内嵌串的物化，来源见文件头），
+# 随后行为冒烟。本门已接 quick-gates。
 set -u
 cd "$(dirname "$0")/../.."
 
 ORACLE="${JUDGE_ORACLE:-$PWD/.refer/tcl910/inst/bin/tclsh9.1}"
 RTCL_T91="${RTCL_TCL_BIN:-./target/release/rtcl}"
 [ -x "$ORACLE" ] || { echo "tcl-stdlib: oracle not found: $ORACLE" >&2; exit 2; }
-"$RTCL_T91" -c 'puts ok' >/dev/null 2>&1 || { echo "tcl-stdlib: $RTCL_T91 不可运行（tcl91-stdlib feature 构建？cargo build --release -p rtcl-cli --features tcl91-stdlib）" >&2; exit 2; }
+"$RTCL_T91" -c 'puts ok' >/dev/null 2>&1 || { echo "tcl-stdlib: $RTCL_T91 不可运行（vendored 库 = 默认构建行为；cargo build --release -p rtcl-cli）" >&2; exit 2; }
+
+echo "tcl-stdlib: E. 完整性校验（MANIFEST.sha256）"
+cd crates/rtcl-vm/tcl-stdlib
+if [ ! -f MANIFEST.sha256 ]; then
+    echo "tcl-stdlib: MANIFEST.sha256 缺失（生成：cd crates/rtcl-vm/tcl-stdlib && find . -type f ! -name MANIFEST.sha256 | sort | xargs sha256sum > MANIFEST.sha256）" >&2
+    exit 2
+fi
+if ! sha256sum -c MANIFEST.sha256 --quiet 2>&1; then
+    echo "tcl-stdlib: vendored 标准库校验和不符（54b694f4 红线：不修改 9.1 标准库任何文件）" >&2
+    cd ../../..
+    exit 1
+fi
+# 上游参照（.refer 在席时）：与 oracle 源码树逐字节对照（多出项白名单）
+if [ -x ../../../../.refer/tcl910/tcl9.1.0/library/init.tcl ]; then
+    extra=$(diff -rq . ../../../../.refer/tcl910/tcl9.1.0/library 2>/dev/null | grep "^Only in \." | grep -vE "VERSION|license\.terms|zipfs_procs\.tcl|MANIFEST\.sha256" || true)
+    if [ -n "$extra" ]; then
+        echo "tcl-stdlib: vendored 树多出非白名单文件（上游 = .refer/tcl910/tcl9.1.0/library）：" >&2
+        echo "$extra" >&2
+        cd ../../..
+        exit 1
+    fi
+fi
+cd ../../..
 
 pass=0; fail=0; known=0
 declare -a KNOWN_NAMES=()
@@ -77,6 +106,38 @@ echo "tcl-stdlib: KNOWN（执行机制/平台面，不对齐——用户裁定�
 run_both "platform-noise" 'package require platform; puts done'
 run_both "errorinfo-face" 'catch {package require nosuchpkg9x} m; puts $errorInfo'
 run_both "tm-eager" 'puts [namespace exists ::tcl::tm]'
+
+# F4：zipfs_procs.tcl = tclZipfs.c 内嵌串的逐字物化——源码在席时对照
+# （物化差一字节即红；.refer 缺席时跳过并注明）。
+ZIPFS_C=".refer/tcl910/tcl9.1.0/generic/tclZipfs.c"
+if [ -f "$ZIPFS_C" ]; then
+    echo "tcl-stdlib: F. zipfs_procs.tcl 与 tclZipfs.c 内嵌串对照"
+    # 提取 C 串字面（ZipFsFindProc 双引号续串），剥 C 转义，与物化
+    # 文件的脚本体逐字节比（无转义写法——heredoc 嵌套安全性）。
+    python3 - "$ZIPFS_C" crates/rtcl-vm/tcl-stdlib/zipfs_procs.tcl <<'PY' || fail=$((fail+1))
+import re, sys
+BS = chr(92)
+c = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+m = re.search(
+    r'static const char findproc' + r'\[\] =\s*((?:\s*"[^"]*")+)',
+    c, re.S)
+if not m:
+    print("  SKIP zipfs: C 串提取模式未命中（上游结构变化——改提取器）")
+    sys.exit(0)
+# 相邻 C 字面续串拼接（"..."\n"..." 形），剥 C 转义后即脚本全文。
+parts = re.findall(r'"([^"]*)"', m.group(1))
+cs = "".join(parts)
+cs = cs.replace(BS + "n", chr(10)).replace(BS + "t", chr(9))
+cs = cs.replace(BS + chr(34), chr(34)).replace(BS + BS, BS)
+body = open(sys.argv[2], encoding="utf-8").read()
+# 物化文件 = 头注 + 串正文——串正文须为文件的后缀
+if cs.strip() and body.rstrip().endswith(cs.strip().rstrip()):
+    print("  ok   zipfs-verbatim")
+else:
+    print("  FAIL zipfs-verbatim（物化与 C 内嵌串不一致）")
+    sys.exit(1)
+PY
+fi
 
 echo "tcl-stdlib: pass=$pass fail=$fail known=$known (${KNOWN_NAMES[*]:-})"
 [ "$fail" -eq 0 ]

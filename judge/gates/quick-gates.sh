@@ -37,5 +37,8 @@ run check-nospencer bash -c 'ulimit -v 3400000; out=$(cargo check -p rtcl-vm --n
 run wasm32 bash -c 'ulimit -v 3400000; out=$(cargo build -p rtcl-wasm --target wasm32-unknown-unknown -j 2 2>&1); echo "$out" | grep -E "^error" -A6 | head -30; echo "$out" | grep -E "Finished"; [ "$(echo "$out" | grep -cE "^error(\[|:)")" = 0 ]'
 # 最小默认构建防腐剂（default-members 收窄面）：opt-in 重物回流默认图即炸。
 run minimal-default bash judge/gates/minimal-default.sh
+# vendored 标准库完整性门（ARCH-TODO F4，2026-12-05 接入）：MANIFEST
+# 校验和 + 上游白名单 diff + zipfs C 串逐字对照 + 行为冒烟。
+run tcl-stdlib bash judge/gates/tcl-stdlib.sh
 echo ALLDONE >> $log
 

@@ -1359,14 +1359,29 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let proc_keys: Vec<String> = interp.procs.keys().cloned().collect();
         let alias_keys: Vec<String> = interp.import_aliases.keys().cloned().collect();
         let ens_keys: Vec<String> = interp.ensembles.keys().cloned().collect();
+        // C 内建（commands 表）也可导入——oracle：namespace import
+        // tcl::unsupported::assemble 落 ::tcl::unsupported::assemble
+        // （commands 表内建，assemble.test 钉形）。
+        let cmd_keys: Vec<String> = interp.commands.keys().cloned().collect();
+        // 非通配 tail = 显式命令名（oracle：不查 exports——精确名无
+        // 通配即导入）；通配 tail（含 */[?）仍查 exports。
+        let is_wildcard = tail.contains('*') || tail.contains('?') || tail.contains('[');
         let matching: Vec<(String, String)> = proc_keys
             .iter()
             .chain(alias_keys.iter())
             .chain(ens_keys.iter())
+            .chain(cmd_keys.iter())
             .filter(|k| {
                 k.strip_prefix(&prefix)
-                    .filter(|rest| !rest.contains("::") && crate::interp::glob_match(&tail, rest))
-                    .filter(|rest| exports.iter().any(|e| crate::interp::glob_match(e, rest)))
+                    .filter(|rest| {
+                        !rest.contains("::") && crate::interp::glob_match(&tail, rest)
+                    })
+                    .filter(|rest| {
+                        !is_wildcard
+                            || exports
+                                .iter()
+                                .any(|e| crate::interp::glob_match(e, rest))
+                    })
                     .is_some()
             })
             .map(|k| (ns_tail_str(k).to_string(), k.clone()))

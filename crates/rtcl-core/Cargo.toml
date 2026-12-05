@@ -30,6 +30,10 @@ std = ["rtcl-vm/std"]
 rtcl_std = ["rtcl-vm/rtcl_std", "std"]
 # RTCL_DBG 逐写点插桩透传（诊断专用）
 rtcl-dbg = ["rtcl-vm/rtcl-dbg"]
+# 扩展族拆分透传（rtcl-vm 的 ext/ext_rtcl/ext_jimtcl——见该 Cargo 注）。
+ext = ["rtcl-vm/ext"]
+ext_rtcl = ["rtcl-vm/ext_rtcl"]
+ext_jimtcl = ["rtcl-vm/ext_jimtcl"]
 file = ["rtcl-vm/file", "std"]
 io = ["rtcl-vm/io", "std"]
 exec = ["rtcl-vm/exec", "std"]

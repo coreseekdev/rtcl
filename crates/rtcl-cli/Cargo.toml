@@ -22,6 +22,11 @@ libc = "0.2"
 [features]
 test-support = ["rtcl-core/test-support"]
 default = []
+# 扩展族拆分转发（core → vm passthrough；见 rtcl-vm Cargo 注）：
+# ext = rtcl + jimtcl 扩展并集；ext-rtcl / ext-jimtcl 各自开放。
+ext = ["rtcl-core/ext"]
+ext-rtcl = ["rtcl-core/ext_rtcl"]
+ext-jimtcl = ["rtcl-core/ext_jimtcl"]
 # Spencer 正则引擎（已默认经 rtcl_std 开启）：显式打开供
 # --no-default-features 构建；RTCL_REGEX_ENGINE=fast 可回退旧引擎。
 regexp-spencer = ["rtcl-core/regexp-spencer"]

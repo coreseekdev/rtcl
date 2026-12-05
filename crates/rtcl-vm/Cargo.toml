@@ -68,7 +68,15 @@ tcl-stdlib = ["std", "file"]
 # rtcl 超 Tcl 面的 36 项扩展里 std-only 的部分（lambda/curry/ref/alias
 # 家族 core-in——见 wasm Core Profile D6；本 feature 只钉住裁定为
 # std-only 的行）。native（rtcl_std）恒开；wasm core 轨关闭。
-ext = []
+# 扩展族拆分（2026-12-05）：ext = 并集（rtcl_std 兼容面不变）；
+# ext_rtcl / ext_jimtcl 分别开放各自的扩展——
+#   ext_rtcl   = rtcl 专属（rtcl_ext.tcl 脚本层 + case/disassemble/
+#                xtrace/taint/untaint）
+#   ext_jimtcl = jimtcl 兼容（range/exists/local/upcall/defer/
+#                stacktrace/pack/unpack/loop/lsubst/rand）
+ext = ["ext_rtcl", "ext_jimtcl"]
+ext_rtcl = []
+ext_jimtcl = []
 # Individual Tcl extensions (each implies Rust std)
 file = ["std"]                    # file, cd, pwd, glob (自实现), readdir, source
 io = ["std"]                      # channel I/O: open, close, read, gets, seek, tell, eof, flush, fconfigure, pid

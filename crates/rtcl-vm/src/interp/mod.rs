@@ -1682,9 +1682,10 @@ impl Interp {
         // ② rtcl 专属扩展层（throw/lambda/curry/function/ensemble/
         //    popen/{file copy}/{file delete force}/stackdump/errorInfo
         //    ——36 项裁定保留面中的脚本部分，见 rtcl_ext.tcl 头注）：
-        //    feature "ext"（rtcl_std 恒含）才载——Core Profile（wasm
-        //    core 轨）不注册这批名字。与真实库无名字重叠，无让位。
-        #[cfg(feature = "ext")]
+        //    feature "ext_rtcl"（ext = rtcl + jimtcl 并集，rtcl_std
+        //    恒含）才载——Core Profile（wasm core 轨）不注册这批名字。
+        //    与真实库无名字重叠，无让位。
+        #[cfg(feature = "ext_rtcl")]
         {
             const RTCL_EXT_TCL: &str =
                 include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl"));

@@ -385,6 +385,12 @@
   全局暴露 = 结构性分歧（拆分面注册名的非限定可见性）。TestOp 助手
   uplevel 形 + `+` 空参恒等（= 0）需在导入语境逐面过。lpop.test ERR
   修复：lremove 空索引 panic 守卫（38 测试 30 过）。
+- [ ] **namespace import 不搜 commands（C 内建导入即空）**——assemble
+ .test ERR 因：`namespace import tcl::unsupported::assemble` 仅搜
+  procs（::tcl::unsupported::assemble 为 commands 内建 → 导入别名空
+  → rename assemble 也连错）；需候选集含 commands（oracle 同形）。
+  resolve_command_key 的 import_aliases 补丁已落（rename 面就绪等导
+  入修复联动）。
 - [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
   passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
   （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info

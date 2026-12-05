@@ -1512,23 +1512,35 @@ pub(crate) fn resolve_command_key(interp: &Interp, name: &str) -> Option<String>
         && !name.contains("::");
     if simple_in_ns {
         let qualified = super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
-        if interp.procs.contains_key(&qualified) || interp.commands.contains_key(&qualified) {
+        if interp.procs.contains_key(&qualified)
+            || interp.import_aliases.contains_key(&qualified)
+            || interp.commands.contains_key(&qualified)
+        {
             return Some(qualified);
         }
     }
-    if interp.procs.contains_key(name) || interp.commands.contains_key(name) {
+    if interp.procs.contains_key(name)
+        || interp.import_aliases.contains_key(name)
+        || interp.commands.contains_key(name)
+    {
         return Some(name.to_string());
     }
     if interp.syms.borrow().get(interp.current_namespace) != "::" && !name.starts_with("::") {
         let qualified =
             super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
-        if interp.procs.contains_key(&qualified) || interp.commands.contains_key(&qualified) {
+        if interp.procs.contains_key(&qualified)
+            || interp.import_aliases.contains_key(&qualified)
+            || interp.commands.contains_key(&qualified)
+        {
             return Some(qualified);
         }
     }
     if !name.starts_with("::") && name.contains("::") {
         let qualified = format!("::{}", name);
-        if interp.procs.contains_key(&qualified) || interp.commands.contains_key(&qualified) {
+        if interp.procs.contains_key(&qualified)
+            || interp.import_aliases.contains_key(&qualified)
+            || interp.commands.contains_key(&qualified)
+        {
             return Some(qualified);
         }
     }

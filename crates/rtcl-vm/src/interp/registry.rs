@@ -789,6 +789,12 @@ impl Interp {
         #[cfg(feature = "std")]
         self.ensure_ns_path("::tcl::timer");
         self.ensure_ns_path("::tcl::unsupported");
+        // ::tcl::unsupported 导出面（oracle C 端 ensemble 注册即导出
+        //——assemble.test 的 namespace import tcl::unsupported::assemble
+        // 面）。显式导出全部子命令（含 grapheme/clock 等 helper 面）。
+        if let Some(info) = self.namespaces.get_mut("::tcl::unsupported") {
+            info.export_patterns = vec!["*".to_string()];
+        }
         #[cfg(all(feature = "file", feature = "encoding"))]
         self.ensure_ns_path("::tcl::encoding");
         #[cfg(feature = "exec")]

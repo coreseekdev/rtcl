@@ -1363,9 +1363,6 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // tcl::unsupported::assemble 落 ::tcl::unsupported::assemble
         // （commands 表内建，assemble.test 钉形）。
         let cmd_keys: Vec<String> = interp.commands.keys().cloned().collect();
-        // 非通配 tail = 显式命令名（oracle：不查 exports——精确名无
-        // 通配即导入）；通配 tail（含 */[?）仍查 exports。
-        let is_wildcard = tail.contains('*') || tail.contains('?') || tail.contains('[');
         let matching: Vec<(String, String)> = proc_keys
             .iter()
             .chain(alias_keys.iter())
@@ -1377,10 +1374,9 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         !rest.contains("::") && crate::interp::glob_match(&tail, rest)
                     })
                     .filter(|rest| {
-                        !is_wildcard
-                            || exports
-                                .iter()
-                                .any(|e| crate::interp::glob_match(e, rest))
+                        exports
+                            .iter()
+                            .any(|e| crate::interp::glob_match(e, rest))
                     })
                     .is_some()
             })

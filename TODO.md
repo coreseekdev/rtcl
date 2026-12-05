@@ -453,13 +453,15 @@
 - [x] **upvar 重定向首段（2026-12-05）**：`variable` 声明的 ns 变量经
   cmd_upvar 重定向时改写全局别名而非覆写帧链接（ns_declared_globals
   来源标记判据——judge gen_upvar-7.1 陈旧别名污染钉形）。judge 97/0。
-- [ ] **upvar 链接语义余段（autoMkindex ERR）**：9.1 tcltest Option 机制的
-  完整链 = variable 声明 → ns-eval upvar 链接 → read-trace
-  （EstablishAutoConfigureTraces）→ 首读 ProcessCmdLineArgs → Configure
-  写穿。rtcl 现状：::tcltest::temporaryDirectory 读仍 can't read——
-  断点在 read-trace 触发或 upvar 链接的 ns 变量落位（上段修复未闭环）。
-  下一步：以 /tmp/am2.tcl 探针逐环节插桩（info exists/info commands/
-  configure 读）定位断点环节。clock-ivm 的
+- [ ] **upvar 链接语义余段（autoMkindex ERR，2026-12-05 精化定标）**：
+  逐环节探（/tmp/am6.tcl）断点 = 第一环：oracle 的 `variable X`（无值，
+  EstablishAutoConfigureTraces 的 proc 内声明）落 ns 变量槽（info vars
+  即列、read/write trace 可挂——链 = upvar 落位 + EstablishAutoConfigure
+  Traces 挂 read trace → 首读 ProcessCmdLineArgs → Configure 写穿）；
+  rtcl 的 cmd_variable 无值形只登记 info.variables 名字表，var 存储/trace
+  面无实体（info vars 不列、trace 不挂、读 can't read）。修点 = cmd_variable
+  无值形落「已声明未定义」ns 变量槽（info exists=0 但 vars 列/trace 挂）
+  + 读路径对已声明变量触发 read trace。clock-ivm 的
   ::tcl::unsupported::clock::configure 缺面另案（oracle 唯一面，
   clock-ivm.test 首行即用）。
 - [ ] **errorInfo 行号族深钻定标（2026-12-05 插桩结论）**：error-2.3/

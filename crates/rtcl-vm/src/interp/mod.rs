@@ -969,6 +969,11 @@ pub struct Interp {
     /// 初始值见 `ClockConfig::default`）。
     #[cfg(feature = "clock")]
     pub(crate) clock_cfg: crate::interp::commands::clock::ClockConfig,
+    /// Ensemble rewrite 作用域状态（ARCH-TODO D2：原 thread_local
+    /// RefCell 载体——多 Interp 同线程互不可见、Display 副作用由此
+    /// 消除；dispatch_ensemble 持有 set/restore 配对，wrong-args 在
+    /// 构造点即席渲染）。
+    pub(crate) ens_rewrite: Option<crate::error::EnsRewrite>,
     /// Live `namespace ensemble`s keyed by registered command name
     /// (`VarMap` = FxHash + `Rc<EnsembleDef>` O(1) clone).
     pub(crate) ensembles: VarMap<Rc<EnsembleDef>>,
@@ -1575,6 +1580,7 @@ impl Interp {
             ns_command_path: HashMap::default(),
             #[cfg(feature = "clock")]
             clock_cfg: crate::interp::commands::clock::ClockConfig::default(),
+            ens_rewrite: None,
             command_order: Vec::new(),
             ns_order: vec!["::".to_string()],
             hidden_commands: VarSet::default(),

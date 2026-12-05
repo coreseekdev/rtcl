@@ -347,6 +347,7 @@ impl Interp {
                     // 驻留链（[`Self::proc_arity_error`]）——错误面冷路径
                     // 不占热帧。
                     break Err(proc_arity_error(
+                        self,
                         &current_proc_name,
                         &def.params,
                         has_args,
@@ -1244,6 +1245,7 @@ fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, Str
 /// usage。冷路径离驻留链：热帧只留判空与 errorCode 安装。
 #[inline(never)]
 fn proc_arity_error(
+    interp: &mut Interp,
     proc_name: &str,
     params: &[(String, Option<String>)],
     has_args: bool,
@@ -1256,12 +1258,13 @@ fn proc_arity_error(
     // desiredObjs 长度（1 + 渲染参数数）< inserted → 放弃改写（oracle
     // tclIndexObj.c 复杂度守卫——ProcWrongNumArgs 传的 objc = numArgs+1
     // 而非调用 objc；ens3-C 钉形：-parameters 的 0 参 proc 回原名）。
-    // 状态复位由 dispatch restore（此处 take 后原样放回）。
-    let taken = crate::error::Error::ens_rewrite_take();
+    // 状态复位由 dispatch restore（此处 take 后原样放回——D2：载体 =
+    // interp.ens_rewrite）。
+    let taken = interp.ens_rewrite.take();
     let desired_len = 1 + params.len() - if has_args { 1 } else { 0 };
     let rewrite = match &taken {
         Some(rw) if desired_len < rw.inserted => {
-            crate::error::Error::ens_rewrite_set(taken);
+            interp.ens_rewrite = taken;
             None
         }
         other => other.clone(),
@@ -1665,7 +1668,7 @@ impl Interp {
             }
             if !arity_ok {
                 super::commands::list::set_error_code(self, "TCL WRONGARGS");
-                let e = proc_arity_error(&key, &def.params, has_args, false, args.len());
+                let e = proc_arity_error(self, &key, &def.params, has_args, false, args.len());
                 // 帧清理走共享出口（self.frames 已 push）。
                 self.jit_frame_epilogue_pop(prev_namespace);
                 self.call_depth -= 1;

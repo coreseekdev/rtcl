@@ -2462,7 +2462,7 @@ fn dispatch_ensemble_resolved(
         // 嵌套：inserted < new_r → removed += new_r-inserted、inserted =
         // new_i；否则 inserted += new_i-new_r。wrong-args 消息构建时消费，
         // 分发后 restore 外层状态。
-        let saved = crate::error::Error::ens_rewrite_take();
+        let saved = interp.ens_rewrite.take();
         {
             let params_n = def.parameters.len();
             let (new_r, new_i) = (2 + params_n, def.map_vals[mi].len() + params_n);
@@ -2487,11 +2487,11 @@ fn dispatch_ensemble_resolved(
                     }
                 }
             };
-            crate::error::Error::ens_rewrite_set(Some(crate::error::EnsRewrite {
+            interp.ens_rewrite = Some(crate::error::EnsRewrite {
                 source: src,
                 removed: r,
                 inserted: i,
-            }));
+            });
         }
         let out = if interp.exec_traces.is_empty() {
             if let Some(target) = def.map[mi].1.first() {
@@ -2523,26 +2523,13 @@ fn dispatch_ensemble_resolved(
             // `(enter/leave trace on "::ue a")` 使用）。
             Some(ens_step_dispatch(interp, &call))
         };
-        // WrongNumArgs 的 Display 在 catch 时才跑（restore 后状态已清）
-        // ——作用域内即席渲染（Display take 消费）并固化为 WrongArgsMsg。
+        // ARCH-TODO D2：wrong-args 作用域内即席渲染（原 Display take
+        // 副作用面）并固化为 WrongArgsMsg——ns_split 转发器族的预渲染
+        // WrongArgsMsg 原样通过（Display of WrongArgsMsg 本不消费状态）。
         let out = out.map(|r| {
-            r.map_err(|e| {
-                let is_wrong_args = match &e {
-                    Error::WrongNumArgs { .. } => true,
-                    Error::WrongArgsMsg(m) => {
-                        m.starts_with("wrong # args: should be \"")
-                    }
-                    _ => false,
-                };
-                if !is_wrong_args {
-                    return e;
-                }
-                // 即席重渲染（Display take 消费 rewrite 状态）——ns_split
-                // 转发器族的预渲染 WrongArgsMsg 同面。
-                Error::WrongArgsMsg(e.to_string())
-            })
+            r.map_err(|e| render_ens_wrong_args(interp, e))
         });
-        crate::error::Error::ens_rewrite_set(saved);
+        interp.ens_rewrite = saved;
         return match out {
             Some(r) => r,
             None => interp.dispatch_values(&call),
@@ -2559,7 +2546,7 @@ fn dispatch_ensemble_resolved(
             // rewrite 状态：与 map 快路径同链式规则；source[1] = 解析后的
             // 子命令全名（50.5b 钉形：`launch ev` 的头 = "launch event"——
             // 缩写展开为匹配的注册名）。
-            let saved = crate::error::Error::ens_rewrite_take();
+            let saved = interp.ens_rewrite.take();
             {
                 let params_n = def.parameters.len();
                 let (new_r, new_i) = (2 + params_n, impl_words.len() + params_n);
@@ -2588,29 +2575,19 @@ fn dispatch_ensemble_resolved(
                         }
                     }
                 };
-                crate::error::Error::ens_rewrite_set(Some(crate::error::EnsRewrite {
+                interp.ens_rewrite = Some(crate::error::EnsRewrite {
                     source: src,
                     removed: r,
                     inserted: i,
-                }));
+                });
             }
             // D-39① ensstep 批：改写形步事件对（u1/u7 钉形——解析成功
             // 才发；ens_step_dispatch = 无 trace 直呼 / 有 trace 挂
-            // exec_step_begin/end 括号）。
+            // exec_step_begin/end 括号）。wrong-args 即席渲染（D2）。
             let r = ens_step_dispatch(interp, &call).map_err(|e| {
-                let is_wrong_args = match &e {
-                    Error::WrongNumArgs { .. } => true,
-                    Error::WrongArgsMsg(m) => {
-                        m.starts_with("wrong # args: should be \"")
-                    }
-                    _ => false,
-                };
-                if !is_wrong_args {
-                    return e;
-                }
-                Error::WrongArgsMsg(e.to_string())
+                render_ens_wrong_args(interp, e)
             });
-            crate::error::Error::ens_rewrite_set(saved);
+            interp.ens_rewrite = saved;
             return r;
         }
         Ok(None) => {}
@@ -3119,6 +3096,44 @@ fn parent_ns(ns: &str) -> String {
         "::".to_string()
     } else {
         q.to_string()
+    }
+}
+
+/// wrong-args 的作用域内即席渲染（ARCH-TODO D2：原 Display take 副作用
+/// 面的替代）。rewrite 在席且 objc 达标 → 头改写为根 ensemble 调用词；
+/// objc < inserted → 放弃改写（oracle tclIndexObj.c "Otherwise it just
+/// gets too complicated"——ens3-C 钉形：-parameters ensemble 的 0 参
+/// proc 回原名；状态留待作用域出口 restore）；其余 wrong-args 形常
+/// 规渲染，非 wrong-args 原样返回。
+fn render_ens_wrong_args(interp: &Interp, e: Error) -> Error {
+    let is_wrong_args = match &e {
+        Error::WrongNumArgs { .. } => true,
+        Error::WrongArgsMsg(m) => m.starts_with("wrong # args: should be \""),
+        _ => false,
+    };
+    if !is_wrong_args {
+        return e;
+    }
+    match e {
+        Error::WrongNumArgs { command, expected, actual, usage } => {
+            if let Some(rw) = interp.ens_rewrite.as_ref() {
+                if actual < rw.inserted {
+                    // 状态留给出口 restore——落回常规渲染。
+                    return Error::wrong_args_plain(&command, expected, &usage);
+                }
+                let head = Error::ens_rewrite_head(rw);
+                return Error::WrongArgsMsg(match usage {
+                    Some(u) if u.is_empty() => {
+                        format!("wrong # args: should be \"{head}\"")
+                    }
+                    Some(u) => format!("wrong # args: should be \"{head} {u}\""),
+                    None => format!("wrong # args: should be \"{head} {expected} args\""),
+                });
+            }
+            Error::wrong_args_plain(&command, expected, &usage)
+        }
+        // WrongArgsMsg 预渲染面（ns_split 转发器族）——原样通过。
+        other => other,
     }
 }
 

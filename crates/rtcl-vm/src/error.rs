@@ -7,6 +7,10 @@ use crate::value::Value;
 
 /// Ensemble rewrite 状态（tclEnsemble.c `ensembleRewrite` 的 rtcl 形，
 /// namespace-50.x 钉族）：wrong-args 消息头改写为根 ensemble 调用词。
+/// ARCH-TODO D2（2026-12-05）：载体从 `thread_local! RefCell` 迁到
+/// `Interp::ens_rewrite`——多 Interp 同线程互不可见、协程/嵌套 catch
+/// 的 set/restore 由作用域出口统一 restore；`Display` 不再有副作用
+/// （wrong-args 在构造点经 [`Interp`] 即席渲染，take 消费已删）。
 #[derive(Debug, Clone)]
 pub(crate) struct EnsRewrite {
     /// 根 ensemble 的调用词（ens 名 + 子命令词 + parameters）。
@@ -16,11 +20,6 @@ pub(crate) struct EnsRewrite {
     /// map 前缀注入词数（oracle numInsertedObjs = prefixObjc +
     /// numParameters；消费时跳过目标 usage 的前 inserted-1 个参数）。
     pub inserted: usize,
-}
-
-thread_local! {
-    static ENS_REWRITE: std::cell::RefCell<Option<EnsRewrite>> =
-        const { std::cell::RefCell::new(None) };
 }
 
 /// Result type alias for rtcl operations
@@ -225,15 +224,6 @@ impl Error {
         Error::WrongArgsMsg(msg.into())
     }
 
-    /// Ensemble rewrite 状态存取（本线程单 interp 会话内 set/restore
-    /// 配对；dispatch_ensemble_resolved 持有，wrong-args 消息构建时
-    /// take 消费一次）。
-    pub(crate) fn ens_rewrite_take() -> Option<EnsRewrite> {
-        ENS_REWRITE.with(|c| c.borrow_mut().take())
-    }
-    pub(crate) fn ens_rewrite_set(s: Option<EnsRewrite>) {
-        ENS_REWRITE.with(|c| *c.borrow_mut() = s);
-    }
     /// 消息头：source[0..removed] 逐词 Tcl-quote 后空格连接（oracle
     /// Tcl_WrongNumArgs 的 rewrite 面逐词 TclConvertElement）。
     pub(crate) fn ens_rewrite_head(rw: &EnsRewrite) -> String {
@@ -243,6 +233,23 @@ impl Error {
             .map(|w| crate::value::tcl_quote(w))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// wrong-args 的常规渲染（无 rewrite 的 Display 形——D2 后 Display
+    /// 无副作用，改写头的即席渲染走 [`crate::interp::Interp`] 的
+    /// `render_ens_wrong_args`）。
+    pub(crate) fn wrong_args_plain(
+        command: &str,
+        expected: usize,
+        usage: &Option<String>,
+    ) -> Error {
+        Error::WrongArgsMsg(match usage {
+            Some(u) if u.is_empty() => {
+                format!("wrong # args: should be \"{command}\"")
+            }
+            Some(u) => format!("wrong # args: should be \"{command} {u}\""),
+            None => format!("wrong # args: should be \"{command} {expected} args\""),
+        })
     }
 
     /// Create a variable not found error
@@ -682,42 +689,13 @@ impl fmt::Display for Error {
             Error::InvalidCommand { name } => {
                 write!(f, "invalid command name \"{}\"", name)
             }
-            Error::WrongNumArgs { command, expected, actual, usage, .. } => {
+            Error::WrongNumArgs { command, expected, usage, .. } => {
                 // Tcl renders arity errors as a single line:
                 //   wrong # args: should be "cmd arg ..."
-                // ensemble rewrite 在席：头改写为根 ensemble 调用词
-                // （namespace-50.2 钉形 "a b class ?-strict? ..."——usage
-                // 体原样保留）。take 消费一次（配对 restore 在 dispatch）。
-                if let Some(rw) = Error::ens_rewrite_take() {
-                    // objc < toSkip → 放弃改写（oracle tclIndexObj.c：
-                    // "Otherwise it just gets too complicated"——ens3-C
-                    // 钉形：-parameters ensemble 的 0 参 proc 回原名）。
-                    if *actual < rw.inserted {
-                        Error::ens_rewrite_set(Some(rw));
-                        // 落回常规渲染（state 复位由外层 dispatch restore）。
-                        return match usage {
-                            Some(u) if u.is_empty() => {
-                                write!(f, "wrong # args: should be \"{}\"", command)
-                            }
-                            Some(u) => {
-                                write!(f, "wrong # args: should be \"{} {}\"", command, u)
-                            }
-                            None => {
-                                write!(f, "wrong # args: should be \"{} {} args\"", command, expected)
-                            }
-                        };
-                    }
-                    let head = Error::ens_rewrite_head(&rw);
-                    return match usage {
-                        Some(u) if u.is_empty() => {
-                            write!(f, "wrong # args: should be \"{}\"", head)
-                        }
-                        Some(u) => write!(f, "wrong # args: should be \"{} {}\"", head, u),
-                        None => {
-                            write!(f, "wrong # args: should be \"{} {} args\"", head, expected)
-                        }
-                    };
-                }
+                // ARCH-TODO D2：ensemble rewrite 的头改写不再在 Display
+                // 做（渲染有副作用的载体已迁 Interp::ens_rewrite）——
+                // 作用域出口（dispatch_ensemble 的 map_err）用
+                // render_ens_wrong_args 即席渲染；此处只剩常规渲染。
                 match usage {
                     Some(u) if u.is_empty() => {
                         write!(f, "wrong # args: should be \"{}\"", command)

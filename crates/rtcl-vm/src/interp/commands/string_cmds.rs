@@ -10,12 +10,22 @@ use crate::value::{char_len_of, count_continuations, Value};
 /// unknown-subcommand message). `byterange` is an rtcl extension and is
 /// matched exactly only, so it never shows up in that message.
 const STRING_SUBCMDS: &[&str] = &[
-    "bytelength", "cat", "compare", "equal", "first", "index", "is", "last",
+    "cat", "compare", "equal", "first", "index", "insert", "is", "last",
     "length", "map", "match", "range", "repeat", "replace", "reverse",
     "tolower", "totitle", "toupper", "trim", "trimleft", "trimright",
     "wordend", "wordstart",
 ];
+// 可分发但不入 oracle 的 "must be ..." 消息面（byterange 同）。9.1 已
+// 移除 bytelength（oracle 实测 byt/bytelength 一律 unknown subcommand）
+// ——rtcl 的 8.6 兼容面随之删除。
 const STRING_EXTRA_SUBCMDS: &[&str] = &["byterange"];
+
+/// `string trim/trimleft/trimright` 的默认字符集——tclCmdMZ.c
+/// `tclDefaultTrimSet` 逐字符钉形（9.1：ASCII 五项 + NUL + U+0085/
+/// U+00A0 + Unicode 空白系 U+1680/U+180E/U+2000-200B/U+2028/U+2029/
+/// U+202F/U+205F/U+2060/U+3000/U+FEFF；不含 U+1361——8.6 的
+/// ETHIOPIC wordspace 已出表）。
+const DEFAULT_TRIM_SET: &str = "\t\n\u{0b}\u{0c}\r \u{0}\u{85}\u{a0}\u{1680}\u{180e}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{200b}\u{2028}\u{2029}\u{202f}\u{205f}\u{2060}\u{3000}\u{feff}";
 
 /// Resolve a (possibly abbreviated) `string` subcommand the way
 /// Tcl_GetIndexFromObj does: exact match wins, a unique prefix resolves,
@@ -365,9 +375,13 @@ fn string_map_nocase(input: &str, sources: &[&str], targets: &[&str]) -> String 
 fn string_subcmd_usage(sub: &str) -> Option<(usize, Option<usize>, &'static str)> {
     Some(match sub {
         "cat" => (2, None, "?string ...?"),
-        "bytelength" | "length" | "reverse" => (3, Some(3), "string"),
+        "length" | "reverse" => (3, Some(3), "string"),
         "compare" | "equal" => (4, None, "?-nocase? ?-length int? string1 string2"),
-        "first" | "last" => (4, Some(5), "needleString haystackString ?startIndex?"),
+        "first" => (4, Some(5), "needleString haystackString ?startIndex?"),
+        // oracle 钉形：last 的尾参名 = lastIndex（非 startIndex）
+        "last" => (4, Some(5), "needleString haystackString ?lastIndex?"),
+        // 9.1 TIP 586 新面
+        "insert" => (5, Some(5), "string index insertString"),
         "index" => (4, Some(4), "string charIndex"),
         "is" => (4, None, "class ?-strict? ?-failindex var? str"),
         "map" => (4, Some(5), "?-nocase? charMap string"),
@@ -420,20 +434,19 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // D4：字符长度走 Value 的惰性缓存——命中 O(1)，未命中 SWAR 一次
         // 后落箱；str_val 已在上面 as_str 物化，这里只读计数。
         "length" => Ok(Value::from_int(args[2].char_len() as i64)),
-        "bytelength" => Ok(Value::from_int(str_val.len() as i64)),
         "tolower" => string_case_range(interp, str_val, args, CaseMode::Lower),
         "toupper" => string_case_range(interp, str_val, args, CaseMode::Upper),
         "totitle" => string_case_range(interp, str_val, args, CaseMode::Title),
         "trim" => {
-            let chars = if args.len() > 3 { args[3].as_str() } else { " \t\n\r" };
+            let chars = if args.len() > 3 { args[3].as_str() } else { DEFAULT_TRIM_SET };
             Ok(Value::from_str(str_val.trim_matches(|c| chars.contains(c))))
         }
         "trimleft" => {
-            let chars = if args.len() > 3 { args[3].as_str() } else { " \t\n\r" };
+            let chars = if args.len() > 3 { args[3].as_str() } else { DEFAULT_TRIM_SET };
             Ok(Value::from_str(str_val.trim_start_matches(|c| chars.contains(c))))
         }
         "trimright" => {
-            let chars = if args.len() > 3 { args[3].as_str() } else { " \t\n\r" };
+            let chars = if args.len() > 3 { args[3].as_str() } else { DEFAULT_TRIM_SET };
             Ok(Value::from_str(str_val.trim_end_matches(|c| chars.contains(c))))
         }
         "range" => {
@@ -860,6 +873,18 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                     crate::value::tcl_quote(other)
                                 ),
                             );
+                            // oracle strncmp 形（string is 选项循环）：
+                            // arg 是候选选项的**前缀**即命中（"-failin" ≈
+                            // -failindex）；非前缀才报 bad option。
+                            if "-strict".starts_with(other) && other.len() > 1 {
+                                strict = true;
+                                i += 1;
+                                continue;
+                            }
+                            if "-failindex".starts_with(other) && other.len() > 1 {
+                                i += 2;
+                                continue;
+                            }
                             return Err(Error::Msg(format!(
                                 "bad option \"{}\": must be -strict or -failindex",
                                 other
@@ -966,6 +991,23 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 start -= 1;
             }
             Ok(Value::from_int(start as i64))
+        }
+        // 9.1 TIP 586：在 index 前插入（index 0 = 头部；end± 同
+        // parse_tcl_index 语义，截到 0..len——oracle: insert abc 1 xy =
+        // axybc、insert abc end xy = abcxy）。
+        "insert" => {
+            let chars: Vec<char> = str_val.chars().collect();
+            let len = chars.len() as i64;
+            let idx = match parse_tcl_index(args[3].as_str(), len.max(1) as usize) {
+                Some(v) => v.clamp(0, len),
+                None => return Err(bad_index(interp, args[3].as_str())),
+            };
+            let at = idx as usize;
+            let mut out = String::with_capacity(str_val.len() + args[4].as_str().len());
+            out.extend(&chars[..at]);
+            out.push_str(args[4].as_str());
+            out.extend(&chars[at..]);
+            Ok(Value::from_str(&out))
         }
         "wordend" => {
             if args.len() != 4 {
@@ -1394,14 +1436,17 @@ mod tests {
     fn test_string_subcmd_prefix_and_arity() {
         let mut interp = Interp::new();
         assert_eq!(interp.eval("string len abc").unwrap().as_str(), "3");
-        assert_eq!(interp.eval("string byt abc").unwrap().as_str(), "3");
+        // 9.1 移除 bytelength（oracle 钉形）——unknown subcommand
+        let msg = interp.eval(r#"catch {string byt abc} m; set m"#).unwrap();
+        assert!(msg.as_str().starts_with("unknown or ambiguous subcommand \"byt\""));
         assert_eq!(interp.eval("string cat").unwrap().as_str(), "");
         let msg = interp
             .eval(r#"catch {string to abc} m; set m"#)
             .unwrap();
         assert_eq!(
             msg.as_str(),
-            "unknown or ambiguous subcommand \"to\": must be bytelength, cat, compare, equal, first, index, is, last, length, map, match, range, repeat, replace, reverse, tolower, totitle, toupper, trim, trimleft, trimright, wordend, or wordstart"
+            // oracle string-1.1 钉形列表（insert 入列，bytelength 不入）
+            "unknown or ambiguous subcommand \"to\": must be cat, compare, equal, first, index, insert, is, last, length, map, match, range, repeat, replace, reverse, tolower, totitle, toupper, trim, trimleft, trimright, wordend, or wordstart"
         );
         let msg = interp
             .eval(r#"catch {string trim a b c d} m; set m"#)

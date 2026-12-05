@@ -431,6 +431,18 @@
   Equal——mathop-25.31 钉形 `"-1.19e-41" == 0` 真）。附：`~` 路由
   op_bitnot（bignum 精确）、位折叠 C16 首操作数起步、mathop-26.x bignum
   形全过。
+- [x] **string.test 批（2026-12-05，112→78）**：① `string insert`
+  TIP 586 新面实现（oracle: insert abc 1 xy = axybc）；② `string is`
+  选项前缀匹配（strncmp 形："-failin" ≈ -failindex）；③ usage 文本
+  （string last 尾参 = ?lastIndex?；first 保持 ?startIndex?）；④ trim
+  默认集 = tclDefaultTrimSet 27 字符逐字符钉形（8.6 的 U+1361 已出表）；
+  ⑤ bytelength 删除（9.1 移除——byt/bytelength 一律 unknown）。
+- [ ] **icu.test 深坑（58 faces）**：真 ICU C 库功能面（编码检测/
+  转换器/规范化）——rtcl 的 rs 复刻不成比例，入档缓议。ensemble 经
+  namespace path 解析已修（::tcl::unsupported::icu 可达，2/58 通过）。
+- [ ] **info frame 机器（info-22/23/24 族 52 faces）**：type source
+  line file cmd proc locals 逐帧源位置面——rtcl 的 CmdSite span 基础
+  在位（site.line_delta + source Rc），face 未实现，大特性后置。
 - [ ] **mathop 余 7：编译形 ≥4 参 REVERSE 折叠判别**（mathop-6.5/6.6 +
   7.5/7.6 + 8.5/8.6 族）：oracle 编译形 literal-head 调用
   （CompileAssociativeBinaryOpCmd）对 ≥4 词 REVERSE 参数序再左折叠

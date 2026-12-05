@@ -1892,6 +1892,21 @@ pub(crate) fn find_ensemble_key(interp: &Interp, name: &str) -> Option<String> {
             return Some(qualified);
         }
     }
+    // namespace path 走查（ensemble 同源，tcl 命令解析序 当前 ns →
+    // path → 全局）——icu.test 钉形：`namespace path ::tcl::unsupported`
+    // 后 `icu` 由 ::tcl::unsupported::icu（ensemble）解析。空表一次布
+    // 尔判定即出（未用 path 的脚本零额外成本）。
+    if !interp.ns_command_path.is_empty() {
+        let cur_ns = interp.syms.borrow().get(*cur).to_string();
+        if let Some(path) = interp.ns_command_path.get(&cur_ns) {
+            for ns in path {
+                let q = format!("{}::{}", ns, name);
+                if interp.ensembles.contains_key(&q) {
+                    return Some(q);
+                }
+            }
+        }
+    }
     if !name.starts_with("::") {
         // A relative name from the global level names `::name`.
         let global = format!("::{}", name);
@@ -2963,6 +2978,7 @@ pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> 
             if interp.procs.contains_key(&q)
                 || interp.import_aliases.contains_key(&q)
                 || interp.commands.contains_key(&q)
+                || interp.ensembles.contains_key(&q)
             {
                 return Some(q);
             }

@@ -1177,8 +1177,15 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 Ok(Value::from_str(&qualify("::", name)))
             } else {
                 // Builtins are keyed unqualified: `::set` → `::set`
+                //（§5/A2 族补口：abs-simple 探四表——`namespace which
+                // ::pp` 对全局 proc 曾漏，oracle 返回 ::pp）。
                 let stripped = qualified.strip_prefix("::").unwrap_or(&qualified);
-                if !stripped.contains("::") && interp.commands.contains_key(stripped) {
+                if !stripped.contains("::")
+                    && (interp.commands.contains_key(stripped)
+                        || interp.procs.contains_key(stripped)
+                        || interp.import_aliases.contains_key(stripped)
+                        || interp.ensembles.contains_key(stripped))
+                {
                     Ok(Value::from_str(&qualified))
                 } else {
                     Ok(Value::empty())
@@ -3179,9 +3186,18 @@ pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> 
     // 动机（全局导入的 testConstraint 于 ::tcl::test::error 可见）由
     // 全局回退满足，改后跑 error.test 钉族确认。
     // Builtins are keyed unqualified: `::set` resolves to `set`
+    //（§5/A2 族补口 2026-12-06：abs-simple 名同时探 procs/aliases/
+    // ensembles 裸键——`namespace origin ::pp` 对全局 proc 曾漏
+    // （oracle 返回 ::pp）；与 rename 的 ::pp 臂同形）。
     let stripped = qualified.strip_prefix("::")?;
-    if !stripped.contains("::") && interp.commands.contains_key(stripped) {
-        return Some(qualified);
+    if !stripped.contains("::") {
+        if interp.commands.contains_key(stripped)
+            || interp.procs.contains_key(stripped)
+            || interp.import_aliases.contains_key(stripped)
+            || interp.ensembles.contains_key(stripped)
+        {
+            return Some(qualified);
+        }
     }
     None
 }

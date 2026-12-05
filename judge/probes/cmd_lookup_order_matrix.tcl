@@ -44,3 +44,15 @@ namespace eval ar { namespace path ::rz; rename pr qr
 namespace eval ::rz2 { proc pr2 {} {return Z} }
 namespace eval ar2 { namespace path ::rz2; rename pr2 {}
                     puts [namespace eval ::rz2 {info commands pr2}] }
+# 8) origin/which 的 abs-simple 补口（§5/A2 族，2026-12-06）：
+#    namespace origin ::pp / namespace which ::pp 对全局 proc——
+#    lookup 的 strip 臂曾只探 commands 表（procs/aliases/ensembles
+#    裸键漏）。
+namespace eval ::p1 { proc g {} {return G1} }
+proc pp {} {return PP}
+set ::set 5
+puts "8a:[namespace origin p1:::g]"
+puts "8b:[namespace origin ::pp]"
+puts "8c:[namespace origin ::set]"
+puts "8d:[namespace which ::pp]"
+puts "8e:[namespace which ::set]"

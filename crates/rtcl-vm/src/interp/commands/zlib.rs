@@ -59,7 +59,7 @@
 //!   in `data error`), miniz stops cleanly — probes avoid that shape.
 
 use crate::error::{Error, Result};
-use crate::interp::commands::list::{set_error_code, tcl_err, wrong_args};
+use crate::interp::commands::list::{set_error_code, tcl_err, wrong_args, wrong_args_f};
 use crate::interp::Interp;
 use crate::value::Value;
 use miniz_oxide::deflate::core::{
@@ -369,7 +369,7 @@ fn resolve_option<'t>(
 
 fn checksum_cmd(interp: &mut Interp, which: &str, args: &[Value]) -> Result<Value> {
     if args.len() < 3 || args.len() > 4 {
-        return Err(wrong_args("zlib", &format!("{} data ?startValue?", which)));
+        return Err(wrong_args_f(interp, "zlib", &format!("{} data ?startValue?", which)));
     }
     let data = bytes_of(interp, &args[2])?;
     let start: u32 = match args.get(3) {
@@ -470,7 +470,7 @@ fn deflate_cmd(interp: &mut Interp, args: &[Value], fmt: ZFmt) -> Result<Value> 
         ZFmt::Raw => "deflate",
     };
     if args.len() < 3 || args.len() > 4 {
-        return Err(wrong_args("zlib", &format!("{} data ?level?", sub)));
+        return Err(wrong_args_f(interp, "zlib", &format!("{} data ?level?", sub)));
     }
     let data = bytes_of(interp, &args[2])?;
     let level = level_of(interp, args.get(3))?;
@@ -484,7 +484,7 @@ fn inflate_cmd(interp: &mut Interp, args: &[Value], fmt: ZFmt) -> Result<Value> 
         ZFmt::Raw => "inflate",
     };
     if args.len() < 3 || args.len() > 4 {
-        return Err(wrong_args("zlib", &format!("{} data ?bufferSize?", sub)));
+        return Err(wrong_args_f(interp, "zlib", &format!("{} data ?bufferSize?", sub)));
     }
     let data = bytes_of(interp, &args[2])?;
     let bufsize = match args.get(3) {
@@ -930,7 +930,7 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "compress", "decompress", "deflate", "gunzip", "gzip", "inflate",
     ];
     if args.len() < 4 {
-        return Err(wrong_args("zlib", "push mode channel ?options...?"));
+        return Err(wrong_args_f(interp, "zlib", "push mode channel ?options...?"));
     }
     let modename = args[2].as_str();
     let modename = resolve_push_mode(interp, MODES, modename)?;
@@ -1482,7 +1482,7 @@ fn stream_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let users = &args[2..];
     // Odd user count (mode + pairs); even → wrongargs (oracle-pinned).
     if users.is_empty() || users.len() % 2 == 0 {
-        return Err(wrong_args("zlib", "stream mode ?-option value...?"));
+        return Err(wrong_args_f(interp, "zlib", "stream mode ?-option value...?"));
     }
     let modename = users[0].as_str();
     const MODES: &[&str] = &[

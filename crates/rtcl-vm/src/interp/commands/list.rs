@@ -23,6 +23,25 @@ pub(crate) fn wrong_args(name: &str, usage: &str) -> Error {
     tcl_err(format!("wrong # args: should be \"{} {}\"", name, usage))
 }
 
+/// 形态感知族 wrong-args（ARCH-TODO D1 主体，2026-12-06）：msg 首词 =
+/// 子命令段。拆分形头 = ns_split 转发器的调用名（ns_split_head）+
+/// msg 去首词（oracle 钉形：体无子命令段——`::tcl::array::get
+/// arrayName ?pattern?"`）；顶层形头 = 族名 + msg 全文（`array get
+/// arrayName ?pattern?"`）。
+pub(crate) fn wrong_args_f(interp: &Interp, fam: &str, msg: &str) -> Error {
+    match &interp.ns_split_head {
+        Some(head) => {
+            let rest = msg.split_once(' ').map(|(_, r)| r).unwrap_or("");
+            if rest.is_empty() {
+                tcl_err(format!("wrong # args: should be \"{head}\""))
+            } else {
+                tcl_err(format!("wrong # args: should be \"{head} {rest}\""))
+            }
+        }
+        None => tcl_err(format!("wrong # args: should be \"{fam} {msg}\"")),
+    }
+}
+
 /// Mirror Tcl setting `::errorCode` at the point an error is raised.
 pub(crate) fn set_error_code(interp: &mut Interp, code: &str) {
     interp.global_insert("errorCode".to_string(), Value::from_str(code));

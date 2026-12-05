@@ -138,6 +138,29 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .filter(|s| s.starts_with(raw))
             .collect()
     };
+    // D1 主体（2026-12-06）：形态感知 wrong-args——拆分形头 = 调用
+    // 名（ns_split_head，dict_ensemble! 宏设）+ usage 体（无子命令
+    // 段，oracle 钉形）；顶层形头 = 「dict <sub>」+ 体。
+    fn dict_wrong_usage(
+        interp: &Interp,
+        sub: &str,
+        min: usize,
+        actual: usize,
+        body: &str,
+    ) -> Error {
+        match &interp.ns_split_head {
+            Some(head) => Error::wrong_args_msg(format!(
+                "wrong # args: should be \"{head} {body}\""
+            )),
+            None => Error::wrong_args_with_usage(
+                "dict",
+                min,
+                actual,
+                format!("{sub} {body}"),
+            ),
+        }
+    }
+
     const DICT_SUBCMD_LIST: &str = "append, create, exists, filter, for, get, getdef, getwithdefault, incr, info, keys, lappend, map, merge, remove, replace, set, size, unset, update, values, or with";
     let subcmd = match matches.as_slice() {
         [one] => (*one).to_string(),
@@ -176,8 +199,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "create" => {
             let start = 2;
             if !(args.len() - start).is_multiple_of(2) {
-                return Err(Error::wrong_args_with_usage(
-                    "dict create",
+                return Err(dict_wrong_usage(interp,
+                    "create",
                     2,
                     args.len(),
                     "?key value ...?",
@@ -194,8 +217,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict get dictionary ?key ...? ──────────────────────
         "get" => {
             if args.len() < 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict get", 3, args.len(), "dictionary ?key ...?",
+                return Err(dict_wrong_usage(interp,
+                    "get", 3, args.len(), "dictionary ?key ...?",
                 ));
             }
             if args.len() == 3 {
@@ -284,8 +307,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict set dictVariable key ?key ...? value ──────────
         "set" => {
             if args.len() < 5 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict set",
+                return Err(dict_wrong_usage(interp,
+                    "set",
                     5,
                     args.len(),
                     "dictVarName key ?key ...? value",
@@ -337,8 +360,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict unset dictVariable key ?key ...? ──────────────
         "unset" => {
             if args.len() < 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict unset",
+                return Err(dict_wrong_usage(interp,
+                    "unset",
                     4,
                     args.len(),
                     "dictVarName key ?key ...?",
@@ -360,8 +383,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict exists dictionary key ?key ...? ───────────────
         "exists" => {
             if args.len() < 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict exists", 4, args.len(), "dictionary key ?key ...?",
+                return Err(dict_wrong_usage(interp,
+                    "exists", 4, args.len(), "dictionary key ?key ...?",
                 ));
             }
             // Single-key fast path: zero-copy
@@ -390,8 +413,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict keys dictionary ?pattern? ─────────────────────
         "keys" => {
             if args.len() < 3 || args.len() > 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict keys", 3, args.len(), "dictionary ?pattern?",
+                return Err(dict_wrong_usage(interp,
+                    "keys", 3, args.len(), "dictionary ?pattern?",
                 ));
             }
             let entries = borrow_dict(interp, &args[2])?;
@@ -411,8 +434,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict values dictionary ?pattern? ───────────────────
         "values" => {
             if args.len() < 3 || args.len() > 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict values", 3, args.len(), "dictionary ?pattern?",
+                return Err(dict_wrong_usage(interp,
+                    "values", 3, args.len(), "dictionary ?pattern?",
                 ));
             }
             let entries = borrow_dict(interp, &args[2])?;
@@ -432,8 +455,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict size dictionary ───────────────────────────────
         "size" => {
             if args.len() != 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict size", 3, args.len(), "dictionary",
+                return Err(dict_wrong_usage(interp,
+                    "size", 3, args.len(), "dictionary",
                 ));
             }
             let entries = borrow_dict(interp, &args[2])?;
@@ -443,8 +466,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict for {keyVar valueVar} dictionary body ─────────
         "for" => {
             if args.len() != 5 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict for",
+                return Err(dict_wrong_usage(interp,
+                    "for",
                     5,
                     args.len(),
                     "{keyVarName valueVarName} dictionary script",
@@ -512,13 +535,13 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict replace dictionary ?key value ...? ────────────
         "replace" => {
             if args.len() < 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict replace", 3, args.len(), "dictionary ?key value ...?",
+                return Err(dict_wrong_usage(interp,
+                    "replace", 3, args.len(), "dictionary ?key value ...?",
                 ));
             }
             if !(args.len() - 3).is_multiple_of(2) {
-                return Err(Error::wrong_args_with_usage(
-                    "dict replace",
+                return Err(dict_wrong_usage(interp,
+                    "replace",
                     3,
                     args.len(),
                     "dictionary ?key value ...?",
@@ -534,8 +557,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict append dictVariable key ?string ...? ──────────
         "append" => {
             if args.len() < 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict append",
+                return Err(dict_wrong_usage(interp,
+                    "append",
                     4,
                     args.len(),
                     "dictVarName key ?value ...?",
@@ -561,8 +584,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict incr dictVariable key ?increment? ─────────────
         "incr" => {
             if args.len() < 4 || args.len() > 5 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict incr",
+                return Err(dict_wrong_usage(interp,
+                    "incr",
                     4,
                     args.len(),
                     "dictVariable key ?increment?",
@@ -601,8 +624,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict lappend dictVariable key ?value ...? ──────────
         "lappend" => {
             if args.len() < 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict lappend",
+                return Err(dict_wrong_usage(interp,
+                    "lappend",
                     4,
                     args.len(),
                     "dictVarName key ?value ...?",
@@ -638,8 +661,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict remove dictionary ?key ...? ───────────────────
         "remove" => {
             if args.len() < 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict remove",
+                return Err(dict_wrong_usage(interp,
+                    "remove",
                     3,
                     args.len(),
                     "dictionary ?key ...?",
@@ -655,8 +678,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict with dictVariable ?key ...? body ──────────────
         "with" => {
             if args.len() < 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict with",
+                return Err(dict_wrong_usage(interp,
+                    "with",
                     4,
                     args.len(),
                     "dictVariable ?key ...? body",
@@ -723,8 +746,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict filter dictionary filterType ... ──────────────
         "filter" => {
             if args.len() < 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict filter",
+                return Err(dict_wrong_usage(interp,
+                    "filter",
                     4,
                     args.len(),
                     "dictionary filterType ?arg ...?",
@@ -763,8 +786,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 "script" => {
                     if args.len() < 6 {
-                        return Err(Error::wrong_args_with_usage(
-                            "dict filter",
+                        return Err(dict_wrong_usage(interp,
+                    "filter",
                             6,
                             args.len(),
                             "dictionary script {keyVarName valueVarName} filterScript",
@@ -822,8 +845,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict map {keyVar valueVar} dictionary body ─────────
         "map" => {
             if args.len() != 5 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict map",
+                return Err(dict_wrong_usage(interp,
+                    "map",
                     5,
                     args.len(),
                     "{keyVarName valueVarName} dictionary script",
@@ -867,8 +890,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict info dictionary ───────────────────────────────
         "info" => {
             if args.len() != 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "dict info",
+                return Err(dict_wrong_usage(interp,
+                    "info",
                     3,
                     args.len(),
                     "dictionary",
@@ -904,8 +927,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── dict update dictVariable key varName ?key varName ...? body
         "update" => {
             if args.len() < 5 || (args.len() - 3).is_multiple_of(2) {
-                return Err(Error::wrong_args_with_usage(
-                    "dict update",
+                return Err(dict_wrong_usage(interp,
+                    "update",
                     5,
                     args.len(),
                     "dictVarName key varName ?key varName ...? script",
@@ -1042,7 +1065,15 @@ macro_rules! dict_ensemble {
             }
             full.push(Value::from_str($sub));
             full.extend_from_slice(&args[1..]);
-            cmd_dict(interp, &full)
+            // D1 主体（2026-12-06）：拆分形头来源（cmd_dict 的
+            // wrong-args 助手按此判形态——调用名 = args[0] 拆分词）。
+            let saved_head = interp.ns_split_head.take();
+            if let Some(first) = args.first() {
+                interp.ns_split_head = Some(first.as_str().to_string());
+            }
+            let out = cmd_dict(interp, &full);
+            interp.ns_split_head = saved_head;
+            out
         }
     )* };
 }

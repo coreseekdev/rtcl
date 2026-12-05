@@ -12,6 +12,7 @@
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
+use crate::interp::commands::list::wrong_args_f;
 use super::list::tcl_err;
 use super::list::set_error_code;
 use crate::value::Value;
@@ -143,16 +144,13 @@ fn int_size(ch: u8) -> usize {
 
 pub fn cmd_binary(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage(
-            "binary", 2, args.len(),
-            "subcommand ?arg ...?",
-        ));
+        return Err(wrong_args_f(interp, "binary", "subcommand ?arg ...?"));
     }
     match resolve_prefix(args[1].as_str(), &["decode", "encode", "format", "scan"]) {
-        Some("format") => binary_format(&args[2..]),
+        Some("format") => binary_format(interp, &args[2..]),
         Some("scan") => binary_scan(interp, &args[2..]),
         Some("encode") => binary_encode(interp, &args[2..]),
-        Some("decode") => binary_decode(&args[2..]),
+        Some("decode") => binary_decode(interp, &args[2..]),
         _ => Err(Error::runtime(
             format!(
                 "unknown or ambiguous subcommand \"{}\": must be decode, encode, format, or scan",
@@ -207,12 +205,9 @@ fn list_count_mismatch() -> Error {
     )
 }
 
-fn binary_format(args: &[Value]) -> Result<Value> {
+fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
-        return Err(Error::wrong_args_with_usage(
-            "binary", 1, args.len(),
-            "format formatString ?arg ...?",
-        ));
+        return Err(wrong_args_f(interp, "binary", "format formatString ?arg ...?"));
     }
     let fields = parse_fields(args[0].as_str())?;
     let mut out: Vec<u8> = Vec::new();
@@ -458,10 +453,7 @@ fn format_float_values(args: &[Value], argi: &mut usize, f: &Field) -> Result<Ve
 
 fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage(
-            "binary", 2, args.len(),
-            "scan value formatString ?varName ...?",
-        ));
+        return Err(wrong_args_f(interp, "binary", "scan value formatString ?varName ...?"));
     }
     let fields = parse_fields(args[1].as_str())?;
     let data = string_to_bytes(args[0].as_str());
@@ -668,10 +660,7 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
-        return Err(Error::wrong_args_with_usage(
-            "binary", 1, args.len(),
-            "encode subcommand ?arg ...?",
-        ));
+        return Err(wrong_args_f(interp, "binary", "encode subcommand ?arg ...?"));
     }
     let sub = resolve_prefix(args[0].as_str(), &["base64", "hex", "uuencode"])
         .ok_or_else(|| {
@@ -686,10 +675,7 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match sub {
         "hex" => {
             if args.len() != 2 {
-                return Err(Error::wrong_args_with_usage(
-                    "binary", 2, args.len(),
-                    "encode hex data",
-                ));
+                return Err(wrong_args_f(interp, "binary", "encode hex data"));
             }
             check_latin1(interp, args[1].as_str())?;
             let data = string_to_bytes(args[1].as_str());
@@ -702,8 +688,9 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "base64" => {
             if args.len() < 2 || !args.len().is_multiple_of(2) {
-                return Err(Error::wrong_args_with_usage(
-                    "binary", 2, args.len(),
+                return Err(wrong_args_f(
+                    interp,
+                    "binary",
                     "encode base64 ?-maxlen len? ?-wrapchar char? data",
                 ));
             }
@@ -716,8 +703,9 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         _ => {
             // uuencode
             if args.len() < 2 || !args.len().is_multiple_of(2) {
-                return Err(Error::wrong_args_with_usage(
-                    "binary", 2, args.len(),
+                return Err(wrong_args_f(
+                    interp,
+                    "binary",
                     "encode uuencode ?-maxlen len? ?-wrapchar char? data",
                 ));
             }
@@ -873,12 +861,9 @@ fn wrap_encoded(encoded: &str, maxlen: usize, wrapchar: &str) -> String {
 
 // ── decode ─────────────────────────────────────────────────────────────
 
-fn binary_decode(args: &[Value]) -> Result<Value> {
+fn binary_decode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
-        return Err(Error::wrong_args_with_usage(
-            "binary", 1, args.len(),
-            "decode subcommand ?arg ...?",
-        ));
+        return Err(wrong_args_f(interp, "binary", "decode subcommand ?arg ...?"));
     }
     let sub = resolve_prefix(args[0].as_str(), &["base64", "hex", "uuencode"])
         .ok_or_else(|| {
@@ -891,9 +876,10 @@ fn binary_decode(args: &[Value]) -> Result<Value> {
             )
         })?;
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage(
-            "binary", 2, args.len(),
-            format!("decode {} ?options? data", sub),
+        return Err(wrong_args_f(
+            interp,
+            "binary",
+            &format!("decode {sub} ?options? data"),
         ));
     }
     let mut strict = false;

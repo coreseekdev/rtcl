@@ -20,6 +20,7 @@ colored.workspace = true
 libc = "0.2"
 
 [features]
+test-support = ["rtcl-core/test-support"]
 default = []
 # Spencer 正则引擎（已默认经 rtcl_std 开启）：显式打开供
 # --no-default-features 构建；RTCL_REGEX_ENGINE=fast 可回退旧引擎。

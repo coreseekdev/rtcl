@@ -18,6 +18,7 @@ mod registry;
 pub(crate) mod stdlib_data;
 mod vars;
 pub(crate) mod eval;
+pub(crate) mod test_support;
 mod call;
 mod vm_bridge;
 mod vm_exec;

@@ -724,6 +724,10 @@ impl Interp {
         for entry in CMD_TABLE_EVENT {
             self.register_entry(entry);
         }
+        // tcltest 支持命令（test-support feature 门控——默认不注册，
+        // 标准构建无这些命令 = 约束跳过同形；开启后约束翻转为可跑）。
+        #[cfg(feature = "test-support")]
+        crate::interp::test_support::register(self);
         for entry in CMD_TABLE_ENSEMBLE {
             self.register_entry(entry);
         }

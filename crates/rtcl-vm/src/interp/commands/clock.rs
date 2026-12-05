@@ -2829,3 +2829,5 @@ fn clock_helper_head(args: &[Value]) -> String {
         format!("{} {}", invoked, args[1].as_str())
     }
 }
+
+// ── test-support 面由 test_support.rs 承载（feature flag 门控）──

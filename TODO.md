@@ -451,6 +451,18 @@
   on handler 的 -errorcode varname 传播缺失；error-14.3：handler 变量
   赋值面；error-15.10.x：[try] 覆盖面；error-16.x：return-in-handler
   语义）。
+- [ ] **namespace.test 四角 triage（49，2026-12-05 扫描）**：
+  ① ensemble usage 前缀族（44.5/50.x ~10 faces）：wrong-args 须回显
+  ensemble 的 -map 绑定前缀（oracle "a b d ?e? ?arg ...?"——ensemble
+  名 + 已绑参数 + 目标 usage；50.1 = "a b class ?-strict?..." 尾段
+  原样拼接目标命令 usage）；rtcl 现回显解析后的命令名（"::bb c d"）。
+  ② 42.10：unknown 子命令名回显去限定（"foobarconfigure" 非
+  "::foobarconfigure"）；42.7：ensemble unknown handler 面。
+  ③ 26.6：`namespace export` 无模式面把全局导入的 tcltest 命令列入
+  （导出面泄漏——ns import 别名不得入 export 列举）。
+  ④ 21.8：import 列举去重（"cmd1 cmd1 cmd3" → "cmd1 cmd3"）。
+  ⑤ 28.2：namespace vars 序（::env 泄漏进 vars 列举）。
+  ⑥ 7.7：namespace eval trace faces。
 - [ ] **icu.test 深坑（58 faces）**：真 ICU C 库功能面（编码检测/
   转换器/规范化）——rtcl 的 rs 复刻不成比例，入档缓议。ensemble 经
   namespace path 解析已修（::tcl::unsupported::icu 可达，2/58 通过）。

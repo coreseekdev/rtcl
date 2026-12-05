@@ -19,7 +19,10 @@ use std::collections::BTreeMap;
 /// 一个挂载卷：挂载根 + 解压后的文件树（相对路径 → 内容）。
 pub struct ZipMount {
     pub root: String,
-    pub files: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
+    /// ARCH-TODO F1（2026-12-06）：值 = 'static 字节切片——blob 面直切
+    /// BLOB（零拷贝零分配），运行时面（zipfs mountdata）Box::leak。
+    /// 卷生命周期 = 进程级（oracle zipfs 同形），泄漏以卷大小为界。
+    pub files: BTreeMap<String, &'static [u8]>,
 }
 
 #[derive(Default)]
@@ -52,9 +55,9 @@ impl ZipFs {
     }
 
     /// 路径命中文件内容（挂载内相对路径精确匹配）。
-    pub fn resolve(&self, path: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+    pub fn resolve(&self, path: &str) -> Option<&'static [u8]> {
         let (m, rel) = self.locate(path)?;
-        m.files.get(&rel).cloned()
+        m.files.get(&rel).copied()
     }
 
     /// 路径存在（文件，或某挂载文件的前缀 = 目录）。
@@ -105,7 +108,7 @@ impl ZipFs {
     }
 
     /// 挂载（内存树形态；mountpoint = //zipfs:/ 开头的卷根）。
-    pub fn mount_tree(&mut self, root: &str, files: BTreeMap<String, std::sync::Arc<Vec<u8>>>) {
+    pub fn mount_tree(&mut self, root: &str, files: BTreeMap<String, &'static [u8]>) {
         // 归一化：容忍 "//zipfs:/X"、"X"（含前导斜杠）——恒存
         // "//zipfs:/<rel>"。
         let rel = root
@@ -271,13 +274,13 @@ pub fn build_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 /// 挂载文件的只读内存通道：`open //zipfs:/...` 经此走标准通道机制
 /// （read/gets/read_all/eof/seek 全套），写面报错。
 pub struct InMemChannel {
-    data: std::sync::Arc<Vec<u8>>,
+    data: &'static [u8],
     pos: usize,
     at_eof: bool,
 }
 
 impl InMemChannel {
-    pub fn new(data: std::sync::Arc<Vec<u8>>) -> Self {
+    pub fn new(data: &'static [u8]) -> Self {
         Self {
             data,
             pos: 0,

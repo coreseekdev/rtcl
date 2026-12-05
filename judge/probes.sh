@@ -17,7 +17,7 @@
 set -u
 cd "$(dirname "$0")/.."
 
-RTCL=./target/release/rtcl
+RTCL="${RTCL_BIN:-./target/release/rtcl}"
 # oracle 迁移到 Tcl 9.1（2026-11-25）；JUDGE_ORACLE=tclsh 可指回 8.6.17。
 ORACLE="${JUDGE_ORACLE:-$PWD/.refer/tcl910/inst/bin/tclsh9.1}"
 [ ! -x "$RTCL" ] && { echo "probes: $RTCL not found; cargo build --release first" >&2; exit 2; }

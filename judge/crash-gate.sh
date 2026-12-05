@@ -24,7 +24,7 @@
 set -u
 cd "$(dirname "$0")/.."
 
-RTCL=./target/release/rtcl
+RTCL="${RTCL_BIN:-./target/release/rtcl}"
 VERBOSE=0
 PREFIX=""
 for a in "$@"; do

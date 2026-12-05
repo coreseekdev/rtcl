@@ -40,5 +40,8 @@ run minimal-default bash judge/gates/minimal-default.sh
 # vendored 标准库完整性门（ARCH-TODO F4，2026-12-05 接入）：MANIFEST
 # 校验和 + 上游白名单 diff + zipfs C 串逐字对照 + 行为冒烟。
 run tcl-stdlib bash judge/gates/tcl-stdlib.sh
+# 发布物门禁（ARCH-TODO F2，2026-12-06 接入）：仓库外二进制跑 judge
+# ——blob 单源化后「被测路径 = 运行路径」的防腐剂。
+run relocated-bin bash judge/gates/relocated-bin.sh
 echo ALLDONE >> $log
 

@@ -26,7 +26,7 @@ cd "$(dirname "$0")/.."
 # 与 rtcl 恒 UTF-8 翻语料面——probes 门同款）。
 export LC_ALL=C.utf8
 
-RTCL=./target/release/rtcl
+RTCL="${RTCL_BIN:-./target/release/rtcl}"
 JITSH=./target/release/jitsh
 ORACLE="${JUDGE_ORACLE:-$PWD/.refer/tcl910/inst/bin/tclsh9.1}"
 VERBOSE=0

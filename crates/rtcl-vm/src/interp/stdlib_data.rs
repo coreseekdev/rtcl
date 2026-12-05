@@ -17,12 +17,13 @@ pub const TCL_LIBRARY_PATH: &str = "//zipfs:/app/tcl_library";
 #[cfg(not(feature = "embed-stdlib"))]
 pub const TCL_LIBRARY_PATH: &str = "/usr/share/tcltk/tcl8.6";
 
-/// vendored Tcl 标准库目录（`RTCL_TCL_LIBRARY` 覆盖；缺省仓内
-/// `crates/rtcl-vm/tcl-stdlib/`——license.terms 随拷）。版本 = 目录内
-/// VERSION 文件（可选变量，命名不钉版本）。不存在 → None（调用方
-/// 回落 rtcl 自带 stdlib 路径——wasm 无磁盘构建同此）。
+/// `RTCL_TCL_LIBRARY` 显式开发期覆盖（ARCH-TODO F2，2026-12-06：
+/// 原 `tcl_library_dir` 的「env → 构建期写死的源码检出路径 → blob」
+/// 三级回退退役——默认一律走内嵌 blob（测试的路径 = 实际运行的
+/// 路径），磁盘目录只作显式覆盖，装载时打一条可关闭的诊断）。
+/// 仅认环境变量；空值视同未设。
 #[cfg(feature = "tcl-stdlib")]
-pub fn tcl_library_dir() -> Option<String> {
+pub fn tcl_library_override() -> Option<String> {
     #[expect(
         clippy::disallowed_methods,
         reason = "启动期一次性配置读取（库目录覆盖），非计算热路径"
@@ -32,24 +33,18 @@ pub fn tcl_library_dir() -> Option<String> {
             return Some(d);
         }
     }
-    let default = concat!(env!("CARGO_MANIFEST_DIR"), "/tcl-stdlib");
-    if std::path::Path::new(default).join("init.tcl").exists() {
-        Some(default.to_string())
-    } else {
-        None
-    }
+    None
 }
 
-/// `::tcl_library`/pkgconfig scriptdir 的生效报告值：vendored 库可用
-/// （磁盘目录**或**构建期内嵌 blob）即报 oracle 同形 zipfs 面
-/// `//zipfs:/app/tcl_library`（卷由 load_tcl_library mount）。None =
-/// 两者皆缺（回落 embed-stdlib 布局）。
+/// `::tcl_library`/pkgconfig scriptdir 的生效报告值：tcl-stdlib feature
+/// 下 vendored blob 恒在（build.rs 打包仓内 vendored 树）→ oracle
+/// 同形 zipfs 面 `//zipfs:/app/tcl_library`。
 #[cfg(feature = "tcl-stdlib")]
 pub fn tcl_library_report() -> Option<String> {
-    if tcl_library_dir().is_some() || !vendored_tcl_tree().is_empty() {
-        Some("//zipfs:/app/tcl_library".to_string())
-    } else {
+    if vendored_tcl_tree_static().is_empty() {
         None
+    } else {
+        Some("//zipfs:/app/tcl_library".to_string())
     }
 }
 
@@ -89,23 +84,26 @@ mod vendored_stdlib {
     include!(concat!(env!("OUT_DIR"), "/tcl_stdlib_index.rs"));
 }
 
+/// vendored 树的零拷贝面（ARCH-TODO F1）：`<相对路径> → 'static 字节
+/// 切片`——直接切 BLOB 静态（INDEX 已是 (name, off, len)），装载路径
+/// 不再每文件一份堆拷贝。
 #[cfg(feature = "tcl-stdlib")]
-pub fn vendored_tcl_tree() -> Vec<(String, Vec<u8>)> {
+pub fn vendored_tcl_tree_static() -> std::collections::BTreeMap<String, &'static [u8]> {
     use vendored_stdlib::{BLOB, INDEX};
     INDEX
         .iter()
         .map(|(name, off, len)| {
             (
                 (*name).to_string(),
-                BLOB[*off as usize..(*off + *len) as usize].to_vec(),
+                &BLOB[*off as usize..(*off + *len) as usize],
             )
         })
         .collect()
 }
 
 #[cfg(not(feature = "tcl-stdlib"))]
-pub fn vendored_tcl_tree() -> Vec<(String, Vec<u8>)> {
-    Vec::new()
+pub fn vendored_tcl_tree_static() -> std::collections::BTreeMap<String, &'static [u8]> {
+    std::collections::BTreeMap::new()
 }
 
 /// `//zipfs:/app/rtcl_ext/<name>` 命中内嵌树？（file exists 面——

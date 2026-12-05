@@ -514,10 +514,13 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let data = read_zip_bytes(interp, src)?;
             let entries = crate::zipfs::parse_zip(&data)
                 .map_err(|e| Error::runtime(format!("{}: {}", src, e), crate::error::ErrorCode::Generic))?;
-            use std::sync::Arc;
+            // F1（2026-12-06）：挂载存储 = 'static 切片——运行时解析
+            // 的 zip 条目 Box::leak（卷生命周期 = 进程级，oracle zipfs
+            // 同形；泄漏以卷大小为界）。
             let mut files = std::collections::BTreeMap::new();
             for (name, content) in entries {
-                files.insert(name, Arc::new(content));
+                let bytes: &'static [u8] = Box::leak(content.into_boxed_slice());
+                files.insert(name, bytes);
             }
             let n = files.len();
             interp.zipfs.mount_tree(mountpoint, files);

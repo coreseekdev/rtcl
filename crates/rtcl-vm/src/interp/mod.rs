@@ -974,6 +974,10 @@ pub struct Interp {
     /// 消除；dispatch_ensemble 持有 set/restore 配对，wrong-args 在
     /// 构造点即席渲染）。
     pub(crate) ens_rewrite: Option<crate::error::EnsRewrite>,
+    /// 标准库装载失败的记录（ARCH-TODO F2：Interp::new 回落「仅内建、
+    /// 无标准库」时承载错误文本——库 crate 构造函数不 panic；宿主经
+    /// [`Interp::stdlib_load_error`] 查询）。
+    pub stdlib_load_error: Option<String>,
     /// Live `namespace ensemble`s keyed by registered command name
     /// (`VarMap` = FxHash + `Rc<EnsembleDef>` O(1) clone).
     pub(crate) ensembles: VarMap<Rc<EnsembleDef>>,
@@ -1646,6 +1650,7 @@ impl Interp {
             #[cfg(feature = "io")]
             transforms: HashMap::default(),
             in_rt_prelude: false,
+            stdlib_load_error: None,
         };
         commands::oo::init(&mut interp);
         // 内建 provide（oracle 9.1.0 启动面，`package names` 6 项——
@@ -1665,7 +1670,24 @@ impl Interp {
         interp.ensure_ns_path("::zlib");
         interp.register_builtins();
         interp.init_special_vars();
-        interp.load_stdlib();
+        // ARCH-TODO F2：装载失败回落「仅内建、无标准库」——错误记录
+        // 在案（stdlib_load_error），不 panic（库 crate 构造函数无
+        // panic 面）；「失败即拒绝」语义走 [`Interp::try_new`]。
+        if let Err(e) = interp.load_stdlib() {
+            interp.stdlib_load_error = Some(e.clone());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "启动期一次性降级诊断（boot-time，进程级一次）"
+            )]
+            if std::env::var("RTCL_QUIET")
+                .map(|v| v != "1" && !v.is_empty())
+                .unwrap_or(true)
+            {
+                eprintln!(
+                    "rtcl: stdlib load failed — continuing builtins-only: {e} (set RTCL_QUIET=1 to silence)"
+                );
+            }
+        }
         // Seed the Tcl iteration-order logs AFTER stdlib: the canonical
         // tclsh surface (101 visible commands, startup globals) must
         // include the stdlib-defined init.tcl ports (unknown, auto_load,
@@ -1678,24 +1700,27 @@ impl Interp {
     /// M4：加载期置 [`Interp::in_rt_prelude`]——预置层 proc 定义不触发
     /// JIT 定义点预编译（rumble 层口径，见字段注）。
     ///
-    /// tcl-stdlib：默认内嵌 stdlib.tcl 照常先载（rtcl-only 扩展
-    /// lambda/curry/throw 等无官方对应物），随后**删除**官方库有脚本
-    /// 实现的重叠 proc（parray/auto_*/tm 族/readFile 族/history——
-    /// `rename x {}`），再 source 真实 9.1 库的 init.tcl + history.tcl
-    /// ——unknown/auto_*/tclLog/::tcl::Pkg 由真实 init.tcl 落地，惰性
-    /// 面（word.tcl/parray.tcl/tm.tcl）经 tclIndex auto_load 首用即载。
-    fn load_stdlib(&mut self) {
+    /// tcl-stdlib：vendored 9.1 库（init.tcl + history.tcl +
+    /// zipfs_procs.tcl + auto_path/pkgIndex 惰性面——parray/word/tm/
+    /// readfile 族经 tclIndex auto_load 首用即载）；数据源见
+    /// [`Self::load_tcl_library`]（F2：默认内嵌 blob，env 只作显式
+    /// 开发期覆盖）。
+    ///
+    /// ARCH-TODO F2（2026-12-06）：装载失败不再 panic（库 crate 构造
+    /// 函数无 panic 面）——返回 Err。[`Self::new`] 回落「仅内建、无
+    /// 标准库」并把错误记入 [`Self::stdlib_load_error`]；
+    /// [`Self::try_new`] 把错误上抛给宿主。
+    fn load_stdlib(&mut self) -> Result<(), String> {
         self.in_rt_prelude = true;
-        // ① 真实 Tcl 标准库（vendored，crates/rtcl-vm/tcl-stdlib/）：
-        //    init.tcl（unknown/auto_*/::tcl::Pkg/::tcl::CopyDirectory）+
-        //    history.tcl + auto_path/pkgIndex 惰性面（parray/word/tm/
-        //    readfile 族）。目录缺失（wasm 无磁盘）→ 静默跳过，标准面
-        //    回落 rtcl 自带内嵌树（embed-stdlib）。
+        let r = self.load_stdlib_inner();
+        self.in_rt_prelude = false;
+        r
+    }
+
+    fn load_stdlib_inner(&mut self) -> Result<(), String> {
+        // ① 真实 Tcl 标准库（vendored，crates/rtcl-vm/tcl-stdlib/）。
         #[cfg(feature = "tcl-stdlib")]
-        if let Err(e) = self.load_tcl_library() {
-            self.in_rt_prelude = false;
-            panic!("tcl-stdlib: {e}");
-        }
+        self.load_tcl_library()?;
         // ② rtcl 专属扩展层（throw/lambda/curry/function/ensemble/
         //    popen/{file copy}/{file delete force}/stackdump/errorInfo
         //    ——36 项裁定保留面中的脚本部分，见 rtcl_ext.tcl 头注）：
@@ -1707,39 +1732,59 @@ impl Interp {
             const RTCL_EXT_TCL: &str =
                 include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl"));
             if let Err(e) = self.eval(RTCL_EXT_TCL) {
-                self.in_rt_prelude = false;
-                panic!("rtcl_ext.tcl failed to load: {e}");
+                return Err(format!("rtcl_ext.tcl failed to load: {e}"));
             }
         }
-        self.in_rt_prelude = false;
+        Ok(())
     }
 
-    /// tcl-stdlib：装载 vendored 真实 Tcl 标准库脚本。库目录 =
-    /// `RTCL_TCL_LIBRARY`，缺省仓内 `crates/rtcl-vm/tcl-stdlib/`；
-    /// 目录缺失（wasm 无磁盘）→ Err(静默跳过由调用方处理)。
+    /// 带标准库装载结果上抛的构造入口（ARCH-TODO F2）：宿主要「失败
+    /// 即拒绝」语义时用这个；[`Self::new`] 保留并回落「仅内建、无
+    /// 标准库」（错误记入 [`Self::stdlib_load_error`]）。
+    pub fn try_new() -> Result<Self, String> {
+        let mut interp = Self::new();
+        if let Some(e) = interp.stdlib_load_error.take() {
+            return Err(e);
+        }
+        Ok(interp)
+    }
+
+    /// 标准库装载失败的记录（F2 回落态）：正常启动恒 None；宿主可
+    /// 查询后决定降级策略。
+    pub fn stdlib_load_error(&self) -> Option<&str> {
+        self.stdlib_load_error.as_deref()
+    }
+
+    /// tcl-stdlib：装载 vendored 真实 Tcl 标准库脚本（ARCH-TODO F1/F2，
+    /// 2026-12-06 重做）。
+    ///
+    /// 数据源（F2 单源化）：默认 = **构建期内嵌 blob**（`vendored_
+    /// tcl_tree_static`——BLOB 静态直切，零堆拷贝；测试的路径 = 发布
+    /// 二进制的路径）；`RTCL_TCL_LIBRARY` 只作显式开发期覆盖（磁盘
+    /// 目录，Box::leak 物化为 'static 切片——覆盖面每 Interp 以库体积
+    /// 为界，进程退出回收；覆盖生效打一条诊断，`RTCL_QUIET=1` 关）。
+    /// 原「env → 构建期写死 CARGO_MANIFEST_DIR 源码检出路径 → blob」
+    /// 三级回退退役——dev 机读源码目录、发布物读 blob 的双源分叉
+    /// （ARCH-TODO F2 第 1 条）随之消除。
     ///
     /// oracle 面仿真（2026-12-04 zipfs 对齐裁定）：vendored 树整体
     /// mount 为 `//zipfs:/app/tcl_library`（oracle 的库 = zipfs 内嵌
     /// 同形），`::tcl_library`/`auto_path`/pkgconfig scriptdir 报
-    /// zipfs 面；init.tcl/history.tcl 从**磁盘**读（内容同一份），
-    /// 惰性面（tclIndex/pkgIndex/source/open）全部走 zipfs 路径解析。
+    /// zipfs 面；惰性面（tclIndex/pkgIndex/source/open）走 zipfs
+    /// 路径解析。
     #[cfg(feature = "tcl-stdlib")]
     fn load_tcl_library(&mut self) -> Result<(), String> {
-        use crate::interp::stdlib_data::tcl_library_dir;
-        let dir = tcl_library_dir().ok_or_else(|| {
-            "library dir not found: set RTCL_TCL_LIBRARY or run bash tools/setup-tcl91.sh"
-                .to_string()
-        })?;
-        // ① zipfs 挂载：vendored 树 → //zipfs:/app/tcl_library（只读
-        //    内存卷；file/open/source/resolve 全套走 zipfs 面——oracle
-        //    同形）。tzdata/encoding/msgs 数据目录一并入卷。
-        // 文件源优先级：磁盘目录（native）→ 构建期内嵌 blob（wasm/
-        // 无磁盘）。两条路径内容同一份（build.rs `vendor_tcl_stdlib`
-        // 打包 vendored 树）。
-        let mut files: std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>> =
+        use crate::interp::stdlib_data::tcl_library_override;
+        // ① 文件表：覆盖在席走磁盘（leak 为 'static），否则 blob 直切。
+        let mut files: std::collections::BTreeMap<String, &'static [u8]> =
             std::collections::BTreeMap::new();
-        if let Some(d) = tcl_library_dir() {
-            fn walk(dir: &std::path::Path, rel: &str, files: &mut std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>) -> std::io::Result<()> {
+        if let Some(d) = tcl_library_override() {
+// perf-lint:expect(PERF012, reason = "dev-override disk walk — explicit env only, once per interpreter construction")
+            fn walk(
+                dir: &std::path::Path,
+                rel: &str,
+                files: &mut std::collections::BTreeMap<String, &'static [u8]>,
+            ) -> std::io::Result<()> {
                 for entry in std::fs::read_dir(dir)? {
                     let p = entry?.path();
                     let name = if rel.is_empty() {
@@ -1750,48 +1795,67 @@ impl Interp {
                     if p.is_dir() {
                         walk(&p, &name, files)?;
                     } else {
-                        files.insert(name, std::sync::Arc::new(std::fs::read(&p)?));
+                        let bytes: &'static [u8] = Box::leak(std::fs::read(&p)?.into_boxed_slice());
+                        files.insert(name, bytes);
                     }
                 }
                 Ok(())
             }
-// perf-lint:expect(PERF012, reason = "boot-time vendored library mount — once per interpreter construction")
             walk(std::path::Path::new(&d), "", &mut files)
                 .map_err(|e| format!("can't read library dir {d}: {e}"))?;
+            // 一次性诊断（F2：覆盖生效可见；RTCL_QUIET=1 关）。
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "启动期一次性覆盖诊断（boot-time，进程级一次）"
+            )]
+            if std::env::var("RTCL_QUIET").map(|v| v != "1" && !v.is_empty()).unwrap_or(true) {
+                eprintln!(
+                    "rtcl: RTCL_TCL_LIBRARY override active: {d} (dev mode; embedded blob bypassed; set RTCL_QUIET=1 to silence)"
+                );
+            }
         }
         if files.is_empty() {
-            files = crate::interp::stdlib_data::vendored_tcl_tree()
-                .into_iter()
-                .map(|(n, d)| (n, std::sync::Arc::new(d)))
-                .collect();
+            files = crate::interp::stdlib_data::vendored_tcl_tree_static();
         }
         if files.is_empty() {
             return Err(
-                "tcl stdlib unavailable: set RTCL_TCL_LIBRARY or vendor crates/rtcl-vm/tcl-stdlib"
+                "tcl stdlib unavailable: vendor crates/rtcl-vm/tcl-stdlib (or set RTCL_TCL_LIBRARY)"
                     .to_string(),
             );
         }
-        self.zipfs.mount_tree("//zipfs:/app/tcl_library", files.clone());
+        // ②③ boot 载脚本先从表中取借用（挂载按值消费表——不再整表
+        //    clone 一遍）。字节面 UTF-8（vendored Tcl 源），借用直读。
+        const ZTCL_LIBRARY: &str = "//zipfs:/app/tcl_library";
+        let init = std::str::from_utf8(
+            files.get("init.tcl").ok_or("vendored tcl stdlib missing init.tcl")?,
+        )
+        .map_err(|_| "vendored init.tcl is not UTF-8".to_string())?;
+        let hist = std::str::from_utf8(
+            files
+                .get("history.tcl")
+                .ok_or("vendored tcl stdlib missing history.tcl")?,
+        )
+        .map_err(|_| "vendored history.tcl is not UTF-8".to_string())?;
+        let zipfs_procs = files
+            .get("zipfs_procs.tcl")
+            .and_then(|b| std::str::from_utf8(b).ok());
+        // ① zipfs 挂载：vendored 树 → //zipfs:/app/tcl_library（只读
+        //    内存卷；file/open/source/resolve 全套走 zipfs 面——oracle
+        //    同形）。tzdata/encoding/msgs 数据目录一并入卷。
+        self.zipfs.mount_tree(ZTCL_LIBRARY, files);
         // ② 真实 init.tcl：unknown/auto_*/tclLog(缺失才定义)/::tcl::Pkg/
         //    ::tcl::CopyDirectory + `package require -exact tcl 9.1.0`
-        //    （内建 provide 见 package 初始化）。zipfs 报告面 =
-        //    ::tcl_library（oracle 同形；脚本解析走 zipfs 挂载）。
-        const ZTCL_LIBRARY: &str = "//zipfs:/app/tcl_library";
-        let init = files.get("init.tcl").map(|b| String::from_utf8_lossy(b).to_string())
-            .ok_or_else(|| "vendored tcl stdlib missing init.tcl".to_string())?;
-        self.eval_lib_script(&init, "init.tcl")?;
+        //    （内建 provide 见 package 初始化）。
+        self.eval_lib_script(init, "init.tcl")?;
         // ③ history.tcl：oracle stdin 语境同样 boot 载（`history add`
         //    自动装载）；-f 文件模式由 CLI 的 drop_stdin_history 摘除。
-        let hist = files.get("history.tcl").map(|b| String::from_utf8_lossy(b).to_string())
-            .ok_or_else(|| "vendored tcl stdlib missing history.tcl".to_string())?;
-        self.eval_lib_script(&hist, "history.tcl")?;
+        self.eval_lib_script(hist, "history.tcl")?;
         // ③b zipfs_procs.tcl：tclZipfs.c findproc 内嵌串的 vendored
         //    物化（::tcl::zipfs::Find/find——oracle 在 ZipfsSetup 每
         //    interp eval 同文）。架构红线：脚本实现不得 Rust 重写，
         //    cmd_zipfs 的 find 臂委托到此。
-        if let Some(zp) = files.get("zipfs_procs.tcl") {
-            let zp = String::from_utf8_lossy(zp).to_string();
-            self.eval_lib_script(&zp, "zipfs_procs.tcl")?;
+        if let Some(zp) = zipfs_procs {
+            self.eval_lib_script(zp, "zipfs_procs.tcl")?;
         }
         // ④ ::tcl_library / auto_path：oracle 实测形——
         //    tcl_library = //zipfs:/app/tcl_library
@@ -2458,10 +2522,10 @@ impl Interp {
         // 库的 //zipfs:/app/tcl_library 卷（load_tcl_library），两卷不混。
         #[cfg(feature = "embed-stdlib")]
         {
-            use std::sync::Arc;
+            // F1：内嵌树本就 'static（include_str! 静态）——零拷贝。
             let mut files = std::collections::BTreeMap::new();
             for (name, content) in crate::interp::stdlib_data::embedded_tcl_tree() {
-                files.insert(name.to_string(), Arc::new(content.as_bytes().to_vec()));
+                files.insert(name.to_string(), content.as_bytes());
             }
             self.zipfs
                 .mount_tree("//zipfs:/app/rtcl_ext", files);

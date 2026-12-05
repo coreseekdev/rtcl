@@ -442,6 +442,16 @@
   try 侧 opts -errorcode 读 NONE（error-12.4 钉形 bar,FOO）、多 handler
   trap FOO 不匹配（error-14.3 钉形 d e f）。余 40 = errorInfo 行号族 +
   errorstack 族 + try 深水面（见 triage）。
+- [ ] **errorInfo 行号族深钻定标（2026-12-05 插桩结论）**：error-2.3/
+  2.6 形（3 参 error 传 $errorInfo + 外层 catch）rtcl 帧
+  "(procedure \"foo2\" line 1)" vs oracle line 3。插桩定标：①
+  err_exit_frame 读 err_line=1、err_fresh=false；② eval.rs 的
+  err_harness_frame（1743/1815 的 err_line=line）**全程未触发**——帧由
+  vm_exec 的 err_pending_top 载荷线（st.entry_offset + site.line）路径
+  构建；③ 2 参 error 同形正确（e23c line 4 ✓）——3 参（含 options
+  的 ControlFlow）路径的 pending 载荷线 = 1（body 首行或未更新）。
+  修点：vm_exec 的编译体 pending 载荷线对 3 参 error 的 site.line
+  映射（对照 2 参臂的差异）。
 - [ ] **error.test 三角 triage（40，2026-12-05 扫描）**：
   ① errorInfo 行号族（error-2.3：procedure "foo2" line 1 vs oracle
   line 3——error 命令所在行的定位偏差，CmdSite 行映射）；

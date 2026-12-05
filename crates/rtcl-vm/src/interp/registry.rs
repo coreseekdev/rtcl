@@ -613,6 +613,7 @@ static CMD_TABLE_NS_SPLIT_CLOCK_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_sp
 };
 #[cfg(feature = "clock")]
 static CMD_TABLE_NS_SPLIT_CLOCK: &[CmdEntry] = CMD_TABLE_NS_SPLIT_CLOCK_PARTS.0;
+#[cfg(feature = "clock")]
 static CMD_TABLE_NS_SPLIT_CLOCK_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_CLOCK_PARTS.1;
 #[cfg(feature = "file")]
 static CMD_TABLE_NS_SPLIT_FILE_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
@@ -626,6 +627,7 @@ static CMD_TABLE_NS_SPLIT_FILE_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_spl
 };
 #[cfg(feature = "file")]
 static CMD_TABLE_NS_SPLIT_FILE: &[CmdEntry] = CMD_TABLE_NS_SPLIT_FILE_PARTS.0;
+#[cfg(feature = "file")]
 static CMD_TABLE_NS_SPLIT_FILE_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_FILE_PARTS.1;
 #[cfg(all(feature = "file", feature = "encoding"))]
 static CMD_TABLE_NS_SPLIT_ENCODING_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
@@ -634,6 +636,7 @@ static CMD_TABLE_NS_SPLIT_ENCODING_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns
 };
 #[cfg(all(feature = "file", feature = "encoding"))]
 static CMD_TABLE_NS_SPLIT_ENCODING: &[CmdEntry] = CMD_TABLE_NS_SPLIT_ENCODING_PARTS.0;
+#[cfg(all(feature = "file", feature = "encoding"))]
 static CMD_TABLE_NS_SPLIT_ENCODING_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_ENCODING_PARTS.1;
 #[cfg(feature = "io")]
 static CMD_TABLE_NS_SPLIT_IO_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
@@ -644,6 +647,7 @@ static CMD_TABLE_NS_SPLIT_IO_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split
 };
 #[cfg(feature = "io")]
 static CMD_TABLE_NS_SPLIT_IO: &[CmdEntry] = CMD_TABLE_NS_SPLIT_IO_PARTS.0;
+#[cfg(feature = "io")]
 static CMD_TABLE_NS_SPLIT_IO_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_IO_PARTS.1;
 #[cfg(feature = "exec")]
 static CMD_TABLE_NS_SPLIT_EXEC_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
@@ -651,6 +655,7 @@ static CMD_TABLE_NS_SPLIT_EXEC_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_spl
 };
 #[cfg(feature = "exec")]
 static CMD_TABLE_NS_SPLIT_EXEC: &[CmdEntry] = CMD_TABLE_NS_SPLIT_EXEC_PARTS.0;
+#[cfg(feature = "exec")]
 static CMD_TABLE_NS_SPLIT_EXEC_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_EXEC_PARTS.1;
 #[cfg(feature = "std")]
 static CMD_TABLE_NS_SPLIT_EVENT_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
@@ -658,6 +663,7 @@ static CMD_TABLE_NS_SPLIT_EVENT_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_sp
 };
 #[cfg(feature = "std")]
 static CMD_TABLE_NS_SPLIT_EVENT: &[CmdEntry] = CMD_TABLE_NS_SPLIT_EVENT_PARTS.0;
+#[cfg(feature = "std")]
 static CMD_TABLE_NS_SPLIT_EVENT_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_EVENT_PARTS.1;
 
 #[cfg(feature = "test-support")]

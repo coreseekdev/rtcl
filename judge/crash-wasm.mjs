@@ -163,7 +163,11 @@ await check('panic: format precision',            'string length [format %.65536
 // lrepeat 走 "max length (536870909)"（同 native rtcl）。
 await check('panic: string repeat 2^32',          'catch {string repeat x 4294967296} e; set e', /string size overflow/);
 await check('panic: lrepeat 2^32',                'catch {lrepeat 4294967296 x} e; set e', /max length/);
-await check('silent: + overflows exactly',        '+ 9223372036854775807 1', /ok:"9223372036854775808/);
+// 8f5701f9 起 bare 算术命令退役（oracle 9.1 同形：`+ 1 2` = invalid
+// command name）——钉形改经 ::tcl::mathop 导入面（oracle 实测：导入后
+// 溢出走 bignum 提升 9223372036854775808）。旧钉形是启动导入时代的
+// 遗留，因 wasm32 门禁 12-04 起编译红而未暴露（H1）。
+await check('silent: + overflows exactly',        'namespace import ::tcl::mathop::*; + 9223372036854775807 1', /ok:"9223372036854775808/);
 // E1 批重钉：018 在 9.1 是合法十进制（digits91 批后 oracle 实测
 // `expr {018 + 0}` → 18，无错误）——旧期望 /non-numeric string/ 是
 // C16 时代（数字字面量 9 语法落地前）的钉形，已过期。

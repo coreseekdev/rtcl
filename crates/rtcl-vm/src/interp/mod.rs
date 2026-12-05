@@ -2844,6 +2844,10 @@ mod tests {
         assert_eq!(result.as_str(), "oops");
     }
 
+    // embedded 组合不装载 vendored 标准库（parray 经 parray.tcl 惰性
+    // auto_load、auto_qualify 在 init.tcl）——2026-12-05 H1 首次真跑出
+    //（此前被 *_SUBS cfg 缺门挡在编译层，假象是空输出 rc=1）。
+    #[cfg(feature = "tcl-stdlib")]
     #[test]
     fn test_stdlib_parray() {
         let mut interp = Interp::new();
@@ -2854,6 +2858,7 @@ mod tests {
 
     // --- auto_qualify (stdlib.tcl, tclsh 8.6 init.tcl parity / gen_init) ---
 
+    #[cfg(feature = "tcl-stdlib")]
     #[test]
     fn test_auto_qualify_manpage_examples() {
         let mut interp = Interp::new();

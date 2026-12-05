@@ -5138,6 +5138,9 @@ p 1";
         assert_eq!(interp.stale_recompiles.len(), memo_len);
     }
 
+    // embedded 组合不装载标准库（本测的 unknown→auto_load 链依赖
+    // init.tcl 的 unknown/auto_load_index proc）——同 mod.rs 门控。
+    #[cfg(feature = "tcl-stdlib")]
     #[test]
     fn test_f3_stale_eval_unit_recompiles() {
         // D3 F3：eval 单元失配重编译并换入 bytecode_cache——同文本再次

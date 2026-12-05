@@ -21,8 +21,12 @@ run vm-lib bash -c 'ulimit -v 3400000; cargo test -p rtcl-vm --lib 2>&1 | grep -
 run vm-lib-nostd bash -c 'ulimit -v 3400000; cargo test -p rtcl-vm --no-default-features --features rtcl_std --lib 2>&1 | grep -E "^test result|FAILED|panicked" | grep -v fn_addr_eq'
 # 内嵌解释器子集（Rust 宿主内嵌、仅解释执行）：embedded 臂曾有「无门禁
 # 保活 → 烂 4655 错」的前科——本行是它的防腐剂，不许再摘。
-run vm-embedded bash -c 'ulimit -v 3400000; cargo test -p rtcl-vm --no-default-features --features embedded --lib 2>&1 | grep -E "^test result|FAILED|panicked" | grep -v fn_addr_eq'
-run wasm-lib bash -c 'ulimit -v 3400000; cargo test -p rtcl-wasm 2>&1 | grep -E "^test result|FAILED|panicked|^error" | grep -v fn_addr_eq'
+# 编译失败也要留痕（vm-embedded 曾空输出 rc=1，根因被 grep 吞掉——
+# H1 实证）：错误行落日志，count_errors 判失败。
+run vm-embedded bash -c 'ulimit -v 3400000; out=$(cargo test -p rtcl-vm --no-default-features --features embedded --lib 2>&1); echo "$out" | grep -E "^test result|FAILED|panicked" | grep -v fn_addr_eq; echo "$out" | grep -E "^error" -A6 | head -30; [ "$(echo "$out" | grep -cE "^error(\[|:)")" = 0 ]'
+# wasm-lib 曾假绿（2026-12-05 H1 实证）：grep 模式含 ^error 时编译失败
+# 也 rc=0——管线 rc 是 grep 的不是 cargo 的。改 count_errors 判失败。
+run wasm-lib bash -c 'ulimit -v 3400000; out=$(cargo test -p rtcl-wasm 2>&1); echo "$out" | grep -E "^test result|FAILED|panicked" | grep -v fn_addr_eq; echo "$out" | grep -E "^error" -A6 | head -30; [ "$(echo "$out" | grep -cE "^error(\[|:)")" = 0 ]'
 # A compile error must fail the step: the rc of a pipeline into grep/head
 # is grep's, not cargo's (a broken wasm build passed here once).
 count_errors() { grep -cE "^error(\[|:)" || true; }

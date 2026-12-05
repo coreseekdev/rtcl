@@ -31,6 +31,7 @@ __pycache__/
 !Cargo.toml
 !specs/regex-engine-eval.md
 !specs/regex-spencer-port.md
+!specs/KNOWN-STUBS.md
 
 # Task output files
 tasks/*.output

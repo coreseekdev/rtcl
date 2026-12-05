@@ -3834,24 +3834,21 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "wrong # args: should be \"encoding {sub} ?-profile profile? \
                  ?-failindex var? encoding data\" or \"encoding {sub} data\""
             );
-            let name = match args.len() {
-                // 单 data 形（oracle：首参即 data，连 - 前缀也按 data——
-                // `encoding convertfrom -x` → "-x"）。
-                3 => interp.channels.system_encoding.clone(),
-                // ?enc? data 形（oracle：-x 也是编码名 → unknown encoding "-x"）。
-                4 => args[2].as_str().to_string(),
-                2 => return Err(Error::Msg(usage)),
-                // 3+ 余参：选项位解析错形（oracle：首 token 无论 - 前缀）。
+            // 选项解析（tcl 9.1 encoding-16.17 钉形：-profile/-failindex
+            // 在 encoding 名之前——`encoding convertto -profile 1 enc data`）。
+            let mut idx = 2usize;
+            while idx + 1 < args.len() {
+                match args[idx].as_str() {
+                    "-profile" | "-failindex" => idx += 2,
+                    _ => break,
+                }
+            }
+            let rest = &args[idx..];
+            let name = match rest.len() {
+                1 => interp.channels.system_encoding.clone(),
+                2 => rest[0].as_str().to_string(),
                 _ => {
-                    let opt = args[2].as_str();
-                    super::list::set_error_code(
-                        interp,
-                        &format!("TCL LOOKUP INDEX option {}", opt),
-                    );
-                    return Err(Error::Msg(format!(
-                        "bad option \"{}\": must be -profile or -failindex",
-                        opt
-                    )));
+                    return Err(Error::Msg(usage));
                 }
             };
             if !crate::encoding::known(&name) {
@@ -3861,7 +3858,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 );
                 return Err(Error::Msg(format!("unknown encoding \"{}\"", name)));
             }
-            let data = args[args.len() - 1].as_str();
+            let data = rest[rest.len() - 1].as_str();
             if from {
                 let bytes = byte_str_to_bytes(data);
                 match crate::encoding::decode_checked(&bytes, &name) {

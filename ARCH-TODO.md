@@ -598,7 +598,17 @@ proc 帧的槽位数组只作为“未链接局部变量”的快径缓存，一
 
 ### D. usage / objv
 
-#### D1 调用名判别式与 usage 字符串手术 `P1`
+#### D1 调用名判别式与 usage 字符串手术 `P1` [step-0 部分完成 b2671c58 + 2ddd3a58]
+
+> **实测（2026-12-06）**：ns_split 转发器挂 EnsRewrite + 就位渲染
+> （restore 前渲染——后渲染则状态已清，首批回归案）——WrongNumArgs
+> 族的拆分形头统一还原为调用名（string 修回、info/namespace 确认）；
+> string_cmds 的 map/replace/413 三处判别式退役。**oracle 全族钉形**
+> （12 家 split 形 wrong-args）：头恒 = 拆分调用名（array/chan/
+> info/dict/namespace/binary/zlib/string）。**余量**：WrongArgsMsg
+> 直通族（array/zlib/binary/dict 等——平面头 = 既存分歧，oracle 的
+> split usage 按族手工成句、机械头换推不出）归 D1 主体逐族
+> SubCmdSpec；chan wrong_usage! 自管面保持。
 
 **结论**。Tcl 里 wrong-args 消息头就是 `objv[0]`，usage 是实现函数旁的
 静态串。rtcl 里每条命令自己拼头，窗口内三个提交（`65228dd3`、`2e813808`、

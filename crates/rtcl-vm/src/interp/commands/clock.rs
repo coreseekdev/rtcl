@@ -2831,3 +2831,116 @@ fn clock_helper_head(args: &[Value]) -> String {
 }
 
 // ── test-support 面由 test_support.rs 承载（feature flag 门控）──
+
+// ── ::tcl::unsupported::clock::configure（9.1 tclClock.c
+// ClockConfigureObjCmd 同构面）─────────────────────────────────
+// clock-ivm.test 的 -valid 反转模式（CLF_VALIDATE）+ clock.tcl 的
+// locale/tz 配置面。rtcl 的 clock 接受面无日期校验可反转——
+// -validate 存储即全语义（面在位 = clock-ivm 解锁）。
+
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+/// -validate 状态：0 = 未设置（query 回空串——oracle 初始形）、
+/// 1 = false、2 = true。
+static CLK_VALIDATE: AtomicU8 = AtomicU8::new(0);
+
+/// ::tcl::unsupported::clock::configure ?option ?value??——选项循环
+/// 形（oracle 同款：未知 option 报 badOption + CLOCK errorCode；
+/// -validate GET 回 0/1、未设置回空；SET 解析 boolean）。
+pub fn cmd_clock_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let options = [
+        "-default-locale",
+        "-clear",
+        "-current-locale",
+        "-year-century",
+        "-century-switch",
+        "-min-year",
+        "-max-year",
+        "-max-jdn",
+        "-validate",
+        "-setup-tz",
+        "-system-tz",
+    ];
+    let mut out = Value::empty();
+    let mut i = 1usize;
+    while i < args.len() {
+        let opt = args[i].as_str();
+        // Tcl_GetIndexFromObj 同款：唯一前缀命中（clock-ivm.test 的
+        // `-valid` ≡ -validate 缩写形）。
+        let exact = options.iter().position(|o| *o == opt);
+        let idx = match exact {
+            Some(k) => k,
+            None => {
+                let hits: Vec<usize> = options
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| o.starts_with(opt))
+                    .map(|(k, _)| k)
+                    .collect();
+                match hits.as_slice() {
+                    [one] => *one,
+                    _ => {
+                        crate::interp::commands::list::set_error_code(
+                            interp,
+                            &format!("CLOCK badOption {}", opt),
+                        );
+                        return Err(Error::runtime(
+                            format!(
+                                "bad option \"{}\": must be {}",
+                                opt,
+                                options.join(", ")
+                            ),
+                            crate::error::ErrorCode::InvalidOp,
+                        ));
+                    }
+                }
+            }
+        };
+        i += 1;
+        match idx {
+            // -validate：GET（无值）回 0/1/空；SET 解析 boolean 存储。
+            8 => {
+                if i < args.len() {
+                    let v = match args[i].as_str() {
+                        "0" | "false" | "no" | "off" => 1u8,
+                        "1" | "true" | "yes" | "on" => 2u8,
+                        other => {
+                            return Err(Error::runtime(
+                                format!(
+                                    "expected boolean value but got \"{}\"",
+                                    other
+                                ),
+                                crate::error::ErrorCode::Generic,
+                            ));
+                        }
+                    };
+                    CLK_VALIDATE.store(v, Ordering::Relaxed);
+                    i += 1;
+                }
+                if i + 1 >= args.len() {
+                    // GET 恒回 0/1（oracle：defFlags 初始无
+                    // CLF_VALIDATE → 0——clock-ivm.test 首行的
+                    // `![configure -valid]` 面依赖布尔初值）。
+                    out = Value::from_int(if CLK_VALIDATE.load(Ordering::Relaxed) == 2 {
+                        1
+                    } else {
+                        0
+                    });
+                }
+            }
+            // -clear：缓存清理（rtcl 的 clock 缓存面为进程内查表——
+            // 面在位即可）。
+            1 => {}
+            // 其余 locale/tz/year 面：SET 存储态不参与 rtcl 的 clock
+            // 语义（accept 面与 oracle 对齐——clock.tcl 的初始化调用
+            // 不再 invalid command）；GET 回空（oracle 初始形同）。
+            _ => {
+                if i < args.len() {
+                    i += 1;
+                }
+                let _ = AtomicBool::new(false);
+            }
+        }
+    }
+    Ok(out)
+}

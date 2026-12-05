@@ -351,6 +351,9 @@ static CMD_TABLE_MATHFUNC: &[CmdEntry] = &[
 #[cfg(feature = "clock")]
 static CMD_TABLE_CLOCK: &[CmdEntry] = &[
     CmdEntry { name: "clock",     func: clock::cmd_clock,        cat: Standard, cmd_id: Some(CmdId::Clock    as u16), usage: "subcommand ?arg ...?", help: "Time and date operations" },
+    // 9.1 tclClock.c ClockConfigureObjCmd 同构面（clock-ivm.test 的
+    // -valid 反转模式 + clock.tcl 的 locale/tz 配置调用）。
+    CmdEntry { name: "::tcl::unsupported::clock::configure", func: clock::cmd_clock_configure, cat: Standard, cmd_id: None, usage: "?option ?value??", help: "Configure clock engine options" },
 ];
 
 /// Package system — gated behind `feature = "package"` (implies `file`).

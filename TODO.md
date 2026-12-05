@@ -471,9 +471,11 @@
   rtcl 的 cmd_variable 无值形只登记 info.variables 名字表，var 存储/trace
   面无实体（info vars 不列、trace 不挂、读 can't read）。修点 = cmd_variable
   无值形落「已声明未定义」ns 变量槽（info exists=0 但 vars 列/trace 挂）
-  + 读路径对已声明变量触发 read trace。clock-ivm 的
-  ::tcl::unsupported::clock::configure 缺面另案（oracle 唯一面，
-  clock-ivm.test 首行即用）。
+  + 读路径对已声明变量触发 read trace。clock-ivm 首面已落（2026-12-05）：::tcl::unsupported::clock::configure
+  注册（tclClock.c ClockConfigureObjCmd 同构：选项循环 + 唯一前缀解析
+  （-valid ≡ -validate）+ -validate 存储/GET 布尔（defFlags 初始 0 形））
+  ——首行已过；下一缺面 = ::tcl::clock::DataDir（9.1 clock.tcl 的
+  ns-eval 内 variable init 声明在 rtcl 的读链，另案续）。
 - [ ] **errorInfo 行号族深钻定标（2026-12-05 插桩结论）**：error-2.3/
   2.6 形（3 参 error 传 $errorInfo + 外层 catch）rtcl 帧
   "(procedure \"foo2\" line 1)" vs oracle line 3。插桩定标：①

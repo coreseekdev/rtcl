@@ -453,6 +453,16 @@
 - [x] **upvar 重定向首段（2026-12-05）**：`variable` 声明的 ns 变量经
   cmd_upvar 重定向时改写全局别名而非覆写帧链接（ns_declared_globals
   来源标记判据——judge gen_upvar-7.1 陈旧别名污染钉形）。judge 97/0。
+- [x] **upvar 余段第一环落地（2026-12-05，autoMkindex ERR→11/3/7，
+  acceptance err 50→49）**：五件套——① cmd_variable 无值形落 phantom
+  槽（双臂：帧臂 + **eval 臂**——9.1 tcltest 全程 var_frame_idx=None
+  走 eval 臂）；② var_exists 语义 = has_value/is_unset（phantom
+  info exists=0）；③ info vars 列 UNDEFINED 条目；④ land_value 值落
+  地清 UNDEFINED 位（同键重建面，gen_namespace-41.3 钉形）；⑤
+  ns-eval 重建清 ns_eval_keep 旧条目（keep 生命周期 = 声明体剩余段）。
+  标记门控：ns_declared_globals/ns_variable_links 仅本 ns 声明推入
+  （trv_p11-⑤ 钉形：限定外链不得 keep-alive）。全门禁绿。
+  余 7 = autoMkindex 功能面（mkindex 行为）另案。
 - [ ] **upvar 链接语义余段（autoMkindex ERR，2026-12-05 精化定标）**：
   逐环节探（/tmp/am6.tcl）断点 = 第一环：oracle 的 `variable X`（无值，
   EstablishAutoConfigureTraces 的 proc 内声明）落 ns 变量槽（info vars

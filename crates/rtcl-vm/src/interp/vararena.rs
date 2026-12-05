@@ -1127,6 +1127,11 @@ impl VarTable {
                 }
                 let mut var = Var::with_value(v);
                 var.flags = flags;
+                // 值落地清 UNDEFINED 位（有值 ⟺ 非未定义——位语义注
+                // ：phantom 上值后 has_value=true，info exists 同步翻
+                // 正；namespace delete 后同键重建的 variable 声明
+                // 面依赖此翻转，gen_namespace-41.3 钉形）。
+                var.flags.remove(VarFlags::UNDEFINED);
                 // 步骤 3：元素计数与子表随条目接管（ARRAY 基键的
                 // 值落地不得清账——计数/子表挂宿主 Var）。步骤 4：
                 // trace 集同法接管（值落地不得断 trace）。

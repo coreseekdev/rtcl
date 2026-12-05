@@ -2,11 +2,11 @@ aaa_exit: aaa_exit.test:	Total	2	Passed	2	Skipped	0	Failed	0
 abstractlist: abstractlist.test:	Total	123	Passed	0	Skipped	123	Failed	0
 appendComp: appendComp.test:	Total	48	Passed	39	Skipped	5	Failed	4
 append: append.test:	Total	52	Passed	44	Skipped	3	Failed	5
-apply: apply.test:	Total	44	Passed	37	Skipped	4	Failed	3
+apply: apply.test:	Total	44	Passed	36	Skipped	4	Failed	4
 assemble: assemble.test:	Total	281	Passed	31	Skipped	4	Failed	246
 assocd: assocd.test:	Total	11	Passed	0	Skipped	11	Failed	0
 async: async.test:	Total	12	Passed	0	Skipped	12	Failed	0
-autoMkindex: ERR
+autoMkindex: autoMkindex.test:	Total	11	Passed	3	Skipped	1	Failed	7
 basic: basic.test:	Total	147	Passed	56	Skipped	77	Failed	14
 bigdata: bigdata.test:	Total	113	Passed	0	Skipped	113	Failed	0
 binary: binary.test:	Total	751	Passed	628	Skipped	90	Failed	33
@@ -59,9 +59,9 @@ idna: idna.test:	Total	101	Passed	95	Skipped	0	Failed	6
 if-old: if-old.test:	Total	33	Passed	33	Skipped	0	Failed	0
 if: if.test:	Total	73	Passed	64	Skipped	0	Failed	9
 incr-old: incr-old.test:	Total	14	Passed	14	Skipped	0	Failed	0
-incr: incr.test:	Total	69	Passed	69	Skipped	0	Failed	0
+incr: incr.test:	Total	69	Passed	67	Skipped	0	Failed	2
 indexObj: indexObj.test:	Total	65	Passed	0	Skipped	65	Failed	0
-info: info.test:	Total	288	Passed	108	Skipped	5	Failed	175
+info: info.test:	Total	288	Passed	107	Skipped	5	Failed	176
 init: ERR
 interp: ERR
 ioCmd: ERR
@@ -161,7 +161,7 @@ upvar: ERR
 utfext: ERR
 utf: utf.test:	Total	399	Passed	148	Skipped	251	Failed	0
 util: util.test:	Total	462	Passed	242	Skipped	152	Failed	68
-var: var.test:	Total	221	Passed	171	Skipped	21	Failed	29
+var: var.test:	Total	221	Passed	172	Skipped	21	Failed	28
 while-old: while-old.test:	Total	15	Passed	15	Skipped	0	Failed	0
 while: while.test:	Total	46	Passed	45	Skipped	0	Failed	1
 winConsole: winConsole.test:	Total	47	Passed	0	Skipped	47	Failed	0

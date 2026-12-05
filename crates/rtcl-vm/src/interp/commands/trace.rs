@@ -144,7 +144,14 @@ fn add_variable(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
             "name opList command",
         ));
     }
-    let name = rest[0].as_str().to_string();
+    // upvar 链接名先解析落点（oracle 的 variable 链接共享同一 Var——
+    // trace 落 ::ns::X 本体，qualified 读同触发；9.1 tcltest Option
+    // 机制钉形：Establish 的 `trace add variable temporaryDirectory`
+    // 经帧链接落 ::tcltest::temporaryDirectory）。
+    let name = match interp.frame_upvar_global(rest[0].as_str()) {
+        Some(g) => g,
+        None => rest[0].as_str().to_string(),
+    };
     let ops = canon_var_ops(parse_ops(interp, &rest[1], VAR_OPS)?);
     let script = rest[2].as_str().to_string();
     let trace = VarTrace { ops, script };
@@ -191,7 +198,14 @@ fn remove_variable(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
             "name opList command",
         ));
     }
-    let name = rest[0].as_str().to_string();
+    // upvar 链接名先解析落点（oracle 的 variable 链接共享同一 Var——
+    // trace 落 ::ns::X 本体，qualified 读同触发；9.1 tcltest Option
+    // 机制钉形：Establish 的 `trace add variable temporaryDirectory`
+    // 经帧链接落 ::tcltest::temporaryDirectory）。
+    let name = match interp.frame_upvar_global(rest[0].as_str()) {
+        Some(g) => g,
+        None => rest[0].as_str().to_string(),
+    };
     let ops = canon_var_ops(parse_ops(interp, &rest[1], VAR_OPS)?);
     let script = rest[2].as_str().to_string();
     if let Some((base, elem)) = split_elem(&name) {

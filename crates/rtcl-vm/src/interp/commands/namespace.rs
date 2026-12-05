@@ -275,6 +275,14 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             i += 2;
             Some(args[i - 1].clone())
         } else {
+            // 无值声明落「已声明未定义」ns 变量槽（oracle 钉形：info
+            // vars 即列、read/write trace 可挂——9.1 tcltest Option
+            // 机制的 EstablishAutoConfigureTraces 依赖此面；info exists
+            // 仍 0 = phantom has_value 过滤）。
+            {
+                let q_str = interp.syms.borrow().get(qualified).to_string();
+                interp.global_note_phantom(&q_str);
+            }
             i += 1;
             None
         };
@@ -324,6 +332,15 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp.ns_variable_links.push(q_str.clone());
                 }
             }
+            // 无值声明落「已声明未定义」ns 变量槽（oracle 钉形：info
+            // vars 即列、read/write trace 可挂、info exists=0——9.1
+            // tcltest 的 EstablishAutoConfigureTraces 全程在 eval 级
+            // （var_frame_idx=None）跑，此槽位 = read-trace 链的落点；
+            // phantom has_value 过滤保 info exists 语义）。
+            {
+                let q_str = interp.syms.borrow().get(qualified).to_string();
+                interp.global_note_phantom(&q_str);
+            }
         } else {
             let local_name = split_var_tail(raw_name).to_string();
             let frame_idx = interp.frames.len() - 1;
@@ -337,11 +354,20 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 local_sym,
                 crate::interp::UpvarLink::Global(qualified),
             );
-            // 来源标记（upvar 重定向判据——ns_declared_globals）。
-            {
-                let q_str = interp.syms.borrow().get(qualified).to_string();
-                if !interp.ns_declared_globals.contains(&q_str) {
-                    interp.ns_declared_globals.push(q_str);
+            // 来源/keep-alive 标记：仅**本 ns 声明**（ns_part == 当前
+            // ns——raw 无限定或限定恰好为本 ns）。限定外链（trv_p11-⑤
+            // 钉形：proc 内 `variable ::dn::fv` 后外删 ::dn——变量随
+            // delete 亡，不得 keep-alive）不推。
+            if interp.syms.borrow().get(ns_part) == ns_s.as_str() {
+                {
+                    let q_str = interp.syms.borrow().get(qualified).to_string();
+                    interp.ns_declared_globals.insert(q_str.clone());
+                }
+                {
+                    let q_str = interp.syms.borrow().get(qualified).to_string();
+                    if !interp.ns_variable_links.iter().any(|x| x.as_str() == q_str.as_str()) {
+                        interp.ns_variable_links.push(q_str);
+                    }
                 }
             }
             // The alias name is in the proc's variable table (tclsh's
@@ -450,6 +476,18 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp
         .ns_level0
         .push(interp.cur_cmd_text.slice(&interp.cur_source).to_string());
+    // 重建清 keep-list：同前缀的 ns_eval_keep 条目随 ns 重建失活
+    // （oracle gen_namespace-41.3 钉形：delete 后同前缀重建 ns，新
+    // `variable b 0` 的值不得被旧 keep 条目的体退出 global_remove
+    // 移除——keep 语义 = 声明体的剩余段，重建即新生命周期）。
+    {
+        let flat_prefix = var_key(&format!("{}::", qualified));
+        if !flat_prefix.is_empty() {
+            interp
+                .ns_eval_keep
+                .retain(|k| !k.starts_with(&flat_prefix));
+        }
+    }
     interp.ns_stack.push(qualified.clone());
     // CALL 条目载荷 = 本次 ns-eval 的**调用词**重建（tclsh 用
     // framePtr 的 objv；与 info level 0 的源文本可能不同）。

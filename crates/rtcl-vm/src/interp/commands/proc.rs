@@ -897,10 +897,43 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         }
                         UpvarLink::Global(interp.syms.borrow_mut().intern(key))
                     }
-                    None => UpvarLink::Frame {
-                        frame_index: *fi,
-                        var_name: interp.syms.borrow_mut().intern(&other_var),
-                    },
+                    None => {
+                        // 数元素形基的帧内链接解析：`Opt(-tmpdir)` 的基
+                        // `Opt` 若是帧 upvar（`variable Option` 链接），
+                        // 目标 = 该全局数组的元素（oracle 9.1 tcltest
+                        // Option 机制钉形：upvar 0 Opt(-tmpdir) 的链接
+                        // 目标 = ::tcltest::Opt(-tmpdir)，非帧局部）。
+                        let element_base_global: Option<String> =
+                            if other_var.contains('(') {
+                                crate::interp::util::split_array_ref(&other_var)
+                                    .and_then(|(base, _)| {
+                                        let base_sym =
+                                            interp.syms.borrow_mut().intern(base);
+                                        interp.frames
+                                            .get(*fi)
+                                            .and_then(|f| f.upvars.get(&base_sym))
+                                    })
+                                    .and_then(|l| match l {
+                                        UpvarLink::Global(g) => Some(
+                                            interp.syms.borrow().get(*g).to_string(),
+                                        ),
+                                        _ => None,
+                                    })
+                            } else {
+                                None
+                            };
+                        if let Some(gbase) = element_base_global {
+                            let open = other_var.find('(').unwrap();
+                            let close = other_var.len() - 1;
+                            let gkey = format!("{}({})", gbase, &other_var[open + 1..close]);
+                            UpvarLink::Global(interp.syms.borrow_mut().intern(&gkey))
+                        } else {
+                            UpvarLink::Frame {
+                                frame_index: *fi,
+                                var_name: interp.syms.borrow_mut().intern(&other_var),
+                            }
+                        }
+                    }
                 }
             }
         };

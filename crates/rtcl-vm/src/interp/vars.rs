@@ -69,6 +69,35 @@ impl Interp {
 
     /// 无值占位条目判定（UNDEFINED 位）。
     #[inline]
+    /// 帧顶 upvar 链接的落点全局键（链接链解析至 Global；非全局落点
+    /// → None）。trace 挂载用——oracle 的 variable 链接共享同一 Var，
+    /// `trace add variable X`（X 为 `variable` 声明的帧别名）落在
+    /// ::ns::X 本体，qualified 读同触发（9.1 tcltest Option 机制钉形）。
+    pub(crate) fn frame_upvar_global(&self, name: &str) -> Option<String> {
+        let sym = self.syms.borrow_mut().intern(name);
+        let mut link = self.frames.last()?.upvars.get(&sym)?.clone();
+        for _ in 0..=self.frames.len() {
+            let next = match &link {
+                super::UpvarLink::Frame { frame_index, var_name } => self
+                    .frames
+                    .get(*frame_index)
+                    .and_then(|f| f.upvars.get(var_name))
+                    .cloned(),
+                _ => None,
+            };
+            match next {
+                Some(l) => link = l,
+                None => break,
+            }
+        }
+        match link {
+            super::UpvarLink::Global(g) => {
+                Some(self.syms.borrow().get(g).to_string())
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn global_is_undefined(&self, key: &str) -> bool {
         self.var_arena
             .root()
@@ -119,6 +148,7 @@ impl Interp {
         if let Some((base, index)) = split_array_ref(&key) {
             return self.global_elem_insert(base, &index, v);
         }
+
         // 序位语义（land_value 单探测）：有值条目覆盖 = 原位；无值
         // 占位（phantom/启动标记）上值 = 新建序位（与旧平表重放逐字
         // 同）。
@@ -1508,8 +1538,11 @@ impl Interp {
             // Leading `::` is absolute: eval-level bare-name aliases
             // (`variable`/`upvar` at namespace-eval level) never rename a
             // root-qualified target (`set ::x` must see the global x even
-            // when a namespace body linked its bare `x`).
-            return VarLoc::Global(gname);
+            // when a namespace body linked its bare `x`).  `variable`
+            // 声明产生的 ns 别名例外（ns_declared_globals 判据——oracle
+            // 9.1 tcltest Option 机制钉形：$::tt::temporaryDirectory 读
+            // 经链接落 Opt(-tmpdir)）。
+            return VarLoc::Global(self.redirect_flat_declared(gname));
         }
         if let Some(idx) = self.var_frame_idx() {
             let frame = &self.frames[idx];
@@ -1543,6 +1576,17 @@ impl Interp {
     /// Follow an eval-level `upvar` alias (global level): the alias's flat
     /// key maps to the target's flat key.  `variable` 命令的瞬态链接
     /// （ns_transient——体帧作用域）同一重定向语义。
+    /// 标记判据的 flat 别名重定向：仅 `variable` 声明产生的 ns 别名
+    /// （ns_declared_globals）参与 :: 限定读的重定向——eval 级裸名
+    /// 别名不 rename 根限定目标（`set ::x` 语义保持）。
+    fn redirect_flat_declared(&self, key: String) -> String {
+        if self.ns_declared_globals.contains(&key) {
+            self.redirect_flat(key)
+        } else {
+            key
+        }
+    }
+
     fn redirect_flat(&self, key: String) -> String {
         for (k, t) in &self.flat_aliases {
             if *k == key {
@@ -1637,6 +1681,12 @@ impl Interp {
                 .is_some_and(|v| v.traces.is_some());
             if traced {
                 self.trace_host_relax(&k);
+            } else if self.ns_variable_links.iter().any(|x| x.as_str() == k.as_str()) {
+                // `variable` 声明的 keep-alive：ns 变量随帧退出存续
+                // （oracle 9.1 tcltest Option 机制钉形——Option proc 的
+                // upvar 链接临时指向 temporaryDirectory，proc 返回后
+                // ::tcltest::temporaryDirectory 本体留存）。
+                continue;
             } else {
                 self.global_forget_phantom(&k);
             }
@@ -1948,7 +1998,10 @@ impl Interp {
 
     fn resolve_var(&self, name: &str) -> Option<&Value> {
         if let Some(gname) = Self::split_global(name) {
-            return self.global_get(gname.as_str());
+            // :: 限定的全局读同样过 flat alias——仅 variable 声明的
+            // ns 别名（判据同上；oracle 9.1 tcltest Option 机制钉形：
+            // `$::tt::temporaryDirectory` 读经链接落 Opt(-tmpdir)）。
+            return self.global_get(self.redirect_flat_declared(gname).as_str());
         }
         if let Some(frame) = self.var_frame() {
             if let Some(link) = frame.upvar_get(&self.syms, name) {
@@ -3402,7 +3455,11 @@ impl Interp {
         self.var_arena
             .root()
             .order_entries()
-            .filter(|(_, v)| v.has_value())
+            // UNDEFINED 占位（`variable` 无值声明 / trace keep-alive）
+            // 也在列——oracle：`variable X` 后 info vars 即列 X
+            //（9.1 tcltest temporaryDirectory 钉形）；info exists 仍 0
+            //（has_value 语义独立）。
+            .filter(|(_, v)| v.has_value() || v.is_undefined())
             .map(|(k, _)| k.as_ref())
             .filter(|k| not_element(k))
             .collect()
@@ -3847,7 +3904,13 @@ impl Interp {
                 false
             }
         } else {
-            self.resolve_var(name).is_some()
+            // 「已声明未定义」槽（UNDEFINED 位、Value::unset 哨兵）不算
+            // 存在——oracle：`variable X` 后 info exists X = 0（9.1
+            // tcltest Option 机制钉形：info exists=0 使 `unset $varName`
+            // 不触发、keep-alive 得以存续）。
+            self.resolve_var(name)
+                .map(|v| !v.is_unset())
+                .unwrap_or(false)
         }
     }
 
@@ -4072,8 +4135,33 @@ impl Interp {
     /// `trace variable` 的 plain 无值宿主（基线不建 phantom——`info
     /// exists`/unset errorCode 形逐字同）。
     fn trace_set_ensure(&mut self, base: &str, phantom: bool) -> (String, &mut super::vararena::TraceSet) {
-        let stamp = stamp_key(&self.resolve_loc(base), &self.syms);
-        match self.resolve_loc(base) {
+        // upvar 链接跟随：帧落点的 trace 落**链接目标**（oracle 的
+        // variable 链接共享同一 Var——9.1 tcltest Option 机制钉形：
+        // Establish 的 `trace add variable temporaryDirectory` 须落
+        // ::tcltest::temporaryDirectory 本体，qualified 读同触发）。
+        let mut loc = self.resolve_loc(base);
+        if let VarLoc::Frame(i0, n0) = &loc {
+            let mut cur = (*i0, *n0);
+            for _ in 0..=self.frames.len() {
+                let next = self
+                    .frames
+                    .get(cur.0)
+                    .and_then(|f| f.upvars.get(&cur.1))
+                    .cloned();
+                match next {
+                    Some(super::UpvarLink::Frame { frame_index, var_name }) => {
+                        cur = (frame_index, var_name);
+                    }
+                    Some(super::UpvarLink::Global(g)) => {
+                        loc = VarLoc::Global(self.syms.borrow().get(g).to_string());
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        let stamp = stamp_key(&loc, &self.syms);
+        match loc {
             VarLoc::Global(n) => {
                 // phantom：新式 `trace add` 的 keep-alive 注记（缺席才记）。
                 // 宿主确保**无条件补齐**——`variable` 预链声明与 phantom

@@ -752,17 +752,18 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     let move_cmd = |interp: &mut Interp, old_key: &str, new_key: &str| {
         for ov in [old_key.to_string(), canon(old_key)] {
             if let Some(func) = interp.commands.remove(&ov) {
-                for nv in [new_key.to_string(), canon(new_key)] {
-                    if interp.commands.insert(nv.clone(), func.clone()).is_none() {
-                        interp.note_new_command(&nv);
-                    }
-                    if let Some(c) = interp.command_categories.remove(&ov).clone() {
-                        interp.command_categories.insert(nv.clone(), c);
-                    }
-                    if let Some(m) = interp.command_meta.remove(&ov).clone() {
-                        interp.command_meta.insert(nv, m);
-                    }
-                    break;
+                // 原形 for nv in [new_key, canon(new_key)] 首轮尾即
+                // 无条件 break（clippy::never_loop）——行为等价展开：
+                // 只装 new_key 本字面。
+                let nv = new_key.to_string();
+                if interp.commands.insert(nv.clone(), func.clone()).is_none() {
+                    interp.note_new_command(&nv);
+                }
+                if let Some(c) = interp.command_categories.remove(&ov).clone() {
+                    interp.command_categories.insert(nv.clone(), c);
+                }
+                if let Some(m) = interp.command_meta.remove(&ov).clone() {
+                    interp.command_meta.insert(nv, m);
                 }
                 break;
             }

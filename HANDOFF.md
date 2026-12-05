@@ -2475,3 +2475,47 @@ bash judge/gates/rest-gates.sh  <tag>   # sweep(0 DIFF 无 warning) + workspace(
 结论：审查窗口的「wasm32 0 次、perf-lint 0 次、sweep 1 次」断言成立，
 且 wasm 轨自 12-04 起完全无法构建——后续所有提交的 wasm 面声明此前
 不可信。本次起恢复全键值门禁行（见 Agent.md 提交模板）。
+
+---
+
+## ARCH-TODO F3（2026-12-05/06）：perf-lint enforce 首跑取证 + L1 可修层清退
+
+审查窗口「perf-lint 0 次引用」的实证。当前 tip 首跑
+`bash judge/gates/perf-lint.sh --mode enforce`：**FAIL**（分层失效，
+层间级联遮蔽——build script 不过则 lib clippy 不跑，一层修开一层）。
+
+### 本批已修（L1 可修层）
+
+- rtcl-vm/build.rs：`env::var`（feature 开关）与
+  `format_push_string`（一次性索引生成）补 `#[expect]`——build
+  script 编译红是全链遮蔽的第一层。
+- rtcl-jit：`env::var_os`（OnceLock 一次性读取，改 let-语句属性——
+  表达式属性 experimental）、bundle.rs `Rc<str>` ×2（暂停 crate 的
+  ABI 共享，`perf-lint:expect` 收编索引）。
+- rtcl-wasm：fs_bridge 两处 thread_local 补 `missing_const_for_
+  thread_local` expect（rustc-hash 本版 Default 非 const，const 化
+  实测 E0015 不可落地）+ NEXT_ID 改 const 块；`RtclHandle` 收敛进
+  `mod rtcl_handle` 模块级 expect——BindgenedStruct 宏展开条目按展
+  开项归因，item 级 expect 恒 unfulfilled 而 lint 照发（实测），
+  模块级 lint 层是唯一覆盖位；字段 pub(crate) 供 crate 内 impl。
+- oo/lifecycle.rs never_loop（窗口前老问题，行为等价展开首元素）。
+- 抑制索引刷新 203 → 193 条（8 条 STALE 清退 + 本批新豁免收编），
+  `--write-suppressions` 生成。
+
+### 仍红的层（专项批，未动）
+
+- **L1 裸 allow 禁令层**：`clippy::allow_attributes` +
+  `allow_attributes_without_reason` 全仓违规——rtcl-vm ~700 位点
+  （1404 错）、rtcl-parser 41、rtcl-regexp-spencer 22、rtcl-ir 13、
+  rtcl-unicode 1。批量转换需逐位点验证 expect 可满足（bare allow
+  不触发者转 expect 即翻红）——工具化专项批。
+- **L2 AST 层**：105 violations（rtcl-jit 68 / rtcl-vm 33 /
+  rtcl-wasm 4；按规则 PERF012 47、PERF009 19、PERF002 14、PERF006 8、
+  PERF004 7、PERF001 3、PERF007 4、PERF008 1、PERF014 2）。jit 占 68
+  与其暂停状态一致——从未被 lint 过。
+- **quick-gates 挂接前提**：上述两层清零前不挂（红门挂入 = 全绿门
+  禁变红）。挂接形态建议：先 L1 后 L2，两步各一提交。
+
+结论：审查窗口的 perf-lint 失守比 F3 条目记载的更深——不只窗口新代
+码无豁免，strict 层在全仓范围从未达成；perf-lint.toml 的 strict 生
+效需要先有清欠批。

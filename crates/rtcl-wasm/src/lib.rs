@@ -69,261 +69,275 @@ pub fn rtcl_guest_mem_base() -> u32 {
 }
 
 #[cfg(not(target_os = "wasi"))]
-// strict lint 豁免：wasm-bindgen 宏展开的实例簿记含 Rc——单线程 JS
-// 互操作的标准模式，归因到本 item。
+// strict lint 豁免（ARCH-TODO F3 实测）：wasm-bindgen 的 BindgenedStruct
+// 展开条目含 Rc 且按展开项归因——item 级 #[expect] 盖不住（豁免恒
+// unfulfilled、lint 照发）；模块级收敛。单线程 JS 互操作标准模式。
 #[expect(
     clippy::disallowed_types,
-    reason = "wasm-bindgen 宏展开簿记含 Rc：单线程 JS 互操作标准模式"
+    reason = "wasm-bindgen 宏展开簿记含 Rc：单线程 JS 互操作标准模式（展开项继承模块级 lint 层）"
 )]
-#[wasm_bindgen]
-pub struct RtclHandle {
-    interp: rtcl_core::Interp,
-    id: u64,
+mod rtcl_handle {
+    use super::*;
+    #[cfg(not(target_os = "wasi"))]
+    // strict lint 豁免：wasm-bindgen 宏展开的实例簿记含 Rc——单线程 JS
+    // 互操作的标准模式，归因到本 item。
+    #[expect(
+        clippy::disallowed_types,
+        reason = "wasm-bindgen 宏展开簿记含 Rc：单线程 JS 互操作标准模式"
+    )]
+    #[wasm_bindgen]
+    pub struct RtclHandle {
+        pub(crate) interp: rtcl_core::Interp,
+        pub(crate) id: u64,
+    }
+
+    #[cfg(not(target_os = "wasi"))]
+    // 同上：BindgenedStruct 展开的实例簿记 Rc——单线程 JS 互操作标准模式。
+    #[expect(
+        clippy::disallowed_types,
+        reason = "wasm-bindgen 宏展开簿记含 Rc：单线程 JS 互操作标准模式"
+    )]
+    #[wasm_bindgen]
+    impl RtclHandle {
+        #[wasm_bindgen(constructor)]
+        pub fn new() -> Result<RtclHandle, JsValue> {
+            // lazy-string（§6）：进程级注册 JsStringBacking（幂等）——此后
+            // JS 起源串保持 externref 形态，首次字节语义才物化；rtcl-wasm
+            // 默认 on 的开关即此注册。
+            js_string::ensure_backing();
+            let mut handle = RtclHandle {
+                interp: Interp::new(),
+                id: js_command::next_interp_id(),
+            };
+            // The interpreter carries its own instance id: the JS dispatch
+            // bridge finds its callbacks by it, not by anything a script says.
+            handle.interp.set_host_instance_id(handle.id);
+            handle.interp.register_command("_js_dispatch", js_command::js_dispatch_cmd);
+            handle.interp.set_clock(Box::new(clock::JsClock));
+            // Unkernel-style Wasm-in-Wasm JIT (feature `jit`, wasm targets only):
+            // registers the 3-import JS host bridge (`globalThis.__rtclJitHost`),
+            // direct `__indirect_function_table` stub pool, CostOracle routing,
+            // and the `::rtcl::jit` Tcl command. Falls back cleanly to the
+            // interpreter whenever no host JIT is attached (`caps == 0`).
+            #[cfg(feature = "jit")]
+            {
+                jit_abi::install_wasm_jit();
+                rtcl_jit::wasm_host::register_jit_command(&mut handle.interp);
+            }
+            // ui/http/log/rules 词表层是 std 轨（网页 dispatcher 全量面）的
+            // 加载面：三者都依赖 json（http.tcl 桥 opts、log.tcl 解码、
+            // ui.tcl 序列化）与 open——Core Profile（core feature，json/file
+            // 关）构造即失败，故 core 轨只带 stdlib 预置层（Interp::new 的
+            // stdlib.tcl）。宿主仍可经 interp() 显式 load_*（自行权衡面）。
+            #[cfg(feature = "std-track")]
+            {
+                handle
+                    .interp
+                    .load_ui()
+                    .map_err(|e| JsValue::from_str(&format!("ui.tcl failed to load: {e}")))?;
+                handle
+                    .interp
+                    .load_http()
+                    .map_err(|e| JsValue::from_str(&format!("http.tcl failed to load: {e}")))?;
+                handle
+                    .interp
+                    .load_log()
+                    .map_err(|e| JsValue::from_str(&format!("log.tcl failed to load: {e}")))?;
+                handle
+                    .interp
+                    .load_rules()
+                    .map_err(|e| JsValue::from_str(&format!("rules.tcl failed to load: {e}")))?;
+            }
+            Ok(handle)
+        }
+
+        /// Execute a Tcl script and return the result as a string.
+        ///
+        /// 返回类型是 JsValue（内容恒为 string，JS 调用方面不变）：lazy-string
+        /// 的回传面——宿主起源串（HostStr）直取池中 JsString 零转码；原生串
+        /// 走既有 String() 转码。
+        pub fn exec(&mut self, code: &str) -> Result<JsValue, JsValue> {
+            // ⑧ 重入哨兵：JIT wasm 调用进行中（JS 命令回调里再调 exec），
+            // 外层 wasm 帧仍持有解释器——明确拒绝而非未定义行为。
+            if rtcl_vm::interp::jit_call_in_flight() {
+                return Err(JsValue::from_str(
+                    "reentrant execution during JIT call is not supported",
+                ));
+            }
+            self.interp
+                .eval(code)
+                .map(|v| js_string::value_to_js(&v))
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+
+        /// Register a JavaScript function as a Tcl command.
+        pub fn register_command(&mut self, name: &str, callback: js_sys::Function) -> Result<(), JsValue> {
+            if rtcl_vm::interp::jit_call_in_flight() {
+                return Err(JsValue::from_str(
+                    "reentrant registration during JIT call is not supported",
+                ));
+            }
+            if !js_command::register_js_command(&mut self.interp, self.id, name, callback) {
+                return Err(JsValue::from_str(
+                    "register_command: the name cannot contain braces or backslashes",
+                ));
+            }
+            Ok(())
+        }
+
+        /// Declare a host-instantiated extension module (the wasm `load`).
+        ///
+        /// The side wasm module is instantiated by the JS host ahead of time
+        /// (web assembly cannot dlopen); `exports` is an object whose
+        /// function-valued properties become the module's commands.  A Tcl
+        /// `load <name>` (or `load <name>.wasm`) then installs
+        /// `::<name>::<export>` commands that dispatch to those functions —
+        /// `unload <name>` removes them.  Function results convert to Tcl
+        /// values via JS String(); arguments arrive as strings.
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "JS ABI 面：wasm-bindgen 生成签名即 JS 契约，owned Object 为必要形态"
+        )]
+        pub fn register_module(&mut self, name: &str, exports: js_sys::Object) -> Result<(), JsValue> {
+            if rtcl_vm::interp::jit_call_in_flight() {
+                return Err(JsValue::from_str(
+                    "reentrant registration during JIT call is not supported",
+                ));
+            }
+            let mut commands: Vec<(String, Vec<String>)> = Vec::new();
+            let keys = js_sys::Object::keys(&exports);
+            for i in 0..keys.length() {
+                let key = keys.get(i);
+                let fname = key.as_string().unwrap_or_default();
+                let val = js_sys::Object::values(&exports).get(i);
+                if !val.is_function() {
+                    continue;
+                }
+                let func = js_sys::Function::from(val);
+                // Internal registration name: unique per module+command.
+                // v2 前缀：dispatch 逐词透传（__dynmod: = v1 join 拆分，
+                // 兼容旧宿主）。
+                let internal = format!("__dynmodv2:{}:{}", name, fname);
+                // The wrapper is only ever invoked through the words below.
+                let _ = js_command::register_js_command(&mut self.interp, self.id, &internal, func);
+                // The internal wrapper is invokable but invisible: not part
+                // of the Tcl surface.  The dispatch words of the public face
+                // (`::name::cmd`, installed by `load`); the second is a slot
+                // the bridge ignores.
+                self.interp.hide_command(&internal);
+                commands.push((fname, vec![
+                    "_js_dispatch".to_string(),
+                    self.id.to_string(),
+                    internal,
+                ]));
+            }
+            if commands.is_empty() {
+                return Err(JsValue::from_str(
+                    "register_module: exports object has no function-valued properties",
+                ));
+            }
+            // v2 协议（列表值单词 + 前置词数）——二进制/Unicode 安全
+            self.interp.register_dyn_module_v2(name, rtcl_vm::interp::commands::dynmod::DynModuleDef { commands, abi: DynAbi::V2List });
+            Ok(())
+        }
+
+        /// Drop a module declaration (and any commands a `load` installed).
+        pub fn unregister_module(&mut self, name: &str) -> Result<bool, JsValue> {
+            let bare = name.trim_start_matches("::").trim_end_matches(".wasm");
+            // Free ALL internal JS callbacks the declaration carries —
+            // `register_module` creates them eagerly, so a never-loaded (or
+            // already-unloaded) declaration holds its exports' closures in
+            // the JS_COMMANDS bucket; only cleaning `installed` entries left
+            // those pinned forever (内存审计 2026-11-20 B5 面).
+            for internal in self.interp.dyn_module_internal_commands(bare) {
+                js_command::unregister_js_command(&mut self.interp, self.id, &internal);
+            }
+            Ok(self.interp.unregister_dyn_module(bare))
+        }
+
+        /// Inject the JS filesystem data plane (HANDOFF §10quinter): the
+        /// object's methods serve `open`/`file`/`source`/`glob`/`cd`/`pwd`
+        /// — see fs_bridge.rs for the method contract.  The channel protocol
+        /// face stays native; a memory-fs or OPFS-worker implementation both
+        /// fit the same contract.
+        pub fn set_fs(&mut self, fs: js_sys::Object) -> Result<(), JsValue> {
+            let impl_ = fs_bridge::JsFs::register(fs);
+            self.interp.set_host_fs(Box::new(impl_));
+            Ok(())
+        }
+
+        /// Remove a JS-registered command.
+        pub fn unregister_command(&mut self, name: &str) -> Result<bool, JsValue> {
+            if rtcl_vm::interp::jit_call_in_flight() {
+                return Err(JsValue::from_str(
+                    "reentrant unregistration during JIT call is not supported",
+                ));
+            }
+            Ok(js_command::unregister_js_command(&mut self.interp, self.id, name))
+        }
+
+        /// Tcl reader check: is `code` a complete script (braces, quotes and
+        /// brackets balanced)?  Web REPLs call this to decide whether to keep
+        /// reading continuation lines — the same oracle `info complete` and the
+        /// native CLI REPL use (`rtcl_parser::is_complete`).
+        pub fn is_complete(&self, code: &str) -> bool {
+            rtcl_parser::is_complete(code)
+        }
+
+        /// Arm a step budget: `exec` fails with "eval step budget exceeded"
+        /// (Tcl error code `TIMEOUT`) once a script has dispatched more than
+        /// `steps` commands, loop iterations and bracket evaluations. `0`
+        /// lifts the budget — the default, under which `while {1} {}` runs
+        /// for as long as the page lives. Re-arming restarts the count, so
+        /// hosts call it before each top-level `exec`. Waiting (`vwait`,
+        /// `update`, timers) does not spend steps.
+        pub fn set_step_budget(&mut self, steps: u32) {
+            self.interp.set_max_steps(if steps == 0 { None } else { Some(u64::from(steps)) });
+        }
+
+        /// Bound recursion and script re-entry: proc calls, and the re-entry
+        /// that happens without one (command substitution nesting, trace
+        /// callbacks, `unknown` handlers). The default is what fits the
+        /// instance's stack with margin — a deeper limit aborts with a stack
+        /// overflow instead of the Tcl error, and that leaves the instance
+        /// unusable. Lower it freely.
+        pub fn set_recursion_limit(&mut self, depth: u32) {
+            self.interp.set_max_call_depth(depth as usize);
+        }
+
+        /// Route `puts` (stdout) output to a JavaScript callback.
+        ///
+        /// 注入 rtcl-core 的 `HostConsole` 宿主控制台服务：无 `io` 特性构建
+        /// 下 `puts` 的 stdout/stderr 都经该 trait 落到 JS。
+        pub fn set_output_handler(&mut self, callback: js_sys::Function) -> Result<(), JsValue> {
+            self.interp
+                .set_console(Box::new(output::JsConsole::new(callback)));
+            Ok(())
+        }
+
+        /// Inject an external event (UI action, host callback): queue the
+        /// script and immediately pump all ready events. 事件回调脚本的错误
+        /// 不静默——收集后以 `Err` 抛给 JS，供 shell 呈现（对应
+        /// docs/UI-DSL.md 的 bgerror 回路）。
+        pub fn dispatch_event(&mut self, script: &str) -> Result<(), JsValue> {
+            if rtcl_vm::interp::jit_call_in_flight() {
+                return Err(JsValue::from_str(
+                    "reentrant dispatch during JIT call is not supported",
+                ));
+            }
+            self.interp.post_event(script);
+            let errors = self.interp.pump_events();
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(JsValue::from_str(&errors.join("\n")))
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "wasi"))]
-// 同上：BindgenedStruct 展开的实例簿记 Rc——单线程 JS 互操作标准模式。
-#[expect(
-    clippy::disallowed_types,
-    reason = "wasm-bindgen 宏展开簿记含 Rc：单线程 JS 互操作标准模式"
-)]
-#[wasm_bindgen]
-impl RtclHandle {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Result<RtclHandle, JsValue> {
-        // lazy-string（§6）：进程级注册 JsStringBacking（幂等）——此后
-        // JS 起源串保持 externref 形态，首次字节语义才物化；rtcl-wasm
-        // 默认 on 的开关即此注册。
-        js_string::ensure_backing();
-        let mut handle = RtclHandle {
-            interp: Interp::new(),
-            id: js_command::next_interp_id(),
-        };
-        // The interpreter carries its own instance id: the JS dispatch
-        // bridge finds its callbacks by it, not by anything a script says.
-        handle.interp.set_host_instance_id(handle.id);
-        handle.interp.register_command("_js_dispatch", js_command::js_dispatch_cmd);
-        handle.interp.set_clock(Box::new(clock::JsClock));
-        // Unkernel-style Wasm-in-Wasm JIT (feature `jit`, wasm targets only):
-        // registers the 3-import JS host bridge (`globalThis.__rtclJitHost`),
-        // direct `__indirect_function_table` stub pool, CostOracle routing,
-        // and the `::rtcl::jit` Tcl command. Falls back cleanly to the
-        // interpreter whenever no host JIT is attached (`caps == 0`).
-        #[cfg(feature = "jit")]
-        {
-            jit_abi::install_wasm_jit();
-            rtcl_jit::wasm_host::register_jit_command(&mut handle.interp);
-        }
-        // ui/http/log/rules 词表层是 std 轨（网页 dispatcher 全量面）的
-        // 加载面：三者都依赖 json（http.tcl 桥 opts、log.tcl 解码、
-        // ui.tcl 序列化）与 open——Core Profile（core feature，json/file
-        // 关）构造即失败，故 core 轨只带 stdlib 预置层（Interp::new 的
-        // stdlib.tcl）。宿主仍可经 interp() 显式 load_*（自行权衡面）。
-        #[cfg(feature = "std-track")]
-        {
-            handle
-                .interp
-                .load_ui()
-                .map_err(|e| JsValue::from_str(&format!("ui.tcl failed to load: {e}")))?;
-            handle
-                .interp
-                .load_http()
-                .map_err(|e| JsValue::from_str(&format!("http.tcl failed to load: {e}")))?;
-            handle
-                .interp
-                .load_log()
-                .map_err(|e| JsValue::from_str(&format!("log.tcl failed to load: {e}")))?;
-            handle
-                .interp
-                .load_rules()
-                .map_err(|e| JsValue::from_str(&format!("rules.tcl failed to load: {e}")))?;
-        }
-        Ok(handle)
-    }
-
-    /// Execute a Tcl script and return the result as a string.
-    ///
-    /// 返回类型是 JsValue（内容恒为 string，JS 调用方面不变）：lazy-string
-    /// 的回传面——宿主起源串（HostStr）直取池中 JsString 零转码；原生串
-    /// 走既有 String() 转码。
-    pub fn exec(&mut self, code: &str) -> Result<JsValue, JsValue> {
-        // ⑧ 重入哨兵：JIT wasm 调用进行中（JS 命令回调里再调 exec），
-        // 外层 wasm 帧仍持有解释器——明确拒绝而非未定义行为。
-        if rtcl_vm::interp::jit_call_in_flight() {
-            return Err(JsValue::from_str(
-                "reentrant execution during JIT call is not supported",
-            ));
-        }
-        self.interp
-            .eval(code)
-            .map(|v| js_string::value_to_js(&v))
-            .map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    /// Register a JavaScript function as a Tcl command.
-    pub fn register_command(&mut self, name: &str, callback: js_sys::Function) -> Result<(), JsValue> {
-        if rtcl_vm::interp::jit_call_in_flight() {
-            return Err(JsValue::from_str(
-                "reentrant registration during JIT call is not supported",
-            ));
-        }
-        if !js_command::register_js_command(&mut self.interp, self.id, name, callback) {
-            return Err(JsValue::from_str(
-                "register_command: the name cannot contain braces or backslashes",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Declare a host-instantiated extension module (the wasm `load`).
-    ///
-    /// The side wasm module is instantiated by the JS host ahead of time
-    /// (web assembly cannot dlopen); `exports` is an object whose
-    /// function-valued properties become the module's commands.  A Tcl
-    /// `load <name>` (or `load <name>.wasm`) then installs
-    /// `::<name>::<export>` commands that dispatch to those functions —
-    /// `unload <name>` removes them.  Function results convert to Tcl
-    /// values via JS String(); arguments arrive as strings.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "JS ABI 面：wasm-bindgen 生成签名即 JS 契约，owned Object 为必要形态"
-    )]
-    pub fn register_module(&mut self, name: &str, exports: js_sys::Object) -> Result<(), JsValue> {
-        if rtcl_vm::interp::jit_call_in_flight() {
-            return Err(JsValue::from_str(
-                "reentrant registration during JIT call is not supported",
-            ));
-        }
-        let mut commands: Vec<(String, Vec<String>)> = Vec::new();
-        let keys = js_sys::Object::keys(&exports);
-        for i in 0..keys.length() {
-            let key = keys.get(i);
-            let fname = key.as_string().unwrap_or_default();
-            let val = js_sys::Object::values(&exports).get(i);
-            if !val.is_function() {
-                continue;
-            }
-            let func = js_sys::Function::from(val);
-            // Internal registration name: unique per module+command.
-            // v2 前缀：dispatch 逐词透传（__dynmod: = v1 join 拆分，
-            // 兼容旧宿主）。
-            let internal = format!("__dynmodv2:{}:{}", name, fname);
-            // The wrapper is only ever invoked through the words below.
-            let _ = js_command::register_js_command(&mut self.interp, self.id, &internal, func);
-            // The internal wrapper is invokable but invisible: not part
-            // of the Tcl surface.  The dispatch words of the public face
-            // (`::name::cmd`, installed by `load`); the second is a slot
-            // the bridge ignores.
-            self.interp.hide_command(&internal);
-            commands.push((fname, vec![
-                "_js_dispatch".to_string(),
-                self.id.to_string(),
-                internal,
-            ]));
-        }
-        if commands.is_empty() {
-            return Err(JsValue::from_str(
-                "register_module: exports object has no function-valued properties",
-            ));
-        }
-        // v2 协议（列表值单词 + 前置词数）——二进制/Unicode 安全
-        self.interp.register_dyn_module_v2(name, rtcl_vm::interp::commands::dynmod::DynModuleDef { commands, abi: DynAbi::V2List });
-        Ok(())
-    }
-
-    /// Drop a module declaration (and any commands a `load` installed).
-    pub fn unregister_module(&mut self, name: &str) -> Result<bool, JsValue> {
-        let bare = name.trim_start_matches("::").trim_end_matches(".wasm");
-        // Free ALL internal JS callbacks the declaration carries —
-        // `register_module` creates them eagerly, so a never-loaded (or
-        // already-unloaded) declaration holds its exports' closures in
-        // the JS_COMMANDS bucket; only cleaning `installed` entries left
-        // those pinned forever (内存审计 2026-11-20 B5 面).
-        for internal in self.interp.dyn_module_internal_commands(bare) {
-            js_command::unregister_js_command(&mut self.interp, self.id, &internal);
-        }
-        Ok(self.interp.unregister_dyn_module(bare))
-    }
-
-    /// Inject the JS filesystem data plane (HANDOFF §10quinter): the
-    /// object's methods serve `open`/`file`/`source`/`glob`/`cd`/`pwd`
-    /// — see fs_bridge.rs for the method contract.  The channel protocol
-    /// face stays native; a memory-fs or OPFS-worker implementation both
-    /// fit the same contract.
-    pub fn set_fs(&mut self, fs: js_sys::Object) -> Result<(), JsValue> {
-        let impl_ = fs_bridge::JsFs::register(fs);
-        self.interp.set_host_fs(Box::new(impl_));
-        Ok(())
-    }
-
-    /// Remove a JS-registered command.
-    pub fn unregister_command(&mut self, name: &str) -> Result<bool, JsValue> {
-        if rtcl_vm::interp::jit_call_in_flight() {
-            return Err(JsValue::from_str(
-                "reentrant unregistration during JIT call is not supported",
-            ));
-        }
-        Ok(js_command::unregister_js_command(&mut self.interp, self.id, name))
-    }
-
-    /// Tcl reader check: is `code` a complete script (braces, quotes and
-    /// brackets balanced)?  Web REPLs call this to decide whether to keep
-    /// reading continuation lines — the same oracle `info complete` and the
-    /// native CLI REPL use (`rtcl_parser::is_complete`).
-    pub fn is_complete(&self, code: &str) -> bool {
-        rtcl_parser::is_complete(code)
-    }
-
-    /// Arm a step budget: `exec` fails with "eval step budget exceeded"
-    /// (Tcl error code `TIMEOUT`) once a script has dispatched more than
-    /// `steps` commands, loop iterations and bracket evaluations. `0`
-    /// lifts the budget — the default, under which `while {1} {}` runs
-    /// for as long as the page lives. Re-arming restarts the count, so
-    /// hosts call it before each top-level `exec`. Waiting (`vwait`,
-    /// `update`, timers) does not spend steps.
-    pub fn set_step_budget(&mut self, steps: u32) {
-        self.interp.set_max_steps(if steps == 0 { None } else { Some(u64::from(steps)) });
-    }
-
-    /// Bound recursion and script re-entry: proc calls, and the re-entry
-    /// that happens without one (command substitution nesting, trace
-    /// callbacks, `unknown` handlers). The default is what fits the
-    /// instance's stack with margin — a deeper limit aborts with a stack
-    /// overflow instead of the Tcl error, and that leaves the instance
-    /// unusable. Lower it freely.
-    pub fn set_recursion_limit(&mut self, depth: u32) {
-        self.interp.set_max_call_depth(depth as usize);
-    }
-
-    /// Route `puts` (stdout) output to a JavaScript callback.
-    ///
-    /// 注入 rtcl-core 的 `HostConsole` 宿主控制台服务：无 `io` 特性构建
-    /// 下 `puts` 的 stdout/stderr 都经该 trait 落到 JS。
-    pub fn set_output_handler(&mut self, callback: js_sys::Function) -> Result<(), JsValue> {
-        self.interp
-            .set_console(Box::new(output::JsConsole::new(callback)));
-        Ok(())
-    }
-
-    /// Inject an external event (UI action, host callback): queue the
-    /// script and immediately pump all ready events. 事件回调脚本的错误
-    /// 不静默——收集后以 `Err` 抛给 JS，供 shell 呈现（对应
-    /// docs/UI-DSL.md 的 bgerror 回路）。
-    pub fn dispatch_event(&mut self, script: &str) -> Result<(), JsValue> {
-        if rtcl_vm::interp::jit_call_in_flight() {
-            return Err(JsValue::from_str(
-                "reentrant dispatch during JIT call is not supported",
-            ));
-        }
-        self.interp.post_event(script);
-        let errors = self.interp.pump_events();
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(JsValue::from_str(&errors.join("\n")))
-        }
-    }
-}
+pub use rtcl_handle::RtclHandle;
 
 /// Handle 终点：清掉本解释器在 `JS_COMMANDS` 里的回调桶（内存审计
 /// 2026-11-20 B5 面）。wasm-bindgen 在 JS GC 回收 wrapper 对象时执行

@@ -67,7 +67,13 @@ pub(crate) fn tail_enabled() -> bool {
     #[cfg(not(target_family = "wasm"))]
     {
         static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *V.get_or_init(|| std::env::var_os("RTCL_JIT_TAIL").is_some())
+        // 进程级一次性开关读取（OnceLock 缓存）——非热路径 env 查找。
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "进程级一次性开关读取（OnceLock 缓存）——非热路径 env 查找"
+        )]
+        let tail_env = std::env::var_os("RTCL_JIT_TAIL").is_some();
+        *V.get_or_init(|| tail_env)
             || TAIL_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
     }
 }

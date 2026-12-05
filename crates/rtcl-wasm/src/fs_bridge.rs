@@ -52,11 +52,21 @@ use rtcl_vm::channel::Channel;
 use rtcl_vm::host::HostFs;
 
 thread_local! {
+    // rustc-hash 本版 FxHashMap::default 非 const——lint 的 const 化建议
+    // 不可落地（F3 批实测 E0015），expect 立案。
+    #[expect(
+        clippy::missing_const_for_thread_local,
+        reason = "rustc-hash 本版 Default 非 const fn，const 化不可落地"
+    )]
     static FS_OBJECTS: RefCell<rustc_hash::FxHashMap<u64, js_sys::Object>> =
         RefCell::new(rustc_hash::FxHashMap::default());
+    #[expect(
+        clippy::missing_const_for_thread_local,
+        reason = "rustc-hash 本版 Default 非 const fn，const 化不可落地"
+    )]
     static FILE_OBJECTS: RefCell<rustc_hash::FxHashMap<u64, js_sys::Object>> =
         RefCell::new(rustc_hash::FxHashMap::default());
-    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    static NEXT_ID: AtomicU64 = const { AtomicU64::new(1) };
 }
 
 fn next_id() -> u64 {

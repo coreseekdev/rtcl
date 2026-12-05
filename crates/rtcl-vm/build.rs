@@ -97,7 +97,12 @@ fn main() {
 /// /VERSION 除外。native 有磁盘时 load_tcl_library 优先走目录，blob 为
 /// 回落面——两条路径内容同一份。
 fn vendor_tcl_stdlib() {
-    if std::env::var("CARGO_FEATURE_TCL_STDLIB").is_err() {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "build script：cargo 注入的 feature 开关环境变量，编译期一次性读取"
+    )]
+    let stdlib_on = std::env::var("CARGO_FEATURE_TCL_STDLIB").is_ok();
+    if !stdlib_on {
         return;
     }
     #[expect(
@@ -149,6 +154,10 @@ fn vendor_tcl_stdlib() {
     index.push_str("pub(crate) static BLOB: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/tcl_stdlib_blob\"));\n");
     index.push_str("pub(crate) static INDEX: &[(&str, u32, u32)] = &[\n");
     for (name, data) in &files {
+        #[expect(
+            clippy::format_push_string,
+            reason = "build script 一次性索引生成——可读性优先，热路径规则不适用"
+        )]
         index.push_str(&format!(
             "({:?}, {}, {}),\n",
             name,

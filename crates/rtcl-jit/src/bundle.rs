@@ -24,6 +24,7 @@ use crate::pass::{self, assemble, EmitConfig};
 use rtcl_ir::bytecode::{ByteCode, ForeachInfo, SrcSpan};
 use std::borrow::Cow;
 use std::fmt::Write as _;
+// perf-lint:expect(PERF006, reason = "JIT bundle ABI（暂停 crate）——Rc<str> 源文本共享，跨 Interp 指纹复用")
 use std::rc::Rc;
 use wasm_encoder::{
     BlockType, CodeSection, CustomSection, ExportKind, ExportSection, Function, FunctionSection,
@@ -106,6 +107,7 @@ pub struct SkippedMember {
 /// 一致后，会话单栈（with_top）解析在被直连进入的成员体内同样正确。
 /// 实常量段尾追加全部直连调用词（失败帧 `(procedure "词")` 的词源）。
 #[derive(Debug, Clone)]
+// perf-lint:expect(PERF006, reason = "JIT bundle ABI（暂停 crate）——Rc<str> 源文本共享")
 pub struct BundleUnified {
     pub consts: Vec<String>,
     pub locals: Vec<String>,
@@ -847,7 +849,8 @@ fn build_manifest_text(
 mod tests {
     use super::*;
     use rtcl_parser::{Compiler, ScriptUnit};
-    use std::rc::Rc;
+    // perf-lint:expect(PERF006, reason = "JIT bundle ABI（暂停 crate）——Rc<str> 源文本共享，跨 Interp 指纹复用")
+use std::rc::Rc;
 
     fn proc_bc(params: &[&str], body: &str) -> ByteCode {
         let unit = ScriptUnit::parse(body).expect("parse proc body");

@@ -396,6 +396,12 @@
   行后挂、exec 606 行、interp 490、ioCmd 680、fCmd 0 行（引导即
   挂）——挂点各异（event/exec/fcmd bootstrap），能力缺口需逐一。
   chan.test = chan-16.9 socket accept 面（已定位）。
+- [ ] **oracle 验收基线（2026-12-05 全套件实测）**：**176 文件 err=5
+  total=200380 passed=177930 skipped=22450 failed=0**——rtcl 对照
+  gap：总测试面仅 17.6%（50 ERR × ~200-1000 测试/文件锁住 ~165K）、
+  failed 1898 vs oracle 0。**basic.test REPL 因** = line 470 vwait x
+  （chan event writable 回调设 x → vwait 等）——rtcl vwait/chan
+  event 面行为差异致 REPL 掉入。
 - [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
   passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
   （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info

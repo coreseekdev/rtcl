@@ -1021,6 +1021,32 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         interp.degrade_frame_link(current_idx, &local_var, &link);
 
+        // `variable` 声明的 ns 变量：cmd_variable 已建帧链接
+        // local → ns 全局键——upvar 重定向该名时应改写**全局别名**
+        // （ns 变量本体成为链接目标），而非覆写帧链接使 ns 变量悬空。
+        // oracle 9.1 tcltest Option 机制钉形：namespace eval
+        // [namespace current] {upvar 0 Opt(-tmpdir) temporaryDirectory}
+        // 后 ::tcltest::temporaryDirectory 须持久存在且写穿
+        //（autoMkindex.test 的 `cd $::tcltest::temporaryDirectory` 面）。
+        if let Some(prev) = interp.frames[current_idx].upvars.get(&local_sym).cloned() {
+            if let (UpvarLink::Global(g), UpvarLink::Global(k)) = (&prev, &link) {
+                let gkey = interp.syms.borrow().get(*g).to_string();
+                let tkey = interp.syms.borrow().get(*k).to_string();
+                // 来源标记判据：仅 `variable` 声明产生的链接可重定向
+                //（普通全局链接的改写会跨案例泄漏陈旧别名）。
+                if gkey != tkey && interp.ns_declared_globals.contains(&gkey) {
+                    match interp.flat_aliases.iter_mut().find(|(k2, _)| *k2 == gkey) {
+                        Some((_, t)) => *t = tkey.clone(),
+                        None => interp.flat_aliases.push((gkey, tkey)),
+                    }
+                    interp.top_flush();
+                    interp.top_slots = None;
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+
         interp.frames[current_idx]
             .upvars
             .insert(local_sym, link.clone());

@@ -337,6 +337,13 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 local_sym,
                 crate::interp::UpvarLink::Global(qualified),
             );
+            // 来源标记（upvar 重定向判据——ns_declared_globals）。
+            {
+                let q_str = interp.syms.borrow().get(qualified).to_string();
+                if !interp.ns_declared_globals.contains(&q_str) {
+                    interp.ns_declared_globals.push(q_str);
+                }
+            }
             // The alias name is in the proc's variable table (tclsh's
             // `info vars` lists linked variables — var-7.12's `{{}}`,
             // var-7.13's `:`): seed a placeholder when a copy exists to

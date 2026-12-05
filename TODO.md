@@ -450,17 +450,18 @@
   死锁——禁用）。附 vm_exec dispatch_site/scratch 空 vector 守卫
   （basic-48.7 {*} 展开错误路径曾 panic）。
   acceptance：total 35237→35376（basic 解锁 +139）、failed 1509→1496。
-- [ ] **rtcl upvar 链接语义（autoMkindex/clock-ivm ERR 根因，2026-12-05
-  定标）**：验收运行 RTCL_TCL_LIBRARY 指 9.1 library → tcltest = 9.1 自
-  身源。9.1 tcltest 的 Option 机制：`variable $varName` 声明 +
-  `namespace eval [namespace current] [list upvar 0 Opt($option)
-  $varName]` 链接 + read-trace（EstablishAutoConfigureTraces）首读时经
-  Configure 写穿落值——oracle `info exists ::tcltest::temporaryDirectory`
-  = 1；rtcl = 0（can't read）。定标：rtcl 的 upvar 在 namespace-eval
-  子作用域未绑 `variable` 已声明的 ns 变量（oracle 绑声明变量故链接持
-  久、写穿可达）。修点 = vars.rs/upvar 解析：varName 命中 ns 已声明变
-  量时绑 ns 变量。clock-ivm 的 ::tcl::unsupported::clock::configure
-  缺面另案（oracle 唯一面 configure，clock-ivm.test 首行即用）。
+- [x] **upvar 重定向首段（2026-12-05）**：`variable` 声明的 ns 变量经
+  cmd_upvar 重定向时改写全局别名而非覆写帧链接（ns_declared_globals
+  来源标记判据——judge gen_upvar-7.1 陈旧别名污染钉形）。judge 97/0。
+- [ ] **upvar 链接语义余段（autoMkindex ERR）**：9.1 tcltest Option 机制的
+  完整链 = variable 声明 → ns-eval upvar 链接 → read-trace
+  （EstablishAutoConfigureTraces）→ 首读 ProcessCmdLineArgs → Configure
+  写穿。rtcl 现状：::tcltest::temporaryDirectory 读仍 can't read——
+  断点在 read-trace 触发或 upvar 链接的 ns 变量落位（上段修复未闭环）。
+  下一步：以 /tmp/am2.tcl 探针逐环节插桩（info exists/info commands/
+  configure 读）定位断点环节。clock-ivm 的
+  ::tcl::unsupported::clock::configure 缺面另案（oracle 唯一面，
+  clock-ivm.test 首行即用）。
 - [ ] **errorInfo 行号族深钻定标（2026-12-05 插桩结论）**：error-2.3/
   2.6 形（3 参 error 传 $errorInfo + 外层 catch）rtcl 帧
   "(procedure \"foo2\" line 1)" vs oracle line 3。插桩定标：①

@@ -1053,6 +1053,10 @@ pub struct Interp {
     /// deletes ITSELF leaves the declared variable readable for the rest
     /// of the body — var-1.16/1.17's `set result` after the self-delete).
     pub(crate) ns_variable_links: Vec<String>,
+    /// `variable` 声明产生的 ns 全局键集（cmd_variable 的帧链接面）——
+    /// upvar 重定向只对集内键生效（判据 = 来源标记，防陈旧全局别名
+    /// 污染同名的全局 upvar 面，judge gen_upvar-7.1 钉形）。
+    pub(crate) ns_declared_globals: Vec<String>,
     /// `variable` 命令在 eval 级装的**瞬态**链接（裸名 → ns 变量键）：
     /// 体帧作用域（var-3.10 与 DIFF-8 的分野——upvar 的 eval 级别名链
     /// 接两个持久 ns 变量、随 flat_aliases 持久；variable 链接随声明
@@ -1449,6 +1453,7 @@ impl Interp {
             flat_aliases: Vec::new(),
             dead_flat: Vec::new(),
             ns_variable_links: Vec::new(),
+            ns_declared_globals: Vec::new(),
             ns_transient: Vec::new(),
             ns_eval_keep: Vec::new(),
             err_info: None,

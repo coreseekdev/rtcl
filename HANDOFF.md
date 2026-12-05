@@ -2550,3 +2550,14 @@ quick-gates）；**新增探针**：cmd_lookup_order_matrix、
 chan_isbinary_matrix、icu_load_matrix、clock_configure_matrix、
 clock_scan_validate_matrix、clock_helper_matrix 扩充、
 var_link_matrix（基线立案）。
+
+### 第 0 波收尾批跑（a3839e97 处，arch-w0）
+
+- **quick-gates：14/14 全绿**（judge 7s、crash-gate 16s、probes 111s、
+  vm-lib/nostd/embedded、wasm-lib、4 特性组合、wasm32、
+  minimal-default、**tcl-stdlib 新门** 首跑即绿）。
+- **rest-gates：sweep 0 分歧（78s）+ workspace 1538/0（46s）**。
+- wasm 面：wasm32 build ok、crash-wasm 52/52、node test-worker 3/3
+  （RtclHandle 模块化重构后复跑确认）。
+- 会话终态 tip = a3839e97；0.8 F1/F2 与 0.11 G1 为余项（ARCH-TODO
+  已标注）。

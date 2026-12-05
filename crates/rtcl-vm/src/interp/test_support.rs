@@ -61,12 +61,74 @@ pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value>
 
 /// Register test-support commands behind the feature flag.
 pub fn register(interp: &mut Interp) {
-    interp.commands.insert(
-        "::tcltest::testbytestring".to_string(),
-        cmd_testbytestring,
-    );
-    interp.commands.insert(
-        "testbytestring".to_string(),
-        cmd_testbytestring,
-    );
+    let entries: &[(&str, fn(&mut Interp, &[Value]) -> Result<Value>)] = &[
+        ("testbytestring", cmd_testbytestring),
+        ("::tcltest::testbytestring", cmd_testbytestring),
+        ("testevalex", cmd_testevalex),
+        ("::tcltest::testevalex", cmd_testevalex),
+        ("testsetplatform", cmd_testsetplatform),
+        ("::tcltest::testsetplatform", cmd_testsetplatform),
+        ("testbytelength", cmd_testbytelength),
+        ("::tcltest::testbytelength", cmd_testbytelength),
+    ];
+    for (name, func) in entries {
+        interp.commands.insert(name.to_string(), *func);
+    }
+}
+
+/// `testevalex script ?global?` — tclTest.c TestevalexCmd：强制 eval
+/// 语境（compiled/global），验收套件的编译语境差异测试依赖。
+pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 || args.len() > 3 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "script ?global?",
+        ));
+    }
+    if args.len() == 3 && args[2].as_str() != "global" {
+        return Err(Error::Msg(format!(
+            "bad value \"{}\": must be global",
+            args[2].as_str()
+        )));
+    }
+    interp.eval(args[1].as_str())
+}
+
+/// `testsetplatform platform` — tclTest.c TestsetplatformCmd：平台
+/// 标识覆写（unix/windows 切换——路径分隔符等平台面测试依赖）。
+/// rtcl 承载 = 无操作（平台恒 unix；oracle 同值——unix 平台覆写无
+/// 可观测差）。rtcl 主机面非虚拟化平台。
+pub fn cmd_testsetplatform(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 2 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "platform",
+        ));
+    }
+    let p = args[1].as_str();
+    if p != "unix" && p != "windows" {
+        return Err(Error::Msg(format!(
+            "bad platform \"{}\": must be unix, or windows",
+            p
+        )));
+    }
+    Ok(Value::from_str(p))
+}
+
+/// `testbytelength string` — 字节长度（非字符长度——binary 面的字
+/// 节级测试依赖）。
+pub fn cmd_testbytelength(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 2 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "string",
+        ));
+    }
+    Ok(Value::from_int(args[1].as_str().len() as i64))
 }

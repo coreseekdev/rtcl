@@ -2586,3 +2586,17 @@ var_link_matrix（基线立案）。
 - 落点 = 1.2 §5 统一命令表（命令表本身即保序表），随后变量表/
   子命名空间表跟进；tcl_order*、command_order、ns_order、
   TCL_INIT_CMD_ORDER 随统一表落地逐层退役。
+
+## 更正与补记（2026-12-06，c7a9bfb7 后）
+
+- c7a9bfb7 提交说明的终态行「workspace 1540/0」失实：提交前的
+  ws13 扫（满载并发 build+sweep 语境）实测 1539/1——唯一失败 =
+  apps/rtcl-tk-demo/tests/classic_nsh.rs `classic_form_round_trip`
+  （treeview 折叠 press→screen 断言）。 Bisect：旧 namespace.rs
+  3/3 绿、新 ns 独立复跑 5/6 后又 4/4 绿、tip 全 workspace 复扫
+  1540/0——**定谳 = 满载时序 flake**（GUI press→断言竞态），非本
+  批 origin/which 改动回归。该测试在同轮满载环境历史上偶发。
+- 同批二实证（§5/A2 族）：lookup/ns_which 的 abs-simple strip 臂
+  曾只探 commands 表——`namespace origin ::pp` / `namespace which
+  ::pp` 对 :: 顶层 proc 漏（oracle 返回 ::pp）。已修（四表同探），
+  矩阵探针 8a-8e 五段守卫。

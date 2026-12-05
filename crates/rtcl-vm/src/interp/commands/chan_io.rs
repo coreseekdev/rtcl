@@ -2236,10 +2236,14 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             delegate!(cmd_gets, "gets")
         }
         "isbinary" => {
-            // 9.1：通道待解码数据是否二进制（oracle 钉形 2026-12-04：
-            // stdout/file 恒 0——rtcl 通道已解码为字符串面，v1 恒 0）；
-            // noargs → wrong # args: should be "chan isbinary channel"；
-            // 通道缺失 → can not find channel named "X"。
+            // tclIO.c:7593 TclChanIsBinary（ARCH-TODO E6，2026-12-05 源
+            // 移植；此前恒 "0"——oracle 对 binary 通道返回 1 当场证伪）：
+            // encoding 二进制 && 无输入 EOF 字符 &&（不可读 || 输入翻译
+            // LF）&&（不可写 || 输出翻译 LF）。rtcl 的 binary 通道 =
+            // encoding "binary" + 翻译 Lf/Lf（install_opened/-translation
+            // binary 设定面），判据逐条对应。oracle 钉形矩阵：r=0、
+            // rb=1、r+-translation binary=1、w=0、stdout=0、-translation
+            // cr=0、-encoding binary = unknown encoding 错（9.1 除名）。
             if args.len() != 3 {
                 return Err(Error::wrong_args_with_usage(
                     "chan isbinary", 3, args.len(), "channel",
@@ -2249,7 +2253,18 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if !interp.channels.contains(target) {
                 return Err(chan_not_found(interp, target));
             }
-            Ok(Value::from_str("0"))
+            let (readable, writable) = interp.channels.directions(target);
+            use crate::channel::TranslationMode;
+            let binary = match interp.channels.config(target) {
+                Some(cfg) => {
+                    cfg.encoding == "binary"
+                        && cfg.eofchar_in.is_none()
+                        && (!readable || cfg.translation_in == TranslationMode::Lf)
+                        && (!writable || cfg.translation_out == TranslationMode::Lf)
+                }
+                None => false,
+            };
+            Ok(Value::from_str(if binary { "1" } else { "0" }))
         }
         "names" => {
             if n > 1 {

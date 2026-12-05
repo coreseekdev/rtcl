@@ -964,6 +964,11 @@ pub struct Interp {
     /// without a path entry costs one hash miss.
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) ns_command_path: HashMap<String, Vec<String>>,
+    /// per-Interp clock 配置（ARCH-TODO E3：`::tcl::unsupported::clock
+    /// ::configure` 的存储面——-validate 接 clock scan 日期校验；oracle
+    /// 初始值见 `ClockConfig::default`）。
+    #[cfg(feature = "clock")]
+    pub(crate) clock_cfg: crate::interp::commands::clock::ClockConfig,
     /// Live `namespace ensemble`s keyed by registered command name
     /// (`VarMap` = FxHash + `Rc<EnsembleDef>` O(1) clone).
     pub(crate) ensembles: VarMap<Rc<EnsembleDef>>,
@@ -1568,6 +1573,8 @@ impl Interp {
             import_aliases: HashMap::default(),
             ns_unknown: HashMap::default(),
             ns_command_path: HashMap::default(),
+            #[cfg(feature = "clock")]
+            clock_cfg: crate::interp::commands::clock::ClockConfig::default(),
             command_order: Vec::new(),
             ns_order: vec!["::".to_string()],
             hidden_commands: VarSet::default(),

@@ -85,7 +85,7 @@ fn parse_dict_raw(val: &Value) -> std::result::Result<DictMap, DictParseFail> {
 /// Parse a value as a dict, mirroring Tcl's `::errorCode` on failure
 /// (raise-time global plus the `-errorcode` carried in the error itself
 /// so `catch ... -> opt` reports it, as `error msg info code` does).
-fn parse_dict(interp: &mut Interp, val: &Value) -> Result<DictMap> {
+pub(crate) fn parse_dict(interp: &mut Interp, val: &Value) -> Result<DictMap> {
     parse_dict_raw(val).map_err(|e| {
         super::list::set_error_code(interp, e.code);
         Error::ControlFlow {

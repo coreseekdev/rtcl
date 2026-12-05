@@ -1,6 +1,7 @@
 //! Miscellaneous commands: set, expr, incr, unset, info, subst, append, disassemble.
 
 use crate::error::{Error, Result};
+use crate::ErrorCode;
 use crate::interp::Interp;
 use crate::value::Value;
 use rtcl_parser::Compiler;
@@ -4790,15 +4791,61 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 // ── ::tcl::unsupported::loadIcu / ::tcl::unsupported::icu::* ───────────
 
+/// loadIcu 成功后动态注册的 icu::* 面（ARCH-TODO E2，2026-12-05）：
+/// oracle 的 loadIcu 之前 icu::* 不存在（invalid command name），
+/// 之后注册 6 个命令——rtcl 同形。清单 = (名, 函数, usage, help)。
+static ICU_DYNAMIC_COMMANDS: &[(
+    &str,
+    fn(&mut Interp, &[Value]) -> Result<Value>,
+    &str,
+    &str,
+)] = &[
+    ("::tcl::unsupported::icu::normalize", cmd_icu_normalize, "string ?form?", "ICU normalization (native tables)"),
+    ("::tcl::unsupported::icu::detect", cmd_icu_detect, "string", "Detect string encoding (UTF-8 domain)"),
+    ("::tcl::unsupported::icu::convertto", cmd_icu_convertto, "data ?encoding?", "Convert to encoding (encoding cmd)"),
+    ("::tcl::unsupported::icu::convertfrom", cmd_icu_convertfrom, "data ?encoding?", "Convert from encoding (encoding cmd)"),
+    ("::tcl::unsupported::icu::converters", cmd_icu_converters, "", "List available converters"),
+    ("::tcl::unsupported::icu::aliases", cmd_icu_aliases, "convertername", "List converter aliases"),
+];
+
 /// `::tcl::unsupported::loadIcu` — tclIcu.c:1538 TclLoadIcuObjCmd：
-/// 无参 → 初始化 + 空结果；有参 → wrong args（usage ""）。
-/// 9.1 的实现 dlopen 系统 ICU 库；rtcl 的 ICU 面 = 原生承载
-///（rtcl-unicode normalize / encoding 面），加载动作本身无可观测差。
+/// 无参 → 注册 icu::* + 空结果；有参 → wrong args（oracle 钉形
+/// 2026-12-05：`should be "::tcl::unsupported::loadIcu "`——usage 空
+/// 串仍带尾空格，Tcl_WrongNumArgs 渲染形）。
+/// 9.1 的实现 dlopen 系统 ICU 库；rtcl 无系统 ICU 绑定是事实，不伪装
+/// （KNOWN-STUBS 立案）：注册的是诚实最小面——normalize 走 rtcl-unicode
+/// 真表（正当保留）、detect 对 rtcl 的合法 UTF-8 值域陈述 UTF-8、
+/// converters/aliases 显式不支持、convertto/from 委托 encoding 命令。
 pub fn cmd_load_icu(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 1 {
-        return Err(Error::wrong_args_with_usage(args[0].as_str(), 1, args.len(), ""));
+        return Err(Error::runtime(
+            format!(
+                "wrong # args: should be \"{} \"",
+                args[0].as_str()
+            ),
+            ErrorCode::InvalidOp,
+        ));
     }
-    let _ = interp;
+    for (name, func, usage, help) in ICU_DYNAMIC_COMMANDS {
+        // 命名空间在席（oracle 的 Tcl_CreateObjCommandInNs 隐式建 ns
+        // 同形）——info commands 的 pattern 解析按 ns 走查，缺 ns 时
+        // `info commands ::tcl::unsupported::icu::*` 恒空。
+        interp.ensure_ns_path("::tcl::unsupported::icu");
+        if interp.commands.insert(name.to_string(), *func).is_none() {
+            interp.note_new_command(name);
+        }
+        interp
+            .command_categories
+            .insert(name.to_string(), crate::command::CommandCategory::Standard);
+        interp.command_meta.insert(
+            name.to_string(),
+            crate::command::CommandMeta {
+                usage,
+                help,
+            },
+        );
+        interp.note_cmd_mutation();
+    }
     Ok(Value::empty())
 }
 
@@ -4835,9 +4882,10 @@ pub fn cmd_icu_normalize(_interp: &mut Interp, args: &[Value]) -> Result<Value> 
     )))
 }
 
-/// `::tcl::unsupported::icu::detect string` — ICU 字符集探测面。rtcl
-/// 的脚本/数据面恒 UTF-8（oracle 钉形 `detect a` = "UTF-8" 同值——
-/// 探测域即 ICU 系统编码器清单，rtcl 承载为恒 UTF-8 陈述）。
+/// `::tcl::unsupported::icu::detect string` — ICU 字符集探测面。
+/// rtcl 值域 = 合法 UTF-8 字符串（H2：rtcl String 无非法 UTF-8 字节串
+/// 表示——oracle 的 Shift_JIS 等多字节判定无对位输入），探测陈述 =
+/// 恒 "UTF-8"（oracle 钉形 `detect a` 同值；域内恒真，非特判）。
 pub fn cmd_icu_detect(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(Error::wrong_args_with_usage(
@@ -4851,9 +4899,10 @@ pub fn cmd_icu_detect(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::from_str("UTF-8"))
 }
 
-/// `::tcl::unsupported::icu::convertto/convertfrom data ?encoding?` —
-/// rtcl 承载 = encoding 命令同源（编码面已钉）。
-pub fn cmd_icu_convert(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+/// `::tcl::unsupported::icu::convertto data ?encoding?` — ICU 转换器
+/// 写向。rtcl 承载 = encoding 命令同源（编码面已钉；清单差 =
+/// KNOWN-STUBS：ICU 转换器名册 ≠ rtcl 编码名册）。
+pub fn cmd_icu_convertto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
         return Err(Error::wrong_args_with_usage(
             args[0].as_str(),
@@ -4862,39 +4911,62 @@ pub fn cmd_icu_convert(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "data ?encoding?",
         ));
     }
-    let invoked = args[0].as_str();
-    let to = invoked.ends_with("::convertto");
-    let mut a: Vec<Value> = Vec::with_capacity(args.len());
-    a.push(Value::from_str(if to { "encoding" } else { "encoding" }));
-    a.push(Value::from_str(if to { "convertto" } else { "convertfrom" }));
+    let mut a: Vec<Value> = Vec::with_capacity(args.len() + 1);
+    a.push(Value::from_str("encoding"));
+    a.push(Value::from_str("convertto"));
     a.extend(args[1..].iter().cloned());
     crate::interp::commands::io::cmd_encoding(interp, &a)
 }
 
-/// `::tcl::unsupported::icu::converters` / `aliases ?convertername?` —
-/// rtcl 承载 = encoding names/aliases 同源。oracle 的 converters 清单
-/// = 系统 ICU 库绑定（本机 232 项随 ICU 构建变——非可移植 parity
-/// 面），rtcl 列自持编码器清单（语义同位：可用转换器名册）。
-pub fn cmd_icu_converters(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let invoked = args[0].as_str();
-    let aliases = invoked.ends_with("::aliases");
-    if aliases && args.len() != 2 {
+/// `::tcl::unsupported::icu::convertfrom data ?encoding?` — 同上读向。
+pub fn cmd_icu_convertfrom(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 || args.len() > 3 {
         return Err(Error::wrong_args_with_usage(
             args[0].as_str(),
             2,
             args.len(),
-            "convertername",
+            "data ?encoding?",
         ));
     }
-    if !aliases && args.len() != 1 {
-        return Err(Error::wrong_args_with_usage(args[0].as_str(), 1, args.len(), ""));
-    }
-    let mut a: Vec<Value> = vec![
-        Value::from_str("encoding"),
-        Value::from_str(if aliases { "aliases" } else { "names" }),
-    ];
-    if aliases {
-        a.push(args[1].clone());
-    }
+    let mut a: Vec<Value> = Vec::with_capacity(args.len() + 1);
+    a.push(Value::from_str("encoding"));
+    a.push(Value::from_str("convertfrom"));
+    a.extend(args[1..].iter().cloned());
     crate::interp::commands::io::cmd_encoding(interp, &a)
+}
+
+/// `::tcl::unsupported::icu::converters` — 显式不支持（ARCH-TODO E2）：
+/// 清单 = 系统 ICU 库绑定（oracle 本机 232 项随 ICU 构建变），rtcl 无
+/// 系统 ICU，伪造名册 = 恒值桩——按 E 节处理原则报明确错误。
+pub fn cmd_icu_converters(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let _ = interp;
+    if args.len() != 1 {
+        return Err(Error::runtime(
+            format!(
+                "wrong # args: should be \"{} \"",
+                args[0].as_str()
+            ),
+            ErrorCode::InvalidOp,
+        ));
+    }
+    Err(Error::Msg(
+        "::tcl::unsupported::icu::converters not supported by rtcl: no system ICU bindings".to_string(),
+    ))
+}
+
+/// `::tcl::unsupported::icu::aliases ?convertername?` — 同上显式不支持。
+pub fn cmd_icu_aliases(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let _ = interp;
+    if args.len() != 2 {
+        return Err(Error::runtime(
+            format!(
+                "wrong # args: should be \"{} convertername\"",
+                args[0].as_str()
+            ),
+            ErrorCode::InvalidOp,
+        ));
+    }
+    Err(Error::Msg(
+        "::tcl::unsupported::icu::aliases not supported by rtcl: no system ICU bindings".to_string(),
+    ))
 }

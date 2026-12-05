@@ -32,3 +32,26 @@ p getdf-gmt {::tcl::clock::GetDateFields 86400 GMT 2361222}
 set ::tcl::clock::TZData(:FOO) [list [list 0 0 0 GMT]]
 p getdf-tzdata {::tcl::clock::GetDateFields 0 :FOO 2361222}
 p cvt-tzdata {set d [dict create localseconds 0]; ::tcl::clock::ConvertLocalToUTC $d :FOO 2361222}
+
+# E1 批（2026-12-05 源移植后重钉）：ConvertLocalToUTC 成功形/失败形
+# 与 oracle 逐字节对拍。cvt* 旧钉的小写 localseconds 输入键恰与真实现
+# 同形（查找键 = 驼峰 localSeconds，缺键错误文案 = 字面小写）。
+p cvt-camel {set ::tcl::clock::TZData(:F2) [list [list 0 0 0 FOO]]
+             set d [::tcl::clock::GetDateFields 0 :F2 0]
+             set d2 [dict replace $d localSeconds 86400]
+             ::tcl::clock::ConvertLocalToUTC $d2 :F2 0}
+p cvt-dst {set ::tcl::clock::TZData(:D3) [list [list 0 0 0 EST] [list 100 3600 0 EDT]]
+           set d [dict replace [::tcl::clock::GetDateFields 50 :D3 0] localSeconds 150]
+           ::tcl::clock::ConvertLocalToUTC $d :D3 0}
+p cvt-badsec {set d [dict create localSeconds xyz]
+              ::tcl::clock::ConvertLocalToUTC $d :F2 0}
+p cvt-badchng {set d [dict create localSeconds 0]
+               ::tcl::clock::ConvertLocalToUTC $d :F2 xx}
+p cvt-nodict {::tcl::clock::ConvertLocalToUTC notadict :F2 0}
+p cvt-tznoarr {set d [dict create localSeconds 0]
+               ::tcl::clock::ConvertLocalToUTC $d :NOPE 0}
+p cvt-tznoelem {set ::tcl::clock::TZData(:F2) [list [list 0 0 0 FOO]]
+                set d [dict create localSeconds 0]
+                ::tcl::clock::ConvertLocalToUTC $d :ABSENT 0}
+p getdf-tznoelem {set ::tcl::clock::TZData(:F2) [list [list 0 0 0 FOO]]
+                  ::tcl::clock::GetDateFields 0 :ABSENT 0}

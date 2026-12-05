@@ -307,7 +307,12 @@ fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             &mut fail,
         );
         return match parsed {
-            Some(epoch) => Ok(Value::from_int(epoch)),
+            Some((epoch, fields)) => {
+                // -validate 日期校验（ARCH-TODO E3——oracle 初始即开；
+                // configure -validate 0 全关）。
+                validate_scan_fields(interp, &fields)?;
+                Ok(Value::from_int(epoch))
+            }
             None => match fail {
                 ScanFail::BadZone(name) => {
                     set_error_code(interp, &format!("CLOCK badTZName {}", name));
@@ -351,6 +356,47 @@ enum ScanFail {
     BadZone(String),
 }
 
+/// clock scan -format 的解析字段（ARCH-TODO E3 校验面）。`*_given` =
+/// 字段在格式/输入中出现（C 的 CLF_* 旗标对位——校验只看在席字段）；
+/// year/month/day/hour/minute/second = 合成值（缺席字段从 -base 取，
+/// 与 C 的 yyYear 从基准时刻播种同形）。
+pub(crate) struct ScanFields {
+    y_given: bool,
+    mo_given: bool,
+    d_given: bool,
+    yd_given: bool,
+    time_given: bool,
+    yd: i64,
+    year: i64,
+    month: i64,
+    day: i64,
+    h_raw: i64,
+    pm: Option<bool>,
+    minute: i64,
+    second: i64,
+}
+
+impl ScanFields {
+    /// %s 短路形（无历法字段——校验空转，C 的 CLF_* 全_unset 同形）。
+    fn none() -> Self {
+        ScanFields {
+            y_given: false,
+            mo_given: false,
+            d_given: false,
+            yd_given: false,
+            time_given: false,
+            yd: 1,
+            year: 1970,
+            month: 1,
+            day: 1,
+            h_raw: 0,
+            pm: None,
+            minute: 0,
+            second: 0,
+        }
+    }
+}
+
 fn scan_with_format(
     input: &str,
     fmt: &str,
@@ -358,7 +404,7 @@ fn scan_with_format(
     gmt: bool,
     zone_opt: Option<&str>,
     fail: &mut ScanFail,
-) -> Option<i64> {
+) -> Option<(i64, ScanFields)> {
     #[derive(Default)]
     struct F {
         y: Option<i64>,
@@ -556,7 +602,7 @@ fn scan_with_format(
         return None;
     }
     if let Some(e) = f.epoch {
-        return Some(e);
+        return Some((e, ScanFields::none()));
     }
 
     // -base 的历法分解（年/月/日兜底）+ 组合；`gmt_eff` 决定 UTC/本地
@@ -613,22 +659,122 @@ fn scan_with_format(
 
     // %Z：tclsh 8.6.17 实测的**时区缩写表**（名字不分大小写、消息用
     // 小写；%Z 优先于 -gmt 与 -timezone；未知缩写 = badTZName）。
-    if let Some(name) = &f.zone_name {
+    let epoch = if let Some(name) = &f.zone_name {
         match zone_abbrev(name) {
             Some(off) => {
                 let (yy, mo, dd, hour, minute, second) = fields_of(true)?;
-                Some(epoch_from_jdn(jdn_from_civil(yy, mo, dd), hour, minute, second) + off)
+                epoch_from_jdn(jdn_from_civil(yy, mo, dd), hour, minute, second) + off
             }
             None => {
                 *fail = ScanFail::BadZone(name.clone());
-                None
+                return None;
             }
         }
     } else if let Some(z) = zone_opt {
-        with_zone(Some(z), || compute(gmt))
+        with_zone(Some(z), || compute(gmt))?
     } else {
-        compute(gmt)
+        compute(gmt)?
+    };
+    // 校验面字段（ARCH-TODO E3）：合成值按 gmt 分解（%Z 分支的本地年
+    // 界差仅影响基准年缺席时的 leap 判定——年界 midnight 边缘，KNOWN-
+    // STUBS 记录）。
+    let (year, month, day, _hour_composed, minute, second) = fields_of(gmt)?;
+    let sf = ScanFields {
+        y_given: f.y.is_some() || f.y2.is_some(),
+        mo_given: f.mo.is_some(),
+        d_given: f.d.is_some(),
+        yd_given: f.yd.is_some(),
+        time_given: f.h.is_some(),
+        yd: f.yd.unwrap_or(1),
+        year,
+        month,
+        day,
+        h_raw: f.h.unwrap_or(0),
+        pm: f.pm,
+        minute,
+        second,
+    };
+    Some((epoch, sf))
+}
+
+/// ClockValidDate 的 stage-1 移植（tclClock.c:3853-4002，ARCH-TODO E3
+/// 守卫）：clock scan -format 解析后的日期/时刻校验——oracle 初始即
+/// 开（defFlags = CLF_VALIDATE），`configure -validate 0` 全关。错误形
+/// = `unable to convert input string: <msg>` + `CLOCK invInpStr <code>`
+///（oracle 实测 2026-12-05：invalid day/month/year/day of year/time
+/// (hour)/time (minutes)/time 七形）。
+/// 未移植（KNOWN-STUBS）：ambiguous year/ambiguous day（iso8601 年与
+/// mmdd-vs-ddd 双路径对照）、day-of-week 一致性（%a rtcl 解析即忽略）、
+/// stage-2 的时区空洞（out-of-time）与 maxJDN 上限；自由格式 scan 的
+/// 校验（ClockFreeScan 面）同样未接。
+fn validate_scan_fields(interp: &mut Interp, f: &ScanFields) -> Result<()> {
+    if !interp.clock_cfg.validate {
+        return Ok(());
     }
+    let fail = |interp: &mut Interp, msg: &str, code: &str| -> Result<()> {
+        set_error_code(interp, &format!("CLOCK invInpStr {code}"));
+        Err(Error::Msg(format!(
+            "unable to convert input string: {msg}"
+        )))
+    };
+    let leap = |y: i64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let (min_year, max_year) = (interp.clock_cfg.min_year, interp.clock_cfg.max_year);
+    if f.y_given && (f.year < min_year || f.year > max_year) {
+        return fail(interp, "invalid year", "year");
+    }
+    if f.mo_given && (f.month < 1 || f.month > 12) {
+        return fail(interp, "invalid month", "month");
+    }
+    if f.d_given {
+        if f.day < 1 {
+            return fail(interp, "invalid day", "day");
+        }
+        if f.mo_given {
+            let mlen = [
+                31i64,
+                if leap(f.year) { 29 } else { 28 },
+                31,
+                30,
+                31,
+                30,
+                31,
+                31,
+                30,
+                31,
+                30,
+                31,
+            ];
+            if f.day > mlen[(f.month - 1).max(0) as usize % 12] {
+                return fail(interp, "invalid day", "day");
+            }
+        }
+    }
+    if f.yd_given {
+        let dim = if leap(f.year) { 366 } else { 365 };
+        if f.yd < 1 || f.yd > dim {
+            return fail(interp, "invalid day of year", "day of year");
+        }
+    }
+    if f.time_given {
+        let limit = if f.pm.is_some() { 12 } else { 23 };
+        if f.h_raw > limit {
+            if f.pm.is_none() && f.h_raw == 24 {
+                // 24:00 特形 = 次日 00:00（tclClock.c:3977 aee9f2b916）。
+                if f.minute != 0 || f.second != 0 {
+                    return fail(interp, "invalid time", "time");
+                }
+            } else {
+                return fail(interp, "invalid time (hour)", "hour");
+            }
+        }
+        if f.minute < 0 || f.minute > 59 {
+            return fail(interp, "invalid time (minutes)", "minutes");
+        }
+        if f.second < 0 || f.second > 59 {
+            return fail(interp, "invalid time", "seconds");
+        }
+    }
+    Ok(())
 }
 
 /// 该缩写是否 DST 变体（tclDate TimezoneTable 的 tDAYZONE 项）。
@@ -2634,12 +2780,10 @@ fn clock_get_date_fields(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Error::Msg(format!("expected integer but got \"{}\"", args[4].as_str()))
     })?;
     let tz_var = format!("::tcl::clock::TZData({})", tz);
-    let table_str = match interp.get_var(&tz_var) {
-        Ok(v) => v.as_str().to_string(),
-        Err(_) => {
-            return Err(Error::VarUndefined { name: tz_var });
-        }
-    };
+    // ClockGetTZData 读缺失透传 get_var 原生错形（E1 批修正：数组在
+    // 席元素缺 = "no such element in array"、数组缺 = no such
+    // variable——曾一律覆写 VarUndefined，与 oracle 实测 diverge）。
+    let table_str = interp.get_var(&tz_var)?.as_str().to_string();
     let rows = clock_parse_tzdata(&table_str).ok_or_else(|| {
         Error::Msg("key \"localseconds\" not found in dictionary".to_string())
     })?;
@@ -2690,9 +2834,19 @@ fn clock_get_date_fields(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 /// `::tcl::clock::ConvertLocalToUTC dict timezone changeover` —
-/// tclClock.c:1401。oracle 钉形（五种构造形含 TZData 在席者全部）：
-/// `key "localseconds" not found in dictionary`——表协议不完整（内部
-/// date-dict 依赖 clock.tcl 全环境）时即走此错路，rtcl 同形。
+/// tclClock.c:1401 ClockConvertlocaltoutcObjCmd + :1859 ConvertLocalToUTC
+/// + :2007 ConvertLocalToUTCUsingTable（ARCH-TODO E1，2026-12-05 源移植；
+/// 此前 = 恒错桩，探针键名小写 localseconds 被误钉为「表协议不完整」
+/// ——真实查找键是 LIT_LOCALSECONDS = "localSeconds" 驼峰）。
+///
+/// 移植取舍（与 C 的差异面）：lastTZOffsCache 缓存与 :GMT 指针等值
+/// 快径不移植——指针等值仅 clock.tcl 内部驻留字面可命中，脚本面不可
+/// 观测（oracle 实测：脚本传 ":GMT" 同走表路径，TZData(:GMT) 缺席即
+/// 报 no such element in array）；:localtime 的 mktime 路径（rowc==0
+/// → ConvertLocalToUTCUsingC）未移植——TZData(:localtime) = 空表在席
+/// 时 rtcl 报 localseconds-not-found（KNOWN-STUBS 立案；bare 环境
+/// TZData 缺席先于该分支报数组错误，两态探针同形）；DST-hole 的
+/// localSeconds 失效标记不可观测（Cmd 体只 DictObjPut "seconds"）。
 fn clock_convert_local_to_utc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 5 {
         return Err(Error::wrong_args_with_usage(
@@ -2702,11 +2856,66 @@ fn clock_convert_local_to_utc(interp: &mut Interp, args: &[Value]) -> Result<Val
             "dict timezone changeover",
         ));
     }
-    let _ = interp;
-    let _ = args;
-    Err(Error::Msg(
-        "key \"localseconds\" not found in dictionary".to_string(),
-    ))
+    // dict get localSeconds（:1424 LIT_LOCALSECONDS = "localSeconds"
+    // 驼峰；缺键错误文案 = :1439 字面小写 localseconds）。非 dict =
+    // dict 解析原生错形（oracle: notadict → missing value to go with
+    // key——parse_dict 同源）。
+    let dict = args[2].clone();
+    let mut entries = super::dict::parse_dict(interp, &dict)?;
+    let local_seconds = entries.get("localSeconds").ok_or_else(|| {
+        Error::Msg("key \"localseconds\" not found in dictionary".to_string())
+    })?;
+    // :1437 TclGetWideIntFromObj(localSeconds) 先于 :1438
+    // TclGetIntFromObj(changeover)——次序钉形（localSeconds 非整数时
+    // changeover 的合法性不参与）。
+    let local_seconds = local_seconds.as_int().ok_or_else(|| {
+        Error::Msg(format!(
+            "expected integer but got \"{}\"",
+            local_seconds.as_str()
+        ))
+    })?;
+    let changeover = args[4].as_int().ok_or_else(|| {
+        Error::Msg(format!("expected integer but got \"{}\"", args[4].as_str()))
+    })?;
+    let _ = changeover;
+    let tz = args[3].as_str().to_string();
+    // ClockGetTZData → TZData(tz)：缺失 = get_var 原生错形透传（数组
+    // 在席元素缺 = no such element in array、数组缺 = no such
+    // variable——oracle 逐字节同形，2026-12-05 实测；GetDateFields 的
+    // VarUndefined 覆写同步修正为透传）。
+    let tz_var = format!("::tcl::clock::TZData({})", tz);
+    let table_str = interp.get_var(&tz_var)?.as_str().to_string();
+    let rows = clock_parse_tzdata(&table_str).ok_or_else(|| {
+        Error::Msg("key \"localseconds\" not found in dictionary".to_string())
+    })?;
+    // ConvertLocalToUTCUsingTable（:2007）：初值 localSeconds，二分取
+    // 适用行 offset，seconds = localSeconds - offset 重查；offset 在
+    // have[] 复现 = 收敛（防 spring-forward 死循环，上限 8 同 C
+    // :2032——越限 C 是 Tcl_Panic，rtcl 按收敛面处理，不可达）。
+    let mut have: Vec<(i64, String)> = Vec::new();
+    let mut seconds = local_seconds;
+    let utc = loop {
+        let idx = clock_lookup_last_transition(&rows, seconds).ok_or_else(|| {
+            Error::Msg("key \"localseconds\" not found in dictionary".to_string())
+        })?;
+        let (start, offset, name) = &rows[idx];
+        let _ = start;
+        let offset = *offset;
+        if let Some(i) = have.iter().position(|(o, _)| *o == offset) {
+            break local_seconds - have[i].0;
+        }
+        if have.len() == 8 {
+            break local_seconds - offset;
+        }
+        have.push((offset, name.clone()));
+        seconds = local_seconds - offset;
+    };
+    // Cmd 体（:1449）：结果 = 输入字典 DictObjPut "seconds"——其余
+    // 键原样保留（tzName/tzOffset/julianDay 不回写：oracle 钉形 dst
+    // 案例输出 stale tzName EST/tzOffset 0 实证；DictMap::Ordered
+    // insert 在席键保位）。
+    entries.insert("seconds".to_string(), Value::from_int(utc));
+    Ok(Value::from_dict_cached(entries))
 }
 
 /// FetchEraField/FetchIntField（tclClock.c:1644-1681）：era 精确
@@ -2833,20 +3042,57 @@ fn clock_helper_head(args: &[Value]) -> String {
 // ── test-support 面由 test_support.rs 承载（feature flag 门控）──
 
 // ── ::tcl::unsupported::clock::configure（9.1 tclClock.c
-// ClockConfigureObjCmd 同构面）─────────────────────────────────
-// clock-ivm.test 的 -valid 反转模式（CLF_VALIDATE）+ clock.tcl 的
-// locale/tz 配置面。rtcl 的 clock 接受面无日期校验可反转——
-// -validate 存储即全语义（面在位 = clock-ivm 解锁）。
+// ClockConfigureObjCmd 源移植面）─────────────────────────────────
+// ARCH-TODO E3（2026-12-05）：此前 -validate 落进程级 static AtomicU8
+// 且无读者；现在是 per-Interp 配置 + clock scan 的日期校验接入。
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+/// per-Interp clock 配置（tclClock.c ClockClientData 的脚本可见子集）。
+/// 初始值 = ClockInitClientData（tclClock.c:225-268）逐项对齐。
+#[derive(Debug, Clone)]
+pub(crate) struct ClockConfig {
+    /// defFlags & CLF_VALIDATE——oracle 初始 = **开**（tclClock.c:268
+    /// `data->defFlags = CLF_VALIDATE`；oracle 实测 GET 初始 = 1）。
+    pub validate: bool,
+    /// defaultLocale（None → GET 回 "C" = LIT_C）。
+    pub default_locale: Option<String>,
+    /// currentLocale（None → GET 回空——oracle 实测同；oracle 全环境由
+    /// clock.tcl 置 en_us，rtcl 环境无此初始化——环境面分歧，KNOWN-STUBS）。
+    pub current_locale: Option<String>,
+    pub year_century: i64,
+    pub century_switch: i64,
+    pub min_year: i64,
+    pub max_year: i64,
+    pub max_jdn: f64,
+    pub system_tz: Option<String>,
+    pub setup_tz: Option<String>,
+}
 
-/// -validate 状态：0 = 未设置（query 回空串——oracle 初始形）、
-/// 1 = false、2 = true。
-static CLK_VALIDATE: AtomicU8 = AtomicU8::new(0);
+impl Default for ClockConfig {
+    fn default() -> Self {
+        ClockConfig {
+            validate: true,
+            default_locale: None,
+            current_locale: None,
+            year_century: 2000,
+            century_switch: 38,
+            min_year: i32::MIN as i64,
+            max_year: i32::MAX as i64,
+            max_jdn: 5373484.499999994,
+            system_tz: None,
+            setup_tz: None,
+        }
+    }
+}
 
-/// ::tcl::unsupported::clock::configure ?option ?value??——选项循环
-/// 形（oracle 同款：未知 option 报 badOption + CLOCK errorCode；
-/// -validate GET 回 0/1、未设置回空；SET 解析 boolean）。
+/// ::tcl::unsupported::clock::configure ?option ?value??——tclClock.c
+/// ClockConfigureObjCmd（:966-1156）忠实移植（ARCH-TODO E3）：
+/// * 选项 = Tcl_GetIndexFromObj 唯一前缀命中；badOption + CLOCK EC。
+/// * SET 形当**值是末参**时设结果为 GET 值（C 的 `i + 1 >= objc`）；
+///   year-century/century-switch/min-year/max-year/max-jdn 的 SET 立即
+///   设结果为所设值（C 的 `continue` 臂）——多选项时结果 = 最后一个
+///   设结果者。
+/// * GET 形：default-locale 空时回 "C"；current-locale/system-tz/
+///   setup-tz 空时不设结果（回空）；validate 恒回 0/1；year 族恒回。
 pub fn cmd_clock_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let options = [
         "-default-locale",
@@ -2861,7 +3107,7 @@ pub fn cmd_clock_configure(interp: &mut Interp, args: &[Value]) -> Result<Value>
         "-setup-tz",
         "-system-tz",
     ];
-    let mut out = Value::empty();
+    let mut result: Option<Value> = None;
     let mut i = 1usize;
     while i < args.len() {
         let opt = args[i].as_str();
@@ -2884,12 +3130,14 @@ pub fn cmd_clock_configure(interp: &mut Interp, args: &[Value]) -> Result<Value>
                             interp,
                             &format!("CLOCK badOption {}", opt),
                         );
+                        // 选项列举末项 = ", or "（Tcl_GetIndexFromObj
+                        // 的 PrintBadOption 形——oracle 实测逐字节）。
+                        let n = options.len();
+                        let mut listed = options[..n - 1].join(", ");
+                        listed.push_str(", or ");
+                        listed.push_str(options[n - 1]);
                         return Err(Error::runtime(
-                            format!(
-                                "bad option \"{}\": must be {}",
-                                opt,
-                                options.join(", ")
-                            ),
+                            format!("bad option \"{}\": must be {}", opt, listed),
                             crate::error::ErrorCode::InvalidOp,
                         ));
                     }
@@ -2897,50 +3145,170 @@ pub fn cmd_clock_configure(interp: &mut Interp, args: &[Value]) -> Result<Value>
             }
         };
         i += 1;
+        // C 索引语义：此处 i 指向值位（若有）。value_was_last = C 的
+        // `i + 1 >= objc`（值是末参 → SET 后随 GET）。
+        let has_value = i < args.len();
+        let value_was_last = i + 1 >= args.len();
         match idx {
-            // -validate：GET（无值）回 0/1/空；SET 解析 boolean 存储。
-            8 => {
-                if i < args.len() {
-                    let v = match args[i].as_str() {
-                        "0" | "false" | "no" | "off" => 1u8,
-                        "1" | "true" | "yes" | "on" => 2u8,
-                        other => {
-                            return Err(Error::runtime(
-                                format!(
-                                    "expected boolean value but got \"{}\"",
-                                    other
-                                ),
-                                crate::error::ErrorCode::Generic,
-                            ));
-                        }
-                    };
-                    CLK_VALIDATE.store(v, Ordering::Relaxed);
+            0 => {
+                // -default-locale
+                if has_value {
+                    interp.clock_cfg.default_locale = Some(args[i].as_str().to_string());
                     i += 1;
                 }
-                if i + 1 >= args.len() {
-                    // GET 恒回 0/1（oracle：defFlags 初始无
-                    // CLF_VALIDATE → 0——clock-ivm.test 首行的
-                    // `![configure -valid]` 面依赖布尔初值）。
-                    out = Value::from_int(if CLK_VALIDATE.load(Ordering::Relaxed) == 2 {
-                        1
-                    } else {
-                        0
-                    });
+                if !has_value || value_was_last {
+                    result = Some(Value::from_str(
+                        interp
+                            .clock_cfg
+                            .default_locale
+                            .as_deref()
+                            .unwrap_or("C"),
+                    ));
                 }
             }
-            // -clear：缓存清理（rtcl 的 clock 缓存面为进程内查表——
-            // 面在位即可）。
-            1 => {}
-            // 其余 locale/tz/year 面：SET 存储态不参与 rtcl 的 clock
-            // 语义（accept 面与 oracle 对齐——clock.tcl 的初始化调用
-            // 不再 invalid command）；GET 回空（oracle 初始形同）。
-            _ => {
-                if i < args.len() {
+            1 => {
+                // -clear：ClockConfigureClear（缓存清理面）。rtcl 的
+                // tz/locale 查表为查询期直查，无可观察缓存面——记录在案
+                // （KNOWN-STUBS：-clear 后已缓存的 setup-tz 不失效）。
+            }
+            2 => {
+                // -current-locale
+                if has_value {
+                    interp.clock_cfg.current_locale = Some(args[i].as_str().to_string());
                     i += 1;
                 }
-                let _ = AtomicBool::new(false);
+                if !has_value || value_was_last {
+                    if let Some(loc) = interp.clock_cfg.current_locale.clone() {
+                        result = Some(Value::from_str(&loc));
+                    }
+                }
+            }
+            3 => {
+                // -year-century（C：SET 立即设结果为值，continue）
+                if has_value {
+                    let y = args[i].as_int().ok_or_else(|| {
+                        Error::Msg(format!(
+                            "expected integer but got \"{}\"",
+                            args[i].as_str()
+                        ))
+                    })?;
+                    interp.clock_cfg.year_century = y;
+                    result = Some(Value::from_int(y));
+                    i += 1;
+                } else {
+                    result = Some(Value::from_int(interp.clock_cfg.year_century));
+                }
+            }
+            4 => {
+                // -century-switch（同 -year-century 形）
+                if has_value {
+                    let y = args[i].as_int().ok_or_else(|| {
+                        Error::Msg(format!(
+                            "expected integer but got \"{}\"",
+                            args[i].as_str()
+                        ))
+                    })?;
+                    interp.clock_cfg.century_switch = y;
+                    result = Some(Value::from_int(y));
+                    i += 1;
+                } else {
+                    result = Some(Value::from_int(interp.clock_cfg.century_switch));
+                }
+            }
+            5 => {
+                // -min-year
+                if has_value {
+                    let y = args[i].as_int().ok_or_else(|| {
+                        Error::Msg(format!(
+                            "expected integer but got \"{}\"",
+                            args[i].as_str()
+                        ))
+                    })?;
+                    interp.clock_cfg.min_year = y;
+                    result = Some(Value::from_int(y));
+                    i += 1;
+                } else {
+                    result = Some(Value::from_int(interp.clock_cfg.min_year));
+                }
+            }
+            6 => {
+                // -max-year
+                if has_value {
+                    let y = args[i].as_int().ok_or_else(|| {
+                        Error::Msg(format!(
+                            "expected integer but got \"{}\"",
+                            args[i].as_str()
+                        ))
+                    })?;
+                    interp.clock_cfg.max_year = y;
+                    result = Some(Value::from_int(y));
+                    i += 1;
+                } else {
+                    result = Some(Value::from_int(interp.clock_cfg.max_year));
+                }
+            }
+            7 => {
+                // -max-jdn（double 存取闭环；扫描侧的 maxJDN 上限强制
+                // 未移植——KNOWN-STUBS）
+                if has_value {
+                    let j = args[i].as_float().ok_or_else(|| {
+                        Error::Msg(format!(
+                            "expected floating-point number but got \"{}\"",
+                            args[i].as_str()
+                        ))
+                    })?;
+                    interp.clock_cfg.max_jdn = j;
+                    result = Some(args[i].clone());
+                    i += 1;
+                } else {
+                    result = Some(Value::from_float(interp.clock_cfg.max_jdn));
+                }
+            }
+            8 => {
+                // -validate（SET 落 GET——接 clock scan 的日期校验）
+                if has_value {
+                    let v = match args[i].as_str() {
+                        "0" | "false" | "no" | "off" => false,
+                        "1" | "true" | "yes" | "on" => true,
+                        other => {
+                            return Err(Error::Msg(format!(
+                                "expected boolean value but got \"{}\"",
+                                other
+                            )));
+                        }
+                    };
+                    interp.clock_cfg.validate = v;
+                    i += 1;
+                }
+                if !has_value || value_was_last {
+                    result = Some(Value::from_int(interp.clock_cfg.validate as i64));
+                }
+            }
+            9 => {
+                // -setup-tz（C：SET 立即回归一化 tz；rtcl 归一 = 恒等
+                // ——tz 名册装载面未移植，KNOWN-STUBS）
+                if has_value {
+                    let tz = args[i].as_str().to_string();
+                    interp.clock_cfg.setup_tz = Some(tz.clone());
+                    result = Some(Value::from_str(&tz));
+                    i += 1;
+                } else if let Some(tz) = interp.clock_cfg.setup_tz.clone() {
+                    result = Some(Value::from_str(&tz));
+                }
+            }
+            _ => {
+                // -system-tz（C：SET 存 + TZ epoch 失效面；GET 仅在席）
+                if has_value {
+                    interp.clock_cfg.system_tz = Some(args[i].as_str().to_string());
+                    i += 1;
+                }
+                if !has_value || value_was_last {
+                    if let Some(tz) = interp.clock_cfg.system_tz.clone() {
+                        result = Some(Value::from_str(&tz));
+                    }
+                }
             }
         }
     }
-    Ok(out)
+    Ok(result.unwrap_or_else(Value::empty))
 }

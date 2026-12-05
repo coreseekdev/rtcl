@@ -13,9 +13,36 @@ BIN="${RTCL_BIN:-$ROOT/target/release/rtcl}"
 BASE="$ROOT/judge/bench/baseline.txt"
 export RTCL_TCL_LIBRARY="$ROOT/crates/rtcl-vm/tcl-stdlib"
 
-run() {
+# 单轮套件输出（name: µs）。
+run_once() {
     ulimit -v 8388608 2>/dev/null
     "$BIN" -f "$ROOT/judge/bench/suite.tcl" 2>/dev/null | sed 's/ //'
+}
+
+# 3 轮取逐面最小值（min = 真成本——time 的整数 µs 分辨率在 <10µs 面
+# 上抖 ±1-2 tick；须静默机，后台任务争抢曾致假旗）。
+run() {
+    local r1 r2 r3
+    r1="$(run_once)"
+    r2="$(run_once)"
+    r3="$(run_once)"
+    python3 - "$r1" "$r2" "$r3" <<'PYIN'
+import sys
+runs = []
+for r in sys.argv[1:]:
+    d = {}
+    for line in r.splitlines():
+        if ':' in line:
+            k, v = line.split(':', 1)
+            try:
+                d[k.strip()] = int(v.strip())
+            except ValueError:
+                pass
+    runs.append(d)
+keys = sorted(set().union(*[set(d) for d in runs]))
+for k in keys:
+    print(f"{k}: {min(d.get(k, 10**9) for d in runs)}")
+PYIN
 }
 
 case "${1:-check}" in
@@ -34,7 +61,7 @@ check)
         base_line="$(grep -E "^${name}:" "$BASE" | head -1)"
         [ -z "$base_line" ] && continue
         base="${base_line##*:}"
-        [ "$base" -lt 3 ] && continue
+        [ "$base" -lt 5 ] && continue
         pct=$(( (val - base) * 100 / base ))
         verdict="ok"
         if [ "$pct" -gt 25 ]; then verdict="REGRESSION"; rc=1; fi

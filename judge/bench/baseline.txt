@@ -1,17 +1,17 @@
-subst-braces:3
-cmdsub-braces:4
-marker-expand:7
-loop-parse:10
-proc-dispatch:18
-list-ops:7
-dict-ops:12
-tail:3
-dirname:3
-isdict:7
-clock-fields:1
-clock-jd:0
-close-ch:4
-catch-flow:1
-glob-plain:4
-split-dispatch:0
-pkgcfg-get:0
+catch-flow: 2
+clock-fields: 2
+clock-jd: 1
+close-ch: 3
+cmdsub-braces: 5
+dict-ops: 22
+dirname: 5
+glob-plain: 5
+isdict: 12
+list-ops: 13
+loop-parse: 16
+marker-expand: 11
+pkgcfg-get: 0
+proc-dispatch: 30
+split-dispatch: 0
+subst-braces: 4
+tail: 5

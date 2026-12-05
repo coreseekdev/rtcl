@@ -651,6 +651,14 @@ static CMD_TABLE_NS_SPLIT_EVENT_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_sp
 static CMD_TABLE_NS_SPLIT_EVENT: &[CmdEntry] = CMD_TABLE_NS_SPLIT_EVENT_PARTS.0;
 static CMD_TABLE_NS_SPLIT_EVENT_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_EVENT_PARTS.1;
 
+#[cfg(feature = "test-support")]
+static CMD_TABLE_TEST_SUPPORT: &[CmdEntry] = &[
+    CmdEntry { name: "testbytestring", func: crate::interp::test_support::cmd_testbytestring, cat: Standard, cmd_id: None, usage: "hexEscapes", help: "Create byte string from escapes" },
+    CmdEntry { name: "testevalex", func: crate::interp::test_support::cmd_testevalex, cat: Standard, cmd_id: None, usage: "script ?global?", help: "Eval in compiled context" },
+    CmdEntry { name: "testsetplatform", func: crate::interp::test_support::cmd_testsetplatform, cat: Standard, cmd_id: None, usage: "platform", help: "Set platform type" },
+    CmdEntry { name: "testbytelength", func: crate::interp::test_support::cmd_testbytelength, cat: Standard, cmd_id: None, usage: "string", help: "Byte length" },
+];
+
 impl Interp {
     /// tcl-stdlib：官方 9.1 标准库有**脚本实现**、rtcl 以 Rust builtin
     /// 抢注的命令名——feature 开时跳过注册，由真实库经 tclIndex
@@ -724,18 +732,17 @@ impl Interp {
         for entry in CMD_TABLE_EVENT {
             self.register_entry(entry);
         }
-        // tcltest 支持命令（test-support feature 门控——默认不注册，
-        // 标准构建无这些命令 = 约束跳过同形；开启后约束翻转为可跑）。
+        // tcltest 支持命令（test-support feature 门控——CMD_TABLE 正规
+        // 路径：register_entry 维护 command_order = info commands 可列）。
         #[cfg(feature = "test-support")]
-        for (name, func) in crate::interp::test_support::entries() {
-            self.register_entry(&CmdEntry {
-                name, func,
-                cat: Standard,
-                cmd_id: None, usage: "",
-                help: "tcltest support command",
-            });
+        for entry in CMD_TABLE_TEST_SUPPORT {
+            self.register_entry(entry);
         }
         for entry in CMD_TABLE_ENSEMBLE {
+            self.register_entry(entry);
+        }
+        #[cfg(feature = "test-support")]
+        for entry in CMD_TABLE_TEST_SUPPORT {
             self.register_entry(entry);
         }
         for entry in CMD_TABLE_MATHFUNC {

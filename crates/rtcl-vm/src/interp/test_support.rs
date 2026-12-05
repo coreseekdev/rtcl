@@ -60,18 +60,7 @@ pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value>
 }
 
 /// Register test-support commands behind the feature flag.
-pub fn entries() -> Vec<(&'static str, crate::command::CommandFunc)> {
-    vec![
-        ("testbytestring", cmd_testbytestring),
-        ("::testbytestring", cmd_testbytestring),
-        ("testevalex", cmd_testevalex),
-        ("::testevalex", cmd_testevalex),
-        ("testsetplatform", cmd_testsetplatform),
-        ("::testsetplatform", cmd_testsetplatform),
-        ("testbytelength", cmd_testbytelength),
-        ("::testbytelength", cmd_testbytelength),
-    ]
-}
+
 /// `testevalex script ?global?` — tclTest.c TestevalexCmd：强制 eval
 /// 语境（compiled/global），验收套件的编译语境差异测试依赖。
 pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -127,4 +116,15 @@ pub fn cmd_testbytelength(_interp: &mut Interp, args: &[Value]) -> Result<Value>
         ));
     }
     Ok(Value::from_int(args[1].as_str().len() as i64))
+}
+
+/// 注册 test 支持命令（feature flag `test-support` 门控，registry 调
+/// 用）：note_new_command 维护 command_order（info commands 可列性 =
+/// tcltest testConstraint 检测依赖）。
+
+
+/// registry CMD_TABLE 条目（register_entry 正规路径——command_order =
+/// info commands 可列性 = tcltest testConstraint 检测依赖）。
+pub fn cmd_test_bytelength_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    cmd_testbytelength(interp, args)
 }

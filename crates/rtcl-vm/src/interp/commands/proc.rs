@@ -1584,6 +1584,26 @@ pub(crate) fn resolve_command_key(interp: &Interp, name: &str) -> Option<String>
     {
         return Some(name.to_string());
     }
+    // namespace path 走查（ARCH-TODO §5/A2 族，2026-12-06：rename 的
+    // 解析器漏 path 臂——oracle 钉形：path 命中的 proc 可 rename 且
+    // 迁入当前 ns 的新名，原 proc 从源 ns 消失；rtcl 曾报 command
+    // doesn't exist）。次序与 lookup_command_key/dispatch 一致：
+    // 当前 ns → path → 全局。
+    if !interp.ns_command_path.is_empty() {
+        let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+        if let Some(path) = interp.ns_command_path.get(&cur) {
+            for ns in path {
+                let q = format!("{}::{}", ns, name);
+                if interp.procs.contains_key(&q)
+                    || interp.import_aliases.contains_key(&q)
+                    || interp.commands.contains_key(&q)
+                    || interp.ensembles.contains_key(&q)
+                {
+                    return Some(q);
+                }
+            }
+        }
+    }
     if interp.syms.borrow().get(interp.current_namespace) != "::" && !name.starts_with("::") {
         let qualified =
             super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);

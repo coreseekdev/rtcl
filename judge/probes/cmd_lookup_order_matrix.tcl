@@ -34,3 +34,13 @@ proc main {} {
     puts [catch {::nosuchcmd} m]; puts $m
 }
 main
+# 7) rename 经 path 命中（§5/A2 族补口，2026-12-06）：rename 解析器
+#    原 path 臂缺失——oracle 钉形：迁入当前 ns 新名、源 ns 消失。
+namespace eval ::rz { proc pr {} {return Z} }
+namespace eval ar { namespace path ::rz; rename pr qr
+                    puts [info commands ::rz::*]
+                    puts [catch {qr} m]; puts $m
+                    puts [info commands ::ar::*] }
+namespace eval ::rz2 { proc pr2 {} {return Z} }
+namespace eval ar2 { namespace path ::rz2; rename pr2 {}
+                    puts [namespace eval ::rz2 {info commands pr2}] }

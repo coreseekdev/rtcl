@@ -604,17 +604,15 @@ pub(crate) struct OoState {
     /// Objects and classes in creation order (listing/cascade order) —
     /// `NameId`（u32）引用，不再每条目持 `Rc<str>`。
     pub creation_order: Vec<u32>,
-    /// ::oo 子表事件史（audit oo4 x2）：每个子命名空间的插入与删除，
-    /// 按**真实表事件序**记录（三漏斗：`ensure_ns_path` 命名子 ns、
-    /// `attach_object` 对象 ns、`detach_object` 删除——含 bootstrap 交
-    /// 错序）。真实 Tcl 子表的删除是原位摘链（其余键链序不变），死键
-    /// 存活期间仍计入 rebuild 里程碑——live-only 重放会移位里程碑、
-    /// 整表洗牌（dd1 destroy 快照钉形）。尾串在事件时点捕获（销毁后
-    /// 对象离表，派生不可达）。
-    pub oo_ns_events: Vec<(bool, String)>,
-    /// 事件史的在席尾集：同一尾的重复插入（物质化路径二次 ensure、
-    /// 对象表重复 attach）不入史——真实表对在席 ns 的再插入是无操作。
-    pub oo_ns_live: crate::interp::varmap::FxHashedSet<String>,
+    /// ::oo 子表本体（ARCH-TODO B1 止血，2026-12-05：原 = 事件史
+    /// `Vec<(bool, String)>` 查询期重放——只 push 不压实，对象 churn
+    /// 面每对象留 ~130 字节簿记线性增长；现 = Tcl 力学**增量维护**
+    /// 的 owned 键表（`record_ns_insert`/`record_ns_delete` 直接在表
+    /// 上操作：插入在席键保位（真实表 Tcl_FindHashEntry 同形）、删除
+    /// 原位摘链 + 槽位回收——内存以峰值活键为界，重放与查询一体）。
+    /// 序语义与事件史重放逐位一致（tclhash::TclTable 机制共享，oracle
+    /// 钉形 dd1 destroy 快照/oo4 x2 兜底）。
+    pub oo_ns_table: crate::interp::tclhash::TclTableOwned,
     pub active: Vec<ActiveMethod>,
     /// Pooled argument vectors for method invocation: taken at dispatch,
     /// returned after the call — steady-state method calls allocate
@@ -695,9 +693,9 @@ impl OoState {
     /// 表对在席 ns 的再插入是无操作（物质化路径二次 ensure 不入史）。
     pub(crate) fn record_ns_insert(&mut self, ns: &str) {
         if let Some(tail) = ns.strip_prefix("::oo::").filter(|t| !t.contains("::")) {
-            if self.oo_ns_live.insert(tail.to_string()) {
-                self.oo_ns_events.push((true, tail.to_string()));
-            }
+            // 在席键保位（真实表对在席 ns 的再插入是无操作）——
+            // 原事件史的 oo_ns_live 去重由此取代。
+            self.oo_ns_table.insert_find(tail, ());
         }
     }
 
@@ -705,9 +703,9 @@ impl OoState {
     /// `namespace delete` 命名子路径）。
     pub(crate) fn record_ns_delete(&mut self, ns: &str) {
         if let Some(tail) = ns.strip_prefix("::oo::").filter(|t| !t.contains("::")) {
-            if self.oo_ns_live.remove(tail) {
-                self.oo_ns_events.push((false, tail.to_string()));
-            }
+            // 原位摘链 + 槽位回收（真实表 Tcl_DeleteHashEntry 同形；
+            // 其余键链序不变——dd1 destroy 快照钉形）。
+            self.oo_ns_table.delete(tail);
         }
     }
 

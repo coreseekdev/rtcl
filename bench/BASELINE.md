@@ -3508,3 +3508,18 @@ sweep 12 既有、workspace **cargo exit 0**（rtcl-vm 871/0）、wasm32 ✓、
   ——非独立缺陷，归档改闭案。
 - **D4 审计闭案**：唯一原地写 append_str_in_place 有增量维护；换字
   节三站点整体换新（结构性不可能漏计数）；debug 自检 4 点在岗。
+
+## B1 止血（2026-12-05）：对象 churn RSS 基线（oo_ns_events → TclTableOwned）
+
+| 二进制 | 80k churn RSS 增量 | 耗时 |
+|---|---|---|
+| oracle tclsh9.1 | +0 MB | 0.19 s |
+| 事件史时代（80dec0b4 后） | +16 MB | 5.7 s |
+| **本轮（增量表 + 槽位回收）** | **+7 MB** | 6.1 s |
+
+脚本 `bench/scripts/oo_churn.tcl`；门 `judge/gates/bench/oo-churn.sh`
+（红线 = delta > 11MB）。残余 ~90 B/对象 = perf_guard::StringArena
+interner 驻留（::oo::ObjN 尾串随对象生灭、arena 只增不减）+
+`creation_order: Vec<u32>` 等其余簿记——B1 结构项（保序容器 /
+B1-a）目标归零。耗时 6.1 s vs 12-01 的 0.8 s 是另一条线（80dec0b4
+之前的回归，ARCH-TODO B1 实测节的 [推断] 分歧未定位），本轮不动。

@@ -42,29 +42,45 @@ pub(crate) fn tcl_hash(key: &str) -> u64 {
 /// 分配面只剩两张 `Vec` 的倍增，rebuild 为纯重挂链。序语义逐位保持
 /// （头插、rebuild 旧桶 0..N 链头→尾遍历逐条目头插、迭代桶 0..N 链
 /// 头→尾——oracle 钉形测试逐字节兜底）。
-struct TclTable<'a, K: Copy = &'a str> {
+///
+/// ARCH-TODO B1 止血（2026-12-05）：键类型泛化 `S`（`&'a str` 重放面 /
+/// `String` 增量面），新增 [`TclTable::insert_find`]（真实表语义：在席
+/// 键保位不重挂——`record_ns_insert` 等增量漏斗用）与空闲槽复用
+/// `free`（删除摘链后槽位回收，churn 面内存有界——B1 的
+/// oo_ns_events 事件史泄漏根因）。
+pub(crate) struct TclTable<'a, K: Copy = &'a str, S: AsRef<str> + PartialEq = &'a str> {
     /// 桶头：条目下标 + 1（0 = 空桶）。
     buckets: Vec<u32>,
     /// 条目表（追加式——`next` 链接承载桶内序；下标即身份）。载荷
     /// `K` 随键重排（tcl_order_payload 的重排域——array get 批径把
     /// (键, Var) 对整列直排，免 80k 重探测）。
-    entries: Vec<TclEntry<'a, K>>,
+    entries: Vec<TclEntry<'a, K, S>>,
     rebuild: u64,
     /// The entries in the table — counted as they come, not by walking
     /// every bucket on each insert, which made building a table quadratic.
     count: u64,
+    /// 空闲槽（增量面：删除摘链后的条目槽回收复用；重放面恒空——
+    /// 追加式条目序即插入序，重放调用方依赖 entries 逐位确定性）。
+    free: Vec<u32>,
 }
 
-struct TclEntry<'a, K: Copy = &'a str> {
-    key: &'a str,
+struct TclEntry<'a, K: Copy, S: AsRef<str> + PartialEq> {
+    key: S,
     payload: K,
     /// 链内下一条目 + 1；0 = 链尾。
     next: u32,
+    _marker: std::marker::PhantomData<&'a ()>,
 }
 
-impl<'a, K: Copy> TclTable<'a, K> {
-    fn new() -> Self {
-        Self { buckets: vec![0; 4], entries: Vec::new(), rebuild: 12, count: 0 }
+impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
+    pub(crate) fn new() -> Self {
+        Self {
+            buckets: vec![0; 4],
+            entries: Vec::new(),
+            rebuild: 12,
+            count: 0,
+            free: Vec::new(),
+        }
     }
 
     /// Insert in insertion order.  A key the table already holds is one
@@ -72,7 +88,10 @@ impl<'a, K: Copy> TclTable<'a, K> {
     /// per (re)creation — a plain re-set never reaches a table): it takes
     /// a new place at the head of its bucket, as in Tcl, and the table is
     /// no fuller than before, so the rebuild threshold is not consulted.
-    fn insert(&mut self, key: &'a str, payload: K) {
+    fn insert(&mut self, key: &'a str, payload: K)
+    where
+        S: From<&'a str>,
+    {
         let size = self.buckets.len();
         let idx = (tcl_hash(key) & (size as u64 - 1)) as usize;
         // 链内查重（在席 = 删后重建键——摘链后头插，同 Vec 形的
@@ -81,7 +100,7 @@ impl<'a, K: Copy> TclTable<'a, K> {
         let mut prev: u32 = 0;
         while cur != 0 {
             let e = &self.entries[(cur - 1) as usize];
-            if e.key == key {
+            if e.key.as_ref() == key {
                 break;
             }
             prev = cur;
@@ -98,16 +117,69 @@ impl<'a, K: Copy> TclTable<'a, K> {
             self.count += 1;
         }
         let head = self.buckets[idx];
-        self.entries.push(TclEntry { key, payload, next: head });
-        self.buckets[idx] = self.entries.len() as u32;
+        let entry = TclEntry {
+            key: S::from(key),
+            payload,
+            next: head,
+            _marker: std::marker::PhantomData,
+        };
+        if let Some(slot) = self.free.pop() {
+            // 空闲槽复用：桶头链重挂（槽位身份无关——语义只在链上）。
+            let head_old = self.buckets[idx];
+            self.entries[slot as usize] = entry;
+            self.entries[slot as usize].next = head_old;
+            self.buckets[idx] = slot + 1;
+        } else {
+            self.entries.push(entry);
+            self.buckets[idx] = self.entries.len() as u32;
+        }
         if self.count >= self.rebuild {
-            self.rebuild(size as u64);
+            self.rebuild_tbl(size as u64);
+        }
+    }
+
+    /// 真实表语义的查找或插入（增量漏斗用，B1 止血）：在席键 = 保位
+    /// 不重挂（tclsh Tcl_FindHashEntry 找到即返回，迭代序不变）；
+    /// 缺席 = 头插 + 里程碑检查。
+    pub(crate) fn insert_find(&mut self, key: &str, payload: K)
+    where
+        S: for<'b> From<&'b str>,
+    {
+        let size = self.buckets.len();
+        let idx = (tcl_hash(key) & (size as u64 - 1)) as usize;
+        let mut cur = self.buckets[idx];
+        while cur != 0 {
+            let e = &self.entries[(cur - 1) as usize];
+            if e.key.as_ref() == key {
+                return;
+            }
+            cur = e.next;
+        }
+        self.count += 1;
+        let head = self.buckets[idx];
+        let entry = TclEntry {
+            key: S::from(key),
+            payload,
+            next: head,
+            _marker: std::marker::PhantomData,
+        };
+        if let Some(slot) = self.free.pop() {
+            let head_old = self.buckets[idx];
+            self.entries[slot as usize] = entry;
+            self.entries[slot as usize].next = head_old;
+            self.buckets[idx] = slot + 1;
+        } else {
+            self.entries.push(entry);
+            self.buckets[idx] = self.entries.len() as u32;
+        }
+        if self.count >= self.rebuild {
+            self.rebuild_tbl(size as u64);
         }
     }
 
     /// tclHash.c RebuildTable：旧桶 0..N、各链头→尾遍历，逐条目重哈希
     /// 头插新表（×4）。条目在 `entries` 里原地不动，只重挂 `next` 链。
-    fn rebuild(&mut self, old_size: u64) {
+    fn rebuild_tbl(&mut self, old_size: u64) {
         let new_size = (old_size * 4) as usize;
         let mut fresh: Vec<u32> = vec![0; new_size];
         for b in 0..old_size as usize {
@@ -115,7 +187,7 @@ impl<'a, K: Copy> TclTable<'a, K> {
             while cur != 0 {
                 let (key, next) = {
                     let e = &self.entries[(cur - 1) as usize];
-                    (e.key, e.next)
+                    (e.key.as_ref(), e.next)
                 };
                 let nidx = (tcl_hash(key) & (new_size as u64 - 1)) as usize;
                 self.entries[(cur - 1) as usize].next = fresh[nidx];
@@ -157,14 +229,14 @@ impl<'a, K: Copy> TclTable<'a, K> {
     /// tclHash.c Tcl_DeleteHashEntry：摘链 + 计数回落。条目槽仍在
     /// `entries`（追加式）但不可达——迭代与 rebuild 只走链，死键不再
     /// 参与后续 rebuild 的重挂链，而它存活期间的计数曾推过里程碑。
-    fn delete(&mut self, key: &str) {
+    pub(crate) fn delete(&mut self, key: &str) {
         let size = self.buckets.len();
         let idx = (tcl_hash(key) & (size as u64 - 1)) as usize;
         let mut cur = self.buckets[idx];
         let mut prev: u32 = 0;
         while cur != 0 {
             let e = &self.entries[(cur - 1) as usize];
-            if e.key == key {
+            if e.key.as_ref() == key {
                 let next = e.next;
                 if prev == 0 {
                     self.buckets[idx] = next;
@@ -172,11 +244,27 @@ impl<'a, K: Copy> TclTable<'a, K> {
                     self.entries[(prev - 1) as usize].next = next;
                 }
                 self.count -= 1;
+                // 空闲槽回收（增量面——重放面 free 恒空不受影响）。
+                self.free.push(cur - 1);
                 return;
             }
             prev = cur;
             cur = e.next;
         }
+    }
+
+    /// 迭代序（owned 面：键借用形——消费方在借用域内过滤/克隆）。
+    pub(crate) fn iteration_order_keys(&self) -> Vec<&str> {
+        let mut out = Vec::with_capacity(self.count as usize);
+        for &head in &self.buckets {
+            let mut cur = head;
+            while cur != 0 {
+                let e = &self.entries[(cur - 1) as usize];
+                out.push(e.key.as_ref());
+                cur = e.next;
+            }
+        }
+        out
     }
 }
 
@@ -194,7 +282,7 @@ pub(crate) fn tcl_order<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<&'a 
 /// 免去重排后的二次查找/重探测——array get 批径把 (键, 值格) 对整列
 /// 直排）。
 pub(crate) fn tcl_order_payload<'a, K: Copy>(items: &[K], key_of: impl Fn(&K) -> &'a str) -> Vec<K> {
-    let mut table = TclTable::new();
+    let mut table = TclTable::<'a, K, &'a str>::new();
     for item in items {
         table.insert(key_of(item), *item);
     }
@@ -211,7 +299,7 @@ pub(crate) fn tcl_order_payload<'a, K: Copy>(items: &[K], key_of: impl Fn(&K) ->
 /// 重放逐条复刻：插入头插 + 里程碑检查（`count >= rebuildSize`），删除
 /// 摘链减计数——活键链序与真实表逐位一致。
 pub(crate) fn tcl_order_events<'a>(events: &[(bool, &'a str)]) -> Vec<&'a str> {
-    let mut table = TclTable::new();
+    let mut table = TclTable::<'a, &'a str, &'a str>::new();
     for &(insert, key) in events {
         if insert {
             table.insert(key, key);
@@ -225,8 +313,29 @@ pub(crate) fn tcl_order_events<'a>(events: &[(bool, &'a str)]) -> Vec<&'a str> {
 /// Bucket statistics for `dict info`: `(numBuckets, histogram, avg search
 /// distance)`.  The histogram counts buckets by chain length (10+ collapsed),
 /// as in tclsh's `Tcl_HashStats`.
+impl Default for TclTableOwned {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for TclTableOwned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TclTableOwned")
+            .field("count", &self.count)
+            .field("buckets", &self.buckets.len())
+            .finish()
+    }
+}
+
+/// 增量面（ARCH-TODO B1 止血）：owned 键 + 空闲槽复用的 Tcl 力学表
+/// ——`::oo` 子表（OoState::oo_ns_table）的存储本体。插入用
+/// [`TclTable::insert_find`]（真实表语义：在席键保位）、删除回收槽位
+/// ——内存以「峰值活键 + 槽位下标」为界（churn 面零增长）。
+pub(crate) type TclTableOwned = TclTable<'static, (), String>;
+
 pub(crate) fn tcl_table_stats(keys: &[String]) -> (u64, [u64; 11], f64) {
-    let mut table = TclTable::new();
+    let mut table = TclTable::<'_, &str, &str>::new();
     for key in keys {
         table.insert(key.as_str(), key.as_str());
     }

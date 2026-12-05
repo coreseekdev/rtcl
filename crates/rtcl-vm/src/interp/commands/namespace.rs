@@ -672,6 +672,11 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else {
             interp.ns_dying.insert(qualified.clone());
         }
+        // ::oo 命名子路径的子表删除事件（ARCH-TODO B1 止血挂账：原
+        // 只有 detach_object 漏斗——`namespace delete ::oo::tmp` 后
+        // tmp 残留 children 列表，oracle 当场证伪 2026-12-05）。子 ns
+        // 的删除不连锁（::oo::X::Y 不是 ::oo 的直接子表成员）。
+        interp.oo.record_ns_delete(&qualified);
         // Path entries pointing at/from the deleted tree die with it.
         interp
             .ns_command_path
@@ -1039,19 +1044,11 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
         .map(|(_, k)| k.strip_prefix(prefix.as_str()).unwrap_or(k))
         .collect();
     if ns == "::oo" {
-        // ::oo 子表事件史重放（audit oo4 x2）：`oo_ns_events` 是命名子
-        // ns（ensure_ns_path 漏斗）与对象 ns（attach_object 漏斗）的
-        // **真实表事件交错序**单日志，删除（detach_object 漏斗）原位
-        // 摘链 + 计数回落——live-only 重放会移位 rebuild 里程碑、整表
-        // 洗牌（dd1 destroy 快照钉形：oracle 保序去一，rtcl 全表重
-        // 排）。重放即真实表，无前缀拼排。
-        let events: Vec<(bool, &str)> = interp
-            .oo
-            .oo_ns_events
-            .iter()
-            .map(|(ins, t)| (*ins, t.as_str()))
-            .collect();
-        let ordered = crate::interp::tclhash::tcl_order_events(&events);
+        // ::oo 子表本体（ARCH-TODO B1 止血：原事件史重放——单日志
+        // 插删交错 + 原位摘链语义，由增量维护的 TclTableOwned 直接
+        // 承载；dd1 destroy 快照/oo4 x2 钉形由 tclhash 机制共享兜底）。
+        // 表迭代即真实表，无前缀拼排。
+        let ordered = interp.oo.oo_ns_table.iteration_order_keys();
         let children: Vec<Value> = ordered
             .into_iter()
             .filter(|tail| {

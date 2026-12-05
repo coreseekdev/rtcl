@@ -30,9 +30,9 @@ judge/probes/extract 的 oracle 已默认指向仓内构建的
 
 ## 工作检出行
 
-**用 /home/nzinfo/src.note/rtcl-master**（不是 ~/src.note/rtcl——
-那是旧检出）。**harness 的 shell cwd 每条命令重置回 ~/src.note/rtcl**，
-所有路径用绝对路径或每条命令先 cd。
+**用 ~/src.note/rtcl**（主检出；rtcl-master 已不存在——2026-12-05 修正，
+历史文档曾指向不存在的目录）。**harness 的 shell cwd 每条命令重置回
+~/src.note/rtcl**，所有路径用绝对路径或每条命令先 cd。
 
 - **rtcl-master 是多代理共享检出行**：未提交的工作树改动会在命令间被
   其他代理的 checkout/reset 抹掉（发生过，执行器臂整段消失）。**每个
@@ -86,13 +86,15 @@ cargo test --workspace -j 2
 - **陈旧二进制假绿**：`grep -cE "^error"` 有匹配时退出码为 0，`&&` 链
   会带陈旧二进制继续过门（一个会话里中过三次）。构建后
   `ls -la target/release/rtcl` 看时间戳再信门。
-- **提交门槛**（2026-11-25 起，oracle = tclsh 9.1.0）：judge 88/88 +
-  crash-gate 全过 + sweep 不新增 DIFF（既有 12 处名单见 HANDOFF）+
-  tests 1481/0 + wasm32 构建无错误 + 动 wasm 面时 crash-wasm 52 与
-  node test 26 全过；probes 对 9.1 的 125 项 DIFF 是迁移清障账
-  （TODO.md「对标迁移」），不新增即可。提交信息
-  `type(scope): 中文摘要`，正文写改法与没动的地方、`终态：` 一行列
-  门禁数字，带 `Co-Authored-By: ZCode (GLM-5.4) <noreply@localhost>`。
+- **提交门槛**（2026-12-05 起，键值清单制——ARCH-TODO H1：缺项声明
+  不可信，实跑结果逐键记录）：judge（97/0）+ sweep（0 新增 DIFF）+
+  crash-gate + crash-wasm（52）+ node（test-worker 3）+ wasm32 构建 +
+  workspace 测试 + perf-gate + perf-lint——提交说明的 `终态：` 行
+  **逐键给数**，没跑的键写「未跑」，语义改动不许留未跑键。
+  probes 对 9.1 的既有 DIFF 是迁移清障账（不新增即可）。
+  提交信息 `type(scope): 中文摘要`，正文写改法与没动的地方、
+  `终态：` 一行列门禁数字，带
+  `Co-Authored-By: ZCode (GLM-5.4) <noreply@localhost>`。
 - **崩溃门禁**：`bash judge/crash-gate.sh`——`judge/crash-probes/` 里每个
   探针钉住一个脚本可触发的崩溃/挂起/静默错误（记录见
   `specs/CODE-AUDIT-20261123.md`），与 judge/sweep 同跑。再发现这类缺陷

@@ -2437,3 +2437,41 @@ bash judge/gates/rest-gates.sh  <tag>   # sweep(0 DIFF 无 warning) + workspace(
 ```
 - oracle：`.refer/tcl910/inst/bin/tclsh9.1 <file>`；rtcl：`./target/release/rtcl -f <file>`。
 - 纪律：8G 帽、显式 cd、oracle 位置参数、timeout 包裹、tmp 即用即删、逐件 commit（只推 `arch/oo-model`）。
+
+---
+
+## ARCH-TODO H1（2026-12-05，d00b1362）：当前 tip 全量门禁取证 + 红门修复
+
+审查窗口（aae7830a..053820a4）门禁引用率骤降的实证与修复。基线 tip：
+`8879c8b3`（H3 卫生提交后）。全量跑批 `judge/gates/all-gates.sh arch0`。
+
+### 8879c8b3 处的红门（全部同根因，d00b1362 修复）
+
+| 步骤 | 症状 | 根因 |
+|---|---|---|
+| vm-embedded | 空输出 rc=1 | `CMD_TABLE_NS_SPLIT_*_SUBS`（registry.rs:616 等 6 处）无 cfg 引用 feature 门控的 `*_PARTS`——embedded 组合编译红（48b16487 引入，12-04 起） |
+| wasm-lib | rc=0 **假绿**（编译红被吞） | 管线 `grep -E "^test result|…|^error"` 把错误行也匹配——rc 是 grep 的不是 cargo 的；quick-gates 已改 count_errors 判失败 |
+| check-iofile/noregexp/lite/nospencer、wasm32 | E0425 ×3 | 同 cfg 缺门 |
+
+### 修复后（d00b1362）的 green 证据
+
+- all-gates@8879c8b3（除上述红门）：judge 97/0、crash-gate 132/132、
+  probes 536/1（pkgconfig 既有 DIFF）、vm-lib/nostd ok、wasm-lib 红→
+  修后 3/0、sweep 0 分歧、workspace 1538/0。
+- quick-gates@d00b1362（arch0fix）：**13/13 rc=0**（judge 7s、crash-gate
+  17s、probes 114s、vm-lib/nostd/embedded、wasm-lib、4 特性组合、
+  wasm32、minimal-default）。
+- 附带揭出的潜伏项（同批修）：embedded 组合首次真跑测试——3 个依赖
+  vendored 标准库的测试门控 `#[cfg(feature = "tcl-stdlib")]`
+  （parray/auto_qualify 惰性 auto_load、unknown 链依赖 init.tcl）；
+  crash-wasm「+ 溢出」钉形过期（8f5701f9 起 bare 算术命令退役 =
+  oracle 同形 invalid），改经 `::tcl::mathop` 导入面重钉（oracle 实测
+  导入后 bignum 提升）。
+- wasm 面补充：`crates/rtcl-wasm && ./build.sh` ok（opt 3.08 MB）→
+  `node judge/crash-wasm.mjs` 52/52 → `node test-worker.mjs` 3/3。
+  Agent.md 写的「node test 26」与现存脚本（test-worker 3 项）对不上，
+  按现存脚本取证。
+
+结论：审查窗口的「wasm32 0 次、perf-lint 0 次、sweep 1 次」断言成立，
+且 wasm 轨自 12-04 起完全无法构建——后续所有提交的 wasm 面声明此前
+不可信。本次起恢复全键值门禁行（见 Agent.md 提交模板）。

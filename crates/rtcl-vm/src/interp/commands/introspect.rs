@@ -862,10 +862,10 @@ mod tests {
         interp.eval("set b 2").unwrap();
         interp.eval("taint a").unwrap();
         interp.eval("taint b").unwrap();
-        let r = interp.eval("debug tainted").unwrap();
+        let r = interp.eval("::rtcl::debug tainted").unwrap();
         assert_eq!(r.as_str(), "a b");
         interp.eval("untaint a").unwrap();
-        let r2 = interp.eval("debug tainted").unwrap();
+        let r2 = interp.eval("::rtcl::debug tainted").unwrap();
         assert_eq!(r2.as_str(), "b");
     }
 }

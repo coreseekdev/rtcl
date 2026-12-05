@@ -188,26 +188,26 @@ fn test_rand_invalid_range() {
 #[test]
 fn test_debug_refcount() {
     let mut interp = Interp::new();
-    assert_eq!(interp.eval("debug refcount x").unwrap().as_str(), "1");
+    assert_eq!(interp.eval("::rtcl::debug refcount x").unwrap().as_str(), "1");
 }
 
 #[test]
 fn test_debug_objcount() {
     let mut interp = Interp::new();
-    assert_eq!(interp.eval("debug objcount").unwrap().as_str(), "0");
+    assert_eq!(interp.eval("::rtcl::debug objcount").unwrap().as_str(), "0");
 }
 
 #[test]
 fn test_debug_scriptlen() {
     let mut interp = Interp::new();
-    let r = interp.eval("debug scriptlen {set x 1}").unwrap();
+    let r = interp.eval("::rtcl::debug scriptlen {set x 1}").unwrap();
     assert!(r.as_int().unwrap() > 0);
 }
 
 #[test]
 fn test_debug_unknown_sub() {
     let mut interp = Interp::new();
-    assert!(interp.eval("debug bogus").is_err());
+    assert!(interp.eval("::rtcl::debug bogus").is_err());
 }
 
 #[test]

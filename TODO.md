@@ -437,7 +437,12 @@
   （string last 尾参 = ?lastIndex?；first 保持 ?startIndex?）；④ trim
   默认集 = tclDefaultTrimSet 27 字符逐字符钉形（8.6 的 U+1361 已出表）；
   ⑤ bytelength 删除（9.1 移除——byt/bytelength 一律 unknown）。
-- [ ] **error.test 三角 triage（73，2026-12-05 扫描）**：
+- [x] **error.test throw errorCode 批（2026-12-05，73→40）**：cmd_throw
+  的 Error 载荷补 -errorcode + message value——此前只落 interp 变量，
+  try 侧 opts -errorcode 读 NONE（error-12.4 钉形 bar,FOO）、多 handler
+  trap FOO 不匹配（error-14.3 钉形 d e f）。余 40 = errorInfo 行号族 +
+  errorstack 族 + try 深水面（见 triage）。
+- [ ] **error.test 三角 triage（40，2026-12-05 扫描）**：
   ① errorInfo 行号族（error-2.3：procedure "foo2" line 1 vs oracle
   line 3——error 命令所在行的定位偏差，CmdSite 行映射）；
   ② errorstack 族（error-4.6：INNER returnImm vs oracle error；

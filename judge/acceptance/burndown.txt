@@ -31,7 +31,7 @@ dict: dict.test:	Total	375	Passed	347	Skipped	6	Failed	22
 dstring: dstring.test:	Total	46	Passed	0	Skipped	46	Failed	0
 encoding: ERR
 env: env.test:	Total	32	Passed	12	Skipped	6	Failed	14
-error: error.test:	Total	326	Passed	245	Skipped	8	Failed	73
+error: error.test:	Total	326	Passed	278	Skipped	8	Failed	40
 eval: eval.test:	Total	12	Passed	12	Skipped	0	Failed	0
 event: event.test:	Total	65	Passed	22	Skipped	29	Failed	14
 exec: ERR
@@ -54,7 +54,7 @@ httpcookie: httpcookie.test:	Total	60	Passed	0	Skipped	60	Failed	0
 httpPipeline: httpPipeline.test:	Total	3992	Passed	0	Skipped	3992	Failed	0
 httpProxy: ERR
 http: ERR
-icu: icu.test:	Total	58	Passed	0	Skipped	0	Failed	58
+icu: icu.test:	Total	58	Passed	2	Skipped	0	Failed	56
 idna: idna.test:	Total	101	Passed	93	Skipped	0	Failed	8
 if-old: if-old.test:	Total	33	Passed	33	Skipped	0	Failed	0
 if: if.test:	Total	73	Passed	64	Skipped	0	Failed	9
@@ -138,7 +138,7 @@ source: source.test:	Total	23	Passed	12	Skipped	0	Failed	11
 split: split.test:	Total	18	Passed	18	Skipped	0	Failed	0
 stack: stack.test:	Total	3	Passed	0	Skipped	0	Failed	3
 stringObj: stringObj.test:	Total	85	Passed	0	Skipped	85	Failed	0
-string: string.test:	Total	705	Passed	581	Skipped	12	Failed	112
+string: string.test:	Total	705	Passed	615	Skipped	12	Failed	78
 subst: subst.test:	Total	71	Passed	66	Skipped	1	Failed	4
 switch: switch.test:	Total	144	Passed	144	Skipped	0	Failed	0
 tailcall: ERR
@@ -159,7 +159,7 @@ unload: unload.test:	Total	27	Passed	0	Skipped	20	Failed	7
 uplevel: uplevel.test:	Total	57	Passed	57	Skipped	0	Failed	0
 upvar: ERR
 utfext: ERR
-utf: utf.test:	Total	399	Passed	146	Skipped	253	Failed	0
+utf: utf.test:	Total	399	Passed	148	Skipped	251	Failed	0
 util: util.test:	Total	462	Passed	242	Skipped	152	Failed	68
 var: var.test:	Total	221	Passed	171	Skipped	21	Failed	29
 while-old: while-old.test:	Total	15	Passed	15	Skipped	0	Failed	0

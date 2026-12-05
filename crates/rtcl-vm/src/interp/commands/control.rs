@@ -2020,7 +2020,19 @@ pub fn cmd_throw(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         Ok(_) => {
             super::list::set_error_code(interp, args[1].as_str());
-            Err(Error::Msg(args[2].as_str().to_string()))
+            // errorCode 须随 Error 载荷走（try 的 opts -errorcode 与 trap
+            // 匹配都读 e.tcl_error_code()——只落 interp 变量时 try 侧
+            // 读 NONE：error-12.4 钉形 bar,FOO、error-14.3 钉形多 handler
+            // trap FOO 匹配）。
+            Err(Error::ControlFlow {
+                kind: crate::error::ControlFlow::Error,
+                // value = message（catch/try 的 result 变量读它——None 使
+                // res 变空：error-12.4 钉形 res=bar）
+                value: Some(Value::from_str(args[2].as_str())),
+                level: 1,
+                error_info: None,
+                error_code: Some(args[1].as_str().to_string()),
+            })
         }
     }
 }

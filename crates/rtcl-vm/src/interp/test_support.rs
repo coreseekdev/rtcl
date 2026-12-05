@@ -60,22 +60,18 @@ pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value>
 }
 
 /// Register test-support commands behind the feature flag.
-pub fn register(interp: &mut Interp) {
-    let entries: &[(&str, fn(&mut Interp, &[Value]) -> Result<Value>)] = &[
+pub fn entries() -> Vec<(&'static str, crate::command::CommandFunc)> {
+    vec![
         ("testbytestring", cmd_testbytestring),
-        ("::tcltest::testbytestring", cmd_testbytestring),
+        ("::testbytestring", cmd_testbytestring),
         ("testevalex", cmd_testevalex),
-        ("::tcltest::testevalex", cmd_testevalex),
+        ("::testevalex", cmd_testevalex),
         ("testsetplatform", cmd_testsetplatform),
-        ("::tcltest::testsetplatform", cmd_testsetplatform),
+        ("::testsetplatform", cmd_testsetplatform),
         ("testbytelength", cmd_testbytelength),
-        ("::tcltest::testbytelength", cmd_testbytelength),
-    ];
-    for (name, func) in entries {
-        interp.commands.insert(name.to_string(), *func);
-    }
+        ("::testbytelength", cmd_testbytelength),
+    ]
 }
-
 /// `testevalex script ?global?` — tclTest.c TestevalexCmd：强制 eval
 /// 语境（compiled/global），验收套件的编译语境差异测试依赖。
 pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> {

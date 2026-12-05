@@ -402,6 +402,12 @@
   failed 1898 vs oracle 0。**basic.test REPL 因** = line 470 vwait x
   （chan event writable 回调设 x → vwait 等）——rtcl vwait/chan
   event 面行为差异致 REPL 掉入。
+- [ ] **test-support 约束翻转未达**（register_entry 后仍不可列——
+  info commands 实现用非 interp.commands 源的可见性机制（117 vs 实
+  际数百），test_support 命令已在表但被过滤；需下钻 info commands
+  列表来源修复可见性）。testbytestring 功能正常（call ✓）但
+  testConstraint 检测用 info commands = 空 → 约束不翻。**验收
+  skipped 解锁阻塞项**。
 - [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
   passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
   （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info

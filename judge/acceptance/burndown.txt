@@ -3,7 +3,7 @@ abstractlist: abstractlist.test:	Total	123	Passed	0	Skipped	123	Failed	0
 appendComp: appendComp.test:	Total	48	Passed	39	Skipped	5	Failed	4
 append: append.test:	Total	52	Passed	44	Skipped	3	Failed	5
 apply: apply.test:	Total	44	Passed	37	Skipped	4	Failed	3
-assemble: assemble.test:	Total	281	Passed	2	Skipped	4	Failed	275
+assemble: assemble.test:	Total	281	Passed	31	Skipped	4	Failed	246
 assocd: assocd.test:	Total	11	Passed	0	Skipped	11	Failed	0
 async: async.test:	Total	12	Passed	0	Skipped	12	Failed	0
 autoMkindex: ERR
@@ -92,12 +92,12 @@ macOSXFCmd: macOSXFCmd.test:	Total	14	Passed	0	Skipped	14	Failed	0
 macOSXLoad: macOSXLoad.test:	Total	0	Passed	0	Skipped	0	Failed	0
 main: main.test:	Total	67	Passed	1	Skipped	36	Failed	30
 mathfunc: mathfunc.test:	Total	98	Passed	98	Skipped	0	Failed	0
-mathop: mathop.test:	Total	385	Passed	92	Skipped	0	Failed	293
+mathop: mathop.test:	Total	385	Passed	378	Skipped	0	Failed	7
 misc: misc.test:	Total	301	Passed	1	Skipped	299	Failed	1
 msgcat: ERR
 mutex: mutex.test:	Total	12	Passed	0	Skipped	12	Failed	0
 namespace-old: ERR
-namespace: namespace.test:	Total	314	Passed	257	Skipped	3	Failed	54
+namespace: namespace.test:	Total	314	Passed	262	Skipped	3	Failed	49
 notify: notify.test:	Total	23	Passed	0	Skipped	23	Failed	0
 nre: ERR
 obj: obj.test:	Total	84	Passed	8	Skipped	76	Failed	0

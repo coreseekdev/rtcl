@@ -1,132 +1,41 @@
 use crate::interp::Interp;
 use crate::Value;
 
-// ── + ────────────────────────────────────────────────────────
+// ── bare 算术命令（tcl 9.1 无顶层 + - * /——jimtcl 兼容别名已删，
+//    bare 命中先于 namespace path 走查曾遮蔽 ::tcl::mathop::+ 的
+//    bignum 路由）────────────────────────────────────────────────
 #[test]
-fn test_add_no_args() {
+fn test_bare_mathops_absent() {
     let mut interp = Interp::new();
-    assert_eq!(interp.eval("+").unwrap().as_str(), "0");
+    for op in ["+", "-", "*", "/"] {
+        let err = interp.eval(&format!("{} 1 2", op)).unwrap_err();
+        assert!(
+            err.to_string().contains(&format!("invalid command name \"{}\"", op)),
+            "{}: {}", op, err
+        );
+    }
 }
 
 #[test]
-fn test_add_integers() {
+fn test_ns_path_mathop_bignum() {
     let mut interp = Interp::new();
-    assert_eq!(interp.eval("+ 1 2 3").unwrap().as_str(), "6");
+    // namespace path → ::tcl::mathop::+ 解析，bignum 精度保持
+    // （bare + 时代此面走 as_float 回退 → 1e+21 精度丢失）。
+    interp.eval("namespace path ::tcl::mathop").unwrap();
+    assert_eq!(
+        interp.eval("+ 1000000000000000000000 2 3").unwrap().as_str(),
+        "1000000000000000000005"
+    );
+    assert_eq!(interp.eval("namespace path").unwrap().as_str(), "::tcl::mathop");
+    interp.eval("namespace path {}").unwrap();
+    assert_eq!(interp.eval("namespace path").unwrap().as_str(), "");
 }
 
 #[test]
-fn test_add_floats() {
+fn test_ns_path_validation() {
     let mut interp = Interp::new();
-    let r = interp.eval("+ 1 2.5 3").unwrap();
-    assert_eq!(r.as_float(), Some(6.5));
-}
-
-#[test]
-fn test_add_single() {
-    let mut interp = Interp::new();
-    assert_eq!(interp.eval("+ 42").unwrap().as_str(), "42");
-}
-
-#[test]
-fn test_add_non_number() {
-    let mut interp = Interp::new();
-    assert!(interp.eval("+ 1 abc").is_err());
-}
-
-// ── - ────────────────────────────────────────────────────────
-#[test]
-fn test_sub_negate() {
-    let mut interp = Interp::new();
-    assert_eq!(interp.eval("- 5").unwrap().as_str(), "-5");
-}
-
-#[test]
-fn test_sub_negate_float() {
-    let mut interp = Interp::new();
-    let r = interp.eval("- 3.75").unwrap();
-    assert_eq!(r.as_float(), Some(-3.75));
-}
-
-#[test]
-fn test_sub_multi() {
-    let mut interp = Interp::new();
-    assert_eq!(interp.eval("- 10 3").unwrap().as_str(), "7");
-}
-
-#[test]
-fn test_sub_multi_chain() {
-    let mut interp = Interp::new();
-    assert_eq!(interp.eval("- 100 20 30").unwrap().as_str(), "50");
-}
-
-#[test]
-fn test_sub_no_args_error() {
-    let mut interp = Interp::new();
-    assert!(interp.eval("-").is_err());
-}
-
-// ── * ────────────────────────────────────────────────────────
-#[test]
-fn test_mul_no_args() {
-    let mut interp = Interp::new();
-    assert_eq!(interp.eval("*").unwrap().as_str(), "1");
-}
-
-#[test]
-fn test_mul_integers() {
-    let mut interp = Interp::new();
-    assert_eq!(interp.eval("* 2 3 4").unwrap().as_str(), "24");
-}
-
-#[test]
-fn test_mul_float_promotion() {
-    let mut interp = Interp::new();
-    let r = interp.eval("* 2 1.5").unwrap();
-    assert_eq!(r.as_float(), Some(3.0));
-}
-
-// ── / ────────────────────────────────────────────────────────
-#[test]
-fn test_div_reciprocal() {
-    let mut interp = Interp::new();
-    let r = interp.eval("/ 4.0").unwrap();
-    assert_eq!(r.as_float(), Some(0.25));
-}
-
-#[test]
-fn test_div_integer() {
-    let mut interp = Interp::new();
-    assert_eq!(interp.eval("/ 12 3").unwrap().as_str(), "4");
-}
-
-#[test]
-fn test_div_chain() {
-    let mut interp = Interp::new();
-    assert_eq!(interp.eval("/ 120 2 3").unwrap().as_str(), "20");
-}
-
-#[test]
-fn test_div_by_zero() {
-    let mut interp = Interp::new();
-    assert!(interp.eval("/ 10 0").is_err());
-}
-
-#[test]
-fn test_div_by_zero_float() {
-    let mut interp = Interp::new();
-    assert!(interp.eval("/ 10.0 0.0").is_err());
-}
-
-#[test]
-fn test_div_reciprocal_zero() {
-    let mut interp = Interp::new();
-    assert!(interp.eval("/ 0.0").is_err());
-}
-
-#[test]
-fn test_div_no_args_error() {
-    let mut interp = Interp::new();
-    assert!(interp.eval("/").is_err());
+    let err = interp.eval("namespace path ::nosuchns").unwrap_err();
+    assert_eq!(err.to_string(), "namespace \"::nosuchns\" not found");
 }
 
 // ── env ──────────────────────────────────────────────────────

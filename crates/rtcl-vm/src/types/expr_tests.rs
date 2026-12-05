@@ -357,3 +357,21 @@ fn test_nan_compares_unequal() {
     interp.set_var("x", Value::from_str("NaN")).unwrap();
     assert_eq!(eval_expr(&mut interp, "$x == $x").unwrap().as_str(), "0");
 }
+
+/// int×float 精确比较的分数带双向往返（mathop-25.31 钉形）：负小数
+/// 余部曾错报 Equal（t=trunc(f)=-0.0、frac<0 走 else）——`"-1.19e-41"
+/// == 0` 真、`< 0` 假。
+#[test]
+fn test_int_float_cmp_negative_fraction() {
+    let a = Value::from_str("-1.1939373899045318e-41");
+    let b = Value::from_int(0);
+    assert!(crate::types::expr_ops::cmp_bool(&a, &b, 0), "tiny negative float < 0");
+    assert!(!crate::types::expr_ops::cmp_bool(&a, &b, 4), "tiny negative float != 0");
+    // 正分数仍 Less（5 < 5.5）；零分数 Equal（3 == 3.0）
+    let a2 = Value::from_str("5");
+    let b2 = Value::from_str("5.5");
+    assert!(crate::types::expr_ops::cmp_bool(&a2, &b2, 0));
+    let a3 = Value::from_str("3");
+    let b3 = Value::from_str("3.0");
+    assert!(crate::types::expr_ops::cmp_bool(&a3, &b3, 4));
+}

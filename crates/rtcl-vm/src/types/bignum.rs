@@ -852,8 +852,15 @@ pub fn cmp_rep_float(a: &IntRep, f: f64) -> Option<core::cmp::Ordering> {
     let b = big_from_f64(t)?;
     match a.to_big().cmp(&b) {
         Ordering::Equal => {
-            if f > t {
+            // 分数带双向往返：frac = f - t（trunc 后的余部，带 f 的符
+            // 号——f=-1.19e-41 时 t=-0.0、frac<0 → int > f = Greater；
+            // 旧形只辨 Less/Equal，负小数错报 Equal：`" -1.19e-41" == 0`
+            // 真、`< 0` 假（mathop-25.31 钉形））。
+            let frac = f - t;
+            if frac > 0.0 {
                 Some(Ordering::Less)
+            } else if frac < 0.0 {
+                Some(Ordering::Greater)
             } else {
                 Some(Ordering::Equal)
             }

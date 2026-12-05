@@ -627,6 +627,10 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else {
             interp.ns_dying.insert(qualified.clone());
         }
+        // Path entries pointing at/from the deleted tree die with it.
+        interp
+            .ns_command_path
+            .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         // ...and any names its ancestors declared pointing into it
         if let Some(parent) = interp.namespaces.get_mut("::") {
             let child_prefix = var_key(&prefix);
@@ -1530,15 +1534,39 @@ fn ns_inscope(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     ns_eval(interp, &sub)
 }
 
-/// `namespace path ?pathList?` — stub.
-fn ns_path(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+/// `namespace path ?pathList?` — per-namespace command-resolution path.
+/// Getter returns the stored list; setter validates each entry via
+/// require_ns (tclsh: `namespace "::nosuchns" not found`) and stores
+/// qualified entries in order.  Resolution walks it in
+/// lookup_command_key after the parent chain misses.
+fn ns_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 3 {
         return Err(Error::wrong_args_with_usage(
             "namespace path", 2, args.len(),
             "?pathList?",
         ));
     }
-    // TODO: command resolution path
+    let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+    if args.len() == 2 {
+        let path = interp
+            .ns_command_path
+            .get(&cur)
+            .map(|v| v.join(" "))
+            .unwrap_or_default();
+        return Ok(Value::from_str(&path));
+    }
+    // Setter: parse as a list, qualify + validate each entry, store.
+    let entries = crate::value::parse_list_full(args[2].as_str())
+        .map_err(|e| {
+            crate::interp::commands::list::set_error_code(interp, e.code);
+            crate::interp::commands::list::tcl_err(e.message)
+        })?;
+    let mut path = Vec::with_capacity(entries.len());
+    for e in &entries {
+        path.push(require_ns(interp, e.as_str())?);
+    }
+    interp.ns_command_path.insert(cur, path);
+    interp.note_cmd_mutation();
     Ok(Value::empty())
 }
 
@@ -2923,6 +2951,21 @@ pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> 
                 }
             }
             None => break,
+        }
+    }
+    // namespace path 走查（tcl 命令解析序：当前 ns → path → 全局）——
+    // mathop.test 钉形：`namespace path ::tcl::mathop` 后 `+` 由
+    // ::tcl::mathop::+ 解析（bignum 精度路由），bare 命中绝不遮蔽。
+    let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+    if let Some(path) = interp.ns_command_path.get(&cur) {
+        for ns in path {
+            let q = format!("{}::{}", ns, name);
+            if interp.procs.contains_key(&q)
+                || interp.import_aliases.contains_key(&q)
+                || interp.commands.contains_key(&q)
+            {
+                return Some(q);
+            }
         }
     }
     // Builtins are keyed unqualified: `::set` resolves to `set`

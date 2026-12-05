@@ -1376,6 +1376,23 @@ impl Interp {
                 None
             })
             .or_else(|| {
+                // namespace path 走查（procs，与 builtin 臂同源）：path ns
+                // 中的 proc 经 path 可调（tcl 命令解析序 当前 ns → path）。
+                if self.ns_command_path.is_empty() {
+                    return None;
+                }
+                let cur = self.syms.borrow().get(self.current_namespace).to_string();
+                if let Some(path) = self.ns_command_path.get(&cur) {
+                    for ns in path {
+                        let q = format!("{}::{}", ns, cmd_name);
+                        if let Some(p) = self.procs.get(&q) {
+                            return Some((p.clone(), Cow::Owned(q)));
+                        }
+                    }
+                }
+                None
+            })
+            .or_else(|| {
                 // Global fallback: after the current namespace misses, an
                 // unqualified name reaches the global namespace's `::name`
                 // proc (tclsh 52.2: `foo` inside ::bar::jim finds ::foo).
@@ -1445,6 +1462,44 @@ impl Interp {
             } else {
                 None
             }
+        }).or_else(|| {
+            // namespace path 走查（tcl 命令解析序：当前 ns → path → 全局
+            // 内建）——mathop.test 钉形：`namespace path ::tcl::mathop`
+            // 后 `+` 由 ::tcl::mathop::+ 解析（bignum 精度路由）。空表
+            // 一次布尔判定即出（未用 path 的脚本零额外成本；arm 只在
+            // builtin 直查 miss 时求值——or_else 惰性）。
+            if self.ns_command_path.is_empty() {
+                return None;
+            }
+            let cur = self.syms.borrow().get(self.current_namespace).to_string();
+            if let Some(path) = self.ns_command_path.get(&cur) {
+                for ns in path {
+                    let q = format!("{}::{}", ns, cmd_name);
+                    if let Some(f) = self.commands.get(&q) {
+                        return Some(*f);
+                    }
+                }
+            }
+            None
+        }).or_else(|| {
+            // 指向内建的导入别名（tcl：namespace import 可导入 C 命令）——
+            // mathop.test TestOp 变体 3 钉形：::testmathop2 导入
+            // ::tcl::mathop::* 后 `::testmathop2::+` 须由
+            // ::tcl::mathop::+ 解析。qualified 与 bare 两键都查
+            // （bare 键 = 导入 ns 内裸调用）。空表一次布尔判定即出。
+            if self.import_aliases.is_empty() {
+                return None;
+            }
+            let key = if cmd_name.starts_with("::") {
+                Cow::Borrowed(cmd_name)
+            } else {
+                Cow::Owned(crate::interp::commands::namespace::qualify(
+                    self.syms.borrow().get(self.current_namespace), cmd_name,
+                ))
+            };
+            self.import_aliases.get(key.as_ref())
+                .and_then(|origin| self.commands.get(origin))
+                .copied()
         }).or_else(|| {
             if !cmd_name.starts_with("::") && cmd_name.contains("::") {
                 crate::interp::util::with_joined_str("::", cmd_name, |k| {

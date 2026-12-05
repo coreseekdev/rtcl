@@ -420,12 +420,25 @@
   encsys_system 探针由此 fail（pre-existing 分歧，encoding -profile
   重构暴露）。修：单参非选项时走 bad option 错形（rest.len()==1 &&
   !starts_with("-") → bad option）。
-- [ ] **mathop bignum 精度丢失**（mathop-1.9 等 293 失败根因）：
-  `+ 1000000000000000000000 2 3` → 1e+21（oracle = 1000000000000000000005）。
-  mathop_add 已改路由 numeric_binop（BigInt 感知）但未生效——`+` 分发
-  不走 cmd_mathop_plus 而走编译内联路径（f64/i64 快路径无 BigInt 回退）。
-  修法：编译器/VM 的 + fold 加 BigInt 溢出回退（numeric_binop 同源）或
-  mathop 强制走 cmd_mathop_plus 慢路径。
+- [x] **mathop bignum 精度丢失**（2026-12-05 战役八批，mathop 279→378/385，
+  全局 failed 1706→1578）：根因链五因齐修——
+  ① bare `+ - * /` jimtcl 扩展遮蔽 namespace path 解析（删除；oracle
+  无顶层算术命令）；② `namespace path` 曾是 stub（真实现：per-ns 存储
+  + require_ns 校验 + setter 失效 + eval 双链 path 臂）；③
+  ::tcl::mathop/mathfunc 导出面缺（oracle `*`/71 函数名 → namespace
+  import 内建面通）；④ cc 编码换位（mathop dispatch 与 cmp_bool 超指令
+  序不一致，<=/> 互换）；⑤ cmp_rep_float 分数带单向往返（负小数错报
+  Equal——mathop-25.31 钉形 `"-1.19e-41" == 0` 真）。附：`~` 路由
+  op_bitnot（bignum 精确）、位折叠 C16 首操作数起步、mathop-26.x bignum
+  形全过。
+- [ ] **mathop 余 7：编译形 ≥4 参 REVERSE 折叠判别**（mathop-6.5/6.6 +
+  7.5/7.6 + 8.5/8.6 族）：oracle 编译形 literal-head 调用
+  （CompileAssociativeBinaryOpCmd）对 ≥4 词 REVERSE 参数序再左折叠
+  （`& 1.0 2 3` → [3,2,1.0] 首参报 RIGHT）；runtime 形
+  （TclVariadicOpCmd，`$op` 变量头/{*} 展开）正常序（首参报 LEFT，
+  mathop-6.23/24 钉形）。两形并存且 oracle 自身即不同序。rtcl 单一
+  runtime 分发不可判别——需 Tier1 literal-head mathop 特化（编译期
+  识别 literal mathop 头 + ≥3 参发 REVERSE 形）。
 - [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
   passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
   （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info

@@ -180,15 +180,9 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     CmdEntry { name: "pack",       func: introspect::cmd_pack,       cat: Standard,  cmd_id: None, usage: "value -intle|-intbe|-floatle|-floatbe|-str width", help: "Pack a value into binary" },
     #[cfg(feature = "ext")]
     CmdEntry { name: "unpack",     func: introspect::cmd_unpack,     cat: Standard,  cmd_id: None, usage: "binValue -intle|-intbe|-floatle|-floatbe|-str offset width", help: "Unpack binary data" },
-    // ── Arithmetic operator commands (jimtcl core) ─────────────────────────
-    #[cfg(feature = "ext")]
-    CmdEntry { name: "+",         func: misc::cmd_add,              cat: Standard,  cmd_id: None, usage: "number ?number ...?",         help: "Add numbers" },
-    #[cfg(feature = "ext")]
-    CmdEntry { name: "-",         func: misc::cmd_sub,              cat: Standard,  cmd_id: None, usage: "number ?number ...?",         help: "Subtract numbers" },
-    #[cfg(feature = "ext")]
-    CmdEntry { name: "*",         func: misc::cmd_mul,              cat: Standard,  cmd_id: None, usage: "number ?number ...?",         help: "Multiply numbers" },
-    #[cfg(feature = "ext")]
-    CmdEntry { name: "/",         func: misc::cmd_div,              cat: Standard,  cmd_id: None, usage: "number ?number ...?",         help: "Divide numbers" },
+    // jimtcl bare `+ - * /` 别名已删除（tcl 9.1 无顶层算术命令——oracle
+    // `+ 1 2` = invalid command name；且 bare 命中先于 namespace path
+    // 走查，遮蔽 ::tcl::mathop::+ 的 bignum 路由 = mathop-1.9 族 293 失败根因）。
     // ── Additional jimtcl core commands ────────────────────────────────────
     #[cfg(feature = "ext")]
     CmdEntry { name: "loop",      func: loops::cmd_loop,            cat: Language,  cmd_id: None, usage: "var first limit ?incr? body", help: "Numeric loop (jimtcl extension)" },
@@ -530,6 +524,19 @@ macro_rules! ns_split_parts {
 }
 
 /// 无 feature 门槛的族（对应顶层命令在 CMD_TABLE 主表注册）。
+/// ::tcl::mathfunc 的导出面（oracle `namespace export` 逐名钉形，
+/// 2026-12-05；序 = oracle 枚举序）。
+static MATHFUNC_EXPORTS: &[&str] = &[
+    "abs", "acos", "acosh", "asin", "asinh", "atan", "atanh", "atan2",
+    "bool", "cbrt", "ceil", "copysign", "cos", "cosh", "dim", "double",
+    "entier", "erf", "erfc", "exp", "exp2", "expm1", "floor", "fma",
+    "fmod", "gamma", "hypot", "int", "isfinite", "isinf", "isnan",
+    "isnormal", "isqrt", "issubnormal", "isunordered", "ldexp", "lgamma",
+    "log", "log10", "log1p", "log2", "logb", "max", "min", "nextafter",
+    "pow", "rand", "remainder", "round", "signbit", "sin", "sinh", "sqrt",
+    "srand", "tan", "tanh", "trunc", "wide",
+];
+
 static CMD_TABLE_NS_SPLIT_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
     "array", "subcommand ?arg ...?", ["anymore", "default", "donesearch",
         "exists", "for", "get", "names", "nextelement", "set", "size",
@@ -800,6 +807,16 @@ impl Interp {
 
         for ns in ["::tcl::dict", "::tcl::mathop", "::tcl::mathfunc"] {
             self.ensure_ns_path(ns);
+        }
+        // 导出面（oracle 钉形：::tcl::mathop 导 `*`；::tcl::mathfunc 导
+        // 71 个显式函数名——mathop.test 的 namespace import
+        // ::tcl::mathop::* / TestOp 变体 3 依赖此面；空导出面使导入
+        // 全被过滤 = invalid command name "::testmathop2::+"）。
+        if let Some(info) = self.namespaces.get_mut("::tcl::mathop") {
+            info.export_patterns = vec!["*".to_string()];
+        }
+        if let Some(info) = self.namespaces.get_mut("::tcl::mathfunc") {
+            info.export_patterns = MATHFUNC_EXPORTS.iter().map(|s| s.to_string()).collect();
         }
         for ns in ["::tcl::prefix", "::tcl::string", "::tcl::info", "::tcl::zlib"] {
             self.ensure_ns_path(ns);

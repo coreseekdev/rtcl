@@ -67,10 +67,13 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             expr_ops::int_shift(&rest[0], &rest[1], op == "<<")
         }
         "<" | "<=" | ">" | ">=" | "==" => chain(rest, |a, b| {
+            // cc 编码 = cmp_bool 的超指令序（0=<, 1=>, 2=<=, 3=>=, 4==）——
+            // 旧表 <=/1、>/2 与该序换位（mathop-23.2 钉形：`<= a b` 按
+            // > 求值、`> a b` 按 <= 求值）。
             let cc = match op {
                 "<" => 0,
-                "<=" => 1,
-                ">" => 2,
+                ">" => 1,
+                "<=" => 2,
                 ">=" => 3,
                 _ => 4,
             };
@@ -109,7 +112,10 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if rest.len() != 1 {
                 return Err(arity_invoked(&args[0], "integer"));
             }
-            bitwise_not(&rest[0])
+            // expr 同源（op_bitnot = bignum 精确 + 9.1 文案 `cannot use
+            // non-numeric string "x" as operand of "~"`）——本地
+            // i64-only 重复实现已删（mathop-21.1 钉形：~ 2^87 精确）。
+            expr_ops::op_bitnot(&rest[0])
         }
         "!" => {
             if rest.len() != 1 {
@@ -155,18 +161,29 @@ fn fold(interp: &mut Interp, op: &str, rest: &[Value]) -> Result<Value> {
     if rest.is_empty() {
         return Ok(acc);
     }
+    let ch = op.chars().next().unwrap();
+    if op == "&" || op == "|" || op == "^" {
+        // 位折叠首操作数起步（C16 同 +/* 规则，mathop-6.x 钉形）——单位
+        // 元仅零参返回值；首个非法操作数按 9.1 报 LEFT（旧形 -1 & x 报
+        // right）。单操作数经单位元步仍过校验（x&-1 = x 语义不变）。
+        acc = rest[0].clone();
+        if rest.len() == 1 {
+            let identity = match op {
+                "&" => Value::from_int(-1),
+                _ => Value::from_int(0),
+            };
+            return expr_ops::int_bitop(&acc, &identity, ch);
+        }
+        for v in &rest[1..] {
+            acc = expr_ops::int_bitop(&acc, v, ch)?;
+        }
+        return Ok(acc);
+    }
     if op == "**" {
         // ** folds RIGHT-associative (tclsh: `** 2 3 2` = 2**(3**2) = 512).
         let mut acc = rest[rest.len() - 1].clone();
         for v in rest[..rest.len() - 1].iter().rev() {
             acc = expr_ops::op_pow(v.clone(), acc)?;
-        }
-        return Ok(acc);
-    }
-    let ch = op.chars().next().unwrap();
-    if op == "&" || op == "|" || op == "^" {
-        for v in rest {
-            acc = expr_ops::int_bitop(&acc, v, ch)?;
         }
         return Ok(acc);
     }
@@ -210,16 +227,4 @@ fn numeric_binop_str(a: &Value, b: &Value, ch: char, op: &str) -> Result<Value> 
     expr_ops::numeric_binop(a, b, ch)
 }
 
-fn bitwise_not(v: &Value) -> Result<Value> {
-    // expr's ~ on a non-integer (incl. float): "can't use ... operand of "~"".
-    if let Some(i) = v.as_int() {
-        return Ok(Value::from_int(!i));
-    }
-    Err(Error::runtime(
-        format!(
-            "can't use {} string as operand of \"~\"",
-            if v.as_str().is_empty() { "empty" } else { "non-numeric" }
-        ),
-        ErrorCode::InvalidOp,
-    ))
-}
+

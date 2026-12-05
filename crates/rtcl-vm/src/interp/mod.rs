@@ -958,6 +958,12 @@ pub struct Interp {
     /// Per-namespace `namespace unknown` handler scripts (raw, as given).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) ns_unknown: HashMap<String, String>,
+    /// Per-namespace `namespace path` command-resolution lists (qualified
+    /// entries, order = search order).  Resolution walks it after the
+    /// parent chain misses (lookup_command_key) — cold path only; a ns
+    /// without a path entry costs one hash miss.
+// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) ns_command_path: HashMap<String, Vec<String>>,
     /// Live `namespace ensemble`s keyed by registered command name
     /// (`VarMap` = FxHash + `Rc<EnsembleDef>` O(1) clone).
     pub(crate) ensembles: VarMap<Rc<EnsembleDef>>,
@@ -1556,6 +1562,7 @@ impl Interp {
             var_nuke_pending: FxHashedSet::default(),
             import_aliases: HashMap::default(),
             ns_unknown: HashMap::default(),
+            ns_command_path: HashMap::default(),
             command_order: Vec::new(),
             ns_order: vec!["::".to_string()],
             hidden_commands: VarSet::default(),

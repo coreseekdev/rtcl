@@ -43,7 +43,7 @@ static CMD_TABLE: &[CmdEntry] = &[
     CmdEntry { name: "break",     func: control::cmd_break,     cat: Language, cmd_id: None,                             usage: "?level?",                          help: "Break out of a loop" },
     // case — 8.6 遗面（9.1 已除名）：Core Profile（ext 关）不携带。
     #[cfg(feature = "ext_rtcl")]
-    CmdEntry { name: "case",      func: control::cmd_case,      cat: Language, cmd_id: None,                             usage: "string ?in? ?pattern body ...?",     help: "Obsolete glob case dispatch (tclsh 8.6 keeps it)" },
+    CmdEntry { name: "::rtcl::case",      func: control::cmd_case,      cat: Language, cmd_id: None,                             usage: "string ?in? ?pattern body ...?",     help: "Obsolete glob case dispatch (tclsh 8.6 keeps it)" },
     CmdEntry { name: "coroutine", func: coro::cmd_coroutine,    cat: Standard, cmd_id: None,                             usage: "name cmd ?arg ...?",                 help: "Create a coroutine and run its first invocation" },
 CmdEntry { name: "coroinject", func: coro::cmd_coroinject,    cat: Standard, cmd_id: None,                             usage: "coroName cmd ?arg1 arg2 ...?",                 help: "Queue a command to run in a suspended coroutine on resume" },
 CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_id: None,                             usage: "coroName cmd ?arg1 arg2 ...?",                 help: "Run a command in a suspended coroutine without resuming" },
@@ -132,7 +132,7 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     CmdEntry { name: "format",    func: io::cmd_format,          cat: Standard, cmd_id: Some(CmdId::Format    as u16),   usage: "formatString ?arg ...?",           help: "Format a string (printf-style)" },
     CmdEntry { name: "scan",      func: misc::cmd_scan,          cat: Standard, cmd_id: Some(CmdId::Scan      as u16),   usage: "string format ?varName ...?",      help: "Parse a string (scanf-style)" },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "range",     func: loops::cmd_range,        cat: Standard, cmd_id: Some(CmdId::Range     as u16),   usage: "?start? end ?step?",               help: "Generate an integer range list" },
+    CmdEntry { name: "::rtcl::range",     func: loops::cmd_range,        cat: Standard, cmd_id: Some(CmdId::Range     as u16),   usage: "?start? end ?step?",               help: "Generate an integer range list" },
     CmdEntry { name: "tcl_endOfWord",             func: words::cmd_end_of_word,             cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the end of a word" },
     CmdEntry { name: "tcl_startOfNextWord",       func: words::cmd_start_of_next_word,      cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the start of the next word" },
     CmdEntry { name: "tcl_startOfPreviousWord",   func: words::cmd_start_of_previous_word,  cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the start of the previous word" },
@@ -149,7 +149,7 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     // ── Extension commands (always available) ──────────────────────────────
     CmdEntry { name: "puts",        func: io::cmd_puts,           cat: Extension, cmd_id: Some(CmdId::Puts        as u16), usage: "?-nonewline? ?channel? string", help: "Output a string" },
     #[cfg(feature = "ext_rtcl")]
-    CmdEntry { name: "disassemble", func: misc::cmd_disassemble,  cat: Extension, cmd_id: Some(CmdId::Disassemble as u16), usage: "procName",                       help: "Show bytecode for a procedure" },
+    CmdEntry { name: "::rtcl::disassemble", func: misc::cmd_disassemble,  cat: Extension, cmd_id: Some(CmdId::Disassemble as u16), usage: "procName",                       help: "Show bytecode for a procedure" },
     // ── Introspection commands ─────────────────────────────────────────────
     // ── 36 项扩展的 Core Profile 裁定（D6，specs/ARCH-DESIGN-20261126.md）
     // ── core-in（恒注册）：alias/ref/getref/setref/collect/finalize +
@@ -160,43 +160,43 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     //    popen/stackdump/errorInfo/{file copy}/{file delete force}
     //    （stdlib_ext.tcl 载）+ json（既有 feature 门）。
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "exists",     func: introspect::cmd_exists,     cat: Language,  cmd_id: None, usage: "varName",                     help: "Check if a variable exists" },
-    CmdEntry { name: "alias",      func: introspect::cmd_alias,      cat: Language,  cmd_id: None, usage: "name target ?arg ...?",       help: "Create a command alias" },
+    CmdEntry { name: "::rtcl::exists",     func: introspect::cmd_exists,     cat: Language,  cmd_id: None, usage: "varName",                     help: "Check if a variable exists" },
+    CmdEntry { name: "::rtcl::alias",      func: introspect::cmd_alias,      cat: Language,  cmd_id: None, usage: "name target ?arg ...?",       help: "Create a command alias" },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "local",      func: introspect::cmd_local,      cat: Language,  cmd_id: None, usage: "command ?arg ...?",           help: "Mark command as scope-local" },
+    CmdEntry { name: "::rtcl::local",      func: introspect::cmd_local,      cat: Language,  cmd_id: None, usage: "command ?arg ...?",           help: "Mark command as scope-local" },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "upcall",     func: introspect::cmd_upcall,     cat: Language,  cmd_id: None, usage: "command ?arg ...?",           help: "Call the original (overridden) command" },
+    CmdEntry { name: "::rtcl::upcall",     func: introspect::cmd_upcall,     cat: Language,  cmd_id: None, usage: "command ?arg ...?",           help: "Call the original (overridden) command" },
     CmdEntry { name: "unknown",    func: introspect::cmd_unknown,    cat: Language,  cmd_id: None, usage: "cmdName ?arg ...?",           help: "Handler for unknown commands" },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "defer",      func: introspect::cmd_defer,      cat: Language,  cmd_id: None, usage: "script",                     help: "Run script when scope exits" },
-    CmdEntry { name: "ref",        func: introspect::cmd_ref,        cat: Language,  cmd_id: None, usage: "value ?tag?",                help: "Create a reference" },
-    CmdEntry { name: "getref",     func: introspect::cmd_getref,     cat: Language,  cmd_id: None, usage: "reference",                  help: "Get value of a reference" },
-    CmdEntry { name: "setref",     func: introspect::cmd_setref,     cat: Language,  cmd_id: None, usage: "reference value",            help: "Set value of a reference" },
-    CmdEntry { name: "collect",    func: introspect::cmd_collect,    cat: Language,  cmd_id: None, usage: "",                           help: "Collect unreferenced references" },
-    CmdEntry { name: "finalize",   func: introspect::cmd_finalize,   cat: Language,  cmd_id: None, usage: "reference ?script?",         help: "Set or get reference finalizer" },
+    CmdEntry { name: "::rtcl::defer",      func: introspect::cmd_defer,      cat: Language,  cmd_id: None, usage: "script",                     help: "Run script when scope exits" },
+    CmdEntry { name: "::rtcl::ref",        func: introspect::cmd_ref,        cat: Language,  cmd_id: None, usage: "value ?tag?",                help: "Create a reference" },
+    CmdEntry { name: "::rtcl::getref",     func: introspect::cmd_getref,     cat: Language,  cmd_id: None, usage: "reference",                  help: "Get value of a reference" },
+    CmdEntry { name: "::rtcl::setref",     func: introspect::cmd_setref,     cat: Language,  cmd_id: None, usage: "reference value",            help: "Set value of a reference" },
+    CmdEntry { name: "::rtcl::collect",    func: introspect::cmd_collect,    cat: Language,  cmd_id: None, usage: "",                           help: "Collect unreferenced references" },
+    CmdEntry { name: "::rtcl::finalize",   func: introspect::cmd_finalize,   cat: Language,  cmd_id: None, usage: "reference ?script?",         help: "Set or get reference finalizer" },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "stacktrace", func: introspect::cmd_stacktrace, cat: Language,  cmd_id: None, usage: "",                           help: "Return the current call stack" },
+    CmdEntry { name: "::rtcl::stacktrace", func: introspect::cmd_stacktrace, cat: Language,  cmd_id: None, usage: "",                           help: "Return the current call stack" },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "pack",       func: introspect::cmd_pack,       cat: Standard,  cmd_id: None, usage: "value -intle|-intbe|-floatle|-floatbe|-str width", help: "Pack a value into binary" },
+    CmdEntry { name: "::rtcl::pack",       func: introspect::cmd_pack,       cat: Standard,  cmd_id: None, usage: "value -intle|-intbe|-floatle|-floatbe|-str width", help: "Pack a value into binary" },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "unpack",     func: introspect::cmd_unpack,     cat: Standard,  cmd_id: None, usage: "binValue -intle|-intbe|-floatle|-floatbe|-str offset width", help: "Unpack binary data" },
+    CmdEntry { name: "::rtcl::unpack",     func: introspect::cmd_unpack,     cat: Standard,  cmd_id: None, usage: "binValue -intle|-intbe|-floatle|-floatbe|-str offset width", help: "Unpack binary data" },
     // jimtcl bare `+ - * /` 别名已删除（tcl 9.1 无顶层算术命令——oracle
     // `+ 1 2` = invalid command name；且 bare 命中先于 namespace path
     // 走查，遮蔽 ::tcl::mathop::+ 的 bignum 路由 = mathop-1.9 族 293 失败根因）。
     // ── Additional jimtcl core commands ────────────────────────────────────
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "loop",      func: loops::cmd_loop,            cat: Language,  cmd_id: None, usage: "var first limit ?incr? body", help: "Numeric loop (jimtcl extension)" },
+    CmdEntry { name: "::rtcl::loop",      func: loops::cmd_loop,            cat: Language,  cmd_id: None, usage: "var first limit ?incr? body", help: "Numeric loop (jimtcl extension)" },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "lsubst",    func: list::cmd_lsubst,           cat: Standard,  cmd_id: None, usage: "list ?-nocase? ?-all? ?--? pattern replacement", help: "Replace elements in a list" },
+    CmdEntry { name: "::rtcl::lsubst",    func: list::cmd_lsubst,           cat: Standard,  cmd_id: None, usage: "list ?-nocase? ?-all? ?--? pattern replacement", help: "Replace elements in a list" },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "rand",      func: misc::cmd_rand,             cat: Standard,  cmd_id: None, usage: "?min? ?max?",                help: "Generate a random integer" },
+    CmdEntry { name: "::rtcl::rand",      func: misc::cmd_rand,             cat: Standard,  cmd_id: None, usage: "?min? ?max?",                help: "Generate a random integer" },
 
     #[cfg(feature = "ext_rtcl")]
-    CmdEntry { name: "xtrace",    func: misc::cmd_xtrace,           cat: Extension, cmd_id: None, usage: "?callback?",                 help: "Set or clear execution trace" },
+    CmdEntry { name: "::rtcl::xtrace",    func: misc::cmd_xtrace,           cat: Extension, cmd_id: None, usage: "?callback?",                 help: "Set or clear execution trace" },
     #[cfg(feature = "ext_rtcl")]
-    CmdEntry { name: "taint",     func: introspect::cmd_taint,      cat: Extension, cmd_id: None, usage: "varName",                    help: "Mark a variable as tainted" },
+    CmdEntry { name: "::rtcl::taint",     func: introspect::cmd_taint,      cat: Extension, cmd_id: None, usage: "varName",                    help: "Mark a variable as tainted" },
     #[cfg(feature = "ext_rtcl")]
-    CmdEntry { name: "untaint",   func: introspect::cmd_untaint,    cat: Extension, cmd_id: None, usage: "varName",                    help: "Remove taint from a variable" },
+    CmdEntry { name: "::rtcl::untaint",   func: introspect::cmd_untaint,    cat: Extension, cmd_id: None, usage: "varName",                    help: "Remove taint from a variable" },
     // ── JSON extension ─────────────────────────────────────────────────────
     #[cfg(feature = "json")]
     CmdEntry { name: "json",        func: json::cmd_json,            cat: Extension, cmd_id: None, usage: "subcommand ?arg ...?",       help: "JSON encode/decode" },
@@ -368,7 +368,7 @@ static CMD_TABLE_FILE: &[CmdEntry] = &[
     CmdEntry { name: "encoding", func: io::cmd_encoding, cat: Extension, cmd_id: None,                      usage: "option ?arg ...?",              help: "Encoding conversion and queries" },
     CmdEntry { name: "cd",      func: os::cmd_cd,       cat: Extension, cmd_id: None,                       usage: "?dirName?",      help: "Change working directory" },
     CmdEntry { name: "pwd",     func: os::cmd_pwd,      cat: Extension, cmd_id: None,                       usage: "",               help: "Return current working directory" },
-    CmdEntry { name: "readdir", func: os::cmd_readdir,  cat: Extension, cmd_id: None,                       usage: "dirName",        help: "List directory contents" },
+    CmdEntry { name: "::rtcl::readdir", func: os::cmd_readdir,  cat: Extension, cmd_id: None,                       usage: "dirName",        help: "List directory contents" },
 ];
 
 /// Channel I/O commands gated behind `feature = "io"`.
@@ -392,10 +392,10 @@ static CMD_TABLE_IO: &[CmdEntry] = &[
 #[cfg(feature = "exec")]
 static CMD_TABLE_EXEC: &[CmdEntry] = &[
     CmdEntry { name: "exec",  func: exec_cmd::cmd_exec, cat: Extension, cmd_id: Some(CmdId::Exec as u16), usage: "?-option ...? arg ?arg ...?", help: "Execute a system command with I/O redirections" },
-    CmdEntry { name: "job",   func: exec_cmd::cmd_job,  cat: Extension, cmd_id: None,                     usage: "list|stop|resume|fg|bg|kill|wait ?job-id?", help: "Manage background jobs" },
+    CmdEntry { name: "::rtcl::job",   func: exec_cmd::cmd_job,  cat: Extension, cmd_id: None,                     usage: "list|stop|resume|fg|bg|kill|wait ?job-id?", help: "Manage background jobs" },
     // tcl::process（9.1 子进程管理 ensemble；子进程面属 exec 特性域）
-    CmdEntry { name: "tcl::process", func: exec_cmd::cmd_tcl_process, cat: Standard, cmd_id: None, usage: "subcommand ?arg ...?", help: "Manage child processes (autopurge/list/purge/status)" },
-    CmdEntry { name: "wait",  func: os::cmd_wait,       cat: Extension, cmd_id: None,                     usage: "?-nohang? ?pid?",  help: "Wait for a process" },
+    CmdEntry { name: "::tcl::process", func: exec_cmd::cmd_tcl_process, cat: Standard, cmd_id: None, usage: "subcommand ?arg ...?", help: "Manage child processes (autopurge/list/purge/status)" },
+    CmdEntry { name: "::rtcl::wait",  func: os::cmd_wait,       cat: Extension, cmd_id: None,                     usage: "?-nohang? ?pid?",  help: "Wait for a process" },
 ];
 
 /// Regular expression commands gated behind `feature = "regexp"` or `feature = "regexp-lite"`.
@@ -408,14 +408,14 @@ static CMD_TABLE_REGEXP: &[CmdEntry] = &[
 /// Signal/process control commands gated behind `feature = "signal"`.
 #[cfg(feature = "signal")]
 static CMD_TABLE_SIGNAL: &[CmdEntry] = &[
-    CmdEntry { name: "sleep", func: os::cmd_sleep, cat: Extension, cmd_id: None, usage: "seconds",        help: "Sleep for N seconds" },
-    CmdEntry { name: "kill",  func: os::cmd_kill,  cat: Extension, cmd_id: None, usage: "?signal? pid",   help: "Send a signal to a process" },
+    CmdEntry { name: "::rtcl::sleep", func: os::cmd_sleep, cat: Extension, cmd_id: None, usage: "seconds",        help: "Sleep for N seconds" },
+    CmdEntry { name: "::rtcl::kill",  func: os::cmd_kill,  cat: Extension, cmd_id: None, usage: "?signal? pid",   help: "Send a signal to a process" },
 ];
 
 /// Environment variable command gated behind `feature = "env"`.
 #[cfg(feature = "env")]
 static CMD_TABLE_ENV: &[CmdEntry] = &[
-    CmdEntry { name: "env", func: misc::cmd_env, cat: Standard, cmd_id: None, usage: "varName ?value?", help: "Read or write environment variables" },
+    CmdEntry { name: "::rtcl::env", func: misc::cmd_env, cat: Standard, cmd_id: None, usage: "varName ?value?", help: "Read or write environment variables" },
 ];
 
 /// Event loop commands gated behind `feature = "std"`.
@@ -701,6 +701,17 @@ impl Interp {
 
     /// Register all built-in commands from the master table.
     pub(super) fn register_builtins(&mut self) {
+        // ::rtcl 命名空间（ARCH-TODO A1，2026-12-06 用户裁定 = 必须
+        // import）：rtcl 专属命令面（原 :: 顶层白名单隐藏面）的家。
+        // 命名空间在席（info commands 的 pattern 解析按 ns 走查）+
+        // 全量导出（namespace import ::rtcl::* 的前提——注册的内建
+        // 不自动导出）。
+        self.ensure_ns_path("::rtcl");
+        if let Some(info) = self.namespaces.get_mut("::rtcl") {
+            if info.export_patterns.is_empty() {
+                info.export_patterns.push("*".to_string());
+            }
+        }
         for entry in CMD_TABLE {
             // tcl-stdlib：官方脚本实现的命令让位（见 SCRIPT_IMPL_CMDS 注）。
             if Self::SCRIPT_IMPL_CMDS.contains(&entry.name) {

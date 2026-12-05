@@ -1928,24 +1928,33 @@ mod tests {
         assert_eq!(concat_trim("   "), "");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_lsubst_simple() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         let r = interp.eval("lsubst {a b c}").unwrap();
         assert_eq!(r.as_str(), "a b c");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_lsubst_variable() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("set x hello").unwrap();
         let r = interp.eval("lsubst {$x world}").unwrap();
         assert_eq!(r.as_str(), "hello world");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_lsubst_novariables() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("set x hello").unwrap();
         let r = interp.eval("lsubst -novariables {$x world}").unwrap();
         // $x should not be substituted

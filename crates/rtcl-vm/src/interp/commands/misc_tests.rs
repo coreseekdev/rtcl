@@ -43,6 +43,7 @@ fn test_ns_path_validation() {
 #[test]
 fn test_env_list_all() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     let r = interp.eval("env").unwrap();
     // Should return a non-empty flat list
     assert!(!r.as_str().is_empty());
@@ -52,6 +53,7 @@ fn test_env_list_all() {
 #[test]
 fn test_env_get_with_default() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     let r = interp.eval("env RTCL_NONEXISTENT_VAR fallback").unwrap();
     assert_eq!(r.as_str(), "fallback");
 }
@@ -63,25 +65,31 @@ fn test_env_missing_error() {
     assert!(interp.eval("env RTCL_NONEXISTENT_VAR").is_err());
 }
 
+    #[cfg(feature = "ext")]
 // ── rand ─────────────────────────────────────────────────────
 #[test]
 fn test_rand_no_args() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     let r = interp.eval("rand").unwrap();
     assert!(r.as_int().is_some());
 }
 
+    #[cfg(feature = "ext")]
 #[test]
 fn test_rand_max() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     let r = interp.eval("rand 10").unwrap();
     let v = r.as_int().unwrap();
     assert!((0..10).contains(&v));
 }
 
+    #[cfg(feature = "ext")]
 #[test]
 fn test_rand_min_max() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     let r = interp.eval("rand 5 10").unwrap();
     let v = r.as_int().unwrap();
     assert!((5..10).contains(&v));
@@ -125,10 +133,12 @@ fn test_debug_no_args() {
     assert!(interp.eval("debug").is_err());
 }
 
+    #[cfg(feature = "ext")]
 // ── xtrace ───────────────────────────────────────────────────
 #[test]
 fn test_xtrace_set_clear() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     interp.eval("xtrace mycallback").unwrap();
     assert_eq!(interp.xtrace_callback, "mycallback");
     interp.eval("xtrace {}").unwrap();
@@ -282,6 +292,7 @@ fn test_info_references_empty() {
 #[test]
 fn test_info_references_after_ref() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     let handle = interp.eval("ref hello mytag").unwrap();
     let r = interp.eval("info references").unwrap();
     assert!(r.as_str().contains(handle.as_str()));
@@ -294,18 +305,22 @@ fn test_info_tainted_empty() {
     assert_eq!(r.as_str(), "");
 }
 
+    #[cfg(feature = "ext")]
 #[test]
 fn test_info_tainted_with_var() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     interp.eval("set x 42").unwrap();
     interp.eval("taint x").unwrap();
     let r = interp.eval("info tainted").unwrap();
     assert_eq!(r.as_str(), "x");
 }
 
+    #[cfg(feature = "ext")]
 #[test]
 fn test_info_tainted_pattern() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     interp.eval("set abc 1").unwrap();
     interp.eval("set xyz 2").unwrap();
     interp.eval("taint abc").unwrap();
@@ -1161,6 +1176,7 @@ fn info_vars_hides_array_elements() {
 #[test]
 fn test_collect_keeps_bound_reference() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     // `list` last: the eval result must not be the handle, so only the
     // variable keeps the reference alive.
     interp.eval("set h [ref hello mytag]; list").unwrap();
@@ -1180,6 +1196,7 @@ fn test_collect_keeps_bound_reference() {
 #[test]
 fn test_collect_removes_unbound_reference() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     interp.eval("set h [ref hello mytag]; list").unwrap();
     let handle = interp.get_var("h").unwrap().as_str().to_string();
 
@@ -1193,6 +1210,7 @@ fn test_collect_removes_unbound_reference() {
 #[test]
 fn test_collect_runs_finalizer_once() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     // A bare `lappend ::fin` appends no element; the marker makes the
     // number of finalizer runs observable.
     interp
@@ -1215,6 +1233,7 @@ fn test_collect_runs_finalizer_once() {
 #[test]
 fn test_collect_keeps_nested_handle() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     interp.eval("set h [ref deep tag]; list").unwrap();
     interp.eval("set nested [list outer [list inner $h]]").unwrap();
     interp.eval("set d [dict create key [dict create inner $h]]").unwrap();
@@ -1241,6 +1260,7 @@ fn test_collect_keeps_nested_handle() {
 #[test]
 fn test_collect_ignores_handle_substrings() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     interp.eval("set h [ref v tag]; list").unwrap();
     let handle = interp.get_var("h").unwrap().as_str().to_string();
     interp
@@ -1255,6 +1275,7 @@ fn test_collect_ignores_handle_substrings() {
 #[test]
 fn test_collect_follows_handles_inside_reachable_refs() {
     let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
     interp.eval("set h2 [ref inner t]; set h1 [ref $h2 t]; list").unwrap();
     interp.eval("unset h2").unwrap();
 

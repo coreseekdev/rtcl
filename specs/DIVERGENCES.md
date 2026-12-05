@@ -8,6 +8,22 @@
 > （本节）。条目后括注的
 > spec [D-x] 是规格文件内的 spec-local 编号，以本台账为准。
 
+## 2026-12-06 A1 ::rtcl 扩展命名空间可见性（ext 轨；3 探针归档 known；用户裁定 = 必须 import）
+
+ARCH-TODO A1 迁移（rtcl 专属命令 :: 顶层隐藏面 → ::rtcl 命名空间，
+`namespace import ::rtcl::*` 后裸名可用）的固有面：**::rtcl 命名空间
+本身出现在命名空间枚举里**，oracle 无 rtcl 扩展故无此名。性质与
+oracle 自身的 ::tcl 内务命名空间同等（oracle 的 children :: 也列出
+::tcl）。ext 关（core 轨）时 ::rtcl 仍存在（ref 族/env/作业族等
+12 个非 ext 门控命令的家），枚举面同样含 ::rtcl。
+
+- 归档探针（`judge/probes-known/`）：oo1.tcl、oo4.tcl、trv_p10.tcl
+  ——各自仅 `namespace children ::`（及同族枚举）一行受影响，其余
+  钉形不变；受影响行的 oracle 侧恒少一个 ::rtcl。
+- judge 语料：零影响（裸迭代输出仅 dict keys ×2，无命名空间枚举）。
+- reopen 条件：rtcl 扩展整体退役或 oracle 增补等价命名空间（不存在
+  的情形）。
+
 ## 2026-12-02 OO 报错面残差批六项收口（oofix 残差；tclsh9.1 逐字节；新钉形 `judge/probes/oofix2.tcl`；judge 97/97 + 三门真 rc 全绿）
 
 上批 OO 三修（mixin {} EC / define 槽帧 / new 缺参）之后残留六项，逐项

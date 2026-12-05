@@ -729,32 +729,44 @@ pub fn cmd_untaint(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 mod tests {
     use crate::interp::Interp;
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_exists_variable() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("set x 42").unwrap();
         assert_eq!(interp.eval("exists -var x").unwrap().as_str(), "1");
         assert_eq!(interp.eval("exists -var y").unwrap().as_str(), "0");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_exists_command() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         assert_eq!(interp.eval("exists -command set").unwrap().as_str(), "1");
         assert_eq!(interp.eval("exists -command nope").unwrap().as_str(), "0");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_exists_proc() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("proc foo {} { return 1 }").unwrap();
         assert_eq!(interp.eval("exists -proc foo").unwrap().as_str(), "1");
         assert_eq!(interp.eval("exists -proc bar").unwrap().as_str(), "0");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_exists_no_qualifier() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         assert_eq!(interp.eval("exists set").unwrap().as_str(), "1");
         assert_eq!(interp.eval("exists nope").unwrap().as_str(), "0");
     }
@@ -762,14 +774,20 @@ mod tests {
     #[test]
     fn test_alias_basic() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("alias mylist list").unwrap();
         let result = interp.eval("mylist a b c").unwrap();
         assert_eq!(result.as_str(), "a b c");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_alias_with_prefix() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("alias hello puts -nonewline").unwrap();
         // Just test alias exists
         assert_eq!(interp.eval("exists -alias hello").unwrap().as_str(), "1");
@@ -778,6 +796,7 @@ mod tests {
     #[test]
     fn test_ref_getref_setref() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         let handle = interp.eval("ref hello mytag").unwrap();
         let handle_str = handle.as_str().to_string();
         assert!(handle_str.starts_with("<reference.mytag."));
@@ -793,23 +812,34 @@ mod tests {
     #[test]
     fn test_finalize() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         let handle = interp.eval("ref myval tag {puts destroyed}").unwrap();
         let h = handle.as_str().to_string();
         let fin = interp.eval(&format!("finalize {}", h)).unwrap();
         assert_eq!(fin.as_str(), "puts destroyed");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_stacktrace() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("stacktrace").unwrap();
         // At global level, stack is empty
         assert_eq!(result.as_str(), "");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_pack_unpack_le() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("pack buf 0x1234 le 16").unwrap();
         let val = interp.eval("unpack [set buf] le 0 16").unwrap();
         assert_eq!(val.as_int(), Some(0x1234));
@@ -818,14 +848,18 @@ mod tests {
     #[test]
     fn test_collect() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("collect").unwrap();
         assert_eq!(result.as_str(), "0");
     }
 
+    #[cfg(feature = "ext")]
     // ── taint / untaint tests ────────────────────────────────────
     #[test]
     fn test_taint_untaint() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("set x hello").unwrap();
         interp.eval("taint x").unwrap();
         assert!(interp.tainted_vars.contains_key("x"));
@@ -836,12 +870,16 @@ mod tests {
     #[test]
     fn test_taint_nonexistent_var() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         assert!(interp.eval("taint nonexistent").is_err());
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_untaint_not_tainted() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         // untaint on a non-tainted var is a no-op, not an error
         interp.eval("untaint whatever").unwrap();
     }
@@ -855,9 +893,11 @@ mod tests {
         assert!(interp.eval("untaint a b").is_err());
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_debug_tainted_integration() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("set a 1").unwrap();
         interp.eval("set b 2").unwrap();
         interp.eval("taint a").unwrap();

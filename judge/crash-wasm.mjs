@@ -145,7 +145,10 @@ await check('recursion: switch/catch',          P + 'switch -- $n {0 {} default 
 await check('recursion: try/finally',           P + 'try {if {$n} {f [expr {$n-1}]}} finally {incr ::x}}; catch {f 100000} e; set e', /nested evaluations/);
 await check('recursion: 140 levels completes',   P + 'if {$n} {f [expr {$n-1}]}}; f 140', /ok/);
 await check('recursion: namespace unknown loop',  'namespace unknown ::h; catch {nosuch a} e; set e', /nested evaluations|command/);
-await check('recursion: alias loop',              'catch {alias a a} e; set e', /would create a loop/);
+// A1 迁移（2026-12-06）：alias ∈ ::rtcl（必须 import）——裸 alias 于
+// wasm std 轨不再解析；钉形改经导入面（裸 alias 的 invalid 形由
+// must-import 契约承载）。
+await check('recursion: alias loop',              'namespace import ::rtcl::*; catch {alias a a} e; set e', /would create a loop/);
 await check('recursion: nested list 300k',        'set l x; for {set i 0} {$i<300000} {incr i} {set l [list $l]}; string length $l', /ok/);
 await check('recursion: nested list drop 200k',   'set l x; for {set i 0} {$i<200000} {incr i} {set l [list $l]}; unset l; expr {7}', /ok:"7/);
 await check('recursion: json 100k',               'set s [string repeat {[} 100000]; append s [string repeat {]} 100000]; catch {json decode $s} e; expr {3}', /ok:"3/);

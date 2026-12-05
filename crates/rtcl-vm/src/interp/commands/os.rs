@@ -324,6 +324,7 @@ mod tests {
     #[cfg(feature = "signal")] // sleep 命令注册在 signal 特性下（embedded 内嵌子集不含）
     fn test_sleep_zero() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("sleep 0").unwrap();
         assert_eq!(result.as_str(), "");
     }
@@ -332,6 +333,7 @@ mod tests {
     #[cfg(feature = "signal")] // 同上
     fn test_sleep_fractional() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("sleep 0.01").unwrap();
         assert_eq!(result.as_str(), "");
     }
@@ -339,6 +341,8 @@ mod tests {
     #[test]
     fn test_readdir_current() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("readdir .").unwrap();
         // Should return a non-empty list
         assert!(!result.as_str().is_empty());
@@ -347,6 +351,8 @@ mod tests {
     #[test]
     fn test_readdir_nocomplain() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("readdir -nocomplain /nonexistent_dir_xyz").unwrap();
         assert_eq!(result.as_str(), "");
     }
@@ -380,6 +386,8 @@ mod tests {
     #[test]
     fn test_wait_no_args() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         // wait without pid should return "0 NONE 0"
         let result = interp.eval("wait").unwrap();
         assert_eq!(result.as_str(), "0 NONE 0");
@@ -389,6 +397,8 @@ mod tests {
     #[test]
     fn test_wait_nohang_no_args() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("wait -nohang").unwrap();
         assert_eq!(result.as_str(), "0 NONE 0");
     }

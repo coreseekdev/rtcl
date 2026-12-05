@@ -3044,16 +3044,20 @@ mod tests {
 
     // --- Phase 5B stdlib tests ---
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_stdlib_function() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("function hello").unwrap();
         assert_eq!(result.as_str(), "hello");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_stdlib_lambda() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval(r#"
             set f [lambda {x} { expr {$x * 2} }]
             $f 21
@@ -3061,9 +3065,11 @@ mod tests {
         assert_eq!(result.as_str(), "42");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_stdlib_curry() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval(r#"
             set add5 [curry expr 5 +]
             $add5 10
@@ -3071,9 +3077,11 @@ mod tests {
         assert_eq!(result.as_str(), "15");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_stdlib_loop() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval(r#"
             set sum 0
             loop i 1 6 {
@@ -3084,9 +3092,11 @@ mod tests {
         assert_eq!(result.as_str(), "15");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_stdlib_loop_with_step() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval(r#"
             set vals {}
             loop i 0 10 2 {
@@ -3098,9 +3108,11 @@ mod tests {
     }
 
     
+    #[cfg(feature = "ext")]
     #[test]
     fn test_stdlib_ensemble() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval(r#"
             proc {myns add} {a b} { expr {$a + $b} }
             proc {myns mul} {a b} { expr {$a * $b} }
@@ -3138,13 +3150,16 @@ mod tests {
     #[test]
     fn test_stdlib_json_encode_num() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("json::encode 42 num").unwrap();
         assert_eq!(result.as_str(), "42");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_stdlib_error_info() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval(r#"errorInfo "something failed""#).unwrap();
         assert!(result.as_str().contains("something failed"));
     }
@@ -3224,14 +3239,17 @@ mod tests {
     #[test]
     fn test_var_array_dot_slash_key() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval(r#"set arr(a.b/c) "value""#).unwrap();
         let result = interp.eval("set arr(a.b/c)").unwrap();
         assert_eq!(result.as_str(), "value");
     }
 
+    #[cfg(feature = "ext")]
     #[test]
     fn test_stdlib_defer() {
         let mut interp = Interp::new();
+    let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval(r#"
             set log {}
             proc cleanup {} {

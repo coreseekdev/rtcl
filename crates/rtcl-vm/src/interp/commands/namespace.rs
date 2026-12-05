@@ -1363,6 +1363,16 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
         let qualified = qualify(interp.syms.borrow().get(cur), p);
+        // 无限定 pattern（oracle 钉形 2026-12-05，A2 实测三）：`namespace
+        // import p` = "no namespace specified in import pattern "p""——
+        // Tcl 要求 import pattern 带命名空间限定，先于一切 src 解析
+        //（rtcl 曾误 qualify 到当前 ns 落自导入错形）。
+        if ns_qualifiers_str(p).is_empty() {
+            return Err(Error::runtime(
+                format!("no namespace specified in import pattern \"{}\"", p),
+                ErrorCode::InvalidOp,
+            ));
+        }
         let src = {
             let q = ns_qualifiers_str(&qualified);
             if q.is_empty() { "::".to_string() } else { q.to_string() }
@@ -3123,60 +3133,39 @@ pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> 
     if interp.commands.contains_key(&qualified) {
         return Some(qualified);
     }
-    // 裸名直查（内建/全局 proc 键未限定）——置于父链走查**之前**：
-    // 走查只服务「限定命中失败且裸名亦未命中」的冷路径（perf-gate
-    // 首测：走查前置曾致内建分发 +560% 热路径衰退）。
+    // namespace path 走查（tcl 命令解析序：当前 ns → path → 全局；
+    // A2 止血：原在父链与裸键之后——次序与分发器归位一致）。
+    // mathop.test 钉形：`namespace path ::tcl::mathop` 后 `+` 由
+    // ::tcl::mathop::+ 解析（bignum 精度路由），bare 命中绝不遮蔽。
+    if !interp.ns_command_path.is_empty() {
+        let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+        if let Some(path) = interp.ns_command_path.get(&cur) {
+            for ns in path {
+                let q = format!("{}::{}", ns, name);
+                if interp.procs.contains_key(&q)
+                    || interp.import_aliases.contains_key(&q)
+                    || interp.commands.contains_key(&q)
+                    || interp.ensembles.contains_key(&q)
+                {
+                    return Some(q);
+                }
+            }
+        }
+    }
+    // 裸名直查（内建/全局 proc 键未限定）——全局回退位（path 之后，
+    // A2 止血移位；空 path 时一次布尔判定即出，热路径零额外成本）。
     if interp.procs.contains_key(name)
         || interp.import_aliases.contains_key(name)
         || interp.commands.contains_key(name)
     {
         return Some(qualify("::", name));
     }
-    // 父链逐级走查（tcl 命令解析：子 ns → 父链 → ::——error.test 钉
-    // 形：全局导入的 testConstraint 于 ::tcl::test::error 内不可见，
-    // rtcl 曾缺此走查）。
-    let mut ns = interp.syms.borrow().get(interp.current_namespace).to_string();
-    loop {
-        match ns.rfind("::") {
-            Some(0) => {
-                let q = qualify("::", name);
-                if interp.procs.contains_key(&q)
-                    || interp.import_aliases.contains_key(&q)
-                    || interp.commands.contains_key(&q)
-                {
-                    return Some(q);
-                }
-                break;
-            }
-            Some(i) => {
-                ns.truncate(i);
-                let q = format!("{}::{}", ns, name);
-                if interp.procs.contains_key(&q)
-                    || interp.import_aliases.contains_key(&q)
-                    || interp.commands.contains_key(&q)
-                {
-                    return Some(q);
-                }
-            }
-            None => break,
-        }
-    }
-    // namespace path 走查（tcl 命令解析序：当前 ns → path → 全局）——
-    // mathop.test 钉形：`namespace path ::tcl::mathop` 后 `+` 由
-    // ::tcl::mathop::+ 解析（bignum 精度路由），bare 命中绝不遮蔽。
-    let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
-    if let Some(path) = interp.ns_command_path.get(&cur) {
-        for ns in path {
-            let q = format!("{}::{}", ns, name);
-            if interp.procs.contains_key(&q)
-                || interp.import_aliases.contains_key(&q)
-                || interp.commands.contains_key(&q)
-                || interp.ensembles.contains_key(&q)
-            {
-                return Some(q);
-            }
-        }
-    }
+    // 父链走查删除（A2 止血）：Tcl 不沿父命名空间找命令
+    //（namespace.n:277 "The default command resolution path is always
+    // empty"）；oracle 实测 `namespace eval a::b` 内 `p`（::a 有 p）
+    // 调用与 namespace origin 双双 invalid。eb034cb3 的 error.test
+    // 动机（全局导入的 testConstraint 于 ::tcl::test::error 可见）由
+    // 全局回退满足，改后跑 error.test 钉族确认。
     // Builtins are keyed unqualified: `::set` resolves to `set`
     let stripped = qualified.strip_prefix("::")?;
     if !stripped.contains("::") && interp.commands.contains_key(stripped) {

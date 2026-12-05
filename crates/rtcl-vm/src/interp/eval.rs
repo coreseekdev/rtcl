@@ -1309,10 +1309,10 @@ impl Interp {
         // dispatch to the origin's *current* body and namespace).  The
         // carried name is a Cow: the hot plain-name hit borrows the
         // invocation word instead of allocating a String per call.
-        let proc_lookup = if self.syms.borrow().get(self.current_namespace) != "::"
+        let cur_ns_simple = self.syms.borrow().get(self.current_namespace) != "::"
             && !cmd_name.starts_with("::")
-            && !cmd_name.contains("::")
-        {
+            && !cmd_name.contains("::");
+        let proc_lookup = if cur_ns_simple {
             // A simple name inside a namespace resolves THERE first:
             // global procs registered under bare keys must not preempt
             // the namespace-local one (tclsh: `p` inside ::tns calls
@@ -1321,10 +1321,38 @@ impl Interp {
                 self.syms.borrow().get(self.current_namespace), cmd_name,
             );
             self.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
-                .or_else(|| self.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name))))
         } else {
             self.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name)))
         }
+            .or_else(|| {
+                // namespace path 走查（procs，与 builtin 臂同源）——Tcl
+                // 命令解析序 = 当前 ns → path → 全局（A2 止血：臂移到
+                // 全局裸键之前。oracle 钉形 `namespace eval a {namespace
+                // path ::z}; p` → Z，裸全局 p 不再抢占）。空表一次布尔
+                // 判定即出（未用 path 的脚本零额外成本）。
+                if self.ns_command_path.is_empty() {
+                    return None;
+                }
+                let cur = self.syms.borrow().get(self.current_namespace).to_string();
+                if let Some(path) = self.ns_command_path.get(&cur) {
+                    for ns in path {
+                        let q = format!("{}::{}", ns, cmd_name);
+                        if let Some(p) = self.procs.get(&q) {
+                            return Some((p.clone(), Cow::Owned(q)));
+                        }
+                    }
+                }
+                None
+            })
+            .or_else(|| {
+                // 全局裸键回退（A2 止血：原在 in-ns 分支内、path 之前
+                // ——移到 path 之后，Tcl 解析序末位）。
+                if cur_ns_simple {
+                    self.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name)))
+                } else {
+                    None
+                }
+            })
             .or_else(|| {
                 if self.syms.borrow().get(self.current_namespace) != "::" && !cmd_name.starts_with("::") {
                     let qualified = crate::interp::commands::namespace::qualify(
@@ -1371,23 +1399,6 @@ impl Interp {
                     let norm = crate::interp::commands::namespace::normalise(cmd_name);
                     if norm != cmd_name {
                         return self.procs.get(&norm).cloned().map(|p| (p, Cow::Owned(norm)));
-                    }
-                }
-                None
-            })
-            .or_else(|| {
-                // namespace path 走查（procs，与 builtin 臂同源）：path ns
-                // 中的 proc 经 path 可调（tcl 命令解析序 当前 ns → path）。
-                if self.ns_command_path.is_empty() {
-                    return None;
-                }
-                let cur = self.syms.borrow().get(self.current_namespace).to_string();
-                if let Some(path) = self.ns_command_path.get(&cur) {
-                    for ns in path {
-                        let q = format!("{}::{}", ns, cmd_name);
-                        if let Some(p) = self.procs.get(&q) {
-                            return Some((p.clone(), Cow::Owned(q)));
-                        }
                     }
                 }
                 None
@@ -1452,8 +1463,9 @@ impl Interp {
             None
         };
         let func = define_word_gate.or_else(|| {
-            self.commands.get(cmd_name).cloned()
-        }).or_else(|| {
+            // A simple name inside a namespace resolves THERE first（A2
+            // 止血：qualified 前置于全局裸键臂——Tcl 解析序 当前 ns →
+            // path → 全局）。
             if self.syms.borrow().get(self.current_namespace) != "::" && !cmd_name.starts_with("::") {
                 let qualified = crate::interp::commands::namespace::qualify(
                     self.syms.borrow().get(self.current_namespace), cmd_name,
@@ -1467,7 +1479,8 @@ impl Interp {
             // 内建）——mathop.test 钉形：`namespace path ::tcl::mathop`
             // 后 `+` 由 ::tcl::mathop::+ 解析（bignum 精度路由）。空表
             // 一次布尔判定即出（未用 path 的脚本零额外成本；arm 只在
-            // builtin 直查 miss 时求值——or_else 惰性）。
+            // qualified miss 时求值——or_else 惰性）。A2 止血：臂移到
+            // 全局裸键臂之前（oracle 钉形：path 压过全局裸名）。
             if self.ns_command_path.is_empty() {
                 return None;
             }
@@ -1481,6 +1494,10 @@ impl Interp {
                 }
             }
             None
+        }).or_else(|| {
+            // 全局裸键回退（A2 止血：原在链首——移到 qualified/path
+            // 之后，Tcl 解析序末位）。
+            self.commands.get(cmd_name).cloned()
         }).or_else(|| {
             // 指向内建的导入别名（tcl：namespace import 可导入 C 命令）——
             // mathop.test TestOp 变体 3 钉形：::testmathop2 导入

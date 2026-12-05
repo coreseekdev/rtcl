@@ -2519,3 +2519,34 @@ bash judge/gates/rest-gates.sh  <tag>   # sweep(0 DIFF 无 warning) + workspace(
 结论：审查窗口的 perf-lint 失守比 F3 条目记载的更深——不只窗口新代
 码无豁免，strict 层在全仓范围从未达成；perf-lint.toml 的 strict 生
 效需要先有清欠批。
+
+---
+
+## ARCH-TODO 第 0 波落地总结（2026-12-05/06 会话）
+
+ARCH-TODO.md（245b4265 入档）§4 第 0 波「止血与取证」11 项中 **9 项
+落地**，每项独立提交 + 门禁数字（终态行）：
+
+| 项 | 提交 | 内容 |
+|---|---|---|
+| 入档 | 245b4265 | ARCH-TODO.md + gitignore 白名单 |
+| 0.2 H3 | 8879c8b3 | file5/.pyc 清退、重复注册块删除 |
+| 0.1 H1 | d00b1362 + f55aee1c | 7 步同根因红门修复（cfg 缺门/假绿管线）+ 全量取证 + Agent.md 键值清单制 |
+| 0.3 A2 | a2e1156b | 解析次序归位（当前 ns→path→全局）、父链删除、import 文案、探针 |
+| 0.4 E 批 | b135ee6a + 10ee13cb | 四桩源移植（ConvertLocalToUTC/isbinary/configure+scan 校验/icu 面）+ KNOWN-STUBS K1-K14 |
+| 0.5 D2 | d63b303a | ENS_REWRITE 迁 Interp，Display 副作用消除 |
+| 0.6 B1 | 54c91a8c | oo 子表增量化（+16MB→+7MB）、ns delete 钩子、churn 门 |
+| 0.7 C1 | b1158ad9 | ns_declared_globals 引用计数、phantom 去重、链接语义探针（1/3 红线立案）、var-churn 门 |
+| 0.9 F3 | ddf9f71e | perf-lint enforce 首跑（FAIL——分层级联）、L1 可修层清退、索引刷新；余量专项批 |
+| 0.10 F4 | bf5479e4 | MANIFEST.sha256 + 上游白名单 diff + zipfs C 串对照门，接 quick-gates |
+
+**余项（第 0 波）**：0.8 F1/F2（blob 静态切片/默认内嵌/Interp::new
+不 panic）、0.11 G1（is_complete 注释词首/subst·expr ${} 嵌套/
+run_stdin EOF）——两者均为多文件重构，建议各给独立窗口按既有模式
+（探针先行 → 实现 → judge/probes/sweep/perf-gate 五门）领取。
+
+**新增门**：oo-churn.sh、var-churn.sh、tcl-stdlib.sh（接
+quick-gates）；**新增探针**：cmd_lookup_order_matrix、
+chan_isbinary_matrix、icu_load_matrix、clock_configure_matrix、
+clock_scan_validate_matrix、clock_helper_matrix 扩充、
+var_link_matrix（基线立案）。

@@ -207,6 +207,8 @@ rtcl: (空) | ::lambda | 117
 
 #### A2 三个命令解析器，四张表 `P0` [止血已完成 a2e1156b]
 
+> **实测（2026-12-05）**：path 臂归位 + 父链删除 + import 文案（a2e1156b）——judge 97/0、sweep 0、perf-gate 10/10、`cmd_lookup_order_matrix.tcl` 六段双引擎逐字节一致入库。结构项（§5 统一命令表）未动。
+
 **结论**。同一个“把命令名解析成实现”的问题有三份实现，各自手拼回退链，在
 `procs` / `commands` / `ensembles` / `import_aliases` 四张字符串键的表上用不同
 拼写（裸名、`::` 前缀、限定名、冒号串归一）反复探测。三份实现互不一致，也与
@@ -380,7 +382,9 @@ exports”，理由写“oracle 同形”；`61e24b0f`（12:51）改回无条件
 
 ### B. 迭代序
 
-#### B1 存储无序、查询时重放 `P0（止血）` / `P1（结构）`
+#### B1 存储无序、查询时重放 `P0（止血）` / `P1（结构）` [止血已完成 54c91a8c]
+
+> **实测（2026-12-05）**：oo_ns_events 事件史 → TclTableOwned 增量表（insert_find 保位/原位摘链/槽位回收）；`namespace delete ::oo::tmp` 残留 children 的 oracle 证伪修掉（删除钩子补齐）；churn 门 `judge/gates/bench/oo-churn.sh`——80k churn +16MB → **+7MB**（oracle +0MB；残余 ~90B/对象 = interner/creation_order，结构项 B1-a 目标）。ns delete 序列双引擎逐字节一致。耗时线（6.1s vs 0.8s）未动。
 
 **结论**。rtcl 的实际存储是 FxHash 哈希表，无序。为了复现 tclsh 的迭代序
 （`info commands`、`info vars`、`array names`、`chan names`、
@@ -463,7 +467,9 @@ exports”，理由写“oracle 同形”；`61e24b0f`（12:51）改回无条件
 
 ### C. 变量模型
 
-#### C1 六张旁表模拟 Var 链接 `P0`
+#### C1 六张旁表模拟 Var 链接 `P0` [止血部分完成 b1158ad9]
+
+> **实测（2026-12-05）**：ns_declared_globals → 引用计数 map（帧弹出回落 + ns delete 前缀清除——对象 churn 每对象一 String 的永驻增长消除，var-churn 门 d2 1MB→0MB）；global_note_phantom 双调去重；`var_link_matrix.tcl` 三组语义入库（语义 1/3 红线 = 结构项目标面，以 probe-baseline 立案）。**未做**：ns_transient/ns_variable_links/flat_aliases 的 map 化 + 作用域栈（redirect_flat 首匹配序与跨 ns 泄漏面需先钉形——语义 1/3 的正确修法所在），归结构项。
 
 **结论**。Tcl 里 `upvar`/`global`/`variable` 都是让一个 Var 成为另一个 Var
 的链接（`Var.linkPtr`），链接有明确的生命周期（随 CallFrame）。rtcl 的 proc
@@ -649,7 +655,9 @@ ua2/ua4/ua5 电池**没有入库**（全树搜不到），要么从当时的会�
 并提交（见 H3）。新增探针：`rename string S` 与 `::string` 两种调用名下的
 wrong-args 文案对拍。
 
-#### D2 `ENS_REWRITE` 的载体 `P0`
+#### D2 `ENS_REWRITE` 的载体 `P0` [已完成 d63b303a]
+
+> **实测（2026-12-05）**：载体迁 `Interp::ens_rewrite`，Display 副作用删除，作用域出口即席渲染（render_ens_wrong_args——ens3-C 守卫同位迁移）。ens/ens2/ens3/ensstep_* 探针全绿；judge 97/0、sweep 0、perf-gate 10/10。「消息前缀判错型 → 错误变体」随 D1 批收口（未做，面窄）。
 
 **证据** `[代码]`
 
@@ -711,6 +719,8 @@ numRemovedObjs / numInsertedObjs`（`generic/tclEnsemble.c:2074-2130`
 
 #### E1 `::tcl::clock::ConvertLocalToUTC` 无条件报错 `P0` `[实测]` [已完成 b135ee6a]
 
+> **实测（2026-12-05）**：源移植后七段对拍逐字节一致（成功形/DST 收敛/缺键/非整数/TZ 缺席/非 dict/arity）；clock_helper_matrix 探针扩至 12 钉形全绿。TZData 缺失错误透传修正（no such element in array 形）随批落地。
+
 - `commands/clock.rs:2697-2708`：
   ```rust
   let _ = interp; let _ = args;
@@ -737,6 +747,8 @@ numRemovedObjs / numInsertedObjs`（`generic/tclEnsemble.c:2074-2130`
   那几条改掉。
 
 #### E2 `icu::*` `P0` `[实测]` [已完成 b135ee6a]
+
+> **实测（2026-12-05）**：loadIcu 前不注册（oracle 同形）+ 动态注册诚实最小面；`icu_load_matrix.tcl` 双引擎一致。K1-K4 立案于 specs/KNOWN-STUBS.md。
 
 | 位置 | 现状 | oracle |
 |---|---|---|
@@ -767,6 +779,8 @@ rtcl 可调用。
 - 源码参考：`generic/tclIcu.c`（`TclLoadIcuObjCmd`、`IcuDetectObjCmd`）。
 
 #### E3 `::tcl::unsupported::clock::configure` `P0` `[实测]` [已完成 b135ee6a]
+
+> **实测（2026-12-05）**：per-Interp ClockConfig（初始值对齐——**validate 初始 = 开**，旧注释「初始 0」系错读）+ SET 形结果语义 + badOption ", or " 形 + `-validate` 接 clock scan 七形校验（`clock_scan_validate_matrix.tcl`）。24 段对拍逐字节一致。
 
 - `commands/clock.rs:2845`：`static CLK_VALIDATE: AtomicU8 = AtomicU8::new(0);`
   ——进程级全局，不是 per-Interp。
@@ -839,6 +853,8 @@ rtcl:   bad instruction "add": must be push, add, ...
 
 #### E6 `chan isbinary` 恒 0 `P0` `[实测]` [已完成 b135ee6a]
 
+> **实测（2026-12-05）**：TclChanIsBinary 判据移植，`chan_isbinary_matrix.tcl` 十段（r/rb/-translation binary/w/stdout/cr/wb/缺席/arity/-encoding binary 除名形）逐字节一致。
+
 - `commands/chan_io.rs:2238-2250`：校验完参数个数和通道存在后
   `Ok(Value::from_str("0"))`。注释：“stdout/file 恒 0…v1 恒 0”。
 
@@ -857,7 +873,7 @@ rtcl:   0|0|
 
 ### F. 标准库装载与启动链
 
-#### F1 每次 `Interp::new()` 重新装载整棵库 `P0` `[实测]`
+#### F1 每次 `Interp::new()` 重新装载整棵库 `P0` `[实测]`（未动——第 0 波余项）
 
 **证据** `[代码]`
 
@@ -931,7 +947,9 @@ rtcl:   0|0|
    `new()` 保留但在失败时回落到“仅内建、无标准库”的状态并记录错误。
 4. 更新 `load_stdlib` 的注释。
 
-#### F3 strict lint 对新代码失守 `P1` `[代码]`
+#### F3 strict lint 对新代码失守 `P1` `[代码]` [首跑取证 + L1 可修层已完成 ddf9f71e]
+
+> **实测（2026-12-05/06）**：enforce 全量 **FAIL**，层间级联遮蔽（build script → lib clippy → strict config）。已修：build.rs ×2、jit env/Rc ×3、wasm thread_local/RtclHandle 模块级 expect（BindgenedStruct 展开按展开项归因，item 级 expect 盖不住——实测）、oo/lifecycle never_loop（老问题）；抑制索引 203→193。**仍红（专项批）**：L1 裸 allow 禁令层全仓（rtcl-vm ~700 位点/parser 41/spencer 22/ir 13/unicode 1）+ L2 AST 105（jit 68/vm 33/wasm 4）；quick-gates 挂接以两层清零为前提。全量清单见 HANDOFF F3 节。
 
 - `perf-lint.toml` 的 `[clippy] strict_packages` 含 `rtcl-vm`；
   `clippy.toml` 的 `disallowed-types` 禁 `alloc::sync::Arc` 和
@@ -952,7 +970,9 @@ rtcl:   0|0|
 **做**：当前 tip 跑一次 enforce，把结果记进 HANDOFF；把 perf-lint 接进
 `quick-gates.sh`。
 
-#### F4 vendored 库没有完整性门禁 `P1` `[实测]`
+#### F4 vendored 库没有完整性门禁 `P1` `[实测]` [已完成 bf5479e4]
+
+> **实测（2026-12-05）**：MANIFEST.sha256（844 文件）+ sha256sum -c + 上游白名单 diff + zipfs_procs.tcl 与 tclZipfs.c findproc 内嵌串逐字对照（提取器 = 相邻 C 字面续串拼接）——全绿；接 quick-gates。feature 名修正（tcl91-stdlib → 默认构建）。
 
 - 我用 `diff -rq` 比过 `053820a4` 的 `crates/rtcl-vm/tcl-stdlib/` 与
   `.refer/tcl910/tcl9.1.0/library/`：**逐字节一致**，仅多出 `VERSION`、
@@ -974,7 +994,7 @@ rtcl:   0|0|
 
 ### G. 解析器
 
-#### G1 五套边界扫描器 `P0（止血）` / `P1（收敛）` `[实测]`
+#### G1 五套边界扫描器 `P0（止血）` / `P1（收敛）` `[实测]`（未动——第 0 波余项）
 
 “`[...]` 到哪里结束、花括号/引号/`${}` 怎样配对”这条规则有五份独立实现
 （外加 expr 自己的一份变量名扫描）：
@@ -1077,6 +1097,8 @@ rtcl 一致，所以 G1 原先记的是“今天没有分歧”；补上 `info c
 ### H. 流程与卫生
 
 #### H1 门禁引用率 `P0` `[实测]` [已完成 d00b1362/f55aee1c]
+
+> **实测（2026-12-05）**：8879c8b3 处 all-gates——judge 97/0、crash-gate 132/132、probes 536/1（名单内）、sweep 0 分歧、workspace 1538/0；**7 步同根因红**（`*_SUBS` 缺 cfg：embedded 空输出 rc=1、wasm-lib grep 假绿 rc=0、4 组合、wasm32）→ d00b1362 修复后 quick-gates 13/13（arch0fix）。wasm 面 crash-wasm 52/52 + node test-worker 3/3。Agent.md 提交门槛已改键值清单制。
 
 Agent.md 规定的提交门槛：judge + crash-gate + sweep（双引擎差分，0 新增
 DIFF）+ tests + wasm32 构建 + crash-wasm + node test。窗口 76 个提交的说明里：

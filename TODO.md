@@ -420,6 +420,12 @@
   encsys_system 探针由此 fail（pre-existing 分歧，encoding -profile
   重构暴露）。修：单参非选项时走 bad option 错形（rest.len()==1 &&
   !starts_with("-") → bad option）。
+- [ ] **mathop bignum 精度丢失**（mathop-1.9 等 293 失败根因）：
+  `+ 1000000000000000000000 2 3` → 1e+21（oracle = 1000000000000000000005）。
+  mathop_add 已改路由 numeric_binop（BigInt 感知）但未生效——`+` 分发
+  不走 cmd_mathop_plus 而走编译内联路径（f64/i64 快路径无 BigInt 回退）。
+  修法：编译器/VM 的 + fold 加 BigInt 溢出回退（numeric_binop 同源）或
+  mathop 强制走 cmd_mathop_plus 慢路径。
 - [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
   passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
   （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info

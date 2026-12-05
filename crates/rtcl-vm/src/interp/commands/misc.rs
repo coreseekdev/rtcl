@@ -909,19 +909,10 @@ pub fn cmd_mathop_plus(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn mathop_add(a: &Value, b: &Value) -> Result<Value> {
-    if let (Some(x), Some(y)) = (a.as_int(), b.as_int()) {
-        return Ok(match x.checked_add(y) {
-            Some(r) => Value::from_int(r),
-            None => crate::types::expr_funcs::float_value(x as f64 + y as f64),
-        });
-    }
-    if let (Some(x), Some(y)) = (a.as_float().or(a.as_int().map(|i| i as f64)), b.as_float().or(b.as_int().map(|i| i as f64))) {
-        return Ok(crate::types::expr_funcs::float_value(x + y));
-    }
-    Err(Error::runtime(
-        "can't use non-numeric string as operand of \"+\"".to_string(),
-        crate::error::ErrorCode::InvalidOp,
-    ))
+    // bignum 路由（expr_ops::numeric_binop 同源——i64 溢出不再退 f64
+    //，走 BigInt 保精度。mathop-1.9 钉形：+ 1000000000000000000000 2 3
+    // = 1000000000000000000005（rtcl 曾 1e+21））。
+    crate::types::expr_ops::numeric_binop(a, b, '+')
 }
 
 /// `incr` 的整数解析（D5，9.1 口径）：任意精度整数（含 bignum 字符串与

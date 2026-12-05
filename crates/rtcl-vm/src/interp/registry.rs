@@ -476,6 +476,10 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         removed: 1,
         inserted: 1,
     });
+    // WrongArgsMsg 族（array/dict/zlib/binary——D1 主体构造侧统一）
+    // 的拆分形头来源：Some(调用名) = 拆分形。
+    let saved_split_head = interp.ns_split_head.take();
+    interp.ns_split_head = Some(invoked.to_string());
     let out = match fam {
         "array" => array::cmd_array(interp, &a),
         "binary" => binary::cmd_binary(interp, &a),
@@ -509,6 +513,7 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         super::commands::namespace::render_ens_wrong_args(interp, e)
     });
     interp.ens_rewrite = saved_rewrite;
+    interp.ns_split_head = saved_split_head;
     out
 }
 

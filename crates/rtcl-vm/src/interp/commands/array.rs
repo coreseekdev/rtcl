@@ -39,8 +39,23 @@ fn resolve_array_subcmd(raw: &str) -> Result<String> {
     }
 }
 
-fn usage(cmd: &str, sub: &str, usage: &str) -> Error {
-    Error::wrong_args_with_usage(cmd, 3, 0, format!("{} {}", sub, usage))
+/// array 族 wrong-args（ARCH-TODO D1 主体，2026-12-06）：SubCmdSpec
+/// 构造侧统一——形态由 ns_split 转发器的调用名判（interp.ns_split_
+/// head）：拆分形头 = 调用名 + usage 体（无子命令段，oracle 钉形
+/// `::tcl::array::get arrayName ?pattern?"`）；顶层形头 =
+/// 「array <sub>」+ usage 体。
+fn usage(interp: &Interp, sub: &str, usage: &str) -> Error {
+    match &interp.ns_split_head {
+        Some(head) => Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{head} {usage}\""
+        )),
+        None => Error::wrong_args_with_usage(
+            "array",
+            3,
+            0,
+            format!("{sub} {usage}"),
+        ),
+    }
 }
 
 /// Search commands require an actual array (missing or scalar both error).
@@ -181,7 +196,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "startsearch" => {
             if args.len() != 3 {
-                return Err(usage("array", "startsearch", "arrayName"));
+                return Err(usage(interp, "startsearch", "arrayName"));
             }
             require_array(interp, array_name)?;
             let key = interp.array_stamp_ref(array_name).expect("require_array");
@@ -203,7 +218,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "statistics" => {
             if args.len() != 3 {
-                return Err(usage("array", "statistics", "arrayName"));
+                return Err(usage(interp, "statistics", "arrayName"));
             }
             require_array(interp, array_name)?;
             // tclsh reports the element table's own bucket statistics
@@ -251,7 +266,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "set" => {
             if args.len() != 4 {
-                return Err(usage("array", "set", "arrayName list"));
+                return Err(usage(interp, "set", "arrayName list"));
             }
             // tclsh looks the variable up (creating) before parsing the
             // pair list, so the parent-namespace error wins over a
@@ -315,7 +330,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "get" => {
             if args.len() < 3 || args.len() > 4 {
-                return Err(usage("array", "get", "arrayName ?pattern?"));
+                return Err(usage(interp, "get", "arrayName ?pattern?"));
             }
             let pattern = if args.len() > 3 { Some(args[3].as_str()) } else { None };
             // arr-list 批：无 trace 宿主时借用域批量装配——逐元素
@@ -364,7 +379,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "names" => {
             // array names arrayName ?mode? ?pattern?
             if args.len() < 3 || args.len() > 5 {
-                return Err(usage("array", "names", "arrayName ?mode? ?pattern?"));
+                return Err(usage(interp, "names", "arrayName ?mode? ?pattern?"));
             }
             let mut mode = "glob";
             let mut pattern: Option<&str> = None;
@@ -481,7 +496,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "size" => {
             if args.len() != 3 {
-                return Err(usage("array", "size", "arrayName"));
+                return Err(usage(interp, "size", "arrayName"));
             }
             // P5: the per-scope element count is maintained at the
             // element write/remove sites (and seeded by `mark_array`,
@@ -680,7 +695,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "exists" => {
             if args.len() != 3 {
-                return Err(usage("array", "exists", "arrayName"));
+                return Err(usage(interp, "exists", "arrayName"));
             }
             // Semantic check: an array stays alive after its last element
             // is unset (registry marker), a scalar is not an array.  The
@@ -694,7 +709,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "unset" => {
             if args.len() < 3 || args.len() > 4 {
-                return Err(usage("array", "unset", "arrayName ?pattern?"));
+                return Err(usage(interp, "unset", "arrayName ?pattern?"));
             }
             let pattern = if args.len() > 3 { Some(args[3].as_str()) } else { None };
             if pattern.is_none() {

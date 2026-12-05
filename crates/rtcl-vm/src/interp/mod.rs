@@ -970,6 +970,12 @@ pub struct Interp {
     /// 消除；dispatch_ensemble 持有 set/restore 配对，wrong-args 在
     /// 构造点即席渲染）。
     pub(crate) ens_rewrite: Option<crate::error::EnsRewrite>,
+    /// ns_split 转发器的调用名（ARCH-TODO D1 主体，2026-12-06）：
+    /// WrongArgsMsg 族（array/dict/zlib/binary——wrong-args 于构造点
+    /// 组装、render 侧不回看）的拆分形头来源——族 helper 按本字段
+    /// 有无判形态（Some = 拆分形，头 = 调用名；None = 顶层形，头 =
+    /// 「族 子命令」）。set/restore 配对在 cmd_ns_split_forward。
+    pub(crate) ns_split_head: Option<String>,
     /// 标准库装载失败的记录（ARCH-TODO F2：Interp::new 回落「仅内建、
     /// 无标准库」时承载错误文本——库 crate 构造函数不 panic；宿主经
     /// [`Interp::stdlib_load_error`] 查询）。
@@ -1585,6 +1591,7 @@ impl Interp {
             #[cfg(feature = "clock")]
             clock_cfg: crate::interp::commands::clock::ClockConfig::default(),
             ens_rewrite: None,
+            ns_split_head: None,
             command_order: Vec::new(),
             ns_order: vec!["::".to_string()],
             coroutines: VarMap::default(),

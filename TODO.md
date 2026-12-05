@@ -408,6 +408,12 @@
   列表来源修复可见性）。testbytestring 功能正常（call ✓）但
   testConstraint 检测用 info commands = 空 → 约束不翻。**验收
   skipped 解锁阻塞项**。
+- [ ] **ERR 五因定位（2026-12-05 复测）**：①assemble 281 全跑 ✓
+  （rename import_aliases 修复生效）；②encoding 中止于 -profile
+  选项缺失（encoding-16.17）；③exec 中止于 exec [interpreter] 子进
+  程面；④**interp.test stack overflow**（interp-15.8 后 uplevel 1
+  $script 递归——interp 机器深度核算缺口）；⑤ioCmd 中止于
+  iocmd-21.19 后。interp stack overflow = 崩溃级最高优先。
 - [ ] **验收 burndown 首测（2026-12-05，176 文件）**：total 21859 /
   passed 12850 (58.8%) / skipped 8115 / failed 894 / **ERR 文件 75**
   （套件中段中止 = 最大乘数）。ERR 因分类（样本）：①`tcl::build-info

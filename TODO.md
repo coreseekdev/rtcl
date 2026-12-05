@@ -451,7 +451,17 @@
   on handler 的 -errorcode varname 传播缺失；error-14.3：handler 变量
   赋值面；error-15.10.x：[try] 覆盖面；error-16.x：return-in-handler
   语义）。
-- [ ] **namespace.test 四角 triage（49，2026-12-05 扫描）**：
+- [x] **ensemble usage 前缀族首破（2026-12-05，namespace 49→47）**：
+  oracle 机制全破译（tclEnsemble.c TclInitRewriteEnsemble + tclIndexObj.c
+  Tcl_WrongNumArgs 消费）并落 rtcl——thread-local rewrite 状态（source
+  全词留存/removed 控头/inserted 控跳）+ dispatch 双臂 set/restore +
+  proc_arity_error 参数跳过 + WrongNumArgs Display 头改写 + objc 门
+  （desiredObjs 长度 < inserted 放弃改写——ens3-C 钉形回原名）。
+  50.1/50.5a/50.5b ✓ + icu 2→4（ns-path ensemble 解析面）。
+  余 3（50.2/50.3/50.4）：非 qualified 目标经 dispatch_values 分发后
+  restore 先于嵌套执行（观测 out=Ok 而嵌套后跑——疑似 tailcall/deferred
+  路径），状态载体需迁 Interp 字段并随 deferred 链传递。
+- [ ] **namespace.test 四角 triage（47，2026-12-05 扫描）**：
   ① ensemble usage 前缀族（44.5/50.x ~10 faces）：wrong-args 须回显
   ensemble 的 -map 绑定前缀（oracle "a b d ?e? ?arg ...?"——ensemble
   名 + 已绑参数 + 目标 usage；50.1 = "a b class ?-strict?..." 尾段

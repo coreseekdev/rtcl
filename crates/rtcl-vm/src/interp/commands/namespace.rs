@@ -1864,6 +1864,26 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
 
 /// [`find_ensemble_key`] plus an `Rc` handle to the ensemble's definition, for
 /// dispatch (O(1) refcount bump, zero deep clone).
+/// ens_resolve 命中的子命令注册名（export 别名 → 其注册词；无命中回
+/// 原词——50.5b 头 "launch event" 面）。
+fn ens_matched_name(def: &crate::interp::EnsembleDef, sub: &str) -> String {
+    // 精确命中 -map 键即注册名；缩写 → 唯一前缀解析（ensemble 子命令
+    // 解析同款——50.5b 钉形：`launch ev` 头 = "launch event"）。
+    if def.map.iter().any(|(k, _)| k == sub) {
+        return sub.to_string();
+    }
+    let hits: Vec<&String> = def
+        .map
+        .iter()
+        .map(|(k, _)| k)
+        .filter(|k| k.starts_with(sub))
+        .collect();
+    if let [one] = hits.as_slice() {
+        return (*one).clone();
+    }
+    sub.to_string()
+}
+
 pub(crate) fn find_ensemble(
     interp: &Interp,
     name: &str,
@@ -2381,21 +2401,97 @@ fn dispatch_ensemble_resolved(
         call.extend(def.map_vals[mi].iter().cloned());
         call.extend(params.iter().cloned());
         call.extend(rest[1..].iter().cloned());
-        if interp.exec_traces.is_empty() {
-            if let Some(target) = def.map[mi].1.first() {
-                if target.starts_with("::") {
-                    if let Some(proc_def) = interp.procs.get(target.as_str()).cloned() {
-                        interp.err_code_raised = false;
-                        return interp.call_proc(&proc_def, &call, target.as_str(), None);
+        // ensemble rewrite 状态（tclEnsemble.c TclInitRewriteEnsemble
+        // 链式规则；namespace-50.x 钉族）：source 仅根记（根调用词）；
+        // removed = 2+numParameters、inserted = prefix 词数+numParameters；
+        // 嵌套：inserted < new_r → removed += new_r-inserted、inserted =
+        // new_i；否则 inserted += new_i-new_r。wrong-args 消息构建时消费，
+        // 分发后 restore 外层状态。
+        let saved = crate::error::Error::ens_rewrite_take();
+        {
+            let params_n = def.parameters.len();
+            let (new_r, new_i) = (2 + params_n, def.map_vals[mi].len() + params_n);
+            let (src, r, i) = match saved.as_ref() {
+                None => (
+                    // oracle sourceObjs = **完整** objv——removed 只控消息
+                    // 头打印数（嵌套链 bump removed → 头扩到 "a b d"，
+                    // 50.3 钉形；全词留存供链上任意层取用）。
+                    args.iter()
+                        .map(|v| v.as_str().to_string())
+                        .collect::<Vec<_>>(),
+                    new_r,
+                    new_i,
+                ),
+                Some(rw) => {
+                    let (s, r0, i0) = (&rw.source, rw.removed, rw.inserted);
+                    let src = s.clone();
+                    if i0 < new_r {
+                        (src, r0 + new_r - i0, new_i)
+                    } else {
+                        (src, r0, i0 + new_i - new_r)
                     }
                 }
-            }
-            return interp.dispatch_values(&call);
+            };
+            crate::error::Error::ens_rewrite_set(Some(crate::error::EnsRewrite {
+                source: src,
+                removed: r,
+                inserted: i,
+            }));
         }
-        // trace 在席路径统一经 ens_step_dispatch（置位 step_frame_override =
-        // 改写形文本，供 errframe 专帧 `(enter/leave trace on "::ue a")` 使用，
-        // 不可绕过直呼 dispatch_dynamic）。
-        return ens_step_dispatch(interp, &call);
+        let out = if interp.exec_traces.is_empty() {
+            if let Some(target) = def.map[mi].1.first() {
+                if target.starts_with("::") {
+                    // 全局 proc 裸键存（"bb" 非 "::bb"）——qualified miss
+                    // 回退裸键（ns_import at_global 同形）；调用名仍传
+                    // qualified（帧名/usage 头与 dispatch 同形）。
+                    interp
+                        .procs
+                        .get(target.as_str())
+                        .or_else(|| interp.procs.get(target.trim_start_matches("::")))
+                        .cloned()
+                        .map(|proc_def| {
+                            interp.err_code_raised = false;
+                            interp.call_proc(&proc_def, &call, target.as_str(), None)
+                        })
+                } else {
+                    // 非 qualified 目标（builtin/混合前缀）：仍在作用域内
+                    // 分发——restore 后分发会使 rewrite 状态丢失
+                    //（namespace-50.2 钉形）。
+                    Some(interp.dispatch_values(&call))
+                }
+            } else {
+                Some(interp.dispatch_values(&call))
+            }
+        } else {
+            // trace 在席路径统一经 ens_step_dispatch（置位
+            // step_frame_override = 改写形文本，供 errframe 专帧
+            // `(enter/leave trace on "::ue a")` 使用）。
+            Some(ens_step_dispatch(interp, &call))
+        };
+        // WrongNumArgs 的 Display 在 catch 时才跑（restore 后状态已清）
+        // ——作用域内即席渲染（Display take 消费）并固化为 WrongArgsMsg。
+        let out = out.map(|r| {
+            r.map_err(|e| {
+                let is_wrong_args = match &e {
+                    Error::WrongNumArgs { .. } => true,
+                    Error::WrongArgsMsg(m) => {
+                        m.starts_with("wrong # args: should be \"")
+                    }
+                    _ => false,
+                };
+                if !is_wrong_args {
+                    return e;
+                }
+                // 即席重渲染（Display take 消费 rewrite 状态）——ns_split
+                // 转发器族的预渲染 WrongArgsMsg 同面。
+                Error::WrongArgsMsg(e.to_string())
+            })
+        });
+        crate::error::Error::ens_rewrite_set(saved);
+        return match out {
+            Some(r) => r,
+            None => interp.dispatch_values(&call),
+        };
     }
 
     match ens_resolve(interp, def, sub) {
@@ -2405,10 +2501,62 @@ fn dispatch_ensemble_resolved(
             call.extend(impl_words.iter().map(|w| Value::from_str(w.as_str())));
             call.extend(params.iter().cloned());
             call.extend(rest[1..].iter().cloned());
+            // rewrite 状态：与 map 快路径同链式规则；source[1] = 解析后的
+            // 子命令全名（50.5b 钉形：`launch ev` 的头 = "launch event"——
+            // 缩写展开为匹配的注册名）。
+            let saved = crate::error::Error::ens_rewrite_take();
+            {
+                let params_n = def.parameters.len();
+                let (new_r, new_i) = (2 + params_n, impl_words.len() + params_n);
+                let (src, r, i) = match &saved {
+                    None => {
+                        // 全词留存（同 map 快路径），子命令位换解析后的
+                        // 注册名（50.5b 钉形：`launch ev` 头 = "launch
+                        // event"）。-parameters 形的子命令位 = 1+params_n
+                        // （ens3-C 钉形：p2 v1 v2 y 的 [1] 是参数非子命令）。
+                        let mut src: Vec<String> = args
+                            .iter()
+                            .map(|v| v.as_str().to_string())
+                            .collect();
+                        let sub_pos = 1 + params_n;
+                        if sub_pos < src.len() {
+                            src[sub_pos] = ens_matched_name(def, sub);
+                        }
+                        (src, new_r, new_i)
+                    }
+                    Some(rw) => {
+                        let src = rw.source.clone();
+                        if rw.inserted < new_r {
+                            (src, rw.removed + new_r - rw.inserted, new_i)
+                        } else {
+                            (src, rw.removed, rw.inserted + new_i - new_r)
+                        }
+                    }
+                };
+                crate::error::Error::ens_rewrite_set(Some(crate::error::EnsRewrite {
+                    source: src,
+                    removed: r,
+                    inserted: i,
+                }));
+            }
             // D-39① ensstep 批：改写形步事件对（u1/u7 钉形——解析成功
             // 才发；ens_step_dispatch = 无 trace 直呼 / 有 trace 挂
             // exec_step_begin/end 括号）。
-            return ens_step_dispatch(interp, &call);
+            let r = ens_step_dispatch(interp, &call).map_err(|e| {
+                let is_wrong_args = match &e {
+                    Error::WrongNumArgs { .. } => true,
+                    Error::WrongArgsMsg(m) => {
+                        m.starts_with("wrong # args: should be \"")
+                    }
+                    _ => false,
+                };
+                if !is_wrong_args {
+                    return e;
+                }
+                Error::WrongArgsMsg(e.to_string())
+            });
+            crate::error::Error::ens_rewrite_set(saved);
+            return r;
         }
         Ok(None) => {}
     }

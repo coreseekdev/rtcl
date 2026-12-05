@@ -5,6 +5,24 @@ use core::result;
 
 use crate::value::Value;
 
+/// Ensemble rewrite 状态（tclEnsemble.c `ensembleRewrite` 的 rtcl 形，
+/// namespace-50.x 钉族）：wrong-args 消息头改写为根 ensemble 调用词。
+#[derive(Debug, Clone)]
+pub(crate) struct EnsRewrite {
+    /// 根 ensemble 的调用词（ens 名 + 子命令词 + parameters）。
+    pub source: Vec<String>,
+    /// 消息头词数（oracle numRemovedObjs = 2 + numParameters）。
+    pub removed: usize,
+    /// map 前缀注入词数（oracle numInsertedObjs = prefixObjc +
+    /// numParameters；消费时跳过目标 usage 的前 inserted-1 个参数）。
+    pub inserted: usize,
+}
+
+thread_local! {
+    static ENS_REWRITE: std::cell::RefCell<Option<EnsRewrite>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Result type alias for rtcl operations
 pub type Result<T> = result::Result<T, Error>;
 
@@ -205,6 +223,26 @@ impl Error {
     /// (for arity errors that are not of the `should be "cmd arg ..."` form).
     pub fn wrong_args_msg(msg: impl Into<String>) -> Self {
         Error::WrongArgsMsg(msg.into())
+    }
+
+    /// Ensemble rewrite 状态存取（本线程单 interp 会话内 set/restore
+    /// 配对；dispatch_ensemble_resolved 持有，wrong-args 消息构建时
+    /// take 消费一次）。
+    pub(crate) fn ens_rewrite_take() -> Option<EnsRewrite> {
+        ENS_REWRITE.with(|c| c.borrow_mut().take())
+    }
+    pub(crate) fn ens_rewrite_set(s: Option<EnsRewrite>) {
+        ENS_REWRITE.with(|c| *c.borrow_mut() = s);
+    }
+    /// 消息头：source[0..removed] 逐词 Tcl-quote 后空格连接（oracle
+    /// Tcl_WrongNumArgs 的 rewrite 面逐词 TclConvertElement）。
+    pub(crate) fn ens_rewrite_head(rw: &EnsRewrite) -> String {
+        let n = rw.removed.min(rw.source.len());
+        rw.source[..n]
+            .iter()
+            .map(|w| crate::value::tcl_quote(w))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// Create a variable not found error
@@ -644,9 +682,42 @@ impl fmt::Display for Error {
             Error::InvalidCommand { name } => {
                 write!(f, "invalid command name \"{}\"", name)
             }
-            Error::WrongNumArgs { command, expected, usage, .. } => {
+            Error::WrongNumArgs { command, expected, actual, usage, .. } => {
                 // Tcl renders arity errors as a single line:
                 //   wrong # args: should be "cmd arg ..."
+                // ensemble rewrite 在席：头改写为根 ensemble 调用词
+                // （namespace-50.2 钉形 "a b class ?-strict? ..."——usage
+                // 体原样保留）。take 消费一次（配对 restore 在 dispatch）。
+                if let Some(rw) = Error::ens_rewrite_take() {
+                    // objc < toSkip → 放弃改写（oracle tclIndexObj.c：
+                    // "Otherwise it just gets too complicated"——ens3-C
+                    // 钉形：-parameters ensemble 的 0 参 proc 回原名）。
+                    if *actual < rw.inserted {
+                        Error::ens_rewrite_set(Some(rw));
+                        // 落回常规渲染（state 复位由外层 dispatch restore）。
+                        return match usage {
+                            Some(u) if u.is_empty() => {
+                                write!(f, "wrong # args: should be \"{}\"", command)
+                            }
+                            Some(u) => {
+                                write!(f, "wrong # args: should be \"{} {}\"", command, u)
+                            }
+                            None => {
+                                write!(f, "wrong # args: should be \"{} {} args\"", command, expected)
+                            }
+                        };
+                    }
+                    let head = Error::ens_rewrite_head(&rw);
+                    return match usage {
+                        Some(u) if u.is_empty() => {
+                            write!(f, "wrong # args: should be \"{}\"", head)
+                        }
+                        Some(u) => write!(f, "wrong # args: should be \"{} {}\"", head, u),
+                        None => {
+                            write!(f, "wrong # args: should be \"{} {} args\"", head, expected)
+                        }
+                    };
+                }
                 match usage {
                     Some(u) if u.is_empty() => {
                         write!(f, "wrong # args: should be \"{}\"", command)
@@ -659,6 +730,9 @@ impl fmt::Display for Error {
                     }
                 }
             }
+            // proc arity 形不走此臂改写：proc_arity_error 自持 rewrite
+            // （objc<inserted 门 + 参数跳过），此臂二次消费会污染已复位
+            // 状态（ens3-C 钉形）。
             Error::WrongArgsMsg(message) => write!(f, "{}", message),
             Error::VarNotFound { name } | Error::VarUndefined { name } => {
                 write!(f, "can't read \"{}\": no such variable", name)

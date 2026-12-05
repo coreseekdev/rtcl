@@ -351,6 +351,7 @@ impl Interp {
                         &def.params,
                         has_args,
                         next_frame,
+                        cur.len(),
                     ));
                 }
             }
@@ -1247,20 +1248,48 @@ fn proc_arity_error(
     params: &[(String, Option<String>)],
     has_args: bool,
     next_frame: bool,
+    objc: usize,
 ) -> Error {
-    // Tcl list-quotes the command name ("{}", "{a b  c}")
-    // but appends parameter descriptors verbatim ("?arg ...?").
-    let name_word = if proc_name == "apply lambdaExpr" {
+    // ensemble rewrite 在席（namespace-50.x 钉族）：头 = 根 ensemble
+    // 调用词（source[0..removed]），且跳过 map 前缀注入绑定的前
+    // inserted-1 个参数描述符（50.1: {bb foo} 绑 c → "a b d ?e? ..."）。
+    // desiredObjs 长度（1 + 渲染参数数）< inserted → 放弃改写（oracle
+    // tclIndexObj.c 复杂度守卫——ProcWrongNumArgs 传的 objc = numArgs+1
+    // 而非调用 objc；ens3-C 钉形：-parameters 的 0 参 proc 回原名）。
+    // 状态复位由 dispatch restore（此处 take 后原样放回）。
+    let taken = crate::error::Error::ens_rewrite_take();
+    let desired_len = 1 + params.len() - if has_args { 1 } else { 0 };
+    let rewrite = match &taken {
+        Some(rw) if desired_len < rw.inserted => {
+            crate::error::Error::ens_rewrite_set(taken);
+            None
+        }
+        other => other.clone(),
+    };
+    let _ = objc;
+    let name_word = if let Some(rw) = &rewrite {
+        crate::error::Error::ens_rewrite_head(rw)
+    } else if proc_name == "apply lambdaExpr" {
         // Synthetic apply frame: Tcl renders this prefix literally.
         proc_name.to_string()
     } else {
         crate::value::tcl_quote(proc_name)
     };
+    let skip_params = rewrite
+        .as_ref()
+        .map(|r| r.inserted.saturating_sub(1))
+        .unwrap_or(0);
     let mut usage = name_word;
+    let mut skipped = 0usize;
     for (i, (p, d)) in params.iter().enumerate() {
         // `next` 帧：params[0] 是合成的方法名参数（实参里的方法词），
         // tclsh 的 usage 不含它。
         if next_frame && i == 0 {
+            continue;
+        }
+        // rewrite：map 前缀注入绑定的前导参数不进 usage。
+        if skipped < skip_params {
+            skipped += 1;
             continue;
         }
         usage.push(' ');
@@ -1635,22 +1664,8 @@ impl Interp {
                 }
             }
             if !arity_ok {
-                let name_word = crate::value::tcl_quote(&key);
-                let mut usage = name_word;
-                for (i, (p, d)) in def.params.iter().enumerate() {
-                    usage.push(' ');
-                    if has_args && i == def.params.len() - 1 {
-                        usage.push_str("?arg ...?");
-                    } else if d.is_some() {
-                        usage.push('?');
-                        usage.push_str(p);
-                        usage.push('?');
-                    } else {
-                        usage.push_str(p);
-                    }
-                }
                 super::commands::list::set_error_code(self, "TCL WRONGARGS");
-                let e = Error::Msg(format!("wrong # args: should be \"{}\"", usage));
+                let e = proc_arity_error(&key, &def.params, has_args, false, args.len());
                 // 帧清理走共享出口（self.frames 已 push）。
                 self.jit_frame_epilogue_pop(prev_namespace);
                 self.call_depth -= 1;

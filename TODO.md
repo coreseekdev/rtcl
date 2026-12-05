@@ -437,6 +437,15 @@
   （string last 尾参 = ?lastIndex?；first 保持 ?startIndex?）；④ trim
   默认集 = tclDefaultTrimSet 27 字符逐字符钉形（8.6 的 U+1361 已出表）；
   ⑤ bytelength 删除（9.1 移除——byt/bytelength 一律 unknown）。
+- [ ] **error.test 三角 triage（73，2026-12-05 扫描）**：
+  ① errorInfo 行号族（error-2.3：procedure "foo2" line 1 vs oracle
+  line 3——error 命令所在行的定位偏差，CmdSite 行映射）；
+  ② errorstack 族（error-4.6：INNER returnImm vs oracle error；
+  error-6.10：catch 后 errorstack 未清——oracle 报 *BadProc* glob）；
+  ③ try handler 族（error-11.7/12.4：errorCode 变量 NONE vs FOO——
+  on handler 的 -errorcode varname 传播缺失；error-14.3：handler 变量
+  赋值面；error-15.10.x：[try] 覆盖面；error-16.x：return-in-handler
+  语义）。
 - [ ] **icu.test 深坑（58 faces）**：真 ICU C 库功能面（编码检测/
   转换器/规范化）——rtcl 的 rs 复刻不成比例，入档缓议。ensemble 经
   namespace path 解析已修（::tcl::unsupported::icu 可达，2/58 通过）。

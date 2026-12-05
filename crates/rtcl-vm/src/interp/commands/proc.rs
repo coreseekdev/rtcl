@@ -1067,7 +1067,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let tkey = interp.syms.borrow().get(*k).to_string();
                 // 来源标记判据：仅 `variable` 声明产生的链接可重定向
                 //（普通全局链接的改写会跨案例泄漏陈旧别名）。
-                if gkey != tkey && interp.ns_declared_globals.contains(&gkey) {
+                if gkey != tkey && interp.ns_declared_globals.contains_key(&gkey) {
                     match interp.flat_aliases.iter_mut().find(|(k2, _)| *k2 == gkey) {
                         Some((_, t)) => *t = tkey.clone(),
                         None => interp.flat_aliases.push((gkey, tkey)),

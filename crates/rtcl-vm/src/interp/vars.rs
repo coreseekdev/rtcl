@@ -1580,7 +1580,7 @@ impl Interp {
     /// （ns_declared_globals）参与 :: 限定读的重定向——eval 级裸名
     /// 别名不 rename 根限定目标（`set ::x` 语义保持）。
     fn redirect_flat_declared(&self, key: String) -> String {
-        if self.ns_declared_globals.contains(&key) {
+        if self.ns_declared_globals.contains_key(&key) {
             self.redirect_flat(key)
         } else {
             key
@@ -1639,6 +1639,27 @@ impl Interp {
     /// 指针而非引用计数；UNDEFINED 位 + upvars 扫描已零平行存储地实现
     /// 同语义（步骤 4 的 trace 感知臂保留）。
     pub(crate) fn drop_frame_global_links(&mut self, frame_idx: usize) {
+        // ns_declared_globals 引用回收（C1 止血）：帧上每条 `variable`
+        // proc 臂链接都在 ns_declared_globals 持计数——回落归零即移除
+        //（对象 churn 面原每对象一个永驻 String）。
+        if let Some(f) = self.frames.get(frame_idx) {
+            let dead: Vec<String> = f
+                .upvars
+                .values()
+                .filter_map(|l| match l {
+                    UpvarLink::Global(g) => Some(self.syms.borrow().get(*g).to_string()),
+                    _ => None,
+                })
+                .collect();
+            for k in dead {
+                if let Some(c) = self.ns_declared_globals.get_mut(&k) {
+                    *c = c.saturating_sub(1);
+                    if *c == 0 {
+                        self.ns_declared_globals.remove(&k);
+                    }
+                }
+            }
+        }
         let mut keys: Vec<String> = Vec::new();
         if let Some(f) = self.frames.get(frame_idx) {
             for link in f.upvars.values() {

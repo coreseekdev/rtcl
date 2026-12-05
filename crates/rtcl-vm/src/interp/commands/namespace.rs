@@ -275,14 +275,9 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             i += 2;
             Some(args[i - 1].clone())
         } else {
-            // 无值声明落「已声明未定义」ns 变量槽（oracle 钉形：info
-            // vars 即列、read/write trace 可挂——9.1 tcltest Option
-            // 机制的 EstablishAutoConfigureTraces 依赖此面；info exists
-            // 仍 0 = phantom has_value 过滤）。
-            {
-                let q_str = interp.syms.borrow().get(qualified).to_string();
-                interp.global_note_phantom(&q_str);
-            }
+            // 无值声明落「已声明未定义」ns 变量槽——note 在下方
+            // var_frame_idx 分支统一做（C1 止血：此处与 eval 臂重复调
+            // 用两次，8c09c18b 未查到根因时的重复痕迹）。
             i += 1;
             None
         };
@@ -361,7 +356,9 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if interp.syms.borrow().get(ns_part) == ns_s.as_str() {
                 {
                     let q_str = interp.syms.borrow().get(qualified).to_string();
-                    interp.ns_declared_globals.insert(q_str.clone());
+                    // 引用计数（C1 止血）：帧弹出经 drop_frame_global_links
+                    // 回落，归零即移除。
+                    *interp.ns_declared_globals.entry(q_str).or_insert(0) += 1;
                 }
                 {
                     let q_str = interp.syms.borrow().get(qualified).to_string();
@@ -681,6 +678,9 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp
             .ns_command_path
             .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+        // ns_declared_globals 的本 ns 前缀标记随命名空间亡（C1 止血；
+        // 仍存活的声明帧在弹出时对缺失条目自然无操作）。
+        interp.ns_declared_globals.retain(|k, _| !k.starts_with(&prefix));
         // ...and any names its ancestors declared pointing into it
         if let Some(parent) = interp.namespaces.get_mut("::") {
             let child_prefix = var_key(&prefix);

@@ -56,3 +56,12 @@ puts "8b:[namespace origin ::pp]"
 puts "8c:[namespace origin ::set]"
 puts "8d:[namespace which ::pp]"
 puts "8e:[namespace which ::set]"
+# 9) rename 双存在案（§5 step-1 公共核守卫，2026-12-06）：全局 p 与
+#    ::z::p 并存 + path ::z——rename p q 须迁 path 命中的 ::z::p
+#    （path 先于全局裸键；公共核前的 rtcl 曾错拿全局版）。
+proc p {} {return GLOBAL}
+namespace eval ::z { proc p {} {return ZPATH} }
+namespace eval a { namespace path ::z; rename p q
+                   puts [catch {q} m]; puts $m
+                   puts [info commands ::z::p]
+                   puts [info commands ::p] }

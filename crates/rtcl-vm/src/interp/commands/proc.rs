@@ -1561,118 +1561,13 @@ pub(crate) fn move_alias_origins(interp: &mut Interp, old_key: &str, new_key: &s
 /// Resolve a command name to its registered key, mirroring dispatch's
 /// fallback chain (namespace-qualified → exact → `::`-prefixed).
 pub(crate) fn resolve_command_key(interp: &Interp, name: &str) -> Option<String> {
-    // A simple name inside a namespace resolves there first — the order
-    // of `dispatch_values_inner`. Probing the exact key first found the
-    // bare-keyed global command: inside `namespace eval c` with both `h`
-    // and `c::h`, `rename h {}` removed the global one where tclsh
-    // removes `c::h` (and a `tailcall h` reached the global body).
-    let simple_in_ns = interp.syms.borrow().get(interp.current_namespace) != "::"
-        && !name.starts_with("::")
-        && !name.contains("::");
-    if simple_in_ns {
-        let qualified = super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
-        if interp.procs.contains_key(&qualified)
-            || interp.import_aliases.contains_key(&qualified)
-            || interp.commands.contains_key(&qualified)
-        {
-            return Some(qualified);
-        }
-    }
-    if interp.procs.contains_key(name)
-        || interp.import_aliases.contains_key(name)
-        || interp.commands.contains_key(name)
-    {
-        return Some(name.to_string());
-    }
-    // namespace path 走查（ARCH-TODO §5/A2 族，2026-12-06：rename 的
-    // 解析器漏 path 臂——oracle 钉形：path 命中的 proc 可 rename 且
-    // 迁入当前 ns 的新名，原 proc 从源 ns 消失；rtcl 曾报 command
-    // doesn't exist）。次序与 lookup_command_key/dispatch 一致：
-    // 当前 ns → path → 全局。
-    if !interp.ns_command_path.is_empty() {
-        let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
-        if let Some(path) = interp.ns_command_path.get(&cur) {
-            for ns in path {
-                let q = format!("{}::{}", ns, name);
-                if interp.procs.contains_key(&q)
-                    || interp.import_aliases.contains_key(&q)
-                    || interp.commands.contains_key(&q)
-                    || interp.ensembles.contains_key(&q)
-                {
-                    return Some(q);
-                }
-            }
-        }
-    }
-    if interp.syms.borrow().get(interp.current_namespace) != "::" && !name.starts_with("::") {
-        let qualified =
-            super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
-        if interp.procs.contains_key(&qualified)
-            || interp.import_aliases.contains_key(&qualified)
-            || interp.commands.contains_key(&qualified)
-        {
-            return Some(qualified);
-        }
-    }
-    if !name.starts_with("::") && name.contains("::") {
-        let qualified = format!("::{}", name);
-        if interp.procs.contains_key(&qualified)
-            || interp.import_aliases.contains_key(&qualified)
-            || interp.commands.contains_key(&qualified)
-        {
-            return Some(qualified);
-        }
-    }
-    // Colon runs collapse in command names: `p1:::g` names `::p1::g`.
-    if name.contains("::") {
-        let norm = super::namespace::normalise(name);
-        if norm != name
-            && (interp.procs.contains_key(&norm) || interp.commands.contains_key(&norm))
-        {
-            return Some(norm);
-        }
-    }
-    // A `::`-qualified simple name in the global namespace: builtins and
-    // global procs are keyed unqualified (`rename ::unknown ...`, 52.6).
-    if name.starts_with("::") && !name[2..].contains("::") {
-        let bare = &name[2..];
-        if interp.procs.contains_key(bare)
-            || interp.commands.contains_key(bare)
-            || interp.ensembles.contains_key(bare)
-        {
-            return Some(bare.to_string());
-        }
-    }
-    // Namespace ensembles resolve like commands for rename — same order.
-    let mut keys: Vec<String> = if simple_in_ns {
-        vec![
-            super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name),
-            name.to_string(),
-        ]
-    } else {
-        vec![name.to_string()]
-    };
-    if !name.starts_with("::") {
-        // A relative name from the global level names `::name`
-        // (ensembles created with `-command ::foo`, renamed as `foo`).
-        keys.push(format!("::{}", name));
-    }
-    if let Some(k) = keys.into_iter().find(|k| interp.ensembles.contains_key(k)) {
-        return Some(k);
-    }
-    // Import aliases are real commands: renaming one moves the alias
-    // itself, not the origin (48.2).
-    let alias_key = if name.starts_with("::") {
-        name.to_string()
-    } else if interp.syms.borrow().get(interp.current_namespace) != "::" {
-        super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name)
-    } else {
-        format!("::{}", name)
-    };
-    if interp.import_aliases.contains_key(&alias_key) {
-        return Some(alias_key);
-    }
-    None
+    // §5 step-1（2026-12-06）：委托公共核（臂序单源——原形含独立
+    // 的 qualified/bare/path/::foo/colon-runs/::pp/ensembles/alias
+    // 八臂，其中 path 臂曾插位 bare 之后——双存在案 oracle 钉形
+    // `rename p q`（全局 p + ::z::p + path ::z）应迁 ::z::p，rtcl
+    // 曾错拿全局版）。键按注册原形（::set → 裸 "set"——rename 的
+    // 键消费契约）。
+    super::namespace::resolve_command_common(interp, name).map(|(key, _facet)| key)
 }
 
 #[cfg(test)]

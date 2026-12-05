@@ -3141,65 +3141,102 @@ fn render_ens_wrong_args(interp: &Interp, e: Error) -> Error {
     }
 }
 
-/// Resolve a command name (relative or `::`-qualified) to its registered
-/// key: procs are stored fully qualified, builtins unqualified.  Returns
-/// the *alias* key when the name is an import alias.
-pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> {
-    let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), name);
-    if interp.procs.contains_key(&qualified) || interp.import_aliases.contains_key(&qualified) {
-        return Some(qualified);
+/// 命令解析的**公共核**（ARCH-TODO §5 step-1，2026-12-06）：单一臂
+/// 序 = Tcl 解析律（namespace.n NAME RESOLUTION）：
+///   ① 当前 ns 限定（qualify 归一 colon-runs / 前缀）
+///   ② namespace path 走查（当前 ns → path → 全局）
+///   ③ 全局裸键（内建/全局 proc 键未限定）
+///   ④ 相对限定 `foo::p` → `::foo::p`
+///   ⑤ abs-simple 裸键（`::pp` / `::set` 形）
+/// 每级探四表（procs / import_aliases / ensembles / commands）。
+/// 委托方：[`lookup_command_key`]（origin/which/import 臂——裸键回
+/// `::` 形显示契约）、[`resolve_command_key`]（rename——键按注册原
+/// 形）。dispatch 热路径链（eval.rs）臂序已与本序对齐（A2 止血），
+/// §5-step-2 统一表落地后同源化。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CmdFacet {
+    Proc,
+    Alias,
+    Ensemble,
+    Builtin,
+}
+
+fn command_facet_of(interp: &Interp, key: &str) -> Option<CmdFacet> {
+    if interp.procs.contains_key(key) {
+        Some(CmdFacet::Proc)
+    } else if interp.import_aliases.contains_key(key) {
+        Some(CmdFacet::Alias)
+    } else if interp.ensembles.contains_key(key) {
+        Some(CmdFacet::Ensemble)
+    } else if interp.commands.contains_key(key) {
+        Some(CmdFacet::Builtin)
+    } else {
+        None
     }
-    if interp.commands.contains_key(&qualified) {
-        return Some(qualified);
+}
+
+pub(crate) fn resolve_command_common(
+    interp: &Interp,
+    name: &str,
+) -> Option<(String, CmdFacet)> {
+    let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+    // ① 当前 ns 限定名（::-prefixed 名经 qualify 归一后同探——
+    //    colon-runs（`p1:::g` → `::p1::g`）由此覆盖）。
+    let qualified = qualify(&cur, name);
+    if let Some(f) = command_facet_of(interp, &qualified) {
+        return Some((qualified, f));
     }
-    // namespace path 走查（tcl 命令解析序：当前 ns → path → 全局；
-    // A2 止血：原在父链与裸键之后——次序与分发器归位一致）。
-    // mathop.test 钉形：`namespace path ::tcl::mathop` 后 `+` 由
-    // ::tcl::mathop::+ 解析（bignum 精度路由），bare 命中绝不遮蔽。
+    // ② namespace path 走查。次序纪律（ARCH-TODO A2/§5）：**path 先
+    //    于全局裸键**——oracle 钉形（双存在案）：全局 p + ::z::p +
+    //    `namespace path ::z` 时 `rename p q` 迁 ::z::p（path 命中），
+    //    全局 ::p 原样；bare 先探会错拿全局版。
     if !interp.ns_command_path.is_empty() {
-        let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
         if let Some(path) = interp.ns_command_path.get(&cur) {
             for ns in path {
                 let q = format!("{}::{}", ns, name);
-                if interp.procs.contains_key(&q)
-                    || interp.import_aliases.contains_key(&q)
-                    || interp.commands.contains_key(&q)
-                    || interp.ensembles.contains_key(&q)
-                {
-                    return Some(q);
+                if let Some(f) = command_facet_of(interp, &q) {
+                    return Some((q, f));
                 }
             }
         }
     }
-    // 裸名直查（内建/全局 proc 键未限定）——全局回退位（path 之后，
-    // A2 止血移位；空 path 时一次布尔判定即出，热路径零额外成本）。
-    if interp.procs.contains_key(name)
-        || interp.import_aliases.contains_key(name)
-        || interp.commands.contains_key(name)
-    {
-        return Some(qualify("::", name));
+    // ③ 全局裸键（内建/全局 proc 键未限定）——全局回退位（path 之
+    //    后；空 path 时一次四表判定即出）。
+    if let Some(f) = command_facet_of(interp, name) {
+        return Some((name.to_string(), f));
     }
-    // 父链走查删除（A2 止血）：Tcl 不沿父命名空间找命令
-    //（namespace.n:277 "The default command resolution path is always
-    // empty"）；oracle 实测 `namespace eval a::b` 内 `p`（::a 有 p）
-    // 调用与 namespace origin 双双 invalid。eb034cb3 的 error.test
-    // 动机（全局导入的 testConstraint 于 ::tcl::test::error 可见）由
-    // 全局回退满足，改后跑 error.test 钉族确认。
-    // Builtins are keyed unqualified: `::set` resolves to `set`
-    //（§5/A2 族补口 2026-12-06：abs-simple 名同时探 procs/aliases/
-    // ensembles 裸键——`namespace origin ::pp` 对全局 proc 曾漏
-    // （oracle 返回 ::pp）；与 rename 的 ::pp 臂同形）。
-    let stripped = qualified.strip_prefix("::")?;
-    if !stripped.contains("::") {
-        if interp.commands.contains_key(stripped)
-            || interp.procs.contains_key(stripped)
-            || interp.import_aliases.contains_key(stripped)
-            || interp.ensembles.contains_key(stripped)
-        {
-            return Some(qualified);
+    // ④ 相对限定 `foo::p` → `::foo::p`（ensemble `-command ::foo`
+    //    改名 `foo` 形）。
+    if !name.starts_with("::") && name.contains("::") {
+        let q = format!("::{}", name);
+        if let Some(f) = command_facet_of(interp, &q) {
+            return Some((q, f));
+        }
+    }
+    // ⑤ abs-simple 裸键（`::pp` / `::set` → 全局裸键；oracle 钉形：
+    //    origin/which 双返 ::形，rename 迁裸键）。
+    if name.starts_with("::") && !name[2..].contains("::") {
+        let bare = &name[2..];
+        if let Some(f) = command_facet_of(interp, bare) {
+            return Some((bare.to_string(), f));
         }
     }
     None
+}
+
+/// Resolve a command name (relative or `::`-qualified) to its registered
+/// key: procs are stored fully qualified, builtins unqualified.  Returns
+/// the *alias* key when the name is an import alias.
+/// 契约（§5 step-1）：恒回 **::-限定键**（显示面）——公共核的裸键解
+/// （abs-simple/全局裸键）在此回 `::` 形；alias 键交
+/// [`origin_of`] 跟链。
+pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> {
+    let (key, _facet) = resolve_command_common(interp, name)?;
+    if key.starts_with("::") {
+        Some(key)
+    } else {
+        Some(format!("::{}", key))
+    }
 }
 
 /// Follow the import-alias chain from a command name to the fully

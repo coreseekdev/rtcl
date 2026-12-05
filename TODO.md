@@ -375,6 +375,11 @@
   入命令在子 ns eval 内不可解析（tcl 命令解析 = 子 ns → 父链 → ::，
   rtcl 未达 :: 的导入命令）——error.test 第 23 行起全断。最小复现
   /tmp/nsimp.tcl、/tmp/imp.tcl。
+- [ ] **chan.test 挂起点 = chan-16.9 socket accept/event 面**（rtcl
+  能力缺口 → 挂起被 timeout 20 归 ERR）：chan-16.9 用 proc
+  chan-16.9-accept {sock addr port} + chan event readable + chan
+  gets 回调——socket 事件机器面。同类 socket/event 测试（ioSock 等
+  也 ERR）同因。**非可快速修复面**——能力缺口挂账。
 - [ ] **mathop.test 293 失败根因链**（二测 ERR 解除后进主表）：oracle
   顶层裸 `+` = invalid command name（mathop 仅在导入 ns 可用）；rtcl
   全局暴露 = 结构性分歧（拆分面注册名的非限定可见性）。TestOp 助手

@@ -976,50 +976,79 @@ fn list_commands_in(
         },
     };
 
-    // Walk the Tcl-order log: keys currently live in any command table,
-    // visible (not hidden).  Dedup to the LAST log occurrence (recreates),
-    // replay the per-namespace subsequence through the Tcl hash-table
-    // mechanics (tclsh's iteration order), then filter by glob.
-    let live = |key: &str| -> bool {
+    // 表序枚举（ARCH-TODO §5 step-2 / B1-a，2026-12-06）：统一命令表
+    // 的每命名空间序表直接给出尾名的 Tcl 迭代序（桶 0..N 链头→尾）
+    // ——旧 command_order 账本 + dedup-to-last + tcl_order 重放退役。
+    // 活性由注册/注销漏斗保证（键四表全死即摘链，序表无墓碑）；kind
+    // 过滤（info procs 面 = 非 commands 子表在席）与 rtcl 扩展命令
+    // 隐藏面（::oo::define::property 等——oracle 清单无此名，oo22 k4/
+    // oo4 p5 钉形；A1 语义原样）在枚举端按律应用。键形按注册原形
+    // 记账（全局裸键 / 限定键并存）：序表项重构全限定形后双形探测，
+    // 与旧 live() 的 alt-form 检查同律。
+    let listed_kind = |full: &str| -> bool {
         let hit = |k: &str| {
             (interp.cmd.procs.contains_key(k)
                 || interp.cmd.import_aliases.contains_key(k)
                 || interp.cmd.ensembles.contains_key(k)
                 || (builtins && interp.cmd.commands.contains_key(k)))
-                // rtcl 扩展命令隐藏面（::oo::define::property 等——
-                // oracle 清单无此名，oo22 k4/oo4 p5 钉形）。
                 && !interp.oo.oo_hidden_ns_cmds.contains(k)
         };
-        hit(key)
-            || (key.starts_with("::") && hit(&key[2..]))
-            || hit(&format!("::{}", key))
+        hit(full) || (full.starts_with("::") && hit(&full[2..]))
     };
-    let mut seen: crate::interp::varmap::FxHashedMap<&str, usize> = crate::interp::varmap::FxHashedMap::default();
-    for (i, key) in interp.command_order.iter().enumerate() {
-        if live(key) {
-            seen.insert(key.as_str(), i);
-        }
-    }
-    // Collect (full key, table tail) pairs per target table — tclsh's
-    // namespace tables hash the command TAIL, so the replay runs on tails.
+    // (full key, tail) 对：尾名来自序表（tclsh 的命名空间表本就按尾
+    // 名散列——每 ns 一张序表即其精确同构），全键形重构（渲染面
+    // specific pattern 需要——旧账本双形键渲染后同形，misc 单测/探针
+    // 钉形）。
     let mut eff_keys: Vec<(String, String)> = Vec::new();
     let mut glob_keys: Vec<(String, String)> = Vec::new();
-    for (i, key) in interp.command_order.iter().enumerate() {
-        if seen.get(key.as_str()) != Some(&i) {
-            continue;
+    let mut push_table = |ns: &str, out: &mut Vec<(String, String)>| {
+        for tail in interp.cmd.order_tails(ns) {
+            let full = if ns == "::" {
+                format!("::{}", tail)
+            } else {
+                format!("{}::{}", ns, tail)
+            };
+            if listed_kind(&full) {
+                out.push((full, tail.to_string()));
+            }
         }
-        let (ns, tail) = split_key_ns(key);
-        if ns == eff {
-            eff_keys.push((key.clone(), tail));
-        } else if merge_globals && ns == "::" {
-            glob_keys.push((key.clone(), tail));
-        }
+    };
+    push_table(&eff, &mut eff_keys);
+    if merge_globals && eff != "::" {
+        push_table("::", &mut glob_keys);
     }
+    // oo 对象 ns 的虚拟 `my`/`myclass` 合成面（oracle 钉形：清单含
+    // 二者，序 = 与真键同表的哈希力学——oo22 p4/p9：`myclass my`）。
+    // 旧实现把合成尾并进 eff_keys 后统一过 tcl_order 重放；表序时代
+    // 真键已居桶序，合成尾仍在表外——加入后须**再重放一次**才能落
+    // 同一力学位（纯合成面 = tcl_order([my, myclass]) = `myclass my`
+    // 逐位）。
+    let mut synthetic = false;
     if builtins && interp.oo.has_virtual_my(&eff) && !eff_keys.iter().any(|(_, t)| t == "my") {
         eff_keys.push((format!("{}::my", eff), "my".to_string()));
+        synthetic = true;
     }
     if builtins && interp.oo.is_object_ns(&eff) && !eff_keys.iter().any(|(_, t)| t == "myclass") {
         eff_keys.push((format!("{}::myclass", eff), "myclass".to_string()));
+        synthetic = true;
+    }
+    if synthetic {
+        let ordered: Vec<String> = crate::interp::tclhash::tcl_order(
+            eff_keys.iter().map(|(_, t)| t.as_str()),
+        )
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let mut by_tail: crate::interp::varmap::FxHashedMap<String, (String, String)> =
+            crate::interp::varmap::FxHashedMap::default();
+        for (full, tail) in std::mem::take(&mut eff_keys) {
+            let t = tail.clone();
+            by_tail.entry(t).or_insert((full, tail));
+        }
+        eff_keys = ordered
+            .into_iter()
+            .filter_map(|t| by_tail.remove(&t))
+            .collect();
     }
     let mut out: Vec<Value> = Vec::new();
     let mut listed: crate::interp::varmap::FxHashedSet<String> = crate::interp::varmap::FxHashedSet::default();
@@ -1033,7 +1062,9 @@ fn list_commands_in(
         for (full, tail) in keys {
             first_of.entry(tail.as_str()).or_insert_with(|| full.as_str());
         }
-        for tail in crate::interp::tclhash::tcl_order(keys.iter().map(|(_, t)| t.as_str())) {
+        // 表序直读（§5 step-2）：序表给出的尾名已是 Tcl 迭代序
+        // （增量维护 = 同一力学），重放退役。
+        for tail in keys.iter().map(|(_, t)| t.as_str()) {
             if let Some(sp) = simple {
                 if !super::super::glob_match(sp, tail) {
                     continue;

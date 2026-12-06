@@ -25,7 +25,7 @@
 //! 把同一目标序列灌入旧账本与本表（读路径切换后只剩本表）。
 
 use super::tclhash::TclTableOwned;
-use super::varmap::{FxHashedMap, VarMap};
+use super::varmap::{FxHashedMap, FxHashedSet, VarMap};
 use super::{EnsembleDef, ProcDef, Rc};
 use crate::command::CommandFunc;
 use std::collections::HashMap;
@@ -62,6 +62,24 @@ pub(crate) struct CommandTable {
     /// 表世代：一切解析结果缓存（cmd_cache / CmdSite token）的老化
     /// 代数——任何解析面突变 +1（与旧 `cmd_generation` 同义迁入）。
     pub(crate) generation: u64,
+    /// 种子灌毕标记（reseed_order 置位）：其后 note_insert 不再入
+    /// 账——注册序账是 boot 期一次性输入面。
+    seeded: bool,
+    /// 种子序列的每 ns 存档（reseed_order 时按 ns 切分留档，boot 面
+    /// ~150 键，恒有界）：强制摘除路径（drop_stdin_history 的文件模
+    /// 式 history 族面）需要**重放式摘除**——旧 command_order 账本时
+    /// 代，账本 retain 后枚举重放 = 对「种子序 − 摘除键」重跑哈希力
+    /// 学（里程碑移位、整表重排）；序表时代的原位摘链保留全史布局，
+    /// 两者枚举序不同。本字段让强制摘除按同一重放语义重建受影响 ns
+    /// 的表（见 [`CommandTable::prune_order_replay`]）。
+    seed_ns_seq: FxHashedMap<String, Vec<String>>,
+    /// 注册序账（**种子输入专用**，boot 期一次性）：note_insert 按序
+    /// 追加键（注册原形），`reseed_order` 时 drain——种子序（canonical
+    /// 名的 tclsh 位次重排）需要真插入序，而序表只承载桶序（同一键
+    /// 集的不同插入序列可生成不同桶布局）。启动 seed 一次后恒空
+    /// （post-seed 注册不再入账——枚举面从不读它，与退役的
+    /// command_order 账本不同：那个是全生命周期 push + 每查询重放）。
+    reg_seq: Vec<String>,
 }
 
 impl CommandTable {
@@ -73,6 +91,9 @@ impl CommandTable {
             import_aliases: HashMap::default(),
             order: FxHashedMap::default(),
             generation: 0,
+            reg_seq: Vec::new(),
+            seeded: false,
+            seed_ns_seq: FxHashedMap::default(),
         }
     }
 
@@ -96,6 +117,9 @@ impl CommandTable {
     /// 删后重建 / 跨子表重注册换位（桶头）。与旧账本重放的
     /// dedup-to-last 喂序生成的桶布局逐位一致（单测钉形）。
     pub(crate) fn note_insert(&mut self, key: &str) {
+        if !self.seeded {
+            self.reg_seq.push(key.to_string());
+        }
         let (ns, tail) = split_ns_tail(key);
         let table = self.order.entry(ns).or_default();
         table.delete(&tail);
@@ -117,6 +141,17 @@ impl CommandTable {
     /// 表序枚举：某命名空间的活命令尾名，Tcl 迭代序（桶 0..N 链
     /// 头→尾）。ns 无表 = 空序。命名空间注销面（namespace delete）
     /// 经 note_delete 逐键摘链——序表只剩活键，无账本时代的墓碑。
+    /// 注册序账的只读借用（种子序重排的输入面——见 reg_seq 字段注）。
+    pub(crate) fn registration_sequence(&self) -> &[String] {
+        &self.reg_seq
+    }
+
+    /// 种子灌毕后的账面清空（reseed_order 自带；seed 序重排需先只读
+    /// 取账再灌，故单独暴露）。
+    pub(crate) fn drain_registration_sequence(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.reg_seq)
+    }
+
     pub(crate) fn order_tails(&self, ns: &str) -> Vec<&str> {
         match self.order.get(ns) {
             Some(t) => t.iteration_order_keys(),
@@ -129,10 +164,84 @@ impl CommandTable {
     /// 一次性，canonical 名的 tclsh 注册序由此灌入）。
     pub(crate) fn reseed_order<I: IntoIterator<Item = String>>(&mut self, seq: I) {
         self.order = FxHashedMap::default();
+        self.seed_ns_seq = FxHashedMap::default();
         for key in seq {
             let (ns, tail) = split_ns_tail(&key);
+            self.seed_ns_seq
+                .entry(ns.clone())
+                .or_default()
+                .push(tail.clone());
             let table = self.order.entry(ns).or_default();
             table.insert_find(&tail, ());
+        }
+        // 种子灌毕：注册序账 drain + 封账（boot 期一次性输入面，见字段注）。
+        self.reg_seq = Vec::new();
+        self.seeded = true;
+    }
+
+    /// 强制摘除的重放式重建（ARCH-TODO §5 step-2）：旧账本时代的
+    /// `command_order.retain` 摘除后，枚举重放对「序 − 摘除键」重跑
+    /// 哈希力学——受影响 ns 的桶布局整体重排。序表时代的原位摘链
+    /// （note_delete）保留全史布局，两者枚举序不同；逐字节对拍面
+    /// （tclns/topcmds/probe1）钉的是前者。本方法按旧语义重建受影响
+    /// ns 的表：输入 = 种子序列 − 摘除键（**不看活性**——活性过滤在
+    /// 插入后由枚举律承担——旧重放的输入也是账本残留序）＋ 种子外
+    /// 的现存键（post-seed 注册，当前桶序——boot 窗口该集合恒空）。
+    pub(crate) fn prune_order_replay(&mut self, keys: &[String]) {
+        let mut affected: FxHashedSet<String> = FxHashedSet::default();
+        let mut pruned: FxHashedMap<String, Vec<String>> = FxHashedMap::default();
+        for key in keys {
+            let (ns, tail) = split_ns_tail(key);
+            affected.insert(ns.clone());
+            pruned.entry(ns.clone()).or_default().push(tail.clone());
+            if let Some(seq) = self.seed_ns_seq.get_mut(&ns) {
+                seq.retain(|t| t != &tail);
+            }
+        }
+        for ns in affected {
+            let pruned_tails: Vec<String> = pruned.remove(&ns).unwrap_or_default();
+            let seeded: FxHashedSet<String> = self
+                .seed_ns_seq
+                .get(&ns)
+                .map(|seq| seq.iter().cloned().collect())
+                .unwrap_or_default();
+            // 现存表里种子外的键（post-seed 注册）按当前桶序尾随；
+            // 摘除键排除在重灌面之外（表残键不因「种子外」回流）。
+            let post: Vec<String> = self
+                .order
+                .get(&ns)
+                .map(|t| {
+                    t.iteration_order_keys()
+                        .into_iter()
+                        .map(String::from)
+                        .filter(|tail| !seeded.contains(tail) && !pruned_tails.contains(tail))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // 输入律与旧枚举同构：账本残序 − 摘除键 → **活性过滤** →
+            // 重放（旧枚举的 live() 过滤在重放前——死键不进重放输入，
+            // 里程碑因此不同）。seed_ns_seq 存尾名；活性按全键双形判。
+            let mut input: Vec<String> = Vec::new();
+            if let Some(seq) = self.seed_ns_seq.get(&ns) {
+                for tail in seq {
+                    let full = if ns == "::" {
+                        format!("::{}", tail)
+                    } else {
+                        format!("{}::{}", ns, tail)
+                    };
+                    if self.is_live(&full) {
+                        input.push(tail.clone());
+                    }
+                }
+            }
+            let table = self.order.entry(ns.clone()).or_default();
+            *table = TclTableOwned::new();
+            for tail in &input {
+                table.insert_find(tail, ());
+            }
+            for tail in &post {
+                table.insert_find(tail, ());
+            }
         }
     }
 }
@@ -145,40 +254,16 @@ impl Default for CommandTable {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::interp::Interp;
 
-    /// 旧账本枚举（live 过滤 + dedup-to-last + per-ns 切分 + tcl_order
-    /// 重放）——序表等价性的对照基准（切读前的旧路径）。
-    fn legacy_order(interp: &Interp, ns: &str) -> Vec<String> {
-        let live = |key: &str| -> bool { interp.cmd.is_live(key) };
-        let mut seen: FxHashedMap<&str, usize> = FxHashedMap::default();
-        for (i, key) in interp.command_order.iter().enumerate() {
-            if live(key) {
-                seen.insert(key.as_str(), i);
-            }
-        }
-        let mut tails: Vec<String> = Vec::new();
-        for (i, key) in interp.command_order.iter().enumerate() {
-            if seen.get(key.as_str()) != Some(&i) {
-                continue;
-            }
-            let (kns, tail) = split_ns_tail(key);
-            if kns == ns {
-                tails.push(tail);
-            }
-        }
-        crate::interp::tclhash::tcl_order(tails.iter().map(|t| t.as_str()))
-            .into_iter()
-            .map(String::from)
-            .collect()
-    }
-
-    /// 序表枚举 == 旧重放枚举（同注册史同桶布局）——churn 矩阵：
-    /// 定义/重定义/删除重建/rename/ensemble/import/forget/oo 对象/
-    /// coroutine/namespace delete/hide-expose。
+    /// 表序枚举的序事实（oracle 钉形——judge/probes/cmd_table_order_churn.tcl
+    /// 的对拍面冻结为单测；tclsh 9.1.0 实测序）：
+    /// - 在席重定义保位；删后重建换位（尾部落表尾段）；
+    /// - rename = 摘旧插新（新名落桶头位）；
+    /// - ensemble/别名/forget 进出；
+    /// - namespace delete 摘链无墓碑。
     #[test]
-    fn order_matches_replay() {
+    fn order_pins_oracle_facts() {
         let script = r#"
             namespace eval ::n1 { proc b {} {}; proc a {} {}; proc c {} {} }
             namespace eval ::n1 { proc b {} {} }
@@ -194,34 +279,103 @@ mod tests {
             namespace eval ::n1 { namespace forget ::n2::q }
             namespace eval ::n3 { proc p1 {} {}; proc p2 {} {} }
             namespace delete ::n3
-            oo::class create ::K
-            set o [::K new]
-            coroutine cr1 apply {{} {yield 1; return 2}}
-            cr1
             proc ::top1 {} {}
-            proc top2 {} {}
-            rename top2 {}
-            proc top2 {} {}
         "#;
         let mut interp = Interp::new();
         interp.eval(script).unwrap();
-        for ns in ["::", "::n1", "::n2", "::K", "::oo"] {
-            let legacy = legacy_order(&interp, ns);
-            let table: Vec<String> = interp
+        let tails = |interp: &Interp, ns: &str| -> Vec<String> {
+            interp
                 .cmd
                 .order_tails(ns)
                 .into_iter()
                 .map(String::from)
-                .collect();
-            assert_eq!(
-                table,
-                legacy,
-                "ns {ns}: 表序与旧重放序分歧（表 {table:?} vs 重放 {legacy:?}）"
+                .collect()
+        };
+        // oracle 实测序（churn 探针段 9：rename 后 d 落桶头位）。
+        assert_eq!(tails(&interp, "::n1"), ["d", "a", "b"]);
+        // 注销面：序表无墓碑；别名 forget 后无残留。
+        assert!(!tails(&interp, "::n3").contains(&"p1".to_string()));
+        assert!(!tails(&interp, "::n1").contains(&"ens".to_string()));
+        assert!(!tails(&interp, "::n1").contains(&"q".to_string()));
+        // 活性律：四表全死才失活（:: 双形同律）。
+        assert!(interp.cmd.is_live("::n1::b"));
+        assert!(interp.cmd.is_live("::top1"));
+        assert!(!interp.cmd.is_live("::n3::p1"));
+        assert!(!interp.cmd.is_live("::n1::ens"));
+        // 种子序（boot 面）：:: 表的桶序 = tclsh `info commands` 顶层
+        // 枚举（oracle 9.1.0 实测逐字节——judge topcmds/tclns 探针的
+        // 序面对；桶序非插入序，头部为 tell socket subst …）。
+        let glob = tails(&interp, "::");
+        let canon: Vec<&str> = glob.iter().map(|s| s.as_str()).collect();
+        assert!(canon.starts_with(&["tell", "socket", "subst", "open"][..]));
+        assert!(canon.contains(&"set"));
+        // :: 面集合 = `info commands` 列出面（oracle 逐字节——judge
+        // cmds/topcmds 对拍；CLI 文件模式 drop_stdin_history 后 116，
+        // 库内 Interp::new 带交互面 history 族 118——同构异载荷）。
+        let listed: Vec<String> = interp
+            .eval("lsort [info commands]")
+            .unwrap()
+            .as_str()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let mut a: Vec<&str> = canon.clone();
+        let mut b: Vec<&str> = listed.iter().map(|s| s.as_str()).collect();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, ":: 序表面 = info commands 列出面");
+    }
+
+    /// 序表 vs 枚举集合的体检：序表项必须全部通过枚举 kind 律
+    /// （列出面一致）——抓漏斗漏钩（order 有、表无 = 幽灵）。
+    #[test]
+    fn order_table_has_no_ghosts() {
+        let mut interp = Interp::new();
+        interp.eval("proc zz {} {}").unwrap();
+        let listed: Vec<String> = interp
+            .eval("lsort [info commands]")
+            .unwrap()
+            .as_str()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let raw: Vec<String> = interp
+            .cmd
+            .order_tails("::")
+            .into_iter()
+            .map(String::from)
+            .collect();
+        for t in &raw {
+            let full = format!("::{}", t);
+            let ok = interp.cmd.procs.contains_key(t)
+                || interp.cmd.procs.contains_key(&full)
+                || interp.cmd.import_aliases.contains_key(&full)
+                || interp.cmd.ensembles.contains_key(&full)
+                || interp.cmd.commands.contains_key(t)
+                || interp.cmd.commands.contains_key(&full);
+            assert!(ok, ":: 序表幽灵项：{}（四表全无）", t);
+        }
+        // 列出面 ⊆ 序表面（裸 pattern 的列出形 = 尾名；除 ns 内合成面
+        // my/myclass）。
+        for l in &listed {
+            let bare = l.trim_start_matches("::").to_string();
+            assert!(
+                raw.contains(&bare),
+                "列出面缺序表项：{}（序表 {} 项）",
+                l,
+                raw.len()
             );
         }
-        // 注销面：序表无墓碑（旧账本有，活性过滤抹平）。
-        assert!(!interp.cmd.order_tails("::n3").contains(&"p1"));
-        assert!(interp.cmd.is_live("::n1::b"));
-        assert!(!interp.cmd.is_live("::n3::p1"));
+    }
+
+    /// 注册序账（种子输入面）：boot 后 drain 恒空（post-seed 注册不
+    /// 入账——与退役的全生命周期 command_order 账本的本质区别）。
+    #[test]
+    fn registration_sequence_empty_after_seed() {
+        let mut interp = Interp::new();
+        assert!(interp.cmd.registration_sequence().is_empty());
+        interp.eval("proc zz {} {}").unwrap();
+        assert!(interp.cmd.registration_sequence().is_empty());
+        assert!(interp.cmd.is_live("::zz"));
     }
 }

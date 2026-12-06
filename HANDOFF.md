@@ -2820,3 +2820,40 @@ hide_command API）；ns_order/变量表/array/dict/oo 子表的 tcl_order 面
   opt 3089853 bytes）后复跑——crash-wasm **ALL PASS (52)**、node
   test.js **26 passed, 0 failed**（rtcl-vm 核心路径变更的 wasm 侧
   复确认；快照层 native Rc 世界，wasm 无钩子同门）。
+
+
+---
+
+## wave-1 双分支合并验收（2026-12-06，master c0cc82c3→ecfb2751）
+
+并行分支 feat/wave1-unified-cmdtable（4 提交，§5-step-2 统一命令表）
+与 feat/wave1-stdlib-snapshot（3 提交，F1 boot 快照）依次 no-ff 并入
+master；唯一文本冲突 = ARCH-TODO 第 1 波进度行（两边各清一半，合并
+后第 1 波全清），代码面 eval/mod/vm_exec/proc/misc 全部自动合并。
+
+### 合并树全量验收终态
+
+- workspace **1566/0**；judge **97/0**；probes **542/2**（基线内
+  pkgconfig/var_link；542 = 新增 f1_interp_isolation）；sweep **0 分歧**；
+  perf-gate **11/11 ok**——proc-dispatch 30→17µs（统一表）、解析面
+  -40%~-60% 保持、**startup 新面 815→973（+19%，带内）**；crash-gate
+  **125/7**（既有定谳集）。
+- quick-gates（tag=acceptance）：**14/15 rc=0**——judge/probes/vm-lib
+  909/vm-lib-nostd 909/wasm-lib/4×check/wasm32/minimal-default/
+  tcl-stdlib 21/relocated-bin 全 rc=0；唯一 rc=1 = vm-embedded，见下。
+- crash-wasm **52/52 ALL PASS**；node test.js **26/0**。
+
+### 合并验收抓出的分支报告失实（已修）
+
+- **vm-embedded rc=1**：cmd_table::tests::order_pins_oracle_facts 的
+  oracle 序头断言在 embedded 组合（无 net feature，`socket` 缺席）红。
+  双 worktree 复跑定谳 = **feat/wave1-unified-cmdtable 分支单独同红**
+  （其报告「vm-embedded 854/0」漏了该组合的后段/复跑），非合并语义
+  冲突。修 = 断言加 net 门（管辖面 = 完整注册集）+ 失败消息带桶序头
+  （ecfb2751）；embedded **857/0**、nostd **909/0** 复验绿。
+
+### §5 过时注记修正
+
+- 「step-3 ::rtcl 迁移待用户裁定（未裁定前 A1 不动）」系裁定前旧文；
+  裁定 = 必须 import（0490190d + cf192e4e 落地），ARCH-TODO §5 已
+  改为沿革注记。

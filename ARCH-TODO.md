@@ -1416,8 +1416,11 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 > 每个臂启用前先 oracle 钉形验证（arm 的新增只允许在「oracle 也
 > 解析」的前提下发生——否则不启）。step-2 = B1-a 命令表（枚举序从
 > 重放转增量，TCL_INIT_CMD_ORDER/hidden 随 A1 退役）。**step-3 =
-> A1 的 ::rtcl:: 迁移需要用户裁定（委托可见 vs 必须 import——文档
-> 明言）**，未裁定前 A1 不动。
+> A1 的 ::rtcl:: 迁移【已裁定并落地，2026-12-06】**：用户裁定 =
+> 必须 import（0490190d + cf192e4e：28 原生扩展名 + 10 proc 迁
+> ::rtcl 全量导出、json 族迁 ::rtcl::json、hidden_commands 集退役、
+> ext 测试 feature 门控）。本段旧文「委托可见 vs 必须 import 待裁定、
+> 未裁定前 A1 不动」系裁定前的过时注记，留档于此仅作沿革。
 
 **数据**
 

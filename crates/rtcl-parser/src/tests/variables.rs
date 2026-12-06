@@ -95,17 +95,13 @@ fn test_var_namespace_prefix_only() {
     }
 }
 
-/// Nested array index with parens: `$a(b(c))`.
+/// Nested array index with parens: `$a(b(c))` —— 9.1 oracle 律
+/// （g7x/g8x 钉形 2026-12-06：下标文本里的 `(` 硬解析错
+/// `invalid character in array index`；8.6 的嵌套宽容已退役）.
 #[test]
 fn test_array_nested_parens() {
-    let cmds = parse("set x $a(b(c))").unwrap();
-    match &cmds[0].words[2] {
-        Word::VarRef(name) => {
-            assert!(name.starts_with("a("), "name: {:?}", name);
-            assert!(name.contains("b(c)"), "should have nested parens: {:?}", name);
-        }
-        w => panic!("expected VarRef, got {:?}", w),
-    }
+    let err = parse("set x $a(b(c))").unwrap_err();
+    assert_eq!(err.message, "invalid character in array index");
 }
 
 /// Array index with backslash-paren: `$a(x\))`.
@@ -359,29 +355,24 @@ fn test_paren_expr_sugar_unclosed() {
 
 // --- Paren scanning (tclsh parity: unclosed `(` is `missing )`) ---
 
-/// Unclosed paren in quoted context: `"$a(foo"` errors `missing )`
-/// (tclsh scans for the closer at parse time, parseOld-10.14).
+/// Unclosed paren in quoted context: `"$a(foo"` —— 9.1 oracle 律：
+/// 下标扫描先于引号词闭合（ParseQuotedString → ParseTokens →
+/// ParseVarName 嵌套扫描），`foo` 后的 `"` 是引号词闭合符但在下标
+/// 语法里是 TYPE_BAD_ARRAY_INDEX → 硬解析错 invalid character in
+/// array index（早于 missing )）.
 #[test]
 fn test_unclosed_paren_quoted() {
     let err = parse("set x \"$a(foo\"").unwrap_err();
-    assert_eq!(err.message, "missing )");
+    assert_eq!(err.message, "invalid character in array index");
 }
 
-/// Nested paren: `$a(b(c)d` — the FIRST `)` closes the index (tclsh
-/// scans without nesting: `set a(b(c) 7; set x $a(b(c)d` → "7d",
-/// probed on 8.6.17), leaving `d` literal.
+/// Nested paren: `$a(b(c)d` —— 9.1 oracle 律（g7x 钉形 2026-12-06）：
+/// 下标文本里的内层 `(` 硬解析错（8.6.17 的 "7d" first-`)`-绕行已在
+/// 9.1 退役——TYPE_BAD_ARRAY_INDEX 含 paren）。
 #[test]
 fn test_unbalanced_nested_paren_backtrack() {
-    let cmds = parse("set x $a(b(c)d").unwrap();
-    match &cmds[0].words[2] {
-        Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::VarRef(n) if n.starts_with("a("))),
-                "should contain VarRef(a(...)): {:?}", parts);
-            assert!(parts.iter().any(|w| matches!(w, Word::Literal(s) if s == "d")),
-                "should contain literal d: {:?}", parts);
-        }
-        w => panic!("expected Concat, got {:?}", w),
-    }
+    let err = parse("set x $a(b(c)d").unwrap_err();
+    assert_eq!(err.message, "invalid character in array index");
 }
 
 /// Unclosed paren doesn't consume newline: `$a(foo\nset y 1` still

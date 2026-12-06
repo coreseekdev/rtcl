@@ -180,6 +180,7 @@ pub use rd::IncrementalScript;
 /// and brackets).  Returns `true` if the script can be parsed without needing
 /// more input.  Used by `info complete` and multi-line REPL input.
 pub use completeness::is_complete;
+pub use rd::scan;
 
 #[cfg(test)]
 mod tests;

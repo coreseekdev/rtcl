@@ -1039,74 +1039,19 @@ impl<'a> ExprParser<'a> {
     /// `{*[$\[]*}` 钉形：`[` 计 +1 而 `]` 只消 -1 → 扫描越界吞掉真
     /// 闭符，string match 收到 1 参）。
     fn collect_bracket_command(&mut self) -> String {
-        let mut cmd = String::new();
-        let mut depth = 1;
-        let mut braces = 0i32;
-        let mut in_quote = false;
-        while !self.is_at_end() {
-            if in_quote {
-                let c = self.advance();
-                if c == '\\' && !self.is_at_end() {
-                    cmd.push(c);
-                    cmd.push(self.advance());
-                    continue;
-                }
-                if c == '"' {
-                    in_quote = false;
-                }
-                cmd.push(c);
-                continue;
-            }
-            if braces > 0 {
-                let c = self.advance();
-                if c == '\\' && !self.is_at_end() {
-                    cmd.push(c);
-                    cmd.push(self.advance());
-                    continue;
-                }
-                if c == '{' {
-                    braces += 1;
-                } else if c == '}' {
-                    braces -= 1;
-                }
-                cmd.push(c);
-                continue;
-            }
-            let c = self.peek();
-            match c {
-                '"' => {
-                    in_quote = true;
-                    cmd.push(self.advance());
-                }
-                '{' => {
-                    braces += 1;
-                    cmd.push(self.advance());
-                }
-                '}' => {
-                    braces -= 1;
-                    cmd.push(self.advance());
-                }
-                '[' => {
-                    depth += 1;
-                    cmd.push(self.advance());
-                }
-                ']' => {
-                    depth -= 1;
-                    let c = self.advance();
-                    if depth == 0 {
-                        return cmd;
-                    }
-                    cmd.push(c);
-                }
-                '\\' => {
-                    cmd.push(self.advance());
-                    if !self.is_at_end() {
-                        cmd.push(self.advance());
-                    }
-                }
-                _ => cmd.push(self.advance()),
-            }
-        }
+        // 边界律 = rd::scan::skip_bracket_script（G1 1.4 单一规则源，
+        // oracle tclParse ParseCommand 律：命令起始位注释、词首引号/
+        // 花括号、`$` 引用的下标吞 `]`——原 in_quote/braces 盲态与主
+        // 扫描器分叉，expr 与 eval 同一边界）。
+        let open = self.pos - 1; // '[' 已消费
+        let chars = self.chars.as_slice();
+        let (cmd, after) = match rtcl_parser::rd::scan::skip_bracket_script(chars, open, 0) {
+            Ok(after) => (chars[open + 1..after - 1].iter().collect(), after),
+            // 未闭：EOF 前的部分文本仍交求值（原行为——oracle 的
+            // TclSubstParse 也按可解析前缀求值）.
+            Err(_) => (chars[open + 1..].iter().collect(), self.chars.len()),
+        };
+        self.pos = after;
         cmd
     }
 
@@ -1313,30 +1258,27 @@ impl<'a> ExprParser<'a> {
     /// `${a{b}c}` 读成 "a{b"；oracle 读 "a{b}c"。tclVar.c
     /// Tcl_ParseVarName 同律）。进入时 self 指在 `{`。
     fn scan_braced_var_name(&mut self) -> String {
-        self.advance(); // consume '{'
-        let mut name = String::new();
-        let mut depth = 1usize;
-        while !self.is_at_end() {
-            let c = self.peek();
-            if c == '\\' {
-                name.push(self.advance());
-                if !self.is_at_end() {
-                    name.push(self.advance());
-                }
-                continue;
+        // 配对律 = rd::scan::skip_braced（G1 1.4：tclVar.c
+        // Tcl_ParseVarName 的深度配对 + 反斜杠跳字）；EOF 保留部分名
+        // （原行为——后续读变量按部分名报 no such variable）。
+        let open = self.pos; // 指在 '{'
+        let chars = self.chars.as_slice();
+        match rtcl_parser::rd::scan::skip_braced(
+            chars,
+            open,
+            "missing close-brace for variable name",
+        ) {
+            Ok(after) => {
+                let name: String = self.chars[open + 1..after - 1].iter().collect();
+                self.pos = after;
+                name
             }
-            if c == '{' {
-                depth += 1;
-            } else if c == '}' {
-                depth -= 1;
-                if depth == 0 {
-                    self.advance(); // consume '}'
-                    return name;
-                }
+            Err(_) => {
+                let name: String = self.chars[open + 1..].iter().collect();
+                self.pos = self.chars.len();
+                name
             }
-            name.push(self.advance());
         }
-        name
     }
 
     fn parse_var_name(&mut self) -> String {

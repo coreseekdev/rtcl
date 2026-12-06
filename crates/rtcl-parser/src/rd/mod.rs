@@ -6,6 +6,7 @@
 
 mod cursor;
 mod escape;
+pub mod scan; // 边界扫描单一规则源（G1 1.4）——外部消费者经 lib.rs 再导出
 pub mod token;  // Public for re-export in lib.rs
 mod tokens;
 mod word;

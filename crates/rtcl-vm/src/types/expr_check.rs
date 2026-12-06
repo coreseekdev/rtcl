@@ -7,6 +7,8 @@
 //! for barewords.  Runs as a pre-pass before rtcl's own evaluator, which
 //! keeps full responsibility for the semantics of expressions that pass.
 
+use rtcl_parser::rd::scan;
+
 const LIMIT: usize = 25; // tclCompExpr.c substring limit
 const HEAD: usize = LIMIT - 3; // 22 chars kept of over-long substrings
 
@@ -728,6 +730,16 @@ fn scan_nested(
     r
 }
 
+/// rd::scan 的 ScanFail → expr_check 的 (msg, blame_offset, caret_len)
+/// 三元组：EOF 失败的 caret 长度恒为 1（开括号本身，旧约定）；hard
+/// 错误的 caret 覆盖到出事字节——trailing-garbage 的 end == offset
+/// → caret 0（parseExpr-21.45 的省略窗口钉形），bad-index 覆盖到
+/// 非法字符（21.44 钉形）。
+fn scan_fail_err(f: scan::ScanFail) -> ScanErr {
+    let len = if f.incomplete { 1 } else { f.end - f.offset };
+    (f.message.to_string(), f.offset, len)
+}
+
 fn scan_quoted(e: &[u8], open: usize) -> Result<usize, ScanErr> {
     let mut i = open + 1;
     while i < e.len() {
@@ -735,10 +747,20 @@ fn scan_quoted(e: &[u8], open: usize) -> Result<usize, ScanErr> {
             b'\\' => i += 2,
             b'"' => return Ok(i),
             b'[' => {
-                let end = scan_nested(e, i, scan_script)?;
-                i = end + 1;
+                // 边界律走共享原语（G1 1.4 单一规则源）；scan_nested 的
+                // thread_local 深度与原语 depth 参数同口径（每层一个 `[`）.
+                let end = scan::skip_bracket_script(e, i, SCAN_DEPTH.with(|d| d.get() as usize))
+                    .map_err(scan_fail_err)?;
+                i = end; // 原语返回已越过 `]` 的索引（scan_script 旧约是 ] 自身）
             }
-            b'$' => {
+            // 9.1 expr 引号串（oracle 钉形 2026-12-06）：`$` 后跟名字
+            // 起始才解析变量引用（含下标语法错误的预检——e3 钉形
+            // `expr {"$x("}` → invalid character in array index）；其余
+            // 字面（e4 钉形 `expr {"a" + "$"}` → 数值错非预检错）。
+            b'$' if e.get(i + 1).is_some_and(|&c| {
+                c == b'{' || c.is_ascii_alphanumeric() || c == b'_' || c == b':' || c >= 0x80
+            }) =>
+            {
                 let end = scan_nested(e, i, scan_variable)?;
                 i = end;
             }
@@ -749,28 +771,11 @@ fn scan_quoted(e: &[u8], open: usize) -> Result<usize, ScanErr> {
 }
 
 /// Scan a braced body from its opening `{`.  Returns the index of the
-/// matching `}`.
+/// matching `}`.  配对律 = rd::scan::skip_braced（G1 1.4 单一规则源）.
 fn scan_braced(e: &[u8], open: usize) -> Result<usize, ScanErr> {
-    let mut i = open + 1;
-    let mut depth = 1usize;
-    while i < e.len() {
-        match e[i] {
-            b'\\' => i += 2,
-            b'{' => {
-                depth += 1;
-                i += 1;
-            }
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Ok(i);
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    Err(("missing close-brace".to_string(), open, 1))
+    scan::skip_braced(e, open, "missing close-brace")
+        .map_err(scan_fail_err)
+        .map(|after| after - 1)
 }
 
 /// Is `b` a valid byte to follow a complete word inside a script?
@@ -788,26 +793,55 @@ fn word_boundary(b: u8) -> bool {
 fn scan_script(e: &[u8], open: usize) -> Result<usize, ScanErr> {
     let mut i = open + 1;
     let mut word_start = true;
+    // 命令起始位（注释可起）：进入 `[` 后 / 换行 / `;` 之后（`\r` 是
+    // 空白不恢复——tclParse 律，原语 skip_command 同形）。oracle 钉形
+    // ec1（2026-12-06）：`expr {[# c] + 1}` → missing close-bracket——
+    // tclCompExpr.c:958 对 `[` 内容直接 Tcl_ParseCommand，注释生效。
+    let mut cmd_start = true;
     while i < e.len() {
         if e[i] == b']' {
             return Ok(i);
         }
         if word_boundary(e[i]) {
             word_start = true;
+            if e[i] == b'\n' || e[i] == b';' {
+                cmd_start = true;
+            }
             i += 1;
             continue;
         }
         match e[i] {
+            b'#' if cmd_start => {
+                // 注释到行尾（反斜杠续行延展）——与原语 skip_comment 同律.
+                i = scan::skip_comment(e, i);
+                continue;
+            }
             b'\\' => {
                 i += 2;
-                word_start = false;
+                // backslash-newline 是空白等价（词分隔）：后续词重新起词
+                //（原语 skip_command 同律；`\r\n` 对占 3 字节）。
+                let was_nl = i >= 1 && e[i - 1] == b'\n';
+                let was_crlf = i >= 2 && e[i - 2] == b'\r' && e[i - 1] == b'\n';
+                if was_nl || was_crlf {
+                    word_start = true;
+                    // 续行是空白等价，不恢复命令起始位（`\`+NL 后的 # 非注释）.
+                } else {
+                    word_start = false;
+                }
+                cmd_start = false;
             }
             b'[' => {
-                let end = scan_nested(e, i, scan_script)?;
-                i = end + 1;
+                // 内部脚本律（注释/词首/$ 下标吞 ]）= 共享原语
+                //（G1 1.4）；SCAN_DEPTH 与原语 depth 同口径（每层一个
+                // `[`），上限同为 1000.
+                let end = scan::skip_bracket_script(e, i, SCAN_DEPTH.with(|d| d.get() as usize))
+                    .map_err(scan_fail_err)?;
+                i = end; // 原语返回已越过 `]` 的索引
                 word_start = false;
+                cmd_start = false;
             }
             b'"' | b'{' if word_start => {
+                cmd_start = false;
                 let (closed, reason) = if e[i] == b'"' {
                     (scan_nested(e, i, scan_quoted)?, "extra characters after close-quote")
                 } else {
@@ -832,13 +866,21 @@ fn scan_script(e: &[u8], open: usize) -> Result<usize, ScanErr> {
                 i = after;
             }
             b'$' => {
-                let end = scan_nested(e, i, scan_variable)?;
+                // `[` 内容是脚本语境（tclCompExpr.c:958 直接
+                // Tcl_ParseCommand）：`$` 引用走脚本律（ParseVarName，
+                // orphan 字面、下标文本吞 `]`、缺 `)` 等 EOF）——dd3
+                // 钉形 2026-12-06（`expr {[string range $$b 0 1]}` →
+                // can't read "b"，非 invalid character）。
+                let end = scan::skip_var_ref(e, i, SCAN_DEPTH.with(|d| d.get() as usize))
+                    .map_err(scan_fail_err)?;
                 i = end;
                 word_start = false;
+                cmd_start = false;
             }
             _ => {
                 i += 1;
                 word_start = false;
+                cmd_start = false;
             }
         }
     }
@@ -877,8 +919,11 @@ fn scan_variable(e: &[u8], dollar: usize) -> Result<usize, ScanErr> {
                 b')' => return Ok(i + 1),
                 b'\\' => i += 2,
                 b'[' => {
-                    let end = scan_nested(e, i, scan_script)?;
-                    i = end + 1;
+                    // 下标内的命令替换：共享原语（`[` 恒为整层嵌套，
+                    // 与 scan_script 的 `[` 臂同口径）.
+                    let end = scan::skip_bracket_script(e, i, SCAN_DEPTH.with(|d| d.get() as usize))
+                        .map_err(scan_fail_err)?;
+                    i = end; // 原语返回已越过 `]` 的索引
                 }
                 b'$' => {
                     let end = scan_nested(e, i, scan_variable)?;
@@ -953,3 +998,149 @@ pub fn parsing_frame(expr: &str) -> String {
     }
 }
 
+
+#[cfg(test)]
+mod scan_consistency {
+    //! 跨扫描器一致性模糊测试（ARCH-TODO G1 1.4）：expr 预检的
+    //! scan_script 与 rd::scan 共享原语在同一输入上必须给出相同边界。
+    //! 语料 = judge 语料 + probes（oracle 钉过的输入）+ 确定性变异
+    //! （xorshift 种子固定 → CI 可复现）。
+    use super::*;
+    use std::path::Path;
+
+    struct XorShift(u64);
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+    }
+
+    /// 语料装载：judge/corpus/*.tcl + judge/probes/*.tcl（总字节上限
+    /// 4MB）；语料缺席（如打包环境）时退回内置种子——测试仍验证
+    /// 变异空间，只是少了 oracle 钉过的输入.
+    fn load_seeds() -> Vec<String> {
+        let mut seeds: Vec<String> = vec![
+            "set x [expr {$a($k) + [format %d 7]}]".into(),
+            "subst {[a\"b;c\"d]}; puts ${a{b}c} [# c]".into(),
+            "list {*}{a b} [llength a\"b] \"$x(a]b)\"".into(),
+        ];
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../judge");
+        let mut total = 0usize;
+        for dir in ["corpus", "probes"] {
+            let dir = base.join(dir);
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            let mut paths: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for p in paths {
+                if p.extension().and_then(|e| e.to_str()) != Some("tcl") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&p) else { continue };
+                if total + text.len() > 4_000_000 {
+                    break;
+                }
+                total += text.len();
+                seeds.push(text);
+            }
+        }
+        seeds
+    }
+
+    fn mutate(s: &str, rng: &mut XorShift) -> String {
+        let mut v = s.as_bytes().to_vec();
+        const SPECIAL: &[u8] = b"[]{}\"$;\\#\n\r ab";
+        match rng.next() % 5 {
+            0 => {
+                let keep = (rng.next() as usize) % (v.len() + 1);
+                v.truncate(keep);
+            }
+            1 => {
+                // 复制随机切片
+                if !v.is_empty() {
+                    let n = v.len();
+                    let a = (rng.next() as usize) % n;
+                    let b = (rng.next() as usize) % n;
+                    let (lo, hi) = (a.min(b), a.max(b) + 1);
+                    let seg = v[lo..hi].to_vec();
+                    let at = (rng.next() as usize) % (n + 1);
+                    let tail = v.split_off(at);
+                    v.extend_from_slice(&seg);
+                    v.extend(tail);
+                }
+            }
+            2 => {
+                let c = SPECIAL[(rng.next() as usize) % SPECIAL.len()];
+                let at = (rng.next() as usize) % (v.len() + 1);
+                v.insert(at, c);
+            }
+            3 => {
+                if !v.is_empty() {
+                    v.remove((rng.next() as usize) % v.len());
+                }
+            }
+            _ => {
+                if !v.is_empty() {
+                    let i = (rng.next() as usize) % v.len();
+                    v[i] = SPECIAL[(rng.next() as usize) % SPECIAL.len()];
+                }
+            }
+        }
+        String::from_utf8_lossy(&v).into_owned()
+    }
+
+    /// 不变量：expr 预检与共享原语在同一 `[...]` 上——(a) 双 Ok 端点
+    /// 相等；(b) 原语 Err ⟹ 预检 Err（expr 的词律是原语的超集，不
+    /// 可能更宽松）；(c) 双 Err 且消息相同 ⟹ 归因位相等。消息不同
+    /// 的 Err-vs-Err 合法：expr 语境的 `$` 校验会先于区域失败报
+    /// invalid character "$"（oracle e1 钉形——expr 与脚本语境确有
+    /// 分权）.
+    fn check_one(wrapped: &str, cases: &mut usize) {
+        let e = wrapped.as_bytes();
+        let via_expr = scan_script(e, 0);
+        let via_prim = scan::skip_bracket_script(e, 0, 0);
+        *cases += 1;
+        match (via_expr, via_prim) {
+            // 端点约定：scan_script 返回 `]` 自身索引，原语返回越过索引.
+            (Ok(a), Ok(b)) => assert_eq!(a, b - 1, "端点分歧: {wrapped:?}"),
+            (Err(ref m1), Ok(_)) => panic!("预检严于原语(合法仅 $ 校验类): {wrapped:?} expr={m1:?} prim=Ok"),
+            (Ok(_), Err(f)) => panic!("预检松于原语: {wrapped:?} expr=Ok prim={f:?}"),
+            (Err((m1, o1, _)), Err(f2)) => {
+                if m1 == f2.message {
+                    assert_eq!(o1, f2.offset, "归因位分歧: {wrapped:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scan_script_matches_shared_primitive() {
+        let seeds = load_seeds();
+        let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
+        let mut cases = 0usize;
+        for seed in &seeds {
+            let mut script = seed.trim().to_string();
+            if script.is_empty() {
+                continue;
+            }
+            // 原脚本 + 8 轮累积变异；统一包成 `[...]` 后比较（两个
+            // 扫描器都以 open+1 为扫描起点，e[0] 必须是 `[`）.
+            check_one(&format!("[{script}]"), &mut cases);
+            for _ in 0..8 {
+                script = mutate(&script, &mut rng);
+                if script.len() > 8_000 {
+                    break;
+                }
+                check_one(&format!("[{script}]"), &mut cases);
+            }
+            if cases > 6_000 {
+                break;
+            }
+        }
+        assert!(cases > 1_000, "变异空间过小: {cases}");
+    }
+}

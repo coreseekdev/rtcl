@@ -663,29 +663,23 @@ fn test_parse_1_56_escaped_paren_in_index() {
     }
 }
 
-/// parse-1.57-1.58: Unbalanced ( in array index (x( is the key)
-/// NOTE: jimtcl backtracks to the last valid ) when parens are unbalanced.
-/// PEG cannot easily replicate this. For now, rtcl treats this as
-/// $a followed by literal (x() — a known limitation.
+/// parse-1.57-1.58: Unbalanced ( in array index.
+/// 9.1 oracle 律（g1x/g7x 钉形 2026-12-06）：下标文本里的 `(` 是
+/// TYPE_BAD_ARRAY_INDEX —— 硬解析错 `invalid character in array
+/// index`（8.6 时代的嵌套宽容/jimtcl backtrack 已随 9.1 退役；
+/// `parse("set x $a(x()")` 同形）。
 #[test]
 fn test_parse_1_58_unbalanced_paren_in_index() {
-    // jimtcl: $a(x() → array access with key "x("
-    // rtcl: $a followed by literal "(x()" — different but parses
-    let result = parse("set x $a(x()");
-    assert!(result.is_ok(), "should not fail to parse: {:?}", result);
+    let err = parse("set x $a(x()").unwrap_err();
+    assert_eq!(err.message, "invalid character in array index");
 }
 
-/// parse-1.60: " in array index
+/// parse-1.60: " in array index —— 9.1 oracle 律（g2x 钉形 2026-12-06）：
+/// 下标文本里的 `"` 硬解析错.
 #[test]
 fn test_parse_1_60_quote_in_index() {
-    let cmds = parse("set x $a(x\")").unwrap();
-    match &cmds[0].words[2] {
-        Word::VarRef(name) => {
-            assert!(name.starts_with("a("), "should be array: {}", name);
-            assert!(name.contains("x\""), "index should contain '\\\"': {}", name);
-        }
-        w => panic!("expected var_ref, got {:?}", w),
-    }
+    let err = parse("set x $a(x\")").unwrap_err();
+    assert_eq!(err.message, "invalid character in array index");
 }
 
 /// parse-1.61: Quote escape inside cmd sub
@@ -981,15 +975,10 @@ fn test_parse_1_55_escaped_paren_in_index() {
     }
 }
 
-/// parse-1.59/60: Quote in array index `$a(x")`.
+/// parse-1.59/60: Quote in array index `$a(x")` —— 9.1 oracle 律
+/// （g2x 钉形 2026-12-06）：下标文本里的 `"` 硬解析错.
 #[test]
 fn test_parse_1_59_quote_in_index() {
-    let cmds = parse("set x $a(x\")").unwrap();
-    match &cmds[0].words[2] {
-        Word::VarRef(name) => {
-            assert!(name.starts_with("a("), "should be array: {:?}", name);
-            assert!(name.contains("x\""), "index should contain quote: {:?}", name);
-        }
-        w => panic!("expected VarRef, got {:?}", w),
-    }
+    let err = parse("set x $a(x\")").unwrap_err();
+    assert_eq!(err.message, "invalid character in array index");
 }

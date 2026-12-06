@@ -148,31 +148,18 @@ fn tokenize(expr: &str) -> Option<Vec<Token>> {
             continue;
         }
 
-        // Command substitution: [script] — depth-balanced, exactly the
-        // runtime evaluator's collect_bracket_command scan.
+        // Command substitution: [script] —— 边界律 = rd::scan::
+        // skip_bracket_script（G1 1.4 单一规则源：注释/词首/$ 下标吞
+        // `]`；原盲计深度与运行期 collect 分叉）。原语失败（未闭/词区
+        // 未闭）→ None 回落树走查（其预检/求值已是 oracle 律）.
         if chars[i] == '[' {
             let content_char = i + 1;
-            let mut script = String::new();
-            let mut depth = 1;
-            i += 1;
-            while i < len && depth > 0 {
-                let c = chars[i];
-                i += 1;
-                if c == '[' {
-                    depth += 1;
-                    script.push(c);
-                } else if c == ']' {
-                    depth -= 1;
-                    if depth > 0 {
-                        script.push(c);
-                    }
-                } else {
-                    script.push(c);
-                }
-            }
-            if depth > 0 {
-                return None; // unclosed bracket — runtime error path
-            }
+            let after = match crate::rd::scan::skip_bracket_script(chars.as_slice(), i, 0) {
+                Ok(after) => after,
+                Err(_) => return None, // 回落树走查
+            };
+            let script: String = chars[content_char..after - 1].iter().collect();
+            i = after;
             tokens.push(Token::Cmd(script, boff[content_char]));
             continue;
         }
@@ -184,17 +171,19 @@ fn tokenize(expr: &str) -> Option<Vec<Token>> {
                 return None;
             }
             if chars[i] == '{' {
-                // ${name}
-                i += 1;
-                let start = i;
-                while i < len && chars[i] != '}' {
-                    i += 1;
-                }
-                if i >= len {
-                    return None;
-                }
-                let name: String = chars[start..i].iter().collect();
-                i += 1; // skip '}'
+                // ${name} —— 配对律 = rd::scan::skip_braced（深度配对 +
+                // 反斜杠跳字）；失败 → None 回落树走查.
+                let open = i;
+                let after = match crate::rd::scan::skip_braced(
+                    chars.as_slice(),
+                    open,
+                    "missing close-brace for variable name",
+                ) {
+                    Ok(after) => after,
+                    Err(_) => return None,
+                };
+                let name: String = chars[open + 1..after - 1].iter().collect();
+                i = after;
                 // Reject array refs and nested expressions
                 if name.contains('(') || name.contains('[') {
                     return None;
@@ -214,25 +203,14 @@ fn tokenize(expr: &str) -> Option<Vec<Token>> {
                 }
                 // $name(index)：数组元素读——括号内原文（可含 $k/[..] 嵌套）
                 // 作为名字的一部分发射；LoadVar 的执行（eval_var_ref）做
-                // 下标替换。配对括号扫描；未闭合回落树走查。
+                // 下标替换。边界 = rd::scan::skip_var_index（9.1 文法：
+                // 首个 `)` 终止、`(`/引号/花括号硬解析错——后者回落树走
+                // 查按 oracle 报错）；未闭合同样回落.
                 if i < len && chars[i] == '(' {
-                    let mut depth = 0;
-                    while i < len {
-                        match chars[i] {
-                            '(' => depth += 1,
-                            ')' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    i += 1;
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        i += 1;
-                    }
-                    if depth != 0 {
-                        return None; // unclosed subscript — runtime error path
+                    let paren = i;
+                    match crate::rd::scan::skip_var_index(chars.as_slice(), paren, 0) {
+                        Ok(after) => i = after,
+                        Err(_) => return None, // 回落树走查
                     }
                 }
                 let name: String = chars[start..i].iter().collect();

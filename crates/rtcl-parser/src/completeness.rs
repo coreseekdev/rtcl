@@ -2,162 +2,122 @@
 /// and brackets).  Returns `true` if the script can be parsed without needing
 /// more input.  Used by `info complete` and multi-line REPL input.
 ///
-/// ARCH-TODO G1 止血（2026-12-06）：重写为单一规则扫描器——
-/// * 注释态：`#` 在命令起始位（脚本头 / 换行 / `;` / 进入 `[...]` 后）
-///   起注释到行尾，反斜杠续行延展——注释内引号/花括号是字面
-///   （oracle 钉形 `# say "hello` / `# {` → complete=1）；
-/// * 词首跟踪：`"` 只在词首开字符串（`llength a"b` → 1，词中引号是
-///   字面）；花括号任意位置配对（Tcl 解析律）；
-/// * `[...]` 递归同规则（`[llength a"b]` 的词中引号不再是字符串起点
-///   ——原 skip_brackets 盲计盲扫，与主扫描器规则分叉）。
-/// 结构收敛方向（wave 1 项 1.4）：rd/word.rs 为唯一权威规则源，本
-/// 文件最终只剩「调主扫描器并丢弃结果」一层。
+/// ARCH-TODO G1 结构项 1.4（2026-12-06）：本文件是 oracle
+/// `CommandComplete`（tclParse.c:2407）的语义——**结果 = !incomplete**，
+/// 不是"无解析错误"：引号/花括号闭合后的多余字符、下标里的非法字符
+/// 都是硬解析错但不等待更多输入（p1a `info complete {set v "ab"cd}`
+/// → 1、n8 钉形），只有未闭合区域（含缺 `)` 的下标——n2 钉形）返回 0。
+///
+/// 区域配对全部委托 rd::scan 原语（单一规则源）；词首/注释状态是
+/// 顶层循环自有的：
+/// * 注释态：`#` 在命令起始位（脚本头 / 换行 / `;`）起注释到行尾，
+///   反斜杠续行延展——注释内引号/花括号是字面（oracle 钉形
+///   `# say "hello` / `# {` → complete=1）；
+/// * 词首跟踪：`"` / `{` 只在词首开区域；词中 `{` 是普通字符
+///   （z1/z6 钉形 `info complete "llength a{b"` → 1）；`${` 的变量名
+///   区域任意位置配对（ParseVarName）；
+/// * 嵌套 `[...]` 闭合后**非**词首（p2a 钉形 `info complete {set x
+///   [a]"b}` → 1——词中引号不再开字符串）；
+/// * `[...]` 内部（含注释、`$` 下标吞 `]` 等）由 skip_bracket_script
+///   按 oracle 全律处理。
 pub fn is_complete(source: &str) -> bool {
-    /// Scan a script region (top level or inside `[...]`) from `i` with
-    /// the full Tcl boundary rules.  Returns `Some(index after the
-    /// region)` — for bracket regions that is after the terminating
-    /// `]` — or `None` if the region is unterminated at EOF.
-    fn scan_script(bytes: &[u8], mut i: usize, in_brackets: bool) -> Option<usize> {
-        // 命令起始位（注释可起）：脚本头 / 换行 / `;` / 进入 `[` 后。
-        let mut at_cmd_start = true;
-        // 词首位（`"` 开字符串）：空白 / 换行 / `;` / `[` 之后。
-        let mut at_word_start = true;
-        while i < bytes.len() {
-            match bytes[i] {
-                b' ' | b'\t' => {
-                    i += 1;
-                    at_word_start = true;
+    let b = source.as_bytes();
+    let mut i = 0;
+    // 命令起始位（注释可起）：脚本头 / 换行 / `;` / `\r`。
+    let mut at_cmd_start = true;
+    // 词首位（`"` / `{` 开区域）：空白 / 换行 / `;` / `[` 之后——嵌套
+    // `]` 闭合后置否（D1）。
+    let mut at_word_start = true;
+    while i < b.len() {
+        match b[i] {
+            b' ' | b'\t' | 0x0c => {
+                i += 1;
+                at_word_start = true;
+            }
+            b'\n' | b'\r' | b';' => {
+                i += 1;
+                at_cmd_start = true;
+                at_word_start = true;
+            }
+            b'#' if at_cmd_start => {
+                // 注释：到行尾；反斜杠续行延展（`# \\\n}` 的 `}` 是
+                // 注释字面）。注释内引号/花括号不参与配对。
+                i = scan::skip_comment(b, i);
+            }
+            b'"' if at_word_start => {
+                at_cmd_start = false;
+                at_word_start = false;
+                match scan::skip_quoted(b, i, 0) {
+                    Ok(after) => i = after,
+                    // 缺引号 = 等更多输入；硬解析错（trailing-garbage）
+                    // 不等待（CommandComplete = !incomplete）。
+                    Err(f) => return !f.incomplete,
                 }
-                b'\n' | b'\r' | b';' => {
-                    i += 1;
-                    at_cmd_start = true;
-                    at_word_start = true;
+            }
+            b'{' if at_word_start => {
+                at_cmd_start = false;
+                at_word_start = false;
+                match scan::skip_braced(b, i, "missing close-brace") {
+                    Ok(after) => i = after,
+                    Err(f) => return !f.incomplete,
                 }
-                b'#' if at_cmd_start => {
-                    // 注释：到行尾；反斜杠续行延展（`# \\\n}` 的 `}` 是
-                    // 注释字面）。注释内引号/花括号不参与配对。
-                    while i < bytes.len() {
-                        if bytes[i] == b'\\'
-                            && i + 1 < bytes.len()
-                            && (bytes[i + 1] == b'\n'
-                                || (bytes[i + 1] == b'\r'
-                                    && i + 2 < bytes.len()
-                                    && bytes[i + 2] == b'\n'))
-                        {
-                            i += if bytes[i + 1] == b'\r' { 3 } else { 2 };
-                            continue;
+            }
+            b'$' => {
+                // `$` 引用整体律（tclVar.c ParseVarName）：`${` 变量名
+                // 区域任意位置配对（z2 钉形 `${a{b` → incomplete）、
+                // `(`-下标缺 `)` 等待更多输入（n2 钉形）、下标非法字符
+                // 硬解析错（n8 钉形）。
+                at_cmd_start = false;
+                match scan::skip_var_ref(b, i, 0) {
+                    Ok(after) => {
+                        i = after;
+                        at_word_start = false;
+                    }
+                    Err(f) => return !f.incomplete,
+                }
+            }
+            b'[' => {
+                // 嵌套命令替换：整体律（注释/词首/`$` 下标吞 `]`）在
+                // 原语内；闭合后非词首（D1，p2a 钉形）。
+                at_cmd_start = false;
+                at_word_start = false;
+                match scan::skip_bracket_script(b, i, 0) {
+                    Ok(after) => i = after,
+                    Err(f) => return !f.incomplete,
+                }
+            }
+            b'\\' => {
+                at_cmd_start = false;
+                i += 1;
+                if i < b.len() {
+                    let was_newline = b[i] == b'\n'
+                        || (b[i] == b'\r' && i + 1 < b.len() && b[i + 1] == b'\n');
+                    i += 1;
+                    // 反斜杠换行在（有效）输入末尾 = 命令未完，等
+                    // 下一行（parseOld-15.2：`info complete "abc\<NL>"`
+                    // → 0）。
+                    if was_newline {
+                        while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+                            i += 1;
                         }
-                        if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                            break;
+                        if i >= b.len() {
+                            return false;
                         }
-                        i += 1;
                     }
                 }
-                b'"' if at_word_start => {
-                    at_cmd_start = false;
-                    at_word_start = false;
-                    i += 1;
-                    i = skip_quotes(bytes, i)?;
-                }
-                b'{' => {
-                    at_cmd_start = false;
-                    at_word_start = false;
-                    i += 1;
-                    i = skip_braces(bytes, i)?;
-                }
-                b']' if in_brackets => {
-                    return Some(i + 1);
-                }
-                b'[' => {
-                    at_cmd_start = false;
-                    at_word_start = true;
-                    i += 1;
-                    i = scan_script(bytes, i, true)?;
-                }
-                b'\\' => {
-                    at_cmd_start = false;
-                    i += 1;
-                    if i < bytes.len() {
-                        let was_newline = bytes[i] == b'\n'
-                            || (bytes[i] == b'\r'
-                                && i + 1 < bytes.len()
-                                && bytes[i + 1] == b'\n');
-                        i += 1;
-                        // 反斜杠换行在（有效）输入末尾 = 命令未完，等
-                        // 下一行（parseOld-15.2：`info complete "abc\<NL>"`
-                        // → 0）。
-                        if was_newline {
-                            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-                                i += 1;
-                            }
-                            if i >= bytes.len() {
-                                return None;
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    at_cmd_start = false;
-                    at_word_start = false;
-                    i += 1;
-                }
+            }
+            _ => {
+                // 词中 `"` / `{` 普通字符（D6，z1/z6 钉形）。
+                at_cmd_start = false;
+                at_word_start = false;
+                i += 1;
             }
         }
-        if in_brackets {
-            None // `]` 缺席
-        } else {
-            Some(i)
-        }
     }
-
-    /// Scan forward until the matching close-brace, respecting nesting and
-    /// backslash-escaped braces.  Returns the index *after* the `}`, or
-    /// `None` if EOF is reached first.
-    fn skip_braces(bytes: &[u8], start: usize) -> Option<usize> {
-        let mut i = start;
-        let mut depth: u32 = 1;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'{' => { depth += 1; i += 1; }
-                b'}' => {
-                    depth -= 1;
-                    i += 1;
-                    if depth == 0 { return Some(i); }
-                }
-                b'\\' => {
-                    i += 1; // skip backslash
-                    if i < bytes.len() { i += 1; } // skip escaped char
-                }
-                _ => { i += 1; }
-            }
-        }
-        None // unmatched
-    }
-
-    /// Scan forward until the closing `"`, handling backslash escapes and
-    /// nested brackets / command-subs (same rules, recursive).  Returns
-    /// index *after* the `"`.
-    fn skip_quotes(bytes: &[u8], start: usize) -> Option<usize> {
-        let mut i = start;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'"' => { return Some(i + 1); }
-                b'\\' => {
-                    i += 1;
-                    if i < bytes.len() { i += 1; }
-                }
-                b'[' => {
-                    i += 1;
-                    i = scan_script(bytes, i, true)?;
-                }
-                _ => { i += 1; }
-            }
-        }
-        None
-    }
-
-    scan_script(source.as_bytes(), 0, false).is_some()
+    true
 }
+
+use crate::rd::scan as scan;
 
 #[cfg(test)]
 mod tests {
@@ -179,5 +139,49 @@ mod tests {
         assert!(is_complete("llength a\"b"));
         assert!(is_complete("set x [llength a\"b]"));
         assert!(!is_complete("set x \"a"));
+    }
+
+    #[test]
+    fn trailing_garbage_is_complete() {
+        // CommandComplete = !incomplete（oracle p1a 钉形 2026-12-06）：
+        // 闭合后的多余字符是硬解析错，不等待更多输入。
+        assert!(is_complete("set v \"ab\"cd"));
+        assert!(is_complete("set v {a}b"));
+    }
+
+    #[test]
+    fn wordstart_after_nested_bracket_is_false() {
+        // oracle p2a 钉形：嵌套 ] 之后的词中引号是字面.
+        assert!(is_complete("set x [a]\"b"));
+    }
+
+    #[test]
+    fn midword_brace_is_literal() {
+        // oracle z1/z6 钉形：词中 { 不配对.
+        assert!(is_complete("set x a{b;c]"));
+        assert!(is_complete("llength a{b"));
+        // 词首 { 配对如常.
+        assert!(!is_complete("set x {a"));
+    }
+
+    #[test]
+    fn dollar_brace_pairs_anywhere() {
+        // oracle z2/y4 钉形：${ 变量名区域（ParseVarName）未闭 = incomplete.
+        assert!(!is_complete("set x ${a{b"));
+        assert!(is_complete("set x ${a{b}c}"));
+    }
+
+    #[test]
+    fn missing_paren_is_incomplete() {
+        // oracle n2/n3 钉形：缺 ) 的下标等待更多输入.
+        assert!(!is_complete("set x $a("));
+        // bad index 字符 = 硬解析错 → complete（oracle n8 钉形）.
+        assert!(is_complete("set x $a(\"x"));
+    }
+
+    #[test]
+    fn comment_in_bracket_is_comment() {
+        // oracle p3b 钉形：[..] 内注释吞掉 ] —— 括号未闭.
+        assert!(!is_complete("set x [# c]"));
     }
 }

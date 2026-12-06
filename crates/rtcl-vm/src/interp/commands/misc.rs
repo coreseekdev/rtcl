@@ -2076,10 +2076,20 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // Array reference: the index takes word-level
                     // substitutions, and a `return`/`break`/`continue`
                     // inside it aborts the read (subst-8.9/10.6/11.6).
+                    // 边界界定先行 = rd::scan::skip_var_index（G1 1.4，
+                    // 9.1 ParseVarName 律：下标文本里的 `/"/{/(` 硬解析
+                    // 错 invalid character in array index——g9x 钉形
+                    // 2026-12-06；缺 `)` 等 EOF 报 missing )），边界内
+                    // 再做求值型替换.
+                    let paren = ci;
+                    let idx_close = match rtcl_parser::rd::scan::skip_var_index(chars.as_slice(), paren, 0) {
+                        Ok(after) => after - 1, // ')' 自身位置
+                        Err(f) => return Err(Error::Msg(f.message.to_string())),
+                    };
                     ci += 1;
                     let mut index = String::new();
                     let mut skip_read = false;
-                    while ci < chars.len() && chars[ci] != ')' {
+                    while ci < idx_close {
                         match chars[ci] {
                             '[' => {
                                 ci += 1;
@@ -2255,78 +2265,39 @@ fn run_bracket_script(
     interp: &mut Interp,
     chars: &[char],
     ci: &mut usize,
-    nobackslashes: bool,
+    _nobackslashes: bool,
 ) -> Result<SubstOutcome> {
+    // 命令分割与词律 = rd::scan::skip_command（G1 1.4 单一规则源，oracle
+    // tclParse ParseCommand 律——编译引擎的 `[...]` 内容本就走标准脚本
+    // 解析，树走引擎此前自带的 quote/brace 盲态与它分叉：n6 钉形
+    // `-nobackslashes` 不传入内部边界语义、g3 钉形内部注释、x1/z4 钉形
+    // `$` 下标吞 `]`）。subst 的 -nobackslashes 只抑制顶层替换，内部
+    // 段文本交 eval 按标准语义执行。
+    let bracket_open = ci.wrapping_sub(1).min(chars.len()); // 调用方已越过 '['
     let mut result = String::new();
     loop {
-        let mut cmd = String::new();
-        let mut brace = 0i32;
-        let mut bdepth = 0i32;
-        let mut quote = false;
+        let seg_start = *ci;
         let mut close = false;
-        let mut terminated = false;
-        // tclParse.c word rules: `"` opens a quoted word only at word
-        // start — a mid-word quote is an ordinary character (pidx 钉形:
-        // `$foo([x"y])` 的下标命令名是 `x"y`，引号在词中不开引文；
-        // word_start 在命令起点、`[` 之后与空白之后置真).
-        let mut word_start = true;
-        while *ci < chars.len() {
-            let c = chars[*ci];
-            if quote {
-                if c == '\\' && !nobackslashes && *ci + 1 < chars.len() {
-                    cmd.push(c);
-                    cmd.push(chars[*ci + 1]);
-                    *ci += 2;
-                    continue;
-                }
-                if c == '"' {
-                    quote = false;
-                    word_start = false;
-                }
-                cmd.push(c);
-                *ci += 1;
-                continue;
+        let cmd = match rtcl_parser::rd::scan::skip_command(chars, *ci, bracket_open, 0) {
+            Ok(rtcl_parser::rd::scan::CmdEnd::Separator(j)) => {
+                let cmd: String = chars[seg_start..j].iter().collect();
+                *ci = j + 1;
+                cmd
             }
-            if brace > 0 {
-                // Inside a braced word everything is literal except the
-                // brace nesting itself.
-                match c {
-                    '{' => brace += 1,
-                    '}' => brace -= 1,
-                    _ => {}
-                }
-                cmd.push(c);
-                *ci += 1;
-                continue;
+            Ok(rtcl_parser::rd::scan::CmdEnd::Close(j)) => {
+                close = true;
+                let cmd: String = chars[seg_start..j].iter().collect();
+                *ci = j + 1;
+                cmd
             }
-            match c {
-                '\\' if !nobackslashes && *ci + 1 < chars.len() => {
-                    cmd.push(c);
-                    cmd.push(chars[*ci + 1]);
-                    *ci += 2;
-                    word_start = false;
-                }
-                '"' if word_start => { quote = true; cmd.push(c); *ci += 1; }
-                '"' => { cmd.push(c); *ci += 1; word_start = false; }
-                '{' => { brace = 1; cmd.push(c); *ci += 1; }
-                '[' => { bdepth += 1; cmd.push(c); *ci += 1; word_start = true; }
-                ']' if bdepth > 0 => { bdepth -= 1; cmd.push(c); *ci += 1; }
-                ']' => {
-                    *ci += 1;
-                    close = true;
-                    terminated = true;
-                    break;
-                }
-                ';' | '\n' => {
-                    *ci += 1;
-                    terminated = true;
-                    break;
-                }
-                ' ' | '\t' | '\r' => { cmd.push(c); *ci += 1; word_start = true; }
-                _ => { cmd.push(c); *ci += 1; word_start = false; }
+            Err(f) => {
+                // EOF：未闭的词区是它自己的错误（missing "）/ 括号未闭
+                // 归因 opener 的 missing close-bracket（tclsh
+                // `subst {[foo "bar baz]}` → missing " 同形）.
+                return Err(Error::Msg(f.message.to_string()));
             }
-        }
-        if terminated && !cmd.trim().is_empty() {
+        };
+        if !cmd.trim().is_empty() {
             match interp.eval(&cmd) {
                 Ok(v) => result.push_str(v.as_str()),
                 Err(Error::ControlFlow {
@@ -2339,7 +2310,7 @@ fn run_bracket_script(
                         .map(|v| v.as_str().to_string())
                         .unwrap_or_default();
                     if !close {
-                        check_bracket_tail(chars, ci, nobackslashes)?;
+                        check_bracket_tail(chars, ci, _nobackslashes)?;
                     }
                     return Ok(SubstOutcome::Returned(vtext));
                 }
@@ -2352,7 +2323,7 @@ fn run_bracket_script(
                     ..
                 }) => {
                     if !close {
-                        check_bracket_tail(chars, ci, nobackslashes)?;
+                        check_bracket_tail(chars, ci, _nobackslashes)?;
                     }
                     return Ok(SubstOutcome::Continue);
                 }
@@ -2361,14 +2332,6 @@ fn run_bracket_script(
         }
         if close {
             return Ok(SubstOutcome::Done(result));
-        }
-        if !terminated {
-            // An open quoted word at EOF is the quote's error (tclsh
-            // `subst {[foo "bar baz]}` → missing ").
-            if quote {
-                return Err(Error::Msg("missing \"".to_string()));
-            }
-            return Err(Error::Msg("missing close-bracket".to_string()));
         }
         // Terminated by `;`/newline — the next command of the same
         // bracket follows.
@@ -2379,68 +2342,27 @@ fn run_bracket_script(
 /// `continue` aborts it — not evaluated, but it must still parse
 /// (`set a {}""` surfaces "extra characters after close-brace",
 /// subst-8.7).
-fn check_bracket_tail(chars: &[char], ci: &mut usize, nobackslashes: bool) -> Result<()> {
-    let mut rest = String::new();
-    let mut brace = 0i32;
-    let mut bdepth = 0i32;
-    let mut quote = false;
-    // Word-start discipline for `"` — same rule as run_bracket_script
-    // (mid-word quotes are literal characters).
-    let mut word_start = true;
-    while *ci < chars.len() {
-        let c = chars[*ci];
-        if quote {
-            if c == '\\' && !nobackslashes && *ci + 1 < chars.len() {
-                rest.push(c);
-                rest.push(chars[*ci + 1]);
-                *ci += 2;
-                continue;
-            }
-            if c == '"' {
-                quote = false;
-                word_start = false;
-            }
-            rest.push(c);
-            *ci += 1;
-            continue;
-        }
-        if brace > 0 {
-            match c {
-                '{' => brace += 1,
-                '}' => brace -= 1,
-                _ => {}
-            }
-            rest.push(c);
-            *ci += 1;
-            continue;
-        }
-        match c {
-            '\\' if !nobackslashes && *ci + 1 < chars.len() => {
-                rest.push(c);
-                rest.push(chars[*ci + 1]);
-                *ci += 2;
-                word_start = false;
-            }
-            '"' if word_start => { quote = true; rest.push(c); *ci += 1; }
-            '"' => { rest.push(c); *ci += 1; word_start = false; }
-            '{' => { brace = 1; rest.push(c); *ci += 1; }
-            '[' => { bdepth += 1; rest.push(c); *ci += 1; word_start = true; }
-            ']' if bdepth > 0 => { bdepth -= 1; rest.push(c); *ci += 1; }
-            ']' => {
-                *ci += 1;
+fn check_bracket_tail(chars: &[char], ci: &mut usize, _nobackslashes: bool) -> Result<()> {
+    // 走完同一命令序列直至 `]`（律 = rd::scan::skip_command，G1 1.4），
+    // 剩余文本不评估但必须可解析（subst-8.7：`set a {}""` 的
+    // extra characters after close-brace）——保留对聚合文本的完整
+    // parse 复核.
+    let bracket_open = ci.wrapping_sub(1).min(chars.len());
+    let start = *ci;
+    loop {
+        match rtcl_parser::rd::scan::skip_command(chars, *ci, bracket_open, 0) {
+            Ok(rtcl_parser::rd::scan::CmdEnd::Separator(j)) => *ci = j + 1,
+            Ok(rtcl_parser::rd::scan::CmdEnd::Close(j)) => {
+                let rest: String = chars[start..j].iter().collect();
+                *ci = j + 1;
                 if let Err(pe) = rtcl_parser::parse(rest.trim_end()) {
                     return Err(Error::Msg(pe.message));
                 }
                 return Ok(());
             }
-            ' ' | '\t' | '\r' => { rest.push(c); *ci += 1; word_start = true; }
-            _ => { rest.push(c); *ci += 1; word_start = false; }
+            Err(f) => return Err(Error::Msg(f.message.to_string())),
         }
     }
-    if quote {
-        return Err(Error::Msg("missing \"".to_string()));
-    }
-    Err(Error::Msg("missing close-bracket".to_string()))
 }
 
 /// `$name`, `${any text}`, `$::ns::name` — returns the variable name;
@@ -2451,31 +2373,23 @@ fn check_bracket_tail(chars: &[char], ci: &mut usize, nobackslashes: bool) -> Re
 fn scan_var_name(chars: &[char], ci: &mut usize) -> String {
     let mut name = String::new();
     if chars[*ci] == '{' {
-        // ARCH-TODO G1 止血（2026-12-06）：braced 变量名做花括号深度
-        // 配对 + 反斜杠跳字（原盲扫首 `}` 即停——`${a{b}c}` 读成
-        // "a{b"，oracle 读 "a{b}c"；tclVar.c Tcl_ParseVarName 同律）。
-        *ci += 1;
-        let mut depth = 1usize;
-        while *ci < chars.len() {
-            let c = chars[*ci];
-            if c == '\\' && *ci + 1 < chars.len() {
-                name.push(c);
-                *ci += 1;
-                name.push(chars[*ci]);
-                *ci += 1;
-                continue;
+        // braced 变量名 = rd::scan::skip_braced（G1 1.4 单一规则源：
+        // tclVar.c Tcl_ParseVarName 的深度配对 + 反斜杠跳字——oracle
+        // 钉形 ${a{b}c} 名 = a{b}c）；EOF 保留部分名.
+        let open = *ci;
+        match rtcl_parser::rd::scan::skip_braced(
+            chars,
+            open,
+            "missing close-brace for variable name",
+        ) {
+            Ok(after) => {
+                name = chars[open + 1..after - 1].iter().collect();
+                *ci = after;
             }
-            if c == '{' {
-                depth += 1;
-            } else if c == '}' {
-                depth -= 1;
-                if depth == 0 {
-                    *ci += 1; // skip '}'
-                    return name;
-                }
+            Err(_) => {
+                name = chars[open + 1..].iter().collect();
+                *ci = chars.len();
             }
-            name.push(c);
-            *ci += 1;
         }
         return name;
     }

@@ -2,6 +2,7 @@
 
 use crate::{ParseError, ParseResult, Word};
 use super::cursor::Cursor;
+use super::scan::{self, ScanFail};
 use super::token::Token;
 use super::escape::{backslash_subst, process_braced_backslash_newline};
 use super::tokens::Tokens;
@@ -72,48 +73,27 @@ fn check_no_trailing_garbage(
 fn parse_braced_word(cur: &mut Cursor) -> ParseResult<Word> {
     debug_assert!(cur.is(Token::LeftBrace));
     let err_line = cur.line();
+    let opener = cur.pos();
     cur.advance(); // skip '{'
-    let mut depth: u32 = 1;
     let start = cur.pos();
-
-    while !cur.at_end() {
-        match cur.peek() {
-            Token::LeftBrace => {
-                depth += 1;
-                cur.advance();
-            }
-            Token::RightBrace => {
-                depth -= 1;
-                if depth == 0 {
-                    let text = cur.slice(start);
-                    cur.advance(); // skip closing '}'
-                    let processed = process_braced_backslash_newline(text);
-                    return Ok(Word::Literal(processed));
-                }
-                cur.advance();
-            }
-            Token::Backslash => {
-                cur.advance(); // skip '\'
-                if !cur.at_end() {
-                    cur.advance(); // skip next token (prevents \{ or \} from affecting depth)
-                }
-            }
-            _ => {
-                cur.advance();
-            }
-        }
-    }
-
-    Err(ParseError {
-        message: "missing close-brace".into(),
-        line: err_line,
-        column: 0,
-        // tclsh logs the partial command THROUGH the unclosed opener
-        // (`set x {`) — report the opener's offset, not scan end.
-        offset: start - 1,
-        cmd_start: None,
-        cmd_line: None,
-    })
+    // 配对循环 = rd::scan::skip_braced（G1 1.4 单一规则源）。
+    let after = scan::skip_braced(cur.src_bytes(), opener, "missing close-brace").map_err(
+        |_| ParseError {
+            message: "missing close-brace".into(),
+            line: err_line,
+            column: 0,
+            // tclsh logs the partial command THROUGH the unclosed opener
+            // (`set x {`) — report the opener's offset, not scan end.
+            offset: opener,
+            cmd_start: None,
+            cmd_line: None,
+        },
+    )?;
+    let text = cur.slice_range(start, after - 1);
+    let line = scan::line_at(cur.src_bytes(), after);
+    cur.reset_to(after, line);
+    let processed = process_braced_backslash_newline(text);
+    Ok(Word::Literal(processed))
 }
 
 // ---------------------------------------------------------------------------
@@ -270,36 +250,19 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
             // ${var_name}
             cur.advance(); // skip '{'
             let start = cur.pos();
-            // tclParse.c 的 ${} 扫描：花括号**嵌套配对**（内层 { 加
-            // 深、} 递减，终止于深度归零的首个 }——oracle 钉形
-            // ${x{y}z} 名 = x{y}z）；反斜杠跳过其后字符（`\}` 不终
-            // 止、反斜杠字面保留——${a\}b} 名 = a\}b）；无转义解码。
-            let mut depth = 1usize;
-            while !cur.at_end() {
-                match cur.peek() {
-                    Token::LeftBrace => depth += 1,
-                    Token::RightBrace => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    Token::Backslash => {
-                        cur.advance();
-                        if !cur.at_end() {
-                            cur.advance();
-                        }
-                        continue;
-                    }
-                    _ => {}
-                }
-                cur.advance();
-            }
-            if cur.at_end() {
-                return Err(cur.error("missing close-brace for variable name"));
-            }
-            let name = cur.slice(start).to_string();
-            cur.advance(); // skip '}'
+            // tclParse.c 的 ${} 扫描（tclVar.c Tcl_ParseVarName 同律）：
+            // 花括号**嵌套配对**（oracle 钉形 ${x{y}z} 名 = x{y}z）；
+            // 反斜杠跳过其后字符（${a\}b} 名 = a\}b）。配对循环 =
+            // rd::scan::skip_braced（G1 1.4 单一规则源）。
+            let after = scan::skip_braced(
+                cur.src_bytes(),
+                start - 1,
+                "missing close-brace for variable name",
+            )
+            .map_err(|_| cur.error("missing close-brace for variable name"))?;
+            let name = cur.slice_range(start, after - 1).to_string();
+            let line = scan::line_at(cur.src_bytes(), after);
+            cur.reset_to(after, line);
 
             // A braced name NEVER takes array-element syntax: in tclsh
             // `${arrayname}($name)` substitutes the name and the
@@ -342,15 +305,32 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
                 let name = cur.slice(start).to_string();
 
                 if cur.is(Token::LeftParen) {
-                    if let Some(idx) = try_parse_var_index(cur) {
-                        tokens.push(Word::VarRef(format!("{}({})", name, idx)));
-                    } else {
-                        // tclsh scans for the closing `)` at PARSE time,
-                        // before any variable lookup: `$x000...(` with no
-                        // closer is a syntax error, not a read of the
-                        // prefix name (parseOld-10.14).
-                        return Err(cur.error("missing )"));
-                    }
+                    // 下标文法 = rd::scan::skip_var_index（G1 1.4 单一
+                    // 规则源，9.1 TYPE_BAD_ARRAY_INDEX 律：首个 `)` 终止
+                    // （parseOld-10.14 同律）、`(`/`"`/`{`/`}` 硬解析错
+                    // （g1x/g2x/g7x/g8x 钉形 2026-12-06——原宽宏配对 +
+                    // jimtcl backtrack 与 oracle 分歧）。tclsh 在 PARSE
+                    // 期扫描整个下标，先于任何变量查找：`$x000...(` 无
+                    // 闭合是语法错，不是前缀名读取。
+                    let paren = cur.pos();
+                    let after = scan::skip_var_index(cur.src_bytes(), paren, 0).map_err(|f| {
+                        if f.incomplete {
+                            cur.error("missing )")
+                        } else {
+                            ParseError {
+                                message: f.message.into(),
+                                line: scan::line_at(cur.src_bytes(), f.offset),
+                                column: 0,
+                                offset: f.offset,
+                                cmd_start: None,
+                                cmd_line: None,
+                            }
+                        }
+                    })?;
+                    let idx = cur.slice_range(paren + 1, after - 1).to_string();
+                    let line = scan::line_at(cur.src_bytes(), after);
+                    cur.reset_to(after, line);
+                    tokens.push(Word::VarRef(format!("{}({})", name, idx)));
                 } else {
                     tokens.push(Word::VarRef(name));
                 }
@@ -405,301 +385,49 @@ fn try_parse_expr_sugar(cur: &mut Cursor) -> Option<String> {
     None
 }
 
-/// Try to parse an array index: `(...)`.
-///
-/// Returns `Some(index)` if a matching `)` was found.
-/// If no `)` is found, restores the cursor to before `(` and returns `None`.
-/// If parens are nested but unbalanced, backtracks to after the last `)` found
-/// (jimtcl-compatible behavior).
-fn try_parse_var_index(cur: &mut Cursor) -> Option<String> {
-    debug_assert!(cur.is(Token::LeftParen));
-    let save = cur.checkpoint();
-    cur.advance(); // skip '('
-    let mut depth: u32 = 1;
-    let content_start = cur.pos();
-
-    // Track state right after the last ')' encountered at any depth
-    let mut last_close_end: Option<usize> = None;
-    let mut last_close_checkpoint: Option<super::cursor::CursorCheckpoint> = None;
-
-    while !cur.at_end() && depth > 0 {
-        match cur.peek() {
-            Token::LeftParen => {
-                depth += 1;
-                cur.advance();
-            }
-            Token::RightParen => {
-                depth -= 1;
-                if depth == 0 {
-                    let idx = cur.slice(content_start).to_string();
-                    cur.advance(); // skip closing ')'
-                    return Some(idx);
-                }
-                let close_pos = cur.pos();
-                cur.advance(); // advance past ')'
-                last_close_end = Some(close_pos);
-                last_close_checkpoint = Some(cur.checkpoint());
-            }
-            Token::Backslash => {
-                cur.advance(); // skip '\'
-                if !cur.at_end() {
-                    cur.advance(); // skip escaped char
-                }
-            }
-            _ => {
-                cur.advance();
-            }
-        }
-    }
-
-    // Unbalanced: backtrack
-    if let Some(close_pos) = last_close_end {
-        // Found at least one ')' but nesting didn't balance.
-        // Backtrack to just after the last ')' found.
-        let idx = cur.slice_range(content_start, close_pos).to_string();
-        if let Some(cp) = last_close_checkpoint {
-            cur.restore(cp);
-        }
-        return Some(idx);
-    }
-
-    // No ')' found at all — not an array index. Restore cursor.
-    cur.restore(save);
-    None
-}
-
 // ---------------------------------------------------------------------------
 // Command substitution: [script]
 // ---------------------------------------------------------------------------
 
-/// Command-substitution nesting a script may contain: tclsh's evaluation
-/// nesting limit (it reports `too many nested evaluations` past it).
-///
-/// The whole chain below a bracket lies inside that bracket, so the
-/// outermost parse sees the full depth in one scan. Refusing it there —
-/// before any per-level re-parse (quadratic) or native recursion (the
-/// compiler inlining each level, the tree engine evaluating each level)
-/// runs — is what keeps `[list [list [ … 20,000 deep …` from aborting.
-pub(crate) const SUB_NEST_LIMIT: usize = 1000;
-
 /// Parse `[...]` and return the inner script text.
 ///
-/// Uses jimtcl-style `startofword` tracking so that `"` and `{` only
-/// trigger sub-parsing when they appear at word boundaries.
+/// 边界规则全部来自 rd::scan::skip_bracket_script（G1 1.4 单一规则源，
+/// oracle tclParse.c ParseCommand 律：命令起始位注释、词首引号/花括号、
+/// `{*}` 展开、trailing-garbage、`$` 引用的下标吞 `]`——x1/p3c 钉形）。
+/// 本函数只剩：调原语 → 切内容文本 → 重建游标与错误映射。
 pub fn parse_cmd_sub(cur: &mut Cursor, _bracket_term: bool) -> ParseResult<String> {
     debug_assert!(cur.is(Token::LeftBracket));
     let err_line = cur.line();
     let opener = cur.pos();
-    cur.advance(); // skip '['
-    let start = cur.pos();
-    // Opener stack, not a scalar depth: on EOF failure tclsh reports the
-    // **deepest still-unclosed `[`**, not this call's own opener.  tclParse.c
-    // ParseTokens bracket branch parses the bracket content COMMAND BY
-    // COMMAND (Tcl_ParseCommand per command); the bracket only closes when a
-    // parsed command's term is `]` (a `]` inside quotes/braces never closes).
-    // When the loop runs out of input it errors with term = tokenPtr->start
-    // = the `[` of THAT innermost scanning bracket (tclParse.c:1163), and
-    // every enclosing level propagates it verbatim (`parsePtr->term =
-    // nestedPtr->term`, tclParse.c:1136).  A flat depth counter can only
-    // report its own opener — globprobe pinned the difference (tclsh 行 11/12
-    // 处截, rtcl 行 9).  The stack top at EOF = that innermost scanning
-    // bracket, because quote/brace consumption boundaries are identical.
-    let mut openers: Vec<usize> = vec![opener];
-    let mut startofword = true;
-
-    while !cur.at_end() && !openers.is_empty() {
-        match cur.peek() {
-            Token::LeftBracket => {
-                if openers.len() > SUB_NEST_LIMIT {
-                    return Err(ParseError {
-                        message: "too many nested evaluations (infinite loop?)".into(),
-                        line: cur.line(),
-                        column: 0,
-                        offset: cur.pos(),
-                        cmd_start: None,
-                        cmd_line: None,
-                    });
-                }
-                openers.push(cur.pos());
-                startofword = true;
-                cur.advance();
-            }
-            Token::RightBracket => {
-                openers.pop();
-                if openers.is_empty() {
-                    let content = cur.slice(start).to_string();
-                    cur.advance(); // skip ']'
-                    return Ok(content);
-                }
-                startofword = false;
-                cur.advance();
-            }
-            Token::LeftBrace if startofword => {
-                // `{*}` word-expansion marker (tclParse.c:344-357): a
-                // braced word whose contents are exactly `*` followed by a
-                // non-whitespace, non-command-end char is the expansion
-                // prefix — the word parse continues after it (`concat
-                // {*}$args x` must not trip the close-brace follower
-                // check).  With whitespace/EOF after, it is just the
-                // literal word `*`.
-                // 4 字节源码直查——peek_at(1..3) 是全量 tokenizer 克隆
-                //（subst 扫描里每花括号词起步都走这里，三连克隆曾成
-                // 热路径衰退点）；`{*}` 全 ASCII，字节比对同义。
-                // rest() = 当前 token 起至源尾（slice(start) 是
-                // [start..token_start) 恒空——首版误用令 {*} 全灭，
-                // zd9 钉形；slice_range 是 assert 边界，incr_window_p19
-                // 钉形）。len>=4 守 EOF（`{*}` 于源尾 = 字面词 `*`）。
-                let rest = cur.rest().as_bytes();
-                let is_expand_marker = rest.len() >= 4
-                    && rest[1] == b'*'
-                    && rest[2] == b'}'
-                    && !matches!(rest[3], b' ' | b'\t' | b'\r' | b'\n' | b';');
-                if is_expand_marker {
-                    cur.advance(); // '{'
-                    cur.advance(); // '*'
-                    cur.advance(); // '}'
-                    startofword = true; // the expanded word starts here
-                    continue;
-                }
-                skip_braced(cur)?;
-                // tclParse.c:279 — each per-command parse raises "extra
-                // characters after close-brace" the moment a braced word
-                // closes without whitespace/terminator following, BEFORE
-                // the bracket loop ever discovers a missing `]` (audit-A
-                // a10: `t a12 {puts }extra}` inside an unclosed `[` must
-                // error brace-extra, not missing close-bracket).  The scan
-                // is always bracket context, so `]` counts as terminator.
-                check_no_trailing_garbage(cur, true, "close-brace")?;
-                startofword = false;
-            }
-            Token::DoubleQuote if startofword => {
-                skip_quoted_in_cmd(cur)?;
-                check_no_trailing_garbage(cur, true, "close-quote")?;
-                startofword = false;
-            }
-            Token::Whitespace | Token::CarriageReturn | Token::Newline | Token::Semicolon => {
-                startofword = true;
-                cur.advance();
-            }
-            Token::Backslash => {
-                cur.advance(); // skip '\'
-                let continuation = !cur.at_end() && cur.peek() == Token::Newline;
-                if !cur.at_end() {
-                    cur.advance(); // skip escaped char
-                }
-                // backslash-newline is whitespace (line continuation): the
-                // next token starts a fresh word (`list a\<NL>{b]}` keeps
-                // `{b]}` atomic instead of misclosing at its `]`).
-                startofword = continuation;
-            }
-            _ => {
-                startofword = false;
-                cur.advance();
-            }
-        }
-    }
-
-    Err(ParseError {
-        message: "missing close-bracket".into(),
-        line: err_line,
-        column: 0,
-        // tclsh logs the partial command through the **innermost still-open
-        // `[`** at EOF (ParseTokens bracket 分支 numBytes==0 时
-        // term = tokenPtr->start,嵌套失败逐层原样上浮)——单层退化同形
-        // (b1/b2/b5 钉形: `set x [abc...` 栈只剩 opener,引文 `set x [`
-        // 不变;globprobe gp11/13 多层形: 栈顶 = 行 11/12 的 `[`)。
-        offset: *openers.last().unwrap(),
-        cmd_start: None,
-        cmd_line: None,
-    })
+    let src = cur.src_bytes();
+    let after = scan::skip_bracket_script(src, opener, 0).map_err(|f| {
+        // EOF 归因 = 最内层未闭合 `[`（f.offset），行号沿用调用点的
+        // err_line（原栈实现语义）；其余失败（词区未闭/trailing-garbage/
+        // 嵌套上限）blame 点即行号。
+        scan_fail_error(src, err_line, f)
+    })?;
+    let content = cur.slice_range(opener + 1, after - 1).to_string();
+    let line = scan::line_at(src, after);
+    cur.reset_to(after, line);
+    Ok(content)
 }
 
-/// Skip a `{...}` block inside command substitution (find matching `}`).
-fn skip_braced(cur: &mut Cursor) -> ParseResult<()> {
-    debug_assert!(cur.is(Token::LeftBrace));
-    let err_line = cur.line();
-    // tclsh logs the partial command THROUGH the unclosed opener (`expr {`)
-    // — report the opener's offset, not the scan end (t2 钉形：命令替换内
-    // 未闭合 brace 词，引文截到 opener；同顶层 brace 词分支的 start-1)。
-    let opener_pos = cur.pos();
-    cur.advance();
-    let mut depth: u32 = 1;
-
-    while !cur.at_end() && depth > 0 {
-        match cur.peek() {
-            Token::LeftBrace => {
-                depth += 1;
-                cur.advance();
-            }
-            Token::RightBrace => {
-                depth -= 1;
-                cur.advance();
-            }
-            Token::Backslash => {
-                cur.advance();
-                if !cur.at_end() {
-                    cur.advance();
-                }
-            }
-            _ => {
-                cur.advance();
-            }
-        }
-    }
-
-    if depth > 0 {
-        Err(ParseError {
-            message: "missing close-brace".into(),
-            line: err_line,
-            column: 0,
-            offset: opener_pos,
-            cmd_start: None,
-            cmd_line: None,
-        })
+/// Map a boundary-scan failure to the cursor's ParseError conventions:
+/// `missing close-bracket` keeps the caller's entry line (the original
+/// opener-stack behaviour), everything else blames `f.offset`'s own line.
+fn scan_fail_error(src: &[u8], err_line: usize, f: ScanFail) -> ParseError {
+    let line = if f.message == "missing close-bracket" {
+        err_line
     } else {
-        Ok(())
-    }
-}
-
-/// Skip a `"..."` string inside command substitution (find matching `"`).
-fn skip_quoted_in_cmd(cur: &mut Cursor) -> ParseResult<()> {
-    debug_assert!(cur.is(Token::DoubleQuote));
-    let err_line = cur.line();
-    let opener = cur.pos();
-    cur.advance(); // skip opening '"'
-
-    while !cur.at_end() {
-        match cur.peek() {
-            Token::DoubleQuote => {
-                cur.advance();
-                return Ok(());
-            }
-            // 引号词内 `[` 开命令替换(tclsh 同,不要求词首)——递归
-            // scan 其内容到匹配 `]`(globprobe 行 7 `"a["` 钉形:不递归
-            // 会让引号词吞掉整个剩余脚本,报错形态错成 missing "）。
-            Token::LeftBracket => {
-                parse_cmd_sub(cur, false)?;
-            }
-            Token::Backslash => {
-                cur.advance();
-                if !cur.at_end() {
-                    cur.advance();
-                }
-            }
-            _ => {
-                cur.advance();
-            }
-        }
-    }
-
-    Err(ParseError {
-        message: "missing \"".into(),
-        line: err_line,
+        scan::line_at(src, f.offset)
+    };
+    ParseError {
+        message: f.message.into(),
+        line,
         column: 0,
-        // tclsh logs the partial command THROUGH the opening quote
-        // (gp_2 钉形: `set x [foo "a[\nbar]` → 引文 `set x [foo "`).
-        offset: opener,
+        offset: f.offset,
         cmd_start: None,
         cmd_line: None,
-    })
+    }
 }
+

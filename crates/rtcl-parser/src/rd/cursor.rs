@@ -117,6 +117,22 @@ impl<'a> Cursor<'a> {
         &self.input[start..end]
     }
 
+    /// The whole source as bytes — the byte-level scan primitives
+    /// (rd::scan) work on absolute offsets into it.
+    pub(crate) fn src_bytes(&self) -> &'a [u8] {
+        self.input.as_bytes()
+    }
+
+    /// Jump the tokenizer to an absolute byte position (the result of a
+    /// byte-level scan). `line` is that position's 1-based line
+    /// (rd::scan::line_at computes it under tokenizer newline rules).
+    pub(crate) fn reset_to(&mut self, pos: usize, line: usize) {
+        self.tokenizer.reset_to(pos, line);
+        self.token_start = pos;
+        self.token_line = line;
+        self.current = self.tokenizer.next_token();
+    }
+
     /// Raw byte at an absolute offset (callers stay on char boundaries).
     #[inline]
     pub fn byte(&self, i: usize) -> u8 {

@@ -37,10 +37,11 @@ judge/run.sh` 当场给数；探针既有 DIFF 基线 =
 历史文档曾指向不存在的目录）。**harness 的 shell cwd 每条命令重置回
 ~/src.note/rtcl**，所有路径用绝对路径或每条命令先 cd。
 
-- **rtcl-master 是多代理共享检出行**：未提交的工作树改动会在命令间被
-  其他代理的 checkout/reset 抹掉（发生过，执行器臂整段消失）。**每个
-  绿色里程碑立即 `git add -A && git commit`**；别把源码改动裸留在
-  工作树里跨命令。
+- **主检出（~/src.note/rtcl）是多代理共享检出行**：未提交的工作树
+  改动会在命令间被其他代理的 checkout/reset 抹掉（发生过，执行器臂
+  整段消失）。**每个绿色里程碑立即 `git add -A && git commit`**；别
+  把源码改动裸留在工作树里跨命令。并行工作各自开独立 worktree
+  （`git worktree add ../rtcl-<名字> <分支>`），做完再合。
 - 基准/探针脚本放 `bench/scripts/` 或 `judge/probes/`（提交）——
   放 /tmp 会被会话清理（发生过，整个基准集丢失、测量全部失效）。
 

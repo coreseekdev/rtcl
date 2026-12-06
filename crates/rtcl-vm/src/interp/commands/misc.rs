@@ -523,7 +523,9 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 files.insert(name, bytes);
             }
             let n = files.len();
-            interp.zipfs.mount_tree(mountpoint, files);
+            interp
+                .zipfs
+                .mount_tree(mountpoint, std::rc::Rc::new(files));
             Ok(Value::from_int(n as i64))
         }
         "unmount" => {

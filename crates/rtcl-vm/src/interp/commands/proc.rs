@@ -129,14 +129,42 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // M3：先扫描当前遮蔽的 Tier1 折叠名再编译——epoch 戳防「编译后」
     // 遮蔽（bump 退役），既有遮蔽在此点名（分派活绑定）。
+    // ARCH-TODO F1 boot 快照：预置窗口（复用门内——形状指纹固定）的
+    // proc 体编译产物进程级存底/直取——首个 Interp 编译，后续 Interp
+    // 按 (参数表, 体文本) 指纹复用同一 Rc<ByteCode>（定义→注册只重放
+    // 指针级工作；`compiled` 内容物执行期只读，per-Interp statics 仍
+    // 每定义新建——隔离不变）。门外（用户脚本/任何形状漂移）走常规
+    // 编译，现状不变。
     let shadows = interp.shadowed_tier1_folds();
-    let compiled = super::super::vm_exec::compile_proc_body(
-        &defaults,
-        &body,
-        interp.tier1_epoch,
-        &shadows,
-        !interp.exec_traces.is_empty(),
-    );
+    let trace_mode = !interp.exec_traces.is_empty();
+    let compiled = if interp.boot_snapshot_eligible() {
+        let params_key = super::super::boot_snapshot::proc_params_key(&defaults);
+        match super::super::boot_snapshot::proc_body_lookup(&params_key, &body, interp.tier1_epoch)
+        {
+            Some(code) => Some(code),
+            None => {
+                let code = super::super::vm_exec::compile_proc_body(
+                    &defaults,
+                    &body,
+                    interp.tier1_epoch,
+                    &shadows,
+                    trace_mode,
+                );
+                if let Some(code) = &code {
+                    super::super::boot_snapshot::proc_body_insert(&params_key, &body, code);
+                }
+                code
+            }
+        }
+    } else {
+        super::super::vm_exec::compile_proc_body(
+            &defaults,
+            &body,
+            interp.tier1_epoch,
+            &shadows,
+            trace_mode,
+        )
+    };
     if let Some(code) = &compiled {
         interp.const_pool_insert(code);
         // M4「定义即编译」：JIT 引擎（若注册）就地发射 wasm 模块并缓存

@@ -211,6 +211,18 @@ impl Interp {
                 }
                 _ => None,
             };
+            // ARCH-TODO F1 boot 快照：per-Interp 缓存未中 + 复用门在席
+            // （boot_snapshot_eligible——预置窗口 + 形状指纹固定）→ 进程
+            // 级编译产物按文本指纹直取。跳过 parse+compile，执行照常
+            // 重放（副作用落本 Interp 的表——实例隔离不变）。命中门
+            // （!fallback + epoch 相等）与 per-Interp 缓存命中门同构。
+            let code = code.or_else(|| {
+                if self.boot_snapshot_eligible() {
+                    super::boot_snapshot::unit_lookup(script, self.tier1_epoch)
+                } else {
+                    None
+                }
+            });
             if let Some(code) = code {
                 // exec_bytecode clears the lexical flag for the unit's
                 // DynCalls and restores this unit's context itself
@@ -364,6 +376,12 @@ impl Interp {
                     // 遮蔽面、epoch 戳统一收在 [`Self::compile_eval_unit`]
                     // （F3 失配重编译 / F5 按请求编译共用同一入口）。
                     let code = Rc::new(Self::compile_eval_unit(self, &rc.source, &rc.commands));
+                    // ARCH-TODO F1 boot 快照存底：首个 Interp 的预置层
+                    // 编译物化为进程级条目（复用门内；fallback 单元不
+                    // 存——每 Interp 按请求重编译，现状一致）。
+                    if self.boot_snapshot_eligible() {
+                        super::boot_snapshot::unit_insert(&code);
+                    }
                     let byte_cost = code.estimated_heap_size();
                     if self.bytecode_cache_bytes + byte_cost
                         > BYTECODE_CACHE_BYTE_BUDGET

@@ -113,3 +113,64 @@ parse: parse.test:	Total	271	Passed	109	Skipped	149	Failed	13
 pid: pid.test:	Total	5	Passed	4	Skipped	0	Failed	1
 pkgMkIndex: ERR
 platform: platform.test:	Total	9	Passed	5	Skipped	2	Failed	2
+process: ERR
+proc-old: proc-old.test:	Total	74	Passed	72	Skipped	0	Failed	2
+proc: ERR
+pwd: pwd.test:	Total	3	Passed	2	Skipped	0	Failed	1
+range: ERR
+regexpComp: regexpComp.test:	Total	179	Passed	174	Skipped	0	Failed	5
+regexp: regexp.test:	Total	257	Passed	251	Skipped	4	Failed	2
+registry: registry.test:	Total	126	Passed	0	Skipped	126	Failed	0
+reg: reg.test:	Total	1149	Passed	34	Skipped	1115	Failed	0
+rename: ERR
+resolver: resolver.test:	Total	10	Passed	0	Skipped	10	Failed	0
+result: result.test:	Total	26	Passed	2	Skipped	22	Failed	2
+safe-stock86: ERR
+safe-stock: ERR
+safe: safe.test:	Total	155	Passed	6	Skipped	8	Failed	141
+safe-zipfs: ERR
+scan: scan.test:	Total	185	Passed	180	Skipped	1	Failed	4
+security: security.test:	Total	1	Passed	1	Skipped	0	Failed	0
+set-old: set-old.test:	Total	153	Passed	153	Skipped	0	Failed	0
+set: set.test:	Total	64	Passed	63	Skipped	1	Failed	0
+socket: ERR
+source: source.test:	Total	23	Passed	12	Skipped	0	Failed	11
+split: split.test:	Total	18	Passed	18	Skipped	0	Failed	0
+stack: stack.test:	Total	3	Passed	0	Skipped	0	Failed	3
+stringObj: stringObj.test:	Total	85	Passed	0	Skipped	85	Failed	0
+string: string.test:	Total	1419	Passed	1241	Skipped	10	Failed	168
+subst: subst.test:	Total	71	Passed	67	Skipped	0	Failed	4
+switch: switch.test:	Total	144	Passed	144	Skipped	0	Failed	0
+tailcall: ERR
+tcltest: ERR
+thread: thread.test:	Total	52	Passed	0	Skipped	52	Failed	0
+timer: ERR
+tm: tm.test:	Total	21	Passed	21	Skipped	0	Failed	0
+trace: trace.test:	Total	290	Passed	218	Skipped	17	Failed	55
+unicodeNormalize: ERR
+unicodeProperties: ERR
+unixFCmd: ERR
+unixFile: unixFile.test:	Total	7	Passed	0	Skipped	7	Failed	0
+unixForkEvent: unixForkEvent.test:	Total	1	Passed	0	Skipped	1	Failed	0
+unixInit: ERR
+unixNotfy: unixNotfy.test:	Total	4	Passed	0	Skipped	4	Failed	0
+unknown: unknown.test:	Total	7	Passed	7	Skipped	0	Failed	0
+unload: unload.test:	Total	27	Passed	0	Skipped	20	Failed	7
+uplevel: uplevel.test:	Total	57	Passed	57	Skipped	0	Failed	0
+upvar: ERR
+utfext: ERR
+utf: utf.test:	Total	399	Passed	158	Skipped	223	Failed	18
+util: util.test:	Total	462	Passed	243	Skipped	151	Failed	68
+var: var.test:	Total	221	Passed	172	Skipped	21	Failed	28
+while-old: while-old.test:	Total	15	Passed	15	Skipped	0	Failed	0
+while: while.test:	Total	46	Passed	45	Skipped	0	Failed	1
+winConsole: winConsole.test:	Total	47	Passed	0	Skipped	47	Failed	0
+winDde: winDde.test:	Total	50	Passed	0	Skipped	50	Failed	0
+winFCmd: ERR
+winFile: winFile.test:	Total	11	Passed	0	Skipped	11	Failed	0
+winNotify: winNotify.test:	Total	14	Passed	0	Skipped	14	Failed	0
+winPipe: winPipe.test:	Total	56	Passed	0	Skipped	56	Failed	0
+winTime: winTime.test:	Total	3	Passed	0	Skipped	3	Failed	0
+word: word.test:	Total	55	Passed	55	Skipped	0	Failed	0
+zipfs: ERR
+zlib: ERR

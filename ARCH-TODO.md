@@ -1386,7 +1386,7 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 | 1.5 | F1 | 标准库预编译快照 / 跨 Interp 复用 |
 | 1.6 | H2 | 验收改用 test-support 构建；机器基线 + 回归门 |
 
-**第 2 波：结构**（2.2 ✓ 2026-12-06 26937fc2；余项 = 2.1 C1、2.3 H4；OO property 家迁移随 C1 批）
+**第 2 波：结构**（进度 2026-12-06：2.2 E4 ✓ 26937fc2（assemble 诚实面——must-be 只列实现集 11 拼写 + K15 立案 + assemble_honest_matrix 探针）、2.3 H4 ✓ c5c2eef5（TODO 拆三份 + README/Agent.md 数字与旧名修正）；余项 = 2.1 C1；OO property 家迁移随 C1 批）
 
 | 序 | 条目 | 动作 |
 |---|---|---|

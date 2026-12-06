@@ -2904,3 +2904,46 @@ accept 语义零改动（无新增指令实现）；`getbytecode`/字节模型�
   （K15 的解除条件）；acceptance `assemble.test` 281/31 面随完整汇编器
   项目推进（本批未跑 acceptance）；C2 入档 = 02704a73（ARCH-TODO E4
   注记 + 第 2 波进度行）。
+
+
+---
+
+## wave-2 双分支合并验收（2026-12-06，H4 + E4）
+
+feat/wave2-h4-docs（3 提交）与 feat/wave2-e4-assemble（3 提交）no-ff
+并入 master，**零冲突**（一个动 docs、一个动 assemble 面 + 探针）。
+
+### 合并树验收终态
+
+- workspace **1566/0**；judge **97/0**；probes **543/2**（基线内；
+  543 = 新增 assemble_honest_matrix）；sweep **0 分歧**；crash-gate
+  **125/7**（既有定谳集）。
+- quick-gates（tag=wave2-acc）：**15/16 rc=0**——judge/probes/vm-lib/
+  vm-lib-nostd/**vm-embedded rc=0（本轮直接绿）**/wasm-lib/4×check/
+  wasm32/minimal-default/tcl-stdlib/relocated-bin 全 rc=0；唯一 rc=1 =
+  crash-gate 125/7（既有）。crash-wasm **52/52**；node **26/0**。
+
+### H4（2.3）落地要点
+
+TODO.md 1815→552 行拆三份：docs/ALIGNMENT-SPEC.md（8 节裁定，只搬
+裁定不搬数字）、docs/ACCEPTANCE.md（缺口账，头部注明由 acceptance
+运行生成 + 刷账命令）、TODO.md 只留 81 项可执行任务；README/Agent.md
+写死数字全改「命令当场给数」；Agent.md rtcl-master 残留路径、
+gen_docs.py tcl91-stdlib/stdlib_ext.tcl 旧名修正。
+
+### E4（2.2）落地要点
+
+assemble must-be 清单诚实化（ASSEMBLE_MUST_BE = 实现集 10 指令 11
+拼写；oracle 候选实为 156 名，ARCH-TODO 记「约 170」已按实测记账）；
+KNOWN-STUBS K15 立案；assemble_honest_matrix.tcl 先红后绿（b1-b5 双
+引擎各钉各的 + 反 advertise 哨兵）；盘点确认 judge 语料未钉逐字清单
+（两处旧探针归一为报错形状前缀钉、gen_assemble 一处抓漏网改
+assemble-52.1 同形）。遗留：完整汇编器（tclAssembly.c 移植）= 独立
+项目（K15 解除条件）；裸名 assemble 调用 usage 串 :: 前缀硬编码
+（D1 族面，已记）。
+
+### 余项
+
+第 2 波余 **2.1 C1（六张旁表 → 链接 Var 化）**——重结构项，需独立
+窗口按「oracle 语义钉形先行 → 实现 → 五门」领取；OO property 家
+迁移随 C1 批。

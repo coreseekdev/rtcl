@@ -897,7 +897,7 @@ rtcl:   0|0|
 
 ### F. 标准库装载与启动链
 
-#### F1 每次 `Interp::new()` 重新装载整棵库 `P0` `[实测]` [止血已完成 60590400]
+#### F1 每次 `Interp::new()` 重新装载整棵库 `P0` `[实测]` [止血已完成 60590400] [余项（求值复用/启动基线）已完成 2026-12-06 da10f45d+2074f07f，feat/wave1-stdlib-snapshot]
 
 **证据** `[代码]`
 
@@ -929,17 +929,26 @@ rtcl:   0|0|
 3.33 MB 从静态数据拷进线性内存、再为 844 个路径各分配一个 `String` 键。
 没有构建 wasm 实测。
 
-**目标**
+**目标**（✅ 全部落地 2026-12-06——机制见 HANDOFF「ARCH-TODO 1.5」节）
 
 - 库数据进程级只物化一次：mount 表的值直接是 blob 的 `&'static [u8]`
   切片（`vendored_stdlib::INDEX` 已经是 `(name, off, len)`，不需要拷贝）。
+  **余项续**：表本体再进一步——`vendored_tcl_tree_shared`/`override_
+  tree_shared` 进程级 Rc 只读表，每 Interp 挂载 = 引用计数一跳（覆盖
+  面每 Interp 844 文件磁盘重读一并退役）。
 - `init.tcl` / `history.tcl` / `zipfs_procs.tcl` / `rtcl_ext.tcl` 的求值
   结果（proc 定义）跨 Interp 复用。rtcl-jit 在 `c556df3e` 已经做过
   “stdlib 预编译快照——进程级一次编译，跨 Interp 指纹复用”，把同样的
   机制搬进解释器，或者构建期预编译。
+  **余项续（落地形）**：boot_snapshot——共享编译产物 + 逐 Interp 重放
+  求值（保真按构造），child interp create+delete 2.95ms → 0.99ms
+  （-66%），override 模式 5.93ms → 1.03ms（-83%）。
 - 启动耗时进 perf-gate（现在 17 个面都是微基准，没有启动项）。
+  **余项续**：第 18 面 `startup`（interp create+delete ×10 均值），
+  基线行 startup: 815 仅此一面追加，25% 容差同裁。
 
-**守卫**：judge 97/0；启动 ms 基线；wasm 侧 `crash-wasm` + node test；
+**守卫**：judge 97/0 ✓；启动 ms 基线 ✓（perf-gate startup 面）；wasm
+侧 `crash-wasm` + node test ✓（本批复跑，见 HANDOFF 1.5 节）；
 实例隔离测试（两个 Interp 的 `auto_path`/`tcl_library` 互不影响）。
 
 #### F2 磁盘目录优先的双数据源 `P1` `[代码]`
@@ -1349,7 +1358,7 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 | 0.10 | F4 | `MANIFEST.sha256`；`tcl-stdlib.sh` 校验和 + 接门 + 修 feature 名 |
 | 0.11 | G1 止血 | `is_complete` 认注释、跟踪词首；`subst` 与 expr 的 `${}` 嵌套；`complete_subst_matrix.tcl` 进 probes；`run_stdin` 的 EOF 处理 |
 
-**第 1 波：机制收口**（进度 2026-12-06：1.1 ✓ e21df8bc、1.2 §5-step-1 ✓ c06a45cf、1.3 D1 ✓ 主体 b2671c58→f4af3380+49fbf13b、1.4 G1 收敛主体 ✓ 2026-12-06（rd/scan.rs 单源 + 六消费点 + 12 分歧修复 + 三面一致性模糊测试）、1.6 H2 ✓ abdcd076；余 1.2 §5-step-2、1.5）
+**第 1 波：机制收口**（进度 2026-12-06：1.1 ✓ e21df8bc、1.2 §5-step-1 ✓ c06a45cf、1.3 D1 ✓ 主体 b2671c58→f4af3380+49fbf13b、1.4 G1 收敛主体 ✓ 2026-12-06（rd/scan.rs 单源 + 六消费点 + 12 分歧修复 + 三面一致性模糊测试）、1.5 F1 余项 ✓ da10f45d+2074f07f（boot 快照 + perf-gate 启动面，feat/wave1-stdlib-snapshot）、1.6 H2 ✓ abdcd076；余 1.2 §5-step-2）
 
 | 序 | 条目 | 动作 |
 |---|---|---|

@@ -2663,3 +2663,90 @@ var_link_matrix（基线立案）。
   wasm-lib/4×check/wasm32/minimal-default/tcl-stdlib 21/0/
   relocated-bin（仓库外发布物 judge 97/0）全 rc=0；唯一 rc=1 =
   crash-gate 125/7（见上）。
+
+---
+
+## ARCH-TODO 1.5（2026-12-06）：F1 余项——标准库预编译快照 / 跨 Interp 复用 + perf-gate 启动面
+
+分支 `feat/wave1-stdlib-snapshot`（基点 d1f4ec41），提交 da10f45d
+（快照机制）+ 2074f07f（perf-gate startup 面 + 基线行）+ 本批（探针
++ 入档）。
+
+### 机制（路线选定与形态）
+
+- **路线**：ARCH-TODO 给的 (a)「求值一次捕获定义清单 → 新 Interp
+  重放」的**最稳形态 = 共享编译产物、逐 Interp 重放求值**——不捕
+  获状态清单（捕获完备性风险：init.tcl 副作用不止 proc——
+  tcl_platform/auto_path/unknown/::tcl::mathop 导入/package indices/
+  history），也不克隆模板状态（深拷贝语义风险）。同一个 ByteCode
+  （ops 序列逐字相同）执行于新鲜 per-Interp 状态 ⇒ 副作用按原序在
+  各自的表上重新发生，保真按构造成立；judge 97/0 逐字节对拍背书。
+- **boot_snapshot.rs**（interp/）：预置窗口（`in_rt_prelude` =
+  load_stdlib/load_ui 求值期）内编译的单元字节码 + proc 体字节码
+  thread_local 存底（`Rc<ByteCode>`，执行期只读）；新 Interp boot
+  求值按内容指纹（脚本文本 / (参数表规范文本, 体文本) 逐字相等）
+  直取。钩点 = eval_impl 快路径查取（per-Interp 缓存未中后）+
+  eval_impl_uncached 编译写入 + cmd_proc 定义点（proc 体）。
+- **复用门 `boot_snapshot_eligible` 全 O(1)**：in_rt_prelude +
+  !vm_diag_mode + `tier1_epoch == 0` + exec_traces 空 + JIT 定义点
+  钩子缺席（wasm）。正确性论证：M3 单源纪律下一切 Tier1 遮蔽登记
+  （proc/rename 双键/alias/hide/import/ensemble/清扫）都 bump
+  epoch ⇒ 新 Interp 的 epoch 0 ⟹ 无遮蔽无缺名 ⇒ 编译输出 = (键
+  文本, 恒定形状) 的纯函数；条目恒带 epoch 0 戳，用户世界漂移先
+  bump 本 Interp epoch 或退出预置窗口 → 门关。**门内不得扫表**
+  （首版把 `shadowed_tier1_folds()` 放进门里：每单元/每定义全表
+  扫描，单次进程 spawn 5.4→6.9ms 假回归——改 epoch 等价后回平）。
+  fallback 单元不入快照；JIT 在席整层旁路（serial/jit_skip 是单元
+  身份态）。
+- **库表进程级一次物化**：vendored blob 表 + RTCL_TCL_LIBRARY 覆盖
+  目录 walk 表各 thread_local Rc 只读缓存；`ZipMount.files` →
+  `Rc<BTreeMap<String, &'static [u8]>>`（挂载后只读，unmount=丢引
+  用，卷间隔离不变）——每 Interp 的 844 键 BTreeMap 重建（覆盖面
+  = 844 文件磁盘重读）降为引用计数一跳。覆盖诊断随 walk 每进程一
+  次（原每 Interp 一条）。
+- **不改**：惰性装载（tclIndex auto_load）、RTCL_TCL_LIBRARY 覆盖
+  语义、interp 命令表结构（B1/§5 另批）、wasm 装载路径。
+
+### 隔离与守卫
+
+- Rust 6 例（boot_snapshot_tests.rs，cfg tcl-stdlib——embedded 无标
+  准库臂不编入）：表面逐字一致（info commands/procs 枚举序、proc
+  体、tcl_platform、auto_path/tcl_library）、双 Interp 全局扰动互
+  不越界、proc 重定义/statics 每 Interp 独立、zipfs 卷 unmount 只
+  落本 Interp、`interp create` 子解释器同形。
+- Tcl 探针 `judge/probes/f1_interp_isolation.tcl`（双引擎逐字节一
+  致）：只做「跨 interp 等值 + 双引擎同形」面。绝对清单是既有分歧
+  面（对 oracle 实测钉形，未动）：oracle `auto_path` 含 pkgPath
+  libdir 追加（4 元 vs rtcl 2 元）；oracle 子 interp 无 `history`
+  （stdin auto-load 面，rtcl boot 载）；oracle 无 proc 4-arg
+  statics 形（jimtcl 兼容面）；oracle 父子 `info commands` 清单差
+  （history 同源）。另：**花括号词内反斜杠续行**（`"...[a]\
+   [b]"`）oracle 折叠、rtcl 逐字——parser 面（G1 后账，立案未修）。
+- 沿途记录（未修，非本批）：`file exists //zipfs:/app/tcl_library/*`
+  走 embed-stdlib 树（io.rs:563 embedded_exists 只认 app/rtcl_ext
+  前缀 ⇒ 恒 0）——卷面真相在 `zipfs exists`；judge 钉形既定。
+
+### 实测（终态行）
+
+- 启动耗时（双二进制交错 3 轮×100 次，load≈4.2-5.6，基点 d1f4ec41
+  vs 本批）：单次进程 spawn（boot+exit）5.2-5.7ms 双侧持平——首
+  Interp 无复用收益亦无回归；`interp create+delete` 默认 blob
+  2.87-3.09ms → 0.82-1.17ms（均值 2.95→0.99ms，**-66%**）；
+  override 模式 5.85-6.03ms → 0.85-1.15ms（均值 5.93→1.03ms，
+  **-83%**——每 Interp 磁盘重走退役）。手写 stdlib 时代 4.0ms、
+  vendored 初期 10.1ms（F1 原表）→ 现 child interp ~1.0ms。
+- perf-gate：第 18 面 `startup`（interp create+delete ×10 均值），
+  基线行 `startup: 815` 仅追加此一面（其余 17 行一字未动）；check
+  18/18 ok（startup 815→861 +5% 带内——并行负载噪声带）。
+- judge **97/0**（含 relocated-bin 仓库外发布物复跑）；sweep
+  **0 分歧**；workspace **1563/0**（+6 隔离探针）；vm-lib
+  **906/0**；vm-lib-nostd 906/0；vm-embedded **854/0**；probes 全
+  量 rc=0（含新增面）；wasm-lib 3/0；wasm32 构建 ok；feature 组合
+  4×check ok；minimal-default clean；tcl-stdlib 21/0。
+- crash-gate **132/7**：7 fail = b03_alias_loop/b09_json_decode/
+  b10_json_encode ×2 形/d14_wait——master 既有定谳（G1 节同单），
+  与本批无关。
+- crash-wasm + node test（F1 守卫 wasm 侧）：本批 wasm 构建（pkg
+  opt 3089853 bytes）后复跑——crash-wasm **ALL PASS (52)**、node
+  test.js **26 passed, 0 failed**（rtcl-vm 核心路径变更的 wasm 侧
+  复确认；快照层 native Rc 世界，wasm 无钩子同门）。

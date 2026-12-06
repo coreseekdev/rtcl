@@ -1220,7 +1220,7 @@ impl Interp {
                 // registered (every procs mutation bumps); the defensive
                 // fall-through covers a stale entry anyway.
                 let key_str = self.syms.borrow().get(key_id).to_string();
-                if let Some(def) = self.procs.get(key_str.as_str()).cloned() {
+                if let Some(def) = self.cmd.procs.get(key_str.as_str()).cloned() {
                     return self.with_sym_str(key_id, |this, key| {
                         this.call_proc(&def, args, key, None)
                     });
@@ -1228,7 +1228,7 @@ impl Interp {
             }
             Some(super::ResolvedCmd::Ensemble(key_id)) => {
                 let ens_str = self.syms.borrow().get(key_id).to_string();
-                if let Some(def) = self.ensembles.get(ens_str.as_str()).cloned() {
+                if let Some(def) = self.cmd.ensembles.get(ens_str.as_str()).cloned() {
                     if let Some(r) = restore.as_deref_mut() {
                         self.end_command_lookup(r);
                     }
@@ -1276,7 +1276,7 @@ impl Interp {
                 self.syms.borrow().get(self.current_namespace),
                 cmd_name,
             );
-            if !self.procs.contains_key(&qualified) && !self.commands.contains_key(&qualified) {
+            if !self.cmd.procs.contains_key(&qualified) && !self.cmd.commands.contains_key(&qualified) {
                 let oo_fn = if cmd_name == "my" {
                     if self.oo.has_virtual_my(self.syms.borrow().get(self.current_namespace)) {
                         Some(crate::interp::commands::oo::cmd_oo_my_fn())
@@ -1292,7 +1292,7 @@ impl Interp {
                         "nextto" => "::oo::Helpers::nextto",
                         _ => "::oo::Helpers::classvariable",
                     };
-                    self.commands.get(helper_key).copied()
+                    self.cmd.commands.get(helper_key).copied()
                 };
                 if let Some(f) = oo_fn {
                     self.cmd_cache_put(cmd_name, super::ResolvedCmd::Builtin(f));
@@ -1320,9 +1320,9 @@ impl Interp {
             let qualified = crate::interp::commands::namespace::qualify(
                 self.syms.borrow().get(self.current_namespace), cmd_name,
             );
-            self.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
+            self.cmd.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
         } else {
-            self.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name)))
+            self.cmd.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name)))
         }
             .or_else(|| {
                 // namespace path 走查（procs，与 builtin 臂同源）——Tcl
@@ -1337,7 +1337,7 @@ impl Interp {
                 if let Some(path) = self.ns_command_path.get(&cur) {
                     for ns in path {
                         let q = format!("{}::{}", ns, cmd_name);
-                        if let Some(p) = self.procs.get(&q) {
+                        if let Some(p) = self.cmd.procs.get(&q) {
                             return Some((p.clone(), Cow::Owned(q)));
                         }
                     }
@@ -1348,7 +1348,7 @@ impl Interp {
                 // 全局裸键回退（A2 止血：原在 in-ns 分支内、path 之前
                 // ——移到 path 之后，Tcl 解析序末位）。
                 if cur_ns_simple {
-                    self.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name)))
+                    self.cmd.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name)))
                 } else {
                     None
                 }
@@ -1358,7 +1358,7 @@ impl Interp {
                     let qualified = crate::interp::commands::namespace::qualify(
                         self.syms.borrow().get(self.current_namespace), cmd_name,
                     );
-                    self.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
+                    self.cmd.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
                 } else {
                     None
                 }
@@ -1367,7 +1367,7 @@ impl Interp {
                 // `foo::p` at global scope is the fully-qualified `::foo::p`
                 if !cmd_name.starts_with("::") && cmd_name.contains("::") {
                     let qualified = format!("::{}", cmd_name);
-                    self.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
+                    self.cmd.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
                 } else {
                     None
                 }
@@ -1383,14 +1383,14 @@ impl Interp {
                 // miss and the qualify()/probe storm it costs would be
                 // paid by every builtin dispatch (`set`, `incr`, `expr`
                 // all miss the proc table).  Skip it outright.
-                if self.import_aliases.is_empty() {
+                if self.cmd.import_aliases.is_empty() {
                     return None;
                 }
                 let found = crate::interp::commands::namespace::lookup_command_key(
                     self, cmd_name,
                 )?;
                 let origin = crate::interp::commands::namespace::origin_of(self, &found)?;
-                self.procs.get(&origin).cloned().map(|p| (p, Cow::Owned(origin)))
+                self.cmd.procs.get(&origin).cloned().map(|p| (p, Cow::Owned(origin)))
             })
             .or_else(|| {
                 // Colon runs collapse in command names too: `p1:::g`
@@ -1398,7 +1398,7 @@ impl Interp {
                 if cmd_name.contains("::") {
                     let norm = crate::interp::commands::namespace::normalise(cmd_name);
                     if norm != cmd_name {
-                        return self.procs.get(&norm).cloned().map(|p| (p, Cow::Owned(norm)));
+                        return self.cmd.procs.get(&norm).cloned().map(|p| (p, Cow::Owned(norm)));
                     }
                 }
                 None
@@ -1409,7 +1409,7 @@ impl Interp {
                 // proc (tclsh 52.2: `foo` inside ::bar::jim finds ::foo).
                 if !cmd_name.starts_with("::") {
                     let qualified = format!("::{}", cmd_name);
-                    self.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
+                    self.cmd.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
                 } else {
                     None
                 }
@@ -1420,7 +1420,7 @@ impl Interp {
                 // The frame name is as invoked (tclsh `(procedure "::pp")`).
                 if cmd_name.starts_with("::") && !cmd_name[2..].contains("::") {
                     let bare = &cmd_name[2..];
-                    return self.procs.get(bare).cloned().map(|p| (p, Cow::Owned(cmd_name.to_string())));
+                    return self.cmd.procs.get(bare).cloned().map(|p| (p, Cow::Owned(cmd_name.to_string())));
                 }
                 None
             });
@@ -1457,7 +1457,7 @@ impl Interp {
             && !cmd_name.contains("::")
         {
             crate::interp::util::with_joined_str("::oo::define::", cmd_name, |k| {
-                self.commands.get(k).cloned()
+                self.cmd.commands.get(k).cloned()
             })
         } else {
             None
@@ -1470,7 +1470,7 @@ impl Interp {
                 let qualified = crate::interp::commands::namespace::qualify(
                     self.syms.borrow().get(self.current_namespace), cmd_name,
                 );
-                self.commands.get(&qualified).cloned()
+                self.cmd.commands.get(&qualified).cloned()
             } else {
                 None
             }
@@ -1488,7 +1488,7 @@ impl Interp {
             if let Some(path) = self.ns_command_path.get(&cur) {
                 for ns in path {
                     let q = format!("{}::{}", ns, cmd_name);
-                    if let Some(f) = self.commands.get(&q) {
+                    if let Some(f) = self.cmd.commands.get(&q) {
                         return Some(*f);
                     }
                 }
@@ -1497,14 +1497,14 @@ impl Interp {
         }).or_else(|| {
             // 全局裸键回退（A2 止血：原在链首——移到 qualified/path
             // 之后，Tcl 解析序末位）。
-            self.commands.get(cmd_name).cloned()
+            self.cmd.commands.get(cmd_name).cloned()
         }).or_else(|| {
             // 指向内建的导入别名（tcl：namespace import 可导入 C 命令）——
             // mathop.test TestOp 变体 3 钉形：::testmathop2 导入
             // ::tcl::mathop::* 后 `::testmathop2::+` 须由
             // ::tcl::mathop::+ 解析。qualified 与 bare 两键都查
             // （bare 键 = 导入 ns 内裸调用）。空表一次布尔判定即出。
-            if self.import_aliases.is_empty() {
+            if self.cmd.import_aliases.is_empty() {
                 return None;
             }
             let key = if cmd_name.starts_with("::") {
@@ -1514,13 +1514,13 @@ impl Interp {
                     self.syms.borrow().get(self.current_namespace), cmd_name,
                 ))
             };
-            self.import_aliases.get(key.as_ref())
-                .and_then(|origin| self.commands.get(origin))
+            self.cmd.import_aliases.get(key.as_ref())
+                .and_then(|origin| self.cmd.commands.get(origin))
                 .copied()
         }).or_else(|| {
             if !cmd_name.starts_with("::") && cmd_name.contains("::") {
                 crate::interp::util::with_joined_str("::", cmd_name, |k| {
-                    self.commands.get(k).cloned()
+                    self.cmd.commands.get(k).cloned()
                 })
             } else {
                 None
@@ -1531,7 +1531,7 @@ impl Interp {
             if cmd_name.starts_with("::") {
                 let stripped = cmd_name.trim_start_matches(':');
                 if !stripped.contains("::") {
-                    return self.commands.get(stripped).cloned();
+                    return self.cmd.commands.get(stripped).cloned();
                 }
             }
             None
@@ -1540,7 +1540,7 @@ impl Interp {
             if cmd_name.contains("::") {
                 let norm = crate::interp::commands::namespace::normalise(cmd_name);
                 if norm != cmd_name {
-                    return self.commands.get(&norm).cloned();
+                    return self.cmd.commands.get(&norm).cloned();
                 }
             }
             None
@@ -1689,10 +1689,10 @@ impl Interp {
                 // tclsh 的隐藏命令对 unknown 同样不可见。
                     let hidden_hit = self.hidden_cmds.contains_key(cmd_name);
                     let has_unknown = !hidden_hit
-                        && (self.procs.contains_key("unknown")
-                        || self.procs.contains_key("::unknown")
-                        || self.ensembles.contains_key("unknown")
-                        || self.ensembles.contains_key("::unknown"));
+                        && (self.cmd.procs.contains_key("unknown")
+                        || self.cmd.procs.contains_key("::unknown")
+                        || self.cmd.ensembles.contains_key("unknown")
+                        || self.cmd.ensembles.contains_key("::unknown"));
                     if has_unknown {
                         let mut unknown_args = vec![Value::from_str("::unknown")];
                         unknown_args.extend(args.iter().cloned());
@@ -2189,7 +2189,7 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
             }
             let name = args[2].as_str();
             match resolve_proc_key(interp, name) {
-                Some(key) => compile(&interp.procs[&key].body.clone()),
+                Some(key) => compile(&interp.cmd.procs[&key].body.clone()),
                 None => Err(Error::Msg(format!("\"{}\" isn't a procedure", name))),
             }
         }
@@ -2395,25 +2395,25 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
 /// fallback chain (exact → namespace-qualified → `::`-prefixed → global
 /// bare).  Returns the registered key.
 fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
-    if interp.procs.contains_key(name) {
+    if interp.cmd.procs.contains_key(name) {
         return Some(name.to_string());
     }
     if interp.syms.borrow().get(interp.current_namespace) != "::" && !name.starts_with("::") {
         let qualified =
             crate::interp::commands::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
-        if interp.procs.contains_key(&qualified) {
+        if interp.cmd.procs.contains_key(&qualified) {
             return Some(qualified);
         }
     }
     if !name.starts_with("::") && name.contains("::") {
         let qualified = format!("::{}", name);
-        if interp.procs.contains_key(&qualified) {
+        if interp.cmd.procs.contains_key(&qualified) {
             return Some(qualified);
         }
     }
     if name.starts_with("::") && !name[2..].contains("::") {
         let bare = &name[2..];
-        if interp.procs.contains_key(bare) {
+        if interp.cmd.procs.contains_key(bare) {
             return Some(bare.to_string());
         }
     }

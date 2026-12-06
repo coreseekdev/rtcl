@@ -21,7 +21,7 @@ fn hostname_get() -> String {
 /// fallback, `::`-bare).  `info body`/`args`/`statics` accept relative
 /// names like `test_ns_simple::test` (namespace-old-2.9).
 pub(crate) fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
-    let has = |i: &Interp, k: &str| i.procs.contains_key(k);
+    let has = |i: &Interp, k: &str| i.cmd.procs.contains_key(k);
     if has(interp, name) {
         return Some(name.to_string());
     }
@@ -982,10 +982,10 @@ fn list_commands_in(
     // mechanics (tclsh's iteration order), then filter by glob.
     let live = |key: &str| -> bool {
         let hit = |k: &str| {
-            (interp.procs.contains_key(k)
-                || interp.import_aliases.contains_key(k)
-                || interp.ensembles.contains_key(k)
-                || (builtins && interp.commands.contains_key(k)))
+            (interp.cmd.procs.contains_key(k)
+                || interp.cmd.import_aliases.contains_key(k)
+                || interp.cmd.ensembles.contains_key(k)
+                || (builtins && interp.cmd.commands.contains_key(k)))
                 // rtcl 扩展命令隐藏面（::oo::define::property 等——
                 // oracle 清单无此名，oo22 k4/oo4 p5 钉形）。
                 && !interp.oo.oo_hidden_ns_cmds.contains(k)
@@ -1397,7 +1397,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let name = args[2].as_str();
             if let Some(key) = resolve_proc_key(interp, name) {
-                Ok(Value::from_str(&interp.procs[&key].body))
+                Ok(Value::from_str(&interp.cmd.procs[&key].body))
             } else {
                 Err(Error::runtime(
                     format!("\"{}\" isn't a procedure", name),
@@ -1416,7 +1416,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let name = args[2].as_str();
             if let Some(key) = resolve_proc_key(interp, name) {
-                let proc_def = &interp.procs[&key];
+                let proc_def = &interp.cmd.procs[&key];
                 let arg_names: Vec<Value> = proc_def
                     .params
                     .iter()
@@ -1448,7 +1448,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             };
             let pname = args[3].as_str().to_string();
-            let param = interp.procs[&key]
+            let param = interp.cmd.procs[&key]
                 .params
                 .iter()
                 .find(|(n, _)| n.as_str() == pname)
@@ -1719,21 +1719,21 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let bare = name.trim_start_matches(':');
             let prefixed = format!("::{}", bare);
             let hit = |k: &str| {
-                interp.procs.contains_key(k)
-                    || interp.commands.contains_key(k)
-                    || interp.ensembles.contains_key(k)
-                    || interp.import_aliases.contains_key(k)
+                interp.cmd.procs.contains_key(k)
+                    || interp.cmd.commands.contains_key(k)
+                    || interp.cmd.ensembles.contains_key(k)
+                    || interp.cmd.import_aliases.contains_key(k)
             };
             if !(hit(name) || hit(bare) || hit(prefixed.as_str())) {
                 set_error_code(interp, "TCL LOOKUP COMMAND");
                 return Err(tcl_err(format!("unknown command \"{}\"", name)));
             }
-            let kind = if interp.procs.contains_key(bare)
-                || interp.procs.contains_key(&prefixed)
+            let kind = if interp.cmd.procs.contains_key(bare)
+                || interp.cmd.procs.contains_key(&prefixed)
             {
                 "proc"
-            } else if interp.import_aliases.contains_key(bare)
-                || interp.import_aliases.contains_key(&prefixed)
+            } else if interp.cmd.import_aliases.contains_key(bare)
+                || interp.cmd.import_aliases.contains_key(&prefixed)
             {
                 "alias"
             } else {
@@ -1944,7 +1944,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::NotFound,
                 )
             })?;
-            let proc_def = &interp.procs[&key];
+            let proc_def = &interp.cmd.procs[&key];
             let mut entries: Vec<Value> = Vec::new();
             let mut keys: Vec<&String> = proc_def.statics.keys().collect();
             keys.sort();
@@ -1960,7 +1960,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(Error::wrong_args("info source", 3, args.len()));
             }
             let name = args[2].as_str();
-            if !interp.procs.contains_key(name) && !interp.commands.contains_key(name) {
+            if !interp.cmd.procs.contains_key(name) && !interp.cmd.commands.contains_key(name) {
                 return Err(Error::runtime(
                     format!("invalid command name \"{}\"", name),
                     crate::error::ErrorCode::NotFound,
@@ -4766,7 +4766,7 @@ pub fn cmd_load_icu(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 同形）——info commands 的 pattern 解析按 ns 走查，缺 ns 时
         // `info commands ::tcl::unsupported::icu::*` 恒空。
         interp.ensure_ns_path("::tcl::unsupported::icu");
-        if interp.commands.insert(name.to_string(), *func).is_none() {
+        if interp.cmd.commands.insert(name.to_string(), *func).is_none() {
             interp.note_new_command(name);
         }
         interp

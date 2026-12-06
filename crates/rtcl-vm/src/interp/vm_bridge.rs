@@ -87,17 +87,17 @@ impl VmContext for Interp {
             && !cmd_name.contains("::")
         {
             let qualified = super::commands::namespace::qualify(&self.syms.borrow().get(self.current_namespace), cmd_name);
-            self.procs.get(&qualified).cloned()
-                .or_else(|| self.procs.get(cmd_name).cloned())
+            self.cmd.procs.get(&qualified).cloned()
+                .or_else(|| self.cmd.procs.get(cmd_name).cloned())
         } else {
-            self.procs.get(cmd_name).cloned()
+            self.cmd.procs.get(cmd_name).cloned()
         };
         if let Some(proc_def) = proc_def {
             return self.call_proc(&proc_def, args, cmd_name, None);
         }
 
         // Built-in commands
-        if let Some(f) = self.commands.get(cmd_name).cloned() {
+        if let Some(f) = self.cmd.commands.get(cmd_name).cloned() {
             self.call_depth += 1;
             let result = f(self, args);
             self.call_depth -= 1;

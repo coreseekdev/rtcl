@@ -19,8 +19,8 @@ pub fn cmd_exists(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() == 2 {
         // No qualifier — check in order: command > proc > variable
         let name = args[1].as_str();
-        let found = interp.commands.contains_key(name)
-            || interp.procs.contains_key(name)
+        let found = interp.cmd.commands.contains_key(name)
+            || interp.cmd.procs.contains_key(name)
             || interp.var_exists(name);
         return Ok(Value::from_bool(found));
     }
@@ -29,9 +29,9 @@ pub fn cmd_exists(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[2].as_str();
     match qualifier {
         "-var" | "-variable" => Ok(Value::from_bool(interp.var_exists(name))),
-        "-proc" => Ok(Value::from_bool(interp.procs.contains_key(name))),
+        "-proc" => Ok(Value::from_bool(interp.cmd.procs.contains_key(name))),
         "-command" | "-cmd" => {
-            let found = interp.commands.contains_key(name) || interp.procs.contains_key(name);
+            let found = interp.cmd.commands.contains_key(name) || interp.cmd.procs.contains_key(name);
             Ok(Value::from_bool(found))
         }
         "-alias" => Ok(Value::from_bool(interp.aliases.contains_key(name))),
@@ -89,7 +89,7 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     });
 
     // Register a dispatcher command in the command table
-    if interp.commands.insert(new_name.clone(), alias_dispatch).is_none() {
+    if interp.cmd.commands.insert(new_name.clone(), alias_dispatch).is_none() {
         interp.note_new_command(&new_name);
     }
     interp.command_categories.insert(new_name, crate::command::CommandCategory::Extension);
@@ -159,9 +159,9 @@ pub fn cmd_local(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let cmd_args: Vec<Value> = args[1..].to_vec();
         let cmd_name = cmd_args[0].as_str();
 
-        if let Some(proc_def) = interp.procs.get(cmd_name).cloned() {
+        if let Some(proc_def) = interp.cmd.procs.get(cmd_name).cloned() {
             interp.call_proc(&proc_def, &cmd_args, cmd_name, None)?
-        } else if let Some(f) = interp.commands.get(cmd_name).cloned() {
+        } else if let Some(f) = interp.cmd.commands.get(cmd_name).cloned() {
             f(interp, &cmd_args)?
         } else {
             return Err(Error::invalid_command(cmd_name));
@@ -324,7 +324,7 @@ pub fn cmd_collect(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
     }
-    for def in interp.procs.values() {
+    for def in interp.cmd.procs.values() {
         for value in def.statics.values() {
             work.push(value.clone());
         }

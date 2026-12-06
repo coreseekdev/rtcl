@@ -110,7 +110,7 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Register the resume command (visible, like any user command).
     let resume_name = name.trim_start_matches("::").to_string();
     if interp
-        .commands
+        .cmd.commands
         .insert(resume_name.clone(), cmd_coro_resume)
         .is_none()
     {
@@ -223,7 +223,8 @@ pub(crate) fn destroy_record(interp: &mut Interp, name: &str) {
         }
     }
     let bare = name.trim_start_matches("::");
-    if interp.commands.remove(bare).is_some() {
+    if interp.cmd.commands.remove(bare).is_some() {
+        interp.note_delete_command(bare);
         interp.note_cmd_mutation();
     }
 }

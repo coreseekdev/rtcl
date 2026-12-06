@@ -172,13 +172,13 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Redefining a command is a silent delete+create (tclsh 8.6.17): no
     // rename/delete trace fires and the old command's stored traces are
     // dropped (trace-19.5, trace-20.3.1).
-    if interp.procs.contains_key(&name)
-        || interp.commands.contains_key(&name)
-        || interp.ensembles.contains_key(&name)
-        || interp.import_aliases.contains_key(&name)
+    if interp.cmd.procs.contains_key(&name)
+        || interp.cmd.commands.contains_key(&name)
+        || interp.cmd.ensembles.contains_key(&name)
+        || interp.cmd.import_aliases.contains_key(&name)
     {
         interp.wipe_cmd_exec_traces(&name);
-        if let Some(old) = interp.procs.get(&name).cloned() {
+        if let Some(old) = interp.cmd.procs.get(&name).cloned() {
             interp.purge_proc_artifacts(&old);
         }
     }
@@ -186,7 +186,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // invalidates every compiled body that folded that command.
     super::super::vm_exec::note_tier1_mutation(interp, &name);
     interp.note_cmd_mutation();
-    if interp.procs.insert(name.clone(), super::super::Rc::new(proc_def)).is_none() {
+    if interp.cmd.procs.insert(name.clone(), super::super::Rc::new(proc_def)).is_none() {
         interp.note_new_command(&name);
     }
     Ok(Value::empty())
@@ -1345,7 +1345,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 帧链+冻结字节码滞留）且新名 resume 失效。必须在 builtins 通用
     // 路径之前拦截（resume 命令注册在 commands 表）。
     let is_coro_resume = interp
-        .commands
+        .cmd.commands
         .get(&old_key)
         .map(|f| {
             core::ptr::fn_addr_eq(
@@ -1371,11 +1371,12 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if let Some(rec) = interp.coroutines.remove(&record_key) {
                     interp.coroutines.insert(new_record_key.clone(), rec);
                 }
-                if let Some(func) = interp.commands.remove(&old_key) {
-                    if interp.commands.insert(new_key.clone(), func).is_none() {
+                if let Some(func) = interp.cmd.commands.remove(&old_key) {
+                    if interp.cmd.commands.insert(new_key.clone(), func).is_none() {
                         interp.note_new_command(&new_key);
                     }
                 }
+                interp.note_delete_command(&old_key);
             }
             finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
             return Ok(Value::empty());
@@ -1383,12 +1384,12 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // Rename in builtins
-    if let Some(func) = interp.commands.remove(&old_key) {
+    if let Some(func) = interp.cmd.commands.remove(&old_key) {
         // An interpreter's command and an alias's record belong to the
         // command, not to its name (tclsh): they move with it — or, for an
         // alias, the rename is refused when it would close a loop.
         if let Err(e) = super::interp_cmd::rename_bound(interp, &old_key, &new_key, func) {
-            interp.commands.insert(old_key.clone(), func);
+            interp.cmd.commands.insert(old_key.clone(), func);
             return Err(e);
         }
         let my_owner = interp
@@ -1402,7 +1403,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let cat = interp.command_categories.remove(&old_key);
         let meta = interp.command_meta.remove(&old_key);
         if !new_key.is_empty() {
-            if interp.commands.insert(new_key.clone(), func).is_none() {
+            if interp.cmd.commands.insert(new_key.clone(), func).is_none() {
                 interp.note_new_command(&new_key);
             }
             if let Some(owner) = my_owner {
@@ -1420,58 +1421,63 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.command_meta.insert(new_key.clone(), m);
             }
         }
+        // 统一表序（§5 step-2）：rename = 摘旧插新（旧键四表全死才摘
+        // 链——影子键在表时保位，与活性过滤同律）。
+        interp.note_delete_command(&old_key);
         finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
         return Ok(Value::empty());
     }
 
     // Rename in procs
-    if let Some(proc_def) = interp.procs.remove(&old_key) {
+    if let Some(proc_def) = interp.cmd.procs.remove(&old_key) {
         if !new_key.is_empty() {
-            if interp.procs.insert(new_key.clone(), proc_def).is_none() {
+            if interp.cmd.procs.insert(new_key.clone(), proc_def).is_none() {
                 interp.note_new_command(&new_key);
             }
         } else {
             interp.purge_proc_artifacts(&proc_def);
         }
         move_alias_origins(interp, &old_key, &new_key);
+        interp.note_delete_command(&old_key);
         finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
         return Ok(Value::empty());
     }
 
     // Rename a namespace ensemble command
-    if let Some(def) = interp.ensembles.remove(&old_key) {
+    if let Some(def) = interp.cmd.ensembles.remove(&old_key) {
         if !new_key.is_empty() {
-            if interp.ensembles.insert(new_key.clone(), def).is_none() {
+            if interp.cmd.ensembles.insert(new_key.clone(), def).is_none() {
                 interp.note_new_command(&new_key);
             }
         }
         move_alias_origins(interp, &old_key, &new_key);
+        interp.note_delete_command(&old_key);
         finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
         return Ok(Value::empty());
     }
 
     // Rename an import alias: the alias entry itself moves (the origin
     // keeps its key; alias-table keys are always fully qualified).
-    if let Some(origin) = interp.import_aliases.remove(&old_key) {
+    if let Some(origin) = interp.cmd.import_aliases.remove(&old_key) {
         if !new_key.is_empty() {
             let new_alias_key = if new_key.starts_with("::") {
                 new_key.clone()
             } else {
                 format!("::{}", new_key)
             };
-            if interp.import_aliases.insert(new_alias_key.clone(), origin).is_none() {
+            if interp.cmd.import_aliases.insert(new_alias_key.clone(), origin).is_none() {
                 interp.note_new_command(&new_alias_key);
             }
             // Aliases imported *from* this alias track the origin command,
             // not its name, so they follow the rename.
             let moved: Vec<String> = interp
-                .import_aliases
+                .cmd.import_aliases
                 .iter()
                 .filter(|(_, o)| o.as_str() == old_key)
                 .map(|(a, _)| a.clone())
                 .collect();
             for dep in moved {
-                if interp.import_aliases.insert(dep.clone(), new_alias_key.clone()).is_none() {
+                if interp.cmd.import_aliases.insert(dep.clone(), new_alias_key.clone()).is_none() {
                     interp.note_new_command(&dep);
                 }
             }
@@ -1480,6 +1486,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // (namespace-old-9.18).
             move_alias_origins(interp, &old_key, "");
         }
+        interp.note_delete_command(&old_key);
         return Ok(Value::empty());
     }
 
@@ -1528,7 +1535,7 @@ pub(crate) fn move_alias_origins(interp: &mut Interp, old_key: &str, new_key: &s
         let mut removed_keys: Vec<String> = vec![old_key.to_string()];
         loop {
             let doomed: Vec<String> = interp
-                .import_aliases
+                .cmd.import_aliases
                 .iter()
                 .filter(|(_, origin)| removed_keys.iter().any(|k| origin == &k))
                 .map(|(a, _)| a.clone())
@@ -1537,19 +1544,23 @@ pub(crate) fn move_alias_origins(interp: &mut Interp, old_key: &str, new_key: &s
                 break;
             }
             for alias in &doomed {
-                interp.import_aliases.remove(alias);
+                interp.cmd.import_aliases.remove(alias);
                 removed_keys.push(alias.clone());
             }
         }
+        // 统一表序（§5 step-2）：级联摘除的别名同走注销漏斗。
+        for alias in &removed_keys {
+            interp.note_delete_command(alias);
+        }
     } else {
         let moved: Vec<String> = interp
-            .import_aliases
+            .cmd.import_aliases
             .iter()
             .filter(|(_, origin)| origin.as_str() == old_key)
             .map(|(a, _)| a.clone())
             .collect();
         for alias in moved {
-            if interp.import_aliases.insert(alias.clone(), new_key.to_string()).is_none() {
+            if interp.cmd.import_aliases.insert(alias.clone(), new_key.to_string()).is_none() {
                 interp.note_new_command(&alias);
             }
         }

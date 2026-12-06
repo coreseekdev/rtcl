@@ -30,6 +30,7 @@ pub(crate) mod varmap;
 pub(crate) mod vararena;
 pub(crate) mod tclhash;
 pub(crate) mod dbgtrace;
+pub(crate) mod cmd_table;
 
 // Re-export utilities so command modules can reach them via `super::super::glob_match`
 pub(crate) use util::{split_array_ref, glob_match};
@@ -642,19 +643,17 @@ pub struct Interp {
     /// call borrows one and returns it emptied, so proc calls pay no
     /// fresh stack/loops/bodies/scratch allocations.
     pub(crate) vm_pool: vm_exec::VmPool,
-    /// Commands (built-in and registered).  Fx-hashed like the var tables:
-    // dispatch probes this per command, and SipHash was ~20ns of every call.
-    pub(crate) commands: VarMap<CommandFunc>,
+    /// 统一命令表（ARCH-TODO §5 step-2 / B1-a）：命令的权威存储（四
+    /// 张 kind 子表）+ 每命名空间 Tcl 力学序表（枚举序的源）+ 表世代
+    /// （解析缓存老化）。注册/定义/rename/ensemble/import 的写入经
+    /// `note_insert` 漏斗，注销经 `note_delete` 漏斗——序表无墓碑。
+    pub(crate) cmd: cmd_table::CommandTable,
     /// Command category metadata.
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) command_categories: HashMap<String, CommandCategory>,
     /// Command metadata (usage + help) for built-in and registered commands.
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) command_meta: HashMap<String, CommandMeta>,
-    /// User-defined procedures.  `Rc` so per-call dispatch clones a
-    /// reference (params + body + statics are NOT copied per call);
-    /// statics write-back goes through `Rc::make_mut`.
-    pub(crate) procs: VarMap<Rc<ProcDef>>,
     /// Tcl hash-table iteration order for the command tables: every
     /// command creation appends its key here (insert-when-new; a
     /// redefine of a live command keeps its position, a recreate after
@@ -736,8 +735,6 @@ pub struct Interp {
 // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
 // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     pub(crate) var_link_cache: VarMap<VarMap<(perf_guard::SymId, perf_guard::SymId)>>,
-    /// Command-table generation: bumped at every command-table mutation.
-    pub(crate) cmd_generation: u64,
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
     /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
     /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
@@ -945,12 +942,6 @@ pub struct Interp {
     /// miss them, `namespace which -variable` still resolves them (the Var
     /// struct stays in the table until the trace returns).
     pub(crate) var_nuke_pending: FxHashedSet<String>,
-    /// `namespace import` aliases: fully-qualified alias name → the fully
-    /// qualified name of the original command.  Aliases stay separate from
-    /// `procs` so the origin's *current* body always dispatches (tclsh
-    /// semantics: redefining the source proc is visible through the alias).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) import_aliases: HashMap<String, String>,
     /// Per-namespace `namespace unknown` handler scripts (raw, as given).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) ns_unknown: HashMap<String, String>,
@@ -980,9 +971,6 @@ pub struct Interp {
     /// 无标准库」时承载错误文本——库 crate 构造函数不 panic；宿主经
     /// [`Interp::stdlib_load_error`] 查询）。
     pub stdlib_load_error: Option<String>,
-    /// Live `namespace ensemble`s keyed by registered command name
-    /// (`VarMap` = FxHash + `Rc<EnsembleDef>` O(1) clone).
-    pub(crate) ensembles: VarMap<Rc<EnsembleDef>>,
     /// Live array searches keyed by the owning array's host handle
     /// (D1 步骤 3：搜索键 = 宿主 VarRef——TableId::Array(宿主句柄)，
     /// 代数守卫使旧数组亡后的残留键不可达；帧宿主随帧出清).
@@ -1517,16 +1505,14 @@ impl Interp {
             frames: Vec::new(),
             frame_pool: Vec::new(),
             vm_pool: vm_exec::VmPool::new(),
-            commands: VarMap::default(),
+            cmd: cmd_table::CommandTable::new(),
             command_categories: HashMap::default(),
             command_meta: HashMap::default(),
-            procs: VarMap::default(),
             cmd_cache: VarMap::default(),
             cmd_cache_root: VarMap::default(),
             cmd_cache_len: 0,
             base_site_hints: core::array::from_fn(|_| Cell::new(NO_SITE_HINT)),
             var_link_cache: VarMap::default(),
-            cmd_generation: 0,
             canonical_builtins: core::cell::RefCell::new(None),
             parse_cache: HashMap::default(),
             bytecode_cache: varmap::FxHashedMap::default(),
@@ -1585,7 +1571,6 @@ impl Interp {
             ns_resurrect_cmds: HashMap::default(),
             ns_zombie_children: Vec::new(),
             var_nuke_pending: FxHashedSet::default(),
-            import_aliases: HashMap::default(),
             ns_unknown: HashMap::default(),
             ns_command_path: HashMap::default(),
             #[cfg(feature = "clock")]
@@ -1600,7 +1585,6 @@ impl Interp {
             dyn_modules: varmap::FxHashedMap::default(),
             #[cfg(any(feature = "file", feature = "io"))]
             host_fs: Box::new(crate::host::NativeFs),
-            ensembles: VarMap::default(),
             #[cfg(feature = "std")]
             script_name: String::new(),
             #[cfg(feature = "std")]
@@ -2252,13 +2236,26 @@ impl Interp {
     /// 不变），孤儿批量剪枝，滞留上界 = max(4096, 4×live)。
     pub(crate) fn note_new_command(&mut self, key: &str) {
         self.command_order.push(key.to_string());
-        let live = self.commands.len()
-            + self.procs.len()
-            + self.ensembles.len()
-            + self.import_aliases.len();
+        let live = self.cmd.commands.len()
+            + self.cmd.procs.len()
+            + self.cmd.ensembles.len()
+            + self.cmd.import_aliases.len();
         if self.command_order.len() > 4096 && self.command_order.len() > 4 * live {
             self.rebuild_command_order_live();
         }
+        // 统一表序（§5 step-2 / B1-a）：注册漏斗的序面——尾名摘链 +
+        // 桶头重插（在席保位 / 删后重建换位 / 跨子表重注册换位），
+        // 与上面账本的 dedup-to-last 喂序同布局（cmd_table 单测钉形）。
+        // 读路径切到表序后，账本（command_order）随之退役。
+        self.cmd.note_insert(key);
+    }
+
+    /// 注销漏斗：键出命令表（procs/commands/ensembles/import_aliases
+    /// 的 remove / retain）后调——键四表全死才从统一表序摘链
+    /// （影子残留保位）。命令面的每个删除路径都要过这里，序表才无
+    /// 墓碑（§5 step-2 的枚举权威面）。
+    pub(crate) fn note_delete_command(&mut self, key: &str) {
+        self.cmd.note_delete(key);
     }
 
     /// Rebuild [`Interp::command_order`] to live commands only (order
@@ -2266,22 +2263,11 @@ impl Interp {
     fn rebuild_command_order_live(&mut self) {
         let Self {
             command_order,
-            commands,
-            procs,
-            ensembles,
-            import_aliases,
+            cmd,
             ..
         } = self;
         let is_live = |k: &str| -> bool {
-            let alt = format!("::{}", k);
-            commands.contains_key(k)
-                || procs.contains_key(k)
-                || ensembles.contains_key(k)
-                || import_aliases.contains_key(k)
-                || commands.contains_key(&alt)
-                || procs.contains_key(&alt)
-                || ensembles.contains_key(&alt)
-                || import_aliases.contains_key(&alt)
+            cmd.is_live(k)
         };
         command_order.retain(|k| is_live(k));
     }
@@ -2564,10 +2550,11 @@ impl Interp {
             "::tcl::HistChange",
             "::tcl::HistNextID",
         ] {
-            self.procs.remove(key);
-            self.commands.remove(key);
-            self.import_aliases.remove(key);
+            self.cmd.procs.remove(key);
+            self.cmd.commands.remove(key);
+            self.cmd.import_aliases.remove(key);
             self.command_order.retain(|k| k != key);
+            self.note_delete_command(key);
         }
         self.note_cmd_mutation();
     }
@@ -2584,11 +2571,11 @@ impl Interp {
     pub(crate) fn cmd_cache_get(&self, name: &str) -> Option<ResolvedCmd> {
         if self.syms.borrow().get(self.current_namespace) == "::" {
             let cached = self.cmd_cache_root.get(name)?;
-            return (cached.gen == self.cmd_generation).then(|| cached.target.clone());
+            return (cached.gen == self.cmd.generation).then(|| cached.target.clone());
         }
         let inner = self.cmd_cache.get(self.syms.borrow().get(self.current_namespace))?;
         let cached = inner.get(name)?;
-        (cached.gen == self.cmd_generation).then(|| cached.target.clone())
+        (cached.gen == self.cmd.generation).then(|| cached.target.clone())
     }
 
     /// Resolution-cache insert (miss path only — the full chain just ran).
@@ -2601,7 +2588,7 @@ impl Interp {
             self.cmd_cache_root.clear();
             self.cmd_cache_len = 0;
         }
-        let entry = CachedCmd { gen: self.cmd_generation, target };
+        let entry = CachedCmd { gen: self.cmd.generation, target };
         if self.syms.borrow().get(self.current_namespace) == "::" {
             if self.cmd_cache_root.insert(name.to_string(), entry).is_none() {
                 self.cmd_cache_len += 1;
@@ -2714,7 +2701,7 @@ impl Interp {
     /// it from every mutation site; resolution-affecting mutations never
     /// sit in hot loops.
     pub(crate) fn note_cmd_mutation(&mut self) {
-        self.cmd_generation += 1;
+        self.cmd.generation += 1;
     }
 }
 

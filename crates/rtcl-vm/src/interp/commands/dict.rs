@@ -165,7 +165,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let subcmd = match matches.as_slice() {
         [one] => (*one).to_string(),
         [] => {
-            if crate::interp::util::with_joined_str("dict ", raw, |k| interp.procs.contains_key(k))
+            if crate::interp::util::with_joined_str("dict ", raw, |k| interp.cmd.procs.contains_key(k))
             {
                 raw.to_string()
             } else {
@@ -977,7 +977,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── fallback: check for a proc named "dict $subcmd" ────
         _ => {
             let multi_name = format!("dict {}", subcmd);
-            if let Some(proc_def) = interp.procs.get(&multi_name).cloned() {
+            if let Some(proc_def) = interp.cmd.procs.get(&multi_name).cloned() {
                 let mut new_args = vec![Value::from_str(&multi_name)];
                 new_args.extend_from_slice(&args[2..]);
                 return interp.call_proc(&proc_def, &new_args, &multi_name, None);

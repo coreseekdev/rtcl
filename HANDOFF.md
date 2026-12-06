@@ -3051,3 +3051,35 @@ upvar.test 的 upvar-5.7 崩溃（panic "array host entry"，acceptance
 ERR 面，基线先红）；acceptance 全套件 burndown（58.8%→当前，逐文件
 账）随各自专项批次推进；classic_form_round_trip 偶发 flake；
 perf-lint 分层欠账。
+
+
+---
+
+## wave-2 2.1 C1 合并验收（2026-12-06，ARCH-TODO 全清收官批）
+
+feat/wave2-c1-varlinks（4 提交）no-ff 并入 master，零冲突。合并树
+**独立复验全绿**：
+
+- workspace **1566/0**；judge **97/0**；probes **544/1**——
+  **var_link_matrix 34 案语义红线全部转绿出账**（probe-baseline 仅余
+  构造性不可对齐的 pkgconfig_probe，永久基线）；sweep **0 分歧**；
+  perf-gate **11/11 ok**（proc-dispatch 30→16µs、dict-ops 22→10、
+  loop-parse 16→9、startup 815→883 +8% 带内）；crash-gate **125/7**
+  （既有定谳集）。
+- quick-gates（tag=c1-acc）：**15/16 rc=0**（judge/probes/vm-lib/
+  vm-lib-nostd/vm-embedded/wasm-lib/4×check/wasm32/minimal-default/
+  tcl-stdlib 21/relocated-bin 全 rc=0；唯一 rc=1 = crash-gate 既有）。
+  crash-wasm **52/52 ALL PASS**；node **26/0**。
+
+C1 落地面：Var.link = LinkTarget::Flat（oracle Var.linkPtr 移植）+
+表级 links 计数快径（~21 处守卫退役）；解析咽喉 follow_flat_key 覆盖
+全局键 ~25 位点 + 绝对名读写臂 + unset 随链；60 案 var_link_matrix
+双引擎逐字节一致；六旁表（flat_aliases/dead_flat/ns_variable_links/
+ns_declared_globals/ns_transient/ns_eval_keep 中前五 + redirect 名目）
+物理退役 grep 零残留（ns_eval_keep 名目留任 = 存活窗口 GC 记账，非
+链接模拟件）；acceptance 守卫面 var +6/namespace +1 passed。
+
+**ARCH-TODO 全清单（第 0 波 11 项 + 第 1 波 6 项 + 第 2 波 3 项）至此
+全部落地清零。**既有非本清单欠账（acceptance burndown、upvar-5.7
+panic、classic_form_round_trip flake、perf-lint 分层、K15 完整汇编器
+独立项目）见 HANDOFF 各节立案。

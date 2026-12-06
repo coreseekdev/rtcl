@@ -30,3 +30,8 @@ b catch-flow { catch {error boom} } 5000
 b glob-plain { glob /tmp/perf-gate/* } 3000
 b split-dispatch { catch {::tcl::string::length hello} } 10000
 b pkgcfg-get { ::tcl::pkgconfig get threaded } 5000
+# 启动面（ARCH-TODO F1 余项 2026-12-06）：interp create+delete = 全新
+# Interp 物化全程（stdlib boot 求值重放 + zipfs 卷挂载 + 注册序播种 +
+# 子 interp 销毁）——标准库跨 Interp 复用的直接度量（单次进程启动含
+# fork/exec 不入面；N 次取均值由 time 迭代数承担）。
+b startup { interp create c; interp delete c } 10

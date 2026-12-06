@@ -19,6 +19,7 @@ pub(crate) mod stdlib_data;
 mod vars;
 pub(crate) mod eval;
 pub(crate) mod test_support;
+pub(crate) mod boot_snapshot;
 mod call;
 mod vm_bridge;
 mod vm_exec;
@@ -1732,13 +1733,15 @@ impl Interp {
     }
 
     /// tcl-stdlib：装载 vendored 真实 Tcl 标准库脚本（ARCH-TODO F1/F2，
-    /// 2026-12-06 重做）。
+    /// 2026-12-06 重做；F1 余项同日——库数据 + boot 编译产物进程级只
+    /// 物化一次，见 [`Self::boot_snapshot_eligible`] 与 boot_snapshot）。
     ///
-    /// 数据源（F2 单源化）：默认 = **构建期内嵌 blob**（`vendored_
-    /// tcl_tree_static`——BLOB 静态直切，零堆拷贝；测试的路径 = 发布
-    /// 二进制的路径）；`RTCL_TCL_LIBRARY` 只作显式开发期覆盖（磁盘
-    /// 目录，Box::leak 物化为 'static 切片——覆盖面每 Interp 以库体积
-    /// 为界，进程退出回收；覆盖生效打一条诊断，`RTCL_QUIET=1` 关）。
+    /// 数据源（F2 单源化）：默认 = **构建期内嵌 blob**（共享表
+    /// `vendored_tcl_tree_shared`——BLOB 静态直切的 Rc 只读表，进程级
+    /// 物化一次，每 Interp 挂载 = 引用计数一跳；测试的路径 = 发布二进制
+    /// 的路径）；`RTCL_TCL_LIBRARY` 只作显式开发期覆盖（磁盘目录，每
+    /// 目录进程级 walk 一次 `override_tree_shared`，Box::leak 物化为
+    /// 'static 切片；覆盖生效打一条诊断，`RTCL_QUIET=1` 关）。
     /// 原「env → 构建期写死 CARGO_MANIFEST_DIR 源码检出路径 → blob」
     /// 三级回退退役——dev 机读源码目录、发布物读 blob 的双源分叉
     /// （ARCH-TODO F2 第 1 条）随之消除。
@@ -1750,75 +1753,54 @@ impl Interp {
     /// 路径解析。
     #[cfg(feature = "tcl-stdlib")]
     fn load_tcl_library(&mut self) -> Result<(), String> {
-        use crate::interp::stdlib_data::tcl_library_override;
-        // ① 文件表：覆盖在席走磁盘（leak 为 'static），否则 blob 直切。
-        let mut files: std::collections::BTreeMap<String, &'static [u8]> =
-            std::collections::BTreeMap::new();
-        if let Some(d) = tcl_library_override() {
-// perf-lint:expect(PERF012, reason = "dev-override disk walk — explicit env only, once per interpreter construction")
-            fn walk(
-                dir: &std::path::Path,
-                rel: &str,
-                files: &mut std::collections::BTreeMap<String, &'static [u8]>,
-            ) -> std::io::Result<()> {
-                for entry in std::fs::read_dir(dir)? {
-                    let p = entry?.path();
-                    let name = if rel.is_empty() {
-                        p.file_name().unwrap().to_string_lossy().to_string()
+        use crate::interp::stdlib_data::{
+            override_tree_shared, tcl_library_override, vendored_tcl_tree_shared,
+        };
+        // ① 文件表（F1 余项——库数据进程级只物化一次）：覆盖在席走磁盘
+        //    （每目录进程级 walk 一次，stdlib_data::override_tree_shared），
+        //    否则 vendored blob 共享表（vendored_tcl_tree_shared）。表
+        //    内容物 = 'static 切片的 Rc 只读表——每 Interp 挂载 = 引用
+        //    计数一跳，不再每 Interp 重建 844 键 BTreeMap（覆盖面也不再
+        //    每 Interp 重读 844 文件）。卷间隔离不变（unmount = 丢引用）。
+        let table: std::rc::Rc<std::collections::BTreeMap<String, &'static [u8]>> =
+            match tcl_library_override() {
+                Some(d) => {
+                    let t = override_tree_shared(&d)?;
+                    if t.is_empty() {
+                        vendored_tcl_tree_shared()
                     } else {
-                        format!("{rel}/{}", p.file_name().unwrap().to_string_lossy())
-                    };
-                    if p.is_dir() {
-                        walk(&p, &name, files)?;
-                    } else {
-                        let bytes: &'static [u8] = Box::leak(std::fs::read(&p)?.into_boxed_slice());
-                        files.insert(name, bytes);
+                        t
                     }
                 }
-                Ok(())
-            }
-            walk(std::path::Path::new(&d), "", &mut files)
-                .map_err(|e| format!("can't read library dir {d}: {e}"))?;
-            // 一次性诊断（F2：覆盖生效可见；RTCL_QUIET=1 关）。
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "启动期一次性覆盖诊断（boot-time，进程级一次）"
-            )]
-            if std::env::var("RTCL_QUIET").map(|v| v != "1" && !v.is_empty()).unwrap_or(true) {
-                eprintln!(
-                    "rtcl: RTCL_TCL_LIBRARY override active: {d} (dev mode; embedded blob bypassed; set RTCL_QUIET=1 to silence)"
-                );
-            }
-        }
-        if files.is_empty() {
-            files = crate::interp::stdlib_data::vendored_tcl_tree_static();
-        }
-        if files.is_empty() {
+                None => vendored_tcl_tree_shared(),
+            };
+        if table.is_empty() {
             return Err(
                 "tcl stdlib unavailable: vendor crates/rtcl-vm/tcl-stdlib (or set RTCL_TCL_LIBRARY)"
                     .to_string(),
             );
         }
-        // ②③ boot 载脚本先从表中取借用（挂载按值消费表——不再整表
-        //    clone 一遍）。字节面 UTF-8（vendored Tcl 源），借用直读。
+        // ②③ boot 载脚本先从表中取借用（值 = 'static 切片——拷出即
+        //    脱离表借用）。字节面 UTF-8（vendored Tcl 源），借用直读。
         const ZTCL_LIBRARY: &str = "//zipfs:/app/tcl_library";
         let init = std::str::from_utf8(
-            files.get("init.tcl").ok_or("vendored tcl stdlib missing init.tcl")?,
+            table.get("init.tcl").ok_or("vendored tcl stdlib missing init.tcl")?,
         )
         .map_err(|_| "vendored init.tcl is not UTF-8".to_string())?;
         let hist = std::str::from_utf8(
-            files
+            table
                 .get("history.tcl")
                 .ok_or("vendored tcl stdlib missing history.tcl")?,
         )
         .map_err(|_| "vendored history.tcl is not UTF-8".to_string())?;
-        let zipfs_procs = files
+        let zipfs_procs = table
             .get("zipfs_procs.tcl")
             .and_then(|b| std::str::from_utf8(b).ok());
         // ① zipfs 挂载：vendored 树 → //zipfs:/app/tcl_library（只读
         //    内存卷；file/open/source/resolve 全套走 zipfs 面——oracle
-        //    同形）。tzdata/encoding/msgs 数据目录一并入卷。
-        self.zipfs.mount_tree(ZTCL_LIBRARY, files);
+        //    同形）。tzdata/encoding/msgs 数据目录一并入卷。共享表入卷
+        //    （mount_tree 现收 Rc——每 Interp 引用计数一跳）。
+        self.zipfs.mount_tree(ZTCL_LIBRARY, table);
         // ② 真实 init.tcl：unknown/auto_*/tclLog(缺失才定义)/::tcl::Pkg/
         //    ::tcl::CopyDirectory + `package require -exact tcl 9.1.0`
         //    （内建 provide 见 package 初始化）。
@@ -2478,7 +2460,7 @@ impl Interp {
                 files.insert(name.to_string(), content.as_bytes());
             }
             self.zipfs
-                .mount_tree("//zipfs:/app/rtcl_ext", files);
+                .mount_tree("//zipfs:/app/rtcl_ext", std::rc::Rc::new(files));
         }
     }
 

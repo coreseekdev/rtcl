@@ -13,5 +13,6 @@ marker-expand: 11
 pkgcfg-get: 0
 proc-dispatch: 30
 split-dispatch: 0
+startup: 815
 subst-braces: 4
 tail: 5

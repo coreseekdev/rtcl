@@ -1119,6 +1119,20 @@ pub fn set_proc_precompile_hook(hook: Option<ProcPrecompileHook>) {
     }
 }
 
+/// JIT 定义点钩子在席？（wasm 面——native 恒否。）进程级编译快照
+/// （boot_snapshot）以它为整层旁路门：共享单元的 `serial`/`jit_skip`
+/// 位是单元身份态，JIT 在席时预置层不做跨 Interp 共享。
+pub(crate) fn proc_precompile_hook_registered() -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        matches!(PROC_PRECOMPILE_HOOK.get(), Some(Some(_)))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        false
+    }
+}
+
 // perf-lint:expect(PERF009, reason = "forwards ByteCode Rc identity to JIT precompile hook")
 pub(crate) fn run_proc_precompile_hook(interp: &mut Interp, code: &Rc<ByteCode>) {
     #[cfg(not(target_family = "wasm"))]
@@ -5368,6 +5382,28 @@ impl Interp {
     #[allow(dead_code)]
     pub(crate) fn shadowed_tier1_folds_any_ns(&self) -> Vec<String> {
         self.shadowed_tier1_folds_in(None)
+    }
+
+    /// 进程级编译快照（boot_snapshot，ARCH-TODO F1）的复用门：预置
+    /// 窗口内、编译形状指纹固定的语境才查/存快照。全 O(1) 探测（本
+    /// 门在 boot 期每单元求值/每 proc 定义各触发一次——不得扫表）。
+    ///
+    /// 形状指纹论证：`tier1_epoch == 0` ⟹ 本 Interp 无任何 Tier1 遮蔽
+    /// 与 rename-away 缺名——一切遮蔽形态的登记（proc 定义/rename 双键/
+    /// alias/hide/import/ensemble/namespace 清扫）都经
+    /// [`note_tier1_mutation`]/[`note_tier1_sweep`] bump（M3 单源纪律），
+    /// 新 Interp 构造即 epoch 0。故门内条件（预置窗口 + epoch 0 + 无
+    /// trace + 无诊断旁路 + JIT 钩子缺席）下 `compile_eval_unit`/
+    /// `compile_proc_body` 的全部输入 = (键文本, 恒定形状)——编译输出
+    /// 是键文本的纯函数，跨 Interp 复用按构造正确；快照条目自身恒带
+    /// epoch 0 戳，任何世界漂移（用户遮蔽/trace/引擎切换）先 bump 本
+    /// Interp 的 epoch 或退出预置窗口 → 门关 → 走常规编译。
+    pub(crate) fn boot_snapshot_eligible(&self) -> bool {
+        self.in_rt_prelude
+            && !vm_diag_mode()
+            && self.tier1_epoch == 0
+            && self.exec_traces.is_empty()
+            && !super::boot_snapshot::jit_precompile_hook_registered()
     }
 
     fn shadowed_tier1_folds_in(&self, cur: Option<&str>) -> Vec<String> {

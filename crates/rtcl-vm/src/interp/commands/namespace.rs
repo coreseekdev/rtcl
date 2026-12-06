@@ -223,23 +223,38 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Ok(Value::empty());
     }
 
-    let ns = interp.current_namespace.clone();
-    let mut i = 1;
-    while i < args.len() {
-        let raw_name = args[i].as_str();
-        // Flat key: normalise collapses colon runs, but a TRAILING run
-        // names the empty variable in that namespace, so it is restored
-        // (`variable test_ns_var::` declares test_ns_var's "" variable —
-        // var-7.12; `variable :` is a plain name — var-7.13).  The
-        // resolution is a pure string function of (ns, name): memoised in
-        // `var_link_cache` — a hot method body re-declares its `variable`
-        // links on every call, and the qualified-key + parent computation
-        // allocated three strings per declaration (profiled: ~25% of an
-        // OO method-call bench).  The live checks below (parent exists,
-        // variable-set insert, upvar link) stay per-call.
-        let ns_s = interp.syms.borrow().get(ns).to_string();
-        let (qualified, ns_part) = resolve_var_link(interp, &ns_s, raw_name);
-        let ns_part_is_root = ns_part == interp.ns_root;
+        let ns = interp.current_namespace.clone();
+        let mut i = 1;
+        while i < args.len() {
+            let raw_name = args[i].as_str();
+            // 数组元素形名拒绝（oracle Tcl_VariableObjCmd：LOCAL_ELEMENT
+            // ——`variable a(b)` → can't define "a(b)"）。
+            if crate::interp::util::split_array_ref(raw_name).is_some() {
+                crate::interp::commands::list::set_error_code(
+                    interp,
+                    &format!("TCL UPVAR LOCAL_ELEMENT"),
+                );
+                return Err(Error::runtime(
+                    format!(
+                        "can't define \"{}\": name refers to an element in an array",
+                        raw_name
+                    ),
+                    ErrorCode::Generic,
+                ));
+            }
+            // Flat key: normalise collapses colon runs, but a TRAILING run
+            // names the empty variable in that namespace, so it is restored
+            // (`variable test_ns_var::` declares test_ns_var's "" variable —
+            // var-7.12; `variable :` is a plain name — var-7.13).  The
+            // resolution is a pure string function of (ns, name): memoised in
+            // `var_link_cache` — a hot method body re-declares its `variable`
+            // links on every call, and the qualified-key + parent computation
+            // allocated three strings per declaration (profiled: ~25% of an
+            // OO method-call bench).  The live checks below (parent exists,
+            // variable-set insert, upvar link) stay per-call.
+            let ns_s = interp.syms.borrow().get(ns).to_string();
+            let (qualified, ns_part) = resolve_var_link(interp, &ns_s, raw_name);
+            let ns_part_is_root = ns_part == interp.ns_root;
         if !ns_part_is_root {
             let np_s = interp.syms.borrow().get(ns_part).to_string();
             interp.ensure_ns_materialized(&np_s);
@@ -248,14 +263,19 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 自删体帧窗口（namespace delete [namespace current] 后）：
             // `variable` 声明落进**垂死**的当前 ns——oracle 静默接受
             // （n8 tst3 钉形：不报错、随体消亡）；其他缺失 ns 仍报。
+            // 动词分臂（var_link_matrix U18/U19 钉形）：proc 级 =
+            // "can't access"（链接面的 ObjMakeUpvar access 查找先撞）、
+            // eval 级 = "can't define"（Tcl_VariableObjCmd define 查找）。
             if ns_part != interp.current_namespace {
+                let in_proc = interp.var_frame_idx().is_some();
                 crate::interp::commands::list::set_error_code(
                     interp,
                     &format!("TCL LOOKUP VARNAME {}", raw_name),
                 );
                 return Err(Error::runtime(
                     format!(
-                        "can't define \"{}\": parent namespace doesn't exist",
+                        "can't {} \"{}\": parent namespace doesn't exist",
+                        if in_proc { "access" } else { "define" },
                         raw_name
                     ),
                     ErrorCode::Generic,
@@ -271,7 +291,10 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let init_value = if i + 1 < args.len() {
             let val = args[i + 1].clone();
             let q_owned = interp.syms.borrow().get(qualified).to_string();
-            interp.global_insert(q_owned, val);
+            // C1：同名已是链接 Var（先 upvar 后 variable——E5 钉形）→
+            // 值写穿链接（oracle：variable 对链接 Var 赋值落目标）。
+            let q_key = interp.redirect_flat(q_owned);
+            interp.global_insert(q_key, val);
             i += 2;
             Some(args[i - 1].clone())
         } else {
@@ -293,48 +316,24 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Var, so the local keeps the value even if the namespace (and its
         // variable) is deleted while the proc runs (46.8).
         if interp.var_frame_idx().is_none() {
-            // At eval level tclsh's `variable` links the ns-eval varFrame
-            // to the namespace Var: the variable stays readable for the
-            // rest of the body even if the namespace deletes itself
-            // (var-1.16/1.17).  Model the link as a bare-name redirect +
-            // keep-alive marker (dropped when this `namespace eval`
-            // exits).
-            //
-            // t7 数组批补口：ns 为 :: 时重定向是**恒等映射**
-            // （raw → ::raw 同一变量），链接无任何可观察语义——却会让
-            // ns_transient 非空，全进程名路径快径守卫（with_var_slot/
-            // read_var_scalar_top/set_var 标量臂）永久婉拒。stdlib.tcl
-            // 顶层 `variable auto_execs_arr` 即此形（体帧缺席、永不恢
-            // 复——实测 trans 常驻 1 条，eval 层循环 incr 全价回落
-            // cmd_incr）。恒等重定向不落表。
-            if !raw_name.contains("::") && !ns_part_is_root {
-                // 瞬态链接挂 ns_transient（体帧作用域——ns eval 体入口
-                // take/退出恢复），不进 flat_aliases：upvar 的 eval 级
-                // 别名是持久链接（var-3.10），variable 链接随声明体帧
-                // 生灭、不漏入嵌套体（DIFF-8）。
-                let q_str = interp.syms.borrow().get(qualified).to_string();
-                let existing = interp
-                    .ns_transient
-                    .iter_mut()
-                    .find(|(k, _)| *k == raw_name);
-                match existing {
-                    Some((_, t)) => *t = q_str.clone(),
-                    None => interp
-                        .ns_transient
-                        .push((raw_name.to_string(), q_str.clone())),
-                }
-                if !interp.ns_variable_links.iter().any(|x| x.as_str() == q_str.as_str()) {
-                    interp.ns_variable_links.push(q_str.clone());
-                }
-            }
+            // C1 链接 Var 化（2026-12-06）：eval 级 `variable` = **创建
+            // ns 变量本体**（oracle Tcl_VariableObjCmd 的
+            // TCL_NAMESPACE_ONLY 查找——体帧无 local 表，裸名解析本就落
+            // 当前 ns 表；无值的声明落 phantom，链接无关）。原
+            // ns_transient 瞬态重定向随旁表退役——`variable v; set v`
+            // 经 canonical_global 直达 ns 变量条目；`variable v` 后
+            // `upvar X v` 由 upvar 安装点把**ns 变量条目转链**（oracle
+            // 语义 ①：绝对名跟随——var_link_matrix s1/s3）。
             // 无值声明落「已声明未定义」ns 变量槽（oracle 钉形：info
             // vars 即列、read/write trace 可挂、info exists=0——9.1
             // tcltest 的 EstablishAutoConfigureTraces 全程在 eval 级
             // （var_frame_idx=None）跑，此槽位 = read-trace 链的落点；
-            // phantom has_value 过滤保 info exists 语义）。
+            // phantom has_value 过滤保 info exists 语义）。C1：已是链
+            // 接 Var 的名（E5 形）note 随链落目标条目。
             {
                 let q_str = interp.syms.borrow().get(qualified).to_string();
-                interp.global_note_phantom(&q_str);
+                let q_key = interp.redirect_flat(q_str);
+                interp.global_note_phantom(&q_key);
             }
         } else {
             let local_name = split_var_tail(raw_name).to_string();
@@ -349,23 +348,17 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 local_sym,
                 crate::interp::UpvarLink::Global(qualified),
             );
-            // 来源/keep-alive 标记：仅**本 ns 声明**（ns_part == 当前
-            // ns——raw 无限定或限定恰好为本 ns）。限定外链（trv_p11-⑤
-            // 钉形：proc 内 `variable ::dn::fv` 后外删 ::dn——变量随
-            // delete 亡，不得 keep-alive）不推。
-            if interp.syms.borrow().get(ns_part) == ns_s.as_str() {
-                {
-                    let q_str = interp.syms.borrow().get(qualified).to_string();
-                    // 引用计数（C1 止血）：帧弹出经 drop_frame_global_links
-                    // 回落，归零即移除。
-                    *interp.ns_declared_globals.entry(q_str).or_insert(0) += 1;
-                }
-                {
-                    let q_str = interp.syms.borrow().get(qualified).to_string();
-                    if !interp.ns_variable_links.iter().any(|x| x.as_str() == q_str.as_str()) {
-                        interp.ns_variable_links.push(q_str);
-                    }
-                }
+            // C1：proc 级声明 = **创建 ns 变量本体**（oracle：NSPVAR 位
+            // 的 Var 在 ns 表——V5 钉形：proc 退出后 which -variable 仍
+            // 见、info exists 0；keep-alive 判据 = 声明集
+            // NamespaceInfo.variables，旁表 ns_declared_globals/
+            // ns_variable_links 退役）。限定外链（trv_p11-⑤ 钉形：proc
+            // 内 `variable ::dn::fv` 后外删 ::dn——变量随 delete 亡）在
+            // delete 面按「声明集 + 活体」判定，不在此特判。
+            {
+                let q_str = interp.syms.borrow().get(qualified).to_string();
+                let q_key = interp.redirect_flat(q_str);
+                interp.global_note_phantom(&q_key);
             }
             // The alias name is in the proc's variable table (tclsh's
             // `info vars` lists linked variables — var-7.12's `{{}}`,
@@ -473,16 +466,26 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp
         .ns_level0
         .push(interp.cur_cmd_text.slice(&interp.cur_source).to_string());
-    // 重建清 keep-list：同前缀的 ns_eval_keep 条目随 ns 重建失活
-    // （oracle gen_namespace-41.3 钉形：delete 后同前缀重建 ns，新
-    // `variable b 0` 的值不得被旧 keep 条目的体退出 global_remove
-    // 移除——keep 语义 = 声明体的剩余段，重建即新生命周期）。
+    // C1 存活窗口：同前缀 ns-eval **重建体**入口把 ns_eval_keep 条目
+    // 移交 `ns_eval_keep_rebuild`（键 + 值快照）——体退出时仅当值未被
+    // 本体重写才清（oracle 钉形 2026-12-06 dbg_keep/dbg_keep2：abs 重
+    // 建后旧 v（未重写）死、重建体重声明同名（值已改写）存；裸重建树
+    // 随僵尸整体消亡不受此影响——D-2 前缀清扫兜底）。旧形「入口直接
+    // retain 清单」使未重写的旧键失管（ns_zombie_rebuild shape4 的
+    // absV 面）。
     {
         let flat_prefix = var_key(&format!("{}::", qualified));
         if !flat_prefix.is_empty() {
-            interp
-                .ns_eval_keep
-                .retain(|k| !k.starts_with(&flat_prefix));
+            let (moved, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut interp.ns_eval_keep)
+                .into_iter()
+                .partition(|k| k.starts_with(&flat_prefix));
+            interp.ns_eval_keep = rest;
+            for k in moved {
+                let snap = interp.global_get(&k).cloned();
+                interp
+                    .ns_eval_keep_rebuild
+                    .push((k, snap.unwrap_or_else(Value::unset)));
+            }
         }
     }
     interp.ns_stack.push(qualified.clone());
@@ -502,13 +505,11 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.top_flush();
     }
     let saved_ts = interp.top_slots.take();
-    // 体帧瞬态作用域（深水探针 DIFF-8）：variable 的瞬态链接是帧作用
-    // 域——体的声明不入外层、外层声明对体不可见。ns_transient 入口
-    // take 清空、退出恢复。upvar 的 eval 级别名在 flat_aliases 持久
-    // （var-3.10），不在此作用域内。
-    let saved_transient = std::mem::take(&mut interp.ns_transient);
+    // C1 链接 Var 化：原 ns_transient 的体帧瞬态作用域（DIFF-8 take/
+    // 恢复）随旁表退役——`variable` 的 eval 级声明 = ns 变量本体（arena
+    // 条目），作用域语义由 ns 语义承载（嵌套体共享同一 ns 变量——q8
+    // oracle 钉形），无帧级链接状态需要 take/恢复。
     let result = interp.eval(&body);
-    interp.ns_transient = saved_transient;
     interp.top_slots = saved_ts;
     if interp.top_slots.is_some() {
         interp.top_invalidate();
@@ -517,19 +518,13 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp.ns_stack.pop();
     interp.ns_level0.pop();
     interp.ns_call_text.pop();
-    // Drop the variable links that belong to THIS namespace's variable
-    // table: `variable`-declared bare-name links (transient — created for
-    // this body) and any kept-alive variables of a self-deleted
-    // namespace.  `upvar` links persist with the namespace itself
-    // (tclsh: upvar inside `namespace eval` links the namespace's own
-    // variable — var-3.10's `set foo::bar` still redirects afterwards).
+    // Drop the kept-alive variables of a self-deleted namespace with the
+    // declaring body（keep 生命周期 = 声明体剩余段）。`upvar` 链接
+    // （ns 变量条目上的 Var.link）随命名空间本体存活——var-3.10 的
+    // `set foo::bar` 体退出后仍随链；目标被删树的链接死链由解析面派生
+    // （deaden_links_under 注记）。
     let flat_prefix = var_key(&format!("{}::", qualified));
     if !flat_prefix.is_empty() {
-        interp.flat_aliases.retain(|(k, t)| {
-            !(t.starts_with(&flat_prefix) && !k.contains("::"))
-        });
-        interp.ns_variable_links.retain(|t| !t.starts_with(&flat_prefix));
-        interp.dead_flat.retain(|k| !k.starts_with(&flat_prefix));
         let mut i = 0;
         while i < interp.ns_eval_keep.len() {
             if interp.ns_eval_keep[i].starts_with(&flat_prefix) {
@@ -538,6 +533,27 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.global_remove(&key);
             } else {
                 i += 1;
+            }
+        }
+        // C1 重建移交面：值未被重建体重写的旧表变量随体退出清场（值
+        // 已改写 = 重建体自己的变量——存，E/F 钉形；值快照比较——
+        // unset 哨兵 = 快照时无值，现存值也算「已改写」）。未匹配本
+        // 前缀的条目原样留下（外层体的生命周期）。
+        let mut j = 0;
+        while j < interp.ns_eval_keep_rebuild.len() {
+            let (key, snap) = &interp.ns_eval_keep_rebuild[j];
+            if key.starts_with(&flat_prefix) {
+                let same = interp
+                    .global_get(key)
+                    .map(|v| v.same_allocation(snap))
+                    .unwrap_or(false);
+                let entry = interp.ns_eval_keep_rebuild.swap_remove(j);
+                if same {
+                    // 值未变 = 旧表变量本体 → 清。
+                    interp.global_remove(&entry.0);
+                }
+            } else {
+                j += 1;
             }
         }
         // D-2（帧视图）：体中自删 → 死者 ns 名下的 globals 残留 = 体
@@ -665,6 +681,14 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let prefix = format!("{}::", qualified);
         let inside = interp.syms.borrow().get(interp.current_namespace) == qualified
             || interp.syms.borrow().get(interp.current_namespace).starts_with(&prefix);
+        // C1 存活窗口泛化（var_link_matrix U7-U10 钉形）：本树的任一
+        // ns-eval 体帧仍开 → **全表**存活至声明体退出（oracle 的体帧持
+        // ns——不只 `variable` 声明的变量；外删遇活体同面 U10）。体退
+        // 出的 D-2 前缀清扫收场。
+        let live_body = interp
+            .ns_stack
+            .iter()
+            .any(|ns| ns == &qualified || ns.starts_with(&prefix));
         if inside {
             interp.namespaces.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         } else {
@@ -679,9 +703,8 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp
             .ns_command_path
             .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
-        // ns_declared_globals 的本 ns 前缀标记随命名空间亡（C1 止血；
-        // 仍存活的声明帧在弹出时对缺失条目自然无操作）。
-        interp.ns_declared_globals.retain(|k, _| !k.starts_with(&prefix));
+        // C1：ns_declared_globals 前缀清除随旁表退役（keep-alive 判据 =
+        // 声明集 NamespaceInfo.variables + 活体检查，见下）。
         // ...and any names its ancestors declared pointing into it
         if let Some(parent) = interp.namespaces.get_mut("::") {
             let child_prefix = var_key(&prefix);
@@ -723,10 +746,12 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         bases.sort();
         let mut kept: Vec<String> = Vec::new();
         for base in bases {
-            // A `variable`-declared (at eval level) variable outlives the
-            // namespace deletion for the rest of the declaring body
-            // (var-1.16/1.17 read it after the self-delete).
-            if interp.ns_variable_links.contains(&base) {
+            // C1 存活窗口泛化：本树有活的 ns-eval 体帧 → 全表存活至体
+            // 退出（var-1.16/1.17 的声明变量 + U7/U8/U9/U10 的非声明
+            // 变量同面——oracle 的体帧持 ns 表）。keep 记账（键列表）
+            // 保持重建粒度（gen_namespace-41.3 钉形：重建后的同前缀新
+            // 值不得被旧 keep 条目清掉）。
+            if live_body {
                 interp.ns_eval_keep.push(base.clone());
                 kept.push(base);
                 continue;
@@ -1247,13 +1272,31 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 .get(interp.syms.borrow().get(interp.current_namespace))
                 .map(|info| info.variables.contains(&key))
                 .unwrap_or(false)
+                || {
+                    let key_ns = if key.contains("::") {
+                        match key.rfind("::") {
+                            Some(pos) => format!("::{}", &key[..pos]),
+                            None => "::".to_string(),
+                        }
+                    } else {
+                        "::".to_string()
+                    };
+                    interp
+                        .namespaces
+                        .get(&key_ns)
+                        .map(|info| info.variables.contains(&key))
+                        .unwrap_or(false)
+                }
                 || interp.frames.last().is_some_and(|f| {
                     f.upvars.values().any(|link| {
                         matches!(link, crate::interp::UpvarLink::Global(t) if interp.syms.borrow().get(*t) == key.as_str())
                     })
                 });
-            // D1 步骤 1：读经 arena。
-            if interp.global_has(&key)
+            // D1 步骤 1：读经 arena。C1 链接 Var 化：在席判定含链接条
+            // 目与 phantom（`variable` 声明/别名 Var——oracle 的 Var 在
+            // 表即报，V1-V5/U13 钉形）。绝对名的声明检查按**键宿主 ns**
+            // （V4：which 在体外——当前 ns 不是键宿主）。
+            if interp.var_arena.root().contains(&key)
                 || interp.var_nuke_pending.contains(&key)
                 || declared
             {

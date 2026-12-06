@@ -333,10 +333,16 @@ impl TraceSet {
     }
 }
 
-/// 链接目标占位（步骤 3/4：链接/死链面迁入；本批恒 `None`）。
-#[allow(dead_code)]
+/// 链接目标（C1 链接 Var 化，2026-12-06）：别名 Var 指向的目标平键。
+/// rtcl 的全局域是单一平键表（canonical 键，无 `::` 前缀），oracle 的
+/// `Var.linkPtr` 指针在这里落地为「目标键的 SymId」——链随读写在解析
+/// 层逐跳跟随（[`VarTable::link_of`]），安装点已随链解析至末链（无环
+/// 构造；解析层另设跳数上限作安全网）。
 #[derive(Debug, Clone)]
-pub(crate) enum LinkTarget {}
+pub(crate) enum LinkTarget {
+    /// 全局平键域内的目标（interned——`Interp::syms`）。
+    Flat(perf_guard::SymId),
+}
 
 /// 表项（D1 目标形状）：值 + 形态位 + 存活元素数 + 元素子表 +
 /// trace/链接占位。
@@ -361,8 +367,9 @@ pub(crate) struct Var {
     /// 变量/元素 trace 集（D1 步骤 4 挂载——`Box` 嵌套保持 `Var` 的
     /// 尺寸增量为一个指针宽：只有被追踪的 Var 付堆侧 TraceSet 成本）。
     pub traces: Option<Box<TraceSet>>,
-    /// 链接目标（步骤 5 链接面迁入；本批恒 `None`）。
-    #[allow(dead_code)]
+    /// 链接目标（C1 链接 Var 化——`upvar`/`variable` 在 eval 级装的
+    /// 别名 = 本表条目上的链接记录；oracle 的 `Var.linkPtr`。帧域链接
+    /// 不走这里（帧的 `CallFrame.upvars`）。
     pub link: Option<LinkTarget>,
 }
 
@@ -415,6 +422,21 @@ impl Var {
     #[inline]
     pub(crate) fn is_undefined(&self) -> bool {
         self.flags.contains(VarFlags::UNDEFINED)
+    }
+
+    /// 链接 Var（C1）：条目携带链接记录（oracle `TclIsVarLink`）。
+    #[inline]
+    pub(crate) fn is_link(&self) -> bool {
+        self.link.is_some()
+    }
+
+    /// 链接目标键（interned）。非链接条目 → `None`。
+    #[inline]
+    pub(crate) fn link_target(&self) -> Option<perf_guard::SymId> {
+        match &self.link {
+            Some(LinkTarget::Flat(t)) => Some(*t),
+            None => None,
+        }
     }
 
     /// 元素子表（ARRAY 时 Some）。
@@ -495,6 +517,9 @@ pub(crate) struct VarTable {
     history: Vec<SlotKey>,
     /// ARRAY 标记条目数（`!array_globals.is_empty()` 守卫的 O(1) 等价）。
     arrays: u32,
+    /// 带链接条目数（C1 链接 Var 化——快径守卫「本表无链接」的 O(1)
+    /// 探测 + 枚举/清扫的扫描界；与 `arrays` 同款的记账位）。
+    links: u32,
     /// 数组基快索引：基键 → 槽下标。**访问路径，非平行存储**——ARRAY
     /// 位与元素计数只存在 Var 上，本索引只把它们做成 O(1) 小表探测
     /// （旧 `array_globals`/`elem_counts` 是 1-2 条目的微小集合，探测
@@ -547,6 +572,7 @@ impl VarTable {
             free: Vec::new(),
             history: Vec::new(),
             arrays: 0,
+            links: 0,
             arr_index: super::varmap::VarMap::default(),
             base_cache: Cell::new([NO_HINT; BASE_HINT_WAYS]),
             base_next: Cell::new(0),
@@ -581,6 +607,7 @@ impl VarTable {
         // 不依赖槽号，只依赖 order 向量）。
         self.free.extend((0..self.slots.len() as u32).rev());
         self.arrays = 0;
+        self.links = 0;
         self.arr_index.clear();
         self.base_cache.set([NO_HINT; BASE_HINT_WAYS]);
         self.base_next.set(0);
@@ -603,6 +630,59 @@ impl VarTable {
     #[inline]
     pub(crate) fn array_count(&self) -> u32 {
         self.arrays
+    }
+
+    /// 带链接条目数（C1——「本表无链接」快径守卫的 O(1) 探测）。
+    #[inline]
+    pub(crate) fn link_count(&self) -> u32 {
+        self.links
+    }
+
+    /// `key` 条目的链接目标（非链接/缺席 → `None`）。
+    #[inline]
+    pub(crate) fn link_of(&self, key: &str) -> Option<perf_guard::SymId> {
+        self.get(key).and_then(|v| v.link_target())
+    }
+
+    /// 在 `key` 条目上装/换链接记录（C1 链接 Var 化的安装咽喉）。
+    /// 缺席条目先建无值占位（UNDEFINED 位——列举面 = `variable` 无值
+    /// 声明的 phantom 同形：info vars 即列、info exists 0）。已是指向
+    /// 同一目标 → 原样返回 false（oracle `linkPtr == otherPtr` 提前
+    /// 返回的静默无操作）。返回本条目**是否新带链接**（供调用方维护
+    /// UNDEFINED 位外的记账——计数已在此维护）。
+    pub(crate) fn set_link(&mut self, key: &str, target: perf_guard::SymId) -> bool {
+        let existing = self.get(key).and_then(|v| v.link_target());
+        if existing == Some(target) {
+            return false;
+        }
+        let had_link = existing.is_some();
+        {
+            let var = self.entry_ensure(key);
+            // 新链接条目：无值占位语义（UNDEFINED 位 = 「已声明未定义」
+            // 的列举/存在面——与 global_note_phantom 同形）。已带值/已带
+            // 位的条目（variable 声明过的 phantom、有值条目经安装点
+            // already-exists 拒绝后到不了这里）位保持。
+            if !had_link && !var.has_value() {
+                var.flags.insert(VarFlags::UNDEFINED);
+            }
+            var.link = Some(LinkTarget::Flat(target));
+        }
+        if !had_link {
+            self.links += 1;
+        }
+        true
+    }
+
+    /// 摘除 `key` 条目的链接记录（重链换目标前旧目标清理 / unset 链
+    /// 面）。无链接 → no-op。
+    pub(crate) fn clear_link(&mut self, key: &str) {
+        let had = self.get(key).is_some_and(|v| v.link.is_some());
+        if had {
+            if let Some(var) = self.get_mut(key) {
+                var.link = None;
+            }
+            self.links -= 1;
+        }
     }
 
     /// 数组基名（`arr_index` 键）。`top_invalidate` 用它在（通常很小的）

@@ -1068,6 +1068,12 @@ pub struct Interp {
     /// live variable link still references them; dropped when the
     /// declaring `namespace eval` exits.
     pub(crate) ns_eval_keep: Vec<String>,
+    /// C1 存活窗口（2026-12-06）：同前缀 ns-eval **重建体**入口自
+    /// `ns_eval_keep` 移交的（键, 值快照）——旧表变量在重建体退出时
+    /// 仅当**值未被重建体改写**才清（oracle ns_zombie_rebuild shape4
+    /// 钉形：abs 重建后旧 v=1 死、重建 q=2 存；shape E/F：重建体重声
+    /// 明同名 → 新值存）。值快照 = `Value` 克隆（COW 句柄，引用计数）。
+    pub(crate) ns_eval_keep_rebuild: Vec<(String, Value)>,
     /// Accumulated `errorInfo` of the error currently propagating
     /// (message + `while executing` / `invoked from within` frames).
     /// `None` when no error is in flight; consumed by `catch`.
@@ -1456,6 +1462,7 @@ impl Interp {
             ns_declared_globals: varmap::FxHashedMap::default(),
             ns_transient: Vec::new(),
             ns_eval_keep: Vec::new(),
+            ns_eval_keep_rebuild: Vec::new(),
             err_info: None,
             err_fresh: false,
             err_code_raised: false,

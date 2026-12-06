@@ -1574,31 +1574,35 @@ impl Interp {
     }
 
     /// Follow an eval-level `upvar` alias (global level): the alias's flat
-    /// key maps to the target's flat key.  `variable` 命令的瞬态链接
-    /// （ns_transient——体帧作用域）同一重定向语义。
-    /// 标记判据的 flat 别名重定向：仅 `variable` 声明产生的 ns 别名
-    /// （ns_declared_globals）参与 :: 限定读的重定向——eval 级裸名
-    /// 别名不 rename 根限定目标（`set ::x` 语义保持）。
+    /// key maps to the target's flat key.  C1 链接 Var 化（2026-12-06）：
+    /// 别名 = 根表条目上的链接记录（[`vararena::Var::link`]——oracle
+    /// `Var.linkPtr`），重定向 = 跟随链接链；原 flat_aliases/ns_transient
+    /// 线性扫描与 ns_declared_globals 来源标记退役（链接只在别名条目上
+    /// 存在——绝对名/裸名解析落到链接 Var 即跟随 = oracle 语义 ①，旁表
+    /// 改写时代的「陈旧别名跨案泄漏」面不再可能）。
     fn redirect_flat_declared(&self, key: String) -> String {
-        if self.ns_declared_globals.contains_key(&key) {
-            self.redirect_flat(key)
-        } else {
-            key
-        }
+        self.redirect_flat(key)
     }
 
-    fn redirect_flat(&self, key: String) -> String {
-        for (k, t) in &self.flat_aliases {
-            if *k == key {
-                return t.clone();
+    pub(crate) fn redirect_flat(&self, key: String) -> String {
+        self.link_follow(&key).unwrap_or(key)
+    }
+
+    /// 跟随平键的链接链（逐跳 `Var::link`）。键不带链接 → `None`。
+    /// 链在安装点随链解析至末链（无环构造），跳数上限是安全网。
+    pub(crate) fn link_follow(&self, key: &str) -> Option<String> {
+        let mut cur = key.to_string();
+        let mut followed = false;
+        for _ in 0..32 {
+            match self.var_arena.root().link_of(&cur) {
+                Some(next) => {
+                    cur = self.syms.borrow().get(next).to_string();
+                    followed = true;
+                }
+                None => break,
             }
         }
-        for (k, t) in &self.ns_transient {
-            if *k == key {
-                return t.clone();
-            }
-        }
-        key
+        followed.then_some(cur)
     }
 
     /// Whether the :: table has an entry for the bare global `key`, with
@@ -1702,10 +1706,12 @@ impl Interp {
                 .is_some_and(|v| v.traces.is_some());
             if traced {
                 self.trace_host_relax(&k);
-            } else if self.ns_variable_links.iter().any(|x| x.as_str() == k.as_str()) {
-                // `variable` 声明的 keep-alive：ns 变量随帧退出存续
-                // （oracle 9.1 tcltest Option 机制钉形——Option proc 的
-                // upvar 链接临时指向 temporaryDirectory，proc 返回后
+            } else if self.key_is_ns_declared(&k) {
+                // `variable` 声明的 keep-alive（C1：判据 = 声明集
+                // `NamespaceInfo.variables`——旁表 ns_variable_links/
+                // ns_declared_globals 退役）：ns 变量随帧退出存续（oracle
+                // 9.1 tcltest Option 机制钉形——Option proc 的 upvar 链
+                // 接临时指向 temporaryDirectory，proc 返回后
                 // ::tcltest::temporaryDirectory 本体留存）。
                 continue;
             } else {
@@ -1714,10 +1720,29 @@ impl Interp {
         }
     }
 
+    /// 平键是否为其宿主 ns 的 `variable` 声明变量（keep-alive 判据——
+    /// oracle 的 NSPVAR 位面：声明的 ns Var 存续到 ns 销毁/unset）。
+    /// 根键（无 `::`）查 `::` 的声明集。
+    fn key_is_ns_declared(&self, key: &str) -> bool {
+        let ns_full = match key.rfind("::") {
+            Some(pos) => format!("::{}", &key[..pos]),
+            None => "::".to_string(),
+        };
+        self.namespaces
+            .get(&ns_full)
+            .map(|info| info.variables.contains(key))
+            .unwrap_or(false)
+    }
+
     /// Dead-link write check (tclsh 8.6.17): only WRITES through an alias
     /// whose target was destroyed error; reads/`info exists`/unset keep the
     /// pre-deletion behavior against the seeded local copy.  Returns
     /// `Some(is_element_error)` when the write must fail.
+    /// C1 链接 Var 化：eval 级死链由解析面派生——链接链落点的目标条目
+    /// 缺席且目标宿主 ns 已删（旁表 dead_flat 退役）。目标仅 unset（ns
+    /// 仍在）→ 非「死链」——写随链接在目标键上重建（trv_p11
+    /// upvar-scalar-unset-then-write 钉形）；元素目标宿主亡 → 元素死链
+    /// （var-1.17 面不重建）。
     fn dead_link_error(&self, name: &str) -> Option<bool> {
         // Every `set_var` pays this first: nothing linked (the common
         // case) means nothing can be dead — skip the paren scan AND the
@@ -1732,16 +1757,34 @@ impl Interp {
                 _ => None,
             }
         } else {
-            if self.dead_flat.is_empty() {
+            if self.var_arena.root().link_count() == 0 {
                 return None;
             }
             let key = self.canonical_global(super::util::strip_paren(name));
-            if self.dead_flat.contains(&key) {
-                Some(false)
-            } else {
-                None
+            let target = self.link_follow(&key)?;
+            if self.var_arena.root().get(&target).is_some() {
+                return None;
             }
+            if let Some((base_key, _)) = split_array_ref(&target) {
+                // 元素目标：宿主数组亡 = 元素死链（写不得重建——oracle
+                // var-1.17）；宿主在（可能只是元素 unset）→ 非死链。
+                let host_dead = !self.global_is_array(&base_key);
+                return host_dead.then_some(true);
+            }
+            // 标量目标：条目缺席 = 宿主 ns 已删（ns 在席的 unset 不摘
+            // 链接目标键的 ns——写会经 global_insert 重建）。
+            let ns_gone = !self.eval_link_target_ns_exists(&target);
+            ns_gone.then_some(false)
         }
+    }
+
+    /// 链接目标平键的宿主 ns 存在判定（死链派生面）。根键（无 `::`）
+    /// 恒在席；ns 前缀按「键剥尾段」反查 `namespaces`。
+    fn eval_link_target_ns_exists(&self, key: &str) -> bool {
+        let Some(pos) = key.rfind("::") else {
+            return true;
+        };
+        self.namespaces.contains_key(&format!("::{}", &key[..pos]))
     }
 
     /// Is the variable at `loc` an array?  (Authoritative registry; the
@@ -1990,7 +2033,14 @@ impl Interp {
     /// from).
     pub(crate) fn canonical_global_in(&self, ns: &str, name: &str) -> String {
         if ns == "::" {
-            return name.to_string();
+            // C1：绝对名的 canonical 键无 `::`（arena 键域）——**前导
+            // `::` 分隔串**吞掉（split_global 同律：双冒号起才算分隔——
+            // 单冒号是名字字符，var-6.4 的 `:v` 直通），尾段逐字（
+            // `::t4::` = t4 的空名，尾串不得吞）。裸名直通。
+            return match name.strip_prefix("::") {
+                Some(rest) => rest.trim_start_matches(':').to_string(),
+                None => name.to_string(),
+            };
         }
         let qualified = if name.contains("::") {
             // tclsh 分段结构拼接：quals 并入 ns 路径、tail 逐字（尾 `::`
@@ -2103,7 +2153,11 @@ impl Interp {
     /// Set a variable in the current scope, following upvar links.
     pub(crate) fn store_var(&mut self, name: &str, value: Value) {
         if let Some(gname) = Self::split_global(name) {
-            self.global_insert(gname, value);
+            // C1：绝对名写随链（oracle 语义 ①——::ns::v 落链接 Var 即
+            // 写穿目标；旁表时代绝对名写不重定向——gen_upvar-7.1 的
+            // 陈旧别名面由「链接只在别名条目」构造消除）。
+            let key = self.redirect_flat(gname);
+            self.global_insert(key, value);
             return;
         }
         if self.var_frame_idx().is_none() {
@@ -2172,15 +2226,20 @@ impl Interp {
         }
         if let Some(frame) = self.var_frame() {
             match frame.upvar_get(&self.syms, name) {
-                Some(UpvarLink::Global(g)) => self.syms.borrow().get(*g).contains('('),
+                Some(UpvarLink::Global(g)) => {
+                    let key = self.syms.borrow().get(*g).to_string();
+                    self.link_follow(&key)
+                        .unwrap_or(key)
+                        .contains('(')
+                }
                 _ => false,
             }
         } else {
-            self.flat_aliases
-                .iter()
-                .find(|(k, _)| k == name)
-                .map(|(_, t)| t.contains('('))
-                .unwrap_or(false)
+            // C1：eval 级别名 = 根表条目上的链接记录（旁表退役）。
+            let key = self.canonical_global(name);
+            self.link_follow(&key)
+                .unwrap_or(key)
+                .contains('(')
         }
     }
 
@@ -2191,26 +2250,22 @@ impl Interp {
     /// through the still-live link recreates the global, visible outside
     /// (7.8/7.9) — so only the stale seed must go, not the link).
     fn drop_global_seeds(&mut self, key: &str) {
-        for f in self.frames.iter_mut() {
-            let dead: Vec<String> = f
-                .upvars
-                .iter()
-                .filter_map(|(n, l)| match l {
-                    UpvarLink::Global(g) => {
-                        // Mirror resolve_loc's redirect so aliased flat
-                        // keys (global-level `upvar`) compare equal too.
-                        let flat = self
-                            .flat_aliases
-                            .iter()
-                            .find(|(k, _)| k.as_str() == self.syms.borrow().get(*g))
-                            .map(|(_, t)| t.to_string())
-                            .unwrap_or_else(|| self.syms.borrow().get(*g).to_string());
-                        (flat == key).then(|| self.syms.borrow().get(*n).to_string())
+        // C1：镜像 = 链接链跟随（&self）——先收集（帧下标, 名）再摘
+        // 种子（resolve_loc 重定向镜像：全局级 upvar 的别名平键同比较）。
+        let mut dead: Vec<(usize, String)> = Vec::new();
+        for (fi, f) in self.frames.iter().enumerate() {
+            for (n, l) in f.upvars.iter() {
+                if let UpvarLink::Global(g) = l {
+                    let gk = self.syms.borrow().get(*g).to_string();
+                    let flat = self.link_follow(&gk).unwrap_or(gk);
+                    if flat == key {
+                        dead.push((fi, self.syms.borrow().get(*n).to_string()));
                     }
-                    _ => None,
-                })
-                .collect();
-            for n in dead {
+                }
+            }
+        }
+        for (fi, n) in dead {
+            if let Some(f) = self.frames.get_mut(fi) {
                 // D1 步骤 2：种子摘除走 vt（全量——有值/占位皆去）+
                 // 数组基位摘标。
                 frame_local_remove(f, &n);
@@ -2222,7 +2277,10 @@ impl Interp {
     /// Remove a variable from the current scope, following upvar links.
     fn remove_var(&mut self, name: &str) {
         if let Some(gname) = Self::split_global(name) {
-            self.global_remove(gname.as_str());
+            // C1：unset 写穿链接（remove_var 与 store_var 同一随链律——
+            // 调用方已按解析落点做 trace/seed 面，这里落目标键）。
+            let key = self.redirect_flat(gname);
+            self.global_remove(key.as_str());
             return;
         }
         if self.var_frame_idx().is_none() {
@@ -2373,9 +2431,8 @@ impl Interp {
             // handled above or guarded).  One hash probe, zero
             // allocation; every guard miss keeps the full resolution
             // below (same errors, same traces).
-            if self.dead_flat.iter().all(|k| k != array_name)
-                && self.flat_aliases.iter().all(|(k, _)| k != array_name)
-                && self.ns_transient.iter().all(|(k, _)| k != array_name)
+            // C1：链接 = 根表条目记录——基名带链接（含死链）即回全链。
+            if self.var_arena.root().link_of(array_name).is_none()
             {
                 if let Some(frame) = self.var_frame() {
                     if frame.upvars.is_empty() || !frame.upvar_contains(&self.syms, array_name) {
@@ -2440,8 +2497,7 @@ impl Interp {
                     }
                 } else if self.syms.borrow().get(self.current_namespace) != "::"
                     && !has_ns_sep(array_name)
-                    && self.flat_aliases.is_empty()
-                    && self.ns_transient.is_empty()
+                    && self.var_arena.root().link_count() == 0
                 {
                     // T4 vars：ns 体平键数组读——宿主键栈上拼（元素键
                     // 构建退役——子表按 index 直取）。宿主数组在 ns 表
@@ -2454,7 +2510,7 @@ impl Interp {
                     {
                         // 宿主不是死链别名（deaden 后的裸名读不得穿到旧
                         // 目标——T7 守卫同款，对 canonical 键再查一遍）。
-                        if self.dead_flat.iter().all(|k| k != host) {
+                        if self.var_arena.root().link_of(host).is_none() {
                             if let Some(h) = self.var_arena.root().get(host) {
                                 if h.is_array() {
                                     let hit = h
@@ -2541,7 +2597,9 @@ impl Interp {
                             return Ok(v);
                         }
                     }
-                } else if self.syms.borrow().get(self.current_namespace) == "::" && self.flat_aliases.is_empty() {
+                } else if self.syms.borrow().get(self.current_namespace) == "::"
+                    && self.var_arena.root().link_count() == 0
+                {
                     if let Some(v) = self.global_get(name) {
                         if self.global_any_array() && self.global_is_array(name) {
                             return Err(Error::runtime(
@@ -2552,8 +2610,7 @@ impl Interp {
                         return Ok(v);
                     }
                 } else if self.syms.borrow().get(self.current_namespace) != "::"
-                    && self.flat_aliases.is_empty()
-                    && self.ns_transient.is_empty()
+                    && self.var_arena.root().link_count() == 0
                 {
                     // T4 vars：ns 体裸名读（cmd_set/incr/append 的命令
                     // 径）——键栈上拼（与 read_var_scalar_top 同构造），
@@ -2801,10 +2858,8 @@ impl Interp {
             // below; degrade is a no-op here (the base already carries
             // this scope's array marker, so its slot left the frame when
             // the marker was set).
-            if self.dead_flat.iter().all(|k| k != array_name)
-                && self.flat_aliases.iter().all(|(k, _)| k != array_name)
-                && self.ns_transient.iter().all(|(k, _)| k != array_name)
-                && !ns_sep
+            // C1：基名带链接（含死链）即回全链。
+            if self.var_arena.root().link_of(array_name).is_none() && !ns_sep
             {
                 let mut wrote = false;
                 let mut new_elem = false;
@@ -2980,7 +3035,7 @@ impl Interp {
             // get_mut probe, zero allocations; creation, links, arrays
             // and qualified names keep the slow path below (same errors,
             // same trace firing).
-            if !has_ns_sep(name) && self.dead_flat.is_empty() {
+            if !has_ns_sep(name) && self.var_arena.root().link_count() == 0 {
                 let mut wrote = false;
                 let nsym = self.syms.borrow().lookup(name);
                 if let Some(frame) = self.var_frame_mut() {
@@ -3009,15 +3064,14 @@ impl Interp {
                         }
                     }
                 } else if self.syms.borrow().get(self.current_namespace) == "::"
-                    && self.flat_aliases.is_empty()
+                    && self.var_arena.root().link_count() == 0
                     && (self.arrays_env_only || !self.global_is_array(name))
                 {
                     if self.global_overwrite(name, &value) {
                         wrote = true;
                     }
                 } else if self.syms.borrow().get(self.current_namespace) != "::"
-                    && self.flat_aliases.is_empty()
-                    && self.ns_transient.is_empty()
+                    && self.var_arena.root().link_count() == 0
                 {
                     // T4 vars：ns 体裸名覆写（命令径）——键栈上拼，键已
                     // 存在才原地写；新建（含 variable 声明无值目标）落
@@ -3113,10 +3167,9 @@ impl Interp {
         if pairs.is_empty() || array_name == "env" || has_ns_sep(array_name) {
             return Ok(false);
         }
+        // C1：基名带链接（含死链）→ 批量回逐对。
         if !self.const_globals.is_empty()
-            || self.dead_flat.iter().any(|k| k == array_name)
-            || self.flat_aliases.iter().any(|(k, _)| k == array_name)
-            || self.ns_transient.iter().any(|(k, _)| k == array_name)
+            || self.var_arena.root().link_of(array_name).is_some()
         {
             return Ok(false);
         }
@@ -3239,7 +3292,7 @@ impl Interp {
         if has_ns_sep(name)
             || name.contains('(')
             || self.n_trace_hosts != 0
-            || !self.dead_flat.is_empty()
+            || self.var_arena.root().link_count() != 0
         {
             return None;
         }
@@ -3276,7 +3329,7 @@ impl Interp {
                     //   COW 克隆，顶层 dict set/lappend/append 退化 O(N²)）；
                     //   直接经 global_cell 原地修改全局唯一所有权格，槽维持 unset
                     //   （后续 LoadLocal 回落全局拉新、flush 跳过 unset 槽）。
-                    if !self.flat_aliases.is_empty() || !self.ns_transient.is_empty() {
+                    if self.var_arena.root().link_count() != 0 {
                         return None;
                     }
                     if !self.arrays_env_only && self.global_is_array(name) {
@@ -3328,7 +3381,7 @@ impl Interp {
                 None => frame_local_get_mut(frame, name).map(|cell| f(cell)),
             }
         } else {
-            if !self.flat_aliases.is_empty() || !self.ns_transient.is_empty() {
+            if self.var_arena.root().link_count() != 0 {
                 return None;
             }
             if self.syms.borrow().get(self.current_namespace) == "::" {
@@ -3380,7 +3433,7 @@ impl Interp {
     ) -> Option<Option<R>> {
         if name.contains('(')
             || self.n_trace_hosts != 0
-            || !self.dead_flat.is_empty()
+            || self.var_arena.root().link_count() != 0
         {
             return None;
         }
@@ -3614,9 +3667,7 @@ impl Interp {
         if let Some((array_name, index)) = split_array_ref(name) {
             if has_ns_sep(name)
                 || self.n_trace_hosts != 0
-                || self.dead_flat.iter().any(|k| k == array_name)
-                || self.flat_aliases.iter().any(|(k, _)| k == array_name)
-                || self.ns_transient.iter().any(|(k, _)| k == array_name)
+                || self.var_arena.root().link_of(array_name).is_some()
             {
                 return None;
             }
@@ -3754,7 +3805,15 @@ impl Interp {
             }
         } else {
             let given = name.to_string();
-            // Tcl 9：裸名 unset 只看当前 ns 的表（无全局链）。
+            // C1 链接 Var 化：解析随链（resolve_loc 内 follow）——unset
+            // 写穿目标。别名条目（链接记录）随成功的 unset 一并消耗
+            // （oracle U1：unset 别名 = 目标 unset + 别名 Var 出表）；
+            // key0 = 跟链前的本域平键（eval 级才有帧外链接记录）。
+            let key0 = if self.var_frame_idx().is_none() {
+                Some(self.canonical_global(name))
+            } else {
+                None
+            };
             let loc = self.resolve_loc(name);
             if self.loc_is_array(&loc) {
                 // tclsh：整数组 unset 逐元素触发 {a k unset}（D-37③，
@@ -3796,6 +3855,7 @@ impl Interp {
                     self.array_stamps.remove(r);
                 }
                 let _ = self.fire_trace_snapshot(&sk, &given, None, "unset", snap.as_deref(), true);
+                self.unset_consume_alias(&key0, &loc);
                                 Ok(())
             } else if self.loc_base_exists(&loc) {
                 // D1 步骤 4：快照先行（值条目随 remove_var 离场——trace
@@ -3815,6 +3875,7 @@ impl Interp {
                 // The key from where the variable WAS: by name it would
                 // no longer resolve there (the chain needs the variable).
                 let _ = self.fire_trace_snapshot(&sk, &given, None, "unset", snap.as_deref(), true);
+                self.unset_consume_alias(&key0, &loc);
                                 Ok(())
             } else if self.syms.borrow().get(self.current_namespace) != "::" && self.ns_var_declared(&given) {
                 // `variable`-declared but valueless (or declared with the
@@ -3862,6 +3923,31 @@ impl Interp {
         }
     }
 
+    /// unset 写穿链接后的别名条目消耗（C1——oracle U1：unset 别名 =
+    /// 目标 unset + 别名 Var 出表）。`key0`（跟链前平键）与解析落点
+    /// 不同 = 本域有链接记录。trace 宿主留存（relax——与
+    /// drop_frame_global_links 同律）。
+    fn unset_consume_alias(&mut self, key0: &Option<String>, loc: &VarLoc) {
+        let (Some(key0), VarLoc::Global(k)) = (key0, loc) else {
+            return;
+        };
+        if k == key0 || !self.var_arena.root().link_of(key0).is_some() {
+            return;
+        }
+        let key0 = key0.clone();
+        self.var_arena.root_mut().clear_link(&key0);
+        let traced = self
+            .var_arena
+            .root()
+            .get(&key0)
+            .is_some_and(|v| v.traces.is_some());
+        if traced {
+            self.trace_host_relax(&key0);
+        } else {
+            self.global_forget_phantom(&key0);
+        }
+    }
+
     pub fn var_exists(&self, name: &str) -> bool {
         // 限定名父 ns 不存在 → 不存在（D-2：同 get_var 守卫——tclsh
         // `info exists e::y` 对已删 ns 恒 0，sd1-B/C/sd2 实证）。宿主
@@ -3889,9 +3975,7 @@ impl Interp {
             // (this sits on `incr`'s hot path via cmd_incr).
             // D1 步骤 3：宿主单探测（位 + 子表——is_array 预探测并入）。
             if !has_ns_sep(name)
-                && self.dead_flat.iter().all(|k| k != array_name)
-                && self.flat_aliases.iter().all(|(k, _)| k != array_name)
-                && self.ns_transient.iter().all(|(k, _)| k != array_name)
+                && self.var_arena.root().link_of(array_name).is_none()
             {
                 if let Some(frame) = self.var_frame() {
                     if frame.upvars.is_empty() || !frame.upvar_contains(&self.syms, array_name) {
@@ -4084,11 +4168,10 @@ impl Interp {
                     .get(fi)
                     .and_then(|f| f.upvar_get(&self.syms, base.as_str()))
                     .cloned(),
+                // C1：eval 级别名 = 根表条目链接记录（旁表退役）。
                 None => self
-                    .flat_aliases
-                    .iter()
-                    .find(|(k, _)| *k == base)
-                    .map(|(_, t)| UpvarLink::Global(self.syms.borrow_mut().intern(t.as_str()))),
+                    .link_follow(base.as_str())
+                    .map(|t| UpvarLink::Global(self.syms.borrow_mut().intern(t.as_str()))),
             };
             match next {
                 Some(UpvarLink::Global(g)) => {
@@ -4835,16 +4918,10 @@ impl Interp {
     }
 
     pub(crate) fn deaden_links_under(&mut self, var_prefix: &str, inside_tree: bool) {
-        let aliases: Vec<(String, String)> = self.flat_aliases.clone();
-        for (k, t) in aliases {
-            if t.starts_with(var_prefix) && !self.ns_variable_links.contains(&t) {
-                self.dead_flat.push(k);
-            }
-        }
-        // Aliases living IN the deleted namespace's variable table die
-        // with it (an `upvar` inside `namespace eval ns` links ns's own
-        // variable).
-        self.flat_aliases.retain(|(k, _)| !k.starts_with(var_prefix));
+        // C1 链接 Var 化：eval 级别名 = 根表条目上的链接记录，死链由解
+        // 析面派生（链接链落点条目缺席 + 宿主 ns 已删 → 读 miss、写报
+        // deleted namespace——dead_flat/flat_aliases 旁表退役，别名条目
+        // 的存亡归命名空间删除的键清扫）。这里只剩**帧域**链接的死化。
         // Frame links under the dying tree keep their value as a seeded
         // local copy — **only for a delete initiated from inside the
         // tree**: tclsh's teardown is then deferred (activationCount > 0
@@ -4960,7 +5037,7 @@ impl Interp {
     fn read_var_scalar_top_inner(&self, name: &str) -> Option<&Value> {
         if name.contains('(')
             || self.n_trace_hosts != 0
-            || !self.dead_flat.is_empty()
+            || self.var_arena.root().link_count() != 0
             || !self.frames.is_empty()
         {
             return None;
@@ -4983,7 +5060,7 @@ impl Interp {
         }
         if self.syms.borrow().get(self.current_namespace) == "::" {
             // 原 `::` 顶层裸名臂（守卫原样）。
-            if !self.flat_aliases.is_empty() {
+            if self.var_arena.root().link_count() != 0 {
                 return None;
             }
             if self.global_any_array() && self.global_is_array(name) {
@@ -4996,7 +5073,7 @@ impl Interp {
         // 字同（平名分支无 `::`/`(`，键构造不歧义）。命中即读；miss
         // 与数组语义回落全链（valueless 条目 errorCode、is-array 文本
         // 归它）。
-        if !self.flat_aliases.is_empty() || !self.ns_transient.is_empty() {
+        if self.var_arena.root().link_count() != 0 {
             return None;
         }
         let mut buf = [0u8; 64];
@@ -5021,7 +5098,7 @@ impl Interp {
         if name.contains('(')
             || has_ns_sep(name)
             || self.n_trace_hosts != 0
-            || !self.dead_flat.is_empty()
+            || self.var_arena.root().link_count() != 0
             || !self.frames.is_empty()
         {
             return false;
@@ -5033,11 +5110,11 @@ impl Interp {
         if self.syms.borrow().get(self.current_namespace) == "::" {
             // 旧形 `array_globals.is_empty() || !contains(name)` 的等价
             // （启动数组在场时 is_empty 恒假——守卫即 `!contains`）。
-            return self.flat_aliases.is_empty()
+            return self.var_arena.root().link_count() == 0
                 && !(self.global_any_array() && self.global_is_array(name));
         }
         // T4 命名空间体裸名覆写臂。
-        if !self.flat_aliases.is_empty() || !self.ns_transient.is_empty() {
+        if self.var_arena.root().link_count() != 0 {
             return false;
         }
         let mut buf = [0u8; 64];

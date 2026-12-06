@@ -794,37 +794,103 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else {
                 interp.canonical_global_in(&target_ns, other_var)
             };
+            // C1 链接 Var 化：目标查找随链解析至末链 Var（oracle
+            // TclObjLookupVar 的链接跟随——链式别名落终极目标、二元环
+            // 由此撞 self 检查）。
+            let target_key = interp.link_follow(&target_key).unwrap_or(target_key);
             let alias_key = interp.canonical_global(local_var);
+            // 别名名不得形似数组元素（oracle TclPtrObjMakeUpvarIdx 的
+            // Bug 600812/TIP 184 检查——eval 臂与帧臂同律）。
+            if super::super::util::split_array_ref(local_var).is_some() {
+                set_error_code(interp, "TCL UPVAR LOCAL_ELEMENT");
+                return Err(Error::runtime(
+                    format!(
+                        "bad variable name \"{}\": can't create a scalar variable that looks like an array element",
+                        local_var
+                    ),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            // 限定别名名的宿主 ns 必须存在（裸名宿主 = 当前 ns——自删
+            // 体窗口在席，不检）。oracle：can't create "deep::al"。
+            if let Some(pos) = alias_key.rfind("::") {
+                let parent = format!("::{}", &alias_key[..pos]);
+                if !interp.ns_exists(&parent) {
+                    set_error_code(interp, &format!("TCL LOOKUP VARNAME {}", local_var));
+                    return Err(Error::runtime(
+                        format!(
+                            "can't create \"{}\": parent namespace doesn't exist",
+                            local_var
+                        ),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+            }
             // Same container creation as the frame path: an element link
             // makes the ARRAY exist (`upvar 0 a(e) x` → array exists a).
             if let Some(paren) = target_key.find('(') {
                 let base = &target_key[..paren];
+                // C1：base 已是 canonical 键——直接落 arena 数组位
+                // （[`Interp::mark_array`] 的 check_parent_ns 对无 `::`
+                // 前缀的 canonical 键按**相对**名解析——体内误判
+                // `::cur::cur` 恒 Err；本键由 target 解析产出，宿主 ns
+                // 存在性已由目标臂的父检查背书）。
                 if !interp.is_array_semantic(base) && !interp.var_exists(base) {
-                    let _ = interp.mark_array(base);
+                    interp.global_mark_array(base, Some(0));
+                    // 容器条目落**空值**（oracle：`upvar 0 a(e) x` 后
+                    // `info exists a` = 1——mark_array 的 loc_insert 同
+                    // 律；只置位无值的条目 info exists 0）。
+                    if !interp.global_has(base) {
+                        interp.global_insert(base.to_string(), Value::empty());
+                    }
                 }
             }
             // Level 0 at the global level names the current scope
             // itself: `upvar 0 zz zz` is a self-reference (tclsh
-            // 8.6.17).
+            // 8.6.17).  目标已随链解析（L8 的二元环在此撞出）。
             if target_key == alias_key {
                 set_error_code(interp, "TCL UPVAR SELF");
                 return Err(Error::Msg(
                     "can't upvar from variable to itself".to_string(),
                 ));
             }
+            // 被追踪的别名拒链（oracle TclIsVarTraced——帧臂同款）。
+            if interp
+                .var_arena
+                .root()
+                .get(&alias_key)
+                .is_some_and(|v| v.trace_set().is_some_and(|s| s.var_linger))
+            {
+                set_error_code(interp, "TCL UPVAR TRACED");
+                return Err(Error::Msg(format!(
+                    "variable \"{}\" has traces: can't use for upvar",
+                    local_var
+                )));
+            }
+            // 有值/数组容器在席拒链（oracle：!TclIsVarUndefined →
+            // "already exists"——variable 无值声明的 phantom/旧链接静默
+            // 转链/换链）。
+            if interp
+                .var_arena
+                .root()
+                .get(&alias_key)
+                .is_some_and(|v| v.has_value() || v.is_array())
+            {
+                set_error_code(interp, "TCL UPVAR EXISTS");
+                return Err(Error::Msg(format!(
+                    "variable \"{}\" already exists",
+                    local_var
+                )));
+            }
             // The link puts its target in the table, value or not: a
             // write to the bare name inside the body then finds it.
             if target_ns == "::" {
                 interp.note_global_key(&target_key);
             }
-            match interp
-                .flat_aliases
-                .iter_mut()
-                .find(|(k, _)| *k == alias_key)
-            {
-                Some((_, t)) => *t = target_key,
-                None => interp.flat_aliases.push((alias_key, target_key)),
-            }
+            // C1：链接落别名条目（Var.link = 目标平键——oracle
+            // Var.linkPtr）。同目标 = 静默无操作（set_link false）。
+            let target_sym = interp.syms.borrow_mut().intern(target_key.as_str());
+            interp.var_arena.root_mut().set_link(&alias_key, target_sym);
             // The top-level slot cache holds detached copies of the
             // unit's globals; an eval-level alias redirects reads and
             // writes of its name, which the slot ops bypass (`set g 0;
@@ -1082,31 +1148,13 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         interp.degrade_frame_link(current_idx, &local_var, &link);
 
-        // `variable` 声明的 ns 变量：cmd_variable 已建帧链接
-        // local → ns 全局键——upvar 重定向该名时应改写**全局别名**
-        // （ns 变量本体成为链接目标），而非覆写帧链接使 ns 变量悬空。
-        // oracle 9.1 tcltest Option 机制钉形：namespace eval
-        // [namespace current] {upvar 0 Opt(-tmpdir) temporaryDirectory}
-        // 后 ::tcltest::temporaryDirectory 须持久存在且写穿
-        //（autoMkindex.test 的 `cd $::tcltest::temporaryDirectory` 面）。
-        if let Some(prev) = interp.frames[current_idx].upvars.get(&local_sym).cloned() {
-            if let (UpvarLink::Global(g), UpvarLink::Global(k)) = (&prev, &link) {
-                let gkey = interp.syms.borrow().get(*g).to_string();
-                let tkey = interp.syms.borrow().get(*k).to_string();
-                // 来源标记判据：仅 `variable` 声明产生的链接可重定向
-                //（普通全局链接的改写会跨案例泄漏陈旧别名）。
-                if gkey != tkey && interp.ns_declared_globals.contains_key(&gkey) {
-                    match interp.flat_aliases.iter_mut().find(|(k2, _)| *k2 == gkey) {
-                        Some((_, t)) => *t = tkey.clone(),
-                        None => interp.flat_aliases.push((gkey, tkey)),
-                    }
-                    interp.top_flush();
-                    interp.top_slots = None;
-                    i += 2;
-                    continue;
-                }
-            }
-        }
+        // C1 链接 Var 化（2026-12-06）：`variable` 声明名的 upvar 重链
+        // = **帧级**替换（oracle 语义 ②——proc 级链接不触碰 ns 变量本
+        // 体：`variable w; upvar 0 g w` 后绝对名 ::ns::w 不跟随（M15
+        // 钉形）。原 6100403e 的全局别名改写（ns_declared_globals 来源
+        // 标记 + flat_aliases）随旁表退役——ns 变量在 arena 是独立条
+        // 目，帧链接覆写不使其「悬空」。tcltest Option 机制的写穿面在
+        // **eval 级**（ns 变量本体转链，语义 ①——var_link_matrix s3）。
 
         interp.frames[current_idx]
             .upvars

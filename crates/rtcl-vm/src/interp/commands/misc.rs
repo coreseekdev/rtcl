@@ -2484,11 +2484,10 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // namespaces take the generic rebuild below — same reads, same
     // errors, same trace firing (none when no traces are registered).
     if let Some((array_name, elem_index)) = crate::interp::util::split_array_ref(var_name) {
+        // C1：基名带链接（含死链）→ 回通用重建（链接改写解析落点）。
         if !crate::interp::util::has_ns_sep(var_name)
             && interp.n_trace_hosts == 0
-            && interp.dead_flat.iter().all(|k| k != array_name)
-            && interp.flat_aliases.iter().all(|(k, _)| k != array_name)
-            && interp.ns_transient.iter().all(|(k, _)| k != array_name)
+            && interp.var_arena.root().link_of(array_name).is_none()
         {
             let array_sym = interp.syms.borrow().lookup(array_name);
             let slot = if let Some(frame) = interp.var_frame_mut() {

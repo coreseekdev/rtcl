@@ -1018,15 +1018,34 @@ rtcl:   0|0|
 
 ### G. 解析器
 
-#### G1 五套边界扫描器 `P0（止血）` / `P1（收敛）` `[实测]` [止血已完成 60590400 后续提交]
+#### G1 五套边界扫描器 `P0（止血）` / `P1（收敛）` `[实测]` [止血已完成 60590400 后续提交] [收敛主体已完成 2026-12-06]
 
-> **实测（2026-12-06）**：is_complete 重写为单一规则扫描器（注释态 +
-> 词首跟踪 + `[...]` 递归同规则——原 skip_brackets 盲扫与主扫描器
-> 规则分叉即词中引号案的根因）；subst 的 scan_var_name 与 expr 的
-> 两处 ${...} 盲扫改深度配对 + 反斜杠跳字；run_stdin EOF 残缺缓冲
-> 丢弃（oracle 钉形：残缺无输出、完整无尾换行照常求值）。
-> `complete_subst_matrix.tcl`（附录 A scanners.tcl）入库即绿（29 例
-> 双引擎一致）。扫描器收敛到 rd/word.rs 单源（wave 1 项 1.4）未动。
+> **实测（2026-12-06，收敛主体 = wave 1 项 1.4）**：`rd/scan.rs` 新建
+> 单一规则源（泛型 `ScanSrc`：`&[u8]` 与 `&[char]` 同一循环；skip_braced/
+> skip_quoted/skip_comment/skip_command/skip_bracket_script/skip_var_ref/
+> skip_var_index + ScanFail{message, offset, end, incomplete}）。
+> 六消费点委托：word.rs（parse_cmd_sub/parse_braced_word/parse_dollar
+> 的 `${}` 与下标）、completeness.rs（重写为 CommandComplete 语义
+> = !incomplete）、expr_check.rs（scan_braced/括臂 + D3 门控 + 注释臂 +
+> `$` 脚本律）、expr.rs（collect/braced_var_name）、expr_compile.rs
+> （tokenize 三处——清单外的第六套）、misc.rs（scan_var_name/
+> run_bracket_script/check_bracket_tree 重写于 skip_command）。
+> **对拍出 12 处真分歧并修**（judge/probes/g1_scan_rules_matrix.tcl
+> 电池，双引擎 + oracle 逐字节一致）：D1 嵌套 `]` 后非词首；D2 括内
+> 注释（主扫描器/subst/expr 预检三处缺）；D3 expr 引号串 `$` 需名字
+> 起始才解析（e4 钉形）；D5 括内 `$` 下标吞 `]`（x1 主扫描器曾
+> missing )）；D6 词中 `{` 普通（z1/z6）；n6 subst -nobackslashes 不
+> 传入 `[...]` 内部；p1a trailing-garbage = 硬解析错非 incomplete；
+> n2/n8 缺 `)` incomplete/下标非法字符硬错；ec1 expr 的 `[..]` 内注释
+> （tclCompExpr.c:958 直调 ParseCommand）；dd3 expr 括内 `$` 走脚本律；
+> g1x/g7x/g8x/g9x 下标 9.1 文法（`(`/引号/花括号 = 硬解析错，主扫描
+> 器/subst 的宽宏配对 + jimtcl backtrack 退役——六个旧自钉测试按
+> 9.1 改写）。一致性模糊测试三面：expr_check scan_script ↔ 原语
+> （语料+probes+变异 6000+ 用例）、expr collect ↔ 原语、is_complete
+> 反向律（incomplete ⟹ parse 失败）。**门禁**：workspace 1557/0、
+> judge 97/0、probes 540/2（基线内 pkgconfig/var_link）、sweep 0、
+> perf-gate 全 ok（解析面 -31%~-60%）、crash-gate 125/7 = master
+> 29b6bfde 既有（json/alias/wait 面，与 G1 无关）。
 
 “`[...]` 到哪里结束、花括号/引号/`${}` 怎样配对”这条规则有五份独立实现
 （外加 expr 自己的一份变量名扫描）：
@@ -1330,7 +1349,7 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 | 0.10 | F4 | `MANIFEST.sha256`；`tcl-stdlib.sh` 校验和 + 接门 + 修 feature 名 |
 | 0.11 | G1 止血 | `is_complete` 认注释、跟踪词首；`subst` 与 expr 的 `${}` 嵌套；`complete_subst_matrix.tcl` 进 probes；`run_stdin` 的 EOF 处理 |
 
-**第 1 波：机制收口**（进度 2026-12-06：1.1 ✓ e21df8bc、1.2 §5-step-1 ✓ c06a45cf、1.3 D1 ✓ 主体 b2671c58→f4af3380+49fbf13b、1.6 H2 ✓ abdcd076；余 1.2 §5-step-2、1.4、1.5）
+**第 1 波：机制收口**（进度 2026-12-06：1.1 ✓ e21df8bc、1.2 §5-step-1 ✓ c06a45cf、1.3 D1 ✓ 主体 b2671c58→f4af3380+49fbf13b、1.4 G1 收敛主体 ✓ 2026-12-06（rd/scan.rs 单源 + 六消费点 + 12 分歧修复 + 三面一致性模糊测试）、1.6 H2 ✓ abdcd076；余 1.2 §5-step-2、1.5）
 
 | 序 | 条目 | 动作 |
 |---|---|---|

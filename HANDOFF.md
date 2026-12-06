@@ -2557,8 +2557,8 @@ var_link_matrix（基线立案）。
   vm-lib/nostd/embedded、wasm-lib、4 特性组合、wasm32、
   minimal-default、**tcl-stdlib 新门** 首跑即绿）。
 - **rest-gates：sweep 0 分歧（78s）+ workspace 1538/0（46s）**。
-- wasm 面：wasm32 build ok、crash-wasm 52/52、node test-worker 3/3
-  （RtclHandle 模块化重构后复跑确认）。
+- wasm 面：crash-wasm **52/52 ALL PASS**、node test.js **26/0**
+  （SUB_NEST_LIMIT 迁移/扫描递归重构后按 Agent.md 规则必跑复确认）。
 - 会话终态 tip = a3839e97；0.8 F1/F2 与 0.11 G1 为余项（ARCH-TODO
   已标注）。
 
@@ -2600,3 +2600,66 @@ var_link_matrix（基线立案）。
   曾只探 commands 表——`namespace origin ::pp` / `namespace which
   ::pp` 对 :: 顶层 proc 漏（oracle 返回 ::pp）。已修（四表同探），
   矩阵探针 8a-8e 五段守卫。
+
+---
+
+## ARCH-TODO 1.4（2026-12-06）：G1 扫描器收敛主体——rd/scan.rs 单一规则源
+
+### 结构
+
+- **新建 `crates/rtcl-parser/src/rd/scan.rs`**：无分配边界扫描原语，
+  泛型 `ScanSrc`（`&[u8]` 与 `&[char]` 同一循环，非 ASCII 归一 0x80）：
+  `skip_braced` / `skip_quoted` / `skip_comment` / `skip_command`
+  （ParseCommand 词循环：命令起始位注释、词首引号/花括号、`{*}`、
+  trailing-garbage、`$` 引用）/ `skip_bracket_script`（opener 归因 +
+  SUB_NEST_LIMIT，const 随迁）/ `skip_var_ref` / `skip_var_index`。
+  失败统一 `ScanFail { message, offset, end, incomplete }`——
+  `incomplete` 对齐 oracle `parsePtr->incomplete`（CommandComplete =
+  !incomplete，p1a 钉形）。
+- **六消费点委托**（G1 表列五套 + 清单外的第六套 expr_compile）：
+  word.rs parse_cmd_sub/parse_braced_word/parse_dollar；
+  completeness.rs（重写 = CommandComplete 语义，4 调用方
+  REPL/CLI/wasm/info complete 不变）；expr_check.rs scan_braced/
+  scan_script/scan_quoted/scan_variable；expr.rs
+  collect_bracket_command/scan_braced_var_name；expr_compile.rs
+  tokenize 三处（失败回落树走查）；misc.rs scan_var_name/
+  run_bracket_script/check_bracket_tail（重写于 skip_command，段文本
+  交 eval——与编译引擎同构）。
+- **一致性模糊测试三面**：expr_check scan_script ↔ 原语（judge 语料
+  + probes + 确定性变异，6000+ 用例）；expr collect ↔ 原语；completeness
+  反向律（incomplete ⟹ parse 失败）。
+
+### 对拍钉出的 12 处真分歧（全修，oracle 侧为准）
+
+| # | 钉形 | 内容 |
+|---|---|---|
+| D1 | p2a/p2b | completeness 嵌套 `]` 后词首应为否（词中 `"` 字面） |
+| D2 | p3c/g3/ec1 | `[..]` 内注释三处缺：主扫描器（`set x [# c]` 曾静默置值，oracle missing close-bracket）、subst 内部、expr 预检（tclCompExpr.c:958 直调 ParseCommand） |
+| D3 | e4/p7c | expr 引号串 `$` 需名字起始才解析引用，否则字面（`expr {"a"+"$"}` 数值错非预检错） |
+| D5 | x1/y8/z4 | 括内 `$` 引用的 `(` 下标吞 `]`——主扫描器/expr collect/subst 内部三处（`[expr $x(a]b)+1]` 内容曾被截成 `$x(a`） |
+| D6 | z1/z6 | completeness 词中 `{` 普通字符（any-配对退役） |
+| n6 | n6a | subst -nobackslashes 只抑制顶层替换，`[...]` 内部边界恒标准语义 |
+| p1a | p1a/p1d | trailing-garbage = 硬解析错非 incomplete（`info complete {set v "ab"cd}` → 1） |
+| n2/n8 | n2a/n8a | 缺 `)` 等待输入（incomplete）；下标非法字符硬解析错 |
+| dd3 | dd3 | expr 括内 `$` 走脚本律（`expr {[string range $$b 0 1]}` → can't read "b"） |
+| g1x/g2x | g1x/g2x | 主扫描器下标 9.1 文法：引号于下标文本 = 硬解析错（原宽宏读成元素名） |
+| g7x/g8x | g7x/g8x | 嵌套 `(` 于下标 = 硬解析错（8.6 宽容/jimtcl backtrack 退役——六个旧自钉测试按 9.1 改写：jimtcl.rs ×3、variables.rs ×3） |
+| g9x | g9x | subst 的 `$a(...)` 同一 9.1 下标文法（skip_var_index 先行界定，边界内求值） |
+
+### 实测（终态行）
+
+- workspace **1557/0**；rtcl-parser **358/0**（scan.rs 自测 10 例 +
+  completeness 钉形 8 例）；rtcl-vm **900/0**（含两处一致性模糊测试）。
+- judge **97/0**；probes **540/2**（2 DIFF = probe-baseline 既有
+  pkgconfig_probe/var_link_matrix，非本批）；新增
+  `judge/probes/g1_scan_rules_matrix.tcl`（60+ 钉形，双引擎逐字节一致）。
+- sweep **0 分歧**；perf-gate **全 ok**（解析面 -31%~-60%——字节级
+  循环替代 token 游标遍历）。
+- crash-gate **125/7**：7 fail（b03_alias_loop/b09_json_decode/
+  b10_json_encode ×2 形/d14_wait）经 stash 双跑定谳 = master 29b6bfde
+  既有，与 G1 无关（json 族与 alias/wait 面；既有欠账，未动）。
+- quick-gates（quick-.log，终态复跑）：**14/15 rc=0**——judge 97/0、
+  probes rc=0、vm-lib 900/0、vm-lib-nostd 900/0、vm-embedded 854/0、
+  wasm-lib/4×check/wasm32/minimal-default/tcl-stdlib 21/0/
+  relocated-bin（仓库外发布物 judge 97/0）全 rc=0；唯一 rc=1 =
+  crash-gate 125/7（见上）。

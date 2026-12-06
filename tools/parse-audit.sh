@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # parse-audit: whole-file oracle-vs-rtcl byte differential over the persistent
-# matrix driver scripts in /home/nzinfo/src.note/parse-audit/{A..F}.tcl.
+# matrix driver scripts in ~/src.note/parse-audit/{A..F}.tcl（H3 第 10 条
+# 2026-12-06：字面绝对路径改仓库相对/可覆盖——换 worktree 或机器即可跑）。
 #
 # Each matrix file is a complete driver script: it defines `proc t {l s}` which
 # catches + reports each probe line as "label|code|result". Running the whole
@@ -14,9 +15,10 @@
 # Usage: tools/parse-audit.sh [matrix-dir] [--quiet]
 set -u
 
-MATRIX_DIR="${1:-/home/nzinfo/src.note/parse-audit}"
-ORACLE="${ORACLE:-/home/nzinfo/src.note/rtcl/.refer/tcl910/inst/bin/tclsh9.1}"
-RTCL="${RTCL:-/home/nzinfo/src.note/rtcl/target/release/rtcl}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+MATRIX_DIR="${1:-$ROOT/../parse-audit}"
+ORACLE="${ORACLE:-$ROOT/.refer/tcl910/inst/bin/tclsh9.1}"
+RTCL="${RTCL:-$ROOT/target/release/rtcl}"
 
 total=0
 diffs=0

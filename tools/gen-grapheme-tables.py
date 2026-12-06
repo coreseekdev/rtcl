@@ -5,9 +5,16 @@ Data chain (utf8proc.c unsafe_get_property):
   properties[stage2table[stage1table[cp >> 8] + (cp & 255)]]
 Extract per-codepoint (boundclass, indic_conjunct_break) → Rust ranges.
 """
+import os
 import re, sys
 
-SRC = "/home/nzinfo/src.note/rtcl/.refer/tcl910/tcl9.1.0/utf8proc"
+# H3 第 10 条（2026-12-06）：字面绝对路径 → 仓库相对（脚本以任意 cwd
+# 运行均可；rtcl 仓库外迁时经 RTCL_ROOT 覆盖）。
+_ROOT = os.environ.get(
+    "RTCL_ROOT",
+    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")),
+)
+SRC = os.path.join(_ROOT, ".refer/tcl910/tcl9.1.0/utf8proc")
 
 # --- enum values from utf8proc.h ---
 hdr = open(f"{SRC}/utf8proc.h").read()
@@ -127,6 +134,6 @@ out.append("    bc::OTHER")  # cp >= 0x110000 and unmapped
 out.append("}")
 out.append("")
 
-dest = "/home/nzinfo/src.note/rtcl/crates/rtcl-unicode/src/grapheme_tables.rs"
+dest = os.path.join(_ROOT, "crates/rtcl-unicode/src/grapheme_tables.rs")
 open(dest, "w").write("\n".join(out))
 print(f"ranges={len(ranges)} props={len(props)} stage1={len(stage1)} stage2={len(stage2)} -> {dest}")

@@ -2580,19 +2580,22 @@ pub fn cmd_disassemble(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 // ── ::tcl::unsupported::assemble ────────────────────────────────────
 //
-// A stack-machine interpreter for tclsh 8.6's assembler.  The corpus
+// A stack-machine interpreter for tclsh's assembler.  The corpus
 // pins the exception-range pattern of assemble-52.1 (six nested
 // beginCatch/push/invokeStk/jump/label/endCatch sequences) plus the
 // assembler's own error strings, all probed against tclsh 8.6.17
-// (judge/probes/unsupported_assemble.tcl).  Opcodes outside the
-// implemented subset error with tclsh's exact candidate list.
+// (judge/probes/unsupported_assemble.tcl).
+//
+// 诚实面（ARCH-TODO 2.2 E4 / KNOWN-STUBS K15，2026-12-06）：小栈机
+// 只实现十条指令（11 种拼写），`bad instruction` 的 must-be 清单只
+// 列这个实现集——**有意**与 oracle 9.1 的 156 名全量候选清单不同
+// （advertise 超出实现 = 恒值桩，E4 裁定不许；完整汇编器 = 独立
+// 项目）。矩阵探针 assemble_honest_matrix.tcl 段 B 自钉此清单。
 
-/// tclsh's exact `bad instruction` candidate list (sorted, as ensemble
-/// lists are), captured verbatim from 8.6.17.
-/// tclsh 9.1 的 `bad instruction` 候选清单（逐字捕获 2026-12-04
-/// oracle：新增 dictGetDef/dictPut/dictRemove/isEmpty/jumpTableNum/
-/// strge/strgt/strle/strlt/swap/tclooId；8.6 的 land/lor 已除名）。
-const ASSEMBLE_OPCODES: &str = "push, add, append, appendArray, appendArrayStk, appendStk, arrayExistsImm, arrayExistsStk, arrayMakeImm, arrayMakeStk, beginCatch, bitand, bitnot, bitor, bitxor, clockRead, concat, concatStk, coroName, currentNamespace, dictAppend, dictExists, dictExpand, dictGet, dictGetDef, dictIncrImm, dictLappend, dictPut, dictRecombineStk, dictRecombineImm, dictRemove, dictSet, dictUnset, div, dup, endCatch, eq, eval, evalStk, exist, existArray, existArrayStk, existStk, expon, expr, exprStk, ge, gt, incr, incrArray, incrArrayImm, incrArrayStk, incrArrayStkImm, incrImm, incrStk, incrStkImm, infoLevelArgs, infoLevelNumber, invokeStk, isEmpty, jump, jump4, jumpFalse, jumpFalse4, jumpTable, jumpTableNum, jumpTrue, jumpTrue4, label, lappend, lappendArray, lappendArrayStk, lappendList, lappendListArray, lappendListArrayStk, lappendListStk, lappendStk, le, lindexMulti, list, listConcat, listIn, listIndex, listIndexImm, listLength, listNotIn, load, loadArray, loadArrayStk, loadStk, lsetFlat, lsetList, lshift, lt, mod, mult, neq, nop, not, nsupvar, numericType, originCmd, over, pop, pushReturnCode, pushReturnOpts, pushResult, regexp, resolveCmd, reverse, rshift, store, storeArray, storeArrayStk, storeStk, strcaseLower, strcaseTitle, strcaseUpper, strcmp, strcat, streq, strfind, strge, strgt, strindex, strle, strlen, strlt, strmap, strmatch, strneq, strrange, strreplace, strrfind, strtrim, strtrimLeft, strtrimRight, sub, swap, tclooClass, tclooId, tclooIsObject, tclooNamespace, tclooSelf, tryCvtToBoolean, tryCvtToNumeric, uminus, unset, unsetArray, unsetArrayStk, unsetStk, uplus, upvar, variable, verifyDict, or yield";
+/// must-be 清单 = 实际接受的指令拼写（下文 cmd_assemble 的 match 臂）。
+/// 新增实现指令时同步此串（assemble_honest_matrix.tcl b1/b5 钉形）。
+const ASSEMBLE_MUST_BE: &str =
+    "push, pop, swap, over, nop, invokeStk, jump, jump4, beginCatch, endCatch, or label";
 
 enum AsmIns {
     Push(Value),
@@ -2725,6 +2728,8 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             other => {
                 // The instruction word through tclsh's index lookup.
+                // must-be 清单 = 诚实实现集（K15 立案分歧：oracle 为
+                // 156 名全量候选，两文案必然不同）。
                 set_error_code(
                     interp,
                     &format!("TCL LOOKUP INDEX instruction {}", crate::value::tcl_quote(other)),
@@ -2732,7 +2737,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(Error::runtime(
                     format!(
                         "bad instruction \"{}\": must be {}",
-                        other, ASSEMBLE_OPCODES
+                        other, ASSEMBLE_MUST_BE
                     ),
                     crate::error::ErrorCode::Generic,
                 ));

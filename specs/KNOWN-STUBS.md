@@ -22,6 +22,7 @@
 | K12 | `clock scan -format` 时区空洞 / maxJDN | `invalid time (does not exist in this time-zone)`、maxJDN 超限 | 不校验（stage-2） | 需本地↔UTC 双向转换对照。解除：tz 转换面收口 | （无） |
 | K13 | `clock scan` 自由格式（无 -format）校验 | ClockFreeScan 路径同走 ClockValidDate | 不校验 | 自由格式解析器独立（scan_free）。解除：free 面接校验 | （无） |
 | K14 | `namespace children ::tcl::unsupported` | `::tcl::unsupported::clock ::tcl::unsupported::grapheme`（clock/grapheme 为子命名空间） | 空（rtcl 二者为平注册命令名） | A1/A3 域（注册面 namespace 布局）。解除：§5 统一命令表 | （无） |
+| K15 | `::tcl::unsupported::assemble` 完整指令面 | 全量汇编器：`bad instruction` must-be = 156 名全量候选清单（tclAssembly.c 名册，"or yield" 收尾）+ 全量执行语义（add/dup/jumpFalse 等均可执行） | 显式不支持面：小栈机 10 条指令（11 拼写 push/pop/swap/over/nop/invokeStk/jump/jump4/beginCatch/endCatch/label）；must-be 清单 = 诚实实现集（与 oracle 文案必然不同） | advertise 超出实现 = 恒值桩（E4 裁定不许；2026-12-06 诚实化）。完整汇编器（tclAssembly.c 移植）= 独立项目。解除：汇编器移植时清单并入实现面 | [assemble_honest_matrix.tcl](../judge/probes/assemble_honest_matrix.tcl)（段 A 共同面字节一致 + 段 B 引擎自钉清单） |
 
 ## 判例（已核实的非桩面，勿再追）
 
@@ -35,3 +36,16 @@
 - `clock configure` 全 11 选项：存取闭环 + SET 形结果语义 + badOption
   ", or " 列举形（E3，2026-12-05）；-validate 接 `clock scan -format`
   七形校验（oracle 初始 = 开）。
+- `::tcl::unsupported::assemble` must-be 清单（K15，E4，2026-12-06）：
+  诚实化前 rtcl 逐字抄 oracle 156 名候选（`790a1c88`），实现只认 11
+  拼写——advertise 与实现背离。实测分歧实例 `assemble {push 1; push 2;
+  add; done}`：
+  ```
+  oracle: bad instruction "done": must be push, add, append, ...（add 被接受，报后面的 done）
+  rtcl:   bad instruction "add": must be push, pop, swap, over, nop, invokeStk, jump, jump4, beginCatch, endCatch, or label
+  ```
+  诚实化后 rtcl 只 advertise 实现集；oracle 侧 `push 1; push 2; add`
+  → 3、`push x; dup` → unbalanced depth=2，rtcl 均诚实拒绝（
+  assemble_honest_matrix.tcl b3/b4）。errorCode `TCL LOOKUP INDEX
+  instruction <名>` 两侧同形（段 a_bad_shape 钉）。getbytecode 字节
+  模型面（cmp_assemble a_getbc）不受本条管辖——那是另一回事面。

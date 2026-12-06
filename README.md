@@ -3,30 +3,29 @@
 轻量、跨平台的 Tcl 兼容解释器，主目标为 **浏览器 WASM VM**，同时覆盖
 原生嵌入式场景。**对标 Tcl 9.1**（oracle：tclsh 9.1.0，官方 release
 [core-9-1-0](https://github.com/tcltk/tcl/releases/tag/core-9-1-0)，
-参考源码与本地构建见 `.refer/tcl910/`）：判官 88/88 语料文件对 9.1.0
-逐字节一致；探针档案 317/437——122 项 8.6→9.1 语义差是迁移面（见
-TODO.md「对标迁移」）。历史 case 级基线 4067/4072 是对 tclsh 8.6.17
-建立的（`JUDGE_ORACLE=tclsh` 可复跑）。性能关键路径已达到或超过
-tclsh。生产就绪状态见 [docs/PRODUCTION.md](docs/PRODUCTION.md)。
+参考源码与本地构建见 `.refer/tcl910/`）：判官 `bash judge/run.sh`
+对 9.1.0 逐字节比对——当前面与缺口账见
+[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)，8.6→9.1 迁移任务见 TODO.md
+「对标迁移」。历史基线是对 tclsh 8.6.17 建立的（`JUDGE_ORACLE=tclsh`
+可复跑）。性能关键路径已达到或超过 tclsh。生产就绪状态见
+[docs/PRODUCTION.md](docs/PRODUCTION.md)。
 
 ## 特性
 
-- **对标 Tcl 9.1（core-9-1-0）**：judge 88/88 语料文件对 tclsh 9.1.0
-  逐字节一致（语料提取自 8.6.17 官方测试套件，期望运行期求值）；
-  语义全集含 namespace、TclOO、dict、expr 宽化、channel 等；
-  探针级 122 项 9.1 语义差迁移中
+- **对标 Tcl 9.1（core-9-1-0）**：judge 语料对 tclsh 9.1.0 逐字节
+  判定（语料提取自 9.1.0 官方测试套件，期望运行期求值，数量以
+  `bash judge/run.sh` 输出为准）；语义全集含 namespace、TclOO、
+  dict、expr 宽化、channel 等；残余 9.1 语义差按缺口账清偿（
+  [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)）
 - **双引擎**：字节码 VM（主）+ 树遍历（语义回退），`judge/sweep.sh`
   双引擎差分 0 分歧
 - **WASM 主目标**：wasm-bindgen 绑定（exec / JS 命令注册 / puts 路由 /
-  实例隔离），wasm-bindgen 产物 ~2.1MB，node 测试 24/24；原生外部能力
+  实例隔离），node 测试套件（`node test.js`）；原生外部能力
   （iconv 宽表编码、libc 本地时区）均为**可选 feature**，wasm 构建不
   依赖任何外部 C 库
-- **性能**：2026-11-26 起基准 oracle 为 tclsh 9.1.0——ns 体裸名读写
-  1500 万次 **0.65-0.72×（反超）**、编译 5000 循环 **0.5×**、文件读
-  **1.38×**、TCP 读 **1.17×**、`array size` O(1) 反超、`incr` 数组
-  元素 **0.51×**（详见 bench/BASELINE.md）；历史微基准数字
-  （算术/自增/字符串/字典 0.6-0.8×、过程调用 0.52×、重型
-  1.05-2.26×）是 tclsh 8.6.17 时代建立，9.1 全套重测列 TODO
+- **性能**：基准 oracle 为 tclsh 9.1.0（2026-11-26 起）——逐面对比
+  数字与负结果台账见 bench/BASELINE.md（关键路径已达到或超过 tclsh）；
+  历史微基准数字是 tclsh 8.6.17 时代建立，9.1 全套重测列 TODO
   「对标迁移 T9」
 - **高性能 Rust lint 体系**（submodule
   [coreseekdev/rust-perf-lint](https://github.com/coreseekdev/rust-perf-lint)）：
@@ -77,7 +76,7 @@ nsh 的 git patch 仍是 workspace 级，Cargo.lock 仍含 Tk/reqwest 条目
 ```bash
 cd crates/rtcl-wasm
 ./build.sh            # wasm-bindgen web 目标 -> pkg/
-node test.js          # node 测试套件（24 项断言）
+node test.js          # node 测试套件
 ```
 
 ```js
@@ -149,9 +148,9 @@ rtcl/
 
 ```bash
 cargo test --workspace                      # 全 workspace 测试
-./judge/run.sh                              # 88 文件逐字节（judge(interp): 88/88）
-./judge/sweep.sh                            # 双引擎差分（12 处既有名单不新增）
-./judge/crash-gate.sh                       # 128 探针（崩溃/挂起/静默错误；judge/crash-probes/）
+./judge/run.sh                              # 全语料逐字节（oracle 默认 tclsh9.1）
+./judge/sweep.sh                            # 双引擎差分（既有 DIFF 名单不新增）
+./judge/crash-gate.sh                       # 崩溃/挂起/静默错误探针（judge/crash-probes/）
 # wasm 主目标：构建产物后跑同类缺陷（Node，每项一个全新实例）
 (cd crates/rtcl-wasm && ./build.sh) && node judge/crash-wasm.mjs
 # wasm 主目标：默认特性裁剪，零外部 C 依赖（iconv 不编入）
@@ -165,8 +164,8 @@ worktree 门禁用 `judge/gates/`，多 agent 纪律见 Agent.md）。
 
 ## 与标准 Tcl 的差异
 
-5/4072 用例存在已知分歧（0.12%，8.6 时代口径，全部记录于
-docs/PRODUCTION.md）：
+已知分歧（8.6 时代口径，全部记录于
+[docs/PRODUCTION.md](docs/PRODUCTION.md)）：
 rename 遮蔽过程后旧名解析、`interp alias {} name {} target` 形式、
 3 条错误信息帧计数微差。另有 36 项经裁定的扩展超出标准 Tcl。
 
@@ -187,9 +186,9 @@ tclsh 约 996——超限同样报 `too many nested evaluations`，不是崩溃�
 | 目标 | 状态 |
 |---|---|
 | 原生（Linux/macOS/Windows） | ✅ |
-| wasm32-unknown-unknown（主目标） | ✅ ~2.1MB（wasm-bindgen 产物）+ node 套件 24/24 |
+| wasm32-unknown-unknown（主目标） | ✅ ~2.1MB（wasm-bindgen 产物）+ node 测试套件 |
 | wasm32-wasip1 | ✅ |
-| no_std + alloc（embedded 特性） | ⚠️ 已知破损（记录在案） |
+| no_std + alloc（embedded 特性） | ✅（quick-gates `vm-embedded` 门在位） |
 
 ### 可选特性（外部依赖开关）
 

@@ -10,16 +10,19 @@ rtcl 是浏览器可嵌入的 Tcl 解释器（Rust），主目标为 **WASM VM**
 [core-9-1-0](https://github.com/tcltk/tcl/releases/tag/core-9-1-0)）。
 judge/probes/extract 的 oracle 已默认指向仓内构建的
 `.refer/tcl910/inst/bin/tclsh9.1`；`JUDGE_ORACLE=tclsh` 可指回系统
-8.6.17 跑历史基线。**当前状态**：judge 88/88 语料文件对 9.1.0 逐字节
-一致；探针 312/437（125 项 8.6→9.1 语义差 = 迁移面，见 TODO.md
-「对标迁移」）。生产可用基线（对 8.6.17 建立）见 `docs/PRODUCTION.md`。
+8.6.17 跑历史基线。**当前状态不写死在文档里**（写死必腐烂）：`bash
+judge/run.sh` 当场给数；探针既有 DIFF 基线 =
+`judge/gates/probe-baseline.txt`（不新增即可）；按测试文件的缺口账见
+`docs/ACCEPTANCE.md`，裁定与长期约束见 `docs/ALIGNMENT-SPEC.md`，
+迁移任务见 TODO.md「对标迁移」。生产可用基线（对 8.6.17 建立）见
+`docs/PRODUCTION.md`。
 
 ### 关键事实（动手前必读）
-- **判官**：`judge/run.sh` — 88 语料文件与 oracle（默认 tclsh9.1 =
-  9.1.0；`JUDGE_ORACLE` 可覆盖）**逐字节**比对（stdout + 退出码 +
-  errorInfo/errorCode）。语料由 8.6.17 官方测试套件机械提取
-  （`judge/extract/`，case 级 4067/4072 基线是对 8.6.17 建立的），
-  期望运行期求值，对任意 oracle 可运行。
+- **判官**：`judge/run.sh` — 全语料文件（数量以运行输出为准）与
+  oracle（默认 tclsh9.1 = 9.1.0；`JUDGE_ORACLE` 可覆盖）**逐字节**
+  比对（stdout + 退出码 + errorInfo/errorCode）。语料由 9.1.0 官方
+  测试套件机械提取（`judge/extract/`；8.6 时代历史基线经
+  `JUDGE_ORACLE=tclsh` 复跑），期望运行期求值，对任意 oracle 可运行。
 - **双引擎**：字节码 VM（`vm_exec.rs`，主）+ 树遍历（`loops.rs`/
   `eval.rs` 等，回退 + `RTCL_NO_BYTECODE`）。两引擎必须逐字节一致 —
   `judge/sweep.sh` 是差分门槛（0 分歧）。
@@ -34,10 +37,11 @@ judge/probes/extract 的 oracle 已默认指向仓内构建的
 历史文档曾指向不存在的目录）。**harness 的 shell cwd 每条命令重置回
 ~/src.note/rtcl**，所有路径用绝对路径或每条命令先 cd。
 
-- **rtcl-master 是多代理共享检出行**：未提交的工作树改动会在命令间被
-  其他代理的 checkout/reset 抹掉（发生过，执行器臂整段消失）。**每个
-  绿色里程碑立即 `git add -A && git commit`**；别把源码改动裸留在
-  工作树里跨命令。
+- **主检出（~/src.note/rtcl）是多代理共享检出行**：未提交的工作树
+  改动会在命令间被其他代理的 checkout/reset 抹掉（发生过，执行器臂
+  整段消失）。**每个绿色里程碑立即 `git add -A && git commit`**；别
+  把源码改动裸留在工作树里跨命令。并行工作各自开独立 worktree
+  （`git worktree add ../rtcl-<名字> <分支>`），做完再合。
 - 基准/探针脚本放 `bench/scripts/` 或 `judge/probes/`（提交）——
   放 /tmp 会被会话清理（发生过，整个基准集丢失、测量全部失效）。
 
@@ -46,8 +50,8 @@ judge/probes/extract 的 oracle 已默认指向仓内构建的
 ```bash
 # 构建（内存上限必须带——机器会 OOM）
 bash -c 'ulimit -v 3400000; cargo build --release -j 2'
-# 测试（1481 个，63 套件；**不加 ulimit**——tk-demo 大链接在 6M 上限
-# 下必失败，2026-11-26 两次实证；内存紧张就 -j 1）
+# 测试（**不加 ulimit**——tk-demo 大链接在 6M 上限下必失败，
+# 2026-11-26 两次实证；内存紧张就 -j 1）
 cargo test --workspace -j 2
 ```
 
@@ -87,10 +91,10 @@ cargo test --workspace -j 2
   会带陈旧二进制继续过门（一个会话里中过三次）。构建后
   `ls -la target/release/rtcl` 看时间戳再信门。
 - **提交门槛**（2026-12-05 起，键值清单制——ARCH-TODO H1：缺项声明
-  不可信，实跑结果逐键记录）：judge（97/0）+ sweep（0 新增 DIFF）+
-  crash-gate + crash-wasm（52）+ node（test-worker 3）+ wasm32 构建 +
-  workspace 测试 + perf-gate + perf-lint——提交说明的 `终态：` 行
-  **逐键给数**，没跑的键写「未跑」，语义改动不许留未跑键。
+  不可信，实跑结果逐键记录）：judge（pass/fail）+ sweep（新增 DIFF
+  数）+ crash-gate + crash-wasm + node + wasm32 构建 + workspace 测试
+  + perf-gate + perf-lint——提交说明的 `终态：` 行**逐键给数**，没跑
+  的键写「未跑」，语义改动不许留未跑键。
   probes 对 9.1 的既有 DIFF 是迁移清障账（不新增即可）。
   提交信息 `type(scope): 中文摘要`，正文写改法与没动的地方、
   `终态：` 一行列门禁数字，带
@@ -141,8 +145,10 @@ cargo test --workspace -j 2
 
 ## 已知边界（不要"顺手修"）
 
-- rtcl-core 的 `embedded` no_std 构建破损（G5 起记录在案，非本阶段）。
-- 5/4072 语料用例与 tclsh 有已记录分歧（见 docs/PRODUCTION.md）。
+- ~~rtcl-core 的 `embedded` no_std 构建破损~~——已过时（2026-12-06
+  订正）：quick-gates `vm-embedded` 门（`cargo test -p rtcl-vm
+  --no-default-features --features embedded --lib`）已是绿门。
+- 语料用例与 tclsh 有已记录分歧（8.6 时代口径；见 docs/PRODUCTION.md）。
 - JIT（rtcl-jit）暂停——解释器为主要引擎；别在 perf 会话里动它。
 
 ## 提交与推送

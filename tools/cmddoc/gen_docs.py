@@ -99,7 +99,7 @@ RTCL_IMPL = {
     "break": ("CMD_TABLE", "commands/control.rs"), "continue": ("CMD_TABLE", "commands/control.rs"),
     "return": ("CMD_TABLE", "commands/control.rs"), "error": ("CMD_TABLE", "commands/control.rs"),
     "catch": ("CMD_TABLE", "commands/control.rs"), "try": ("CMD_TABLE", "commands/control.rs"),
-    "throw": ("stdlib.tcl proc", "stdlib.tcl:11"),
+    "throw": ("CMD_TABLE", "commands/control.rs:cmd_throw"),
     "tailcall": ("CMD_TABLE", "commands/control.rs"), "eval": ("CMD_TABLE", "commands/misc.rs"),
     "expr": ("CMD_TABLE", "commands/misc.rs"), "set": ("CMD_TABLE", "commands/misc.rs"),
     "unset": ("CMD_TABLE", "commands/misc.rs"), "incr": ("CMD_TABLE", "commands/misc.rs"),
@@ -135,7 +135,9 @@ RTCL_IMPL = {
     "divmod": ("CMD_TABLE", "commands/fpmath.rs"),
 }
 
-# 9.1 标准库脚本实现来源（tcl91-stdlib 特性覆盖的命令面）
+# 9.1 标准库脚本实现来源（tcl-stdlib 特性 = vendored
+# crates/rtcl-vm/tcl-stdlib/，默认开启；「library/X.tcl」为 9.1 源树
+# 相对路径，vendored 树内为顶层 X.tcl 同名文件）
 SCRIPT_IMPL_91 = {
     "history": "library/history.tcl", "::tcl::HistAdd": "library/history.tcl",
     "::tcl::HistKeep": "library/history.tcl", "::tcl::HistClear": "library/history.tcl",
@@ -156,21 +158,13 @@ SCRIPT_IMPL_91 = {
     "tcl_startOfPreviousWord": "library/word.tcl", "tcl_wordBreakAfter": "library/word.tcl",
     "tcl_wordBreakBefore": "library/word.tcl",
 }
-# rtcl 当前自带脚本实现（默认构建，嵌入 stdlib.tcl）
+# rtcl 自带脚本实现（::rtcl 扩展层 = crates/rtcl-vm/src/rtcl_ext.tcl；
+# 2026-12-04 起 stdlib.tcl/stdlib_ext.tcl 已删——标准面全量移交
+# vendored tcl-stdlib，见 SCRIPT_IMPL_91；throw 已下沉 Rust builtin；
+# {file copy}/{file delete force} 随 A1 迁移退役）
 RTCL_SCRIPT_IMPL = {
-    "throw": "stdlib.tcl:11", "parray": "stdlib.tcl:20",
-    "auto_qualify": "stdlib.tcl:277", "auto_load": "stdlib.tcl:321",
-    "auto_load_index": "stdlib.tcl:315", "auto_import": "stdlib.tcl:346",
-    "auto_execok": "stdlib.tcl:357", "tclLog": "stdlib.tcl:270",
-    "::tcl::tm::add": "stdlib.tcl:192", "::tcl::tm::remove": "stdlib.tcl:227",
-    "::tcl::tm::list": "stdlib.tcl:239", "::tcl::tm::roots": "stdlib.tcl:248",
-    "::tcl::tm::path": "stdlib.tcl（rtcl 扩展）",
-    "::history": "stdlib.tcl:381", "::tcl::history": "stdlib.tcl:388",
-    "::tcl::CopyDirectory": "stdlib.tcl:439", "readFile": "stdlib.tcl:504",
-    "writeFile": "stdlib.tcl:528", "foreachLine": "stdlib.tcl:560",
-    "ensemble": "stdlib_ext.tcl:12", "popen": "stdlib_ext.tcl:36",
-    "stackdump": "stdlib_ext.tcl:88", "errorInfo": "stdlib_ext.tcl:113",
-    "{file copy}": "stdlib_ext.tcl:44", "{file delete force}": "stdlib_ext.tcl:75",
+    "ensemble": "rtcl_ext.tcl:59", "popen": "rtcl_ext.tcl:83",
+    "stackdump": "rtcl_ext.tcl:89", "errorInfo": "rtcl_ext.tcl:112",
 }
 
 # ------------------------------------------------------------- 采集辅助 ----
@@ -458,19 +452,20 @@ def impl_note(cmd, r, is_ext=False):
     elif re.match(r"^::tcl::mathop::", cmd):
         parts.append("Rust builtin — `CMD_TABLE_ENSEMBLE` → expr 数值原语分派")
     elif re.match(r"^::tcl::mathfunc::", cmd):
-        parts.append("Rust builtin — `CMD_TABLE_MATHFUNC` → expr 引擎（**已注册可调，"
-                     "boot 未建 `::tcl::mathfunc` 名字空间故不可列——TODO T10-1，"
-                     "修复已起草**）")
+        parts.append("Rust builtin — `CMD_TABLE_MATHFUNC` → expr 引擎"
+                     "（`::tcl::mathfunc` 名字空间由 register_builtins 尾部"
+                     " ensure_ns_path 建立——TODO T10-1 已收口）")
     elif re.match(r"^::oo::", cmd):
         parts.append("Rust builtin — OO 机制（`commands/oo/`）")
     elif is_ext:
-        parts.append("rtcl 扩展 — `registry.rs` CMD_TABLE 名册 / 内嵌 "
-                     "`stdlib*.tcl`（对 `info commands` 隐藏）")
+        parts.append("rtcl 扩展 — `registry.rs` CMD_TABLE 名册 / `::rtcl` 层"
+                     "（rtcl_ext.tcl；ARCH-TODO A1 裁定 = 必须 import）")
     else:
         parts.append("—（缺失）")
     if cmd in SCRIPT_IMPL_91:
-        parts.append(f"9.1 官方脚本实现：`.refer/tcl910/tcl9.1.0/{SCRIPT_IMPL_91[cmd]}`"
-                     "（`tcl91-stdlib` feature 下生效）")
+        vendored = SCRIPT_IMPL_91[cmd].split("library/")[-1]
+        parts.append(f"9.1 官方脚本实现：vendored `crates/rtcl-vm/tcl-stdlib/{vendored}`"
+                     "（`tcl-stdlib` feature，默认开启）")
     return "；".join(parts)
 
 

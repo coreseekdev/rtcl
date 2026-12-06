@@ -836,7 +836,24 @@ rtcl:   (空)|
   `ClockScanObjCmd` 的 `CLF_VALIDATE`）；locale/年界选项至少要存取闭环。
   做不到的选项在 `KNOWN_STUBS` 里立案，不要静默返回空。
 
-#### E4 `::tcl::unsupported::assemble` `P1` `[实测]`
+#### E4 `::tcl::unsupported::assemble` `P1` `[实测]` [已完成（诚实面路线）26937fc2 2026-12-06]
+
+> **实测（2026-12-06，第 2 波 2.2）**：走「诚实最小面」路线——逐字
+> 156 名候选清单退役，`bad instruction` must-be 只列实现集 11 拼写
+> （`ASSEMBLE_MUST_BE`）；与 oracle 文案的分歧按 K15 立案（KNOWN-STUBS，
+> 含反 advertise 哨兵与分歧实例实测）。守卫探针
+> `assemble_honest_matrix.tcl`（先红后绿，b1-b4 对旧实现红）：段 A =
+> 共同面字节一致（happy path / 共同错误形 / errorCode `TCL LOOKUP
+> INDEX instruction`）；段 B = 经 `::tcl::build-info` 识别引擎后各自
+> 自钉归一输出——b1 清单逐字、b2 反 advertise（add/dup/jumpFalse 不得
+> 入清单）、b3 `add; done` 分叉、b4 add 可执行性分叉（oracle → 3 /
+> rtcl 诚实拒绝）、b5 oracle 156 名逐一过机（rtcl 拒绝集恰 = 156−11，
+> oracle 全收）。终态：judge 97/0、sweep 0、probes 543/2（基线内
+> pkgconfig/var_link）、workspace 1566/0、crash-gate 125/7（既有）。
+> 完整汇编器仍为独立项目；`getbytecode` 字节模型面（cmp_assemble
+> a_getbc）未动；accept 语义未动。沿途记录（不顺手修）：裸名
+> `tcl::unsupported::assemble` 调用时 rtcl 的 usage 串硬编码 `::` 前
+> 缀而 oracle 回显调用形（D1 族 usage 面，探针注释已记）。
 
 - `commands/misc.rs:2626` `const ASSEMBLE_OPCODES`：逐字抄自 9.1 的
   `bad instruction` 候选清单（约 170 条，`790a1c88`）。
@@ -1369,12 +1386,12 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 | 1.5 | F1 | 标准库预编译快照 / 跨 Interp 复用 |
 | 1.6 | H2 | 验收改用 test-support 构建；机器基线 + 回归门 |
 
-**第 2 波：结构**（未动；OO property 家迁移随 C1/E4 批）
+**第 2 波：结构**（2.2 ✓ 2026-12-06 26937fc2；余项 = 2.1 C1、2.3 H4；OO property 家迁移随 C1 批）
 
 | 序 | 条目 | 动作 |
 |---|---|---|
 | 2.1 | C1 | 链接 Var 化，删六张旁表 |
-| 2.2 | E4 | `assemble` 的裁定与实现 |
+| 2.2 | E4 | ✓ 诚实面落地（26937fc2）：must-be 只列实现集 11 拼写 + K15 立案 + assemble_honest_matrix 守卫探针；完整汇编器 = 独立项目 |
 | 2.3 | H4 | 文档拆分 |
 
 ## 5. 统一命令表（A1–A5 的共同目标）

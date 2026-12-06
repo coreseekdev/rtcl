@@ -307,7 +307,16 @@ mod tests {
         // 序面对；桶序非插入序，头部为 tell socket subst …）。
         let glob = tails(&interp, "::");
         let canon: Vec<&str> = glob.iter().map(|s| s.as_str()).collect();
-        assert!(canon.starts_with(&["tell", "socket", "subst", "open"][..]));
+        // oracle 序头钉形的管辖面 = 完整注册集：`socket` 挂
+        // `#[cfg(feature = "net")]`，embedded 组合缺席 → 桶头自然偏移
+        // （2026-12-06 合并验收实证：该钉形在 embedded 曾误红）。
+        #[cfg(feature = "net")]
+        assert!(
+            canon.starts_with(&["tell", "socket", "subst", "open"][..]),
+            ":: 桶序头部 = {:?}（oracle 实测头 tell socket subst open）",
+            &canon[..canon.len().min(8)]
+        );
+        let _ = canon;
         assert!(canon.contains(&"set"));
         // :: 面集合 = `info commands` 列出面（oracle 逐字节——judge
         // cmds/topcmds 对拍；CLI 文件模式 drop_stdin_history 后 116，

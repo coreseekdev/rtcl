@@ -2603,6 +2603,76 @@ var_link_matrix（基线立案）。
 
 ---
 
+
+## ARCH-TODO 1.2 §5 step-2（2026-12-06）：统一命令表 B1-a 落地（34bb3482 → 43e3440c → 4b14b309）
+
+### 结构（三提交，各门禁自洽绿）
+
+- **34bb3482 统一命令表 CommandTable**（interp/cmd_table.rs）：
+  `Interp::cmd` = 四 kind 子表（procs/commands/ensembles/import_aliases
+  ——键形照旧：全局裸键/限定键注册原形并存；CmdEntry 物理合并留
+  后续融合面）+ **每命名空间 TclTableOwned 增量序表**（键 = 尾名——
+  tclsh 的 ns 表本就按尾名散列，每 ns 一张序表即其精确同构；B1 止血
+  机制先例复用：insert_find 保位/原位摘链/槽位回收）+ 表世代（
+  cmd_cache 老化代数迁入）。漏斗 = note_insert（任一子表新键即记序：
+  尾名摘链 + 桶头重插——在席重定义保位/删后重建换位/跨子表重注册
+  换位，与旧重放 dedup-to-last 同布局）/ note_delete（键四表全死
+  （:: 双形同律）才摘链——影子残留保位）。全部注册点（builtins/proc/
+  ensemble/import/coro/introspect/oo/icu/interp alias/expose）与全部
+  删除点（rename 四臂+级联别名、ns delete 三段 sweep+retain、forget、
+  import -force、local 帧清场、interp hide/expose、oo destroy/rename、
+  coro destroy、drop_stdin_history）经漏斗。双写期：command_order 账本
+  仍在（行为零变）；单测 order_matches_replay 钉表序==重放序（churn
+  矩阵）。
+- **43e3440c 枚举切表序**：list_commands_in 直读序表（活性由漏斗保
+  证——无墓碑）；command_order 字段/note_new_command 的 push+4096 重建
+  护栏/rebuild_command_order_live 全删；seed_command_order 重写 =
+  注册序账（boot 期 reg_seq，seed 后封账恒空——与全生命周期账本的
+  本质区别）→ TCL_INIT_CMD_ORDER 序职责保留（canonical 名 tclsh 位次
+  重排）→ reseed_order 灌表。两个逐字节钉面复活并修：
+  - drop_stdin_history 的**重放式强制摘除**（prune_order_replay）：旧
+    账本时代 retain 后枚举对「序 − history 族」重跑哈希力学（::tcl
+    桶布局整体重排）；序表原位摘链保留全史布局 + ensembles 残键
+    （::tcl::history 不在表清退面）挡活性——tclns/probe1 曾红，按旧
+    输入律（种子序存档 − 摘除键 → 活性过滤 → 重放）复刻后绿；
+  - oo 对象 ns 虚拟 my/myclass 合成尾并后**再重放一次**（oo22 p4/p9
+    钉形 `myclass my`——纯合成面 = tcl_order 两键布局）。
+- **4b14b309 三解析器同源 + A4**：dispatch_values_resolve 的 procs 十
+  臂/find_ensemble 八臂/builtins 九臂 or_else 链退役——四 facet 单源
+  = resolve_command_common；facet 后处理（cmd_cache 记账、proc 携带名
+  帧名契约、alias 跟链、ensemble 分派、内建直调）留在分发器；OO 虚拟
+  my 预门/mathfunc/unsupported 漏斗/unknown 链原位。公共核 ③ 臂 =
+  **全局回退双形 facet 分组**（procs[裸,::形]→aliases→ensembles→
+  commands）：:: 字面键裸调用（`proc ::ghist` 后子 ns 里 origin/which/
+  rename 裸名——oracle 双返 ::ghist，step-1 冷核曾漏、分发面旧 ⑧ 臂
+  独有，矩阵探针第 10 段）+ `::set` 影子案 facet 先于键形律 + which
+  尊重 namespace path（oracle 钉形 ::wz::p——旧手拼臂序缺）。A4：
+  ns_import 候选集 = 源 ns 序表枚举 + 限定形重构 + 四表在席确认
+  （四表 keys().cloned() 拼集退役）。
+
+### 没动（逐位）
+
+hidden/可见性语义（oo_hidden_ns_cmds 过滤、interp hide 面、宿主
+hide_command API）；ns_order/变量表/array/dict/oo 子表的 tcl_order 面
+（B1 其它表面）；MATHFUNC_EXPORTS 手抄名单；`::rtcl::` 迁移（step-3
+待用户裁定）。改动的枚举序语义 = Tcl 力学增量 = oracle 同构——judge
+语料裸迭代面（dict keys ×2）与 8 探针裸序钉形全绿。
+
+### 实测（终态行，tip = 4b14b309）
+
+- workspace **1560/0**（+cmd_table 3 单测：序事实 oracle 冻结/注册账
+  seed 后恒空/序表幽灵体检）；rtcl-vm lib 900+。
+- judge **97/0**；probes **541/2**（2 DIFF = probe-baseline 既有
+  pkgconfig_probe/var_link_matrix，非本批；probes-known 9 fail 集合与
+  基点逐一相同）；新探针 `cmd_table_order_churn.tcl`（22 段序 churn，
+  oracle 逐字节对拍，基点先绿）+ 矩阵探针第 10 段。
+- sweep **0 分歧**（编译器 CmdSite 路径经 cmd_cache 同源既有）；
+  crash-gate **125/7**（b03/b09/b10/d14 基点既有定谳集；d16 曾中途红
+  一次——virtual my 限定形臂重建后绿）。
+- perf-gate **10/10 ok**（proc-dispatch 30→16µs——漏斗 + 序表维护的
+  新增成本被解析链缩短吸收；load 12.7 高载窗口仍全 ok）。
+
+
 ## ARCH-TODO 1.4（2026-12-06）：G1 扫描器收敛主体——rd/scan.rs 单一规则源
 
 ### 结构

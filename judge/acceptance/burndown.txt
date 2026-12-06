@@ -102,3 +102,14 @@ notify: notify.test:	Total	23	Passed	0	Skipped	23	Failed	0
 nre: ERR
 obj: obj.test:	Total	84	Passed	8	Skipped	76	Failed	0
 ooNext2: ERR
+ooProp: ERR
+oo: ERR
+ooUtil: ERR
+opt: opt.test:	Total	31	Passed	31	Skipped	0	Failed	0
+package: ERR
+parseExpr: parseExpr.test:	Total	286	Passed	63	Skipped	219	Failed	4
+parseOld: parseOld.test:	Total	158	Passed	157	Skipped	0	Failed	1
+parse: parse.test:	Total	271	Passed	109	Skipped	149	Failed	13
+pid: pid.test:	Total	5	Passed	4	Skipped	0	Failed	1
+pkgMkIndex: ERR
+platform: platform.test:	Total	9	Passed	5	Skipped	2	Failed	2

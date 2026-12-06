@@ -1289,8 +1289,8 @@ fn exec_bytecode_with(
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
         && interp.exec_traces.is_empty()
-        && interp.dead_flat.is_empty()
-        && interp.flat_aliases.is_empty();
+        // C1：eval 级链接（根表条目 Var.link）在席 → 槽装配降级名路径。
+        && interp.var_arena.root().link_count() == 0;
     if top_active {
         // 帧重优化批：ts 装配（aliased 探测 + names/values 两个 Vec）离
         // 驻留链（[`top_slots_setup`]）——顶层 slot 单元一次性装配，proc
@@ -1389,8 +1389,8 @@ fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
         && interp.exec_traces.is_empty()
-        && interp.dead_flat.is_empty()
-        && interp.flat_aliases.is_empty();
+        // C1：eval 级链接（根表条目 Var.link）在席 → 槽装配降级名路径。
+        && interp.var_arena.root().link_count() == 0;
     if !top_active {
         return false;
     }
@@ -1549,7 +1549,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         if interp.top_slots.is_some() {
             if interp.n_trace_hosts != 0
                 || !interp.exec_traces.is_empty()
-                || !interp.dead_flat.is_empty()
+                || interp.var_arena.root().link_count() != 0
             {
                 interp.top_flush();
                 interp.top_slots = None;

@@ -1031,43 +1031,21 @@ pub struct Interp {
     /// dispatched unit).  Cleared at every fresh-unit boundary (`eval`
     /// of a new text), like `lexical_body`.
     pub(crate) in_locals_unit: bool,
-    /// Eval-level (no call frame) variable aliases created by `upvar` /
-    /// `variable`: canonical local flat key → canonical target flat key.
-    /// At the global level tclsh's `upvar`/`variable` link two variables;
-    /// rtcl's flat global table models that with this redirect.  A Vec so
-    /// `namespace eval` can truncate to its entry mark on exit.
-    /// D1 步骤 5 决策：**保留**（解改名/前置重写层，非 per-Var 态——
-    /// 别名名可无表条目；收编需物化别名 Var 并动列举序红线）。
-    pub(crate) flat_aliases: Vec<(String, String)>,
-    /// Eval-level aliases whose target was deleted (namespace removal):
-    /// reads keep the redirect, writes error.
-    /// D1 步骤 5 决策：**保留**（flat_aliases 的亡目标伴随面——同前
-    /// 理由：前置重写层，非 per-Var 态）。
-    pub(crate) dead_flat: Vec<String>,
-    /// Flat keys of variables a `variable` command declared at eval level
-    /// (tclsh: the ns-eval varFrame holds a reference, so a namespace that
-    /// deletes ITSELF leaves the declared variable readable for the rest
-    /// of the body — var-1.16/1.17's `set result` after the self-delete).
-    pub(crate) ns_variable_links: Vec<String>,
-    /// `variable` 声明产生的 ns 全局键集（cmd_variable 的帧链接面）——
-    /// upvar 重定向只对集内键生效（判据 = 来源标记，防陈旧全局别名
-    /// 污染同名的全局 upvar 面，judge gen_upvar-7.1 钉形）。
-    /// proc 内 `variable` 声明的来源标记（C1 止血 2026-12-05：原
-    /// FxHashedSet 只增不减——对象 churn 面每对象一个永驻 String；
-    /// 现为引用计数 map，帧弹出经 drop_frame_global_links 回落、
-    /// namespace delete 前缀清除）。键 = 限定变量名，值 = 在席帧数。
-    pub(crate) ns_declared_globals: varmap::FxHashedMap<String, u32>,
-    /// `variable` 命令在 eval 级装的**瞬态**链接（裸名 → ns 变量键）：
-    /// 体帧作用域（var-3.10 与 DIFF-8 的分野——upvar 的 eval 级别名链
-    /// 接两个持久 ns 变量、随 flat_aliases 持久；variable 链接随声明
-    /// 体帧生灭、不漏入嵌套体）。ns eval 体入口 take 清空、退出恢复。
-    /// D1 步骤 5 决策：**保留**（体作用域瞬态别名——take/恢复的
-    /// 生命周期挂在 ns-eval 体进出，Var.link 无此作用域语义）。
-    pub(crate) ns_transient: Vec<(String, String)>,
+    // C1（2026-12-06 94dca009/本批）：六张链接旁表（五张本批物理
+    // 退役 + 存活窗口 GC 记账两员见下）——eval 级链接 =
+    // [`vararena::VarTable`] 条目上的 [`vararena::Var::link`]（oracle
+    // Var.linkPtr），解析面 link_follow 随链；存活窗口 GC 记账 =
+    // ns_eval_keep/ns_eval_keep_rebuild（见下）。
     /// Namespace variables kept alive past `namespace delete` because a
     /// live variable link still references them; dropped when the
     /// declaring `namespace eval` exits.
     pub(crate) ns_eval_keep: Vec<String>,
+    /// C1 存活窗口（2026-12-06）：同前缀 ns-eval **重建体**入口自
+    /// `ns_eval_keep` 移交的（键, 值快照）——旧表变量在重建体退出时
+    /// 仅当**值未被重建体改写**才清（oracle ns_zombie_rebuild shape4
+    /// 钉形：abs 重建后旧 v=1 死、重建 q=2 存；shape E/F：重建体重声
+    /// 明同名 → 新值存）。值快照 = `Value` 克隆（COW 句柄，引用计数）。
+    pub(crate) ns_eval_keep_rebuild: Vec<(String, Value)>,
     /// Accumulated `errorInfo` of the error currently propagating
     /// (message + `while executing` / `invoked from within` frames).
     /// `None` when no error is in flight; consumed by `catch`.
@@ -1450,12 +1428,8 @@ impl Interp {
             exec_step_running: 0,
             lexical_ctx_unit: false,
             tier1_epoch: 0,
-            flat_aliases: Vec::new(),
-            dead_flat: Vec::new(),
-            ns_variable_links: Vec::new(),
-            ns_declared_globals: varmap::FxHashedMap::default(),
-            ns_transient: Vec::new(),
             ns_eval_keep: Vec::new(),
+            ns_eval_keep_rebuild: Vec::new(),
             err_info: None,
             err_fresh: false,
             err_code_raised: false,

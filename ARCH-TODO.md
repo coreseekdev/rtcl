@@ -67,7 +67,7 @@ rtcl CLI 不接受脚本参数（`rtcl -f s.tcl a b` 报 usage，见 §3 I8）�
 | A4 | `namespace import` 候选集 | 四张表 `keys().cloned()` 拼候选；新表必漏 | 代码 | P1 |
 | A5 | 分发器漏斗 | 按名字前缀分派的虚拟命令、`auto_index` 副作用、三种“隐藏” | 代码 | P1 |
 | B1 | 迭代序重放 | 存储无序 + 查询时重放哈希表；为还原删除序引入永不压实的事件史 | 实测 | P0（止血）/ P1（结构） |
-| C1 | 变量链接六张旁表 | `flat_aliases` 等 6 张表模拟 Var 链接；`ns_declared_globals` 只增不减；绝对名被重定向 | 实测 | P0 |
+| C1 | 变量链接六张旁表 | ✓ 链接 Var 化（Var.link 落表）+ 五张旁表物理退役（2026-12-06 ec994bf0，见 §C.变量模型 完成注记） | 实测 | P0 |
 | D1 | usage/objv 判别式 | `args[0].ends_with("::<sub>")`、`chan` 的 usage 字符串手术、111 处字面 | 代码 | P1 |
 | D2 | `ENS_REWRITE` 线程局部 | `thread_local! RefCell`；`Display` 有副作用；用消息前缀判错型 | 代码 | P0 |
 | E1 | `ConvertLocalToUTC` | 无条件返回同一个错误；探针写错键名 | 实测 | P0 |
@@ -481,9 +481,48 @@ exports”，理由写“oracle 同形”；`61e24b0f`（12:51）改回无条件
 
 ### C. 变量模型
 
-#### C1 六张旁表模拟 Var 链接 `P0` [止血部分完成 b1158ad9]
+#### C1 六张旁表模拟 Var 链接 `P0` [完成 2026-12-06：0f87712b（阶段 0 钉形）→ 94dca009（阶段 1 链接 Var 化）→ ec994bf0（阶段 2 六表物理退役）]
 
-> **实测（2026-12-05）**：ns_declared_globals → 引用计数 map（帧弹出回落 + ns delete 前缀清除——对象 churn 每对象一 String 的永驻增长消除，var-churn 门 d2 1MB→0MB）；global_note_phantom 双调去重；`var_link_matrix.tcl` 三组语义入库（语义 1/3 红线 = 结构项目标面，以 probe-baseline 立案）。**未做**：ns_transient/ns_variable_links/flat_aliases 的 map 化 + 作用域栈（redirect_flat 首匹配序与跨 ns 泄漏面需先钉形——语义 1/3 的正确修法所在），归结构项。
+> **落地（2026-12-06，分支 feat/wave2-c1-varlinks，基点 45657f28）**。
+> 阶段 0 = `var_link_matrix.tcl` 扩钉至 60 案（L 链接链与首匹配序 / E
+> 已存在规则 / V 可见性面 / M 三命令×两层矩阵 / U unset·删除·存活窗
+> 口，加原止血三组）——oracle 语义全量钉形，rtcl 现状红线 34 案立案。
+> 阶段 1 = **链接 Var 化**：`VarTable` 条目 `Var.link =
+> LinkTarget::Flat(目标平键 SymId)` + 表级 `link_count()`（oracle
+> Var.linkPtr 的 Rust 移植——C 内建机器，架构红线内正当）；安装点随
+> 链解析至末链 Var（无环构造，跳数上限 32 安全网）；解析咽喉
+> `follow_flat_key` ~25 全局键位点原位换引擎；**绝对名读写随链**
+> （oracle 语义 ①——原 set_var/store_var 绝对名臂不重定向是 s1/s3
+> 红线根因）；来源标记退役（gen_upvar-7.1 的陈旧别名面构造性不可能：
+> 链接只在别名条目上）；proc 级重链 = 帧级替换（语义 ②，M15 钉形，
+> 6100403e 的全局别名改写退役）；unset 随链写穿 + 别名条目消耗（U1）；
+> 死链派生（dead_flat 面——落点条目缺席 + 宿主 ns 已删 → 写报
+> deleted namespace；ns 在席 unset 面 → 写重建，trv_p11 同律）；存活
+> 窗口泛化（ns_delete 本树任一体帧仍开 → 全表 keep——oracle 体帧持
+> ns 表，不只声明变量，U7-U10；重建体入口 keep 移交
+> ns_eval_keep_rebuild（键 + 值快照），体退出仅清未重写键——
+> ns_zombie_rebuild shape4 absV 面钉形）；可见性面（ns_which
+> -variable 含 arena 条目 + 绝对名按键宿主 ns 查声明集）。阶段 2 =
+> 五张旁表字段物理删除 + redirect 名目退役（源码 grep 零残留）。
+>
+> **验收**：var_link_matrix.tcl 60 案双引擎逐字节一致（34 红线全绿，
+> 条目出 probe-baseline）；judge 97/0、sweep 0、workspace 1566/0、
+> crash-gate 125/7（既有定谳集）、perf-gate rc=0（proc-dispatch
+> 30→18µs、dict-ops 22→10、loop-parse 16→9——快径守卫换表级计数后
+> 热径无回归）；acceptance var/namespace/upvar/autoMkindex 面对照基
+> 线如实记账（见 HANDOFF C1 节）。
+>
+> **OO property 家迁移结论（随 C1 批对拍）**：oracle 9.1 **不存在**
+> `::oo::define::property`/`::oo::objdefine::property`（定义词内调用
+> 与直呼均 invalid command name "property"，双面实测）——非 oracle
+> 脚本实现，「有 tcl 实现的不得 Rust 实现」红线不触发，无 oracle 家
+> 可迁移。rtcl property = rtcl-only 扩展（36 项裁定内），
+> `oo_hidden_ns_cmds` 隐藏集 = 清单面对齐机制（oo22 k4/oo4 p5 钉形：
+> oracle 清单无此名）——**留任**。已知面：直呼错误文案（rtcl
+> "may only be called from within…" vs oracle invalid command name）
+> = A1 时代既有分歧，gen_oo.tcl 语料钉 rtcl 形——非 C1 项。
+
+> **实测（2026-12-05，止血时点存档）**：ns_declared_globals → 引用计数 map（帧弹出回落 + ns delete 前缀清除——对象 churn 每对象一 String 的永驻增长消除，var-churn 门 d2 1MB→0MB）；global_note_phantom 双调去重；`var_link_matrix.tcl` 三组语义入库（语义 1/3 红线 = 结构项目标面，以 probe-baseline 立案）。**未做（已由结构项完成）**：ns_transient/ns_variable_links/flat_aliases 的 map 化 + 作用域栈（redirect_flat 首匹配序与跨 ns 泄漏面需先钉形——语义 1/3 的正确修法所在），归结构项。
 
 **结论**。Tcl 里 `upvar`/`global`/`variable` 都是让一个 Var 成为另一个 Var
 的链接（`Var.linkPtr`），链接有明确的生命周期（随 CallFrame）。rtcl 的 proc
@@ -1375,7 +1414,7 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 | 0.10 | F4 | `MANIFEST.sha256`；`tcl-stdlib.sh` 校验和 + 接门 + 修 feature 名 |
 | 0.11 | G1 止血 | `is_complete` 认注释、跟踪词首；`subst` 与 expr 的 `${}` 嵌套；`complete_subst_matrix.tcl` 进 probes；`run_stdin` 的 EOF 处理 |
 
-**第 1 波：机制收口 ✓ 全清**（2026-12-06：1.1 ✓ e21df8bc、1.2 §5 ✓（step-1 冷核 c06a45cf + step-2 统一命令表 34bb3482→43e3440c→4b14b309：B1-a 表 + 枚举切表序 + 三解析器同源 + A4 单表化）、1.3 D1 ✓ 主体 b2671c58→f4af3380+49fbf13b、1.4 G1 收敛主体 ✓（rd/scan.rs 单源 + 六消费点 + 12 分歧修复 + 三面一致性模糊测试）、1.5 F1 余项 ✓ da10f45d+2074f07f（boot 快照 + perf-gate 启动面）、1.6 H2 ✓ abdcd076；余项 = 第 2 波）
+**第 1 波：机制收口 ✓ 全清**（2026-12-06：1.1 ✓ e21df8bc、1.2 §5 ✓（step-1 冷核 c06a45cf + step-2 统一命令表 34bb3482→43e3440c→4b14b309：B1-a 表 + 枚举切表序 + 三解析器同源 + A4 单表化）、1.3 D1 ✓ 主体 b2671c58→f4af3380+49fbf13b、1.4 G1 收敛主体 ✓（rd/scan.rs 单源 + 六消费点 + 12 分歧修复 + 三面一致性模糊测试）、1.5 F1 余项 ✓ da10f45d+2074f07f（boot 快照 + perf-gate 启动面）、1.6 H2 ✓ abdcd076）
 
 | 序 | 条目 | 动作 |
 |---|---|---|
@@ -1386,13 +1425,13 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 | 1.5 | F1 | 标准库预编译快照 / 跨 Interp 复用 |
 | 1.6 | H2 | 验收改用 test-support 构建；机器基线 + 回归门 |
 
-**第 2 波：结构**（进度 2026-12-06：2.2 E4 ✓ 26937fc2（assemble 诚实面——must-be 只列实现集 11 拼写 + K15 立案 + assemble_honest_matrix 探针）、2.3 H4 ✓ c5c2eef5（TODO 拆三份 + README/Agent.md 数字与旧名修正）；余项 = 2.1 C1；OO property 家迁移随 C1 批）
+**第 2 波：结构 ✓ 全清**（进度 2026-12-06：2.1 C1 ✓ 0f87712b→94dca009→ec994bf0（链接 Var 化 + 六张旁表退役——var_link_matrix 60 案钉形、34 红线转绿、五表物理删除 grep 零残留；OO property 结论 = oracle 无此命令，无迁移面，隐藏集留任）、2.2 E4 ✓ 26937fc2（assemble 诚实面——must-be 只列实现集 11 拼写 + K15 立案 + assemble_honest_matrix 探针）、2.3 H4 ✓ c5c2eef5（TODO 拆三份 + README/Agent.md 数字与旧名修正））
 
 | 序 | 条目 | 动作 |
 |---|---|---|
-| 2.1 | C1 | 链接 Var 化，删六张旁表 |
+| 2.1 | C1 | ✓ 链接 Var 化，删六张旁表（0f87712b→94dca009→ec994bf0——见 §C.变量模型 完成注记） |
 | 2.2 | E4 | ✓ 诚实面落地（26937fc2）：must-be 只列实现集 11 拼写 + K15 立案 + assemble_honest_matrix 守卫探针；完整汇编器 = 独立项目 |
-| 2.3 | H4 | 文档拆分 |
+| 2.3 | H4 | ✓ 文档拆分（c5c2eef5） |
 
 ## 5. 统一命令表（A1–A5 的共同目标）
 

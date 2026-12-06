@@ -4111,7 +4111,7 @@ fn dispatch_site(
                 match slots.binary_search_by_key(&pc, |(p, _)| *p) {
                     Ok(i) => {
                         let s = &slots[i].1;
-                        let valid = s.gen == interp.cmd_generation
+                        let valid = s.gen == interp.cmd.generation
                             && s.name.as_ref() == name
                             && s.ns == interp.current_namespace;
                         if valid {
@@ -4148,7 +4148,7 @@ fn dispatch_site(
                     }
                     if let Some(def) = {
                             let ks = interp.syms.borrow().get(key_id).to_string();
-                            interp.procs.get(ks.as_str()).cloned()
+                            interp.cmd.procs.get(ks.as_str()).cloned()
                         } {
                         interp.err_code_raised = false;
                         return interp.with_sym_str(key_id, |this, key| {
@@ -4170,7 +4170,7 @@ fn dispatch_site(
                     }
                     if let Some(def) = {
                             let ks = interp.syms.borrow().get(key_id).to_string();
-                            interp.ensembles.get(ks.as_str()).cloned()
+                            interp.cmd.ensembles.get(ks.as_str()).cloned()
                         } {
                         interp.err_code_raised = false;
                         return interp.with_sym_str(key_id, |this, key| {
@@ -4205,16 +4205,16 @@ fn dispatch_site(
             // path only (cold), while every hit skips it forever.
             let (def, ens_def) = match &target {
                 super::ResolvedCmd::Proc(key_id) => {
-                    (interp.procs.get(interp.syms.borrow().get(*key_id)).cloned(), None)
+                    (interp.cmd.procs.get(interp.syms.borrow().get(*key_id)).cloned(), None)
                 }
                 super::ResolvedCmd::Ensemble(key_id) => {
-                    (None, interp.ensembles.get(interp.syms.borrow().get(*key_id)).cloned())
+                    (None, interp.cmd.ensembles.get(interp.syms.borrow().get(*key_id)).cloned())
                 }
                 _ => (None, None),
             };
             if let Some(slots) = &st.cmd_sites {
                 let site = super::CmdSite {
-                    gen: interp.cmd_generation,
+                    gen: interp.cmd.generation,
                     name: Rc::from(name),
                     ns: interp.current_namespace,
                     target,
@@ -5394,10 +5394,10 @@ impl Interp {
                 out.push(leaf.to_string());
             }
         };
-        for k in self.procs.keys() {
+        for k in self.cmd.procs.keys() {
             shadowed(k, false);
         }
-        for k in self.commands.keys() {
+        for k in self.cmd.commands.keys() {
             // 叶名不在折叠名单先剪枝：无论 fn 与内建本体异同都进不了
             // out——先探内建再筛叶会把每条注册命令键都送进底表探针
             // （oo 每实例一条 `::oo::ObjN` 命令时，n 键 × 探针即编译缝
@@ -5407,7 +5407,7 @@ impl Interp {
             if !rtcl_parser::compiler::TIER1_FOLD_LEAVES.contains(&leaf0) {
                 continue;
             }
-            let shadow = match (self.commands.get(k).copied(), self.canonical_builtin_fn(k)) {
+            let shadow = match (self.cmd.commands.get(k).copied(), self.canonical_builtin_fn(k)) {
                 (Some(f), Some(c)) => !core::ptr::fn_addr_eq(f, c),
                 _ => true,
             };
@@ -5416,10 +5416,10 @@ impl Interp {
         for k in self.aliases.keys() {
             shadowed(k, false);
         }
-        for k in self.import_aliases.keys() {
+        for k in self.cmd.import_aliases.keys() {
             shadowed(k, false);
         }
-        for k in self.ensembles.keys() {
+        for k in self.cmd.ensembles.keys() {
             shadowed(k, false);
         }
         // A hidden command must not be folded into compiled code either:
@@ -5444,12 +5444,12 @@ impl Interp {
                         // 解析到的键不是内建本体（proc/alias/ensemble/
                         // hidden 在席）即活遮蔽——与扫描判定同基准。
                         Some(key) => {
-                            self.procs.contains_key(&key)
+                            self.cmd.procs.contains_key(&key)
                                 || self.aliases.contains_key(&key)
-                                || self.import_aliases.contains_key(&key)
-                                || self.ensembles.contains_key(&key)
+                                || self.cmd.import_aliases.contains_key(&key)
+                                || self.cmd.ensembles.contains_key(&key)
                                 || self.hidden_cmds.contains_key(&key)
-                                || !match (self.commands.get(&key).copied(), self.canonical_builtin_fn(&key)) {
+                                || !match (self.cmd.commands.get(&key).copied(), self.canonical_builtin_fn(&key)) {
                                     (Some(f), Some(c)) => core::ptr::fn_addr_eq(f, c),
                                     (None, None) => true,
                                     _ => false,
@@ -5460,12 +5460,12 @@ impl Interp {
                 }
                 // any-ns 口径：任意命名空间都无此叶名键 → 解析必然失败。
                 None => !self
-                    .procs
+                    .cmd.procs
                     .keys()
-                    .chain(self.commands.keys())
+                    .chain(self.cmd.commands.keys())
                     .chain(self.aliases.keys())
-                    .chain(self.import_aliases.keys())
-                    .chain(self.ensembles.keys())
+                    .chain(self.cmd.import_aliases.keys())
+                    .chain(self.cmd.ensembles.keys())
                     .chain(self.hidden_cmds.keys())
                     .any(|k| k.rsplit("::").next() == Some(*leaf)),
             };

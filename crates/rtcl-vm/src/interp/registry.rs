@@ -711,7 +711,7 @@ impl Interp {
 
     /// Insert a `CmdEntry` into the interpreter tables.
     fn register_entry(&mut self, entry: &CmdEntry) {
-        if self.commands.insert(entry.name.to_string(), entry.func).is_none() {
+        if self.cmd.commands.insert(entry.name.to_string(), entry.func).is_none() {
             self.note_new_command(entry.name);
         }
         self.command_categories.insert(entry.name.to_string(), entry.cat);
@@ -986,63 +986,48 @@ impl Interp {
     /// (present builtins in tclsh sequence), then append rtcl's superset
     /// commands and hide them from `info commands`.
     pub(crate) fn seed_command_order(&mut self) {
-        // The pre-seed log holds the REGISTRATION order (CMD_TABLE,
-        // stdlib defs, ensemble/proc creations) — keep it; the canonical
-        // names are re-emitted in tclsh's sequence first, the remaining
-        // entries follow in their original registration order (the
-        // ::tcl::mathop table must iterate exactly like tclsh's
-        // mathOpCmds[] sequence).
-        let old_log = std::mem::take(&mut self.command_order);
+        // 种子序（ARCH-TODO §5 step-2 / B1-a）：目标序列 = canonical
+        // 名按 tclsh 注册序（TCL_INIT_CMD_ORDER——保留**序**职责，白
+        // 名单职责已随 A1 退役）先行，其余注册序条目随后（::tcl::
+        // mathop 表的迭代序须与 tclsh 的 mathOpCmds[] 逐位同）。序列
+        // 直接灌入统一表的每命名空间序表（fresh 重建 = 对同序列做
+        // tcl_order 重放的桶布局）；旧 command_order 账本随表序切读
+        // 退役。
+        //
+        // 注册序账 = 注册漏斗（note_insert）的 boot 期追加序（注册原
+        // 形键，与旧 command_order 账本同源同序——种子重排的消费面，
+        // seed 灌毕 drain，post-seed 不再入账）。
+        let old_log = self.cmd.drain_registration_sequence();
 
         // Table keys may be stored bare or `::`-prefixed (stdlib
         // `proc ::history` keeps its leading colons).
-        fn stored_key(interp: &Interp, k: &str) -> Option<String> {
+        fn stored_key(interp: &Interp, k: &str) -> bool {
             let alt = format!("::{}", k);
-            for cand in [k, alt.as_str()] {
-                if interp.commands.contains_key(cand)
-                    || interp.procs.contains_key(cand)
-                    || interp.ensembles.contains_key(cand)
-                    || interp.import_aliases.contains_key(cand)
-                {
-                    return Some(cand.to_string());
-                }
-            }
-            None
+            interp.cmd.commands.contains_key(k)
+                || interp.cmd.procs.contains_key(k)
+                || interp.cmd.ensembles.contains_key(k)
+                || interp.cmd.import_aliases.contains_key(k)
+                || interp.cmd.commands.contains_key(&alt)
+                || interp.cmd.procs.contains_key(&alt)
+                || interp.cmd.ensembles.contains_key(&alt)
+                || interp.cmd.import_aliases.contains_key(&alt)
         }
 
-        // A key is hideable only when it names a :: TOP-LEVEL command
-        // outside the canonical set — namespaced commands (::q::p,
-        // ::tcl::tm::roots) are visible inside their namespaces, exactly
-        // like tclsh.
-        let canonical = |k: &str| Self::TCL_INIT_CMD_ORDER.contains(&k);
-        // Canonical pass: tclsh's registration sequence (the log carries
-        // the CANONICAL text; the listing walk maps stored `::`-prefixed
-        // variants back onto it).
+        // Canonical pass: present canonical names in tclsh's sequence
+        // (the seed text is the CANONICAL form; the listing walk maps
+        // stored `::`-prefixed variants back onto it).
+        let mut seq: Vec<String> = Vec::new();
         let mut canonical_logged: Vec<String> = Vec::new();
         for name in Self::TCL_INIT_CMD_ORDER {
-            if stored_key(self, name).is_some() {
-                self.command_order.push(name.to_string());
+            if stored_key(self, name) {
+                seq.push(name.to_string());
                 canonical_logged.push(name.to_string());
             }
         }
-
         // Registration-order pass: every pre-seed live command joins the
-        // log; only the hideable ones (::-top-level non-canonical) are
-        // marked hidden — tclsh's visible :: surface is exactly the
-        // canonical 101.
-        let is_live = |interp: &Interp, k: &str| -> bool {
-            interp.commands.contains_key(k)
-                || interp.procs.contains_key(k)
-                || interp.ensembles.contains_key(k)
-                || interp.import_aliases.contains_key(k)
-                || {
-                    let alt = format!("::{}", k);
-                    interp.commands.contains_key(&alt)
-                        || interp.procs.contains_key(&alt)
-                        || interp.ensembles.contains_key(&alt)
-                        || interp.import_aliases.contains_key(&alt)
-                }
-        };
+        // sequence in its original registration order, canonical names
+        // skipped (already placed); dead keys dropped (seed-time
+        // liveness — the old log pass's is_live filter).
         let canonical_names: crate::interp::varmap::FxHashedSet<&str> =
             Self::TCL_INIT_CMD_ORDER.iter().copied().collect();
         let mut seen: crate::interp::varmap::FxHashedSet<String> =
@@ -1051,12 +1036,15 @@ impl Interp {
             if canonical_names.contains(k.as_str()) || seen.contains(k) {
                 continue;
             }
-            if !is_live(self, k) {
+            if !self.cmd.is_live(k) {
                 continue;
             }
             seen.insert(k.clone());
-            self.command_order.push(k.clone());
+            seq.push(k.clone());
         }
+        // 统一表序种子：目标序列灌入每命名空间序表（fresh 重建 = 对
+        // 同序列做 tcl_order 重放的桶布局）；注册序账随之清空。
+        self.cmd.reseed_order(seq);
     }
 
     // -- Command registration ------------------------------------------------
@@ -1066,7 +1054,7 @@ impl Interp {
     /// 列举（oracle 语义：存在即可见）；宿主要不可见走 oracle 的
     /// interp hide 面（hidden_cmds）。
     pub fn register_command(&mut self, name: &str, func: CommandFunc) {
-        if self.commands.insert(name.to_string(), func).is_none() {
+        if self.cmd.commands.insert(name.to_string(), func).is_none() {
             self.note_new_command(name);
         }
         self.command_categories.insert(name.to_string(), CommandCategory::Extension);
@@ -1084,7 +1072,7 @@ impl Interp {
         func: CommandFunc,
         meta: CommandMeta,
     ) {
-        if self.commands.insert(name.to_string(), func).is_none() {
+        if self.cmd.commands.insert(name.to_string(), func).is_none() {
             self.note_new_command(name);
         }
         self.command_categories.insert(name.to_string(), CommandCategory::Extension);
@@ -1094,7 +1082,7 @@ impl Interp {
     }
 
     pub fn delete_command(&mut self, name: &str) -> Result<()> {
-        if self.commands.remove(name).is_none() {
+        if self.cmd.commands.remove(name).is_none() {
             return Err(Error::invalid_command(name));
         }
         self.command_categories.remove(name);
@@ -1105,7 +1093,7 @@ impl Interp {
     }
 
     pub fn command_exists(&self, name: &str) -> bool {
-        self.commands.contains_key(name) || self.procs.contains_key(name)
+        self.cmd.commands.contains_key(name) || self.cmd.procs.contains_key(name)
     }
 
     /// Return the usage signature for a command (e.g. `"lsort ?options? list"`).
@@ -1114,7 +1102,7 @@ impl Interp {
     /// Returns `None` if the command does not exist.
     pub fn command_usage(&self, name: &str) -> Option<String> {
         // Check proc definitions first — auto-generate usage from arglist
-        if let Some(proc_def) = self.procs.get(name) {
+        if let Some(proc_def) = self.cmd.procs.get(name) {
             let mut parts = Vec::new();
             for (param, default) in proc_def.params.iter() {
                 if param == "args" {
@@ -1138,7 +1126,7 @@ impl Interp {
             return Some("methodName ?arg ...?".to_string());
         }
         // Command exists but has no metadata
-        if self.commands.contains_key(name) {
+        if self.cmd.commands.contains_key(name) {
             return Some(String::new());
         }
         None
@@ -1154,7 +1142,7 @@ impl Interp {
         if crate::interp::commands::oo::is_object_command_key(self, name) {
             return Some("Object command".to_string());
         }
-        if self.commands.contains_key(name) || self.procs.contains_key(name) {
+        if self.cmd.commands.contains_key(name) || self.cmd.procs.contains_key(name) {
             return Some(String::new());
         }
         None

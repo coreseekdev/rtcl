@@ -1349,7 +1349,7 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 | 0.10 | F4 | `MANIFEST.sha256`；`tcl-stdlib.sh` 校验和 + 接门 + 修 feature 名 |
 | 0.11 | G1 止血 | `is_complete` 认注释、跟踪词首；`subst` 与 expr 的 `${}` 嵌套；`complete_subst_matrix.tcl` 进 probes；`run_stdin` 的 EOF 处理 |
 
-**第 1 波：机制收口**（进度 2026-12-06：1.1 ✓ e21df8bc、1.2 §5-step-1 ✓ c06a45cf、1.3 D1 ✓ 主体 b2671c58→f4af3380+49fbf13b、1.4 G1 收敛主体 ✓ 2026-12-06（rd/scan.rs 单源 + 六消费点 + 12 分歧修复 + 三面一致性模糊测试）、1.6 H2 ✓ abdcd076；余 1.2 §5-step-2、1.5）
+**第 1 波：机制收口**（进度 2026-12-06：1.1 ✓ e21df8bc、1.2 §5 ✓ 2026-12-06（step-1 冷核 c06a45cf + step-2 统一命令表 34bb3482→43e3440c→4b14b309：B1-a 表 + 枚举切表序 + 三解析器同源 + A4 单表化）、1.3 D1 ✓ 主体 b2671c58→f4af3380+49fbf13b、1.4 G1 收敛主体 ✓ 2026-12-06（rd/scan.rs 单源 + 六消费点 + 12 分歧修复 + 三面一致性模糊测试）、1.6 H2 ✓ abdcd076；余 1.5）
 
 | 序 | 条目 | 动作 |
 |---|---|---|
@@ -1370,7 +1370,23 @@ rc=0`。双引擎一致性（sweep）和 wasm 面在这批语义改动上**没�
 
 ## 5. 统一命令表（A1–A5 的共同目标）
 
-> **续作注记（2026-12-06，step-1 冷路径核 = c06a45cf 已落）**：
+> **step-2 已落（2026-12-06，34bb3482→43e3440c→4b14b309，B1-a 命令
+> 表）**：`Interp::cmd: CommandTable`（interp/cmd_table.rs）= 权威存储
+> （procs/commands/ensembles/import_aliases 四 kind 子表——CmdEntry 物理
+> 合并留后续融合面）+ 每命名空间 TclTableOwned 增量序表（键 = 尾名，
+> insert_find 保位/原位摘链/槽位回收）+ 表世代（cmd_cache 老化代数）。
+> 注册/定义/rename/ensemble/import/expose 的写入全走 note_insert/
+> note_delete 漏斗（键四表全死才摘链，序表无墓碑）；枚举（info
+> commands/procs）直读表序——command_order 账本 + 命令面 tcl_order
+> 重放退役（TCL_INIT_CMD_ORDER 保留**序**职责 = 种子序灌表，白名单
+> 职责 A1 已退）；A4 候选集单表化（源 ns 序表枚举）；三解析器同源
+> = 公共核（dispatch 热链三串 or_else / find_ensemble 八臂 / which
+> 手拼臂序全委托；新臂 = ③ 全局回退双形 facet 分组——:: 字面键裸
+> 调用 oracle 钉形补口：origin/which/rename `::ghist` 矩阵探针第 10
+> 段 + which 尊重 namespace path 钉形）。**step-3（::rtcl 迁移）仍待
+> 用户裁定**（A1 面已退——rtcl 扩展 ::rtcl:: 家 + oo_hidden_ns_cmds
+> 过滤面照旧，逐位未动）。
+> **step-1 注记（2026-12-06，冷路径核 = c06a45cf 已落）**：
 > `resolve_command_common`（namespace.rs）= 单一臂序（①当前 ns 限定
 > ②path ③全局裸键 ④::foo ⑤abs-simple，每级四表，返回 (键,facet
 > 四型)）；lookup_command_key/rename 委托（lookup 契约 = 恒 ::-限定

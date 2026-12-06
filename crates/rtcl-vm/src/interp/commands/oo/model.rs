@@ -883,12 +883,12 @@ pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
     let Some(ns) = cand.strip_suffix("::my") else {
         return;
     };
-    if interp.commands.contains_key(&cand) || interp.procs.contains_key(&cand) {
+    if interp.cmd.commands.contains_key(&cand) || interp.cmd.procs.contains_key(&cand) {
         return;
     }
     let ns_id = interp.oo.intern_name(ns);
     interp.oo.my_detached.insert(ns_id, ());
-    interp.commands.insert(cand.clone(), cmd_oo_my);
+    interp.cmd.commands.insert(cand.clone(), cmd_oo_my);
     interp.oo.my_commands.insert(cand, owner);
     interp.oo.has_renamed_my = true;
 }

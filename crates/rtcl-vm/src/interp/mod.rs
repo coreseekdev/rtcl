@@ -30,6 +30,7 @@ pub(crate) mod varmap;
 pub(crate) mod vararena;
 pub(crate) mod tclhash;
 pub(crate) mod dbgtrace;
+pub(crate) mod cmd_table;
 
 // Re-export utilities so command modules can reach them via `super::super::glob_match`
 pub(crate) use util::{split_array_ref, glob_match};
@@ -642,28 +643,17 @@ pub struct Interp {
     /// call borrows one and returns it emptied, so proc calls pay no
     /// fresh stack/loops/bodies/scratch allocations.
     pub(crate) vm_pool: vm_exec::VmPool,
-    /// Commands (built-in and registered).  Fx-hashed like the var tables:
-    // dispatch probes this per command, and SipHash was ~20ns of every call.
-    pub(crate) commands: VarMap<CommandFunc>,
+    /// 统一命令表（ARCH-TODO §5 step-2 / B1-a）：命令的权威存储（四
+    /// 张 kind 子表）+ 每命名空间 Tcl 力学序表（枚举序的源）+ 表世代
+    /// （解析缓存老化）。注册/定义/rename/ensemble/import 的写入经
+    /// `note_insert` 漏斗，注销经 `note_delete` 漏斗——序表无墓碑。
+    pub(crate) cmd: cmd_table::CommandTable,
     /// Command category metadata.
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) command_categories: HashMap<String, CommandCategory>,
     /// Command metadata (usage + help) for built-in and registered commands.
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) command_meta: HashMap<String, CommandMeta>,
-    /// User-defined procedures.  `Rc` so per-call dispatch clones a
-    /// reference (params + body + statics are NOT copied per call);
-    /// statics write-back goes through `Rc::make_mut`.
-    pub(crate) procs: VarMap<Rc<ProcDef>>,
-    /// Tcl hash-table iteration order for the command tables: every
-    /// command creation appends its key here (insert-when-new; a
-    /// redefine of a live command keeps its position, a recreate after
-    /// delete appends anew — Tcl hash-entry semantics).  `info commands`
-    /// / `info procs` replay the per-namespace subsequence through
-    /// [`tclhash::tcl_order`]; stale entries (deleted commands) are
-    /// skipped by liveness, duplicates resolve to the LAST occurrence.
-    /// Seeded at init with tclsh 8.6.17's registration sequence.
-    pub(crate) command_order: Vec<String>,
     /// 运行时预置层加载中（内嵌 stdlib.tcl / ui.tcl 的 eval 期间置位）。
     /// M4「定义即编译」的排除面：预置层是 rtcl 的 rumble 层对应物
     /// （Racket CS 的 runtime 层构建期编译、不随进程重编）——每进程
@@ -736,8 +726,6 @@ pub struct Interp {
 // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
 // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     pub(crate) var_link_cache: VarMap<VarMap<(perf_guard::SymId, perf_guard::SymId)>>,
-    /// Command-table generation: bumped at every command-table mutation.
-    pub(crate) cmd_generation: u64,
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
     /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
     /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
@@ -945,12 +933,6 @@ pub struct Interp {
     /// miss them, `namespace which -variable` still resolves them (the Var
     /// struct stays in the table until the trace returns).
     pub(crate) var_nuke_pending: FxHashedSet<String>,
-    /// `namespace import` aliases: fully-qualified alias name → the fully
-    /// qualified name of the original command.  Aliases stay separate from
-    /// `procs` so the origin's *current* body always dispatches (tclsh
-    /// semantics: redefining the source proc is visible through the alias).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) import_aliases: HashMap<String, String>,
     /// Per-namespace `namespace unknown` handler scripts (raw, as given).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) ns_unknown: HashMap<String, String>,
@@ -980,9 +962,6 @@ pub struct Interp {
     /// 无标准库」时承载错误文本——库 crate 构造函数不 panic；宿主经
     /// [`Interp::stdlib_load_error`] 查询）。
     pub stdlib_load_error: Option<String>,
-    /// Live `namespace ensemble`s keyed by registered command name
-    /// (`VarMap` = FxHash + `Rc<EnsembleDef>` O(1) clone).
-    pub(crate) ensembles: VarMap<Rc<EnsembleDef>>,
     /// Live array searches keyed by the owning array's host handle
     /// (D1 步骤 3：搜索键 = 宿主 VarRef——TableId::Array(宿主句柄)，
     /// 代数守卫使旧数组亡后的残留键不可达；帧宿主随帧出清).
@@ -1517,16 +1496,14 @@ impl Interp {
             frames: Vec::new(),
             frame_pool: Vec::new(),
             vm_pool: vm_exec::VmPool::new(),
-            commands: VarMap::default(),
+            cmd: cmd_table::CommandTable::new(),
             command_categories: HashMap::default(),
             command_meta: HashMap::default(),
-            procs: VarMap::default(),
             cmd_cache: VarMap::default(),
             cmd_cache_root: VarMap::default(),
             cmd_cache_len: 0,
             base_site_hints: core::array::from_fn(|_| Cell::new(NO_SITE_HINT)),
             var_link_cache: VarMap::default(),
-            cmd_generation: 0,
             canonical_builtins: core::cell::RefCell::new(None),
             parse_cache: HashMap::default(),
             bytecode_cache: varmap::FxHashedMap::default(),
@@ -1585,14 +1562,12 @@ impl Interp {
             ns_resurrect_cmds: HashMap::default(),
             ns_zombie_children: Vec::new(),
             var_nuke_pending: FxHashedSet::default(),
-            import_aliases: HashMap::default(),
             ns_unknown: HashMap::default(),
             ns_command_path: HashMap::default(),
             #[cfg(feature = "clock")]
             clock_cfg: crate::interp::commands::clock::ClockConfig::default(),
             ens_rewrite: None,
             ns_split_head: None,
-            command_order: Vec::new(),
             ns_order: vec!["::".to_string()],
             coroutines: VarMap::default(),
             coro_ctx: None,
@@ -1600,7 +1575,6 @@ impl Interp {
             dyn_modules: varmap::FxHashedMap::default(),
             #[cfg(any(feature = "file", feature = "io"))]
             host_fs: Box::new(crate::host::NativeFs),
-            ensembles: VarMap::default(),
             #[cfg(feature = "std")]
             script_name: String::new(),
             #[cfg(feature = "std")]
@@ -2238,52 +2212,23 @@ impl Interp {
     }
 
     /// Command-table insert hook: append the key to the iteration log.
-    /// Call right after a `commands`/`procs`/`ensembles`/`import_aliases`/
-    /// `aliases` insert that returned `None` (i.e. the key was NEW):
-    /// redefining a live command keeps its position, recreating a deleted
-    /// one appends anew (Tcl hash-entry semantics).
-    ///
-    /// 内存审计 2026-11-20：注册序日志是 push-only——删除路径（rename
-    /// away / 协程 destroy / namespace delete）不清条目，`info commands`
-    /// 端按表活性过滤（行为不可见、内存滞留）。命令 churn 工作负载
-    /// （协程 resume 命令、动态 proc 定义+rename away，oracle tclsh
-    /// 同型零增长）此前线性增长（~100B/命令）。护栏：条目数超 4096
-    /// 且超活命令数 4 倍时整表重建——保留活条目与注册次序（replay 序
-    /// 不变），孤儿批量剪枝，滞留上界 = max(4096, 4×live)。
+    /// 注册漏斗（ARCH-TODO §5 step-2 / B1-a）：键新入任一命令子表
+    /// （procs/commands/ensembles/import_aliases 的 insert 返回 None）
+    /// 后调——统一表的每命名空间序表记序：尾名摘链 + 桶头重插
+    /// （在席保位 / 删后重建换位 / 跨子表重注册换位——Tcl 哈希力学，
+    /// tclsh 注册序同构）。枚举面（info commands/procs）直接走序表
+    /// ——账本 + 重放已退役（本函数原 command_order push/重建护栏
+    /// 随表序落地删除；churn 内存面由序表的槽位回收承载——活键为界）。
     pub(crate) fn note_new_command(&mut self, key: &str) {
-        self.command_order.push(key.to_string());
-        let live = self.commands.len()
-            + self.procs.len()
-            + self.ensembles.len()
-            + self.import_aliases.len();
-        if self.command_order.len() > 4096 && self.command_order.len() > 4 * live {
-            self.rebuild_command_order_live();
-        }
+        self.cmd.note_insert(key);
     }
 
-    /// Rebuild [`Interp::command_order`] to live commands only (order
-    /// preserved); same for the hidden-command set's dead entries.
-    fn rebuild_command_order_live(&mut self) {
-        let Self {
-            command_order,
-            commands,
-            procs,
-            ensembles,
-            import_aliases,
-            ..
-        } = self;
-        let is_live = |k: &str| -> bool {
-            let alt = format!("::{}", k);
-            commands.contains_key(k)
-                || procs.contains_key(k)
-                || ensembles.contains_key(k)
-                || import_aliases.contains_key(k)
-                || commands.contains_key(&alt)
-                || procs.contains_key(&alt)
-                || ensembles.contains_key(&alt)
-                || import_aliases.contains_key(&alt)
-        };
-        command_order.retain(|k| is_live(k));
+    /// 注销漏斗：键出命令表（procs/commands/ensembles/import_aliases
+    /// 的 remove / retain）后调——键四表全死（:: 双形同律）才从统一
+    /// 表序摘链（影子残留保位）。命令面的每个删除路径都要过这里，
+    /// 序表才无墓碑（§5 step-2 的枚举权威面）。
+    pub(crate) fn note_delete_command(&mut self, key: &str) {
+        self.cmd.note_delete(key);
     }
 
     /// 注入文件系统数据面服务（wasm 宿主由此把 open/file/source 的
@@ -2550,7 +2495,7 @@ impl Interp {
         // probe1 面计数对齐）。tcl-stdlib 默认后 history.tcl 是 boot
         // 显式装载——真实 Hist* 族 9 proc 一并摘除（oracle 文件模式
         // 面无任何 history 残留）。
-        for key in [
+        let keys = [
             "::history",
             "history",
             "::tcl::history",
@@ -2563,12 +2508,20 @@ impl Interp {
             "::tcl::HistEvent",
             "::tcl::HistChange",
             "::tcl::HistNextID",
-        ] {
-            self.procs.remove(key);
-            self.commands.remove(key);
-            self.import_aliases.remove(key);
-            self.command_order.retain(|k| k != key);
+        ];
+        for key in keys {
+            self.cmd.procs.remove(key);
+            self.cmd.commands.remove(key);
+            self.cmd.import_aliases.remove(key);
         }
+        // 序面 = 重放式强制摘除（§5 step-2）：旧账本时代本路径对
+        // command_order 做 retain（含 `::tcl::history` ensemble——表里
+        // 的残键不摘，账本强摘），枚举重放对「序 − history 族」重跑
+        // 哈希力学（::tcl 桶布局整体重排——tclns/probe1 钉形）。活性
+        // 摘链（note_delete）会被在表残键挡住（ensembles 的
+        // ::tcl::history 不在本路径清退面）且保留全史布局——两者枚举
+        // 序都不同。CommandTable::prune_order_replay 复刻旧语义。
+        self.cmd.prune_order_replay(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>());
         self.note_cmd_mutation();
     }
 
@@ -2584,11 +2537,11 @@ impl Interp {
     pub(crate) fn cmd_cache_get(&self, name: &str) -> Option<ResolvedCmd> {
         if self.syms.borrow().get(self.current_namespace) == "::" {
             let cached = self.cmd_cache_root.get(name)?;
-            return (cached.gen == self.cmd_generation).then(|| cached.target.clone());
+            return (cached.gen == self.cmd.generation).then(|| cached.target.clone());
         }
         let inner = self.cmd_cache.get(self.syms.borrow().get(self.current_namespace))?;
         let cached = inner.get(name)?;
-        (cached.gen == self.cmd_generation).then(|| cached.target.clone())
+        (cached.gen == self.cmd.generation).then(|| cached.target.clone())
     }
 
     /// Resolution-cache insert (miss path only — the full chain just ran).
@@ -2601,7 +2554,7 @@ impl Interp {
             self.cmd_cache_root.clear();
             self.cmd_cache_len = 0;
         }
-        let entry = CachedCmd { gen: self.cmd_generation, target };
+        let entry = CachedCmd { gen: self.cmd.generation, target };
         if self.syms.borrow().get(self.current_namespace) == "::" {
             if self.cmd_cache_root.insert(name.to_string(), entry).is_none() {
                 self.cmd_cache_len += 1;
@@ -2714,7 +2667,7 @@ impl Interp {
     /// it from every mutation site; resolution-affecting mutations never
     /// sit in hot loops.
     pub(crate) fn note_cmd_mutation(&mut self) {
-        self.cmd_generation += 1;
+        self.cmd.generation += 1;
     }
 }
 

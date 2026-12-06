@@ -65,3 +65,18 @@ namespace eval a { namespace path ::z; rename p q
                    puts [catch {q} m]; puts $m
                    puts [info commands ::z::p]
                    puts [info commands ::p] }
+# 10) :: 字面形键的裸调用（§5 step-2 公共核 ③ 双形臂，2026-12-06）：
+#     `proc ::ghist` 后从子 ns 里 origin/which/rename 裸名——step-1
+#     冷核曾漏（分发面旧 ⑧ 臂独有）；oracle：全局回退对 :: 键同律。
+proc ::ghist {} {return GH}
+proc g2 {} {return G2}
+namespace eval ::q10 {
+    puts "10a:[catch {ghist} m]; $m"
+    puts "10b:[catch {g2} m2]; $m2"
+    puts "10c:[namespace origin ghist]"
+    puts "10d:[namespace which ghist]"
+    rename ghist rgh
+    puts "10e:[catch {rgh} m5]; $m5"
+    puts "10f:[info commands ::ghist]"
+    puts "10g:[namespace origin rgh]"
+}

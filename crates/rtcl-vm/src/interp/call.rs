@@ -777,11 +777,12 @@ impl Interp {
             let procs_to_delete: Vec<String> = frame.local_procs.clone();
             for name in &procs_to_delete {
                 super::vm_exec::note_tier1_mutation(self, name);
-                if let Some(def) = self.procs.remove(name) {
+                if let Some(def) = self.cmd.procs.remove(name) {
                     self.purge_proc_artifacts(&def);
                 }
-                self.commands.remove(name);
+                self.cmd.commands.remove(name);
                 self.aliases.remove(name);
+                self.note_delete_command(name);
             }
             if !procs_to_delete.is_empty() {
                 self.note_cmd_mutation();
@@ -1229,12 +1230,12 @@ fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, Str
     {
         let qualified =
             super::commands::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
-        if let Some(p) = interp.procs.get(&qualified) {
+        if let Some(p) = interp.cmd.procs.get(&qualified) {
             return Some((Rc::clone(p), qualified));
         }
     }
     interp
-        .procs
+        .cmd.procs
         .get(name)
         .map(|p| (Rc::clone(p), name.to_string()))
 }
@@ -1328,7 +1329,7 @@ fn statics_writeback(interp: &mut Interp, statics: &mut Rc<HashMap<String, Value
             }
         }
     }
-    if let Some(pdef) = interp.procs.get_mut(proc_name) {
+    if let Some(pdef) = interp.cmd.procs.get_mut(proc_name) {
         Rc::make_mut(pdef).statics = Rc::clone(statics);
         // The map entry was replaced: age every
         // call-site token / resolution-cache entry
@@ -1354,7 +1355,7 @@ fn statics_writeback_epilogue(interp: &mut Interp, statics: &Rc<HashMap<String, 
                 Rc::make_mut(&mut updated).insert(sname, val.clone());
             }
         }
-        if let Some(pdef) = interp.procs.get_mut(proc_name) {
+        if let Some(pdef) = interp.cmd.procs.get_mut(proc_name) {
             Rc::make_mut(pdef).statics = updated;
             // See the tail-call write-back: the entry was
             // replaced, so cached def handles must age out.
@@ -1433,7 +1434,7 @@ impl Interp {
     /// 编译体 → 注册名反查（fast 错误冷路径的 (procedure "name") 帧）。
     // perf-lint:expect(PERF009, reason = "uses Rc::ptr_eq identity against def.compiled")
     pub fn jit_proc_name_of(&self, code: &Rc<rtcl_ir::bytecode::ByteCode>) -> Option<String> {
-        for (k, def) in self.procs.iter() {
+        for (k, def) in self.cmd.procs.iter() {
             if let Some(cc) = &def.compiled {
                 if Rc::ptr_eq(cc, code) {
                     return Some(k.to_string());
@@ -1455,7 +1456,7 @@ impl Interp {
             format!("::{norm}::")
         };
         let mut out = Vec::new();
-        for (k, def) in self.procs.iter() {
+        for (k, def) in self.cmd.procs.iter() {
             if !def.statics.is_empty() {
                 continue;
             }
@@ -1479,12 +1480,12 @@ impl Interp {
     /// 读取 proc 的形参列表（fn/module 打包与 cost 模型自省用）。
     pub fn jit_proc_params(&self, name: &str) -> Option<Vec<String>> {
         let def = self
-            .procs
+            .cmd.procs
             .get(name)
-            .or_else(|| self.procs.get(name.trim_start_matches("::")))
+            .or_else(|| self.cmd.procs.get(name.trim_start_matches("::")))
             .or_else(|| {
                 let fq = format!("::{}", name.trim_start_matches("::"));
-                self.procs.get(fq.as_str())
+                self.cmd.procs.get(fq.as_str())
             })?;
         Some(def.params.iter().map(|(p, _)| p.clone()).collect())
     }
@@ -1506,7 +1507,7 @@ impl Interp {
         // 派清空当前命名空间缓存，定义后未调用先编译的 proc 不能因此不可见）。
         match self.cmd_cache_get(name) {
             Some(super::ResolvedCmd::Proc(key_id)) => {
-                let def = self.procs.get(self.syms.borrow().get(key_id))?;
+                let def = self.cmd.procs.get(self.syms.borrow().get(key_id))?;
                 if !def.statics.is_empty() {
                     return None;
                 }
@@ -1518,7 +1519,7 @@ impl Interp {
             crate::interp::commands::namespace::qualify(self.syms.borrow().get(self.current_namespace), name);
         let global = format!("::{}", name.trim_start_matches("::"));
         for cand in [name.to_string(), qualified, global] {
-            if let Some(def) = self.procs.get(cand.as_str()) {
+            if let Some(def) = self.cmd.procs.get(cand.as_str()) {
                 if !def.statics.is_empty() {
                     return None;
                 }
@@ -1549,7 +1550,7 @@ impl Interp {
         }
         let def = match self.cmd_cache_get(name) {
             Some(super::ResolvedCmd::Proc(key_id)) => {
-                self.procs.get(self.syms.borrow().get(key_id)).cloned()?
+                self.cmd.procs.get(self.syms.borrow().get(key_id)).cloned()?
             }
             _ => return None,
         };
@@ -1811,11 +1812,12 @@ impl Interp {
             if !procs_to_delete.is_empty() {
                 for pname in &procs_to_delete {
                     super::vm_exec::note_tier1_mutation(self, pname);
-                    if let Some(def) = self.procs.remove(pname) {
+                    if let Some(def) = self.cmd.procs.remove(pname) {
                         self.purge_proc_artifacts(&def);
                     }
-                    self.commands.remove(pname);
+                    self.cmd.commands.remove(pname);
                     self.aliases.remove(pname);
+                    self.note_delete_command(pname);
                 }
                 self.note_cmd_mutation();
             }

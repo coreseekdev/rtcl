@@ -109,7 +109,7 @@ pub(crate) fn is_object_command_key(interp: &Interp, key: &str) -> bool {
 }
 
 fn register_object_command(interp: &mut Interp, key: &str, func: crate::command::CommandFunc) {
-    if interp.commands.insert(key.to_string(), func).is_none() {
+    if interp.cmd.commands.insert(key.to_string(), func).is_none() {
         interp.note_new_command(key);
     }
     // 内存批（task/oomem）：per-instance 的 command_categories/
@@ -121,7 +121,7 @@ fn register_object_command(interp: &mut Interp, key: &str, func: crate::command:
 }
 
 fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func: crate::command::CommandFunc) {
-    if interp.commands.insert(key.to_string(), func).is_none() {
+    if interp.cmd.commands.insert(key.to_string(), func).is_none() {
         interp.note_new_command(key);
     }
     interp

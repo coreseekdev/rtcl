@@ -2857,3 +2857,50 @@ master；唯一文本冲突 = ARCH-TODO 第 1 波进度行（两边各清一半�
 - 「step-3 ::rtcl 迁移待用户裁定（未裁定前 A1 不动）」系裁定前旧文；
   裁定 = 必须 import（0490190d + cf192e4e 落地），ARCH-TODO §5 已
   改为沿革注记。
+
+---
+
+## wave-2 2.2 E4：assemble 诚实面（2026-12-06，分支 feat/wave2-e4-assemble，基点 7a7aa4c3）
+
+ARCH-TODO E4 裁定落地 = **诚实最小面**路线（不移植完整汇编器——独立
+项目）：`ASSEMBLE_OPCODES` 逐字抄 oracle 9.1 的 156 名候选清单退役
+（26937fc2），`bad instruction` must-be 只列小栈机实现集 11 拼写
+（`ASSEMBLE_MUST_BE` = push, pop, swap, over, nop, invokeStk, jump,
+jump4, beginCatch, endCatch, or label）；与 oracle 文案的分歧按
+**KNOWN-STUBS K15** 立案（advertise 超出实现 = 恒值桩，E4 裁定不许）。
+accept 语义零改动（无新增指令实现）；`getbytecode`/字节模型面
+（cmp_assemble a_getbc）未动。
+
+- 守卫探针 `judge/probes/assemble_honest_matrix.tcl`（先红后绿：b1-b4
+  对旧逐字清单实现红，26937fc2 转绿）——段 A 共同面字节一致
+  （happy path / undefined/duplicate label / arity / underflow /
+  unbalanced / errorCode `TCL LOOKUP INDEX instruction`）；段 B 经
+  `::tcl::build-info` 识别引擎各自自钉、输出归一为同形 ok 行：b1 诚实
+  清单逐字、b2 反 advertise 哨兵（add/dup/jumpFalse 不得入清单）、
+  b3 `push 1; push 2; add; done` 分叉（oracle 报 done / rtcl 报 add——
+  E4 原记载实例）、b4 add 可执行性分叉（oracle → 3 / rtcl 诚实拒绝）、
+  b5 oracle 156 名逐一过机（rtcl 拒绝集恰 = 156−11，oracle 全收）。
+- 旧钉形归一（诚实化的必然连带，非新增面）：cmp_assemble `a_bad_instr`
+  与 unsupported_assemble u2 改钉报错形状前缀（清单本体归段 B 自钉）；
+  cmp_assemble `a_catch_err` 旧体 `error` 指令不在两侧名册（oracle 156
+  名亦无 error），旧形字节一致纯靠逐字清单——改语料 assemble-52.1 同
+  形（invokeStk 调 error 命令 → 执行期异常落 catch），顺带把旧形从未
+  钉到的执行期异常-落点面钉上。
+- 沿途发现（不顺手修）：裸名 `tcl::unsupported::assemble` 调用时 rtcl
+  的 usage 串硬编码 `::tcl::unsupported::assemble`，oracle 回显调用形
+  （D1 族 usage 面）；已在探针注释记录。
+
+### E4 批终态（每提交门禁自洽）
+
+- judge **97/0**；sweep **0 分歧**；probes **543/2**（DIFF = pkgconfig/
+  var_link，wave-1 合并验收基线内，本批未触；543 = 新增
+  assemble_honest_matrix）；workspace **1566/0**（63 套件）；crash-gate
+  **125/7**（master 既有定谳集：b03_alias_loop ×2 / b09_json_decode ×2 /
+  b10_json_encode ×2 / d14_wait）。
+- 未跑：perf-gate（改动面非热路径——assemble 冷路径错误文案）；
+  perf-lint（既有分层欠账）；crash-wasm/wasm32/node（未触递归/限制、
+  rtcl-wasm/src、.cargo——wasm 门禁触发条件不满足）。
+- 遗留：完整汇编器（tclAssembly.c 156 名 + 全量执行语义）= 独立项目
+  （K15 的解除条件）；acceptance `assemble.test` 281/31 面随完整汇编器
+  项目推进（本批未跑 acceptance）；C2 入档 = 02704a73（ARCH-TODO E4
+  注记 + 第 2 波进度行）。

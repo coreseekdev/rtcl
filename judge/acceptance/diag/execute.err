@@ -1,0 +1,3 @@
+    lappend result [if 1 $script]..."
+    (file "/home/nzinfo/src.note/rtcl/.refer/tcl910/tcl9.1.0/tests/execute.test" line 607)
+rc=1

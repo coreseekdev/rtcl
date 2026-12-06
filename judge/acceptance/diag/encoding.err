@@ -1,0 +1,3 @@
+    package require -exact tcl::test [info patchlevel..."
+    (file "/home/nzinfo/src.note/rtcl/.refer/tcl910/tcl9.1.0/tests/encoding.test" line 17)
+rc=1

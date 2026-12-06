@@ -1,0 +1,3 @@
+"source [file join [file dirname [info script]] clock.test]"
+    (file "/home/nzinfo/src.note/rtcl/.refer/tcl910/tcl9.1.0/tests/clock-ivm.test" line 8)
+rc=1

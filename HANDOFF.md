@@ -2947,3 +2947,107 @@ assemble-52.1 同形）。遗留：完整汇编器（tclAssembly.c 移植）= �
 第 2 波余 **2.1 C1（六张旁表 → 链接 Var 化）**——重结构项，需独立
 窗口按「oracle 语义钉形先行 → 实现 → 五门」领取；OO property 家
 迁移随 C1 批。
+
+---
+
+## ARCH-TODO 2.1 C1（2026-12-06）：变量链接六张旁表退役——链接 Var 化（分支 feat/wave2-c1-varlinks，基点 45657f28）
+
+ARCH-TODO 清单**最后一项重结构项**，三提交（每提交门禁自洽绿）：
+**0f87712b**（阶段 0：var_link_matrix.tcl 扩钉 60 案——oracle 链接语义
+全量钉形：L 链接链与首匹配序 / E 已存在规则 / V 可见性面 / M
+global·upvar·variable × eval·proc 矩阵 / U unset·删除·存活窗口 + 原
+止血三组；rtcl 现状红线 34 案立案 probe-baseline）→ **94dca009**
+（阶段 1：链接 Var 化主体）→ **ec994bf0**（阶段 2：五张旁表字段物理
+删除 + redirect 名目退役，源码 grep 零残留）。判据 = oracle
+tclVar.c 的 Var.linkPtr 模型（Rust 移植——C 内建机器，架构红线内正
+当）。
+
+### 新模型最终形态
+
+- **链接记录**：`vararena::VarTable` 条目的 `Var.link =
+  LinkTarget::Flat(perf_guard::SymId)`（目标平键），表级 `links: u32`
+  计数 = 快径守卫 O(1) 探测（原 ~21 处
+  is_empty/.iter().all()/.iter().any() 守卫退役）。**首匹配序** =
+  oracle 目标查找随链解析至末链 Var（安装时收链——运行时链天然 ≤1
+  跳，32 跳上限为安全网）；二元环由「目标随链 + self 检查」撞出
+  （L8 钉形）；同目标重链 = 静默无操作（L6）。
+- **作用域生命周期**（oracle Var.linkPtr 同构）：eval 级别名 Var =
+  当前 ns 的表条目（绝对名/裸名解析落到它即跟随——oracle 语义 ①，
+  s1/s3 红线根因修复 = set_var/store_var 绝对名臂随链）；proc 级 =
+  帧 upvars（帧级重链替换，语义 ②——M15 钉形，6100403e 的全局别名
+  改写退役）；死链派生（链接落点条目缺席 + 宿主 ns 已删 → 写报
+  deleted namespace（U3）；ns 在席的 unset 面 → 写随链在目标键重建
+  （trv_p11 upvar-scalar-unset-then-write）；元素目标宿主亡 →
+  element in deleted array（var-1.17 面））。已存在规则：有值/数组容
+  器在席拒链（E1/E2）、被追踪拒链、variable 无值 phantom 静默转链
+  （语义 ①内核）、variable 后于 upvar 写穿（E5）。
+- **解析咽喉**：`Interp::follow_flat_key`（原 redirect_flat*/
+  redirect_flat_declared 名目退役）——vars.rs ~25 全局键位点 + 绝对
+  名读写臂 + unset 随链（写穿 + 别名条目消耗 U1；U15/U16 目标未定义
+  仍报 no such variable）。
+- **存活窗口**（泛化）：ns_delete「本树任一 ns-eval 体帧仍开 → 全表
+  keep」——oracle 体帧持 ns 表，不只声明变量（U7/U8/U9/U10 新钉
+  形）；keep 记账 ns_eval_keep（键列表，重建粒度保持）+ 重建体入口
+  移交 ns_eval_keep_rebuild（键 + 值快照 Value 句柄比较），体退出仅
+  清未重写键（ns_zombie_rebuild shape4 absV 面钉形：abs 重建后旧 v
+  死、重建 q/redeclare 存）。keep-alive 判据（帧弹出面）= 声明集
+  NamespaceInfo.variables。
+
+### 六表退役确认
+
+源码 grep `flat_aliases|dead_flat|ns_variable_links|ns_declared_globals|ns_transient|redirect_flat`（crates/ *.rs）= **零命中**
+（ec994bf0 实测）。ns_eval_keep/ns_eval_keep_rebuild 留任——存活窗
+口 GC 记账（oracle 对应机制 = NSPVAR 位 + ns varTable 随声明体释
+放），非链接模拟件；C1 目标原文「六张旁表」中五张为链接模拟表已清，
+此两员为 GC 记账，如实注记。
+
+### 转绿清单（var_link_matrix.tcl 60 案，probe-baseline 条目已移除）
+
+s1/s3（止血立案的语义 1/3 红线）+ L1-L9（链式传递/跨体/跨 ns/装链
+后目标转链/重链替换/同目标无操作/二元环拒绝/绝对名换向）+ E1/E3/E5
+（已存在规则/静默转链/写穿）+ V1-V5（which -variable/info vars 见链
+接 Var 与 phantom）+ M3/M5/M8/M10/M11/M14/M15（proc 级绝对目标、限
+定别名名、缺父 ns 动词分臂 access/define、数组形名拒绝、跨 ns 跟
+随、proc 级重链绝对名不跟随）+ U1/U3/U7-U10/U13/U18/U20（unset 写
+穿、死链写报错、自删体窗口全表视图、外删遇活体、别名 Var 可见、动
+词分臂、元素容器建立）。
+
+### 实测（终态键值行，tip = ec994bf0 + 文档批）
+
+- judge **97/0**；sweep **0 分歧**；probes **基线内 1 名**
+  （pkgconfig——var_link_matrix 60 案已全绿出账）；workspace
+  **1566/0**（63 套件）；crash-gate **125/7**（master 既有定谳集：
+  b03_alias_loop ×2 / b09_json_decode ×2 / b10_json_encode ×2 /
+  d14_wait）；perf-gate **rc=0**（proc-dispatch 30→18µs、dict-ops
+  22→10、loop-parse 16→9、startup 815→923 +13% 带内——快径守卫换
+  表级计数后热径无回归）。
+- **acceptance 守卫面**（test-support 构建，2026-12-06 复跑）：var
+  221/178/21/**22**（基线 221/172/21/28——**+6 passed**，C1 转绿面）；
+  namespace 314/271/3/**40**（基线 270/3/41——**+1 passed**）；
+  upvar ERR（rc=134，panic "array host entry" @upvar-5.7——与基线
+  ERR 同点同因，既有崩溃面引用不修）；autoMkindex 11/3/1/7
+  （= 8c09c18b 时代记录态，未变）。
+- 未跑：crash-wasm/wasm32/node（未触递归/限制、rtcl-wasm/src、
+  .cargo——门禁触发条件不满足）；perf-lint（既有分层欠账，不在门
+  禁）。
+
+### OO property 家迁移结论（A1 遗留，随 C1 批对拍）
+
+oracle 9.1 **不存在** `::oo::define::property`/
+`::oo::objdefine::property`——定义词内调用与直呼均 `invalid command
+name "property"`（双面实测，/tmp 探针 + 判官语料 gen_oo.tcl 钉 rtcl
+形）。即**非 oracle 脚本实现**，「有 tcl 实现的不得 Rust 实现」红线
+不触发，**无 oracle 家可迁移**。rtcl property = rtcl-only 扩展（36
+项裁定内），`oo_hidden_ns_cmds` 隐藏集 = 清单面对齐机制（oo22 k4/
+oo4 p5 钉形：oracle 清单无此名）——**留任**。已知面：直呼错误文案
+（rtcl "may only be called from within the context of an
+::oo::define" vs oracle invalid command name）= A1 时代既有分歧，语
+料已钉 rtcl 形——非 C1 项。
+
+### 余项
+
+**ARCH-TODO 全清单（第 0/1/2 波）至此全清**。已知边界（引用不修）：
+upvar.test 的 upvar-5.7 崩溃（panic "array host entry"，acceptance
+ERR 面，基线先红）；acceptance 全套件 burndown（58.8%→当前，逐文件
+账）随各自专项批次推进；classic_form_round_trip 偶发 flake；
+perf-lint 分层欠账。

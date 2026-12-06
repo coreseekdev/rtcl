@@ -20,8 +20,7 @@ impl Interp {
     // 位语义：有值 = Var.has_value、UNDEFINED = Var.is_undefined（与
     // 有值独立——链接目标先 phantom 后 set 的重叠态两位同置）、
     // ARRAY = Var.is_array（快索引同步维护）。arena 键 = 平键字符串
-    // （链接/死链面——flat_aliases/dead_flat/ns_transient/
-    // drop_frame_global_links——键域天然兼容，见各面记账）。
+    // （链接/死链面——本域键域与链接记录天然兼容，见各面记账）。
 
     // ── 读（arena 权威）───────────────────────────────────────────
 
@@ -1535,14 +1534,11 @@ impl Interp {
     /// Resolve the owning scope of a variable name (upvar links followed).
     fn resolve_loc(&self, name: &str) -> VarLoc {
         if let Some(gname) = Self::split_global(name) {
-            // Leading `::` is absolute: eval-level bare-name aliases
-            // (`variable`/`upvar` at namespace-eval level) never rename a
-            // root-qualified target (`set ::x` must see the global x even
-            // when a namespace body linked its bare `x`).  `variable`
-            // 声明产生的 ns 别名例外（ns_declared_globals 判据——oracle
-            // 9.1 tcltest Option 机制钉形：$::tt::temporaryDirectory 读
-            // 经链接落 Opt(-tmpdir)）。
-            return VarLoc::Global(self.redirect_flat_declared(gname));
+            // Leading `::` is absolute: the canonical key addresses the
+            // arena entry directly——链接随链解析（oracle 语义 ①：绝对
+            // 名落到链接 Var 即跟随——9.1 tcltest Option 机制钉形：
+            // $::tt::temporaryDirectory 读经链接落 Opt(-tmpdir)）。
+            return VarLoc::Global(self.follow_flat_key(gname));
         }
         if let Some(idx) = self.var_frame_idx() {
             let frame = &self.frames[idx];
@@ -1550,7 +1546,7 @@ impl Interp {
                 return match link {
                     UpvarLink::Global(gname) => {
                         VarLoc::Global(
-                            self.redirect_flat(self.syms.borrow().get(*gname).to_string()),
+                            self.follow_flat_key(self.syms.borrow().get(*gname).to_string()),
                         )
                     }
                     UpvarLink::Frame { frame_index, var_name } => {
@@ -1570,21 +1566,16 @@ impl Interp {
         // Everything that asks where a variable lives goes through
         // here, so the array commands and the trace tables follow the
         // same single rule.
-        VarLoc::Global(self.redirect_flat(self.canonical_global(name)))
+        VarLoc::Global(self.follow_flat_key(self.canonical_global(name)))
     }
 
-    /// Follow an eval-level `upvar` alias (global level): the alias's flat
-    /// key maps to the target's flat key.  C1 链接 Var 化（2026-12-06）：
-    /// 别名 = 根表条目上的链接记录（[`vararena::Var::link`]——oracle
-    /// `Var.linkPtr`），重定向 = 跟随链接链；原 flat_aliases/ns_transient
-    /// 线性扫描与 ns_declared_globals 来源标记退役（链接只在别名条目上
-    /// 存在——绝对名/裸名解析落到链接 Var 即跟随 = oracle 语义 ①，旁表
-    /// 改写时代的「陈旧别名跨案泄漏」面不再可能）。
-    fn redirect_flat_declared(&self, key: String) -> String {
-        self.redirect_flat(key)
-    }
-
-    pub(crate) fn redirect_flat(&self, key: String) -> String {
+    /// 解析平键的链接落点（C1 链接 Var 化，2026-12-06）：别名 = 根表
+    /// 条目上的链接记录（[`vararena::Var::link`]——oracle
+    /// `Var.linkPtr`），本函数 = 链接链跟随的咽喉（六张链接旁表与旧
+    /// redirect 改写名目已退役——旁表改写时代的
+    /// 「来源标记判据」「陈旧别名跨案泄漏」面构造性不可能：链接只在
+    /// 别名条目上存在，解析落到链接 Var 即跟随 = oracle 语义 ①）。
+    pub(crate) fn follow_flat_key(&self, key: String) -> String {
         self.link_follow(&key).unwrap_or(key)
     }
 
@@ -1643,27 +1634,6 @@ impl Interp {
     /// 指针而非引用计数；UNDEFINED 位 + upvars 扫描已零平行存储地实现
     /// 同语义（步骤 4 的 trace 感知臂保留）。
     pub(crate) fn drop_frame_global_links(&mut self, frame_idx: usize) {
-        // ns_declared_globals 引用回收（C1 止血）：帧上每条 `variable`
-        // proc 臂链接都在 ns_declared_globals 持计数——回落归零即移除
-        //（对象 churn 面原每对象一个永驻 String）。
-        if let Some(f) = self.frames.get(frame_idx) {
-            let dead: Vec<String> = f
-                .upvars
-                .values()
-                .filter_map(|l| match l {
-                    UpvarLink::Global(g) => Some(self.syms.borrow().get(*g).to_string()),
-                    _ => None,
-                })
-                .collect();
-            for k in dead {
-                if let Some(c) = self.ns_declared_globals.get_mut(&k) {
-                    *c = c.saturating_sub(1);
-                    if *c == 0 {
-                        self.ns_declared_globals.remove(&k);
-                    }
-                }
-            }
-        }
         let mut keys: Vec<String> = Vec::new();
         if let Some(f) = self.frames.get(frame_idx) {
             for link in f.upvars.values() {
@@ -1708,8 +1678,8 @@ impl Interp {
                 self.trace_host_relax(&k);
             } else if self.key_is_ns_declared(&k) {
                 // `variable` 声明的 keep-alive（C1：判据 = 声明集
-                // `NamespaceInfo.variables`——旁表 ns_variable_links/
-                // ns_declared_globals 退役）：ns 变量随帧退出存续（oracle
+                // `NamespaceInfo.variables` 声明集——旁表已退役）：ns
+                // 变量随帧退出存续（oracle
                 // 9.1 tcltest Option 机制钉形——Option proc 的 upvar 链
                 // 接临时指向 temporaryDirectory，proc 返回后
                 // ::tcltest::temporaryDirectory 本体留存）。
@@ -1739,7 +1709,7 @@ impl Interp {
     /// pre-deletion behavior against the seeded local copy.  Returns
     /// `Some(is_element_error)` when the write must fail.
     /// C1 链接 Var 化：eval 级死链由解析面派生——链接链落点的目标条目
-    /// 缺席且目标宿主 ns 已删（旁表 dead_flat 退役）。目标仅 unset（ns
+    /// 缺席且目标宿主 ns 已删（死链旁表退役，由本判定派生）。目标仅 unset（ns
     /// 仍在）→ 非「死链」——写随链接在目标键上重建（trv_p11
     /// upvar-scalar-unset-then-write 钉形）；元素目标宿主亡 → 元素死链
     /// （var-1.17 面不重建）。
@@ -2072,7 +2042,7 @@ impl Interp {
             // :: 限定的全局读同样过 flat alias——仅 variable 声明的
             // ns 别名（判据同上；oracle 9.1 tcltest Option 机制钉形：
             // `$::tt::temporaryDirectory` 读经链接落 Opt(-tmpdir)）。
-            return self.global_get(self.redirect_flat_declared(gname).as_str());
+            return self.global_get(self.follow_flat_key(gname).as_str());
         }
         if let Some(frame) = self.var_frame() {
             if let Some(link) = frame.upvar_get(&self.syms, name) {
@@ -2084,7 +2054,7 @@ impl Interp {
                     // `namespace delete [namespace current]`).
                     UpvarLink::Global(gname) => self
                         .global_get(
-                            self.redirect_flat(self.syms.borrow().get(*gname).to_string()).as_str(),
+                            self.follow_flat_key(self.syms.borrow().get(*gname).to_string()).as_str(),
                         )
                         .or_else(|| frame_local_get(frame, name)),
                     UpvarLink::Frame { frame_index, var_name } => {
@@ -2121,7 +2091,7 @@ impl Interp {
             // tclsh 按全局解析(deep::r2 内 $n::v 读 ::n::v 钉形);
             // 字面 frame 查找不适用,variable 链接已由 upvars 臂处理。
             if name.contains("::") {
-                let key = self.redirect_flat(name.to_string());
+                let key = self.follow_flat_key(name.to_string());
                 return self.global_get(key.as_str());
             }
             frame
@@ -2135,7 +2105,7 @@ impl Interp {
             // valueless `variable` declaration reads as absent, and a
             // same-named global is invisible from here (S7: reading a
             // global-only name inside a namespace body errors).
-            let key = self.redirect_flat(self.canonical_global(name));
+            let key = self.follow_flat_key(self.canonical_global(name));
             self.global_get(key.as_str())
         }
     }
@@ -2156,7 +2126,7 @@ impl Interp {
             // C1：绝对名写随链（oracle 语义 ①——::ns::v 落链接 Var 即
             // 写穿目标；旁表时代绝对名写不重定向——gen_upvar-7.1 的
             // 陈旧别名面由「链接只在别名条目」构造消除）。
-            let key = self.redirect_flat(gname);
+            let key = self.follow_flat_key(gname);
             self.global_insert(key, value);
             return;
         }
@@ -2166,7 +2136,7 @@ impl Interp {
             // existing global of the same name is not written; S1
             // `set g 2` in a body creates ::n::g).  A new name is
             // created there too (`variable y` + `set y 9` → ::n::y).
-            let key = self.redirect_flat(self.canonical_global(name));
+            let key = self.follow_flat_key(self.canonical_global(name));
             self.global_insert(key, value);
             return;
         }
@@ -2178,7 +2148,7 @@ impl Interp {
                     // probe in place first (one hash, no key churn) — the
                     // unconditional insert dropped and re-stored the key
                     // String per write.
-                    let key = self.redirect_flat(self.syms.borrow().get(gname).to_string());
+                    let key = self.follow_flat_key(self.syms.borrow().get(gname).to_string());
                     if !self.global_overwrite(&key, &value) {
                         self.global_insert(key, value);
                     }
@@ -2201,7 +2171,7 @@ impl Interp {
         } else if name.contains("::") {
             // 相对 ns 限定名写全局(tclsh:proc 内 `set n::v 9` 写 ::n::v,
             // 顶层 $n::v 可见钉形);局部名不含 `::`,字面 frame 写不适用。
-            let key = self.redirect_flat(name.to_string());
+            let key = self.follow_flat_key(name.to_string());
             self.global_insert(key, value);
         } else {
             let f = &mut self.frames[frame_idx];
@@ -2279,12 +2249,12 @@ impl Interp {
         if let Some(gname) = Self::split_global(name) {
             // C1：unset 写穿链接（remove_var 与 store_var 同一随链律——
             // 调用方已按解析落点做 trace/seed 面，这里落目标键）。
-            let key = self.redirect_flat(gname);
+            let key = self.follow_flat_key(gname);
             self.global_remove(key.as_str());
             return;
         }
         if self.var_frame_idx().is_none() {
-            let key = self.redirect_flat(self.canonical_global(name));
+            let key = self.follow_flat_key(self.canonical_global(name));
             self.global_remove(key.as_str());
             // Unsetting also forgets the `variable` declaration (tclsh:
             // `namespace which -variable` afterwards is empty).  Tcl 9:
@@ -2299,7 +2269,7 @@ impl Interp {
         if let Some(link) = self.frames[frame_idx].upvar_get(&self.syms, name).cloned() {
             match link {
                 UpvarLink::Global(gname) => {
-                    let gname = self.redirect_flat(self.syms.borrow().get(gname).to_string());
+                    let gname = self.follow_flat_key(self.syms.borrow().get(gname).to_string());
                     self.global_remove(gname.as_str());
                 }
                 UpvarLink::Frame { frame_index, var_name } => {
@@ -3424,7 +3394,7 @@ impl Interp {
     /// [`Self::with_var_slot`]).
     ///
     /// The store keys here mirror `store_var`/`resolve_loc` exactly
-    /// (`redirect_flat` over the split/canonical forms).  全局臂同
+    /// (`follow_flat_key` over the split/canonical forms).  全局臂同
     /// [`Self::with_var_slot_res`]（arena 权威格）。返回形分层同上。
     pub(crate) fn with_var_slot_link_res<R>(
         &mut self,
@@ -3459,7 +3429,7 @@ impl Interp {
             // The link target is the owning namespace's qualified name;
             // keep the eval-level flat-alias redirect in step with
             // resolve_var's read path.
-            let key = self.redirect_flat(target);
+            let key = self.follow_flat_key(target);
             if !self.arrays_env_only && self.global_is_array(&key) {
                 return None; // element/array target: scalar writes take the generic path
             }
@@ -3481,7 +3451,7 @@ impl Interp {
         //     and bare names all canonicalize to the namespace's
         //     canonical WRITE key (store_var's eval arm), through the
         //     flat-alias redirect exactly as resolve_loc computes it.
-        let key = self.redirect_flat(self.canonical_global(name));
+        let key = self.follow_flat_key(self.canonical_global(name));
         if !self.arrays_env_only && self.global_is_array(&key) {
             return None;
         }
@@ -4155,7 +4125,7 @@ impl Interp {
                 // Tcl 9: a bare array name is the current namespace's.
                 None => (
                     None,
-                    self.redirect_flat(self.canonical_global(name)),
+                    self.follow_flat_key(self.canonical_global(name)),
                 ),
             },
         };
@@ -4904,7 +4874,7 @@ impl Interp {
         for (fi, name, target) in to_seed {
             // The same lookup a read through the link performs — the
             // seeded copy is exactly what the later fallback returns.
-            let key = self.redirect_flat(target.clone());
+            let key = self.follow_flat_key(target.clone());
             // D1 步骤 1：读经 arena（global_get 是全 self 借用——值先
             // 拷出再进帧插入，借用收口）。
             let v = self
@@ -4920,7 +4890,7 @@ impl Interp {
     pub(crate) fn deaden_links_under(&mut self, var_prefix: &str, inside_tree: bool) {
         // C1 链接 Var 化：eval 级别名 = 根表条目上的链接记录，死链由解
         // 析面派生（链接链落点条目缺席 + 宿主 ns 已删 → 读 miss、写报
-        // deleted namespace——dead_flat/flat_aliases 旁表退役，别名条目
+        // deleted namespace——死链/别名旁表退役，别名条目
         // 的存亡归命名空间删除的键清扫）。这里只剩**帧域**链接的死化。
         // Frame links under the dying tree keep their value as a seeded
         // local copy — **only for a delete initiated from inside the
@@ -5026,7 +4996,7 @@ impl Interp {
     /// T4：三条臂——(1) `::` 顶层裸名（原样）；(2) 命名空间体裸名
     /// （无 proc 帧：键 = `<ns>::<名字>` 在栈上拼装、单次探测，命中即
     /// 全部答案，miss/数组语义回落全链——T1 的 9.1 规则：体里裸名只
-    /// 查当前 ns 自己的表，`canonical_global`+`redirect_flat` 的落点
+    /// 查当前 ns 自己的表，`canonical_global`+`follow_flat_key` 的落点
     /// 由守卫等价替代）；(3) 根限定单叶 `::leaf`（split_global 的落
     /// 点，ts 单元缺席时直读 :: 表）。
     pub(crate) fn read_var_scalar_top(&self, name: &str) -> Option<&Value> {
@@ -5069,7 +5039,7 @@ impl Interp {
             return self.global_get(name);
         }
         // T4 命名空间体裸名臂：键栈上拼（超长回落），平键重定向缺席
-        // 时 `<ns>::<名字>` 与 canonical_global+redirect_flat 的产出逐
+        // 时 `<ns>::<名字>` 与 canonical_global+follow_flat_key 的产出逐
         // 字同（平名分支无 `::`/`(`，键构造不歧义）。命中即读；miss
         // 与数组语义回落全链（valueless 条目 errorCode、is-array 文本
         // 归它）。

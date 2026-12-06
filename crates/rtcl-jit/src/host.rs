@@ -65,7 +65,7 @@ pub(crate) struct Host {
     /// ④ 中途 bump 的边界 site（bump 命令自身——重分派从其下一条
     /// 顶层命令起）。
     pub(crate) stale_site: Option<u32>,
-    /// 自首次任意宿主命令求值后置位——此后 var_traces/dead_flat 可能
+    /// 自首次任意宿主命令求值后置位——此后 var_traces/链接记录可能
     /// 非空（take_var_fast 的守卫集），LappendVar 等保守路径据此分支。
     pub(crate) commands_ran: bool,
     /// 池复用时的 global 重置句柄（register 时存入）。

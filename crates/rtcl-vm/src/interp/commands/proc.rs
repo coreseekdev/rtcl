@@ -1151,8 +1151,8 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // C1 链接 Var 化（2026-12-06）：`variable` 声明名的 upvar 重链
         // = **帧级**替换（oracle 语义 ②——proc 级链接不触碰 ns 变量本
         // 体：`variable w; upvar 0 g w` 后绝对名 ::ns::w 不跟随（M15
-        // 钉形）。原 6100403e 的全局别名改写（ns_declared_globals 来源
-        // 标记 + flat_aliases）随旁表退役——ns 变量在 arena 是独立条
+        // 钉形）。6100403e 的全局别名改写面随六张旁表退役——ns 变量
+        // 在 arena 是独立条
         // 目，帧链接覆写不使其「悬空」。tcltest Option 机制的写穿面在
         // **eval 级**（ns 变量本体转链，语义 ①——var_link_matrix s3）。
 

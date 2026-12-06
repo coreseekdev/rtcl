@@ -293,7 +293,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let q_owned = interp.syms.borrow().get(qualified).to_string();
             // C1：同名已是链接 Var（先 upvar 后 variable——E5 钉形）→
             // 值写穿链接（oracle：variable 对链接 Var 赋值落目标）。
-            let q_key = interp.redirect_flat(q_owned);
+            let q_key = interp.follow_flat_key(q_owned);
             interp.global_insert(q_key, val);
             i += 2;
             Some(args[i - 1].clone())
@@ -320,7 +320,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // ns 变量本体**（oracle Tcl_VariableObjCmd 的
             // TCL_NAMESPACE_ONLY 查找——体帧无 local 表，裸名解析本就落
             // 当前 ns 表；无值的声明落 phantom，链接无关）。原
-            // ns_transient 瞬态重定向随旁表退役——`variable v; set v`
+            // 原瞬态重定向旁表随 C1 退役——`variable v; set v`
             // 经 canonical_global 直达 ns 变量条目；`variable v` 后
             // `upvar X v` 由 upvar 安装点把**ns 变量条目转链**（oracle
             // 语义 ①：绝对名跟随——var_link_matrix s1/s3）。
@@ -332,7 +332,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 接 Var 的名（E5 形）note 随链落目标条目。
             {
                 let q_str = interp.syms.borrow().get(qualified).to_string();
-                let q_key = interp.redirect_flat(q_str);
+                let q_key = interp.follow_flat_key(q_str);
                 interp.global_note_phantom(&q_key);
             }
         } else {
@@ -351,13 +351,13 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // C1：proc 级声明 = **创建 ns 变量本体**（oracle：NSPVAR 位
             // 的 Var 在 ns 表——V5 钉形：proc 退出后 which -variable 仍
             // 见、info exists 0；keep-alive 判据 = 声明集
-            // NamespaceInfo.variables，旁表 ns_declared_globals/
-            // ns_variable_links 退役）。限定外链（trv_p11-⑤ 钉形：proc
+            // NamespaceInfo.variables 声明集——旁表退役）。限定外链
+            // （trv_p11-⑤ 钉形：proc
             // 内 `variable ::dn::fv` 后外删 ::dn——变量随 delete 亡）在
             // delete 面按「声明集 + 活体」判定，不在此特判。
             {
                 let q_str = interp.syms.borrow().get(qualified).to_string();
-                let q_key = interp.redirect_flat(q_str);
+                let q_key = interp.follow_flat_key(q_str);
                 interp.global_note_phantom(&q_key);
             }
             // The alias name is in the proc's variable table (tclsh's
@@ -505,7 +505,7 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.top_flush();
     }
     let saved_ts = interp.top_slots.take();
-    // C1 链接 Var 化：原 ns_transient 的体帧瞬态作用域（DIFF-8 take/
+    // C1 链接 Var 化：原体帧瞬态重定旁表（DIFF-8 take/
     // 恢复）随旁表退役——`variable` 的 eval 级声明 = ns 变量本体（arena
     // 条目），作用域语义由 ns 语义承载（嵌套体共享同一 ns 变量——q8
     // oracle 钉形），无帧级链接状态需要 take/恢复。
@@ -703,7 +703,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp
             .ns_command_path
             .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
-        // C1：ns_declared_globals 前缀清除随旁表退役（keep-alive 判据 =
+        // C1：原前缀清除旁表退役（keep-alive 判据 =
         // 声明集 NamespaceInfo.variables + 活体检查，见下）。
         // ...and any names its ancestors declared pointing into it
         if let Some(parent) = interp.namespaces.get_mut("::") {

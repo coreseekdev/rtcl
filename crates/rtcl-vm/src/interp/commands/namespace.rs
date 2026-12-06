@@ -1182,11 +1182,15 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
 
     match kind {
         "command" => {
-            if interp.cmd.procs.contains_key(&qualified)
-                || interp.cmd.import_aliases.contains_key(&qualified)
-                || interp.cmd.commands.contains_key(&qualified)
-            {
-                Ok(Value::from_str(&qualified))
+            // 公共核单源（ARCH-TODO §5 step-2，2026-12-06）：which 委托
+            // [`lookup_command_key`]（= [`resolve_command_common`] 的
+            // ::-限定显示契约）——臂序 当前 ns → path → 全局双形 → 相
+            // 对限定 → abs-single。oracle 钉形（本批补口，矩阵探针第
+            // 10/11 段）：which 尊重 namespace path（`::wz::p`）、::
+            // 字面键裸名（`::ghist`）双返 ::形——旧手拼臂序缺 path 臂
+            // 与 :: 形臂。
+            if let Some(key) = lookup_command_key(interp, name) {
+                Ok(Value::from_str(&key))
             } else if interp.oo.resolve_virtual_my_owner(&qualified).is_some()
                 || interp.oo.resolve_virtual_myclass_owner(&qualified).is_some()
             {
@@ -1206,26 +1210,8 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     Ok(Value::empty())
                 }
-            } else if interp.cmd.procs.contains_key(name)
-                || interp.cmd.import_aliases.contains_key(name)
-                || interp.cmd.commands.contains_key(name)
-            {
-                Ok(Value::from_str(&qualify("::", name)))
             } else {
-                // Builtins are keyed unqualified: `::set` → `::set`
-                //（§5/A2 族补口：abs-simple 探四表——`namespace which
-                // ::pp` 对全局 proc 曾漏，oracle 返回 ::pp）。
-                let stripped = qualified.strip_prefix("::").unwrap_or(&qualified);
-                if !stripped.contains("::")
-                    && (interp.cmd.commands.contains_key(stripped)
-                        || interp.cmd.procs.contains_key(stripped)
-                        || interp.cmd.import_aliases.contains_key(stripped)
-                        || interp.cmd.ensembles.contains_key(stripped))
-                {
-                    Ok(Value::from_str(&qualified))
-                } else {
-                    Ok(Value::empty())
-                }
+                Ok(Value::empty())
             }
         }
         "variable" => {
@@ -1455,31 +1441,36 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // export *`) is imported as a NEW alias on the ultimate origin
         // (tclsh 8.6.17 namespace-22.1 chain).  Ensemble commands import
         // too (48.1: `namespace import foo::bar` where bar is an ensemble).
-        let proc_keys: Vec<String> = interp.cmd.procs.keys().cloned().collect();
-        let alias_keys: Vec<String> = interp.cmd.import_aliases.keys().cloned().collect();
-        let ens_keys: Vec<String> = interp.cmd.ensembles.keys().cloned().collect();
-        // C 内建（commands 表）也可导入——oracle：namespace import
-        // tcl::unsupported::assemble 落 ::tcl::unsupported::assemble
-        // （commands 表内建，assemble.test 钉形）。
-        let cmd_keys: Vec<String> = interp.cmd.commands.keys().cloned().collect();
-        let matching: Vec<(String, String)> = proc_keys
-            .iter()
-            .chain(alias_keys.iter())
-            .chain(ens_keys.iter())
-            .chain(cmd_keys.iter())
-            .filter(|k| {
-                k.strip_prefix(&prefix)
-                    .filter(|rest| {
-                        !rest.contains("::") && crate::interp::glob_match(&tail, rest)
-                    })
-                    .filter(|rest| {
-                        exports
-                            .iter()
-                            .any(|e| crate::interp::glob_match(e, rest))
-                    })
-                    .is_some()
+        // A4 收敛（ARCH-TODO §5 step-2，2026-12-06）：候选集 = 统一命令
+        // 表的源 ns 序表（每 ns 一张——尾名即该 ns 全部在册命令），旧
+        // 四表 keys().cloned() 拼集退役。键形律：序表存尾名，全键按
+        // 限定形重构后在四表确认在席（裸形残键——coro resume 的
+        // trim 键——取其实际存储形为导入原点）；不通则非候选（与旧
+        // strip_prefix 过滤同律——裸带 :: 键非任何 ns 候选）。
+        let matching: Vec<(String, String)> = interp
+            .cmd
+            .order_tails(&src)
+            .into_iter()
+            .filter(|rest| {
+                !rest.contains("::")
+                    && crate::interp::glob_match(&tail, rest)
+                    && exports.iter().any(|e| crate::interp::glob_match(e, rest))
             })
-            .map(|k| (ns_tail_str(k).to_string(), k.clone()))
+            .filter_map(|rest| {
+                let fq = format!("{}::{}", src, rest);
+                let stored = |k: &str| {
+                    interp.cmd.procs.contains_key(k)
+                        || interp.cmd.import_aliases.contains_key(k)
+                        || interp.cmd.ensembles.contains_key(k)
+                        || interp.cmd.commands.contains_key(k)
+                };
+                if stored(&fq) {
+                    Some((rest.to_string(), fq))
+                } else {
+                    let bare = fq.strip_prefix("::").unwrap_or(&fq).to_string();
+                    stored(&bare).then(|| (rest.to_string(), bare))
+                }
+            })
             .collect();
 
         // First pass: classify each candidate without mutating — tclsh
@@ -2002,6 +1993,24 @@ fn ens_matched_name(def: &crate::interp::EnsembleDef, sub: &str) -> String {
     sub.to_string()
 }
 
+/// Resolve an ensemble command name — 公共核单源（ARCH-TODO §5 step-2，
+/// 2026-12-06）：委托 [`resolve_command_common`]（当前 ns → path → 全局
+/// 双形 → 相对限定 → abs-simple 的 Ensemble/Alias facet）+ alias 链跟
+/// 进。旧手拼八臂（as-typed 先于 qualified 的次序倒置随之归一——oracle
+/// 解析律 = 当前 ns 限定先行）。
+pub(crate) fn find_ensemble_key(interp: &Interp, name: &str) -> Option<String> {
+    match resolve_command_common(interp, name) {
+        Some((key, CmdFacet::Ensemble)) => Some(key),
+        Some((key, CmdFacet::Alias)) => {
+            // Import alias pointing at an ensemble: the origin chain lands
+            // on the backing command.
+            let origin = origin_of(interp, &key)?;
+            interp.cmd.ensembles.contains_key(&origin).then_some(origin)
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn find_ensemble(
     interp: &Interp,
     name: &str,
@@ -2009,75 +2018,6 @@ pub(crate) fn find_ensemble(
     let key = find_ensemble_key(interp, name)?;
     let def = interp.cmd.ensembles.get(&key).cloned()?;
     Some((key, def))
-}
-
-/// Resolve an ensemble command name the way dispatch does (exact,
-/// namespace-qualified, `::`-prefixed, colon-run normalise, then through
-/// import-alias origin chains).
-///
-/// Keys are probed one at a time (not collected into a Vec first): this
-/// runs on EVERY dispatch that misses the proc table, so the common case
-/// (a builtin — no ensemble anywhere) must not allocate five candidate
-/// `String`s per command.
-pub(crate) fn find_ensemble_key(interp: &Interp, name: &str) -> Option<String> {
-    let cur = &interp.current_namespace;
-    if interp.cmd.ensembles.contains_key(name) {
-        return Some(name.to_string());
-    }
-    if interp.syms.borrow().get(*cur) != "::" && !name.starts_with("::") {
-        let qualified = qualify(interp.syms.borrow().get(*cur), name);
-        if interp.cmd.ensembles.contains_key(&qualified) {
-            return Some(qualified);
-        }
-    }
-    // namespace path 走查（ensemble 同源，tcl 命令解析序 当前 ns →
-    // path → 全局）——icu.test 钉形：`namespace path ::tcl::unsupported`
-    // 后 `icu` 由 ::tcl::unsupported::icu（ensemble）解析。空表一次布
-    // 尔判定即出（未用 path 的脚本零额外成本）。
-    if !interp.ns_command_path.is_empty() {
-        let cur_ns = interp.syms.borrow().get(*cur).to_string();
-        if let Some(path) = interp.ns_command_path.get(&cur_ns) {
-            for ns in path {
-                let q = format!("{}::{}", ns, name);
-                if interp.cmd.ensembles.contains_key(&q) {
-                    return Some(q);
-                }
-            }
-        }
-    }
-    if !name.starts_with("::") {
-        // A relative name from the global level names `::name`.
-        let global = format!("::{}", name);
-        if interp.cmd.ensembles.contains_key(&global) {
-            return Some(global);
-        }
-    }
-    if name.contains("::") {
-        let norm = normalise(name);
-        if norm != name && interp.cmd.ensembles.contains_key(&norm) {
-            return Some(norm);
-        }
-        // An absolute simple name (`::ns`, or a colon run like `::::n1`
-        // that normalises to one) reaches an ensemble registered under the
-        // bare tail in the parent namespace (ensemble create's default).
-        // Probed even when normalise is the identity (`::ens` → `ens`).
-        if let Some(bare) = norm.strip_prefix("::") {
-            if !bare.contains("::") && interp.cmd.ensembles.contains_key(bare) {
-                return Some(bare.to_string());
-            }
-        }
-    }
-    // Import alias pointing at an ensemble (nothing to chase without aliases)
-    if !interp.cmd.import_aliases.is_empty() {
-        if let Some(found) = lookup_command_key(interp, name) {
-            if let Some(origin) = origin_of(interp, &found) {
-                if interp.cmd.ensembles.contains_key(&origin) {
-                    return Some(origin);
-                }
-            }
-        }
-    }
-    None
 }
 
 /// The ensemble's candidate subcommands: `-subcommands` when configured,
@@ -3239,11 +3179,16 @@ pub(crate) fn resolve_command_common(
     name: &str,
 ) -> Option<(String, CmdFacet)> {
     let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+    let cur_is_global = cur == "::";
+    let simple = !name.contains("::");
     // ① 当前 ns 限定名（::-prefixed 名经 qualify 归一后同探——
-    //    colon-runs（`p1:::g` → `::p1::g`）由此覆盖）。
-    let qualified = qualify(&cur, name);
-    if let Some(f) = command_facet_of(interp, &qualified) {
-        return Some((qualified, f));
+    //    colon-runs（`p1:::g` → `::p1::g`）由此覆盖）。全局裸名跳过
+    //    （限定形探测在 ③ 双形臂——热路径（全局内建直调）零分配）。
+    if !cur_is_global || !simple {
+        let qualified = qualify(&cur, name);
+        if let Some(f) = command_facet_of(interp, &qualified) {
+            return Some((qualified, f));
+        }
     }
     // ② namespace path 走查。次序纪律（ARCH-TODO A2/§5）：**path 先
     //    于全局裸键**——oracle 钉形（双存在案）：全局 p + ::z::p +
@@ -3259,10 +3204,41 @@ pub(crate) fn resolve_command_common(
             }
         }
     }
-    // ③ 全局裸键（内建/全局 proc 键未限定）——全局回退位（path 之
-    //    后；空 path 时一次四表判定即出）。
-    if let Some(f) = command_facet_of(interp, name) {
-        return Some((name.to_string(), f));
+    // ③ 全局回退**双形 facet 分组**（§5 step-2 同源化，2026-12-06）：
+    //    facet 先于键形（procs[裸,::形] → aliases → ensembles →
+    //    commands）——
+    //    · `::set` 影子案（oracle：`proc ::set` 即替换内建——分发面
+    //      旧 ⑧ 臂 = procs["::set"] 压 commands["set"]）要求 facet
+    //      分组（键形先分组会让内建抢先）；
+    //    · `::` 字面形键（`proc ::ghist`）的**裸调用**从非全局 ns
+    //      解析（oracle 钉形：origin/which/rename 双返 ::ghist——
+    //      step-1 冷核曾漏，分发面旧 ⑧ 臂独有——矩阵探针第 10 段）。
+    if interp.cmd.procs.contains_key(name) {
+        return Some((name.to_string(), CmdFacet::Proc));
+    }
+    if interp.cmd.import_aliases.contains_key(name) {
+        return Some((name.to_string(), CmdFacet::Alias));
+    }
+    if interp.cmd.ensembles.contains_key(name) {
+        return Some((name.to_string(), CmdFacet::Ensemble));
+    }
+    if interp.cmd.commands.contains_key(name) {
+        return Some((name.to_string(), CmdFacet::Builtin));
+    }
+    if !name.starts_with("::") {
+        let alt = format!("::{}", name);
+        if interp.cmd.procs.contains_key(&alt) {
+            return Some((alt, CmdFacet::Proc));
+        }
+        if interp.cmd.import_aliases.contains_key(&alt) {
+            return Some((alt, CmdFacet::Alias));
+        }
+        if interp.cmd.ensembles.contains_key(&alt) {
+            return Some((alt, CmdFacet::Ensemble));
+        }
+        if interp.cmd.commands.contains_key(&alt) {
+            return Some((alt, CmdFacet::Builtin));
+        }
     }
     // ④ 相对限定 `foo::p` → `::foo::p`（ensemble `-command ::foo`
     //    改名 `foo` 形）。
@@ -3273,11 +3249,15 @@ pub(crate) fn resolve_command_common(
         }
     }
     // ⑤ abs-simple 裸键（`::pp` / `::set` → 全局裸键；oracle 钉形：
-    //    origin/which 双返 ::形，rename 迁裸键）。
-    if name.starts_with("::") && !name[2..].contains("::") {
-        let bare = &name[2..];
-        if let Some(f) = command_facet_of(interp, bare) {
-            return Some((bare.to_string(), f));
+    //    origin/which 双返 ::形，rename 迁裸键）。前导冒号串全剥
+    //    （`:::set` → `set`——分发面旧 abs-simple 臂同律，colon-runs
+    //    归一）。
+    if name.starts_with("::") {
+        let bare = name.trim_start_matches(':');
+        if !bare.is_empty() && !bare.contains("::") {
+            if let Some(f) = command_facet_of(interp, bare) {
+                return Some((bare.to_string(), f));
+            }
         }
     }
     None

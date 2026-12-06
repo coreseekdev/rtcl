@@ -1305,412 +1305,265 @@ impl Interp {
             }
         }
 
-        // User-defined procs (including `namespace import` aliases, which
-        // dispatch to the origin's *current* body and namespace).  The
-        // carried name is a Cow: the hot plain-name hit borrows the
-        // invocation word instead of allocating a String per call.
-        let cur_ns_simple = self.syms.borrow().get(self.current_namespace) != "::"
-            && !cmd_name.starts_with("::")
-            && !cmd_name.contains("::");
-        let proc_lookup = if cur_ns_simple {
-            // A simple name inside a namespace resolves THERE first:
-            // global procs registered under bare keys must not preempt
-            // the namespace-local one (tclsh: `p` inside ::tns calls
-            // ::tns::p, with a global ::p only the fallback).
-            let qualified = crate::interp::commands::namespace::qualify(
-                self.syms.borrow().get(self.current_namespace), cmd_name,
-            );
-            self.cmd.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
-        } else {
-            self.cmd.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name)))
+        // 公共核单源（ARCH-TODO §5 step-2，2026-12-06）：proc/alias/
+        // ensemble/builtin 四 facet 的解析 = resolve_command_common
+        // （当前 ns 限定 → path → 全局双形 facet 分组 → 相对限定 →
+        // abs-simple）——旧 procs 十臂 or_else 链、find_ensemble 八臂、
+        // builtins 九臂 or_else 链退役（臂序同源 = oracle 解析律）。
+        // facet 后处理在此：cmd_cache 记账（键 = 解析键）、proc 体分
+        // 派（携带名 = 调用形——abs-simple 帧名 `(procedure "::pp")`
+        // 契约）、alias 跟链（origin 当前体——tclsh：源重定义经别名
+        // 可见）、ensemble 表分派、内建直调。
+        enum Plan {
+            Proc(super::Rc<super::ProcDef>, String),
+            Ens(super::Rc<super::EnsembleDef>, String),
+            Builtin(crate::command::CommandFunc),
         }
-            .or_else(|| {
-                // namespace path 走查（procs，与 builtin 臂同源）——Tcl
-                // 命令解析序 = 当前 ns → path → 全局（A2 止血：臂移到
-                // 全局裸键之前。oracle 钉形 `namespace eval a {namespace
-                // path ::z}; p` → Z，裸全局 p 不再抢占）。空表一次布尔
-                // 判定即出（未用 path 的脚本零额外成本）。
-                if self.ns_command_path.is_empty() {
-                    return None;
-                }
-                let cur = self.syms.borrow().get(self.current_namespace).to_string();
-                if let Some(path) = self.ns_command_path.get(&cur) {
-                    for ns in path {
-                        let q = format!("{}::{}", ns, cmd_name);
-                        if let Some(p) = self.cmd.procs.get(&q) {
-                            return Some((p.clone(), Cow::Owned(q)));
+        let plan = match
+            crate::interp::commands::namespace::resolve_command_common(self, cmd_name)
+        {
+            Some((key, facet)) => {
+                // 携带名：解析键 = 调用形（①②③④ 臂）直携；abs-simple
+                // （⑤）臂键 = 剥前缀裸键、帧名 = 调用形。
+                let abs_simple = cmd_name.starts_with("::")
+                    && key != cmd_name
+                    && key == cmd_name.trim_start_matches(':');
+                match facet {
+                    crate::interp::commands::namespace::CmdFacet::Proc => self
+                        .cmd
+                        .procs
+                        .get(key.as_str())
+                        .cloned()
+                        .map(|d| {
+                            Plan::Proc(
+                                d,
+                                if abs_simple { cmd_name.to_string() } else { key.clone() },
+                            )
+                        }),
+                    crate::interp::commands::namespace::CmdFacet::Alias => {
+                        let origin =
+                            match crate::interp::commands::namespace::origin_of(self, &key) {
+                                Some(o) => o,
+                                None => return Err(crate::error::Error::invalid_command(cmd_name.to_string())),
+                            };
+                        if let Some(d) = self.cmd.procs.get(origin.as_str()).cloned() {
+                            Some(Plan::Proc(d, origin))
+                        } else if let Some(d) = self.cmd.ensembles.get(origin.as_str()).cloned()
+                        {
+                            Some(Plan::Ens(d, origin))
+                        } else {
+                            self.cmd.commands.get(origin.as_str()).copied().map(Plan::Builtin)
                         }
                     }
+                    crate::interp::commands::namespace::CmdFacet::Ensemble => self
+                        .cmd
+                        .ensembles
+                        .get(key.as_str())
+                        .cloned()
+                        .map(|d| Plan::Ens(d, key.clone())),
+                    crate::interp::commands::namespace::CmdFacet::Builtin => self
+                        .cmd
+                        .commands
+                        .get(key.as_str())
+                        .copied()
+                        .map(Plan::Builtin),
                 }
-                None
-            })
-            .or_else(|| {
-                // 全局裸键回退（A2 止血：原在 in-ns 分支内、path 之前
-                // ——移到 path 之后，Tcl 解析序末位）。
-                if cur_ns_simple {
-                    self.cmd.procs.get(cmd_name).cloned().map(|p| (p, Cow::Borrowed(cmd_name)))
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                if self.syms.borrow().get(self.current_namespace) != "::" && !cmd_name.starts_with("::") {
-                    let qualified = crate::interp::commands::namespace::qualify(
-                        self.syms.borrow().get(self.current_namespace), cmd_name,
-                    );
-                    self.cmd.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                // `foo::p` at global scope is the fully-qualified `::foo::p`
-                if !cmd_name.starts_with("::") && cmd_name.contains("::") {
-                    let qualified = format!("::{}", cmd_name);
-                    self.cmd.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                // Import aliases: follow the chain to the origin so the
-                // proc runs in its definition namespace with its current
-                // body (tclsh: redefining the source is visible).
-                //
-                // Fast path: with no aliases registered, `origin_of`
-                // returns keys the arms above already probed (qualified,
-                // bare, `::name`, `::`-simple) — so this arm is always a
-                // miss and the qualify()/probe storm it costs would be
-                // paid by every builtin dispatch (`set`, `incr`, `expr`
-                // all miss the proc table).  Skip it outright.
-                if self.cmd.import_aliases.is_empty() {
-                    return None;
-                }
-                let found = crate::interp::commands::namespace::lookup_command_key(
-                    self, cmd_name,
-                )?;
-                let origin = crate::interp::commands::namespace::origin_of(self, &found)?;
-                self.cmd.procs.get(&origin).cloned().map(|p| (p, Cow::Owned(origin)))
-            })
-            .or_else(|| {
-                // Colon runs collapse in command names too: `p1:::g`
-                // dispatches to the proc registered as `::p1::g`.
-                if cmd_name.contains("::") {
-                    let norm = crate::interp::commands::namespace::normalise(cmd_name);
-                    if norm != cmd_name {
-                        return self.cmd.procs.get(&norm).cloned().map(|p| (p, Cow::Owned(norm)));
-                    }
-                }
-                None
-            })
-            .or_else(|| {
-                // Global fallback: after the current namespace misses, an
-                // unqualified name reaches the global namespace's `::name`
-                // proc (tclsh 52.2: `foo` inside ::bar::jim finds ::foo).
-                if !cmd_name.starts_with("::") {
-                    let qualified = format!("::{}", cmd_name);
-                    self.cmd.procs.get(&qualified).cloned().map(|p| (p, Cow::Owned(qualified)))
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                // `::pp` — an absolute simple name reaches the global
-                // namespace's bare-keyed proc (tclsh: `::pp q r` calls pp).
-                // The frame name is as invoked (tclsh `(procedure "::pp")`).
-                if cmd_name.starts_with("::") && !cmd_name[2..].contains("::") {
-                    let bare = &cmd_name[2..];
-                    return self.cmd.procs.get(bare).cloned().map(|p| (p, Cow::Owned(cmd_name.to_string())));
-                }
-                None
-            });
-        if let Some((proc_def, resolved_name)) = proc_lookup {
-            let sym = self.sym_intern(resolved_name.as_ref());
-            self.cmd_cache_put(cmd_name, super::ResolvedCmd::Proc(sym));
-            return self.call_proc(&proc_def, args, &resolved_name, None);
-        }
-
-        // Namespace ensembles: the command itself, or an import alias
-        // whose origin chain lands on one.  Cache in cmd_cache (every
-        // ensemble create/configure/rename/delete/hide/expose bumps
-        // cmd_generation).
-        if let Some((ens_key, ens_def)) =
-            crate::interp::commands::namespace::find_ensemble(self, cmd_name)
-        {
-            let sym = self.sym_intern(ens_key.as_str());
-            self.cmd_cache_put(cmd_name, super::ResolvedCmd::Ensemble(sym));
-            if let Some(r) = restore.as_deref_mut() {
-                self.end_command_lookup(r);
             }
-            return crate::interp::commands::namespace::dispatch_ensemble(
-                self, &ens_key, ens_def, args,
-            );
-        }
-
-        // Built-in commands.  定义语境的裸词直指 ::oo::define::<word> 的
-        // native 命令（tclsh：定义脚本在 ::oo::define ns 求值，`variable`
-        // 等槽字遮蔽全局内建——须先于全局裸名臂探测，否则 `variable`
-        // 落到全局内建 variable）。
-        let define_word_gate = if !self.oo.define_stack.is_empty()
-            && self.syms.borrow().get(self.current_namespace) == "::oo::define"
-            && !cmd_name.starts_with("::")
-            && !cmd_name.contains("::")
-        {
-            crate::interp::util::with_joined_str("::oo::define::", cmd_name, |k| {
-                self.cmd.commands.get(k).cloned()
-            })
-        } else {
-            None
+            None => None,
         };
-        let func = define_word_gate.or_else(|| {
-            // A simple name inside a namespace resolves THERE first（A2
-            // 止血：qualified 前置于全局裸键臂——Tcl 解析序 当前 ns →
-            // path → 全局）。
-            if self.syms.borrow().get(self.current_namespace) != "::" && !cmd_name.starts_with("::") {
-                let qualified = crate::interp::commands::namespace::qualify(
-                    self.syms.borrow().get(self.current_namespace), cmd_name,
+        match plan {
+            Some(Plan::Proc(proc_def, carried)) => {
+                let sym = self.sym_intern(carried.as_str());
+                self.cmd_cache_put(cmd_name, super::ResolvedCmd::Proc(sym));
+                return self.call_proc(&proc_def, args, carried.as_str(), None);
+            }
+            Some(Plan::Ens(ens_def, ens_key)) => {
+                let sym = self.sym_intern(ens_key.as_str());
+                self.cmd_cache_put(cmd_name, super::ResolvedCmd::Ensemble(sym));
+                if let Some(r) = restore.as_deref_mut() {
+                    self.end_command_lookup(r);
+                }
+                return crate::interp::commands::namespace::dispatch_ensemble(
+                    self, ens_key.as_str(), ens_def, args,
                 );
-                self.cmd.commands.get(&qualified).cloned()
-            } else {
-                None
             }
-        }).or_else(|| {
-            // namespace path 走查（tcl 命令解析序：当前 ns → path → 全局
-            // 内建）——mathop.test 钉形：`namespace path ::tcl::mathop`
-            // 后 `+` 由 ::tcl::mathop::+ 解析（bignum 精度路由）。空表
-            // 一次布尔判定即出（未用 path 的脚本零额外成本；arm 只在
-            // qualified miss 时求值——or_else 惰性）。A2 止血：臂移到
-            // 全局裸键臂之前（oracle 钉形：path 压过全局裸名）。
-            if self.ns_command_path.is_empty() {
-                return None;
-            }
-            let cur = self.syms.borrow().get(self.current_namespace).to_string();
-            if let Some(path) = self.ns_command_path.get(&cur) {
-                for ns in path {
-                    let q = format!("{}::{}", ns, cmd_name);
-                    if let Some(f) = self.cmd.commands.get(&q) {
-                        return Some(*f);
-                    }
-                }
-            }
-            None
-        }).or_else(|| {
-            // 全局裸键回退（A2 止血：原在链首——移到 qualified/path
-            // 之后，Tcl 解析序末位）。
-            self.cmd.commands.get(cmd_name).cloned()
-        }).or_else(|| {
-            // 指向内建的导入别名（tcl：namespace import 可导入 C 命令）——
-            // mathop.test TestOp 变体 3 钉形：::testmathop2 导入
-            // ::tcl::mathop::* 后 `::testmathop2::+` 须由
-            // ::tcl::mathop::+ 解析。qualified 与 bare 两键都查
-            // （bare 键 = 导入 ns 内裸调用）。空表一次布尔判定即出。
-            if self.cmd.import_aliases.is_empty() {
-                return None;
-            }
-            let key = if cmd_name.starts_with("::") {
-                Cow::Borrowed(cmd_name)
-            } else {
-                Cow::Owned(crate::interp::commands::namespace::qualify(
-                    self.syms.borrow().get(self.current_namespace), cmd_name,
-                ))
-            };
-            self.cmd.import_aliases.get(key.as_ref())
-                .and_then(|origin| self.cmd.commands.get(origin))
-                .copied()
-        }).or_else(|| {
-            if !cmd_name.starts_with("::") && cmd_name.contains("::") {
-                crate::interp::util::with_joined_str("::", cmd_name, |k| {
-                    self.cmd.commands.get(k).cloned()
-                })
-            } else {
-                None
-            }
-        }).or_else(|| {
-            // `::set` — a `::`-qualified builtin resolves through its
-            // unqualified registration key (tclsh 8.6.17)
-            if cmd_name.starts_with("::") {
-                let stripped = cmd_name.trim_start_matches(':');
-                if !stripped.contains("::") {
-                    return self.cmd.commands.get(stripped).cloned();
-                }
-            }
-            None
-        }).or_else(|| {
-            // Colon runs collapse in builtin names as well.
-            if cmd_name.contains("::") {
-                let norm = crate::interp::commands::namespace::normalise(cmd_name);
-                if norm != cmd_name {
-                    return self.cmd.commands.get(&norm).cloned();
-                }
-            }
-            None
-        }).or_else(|| {
-            // Qualified virtual `::oo::ObjN::my` / `::oo::ObjN::myclass`.
-            if cmd_name.ends_with("::my") || cmd_name.ends_with("::myclass") {
-                let norm = if cmd_name.starts_with("::") {
-                    crate::interp::commands::namespace::normalise(cmd_name)
-                } else {
-                    let q = crate::interp::commands::namespace::qualify(
-                        self.syms.borrow().get(self.current_namespace),
-                        cmd_name,
-                    );
-                    if self.oo.resolve_virtual_my_owner(&q).is_some()
-                        || self.oo.resolve_virtual_myclass_owner(&q).is_some()
-                    {
-                        q
-                    } else {
-                        crate::interp::commands::namespace::normalise(&format!("::{}", cmd_name))
-                    }
-                };
-                if self.oo.resolve_virtual_my_owner(&norm).is_some() {
-                    return Some(crate::interp::commands::oo::cmd_oo_my_fn());
-                }
-                if self.oo.resolve_virtual_myclass_owner(&norm).is_some() {
-                    return Some(crate::interp::commands::oo::cmd_oo_myclass_fn());
-                }
-            }
-            None
-        });
-        match func {
-            Some(f) => {
+            Some(Plan::Builtin(f)) => {
                 self.cmd_cache_put(cmd_name, super::ResolvedCmd::Builtin(f));
                 let looked_up_in = match restore.as_deref_mut() {
                     Some(r) => self.end_command_lookup(r),
                     None => None,
                 };
-                self.invoke_looked_up(looked_up_in, cmd_name, args, f)
+                return self.invoke_looked_up(looked_up_in, cmd_name, args, f);
             }
-            None => {
-                // Expr functions double as commands: `::tcl::mathfunc::abs -0`
-                // (expr-38.5). The tail after tcl::mathfunc:: is the function.
-                let mf = cmd_name
-                    .strip_prefix("::tcl::mathfunc::")
-                    .or_else(|| cmd_name.strip_prefix("tcl::mathfunc::"));
-                if let Some(fname) = mf {
-                    let seed = self.call_depth;
-                    return crate::types::expr_funcs::call_math_func(
-                        fname,
-                        args[1..].to_vec(),
-                        seed,
-                    );
-                }
-                // ::tcl::unsupported::representation — internal-rep debug
-                // view (expr-52.1 string-matches "*no string
-                // representation*" for values whose string form is not
-                // yet generated, e.g. lists).
-                if cmd_name
-                    .strip_prefix("::tcl::unsupported::")
-                    .or_else(|| cmd_name.strip_prefix("tcl::unsupported::"))
-                    == Some("representation")
-                {
-                    // 可见性重构（2026-12-04）：同名注册实体（registry
-                    // 表）为主分派面——info commands 可列（oracle 同形）；
-                    // 此漏斗分支保留为相对名/遮蔽态回退（注册实体先于
-                    // unknown 漏斗命中，常态不达）。
-                    return cmd_unsupported_representation(self, args);
-                }
-                // ::tcl::unsupported::disassemble / getbytecode — Tcl 8.6's
-                // compiler introspection (compile-18.x).  The type/argument/
-                // object validation errors match tclsh byte for byte (probed
-                // in judge/probes/cmp_unsupported.tcl); the success paths are
-                // never corpus-pinned (tclsh prints raw pointers) so rtcl
-                // prints its own listings.
-                if let Some(kind) = cmd_name
-                    .strip_prefix("::tcl::unsupported::")
-                    .or_else(|| cmd_name.strip_prefix("tcl::unsupported::"))
-                {
-                    if kind == "disassemble" || kind == "getbytecode" {
-                        return unsupported_bytecode_cmd(self, args);
-                    }
-                }
-                // `namespace unknown` handler: the current namespace's
-                // own handler first, then ancestors' (tclsh 52.7 walks up
-                // to ::).  An explicitly-set value stops the walk even
-                // when it parses to an empty prefix.
-                if cmd_name != "unknown" {
-                    let mut anc = self.current_namespace;
-                    let handler = loop {
-                        if let Some(v) = self.ns_unknown.get(self.syms.borrow().get(anc)) {
-                            let words: Vec<String> =
-                                crate::value::Value::from_str(v.as_str())
-                                    .as_list()
-                                    .map(|l| {
-                                        l.iter().map(|w| w.as_str().to_string()).collect()
-                                    })
-                                    .unwrap_or_default();
-                            break if words.is_empty() { None } else { Some(words) };
-                        }
-                        if self.syms.borrow().get(anc) == "::" {
-                            break None;
-                        }
-                        let anc_s = self.syms.borrow().get(anc).to_string();
-                        anc = self.syms.borrow_mut().intern(
-                            &crate::interp::commands::namespace::parent_of(&anc_s),
-                        );
-                    };
-                    if let Some(words) = handler {
-                        let mut call: Vec<Value> = words
-                            .iter()
-                            .map(|w| Value::from_str(w.as_str()))
-                            .collect();
-                        call.extend(args.iter().cloned());
-                        // The handler's first word may be unresolvable
-                        // again: each hop is one nesting level.
-                        self.enter_nested()?;
-                        let r = self.dispatch_values(&call);
-                        self.leave_nested();
-                        return r;
-                    }
-                }
-                // Try "unknown" handler (if defined as a proc or ensemble);
-                // the rename dance of namespace-52.6 keeps it under either
-                // the bare or the `::`-qualified key.  tclsh dispatches the
-                // handler INLINE (no harness frame naming "unknown ...") and
-                // with the qualified word `::unknown` — the original
-                // command's frame comes from the outer harness.
-                if cmd_name != "unknown" {
-                    // ::auto_index 惰性首建（D 2026-11-16 + 2026-11-22 oo2）：
-                    // tclsh 的**默认** unknown（init.tcl）一进来就跑
-                    // auto_load——auto_index 数组在**进入 auto_load 即建**
-                    // （T6/oo_ai7 钉形：查找失败也建）；oo2 的 l7
-                    // `fw g`（forward 目标缺命令走标准 not-found 链）靠
-                    // 它补齐 r4 行。默认臂此前不落表（has_unknown 只认
-                    // 用户 proc/ensemble）——移到两臂共用的前位。
-                    // D1 步骤 1：读经 arena（global_has），数组位经
-                    // global_mark_array（flag-only——与旧「只插
-                    // array_globals 不落计数」逐字同）。
-                    if !self.global_has("auto_index") {
-                        self.global_insert("auto_index".to_string(), Value::empty());
-                        self.global_mark_array("auto_index", None);
-                    }
-                    // 隐藏命令**存在但不可调**——不触发 unknown 回落
-                // （interp hide set 后 ::unknown 体里的 set 调用若再入
-                // unknown 即无限递归；hiding_is_thorough 钉形）。real
-                // tclsh 的隐藏命令对 unknown 同样不可见。
-                    let hidden_hit = self.hidden_cmds.contains_key(cmd_name);
-                    let has_unknown = !hidden_hit
-                        && (self.cmd.procs.contains_key("unknown")
-                        || self.cmd.procs.contains_key("::unknown")
-                        || self.cmd.ensembles.contains_key("unknown")
-                        || self.cmd.ensembles.contains_key("::unknown"));
-                    if has_unknown {
-                        let mut unknown_args = vec![Value::from_str("::unknown")];
-                        unknown_args.extend(args.iter().cloned());
-                        return self.dispatch_values(&unknown_args);
-                    }
-                }
-                // An unknown command raises a fresh `TCL LOOKUP COMMAND`
-                // errorCode (tclsh: `set errorCode` after `nosuchcmd` →
-                // `TCL LOOKUP COMMAND nosuchcmd`).
-                let name = cmd_name.to_string();
-                super::commands::list::set_error_code(
-                    self,
-                    &format!("TCL LOOKUP COMMAND {}", name),
+            None => {}
+        }
+
+        // 公共核未中（None）：分发器漏斗的按名特判面（§5/A5 收口面，
+        // 保留原序）——虚拟 my/myclass 限定形、expr 数学函数命令面、
+        // unsupported 遮蔽态回退、namespace unknown / ::unknown 链。
+        // Qualified virtual `::oo::ObjN::my` / `::oo::ObjN::myclass`
+        // (d16 钉形：限定词从任意语境直指对象自身命令——虚拟面不落
+        // 表，公共核探不到)。旧 builtin 链末 or_else 同位。
+        if cmd_name.ends_with("::my") || cmd_name.ends_with("::myclass") {
+            let norm = if cmd_name.starts_with("::") {
+                crate::interp::commands::namespace::normalise(cmd_name)
+            } else {
+                let q = crate::interp::commands::namespace::qualify(
+                    self.syms.borrow().get(self.current_namespace),
+                    cmd_name,
                 );
-                Err(Error::invalid_command(name))
+                if self.oo.resolve_virtual_my_owner(&q).is_some()
+                    || self.oo.resolve_virtual_myclass_owner(&q).is_some()
+                {
+                    q
+                } else {
+                    crate::interp::commands::namespace::normalise(&format!("::{}", cmd_name))
+                }
+            };
+            let vf = if self.oo.resolve_virtual_my_owner(&norm).is_some() {
+                Some(crate::interp::commands::oo::cmd_oo_my_fn())
+            } else if self.oo.resolve_virtual_myclass_owner(&norm).is_some() {
+                Some(crate::interp::commands::oo::cmd_oo_myclass_fn())
+            } else {
+                None
+            };
+            if let Some(f) = vf {
+                self.cmd_cache_put(cmd_name, super::ResolvedCmd::Builtin(f));
+                let looked_up_in = match restore.as_deref_mut() {
+                    Some(r) => self.end_command_lookup(r),
+                    None => None,
+                };
+                return self.invoke_looked_up(looked_up_in, cmd_name, args, f);
             }
         }
-    }
+            // Expr functions double as commands: `::tcl::mathfunc::abs -0`
+            // (expr-38.5). The tail after tcl::mathfunc:: is the function.
+            let mf = cmd_name
+                .strip_prefix("::tcl::mathfunc::")
+                .or_else(|| cmd_name.strip_prefix("tcl::mathfunc::"));
+            if let Some(fname) = mf {
+                let seed = self.call_depth;
+                return crate::types::expr_funcs::call_math_func(
+                    fname,
+                    args[1..].to_vec(),
+                    seed,
+                );
+            }
+            // ::tcl::unsupported::representation — internal-rep debug
+            // view (expr-52.1 string-matches "*no string
+            // representation*" for values whose string form is not
+            // yet generated, e.g. lists).
+            if cmd_name
+                .strip_prefix("::tcl::unsupported::")
+                .or_else(|| cmd_name.strip_prefix("tcl::unsupported::"))
+                == Some("representation")
+            {
+                // 可见性重构（2026-12-04）：同名注册实体（registry
+                // 表）为主分派面——info commands 可列（oracle 同形）；
+                // 此漏斗分支保留为相对名/遮蔽态回退（注册实体先于
+                // unknown 漏斗命中，常态不达）。
+                return cmd_unsupported_representation(self, args);
+            }
+            // ::tcl::unsupported::disassemble / getbytecode — Tcl 8.6's
+            // compiler introspection (compile-18.x).  The type/argument/
+            // object validation errors match tclsh byte for byte (probed
+            // in judge/probes/cmp_unsupported.tcl); the success paths are
+            // never corpus-pinned (tclsh prints raw pointers) so rtcl
+            // prints its own listings.
+            if let Some(kind) = cmd_name
+                .strip_prefix("::tcl::unsupported::")
+                .or_else(|| cmd_name.strip_prefix("tcl::unsupported::"))
+            {
+                if kind == "disassemble" || kind == "getbytecode" {
+                    return unsupported_bytecode_cmd(self, args);
+                }
+            }
+            // `namespace unknown` handler: the current namespace's
+            // own handler first, then ancestors' (tclsh 52.7 walks up
+            // to ::).  An explicitly-set value stops the walk even
+            // when it parses to an empty prefix.
+            if cmd_name != "unknown" {
+                let mut anc = self.current_namespace;
+                let handler = loop {
+                    if let Some(v) = self.ns_unknown.get(self.syms.borrow().get(anc)) {
+                        let words: Vec<String> =
+                            crate::value::Value::from_str(v.as_str())
+                                .as_list()
+                                .map(|l| {
+                                    l.iter().map(|w| w.as_str().to_string()).collect()
+                                })
+                                .unwrap_or_default();
+                        break if words.is_empty() { None } else { Some(words) };
+                    }
+                    if self.syms.borrow().get(anc) == "::" {
+                        break None;
+                    }
+                    let anc_s = self.syms.borrow().get(anc).to_string();
+                    anc = self.syms.borrow_mut().intern(
+                        &crate::interp::commands::namespace::parent_of(&anc_s),
+                    );
+                };
+                if let Some(words) = handler {
+                    let mut call: Vec<Value> = words
+                        .iter()
+                        .map(|w| Value::from_str(w.as_str()))
+                        .collect();
+                    call.extend(args.iter().cloned());
+                    // The handler's first word may be unresolvable
+                    // again: each hop is one nesting level.
+                    self.enter_nested()?;
+                    let r = self.dispatch_values(&call);
+                    self.leave_nested();
+                    return r;
+                }
+            }
+            // Try "unknown" handler (if defined as a proc or ensemble);
+            // the rename dance of namespace-52.6 keeps it under either
+            // the bare or the `::`-qualified key.  tclsh dispatches the
+            // handler INLINE (no harness frame naming "unknown ...") and
+            // with the qualified word `::unknown` — the original
+            // command's frame comes from the outer harness.
+            if cmd_name != "unknown" {
+                // ::auto_index 惰性首建（D 2026-11-16 + 2026-11-22 oo2）：
+                // tclsh 的**默认** unknown（init.tcl）一进来就跑
+                // auto_load——auto_index 数组在**进入 auto_load 即建**
+                // （T6/oo_ai7 钉形：查找失败也建）；oo2 的 l7
+                // `fw g`（forward 目标缺命令走标准 not-found 链）靠
+                // 它补齐 r4 行。默认臂此前不落表（has_unknown 只认
+                // 用户 proc/ensemble）——移到两臂共用的前位。
+                // D1 步骤 1：读经 arena（global_has），数组位经
+                // global_mark_array（flag-only——与旧「只插
+                // array_globals 不落计数」逐字同）。
+                if !self.global_has("auto_index") {
+                    self.global_insert("auto_index".to_string(), Value::empty());
+                    self.global_mark_array("auto_index", None);
+                }
+                // 隐藏命令**存在但不可调**——不触发 unknown 回落
+            // （interp hide set 后 ::unknown 体里的 set 调用若再入
+            // unknown 即无限递归；hiding_is_thorough 钉形）。real
+            // tclsh 的隐藏命令对 unknown 同样不可见。
+                let hidden_hit = self.hidden_cmds.contains_key(cmd_name);
+                let has_unknown = !hidden_hit
+                    && (self.cmd.procs.contains_key("unknown")
+                    || self.cmd.procs.contains_key("::unknown")
+                    || self.cmd.ensembles.contains_key("unknown")
+                    || self.cmd.ensembles.contains_key("::unknown"));
+                if has_unknown {
+                    let mut unknown_args = vec![Value::from_str("::unknown")];
+                    unknown_args.extend(args.iter().cloned());
+                    return self.dispatch_values(&unknown_args);
+                }
+            }
+            // An unknown command raises a fresh `TCL LOOKUP COMMAND`
+            // errorCode (tclsh: `set errorCode` after `nosuchcmd` →
+            // `TCL LOOKUP COMMAND nosuchcmd`).
+            let name = cmd_name.to_string();
+            super::commands::list::set_error_code(
+                self,
+                &format!("TCL LOOKUP COMMAND {}", name),
+            );
+            Err(Error::invalid_command(name))
+        }
 
     /// D-3 `-errorstack` 值：INNER 条目（returnImm/invokeStk 形）+
     /// 传播序 CALL 条目。tclsh 形状实测：`error boom` →

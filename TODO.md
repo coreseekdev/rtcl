@@ -591,9 +591,10 @@ BASELINE 2026-11-29/30 勘误节。）
   "yield cannot suspend across an eval boundary"（rtcl 把 -f 文件顶
   层视作 eval 边界——oracle 顶层 yield 挂起正常；coro_chain 空根因，
   X8 续/与 eval 级 yield 架构相关）。
-- [ ] **X4 命令表统一咽喉**：cmd_mutate（resolve→check→unlink→link）；
-  rename 目标存在报错；重定义保留表位；hide/expose 按 facet；info
-  cmdtype 走 resolve_command_common；import_aliases 换 FxHashedMap。
+- [ ] **X4 命令表咽喉余段**（四修已落，见上）：cmd_mutate 统一
+  （resolve→check→unlink→link 单入口）；hide/expose 按 facet；info
+  cmdtype 走 resolve_command_common（已 pub 共用，调用点收拢）；
+  import_aliases 换 FxHashedMap。
 - [ ] **X5 OO 对象/类入命令表**（::oo::class/object/configurable +
   用户类对象登记 cmd 表；::oo 导出 [a-z]*；oo_ns_events 重放删除）。
 - [ ] **X6 变量链接统一咽喉 + expect 清理**；**X7 trace 按 Var 定位**；

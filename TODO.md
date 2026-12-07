@@ -559,6 +559,13 @@ BASELINE 2026-11-29/30 勘误节。）
   尾 + couldn't read 文案 + exit %d 收尾）。CLI 矩阵 30/30 全 SAME；
   工具 30 文件 -f → 位置迁移；acceptance.sh 孤儿安全形。六 CLI 阻塞
   文件全解锁：**acceptance err 50→48、total +611、passed +1023**。
+- [x] **X3 info complete 三律落地（2026-12-07）**：①`\\<NL>` 仅末两
+  字节才 incomplete（原空格跳过把尾随空格误算）；②注释以反斜杠+换行
+  收尾且为输入末两字节 = incomplete；③花括号词闭合后的尾随 `[` =
+  硬解析错 → complete=1（oracle `{}`[fo = 1 钉形）。形状电池 11/11
+  对齐（含 plain-bracket=0 等反例）。**余量另案**：subst 的 `$(`
+  未闭合错误未传播（oracle d=1 "missing )" vs rtcl d=0 字面量，222
+  例——subst -nobackslashes 解析路径的词错误传播，X3 续）。
 - [x] **X2 去 $[expr]/$(expr) 糖（fe01745f）**：$[...] = 孤儿 $ + 命令
   替换；$(...) = 空名数组元素（skip_var_index 同源，missing ) 硬错）；
   scan::skip_var_ref 同臂；Word::ExprSugar + compiler/eval 臂删除；糖

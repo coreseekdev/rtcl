@@ -25,6 +25,9 @@ pub fn is_complete(source: &str) -> bool {
     let mut i = 0;
     // 命令起始位（注释可起）：脚本头 / 换行 / `;` / `\r`。
     let mut at_cmd_start = true;
+    // 花括号区域刚闭合（tclParse 律：其后 `[` = 尾随垃圾硬解析错 →
+    // complete=1——`{}`[fo oracle 1 钉形，X3）。
+    let mut after_braced = false;
     // 词首位（`"` / `{` 开区域）：空白 / 换行 / `;` / `[` 之后——嵌套
     // `]` 闭合后置否（D1）。
     let mut at_word_start = true;
@@ -43,6 +46,12 @@ pub fn is_complete(source: &str) -> bool {
                 // 注释：到行尾；反斜杠续行延展（`# \\\n}` 的 `}` 是
                 // 注释字面）。注释内引号/花括号不参与配对。
                 i = scan::skip_comment(b, i);
+                // 注释以反斜杠+换行收尾且为输入最后两字节 = 注释续行
+                // 未完（ParseComment 律——oracle `# c\`+`\n` 末尾形 0，
+                // X3 精化）。
+                if i >= b.len() && b.len() >= 2 && b[b.len() - 2] == b'\\' && b[b.len() - 1] == b'\n' {
+                    return false;
+                }
             }
             b'"' if at_word_start => {
                 at_cmd_start = false;
@@ -58,9 +67,17 @@ pub fn is_complete(source: &str) -> bool {
                 at_cmd_start = false;
                 at_word_start = false;
                 match scan::skip_braced(b, i, "missing close-brace") {
-                    Ok(after) => i = after,
+                    Ok(after) => {
+                        i = after;
+                        after_braced = true;
+                    }
                     Err(f) => return !f.incomplete,
                 }
+            }
+            b'[' if after_braced => {
+                // tclParse 律（X3）：花括号词闭合后的尾随 `[` = 硬解析
+                // 错（oracle `{}`[fo = 1 钉形）→ complete。
+                return true;
             }
             b'$' => {
                 // `$` 引用整体律（tclVar.c ParseVarName）：`${` 变量名
@@ -81,6 +98,7 @@ pub fn is_complete(source: &str) -> bool {
                 // 原语内；闭合后非词首（D1，p2a 钉形）。
                 at_cmd_start = false;
                 at_word_start = false;
+                after_braced = false;
                 match scan::skip_bracket_script(b, i, 0) {
                     Ok(after) => i = after,
                     Err(f) => return !f.incomplete,
@@ -88,28 +106,23 @@ pub fn is_complete(source: &str) -> bool {
             }
             b'\\' => {
                 at_cmd_start = false;
+                after_braced = false;
                 i += 1;
                 if i < b.len() {
-                    let was_newline = b[i] == b'\n'
-                        || (b[i] == b'\r' && i + 1 < b.len() && b[i + 1] == b'\n');
-                    i += 1;
-                    // 反斜杠换行在（有效）输入末尾 = 命令未完，等
-                    // 下一行（parseOld-15.2：`info complete "abc\<NL>"`
-                    // → 0）。
-                    if was_newline {
-                        while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
-                            i += 1;
-                        }
-                        if i >= b.len() {
-                            return false;
-                        }
+                    // `\\<NL>` 是输入最后两字节 = 未完（X3 精化——
+                    // oracle：`a\\<NL>` 末尾形 = 0、`a\\<NL>␠` 形 = 1；
+                    // 原空格跳过把尾随空格误算进未完判定）。
+                    if b[i] == b'\n' && i + 1 == b.len() {
+                        return false;
                     }
+                    i += 1;
                 }
             }
             _ => {
                 // 词中 `"` / `{` 普通字符（D6，z1/z6 钉形）。
                 at_cmd_start = false;
                 at_word_start = false;
+                after_braced = false;
                 i += 1;
             }
         }

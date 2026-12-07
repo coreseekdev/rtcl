@@ -840,6 +840,12 @@ impl Interp {
     #[inline(never)]
     fn frame_slot_value_aliased(&self, f: &CallFrame, slot: usize) -> Option<Value> {
         if f.slot_aliased.get(slot).copied().unwrap_or(false) {
+            // X7（upvar-5.4-5.6/N6.1，2026-12-07）：trace 宿主在席 =
+            // 降级名路径（read_var 的触发律——单探测快径绕过别名读的
+            // fire 面）。无 trace 会话保持单探测（热径零新增）。
+            if self.n_trace_hosts != 0 {
+                return None;
+            }
             // Global link: ONE probe with the canonical key (the name
             // path would pay upvars + globals = two hashes).
             let key_id = (*f.link_keys.get(slot)?)?;
@@ -3142,9 +3148,50 @@ impl Interp {
             // 名重入，走数组元素写全链，与直接 `set ::a(e)` 同形。良构
             // 守卫：须以 ) 收尾（set-old-4.5 的 `a(bcd` 半开名是标量，
             // 递归即无穷）。
+            // X7（upvar-5.5/N6.1 本体）：元素别名写的 fire 换目标
+            // 基/元素，name1 = 调用词——Global 落点走限定量形重入，
+            // Frame 字面落点（`upvar foo(c) x1` 的跨帧形）走 loc 域
+            // fire（名字面对跨帧宿主不可达）。
+            {
+                let elem_target: Option<(VarLoc, String)> = match &loc {
+                    VarLoc::Global(k) if k.ends_with(')') && k.contains('(') => {
+                        split_array_ref(k).map(|(b, i)| (VarLoc::Global(b.to_string()), i.to_string()))
+                    }
+                    VarLoc::Frame(i, k) => {
+                        let ks = self.syms.borrow().get(*k).to_string();
+                        if ks.ends_with(')') && ks.contains('(') {
+                            split_array_ref(&ks).map(|(b, ti)| {
+                                let bid = self.syms.borrow_mut().intern(b);
+                                (VarLoc::Frame(*i, bid), ti.to_string())
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some((hl, ti)) = elem_target {
+                    // tclsh 序：写先落地、fire 后行、改写后重读（D-36）。
+                    self.store_var(name, value.clone());
+                    let fired = self.fire_traces_loc(&hl, &ti, "write", name);
+                    if let Err(e) = fired {
+                        return Err(Error::runtime(
+                            format!("can't set \"{}\": {}", name, e),
+                            ErrorCode::Generic,
+                        ));
+                    }
+                    if fired.unwrap_or(false) {
+                        return Ok(self.get_var(name).map(|v| v.clone()).unwrap_or_default());
+                    }
+                    return Ok(value);
+                }
+            }
             if let VarLoc::Global(k) = &loc {
                 if k.ends_with(')') && k.contains('(') {
                     let q = format!("::{}", k);
+                    // X7（upvar-5.5/N6.1）：元素别名写的 fire name1 =
+                    // 调用词（x1）——重入即换道，目标面取用即清。
+                    self.trace_name1 = Some(name.to_string());
                     return self.set_var(&q, value);
                 }
             }
@@ -3901,6 +3948,33 @@ impl Interp {
                 // 记录挂在它上面），火从快照触发。
                 let (sk, snap) = self.take_trace_set(&given);
                 self.remove_var(name);
+                // X7（upvar-5.6/N6.1 本体）：别名落点为**元素形**——
+                // fire 换目标基/元素（loc 域——跨帧帧局部宿主名字面
+                // 不可达），name1 = 调用词；删除**之后**火（tclsh unset
+                // 序）。oracle：`unset x1` fires {x1 c unset}。宿主
+                // TraceSet 随元素摘除留存（基线钉形）。
+                {
+                    let elem_target: Option<(VarLoc, String)> = match &loc {
+                        VarLoc::Global(k) if k.ends_with(')') && k.contains('(') => {
+                            split_array_ref(k).map(|(b, i)| (VarLoc::Global(b.to_string()), i.to_string()))
+                        }
+                        VarLoc::Frame(i, k) => {
+                            let ks = self.syms.borrow().get(*k).to_string();
+                            if ks.ends_with(')') && ks.contains('(') {
+                                split_array_ref(&ks).map(|(b, ti)| {
+                                    let bid = self.syms.borrow_mut().intern(b);
+                                    (VarLoc::Frame(*i, bid), ti.to_string())
+                                })
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((hl, ti)) = elem_target {
+                        let _ = self.fire_traces_loc(&hl, &ti, "unset", &given);
+                    }
+                }
                 // set-old-7.7..7.9: removing the target retires every
                 // frame's seeded mirror (stale reads) while the links
                 // stay live so writes recreate the global.
@@ -4268,6 +4342,51 @@ impl Interp {
         }
     }
 
+    /// X7（upvar-5.4-5.6 本体，2026-12-07）：**loc 域** trace 集探取
+    /// ——元素别名的宿主（跨帧帧局部 `foo` / 全局元素键 `foo(c)` 剥
+    /// 基）按 Var 位置直达，不经名字解析（p2 语境拿不到 p1 帧的
+    /// `foo` 名——名字面 fire 对跨帧宿主不可达）。
+    fn trace_set_of_loc(&self, loc: &VarLoc) -> Option<&super::vararena::TraceSet> {
+        match loc {
+            VarLoc::Global(n) => self.var_arena.root().get(n).and_then(|v| v.trace_set()),
+            VarLoc::Frame(i, n) => self
+                .frames
+                .get(*i)
+                .and_then(|f| f.vt.get(self.syms.borrow().get(*n)))
+                .and_then(|v| v.trace_set()),
+        }
+    }
+
+    /// [`Self::fire_traces`] 的 **loc 域**形（元素别名换道面）：
+    /// host_loc = 剥基后的宿主 Var 位置，elem = 目标元素，name1 =
+    /// 调用词（oracle `{x1 c read}` 形）。stamp/帧文本的基名 = 宿主
+    /// 名（tclsh 的 trace 挂宿主 Var 同形）。
+    fn fire_traces_loc(
+        &mut self,
+        host_loc: &VarLoc,
+        elem: &str,
+        op: &str,
+        name1: &str,
+    ) -> Result<bool> {
+        let stamp = stamp_key(host_loc, &self.syms);
+        let elem_id = self.syms.borrow().lookup(elem);
+        let (whole, elems) = match self.trace_set_of_loc(host_loc) {
+            Some(set) => set.firing_scripts(elem_id, op),
+            None => (Vec::new(), Vec::new()),
+        };
+        let base = host_loc.base_name(&self.syms.borrow()).to_string();
+        self.fire_scripts(
+            &stamp,
+            &base,
+            Some(elem),
+            op,
+            true,
+            Some(name1),
+            whole,
+            elems,
+        )
+    }
+
     /// base 的宿主 TraceSet 就地确保（注册面）：全局域建无值 UNDEFINED
     /// 占位条目（bare-:: 与旧 note_global_entry 同形；限定名/ns 体裸名
     /// 为本步扩展——host 必须在席），帧域建无值 vt 条目（列举/在席探
@@ -4382,18 +4501,26 @@ impl Interp {
     /// 精确目标：整变量/元素各自独立（tclsh per-Var）——元素回调里的
     /// 整变量写仍触发整组，反之亦然。
     pub(crate) fn fire_traces(&mut self, base: &str, elem: Option<&str>, op: &str) -> Result<bool> {
-        if std::env::var_os("RTCL_X7_DBG").is_some() {
-            let hit = self.trace_set_of(base).is_some();
-            let loc = match self.resolve_loc(base) { VarLoc::Global(n) => format!("G({})", n), VarLoc::Frame(i, n) => format!("F({},{})", i, self.syms.borrow().get(n)) };
-            eprintln!("X7DBG fire base={:?} elem={:?} op={} set-hit={} loc={}", base, elem, op, hit, loc);
-        }
         let stamp = stamp_key(&self.resolve_loc(base), &self.syms);
         let elem_id = elem.and_then(|e| self.syms.borrow().lookup(e));
         let (whole, elems) = match self.trace_set_of(base) {
             Some(set) => set.firing_scripts(elem_id, op),
             None => (Vec::new(), Vec::new()),
         };
-        self.fire_scripts(&stamp, base, elem, op, true, None, whole, elems)
+        // X7（元素别名换道面）：trace_name1 在席 = 调用词覆盖
+        // （`upvar foo(c) x1` 的 fire name1 = x1——oracle upvar-5.4/5.5
+        // 钉形）。take-on-use：回调内层自有 fire 看到已清。
+        let name1 = self.trace_name1.take();
+        self.fire_scripts(
+            &stamp,
+            base,
+            elem,
+            op,
+            true,
+            name1.as_deref(),
+            whole,
+            elems,
+        )
     }
 
     /// [`Self::fire_traces`] with an explicit trace-callback name1
@@ -5047,12 +5174,53 @@ impl Interp {
             Some((b, i)) => (b.to_string(), Some(i.to_string())),
             None => (name.to_string(), None),
         };
-        let fire = match &idx {
-            None => true,
-            Some(_) => self.is_array_semantic(&base),
+        // X7（upvar-5.4/N6.1 本体）：标量词经链接落到**元素形**目标 =
+        // 元素别名读——fire 走 loc 域（跨帧帧局部宿主不可由名字面到
+        // 达——trace_set_of_loc 直达），name1 = 调用词。oracle：
+        // `upvar foo(c) x1; set x1` fires {x1 c read}。
+        let mut alias_fire: Option<(VarLoc, String)> = None;
+        if idx.is_none() {
+            let loc0 = self.resolve_loc(&base);
+            let target: Option<(VarLoc, String)> = match &loc0 {
+                VarLoc::Global(k) if k.ends_with(')') && k.contains('(') => {
+                    split_array_ref(k).map(|(b, i)| (VarLoc::Global(b.to_string()), i.to_string()))
+                }
+                VarLoc::Frame(i, k) => {
+                    let ks = self.syms.borrow().get(*k).to_string();
+                    if ks.ends_with(')') && ks.contains('(') {
+                        split_array_ref(&ks).map(|(b, ti)| {
+                            let bid = self.syms.borrow_mut().intern(b);
+                            (VarLoc::Frame(*i, bid), ti.to_string())
+                        })
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(t) = target {
+                alias_fire = Some(t);
+            }
+        }
+        let fire = match &alias_fire {
+            Some((_, _)) => true,
+            None => match &idx {
+                None => true,
+                Some(_) => self.is_array_semantic(&base),
+            },
         };
         if fire {
-            if let Err(e) = self.fire_traces(&base, idx.as_deref(), "read") {
+            if let Some((hl, ti)) = &alias_fire {
+                if let Err(e) = self.fire_traces_loc(hl, ti, "read", name) {
+                    return Err(Error::runtime(
+                        format!("can't read \"{}\": {}", name, e),
+                        ErrorCode::Generic,
+                    ));
+                }
+            } else if let Err(e) = self.fire_traces_name1(&base, idx.as_deref(), "read", &base) {
+                // name1 = **基名**（oracle t7 钉形：直读元素 `set ta(k)`
+                // 的 name1 = ta、elem = k——全名形是 unset 专属；别名读
+                // （上方 loc 臂）才用调用词）。
                 return Err(Error::runtime(
                     format!("can't read \"{}\": {}", name, e),
                     ErrorCode::Generic,

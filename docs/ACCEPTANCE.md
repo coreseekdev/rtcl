@@ -388,6 +388,9 @@ judge/run.sh / probes.sh / extract.py oracle 默认仓内构建 tclsh9.1，
 
 ## 已收口批次结论（acceptance 里程碑级，一行账）
 
+- X7 trace 三环（2026-12-07：元素别名 loc 域 fire + 别名槽读门控 +
+  容器落点修正 + name1 三形律）。upvar.test 51→56/70 零 panic；
+  upvar-5.4/5.5/5.6 转绿；N6.1 归位。
 - X7 trace 首批（2026-12-07：array-op 标量门控 + 无值占位列举律 +
   auto_index 模式种子）。N6.4/6.5 归位；元素别名三环/空基/帧销毁
   上下文余段入 TODO。

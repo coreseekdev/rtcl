@@ -1069,6 +1069,12 @@ pub struct Interp {
     /// 读到的是 catch 体单元内最外层失败命令的行——tclsh 的 errorLine
     /// 在每个日志事件处即时更新，catch 读到的是外围命令日志事件的行）。
     pub(crate) err_boundary_line: Option<usize>,
+    /// X7（upvar-5.4-5.6/N6.1 域）：元素别名访问的 trace **name1 覆盖**
+    /// ——链接写/读/unset 的重入/换道面在入径时置位（= 调用词
+    /// `x1`），fire_traces 取用即清（take-on-use——trace 回调内层
+    /// set 的自有 fire 看到已清的 None，嵌套安全）。同步重入窗内无
+    /// 第三方 fire 可窃（别名换道后直落元素写路径）。
+    pub(crate) trace_name1: Option<String>,
     /// Newlines between the enclosing script's first line and the script
     /// currently being evaluated by a construct that re-evals a word of
     /// its own source (`while`/`for`/`foreach` bodies): a body command's
@@ -1437,6 +1443,7 @@ impl Interp {
             zlib_stream_seq: 0,
             err_line: 1,
             err_boundary_line: None,
+            trace_name1: None,
             line_offset: 0,
             cur_cmd_line: 0,
             cur_cmd_word_srcs: util::WordSrcs::empty(),

@@ -1228,12 +1228,17 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Linking to an ELEMENT of a missing array still creates the
         // array container (not the element) in tclsh (probed:
         // `upvar 0 a(e) x` → `array exists a` = 1, `info exists x` = 0).
+        // X7（upvar-8.8 cleanup 钉形 2026-12-07）：容器落点 = 链接目标
+        // 的宿主域——Global 链恒全局（原 mark_array 经 resolve_loc 从
+        // proc 帧落 Frame，帧亡容器丢，cleanup `unset x` no-such）。
         if let UpvarLink::Global(gname) = &link {
             let gname_s = interp.syms.borrow().get(*gname).to_string();
             if let Some(paren) = super::super::util::find_paren(&gname_s) {
                 let base = gname_s[..paren].to_string();
                 if !interp.is_array_semantic(&base) && !interp.var_exists(&base) {
-                    let _ = interp.mark_array(&base);
+                    interp.global_mark_array(&base, None);
+                    interp.note_global_key(&base);
+                    interp.global_insert(base.clone(), Value::empty());
                 }
             }
         }

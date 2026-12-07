@@ -626,20 +626,24 @@ BASELINE 2026-11-29/30 勘误节。）
 - [ ] **X4 命令表咽喉余段**（四修已落，见上）：cmd_mutate 统一
   （resolve→check→unlink→link 单入口）；import_aliases 换
   FxHashedMap。
-- [ ] **X7 trace 按 Var 定位——余段**（首批已落，见 ACCEPTANCE）：
-  ①**元素别名 trace 三环**（oracle upvar-5.4/5.5/5.6 + N6.1——读/写/
-  unset 经元素链接（`upvar foo(c) x1` 后 `set x1`）须触发目标宿主
-  的 trace、name1 = 调用词 x1：读面 = read_var 的别名落点换目标基/
-  元素 fire（proc 帧 `$q(k)` 直读不过 read_var——eval_var_ref/vm
-  var op 路径同查）；写面 = set_var_at :3145 元素重入丢原词（::
-  foo(c) 重入 fire name1=::foo，须 name1=x1——trace_name1 字段
-  take-on-use 贯穿）；unset 面 = 标量分支的 element-shaped loc 换
-  道）；②**空基名数组 trace**（N6.3——`trace add variable (a) read
-  cb; set (a)` oracle fires `{cb {} a read}`、rtcl 不触发；注册/
-  fire 走 arena[""] 一致，fire 条件 is_array_semantic("") 假阴性
-  待查）；③**帧销毁期上下文**（N6.2——unset trace 回调里 info
-  level/uplevel info vars：oracle level 1 列全局，rtcl level 2 垂死
-  帧在栈）；探针已定余下根因面（fire_traces 全位点地图在案）。
+- [x] **X7 trace 三环（2026-12-07）**：①**读/写/unset 元素别名 loc
+  域换道**全落（`fire_traces_loc` 新面——跨帧帧局部宿主名字面不可
+  达，trace_set_of_loc 直达 Var 位置；读面 = read_var 别名臂、写面 =
+  set_var_at 元素目标臂（store→fire→D-36 重读序）、unset 面 = 标量
+  分支元素形 loc 删除后火；oracle `{x1 c read}`/`{x1 c write}`/
+  `{x1 c unset}` + N6.1 全 SAME）；②**别名槽读快径门控**
+  （frame_slot_value_aliased：trace 宿主在席 → None 降级名路径——
+  单探测快径曾绕过全部触发；写面同款门控原已落
+  frame_slot_write:946）；③upvar.test **51→56/70** 零 panic（5.4/
+  5.5/5.6 过；容器落点修正 Global 链恒全局——upvar-8.8 cleanup
+  钉形）；④name1 律三形钉死（别名读/写/unset = 调用词 x1；直读元
+  素 = **基名** ta（t7 钉形——全名形 unset 专属；违形连环 =
+  trv_p4 回调 `global x(Y)` 撞 X6 名检查——七 probes 回归全清）。
+  judge 97/0、workspace 0、probes 544/1、perf rc=0、fuzz
+  vars2/cmds 绿。**余段**：空基名数组 trace（N6.3——`(a)` 注册/
+  fire 走 arena[""] 一致、fire 条件待查）、帧销毁期上下文（N6.2）、
+  upvar.test 余 6（CompileWord OBOE 10.1/NS-3.1 + nsupvar
+  NS-1.1/NS-1.7 族）。
 - [x] **X5 OO 对象/类入命令表（2026-12-07）**：五 facet 表落地
   （`CommandTable.objects` + `CmdFacet::Object`——`info cmdtype` =
   `object` 族：::oo::class/object/Slot/singleton/abstract/configurable/

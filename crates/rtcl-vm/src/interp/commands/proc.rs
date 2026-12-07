@@ -776,6 +776,9 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         while i + 1 < args.len() {
             let other_var = args[i].as_str();
             let local_var = args[i + 1].as_str();
+            // X6 咽喉（oracle N5 6b 钉形 `upvar 0 foo arr(k2)`）：元素形
+            // 本地名统一拒绝（ObjMakeUpvarIdx 首检先于目标查找）。
+            check_link_local_name(interp, local_var)?;
             // A link made from a namespace table cannot point at a
             // procedure's variable: the variable dies with the proc's
             // frame and the link would dangle.  A `::`-qualified name
@@ -946,6 +949,9 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     while i + 1 < args.len() {
         let other_var = args[i].as_str().to_string();
         let local_var = args[i + 1].as_str().to_string();
+        // X6 咽喉（oracle N5 6b 钉形）：元素形本地名统一拒绝（帧臂
+        // 同款——ObjMakeUpvarIdx 首检先于目标查找）。
+        check_link_local_name(interp, &local_var)?;
 
         // Resolve the named variable through any existing upvar links in
         // the target scope, so aliasing an alias lands on the ULTIMATE
@@ -1014,6 +1020,43 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         UpvarLink::Global(interp.syms.borrow_mut().intern(key))
                     }
                     None => {
+                        // tclsh 律（TclObjLookupVar 帧语境，X6/N5.4 修复
+                        // 2026-12-07）：含 :: 的 otherVar 恒为**命名空间
+                        // 变量**——按目标帧的命名空间相对解析（proc 帧
+                        // ns = 定义 ns），绝不作 compiledLocal 字面名。
+                        // oracle 钉形：`upvar 0 ns::v y`（level 0 = 当前
+                        // 帧）链 ::ns::v——原形落 Frame 字面名，链接静默
+                        // 失效（写落死帧、读回旧值）。
+                        if other_var.contains("::") {
+                            let frame_ns = interp
+                                .frames
+                                .get(*fi)
+                                .and_then(|f| f.ns)
+                                .map(|id| interp.syms.borrow().get(id).to_string())
+                                .unwrap_or_else(|| "::".to_string());
+                            let canonical =
+                                interp.canonical_global_in(&frame_ns, &other_var);
+                            let (quals, _) =
+                                crate::interp::commands::namespace::split_ns_tail(&other_var);
+                            if !quals.is_empty() {
+                                let parent =
+                                    crate::interp::commands::namespace::normalise(quals);
+                                if parent != "::" && !interp.ns_exists(&parent) {
+                                    set_error_code(
+                                        interp,
+                                        &format!("TCL LOOKUP VARNAME {}", other_var),
+                                    );
+                                    return Err(Error::runtime(
+                                        format!(
+                                            "can't access \"{}\": parent namespace doesn't exist",
+                                            other_var
+                                        ),
+                                        crate::error::ErrorCode::Generic,
+                                    ));
+                                }
+                            }
+                            UpvarLink::Global(interp.syms.borrow_mut().intern(&canonical))
+                        } else {
                         // 数元素形基的帧内链接解析：`Opt(-tmpdir)` 的基
                         // `Opt` 若是帧 upvar（`variable Option` 链接），
                         // 目标 = 该全局数组的元素（oracle 9.1 tcltest
@@ -1048,6 +1091,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 frame_index: *fi,
                                 var_name: interp.syms.borrow_mut().intern(&other_var),
                             }
+                        }
                         }
                     }
                 }
@@ -1279,6 +1323,27 @@ fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
     }
 }
 
+/// X6 变量链接统一咽喉的**本地名合法性单源**（tclVar.c:4670-4688
+/// TclPtrObjMakeUpvarIdx 律）：链接的本地名不可元素形（含 "(" 且以 ")"
+/// 收尾——TIP 184 Bug 600812：形似数组引用的标量不可达）。`global` /
+/// `upvar` 创建链接全走本检查；oracle 钉形 `global arr(k)` /
+/// `upvar 0 foo arr(k2)` → `bad variable name "…": can't create a
+/// scalar variable that looks like an array element`（TCL UPVAR
+/// LOCAL_ELEMENT）。`variable` 命令自带定义面检查（Tcl_VariableObjCmd
+/// "can't define"形——namespace.rs）不入本咽喉。
+pub(crate) fn check_link_local_name(interp: &mut Interp, local: &str) -> Result<()> {
+    if local.contains('(') && local.ends_with(')') {
+        crate::interp::commands::list::set_error_code(interp, "TCL UPVAR LOCAL_ELEMENT");
+        return Err(Error::runtime(
+            format!(
+                "bad variable name \"{local}\": can't create a scalar variable that looks like an array element"
+            ),
+            crate::error::ErrorCode::Generic,
+        ));
+    }
+    Ok(())
+}
+
 pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         // Bare `global` is a no-op (var-6.5, var-6.6).
@@ -1299,6 +1364,13 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     for arg in &args[1..] {
         let name = arg.as_str();
+        // The local alias is the tail after the last `::` run
+        // (`global a::b` binds `b` — tclsh), `ns::` binds the empty name.
+        let local = super::namespace::split_var_tail(name).to_string();
+        // X6 咽喉（oracle N5.1-5.3 钉形）：元素形本地名 = 统一拒绝
+        // （TclPtrObjMakeUpvarIdx 律——`global arr(k)` 曾穿到
+        // frame_elem_insert 的 array-host expect 上 panic）。
+        check_link_local_name(interp, &local)?;
         // Every `global` name resolves against the TRUE global namespace:
         // `::`-qualified targets normalise exactly like `set` does (colon
         // runs collapse, a trailing run survives — var-6.3's
@@ -1306,9 +1378,6 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // variable), plain names are verbatim.
         let target =
             crate::interp::Interp::global_key(name).unwrap_or_else(|| name.to_string());
-        // The local alias is the tail after the last `::` run
-        // (`global a::b` binds `b` — tclsh), `ns::` binds the empty name.
-        let local = super::namespace::split_var_tail(name).to_string();
         // The alias name leaves the slot model (links and slot cells
         // don't alias); link-only aliasing keeps the frame's other slots
         // on their compiled fast path — the frame's own ops on the name

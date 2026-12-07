@@ -591,6 +591,24 @@ BASELINE 2026-11-29/30 勘误节。）
   "yield cannot suspend across an eval boundary"（rtcl 把 -f 文件顶
   层视作 eval 边界——oracle 顶层 yield 挂起正常；coro_chain 空根因，
   X8 续/与 eval 级 yield 架构相关）。
+- [x] **X6 变量链接咽喉首环（2026-12-07）**：①`check_link_local_name`
+  单源（tclVar.c:4670-4688 TclPtrObjMakeUpvarIdx 元素形本地名检查——
+  `global arr(k)`/`upvar 0 foo arr(k2)` 统一拒绝 `bad variable name …
+  looks like an array element`（TCL UPVAR LOCAL_ELEMENT）；原形 panic
+  在 frame_elem_insert 的 array-host expect）；②**Frame 臂限定名 ns
+  解析**（tclsh TclObjLookupVar 帧语境律：含 :: 的 otherVar 恒按目标
+  帧命名空间解析——`upvar 0 ns::v y` 原落 Frame 字面名静默失效，
+  N5.4=88 解锁）；③resolve_loc/remove_var 限定名臂（帧内 `unset
+  ns::v` 直达 ns 变量 + variable 声明随删——N5.5=0）；④**元素别名
+  数组访问守卫**（oracle upvar-8.8 族：基经链接解析到元素键（含 `(`）
+  再作数组访问 = `variable isn't array`（TCL LOOKUP VARNAME）三动词
+  read/set/unset 单源守卫——原形元素键当宿主直插 panic，upvar.test
+  整文件 **0 panic**）。N5 全行 SAME（5.1-5.5 + 经链建 ns 变量 +
+  嵌套定义 ns 帧相对解析）；**vars2 模糊器转绿**（X6/X7 域 PASS）。
+  judge 97/0、workspace 0、probes 544/1。**余量**：global/upvar/
+  variable 三命令创建面合并为单一 make_upvar 函数（检查/解析臂已
+  单源，函数级合并另批）；变量核心 17 处 expect 余量（用户可达面
+  已闭，类余量随 X9 模糊门禁盯守）。
 - [ ] **X4 命令表咽喉余段**（四修已落，见上）：cmd_mutate 统一
   （resolve→check→unlink→link 单入口）；import_aliases 换
   FxHashedMap。

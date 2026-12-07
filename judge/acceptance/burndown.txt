@@ -11,3 +11,8 @@ basic: basic.test:	Total	147	Passed	57	Skipped	77	Failed	13
 bigdata: bigdata.test:	Total	113	Passed	0	Skipped	113	Failed	0
 binary: binary.test:	Total	751	Passed	628	Skipped	90	Failed	33
 brodnik: brodnik.test:	Total	422	Passed	0	Skipped	422	Failed	0
+chanio: ERR
+chan: ERR
+clock-ivm: ERR
+clock-no-tzdata: ERR
+clock: ERR

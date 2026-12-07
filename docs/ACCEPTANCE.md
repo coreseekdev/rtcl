@@ -390,8 +390,12 @@ judge/run.sh / probes.sh / extract.py oracle 默认仓内构建 tclsh9.1，
 
 - X5 OO 对象/类入命令表（2026-12-07：五 facet 表 + 单键注册 + 对象
   身份公共核 + proc 覆写级联销毁 + ::oo 导出 + cmdtype 五形单源）。
-  N11（ARCH-TODO）/oo-0.6/0.7 域解锁；oo.test 族转绿以 acceptance
-  重跑为准。
+  N11（ARCH-TODO）解锁；验收重跑 **err 47→46、failed 1474→1406**
+  （oo.test 族 ERR 文件解锁入跑）。
+- X6 变量链接咽喉首环（2026-12-07：元素形本地名单源 + Frame 臂
+  限定名 ns 解析 + resolve_loc/remove_var 限定名臂 + 元素别名数组
+  访问守卫）。N5 全行 SAME、vars2 模糊器转绿、upvar.test 整文件
+  零 panic。
 - 第二轮审查 X1-X4+X8 批（2026-12-07：CLI tclMain.c 契约 + 去
   jimtcl 糖 + info complete 三律 + 命令表咽喉四修 + panic 清验证）。
   单跑终态（tools/acceptance.sh 孤儿安全形）：**err=47、failed

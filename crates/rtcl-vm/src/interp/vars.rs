@@ -1541,6 +1541,15 @@ impl Interp {
             return VarLoc::Global(self.follow_flat_key(gname));
         }
         if let Some(idx) = self.var_frame_idx() {
+            // X6（tclsh TclObjLookupVar 帧语境律，2026-12-07）：含 ::
+            // 的名字恒走命名空间解析（相对 current ns——proc 帧即定义
+            // ns），帧链接表只承载局部名、限定名不作 compiledLocal。
+            // unset/array/trace 的位置解析同源（set/get 自有的 ns_sep
+            // 路由与此对齐；oracle：proc 内 `unset ns::v` 直达 ns 变量
+            // ——N5.5 钉形）。
+            if name.contains("::") {
+                return VarLoc::Global(self.follow_flat_key(self.canonical_global(name)));
+            }
             let frame = &self.frames[idx];
             if let Some(link) = frame.upvar_get(&self.syms, name) {
                 return match link {
@@ -1789,6 +1798,20 @@ impl Interp {
     }
 
     // -- D1 步骤 3：元素直访（loc 域分派——免平键构建/再拆）--------
+
+    /// X6（oracle upvar-8.8 钉形族，2026-12-07）：基经链接解析到
+    /// **元素**键（含 '('——`upvar x(a) b` 的 b）再作数组访问 =
+    /// 元素不可数组化，统一 `… "b(2)": variable isn't array`
+    /// （TCL LOOKUP VARNAME）。原形把元素键当宿主标记/直插——
+    /// loc/global 两层键形不对称，array-host expect 用户可达
+    /// （upvar.test panic 根因）。纯函数（读路径在 &self 语境——
+    /// errorCode 由 &mut 调用方补设）。
+    fn elem_alias_array_err(base_key: &str, name: &str, verb: &str) -> Option<(String, String)> {
+        base_key.contains('(').then(|| {
+            let base = name.split('(').next().unwrap_or(name).to_string();
+            (base, format!("can't {} \"{}\": variable isn't array", verb, name))
+        })
+    }
 
     /// 元素读（loc 域）：宿主 Var 子表直取（省平键构建）。
     fn loc_elem_get(&self, loc: &VarLoc, index: &str) -> Option<&Value> {
@@ -2253,6 +2276,29 @@ impl Interp {
             self.global_remove(key.as_str());
             return;
         }
+        // X6（tclsh TclObjLookupVar 帧语境律，2026-12-07）：含 :: 的
+        // 名字恒 ns 解析——帧内 unset 直达 ns 变量（N5.5 钉形：
+        // `global ns::v; unset ns::v` 真删 ::ns::v；原形落帧字面名
+        // no-op，全局条目滞留）。variable 声明随 unset 摘除，宿主 ns
+        // 按名字自身 quals 段（与 resolve_var_link 注册键同形）。
+        if name.contains("::") {
+            let key = self.follow_flat_key(self.canonical_global(name));
+            self.global_remove(key.as_str());
+            let (quals, _) =
+                super::commands::namespace::split_ns_tail(name.strip_prefix("::").unwrap_or(name));
+            let cur = self.syms.borrow().get(self.current_namespace).to_string();
+            let host = if quals.is_empty() {
+                cur
+            } else if name.starts_with("::") {
+                super::commands::namespace::normalise(quals)
+            } else {
+                super::commands::namespace::qualify(&cur, &quals)
+            };
+            if let Some(info) = self.namespaces.get_mut(&host) {
+                info.variables.remove(&key);
+            }
+            return;
+        }
         if self.var_frame_idx().is_none() {
             let key = self.follow_flat_key(self.canonical_global(name));
             self.global_remove(key.as_str());
@@ -2511,6 +2557,13 @@ impl Interp {
             // Tcl 9（S8 读侧收尾）：裸名数组基只落当前 ns 的表——元素
             // 读与元素写/info exists 同一落点（后两者已是 ns-only），
             // 同名全局数组在体里不可见（tclVar.c：TCL_NAMESPACE_ONLY）。
+            if let Some((_, msg)) = Self::elem_alias_array_err(
+                &loc.base_name(&self.syms.borrow()).to_string(),
+                name,
+                "read",
+            ) {
+                return Err(Error::runtime(msg, ErrorCode::Generic));
+            }
             if self.loc_is_array(&loc) {
                 // D1 步骤 3：元素读经子表直取（loc_elem_get——免平键
                 // 构建）。
@@ -2957,6 +3010,14 @@ impl Interp {
             // 数组基解析走 resolve_loc（Tcl 9：裸名只落当前 ns 的表，
             // 不再链到全局；元素读写同键）。
             let loc = self.resolve_loc(array_name);
+            let base_key_owned = loc.base_name(&self.syms.borrow()).to_string();
+            if let Some((base, msg)) = Self::elem_alias_array_err(&base_key_owned, name, "set") {
+                crate::interp::commands::list::set_error_code(
+                    self,
+                    &format!("TCL LOOKUP VARNAME {}", base),
+                );
+                return Err(Error::runtime(msg, ErrorCode::Generic));
+            }
             if self.loc_is_array(&loc) {
                 // D1 步骤 1/3：存在性 = 插入的新建位；元素经子表直落
                 // （loc_elem_insert——免平键构建/再拆；计数/历史随新建
@@ -3717,6 +3778,14 @@ impl Interp {
             let idx = index.to_string();
             // 数组基解析走 resolve_loc（Tcl 9：裸名只落当前 ns 的表）。
             let loc = self.resolve_loc(array_name);
+            let base_key_owned = loc.base_name(&self.syms.borrow()).to_string();
+            if let Some((base, msg)) = Self::elem_alias_array_err(&base_key_owned, name, "unset") {
+                crate::interp::commands::list::set_error_code(
+                    self,
+                    &format!("TCL LOOKUP VARNAME {}", base),
+                );
+                return Err(Error::runtime(msg, ErrorCode::Generic));
+            }
             if self.loc_is_array(&loc) {
                 if self.loc_elem_remove(&loc, index) {
                     // Removed element: mutation invalidates searches

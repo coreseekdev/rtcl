@@ -1,15 +1,15 @@
 aaa_exit 2 2 0 0 OK
 abstractlist 123 0 123 0 OK
 appendComp 48 39 5 4 OK
-append 52 47 0 5 OK
+append 52 44 3 5 OK
 apply 44 37 4 3 OK
 assemble 281 31 4 246 OK
 assocd 11 0 11 0 OK
 async 12 0 12 0 OK
 autoMkindex 11 3 1 7 OK
-basic 147 93 34 20 OK
+basic 147 57 77 13 OK
 bigdata 113 0 113 0 OK
-binary 751 628 86 37 OK
+binary 751 628 90 33 OK
 brodnik 422 0 422 0 OK
 chanio: 0 0 0 0 ERR
 chan: 0 0 0 0 ERR
@@ -22,7 +22,7 @@ cmdInfo 12 0 12 0 OK
 cmdMZ 97 67 1 29 OK
 compExpr-old 184 183 1 0 OK
 compExpr 82 75 2 5 OK
-compile 171 125 11 35 OK
+compile 171 106 33 32 OK
 concat 9 9 0 0 OK
 config 9 9 0 0 OK
 coroutine: 0 0 0 0 ERR
@@ -39,7 +39,7 @@ execute 157 75 78 4 OK
 expr-old 461 424 31 6 OK
 expr 2168 2134 31 3 OK
 fCmd: 0 0 0 0 ERR
-fileName: 0 0 0 0 ERR
+fileName 306 37 185 84 OK
 fileSystemEncoding: 0 0 0 0 ERR
 fileSystem: 0 0 0 0 ERR
 foreach 43 42 0 1 OK
@@ -61,7 +61,7 @@ if 73 64 0 9 OK
 incr-old 14 14 0 0 OK
 incr 69 67 0 2 OK
 indexObj 65 0 65 0 OK
-info 288 107 3 178 OK
+info 288 110 5 173 OK
 init: 0 0 0 0 ERR
 interp: 0 0 0 0 ERR
 ioCmd: 0 0 0 0 ERR
@@ -70,7 +70,7 @@ io: 0 0 0 0 ERR
 ioTrans 106 17 37 52 OK
 join 10 10 0 0 OK
 lfilter 26 26 0 0 OK
-lindex 84 83 0 1 OK
+lindex 84 46 37 1 OK
 link 77 0 77 0 OK
 linsert 28 28 0 0 OK
 listObj 50 42 8 0 OK
@@ -87,7 +87,7 @@ lreplace 3579 3579 0 0 OK
 lsearch 165 164 0 1 OK
 lseq 145 112 15 18 OK
 lsetComp 19 17 0 2 OK
-lset 89 67 1 21 OK
+lset 89 0 89 0 OK
 macOSXFCmd 14 0 14 0 OK
 macOSXLoad 0 0 0 0 OK
 main 67 11 36 20 OK
@@ -109,7 +109,7 @@ opt 31 31 0 0 OK
 package: 0 0 0 0 ERR
 parseExpr 286 64 219 3 OK
 parseOld 158 157 0 1 OK
-parse 271 113 149 9 OK
+parse 271 85 181 5 OK
 pid 5 4 0 1 OK
 pkgMkIndex: 0 0 0 0 ERR
 platform 9 5 2 2 OK
@@ -138,8 +138,8 @@ source 23 12 0 11 OK
 split 18 18 0 0 OK
 stack 3 0 0 3 OK
 stringObj 85 0 85 0 OK
-string 1419 1241 10 168 OK
-subst 71 67 0 4 OK
+string 705 615 12 78 OK
+subst 71 66 1 4 OK
 switch 144 144 0 0 OK
 tailcall: 0 0 0 0 ERR
 tcltest: 0 0 0 0 ERR
@@ -159,8 +159,8 @@ unload 27 0 20 7 OK
 uplevel 57 57 0 0 OK
 upvar: 0 0 0 0 ERR
 utfext: 0 0 0 0 ERR
-utf 399 158 223 18 OK
-util 462 243 151 68 OK
+utf 399 148 251 0 OK
+util 462 242 152 68 OK
 var 221 178 21 22 OK
 while-old 15 15 0 0 OK
 while 46 45 0 1 OK

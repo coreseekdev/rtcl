@@ -120,11 +120,13 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `after ms ?script ...?`
 pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
+        // X13/timer-6.1（oracle 钉形）：usage = "option ?arg ...?"
+        //（渲染 = 头 + usage——usage 含命令名会双重 "after after"）。
         return Err(Error::wrong_args_with_usage(
             "after",
             2,
             args.len(),
-            "after option ?arg ...?",
+            "option ?arg ...?",
         ));
     }
 
@@ -227,7 +229,17 @@ fn after_cancel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Try matching as "after#N"
     if let Some(id_str) = target.strip_prefix("after#") {
         if let Ok(id) = id_str.parse::<u64>() {
+            if std::env::var_os("RTCL_X13_DBG").is_some() {
+                let ids: Vec<u64> = interp.event_queue.iter().map(|ev| ev.id).collect();
+                let fires: Vec<u64> = interp.event_queue.iter().map(|ev| ev.fire_at_ms).collect();
+                eprintln!("X13DBG cancel id={} queue={:?} fires={:?}", id, ids, fires);
+            }
             interp.event_queue.retain(|ev| ev.id != id);
+            // X13/timer-3.3：泵快照批内的未触发事件同样删除（重入
+            // cancel 触达批——3.3 钉形：200ms cancel 删 300ms 事件）。
+            if let Some(b) = interp.event_batch.as_mut() {
+                b.retain(|ev| ev.id != id);
+            }
             return Ok(Value::empty());
         }
     }
@@ -327,6 +339,9 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "catch {{trace remove variable {} write ::__rtcl_vwait_mark}}; set ::__rtcl_vwait_fired 0; trace add variable {} write ::__rtcl_vwait_mark",
         quoted, quoted
     ));
+    // X13/timer-5.1：挂泵停止旗（写触发即断出——tclsh trace 即返）。
+    interp.event_stop_flag = Some("__rtcl_vwait_fired".to_string());
+    interp.event_stop_hit.set(false);
 
     loop {
         // vwait 每轮重臂通道处理器批标记（tclsh 电平语义：注册保持、
@@ -338,10 +353,11 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let processed = process_events(interp, false, None)?;
 
         // Check the write flag (X15 trace 律——任意写即触发，含同值重写)
-        let fired = interp
-            .get_var("__rtcl_vwait_fired")
-            .map(|v| v.as_str() == "1")
-            .unwrap_or(false);
+        let fired = interp.event_stop_hit.get()
+            || interp
+                .get_var("__rtcl_vwait_fired")
+                .map(|v| v.as_str() == "1")
+                .unwrap_or(false);
         if fired {
             break;
         }
@@ -427,6 +443,8 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
+    interp.event_stop_flag = None;
+    interp.event_stop_hit.set(false);
     }
 
     Ok(Value::empty())
@@ -596,31 +614,54 @@ fn process_events(
         }
     }
 
-    // Collect indices of ready events (fire in order of scheduling)
+    // X13/timer-5.1（oracle {2 24 4} 钉形，2026-12-07）：事件泵 =
+    // **快照趟**——入泵时已排队者触发，趟内链式新增（回调里 after
+    // idle/in）让到**下一趟**（tclsh 的 ServiceIdle 快照语义 + vwait
+    // trace 即返在趟边界断出）。按 fire-time 序出队（timer-3.3 律：
+    // 200ms 的 cancel 必先于 300ms 的事件）。
+    let mut batch = std::mem::take(&mut interp.event_queue);
+    // X13/timer-3.3：批挂 Interp（重入 after cancel 删批+队列双侧）。
+    interp.event_batch = Some(std::mem::take(&mut batch));
     loop {
-        // Find the next ready event
-        let idx = interp.event_queue.iter().position(|ev| {
-            if idle_only {
-                ev.is_idle
-            } else {
-                ev.is_idle || ev.fire_at_ms <= now
-            }
-        });
+        // X13/timer-5.1：趟走完整快照（tclsh 律：快照内全部触发、
+        // 链式新增让到下一趟；vwait 的 trace 即返在**趟边界**生效
+        // ——{2 24 4} 钉形：趟内 A(x=2)+B(y=24)、B3 让出）。
+        let Some(b) = interp.event_batch.as_mut() else { break };
+        let idx = b
+            .iter()
+            .enumerate()
+            .filter(|(_, ev)| {
+                if idle_only {
+                    ev.is_idle
+                } else {
+                    ev.is_idle || ev.fire_at_ms <= now
+                }
+            })
+            .min_by_key(|(_, ev)| ev.fire_at_ms)
+            .map(|(i, _)| i);
 
         let Some(idx) = idx else { break };
 
         // Remove the event before executing (prevents infinite loops with `after 0`)
-        let ev = interp.event_queue.remove(idx);
+        let ev = b.remove(idx);
         fired += 1;
 
         // Execute the script; console face dumps errorInfo + ("after"
         // script) 尾帧（tclsh bgerror 实测形），the host bridge collects.
+        // 趟内新增事件落 interp.event_queue（下一趟）。
         fire_event_script(
             interp,
             &ev.script,
             Some("\n    (\"after\" script)"),
             errors.as_deref_mut(),
         );
+    }
+    // 批残余回队并与趟内新增归并（fire_at, id 序保持触发序）。
+    if let Some(left) = interp.event_batch.take() {
+        interp.event_queue.extend(left);
+        interp
+            .event_queue
+            .sort_by(|a, b| a.fire_at_ms.cmp(&b.fire_at_ms).then(a.id.cmp(&b.id)));
     }
 
     Ok(fired)
@@ -635,13 +676,38 @@ pub(crate) fn fire_event_script(
     suffix: Option<&str>,
     mut errors: Option<&mut Vec<String>>,
 ) -> bool {
+    // X13/timer-8.1（oracle 事件回调作用域律，2026-12-07）：事件回调
+    // 一律**全局作用域**求值——tclsh 的 after/timer 回调不入调用方帧
+    // （`proc foo { set x untouched; after 100 {set x after}; update }`
+    // 的回调写 ::x、foo 局部不受染——rtcl 原形在调用方帧求值染局部）。
+    // 帧 + ns 作用域全弹出（保存/恢复跨 update/vwait 泵）。
+    let saved_frames = std::mem::take(&mut interp.frames);
+    let saved_ns_stack = std::mem::take(&mut interp.ns_stack);
+    let saved_ns_level0 = std::mem::take(&mut interp.ns_level0);
+    let saved_ns = std::mem::replace(
+        &mut interp.current_namespace,
+        interp.syms.borrow_mut().intern("::"),
+    );
     let mut errored = false;
     let saved_info = interp.err_info.take();
     let saved_fresh = std::mem::take(&mut interp.err_fresh);
     let saved_subst = std::mem::take(&mut interp.err_from_subst);
     let saved_pending = interp.err_pending_top.take();
     let saved_chain = std::mem::take(&mut interp.err_pending_chain);
-    if let Err(e) = interp.eval(script) {
+    let eval_res = interp.eval(script);
+    // 作用域恢复先于错误落账（帧/ns 已回——errorInfo 的帧归因与调用
+    // 方一致）。
+    interp.frames = saved_frames;
+    interp.ns_stack = saved_ns_stack;
+    interp.ns_level0 = saved_ns_level0;
+    interp.current_namespace = saved_ns;
+    // X13/timer-5.1：vwait 停止旗检查（旗名在役且已置 = 中段断出）。
+    if let Some(name) = interp.event_stop_flag.clone() {
+        if interp.get_var(&name).map(|v| v.as_str() == "1").unwrap_or(false) {
+            interp.event_stop_hit.set(true);
+        }
+    }
+    if let Err(e) = eval_res {
         errored = true;
         let mut dump = interp
             .err_info

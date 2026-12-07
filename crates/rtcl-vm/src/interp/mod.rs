@@ -1307,6 +1307,16 @@ pub struct Interp {
     /// Event queue for `after`/`vwait`/`update`.
     #[cfg(feature = "std")]
     pub(crate) event_queue: Vec<TimedEvent>,
+    /// X13/timer-5.1（tclsh vwait = trace 即返律，2026-12-07）：vwait
+    /// 挂事件泵停止旗——写 trace 触发即中断 process_events 中段（tclsh
+    /// 的 trace 即返语义：首个写事件后 vwait 立即返回，残余链交后续
+    /// update；泵末轮询会漏中段断点——timer-5.1 {2 24 4} 钉形）。
+    pub(crate) event_stop_flag: Option<String>,
+    /// X13/timer-3.3：泵的**快照批**（process_events 持有期间挂此）——
+    /// 重入 `after cancel` 必须触达批内未触发事件（cancel 删批+队列
+    /// 双侧；批为 None = 非泵送期）。
+    pub(crate) event_batch: Option<Vec<crate::interp::TimedEvent>>,
+    pub(crate) event_stop_hit: std::cell::Cell<bool>,
     /// Next event ID counter for `after` scheduling.
     #[cfg(feature = "std")]
     pub(crate) next_event_id: u64,
@@ -1607,6 +1617,9 @@ impl Interp {
             xtrace_callback: String::new(),
             #[cfg(feature = "std")]
             event_queue: Vec::new(),
+            event_stop_flag: None,
+            event_batch: None,
+            event_stop_hit: std::cell::Cell::new(false),
             #[cfg(feature = "io")]
             copy_jobs: Vec::new(),
             #[cfg(feature = "net")]

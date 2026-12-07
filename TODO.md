@@ -585,6 +585,12 @@ BASELINE 2026-11-29/30 勘误节。）
   （参数化终止符），补 ParseAllWhiteSpace/ParseComment 的 \<NL> 规则
   与 trailing-garbage 检查。N3 五最小输入 SAME；complete 模糊非 $()
   分歧归零。
+- [x] **X8 panic 清（2026-12-07 验证）**：grapheme next 形状电池
+  （8 形）零 panic（misc.rs:4727 面已消）；coroutine/grapheme 官方
+  文件 rc=0 零 panic。余量：顶层 `coroutine {yield}` 的
+  "yield cannot suspend across an eval boundary"（rtcl 把 -f 文件顶
+  层视作 eval 边界——oracle 顶层 yield 挂起正常；coro_chain 空根因，
+  X8 续/与 eval 级 yield 架构相关）。
 - [ ] **X4 命令表统一咽喉**：cmd_mutate（resolve→check→unlink→link）；
   rename 目标存在报错；重定义保留表位；hide/expose 按 facet；info
   cmdtype 走 resolve_command_common；import_aliases 换 FxHashedMap。

@@ -1791,6 +1791,11 @@ impl Interp {
                         self.cur_cmd_line = self.cur_cmd_line.max(1) + nl;
                     }
                 }
+                // X15 词单元行基（vm_exec EvalScript 同律——树走查孪生）：
+                // 嵌套单元 line_offset = 词行 - 1（word_idx 缺席 =
+                // Concat 部件等——命令行兜底）。line_offset 陈旧 0 时嵌
+                // 套单元行坍缩为括号相对（incr n -[ln] 词行钉形）。
+                let saved_word_offset = self.line_offset;
                 if same_unit && self.lexical_body {
                     self.next_eval_lexical = true;
                 }
@@ -1799,9 +1804,14 @@ impl Interp {
                 // inner command dispatches): one level of the nesting
                 // budget, so that deep `[` nesting is an error, not a
                 // stack overflow.
-                self.enter_nested()?;
+                let entered = self.enter_nested();
+                if entered.is_err() {
+                    self.line_offset = saved_word_offset;
+                    return Err(entered.unwrap_err());
+                }
                 let r = self.eval(cmd_text);
                 self.leave_nested();
+                self.line_offset = saved_word_offset;
                 match r {
                     Ok(v) => Ok(v),
                     Err(e) => {

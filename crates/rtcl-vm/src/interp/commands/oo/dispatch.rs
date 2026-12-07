@@ -181,6 +181,11 @@ pub(super) fn method_proc_def(
         body: Rc::from(body),
         statics: Rc::new(HashMap::default()),
         compiled: None,
+        // OO 合成体 = 运行时构造（无定义词现场）——`type proc` 体相对
+        //（X15/info-frame provenance 律）。
+        src_file: None,
+        body_base: 0,
+        lambda_term: None,
     }
 }
 

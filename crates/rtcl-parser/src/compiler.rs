@@ -720,15 +720,14 @@ impl Compiler {
         self.sub_depth += 1;
         let saved = (self.span_base, self.line_base, self.line_ctx);
         self.span_base = content_start;
-        // tclsh 在**编译 proc 体**里把括号内容内联进同一行表（行 = 单元
-        // 绝对行）；TclEvalEx 语境（文件/eval 顶层）逐命令执行，括号
-        // 内容是独立脚本（行 = 括号内相对行）。proc 体语境 = locals_mode
-        // 且非顶层 slot 单元（运行时 in_locals_unit 同款判据）。line_ctx
-        //（嵌套独立单元继承的行上下文）两种语境都保持外层值——文件
-        // 语境的嵌套体行号不随括号平移。
-        if self.locals_mode && !self.toplevel_slots {
-            self.line_base = self.line_index.line_of(content_start as usize);
-        }
+        // tclsh 行表：内联括号内容行 = **单元绝对行**（文件/proc 体皆然
+        // ——oracle info frame -1 词行钉形 2026-12-07：probe4 line 5 /
+        // Gm1 line 29 = 展开词所在文件行；proc 体 errorInfo
+        // `(procedure "p" line N)` 体相对 = 体单元 line_base 已体相对，
+        // 平移后仍体相对 ✓ 两语境同律）。旧面只平移 proc 体语境——文件
+        // 语境括号行坍缩为括号相对 1（upvar-10.1 OBOE 根因）。line_ctx
+        //（嵌套独立单元继承的行上下文）两语境都保持外层值。
+        self.line_base = self.line_index.line_of(content_start as usize);
         self.bytecode.emit(OpCode::SubMark, self.abs_line(cmd));
         if commands.is_empty() {
             self.bytecode.emit(OpCode::PushEmpty, self.abs_line(cmd));

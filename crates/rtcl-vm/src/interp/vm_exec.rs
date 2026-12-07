@@ -822,12 +822,15 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     interp.err_pending_top = None;
                     interp.err_pending_unit_frame = false;
                 }
-                // 行号随帧走（append 时才更新 err_line）。体相对行 =
-                // 属主行 + 内容坐标日志行 - 1（we5/D 双钉形同式）。
+                // 行号随帧走（append 时才更新 err_line）。err_line =
+                // 内层失败命令的**单元相对行**（X15 行基律 2026-12-07：
+                // 内联括号内容行 = 单元绝对行——flip 后 err_line 已是
+                // 体/单元相对真值，旧「属主行 + 括号相对内容行 - 1」折
+                // 叠双计平移——we5/D 双钉形 = err_line 直取（两形皆 2）。
                 interp.err_pending_top = Some((
                     text.to_string(),
                     st.entry_offset + site.line as usize,
-                    Some(site.line as usize + interp.err_line.saturating_sub(1)),
+                    Some(interp.err_line.max(site.line as usize)),
                 ));
                 interp.err_pending_unit_frame = true;
                 // A word/operand bracket error is a substitution-origin
@@ -1715,7 +1718,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 op_sub_end_store_local_pop(interp, code, st, *slot)
             }
             OpCode::SubEndStoreVarPop(idx) => op_sub_end_store_var_pop(interp, code, st, *idx),
-            OpCode::SubEndReturn => op_sub_end_return(st),
+            OpCode::SubEndReturn => op_sub_end_return(interp, code, st),
             OpCode::SwapToNextMark => {
                 op_swap_to_next_mark(st);
                 Ok(())
@@ -1754,7 +1757,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             OpCode::SubSlotImm(a, k) => op_sub_slot_imm(interp, code, st, *a, *k),
             OpCode::SubEndDynCall(argc) => {
                 sync_interp_site(interp, code, st);
-                let r = op_sub_end_dyn_call(interp, st, *argc);
+                let r = op_sub_end_dyn_call(interp, code, st, *argc);
                 st.guard_ok = false;
                 r
             }
@@ -1862,7 +1865,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 Ok(())
             }
             OpCode::SubEnd => {
-                op_sub_end(st);
+                op_sub_end(interp, code, st);
                 Ok(())
             }
             OpCode::BeginCmd(site_idx) => op_begin_cmd(interp, code, st, *site_idx),
@@ -2397,7 +2400,7 @@ fn op_sub_end_store_local_pop(
     st: &mut VmState,
     slot: u16,
 ) -> Result<()> {
-    op_sub_end(st);
+    op_sub_end(interp, code, st);
     op_store_local_pop(interp, code, st, slot)
 }
 
@@ -2410,15 +2413,19 @@ fn op_sub_end_store_var_pop(
     st: &mut VmState,
     idx: u16,
 ) -> Result<()> {
-    op_sub_end(st);
+    op_sub_end(interp, code, st);
     op_store_var(interp, code, st, u32::from(idx), false)
 }
 
 /// `[SubEnd, Return]` — `return [...]`: close the bracket region, then
 /// return the value (the `Return` arm's exact completion).
 #[inline]
-fn op_sub_end_return(st: &mut VmState) -> Result<()> {
-    op_sub_end(st);
+fn op_sub_end_return(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+) -> Result<()> {
+    op_sub_end(interp, code, st);
     let v = st.pop_val();
     Err(Error::ret(Some(v)))
 }
@@ -2620,7 +2627,7 @@ fn op_slot_set_add_ss(
     let va = slot_read_or_name(interp, code, a as usize)?;
     let vb = slot_read_or_name(interp, code, b as usize)?;
     let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
-    op_sub_end(st);
+    op_sub_end(interp, code, st);
     let dst = dst as usize;
     if let Err(v) = interp.frame_slot_write_move(dst, v) {
         let name = code.locals().get(dst).map(String::as_str).unwrap_or("");
@@ -2648,7 +2655,7 @@ fn op_var_set_add_vv(
     let va = var_read(interp, code, u32::from(a))?;
     let vb = var_read(interp, code, u32::from(b))?;
     let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
-    op_sub_end(st);
+    op_sub_end(interp, code, st);
     let name = code.get_const(u32::from(dst)).unwrap_or("");
     interp.set_var(name, v)?;
     Ok(())
@@ -2736,10 +2743,11 @@ fn op_sub_slot_slot(
 #[inline]
 fn op_sub_end_dyn_call(
     interp: &mut Interp,
+    code: &ByteCode,
     st: &mut VmState,
     argc: u16,
 ) -> Result<()> {
-    op_sub_end(st);
+    op_sub_end(interp, code, st);
     let from = st.stack.len() - argc as usize;
     st.collect_args_into_scratch(from);
     let v = dispatch_site(interp, st, dispatch_dynamic)?;
@@ -2751,10 +2759,11 @@ fn op_sub_end_dyn_call(
 #[inline]
 fn op_sub_end_call(
     interp: &mut Interp,
+    code: &ByteCode,
     st: &mut VmState,
     argc: u16,
 ) -> Result<()> {
-    op_sub_end(st);
+    op_sub_end(interp, code, st);
     let from = st.stack.len() - argc as usize;
     st.collect_args_into_scratch(from);
     let v = dispatch_site(interp, st, dispatch_call)?;
@@ -2764,8 +2773,12 @@ fn op_sub_end_call(
 
 /// `[SubEnd, Add]` — close the bracket region, then add.
 #[inline]
-fn op_sub_end_add(st: &mut VmState) -> Result<()> {
-    op_sub_end(st);
+fn op_sub_end_add(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+) -> Result<()> {
+    op_sub_end(interp, code, st);
     arith(st, '+')
 }
 
@@ -3613,18 +3626,31 @@ fn op_continue(interp: &mut Interp, st: &mut VmState) -> Result<()> {
 #[inline]
 fn sync_interp_site(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
     let idx = st.pending_site;
-    if idx != usize::MAX {
-        let site = &code.sites[idx];
-        interp.cur_cmd_text = site.text;
-        interp.cur_cmd_line = site.line_rel as usize;
-        interp.cur_cmd_word_srcs = super::util::WordSrcs::from_slice(&site.word_srcs);
-        interp.line_offset = st.entry_offset + site.line_delta as usize;
-        interp.cur_cmd_line_abs = st.entry_offset + site.line as usize;
-        // X15 词级行增量基线（命令头偏移 + 单元绝对行）。
-        interp.cur_cmd_base_pos = site.text.start as usize;
-        interp.cur_cmd_base_line = st.entry_offset + site.line as usize;
-        st.pending_site = usize::MAX;
+    if sync_interp_site_lines(interp, code, st) {
+        interp.cur_cmd_word_srcs = super::util::WordSrcs::from_slice(&code.sites[idx].word_srcs);
     }
+}
+
+/// X15/info-frame 轻量行同步（2026-12-07 拆分）：行字段 4 个 int 写
+/// （无分配——`WordSrcs` 物化只在全量同步臂）——每命令分派一次，
+/// call_proc 调用点快照（`-1` line 律）与 def 面锚定捕获同源取真。
+/// 返回 true = 本次消费了 pending_site（调用方补词源同步）。
+#[inline]
+fn sync_interp_site_lines(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> bool {
+    let idx = st.pending_site;
+    if idx == usize::MAX {
+        return false;
+    }
+    let site = &code.sites[idx];
+    interp.cur_cmd_text = site.text;
+    interp.cur_cmd_line = site.line_rel as usize;
+    interp.line_offset = st.entry_offset + site.line_delta as usize;
+    interp.cur_cmd_line_abs = st.entry_offset + site.line as usize;
+    // X15 词级行增量基线（命令头偏移 + 单元绝对行）。
+    interp.cur_cmd_base_pos = site.text.start as usize;
+    interp.cur_cmd_base_line = st.entry_offset + site.line as usize;
+    st.pending_site = usize::MAX;
+    true
 }
 
 #[inline(always)]
@@ -3658,7 +3684,7 @@ fn op_body_mark_framed(st: &mut VmState) {
 }
 
 #[inline]
-fn op_sub_end(st: &mut VmState) {
+fn op_sub_end(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
     crate::interp::dbgtrace::event("sub_end", "");
     // Close the bracket region and restore its owning command as current:
     // the bracket's inner commands clobbered cur_site, and the owner's
@@ -3666,6 +3692,12 @@ fn op_sub_end(st: &mut VmState) {
     // `nosuch [list a]` logs `"nosuch [list a]"`, not `"list a"`).
     if let Some(region) = st.bodies.pop() {
         st.cur_site = region.site();
+        // X15/info-frame（owner 不变式，2026-12-07）：内层括号命令的分
+        // 派同步消费 pending_site——owner 其后的词求值/自身分派（def 锚
+        // 定捕获、call_proc 调用点行快照的源）必须见 owner 站点。重挂
+        // + 即时同步（int 写 + 词源胖指针复制，零分配）。
+        st.pending_site = st.cur_site;
+        sync_interp_site(interp, code, st);
     }
 }
 
@@ -3893,7 +3925,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         OpCode::ExprMark => {
             st.bodies.push(Region::Expr(st.cur_site));
         }
-        OpCode::SubEnd => op_sub_end(st),
+        OpCode::SubEnd => op_sub_end(interp, code, st),
         OpCode::Call { argc, .. } => {
             let from = st.stack.len() - *argc as usize;
             st.collect_args_into_scratch(from);
@@ -3920,11 +3952,44 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         // ── Evaluation ──────────────────────────────────────────────────
         OpCode::EvalScript => {
             let script = st.pop_val();
+            // X15/info-frame 行基（2026-12-07，upvar-10.1 Concat 部件钉
+            // 形）：EvalScript 词单元 = 独立编译单元（Concat 部件/Expand
+            // 内层/不可内联括号——try_compile_sub 不收），line_base=0 时
+            // 嵌套单元行坍缩为括号相对 1。行基两臂：①词 span 精确探
+            // （词切片 == [script]——词行 = 基线 + 头至词起点换行数）；
+            // ②命令行兜底（同词行 ≈ 命令行——单行命令形逐字节等价）。
+            // oracle：incr n -[ln] 词行 = 调用行（nest2 C 钉形 inner=12）。
+            let saved_offset = interp.line_offset;
+            {
+                let src = interp.cur_source.clone();
+                let s = script.as_str();
+                let mut base = interp.cur_cmd_line_abs.max(1);
+                for span in interp.cur_cmd_word_srcs.iter() {
+                    let sl = span.slice(&src);
+                    if sl.len() == s.len() + 2
+                        && sl.starts_with('[')
+                        && sl.ends_with(']')
+                        && &sl[1..sl.len() - 1] == s
+                    {
+                        let pos = (span.start as usize).min(src.len());
+                        let bp = interp.cur_cmd_base_pos;
+                        let nl = src.as_bytes()[bp.min(pos)..pos]
+                            .iter()
+                            .filter(|&&b| b == b'\n')
+                            .count();
+                        base = interp.cur_cmd_base_line + nl;
+                        break;
+                    }
+                }
+                // 嵌套单元 line 1 = 词行 → line_offset = 词行 - 1。
+                interp.line_offset = base.max(1) - 1;
+            }
             // A nested eval of bracket text nests native frames without a
             // proc call: one level of the nesting budget.
             interp.enter_nested()?;
             let nested = interp.eval_bracket(script.as_str());
             interp.leave_nested();
+            interp.line_offset = saved_offset;
             match nested {
                 Ok(v) => st.stack.push(v),
                 Err(e) => {
@@ -3991,7 +4056,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             op_sub_end_store_local_pop(interp, code, st, *slot)?
         }
         OpCode::SubEndStoreVarPop(idx) => op_sub_end_store_var_pop(interp, code, st, *idx)?,
-        OpCode::SubEndReturn => op_sub_end_return(st)?,
+        OpCode::SubEndReturn => op_sub_end_return(interp, code, st)?,
         OpCode::SwapToNextMark => op_swap_to_next_mark(st),
         OpCode::ForNextIncrLocal(site, slot, amount, t) => {
             op_for_next_incr_local(interp, code, st, *site, *slot, *amount, *t)?
@@ -4022,9 +4087,9 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         }
         OpCode::SubSlotImm(a, k) => op_sub_slot_imm(interp, code, st, *a, *k)?,
         OpCode::SubSlotSlot(a, b) => op_sub_slot_slot(interp, code, st, *a, *b)?,
-        OpCode::SubEndDynCall(argc) => op_sub_end_dyn_call(interp, st, *argc)?,
-        OpCode::SubEndCall { argc, .. } => op_sub_end_call(interp, st, *argc)?,
-        OpCode::SubEndAdd => op_sub_end_add(st)?,
+        OpCode::SubEndDynCall(argc) => op_sub_end_dyn_call(interp, code, st, *argc)?,
+        OpCode::SubEndCall { argc, .. } => op_sub_end_call(interp, code, st, *argc)?,
+        OpCode::SubEndAdd => op_sub_end_add(interp, code, st)?,
         OpCode::AddVarVar(a, b) => op_add_var_var(interp, code, st, *a, *b)?,
         OpCode::AddVarImm(a, k) => op_add_var_imm(interp, code, st, *a, *k)?,
         OpCode::CmpVarVar(a, b, cc) => op_cmp_var_var(interp, code, st, *a, *b, *cc)?,

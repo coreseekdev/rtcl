@@ -19,6 +19,28 @@ use crate::interp::Interp;
 use crate::value::{tcl_quote, Value};
 
 /// Current monotonic time in milliseconds, from the host clock.
+/// X13/timer-1.1.2（oracle 钟源律）：`timer at` 绝对时间的 epoch µs
+/// 现值。`clock` 特性缺席的构建（no-default-features/wasm 门）无 clock
+/// 模块——单调钟毫秒换算兜底（量纲一致性以 at 形调用面为准；特性面
+/// 行为只在全特性构建验证）。
+fn epoch_microseconds(interp: &Interp) -> u64 {
+    #[cfg(feature = "clock")]
+    {
+        match crate::interp::commands::clock::clock_microseconds() {
+            Ok(v) => v
+                .as_int()
+                .map(|i| i.max(0) as u64)
+                .unwrap_or_else(|| (now_ms(interp) as u64).saturating_mul(1_000)),
+            Err(_) => (now_ms(interp) as u64).saturating_mul(1_000),
+        }
+    }
+    #[cfg(not(feature = "clock"))]
+    {
+        let _ = interp;
+        (now_ms(interp) as u64).saturating_mul(1_000)
+    }
+}
+
 fn now_ms(interp: &Interp) -> u64 {
     interp.clock.now_ms() as u64
 }
@@ -1049,11 +1071,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // clock microseconds + 偏移）——delta 对 epoch 现值求差
                 // （原形 now_ms = 单调钟，量纲错位 → 目标落到小时外，
                 // vwait 永等挂死）。
-                let now_us = match crate::interp::commands::clock::clock_microseconds() {
-                    Ok(v) => v.as_int().map(|i| i.max(0) as u64)
-                        .unwrap_or_else(|| (now_ms(interp) as u64).saturating_mul(1_000)),
-                    Err(_) => (now_ms(interp) as u64).saturating_mul(1_000),
-                };
+                let now_us = epoch_microseconds(interp);
                 let target_us = delay_us.saturating_mul(unit_us);
                 // X13/timer-13.8：at 的绝对 target 秒→ns 转换溢出 =
                 // 同律 overflow（oracle：LLONG_MAX µs 级 target 秒）。
@@ -1110,11 +1128,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .map_err(|e| Error::runtime(format!("timer: {e}"), ErrorCode::Generic))?;
             } else {
                 // timer sleep until：同 `timer at` 的 epoch 基准律。
-                let now_us = match crate::interp::commands::clock::clock_microseconds() {
-                    Ok(v) => v.as_int().map(|i| i.max(0) as u64)
-                        .unwrap_or_else(|| (now_ms(interp) as u64).saturating_mul(1_000)),
-                    Err(_) => (now_ms(interp) as u64).saturating_mul(1_000),
-                };
+                let now_us = epoch_microseconds(interp);
                 let delta_ms = total_us.saturating_sub(now_us).div_ceil(1_000);
                 interp
                     .clock

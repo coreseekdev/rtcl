@@ -146,6 +146,9 @@ impl Interp {
                 ns_depth: 0,
                 proc_name: None,
                 call_line: 0,
+                unit_file: None,
+                unit_base: 0,
+                lambda_term: None,
             }),
         };
         // `frame.ns`/`frame.call_ns` are *retained* across the pool
@@ -158,11 +161,15 @@ impl Interp {
         frame.call_ns = Some(prev_namespace);
         // X15/info-frame：帧的 proc 名（named proc 有——apply/顶层 None）。
         frame.proc_name = Some(proc_name.to_string());
+        // X15/info-frame：帧单元 provenance（oracle `file`/`type source`/
+        // `lambda` 键）——ProcDef 定义点捕获（cmd_proc/cmd_apply 定义字
+        // 面量时锚定；运行时构造体 = None/0 = `type proc` 体相对，UV
+        // 钉形）。Rc 克隆 = 指针跳。
+        frame.unit_file = proc_def.src_file.clone();
+        frame.unit_base = proc_def.body_base;
+        frame.lambda_term = proc_def.lambda_term.clone();
         // X15：调用点行快照（cur_cmd_line_abs = 单元绝对行——site
         // line_rel 是单命令内相对，直用会恒 1）。此刻仍是调用方命令。
-        if std::env::var_os("RTCL_X15_DBG").is_some() && proc_name == "linenumber" {
-            eprintln!("X15DBG call_proc cur_line={} abs={} offset={} src_head={:?}", self.cur_cmd_line, self.cur_cmd_line_abs, self.line_offset, &self.cur_source[..self.cur_source.len().min(30)]);
-        }
         frame.call_line = self.cur_cmd_line_abs.max(self.cur_cmd_line);
         frame.ns_depth = self.ns_level0.len();
         self.frames.push(frame);
@@ -894,6 +901,9 @@ impl Interp {
         popped.slot_table = None;
         popped.compiled = None;
         popped.proc_name = None;
+        popped.unit_file = None;
+        popped.unit_base = 0;
+        popped.lambda_term = None;
         // Kept (cleared, with capacity) — the pooled frame reuses the
         // buffer for its next invocation's `info level 0` words.
         popped.level0.clear();
@@ -1602,6 +1612,9 @@ impl Interp {
                 ns_depth: 0,
                 proc_name: None,
                 call_line: 0,
+                unit_file: None,
+                unit_base: 0,
+                lambda_term: None,
             }),
         };
         // SymId 值等 + Copy：身份检查写化简为普通赋值（interned 语义下
@@ -1609,6 +1622,10 @@ impl Interp {
         frame.call_ns = Some(prev_namespace);
         // X15/info-frame：帧的 proc 名（named proc 有——apply/顶层 None）。
         frame.proc_name = Some(name.to_string());
+        // X15/info-frame provenance（call_proc 同款——jit 直调帧同律）。
+        frame.unit_file = def.src_file.clone();
+        frame.unit_base = def.body_base;
+        frame.lambda_term = def.lambda_term.clone();
         frame.call_line = self.cur_cmd_line_abs.max(self.cur_cmd_line);
         frame.ns_depth = self.ns_level0.len();
         self.frames.push(frame);
@@ -1989,6 +2006,9 @@ impl Interp {
         popped.slot_table = None;
         popped.compiled = None;
         popped.proc_name = None;
+        popped.unit_file = None;
+        popped.unit_base = 0;
+        popped.lambda_term = None;
         popped.level0.clear();
         if popped.tailcall.is_some() {
             popped.tailcall = None;

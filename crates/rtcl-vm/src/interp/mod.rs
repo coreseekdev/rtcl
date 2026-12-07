@@ -66,6 +66,17 @@ pub(crate) struct ProcDef {
     /// `None` = the body does not parse (the tree-walk reproduces the
     /// parse error per call, exactly like an uncached parse).
     pub compiled: Option<Rc<ByteCode>>,
+    /// X15/info-frame provenance: the file the body word was written in
+    /// (`Some` only when the body word was a braced literal in an anchored
+    /// script — a body built at runtime reports `type proc`, oracle UV
+    /// 钉形).  `Rc<str>`: defs are cold, frames clone per call.
+    pub src_file: Option<Rc<str>>,
+    /// Absolute file line of the body's line 1 (0 = unanchored — frames
+    /// render body-relative lines, oracle UV `line 1`).
+    pub body_base: usize,
+    /// apply 帧 `lambda` 键原文（整词元 `{params body}` 文本；named
+    /// proc = None）。
+    pub lambda_term: Option<Rc<str>>,
 }
 
 /// A link from a local variable name to a variable in another scope.
@@ -285,6 +296,17 @@ pub(crate) struct CallFrame {
     /// this namespace — only locals, upvar/`variable` links, and `::`-qualified
     /// names are visible in a proc frame.  `Rc<str>` — written per call.
     pub ns: Option<perf_guard::SymId>,
+    /// X15/info-frame（oracle `file`/`type source` 键律 2026-12-07）：本帧
+    /// 单元的定义点 provenance——文件路径（body word 为锚定字面量时
+    /// Some，运行时构造体 None = `type proc`，UV 钉形）。call_proc 入口
+    /// 自 ProcDef 克隆、帧池归还被清。
+    pub(crate) unit_file: Option<Rc<str>>,
+    /// 本帧单元 line 1 的文件绝对行（0 = 未锚定——`line` 键渲染体相对
+    /// 行；锚定时绝对行 = unit_base + 单元相对行 - 1，oracle A0/F0）。
+    pub(crate) unit_base: usize,
+    /// apply 帧：lambda 词元原文（oracle `lambda` 键——apply 帧无 proc
+    /// 键，`lambda {params body}` 整词元）。named proc = None。
+    pub(crate) lambda_term: Option<Rc<str>>,
     /// Namespace active at CALL time — the context of the caller's script
     /// (e.g. the body of a `namespace eval` this proc was invoked from).
     /// `uplevel` relative levels target this context when the caller is
@@ -1111,6 +1133,12 @@ pub struct Interp {
     /// （tclsh 编译单元的行表 = 单元绝对行；site.line_rel 是括号内容
     /// 相对行，单 Cmd token 表达式留在运行时求值器时以此为准）。
     pub(crate) cur_cmd_line_abs: usize,
+    /// X15/info-frame 锚点律（2026-12-08）：当前 eval 串 line 1 的
+    /// **eval 场绝对行**（cmd_eval 入场 = eval 命令的 cur_cmd_line_abs；
+    /// 出场恢复，嵌套 eval 层叠）。eval 串内 def 的单元锚 = 本值 +
+    /// 串内行 - 1（oracle UE 钉形 = eval 场行；errorInfo 的 eval 体行
+    /// 保持脚本相对——站点行不动，锚点单独携带）。0 = 非_eval 语境。
+    pub(crate) eval_base_abs: usize,
     /// Raw source of each word of the command currently dispatching,
     /// aligned with its arguments — braced/quoted script words carry their
     /// delimiters, letting constructs recover their body's line offset.
@@ -1491,6 +1519,7 @@ impl Interp {
             in_file_script: false,
             file_script_armed: false,
             cur_cmd_line_abs: 0,
+            eval_base_abs: 0,
             eval_depth: 0,
             top_slots: None,
             next_eval_lexical: false,

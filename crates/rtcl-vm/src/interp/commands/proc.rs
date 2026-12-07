@@ -55,6 +55,134 @@ fn parse_param_specs(params: &[Value]) -> Result<Vec<(String, Option<String>)>> 
     Ok(specs)
 }
 
+/// X15/info-frame（oracle 锚定律 2026-12-07）：命令第 idx 个词的文件绝
+/// 对行——词 span 起点前换行数 + 命令基线（X15 词级行增量基线同源）。
+/// 词源缺席（None）= None（调用方落命令行近似）。
+pub(super) fn word_abs_line(interp: &Interp, idx: usize) -> Option<usize> {
+    let span = interp.cur_cmd_word_srcs.get(idx)?;
+    let pos = (span.start as usize).min(interp.cur_source.len());
+    let base_pos = interp.cur_cmd_base_pos;
+    let src_b = interp.cur_source.as_bytes();
+    let nl = if pos >= base_pos && base_pos <= src_b.len() {
+        src_b[base_pos..pos].iter().filter(|&&b| b == b'\n').count()
+    } else {
+        src_b[..pos].iter().filter(|&&b| b == b'\n').count()
+    };
+    Some(interp.cur_cmd_base_line + nl)
+}
+
+/// X15/info-frame：定义现场的单元文件锚（帧栈顶单元 provenance；顶层
+/// = script_name——sourced 文件面）。`Rc<str>`：定义时一次分配。
+pub(super) fn cur_unit_file(interp: &Interp) -> Option<Rc<str>> {
+    if let Some(f) = interp.frames.last() {
+        return f.unit_file.clone();
+    }
+    if interp.script_name.is_empty() {
+        None
+    } else {
+        Some(Rc::from(interp.script_name.as_str()))
+    }
+}
+
+/// X15/info-frame：体词锚定判定 + 绝对基线。锚定 = 词源切片为体文本
+/// 的 braced 字面量（`{body}`——运行时构造体 `$var`/引号形不可锚，UV
+/// 钉形 type proc）。基线 = 体首字符所在行（`{` 可在前一行——多行
+/// def 形）。
+pub(super) fn body_provenance(
+    interp: &Interp,
+    word_idx: usize,
+    body: &str,
+) -> (Option<Rc<str>>, usize) {
+    let slice = match interp.cur_cmd_word_srcs.get(word_idx) {
+        Some(span) => span.slice(&interp.cur_source),
+        None => return (None, 0),
+    };
+    // braced 字面量判定：词切片 = `{` + 体文本 + `}`（词法剥壳后的
+    // body 值与壳内逐字相同）。
+    if !(slice.len() == body.len() + 2
+        && slice.starts_with('{')
+        && slice.ends_with('}')
+        && &slice[1..slice.len() - 1] == body)
+    {
+        return (None, 0);
+    }
+    // 文件锚 = braced 字面量 + 定义现场有文件（eval 串/stdin 语境无文
+    // 件锚——绝对行无 `file` 键可挂 = 未锚，type proc 体相对）。
+    let file = cur_unit_file(interp);
+    let file = match file {
+        Some(f) => f,
+        None => return (None, 0),
+    };
+    let word_line = word_abs_line(interp, word_idx).unwrap_or(0);
+    let in_word_nl = slice[..slice.len() - body.len()]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count();
+    let mut base = word_line + in_word_nl;
+    // eval 串内 def：单元锚 = eval 场绝对行 + 串内词行 - 1（UE/D 钉
+    // 形——eval 串站点行保持脚本相对，锚点走 eval_base_abs）。
+    if interp.eval_base_abs > 0 && word_line > 0 {
+        base = interp.eval_base_abs + word_line - 1 + in_word_nl;
+    }
+    (Some(file), base)
+}
+
+/// X15/info-frame：apply 词元内 body 元素的字节偏移（元素 0 = 参数表，
+/// 跳过其词法形——braced/quoted/bare 三态扫描）。词元已过 as_list 校验。
+fn lambda_body_offset(term: &str) -> usize {
+    let b = term.as_bytes();
+    let mut i = 0;
+    // 元素 0：参数表
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    if i >= b.len() {
+        return i;
+    }
+    match b[i] {
+        b'{' => {
+            let mut depth = 1;
+            i += 1;
+            while i < b.len() && depth > 0 {
+                match b[i] {
+                    b'\\' => i += 1,
+                    b'{' => depth += 1,
+                    b'}' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        b'"' => {
+            i += 1;
+            while i < b.len() {
+                if b[i] == b'\\' {
+                    i += 1;
+                } else if b[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        _ => {
+            while i < b.len() && b[i] != b' ' && b[i] != b'\t' && b[i] != b'\n' {
+                i += 1;
+            }
+        }
+    }
+    // 元素间空白（含换行——body 元素可在词元的下一行，词行进位在此计）
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t' || b[i] == b'\n' || b[i] == b';') {
+        i += 1;
+    }
+    // body 元素词法开头（`{`/`"`）不计入体行号——tclsh 体 line 1 =
+    // 元素开头 `{` 之后首个字符所在行（体文本首字符位）
+    if i < b.len() && (b[i] == b'{' || b[i] == b'"') {
+        i += 1;
+    }
+    i
+}
+
 pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 3-arg form: proc name argList body
     // 4-arg form: proc name argList statics body  (jimtcl-compatible
@@ -178,7 +306,14 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         body: Rc::from(body),
         statics: Rc::new(statics),
         compiled,
+        // X15/info-frame：定义点锚定（体词字面量 → 文件 + 绝对基线）。
+        // 体词下标：3 参形 = 3，4 参形（statics）= 4。
+        src_file: None,
+        body_base: 0,
+        lambda_term: None,
     };
+    let (src_file, body_base) = body_provenance(interp, if args.len() == 5 { 4 } else { 3 }, proc_def.body.as_ref());
+    let proc_def = ProcDef { src_file, body_base, ..proc_def };
 
     // 自删体帧窗口的复活（basic-15.3 钉形；oracle n7/n8 实测）：窗口
     // 内重建的命令名若在 ns 自删时的命令名单上，整个 ns 以**新空表**
@@ -247,7 +382,13 @@ pub fn cmd_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(Error::wrong_args("eval", 2, args.len()));
     }
 
-    if args.len() == 2 {
+    // X15/info-frame 锚点律（2026-12-08，oracle UE/D 钉形）：eval 串内
+    // 的 def 锚 = **eval 场绝对行 + 串内行 - 1**。站点行保持脚本相对
+    //（errorInfo `("eval" body line N)` 钉形 oo-18.3b——line_offset 不
+    // 动），锚点走 eval_base_abs 单独携带（body_provenance 消费）。
+    let saved_eval_base = interp.eval_base_abs;
+    interp.eval_base_abs = interp.cur_cmd_line_abs.max(1);
+    let r = if args.len() == 2 {
         eval_tagged(interp, args[1].as_str(), "eval")
     } else {
         let script: String = args[1..]
@@ -256,7 +397,9 @@ pub fn cmd_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .collect::<Vec<&str>>()
             .join(" ");
         eval_tagged(interp, &script, "eval")
-    }
+    };
+    interp.eval_base_abs = saved_eval_base;
+    r
 }
 
 /// Evaluate a nested script for `eval`/`uplevel`: a body error gains the
@@ -404,11 +547,23 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     };
 
+    // X15/info-frame：apply 帧锚定 + lambda 键原文。词元字面量 → 文件
+    // + 绝对基线（body 元素行 = 词元行 + 词元内进位换行）；运行时词元
+    // （`apply $lam`）= 未锚 type proc（oracle C 钉形）。
+    let term = args[1].as_str();
+    let (src_file, mut body_base) = body_provenance(interp, 1, term);
+    if src_file.is_some() {
+        let off = lambda_body_offset(term).min(term.len());
+        body_base += term[..off].bytes().filter(|&b| b == b'\n').count();
+    }
     let proc_def = ProcDef {
         params: Rc::from(defaults),
         body: Rc::from(body),
         statics: Rc::new(HashMap::default()),
         compiled,
+        src_file,
+        body_base,
+        lambda_term: Some(Rc::from(term)),
     };
 
     // Create args for call_proc: [name, arg1, arg2, ...]

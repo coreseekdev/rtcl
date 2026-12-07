@@ -1943,12 +1943,26 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             // info frame ?level?——9.1 oracle 钉形（2026-12-04）：裸形 =
             // 层计数（顶层 1、proc 内 2——frames.len() + 1）；带层数 = 该
-            // 层 dict（1 = 最内层……）；越界 `bad level "N"`（含层数）。
+            // 层 dict；越界 `bad level "N"`（含层数）。
             let depth = interp.frames.len();
-            // X15 层号语义（oracle 9.1）：0 = 当前帧；正 n = 外推 n 层
-            //（映射帧下标 depth-1-n）；**负 n = 调用方命令帧链**
-            //（-1 = 直接调用方——proc 调用者 = 其 proc 帧、顶层调用者 =
-            // 虚 eval 帧）。负层保持 i64 负值直通，帧下标在消费端解。
+            // X15/info-frame 全谱律（oracle 9.1，2026-12-07 重写——栈位
+            // 模型）：位 1 = 顶层伪帧（无 CallFrame——provenance =
+            // script_name），位 p ≥ 2 = frames[p-2]；当前位 c =
+            // frames.len()+1。层号 r：0 = 当前帧；正 r = **自底栈位 r**；
+            // 负 r = 当前位外推（-1 = 位 c-1 = 直接调用方）；level 键 =
+            // 该帧与当前帧的位距。
+            // 键序律：type line [file] cmd [proc|lambda] level。
+            // line 律：当前帧 = 单元相对活行（cur_cmd_line——词级重定基
+            // 已入 eval_word_ctx）；悬挂帧 = **其上一帧的调用点快照**
+            // frames[p-1].call_line（= 该帧当前执行行——CompileWord 词
+            // 行随分派入快照，upvar-10.1 展开词钉形）。锚定单元（帧
+            // unit_base>0 / 顶层有 script_name）渲染绝对行 = base +
+            // rel - 1；未锚 = 单元相对行（UV 钉形 line 1）。
+            // type 律：锚定 = source + file 键；未锚 proc/apply 帧 =
+            // proc（UV/C 钉形）；未锚顶层 = eval（ln2 钉形）。apply 帧 =
+            // lambda 键、无 proc 键（oracle C/probe4）。
+            let depth = interp.frames.len();
+            let cur_pos = depth + 1; // 当前位（1 基）
             let level_i: i64 = if args.len() > 2 {
                 let n = args[2].as_int().ok_or_else(|| {
                     Error::runtime(
@@ -1956,159 +1970,117 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         crate::error::ErrorCode::Generic,
                     )
                 })?;
-                if n < 0 {
-                    if (-n) as usize > depth {
-                        return Err(Error::runtime(
-                            format!("bad level \"{}\"", n),
-                            crate::error::ErrorCode::Generic,
-                        ));
-                    }
-                    n
-                } else {
-                    if n as usize > depth {
-                        return Err(Error::runtime(
-                            format!("bad level \"{}\"", n),
-                            crate::error::ErrorCode::Generic,
-                        ));
-                    }
-                    if n == 0 {
-                        (depth.saturating_sub(1)) as i64
-                    } else {
-                        (depth - n as usize) as i64
-                    }
-                }
-            } else {
-                return Ok(Value::from_int(depth as i64 + 1));
-            };
-            // X15（oracle 键集钉形 2026-12-07，upvar-10.1 钉形）：
-            // proc 帧 dict = {type proc level N line L [proc P] cmd C}——
-            // line = 当前命令在**本帧单元**内的行（cur_cmd_line，体起
-            // 行 = 1）；proc 键 = named proc 帧（apply/顶层无——
-            // CallFrame.proc_name）；cmd = 当前命令源文本（cur_cmd_text
-            // × cur_source）。原桩形（locals/空 cmd、无 line/proc）随
-            // 修退役。
-            // X15（oracle 9.1 info frame 律，2026-12-07 全谱钉形）：
-            // level 0 = 当前帧（type proc，line = 当前命令行体相对、
-            // proc = 注册限定形、cmd = 当前命令原样文本、level 0）；
-            // 负层 = **调用方命令帧**（oracle ln2 钉形：-1 = `type eval
-            // line 1 cmd ln2 level 1`——调用行/调用词/调用层；proc 链
-            // 中间层 = 调用方 proc 帧 type proc）。正层 = 再往外一层。
-            let dict_of_frame = |fi: usize, cmd_override: Option<&str>, out: &mut String| {
-                if let Some(f) = interp.frames.get(fi) {
-                    let pn = f.proc_name.as_ref().map(|pn| {
-                        let q = if pn.starts_with("::") {
-                            pn.clone()
-                        } else {
-                            format!("::{}", pn)
-                        };
-                        if q.contains(' ') {
-                            format!("{{{}}}", q)
-                        } else {
-                            q
+                if n == 0 {
+                    cur_pos as i64
+                } else if n > 0 {
+                    if n as usize > cur_pos {
+                        // 顶层 ±1 越界钳当前（oracle badlvl 钉形 2026-12-
+                        // 08：top `info frame 2`/`-1` = 当前帧；proc 同
+                        // 形 = bad——顶层槽域 [1,2] 双占，超一位回钳）。
+                        if !(n as usize == cur_pos + 1 && depth == 0) {
+                            return Err(Error::runtime(
+                                format!("bad level \"{}\"", n),
+                                crate::error::ErrorCode::Generic,
+                            ));
                         }
-                    });
-                    let line = f.call_line.max(1);
-                    // cmd = 帧内**正在执行**的命令——直接调用方帧的正在
-                    // 执行命令 = 被调帧的调用词（当前帧 level0——oracle
-                    // ln3 钉形：ln2 的 -1 cmd = `ln2`）；更深层取帧自身
-                    // 的调用词（近似）。
-                    let own_cmd =
-                        f.level0.iter().map(|v| v.as_str()).collect::<Vec<_>>().join(" ");
-                    let cmd = cmd_override.unwrap_or(&own_cmd);
-                    match &pn {
-                        Some(pn) => out.push_str(&format!(
-                            "type proc line {} cmd {} proc {} level {}",
-                            line, cmd, pn, fi + 1
-                        )),
-                        None => out.push_str(&format!(
-                            "type eval line {} cmd {} level {}",
-                            line, cmd, fi + 1
-                        )),
-                    }
-                }
-            };
-            if level_i >= 0 && level_i == (depth.saturating_sub(1)) as i64 {
-                // 当前帧：line/cmd 取当前分派现场（体相对行、原样命令）。
-                let cmd_span = interp.cur_cmd_text;
-                let cmd_text: String = {
-                    let src = interp.cur_source.clone();
-                    let start = (cmd_span.start as usize).min(src.len());
-                    let end = (cmd_span.end as usize).min(src.len());
-                    src[start..end].trim().to_string()
-                };
-                let proc_name = interp
-                    .frames
-                    .get(level_i as usize)
-                    .and_then(|f| f.proc_name.clone());
-                let pn = proc_name.as_ref().map(|pn| {
-                    let q = if pn.starts_with("::") {
-                        pn.clone()
+                        cur_pos as i64
                     } else {
-                        format!("::{}", pn)
-                    };
-                    if q.contains(' ') {
-                        format!("{{{}}}", q)
+                        n
+                    }
+                } else {
+                    let p = cur_pos as i64 + n;
+                    if p < 1 {
+                        if !(p == 0 && depth == 0) {
+                            return Err(Error::runtime(
+                                format!("bad level \"{}\"", n),
+                                crate::error::ErrorCode::Generic,
+                            ));
+                        }
+                        cur_pos as i64
                     } else {
-                        q
-                    }
-                });
-                let result = match &pn {
-                    Some(pn) => format!(
-                        "type proc line {} cmd {{{}}} proc {} level {}",
-                        interp.cur_cmd_line.max(1), cmd_text, pn, level_i
-                    ),
-                    None => format!(
-                        "type proc line {} cmd {{{}}} level {}",
-                        interp.cur_cmd_line.max(1), cmd_text, level_i
-                    ),
-                };
-                Ok(Value::from_str(&result))
-            } else if level_i < 0 {
-                // X15 负层（oracle 钉形）：-1 = **调用方的命令帧**——
-                // 调用方是 proc（depth ≥ 2）= 其 proc 帧（frames[depth-2]，
-                // ln3 钉形 type proc + proc 键）；调用方是顶层/ns 体 =
-                // 虚 eval 帧（ln2 钉形：type eval line=调用行 cmd=调用词
-                // level=调用层）。更深的负层沿帧栈继续外走。
-                let n = (-level_i) as usize;
-                match depth.checked_sub(n + 1) {
-                    Some(i) if i < depth => {
-                        let mut out = String::new();
-                        // 直接调用方（-1）：cmd = 被调帧的调用词。
-                        let cur_cmd: Option<String> = (i == depth - 2).then(|| {
-                            interp
-                                .frames
-                                .get(depth - 1)
-                                .map(|f| {
-                                    f.level0.iter().map(|v| v.as_str()).collect::<Vec<_>>().join(" ")
-                                })
-                                .unwrap_or_default()
-                        });
-                        dict_of_frame(i, cur_cmd.as_deref(), &mut out);
-                        Ok(Value::from_str(&out))
-                    }
-                    _ => {
-                        // 超出 proc 帧栈：虚 eval 帧（最外层的命令调用
-                        // 语境 = 当前帧的调用元数据）。
-                        let cur = interp.frames.get(depth - 1);
-                        let line = cur.map(|f| f.call_line.max(1)).unwrap_or(1);
-                        let cmd = cur
-                            .map(|f| {
-                                f.level0.iter().map(|v| v.as_str()).collect::<Vec<_>>().join(" ")
-                            })
-                            .unwrap_or_default();
-                        Ok(Value::from_str(&format!(
-                            "type eval line {} cmd {} level {}",
-                            line, cmd, depth
-                        )))
+                        p
                     }
                 }
             } else {
-                // 正层：帧栈自内向外 level 步（1 = 直接调用方）。
-                let fi = (depth - 1).saturating_sub(level_i as usize);
-                let mut out = String::new();
-                dict_of_frame(fi, None, &mut out);
-                Ok(Value::from_str(&out))
+                return Ok(Value::from_int(cur_pos as i64));
+            };
+            let pos = level_i as usize; // 1 基栈位
+            // 位 p 的单元 provenance（文件、基线、proc 名、lambda 词元）。
+            let (unit_file, unit_base, proc_name, lambda_term) = if pos >= 2 {
+                match interp.frames.get(pos - 2) {
+                    Some(f) => (
+                        f.unit_file.clone(),
+                        f.unit_base,
+                        f.proc_name.clone(),
+                        f.lambda_term.clone(),
+                    ),
+                    None => (None, 0, None, None),
+                }
+            } else {
+                // 顶层伪帧：文件锚 = script_name（sourced 文件面）。
+                let f = if interp.script_name.is_empty() {
+                    None
+                } else {
+                    Some(std::rc::Rc::from(interp.script_name.as_str()))
+                };
+                (f, 1, None, None)
+            };
+            // 位 p 的行（单元相对）与 cmd 文本。
+            let (line_rel, cmd_rendered) = if pos == cur_pos {
+                // 当前帧：活行 + 当前命令源文本（原文引用渲染——oracle
+                // `cmd {info frame 0}` 钉形）。
+                let cmd_span = interp.cur_cmd_text;
+                let src = interp.cur_source.clone();
+                let start = (cmd_span.start as usize).min(src.len());
+                let end = (cmd_span.end as usize).min(src.len());
+                (
+                    interp.cur_cmd_line.max(1),
+                    crate::value::tcl_quote(src[start..end].trim()),
+                )
+            } else {
+                // 悬挂帧：line = 上一帧（位 p+1）的调用点快照；cmd = 上
+                // 一帧的调用词（frame_level0 列渲染自带引用——oracle
+                // cmd inner/pm1 钉形）。
+                let above = interp.frames.get(pos - 1);
+                let rel = above.map(|f| f.call_line.max(1)).unwrap_or(1);
+                let cmd = above
+                    .map(|f| crate::interp::frame_level0(f))
+                    .unwrap_or_default();
+                (rel, cmd)
+            };
+            let anchored = unit_base > 0;
+            let line = if anchored {
+                unit_base + line_rel.max(1) - 1
+            } else {
+                line_rel.max(1)
+            };
+            let mut out = String::new();
+            out.push_str(if anchored {
+                "type source"
+            } else if proc_name.is_some() || lambda_term.is_some() {
+                "type proc"
+            } else if pos >= 2 {
+                "type proc"
+            } else {
+                "type eval"
+            });
+            out.push_str(&format!(" line {}", line));
+            if let Some(f) = &unit_file {
+                out.push_str(&format!(" file {}", crate::value::tcl_quote(f)));
             }
+            out.push_str(&format!(" cmd {}", cmd_rendered));
+            if let Some(term) = &lambda_term {
+                out.push_str(&format!(" lambda {}", crate::value::tcl_quote(term)));
+            } else if let Some(pn) = &proc_name {
+                let q = if pn.starts_with("::") {
+                    pn.clone()
+                } else {
+                    format!("::{}", pn)
+                };
+                out.push_str(&format!(" proc {}", crate::value::tcl_quote(&q)));
+            }
+            out.push_str(&format!(" level {}", (cur_pos.abs_diff(pos)) as i64));
+            Ok(Value::from_str(&out))
         }
         "stacktrace" => {
             // info stacktrace — reuse the stacktrace command logic

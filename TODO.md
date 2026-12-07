@@ -735,12 +735,36 @@ BASELINE 2026-11-29/30 勘误节。）
   深负层沿帧栈外走、越界虚 eval 兜底）；④CallFrame.proc_name 字段
   （call_proc/jit_call_proc_direct 记名、帧池双点清场）。upvar.test
   OBOE 族的 dict line 面随修（NS-3.3 的 LOOKUP DICT line 根因）。
-  **余段**：词单元（[cmd] 括号分派）的行偏移接线（word 单元
-  entry_offset=0 丢文件位置——C15 行机制架构面，info frame 经词
-  分派的调用行近似为 1；eval_word_ctx 的 word-span 换行计数快照
-  已落——word_idx 需 tree-walk 实参环传入，vm 词槽位接线另批）；
-  info frame 正层/负层混合形的逐字对照；apps/rtcl-tk-demo 的
-  GUI 事件测试（classic_form/scale_press 族）= 无头环境固有抖动
+  **X15 二批——栈位模型 + 行基律（2026-12-08，OBOE 族收官
+  upvar.test 62/62 零败）**：①info frame 全谱重写为**栈位模型**（位
+  1 = 顶层伪帧 provenance = script_name、位 p≥2 = frames[p-2]、层号
+  r 正 = 自底栈位 r / 负 = 当前位外推、level 键 = 位距；虚 eval 帧
+  退役）；②**行基律三环**：(a) try_compile_sub 内联括号 line_base =
+  内容行（**全语境**——旧面只 proc 体，文件语境括号行坍缩括号相对
+  1 = OBOE 根因；oracle 词行钉形 probe4/Gm1 = 文件绝对行），
+  (b) EvalScript 词单元行基（Concat 部件/不可内联括号——词 span 精
+  确探 + 命令行兜底；incr n -[ln] 钉形），(c) op_sub_end **owner 不
+  变式**（内层括号命令分派同步消费 pending_site → owner 其后的分派
+  cur_cmd_* 停在内层——重挂 + 即时同步；nest6 apply-in-bracket 钉
+  形）；③帧锚 provenance（ProcDef.src_file/body_base + CallFrame.
+  unit_file/unit_base/lambda_term——定义点 braced 字面量判定 + 词绝
+  对行捕获 body_provenance；apply lambda 词元扫描 + lambda 键）；
+  info frame 键序律 type line [file] cmd [proc|lambda] level、单
+  token 裸渲染；④行基律连带：Sub unwind 折叠改 err_line 直取（旧
+  「属主 + 括号相对 -1」双计平移——we5/namespace_varmodel 探针回
+  绿）；⑤eval_word_ctx 词单元行基接线（树走查孪生，idx 缺席 = 命
+  令行兜底）。**门面顺手修**：clock 特性缺席构建的 timer at 纪元基
+  准 cfg 门（epoch_microseconds 双臂——no-default/wasm/embedded 构
+  建回归）；tcl-stdlib 门 run_both `-c` 喂法（rtcl/tclsh 无 -c——
+  stdin 管道同 oracle，出生红 21/0 转绿）；slot_enumeration 测试钉
+  形随 info frame 真形更新。quick-gates 16/16 全绿（前 8 红）。
+  **余段（B 批）**：eval 入口行基重定基（eval'd literal 的 level0
+  行 = eval 场行——D level0 line 1 vs oracle 15；UE 变量 eval 同
+  族）；ns eval/eval 真帧（oracle bare 计数 ns=2/eval=2、info level
+  ns 体 = 1、Em1 负层帧——现 rtcl 无帧 bad level）；apply -1 cmd
+  as-typed 词文本（现 level0 值形）；vm 词槽位 word_idx 接线余量
+  （RTCL_NO_BYTECODE 语境）；apps/rtcl-tk-demo 的 GUI 事件测试
+  （classic_form/scale_press 族）= 无头环境固有抖动
   （HANDOFF.md 既有档案，非回归面）。
 - [x] **X15 perf-lint 进 quick-gates（2026-12-07）**：perf-lint.sh 接
   入速跑集尾（report 模式 rc=0 独立跑验绿——PERF expect 注记漂移守

@@ -60,7 +60,9 @@ run_both() {
     local name=$1 script=$2
     local o_out r_out
     o_out=$(timeout 15 "$ORACLE" <<< "$script" 2>&1)
-    r_out=$(timeout 15 "$RTCL_T91" -c "$script" 2>&1)
+    # rtcl 无 `-c` 旗标（tclsh 同——tclMain.c 契约：未知 -x 词进 argv、
+    # 无脚本读 stdin）——`-c` 喂法恒空转（出生红）。stdin 管道同 oracle。
+    r_out=$(timeout 15 "$RTCL_T91" <<< "$script" 2>&1)
     if [ "$o_out" = "$r_out" ]; then
         pass=$((pass+1)); printf '  ok   %s\n' "$name"
     else

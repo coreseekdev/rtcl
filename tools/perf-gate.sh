@@ -5,6 +5,14 @@
 #   tools/perf-gate.sh record   # 记录当前二进制为基线（judge/bench/baseline.txt）
 #   tools/perf-gate.sh          # 对比当前 vs 基线，回归 >25% 即非零退出
 #
+# 负载守门（X15 性能护栏持久化，2026-12-07）：load ≥ 4 = 计时数字
+# 无效（并发构建的争用噪声曾把 startup 打成 +200% 伪回归——对照控针
+# 实证 rtcl 本体 63ms 优于 oracle 164ms）。守验须等静默窗。
+LOAD1=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null | cut -d. -f1)
+if [ -n "$LOAD1" ] && [ "$LOAD1" -ge 4 ]; then
+    echo "perf-gate: load=$LOAD1 ≥ 4（并发构建争用）——计时数字无效，跳过（等静默窗重跑）"
+    exit 3
+fi
 # 环境约束：全部引擎调用 ulimit -v 8388608（会话红线）。µs/迭代为
 # time 的整数值——小面噪声大，门禁只对 ≥3µs 的面裁决（25% 容差）。
 set -u

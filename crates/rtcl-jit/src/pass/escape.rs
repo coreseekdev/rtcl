@@ -92,6 +92,7 @@ pub fn run(l1: &L1, code: &ByteCode) -> Result<(), Unsupported> {
         }
         match op {
             OpCode::BodyMark => bodies.push(1),
+            OpCode::CondMark => bodies.push(1),
             OpCode::BodyMarkFramed => bodies.push(5),
             OpCode::NextMark => bodies.push(2),
             OpCode::SubMark => bodies.push(3),

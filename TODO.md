@@ -680,8 +680,23 @@ BASELINE 2026-11-29/30 勘误节。）
 - [ ] **X9 模糊器转绿**：judge/fuzz/run-fuzz.sh 骨架已入库（complete
   474 行 DIFF = X3 域、vars2 4 行 = X6/X7 域、cmds 6 行 + order 8 行
   = X4 域）；X1-X8 落地后转绿钉成门禁。
-- [ ] X11 interp 家族；X12 包发现（zipfs glob 路径）；X13 剩余挂死；
-  X14 门禁去常红；X15 D1 余量 + perf-lint 进 quick-gates。
+- [x] **X13 首环——for-6.17 条件域控制流（2026-12-07）**：`for {} {[break]} {} {}` 挂死修复
+  （oracle catch=3/4 钉形——条件位 break/continue **外传**，体/next
+  位信号才归本循环消费）。**LoopCond pc 范围法**：`OpCode::LoopCond
+  {start, end}` 紧随 LoopEnter、patch_loop_cond 补 [条件起, JumpFalse
+  后) 范围——运行期 loop_signal/op_break/op_continue 按 `st.pc-1 ∈
+  范围` 判定外传（截场 + pop + 原样上抛）。**三工程律**（回归换来的
+  钉形）：①范围值必须 rides peephole 重映射（LoopCond 接入 retarget/
+  mark/forward 三通道——leaktest3/f19 域误路由根因 = 预记账 offset
+  在 fuse_pairs 移位后失准）；②判定不经区域栈（Cond 区整迭代存活会
+  把体位信号误路由——第一版 Region::Cond 法废弃，变体保留未发射）；
+  ③SubEnd 插位不可隔断 Cmp…JumpFalse 融合窗（compiler
+  test_compile_while_inline 钉形——范围法天然无插入）。for-6.17 六形
+  逐字节 SAME、while 条件 break 同律、leak3/f19/p73 全对。judge 97/0
+  （gen_for/gen_while 族回归全清）、workspace 0、probes 544/1。
+  **余段**：timer-1.1.2/ooProp-3.21/chan/ioCmd/zlib/fCmd/unixFCmd/
+  unicodeNormalize/http 形态各查；X11 interp 家族；X12 包发现；X14
+  门禁去常红；X15 D1 余量。
 - [x] **X10 编译产物失效——continue/break 面（2026-12-07）**：
   proc-7.3/Bug 729692 死循环修复（tclsh INST_CONTINUE_SC/BREAK_SC
   同构）。①`CommandTable.loopctl_redefined` 闩——循环控制叶

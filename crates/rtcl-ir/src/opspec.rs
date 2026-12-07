@@ -296,7 +296,7 @@ static CMP_OPS: [OpIdx; 6] = [
 ];
 
 /// The table — one row per variant, [`ix`] order (= enum declaration order).
-pub static OPS: [OpSpec; 145] = [
+pub static OPS: [OpSpec; 147] = [
     OpSpec {
         name: "PUSH_CONST",
         args: &[a(Opnd::Const16)],
@@ -1604,6 +1604,30 @@ pub static OPS: [OpSpec; 145] = [
         fused: false,
         lowers: &[],
     },
+
+    // X13/for-6.17：for/while 条件域标记——条件位 break/continue 外传
+    // （oracle catch=3/4），体/next 位信号归本循环消费。无操作数；
+    // 区域栈入 Region::Cond，SubEnd 闭合。
+    OpSpec {
+        name: "COND_MARK",
+        args: &[],
+        top: OpClass::FlushInvalidate,
+        site_open: false,
+        emittable: true,
+        fused: false,
+        lowers: &[],
+    },
+
+    // X13/for-6.17：条件域 pc 范围声明（见 OpCode::LoopCond 字注）。
+    OpSpec {
+        name: "LOOP_COND",
+        args: &[p(Opnd::Target32, "start="), p(Opnd::Target32, "end=")],
+        top: OpClass::Pure,
+        site_open: false,
+        emittable: true,
+        fused: false,
+        lowers: &[],
+    },
 ];
 
 pub const OP_COUNT: usize = OPS.len();
@@ -1754,6 +1778,8 @@ pub fn decompose(op: &OpCode) -> (OpIdx, [u64; 5]) {
         OpCode::SubMark => (137, [0, 0, 0, 0, 0]),
         OpCode::SubEnd => (138, [0, 0, 0, 0, 0]),
         OpCode::ExprMark => (139, [0, 0, 0, 0, 0]),
+        OpCode::CondMark => (145, [0, 0, 0, 0, 0]),
+        OpCode::LoopCond { start, end } => (146, [*start as u64, *end as u64, 0, 0, 0]),
         OpCode::Nop => (140, [0, 0, 0, 0, 0]),
         // D4/B1 追加（表尾 index = OPS.len()-2/-1 时的位置，见 OPS 声明处
         // 的注释）：
@@ -1790,6 +1816,8 @@ pub fn compose(idx: OpIdx, f: &[u64; 5]) -> Option<OpCode> {
         20 => OpCode::IncrLocalPop(g(0) as u16, g(1) as i64),
         143 => OpCode::IncrLocalLocal(g(0) as u32, g(1) as u32),
         144 => OpCode::StoreVarStk,
+        145 => OpCode::CondMark,
+        146 => OpCode::LoopCond { start: g(0) as u32, end: g(1) as u32 },
         21 => OpCode::AppendVar(g(0) as u16),
         22 => OpCode::UnsetVar(g(0) as u16),
         23 => OpCode::VarExists(g(0) as u16),
@@ -2104,6 +2132,8 @@ mod tests {
             OpCode::SubMark,
             OpCode::SubEnd,
             OpCode::ExprMark,
+            OpCode::CondMark,
+            OpCode::LoopCond { start: 1, end: 2 },
             OpCode::Nop,
             OpCode::EvalExprCond,
             OpCode::ExprFoldError(1, 2, 3),
@@ -2286,6 +2316,8 @@ mod tests {
             "SUB_MARK",
             "SUB_END",
             "EXPR_MARK",
+            "COND_MARK",
+            "LOOP_COND start=1 end=2",
             "NOP",
             "EVAL_EXPR_COND",
             "EXPR_FOLD_ERROR 1 c2 c3",

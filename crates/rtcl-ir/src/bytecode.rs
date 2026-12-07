@@ -588,6 +588,18 @@ impl ByteCode {
         }
     }
 
+    /// X13/for-6.17：补 `LoopCond` 的条件域 pc 范围（[start, end)——
+    /// end = JumpFalse 之后一处，覆盖条件全部 op 与条件跳转本身）。
+    pub fn patch_loop_cond(&mut self, idx: usize, start: u32, end: u32) {
+        match &mut self.ops[idx] {
+            OpCode::LoopCond { start: s, end: e } => {
+                *s = start;
+                *e = end;
+            }
+            _ => panic!("patch_loop_cond on non-LoopCond instruction at {}", idx),
+        }
+    }
+
     /// Patch a `ForeachStart` instruction's jump targets (continue/loop
     /// end — the same roles `LoopEnter`'s targets play for its loop frame).
     pub fn patch_foreach_start(&mut self, idx: usize, next: u32, end: u32) {
@@ -1102,6 +1114,14 @@ impl ByteCode {
                         remap(cont);
                         remap(brk);
                     }
+                    // X13/for-6.17：LoopCond 的 start/end 是条件域边界
+                    //（back-jump 与 JumpFalse 的落点）——与 cont/brk 同
+                    // 待遇 rides 重映射（peephole 移位后 pc 范围判定才
+                    // 对得上——leaktest3/f19 域误路由根因）。
+                    OpCode::LoopCond { start, end } => {
+                        remap(start);
+                        remap(end);
+                    }
                     OpCode::ForeachStart { next, end, .. } => {
                         remap(next);
                         remap(end);
@@ -1208,6 +1228,10 @@ impl ByteCode {
                 OpCode::LoopEnter { cont, brk } => {
                     mark(*cont);
                     mark(*brk);
+                }
+                OpCode::LoopCond { start, end } => {
+                    mark(*start);
+                    mark(*end);
                 }
                 OpCode::ForeachStart { next, end, .. } => {
                     mark(*next);
@@ -1546,6 +1570,10 @@ impl ByteCode {
                 OpCode::LoopEnter { cont, brk } => {
                     *cont = forward[*cont as usize];
                     *brk = forward[*brk as usize];
+                }
+                OpCode::LoopCond { start, end } => {
+                    *start = forward[*start as usize];
+                    *end = forward[*end as usize];
                 }
                 OpCode::CatchStart(t) => *t = forward[*t as usize],
                 // The inline foreach's targets bake pre-compaction

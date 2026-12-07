@@ -204,6 +204,12 @@ pub(crate) fn bytecode_applicable(_interp: &Interp) -> bool {
 struct LoopFrame {
     cont: u32,
     brk: u32,
+    /// X13/for-6.17：条件域 pc 范围 [cond_start, cond_end)——0/0 = 无
+    /// 条件（foreach）。条件位 raise 的 break/continue 外传（体/next
+    /// 位信号归本循环消费）；pc 范围判定不经区域栈（Cond 区整迭代
+    /// 存活会把体位信号误路由——leaktest3 钉形）。
+    cond_start: u32,
+    cond_end: u32,
     /// `bodies` depth at `LoopEnter` — a `break`/`continue` jumping out of
     /// the loop pops every body region opened inside it.
     bodies_len: usize,
@@ -303,6 +309,11 @@ pub(crate) enum Region {
     /// top level.  The bool is the lmap flag (the frame text differs).
     BodyFramed(usize, bool),
     Next(usize),
+    /// A for/while loop's *condition* script region (X13 for-6.17)：
+    /// break/continue raised inside it escape the loop entirely (the
+    /// for/while surfaces the completion to its caller — oracle catch
+    /// =3/4 钉形)，unlike body/next signals which the loop consumes.
+    Cond(usize),
     Sub(usize),
     Expr(usize),
 }
@@ -310,8 +321,8 @@ pub(crate) enum Region {
 impl Region {
     pub(crate) fn site(self) -> usize {
         match self {
-            Region::Body(s) | Region::BodyFramed(s, _) | Region::Next(s) | Region::Sub(s)
-            | Region::Expr(s) => s,
+            Region::Body(s) | Region::BodyFramed(s, _) | Region::Next(s) | Region::Cond(s)
+            | Region::Sub(s) | Region::Expr(s) => s,
         }
     }
 }
@@ -329,6 +340,31 @@ fn loop_signal(st: &mut VmState, e: Error) -> Result<()> {
     let is_brk = e.is_break();
     match st.loops.last() {
         Some(l) => {
+            // X13/for-6.17（tclsh Tcl_ForObjCmd 条件律）：条件位 raise 的
+            // break/continue **外传**（oracle `for {} {[break]} {} {}`
+            // → catch 3、`{[continue]}` → 4）——体/next 位信号才归本循
+            // 环消费。pc 范围判定（LoopCond 声明的 [cond_start, cond_end)，
+            // st.pc 已越触发 op 一格）。
+            if std::env::var_os("RTCL_X13_DBG").is_some() {
+                let regions: Vec<String> = st.bodies[l.bodies_len..]
+                    .iter()
+                    .map(|r| match r {
+                        Region::Body(_) => "B".into(),
+                        Region::BodyFramed(_, _) => "BF".into(),
+                        Region::Next(_) => "N".into(),
+                        Region::Cond(_) => "C".into(),
+                        Region::Sub(_) => "S".into(),
+                        Region::Expr(_) => "E".into(),
+                    })
+                    .collect();
+                eprintln!("X13SIG pc={} cond=[{}, {}) is_brk={} regions={:?} bodies_len={}", st.pc, l.cond_start, l.cond_end, e.is_break(), regions, l.bodies_len);
+            }
+            if cond_in_range(l, st.pc.wrapping_sub(1)) {
+                st.bodies.truncate(l.bodies_len);
+                st.stack.truncate(l.stack_len);
+                st.loops.pop();
+                return Err(e);
+            }
             // A continue raised inside this loop's NEXT region escapes the
             // loop entirely (for-8.2: the compiled next script has no
             // in-loop continue target, so `eval continue` there unwinds
@@ -827,7 +863,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     interp.err_harness_frame_words(&msg, text, line, None, None);
                 }
             }
-            Region::Body(site_idx) | Region::Next(site_idx) => {
+            Region::Body(site_idx) | Region::Next(site_idx) | Region::Cond(site_idx) => {
                 if flow {
                     let site = &code.sites[site_idx];
                     interp.err_pending_top = Some((
@@ -1784,7 +1820,20 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 op_loop_enter(st, *cont, *brk);
                 Ok(())
             }
+            OpCode::LoopCond { start, end } => {
+                if let Some(l) = st.loops.last_mut() {
+                    l.cond_start = *start;
+                    l.cond_end = *end;
+                }
+                Ok(())
+            }
             OpCode::LoopExit => {
+                // X13/for-6.17：循环离场截场兜底——条件域（CondMark 后
+                // 置 SubEnd 的假出口路径）与任何区域泄漏截到入场基线。
+                if let Some(l) = st.loops.last() {
+                    let bl = l.bodies_len;
+                    st.bodies.truncate(bl);
+                }
                 st.loops.pop();
                 Ok(())
             }
@@ -1798,6 +1847,10 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             }
             OpCode::NextMark => {
                 st.bodies.push(Region::Next(st.cur_site));
+                Ok(())
+            }
+            OpCode::CondMark => {
+                st.bodies.push(Region::Cond(st.cur_site));
                 Ok(())
             }
             OpCode::SubMark => {
@@ -1857,6 +1910,10 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             // Level 1 belongs to this loop (jump); deeper levels
             // propagate decremented (loops.rs parity).
             if !interp.err_is_error(&e) && (e.is_break() || e.is_continue()) {
+                if std::env::var_os("RTCL_X13_DBG").is_some() {
+                    let fo = st.pc.checked_sub(1).map(|p| format!("pc{}", p));
+                    eprintln!("X13CALL pc={} is_brk={} failop={:?}", st.pc, e.is_break(), fo);
+                }
                 match loop_signal(st, e) {
                     Ok(()) => continue,
                     // 无循环消费（顶层裸 break/continue）：D-11 帧延迟
@@ -3338,6 +3395,8 @@ fn op_loop_enter(st: &mut VmState, cont: u32, brk: u32) {
     st.loops.push(LoopFrame {
         cont,
         brk,
+        cond_start: 0,
+        cond_end: 0,
         bodies_len: st.bodies.len(),
         stack_len: st.stack.len(),
         owner: st.cur_site,
@@ -3398,6 +3457,8 @@ fn op_foreach_start(
     st.loops.push(LoopFrame {
         cont: next,
         brk: end,
+        cond_start: 0,
+        cond_end: 0,
         bodies_len: st.bodies.len(),
         stack_len: st.stack.len(),
         owner: st.cur_site,
@@ -3458,6 +3519,17 @@ fn op_foreach_end(st: &mut VmState) {
 
 #[inline]
 fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
+    if std::env::var_os("RTCL_X13_DBG").is_some() {
+        let l = st.loops.last();
+        let (cs, ce, bl) = l.map(|x| (x.cond_start, x.cond_end, x.bodies_len)).unwrap_or((0,0,0));
+        eprintln!("X13DBG op_break pc={} cond=[{}, {}) bodies_len={}", st.pc, cs, ce, bl);
+    }
+    // X13/for-6.17（条件域外传律——oracle `for {} {[break]} {} {}` =
+    // catch 3）：折叠 break 在**条件域** raise = 信号外传（体/next 位
+    // 才归本循环消费）。见 op_continue 的 Cond 臂同构。
+    if cond_fold_escape(st) {
+        return Err(Error::brk());
+    }
     // X10（tclsh INST_BREAK_SC 律，proc-7.3 同族）：break 曾被重定义 =
     // 折叠跳转失效——按名分派（重定义体的 -code/正常返回经控制流
     // 传播；单 bool 闩门控，无重定义史零新增）。
@@ -3480,7 +3552,37 @@ fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
 }
 
 #[inline]
+/// X13/for-6.17：条件域外传判定——区域栈在**最内层循环** base 之上
+/// 出现 Cond 区 = 信号发自条件（或其内嵌套域），调用方截场外传。
+#[inline]
+fn cond_in_range(l: &LoopFrame, pc: usize) -> bool {
+    l.cond_start != 0 && pc >= l.cond_start as usize && pc < l.cond_end as usize
+}
+
+/// X13/for-6.17：条件域外传判定（**pc 范围法**）——st.pc 已越过触发
+/// op 一格；触发点 = st.pc - 1 落在条件域 [cond_start, cond_end) 内
+/// （end = JumpFalse 之后一处，覆盖条件全部 op 与条件跳转）。
+#[inline]
+fn cond_signal_escape(st: &VmState) -> bool {
+    match st.loops.last() {
+        Some(l) => cond_in_range(l, st.pc.wrapping_sub(1)),
+        None => false,
+    }
+}
+
+/// 折叠 Break/Continue op 的条件域判定：op 自身 pc = st.pc - 1 同上。
+#[inline]
+fn cond_fold_escape(st: &VmState) -> bool {
+    cond_signal_escape(st)
+}
+
 fn op_continue(interp: &mut Interp, st: &mut VmState) -> Result<()> {
+    // X13/for-6.17（条件域外传律——oracle `for {} {[continue]} {} {}`
+    // = catch 4）：折叠 continue 在条件域 raise = 信号外传（原形跳
+    // l.cont → next → 条件 → 无限循环）。
+    if cond_fold_escape(st) {
+        return Err(Error::cont());
+    }
     // X10（tclsh INST_CONTINUE_SC 律，Bug 729692/proc-7.3）：continue
     // 曾被重定义 = 折叠跳转失效——按名分派：重定义体 -code break →
     // 控制流外传（循环截获退出）；-code continue/正常返回 → 落回折

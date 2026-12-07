@@ -61,7 +61,7 @@ if 73 64 0 9 OK
 incr-old 14 14 0 0 OK
 incr 69 67 0 2 OK
 indexObj 65 0 65 0 OK
-info 288 110 5 173 OK
+info 288 111 5 172 OK
 init: 0 0 0 0 ERR
 interp: 0 0 0 0 ERR
 ioCmd: 0 0 0 0 ERR
@@ -112,10 +112,10 @@ parseOld 158 157 0 1 OK
 parse 271 85 181 5 OK
 pid 5 4 0 1 OK
 pkgMkIndex: 0 0 0 0 ERR
-platform 9 5 2 2 OK
+platform 9 7 2 0 OK
 process 18 7 1 10 OK
 proc-old 74 72 0 2 OK
-proc: 0 0 0 0 ERR
+proc 38 27 9 2 OK
 pwd 3 2 0 1 OK
 range: 0 0 0 0 ERR
 regexpComp 179 174 0 5 OK
@@ -146,7 +146,7 @@ tcltest: 0 0 0 0 ERR
 thread 52 0 52 0 OK
 timer: 0 0 0 0 ERR
 tm 21 21 0 0 OK
-trace 290 220 17 53 OK
+trace 290 222 17 51 OK
 unicodeNormalize: 0 0 0 0 ERR
 unicodeProperties 21 0 21 0 OK
 unixFCmd: 0 0 0 0 ERR
@@ -157,7 +157,7 @@ unixNotfy 4 0 4 0 OK
 unknown 7 7 0 0 OK
 unload 27 0 20 7 OK
 uplevel 57 57 0 0 OK
-upvar 70 51 8 11 OK
+upvar 70 58 8 4 OK
 utfext: 0 0 0 0 ERR
 utf 399 148 251 0 OK
 util 462 242 152 68 OK

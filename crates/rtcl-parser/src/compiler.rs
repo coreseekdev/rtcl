@@ -940,8 +940,14 @@ impl Compiler {
         }
 
         // Compile the test expression
+        // X13/for-6.17：条件域 pc 范围声明（LoopCond——条件位
+        // break/continue 外传，oracle catch=3/4；范围法不经区域栈，
+        // 融合窗完好）。
+        let loop_cond_idx = self.bytecode.emit(OpCode::LoopCond { start: 0, end: 0 }, line);
         self.compile_expr_word_cond(&cmd.words[1], line, cmd, 1);
         let exit_jump = self.bytecode.emit(OpCode::JumpFalse(0), line);
+        let cond_end = self.bytecode.current_offset();
+        self.bytecode.patch_loop_cond(loop_cond_idx, condition_pc as u32, cond_end as u32);
 
         // Compile the body inline (pre-checked above)
         self.compile_body_inline(&cmd.words[2], cmd, 2);
@@ -1038,8 +1044,13 @@ impl Compiler {
 
         let condition_pc = self.bytecode.current_offset();
 
+        // X13/for-6.17：条件域 pc 范围声明（同 while——外传律，融合窗
+        // 完好）。start 的 patch 在 JumpFalse 落位后补。
+        let loop_cond_idx = self.bytecode.emit(OpCode::LoopCond { start: 0, end: 0 }, line);
         self.compile_expr_word_cond(&cmd.words[2], line, cmd, 2);
         let exit_jump = self.bytecode.emit(OpCode::JumpFalse(0), line);
+        let cond_end = self.bytecode.current_offset();
+        self.bytecode.patch_loop_cond(loop_cond_idx, condition_pc as u32, cond_end as u32);
 
         self.compile_body_inline(&cmd.words[4], cmd, 4);
         self.bytecode.emit(OpCode::Pop, line);

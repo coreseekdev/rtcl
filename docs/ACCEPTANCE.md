@@ -388,6 +388,9 @@ judge/run.sh / probes.sh / extract.py oracle 默认仓内构建 tclsh9.1，
 
 ## 已收口批次结论（acceptance 里程碑级，一行账）
 
+- X10+X13 批（2026-12-07：loopctl 闩 + LoopCond 条件域 pc 范围）。
+  proc-7.3 挂死修复、for-6.17 六形逐字节 SAME；验收重跑
+  **err 45→44、passed 15680/17086**（upvar 族继续收绿）。
 - X7 trace 三环（2026-12-07：元素别名 loc 域 fire + 别名槽读门控 +
   容器落点修正 + name1 三形律）。upvar.test 51→56/70 零 panic；
   upvar-5.4/5.5/5.6 转绿；N6.1 归位。

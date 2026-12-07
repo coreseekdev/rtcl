@@ -74,8 +74,9 @@ pub enum Flow {
 pub fn classify(op: &rtcl_ir::opcode::OpCode) -> Option<Flow> {
     use rtcl_ir::opcode::OpCode as O;
     Some(match op {
-        O::Nop | O::Line(_) | O::BeginCmd(_) | O::BodyMark | O::NextMark | O::SubMark
-        | O::ExprMark | O::SubEnd | O::LoopEnter { .. } | O::LoopExit => Flow::Fall,
+        O::Nop | O::Line(_) | O::BeginCmd(_) | O::BodyMark | O::NextMark | O::CondMark
+        | O::SubMark | O::ExprMark | O::SubEnd | O::LoopEnter { .. } | O::LoopCond { .. }
+        | O::LoopExit => Flow::Fall,
         O::PushInt(_) | O::PushTrue | O::PushFalse | O::PushEmpty | O::PushFloat(_)
         | O::PushConst(_) | O::PushConstWide(_) | O::Pop | O::Dup | O::LoadVar(_)
         | O::StoreVar(_) | O::StoreVarPop(_) | O::IncrVar(_, _) | O::Add | O::Sub

@@ -356,6 +356,12 @@ pub enum OpCode {
     /// Enter a loop context.
     /// `cont` = continue target (PC), `brk` = break target (PC).
     LoopEnter { cont: u32, brk: u32 },
+    /// X13/for-6.17：条件域 **pc 范围**声明（紧随 LoopEnter，patch_loop_cond
+    /// 补真值）——条件位 raise 的 break/continue 外传（体/next 位信号归
+    /// 本循环消费）。范围法不经区域栈（Cond 区整迭代存活会把体位信号
+    /// 误路由——leaktest3 钉形），运行期查 LoopFrame.cond_start/end 与
+    /// st.pc。
+    LoopCond { start: u32, end: u32 },
 
     /// Leave a loop context.
     LoopExit,
@@ -745,6 +751,15 @@ pub enum OpCode {
     /// compiled next script has no in-loop continue target), while a
     /// `break` from anywhere in the loop ends it (for-8.1).
     NextMark,
+
+    /// Enters a `for`/`while` loop's *condition* script region (X13
+    /// for-6.17：条件位的 break/continue **外传**——oracle catch=3/4 钉
+    /// 形；体/next 位的信号才归本循环消费）。Like [`OpCode::NextMark`]
+    /// the region is frameless on error, but a break/continue raised
+    /// inside it escapes the loop entirely (the for/while command
+    /// surfaces the completion to its own caller).  Closed by the shared
+    /// [`OpCode::SubEnd`] before the conditional jump.
+    CondMark,
 
     /// Enters an inlined `[...]` command-substitution region.  The
     /// bracket's script is compiled inline (no nested eval), and the

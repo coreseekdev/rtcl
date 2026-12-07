@@ -399,6 +399,7 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
         match op {
             OpCode::BeginCmd(k) => cur_site = *k,
             OpCode::BodyMark => bodies.push((1, cur_site)),
+            OpCode::CondMark => bodies.push((1, cur_site)),
             OpCode::NextMark => bodies.push((2, cur_site)),
             OpCode::SubMark => bodies.push((3, cur_site)),
             OpCode::ExprMark => bodies.push((4, cur_site)),

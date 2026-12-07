@@ -1364,13 +1364,24 @@ impl Interp {
                                 Some(o) => o,
                                 None => return Err(crate::error::Error::invalid_command(cmd_name.to_string())),
                             };
+                        // X13/timer-10.1（注册双形律，2026-12-07）：origin
+                        // 显示恒 fq，但内建的**注册键 = 裸形**（::after 的
+                        // 注册键 = after）——fq 探 miss 时剥前导 :: 复探
+                        // （procs 优先裸/限定双探同序）。
+                        let probe = |tbl: &crate::interp::VarMap<crate::command::CommandFunc>,
+                                     k: &str|
+                         -> Option<crate::command::CommandFunc> {
+                            tbl.get(k)
+                                .cloned()
+                                .or_else(|| k.strip_prefix("::").and_then(|b| tbl.get(b).cloned()))
+                        };
                         if let Some(d) = self.cmd.procs.get(origin.as_str()).cloned() {
                             Some(Plan::Proc(d, origin))
                         } else if let Some(d) = self.cmd.ensembles.get(origin.as_str()).cloned()
                         {
                             Some(Plan::Ens(d, origin))
                         } else {
-                            self.cmd.commands.get(origin.as_str()).copied().map(Plan::Builtin)
+                            probe(&self.cmd.commands, origin.as_str()).map(Plan::Builtin)
                         }
                     }
                     crate::interp::commands::namespace::CmdFacet::Ensemble => self

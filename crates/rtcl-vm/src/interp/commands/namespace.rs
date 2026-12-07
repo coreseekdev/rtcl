@@ -1436,7 +1436,11 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // import p` = "no namespace specified in import pattern "p""——
         // Tcl 要求 import pattern 带命名空间限定，先于一切 src 解析
         //（rtcl 曾误 qualify 到当前 ns 落自导入错形）。
-        if ns_qualifiers_str(p).is_empty() {
+        // X13/timer-10.1（oracle 钉形 2026-12-07）：`::puts` 形 = 全局
+        // 限定（前导 :: = 根 ns 限定符，非"无限定"）——tclsh 接受全局
+        // 命令导入（timer.test 10.1 的跨 interp 导出/import 链根）。
+        // 无限定判定 = 不含任何冒号。
+        if !p.contains(':') {
             return Err(Error::runtime(
                 format!("no namespace specified in import pattern \"{}\"", p),
                 ErrorCode::InvalidOp,
@@ -1490,6 +1494,10 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 限定形重构后在四表确认在席（裸形残键——coro resume 的
         // trim 键——取其实际存储形为导入原点）；不通则非候选（与旧
         // strip_prefix 过滤同律——裸带 :: 键非任何 ns 候选）。
+        // X13/timer-10.1 调试：候选清单现场
+        if std::env::var_os("RTCL_X13_DBG").is_some() {
+            eprintln!("X12DBG import src={} tail={} exports={:?} tails-has={}", src, tail, exports, interp.cmd.order_tails(&src).iter().any(|r| r == &tail));
+        }
         let matching: Vec<(String, String)> = interp
             .cmd
             .order_tails(&src)
@@ -1500,7 +1508,14 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     && exports.iter().any(|e| crate::interp::glob_match(e, rest))
             })
             .filter_map(|rest| {
-                let fq = format!("{}::{}", src, rest);
+                // X12 fq 拼接（src="::" 形防双冒号）：src 已以 :: 收尾
+                // 时直接续 tail（"::::after" 形 stored 双 miss → 静默
+                // 不绑——timer-10.1 钉形根因）。
+                let fq = if src.ends_with(':') {
+                    format!("{}{}", src, rest)
+                } else {
+                    format!("{}::{}", src, rest)
+                };
                 let stored = |k: &str| {
                     interp.cmd.procs.contains_key(k)
                         || interp.cmd.import_aliases.contains_key(k)
@@ -1508,6 +1523,9 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         || interp.cmd.objects.contains_key(k)
                         || interp.cmd.commands.contains_key(k)
                 };
+                if std::env::var_os("RTCL_X13_DBG").is_some() {
+                    eprintln!("X12DBG cand rest={} fq={} stored-fq={} stored-bare={}", rest, fq, stored(&fq), stored(fq.strip_prefix("::").unwrap_or(&fq)));
+                }
                 if stored(&fq) {
                     Some((rest.to_string(), fq))
                 } else {
@@ -1587,6 +1605,9 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.note_delete_command(&key);
         }
         for (target, full_name) in binds {
+            if std::env::var_os("RTCL_X12_DBG").is_some() {
+                eprintln!("X12DBG bind target={} full={}", target, full_name);
+            }
             super::super::vm_exec::note_tier1_mutation(interp, &target);
             if interp.cmd.import_aliases.insert(target.clone(), full_name).is_none() {
                 interp.note_new_command(&target);
@@ -3243,6 +3264,11 @@ pub(crate) fn resolve_command_common(
     name: &str,
 ) -> Option<(String, CmdFacet)> {
     let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+    if std::env::var_os("RTCL_X12_DBG").is_some() && name.contains("foo") {
+        let al = interp.cmd.import_aliases.contains_key("::foo::after");
+        let al2 = interp.cmd.import_aliases.contains_key("foo::after");
+        eprintln!("X12DBG resolve name={} cur={} al-fq={} al-bare={}", name, cur, al, al2);
+    }
     let cur_is_global = cur == "::";
     let simple = !name.contains("::");
     // ① 当前 ns 限定名（::-prefixed 名经 qualify 归一后同探——
@@ -3354,6 +3380,12 @@ pub(crate) fn origin_of(interp: &Interp, name: &str) -> Option<String> {
     let mut key = lookup_command_key(interp, name)?;
     while let Some(next) = interp.cmd.import_aliases.get(&key) {
         key = next.clone();
+    }
+    // X13/timer-10.1（oracle 钉形 2026-12-07）：namespace origin 恒
+    // **全限定**返回——import 链终点若为裸键（import 存储原点 =
+    // 注册裸形）限定化（foo::after 的 origin = ::after 非 after）。
+    if !key.starts_with("::") {
+        key = format!("::{}", key);
     }
     Some(key)
 }

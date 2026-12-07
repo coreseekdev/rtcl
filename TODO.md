@@ -703,6 +703,19 @@ BASELINE 2026-11-29/30 勘误节。）
   did a {continue|break}`、-code return 原样外传 catch=2）——
   cfg_get/cfg_set 转换面落地；原形 Continue 直穿 catch=4。judge
   97/0、workspace 0。
+- [x] **X11 首环——N7.1/N7.3（2026-12-07）**：①**子解释器默认名单调
+  计数器**（`interp delete` 释放名不复用——oracle create→delete→create
+  = interp0、interp1；原形取首个空闲名路径劫持；Cell 计数器 + 占名
+  越号保护）；②**safe 集合律**（oracle 9.1 钉形 visible 95/hidden
+  76）：auto_* 族与 unknown = **摘除**（boot 不装，非隐藏——原形
+  hide 进 interp hidden 清单）；tcl:* 内部命令面（tcl:file:* 40 项/
+  tcl:process:*/tcl:unsupported:*/tcl:zipfs:*/tcl:clock:encoding:info:
+  内部共 66 项）= 隐藏（SAFE_HIDDEN 全谱录入）；clock = 真身隐藏 +
+  master 别名双形（token 同名——info commands 列别名、interp hidden
+  列真身）；zipfs 隐藏；history/tclLog **摘除**（交互面专属，proc+
+  内建双表）。**safe VIS 逐字节 SAME**；HID 余差 = tcl:* 内部命令
+  面 66 项（rtcl 无此注册架构——X11 余段任务卡：clock/file/zipfs
+  内部分面按 tclsh 命名注册后再隐藏）。judge 97/0、workspace 0。
 - [x] **X10 编译产物失效——continue/break 面（2026-12-07）**：
   proc-7.3/Bug 729692 死循环修复（tclsh INST_CONTINUE_SC/BREAK_SC
   同构）。①`CommandTable.loopctl_redefined` 闩——循环控制叶

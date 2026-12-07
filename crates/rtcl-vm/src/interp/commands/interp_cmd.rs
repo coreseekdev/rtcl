@@ -57,14 +57,34 @@ pub(crate) struct CrossAlias {
     pub words: Vec<String>,
 }
 
-/// Hidden from the start in a `-safe` interpreter: tclsh's list, and the
-/// commands rtcl has beyond tclsh's that reach outside — the process
-/// (`exec`, `job`, `wait`, `signal`), the network (`http`) and the library
-/// search tclsh's safe interpreter never gets (`auto_*`).
+/// Hidden from the start in a `-safe` interpreter: the **oracle 9.1 safe
+/// 集**（X11/N7.3，2026-12-07 钉形——visible 95/hidden 76）：不安全面
+/// （cd/exec/exit/file/glob/…）+ 其 `tcl:` 前缀内部分面（tcl:file:* 40
+/// 项、tcl:process:*、tcl:unsupported:*、tcl:zipfs:*、tcl:clock:/
+/// encoding:/info: 内部）+ zipfs/unload。原 rtcl 清单（auto_*/http/
+/// job/signal/wait 旁路名）保留并集——rtcl 扩展面（超出 oracle 词表
+/// 的进程/网络命令）继续按安全律隐藏。
 const SAFE_HIDDEN: &[&str] = &[
     "auto_execok", "auto_import", "auto_load", "auto_load_index", "auto_qualify", "cd",
     "encoding", "exec", "exit", "fconfigure", "file", "glob", "http", "job", "load", "open",
-    "pwd", "signal", "socket", "source", "unknown", "unload", "wait",
+    "pwd", "signal", "socket", "source", "unknown", "unload", "wait", "zipfs",
+    "tcl:clock:add", "tcl:clock:format", "tcl:clock:scan", "tcl:encoding:dirs",
+    "tcl:encoding:system", "tcl:file:atime", "tcl:file:attributes", "tcl:file:copy",
+    "tcl:file:delete", "tcl:file:dirname", "tcl:file:executable", "tcl:file:exists",
+    "tcl:file:extension", "tcl:file:home", "tcl:file:isdirectory", "tcl:file:isfile",
+    "tcl:file:link", "tcl:file:lstat", "tcl:file:mkdir", "tcl:file:mtime",
+    "tcl:file:nativename", "tcl:file:normalize", "tcl:file:owned", "tcl:file:readable",
+    "tcl:file:readlink", "tcl:file:rename", "tcl:file:rootname", "tcl:file:size",
+    "tcl:file:stat", "tcl:file:tail", "tcl:file:tempdir", "tcl:file:tempfile",
+    "tcl:file:tildeexpand", "tcl:file:type", "tcl:file:volumes", "tcl:file:writable",
+    "tcl:info:cmdtype", "tcl:info:nameofexecutable", "tcl:process:autopurge",
+    "tcl:process:list", "tcl:process:purge", "tcl:process:status",
+    "tcl:unsupported:assemble", "tcl:unsupported:corotype", "tcl:unsupported:disassemble",
+    "tcl:unsupported:getbytecode", "tcl:unsupported:loadIcu",
+    "tcl:unsupported:representation", "tcl:zipfs:canonical", "tcl:zipfs:exists",
+    "tcl:zipfs:info", "tcl:zipfs:list", "tcl:zipfs:lmkimg", "tcl:zipfs:lmkzip",
+    "tcl:zipfs:mkimg", "tcl:zipfs:mkkey", "tcl:zipfs:mkzip", "tcl:zipfs:mount",
+    "tcl:zipfs:mountdata", "tcl:zipfs:root", "tcl:zipfs:unmount",
 ];
 
 struct InFlight {
@@ -682,8 +702,30 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
 /// are the standard channels.  `clock` is safe to call but not as it is
 /// built, so it becomes an alias to the master's — as in tclsh.
 fn make_safe(child: &mut Interp) {
+    // X11/N7.3（oracle safe 词表钉形）：auto_* 族与 unknown 在 safe
+    // 解释器**不存在**（boot 不装 auto 装载面）——摘除而非隐藏
+    // （原形 hide 进 interp hidden 清单，oracle HID 无此名）。
+    for name in [
+        "auto_execok", "auto_import", "auto_load", "auto_load_index", "auto_qualify",
+        "unknown", "::unknown",
+    ] {
+        child.cmd.commands.remove(name);
+        child.cmd.procs.remove(name);
+        child.note_delete_command(name);
+    }
     for name in SAFE_HIDDEN {
+        if matches!(*name, "auto_execok" | "auto_import" | "auto_load" | "auto_load_index" | "auto_qualify" | "unknown") {
+            continue;
+        }
         let _ = child.hide_command_truly(name, name);
+    }
+    // X11/N7.3（oracle safe VIS 钉形 2026-12-07）：history/tclLog 不在
+    // safe 词表（不是隐藏——**不存在**：交互面专属，safe boot 不建）。
+    // history 是 proc（history.tcl boot 装载）+ tclLog 是内建——双表摘。
+    for name in ["history", "::history", "tclLog", "::tclLog"] {
+        child.cmd.commands.remove(name);
+        child.cmd.procs.remove(name);
+        child.note_delete_command(name);
     }
     child.is_safe = true;
     // init.tcl:90 语义（safe 分支）：boot 后才翻 safe 的 slave 不会重跑
@@ -702,6 +744,9 @@ fn make_safe(child: &mut Interp) {
     }
     if child.has_command("clock") {
         let name = "clock".to_string();
+        // X11/N7.3：真身先隐藏（oracle HID 列 clock——别名/真身双形：
+        // info commands 列别名 clock、interp hidden 列真身 clock）。
+        let _ = child.hide_command_truly(&name, &name);
         child.cross_aliases.insert(
             name.clone(),
             CrossAlias {
@@ -1604,13 +1649,20 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         given = Some(a);
     }
-    // tclsh: `interp0`, `interp1`, … — the first with no command of that
-    // name here.
+    // tclsh: `interp0`, `interp1`, … — the counter is **monotonic**
+    // (X11/N7.1：`interp delete` 释放的名不复用——tclInterp.c 的计数
+    // 器只升不降；oracle create→delete→create = interp0、interp1)。
+    // 候选名被占时越号继续找（同名冲突保护），空闲即取并推进计数。
     let default_name = |interp: &Interp| {
-        (0u64..)
-            .map(|i| format!("interp{i}"))
-            .find(|candidate| !interp.has_command(candidate))
-            .expect("a name is free long before the counter overflows")
+        let mut i = interp.interp_name_counter.get();
+        loop {
+            let candidate = format!("interp{i}");
+            if !interp.has_command(&candidate) {
+                interp.interp_name_counter.set(i + 1);
+                return candidate;
+            }
+            i += 1;
+        }
     };
     let mut holder = interp as *mut Interp;
     let (given_path, names): (String, Vec<String>) = match given {

@@ -1022,6 +1022,12 @@ pub struct Interp {
     /// `test` compiled `set ::g 0` inline, then `proc set` shadowed it —
     /// tclsh re-resolves and so must we).
     pub(crate) tier1_epoch: u64,
+    /// X11/N7.1（tclInterp.c 律，2026-12-07）：子解释器默认名的
+    /// **单调计数器**——`interp delete` 释放的名不复用（oracle：
+    /// create → delete → create = interp0、interp1），原形取首个
+    /// 空闲名造成路径复用（旧 interp0 命令劫持）。Cell（默认名
+    /// 闭包走 &Interp）。
+    pub(crate) interp_name_counter: core::cell::Cell<u64>,
     /// True while executing a compiled PROC-CONTEXT unit (`locals_mode`:
     /// proc bodies, compiled lambda bodies) — the runtime mirror of
     /// tclsh's compiledLocals context.  DynCall'd commands consult it to
@@ -1434,6 +1440,7 @@ impl Interp {
             exec_step_running: 0,
             lexical_ctx_unit: false,
             tier1_epoch: 0,
+            interp_name_counter: core::cell::Cell::new(0),
             ns_eval_keep: Vec::new(),
             ns_eval_keep_rebuild: Vec::new(),
             err_info: None,

@@ -388,6 +388,8 @@ judge/run.sh / probes.sh / extract.py oracle 默认仓内构建 tclsh9.1，
 
 ## 已收口批次结论（acceptance 里程碑级，一行账）
 
+- X11 首环 + X13 二环（2026-12-07：interp 单调名计数 + safe 集合律
+  visible 95 逐字节 SAME + ooProp property 控制流四形）。
 - X10+X13 批（2026-12-07：loopctl 闩 + LoopCond 条件域 pc 范围）。
   proc-7.3 挂死修复、for-6.17 六形逐字节 SAME；验收重跑
   **err 45→44、passed 15680/17086**（upvar 族继续收绿）。

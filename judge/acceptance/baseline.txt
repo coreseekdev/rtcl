@@ -45,7 +45,7 @@ fileSystem: 0 0 0 0 ERR
 foreach 43 42 0 1 OK
 format 269 267 0 2 OK
 for-old 9 9 0 0 OK
-for: 0 0 0 0 ERR
+for 88 61 24 3 OK
 get 23 6 17 0 OK
 grapheme: 0 0 0 0 ERR
 history 62 60 0 2 OK
@@ -102,7 +102,7 @@ notify 23 0 23 0 OK
 nre: 0 0 0 0 ERR
 obj 84 8 76 0 OK
 ooNext2: 0 0 0 0 ERR
-ooProp: 0 0 0 0 ERR
+ooProp 59 17 0 42 OK
 oo: 0 0 0 0 ERR
 ooUtil: 0 0 0 0 ERR
 opt 31 31 0 0 OK

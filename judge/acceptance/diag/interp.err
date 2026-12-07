@@ -1,3 +1,3 @@
-thread 'main' (678872) has overflowed its stack
+thread 'main' (794120) has overflowed its stack
 fatal runtime error: stack overflow, aborting
 rc=134

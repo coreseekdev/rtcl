@@ -5205,7 +5205,10 @@ mod slot_locals_tests {
         );
         assert_both(
             "proc p {q} { set inner 3; info frame 0 }; p 9",
-            "type proc level 0 cmd {} locals {q inner}",
+            // X15（oracle 键序钉形 2026-12-07）：dict 序 = type proc
+            // line cmd proc level（键集 line/proc/cmd——旧桩形
+            // locals/空 cmd 随 info frame 真形退役）。
+            "type proc line 1 cmd {info frame 0} proc ::p level 0",
         );
     }
 

@@ -696,6 +696,21 @@ BASELINE 2026-11-29/30 勘误节。）
   （gen_for/gen_while 族回归全清）、workspace 0、probes 544/1。
   **余段**：timer-1.1.2（test-support 面自证）/chan/ioCmd/zlib/fCmd/
   unixFCmd/unicodeNormalize/http 形态各查；X11 tcl:* 面 66 项。
+- [x] **X15 info frame 真形（2026-12-07）**：`info frame` 桩形（空
+  cmd/locals 错键/无 line/proc）全谱重建为 oracle 真形。①键序律
+  （proc p 钉形：`type proc line N cmd {C} proc ::P level 0`——单
+  token 值裸渲染）；②**line = 调用点行**（CallFrame.call_line =
+  call_proc 入口 cur_cmd_line_abs 快照——u101b 钉形：-1 帧 line =
+  调用行 2 非执行行 1；site line_rel 是单命令内相对须用 abs）；③
+  **负层 = 调用方命令帧**（-1：proc 调用者 = 其 proc 帧 type proc
+  + proc 键 + **cmd = 被调帧调用词**（ln3 钉形 cmd ln2）；顶层调用
+  者 = 虚 eval 帧（ln2 钉形 type eval line 1 cmd ln2 level 1）；更
+  深负层沿帧栈外走、越界虚 eval 兜底）；④CallFrame.proc_name 字段
+  （call_proc/jit_call_proc_direct 记名、帧池双点清场）。upvar.test
+  OBOE 族的 dict line 面随修（NS-3.3 的 LOOKUP DICT line 根因）。
+  **余段**：词单元（[cmd] 括号分派）的行偏移接线（word 单元
+  entry_offset=0 丢文件位置——C15 行机制架构面，info frame 经词
+  分派的调用行近似为 1）；info frame 正层/负层混合形的逐字对照。
 - [x] **X15 perf-lint 进 quick-gates（2026-12-07）**：perf-lint.sh 接
   入速跑集尾（report 模式 rc=0 独立跑验绿——PERF expect 注记漂移守
   卫随 quick 可见）。**D1 余量**：cmd_table.rs 的 std HashMap

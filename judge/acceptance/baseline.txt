@@ -7,7 +7,7 @@ assemble 281 31 4 246 OK
 assocd 11 0 11 0 OK
 async 12 0 12 0 OK
 autoMkindex 11 3 1 7 OK
-basic 147 57 77 13 OK
+basic 147 60 77 10 OK
 bigdata 113 0 113 0 OK
 binary 751 628 90 33 OK
 brodnik 422 0 422 0 OK
@@ -22,7 +22,7 @@ cmdInfo 12 0 12 0 OK
 cmdMZ 97 67 1 29 OK
 compExpr-old 184 183 1 0 OK
 compExpr 82 75 2 5 OK
-compile 171 106 33 32 OK
+compile 171 107 33 31 OK
 concat 9 9 0 0 OK
 config 9 9 0 0 OK
 coroutine: 0 0 0 0 ERR
@@ -33,7 +33,7 @@ encoding: 0 0 0 0 ERR
 env 32 12 6 14 OK
 error 326 278 8 40 OK
 eval 12 12 0 0 OK
-event 65 22 29 14 OK
+event 65 23 29 13 OK
 exec: 0 0 0 0 ERR
 execute 157 75 78 4 OK
 expr-old 461 424 31 6 OK
@@ -49,7 +49,7 @@ for 88 61 24 3 OK
 get 23 6 17 0 OK
 grapheme: 0 0 0 0 ERR
 history 62 60 0 2 OK
-http11: 0 0 0 0 ERR
+http11 98 0 12 86 OK
 httpcookie 60 0 60 0 OK
 httpPipeline 3992 0 3992 0 OK
 httpProxy: 0 0 0 0 ERR
@@ -90,7 +90,7 @@ lsetComp 19 17 0 2 OK
 lset 89 0 89 0 OK
 macOSXFCmd 14 0 14 0 OK
 macOSXLoad 0 0 0 0 OK
-main 67 11 36 20 OK
+main 67 17 36 14 OK
 mathfunc 98 98 0 0 OK
 mathop 385 378 0 7 OK
 misc 301 1 299 1 OK
@@ -118,15 +118,15 @@ proc-old 74 72 0 2 OK
 proc 38 27 9 2 OK
 pwd 3 2 0 1 OK
 range: 0 0 0 0 ERR
-regexpComp 179 174 0 5 OK
-regexp 257 251 4 2 OK
+regexpComp 179 175 0 4 OK
+regexp 257 252 4 1 OK
 registry 126 0 126 0 OK
 reg 1149 34 1115 0 OK
 rename 19 10 8 1 OK
 resolver 10 0 10 0 OK
 result 26 2 22 2 OK
 safe-stock86: 0 0 0 0 ERR
-safe-stock: 0 0 0 0 ERR
+safe-stock 11 0 0 11 OK
 safe 155 6 8 141 OK
 safe-zipfs: 0 0 0 0 ERR
 scan 185 180 1 4 OK
@@ -136,10 +136,10 @@ set 64 63 1 0 OK
 socket: 0 0 0 0 ERR
 source 23 12 0 11 OK
 split 18 18 0 0 OK
-stack 3 0 0 3 OK
+stack 3 2 0 1 OK
 stringObj 85 0 85 0 OK
 string 705 615 12 78 OK
-subst 71 66 1 4 OK
+subst 71 69 1 1 OK
 switch 144 144 0 0 OK
 tailcall: 0 0 0 0 ERR
 tcltest: 0 0 0 0 ERR

@@ -1,3 +1,2 @@
-rtcl: RTCL_TCL_LIBRARY override active: /home/nzinfo/src.note/rtcl/.refer/tcl910/tcl9.1.0/library (dev mode; embedded blob bypassed; set RTCL_QUIET=1 to silence)
 ==== Test with ThreadLevel 0 ====
 rc=124

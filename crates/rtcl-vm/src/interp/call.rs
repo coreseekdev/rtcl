@@ -144,6 +144,8 @@ impl Interp {
                 tailcall: None,
                 level0: Vec::new(),
                 ns_depth: 0,
+                proc_name: None,
+                call_line: 0,
             }),
         };
         // `frame.ns`/`frame.call_ns` are *retained* across the pool
@@ -154,6 +156,14 @@ impl Interp {
         // SymId 值等 + Copy：身份检查写化简为普通赋值（interned 语义下
         // 同名同 id，ptr_eq 舞蹈不再需要）。
         frame.call_ns = Some(prev_namespace);
+        // X15/info-frame：帧的 proc 名（named proc 有——apply/顶层 None）。
+        frame.proc_name = Some(proc_name.to_string());
+        // X15：调用点行快照（cur_cmd_line_abs = 单元绝对行——site
+        // line_rel 是单命令内相对，直用会恒 1）。此刻仍是调用方命令。
+        if std::env::var_os("RTCL_X15_DBG").is_some() && proc_name == "linenumber" {
+            eprintln!("X15DBG call_proc cur_line={} abs={} offset={} src_head={:?}", self.cur_cmd_line, self.cur_cmd_line_abs, self.line_offset, &self.cur_source[..self.cur_source.len().min(30)]);
+        }
+        frame.call_line = self.cur_cmd_line_abs.max(self.cur_cmd_line);
         frame.ns_depth = self.ns_level0.len();
         self.frames.push(frame);
         // D1 步骤 2：帧表身份随栈位刷新（池化帧可换深度复用）。
@@ -883,6 +893,7 @@ impl Interp {
         popped.link_keys.clear();
         popped.slot_table = None;
         popped.compiled = None;
+        popped.proc_name = None;
         // Kept (cleared, with capacity) — the pooled frame reuses the
         // buffer for its next invocation's `info level 0` words.
         popped.level0.clear();
@@ -1589,11 +1600,16 @@ impl Interp {
                 tailcall: None,
                 level0: Vec::new(),
                 ns_depth: 0,
+                proc_name: None,
+                call_line: 0,
             }),
         };
         // SymId 值等 + Copy：身份检查写化简为普通赋值（interned 语义下
         // 同名同 id，ptr_eq 舞蹈不再需要）。
         frame.call_ns = Some(prev_namespace);
+        // X15/info-frame：帧的 proc 名（named proc 有——apply/顶层 None）。
+        frame.proc_name = Some(name.to_string());
+        frame.call_line = self.cur_cmd_line_abs.max(self.cur_cmd_line);
         frame.ns_depth = self.ns_level0.len();
         self.frames.push(frame);
         // D1 步骤 2：帧表身份随栈位刷新（call_proc 同款）。
@@ -1972,6 +1988,7 @@ impl Interp {
         popped.link_keys.clear();
         popped.slot_table = None;
         popped.compiled = None;
+        popped.proc_name = None;
         popped.level0.clear();
         if popped.tailcall.is_some() {
             popped.tailcall = None;

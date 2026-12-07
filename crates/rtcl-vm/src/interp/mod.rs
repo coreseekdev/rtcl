@@ -271,6 +271,15 @@ pub(crate) struct CallFrame {
     /// （代数守卫换不来 Dead 判定）。全部热径已有 is_empty 单分支守
     /// 卫，收编无可得收益、语义风险在字节级红线面。
     pub upvars: UpvarMap,
+    /// X15/info-frame（oracle `line` 键钉形）：**调用点行**——call_proc
+    /// 入口时 cur_cmd_line（调用方当前命令行）快照。oracle：proc 帧
+    /// 的 line = 调用该 proc 的命令所在行（u101b 钉形：-1 帧 line=2
+    /// = 调用行 2 非执行行 1）。
+    pub(crate) call_line: usize,
+    /// X15/info-frame（oracle 键集钉形 2026-12-07）：本帧的 proc 名
+    /// （named proc 有、apply/顶层无——`info frame -1` 的 proc 键）。
+    /// call_proc 入口记名、帧池归还被清。
+    pub(crate) proc_name: Option<String>,
     /// Namespace the running proc was defined in (tclsh: `namespace current`
     /// inside the proc resolves here).  Variable *reads* do NOT fall back to
     /// this namespace — only locals, upvar/`variable` links, and `::`-qualified

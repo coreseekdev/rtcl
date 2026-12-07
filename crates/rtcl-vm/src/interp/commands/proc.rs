@@ -611,6 +611,9 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let saved_l0: Vec<_> = interp.ns_level0.split_off(ns_keep);
     let saved_ns = interp.current_namespace;
     interp.current_namespace = interp.syms.borrow_mut().intern(&target_ns);
+    if std::env::var_os("RTCL_X12_DBG").is_some() {
+        eprintln!("X12DBG uplevel-set ns={} target_ns={}", interp.syms.borrow().get(interp.current_namespace), target_ns);
+    }
     // D-3 -errorstack：uplevel 求值期间的错误日志事件记
     // `UP <framePtr.level - varFramePtr.level>`（tclsh Tcl_LogCommandInfo
     // 的 varFramePtr 分支），delta = 弹出的作用域数（proc 帧 + ns eval
@@ -621,7 +624,13 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // uplevel 帧）时记——uplevel 脚本里调用的 proc 帧记 CALL。
         interp.err_uplevel.push((up_delta, interp.frames.len()));
     }
+    if std::env::var_os("RTCL_X12_DBG").is_some() {
+        eprintln!("X12DBG uplevel-eval ns={} script={:?}", interp.syms.borrow().get(interp.current_namespace), &script[..script.len().min(60)]);
+    }
     let result = eval_tagged(interp, &script, "uplevel");
+    if std::env::var_os("RTCL_X12_DBG").is_some() {
+        eprintln!("X12DBG uplevel-done ns={}", interp.syms.borrow().get(interp.current_namespace));
+    }
     if up_delta > 0 {
         interp.err_uplevel.pop();
     }
@@ -636,48 +645,59 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// proc frames and open `namespace eval`s): returns the proc-frame split
 /// point or the ns-eval stack position plus the scope's namespace.
 fn uplevel_resolve(interp: &Interp, target: usize) -> (usize, usize, String, bool) {
-    let mut idx = target;
-    let mut split: Option<usize> = None;
-    let mut ns_at: Option<usize> = None;
-    for (i, f) in interp.frames.iter().enumerate() {
-        let below = f.ns_depth.min(interp.ns_stack.len());
-        if idx < below {
-            // An ns eval below this frame
-            ns_at = Some(idx);
+    let r = uplevel_resolve_inner(interp, target);
+    if std::env::var_os("RTCL_X12_DBG").is_some() {
+        eprintln!("X12DBG resolve-ret {:?}", r);
+    }
+    r
+}
+
+fn uplevel_resolve_inner(interp: &Interp, target: usize) -> (usize, usize, String, bool) {
+    // X12 三环（oracle 位置链律，2026-12-07 归并走）：链 = 两创建序列表
+    // 的归并——ns 作用域（ns_stack 序）与 proc 帧（frames 序）交错，
+    // 位置自底向顶 0..。scope si 的位置 = si + (si 前的帧数)；frame fi
+    // 的位置 = fi + fi 前的作用域数（= frames[fi].ns_depth——其创建时
+    // 已开 ns eval 计数 ✓ 归并不变式自洽）。
+    let ns_len = interp.ns_stack.len();
+    let mut si = 0usize;
+    let mut fi = 0usize;
+    let mut pos = 0usize;
+    loop {
+        // 下一占位者：scope si（若其创建序在帧 fi 之前）或帧 fi。
+        let take_scope = si < ns_len && (fi >= interp.frames.len() || si < interp.frames[fi].ns_depth.min(ns_len).max(si));
+        if take_scope {
+            if target == pos {
+                // 目标 = ns 作用域 si：其上的帧（fi..）全弹，其下作用域
+                // 全保留（oracle ln2 钉形：ln2 的 -1 帧 = `type eval
+                // line 1 cmd ln2 level 1`——level = 链位 + 1）。
+                let ns = interp.ns_stack[si].clone();
+                return (interp.frames.len() - fi, si, ns, true);
+            }
+            si += 1;
+            pos += 1;
+        } else if fi < interp.frames.len() {
+            if target == pos {
+                // 目标 = 帧 fi 本体：其下作用域保留、其上帧弹。
+                let ns = f_ns_of(interp, fi);
+                let ns_trim = interp.frames[fi].ns_depth.min(ns_len);
+                return (interp.frames.len() - fi - 1, ns_trim, ns, false);
+            }
+            fi += 1;
+            pos += 1;
+        } else {
             break;
         }
-        idx -= below;
-        if idx == 0 {
-            split = Some(i);
-            break;
-        }
-        idx -= 1;
     }
-    if split.is_none() && ns_at.is_none() && idx < interp.ns_stack.len() {
-        // The ns evals above the outermost frame (or all of them at
-        // global level)
-        ns_at = Some(idx);
-    }
-    match (split, ns_at) {
-        (Some(fi), _) => {
-            let depth = interp.frames[fi].ns_depth.min(interp.ns_stack.len());
-            let ns = interp
-                .frames[fi]
-                .ns
-                .map(|id| interp.syms.borrow().get(id).to_string())
-                .unwrap_or_else(|| "::".to_string());
-            // Frames strictly above the target pop; `uplevel 0` stays in
-            // the running frame.
-            (interp.frames.len() - fi - 1, depth, ns, false)
-        }
-        // 目标是 namespace eval 帧：该帧本身在 uplevel 求值期间保持
-        // 存活（tclsh 的 uplevel 把目标 varFrame 置为当前帧——目标
-        // 帧不销毁），ns_level0/ns_stack 的目标条目必须保留——`info
-        // level` 计它一层、`info level 0` 报 namespace eval 调用词
-        // （namespace_uplevel2 E、ei2 H 钉形）。
-        (None, Some(k)) => (interp.frames.len(), k, interp.ns_stack[k].clone(), true),
-        (None, None) => (interp.frames.len(), 0, "::".to_string(), false),
-    }
+    // 全局兜底（链走完未命中——不越界时不应达）。
+    (interp.frames.len(), 0, "::".to_string(), false)
+}
+
+#[inline]
+fn f_ns_of(interp: &Interp, fi: usize) -> String {
+    interp.frames
+        .get(fi)
+        .and_then(|f| f.ns.map(|id| interp.syms.borrow().get(id).to_string()))
+        .unwrap_or_else(|| "::".to_string())
 }
 pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {

@@ -287,6 +287,9 @@ pub fn cmd_puts(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
 
 #[cfg(feature = "file")]
 pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if std::env::var_os("RTCL_X12_DBG").is_some() && args.iter().any(|v| v.as_str().contains("parray")) {
+        eprintln!("X12DBG source ns={} frame_ns={:?} file={}", interp.syms.borrow().get(interp.current_namespace), interp.frames.last().and_then(|f| f.ns.map(|id| interp.syms.borrow().get(id).to_string())), args.last().map(|v| v.as_str()).unwrap_or(""));
+    }
     // 9.1 旗标面（真实库生态依赖）：`source -nopkg file`（init.tcl 的
     // ::tcl::Pkg::source 绕过形）、`source -encoding name file`
     // （auto_mkindex 写进 tclIndex 的形）。-encoding 真解码：字节读 +

@@ -1467,6 +1467,19 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let name = args[2].as_str();
+            // X12（tclsh 律：proc 解析触发 auto-load，2026-12-07）：命
+            // 令不存在时先按 **尾名** auto_load（tclIndex 键 = 定义裸
+            // 名——tcltest.tcl 的 `auto_load ::parray; info body
+            // ::parray` 链：限定名直查 auto_index 必空、tclsh 的 C 级
+            // 命令解析 auto-load 于此触发）。静默失败可容忍（查无此
+            // 名照旧报 isn't a procedure）。
+            if !interp.cmd.is_live(name) {
+                let bare = name.rsplit("::").next().unwrap_or(name);
+                let _ = interp.dispatch_values(&[
+                    Value::from_str("auto_load"),
+                    Value::from_str(bare),
+                ]);
+            }
             if let Some(key) = resolve_proc_key(interp, name) {
                 Ok(Value::from_str(&interp.cmd.procs[&key].body))
             } else {

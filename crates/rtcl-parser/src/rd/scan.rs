@@ -238,6 +238,12 @@ pub fn skip_var_ref<S: ScanSrc>(b: S, dollar: usize, depth: usize) -> Result<usi
     if b.at(i) == b'{' {
         return skip_braced(b, i, "missing close-brace for variable name");
     }
+    // Empty-name array (tclParse.c:1450 "Support for empty array names
+    // here"): `$` followed directly by `(` = empty name + index scan
+    // (`$(x)` is `${}(x)`; the jimtcl `$(expr)` sugar was removed per X2).
+    if b.at(i) == b'(' {
+        return skip_var_index(b, i, depth);
+    }
     // Bare name: ASCII alphanumerics, `_`, and `::` runs (parse_dollar's
     // is_var_start/is_varname_char; non-ASCII names require braces).
     if !is_name_start(b.at(i), if i + 1 < b.len() { Some(b.at(i + 1)) } else { None }) {

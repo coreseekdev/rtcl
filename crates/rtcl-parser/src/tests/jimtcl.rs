@@ -105,27 +105,27 @@ fn test_parse_1_18_cmd_var_bare() {
     }
 }
 
-/// parse-1.19: `"6$[set y]"` → with $[expr] sugar, `$[set y]` is ExprSugar
+/// parse-1.19: `"6$[set y]"` -> orphan `$` + CommandSub (X2: the jimtcl
+/// `$[expr]` sugar is gone; oracle = "$" + "set y" substitution text).
 #[test]
 fn test_parse_1_19_orphan_dollar_in_quotes() {
     let cmds = parse(r#"set x "6$[set y]""#).unwrap();
     assert_eq!(cmds[0].words.len(), 3);
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            // Should be: Literal("6") + ExprSugar("set y")
             let has_6 = parts.iter().any(|p| match p {
                 Word::Literal(s) => s.contains('6'),
                 _ => false,
             });
-            let has_expr = parts.iter().any(|p| matches!(p, Word::ExprSugar(_)));
+            let has_sub = parts.iter().any(|p| matches!(p, Word::CommandSub(c) if c == "set y"));
             assert!(has_6, "should contain literal 6, got {:?}", parts);
-            assert!(has_expr, "should contain ExprSugar, got {:?}", parts);
+            assert!(has_sub, "should contain CommandSub(set y), got {:?}", parts);
         }
         w => panic!("expected concat, got {:?}", w),
     }
 }
 
-/// parse-1.20: `6$[set y]` in bare context → with $[expr] sugar
+/// parse-1.20: `6$[set y]` in bare context -> orphan `$` + CommandSub.
 #[test]
 fn test_parse_1_20_orphan_dollar_bare() {
     let cmds = parse("set x 6$[set y]").unwrap();
@@ -136,9 +136,9 @@ fn test_parse_1_20_orphan_dollar_bare() {
                 Word::Literal(s) => s.contains('6'),
                 _ => false,
             });
-            let has_expr = parts.iter().any(|p| matches!(p, Word::ExprSugar(_)));
+            let has_sub = parts.iter().any(|p| matches!(p, Word::CommandSub(c) if c == "set y"));
             assert!(has_6, "should contain literal 6, got {:?}", parts);
-            assert!(has_expr, "should contain ExprSugar, got {:?}", parts);
+            assert!(has_sub, "should contain CommandSub(set y), got {:?}", parts);
         }
         w => panic!("expected concat, got {:?}", w),
     }

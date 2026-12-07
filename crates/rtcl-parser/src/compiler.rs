@@ -669,10 +669,6 @@ impl Compiler {
                 self.compile_word(inner, line);
                 self.bytecode.emit(OpCode::ExpandList, line);
             }
-            Word::ExprSugar(expr) => {
-                self.bytecode.emit_push_const(expr, line);
-                self.bytecode.emit(OpCode::EvalExpr, line);
-            }
         }
     }
 

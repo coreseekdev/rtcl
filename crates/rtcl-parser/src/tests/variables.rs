@@ -59,14 +59,15 @@ fn test_multiple_orphan_dollars_quoted() {
     assert_eq!(text, "$ $ $");
 }
 
-/// Dollar + open-paren without varname: `$(expr)` is expression sugar.
+/// Dollar + open-paren: `$(abc)` = empty-name array element (Tcl 9
+/// tclParse.c:1450 -- `$(abc)` is `${}(abc)`; X2 removed the jimtcl
+/// `$(expr)` sugar).
 #[test]
 fn test_dollar_open_paren_no_varname() {
     let cmds = parse("set x $(abc)").unwrap();
-    // $(abc) is expression sugar (jimtcl default)
     match &cmds[0].words[2] {
-        Word::ExprSugar(expr) => assert_eq!(expr, "abc"),
-        w => panic!("expected ExprSugar(abc), got {:?}", w),
+        Word::VarRef(name) => assert_eq!(name, "(abc)"),
+        w => panic!("expected VarRef((abc)), got {:?}", w),
     }
 }
 
@@ -157,103 +158,121 @@ fn test_utf8_variable_name() {
     }
 }
 
-// --- $[expr] sugar (jimtcl extension) ---
+// --- `$[...]` = orphan `$` + command substitution (X2: the jimtcl
+// expression sugar conflicted with Tcl 9; oracle `set x $[1+2]` = "$1+2").
 
-/// `$[1+2]` → ExprSugar("1+2").
+/// `$[1+2]` -> orphan `$` + CommandSub("1+2").
 #[test]
 fn test_expr_sugar_basic() {
     let cmds = parse("set x $[1+2]").unwrap();
     match &cmds[0].words[2] {
-        Word::ExprSugar(e) => assert_eq!(e, "1+2"),
-        w => panic!("expected ExprSugar, got {:?}", w),
+        Word::Concat(parts) => {
+            assert!(parts.iter().any(|w| matches!(w, Word::Literal(s) if s == "$")),
+                "orphan dollar: {:?}", parts);
+            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(c) if c == "1+2")),
+                "command substitution: {:?}", parts);
+        }
+        Word::CommandSub(c) => assert_eq!(c, "1+2"),
+        w => panic!("unexpected word: {:?}", w),
     }
 }
 
-/// `$[expr]` sugar in quoted string.
+/// `$[1+2]` in quoted string -> Literal("$") + CommandSub.
 #[test]
 fn test_expr_sugar_in_quoted() {
     let cmds = parse("set x \"val=$[1+2]\"").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::ExprSugar(e) if e == "1+2")),
-                "should contain ExprSugar: {:?}", parts);
+            assert!(parts.iter().any(|w| matches!(w, Word::Literal(s) if s.contains('$') || s.contains("val="))),
+                "literal part: {:?}", parts);
+            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(c) if c == "1+2")),
+                "command substitution: {:?}", parts);
         }
-        w => panic!("expected Concat with ExprSugar, got {:?}", w),
+        w => panic!("expected Concat, got {:?}", w),
     }
 }
 
-/// `$[]` — empty expr sugar.
+/// `$[]` -> orphan `$` + CommandSub("").
 #[test]
 fn test_expr_sugar_empty() {
     let cmds = parse("set x $[]").unwrap();
     match &cmds[0].words[2] {
-        Word::ExprSugar(e) => assert_eq!(e, ""),
-        w => panic!("expected ExprSugar, got {:?}", w),
+        Word::Concat(parts) => {
+            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(c) if c.is_empty())),
+                "empty command substitution: {:?}", parts);
+        }
+        Word::CommandSub(c) => assert!(c.is_empty()),
+        w => panic!("unexpected word: {:?}", w),
     }
 }
 
-/// `$[cmd arg]` — expr sugar with spaces.
+/// `$[cmd arg]` -> orphan `$` + CommandSub with spaces.
 #[test]
 fn test_expr_sugar_with_spaces() {
     let cmds = parse("set x $[$a + $b]").unwrap();
     match &cmds[0].words[2] {
-        Word::ExprSugar(e) => assert_eq!(e, "$a + $b"),
-        w => panic!("expected ExprSugar, got {:?}", w),
+        Word::Concat(parts) => {
+            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(c) if c == "$a + $b")),
+                "command substitution: {:?}", parts);
+        }
+        Word::CommandSub(c) => assert_eq!(c, "$a + $b"),
+        w => panic!("unexpected word: {:?}", w),
     }
 }
 
-// --- $(expr) sugar (jimtcl default) ---
+// --- `$(...)` = empty-name array elements (Tcl 9) ---
 
-/// `$(2)` — simple numeric expr sugar.
+/// `$(2)` -> VarRef("(2)") = element 2 of array "".
 #[test]
 fn test_paren_expr_sugar_numeric() {
     let cmds = parse("set x $(2)").unwrap();
     match &cmds[0].words[2] {
-        Word::ExprSugar(e) => assert_eq!(e, "2"),
-        w => panic!("expected ExprSugar(2), got {:?}", w),
+        Word::VarRef(name) => assert_eq!(name, "(2)"),
+        w => panic!("expected VarRef((2)), got {:?}", w),
     }
 }
 
-/// `$(-3)` — negative number.
+/// `$(-3)` -> VarRef("(-3)").
 #[test]
 fn test_paren_expr_sugar_negative() {
     let cmds = parse("set x $(-3)").unwrap();
     match &cmds[0].words[2] {
-        Word::ExprSugar(e) => assert_eq!(e, "-3"),
-        w => panic!("expected ExprSugar(-3), got {:?}", w),
+        Word::VarRef(name) => assert_eq!(name, "(-3)"),
+        w => panic!("expected VarRef((-3)), got {:?}", w),
     }
 }
 
-/// `$(!0)` — logical not.
+/// `$(!0)` -> VarRef("(!0)") (index chars are opaque text).
 #[test]
 fn test_paren_expr_sugar_not() {
     let cmds = parse("set x $(!0)").unwrap();
     match &cmds[0].words[2] {
-        Word::ExprSugar(e) => assert_eq!(e, "!0"),
-        w => panic!("expected ExprSugar(!0), got {:?}", w),
+        Word::VarRef(name) => assert_eq!(name, "(!0)"),
+        w => panic!("expected VarRef((!0)), got {:?}", w),
     }
 }
 
-/// `$(6 * 7 + 2)` — arithmetic.
+/// `$(6 * 7 + 2)` -> VarRef("(6 * 7 + 2)") (index text opaque; nested
+/// parens are hard errors per skip_var_index).
 #[test]
 fn test_paren_expr_sugar_arithmetic() {
     let cmds = parse("set x $(6 * 7 + 2)").unwrap();
     match &cmds[0].words[2] {
-        Word::ExprSugar(e) => assert_eq!(e, "6 * 7 + 2"),
-        w => panic!("expected ExprSugar, got {:?}", w),
+        Word::VarRef(name) => assert_eq!(name, "(6 * 7 + 2)"),
+        w => panic!("expected VarRef, got {:?}", w),
     }
 }
 
-/// `$(expr)` in quoted string.
+/// `$(1+2)` in quoted string -> VarRef part.
 #[test]
 fn test_paren_expr_sugar_in_quoted() {
     let cmds = parse("set x \"val=$(1+2)\"").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::ExprSugar(e) if e == "1+2")),
-                "should contain ExprSugar: {:?}", parts);
+            assert!(parts.iter().any(|w| matches!(w, Word::VarRef(name) if name == "(1+2)")),
+                "should contain VarRef((1+2)): {:?}", parts);
         }
-        w => panic!("expected Concat with ExprSugar, got {:?}", w),
+        w => panic!("expected Concat, got {:?}", w),
     }
 }
 
@@ -347,10 +366,10 @@ fn test_braced_var_with_suffix() {
 /// `$(` with no closing paren — orphan $.
 #[test]
 fn test_paren_expr_sugar_unclosed() {
-    let cmds = parse("set x $(abc").unwrap();
-    // No matching ')' → $ is orphan, (abc is literal
-    let text = format!("{}", cmds[0].words[2]);
-    assert_eq!(text, "$(abc");
+    // 9.1: unclosed `(` in a var ref = `missing )` hard parse error
+    // (tclParse.c ParseVarName -> ParseVarSpecifier; oracle 实测同文)。
+    let err = parse("set x $(abc").unwrap_err();
+    assert_eq!(err.message, "missing )");
 }
 
 // --- Paren scanning (tclsh parity: unclosed `(` is `missing )`) ---

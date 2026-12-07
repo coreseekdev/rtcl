@@ -242,9 +242,12 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
 
     match cur.peek() {
         Token::LeftBracket => {
-            // $[...] expr sugar (jimtcl extension): evaluate content as expression
+            // `$[...]`: orphan `$` + command substitution (X2 - the jimtcl
+            // expression sugar conflicted with Tcl 9; oracle
+            // `set x $[list a b]` = "$a b").
             let cmd_text = parse_cmd_sub(cur, _bracket_term)?;
-            tokens.push(Word::ExprSugar(cmd_text));
+            tokens.push_char('$');
+            tokens.push(Word::CommandSub(cmd_text));
         }
         Token::LeftBrace => {
             // ${var_name}
@@ -271,17 +274,30 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
             tokens.push(Word::VarRef(name));
         }
         Token::LeftParen => {
-            // $(...) expr sugar (jimtcl default): evaluate content as expression
-            // Only when $ is NOT followed by a variable name char.  An EMPTY
-            // `$()` is standard Tcl: the variable literally named "()" —
-            // `can't read "()": no such variable` (parseOld-5.12) — so the
-            // sugar only applies to non-empty content.
-            match try_parse_expr_sugar(cur) {
-                Some(expr) if !expr.is_empty() => tokens.push(Word::ExprSugar(expr)),
-                Some(_) => tokens.push(Word::VarRef("()".to_string())),
-                // No closing ')' found — treat $ as orphan
-                None => tokens.push_char('$'),
-            }
+            // Empty-name array (tclParse.c:1450): `$(x)` is `${}(x)` =
+            // element x of the array named "" and `$()` is element "".
+            // Index grammar = same source as $name(index)
+            // (skip_var_index: first `)` terminates; paren/quote/brace
+            // inside are hard errors).
+            let paren = cur.pos();
+            let after = scan::skip_var_index(cur.src_bytes(), paren, 0).map_err(|f| {
+                if f.incomplete {
+                    cur.error("missing )")
+                } else {
+                    ParseError {
+                        message: f.message.into(),
+                        line: scan::line_at(cur.src_bytes(), f.offset),
+                        column: 0,
+                        offset: f.offset,
+                        cmd_start: None,
+                        cmd_line: None,
+                    }
+                }
+            })?;
+            let idx = cur.slice_range(paren, after).to_string();
+            let line = scan::line_at(cur.src_bytes(), after);
+            cur.reset_to(after, line);
+            tokens.push(Word::VarRef(idx));
         }
         t => {
             let is_var_start = match t {

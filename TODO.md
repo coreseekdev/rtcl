@@ -734,8 +734,21 @@ BASELINE 2026-11-29/30 勘误节。）
   形 {script monotonic|wallclock 绝对µs}（TimedEvent.info_domain/
   info_abs_us——14.1 逐字节等）。回归面 info +1/basic +1、event 持
   平、judge 97/97。
-  **余段**：chan/ioCmd/zlib/fCmd/unixFCmd/unicodeNormalize/http 形态
-  各查；X11 tcl:* 面 66 项。
+  **io/source 律两则（2026-12-08，5268c679）**：①source 内 `info
+  script` = 当前被源文件（script_name 栈式遮蔽——tcltests.tcl 链钉
+  形）；②被源文件脚本级 return = source 返回值（TCL_RETURN level 0
+  拦截转值——穿透曾中止外层脚本）。info.test 120/source.test 13。
+  **perf-gate 基线重录（40f972f3）**：13 面 ±8% 全稳自洽；旧 815µs
+  startup = 静默窗产物（常态桌面负载 ~2 下不可复现——61 提交窗的
+  逐提交同窗 A/B 序测无单点灾难提交，12ms 读数 = 噪声脉冲实证：
+  docs 提交同测 6x）。
+  **余段**：chan.test 全文件挂点 = **chan-16.9**（socket pending
+  input 环——worktree A/B 双侧挂的简化复现 = 无换行 gets 恒 -1 的
+  复现缺陷；真面需 tcltests::localIPv4Address 全形深查）；ioCmd/
+  zlib/fCmd/unixFCmd/unicodeNormalize/http 形态各查（ERR 类 = 交互
+  /socket 依赖面）；X11 tcl:* 面 66 项；B 批（ns eval/eval 真帧——
+  oracle bare 计数 ns=2/eval=2、info level ns 体=1、Em1；apply cmd
+  as-typed；顶层钳 cmd 文本）；X7 N6.3；X9 complete/order。
 - [x] **X15 info frame 真形（2026-12-07）**：`info frame` 桩形（空
   cmd/locals 错键/无 line/proc）全谱重建为 oracle 真形。①键序律
   （proc p 钉形：`type proc line N cmd {C} proc ::P level 0`——单

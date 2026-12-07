@@ -19,6 +19,22 @@
 > 数字，脚本拒跑）：`cargo build --release -p rtcl-cli --features
 > test-support`。
 
+## 账面总览（时点 2026-12-07，X1 后首刷）
+
+> **X1 CLI 对齐 tclsh 落地**（tclMain.c 契约：位置脚本 + argv + 
+> -encoding + 非 tty 不回显 + tclshrc + exit %d；-c/-f/-i/-q 旗标按
+> 裁定移除——冲突从 tclsh，便利面归交互交互点命令）：CLI 阻塞的六个
+> 文件（chanio/exec/io/process/socket/unixInit）全解锁。
+> **acceptance：err 50→48、total 35387→35998（+611 面）、passed
+> 15342→16365（+1023）**。CLI 矩阵 30/30 全 SAME（ARCH-TODO 附录
+> R-B.6）。仓库工具 30 文件 -f → 位置迁移；acceptance.sh 孤儿安全形
+> （子解释器孤儿持捕获管道 = 永卡根因 → 直写文件 + 看门狗 pkill +
+> timeout -k 5）。X9 模糊器四件套 + ddmin 入库 judge/fuzz/（run-fuzz
+> .sh 门禁骨架，FAIL = X2/X4 已知族）。
+> **最新整表刷账（2026-12-07，test-support 构建）**：files=176
+> err=48 total=35998 passed=16365 skipped=18158 failed=1475
+> runnable=17840（passed/runnable ≈ 91.7%）。
+
 ## 账面总览（时点 2026-12-05/06）
 
 - **oracle 基线**（tclsh 9.1 全套件实测 2026-12-05）：176 文件

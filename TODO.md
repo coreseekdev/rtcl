@@ -680,6 +680,17 @@ BASELINE 2026-11-29/30 勘误节。）
 - [ ] **X9 模糊器转绿**：judge/fuzz/run-fuzz.sh 骨架已入库（complete
   474 行 DIFF = X3 域、vars2 4 行 = X6/X7 域、cmds 6 行 + order 8 行
   = X4 域）；X1-X8 落地后转绿钉成门禁。
-- [ ] X10 编译产物失效（proc-7.3）；X11 interp 家族；X12 包发现
-  （zipfs glob 路径）；X13 剩余挂死；X14 门禁去常红；X15 D1 余量 +
-  perf-lint 进 quick-gates。
+- [ ] X11 interp 家族；X12 包发现（zipfs glob 路径）；X13 剩余挂死；
+  X14 门禁去常红；X15 D1 余量 + perf-lint 进 quick-gates。
+- [x] **X10 编译产物失效——continue/break 面（2026-12-07）**：
+  proc-7.3/Bug 729692 死循环修复（tclsh INST_CONTINUE_SC/BREAK_SC
+  同构）。①`CommandTable.loopctl_redefined` 闩——循环控制叶
+  （continue/break/return）任何注册面重定义即置位（note_insert 单
+  漏斗叶检查——proc 定义/rename/import/ensemble 全覆盖）；②
+  op_continue/op_break 运行期闩检 → 按名分派（重定义体 -code break
+  经控制流外传循环截获退出、-code continue/正常返回落回折叠跳转）
+  ——原形折叠跳转直落内建，运行中循环内重定义永不生效 → 挂死。
+  oracle 双侧 `r=4`。interp 生命周期闩（tclsh per-unit epoch 同不回
+  落；语义超集——他 ns 无重定义时分派仍解析回内建）。**余量**：
+  return 叶已闩但折叠 return op 未接分派检查（重定义 return 的同族
+  缺口另批）；FoldScanner 编译期 epoch 检查与闩互补。

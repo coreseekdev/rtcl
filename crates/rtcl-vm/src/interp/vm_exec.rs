@@ -3458,6 +3458,12 @@ fn op_foreach_end(st: &mut VmState) {
 
 #[inline]
 fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
+    // X10（tclsh INST_BREAK_SC 律，proc-7.3 同族）：break 曾被重定义 =
+    // 折叠跳转失效——按名分派（重定义体的 -code/正常返回经控制流
+    // 传播；单 bool 闩门控，无重定义史零新增）。
+    if interp.cmd.loopctl_redefined {
+        interp.dispatch_values(&[Value::from_str("break")])?;
+    }
     match st.loops.last() {
         Some(l) => {
             st.bodies.truncate(l.bodies_len);
@@ -3475,6 +3481,13 @@ fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
 
 #[inline]
 fn op_continue(interp: &mut Interp, st: &mut VmState) -> Result<()> {
+    // X10（tclsh INST_CONTINUE_SC 律，Bug 729692/proc-7.3）：continue
+    // 曾被重定义 = 折叠跳转失效——按名分派：重定义体 -code break →
+    // 控制流外传（循环截获退出）；-code continue/正常返回 → 落回折
+    // 叠跳转（本轮继续）。
+    if interp.cmd.loopctl_redefined {
+        interp.dispatch_values(&[Value::from_str("continue")])?;
+    }
     match st.loops.last() {
         Some(l) => {
             st.bodies.truncate(l.bodies_len);

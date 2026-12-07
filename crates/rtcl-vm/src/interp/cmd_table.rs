@@ -68,6 +68,15 @@ pub(crate) struct CommandTable {
     /// 表世代：一切解析结果缓存（cmd_cache / CmdSite token）的老化
     /// 代数——任何解析面突变 +1（与旧 `cmd_generation` 同义迁入）。
     pub(crate) generation: u64,
+    /// X10（tclsh INST_CONTINUE_SC/BREAK_SC 律，proc-7.3/Bug 729692）：
+    /// 循环控制叶（continue/break/return）曾被**任何**注册面（proc
+    /// 定义/rename/import/ensemble 注册——note_insert 单漏斗）重定义
+    /// 的闩。置位后 op_continue/op_break 运行期按名分派（折叠跳转
+    /// 失效——重定义体在运行中的 while 循环内生效，编译期 epoch 检查
+    /// 不可达）。interp 生命周期闩（tclsh 的 per-unit epoch 同不回
+    /// 落——语义超集：其他 ns 无重定义时分派仍解析回内建，仅多一次
+    /// 解析路径）。
+    pub(crate) loopctl_redefined: bool,
     /// 种子灌毕标记（reseed_order 置位）：其后 note_insert 不再入
     /// 账——注册序账是 boot 期一次性输入面。
     seeded: bool,
@@ -98,6 +107,7 @@ impl CommandTable {
             import_aliases: HashMap::default(),
             order: FxHashedMap::default(),
             generation: 0,
+            loopctl_redefined: false,
             reg_seq: Vec::new(),
             seeded: false,
             seed_ns_seq: FxHashedMap::default(),
@@ -127,6 +137,16 @@ impl CommandTable {
     pub(crate) fn note_insert(&mut self, key: &str) {
         if !self.seeded {
             self.reg_seq.push(key.to_string());
+        } else {
+            // X10（INST_CONTINUE_SC 律——见 loopctl_redefined 字注）。
+            // **post-seed 才置闩**：boot 种子序列本身含
+            // continue/break/return（内建 = canonical 本体，非重定义）
+            // ——开机置闩会让一切折叠 continue 永远走分派（workspace
+            // 套件热循环面慢 10x 的根因）。
+            let (_, tail) = split_ns_tail(key);
+            if matches!(tail.as_str(), "continue" | "break" | "return") {
+                self.loopctl_redefined = true;
+            }
         }
         let (ns, tail) = split_ns_tail(key);
         let table = self.order.entry(ns).or_default();

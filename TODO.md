@@ -695,8 +695,16 @@ BASELINE 2026-11-29/30 勘误节。）
   逐字节 SAME、while 条件 break 同律、leak3/f19/p73 全对。judge 97/0
   （gen_for/gen_while 族回归全清）、workspace 0、probes 544/1。
   **余段**：timer-1.1.2（test-support 面自证）/chan/ioCmd/zlib/fCmd/
-  unixFCmd/unicodeNormalize/http 形态各查；X11 tcl:* 面 66 项；X14
-  门禁去常红；X15 D1 余量。
+  unixFCmd/unicodeNormalize/http 形态各查；X11 tcl:* 面 66 项；X15
+  D1 余量。
+- [x] **X14 门禁去常红（2026-12-07）**：①crash-gate **132/132 全绿**
+  （4 过期探针既往归档已生效）；②probes-known 9 DIFF 决断 = **保持
+  归档**（probes-known/ README 契约：刻意钉住已知分歧，逐项
+  DIVERGENCES.md 定调——oo1/oo4 = ::rtcl 扩展 ns 有意面、oo2 = 变
+  表桶序余量（X9 order 同族）、c5_dis/cmp_unsupported2/cmp_
+  unsupported/probe7/trv_p10/utf_U_parsehex = 反汇编/深水/编码面
+  既有定调；pkgconfig_probe = 环境路径）；③**RTCL_QUIET=1 入
+  acceptance.sh**（stderr 噪声不入 diag）。
 - [x] **X12 首环——zipfs VFS glob/file 面（2026-12-07）**：①`glob
   //zipfs:…` 走挂载表（zipfs.find——字面最长前缀为目录、余尾相对通
   配；oracle `glob //zipfs:/app/tcl_library/*/pkgIndex.tcl` 七项首项

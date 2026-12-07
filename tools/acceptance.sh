@@ -25,6 +25,9 @@ OUT="$ROOT/judge/acceptance/burndown.txt"
 BASE="$ROOT/judge/acceptance/baseline.txt"
 DIAG="$ROOT/judge/acceptance/diag"
 export RTCL_TCL_LIBRARY="$LIB"
+# X14（门禁去常红）：验收跑静默（rtcl 的 stderr 噪声不入 diag 干扰
+# 失败判读——judge/fuzz 同律）。
+export RTCL_QUIET=1
 : > "$OUT"
 mkdir -p "$DIAG"
 [ -f "$BASE" ] || : > "$BASE"

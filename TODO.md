@@ -735,8 +735,19 @@ BASELINE 2026-11-29/30 勘误节。）
   目录前缀律）；③**dde 剔除**（build.rs unix 目标不打包——Windows
   DDE 扩展，oracle unix 卷七项无 dde；原 rtcl 卷八项多 dde）。N8 的
   glob/file exists 两钉形平。judge 97/0、workspace 0、probes 544/1。
-  **余段**：`package require tcltest` 的 ns 语境路径（package.rs 的
-  tclPkgUnknown 走通后复验）、auto_path 第三项（inst lib）。
+  **余段**：auto_path 第三项（inst lib）。
+  **X12 二环已落**（dbd89aa0）：ns 语境 `package require tcltest
+  2.5` = 2.6.0 平（info body 触发尾名 auto_load + 最低版本语义 +
+  pkgIndex zipfs 扫描贯通）。
+  **X12 三环根因已钉（2026-12-07，待修）**：直 source
+  tcltest.tcl 的 ns 语境链断点 = **uplevel 1 在 ns-eval 交错帧的
+  解析错位**——探针：`proc probe {}; namespace eval nsp { probe }`
+  内 probe 的 `uplevel 1 [::set marker v]` 未落任何可见作用域
+  （tclsh 律：uplevel 1 自 proc 帧 = 调用体帧 = ns-eval body 帧，
+  marker 应落 ::nsp::marker）；Pkg::source 的 `uplevel 1 [::source
+  -nopkg …]` 同链 → 装载词落 ::nsp::parray（tclsh = ::parray）。
+  修点 = uplevel/level 算术的 ns-eval 作用域交错（ns_depth 机器
+  既有，upvar/uplevel 侧接线）。
 - [x] **X13 二环——ooProp-3.21 property 控制流（2026-12-07）**：TIP
   558 getter/setter 控制流律（oracle 四形钉形：getter/setter 的
   -code continue/break = 配置面错误 `property {getter|setter} for -x

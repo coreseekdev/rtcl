@@ -1767,12 +1767,17 @@ impl Interp {
                 if let Some(i) = word_idx {
                     if let Some(span) = self.cur_cmd_word_srcs.get(i) {
                         let pos = (span.start as usize).min(self.cur_source.len());
-                        let nl = self.cur_source.as_bytes()[..pos]
-                            .iter()
-                            .filter(|&&b| b == b'\n')
-                            .count();
-                        self.cur_cmd_line_abs = self.line_offset + nl + 1;
-                        self.cur_cmd_line = nl + 1;
+                        // 增量窗扫描：命令头 → 词起点（几字节；全量
+                        // O(偏移) 扫描曾把 startup 打成平方级）。
+                        let base_pos = self.cur_cmd_base_pos;
+                        let src_b = self.cur_source.as_bytes();
+                        let nl = if pos >= base_pos && base_pos <= src_b.len() {
+                            src_b[base_pos..pos].iter().filter(|&&b| b == b'\n').count()
+                        } else {
+                            src_b[..pos].iter().filter(|&&b| b == b'\n').count()
+                        };
+                        self.cur_cmd_line_abs = self.cur_cmd_base_line + nl;
+                        self.cur_cmd_line = self.cur_cmd_line.max(1) + nl;
                     }
                 }
                 if same_unit && self.lexical_body {

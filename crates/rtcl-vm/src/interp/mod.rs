@@ -1099,6 +1099,12 @@ pub struct Interp {
     pub(crate) line_offset: usize,
     /// Line of the command currently dispatching (parse-relative).
     pub(crate) cur_cmd_line: usize,
+    /// X15 词级行的**增量基线**（sync_interp_site 每分派写）：当前命令
+    /// 的 span 起点 + 其单元绝对行——词 span 的行 = 基线行 + 命令头到
+    /// 词起点的换行数（窗口 = 单命令内几个字节；整文件 O(偏移) 全扫
+    /// 曾把 startup 打成平方级——X15 回归钉形）。
+    pub(crate) cur_cmd_base_pos: usize,
+    pub(crate) cur_cmd_base_line: usize,
     /// Line of the command currently dispatching **absolute in the
     /// current unit**（树走 = cmd.line + line_offset；VM = entry_offset +
     /// site.line）——运行时 expr 求值器的括号行重定基以它为基
@@ -1462,6 +1468,8 @@ impl Interp {
             trace_name1: None,
             line_offset: 0,
             cur_cmd_line: 0,
+            cur_cmd_base_pos: 0,
+            cur_cmd_base_line: 0,
             cur_cmd_word_srcs: util::WordSrcs::empty(),
             cur_cmd_text: rtcl_parser::SrcSpan { start: 0, end: 0 },
             step_frame_override: None,

@@ -3621,6 +3621,9 @@ fn sync_interp_site(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
         interp.cur_cmd_word_srcs = super::util::WordSrcs::from_slice(&site.word_srcs);
         interp.line_offset = st.entry_offset + site.line_delta as usize;
         interp.cur_cmd_line_abs = st.entry_offset + site.line as usize;
+        // X15 词级行增量基线（命令头偏移 + 单元绝对行）。
+        interp.cur_cmd_base_pos = site.text.start as usize;
+        interp.cur_cmd_base_line = st.entry_offset + site.line as usize;
         st.pending_site = usize::MAX;
     }
 }

@@ -61,7 +61,7 @@ if: if.test:	Total	73	Passed	64	Skipped	0	Failed	9
 incr-old: incr-old.test:	Total	14	Passed	14	Skipped	0	Failed	0
 incr: incr.test:	Total	69	Passed	67	Skipped	0	Failed	2
 indexObj: indexObj.test:	Total	65	Passed	0	Skipped	65	Failed	0
-info: info.test:	Total	288	Passed	111	Skipped	5	Failed	172
+info: info.test:	Total	288	Passed	116	Skipped	5	Failed	167
 init: ERR
 interp: ERR
 ioCmd: ERR

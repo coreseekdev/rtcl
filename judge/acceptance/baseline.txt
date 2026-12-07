@@ -61,7 +61,7 @@ if 73 64 0 9 OK
 incr-old 14 14 0 0 OK
 incr 69 67 0 2 OK
 indexObj 65 0 65 0 OK
-info 288 111 5 172 OK
+info 288 116 5 167 OK
 init: 0 0 0 0 ERR
 interp: 0 0 0 0 ERR
 ioCmd: 0 0 0 0 ERR

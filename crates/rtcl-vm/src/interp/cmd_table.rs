@@ -60,8 +60,10 @@ pub(crate) struct CommandTable {
     pub(crate) objects: VarMap<CommandFunc>,
     /// ensemble 定义（限定键）。
     pub(crate) ensembles: VarMap<Rc<EnsembleDef>>,
-    /// import 别名（键恒全限定；值 = 源命令键）。
-    pub(crate) import_aliases: HashMap<String, String>,
+    /// import 别名（键恒全限定；值 = 源命令键）。X15/D1：std SipHash
+    /// → FxHash（fast-hash 纪律——clippy.toml 禁 std HashMap 面；
+    /// import_aliases 的解析热径每次命令分派两探）。
+    pub(crate) import_aliases: FxHashedMap<String, String>,
     /// 每命名空间的 Tcl 力学序表（键 = 尾名）。ns 键与
     /// `namespaces` 表的键形一致（"::" / "::n1"）。
     pub(crate) order: FxHashedMap<String, TclTableOwned>,
@@ -104,7 +106,7 @@ impl CommandTable {
             commands: VarMap::default(),
             objects: VarMap::default(),
             ensembles: VarMap::default(),
-            import_aliases: HashMap::default(),
+            import_aliases: FxHashedMap::default(),
             order: FxHashedMap::default(),
             generation: 0,
             loopctl_redefined: false,

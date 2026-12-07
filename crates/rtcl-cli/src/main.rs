@@ -249,6 +249,10 @@ fn run_main_loop(
     bin_path: &str,
 ) -> Result<(), TopExit> {
     let mut interp = new_interp();
+    // X7（oracle 钉形 2026-12-07）：stdin/交互模式 boot 即有
+    // auto_index（init.tcl 交互装载面——文件模式不建，见
+    // seed_interactive_auto_index）。
+    interp.seed_interactive_auto_index();
 
     let bin_s = bin_path.to_string();
     interp.set_argv0(&bin_s);

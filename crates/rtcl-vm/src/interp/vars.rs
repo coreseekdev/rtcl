@@ -4382,6 +4382,11 @@ impl Interp {
     /// 精确目标：整变量/元素各自独立（tclsh per-Var）——元素回调里的
     /// 整变量写仍触发整组，反之亦然。
     pub(crate) fn fire_traces(&mut self, base: &str, elem: Option<&str>, op: &str) -> Result<bool> {
+        if std::env::var_os("RTCL_X7_DBG").is_some() {
+            let hit = self.trace_set_of(base).is_some();
+            let loc = match self.resolve_loc(base) { VarLoc::Global(n) => format!("G({})", n), VarLoc::Frame(i, n) => format!("F({},{})", i, self.syms.borrow().get(n)) };
+            eprintln!("X7DBG fire base={:?} elem={:?} op={} set-hit={} loc={}", base, elem, op, hit, loc);
+        }
         let stamp = stamp_key(&self.resolve_loc(base), &self.syms);
         let elem_id = elem.and_then(|e| self.syms.borrow().lookup(e));
         let (whole, elems) = match self.trace_set_of(base) {

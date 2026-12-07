@@ -591,6 +591,20 @@ BASELINE 2026-11-29/30 勘误节。）
   "yield cannot suspend across an eval boundary"（rtcl 把 -f 文件顶
   层视作 eval 边界——oracle 顶层 yield 挂起正常；coro_chain 空根因，
   X8 续/与 eval 级 yield 架构相关）。
+- [x] **X7 trace 首批（2026-12-07）**：①**array-op 触发门控**
+  （9.1 全谱钉形：array 族 set/get/names/size/exists/unset 触发
+  ARRAY trace 仅当「是数组 ∪ 不存在」——标量不触发（N6.4 `set b 0;
+  array size b` 无 fire），不存在名触发（`array exists new1` fires）；
+  8.6 矩阵「无论存在与否」未分标量/缺失两态）；②**无值占位列举
+  律**（oracle B/C/D 钉形：trace 占位/upvar 目标对 info vars/globals
+  静默直到有值、写后 unset 即消——可列域 = 有值 ∪ 数组 ∪ variable
+  声明 ∪ 链接别名（var_link_matrix V3 钉形：ns 体 `upvar 0 t al` 的
+  al 照列）；info vars 三 arena 臂 + info globals 单源过滤）；③
+  **auto_index 模式种子**（oracle：文件模式 info vars **不含**
+  auto_index、stdin/交互模式恒含——CLI 层模式门控
+  seed_interactive_auto_index，插入日志末尾不翻桶里程碑，顶层面
+  逐字节对齐）。judge 97/0、workspace 0、probes 544/1、perf rc=0、
+  fuzz vars2/cmds 绿。
 - [x] **X6 变量链接咽喉首环（2026-12-07）**：①`check_link_local_name`
   单源（tclVar.c:4670-4688 TclPtrObjMakeUpvarIdx 元素形本地名检查——
   `global arr(k)`/`upvar 0 foo arr(k2)` 统一拒绝 `bad variable name …
@@ -612,6 +626,20 @@ BASELINE 2026-11-29/30 勘误节。）
 - [ ] **X4 命令表咽喉余段**（四修已落，见上）：cmd_mutate 统一
   （resolve→check→unlink→link 单入口）；import_aliases 换
   FxHashedMap。
+- [ ] **X7 trace 按 Var 定位——余段**（首批已落，见 ACCEPTANCE）：
+  ①**元素别名 trace 三环**（oracle upvar-5.4/5.5/5.6 + N6.1——读/写/
+  unset 经元素链接（`upvar foo(c) x1` 后 `set x1`）须触发目标宿主
+  的 trace、name1 = 调用词 x1：读面 = read_var 的别名落点换目标基/
+  元素 fire（proc 帧 `$q(k)` 直读不过 read_var——eval_var_ref/vm
+  var op 路径同查）；写面 = set_var_at :3145 元素重入丢原词（::
+  foo(c) 重入 fire name1=::foo，须 name1=x1——trace_name1 字段
+  take-on-use 贯穿）；unset 面 = 标量分支的 element-shaped loc 换
+  道）；②**空基名数组 trace**（N6.3——`trace add variable (a) read
+  cb; set (a)` oracle fires `{cb {} a read}`、rtcl 不触发；注册/
+  fire 走 arena[""] 一致，fire 条件 is_array_semantic("") 假阴性
+  待查）；③**帧销毁期上下文**（N6.2——unset trace 回调里 info
+  level/uplevel info vars：oracle level 1 列全局，rtcl level 2 垂死
+  帧在栈）；探针已定余下根因面（fire_traces 全位点地图在案）。
 - [x] **X5 OO 对象/类入命令表（2026-12-07）**：五 facet 表落地
   （`CommandTable.objects` + `CmdFacet::Object`——`info cmdtype` =
   `object` 族：::oo::class/object/Slot/singleton/abstract/configurable/

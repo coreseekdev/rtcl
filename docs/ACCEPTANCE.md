@@ -388,6 +388,11 @@ judge/run.sh / probes.sh / extract.py oracle 默认仓内构建 tclsh9.1，
 
 ## 已收口批次结论（acceptance 里程碑级，一行账）
 
+- X7 trace 首批（2026-12-07：array-op 标量门控 + 无值占位列举律 +
+  auto_index 模式种子）。N6.4/6.5 归位；元素别名三环/空基/帧销毁
+  上下文余段入 TODO。
+- 第二轮审查 X6 批（2026-12-07：变量链接咽喉首环）。验收重跑
+  **err 46→45**（upvar.test 整文件 ERR→入跑）、passed 15641/17057。
 - X5 OO 对象/类入命令表（2026-12-07：五 facet 表 + 单键注册 + 对象
   身份公共核 + proc 覆写级联销毁 + ::oo 导出 + cmdtype 五形单源）。
   N11（ARCH-TODO）解锁；验收重跑 **err 47→46、failed 1474→1406**

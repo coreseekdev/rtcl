@@ -146,7 +146,7 @@ tcltest: 0 0 0 0 ERR
 thread 52 0 52 0 OK
 timer: 0 0 0 0 ERR
 tm 21 21 0 0 OK
-trace 290 219 17 54 OK
+trace 290 220 17 53 OK
 unicodeNormalize: 0 0 0 0 ERR
 unicodeProperties 21 0 21 0 OK
 unixFCmd: 0 0 0 0 ERR
@@ -157,7 +157,7 @@ unixNotfy 4 0 4 0 OK
 unknown 7 7 0 0 OK
 unload 27 0 20 7 OK
 uplevel 57 57 0 0 OK
-upvar: 0 0 0 0 ERR
+upvar 70 51 8 11 OK
 utfext: 0 0 0 0 ERR
 utf 399 148 251 0 OK
 util 462 242 152 68 OK

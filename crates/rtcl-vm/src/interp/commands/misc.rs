@@ -1244,6 +1244,21 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // listed (see `var_frame_idx`).
             let in_ns = interp.var_frame_idx().is_none()
                 && interp.syms.borrow().get(interp.current_namespace) != "::";
+            // X7/N6.5（oracle 钉形 2026-12-07）：无值占位不可列（trace
+            // 占位/upvar 目标对 info vars 静默直到有值）——可列域 =
+            // 有值 ∪ 数组 ∪ variable 声明 ∪ **链接别名**（oracle V3
+            // 钉形：ns 体 `upvar 0 t al` 的 al 照列——链接条目是真表
+            // 项；var_link_matrix V3 回归钉形）。帧臂不过滤（链接名
+            // 照列，tclsh AppendLocals includeLinks）。
+            let var_listed = |interp: &Interp, k: &str, table_ns: &str| -> bool {
+                interp.global_get(k).is_some()
+                    || interp.global_is_array(k)
+                    || interp.var_arena.root().link_of(k).is_some()
+                    || interp
+                        .namespaces
+                        .get(table_ns)
+                        .is_some_and(|info| info.variables.contains(k))
+            };
             let ns_prefix = if in_ns {
                 Some(format!("{}::", &interp.syms.borrow().get(interp.current_namespace)[2..]))
             } else {
@@ -1283,6 +1298,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             Some(t) if !t.contains("::") => t.to_string(),
                             _ => continue,
                         };
+                        if !var_listed(interp, k, &target_ns) {
+                            continue;
+                        }
                         entries.push((k.to_string(), tail));
                     }
                     table_ns = Some(target_ns);
@@ -1307,12 +1325,16 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         Some(t) if !t.contains("::") => t.to_string(),
                         _ => continue,
                     };
+                    let table_ns = format!("::{}", &pfx[..pfx.len() - 2]);
+                    if !var_listed(interp, k, &table_ns) {
+                        continue;
+                    }
                     entries.push((k.to_string(), tail));
                 }
                 let _ = global_split;
             } else {
                 for k in interp.global_var_order() {
-                    if !k.contains("::") {
+                    if !k.contains("::") && var_listed(interp, k, "::") {
                         entries.push((k.to_string(), k.to_string()));
                     }
                 }
@@ -1414,6 +1436,18 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .global_var_order()
                 .into_iter()
                 .filter(|name| !name.contains("::"))
+                // X7/N6.5（oracle 钉形 2026-12-07）：无值占位不可列——
+                // trace 占位（zz）/upvar 目标（nosuch）对 info vars/
+                // globals 静默，直到有值（写后 unset 即消——oracle
+                // B/C/D 钉形）。可列域 = 有值 ∪ 数组 ∪ variable 声明。
+                .filter(|name| {
+                    interp.global_get(name).is_some()
+                        || interp.global_is_array(name)
+                        || interp
+                            .namespaces
+                            .get("::")
+                            .is_some_and(|info| info.variables.contains(*name))
+                })
                 .collect();
             let vars: Vec<Value> = super::super::tclhash::tcl_order(names.iter().copied())
                 .into_iter()

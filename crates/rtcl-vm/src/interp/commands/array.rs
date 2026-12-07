@@ -136,13 +136,17 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let array_name = if args.len() > 2 { args[2].as_str() } else { "" };
 
     // 'array' op 的触发面（2026-11-05 对 tclsh 8.6.17 实测矩阵，D-37⑥）：
-    // 恰在 array 子命令分派处——set/get/names/size/exists/unset 恒触发、
-    // 无论数组存在与否；纯变量机制（set a(k)、$a(k)、info exists、整数组
-    // unset a）不触发。先于子命令体（trace 脚本可建元素并出现在列表，
-    // trace-5.8 序）。search 族（anymore/donesearch/nextelement）rtcl 无
-    // 触发面，tclsh 行为未钉，不覆盖。
+    // 恰在 array 子命令分派处——set/get/names/size/exists/unset 触发；
+    // 纯变量机制（set a(k)、$a(k)、info exists、整数组 unset a）不触发。
+    // 先于子命令体（trace 脚本可建元素并出现在列表，trace-5.8 序）。
+    // search 族（anymore/donesearch/nextelement）rtcl 无触发面，tclsh
+    // 行为未钉，不覆盖。
+    // X7/N6.4（9.1 钉形 2026-12-07）：**标量不触发**——是数组或不存在
+    // 才触发（`set b 0; array size b` 无 fire；`array exists new1` 于
+    // 不存在名触发）。8.6 矩阵的「无论存在与否」未分标量/缺失两态。
     if matches!(subcmd.as_str(), "set" | "get" | "names" | "size" | "exists" | "unset")
         && !array_name.is_empty()
+        && (interp.is_array_semantic(array_name) || !interp.var_exists(array_name))
     {
         let n = array_name.to_string();
         // 专帧族（errframe 批 2026-12-01，oracle 9.1 钉形）：array op

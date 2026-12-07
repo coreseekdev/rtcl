@@ -2423,6 +2423,20 @@ impl Interp {
         let tcl_library_value: String =
             crate::interp::stdlib_data::TCL_LIBRARY_PATH.to_string();
         self.global_insert("tcl_library".to_string(), Value::from_str(&tcl_library_value));
+    }
+
+    /// X7（oracle 钉形 2026-12-07）：**stdin/交互模式**的 auto_index
+    /// 开机表项——oracle 9.1 实测：文件模式 `tclsh s.tcl` 的 info vars
+    /// **不含** auto_index（2026-11-16 var-order 轮钉形同源），stdin/
+    /// 交互模式恒含（init.tcl 交互装载面）。无值数组占位（惰性建面
+    /// eval.rs 同形）。插点 = 插入日志**末尾**（tcl_order 重放的桶里
+    /// 程碑不翻转——oracle 顶层序 `… argc tcl_platform tcl_library`
+    /// 保持，auto_index 落 auto_path/env 段）。
+    pub fn seed_interactive_auto_index(&mut self) {
+        if !self.global_has("auto_index") {
+            self.global_insert("auto_index".to_string(), Value::empty());
+            self.global_mark_array("auto_index", None);
+        }
         // embed-stdlib：rtcl **扩展层**（rtcl_ext/ui/http/log/rules）
         // 挂专属卷 //zipfs:/app/rtcl_ext——标准库面来自 vendored 真实
         // 库的 //zipfs:/app/tcl_library 卷（load_tcl_library），两卷不混。

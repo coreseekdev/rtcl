@@ -137,16 +137,26 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "info" => after_info(interp, args),
         "idle" => after_idle(interp, args),
         _ => {
-            // Try to parse as integer milliseconds
-            let ms: u64 = sub.parse().map_err(|_| {
-                Error::runtime(
-                    format!(
-                        "bad argument \"{}\": must be cancel, idle, info, or an integer",
-                        sub
-                    ),
-                    ErrorCode::Generic,
-                )
-            })?;
+            // X13/timer-11.1/11.2（oracle 宽整数律，2026-12-07）：ms 解析
+            // = **整数全形**（0x 十六进制、负数——tclsh Bug 1350291/93：
+            // 0x100000001 超出 32 位照排、-1 负延迟即发（钳 0））；拒绝
+            // 仅限非整数词。
+            use crate::types::bignum::{parse_int, IntRep};
+            let ms: u64 = match parse_int(sub) {
+                Some(rep) => match rep {
+                    IntRep::I64(i) => i.max(0) as u64,
+                    IntRep::Big(_) => u64::MAX,
+                },
+                None => {
+                    return Err(Error::runtime(
+                        format!(
+                            "bad argument \"{}\": must be cancel, idle, info, or an integer",
+                            sub
+                        ),
+                        ErrorCode::Generic,
+                    ))
+                }
+            };
 
             if args.len() == 2 {
                 // after ms — synchronous sleep. Hosts that cannot block

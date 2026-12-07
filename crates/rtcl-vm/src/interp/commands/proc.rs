@@ -214,6 +214,13 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // invalidates every compiled body that folded that command.
     super::super::vm_exec::note_tier1_mutation(interp, &name);
     interp.note_cmd_mutation();
+    // X4 定义即替换（tclBasic.c Tcl_CreateObjCommand 释放被覆盖条目——
+    // rtcl 原影子模型在 proc 摘除后让内建复活，oracle 无此复活：
+    // `proc set {}` + `rename set myset` 后 `set q 5` = invalid（N4.1
+    // 带影形）。被遮内建/ensemble/alias 条目定义即摘。
+    interp.cmd.commands.remove(&name);
+    interp.cmd.ensembles.remove(&name);
+    interp.cmd.import_aliases.remove(&name);
     if interp.cmd.procs.insert(name.clone(), super::super::Rc::new(proc_def)).is_none() {
         interp.note_new_command(&name);
     }
@@ -1388,6 +1395,25 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.ensure_ns_path(ns);
     }
 
+    // 目标已存在 = 报错（tclBasic.c:3179——oracle `can't rename to
+    // "gg": command already exists`，N4.2/4.4 钉形 X4）；同名自迁
+    // （rename x x）静默 no-op。
+    if !new_key.is_empty() && new_key != old_key {
+        if let Some((_tk, tf)) =
+            super::namespace::resolve_command_common(interp, &new_name)
+        {
+            let _ = tf;
+            super::list::set_error_code(interp, "TCL COMMAND EXISTS");
+            return Err(Error::runtime(
+                format!(
+                    "can't rename to \"{}\": command already exists",
+                    new_name
+                ),
+                crate::error::ErrorCode::Generic,
+            ));
+        }
+    }
+
     // A rename touching a Tier1-named command — either end — invalidates
     // compiled bodies (the old binding's fold may now be shadowed, or a
     // shadow just went away; the bump only costs those bodies the VM).
@@ -1459,6 +1485,11 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
+    // X4 facet 尊重（N4.1）：解析面命名**当前可见**的条目——proc 遮
+    // 蔽内建时 rename 动 proc（oracle：myset = proc、set 复原为内建），
+    // 非内建表先删。各表臂按 facet 命中走。
+    let facet = super::namespace::command_facet_of(interp, &old_key);
+    if let Some(super::namespace::CmdFacet::Builtin) = facet {
     // Rename in builtins
     if let Some(func) = interp.cmd.commands.remove(&old_key) {
         // An interpreter's command and an alias's record belong to the
@@ -1502,6 +1533,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.note_delete_command(&old_key);
         finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
         return Ok(Value::empty());
+    }
     }
 
     // Rename in procs

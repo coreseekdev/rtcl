@@ -122,7 +122,9 @@ impl CommandTable {
         }
         let (ns, tail) = split_ns_tail(key);
         let table = self.order.entry(ns).or_default();
-        table.delete(&tail);
+        // 在席保位（tclBasic.c:2926 复用哈希条目律——重定义/跨子表重
+        // 注册不挪表位，oracle：proc a1 再定义后排位不变，N4.3 钉形
+        // X4）。insert_find 对在席键天然 no-op。
         table.insert_find(&tail, ());
     }
 

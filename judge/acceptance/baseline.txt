@@ -7,7 +7,7 @@ assemble 281 31 4 246 OK
 assocd 11 0 11 0 OK
 async 12 0 12 0 OK
 autoMkindex 11 3 1 7 OK
-basic 147 92 34 21 OK
+basic 147 93 34 20 OK
 bigdata 113 0 113 0 OK
 binary 751 628 86 37 OK
 brodnik 422 0 422 0 OK
@@ -96,7 +96,7 @@ mathop 385 378 0 7 OK
 misc 301 1 299 1 OK
 msgcat: 0 0 0 0 ERR
 mutex 12 0 12 0 OK
-namespace-old 126 124 0 2 OK
+namespace-old 126 123 0 3 OK
 namespace 314 271 3 40 OK
 notify 23 0 23 0 OK
 nre: 0 0 0 0 ERR
@@ -109,7 +109,7 @@ opt 31 31 0 0 OK
 package: 0 0 0 0 ERR
 parseExpr 286 64 219 3 OK
 parseOld 158 157 0 1 OK
-parse 271 112 149 10 OK
+parse 271 113 149 9 OK
 pid 5 4 0 1 OK
 pkgMkIndex: 0 0 0 0 ERR
 platform 9 5 2 2 OK
@@ -122,7 +122,7 @@ regexpComp 179 174 0 5 OK
 regexp 257 251 4 2 OK
 registry 126 0 126 0 OK
 reg 1149 34 1115 0 OK
-rename: 0 0 0 0 ERR
+rename 19 10 8 1 OK
 resolver 10 0 10 0 OK
 result 26 2 22 2 OK
 safe-stock86: 0 0 0 0 ERR
@@ -146,7 +146,7 @@ tcltest: 0 0 0 0 ERR
 thread 52 0 52 0 OK
 timer: 0 0 0 0 ERR
 tm 21 21 0 0 OK
-trace 290 218 17 55 OK
+trace 290 219 17 54 OK
 unicodeNormalize: 0 0 0 0 ERR
 unicodeProperties 21 0 21 0 OK
 unixFCmd: 0 0 0 0 ERR

@@ -3203,7 +3203,7 @@ pub(crate) enum CmdFacet {
     Builtin,
 }
 
-fn command_facet_of(interp: &Interp, key: &str) -> Option<CmdFacet> {
+pub(crate) fn command_facet_of(interp: &Interp, key: &str) -> Option<CmdFacet> {
     if interp.cmd.procs.contains_key(key) {
         Some(CmdFacet::Proc)
     } else if interp.cmd.import_aliases.contains_key(key) {

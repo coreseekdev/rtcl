@@ -7,7 +7,7 @@ assemble: assemble.test:	Total	281	Passed	31	Skipped	4	Failed	246
 assocd: assocd.test:	Total	11	Passed	0	Skipped	11	Failed	0
 async: async.test:	Total	12	Passed	0	Skipped	12	Failed	0
 autoMkindex: autoMkindex.test:	Total	11	Passed	3	Skipped	1	Failed	7
-basic: basic.test:	Total	147	Passed	92	Skipped	34	Failed	21
+basic: basic.test:	Total	147	Passed	93	Skipped	34	Failed	20
 bigdata: bigdata.test:	Total	113	Passed	0	Skipped	113	Failed	0
 binary: binary.test:	Total	751	Passed	628	Skipped	86	Failed	37
 brodnik: brodnik.test:	Total	422	Passed	0	Skipped	422	Failed	0
@@ -96,7 +96,7 @@ mathop: mathop.test:	Total	385	Passed	378	Skipped	0	Failed	7
 misc: misc.test:	Total	301	Passed	1	Skipped	299	Failed	1
 msgcat: ERR
 mutex: mutex.test:	Total	12	Passed	0	Skipped	12	Failed	0
-namespace-old: namespace-old.test:	Total	126	Passed	124	Skipped	0	Failed	2
+namespace-old: namespace-old.test:	Total	126	Passed	123	Skipped	0	Failed	3
 namespace: namespace.test:	Total	314	Passed	271	Skipped	3	Failed	40
 notify: notify.test:	Total	23	Passed	0	Skipped	23	Failed	0
 nre: ERR
@@ -109,7 +109,7 @@ opt: opt.test:	Total	31	Passed	31	Skipped	0	Failed	0
 package: ERR
 parseExpr: parseExpr.test:	Total	286	Passed	64	Skipped	219	Failed	3
 parseOld: parseOld.test:	Total	158	Passed	157	Skipped	0	Failed	1
-parse: parse.test:	Total	271	Passed	112	Skipped	149	Failed	10
+parse: parse.test:	Total	271	Passed	113	Skipped	149	Failed	9
 pid: pid.test:	Total	5	Passed	4	Skipped	0	Failed	1
 pkgMkIndex: ERR
 platform: platform.test:	Total	9	Passed	5	Skipped	2	Failed	2
@@ -122,7 +122,7 @@ regexpComp: regexpComp.test:	Total	179	Passed	174	Skipped	0	Failed	5
 regexp: regexp.test:	Total	257	Passed	251	Skipped	4	Failed	2
 registry: registry.test:	Total	126	Passed	0	Skipped	126	Failed	0
 reg: reg.test:	Total	1149	Passed	34	Skipped	1115	Failed	0
-rename: ERR
+rename: rename.test:	Total	19	Passed	10	Skipped	8	Failed	1
 resolver: resolver.test:	Total	10	Passed	0	Skipped	10	Failed	0
 result: result.test:	Total	26	Passed	2	Skipped	22	Failed	2
 safe-stock86: ERR
@@ -146,7 +146,7 @@ tcltest: ERR
 thread: thread.test:	Total	52	Passed	0	Skipped	52	Failed	0
 timer: ERR
 tm: tm.test:	Total	21	Passed	21	Skipped	0	Failed	0
-trace: trace.test:	Total	290	Passed	218	Skipped	17	Failed	55
+trace: trace.test:	Total	290	Passed	219	Skipped	17	Failed	54
 unicodeNormalize: ERR
 unicodeProperties: unicodeProperties.test:	Total	21	Passed	0	Skipped	21	Failed	0
 unixFCmd: ERR

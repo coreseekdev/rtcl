@@ -566,6 +566,17 @@ BASELINE 2026-11-29/30 勘误节。）
   对齐（含 plain-bracket=0 等反例）。**余量另案**：subst 的 `$(`
   未闭合错误未传播（oracle d=1 "missing )" vs rtcl d=0 字面量，222
   例——subst -nobackslashes 解析路径的词错误传播，X3 续）。
+- [x] **X4 命令表咽喉四修（2026-12-07）**：①facet 尊重 rename（N4.1
+  ——resolve 的 facet 命名当前可见条目：proc 遮蔽内建时 rename 动
+  proc，oracle `myset` = proc + set 复原）；②rename 目标已存在报错
+  （N4.2/4.4——tclBasic.c:3179 `can't rename to "gg": command already
+  exists`，同名自迁静默）；③note_insert 在席保位（N4.3——tclBasic.c
+  :2926 复用哈希条目，重定义不挪表位，原 dedup-to-last 删插修正）；
+  ④**定义即替换**（proc 定义摘除被遮内建/ensemble/alias 条目——
+  tclBasic.c CreateObjCommand 释放旧条目律；oracle 无影子复活）。⑤
+  command_facet_of pub（facet 解析共用）。N4 行 1-4 全 SAME；cmds 模
+  糊转绿（6→0）、order 余 2 行（kk/cc 同桶换位，桶布局余量）；workspace
+  1566/0；acceptance err 48→47、passed 16377。
 - [x] **X2 去 $[expr]/$(expr) 糖（fe01745f）**：$[...] = 孤儿 $ + 命令
   替换；$(...) = 空名数组元素（skip_var_index 同源，missing ) 硬错）；
   scan::skip_var_ref 同臂；Word::ExprSugar + compiler/eval 臂删除；糖

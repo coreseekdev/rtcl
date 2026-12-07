@@ -694,9 +694,15 @@ BASELINE 2026-11-29/30 勘误节。）
   test_compile_while_inline 钉形——范围法天然无插入）。for-6.17 六形
   逐字节 SAME、while 条件 break 同律、leak3/f19/p73 全对。judge 97/0
   （gen_for/gen_while 族回归全清）、workspace 0、probes 544/1。
-  **余段**：timer-1.1.2/ooProp-3.21/chan/ioCmd/zlib/fCmd/unixFCmd/
-  unicodeNormalize/http 形态各查；X11 interp 家族；X12 包发现；X14
-  门禁去常红；X15 D1 余量。
+  **余段**：timer-1.1.2（test-support 面自证）/chan/ioCmd/zlib/fCmd/
+  unixFCmd/unicodeNormalize/http 形态各查；X11 interp 家族；X12 包
+  发现；X14 门禁去常红；X15 D1 余量。
+- [x] **X13 二环——ooProp-3.21 property 控制流（2026-12-07）**：TIP
+  558 getter/setter 控制流律（oracle 四形钉形：getter/setter 的
+  -code continue/break = 配置面错误 `property {getter|setter} for -x
+  did a {continue|break}`、-code return 原样外传 catch=2）——
+  cfg_get/cfg_set 转换面落地；原形 Continue 直穿 catch=4。judge
+  97/0、workspace 0。
 - [x] **X10 编译产物失效——continue/break 面（2026-12-07）**：
   proc-7.3/Bug 729692 死循环修复（tclsh INST_CONTINUE_SC/BREAK_SC
   同构）。①`CommandTable.loopctl_redefined` 闩——循环控制叶

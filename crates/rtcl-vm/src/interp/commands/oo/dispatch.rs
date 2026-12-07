@@ -685,7 +685,20 @@ pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Re
             eval_property_script(interp, getter, &[])
         });
         interp.current_namespace = prev;
-        return r;
+        // X13/ooProp-3.21（TIP 558 getter 控制流律，oracle 四形钉形
+        // 2026-12-07）：getter 的 -code continue/break = 配置面错误
+        // `property getter for -x did a {continue|break}`；-code return
+        // 原样外传（configure 以 return 码向上）。
+        return match r {
+            Err(e) if e.is_continue() || e.is_break() => {
+                let what = if e.is_continue() { "continue" } else { "break" };
+                Err(Error::Msg(format!(
+                    "property getter for -{} did a {}",
+                    p.name, what
+                )))
+            }
+            other => other,
+        };
     }
     let key = format!("{}::{}", interp.oo.name_of(ns_id), p.name);
     interp
@@ -703,7 +716,17 @@ pub(super) fn cfg_set(interp: &mut Interp, obj_key: &str, p: &PropertyDef, value
             eval_property_script(interp, setter, &[value])
         });
         interp.current_namespace = prev;
-        return r;
+        // X13（同 getter 律——setter 面 `property setter for -y did a …`）。
+        return match r {
+            Err(e) if e.is_continue() || e.is_break() => {
+                let what = if e.is_continue() { "continue" } else { "break" };
+                Err(Error::Msg(format!(
+                    "property setter for -{} did a {}",
+                    p.name, what
+                )))
+            }
+            other => other,
+        };
     }
     let key = format!("{}::{}", interp.oo.name_of(ns_id), p.name);
     interp.set_var(&key, value).map(|_| Value::empty())

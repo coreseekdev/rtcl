@@ -592,11 +592,31 @@ BASELINE 2026-11-29/30 勘误节。）
   层视作 eval 边界——oracle 顶层 yield 挂起正常；coro_chain 空根因，
   X8 续/与 eval 级 yield 架构相关）。
 - [ ] **X4 命令表咽喉余段**（四修已落，见上）：cmd_mutate 统一
-  （resolve→check→unlink→link 单入口）；hide/expose 按 facet；info
-  cmdtype 走 resolve_command_common（已 pub 共用，调用点收拢）；
-  import_aliases 换 FxHashedMap。
-- [ ] **X5 OO 对象/类入命令表**（::oo::class/object/configurable +
-  用户类对象登记 cmd 表；::oo 导出 [a-z]*；oo_ns_events 重放删除）。
+  （resolve→check→unlink→link 单入口）；import_aliases 换
+  FxHashedMap。
+- [x] **X5 OO 对象/类入命令表（2026-12-07）**：五 facet 表落地
+  （`CommandTable.objects` + `CmdFacet::Object`——`info cmdtype` =
+  `object` 族：::oo::class/object/Slot/singleton/abstract/configurable/
+  用户类/对象/ObjN 全谱 oracle 钉形）。①注册面单键化：attach_object/
+  register_object_command 恒 qualified 键，**双键灌表旁路拆除**（rename
+  残影 `namespace which C` = ::C 根因，oracle A1 = 空）；②对象身份解析
+  = 命令表公共核（resolve_object_key_id 非限定词先走
+  resolve_command_common——oracle clientData 携带对象指针，rtcl 无
+  clientData，身份 = 表键；N11 `namespace path ::oo; class create X` →
+  `::user::X` 解锁，shadow/path 律随公共核统一）；③**proc 覆写对象 =
+  对象连带销毁**（oracle A3 钉形：类毁 → 实例级联、obj1 归空——
+  tclsh 命令条目释放触发 deleteProc；proc.rs X4④ 咽喉 oo_rename("")）
+  ；④`::oo` 导出 `[a-z]*`（oracle probe --3--）+ import 候选/清单/折叠
+  扫描器/hide-expose-invokehidden（HiddenCmd::Object）/exists -command/
+  create 存在性检查（command_exists_any）全面 objects 覆盖；⑤cmdtype
+  单源化 = resolve_command_common + facet 映射（ensemble 族 11 根
+  namespace/string/dict/file/info/chan/clock/array/binary/encoding/zlib
+  归位——oracle 9.1 cmdtype 全谱钉形；原 proc|alias|native 三形特判面
+  退役）。行为电池全对齐（A1/A3/B2/C1/V6/X2 遮蔽律、N11、hide/expose
+  对象命令、testinterface exists、cmdtype 全谱）；judge 97/0、workspace
+  0、probes 544/1（pkgconfig=环境路径已知项）、perf-gate rc=0。**余量**：my 虚拟
+  面物料化键（model.rs:886）仍走 commands 表（my 非对象命令，oracle
+  cmdtype 未探）；property hide 清单 = rtcl 扩展有意行为不动。
 - [ ] **X6 变量链接统一咽喉 + expect 清理**；**X7 trace 按 Var 定位**；
   **X8 coro.rs:388 / misc.rs:4727 panic 清**。
 - [ ] **X9 模糊器转绿**：judge/fuzz/run-fuzz.sh 骨架已入库（complete

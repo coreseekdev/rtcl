@@ -992,7 +992,11 @@ fn list_commands_in(
             (interp.cmd.procs.contains_key(k)
                 || interp.cmd.import_aliases.contains_key(k)
                 || interp.cmd.ensembles.contains_key(k)
-                || (builtins && interp.cmd.commands.contains_key(k)))
+                || (builtins
+                    && (interp.cmd.commands.contains_key(k)
+                        // X5：对象/类命令面（oracle V2 钉形——`info
+                        // commands` 列对象命令，`info procs` 不列）。
+                        || interp.cmd.objects.contains_key(k))))
                 && !interp.oo.oo_hidden_ns_cmds.contains(k)
         };
         hit(full) || (full.starts_with("::") && hit(&full[2..]))
@@ -1734,7 +1738,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_list(&names))
         }
         // info cmdtype commandName — 9.0 (tclInfo.c InfoCmdTypeCmd):
-        // proc | native | alias | ensemble (the corpus pins proc/native).
+        // proc | alias | ensemble | object | native。X5 单源化
+        //（2026-12-07）：解析 = resolve_command_common（与命令分发
+        // 同一律，::if 等归一形随之），标签 = facet 映射（对象命令
+        // = `object`——oracle `info cmdtype ::oo::class/C/ObjN` 钉形；
+        // ensemble 族 namespace/string 同批归位）。
         "cmdtype" => {
             if args.len() != 3 {
                 set_error_code(interp, "TCL WRONGARGS");
@@ -1746,33 +1754,34 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let name = args[2].as_str();
-            // 全局表命令以**裸名**注册（if/puts/…）：`::if` 形输入要归一
-            // 才查得到（9.1 语料 info-40.4/40.5/40.6 钉 `info cmdtype
-            // ::if/::puts/::yield` → native）。
-            let bare = name.trim_start_matches(':');
-            let prefixed = format!("::{}", bare);
-            let hit = |k: &str| {
-                interp.cmd.procs.contains_key(k)
-                    || interp.cmd.commands.contains_key(k)
-                    || interp.cmd.ensembles.contains_key(k)
-                    || interp.cmd.import_aliases.contains_key(k)
-            };
-            if !(hit(name) || hit(bare) || hit(prefixed.as_str())) {
-                set_error_code(interp, "TCL LOOKUP COMMAND");
-                return Err(tcl_err(format!("unknown command \"{}\"", name)));
+            match crate::interp::commands::namespace::resolve_command_common(interp, name) {
+                Some((key, facet)) => {
+                    let kind = match facet {
+                        crate::interp::commands::namespace::CmdFacet::Proc => "proc",
+                        crate::interp::commands::namespace::CmdFacet::Alias => "alias",
+                        crate::interp::commands::namespace::CmdFacet::Ensemble => "ensemble",
+                        crate::interp::commands::namespace::CmdFacet::Object => "object",
+                        // std 族根（string/namespace/dict/file/info/chan/
+                        // clock/array/binary/encoding/zlib）oracle 真身是
+                        // ensemble（9.1 cmdtype 全谱钉形）——rtcl 模型 =
+                        // native fn + 族表内部分派，族表即成员面。
+                        crate::interp::commands::namespace::CmdFacet::Builtin => {
+                            let leaf = key.rsplit("::").next().unwrap_or(key.as_str());
+                            if crate::interp::commands::namespace::ens_family_subs(leaf).is_some()
+                            {
+                                "ensemble"
+                            } else {
+                                "native"
+                            }
+                        }
+                    };
+                    Ok(Value::from_str(kind))
+                }
+                None => {
+                    set_error_code(interp, "TCL LOOKUP COMMAND");
+                    Err(tcl_err(format!("unknown command \"{}\"", name)))
+                }
             }
-            let kind = if interp.cmd.procs.contains_key(bare)
-                || interp.cmd.procs.contains_key(&prefixed)
-            {
-                "proc"
-            } else if interp.cmd.import_aliases.contains_key(bare)
-                || interp.cmd.import_aliases.contains_key(&prefixed)
-            {
-                "alias"
-            } else {
-                "native"
-            };
-            Ok(Value::from_str(kind))
         }
         "library" => Ok(interp
             .get_var("::tcl_library")

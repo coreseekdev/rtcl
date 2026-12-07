@@ -20,6 +20,7 @@ pub fn cmd_exists(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // No qualifier — check in order: command > proc > variable
         let name = args[1].as_str();
         let found = interp.cmd.commands.contains_key(name)
+            || interp.cmd.objects.contains_key(name)
             || interp.cmd.procs.contains_key(name)
             || interp.var_exists(name);
         return Ok(Value::from_bool(found));
@@ -31,7 +32,9 @@ pub fn cmd_exists(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "-var" | "-variable" => Ok(Value::from_bool(interp.var_exists(name))),
         "-proc" => Ok(Value::from_bool(interp.cmd.procs.contains_key(name))),
         "-command" | "-cmd" => {
-            let found = interp.cmd.commands.contains_key(name) || interp.cmd.procs.contains_key(name);
+            let found = interp.cmd.commands.contains_key(name)
+                || interp.cmd.objects.contains_key(name)
+                || interp.cmd.procs.contains_key(name);
             Ok(Value::from_bool(found))
         }
         "-alias" => Ok(Value::from_bool(interp.aliases.contains_key(name))),

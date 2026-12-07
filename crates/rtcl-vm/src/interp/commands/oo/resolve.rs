@@ -37,6 +37,24 @@ pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32>
         let id = interp.oo.lookup_name(typed)?;
         return interp.oo.objects.contains_key(&id).then_some(id);
     }
+    // X5（N11 修复，2026-12-07）：非限定词的对象身份 = 命令表公共核
+    // ——分发把裸词 `object` 经 path 解析到注册键 `::oo::object` 后，
+    // 对象重解必须同源（oracle：clientData 携带对象指针，rtcl 无
+    // clientData，身份 = 表键解析）。shadow/path 律随公共核统一
+    // （cur ns proc 遮蔽 path 对象命令 = 公共核核序）。键不在对象
+    // 注册表（facet Object 但非实体——不可能态，防御）落原链。
+    {
+        let core = crate::interp::commands::namespace::resolve_command_common(interp, typed);
+        if let Some((key, facet)) = core {
+            if facet == crate::interp::commands::namespace::CmdFacet::Object {
+                if let Some(id) = interp.oo.lookup_name(&key) {
+                    if interp.oo.objects.contains_key(&id) {
+                        return Some(id);
+                    }
+                }
+            }
+        }
+    }
     let ns_id = interp.oo.lookup_name(lookup_ns(interp).as_str());
     let typed_id = interp.oo.lookup_name(typed);
     if let (Some(ns_id), Some(typed_id)) = (ns_id, typed_id) {
@@ -78,11 +96,12 @@ pub(super) fn resolve_object_key<'a>(interp: &'a Interp, typed: &str) -> Option<
     Some(interp.oo.name_of(id))
 }
 
-/// Does a command (builtin, proc, ensemble or alias) exist under this
-/// canonical key?
+/// Does a command (builtin, proc, ensemble, alias or object) exist under
+/// this canonical key?
 pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
     if interp.cmd.procs.contains_key(canonical)
         || interp.cmd.commands.contains_key(canonical)
+        || interp.cmd.objects.contains_key(canonical)
         || interp.cmd.ensembles.contains_key(canonical)
         || interp.cmd.import_aliases.contains_key(canonical)
         || interp.aliases.contains_key(canonical)

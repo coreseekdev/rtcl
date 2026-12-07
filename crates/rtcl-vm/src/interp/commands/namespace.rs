@@ -1505,6 +1505,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp.cmd.procs.contains_key(k)
                         || interp.cmd.import_aliases.contains_key(k)
                         || interp.cmd.ensembles.contains_key(k)
+                        || interp.cmd.objects.contains_key(k)
                         || interp.cmd.commands.contains_key(k)
                 };
                 if stored(&fq) {
@@ -2295,7 +2296,7 @@ fn ens_family_target(fam: &str, sub: &str) -> String {
     }
 }
 
-fn ens_family_subs(fam: &str) -> Option<(&'static [&'static str], bool)> {
+pub(crate) fn ens_family_subs(fam: &str) -> Option<(&'static [&'static str], bool)> {
     Some(match fam {
         "string" => (ENS_STRING_SUBS, true),
         "dict" => (ENS_DICT_SUBS, true),
@@ -3200,6 +3201,8 @@ pub(crate) enum CmdFacet {
     Proc,
     Alias,
     Ensemble,
+    /// OO 对象/类命令（X5）：`info cmdtype` = `object` 族。
+    Object,
     Builtin,
 }
 
@@ -3210,6 +3213,8 @@ pub(crate) fn command_facet_of(interp: &Interp, key: &str) -> Option<CmdFacet> {
         Some(CmdFacet::Alias)
     } else if interp.cmd.ensembles.contains_key(key) {
         Some(CmdFacet::Ensemble)
+    } else if interp.cmd.objects.contains_key(key) {
+        Some(CmdFacet::Object)
     } else if interp.cmd.commands.contains_key(key) {
         Some(CmdFacet::Builtin)
     } else {
@@ -3265,6 +3270,9 @@ pub(crate) fn resolve_command_common(
     if interp.cmd.ensembles.contains_key(name) {
         return Some((name.to_string(), CmdFacet::Ensemble));
     }
+    if interp.cmd.objects.contains_key(name) {
+        return Some((name.to_string(), CmdFacet::Object));
+    }
     if interp.cmd.commands.contains_key(name) {
         return Some((name.to_string(), CmdFacet::Builtin));
     }
@@ -3278,6 +3286,9 @@ pub(crate) fn resolve_command_common(
         }
         if interp.cmd.ensembles.contains_key(&alt) {
             return Some((alt, CmdFacet::Ensemble));
+        }
+        if interp.cmd.objects.contains_key(&alt) {
+            return Some((alt, CmdFacet::Object));
         }
         if interp.cmd.commands.contains_key(&alt) {
             return Some((alt, CmdFacet::Builtin));

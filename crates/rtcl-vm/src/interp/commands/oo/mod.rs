@@ -29,7 +29,7 @@
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::commands::misc;
-use crate::interp::commands::namespace::{normalise, parent_of, qualify};
+use crate::interp::commands::namespace::{normalise, qualify};
 use crate::interp::{Interp, ProcDef, Rc};
 use crate::value::Value;
 use core::cell::RefCell;
@@ -109,7 +109,10 @@ pub(crate) fn is_object_command_key(interp: &Interp, key: &str) -> bool {
 }
 
 fn register_object_command(interp: &mut Interp, key: &str, func: crate::command::CommandFunc) {
-    if interp.cmd.commands.insert(key.to_string(), func).is_none() {
+    // X5 facet 迁移：对象命令注册面 = objects 子表（`info cmdtype`
+    // = `object` 族）——原 commands 表混装 object/native 两 facet 的
+    // 建模缺陷随迁消除。
+    if interp.cmd.objects.insert(key.to_string(), func).is_none() {
         interp.note_new_command(key);
     }
     // 内存批（task/oomem）：per-instance 的 command_categories/
@@ -183,6 +186,12 @@ const INFOOBJECT_ORDER: &[&str] = &[
 /// Create the core classes and commands.  Called once from `Interp::new`.
 pub(crate) fn init(interp: &mut Interp) {
     interp.ensure_ns_path("::oo");
+    // X5（oracle 钉形 2026-12-07）：::oo 导出面 = `[a-z]*`——
+    // `namespace path ::oo; class create X` 的裸词解析（N11）与
+    // `namespace import ::oo::class`（oracle probe --6--）都自本面走。
+    if let Some(info) = interp.namespaces.get_mut("::oo") {
+        info.export_patterns = vec!["[a-z]*".to_string()];
+    }
     // ::oo child-namespace insertion order — solved (specs/tclhash fit
     // machinery) to reproduce tclsh 8.6.17's `namespace children ::oo` in
     // BOTH the fresh-boot state (15 children) and the oo4 x2 state (33

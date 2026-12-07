@@ -1379,6 +1379,14 @@ impl Interp {
                         .get(key.as_str())
                         .cloned()
                         .map(|d| Plan::Ens(d, key.clone())),
+                    crate::interp::commands::namespace::CmdFacet::Object => self
+                        .cmd
+                        .objects
+                        .get(key.as_str())
+                        .copied()
+                        // 分发形与内建同路（cmd_oo_object fn 直调；cmd_cache
+                        // 记账也同形——对象命令本就以 Builtin 形缓存）。
+                        .map(Plan::Builtin),
                     crate::interp::commands::namespace::CmdFacet::Builtin => self
                         .cmd
                         .commands

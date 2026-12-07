@@ -50,8 +50,14 @@ pub(crate) fn split_ns_tail(key: &str) -> (String, String) {
 pub(crate) struct CommandTable {
     /// 用户 proc（全局裸键 / 命名空间限定键——注册原形键）。
     pub(crate) procs: VarMap<Rc<ProcDef>>,
-    /// 内建与注册命令（裸键为主；拆分族/oo 对象等限定键）。
+    /// 内建与注册命令（裸键为主；拆分族等限定键）。
     pub(crate) commands: VarMap<CommandFunc>,
+    /// OO 对象/类命令（X5 facet 迁移，2026-12-07）：键恒全限定
+    /// （`::oo::class` / 用户类 `::C` / 对象 `::oo::ObjN`）——`info
+    /// cmdtype` 回 `object` 的那一族（oracle tclOO 律：对象命令 =
+    /// 命令表一等条目，仅 facet/标签异）。裸名解析走全局回退双形
+    /// 探测（resolve_command_common ③），注册端不再双键灌表。
+    pub(crate) objects: VarMap<CommandFunc>,
     /// ensemble 定义（限定键）。
     pub(crate) ensembles: VarMap<Rc<EnsembleDef>>,
     /// import 别名（键恒全限定；值 = 源命令键）。
@@ -87,6 +93,7 @@ impl CommandTable {
         Self {
             procs: VarMap::default(),
             commands: VarMap::default(),
+            objects: VarMap::default(),
             ensembles: VarMap::default(),
             import_aliases: HashMap::default(),
             order: FxHashedMap::default(),
@@ -105,6 +112,7 @@ impl CommandTable {
             self.procs.contains_key(k)
                 || self.import_aliases.contains_key(k)
                 || self.ensembles.contains_key(k)
+                || self.objects.contains_key(k)
                 || self.commands.contains_key(k)
         };
         hit(key)

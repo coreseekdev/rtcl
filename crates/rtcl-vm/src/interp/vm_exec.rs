@@ -5452,6 +5452,17 @@ impl Interp {
         for k in self.aliases.keys() {
             shadowed(k, false);
         }
+        // X5：对象/类命令（objects 子表）永非内建本体——折叠名单内
+        // 叶名的对象键一律分派（`oo::class create incr` 后编译单元
+        // 不得把 `incr` 折成内建）；名单外叶名本就不折叠，剪枝零探针
+        // （ooperf 律同 commands 环）。
+        for k in self.cmd.objects.keys() {
+            let leaf0 = k.rsplit("::").next().unwrap_or(k);
+            if !rtcl_parser::compiler::TIER1_FOLD_LEAVES.contains(&leaf0) {
+                continue;
+            }
+            shadowed(k, false);
+        }
         for k in self.cmd.import_aliases.keys() {
             shadowed(k, false);
         }
@@ -5499,6 +5510,7 @@ impl Interp {
                     .cmd.procs
                     .keys()
                     .chain(self.cmd.commands.keys())
+                    .chain(self.cmd.objects.keys())
                     .chain(self.aliases.keys())
                     .chain(self.cmd.import_aliases.keys())
                     .chain(self.cmd.ensembles.keys())

@@ -388,6 +388,10 @@ judge/run.sh / probes.sh / extract.py oracle 默认仓内构建 tclsh9.1，
 
 ## 已收口批次结论（acceptance 里程碑级，一行账）
 
+- X5 OO 对象/类入命令表（2026-12-07：五 facet 表 + 单键注册 + 对象
+  身份公共核 + proc 覆写级联销毁 + ::oo 导出 + cmdtype 五形单源）。
+  N11（ARCH-TODO）/oo-0.6/0.7 域解锁；oo.test 族转绿以 acceptance
+  重跑为准。
 - 第二轮审查 X1-X4+X8 批（2026-12-07：CLI tclMain.c 契约 + 去
   jimtcl 糖 + info complete 三律 + 命令表咽喉四修 + panic 清验证）。
   单跑终态（tools/acceptance.sh 孤儿安全形）：**err=47、failed

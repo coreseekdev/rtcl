@@ -202,12 +202,27 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // dropped (trace-19.5, trace-20.3.1).
     if interp.cmd.procs.contains_key(&name)
         || interp.cmd.commands.contains_key(&name)
+        || interp.cmd.objects.contains_key(&name)
         || interp.cmd.ensembles.contains_key(&name)
         || interp.cmd.import_aliases.contains_key(&name)
     {
         interp.wipe_cmd_exec_traces(&name);
         if let Some(old) = interp.cmd.procs.get(&name).cloned() {
             interp.purge_proc_artifacts(&old);
+        }
+    }
+    // X5（oracle A3 钉形 2026-12-07）：proc 定义覆写对象/类命令 =
+    // 对象连带销毁（类毁 → 实例级联、`namespace which obj1` 归空）——
+    // tclsh 命令条目释放触发对象 deleteProc，对象命令不是特权条目。
+    // 析构器错误随覆写传播（rtcl oo_rename 的 delete 语义同形）。
+    {
+        let oo_canon = if name.starts_with("::") {
+            name.clone()
+        } else {
+            format!("::{}", name)
+        };
+        if interp.oo.obj_contains(oo_canon.as_str()) {
+            super::oo::oo_rename(interp, &oo_canon, "")?;
         }
     }
     // A proc named like an inline-folded Tier1 command (`proc set {...}`)

@@ -104,6 +104,21 @@ impl VmContext for Interp {
             return self.fill_wrong_args(cmd_name, result);
         }
 
+        // OO object/class commands (X5 facet 迁移)：键恒全限定
+        // （`::C`），裸名走全局回退双形探测（eval.rs dispatch ③ 同形）。
+        if let Some(f) = self
+            .cmd
+            .objects
+            .get(cmd_name)
+            .or_else(|| self.cmd.objects.get(&format!("::{}", cmd_name)))
+            .cloned()
+        {
+            self.call_depth += 1;
+            let result = f(self, args);
+            self.call_depth -= 1;
+            return self.fill_wrong_args(cmd_name, result);
+        }
+
         // An unknown command raises a fresh `TCL LOOKUP COMMAND` errorCode
         // (tclsh: `set errorCode` after `nosuchcmd` → `TCL LOOKUP COMMAND
         // nosuchcmd`).

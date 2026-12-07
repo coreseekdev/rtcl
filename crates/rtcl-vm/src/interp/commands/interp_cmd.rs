@@ -41,6 +41,8 @@ pub(crate) enum HiddenCmd {
     Builtin { func: CommandFunc, key: String },
     Proc(Rc<ProcDef>),
     Ensemble(Rc<EnsembleDef>),
+    /// OO 对象/类命令（X5 facet 迁移——hide/expose/invokehidden 全面）。
+    Object(CommandFunc),
 }
 
 /// An alias whose words run in another interpreter (`interp alias`):
@@ -726,7 +728,10 @@ impl Interp {
     /// Whether a command goes by `name` here.
     fn has_command(&self, name: &str) -> bool {
         [name.to_string(), format!("::{}", name)].iter().any(|k| {
-            self.cmd.commands.contains_key(k) || self.cmd.procs.contains_key(k) || self.cmd.ensembles.contains_key(k)
+            self.cmd.commands.contains_key(k)
+                || self.cmd.objects.contains_key(k)
+                || self.cmd.procs.contains_key(k)
+                || self.cmd.ensembles.contains_key(k)
         })
     }
 
@@ -759,6 +764,7 @@ impl Interp {
             .into_iter()
             .find(|k| {
                 self.cmd.commands.contains_key(k)
+                    || self.cmd.objects.contains_key(k)
                     || self.cmd.procs.contains_key(k)
                     || self.cmd.ensembles.contains_key(k)
             })
@@ -790,6 +796,8 @@ impl Interp {
             }
         } else if let Some(p) = self.cmd.procs.remove(&key) {
             HiddenCmd::Proc(p)
+        } else if let Some(f) = self.cmd.objects.remove(&key) {
+            HiddenCmd::Object(f)
         } else {
             HiddenCmd::Ensemble(self.cmd.ensembles.remove(&key).expect("found above"))
         };
@@ -798,6 +806,7 @@ impl Interp {
         // `namespace which` 看到——同名全部摘除（expose 回原 key）。
         for alias in [name.to_string(), format!("::{}", name)] {
             self.cmd.commands.remove(&alias);
+            self.cmd.objects.remove(&alias);
             self.cmd.procs.remove(&alias);
             self.cmd.ensembles.remove(&alias);
             self.cmd.import_aliases.remove(&alias);
@@ -849,6 +858,10 @@ impl Interp {
             }
             HiddenCmd::Proc(p) => {
                 self.cmd.procs.insert(key.clone().into(), p);
+            }
+            HiddenCmd::Object(f) => {
+                // 对象命令键恒 qualified（X5）——expose 回原形。
+                self.cmd.objects.insert(key.clone(), f);
             }
             HiddenCmd::Ensemble(d) => {
                 self.cmd.ensembles.insert(key.clone(), d);
@@ -1012,6 +1025,13 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.fill_wrong_args(&key, result)
         }
         HiddenCmd::Proc(p) => interp.call_proc(&p, args, name, None),
+        HiddenCmd::Object(f) => {
+            // 与 Builtin 同分派形（对象命令 = CommandFunc 直调，X5）。
+            interp.call_depth += 1;
+            let result = f(interp, args);
+            interp.call_depth -= 1;
+            interp.fill_wrong_args(name, result)
+        }
         HiddenCmd::Ensemble(d) => {
             // Back in place for the one call: an ensemble dispatches
             // through the tables. 统一表序（§5 step-2）：临时入表走漏

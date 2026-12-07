@@ -42,13 +42,9 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
     // invalidates chains of its subclasses/instances, so clear both maps.
     let kid = interp.oo.lookup_name(key);
     interp.oo.caches.on_detach(kid, was_class);
-    interp.cmd.commands.remove(key);
+    // X5 facet 迁移：命令条目在 objects 子表，qualified 单键。
+    interp.cmd.objects.remove(key);
     interp.note_delete_command(key);
-    if parent_of(key) == "::" {
-        let bare = key.trim_start_matches(':');
-        interp.cmd.commands.remove(bare);
-        interp.note_delete_command(bare);
-    }
     if let Some(nid) = interp.oo.lookup_name(ns) {
         interp.oo.ns_to_owner.remove(&nid);
         interp.oo.my_detached.remove(&nid);
@@ -134,14 +130,12 @@ pub(super) fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_g
     if bump_cmd_gen {
         interp.note_cmd_mutation();
     }
-    if interp.cmd.commands.insert(key.to_string(), cmd_oo_object).is_none() {
+    // X5 facet 迁移：对象命令注册面 = objects 子表，**仅 qualified
+    // 键单键**（tclsh 律：`::C` 一条命令条目；裸名 `C` 经全局回退
+    // 双形探测命中——原 bare 键双插是 rename 残影的病根，oracle
+    // `rename C D` 后 `namespace which C` 为空）。
+    if interp.cmd.objects.insert(key.to_string(), cmd_oo_object).is_none() {
         interp.note_new_command(key);
-    }
-    if parent_of(key) == "::" {
-        let bare = key.trim_start_matches(':');
-        if interp.cmd.commands.insert(bare.to_string(), cmd_oo_object).is_none() {
-            interp.note_new_command(bare);
-        }
     }
     if key != ns {
         let nid = interp.oo.intern_name(ns);
@@ -407,10 +401,12 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
     with_oo_name(interp, ns_id, |interp, ns| {
         let tail = &ns[6..]; // "ObjN"
         let need_cmd_gen_bump = interp.cmd.commands.contains_key(ns)
+            || interp.cmd.objects.contains_key(ns)
             || interp.cmd.procs.contains_key(ns)
             || interp.cmd.ensembles.contains_key(ns)
             || interp.cmd.import_aliases.contains_key(ns)
             || interp.cmd.commands.contains_key(tail)
+            || interp.cmd.objects.contains_key(tail)
             || interp.cmd.procs.contains_key(tail)
             || interp.cmd.ensembles.contains_key(tail)
             || interp.cmd.import_aliases.contains_key(tail);
@@ -737,8 +733,8 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
 /// creation_order/引用边）随键迁移；新名为空 = destroy（析构器照跑，
 /// 命令摘除）。类重键同时清扫实例 .class 与子类/混入引用边。
 pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<()> {
-    // oo 表键恒为 ::-canonical；命令表则裸/限定双注册（顶层对象）——
-    // 两个变体都搬。
+    // oo 表键恒为 ::-canonical；对象命令键自 X5 facet 迁移起仅
+    // qualified 单键（双键灌表已退役）。
     let canon = |k: &str| {
         if k.starts_with("::") {
             k.to_string()
@@ -756,16 +752,16 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     interp.oo.caches.clear_all();
     let move_cmd = |interp: &mut Interp, old_key: &str, new_key: &str| {
         for ov in [old_key.to_string(), canon(old_key)] {
-            let removed = interp.cmd.commands.remove(&ov);
+            let removed = interp.cmd.objects.remove(&ov);
             // 统一表序（§5 step-2）：旧键出表即走注销漏斗（key 别形
-            // 与 canon 形各自判定——四表全死才摘链）。
+            // 与 canon 形各自判定——各表全死才摘链）。
             interp.note_delete_command(&ov);
             if let Some(func) = removed {
                 // 原形 for nv in [new_key, canon(new_key)] 首轮尾即
                 // 无条件 break（clippy::never_loop）——行为等价展开：
                 // 只装 new_key 本字面。
                 let nv = new_key.to_string();
-                if interp.cmd.commands.insert(nv.clone(), func.clone()).is_none() {
+                if interp.cmd.objects.insert(nv.clone(), func.clone()).is_none() {
                     interp.note_new_command(&nv);
                 }
                 if let Some(c) = interp.command_categories.remove(&ov).clone() {

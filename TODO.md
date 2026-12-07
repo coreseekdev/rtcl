@@ -710,10 +710,13 @@ BASELINE 2026-11-29/30 勘误节。）
   帧+ns 弹出保存恢复——timer-8.1 回调写 ::x 不染调用帧局部钉形）；
   ③fire-time 序出队（timer-3.3 律：200ms cancel 必先于 300ms）；
   ④vwait = **写 trace 律**（`::__rtcl_vwait_mark` 旗 + 泵停止旗——
-  值轮询漏同值重写）；⑤`after` bare usage 去重（6.1）。**余 22
-  失败入卡**：6.6/6.15/6.16/6.20/6.22/6.29（AfterCmd cancel/idle
-  族）、8.2/8.3/8.4（bgerror 族）、10.1/11.x（覆盖/负参）、
-  12.8/12.9/14.1/14.2（溢出界/info 面）。
+  值轮询漏同值重写）；⑤`after` bare usage 去重（6.1）。**六修**：
+  after ms 解析宽整数律（11.1/11.2 钉形：0x100000001 超出 32 位照
+  排、-1 负延迟即发钳 0——parse_int 全形）。**余 15 失败入卡**：
+  10.1/10.1.1（after 覆写 imports 跨 interp 导出面）、12.8/12.9/
+  14.1/14.2（溢出界/info 面——clock monotonic 对齐后复验）、
+  8.2/8.3/8.3.1/8.4（bgerror 族）、6.22/6.22.1/6.29/6.29.1（跨
+  interp cancel 深水）。
   **余段**：chan/ioCmd/zlib/fCmd/unixFCmd/unicodeNormalize/http 形态
   各查；X11 tcl:* 面 66 项。
 - [x] **X15 info frame 真形（2026-12-07）**：`info frame` 桩形（空

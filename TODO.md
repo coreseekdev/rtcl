@@ -718,9 +718,22 @@ BASELINE 2026-11-29/30 勘误节。）
   → 静默不绑——10.1 根因）；③origin 恒 fq + 别名分发的 origin
   注册双形探（fq 探 miss 剥 :: 复探——内建注册裸形）；④clock
   monotonic 实现（CLOCK_MONOTONIC 系统级）。10.1/11.x/6.16/6.20
-  全绿。**余 13 失败入卡**：12.8/12.9（溢出界 after 侧）、14.1/
-  14.2（timer info 面）、8.2/8.3/8.3.1/8.4（bgerror 族）、
-  6.22/6.22.1/6.29/6.29.1（info/NUL 面）。
+  全绿。**八修已落（2026-12-08，b7efb915）——timer.test 136/136 全
+  绿零跳收官**：①事件泵快照 = **仅到期者**入批（原形整队搬批 → 回
+  调内 after info 恒空——oracle 8.3/8.4 钉形：未到期项留队列可
+  见）；②after info 细节 = 列表词括渲染 + 队列/泵批双查；③
+  **bgerror 律全形**：interp bgerror GET/SET（GET = 在席前缀原文缺
+  省 ::tcl::Bgerror、SET = ≥1 元列表校验原文回不校验存在性）+ 事件
+  回调错误在席 handler 顶替 stderr 转储（prefix + (msg, options)
+  分发、handler 自身错误回落 stderr——8.2/8.2.1）；④溢出界律统一
+  **clock monotonic 同源**（now_ms = epoch 域——12.8/15.5 构造对它
+  不溢；timer in 总量 = delay×unit i128 宽化；after 全臂补检）；
+  ⑤at 界 = target+1e6 秒级余量（13.8 拒/14.1 收两钉形同容——ns 二
+  次转换律退役）；负 target = 过去即发（14.2 NEGARG 退役）；
+  ⑥sleep until 默认单位 = 秒（15.11 钉形）；⑦timer info 三元细节
+  形 {script monotonic|wallclock 绝对µs}（TimedEvent.info_domain/
+  info_abs_us——14.1 逐字节等）。回归面 info +1/basic +1、event 持
+  平、judge 97/97。
   **余段**：chan/ioCmd/zlib/fCmd/unixFCmd/unicodeNormalize/http 形态
   各查；X11 tcl:* 面 66 项。
 - [x] **X15 info frame 真形（2026-12-07）**：`info frame` 桩形（空

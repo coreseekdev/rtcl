@@ -557,22 +557,18 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── existence / type checks ─────────────────────────────────
         // embed-stdlib：//zipfs:/app/tcl_library/* 命中内嵌树（9.1
         // zipfs 布局对齐——路径由内嵌数据支撑）。
-        "exists" if path == "//zipfs:/app/tcl_library" => {
-            Ok(Value::from_bool(cfg!(feature = "embed-stdlib")))
+        // X12/N8：//zipfs: 面走挂载表 VFS（任意挂载卷——原硬编码
+        // tcl_library 树臂随 VFS 化退役；zipfs.exists 含目录前缀律）。
+        "exists" if path.starts_with("//zipfs:") => {
+            Ok(Value::from_bool(interp.zipfs.exists(path)))
         }
-        "exists" if path.starts_with("//zipfs:/app/tcl_library/") => Ok(Value::from_bool(
-            cfg!(feature = "embed-stdlib")
-                && crate::interp::stdlib_data::embedded_exists(
-                    path.trim_start_matches("//zipfs:/"),
-                ),
-        )),
         "exists" => Ok(Value::from_bool(interp.host_fs.exists(path))),
-        "isfile" if path.starts_with("//zipfs:/app/tcl_library") => {
-            Ok(Value::from_bool(cfg!(feature = "embed-stdlib") && !path.ends_with("/app/tcl_library")))
+        "isfile" if path.starts_with("//zipfs:") => {
+            Ok(Value::from_bool(interp.zipfs.exists(path) && !interp.zipfs.is_dir(path)))
         }
         "isfile" => Ok(Value::from_bool(interp.host_fs.is_file(path))),
-        "isdirectory" if path == "//zipfs:/app/tcl_library" => {
-            Ok(Value::from_bool(cfg!(feature = "embed-stdlib")))
+        "isdirectory" if path.starts_with("//zipfs:") => {
+            Ok(Value::from_bool(interp.zipfs.is_dir(path)))
         }
         "isdirectory" => Ok(Value::from_bool(interp.host_fs.is_dir(path))),
         "readable" => Ok(Value::from_bool(interp.host_fs.readable(path))),
@@ -2958,6 +2954,46 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .map(|v| v.iter().map(|x| x.as_str().to_string()).collect())
         .unwrap_or_default();
     let want_hidden = types_list.iter().any(|t| t == "hidden");
+
+    // X12/N8（zipfs VFS 面，2026-12-07）：//zipfs: 形模式走挂载表
+    //（zipfs.find——字面最长前缀为目录、余尾为相对通配；oracle
+    // `glob //zipfs:/app/tcl_library/*/pkgIndex.tcl` = 7 项）。
+    let zipfs_pats: Vec<&str> = args[i..]
+        .iter()
+        .map(|a| a.as_str())
+        .filter(|p| p.starts_with("//zipfs:"))
+        .collect();
+    if !zipfs_pats.is_empty() {
+        let mut out: Vec<Value> = Vec::new();
+        for pat in &zipfs_pats {
+            match pat.find(|c| c == '*' || c == '?' || c == '[') {
+                Some(pos) => {
+                    let cut = pat[..pos].rfind('/').map(|p| p + 1).unwrap_or(0);
+                    let dir = &pat[..cut];
+                    let tail = &pat[cut..];
+                    for m in interp.zipfs.find(dir, tail) {
+                        out.push(Value::from_str(&m));
+                    }
+                }
+                None => {
+                    if interp.zipfs.exists(pat) {
+                        out.push(Value::from_str(pat));
+                    }
+                }
+            }
+        }
+        if out.is_empty() && !nocomplain {
+            // tclsh 报错形与宿主面同源（下方 host 分支同文案）。
+            return Err(Error::runtime(
+                format!(
+                    "no files matched glob pattern \"{}\"",
+                    zipfs_pats.join(" ")
+                ),
+                crate::error::ErrorCode::NotFound,
+            ));
+        }
+        return Ok(Value::from_list(&out));
+    }
     let want_readonly = types_list.iter().any(|t| t == "readonly");
     let want_r = types_list.iter().any(|t| t == "r");
     let want_w = types_list.iter().any(|t| t == "w");

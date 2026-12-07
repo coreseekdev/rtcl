@@ -695,8 +695,18 @@ BASELINE 2026-11-29/30 勘误节。）
   逐字节 SAME、while 条件 break 同律、leak3/f19/p73 全对。judge 97/0
   （gen_for/gen_while 族回归全清）、workspace 0、probes 544/1。
   **余段**：timer-1.1.2（test-support 面自证）/chan/ioCmd/zlib/fCmd/
-  unixFCmd/unicodeNormalize/http 形态各查；X11 interp 家族；X12 包
-  发现；X14 门禁去常红；X15 D1 余量。
+  unixFCmd/unicodeNormalize/http 形态各查；X11 tcl:* 面 66 项；X14
+  门禁去常红；X15 D1 余量。
+- [x] **X12 首环——zipfs VFS glob/file 面（2026-12-07）**：①`glob
+  //zipfs:…` 走挂载表（zipfs.find——字面最长前缀为目录、余尾相对通
+  配；oracle `glob //zipfs:/app/tcl_library/*/pkgIndex.tcl` 七项首项
+  cookiejar SAME）；②file exists/isfile/isdirectory 的 //zipfs: 臂
+  VFS 化（interp.zipfs——原硬编码 tcl_library 树臂退役；exists 含
+  目录前缀律）；③**dde 剔除**（build.rs unix 目标不打包——Windows
+  DDE 扩展，oracle unix 卷七项无 dde；原 rtcl 卷八项多 dde）。N8 的
+  glob/file exists 两钉形平。judge 97/0、workspace 0、probes 544/1。
+  **余段**：`package require tcltest` 的 ns 语境路径（package.rs 的
+  tclPkgUnknown 走通后复验）、auto_path 第三项（inst lib）。
 - [x] **X13 二环——ooProp-3.21 property 控制流（2026-12-07）**：TIP
   558 getter/setter 控制流律（oracle 四形钉形：getter/setter 的
   -code continue/break = 配置面错误 `property {getter|setter} for -x

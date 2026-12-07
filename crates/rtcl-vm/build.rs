@@ -143,6 +143,13 @@ fn vendor_tcl_stdlib() {
     }
     walk(&root, "", &mut files);
     files.retain(|(n, _)| n != "license.terms" && n != "VERSION");
+    // X12/N8（oracle zipfs 布局钉形 2026-12-07）：dde = Windows DDE
+    // 扩展——oracle 的 unix 卷不含（glob
+    // //zipfs:/app/tcl_library/*/pkgIndex.tcl = 7 项、无 dde）。unix
+    // 目标打包面剔除。
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        files.retain(|(n, _)| !n.starts_with("dde/"));
+    }
 
     let mut blob: Vec<u8> = Vec::with_capacity(6 << 20);
     let mut index: String = String::from(

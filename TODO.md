@@ -695,8 +695,11 @@ BASELINE 2026-11-29/30 勘误节。）
   逐字节 SAME、while 条件 break 同律、leak3/f19/p73 全对。judge 97/0
   （gen_for/gen_while 族回归全清）、workspace 0、probes 544/1。
   **余段**：timer-1.1.2（test-support 面自证）/chan/ioCmd/zlib/fCmd/
-  unixFCmd/unicodeNormalize/http 形态各查；X11 tcl:* 面 66 项；X15
-  D1 余量。
+  unixFCmd/unicodeNormalize/http 形态各查；X11 tcl:* 面 66 项。
+- [x] **X15 perf-lint 进 quick-gates（2026-12-07）**：perf-lint.sh 接
+  入速跑集尾（report 模式 rc=0 独立跑验绿——PERF expect 注记漂移守
+  卫随 quick 可见）。**D1 余量**：cmd_table.rs 的 std HashMap
+  （import_aliases）换 FxHashedMap 随 X4 余段批。
 - [x] **X14 门禁去常红（2026-12-07）**：①crash-gate **132/132 全绿**
   （4 过期探针既往归档已生效）；②probes-known 9 DIFF 决断 = **保持
   归档**（probes-known/ README 契约：刻意钉住已知分歧，逐项

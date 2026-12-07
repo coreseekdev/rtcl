@@ -43,5 +43,8 @@ run tcl-stdlib bash judge/gates/tcl-stdlib.sh
 # 发布物门禁（ARCH-TODO F2，2026-12-06 接入）：仓库外二进制跑 judge
 # ——blob 单源化后「被测路径 = 运行路径」的防腐剂。
 run relocated-bin bash judge/gates/relocated-bin.sh
+# X15（ARCH-TODO R5，2026-12-07 接入）：perf-lint 静态红线随速跑集
+# （expect 注记漂移守卫——report 模式 rc=0，红线面即 quick 可见）。
+run perf-lint bash judge/gates/perf-lint.sh
 echo ALLDONE >> $log
 

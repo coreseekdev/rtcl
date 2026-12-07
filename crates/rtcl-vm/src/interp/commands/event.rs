@@ -195,11 +195,12 @@ fn schedule_event(interp: &mut Interp, delay_ms: u64, script: String, is_idle: b
 
 fn after_idle(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
+        // X13/timer-6.16（oracle 钉形）：usage 无命令名（渲染头补）。
         return Err(Error::wrong_args_with_usage(
             "after",
             3,
             args.len(),
-            "after idle script ?script ...?",
+            "idle script ?script ...?",
         ));
     }
     let script = if args.len() == 3 {
@@ -217,11 +218,14 @@ fn after_idle(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 fn after_cancel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
+        // X13/timer-6.6（oracle 钉形）：usage 无命令名（渲染头 = "after"
+        //）+ 尾 = id|script ?script?（原 "after cancel id|command" 双重
+        // after + 旧尾）。
         return Err(Error::wrong_args_with_usage(
             "after",
             3,
             args.len(),
-            "after cancel id|command",
+            "cancel id|script ?script?",
         ));
     }
     let target = args[2].as_str();
@@ -254,17 +258,22 @@ fn after_cancel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .collect::<Vec<_>>()
             .join(" ")
     };
+    // X13/timer-6.15（oracle 钉形 2026-12-07）：cancel-by-script =
+    // **interp 本地**（父层 cancel 不删子 interp 的事件——6.15 的
+    // b-after 在子 x 照跑，oracle {before b-after} 钉形）。子队列由
+    // 线程级 idle 泵派发（下方 cmd_update 的子 interp 泵送）。
     interp.event_queue.retain(|ev| ev.script != script);
     Ok(Value::empty())
 }
 
 fn after_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 3 {
+        // X13/timer-6.20（oracle 钉形）：usage 无命令名。
         return Err(Error::wrong_args_with_usage(
             "after",
             2,
             args.len(),
-            "after info ?id?",
+            "info ?id?",
         ));
     }
 
@@ -487,7 +496,18 @@ pub fn cmd_update(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     #[cfg(feature = "net")]
     interp.fired_handlers.clear();
     loop {
-        let processed = process_events(interp, idle_only, None)?;
+        let mut processed = process_events(interp, idle_only, None)?;
+        // X13/timer-6.15（oracle 线程级 idle 链律，2026-12-07）：子
+        // interp 的 idle 事件挂**线程级**链——父层 update idletasks
+        // 泵子 interp 的就绪事件（派发回子 interp 语境求值）。轮次与
+        // 父队列同循环（链式新增随子泵自续）。
+        if idle_only {
+            for child in interp.child_interps.values_mut().flatten() {
+                if let Ok(n) = process_events(child, idle_only, None) {
+                    processed += n;
+                }
+            }
+        }
         if processed == 0 {
             break;
         }

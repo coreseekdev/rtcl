@@ -3522,7 +3522,6 @@ fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
     if std::env::var_os("RTCL_X13_DBG").is_some() {
         let l = st.loops.last();
         let (cs, ce, bl) = l.map(|x| (x.cond_start, x.cond_end, x.bodies_len)).unwrap_or((0,0,0));
-        eprintln!("X13DBG op_break pc={} cond=[{}, {}) bodies_len={}", st.pc, cs, ce, bl);
     }
     // X13/for-6.17（条件域外传律——oracle `for {} {[break]} {} {}` =
     // catch 3）：折叠 break 在**条件域** raise = 信号外传（体/next 位

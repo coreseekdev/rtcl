@@ -44,6 +44,28 @@ pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             clock_seconds()
         }
+        // X13/timer 族（oracle 钉形 2026-12-07）：`clock monotonic` =
+        // 单调微秒（自启动；tclTimer 内部比较的钟源——timer.test 的
+        // 溢出界构造依赖它）。
+        Some("monotonic") => {
+            if args.len() != 2 {
+                return Err(usage_err(interp, "clock monotonic".to_string(), None));
+            }
+            // X13（tclsh 律）：`clock monotonic` = **系统级**
+            // CLOCK_MONOTONIC（自启动微秒——oracle 2201951943µs =
+            // 系统 uptime；非进程 Instant）。
+            #[cfg(unix)]
+            {
+                let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+                let mono_us = ts.tv_sec as i64 * 1_000_000 + ts.tv_nsec as i64 / 1_000;
+                Ok(Value::from_int(mono_us))
+            }
+            #[cfg(not(unix))]
+            {
+                Ok(Value::from_int(0))
+            }
+        }
         Some("clicks") => clock_clicks(interp, args),
         Some("microseconds") => {
             if args.len() != 2 {
@@ -83,10 +105,10 @@ pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// 子命令词：精确名优先，否则唯一前缀（tclsh Tcl_GetIndexFromObj 语义）。
 fn resolve_subcommand(word: &str) -> Option<&'static str> {
-    const LIST: [&str; 12] = [
+    const LIST: [&str; 13] = [
         "add", "catch", "clicks", "format", "GetDateFields",
         "GetJulianDayFromEraYearMonthDay", "GetJulianDayFromEraYearWeekDay",
-        "ConvertLocalToUTC", "microseconds", "milliseconds", "scan", "seconds",
+        "ConvertLocalToUTC", "microseconds", "milliseconds", "monotonic", "scan", "seconds",
     ];
     if let Some(exact) = LIST.iter().find(|s| **s == word) {
         return Some(exact);
@@ -141,7 +163,7 @@ fn clock_clicks(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-fn clock_microseconds() -> Result<Value> {
+pub(crate) fn clock_microseconds() -> Result<Value> {
     let us = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

@@ -694,8 +694,18 @@ BASELINE 2026-11-29/30 勘误节。）
   test_compile_while_inline 钉形——范围法天然无插入）。for-6.17 六形
   逐字节 SAME、while 条件 break 同律、leak3/f19/p73 全对。judge 97/0
   （gen_for/gen_while 族回归全清）、workspace 0、probes 544/1。
-  **余段**：timer-1.1.2（test-support 面自证）/chan/ioCmd/zlib/fCmd/
-  unixFCmd/unicodeNormalize/http 形态各查；X11 tcl:* 面 66 项。
+  **X13 timer 面已落**（2026-12-07 三修）：①`timer at/sleep until`
+  epoch 基准律（原单调钟 × epoch µs 量纲错位 → vwait 永等挂死——
+  tcltest 的 timer at = clock microseconds + 偏移调用形）；②`timer
+  in/at` 精确 4 词形 + 多词拒（oracle timer-12.1/12.2 双向钉形）；
+  ③溢出律三臂（in/sleep：单调基 LLONG_MAX µs；at：target 秒→ns 转
+  换溢出——`time too far away` TCL TIME OVERFLOW）；④`clock
+  monotonic` 实现（系统级 CLOCK_MONOTONIC 自启动微秒）。timer.test
+  **全文件挂死 → 103/136**（余 33 = 事件循环重入删除族 3.3/3.5、
+  词法 6.x、溢出界 12.8/12.9/13.8/14.x/15.5、覆盖 10.1/11.x——
+  探针地图已建）。**余段**：事件循环重入删除族、词法 6.x、溢出界
+  尾段；chan/ioCmd/zlib/fCmd/unixFCmd/unicodeNormalize/http 形态
+  各查；X11 tcl:* 面 66 项。
 - [x] **X15 info frame 真形（2026-12-07）**：`info frame` 桩形（空
   cmd/locals 错键/无 line/proc）全谱重建为 oracle 真形。①键序律
   （proc p 钉形：`type proc line N cmd {C} proc ::P level 0`——单

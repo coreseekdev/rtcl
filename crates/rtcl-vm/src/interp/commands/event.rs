@@ -16,7 +16,7 @@
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
-use crate::value::Value;
+use crate::value::{tcl_quote, Value};
 
 /// Current monotonic time in milliseconds, from the host clock.
 fn now_ms(interp: &Interp) -> u64 {
@@ -316,8 +316,17 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let varname = args[1].as_str();
 
-    // Capture the current value of the variable
-    let initial = interp.get_var(varname).ok().map(|v| v.as_str().to_string());
+    // X13（tclsh vwait = **写 trace** 律，2026-12-07）：vwait 挂写
+    // trace、事件写入即置旗——值轮询漏**同值重写**（timer-1.1.2 钉形：
+    // 前测 ::done=1 残留、本轮事件再写 1 → 值比较不触发 → 永等）。
+    if !interp.cmd.is_live("__rtcl_vwait_mark") {
+        let _ = interp.eval("proc ::__rtcl_vwait_mark {args} {set ::__rtcl_vwait_fired 1}");
+    }
+    let quoted = crate::value::tcl_quote(varname);
+    let _ = interp.eval(&format!(
+        "catch {{trace remove variable {} write ::__rtcl_vwait_mark}}; set ::__rtcl_vwait_fired 0; trace add variable {} write ::__rtcl_vwait_mark",
+        quoted, quoted
+    ));
 
     loop {
         // vwait 每轮重臂通道处理器批标记（tclsh 电平语义：注册保持、
@@ -328,9 +337,12 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Process at least one round of events
         let processed = process_events(interp, false, None)?;
 
-        // Check if variable has changed
-        let current = interp.get_var(varname).ok().map(|v| v.as_str().to_string());
-        if current != initial {
+        // Check the write flag (X15 trace 律——任意写即触发，含同值重写)
+        let fired = interp
+            .get_var("__rtcl_vwait_fired")
+            .map(|v| v.as_str() == "1")
+            .unwrap_or(false);
+        if fired {
             break;
         }
 
@@ -344,6 +356,15 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             #[cfg(not(all(feature = "net", unix)))]
             let watchable = false;
             if interp.event_queue.is_empty() && !watchable {
+                if std::env::var_os("RTCL_X13_DBG").is_some() {
+                    let dv = interp.get_var(varname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
+                    eprintln!("X13DBG would-forever var={} val={} frames={} lvl0={} q={}", varname, dv, interp.frames.len(), interp.ns_level0.len(), interp.event_queue.len());
+                }
+                if std::env::var_os("RTCL_X13_DBG").is_some() {
+                    let dv = interp.get_var(varname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
+                    let fr = interp.frames.len();
+                    eprintln!("X13DBG would-forever var={} val={} frames={} lvl0={}", varname, dv, fr, interp.ns_level0.len());
+                }
                 // No events pending at all — variable can only change if we break out
                 return Err(Error::runtime(
                     format!(
@@ -897,6 +918,9 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match sub.as_str() {
         // timer in time unit script / timer at time unit script
         "in" | "at" => {
+            // oracle 9.1 钉形（timer.test 12.1/12.2 双向）：**精确 4 词
+            // 形** `timer in|at time unit script`——多词（<3 或 >3）一律
+            // wrong # args（`timer in 0 ms cmd junk` 亦拒）。
             if rest.len() != 3 {
                 return Err(Error::wrong_args_with_usage(
                     "timer",
@@ -907,6 +931,14 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let delay_us = timer_delay_us(interp, rest[0].as_str())?;
             let unit_us = timer_unit_us(interp, rest[1].as_str())?;
+            // X13/timer-12.8（oracle 内部表示溢出律，2026-12-07）：单调
+            // 基 fire 时刻超出内部 LLONG_MAX µs = `time too far away`
+            // （TCL TIME OVERFLOW）——tclTimer 内部比较 µs 级。
+            let now_mono_us = (now_ms(interp) as i128) * 1000;
+            if now_mono_us + delay_us as i128 > i64::MAX as i128 {
+                super::list::set_error_code(interp, "TCL TIME OVERFLOW");
+                return Err(Error::runtime("time too far away", ErrorCode::Generic));
+            }
             let script = rest[2].as_str().to_string();
             if sub == "in" {
                 let ms = delay_us.saturating_mul(unit_us).div_ceil(1_000);
@@ -916,9 +948,27 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // timer at: absolute monotonic microsecond time; fire as
                 // soon as now() >= time (past times fire on the next
                 // event pass).  ms rounding mirrors the `in` form.
-                let now_us = (now_ms(interp) as u64).saturating_mul(1_000);
+                // X13/timer-1.1.2（oracle 钟 源律，2026-12-07）：`timer
+                // at` 的绝对时间走 **epoch** 基准（tcltest 的调用形 =
+                // clock microseconds + 偏移）——delta 对 epoch 现值求差
+                // （原形 now_ms = 单调钟，量纲错位 → 目标落到小时外，
+                // vwait 永等挂死）。
+                let now_us = match crate::interp::commands::clock::clock_microseconds() {
+                    Ok(v) => v.as_int().map(|i| i.max(0) as u64)
+                        .unwrap_or_else(|| (now_ms(interp) as u64).saturating_mul(1_000)),
+                    Err(_) => (now_ms(interp) as u64).saturating_mul(1_000),
+                };
                 let target_us = delay_us.saturating_mul(unit_us);
+                // X13/timer-13.8：at 的绝对 target 秒→ns 转换溢出 =
+                // 同律 overflow（oracle：LLONG_MAX µs 级 target 秒）。
+                if (target_us as i128) * 1000 > i64::MAX as i128 {
+                    super::list::set_error_code(interp, "TCL TIME OVERFLOW");
+                    return Err(Error::runtime("time too far away", ErrorCode::Generic));
+                }
                 let delta_ms = target_us.saturating_sub(now_us).div_ceil(1_000);
+                if std::env::var_os("RTCL_X13_DBG").is_some() {
+                    eprintln!("X13DBG timer-at now_us={} target_us={} delta_ms={}", now_us, target_us, delta_ms);
+                }
                 let id = schedule_event(interp, delta_ms, script, false);
                 Ok(Value::from_str(&format!("after#{}", id)))
             }
@@ -951,6 +1001,11 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 1_000
             };
             let total_us = delay_us.saturating_mul(unit_us);
+            // X13/timer-15.5：sleep 同溢出律（单调基 LLONG_MAX µs）。
+            if (now_ms(interp) as i128) * 1000 + total_us as i128 > i64::MAX as i128 {
+                super::list::set_error_code(interp, "TCL TIME OVERFLOW");
+                return Err(Error::runtime("time too far away", ErrorCode::Generic));
+            }
             if mode == "for" {
                 let ms = total_us.div_ceil(1_000);
                 interp
@@ -958,7 +1013,12 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .sleep_ms(ms)
                     .map_err(|e| Error::runtime(format!("timer: {e}"), ErrorCode::Generic))?;
             } else {
-                let now_us = (now_ms(interp) as u64).saturating_mul(1_000);
+                // timer sleep until：同 `timer at` 的 epoch 基准律。
+                let now_us = match crate::interp::commands::clock::clock_microseconds() {
+                    Ok(v) => v.as_int().map(|i| i.max(0) as u64)
+                        .unwrap_or_else(|| (now_ms(interp) as u64).saturating_mul(1_000)),
+                    Err(_) => (now_ms(interp) as u64).saturating_mul(1_000),
+                };
                 let delta_ms = total_us.saturating_sub(now_us).div_ceil(1_000);
                 interp
                     .clock

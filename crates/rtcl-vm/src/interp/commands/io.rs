@@ -381,7 +381,27 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // file-execution context (TclEvalEx per-command semantics — the
     // file-level if/while/for errorInfo frames).
     interp.arm_file_script();
-    let r = interp.eval(&contents);
+    // X15/info-script 律（2026-12-08）：source 内 `info script` = **当前
+    // 被源文件**（嵌套源栈式遮蔽、出口恢复外层——oracle tcltests.tcl
+    // 链钉形：chan.test 源内 dirname 解析 = tests 目录；info frame 的
+    // 顶层伪帧文件锚同源随移）。
+    let saved_script_name = interp.script_name.clone();
+    interp.script_name = path.to_string();
+    // X13/source 律（oracle src4 钉形 2026-12-08）：被源文件的**脚本级
+    // return** = source 的返回值（`set b [source f]` b = return 值——
+    // TCL_RETURN 完成在 source 边界拦截转值；原形穿透 = 外层脚本中止
+    // 且值丢）。level 0 拦、>0 的 -level 语义照旧穿透。
+    let r = match interp.eval(&contents) {
+        Ok(v) => Ok(v),
+        Err(Error::ControlFlow {
+            kind: crate::error::ControlFlow::Return,
+            value,
+            level: 0,
+            ..
+        }) => Ok(value.unwrap_or_else(Value::empty)),
+        Err(e) => Err(e),
+    };
+    interp.script_name = saved_script_name;
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             // Sourced files unwind through tclsh's `(file "..." line N)`

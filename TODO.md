@@ -703,8 +703,18 @@ BASELINE 2026-11-29/30 勘误节。）
   monotonic` 实现（系统级 CLOCK_MONOTONIC 自启动微秒）。timer.test
   **全文件挂死 → 103/136**（余 33 = 事件循环重入删除族 3.3/3.5、
   词法 6.x、溢出界 12.8/12.9/13.8/14.x/15.5、覆盖 10.1/11.x——
-  探针地图已建）。**余段**：事件循环重入删除族、词法 6.x、溢出界
-  尾段；chan/ioCmd/zlib/fCmd/unixFCmd/unicodeNormalize/http 形态
+  探针地图已建）。**四修已落**（edd00ff2）：①事件泵 = **快照趟**
+  （入泵排队者触发、趟内链式新增让下一趟、残余回队按 fire_at/id
+  重排）+ 批挂 Interp.event_batch（重入 `after cancel` 触达批——
+  3.x 重入族全绿）；②事件回调**全局作用域律**（fire_event_script
+  帧+ns 弹出保存恢复——timer-8.1 回调写 ::x 不染调用帧局部钉形）；
+  ③fire-time 序出队（timer-3.3 律：200ms cancel 必先于 300ms）；
+  ④vwait = **写 trace 律**（`::__rtcl_vwait_mark` 旗 + 泵停止旗——
+  值轮询漏同值重写）；⑤`after` bare usage 去重（6.1）。**余 22
+  失败入卡**：6.6/6.15/6.16/6.20/6.22/6.29（AfterCmd cancel/idle
+  族）、8.2/8.3/8.4（bgerror 族）、10.1/11.x（覆盖/负参）、
+  12.8/12.9/14.1/14.2（溢出界/info 面）。
+  **余段**：chan/ioCmd/zlib/fCmd/unixFCmd/unicodeNormalize/http 形态
   各查；X11 tcl:* 面 66 项。
 - [x] **X15 info frame 真形（2026-12-07）**：`info frame` 桩形（空
   cmd/locals 错键/无 line/proc）全谱重建为 oracle 真形。①键序律

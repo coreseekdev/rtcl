@@ -72,7 +72,7 @@ t eofchar-clear {set f [open /tmp/rtcl_io_res_e.txt w]; fconfigure $f -eofchar {
 exit 0
 EOF
 
-timeout 20 "$RTCL" -f "$CLI" > "$O1" 2>&1; R1=$?
+timeout 20 "$RTCL" "$CLI" > "$O1" 2>&1; R1=$?
 timeout 20 tclsh "$CLI" > "$O2" 2>&1; R2=$?
 echo "--- rtcl(rc=$R1) ---"; cat "$O1"
 echo "--- tclsh(rc=$R2) ---"; cat "$O2"

@@ -7,7 +7,7 @@
 用法:
   python3 specs/regex/gen-expanded-fuzz.py [seed] [count] > /tmp/expfuzz.tcl
   tclsh /tmp/expfuzz.tcl > o.txt
-  ./target/release/rtcl -f /tmp/expfuzz.tcl > r.txt
+  ./target/release/rtcl /tmp/expfuzz.tcl > r.txt
   diff o.txt r.txt
 """
 import random, sys

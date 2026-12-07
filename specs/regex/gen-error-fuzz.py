@@ -7,7 +7,7 @@
 用法:
   python3 specs/regex/gen-error-fuzz.py [seed] [count] > /tmp/errfuzz.tcl
   tclsh /tmp/errfuzz.tcl > o.txt
-  ./target/release/rtcl -f /tmp/errfuzz.tcl > r.txt
+  ./target/release/rtcl /tmp/errfuzz.tcl > r.txt
   diff o.txt r.txt
 """
 import random, sys

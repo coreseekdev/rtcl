@@ -1,24 +1,17 @@
-//! rtcl - A lightweight Tcl-compatible scripting language
+//! rtcl — Tcl 9.1 兼容解释器的原生 CLI。调用契约 = tclMain.c（9.1）：
+//! 只认 `-encoding NAME [FILE]` 与位置参数（脚本 + 其余进 argv）；
+//! 其余一切 `-x` 词进 argv、无脚本时读 stdin；无脚本 source
+//! `~/.tclshrc`（tcl_rcFileName）；非 tty stdin 不回显结果；脚本跑完
+//! 求值 `exit %d`（X1，ARCH-TODO 第二轮审查 N1）。
 
-use clap::Parser;
-use colored::Colorize;
-use rtcl_core::Interp;
+use rtcl_core::{Interp, Error, Value};
 use rustyline::error::ReadlineError;
 use rustyline::history::DefaultHistory;
 use rustyline::{CompletionType, Config, EditMode, Editor};
-use std::path::PathBuf;
-
-// Native Tk runtime is linked only by the optional `tk` feature; importing
-// it here also marks the optional dependency as used for cargo's lint.
-#[cfg(feature = "tk")]
-use rtcl_tk_runtime as _;
+use std::path::{Path, PathBuf};
 
 mod repl;
 
-// D-40 后续的剖析基建（bench/profile-heap.sh）：jemalloc 全局分配器，
-// 仅在 --features jemalloc 且 Linux 时启用。profiling feature 让
-// jemalloc 以 --enable-prof 构建——运行期 MALLOC_CONF="prof:true,..."
-// 即可出堆快照，jeprof 折叠后接 FlameGraph。默认构建零影响。
 #[cfg(all(target_os = "linux", feature = "jemalloc"))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -30,15 +23,8 @@ use alloc_probe as alloc_counter;
 #[global_allocator]
 static GLOBAL: alloc_probe::CountingAlloc = alloc_probe::CountingAlloc;
 
-/// 构建解释器：`net` feature 下注入 native 宿主服务（rtcl-native 的
-/// HostHttp 实现 + `__rtcl_http`/`__rtcl_http_cancel` 桥 + `http::*` 词表）。
-/// The CLI's interpreter.  When a run ends — the script ran to its end,
-/// `exit`, or an error — its channels are *abandoned*, not closed: a
-/// closing pipe channel waits for its child, and leaving the process has
-/// no reason to (`set f [open "|sleep 3"]` at the end of a script used to
-/// hold the exit for those 3 seconds; tclsh's exit does not wait).  The
-/// child reads EOF, or takes SIGPIPE on its next write.  A plain
-/// interpreter dropped inside a live process still closes, and waits.
+/// 解释器会话：进程结束时**放弃**（而非关闭）通道——收尾的管道通道
+/// 会等子进程，而 tclsh 的退出不等待（子进程读 EOF / 下次写吃 SIGPIPE）。
 struct Session(Interp);
 
 impl Drop for Session {
@@ -62,11 +48,7 @@ impl std::ops::DerefMut for Session {
 
 fn new_interp() -> Session {
     // 原生栈量规预算按承载线程设定：基准 6MB（OS 默认主线程栈 8MB，
-    // 留 2MB 余量）——复合重入链（::unknown + namespace eval + uplevel，
-    // ~3–6KB/层实测）的栈防线（ARCH-DEPTH-ACCOUNTING §4.1）。小栈环境
-    //（容器/CI 的 ulimit -s 收缩）读 RLIMIT_STACK 同步收缩——预算超出
-    // 真实栈则量规永不先于溢出触发（review M3）。嵌入宿主在未知栈
-    // 尺寸的线程上构造时保持默认 1MB。
+    // 留 2MB 余量）——复合重入链的栈防线（ARCH-DEPTH-ACCOUNTING §4.1）。
     let mut interp = Interp::new();
     interp.set_stack_budget(stack_budget());
     #[cfg(feature = "net")]
@@ -104,65 +86,65 @@ fn stack_budget() -> usize {
     6 * 1024 * 1024
 }
 
-#[derive(Parser, Debug)]
-#[command(name = "rtcl", about, version)]
-struct Args {
-    /// Script file to execute
-    #[arg(short, long)]
-    file: Option<PathBuf>,
+/// 解析结果（tclMain.c 契约）：`-encoding NAME [FILE]` + 位置参数。
+/// 一切其余 `-x` 词（含 `--`）= argv（tclsh 的参数空间语义——X1/N1）。
+struct Cli {
+    encoding: Option<String>,
+    script: Option<String>,
+    script_args: Vec<String>,
+    stdin_args: Vec<String>,
+}
 
-    /// Evaluate script string
-    #[arg(short = 'c', long)]
-    command: Option<String>,
-
-    /// Interactive mode (REPL)
-    #[arg(short = 'i', long)]
-    interactive: bool,
-
-    /// Quiet mode (don't print banner)
-    #[arg(short = 'q', long)]
-    quiet: bool,
-
-    /// Run on the tree-walk engine only (bytecode off) — the CLI twin of
-    /// the RTCL_NO_BYTECODE env var; a flag leaves the process env, and
-    /// thus $env(*), untouched (env enumerations stay comparable).
-    #[arg(long)]
-    no_bytecode: bool,
+fn parse_cli(args: &[String]) -> Cli {
+    // tclMain.c :318-332 逐字：只看前三个参数——
+    //   `argc>=3 && argv[1]=="-encoding" && argv[3][0]!='-'`
+    //   → 脚本 = argv[3]、编码 = argv[2]（三参形）；
+    //   `argv[1][0] != '-'` → 脚本 = argv[1]（仅首个位置参数）。
+    // 其余一切参数**按剩余序留在 argv**（tclsh 的参数空间语义——
+    // 后置位置参数不升格为脚本，A3/A5/A6 钉形）。
+    let mut cli = Cli {
+        encoding: None,
+        script: None,
+        script_args: Vec::new(),
+        stdin_args: Vec::new(),
+    };
+    if args.len() >= 3 && args[0] == "-encoding" && !args[2].starts_with('-') {
+        cli.encoding = Some(args[1].clone());
+        cli.script = Some(args[2].clone());
+        cli.script_args = args[3..].to_vec();
+        return cli;
+    }
+    if !args.is_empty() && !args[0].starts_with('-') {
+        cli.script = Some(args[0].clone());
+        cli.script_args = args[1..].to_vec();
+        return cli;
+    }
+    cli.stdin_args = args.to_vec();
+    cli
 }
 
 fn main() {
     use std::io::IsTerminal;
-    // Native rtcl is the failsafe interpreter branch — JIT execution is
-    // exclusively enabled on Wasm targets (browser Wasm / WASI).
-    let args = Args::parse();
+    let raw: Vec<String> = std::env::args().collect();
+    let cli = parse_cli(&raw[1..]);
 
-    if args.no_bytecode {
+    // RTCL_NO_BYTECODE 环境变量（--no-bytecode 旗标的非冲突等价物，
+    // X1 裁定：旗标占 tclsh 参数空间 → 移除，env 承载）。
+    if std::env::var_os("RTCL_NO_BYTECODE").is_some_and(|v| !v.is_empty() && v != "0") {
         rtcl_core::interp::set_bytecode_disabled(true);
     }
 
-    // 解释器工作在调用线程（OS 默认栈——嵌入脚本引擎同语义）。C39
-    // 时代的 64MB 特设栈线程随树走查执行器（步骤 6e）退役：单引擎后
-    // 各重入面实测 458–970B/层 × limit 1000 ≈ 0.5–1MB，OS 默认 8MB
-    // 主线程栈余量充足；复合重入链的原生栈防线由栈量规承担
-    //（ARCH-DEPTH-ACCOUNTING §4.1，预算 6MB = 8MB − 2MB 余量）。
-    let moved_args = args;
+    let interactive = std::io::stdin().is_terminal();
     let result = (|| {
-        if let Some(ref file) = moved_args.file {
-            run_file(file, moved_args.quiet).map(|()| 0)
-        } else if let Some(ref cmd) = moved_args.command {
-            run_command(cmd, moved_args.quiet).map(|()| 0)
-        } else if moved_args.interactive {
-            run_repl(moved_args.quiet)
-        } else if !std::io::stdin().is_terminal() {
-            // tclsh 同构：无参 + 非 TTY stdin = stdin 作为脚本求值
-            // （tclMain.c：非交互 stdin 逐段读入 eval——`echo 'puts
-            // hi' | tclsh` 打 hi；rtcl 原打帮助使 open |[interpreter]
-            // 子进程面挂起——basic-46 族钉形）。
-            run_stdin(moved_args.quiet).map(|()| 0)
+        if let Some(ref path) = cli.script {
+            run_script(Path::new(path), cli.encoding.as_deref(), &cli.script_args)
         } else {
-            // Default: show help
-            print_help();
-            Ok(0)
+            run_main_loop(
+                interactive,
+                cli.encoding.as_deref(),
+                &cli.stdin_args,
+                &raw[0],
+            )
         }
     })();
 
@@ -170,243 +152,251 @@ fn main() {
     alloc_counter::print_stats_if_env("RTCL_ALLOC_STATS");
 
     match result {
-        Ok(0) => {}
-        Ok(code) => std::process::exit(code),
+        Ok(()) => {}
+        Err(TopExit(code)) => std::process::exit(code),
+    }
+}
+
+/// 顶层出口（exit N 的携带形）——错误路径直接进程退出。
+struct TopExit(i32);
+
+/// 脚本模式（tclMain.c `Tcl_FSEvalFileEx` 语义）：读文件（-encoding 或
+/// 缺省 utf-8，`\x1A` 为文件尾标记）、argv0/argc/argv/tcl_interactive
+/// 种子、不 source tclshrc、错误 = 完整 errorInfo 落 stderr + rc 1、
+/// 跑完求值 `exit 0`（重定义的 exit 会再被调一次）。
+fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Result<(), TopExit> {
+    let mut interp = new_interp();
+    // tclsh 的 `history` 只在 stdin/交互运行注册（oo4 p8 钉形）。
+    interp.drop_stdin_history();
+
+    let path_s = path.to_string_lossy().to_string();
+    interp.set_script_name(&path_s);
+    interp.set_argv0(&path_s);
+    let _ = interp.eval(&format!(
+        "set argc {} ; set argv [list {}] ; set tcl_interactive 0",
+        script_args.len(),
+        tcl_list_quote(script_args)
+    ));
+
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
         Err(e) => {
-            if !e.is_empty() {
-                eprintln!("{}: {}", "Error".red(), e);
+            // oracle 文案（Tcl_FSEvalFileEx 的 POSIX 错误原文）。
+            let msg = match e.kind() {
+                std::io::ErrorKind::NotFound => "no such file or directory".to_string(),
+                std::io::ErrorKind::IsADirectory => "is a directory".to_string(),
+                std::io::ErrorKind::PermissionDenied => "permission denied".to_string(),
+                _ => e.to_string(),
+            };
+            eprintln!("couldn't read file \"{}\": {}", path_s, msg);
+            drop(interp);
+            std::process::exit(1);
+        }
+    };
+    let enc = encoding.unwrap_or("utf-8");
+    let script = match decode_script(&bytes, enc) {
+        Ok(s) => s,
+        Err(msg) => {
+            eprintln!("couldn't read file \"{}\": {}", path_s, msg);
+            drop(interp);
+            std::process::exit(1);
+        }
+    };
+    // \x1A（^Z）= 文件结束标记：其后的内容不执行（E5）。
+    let script = match script.find('\u{1a}') {
+        Some(p) => script[..p].to_string(),
+        None => script,
+    };
+
+    // 文件执行语境（tclsh TclNREvalFile → TclEvalEx 逐命令）。
+    interp.arm_file_script();
+    let result = interp.eval(&script);
+
+    match finish_toplevel(&mut interp, result, &path_s) {
+        FlowEnd::Exit(code) => {
+            drop(interp);
+            std::process::exit(code);
+        }
+        FlowEnd::Quiet => {
+            // 跑完：tclMain.c:608 求值 `exit %d`（重定义的 exit 再被调）。
+            match interp.eval("exit 0") {
+                Ok(_) => {}
+                Err(e) => {
+                    let e = interp.decode_toplevel_flow(e);
+                    let code = if e.is_exit() { repl::exit_code_of(&e) } else { 0 };
+                    drop(interp);
+                    std::process::exit(code);
+                }
             }
+            Ok(())
+        }
+        FlowEnd::Error(report) => {
+            drop(interp);
+            eprintln!("{}", report);
             std::process::exit(1);
         }
     }
 }
 
-fn run_file(path: &PathBuf, quiet: bool) -> Result<(), String> {
+/// 主循环模式（无脚本）：argv0 = 二进制路径、argc/argv = 其余参数、
+/// tcl_interactive = tty；source `~/.tclshrc`（tcl_rcFileName——tty 与
+/// 否都做）；tty = 交互壳（提示符/回显/点命令），非 tty = 静默求值循
+/// 环（不回显结果、错误落 stderr 继续）；收尾求值 `exit 0`。
+fn run_main_loop(
+    interactive: bool,
+    encoding: Option<&str>,
+    stdin_args: &[String],
+    bin_path: &str,
+) -> Result<(), TopExit> {
     let mut interp = new_interp();
-    // tclsh 的 `history` 只在 stdin/交互运行注册（oo4 p8 钉形）。
-    interp.drop_stdin_history();
 
-    // Set script name for info script command
-    interp.set_script_name(&path.to_string_lossy());
-    // tclsh Tcl_Main 语义：脚本运行 argv0 = 脚本路径（启动种子是二进制
-    // 路径；`$argv0 eq [info script]` 的 platform.tcl Demo 块依赖区分）。
-    interp.set_argv0(&path.to_string_lossy());
+    let bin_s = bin_path.to_string();
+    interp.set_argv0(&bin_s);
+    let _ = interp.eval(&format!(
+        "set argc {} ; set argv [list {}] ; set tcl_interactive {}",
+        stdin_args.len(),
+        tcl_list_quote(stdin_args),
+        if interactive { 1 } else { 0 }
+    ));
 
-    let script = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read file '{}': {}", path.display(), e))?;
-
-    // 文件执行语境（tclsh TclNREvalFile → TclEvalEx 逐命令）：errorInfo
-    // 的文件级 if/while/for 帧归属以此判别（eval/proc 体等编译语境不
-    // 记）。整脚本解析入口语义不变。
-    interp.arm_file_script();
-    let result = interp.eval(&script);
-
-    if let Err(e) = result {
-        // 顶层控制流解码（tclsh main 语义，D-11）：先按 -code 解码——
-        // `return -code error/break/continue` 与裸 break/continue 在顶层
-        // 就是错误（完整 errorInfo rc 1，帧为看到该完成的命令，tclsh
-        // 转换点语义），普通 return（含带值）仍是正常完成（rc 0、静默），
-        // `exit N` 以 N 退出且无输出。
-        let e = interp.decode_toplevel_flow(e);
-        if e.is_exit() {
-            let code = repl::exit_code_of(&e);
-            // Run Drop (channel teardown / JIT teardown) before leaving;
-            // process::exit bypasses destructors.  The session's channels
-            // are abandoned on that drop: no wait for pipe children.
-            drop(interp);
-            std::process::exit(code);
+    // ~/.tclshrc（tcl_rcFileName）——无脚本时 source（tty 与否都做，
+    // tclMain.c:431 Tcl_SourceRCFile）。波浪按 $HOME 展开；错误打印
+    // 后继续（Tcl_SourceRCFile 语义）。
+    if let Ok(rc) = interp.eval("set ::tcl_rcFileName") {
+        let mut rc_path = rc.as_str().to_string();
+        if rc_path.starts_with('~') {
+            if let Some(home) = std::env::var_os("HOME") {
+                rc_path = format!("{}{}", home.to_string_lossy(), &rc_path[1..]);
+            }
         }
-        if e.is_return() {
-            let _ = quiet;
-            return Ok(());
-        }
-        // tclsh prints the full accumulated errorInfo (message + frames +
-        // `(file ...)` tail) verbatim on stderr.
-        let report = interp.error_report(&e, &path.to_string_lossy());
-        drop(interp);
-        eprintln!("{}", report);
-        std::process::exit(1);
-    }
-
-    let _ = quiet;
-
-    Ok(())
-}
-
-/// 无参 + 非 TTY stdin：逐行读入、括号配齐即求值（tclMain.c 非交互
-/// 语义——**不可 read_to_string 等 EOF**：`open |[interpreter]` 子进程
-/// 面父进程持管道续喂，等 EOF 即死锁，basic-46 族钉形）。非交互不回
-/// 显结果；错误落 stderr 且继续（tclsh 管道同构）。
-fn run_stdin(quiet: bool) -> Result<(), String> {
-    use std::io::BufRead;
-    let _ = quiet;
-    let mut interp = new_interp();
-    let mut input = repl::ReplInput::new();
-    let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|e| format!("stdin read: {}", e))?;
-        match input.feed(&line) {
-            None => continue,
-            Some(script) => match eval_repl_line(&mut interp, &script) {
-                Ok(()) => {}
-                Err(code) => {
-                    drop(interp);
-                    std::process::exit(code); // top-level exit N
+        if !rc_path.is_empty() {
+            if let Ok(bytes) = std::fs::read(&rc_path) {
+                let enc = encoding.unwrap_or("utf-8");
+                if let Ok(body) = decode_script(&bytes, enc) {
+                    if let Err(e) = interp.eval(&body) {
+                        let e = interp.decode_toplevel_flow(e);
+                        eprintln!("{}", e);
+                    }
                 }
-            },
+            }
         }
     }
-    // EOF：残余缓冲**完整才收尾求值**，残缺整块静默丢弃（ARCH-TODO
-    // G1 止血第 4 条，2026-12-06——原无条件求值把残缺缓冲的错误打印
-    // 出来；oracle 非终端 stdin 实测：`printf 'set x {\n' | tclsh`
-    // 无输出、`printf 'puts final-ok'`（完整无尾换行）照常求值）。
-    let rest = input.buffer().to_string();
-    if !rest.trim().is_empty() && rtcl_parser::is_complete(&rest) {
-        let _ = eval_repl_line(&mut interp, &rest);
+
+    if interactive {
+        run_interactive(&mut interp)
+    } else {
+        run_stdin_loop(&mut interp, encoding)
     }
-    Ok(())
 }
 
-fn run_command(cmd: &str, quiet: bool) -> Result<(), String> {
-    // -c 对标 tclsh 的 **stdin** 求值语境（specs/probe.sh 的 oracle 用
-    // `tclsh <<< snippet`）：stdin 运行注册 `history`，故此处不移除
-    // （文件参数模式才移除，见 run_file / oo4 p8）。
-    let mut interp = new_interp();
-
-    // -c is eval-style interpretation (incremental), unlike -f's compiled
-    // whole-script run.
-    let result = match interp.eval(cmd) {
-        Ok(r) => r,
-        // -c 与 -f 同语义（error-deep 探针：tclsh `catch {exit 3}` 穿透
-        // catch 以 3 退出——原 to_string() 把 exit 信号降级成错误文本）。
-        Err(e) if e.is_exit() => {
-            let code = repl::exit_code_of(&e);
-            drop(interp);
-            std::process::exit(code)
-        }
-        Err(e) if e.is_return() => return Ok(()),
-        Err(e) => return Err(e.to_string()),
-    };
-
-    if !quiet && !result.is_empty() {
-        println!("{}", result);
-    }
-
-    Ok(())
-}
-
-fn run_repl(quiet: bool) -> Result<i32, String> {
-    if !quiet {
-        print_banner();
-    }
+/// 交互壳（tty）：提示符（tcl_prompt1/tcl_prompt2 脚本优先，缺省
+/// `% ` / `... `）、结果回显、错误落 stderr 继续、点命令（rtcl 便利
+/// 面，::rtcl:: 扩展在席时启用）。
+fn run_interactive(interp: &mut Session) -> Result<(), TopExit> {
+    let ext_on = interp
+        .eval("info commands ::rtcl::*")
+        .map(|v| !v.as_str().is_empty())
+        .unwrap_or(false);
 
     let config = Config::builder()
         .history_ignore_space(true)
         .completion_type(CompletionType::List)
         .edit_mode(EditMode::Emacs)
         .build();
-
     let mut rl: Editor<(), DefaultHistory> = Editor::with_config(config)
-        .map_err(|e| format!("failed to create editor: {}", e))?;
-
-    let mut interp = new_interp();
-
-    // tclsh's interactive main loop runs with tcl_interactive = 1.
-    let _ = interp.eval("set tcl_interactive 1");
-
+        .map_err(|_| TopExit(1))?;
     let mut input = repl::ReplInput::new();
 
     loop {
-        match rl.readline(repl::prompt_for(input.buffer())) {
-            Ok(line) => {
-                if input.is_empty() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-
-                    // rtcl extensions: dot commands. Single-line, primary
-                    // prompt only (they are never Tcl input).
-                    match trimmed {
-                        ".exit" | ".quit" => return Ok(0),
-                        ".help" => {
-                            print_help();
-                            continue;
-                        }
-                        ".vars" => {
-                            show_vars(&mut interp);
-                            continue;
-                        }
-                        ".commands" => {
-                            show_commands(&mut interp);
-                            continue;
-                        }
-                        ".history" => {
-                            show_history(&rl);
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
-
-                // Multi-line read: keep swallowing lines until braces, quotes
-                // and brackets balance out, exactly like tclsh's interactive
-                // loop (docs/REPL-TCLSH-PARITY.md).
-                match input.feed(&line) {
-                    None => continue,
-                    Some(script) => {
-                        let _ = rl.add_history_entry(&script);
-                        match eval_repl_line(&mut interp, &script) {
-                            Ok(()) => {}
-                            Err(code) => return Ok(code), // top-level exit N
-                        }
-                    }
-                }
-            }
+        // tcl_interactive 运行期归零（N1 #14）：提示符与回显关闭。
+        let live = interp
+            .eval("set tcl_interactive")
+            .map(|v| v.as_str() != "0")
+            .unwrap_or(true);
+        let prompt = if !live {
+            String::new()
+        } else if input.is_empty() {
+            prompt_script(interp, "tcl_prompt1", "% ")
+        } else {
+            prompt_script(interp, "tcl_prompt2", "... ")
+        };
+        let line = match rl.readline(&prompt) {
+            Ok(l) => l,
             Err(ReadlineError::Interrupted) => {
-                // tclsh 8.6 dies on SIGINT; staying alive and aborting the
-                // current input is a deliberate rtcl divergence.
-                println!("^C");
+                // ^C：放弃当前输入，壳继续（REPL-PARITY 记录的 rtcl 分
+                // 歧——tclsh 8.6 直接退出；按 9.1 复裁前的既有行为）。
                 input.clear();
+                continue;
             }
-            Err(ReadlineError::Eof) => {
-                // tclsh exits silently on EOF (Ctrl-D).
-                return Ok(0);
+            Err(ReadlineError::Eof) => return Ok(()),
+            Err(_) => return Err(TopExit(1)),
+        };
+        if input.is_empty() && live && ext_on {
+            match line.trim() {
+                ".exit" | ".quit" => return Ok(()),
+                ".help" => {
+                    print_help();
+                    continue;
+                }
+                ".vars" => {
+                    show_vars(interp);
+                    continue;
+                }
+                ".commands" => {
+                    show_commands(interp);
+                    continue;
+                }
+                ".history" => {
+                    show_history(&rl);
+                    continue;
+                }
+                _ => {}
             }
-            Err(e) => {
-                eprintln!("readline error: {:?}", e);
-                return Ok(1);
+        }
+        match input.feed(&line) {
+            None => continue,
+            Some(script) => {
+                if live {
+                    let _ = rl.add_history_entry(&script);
+                }
+                match eval_interactive(interp, &script, live) {
+                    Ok(()) => {}
+                    Err(code) => return Err(TopExit(code)),
+                }
             }
         }
     }
 }
 
-/// Evaluate one completed script and print tclsh-style interactive output:
-/// non-empty results on stdout, bare error messages on stderr (no prefix —
-/// tclsh interactive prints the message only; the full errorInfo stack is
-/// script-mode behavior, see run_file). `Err(code)` is a top-level `exit`
-/// carrying its process exit code.
-fn eval_repl_line(interp: &mut Interp, script: &str) -> Result<(), i32> {
+/// 提示符：tcl_prompt1/tcl_prompt2 脚本在席 → 求值（其 puts 自写提
+/// 示符），返回空串；缺省回退字面（tclsh 的 `% ` / `... `）。
+fn prompt_script(interp: &mut Interp, var: &str, default: &str) -> String {
+    match interp.eval(&format!("info exists {}", var)) {
+        Ok(v) if v.as_str() == "1" => {
+            let _ = interp.eval(var);
+            String::new()
+        }
+        _ => default.to_string(),
+    }
+}
+
+/// 交互求值：结果回显（非空）、错误裸消息落 stderr、控制流文本按形
+/// 回显；`silent`（tcl_interactive=0 运行期归零）时不回显结果。
+fn eval_interactive(interp: &mut Interp, script: &str, echo: bool) -> Result<(), i32> {
     match interp.eval(script) {
         Ok(result) => {
-            if !result.is_empty() {
+            if echo && !result.is_empty() {
                 println!("{}", result);
             }
             Ok(())
         }
         Err(e) => {
-            // 顶层控制流解码（tclsh main 语义，D-11）：return -code
-            // error/break/continue 与裸 break/continue 是错误（REPL 侧
-            // 裸消息呈现、继续循环）；普通 return 仍走 control_flow_text
-            // 回显。exit 在解码中穿透。
             let e = interp.decode_toplevel_flow(e);
             if e.is_exit() {
                 return Err(repl::exit_code_of(&e));
             }
             if let Some(text) = repl::control_flow_text(&e) {
-                // `return ok` echoes like a result; break/continue report
-                // through the tclsh exception text.
-                if !text.is_empty() {
+                if echo && !text.is_empty() {
                     if e.is_return() {
                         println!("{}", text);
                     } else {
@@ -421,44 +411,149 @@ fn eval_repl_line(interp: &mut Interp, script: &str) -> Result<(), i32> {
     }
 }
 
-fn print_banner() {
-    println!("{}", "rtcl - Lightweight Tcl-compatible interpreter".green().bold());
-    println!("Version: {}", rtcl_core::VERSION);
-    println!("Type {} for help, {} to quit", ".help".cyan(), ".exit".cyan());
-    println!();
+/// 非 tty stdin 循环（tclMain.c :445-534 非交互臂）：逐行读入、括号
+/// 配齐即求值、**不回显结果**（N1 #8——原 run_stdin 经 eval_repl_line
+/// 回显，与 oracle 相反）、错误 = 完整报告落 stderr 且继续；`exit N`
+/// 以 N 退出；EOF 后残余完整缓冲照常求值（G1 止血第 4 条）。
+fn run_stdin_loop(interp: &mut Session, encoding: Option<&str>) -> Result<(), TopExit> {
+    use std::io::BufRead;
+    let enc = encoding.unwrap_or("utf-8").to_string();
+    let mut input = repl::ReplInput::new();
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        // 行内 `\x1A`：其后（含本行残余）不执行（脚本文件同语义）。
+        let line = match line.find('\u{1a}') {
+            Some(p) => {
+                let head = line[..p].to_string();
+                match input.feed(&head) {
+                    Some(script) => {
+                        eval_silent(interp, &script, &enc)?;
+                    }
+                    None => {}
+                }
+                return finish_stdin(interp, &mut input, &enc);
+            }
+            None => line,
+        };
+        match input.feed(&line) {
+            None => continue,
+            Some(script) => eval_silent(interp, &script, &enc)?,
+        }
+    }
+    finish_stdin(interp, &mut input, &enc)
+}
+
+/// 非交互求值：不回显结果；错误 = **裸结果消息**落 stderr
+/// （tclMain.c 错误臂 Tcl_WriteObj(stderr, result)——非 errorInfo），
+/// 继续；`exit N` → TopExit(N)。
+fn eval_silent(interp: &mut Session, script: &str, _enc: &str) -> Result<(), TopExit> {
+    let result = interp.eval(script);
+    match result {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let e = interp.decode_toplevel_flow(e);
+            if e.is_exit() {
+                return Err(TopExit(repl::exit_code_of(&e)));
+            }
+            eprintln!("{}", e);
+            Ok(())
+        }
+    }
+}
+
+/// stdin EOF 收尾：残余完整缓冲照常求值（残缺静默——G1 第 4 条），
+/// 之后求值 `exit 0`（tclMain.c:608）。
+fn finish_stdin(interp: &mut Session, input: &mut repl::ReplInput, enc: &str) -> Result<(), TopExit> {
+    let rest = input.buffer().to_string();
+    if !rest.trim().is_empty() && rtcl_parser::is_complete(&rest) {
+        eval_silent(interp, &rest, enc)?;
+    }
+    match interp.eval("exit 0") {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let e = interp.decode_toplevel_flow(e);
+            if e.is_exit() {
+                return Err(TopExit(repl::exit_code_of(&e)));
+            }
+            Ok(())
+        }
+    }
+}
+
+enum FlowEnd {
+    /// `exit N`（穿透解码后的携带码）。
+    Exit(i32),
+    /// 正常完成 / return（rc 0、静默）。
+    Quiet,
+    /// 错误（完整 errorInfo 报告文本，调用方落 stderr + rc 1）。
+    Error(String),
+}
+
+fn finish_toplevel(interp: &mut Session, result: Result<Value, Error>, file: &str) -> FlowEnd {
+    let e = match result {
+        Ok(_) => return FlowEnd::Quiet,
+        Err(e) => e,
+    };
+    let e = interp.decode_toplevel_flow(e);
+    if e.is_exit() {
+        return FlowEnd::Exit(repl::exit_code_of(&e));
+    }
+    if e.is_return() {
+        return FlowEnd::Quiet;
+    }
+    FlowEnd::Error(interp.error_report(&e, file))
+}
+
+/// 脚本字节 → 文本（-encoding / 缺省 utf-8）。未知编码 = oracle 的
+/// `unknown encoding "x"` 文案。
+fn decode_script(bytes: &[u8], enc: &str) -> Result<String, String> {
+    let lower = enc.to_ascii_lowercase().replace('-', "");
+    match lower.as_str() {
+        "utf8" | "cp1252" if lower == "utf8" => {}
+        _ => {}
+    }
+    match lower.as_str() {
+        "utf8" | "unicode" => Ok(String::from_utf8_lossy(bytes).into_owned()),
+        "iso88591" | "latin1" | "cp1252" => {
+            Ok(bytes.iter().map(|&b| b as char).collect())
+        }
+        "ascii" => Ok(bytes
+            .iter()
+            .map(|&b| {
+                if b < 0x80 {
+                    b as char
+                } else {
+                    '\u{fffd}'
+                }
+            })
+            .collect()),
+        _ => Err(format!("unknown encoding \"{}\"", enc)),
+    }
+}
+
+/// Tcl 列表字面引述（argv 种子用——词内空格/特殊字符按 tclsh 列表
+/// 规则加括）。
+fn tcl_list_quote(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|w| rtcl_core::value::tcl_quote(w))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn print_help() {
-    println!("{}", "Tcl Commands:".bold());
+    println!("Tcl Commands:");
     println!("  set <var> <value>          Set a variable");
     println!("  puts <string>              Print a string");
-    println!("  if <expr> {{body}}         Conditional");
-    println!("  while <expr> {{body}}      While loop");
-    println!("  for <init> <test> <next>   For loop");
-    println!("  foreach <var> <list> {{b}} Foreach loop");
     println!("  expr <expression>          Evaluate expression");
     println!("  proc <name> <args> {{body}} Define procedure");
-    println!("  return <value>             Return from procedure");
-    println!("  break / continue           Loop control");
-    println!();
-    println!("{}", "List Commands:".bold());
-    println!("  list <items...>            Create a list");
-    println!("  llength <list>             Get list length");
-    println!("  lindex <list> <i>          Get list element");
-    println!("  lappend <var> <items...>   Append to list");
-    println!();
-    println!("{}", "String Commands:".bold());
-    println!("  string length <s>          String length");
-    println!("  string range <s> <a> <b>   Substring");
-    println!("  string tolower/toupper     Case conversion");
-    println!();
-    println!("{}", "Other Commands:".bold());
-    println!("  incr <var> <n>             Increment variable");
-    println!("  catch {{script}} <var>     Catch errors");
     println!("  info exists <var>          Check variable");
-    println!("  info commands              List commands");
     println!();
-    println!("{}", "REPL Commands:".bold());
+    println!("REPL Commands:");
     println!("  .help                      Show this help");
     println!("  .exit / .quit              Exit REPL");
     println!("  .vars                      List global variables");

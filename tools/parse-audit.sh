@@ -29,7 +29,7 @@ for f in "$MATRIX_DIR"/[A-F].tcl; do
 
     ulimit -v 8388608 2>/dev/null
     o_out="$("$ORACLE" "$f" 2>&1)"
-    r_out="$(ulimit -v 262144; "$RTCL" -f "$f" 2>&1)"
+    r_out="$(ulimit -v 262144; "$RTCL" "$f" 2>&1)"
 
     if [ "$o_out" != "$r_out" ]; then
         diffs=$((diffs + 1))

@@ -6,7 +6,7 @@
 # creation_order 线性簿记，C1 结构项目标归零）；oracle 0/0。
 # 门：d1 > 8MB 或 d2 > 4MB 即红（数据泄漏即红）。
 cd "$(dirname "$0")/../../.."
-line=$(./target/release/rtcl -f bench/scripts/var_churn.tcl | tail -1)
+line=$(./target/release/rtcl bench/scripts/var_churn.tcl | tail -1)
 echo "$line"
 d1=$(echo "$line" | sed -n 's/.*d1=\([0-9-]*\).*/\1/p')
 d2=$(echo "$line" | sed -n 's/.*d2=\([0-9-]*\).*/\1/p')

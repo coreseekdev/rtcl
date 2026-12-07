@@ -7,7 +7,7 @@
 用法:
   python3 specs/regex/gen-regsub-fuzz.py [seed] [count] > /tmp/regsubfuzz.tcl
   tclsh /tmp/regsubfuzz.tcl > o.txt
-  ./target/release/rtcl -f /tmp/regsubfuzz.tcl > r.txt
+  ./target/release/rtcl /tmp/regsubfuzz.tcl > r.txt
   diff o.txt r.txt
 """
 import random, sys

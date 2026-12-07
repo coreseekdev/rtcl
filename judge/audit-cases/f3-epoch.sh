@@ -38,8 +38,8 @@ puts [eval {incr q 1}]
 puts [set q]
 EOF
 
-"$RTCL" -f "$t/f3.tcl" > "$t/bc.out" 2>&1; bc_rc=$?
-"$RTCL" --no-bytecode -f "$t/f3.tcl" > "$t/tree.out" 2>&1; tree_rc=$?
+"$RTCL" "$t/f3.tcl" > "$t/bc.out" 2>&1; bc_rc=$?
+RTCL_NO_BYTECODE=1 "$RTCL" "$t/f3.tcl" > "$t/tree.out" 2>&1; tree_rc=$?
 
 if [ "$bc_rc" != 0 ] || [ "$tree_rc" != 0 ]; then
     echo "F3 FAIL: exit bc=$bc_rc tree=$tree_rc"; exit 1
@@ -53,8 +53,8 @@ if [ "$(cat "$t/bc.out")" != "$want" ]; then
 fi
 
 # dbg 计数面（可选——非 dbg 构建无 totals 输出，跳过）。
-if RTCL_DBG=1 "$RTCL" -f "$t/f3.tcl" 2>&1 | grep -q "== RTCL_DBG totals"; then
-    dbg=$(RTCL_DBG=1 "$RTCL" -f "$t/f3.tcl" 2>&1 | grep -E "^T ")
+if RTCL_DBG=1 "$RTCL" "$t/f3.tcl" 2>&1 | grep -q "== RTCL_DBG totals"; then
+    dbg=$(RTCL_DBG=1 "$RTCL" "$t/f3.tcl" 2>&1 | grep -E "^T ")
     echo "$dbg"
     recomp=$(echo "$dbg" | awk '$2 ~ /^recompile_(body|eval)$/ {s+=$3} END{print s+0}')
     units=$(echo "$dbg" | awk '$2=="unit" {print $3}' | head -1)

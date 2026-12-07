@@ -245,7 +245,7 @@ if [ "$APPLY" -eq 0 ]; then
 else
     echo "[done] 已暂存全部改动。建议依次执行："
     echo "  bash judge/crash-gate.sh"
-    echo "  diff -u <(.refer/tcl910/inst/bin/tclsh9.1 judge/probes/uplevel_result_survival.tcl) <(./target/release/rtcl -f judge/probes/uplevel_result_survival.tcl)"
+    echo "  diff -u <(.refer/tcl910/inst/bin/tclsh9.1 judge/probes/uplevel_result_survival.tcl) <(./target/release/rtcl judge/probes/uplevel_result_survival.tcl)"
     echo "  bash judge/gates/quick-gates.sh cleanup-a"
     echo "  git commit -m 'chore: 清理仓根临时文件、固化两份回归探针并加固 .gitignore'"
 fi

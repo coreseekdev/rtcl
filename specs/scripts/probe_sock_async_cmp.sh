@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # socket -async 全景差分（tclsh vs rtcl）：live/dead 回环 + fconfigure
 # socket 查询面。tclsh 当 server（rtcl 无 -server），两解释器当 client
-# 跑同一生成脚本；端口每轮重新分配（rtcl -f 无 argv，端口烤进脚本）。
+# 跑同一生成脚本；端口每轮重新分配（rtcl 无 argv，端口烤进脚本）。
 # 输出归一化：通道指针名/sockN → sockX（引号内匹配，避开 "socket" 词），
 # 端口只打印整数类（两者端口必不同）。
 set -u
@@ -79,7 +79,7 @@ close \$e2
 exit 0
 EOF
 
-timeout 20 "$RTCL" -f "$CLI" > "$O1" 2>&1; R1=$?
+timeout 20 "$RTCL" "$CLI" > "$O1" 2>&1; R1=$?
 timeout 20 tclsh "$CLI" > "$O2" 2>&1; R2=$?
 kill $SRV_PID 2>/dev/null; wait $SRV_PID 2>/dev/null
 

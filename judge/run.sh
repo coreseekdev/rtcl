@@ -64,7 +64,7 @@ for f in $files; do
         skip=$((skip+1)); continue
     fi
     o_out=$(timeout 15 "$ORACLE" "$f" 2>&1); o_code=$?
-    r_out=$(timeout 15 "$RTCL" -f "$f" 2>&1); r_code=$?
+    r_out=$(timeout 15 "$RTCL" "$f" 2>&1); r_code=$?
     if [ "$ENGINE" = jit ]; then
         j_out=$(timeout 15 "$JITSH" -f "$f" 2>&1); j_code=$?
         ok=1

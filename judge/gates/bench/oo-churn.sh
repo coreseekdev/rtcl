@@ -7,7 +7,7 @@
 #   等其余簿记，B1 结构项（保序容器）目标归零）；oracle delta=0MB。
 # 门：delta > 基线 + 4MB 即红（7+4=11）。usage：bash judge/gates/bench/oo-churn.sh
 cd "$(dirname "$0")/../../.."
-line=$(./target/release/rtcl -f bench/scripts/oo_churn.tcl | tail -1)
+line=$(./target/release/rtcl bench/scripts/oo_churn.tcl | tail -1)
 echo "$line"
 delta=$(echo "$line" | sed -n 's/.*delta=\([0-9]*\)MB.*/\1/p')
 [ -z "$delta" ] && { echo "oo-churn: no delta parsed"; exit 2; }

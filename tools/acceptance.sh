@@ -30,15 +30,19 @@ mkdir -p "$DIAG"
 [ -f "$BASE" ] || : > "$BASE"
 
 # test-support 面探针：裸构建拒跑（约束面不翻转 = 数字虚高）。
-if ! "$BIN" -c 'puts [catch {testbytestring}]' 2>/dev/null | grep -q '^1$'; then
+if ! printf 'puts [catch {testbytestring}]\n' | "$BIN" 2>/dev/null | grep -q '^1$'; then
     echo "acceptance: $BIN 非 test-support 构建（cargo build --release -p rtcl-cli --features test-support）" >&2
     exit 2
 fi
 
 for f in "$TESTS"/*.test; do
     name="$(basename "$f")"
-    line="$(cd "$TESTS" && ulimit -v 8388608 2>/dev/null; timeout 60 "$BIN" -f "$f" > "$DIAG/${name%.test}.out" 2>&1; echo "rc=$?" >> "$DIAG/${name%.test}.out"; grep -E '	Total	' "$DIAG/${name%.test}.out" | tail -1)"
-    if [ -n "$line" ]; then
+    stem="${name%.test}"
+    # 孤儿清场（X1 配套）：子解释器（open |[interpreter] 面）持重定向
+    # fd——超时杀父后孤儿仍在，> 重定向永等 EOF、循环永卡（chanio 族
+    # 实测）。按 argv 里的测试文件名清场（父已亡，安全）。
+    line="$(cd "$TESTS" && ulimit -v 8388608 2>/dev/null; timeout -k 5 60 "$BIN" "$f" > "$DIAG/${stem}.out" 2>&1 < /dev/null; rc=$?; pkill -9 -f "tests/$stem" 2>/dev/null; pkill -9 -f "tests/test1" 2>/dev/null; echo "rc=$rc" >> "$DIAG/${stem}.out"; grep -E '	Total	' "$DIAG/${stem}.out" | tail -1)"
+if [ -n "$line" ]; then
         echo "$line" | sed "s|^|${name%.test}: |" >> "$OUT"
     else
         echo "${name%.test}: ERR" >> "$OUT"

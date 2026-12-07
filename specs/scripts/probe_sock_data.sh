@@ -64,7 +64,7 @@ t reset-read-again {set s [socket 127.0.0.1 $pr]; puts \$s x; flush \$s; set a [
 exit 0
 EOF
 
-timeout 20 "$RTCL" -f "$CLI" > "$O1" 2>&1; R1=$?
+timeout 20 "$RTCL" "$CLI" > "$O1" 2>&1; R1=$?
 timeout 20 tclsh "$CLI" > "$O2" 2>&1; R2=$?
 kill $P1 $P2 2>/dev/null; wait $P1 $P2 2>/dev/null
 

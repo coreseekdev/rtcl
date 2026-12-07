@@ -33,7 +33,7 @@ fails=0
 pass=0; fail=0
 for f in $(find judge/corpus -name "*.tcl"); do
     "$TCLSH" "$f" > "$t/o.out" 2>&1
-    RTCL_NO_BYTECODE=1 "$RTCL" -f "$f" > "$t/r.out" 2>&1
+    RTCL_NO_BYTECODE=1 "$RTCL" "$f" > "$t/r.out" 2>&1
     if diff -q "$t/o.out" "$t/r.out" >/dev/null; then
         pass=$((pass+1))
     else
@@ -48,7 +48,7 @@ else
 fi
 
 # ── 2) dbg 真字节码面（可选）──────────────────────────────────────
-if RTCL_DBG=1 "$RTCL" -f /dev/null 2>&1 | grep -q "== RTCL_DBG totals"; then
+if RTCL_DBG=1 "$RTCL" /dev/null 2>&1 | grep -q "== RTCL_DBG totals"; then
     cat > "$t/dbg.tcl" <<'EOF'
 proc p {} {set a 1; incr i; return $a}
 set s 0
@@ -57,7 +57,7 @@ puts [p]
 apply {{x y} {expr {$x + $y}}} 2 3
 puts [list $s [apply {{x y} {expr {$x * $y}}} 3 4]]
 EOF
-    dbg=$(RTCL_DBG=1 RTCL_NO_BYTECODE=1 "$RTCL" -f "$t/dbg.tcl" 2>&1 | grep -E "^T ")
+    dbg=$(RTCL_DBG=1 RTCL_NO_BYTECODE=1 "$RTCL" "$t/dbg.tcl" 2>&1 | grep -E "^T ")
     units=$(echo "$dbg" | awk '$2=="unit" {s+=$3} END{print s+0}')
     tf=$(echo "$dbg" | awk '$2=="tf_proc" || $2=="tf_eval" || $2=="tf_big" {s+=$3} END{print s+0}')
     if [ "$units" -eq 0 ]; then
@@ -82,8 +82,8 @@ lappend out $s
 lappend out [apply {{x} {incr x}} 41]
 puts [join $out ,]
 EOF
-"$RTCL" --no-bytecode -f "$t/eq.tcl" > "$t/flag.out" 2>&1
-RTCL_NO_BYTECODE=1 "$RTCL" -f "$t/eq.tcl" > "$t/env.out" 2>&1
+RTCL_NO_BYTECODE=1 "$RTCL" "$t/eq.tcl" > "$t/flag.out" 2>&1
+RTCL_NO_BYTECODE=1 "$RTCL" "$t/eq.tcl" > "$t/env.out" 2>&1
 if diff -q "$t/flag.out" "$t/env.out" >/dev/null; then
     echo "F4 OK  [flag==env]"
 else
@@ -105,7 +105,7 @@ puts [list $r1 $r2 $r3 [set f]]
 EOF
 for mode in "" "RTCL_NO_BYTECODE=1"; do
     o=$(env $mode "$TCLSH" "$t/combo.tcl" 2>&1)
-    r=$(env $mode "$RTCL" -f "$t/combo.tcl" 2>&1)
+    r=$(env $mode "$RTCL" "$t/combo.tcl" 2>&1)
     if [ "$o" = "$r" ]; then
         echo "F4 OK  [combo${mode:+ diag}]"
     else

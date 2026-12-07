@@ -24,7 +24,7 @@ for f in specs/regex/semantics.tcl specs/regex/random-4000.tcl; do
     [ -e "$f" ] || continue
     base=$(basename "$f" .tcl)
     tclsh "$f" > "/tmp/rtcl-regex-$base-o.txt" 2>&1
-    "$RTCL" -f "$f" > "/tmp/rtcl-regex-$base-r.txt" 2>&1
+    "$RTCL" "$f" > "/tmp/rtcl-regex-$base-r.txt" 2>&1
     echo "== $base =="
     python3 specs/regex/analyze.py "/tmp/rtcl-regex-$base-o.txt" "/tmp/rtcl-regex-$base-r.txt"
 done
@@ -33,7 +33,7 @@ done
 for f in specs/regex/dialect-probes.tcl specs/regex/about-probes.tcl specs/regex/start-probes.tcl specs/regex/error-probes.tcl; do
     base=$(basename "$f" .tcl)
     tclsh "$f" > "/tmp/rtcl-regex-$base-o.txt" 2>&1
-    "$RTCL" -f "$f" > "/tmp/rtcl-regex-$base-r.txt" 2>&1
+    "$RTCL" "$f" > "/tmp/rtcl-regex-$base-r.txt" 2>&1
     if diff -q "/tmp/rtcl-regex-$base-o.txt" "/tmp/rtcl-regex-$base-r.txt" >/dev/null; then
         echo "== $base: diff=0 =="
     else
@@ -47,7 +47,7 @@ done
 if command -v python3 >/dev/null 2>&1; then
     python3 specs/regex/gen-cmd-fuzz.py > /tmp/rtcl-regex-cmdfuzz.tcl
     tclsh /tmp/rtcl-regex-cmdfuzz.tcl > /tmp/rtcl-regex-cmdfuzz-o.txt 2>&1
-    "$RTCL" -f /tmp/rtcl-regex-cmdfuzz.tcl > /tmp/rtcl-regex-cmdfuzz-r.txt 2>&1
+    "$RTCL" /tmp/rtcl-regex-cmdfuzz.tcl > /tmp/rtcl-regex-cmdfuzz-r.txt 2>&1
     if diff -q /tmp/rtcl-regex-cmdfuzz-o.txt /tmp/rtcl-regex-cmdfuzz-r.txt >/dev/null; then
         echo "== cmd-fuzz: diff=0 =="
     else
@@ -57,7 +57,7 @@ if command -v python3 >/dev/null 2>&1; then
     # 嵌套语法层 fuzz（环视/分组/量词/内嵌选项；不含回引）。
     python3 specs/regex/gen-deep-fuzz.py > /tmp/rtcl-regex-deepfuzz.tcl
     tclsh /tmp/rtcl-regex-deepfuzz.tcl > /tmp/rtcl-regex-deepfuzz-o.txt 2>&1
-    "$RTCL" -f /tmp/rtcl-regex-deepfuzz.tcl > /tmp/rtcl-regex-deepfuzz-r.txt 2>&1
+    "$RTCL" /tmp/rtcl-regex-deepfuzz.tcl > /tmp/rtcl-regex-deepfuzz-r.txt 2>&1
     if diff -q /tmp/rtcl-regex-deepfuzz-o.txt /tmp/rtcl-regex-deepfuzz-r.txt >/dev/null; then
         echo "== deep-fuzz: diff=0 =="
     else
@@ -68,7 +68,7 @@ if command -v python3 >/dev/null 2>&1; then
     for g in gen-class-fuzz gen-fold-fuzz gen-expanded-fuzz gen-error-fuzz gen-backref-fuzz gen-regsub-fuzz gen-about-fuzz; do
         python3 "specs/regex/$g.py" > "/tmp/rtcl-regex-$g.tcl"
         tclsh "/tmp/rtcl-regex-$g.tcl" > "/tmp/rtcl-regex-$g-o.txt" 2>&1
-        "$RTCL" -f "/tmp/rtcl-regex-$g.tcl" > "/tmp/rtcl-regex-$g-r.txt" 2>&1
+        "$RTCL" "/tmp/rtcl-regex-$g.tcl" > "/tmp/rtcl-regex-$g-r.txt" 2>&1
         if diff -q "/tmp/rtcl-regex-$g-o.txt" "/tmp/rtcl-regex-$g-r.txt" >/dev/null; then
             echo "== $g: diff=0 =="
         else

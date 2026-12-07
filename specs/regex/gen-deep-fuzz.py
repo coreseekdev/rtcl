@@ -12,7 +12,7 @@ pattern/string 以 UTF-8 hex 传入，输出带 D<编号> 标签。
 用法:
   python3 specs/regex/gen-deep-fuzz.py [seed] [count] > /tmp/deepfuzz.tcl
   tclsh /tmp/deepfuzz.tcl > o.txt
-  ./target/release/rtcl -f /tmp/deepfuzz.tcl > r.txt
+  ./target/release/rtcl /tmp/deepfuzz.tcl > r.txt
   diff o.txt r.txt
 """
 import random, sys

@@ -16,7 +16,7 @@ export RTCL_TCL_LIBRARY="$ROOT/crates/rtcl-vm/tcl-stdlib"
 # 单轮套件输出（name: µs）。
 run_once() {
     ulimit -v 8388608 2>/dev/null
-    "$BIN" -f "$ROOT/judge/bench/suite.tcl" 2>/dev/null | sed 's/ //'
+    "$BIN" "$ROOT/judge/bench/suite.tcl" 2>/dev/null | sed 's/ //'
 }
 
 # 3 轮取逐面最小值（min = 真成本——time 的整数 µs 分辨率在 <10µs 面

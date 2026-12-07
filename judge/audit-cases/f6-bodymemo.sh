@@ -34,8 +34,8 @@ foreach n {1 2 3 4 5 6 7 8} {
 puts $acc
 EOF
 
-"$RTCL" -f "$t/f6.tcl" > "$t/bc.out" 2>&1; bc_rc=$?
-"$RTCL" --no-bytecode -f "$t/f6.tcl" > "$t/tree.out" 2>&1; tree_rc=$?
+"$RTCL" "$t/f6.tcl" > "$t/bc.out" 2>&1; bc_rc=$?
+RTCL_NO_BYTECODE=1 "$RTCL" "$t/f6.tcl" > "$t/tree.out" 2>&1; tree_rc=$?
 if [ "$bc_rc" != 0 ] || [ "$tree_rc" != 0 ]; then
     echo "F6 FAIL: exit bc=$bc_rc tree=$tree_rc"; head -3 "$t/bc.out" "$t/tree.out"; exit 1
 fi
@@ -49,8 +49,8 @@ if [ "$(cat "$t/bc.out")" != "$want" ]; then
 fi
 
 # dbg 计数面（可选——非 dbg 构建无 totals 输出，跳过）。
-if RTCL_DBG=1 "$RTCL" -f "$t/f6.tcl" 2>&1 | grep -q "== RTCL_DBG totals"; then
-    dbg=$(RTCL_DBG=1 "$RTCL" -f "$t/f6.tcl" 2>&1 | grep -E "^T ")
+if RTCL_DBG=1 "$RTCL" "$t/f6.tcl" 2>&1 | grep -q "== RTCL_DBG totals"; then
+    dbg=$(RTCL_DBG=1 "$RTCL" "$t/f6.tcl" 2>&1 | grep -E "^T ")
     echo "$dbg"
     units=$(echo "$dbg" | awk '$2=="unit" {print $3}' | head -1)
     tf=$(echo "$dbg" | awk '$2=="tf_eval" || $2=="tf_big" || $2=="tf_proc" {s+=$3} END{print s+0}')

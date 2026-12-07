@@ -8,7 +8,7 @@
 用法:
   python3 specs/regex/gen-backref-fuzz.py [seed] [count] > /tmp/breffuzz.tcl
   tclsh /tmp/breffuzz.tcl > o.txt
-  ./target/release/rtcl -f /tmp/breffuzz.tcl > r.txt
+  ./target/release/rtcl /tmp/breffuzz.tcl > r.txt
   diff o.txt r.txt
 """
 import random, sys

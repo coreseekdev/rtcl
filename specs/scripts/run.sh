@@ -20,7 +20,7 @@ for f in specs/scripts/${1:-*}.tcl; do
     [ -e "$f" ] || continue
     name=$(basename "$f")
     o_out=$(timeout 60 "$ORACLE" "$f" 2>&1); o_code=$?
-    r_out=$(timeout 60 "$RTCL" -f "$f" 2>&1); r_code=$?
+    r_out=$(timeout 60 "$RTCL" "$f" 2>&1); r_code=$?
     if [ "$o_out" = "$r_out" ] && [ "$o_code" = "$r_code" ]; then
         pass=$((pass+1))
     else

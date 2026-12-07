@@ -4,7 +4,7 @@
 用法:
   python3 specs/regex/gen-about-fuzz.py [seed] [count] > /tmp/aboutfuzz.tcl
   tclsh /tmp/aboutfuzz.tcl > o.txt
-  ./target/release/rtcl -f /tmp/aboutfuzz.tcl > r.txt
+  ./target/release/rtcl /tmp/aboutfuzz.tcl > r.txt
   diff o.txt r.txt
 
 已知残差（2026-11-07）：扩展 atom 集 10000 例中 10 例涉及

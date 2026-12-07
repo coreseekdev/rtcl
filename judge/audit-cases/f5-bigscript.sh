@@ -29,8 +29,8 @@ if [ "$size" -le 1048576 ]; then echo "F5 FAIL: big unit only $size bytes"; exit
 norm() { sed -e "s|$t/[a-z]*\.tcl|UNIT|g" -e 's/line [0-9][0-9]*/line N/'; }
 
 # rtcl 两臂（-f = 文件执行语境，与本问同路径）。
-"$RTCL" -f "$t/big.tcl" 2>&1 | norm > "$t/rtcl_big.norm"
-"$RTCL" -f "$t/small.tcl" 2>&1 | norm > "$t/rtcl_small.norm"
+"$RTCL" "$t/big.tcl" 2>&1 | norm > "$t/rtcl_big.norm"
+"$RTCL" "$t/small.tcl" 2>&1 | norm > "$t/rtcl_small.norm"
 # tclsh 两臂（真 tclsh，无 -f）。
 "$ORACLE" "$t/big.tcl" 2>&1 | norm > "$t/tcl_big.norm"
 "$ORACLE" "$t/small.tcl" 2>&1 | norm > "$t/tcl_small.norm"
@@ -45,8 +45,8 @@ if ! diff -q "$t/rtcl_big.norm" "$t/tcl_big.norm" >/dev/null; then
 fi
 
 # dbg 计数面（可选——非 dbg 构建无 totals 输出，跳过）。
-if RTCL_DBG=1 "$RTCL" -f "$t/big.tcl" 2>&1 | grep -q "== RTCL_DBG totals"; then
-    dbg=$(RTCL_DBG=1 "$RTCL" -f "$t/big.tcl" 2>&1 | grep -E "^T ")
+if RTCL_DBG=1 "$RTCL" "$t/big.tcl" 2>&1 | grep -q "== RTCL_DBG totals"; then
+    dbg=$(RTCL_DBG=1 "$RTCL" "$t/big.tcl" 2>&1 | grep -E "^T ")
     echo "$dbg"
     units=$(echo "$dbg" | awk '$2=="unit" {print $3}' | head -1)
     tf=$(echo "$dbg" | awk '$2=="tf_eval" || $2=="tf_big" {s+=$3} END{print s+0}')

@@ -1,6 +1,6 @@
 # BRE/ERE 方言口径探针（oracle: tclsh 8.6.17）。
 # 用法：tclsh dialect-probes.tcl > o.txt
-#       RTCL_REGEX_ENGINE=spencer rtcl -f dialect-probes.tcl > r.txt
+#       RTCL_REGEX_ENGINE=spencer rtcl dialect-probes.tcl > r.txt
 #       diff o.txt r.txt
 set ob "\\{"
 set cb "\\}"

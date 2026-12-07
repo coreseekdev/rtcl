@@ -66,7 +66,7 @@ run_window() {
     local label="$1"; shift
     local o r exp
     o=$(env -i HOME=/tmp PATH=/usr/bin:/bin "$@" timeout 15 "$ORACLE" "$TCLF" 2>&1)
-    r=$(env -i HOME=/tmp PATH=/usr/bin:/bin "$@" timeout 15 "$RTCL" -f "$TCLF" 2>&1)
+    r=$(env -i HOME=/tmp PATH=/usr/bin:/bin "$@" timeout 15 "$RTCL" "$TCLF" 2>&1)
     exp=$(expect_for "$@")
     if [ "$o" = "$r" ]; then
         echo "  $label: SAME [$(echo "$o" | tr '\n' ' ')]"

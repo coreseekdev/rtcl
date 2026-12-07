@@ -28,7 +28,7 @@ run_one() {
     local f=$1
     local o_out r_out o_code r_code
     o_out=$(timeout 15 "$ORACLE" "$f" 2>&1); o_code=$?
-    r_out=$(timeout 15 "$RTCL" -f "$f" 2>&1); r_code=$?
+    r_out=$(timeout 15 "$RTCL" "$f" 2>&1); r_code=$?
     if [ "$o_out" = "$r_out" ] && [ "$o_code" = "$r_code" ]; then
         return 0
     fi
@@ -41,7 +41,7 @@ run_one() {
     # 重试翻绿。objmech 族计时值差恒 DIFF——重试不吸收，照走容忍正
     # 则（probes-with-baseline.sh）。
     o_out=$(timeout 15 "$ORACLE" "$f" 2>&1); o_code=$?
-    r_out=$(timeout 15 "$RTCL" -f "$f" 2>&1); r_code=$?
+    r_out=$(timeout 15 "$RTCL" "$f" 2>&1); r_code=$?
     if [ "$o_out" = "$r_out" ] && [ "$o_code" = "$r_code" ]; then
         return 0
     fi

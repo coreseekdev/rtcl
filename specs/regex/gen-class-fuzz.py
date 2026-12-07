@@ -8,7 +8,7 @@
 用法:
   python3 specs/regex/gen-class-fuzz.py [seed] [count] > /tmp/classfuzz.tcl
   tclsh /tmp/classfuzz.tcl > o.txt
-  ./target/release/rtcl -f /tmp/classfuzz.tcl > r.txt
+  ./target/release/rtcl /tmp/classfuzz.tcl > r.txt
   diff o.txt r.txt
 """
 import random, sys

@@ -56,8 +56,8 @@ for sc in "${scenarios[@]}"; do
     tag="${sc%%|*}"; snippet="${sc#*|}"
     printf '%s\n' "$snippet" > "$t/s.tcl"
     "$TCLSH" "$t/s.tcl" > "$t/o.out" 2>&1
-    "$RTCL" -f "$t/s.tcl" > "$t/b.out" 2>&1; b_rc=$?
-    "$RTCL" --no-bytecode -f "$t/s.tcl" > "$t/tr.out" 2>&1; tr_rc=$?
+    "$RTCL" "$t/s.tcl" > "$t/b.out" 2>&1; b_rc=$?
+    RTCL_NO_BYTECODE=1 "$RTCL" "$t/s.tcl" > "$t/tr.out" 2>&1; tr_rc=$?
     if ! diff -q "$t/o.out" "$t/b.out" >/dev/null; then
         echo "F2 FAIL [$tag]: oracle vs bytecode"; diff "$t/o.out" "$t/b.out" | head -6
         fails=$((fails+1)); continue
@@ -73,7 +73,7 @@ for sc in "${scenarios[@]}"; do
 done
 
 # ── dbg 计数面（可选——非 dbg 构建无 totals 输出，跳过）────────────
-if RTCL_DBG=1 "$RTCL" -f /dev/null 2>&1 | grep -q "== RTCL_DBG totals"; then
+if RTCL_DBG=1 "$RTCL" /dev/null 2>&1 | grep -q "== RTCL_DBG totals"; then
     cat > "$t/dbg.tcl" <<'EOF'
 proc w {: : unused} { return ok }
 proc p {} { set a 1; incr i; return $a }
@@ -83,7 +83,7 @@ trace add execution p enter {lappend ::f L}
 puts [p]
 puts [set f]
 EOF
-    dbg=$(RTCL_DBG=1 "$RTCL" -f "$t/dbg.tcl" 2>&1 | grep -E "^T ")
+    dbg=$(RTCL_DBG=1 "$RTCL" "$t/dbg.tcl" 2>&1 | grep -E "^T ")
     units=$(echo "$dbg" | awk '$2=="unit" {s+=$3} END{print s+0}')
     tf=$(echo "$dbg" | awk '$2=="tf_proc" || $2=="tf_eval" {s+=$3} END{print s+0}')
     rec=$(echo "$dbg" | awk '$2 ~ /^recompile_(body|eval)$/ {s+=$3} END{print s+0}')

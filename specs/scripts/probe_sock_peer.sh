@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # socket fconfigure differential: tclsh vs rtcl as loopback CLIENTS against
 # a tclsh echo server (rtcl has no -server). Port is baked into the
-# generated script (rtcl -f has no argv pass-through). Deterministic:
+# generated script (rtcl has no argv pass-through). Deterministic:
 # ports are printed as integer-class only; host fields come from
 # 127.0.0.1 which resolves identically in both interpreters.
 set -u
@@ -76,7 +76,7 @@ EOF
 }
 
 run_case tclsh "$ORACLE_OUT"
-run_case "$RTCL" -f "$RTCL_OUT"
+run_case "$RTCL" "$RTCL_OUT"
 echo "--- oracle ---"; cat "$ORACLE_OUT"
 echo "--- rtcl ---"; cat "$RTCL_OUT"
 echo "--- diff ---"

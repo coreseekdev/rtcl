@@ -25,8 +25,8 @@ for f in judge/probes/*.tcl; do
     case "$b" in
         pw|pw2|bnprobe2|objmech|objsec|objtime|objquad) continue;;
     esac
-    { timeout 120 "$RTCL" -f "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$ta"
-    { timeout 120 "$RTCL" --no-bytecode -f "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$te"
+    { timeout 120 "$RTCL" "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$ta"
+    { timeout 120 RTCL_NO_BYTECODE=1 "$RTCL" "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$te"
     if ! cmp -s "$ta" "$te"; then
         echo "DIFF: $b"
         diffs=$((diffs+1))

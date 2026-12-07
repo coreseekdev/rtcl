@@ -9,7 +9,7 @@ pattern/text 以 UTF-8 hex 传入（binary decode 后按字节字符语义，
 用法:
   python3 specs/regex/gen-fold-fuzz.py [seed] [count] > /tmp/foldfuzz.tcl
   tclsh /tmp/foldfuzz.tcl > o.txt
-  ./target/release/rtcl -f /tmp/foldfuzz.tcl > r.txt
+  ./target/release/rtcl /tmp/foldfuzz.tcl > r.txt
   diff o.txt r.txt
 """
 import random, sys

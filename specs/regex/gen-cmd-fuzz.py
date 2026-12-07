@@ -9,7 +9,7 @@ pattern/string/spec 以 UTF-8 十六进制传入，输出行带 C<编号> 标签
 用法（可选 seed/count）:
   python3 specs/regex/gen-cmd-fuzz.py [seed] [count] > /tmp/cmdfuzz.tcl
   tclsh /tmp/cmdfuzz.tcl > o.txt
-  ./target/release/rtcl -f /tmp/cmdfuzz.tcl > r.txt
+  ./target/release/rtcl /tmp/cmdfuzz.tcl > r.txt
   diff o.txt r.txt
 """
 import random, sys

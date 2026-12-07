@@ -5,8 +5,12 @@
 > 守卫。执行者按 §4「执行顺序」领取；做完一条，在标题后标
 > `[已完成 <commit>]`，并在条目末尾追加「实测」小节（跑了哪些门禁、数字多少）。
 >
-> 注意：`ARCH-TODO.md` 被 `.gitignore:25` 的 `*.md` 规则忽略（未进白名单）。
-> 要让其他 worktree 的代理看到，需要在 `.gitignore` 追加 `!ARCH-TODO.md` 并提交。
+> 注意：`ARCH-TODO.md` 曾经被 `.gitignore` 的 `*.md` 规则忽略，现在已经入库
+> （`git check-ignore` 不再命中）。
+>
+> **2026-12-07 第二轮审查**在文末：「第二轮审查」一节（§R0–R6 + 附录 R-A）。
+> 它复核了 §3 各条的处理结果，新立了 N1–N11 共 11 个架构问题和 X1–X15 执行
+> 清单。行号基准是 `25c4e85e`。**没做过第二轮的，先读 R1 和 R5。**
 
 ## 0. 阅读须知
 
@@ -1627,3 +1631,971 @@ E6 → `3a3fb37e`；F → `37377425`（夹带）、`f7ab4339`（混合提交）�
 `83f3e91c`、`454cc52a`、`4d37ef49`、`f80ef769`、`4ce1173e`、`0a4ab907`、
 `5feecd0c`、`8428b40d`、`cb5bd60f`、`dd1ff4c7`、`d0da8ee1`、`00361f74`、
 `14c3cffd`、`0fa4b43d`、`1fea4b74`、`6fcb8b2b`、`01d9fc5a`、`053820a4`。
+
+---
+
+# 第二轮审查（2026-12-07）——第一轮处理的复核、新架构问题、开放 bug 根因
+
+> 这一轮回答三个问题：（1）第一轮的处理是否真的修好了；（2）还有哪些
+> 上一轮没看到的架构问题；（3）仍然开放的 bug 在架构上的根因是什么。
+> 条目编号用 `N`（新问题）、`X`（执行项），与第一轮的 A–I 不混用。
+> 证据等级沿用 §0：`[代码]` / `[实测]` / `[推断]`。
+
+## R0. 范围、基线与方法
+
+- **审查对象**：`053820a4..25c4e85e`，66 个非合并提交（12-05 13 个、
+  12-06 53 个）。HEAD `25c4e85e`，工作树干净。
+- **实测二进制**：`target/release/rtcl`（12-06 22:38 构建，晚于最后一次改
+  `crates/` 的提交 `ec994bf0` 22:30）。它是**裸构建**，不是 test-support
+  构建（`strings` 里没有 `testgetplatform`/`testupvar`），所以
+  `tools/acceptance.sh` 对它拒跑，本轮**没有重跑完整验收**；R4 的 ERR 复
+  扫是逐文件直跑的结果，读数时记住这一点。
+- **门禁实测**（12-07 04:37–04:40，load ≈ 4，四个门禁串行）：
+
+| 门禁 | 结果 | 说明 |
+|---|---|---|
+| `judge/run.sh` | pass=97 fail=0 | 语料只有 97 个脚本，6 秒跑完 |
+| `judge/sweep.sh` | total-diffs: 0 | 双引擎一致 |
+| `judge/probes.sh` | pass=544 fail=1；known 6 过 / 9 DIFF（共 15） | DIFF 的是 `pkgconfig_probe.tcl` |
+| `judge/crash-gate.sh` | 132 runs，125 pass，**7 fail** | 见 R4.4：7 个都是过期探针 |
+
+- **方法**（本轮新增的 instrument，脚本见附录 R-A）：
+  1. **带状态的差分模糊**：用固定种子的 LCG 生成操作序列，oracle 与 rtcl
+     重放同一序列，比较最终状态（变量值、存在性、数组内容、trace 登记
+     与触发日志、`info commands` 全序）。可重放，所以能用 **delta 调试**
+     自动把分歧压到最小操作序列。单次 400 步不到 0.1 秒。
+  2. **CLI 矩阵**：按 `tclMain.c` 的调用契约逐项对拍（45 个调用形式），外加
+     真 pty 驱动的交互对拍。
+  3. **验收 ERR 文件逐个重跑**：56 个文件，各取首个错误与崩溃点。
+- **对拍模板要改**。第一轮附录里的模板用 `rtcl -c "$2"` 对
+  `tclsh <<< "$2"`——`-c` 会回显末命令结果，tclsh 非 tty stdin 不回显，
+  所以末命令不是 `puts` 的片段会出假 DIFF。本轮统一改成：脚本写文件，
+  oracle 跑位置参数、rtcl 跑 `-f`，外层 `catch` 后 `puts`（附录 R-A.1）。
+- 单代理完成，没有构建任何东西，没有改仓库代码。
+
+## R1. 结论速览
+
+1. **第一轮点名的桩和分歧确实修了**（R2.1 逐项复测）。但修法多数是
+   “把点例钉绿”，规则没有回到结构上，所以同类输入换个形态就又分歧：
+   本轮的手写探针加模糊测试共捞出 **4 处可达 panic、2 个栈溢出、1 个可
+   独立复现的死循环、约 40 条语义分歧**，其中大多数落在这一轮刚重写的
+   三块机制上（命令表、Var.link、`rd/scan`）。
+2. **仓库自己的门禁基本是绿的**（97/0、0、125/7），而 56/176 个官方测试
+   文件整体 ERR。差距不在门禁的阈值，在**测试资产的形态**：现有资产全是
+   手写点例，没有带状态的随机序列，也没有 oracle 的官方套件在跑。
+3. **上一轮漏掉了最大的一块：CLI**。`rtcl` 不是 `tclsh`：tclsh 支持的每
+   一种“带脚本文件”的调用形式它都拒绝。这一条同时是官方套件里 6 个文
+   件 ERR 的直接原因（N1）。
+4. **解析器里有一个自创的语法**（jimtcl 的 `$[expr]`/`$(expr)`），和
+   Tcl 9 的空名数组元素语法 `$()` 正面冲突（N2）。
+5. **TclOO 的类和对象不在命令表里**（N11）。`namespace path ::oo`、
+   `namespace import ::oo::class` 都拿不到命令，`oo.test` 及依赖它的文件
+   全部起不来。第一轮 §5 的“统一命令表”漏了这一块。
+
+## R2. 第一轮修复的复核
+
+### R2.1 已确认为真修复
+
+对当前二进制重跑第一轮的分歧用例，以下全部与 oracle 一致：A2（`namespace
+path` 次序、父链不走查、import 报错文案）、A1 止血（扩展在 `::rtcl`
+下，`namespace import ::rtcl::*` 可用，8 个 proc）、E1（`ConvertLocalToUTC`）、
+E2（`loadIcu` 前不注册 icu 命令）、E3（`clock configure -validate` 拒
+2 月 30 日、locale 读写）、E6（`chan isbinary` 返回 1）、C1 主干（`upvar`
+/`global`/`variable` 链接的读、写、unset、数组元素链接；排除 R3.5 的几
+类后 60 个种子 × 400 步有 **57 个最终状态完全一致**，含 trace 触发日志）、
+G1 的 29 例手写电池、stdin EOF 残缺缓冲静默、expr/subst 的 `${}` 嵌套、
+相对限定名回退、`::tcl::mathfunc::*` 登记 58 个、`::tcl::unsupported::*`
+登记。仍在立案的桩只有 K1–K4（icu）和 K15（assemble）。
+
+### R2.2 修复质量的 code review
+
+| 位置 | 评价 | 问题 |
+|---|---|---|
+| `rd/scan.rs`（548 行） | **好**。无分配的字节级配对原语，`ScanFail` 带 `incomplete` 三态，注释逐条钉到 tclParse.c。 | 只覆盖“括号内部的规则”。`$` 引用名的文法在这里（`skip_var_ref`）和 `rd/word.rs::parse_dollar` 各写了一遍，已经开始漂移：`$(` 两边都不认（N2）。 |
+| `completeness.rs::is_complete` | 语义注释对（结果 = `!incomplete`），但顶层循环是**第三个命令游走器**。 | 与 `scan::skip_command` 不是同一份代码，少了三条 oracle 规则（N3）。 |
+| `interp/cmd_table.rs` + `resolve_command_common` | 方向对：解析集中到一个函数，返回 `CmdFacet`。 | 仍是四张 kind 子表；所有**变更**命令（`rename`/`hide`/`expose`/`proc`）和部分**查询**命令（`info cmdtype`）绕过它，各自按固定表序摸表（N4）。`import_aliases` 用的是 `std::collections::HashMap`（`cmd_table.rs:31`），`clippy.toml:19` 明令禁用——新文件带 lint 违规进来，因为 perf-lint 不在 quick-gates 里（第一轮 F3 原话）。`is_live` 每次未命中做 12 次探测加一次 `format!`。`TCL_INIT_CMD_ORDER` 还在当序表种子，新内建必漏。 |
+| C1 `Var.link` | 主干状态机是对的（见 R2.1）。 | 链接的**创建**没有咽喉：`global`/`upvar`/`variable` 三个命令各自校验；变量核心里 17 处 `.expect()`，其中 7 处是 “array host” 类不变式，用户脚本可达（N5）；trace 分派按名字串匹配（N6）。 |
+| F1 `boot_snapshot.rs` | 设计稳：共享编译产物、逐 Interp 重放执行，不克隆状态。 | `[推断]` 跨 Interp 共享的 `Rc<ByteCode>` 如果含 SymId 或内部可变缓存，正确性依赖各 Interp 的 arena 布局逐位相同。`tier1_epoch == 0` 的门是在防这个，但没有测试守它。本轮只做了行为抽查（子解释器在不同时刻创建行为一致），没有读 `ByteCode` 的字段逐个核。 |
+| CLI | **第一轮没审**（只在“待核清单 I8”里记了一句“rtcl CLI 不接受脚本参数”，没有升级成条目）。 | 见 N1。这是第一轮审查最大的遗漏。 |
+| 门禁 | 数字与 HANDOFF 的自述一致。 | `crash-gate` 的 7 个红项是永久红（R4.4）；`probes-known` 里 15 个有 9 个 DIFF。长期红的门禁等于没有门禁。 |
+
+### R2.3 第一轮标了“已完成”但仍有余量的
+
+- **A3/A5**：`eval.rs::dispatch_values_resolve` 里仍有按名字分派的特判
+  （`matches!(cmd_name, "my" | "myclass" | …)`、`ends_with("::my")`、
+  `::tcl::mathfunc::` 前缀、`unsupported::` 回退枝）。能跑，但结构没变。
+- **D1**：usage 文案出现**子命令名重复**：`gets` 报 `should be "gets gets
+  channel ?varName?"`，`zipfs.test` 里 `file volumes` 报 `"file volumes
+  volumes name ?arg ...?"`。是拼接 usage 时把子命令名拼了两遍。
+- **A1 vs `oo_hidden_ns_cmds`**：用户裁定是“必须 import”（扩展放
+  `::rtcl`），但 `::oo::define::property` 仍走“存在但隐藏”的老路，与裁
+  定不一致。`[推断]` 需要确认这是不是有意的例外。
+- **B1-a**：静态解释器上序表与 oracle 一致，一有增删就不一致（N4.3/4.4）。
+
+## R3. 新发现的架构问题
+
+### N1. CLI 不是 tclsh（P0）
+
+**事实** `[实测]`。按 `doc/tclsh.1` 与 `generic/tclMain.c` 的契约逐项对拍，
+45 个调用形式里 36 个 DIFF（附录 R-A.2 的 `cli.py` 30 个全部 DIFF，其中
+过半只差 `.tclshrc` 那一行；`cli2.py` 15 个里 6 个 DIFF），真 pty 下 8 个
+全 DIFF：
+
+| # | 调用 | tclsh 9.1 | rtcl |
+|---|---|---|---|
+| 1 | `rtcl script.tcl a b` | 位置参数是脚本，其余进 `argv` | `error: unexpected argument`，退出码 2 |
+| 2 | `-encoding utf-8 script.tcl` | 支持 | 不支持，且**非 UTF-8 脚本直接读不了**（`stream did not contain valid UTF-8`） |
+| 3 | 脚本参数 → `argc`/`argv` | 正常 | 命令行上没有任何办法让 `argv` 非空 |
+| 4 | `-- a b`、`-c x`、`-zz` | 不以 `-encoding` 开头的参数一律进 `argv`，读 stdin | clap 报错退出 2 |
+| 5 | 文件不存在 / 是目录 | `couldn't read file "x": no such file or directory`，rc=1 | `Error: cannot read file 'x': No such file or directory (os error 2)` |
+| 6 | 脚本里的 `\x1A` | 作为文件结束标记，其后的内容不执行 | 不认 |
+| 7 | 脚本跑完之后 | 求值 `exit %d`（被重定义的 `exit` 会再被调一次） | 直接退出 |
+| 8 | 非 tty stdin | **不回显**结果 | 每段求值结果都回显（`run_stdin` → `eval_repl_line`，`main.rs:391-395`）。`main.rs:238` 的注释写着“非交互不回显结果”，实现相反 |
+| 9 | `-c` | 不是 tclsh 选项 | rtcl 自创；回显结果；错误加 `Error: ` 前缀 |
+| 10 | 无参数 + 终端 | 进入交互壳 | 打印一段命令帮助后退出 0；交互要加 `-i` |
+| 11 | 无脚本时 | source `~/.tclshrc`（tty 与否都做） | 从不 source；`tcl_rcFileName` 变量设了但没人用 |
+| 12 | 交互提示符 | `tcl_prompt1`/`tcl_prompt2` 脚本控制 | 固定 `% ` / `... `，变量被忽略 |
+| 13 | 交互输入 | 进 Tcl | `.exit`/`.vars`/`.history` 等点命令被拦截（tclsh 报 `invalid command name ".vars"`） |
+| 14 | 运行期 `set tcl_interactive 0` | 关掉提示符与回显 | 无效果 |
+| 15 | `-i -q --no-bytecode` | 不是 tclsh 选项 | 占用了 argv 命名空间 |
+
+`-i -q` 模式的基本循环（`% ` 提示、结果回显、错误消息走 stderr、继续执行）
+是对的。
+
+**oracle 律** `[代码]`：`tclMain.c:318-332` 只识别 `-encoding NAME FILE`
+和“不以 `-` 开头的第一个参数”；`:348-364` 设 `argv0`/`argc`/`argv`/
+`tcl_interactive`；`:405` 跑脚本、`:431` `Tcl_SourceRCFile`；stdin 循环
+里 `:534` 只有 `is.tty` 才写结果；`:608` 最后求值 `exit %d`。
+
+**rtcl 现状** `[代码]`：`crates/rtcl-cli/src/main.rs:107-131` 是 clap 结
+构体，`:149-167` 是分派；`repl.rs` 文档写明行为基准是 **tclsh 8.6.17**，
+`docs/REPL-TCLSH-PARITY.md` 也是。CLI 是照 8.6 加自创便利功能做的，没有
+按 `Tcl_Main` 移植。
+
+**影响**：shebang 脚本跑不了；仓库里 `$O <<< snippet` 对 `$R -c` 的比较
+只对末命令是 `puts` 的片段成立（第一轮附录的模板就是这个问题）；官方套
+件里 `io`/`chanio`/`process`/`unixInit`/`exec`/`socket` 六个文件 ERR 的首
+个错误就是 `error: unexpected argument '…/tests/cat' found`——测试用
+`[interpreter] 脚本 参数` 起子解释器，rtcl 拒绝，测试挂到超时。
+
+### N2. 自创的 `$[expr]`/`$(expr)` 语法与 Tcl 9 空名数组冲突（P0）
+
+**事实** `[实测]`：
+
+```
+set (x) 5; puts $(x)     oracle: 5            rtcl: invalid bareword "x" in expression "x"
+puts $(1+2)              oracle: can't read "(1+2)": no such variable   rtcl: 3
+set x $[list a b]        oracle: $a b         rtcl: invalid bareword "list" …
+info complete {$(}       oracle: 0            rtcl: 1
+subst {$(}               oracle: missing )   rtcl: 返回 "$("
+```
+
+Tcl 9 允许空名数组（`tclParse.c:1447-1487`，注释原文 “Support for empty
+array names here”）：`$(x)` 就是 `${}(x)`，`$()` 是数组 `""` 的元素 `""`。
+rtcl 的**变量层**已经支持（`set (x)`、`array names {}`、`upvar`、`incr`、
+`unset` 都对），坏的是**脚本层**：`rd/word.rs:245` 和 `:274-281` 把 `$[`、
+`$(` 接到 `Word::ExprSugar`，当表达式求值。这是 jimtcl 的语法，Tcl 没有，
+2026-03-17（`31814c09`）引入，没有 feature 门。仓库自己的标准库、语料、
+探针里**零处使用**；只有 `rtcl-parser` 的 40 处单测在钉它。
+
+扫描器模糊（6000 例随机 token 串）239 例分歧里 224 例是这个家族：
+`missing )` 108、`invalid character in array index` 78、`can't read "(…)"`
+16、`missing close-bracket`（`$([`）19、其余 3。`scan.rs::skip_var_ref:243-245`
+和 `parse_dollar` 的名字起始判定都不接受 `(`，只给 `$()` 开了一个特判。
+
+### N3. `info complete` 是第三个命令游走器，缺三条 oracle 规则（P0）
+
+同一轮模糊里 15 例与 `$(` 无关，最小化后三条规则，全部 `[实测]`：
+
+| 最小输入 | oracle | rtcl | 缺的规则（tclParse.c） |
+|---|---|---|---|
+| `"a\<NL> "` | 1（完整） | 0 | `ParseAllWhiteSpace`（`:678`）：只有 `\<NL>` 是**最后两个字节**才算未完成 |
+| `"# c\<NL>"` | 0 | 1 | `ParseComment`（`:966`）：注释以 `\<NL>` 结尾 = 未完成 |
+| `"{}["`、`"{}\" \""` | 1 | 0 | 闭合成词后的多余字符是硬解析错，不是 incomplete（`CommandComplete` `:2424` 的结果是 `!incomplete`） |
+
+`completeness.rs:27-130` 的顶层循环与 `scan::skip_command` 是两份代码；
+后两条规则在 `skip_command` 里有、在顶层循环里没有。真实求值路径上这三
+条都是对的（`eval "# c\<NL>"` 两边一致），只有 `info complete`（以及用
+它的 REPL 续行判断）错。
+
+### N4. 命令的变更没有统一咽喉（P0）
+
+四张 kind 子表 + 每个变更命令各自摸表，以下每一条都是 `[实测]`，都压到
+了最小输入：
+
+| # | 最小输入 | oracle | rtcl |
+|---|---|---|---|
+| 4.1 | `proc set {args} {return P}; rename set myset` | `myset` 是 proc，`set` 消失 | **内建 `set` 被挪到 `myset`**，proc 留在 `set`。`interp hide {} set; interp expose {} set` 同病；带 trace 时 `trace info execution set` oracle 报 unknown，rtcl 回 0 |
+| 4.2 | `proc a3 {args} {}`、`proc gg {args} {}`、`rename a3 gg` | `can't rename to "gg": command already exists`（`tclBasic.c:3179`） | 静默覆盖，`a3` 消失 |
+| 4.3 | `proc a1 {args} {}`、`proc ii {args} {}`、再 `proc a1 {args} {}` | `a1` 保持原表位（排在 `ii` 前） | `cmd_table.rs:119` `note_insert` 先删后插，`a1` 挪到 `ii` 后面。纯序表 churn（只有全局 proc 的定义/改名/删除）40 个种子 **40 个** `info commands` 顺序不同；delta 调试后落在 4.2 和本条两条上 |
+| 4.4 | `namespace eval ns [list rename lfilter r]`，`ns::r` 已存在 | `can't rename to "r": command already exists` | 返回成功。内建 `lfilter` 已被删时：覆盖 `ns::r`，全局 proc `lfilter` 从可见表消失；内建还在时：什么都没变，但也返回成功 |
+| 4.5 | `namespace eval ns {rename lseq P1}` | `info cmdtype ns::P1` = `native` | 能调用，但 `info cmdtype` 报 `unknown command "P1"` |
+| 4.6 | `info cmdtype string`（及另外 13 个内建 ensemble） | `ensemble` | `native`。`misc.rs:1738-1777`：`hit` 闭包探了四张表，判定类型时**不看 ensembles 表**，也不做命名空间解析 |
+
+`cmd_rename`（`proc.rs:1343`）用 `resolve_command_key` 取键，**丢掉了
+facet**，然后按 builtins → procs → ensembles → aliases 的固定顺序逐表删。
+§5 里“CmdEntry 物理合并”被推迟，于是每个要改命令表的命令都得自己重新
+推导一遍“哪个条目是当前可见的那个”。
+
+### N5. 变量链接的创建没有咽喉，变量核心的 `expect()` 用户可达（P0）
+
+**oracle 律** `[代码]`：`tclVar.c:4643-4688` `TclPtrObjMakeUpvarIdx`——
+`upvar`/`global`/`variable` 创建链接**全部**经过这一个函数，在那里统一拒
+绝“看起来像数组元素”的本地名，报 `bad variable name "x": can't create a
+scalar variable that looks like an array element`，errorCode
+`TCL UPVAR LOCAL_ELEMENT`。
+
+**rtcl**：三个命令各自实现。以下 `[实测]`：
+
+| # | 最小输入 | oracle | rtcl |
+|---|---|---|---|
+| 5.1 | `set arr(k) 1; proc p {} { global arr(k) }; p` | `bad variable name "arr(k)"…` | **panic** `vars.rs:462` `array host entry` |
+| 5.2 | `set (k) 3; proc p {} { global (k) }; p` | 同上 | **panic**（同上） |
+| 5.3 | `proc p {} { global x() }`（`x` 不存在） | 同上 | 静默接受 |
+| 5.4 | `namespace eval ns {variable v 9}; proc S {} { upvar 0 ns::v y; set y 88 }; S; set ns::v` | `88` | `9`——相对限定名在 `upvar 0` 下没链上；`::ns::v`、`upvar #0`、`upvar 1` 都对 |
+| 5.5 | `proc G {} { global ns::v; unset ns::v; info exists ns::v }` | `0`，之后 `ns::v` 不存在 | `1`，unset 没生效 |
+
+`cmd_global`（`proc.rs:1260-1341`）没有名字合法性检查，元素形的名字带
+着值进了 `frame_local_insert`，基名在帧表里没有宿主就 `expect`。
+`vars.rs` 里 17 处 `.expect()`，7 处是 “array host” 类；`name(index)` 这种
+用字符串编码的元素名在 VM 里被重新拆分 **32 次**（vars.rs 里 22 次）。
+`upvar.test` 整文件 ERR 的 panic 就在 `vars.rs:315`（`global_elem_insert`）。
+
+### N6. trace 分派的五条语义分歧（P1，含官方用例）
+
+全部 `[实测]`：
+
+| # | 输入 | oracle | rtcl |
+|---|---|---|---|
+| 6.1 | `trace add variable foo {read write unset} cb; upvar foo(c) x1; set x1` | 触发 `{x1 c read}`（**upvar-5.4/5.5/5.6**） | 不触发 |
+| 6.2 | proc 帧销毁期的 unset trace，回调里 `info level`/`uplevel info vars` | level 1，列出全局变量 | level 2，垂死的帧还在栈上 |
+| 6.3 | `array set {} {a 1}; trace add variable (a) read cb; set (a)` | 触发 | 不触发；数组级 `trace add variable {} array cb` 也不触发 |
+| 6.4 | `set b 0; trace add variable b array cb; array size b` | 不触发 | 触发两次 |
+| 6.5 | `proc cb args {}; trace add variable b write cb`，`b` 不存在 | `info vars` 不列 `b` | 列出 `b` |
+
+`fire_traces(&mut self, base: &str, elem: Option<&str>, op)`（`vars.rs:4315`）
+按名字串找 trace 集；空名数组的 `base` 是 `""`，在名字路径上被当成“没有
+基名”。
+
+### N7. interp 家族（P1）
+
+`[实测]`：
+
+| # | 输入 | oracle | rtcl |
+|---|---|---|---|
+| 7.1 | `interp create` → delete → `interp create` | 名字 `interp0`、`interp1`，旧路径 `interp0` 不存在 | **复用 `interp0`**，旧路径解析到新解释器（`$a eval` 返回新解释器的值） |
+| 7.2 | `interp create` 后子解释器的 `info globals` | 没有 `argc`/`argv`/`argv0`/`tcl_rcFileName` | 有（父进程的 argv 被拷进子解释器，safe 子解释器同样） |
+| 7.3 | `interp create -safe` 的命令集 | 可见 95，隐藏 76 | 可见 98（多 `zipfs`、`history`、`tclLog`），隐藏 19 |
+
+### N8. 包发现走的不是 oracle 的路径（P1）
+
+`[实测]`：`namespace eval ns { package require tcltest 2.5 }` 报
+`can't find package tcltest`；在 proc 里、`uplevel #0`、全局层都成功。
+`glob //zipfs:/app/tcl_library/*/pkgIndex.tcl`：oracle 列出 7 个，rtcl 报
+错；`file exists //zipfs:/app/tcl_library/tcltest/pkgIndex.tcl`：oracle
+1，rtcl 0；`auto_path` oracle 多一项 `<inst>/lib`。vendored 的
+`tclPkgUnknown`（`crates/rtcl-vm/tcl-stdlib/package.tcl`）靠 glob 扫
+`auto_path` 找索引文件，在 rtcl 上走不通，`package require` 能成功靠的是
+别的路径，而那条路径对调用上下文敏感。`[推断]` “别的路径”在 Rust 侧的
+`package` 命令实现里——这会把 `tclPkgUnknown` 的脚本语义再用 Rust 写一
+遍，碰到“脚本实现的不得 Rust 重写”的红线，执行前先确认。官方
+`fileSystem.test`、`fileSystemEncoding.test` 的加载序言就是在
+`namespace eval ::tcl::test::…` 里 require，所以整文件 ERR。
+
+### N9. 编译产物里的命令身份缓存不失效（P1）
+
+`[实测]` 官方 **proc-7.3**（Bug 729692）：
+
+```tcl
+proc ugly::foo {} {
+    set i 0
+    while {1} {
+        if {[incr i] > 3} { proc continue {} {return -code break} }
+        continue
+    }
+    return $i
+}
+```
+
+oracle 返回 4；rtcl **两个引擎都死循环**。在循环开始前重定义则正常。循环
+体已经编译，`continue` 的内建身份在编译期定下，命令表变了之后没人让它失
+效。`[推断]` 机制：内建命令的内联分派只看编译期的名字解析结果。同族的
+官方用例 `ooProp-3.21`（getter 里 `return -code continue`）、`for-6.17`、
+`timer-1.1.2` 在文件上下文里也挂死，单独跑不挂，需要带前置状态去压。
+
+### N10. 测试资产与被测状态空间不匹配（P0，流程）
+
+- 仓库门禁：97 个语料脚本 + 544 个探针 + 132 个崩溃探针，全是手写点例。
+  本轮一个 150 行的 Tcl 模糊器，24 个种子里 **12 个让 rtcl panic**（50%）。
+- 官方套件 56/176 整文件 ERR（R4），验收依赖 test-support 构建，而当前
+  release 二进制不是，`tools/acceptance.sh` 拒跑——验收数字只存在于别人
+  机器上 12-06 09:31 的 `burndown.txt`。
+- `crash-gate` 的 7 个红项钉的是按迁移裁定已经去掉的东西（`wait`、
+  json、裸 `alias`），永久红。
+
+### N11. OO 的类和对象不在命令表里（P0，与 N4 同根）
+
+Tcl 里每个对象、每个类**就是一个命令**，登记在它所在命名空间的命令表
+里，所以 `namespace import`、`namespace path`、`rename`、`info cmdtype`
+对它们和对别的命令一视同仁。rtcl 的 OO 子系统把它们放在另一张表
+（`interp.oo`：`obj_insert`、`creation_order`、`record_ns_insert`，
+`commands/oo/mod.rs:184-250`），靠枚举重放让 `info commands` 看得到，
+靠按名字特判让全限定调用走得通。`[实测]`：
+
+| 输入 | oracle | rtcl |
+|---|---|---|
+| `namespace eval ::oo {namespace export}` | `[a-z]*`（`tclOO.c:419`） | 空表 |
+| `namespace eval user {namespace path ::oo; class create X}` | `::user::X` | `invalid command name "class"`（`object` 同） |
+| `namespace eval user {namespace import ::oo::class; class create X}` | `::user::X` | `invalid command name "class"`（import 不报错，但什么都没导入） |
+| `info cmdtype ::oo::class` | `object` | `native`（用户建的类同样） |
+
+这是第一轮 §5“统一命令表”没覆盖到的最后一块，也是 `oo.test` 在
+oo-0.6/0.7 就中止的原因（`invalid command name "class"` / `"object"`），
+所有依赖 TclOO 的官方文件跟着废掉。
+
+## R4. 开放 bug 的架构根因
+
+### R4.1 官方套件 56 个 ERR 文件（当前二进制逐个重跑）
+
+| 类 | 文件数 | 文件 | 根因 |
+|---|---|---|---|
+| A. CLI 拒绝传参，测试起不了子解释器，挂到超时 | 6 | chanio exec io process socket unixInit | **N1** |
+| B. 崩溃（rc=134） | 5 | coroutine grapheme interp nre upvar | 见 R4.2 |
+| C. 挂死（rc=124） | 11 | chan fCmd for http ioCmd ooProp proc timer unicodeNormalize unixFCmd zlib | 见 R4.3 |
+| D. 加载期或前半段报错后中止（rc=1，无汇总行） | 18 | clock clock-ivm cmdAH encoding fileSystemEncoding fileSystem init msgcat oo package pkgMkIndex rename safe-stock safe-zipfs tcltest utfext winFCmd zipfs | 见下表 |
+| E. 正常退出但没有汇总行 | 7 | clock-no-tzdata httpProxy ooNext2 ooUtil range safe-stock86 tailcall | 没有逐个查；`rtcl: RTCL_TCL_LIBRARY override active` 横幅打在 stderr 上，验收脚本没设 `RTCL_QUIET=1` |
+| F. 现在已经能跑出汇总（12-06 之后修好的） | 9 | autoMkindex error execute fileName http11 icu listTypes mathop unicodeProperties | — |
+
+D 类的首个错误：
+
+| 文件 | 首个错误 | 归到 |
+|---|---|---|
+| clock、clock-ivm | `can't read "::tcl::clock::DataDir"` | K8（clock.tcl 初始化链没移植） |
+| fileSystemEncoding、fileSystem | `namespace eval` 里 `can't find package tcltest` | **N8** |
+| cmdAH | 首个失败是 `cd ~`：两边都失败，但文案不同——oracle `…: no such file or directory`，rtcl `…: No such file or directory (os error 2)`；之后 1793 例失败 | `cd` 的系统错误文案（其余 POSIX 错误文案两边一致）；1793 例的连锁待查 |
+| encoding | `can't read "pos": no such variable`，73 例失败后中止 | 待查 |
+| init | `can't read "varname"` | 待查 |
+| msgcat | `::msgcat::mcloadedlocales subcommand` 的 usage | **D1 余量**（子命令 usage） |
+| oo | oo-0.6/0.7：`invalid command name "class"` / `"object"` | **N11**，整个 oo.test 废掉 |
+| package | 151 例失败 | **N8** |
+| pkgMkIndex | `invalid command name "Puts"` | 待查 |
+| rename | rename-2.1 把内建改名再改回后失败，`unknown` 连锁：`self-referential recursion in "unknown" for command "list"` | `[推断]` 关联 N4，待压 |
+| tcltest | 33 例失败后中止（`exec [interpreter] test.tcl -h`） | **N1** |
+| utfext | `encoding profiles` 子命令不存在 | 9.1 新子命令未移植 |
+| zipfs | usage 文案 `"file volumes volumes name ?arg ...?"` | **D1 余量** |
+| safe-stock、safe-zipfs、winFCmd | 没取到首个错误 | 待查 |
+
+注意这批读数来自裸构建：`fileName` 的 `testgetplatform` 之类只在
+test-support 构建里有，D/F 两类的个别文件在真验收里的归类可能不同。
+
+### R4.2 崩溃类（5 个文件，全部 `[实测]`）
+
+| 官方用例 | 现象 | 位置 |
+|---|---|---|
+| coroutine-2.6 `coroutine foo {yield; rename foo {}; yield 1; return 2}` | panic `record` | `commands/coro.rs:388`：协程运行中把自己删掉，记录已销毁还接着用 |
+| coroutine-2.4 `return -code 100` 后再调一次 | `catch` 得 0，oracle 得 100 | 同一片：以非 0 码结束后的状态机 |
+| nre-4.2 ensemble 映射里的 `tailcall` | 栈溢出 | N9 同族 |
+| interp-15.8 `interp transfer` | 栈溢出 | 待查 |
+| grapheme `next` 参数个数错之后 | panic | `commands/misc.rs:4727` |
+| upvar-5.7（文件上下文） | panic `array host entry` | `vars.rs:315`，**N5/N6.1** |
+
+### R4.3 挂死类
+
+- proc-7.3：已独立复现（**N9**）。
+- 其余 10 个文件是“某个用例 FAILED 之后再无输出直到超时”；用
+  `tcltest::test` 包装定位到 for-6.17、ooProp-3.21、timer-1.1.2，单独跑
+  不挂，要带着前面的状态压。
+
+### R4.4 常红的门禁
+
+`crash-gate` 7 个 FAIL：`b03_alias_loop`（裸 `alias`，9.1 没有）、
+`b09_json_decode`/`b10_json_encode`（json 是 rtcl 扩展，oracle 没有）、
+`d14_wait`（`wait` 9.1 已移除）。两边解释器对这些命令的行为一致（都报
+`invalid command name`），探针钉的是已经裁掉的东西。
+
+### R4.5 已立案未解的桩
+
+`specs/KNOWN-STUBS.md` K1–K15：icu（K1–K4）、clock configure（K5–K8）、
+clock scan 校验（K9–K13）、`namespace children ::tcl::unsupported`（K14，
+解除条件写着“§5 统一命令表”，即 N4）、assemble（K15）。这些是诚实立案
+的，不算新问题；K9–K13 值得注意——Tcl 9.1 的 `clock scan` 在 clock.tcl 里
+是脚本，校验没跟过来，执行时别用 Rust 补。
+
+## R5. 执行清单
+
+按“先止血、再改结构”排。每项给证据位置、做法、验收。
+
+| 优先级 | 项 | 做什么 | 验收 |
+|---|---|---|---|
+| **P0** | X1 CLI 对齐 tclsh | 把 `rtcl-cli` 按 `tclMain.c` 重做：只认 `-encoding NAME FILE` 和位置参数，其余进 `argv`；`argv0`/`argc`/`argv`/`tcl_interactive` 按 `:348-364`；无脚本时 source `tcl_rcFileName`；stdin 循环按 `:445-534`（只有 tty 回显、错误走 stderr 并继续）；脚本模式按 `Tcl_FSEvalFileEx`（编码、`\x1A`、`couldn't read file` 文案、rc=1）；结束时求值 `exit %d`。`-c/-f/-i/-q` 去留是裁定项（R6.2）：默认建议 `-f` 作为隐藏别名保留一个版本，`-c/-i/-q` 删除，`--no-bytecode` 已有环境变量等价物。交互层的点命令和 `... ` 续行提示符要么删，要么在 `REPL-TCLSH-PARITY.md` 里把 oracle 换成 9.1 重新裁定。 | 附录 R-A.2 的 CLI 矩阵全 SAME；pty 对拍 8 例 SAME；`io`/`chanio`/`process`/`unixInit`/`exec`/`socket` 不再因 `unexpected argument` ERR。仓库工具里 `-f` 有 28 处、`-c` 2 处要跟着改。 |
+| **P0** | X2 去掉 `$[expr]`/`$(expr)` 语法糖 | 删 `rd/word.rs:245`、`:274-281` 的糖分支和 `try_parse_expr_sugar`；`parse_dollar` 的名字文法改为委托 `scan::skip_var_ref`；`skip_var_ref` 加 `tclParse.c:1450` 的空名数组臂（`(` 直接进下标扫描）；删 `Word::ExprSugar`、`compiler.rs:672`、`eval.rs:1793`；40 处单测改成钉 Tcl 9 的 `$()` 语义。 | N2 的五行全 SAME；扫描器模糊 6000 例 `$(` 家族归零；空名数组上补 `trace`、`global (k)` 的用例。 |
+| **P0** | X3 `info complete` 并入 `scan` | 顶层循环改调 `scan::skip_command`（参数化终止符集），补 `ParseAllWhiteSpace`/`ParseComment` 的 `\<NL>` 规则和 trailing-garbage 检查。 | N3 的五个最小输入 SAME；扫描器模糊非 `$(` 分歧归零。 |
+| **P0** | X4 命令表统一咽喉 | 新建 `cmd_mutate(resolve(source) → check(target) → unlink(source) → link(target))`，`rename`/`proc`/`hide`/`expose`/import/alias 全部走它。规则：`rename` 目标已存在报错（`tclBasic.c:3179`）；同名重定义保留表位（`:2926` 复用哈希条目——`note_insert` 不要先删后插）；定义即替换遮蔽的内建；`interp hide/expose` 作用于解析到的那个 facet；`info cmdtype` 改调 `resolve_command_common`。`import_aliases` 换 `FxHashedMap`。 | N4 的 6 行 SAME；命令 churn 模糊（40 种子 × 300 步）`info commands` 全序 SAME；`rename.test` 不再 ERR。 |
+| **P0** | X5 OO 对象/类入命令表 | `::oo::class`、`object`、`configurable` 以及用户建的每个类和对象，作为真正的命令登记到所在命名空间的命令表（`interp.cmd`），分派走 `resolve_command_common` 的一个 facet；`::oo` 导出 `[a-z]*`；`interp.oo` 只留对象状态，不再兼做命令登记处；删掉 `oo_ns_events` 的枚举重放和 `oo_hidden_ns_cmds`。与 X4 同批做最省事（同一个咽喉）。 | N11 的四行 SAME；`oo.test` 过 oo-0.x；`namespace children ::tcl::unsupported`（K14）随之解除。 |
+| **P0** | X6 变量链接统一咽喉 + 清掉可达 `expect` | `global`/`upvar`/`variable` 的创建合并到一个 `make_upvar`，先做 `tclVar.c:4670-4688` 的名字检查；`vars.rs` 里 “array host” 类 `.expect()` 改成返回错误或 debug 断言；相对限定名的链接目标解析归到统一的变量位置解析上。 | N5 的 5 行 SAME；变量模糊（24 种子 × 400 步）零 panic；`upvar.test` 整文件不 panic。 |
+| **P0** | X7 trace 分派按 Var 定位 | trace 集挂在 Var 上、按 `(宿主位置, 元素)` 匹配，不按名字串；帧销毁期的 trace 回调在栈回退之后触发。 | N6 的 5 行 SAME；upvar-5.1–5.7 全过。 |
+| **P0** | X8 协程与 grapheme 的 panic | `coro.rs:388` 的 `expect("record")`、`misc.rs:4727`。 | coroutine-2.4/2.6、grapheme.test 不崩。 |
+| **P0** | X9 把本轮的 instrument 变成门禁 | 见本表下方。 | — |
+| P1 | X10 编译产物失效 | 命令表变更（重定义/rename）让相关编译单元失效，或运行期校验内建身份。 | proc-7.3 返回 4；nre-4.2 不溢出。 |
+| P1 | X11 interp 家族 | 名字不复用；子解释器不带 `argc`/`argv`/`argv0`/`tcl_rcFileName`；safe 隐藏集按 oracle。 | N7 三行 SAME。 |
+| P1 | X12 包发现 | 让 `tclPkgUnknown` 的 glob 路径在 rtcl 上走得通（zipfs 下的 `glob`/`file exists`/`auto_path`），而不是另开一条 Rust 捷径。 | N8 两行 SAME；`package.test`、`fileSystem*.test` 能加载。 |
+| P1 | X13 崩溃/挂死的剩余用例 | interp-15.8、for-6.17、ooProp-3.21、timer-1.1.2、chan/ioCmd/zlib/fCmd/unixFCmd/unicodeNormalize/http；`cd` 的系统错误文案。 | 各自最小复现 + 过。 |
+| P1 | X14 门禁去常红 | crash-gate 的 4 个过期探针归档到 `crash-probes-known/`；probes-known 的 9 个 DIFF 逐个决定“修”还是“进 KNOWN-STUBS”；验收脚本设 `RTCL_QUIET=1`。 | crash-gate 0 fail 才算绿。 |
+| P2 | X15 D1 余量、F3 lint | usage 文案子命令名重复；`cmd_table.rs` 的 std HashMap。 | perf-lint 进 quick-gates。 |
+
+**X9 的具体形态**（本轮验证过是最便宜的杠杆）：把附录 R-A.3 的四个模糊
+器（扫描器、变量链接、命令表）入库到 `judge/fuzz/`，每个是“固定种子生
+成 → oracle 与 rtcl 各跑一遍 → `cmp` 输出”。不保存 oracle 基线，每次都现
+跑（两边加起来不到 1 秒）。再入库 `tools/ddmin.py`，红的时候自动给出最小
+操作序列。顺序建议：先把 X1–X8 做掉让它们变绿，再把“绿”钉成门禁。
+
+## R6. 裁定与原则记录
+
+1. **用户（2026-12-07）：** “非交互 tclsh 不回显命令结果，而 rtcl 的 `-c`
+   会回显——这也是问题”；“标准 tclsh 形式 `tclsh script.tcl arg1` 和
+   `rtcl -f script -- args`——这也是问题，**后面用同一原则判断**”。
+   理解为：CLI 与解释器本体适用同一条原则——**与 oracle 9.1 不一致就是
+   问题**，包括自创的便利功能。`docs/REPL-TCLSH-PARITY.md` 里以 8.6.17
+   为基准记的“有意分歧”（续行提示符、Ctrl-C）需要按 9.1 重新裁定。
+2. 待用户裁定：`-c/-f/-i/-q/--no-bytecode` 是否保留为隐藏别名。
+3. 第一轮的两条红线不变：脚本实现的函数不得用 Rust 重写；拷贝 oracle 输
+   出不算对齐。X11 和 K9–K13 的执行会碰到第一条。
+
+## 附录 R-A：脚本与最小复现
+
+本轮脚本的工作副本在 `/tmp/rtcl-review2/`（审查机器的临时目录，会被清
+理），**源码已经原样嵌在附录 R-B**，以那里为准。每个脚本都不到 150 行。
+
+### R-A.1 对拍模板（修正版）
+
+```bash
+# 用法：source lib.sh; both '标签' '脚本'   —— 两边都按文件跑，结果用 catch 包一层打印
+O=/home/nzinfo/src.note/rtcl/.refer/tcl910/inst/bin/tclsh9.1
+R=/home/nzinfo/src.note/rtcl/target/release/rtcl
+PF=/tmp/body.tcl
+both() { printf 'set code [catch {\n%s\n} r opts]\nputs "$code|[string map [list \\n |] $r]"\n' "$2" > $PF
+  o=$(RTCL_QUIET=1 timeout 20 $O $PF 2>&1 | head -8); r=$(RTCL_QUIET=1 timeout 20 $R -f $PF 2>&1 | head -8)
+  if [ "$o" = "$r" ]; then echo "SAME $1"; else echo "DIFF $1"; echo "  oracle: $o"; echo "  rtcl:   $r"; fi; }
+```
+
+注意：会把核心命令改名的用例（N4.1），`catch` 包装器要在改名之前求值，
+否则 oracle 也会因为 `set` 没了自己的包装器出错。带未配对括号的输入用
+`bcmp.py`（十六进制传参）。
+
+### R-A.2 CLI 矩阵
+
+`cli.py`（34 个调用形式，stdout/stderr/退出码三项对比）、`cli2.py`（脚本
+模式内部行为）、`ptydrive.py`（真 pty，先等安静期再逐行喂）。N1 表里的 15
+行就是这三个脚本的输出。
+
+### R-A.3 模糊器
+
+| 文件 | 内容 | 规模 | 本轮结果 |
+|---|---|---|---|
+| `fuzz_complete.tcl` | 随机 token 串喂 `info complete` 和 `subst -nocommands -nobackslashes` | 6000 例 | 239 DIFF（N2/N3） |
+| `fuzz_vars2.tcl` | 变量链接状态机：`set`/`unset`/`upvar`/`global`/`variable`/数组/trace/命名空间删建，22 种操作，最终状态全量 dump | 400 步/种子 | 24 种子 12 panic；排除已知类后 60 种子 57 一致 |
+| `fuzz_cmds.tcl` | 命令表 churn：定义/改名/删除/hide/expose/alias/import/命名空间删建，dump `info commands` 全序 | 300 步/种子 | 40 种子 34 DIFF |
+| `fuzz_order.tcl` | 纯序表 churn（只有全局 proc 的定义/改名/删除） | 200 步/种子 | 40 种子 40 DIFF |
+| `ddmin*.py` | delta 调试：对操作序列逐个删除，目标状态键仍分歧才接受 | — | 每个分歧 1–4 步 |
+
+已知类别的排除靠 `EXCLUDE` 环境变量，修完一类就把对应的排除条件删掉。
+
+### R-A.4 最小复现一览（都是一行，直接贴给执行者）
+
+```
+# N1  见 N1 表；最短的两条：rtcl script.tcl a b ；echo 'set x 1' | rtcl
+# N2  set (x) 5; puts $(x)            ;  puts $(1+2)          ;  set x $[list a b]
+# N3  info complete "a\<NL> " → 1    ;  info complete "# c\<NL>" → 0  ;  info complete {{}[ → 1
+# N4.1  proc set {args} {return P}; rename set myset; myset x 1
+# N4.2  proc a3 {args} {}; proc gg {args} {}; rename a3 gg
+# N4.3  proc a1 {args} {}; proc ii {args} {}; proc a1 {args} {}; lsearch -exact [info procs] a1
+# N4.4  proc lfilter {args} {return X}; rename lfilter {}; proc lfilter {args} {return X}; namespace eval ns [list rename lfilter r]
+#       （ns::r 已存在：oracle 报 already exists；rtcl 返回成功并覆盖 ns::r）
+# N4.5  namespace eval ns {}; namespace eval ns [list rename lseq P1]; namespace eval ns {info cmdtype P1}
+# N4.6  info cmdtype string
+# N5.1  set arr(k) 1; proc p {} {global arr(k)}; p
+# N5.4  namespace eval ns {variable v 9}; proc S {} {upvar 0 ns::v y; set y 88}; S; set ns::v
+# N5.5  namespace eval ns {variable v 9}; proc G {} {global ns::v; unset ns::v; info exists ns::v}; G
+# N6.1  官方 upvar-5.4/5.5/5.6
+# N6.3  array set {} {a 1}; proc cb args {puts fired}; trace add variable (a) read cb; set (a)
+# N6.4  set b 0; proc cb args {puts fired}; trace add variable b array cb; array size b
+# N6.5  proc cb args {}; trace add variable b write cb; lsearch -exact [info vars] b
+# N7.1  set a [interp create]; interp delete $a; set b [interp create]; list $a $b
+# N7.2  [interp create] eval {info globals}
+# N7.3  interp create -safe → info commands / interp hidden
+# N8  namespace eval ns { package require tcltest 2.5 }   ;   glob //zipfs:/app/tcl_library/*/pkgIndex.tcl
+# N9  官方 proc-7.3
+# N11 namespace eval user {namespace path ::oo; class create X}   ;   namespace eval ::oo {namespace export}
+# R4.2  coroutine foo ::apply [list {} {yield; rename foo {}; yield 1; return 2}]; foo
+```
+
+## 附录 R-B：脚本源码（本轮用过的 instrument，原样）
+
+> 下面是从审查目录原样拷来的脚本。路径常量按本机写死（oracle
+> `.refer/tcl910/inst/bin/tclsh9.1`、被测 `target/release/rtcl`），入库到
+> `judge/fuzz/` 时改成相对仓库根。运行方式见 R-A.3 的表：oracle 先跑一遍
+> 生成操作序列（`DUMPOPS=文件`），然后两边用 `OPSFILE=文件` 各重放一遍，
+> `cmp` 输出。已知类别的排除靠 `EXCLUDE` 环境变量。
+
+### R-B.1 扫描器模糊 `fuzz_complete.tcl`
+
+```tcl
+# deterministic differential fuzz: info complete + subst -nocommands -nobackslashes
+set seed 20261207
+proc rnd {n} { global seed; set seed [expr {($seed * 1103515245 + 12345) & 0x7fffffff}]; return [expr {$seed % $n}] }
+set chars [list \{ \} \[ \] \" \\ \# \; \$ x \n { } * \( \) : a \t]
+for {set i 0} {$i < 6000} {incr i} {
+    set n [expr {1 + [rnd 14]}]
+    set s ""
+    for {set j 0} {$j < $n} {incr j} { append s [lindex $chars [rnd [llength $chars]]] }
+    if {$i % 3 == 1} { set s "# $s" }
+    if {$i % 3 == 2} { set s "set x \[$s" }
+    set c [catch {info complete $s} r]
+    set d [catch {subst -nocommands -nobackslashes $s} r2]
+    set ih [binary encode hex [encoding convertto utf-8 $s]]
+    set h [binary encode hex [encoding convertto utf-8 $r2]]
+    puts "$i|$ih|$c|$r|$d|$h"
+}
+```
+
+### R-B.2 变量链接模糊 `fuzz_vars2.tcl`
+
+```tcl
+# stateful variable-link differential fuzz: generate (oracle) / replay (both) + final state dump
+# env: SEED, STEPS, OPSFILE (replay mode: file with one "op|name|other|act" line per step)
+set SEED [expr {[info exists ::env(SEED)] ? $::env(SEED) : 1}]
+set STEPS [expr {[info exists ::env(STEPS)] ? $::env(STEPS) : 1200}]
+proc rnd {n} { global seed; set seed [expr {($seed * 1103515245 + 12345) & 0x7fffffff}]; return [expr {$seed % $n}] }
+proc pick {l} { lindex $l [rnd [llength $l]] }
+set seed $SEED
+array set arr {k init j init}
+set a 0; set b 0; set c 0
+namespace eval ns { variable v 0 ; variable w 0 ; variable a ; array set a {k 0} }
+proc T {n e op} { global tlog; lappend tlog [list $n $e $op [catch {info exists [list $n]} r] $r] }
+proc Q {target action val} {
+    upvar 1 $target t
+    switch -- $action {
+        set     { return [set t $val] }
+        get     { return [set t] }
+        unset   { unset t ; return {} }
+        exists  { return [info exists t] }
+        names   { return [lsort [array names t]] }
+        unsets  { unset -nocomplain -- t ; return {} }
+        append  { return [append t $val] }
+        relink  { upvar 0 $target u ; return [info exists u] }
+        default { return bad }
+    }
+}
+proc G {name action val} {
+    global $name
+    switch -- $action {
+        set     { return [set $name $val] }
+        unset   { catch {unset $name} ; return [info exists $name] }
+        get     { return [set $name] }
+        exists  { return [info exists $name] }
+        default { return bad }
+    }
+}
+proc S {a b action} {
+    upvar 0 $a x
+    upvar 0 $b y
+    if {$action eq 1} { catch {set x 77} }
+    if {$action eq 2} { catch {set y 88} }
+    if {$action eq 3} { catch {unset -nocomplain -- x} }
+    return [list [catch {set x}] [catch {set y}]]
+}
+set ALL {a b c arr(k) arr(j) arr() x() ns::v ns::w ns::a(k) ""}
+set OPS {}
+if {[info exists ::env(OPSFILE)]} {
+    set f [open $::env(OPSFILE)]; set OPS [read -nonewline $f]; close $f
+    set STEPS [llength [split $OPS \n]]
+} else {
+    for {set i 0} {$i < $STEPS} {incr i} {
+        set name [pick $ALL]; set other [pick $ALL]
+        set op [rnd 22]
+        set act [pick {set get unset exists names size unsets append relink}]
+        set gact [pick {set unset get exists}]
+        set sact [pick {1 2 3}]
+        set p1 [pick {{} k j *}] ; set p2 [pick {j l ""}] ; set p3 [pick {read write unset array}] ; set p4 [pick {read write unset array}]
+        # EXCLUDE: known bugs kept out of the search (env EXCLUDE=1): op6 = upvar 0 <qualified>, op4 relink, op5 with element-shaped name
+        set skip 0
+        if {[info exists ::env(EXCLUDE)] && ($op == 6 || ($op == 4 && $act eq "relink") || ($op == 5 && [string match {*(*} $name]))} { set skip 1 }
+        if {[info exists ::env(EXCLUDE)] && $::env(EXCLUDE) > 1 && (($op == 5 && [string match ns::* $name]) || ($op == 13 && ($p3 eq "array" || $name in {{(a)} {} x() arr() {}} || $name eq "")) || ($op == 4 && $act in {unset unsets} && [string match ns::* $name]))} { set skip 1 }
+        if {$skip} { set i [expr {$i - 1}]; continue }
+        append OPS "$op|$name|$other|$act|$gact|$sact|$p1|$p2|$p3|$p4\n"
+    }
+    if {[info exists ::env(DUMPOPS)]} { set f [open $::env(DUMPOPS) w]; puts -nonewline $f $OPS; close $f }
+    catch {unset skip}
+}
+set tlog {}
+set i 0
+foreach line [split [string trimright $OPS \n] \n] {
+    lassign [split $line |] op name other act gact sact p1 p2 p3 p4
+    set v "v$i"
+    switch -- $op {
+        0  { catch {set $name $v} }
+        1  { catch {set $name} }
+        2  { catch {unset $name} }
+        3  { catch {info exists $name} }
+        4  { catch {Q $name $act $v} }
+        5  { catch {G $name $gact $v} }
+        6  { catch {S $name $other $sact} }
+        7  { catch {namespace eval ns [list variable $name]} }
+        8  { catch {array unset arr $p1} }
+        9  { catch {array set arr [list k $v $p2 $v]} }
+        10 { catch {incr $name} }
+        11 { catch {array get arr} }
+        12 { catch {array exists $name} }
+        13 { catch {trace add variable $name $p3 T} }
+        14 { catch {trace remove variable $name $p4 T} }
+        15 { catch {trace info variable $name} }
+        16 { catch {apply {{t} { upvar #0 $t u ; set u 5 }} $name} }
+        17 { catch {array names arr} }
+        18 { catch {info vars} }
+        19 { catch { namespace delete ns ; namespace eval ns { variable v 9 ; variable w 9 ; variable a ; array set a {k 9} } } }
+        20 { catch {array names {}} }
+        21 { catch {lappend $name $v} }
+    }
+    incr i
+}
+# ---- final state dump
+set out {}
+foreach n $ALL { append out [list V $n [catch {set $n} r] $r [catch {array exists $n}] [catch {array size $n}] [catch {lsort [array names $n]}]] \n }
+append out [list G [catch {lsort [array get arr]} r] $r] \n
+append out [list E [catch {lsort [array get {}]} r] $r] \n
+append out [list X [catch {lsort [array get x()} r] $r] \n
+append out [list VARS [catch {lsort [info vars]} r] $r] \n
+foreach n $ALL { append out [list TR $n [catch {trace info variable $n} r] [lsort $r]] \n }
+append out [list TLOG [catch {lsort $tlog} r] $r] \n
+puts $out
+```
+
+### R-B.3 命令表 churn `fuzz_cmds.tcl`
+
+```tcl
+# command-table churn differential fuzz (generate / replay) + full-order dump
+set SEED [expr {[info exists ::env(SEED)] ? $::env(SEED) : 1}]
+set STEPS [expr {[info exists ::env(STEPS)] ? $::env(STEPS) : 200}]
+proc rnd {n} { global seed; set seed [expr {($seed * 1103515245 + 12345) & 0x7fffffff}]; return [expr {$seed % $n}] }
+proc pick {l} { lindex $l [rnd [llength $l]] }
+set seed $SEED
+proc P1 {args} { return P1 }
+proc p2 {args} { return p2 }
+namespace eval ns { proc q {args} { return nsq } ; proc q2 {args} { return nsq2 } }
+namespace eval ns2 { proc r {args} { return ns2r } }
+# name universe: user procs (global), ns procs, imported aliases, a few builtins
+set NAMES_U {P1 p2 z3 ns::q ns::q2 ns2::r}
+set NAMES_B {lreverse lrepeat lfilter lseq lrtheme}
+set NAMES [concat $NAMES_U $NAMES_B]
+set OPS {}
+if {[info exists ::env(OPSFILE)]} {
+    set f [open $::env(OPSFILE)]; set OPS [read -nonewline $f]; close $f
+} else {
+    for {set i 0} {$i < $STEPS} {incr i} {
+        set op [rnd 18]
+        set name [pick $NAMES]
+        set new [pick {P1 p2 z3 w4 ns::q ns::q2 ns2::r ns::w4 {} ns:: ns2:: ns::p2 lseq lseq2}]
+        set pat [pick {{*} * P* p* ns::* ns2::* *q*}]
+        append OPS "$op|$name|$new|$pat\n"
+    }
+    if {[info exists ::env(DUMPOPS)]} { set f [open $::env(DUMPOPS) w]; puts -nonewline $f $OPS; close $f }
+}
+set i 0
+foreach line [split [string trimright $OPS \n] \n] {
+    lassign [split $line |] op name new pat
+    switch -- $op {
+        0  { catch {proc $name {args} { return "def$i" }} }
+        1  { catch {rename $name $new} }
+        2  { catch {rename $name {}} }
+        3  { catch {interp hide {} $name} }
+        4  { catch {interp expose {} $name} }
+        5  { catch {interp alias {} $name {} $new} }
+        6  { catch {namespace import -force $pat} }
+        7  { catch {namespace import $pat} }
+        8  { catch {namespace forget $pat} }
+        9  { catch {namespace eval ns [list proc [namespace tail $name] {args} { return nsdef$i }]} }
+        10 { catch {trace add execution $name enter {apply {a {}}}} }
+        11 { catch {trace remove execution $name enter {apply {a {}}}} }
+        12 { catch {namespace delete ns2 ; namespace eval ns2 { proc r {args} { return ns2r } ; proc w4 {args} { return ns2w4 } }} }
+        13 { catch {proc [namespace tail $name] {args} {return top$i}} }
+        14 { catch {namespace eval ns [list rename [namespace tail $name] [namespace tail $new]]} }
+        15 { catch {namespace eval ns [list interp hide {} [namespace tail $name]]} }
+        16 { catch {auto_qualify $name ::} }
+        17 { catch {namespace origin $name} }
+    }
+    incr i
+}
+# ---- dump
+set out {}
+foreach n $NAMES {
+    append out [list C $n [catch {info command $n} r] $r [catch {info cmdtype $n} r2] $r2 [catch {$n} r3] $r3] \n
+}
+append out [list CMDS [catch {info commands} r] $r] \n
+append out [list PROCS [catch {info procs} r] $r] \n
+append out [list HIDDEN [catch {interp hidden {}} r] $r] \n
+append out [list NSCMDS [catch {namespace eval ns {info commands}} r] $r] \n
+append out [list NSPROCS [catch {namespace eval ns {info procs}} r] $r] \n
+append out [list ALIASES [catch {interp aliases {}} r] $r] \n
+puts $out
+```
+
+### R-B.4 纯序表 churn `fuzz_order.tcl`
+
+```tcl
+# pure command-order churn: define / rename / delete global procs and imported ns procs only
+set SEED [expr {[info exists ::env(SEED)] ? $::env(SEED) : 1}]
+set STEPS [expr {[info exists ::env(STEPS)] ? $::env(STEPS) : 200}]
+proc rnd {n} { global seed; set seed [expr {($seed * 1103515245 + 12345) & 0x7fffffff}]; return [expr {$seed % $n}] }
+proc pick {l} { lindex $l [rnd [llength $l]] }
+set seed $SEED
+set NAMES {aa bb cc dd ee ff gg hh ii jj kk a1 a2 a3 ns::p ns::q ns2::p ns2::q}
+set OPS {}
+if {[info exists ::env(OPSFILE)]} {
+    set f [open $::env(OPSFILE)]; set OPS [read -nonewline $f]; close $f
+} else {
+    for {set i 0} {$i < $STEPS} {incr i} {
+        set op [rnd 7]
+        set name [pick $NAMES]
+        set new "x[expr {$i * 2}][pick {aa bb cc dd}]"
+        if {$op == 1 && $i % 5 == 4} { set new [pick {aa bb cc dd ee ff gg hh ii jj kk a1 a2 a3}] }
+        append OPS "$op|$name|$new\n"
+    }
+    if {[info exists ::env(DUMPOPS)]} { set f [open $::env(DUMPOPS) w]; puts -nonewline $f $OPS; close $f }
+}
+namespace eval ns {}
+namespace eval ns2 {}
+foreach line [split [string trimright $OPS \n] \n] {
+    lassign [split $line |] op name new
+    switch -- $op {
+        0 { catch {proc $name {args} {return 1}} }
+        1 { catch {rename $name $new} }
+        2 { catch {rename $name {}} }
+        3 { catch {namespace eval ns [list proc [namespace tail $name] {args} {return 1}]} }
+        4 { catch {namespace eval ns2 [list proc [namespace tail $name] {args} {return 1}]} }
+        5 { catch {namespace import $name} }
+        6 { catch {namespace forget $name} }
+    }
+}
+set out {}
+append out [list CMDS [catch {info commands} r] $r] \n
+append out [list PROCS [catch {info procs} r] $r] \n
+append out [list NS [catch {namespace eval ns {info commands}} r] $r] \n
+append out [list NS2 [catch {namespace eval ns2 {info commands}} r] $r] \n
+puts $out
+```
+
+### R-B.5 delta 调试 `ddmin2.py`
+
+```python
+#!/usr/bin/env python3
+"""delta-debug a replayable op list until minimal: the same state-dump key still diverges."""
+import subprocess, sys, os, tempfile
+O = '/home/nzinfo/src.note/rtcl/.refer/tcl910/inst/bin/tclsh9.1'
+R = '/home/nzinfo/src.note/rtcl/target/release/rtcl'
+import importlib.util
+F = '/tmp/rtcl-review2/probes/fuzz_vars2.tcl'
+OPS = {'set','get','unset','exists','names','size','unsets','append','relink','set','unset','get','exists'}
+DESC = {}
+def describe(line):
+    if '|' in line and len(line.split('|')) == 4:
+        op, name, new, pat = line.split('|'); op = int(op)
+        return {0: f'proc {name}', 1: f'rename {name} -> {new}', 2: f'rename {name} -> {{}}', 3: f'interp hide {{}} {name}',
+                4: f'interp expose {{}} {name}', 5: f'interp alias {{}} {name} -> {new}', 6: f'namespace import -force {pat}',
+                7: f'namespace import {pat}', 8: f'namespace forget {pat}', 9: f'proc ns::[tail {name}]', 10: f'trace add execution {name}',
+                11: f'trace remove execution {name}', 12: 'namespace delete ns2; recreate', 13: f'proc [tail {name}]', 14: f'ns: rename [tail {name}] -> [tail {new}]',
+                15: f'ns: interp hide {{}} [tail {name}]', 16: f'auto_qualify {name}', 17: f'namespace origin {name}'}[op]
+    op, name, other, act, gact, sact, p1, p2, p3, p4 = line.split('|'); op = int(op)
+    return {0: f'set {name} V', 1: f'set {name}', 2: f'unset {name}', 3: f'info exists {name}',
+         4: f'upvar1 {name} -> t; t {act}', 5: f'global {name}; {gact}', 6: f'upvar0 {name}->x, {other}->y; act {sact}',
+         7: f'namespace eval ns [list variable {name}]', 8: f'array unset arr {p1}', 9: f'array set arr {{k V {p2} V}}',
+         10: f'incr {name}', 11: 'array get arr', 12: f'array exists {name}', 13: f'trace add variable {name} {p3}',
+         14: f'trace remove variable {name} {p4}', 15: f'trace info variable {name}', 16: f'upvar #0 {name} -> u; set u 5',
+         17: 'array names arr', 18: 'info vars', 19: 'namespace delete ns; recreate', 20: 'array names {}', 21: f'lappend {name} V'}[op]
+def run(b, path, env):
+    e = dict(os.environ); e.update(env)
+    f = globals()['F']
+    p = subprocess.run([b] + (['-f', f] if b == R else [f]), capture_output=True, text=True, errors='replace', env=e, timeout=60)
+    return p.stdout, p.stderr, p.returncode
+def compare(lines, seed):
+    path = f'/tmp/rtcl-review2/tools/_ops_{os.getpid()}.txt'
+    open(path, 'w').write('\n'.join(lines) + '\n')
+    env = {'SEED': str(seed), 'OPSFILE': path, 'EXCLUDE': os.environ.get('EXCLUDE', '')}
+    oo, oe, orc = run(O, path, env)
+    ro, re, rrc = run(R, path, env)
+    if 'panicked' in ro + re:
+        raise SystemExit('oracle panicked?! ' + (oe + re)[:300])
+    if orc != 0:
+        raise SystemExit(f'oracle rc={orc}: {(oe)[:300]}')
+    if 'panicked' in re:
+        return ('PANIC', re.split('panicked at')[1].strip().splitlines()[0][:80])
+    a, b = oo.splitlines(), ro.splitlines()
+    if len(a) != len(b):
+        return ('SHAPE', f'{len(a)} vs {len(b)}')
+    keys = tuple(x.split(' ', 2)[0:2][0] + ' ' + (x.split(' ', 2)[1] if x.startswith(('V ', 'TR ')) else '')
+                 for x, y in zip(a, b) if x != y)
+    return ('DIFF', keys) if keys else ('SAME', ())
+def minimize(lines, seed, want):
+    """want: signature predicate on compare() result."""
+    def ok(ls):
+        try: r = compare(ls, seed)
+        except SystemExit: return None
+        return r if want(r) else None
+    cur = lines
+    r = ok(cur)
+    if r is None: raise SystemExit('initial sequence does not reproduce')
+    changed = True
+    while changed:
+        changed = False
+        i = 0
+        while i < len(cur):
+            cand = cur[:i] + cur[i+1:]
+            if cand and ok(cand) is not None:
+                cur = cand; changed = True
+            else:
+                i += 1
+    return cur, ok(cur)
+if __name__ == '__main__':
+    seed = int(sys.argv[1]); src = sys.argv[2]
+    if len(sys.argv) > 3: F = sys.argv[3]
+    if len(sys.argv) > 4: OPS = None
+    lines = [l for l in open(src).read().split('\n') if l]
+    full = compare(lines, seed)
+    print('full:', full[0], full[1] if full[0] == 'PANIC' else full[1][:6], f'({len(lines)} ops)')
+    if full[0] == 'SAME': raise SystemExit
+    if full[0] == 'PANIC':
+        want = lambda r: r[0] == 'PANIC'
+    else:
+        key = full[1][0]
+        want = lambda r: r[0] == 'DIFF' and key in r[1]
+        print('target key:', key)
+    cur, r = minimize(lines, seed, want)
+    print(f'minimal: {len(cur)} ops ->', r[0], r[1] if r[0] == 'PANIC' else r[1])
+    for i, l in enumerate(cur): print(f'  {i}: {describe(l)}')
+    open(f'/tmp/rtcl-review2/min-{seed}.txt', 'w').write('\n'.join(cur) + '\n')
+```
+
+### R-B.6 CLI 矩阵 `cli.py`
+
+```python
+#!/usr/bin/env python3
+"""CLI differential: run oracle / rtcl with identical argv tail + stdin + env; show streams + rc."""
+import subprocess, sys, os, tempfile
+O = '/home/nzinfo/src.note/rtcl/.refer/tcl910/inst/bin/tclsh9.1'
+R = '/home/nzinfo/src.note/rtcl/target/release/rtcl'
+T = '/tmp/rtcl-review2/tools'
+def run(b, args, stdin=None, env=None, cwd=None):
+    e = dict(os.environ); e.update(env or {})
+    p = subprocess.run([b] + args, input=stdin, capture_output=True, text=True, errors='replace', env=e, cwd=cwd, timeout=30)
+    out = p.stdout.replace(O, 'BIN').replace(R, 'BIN')
+    err = p.stderr.replace(O, 'BIN').replace(R, 'BIN')
+    return out, err, p.returncode
+def show(label, args, stdin=None, env=None, cwd=None):
+    o = run(O, args, stdin, env, cwd); r = run(R, args, stdin, env, cwd)
+    same = o == r
+    print(f"{'SAME' if same else 'DIFF'} {label}")
+    if not same:
+        print(f"      oracle: out={o[0]!r} err={o[1]!r} rc={o[2]}")
+        print(f"      rtcl:   out={r[0]!r} err={r[1]!r} rc={r[2]}")
+    else:
+        print(f"      both:   out={o[0]!r} rc={o[2]}")
+open(f'{T}/s_vars.tcl', 'w').write('puts "argc=$argc argv=$argv argv0=$argv0"; puts "interp=$tcl_interactive script=[info script] name=[info nameofexecutable]"\n')
+open(f'{T}/s_noecho.tcl', 'w').write('set x 1; set y 2\n')
+open(f'{T}/s_err.tcl', 'w').write('puts out; error boom\n')
+open(f'{T}/s_exit3.tcl', 'w').write('exit 3\n')
+open(f'{T}/s_shebang.tcl', 'w').write('#!/usr/bin/env tclsh\nputs "hi argv=$argv"\n')
+open(f'{T}/s_e1a.tcl', 'wb').write(b'puts A\x1aputs B\n')
+open(f'{T}/s_dir_target', 'w').write('set f [open stdout w]; puts -nonewline $f "x"; flush $f; puts stderr "err"; exit 4\n')
+rc = tempfile.mkdtemp(); open(rc + '/.tclshrc', 'w').write('puts "RC-SOURCED argv0=$argv0 interactive=$tcl_interactive"; set rcvar 7\n')
+E = {'HOME': rc}
+mode = sys.argv[1] if len(sys.argv) > 1 else 'all'
+if mode in ('all', 'A'):
+    show('A1 positional script + args', [f'{T}/s_vars.tcl', 'a', 'b'], '', E)
+    show('A2 -encoding utf-8 script', ['-encoding', 'utf-8', f'{T}/s_vars.tcl', 'x'], '', E)
+    show('A3 stdin + -- a b', ['--', 'a', 'b'], 'puts "argc=$argc argv=$argv argv0=$argv0 interp=$tcl_interactive"', E)
+    show('A4 -c (rtcl flag; tclsh: plain argv)', ['-c', 'expr 1+2'], 'puts "stdin-mode argv=$argv"', E)
+    show('A5 unknown option -zz', ['-zz'], 'puts "stdin-mode argv=$argv"', E)
+    show('A6 -encoding alone (odd form)', ['-encoding', f'{T}/s_vars.tcl'], 'puts "stdin-mode argv=$argv"', E)
+    show('A7 nonexistent script', [f'{T}/nope.tcl'], '', E)
+    show('A8 directory as script', [rc], '', E)
+    show('A9 relative script path', ['s_vars.tcl', 'q'], '', E, cwd=T)
+    show('A10 file with NUL byte', [f'{T}/s_nul.tcl'], '', E) if open(f'{T}/s_nul.tcl','wb').write(b'puts A\x00puts B\n') else None
+if mode in ('all', 'B'):
+    show('B1 vars in script mode', [f'{T}/s_vars.tcl'], '', E)
+    show('B2 no args, non-tty stdin', [], 'puts "argc=$argc argv=$argv argv0=$argv0 interp=$tcl_interactive"\n', E)
+if mode in ('all', 'C'):
+    show('C1 non-tty stdin: result echo', [], 'set x 1; set y 2\n', E)
+    show('C2 non-tty stdin: two commands', [], 'set x 1\nset y 2\n', E)
+    show('C3 non-tty stdin: error then continue', [], 'puts one\nerror boom\nputs two\n', E)
+    show('C4 non-tty stdin: multi-line proc', [], 'proc p {} {\n  return 5\n}\nputs [p]\n', E)
+    show('C5 non-tty stdin: incomplete at EOF', [], 'proc p {\n', E)
+    show('C6 non-tty stdin: result of multiline cmd', [], 'expr {1 +\n 2}\n', E)
+    show('C7 stdin: exit code', [], 'exit 3\n', E)
+    show('C8 stdin: two statements on one line with error mid-way', [], 'set a 1; error x; set b 2\nputs "$a [info exists b]"\n', E)
+if mode in ('all', 'D'):
+    show('D1 .tclshrc sourced, stdin mode', [], 'puts "rcvar=[catch {set rcvar}] $rcvar"\n', E)
+    show('D2 .tclshrc NOT sourced with script', [f'{T}/s_noecho.tcl'], '', E)
+    show('D3 .tclshrc NOT sourced: -encoding form', ['-encoding', 'utf-8', f'{T}/s_noecho.tcl'], '', E)
+if mode in ('all', 'E'):
+    show('E1 script error: streams + rc', [f'{T}/s_err.tcl'], '', E)
+    show('E2 exit 3', [f'{T}/s_exit3.tcl'], '', E)
+    show('E3 no result echo in script mode', [f'{T}/s_noecho.tcl'], '', E)
+    show('E4 shebang + args', [f'{T}/s_shebang.tcl', 'k'], '', E)
+    show('E5 \\x1a in file', [f'{T}/s_e1a.tcl'], '', E)
+    show('E6 stdout/stderr/exit', [f'{T}/s_dir_target.tcl'], '', E)
+    show('E7 script reads stdin', [f'{T}/s_gets.tcl'], 'line-from-stdin\n', E) if open(f'{T}/s_gets.tcl','w').write('gets stdin l; puts "got=$l argv=$argv"') else None
+```
+
+### R-B.7 pty 驱动 `ptydrive.py`（`if __name__` 之后的调用段从略）
+
+```python
+#!/usr/bin/env python3
+"""Drive a shell in a real pty: wait for a quiet period, send lines one by one, capture everything."""
+import os, sys, time, select, subprocess, signal, fcntl, termios, pty
+O = '/home/nzinfo/src.note/rtcl/.refer/tcl910/inst/bin/tclsh9.1'
+R = '/home/nzinfo/src.note/rtcl/target/release/rtcl'
+def drive(cmd, lines, env=None, settle=0.6, idle=0.5, total=8.0):
+    e = dict(os.environ); e.update(env or {}); e.setdefault('TERM', 'xterm')
+    master, slave = pty.openpty()
+    def pre():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    p = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, env=e, preexec_fn=pre, close_fds=False)
+    os.close(slave)
+    buf = b''
+    def read_for(sec):
+        nonlocal buf
+        end = time.time() + sec
+        while time.time() < end:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if r:
+                try:
+                    d = os.read(master, 65536)
+                except OSError:
+                    return False
+                if not d: return False
+                buf += d
+        return True
+    read_for(settle)
+    for l in lines:
+        try: os.write(master, l.encode() + b'\n')
+        except OSError: break
+        read_for(idle)
+    t0 = time.time()
+    while time.time() - t0 < total and p.poll() is None and read_for(0.2):
+        pass
+    if p.poll() is None:
+        try: os.write(master, b'\x04')  # EOF
+        except OSError: pass
+        try: p.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            p.kill(); p.wait()
+    read_for(0.3)
+    os.close(master)
+    return buf.decode('utf-8', 'replace').replace('\r', ''), p.returncode
+def show(label, lines, env=None, args=None):
+    o = drive([O] + (args or []), lines, env); r = drive([R] + (args or []), lines, env)
+    same = o == r
+    print(f"{'SAME' if same else 'DIFF'} {label}")
+    print(f"      oracle: {o[0]!r} rc={o[1]}")
+    if not same: print(f"      rtcl:   {r[0]!r} rc={r[1]}")
+```

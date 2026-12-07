@@ -180,6 +180,18 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             };
 
+            // X13/timer-12.8/12.9（oracle 溢出律 2026-12-08）：µs 内部域
+            // 溢出 = "time too far away" + TCL TIME OVERFLOW——比较基 =
+            // **单调钟 µs**（clock monotonic 同源；tclTimer 内部比较的
+            // 钟源，12.9 注「内部比较只到秒级」）；ms 域加法不溢，µs 域
+            // 才溢；i128 宽化判（release 回绕曾吞检）。
+            if (super::clock::monotonic_us() as i128)
+                + (ms as i128).saturating_mul(1000)
+                > i64::MAX as i128
+            {
+                super::list::set_error_code(interp, "TCL TIME OVERFLOW");
+                return Err(Error::runtime("time too far away", ErrorCode::Generic));
+            }
             if args.len() == 2 {
                 // after ms — synchronous sleep. Hosts that cannot block
                 // (browser Worker) reject it; there one must use the
@@ -209,6 +221,19 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn schedule_event(interp: &mut Interp, delay_ms: u64, script: String, is_idle: bool) -> u64 {
+    schedule_event_info(interp, delay_ms, script, is_idle, 0, 0)
+}
+
+/// X13/timer-14.x：带信息域的排程（timer in = monotonic 绝对 µs、
+/// timer at = wallclock 绝对 µs——info 细节 3 元形的来源）。
+fn schedule_event_info(
+    interp: &mut Interp,
+    delay_ms: u64,
+    script: String,
+    is_idle: bool,
+    info_domain: u8,
+    info_abs_us: i64,
+) -> u64 {
     let id = interp.next_event_id;
     interp.next_event_id += 1;
     let fire_at_ms = if is_idle {
@@ -221,6 +246,8 @@ fn schedule_event(interp: &mut Interp, delay_ms: u64, script: String, is_idle: b
         fire_at_ms,
         script,
         is_idle,
+        info_domain,
+        info_abs_us,
     });
     id
 }
@@ -310,12 +337,16 @@ fn after_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     if args.len() == 2 {
-        // List all pending event IDs
-        let ids: Vec<String> = interp
+        // List all pending event IDs（队列 + 泵批在途——快照趟内批中未
+        // 触发者 tclsh 同样在列，oracle 8.3/8.4 钉形）。
+        let mut ids: Vec<String> = interp
             .event_queue
             .iter()
             .map(|ev| format!("after#{}", ev.id))
             .collect();
+        if let Some(b) = interp.event_batch.as_ref() {
+            ids.extend(b.iter().map(|ev| format!("after#{}", ev.id)));
+        }
         return Ok(Value::from_str(&ids.join(" ")));
     }
 
@@ -338,18 +369,43 @@ fn after_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let ev = interp
         .event_queue
         .iter()
-        .find(|ev| ev.id == id);
-    if ev.is_none() {
-        super::list::set_error_code(interp, &format!("TCL LOOKUP EVENT {}", target));
-        return Err(Error::runtime(
-            format!("event \"{}\" doesn't exist", target),
-            ErrorCode::NotFound,
-        ));
-    }
-    let ev = ev.unwrap();
+        .find(|ev| ev.id == id)
+        .or_else(|| {
+            interp
+                .event_batch
+                .as_ref()
+                .and_then(|b| b.iter().find(|ev| ev.id == id))
+        });
+    let ev = match ev {
+        Some(ev) => ev,
+        None => {
+            super::list::set_error_code(interp, &format!("TCL LOOKUP EVENT {}", target));
+            return Err(Error::runtime(
+                format!("event \"{}\" doesn't exist", target),
+                ErrorCode::NotFound,
+            ));
+        }
+    };
 
-    let kind = if ev.is_idle { "idle" } else { "timer" };
-    Ok(Value::from_str(&format!("{} {}", ev.script, kind)))
+    // X13/timer-14.x（oracle info 细节形 2026-12-08）：域 0 = after 形
+    // {script timer|idle}；域 1/2 = 3 元 {script monotonic|wallclock
+    // 绝对µs}。脚本经列表词括（6.22/8.3 D1 钉形——含空格脚本不裂元）。
+    Ok(Value::from_str(&match ev.info_domain {
+        1 => format!(
+            "{} monotonic {}",
+            crate::value::tcl_quote(&ev.script),
+            ev.info_abs_us
+        ),
+        2 => format!(
+            "{} wallclock {}",
+            crate::value::tcl_quote(&ev.script),
+            ev.info_abs_us
+        ),
+        _ => {
+            let kind = if ev.is_idle { "idle" } else { "timer" };
+            format!("{} {}", crate::value::tcl_quote(&ev.script), kind)
+        }
+    }))
 }
 
 // ---------- vwait ----------
@@ -561,6 +617,8 @@ impl Interp {
             fire_at_ms: 0,
             script: script.to_string(),
             is_idle: false,
+            info_domain: 0,
+            info_abs_us: 0,
         });
     }
 
@@ -667,13 +725,20 @@ fn process_events(
     }
 
     // X13/timer-5.1（oracle {2 24 4} 钉形，2026-12-07）：事件泵 =
-    // **快照趟**——入泵时已排队者触发，趟内链式新增（回调里 after
+    // **快照趟**——入泵时**已到期**者触发，趟内链式新增（回调里 after
     // idle/in）让到**下一趟**（tclsh 的 ServiceIdle 快照语义 + vwait
     // trace 即返在趟边界断出）。按 fire-time 序出队（timer-3.3 律：
     // 200ms 的 cancel 必先于 300ms 的事件）。
-    let mut batch = std::mem::take(&mut interp.event_queue);
+    // X13/timer-8.3（oracle 8.3/8.4 钉形，2026-12-08）：快照 = **仅到
+    // 期者**——未到期项留队列（回调内 `after info` 可见，oracle
+    // foo 回调见 1000ms 项；原形整队搬批 → 回调内 info 恒空）。
+    let (due, rest): (Vec<crate::interp::TimedEvent>, Vec<crate::interp::TimedEvent>) =
+        std::mem::take(&mut interp.event_queue)
+            .into_iter()
+            .partition(|ev| if idle_only { ev.is_idle } else { ev.is_idle || ev.fire_at_ms <= now });
+    interp.event_queue = rest;
     // X13/timer-3.3：批挂 Interp（重入 after cancel 删批+队列双侧）。
-    interp.event_batch = Some(std::mem::take(&mut batch));
+    interp.event_batch = Some(due);
     loop {
         // X13/timer-5.1：趟走完整快照（tclsh 律：快照内全部触发、
         // 链式新增让到下一趟；vwait 的 trace 即返在**趟边界**生效
@@ -768,7 +833,36 @@ pub(crate) fn fire_event_script(
         if let Some(sfx) = suffix {
             dump.push_str(sfx);
         }
-        if errors.is_none() {
+        // X13/timer-8.2（oracle bgerror 分发律，2026-12-08）：在席
+        // handler（`interp bgerror {} prefix`）顶替 stderr 转储——分发
+        // prefix + (msg, options dict)；handler 自身错误回落 stderr 面
+        //（tclsh bgerror-of-bgerror 同形）。options = 错误 return-options
+        //（-code/-level/-errorinfo/-errorcode——8.2 钉形取 -errorinfo =
+        // 全链含 ("after" script) 尾帧）。
+        let handler = interp.bgerror_handler.clone();
+        if let Some(prefix) = handler {
+            let ec = interp
+                .get_var("errorCode")
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_else(|_| "NONE".to_string());
+            let mut call: Vec<Value> = Vec::new();
+            let parsed = Value::from_str(&prefix).as_list().map(|l| l.to_vec());
+            match parsed {
+                Some(l) if !l.is_empty() => call.extend(l),
+                _ => call.push(Value::from_str(&prefix)),
+            }
+            call.push(Value::from_str(&e.to_string()));
+            call.push(Value::from_str(&format!(
+                "-code 1 -level 0 -errorinfo {{{}}} -errorcode {{{}}}",
+                dump, ec
+            )));
+            let hres = interp.dispatch_values(&call);
+            if let Err(he) = hres {
+                use std::io::Write;
+                let hdump = interp.err_info.take().unwrap_or_else(|| he.to_string());
+                let _ = writeln!(std::io::stderr(), "{}", hdump);
+            }
+        } else if errors.is_none() {
             // tclsh bgerror：完整 errorInfo 链 → stderr；脚本继续。写失败
             // （stderr 已关）静默——tclsh 同面（探针 sockev_bgerror 用
             // `chan close stderr` 压 dump、只钉计数/EC 面）。
@@ -1047,20 +1141,47 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     format!("{} time unit script", sub),
                 ));
             }
-            let delay_us = timer_delay_us(interp, rest[0].as_str())?;
+            // X13/timer-14.2：at 臂用带符号时刻（负 = 过去）；in 保留
+            // NEGARG 拒（timer_delay_us）。
+            use crate::types::bignum::{parse_int, IntRep};
+            let delay_us_raw: i64 = match parse_int(rest[0].as_str()) {
+                Some(IntRep::I64(i)) => i,
+                Some(_) => i64::MAX,
+                None => {
+                    return Err(Error::runtime(
+                        format!("expected integer but got \"{}\"", rest[0].as_str()),
+                        ErrorCode::Generic,
+ ))
+                }
+            };
+            let delay_us = if sub == "in" {
+                timer_delay_us(interp, rest[0].as_str())?
+            } else {
+                delay_us_raw.max(0) as u64
+            };
             let unit_us = timer_unit_us(interp, rest[1].as_str())?;
-            // X13/timer-12.8（oracle 内部表示溢出律，2026-12-07）：单调
+            // X13/timer-12.8（oracle 内部表示溢出律，2026-12-07/08）：单调
             // 基 fire 时刻超出内部 LLONG_MAX µs = `time too far away`
-            // （TCL TIME OVERFLOW）——tclTimer 内部比较 µs 级。
-            let now_mono_us = (now_ms(interp) as i128) * 1000;
-            if now_mono_us + delay_us as i128 > i64::MAX as i128 {
+            // （TCL TIME OVERFLOW）——tclTimer 内部比较 µs 级；基 =
+            // **clock monotonic 同源**（now_ms = epoch 域——12.8 的
+            // max 构造对 epoch 基不溢）；总量 = delay × unit（i128 宽
+            // 化——u64 相乘曾回绕吞检）。
+            let now_mono_us = super::clock::monotonic_us() as i128;
+            if sub == "in"
+                && now_mono_us + (delay_us as i128) * (unit_us as i128) > i64::MAX as i128
+            {
                 super::list::set_error_code(interp, "TCL TIME OVERFLOW");
                 return Err(Error::runtime("time too far away", ErrorCode::Generic));
             }
             let script = rest[2].as_str().to_string();
             if sub == "in" {
                 let ms = delay_us.saturating_mul(unit_us).div_ceil(1_000);
-                let id = schedule_event(interp, ms, script, false);
+                // X13/timer-14.1：info 域 = monotonic，绝对 µs = 单调现值
+                // + delay×unit（i128 和——int64 内钳存）。
+                let abs =
+                    (super::clock::monotonic_us() as i128) + (delay_us as i128) * (unit_us as i128);
+                let abs = abs.clamp(0, i64::MAX as i128) as i64;
+                let id = schedule_event_info(interp, ms, script, false, 1, abs);
                 Ok(Value::from_str(&format!("after#{}", id)))
             } else {
                 // timer at: absolute monotonic microsecond time; fire as
@@ -1071,19 +1192,34 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // clock microseconds + 偏移）——delta 对 epoch 现值求差
                 // （原形 now_ms = 单调钟，量纲错位 → 目标落到小时外，
                 // vwait 永等挂死）。
+                // X13/timer-14.2（oracle 负 target 律，2026-12-08）：at =
+                // **绝对时刻**——负值 = 过去 = 即发（in 的 NEGARG 律不
+                // 适用；`timer at -1 s` 收，info 形 {script wallclock 0}）。
                 let now_us = epoch_microseconds(interp);
-                let target_us = delay_us.saturating_mul(unit_us);
-                // X13/timer-13.8：at 的绝对 target 秒→ns 转换溢出 =
-                // 同律 overflow（oracle：LLONG_MAX µs 级 target 秒）。
-                if (target_us as i128) * 1000 > i64::MAX as i128 {
+                let target_i = (delay_us_raw as i128).saturating_mul(unit_us as i128);
+                let delta_ms = if target_i < 0 {
+                    0
+                } else {
+                    let target_us = target_i.clamp(0, i64::MAX as i128) as u64;
+                    target_us.saturating_sub(now_us).div_ceil(1_000)
+                };
+                // X13/timer-13.8+14.1（oracle 溢出界律，2026-12-08）：
+                // target µs + **1e6（秒级比较余量——12.9 构造注「加一
+                // 秒」同源）** > LLONG_MAX = 拒。两钉形界：13.8
+                // (…854000000µs+1e6 > MAX 拒)、14.1 (…853000000+1e6 <
+                // MAX 收)——ns 二次转换律过度拒（14.1 同样溢）退役。
+                if target_i + 1_000_000 > i64::MAX as i128 {
                     super::list::set_error_code(interp, "TCL TIME OVERFLOW");
                     return Err(Error::runtime("time too far away", ErrorCode::Generic));
                 }
-                let delta_ms = target_us.saturating_sub(now_us).div_ceil(1_000);
-                if std::env::var_os("RTCL_X13_DBG").is_some() {
-                    eprintln!("X13DBG timer-at now_us={} target_us={} delta_ms={}", now_us, target_us, delta_ms);
-                }
-                let id = schedule_event(interp, delta_ms, script, false);
+                let id = schedule_event_info(
+                    interp,
+                    delta_ms,
+                    script,
+                    false,
+                    2,
+                    target_i.clamp(0, i64::MAX as i128) as i64,
+                );
                 Ok(Value::from_str(&format!("after#{}", id)))
             }
         }
@@ -1109,14 +1245,23 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let delay_us = timer_delay_us(interp, rest[1].as_str())?;
+            // X13/timer-15.10/15.11（oracle 默认单位律，2026-12-08）：
+            // `sleep for` 缺省 = ms（15.10：100 → ~100ms）；`sleep
+            // until` 缺省 = **秒**（15.11：until <clock seconds>+2 =
+            // ~2s——绝对时刻的 epoch 秒形）。
             let unit_us = if rest.len() == 3 {
                 timer_unit_us(interp, rest[2].as_str())?
+            } else if mode == "until" {
+                1_000_000
             } else {
                 1_000
             };
             let total_us = delay_us.saturating_mul(unit_us);
-            // X13/timer-15.5：sleep 同溢出律（单调基 LLONG_MAX µs）。
-            if (now_ms(interp) as i128) * 1000 + total_us as i128 > i64::MAX as i128 {
+            // X13/timer-15.5（oracle 溢出律，2026-12-08）：sleep 同溢出
+            // 律——比较基 = **clock monotonic 同源**（15.5 构造 = MAX -
+            // monotonic + 1e6；now_ms 钟源与构造钟源错位 1e6 余量曾漏
+            // 检——真实 292k 年 sleep = 测试挂死）。
+            if (super::clock::monotonic_us() as i128) + total_us as i128 > i64::MAX as i128 {
                 super::list::set_error_code(interp, "TCL TIME OVERFLOW");
                 return Err(Error::runtime("time too far away", ErrorCode::Generic));
             }

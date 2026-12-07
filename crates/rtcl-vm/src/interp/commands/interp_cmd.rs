@@ -33,6 +33,8 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::interp::{EnsembleDef, Interp, ProcDef};
 use crate::value::Value;
 
+use super::list::strict_list;
+
 /// A command `interp hide` took out of an interpreter, kept for
 /// `interp expose` and `interp invokehidden`.
 #[derive(Clone)]
@@ -1593,13 +1595,40 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Value::from_int(0)
             });
         }
-        // tclsh keeps one background-error handler per interpreter.  rtcl
-        // has the one, `::tcl::Bgerror`, and takes no other.
+        // tclsh keeps one background-error handler per interpreter.
+        // X13/timer-8.2（oracle tbg/tbg2 钉形 2026-12-08）：GET = 在席
+        // 前缀原文（缺省 ::tcl::Bgerror）；SET = cmdPrefix 须为 ≥1 元素
+        // 列表（空 = "cmdPrefix must be list of length >= 1"），不存在
+        // 命令不校验、原文存储原文回。
         "bgerror" if args.len() == 3 => {
             if let Err(failure) = interp.find(args[2].as_str()) {
                 return Err(failure.raise(interp));
             }
-            return Ok(Value::from_str("::tcl::Bgerror"));
+            let path = args[2].as_str().to_string();
+            return run(interp, &path, |child| {
+                Ok(match &child.bgerror_handler {
+                    Some(p) => Value::from_str(p),
+                    None => Value::from_str("::tcl::Bgerror"),
+                })
+            });
+        }
+        "bgerror" if args.len() == 4 => {
+            if let Err(failure) = interp.find(args[2].as_str()) {
+                return Err(failure.raise(interp));
+            }
+            let path = args[2].as_str().to_string();
+            let prefix = args[3].as_str().to_string();
+            let elems = strict_list(interp, &args[3].clone())?;
+            if elems.is_empty() {
+                return Err(Error::runtime(
+                    "cmdPrefix must be list of length >= 1",
+                    ErrorCode::Generic,
+                ));
+            }
+            return run(interp, &path, move |child| {
+                child.bgerror_handler = Some(prefix.clone());
+                Ok(Value::from_str(&prefix))
+            });
         }
         "limit" if args.len() < 4 => {
             return Err(Error::wrong_args_with_usage(

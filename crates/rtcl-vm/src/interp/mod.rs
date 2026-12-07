@@ -1139,6 +1139,11 @@ pub struct Interp {
     /// 串内行 - 1（oracle UE 钉形 = eval 场行；errorInfo 的 eval 体行
     /// 保持脚本相对——站点行不动，锚点单独携带）。0 = 非_eval 语境。
     pub(crate) eval_base_abs: usize,
+    /// X13/timer-8.2（oracle bgerror 律，2026-12-08）：本 interp 的后台
+    /// 错误 handler 命令前缀原文（`interp bgerror {} prefix` 设置）。
+    /// None = 缺省面（::tcl::Bgerror / stderr 转储）。事件回调错误时
+    /// 在席即分发 prefix + (msg, options)——stderr 转储被顶替。
+    pub(crate) bgerror_handler: Option<String>,
     /// Raw source of each word of the command currently dispatching,
     /// aligned with its arguments — braced/quoted script words carry their
     /// delimiters, letting constructs recover their body's line offset.
@@ -1462,6 +1467,14 @@ pub(crate) struct TimedEvent {
     pub script: String,
     /// Whether this is an idle event (`after idle`).
     pub is_idle: bool,
+    /// X13/timer-14.x（oracle timer info 细节形 2026-12-08）：信息域 —
+    /// 0 = after 形（{script timer|idle}——after info 钉形）、1 =
+    /// monotonic（{script monotonic <绝对单调µs>}——timer in）、2 =
+    /// wallclock（{script wallclock <绝对 epoch µs>}——timer at）。
+    pub info_domain: u8,
+    /// 域 1/2 的绝对时刻 µs（info 第 3 元；14.1 钉形 = maxwideSeconds
+    /// ×1e6 逐字节等）。
+    pub info_abs_us: i64,
 }
 
 impl Default for Interp {
@@ -1520,6 +1533,7 @@ impl Interp {
             file_script_armed: false,
             cur_cmd_line_abs: 0,
             eval_base_abs: 0,
+            bgerror_handler: None,
             eval_depth: 0,
             top_slots: None,
             next_eval_lexical: false,

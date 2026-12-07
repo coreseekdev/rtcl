@@ -1,0 +1,2 @@
+set ::tcl::unsupported::socketAF inet
+socket -server accept 34637

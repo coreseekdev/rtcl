@@ -51,20 +51,7 @@ pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() != 2 {
                 return Err(usage_err(interp, "clock monotonic".to_string(), None));
             }
-            // X13（tclsh 律）：`clock monotonic` = **系统级**
-            // CLOCK_MONOTONIC（自启动微秒——oracle 2201951943µs =
-            // 系统 uptime；非进程 Instant）。
-            #[cfg(unix)]
-            {
-                let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-                unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-                let mono_us = ts.tv_sec as i64 * 1_000_000 + ts.tv_nsec as i64 / 1_000;
-                Ok(Value::from_int(mono_us))
-            }
-            #[cfg(not(unix))]
-            {
-                Ok(Value::from_int(0))
-            }
+            Ok(Value::from_int(monotonic_us()))
         }
         Some("clicks") => clock_clicks(interp, args),
         Some("microseconds") => {
@@ -169,6 +156,23 @@ pub(crate) fn clock_microseconds() -> Result<Value> {
         .unwrap_or_default()
         .as_micros();
     Ok(Value::from_int(us as i64))
+}
+
+/// X13（tclsh 律）：`clock monotonic` = **系统级** CLOCK_MONOTONIC
+///（自启动微秒——oracle 2201951943µs = 系统 uptime；非进程 Instant）。
+/// timer 溢出界（12.8/12.9/15.5）的比较钟源同此（12.9 注：内部比较
+/// 只到秒级——µs 域基 = 单调钟）。
+pub(crate) fn monotonic_us() -> i64 {
+    #[cfg(unix)]
+    {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        ts.tv_sec as i64 * 1_000_000 + ts.tv_nsec as i64 / 1_000
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
 }
 
 fn clock_milliseconds() -> Result<Value> {

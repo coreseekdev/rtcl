@@ -550,3 +550,33 @@ BASELINE 2026-11-29/30 勘误节。）
 - [x] G16 执行器栈裸 Value 化
 - [x] G12+G14 内联整数 Value + 全算术/比较立即数快速路径
 - [x] G13 链接键缓存（单次 globals 探测）
+
+## 第二轮审查执行清单（ARCH-TODO R5 X1-X15，2026-12-07 起）
+
+- [x] **X1 CLI 对齐 tclsh（beb634c8）**：tclMain.c 契约落地（-encoding
+  首三参形 + 仅 argv[1] 可为脚本 + 其余 -x 进 argv + argv0/argc/argv/
+  tcl_interactive 种子 + ~/.tclshrc source + 非 tty 不回显 + \x1A 文件
+  尾 + couldn't read 文案 + exit %d 收尾）。CLI 矩阵 30/30 全 SAME；
+  工具 30 文件 -f → 位置迁移；acceptance.sh 孤儿安全形。六 CLI 阻塞
+  文件全解锁：**acceptance err 50→48、total +611、passed +1023**。
+- [x] **X2 去 $[expr]/$(expr) 糖（fe01745f）**：$[...] = 孤儿 $ + 命令
+  替换；$(...) = 空名数组元素（skip_var_index 同源，missing ) 硬错）；
+  scan::skip_var_ref 同臂；Word::ExprSugar + compiler/eval 臂删除；糖
+  单测 40 处改钉 Tcl 9 语义。N2 五行全 SAME。
+- [ ] **X3 info complete 并入 scan**：第三游走器改调 skip_command
+  （参数化终止符），补 ParseAllWhiteSpace/ParseComment 的 \<NL> 规则
+  与 trailing-garbage 检查。N3 五最小输入 SAME；complete 模糊非 $()
+  分歧归零。
+- [ ] **X4 命令表统一咽喉**：cmd_mutate（resolve→check→unlink→link）；
+  rename 目标存在报错；重定义保留表位；hide/expose 按 facet；info
+  cmdtype 走 resolve_command_common；import_aliases 换 FxHashedMap。
+- [ ] **X5 OO 对象/类入命令表**（::oo::class/object/configurable +
+  用户类对象登记 cmd 表；::oo 导出 [a-z]*；oo_ns_events 重放删除）。
+- [ ] **X6 变量链接统一咽喉 + expect 清理**；**X7 trace 按 Var 定位**；
+  **X8 coro.rs:388 / misc.rs:4727 panic 清**。
+- [ ] **X9 模糊器转绿**：judge/fuzz/run-fuzz.sh 骨架已入库（complete
+  474 行 DIFF = X3 域、vars2 4 行 = X6/X7 域、cmds 6 行 + order 8 行
+  = X4 域）；X1-X8 落地后转绿钉成门禁。
+- [ ] X10 编译产物失效（proc-7.3）；X11 interp 家族；X12 包发现
+  （zipfs glob 路径）；X13 剩余挂死；X14 门禁去常红；X15 D1 余量 +
+  perf-lint 进 quick-gates。

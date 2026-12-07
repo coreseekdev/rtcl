@@ -1753,11 +1753,28 @@ impl Interp {
     /// Concat part or a `{*}` word compiles through `compile_word` →
     /// `EvalScript` (a nested unit); those recurse with `same_unit = false`
     /// and their brackets start fresh, non-lexical units.
-    fn eval_word_ctx(&mut self, word: &Word, same_unit: bool, _word_idx: Option<usize>) -> Result<Value> {
+    fn eval_word_ctx(&mut self, word: &Word, same_unit: bool, word_idx: Option<usize>) -> Result<Value> {
         match word {
             Word::Literal(s) => Ok(Value::from_str(s)),
             Word::VarRef(name) => self.eval_var_ref(name),
-            Word::CommandSub(cmd) => {
+            Word::CommandSub(cmd_text) => {
+                // X15 词级行（NS-3.3/upvar-10.1 钉形）：替换词的绝对行
+                // 快照——词内分派（call_proc）的 call_line = **调用词所
+                // 在行**（oracle：apply 参数词 [linenumber] 的行 ≠ apply
+                // 命令起始行——u101 形 5/4 → r=1）。行 = 词 span 起点
+                // 前的换行数 + 1（词 span 在父单元 source 内，绝对坐标
+                // ✓）；word_idx 缺席（Concat 部件等）落命令行。
+                if let Some(i) = word_idx {
+                    if let Some(span) = self.cur_cmd_word_srcs.get(i) {
+                        let pos = (span.start as usize).min(self.cur_source.len());
+                        let nl = self.cur_source.as_bytes()[..pos]
+                            .iter()
+                            .filter(|&&b| b == b'\n')
+                            .count();
+                        self.cur_cmd_line_abs = self.line_offset + nl + 1;
+                        self.cur_cmd_line = nl + 1;
+                    }
+                }
                 if same_unit && self.lexical_body {
                     self.next_eval_lexical = true;
                 }
@@ -1767,7 +1784,7 @@ impl Interp {
                 // budget, so that deep `[` nesting is an error, not a
                 // stack overflow.
                 self.enter_nested()?;
-                let r = self.eval(cmd);
+                let r = self.eval(cmd_text);
                 self.leave_nested();
                 match r {
                     Ok(v) => Ok(v),

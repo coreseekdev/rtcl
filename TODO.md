@@ -710,7 +710,11 @@ BASELINE 2026-11-29/30 勘误节。）
   OBOE 族的 dict line 面随修（NS-3.3 的 LOOKUP DICT line 根因）。
   **余段**：词单元（[cmd] 括号分派）的行偏移接线（word 单元
   entry_offset=0 丢文件位置——C15 行机制架构面，info frame 经词
-  分派的调用行近似为 1）；info frame 正层/负层混合形的逐字对照。
+  分派的调用行近似为 1；eval_word_ctx 的 word-span 换行计数快照
+  已落——word_idx 需 tree-walk 实参环传入，vm 词槽位接线另批）；
+  info frame 正层/负层混合形的逐字对照；apps/rtcl-tk-demo 的
+  GUI 事件测试（classic_form/scale_press 族）= 无头环境固有抖动
+  （HANDOFF.md 既有档案，非回归面）。
 - [x] **X15 perf-lint 进 quick-gates（2026-12-07）**：perf-lint.sh 接
   入速跑集尾（report 模式 rc=0 独立跑验绿——PERF expect 注记漂移守
   卫随 quick 可见）。**D1 余量**：cmd_table.rs 的 std HashMap

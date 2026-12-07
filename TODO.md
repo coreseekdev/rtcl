@@ -641,9 +641,13 @@ BASELINE 2026-11-29/30 勘误节。）
   trv_p4 回调 `global x(Y)` 撞 X6 名检查——七 probes 回归全清）。
   judge 97/0、workspace 0、probes 544/1、perf rc=0、fuzz
   vars2/cmds 绿。**余段**：空基名数组 trace（N6.3——`(a)` 注册/
-  fire 走 arena[""] 一致、fire 条件待查）、帧销毁期上下文（N6.2）、
-  upvar.test 余 6（CompileWord OBOE 10.1/NS-3.1 + nsupvar
-  NS-1.1/NS-1.7 族）。
+  清单面 trace_set_of("") 可见（trace info 同函数同 base 命中）、
+  fire 现场同调用 hit=false——**同函数异结果悖论待破**（两 arena
+  键域 `""` vs `":"` 嫌疑：canonical_global("") 产 ":"、数组面
+  mark/键形另路；探针地图 = read_var("（a)") split base=""/
+  loc=G("")/hit=false vs trace_info_elem("",…) elem_vec 命中）、
+  帧销毁期上下文（N6.2）、upvar.test 余 6（CompileWord OBOE
+  10.1/NS-3.1 + nsupvar NS-1.1/NS-1.7 族）。
 - [x] **X5 OO 对象/类入命令表（2026-12-07）**：五 facet 表落地
   （`CommandTable.objects` + `CmdFacet::Object`——`info cmdtype` =
   `object` 族：::oo::class/object/Slot/singleton/abstract/configurable/

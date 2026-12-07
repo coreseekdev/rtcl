@@ -1761,6 +1761,8 @@ fn ns_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     while i + 1 < args.len() {
         let other = args[i].as_str();
         let my = args[i + 1].as_str();
+        // X6 咽喉同律（oracle C 钉形）：元素形本地名统一拒绝。
+        crate::interp::commands::proc::check_link_local_name(interp, my)?;
         let target = var_key(&qualify(&nsq, other));
         if let Some(frame_idx) = interp.var_frame_idx() {
             let my_sym = interp.syms.borrow_mut().intern(my);
@@ -1768,6 +1770,20 @@ fn ns_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.frames[frame_idx]
                 .upvars
                 .insert(my_sym, crate::interp::UpvarLink::Global(target_sym));
+        } else {
+            // X7/upvar-NS 族（oracle A/B/D 钉形 2026-12-07）：ns 体的
+            // namespace upvar = **命名空间变量链接**——活到 ns 体消
+            // 亡（体返回后 `set ::t1::w` 仍读穿、info vars 列 w、写
+            // 穿回源）。arena link 条目，键 = 当前 ns 的 my 全键
+            // （与 eval 级 upvar 的 set_link 同面；原形无帧静默跳过
+            // ——NS-1.1/1.7 六 fail 的根因）。
+            let cur_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+            let my_key = interp.canonical_global_in(&cur_ns, my);
+            interp.note_global_key(&target);
+            let target_sym = interp.syms.borrow_mut().intern(&target);
+            interp.var_arena.root_mut().set_link(&my_key, target_sym);
+            interp.top_flush();
+            interp.top_slots = None;
         }
         i += 2;
     }

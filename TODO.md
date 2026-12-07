@@ -646,8 +646,12 @@ BASELINE 2026-11-29/30 勘误节。）
   键域 `""` vs `":"` 嫌疑：canonical_global("") 产 ":"、数组面
   mark/键形另路；探针地图 = read_var("（a)") split base=""/
   loc=G("")/hit=false vs trace_info_elem("",…) elem_vec 命中）、
-  帧销毁期上下文（N6.2）、upvar.test 余 6（CompileWord OBOE
-  10.1/NS-3.1 + nsupvar NS-1.1/NS-1.7 族）。
+  帧销毁期上下文（N6.2——已对齐：双侧 LEVEL=2 SAME，ARCH-TODO 行
+  被早前 trace 批修平）、upvar.test 余 4（**CompileWord OBOE 族
+  10.1/NS-3.1/3.2/3.3——info frame 行号核算另案**，非链接面）。
+  **nsupvar ns 体链接已修**（oracle A/B/C/D 钉形：ns 体 namespace
+  upvar = 命名空间变量链接——活到 ns 消亡、写穿回源、元素形本地名
+  X6 咽喉同拒；原形无帧静默跳过——NS-1.1/1.7 根因，58/70）。
 - [x] **X5 OO 对象/类入命令表（2026-12-07）**：五 facet 表落地
   （`CommandTable.objects` + `CmdFacet::Object`——`info cmdtype` =
   `object` 族：::oo::class/object/Slot/singleton/abstract/configurable/

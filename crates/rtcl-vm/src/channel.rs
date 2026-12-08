@@ -4236,6 +4236,7 @@ impl Channel for PipeReaderEnd {
     /// 冲 pipe（无 fd）——readiness = **同步缓冲检查**（有未读数据即
     /// readable；poll/fd 机器不适用）。事件泵逐泵调用即触发 readable
     /// 处理器（17.4 钉形：写后 FIRED）。
+    #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
         let mut readable = false;
         if want_read {
@@ -4309,6 +4310,7 @@ impl Channel for PipeReaderEnd {
 
 impl Channel for PipeWriterEnd {
     /// X13/chan-17.4：写端恒 writable（进程内缓冲无界）。
+    #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
         Some(Readiness { readable: false, writable: want_write })
     }

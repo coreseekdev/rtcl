@@ -69,33 +69,73 @@ pub fn is_complete(source: &str) -> bool {
             b'"' if at_word_start => {
                 at_cmd_start = false;
                 at_word_start = false;
-                match scan::skip_quoted(b, i, 0) {
-                    Ok(after) => {
-                        // tclParse 律：引号词闭合后的**下一字节**不是词终止
-                        // 符 = "extra characters after close-quote" 硬解析
-                        // 错 → complete（oracle `"a"x`/`"a"{`/`"a"$`/`"a"(`
-                        // 全 1 钉形 2026-12-09；与花括号词同律一般化）。
-                        if after < b.len() {
-                            let nb = b[after];
-                            let is_trailer = matches!(
-                                nb,
-                                b' ' | b'\t' | 0x0c | b'\r' | b'\n' | b';'
-                            ) || (nb == b'\\'
-                                && after + 1 < b.len()
-                                && (b[after + 1] == b'\n'
-                                    || (b[after + 1] == b'\r'
-                                        && after + 2 < b.len()
-                                        && b[after + 2] == b'\n')));
-                            if !is_trailer {
-                                return true;
+                // tclParseCommand 是**左到右** token 化：引号词内容里的
+                // `$` 引用在闭合引号之前就被 ParseVarName 解析——下标
+                // 里的非法字符（如 `{`）= 硬解析错，先于「缺引号」的
+                // incomplete 判定（oracle `set x [ " $({}$x)\a\t` = 1
+                // 钉形 2026-12-09）。引号未闭合时逐 token 扫描内容，
+                // 命中 var-ref 硬错即刻 complete。
+                let mut q = i + 1;
+                let mut hard_err = false;
+                while q < b.len() {
+                    match b[q] {
+                        b'"' => break,
+                        b'\\' => q += 2, // 转义吞一字节（EOF 边界无害）
+                        b'[' => {
+                            match scan::skip_bracket_script(b, q, 1) {
+                                Ok(after) => q = after,
+                                Err(f) => {
+                                    // 括号未闭 = incomplete（整个词等更多
+                                    // 输入）；括号内硬解析错（下标非法字符
+                                    // 等）= complete（与 `$` 臂同律）。
+                                    if f.incomplete {
+                                        return false;
+                                    }
+                                    hard_err = true;
+                                    break;
+                                }
                             }
                         }
-                        i = after;
+                        b'$' => match scan::skip_var_ref(b, q, 1) {
+                            Ok(after) => q = after,
+                            Err(f) => {
+                                if !f.incomplete {
+                                    hard_err = true;
+                                    break;
+                                }
+                                // 下标缺 ) = 等更多输入
+                                return false;
+                            }
+                        },
+                        _ => q += 1,
                     }
-                    // 缺引号 = 等更多输入；硬解析错（trailing-garbage）
-                    // 不等待（CommandComplete = !incomplete）。
-                    Err(f) => return !f.incomplete,
                 }
+                if hard_err {
+                    return true;
+                }
+                if q >= b.len() {
+                    return false; // 缺引号
+                }
+                let after = q + 1; // 过闭合引号
+                // 闭合后的**下一字节**不是词终止符 = "extra characters
+                // after close-quote" 硬解析错 → complete（oracle `"a"x`/
+                // `"a"{`/`"a"$`/`"a"(` 全 1 钉形 2026-12-09）。
+                if after < b.len() {
+                    let nb = b[after];
+                    let is_trailer = matches!(
+                        nb,
+                        b' ' | b'\t' | 0x0c | b'\r' | b'\n' | b';'
+                    ) || (nb == b'\\'
+                        && after + 1 < b.len()
+                        && (b[after + 1] == b'\n'
+                            || (b[after + 1] == b'\r'
+                                && after + 2 < b.len()
+                                && b[after + 2] == b'\n')));
+                    if !is_trailer {
+                        return true;
+                    }
+                }
+                i = after;
             }
             b'{' if at_word_start => {
                 at_cmd_start = false;

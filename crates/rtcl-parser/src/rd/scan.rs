@@ -153,6 +153,15 @@ pub fn skip_quoted<S: ScanSrc>(b: S, open: usize, depth: usize) -> Result<usize,
                 i = skip_bracket_script(b, i, depth + 1)?;
                 continue;
             }
+            b'$' => {
+                // tclParse.c ParseQuote 的左到右 token 律：引号内容里的
+                // `$` 引用在闭合引号之前经 ParseVarName 解析——下标里的
+                // 非法字符（`(`/`"`/`{`/`}`）= 硬解析错，先于「缺引号」
+                // 的 incomplete 判定（oracle `set x [ " $({}$x)\a\t` 的
+                // info complete = 1 钉形 2026-12-09）。
+                i = skip_var_ref(b, i, depth)?;
+                continue;
+            }
             _ => {}
         }
         i += 1;

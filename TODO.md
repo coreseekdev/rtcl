@@ -782,6 +782,11 @@ BASELINE 2026-11-29/30 勘误节。）
   =0——内部缓冲策略面，缓议）；16.9/16.13 = pending 精度 + 前测
   `line` 全局泄漏上下文（独立复刻双侧同错 `$line` unset——探针缺
   陷非 rtcl 面），需全形 harness 上下文。
+  **chan 缓冲语义批立案（2026-12-08）**：chan_pending = 硬编码 0
+  （16.13 钉形：full-buffering puts 512 → oracle pending 513、rtcl
+  0）——rtcl 全通道 write-through（无 TCL 级输出缓冲），pending
+  面 = 缓冲语义本体（full/line 的 TCL 级 out_buf + flush/seek 排空
+  + pending = 缓冲长）= 通道批。
   **余段**：chan.test 全文件挂点 = **chan-16.9**（socket pending
   input 环）；**exit 挂最小复现已得**（/tmp/c169c.tcl 12 行：非阻塞
   accepted socket + readable 触发 + pending>阈 read 消费 + vwait 正

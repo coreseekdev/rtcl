@@ -150,6 +150,12 @@ impl<'a> Cursor<'a> {
     pub fn line(&self) -> usize {
         self.token_line
     }
+    /// X15/info-30（bs-nl 单根修复 2026-12-08）：tokenizer **活行**
+    /// ——skip 后 = 命令真起始行（token_line = 末令牌起始行的滞留值，
+    /// 前导空行/续行体的命令行曾 -k）。
+    pub fn tokenizer_line(&self) -> usize {
+        self.tokenizer.line()
+    }
 
     /// Create a checkpoint for backtracking.
     #[inline]

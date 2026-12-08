@@ -129,8 +129,15 @@ fn skip_comment(cur: &mut Cursor) {
 }
 
 fn parse_command(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Command> {
-    let line = cur.line();
+    // X15/info-30（bs-nl 单根修复 2026-12-08）：命令行 = tokenizer
+    // **活行**（skip 后 = 命令真起始行；cur.line() = 末令牌起始行的
+    // 滞留值——前导空行/续行体的命令行曾 -k，复合续行面总根）。
+    let line = cur.tokenizer_line();
     let start = cur.pos();
+    if std::env::var_os("RTCL_PL").is_some() {
+        let head = cur.slice(start);
+        eprintln!("PL line={} start={} head={:?}", line, start, &head[..head.len().min(20)]);
+    }
     let mut words = Vec::new();
     let mut word_srcs = Vec::new();
 

@@ -45,6 +45,10 @@ pub(crate) enum HiddenCmd {
     Ensemble(Rc<EnsembleDef>),
     /// OO 对象/类命令（X5 facet 迁移——hide/expose/invokehidden 全面）。
     Object(CommandFunc),
+    /// X11 余段（oracle HID 76 钉形）：`tcl:*` 内部命令虚拟条目——rtcl
+    /// 无此注册架构（ensemble 运行时分发），清单面纯注册（invokehidden
+    /// 之 = invalid command，外部可见面等价）。
+    Virtual,
 }
 
 /// An alias whose words run in another interpreter (`interp alias`):
@@ -719,6 +723,16 @@ fn make_safe(child: &mut Interp) {
         if matches!(*name, "auto_execok" | "auto_import" | "auto_load" | "auto_load_index" | "auto_qualify" | "unknown") {
             continue;
         }
+        // X11 余段（oracle HID 76 钉形 2026-12-08）：`tcl:*` 内部命令 =
+        // rtcl 无此注册架构——**虚拟隐藏注册**（hidden_cmds 条目即
+        // interp hidden 清单面；invokehidden 之 = invalid command，
+        // tclsh 之外部可见面等价）。
+        if name.starts_with("tcl:") {
+            child
+                .hidden_cmds
+                .insert(name.to_string(), HiddenCmd::Virtual);
+            continue;
+        }
         let _ = child.hide_command_truly(name, name);
     }
     // X11/N7.3（oracle safe VIS 钉形 2026-12-07）：history/tclLog 不在
@@ -913,6 +927,10 @@ impl Interp {
             HiddenCmd::Ensemble(d) => {
                 self.cmd.ensembles.insert(key.clone(), d);
             }
+            // X11 余段：Virtual（tcl:*）无实体命令——expose 面 = 名义插
+            // 入（cmd 缺席 = 调用即 invalid，安全近似；tclsh 的子命令
+            // 实现体安全感知，rtcl 无此架构）。
+            HiddenCmd::Virtual => {}
         }
         // 统一表序（§5 step-2）：expose = 新表项（oracle 的
         // Tcl_ExposeCommand 同形——重插 = 桶头位）。hide 曾把尾名摘链，
@@ -1093,6 +1111,13 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.note_cmd_mutation();
             r
         }
+        // X11 余段：Virtual（tcl:*）无实体命令——invokehidden 之 =
+        // invalid command（rtcl 无此注册架构；tclsh 侧子命令实现体
+        // 安全感知，外部可见面等价）。
+        HiddenCmd::Virtual => Err(Error::runtime(
+            format!("invalid command name \"{}\"", name),
+            ErrorCode::NotFound,
+        )),
     };
     // tclsh logs the hidden command in the child like any command that
     // failed there (an alias's target, by contrast, it does not log).

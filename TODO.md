@@ -762,6 +762,14 @@ BASELINE 2026-11-29/30 勘误节。）
   行非内层行，oracle C 钉形 = 9）；body provenance 回 verbatim +
   braced 同灶锚定（cook_braced_bsnl——info-30 的 bs-nl 值两侧同
   len 钉形）。简单续行矩阵 BSNL2 五形全绿；vm-lib 909、全套持平。
+  **二环初探（2026-12-08，本轮）**：EvalScript 词探针等值判 =
+  同灶 cooking（cook_body_value——script 值 = lexer 折行后形态、切片
+  = raw，verbatim 判对续行括号恒失配 → base 塌回命令行）；owner 起
+  始行律撤（P3/P4 净回归——abs 律 = 内层命令自身单元相对行，Eval
+  Script 嵌套单元经入偏已外层坐标）。层图已勘：word-idx（折叠
+  return 的词序）/content_start/line_base/前导换行四层交互——
+  P3/P4 余 -2/-3 = lineDoc 专项批（tclCompile.c 的 lineDoc/bs-offset
+  移植，含 if 体 word-idx 层）。
   **余**：复合续行形 48 面**决定性矩阵已钉**（bsnl5.tcl 四形：
   P1 无续=3 ✓、P2 前置续=10 ✓、P3 内嵌续 oracle 17=自身物理行
   rtcl 15=-2、P4 双续 oracle 25=自身+2 rtcl 22=-3——律 = tclsh bcc

@@ -2063,10 +2063,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 的括号嵌套命令曾塌回 1，F0 差一钉形）。锚定换算 =
                 // unit_base + 单元相对行 - 1（渲染端统一）。
                 (
-                    // X15/info-frame 续行律：line = **命令起始行**
-                    //（cur_owner_line_abs——`return \<nl>[info frame 0]`
-                    // 全命令记起始行 9 非内层行 10，oracle C 钉形）。
-                    interp.cur_owner_line_abs.max(1),
+                    // X15/info-frame（oracle P 矩阵 2026-12-08）：line =
+                    // **内层命令自身单元相对行**（cur_cmd_line_abs——
+                    // EvalScript 嵌套单元经入偏已外层坐标；owner 起始
+                    // 行律 = P3/P4 净回归已撤）。
+                    interp.cur_cmd_line_abs.max(1),
                     crate::value::tcl_quote(src[start..end].trim()),
                 )
             } else {

@@ -3669,19 +3669,6 @@ fn op_begin_cmd(
     }
     st.cur_site = site_idx as usize;
     st.pending_site = site_idx as usize;
-    // X15/info-frame 续行律：owner 起始行在 **BeginCmd 时刻**推进——
-    // Sub 区外 = 单元级命令（owner = 本站点）；括号嵌套内的 BeginCmd
-    // 不推进（oracle C 钉形：`return \<nl>[info frame 0]` 全命令记
-    // 起始行 9 非内层行 10）。同步消费点判不准（其站点常在自家 Sub
-    // 区内——折叠 return 的词序 BeginCmd→SubMark→EvalScript）。
-    let in_sub = st
-        .bodies
-        .iter()
-        .rev()
-        .any(|r| matches!(r, Region::Sub(_)));
-    if !in_sub {
-        interp.cur_owner_line_abs = st.entry_offset + code.sites[site_idx as usize].line as usize;
-    }
     if interp.n_trace_hosts != 0 {
         sync_interp_site(interp, code, st);
     }
@@ -3979,10 +3966,14 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
                 let mut base = interp.cur_cmd_line_abs.max(1);
                 for span in interp.cur_cmd_word_srcs.iter() {
                     let sl = span.slice(&src);
-                    if sl.len() == s.len() + 2
+                    // X15/info-frame（bs-nl 律 2026-12-08）：等值判 =
+                    // **同灶 cooking**（script 值 = lexer 折行后形态、
+                    // 切片 = raw——verbatim 判对续行括号恒失配 → base
+                    // 塌回命令行，内嵌续行 -2/-3 钉形）。
+                    if sl.len() >= 2
                         && sl.starts_with('[')
                         && sl.ends_with(']')
-                        && &sl[1..sl.len() - 1] == s
+                        && super::commands::proc::cook_body_value(&sl[1..sl.len() - 1]) == s
                     {
                         let pos = (span.start as usize).min(src.len());
                         let bp = interp.cur_cmd_base_pos;

@@ -708,26 +708,9 @@ impl Compiler {
             if self.try_compile_sub(script, cmd, word_idx) {
                 return;
             }
-            // X15/info-30（bs-nl 二环 2026-12-08）：EvalScript 回退臂 =
-            // **RAW 词内容**（`[`+内容+`]` 切片内文）入常量——raw 与
-            // cooked 解析等价（bs-nl = 词分隔续行），嵌套单元行表 =
-            // 物理行（cooked 值的折行丢失曾致行 -1/-2/-3，P3/P4 矩阵
-            // 钉形）；语义零差（bs-nl 对求值器 = 空白）。
-            if let Some(ws) = cmd.word_srcs.get(word_idx) {
-                let abs = SrcSpan {
-                    start: ws.start + self.span_base,
-                    end: ws.end + self.span_base,
-                };
-                let src = abs.slice(&self.source);
-                if src.len() >= 2 && src.starts_with('[') && src.ends_with(']') {
-                    let raw = &src[1..src.len() - 1];
-                    if raw == script.as_str() || cook_equiv(raw, script.as_str()) {
-                        self.bytecode.emit_push_const(raw, line);
-                        self.bytecode.emit(OpCode::EvalScript, line);
-                        return;
-                    }
-                }
-            }
+            // X15/info-30（bs-nl 二环）：raw 回退臂暂撤——EvalScript =
+            // RAW 内容的 errorInfo/状态面（switch 4.1/4.5 钉形）需
+            // lineDoc 批整体适配后重落。
         }
         self.compile_word(word, line);
     }
@@ -1593,14 +1576,10 @@ impl Compiler {
                     end: ws.end + self.span_base,
                 };
                 let src = abs.slice(&self.source);
-                // X15/info-30（bs-nl 二环 2026-12-08）：等值判 =
-                // **同灶 cooking**（词值 = lexer 折行后形态、切片 =
-                // raw——verbatim 判对 bs-nl 体恒假 → if 体退 eval、行
-                // 表塌 content 相对）。
                 src.len() >= 2
                     && src.starts_with('{')
                     && src.ends_with('}')
-                    && cook_equiv(&src[1..src.len() - 1], value)
+                    && &src[1..src.len() - 1] == value
             }
             None => false,
         }

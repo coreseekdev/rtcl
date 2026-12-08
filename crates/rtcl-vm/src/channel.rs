@@ -60,6 +60,15 @@ pub trait Channel: Send {
     /// wait — a pipe channel for its child, a socket for a pending
     /// connection — and tclsh's `exit` waits for neither; channels for
     /// which that matters override this.
+    /// X13/sockev（oracle 16.9 律 2026-12-08）：`-blocking 0` 落 fd 层
+    /// O_NONBLOCK——旗面（cfg.blocking）之外 raw read 的阻塞面由此关
+    /// 断（挂死复现 c169c：accepted socket 旗 0 fd 阻 → 二次 gets
+    /// 阻塞 recv 恒挂）。缺省 None = 非 socket 面（文件/管道）无 fd
+    /// 语义可落。
+    fn set_sock_blocking(&mut self, _enable: bool) -> Option<io::Result<()>> {
+        None
+    }
+
     fn close_at_exit(self: Box<Self>) -> io::Result<()> {
         self.close()
     }
@@ -1894,6 +1903,12 @@ impl Channel for TcpChannel {
                         self.eof = true;
                         return Ok(&[]);
                     }
+                    // X13/sockev（oracle 16.9 律 2026-12-08）：非阻塞
+                    // 通道的 EWOULDBLOCK = 现无数据（非 EOF）——空表
+                    // 返回，gets = -1/blocked，eof 位不落。
+                    if e.kind() == io::ErrorKind::WouldBlock {
+                        return Ok(&[]);
+                    }
                     return Err(e);
                 }
             };
@@ -2103,6 +2118,32 @@ impl Channel for TcpChannel {
         if let Some(ref s) = self.stream {
             use std::os::unix::io::AsRawFd;
             return Some(setsockopt_bool(s.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY, enable));
+        }
+        Some(Ok(()))
+    }
+    fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
+        if self.failed {
+            return Some(Ok(()));
+        }
+        #[cfg(unix)]
+        if let Some(ref s) = self.stream {
+            use std::os::unix::io::AsRawFd;
+            let fd = s.as_raw_fd();
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+            if flags < 0 {
+                return Some(Err(io::Error::last_os_error()));
+            }
+            let nf = if enable {
+                flags & !libc::O_NONBLOCK
+            } else {
+                flags | libc::O_NONBLOCK
+            };
+            let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, nf) };
+            return if rc < 0 {
+                Some(Err(io::Error::last_os_error()))
+            } else {
+                Some(Ok(()))
+            };
         }
         Some(Ok(()))
     }

@@ -1131,6 +1131,17 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         match opt {
             "-blocking" => {
                 cfg.blocking = blocking_val.unwrap();
+                // X13/sockev（oracle 16.9 律 2026-12-08）：旗外落 fd 层
+                // O_NONBLOCK（挂死复现 c169c——旗 0 fd 阻 → 二次 gets
+                // 阻塞 recv 恒挂）。非 socket 面缺省 None 静默。
+                let res = interp
+                    .channels
+                    .get_mut(chan_id)
+                    .unwrap()
+                    .set_sock_blocking(blocking_val.unwrap());
+                if let Some(Err(e)) = res {
+                    return Err(sock_addr_err(interp, &opt[1..], &e));
+                }
             }
             "-buffering" => {
                 cfg.buffering = match val {

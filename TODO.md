@@ -777,6 +777,10 @@ BASELINE 2026-11-29/30 勘误节。）
   果 = 帧字边界交互，钉形无法反推）→ 需移植 tclCompile.c 的
   lineDoc/bs-offset 机制 = parser 专项批）；harness 上下文形
   （RunTest 链）第三环。
+  **chan 16.9 翻绿（63f1e5b6）**：非阻塞 gets 尾段 pushback 律——
+  line_read 的无换行尾段 = pending_raw 累积 + WouldBlock 断出
+  unread_bytes 退回输入缓冲（gets = -1、fblocked = would_block 位、
+  pending input = 缓冲余量）——oracle D:-1/0/0/1/36 逐字节全同。
   **chan 缓冲语义批已落（b34d54aa）**：FileChannel out_buf + 排空
   全点（write/flush/seek/read/close）+ puts 的 full-buffered 不尾随
   flush 门 + pending input/output 实数（BufReader 余量/out_buf 长）

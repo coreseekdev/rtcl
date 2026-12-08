@@ -84,6 +84,34 @@ pub(super) fn cur_unit_file(interp: &Interp) -> Option<Rc<str>> {
     }
 }
 
+/// X15/info-30：info body 的 cooked 渲染（body_braced 帧调用——
+/// `\`+`\n`+随缘空白 → 单空格）。
+pub(crate) fn cook_body_value(raw: &str) -> String {
+    cook_braced_bsnl(raw)
+}
+
+/// X15/info-frame（oracle info-30 律 2026-12-08）：braced 词值的
+/// cooking——`\`+`\n`+随缘空白 → 单空格（info body 两侧同 len 钉
+/// 形）。锚定比较前对词切片内容同灶。
+fn cook_braced_bsnl(content: &str) -> String {
+    let b = content.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() && b[i + 1] == b'\n' {
+            out.push(b' ');
+            i += 2;
+            while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+                i += 1;
+            }
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// X15/info-frame：体词锚定判定 + 绝对基线。锚定 = 词源切片为体文本
 /// 的 braced 字面量（`{body}`——运行时构造体 `$var`/引号形不可锚，UV
 /// 钉形 type proc）。基线 = 体首字符所在行（`{` 可在前一行——多行
@@ -97,13 +125,13 @@ pub(super) fn body_provenance(
         Some(span) => span.slice(&interp.cur_source),
         None => return (None, 0),
     };
-    // braced 字面量判定：词切片 = `{` + 体文本 + `}`（词法剥壳后的
-    // body 值与壳内逐字相同）。
-    if !(slice.len() == body.len() + 2
-        && slice.starts_with('{')
-        && slice.ends_with('}')
-        && &slice[1..slice.len() - 1] == body)
-    {
+    // braced 字面量判定：词切片 = `{` + 体文本(RAW) + `}`——编译体 =
+    // RAW（行表物理——bs-nl 计行，oracle C 钉形 = 命令起始行）；info
+    // body = cooked 分离渲染（misc.rs body_braced 旗）。
+    if !(slice.len() >= 2 && slice.starts_with('{') && slice.ends_with('}')) {
+        return (None, 0);
+    }
+    if &slice[1..slice.len() - 1] != body {
         return (None, 0);
     }
     // 文件锚 = braced 字面量 + 定义现场有文件（eval 串/stdin 语境无文
@@ -219,7 +247,27 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // (`proc t {a` …) errors at definition time with the list-parse
     // message and `TCL VALUE LIST …` errorCode (proc-old-5.4).
     let params = strict_list(interp, param_arg)?;
-    let body = body_arg.as_str().to_string();
+    // X15/info-30（oracle 续行律 2026-12-08）：编译体 = **RAW 词内容**
+    //（行表物理——bs-nl 计行、命令行 = 起始行）；info body = cooked
+    // 分离渲染（body_braced 旗——oracle 两侧同 len 28 钉形）。
+    let (body, body_braced) = match interp
+        .cur_cmd_word_srcs
+        .get(if args.len() == 5 { 4 } else { 3 })
+        .map(|span| span.slice(&interp.cur_source))
+    {
+        Some(sl)
+            if sl.len() >= 2
+                && sl.starts_with('{')
+                && sl.ends_with('}')
+                && cook_braced_bsnl(&sl[1..sl.len() - 1]) == body_arg.as_str() =>
+        {
+            // X15/info-30：体 = **RAW 词内容**（行表物理——bs-nl 计
+            // 行、命令行 = 起始行）；body_braced 旗 = info body 渲染
+            // 同灶 cooked。
+            (sl[1..sl.len() - 1].to_string(), true)
+        }
+        _ => (body_arg.as_str().to_string(), false),
+    };
 
     // Definition-time parameter errors carry a `(creating proc "name")`
     // frame: pre-seed errorInfo so the harness logs the `proc` command
@@ -313,9 +361,10 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         src_file: None,
         body_base: 0,
         lambda_term: None,
+        body_braced: false,
     };
     let (src_file, body_base) = body_provenance(interp, if args.len() == 5 { 4 } else { 3 }, proc_def.body.as_ref());
-    let proc_def = ProcDef { src_file, body_base, ..proc_def };
+    let proc_def = ProcDef { src_file, body_base, body_braced, ..proc_def };
 
     // 自删体帧窗口的复活（basic-15.3 钉形；oracle n7/n8 实测）：窗口
     // 内重建的命令名若在 ns 自删时的命令名单上，整个 ns 以**新空表**
@@ -566,6 +615,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         src_file,
         body_base,
         lambda_term: Some(Rc::from(term)),
+        body_braced: false,
     };
 
     // Create args for call_proc: [name, arg1, arg2, ...]

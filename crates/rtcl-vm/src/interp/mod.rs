@@ -77,6 +77,9 @@ pub(crate) struct ProcDef {
     /// apply 帧 `lambda` 键原文（整词元 `{params body}` 文本；named
     /// proc = None）。
     pub lambda_term: Option<Rc<str>>,
+    /// X15/info-30（oracle 续行律 2026-12-08）：编译体 = RAW 词内容
+    /// （body = braced 字面量内文）——info body 渲染 = cooked 分离。
+    pub body_braced: bool,
 }
 
 /// A link from a local variable name to a variable in another scope.
@@ -1143,6 +1146,11 @@ pub struct Interp {
     /// （tclsh 编译单元的行表 = 单元绝对行；site.line_rel 是括号内容
     /// 相对行，单 Cmd token 表达式留在运行时求值器时以此为准）。
     pub(crate) cur_cmd_line_abs: usize,
+    /// X15/info-frame 续行律（2026-12-08）：当前**外层命令**（非括号
+    /// 嵌套内）的起始行——level 0 的 line 键 = 命令起始行（oracle C
+    /// 钉形：`return \<nl>[info frame 0]` 全命令记起始行 9 非内层行
+    /// 10）。Sub 区内的 BeginCmd 不推进（owner 保持外层）。
+    pub(crate) cur_owner_line_abs: usize,
     /// X15/info-frame 锚点律（2026-12-08）：当前 eval 串 line 1 的
     /// **eval 场绝对行**（cmd_eval 入场 = eval 命令的 cur_cmd_line_abs；
     /// 出场恢复，嵌套 eval 层叠）。eval 串内 def 的单元锚 = 本值 +
@@ -1542,6 +1550,7 @@ impl Interp {
             in_file_script: false,
             file_script_armed: false,
             cur_cmd_line_abs: 0,
+            cur_owner_line_abs: 0,
             eval_base_abs: 0,
             bgerror_handler: None,
             eval_depth: 0,

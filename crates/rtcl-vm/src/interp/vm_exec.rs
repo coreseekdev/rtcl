@@ -3669,6 +3669,19 @@ fn op_begin_cmd(
     }
     st.cur_site = site_idx as usize;
     st.pending_site = site_idx as usize;
+    // X15/info-frame 续行律：owner 起始行在 **BeginCmd 时刻**推进——
+    // Sub 区外 = 单元级命令（owner = 本站点）；括号嵌套内的 BeginCmd
+    // 不推进（oracle C 钉形：`return \<nl>[info frame 0]` 全命令记
+    // 起始行 9 非内层行 10）。同步消费点判不准（其站点常在自家 Sub
+    // 区内——折叠 return 的词序 BeginCmd→SubMark→EvalScript）。
+    let in_sub = st
+        .bodies
+        .iter()
+        .rev()
+        .any(|r| matches!(r, Region::Sub(_)));
+    if !in_sub {
+        interp.cur_owner_line_abs = st.entry_offset + code.sites[site_idx as usize].line as usize;
+    }
     if interp.n_trace_hosts != 0 {
         sync_interp_site(interp, code, st);
     }

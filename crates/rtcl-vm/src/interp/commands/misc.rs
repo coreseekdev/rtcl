@@ -1481,7 +1481,16 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ]);
             }
             if let Some(key) = resolve_proc_key(interp, name) {
-                Ok(Value::from_str(&interp.cmd.procs[&key].body))
+                // X15/info-30（oracle 续行律 2026-12-08）：info body =
+                // **cooked** 词值（`\\`+`\n`+随缘空白 → 单空格——oracle
+                // len 28 钉形；编译体 = RAW 分离存储 body_braced 旗）。
+                let def = &interp.cmd.procs[&key];
+                let rendered = if def.body_braced {
+                    super::proc::cook_body_value(&def.body)
+                } else {
+                    def.body.to_string()
+                };
+                Ok(Value::from_str(&rendered))
             } else {
                 Err(Error::runtime(
                     format!("\"{}\" isn't a procedure", name),
@@ -2054,7 +2063,10 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 的括号嵌套命令曾塌回 1，F0 差一钉形）。锚定换算 =
                 // unit_base + 单元相对行 - 1（渲染端统一）。
                 (
-                    interp.cur_cmd_line_abs.max(1),
+                    // X15/info-frame 续行律：line = **命令起始行**
+                    //（cur_owner_line_abs——`return \<nl>[info frame 0]`
+                    // 全命令记起始行 9 非内层行 10，oracle C 钉形）。
+                    interp.cur_owner_line_abs.max(1),
                     crate::value::tcl_quote(src[start..end].trim()),
                 )
             } else {

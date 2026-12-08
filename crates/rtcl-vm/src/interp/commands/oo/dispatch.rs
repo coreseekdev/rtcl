@@ -186,6 +186,7 @@ pub(super) fn method_proc_def(
         src_file: None,
         body_base: 0,
         lambda_term: None,
+        body_braced: false,
     }
 }
 

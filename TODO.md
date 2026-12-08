@@ -742,13 +742,25 @@ BASELINE 2026-11-29/30 勘误节。）
   startup = 静默窗产物（常态桌面负载 ~2 下不可复现——61 提交窗的
   逐提交同窗 A/B 序测无单点灾难提交，12ms 读数 = 噪声脉冲实证：
   docs 提交同测 6x）。
+  **B 批立案（2026-12-08，ea757a47 基建落、推帧回退）**：oracle 栈
+  位律钉形齐（bare 计数 ns=2/eval=2、info level ns 体=1、uplevel 1
+  自 ns 体出体=0、E0/Em1/fmap 多行体映射逐字节等）。真帧推演实证：
+  推帧即击穿 pkg/init.tcl 机器（can't find package tcltest + boot
+  挂）——stdlib 的 uplevel/upvar/校准依赖 rtcl 旧 ns_level0 交错模
+  型（scope_frame_idx 的 ns_depth 门、proc.rs:766 ns_keep 切分、
+  uplevel_resolve 归并链），不可改 std lib 红线下需**全链重校准**
+  （var 咽喉帧门、uplevel/upvar 链透明化、pkg/index 机器适配、
+  call_depth 记账）= 独立大批次。已落惰性基建：CallFrame.
+  is_ns_frame（池清场）+ uplevel_resolve/level 计数/scopes_total 过
+  滤（无 ns 帧时零行为差）+ 行律两修（level0 = cur_cmd_line_abs 单
+  元相对真行；provenance 前缀窗 = `{` 单字符）——info.test 130
+  （+14）/upvar 62/0/basic 61。
   **余段**：chan.test 全文件挂点 = **chan-16.9**（socket pending
   input 环——worktree A/B 双侧挂的简化复现 = 无换行 gets 恒 -1 的
   复现缺陷；真面需 tcltests::localIPv4Address 全形深查）；ioCmd/
   zlib/fCmd/unixFCmd/unicodeNormalize/http 形态各查（ERR 类 = 交互
-  /socket 依赖面）；X11 tcl:* 面 66 项；B 批（ns eval/eval 真帧——
-  oracle bare 计数 ns=2/eval=2、info level ns 体=1、Em1；apply cmd
-  as-typed；顶层钳 cmd 文本）；X7 N6.3；X9 complete/order。
+  /socket 依赖面）；X11 tcl:* 面 66 项；B 批推进（上案）；apply cmd
+  as-typed；顶层钳 cmd 文本；X7 N6.3；X9 complete/order。
 - [x] **X15 info frame 真形（2026-12-07）**：`info frame` 桩形（空
   cmd/locals 错键/无 line/proc）全谱重建为 oracle 真形。①键序律
   （proc p 钉形：`type proc line N cmd {C} proc ::P level 0`——单

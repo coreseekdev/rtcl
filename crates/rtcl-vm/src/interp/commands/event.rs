@@ -23,6 +23,19 @@ use crate::value::{tcl_quote, Value};
 /// 现值。`clock` 特性缺席的构建（no-default-features/wasm 门）无 clock
 /// 模块——单调钟毫秒换算兜底（量纲一致性以 at 形调用面为准；特性面
 /// 行为只在全特性构建验证）。
+/// X13 溢出界比较基（clock 特性缺席的构建 = 0——界判退化为旧口径，
+/// 特性面只在全特性构建验证）。
+fn monotonic_base_us() -> i64 {
+    #[cfg(feature = "clock")]
+    {
+        super::clock::monotonic_us()
+    }
+    #[cfg(not(feature = "clock"))]
+    {
+        0
+    }
+}
+
 fn epoch_microseconds(interp: &Interp) -> u64 {
     #[cfg(feature = "clock")]
     {
@@ -185,7 +198,7 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // **单调钟 µs**（clock monotonic 同源；tclTimer 内部比较的
             // 钟源，12.9 注「内部比较只到秒级」）；ms 域加法不溢，µs 域
             // 才溢；i128 宽化判（release 回绕曾吞检）。
-            if (super::clock::monotonic_us() as i128)
+            if (monotonic_base_us() as i128)
                 + (ms as i128).saturating_mul(1000)
                 > i64::MAX as i128
             {
@@ -1148,6 +1161,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Some(IntRep::I64(i)) => i,
                 Some(_) => i64::MAX,
                 None => {
+                    super::list::set_error_code(interp, "TCL VALUE NUMBER");
                     return Err(Error::runtime(
                         format!("expected integer but got \"{}\"", rest[0].as_str()),
                         ErrorCode::Generic,
@@ -1166,7 +1180,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // **clock monotonic 同源**（now_ms = epoch 域——12.8 的
             // max 构造对 epoch 基不溢）；总量 = delay × unit（i128 宽
             // 化——u64 相乘曾回绕吞检）。
-            let now_mono_us = super::clock::monotonic_us() as i128;
+            let now_mono_us = monotonic_base_us() as i128;
             if sub == "in"
                 && now_mono_us + (delay_us as i128) * (unit_us as i128) > i64::MAX as i128
             {
@@ -1179,7 +1193,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // X13/timer-14.1：info 域 = monotonic，绝对 µs = 单调现值
                 // + delay×unit（i128 和——int64 内钳存）。
                 let abs =
-                    (super::clock::monotonic_us() as i128) + (delay_us as i128) * (unit_us as i128);
+                    (monotonic_base_us() as i128) + (delay_us as i128) * (unit_us as i128);
                 let abs = abs.clamp(0, i64::MAX as i128) as i64;
                 let id = schedule_event_info(interp, ms, script, false, 1, abs);
                 Ok(Value::from_str(&format!("after#{}", id)))
@@ -1261,7 +1275,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 律——比较基 = **clock monotonic 同源**（15.5 构造 = MAX -
             // monotonic + 1e6；now_ms 钟源与构造钟源错位 1e6 余量曾漏
             // 检——真实 292k 年 sleep = 测试挂死）。
-            if (super::clock::monotonic_us() as i128) + total_us as i128 > i64::MAX as i128 {
+            if (monotonic_base_us() as i128) + total_us as i128 > i64::MAX as i128 {
                 super::list::set_error_code(interp, "TCL TIME OVERFLOW");
                 return Err(Error::runtime("time too far away", ErrorCode::Generic));
             }

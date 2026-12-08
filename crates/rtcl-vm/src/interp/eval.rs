@@ -56,6 +56,17 @@ impl Interp {
         source: &Rc<str>,
         commands: &[Command],
     ) -> rtcl_parser::ByteCode {
+        Self::compile_eval_unit_cl(interp, source, commands, None)
+    }
+
+    fn compile_eval_unit_cl(
+        interp: &Interp,
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure")
+        // perf-lint:expect(PERF009, reason = "clones shared script source Rc into ByteCode")
+        source: &Rc<str>,
+        commands: &[Command],
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> rtcl_parser::ByteCode {
         let shadows = interp.shadowed_tier1_folds();
         // F2：exec trace 在席 → trace_mode 编译（Tier1 折叠名一律分派，
         // D-39① 的漏触发缺口闭合）。trace add/remove 已 bump
@@ -75,24 +86,54 @@ impl Interp {
         // proc 语境余段必须非顶层槽形（名键读解活帧）。顶层 eval（帧
         // 空）C1 形不变。
         let mut code = if interp.eval_depth == 1 && interp.frames.is_empty() && !has_foreach {
-            Compiler::compile_unit_toplevel_skipping(
+            Compiler::compile_unit_toplevel_skipping_cl(
                 Rc::clone(source),
                 commands,
                 &shadows,
                 trace_mode,
                 no_fuse,
+                cl_locs,
             )
         } else {
-            Compiler::compile_unit_skipping(Rc::clone(source), commands, &shadows, trace_mode, no_fuse)
+            Compiler::compile_unit_skipping_cl(
+                Rc::clone(source),
+                commands,
+                &shadows,
+                trace_mode,
+                no_fuse,
+                cl_locs,
+            )
         };
         code.epoch = interp.tier1_epoch;
         code
     }
 
     pub fn eval(&mut self, script: &str) -> Result<Value> {
+        self.eval_with_cl(script, None)
+    }
+
+    /// TIP #280: evaluate `script` with invisible continuation-line offsets
+    /// `cl_locs` (e.g. extracted from a `Value::cl_locs()`).
+    pub(crate) fn eval_with_cl(
+        &mut self,
+        script: &str,
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> Result<Value> {
+        let pushed_root = self.cmd_frames.is_empty();
+        if pushed_root {
+            if !self.script_name.is_empty() {
+                let f = Rc::from(self.script_name.as_str());
+                self.push_cmd_frame(super::tip280::CmdFrameKind::Source, Some(f), 1);
+            } else {
+                self.push_cmd_frame(super::tip280::CmdFrameKind::Eval, None, 1);
+            }
+        }
         self.eval_depth += 1;
-        let r = self.eval_impl(script);
+        let r = self.eval_impl_cl(script, cl_locs);
         self.eval_depth -= 1;
+        if pushed_root {
+            self.pop_cmd_frame();
+        }
         r
     }
 
@@ -103,7 +144,16 @@ impl Interp {
     /// eval_impl 的合一层数门（call+eval ≥ limit）承担——括号求值本
     /// 身伴随 eval 深度预算内的原生栈消耗，不会绕过限制。
     pub(crate) fn eval_bracket(&mut self, script: &str) -> Result<Value> {
-        self.eval_impl(script)
+        self.eval_impl_cl(script, None)
+    }
+
+    /// TIP #280 variant of [`Self::eval_bracket`] forwarding sliced `cl_locs`.
+    pub(crate) fn eval_bracket_with_cl(
+        &mut self,
+        script: &str,
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> Result<Value> {
+        self.eval_impl_cl(script, cl_locs)
     }
 
     /// 武装下一个顶层 [`Interp::eval`] 为**文件执行语境**（tclsh
@@ -149,7 +199,7 @@ impl Interp {
         }
     }
 
-    fn eval_impl(&mut self, script: &str) -> Result<Value> {
+    fn eval_impl_cl(&mut self, script: &str, cl_locs: Option<Rc<[u32]>>) -> Result<Value> {
         // This eval IS the unit an armed "same unit" request names (a
         // construct's inline body, a `[...]` word): consume the flag for
         // the unit's duration, restoring the enclosing unit's context on
@@ -178,6 +228,13 @@ impl Interp {
         // its own dispatched unit, not an inlined one.
         let saved_inl = self.in_locals_unit;
         self.in_locals_unit = false;
+        // TIP #280: when the script carries invisible continuation-line
+        // offsets (`cl_locs.is_some()`), bypass string-only bytecode caches
+        // and compile with `cl_locs` directly so identical cooked texts with
+        // different continuation tables never alias.
+        if let Some(cl) = cl_locs {
+            return self.eval_impl_with_cl(script, cl, saved_lexical, saved_inl, saved_file_ctx);
+        }
         // Bytecode fast path — the same gate as proc bodies (Site A).
         // 帧重优化批（task/frame）：本函数是 concat 词求值每层驻留链的
         // 一环，热帧只留探针活集——parse 装配/缓存写入（冷：首调一次，
@@ -234,6 +291,39 @@ impl Interp {
         // miss/冷路径：parse 装配（含 parse 失败前缀流）、缓存写入、F5
         // 尾——驻留链外执行，语义逐字保持。
         self.eval_impl_uncached(script, saved_lexical, saved_inl, saved_file_ctx)
+    }
+
+    /// TIP #280 cold path: compile and execute a script carrying invisible
+    /// continuation-line offsets (`cl`).
+    #[inline(never)]
+    fn eval_impl_with_cl(
+        &mut self,
+        script: &str,
+        cl: Rc<[u32]>,
+        saved_lexical: bool,
+        saved_inl: bool,
+        saved_file_ctx: bool,
+    ) -> Result<Value> {
+        let unit = match rtcl_parser::ScriptUnit::parse(script) {
+            Ok(u) => u,
+            Err(pe) => {
+                let r = self.eval_prefix_stream(script);
+                self.lexical_body = saved_lexical;
+                self.in_locals_unit = saved_inl;
+                self.in_file_script = saved_file_ctx;
+                return match r {
+                    Some(e) => Err(e),
+                    None => Err(self.seed_parse_error(script, &pe)),
+                };
+            }
+        };
+        let code = Rc::new(Self::compile_eval_unit_cl(
+            self,
+            &unit.source,
+            &unit.commands,
+            Some(cl),
+        ));
+        self.exec_unit_restore(&code, saved_lexical, saved_inl, saved_file_ctx)
     }
 
     /// 执行一个已编译单元并恢复调用单元语境（帧重优化批：eval/proc 体
@@ -449,6 +539,14 @@ impl Interp {
     /// 缓存，同文本在 proc/顶层语境需要不同标记；热循环缓存面如需
     /// 随 body_memo 同族后续批）。
     pub(crate) fn eval_lexical_unit(&mut self, script: &str) -> Result<Value> {
+        self.eval_lexical_unit_cl(script, None)
+    }
+
+    pub(crate) fn eval_lexical_unit_cl(
+        &mut self,
+        script: &str,
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> Result<Value> {
         // 编译语境（tclsh 内联 catch 体）：文件级逐命令帧不适用。
         let saved_file_ctx = self.in_file_script;
         self.in_file_script = false;
@@ -461,7 +559,7 @@ impl Interp {
                 return Err(self.seed_parse_error(script, &pe));
             }
         };
-        let mut code = Self::compile_eval_unit(self, &unit.source, &unit.commands);
+        let mut code = Self::compile_eval_unit_cl(self, &unit.source, &unit.commands, cl_locs);
         code.lexical_ctx = true;
         // 体单元 = tclsh 内联 catch 体语义：foreach var-write PLAIN
         // （frameless，语料 gen_lmap-4.15 + vm_exec 钉形测试同面）——
@@ -499,6 +597,10 @@ impl Interp {
         // script with the proc-unit context (the tree-walk twin of the
         // compiler inlining the body into the surrounding unit).
         let armed = std::mem::take(&mut self.next_eval_lexical);
+        if let Some(cl) = body.cl_locs() {
+            self.next_eval_lexical = armed;
+            return self.eval_with_cl(body.as_str(), Some(cl));
+        }
         // Pointer-identity scan of the resident bodies (FIFO, bounded).
         // D3 F6：容量 4→32。旧 4 槽 = 单层 for 的驻留形状（body + next
         // + 一层嵌套的 body/next）；三层以上嵌套循环的驻留集互相挤出，
@@ -843,12 +945,22 @@ impl Interp {
     pub(crate) fn body_is_verbatim_script(&self, idx: usize, script: &str) -> Option<usize> {
         let span = self.cur_cmd_word_srcs.get(idx)?;
         let src = span.slice(&self.cur_source);
-        let inner = src
-            .strip_prefix('{')
-            .and_then(|s| s.strip_suffix('}'))
-            .or_else(|| src.strip_prefix('"').and_then(|s| s.strip_suffix('"')))?;
-        if inner == script {
-            Some(0)
+        let matches = if let Some(inner) = src.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            inner == script
+                || (inner.contains('\\') && rtcl_parser::cook_braced_bsnl(inner) == script)
+        } else if let Some(inner) = src.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            inner == script
+        } else {
+            false
+        };
+        if matches {
+            let extra = rtcl_ir::bytecode::count_lines_with_cl(
+                &self.cur_source,
+                self.cur_cl_locs.as_deref(),
+                self.cur_cmd_base_pos,
+                span.start as usize,
+            );
+            Some(extra)
         } else {
             None
         }
@@ -971,12 +1083,27 @@ impl Interp {
     /// 编译全分派形（Tier1 折叠名一律 DynCall），树走查与字节码分派
     /// （vm_exec dispatch_dynamic → dispatch_values）同经本面——事件层
     /// 单一收口。
+    /// Tcl 9.1 builtin ensemble families (`info`, `string`, `dict`, `namespace`,
+    /// `file`, `chan`, `clock`, `array`, `binary`, `encoding`, `zlib`, …) execute
+    /// as a two-step ensemble dispatch (`cmd` → `::tcl::<cmd>::<sub>`), so each
+    /// subcommand invocation accounts for +1 on `cmd_count` uniformly.
+    #[inline]
+    pub(crate) fn note_builtin_ensemble_cmd_count(&mut self, name: &str, argc: usize) {
+        if argc >= 2 {
+            let leaf = name.rsplit("::").next().unwrap_or(name);
+            if super::commands::namespace::ens_family_subs(leaf).is_some() {
+                self.cmd_count += 1;
+            }
+        }
+    }
+
     fn invoke_builtin_traced(
         &mut self,
         cmd_name: &str,
         args: &[Value],
         f: crate::command::CommandFunc,
     ) -> Result<Value> {
+        self.note_builtin_ensemble_cmd_count(cmd_name, args.len());
         let traced = !self.exec_traces.is_empty() && self.exec_step_running == 0;
         let (exec_key, cmdtext) = if traced {
             let key = super::commands::proc::resolve_command_key(self, cmd_name)
@@ -1380,6 +1507,12 @@ impl Interp {
                         } else if let Some(d) = self.cmd.ensembles.get(origin.as_str()).cloned()
                         {
                             Some(Plan::Ens(d, origin))
+                        } else if let Some(f) = probe(&self.cmd.objects, origin.as_str()) {
+                            // ARCH-TODO N11/X5: `namespace import ::oo::class`
+                            // binds an import alias whose origin lives in
+                            // `cmd.objects` — dispatch it uniformly as an
+                            // object command.
+                            Some(Plan::Builtin(f))
                         } else {
                             probe(&self.cmd.commands, origin.as_str()).map(Plan::Builtin)
                         }
@@ -1684,22 +1817,31 @@ impl Interp {
                 true,
                 "invoked \"continue\" outside of a loop".to_string(),
             ),
-            Error::ControlFlow { kind: ControlFlow::Return, .. } => match e.deferred_code() {
-                1 => (true, e.message_text()),
-                3 => (
-                    true,
-                    "invoked \"break\" outside of a loop".to_string(),
-                ),
-                4 => (
-                    true,
-                    "invoked \"continue\" outside of a loop".to_string(),
-                ),
-                // 已物化原码（-level 0 用户码）穿透到顶层：tclsh
-                // ProcessUnexpectedResult（TEOV_Exception / TclEvalEx
-                // numLevels==0）转错误。
-                n if n >= 5 => (true, format!("command returned bad code: {}", n)),
-                _ => (false, String::new()),
-            },
+            Error::ControlFlow { kind: ControlFlow::Return, level, ret_code, .. } => {
+                if *level == 0 {
+                    // Already materialized user/return code at top level.
+                    match *ret_code {
+                        0 => (false, String::new()),
+                        1 => (true, e.message_text()),
+                        3 => (true, "invoked \"break\" outside of a loop".to_string()),
+                        4 => (true, "invoked \"continue\" outside of a loop".to_string()),
+                        n => (true, format!("command returned bad code: {}", n)),
+                    }
+                } else if *level >= 2 {
+                    // `return -code return` / `return -level 2 ...` at top level:
+                    // decrementing level once still leaves a TCL_RETURN (2) completion.
+                    (true, "command returned bad code: 2".to_string())
+                } else {
+                    // level == 1: materialize ret_code at top-level boundary.
+                    match *ret_code {
+                        0 => (false, String::new()),
+                        1 => (true, e.message_text()),
+                        3 => (true, "invoked \"break\" outside of a loop".to_string()),
+                        4 => (true, "invoked \"continue\" outside of a loop".to_string()),
+                        n => (true, format!("command returned bad code: {}", n)),
+                    }
+                }
+            }
             _ => (false, String::new()),
         };
         if !is_flow_error {
@@ -1731,11 +1873,15 @@ impl Interp {
         if let Some(info) = &error_info {
             self.err_info = Some(info.clone());
             self.err_fresh = false;
+            let _ = self.set_var("::errorInfo", Value::from_str(info));
+        } else {
+            let _ = self.set_var("::errorInfo", Value::from_str(&msg));
         }
         Error::ControlFlow {
             kind: ControlFlow::Error,
             value: Some(Value::from_str(&msg)),
             level: 1,
+            ret_code: 0,
             error_info,
             error_code: match &e {
                 Error::ControlFlow { error_code, .. } => error_code.clone(),

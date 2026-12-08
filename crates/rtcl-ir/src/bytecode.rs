@@ -204,6 +204,50 @@ impl SrcSpan {
     }
 }
 
+/// TIP #280: count line breaks (physical `\n` + invisible continuation-line
+/// offsets in `cl`) between byte offsets `from` and `to` in `src`.
+///
+/// Continuation entries are recorded as the byte offset immediately after the
+/// folded space (`>= 1`), so an entry `c` applies once a position reaches
+/// `c` (`from < c <= to`).
+#[inline]
+pub fn count_lines_with_cl(src: &str, cl: Option<&[u32]>, from: usize, to: usize) -> usize {
+    let b = src.as_bytes();
+    let a = from.min(b.len());
+    let z = to.min(b.len());
+    if z <= a {
+        return 0;
+    }
+    let phys = b[a..z].iter().filter(|&&c| c == b'\n').count();
+    let cont = match cl {
+        Some(locs) if !locs.is_empty() => {
+            let hi = locs.partition_point(|&c| (c as usize) <= z);
+            let lo = locs.partition_point(|&c| (c as usize) <= a);
+            hi.saturating_sub(lo)
+        }
+        _ => 0,
+    };
+    phys + cont
+}
+
+/// TIP #280 (`TclContinuationsEnterDerived`): extract and rebase all
+/// continuation-line offsets falling strictly inside `[start, end)` relative
+/// to `start`.
+pub fn slice_cl(cl: Option<&[u32]>, start: u32, end: u32) -> Vec<u32> {
+    let Some(locs) = cl else {
+        return Vec::new();
+    };
+    if locs.is_empty() || start >= end {
+        return Vec::new();
+    }
+    let lo = locs.partition_point(|&c| c < start);
+    let hi = locs.partition_point(|&c| c < end);
+    if lo >= hi {
+        return Vec::new();
+    }
+    locs[lo..hi].iter().map(|&c| c - start).collect()
+}
+
 /// Source site of one compiled command — what the interpreter's errorInfo
 /// harness needs per dispatched command: the command's text as written,
 /// its line (already rebased to the unit's absolute numbering for inline
@@ -344,6 +388,12 @@ pub struct ByteCode {
     /// without indirect call / TLS lookup overhead.  Cleared naturally on
     /// proc redefinition or epoch recompile (fresh `ByteCode`).
     pub jit_skip: std::cell::Cell<bool>,
+    /// TIP #280 invisible continuation-line byte offsets in `self.source`
+    /// (sorted; `None` when the unit has no collapsed `\<newline>`s).
+    pub cl_locs: Option<Rc<[u32]>>,
+    /// TIP #280 sparse per-constant continuation-line tables `(const_idx, cl)`.
+    /// Empty for normal units with no continuation-bearing literals.
+    pub const_cls: Vec<(u32, Rc<[u32]>)>,
 }
 
 static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -373,6 +423,8 @@ impl Default for ByteCode {
             epoch: 0,
             serial: next_serial(),
             jit_skip: std::cell::Cell::new(false),
+            cl_locs: None,
+            const_cls: Vec::new(),
         }
     }
 }
@@ -401,6 +453,8 @@ impl Clone for ByteCode {
             epoch: self.epoch,
             serial: next_serial(),
             jit_skip: std::cell::Cell::new(false),
+            cl_locs: self.cl_locs.clone(),
+            const_cls: self.const_cls.clone(),
         }
     }
 }
@@ -524,6 +578,21 @@ impl ByteCode {
     /// Emit a `PushConst` or `PushConstWide` instruction for the given string.
     pub fn emit_push_const(&mut self, s: &str, line: u32) -> usize {
         let idx = self.add_const_wide(s);
+        if idx <= u16::MAX as u32 {
+            self.emit(OpCode::PushConst(idx as u16), line)
+        } else {
+            self.emit(OpCode::PushConstWide(idx), line)
+        }
+    }
+
+    /// Emit a `PushConst`/`PushConstWide` carrying TIP #280 continuation-line
+    /// offsets. Uses a dedicated pool slot (not inserted into `const_index`)
+    /// so literals with equal cooked text but distinct continuation tables
+    /// never collide.
+    pub fn emit_push_const_with_cl(&mut self, s: &str, line: u32, cl: Rc<[u32]>) -> usize {
+        let idx = self.constants.len() as u32;
+        self.constants.push(s.to_string());
+        self.const_cls.push((idx, cl));
         if idx <= u16::MAX as u32 {
             self.emit(OpCode::PushConst(idx as u16), line)
         } else {

@@ -464,6 +464,156 @@ pub fn line_at(b: &[u8], pos: usize) -> usize {
     line
 }
 
+/// Find the `(content_start, content_end)` byte offsets of element `target_idx`
+/// inside a Tcl list string `list_str` (stripping outer `{`/`}` or `"`/`"` when
+/// delimited). Single scanning source of truth (ARCH-TODO G1) shared by
+/// TIP #280 `{*}` expansion, `switch` single-body lists, and `apply` lambdas.
+pub fn list_element_byte_span(list_str: &str, target_idx: usize) -> Option<(usize, usize)> {
+    let b = list_str.as_bytes();
+    let len = b.len();
+    let mut i = 0usize;
+    let mut idx = 0usize;
+    while i < len {
+        while i < len && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let (cs, ce) = match b[i] {
+            b'{' => {
+                let after = skip_braced(b, i, "").ok()?;
+                let start = i + 1;
+                let end = after - 1;
+                i = after;
+                (start, end)
+            }
+            b'"' => {
+                let start = i + 1;
+                i += 1;
+                let mut closed = None;
+                while i < len {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == b'"' {
+                        closed = Some(i);
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                let end = closed?;
+                (start, end)
+            }
+            _ => {
+                let start = i;
+                while i < len && !matches!(b[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {
+                    if b[i] == b'\\' {
+                        i += 1;
+                        if i < len {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    i += 1;
+                }
+                (start, i)
+            }
+        };
+        if idx == target_idx {
+            return Some((cs, ce));
+        }
+        idx += 1;
+    }
+    None
+}
+
+/// Locate `(content_start, content_end)` absolute byte spans of every top-level
+/// `[script]` command substitution inside a quoted or bare word source
+/// (`word_src`, starting at `word_abs_start` in unit source), in the exact
+/// order `parse_quoted_word` / `parse_bare_word` produced `Word::CommandSub`
+/// parts. Built directly on [`skip_bracket_script`]/[`skip_braced`]/
+/// [`skip_var_index`] (ARCH-TODO G1 single scanning source).
+pub fn scan_concat_cmd_subs(word_src: &str, word_abs_start: u32) -> Vec<(u32, u32)> {
+    let bytes = word_src.as_bytes();
+    let (mut i, end) = if bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
+        (1usize, bytes.len() - 1)
+    } else {
+        (0usize, bytes.len())
+    };
+    let mut subs = Vec::new();
+    while i < end {
+        match bytes[i] {
+            b'\\' => {
+                let mut cur = super::cursor::Cursor::new(&word_src[i..end]);
+                let _ = super::escape::backslash_subst(&mut cur);
+                i += cur.pos().max(1);
+            }
+            b'[' => {
+                let Ok(after) = skip_bracket_script(&bytes[..end], i, 0) else {
+                    break;
+                };
+                if after >= i + 2 {
+                    subs.push((
+                        word_abs_start + i as u32 + 1,
+                        word_abs_start + after as u32 - 1,
+                    ));
+                }
+                i = after;
+            }
+            b'$' => {
+                i += 1;
+                if i >= end {
+                    break;
+                }
+                match bytes[i] {
+                    // `$[...]` emits Literal("$") + CommandSub — let next loop handle `[`.
+                    b'[' => {}
+                    b'{' => {
+                        let Ok(after) = skip_braced(&bytes[..end], i, "") else {
+                            break;
+                        };
+                        i = after;
+                    }
+                    b'(' => {
+                        let Ok(after) = skip_var_index(&bytes[..end], i, 0) else {
+                            break;
+                        };
+                        i = after;
+                    }
+                    _ => {
+                        let is_start = bytes[i].is_ascii_alphanumeric()
+                            || bytes[i] == b'_'
+                            || (bytes[i] == b':' && i + 1 < end && bytes[i + 1] == b':');
+                        if is_start {
+                            while i < end {
+                                if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
+                                    i += 1;
+                                } else if bytes[i] == b':' && i + 1 < end && bytes[i + 1] == b':' {
+                                    i += 2;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if i < end && bytes[i] == b'(' {
+                                if let Ok(after) = skip_var_index(&bytes[..end], i, 0) {
+                                    i = after;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    subs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

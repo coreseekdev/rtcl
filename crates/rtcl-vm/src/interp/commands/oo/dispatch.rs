@@ -187,6 +187,12 @@ pub(super) fn method_proc_def(
         body_base: 0,
         lambda_term: None,
         body_braced: false,
+        body_cl: None,
+        qualified_name: Some(Rc::from(if method.starts_with("::") {
+            method.to_string()
+        } else {
+            format!("::{}", method)
+        })),
     }
 }
 

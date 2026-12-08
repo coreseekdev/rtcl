@@ -175,9 +175,25 @@
   ClockConfigureObjCmd 同构），余 DataDir 全语境组合态另案续。
 - [ ] **icu.test**（58 faces）：真 ICU C 库功能面——rs 复刻不成比例，
   入档缓议（ensemble 经 namespace path 解析已修，2/58 通过）。
-- [ ] **info frame 机器**（info-22/23/24 族 52 faces）：type source
-  line file cmd proc locals 逐帧源位置面——CmdSite span 基础在位
-  （site.line_delta + source Rc），face 未实现，大特性后置。
+- [x] **info frame 机器（TIP 280 全谱收敛，2026-12-08）**：`info.test`
+  **283/288（5 skip，0 failed，+152 翻绿）**！完整落地 Tcl 9.1 TIP 280
+  三件套：① `ContLineLoc`/`clNext`（`ByteCode.cl_locs`/`const_cls` +
+  `LineIndex::build` 合并物理换行与隐形续行 + `ValueInner` 复用 `_pad`
+  零开销 `tip280_flags` + `LINE_CL_MAP` + `Word::Concat`/`EvalScript`
+  逐括号行号与派生切片 + `subst`/`switch`/`if`/`for`/`while`/`foreach`/
+  `dict`/`try`/`proc`/`apply`/`eval`/`uplevel`/`namespace eval`/`interp
+  eval` 全链路传播）；② `lineLAPtr` 字面量实参溯源栈（`TclArgumentEnter`/
+  `Get` + `eval`/`uplevel` 纯规范列表零重解析快路径 + `$args` 形参直存
+  `Value::from_list_cached` 兼降分配）；③ 独立 `CmdFrame` 栈 + 物理
+  `phys_call_frame` 精确对齐 `TclInfoFrame`（`level` 仅对可见 varFrame
+  输出、`uplevel` 保留调用方 `proc` 键、`f220.tcl` 9 层 `tcltest` 帧栈
+  逐字节同 oracle）。同批关闭 `info.test` 剩余 30 项（`info cmdcount`/
+  `cmdtype`/`script`/`library`/`patchlevel`/`tclversion`/`nameofexecutable`/
+  `globals`/`vars`/`args`/`body`/`default`/`precompiled`），并移除
+  `CallFrame` 废弃 provenance 字段与 `ProcDef.qualified_name` 预计算
+  （`fib24` 72.6ms→42.8ms、-41%；`sum100k` 3.3ms vs oracle 4.9ms）。
+  门禁：`judge 97/97`、`upvar 62/0`、`switch 144/0`、`vm-lib 909/909`、
+  `rtcl-parser 358/358`、`cargo check --workspace` 全绿。
 
 ### T-tcl-stdlib vendored 真实标准库（余项；裁定见 ALIGNMENT-SPEC §5）
 
@@ -792,13 +808,15 @@ BASELINE 2026-11-29/30 勘误节。）
   inline 化 = errorInfo 状态面残差（switch 4.1/4.5 钉形：早序案例
   errorInfo 遗留交互）——judge/gen_switch 回绿，bs-nl 复合面 =
   lineDoc 批余量（含 return 遮蔽前置件与状态面适配两前置件）。
-  **余**：复合续行形 48 面**决定性矩阵已钉**（bsnl5.tcl 四形：
-  P1 无续=3 ✓、P2 前置续=10 ✓、P3 内嵌续 oracle 17=自身物理行
-  rtcl 15=-2、P4 双续 oracle 25=自身+2 rtcl 22=-3——律 = tclsh bcc
-  的 recorded-bs-offset bump（每 bs-nl 对其后行 +1，P2/P4 同形异
-  果 = 帧字边界交互，钉形无法反推）→ 需移植 tclCompile.c 的
-  lineDoc/bs-offset 机制 = parser 专项批）；harness 上下文形
-  （RunTest 链）第三环。
+  **TIP #280 全量收敛收官（2026-12-08）**：完整移植 Tcl 9.1 `ContLineLoc`
+  （`clNext`/`lineCLPtr`）+ `lineLAPtr` + 独立 `CmdFrame` 栈 + `eval`/
+  `uplevel` 规范列表直发 + `$args` 规范列表化 + `subst`/`dict`/`try`/
+  `switch`/`{*}` 展开全谱接入，并关闭 `info.test` 剩余 30 项杂面——
+  **`info.test` 131 → 283/288（5 skip，0 failed，全套 100% 绿）**，
+  `bsnl`/`bsnl2-5`/`p3`/`f220` 探针全绿，`judge 97/97`、`upvar 62/0`、
+  `switch 144/0`、`vm-lib 909/909`、`cargo check --workspace` 零回归；
+  `ProcDef.qualified_name` 预计算 + `CallFrame` 废弃字段清理使 `fib24`
+  从 72.6ms 降至 42.8ms（-41%），`sum100k` 3.3ms 快于 oracle 4.9ms。
   **chan 16.9 翻绿（63f1e5b6）**：非阻塞 gets 尾段 pushback 律——
   line_read 的无换行尾段 = pending_raw 累积 + WouldBlock 断出
   unread_bytes 退回输入缓冲（gets = -1、fblocked = would_block 位、

@@ -107,8 +107,13 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             suspend_cmd: String::new(),
         },
     );
-    // Register the resume command (visible, like any user command).
-    let resume_name = name.trim_start_matches("::").to_string();
+    // Register the resume command (visible, like any user command). Keep
+    // leading `::` for non-global namespace paths (matching `cmd_proc`).
+    let resume_name = if name.starts_with("::") && name[2..].contains("::") {
+        name.clone()
+    } else {
+        name.trim_start_matches("::").to_string()
+    };
     if interp
         .cmd.commands
         .insert(resume_name.clone(), cmd_coro_resume)
@@ -168,7 +173,18 @@ fn collect_suspend(interp: &mut Interp, name: &str, r: Result<Value>) -> Result<
                     ErrorCode::Generic,
                 ));
             }
-            let record = interp.coroutines.get_mut(name).expect("record");
+            let Some(record) = interp.coroutines.get_mut(name) else {
+                // Coroutine deleted itself (e.g. `rename foo {}`) before
+                // yielding (`coroutine-2.6`): discard its frames/continuation,
+                // restore call depth, and return the yielded value.
+                interp.frames.truncate(ctx.frames_base);
+                interp.call_depth = ctx.depth_base;
+                return match pending {
+                    Some(Pending::Yield(v)) => Ok(v),
+                    Some(Pending::YieldTo(vals)) => interp.dispatch_values(&vals),
+                    None => Ok(Value::empty()),
+                };
+            };
             record.suspend_cmd = match &pending {
                 Some(Pending::Yield(_)) => "yield".to_string(),
                 Some(Pending::YieldTo(_)) => "yieldto".to_string(),
@@ -223,8 +239,16 @@ pub(crate) fn destroy_record(interp: &mut Interp, name: &str) {
         }
     }
     let bare = name.trim_start_matches("::");
+    let mut removed = false;
+    if interp.cmd.commands.remove(name).is_some() {
+        interp.note_delete_command(name);
+        removed = true;
+    }
     if interp.cmd.commands.remove(bare).is_some() {
         interp.note_delete_command(bare);
+        removed = true;
+    }
+    if removed {
         interp.note_cmd_mutation();
     }
 }
@@ -333,9 +357,7 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
         let level = interp
             .coroutines
             .get_mut(name)
-            .unwrap()
-            .levels
-            .pop();
+            .and_then(|r| r.levels.pop());
         let Some((code, mut state)) = level else {
             // Nothing frozen left but the body never signalled
             // completion — impossible (the innermost run either
@@ -353,18 +375,11 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
         state.stack_push(feed);
         let r = crate::interp::vm_exec::exec_bytecode_adopt(interp, &code, state);
         // Adopted replays have no proc machinery above them: decode the
-        // proc-boundary completions here (return -code → Ok; the plain
-        // error path stays an error).
+        // proc-boundary Return completions via `decode_proc_return` so
+        // `-code 100` (`coroutine-2.4`), `-code error`, `-code -5`, and
+        // `-level N` preserve their exact completion codes.
         let r = match r {
-            Err(e) if e.is_return() => {
-                let v = match e {
-                    Error::ControlFlow { value, .. } => {
-                        value.unwrap_or_else(Value::empty)
-                    }
-                    other => Value::from_str(other.message_text().as_str()),
-                };
-                Ok(v)
-            }
+            Err(e) if e.is_return() => interp.decode_proc_return(e),
             other => other,
         };
         match r {
@@ -385,7 +400,18 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
                         ErrorCode::Generic,
                     ));
                 }
-                let record = interp.coroutines.get_mut(name).expect("record");
+                let Some(record) = interp.coroutines.get_mut(name) else {
+                    // Coroutine deleted itself while running before yielding
+                    // (`coroutine-2.6`): discard frames & continuation,
+                    // restore call depth, and return the yielded value.
+                    interp.frames.truncate(ctx.frames_base);
+                    interp.call_depth = ctx.depth_base;
+                    return match pending {
+                        Some(Pending::Yield(v)) => Ok(v),
+                        Some(Pending::YieldTo(vals)) => interp.dispatch_values(&vals),
+                        None => Ok(Value::empty()),
+                    };
+                };
                 record.suspend_cmd = match &pending {
                     Some(Pending::Yield(_)) => "yield".to_string(),
                     Some(Pending::YieldTo(_)) => "yieldto".to_string(),

@@ -392,20 +392,30 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 顶层伪帧文件锚同源随移）。
     let saved_script_name = interp.script_name.clone();
     interp.script_name = path.to_string();
-    // X13/source 律（oracle src4 钉形 2026-12-08）：被源文件的**脚本级
-    // return** = source 的返回值（`set b [source f]` b = return 值——
-    // TCL_RETURN 完成在 source 边界拦截转值；原形穿透 = 外层脚本中止
-    // 且值丢）。level 0 拦、>0 的 -level 语义照旧穿透。
+    let saved_offset = interp.line_offset;
+    interp.line_offset = 0;
+    let saved_phys = interp.phys_call_frame.clone();
+    // Sourced files run in the caller's varFrame scope; TIP #280 `source`
+    // pushes a fresh `type source` CmdFrame at line 1 of `path`.
+    interp.push_cmd_frame(
+        crate::interp::tip280::CmdFrameKind::Source,
+        Some(std::rc::Rc::from(path)),
+        1,
+    );
     let r = match interp.eval(&contents) {
         Ok(v) => Ok(v),
         Err(Error::ControlFlow {
             kind: crate::error::ControlFlow::Return,
             value,
-            level: 0,
+            level: 1,
+            ret_code: 0,
             ..
         }) => Ok(value.unwrap_or_else(Value::empty)),
         Err(e) => Err(e),
     };
+    interp.pop_cmd_frame();
+    interp.phys_call_frame = saved_phys;
+    interp.line_offset = saved_offset;
     interp.script_name = saved_script_name;
     if let Err(e) = &r {
         if interp.err_is_error(e) {
@@ -529,6 +539,17 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "separator" | "sep" => {
             return Ok(Value::from_str(std::path::MAIN_SEPARATOR_STR));
         }
+        "volumes" => {
+            if args.len() != 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "file volumes", 2, args.len(), "",
+                ));
+            }
+            let mut vols = vec![Value::from_str("//zipfs:/")];
+            #[cfg(unix)]
+            vols.push(Value::from_str("/"));
+            return Ok(Value::from_list(&vols));
+        }
         _ => {}
     }
 
@@ -541,7 +562,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let sub_usage: String = match subcmd {
         "tail" => "name".to_string(),
         "atime" | "mtime" => "name ?time?".to_string(),
-        _ => format!("{} name ?arg ...?", subcmd),
+        _ => "name ?arg ...?".to_string(),
     };
     // per-sub 上限（ua2 钉形：atime/mtime ≤ name+time——wrong-args
     // 先于执行）。
@@ -1981,6 +2002,7 @@ fn fmt_double_value(interp: &mut Interp, v: &Value) -> Result<f64> {
                 kind: crate::error::ControlFlow::Error,
                 value: Some(Value::from_str("floating point value is Not a Number")),
                 level: 1,
+                ret_code: 0,
                 error_info: None,
                 error_code: Some("TCL VALUE DOUBLE NAN".to_string()),
             })
@@ -1993,6 +2015,7 @@ fn fmt_double_value(interp: &mut Interp, v: &Value) -> Result<f64> {
                 kind: crate::error::ControlFlow::Error,
                 value: Some(Value::from_str(&msg)),
                 level: 1,
+                ret_code: 0,
                 error_info: None,
                 error_code: Some("TCL VALUE NUMBER".to_string()),
             })
@@ -2186,6 +2209,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 kind: crate::error::ControlFlow::Error,
                 value: Some(Value::from_str(&$msg)),
                 level: 1,
+                ret_code: 0,
                 error_info: None,
                 error_code: Some($code.to_string()),
             })
@@ -2944,6 +2968,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     let mut i = 1;
     let mut nocomplain = false;
+    let mut join_pats = false;
     let mut directory: Option<String> = None;
     let mut types: Option<String> = None;
     let mut tails = false;
@@ -2951,6 +2976,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     while i < args.len() && args[i].as_str().starts_with('-') {
         match args[i].as_str() {
             "-nocomplain" => { nocomplain = true; i += 1; }
+            "-join" => { join_pats = true; i += 1; }
             "-directory" => {
                 if i + 1 < args.len() {
                     directory = Some(args[i + 1].as_str().to_string());
@@ -2973,6 +2999,18 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
+    // `-join` joins all remaining pattern arguments with `/` into a single
+    // path pattern (used by Tcl 9.1 `::tclPkgUnknown`:
+    // `glob -directory $dir -join -nocomplain * pkgIndex.tcl`).
+    let joined_storage: Vec<String>;
+    let raw_pats: Vec<&str> = if join_pats && i < args.len() {
+        let combined: Vec<&str> = args[i..].iter().map(|a| a.as_str()).collect();
+        joined_storage = vec![combined.join("/")];
+        vec![joined_storage[0].as_str()]
+    } else {
+        args[i..].iter().map(|a| a.as_str()).collect()
+    };
+
     // -types 解码（tclFileName.c:1393-1450）：arg 是 Tcl **列表**——
     // 元素 ∈ r/w/x/b/c/d/p/f/l/s/readonly/hidden；类型字母组 OR、
     // perm 组 AND（tclUnixFile.c UnixMatchType）。
@@ -2983,39 +3021,73 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .unwrap_or_default();
     let want_hidden = types_list.iter().any(|t| t == "hidden");
 
-    // X12/N8（zipfs VFS 面，2026-12-07）：//zipfs: 形模式走挂载表
-    //（zipfs.find——字面最长前缀为目录、余尾为相对通配；oracle
-    // `glob //zipfs:/app/tcl_library/*/pkgIndex.tcl` = 7 项）。
-    let zipfs_pats: Vec<&str> = args[i..]
-        .iter()
-        .map(|a| a.as_str())
-        .filter(|p| p.starts_with("//zipfs:"))
-        .collect();
-    if !zipfs_pats.is_empty() {
+    // X12/N8（zipfs VFS 面）：`//zipfs:` 直接模式或 `-directory //zipfs:...`
+    // 走挂载表分段 glob（`*` 不跨 `/`），让 vendored `::tclPkgUnknown` 走通。
+    let dir_is_zipfs = directory.as_deref().is_some_and(|d| d.starts_with("//zipfs:"));
+    let any_pat_zipfs = raw_pats.iter().any(|p| p.starts_with("//zipfs:"));
+    if dir_is_zipfs || any_pat_zipfs {
+        let dirs_only = types_list.iter().any(|t| t == "d")
+            && !types_list.iter().any(|t| t == "f");
         let mut out: Vec<Value> = Vec::new();
-        for pat in &zipfs_pats {
-            match pat.find(|c| c == '*' || c == '?' || c == '[') {
+        for &pat in &raw_pats {
+            let full = if let Some(d) = &directory {
+                if d.starts_with("//zipfs:") && !pat.starts_with("//zipfs:") {
+                    format!("{}/{}", d.trim_end_matches('/'), pat.trim_start_matches('/'))
+                } else {
+                    pat.to_string()
+                }
+            } else {
+                pat.to_string()
+            };
+            if !full.starts_with("//zipfs:") {
+                continue;
+            }
+            match full.find(|c| c == '*' || c == '?' || c == '[') {
                 Some(pos) => {
-                    let cut = pat[..pos].rfind('/').map(|p| p + 1).unwrap_or(0);
-                    let dir = &pat[..cut];
-                    let tail = &pat[cut..];
-                    for m in interp.zipfs.find(dir, tail) {
-                        out.push(Value::from_str(&m));
+                    let cut = full[..pos].rfind('/').map(|p| p + 1).unwrap_or(0);
+                    let dir = &full[..cut];
+                    let tail = &full[cut..];
+                    for m in interp.zipfs.glob_entries(dir, tail, dirs_only) {
+                        let rendered = if tails {
+                            if let Some(d) = &directory {
+                                let pfx = format!("{}/", d.trim_end_matches('/'));
+                                m.strip_prefix(&pfx).unwrap_or(&m).to_string()
+                            } else {
+                                m
+                            }
+                        } else {
+                            m
+                        };
+                        out.push(Value::from_str(&rendered));
                     }
                 }
                 None => {
-                    if interp.zipfs.exists(pat) {
-                        out.push(Value::from_str(pat));
+                    let hit = if dirs_only {
+                        interp.zipfs.is_dir(&full)
+                    } else {
+                        interp.zipfs.exists(&full)
+                    };
+                    if hit {
+                        let rendered = if tails {
+                            if let Some(d) = &directory {
+                                let pfx = format!("{}/", d.trim_end_matches('/'));
+                                full.strip_prefix(&pfx).unwrap_or(&full).to_string()
+                            } else {
+                                full
+                            }
+                        } else {
+                            full
+                        };
+                        out.push(Value::from_str(&rendered));
                     }
                 }
             }
         }
         if out.is_empty() && !nocomplain {
-            // tclsh 报错形与宿主面同源（下方 host 分支同文案）。
             return Err(Error::runtime(
                 format!(
                     "no files matched glob pattern \"{}\"",
-                    zipfs_pats.join(" ")
+                    raw_pats.join(" ")
                 ),
                 crate::error::ErrorCode::NotFound,
             ));
@@ -3163,8 +3235,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let mut results: Vec<Value> = Vec::new();
-    for j in i..args.len() {
-        let raw_pattern = args[j].as_str();
+    for &raw_pattern in &raw_pats {
 
         let full_pattern = match &directory {
 // perf-lint:expect(PERF012, reason = "cold glob path construction")

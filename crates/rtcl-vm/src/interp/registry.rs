@@ -133,10 +133,15 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     CmdEntry { name: "scan",      func: misc::cmd_scan,          cat: Standard, cmd_id: Some(CmdId::Scan      as u16),   usage: "string format ?varName ...?",      help: "Parse a string (scanf-style)" },
     #[cfg(feature = "ext_jimtcl")]
     CmdEntry { name: "::rtcl::range",     func: loops::cmd_range,        cat: Standard, cmd_id: Some(CmdId::Range     as u16),   usage: "?start? end ?step?",               help: "Generate an integer range list" },
+    #[cfg(not(feature = "tcl-stdlib"))]
     CmdEntry { name: "tcl_endOfWord",             func: words::cmd_end_of_word,             cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the end of a word" },
+    #[cfg(not(feature = "tcl-stdlib"))]
     CmdEntry { name: "tcl_startOfNextWord",       func: words::cmd_start_of_next_word,      cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the start of the next word" },
+    #[cfg(not(feature = "tcl-stdlib"))]
     CmdEntry { name: "tcl_startOfPreviousWord",   func: words::cmd_start_of_previous_word,  cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the start of the previous word" },
+    #[cfg(not(feature = "tcl-stdlib"))]
     CmdEntry { name: "tcl_wordBreakAfter",        func: words::cmd_word_break_after,        cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the next word boundary" },
+    #[cfg(not(feature = "tcl-stdlib"))]
     CmdEntry { name: "tcl_wordBreakBefore",       func: words::cmd_word_break_before,       cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the previous word boundary" },
     CmdEntry { name: "time",      func: loops::cmd_time,         cat: Standard, cmd_id: Some(CmdId::Time      as u16),   usage: "command ?count?",                   help: "Measure script execution time" },
     CmdEntry { name: "trace",     func: trace::cmd_trace,        cat: Standard, cmd_id: None, usage: "option ?arg ...?", help: "Register variable/command/execution traces" },
@@ -695,20 +700,6 @@ static CMD_TABLE_TEST_SUPPORT: &[CmdEntry] = &[
 ];
 
 impl Interp {
-    /// tcl-stdlib：官方 9.1 标准库有**脚本实现**、rtcl 以 Rust builtin
-    /// 抢注的命令名——feature 开时跳过注册，由真实库经 tclIndex
-    /// auto_load（word.tcl）以 proc 形态接管。feature 关 = 空表（零开销）。
-    #[cfg(feature = "tcl-stdlib")]
-    const SCRIPT_IMPL_CMDS: &[&str] = &[
-        "tcl_endOfWord",
-        "tcl_startOfNextWord",
-        "tcl_startOfPreviousWord",
-        "tcl_wordBreakAfter",
-        "tcl_wordBreakBefore",
-    ];
-    #[cfg(not(feature = "tcl-stdlib"))]
-    const SCRIPT_IMPL_CMDS: &[&str] = &[];
-
     /// Insert a `CmdEntry` into the interpreter tables.
     fn register_entry(&mut self, entry: &CmdEntry) {
         if self.cmd.commands.insert(entry.name.to_string(), entry.func).is_none() {
@@ -742,10 +733,6 @@ impl Interp {
             }
         }
         for entry in CMD_TABLE {
-            // tcl-stdlib：官方脚本实现的命令让位（见 SCRIPT_IMPL_CMDS 注）。
-            if Self::SCRIPT_IMPL_CMDS.contains(&entry.name) {
-                continue;
-            }
             self.register_entry(entry);
         }
         #[cfg(feature = "package")]

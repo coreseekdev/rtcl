@@ -145,7 +145,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 才触发（`set b 0; array size b` 无 fire；`array exists new1` 于
     // 不存在名触发）。8.6 矩阵的「无论存在与否」未分标量/缺失两态。
     if matches!(subcmd.as_str(), "set" | "get" | "names" | "size" | "exists" | "unset")
-        && !array_name.is_empty()
+        && args.len() > 2
         && (interp.is_array_semantic(array_name) || !interp.var_exists(array_name))
     {
         let n = array_name.to_string();

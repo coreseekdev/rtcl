@@ -28,7 +28,6 @@ use super::tclhash::TclTableOwned;
 use super::varmap::{FxHashedMap, FxHashedSet, VarMap};
 use super::{EnsembleDef, ProcDef, Rc};
 use crate::command::CommandFunc;
-use std::collections::HashMap;
 
 /// 键 → (命名空间, 尾名)。全表唯一的拆分律（枚举 split 的单源——
 /// `::n1::b` → ("::n1","b")、裸键 "set" → ("::","set")、裸带 :: 的
@@ -132,6 +131,58 @@ impl CommandTable {
             || hit(&format!("::{}", key))
     }
 
+    /// 统一命令类型查询（ARCH-TODO X4/X5）：单源解析 `name` 的真实命令
+    /// 身份（`proc`/`import`/`ensemble`/`object`/`privateObject`/`alias`/
+    /// `interp`/`zlibStream`/`coroutine`/`native`），供 `info cmdtype`
+    /// 直接委托，不再在命令层手拼多表探查链。
+    pub(crate) fn resolve_cmd_type(interp: &super::Interp, name: &str) -> Option<&'static str> {
+        use super::commands::namespace::{ens_family_subs, qualify, resolve_command_common, CmdFacet};
+        if let Some((key, facet)) = resolve_command_common(interp, name) {
+            let kind = match facet {
+                CmdFacet::Proc => "proc",
+                CmdFacet::Alias => "import",
+                CmdFacet::Ensemble => "ensemble",
+                CmdFacet::Object => "object",
+                CmdFacet::Builtin => {
+                    let bare = key.trim_start_matches("::");
+                    let fq = if key.starts_with("::") {
+                        key.clone()
+                    } else {
+                        format!("::{}", key)
+                    };
+                    let in_map = |contains: &dyn Fn(&str) -> bool| {
+                        contains(&key) || contains(bare) || contains(&fq)
+                    };
+                    if in_map(&|k| {
+                        interp.aliases.contains_key(k) || interp.cross_aliases.contains_key(k)
+                    }) {
+                        "alias"
+                    } else if in_map(&|k| interp.interp_path_names.contains_key(k)) {
+                        "interp"
+                    } else if in_map(&|k| interp.zlib_streams.contains_key(k)) {
+                        "zlibStream"
+                    } else if in_map(&|k| interp.coroutines.contains_key(k)) {
+                        "coroutine"
+                    } else {
+                        let leaf = key.rsplit("::").next().unwrap_or(key.as_str());
+                        if ens_family_subs(leaf).is_some() {
+                            "ensemble"
+                        } else {
+                            "native"
+                        }
+                    }
+                }
+            };
+            return Some(kind);
+        }
+        let cur_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+        let fq = qualify(&cur_ns, name);
+        if interp.oo.resolve_virtual_my_owner(&fq).is_some() {
+            return Some("privateObject");
+        }
+        None
+    }
+
     /// 注册漏斗：键新入任一子表后调（旧 note_new_command 的序面）。
     /// 尾名 **摘链 + 桶头重插**——在席保位（尾名不在表 = 纯新插）；
     /// 删后重建 / 跨子表重注册换位（桶头）。与旧账本重放的
@@ -152,9 +203,16 @@ impl CommandTable {
         }
         let (ns, tail) = split_ns_tail(key);
         let table = self.order.entry(ns).or_default();
-        // 在席保位（tclBasic.c:2926 复用哈希条目律——重定义/跨子表重
-        // 注册不挪表位，oracle：proc a1 再定义后排位不变，N4.3 钉形
-        // X4）。insert_find 对在席键天然 no-op。
+        table.insert_find(&tail, ());
+    }
+
+    /// 重定义漏斗（`tclBasic.c:Tcl_CreateObjCommand`，ARCH-TODO N4.3）：
+    /// 同名 proc 重定义在 Tcl 中先删旧哈希条目再于桶头新建，使被重定义
+    /// 命令移至同桶首位（`proc a1; proc ii; proc a1` → `a1` 排 `ii` 前）。
+    pub(crate) fn note_reinsert(&mut self, key: &str) {
+        let (ns, tail) = split_ns_tail(key);
+        let table = self.order.entry(ns).or_default();
+        table.delete(&tail);
         table.insert_find(&tail, ());
     }
 

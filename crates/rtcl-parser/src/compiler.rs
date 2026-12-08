@@ -111,25 +111,23 @@ pub struct Compiler {
     /// 单元源码的前缀行号索引（编译入口一次 O(n)）：内联体的
     /// `line_base` 重算从 O(off) 逐体重扫降到 O(log 行数) 查表。
     /// `line_of` 与被替换的 `count_lines` 同值（见类型注释）——
-    /// 行号逐字节不变，只有扫描量变了。
+    /// 行号逐字节不变，只有扫描量变了。TIP #280：含 `cl_locs` 时同步合并
+    /// 隐形续行偏移，保持 O(log 行数) 查表。
     line_index: LineIndex,
+    /// TIP #280: sorted invisible continuation-line offsets in `self.source`
+    /// (`None` when the unit has no collapsed `\<newline>`s).
+    cl_locs: Option<Rc<[u32]>>,
 }
 
 /// Unit source's line-start prefix index: byte offset of each 0-based
-/// line start (`starts[0] == 0`, `starts[k] == k-th `\n` position + 1`).
-///
-/// [`LineIndex::line_of`] reproduces the removed `count_lines(src, off)`
-/// (= newlines in `src[..off]`) exactly, for every `off <= src.len()` —
-/// it used to rescan the source prefix from byte 0 for every inlined
-/// body (`compile_body_inline`/`try_compile_sub`/`emit_sub`), making a
-/// unit with N bodies quadratic in source size to compile (perf:
-/// 5000 `for` x 2 bodies at 194KB = 85% of the whole run).
+/// line start (`starts[0] == 0`, `starts[k] == k-th `\n` position + 1`,
+/// merged with any TIP #280 invisible continuation offsets).
 struct LineIndex {
     starts: Vec<u32>,
 }
 
 impl LineIndex {
-    fn build(src: &str) -> Self {
+    fn build(src: &str, cl: Option<&[u32]>) -> Self {
         let mut starts = Vec::with_capacity(64);
         starts.push(0u32);
         for (i, &b) in src.as_bytes().iter().enumerate() {
@@ -137,10 +135,17 @@ impl LineIndex {
                 starts.push(i as u32 + 1);
             }
         }
+        if let Some(locs) = cl {
+            if !locs.is_empty() {
+                starts.extend_from_slice(locs);
+                starts.sort_unstable();
+            }
+        }
         LineIndex { starts }
     }
 
-    /// Newlines in `src[..off]` — the exact value `count_lines` returned.
+    /// Physical newlines in `src[..off]` plus TIP #280 continuation entries
+    /// with `c <= off`.
     fn line_of(&self, off: usize) -> u32 {
         let off = u32::try_from(off).unwrap_or(u32::MAX);
         self.starts.partition_point(|&s| s <= off) as u32 - 1
@@ -156,27 +161,16 @@ impl LineIndex {
 const SUB_INLINE_NEST_LIMIT: u32 = 50;
 
 /// X15/info-30（bs-nl 二环 2026-12-08）：raw 词内容与 lexer 折行后的
-/// cooked 值等值判——`\`+`\n`+随缘空白 → 单空格的 lexer cooking 之外
-/// 逐字相同（verbatim 判/回退臂的 raw 入常量判共用）。
+/// cooked 值等值判——与 `rd::escape::process_braced_backslash_newline`
+/// 同源：`\`+`\n`/`\r\n`+水平空白(` `|`\t`) → 单空格之外逐字相同。
 fn cook_equiv(raw: &str, cooked: &str) -> bool {
-    let b = raw.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 1 < b.len() && b[i + 1] == b'\n' {
-            out.push(b' ');
-            i += 2;
-            while i < b.len()
-                && (b[i] == b' ' || b[i] == b'\t' || b[i] == b'\n' || b[i] == b'\r')
-            {
-                i += 1;
-            }
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
+    if raw == cooked {
+        return true;
     }
-    out.as_slice() == cooked.as_bytes()
+    if !raw.contains('\\') {
+        return false;
+    }
+    crate::rd::escape::process_braced_backslash_newline(raw) == cooked
 }
 
 /// May a name of this shape live in a proc's compiled locals table?
@@ -233,7 +227,7 @@ impl Compiler {
     /// （jitsh/towasm/inspect 工具）传 `false` 与旧行为同形。
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit(source: Rc<str>, commands: &[Command], trace_mode: bool) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, &[], trace_mode, false)
+        Self::compile_impl(source, commands, false, &[], false, &[], trace_mode, false, None)
     }
 
     /// 顶层 slot 单元（top-level slot 化 C1）：locals_mode 的槽位资格
@@ -242,7 +236,7 @@ impl Compiler {
     ///（ByteCode.toplevel_slots）。
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit_toplevel(source: Rc<str>, commands: &[Command]) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, &[], false, false)
+        Self::compile_impl(source, commands, true, &[], true, &[], false, false, None)
     }
 
     /// [`Self::compile_unit`] + M3 遮蔽感知折叠。D3 F3 后 eval/顶层单元
@@ -257,7 +251,21 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, trace_mode, no_fuse)
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, trace_mode, no_fuse, None)
+    }
+
+    /// TIP #280 variant of [`Self::compile_unit_skipping`] carrying
+    /// continuation-line offsets `cl_locs`.
+    pub fn compile_unit_skipping_cl(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        source: Rc<str>,
+        commands: &[Command],
+        skip_folds: &[String],
+        trace_mode: bool,
+        no_fuse: bool,
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> ByteCode {
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, trace_mode, no_fuse, cl_locs)
     }
 
     /// [`Self::compile_unit_toplevel`] + M3 遮蔽感知折叠（见
@@ -270,7 +278,21 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, trace_mode, no_fuse)
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, trace_mode, no_fuse, None)
+    }
+
+    /// TIP #280 variant of [`Self::compile_unit_toplevel_skipping`] carrying
+    /// continuation-line offsets `cl_locs`.
+    pub fn compile_unit_toplevel_skipping_cl(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        source: Rc<str>,
+        commands: &[Command],
+        skip_folds: &[String],
+        trace_mode: bool,
+        no_fuse: bool,
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> ByteCode {
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, trace_mode, no_fuse, cl_locs)
     }
 
     /// [`Self::compile_unit`] for a procedure body: `param_names` seed the
@@ -283,7 +305,7 @@ impl Compiler {
         commands: &[Command],
         param_names: &[&str],
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, &[], false, false)
+        Self::compile_impl(source, commands, true, param_names, false, &[], false, false, None)
     }
 
     /// [`Self::compile_unit_locals`] + M3 遮蔽感知折叠：`skip_folds`
@@ -297,9 +319,25 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, trace_mode, no_fuse)
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, trace_mode, no_fuse, None)
     }
 
+    /// TIP #280 variant of [`Self::compile_unit_locals_skipping`] carrying
+    /// continuation-line offsets `cl_locs`.
+    pub fn compile_unit_locals_skipping_cl(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        source: Rc<str>,
+        commands: &[Command],
+        param_names: &[&str],
+        skip_folds: &[String],
+        trace_mode: bool,
+        no_fuse: bool,
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> ByteCode {
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, trace_mode, no_fuse, cl_locs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn compile_impl(
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
@@ -310,7 +348,9 @@ impl Compiler {
         skip_folds: &[String],
         trace_mode: bool,
         no_fuse: bool,
+        cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
+        let line_index = LineIndex::build(&source, cl_locs.as_deref());
         let mut c = Compiler {
             bytecode: ByteCode::new(),
             loops: Vec::new(),
@@ -324,7 +364,8 @@ impl Compiler {
             toplevel_slots,
             skip_folds: skip_folds.to_vec(),
             trace_mode,
-            line_index: LineIndex::build(&source),
+            line_index,
+            cl_locs: cl_locs.clone(),
         };
         if locals_mode {
             // Track the slot-gate's param/table alignment here, where the
@@ -362,6 +403,7 @@ impl Compiler {
             c.bytecode.peephole();
         }
         c.bytecode.source = source;
+        c.bytecode.cl_locs = cl_locs;
         // An operand the opcodes cannot carry makes the ops above
         // untrustworthy wherever it appears: the whole unit goes to the
         // tree-walk, which has no such limits.
@@ -411,7 +453,12 @@ impl Compiler {
             return;
         }
 
-        let line = self.line_base + cmd.line as u32;
+        let line = self.abs_line(cmd);
+        let line_rel = if self.cl_locs.is_some() && !self.source.is_empty() {
+            line.saturating_sub(self.line_base).max(1)
+        } else {
+            cmd.line as u32
+        };
 
         // Record the command's source site and open its dispatch context —
         // the executor installs `sites[idx]` (text/line/word spans) as the
@@ -432,7 +479,7 @@ impl Compiler {
         self.bytecode.sites.push(CmdSite {
             text: SrcSpan { start: cmd.text.start + base, end: cmd.text.end + base },
             line,
-            line_rel: cmd.line as u32,
+            line_rel,
             line_delta: self.line_ctx,
             word_srcs,
         });
@@ -584,8 +631,12 @@ impl Compiler {
     }
 
     /// Absolute (unit-relative) 1-based line of `cmd`, accounting for any
-    /// inline body being compiled.
+    /// inline body being compiled and TIP #280 continuation offsets.
     fn abs_line(&self, cmd: &Command) -> u32 {
+        if self.cl_locs.is_some() && !self.source.is_empty() {
+            let abs_start = (self.span_base + cmd.text.start) as usize;
+            return self.line_index.line_of(abs_start) + 1;
+        }
         self.line_base + cmd.line as u32
     }
 
@@ -708,11 +759,146 @@ impl Compiler {
             if self.try_compile_sub(script, cmd, word_idx) {
                 return;
             }
-            // X15/info-30（bs-nl 二环）：raw 回退臂暂撤——EvalScript =
-            // RAW 内容的 errorInfo/状态面（switch 4.1/4.5 钉形）需
-            // lineDoc 批整体适配后重落。
         }
-        self.compile_word(word, line);
+        self.compile_word_eval_lines(word, line, cmd, word_idx);
+    }
+
+    /// Compile a word with TIP #280 span/continuation awareness WITHOUT
+    /// inlining whole-word `[...]` via `try_compile_sub` (safe for `return`
+    /// where shadow-epoch invalidation must keep `EvalScript`).
+    ///
+    /// - `Word::Literal`: derives per-constant `cl_locs` when the word spans
+    ///   collapsed `\<newline>`s or inherits outer `self.cl_locs`.
+    /// - `Word::CommandSub`: tags `OpCode::EvalScript` with the bracket's
+    ///   exact line (`sub_line`) and attaches sliced `sub_cl` to its script
+    ///   constant.
+    /// - `Word::Concat`: locates each embedded `[...]` inside the word's raw
+    ///   source and emits each with its exact `sub_line` and `sub_cl`.
+    fn compile_word_eval_lines(&mut self, word: &Word, line: u32, cmd: &Command, word_idx: usize) {
+        let Some(ws) = cmd.word_srcs.get(word_idx) else {
+            return self.compile_word(word, line);
+        };
+        let abs = SrcSpan { start: ws.start + self.span_base, end: ws.end + self.span_base };
+        if (abs.end as usize) > self.source.len() || abs.start > abs.end {
+            return self.compile_word(word, line);
+        }
+        match word {
+            Word::Literal(s) => {
+                let src = abs.slice(&self.source);
+                if src.len() >= 2 && src.starts_with('{') && src.ends_with('}') {
+                    let inner_start = abs.start + 1;
+                    let inner_end = abs.end - 1;
+                    let raw_inner = &self.source[inner_start as usize..inner_end as usize];
+                    let has_outer = self.has_cl_in_range(inner_start, inner_end);
+                    if raw_inner.contains('\\') || has_outer {
+                        let (cooked, cl) =
+                            crate::rd::escape::process_braced_backslash_newline_with_cl(
+                                raw_inner,
+                                inner_start,
+                                self.cl_locs.as_deref(),
+                            );
+                        if !cl.is_empty() && cooked == *s {
+                            self.bytecode.emit_push_const_with_cl(s, line, Rc::from(cl));
+                            return;
+                        }
+                    }
+                } else if src.len() >= 2 && src.starts_with('"') && src.ends_with('"') {
+                    let inner_start = abs.start + 1;
+                    let inner_end = abs.end - 1;
+                    let raw_inner = &self.source[inner_start as usize..inner_end as usize];
+                    let has_outer = self.has_cl_in_range(inner_start, inner_end);
+                    if raw_inner.contains('\\') || has_outer {
+                        let cl = crate::rd::escape::derive_quoted_literal_cl(
+                            raw_inner,
+                            inner_start,
+                            self.cl_locs.as_deref(),
+                        );
+                        if !cl.is_empty() {
+                            self.bytecode.emit_push_const_with_cl(s, line, Rc::from(cl));
+                            return;
+                        }
+                    }
+                }
+                self.compile_word(word, line);
+            }
+            Word::CommandSub(script) => {
+                let src = abs.slice(&self.source);
+                if src.len() >= 2
+                    && src.starts_with('[')
+                    && src.ends_with(']')
+                    && &src[1..src.len() - 1] == script.as_str()
+                {
+                    let cs = abs.start + 1;
+                    let ce = abs.end - 1;
+                    self.emit_eval_script_at(script, cs, ce);
+                    return;
+                }
+                self.compile_word(word, line);
+            }
+            Word::Concat(parts) => {
+                if !parts.iter().any(|p| matches!(p, Word::CommandSub(_))) {
+                    return self.compile_word(word, line);
+                }
+                let word_src = abs.slice(&self.source);
+                let subs = crate::rd::scan::scan_concat_cmd_subs(word_src, abs.start);
+                let mut sub_i = 0usize;
+                const MAX_PARTS: usize = u16::MAX as usize;
+                let chunks: Vec<&[Word]> = if parts.len() <= MAX_PARTS {
+                    vec![parts.as_slice()]
+                } else {
+                    parts.chunks(MAX_PARTS).collect()
+                };
+                for chunk in &chunks {
+                    for p in chunk.iter() {
+                        if let Word::CommandSub(script) = p {
+                            if let Some(&(cs, ce)) = subs.get(sub_i) {
+                                sub_i += 1;
+                                if (ce as usize) <= self.source.len()
+                                    && &self.source[cs as usize..ce as usize] == script.as_str()
+                                {
+                                    self.emit_eval_script_at(script, cs, ce);
+                                    continue;
+                                }
+                            }
+                        }
+                        self.compile_word(p, line);
+                    }
+                    if chunk.len() > 1 {
+                        self.bytecode.emit(OpCode::Concat(chunk.len() as u16), line);
+                    }
+                }
+                if chunks.len() > 1 {
+                    self.bytecode.emit(OpCode::Concat(chunks.len() as u16), line);
+                }
+            }
+            _ => self.compile_word(word, line),
+        }
+    }
+
+    /// Emit `PushConst` (carrying sliced `cl_locs` if any) + `EvalScript`
+    /// tagged with the bracket content's exact 1-based line in `self.source`.
+    fn emit_eval_script_at(&mut self, script: &str, cs: u32, ce: u32) {
+        let sub_line = self.line_index.line_of(cs as usize) + 1;
+        let sub_cl = rtcl_ir::bytecode::slice_cl(self.cl_locs.as_deref(), cs, ce);
+        if sub_cl.is_empty() {
+            self.bytecode.emit_push_const(script, sub_line);
+        } else {
+            self.bytecode
+                .emit_push_const_with_cl(script, sub_line, Rc::from(sub_cl));
+        }
+        self.bytecode.emit(OpCode::EvalScript, sub_line);
+    }
+
+    #[inline]
+    fn has_cl_in_range(&self, start: u32, end: u32) -> bool {
+        let Some(locs) = self.cl_locs.as_deref() else {
+            return false;
+        };
+        if locs.is_empty() || start >= end {
+            return false;
+        }
+        let lo = locs.partition_point(|&c| c < start);
+        lo < locs.len() && locs[lo] < end
     }
 
     /// Inline a `[script]` word.  Returns false (compiling nothing) when
@@ -1371,11 +1557,10 @@ impl Compiler {
                     return self.compile_dyncall(cmd);
                 }
             }
-            // X15/info-30（bs-nl 二环 2026-12-08）：span 路径暂撤——
-            // 括号词 inline 化与 `proc set` 运行时遮蔽的失效链未覆盖
-            //（gen_namespace 41.2/41.3 回归钉形）——lineDoc 专项批
-            // 前置件（M3 epoch 链对 return 词路径的覆盖核查）后重落。
-            self.compile_word(&cmd.words[1], line);
+            // X15/info-30（TIP #280）：保留 EvalScript（规避 return 括号
+            // inline 与 `proc set` 运行时遮蔽的 41.2 失效链交互），同时
+            // 传递精准 `sub_line` 与派生的 `const_cls`。
+            self.compile_word_eval_lines(&cmd.words[1], line, cmd, 1);
             self.bytecode.emit(OpCode::Return, line);
         } else {
             self.compile_dyncall(cmd);
@@ -1482,14 +1667,6 @@ impl Compiler {
     /// the DynCall path (`cmd_while`/`cmd_if` evaluate the value with the
     /// full tree-walk semantics, including transparent-body error framing).
     fn body_inlinable(&self, cmd: &Command, idx: usize) -> bool {
-        if std::env::var_os("RTCL_IBI").is_some() {
-            let r = self.body_inlinable_inner(cmd, idx);
-            eprintln!("IBICHECK idx={} r={} sub={}", idx, r, self.sub_depth);
-            return r;
-        }
-        self.body_inlinable_inner(cmd, idx)
-    }
-    fn body_inlinable_inner(&self, cmd: &Command, idx: usize) -> bool {
         match &cmd.words[idx] {
             Word::Literal(s) => {
                 s.is_empty()
@@ -1510,9 +1687,6 @@ impl Compiler {
     /// Callers gate with [`Compiler::body_inlinable`]; non-verbatim bodies
     /// fall back to `EvalScript` here only defensively.
     fn compile_body_inline(&mut self, word: &Word, cmd: &Command, word_idx: usize) {
-        if std::env::var_os("RTCL_IBI").is_some() {
-            eprintln!("IBI-INLINE idx={} sb={}", word_idx, self.span_base);
-        }
         if let Word::Literal(s) = word {
             if s.is_empty() {
                 self.bytecode.emit(OpCode::PushEmpty, self.abs_line(cmd));
@@ -1545,9 +1719,6 @@ impl Compiler {
                         self.span_base = body_start;
                         self.line_base = self.line_index.line_of(body_start as usize);
                         self.line_ctx = self.line_base;
-                        if std::env::var_os("RTCL_IBI").is_some() {
-                            eprintln!("IBI-SET body_start={} lb={} cmd_line={} src_head={:?}", body_start, self.line_base, commands.first().map(|c| c.line).unwrap_or(0), &self.source[..self.source.len().min(16)]);
-                        }
                         self.compile_commands(&commands);
                         self.span_base = saved.0;
                         self.line_base = saved.1;
@@ -1569,6 +1740,26 @@ impl Compiler {
     /// value equals its source text minus the braces — the condition under
     /// which body spans can be rebased into the enclosing unit.
     fn is_verbatim_braced(&self, cmd: &Command, word_idx: usize, value: &str) -> bool {
+        match cmd.word_srcs.get(word_idx) {
+            Some(ws) => {
+                let abs = SrcSpan {
+                    start: ws.start + self.span_base,
+                    end: ws.end + self.span_base,
+                };
+                let src = abs.slice(&self.source);
+                src.len() >= 2
+                    && src.starts_with('{')
+                    && src.ends_with('}')
+                    && cook_equiv(&src[1..src.len() - 1], value)
+            }
+            None => false,
+        }
+    }
+
+    /// True when `cmd.words[word_idx]` is a braced literal whose inner text is
+    /// byte-for-byte identical to `value` (no `\<newline>` folding) — required
+    /// when a sub-compiler rebases offsets of `value` directly into `source`.
+    fn is_strict_verbatim_braced(&self, cmd: &Command, word_idx: usize, value: &str) -> bool {
         match cmd.word_srcs.get(word_idx) {
             Some(ws) => {
                 let abs = SrcSpan {
@@ -1619,7 +1810,7 @@ impl Compiler {
                 // condition under which a bracket operand's content span
                 // can rebase into the unit.
                 let expr_base = self
-                    .is_verbatim_braced(cmd, word_idx, s)
+                    .is_strict_verbatim_braced(cmd, word_idx, s)
                     .then(|| self.span_base + cmd.word_srcs[word_idx].start + 1);
                 if crate::expr_compile::try_compile_expr(self, s, line, expr_base) {
                     return;

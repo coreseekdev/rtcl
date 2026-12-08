@@ -65,22 +65,71 @@ impl ZipFs {
         m.files.get(&rel).copied()
     }
 
-    /// 路径存在（文件，或某挂载文件的前缀 = 目录）。
+    /// 路径存在（挂载根、文件，或某挂载文件的前缀 = 目录）。
     pub fn exists(&self, path: &str) -> bool {
         match self.locate(path) {
             Some((m, rel)) => {
-                m.files.contains_key(&rel) || m.files.keys().any(|k| k.starts_with(&format!("{}/", rel)))
+                rel.is_empty()
+                    || m.files.contains_key(&rel)
+                    || m.files.keys().any(|k| k.starts_with(&format!("{}/", rel)))
             }
             None => false,
         }
     }
 
-    /// 目录判定：存在以该前缀为目录的挂载文件。
+    /// 目录判定：挂载卷根或存在以该前缀为目录的挂载文件。
     pub fn is_dir(&self, path: &str) -> bool {
         match self.locate(path) {
-            Some((m, rel)) => m.files.keys().any(|k| k.starts_with(&format!("{}/", rel))),
+            Some((m, rel)) => {
+                rel.is_empty() || m.files.keys().any(|k| k.starts_with(&format!("{}/", rel)))
+            }
             None => false,
         }
+    }
+
+    /// 按 Tcl 路径分段语义（`*` 不跨 `/`）在挂载目录 `dir` 下匹配 `pattern`
+    /// （供 `glob -directory //zipfs:... -join * pkgIndex.tcl` 等使用，
+    /// 解决 ARCH-TODO N8，让真实 `::tclPkgUnknown` 直接走通 zipfs VFS）。
+    pub fn glob_entries(&self, dir: &str, pattern: &str, dirs_only: bool) -> Vec<String> {
+        let dirn = dir.trim_end_matches('/');
+        let pat_segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+        let match_segs = |rel: &str| -> bool {
+            if pat_segs.is_empty() {
+                return true;
+            }
+            let segs: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+            segs.len() == pat_segs.len()
+                && segs
+                    .iter()
+                    .zip(pat_segs.iter())
+                    .all(|(s, p)| crate::interp::glob_match(p, s))
+        };
+        let mut out: Vec<String> = Vec::new();
+        let mut seen_dirs = std::collections::BTreeSet::new();
+        let dir_prefix = format!("{}/", dirn);
+        for p in self.list_all() {
+            let Some(tail) = p.strip_prefix(&dir_prefix) else {
+                continue;
+            };
+            // Synthesize intermediate directories under `dir`.
+            let mut acc = String::new();
+            let parts: Vec<&str> = tail.split('/').collect();
+            for seg in &parts[..parts.len().saturating_sub(1)] {
+                if !acc.is_empty() {
+                    acc.push('/');
+                }
+                acc.push_str(seg);
+                if match_segs(&acc) && seen_dirs.insert(acc.clone()) {
+                    out.push(format!("{}/{}", dirn, acc));
+                }
+            }
+            if !dirs_only && match_segs(tail) {
+                out.push(p);
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// 全部挂载文件的全路径清单（卷根 + 相对路径）。

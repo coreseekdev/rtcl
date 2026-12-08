@@ -1544,15 +1544,25 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "add", "checksum", "close", "eof", "finalize", "flush", "fullflush", "get", "header",
         "put", "reset",
     ];
-    let name = args[0].as_str().to_string();
+    let raw_name = args[0].as_str().to_string();
     if args.len() < 2 {
-        return Err(wrong_args(&name, "option data ?...?"));
+        return Err(wrong_args(&raw_name, "option data ?...?"));
     }
-    if !interp.zlib_streams.contains_key(&name) {
-        // Closed stream: tclsh deleted the command, so dispatch itself
-        // raises "invalid command name".
-        return Err(Error::invalid_command(name));
-    }
+    let name = if interp.zlib_streams.contains_key(&raw_name) {
+        raw_name.clone()
+    } else {
+        let q = super::namespace::qualify(
+            interp.syms.borrow().get(interp.current_namespace),
+            &raw_name,
+        );
+        if interp.zlib_streams.contains_key(&q) {
+            q
+        } else {
+            // Closed stream: tclsh deleted the command, so dispatch itself
+            // raises "invalid command name".
+            return Err(Error::invalid_command(raw_name));
+        }
+    };
     let subname = args[1].as_str();
     let sub = resolve_option(interp, CMDS, subname)?;
     match sub {

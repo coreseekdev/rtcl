@@ -100,17 +100,26 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // VM 回边，空体 while 也被覆盖）。
         interp.charge_step()?;
         // 条件语境不做结果规范化（eval_expr_cond，C16 9.1 钉形）。
-        let cond = interp.eval_expr_cond(test)?;
+        let cond = interp.eval_expr_cond_arg(1, &args[1], args.len())?;
         if !crate::types::expr_funcs::strict_bool(&cond)? {
             break;
         }
-        if let Some(off) = body_offset {
+        let pushed_cf = if let Some(off) = body_offset {
             interp.line_offset = off;
-        }
+            false
+        } else {
+            let (kind, file, base_line) = interp.resolve_script_provenance(2, body, args.len());
+            interp.line_offset = 0;
+            interp.push_cmd_frame(kind, file, base_line);
+            true
+        };
         if same_unit {
             interp.next_eval_lexical = true;
         }
         let r = interp.eval_body_value(body);
+        if pushed_cf {
+            interp.pop_cmd_frame();
+        }
         interp.line_offset = saved_offset;
         match r {
             Ok(_) => {}
@@ -172,21 +181,56 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 步骤 6b：catch 词法体单元内分派的构造同取 frameless 形。
     let same_unit = (interp.lexical_body || interp.lexical_ctx_unit) && inline_shape;
 
+    let saved_offset = interp.line_offset;
+    let start_offset = match interp.body_is_verbatim_script(1, start) {
+        Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
+        None => None,
+    };
+    let next_offset = match interp.body_is_verbatim_script(3, next.as_str()) {
+        Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
+        None => None,
+    };
+    let body_offset = match interp.body_is_verbatim_script(4, body.as_str()) {
+        Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
+        None => None,
+    };
+
     if same_unit {
         interp.next_eval_lexical = true;
     }
-    interp.eval(start)?;
+    if let Some(off) = start_offset {
+        interp.line_offset = off;
+        let sr = interp.eval_with_cl(start, args[1].cl_locs());
+        interp.line_offset = saved_offset;
+        sr?;
+    } else {
+        interp.eval_arg_with_cmd_frame(1, &args[1], args.len())?;
+    }
 
     loop {
         interp.charge_step()?;
         // 条件语境不做结果规范化（eval_expr_cond，C16 9.1 钉形）。
-        let cond = interp.eval_expr_cond(test)?;
+        let cond = interp.eval_expr_cond_arg(2, &args[2], args.len())?;
         if !crate::types::expr_funcs::strict_bool(&cond)? { break; }
 
+        let pushed_cf = if let Some(off) = body_offset {
+            interp.line_offset = off;
+            false
+        } else {
+            let (kind, file, base_line) = interp.resolve_script_provenance(4, body, args.len());
+            interp.line_offset = 0;
+            interp.push_cmd_frame(kind, file, base_line);
+            true
+        };
         if same_unit {
             interp.next_eval_lexical = true;
         }
-        match interp.eval_body_value(body) {
+        let body_res = interp.eval_body_value(body);
+        if pushed_cf {
+            interp.pop_cmd_frame();
+        }
+        interp.line_offset = saved_offset;
+        match body_res {
             Ok(_) => {}
             Err(e) => {
                 if e.is_break() {
@@ -218,7 +262,15 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if same_unit {
             interp.next_eval_lexical = true;
         }
-        match interp.eval_body_value(next) {
+        let next_res = if let Some(off) = next_offset {
+            interp.line_offset = off;
+            let r = interp.eval_body_value(next);
+            interp.line_offset = saved_offset;
+            r
+        } else {
+            interp.eval_arg_with_cmd_frame(3, next, args.len())
+        };
+        match next_res {
             Ok(_) => {}
             Err(e) => {
                 if e.is_break() {
@@ -344,7 +396,21 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
-        match interp.eval_body_value(body) {
+        let saved_offset = interp.line_offset;
+        let body_idx = args.len() - 1;
+        let body_offset = match interp.body_is_verbatim_script(body_idx, body.as_str()) {
+            Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
+            None => None,
+        };
+        let iter_res = if let Some(off) = body_offset {
+            interp.line_offset = off;
+            let r = interp.eval_body_value(body);
+            interp.line_offset = saved_offset;
+            r
+        } else {
+            interp.eval_arg_with_cmd_frame(body_idx, body, args.len())
+        };
+        match iter_res {
             Ok(_) => {}
             Err(e) => {
                 if e.is_break() {
@@ -507,9 +573,21 @@ pub(crate) fn foreach_lexical(interp: &mut Interp, args: &[Value], kind: LoopKin
         }
         // The body is part of the unit the compiler would have built —
         // keep the lexical context through its script.
-        interp.line_offset = body_offset.unwrap_or(saved_offset);
+        let pushed_cf = if let Some(off) = body_offset {
+            interp.line_offset = off;
+            false
+        } else {
+            let (kind, file, base_line) =
+                interp.resolve_script_provenance(n - 1, body, args.len());
+            interp.line_offset = 0;
+            interp.push_cmd_frame(kind, file, base_line);
+            true
+        };
         interp.next_eval_lexical = true;
         let r = interp.eval_body_value(body);
+        if pushed_cf {
+            interp.pop_cmd_frame();
+        }
         interp.line_offset = saved_offset;
         match r {
             Ok(v) => {

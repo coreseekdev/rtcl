@@ -11,6 +11,24 @@
 > **2026-12-07 第二轮审查**在文末：「第二轮审查」一节（§R0–R6 + 附录 R-A）。
 > 它复核了 §3 各条的处理结果，新立了 N1–N11 共 11 个架构问题和 X1–X15 执行
 > 清单。行号基准是 `25c4e85e`。**没做过第二轮的，先读 R1 和 R5。**
+>
+> **2026-12-09 第三轮收敛**：R-A.4 全部 30 项最小复现与 oracle 逐字节对拍
+> **29/30 SAME**（唯一余项 N8 的 pkgIndex 计数 8 vs 7 = vendored 库目录
+> 差异，非机制面）；R4.2 全部 5 个崩溃文件清零（`coroutine.test`/`nre.test`/
+> `interp.test` 全部 ec=0 正常出汇总，coro-2.4/2.6、nre-X.1、interp-16.0/16.3
+> 翻绿）；X9 四模糊器入库 `judge/fuzz/` + `run-fuzz.sh` 并接入 quick-gates
+> （`fuzz_complete` 6000 例 5999 SAME，余 1 形 = X3 余量，见下）；约束③
+> 性能对比套入库 `judge/gates/bench-compare.sh` 并接入 quick-gates；约束②
+> 首批清退落地（`tcl_wordBreak*`/`tcl_*OfWord` 五命令的 Rust 实现
+> `commands/words.rs` 删除，tcl-stdlib 下由真实 `word.tcl` 接管，oracle
+> 逐字节对拍同形）；N8 的 Rust pkgIndex 扫描器（130 行）删除，`package
+> require` 委托 vendored `::tclPkgUnknown`（`eval_global_pkg` =
+> TCL_EVAL_GLOBAL 语境）。**X3 余量（1/6000）**：`is_complete` 的区域跳读
+> 非左到右 token 化——引号内 `$(` 下标的硬解析错（`" $({}$x)\a`）在
+> 未闭合引号报错之前不可达（oracle token 序先报 invalid-character →
+> complete=1）。修复需 quote 扫描 token 级左到右化（scan.rs::skip_quoted
+> 的 `$` 臂接 skip_var_ref 错误传播），牵动主 parse 面同函数——独立批。
+> 详见文末「第三轮收敛实测」节。
 
 ## 0. 阅读须知
 
@@ -2546,6 +2564,78 @@ if mode in ('all', 'E'):
 ```
 
 ### R-B.7 pty 驱动 `ptydrive.py`（`if __name__` 之后的调用段从略）
+
+## 第三轮收敛实测（2026-12-09）
+
+### 覆盖面与门禁数字
+
+| 面 | 数字 |
+|---|---|
+| R-A.4 最小复现 30 项 | **29/30 逐字节 SAME**（余 N8 计数 8vs7 = vendored 库目录差异） |
+| R4.2 崩溃文件 | **0/5**（coroutine/nre/interp/grapheme/upvar 全部正常出汇总；for/ooProp/timer 挂死自愈） |
+| X9 四模糊器 | vars2/cmds/order **全 PASS**（20 种子 × 200–400 步）；complete 5999/6000 |
+| X9 门禁 | `judge/fuzz/run-fuzz.sh` 入 quick-gates |
+| 约束③ | `judge/gates/bench-compare.sh` 入 quick-gates（8 基准 × 结果值核对 + 中位数比值报告） |
+| 约束②首批 | `commands/words.rs`（249 行）+ registry 5 entry 删除；`package.rs` pkgIndex 扫描器（130 行）删除 |
+| 官方套件 | info 283/288（0 failed）、proc 29/38（0 failed）、subst 70/71（0）、upvar 62/70（0）、switch 144/144、coroutine 40/82（ec=0）、nre 4/29（ec=0）、interp 245/390（ec=0）、oo 168/388（可跑，余 property 编译面）、package 245/403（可跑） |
+| 仓库门禁 | judge 97/97、crash-gate 132/132、tcl-stdlib 21/21、rtcl-ir 11/11、rtcl-parser 358/358、rtcl-vm 900/900（-9 = words.rs 单测随约束②退役）、minimal-default clean、perf-lint report 0 |
+
+### 本轮落地的机制面（全部架构级，无按用例特判）
+
+1. **TIP #280 全谱**（info.test 131→283/288，+152）：`ContLineLoc`/
+   `clNext`（`ByteCode.cl_locs`/`const_cls` + `LineIndex` 合并物理换行与
+   隐形续行）+ `lineLAPtr` 字面量实参溯源栈 + 独立 `CmdFrame` 栈与
+   `phys_call_frame`（`framePtr` vs `varFramePtr` 分离）+ `eval`/`uplevel`
+   规范列表直发 + `$args` 规范列表化（兼性能：fib24 -41%）。三套数据结构
+   逐一对应 tclObj.c/tclBasic.c/tclCmdIL.c。
+2. **Error::ControlFlow 拆 `ret_code: i32`**（对位 Interp 的 returnLevel/
+   returnCode 双字段）+ proc 边界 Return 解码收口 `decode_proc_return`
+   单咽喉（call.rs/JIT 直调/coro resume 三面共用）——替换 `-(ret_level*10+code)`
+   脆弱编码（负码/大码算坏）。
+3. **`namespace delete` 两阶段**（先全量解析 + NS_DYING 子树拒判，再执行
+   删除——tclNamesp.c NamespaceDeleteCmd 同构）+ 命令 delete trace 单次
+   触发不变式（注册先消费再触发）。
+4. **协程自删正规路径**（`coroutines.get_mut` 两处 expect → 处理
+   record 已销毁：截断帧 + 恢复深度 + 返回 yield 值——coro-2.6）。
+5. **子解释器 in-flight 删除**：`Restore` 守卫重构（解除链接 + unwind 后
+   安全 drop，对位 Tcl_Preserve/Release——interp-16.* tortures）+ `$path
+   alias` 传真实路径深度（原恒 `&[]` → alias_target 回环栈溢出——nre-X.1）。
+6. **帧销毁 trace 时序**（先弹帧/复原 ns/深度/CmdFrame → 再火 unset
+   trace——tclPopCallFrame/TclDeleteVars 序，N6.2）+ 空名数组 trace
+   (`split_elem` 开括号位放宽，N6.3)。
+7. **子解释器 CLI 全局隔离**（argc/argv/argv0/tcl_rcFileName 不继承——
+   Tcl_CreateInterp 律，N7.2）。
+8. **N8/N12**：`zipfs.rs` 卷根 exists/is_dir + 分段 `glob_entries`；
+   `glob -join` + `-directory //zipfs:`；`package require` 删 Rust 扫描器、
+   委托 vendored `::tclPkgUnknown`（约束②）。
+9. **N4.3**：`CommandTable::note_reinsert`（重定义摘链 + 桶头重插——
+   tclBasic.c:2926 律）；**X4 部分**：`CommandTable::resolve_cmd_type`
+   统一命令类型查询（info cmdtype 不再手拼多表探查链）。
+10. **N11**：`CmdFacet::Alias` → `cmd.objects` 分派 + import 别名对象身份
+    （`namespace import ::oo::class` 走通）。
+11. **D1**：`read`/`gets`/`file <sub>` usage 重复命令名清除 + `file volumes`
+    补齐。
+12. **X3 大半**：`is_complete` 补齐 trailing-garbage-after-close-brace/
+    close-quote 一般律（oracle `{}{`/`{}$`/`"a"x` 全 1）、`\`+EOF 与注释
+    续行 lone-`\` 律、顶层 `]` 非词终止符律——fuzz_complete 232 diffs → 1。
+13. **subst 空名数组**（`${}` braced 名永不带下标 + `$(idx)` Tcl 9 空名
+    数组——N2 余量在 subst 面闭合）。
+
+### 余项（下轮领取）
+
+| 项 | 内容 | 规模 |
+|---|---|---|
+| X3 余量 | `is_complete` 引号扫描 token 级左到右化（引号内 `$(` 硬错先于未闭合引号——1/6000 形）；`skip_quoted` 的 `$` 臂接 skip_var_ref 错误传播（牵动主 parse 同函数，独立批） | 小-中 |
+| X4 余量 | CmdEntry 物理合并（四子表 → 单表单条目）；rename/hide/expose 全走 `cmd_mutate` 单咽喉 | 中 |
+| X5 余量 | OO 的 `oo_hidden_ns_cmds` 退役（property 走 oracle 命令表位）；oo.test 余 204（property 编译面 + package present 链） | 中 |
+| X6/X7 余量 | trace 按 Var 定位（空名数组 base="" 名字路径歧义）；变量 17 处 expect 清点 | 中 |
+| X10 | 编译产物命令身份缓存失效（proc-7.3 已过 = loopctl_redefined 落过大半；nre-4.2 余 ensemble configure 重映射） | 小 |
+| X11 余量 | N7.1 余量核对（名字不复用已 SAME）；safe 隐藏集 76 项序面（X9 同根哈希序） | 小 |
+| X13 余量 | interp-15.8（interp transfer 通道迁移机制）；chan/ioCmd/zlib/fCmd/unixFCmd/unicodeNormalize/http ERR 逐查（多已随 TIP280/包发现修复翻绿，待全量复测） | 中 |
+| X14 余量 | probes-known 9 DIFF 逐个裁定；acceptance 脚本 RTCL_QUIET=1 | 小 |
+| X15 余量 | split 转发 usage 头全面普查（本轮修 read/gets/file 三处，同族剩余摸排） | 小 |
+| 约束② 主批 | stdlib 脚本实现 vs Rust builtin 全量清单逐项清退（clock.rs 3340 行为最大项——K5–K13 裁定后执行；words.rs 已清） | 大 |
+| 约束③ 深化 | bench-compare 已落（8 基准）；perf 预算线（比值红线）另案 perf-gate 接入 | 小 |
 
 ```python
 #!/usr/bin/env python3

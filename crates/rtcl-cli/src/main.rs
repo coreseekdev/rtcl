@@ -463,6 +463,9 @@ fn eval_silent(interp: &mut Session, script: &str, _enc: &str) -> Result<(), Top
             if e.is_exit() {
                 return Err(TopExit(repl::exit_code_of(&e)));
             }
+            // Populate `::errorInfo` just like tclsh's stdin loop (`basic-46.1`).
+            let report = interp.error_report(&e, "");
+            let _ = interp.set_var("::errorInfo", Value::from_str(&report));
             eprintln!("{}", e);
             Ok(())
         }

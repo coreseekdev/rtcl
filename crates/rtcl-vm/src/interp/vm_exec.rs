@@ -45,19 +45,33 @@ pub(crate) fn compile_proc_body(
     skip_folds: &[String],
     trace_mode: bool,
 ) -> Option<Rc<ByteCode>> {
+    compile_proc_body_cl(params, body, epoch, skip_folds, trace_mode, None)
+}
+
+/// TIP #280 variant of [`compile_proc_body`] accepting invisible
+/// continuation-line offsets `cl_locs`.
+pub(crate) fn compile_proc_body_cl(
+    params: &[(String, Option<String>)],
+    body: &str,
+    epoch: u64,
+    skip_folds: &[String],
+    trace_mode: bool,
+    cl_locs: Option<Rc<[u32]>>,
+) -> Option<Rc<ByteCode>> {
     let unit = rtcl_parser::ScriptUnit::parse(body).ok()?;
     let names: Vec<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
     // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状）；
     // 不用 fused→unfused 的展开产物（展开形与编译期不融合在 BeginCmd
     // 站点结构上不同形，sweep p47 族实证 errorInfo 帧面分歧）。
     let no_fuse = vm_diag_mode();
-    let mut code = Compiler::compile_unit_locals_skipping(
+    let mut code = Compiler::compile_unit_locals_skipping_cl(
         Rc::clone(&unit.source),
         &unit.commands,
         &names,
         skip_folds,
         trace_mode,
         no_fuse,
+        cl_locs,
     );
     if std::env::var_os("JIT_FT").is_some() {
         eprintln!(
@@ -103,12 +117,13 @@ pub(crate) fn recompile_stale_body(
         }
     }
     let shadows = interp.shadowed_tier1_folds();
-    let fresh = compile_proc_body(
+    let fresh = compile_proc_body_cl(
         params,
         body,
         interp.tier1_epoch,
         &shadows,
         !interp.exec_traces.is_empty(),
+        stale.cl_locs.clone(),
     )?;
     crate::interp::dbgtrace::event("recompile_body", "");
     match interp
@@ -1033,8 +1048,10 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
 fn defer_flow_frame(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error) {
     let flow = e.is_break()
         || e.is_continue()
-        || e.is_return()
-            && (matches!(e.deferred_code(), 1 | 3 | 4) || e.deferred_code() >= 5);
+        || (e.is_return()
+            && (e.deferred_ret_level() >= 2
+                || e.deferred_ret_level() == 0
+                || e.deferred_code() != 0));
     if !flow {
         return;
     }
@@ -1300,6 +1317,7 @@ fn exec_bytecode_with(
     // site lines are absolute already (entry_offset + site.line).
     let entry_offset = interp.line_offset;
     let saved_source = std::mem::replace(&mut interp.cur_source, Rc::clone(&code.source));
+    let saved_cl_locs = std::mem::replace(&mut interp.cur_cl_locs, code.cl_locs.clone());
     let saved_text = std::mem::replace(
         &mut interp.cur_cmd_text,
         rtcl_parser::SrcSpan { start: 0, end: 0 },
@@ -1401,6 +1419,7 @@ fn exec_bytecode_with(
     }
 
     interp.cur_source = saved_source;
+    interp.cur_cl_locs = saved_cl_locs;
     interp.cur_cmd_text = saved_text;
     interp.cur_cmd_line = saved_line;
     interp.cur_cmd_word_srcs = saved_srcs;
@@ -3667,6 +3686,7 @@ fn op_begin_cmd(
         interp.stack_guard()?;
         st.guard_ok = true;
     }
+    interp.cmd_count += 1;
     st.cur_site = site_idx as usize;
     st.pending_site = site_idx as usize;
     if interp.n_trace_hosts != 0 {
@@ -3866,12 +3886,15 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         }
         OpCode::ExpandList => {
             let v = st.pop_val();
-            match v.as_list() {
+            match v.as_list_strict() {
                 // Flatten: the elements join the stack individually —
                 // the call ops collect the whole `expand_base..` range,
                 // so per-expansion grouping is unnecessary.
-                Some(items) => st.stack.extend(items),
-                None => st.stack.push(v),
+                Ok(items) => st.stack.extend(items),
+                Err(e) => {
+                    super::commands::list::set_error_code(interp, e.code);
+                    return Err(Error::Msg(e.message));
+                }
             }
         }
         OpCode::Concat(n) => op_concat(st, *n),
@@ -3934,7 +3957,11 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         }
         OpCode::CallExpand { .. } => {
             st.collect_args_into_scratch(st.expand_base);
-            let v = dispatch_site(interp, st, dispatch_call)?;
+            let v = if st.scratch.is_empty() {
+                Value::empty()
+            } else {
+                dispatch_site(interp, st, dispatch_call)?
+            };
             st.stack.push(v);
         }
         OpCode::DynCall { argc } => {
@@ -3945,53 +3972,36 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         }
         OpCode::DynCallExpand { .. } => {
             st.collect_args_into_scratch(st.expand_base);
-            let v = dispatch_site(interp, st, dispatch_dynamic)?;
+            let v = if st.scratch.is_empty() {
+                Value::empty()
+            } else {
+                dispatch_site(interp, st, dispatch_dynamic)?
+            };
             st.stack.push(v);
         }
 
         // ── Evaluation ──────────────────────────────────────────────────
         OpCode::EvalScript => {
             let script = st.pop_val();
-            // X15/info-frame 行基（2026-12-07，upvar-10.1 Concat 部件钉
-            // 形）：EvalScript 词单元 = 独立编译单元（Concat 部件/Expand
-            // 内层/不可内联括号——try_compile_sub 不收），line_base=0 时
-            // 嵌套单元行坍缩为括号相对 1。行基两臂：①词 span 精确探
-            // （词切片 == [script]——词行 = 基线 + 头至词起点换行数）；
-            // ②命令行兜底（同词行 ≈ 命令行——单行命令形逐字节等价）。
-            // oracle：incr n -[ln] 词行 = 调用行（nest2 C 钉形 inner=12）。
+            // TIP #280: `Compiler::emit_eval_script_at` stamps the exact
+            // 1-based line (physical `\n` + `cl_locs`) of `[...]` onto this
+            // `EvalScript` op in `code.line_map` and attaches any sliced
+            // continuation offsets directly onto the `script` constant Value.
+            // Works uniformly for whole-word `[...]`, `return [...]`, and
+            // `[...]` embedded in quoted/array-index `Word::Concat` words.
             let saved_offset = interp.line_offset;
-            {
-                let src = interp.cur_source.clone();
-                let s = script.as_str();
-                let mut base = interp.cur_cmd_line_abs.max(1);
-                for span in interp.cur_cmd_word_srcs.iter() {
-                    let sl = span.slice(&src);
-                    // X15/info-frame（bs-nl 律 2026-12-08）：等值判 =
-                    // **同灶 cooking**（script 值 = lexer 折行后形态、
-                    // 切片 = raw——verbatim 判对续行括号恒失配 → base
-                    // 塌回命令行，内嵌续行 -2/-3 钉形）。
-                    if sl.len() >= 2
-                        && sl.starts_with('[')
-                        && sl.ends_with(']')
-                        && super::commands::proc::cook_body_value(&sl[1..sl.len() - 1]) == s
-                    {
-                        let pos = (span.start as usize).min(src.len());
-                        let bp = interp.cur_cmd_base_pos;
-                        let nl = src.as_bytes()[bp.min(pos)..pos]
-                            .iter()
-                            .filter(|&&b| b == b'\n')
-                            .count();
-                        base = interp.cur_cmd_base_line + nl;
-                        break;
-                    }
-                }
-                // 嵌套单元 line 1 = 词行 → line_offset = 词行 - 1。
-                interp.line_offset = base.max(1) - 1;
-            }
+            let op_line = code.line_at(st.pc.saturating_sub(1)) as usize;
+            let base = if op_line > 0 {
+                st.entry_offset + op_line
+            } else {
+                interp.cur_cmd_line_abs.max(1)
+            };
+            interp.line_offset = base.max(1) - 1;
+            let sub_cl = script.cl_locs();
             // A nested eval of bracket text nests native frames without a
             // proc call: one level of the nesting budget.
             interp.enter_nested()?;
-            let nested = interp.eval_bracket(script.as_str());
+            let nested = interp.eval_bracket_with_cl(script.as_str(), sub_cl);
             interp.leave_nested();
             interp.line_offset = saved_offset;
             match nested {
@@ -4330,6 +4340,7 @@ fn dispatch_site(
                     // wrong-#-args post-fill. eval/uplevel 豁免（脚本层
                     // 由 eval_depth 计，见 dispatch_counts_level）。
                     interp.err_code_raised = false;
+                    interp.note_builtin_ensemble_cmd_count(name, st.scratch.len());
                     if dispatch_counts_level(name) {
                         interp.call_depth += 1;
                         let r = f(interp, &st.scratch);
@@ -4446,6 +4457,7 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         if let Some(f) = hit {
             let name = args[0].as_str();
+            interp.note_builtin_ensemble_cmd_count(name, args.len());
             if dispatch_counts_level(name) {
                 interp.call_depth += 1;
                 let r = f(interp, args);

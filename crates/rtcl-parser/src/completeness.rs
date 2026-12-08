@@ -25,9 +25,6 @@ pub fn is_complete(source: &str) -> bool {
     let mut i = 0;
     // 命令起始位（注释可起）：脚本头 / 换行 / `;` / `\r`。
     let mut at_cmd_start = true;
-    // 花括号区域刚闭合（tclParse 律：其后 `[` = 尾随垃圾硬解析错 →
-    // complete=1——`{}`[fo oracle 1 钉形，X3）。
-    let mut after_braced = false;
     // 词首位（`"` / `{` 开区域）：空白 / 换行 / `;` / `[` 之后——嵌套
     // `]` 闭合后置否（D1）。
     let mut at_word_start = true;
@@ -46,18 +43,55 @@ pub fn is_complete(source: &str) -> bool {
                 // 注释：到行尾；反斜杠续行延展（`# \\\n}` 的 `}` 是
                 // 注释字面）。注释内引号/花括号不参与配对。
                 i = scan::skip_comment(b, i);
-                // 注释以反斜杠+换行收尾且为输入最后两字节 = 注释续行
-                // 未完（ParseComment 律——oracle `# c\`+`\n` 末尾形 0，
-                // X3 精化）。
-                if i >= b.len() && b.len() >= 2 && b[b.len() - 2] == b'\\' && b[b.len() - 1] == b'\n' {
-                    return false;
+                if i >= b.len() {
+                    let n = b.len();
+                    // 注释以 `\<NL>` 收尾 = 续行未完（ParseComment 律，
+                    // oracle `# c\`+`\n` 末尾形 0）。
+                    if n >= 2 && b[n - 2] == b'\\' && b[n - 1] == b'\n' {
+                        return false;
+                    }
+                    // 续行后的新行恰为 lone `\` + EOF（`# c\`+`\n`+`\`
+                    // 末尾形 0——oracle 钉形 2026-12-09：续行首字符的
+                    // `\` 逃逸 EOF = 注释未完；`# c\`+`\n`+`x\` 形 = 1）。
+                    if n >= 3 && b[n - 1] == b'\\' && b[n - 2] == b'\n' && b[n - 3] == b'\\' {
+                        return false;
+                    }
+                    if n >= 4
+                        && b[n - 1] == b'\\'
+                        && b[n - 2] == b'\n'
+                        && b[n - 3] == b'\r'
+                        && b[n - 4] == b'\\'
+                    {
+                        return false;
+                    }
                 }
             }
             b'"' if at_word_start => {
                 at_cmd_start = false;
                 at_word_start = false;
                 match scan::skip_quoted(b, i, 0) {
-                    Ok(after) => i = after,
+                    Ok(after) => {
+                        // tclParse 律：引号词闭合后的**下一字节**不是词终止
+                        // 符 = "extra characters after close-quote" 硬解析
+                        // 错 → complete（oracle `"a"x`/`"a"{`/`"a"$`/`"a"(`
+                        // 全 1 钉形 2026-12-09；与花括号词同律一般化）。
+                        if after < b.len() {
+                            let nb = b[after];
+                            let is_trailer = matches!(
+                                nb,
+                                b' ' | b'\t' | 0x0c | b'\r' | b'\n' | b';'
+                            ) || (nb == b'\\'
+                                && after + 1 < b.len()
+                                && (b[after + 1] == b'\n'
+                                    || (b[after + 1] == b'\r'
+                                        && after + 2 < b.len()
+                                        && b[after + 2] == b'\n')));
+                            if !is_trailer {
+                                return true;
+                            }
+                        }
+                        i = after;
+                    }
                     // 缺引号 = 等更多输入；硬解析错（trailing-garbage）
                     // 不等待（CommandComplete = !incomplete）。
                     Err(f) => return !f.incomplete,
@@ -68,16 +102,31 @@ pub fn is_complete(source: &str) -> bool {
                 at_word_start = false;
                 match scan::skip_braced(b, i, "missing close-brace") {
                     Ok(after) => {
+                        // tclParse 律：花括号词闭合后的**下一字节**不是词
+                        // 终止符 = "extra characters after close-brace"
+                        // 硬解析错 → complete（oracle `{}{`/`{}$`/`{}x`/
+                        // `{}"`/`{}(` 全 1 钉形 2026-12-09；`\`+`\n` 续行
+                        // 与空白/`;`/`]` 仍为合法词尾）。X3 的 `{}`[` 特
+                        // 例由此一般化覆盖。
+                        if after < b.len() {
+                            let nb = b[after];
+                            let is_trailer = matches!(
+                                nb,
+                                b' ' | b'\t' | 0x0c | b'\r' | b'\n' | b';'
+                            ) || (nb == b'\\'
+                                && after + 1 < b.len()
+                                && (b[after + 1] == b'\n'
+                                    || (b[after + 1] == b'\r'
+                                        && after + 2 < b.len()
+                                        && b[after + 2] == b'\n')));
+                            if !is_trailer {
+                                return true;
+                            }
+                        }
                         i = after;
-                        after_braced = true;
                     }
                     Err(f) => return !f.incomplete,
                 }
-            }
-            b'[' if after_braced => {
-                // tclParse 律（X3）：花括号词闭合后的尾随 `[` = 硬解析
-                // 错（oracle `{}`[fo = 1 钉形）→ complete。
-                return true;
             }
             b'$' => {
                 // `$` 引用整体律（tclVar.c ParseVarName）：`${` 变量名
@@ -98,7 +147,6 @@ pub fn is_complete(source: &str) -> bool {
                 // 原语内；闭合后非词首（D1，p2a 钉形）。
                 at_cmd_start = false;
                 at_word_start = false;
-                after_braced = false;
                 match scan::skip_bracket_script(b, i, 0) {
                     Ok(after) => i = after,
                     Err(f) => return !f.incomplete,
@@ -106,12 +154,12 @@ pub fn is_complete(source: &str) -> bool {
             }
             b'\\' => {
                 at_cmd_start = false;
-                after_braced = false;
                 i += 1;
                 if i < b.len() {
                     // `\\<NL>` 是输入最后两字节 = 未完（X3 精化——
                     // oracle：`a\\<NL>` 末尾形 = 0、`a\\<NL>␠` 形 = 1；
-                    // 原空格跳过把尾随空格误算进未完判定）。
+                    // 原空格跳过把尾随空格误算进未完判定）。lone `\` +
+                    // EOF = 逃逸空字符，oracle `abc\` = 1（complete）。
                     if b[i] == b'\n' && i + 1 == b.len() {
                         return false;
                     }
@@ -122,7 +170,6 @@ pub fn is_complete(source: &str) -> bool {
                 // 词中 `"` / `{` 普通字符（D6，z1/z6 钉形）。
                 at_cmd_start = false;
                 at_word_start = false;
-                after_braced = false;
                 i += 1;
             }
         }

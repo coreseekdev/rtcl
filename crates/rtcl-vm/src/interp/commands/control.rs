@@ -26,22 +26,34 @@ use super::list::{set_error_code, tcl_err};
 fn eval_arm_body(
     interp: &mut Interp,
     word_idx: usize,
-    script: &str,
+    body_val: &Value,
+    total_args: usize,
     same_unit: bool,
     inline_shape: bool,
 ) -> Result<Value> {
+    let script = body_val.as_str();
     let saved_offset = interp.line_offset;
     let offset = match interp.body_is_verbatim_script(word_idx, script) {
         Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
         None => None,
     };
-    if let Some(off) = offset {
+    let pushed_cf = if let Some(off) = offset {
         interp.line_offset = off;
-    }
+        false
+    } else {
+        let (kind, file, base_line) =
+            interp.resolve_script_provenance(word_idx, body_val, total_args);
+        interp.line_offset = 0;
+        interp.push_cmd_frame(kind, file, base_line);
+        true
+    };
     if same_unit {
         interp.next_eval_lexical = true;
     }
-    let r = interp.eval(script);
+    let r = interp.eval_with_cl(script, body_val.cl_locs());
+    if pushed_cf {
+        interp.pop_cmd_frame();
+    }
     interp.line_offset = saved_offset;
     if let Err(e) = &r {
         // Only a true error participates in harness-frame suppression —
@@ -131,10 +143,9 @@ pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 步骤 6b：catch 词法体单元内分派的 if 同取 frameless 形。
     let same_unit = (interp.lexical_body || interp.lexical_ctx_unit) && inline_shape;
 
-    let expr = args[1].as_str();
     // 条件语境不做结果规范化（tclsh 的 jumpFalse 转换先行——NaN 条件
     // 报转换错而非 expr 命令的 domain error，C16 9.1 钉形）。
-    let cond = interp.eval_expr_cond(expr)?;
+    let cond = interp.eval_expr_cond_arg(1, &args[1], args.len())?;
 
     // Skip optional "then" keyword after the condition
     let mut i = 2;
@@ -149,8 +160,9 @@ pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         )));
     }
 
+    let total_args = args.len();
     if crate::types::expr_funcs::strict_bool(&cond)? {
-        return eval_arm_body(interp, i, args[i].as_str(), same_unit, inline_shape);
+        return eval_arm_body(interp, i, &args[i], total_args, same_unit, inline_shape);
     }
     i += 1;
 
@@ -164,8 +176,7 @@ pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "wrong # args: no expression after \"elseif\" argument",
                     ));
                 }
-                let expr = args[i].as_str();
-                let cond = interp.eval_expr_cond(expr)?;
+                let cond = interp.eval_expr_cond_arg(i, &args[i], total_args)?;
                 i += 1;
                 // Skip optional "then" keyword
                 if i < args.len() && args[i].as_str() == "then" {
@@ -178,7 +189,14 @@ pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     )));
                 }
                 if crate::types::expr_funcs::strict_bool(&cond)? {
-                    return eval_arm_body(interp, i, args[i].as_str(), same_unit, inline_shape);
+                    return eval_arm_body(
+                        interp,
+                        i,
+                        &args[i],
+                        total_args,
+                        same_unit,
+                        inline_shape,
+                    );
                 }
                 i += 1;
             }
@@ -193,10 +211,17 @@ pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "wrong # args: extra words after \"else\" clause in \"if\" command",
                     ));
                 }
-                return eval_arm_body(interp, i + 1, args[i + 1].as_str(), same_unit, inline_shape);
+                return eval_arm_body(
+                    interp,
+                    i + 1,
+                    &args[i + 1],
+                    total_args,
+                    same_unit,
+                    inline_shape,
+                );
             }
             _ => {
-                return eval_arm_body(interp, i, word, same_unit, inline_shape);
+                return eval_arm_body(interp, i, &args[i], total_args, same_unit, inline_shape);
             }
         }
     }
@@ -345,7 +370,9 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         int_string = None;
     }
 
-    let patterns: Vec<(String, String)> = if objc - i == 1 {
+    let single_list = objc - i == 1;
+    let body_start_arg = i;
+    let patterns: Vec<(String, String)> = if single_list {
         let list = args[i].as_list().unwrap_or_default();
         if list.is_empty() {
             return Err(Error::wrong_args_msg(
@@ -401,7 +428,15 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(name) = &matchvar {
                 interp.set_var(name, Value::empty())?;
             }
-            return eval_switch_body(interp, pattern, body);
+            return eval_switch_arm(
+                interp,
+                pattern,
+                body,
+                args,
+                body_start_arg,
+                single_list,
+                pi,
+            );
         }
 
         let matched = match mode {
@@ -465,7 +500,15 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             // The frame names the MATCHED arm, not the body's owner:
             // `switch a {a - b -foo}` errors as ("a" arm ...).
-            return eval_switch_body(interp, &patterns[pi].0, &patterns[j].1);
+            return eval_switch_arm(
+                interp,
+                &patterns[pi].0,
+                &patterns[j].1,
+                args,
+                body_start_arg,
+                single_list,
+                j,
+            );
         }
     }
 
@@ -492,12 +535,65 @@ fn switch_int_value(interp: &mut Interp, v: &str) -> Result<i64> {
     }
 }
 
-/// Evaluate a matched `switch` arm body.  A body error gains the
+/// Evaluate a matched `switch` arm body with TIP #280 CmdFrame provenance
+/// and continuation-line offsets (`info-24.6.*`, `info-30.16/17/19/20/23/24`,
+/// `info-31.7`, `info-36.1.*`).  A body error gains the
 /// `("<pattern>" arm line N)` construct-exit frame, then the switch
 /// command's own harness frame appends normally (probed on tclsh
 /// 8.6.17, switch-4.1/4.5).
-fn eval_switch_body(interp: &mut Interp, pattern: &str, body: &str) -> Result<Value> {
-    let r = interp.eval(body);
+fn eval_switch_arm(
+    interp: &mut Interp,
+    pattern: &str,
+    body: &str,
+    args: &[Value],
+    body_start_arg: usize,
+    single_list: bool,
+    arm_idx: usize,
+) -> Result<Value> {
+    use crate::interp::tip280::CmdFrameKind;
+    let ((kind, file, base_line), arm_cl) = if single_list {
+        let list_val = &args[body_start_arg];
+        let (lk, lf, lb) = interp.resolve_script_provenance(body_start_arg, list_val, args.len());
+        if lk == CmdFrameKind::Source {
+            let list_str = list_val.as_str();
+            let list_cl = list_val.cl_locs();
+            if let Some((cs, ce)) =
+                rtcl_parser::scan::list_element_byte_span(list_str, 2 * arm_idx + 1)
+            {
+                let delta = rtcl_ir::bytecode::count_lines_with_cl(
+                    list_str,
+                    list_cl.as_deref(),
+                    0,
+                    cs,
+                );
+                let sliced = rtcl_ir::bytecode::slice_cl(
+                    list_cl.as_deref(),
+                    cs as u32,
+                    ce as u32,
+                );
+                let cl = if sliced.is_empty() {
+                    None
+                } else {
+                    Some(std::rc::Rc::from(sliced))
+                };
+                ((CmdFrameKind::Source, lf, lb + delta), cl)
+            } else {
+                ((CmdFrameKind::Eval, None, 1), None)
+            }
+        } else {
+            ((CmdFrameKind::Eval, None, 1), None)
+        }
+    } else {
+        let arg_idx = body_start_arg + 2 * arm_idx + 1;
+        let prov = interp.resolve_script_provenance(arg_idx, &args[arg_idx], args.len());
+        (prov, args[arg_idx].cl_locs())
+    };
+    let saved_offset = interp.line_offset;
+    interp.line_offset = 0;
+    interp.push_cmd_frame(kind, file, base_line);
+    let r = interp.eval_with_cl(body, arm_cl);
+    interp.pop_cmd_frame();
+    interp.line_offset = saved_offset;
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             interp.err_exit_frame(&format!("\"{}\" arm", pattern));
@@ -881,6 +977,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         kind: crate::error::ControlFlow::Error,
                         value: result,
                         level: 1,
+                        ret_code: 0,
                         error_info,
                         error_code,
                     },
@@ -891,6 +988,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         kind: crate::error::ControlFlow::Break,
                         value: result,
                         level: 1,
+                        ret_code: 0,
                         error_info: None,
                         error_code: None,
                     },
@@ -898,23 +996,21 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         kind: crate::error::ControlFlow::Continue,
                         value: result,
                         level: 1,
+                        ret_code: 0,
                         error_info: None,
                         error_code: None,
                     },
-                    // 其余码（≥5 / 负数用户码）：TclProcessReturn(level=0)
-                    // 原样返回码——完成码就是 c 本身（catch 报 c，options
-                    // -code c -level 0）。Return kind + level 槽 ≥5 为
-                    // "已物化原码" 约定，catch/call_proc 解码头识别。
-                    _ => Error::return_with_options(c, result, error_info, error_code),
+                    // 其余码（2 / ≥5 / 负数用户码）：TclProcessReturn(level=0)
+                    // 原样返回已物化完成码（level = 0, ret_code = c）。
+                    _ => Error::return_materialized(c, result, error_info, error_code),
                 });
             }
             Err(Error::return_with_options(c, result, error_info, error_code))
         }
         None => {
             if error_info.is_some() || error_code.is_some() {
-                Err(Error::return_with_options(0, result, error_info, error_code))
+                Err(Error::ret_level_code(level, 0, result, error_info, error_code))
             } else if level_given {
-                // Explicit -level (>= 1 here): 复合编码 -(N*10)（code 0）。
                 Err(Error::ret_level(level, result))
             } else {
                 Err(Error::ret(result))
@@ -974,10 +1070,26 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // executor's — either way a braces-only verbatim body runs lexically.
     let same_unit = (interp.lexical_body || interp.in_locals_unit)
         && interp.body_would_compile(1, script);
+    let body_cl = args[1].cl_locs();
+    let mut same_unit_rebased = false;
     let caught = if same_unit {
-        interp.eval_lexical_unit(script)
+        let saved_offset = interp.line_offset;
+        if let Some(extra) = interp.body_is_verbatim_script(1, script) {
+            interp.line_offset = interp.cur_cmd_line_abs.max(1) - 1 + extra;
+            same_unit_rebased = true;
+        }
+        let r = interp.eval_lexical_unit_cl(script, body_cl);
+        interp.line_offset = saved_offset;
+        r
     } else {
-        interp.eval(script)
+        let (kind, file, base_line) = interp.resolve_script_provenance(1, &args[1], args.len());
+        let saved_offset = interp.line_offset;
+        interp.line_offset = 0;
+        interp.push_cmd_frame(kind, file, base_line);
+        let r = interp.eval_with_cl(script, body_cl);
+        interp.pop_cmd_frame();
+        interp.line_offset = saved_offset;
+        r
     };
     match caught {
         Ok(v) => {
@@ -1042,19 +1154,11 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let code = if is_tc { 2 }
             else if e.is_return() {
-                // return 信号恒报 2（error-deep 探针：tclsh 对
-                // `return -code 7` 也报 2——用户码随 options 的 -code
-                // 走，catch 结果码只区分完成类别）。例外：-level 0 的
-                // 物化原码（Return kind + level 槽 ≥5）——TclProcessReturn
-                // 在 level 0 直接返回码本身，catch 报原码（tclsh 实测
-                // `catch {return -level 0 -code 7 zz}` → 7）。
+                // `level == 0`: already materialized user/return completion code
+                // (`return -level 0 -code C`, or a proc that materialized `-5`/`100`);
+                // `level >= 1`: still a pending `TCL_RETURN` (code 2).
                 match &e {
-                    // 槽 ≥5 且在常规量级内 = 已物化原码；≥1e6 的正值槽
-                    // 留给复合编码的负数用户码折叠（-code 3000000000 截断
-                    // 为负 → 复合槽 -(10+c) 折回巨大正值），catch 仍报 2
-                    // （h_return_options-17 钉形）。
-                    Error::ControlFlow { level, .. }
-                        if *level >= 5 && *level < 1_000_000 => *level as i64,
+                    Error::ControlFlow { level: 0, ret_code, .. } => *ret_code as i64,
                     _ => 2,
                 }
             }
@@ -1146,6 +1250,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 记账（return_decode_matrix 以 scrub 抹平该键）。
                 let opts_line = if code == 1
                     && same_unit
+                    && !same_unit_rebased
                     && (interp.call_depth > 0 || !interp.ns_stack.is_empty())
                 {
                     let base = (interp.cur_cmd_line + interp.line_offset).max(1) - 1;
@@ -1175,59 +1280,32 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         None => error_options_dict(1, 0, &e, script, &error_info, opts_line, interp),
                     }
                 } else if e.is_return() {
-                    // return 信号：-level 1、-code = return 自身的码；
-                    // 带 -errorcode 载荷时键序 errorcode 在前（tclsh
-                    // ec2 实证 `-errorcode {A B} -code 0 -level 1`），
-                    // 无载荷且码为 error 补 `-errorcode NONE`。
-                    // D-5②：显式 -level N（slot=-(N+1) 负编码）→
-                    // `-code 0 -level N`（tclsh：catch {return -level 2 v}
-                    // → -code 0 -level 2）。
-                    let rc = match &e {
-                        Error::ControlFlow { level, .. } => *level as i64,
-                        _ => 0,
+                    let (lvl, cd) = match &e {
+                        Error::ControlFlow { level, ret_code, .. } => (*level as i64, *ret_code as i64),
+                        _ => (1, 0),
                     };
-                    if rc >= 5 && rc < 1_000_000 {
-                        // 已物化原码：options `-code <rc> -level 0`
-                        // （tclsh GetReturnOptions 对非 TCL_RETURN 完成
-                        // 恒置 -level 0）。
+                    if lvl == 0 {
+                        // Already-materialized completion code: `-code <cd> -level 0`.
                         interp.set_var(
                             ov,
-                            Value::from_str(&format!("-code {} -level 0", rc)),
+                            Value::from_str(&format!("-code {} -level 0", cd)),
                         )?;
-                        return Ok(Value::from_int(code));
-                    }
-                    if rc < 0 {
-                        // D-5③ 复合槽解码：ret_level=(-rc)/10、
-                        // code=(-rc)%10 → options -code <code> -level
-                        // <ret_level>（tclsh：catch {return -code error
-                        // boom} → 2 / -code 1 -level 1 -errorcode NONE；
-                        // 值形式 → -code 0 -level N）。
-                        let lvl = (-rc) / 10;
-                        let cd = (-rc) % 10;
-                        // -code error（码 1）无 -errorcode 载荷时补
-                        // -errorcode NONE（tclsh 形状）。
-                        let has_payload = matches!(
-                            &e,
-                            Error::ControlFlow { error_code: Some(_), .. }
-                        );
-                        let opts = if cd == 1 && !has_payload {
-                            return_options_dict(cd, lvl).as_str().to_string()
-                                + " -errorcode NONE"
-                        } else {
-                            return_options_dict(cd, lvl).as_str().to_string()
-                        };
-                        interp.set_var(ov, Value::from_str(&opts))?;
                         return Ok(Value::from_int(code));
                     }
                     match &e {
                         Error::ControlFlow { error_code: Some(c), .. } => Value::from_str(
-                            &format!("-errorcode {} -code {} -level 1",
-                                     crate::value::tcl_quote(c), rc),
+                            &format!(
+                                "-errorcode {} -code {} -level {}",
+                                crate::value::tcl_quote(c),
+                                cd,
+                                lvl
+                            ),
                         ),
-                        _ if rc == 1 => {
-                            Value::from_str("-code 1 -level 1 -errorcode NONE")
-                        }
-                        _ => return_options_dict(rc, 1),
+                        _ if cd == 1 => Value::from_str(&format!(
+                            "-code 1 -level {} -errorcode NONE",
+                            lvl
+                        )),
+                        _ => return_options_dict(cd, lvl),
                     }
                 } else {
                     // break/continue：-level 0（tclsh `catch {break}` →
@@ -1435,6 +1513,7 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         kind: crate::error::ControlFlow::Error,
         value: Some(Value::from_str(&msg)),
         level: 1,
+        ret_code: 0,
         error_info,
         // error 命令的 -errorcode 经 Tcl_SetErrorCode 落全局（上方
         // set_var），**不带在错误对象上**——ControlFlow 的 error_code
@@ -1521,7 +1600,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Execute the body
     let body = args[1].as_str();
-    let body_result = interp.eval(body);
+    let body_result = interp.eval_arg_with_cmd_frame(1, &args[1], args.len());
     // tclsh 的 try 有两条路径：
     // * **编译态**（compiledLocals 上下文——proc 体里；TclCompileTryCmd
     //   用 AnonymousLocal，顶层/eval 里退化为 C 实现）：体/处理器/收尾
@@ -1560,7 +1639,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Parse on/finally handlers
     let mut i = 2;
     let mut handler_result: Option<Result<Value>> = None;
-    let mut finally_script: Option<&str> = None;
+    let mut finally_idx: Option<usize> = None;
 
     while i < args.len() {
         let keyword = args[i].as_str();
@@ -1574,7 +1653,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 let code_spec = args[i + 1].as_str();
                 let var_list = args[i + 2].as_str();
-                let handler_body = args[i + 3].as_str();
+                let handler_idx = i + 3;
 
                 // Parse the code spec（前置校验已过——此处必为合法词）。
                 let match_code = match code_spec {
@@ -1617,7 +1696,11 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         interp.err_info = None;
                         interp.err_fresh = false;
                         interp.err_from_subst = false;
-                        let r = interp.eval(handler_body);
+                        let r = interp.eval_arg_with_cmd_frame(
+                            handler_idx,
+                            &args[handler_idx],
+                            args.len(),
+                        );
                         if let Err(he) = &r {
                             if interp.err_is_error(he) && suppress_site {
                                 interp.err_fresh = true;
@@ -1634,7 +1717,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "wrong # args to finally clause: must be \"... finally script\"",
                     ));
                 }
-                finally_script = Some(args[i + 1].as_str());
+                finally_idx = Some(i + 1);
                 i += 2;
             }
             "trap" => {
@@ -1648,7 +1731,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 let pattern = args[i + 1].as_str();
                 let var_list = args[i + 2].as_str();
-                let handler_body = args[i + 3].as_str();
+                let trap_body_idx = i + 3;
                 if handler_result.is_none() && exit_code == 1 {
                     // errorCode 取自**错误对象**（try 体错误未落
                     // ::errorCode 变量——catch 才消费 err_code_raised；
@@ -1705,7 +1788,11 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         interp.err_info = None;
                         interp.err_fresh = false;
                         interp.err_from_subst = false;
-                        let r = interp.eval(handler_body);
+                        let r = interp.eval_arg_with_cmd_frame(
+                            trap_body_idx,
+                            &args[trap_body_idx],
+                            args.len(),
+                        );
                         if let Err(he) = &r {
                             if interp.err_is_error(he) && suppress_site {
                                 interp.err_fresh = true;
@@ -1728,10 +1815,10 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Execute finally script if present.  tclsh：收尾脚本自身出错时错误
     // 取代体错误（帧序另起）；收尾成功则体错误的帧原样保留传播。
-    if let Some(script) = finally_script {
+    if let Some(fidx) = finally_idx {
         let saved_info = interp.err_info.take();
         interp.err_fresh = false;
-        let fr = interp.eval(script);
+        let fr = interp.eval_arg_with_cmd_frame(fidx, &args[fidx], args.len());
         let fr_ok = fr.is_ok();
         if let Err(fe) = &fr {
             if interp.err_is_error(fe) && suppress_site {
@@ -2030,6 +2117,7 @@ pub fn cmd_throw(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // res 变空：error-12.4 钉形 res=bar）
                 value: Some(Value::from_str(args[2].as_str())),
                 level: 1,
+                ret_code: 0,
                 error_info: None,
                 error_code: Some(args[1].as_str().to_string()),
             })

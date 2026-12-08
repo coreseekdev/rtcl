@@ -34,20 +34,24 @@ pub(super) fn lookup_ns(interp: &Interp) -> String {
 /// Resolve an as-typed name to a canonical interned object/class `NameId` (`u32`).
 pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32> {
     if typed.starts_with("::") && !typed.contains(":::") {
-        let id = interp.oo.lookup_name(typed)?;
-        return interp.oo.objects.contains_key(&id).then_some(id);
+        if let Some(id) = interp.oo.lookup_name(typed) {
+            if interp.oo.objects.contains_key(&id) {
+                return Some(id);
+            }
+        }
     }
-    // X5（N11 修复，2026-12-07）：非限定词的对象身份 = 命令表公共核
-    // ——分发把裸词 `object` 经 path 解析到注册键 `::oo::object` 后，
-    // 对象重解必须同源（oracle：clientData 携带对象指针，rtcl 无
-    // clientData，身份 = 表键解析）。shadow/path 律随公共核统一
-    // （cur ns proc 遮蔽 path 对象命令 = 公共核核序）。键不在对象
-    // 注册表（facet Object 但非实体——不可能态，防御）落原链。
+    // X5（N11 修复）：通过命令表公共核解析对象身份，覆盖直接对象命令与
+    // `namespace import` 导入的对象别名（`namespace import ::oo::class`）。
     {
-        let core = crate::interp::commands::namespace::resolve_command_common(interp, typed);
-        if let Some((key, facet)) = core {
-            if facet == crate::interp::commands::namespace::CmdFacet::Object {
-                if let Some(id) = interp.oo.lookup_name(&key) {
+        use crate::interp::commands::namespace::{origin_of, resolve_command_common, CmdFacet};
+        if let Some((key, facet)) = resolve_command_common(interp, typed) {
+            let target_key = match facet {
+                CmdFacet::Object => Some(key),
+                CmdFacet::Alias => origin_of(interp, &key),
+                _ => None,
+            };
+            if let Some(obj_key) = target_key {
+                if let Some(id) = interp.oo.lookup_name(&obj_key) {
                     if interp.oo.objects.contains_key(&id) {
                         return Some(id);
                     }

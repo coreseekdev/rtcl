@@ -449,14 +449,17 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // Concatenate remaining args into the body
-    let body = if args.len() == 4 {
-        args[3].as_str().to_string()
+    let (body, body_cl) = if args.len() == 4 {
+        (args[3].as_str().to_string(), args[3].cl_locs())
     } else {
-        args[3..]
-            .iter()
-            .map(|a| a.as_str())
-            .collect::<Vec<&str>>()
-            .join(" ")
+        (
+            args[3..]
+                .iter()
+                .map(|a| a.as_str())
+                .collect::<Vec<&str>>()
+                .join(" "),
+            None,
+        )
     };
 
     // Push namespace context.  tclsh's namespace eval pushes a varFrame
@@ -475,7 +478,15 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // file 键——body_provenance 同 cmd_proc/cmd_apply）；proc_name =
     // None（oracle ns 帧无 proc 键）；level0 = 调用词（info level 0 =
     // ns-eval 命令文本——ns_call_text 同源）。
+    // Resolve TIP #280 provenance BEFORE pushing the namespace eval frame.
+    let prov = if args.len() == 4 {
+        interp.resolve_script_provenance(3, &args[3], args.len())
+    } else {
+        (crate::interp::tip280::CmdFrameKind::Eval, None, 1)
+    };
+    let ns_fid = interp.alloc_frame_id();
     interp.ns_stack.push(qualified.clone());
+    interp.ns_frame_ids.push(ns_fid);
     // CALL 条目载荷 = 本次 ns-eval 的**调用词**重建（tclsh 用
     // framePtr 的 objv；与 info level 0 的源文本可能不同）。
     interp
@@ -484,6 +495,7 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Marks for the eval-level variable links this body creates — they
     // die with it (tclsh's ns-eval varFrame pops).
     let prev = std::mem::replace(&mut interp.current_namespace, interp.syms.borrow_mut().intern(&qualified.clone()));
+    let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (ns_fid, None, None));
     // 顶层 slot 单元（C2'）：ns 体运行期间悬挂 ts——ns 体变量的解析规则
     // 是 ns 表（ts 分支会劫持，gen_basic 实证）。悬挂前 flush（pending
     // 落全局，ns 体变更叠加其上）；恢复后 invalidate（ns 体直写全局，
@@ -492,17 +504,20 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.top_flush();
     }
     let saved_ts = interp.top_slots.take();
-    // C1 链接 Var 化：原体帧瞬态重定旁表（DIFF-8 take/
-    // 恢复）随旁表退役——`variable` 的 eval 级声明 = ns 变量本体（arena
-    // 条目），作用域语义由 ns 语义承载（嵌套体共享同一 ns 变量——q8
-    // oracle 钉形），无帧级链接状态需要 take/恢复。
-    let result = interp.eval(&body);
+    let saved_offset = interp.line_offset;
+    interp.line_offset = 0;
+    interp.push_cmd_frame(prov.0, prov.1, prov.2);
+    let result = interp.eval_with_cl(&body, body_cl);
+    interp.pop_cmd_frame();
+    interp.line_offset = saved_offset;
+    interp.phys_call_frame = saved_phys;
     interp.top_slots = saved_ts;
     if interp.top_slots.is_some() {
         interp.top_invalidate();
     }
     interp.current_namespace = prev;
     interp.ns_stack.pop();
+    interp.ns_frame_ids.pop();
     interp.ns_level0.pop();
     interp.ns_call_text.pop();
     // Drop the kept-alive variables of a self-deleted namespace with the
@@ -636,11 +651,27 @@ fn ns_current(interp: &Interp, args: &[Value]) -> Result<Value> {
 /// Each name must exist (message names the argument *as typed*); `::`
 /// itself is silently ignored (tclsh: rc 0, no error).
 fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    // Pass 1 (Tcl 9.1 `tclNamesp.c:NamespaceDeleteCmd`): resolve EVERY
+    // namespace argument before deleting anything.  Any unknown namespace — or
+    // any namespace already inside a dying tree (`NS_DYING`, e.g.
+    // `namespace delete ::testing::def {}` inside `::testing`'s delete trace
+    // in `namespace-56.2`) — errors immediately without touching later args.
+    let mut targets: Vec<String> = Vec::with_capacity(args.len().saturating_sub(2));
     for arg in &args[2..] {
         let typed = arg.as_str();
         let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), typed);
         if qualified == "::" {
+            targets.push(qualified);
             continue;
+        }
+        let in_dying = interp.ns_dying.iter().any(|d| {
+            qualified == *d || qualified.starts_with(&format!("{}::", d))
+        });
+        if in_dying {
+            return Err(Error::runtime(
+                format!("unknown namespace \"{}\" in namespace delete command", typed),
+                ErrorCode::NotFound,
+            ));
         }
         interp.ensure_ns_materialized(&qualified);
         if !interp.namespaces.contains_key(&qualified) {
@@ -649,10 +680,18 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ErrorCode::NotFound,
             ));
         }
-        // Already on the teardown path (a trace callback deleting it
-        // again): tclsh's NS_TEARDOWN guard makes the second call a
-        // silent no-op.
-        if interp.ns_dying.contains(&qualified) {
+        targets.push(qualified);
+    }
+
+    // Pass 2: delete each resolved target in order, skipping duplicates or
+    // targets already removed by an earlier delete/trace in the same call.
+    let mut root_teardown = false;
+    for qualified in targets {
+        if qualified == "::" {
+            root_teardown = true;
+            continue;
+        }
+        if !interp.namespaces.contains_key(&qualified) || interp.ns_dying.contains(&qualified) {
             continue;
         }
         // Remove the namespace and all children — two-phase (tclsh
@@ -878,7 +917,21 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         let saved_ns = Some(std::mem::replace(&mut interp.current_namespace, interp.ns_root));
         for key in &dead_procs {
-            interp.fire_cmd_traces(key, key, "", "delete");
+            // tclsh fires a command's delete trace ONCE per command: consume
+            // the registration before the callback runs, so a nested delete
+            // inside the callback (`namespace-56.2`) cannot re-fire it.
+            let scripts: Vec<String> = interp
+                .cmd_traces
+                .get(key)
+                .map(|v| {
+                    v.iter()
+                        .filter(|(ops, _)| ops.iter().any(|o| o == "delete"))
+                        .map(|(_, s)| s.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            interp.cmd_traces.remove(key);
+            interp.fire_cmd_traces_scripts(key, key, "", "delete", scripts);
         }
         if let Some(ns) = saved_ns {
             interp.current_namespace = ns;
@@ -975,6 +1028,28 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.namespaces.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
             interp.ns_dying.remove(&qualified);
         }
+    }
+    // Tcl 9.1 `Tcl_DeleteNamespace(::)` (`basic-10.1`): tearing down `::`
+    // removes every command/proc/ensemble/alias/variable/child namespace,
+    // leaving the interp empty (subsequent `set` raises
+    // `invalid command name "set"`).
+    if root_teardown {
+        interp.namespaces.retain(|k, _| k == "::");
+        if let Some(root) = interp.namespaces.get_mut("::") {
+            root.export_patterns.clear();
+            root.variables.clear();
+        }
+        interp.cmd.commands.clear();
+        interp.cmd.procs.clear();
+        interp.cmd.ensembles.clear();
+        interp.cmd.import_aliases.clear();
+        interp.cmd.objects.clear();
+        interp.aliases.clear();
+        interp.cross_aliases.clear();
+        interp.var_arena.root_mut().reset();
+        interp.clear_compile_caches();
+        interp.note_cmd_mutation();
+        super::super::vm_exec::note_tier1_sweep(interp);
     }
     Ok(Value::empty())
 }
@@ -3161,7 +3236,7 @@ fn ns_tail_str(name: &str) -> &str {
 }
 
 /// Return the parent namespace of a fully-qualified namespace.
-fn parent_ns(ns: &str) -> String {
+pub(crate) fn parent_ns(ns: &str) -> String {
     let q = ns_qualifiers_str(ns);
     if q.is_empty() {
         "::".to_string()
@@ -3652,13 +3727,18 @@ mod tests {
     }
 
     #[test]
-    fn test_delete_unknown_message_and_silent_global() {
+    fn test_delete_unknown_message_and_global_teardown() {
         assert_eq!(
             eval_err("namespace delete ::nope"),
             "unknown namespace \"::nope\" in namespace delete command"
         );
         assert_eq!(eval_err("namespace delete nosuch"), "unknown namespace \"nosuch\" in namespace delete command");
-        assert_eq!(eval("set x 5; namespace delete ::; set x"), "5");
+        // Tcl 9.1 (`basic-10.1`): `namespace delete ::` tears down the global
+        // namespace and its commands (`set` becomes invalid).
+        assert_eq!(
+            eval_err("set x 5; namespace delete ::; set x"),
+            "invalid command name \"set\""
+        );
     }
 
     #[test]

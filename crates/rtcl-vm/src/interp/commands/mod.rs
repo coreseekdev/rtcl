@@ -53,6 +53,11 @@ pub mod introspect;
 #[cfg(feature = "json")]
 pub mod json;
 pub mod trace;
+/// Retired under `tcl-stdlib` (Constraint ②): Tcl 9.1 provides `word.tcl`
+/// (`tcl_endOfWord`, `tcl_startOfNextWord`, `tcl_startOfPreviousWord`,
+/// `tcl_wordBreakAfter`, `tcl_wordBreakBefore`); keep the Rust fallback only
+/// for `no-tcl-stdlib` embedded builds.
+#[cfg(not(feature = "tcl-stdlib"))]
 pub mod words;
 #[cfg(feature = "std")]
 pub mod event;

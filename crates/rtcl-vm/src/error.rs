@@ -86,8 +86,16 @@ pub enum Error {
     ControlFlow {
         kind: ControlFlow,
         value: Option<Value>,
-        /// Tcl return code: 0=ok, 1=error, 2=return, 3=break, 4=continue
+        /// For `Return`: remaining proc levels before materializing (`0` =
+        /// already materialized completion code in `ret_code`; `1` = materialize
+        /// at next proc boundary; `> 1` = decrement at proc boundary).
+        /// For `Break`/`Continue`: loop level (`>= 1`).
+        /// For `Exit`: exit status code.
         level: i32,
+        /// For `Return`: the Tcl completion code (any `i32`: 0=ok, 1=error,
+        /// 2=return, 3=break, 4=continue, or arbitrary negative/positive user
+        /// code). Unused (`0`) for other `ControlFlow` kinds.
+        ret_code: i32,
         /// Optional `-errorinfo` string (for stack trace).
         error_info: Option<String>,
         /// Optional `-errorcode` list (e.g. "POSIX ENOENT {no such file}").
@@ -270,34 +278,31 @@ impl Error {
         }
     }
 
-    /// Create a return control flow
+    /// Create a plain `return ?value?` (`-level 1 -code 0`).
     pub fn ret(value: Option<Value>) -> Self {
         Error::ControlFlow {
             kind: ControlFlow::Return,
             value,
-            level: 0,
+            level: 1,
+            ret_code: 0,
             error_info: None,
             error_code: None,
         }
     }
 
-    /// Create a `return -level N` (N ≥ 1 — level 0 with code ok completes
-    /// as an ordinary command in cmd_return and never raises): negative
-    /// encodes the explicit level as −(N+1) so it cannot collide with the
-    /// -code completion codes.
+    /// Create a `return -level N` (`N >= 1`, `-code 0`).
     pub fn ret_level(level: i32, value: Option<Value>) -> Self {
-        // D-5③ 复合编码：slot = -(ret_level * 10 + code)——值形式
-        // code=0；-level N 与 -code C 的组合不再互斥。
         Error::ControlFlow {
             kind: ControlFlow::Return,
             value,
-            level: -(level * 10),
+            level,
+            ret_code: 0,
             error_info: None,
             error_code: None,
         }
     }
 
-    /// `return -level N -code C`：复合编码构造（D-5③）。
+    /// Create a `return -level N -code C` (`N >= 1`, arbitrary `i32` code `C`).
     pub fn ret_level_code(
         level: i32,
         code: i32,
@@ -308,25 +313,45 @@ impl Error {
         Error::ControlFlow {
             kind: ControlFlow::Return,
             value,
-            level: -(level * 10 + code),
+            level,
+            ret_code: code,
             error_info,
             error_code,
         }
     }
 
-    /// Create a return with explicit code (for `return -code`)
-    /// Always uses Return kind so proc boundary catches it, but level carries the target code.
+    /// Create an already-materialized user/return completion code (`level = 0`,
+    /// `ret_code = code` — produced by `return -level 0 -code C` or when a
+    /// proc boundary materializes a non-standard code like `-5` or `100`).
+    pub fn return_materialized(
+        code: i32,
+        value: Option<Value>,
+        error_info: Option<String>,
+        error_code: Option<String>,
+    ) -> Self {
+        Error::ControlFlow {
+            kind: ControlFlow::Return,
+            value,
+            level: 0,
+            ret_code: code,
+            error_info,
+            error_code,
+        }
+    }
+
+    /// Create a `return -code C` (`level = 1`, `ret_code = C`).
     pub fn return_with_code(code: i32, value: Option<Value>) -> Self {
         Error::ControlFlow {
             kind: ControlFlow::Return,
             value,
-            level: code,
+            level: 1,
+            ret_code: code,
             error_info: None,
             error_code: None,
         }
     }
 
-    /// Create a return with full options (for `return -code -errorinfo -errorcode`).
+    /// Create a `return -code C -errorinfo ... -errorcode ...` (`level = 1`).
     pub fn return_with_options(
         code: i32,
         value: Option<Value>,
@@ -336,7 +361,8 @@ impl Error {
         Error::ControlFlow {
             kind: ControlFlow::Return,
             value,
-            level: code,
+            level: 1,
+            ret_code: code,
             error_info,
             error_code,
         }
@@ -348,6 +374,7 @@ impl Error {
             kind: ControlFlow::Break,
             value: None,
             level: 1,
+            ret_code: 0,
             error_info: None,
             error_code: None,
         }
@@ -359,6 +386,7 @@ impl Error {
             kind: ControlFlow::Break,
             value: None,
             level: n,
+            ret_code: 0,
             error_info: None,
             error_code: None,
         }
@@ -370,6 +398,7 @@ impl Error {
             kind: ControlFlow::Continue,
             value: None,
             level: 1,
+            ret_code: 0,
             error_info: None,
             error_code: None,
         }
@@ -381,6 +410,7 @@ impl Error {
             kind: ControlFlow::Continue,
             value: None,
             level: n,
+            ret_code: 0,
             error_info: None,
             error_code: None,
         }
@@ -392,6 +422,7 @@ impl Error {
             kind: ControlFlow::Exit,
             value: code.map(|c| Value::from_int(c as i64)),
             level: 0,
+            ret_code: 0,
             error_info: None,
             error_code: None,
         }
@@ -423,6 +454,7 @@ impl Error {
             kind: ControlFlow::Error,
             value: Some(Value::from_str(&msg)),
             level: 1,
+            ret_code: 0,
             error_info: None,
             error_code: None,
         }
@@ -431,6 +463,7 @@ impl Error {
     /// Get the Tcl return code for this error
     pub fn return_code(&self) -> i32 {
         match self {
+            Error::ControlFlow { kind: ControlFlow::Return, level: 0, ret_code, .. } => *ret_code,
             Error::ControlFlow { kind: ControlFlow::Return, .. } => 2,
             Error::ControlFlow { kind: ControlFlow::Break, .. } => 3,
             Error::ControlFlow { kind: ControlFlow::Continue, .. } => 4,
@@ -450,30 +483,20 @@ impl Error {
         matches!(self, Error::ControlFlow { kind: ControlFlow::Return, .. })
     }
 
-    /// The completion code a deferred Return carries in its `level` slot
-    /// (return_with_code): 0=ok, 1=error, 2=return, 3=break, 4=continue;
-    /// negative slots are the D-5③ 复合编码 -(ret_level*10 + code)，
-    /// 此处解码出 code。Distinct from [`Error::return_code`] (the flow
-    /// kind as a Tcl code).
+    /// The completion code carried by a `ControlFlow::Return` (`0`=ok, `1`=error,
+    /// `2`=return, `3`=break, `4`=continue, or any arbitrary `i32` user code).
     pub fn deferred_code(&self) -> i32 {
         match self {
-            Error::ControlFlow { kind: ControlFlow::Return, level, .. } => {
-                if *level < 0 {
-                    (-level) % 10
-                } else {
-                    *level
-                }
-            }
+            Error::ControlFlow { kind: ControlFlow::Return, ret_code, .. } => *ret_code,
             _ => 0,
         }
     }
 
-    /// 复合编码的 ret_level（剩余层级；正 slot = 0）。
+    /// Remaining proc levels on a `ControlFlow::Return` (`0` = already
+    /// materialized user code, `>= 1` = pending `TCL_RETURN` levels).
     pub fn deferred_ret_level(&self) -> i32 {
         match self {
-            Error::ControlFlow { kind: ControlFlow::Return, level, .. } if *level < 0 => {
-                (-level) / 10
-            }
+            Error::ControlFlow { kind: ControlFlow::Return, level, .. } => *level,
             _ => 0,
         }
     }
@@ -507,8 +530,8 @@ impl Error {
     /// Return a copy with the loop level decremented by 1 (for propagation).
     pub fn with_decremented_loop_level(self) -> Self {
         match self {
-            Error::ControlFlow { kind, value, level, error_info, error_code } => {
-                Error::ControlFlow { kind, value, level: level - 1, error_info, error_code }
+            Error::ControlFlow { kind, value, level, ret_code, error_info, error_code } => {
+                Error::ControlFlow { kind, value, level: level - 1, ret_code, error_info, error_code }
             }
             other => other,
         }

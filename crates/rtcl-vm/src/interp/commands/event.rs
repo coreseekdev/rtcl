@@ -813,7 +813,9 @@ pub(crate) fn fire_event_script(
     // 帧 + ns 作用域全弹出（保存/恢复跨 update/vwait 泵）。
     let saved_frames = std::mem::take(&mut interp.frames);
     let saved_ns_stack = std::mem::take(&mut interp.ns_stack);
+    let saved_ns_frame_ids = std::mem::take(&mut interp.ns_frame_ids);
     let saved_ns_level0 = std::mem::take(&mut interp.ns_level0);
+    let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
     let saved_ns = std::mem::replace(
         &mut interp.current_namespace,
         interp.syms.borrow_mut().intern("::"),
@@ -824,12 +826,16 @@ pub(crate) fn fire_event_script(
     let saved_subst = std::mem::take(&mut interp.err_from_subst);
     let saved_pending = interp.err_pending_top.take();
     let saved_chain = std::mem::take(&mut interp.err_pending_chain);
+    interp.push_cmd_frame(crate::interp::tip280::CmdFrameKind::Eval, None, 1);
     let eval_res = interp.eval(script);
+    interp.pop_cmd_frame();
     // 作用域恢复先于错误落账（帧/ns 已回——errorInfo 的帧归因与调用
     // 方一致）。
     interp.frames = saved_frames;
     interp.ns_stack = saved_ns_stack;
+    interp.ns_frame_ids = saved_ns_frame_ids;
     interp.ns_level0 = saved_ns_level0;
+    interp.phys_call_frame = saved_phys;
     interp.current_namespace = saved_ns;
     // X13/timer-5.1：vwait 停止旗检查（旗名在役且已置 = 中段断出）。
     if let Some(name) = interp.event_stop_flag.clone() {

@@ -323,7 +323,11 @@ fn with_child<R>(
         return Ok(f(unsafe { &mut *child }));
     }
     let child = slot.take();
-    let mut restore = Restore { slot, child };
+    let mut restore = Restore {
+        holder,
+        name: name.to_string(),
+        child,
+    };
     IN_FLIGHT.with(|v| {
         v.borrow_mut().push(InFlight {
             parent: holder,
@@ -334,19 +338,33 @@ fn with_child<R>(
     Ok(f(restore.child.as_mut().expect("the frame holds it")))
 }
 
-/// Puts a taken child back, and drops its in-flight record, when the
-/// evaluation leaves — by return or by unwinding.
-struct Restore<'a> {
-    slot: &'a mut Option<Box<Interp>>,
+/// Puts a taken child back (unless it was deleted while in flight, in which
+/// case it is dropped safely here once its active frames unwind — Tcl 9.1
+/// `Tcl_Preserve`/`Tcl_Release` semantics for `interp-16.0..16.3`), and drops
+/// its in-flight record when the evaluation leaves.
+struct Restore {
+    holder: *mut Interp,
+    name: String,
     child: Option<Box<Interp>>,
 }
 
-impl Drop for Restore<'_> {
+impl Drop for Restore {
     fn drop(&mut self) {
         IN_FLIGHT.with(|v| {
             v.borrow_mut().pop();
         });
-        *self.slot = self.child.take();
+        // SAFETY: `holder` outlives this evaluation frame (even if `holder`
+        // itself was also scheduled for deletion, its own outer `Restore` owns
+        // it until our `Restore::drop` returns).
+        let holder = unsafe { &mut *self.holder };
+        if let Some(slot) = holder.child_interps.get_mut(&self.name) {
+            if slot.is_none() {
+                *slot = self.child.take();
+            }
+        }
+        // Otherwise `delete_child` already unlinked `self.name` from
+        // `holder.child_interps` while in-flight; dropping `self.child` here
+        // completes the deferred destruction safely.
     }
 }
 
@@ -402,7 +420,18 @@ fn run<R>(
 extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[0].as_str();
     let here = child as *mut Interp;
-    let Some(alias) = lookup(&child.cross_aliases, name).cloned() else {
+    // Resolve unqualified alias names inside the caller's current namespace
+    // (e.g. `::tcltest::cleanupTests` calling `ReportToParent` which was
+    // aliased as `::tcltest::ReportToParent` in `package.test`).
+    let qualified = super::namespace::qualify(
+        child.syms.borrow().get(child.current_namespace),
+        name,
+    );
+    let (resolved_name, alias) = if let Some(a) = lookup(&child.cross_aliases, &qualified).cloned() {
+        (qualified, a)
+    } else if let Some(a) = lookup(&child.cross_aliases, name).cloned() {
+        (name.to_string(), a)
+    } else {
         return Err(Error::invalid_command(name));
     };
     let mut full: Vec<Value> = alias.words.iter().map(|w| Value::from_str(w)).collect();
@@ -410,7 +439,7 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
     // The interpreter it runs in is gone; the alias should have gone with
     // it, and does from now on.
     let Some(target) = alias_target(here, alias.up, &alias.down) else {
-        child.remove_cross_alias(name);
+        child.remove_cross_alias(&resolved_name);
         return Err(Error::invalid_command(name));
     };
     let r = if target == here {
@@ -503,9 +532,17 @@ fn run_words(source: &mut Interp, target: *mut Interp, words: &[Value]) -> Resul
     // back when the words are done.
     let saved = target.error_start();
     let r = target.dispatch_values(words);
-    // The target did not run the words as a script of its own: a return,
-    // a break or a continue there is no signal for the source.
+    // Tcl 9.1 `TclEvalObjv` at level #0 (`basic-50.1`): a plain `return ?val?`
+    // (`level == 1 && ret_code == 0`) completes as `TCL_OK` with its value;
+    // break/continue/non-ok return become unexpected-result errors.
     let r = match r {
+        Err(Error::ControlFlow {
+            kind: crate::error::ControlFlow::Return,
+            level: 1,
+            ret_code: 0,
+            value,
+            ..
+        }) => Ok(value.unwrap_or_default()),
         Err(e) if e.is_return() || e.is_break() || e.is_continue() => {
             let (what, scope) = if e.is_return() {
                 ("return", "proc")
@@ -645,38 +682,16 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
         holder = child_of(holder, parent).ok_or_else(|| no_interp(path))?;
     }
     // SAFETY: see the pointer discipline note.
-    let slot = unsafe { (*holder).child_interps.get_mut(name) }.ok_or_else(|| no_interp(path))?;
-    // Itself, or anything below it, on the stack of an evaluation going
-    // on: the box is in a frame's hands, not here to drop.
-    let busy = Failure::new(
-        format!(
-            "cannot delete interpreter \"{}\" while it, or an interpreter in it, is being evaluated",
-            path
-        ),
-        "TCL OPERATION INTERP DELETE",
-    );
-    if slot.is_none() {
-        return Err(busy);
+    let slot_exists = unsafe { (*holder).child_interps.contains_key(name) };
+    if !slot_exists {
+        return Err(no_interp(path));
     }
-    let gone = &mut **slot.as_mut().expect("checked above") as *mut Interp;
-    let below_in_flight = IN_FLIGHT.with(|v| {
-        v.borrow().iter().any(|f| {
-            let mut cur = Some(f.child);
-            while let Some(x) = cur {
-                if x == gone {
-                    return true;
-                }
-                cur = owner_of(x);
-            }
-            false
-        })
-    });
-    if below_in_flight {
-        return Err(busy);
-    }
-    forget_aliases(interp, Some(gone));
-    // SAFETY: see the pointer discipline note.  `holder` may be `interp`
-    // itself: this is its last use before the command goes on with `interp`.
+    let gone = child_of(holder, name);
+    forget_aliases(interp, gone);
+    // SAFETY: see the pointer discipline note.  If the child (or a descendant)
+    // is currently in-flight (`slot.is_none()`), its owning `Restore` guard
+    // keeps the `Box<Interp>` alive until its active evaluation unwinds, and
+    // drops it on unwind once it sees the entry was unlinked here (`interp-16.*`).
     let holder = unsafe { &mut *holder };
     holder.child_interps.remove(name);
     // …and its command, under whatever name it goes by then (the table
@@ -1327,11 +1342,28 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "path arg ?arg ...?",
                 ));
             }
-            let script = args[3..]
-                .iter()
-                .map(|v| v.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
+            let (prov, script_cl, script) = if args.len() == 4 {
+                // `path eval script` synthesizes `["interp", "eval", path, script]`
+                // (cur_cmd_word_srcs has 3 words), while `interp eval path script`
+                // has 4 words.
+                let (word_idx, total) = if interp.cur_cmd_word_srcs.len() == 3 {
+                    (2usize, 3usize)
+                } else {
+                    (3usize, args.len())
+                };
+                let prov = interp.resolve_script_provenance(word_idx, &args[3], total);
+                (prov, args[3].cl_locs(), args[3].as_str().to_string())
+            } else {
+                (
+                    (crate::interp::tip280::CmdFrameKind::Eval, None, 1),
+                    None,
+                    args[3..]
+                        .iter()
+                        .map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            };
             let path = args[2].as_str().to_string();
             // The parent's limits as they are now — they may have been
             // lowered since the child was created.
@@ -1340,7 +1372,13 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return run_eval(interp, &path, |child| {
                 child.max_steps = max_steps;
                 child.max_call_depth = max_call_depth;
-                child.eval(&script)
+                let saved_offset = child.line_offset;
+                child.line_offset = 0;
+                child.push_cmd_frame(prov.0, prov.1, prov.2);
+                let r = child.eval_with_cl(&script, script_cl);
+                child.pop_cmd_frame();
+                child.line_offset = saved_offset;
+                r
             });
         }
         "issafe" => {
@@ -1605,12 +1643,9 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     return Err(failure.raise(interp));
                 }
                 if let Some(value) = args.get(4) {
-                    return match crate::types::expr_funcs::bool_from_string(value.as_str()) {
-                        Some(_) => Ok(Value::from_int(0)),
-                        None => Err(Error::Msg(format!(
-                            "expected boolean value but got \"{}\"",
-                            value.as_str()
-                        ))),
+                    return match crate::types::expr_funcs::strict_bool(value) {
+                        Ok(_) => Ok(Value::from_int(0)),
+                        Err(e) => Err(e),
                     };
                 }
             }
@@ -1759,6 +1794,12 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let safe = safe || parent_safe;
 
     let mut child = Box::new(Interp::new());
+    // Tcl 9.1 `Tcl_CreateInterp` (ARCH-TODO N7.2): child interpreters do NOT
+    // inherit CLI globals (`argc`, `argv`, `argv0`, `tcl_rcFileName`) — those
+    // are seeded only by `Tcl_Main` on the primary CLI interpreter.
+    for cli_var in ["argc", "argv", "argv0", "tcl_rcFileName"] {
+        child.global_remove(cli_var);
+    }
     // SAFETY: see the pointer discipline note.
     unsafe {
         child.inherit_from(&*holder);
@@ -1868,11 +1909,17 @@ fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Err(Error::wrong_args_with_usage(&format!("{word} alias"), 2, args.len(), usage))
                 }
             }
-            // `$path alias name target ?arg …?`: into the interpreter the
-            // path command runs in.
+            // `$path alias name target ?arg …?`: alias in `$path` targeting
+            // the interpreter running the path command (`up = s_names.len()`,
+            // NOT `0` — passing `&[]` previously made `alias_target` loop back
+            // into `$path` itself, overflowing the stack on `nre-X.1` & `interp-16.0`).
             Some(_) => {
+                let s_names = match path_names(&path) {
+                    Ok(n) => n,
+                    Err(failure) => return Err(failure.raise(interp)),
+                };
                 let here = interp as *mut Interp;
-                alias_create(interp, &path, &[], &name, here, &[], &rest[1..])
+                alias_create(interp, &path, &s_names, &name, here, &[], &rest[1..])
             }
         };
     }

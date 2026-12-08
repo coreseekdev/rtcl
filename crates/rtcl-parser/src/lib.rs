@@ -179,5 +179,11 @@ pub use rd::IncrementalScript;
 pub use completeness::is_complete;
 pub use rd::scan;
 
+/// Fold braced-word `\<newline><space|tab>*` into a single `' '` (matching
+/// Tcl 9.1 `Tcl_ParseBraces` + `TclParseBackslash`).
+pub fn cook_braced_bsnl(s: &str) -> String {
+    rd::escape::process_braced_backslash_newline(s)
+}
+
 #[cfg(test)]
 mod tests;

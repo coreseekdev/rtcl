@@ -32,6 +32,7 @@ pub(crate) mod vararena;
 pub(crate) mod tclhash;
 pub(crate) mod dbgtrace;
 pub(crate) mod cmd_table;
+pub(crate) mod tip280;
 
 // Re-export utilities so command modules can reach them via `super::super::glob_match`
 pub(crate) use util::{split_array_ref, glob_match};
@@ -80,6 +81,12 @@ pub(crate) struct ProcDef {
     /// X15/info-30（oracle 续行律 2026-12-08）：编译体 = RAW 词内容
     /// （body = braced 字面量内文）——info body 渲染 = cooked 分离。
     pub body_braced: bool,
+    /// TIP #280 invisible continuation-line offsets for `self.body` (`None`
+    /// when body has no collapsed `\<newline>`s).
+    pub body_cl: Option<Rc<[u32]>>,
+    /// TIP #280 pre-qualified `::name` for `info frame` `proc` key (`None`
+    /// for `apply` lambdas) — avoids per-call `format!` + `Rc::from` malloc.
+    pub qualified_name: Option<Rc<str>>,
 }
 
 /// A link from a local variable name to a variable in another scope.
@@ -285,41 +292,17 @@ pub(crate) struct CallFrame {
     /// （代数守卫换不来 Dead 判定）。全部热径已有 is_empty 单分支守
     /// 卫，收编无可得收益、语义风险在字节级红线面。
     pub upvars: UpvarMap,
-    /// X15/info-frame（oracle `line` 键钉形）：**调用点行**——call_proc
-    /// 入口时 cur_cmd_line（调用方当前命令行）快照。oracle：proc 帧
-    /// 的 line = 调用该 proc 的命令所在行（u101b 钉形：-1 帧 line=2
-    /// = 调用行 2 非执行行 1）。
-    pub(crate) call_line: usize,
-    /// X15/info-frame（oracle 键集钉形 2026-12-07）：本帧的 proc 名
-    /// （named proc 有、apply/顶层无——`info frame -1` 的 proc 键）。
-    /// call_proc 入口记名、帧池归还被清。
-    pub(crate) proc_name: Option<String>,
     /// Namespace the running proc was defined in (tclsh: `namespace current`
     /// inside the proc resolves here).  Variable *reads* do NOT fall back to
     /// this namespace — only locals, upvar/`variable` links, and `::`-qualified
     /// names are visible in a proc frame.  `Rc<str>` — written per call.
     pub ns: Option<perf_guard::SymId>,
-    /// X15/info-frame（oracle `file`/`type source` 键律 2026-12-07）：本帧
-    /// 单元的定义点 provenance——文件路径（body word 为锚定字面量时
-    /// Some，运行时构造体 None = `type proc`，UV 钉形）。call_proc 入口
-    /// 自 ProcDef 克隆、帧池归还被清。
-    pub(crate) unit_file: Option<Rc<str>>,
-    /// 本帧单元 line 1 的文件绝对行（0 = 未锚定——`line` 键渲染体相对
-    /// 行；锚定时绝对行 = unit_base + 单元相对行 - 1，oracle A0/F0）。
-    pub(crate) unit_base: usize,
-    /// apply 帧：lambda 词元原文（oracle `lambda` 键——apply 帧无 proc
-    /// 键，`lambda {params body}` 整词元）。named proc = None。
-    pub(crate) lambda_term: Option<Rc<str>>,
     /// X15/B 批（2026-12-08）：ns eval 真帧旗——uplevel/upvar 位置链
     /// **透明**（tclsh 的 varFrame ≠ call frame：uplevel 1 跳过、info
     /// level 计、info frame 计、变量解析走 ns_depth 交错门）。
     pub(crate) is_ns_frame: bool,
-    /// X15/info-frame cmd 律（2026-12-08）：本帧**分派现场原文**（入
-    /// 场 cur_cmd_text 切片——Rc+span 零分配快照）。`info frame -N`
-    /// 的 cmd 键 = 悬挂帧的上一帧分派原文（oracle：pm1/inner 单词、
-    /// apply $lam 5 as-typed、namespace eval 全文——三钉形同源）。
-    pub(crate) call_src: Option<Rc<str>>,
-    pub(crate) call_span: rtcl_parser::SrcSpan,
+    /// TIP #280 unique frame identity (`> 0`; `0` is global/root frame).
+    pub(crate) frame_id: u64,
     /// Namespace active at CALL time — the context of the caller's script
     /// (e.g. the body of a `namespace eval` this proc was invoked from).
     /// `uplevel` relative levels target this context when the caller is
@@ -1186,6 +1169,9 @@ pub struct Interp {
     /// parse cache: swapping it per dispatch is a refcount bump.
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub(crate) cur_source: Rc<str>,
+    /// TIP #280 invisible continuation-line offsets of the currently executing
+    /// unit (`code.cl_locs` during bytecode execution; `None` otherwise).
+    pub(crate) cur_cl_locs: Option<Rc<[u32]>>,
     /// `info level 0` inside `namespace eval`: the ns-eval command's
     /// source text, one entry per live `namespace eval` (tclsh's
     /// namespace-eval varFrame is visible to `info level 0`).
@@ -1194,6 +1180,19 @@ pub struct Interp {
     /// [`Interp::ns_level0`] — uplevel's scope chain needs the target's
     /// namespace, not just its level-0 text.
     pub(crate) ns_stack: Vec<String>,
+    /// TIP #280 unique frame identities parallel to [`Interp::ns_stack`].
+    pub(crate) ns_frame_ids: Vec<u64>,
+    /// TIP #280 monotonic allocator for non-zero `CallFrame` / `ns_eval` IDs.
+    pub(crate) next_frame_id: u64,
+    /// TIP #280 physical active CallFrame (`iPtr->framePtr` in Tcl 9.1 — NOT
+    /// popped by `uplevel`): `(frame_id, proc_name, lambda_term)`.
+    pub(crate) phys_call_frame: (u64, Option<Rc<str>>, Option<Rc<str>>),
+    /// TIP #280 command-frame stack (`iPtr->cmdFramePtr` in Tcl 9.1).
+    pub(crate) cmd_frames: Vec<tip280::CmdFrame>,
+    /// TIP #280 literal-argument provenance table (`iPtr->lineLAPtr` in Tcl 9.1).
+    pub(crate) line_la: HashMap<usize, tip280::LiteralArgLoc>,
+    /// TIP #280 total commands executed in this interpreter (`info cmdcount`).
+    pub(crate) cmd_count: u64,
     /// Set when a word's error came from a command substitution (the
     /// nested eval already logged its frames; the enclosing command logs
     /// none and marks [`Interp::err_pending_top`] instead).
@@ -1543,6 +1542,7 @@ impl Interp {
             cur_cmd_text: rtcl_parser::SrcSpan { start: 0, end: 0 },
             step_frame_override: None,
             cur_source: Rc::from(""),
+            cur_cl_locs: None,
             err_from_subst: false,
             err_pending_unit_frame: false,
             err_expr_origin: false,
@@ -1571,6 +1571,12 @@ impl Interp {
             err_while_exec: false,
             ns_level0: Vec::new(),
             ns_stack: Vec::new(),
+            ns_frame_ids: Vec::new(),
+            next_frame_id: 1,
+            phys_call_frame: (0, None, None),
+            cmd_frames: Vec::new(),
+            line_la: HashMap::default(),
+            cmd_count: 0,
             frames: Vec::new(),
             frame_pool: Vec::new(),
             vm_pool: vm_exec::VmPool::new(),
@@ -1893,6 +1899,10 @@ impl Interp {
         //    interp eval 同文）。架构红线：脚本实现不得 Rust 重写，
         //    cmd_zipfs 的 find 臂委托到此。
         if let Some(zp) = zipfs_procs {
+            // Ensure `::tcl::zipfs` exists before defining `proc ::tcl::zipfs::Find`
+            // (mirrors Tcl 9.1 `ZipfsSetup`, required once `cmd_proc` validates
+            // parent namespace existence for `proc-1.2`).
+            self.ensure_ns_path("::tcl::zipfs");
             self.eval_lib_script(zp, "zipfs_procs.tcl")?;
         }
         // ④ ::tcl_library / auto_path：oracle 实测形——
@@ -2683,6 +2693,11 @@ impl Interp {
             .iter()
             .map(|s| Value::from_str(s))
             .collect();
+        for &(idx, ref cl) in &code.const_cls {
+            if let Some(v) = values.get(idx as usize) {
+                v.set_cl(Rc::clone(cl));
+            }
+        }
         let value_bytes: usize = values
             .iter()
             .map(|v| v.as_str().len() + 32)

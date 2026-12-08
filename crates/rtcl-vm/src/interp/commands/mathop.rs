@@ -127,7 +127,7 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if rest.len() != 2 {
                 return Err(arity_invoked(&args[0], "value list"));
             }
-            let list = rest[1].as_list().unwrap_or_default();
+            let list = super::list::strict_list(interp, &rest[1])?;
             let found = list.iter().any(|item| item.as_str() == rest[0].as_str());
             Ok(Value::from_bool(found != (op == "ni")))
         }
@@ -163,9 +163,8 @@ fn fold(interp: &mut Interp, op: &str, rest: &[Value]) -> Result<Value> {
     }
     let ch = op.chars().next().unwrap();
     if op == "&" || op == "|" || op == "^" {
-        // 位折叠首操作数起步（C16 同 +/* 规则，mathop-6.x 钉形）——单位
-        // 元仅零参返回值；首个非法操作数按 9.1 报 LEFT（旧形 -1 & x 报
-        // right）。单操作数经单位元步仍过校验（x&-1 = x 语义不变）。
+        // 位折叠首操作数起步（C16 同 +/* 规则）——单位元仅零参返回值；
+        // 单操作数经单位元步仍过校验（x&-1 = x 语义不变）。
         acc = rest[0].clone();
         if rest.len() == 1 {
             let identity = match op {

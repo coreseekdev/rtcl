@@ -140,36 +140,186 @@ fn escape_char(value: u32) -> char {
 
 /// Handle `\<newline><whitespace>` → single space inside braced content.
 /// Supports both LF (\n) and CRLF (\r\n) line endings.
+/// Escaped backslashes (`\\`) stay literal so `\\<NL>` is not a continuation.
 pub fn process_braced_backslash_newline(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
+    if !s.contains('\\') {
+        return s.to_string();
+    }
+    process_braced_backslash_newline_with_cl(s, 0, None).0
+}
+
+/// TIP #280 braced-word cooking + continuation-line offset recording.
+///
+/// Folds `\<newline><space|tab>*` to a single `' '` (matching Tcl 9.1
+/// `Tcl_ParseBraces` + `TclParseBackslash`), while collecting:
+/// - each newly collapsed continuation line at `result.len()` right after the
+///   emitted `' '` (matching `tclCompile.c:2821`), and
+/// - each inherited continuation offset from `outer_cl` falling inside
+///   `[base, base + s.len())`, mapped to its byte offset in the cooked output.
+pub fn process_braced_backslash_newline_with_cl(
+    s: &str,
+    base: u32,
+    outer_cl: Option<&[u32]>,
+) -> (String, Vec<u32>) {
     let bytes = s.as_bytes();
-    let mut i = 0;
+    let outer_slice = match outer_cl {
+        Some(locs) if !locs.is_empty() => {
+            let end = base + bytes.len() as u32;
+            let lo = locs.partition_point(|&c| c < base);
+            let hi = locs.partition_point(|&c| c < end);
+            &locs[lo..hi]
+        }
+        _ => &[],
+    };
+    let has_bs = bytes.contains(&b'\\');
+    if !has_bs {
+        let cl = outer_slice.iter().map(|&c| c - base).collect();
+        return (s.to_string(), cl);
+    }
+
+    let mut result = String::with_capacity(s.len());
+    let mut cl_out = Vec::new();
+    let mut oi = 0usize;
+    let mut i = 0usize;
     while i < bytes.len() {
+        let cur_abs = base + i as u32;
+        while oi < outer_slice.len() && outer_slice[oi] <= cur_abs {
+            cl_out.push(result.len() as u32);
+            oi += 1;
+        }
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            // Check for CRLF: \r\n
+            // CRLF: \r\n
             if bytes[i + 1] == b'\r' && i + 2 < bytes.len() && bytes[i + 2] == b'\n' {
-                // backslash-CRLF-whitespace → single space
                 i += 3;
                 while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
                     i += 1;
                 }
                 result.push(' ');
+                cl_out.push(result.len() as u32);
+                // Any outer continuation lying inside the collapsed span maps here too.
+                let after_abs = base + i as u32;
+                while oi < outer_slice.len() && outer_slice[oi] < after_abs {
+                    cl_out.push(result.len() as u32);
+                    oi += 1;
+                }
                 continue;
             }
-            // Check for LF: \n
+            // LF: \n
             if bytes[i + 1] == b'\n' {
-                // backslash-newline-whitespace → single space
                 i += 2;
                 while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
                     i += 1;
                 }
                 result.push(' ');
+                cl_out.push(result.len() as u32);
+                let after_abs = base + i as u32;
+                while oi < outer_slice.len() && outer_slice[oi] < after_abs {
+                    cl_out.push(result.len() as u32);
+                    oi += 1;
+                }
                 continue;
             }
+            // Any other `\<char>` inside braces stays literal and consumes both
+            // bytes/chars so `\\<NL>` does not trigger line continuation.
+            result.push('\\');
+            i += 1;
+            let ch = s[i..].chars().next().unwrap();
+            result.push(ch);
+            i += ch.len_utf8();
+            continue;
         }
         let ch = s[i..].chars().next().unwrap();
         result.push(ch);
         i += ch.len_utf8();
     }
-    result
+    while oi < outer_slice.len() {
+        cl_out.push(result.len() as u32);
+        oi += 1;
+    }
+    (result, cl_out)
+}
+
+/// TIP #280 continuation-line extraction for a quoted literal word (`"..."`
+/// containing no `$` or `[` substitutions). Returns sorted byte offsets in the
+/// cooked word value where `\<newline><ws>` (or inherited `outer_cl`) occurred.
+pub fn derive_quoted_literal_cl(
+    raw_inner: &str,
+    base: u32,
+    outer_cl: Option<&[u32]>,
+) -> Vec<u32> {
+    let bytes = raw_inner.as_bytes();
+    let outer_slice = match outer_cl {
+        Some(locs) if !locs.is_empty() => {
+            let end = base + bytes.len() as u32;
+            let lo = locs.partition_point(|&c| c < base);
+            let hi = locs.partition_point(|&c| c < end);
+            &locs[lo..hi]
+        }
+        _ => &[],
+    };
+    let has_bs = bytes.contains(&b'\\');
+    if !has_bs {
+        return outer_slice.iter().map(|&c| c - base).collect();
+    }
+
+    let mut cl_out = Vec::new();
+    let mut oi = 0usize;
+    let mut out_len = 0u32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let cur_abs = base + i as u32;
+        while oi < outer_slice.len() && outer_slice[oi] <= cur_abs {
+            cl_out.push(out_len);
+            oi += 1;
+        }
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'\r' && i + 2 < bytes.len() && bytes[i + 2] == b'\n' {
+                i += 3;
+                while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                    i += 1;
+                }
+                out_len += 1;
+                cl_out.push(out_len);
+                let after_abs = base + i as u32;
+                while oi < outer_slice.len() && outer_slice[oi] < after_abs {
+                    cl_out.push(out_len);
+                    oi += 1;
+                }
+                continue;
+            }
+            if bytes[i + 1] == b'\n' {
+                i += 2;
+                while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                    i += 1;
+                }
+                out_len += 1;
+                cl_out.push(out_len);
+                let after_abs = base + i as u32;
+                while oi < outer_slice.len() && outer_slice[oi] < after_abs {
+                    cl_out.push(out_len);
+                    oi += 1;
+                }
+                continue;
+            }
+            // Other backslash escapes in quoted literals: compute cooked UTF-8 width.
+            let mut cur = Cursor::new(&raw_inner[i..]);
+            let ch = backslash_subst(&mut cur);
+            i += cur.pos();
+            out_len += ch.len_utf8() as u32;
+            continue;
+        }
+        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            i += 2;
+            out_len += 1;
+            continue;
+        }
+        let ch = raw_inner[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+        out_len += ch.len_utf8() as u32;
+    }
+    while oi < outer_slice.len() {
+        cl_out.push(out_len);
+        oi += 1;
+    }
+    cl_out
 }

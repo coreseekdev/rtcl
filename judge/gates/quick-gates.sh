@@ -46,5 +46,13 @@ run relocated-bin bash judge/gates/relocated-bin.sh
 # X15（ARCH-TODO R5，2026-12-07 接入）：perf-lint 静态红线随速跑集
 # （expect 注记漂移守卫——report 模式 rc=0，红线面即 quick 可见）。
 run perf-lint bash judge/gates/perf-lint.sh
+# X9（ARCH-TODO R5，2026-12-09 接入）：确定性差分模糊四件套（扫描器
+# 6000 例 + 命令表序 20 种子 + 变量链接 20 种子 ×400 步）——oracle
+# 现跑现比，无基线腐化面。
+run fuzz bash judge/fuzz/run-fuzz.sh
+# 约束③（2026-12-09 接入）：rtcl vs tclsh9.1 性能对比分析套（启动/
+# 递归/热循环/$args/dict/string/apply/TIP280 链，中位数 3 取 1）。
+# 输出核对结果值一致性；比值仅报告（perf 预算线另案 perf-gate）。
+run bench bash judge/gates/bench-compare.sh
 echo ALLDONE >> $log
 

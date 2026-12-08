@@ -144,14 +144,8 @@ impl Interp {
                 tailcall: None,
                 level0: Vec::new(),
                 ns_depth: 0,
-                proc_name: None,
-                call_line: 0,
-                unit_file: None,
-                unit_base: 0,
-                lambda_term: None,
                 is_ns_frame: false,
-                call_src: None,
-                call_span: rtcl_parser::SrcSpan { start: 0, end: 0 },
+                frame_id: 0,
             }),
         };
         // `frame.ns`/`frame.call_ns` are *retained* across the pool
@@ -162,27 +156,36 @@ impl Interp {
         // SymId 值等 + Copy：身份检查写化简为普通赋值（interned 语义下
         // 同名同 id，ptr_eq 舞蹈不再需要）。
         frame.call_ns = Some(prev_namespace);
-        // X15/info-frame：帧的 proc 名（named proc 有——apply/顶层 None）。
-        frame.proc_name = Some(proc_name.to_string());
-        // X15/info-frame：帧单元 provenance（oracle `file`/`type source`/
-        // `lambda` 键）——ProcDef 定义点捕获（cmd_proc/cmd_apply 定义字
-        // 面量时锚定；运行时构造体 = None/0 = `type proc` 体相对，UV
-        // 钉形）。Rc 克隆 = 指针跳。
-        frame.unit_file = proc_def.src_file.clone();
-        frame.unit_base = proc_def.body_base;
-        frame.lambda_term = proc_def.lambda_term.clone();
-        // X15：调用点行快照（cur_cmd_line_abs = 单元绝对行——site
-        // line_rel 是单命令内相对，直用会恒 1）。此刻仍是调用方命令。
-        frame.call_line = self.cur_cmd_line_abs.max(self.cur_cmd_line);
-        // X15/info-frame cmd 律：分派现场原文快照（Rc+span——零分配；
-        // -N cmd = 悬挂帧上一帧的本字段切片）。
-        frame.call_src = Some(Rc::clone(&self.cur_source));
-        frame.call_span = self.cur_cmd_text;
+        let fid = self.alloc_frame_id();
+        frame.frame_id = fid;
         frame.ns_depth = self.ns_level0.len();
         self.frames.push(frame);
         // D1 步骤 2：帧表身份随栈位刷新（池化帧可换深度复用）。
         let frame_idx = self.frames.len() - 1;
         self.frames[frame_idx].bind_var_table(frame_idx);
+
+        // TIP #280: register literal arguments in `line_la` while the caller's
+        // CmdFrame is still on top, then update `phys_call_frame` and push the
+        // callee's CmdFrame (zero per-call String/format! malloc via pre-qualified
+        // `proc_def.qualified_name`).
+        let entered_la = self.enter_arg_locs(args);
+        let (phys_proc, phys_lambda): (Option<Rc<str>>, Option<Rc<str>>) =
+            if proc_def.lambda_term.is_some() {
+                (None, proc_def.lambda_term.clone())
+            } else {
+                (proc_def.qualified_name.clone(), None)
+            };
+        let saved_phys =
+            std::mem::replace(&mut self.phys_call_frame, (fid, phys_proc, phys_lambda));
+        let (cf_kind, cf_file, cf_base) = match &proc_def.src_file {
+            Some(f) if proc_def.body_base > 0 => (
+                super::tip280::CmdFrameKind::Source,
+                Some(Rc::clone(f)),
+                proc_def.body_base,
+            ),
+            _ => (super::tip280::CmdFrameKind::Proc, None, 1),
+        };
+        self.push_cmd_frame(cf_kind, cf_file, cf_base);
 
         // First pass through the tail-call loop: the frame came off the
         // pool (or fresh) fully cleared per the invariant above, so the
@@ -417,19 +420,17 @@ impl Interp {
                 } else {
                     Vec::new()
                 };
-                let list_str = Value::from_list(&remaining).as_str().to_string();
+                // TIP #280 + perf: store `$args` as a canonical list Value
+                // directly (no eager stringification/re-parse), preserving
+                // every argument's `ValueInner` identity, `line_la` entry,
+                // and `cl_locs` through wrapper procs (`tcltest::test` →
+                // `TestOnce` → `RunTest` → `uplevel 1 $script`).
+                let args_val = Value::from_list_cached(remaining);
                 let frame = self.frames.last_mut().unwrap();
                 if slot_mode {
-                    // `args` is the table's last entry — index
-                    // `regular_params.len()` (params seeded in order, all
-                    // candidates under the slot gate).
-                    // Its place in the frame's log is its slot's: the
-                    // table's last parameter.  (Logged here, it came
-                    // before the other parameters — `info locals` listed
-                    // `args` first; tclsh has it last.)
-                    frame.slots[regular_params.len()] = Value::from_str(&list_str);
+                    frame.slots[regular_params.len()] = args_val;
                 } else {
-                    super::vars::frame_local_insert(frame, "args".to_string(), Value::from_str(&list_str));
+                    super::vars::frame_local_insert(frame, "args".to_string(), args_val);
                 }
             }
 
@@ -656,6 +657,22 @@ impl Interp {
                         });
                     if let Some((new_proc, key)) = tailcall_proc {
                         // Tail-call to another proc — reuse the frame (no depth increase)
+                        let (rk, rf, rb) = match &new_proc.src_file {
+                            Some(f) if new_proc.body_base > 0 => (
+                                super::tip280::CmdFrameKind::Source,
+                                Some(Rc::clone(f)),
+                                new_proc.body_base,
+                            ),
+                            _ => (super::tip280::CmdFrameKind::Proc, None, 1),
+                        };
+                        let (rn, rl) = if new_proc.lambda_term.is_some() {
+                            (None, new_proc.lambda_term.clone())
+                        } else if key.starts_with("::") {
+                            (Some(Rc::from(key.as_str())), None)
+                        } else {
+                            (Some(Rc::from(format!("::{}", key).as_str())), None)
+                        };
+                        self.rebind_top_cmd_frame(rk, rf, rb, rn, rl);
                         current_statics = Rc::clone(&new_proc.statics);
                         tc_def = Some(new_proc);
                         current_proc_name = Cow::Owned(key);
@@ -712,6 +729,9 @@ impl Interp {
         // scripts, statics write-back and the frame pop all belong to a
         // completion the coroutine hasn't reached yet).
         if matches!(&final_result, Err(e) if e.is_suspend()) {
+            self.pop_cmd_frame();
+            self.phys_call_frame = saved_phys;
+            self.release_arg_locs(entered_la);
             return final_result;
         }
         let final_result = match final_result {
@@ -813,73 +833,41 @@ impl Interp {
             }
         }
 
-        // Frame teardown (tclsh): the proc's locals die with the frame —
-        // on any completion, error unwinds included — and `unset` traces
-        // registered on them fire then, after the values are gone
-        // (proc-old-5.16: the trace fires while the body's error is
-        // propagating out, and a trace error stays a background error that
-        // leaves the in-flight errorInfo untouched).  Whole-array traces
-        // fire once for the array; element-only registrations do not.
-        // D1 步骤 4：trace 挂帧 vt 的 Var 上——快照（摘出 TraceSet）先
-        // 于 reset_var_state（整表清空），火从快照触发；触发序 = vt 插
-        // 入序（旧形为字符串表 HashMap 迭代序——未钉路径，随机序本就
-        // 无语义）。
-        if self.n_trace_hosts != 0 {
-            let fi = self.frames.len() - 1;
-            let traced: Vec<(String, String, Box<super::vararena::TraceSet>)> = {
-                let frame = self.frames.last_mut().expect("teardown frame");
-// perf-lint:expect(PERF001, reason = "teardown sweep name list — per-call teardown path, names are var identities (阶段 4 候选)")
-// perf-lint:expect(PERF004, reason = "shared compiled ByteCode identity across cache entries — Rc sharing is the design (O(1) clone + ptr_eq memo)")
-                let keys: Vec<Rc<str>> = frame
-                    .vt
-                    .order_entries()
-                    .filter(|(_, v)| v.traces.is_some())
-                    .map(|(k, _)| Rc::from(k))
-                    .collect();
+        // Frame teardown (tclsh `TclPopCallFrame` → `TclDeleteVars`, ARCH-TODO N6.2):
+        // snapshot traced locals and classify local vs linked BEFORE popping
+        // the frame, then pop the frame + restore namespace/depth/CmdFrame,
+        // and fire the `unset` traces AFTER the dying frame has left the stack
+        // (so callbacks see the caller's `info level` and `uplevel 1` scope).
+        let traced_teardown: Vec<(String, String, Box<super::vararena::TraceSet>, bool)> =
+            if self.n_trace_hosts != 0 {
+                let fi = self.frames.len() - 1;
+                let keys: Vec<Rc<str>> = {
+                    let frame = self.frames.last_mut().expect("teardown frame");
+                    frame
+                        .vt
+                        .order_entries()
+                        .filter(|(_, v)| v.traces.is_some())
+                        .map(|(k, _)| Rc::from(k))
+                        .collect()
+                };
                 let mut out = Vec::new();
                 for k in keys {
-                    if let Some(v) = frame.vt.get_mut(k.as_ref()) {
-                        if let Some(t) = v.traces.take() {
-// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
-                            out.push((k.to_string(), format!("F{}:{}", fi, k), t));
-                        }
+                    let stamp = format!("F{}:{}", fi, k);
+                    let is_local = self.trace_stamp_of(k.as_ref()) == stamp;
+                    let taken = self
+                        .frames
+                        .last_mut()
+                        .and_then(|f| f.vt.get_mut(k.as_ref()))
+                        .and_then(|v| v.traces.take());
+                    if let Some(t) = taken {
+                        out.push((k.to_string(), stamp, t, is_local));
                     }
                 }
-                // 摘出即宿主消亡（含 lingering 空集）——宿主计数对账。
                 self.n_trace_hosts -= out.len();
                 out
+            } else {
+                Vec::new()
             };
-            if !traced.is_empty() {
-                if let Some(frame) = self.frames.last_mut() {
-                    frame.reset_var_state();
-                    frame.consts = None;
-                }
-                // Trace callbacks must not disturb the error (if any) that is
-                // unwinding through this frame.
-                let saved_info = self.err_info.take();
-                let saved_fresh = std::mem::take(&mut self.err_fresh);
-                let saved_raised = std::mem::take(&mut self.err_code_raised);
-                let saved_pending = self.err_pending_top.take();
-                let saved_chain = std::mem::take(&mut self.err_pending_chain);
-                for (name, stamp, set) in &traced {
-                    // 注册后链接过的名字（variable/global 装 link 不查
-                    // trace——upvar-8.7 只拦 upvar/global 命令）在清场时
-                    // 的解析键已不是 F{idx}:name：旧形的火经 resolve_loc
-                    // 跟链，F 记录 miss（随表清场离场），解析目标上的记
-                    // 录照旧在席触发——两形分别复刻。
-                    if self.trace_stamp_of(name) == *stamp {
-                        let _ = self.fire_trace_snapshot(stamp, name, None, "unset", Some(set), true);
-                    } else {
-                        let _ = self.fire_traces(name, None, "unset");
-                    }
-                }
-                self.err_info = saved_info;
-                self.err_fresh = saved_fresh;
-                self.err_code_raised = saved_raised;
-                self.err_pending_chain = saved_chain;
-                self.err_pending_top = saved_pending;
-            }
-        }
 
         // Pop the frame and leave the definition namespace; the emptied
         // frame goes to the pool for the next call (its maps keep their
@@ -907,13 +895,7 @@ impl Interp {
         popped.link_keys.clear();
         popped.slot_table = None;
         popped.compiled = None;
-        popped.proc_name = None;
-        popped.unit_file = None;
-        popped.unit_base = 0;
-        popped.lambda_term = None;
         popped.is_ns_frame = false;
-        popped.call_src = None;
-        popped.call_span = rtcl_parser::SrcSpan { start: 0, end: 0 };
         // Kept (cleared, with capacity) — the pooled frame reuses the
         // buffer for its next invocation's `info level 0` words.
         popped.level0.clear();
@@ -926,13 +908,7 @@ impl Interp {
         if self.frame_pool.len() < 32 {
             self.frame_pool.push(popped);
         }
-        // Frame-local trace state died with the frame table reset above
-        // (D1 步骤 4：trace 挂 vt 的 Var——快照火后随 reset 清空，无键
-        // 可漏)。`array startsearch` iterations and mutation stamps belong
-        // to the frame: a proc that returns without `donesearch` must not
-        // leak them into the next call reusing this frame index.
-        // D1 步骤 3：搜索/戳键 = 宿主 VarRef——帧宿主（Frame(idx)）的
-        // 条目随帧出清；全局宿主条目不受影响。
+        // Frame-local trace state died with the frame table reset above.
         if !self.array_searches.is_empty() || !self.array_stamps.is_empty() {
             let dead = super::vararena::TableId::Frame(self.frames.len() as u32);
             let frame_host = |k: &super::vararena::VarRef| {
@@ -943,6 +919,32 @@ impl Interp {
         }
         self.current_namespace = prev_namespace;
         self.call_depth -= 1;
+        self.pop_cmd_frame();
+        self.phys_call_frame = saved_phys;
+        self.release_arg_locs(entered_la);
+
+        // Fire snapshotted `unset` traces now that the dying frame is gone
+        // (tclsh: callbacks see caller's `info level` and `uplevel 1` scope,
+        // and trace errors must not disturb the unwinding errorInfo).
+        if !traced_teardown.is_empty() {
+            let saved_info = self.err_info.take();
+            let saved_fresh = std::mem::take(&mut self.err_fresh);
+            let saved_raised = std::mem::take(&mut self.err_code_raised);
+            let saved_pending = self.err_pending_top.take();
+            let saved_chain = std::mem::take(&mut self.err_pending_chain);
+            for (name, stamp, set, is_local) in &traced_teardown {
+                if *is_local {
+                    let _ = self.fire_trace_snapshot(stamp, name, None, "unset", Some(set), true);
+                } else {
+                    let _ = self.fire_traces(name, None, "unset");
+                }
+            }
+            self.err_info = saved_info;
+            self.err_fresh = saved_fresh;
+            self.err_code_raised = saved_raised;
+            self.err_pending_chain = saved_chain;
+            self.err_pending_top = saved_pending;
+        }
 
         // Execution traces: the frame is gone; `leave` fires with the
         // completion code and result — deferred returns decode first
@@ -1006,174 +1008,7 @@ impl Interp {
 
         match final_result {
             Ok(v) => Ok(v),
-            Err(e) => {
-                if e.is_return() {
-                    match &e {
-                        Error::ControlFlow { level, value, error_info, error_code, .. } => {
-                            // Propagate -errorcode to the global variable;
-                            // -errorinfo only rides along with an actual
-                            // error completion (a `return -code ok
-                            // -errorinfo ...` leaves ::errorInfo alone).
-                            // D-6 回归修复：-errorcode 仅在**实际 error
-                            // 完成**（-code error）时落 ::errorCode——
-                            // 原实现无差别写入，`return -errorcode {A B} v`
-                            // 把抬升点码污染到下一错误（tclsh ec1/ec2：
-                            // return 的 -errorcode 不写全局）。
-                            if let Some(code) = error_code {
-                                if *level == 1 {
-                                    let _ = self.set_var("::errorCode", Value::from_str(code));
-                                    self.err_code_raised = true;
-                                }
-                            }
-                            let val = value.clone().unwrap_or_default();
-                            match *level {
-                                0 => {
-                                    // Plain return (level=0 means just return the value)
-                                    Ok(val)
-                                }
-                                n if n < 0 => {
-                                    // D-5③ 复合编码 -(ret_level*10 + code)：每过
-                                    // 一个 proc 边界 ret_level 降 1；降到 1 的
-                                    // 边界按 code 物化（tclsh：-level 2 -code
-                                    // error 在两层之上物化）。
-                                    let (ret_level, code) = ((-n) / 10, (-n) % 10);
-                                    if ret_level > 1 {
-                                        Err(Error::ControlFlow {
-                                            kind: crate::error::ControlFlow::Return,
-                                            value: value.clone(),
-                                            level: -((ret_level - 1) * 10 + code),
-                                            error_info: error_info.clone(),
-                                            error_code: error_code.clone(),
-                                        })
-                                    } else {
-                                        match code {
-                                            1 => {
-                                                let base = match error_info.as_deref() {
-                                                    Some(s) if !s.is_empty() => s.to_string(),
-                                                    _ => val.as_str().to_string(),
-                                                };
-                                                self.err_info = Some(base);
-                                                self.err_fresh = false;
-                                                self.err_pending_top = None;
-                                                self.err_pending_chain.clear();
-                                                self.err_force_inner = true;
-                                                self.err_while_exec = error_info
-                                                    .as_deref()
-                                                    .map(|s| s.is_empty())
-                                                    .unwrap_or(true);
-                                                if let Some(info) = error_info {
-                                                    let _ = self.set_var(
-                                                        "::errorInfo",
-                                                        Value::from_str(info),
-                                                    );
-                                                }
-                                                Err(Error::ControlFlow {
-                                                    kind: crate::error::ControlFlow::Error,
-                                                    value: Some(val),
-                                                    level: 1,
-                                                    error_info: error_info.clone(),
-                                                    error_code: error_code.clone(),
-                                                })
-                                            },
-                                            3 => Err(Error::ControlFlow {
-                                                kind: crate::error::ControlFlow::Break,
-                                                value: Some(val),
-                                                level: 1,
-                                                error_info: None,
-                                                error_code: None,
-                                            }),
-                                            4 => Err(Error::ControlFlow {
-                                                kind: crate::error::ControlFlow::Continue,
-                                                value: Some(val),
-                                                level: 1,
-                                                error_info: None,
-                                                error_code: None,
-                                            }),
-                                            // 用户码（≥5 / 负数）：ret_level 1
-                                            // 的边界按原码物化（tclsh
-                                            // TclUpdateReturnInfo：returnLevel
-                                            // 归零后 code = returnCode 原样
-                                            // 返回——完成码 7 穿过此边界仍是
-                                            // 7，catch 报 7，options -level 0）。
-                                            // Return kind + level 槽 = 原码。
-                                            // code 0 = 普通 return（-level N
-                                            // 值形式）在此边界正常完成。
-                                            0 => Ok(val),
-                                            _ => Err(Error::ControlFlow {
-                                                kind: crate::error::ControlFlow::Return,
-                                                value: value.clone(),
-                                                level: code,
-                                                error_info: error_info.clone(),
-                                                error_code: error_code.clone(),
-                                            }),
-                                        }
-                                    }
-                                }
-                                1 => {
-                                    // return -code error "msg" → propagate as error,
-                                    // preserving any -errorinfo / -errorcode options.
-                                    // 帧边界物化：基 = EI（非空）或 msg；本帧不出
-                                    // procedure 帧；首个调用方站点设 INNER。
-                                    let base = match error_info.as_deref() {
-                                        Some(s) if !s.is_empty() => s.to_string(),
-                                        _ => val.as_str().to_string(),
-                                    };
-                                    self.err_info = Some(base);
-                                    self.err_fresh = false;
-                                    self.err_pending_top = None;
-                                    self.err_pending_chain.clear();
-                                    self.err_force_inner = true;
-                                    self.err_while_exec = error_info
-                                        .as_deref()
-                                        .map(|s| s.is_empty())
-                                        .unwrap_or(true);
-                                    if let Some(info) = error_info {
-                                        let _ = self.set_var("::errorInfo", Value::from_str(info));
-                                    }
-                                    Err(Error::ControlFlow {
-                                        kind: crate::error::ControlFlow::Error,
-                                        value: Some(val),
-                                        level: 1,
-                                        error_info: error_info.clone(),
-                                        error_code: error_code.clone(),
-                                    })
-                                }
-                                3 => {
-                                    // return -code break: the break that
-                                    // reaches the caller carries the
-                                    // return's value (tclsh: `return -code
-                                    // break x` in a proc → `catch r` m=x).
-                                    Err(Error::ControlFlow {
-                                        kind: crate::error::ControlFlow::Break,
-                                        value: Some(val),
-                                        level: 1,
-                                        error_info: None,
-                                        error_code: None,
-                                    })
-                                }
-                                4 => {
-                                    // return -code continue: value carried
-                                    // the same way.
-                                    Err(Error::ControlFlow {
-                                        kind: crate::error::ControlFlow::Continue,
-                                        value: Some(val),
-                                        level: 1,
-                                        error_info: None,
-                                        error_code: None,
-                                    })
-                                }
-                                // 已物化原码（level 槽 ≥5）：完成码穿透
-                                // proc 边界不解码（tclsh：非 TCL_RETURN
-                                // 完成码不触发 TclUpdateReturnInfo）。
-                                _ => Err(e),
-                            }
-                        }
-                        _ => Ok(Value::empty()),
-                    }
-                } else {
-                    Err(e)
-                }
-            }
+            Err(e) => self.decode_proc_return(e),
         }
     }
 
@@ -1620,33 +1455,39 @@ impl Interp {
                 tailcall: None,
                 level0: Vec::new(),
                 ns_depth: 0,
-                proc_name: None,
-                call_line: 0,
-                unit_file: None,
-                unit_base: 0,
-                lambda_term: None,
                 is_ns_frame: false,
-                call_src: None,
-                call_span: rtcl_parser::SrcSpan { start: 0, end: 0 },
+                frame_id: 0,
             }),
         };
         // SymId 值等 + Copy：身份检查写化简为普通赋值（interned 语义下
         // 同名同 id，ptr_eq 舞蹈不再需要）。
         frame.call_ns = Some(prev_namespace);
-        // X15/info-frame：帧的 proc 名（named proc 有——apply/顶层 None）。
-        frame.proc_name = Some(name.to_string());
-        // X15/info-frame provenance（call_proc 同款——jit 直调帧同律）。
-        frame.unit_file = def.src_file.clone();
-        frame.unit_base = def.body_base;
-        frame.lambda_term = def.lambda_term.clone();
-        frame.call_line = self.cur_cmd_line_abs.max(self.cur_cmd_line);
-        frame.call_src = Some(Rc::clone(&self.cur_source));
-        frame.call_span = self.cur_cmd_text;
+        let fid = self.alloc_frame_id();
+        frame.frame_id = fid;
         frame.ns_depth = self.ns_level0.len();
         self.frames.push(frame);
         // D1 步骤 2：帧表身份随栈位刷新（call_proc 同款）。
         let frame_idx = self.frames.len() - 1;
         self.frames[frame_idx].bind_var_table(frame_idx);
+
+        let entered_la = self.enter_arg_locs(args);
+        let (phys_proc, phys_lambda): (Option<Rc<str>>, Option<Rc<str>>) =
+            if def.lambda_term.is_some() {
+                (None, def.lambda_term.clone())
+            } else {
+                (def.qualified_name.clone(), None)
+            };
+        let saved_phys =
+            std::mem::replace(&mut self.phys_call_frame, (fid, phys_proc, phys_lambda));
+        let (cf_kind, cf_file, cf_base) = match &def.src_file {
+            Some(f) if def.body_base > 0 => (
+                super::tip280::CmdFrameKind::Source,
+                Some(Rc::clone(f)),
+                def.body_base,
+            ),
+            _ => (super::tip280::CmdFrameKind::Proc, None, 1),
+        };
+        self.push_cmd_frame(cf_kind, cf_file, cf_base);
 
         // slot-locals 门 + 种子（call_proc 同款——params 对齐 + 无
         // statics；OO prelink 槽的 LOAD-BEARING 不变量同源）。池不变式：
@@ -1721,6 +1562,9 @@ impl Interp {
                 // 帧清理走共享出口（self.frames 已 push）。
                 self.jit_frame_epilogue_pop(prev_namespace);
                 self.call_depth -= 1;
+                self.pop_cmd_frame();
+                self.phys_call_frame = saved_phys;
+                self.release_arg_locs(entered_la);
                 return Some(Err(e));
             }
         }
@@ -1750,12 +1594,12 @@ impl Interp {
             } else {
                 Vec::new()
             };
-            let list_str = Value::from_list(&remaining).as_str().to_string();
+            let args_val = Value::from_list_cached(remaining);
             let frame = self.frames.last_mut().unwrap();
             if slot_mode {
-                frame.slots[regular_params.len()] = Value::from_str(&list_str);
+                frame.slots[regular_params.len()] = args_val;
             } else {
-                super::vars::frame_local_insert(frame, "args".to_string(), Value::from_str(&list_str));
+                super::vars::frame_local_insert(frame, "args".to_string(), args_val);
             }
         }
         {
@@ -1791,6 +1635,9 @@ impl Interp {
         // change (the resume replays this exact frame).
         if let Err(e) = &result {
             if e.is_suspend() {
+                self.pop_cmd_frame();
+                self.phys_call_frame = saved_phys;
+                self.release_arg_locs(entered_la);
                 return Some(Err(e.clone()));
             }
         }
@@ -1808,6 +1655,9 @@ impl Interp {
                 };
                 self.jit_frame_epilogue_pop(prev_namespace);
                 self.call_depth -= 1;
+                self.pop_cmd_frame();
+                self.phys_call_frame = saved_phys;
+                self.release_arg_locs(entered_la);
                 if tc_args.is_empty() {
                     return Some(Ok(Value::empty()));
                 }
@@ -1926,72 +1776,117 @@ impl Interp {
 
         self.jit_frame_epilogue_pop(prev_namespace);
         self.call_depth -= 1;
+        self.pop_cmd_frame();
+        self.phys_call_frame = saved_phys;
+        self.release_arg_locs(entered_la);
 
-        // return -code 解码（call_proc 同款）。
+        // return -code 解码（与 call_proc 共用 `decode_proc_return`）。
         Some(match result {
             Ok(v) => Ok(v),
-            Err(e) => {
-                if e.is_return() {
-                    match &e {
-                        Error::ControlFlow { level, value, error_info, error_code, .. } => {
-                            // D-6：-errorcode 仅在实际 error 完成时落全局。
-                            if let Some(code) = error_code {
-                                if *level == 1 {
-                                    let _ = self.set_var("::errorCode", Value::from_str(code));
-                                    self.err_code_raised = true;
-                                }
-                            }
-                            let val = value.clone().unwrap_or_default();
-                            match *level {
-                                0 => Ok(val),
-                                n if n < 0 => Ok(val),
-                                1 => {
-                                    if let Some(info) = error_info {
-                                        if !info.is_empty() {
-                                            // 帧边界物化：本帧不加 procedure
-                                            // 帧，首个调用方站点设 INNER。
-        
-                                            self.err_force_inner = true;
-                                        }
-                                        self.err_info = Some(info.clone());
-                                        self.err_fresh = false;
-                                    }
-                                    if let Some(info) = error_info {
-                                        let _ = self.set_var("::errorInfo", Value::from_str(info));
-                                    }
-                                    Err(Error::ControlFlow {
-                                        kind: crate::error::ControlFlow::Error,
-                                        value: Some(val),
-                                        level: 1,
-                                        error_info: error_info.clone(),
-                                        error_code: error_code.clone(),
-                                    })
-                                }
-                                3 => Err(Error::ControlFlow {
-                                    kind: crate::error::ControlFlow::Break,
-                                    value: Some(val),
-                                    level: 1,
-                                    error_info: None,
-                                    error_code: None,
-                                }),
-                                4 => Err(Error::ControlFlow {
-                                    kind: crate::error::ControlFlow::Continue,
-                                    value: Some(val),
-                                    level: 1,
-                                    error_info: None,
-                                    error_code: None,
-                                }),
-                                // 已物化原码（level 槽 ≥5）原样穿透。
-                                _ => Err(e),
-                            }
-                        }
-                        _ => Ok(Value::empty()),
-                    }
-                } else {
-                    Err(e)
-                }
-            }
+            Err(e) => self.decode_proc_return(e),
         })
+    }
+
+    /// Tcl 9.1 `TclUpdateReturnInfo` at a proc boundary: decrements pending
+    /// `level` on `ControlFlow::Return`, materializing `ret_code` (any `i32`
+    /// including negative codes like `-5` and large codes like `100`) when
+    /// `level` reaches `1 → 0`. Already-materialized completions (`level == 0`)
+    /// pass through untouched.
+    pub(crate) fn decode_proc_return(&mut self, e: Error) -> Result<Value> {
+        let Error::ControlFlow {
+            kind: crate::error::ControlFlow::Return,
+            value,
+            level,
+            ret_code,
+            error_info,
+            error_code,
+        } = e
+        else {
+            return Err(e);
+        };
+        // Already materialized user/return code (`level == 0`): passes through
+        // outer proc boundaries without triggering another decode (`proc-6.1`).
+        if level == 0 {
+            return Err(Error::ControlFlow {
+                kind: crate::error::ControlFlow::Return,
+                value,
+                level: 0,
+                ret_code,
+                error_info,
+                error_code,
+            });
+        }
+        // Still multiple return levels remaining: decrement by 1 and keep
+        // propagating as `TCL_RETURN`.
+        if level > 1 {
+            return Err(Error::ControlFlow {
+                kind: crate::error::ControlFlow::Return,
+                value,
+                level: level - 1,
+                ret_code,
+                error_info,
+                error_code,
+            });
+        }
+        // `level == 1`: materialize `ret_code` at this proc boundary.
+        let val = value.clone().unwrap_or_default();
+        match ret_code {
+            0 => Ok(val),
+            1 => {
+                if let Some(code) = &error_code {
+                    let _ = self.set_var("::errorCode", Value::from_str(code));
+                    self.err_code_raised = true;
+                }
+                let base = match error_info.as_deref() {
+                    Some(s) if !s.is_empty() => s.to_string(),
+                    _ => val.as_str().to_string(),
+                };
+                self.err_info = Some(base);
+                self.err_fresh = false;
+                self.err_pending_top = None;
+                self.err_pending_chain.clear();
+                self.err_force_inner = true;
+                self.err_while_exec = error_info
+                    .as_deref()
+                    .map(|s| s.is_empty())
+                    .unwrap_or(true);
+                if let Some(info) = &error_info {
+                    let _ = self.set_var("::errorInfo", Value::from_str(info));
+                }
+                Err(Error::ControlFlow {
+                    kind: crate::error::ControlFlow::Error,
+                    value: Some(val),
+                    level: 1,
+                    ret_code: 0,
+                    error_info,
+                    error_code,
+                })
+            }
+            3 => Err(Error::ControlFlow {
+                kind: crate::error::ControlFlow::Break,
+                value: Some(val),
+                level: 1,
+                ret_code: 0,
+                error_info: None,
+                error_code: None,
+            }),
+            4 => Err(Error::ControlFlow {
+                kind: crate::error::ControlFlow::Continue,
+                value: Some(val),
+                level: 1,
+                ret_code: 0,
+                error_info: None,
+                error_code: None,
+            }),
+            other => Err(Error::ControlFlow {
+                kind: crate::error::ControlFlow::Return,
+                value,
+                level: 0,
+                ret_code: other,
+                error_info,
+                error_code,
+            }),
+        }
     }
 
     /// 精简帧出口的弹帧+池归还+trace 键清理（epilogue 共用；命名空间
@@ -2020,13 +1915,7 @@ impl Interp {
         popped.link_keys.clear();
         popped.slot_table = None;
         popped.compiled = None;
-        popped.proc_name = None;
-        popped.unit_file = None;
-        popped.unit_base = 0;
-        popped.lambda_term = None;
         popped.is_ns_frame = false;
-        popped.call_src = None;
-        popped.call_span = rtcl_parser::SrcSpan { start: 0, end: 0 };
         popped.level0.clear();
         if popped.tailcall.is_some() {
             popped.tailcall = None;

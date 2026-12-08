@@ -1145,6 +1145,9 @@ impl<'a> ExprParser<'a> {
             }
         }
 
+        if quote == '{' && s.contains('\\') {
+            s = rtcl_parser::cook_braced_bsnl(&s);
+        }
         Ok(Value::from_str(&s))
     }
 

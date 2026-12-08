@@ -221,7 +221,7 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage("read", 2, args.len(), "read channel ?numBytes?"));
+        return Err(Error::wrong_args_with_usage("read", 2, args.len(), "channel ?numBytes?"));
     }
 
     let mut i = 1;
@@ -233,7 +233,7 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
 
     if i >= args.len() {
-        return Err(Error::wrong_args_with_usage("read", 2, args.len(), "read ?-nonewline? channel ?numBytes?"));
+        return Err(Error::wrong_args_with_usage("read", 2, args.len(), "?-nonewline? channel ?numBytes?"));
     }
 
     let chan_id = args[i].as_str();
@@ -325,7 +325,7 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage("gets", 2, args.len(), "gets channel ?varName?"));
+        return Err(Error::wrong_args_with_usage("gets", 2, args.len(), "channel ?varName?"));
     }
     let chan_id = args[1].as_str();
 

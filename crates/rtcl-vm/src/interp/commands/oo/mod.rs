@@ -324,6 +324,10 @@ pub(crate) fn init(interp: &mut Interp) {
         }
     }
 
+    // Tcl 9.1 `Tcl_OOInit` package version variables (`oo-0.9`).
+    interp.global_insert("oo::version".to_string(), Value::from_str("1.3"));
+    interp.global_insert("oo::patchlevel".to_string(), Value::from_str("1.3.1"));
+
     // ::oo commands, in the ::oo namespace-table insertion order
     // (tclhash replay of `info commands ::oo::*`).
     register_oo_command(interp, "::oo::UnknownDefinition", "?arg ...?", cmd_oo_unknown_definition);

@@ -62,20 +62,31 @@ pub(super) fn word_abs_line(interp: &Interp, idx: usize) -> Option<usize> {
     let span = interp.cur_cmd_word_srcs.get(idx)?;
     let pos = (span.start as usize).min(interp.cur_source.len());
     let base_pos = interp.cur_cmd_base_pos;
-    let src_b = interp.cur_source.as_bytes();
-    let nl = if pos >= base_pos && base_pos <= src_b.len() {
-        src_b[base_pos..pos].iter().filter(|&&b| b == b'\n').count()
+    let src_len = interp.cur_source.len();
+    let nl = if pos >= base_pos && base_pos <= src_len {
+        rtcl_ir::bytecode::count_lines_with_cl(
+            &interp.cur_source,
+            interp.cur_cl_locs.as_deref(),
+            base_pos,
+            pos,
+        )
     } else {
-        src_b[..pos].iter().filter(|&&b| b == b'\n').count()
+        rtcl_ir::bytecode::count_lines_with_cl(
+            &interp.cur_source,
+            interp.cur_cl_locs.as_deref(),
+            0,
+            pos,
+        )
     };
     Some(interp.cur_cmd_base_line + nl)
 }
 
-/// X15/info-frame：定义现场的单元文件锚（帧栈顶单元 provenance；顶层
+/// X15/info-frame：定义现场的单元文件锚（CmdFrame 栈顶 provenance；顶层
 /// = script_name——sourced 文件面）。`Rc<str>`：定义时一次分配。
+#[allow(dead_code)]
 pub(super) fn cur_unit_file(interp: &Interp) -> Option<Rc<str>> {
-    if let Some(f) = interp.frames.last() {
-        return f.unit_file.clone();
+    if let Some(cf) = interp.cmd_frames.last() {
+        return cf.file.clone();
     }
     if interp.script_name.is_empty() {
         None
@@ -94,123 +105,34 @@ pub(crate) fn cook_body_value(raw: &str) -> String {
 /// cooking——`\`+`\n`+随缘空白 → 单空格（info body 两侧同 len 钉
 /// 形）。锚定比较前对词切片内容同灶。
 fn cook_braced_bsnl(content: &str) -> String {
-    let b = content.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 1 < b.len() && b[i + 1] == b'\n' {
-            out.push(b' ');
-            i += 2;
-            while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
-                i += 1;
-            }
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    rtcl_parser::cook_braced_bsnl(content)
 }
 
-/// X15/info-frame：体词锚定判定 + 绝对基线。锚定 = 词源切片为体文本
-/// 的 braced 字面量（`{body}`——运行时构造体 `$var`/引号形不可锚，UV
-/// 钉形 type proc）。基线 = 体首字符所在行（`{` 可在前一行——多行
-/// def 形）。
+/// TIP #280 provenance for `proc` / `apply` body arguments: resolves source
+/// `(file, abs_line)` from the active `Source` `CmdFrame` + literal word span
+/// (including `{*}` literal expansion), falling back to `lineLAPtr` if the
+/// literal was forwarded through wrapper procs.
 pub(super) fn body_provenance(
     interp: &Interp,
     word_idx: usize,
-    body: &str,
+    body_val: &Value,
+    total_args: usize,
 ) -> (Option<Rc<str>>, usize) {
-    let slice = match interp.cur_cmd_word_srcs.get(word_idx) {
-        Some(span) => span.slice(&interp.cur_source),
-        None => return (None, 0),
-    };
-    // braced 字面量判定：词切片 = `{` + 体文本(RAW) + `}`——编译体 =
-    // RAW（行表物理——bs-nl 计行，oracle C 钉形 = 命令起始行）；info
-    // body = cooked 分离渲染（misc.rs body_braced 旗）。
-    if !(slice.len() >= 2 && slice.starts_with('{') && slice.ends_with('}')) {
-        return (None, 0);
-    }
-    if &slice[1..slice.len() - 1] != body {
-        return (None, 0);
-    }
-    // 文件锚 = braced 字面量 + 定义现场有文件（eval 串/stdin 语境无文
-    // 件锚——绝对行无 `file` 键可挂 = 未锚，type proc 体相对）。
-    let file = cur_unit_file(interp);
-    let file = match file {
-        Some(f) => f,
-        None => return (None, 0),
-    };
-    let word_line = word_abs_line(interp, word_idx).unwrap_or(0);
-    // 前缀 = `{`（词切片 = `{`+体+`}`——剥壳体前仅 1 字符；切片窗
-    // 曾多含体首字符——`\n` 开头体行基 +1，F0 差一钉形）。
-    let in_word_nl = slice[..1]
-        .bytes()
-        .filter(|&b| b == b'\n')
-        .count();
-    let mut base = word_line + in_word_nl;
-    // eval 串内 def：单元锚 = eval 场绝对行 + 串内词行 - 1（UE/D 钉
-    // 形——eval 串站点行保持脚本相对，锚点走 eval_base_abs）。
-    if interp.eval_base_abs > 0 && word_line > 0 {
-        base = interp.eval_base_abs + word_line - 1 + in_word_nl;
-    }
-    (Some(file), base)
-}
-
-/// X15/info-frame：apply 词元内 body 元素的字节偏移（元素 0 = 参数表，
-/// 跳过其词法形——braced/quoted/bare 三态扫描）。词元已过 as_list 校验。
-fn lambda_body_offset(term: &str) -> usize {
-    let b = term.as_bytes();
-    let mut i = 0;
-    // 元素 0：参数表
-    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
-        i += 1;
-    }
-    if i >= b.len() {
-        return i;
-    }
-    match b[i] {
-        b'{' => {
-            let mut depth = 1;
-            i += 1;
-            while i < b.len() && depth > 0 {
-                match b[i] {
-                    b'\\' => i += 1,
-                    b'{' => depth += 1,
-                    b'}' => depth -= 1,
-                    _ => {}
+    if let Some(top) = interp.cmd_frames.last() {
+        if top.kind == crate::interp::tip280::CmdFrameKind::Source && top.saved_cmd_val.is_none() {
+            if let Some((wl, _)) =
+                interp.literal_word_line_and_span(word_idx, body_val.as_str(), total_args)
+            {
+                if let Some(file) = &top.file {
+                    return (Some(Rc::clone(file)), top.base_line + wl.max(1) - 1);
                 }
-                i += 1;
-            }
-        }
-        b'"' => {
-            i += 1;
-            while i < b.len() {
-                if b[i] == b'\\' {
-                    i += 1;
-                } else if b[i] == b'"' {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-        }
-        _ => {
-            while i < b.len() && b[i] != b' ' && b[i] != b'\t' && b[i] != b'\n' {
-                i += 1;
             }
         }
     }
-    // 元素间空白（含换行——body 元素可在词元的下一行，词行进位在此计）
-    while i < b.len() && (b[i] == b' ' || b[i] == b'\t' || b[i] == b'\n' || b[i] == b';') {
-        i += 1;
+    if let Some((file, line)) = interp.get_arg_loc(body_val) {
+        return (Some(file), line);
     }
-    // body 元素词法开头（`{`/`"`）不计入体行号——tclsh 体 line 1 =
-    // 元素开头 `{` 之后首个字符所在行（体文本首字符位）
-    if i < b.len() && (b[i] == b'{' || b[i] == b'"') {
-        i += 1;
-    }
-    i
+    (None, 0)
 }
 
 pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -247,26 +169,45 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // (`proc t {a` …) errors at definition time with the list-parse
     // message and `TCL VALUE LIST …` errorCode (proc-old-5.4).
     let params = strict_list(interp, param_arg)?;
-    // X15/info-30（oracle 续行律 2026-12-08）：编译体 = **RAW 词内容**
-    //（行表物理——bs-nl 计行、命令行 = 起始行）；info body = cooked
-    // 分离渲染（body_braced 旗——oracle 两侧同 len 28 钉形）。
-    let (body, body_braced) = match interp
+    // X15/info-30（oracle 续行律 + TIP #280）：
+    // - 直接 braced 字面量且含原始 `\<newline>`：保留 RAW 词内容以计物理行，
+    //   并同步切片继承外层 `cur_cl_locs`（`body_braced = true` 供 info body 渲染 cooked）。
+    // - 已折叠的外层 braced 体（如 `test -body { proc ... }`）或动态体：取 cooked 文本
+    //   并携带 `body_arg.cl_locs()`（由外层 `const_cls` 派生）。
+    let body_word_idx = if args.len() == 5 { 4 } else { 3 };
+    let (body, body_braced, body_cl): (String, bool, Option<Rc<[u32]>>) = match interp
         .cur_cmd_word_srcs
-        .get(if args.len() == 5 { 4 } else { 3 })
-        .map(|span| span.slice(&interp.cur_source))
+        .get(body_word_idx)
+        .map(|span| (*span, span.slice(&interp.cur_source)))
     {
-        Some(sl)
+        Some((span, sl))
             if sl.len() >= 2
                 && sl.starts_with('{')
                 && sl.ends_with('}')
                 && cook_braced_bsnl(&sl[1..sl.len() - 1]) == body_arg.as_str() =>
         {
-            // X15/info-30：体 = **RAW 词内容**（行表物理——bs-nl 计
-            // 行、命令行 = 起始行）；body_braced 旗 = info body 渲染
-            // 同灶 cooked。
-            (sl[1..sl.len() - 1].to_string(), true)
+            let raw_inner = &sl[1..sl.len() - 1];
+            let sliced = rtcl_ir::bytecode::slice_cl(
+                interp.cur_cl_locs.as_deref(),
+                span.start + 1,
+                span.end - 1,
+            );
+            let outer_cl = if sliced.is_empty() {
+                None
+            } else {
+                Some(Rc::from(sliced))
+            };
+            if raw_inner != body_arg.as_str() {
+                (raw_inner.to_string(), true, outer_cl)
+            } else {
+                (
+                    body_arg.as_str().to_string(),
+                    false,
+                    body_arg.cl_locs().or(outer_cl),
+                )
+            }
         }
-        _ => (body_arg.as_str().to_string(), false),
+        _ => (body_arg.as_str().to_string(), false, body_arg.cl_locs()),
     };
 
     // Definition-time parameter errors carry a `(creating proc "name")`
@@ -315,7 +256,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 编译，现状不变。
     let shadows = interp.shadowed_tier1_folds();
     let trace_mode = !interp.exec_traces.is_empty();
-    let compiled = if interp.boot_snapshot_eligible() {
+    let compiled = if body_cl.is_none() && interp.boot_snapshot_eligible() {
         let params_key = super::super::boot_snapshot::proc_params_key(&defaults);
         match super::super::boot_snapshot::proc_body_lookup(&params_key, &body, interp.tier1_epoch)
         {
@@ -335,12 +276,13 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
     } else {
-        super::super::vm_exec::compile_proc_body(
+        super::super::vm_exec::compile_proc_body_cl(
             &defaults,
             &body,
             interp.tier1_epoch,
             &shadows,
             trace_mode,
+            body_cl.clone(),
         )
     };
     if let Some(code) = &compiled {
@@ -351,6 +293,11 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 注册时此处零开销（解释器构建零变化）。
         super::super::vm_exec::run_proc_precompile_hook(interp, code);
     }
+    let qname: Rc<str> = if name.starts_with("::") {
+        Rc::from(name.as_str())
+    } else {
+        Rc::from(format!("::{}", name))
+    };
     let proc_def = ProcDef {
         params: Rc::from(defaults),
         body: Rc::from(body),
@@ -362,8 +309,10 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         body_base: 0,
         lambda_term: None,
         body_braced: false,
+        body_cl,
+        qualified_name: Some(qname),
     };
-    let (src_file, body_base) = body_provenance(interp, if args.len() == 5 { 4 } else { 3 }, proc_def.body.as_ref());
+    let (src_file, body_base) = body_provenance(interp, body_word_idx, body_arg, args.len());
     let proc_def = ProcDef { src_file, body_base, body_braced, ..proc_def };
 
     // 自删体帧窗口的复活（basic-15.3 钉形；oracle n7/n8 实测）：窗口
@@ -381,6 +330,17 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some(dead_ns) = resurrect_ns {
         interp.ns_resurrect_cmds.remove(&dead_ns);
         super::namespace::ensure_namespace(interp, &dead_ns);
+    } else if raw_name.contains("::") {
+        // Tcl 9.1 `Tcl_ProcObjCmd` (`proc-1.2`): parent namespace specified in
+        // proc name must already exist. Only check when `raw_name` itself has
+        // `::` (a bare name like `q:` in `proc-1.6` lives in the current ns).
+        let parent = super::namespace::parent_ns(&name);
+        if parent != "::" && !interp.ns_exists(&parent) {
+            return Err(Error::runtime(
+                format!("can't create procedure \"{}\": unknown namespace", raw_name),
+                crate::error::ErrorCode::NotFound,
+            ));
+        }
     }
 
     // Redefining a command is a silent delete+create (tclsh 8.6.17): no
@@ -424,6 +384,8 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp.cmd.import_aliases.remove(&name);
     if interp.cmd.procs.insert(name.clone(), super::super::Rc::new(proc_def)).is_none() {
         interp.note_new_command(&name);
+    } else {
+        interp.cmd.note_reinsert(&name);
     }
     Ok(Value::empty())
 }
@@ -433,33 +395,101 @@ pub fn cmd_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(Error::wrong_args("eval", 2, args.len()));
     }
 
-    // X15/info-frame 锚点律（2026-12-08，oracle UE/D 钉形）：eval 串内
-    // 的 def 锚 = **eval 场绝对行 + 串内行 - 1**。站点行保持脚本相对
-    //（errorInfo `("eval" body line N)` 钉形 oo-18.3b——line_offset 不
-    // 动），锚点走 eval_base_abs 单独携带（body_provenance 消费）。
-    let saved_eval_base = interp.eval_base_abs;
-    interp.eval_base_abs = interp.cur_cmd_line_abs.max(1);
+    // TIP #280 pure-list fast path (`TclEvalObjEx` / info-37.0): when given a
+    // single canonical list (built by `list`/`lrange`/etc.), dispatch its
+    // elements directly without stringification or re-parsing — preserves
+    // `ValueInner` identity, `line_la` provenance, and `cl_locs` across
+    // `eval [list ...]`.
+    if args.len() == 2 {
+        if let Some(elems) = args[1].canonical_list_elems() {
+            if elems.is_empty() {
+                return Ok(Value::empty());
+            }
+            let saved_offset = interp.line_offset;
+            interp.line_offset = 0;
+            interp.push_pure_list_cmd_frame(args[1].clone());
+            let r = dispatch_pure_list_tagged(interp, &elems, "eval");
+            interp.pop_cmd_frame();
+            interp.line_offset = saved_offset;
+            return r;
+        }
+    }
+
+    let (kind, file, base_line) = if args.len() == 2 {
+        interp.resolve_script_provenance(1, &args[1], args.len())
+    } else {
+        (crate::interp::tip280::CmdFrameKind::Eval, None, 1)
+    };
+    let saved_offset = interp.line_offset;
+    interp.line_offset = 0;
+    interp.push_cmd_frame(kind, file, base_line);
     let r = if args.len() == 2 {
-        eval_tagged(interp, args[1].as_str(), "eval")
+        eval_tagged_cl(interp, args[1].as_str(), args[1].cl_locs(), "eval")
     } else {
         let script: String = args[1..]
             .iter()
             .map(|a| a.as_str())
             .collect::<Vec<&str>>()
             .join(" ");
-        eval_tagged(interp, &script, "eval")
+        eval_tagged_cl(interp, &script, None, "eval")
     };
-    interp.eval_base_abs = saved_eval_base;
+    interp.pop_cmd_frame();
+    interp.line_offset = saved_offset;
+    r
+}
+
+/// Dispatch a canonical-list command for `eval`/`uplevel` with the exact
+/// construct exit-frame error semantics of [`eval_tagged_cl`].
+fn dispatch_pure_list_tagged(
+    interp: &mut Interp,
+    elems: &[Value],
+    tag: &str,
+) -> Result<Value> {
+    let saved_source = std::mem::replace(&mut interp.cur_source, Rc::from(""));
+    let saved_text = std::mem::replace(
+        &mut interp.cur_cmd_text,
+        rtcl_parser::SrcSpan { start: 0, end: 0 },
+    );
+    let saved_line = std::mem::replace(&mut interp.cur_cmd_line, 1);
+    let saved_line_abs = std::mem::replace(&mut interp.cur_cmd_line_abs, 1);
+    let saved_srcs = std::mem::replace(
+        &mut interp.cur_cmd_word_srcs,
+        crate::interp::util::WordSrcs::empty(),
+    );
+    let r = interp.dispatch_values(elems);
+    interp.cur_source = saved_source;
+    interp.cur_cmd_text = saved_text;
+    interp.cur_cmd_line = saved_line;
+    interp.cur_cmd_line_abs = saved_line_abs;
+    interp.cur_cmd_word_srcs = saved_srcs;
+    if let Err(e) = &r {
+        if interp.err_is_error(e) {
+            if interp.err_info.is_none() {
+                let cmd_str = Value::from_list(elems).as_str().to_string();
+                interp.err_info = Some(format!(
+                    "{}\n    while executing\n\"{}\"",
+                    e,
+                    crate::interp::eval::tcl_log_excerpt(&cmd_str)
+                ));
+            }
+            interp.err_exit_frame(&format!("\"{}\" body", tag));
+        }
+    }
     r
 }
 
 /// Evaluate a nested script for `eval`/`uplevel`: a body error gains the
 /// construct's exit frame — `("eval" body line N)` (F3) / `("uplevel"
 /// body line N)` (N1) — before the enclosing harness names the command.
-fn eval_tagged(interp: &mut Interp, script: &str, tag: &str) -> Result<Value> {
+fn eval_tagged_cl(
+    interp: &mut Interp,
+    script: &str,
+    cl_locs: Option<Rc<[u32]>>,
+    tag: &str,
+) -> Result<Value> {
     // Tcl_EvalEx parses one command at a time; an early command's output
     // survives a later syntax error.
-    let r = interp.eval(script);
+    let r = interp.eval_with_cl(script, cl_locs);
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             if interp.err_info.is_none() {
@@ -559,28 +589,44 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // epoch/trace checks as proc bodies in `call_proc`.
     // F4 诊断模式：lambda_code_cache 全旁路——每 apply 重新编译
     // （unfused 形由 compile_proc_body 按 vm_diag_mode 取形）。
-    let compiled = match if super::super::vm_exec::vm_diag_mode() {
+    let term = args[1].as_str();
+    let term_cl = args[1].cl_locs();
+    let body_off = rtcl_parser::scan::list_element_byte_span(term, 1)
+        .map(|(s, _)| s)
+        .unwrap_or(0)
+        .min(term.len());
+    let body_cl: Option<Rc<[u32]>> = {
+        let sliced = rtcl_ir::bytecode::slice_cl(
+            term_cl.as_deref(),
+            body_off as u32,
+            (body_off + body.len()).min(term.len()) as u32,
+        );
+        if sliced.is_empty() {
+            None
+        } else {
+            Some(Rc::from(sliced))
+        }
+    };
+    let compiled = match if body_cl.is_some() || super::super::vm_exec::vm_diag_mode() {
         None
     } else {
-        interp.lambda_code_cache.get(args[1].as_str())
+        interp.lambda_code_cache.get(term)
     } {
         Some(c) => Some(Rc::clone(c)),
         None => {
-            // M3 遮蔽感知折叠与命名 proc 同源（lambda 体同洞：定义后
-            // epoch 戳只防新遮蔽，既有遮蔽在此点名）。lambda 体按词元
-            // 缓存且随调用者命名空间运行——用 any-ns 保守口径。
             let shadows = interp.shadowed_tier1_folds_any_ns();
-            let c = super::super::vm_exec::compile_proc_body(
+            let c = super::super::vm_exec::compile_proc_body_cl(
                 &defaults,
                 &body,
                 interp.tier1_epoch,
                 &shadows,
                 !interp.exec_traces.is_empty(),
+                body_cl.clone(),
             );
             if let Some(code) = &c {
                 // F4 诊断模式：编译即用，不驻 lambda_code_cache。
-                if !super::super::vm_exec::vm_diag_mode() {
-                    let cost = code.estimated_heap_size() + args[1].as_str().len() * 2 + 64;
+                if body_cl.is_none() && !super::super::vm_exec::vm_diag_mode() {
+                    let cost = code.estimated_heap_size() + term.len() * 2 + 64;
                     if interp.lambda_code_cache.len() >= 1024
                         || interp.lambda_code_cache_bytes + cost
                             > crate::interp::LAMBDA_CACHE_BYTE_BUDGET
@@ -590,7 +636,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                     interp.const_pool_insert(code);
                     interp.lambda_code_cache
-                        .insert(args[1].as_str().to_string(), Rc::clone(code));
+                        .insert(term.to_string(), Rc::clone(code));
                     interp.lambda_code_cache_bytes += cost;
                 }
             }
@@ -601,11 +647,14 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // X15/info-frame：apply 帧锚定 + lambda 键原文。词元字面量 → 文件
     // + 绝对基线（body 元素行 = 词元行 + 词元内进位换行）；运行时词元
     // （`apply $lam`）= 未锚 type proc（oracle C 钉形）。
-    let term = args[1].as_str();
-    let (src_file, mut body_base) = body_provenance(interp, 1, term);
+    let (src_file, mut body_base) = body_provenance(interp, 1, &args[1], args.len());
     if src_file.is_some() {
-        let off = lambda_body_offset(term).min(term.len());
-        body_base += term[..off].bytes().filter(|&b| b == b'\n').count();
+        body_base += rtcl_ir::bytecode::count_lines_with_cl(
+            term,
+            term_cl.as_deref(),
+            0,
+            body_off,
+        );
     }
     let proc_def = ProcDef {
         params: Rc::from(defaults),
@@ -616,6 +665,8 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         body_base,
         lambda_term: Some(Rc::from(term)),
         body_braced: false,
+        body_cl,
+        qualified_name: None,
     };
 
     // Create args for call_proc: [name, arg1, arg2, ...]
@@ -800,24 +851,45 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
 
-    let script = if args.len() - script_start == 1 {
-        args[script_start].as_str().to_string()
+    let pure_elems = if args.len() - script_start == 1 {
+        args[script_start].canonical_list_elems()
     } else {
-        args[script_start..]
-            .iter()
-            .map(|a| a.as_str())
-            .collect::<Vec<&str>>()
-            .join(" ")
+        None
+    };
+    let prov = if pure_elems.is_none() && args.len() - script_start == 1 {
+        interp.resolve_script_provenance(script_start, &args[script_start], args.len())
+    } else {
+        (crate::interp::tip280::CmdFrameKind::Eval, None, 1)
+    };
+    let (script, script_cl) = if pure_elems.is_some() {
+        (String::new(), None)
+    } else if args.len() - script_start == 1 {
+        (
+            args[script_start].as_str().to_string(),
+            args[script_start].cl_locs(),
+        )
+    } else {
+        (
+            args[script_start..]
+                .iter()
+                .map(|a| a.as_str())
+                .collect::<Vec<&str>>()
+                .join(" "),
+            None,
+        )
     };
 
     // Pop proc frames and trim ns evals down to the target scope, eval,
-    // then restore everything.
+    // then restore everything.  TIP #280: `phys_call_frame` stays unchanged
+    // across `uplevel` (matching Tcl 9.1 `framePtr` vs `varFramePtr`), so
+    // the pushed CmdFrame records the caller's proc while hiding its `level`.
     let split_point = interp.frames.len() - num_to_pop_frames;
     let saved_frames: Vec<_> = interp.frames.split_off(split_point);
     // 目标是 ns eval 帧：split_off 保留到目标本体（含）——目标条目
     // 存活（info level / info level 0 可见）；仅其上的 ns eval 随帧弹出。
     let ns_keep = ns_trim + usize::from(target_is_ns);
     let saved_ns_stack: Vec<_> = interp.ns_stack.split_off(ns_keep);
+    let saved_ns_fids: Vec<_> = interp.ns_frame_ids.split_off(ns_keep);
     let saved_l0: Vec<_> = interp.ns_level0.split_off(ns_keep);
     let saved_ns = interp.current_namespace;
     interp.current_namespace = interp.syms.borrow_mut().intern(&target_ns);
@@ -834,18 +906,30 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // uplevel 帧）时记——uplevel 脚本里调用的 proc 帧记 CALL。
         interp.err_uplevel.push((up_delta, interp.frames.len()));
     }
-    if std::env::var_os("RTCL_X12_DBG").is_some() {
-        eprintln!("X12DBG uplevel-eval ns={} script={:?}", interp.syms.borrow().get(interp.current_namespace), &script[..script.len().min(60)]);
-    }
-    let result = eval_tagged(interp, &script, "uplevel");
-    if std::env::var_os("RTCL_X12_DBG").is_some() {
-        eprintln!("X12DBG uplevel-done ns={}", interp.syms.borrow().get(interp.current_namespace));
-    }
+    let saved_offset = interp.line_offset;
+    interp.line_offset = 0;
+    let result = if let Some(elems) = pure_elems {
+        if elems.is_empty() {
+            Ok(Value::empty())
+        } else {
+            interp.push_pure_list_cmd_frame(args[script_start].clone());
+            let r = dispatch_pure_list_tagged(interp, &elems, "uplevel");
+            interp.pop_cmd_frame();
+            r
+        }
+    } else {
+        interp.push_cmd_frame(prov.0, prov.1, prov.2);
+        let r = eval_tagged_cl(interp, &script, script_cl, "uplevel");
+        interp.pop_cmd_frame();
+        r
+    };
+    interp.line_offset = saved_offset;
     if up_delta > 0 {
         interp.err_uplevel.pop();
     }
     interp.current_namespace = saved_ns;
     interp.ns_level0.extend(saved_l0);
+    interp.ns_frame_ids.extend(saved_ns_fids);
     interp.ns_stack.extend(saved_ns_stack);
     interp.frames.extend(saved_frames);
     result
@@ -1824,6 +1908,28 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.cmd.commands.insert(old_key.clone(), func);
             return Err(e);
         }
+        // Zlib stream commands carry state in `interp.zlib_streams` keyed by
+        // qualified command name — move/delete with `rename` (`info-40.14`).
+        let zold = if interp.zlib_streams.contains_key(&old_key) {
+            Some(old_key.clone())
+        } else {
+            let q = super::namespace::qualify(
+                interp.syms.borrow().get(interp.current_namespace),
+                &old_name,
+            );
+            interp.zlib_streams.contains_key(&q).then_some(q)
+        };
+        if let Some(zk) = zold {
+            if let Some(state) = interp.zlib_streams.remove(&zk) {
+                if !new_key.is_empty() {
+                    let znew = super::namespace::qualify(
+                        interp.syms.borrow().get(interp.current_namespace),
+                        &new_name,
+                    );
+                    interp.zlib_streams.insert(znew, state);
+                }
+            }
+        }
         let my_owner = interp
             .oo
             .my_commands
@@ -1862,8 +1968,14 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // Rename in procs
-    if let Some(proc_def) = interp.cmd.procs.remove(&old_key) {
+    if let Some(mut proc_def) = interp.cmd.procs.remove(&old_key) {
         if !new_key.is_empty() {
+            let new_qn: Rc<str> = if new_key.starts_with("::") {
+                Rc::from(new_key.as_str())
+            } else {
+                Rc::from(format!("::{}", new_key))
+            };
+            Rc::make_mut(&mut proc_def).qualified_name = Some(new_qn);
             if interp.cmd.procs.insert(new_key.clone(), proc_def).is_none() {
                 interp.note_new_command(&new_key);
             }

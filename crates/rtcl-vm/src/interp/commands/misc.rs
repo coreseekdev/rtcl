@@ -21,6 +21,34 @@ fn hostname_get() -> String {
 /// fallback, `::`-bare).  `info body`/`args`/`statics` accept relative
 /// names like `test_ns_simple::test` (namespace-old-2.9).
 pub(crate) fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
+    let mut cur_name = name.to_string();
+    for _ in 0..16 {
+        if let Some(k) = resolve_proc_key_direct(interp, &cur_name) {
+            return Some(k);
+        }
+        // Follow namespace import aliases (`info-1.7`, `info-2.4`, `info-6.11`).
+        let q = super::namespace::qualify(
+            interp.syms.borrow().get(interp.current_namespace),
+            &cur_name,
+        );
+        let next = interp
+            .cmd
+            .import_aliases
+            .get(&q)
+            .or_else(|| interp.cmd.import_aliases.get(&cur_name))
+            .or_else(|| {
+                let bare = q.trim_start_matches("::");
+                interp.cmd.import_aliases.get(bare)
+            });
+        match next {
+            Some(target) => cur_name = target.clone(),
+            None => return None,
+        }
+    }
+    None
+}
+
+fn resolve_proc_key_direct(interp: &Interp, name: &str) -> Option<String> {
     let has = |i: &Interp, k: &str| i.cmd.procs.contains_key(k);
     if has(interp, name) {
         return Some(name.to_string());
@@ -1134,7 +1162,7 @@ const INFO_CANONICAL_SUBCMDS: &[&str] = &[
 /// unknown-or-ambiguous error.
 fn resolve_info_subcmd(sub_raw: &str) -> Result<String> {
     const EXACT_KNOWN: &[&str] = &[
-        "args", "body", "commands", "complete", "exists", "globals", "hostname", "level",
+        "args", "body", "cmdcount", "commands", "complete", "exists", "globals", "hostname", "level",
         "locals", "nameofexecutable", "patchlevel", "library", "procs", "script", "vars", "alias",
         "aliases", "channels", "version", "help", "returncodes", "usage", "frame",
         "stacktrace", "references", "tainted", "statics", "source",
@@ -1174,6 +1202,17 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     let subcmd = resolve_info_subcmd(args[1].as_str())?;
     match subcmd.as_str() {
+        "cmdcount" => {
+            if args.len() != 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "info cmdcount",
+                    2,
+                    args.len(),
+                    "",
+                ));
+            }
+            Ok(Value::from_int(interp.cmd_count as i64))
+        }
         "commands" => {
             if args.len() > 3 {
                 return Err(Error::wrong_args_with_usage(
@@ -1399,15 +1438,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 {
                     continue;
                 }
-                // Report qualified when the pattern asked for it, or
-                // when the variable belongs to another namespace.
+                // Report qualified when the pattern asked for it (`info-19.9`),
+                // or when the variable belongs to another namespace.
                 let rendered = if qualified || (name.contains("::") && ns_prefix.is_none()) {
-                    if ns_prefix.is_some() && !name.contains("::") {
-                        rel.to_string()
-                    } else {
-// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
-                        format!("::{}", name)
-                    }
+                    // perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
+                    format!("::{}", name)
                 } else {
                     rel.to_string()
                 };
@@ -1427,7 +1462,13 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let pattern = if args.len() > 2 { Some(args[2].as_str()) } else { None };
-            let match_pat = pattern.map(|p| p.strip_prefix("::").unwrap_or(p));
+            let match_pat = pattern.map(|p| {
+                if p.starts_with("::") {
+                    p.trim_start_matches(':')
+                } else {
+                    p
+                }
+            });
             // :: var table in Tcl hash order: replay the insertion log
             // (bare names only — namespace variables are not globals,
             // tclsh: `info globals q::*` on a namespace var returns
@@ -1624,10 +1665,14 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "wrong # args: should be \"info tclversion\"",
                 ));
             }
-            // Reads the variable like tclsh (after `unset tcl_version`:
-            // `can't read "tcl_version"`), not a map entry whose absence
-            // panicked.
-            interp.get_var("::tcl_version").cloned()
+            // Reads the global variable like tclsh (after `unset tcl_version`:
+            // `can't read "tcl_version": no such variable`, `info-18.3`).
+            interp.get_var("::tcl_version").cloned().map_err(|_| {
+                Error::runtime(
+                    "can't read \"tcl_version\": no such variable".to_string(),
+                    crate::error::ErrorCode::NotFound,
+                )
+            })
         }
         "level" => {
             if args.len() > 3 {
@@ -1718,7 +1763,20 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_bool(rtcl_parser::is_complete(args[2].as_str())))
         }
         #[cfg(feature = "std")]
-        "script" => Ok(Value::from_str(interp.script_name())),
+        "script" => {
+            if args.len() > 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "info script",
+                    2,
+                    args.len(),
+                    "?filename?",
+                ));
+            }
+            if args.len() == 3 {
+                interp.script_name = args[2].as_str().to_string();
+            }
+            Ok(Value::from_str(interp.script_name()))
+        }
         "locals" => {
             if args.len() > 3 {
                 return Err(Error::wrong_args_with_usage(
@@ -1759,7 +1817,22 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_list(&chans))
         }
         "version" => Ok(Value::from_str("9.1")),
-        "patchlevel" => Ok(Value::from_str("9.1.0")),
+        "patchlevel" => {
+            if args.len() != 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "info patchlevel",
+                    2,
+                    args.len(),
+                    "",
+                ));
+            }
+            interp.get_var("::tcl_patchLevel").cloned().map_err(|_| {
+                Error::runtime(
+                    "can't read \"tcl_patchLevel\": no such variable".to_string(),
+                    crate::error::ErrorCode::NotFound,
+                )
+            })
+        }
         // info constant varName — 9.1 (tclInfo.c InfoConstantCmd): 1 when
         // the name is const-marked in the reading scope.  A missing
         // variable reads 0 (pinned: `info constant foo` -> 0).
@@ -1815,6 +1888,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // = `object`——oracle `info cmdtype ::oo::class/C/ObjN` 钉形；
         // ensemble 族 namespace/string 同批归位）。
         "cmdtype" => {
+            if interp.is_safe {
+                return Err(tcl_err("not allowed to invoke subcommand cmdtype of info"));
+            }
             if args.len() != 3 {
                 set_error_code(interp, "TCL WRONGARGS");
                 return Err(Error::wrong_args_with_usage(
@@ -1825,39 +1901,30 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let name = args[2].as_str();
-            match crate::interp::commands::namespace::resolve_command_common(interp, name) {
-                Some((key, facet)) => {
-                    let kind = match facet {
-                        crate::interp::commands::namespace::CmdFacet::Proc => "proc",
-                        crate::interp::commands::namespace::CmdFacet::Alias => "alias",
-                        crate::interp::commands::namespace::CmdFacet::Ensemble => "ensemble",
-                        crate::interp::commands::namespace::CmdFacet::Object => "object",
-                        // std 族根（string/namespace/dict/file/info/chan/
-                        // clock/array/binary/encoding/zlib）oracle 真身是
-                        // ensemble（9.1 cmdtype 全谱钉形）——rtcl 模型 =
-                        // native fn + 族表内部分派，族表即成员面。
-                        crate::interp::commands::namespace::CmdFacet::Builtin => {
-                            let leaf = key.rsplit("::").next().unwrap_or(key.as_str());
-                            if crate::interp::commands::namespace::ens_family_subs(leaf).is_some()
-                            {
-                                "ensemble"
-                            } else {
-                                "native"
-                            }
-                        }
-                    };
-                    Ok(Value::from_str(kind))
-                }
+            match crate::interp::cmd_table::CommandTable::resolve_cmd_type(interp, name) {
+                Some(kind) => Ok(Value::from_str(kind)),
                 None => {
                     set_error_code(interp, "TCL LOOKUP COMMAND");
                     Err(tcl_err(format!("unknown command \"{}\"", name)))
                 }
             }
         }
-        "library" => Ok(interp
-            .get_var("::tcl_library")
-            .map(|v| v.clone())
-            .unwrap_or_else(|_| Value::from_str("/usr/share/tcltk/tcl8.6"))),
+        "library" => {
+            if args.len() != 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "info library",
+                    2,
+                    args.len(),
+                    "",
+                ));
+            }
+            interp.get_var("::tcl_library").cloned().map_err(|_| {
+                Error::runtime(
+                    "no library has been specified for Tcl".to_string(),
+                    crate::error::ErrorCode::Generic,
+                )
+            })
+        }
         "hostname" => {
             #[cfg(feature = "std")]
             {
@@ -1868,6 +1935,14 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str("localhost"))
         }
         "nameofexecutable" => {
+            if args.len() != 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "info nameofexecutable",
+                    2,
+                    args.len(),
+                    "",
+                ));
+            }
             #[cfg(feature = "std")]
             {
                 let exe = std::env::current_exe()
@@ -1972,157 +2047,112 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // X15/info-frame 全谱律（oracle 9.1，2026-12-07 重写——栈位
             // 模型）：位 1 = 顶层伪帧（无 CallFrame——provenance =
             // script_name），位 p ≥ 2 = frames[p-2]；当前位 c =
-            // frames.len()+1。层号 r：0 = 当前帧；正 r = **自底栈位 r**；
-            // 负 r = 当前位外推（-1 = 位 c-1 = 直接调用方）；level 键 =
-            // 该帧与当前帧的位距。
-            // 键序律：type line [file] cmd [proc|lambda] level。
-            // line 律：当前帧 = 单元相对活行（cur_cmd_line——词级重定基
-            // 已入 eval_word_ctx）；悬挂帧 = **其上一帧的调用点快照**
-            // frames[p-1].call_line（= 该帧当前执行行——CompileWord 词
-            // 行随分派入快照，upvar-10.1 展开词钉形）。锚定单元（帧
-            // unit_base>0 / 顶层有 script_name）渲染绝对行 = base +
-            // rel - 1；未锚 = 单元相对行（UV 钉形 line 1）。
-            // type 律：锚定 = source + file 键；未锚 proc/apply 帧 =
-            // proc（UV/C 钉形）；未锚顶层 = eval（ln2 钉形）。apply 帧 =
-            // lambda 键、无 proc 键（oracle C/probe4）。
-            let depth = interp.frames.len();
-            let cur_pos = depth + 1; // 当前位（1 基）
-            let level_i: i64 = if args.len() > 2 {
-                let n = args[2].as_int().ok_or_else(|| {
-                    Error::runtime(
-                        format!("expected integer but got \"{}\"", args[2].as_str()),
-                        crate::error::ErrorCode::Generic,
-                    )
-                })?;
-                if n == 0 {
-                    cur_pos as i64
-                } else if n > 0 {
-                    if n as usize > cur_pos {
-                        // 顶层 ±1 越界钳当前（oracle badlvl 钉形 2026-12-
-                        // 08：top `info frame 2`/`-1` = 当前帧；proc 同
-                        // 形 = bad——顶层槽域 [1,2] 双占，超一位回钳）。
-                        if !(n as usize == cur_pos + 1 && depth == 0) {
-                            return Err(Error::runtime(
-                                format!("bad level \"{}\"", n),
-                                crate::error::ErrorCode::Generic,
-                            ));
-                        }
-                        cur_pos as i64
-                    } else {
-                        n
-                    }
-                } else {
-                    let p = cur_pos as i64 + n;
-                    if p < 1 {
-                        if !(p == 0 && depth == 0) {
-                            return Err(Error::runtime(
-                                format!("bad level \"{}\"", n),
-                                crate::error::ErrorCode::Generic,
-                            ));
-                        }
-                        cur_pos as i64
-                    } else {
-                        p
-                    }
-                }
-            } else {
-                return Ok(Value::from_int(cur_pos as i64));
-            };
-            let pos = level_i as usize; // 1 基栈位
-            // 位 p 的单元 provenance（文件、基线、proc 名、lambda 词元）。
-            let (unit_file, unit_base, proc_name, lambda_term) = if pos >= 2 {
-                match interp.frames.get(pos - 2) {
-                    Some(f) => (
-                        f.unit_file.clone(),
-                        f.unit_base,
-                        f.proc_name.clone(),
-                        f.lambda_term.clone(),
-                    ),
-                    None => (None, 0, None, None),
-                }
-            } else {
-                // 顶层伪帧：文件锚 = script_name（sourced 文件面）。
-                let f = if interp.script_name.is_empty() {
-                    None
-                } else {
-                    Some(std::rc::Rc::from(interp.script_name.as_str()))
-                };
-                (f, 1, None, None)
-            };
-            // 位 p 的行（单元相对）与 cmd 文本。
-            let (line_rel, cmd_rendered) = if pos == cur_pos {
-                // 当前帧：活行 + 当前命令源文本（原文引用渲染——oracle
-                // `cmd {info frame 0}` 钉形）。
-                let cmd_span = interp.cur_cmd_text;
-                let src = interp.cur_source.clone();
-                let start = (cmd_span.start as usize).min(src.len());
-                let end = (cmd_span.end as usize).min(src.len());
-                // X15（行律精化 2026-12-08）：level 0 行 = **单元相对
-                // 真行**（cur_cmd_line_abs——内联括号内容的 site 行经行
-                // 基律 = 单元绝对行；line_rel 是单命令内相对——多行体
-                // 的括号嵌套命令曾塌回 1，F0 差一钉形）。锚定换算 =
-                // unit_base + 单元相对行 - 1（渲染端统一）。
-                (
-                    // X15/info-frame（oracle P 矩阵 2026-12-08）：line =
-                    // **内层命令自身单元相对行**（cur_cmd_line_abs——
-                    // EvalScript 嵌套单元经入偏已外层坐标；owner 起始
-                    // 行律 = P3/P4 净回归已撤）。
-                    interp.cur_cmd_line_abs.max(1),
-                    crate::value::tcl_quote(src[start..end].trim()),
+            // TIP #280 (`InfoFrameCmd` / `TclInfoFrame` in `tclCmdIL.c`):
+            // reads `interp.cmd_frames` (1-based: 1 = outermost, top_level =
+            // innermost; 0 = innermost, -k = top_level - k; `level` key is
+            // emitted iff `cf.call_frame_id` is present in the currently
+            // visible `varFrame` chain).
+            if args.len() > 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "info frame",
+                    2,
+                    args.len(),
+                    "?number?",
+                ));
+            }
+            let top_level = interp.cmd_frames.len().max(1);
+            if args.len() == 2 {
+                return Ok(Value::from_int(top_level as i64));
+            }
+            let n = args[2].as_int().ok_or_else(|| {
+                Error::runtime(
+                    format!("expected integer but got \"{}\"", args[2].as_str()),
+                    crate::error::ErrorCode::Generic,
                 )
+            })?;
+            if n > top_level as i64 || n <= -(top_level as i64) {
+                super::list::set_error_code(
+                    interp,
+                    &format!("TCL LOOKUP LEVEL {}", crate::value::tcl_quote(args[2].as_str())),
+                );
+                return Err(Error::runtime(
+                    format!("bad level \"{}\"", args[2].as_str()),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            let pos = if n > 0 {
+                n as usize
             } else {
-                // 悬挂帧：line = 上一帧（位 p+1）的调用点快照；cmd = 上
-                // 一帧的**分派现场原文**（call_src/call_span 切片——
-                // oracle 三钉形同源：pm1/inner 单词、apply $lam 5
-                // as-typed、namespace eval 全文；原形 level0 值拼= 值
-                // 形失 as-typed）。
-                let above = interp.frames.get(pos - 1);
-                let rel = above.map(|f| f.call_line.max(1)).unwrap_or(1);
-                let cmd = above
-                    .and_then(|f| {
-                        f.call_src.as_ref().map(|src| {
-                            let a = (f.call_span.start as usize).min(src.len());
-                            let b = (f.call_span.end as usize).min(src.len());
-                            // 列表引用渲染（oracle cmd {apply $lam 5} 钉
-                            // 形——多词命令为单元素）。
-                            crate::value::tcl_quote(src[a..b].trim())
-                        })
+                (top_level as i64 + n) as usize
+            };
+            let cf = interp.cmd_frames.get(pos - 1);
+            // Tcl 9.1 `TclInfoFrame` (`tclCmdIL.c:1253`, `info-41.0`): when
+            // invoked directly via `interp invokehidden` with no active
+            // `CmdFrame`, `info frame 0`/`1` reports `type precompiled`.
+            let Some(cf_ref) = cf else {
+                return Ok(Value::from_str("type precompiled"));
+            };
+            let (kind, file, base_line, call_frame_id, proc_name, lambda_term) = (
+                cf_ref.kind,
+                cf_ref.file.clone(),
+                cf_ref.base_line,
+                cf_ref.call_frame_id,
+                cf_ref.proc_name.clone(),
+                cf_ref.lambda_term.clone(),
+            );
+            let (rel_line, cmd_rendered) = if pos == top_level {
+                if let Some(val) = cf_ref.saved_cmd_val.as_ref() {
+                    (1usize, crate::value::tcl_quote(val.as_str()))
+                } else {
+                    let cmd_span = interp.cur_cmd_text;
+                    let src = interp.cur_source.clone();
+                    let start = (cmd_span.start as usize).min(src.len());
+                    let end = (cmd_span.end as usize).min(src.len());
+                    (
+                        interp.cur_cmd_line_abs.max(1),
+                        crate::value::tcl_quote(src[start..end].trim()),
+                    )
+                }
+            } else if let Some(val) = &cf_ref.saved_cmd_val {
+                (1usize, crate::value::tcl_quote(val.as_str()))
+            } else {
+                let cmd = cf_ref
+                    .saved_cmd_src
+                    .as_ref()
+                    .map(|src| {
+                        let a = (cf_ref.saved_cmd_span.start as usize).min(src.len());
+                        let b = (cf_ref.saved_cmd_span.end as usize).min(src.len());
+                        crate::value::tcl_quote(src[a..b].trim())
                     })
                     .unwrap_or_default();
-                (rel, cmd)
+                (cf_ref.saved_line.max(1), cmd)
             };
-            let anchored = unit_base > 0;
-            let line = if anchored {
-                unit_base + line_rel.max(1) - 1
-            } else {
-                line_rel.max(1)
+            let line = base_line + rel_line.max(1) - 1;
+            let type_str = match kind {
+                crate::interp::tip280::CmdFrameKind::Source => "source",
+                crate::interp::tip280::CmdFrameKind::Eval => "eval",
+                crate::interp::tip280::CmdFrameKind::Proc => "proc",
             };
             let mut out = String::new();
-            out.push_str(if anchored {
-                "type source"
-            } else if proc_name.is_some() || lambda_term.is_some() {
-                "type proc"
-            } else if pos >= 2 {
-                "type proc"
-            } else {
-                "type eval"
-            });
+            out.push_str("type ");
+            out.push_str(type_str);
             out.push_str(&format!(" line {}", line));
-            if let Some(f) = &unit_file {
-                out.push_str(&format!(" file {}", crate::value::tcl_quote(f)));
+            if kind == crate::interp::tip280::CmdFrameKind::Source {
+                if let Some(f) = &file {
+                    out.push_str(&format!(" file {}", crate::value::tcl_quote(f)));
+                }
             }
             out.push_str(&format!(" cmd {}", cmd_rendered));
             if let Some(term) = &lambda_term {
                 out.push_str(&format!(" lambda {}", crate::value::tcl_quote(term)));
             } else if let Some(pn) = &proc_name {
-                let q = if pn.starts_with("::") {
-                    pn.clone()
-                } else {
-                    format!("::{}", pn)
-                };
-                out.push_str(&format!(" proc {}", crate::value::tcl_quote(&q)));
+                out.push_str(&format!(" proc {}", crate::value::tcl_quote(pn)));
             }
-            out.push_str(&format!(" level {}", (cur_pos.abs_diff(pos)) as i64));
+            let vis = interp.visible_var_frame_ids();
+            let top_vis = vis.len().saturating_sub(1);
+            if let Some(c) = vis.iter().rposition(|&id| id == call_frame_id) {
+                out.push_str(&format!(" level {}", top_vis - c));
+            }
             Ok(Value::from_str(&out))
         }
         "stacktrace" => {
@@ -2278,9 +2308,29 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         novariables = !pos_vars;
     }
 
-    let template = args[args.len() - 1].as_str();
+    let template_idx = args.len() - 1;
+    let template_val = &args[template_idx];
+    let template = template_val.as_str();
+    let (subst_kind, subst_file, subst_base) =
+        interp.resolve_script_provenance(template_idx, template_val, args.len());
+    let subst_cl = template_val.cl_locs();
     let mut result = String::new();
     let chars: Vec<char> = template.chars().collect();
+    let mut char_bytes: Vec<usize> = Vec::with_capacity(chars.len() + 1);
+    let mut boff = 0usize;
+    for &c in &chars {
+        char_bytes.push(boff);
+        boff += c.len_utf8();
+    }
+    char_bytes.push(boff);
+    let loc_ctx = SubstLocCtx {
+        template,
+        char_bytes: &char_bytes,
+        cl: subst_cl.as_deref(),
+        kind: subst_kind,
+        file: subst_file,
+        base_line: subst_base,
+    };
     let mut ci = 0;
 
     while ci < chars.len() {
@@ -2292,21 +2342,32 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             '$' if !novariables && ci + 1 < chars.len() => {
                 ci += 1;
-                // tclsh: a `$` not followed by a name stays literal; an
-                // unset variable is an ERROR (subst-6.1), never a
-                // literal passthrough.
+                let is_braced = chars[ci] == '{';
+                if is_braced {
+                    // Braced `${name}`: never takes array-element syntax (`${a}(x)`
+                    // reads scalar `a` + literal `(x)`), and unclosed `${` is a
+                    // parse error (`missing close-brace for variable name`).
+                    let open = ci;
+                    let after = rtcl_parser::rd::scan::skip_braced(
+                        chars.as_slice(),
+                        open,
+                        "missing close-brace for variable name",
+                    )
+                    .map_err(|f| Error::Msg(f.message.to_string()))?;
+                    let var_name: String = chars[open + 1..after - 1].iter().collect();
+                    ci = after;
+                    let val = interp.get_var(&var_name)?;
+                    result.push_str(val.as_str());
+                    continue;
+                }
+                // tclsh: a `$` not followed by a name (or Tcl 9 empty-name
+                // array `$(idx)`, ARCH-TODO N2) stays literal; an unset
+                // variable is an ERROR (subst-6.1), never a literal passthrough.
                 let var_name = scan_var_name(&chars, &mut ci);
-                if var_name.is_empty() {
-                    result.push('$');
-                } else if ci < chars.len() && chars[ci] == '(' {
-                    // Array reference: the index takes word-level
-                    // substitutions, and a `return`/`break`/`continue`
-                    // inside it aborts the read (subst-8.9/10.6/11.6).
-                    // 边界界定先行 = rd::scan::skip_var_index（G1 1.4，
-                    // 9.1 ParseVarName 律：下标文本里的 `/"/{/(` 硬解析
-                    // 错 invalid character in array index——g9x 钉形
-                    // 2026-12-06；缺 `)` 等 EOF 报 missing )），边界内
-                    // 再做求值型替换.
+                if ci < chars.len() && chars[ci] == '(' {
+                    // Array reference (`$a(idx)` or Tcl 9 empty-name `$(idx)`):
+                    // the index takes word-level substitutions, and a
+                    // `return`/`break`/`continue` inside it aborts the read.
                     let paren = ci;
                     let idx_close = match rtcl_parser::rd::scan::skip_var_index(chars.as_slice(), paren, 0) {
                         Ok(after) => after - 1, // ')' 自身位置
@@ -2324,6 +2385,7 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                     &chars,
                                     &mut ci,
                                     nobackslashes,
+                                    &loc_ctx,
                                 )? {
                                     SubstOutcome::Done(s) => index.push_str(&s),
                                     SubstOutcome::Returned(s) => {
@@ -2338,6 +2400,19 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                         skip_read = true;
                                         break;
                                     }
+                                }
+                            }
+                            '$' if !novariables && ci + 1 < idx_close => {
+                                // Tcl `subst {x.$a($i)}` (`subst-4.3`):
+                                // variable substitution is active inside array
+                                // indices unless `-novariables` was given.
+                                ci += 1;
+                                let inner_name = scan_var_name(&chars, &mut ci);
+                                if inner_name.is_empty() {
+                                    index.push('$');
+                                } else {
+                                    let iv = interp.get_var(&inner_name)?;
+                                    index.push_str(iv.as_str());
                                 }
                             }
                             '\\' if !nobackslashes && ci + 1 < chars.len() => {
@@ -2359,6 +2434,8 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         let val = interp.get_var(&full)?;
                         result.push_str(val.as_str());
                     }
+                } else if var_name.is_empty() {
+                    result.push('$');
                 } else {
                     let val = interp.get_var(&var_name)?;
                     result.push_str(val.as_str());
@@ -2366,7 +2443,7 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             '[' if !nocommands => {
                 ci += 1;
-                match run_bracket_script(interp, &chars, &mut ci, nobackslashes)? {
+                match run_bracket_script(interp, &chars, &mut ci, nobackslashes, &loc_ctx)? {
                     SubstOutcome::Done(s) | SubstOutcome::Returned(s) => {
                         result.push_str(&s)
                     }
@@ -2479,6 +2556,16 @@ enum SubstOutcome {
     Continue,
 }
 
+/// TIP #280 source/continuation-line context for `cmd_subst`.
+struct SubstLocCtx<'a> {
+    template: &'a str,
+    char_bytes: &'a [usize],
+    cl: Option<&'a [u32]>,
+    kind: crate::interp::tip280::CmdFrameKind,
+    file: Option<std::rc::Rc<str>>,
+    base_line: usize,
+}
+
 /// Run one `[`-bracketed command script for subst: commands are parsed
 /// one at a time and evaluated as each terminator is seen, so
 /// `subst "\[incr x;"` still increments x before the missing
@@ -2492,6 +2579,7 @@ fn run_bracket_script(
     chars: &[char],
     ci: &mut usize,
     _nobackslashes: bool,
+    loc_ctx: &SubstLocCtx<'_>,
 ) -> Result<SubstOutcome> {
     // 命令分割与词律 = rd::scan::skip_command（G1 1.4 单一规则源，oracle
     // tclParse ParseCommand 律——编译引擎的 `[...]` 内容本就走标准脚本
@@ -2504,17 +2592,17 @@ fn run_bracket_script(
     loop {
         let seg_start = *ci;
         let mut close = false;
-        let cmd = match rtcl_parser::rd::scan::skip_command(chars, *ci, bracket_open, 0) {
+        let (cmd, seg_end) = match rtcl_parser::rd::scan::skip_command(chars, *ci, bracket_open, 0) {
             Ok(rtcl_parser::rd::scan::CmdEnd::Separator(j)) => {
                 let cmd: String = chars[seg_start..j].iter().collect();
                 *ci = j + 1;
-                cmd
+                (cmd, j)
             }
             Ok(rtcl_parser::rd::scan::CmdEnd::Close(j)) => {
                 close = true;
                 let cmd: String = chars[seg_start..j].iter().collect();
                 *ci = j + 1;
-                cmd
+                (cmd, j)
             }
             Err(f) => {
                 // EOF：未闭的词区是它自己的错误（missing "）/ 括号未闭
@@ -2524,7 +2612,35 @@ fn run_bracket_script(
             }
         };
         if !cmd.trim().is_empty() {
-            match interp.eval(&cmd) {
+            let b_start = loc_ctx.char_bytes[seg_start];
+            let b_end = loc_ctx.char_bytes[seg_end];
+            let delta = rtcl_ir::bytecode::count_lines_with_cl(
+                loc_ctx.template,
+                loc_ctx.cl,
+                0,
+                b_start,
+            );
+            let seg_cl_vec = rtcl_ir::bytecode::slice_cl(
+                loc_ctx.cl,
+                b_start as u32,
+                b_end as u32,
+            );
+            let seg_cl = if seg_cl_vec.is_empty() {
+                None
+            } else {
+                Some(std::rc::Rc::from(seg_cl_vec))
+            };
+            let saved_offset = interp.line_offset;
+            interp.line_offset = 0;
+            interp.push_cmd_frame(
+                loc_ctx.kind,
+                loc_ctx.file.clone(),
+                loc_ctx.base_line + delta,
+            );
+            let eval_res = interp.eval_with_cl(&cmd, seg_cl);
+            interp.pop_cmd_frame();
+            interp.line_offset = saved_offset;
+            match eval_res {
                 Ok(v) => result.push_str(v.as_str()),
                 Err(Error::ControlFlow {
                     kind: crate::error::ControlFlow::Return,
@@ -2750,13 +2866,19 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
     let mut current = String::new();
+    let mut old_cl = None;
     if let Ok(old) = interp.get_var(var_name) {
         current.push_str(old.as_str());
+        old_cl = old.cl_locs();
     }
     for arg in &args[2..] {
         current.push_str(arg.as_str());
     }
-    interp.set_var(var_name, Value::from_string(current))
+    let new_val = Value::from_string(current);
+    if let Some(cl) = old_cl {
+        new_val.set_cl(cl);
+    }
+    interp.set_var(var_name, new_val)
 }
 
 /// `disassemble script` — compile and display the bytecode for a script.

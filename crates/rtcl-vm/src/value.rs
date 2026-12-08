@@ -618,6 +618,42 @@ const STR_TAG_UNINIT: u8 = 0xFF;
 const INLINE_CL_UNKNOWN: u8 = 0xFF;
 const RC_IMMORTAL: u32 = u32::MAX;
 
+/// TIP #280 flags stored in the existing 1-byte padding slot of `ValueInner`
+/// (zero size increase, single-byte check on hot paths).
+const TIP280_HAS_CL: u8 = 1 << 0;
+const TIP280_HAS_LA: u8 = 1 << 1;
+const TIP280_CANONICAL_LIST: u8 = 1 << 2;
+
+thread_local! {
+    /// TIP #280 (`lineCLPtr` in `tclObj.c`): maps `ValueInner` heap address to
+    /// sorted byte offsets where `\<newline><ws>` was collapsed to `' '`.
+    /// Only touched when `ValueInner::tip280_flags & TIP280_HAS_CL != 0`.
+    static LINE_CL_MAP: std::cell::RefCell<FxHashedMap<usize, Rc<[u32]>>> =
+        std::cell::RefCell::new(FxHashedMap::default());
+}
+
+#[inline(never)]
+fn cl_map_insert(addr: usize, cl: Rc<[u32]>) {
+    let _ = LINE_CL_MAP.try_with(|m| {
+        m.borrow_mut().insert(addr, cl);
+    });
+}
+
+#[inline(never)]
+fn cl_map_get(addr: usize) -> Option<Rc<[u32]>> {
+    LINE_CL_MAP
+        .try_with(|m| m.borrow().get(&addr).cloned())
+        .ok()
+        .flatten()
+}
+
+#[inline(never)]
+fn cl_map_remove(addr: usize) {
+    let _ = LINE_CL_MAP.try_with(|m| {
+        m.borrow_mut().remove(&addr);
+    });
+}
+
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RepTag {
@@ -783,7 +819,9 @@ struct ValueInner {
     rep_tag: RepTag,
     str_tag: Cell<u8>,
     inline_cl: Cell<u8>,
-    _pad: u8,
+    /// TIP #280 metadata flags (`TIP280_HAS_CL | TIP280_HAS_LA`); occupies
+    /// the former `_pad` byte so `ValueInner` stays exactly 32 bytes.
+    tip280_flags: Cell<u8>,
     rep_payload: u64,
     str_data: UnsafeCell<MaybeUninit<[u8; INLINE_STR_MAX]>>,
 }
@@ -812,12 +850,17 @@ impl fmt::Debug for ValueInner {
 impl ValueInner {
     #[inline]
     fn new_lazy(rep_tag: RepTag, rep_payload: u64) -> Self {
+        let flags = if rep_tag == RepTag::List {
+            TIP280_CANONICAL_LIST
+        } else {
+            0
+        };
         ValueInner {
             rc: Cell::new(1),
             rep_tag,
             str_tag: Cell::new(STR_TAG_UNINIT),
             inline_cl: Cell::new(INLINE_CL_UNKNOWN),
-            _pad: 0,
+            tip280_flags: Cell::new(flags),
             rep_payload,
             str_data: UnsafeCell::new(MaybeUninit::uninit()),
         }
@@ -849,7 +892,7 @@ impl ValueInner {
             rep_tag,
             str_tag: Cell::new(str_tag),
             inline_cl: Cell::new(INLINE_CL_UNKNOWN),
-            _pad: 0,
+            tip280_flags: Cell::new(0),
             rep_payload,
             str_data: UnsafeCell::new(data),
         }
@@ -891,6 +934,12 @@ impl ValueInner {
     /// Must only be called when `self.str_tag.get() == STR_TAG_UNINIT`.
     #[inline]
     unsafe fn init_str_bytes(&self, bytes: &[u8]) -> &str {
+        if self.rep_tag == RepTag::List {
+            let f = self.tip280_flags.get();
+            if f & TIP280_CANONICAL_LIST == 0 {
+                self.tip280_flags.set(f | TIP280_CANONICAL_LIST);
+            }
+        }
         if bytes.len() <= INLINE_STR_MAX {
             let dst = self.str_data.get().cast::<u8>();
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
@@ -912,6 +961,13 @@ impl ValueInner {
         }
         self.str_tag.set(STR_TAG_UNINIT);
         self.inline_cl.set(INLINE_CL_UNKNOWN);
+        let flags = self.tip280_flags.get();
+        if flags != 0 {
+            if flags & TIP280_HAS_CL != 0 {
+                cl_map_remove(self as *const ValueInner as usize);
+            }
+            self.tip280_flags.set(0);
+        }
     }
 
     #[inline]
@@ -1027,7 +1083,7 @@ impl Clone for ValueInner {
             rep_tag: self.rep_tag,
             str_tag: Cell::new(str_tag),
             inline_cl: Cell::new(inline_cl),
-            _pad: 0,
+            tip280_flags: Cell::new(self.tip280_flags.get() & TIP280_CANONICAL_LIST),
             rep_payload,
             str_data: UnsafeCell::new(str_data),
         }
@@ -1615,7 +1671,7 @@ impl Value {
                     rep_tag: RepTag::None,
                     str_tag: Cell::new(str_tag),
                     inline_cl: Cell::new(INLINE_CL_UNKNOWN),
-                    _pad: 0,
+                    tip280_flags: Cell::new(0),
                     rep_payload: 0,
                     str_data: UnsafeCell::new(inline),
                 }))
@@ -1926,13 +1982,160 @@ impl Value {
         n
     }
 
+    /// TIP #280: stable heap-box identity (`ValueInner` address) matching
+    /// Tcl's `Tcl_Obj *` pointer identity; `None` for immediates/unset/immortal.
+    #[inline]
+    pub(crate) fn obj_id(&self) -> Option<usize> {
+        if self.is_imm() || self.is_unset() {
+            return None;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            if (*p).rc.get() == RC_IMMORTAL {
+                None
+            } else {
+                Some(p as usize)
+            }
+        }
+    }
+
+    /// TIP #280: attach continuation-line byte offsets (`ContLineLoc`) to this
+    /// value. No-op for immediates, immortals, or empty slices.
+    #[inline]
+    pub(crate) fn set_cl(&self, cl: Rc<[u32]>) {
+        if cl.is_empty() {
+            return;
+        }
+        let Some(id) = self.obj_id() else {
+            return;
+        };
+        let p = id as *const ValueInner;
+        unsafe {
+            let f = (*p).tip280_flags.get();
+            (*p).tip280_flags.set(f | TIP280_HAS_CL);
+        }
+        cl_map_insert(id, cl);
+    }
+
+    /// TIP #280 (`TclContinuationsGet`): fetch continuation-line offsets for
+    /// this value. Fast path (99.99% of values): 1-byte flag check, no map lookup.
+    #[inline]
+    pub(crate) fn cl_locs(&self) -> Option<Rc<[u32]>> {
+        if self.is_imm() || self.is_unset() {
+            return None;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            if ((*p).tip280_flags.get() & TIP280_HAS_CL) == 0 {
+                return None;
+            }
+        }
+        cl_map_get(p as usize)
+    }
+
+    /// TIP #280 (`TclContinuationsCopy`): copy continuation-line offsets from
+    /// `origin` to `self` when duplicating or rebuilding a value (e.g. `append`).
+    #[inline]
+    pub(crate) fn copy_cl_from(&self, origin: &Value) {
+        if let Some(cl) = origin.cl_locs() {
+            self.set_cl(cl);
+        }
+    }
+
+    /// TIP #280: mark/query/clear literal-argument provenance flag (`lineLAPtr`).
+    #[inline]
+    pub(crate) fn mark_la(&self) {
+        if let Some(id) = self.obj_id() {
+            let p = id as *const ValueInner;
+            unsafe {
+                let f = (*p).tip280_flags.get();
+                (*p).tip280_flags.set(f | TIP280_HAS_LA);
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear_la(&self) {
+        if let Some(id) = self.obj_id() {
+            let p = id as *const ValueInner;
+            unsafe {
+                let f = (*p).tip280_flags.get();
+                if f & TIP280_HAS_LA != 0 {
+                    (*p).tip280_flags.set(f & !TIP280_HAS_LA);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn has_la(&self) -> bool {
+        if self.is_imm() || self.is_unset() {
+            return false;
+        }
+        let p = self.heap_ptr();
+        unsafe { ((*p).tip280_flags.get() & TIP280_HAS_LA) != 0 }
+    }
+
+    /// True if this value already has a materialized string representation
+    /// (canonical lists built via `list` start without a string rep — Tcl
+    /// `TclArgumentGet` skips pure lists / no-string-rep objects).
+    #[inline]
+    pub(crate) fn has_str_rep(&self) -> bool {
+        if self.is_imm() || self.is_unset() {
+            return false;
+        }
+        unsafe { (*self.heap_ptr()).has_str() }
+    }
+
+    /// True when this value is a canonical Tcl list (built from list ops,
+    /// matching Tcl 9.1 `TclListObjIsCanonical`).
+    #[inline]
+    pub(crate) fn is_canonical_list(&self) -> bool {
+        if self.is_imm() || self.is_unset() {
+            return false;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            (*p).rep_tag == RepTag::List
+                && (!(*p).has_str() || ((*p).tip280_flags.get() & TIP280_CANONICAL_LIST) != 0)
+        }
+    }
+
+    /// If this value is a canonical list, clone its element `Value` handles
+    /// directly without stringification (preserves element `ValueInner`
+    /// identities, `line_la` entries, and `cl_locs` across `eval`/`uplevel`).
+    #[inline]
+    pub(crate) fn canonical_list_elems(&self) -> Option<Vec<Value>> {
+        if !self.is_canonical_list() {
+            return None;
+        }
+        unsafe { Some((*self.heap_ptr()).list_ref().to_vec()) }
+    }
+
     pub(crate) fn append_str_in_place(&mut self, text: &str) -> bool {
         if self.is_imm() {
             return false;
         }
+        // TIP #280 (`tclVar.c:1928` / info-30.18): `append` preserves existing
+        // prefix continuation-line offsets across COW, while dropping primary
+        // literal-argument provenance (`TIP280_HAS_LA`) once bytes are added.
+        let old_cl = self.cl_locs();
         let inner = self.heap_make_mut();
         if inner.rep_tag != RepTag::None {
             return false;
+        }
+        if !text.is_empty() {
+            let f = inner.tip280_flags.get();
+            if f & TIP280_HAS_LA != 0 {
+                inner.tip280_flags.set(f & !TIP280_HAS_LA);
+            }
+        }
+        if let Some(cl) = old_cl {
+            let f = inner.tip280_flags.get();
+            if f & TIP280_HAS_CL == 0 {
+                inner.tip280_flags.set(f | TIP280_HAS_CL);
+                cl_map_insert(inner as *const ValueInner as usize, cl);
+            }
         }
         let tag = inner.str_tag.get();
         let add = text.len();
@@ -2395,7 +2598,7 @@ impl Value {
             rep_tag: RepTag::None,
             str_tag: Cell::new(str_tag),
             inline_cl: Cell::new(INLINE_CL_UNKNOWN),
-            _pad: 0,
+            tip280_flags: Cell::new(0),
             rep_payload: 0,
             str_data: UnsafeCell::new(inline),
         }))

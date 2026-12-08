@@ -173,6 +173,7 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let rec = interp.dyn_modules.get(&key).expect("record");
             (rec.def.commands.clone(), rec.def.abi)
         };
+        interp.ensure_ns_path(&format!("::{}", key));
         let mut installed = Vec::new();
         for (cmd, words) in &snapshot {
             // perf-lint:expect(PERF012, reason = "once-per-module-command name construction")
@@ -198,7 +199,6 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.eval(&script)?;
             installed.push(full);
         }
-        interp.ensure_ns_path(&format!("::{}", key));
         let rec = interp.dyn_modules.get_mut(&key).expect("record");
         rec.installed = installed;
         return Ok(Value::empty());

@@ -74,7 +74,7 @@ fn pkg_provide(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 || args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
             "package provide", 3, args.len(),
-            "package provide name ?version?",
+            "name ?version?",
         ));
     }
     let name = args[2].as_str();
@@ -164,152 +164,59 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         RanIfneeded::NotRegistered => {}
     }
 
-    // 3) $auto_path pkgIndex.tcl **递归**扫描（oracle ::tclPkgUnknown
-    //    C 链同构——library/opt/pkgIndex.tcl 这类子目录包靠它命中）。
-    //    每个 pkgIndex source 后双查 provided / ifneeded（pkgIndex 的
-    //    标准形是 `package ifneeded name ver [list source $file]`）。
-    // `package files` 追踪（oracle 钉形：pkgIndex 在前、包主脚本在后；
-    // pkgIndex 从 ifneeded 登记的归属凭证读）。
-    #[cfg(feature = "file")]
-    let mut winning_script: Option<String> = None;
-    #[cfg(feature = "file")]
-    {
-        let auto_path = interp.global_get("auto_path")
-            .map(|v| v.as_str().to_string())
-            .unwrap_or_default();
-        if !auto_path.is_empty() {
-            if let Some(list) = Value::from_str(&auto_path).as_list() {
-                // zipfs 卷根（//zipfs:/app）——pkgIndex 也可能在挂载卷内
-                // （oracle 的库 = zipfs 内嵌同形）；walk 以挂载文件清单
-                // 展开（zipfs 只读，无子目录物化）。
-                let mut zipfs_files: Vec<String> = Vec::new();
-                for dir in &list {
-                    if dir.as_str().starts_with("//zipfs:") {
-                        let prefix = dir.as_str().trim_end_matches('/').to_string();
-                        for f in interp.zipfs.list_all() {
-                            if f.starts_with(&prefix) {
-                                zipfs_files.push(f);
-                            }
-                        }
-                    }
-                }
-                if !zipfs_files.is_empty() {
-// perf-lint:expect(PERF012, reason = "once-per-package-directory scan — zipfs 卷 pkgIndex 冷路径")
-                    for f in &zipfs_files {
-                        if !f.ends_with("/pkgIndex.tcl") {
-                            continue;
-                        }
-                        let dir = f
-                            .rsplit_once('/')
-                            .map(|(d, _)| d.to_string())
-                            .unwrap_or_default();
-                        // 归属凭证：source 期间登记捕捉本 pkgIndex（与
-                        // 磁盘扫描同构）。
-                        interp.pkg_sourcing_pkgindex = Some(f.clone());
-                        let _ = interp.eval_isolated(&format!(
-                            "set dir {{{d}}}; source {{{f}}}",
-                            d = dir,
-                            f = f
-                        ));
-                        interp.pkg_sourcing_pkgindex = None;
-                        if let Some(v) = interp.packages.get(&name).cloned() {
-                            if satisfied(&v) {
-                                commit_package_files(interp, &name, None);
-                                return Ok(Value::from_str(&v));
-                            }
-                        }
-                        let ran = run_ifneeded(interp, &name, &satisfied);
-                        if let RanIfneeded::Provided { script } = &ran {
-                            if let Some(v) = interp.packages.get(&name).cloned() {
-                                commit_package_files(interp, &name, Some(script));
-                                return Ok(Value::from_str(&v));
-                            }
-                        }
-                    }
-                }
-                for dir in &list {
-                    if dir.as_str().starts_with("//zipfs:") {
-                        continue;
-                    }
-                    let mut stack: Vec<(std::path::PathBuf, usize)> =
-                        vec![(std::path::PathBuf::from(dir.as_str()), 0)];
-                    // perf-lint:expect(PERF012, reason = "once-per-package-directory scan — require 的冷路径 pkgIndex 树扫描")
-                    while let Some((d, depth)) = stack.pop() {
-                        let pkgindex = d.join("pkgIndex.tcl");
-                        if pkgindex.is_file() {
-                            // 归属凭证：source 期间 `package ifneeded`
-                            // 登记捕捉本 pkgIndex（注册时认领——oracle
-                            // 跨 require 同形）。
-                            #[cfg(feature = "package")]
-                            {
-                                interp.pkg_sourcing_pkgindex =
-                                    Some(pkgindex.display().to_string());
-                            }
-                            let _ = interp.eval_isolated(&format!(
-                                "set dir {{{}}}; source {{{}}}",
-                                d.display(),
-                                pkgindex.display()
-                            ));
-                            #[cfg(feature = "package")]
-                            {
-                                interp.pkg_sourcing_pkgindex = None;
-                            }
-                            if let Some(v) = interp.packages.get(&name).cloned() {
-                                if satisfied(&v) {
-                                    commit_package_files(
-                                        interp, &name, winning_script.as_deref(),
-                                    );
-                                    return Ok(Value::from_str(&v));
-                                }
-                            }
-                            let ran = run_ifneeded(interp, &name, &satisfied);
-                            if let RanIfneeded::Provided { script } = &ran {
-                                #[cfg(feature = "file")]
-                                {
-                                    winning_script = Some(script.clone());
-                                }
-                                if let Some(v) = interp.packages.get(&name).cloned() {
-                                    commit_package_files(
-                                        interp, &name, winning_script.as_deref(),
-                                    );
-                                    return Ok(Value::from_str(&v));
-                                }
-                            }
-                        }
-                        if depth < 4 {
-                            if let Ok(rd) = std::fs::read_dir(&d) {
-                                let mut subs: Vec<std::path::PathBuf> = rd
-                                    .flatten()
-                                    .map(|e| e.path())
-                                    .filter(|p| p.is_dir())
-                                    .collect();
-                                subs.sort();
-                                for p in subs {
-                                    stack.push((p, depth + 1));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 3b) package unknown 兜底处理器（init.tcl 设 tm 的
-    //     `::tcl::tm::UnknownHandler ::tclPkgUnknown`）：脚本 + 包名 +
-    //     requirements，跑完复查 provided。
+    // 3) 委托 Tcl `package unknown` 处理器（默认由 vendored `init.tcl` +
+    //    `tm.tcl` 设为 `::tcl::tm::UnknownHandler ::tclPkgUnknown`）在全局
+    //    作用域 `#0` 执行（`tclPkg.c:Tcl_PkgRequireProc`）——移除此前用
+    //    Rust 重复实现的 130 行 `$auto_path`/zipfs `pkgIndex.tcl` 扫描器
+    //    （满足约束②「已有 Tcl 实现的禁止用 Rust 实现」并同步修复 ARCH-TODO
+    //    N8：`namespace eval ns { package require ... }`）。
     if let Some(handler) = interp.package_unknown_handler.clone() {
-        let mut call = format!("{{ {handler}}} {{ {name}}}");
-        // perf-lint:expect(PERF012, reason = "require 冷路径收尾 — requirement 逐词拼接，一次性调用构造")
+        let mut call_words: Vec<Value> = Value::from_str(&handler)
+            .as_list()
+            .unwrap_or_else(|| vec![Value::from_str(&handler)]);
+        call_words.push(Value::from_str(&name));
         for r in &reqs {
-            call.push_str(&format!(" {{ {r}}}"));
+            call_words.push(Value::from_str(r));
         }
-        let _ = interp.eval_isolated(&call);
+        let call_script = Value::from_list(&call_words).as_str().to_string();
+        let _ = eval_global_pkg(interp, &call_script);
         if let Some(v) = interp.packages.get(&name).cloned() {
             if satisfied(&v) {
+                #[cfg(feature = "file")]
+                commit_package_files(interp, &name, None);
                 return Ok(Value::from_str(&v));
             }
             return Err(version_conflict(&name, &v, &reqs, exact));
+        }
+        match run_ifneeded(interp, &name, &satisfied) {
+            RanIfneeded::Provided { script } => {
+                #[cfg(feature = "file")]
+                commit_package_files(interp, &name, Some(&script));
+                if let Some(v) = interp.packages.get(&name).cloned() {
+                    if satisfied(&v) {
+                        return Ok(Value::from_str(&v));
+                    }
+                    return Err(version_conflict(&name, &v, &reqs, exact));
+                }
+            }
+            RanIfneeded::RanNoProvide => {
+                let ver = interp
+                    .packages_ifneeded
+                    .get(&name)
+                    .and_then(|entries| {
+                        entries
+                            .iter()
+                            .filter(|(ver, _, _)| satisfied(ver))
+                            .map(|(ver, _, _)| ver.clone())
+                            .max_by(|a, b| compare_versions(a, b).cmp(&0))
+                    })
+                    .unwrap_or_default();
+                return Err(Error::runtime(
+                    format!("attempt to provide package {name} {ver} failed: no version of package {name} provided"),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            RanIfneeded::NotRegistered => {}
         }
     }
 
@@ -322,6 +229,25 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         format!("can't find package {name}"),
         crate::error::ErrorCode::NotFound,
     ))
+}
+
+/// Evaluate a `package unknown` or `package ifneeded` script at global scope
+/// (`::`, empty call frames — matching Tcl 9.1 `TCL_EVAL_GLOBAL` in `tclPkg.c`).
+fn eval_global_pkg(interp: &mut Interp, script: &str) -> Result<Value> {
+    let saved_frames = std::mem::take(&mut interp.frames);
+    let saved_ns_stack = std::mem::take(&mut interp.ns_stack);
+    let saved_ns_fids = std::mem::take(&mut interp.ns_frame_ids);
+    let saved_ns_l0 = std::mem::take(&mut interp.ns_level0);
+    let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
+    let saved_ns = std::mem::replace(&mut interp.current_namespace, interp.ns_root);
+    let r = interp.eval_isolated(script);
+    interp.current_namespace = saved_ns;
+    interp.phys_call_frame = saved_phys;
+    interp.ns_level0 = saved_ns_l0;
+    interp.ns_frame_ids = saved_ns_fids;
+    interp.ns_stack = saved_ns_stack;
+    interp.frames = saved_frames;
+    r
 }
 
 /// ifneeded 面：取满足 requirement 的最高版本执行登记脚本；命中并
@@ -353,7 +279,7 @@ fn run_ifneeded(
         });
     match script {
         Some(s) => {
-            let _ = interp.eval_isolated(&s);
+            let _ = eval_global_pkg(interp, &s);
             if interp.packages.contains_key(name) {
                 RanIfneeded::Provided { script: s }
             } else {
@@ -451,7 +377,10 @@ fn pkg_ifneeded(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[2].as_str().to_string();
     let version = args[3].as_str().to_string();
     if args.len() == 5 {
-        let src = interp.pkg_sourcing_pkgindex.clone();
+        let src = interp.pkg_sourcing_pkgindex.clone().or_else(|| {
+            let s = interp.script_name();
+            (!s.is_empty()).then(|| s.to_string())
+        });
         let entries = interp.packages_ifneeded.entry(name).or_default();
         match entries.iter_mut().find(|(v, _, _)| *v == version) {
             Some(slot) => {

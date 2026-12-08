@@ -119,11 +119,12 @@ fn remove_first_trace(v: &mut Vec<VarTrace>, ops: &[String], script: &str) {
     }
 }
 
-/// Split `name` into (base, Some(elem)) when it is an element reference.
+/// Split `name` into (base, Some(elem)) when it is an element reference
+/// (including Tcl 9 empty-name array `(elem)` where `open == 0`, ARCH-TODO N6.3).
 fn split_elem(name: &str) -> Option<(&str, &str)> {
     let open = name.find('(')?;
     let close = name.rfind(')')?;
-    if close == name.len() - 1 && open > 0 {
+    if close == name.len() - 1 && close > open {
         Some((&name[..open], &name[open + 1..close]))
     } else {
         None
@@ -451,7 +452,12 @@ impl Interp {
             let saved_subst = std::mem::take(&mut self.err_from_subst);
             let saved_pending = self.err_pending_top.take();
             let saved_chain = std::mem::take(&mut self.err_pending_chain);
+            let saved_offset = self.line_offset;
+            self.line_offset = 0;
+            self.push_cmd_frame(crate::interp::tip280::CmdFrameKind::Eval, None, 1);
             let r = self.eval(&cmd);
+            self.pop_cmd_frame();
+            self.line_offset = saved_offset;
             self.err_from_subst = saved_subst;
             self.err_pending_top = saved_pending;
             self.err_pending_chain = saved_chain;
@@ -644,6 +650,27 @@ impl Interp {
                     .collect()
             })
             .unwrap_or_default();
+        if op == "delete" {
+            // tclsh fires a command's delete trace ONCE: consume the
+            // registration up front so a nested delete (a callback deleting
+            // the enclosing namespace — `namespace-56.2`) cannot re-fire it.
+            self.cmd_traces.remove(key);
+            self.exec_traces.remove(key);
+        }
+        self.fire_cmd_traces_scripts(key, old, new, op, scripts);
+    }
+
+    /// Fire previously-extracted trace scripts (the [`Self::fire_cmd_traces`]
+    /// body) — used by `namespace delete` which must consume the registration
+    /// itself, before the callback runs.
+    pub(crate) fn fire_cmd_traces_scripts(
+        &mut self,
+        key: &str,
+        old: &str,
+        new: &str,
+        op: &str,
+        scripts: Vec<String>,
+    ) {
         let qual = |v: &str| {
             if v.is_empty() {
                 String::new()
@@ -660,7 +687,6 @@ impl Interp {
             let _ = self.eval_isolated(&cmd);
         }
         if op == "delete" {
-            self.cmd_traces.remove(key);
             // Execution traces are command traces too: a deleted command
             // must not leave its handlers (and their captured scripts)
             // registered.

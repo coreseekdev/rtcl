@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 mod cursor;
-mod escape;
+pub(crate) mod escape;
 pub mod scan; // 边界扫描单一规则源（G1 1.4）——外部消费者经 lib.rs 再导出
 pub mod token;  // Public for re-export in lib.rs
 mod tokens;
@@ -134,10 +134,6 @@ fn parse_command(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Command> {
     // 滞留值——前导空行/续行体的命令行曾 -k，复合续行面总根）。
     let line = cur.tokenizer_line();
     let start = cur.pos();
-    if std::env::var_os("RTCL_PL").is_some() {
-        let head = cur.slice(start);
-        eprintln!("PL line={} start={} head={:?}", line, start, &head[..head.len().min(20)]);
-    }
     let mut words = Vec::new();
     let mut word_srcs = Vec::new();
 

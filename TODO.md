@@ -788,6 +788,10 @@ BASELINE 2026-11-29/30 勘误节。）
   带。回退至 4fbeb333 绿态；lineDoc 专项批设计补：**return 括号词
   inline 的遮蔽失效链适配**为前置件（M3 epoch 链对 return 词路径的
   覆盖核查）。
+  **try_compile_sub cook 判回退纯态（7de0116a）**：bs-nl 括号
+  inline 化 = errorInfo 状态面残差（switch 4.1/4.5 钉形：早序案例
+  errorInfo 遗留交互）——judge/gen_switch 回绿，bs-nl 复合面 =
+  lineDoc 批余量（含 return 遮蔽前置件与状态面适配两前置件）。
   **余**：复合续行形 48 面**决定性矩阵已钉**（bsnl5.tcl 四形：
   P1 无续=3 ✓、P2 前置续=10 ✓、P3 内嵌续 oracle 17=自身物理行
   rtcl 15=-2、P4 双续 oracle 25=自身+2 rtcl 22=-3——律 = tclsh bcc

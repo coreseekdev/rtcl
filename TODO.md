@@ -773,6 +773,13 @@ BASELINE 2026-11-29/30 勘误节。）
   的词序）/content_start/line_base/前导换行四层交互——P3/P4 余
   -2/-3、p3.tcl 余 -1 = lineDoc 专项批（tclCompile.c 的 lineDoc/
   bs-offset 移植，含 if 体 word-idx 层）。
+  **tclsh 行律源定谳（2026-12-08，TIP 280）**：TclAdvanceContinuations
+  （tclBasic.c:5722）= parser 折除 bs-nl（→空格）并记入 **clNext 表**
+  （续行位置）；行计器越过记录位即 +1。报告行 = **cooked 行 + 已过
+  bump 数**。rtcl 单根定谳 = **parser 前导空行不计数**（体首 \n 被
+  吃：体单元 parse 的 cmd.line 少 +k——全量行 -k 的总根！）。修复 =
+  parser 行计器的前导换行 bump（一处）→ 全形状物理行 ✓；随后
+  lineDoc 的 clNext 表移植（bs-nl 每处 +1）= 二环余面。
   **二环回退定谳（2026-12-08 续）**：四件重落（cook 判/return
   spanned 开关/raw 回退/cook_equiv）实测 bsnl5 全绿 BUT
   **gen_namespace 41.2/41.3 回归**（`proc set` 遮蔽体 × return

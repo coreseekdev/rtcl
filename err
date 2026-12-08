@@ -1,4 +1,0 @@
-
-	puts stdout out
-	puts stderr err
-    

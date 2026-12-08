@@ -1,7 +1,0 @@
-
-    puts -nonewline [lindex $argv 0]
-    foreach str [lrange $argv 1 end] {
-	puts -nonewline " $str"
-    }
-    puts {}
-    exit

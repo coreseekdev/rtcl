@@ -1,4 +1,0 @@
-
-    puts stdout [join $argv]
-    puts stderr [lindex $argv 1]
-    exit

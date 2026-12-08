@@ -770,8 +770,12 @@ BASELINE 2026-11-29/30 勘误节。）
   lineDoc/bs-offset 机制 = parser 专项批）；harness 上下文形
   （RunTest 链）第三环。
   **余段**：chan.test 全文件挂点 = **chan-16.9**（socket pending
-  input 环——worktree A/B 双侧挂的简化复现 = 无换行 gets 恒 -1 的
-  复现缺陷；真面需 tcltests::localIPv4Address 全形深查）；ioCmd/
+  input 环）；**exit 挂最小复现已得**（/tmp/c169c.tcl 12 行：非阻塞
+  accepted socket + readable 触发 + pending>阈 read 消费 + vwait 正
+  常返回 + 脚本尾 **进程出口挂**（oracle 净出）——chan/net 关闭路径
+  的 watch/注册 teardown 泄漏或阻塞，socket -server + 无 watch 客户
+  端净出（sockexit/2 ✓）→ 挂点 = **被读消费过的 accepted socket**
+  的关闭面）；ioCmd/
   zlib/fCmd/unixFCmd/unicodeNormalize/http 形态各查（ERR 类 = 交互
   /socket 依赖面）；X11 tcl:* 面 66 项；B 批推进（上案）；apply cmd
   as-typed；顶层钳 cmd 文本；X7 N6.3；X9 complete/order。

@@ -781,6 +781,12 @@ BASELINE 2026-11-29/30 勘误节。）
   line_read 的无换行尾段 = pending_raw 累积 + WouldBlock 断出
   unread_bytes 退回输入缓冲（gets = -1、fblocked = would_block 位、
   pending input = 缓冲余量）——oracle D:-1/0/0/1/36 逐字节全同。
+  **chan 17.4 翻绿（1abffc0f）——chan.test 42/42 全绿零跳收官**：
+  `chan pipe` = 进程内共享缓冲 pipe（PipeShared Mutex，无 fd）——
+  poll/fd 机器不适用；readiness = **同步缓冲检查**（PipeReaderEnd =
+  有未读数据即 readable、PipeWriterEnd = 恒 writable）——事件泵逐
+  泵调用即触发。oracle 17.4 钉形（WROTE→FIRED→DONE:1）逐字节全同。
+  ERR→complete→38→40→**42** 五步全绿三部曲收官。 Chan test 全绿。
   **chan 缓冲语义批已落（b34d54aa）**：FileChannel out_buf + 排空
   全点（write/flush/seek/read/close）+ puts 的 full-buffered 不尾随
   flush 门 + pending input/output 实数（BufReader 余量/out_buf 长）

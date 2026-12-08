@@ -1910,9 +1910,11 @@ fn ns_ensemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "exists" => {
             let mut out = Vec::new();
             for a in &args[3..] {
-                out.push(Value::from_bool(
-                    find_ensemble_key(interp, a.as_str()).is_some(),
-                ));
+                // std 族根（::dict 等）= oracle 的真 ensemble（X10）——
+                // 未物化时也判 exists（configure 读取按默认表合成）。
+                let exists = find_ensemble_key(interp, a.as_str()).is_some()
+                    || family_root_key(interp, a.as_str()).is_some();
+                out.push(Value::from_bool(exists));
             }
             Ok(Value::from_list(&out))
         }
@@ -2858,6 +2860,61 @@ fn dispatch_ensemble_resolved(
 }
 
 /// `namespace ensemble configure ensemble ?-option value ...?`
+/// std family root（`::dict`/`::string`/…）→ 虚拟 ensemble 物化
+/// （ARCH-TODO X10/nre-4.2，2026-12-09）：oracle 的 std 族根是真
+/// ensemble（`namespace ensemble configure ::dict` 可读可写，tclsh 编译
+/// 器对未重映射的 dict 走内联快路径——重映射即落 ensemble 分派）。
+/// rtcl 同构：未配置时保持 Builtin 直分派（零开销），**首次 configure
+/// 写**把族根物化为真 EnsembleDef（map = 子命令 → `::tcl::<fam>::<sub>`
+/// ——这些 per-sub 命令已在册），facet 翻转 Ensemble 后分派走
+/// `dispatch_ensemble`，随后的读取走既有 `cmd.ensembles` 面。
+fn family_root_key(interp: &Interp, typed: &str) -> Option<String> {
+    let (key, facet) = resolve_command_common(interp, typed)?;
+    if facet != CmdFacet::Builtin {
+        return None;
+    }
+    let leaf = key.rsplit("::").next()?;
+    if ens_family_subs(leaf).is_some() {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+/// Materialize the family-root virtual ensemble for `key` (`::dict` etc.):
+/// inserts a real `EnsembleDef` whose map is the family's identity map
+/// (`<sub> → ::tcl::<fam>::<sub>` — the per-sub commands are already
+/// registered).  The builtin entry stays shadowed beneath the ensemble
+/// facet (tclsh rename-shadow semantics); idempotent.
+fn materialize_family_ensemble(interp: &mut Interp, key: &str) {
+    let fam = key.rsplit("::").next().unwrap_or(key).to_string();
+    let (subs, _) = match ens_family_subs(&fam) {
+        Some(s) => s,
+        None => return,
+    };
+    if interp.cmd.ensembles.contains_key(key) {
+        return;
+    }
+    let ns = format!("::tcl::{}", fam);
+    let map: Vec<(String, Vec<String>)> = subs
+        .iter()
+        .map(|s| (s.to_string(), vec![format!("{}::{}", ns, s)]))
+        .collect();
+    let mut def = crate::interp::EnsembleDef {
+        namespace: ns,
+        map: Vec::new(),
+        map_vals: Vec::new(),
+        prefixes: true,
+        subcommands: None,
+        unknown: None,
+        parameters: Vec::new(),
+    };
+    def.set_map(map);
+    interp.cmd.ensembles.insert(key.to_string(), Rc::new(def));
+    interp.note_new_command(key);
+    interp.note_cmd_mutation();
+}
+
 fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
         return Err(Error::wrong_args_with_usage(
@@ -2869,34 +2926,43 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // The ensemble command name — or the name of its backing namespace
     // (45.1: `namespace ensemble configure ::ns` inside `ns` names the
     // namespace whose attached ensemble is meant).
-    let key = find_ensemble_key(interp, &typed)
-        .or_else(|| {
-            let ns = if typed.starts_with("::") {
-                normalise(&typed)
-            } else if interp.syms.borrow().get(interp.current_namespace) == "::" {
-                format!("::{}", typed)
-            } else {
-                qualify(interp.syms.borrow().get(interp.current_namespace), &typed)
-            };
-            interp
-                .cmd.ensembles
-                .iter()
-                .find(|(_, def)| def.namespace == ns)
-                .map(|(k, _)| k.clone())
-        })
-        .ok_or_else(|| {
-        if command_exists(interp, &typed) {
-            Error::runtime(
-                format!("\"{}\" is not an ensemble command", typed),
-                ErrorCode::InvalidOp,
-            )
+    let key = match find_ensemble_key(interp, &typed).or_else(|| {
+        let ns = if typed.starts_with("::") {
+            normalise(&typed)
+        } else if interp.syms.borrow().get(interp.current_namespace) == "::" {
+            format!("::{}", typed)
         } else {
-            Error::runtime(
-                format!("unknown command \"{}\"", typed),
-                ErrorCode::NotFound,
-            )
-        }
-    })?;
+            qualify(interp.syms.borrow().get(interp.current_namespace), &typed)
+        };
+        interp
+            .cmd.ensembles
+            .iter()
+            .find(|(_, def)| def.namespace == ns)
+            .map(|(k, _)| k.clone())
+    }) {
+        Some(k) => k,
+        // std family root（::dict 等）：configure 写把虚拟 ensemble 物化
+        // （X10）；此后读写走既有 cmd.ensembles 面。
+        None => match family_root_key(interp, &typed) {
+            Some(k) => {
+                materialize_family_ensemble(interp, &k);
+                k
+            }
+            None => {
+                return Err(if command_exists(interp, &typed) {
+                    Error::runtime(
+                        format!("\"{}\" is not an ensemble command", typed),
+                        ErrorCode::InvalidOp,
+                    )
+                } else {
+                    Error::runtime(
+                        format!("unknown command \"{}\"", typed),
+                        ErrorCode::NotFound,
+                    )
+                });
+            }
+        },
+    };
     // Commands that exist as procs/builtins/aliases but not ensembles.
     if args.len() == 1 {
         // Full option list, tclsh's fixed order.

@@ -68,6 +68,20 @@ pub trait Channel: Send {
     fn set_sock_blocking(&mut self, _enable: bool) -> Option<io::Result<()>> {
         None
     }
+    /// X13/chan-16.8：pending input = 输入缓冲余量（缺省 0——无内部
+    /// 缓冲的通道面）。
+    fn pending_input(&self) -> usize {
+        0
+    }
+    /// X13/chan-16.13：pending output = TCL 级输出缓冲长（缺省 0）。
+    fn pending_output(&self) -> usize {
+        0
+    }
+    /// X13/chan-16.13：full-buffering 的 TCL 级输出缓冲挂点（缺省
+    /// None = 非 buffer 面 write-through）。调用方 = puts 编码管线。
+    fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> {
+        None
+    }
 
     fn close_at_exit(self: Box<Self>) -> io::Result<()> {
         self.close()
@@ -269,6 +283,16 @@ pub(crate) fn channel_write_str_cfg(
     let translated = translate_output(s, cfg.translation_out);
     let encoded = crate::encoding::encode_cont(&translated, &cfg.encoding, !cfg.enc_started);
     cfg.enc_started = true;
+    // X13/chan-16.13（oracle 缓冲律 2026-12-08）：full-buffering =
+    // **TCL 级输出缓冲**（编码后入 out_buf，flush/seek/read/close 排
+    // 空——pending output = 缓冲长，oracle 513/0 钉形）；line/none =
+    // write-through（原口径）。
+    if cfg.buffering == Buffering::Full {
+        if let Some(buf) = ch.out_buffer_mut() {
+            buf.extend_from_slice(&encoded);
+            return Ok(encoded.len());
+        }
+    }
     write_all_bytes(ch, &encoded)?;
     Ok(encoded.len())
 }
@@ -3559,6 +3583,10 @@ enum FileMode {
 struct FileChannel {
     mode: FileMode,
     at_eof: bool,
+    /// X13/chan-16.13（oracle 缓冲律 2026-12-08）：full-buffering 的
+    /// **TCL 级输出缓冲**（puts 入缓冲、flush/seek/read/close 排空—
+    /// pending output = 本缓冲长，oracle 513/0 钉形）。
+    out_buf: Vec<u8>,
     /// ReadWrite 的共享逻辑位置（tclsh r+ 单一位置语义，D-28）：读经
     /// BufReader 预读使底层 fd 位置超前于逻辑位，写前必须把 fd 回卷到
     /// 逻辑位（弃缓冲）再写，否则读后写落到错误偏移。Read/Write 模式
@@ -3567,19 +3595,39 @@ struct FileChannel {
 }
 
 impl FileChannel {
+    /// X13/chan-16.13：排空 TCL 级输出缓冲（write 直落 fd；写前/读
+    /// 前/seek 前/flush/close 全点调用）。
+    fn drain_out_buffer(&mut self) -> io::Result<()> {
+        if self.out_buf.is_empty() {
+            return Ok(());
+        }
+        let buf = std::mem::take(&mut self.out_buf);
+        match &mut self.mode {
+            FileMode::Write(f) => f.write_all(&buf),
+            FileMode::ReadWrite(r) => {
+                let pos = self.rw_pos.unwrap_or(0);
+                r.seek(io::SeekFrom::Start(pos))?;
+                r.get_mut().write_all(&buf)?;
+                self.rw_pos = Some(pos + buf.len() as u64);
+                Ok(())
+            }
+            FileMode::Read(_) => Ok(()),
+        }
+    }
     fn new_read(f: std::fs::File) -> Self {
-        FileChannel { mode: FileMode::Read(BufReader::new(f)), at_eof: false, rw_pos: None }
+        FileChannel { mode: FileMode::Read(BufReader::new(f)), at_eof: false, rw_pos: None, out_buf: Vec::new() }
     }
     fn new_write(f: std::fs::File) -> Self {
-        FileChannel { mode: FileMode::Write(f), at_eof: false, rw_pos: None }
+        FileChannel { mode: FileMode::Write(f), at_eof: false, rw_pos: None, out_buf: Vec::new() }
     }
     fn new_readwrite(f: std::fs::File) -> Self {
-        FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(0) }
+        FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(0), out_buf: Vec::new() }
     }
 }
 
 impl Channel for FileChannel {
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.drain_out_buffer()?;
         let n = match &mut self.mode {
             FileMode::Read(r) => r.read(buf)?,
             FileMode::ReadWrite(r) => {
@@ -3597,6 +3645,7 @@ impl Channel for FileChannel {
         Ok(n)
     }
     fn read_line(&mut self) -> io::Result<Option<String>> {
+        self.drain_out_buffer()?;
         let mut line = String::new();
         let n = match &mut self.mode {
             FileMode::Read(r) => r.read_line(&mut line)?,
@@ -3635,6 +3684,7 @@ impl Channel for FileChannel {
         Ok(s)
     }
     fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.drain_out_buffer()?;
         match &mut self.mode {
             FileMode::Write(f) => f.write(data),
             FileMode::ReadWrite(r) => {
@@ -3652,6 +3702,7 @@ impl Channel for FileChannel {
         }
     }
     fn flush(&mut self) -> io::Result<()> {
+        self.drain_out_buffer()?;
         match &mut self.mode {
             FileMode::Write(f) => f.flush(),
             FileMode::ReadWrite(r) => r.get_mut().flush(),
@@ -3659,6 +3710,8 @@ impl Channel for FileChannel {
         }
     }
     fn seek(&mut self, whence: io::SeekFrom) -> io::Result<u64> {
+        // tclsh：seek 前排空 pending output（16.13 语义面）。
+        self.drain_out_buffer()?;
         let pos = match &mut self.mode {
             FileMode::Read(r) => r.seek(whence)?,
             FileMode::Write(f) => f.seek(whence)?,
@@ -3681,6 +3734,22 @@ impl Channel for FileChannel {
         self.seek(io::SeekFrom::Current(0))
     }
     fn eof(&self) -> bool { self.at_eof }
+    fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> {
+        Some(&mut self.out_buf)
+    }
+    /// X13/chan-16.13：pending input = 输入缓冲余量（BufReader 预读
+    /// 残余——oracle 16.8 钉形 = 8）；pending output = out_buf 长
+    ///（16.13 钉形 = 513/0）。
+    fn pending_input(&self) -> usize {
+        match &self.mode {
+            FileMode::Read(r) => r.buffer().len(),
+            FileMode::ReadWrite(r) => r.buffer().len(),
+            FileMode::Write(_) => 0,
+        }
+    }
+    fn pending_output(&self) -> usize {
+        self.out_buf.len()
+    }
     fn set_at_eof(&mut self) { self.at_eof = true; }
     /// 块读快路径面：BufReader 自身的缓冲即预读块（fill_buf/consume
     /// 不脱同步——tell/seek/r+ 写回卷的位置语义仍由 BufReader 记账）。
@@ -3716,7 +3785,12 @@ impl Channel for FileChannel {
             FileMode::Write(_) => {}
         }
     }
-    fn close(self: Box<Self>) -> io::Result<()> { Ok(()) }
+    fn close(mut self: Box<Self>) -> io::Result<()> {
+        // X13/chan-16.13：close 前排空 pending output（oracle 全缓冲
+        // 语义——未 flush 的内容必须落盘）。
+        let _ = self.drain_out_buffer();
+        Ok(())
+    }
     #[cfg(unix)]
     fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
         // A duplicate shares the file's position: what the child writes

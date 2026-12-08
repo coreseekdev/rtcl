@@ -2473,9 +2473,15 @@ let ch = interp.channels.get_mut(chan_id).unwrap();
     if !supported {
         return Ok(Value::from_int(-1));
     }
-    // Reads and writes go straight through to the OS, so nothing is ever
-    // buffered inside the interpreter for a healthy channel.
-    Ok(Value::from_int(0))
+    // X13/chan-16.8/16.13（oracle 缓冲律 2026-12-08）：pending = 通道
+    // 内部缓冲实数（输入 = 预读块余量——16.8 钉形 8；输出 = TCL 级
+    // out_buf 长——16.13 钉形 513/0）。
+    let ch = interp.channels.get_mut(chan_id).unwrap();
+    Ok(Value::from_int(if reading {
+        ch.pending_input() as i64
+    } else {
+        ch.pending_output() as i64
+    }))
 }
 
 /// `chan create mode cmdprefix` — build a reflected channel.

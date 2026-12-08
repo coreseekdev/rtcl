@@ -235,8 +235,13 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ))?;
 
         let defer = ch.flush_deferred();
+        // X13/chan-16.13（oracle 缓冲律 2026-12-08）：full-buffering 的
+        // puts = **不尾随 flush**（内容入 out_buf 待显式 flush/seek/
+        // read/close——pending output = 缓冲长 513/0 钉形）；line/none
+        // 与 connecting 缓冲面照旧尾随。
+        let full_buffered = cfg.buffering == crate::channel::Buffering::Full;
         let wr = crate::channel::channel_write_str_cfg(ch, cfg, &out);
-        let fl = if wr.is_ok() && !defer { ch.flush().err() } else { None };
+        let fl = if wr.is_ok() && !defer && !full_buffered { ch.flush().err() } else { None };
         let _ = (ch, cfg);
         // tclsh 形：`error writing "<chan>": <strerror>` /
         // `error flushing "<chan>": <strerror>` + POSIX errorCode。

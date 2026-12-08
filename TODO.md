@@ -762,9 +762,13 @@ BASELINE 2026-11-29/30 勘误节。）
   行非内层行，oracle C 钉形 = 9）；body provenance 回 verbatim +
   braced 同灶锚定（cook_braced_bsnl——info-30 的 bs-nl 值两侧同
   len 钉形）。简单续行矩阵 BSNL2 五形全绿；vm-lib 909、全套持平。
-  **余**：复合续行形 48 面（if 体 + 双 bs-nl 的 +1 律——tclsh bcc
-  的 recorded-offset bump 深水）第二环；harness 上下文形（RunTest
-  链）第三环。
+  **余**：复合续行形 48 面**决定性矩阵已钉**（bsnl5.tcl 四形：
+  P1 无续=3 ✓、P2 前置续=10 ✓、P3 内嵌续 oracle 17=自身物理行
+  rtcl 15=-2、P4 双续 oracle 25=自身+2 rtcl 22=-3——律 = tclsh bcc
+  的 recorded-bs-offset bump（每 bs-nl 对其后行 +1，P2/P4 同形异
+  果 = 帧字边界交互，钉形无法反推）→ 需移植 tclCompile.c 的
+  lineDoc/bs-offset 机制 = parser 专项批）；harness 上下文形
+  （RunTest 链）第三环。
   **余段**：chan.test 全文件挂点 = **chan-16.9**（socket pending
   input 环——worktree A/B 双侧挂的简化复现 = 无换行 gets 恒 -1 的
   复现缺陷；真面需 tcltests::localIPv4Address 全形深查）；ioCmd/

@@ -466,28 +466,15 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp
         .ns_level0
         .push(interp.cur_cmd_text.slice(&interp.cur_source).to_string());
-    // C1 存活窗口：同前缀 ns-eval **重建体**入口把 ns_eval_keep 条目
-    // 移交 `ns_eval_keep_rebuild`（键 + 值快照）——体退出时仅当值未被
-    // 本体重写才清（oracle 钉形 2026-12-06 dbg_keep/dbg_keep2：abs 重
-    // 建后旧 v（未重写）死、重建体重声明同名（值已改写）存；裸重建树
-    // 随僵尸整体消亡不受此影响——D-2 前缀清扫兜底）。旧形「入口直接
-    // retain 清单」使未重写的旧键失管（ns_zombie_rebuild shape4 的
-    // absV 面）。
-    {
-        let flat_prefix = var_key(&format!("{}::", qualified));
-        if !flat_prefix.is_empty() {
-            let (moved, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut interp.ns_eval_keep)
-                .into_iter()
-                .partition(|k| k.starts_with(&flat_prefix));
-            interp.ns_eval_keep = rest;
-            for k in moved {
-                let snap = interp.global_get(&k).cloned();
-                interp
-                    .ns_eval_keep_rebuild
-                    .push((k, snap.unwrap_or_else(Value::unset)));
-            }
-        }
-    }
+    // X15/B 批（oracle 栈位律 2026-12-08）：ns eval 体 = **真帧**——
+    // bare `info frame` 计数 2（T-bare 1）、`info level` 体 1、负层
+    // -1 = 体帧（E0/Em1 钉形）。变量解析律不动：真帧的 ns_depth =
+    // **开体前**计数（scope_frame_idx 的 `f.ns_depth >= ns_open` 门
+    // 判假 → 未限定名仍落 ns 表——原 ns_level0 交错算术的原语义平移
+    // 到帧上）。帧 provenance：body word 锚定捕获（E0 绝对行 +
+    // file 键——body_provenance 同 cmd_proc/cmd_apply）；proc_name =
+    // None（oracle ns 帧无 proc 键）；level0 = 调用词（info level 0 =
+    // ns-eval 命令文本——ns_call_text 同源）。
     interp.ns_stack.push(qualified.clone());
     // CALL 条目载荷 = 本次 ns-eval 的**调用词**重建（tclsh 用
     // framePtr 的 objv；与 info level 0 的源文本可能不同）。

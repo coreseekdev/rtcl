@@ -307,6 +307,10 @@ pub(crate) struct CallFrame {
     /// apply 帧：lambda 词元原文（oracle `lambda` 键——apply 帧无 proc
     /// 键，`lambda {params body}` 整词元）。named proc = None。
     pub(crate) lambda_term: Option<Rc<str>>,
+    /// X15/B 批（2026-12-08）：ns eval 真帧旗——uplevel/upvar 位置链
+    /// **透明**（tclsh 的 varFrame ≠ call frame：uplevel 1 跳过、info
+    /// level 计、info frame 计、变量解析走 ns_depth 交错门）。
+    pub(crate) is_ns_frame: bool,
     /// Namespace active at CALL time — the context of the caller's script
     /// (e.g. the body of a `namespace eval` this proc was invoked from).
     /// `uplevel` relative levels target this context when the caller is

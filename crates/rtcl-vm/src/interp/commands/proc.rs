@@ -114,7 +114,9 @@ pub(super) fn body_provenance(
         None => return (None, 0),
     };
     let word_line = word_abs_line(interp, word_idx).unwrap_or(0);
-    let in_word_nl = slice[..slice.len() - body.len()]
+    // 前缀 = `{`（词切片 = `{`+体+`}`——剥壳体前仅 1 字符；切片窗
+    // 曾多含体首字符——`\n` 开头体行基 +1，F0 差一钉形）。
+    let in_word_nl = slice[..1]
         .bytes()
         .filter(|&b| b == b'\n')
         .count();
@@ -699,7 +701,10 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // eval`s — as one level.  Rebuild that chain (bottom→top) from the
     // proc frames' `ns_depth` markers and the live ns-eval stack:
     // [ns evals below frame 0] frame 0 [ns evals between 0 and 1] …
-    let scopes_total = interp.frames.len() + interp.ns_stack.len();
+    // X15/B 批：ns 真帧不入计数（帧 + 其 scope 同一层级——原和式
+    // 双计，NE-uplevel-lvl 钉形）。
+    let scopes_total = interp.frames.iter().filter(|f| !f.is_ns_frame).count()
+        + interp.ns_stack.len();
     let (num_to_pop_frames, ns_trim, target_ns, target_is_ns) = match &spec {
         LevelSpec::Abs(n, word) => {
             // `#N` names the absolute Nth scope above the global level
@@ -818,6 +823,12 @@ fn uplevel_resolve_inner(interp: &Interp, target: usize) -> (usize, usize, Strin
     let mut fi = 0usize;
     let mut pos = 0usize;
     loop {
+        // X15/B 批：ns 真帧 = 位置链**透明**（tclsh varFrame ≠ call
+        // frame——uplevel 1 自 ns 体出体、NE-uplevel-lvl 0 钉形）；fi
+        // 照常物理推进（弹帧计数物理），pos 不进。
+        while fi < interp.frames.len() && interp.frames[fi].is_ns_frame {
+            fi += 1;
+        }
         // 下一占位者：scope si（若其创建序在帧 fi 之前）或帧 fi。
         let take_scope = si < ns_len && (fi >= interp.frames.len() || si < interp.frames[fi].ns_depth.min(ns_len).max(si));
         if take_scope {

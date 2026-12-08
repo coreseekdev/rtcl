@@ -1633,7 +1633,12 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // tclsh's level count includes live `namespace eval`
                 // varFrames as well as proc calls (`namespace eval x
                 // {info level}` → 1).
-                let depth = interp.frames.len() + interp.ns_level0.len();
+                let depth = interp
+                    .frames
+                    .iter()
+                    .filter(|f| !f.is_ns_frame)
+                    .count()
+                    + interp.ns_level0.len();
                 return Ok(Value::from_int(depth as i64));
             }
             let raw = args[2].as_str();
@@ -1643,7 +1648,12 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::Generic,
                 )
             })?;
-            let depth = (interp.frames.len() + interp.ns_level0.len()) as i64;
+            let depth = (interp
+                .frames
+                .iter()
+                .filter(|f| !f.is_ns_frame)
+                .count()
+                + interp.ns_level0.len()) as i64;
             // Resolve n to a 1-based position: positive is absolute;
             // negative counts back from the current level; 0 is the
             // current level itself.  At the bare global level (depth 0)
@@ -1670,6 +1680,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut entries: Vec<String> = Vec::with_capacity(depth as usize);
             let mut consumed = 0usize;
             for f in &interp.frames {
+                // X15/B 批：ns 真帧自身不入渲染（其调用词 = ns_level0
+                // 条目——交错 while/尾循环按 consumed 位补发，序不变）。
+                if f.is_ns_frame {
+                    continue;
+                }
                 while consumed < f.ns_depth && consumed < interp.ns_level0.len() {
                     entries.push(interp.ns_level0[consumed].clone());
                     consumed += 1;
@@ -2033,8 +2048,13 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let src = interp.cur_source.clone();
                 let start = (cmd_span.start as usize).min(src.len());
                 let end = (cmd_span.end as usize).min(src.len());
+                // X15（行律精化 2026-12-08）：level 0 行 = **单元相对
+                // 真行**（cur_cmd_line_abs——内联括号内容的 site 行经行
+                // 基律 = 单元绝对行；line_rel 是单命令内相对——多行体
+                // 的括号嵌套命令曾塌回 1，F0 差一钉形）。锚定换算 =
+                // unit_base + 单元相对行 - 1（渲染端统一）。
                 (
-                    interp.cur_cmd_line.max(1),
+                    interp.cur_cmd_line_abs.max(1),
                     crate::value::tcl_quote(src[start..end].trim()),
                 )
             } else {

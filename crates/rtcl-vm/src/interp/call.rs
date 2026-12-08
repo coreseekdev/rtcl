@@ -149,6 +149,7 @@ impl Interp {
                 unit_file: None,
                 unit_base: 0,
                 lambda_term: None,
+                is_ns_frame: false,
             }),
         };
         // `frame.ns`/`frame.call_ns` are *retained* across the pool
@@ -904,6 +905,7 @@ impl Interp {
         popped.unit_file = None;
         popped.unit_base = 0;
         popped.lambda_term = None;
+        popped.is_ns_frame = false;
         // Kept (cleared, with capacity) — the pooled frame reuses the
         // buffer for its next invocation's `info level 0` words.
         popped.level0.clear();
@@ -1615,6 +1617,7 @@ impl Interp {
                 unit_file: None,
                 unit_base: 0,
                 lambda_term: None,
+                is_ns_frame: false,
             }),
         };
         // SymId 值等 + Copy：身份检查写化简为普通赋值（interned 语义下
@@ -2009,6 +2012,7 @@ impl Interp {
         popped.unit_file = None;
         popped.unit_base = 0;
         popped.lambda_term = None;
+        popped.is_ns_frame = false;
         popped.level0.clear();
         if popped.tailcall.is_some() {
             popped.tailcall = None;

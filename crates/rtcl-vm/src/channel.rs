@@ -77,6 +77,15 @@ pub trait Channel: Send {
     fn pending_output(&self) -> usize {
         0
     }
+    /// X13/chan-16.9（oracle 非阻塞 gets 律 2026-12-08）：无换行尾段
+    /// **退回输入缓冲**（非阻塞 gets = -1/blocked 且数据留缓冲——
+    /// 原形尾段消费当行返回 = 数据丢失 + 16.9 -1/36 钉形破坏）。
+    /// 缺省空实现 = 非 in_buf 面。
+    fn unread_bytes(&mut self, _data: &[u8]) {}
+    /// X13/chan-16.9：非阻塞读 EWOULDBLOCK 位（fblocked/chan blocked）。
+    fn input_blocked(&self) -> bool {
+        false
+    }
     /// X13/chan-16.13：full-buffering 的 TCL 级输出缓冲挂点（缺省
     /// None = 非 buffer 面 write-through）。调用方 = puts 编码管线。
     fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> {
@@ -861,6 +870,11 @@ impl<'a> ChannelReader<'a> {
     fn line_read(&mut self, enc: &str, mode: TranslationMode) -> io::Result<Option<String>> {
         let mut out = String::new();
         let mut saw = false;
+        // X13/chan-16.9（oracle 非阻塞 gets 律 2026-12-08）：当前行
+        // （自上个行界起）的 **raw 字节累积**——WouldBlock 断出时退回
+        // 输入缓冲（数据留缓冲、gets = -1/blocked；原形尾段消费当行
+        // 返回 = 数据丢失）。
+        let mut pending_raw: Vec<u8> = Vec::new();
         let utf8 = self.cfg.encoding == "utf-8";
         loop {
             let avail = match self.ch.fill_buf() {
@@ -872,13 +886,20 @@ impl<'a> ChannelReader<'a> {
                 Err(e) => return Err(e),
             };
             if avail.is_empty() {
-                // EOF（实现已置 EOF 位）：快路径判废/不完整尾可能残留
-                // 在 cfg.read_bytes——排空按 D-29 字节值出字（不排空
-                // 即静默丢失，review M1）。
-                if !self.cfg.read_bytes.is_empty() {
-                    self.line_slow(enc, mode, &mut out, &mut saw)?;
+                // X13/chan-16.9：空表两义——EOF（eof 位）= 尾段即行返
+                // 回；WouldBlock（非阻塞现无数据）= 尾段退回输入缓冲、
+                // gets = -1/blocked（数据留缓冲，oracle 钉形 -1/0/0/1/36）。
+                if self.ch.eof() {
+                    if !self.cfg.read_bytes.is_empty() {
+                        self.line_slow(enc, mode, &mut out, &mut saw)?;
+                    }
+                    break;
                 }
-                break;
+                if !pending_raw.is_empty() {
+                    let back = std::mem::take(&mut pending_raw);
+                    self.ch.unread_bytes(&back);
+                }
+                return Ok(None);
             }
             // 行界先行（原序「先验后扫」的等价重排）：界字节（LF/CR）
             // 是 ASCII，绝不出现在判废段/不完整尾里（那些字节全 ≥ 0x80），
@@ -891,6 +912,7 @@ impl<'a> ChannelReader<'a> {
                     if !utf8 {
                         emit_text(&mut out, &avail[..content], false);
                         self.ch.buf_consume(consumed);
+                        pending_raw.clear();
                         return Ok(Some(out));
                     }
                     // 只验行界前的字节。切片把多字节序列截在界上时
@@ -900,6 +922,7 @@ impl<'a> ChannelReader<'a> {
                         Ok(_) => {
                             emit_text(&mut out, &avail[..content], true);
                             self.ch.buf_consume(consumed);
+                            pending_raw.clear();
                             return Ok(Some(out));
                         }
                         Err(e) => {
@@ -946,6 +969,7 @@ impl<'a> ChannelReader<'a> {
                         saw = true;
                     }
                     let mut consumed = emit_n;
+                    pending_raw.extend_from_slice(&avail[..emit_n.min(avail.len())]);
                     match bad {
                         // 判废字节段：行内容按字节值出字符。
                         Some(k) => {
@@ -954,6 +978,7 @@ impl<'a> ChannelReader<'a> {
                             }
                             saw = true;
                             consumed += k;
+                            pending_raw.extend_from_slice(&avail[emit_n..emit_n + k]);
                         }
                         // 不完整多字节尾巴且无内容可收：慢路径单步补读。
                         None if emit_n == 0 => {
@@ -1597,6 +1622,8 @@ pub struct TcpChannel {
     in_buf: Vec<u8>,
     in_pos: usize,
     eof: bool,
+    /// X13/chan-16.9：非阻塞读 EWOULDBLOCK 位（fblocked/pending 面）。
+    would_block: bool,
 }
 
 /// getnameinfo 的主机名（127.0.0.1 → "localhost"——tclsh -peername/-sockname
@@ -1665,7 +1692,7 @@ pub(crate) fn sock_hostname(addr: &std::net::SocketAddr) -> String {
 #[cfg(feature = "net")]
 impl TcpChannel {
     pub fn new(stream: std::net::TcpStream) -> Self {
-        Self { stream: Some(stream), connecting: false, failed: false, last_error: None, out_buf: Vec::new(), in_buf: Vec::new(), in_pos: 0, eof: false }
+        Self { stream: Some(stream), connecting: false, failed: false, last_error: None, out_buf: Vec::new(), in_buf: Vec::new(), in_pos: 0, eof: false, would_block: false }
     }
 
     /// `-async`：先建 socket（非阻塞 connect 发起），句柄立即返回。
@@ -1686,6 +1713,7 @@ impl TcpChannel {
                 in_buf: Vec::new(),
                 in_pos: 0,
                 eof: false,
+                would_block: false,
             })
         }
         #[cfg(not(unix))]
@@ -1929,14 +1957,18 @@ impl Channel for TcpChannel {
                     }
                     // X13/sockev（oracle 16.9 律 2026-12-08）：非阻塞
                     // 通道的 EWOULDBLOCK = 现无数据（非 EOF）——空表
-                    // 返回，gets = -1/blocked，eof 位不落。
+                    // 返回，gets = -1/blocked（would_block 位落），eof
+                    // 位不落。
                     if e.kind() == io::ErrorKind::WouldBlock {
+                        self.would_block = true;
                         return Ok(&[]);
                     }
+                    self.would_block = false;
                     return Err(e);
                 }
             };
             self.in_buf.truncate(n);
+            self.would_block = false;
             if n == 0 {
                 self.eof = true;
             }
@@ -2144,6 +2176,22 @@ impl Channel for TcpChannel {
             return Some(setsockopt_bool(s.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY, enable));
         }
         Some(Ok(()))
+    }
+    fn unread_bytes(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        // WouldBlock 臂清了 in_buf/in_pos——退回 = 全量重置为尾段。
+        self.in_buf = data.to_vec();
+        self.in_pos = 0;
+        self.eof = false;
+        self.would_block = true;
+    }
+    fn input_blocked(&self) -> bool {
+        self.would_block
+    }
+    fn pending_input(&self) -> usize {
+        self.in_buf.len().saturating_sub(self.in_pos)
     }
     fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
         if self.failed {

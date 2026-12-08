@@ -541,9 +541,9 @@ pub fn cmd_fblocked(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !ch.is_readable() {
         return Err(not_opened(interp, chan_id, true));
     }
-    // Reads are synchronous/blocking, so a channel is only "blocked" while
-    // a non-blocking read left data pending — never the case here.
-    Ok(Value::from_bool(false))
+    // X13/chan-16.9（oracle 非阻塞 gets 律 2026-12-08）：非阻塞通道的
+    // EWOULDBLOCK 位（fd 层 O_NONBLOCK + fill_buf WouldBlock 落位）。
+    Ok(Value::from_bool(ch.input_blocked()))
 }
 
 // ---------- fconfigure ----------

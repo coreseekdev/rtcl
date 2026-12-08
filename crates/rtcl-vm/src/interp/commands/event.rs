@@ -462,6 +462,15 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Process at least one round of events
         let processed = process_events(interp, false, None)?;
 
+        // X13/io.test：事件处理器内的 exit（cat 子进程：fileevent readable
+        // → read EOF → close → exit 0）= 终止进程——pending_exit 在此上抛
+        // （CLI decode_toplevel_flow → TopExit → process::exit）。
+        if let Some(code) = interp.pending_exit.take() {
+            interp.event_stop_flag = None;
+            interp.event_stop_hit.set(false);
+            return Err(Error::exit(Some(code)));
+        }
+
         // Check the write flag (X15 trace 律——任意写即触发，含同值重写)
         let fired = interp.event_stop_hit.get()
             || interp
@@ -477,10 +486,14 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // socket 面（侦听/处理器通道）可等 → 与 tclsh 同为"等事件"，
             // 不再 would-wait-forever（server sockets depend on the Tcl
             // event mechanism；tclsh vwait 无事件时也是无限等待）。
+            // 挂 fileevent 处理器的文件/管道通道同样可等（X13/io.test cat
+            // 子进程 2026-12-09：vwait forever + fileevent readable →
+            // 处理器读 EOF → close → exit——oracle 同为无限等待面）。
             #[cfg(all(feature = "net", unix))]
-            let watchable = interp.channels.has_watchable_sockets();
+            let watchable = interp.channels.has_watchable_sockets()
+                || interp.channels.has_pending_file_handlers();
             #[cfg(not(all(feature = "net", unix)))]
-            let watchable = false;
+            let watchable = interp.channels.has_pending_file_handlers();
             if interp.event_queue.is_empty() && !watchable {
                 if std::env::var_os("RTCL_X13_DBG").is_some() {
                     let dv = interp.get_var(varname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
@@ -611,6 +624,12 @@ pub fn cmd_update(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         if processed == 0 {
             break;
+        }
+        // X13/io.test：事件处理器内的 exit = 终止进程（tclsh 律）——
+        // update 泵出场同样上抛 pending_exit（tclsh `update` 中段 exit
+        // 即刻终止，脚本余段不再执行）。
+        if let Some(code) = interp.pending_exit.take() {
+            return Err(Error::exit(Some(code)));
         }
     }
 
@@ -844,6 +863,24 @@ pub(crate) fn fire_event_script(
         }
     }
     if let Err(e) = eval_res {
+        // X13/io.test（2026-12-09）：事件处理器内的 `exit` = **立即终止
+        // 进程**（tclsh 律）——Exit 完成不进 bgerror/stderr 转储面，转存
+        // `pending_exit`，vwait/update 泵出场时上抛（CLI TopExit）。
+        if e.is_exit() {
+            let code = match &e {
+                Error::ControlFlow { value: Some(v), .. } => {
+                    v.as_str().trim().parse::<i32>().unwrap_or(0)
+                }
+                _ => 0,
+            };
+            interp.err_info = saved_info;
+            interp.err_fresh = saved_fresh;
+            interp.err_from_subst = saved_subst;
+            interp.err_pending_chain = saved_chain;
+            interp.err_pending_top = saved_pending;
+            interp.pending_exit = Some(code);
+            return true;
+        }
         errored = true;
         let mut dump = interp
             .err_info

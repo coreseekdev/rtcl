@@ -2820,6 +2820,16 @@ impl ChannelTable {
         !pollfds.is_empty() || ready
     }
 
+    /// 挂 fileevent 处理器（read/write script 非空）的通道在席判定
+    /// （X13/io.test cat 子进程 2026-12-09）：vwait 的可等面——tclsh
+    /// vwait forever + fileevent = 无限等待（处理器读 EOF 后 close +
+    /// exit），不是 would-wait-forever 错误。
+    pub fn has_pending_file_handlers(&self) -> bool {
+        self.configs.values().any(|cfg| {
+            !cfg.read_handler.is_empty() || !cfg.write_handler.is_empty()
+        })
+    }
+
     /// 就绪核对 + 睡眠 poll。先逐通道 poll(0)（顺带推进 async 连接
     /// 状态），已有就绪面即返回 true；否则 poll(2) 阻塞至 fd 就绪或
     /// 超时（timeout_ms<0 永等）——vwait 的无事件睡眠即此（内核睡眠，
@@ -3491,8 +3501,40 @@ impl Channel for OsStdin {
         Err(io::Error::new(io::ErrorKind::PermissionDenied, "channel \"stdin\" wasn't opened for writing"))
     }
     fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    /// X13/io.test（2026-12-09）：stdin 管道的 fileevent/vwait 可等面
+    /// （oracle cat 子进程：`fileevent stdin readable` + `vwait forever`
+    /// 读 EOF → exit——OsStdin 无 watch/poll 时 vwait 睡眠面漏 fd，
+    /// 子进程永等 = io.test io-6.7 类挂死根因）。
+    #[cfg(all(feature = "net", unix))]
+    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+        use std::os::unix::io::AsRawFd;
+        vec![self.reader.get_ref().as_raw_fd()]
+    }
+    #[cfg(all(feature = "net", unix))]
+    fn poll_readiness(&mut self, want_read: bool, _want_write: bool) -> Option<Readiness> {
+        if !want_read {
+            return Some(Readiness::default());
+        }
+        if self.at_eof {
+            // EOF 后 read 返回 0 的就绪面恒在（tclsh：eof 后 readable
+            // 处理器仍触发，处理器自己 close）。
+            return Some(Readiness { readable: true, writable: false });
+        }
+        if self.reader.buffer().is_empty() {
+            use std::os::unix::io::AsRawFd;
+            let mut pfd = libc::pollfd {
+                fd: self.reader.get_ref().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, 0) };
+            if rc <= 0 || (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0) {
+                return Some(Readiness { readable: false, writable: false });
+            }
+        }
+        Some(Readiness { readable: true, writable: false })
+    }
     fn seek(&mut self, whence: io::SeekFrom) -> io::Result<u64> {
-        // tclsh：seek 直达 OS。成功后弃预读缓冲并清 EOF 标志
         //（Tcl_Seek 语义），失败把 errno 交上层（ESPIPE → invalid seek）。
         let pos = std_fd_seek(0, whence)?;
         self.reader = BufReader::new(io::stdin());
@@ -3507,7 +3549,16 @@ impl Channel for OsStdin {
     fn eof(&self) -> bool { self.at_eof }
     fn set_at_eof(&mut self) { self.at_eof = true; }
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        let buf = self.reader.fill_buf()?;
+        let buf = match self.reader.fill_buf() {
+            Ok(buf) => buf,
+            // X13/io.test（oracle 16.9 同律 2026-12-09）：`-blocking 0`
+            // 的 stdin（fd O_NONBLOCK）现无数据 = 空表（gets/-1 面）。
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                self.at_eof = false;
+                return Ok(&[]);
+            }
+            Err(e) => return Err(e),
+        };
         if buf.is_empty() {
             self.at_eof = true;
         }
@@ -3519,6 +3570,26 @@ impl Channel for OsStdin {
         }
     }
     fn close(self: Box<Self>) -> io::Result<()> { Ok(()) }
+    /// X13/io.test（2026-12-09）：`-blocking 0` 落 fd 0 的 O_NONBLOCK
+    /// （oracle cat 子进程面——fileevent readable 律的数据源）。
+    fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
+        use std::os::unix::io::AsRawFd;
+        let fd = io::stdin().as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+        if flags < 0 {
+            return Some(Err(io::Error::last_os_error()));
+        }
+        let nf = if enable {
+            flags & !libc::O_NONBLOCK
+        } else {
+            flags | libc::O_NONBLOCK
+        };
+        let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, nf) };
+        if rc < 0 {
+            return Some(Err(io::Error::last_os_error()));
+        }
+        Some(Ok(()))
+    }
     #[cfg(unix)]
     fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
         #[cfg(unix)]
@@ -3927,6 +3998,10 @@ pub(crate) struct PipeChannel {
     reader: Option<BufReader<std::process::ChildStdout>>,
     writer: Option<std::process::ChildStdin>,
     at_eof: bool,
+    /// X13/io.test（2026-12-09）：`-blocking 0` 旗（fd O_NONBLOCK）。
+    blocking: bool,
+    /// X13/io.test：非阻塞现无数据的 WouldBlock 位（gets = -1/blocked）。
+    would_block: bool,
 }
 
 impl PipeChannel {
@@ -3938,6 +4013,8 @@ impl PipeChannel {
             reader: stdout.map(BufReader::new),
             writer: stdin,
             at_eof: false,
+            blocking: true,
+            would_block: false,
         }
     }
 
@@ -3997,11 +4074,28 @@ impl Channel for PipeChannel {
         let r = self.reader.as_mut().ok_or_else(|| {
             io::Error::new(io::ErrorKind::Unsupported, "pipe channel not readable")
         })?;
-        let buf = r.fill_buf()?;
+        let buf = match r.fill_buf() {
+            Ok(buf) => buf,
+            // X13/io.test io-6.7（oracle 16.9 同律 2026-12-09）：非阻塞
+            // 管道现无数据（fd O_NONBLOCK EAGAIN）= 空表 + would_block
+            // 位（gets = -1/blocked，eof 位不落——数据留缓冲）。
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                self.would_block = true;
+                return Ok(&[]);
+            }
+            Err(e) => return Err(e),
+        };
         if buf.is_empty() {
+            if !self.at_eof && !self.blocking {
+                self.would_block = true;
+                return Ok(&[]);
+            }
             self.at_eof = true;
         }
         Ok(buf)
+    }
+    fn input_blocked(&self) -> bool {
+        self.would_block
     }
     fn buf_consume(&mut self, n: usize) {
         if n != 0 {
@@ -4051,6 +4145,36 @@ impl Channel for PipeChannel {
     fn is_readable(&self) -> bool { self.reader.is_some() }
     fn is_writable(&self) -> bool { self.writer.is_some() }
     fn channel_type(&self) -> &'static str { "pipe" }
+    /// X13/io.test（2026-12-09）：`-blocking 0` 落 fd 层 O_NONBLOCK——
+    /// fill_buf 的 EAGAIN → 空表 + would_block 位（gets = -1/blocked，
+    /// 数据留缓冲）。旗面（cfg.blocking）之外的 raw read 阻塞面由此关
+    /// 断（io-6.7 的第二次 gets 曾阻塞 read_line 恒挂）。
+    fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
+        self.blocking = enable;
+        use std::os::unix::io::AsRawFd;
+        for fd in [
+            self.reader.as_ref().map(|r| r.get_ref().as_raw_fd()),
+            self.writer.as_ref().map(|w| w.as_raw_fd()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+            if flags < 0 {
+                return Some(Err(io::Error::last_os_error()));
+            }
+            let nf = if enable {
+                flags & !libc::O_NONBLOCK
+            } else {
+                flags | libc::O_NONBLOCK
+            };
+            let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, nf) };
+            if rc < 0 {
+                return Some(Err(io::Error::last_os_error()));
+            }
+        }
+        Some(Ok(()))
+    }
     fn pids(&self) -> Vec<u32> { vec![self.child.id()] }
     #[cfg(all(feature = "net", unix))]
     fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {

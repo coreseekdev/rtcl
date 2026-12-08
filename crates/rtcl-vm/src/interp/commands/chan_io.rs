@@ -366,6 +366,12 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
 
+    // X13/io.test io-6.7（2026-12-09）：`-blocking 0` 的 gets 由
+    // **fd 层 O_NONBLOCK** 承接（set_sock_blocking → fill_buf EAGAIN →
+    // 空表 + would_block 位 → gets = -1/blocked，数据留缓冲不消耗）。
+    // 此前的 cmd_gets 就绪预检 + fill_buf 行扫描绕过了 ChannelReader
+    // 的 pending/translation 缓冲（chan-16.9 的分段数据面回归）。
+
     let r = crate::channel::channel_read_line_cfg(ch, cfg);
     let _ = cfg;
     let line = r.map_err(|e| read_io_err(interp, chan_id, &e))?;

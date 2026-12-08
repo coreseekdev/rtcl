@@ -1193,6 +1193,11 @@ pub struct Interp {
     pub(crate) line_la: HashMap<usize, tip280::LiteralArgLoc>,
     /// TIP #280 total commands executed in this interpreter (`info cmdcount`).
     pub(crate) cmd_count: u64,
+    /// X13/io.test（2026-12-09）：事件处理器内的 `exit`（tclsh 律 = 立即
+    /// 终止进程）。处理器错误面（bgerror/stderr 转储）不适用 Exit 完成——
+    /// 转存于此，vwait/update 泵出场时作为 Exit 完成上抛（CLI 的
+    /// decode_toplevel_flow → TopExit 终止进程）。
+    pub(crate) pending_exit: Option<i32>,
     /// Set when a word's error came from a command substitution (the
     /// nested eval already logged its frames; the enclosing command logs
     /// none and marks [`Interp::err_pending_top`] instead).
@@ -1577,6 +1582,7 @@ impl Interp {
             cmd_frames: Vec::new(),
             line_la: HashMap::default(),
             cmd_count: 0,
+            pending_exit: None,
             frames: Vec::new(),
             frame_pool: Vec::new(),
             vm_pool: vm_exec::VmPool::new(),

@@ -755,6 +755,16 @@ BASELINE 2026-11-29/30 勘误节。）
   滤（无 ns 帧时零行为差）+ 行律两修（level0 = cur_cmd_line_abs 单
   元相对真行；provenance 前缀窗 = `{` 单字符）——info.test 130
   （+14）/upvar 62/0/basic 61。
+  **bs-nl 续行律首环（2026-12-08，87eb7950）**：proc 编译体 = RAW
+  词内容（行表物理——bs-nl 计行）；ProcDef.body_braced 旗分离 info
+  body 的 cooked 渲染（oracle len 28 钉形）；level-0 行 =
+  cur_owner_line_abs（BeginCmd 时刻 Sub 区外推进——续行命令记起始
+  行非内层行，oracle C 钉形 = 9）；body provenance 回 verbatim +
+  braced 同灶锚定（cook_braced_bsnl——info-30 的 bs-nl 值两侧同
+  len 钉形）。简单续行矩阵 BSNL2 五形全绿；vm-lib 909、全套持平。
+  **余**：复合续行形 48 面（if 体 + 双 bs-nl 的 +1 律——tclsh bcc
+  的 recorded-offset bump 深水）第二环；harness 上下文形（RunTest
+  链）第三环。
   **余段**：chan.test 全文件挂点 = **chan-16.9**（socket pending
   input 环——worktree A/B 双侧挂的简化复现 = 无换行 gets 恒 -1 的
   复现缺陷；真面需 tcltests::localIPv4Address 全形深查）；ioCmd/

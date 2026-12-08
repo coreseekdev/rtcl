@@ -3002,7 +3002,11 @@ pub(crate) fn pump_channel_events(
         }
         let readiness = {
             let ch = interp.channels.get_mut(&id).unwrap();
-            ch.poll_readiness(r.is_some(), w.is_some())
+            let rr = ch.poll_readiness(r.is_some(), w.is_some());
+            if std::env::var_os("RTCL_P17").is_some() {
+                eprintln!("PUMP {} readiness={:?} want_r={} want_w={}", id, rr, r.is_some(), w.is_some());
+            }
+            rr
         };
         let Some(rd) = readiness else { continue };
         if w.is_some() && rd.writable {

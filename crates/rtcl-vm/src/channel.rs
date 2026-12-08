@@ -2827,6 +2827,9 @@ impl ChannelTable {
     #[cfg(all(feature = "net", unix))]
     pub fn poll_socket_watch(&mut self, timeout_ms: i32) -> bool {
         let (mut pollfds, ready_now) = self.socket_watch_pollfds();
+        if std::env::var_os("RTCL_P17").is_some() {
+            eprintln!("SLEEPFD n={} ready_now={}", pollfds.len(), ready_now);
+        }
         if ready_now {
             return true;
         }
@@ -4229,6 +4232,18 @@ pub fn pipe_pair() -> (PipeReaderEnd, PipeWriterEnd) {
 }
 
 impl Channel for PipeReaderEnd {
+    /// X13/chan-17.4（oracle 2026-12-08）：`chan pipe` = 进程内共享缓
+    /// 冲 pipe（无 fd）——readiness = **同步缓冲检查**（有未读数据即
+    /// readable；poll/fd 机器不适用）。事件泵逐泵调用即触发 readable
+    /// 处理器（17.4 钉形：写后 FIRED）。
+    fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
+        let mut readable = false;
+        if want_read {
+            let inner = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
+            readable = inner.len() > self.pos;
+        }
+        Some(Readiness { readable, writable: false })
+    }
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let inner = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
         let avail = inner.len().saturating_sub(self.pos);
@@ -4293,6 +4308,10 @@ impl Channel for PipeReaderEnd {
 }
 
 impl Channel for PipeWriterEnd {
+    /// X13/chan-17.4：写端恒 writable（进程内缓冲无界）。
+    fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
+        Some(Readiness { readable: false, writable: want_write })
+    }
     fn read_bytes(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
         Err(io::Error::new(io::ErrorKind::PermissionDenied, "pipe write end is not readable"))
     }

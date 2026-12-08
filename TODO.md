@@ -773,6 +773,14 @@ BASELINE 2026-11-29/30 勘误节。）
   的词序）/content_start/line_base/前导换行四层交互——P3/P4 余
   -2/-3、p3.tcl 余 -1 = lineDoc 专项批（tclCompile.c 的 lineDoc/
   bs-offset 移植，含 if 体 word-idx 层）。
+  **二环回退定谳（2026-12-08 续）**：四件重落（cook 判/return
+  spanned 开关/raw 回退/cook_equiv）实测 bsnl5 全绿 BUT
+  **gen_namespace 41.2/41.3 回归**（`proc set` 遮蔽体 × return
+  inline 的 def-time 编译 vs tclsh first-call 编译分派差——遮蔽感知
+  重编译链未覆盖 return 括号词新 inline 路径）+ split/zipfs 探针连
+  带。回退至 4fbeb333 绿态；lineDoc 专项批设计补：**return 括号词
+  inline 的遮蔽失效链适配**为前置件（M3 epoch 链对 return 词路径的
+  覆盖核查）。
   **余**：复合续行形 48 面**决定性矩阵已钉**（bsnl5.tcl 四形：
   P1 无续=3 ✓、P2 前置续=10 ✓、P3 内嵌续 oracle 17=自身物理行
   rtcl 15=-2、P4 双续 oracle 25=自身+2 rtcl 22=-3——律 = tclsh bcc

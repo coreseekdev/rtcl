@@ -1451,6 +1451,14 @@ impl Compiler {
     /// the DynCall path (`cmd_while`/`cmd_if` evaluate the value with the
     /// full tree-walk semantics, including transparent-body error framing).
     fn body_inlinable(&self, cmd: &Command, idx: usize) -> bool {
+        if std::env::var_os("RTCL_IBI").is_some() {
+            let r = self.body_inlinable_inner(cmd, idx);
+            eprintln!("IBICHECK idx={} r={} sub={}", idx, r, self.sub_depth);
+            return r;
+        }
+        self.body_inlinable_inner(cmd, idx)
+    }
+    fn body_inlinable_inner(&self, cmd: &Command, idx: usize) -> bool {
         match &cmd.words[idx] {
             Word::Literal(s) => {
                 s.is_empty()
@@ -1471,13 +1479,29 @@ impl Compiler {
     /// Callers gate with [`Compiler::body_inlinable`]; non-verbatim bodies
     /// fall back to `EvalScript` here only defensively.
     fn compile_body_inline(&mut self, word: &Word, cmd: &Command, word_idx: usize) {
+        if std::env::var_os("RTCL_IBI").is_some() {
+            eprintln!("IBI-INLINE idx={} sb={}", word_idx, self.span_base);
+        }
         if let Word::Literal(s) = word {
             if s.is_empty() {
                 self.bytecode.emit(OpCode::PushEmpty, self.abs_line(cmd));
                 return;
             }
             if self.is_verbatim_braced(cmd, word_idx, s) {
-                if let Ok(commands) = crate::parse(s) {
+                // X15/info-30（bs-nl 二环 2026-12-08）：inline 编译源 =
+                // **RAW 词内容**（bs-nl 完整保留——行表物理，oracle 钉
+                // 形 = 命令自身物理行）；raw 与 cooked 解析同 Word 树
+                //（bs-nl = 两 Parse 皆做的词内替换）。
+                let raw_content = {
+                    let ws = &cmd.word_srcs[word_idx];
+                    let abs = SrcSpan {
+                        start: ws.start + self.span_base,
+                        end: ws.end + self.span_base,
+                    };
+                    let src = abs.slice(&self.source);
+                    src[1..src.len() - 1].to_string()
+                };
+                if let Ok(commands) = crate::parse(&raw_content) {
                     if commands.is_empty() {
                         self.bytecode.emit(OpCode::PushEmpty, self.abs_line(cmd));
                     } else {
@@ -1490,6 +1514,9 @@ impl Compiler {
                         self.span_base = body_start;
                         self.line_base = self.line_index.line_of(body_start as usize);
                         self.line_ctx = self.line_base;
+                        if std::env::var_os("RTCL_IBI").is_some() {
+                            eprintln!("IBI-SET body_start={} lb={} cmd_line={} src_head={:?}", body_start, self.line_base, commands.first().map(|c| c.line).unwrap_or(0), &self.source[..self.source.len().min(16)]);
+                        }
                         self.compile_commands(&commands);
                         self.span_base = saved.0;
                         self.line_base = saved.1;

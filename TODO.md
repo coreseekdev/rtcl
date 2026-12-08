@@ -805,6 +805,11 @@ BASELINE 2026-11-29/30 勘误节。）
   有未读数据即 readable、PipeWriterEnd = 恒 writable）——事件泵逐
   泵调用即触发。oracle 17.4 钉形（WROTE→FIRED→DONE:1）逐字节全同。
   ERR→complete→38→40→**42** 五步全绿三部曲收官。 Chan test 全绿。
+  **X11 主修复落（b3bfb719）**：safe interp 隐藏面 = 76 项全谱
+  （HiddenCmd::Virtual 虚拟条目——tcl:* 无实体命令，清单面纯注册、
+  invokehidden/expose 安全近似）——oracle interp hidden 76 名逐名
+  全同（序异 = tclsh 哈希桶序 = X9 同根余量）；执行面已等价
+  （file/zipfs 双侧皆拒实证）。X11 tcl:* 66 项主修复落。
   **chan 缓冲语义批已落（b34d54aa）**：FileChannel out_buf + 排空
   全点（write/flush/seek/read/close）+ puts 的 full-buffered 不尾随
   flush 门 + pending input/output 实数（BufReader 余量/out_buf 长）

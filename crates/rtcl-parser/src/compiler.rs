@@ -155,6 +155,30 @@ impl LineIndex {
 /// nested evals this leaves are at most that over this: a handful.
 const SUB_INLINE_NEST_LIMIT: u32 = 50;
 
+/// X15/info-30（bs-nl 二环 2026-12-08）：raw 词内容与 lexer 折行后的
+/// cooked 值等值判——`\`+`\n`+随缘空白 → 单空格的 lexer cooking 之外
+/// 逐字相同（verbatim 判/回退臂的 raw 入常量判共用）。
+fn cook_equiv(raw: &str, cooked: &str) -> bool {
+    let b = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() && b[i + 1] == b'\n' {
+            out.push(b' ');
+            i += 2;
+            while i < b.len()
+                && (b[i] == b' ' || b[i] == b'\t' || b[i] == b'\n' || b[i] == b'\r')
+            {
+                i += 1;
+            }
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out.as_slice() == cooked.as_bytes()
+}
+
 /// May a name of this shape live in a proc's compiled locals table?
 /// Slot names are plain: no `::` qualification, no array reference, and
 /// non-empty (a parameter list may legally contain stranger names — those
@@ -683,6 +707,26 @@ impl Compiler {
         if let Word::CommandSub(script) = word {
             if self.try_compile_sub(script, cmd, word_idx) {
                 return;
+            }
+            // X15/info-30（bs-nl 二环 2026-12-08）：EvalScript 回退臂 =
+            // **RAW 词内容**（`[`+内容+`]` 切片内文）入常量——raw 与
+            // cooked 解析等价（bs-nl = 词分隔续行），嵌套单元行表 =
+            // 物理行（cooked 值的折行丢失曾致行 -1/-2/-3，P3/P4 矩阵
+            // 钉形）；语义零差（bs-nl 对求值器 = 空白）。
+            if let Some(ws) = cmd.word_srcs.get(word_idx) {
+                let abs = SrcSpan {
+                    start: ws.start + self.span_base,
+                    end: ws.end + self.span_base,
+                };
+                let src = abs.slice(&self.source);
+                if src.len() >= 2 && src.starts_with('[') && src.ends_with(']') {
+                    let raw = &src[1..src.len() - 1];
+                    if raw == script.as_str() || cook_equiv(raw, script.as_str()) {
+                        self.bytecode.emit_push_const(raw, line);
+                        self.bytecode.emit(OpCode::EvalScript, line);
+                        return;
+                    }
+                }
             }
         }
         self.compile_word(word, line);
@@ -1344,6 +1388,10 @@ impl Compiler {
                     return self.compile_dyncall(cmd);
                 }
             }
+            // X15/info-30（bs-nl 二环 2026-12-08）：span 路径暂撤——
+            // 括号词 inline 化与 `proc set` 运行时遮蔽的失效链未覆盖
+            //（gen_namespace 41.2/41.3 回归钉形）——lineDoc 专项批
+            // 前置件（M3 epoch 链对 return 词路径的覆盖核查）后重落。
             self.compile_word(&cmd.words[1], line);
             self.bytecode.emit(OpCode::Return, line);
         } else {
@@ -1545,10 +1593,14 @@ impl Compiler {
                     end: ws.end + self.span_base,
                 };
                 let src = abs.slice(&self.source);
+                // X15/info-30（bs-nl 二环 2026-12-08）：等值判 =
+                // **同灶 cooking**（词值 = lexer 折行后形态、切片 =
+                // raw——verbatim 判对 bs-nl 体恒假 → if 体退 eval、行
+                // 表塌 content 相对）。
                 src.len() >= 2
                     && src.starts_with('{')
                     && src.ends_with('}')
-                    && &src[1..src.len() - 1] == value
+                    && cook_equiv(&src[1..src.len() - 1], value)
             }
             None => false,
         }

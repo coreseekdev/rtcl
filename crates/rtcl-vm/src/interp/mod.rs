@@ -311,6 +311,12 @@ pub(crate) struct CallFrame {
     /// **透明**（tclsh 的 varFrame ≠ call frame：uplevel 1 跳过、info
     /// level 计、info frame 计、变量解析走 ns_depth 交错门）。
     pub(crate) is_ns_frame: bool,
+    /// X15/info-frame cmd 律（2026-12-08）：本帧**分派现场原文**（入
+    /// 场 cur_cmd_text 切片——Rc+span 零分配快照）。`info frame -N`
+    /// 的 cmd 键 = 悬挂帧的上一帧分派原文（oracle：pm1/inner 单词、
+    /// apply $lam 5 as-typed、namespace eval 全文——三钉形同源）。
+    pub(crate) call_src: Option<Rc<str>>,
+    pub(crate) call_span: rtcl_parser::SrcSpan,
     /// Namespace active at CALL time — the context of the caller's script
     /// (e.g. the body of a `namespace eval` this proc was invoked from).
     /// `uplevel` relative levels target this context when the caller is

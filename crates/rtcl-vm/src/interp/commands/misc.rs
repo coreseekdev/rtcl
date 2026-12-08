@@ -2059,12 +2059,22 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 )
             } else {
                 // 悬挂帧：line = 上一帧（位 p+1）的调用点快照；cmd = 上
-                // 一帧的调用词（frame_level0 列渲染自带引用——oracle
-                // cmd inner/pm1 钉形）。
+                // 一帧的**分派现场原文**（call_src/call_span 切片——
+                // oracle 三钉形同源：pm1/inner 单词、apply $lam 5
+                // as-typed、namespace eval 全文；原形 level0 值拼= 值
+                // 形失 as-typed）。
                 let above = interp.frames.get(pos - 1);
                 let rel = above.map(|f| f.call_line.max(1)).unwrap_or(1);
                 let cmd = above
-                    .map(|f| crate::interp::frame_level0(f))
+                    .and_then(|f| {
+                        f.call_src.as_ref().map(|src| {
+                            let a = (f.call_span.start as usize).min(src.len());
+                            let b = (f.call_span.end as usize).min(src.len());
+                            // 列表引用渲染（oracle cmd {apply $lam 5} 钉
+                            // 形——多词命令为单元素）。
+                            crate::value::tcl_quote(src[a..b].trim())
+                        })
+                    })
                     .unwrap_or_default();
                 (rel, cmd)
             };

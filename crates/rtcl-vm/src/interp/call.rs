@@ -150,6 +150,8 @@ impl Interp {
                 unit_base: 0,
                 lambda_term: None,
                 is_ns_frame: false,
+                call_src: None,
+                call_span: rtcl_parser::SrcSpan { start: 0, end: 0 },
             }),
         };
         // `frame.ns`/`frame.call_ns` are *retained* across the pool
@@ -172,6 +174,10 @@ impl Interp {
         // X15：调用点行快照（cur_cmd_line_abs = 单元绝对行——site
         // line_rel 是单命令内相对，直用会恒 1）。此刻仍是调用方命令。
         frame.call_line = self.cur_cmd_line_abs.max(self.cur_cmd_line);
+        // X15/info-frame cmd 律：分派现场原文快照（Rc+span——零分配；
+        // -N cmd = 悬挂帧上一帧的本字段切片）。
+        frame.call_src = Some(Rc::clone(&self.cur_source));
+        frame.call_span = self.cur_cmd_text;
         frame.ns_depth = self.ns_level0.len();
         self.frames.push(frame);
         // D1 步骤 2：帧表身份随栈位刷新（池化帧可换深度复用）。
@@ -906,6 +912,8 @@ impl Interp {
         popped.unit_base = 0;
         popped.lambda_term = None;
         popped.is_ns_frame = false;
+        popped.call_src = None;
+        popped.call_span = rtcl_parser::SrcSpan { start: 0, end: 0 };
         // Kept (cleared, with capacity) — the pooled frame reuses the
         // buffer for its next invocation's `info level 0` words.
         popped.level0.clear();
@@ -1618,6 +1626,8 @@ impl Interp {
                 unit_base: 0,
                 lambda_term: None,
                 is_ns_frame: false,
+                call_src: None,
+                call_span: rtcl_parser::SrcSpan { start: 0, end: 0 },
             }),
         };
         // SymId 值等 + Copy：身份检查写化简为普通赋值（interned 语义下
@@ -1630,6 +1640,8 @@ impl Interp {
         frame.unit_base = def.body_base;
         frame.lambda_term = def.lambda_term.clone();
         frame.call_line = self.cur_cmd_line_abs.max(self.cur_cmd_line);
+        frame.call_src = Some(Rc::clone(&self.cur_source));
+        frame.call_span = self.cur_cmd_text;
         frame.ns_depth = self.ns_level0.len();
         self.frames.push(frame);
         // D1 步骤 2：帧表身份随栈位刷新（call_proc 同款）。
@@ -2013,6 +2025,8 @@ impl Interp {
         popped.unit_base = 0;
         popped.lambda_term = None;
         popped.is_ns_frame = false;
+        popped.call_src = None;
+        popped.call_span = rtcl_parser::SrcSpan { start: 0, end: 0 };
         popped.level0.clear();
         if popped.tailcall.is_some() {
             popped.tailcall = None;

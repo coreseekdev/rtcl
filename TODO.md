@@ -777,6 +777,14 @@ BASELINE 2026-11-29/30 勘误节。）
   果 = 帧字边界交互，钉形无法反推）→ 需移植 tclCompile.c 的
   lineDoc/bs-offset 机制 = parser 专项批）；harness 上下文形
   （RunTest 链）第三环。
+  **chan 缓冲语义批已落（b34d54aa）**：FileChannel out_buf + 排空
+  全点（write/flush/seek/read/close）+ puts 的 full-buffered 不尾随
+  flush 门 + pending input/output 实数（BufReader 余量/out_buf 长）
+  ——chan.test 40/42（16.8/16.13 翻绿）。**17.4 定性**（pipe
+  readable 未触发，oracle FIRED）：机械面纸面完备（PipeChannel
+  watch_fds 双 fd + poll_readiness POLLIN + 睡眠 poll 集 + pump
+  触发链全通）但 FIRED 缺失——需求 chan/net 事件泵专项（深查
+  vwait 睡眠集与 pump_channel_events 的 pipe 路径实测）。
   **chan 余 4 面定性（2026-12-08）**：16.8 = 文件通道分块策略面
   （oracle C 层 8KB 块暴露 pending=8；rtcl 文件读按行直取 pending
   =0——内部缓冲策略面，缓议）；16.9/16.13 = pending 精度 + 前测

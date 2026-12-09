@@ -353,6 +353,9 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
                 &name_typed,
                 &typed_val,
                 false,
+                false,
+                None,
+                2,
             );
             if let Err(e) = r {
                 with_oo_name(interp, ns_id, |interp, ns| {
@@ -441,6 +444,9 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
                 ns,
                 &typed_val,
                 false,
+                false,
+                None,
+                2,
             );
             if let Err(e) = r {
                 detach_object(interp, ns, ns, false);
@@ -670,6 +676,9 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
             key,
             &typed_val,
             false,
+            false,
+            None,
+            2,
         ) {
             Ok(v) => dtor_result = v,
             Err(e) => dtor_error = Some(e),
@@ -983,6 +992,9 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
             &target_typed,
             &Value::from_str(&target_typed),
             false,
+            true,
+            None,
+            2,
         );
         if let Err(e) = r {
             detach_object(interp, &full, &new_ns, false);

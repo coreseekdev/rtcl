@@ -321,35 +321,428 @@ pub(super) extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Valu
     run_def_word(interp, &word, &args[1..])
 }
 
-/// The slot objects (`::oo::define::variable` etc — instances of
-/// `::oo::Slot`).  Inside a definition context the slot defers to the def
-/// machinery; outside it a **no-arg** call on the defaultOp=NULL slots
-/// （filter/variable + 4 个 property slot）走 unknown → --default-
-/// operation → `my -append`（0 值即返回，Slot_Append 的 skip==objc 短路
-/// ——oracle p12：`::oo::define::variable` → {}；dw5）；其余（-set
-/// 默认的 mixin/superclass、任何带参调用）→ 语境错误。
-pub(super) extern "Rust" fn cmd_oo_slot(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let key = args[0].as_str();
-    if interp.oo.define_stack.is_empty() {
-        let word = interp.oo.slot_words.get(key).map(|w| w.as_str());
-        // 默认操作为 -append（即 defaultOp=NULL 的槽）：filter/variable
-        // 两个词 + 4 个 property slot。mixin/superclass 的默认是 -set
-        // （带语境要求）。
-        let outside_get = args.len() == 1
-            && (matches!(word, Some("filter") | Some("variable"))
-                || key.starts_with("::oo::configuresupport::"));
-        if outside_get {
-            return Ok(Value::empty());
-        }
-        return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
-    }
-    let word = interp
+/// GetClassInOuterContext（tclOODefineCmds.c）：定义调用方 ns 解析类
+/// （`define_caller_ns` 单源；`::` 绝对名直达）。失败剥错返回 None
+/// （Slot_ResolveClass 的「失败原样返回词」面）。
+pub(super) fn resolve_class_in_outer_context(interp: &Interp, typed: &str) -> Option<String> {
+    let outer = interp
         .oo
-        .slot_words
-        .get(key)
-        .map(|w| w.to_string())
-        .unwrap_or_else(|| key.rsplit("::").next().unwrap_or(key).to_string());
-    run_def_word(interp, &word, &args[1..])
+        .define_caller_ns
+        .map(|id| interp.oo.name_of(id).to_string())
+        .unwrap_or_else(|| interp.syms.borrow().get(interp.current_namespace).to_string());
+    for cand in [qualify(&outer, typed), format!("::{}", typed)] {
+        if let Some(key) = interp.oo.obj_get(&cand).map(|_| cand.clone()) {
+            if interp.oo.is_class(&key) {
+                return Some(key);
+            }
+        }
+    }
+    None
+}
+
+/// 槽存储读取（SlotAccessor Getter / ClassFilter_Get 系）：当前定义
+/// 语境目标的对应槽位。语境已在 dispatch 臂校验。
+pub(super) fn slot_read_storage(interp: &Interp, target: &DefineTarget, word: &str) -> Result<Value> {
+    let items: Vec<String> = match (word, target) {
+        ("filter", DefineTarget::Class(c)) => interp
+            .oo
+            .class_of(c)
+            .map(|cl| cl.filters.clone())
+            .unwrap_or_default(),
+        ("filter", DefineTarget::Object(o)) => interp
+            .oo
+            .obj_get(o)
+            .map(|ob| ob.filters().to_vec())
+            .unwrap_or_default(),
+        ("mixin", DefineTarget::Class(c)) => interp
+            .oo
+            .class_of(c)
+            .map(|cl| cl.mixins.clone())
+            .unwrap_or_default(),
+        ("mixin", DefineTarget::Object(o)) => interp
+            .oo
+            .obj_get(o)
+            .map(|ob| ob.mixins().to_vec())
+            .unwrap_or_default(),
+        ("superclass", DefineTarget::Class(c)) => interp
+            .oo
+            .class_of(c)
+            .map(|cl| cl.superclasses.clone())
+            .unwrap_or_default(),
+        ("variable", DefineTarget::Class(c)) => interp
+            .oo
+            .class_of(c)
+            .map(|cl| cl.variables.to_vec())
+            .unwrap_or_default(),
+        ("variable", DefineTarget::Object(o)) => interp
+            .oo
+            .obj_get(o)
+            .and_then(|ob| ob.variables_opt().map(|v| v.to_vec()))
+            .unwrap_or_default(),
+        // TIP 558 可配置属性槽（tclOODefineCmds.c Configurable_*_Get）：
+        // readable/writable × class/object 四面。
+        ("readableproperties", DefineTarget::Class(c)) => interp
+            .oo
+            .class_of(c)
+            .map(|cl| {
+                cl.properties
+                    .iter()
+                    .filter(|p| p.kind != PropKind::Writable)
+                    .map(|p| p.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ("writableproperties", DefineTarget::Class(c)) => interp
+            .oo
+            .class_of(c)
+            .map(|cl| {
+                cl.properties
+                    .iter()
+                    .filter(|p| p.kind != PropKind::Readable)
+                    .map(|p| p.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ("objreadableproperties", DefineTarget::Object(o)) => interp
+            .oo
+            .obj_get(o)
+            .map(|ob| {
+                ob.properties()
+                    .iter()
+                    .filter(|p| p.kind != PropKind::Writable)
+                    .map(|p| p.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ("objwritableproperties", DefineTarget::Object(o)) => interp
+            .oo
+            .obj_get(o)
+            .map(|ob| {
+                ob.properties()
+                    .iter()
+                    .filter(|p| p.kind != PropKind::Readable)
+                    .map(|p| p.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    Ok(Value::from_list(
+        &items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>(),
+    ))
+}
+
+/// 槽存储写入（SlotAccessor Setter / ClassFilter_Set 系）+ 验证面：
+/// mixin/superclass = 类性检查 + 自混/环守卫 + 一次性守卫
+///（`class should only be a direct mixin/superclass once`，oo-14.9/
+/// 10 钉形）；variable = 名字合法性（`invalid declared variable
+/// name`）；superclass 空 = 重置 ::oo::object（D-40⑥ 钉形）。
+pub(super) fn slot_write_storage(
+    interp: &mut Interp,
+    target: &DefineTarget,
+    word: &str,
+    items: Vec<String>,
+) -> Result<()> {
+    match word {
+        "filter" => {
+            match target {
+                DefineTarget::Class(c) => {
+                    if let Some(cl) = interp.oo.class_of_mut(c) {
+                        cl.filters = items;
+                    }
+                }
+                DefineTarget::Object(o) => {
+                    if let Some(ob) = interp.oo.obj_get_mut(o) {
+                        ob.extra_mut().filters = items;
+                    }
+                }
+            }
+            bump_mutation_stamp(interp);
+        }
+        "mixin" | "superclass" => {
+            // 逐项解析类（Set 收到的是已 Resolve 的词——Slot_ResolveClass
+            // 失败时原样返回，类性在此裁决：可解析非类 → `may only mix
+            // in classes`；不可解析 → does-not-refer（oo-33 钉形）。
+            let mut canon: Vec<String> = Vec::new();
+            for typed in &items {
+                let key = match resolve_object_key(interp, typed) {
+                    Some(k) => k.to_string(),
+                    None => {
+                        return Err(does_not_refer!(interp, true, typed));
+                    }
+                };
+                if !interp.oo.is_class(&key) {
+                    crate::interp::commands::list::set_error_code(
+                        interp,
+                        &format!("TCL LOOKUP CLASS {}", typed),
+                    );
+                    return Err(Error::Msg(if word == "mixin" {
+                        "may only mix in classes".to_string()
+                    } else {
+                        "only a class can be a superclass".to_string()
+                    }));
+                }
+                canon.push(key);
+            }
+            let target_name = def_target_name(target);
+            if word == "mixin" {
+                // 直混自身守卫（ClassMixin_Set 专属；oo-13.7 机制映射）
+                // + 一次性守卫（oo-14.9/10）+ 间接环守卫。
+                if canon.iter().any(|c| c == &target_name)
+                    && matches!(target, DefineTarget::Class(_))
+                {
+                    return Err(Error::Msg("may not mix a class into itself".to_string()));
+                }
+                // 一次性守卫（oo-14.9/10）：Set 收到的是**合成后全列**
+                //（Get 段 + 追加段）——重复裁决 = 列内重复（`mixin
+                // -append A` 时 A 已在 Get 段回显 → 全列两席，同报）。
+                for i in 1..canon.len() {
+                    if canon[..i].contains(&canon[i]) {
+                        return Err(Error::Msg(
+                            "class should only be a direct mixin once".to_string(),
+                        ));
+                    }
+                }
+                if let DefineTarget::Class(cname) = &target {
+                    let mut seen: Vec<String> = Vec::new();
+                    let mut frontier = canon.clone();
+                    let mut cyc = false;
+                    let mut depth = 0;
+                    while !frontier.is_empty() && depth < 64 {
+                        depth += 1;
+                        let mut next: Vec<String> = Vec::new();
+                        for c in &frontier {
+                            if c == cname {
+                                cyc = true;
+                                break;
+                            }
+                            if let Some(cls) = interp.oo.class_of(c) {
+                                for m in cls.mixins.iter().chain(cls.superclasses.iter()) {
+                                    if !seen.contains(m) {
+                                        seen.push(m.clone());
+                                        next.push(m.clone());
+                                    }
+                                }
+                            }
+                        }
+                        if cyc {
+                            break;
+                        }
+                        frontier = next;
+                    }
+                    if cyc {
+                        return Err(Error::Msg(
+                            "may not mix a class into itself".to_string(),
+                        ));
+                    }
+                }
+                match target {
+                    DefineTarget::Class(c) => {
+                        if let Some(cl) = interp.oo.class_of_mut(c) {
+                            cl.mixins = canon;
+                        }
+                    }
+                    DefineTarget::Object(o) => {
+                        if let Some(ob) = interp.oo.obj_get_mut(o) {
+                            ob.extra_mut().mixins = canon;
+                        }
+                    }
+                }
+            } else {
+                // superclass：环 + 一次性守卫 + 空 = ::oo::object（D-40⑥）
+                // + delegate 超类跟随。
+                for c in &canon {
+                    if c == &target_name
+                        || linearize(interp, c).contains(&target_name)
+                    {
+                        return Err(Error::Msg(
+                            "attempt to form circular dependency graph".to_string(),
+                        ));
+                    }
+                }
+                // 一次性守卫：合成后全列的列内重复裁决（同 mixin 律）。
+                for i in 1..canon.len() {
+                    if canon[..i].contains(&canon[i]) {
+                        return Err(Error::Msg(
+                            "class should only be a direct superclass once".to_string(),
+                        ));
+                    }
+                }
+                let mut supers = canon.clone();
+                if let DefineTarget::Class(name) = &target {
+                    if supers.is_empty() {
+                        supers.push("::oo::object".to_string());
+                    }
+                    let del_id = interp.oo.class_of(name).and_then(|c| c.delegate);
+                    if let Some(c) = interp.oo.class_of_mut(name) {
+                        c.superclasses = supers.clone();
+                    }
+                    if let Some(del_id) = del_id {
+                        let mut del_supers = vec!["::oo::object".to_string()];
+                        for s in &supers {
+                            if let Some(sd_id) = interp.oo.class_of(s).and_then(|sc| sc.delegate) {
+                                let sd = interp.oo.name_of(sd_id).to_string();
+                                if !del_supers.contains(&sd) {
+                                    del_supers.push(sd);
+                                }
+                            }
+                        }
+                        if let Some(del_cls) = interp
+                            .oo
+                            .objects
+                            .get_mut(&del_id)
+                            .and_then(|o| o.as_class_mut())
+                        {
+                            del_cls.superclasses = del_supers;
+                        }
+                    }
+                }
+            }
+            bump_mutation_stamp(interp);
+        }
+        "variable" => {
+            // 名字合法性先行（tclsh 加零名字——ValidateAll 同律）。
+            for name in &items {
+                if name.contains("::") {
+                    return Err(Error::Msg(format!(
+                        "invalid declared variable name \"{}\": must not contain namespace separators",
+                        name
+                    )));
+                }
+                if name.contains('(') {
+                    return Err(Error::Msg(format!(
+                        "invalid declared variable name \"{}\": must not refer to an array element",
+                        name
+                    )));
+                }
+            }
+            // Bug 3396896（oo-27.21/22 钉形）：variable 槽的 Set =
+            // 存原列表 + **读取面去重**（ClassVars_Get 的 uniqueify——
+            // -append 的 Get→append→Set 与 -set 的直 Set 在同一存储上
+            // 单源：op7 钉形 -set = 换名单，bare/-append = 追加后去
+            // 重）。TIP500 private 语境（IsPrivateDefine）→
+            // private_variables 名单（oo-38.2 钉形：标准清单不列）。
+            let mut uniq: Vec<String> = Vec::new();
+            for name in items {
+                if !uniq.contains(&name) {
+                    uniq.push(name);
+                }
+            }
+            let in_private_ctx = interp.oo.define_private;
+            match target {
+                DefineTarget::Class(c) => {
+                    if let Some(cl) = interp.oo.class_of_mut(c) {
+                        if in_private_ctx {
+                            for name in uniq {
+                                if !cl.private_variables.contains(&name) {
+                                    cl.private_variables.push(name);
+                                }
+                            }
+                        } else {
+                            cl.variables = uniq.into();
+                        }
+                    }
+                }
+                DefineTarget::Object(o) => {
+                    if let Some(ob) = interp.oo.obj_get_mut(o) {
+                        let ex = ob.extra_mut();
+                        if in_private_ctx {
+                            for name in uniq {
+                                if !ex.private_variables.contains(&name) {
+                                    ex.private_variables.push(name);
+                                }
+                            }
+                        } else {
+                            ex.variables = Some(uniq.into());
+                        }
+                    }
+                }
+            }
+            bump_mutation_stamp(interp);
+        }
+        "readableproperties" | "writableproperties" | "objreadableproperties"
+        | "objwritableproperties" => {
+            // Configurable_*_Set：列名逐一置读/写旗标（在席属性改
+            // kind，缺席者按单面 kind 建档）。
+            let readable = word.contains("readable");
+            let kind = match (readable, word.starts_with("obj")) {
+                (true, _) => {
+                    if readable {
+                        PropKind::Readable
+                    } else {
+                        PropKind::Writable
+                    }
+                }
+                (false, _) => PropKind::Writable,
+            };
+            let set_flags = |props: &mut Vec<PropertyDef>| {
+                for name in &items {
+                    if let Some(p) = props.iter_mut().find(|p| &p.name == name) {
+                        p.kind = match (readable, p.kind) {
+                            (true, PropKind::Writable) => PropKind::ReadWrite,
+                            (true, _) => PropKind::Readable,
+                            (false, PropKind::Readable) => PropKind::ReadWrite,
+                            (false, _) => PropKind::Writable,
+                        };
+                    } else {
+                        props.push(PropertyDef {
+                            name: name.clone(),
+                            kind,
+                            getter: None,
+                            setter: None,
+                        });
+                    }
+                }
+            };
+            match target {
+                DefineTarget::Class(c) => {
+                    if let Some(cl) = interp.oo.class_of_mut(c) {
+                        set_flags(&mut cl.properties);
+                    }
+                }
+                DefineTarget::Object(o) => {
+                    if let Some(ob) = interp.oo.obj_get_mut(o) {
+                        set_flags(&mut ob.extra_mut().properties);
+                    }
+                }
+            }
+            bump_mutation_stamp(interp);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The slot objects (`::oo::define::variable` etc — instances of
+/// `::oo::Slot`).  oo-34 机制映射：slot 词命令 = slot **对象命令**
+///（TclOOObjectCmdCore 同构）——方法词经正常分派走 ::oo::Slot 类链
+///（操作词）或自有 Get/Set/Resolve 适配器；无方法词 = FORCE_UNKNOWN
+///（Slot_Unknown → --default-operation）。定义语境只是 Get/Set 适配器
+/// 的存储前提，不再在本入口改写。
+pub(super) extern "Rust" fn cmd_oo_slot(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let typed = args[0].as_str();
+    // 调用词解析：定义脚本内裸词（args[0] = "filter" 等无限定形）按
+    // 当前 ns 落到对应 slot 对象命令（::oo::define / ::oo::objdefine）。
+    let key = if interp.oo.obj_contains(typed) {
+        typed.to_string()
+    } else {
+        let tail = typed.rsplit("::").next().unwrap_or(typed);
+        let cur_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+        if cur_ns == "::oo::objdefine" {
+            format!("::oo::objdefine::{}", tail)
+        } else {
+            format!("::oo::define::{}", tail)
+        }
+    };
+    if args.len() < 2 {
+        // FORCE_UNKNOWN（TclOOObjectCmdCore objc<2 臂）：unknown 链
+        //（Slot_Unknown → 缺省操作）。
+        return invoke_unknown_chain(interp, &key, typed, false, None, 1);
+    }
+    let method = args[1].as_str();
+    let typed_val = args[0].clone();
+    let mv = args[1].clone();
+    invoke_method(interp, &key, method, &mv, &args[2..], &key, &typed_val, false, None)
 }
 
 /// def_dispatch 的调用外壳。错误面三修②：多词形（`oo::define C mixin
@@ -761,138 +1154,6 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             };
             set_method(interp, &target, &name, def)
         }
-        "mixin" => {
-            let mut mixins: Vec<String> = Vec::new();
-            for arg in rest {
-                let typed = arg.as_str();
-                let canonical = match resolve_object_key(interp, typed) {
-                    Some(k) => k,
-                    None => return Err(does_not_refer!(interp, true, typed)),
-                };
-                if !interp.oo.is_class(canonical) {
-                    crate::interp::commands::list::set_error_code(
-                        interp,
-                        &format!("TCL LOOKUP CLASS {}", typed),
-                    );
-                    return Err(Error::Msg("may only mix in classes".to_string()));
-                }
-                // 直混自身守卫 = ClassMixin_Set 专属（tclOODefineCmds.c
-                // 的 TclOOIsReachable(clsPtr, mixin)——oo-13.7 机制映射）；
-                // ObjMixin_Set 无可达性检查——类对象可混入自身（对象级
-                // mixin），oo-13.7 的 `self mixin foo` 面由此成立。
-                if canonical == def_target_name(&target)
-                    && matches!(target, DefineTarget::Class(_))
-                {
-                    return Err(Error::Msg("may not mix a class into itself".to_string()));
-                }
-                mixins.push(canonical.to_string());
-            }
-            // D-41⑦：间接环（M mixin A、A 的 superclass 是 M）在定义时
-            // 即报——沿 mixin+superclass 边从新 mixin 名单出发，回到
-            // 目标类即环（linearize 的深度 64 截断不再静默吞）。
-            if let DefineTarget::Class(cname) = &target {
-                // seen 不预置目标——目标由 c == cname 判定（预置会把
-                // 回边挡掉，环永远查不出来）。
-                let mut seen: Vec<String> = Vec::new();
-                let mut frontier = mixins.clone();
-                let mut cyc = false;
-                let mut depth = 0;
-                while !frontier.is_empty() && depth < 64 {
-                    depth += 1;
-                    let mut next: Vec<String> = Vec::new();
-                    for c in &frontier {
-                        if c == cname {
-                            cyc = true;
-                            break;
-                        }
-                        if let Some(cls) = interp.oo.class_of(c) {
-                            for m in cls.mixins.iter().chain(cls.superclasses.iter()) {
-                                if !seen.contains(m) {
-                                    seen.push(m.clone());
-                                    next.push(m.clone());
-                                }
-                            }
-                        }
-                    }
-                    if cyc {
-                        break;
-                    }
-                    frontier = next;
-                }
-                if cyc {
-                    return Err(Error::Msg(
-                        "may not mix a class into itself".to_string(),
-                    ));
-                }
-            }
-            match target {
-                DefineTarget::Object(name) => {
-                    if let Some(o) = interp.oo.obj_get_mut(name.as_str()) {
-                        o.extra_mut().mixins = mixins;
-                    }
-                }
-                DefineTarget::Class(name) => {
-                    if let Some(c) = interp.oo.class_of_mut(&name) {
-                        c.mixins = mixins;
-                    }
-                }
-            }
-            bump_mutation_stamp(interp);
-            Ok(Value::empty())
-        }
-        "superclass" => {
-            let target_name = def_target_name(&target);
-            let mut supers: Vec<String> = Vec::new();
-            for arg in rest {
-                let typed = arg.as_str();
-                let canonical = match resolve_object_key(interp, typed) {
-                    Some(k) => k,
-                    None => return Err(does_not_refer!(interp, true, typed)),
-                };
-                if !interp.oo.is_class(canonical) {
-                    crate::interp::commands::list::set_error_code(
-                        interp,
-                        &format!("TCL LOOKUP CLASS {}", typed),
-                    );
-                    return Err(Error::Msg("only a class can be a superclass".to_string()));
-                }
-                if canonical == target_name
-                    || linearize(interp, canonical).contains(&target_name)
-                {
-                    return Err(Error::Msg(
-                        "attempt to form circular dependency graph".to_string(),
-                    ));
-                }
-                supers.push(canonical.to_string());
-            }
-            if let DefineTarget::Class(name) = target {
-                // D-40⑥：`oo::define C {superclass}`（空名单）重置为
-                // ::oo::object（tclsh 语义——实例从此保有 destroy）。
-                if supers.is_empty() {
-                    supers.push("::oo::object".to_string());
-                }
-                let del_id = interp.oo.class_of(&name).and_then(|c| c.delegate);
-                if let Some(c) = interp.oo.class_of_mut(&name) {
-                    c.superclasses = supers.clone();
-                }
-                if let Some(del_id) = del_id {
-                    let mut del_supers = vec!["::oo::object".to_string()];
-                    for s in &supers {
-                        if let Some(sd_id) = interp.oo.class_of(s).and_then(|sc| sc.delegate) {
-                            let sd = interp.oo.name_of(sd_id).to_string();
-                            if !del_supers.contains(&sd) {
-                                del_supers.push(sd);
-                            }
-                        }
-                    }
-                    if let Some(del_cls) = interp.oo.objects.get_mut(&del_id).and_then(|o| o.as_class_mut()) {
-                        del_cls.superclasses = del_supers;
-                    }
-                }
-            }
-            bump_mutation_stamp(interp);
-            Ok(Value::empty())
-        }
         "constructor" => {
             // 构造器 body **恰为空串**时 tclsh 根本不定义构造器（`info
             // class constructor` 返回空、默认构造器接受任意实参），并清除
@@ -944,6 +1205,34 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             bump_mutation_stamp(interp);
             Ok(Value::empty())
         }
+        "mixin" | "superclass" | "variable" | "filter" => {
+            // oo-34 机制单源（2026-12-10）：slot 定义词面 = 对应 slot
+            // 对象命令的转调（TclOOObjectCmdCore 同构）——操作语义
+            //（-append/-clear/…、缺省操作、mixin/superclass 的 -set
+            // 缺省）全部单源于 ::oo::Slot 的 methodtype 级槽机制；存
+            // 储与验证在 SlotAccessor Set（slot_write_storage）。
+            let obj_key = match target {
+                DefineTarget::Class(_) => format!("::oo::define::{}", word),
+                DefineTarget::Object(_) => format!("::oo::objdefine::{}", word),
+            };
+            let typed_val = Value::from_str(&obj_key);
+            if rest.is_empty() {
+                // FORCE_UNKNOWN（objc<2 臂）。
+                return invoke_unknown_chain(interp, &obj_key, &obj_key, false, None, 1);
+            }
+            let mv = rest[0].clone();
+            return invoke_method(
+                interp,
+                &obj_key,
+                rest[0].as_str(),
+                &mv,
+                &rest[1..],
+                &obj_key,
+                &typed_val,
+                false,
+                None,
+            );
+        }
         "export" => {
             for arg in rest {
                 set_export(interp, &target, arg.as_str(), true);
@@ -993,91 +1282,6 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 }
                 delete_method(interp, &target, arg.as_str());
             }
-            Ok(Value::empty())
-        }
-        "variable" => {
-            // Validate every name first (tclsh adds none on error).
-            for arg in rest {
-                let name = arg.as_str();
-                if name.contains("::") {
-                    return Err(Error::Msg(format!(
-                        "invalid declared variable name \"{}\": must not contain namespace separators",
-                        name
-                    )));
-                }
-                if name.contains('(') {
-                    return Err(Error::Msg(format!(
-                        "invalid declared variable name \"{}\": must not refer to an array element",
-                        name
-                    )));
-                }
-            }
-            for arg in rest {
-                let name = arg.as_str().to_string();
-                // TIP500：private 语境的 variable 声明进私有名单（标准
-                // variables 清单不列——oracle p18 实测）。
-                if interp.oo.define_private {
-                    match &target {
-                        DefineTarget::Class(name2) => {
-                            if let Some(c) = interp.oo.class_of_mut(name2) {
-                                if !c.private_variables.contains(&name) {
-                                    c.private_variables.push(name);
-                                }
-                            }
-                        }
-                        DefineTarget::Object(name2) => {
-                            if let Some(o) = interp.oo.obj_get_mut(name2.as_str()) {
-                                let pv = &mut o.extra_mut().private_variables;
-                                if !pv.contains(&name) {
-                                    pv.push(name);
-                                }
-                            }
-                        }
-                    }
-                    continue;
-                }
-                match &target {
-                    DefineTarget::Class(name2) => {
-                        if let Some(c) = interp.oo.class_of_mut(name2) {
-                            if !c.variables.contains(&name) {
-                                let mut v = (*c.variables).to_vec();
-                                v.push(name);
-                                c.variables = Rc::from(v);
-                            }
-                        }
-                    }
-                    DefineTarget::Object(name2) => {
-                        if let Some(o) = interp.oo.obj_get_mut(name2.as_str()) {
-                            let ex = o.extra_mut();
-                            let already = ex.variables.as_ref().is_some_and(|v| v.contains(&name));
-                            if !already {
-                                let mut v = ex.variables.as_deref().map(|s| s.to_vec()).unwrap_or_default();
-                                v.push(name);
-                                ex.variables = Some(Rc::from(v));
-                            }
-                        }
-                    }
-                }
-            }
-            bump_mutation_stamp(interp);
-            Ok(Value::empty())
-        }
-        "filter" => {
-            match target {
-                DefineTarget::Class(name) => {
-                    if let Some(c) = interp.oo.class_of_mut(&name) {
-                        c.filters = rest.iter().map(|v| v.as_str().to_string()).collect();
-                    }
-                }
-                // D-41②：对象级 filter 也生效（原静默吞掉）。
-                DefineTarget::Object(name) => {
-                    if let Some(o) = interp.oo.obj_get_mut(name.as_str()) {
-                        o.extra_mut().filters =
-                            rest.iter().map(|v| v.as_str().to_string()).collect();
-                    }
-                }
-            }
-            bump_mutation_stamp(interp);
             Ok(Value::empty())
         }
         "renamemethod" => {

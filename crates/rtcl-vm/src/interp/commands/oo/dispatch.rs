@@ -5,8 +5,40 @@ use super::*;
 
 // ── method execution ───────────────────────────────────────────────────
 
+/// `my <method> ?args?` 转调（槽机制/slot op 算法的 Get/Set/Resolve 面
+/// ——tclOODefineCmds.c CallSlotGet/CallSlotSet/CallSlotResolve 的
+/// TclOOPrivateObjectCmd 同构：私有视图（flags=0）转调）。
+pub(super) fn slot_my_call(
+    interp: &mut Interp,
+    key: &str,
+    method: &str,
+    args: &[Value],
+) -> Result<Value> {
+    let typed_val = Value::from_str(key);
+    let mv = Value::from_str(method);
+    invoke_method(interp, key, method, &mv, args, "my", &typed_val, true, None)
+}
+
+/// `--default-operation` 转调（Slot_Unknown 的缺省操作臂）。
+fn slot_default_op(interp: &mut Interp, key: &str, args: &[Value]) -> Result<Value> {
+    slot_my_call(interp, key, "--default-operation", args)
+}
+
+/// 槽操作的 wrong-args（`Tcl_WrongNumArgs(interp, skip, objv, ...)` 形：
+/// usage 词 = `<typed> <method>` 或带参说明）。
+fn slot_wrong_args(typed: &str, method: &str, usage: &str, got: usize, min: usize) -> Error {
+    Error::wrong_args_with_usage(
+        &format!("{typed} {method}"),
+        min,
+        got,
+        usage,
+    )
+}
+
 /// Execute chain entry `index` for object `key` (`typed` = as-typed object
-/// name, used in messages and `info level 0`).
+/// name, used in messages and `info level 0`).  `private_view`/`ctx` =
+/// 调用视图（TclOOInvokeContext 的 callPtr->flags 面）：公用对象命令
+/// (PUBLIC) vs `my`/未知回退（flags=0）；`next` 经 ActiveMethod贯穿。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn exec_chain_entry(
     interp: &mut Interp,
@@ -19,6 +51,14 @@ pub(super) fn exec_chain_entry(
     typed: &str,
     typed_val: &Value,
     fresh_chain: bool,
+    private_view: bool,
+    ctx: Option<Owner>,
+    // core unknown wrong-args 的 usage 头词数（Tcl_WrongNumArgs 的
+    // objv[0..skip] 面）：1 = 仅调用头词（`$o` 无方法词 / `next` 贯穿
+    // ——oracle `should be "o method ?arg ...?"` / `"next method
+    // ?arg ...?"`），2 = 头词 + 方法词（直调 `my unknown` ——
+    // `should be "my unknown method ?arg ...?"`）。
+    unknown_hdr: usize,
 ) -> Result<Value> {
     with_oo_name(interp, key_id, |interp, key| {
         with_oo_name(interp, method_id, |interp, method| {
@@ -60,6 +100,29 @@ pub(super) fn exec_chain_entry(
                 let r = interp.eval(&script);
                 interp.current_namespace = prev;
                 r
+            }
+            // oo-17 机制映射：`unknown` 核心方法（tclOOBasic.c
+            // TclOO_Object_Unknown）= unknown-method 错误生成器。消息名
+            // = objv[skip]（invoke_method 的 FORCE_UNKNOWN 回退把原方法
+            // 名放 call_args[0]；直调 `my unknown zap` 的 objv[skip] 亦
+            // = call_args[0]）；must-be 清单视图 = 调用 flags & PUBLIC
+            // （private_view）。无方法名实参 → wrong # args（usage 头
+            // 词数按 unknown_hdr——oracle 钉形）。
+            "unknown" => {
+                if call_args.is_empty() {
+                    let header = if unknown_hdr > 1 {
+                        format!("{typed} {method}")
+                    } else {
+                        typed.to_string()
+                    };
+                    return Err(Error::wrong_args_with_usage(
+                        &header, 2, 1, "method ?arg ...?",
+                    ));
+                }
+                let name_arg = call_args[0].as_str().to_string();
+                Err(unknown_method_error(
+                    interp, key, typed, &name_arg, private_view, ctx,
+                ))
             }
             "<cloned>" => Ok(Value::empty()),
             _ => Ok(Value::empty()),
@@ -120,10 +183,198 @@ pub(super) fn exec_chain_entry(
             interp.ens_rewrite = saved;
             r
         }
-        MethodKind::Slot(_) => {
-            // 槽操作（-clear/-append/…）在 rtcl 经槽变量路径执行
-            //（cmd_oo_slot），分发面不达此处——防御性按空体处理。
-            Ok(Value::empty())
+        MethodKind::Slot(op) => {
+            // oo-32/33/34 机制映射：槽操作 = methodtype 级方法
+            //（tclOODefineCmds.c Slot_Append/Slot_Set/Slot_Clear/…），
+            // 内容面全在 `my Get`/`my Set`/`my Resolve` 转调——子类覆盖
+            // （oo-32 sampleSlot）经正常分派拦截。
+            match op {
+                // Slot_Clear：零参强制（`wrong # args: should be
+                // "<typed> -clear"`），Set(空)（ClassSuper_Set 空 = 重置
+                // ::oo::object——oo-33 钉形）。
+                "-clear" => {
+                    if !call_args.is_empty() {
+                        return Err(slot_wrong_args(typed, method, "", call_args.len() + 1, 1));
+                    }
+                    slot_my_call(interp, key, "Set", &[Value::empty()])
+                }
+                "-append" | "-prepend" | "-appendifnew" | "-set" | "-remove" => {
+                    if call_args.is_empty() && op != "-set" {
+                        // skip == objc：零值短路（Slot_Append/Prepend/
+                        // Remove/AppendNew）。Slot_Set 零参**不**短路
+                        // ——Set(空列表)（mixin/superclass 槽的 bare 形
+                        // = 重置/清空，oo-33 sc-bare 钉形）。
+                        return Ok(Value::empty());
+                    }
+                    let mut resolved: Vec<Value> = Vec::with_capacity(call_args.len());
+                    for item in call_args {
+                        let one = [item.clone()];
+                        resolved.push(slot_my_call(interp, key, "Resolve", &one)?);
+                    }
+                    match op {
+                        "-set" => {
+                            let list = Value::from_list(&resolved);
+                            slot_my_call(interp, key, "Set", &[list])
+                        }
+                        _ => {
+                            let cur = slot_my_call(interp, key, "Get", &[])?;
+                            let old: Vec<Value> =
+                                cur.as_list().unwrap_or_else(|| Vec::new());
+                            let mut next_list: Vec<Value> = Vec::new();
+                            match op {
+                                "-append" => {
+                                    next_list = old;
+                                    next_list.extend(resolved);
+                                }
+                                "-prepend" => {
+                                    next_list = resolved;
+                                    next_list.extend(old);
+                                }
+                                "-appendifnew" => {
+                                    next_list = old;
+                                    for r in resolved {
+                                        if !next_list.iter().any(|x| x.as_str() == r.as_str()) {
+                                            next_list.push(r);
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    // "-remove"：remove-set 语义（序保留）。
+                                    next_list = old
+                                        .into_iter()
+                                        .filter(|x| {
+                                            !resolved.iter().any(|r| r.as_str() == x.as_str())
+                                        })
+                                        .collect();
+                                }
+                            }
+                            let list = Value::from_list(&next_list);
+                            slot_my_call(interp, key, "Set", &[list])
+                        }
+                    }
+                }
+                // Slot_Unimplemented（类级缺省 Get/Set）：ABSTRACT_SLOT。
+                "Get" | "Set" => {
+                    crate::interp::commands::list::set_error_code(interp, "TCL OO ABSTRACT_SLOT");
+                    Err(Error::Msg("unimplemented".to_string()))
+                }
+                // Slot_Resolve：单参恒等（`should be "<typed> Resolve list"`）。
+                "Resolve" => {
+                    if call_args.len() != 1 {
+                        return Err(slot_wrong_args(
+                            typed,
+                            method,
+                            "list",
+                            call_args.len() + 1,
+                            2,
+                        ));
+                    }
+                    Ok(call_args[0].clone())
+                }
+                // Slot_ResolveClass（mixin/superclass 槽的 resolverType）：
+                // GetClassInOuterContext——定义调用方 ns 解析类；失败剥
+                // 错误原样返回词（oo-33.5 钉形）。
+                "ResolveClass" => {
+                    if call_args.len() != 1 {
+                        return Err(slot_wrong_args(
+                            typed,
+                            method,
+                            "slotElement",
+                            call_args.len() + 1,
+                            2,
+                        ));
+                    }
+                    let item = call_args[0].as_str();
+                    match resolve_class_in_outer_context(interp, item) {
+                        Some(canonical) => Ok(Value::from_str(&canonical)),
+                        None => Ok(call_args[0].clone()),
+                    }
+                }
+                // Slot_Unknown（oo::Slot 的 unknown 处理器）：无参/首词
+                // 非横杠 → --default-operation 转调；首词横杠 → next
+                //（穿到核心 unknown → unknown-method 错误，oo-33.4）。
+                "unknown" => {
+                    if call_args.is_empty() || !call_args[0].as_str().starts_with('-') {
+                        return slot_default_op(interp, key, call_args);
+                    }
+                    if index + 1 < chain.len() {
+                        return exec_chain_entry(
+                            interp,
+                            key_id,
+                            method_id,
+                            index + 1,
+                            chain,
+                            call_args,
+                            typed,
+                            typed_val,
+                            false,
+                            private_view,
+                            ctx,
+                            unknown_hdr,
+                        );
+                    }
+                    Err(unknown_method_error(
+                        interp, key, typed, method, private_view, ctx,
+                    ))
+                }
+                _ => Ok(Value::empty()),
+            }
+        }
+        MethodKind::SlotAccessor { slot, word, which } => {
+            // oo-34 机制映射：slot 对象的 Get/Set/Resolve 存取适配器
+            //（ClassFilter_Get/ClassVars_Set 系）——存储 = **当前定义
+            // 语境**的对应槽位（GetClassDefineCmdContext 同构）；语境外
+            // = 语境错误（MONKEY_BUSINESS，oracle out-* 钉形）。
+            let _ = slot;
+            let Some(target) = interp.oo.define_stack.last().cloned() else {
+                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
+            };
+            match which {
+                SLOT_GETTER => {
+                    if !call_args.is_empty() {
+                        return Err(slot_wrong_args(typed, method, "", call_args.len() + 1, 1));
+                    }
+                    slot_read_storage(interp, &target, word)
+                }
+                SLOT_SETTER => {
+                    if call_args.len() != 1 {
+                        return Err(slot_wrong_args(
+                            typed,
+                            method,
+                            "list",
+                            call_args.len() + 1,
+                            2,
+                        ));
+                    }
+                    let items: Vec<String> = call_args[0]
+                        .as_list()
+                        .unwrap_or_else(|| vec![call_args[0].clone()])
+                        .iter()
+                        .map(|v| v.as_str().to_string())
+                        .collect();
+                    slot_write_storage(interp, &target, word, items)?;
+                    Ok(Value::empty())
+                }
+                _ => {
+                    // 对象自有 Resolve 适配器仅 mixin/superclass 槽持有
+                    //（resolverType = Slot_ResolveClass 同义）。
+                    if call_args.len() != 1 {
+                        return Err(slot_wrong_args(
+                            typed,
+                            method,
+                            "slotElement",
+                            call_args.len() + 1,
+                            2,
+                        ));
+                    }
+                    let item = call_args[0].as_str();
+                    match resolve_class_in_outer_context(interp, item) {
+                        Some(canonical) => Ok(Value::from_str(&canonical)),
+                        None => Ok(call_args[0].clone()),
+                    }
+                }
+            }
         }
         MethodKind::Tcl => {
             // tclsh compiles a method body once and caches the compiled
@@ -190,6 +441,8 @@ pub(super) fn exec_chain_entry(
                 chain: Rc::clone(chain),
                 index,
                 frame_depth: interp.frames.len(),
+                private_view,
+                ctx,
             });
             let r = with_oo_name(interp, ns_id, |interp, ns| {
                 interp.call_proc(&proc_def, &args, typed, Some(ns))
@@ -699,10 +952,12 @@ pub(super) fn invoke_method(
         chain0
     };
     if chain.is_empty() {
-        // D-41①：未命中转调类的 `unknown` 方法（tclsh 语义——unknown
-        // 收到 {原方法名 实参...}）；unknown 自身未命中才报
-        // unknown-method 错误（此处不再二次转调，防递归）。
-        let (uchain, umethod_id) = chain_for(interp, key, "unknown", include_private, ctx);
+        // D-41①：未命中转调 unknown 链（GetCallContext 的 FORCE_UNKNOWN
+        // 臂：flags=0 + contextCls=NULL——非真私有视图（internal 入链）、
+        // 语境私有**不**入回退链、无 filter）。链 = 用户 unknown 实现 +
+        // ::oo::Slot unknown（Slot_Unknown）+ ::oo::object 核心 unknown
+        //（错误生成器，oo-24 机制映射）。
+        let (uchain, umethod_id) = chain_for(interp, key, "unknown", true, None);
         if !uchain.is_empty() {
             let key_id = interp.oo.intern_name(key);
             let mut uargs: Vec<Value> = vec![Value::from_str(method)];
@@ -717,6 +972,9 @@ pub(super) fn invoke_method(
                 typed,
                 typed_val,
                 false,
+                include_private,
+                lctx,
+                1,
             );
         }
         // 清单语境 = lctx（调用方方法帧——TclOOUnknownMethod 的
@@ -741,7 +999,59 @@ pub(super) fn invoke_method(
         let entry = cache_entry(interp, typed_val, method_val, key_id, method_id, obj_ctx_id, &chain);
         interp.oo.caches.obj_slot = Some(entry);
     }
-    exec_chain_entry(interp, key_id, method_id, 0, &chain, call_args, typed, typed_val, true)
+    exec_chain_entry(
+        interp,
+        key_id,
+        method_id,
+        0,
+        &chain,
+        call_args,
+        typed,
+        typed_val,
+        true,
+        include_private,
+        lctx,
+        2,
+    )
+}
+
+/// FORCE_UNKNOWN（TclOOObjectCmdCore objc<2 臂与 slot 定义词无参形共
+/// 用）：unknown 链（flags=0 非真私有视图、语境私有不入、无 filter）。
+/// 链空 = 调用方形态的 wrong-args（oracle `should be "<typed> method
+/// ?arg ...?"`——核心 unknown 无参 wrong-args 同形，单一出口）。
+pub(super) fn invoke_unknown_chain(
+    interp: &mut Interp,
+    key: &str,
+    typed: &str,
+    private_view: bool,
+    ctx: Option<Owner>,
+    unknown_hdr: usize,
+) -> Result<Value> {
+    let key_id = match interp.oo.lookup_name(key) {
+        Some(id) => id,
+        None => return Err(Error::invalid_command(typed)),
+    };
+    let typed_val = Value::from_str(typed);
+    let (uchain, umethod_id) = chain_for(interp, key, "unknown", true, None);
+    if uchain.is_empty() {
+        return Err(Error::wrong_args_with_usage(
+            typed, 2, 1, "method ?arg ...?",
+        ));
+    }
+    exec_chain_entry(
+        interp,
+        key_id,
+        umethod_id,
+        0,
+        &uchain,
+        &[],
+        typed,
+        &typed_val,
+        false,
+        private_view,
+        ctx,
+        unknown_hdr,
+    )
 }
 
 /// The memoised [`build_chain`] for this invocation context.  Single flat
@@ -831,18 +1141,21 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
                     typed,
                     &args[0],
                     true,
+                    false,
+                    None,
+                    2,
                 );
                 return r;
             }
         }
     }
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage(
-            typed,
-            2,
-            args.len(),
-            "method ?arg ...?",
-        ));
+        // FORCE_UNKNOWN（objc<2 臂，TclOOObjectCmdCore）：unknown 链
+        //（用户 unknown 无参被调 / 核心 unknown wrong-args——oracle
+        // `o`/`my` 无方法词钉形）。
+        return with_oo_name(interp, key_id, |interp, key| {
+            invoke_unknown_chain(interp, key, typed, false, None, 1)
+        });
     }
     let method = args[1].as_str();
     with_oo_name(interp, key_id, |interp, key| {
@@ -1153,7 +1466,14 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
     } else {
         None
     };
-    if let Some((key_id, method_id, chain, _ctx)) = ctx {
+    if let Some((key_id, method_id, chain, cctx)) = ctx {
+        // 缓存语境 id → owner（invoke_method 填充律：对象语境 id ==
+        // 目标对象键 id，类语境为声明类 id）。
+        let cowner = match cctx {
+            0 => None,
+            id if id == key_id => Some(Owner::Object),
+            id => Some(Owner::Class(id)),
+        };
         return exec_chain_entry(
             interp,
             key_id,
@@ -1164,6 +1484,9 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
             typed,
             &args[0],
             true,
+            true,
+            cowner,
+            2,
         );
     }
     // Which `my` is at hand is a question of the word and the namespace
@@ -1186,11 +1509,15 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
         return Err(Error::invalid_command(typed));
     };
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage("my", 2, args.len(), "method ?arg ...?"));
+        // FORCE_UNKNOWN（objc<2 臂）：unknown 链（用户 unknown 无参被
+        // 调 / 核心 unknown wrong-args——oracle `my` 钉形）。
+        return invoke_unknown_chain(interp, &key, typed, true, my_call_ctx(interp, &key), 1);
     }
     let method = args[1].as_str();
     let ctx = my_call_ctx(interp, &key);
-    invoke_method(interp, &key, method, &args[1], &args[2..], typed, &args[0], true, ctx)
+    invoke_method(
+        interp, &key, method, &args[1], &args[2..], typed, &args[0], true, ctx,
+    )
 }
 
 /// 9.1 `::oo::ObjN::myclass methodName ?arg ...?` — 面向当前对象所属类的
@@ -1224,6 +1551,9 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
                 typed,
                 &args[0],
                 true,
+                true,
+                my_call_ctx(interp, &interp.oo.name_of(key_id)),
+                2,
             );
         }
     }
@@ -1428,6 +1758,9 @@ pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> 
         typed,
         &Value::from_str(typed),
         false,
+        act.private_view,
+        act.ctx,
+        1,
     );
     // D-3：next 目标的**分派/绑定失败**（无下一实现、目标 arity 错）
     // 只留 INNER=tclooNext（CALL 条目由外层日志事件按帧追加）；
@@ -1509,6 +1842,9 @@ pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -
         typed_word,
         &Value::from_str(typed_word),
         false,
+        act.private_view,
+        act.ctx,
+        1,
     );
     if let Err(e) = &r {
         if interp.err_is_error(e) && !interp.err_call_body {

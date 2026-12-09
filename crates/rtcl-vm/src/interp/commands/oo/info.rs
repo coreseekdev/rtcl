@@ -123,55 +123,73 @@ pub(super) fn methods_listing(
     all: bool,
     private: bool,
 ) -> Value {
-    // tclsh's core classes have a fixed internal method table; the
-    // listing order for -private/-all -private is part of the probe
-    // surface (oo-18.4), and createWithNamespace/unknown are core
-    // builtins not modelled as MethodDefs.
-    if key == "::oo::object" && private {
-        let names: &[&str] = if all {
-            &["<cloned>", "create", "createWithNamespace", "destroy", "eval", "new",
-              "unknown", "variable", "varname"]
-        } else {
-            &["unknown", "eval", "varname", "variable", "destroy", "<cloned>"]
+    // InfoObjectMethodsCmd 机制映射（2026-12-10）：非 -all = 对象自有
+    // 表（legacy 匹配：default = (flags & TRUE_PRIVATE) == PUBLIC，
+    // -private = == 0 即非真私有——bug 36e5517a6850）；-all =
+    // TclOOGetSortedMethodList（qsort 序 + 空记录遮蔽面，见
+    // walk_visible）。
+    if !all {
+        // 自有方法清单 = Tcl 哈希序（tcl_order 重放——W-methods "zz
+        // aa"、oo21 sl1 钉形）。重放键集 = **全自有表**（含 scope-0
+        // 内部名与 hidden 空记录——真实表的桶布局由全键决定，6 键子集
+        // 重放会错 sl1 的 -append 段序）。过滤按 legacy 匹配：
+        // default = 导出且非真私有；-private = 非真私有（含 scope-0，
+        // bug 36e5517a6850）；空记录（hidden 名，type2Ptr 空）不列。
+        let (replay, vis): (Vec<(String, bool, bool)>, Vec<String>) = match interp.oo.obj_get(key) {
+            Some(o) => {
+                let mut replay: Vec<(String, bool, bool)> = o
+                    .methods()
+                    .iter()
+                    .map(|(n, d)| (n.clone(), d.exported, d.private))
+                    .collect();
+                let mut vis: Vec<String> = o.methods().iter().map(|(n, _)| n.clone()).collect();
+                for h in o.hidden() {
+                    replay.push((h.clone(), false, false));
+                }
+                vis.extend(o.hidden().iter().cloned());
+                (replay, vis)
+            }
+            None => (Vec::new(), Vec::new()),
         };
+        let mut names: Vec<String> = Vec::new();
+        for name in crate::interp::tclhash::tcl_order(replay.iter().map(|(n, _, _)| n.as_str())) {
+            let name = name.to_string();
+            let Some((_, exported, def_private)) =
+                replay.iter().find(|(n, _, _)| n == &name).map(|(_, e, p)| ((), *e, *p))
+            else {
+                continue;
+            };
+            if !def_private && (exported || private) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
         return Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>());
     }
     let mut names: Vec<String> = Vec::new();
-    if all {
-        // 9.1 的 -private = **非真私有**面（bug 36e5517a6850：true
-        // private 只经 -scope private 可见）。
-        for (name, entry) in full_walk(interp, key) {
-            if (entry.def.exported || private)
-                && !entry.def.private
-                && !names.contains(&name)
-            {
-                names.push(name);
-            }
+    let forced = forced_export_names(interp, key);
+    for (name, entry, masked) in walk_visible(interp, key) {
+        // -all（flag=PUBLIC）：遮蔽名跳过（空记录 NO_IMPLEMENTATION 位
+        // 对公用清单保持——更深实现不清除）；导出面 = 自有导出或
+        // exported_extra 空记录 PUBLIC 旗标（oo-20 机制映射）。
+        // -all -private（flag=0）：全部非真私有实现名（遮蔽被更深的
+        // 实现清除——oo34 sc4/sc5 钉形）。
+        if masked && !private {
+            continue;
         }
-    } else {
-        let table: Vec<(String, bool, bool)> = interp
-            .oo.obj_get(key)
-            .map(|o| {
-                o.methods()
-                    .iter()
-                    .map(|(n, d)| (n.clone(), d.exported, d.private))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (name, exported, def_private) in table {
-            // 9.1 的 -private = 非真私有面（bug 36e5517a6850）。
-            if (exported || private) && !def_private && !names.contains(&name) {
-                names.push(name);
-            }
+        if entry.def.private {
+            continue;
+        }
+        if !private && !entry.def.exported && !forced.contains(&name) {
+            continue;
+        }
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
-    // 9.1 oracle：自有方法清单 = Tcl 哈希序（tcl_order 重放——W-methods
-    // "zz aa"、oo21 sl1 钉形；纯字母排序会错 a9 的 create/destroy/new）。
-    let ordered = crate::interp::tclhash::tcl_order(names.iter().map(|n| n.as_str()))
-        .into_iter()
-        .map(|n| n.to_string())
-        .collect::<Vec<_>>();
-    Value::from_list(&ordered.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>())
+    // -all = qsort 序（TclOOGetSortedMethodList）。
+    names.sort();
+    names.dedup();
+    Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>())
 }
 
 /// `-scope public|unexported|private` 清单面（Tcl 9.1 TIP 500，
@@ -185,35 +203,29 @@ pub(super) fn methods_scope(
     all: bool,
     scope: &str,
 ) -> Value {
+    // InfoObjectMethodsCmd 机制映射：-scope 强制 recurse=false（-all
+    // 被忽略）——**自有表**精确 scope 匹配（(flags & SCOPE_FLAGS) ==
+    // flag；type2Ptr 空记录不列）。
+    let _ = all;
     let mut names: Vec<String> = Vec::new();
-    let take = |d_exported: bool, d_private: bool| -> bool {
-        match scope {
-            "public" => d_exported && !d_private,
-            "unexported" => !d_exported && !d_private,
-            _ => d_private,
-        }
-    };
-    if all {
-        for (name, entry) in full_walk(interp, key) {
-            if take(entry.def.exported, entry.def.private) && !names.contains(&name) {
-                names.push(name);
-            }
-        }
-    } else {
-        let table: Vec<(String, bool, bool)> = interp
-            .oo
-            .obj_get(key)
-            .map(|o| {
-                o.methods()
-                    .iter()
-                    .map(|(n, d)| (n.clone(), d.exported, d.private))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (name, exported, private) in table {
-            if take(exported, private) && !names.contains(&name) {
-                names.push(name);
-            }
+    let table: Vec<(String, bool, bool)> = interp
+        .oo
+        .obj_get(key)
+        .map(|o| {
+            o.methods()
+                .iter()
+                .map(|(n, d)| (n.clone(), d.exported, d.private))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (name, exported, private) in table {
+        let take = match scope {
+            "public" => exported && !private,
+            "unexported" => !exported && !private,
+            _ => private,
+        };
+        if take && !names.contains(&name) {
+            names.push(name);
         }
     }
     let ordered = crate::interp::tclhash::tcl_order(names.iter().map(|n| n.as_str()))
@@ -230,27 +242,18 @@ pub(super) fn class_methods_scope(
     all: bool,
     scope: &str,
 ) -> Value {
+    // InfoClassMethodsCmd 机制映射：-scope 强制 recurse=false——自有
+    // classMethods 精确匹配。
+    let _ = all;
     let mut names: Vec<String> = Vec::new();
-    let take = |d_exported: bool, d_private: bool| -> bool {
-        match scope {
-            "public" => d_exported && !d_private,
-            "unexported" => !d_exported && !d_private,
-            _ => d_private,
-        }
-    };
-    if all {
-        for c in linearize(interp, key) {
-            if let Some(cl) = interp.oo.class_of(&c) {
-                for (name, d) in &cl.methods {
-                    if take(d.exported, d.private) && !names.contains(name) {
-                        names.push(name.clone());
-                    }
-                }
-            }
-        }
-    } else if let Some(cl) = interp.oo.class_of(key) {
+    if let Some(cl) = interp.oo.class_of(key) {
         for (name, d) in &cl.methods {
-            if take(d.exported, d.private) && !names.contains(name) {
+            let take = match scope {
+                "public" => d.exported && !d.private,
+                "unexported" => !d.exported && !d.private,
+                _ => d.private,
+            };
+            if take && !names.contains(name) {
                 names.push(name.clone());
             }
         }
@@ -270,105 +273,189 @@ pub(super) fn class_methods_listing(
     private: bool,
     local_private: bool,
 ) -> Value {
-    if key == "::oo::object" && private && !local_private {
-        let names: &[&str] = &["unknown", "eval", "varname", "variable", "destroy", "<cloned>"];
-        return Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>());
-    }
-    if key == "::oo::Slot" && !all {
-        // oo21 sl1 钉形（oracle 哈希序）：模拟哈希（tcl_order）对这 6
-        // 键不重合——按 ::oo::object 先例直接固定清单。
-        let names: &[&str] = &[
-            "-prepend", "-remove", "-clear", "-appendifnew", "-set", "-append",
-        ];
-        return Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>());
-    }
+    // InfoClassMethodsCmd 机制映射（2026-12-10）：-localprivate = flag
+    // PRIVATE_METHOD（Itcl 位，rtcl 方法模型无此面——恒空清单，oracle
+    // 同形）；非 -all = 自有 classMethods（legacy 匹配，哈希序）；-all
+    // = TclOOGetSortedClassMethodList（qsort 序 + 空记录遮蔽面）。
     let mut names: Vec<String> = Vec::new();
-    let mut hidden: crate::interp::varmap::FxHashedSet<String> = crate::interp::varmap::FxHashedSet::default();
     if local_private {
-        // -localprivate：仅本类自己的私有方法（tclsh 语义）。
-        if let Some(cls) = interp.oo.class_of(key) {
-            for (name, def) in &cls.methods {
-                if !def.exported {
-                    names.push(name.clone());
+        // Itcl 私有（PRIVATE_METHOD 位）在 rtcl 无建模面 → 空。
+        return Value::from_list(&[]);
+    }
+    if !all {
+        // 哈希序重放 = 全自有 classMethods 键集（含 scope-0 内部名与
+        // hidden 空记录；oo21 sl1 钉形）。legacy 过滤同对象侧。
+        let (replay, vis): (Vec<(String, bool, bool)>, Vec<String>) = match interp.oo.class_of(key) {
+            Some(cl) => {
+                let mut replay: Vec<(String, bool, bool)> = cl
+                    .methods
+                    .iter()
+                    .map(|(n, d)| (n.clone(), d.exported, d.private))
+                    .collect();
+                let mut vis: Vec<String> = cl.methods.iter().map(|(n, _)| n.clone()).collect();
+                for h in &cl.hidden {
+                    replay.push((h.clone(), false, false));
                 }
+                vis.extend(cl.hidden.iter().cloned());
+                (replay, vis)
             }
-        }
-    } else if all {
-        // -all：链上每类的 mixin 方法一并计入（build_chain 同款遍历）；
-        // hidden（unexport 继承实现）排除。
-        let mut classes: Vec<String> = Vec::new();
-        for c in linearize(interp, key) {
-            if let Some(cls) = interp.oo.class_of(&c) {
-                for h in &cls.hidden {
-                    hidden.insert(h.clone());
-                }
-                for mx in &cls.mixins {
-                    for c2 in linearize(interp, mx) {
-                        if !classes.contains(&c2) {
-                            classes.push(c2.clone());
-                        }
-                    }
-                }
-            }
-            if !classes.contains(&c) {
-                classes.push(c.clone());
-            }
-            // tclsh 的 oo::Slot 是 listing 链截断点：穿过 Slot 的继承
-            // 不再计入 oo::object 的方法（2026-11-15 实测：Slot -all =
-            // 自有 3 个；Y(super oo::Slot) -all 同样无 destroy；而
-            // Z(super oo::object) 有 destroy）。
-            if c == "::oo::Slot" {
-                break;
-            }
-        }
-        for c in classes {
-            if let Some(cls) = interp.oo.class_of(&c) {
-                for (name, def) in &cls.methods {
-                                        if (def.exported || private)
-                        && (private || !def.private)
-                        && !hidden.contains(name)
-                        && !names.contains(name)
-                    {
-                        names.push(name.clone());
-                    }
-                }
-            }
-        }
-        names.sort();
-    } else {
-        // plain（无 -all）：自有方法表按 **Tcl 哈希序** 迭代（tclsh
-        // sl1 = `-clear -append -set`，非排序非定义序——方法名尾名
-        // 重放，定义序为插入序），可见性过滤后直接产出。
-        let own: Vec<String> = interp
-            .oo
-            .class_of(key)
-            .map(|cl| cl.methods.iter().map(|(n, _)| n.clone()).collect())
-            .unwrap_or_default();
-        let chain_hidden = interp
-            .oo
-            .class_of(key)
-            .map(|cl| cl.hidden.clone())
-            .unwrap_or_default();
-        for name in crate::interp::tclhash::tcl_order(own.iter().map(|n| n.as_str())) {
+            None => (Vec::new(), Vec::new()),
+        };
+        let mut names: Vec<String> = Vec::new();
+        for name in crate::interp::tclhash::tcl_order(replay.iter().map(|(n, _, _)| n.as_str())) {
             let name = name.to_string();
-            let (exported, def_private) = interp
-                .oo
-                .class_of(key)
-                .and_then(|cl| cl.methods.iter().find(|(n, _)| *n == name))
-                .map(|(_, d)| (d.exported, d.private))
-                .unwrap_or((false, false));
-            // 9.1 的 -private = 非真私有面（bug 36e5517a6850）。
-            if (exported || private)
-                && !def_private
-                && !chain_hidden.iter().any(|h| h == &name)
-                && !names.contains(&name)
-            {
+            let Some((_, exported, def_private)) =
+                replay.iter().find(|(n, _, _)| n == &name).map(|(_, e, p)| ((), *e, *p))
+            else {
+                continue;
+            };
+            let _ = &vis;
+            if !def_private && (exported || private) && !names.contains(&name) {
                 names.push(name);
             }
         }
+        return Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>());
     }
+    // -all：类链（含逐类 mixin）walk_visible 同款遮蔽律——hidden（
+    // unexport 继承实现 = blank record）遮蔽公用清单的更深层实现；
+    // flag=0（-all -private）时遮蔽被更深的实现清除（oo34 sc4 钉形：
+    // Slot -all -private 含 destroy）。
+    let forced = forced_export_names(interp, key);
+    for (name, entry, masked) in class_walk_visible(interp, key) {
+        if masked && !private {
+            continue;
+        }
+        if entry.def.private {
+            continue;
+        }
+        if !private && !entry.def.exported && !forced.contains(&name) {
+            continue;
+        }
+        if !names.contains(&name) {
+            names.push(name.clone());
+        }
+    }
+    names.sort();
     names.dedup();
     Value::from_list(&names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>())
+}
+
+/// `-all` 清单的统一 walk（TclOOGetSortedMethodList 的 names 表机制，
+/// oo34 探针矩阵单源）：most-derived 先行，逐类 mixin 先于类自身；每
+/// 条目附 `masked` = walk 序上更早出现的 hidden（blank record）遮蔽位
+/// ——公用清单（flag=PUBLIC）跳过遮蔽名，flag=0（-all -private）清除
+///（NO_IMPLEMENTATION 位被更深实现复位）。真私有记录不入表
+///（AddStandardMethodName 的 !IS_PRIVATE 门）。
+pub(super) fn walk_visible(
+    interp: &Interp,
+    key: &str,
+) -> Vec<(String, ChainEntry, bool)> {
+    let mut out: Vec<(String, ChainEntry, bool)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut masked: Vec<String> = Vec::new();
+    if let Some(obj) = interp.oo.obj_get(key) {
+        // 对象级 hidden（unexport 非自有名 = blank record）先注册。
+        for h in obj.hidden() {
+            if !masked.contains(h) {
+                masked.push(h.clone());
+            }
+        }
+        for (name, def) in obj.methods() {
+            if def.private || seen.iter().any(|s| s == name) {
+                continue;
+            }
+            seen.push(name.clone());
+            out.push((
+                name.clone(),
+                ChainEntry {
+                    owner: Owner::Object,
+                    def: def.clone(),
+                    vars: obj.variables_opt().cloned(),
+                },
+                masked.iter().any(|m| m == name),
+            ));
+        }
+        for m in obj.mixins() {
+            class_walk_push(interp, m, &mut masked, &mut seen, &mut out);
+        }
+        let cls = interp.oo.name_of(obj.class).to_string();
+        class_walk_push(interp, &cls, &mut masked, &mut seen, &mut out);
+    }
+    out
+}
+
+/// 类链段（walk_visible 与 class_walk_visible 共用）：linearize 序 +
+/// 逐类 mixin 先行（AddClassMethodNames 的 mixin 位）；真私有记录不
+/// 入表（AddStandardMethodName 的 !IS_PRIVATE 门）。
+fn class_walk_push(
+    interp: &Interp,
+    class: &str,
+    masked: &mut Vec<String>,
+    seen: &mut Vec<String>,
+    out: &mut Vec<(String, ChainEntry, bool)>,
+) {
+    for c in linearize(interp, class) {
+        let Some(cls) = interp.oo.class_of(&c) else {
+            continue;
+        };
+        let cid = interp.oo.lookup_name(&c).expect("linearized class interned");
+        for h in &cls.hidden {
+            if !masked.contains(h) {
+                masked.push(h.clone());
+            }
+        }
+        for mx in &cls.mixins {
+            for c2 in linearize(interp, mx) {
+                if let Some(mcls) = interp.oo.class_of(&c2) {
+                    let m2 = interp.oo.lookup_name(&c2).expect("mixin class interned");
+                    for h in &mcls.hidden {
+                        if !masked.contains(h) {
+                            masked.push(h.clone());
+                        }
+                    }
+                    for (name, def) in &mcls.methods {
+                        if def.private || seen.iter().any(|s| s == name) {
+                            continue;
+                        }
+                        seen.push(name.clone());
+                        out.push((
+                            name.clone(),
+                            ChainEntry {
+                                owner: Owner::Class(m2),
+                                def: def.clone(),
+                                vars: Some(Rc::clone(&mcls.variables)),
+                            },
+                            masked.iter().any(|m| m == name),
+                        ));
+                    }
+                }
+            }
+        }
+        for (name, def) in &cls.methods {
+            if def.private || seen.iter().any(|s| s == name) {
+                continue;
+            }
+            seen.push(name.clone());
+            out.push((
+                name.clone(),
+                ChainEntry {
+                    owner: Owner::Class(cid),
+                    def: def.clone(),
+                    vars: Some(Rc::clone(&cls.variables)),
+                },
+                masked.iter().any(|m| m == name),
+            ));
+        }
+    }
+}
+
+/// 类侧 `-all` 清单 walk（TclOOGetSortedClassMethodList）。
+pub(super) fn class_walk_visible(interp: &Interp, key: &str) -> Vec<(String, ChainEntry, bool)> {
+    let mut out: Vec<(String, ChainEntry, bool)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut masked: Vec<String> = Vec::new();
+    class_walk_push(interp, key, &mut masked, &mut seen, &mut out);
+    out
 }
 
 /// One `{call kind method owner kind}` element of an `info object call` /
@@ -394,10 +481,25 @@ pub(super) fn call_chain_item(kind: &str, name: &str, owner: &str, detail: &str)
 
 /// The 4th descriptor word for a chain entry: `method` for Tcl/forward
 /// bodies, `core method: "B"` for a core behaviour B.
-pub(super) fn call_entry_detail(def: &MethodDef) -> String {
+pub(super) fn call_entry_detail(interp: &Interp, def: &MethodDef) -> String {
     match &def.kind {
         MethodKind::Builtin(b) => format!("core method: \"{}\"", b),
         MethodKind::Slot(n) => format!("core method: {} slot", n),
+        MethodKind::SlotAccessor { slot, which, .. } => {
+            // methodtype 形用槽的**声明名**（SLOT("define::mixin",…)，
+            // 无 ::oo:: 前缀——oo34 钉形 `core method: define::mixin
+            // Getter`）。
+            let decl = interp.oo.name_of(*slot).strip_prefix("::oo::").unwrap_or(interp.oo.name_of(*slot));
+            format!(
+                "core method: {} {}",
+                decl,
+                match *which {
+                    SLOT_GETTER => "Getter",
+                    SLOT_SETTER => "Setter",
+                    _ => "Resolver",
+                }
+            )
+        }
         _ => "method".to_string(),
     }
 }
@@ -522,7 +624,7 @@ pub(super) fn call_chain_desc(interp: &Interp, key: &str, method: &str, class_in
                 "filter",
                 &fname,
                 owner_word(interp, &e.owner),
-                &call_entry_detail(&e.def),
+                &call_entry_detail(interp, &e.def),
             ));
         }
     }
@@ -531,7 +633,7 @@ pub(super) fn call_chain_desc(interp: &Interp, key: &str, method: &str, class_in
             "method",
             method,
             owner_word(interp, &e.owner),
-            &call_entry_detail(&e.def),
+            &call_entry_detail(interp, &e.def),
         )),
         None => items.push(call_unknown_item()),
     }
@@ -607,13 +709,27 @@ pub(super) fn usage_of(prefix: &str, sub: &str) -> String {
 
 /// methodtype 的结果值：自有核心方法 = `core method: "<name>"`（mt8/
 /// mt9 oracle 形），其余按 method_def_type。
-pub(super) fn method_type_value(def: &MethodDef) -> Value {
+pub(super) fn method_type_value(interp: &Interp, def: &MethodDef) -> Value {
     if let MethodKind::Builtin(n) = def.kind {
         return Value::from_str(&format!("core method: \"{}\"", n));
     }
     if let MethodKind::Slot(n) = def.kind {
         // oo21 sl8 钉形：`core method: -clear slot`（无引号 + slot 尾词）
         return Value::from_str(&format!("core method: {} slot", n));
+    }
+    if let MethodKind::SlotAccessor { slot, which, .. } = def.kind {
+        // oo34 钉形：`core method: define::mixin Getter`（无引号，声明
+        // 名 = 规范键去 ::oo:: 前缀）。
+        let decl = interp.oo.name_of(slot).strip_prefix("::oo::").unwrap_or(interp.oo.name_of(slot));
+        return Value::from_str(&format!(
+            "core method: {} {}",
+            decl,
+            match which {
+                SLOT_GETTER => "Getter",
+                SLOT_SETTER => "Setter",
+                _ => "Resolver",
+            }
+        ));
     }
     Value::from_str(method_def_type(def))
 }
@@ -633,7 +749,7 @@ pub(super) fn method_forward_words(interp: &Interp, def: &MethodDef) -> Value {
 
 pub(super) fn method_def_type(def: &MethodDef) -> &'static str {
     match def.kind {
-        MethodKind::Tcl | MethodKind::Slot(_) => "method",
+        MethodKind::Tcl | MethodKind::Slot(_) | MethodKind::SlotAccessor { .. } => "method",
         // 自有核心方法的 methodtype 形（mt8/mt9 oracle）：`core method:
         // "destroy"` / `core method: "create"`——由调用方拼名字，此处
         // 标记种类。
@@ -997,7 +1113,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
             let name = args[4].as_str();
             match object_method_def(interp, key, name) {
                 Some(def) if sub == "methodtype" => {
-                    Ok(method_type_value(&def))
+                    Ok(method_type_value(interp, &def))
                 }
                 Some(def) => Ok(method_def_value(interp, &def)),
                 None => Err(Error::Msg(format!("unknown method \"{}\"", name))),
@@ -1444,7 +1560,7 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
             // definition（ic-def 钉形）与 miss 均为错误 `unknown method`。
             match own_class_method_def(interp, &key, name) {
                 Some(def) if sub == "methodtype" => {
-                    Ok(method_type_value(&def))
+                    Ok(method_type_value(interp, &def))
                 }
                 Some(def) => Ok(method_def_value(interp, &def)),
                 None => Err(Error::Msg(format!("unknown method \"{}\"", name))),

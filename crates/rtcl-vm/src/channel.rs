@@ -695,9 +695,11 @@ impl<'a> ChannelReader<'a> {
     }
 
     /// 从字节尾巴里尝试解出一个字符；`None` = 需要更多字节。
-    fn try_decode(&mut self, enc: &str) -> Option<char> {
+    /// strict profile 的判废段 → Err(EILSEQ)（io-13.13/13.14 +
+    /// io-bug-73bb43fb oracle 钉形 2026-12-10）。
+    fn try_decode(&mut self, enc: &str) -> io::Result<Option<char>> {
         if self.cfg.read_bytes.is_empty() {
-            return None;
+            return Ok(None);
         }
         match enc {
             "utf-8" => {
@@ -718,30 +720,34 @@ impl<'a> ChannelReader<'a> {
                                 let c = s.chars().next().unwrap();
                                 (c, c.len_utf8())
                             } else if e.error_len().is_some() {
+                                if self.cfg.profile == "strict" {
+                                    // strict profile：判废段 = EILSEQ。
+                                    return Err(io::Error::from_raw_os_error(84));
+                                }
                                 // 无效字节：按字节值出字符。
                                 (bytes[0] as char, 1)
                             } else {
-                                return None; // 不完整序列：继续读
+                                return Ok(None); // 不完整序列：继续读
                             }
                         }
                     }
                 };
                 self.cfg.read_bytes.drain(..used);
-                Some(c)
+                Ok(Some(c))
             }
             "ascii" | "iso8859-1" | "identity" | "binary" => {
                 let b = self.cfg.read_bytes[0];
                 self.cfg.read_bytes.drain(..1);
-                Some(b as char)
+                Ok(Some(b as char))
             }
             "unicode" => {
                 if self.cfg.read_bytes.len() < 2 {
-                    return None;
+                    return Ok(None);
                 }
                 let u = (self.cfg.read_bytes[0] as u32)
                     | ((self.cfg.read_bytes[1] as u32) << 8);
                 self.cfg.read_bytes.drain(..2);
-                Some(char::from_u32(u).unwrap_or('\u{FFFD}'))
+                Ok(Some(char::from_u32(u).unwrap_or('\u{FFFD}')))
             }
             _ => {
                 // .enc 表 / iconv / 字节直映统一走 decode_step；空文本
@@ -761,14 +767,14 @@ impl<'a> ChannelReader<'a> {
                             self.cfg.read_chars.push_back(c);
                         }
                         if first.is_some() {
-                            return first;
+                            return Ok(first);
                         }
                         if self.cfg.read_bytes.is_empty() || consumed == 0 {
-                            return None;
+                            return Ok(None);
                         }
                         continue;
                     }
-                    return None;
+                    return Ok(None);
                 }
             }
         }
@@ -817,7 +823,7 @@ impl<'a> ChannelReader<'a> {
             return Ok(Some(c));
         }
         loop {
-            if let Some(c) = self.try_decode(enc) {
+            if let Some(c) = self.try_decode(enc)? {
                 return Ok(Some(c));
             }
             match self.read_byte() {

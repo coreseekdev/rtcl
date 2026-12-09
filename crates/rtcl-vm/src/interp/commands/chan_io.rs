@@ -3822,9 +3822,11 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                     Ok(n) => n,
                     Err(e) => {
                         sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
-                        return Err(Error::runtime(
-                            format!("error writing \"{}\": {}", to, e),
-                            crate::error::ErrorCode::Io,
+                        // errno 形映射（EILSEQ 文案 + POSIX EC——io-52.11/21）。
+                        return Err(super::io::posix_error(
+                            interp,
+                            format!("error writing \"{}\"", to),
+                            &e,
                         ));
                     }
                 };

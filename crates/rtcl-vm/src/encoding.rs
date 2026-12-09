@@ -777,6 +777,20 @@ mod table {
         }
 
         /// 编码整串：未收录字符 → fallback word（tclsh 同）。
+        /// strict 写判废位：首个 from 表 miss 的字符字节偏（None =
+        /// 全可编码）——TableEncoding::encode 的 fallback 位同判。
+        pub fn first_unencodable(&self, text: &str) -> Option<usize> {
+            text.char_indices().find(|(_, c)| {
+                let u = *c as u32;
+                let hit = if u <= 0xFFFF {
+                    self.from.get(&(u as u16)).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                hit == 0 && u != 0
+            }).map(|(i, _)| i)
+        }
+
         pub fn encode(&self, text: &str) -> Vec<u8> {
             let mut out = Vec::with_capacity(text.len());
             for c in text.chars() {
@@ -1636,6 +1650,57 @@ pub fn encode(text: &str, enc: &str) -> Vec<u8> {
         "utf-32be" => encode_utf32_any(text, true),
         "cesu-8" => encode_cesu8(text),
         _ => wide_encode(text, enc, true),
+    }
+}
+
+/// strict 写面的可编码检查：返回首个**不可编码**字符的字节偏位
+/// （tclEncoding.c strict profile 的 TCL_CONVERT_UNKNOWN 律——write
+/// 阶段机在其前编码前缀、报 EILSEQ）。utf-8/identity/binary/16/32 位
+/// 族全可编码（None）；ascii/iso8859-1 按域；表编码按 from 表命中
+/// （miss = fallback 字节位）。
+pub fn first_unencodable(text: &str, enc: &str) -> Option<usize> {
+    let always_ok = |t: &str| -> Option<usize> {
+        // 全可编码（None = 无判废位）——统一形便于 match 臂直返。
+        let _ = t;
+        None
+    };
+    match enc {
+        "utf-8" | "identity" => always_ok(text),
+        // binary：> U+00FF 不可表示（& 0xFF 截断是 replace/tcl8 面——
+        // strict 写判废，io-52.10 钉形：koi8-r 读出西里尔 → binary 写
+        // 即 EILSEQ）。
+        "binary" => text
+            .char_indices()
+            .find(|(_, c)| (*c as u32) > 0xFF)
+            .map(|(i, _)| i),
+        "unicode" | "utf-16" | "utf-16le" | "utf-16be" | "utf-32" | "utf-32le"
+        | "utf-32be" | "cesu-8" => always_ok(text),
+        "ascii" => text
+            .char_indices()
+            .find(|(_, c)| (*c as u32) >= 128)
+            .map(|(i, _)| i),
+        "iso8859-1" => text
+            .char_indices()
+            .find(|(_, c)| (*c as u32) >= 256)
+            .map(|(i, _)| i),
+        "ucs-2" | "ucs-2le" | "ucs-2be" => text
+            .char_indices()
+            .find(|(_, c)| (*c as u32) > 0xFFFF)
+            .map(|(i, _)| i),
+        _ => {
+            #[cfg(feature = "std")]
+            if let Some(codec) = table::load(enc) {
+                // 表编码：from 表 miss = fallback 字节位（TableEncoding
+                // ::encode 同判）。转义编码（iso2022 系）的 strict 写判
+                // 废位不在本轮面内（None = 无判废段）。
+                if let table::Codec::Table(t) = &*codec {
+                    return t.first_unencodable(text);
+                }
+                return always_ok(text);
+            }
+            #[allow(unreachable_code)]
+            always_ok(text)
+        }
     }
 }
 

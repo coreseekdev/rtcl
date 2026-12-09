@@ -423,15 +423,32 @@ fn write_stage_machine(
     let mut next_nl = if search_nl { src.find('\n') } else { None };
     loop {
         let limit = next_nl.unwrap_or(src.len());
-        let encoded = if utf8_passthrough {
-            src[..limit].as_bytes().to_vec()
+        // strict 输出 profile 判废位（tclEncoding.c TCL_CONVERT_UNKNOWN
+        // 律——io-75.7/75.9/75.11 oracle 钉形 2026-12-10）：可编码前缀
+        // 照常入 stage，判废字符处即 EILSEQ（已转前缀保留 = 写后回读
+        // "A" 面）。passthrough（utf-8 出码）无判废段。
+        let strict_cut = if !utf8_passthrough && cfg.profile == "strict" {
+            crate::encoding::first_unencodable(&src[..limit], &cfg.encoding)
         } else {
-            crate::encoding::encode_cont(&src[..limit], &cfg.encoding, !cfg.enc_started)
+            None
+        };
+        let (seg, cut) = match strict_cut {
+            Some(pos) => (&src[..pos], true),
+            None => (&src[..limit], false),
+        };
+        let encoded = if utf8_passthrough {
+            seg.as_bytes().to_vec()
+        } else {
+            crate::encoding::encode_cont(seg, &cfg.encoding, !cfg.enc_started)
         };
         cfg.enc_started = true;
         total += encoded.len();
         cfg.out_stage.extend_from_slice(&encoded);
-        src = &src[limit..];
+        src = &src[seg.len()..];
+        if cut {
+            // 判废字符即断（余串不进 stage）。
+            return Err(io::Error::from_raw_os_error(84));
+        }
         if next_nl.is_some() {
             let eol = output_eol_seq(cfg.translation_out);
             let eol_enc = if utf8_passthrough {
@@ -532,6 +549,54 @@ fn fast_read_ok(cfg: &ChannelConfig, enc: &str) -> bool {
         && cfg.read_chars.is_empty()
         && cfg.read_bytes.is_empty()
         && (enc == "utf-8" || is_byte_encoding(enc))
+}
+
+
+/// tcl8 profile 的判废字节出字表（oracle TCL8B 钉形 2026-12-10：
+/// 0x80 → U+20AC、0x99 → U+2122…… = cp1252 C1 半区映射；未定义位
+/// （0x81/8D/8F/90/9D）→ 字节值；0xA0-0xFF → 字节值）。Tcl 8.6 的
+/// UtfToUtfProc 判废字节律。
+fn tcl8_byte_char(b: u8) -> char {
+    match b {
+        0x80 => '\u{20AC}',
+        0x82 => '\u{201A}',
+        0x83 => '\u{0192}',
+        0x84 => '\u{201E}',
+        0x85 => '\u{2026}',
+        0x86 => '\u{2020}',
+        0x87 => '\u{2021}',
+        0x88 => '\u{02C6}',
+        0x89 => '\u{2030}',
+        0x8A => '\u{0160}',
+        0x8B => '\u{2039}',
+        0x8C => '\u{0152}',
+        0x8E => '\u{017D}',
+        0x91 => '\u{2018}',
+        0x92 => '\u{2019}',
+        0x93 => '\u{201C}',
+        0x94 => '\u{201D}',
+        0x95 => '\u{2022}',
+        0x96 => '\u{2013}',
+        0x97 => '\u{2014}',
+        0x98 => '\u{02DC}',
+        0x99 => '\u{2122}',
+        0x9A => '\u{0161}',
+        0x9B => '\u{203A}',
+        0x9C => '\u{0153}',
+        0x9E => '\u{017E}',
+        0x9F => '\u{0178}',
+        _ => b as char,
+    }
+}
+
+/// 判废字节出字：replace → U+FFFD；tcl8 → tcl8_byte_char；strict 由
+/// 调用方先行判废（此函数只在非 strict 面）。
+fn bad_byte_char(profile: &str, b: u8) -> char {
+    if profile == "replace" {
+        '\u{FFFD}'
+    } else {
+        tcl8_byte_char(b)
+    }
 }
 
 /// utf-8 头扫描：(有效前缀长, 坏段)。`None`：valid==len 即全有效，
@@ -718,7 +783,9 @@ fn line_scan(s: &[u8], mode: TranslationMode) -> LineScan {
                         consumed: if s[k + 1] == b'\n' { k + 2 } else { k + 1 },
                     }
                 } else {
-                    LineScan::Content { content: k } // 悬置
+                    // 缓冲尾 \r = 行界即落（INPUT_SAW_CR 律——b3977d199b
+                    // 修后形；悬置等后视 = QA 问答面死锁，oracle 钉形）。
+                    LineScan::Hit { content: k, consumed: k + 1 }
                 }
             };
             match (lf, cr) {
@@ -828,11 +895,17 @@ impl<'a> ChannelReader<'a> {
                                 (c, c.len_utf8())
                             } else if e.error_len().is_some() {
                                 if self.cfg.profile == "strict" {
-                                    // strict profile：判废段 = EILSEQ。
+                                    // strict profile：判废段 = EILSEQ
+                                    // （tclEncoding.c CONVERT_SYNTAX 律）。
                                     return Err(io::Error::from_raw_os_error(84));
                                 }
-                                // 无效字节：按字节值出字符。
-                                (bytes[0] as char, 1)
+                                // 判废字节（oracle R-replace/-tcl8 钉形
+                                // 2026-12-10）：replace → 逐字节 U+FFFD；
+                                // tcl8 → 字节值出字。
+                                (
+                                    bad_byte_char(&self.cfg.profile, bytes[0]),
+                                    1,
+                                )
                             } else {
                                 return Ok(None); // 不完整序列：继续读
                             }
@@ -844,6 +917,17 @@ impl<'a> ChannelReader<'a> {
             }
             "ascii" | "iso8859-1" | "identity" | "binary" => {
                 let b = self.cfg.read_bytes[0];
+                // ascii strict 判废位（io-52.20/20.2 钉形）：字节 ≥ 0x80
+                // = 不可解码 → EILSEQ；replace → U+FFFD；tcl8/iso8859-1/
+                // identity/binary → 字节值（iso8859-1 全域可解码）。
+                if enc == "ascii" && b >= 0x80 {
+                    if self.cfg.profile == "strict" {
+                        return Err(io::Error::from_raw_os_error(84));
+                    }
+                    let ch = bad_byte_char(&self.cfg.profile, b);
+                    self.cfg.read_bytes.drain(..1);
+                    return Ok(Some(ch));
+                }
                 self.cfg.read_bytes.drain(..1);
                 Ok(Some(b as char))
             }
@@ -887,15 +971,23 @@ impl<'a> ChannelReader<'a> {
         }
     }
 
-    /// EOF 处处理未成形的尾巴（Tcl 约定：按字节值 / U+FFFD）。
-    fn flush_eof(&mut self, enc: &str) -> Option<char> {
+    /// EOF 处理未成形的尾巴（profile 律，oracle R-strict/-replace/
+    /// -tcl8 + U-strict/-replace/-tcl8 钉形 2026-12-10）：strict →
+    /// EILSEQ 判废；replace → 逐字节 U+FFFD；tcl8 → 字节值（unicode
+    /// 奇尾：strict 判废；replace/tcl8 → 单个 U+FFFD）。
+    fn flush_eof(&mut self, enc: &str) -> io::Result<Option<char>> {
         if self.cfg.read_bytes.is_empty() {
-            return None;
+            return Ok(None);
+        }
+        if self.cfg.profile == "strict" {
+            // strict profile：EOF 未成形尾 = 判废（CONVERT_SYNTAX at
+            // TCL_ENCODING_END——io-12.10/C1 oracle 钉形）。
+            return Err(io::Error::from_raw_os_error(84));
         }
         if enc == "unicode" {
-            // 奇尾字节 → U+FFFD。
+            // 奇尾字节 → U+FFFD（replace/tcl8 同形）。
             self.cfg.read_bytes.clear();
-            return Some('\u{FFFD}');
+            return Ok(Some('\u{FFFD}'));
         }
         if !matches!(
             enc,
@@ -914,14 +1006,46 @@ impl<'a> ChannelReader<'a> {
                         self.cfg.read_chars.push_back(c);
                     }
                     if first.is_some() {
-                        return first;
+                        return Ok(first);
                     }
                 }
             }
         }
+        // replace → 逐字节 U+FFFD；tcl8 → tcl8_byte_char（oracle 钉形）。
         let b = self.cfg.read_bytes[0];
+        let ch = bad_byte_char(&self.cfg.profile, b);
         self.cfg.read_bytes.drain(..1);
-        Some(b as char)
+        Ok(Some(ch))
+    }
+
+    /// INPUT_SAW_CR 入口跳位（oracle ReadChars/GetsObj 入口律）：上次
+    /// 行界落在缓冲尾 \r 上 → 本次读/gets 首字节若为 \n 则消费掉一次
+    /// （CRLF 跨缓冲界）。**非破坏窥探**：非 \n 字节原地不动（原形
+    /// read_byte 消费再回插 = 快路径条件破坏 + \r 后视阻塞面）；无字
+    /// 节可判（EAGAIN）→ 位保留待下次入口。
+    fn consume_saw_cr(&mut self) {
+        if !self.cfg.input_saw_cr {
+            return;
+        }
+        match self.ch.fill_buf() {
+            Ok(buf) if !buf.is_empty() => {
+                self.cfg.input_saw_cr = false;
+                if buf[0] == b'\n' {
+                    self.ch.buf_consume(1);
+                }
+            }
+            Ok(_) => {
+                // 真 EOF：位清（尾 \r 即行界，无 \n 可跳）。
+                self.cfg.input_saw_cr = false;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                // 无字节可判：位保留（数据到达后的入口再判）。
+                let _ = e;
+            }
+            Err(_) => {
+                self.cfg.input_saw_cr = false;
+            }
+        }
     }
 
     /// 下一个原始（未翻译）字符。
@@ -934,8 +1058,17 @@ impl<'a> ChannelReader<'a> {
                 return Ok(Some(c));
             }
             match self.read_byte() {
-                Ok(Some(b)) => self.cfg.read_bytes.push(b),
-                Ok(None) => return Ok(self.flush_eof(enc)),
+                Ok(Some(b)) => {
+                    self.cfg.read_bytes.push(b);
+                    continue;
+                }
+                // 真 EOF（Ok(None) 只在非 blocked 空读出现）：EOF 位落
+                // （io-31.x/49.x oracle 钉形——读/gets 触底即置），残余
+                // 尾按 profile 出字/判废。
+                Ok(None) => {
+                    self.ch.set_at_eof();
+                    return self.flush_eof(enc);
+                }
                 // X13/io-39.17：非阻塞 EAGAIN——不完整序列持留（
                 // try_decode 未消费），Ok(None) = 本轮无字符可出；
                 // 真数据到达后从此处续解。
@@ -980,7 +1113,14 @@ impl<'a> ChannelReader<'a> {
                         self.cfg.read_pending.push_back(other);
                         Ok(Some(term))
                     }
-                    None => Ok(Some(term)),
+                    None => {
+                        // 缓冲尽（EOF 或 EAGAIN）= 行界落在本 \r →
+                        // INPUT_SAW_CR 位（下次读/gets 首字节 \n 跳一次）。
+                        if self.cfg.translation_in == TranslationMode::Auto {
+                            self.cfg.input_saw_cr = true;
+                        }
+                        Ok(Some(term))
+                    }
                 }
             }
         }
@@ -990,8 +1130,8 @@ impl<'a> ChannelReader<'a> {
     /// 对 `fill_buf` 片整段翻译扫描；坏段/不完整尾/悬置 CR 逐字节回
     /// 原路径（语义等价——快路径只消费与原路径产出一致的字节，其余
     /// 原样留在实现缓冲里）。
-    fn text_read(&mut self, enc: &str, cap: usize) -> io::Result<String> {
-        self.text_read_inner(enc, cap, usize::MAX)
+    fn text_read(&mut self, enc: &str, cap: usize, out: &mut String) -> io::Result<usize> {
+        self.text_read_inner(enc, cap, usize::MAX, out)
     }
 
     /// 块读快路径（段数预算版）：`max_segments` = 至多消费多少个
@@ -1003,8 +1143,9 @@ impl<'a> ChannelReader<'a> {
         enc: &str,
         cap: usize,
         max_segments: usize,
-    ) -> io::Result<String> {
-        let mut out = String::new();
+        out: &mut String,
+    ) -> io::Result<usize> {
+        let start = out.len();
         let mut chars = 0usize;
         let mut segs = 0usize;
         let utf8 = self.cfg.encoding == "utf-8";
@@ -1017,7 +1158,7 @@ impl<'a> ChannelReader<'a> {
                 Ok(a) => a,
                 Err(e) if e.kind() == io::ErrorKind::Unsupported => {
                     // 无块面的实现：整段回逐字节路径。
-                    self.text_slow(enc, cap - chars, &mut out)?;
+                    self.text_slow(enc, cap - chars, out)?;
                     break;
                 }
                 Err(e) => return Err(e),
@@ -1027,15 +1168,29 @@ impl<'a> ChannelReader<'a> {
                 // cfg.read_bytes 的尾字节按 D-29 字节值出字排空
                 // （不排空即静默丢失，review M1）。有余则回到快
                 // 路径再收（fill_buf 复返空即残余尽）。
-                if self.text_slow(enc, cap - chars, &mut out)? > 0 {
+                if self.text_slow(enc, cap - chars, out)? > 0 {
                     continue;
                 }
                 break;
             }
+            // ascii strict 判废位（快路径面）：字节 ≥ 0x80 判废。
+            if !utf8 && enc == "ascii" && self.cfg.profile == "strict" {
+                if let Some(pos) = avail.iter().position(|&b| b >= 0x80) {
+                    if pos == 0 {
+                        return Err(io::Error::from_raw_os_error(84));
+                    }
+                    let (consumed, pushed) = push_translated_text(
+                        &avail[..pos], mode, cap - chars, utf8, out,
+                    );
+                    self.ch.buf_consume(consumed);
+                    chars += pushed;
+                    return Err(io::Error::from_raw_os_error(84));
+                }
+            }
             let (valid, bad) = if utf8 { utf8_head(avail) } else { (avail.len(), None) };
             if valid > 0 {
                 let (consumed, pushed) =
-                    push_translated_text(&avail[..valid], mode, cap - chars, utf8, &mut out);
+                    push_translated_text(&avail[..valid], mode, cap - chars, utf8, out);
                 self.ch.buf_consume(consumed);
                 chars += pushed;
                 if chars >= cap {
@@ -1043,14 +1198,14 @@ impl<'a> ChannelReader<'a> {
                 }
                 if consumed < valid {
                     // 片尾悬置 CR：慢路径单步裁决（真 EOF 也由它收束）。
-                    if self.text_slow(enc, 1, &mut out)? == 0 {
+                    if self.text_slow(enc, 1, out)? == 0 {
                         break;
                     }
                     chars += 1;
                 }
                 // 慢路径 CR 前瞻可能回推了字符：排空后恢复快路径。
                 while !self.cfg.read_pending.is_empty() && chars < cap {
-                    chars += self.text_slow(enc, 1, &mut out)?;
+                    chars += self.text_slow(enc, 1, out)?;
                 }
                 segs += 1;
                 continue;
@@ -1064,11 +1219,12 @@ impl<'a> ChannelReader<'a> {
                     // 字节值面（那是 replace/tcl8 的退化面）。
                     return Err(io::Error::from_raw_os_error(84));
                 }
-                // 判废字节段：逐字节值出字符（与逐字节路径一致；段内
-                // 字节均 ≥ 0x80，无 EOL 翻译面）。
+                // 判废字节段：replace → U+FFFD；tcl8 → tcl8_byte_char
+                // （段内字节均 ≥ 0x80，无 EOL 翻译面）。
                 Some(k) => {
+                    let prof = self.cfg.profile.clone();
                     for &b in &avail[..k] {
-                        out.push(b as char);
+                        out.push(bad_byte_char(&prof, b));
                     }
                     self.ch.buf_consume(k);
                     chars += k;
@@ -1076,7 +1232,7 @@ impl<'a> ChannelReader<'a> {
                 }
                 // 不完整多字节尾巴：慢路径单步补读解出。
                 None if valid == 0 => {
-                    if self.text_slow(enc, 1, &mut out)? == 0 {
+                    if self.text_slow(enc, 1, out)? == 0 {
                         break;
                     }
                     chars += 1;
@@ -1084,7 +1240,7 @@ impl<'a> ChannelReader<'a> {
                 None => unreachable!("valid==len 时不会进入此分支"),
             }
         }
-        Ok(out)
+        Ok(out.len() - start)
     }
 
     /// 逐字符文本读的原路径（原 channel_read_chars_cfg/all 的循环）。
@@ -1106,13 +1262,37 @@ impl<'a> ChannelReader<'a> {
     /// gets 的块读快路径（前提见 fast_read_ok）。返回 None = EOF 且
     /// 无任何内容（gets 报 -1）。
     fn line_read(&mut self, enc: &str, mode: TranslationMode) -> io::Result<Option<String>> {
-        let mut out = String::new();
-        let mut saw = false;
         // X13/chan-16.9（oracle 非阻塞 gets 律 2026-12-08）：当前行
         // （自上个行界起）的 **raw 字节累积**——WouldBlock 断出时退回
         // 输入缓冲（数据留缓冲、gets = -1/blocked；原形尾段消费当行
         // 返回 = 数据丢失）。
         let mut pending_raw: Vec<u8> = Vec::new();
+        let r = self.line_read_inner(enc, mode, &mut pending_raw);
+        match r {
+            // gets 判废段（TclGetsObj 律——75.14/75.15 oracle 钉形
+            // 2026-12-10）：报错即把本行已消费的 raw 字节前置回解码
+            // 残字队列 = 行位置复原到行首（下次 gets/tcl8 面从行首
+            // 重解；oracle 该面 bufPtr->nextRemoved = oldRemoved 同律）。
+            Err(e) if e.raw_os_error() == Some(84) => {
+                if !pending_raw.is_empty() {
+                    let mut nb = pending_raw;
+                    nb.extend_from_slice(&self.cfg.read_bytes);
+                    self.cfg.read_bytes = nb;
+                }
+                Err(e)
+            }
+            other => other,
+        }
+    }
+
+    fn line_read_inner(
+        &mut self,
+        enc: &str,
+        mode: TranslationMode,
+        pending_raw: &mut Vec<u8>,
+    ) -> io::Result<Option<String>> {
+        let mut out = String::new();
+        let mut saw = false;
         let utf8 = self.cfg.encoding == "utf-8";
         loop {
             let avail = match self.ch.fill_buf() {
@@ -1128,14 +1308,17 @@ impl<'a> ChannelReader<'a> {
                 // 回；WouldBlock（非阻塞现无数据）= 尾段退回输入缓冲、
                 // gets = -1/blocked（数据留缓冲，oracle 钉形 -1/0/0/1/36）。
                 if self.ch.eof() {
+                    // 触底即置 EOF 位（io-31.5/31.6/31.8/31.9 oracle
+                    // 钉形 2026-12-10：gets 消费到 EOF = eof 1）。
+                    self.ch.set_at_eof();
                     if !self.cfg.read_bytes.is_empty() {
                         self.line_slow(enc, mode, &mut out, &mut saw)?;
                     }
                     break;
                 }
                 if !pending_raw.is_empty() {
-                    let back = std::mem::take(&mut pending_raw);
-                    self.ch.unread_bytes(&back);
+                    self.ch.unread_bytes(pending_raw);
+                    pending_raw.clear();
                 }
                 return Ok(None);
             }
@@ -1159,6 +1342,15 @@ impl<'a> ChannelReader<'a> {
                     match std::str::from_utf8(&avail[..content]) {
                         Ok(_) => {
                             emit_text(&mut out, &avail[..content], true);
+                            // auto 翻译：界字节是缓冲尾 \r → INPUT_SAW_CR
+                            // 位落（下次读/gets 首字节 \n 跳一次）。
+                            if mode == TranslationMode::Auto
+                                && consumed == content + 1
+                                && content + 1 == avail.len()
+                                && avail[content] == b'\r'
+                            {
+                                self.cfg.input_saw_cr = true;
+                            }
                             self.ch.buf_consume(consumed);
                             pending_raw.clear();
                             return Ok(Some(out));
@@ -1166,14 +1358,23 @@ impl<'a> ChannelReader<'a> {
                         Err(e) => {
                             let v = e.valid_up_to();
                             let k = e.error_len().unwrap_or(content - v);
+                            if self.cfg.profile == "strict" {
+                                // strict 判废段（75.14/75.15 钉形）：报
+                                // 错前不消费本段——行位置复原由 line_read
+                                // 包装统一落。
+                                return Err(io::Error::from_raw_os_error(84));
+                            }
                             if v > 0 {
                                 // SAFETY: from_utf8 已确认前缀合法。
                                 emit_text(&mut out, &avail[..v], true);
                             }
-                            // 判废字节：行内容按字节值出字符。
+                            // 判废字节：replace → 逐字节 U+FFFD；tcl8 →
+                            // 字节值出字（oracle R-replace/-tcl8 钉形）。
+                            let prof = self.cfg.profile.clone();
                             for &b in &avail[v..v + k] {
-                                out.push(b as char);
+                                out.push(bad_byte_char(&prof, b));
                             }
+                            pending_raw.extend_from_slice(&avail[..v + k]);
                             self.ch.buf_consume(v + k);
                             saw = true;
                             continue;
@@ -1182,6 +1383,15 @@ impl<'a> ChannelReader<'a> {
                 }
                 LineScan::Content { content } => {
                     // 段内无行界：整段验证（每块至多一次，非热面）。
+                    // ascii strict 判废位（gets 快路径面）：段内字节
+                    // ≥ 0x80 判废（io-52.20 族 gets 面）。
+                    if !utf8
+                        && enc == "ascii"
+                        && self.cfg.profile == "strict"
+                        && avail.iter().any(|&b| b >= 0x80)
+                    {
+                        return Err(io::Error::from_raw_os_error(84));
+                    }
                     let (valid, bad) = if utf8 { utf8_head(avail) } else { (avail.len(), None) };
                     if content == 0 {
                         // 片头即悬置 CR：慢路径单步裁决（行界或行内容）。
@@ -1209,10 +1419,15 @@ impl<'a> ChannelReader<'a> {
                     let mut consumed = emit_n;
                     pending_raw.extend_from_slice(&avail[..emit_n.min(avail.len())]);
                     match bad {
-                        // 判废字节段：行内容按字节值出字符。
+                        // 判废字节段：strict → 判废（行首复原由包装落）；
+                        // replace → 逐字节 U+FFFD；tcl8 → 字节值出字。
                         Some(k) => {
+                            if self.cfg.profile == "strict" {
+                                return Err(io::Error::from_raw_os_error(84));
+                            }
+                            let prof = self.cfg.profile.clone();
                             for &b in &avail[emit_n..emit_n + k] {
-                                out.push(b as char);
+                                out.push(bad_byte_char(&prof, b));
                             }
                             saw = true;
                             consumed += k;
@@ -1454,6 +1669,13 @@ pub(crate) fn channel_read_chars_cfg(
     cfg: &mut ChannelConfig,
     count: usize,
 ) -> io::Result<String> {
+    // CHANNEL_ENCODING_ERROR 粘滞位入口（tclIO.c TclReadChars 律
+    // 2026-12-10）：上一次非阻塞短读带判废段收场 → 本次 read 立即
+    // EILSEQ（位清，EOF 位同清——oracle 入口 ResetFlag 两旗）。
+    if cfg.input_encoding_error {
+        cfg.input_encoding_error = false;
+        return Err(io::Error::from_raw_os_error(84));
+    }
     // count=0 不触碰 at_eof（tclsh：read ch 0 不置 EOF）。
     if count == 0 {
         return Ok(String::new());
@@ -1465,13 +1687,49 @@ pub(crate) fn channel_read_chars_cfg(
         return Ok(String::new());
     }
     let enc = cfg.encoding.clone();
-    let mut reader = ChannelReader::new(ch, cfg);
-    if fast_read_ok(reader.cfg, &enc) {
-        return reader.text_read(&enc, count);
-    }
     let mut out = String::new();
-    reader.text_slow(&enc, count, &mut out)?;
+    let blocking = cfg.blocking;
+    let r = {
+        let mut reader = ChannelReader::new(ch, cfg);
+        reader.consume_saw_cr();
+        if fast_read_ok(reader.cfg, &enc) {
+            reader.text_read(&enc, count, &mut out)
+        } else {
+            reader.text_slow(&enc, count, &mut out).map(|_| 0)
+        }
+    };
+    finish_read_eilseq(ch, cfg, r, &out, blocking)?;
     Ok(out)
+}
+
+/// 读路径判废段收束（tclIO.c TclReadChars finish 律 2026-12-10）：
+/// ENCODING_ERROR 且（本次无产出 或 阻塞）→ 立即 EILSEQ（载荷 =
+/// 本次已解码前缀——read 命令的 -data 位）；非阻塞且已产出 → 粘滞位
+/// 置 + 短读返回前缀（下次 read 入口报错）。
+fn finish_read_eilseq(
+    ch: &mut dyn Channel,
+    cfg: &mut ChannelConfig,
+    r: io::Result<usize>,
+    out: &str,
+    blocking: bool,
+) -> io::Result<()> {
+    match r {
+        Ok(_) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(84) => {
+            if !blocking && !out.is_empty() {
+                cfg.input_encoding_error = true;
+                ch.set_input_blocked(false);
+                return Ok(());
+            }
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                EilseqReadError {
+                    partial: out.to_string(),
+                },
+            ))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// 拷贝读单块（oracle CopyData → DoReadChars(allowShortReads=true)
@@ -1484,9 +1742,16 @@ pub(crate) fn channel_read_copy_chunk_cfg(
     cfg: &mut ChannelConfig,
     want: usize,
 ) -> io::Result<String> {
+    // EOF 位已置（含 eofchar 命中面——io-52.17/18/19 钉形：copy 在
+    // eofchar 处收束 = 上一 chunk 的 set_at_eof，本 chunk 入口即空）：
+    // 残余非空时不信任 EOF 位（review M1 防线同 read 面）。
+    if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
+        return Ok(String::new());
+    }
     let mut out = String::new();
     let enc = cfg.encoding.clone();
     let mut reader = ChannelReader::new(ch, cfg);
+    reader.consume_saw_cr();
     let fast = fast_read_ok(reader.cfg, &enc);
     loop {
         let done = out.chars().count();
@@ -1501,8 +1766,7 @@ pub(crate) fn channel_read_copy_chunk_cfg(
         }
         let before = out.len();
         if fast {
-            let got = reader.text_read_inner(&enc, want - done, 1)?;
-            out.push_str(&got);
+            reader.text_read_inner(&enc, want - done, 1, &mut out)?;
         } else {
             let n = reader.text_slow(&enc, 1, &mut out)?;
             let _ = n;
@@ -1551,6 +1815,34 @@ pub(crate) fn channel_read_line_cfg(
         ch.set_input_blocked(false);
         return Ok(None);
     }
+    // INPUT_SAW_CR 跳位（gets 入口——**汇流前**）：held/read_bytes 或
+    // 通道窗口的首字节 \n 消费一次（CRLF 跨缓冲界——io-29.36.2 钉形）。
+    // 汇流把窗口搬空，reader 层的 consume_saw_cr 看到的 fill_buf 已空
+    // ——跳位必须在汇流之前对两处缓冲判。
+    if cfg.input_saw_cr {
+        if !cfg.read_bytes.is_empty() {
+            cfg.input_saw_cr = false;
+            if cfg.read_bytes[0] == b'\n' {
+                cfg.read_bytes.drain(..1);
+            }
+        } else {
+            match ch.fill_buf() {
+                Ok(buf) if !buf.is_empty() => {
+                    cfg.input_saw_cr = false;
+                    if buf[0] == b'\n' {
+                        ch.buf_consume(1);
+                    }
+                }
+                Ok(_) => {
+                    cfg.input_saw_cr = false;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => {
+                    cfg.input_saw_cr = false;
+                }
+            }
+        }
+    }
     // X13/io-6.56（oracle FilterInputBytes 律 2026-12-09）：非阻塞
     // gets 先**汇流**——通道窗口可用字节全部并入 filter 缓冲
     // （read_bytes，自通道消耗 → poll 转静默 = readable 兴趣自动摘
@@ -1586,6 +1878,7 @@ pub(crate) fn channel_read_line_cfg(
     let enc = cfg.encoding.clone();
     let mode = cfg.translation_in;
     let mut reader = ChannelReader::new(ch, cfg);
+    reader.consume_saw_cr();
     if fast_read_ok(reader.cfg, &enc) {
         // 行交出 = 本 gets **成功收束**——EWOULDBLOCK 残留位摘除
         // （io-48.3：fblocked 反映「上一次输入操作是否因无数据半途
@@ -1616,18 +1909,29 @@ pub(crate) fn channel_read_all_cfg(
     ch: &mut dyn Channel,
     cfg: &mut ChannelConfig,
 ) -> io::Result<String> {
+    // 粘滞位入口（read 面同律）。
+    if cfg.input_encoding_error {
+        cfg.input_encoding_error = false;
+        return Err(io::Error::from_raw_os_error(84));
+    }
     // EOF 位已置：读立即空串（tclsh 状态机）。残余非空时不信任
     // EOF 位（review M1 防线同 read 面）。
     if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
         return Ok(String::new());
     }
     let enc = cfg.encoding.clone();
-    let mut reader = ChannelReader::new(ch, cfg);
-    if fast_read_ok(reader.cfg, &enc) {
-        return reader.text_read(&enc, usize::MAX);
-    }
     let mut out = String::new();
-    reader.text_slow(&enc, usize::MAX, &mut out)?;
+    let blocking = cfg.blocking;
+    let r = {
+        let mut reader = ChannelReader::new(ch, cfg);
+        reader.consume_saw_cr();
+        if fast_read_ok(reader.cfg, &enc) {
+            reader.text_read(&enc, usize::MAX, &mut out)
+        } else {
+            reader.text_slow(&enc, usize::MAX, &mut out).map(|_| 0)
+        }
+    };
+    finish_read_eilseq(ch, cfg, r, &out, blocking)?;
     Ok(out)
 }
 
@@ -1831,10 +2135,21 @@ pub struct ChannelConfig {
     pub blocking: bool,
     pub encoding: String,
     /// 9.1 `fconfigure -profile`：replace/strict/tcl8（默认 strict——
-    /// oracle 实测 2026-12-04）。行为面：strict/tcl8 拒坏字节、replace
-    /// 换 U+FFFD；rtcl 解码器默认即 strict 形，此字段当前只承载查询/
-    /// 设置面。
+    /// oracle 实测 2026-12-04）。行为面（io-12.10/13.13/13.14/
+    /// io-bug-73bb42fb-1/75.x 家族 2026-12-10 落地）：strict → 判废段
+    /// EILSEQ（读/写）；replace → 判废段逐字节 U+FFFD；tcl8 → 逐字节
+    /// 值出字（EOF 未成形尾同律——oracle R-strict/-replace/-tcl8 钉形）。
     pub profile: String,
+    /// INPUT_SAW_CR 位（tclIO.c 输入翻译律——b3977d199b 修后形，oracle
+    /// io-29.36.1/.2 钉形 2026-12-10）：auto 翻译下**缓冲尾**的 \r 即行
+    /// 界（不等后视字节——等 = QA 问答面死锁）；下次读/gets 入口若
+    /// 首字节是 \n 则跳过一次（CRLF 跨缓冲界）。
+    pub(crate) input_saw_cr: bool,
+    /// CHANNEL_ENCODING_ERROR 粘滞位（tclIO.c TclReadChars 律 2026-12-10）：
+    /// 非阻塞读在已产出字符后遇判废段 → 短读返回已转前缀 + 置位；下次
+    /// read 入口见位 → 立即 EILSEQ（位清）。gets 不置/不清（oracle
+    /// TclGetsObj 端复位；重遇判废段自然再错）。
+    pub(crate) input_encoding_error: bool,
     /// Input end-of-file character (`fconfigure -eofchar`), if set.
     /// Tcl only allows non-NUL ASCII characters here.
     pub eofchar_in: Option<char>,
@@ -1917,6 +2232,8 @@ impl Default for ChannelConfig {
             blocking: true,
             encoding: "utf-8".to_string(),
             profile: "strict".to_string(),
+            input_encoding_error: false,
+            input_saw_cr: false,
             eofchar_in: None,
             eofchar_out: None,
             read_pending: VecDeque::new(),
@@ -3086,6 +3403,13 @@ pub struct ChannelTable {
     /// Registration order of live channels (`chan names` is not sorted —
     /// tclsh reports channels in creation order).
     order: Vec<ChannelId>,
+    /// std 三件套显式关闭后的空槽旗（tclIO.c Tcl_CreateChannel 律
+    /// 2026-12-10：「Install this channel in the first empty standard
+    /// channel slot, if the channel was previously closed explicitly」
+    /// ——io-14.3/14.4/14.8/14.9/20.5 家族）：[stdin, stdout, stderr]。
+    /// 置位后**下一个新建通道**接管该 std 槽位（含槽位名——open 的
+    /// 返回值即 "stdin"/"stdout"/"stderr"）。
+    std_freed: [bool; 3],
     /// Counter for reflected channel handles (`chan create` → `rc0`, `rc1`, ...).
     refl_counter: u32,
     /// Counter for transform handles (`chan push` → `rt0`, `rt1`, ...).
@@ -3130,6 +3454,7 @@ impl ChannelTable {
                 .map(|p| format!("{}/encoding", p))
                 .unwrap_or_else(|_| "/usr/share/tcltk/tcl8.6/encoding".to_string()),
             order: Vec::new(),
+            std_freed: [false; 3],
             refl_counter: 0,
             trans_counter: 0,
         };
@@ -3172,7 +3497,14 @@ impl ChannelTable {
     /// the host opens the file, the protocol face stays native).  Naming
     /// (fileN), registration and the default fconfigure view live here.
     pub fn install_opened(&mut self, file: Box<dyn Channel>, binary: bool) -> io::Result<ChannelId> {
-        let id = self.next_file_name();
+        // std 空槽接管（Tcl_CreateChannel 律）：首个空槽按 stdin →
+        // stdout → stderr 序；接管通道即新 std（open 的返回值 = 槽位名）。
+        let id = if let Some(i) = self.std_freed.iter().position(|f| *f) {
+            self.std_freed[i] = false;
+            ["stdin", "stdout", "stderr"][i].to_string()
+        } else {
+            self.next_file_name()
+        };
         self.track(id.clone());
         // 文件通道默认：输入 auto、输出平台（unix lf）——与 tclsh 的
         // fconfigure 查询一致（读通道显示 auto，写通道显示 lf）。
@@ -3837,6 +4169,13 @@ impl ChannelTable {
 
     /// Allocate a new file-style channel ID, register the channel, and return the ID.
     pub fn register_new(&mut self, channel: Box<dyn Channel>) -> ChannelId {
+        // std 空槽接管（install_opened 同律）。
+        if let Some(i) = self.std_freed.iter().position(|f| *f) {
+            self.std_freed[i] = false;
+            let id = ["stdin", "stdout", "stderr"][i].to_string();
+            self.register(id.clone(), channel);
+            return id;
+        }
         let id = self.next_file_name();
         self.register(id.clone(), channel);
         id
@@ -3995,6 +4334,14 @@ impl ChannelTable {
     }
 
     fn close_with(&mut self, id: &str, at_exit: bool) -> io::Result<()> {
+        // std 槽位旗（Tcl_CreateChannel 接管律的前半）：显式关闭 std
+        // 三件套 → 槽位空出，下一个新建通道接管。
+        match id {
+            "stdin" => self.std_freed[0] = true,
+            "stdout" => self.std_freed[1] = true,
+            "stderr" => self.std_freed[2] = true,
+            _ => {}
+        }
         // 8.6 的 out-eofchar close 时一次性写出已随 9.x 移除（9.0 起写
         // 侧 eofchar 消失；eofchar_out 不再落值，见 fconfigure set 路径）。
         if self.detach_ex(id, at_exit) {
@@ -4410,6 +4757,9 @@ enum FileMode {
 }
 
 struct FileChannel {
+    /// append 打开（"a"/"a+"/APPEND 面）：tell = 文件尾（O_APPEND 位
+    /// 置语义——oracle io-34.19 钉形：append open 后 tell 即文件长）。
+    append_opened: bool,
     mode: FileMode,
     at_eof: bool,
     /// X13/chan-16.13（oracle 缓冲律 2026-12-08）：full-buffering 的
@@ -4443,19 +4793,28 @@ impl FileChannel {
             FileMode::Read(_) => Ok(()),
         }
     }
+    /// append 面的文件长（tell/rw_pos 初始化——所有权移入前取）。
+    fn append_file_len(&self) -> u64 {
+        match &self.mode {
+            FileMode::Write(f) => f.metadata().map(|m| m.len()).unwrap_or(0),
+            FileMode::ReadWrite(r) => r.get_ref().metadata().map(|m| m.len()).unwrap_or(0),
+            FileMode::Read(r) => r.get_ref().metadata().map(|m| m.len()).unwrap_or(0),
+        }
+    }
+
     fn new_read(f: std::fs::File) -> Self {
-        FileChannel { mode: FileMode::Read(BufReader::new(f)), at_eof: false, rw_pos: None, out_buf: Vec::new() }
+        FileChannel { mode: FileMode::Read(BufReader::new(f)), at_eof: false, rw_pos: None, out_buf: Vec::new(), append_opened: false }
     }
     fn new_write(f: std::fs::File) -> Self {
-        FileChannel { mode: FileMode::Write(f), at_eof: false, rw_pos: None, out_buf: Vec::new() }
+        FileChannel { mode: FileMode::Write(f), at_eof: false, rw_pos: None, out_buf: Vec::new(), append_opened: false }
     }
     fn new_readwrite(f: std::fs::File) -> Self {
-        FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(0), out_buf: Vec::new() }
+        FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(0), out_buf: Vec::new(), append_opened: false }
     }
     /// 'a+'/'ab+' 初定位形：逻辑位 = open 时的 seek-to-EOF 位
     ///（ioCmd-13.11——a+ 不落 O_APPEND，读/写共享逻辑位从 EOF 起）。
     fn new_readwrite_at(f: std::fs::File, pos: u64) -> Self {
-        FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(pos), out_buf: Vec::new() }
+        FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(pos), out_buf: Vec::new(), append_opened: false }
     }
 }
 
@@ -4560,12 +4919,30 @@ impl Channel for FileChannel {
         Ok(pos)
     }
     fn tell(&mut self) -> io::Result<u64> {
+        // append 打开面（io-34.19 oracle 钉形）：tell = 文件尾（O_APPEND
+        // 位置语义；写后 = 新文件长）。
+        if self.append_opened {
+            if let Some(pos) = self.rw_pos {
+                return Ok(pos);
+            }
+            let f = match &self.mode {
+                FileMode::Write(f) => f,
+                FileMode::ReadWrite(r) => r.get_ref(),
+                FileMode::Read(r) => r.get_ref(),
+            };
+            return f.metadata().map(|m| m.len());
+        }
         // ReadWrite 的逻辑位由 rw_pos 记账（BufReader 预读使 fd 位超前，
         // seek(Current 0) 探到的是 fd 位而非 tclsh 语义的通道位）。
         if let Some(pos) = self.rw_pos {
             return Ok(pos);
         }
-        self.seek(io::SeekFrom::Current(0))
+        // tell = 位置查询，不走 seek（seek 清 EOF 位——oracle io-31.5
+        // 钉形：gets 消费到 EOF → tell → eof 仍 1；tell 不落 seek 面）。
+        let was_eof = self.at_eof;
+        let pos = self.seek(io::SeekFrom::Current(0))?;
+        self.at_eof = was_eof;
+        Ok(pos)
     }
     fn eof(&self) -> bool { self.at_eof }
     fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> {
@@ -4707,6 +5084,15 @@ impl Channel for FileChannel {
 /// A channel wrapping a child process's stdin/stdout.
 pub(crate) struct PipeChannel {
     child: std::process::Child,
+    /// 管线其余阶段的子进程（tclPipe.c TclCreatePipeline：`|` 分段每段
+    /// 一进程；pids()/close 的 wait 全量覆盖）。首段在 `child`。
+    extra_children: Vec<std::process::Child>,
+    /// 子进程 stderr 捕获读端（Tcl_OpenCommandChannel 的 TCL_STDERR
+    /// 面：open 管线的 stderr 进临时文件——TclpCreateTempFile(NULL)——
+    /// close 时读回：内容非空 → close 报错（内容为消息）；全空且子进程
+    /// 退出码非 0 → "child process exited abnormally"（TclClosePipeChannel
+    /// 律，io-20.5/io-58.1 oracle 钉形 2026-12-10）。
+    stderr_capture: Option<std::fs::File>,
     reader: Option<BufReader<std::process::ChildStdout>>,
     writer: Option<std::process::ChildStdin>,
     at_eof: bool,
@@ -4726,8 +5112,33 @@ impl PipeChannel {
         let stdin = child.stdin.take();
         PipeChannel {
             child,
+            extra_children: Vec::new(),
+            stderr_capture: None,
             reader: stdout.map(BufReader::new),
             writer: stdin,
+            at_eof: false,
+            blocking: true,
+            would_block: false,
+            out_buf: Vec::new(),
+        }
+    }
+
+    /// 管线通道（TclCreatePipeline 全量面）：首段 + 中间段 + 显式 os
+    /// pipe 端 + stderr 捕获读端（对应 TclpCreateCommandChannel(outPipe,
+    /// inPipe, errFile, numPids, pidPtr)）。
+    pub fn from_parts(
+        child: std::process::Child,
+        extra_children: Vec<std::process::Child>,
+        reader: Option<std::process::ChildStdout>,
+        writer: Option<std::process::ChildStdin>,
+        stderr_capture: Option<std::fs::File>,
+    ) -> Self {
+        PipeChannel {
+            child,
+            extra_children,
+            stderr_capture,
+            reader: reader.map(BufReader::new),
+            writer,
             at_eof: false,
             blocking: true,
             would_block: false,
@@ -4738,7 +5149,96 @@ impl PipeChannel {
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
+
+    /// close 的子进程收尾（TclClosePipeChannel）：全量 wait + stderr
+    /// 捕获读回。错误形：stderr 内容（剥一个尾 \n）→ 内容即消息
+    /// （EC NONE）；无 stderr 且任一子退出码非 0 → "child process
+    /// exited abnormally"（EC CHILDSTATUS pid code）。
+    fn wait_and_collect(&mut self) -> io::Result<()> {
+        let mut status: Option<i32> = None;
+        let pid0 = self.child.id();
+        if let Ok(st) = self.child.wait() {
+            status = st.code();
+        }
+        for c in self.extra_children.iter_mut() {
+            let _ = c.wait();
+        }
+        // stderr 捕获读回（temp 文件读端——读尽为止）。
+        if let Some(f) = self.stderr_capture.as_mut() {
+            use std::io::Read as _;
+            let mut content = Vec::new();
+            let _ = f.read_to_end(&mut content);
+            let mut text = String::from_utf8_lossy(&content).into_owned();
+            // 剥一个尾 \n（tclPipe.c：同命令输出多余换行的剥除位）。
+            if text.ends_with('\n') {
+                text.pop();
+                if text.ends_with('\r') {
+                    text.pop();
+                }
+            }
+            if !text.is_empty() {
+                return Err(io::Error::other(PipeCloseError {
+                    text,
+                    child_status: None,
+                }));
+            }
+        }
+        if let Some(code) = status {
+            if code != 0 {
+                return Err(io::Error::other(PipeCloseError {
+                    text: "child process exited abnormally".to_string(),
+                    child_status: Some((pid0, code)),
+                }));
+            }
+        }
+        Ok(())
+    }
 }
+
+/// strict EILSEQ 判废段读错误载荷（io::Error downcast 位）：partial =
+/// 本次读调用已解码的字符（cmd_read 的 -data 选项位——阻塞通道才附，
+/// tclIOCmd.c Tcl_ReadObjCmd 律）。
+pub(crate) struct EilseqReadError {
+    pub partial: String,
+}
+
+impl std::fmt::Display for EilseqReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid or incomplete multibyte or wide character")
+    }
+}
+
+impl std::fmt::Debug for EilseqReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EilseqReadError")
+            .field("partial", &self.partial)
+            .finish()
+    }
+}
+
+impl std::error::Error for EilseqReadError {}
+
+/// close 的管线子进程错误载荷（read_io_err 同款 downcast 位）：text =
+/// close 报错消息；child_status = 退出码非 0 的 (首段 pid, code)——
+/// errorCode CHILDSTATUS <pid> <code>（tclProcess.c 钉形）。
+pub(crate) struct PipeCloseError {
+    pub text: String,
+    pub child_status: Option<(u32, i32)>,
+}
+
+impl std::fmt::Debug for PipeCloseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PipeCloseError").field("text", &self.text).finish()
+    }
+}
+
+impl std::fmt::Display for PipeCloseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for PipeCloseError {}
 
 impl Channel for PipeChannel {
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -4835,6 +5335,11 @@ impl Channel for PipeChannel {
             // 有数据 = 现实可读——EWOULDBLOCK 位摘除（下轮 fill 的
             // EAGAIN 再落）。
             self.would_block = false;
+            // 管道 EOF 非永久面（io-73.3/73.4/73.5 oracle 钉形
+            // 2026-12-10）：写端续写后 read()==0 之外再现数据 → EOF 位
+            // 撤销（tclIO.c ReadChars 每次入口 ResetFlag CHANNEL_EOF 的
+            // 管道对应面；文件 EOF 恒定不受此影响）。
+            self.at_eof = false;
         }
         Ok(buf)
     }
@@ -4854,8 +5359,16 @@ impl Channel for PipeChannel {
     fn close(mut self: Box<Self>) -> io::Result<()> {
         drop(self.writer.take());
         drop(self.reader.take());
-        let _ = self.child.wait();
-        Ok(())
+        // PipeClose2Proc 律（oracle 钉形 2026-12-10）：**非阻塞**管线
+        // close → detach（不 wait、无错误、stderr 捕获丢弃——p_wait5
+        // 钉形 CLOSED-NONBLOCK）；**阻塞** close → 全段 wait + stderr
+        // 读回（wait_and_collect 的错误形）。
+        if self.blocking {
+            self.wait_and_collect()
+        } else {
+            drop(self.stderr_capture.take());
+            Ok(())
+        }
     }
     fn close_at_exit(mut self: Box<Self>) -> io::Result<()> {
         // Leaving the process: drop the pipe ends — the child reads EOF,
@@ -4864,6 +5377,7 @@ impl Channel for PipeChannel {
         // (`set f [open "|sleep 3"]; exit 0` took 3 seconds here).
         drop(self.writer.take());
         drop(self.reader.take());
+        drop(self.stderr_capture.take());
         Ok(())
     }
     #[cfg(unix)]
@@ -4922,7 +5436,11 @@ impl Channel for PipeChannel {
         }
         Some(Ok(()))
     }
-    fn pids(&self) -> Vec<u32> { vec![self.child.id()] }
+    fn pids(&self) -> Vec<u32> {
+        let mut v = vec![self.child.id()];
+        v.extend(self.extra_children.iter().map(|c| c.id()));
+        v
+    }
     /// B 面（io-53.4）：非阻塞写溢出队列面（emit_overflowable /
     /// bg_flush_step 的落点；pending output 计数同步）。
     fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> {

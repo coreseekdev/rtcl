@@ -25,7 +25,42 @@ fn read_io_err(interp: &mut Interp, id: &str, e: &std::io::Error) -> Error {
         super::list::set_error_code(interp, "NONE");
         return Error::runtime(z.0.clone(), crate::error::ErrorCode::Generic);
     }
+    if e.get_ref()
+        .and_then(|r| r.downcast_ref::<crate::channel::EilseqReadError>())
+        .is_some()
+    {
+        // 判废段读错误（载荷形无 raw errno）：EILSEQ 文案 + POSIX EC
+        // （errno 84 面同形——errno_text 84 条目的文案/EC 原样）。
+        super::list::set_error_code(
+            interp,
+            "POSIX EILSEQ {invalid or incomplete multibyte or wide character}",
+        );
+        return Error::runtime(
+            format!(
+                "error reading \"{}\": invalid or incomplete multibyte or wide character",
+                id
+            ),
+            crate::error::ErrorCode::Io,
+        );
+    }
     super::io::posix_error(interp, format!("error reading \"{}\"", id), e)
+}
+
+/// 读错误的 -data 选项位（tclIOCmd.c Tcl_ReadObjCmd 律 2026-12-10）：
+/// 阻塞通道读失败 → interp.err_data = 本次调用已读出的字符（恒装，
+/// 空串也装——oracle `Tcl_DictObjPut -data resultPtr` 无条件面）；
+/// 非阻塞通道不装（io-75.11 `dict exists -data` = 0 钉形）。判废段
+/// 读错误经 EilseqReadError 载荷携带前缀，其余错误空串。
+fn attach_read_data(interp: &mut Interp, blocking: bool, e: &std::io::Error) {
+    if !blocking {
+        return;
+    }
+    let partial = e
+        .get_ref()
+        .and_then(|r| r.downcast_ref::<crate::channel::EilseqReadError>())
+        .map(|p| p.partial.clone())
+        .unwrap_or_default();
+    interp.err_data = Some(partial);
 }
 
 /// flush 端同形（`error flushing "<chan>": <strerror>`）。
@@ -106,41 +141,38 @@ pub(crate) fn resolve_prefix(table: &[&'static str], s: &str) -> std::result::Re
 // ---------- open ----------
 
 pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // tclIOCmd.c Tcl_OpenObjCmd：objc 2..4（name ?access? ?permissions?）。
+    // tclIOCmd.c Tcl_OpenObjCmd：objc 2..4（oracle 钉形：usage 含命令
+    // 词 "open fileName ?access? ?permissions?"）。
     if args.len() < 2 || args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
             "open", 2, args.len(),
-            "fileName ?access? ?permissions?",
+            "open fileName ?access? ?permissions?",
         ));
     }
     let path = args[1].as_str();
     let mode = if args.len() >= 3 { args[2].as_str() } else { "r" };
-    // 3 参 permissions（legacy 八进制 0xxx 支持——Tcl_OpenObjCmd 同面；
-    // GetInt 失败 = expected integer but got "X"，EC TCL VALUE NUMBER）。
-    let mut permissions: u32 = 0o666;
-    if args.len() == 4 {
-        let perm = args[3].as_str();
-        let legacy_octal = {
-            let t = perm.trim_start();
-            t.starts_with('0') && t.len() > 1 && t[1..].bytes().all(|b| (b'0'..=b'7').contains(&b))
-        };
-        let parsed = if legacy_octal {
-            let rest = perm.trim_start()[1..].to_string();
-            i64::from_str_radix(&format!("0o{}", rest), 8).ok()
+    // 权限位（Tcl_OpenObjCmd 律：legacy "0"-前缀 → 八进制补 0o 前缀
+    // 再 GetInt；否则 GetInt——io-40.2 0o600 形；上限 0o7777）。
+    let permissions: Option<u32> = if args.len() == 4 {
+        let raw = args[3].as_str();
+        let v = if raw.starts_with('0') && raw.len() > 1 && !raw.starts_with("0o") && !raw.starts_with("0x") {
+            crate::value::Value::from_str(&format!("0o{}", &raw[1..])).as_int()
         } else {
             args[3].as_int()
         };
-        match parsed {
-            Some(v) if v >= 0 => permissions = v as u32,
+        match v {
+            Some(p) if p >= 0 && p <= 0o7777 => Some(p as u32),
             _ => {
                 super::list::set_error_code(interp, "TCL VALUE NUMBER");
                 return Err(Error::runtime(
-                    format!("expected integer but got \"{}\"", perm),
+                    format!("expected integer but got \"{}\"", raw),
                     crate::error::ErrorCode::Generic,
                 ));
             }
         }
-    }
+    } else {
+        None
+    };
 
     // Pipe channel: open |command ?mode?
     if let Some(cmd_str) = path.strip_prefix('|') {
@@ -176,7 +208,10 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
-    let (chan, binary) = interp.host_fs.open(path, mode, permissions).map_err(|e| {
+    let (chan, binary) = interp
+        .host_fs
+        .open(path, mode, permissions.unwrap_or(0o666))
+        .map_err(|e| {
         // 访问串解析错误面（AccessError 随 io::Error 承载）：EC 与
         // errorInfo 装饰按形（tclIOUtil.c invAccessMode / TclGetOpenMode）。
         if e.kind() == std::io::ErrorKind::InvalidInput {
@@ -213,129 +248,619 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
-    // tclPipe.c Tcl_OpenCommandChannel + Tcl_CreatePipeline 的 |open 面：
-    // * 命令串 = **Tcl 列表**（Tcl_SplitList——引号剥离，11.1 的
-    //   `cat < "test4"` 词面）；
-    // * 重定向词 `<`/`<<`/`>`（单级，文件词跟其后——io-44.5 面扩展
-    //   `>` 输出重定向）；
-    // * 模式经 TclGetOpenMode（O_ACCMODE 决定接哪端：RDONLY → STDOUT、
-    //   WRONLY → STDIN、RDWR → 双端）；TCL_ENFORCE_MODE 律（11.1/11.3
-    //   钉形）：接端与命令自带重定向冲突 = BADREDIRECT 错误（spawn 前
-    //   判——oracle 不跑子进程、不落重定向文件）。
-    let words: Vec<String> = match crate::value::parse_list_full(cmd_str) {
-        Ok(ws) => ws.iter().map(|v| v.as_str().to_string()).collect(),
-        Err(e) => {
-            super::list::set_error_code(interp, e.code);
-            return Err(Error::runtime(e.message, crate::error::ErrorCode::Generic));
+    // tclPipe.c Tcl_OpenCommandChannel + TclCreatePipeline 的 rtcl 对应
+    // 面（单源机制；X13/io-bug-73bb43fb-3/-4、io-29.25、io-14.9 钉形
+    // 2026-12-10）：命令串按 **Tcl 列表** 拆元（原 split_whitespace 把
+    // 多词/多行 herestring 打散进子进程参数 = 子进程以脚本首词为文件
+    // 名报错）；`|`/`|&` 分段（第二遍按精确元切）；`<`/`<<`、
+    // `>`/`>>`、`2>`/`2>>`（attached+detached 两形）、`2>@1`、
+    // `@fileId` 系重定向逐元解析（FileForRedirect 律）；ENFORCE_MODE
+    // 按 open 方向校验（BADREDIRECT）；herestring 经临时文件作首段
+    // stdin（TclpCreateTempFile 律）；stderr 进临时捕获文件，close 时
+    // 读回报错（TclClosePipeChannel 律）。
+    let elems_v = crate::value::parse_list_full(cmd_str).map_err(|e| {
+        super::list::set_error_code(interp, &format!("TCL VALUE LIST {}", e.code));
+        Error::runtime(e.message, crate::error::ErrorCode::Generic)
+    })?;
+    let mut elems: Vec<String> = elems_v.into_iter().map(|v| v.as_str().to_string()).collect();
+
+    fn pipesyntax(interp: &mut Interp, msg: &str) -> Error {
+        super::list::set_error_code(interp, "TCL OPERATION EXEC PIPESYNTAX");
+        Error::runtime(msg.to_string(), crate::error::ErrorCode::Generic)
+    }
+    fn last_word_err(interp: &mut Interp, arg: &str) -> Error {
+        super::list::set_error_code(interp, "TCL OPERATION EXEC SYNTAX");
+        Error::runtime(
+            format!("can't specify \"{}\" as last word in command", arg),
+            crate::error::ErrorCode::Generic,
+        )
+    }
+    fn bad_redirect_mode(interp: &mut Interp, msg: &str) -> Error {
+        super::list::set_error_code(interp, "TCL OPERATION EXEC BADREDIRECT");
+        Error::runtime(msg.to_string(), crate::error::ErrorCode::Generic)
+    }
+
+    /// FileForRedirect 的展开目标：文件（保持打开，spawn 后即用）或
+    /// 通道 fd（@fileId——dup_for_child）。
+    enum Target {
+        File(std::fs::File),
+        Chan(std::os::fd::OwnedFd),
+    }
+    impl Target {
+        fn stdio(&self) -> Result<std::process::Stdio> {
+            Ok(match self {
+                Target::File(f) => std::process::Stdio::from(f.try_clone().map_err(|e| {
+                    Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+                })?),
+                Target::Chan(fd) => std::process::Stdio::from(fd.try_clone().map_err(|e| {
+                    Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+                })?),
+            })
+        }
+    }
+
+    // ── 第一遍（TclCreatePipeline 的重定向扫描）：解析 I/O 重定向元并
+    // 压缩掉它们；统计段数；needCmd/相邻 `|` 校验。 ────────────────
+    let mut input_literal: Option<String> = None;
+    let mut input_file: Option<String> = None;
+    let mut output_file: Option<(String, bool)> = None; // (path, append)
+    let mut output_chan: Option<String> = None; // >@fileId
+    let mut error_file: Option<(String, bool)> = None; // 2> 系
+    let mut error_chan: Option<String> = None;
+    let mut error_to_output = false; // >& / 2>@1
+    let mut last_bar: isize = -1;
+    let mut need_cmd = true;
+    let mut i = 0usize;
+    while i < elems.len() {
+        let e = elems[i].clone();
+        let bytes = e.as_bytes();
+        let first = if bytes.is_empty() { b' ' } else { bytes[0] };
+        let p: &str = if bytes.is_empty() { "" } else { &e[1..] };
+        let mut skip = 0usize;
+        match first {
+            b'|' => {
+                let p2 = p.strip_prefix('&').unwrap_or(p);
+                if p2.is_empty() {
+                    if i as isize == last_bar + 1 || i == elems.len() - 1 {
+                        return Err(pipesyntax(interp, "illegal use of | or |& in command"));
+                    }
+                }
+                last_bar = i as isize;
+                need_cmd = true;
+            }
+            b'<' => {
+                if let Some(rest) = p.strip_prefix('<') {
+                    // << / <<data：herestring（数据整元保真）。
+                    input_file = None;
+                    if rest.is_empty() {
+                        if i + 1 >= elems.len() {
+                            return Err(last_word_err(interp, &e));
+                        }
+                        input_literal = Some(elems[i + 1].clone());
+                        skip = 2;
+                    } else {
+                        input_literal = Some(rest.to_string());
+                        skip = 1;
+                    }
+                } else {
+                    // < / <file：输入文件（attached/detached；<@ 通道形）。
+                    input_literal = None;
+                    if p.is_empty() {
+                        if i + 1 >= elems.len() {
+                            return Err(last_word_err(interp, &e));
+                        }
+                        skip = 2;
+                        input_file = Some(elems[i + 1].clone());
+                    } else {
+                        skip = 1;
+                        input_file = Some(p.to_string());
+                    }
+                }
+            }
+            b'>' => {
+                let mut rest = p;
+                let mut append = false;
+                if let Some(r) = rest.strip_prefix('>') {
+                    append = true;
+                    rest = r;
+                }
+                let ejoin = rest.starts_with('&');
+                if ejoin {
+                    rest = &rest[1..];
+                }
+                if rest.is_empty() {
+                    if i + 1 >= elems.len() {
+                        return Err(last_word_err(interp, &e));
+                    }
+                    skip = 2;
+                    if elems[i + 1].starts_with('@') {
+                        output_chan = Some(elems[i + 1][1..].to_string());
+                        output_file = None;
+                    } else {
+                        output_file = Some((elems[i + 1].clone(), append));
+                        output_chan = None;
+                    }
+                } else if rest.starts_with('@') {
+                    skip = 1;
+                    output_chan = Some(rest[1..].to_string());
+                    output_file = None;
+                } else {
+                    skip = 1;
+                    output_file = Some((rest.to_string(), append));
+                    output_chan = None;
+                }
+                if ejoin {
+                    // >&：stderr 并入同一输出目标。
+                    error_file = None;
+                    error_chan = None;
+                    error_to_output = true;
+                }
+            }
+            b'2' => {
+                if let Some(rest0) = p.strip_prefix('>') {
+                    let mut rest = rest0;
+                    let mut append = false;
+                    if let Some(r) = rest.strip_prefix('>') {
+                        append = true;
+                        rest = r;
+                    }
+                    if rest == "@1" {
+                        // 2>@1：必须为末元；stderr 归并到管线输出目标。
+                        if i != elems.len() - 1 {
+                            super::list::set_error_code(interp, "TCL OPERATION EXEC PIPESYNTAX");
+                            return Err(Error::runtime(
+                                format!("must specify \"{}\" as last word in command", e),
+                                crate::error::ErrorCode::Generic,
+                            ));
+                        }
+                        skip = 1;
+                        error_file = None;
+                        error_chan = None;
+                        error_to_output = true;
+                    } else if rest.is_empty() {
+                        if i + 1 >= elems.len() {
+                            return Err(last_word_err(interp, &e));
+                        }
+                        skip = 2;
+                        error_to_output = false;
+                        if elems[i + 1].starts_with('@') {
+                            error_chan = Some(elems[i + 1][1..].to_string());
+                            error_file = None;
+                        } else {
+                            error_file = Some((elems[i + 1].clone(), append));
+                            error_chan = None;
+                        }
+                    } else if rest.starts_with('@') {
+                        skip = 1;
+                        error_to_output = false;
+                        error_chan = Some(rest[1..].to_string());
+                        error_file = None;
+                    } else {
+                        skip = 1;
+                        error_to_output = false;
+                        error_file = Some((rest.to_string(), append));
+                        error_chan = None;
+                    }
+                } else {
+                    need_cmd = false;
+                }
+            }
+            _ => {
+                need_cmd = false;
+            }
+        }
+        if skip != 0 {
+            elems.drain(i..i + skip);
+        } else {
+            i += 1;
+        }
+    }
+    if need_cmd {
+        return Err(pipesyntax(interp, "illegal use of | or |& in command"));
+    }
+
+    // open 方向（TclGetOpenMode → TCL_STDIN/TCL_STDOUT 旗）。
+    let m = mode.as_bytes();
+    let first_m = if m.is_empty() { b'r' } else { m[0] };
+    let rw = m.len() > 1 && m[1..].iter().any(|&c| c == b'+');
+    let want_write = matches!(first_m, b'w' | b'a') || rw;
+    let want_read = first_m == b'r' || rw;
+
+    // ENFORCE_MODE（open 恒置）：读管线不得重定向 stdout，写管线不得
+    // 重定向 stdin（Tcl_OpenCommandChannel 的 BADREDIRECT 面）。
+    let output_redirected =
+        output_file.is_some() || output_chan.is_some();
+    let input_redirected = input_file.is_some() || input_literal.is_some();
+    if want_read && output_redirected {
+        return Err(bad_redirect_mode(
+            interp,
+            "can't read output from command: standard output was redirected",
+        ));
+    }
+    if want_write && input_redirected {
+        return Err(bad_redirect_mode(
+            interp,
+            "can't write input to command: standard input was redirected",
+        ));
+    }
+
+    // ── 第二遍：按精确 `|` / `|&` 元切段（第二遍分段规则——attached
+    // `|x` 元不是分段点）。 ──────────────────────────────────────
+    let mut stages: Vec<Vec<String>> = Vec::new();
+    let mut cur: Vec<String> = Vec::new();
+    let mut join_flags: Vec<bool> = Vec::new();
+    for e in &elems {
+        if e == "|" {
+            stages.push(std::mem::take(&mut cur));
+            join_flags.push(false);
+        } else if e == "|&" {
+            stages.push(std::mem::take(&mut cur));
+            join_flags.push(true);
+        } else {
+            cur.push(e.clone());
+        }
+    }
+    stages.push(cur);
+    join_flags.push(false);
+    for st in &stages {
+        if st.is_empty() {
+            return Err(pipesyntax(interp, "illegal use of | or |& in command"));
+        }
+    }
+
+    // I/O 端构造（TclpCreatePipe/TclpCreateTempFile/FileForRedirect 律）。
+    // 显式 os pipe（fd 归属清晰）：首段 stdin 读端/父写端、末段 stdout
+    // 父读端/子写端——|& 与 2>@1/>& 的 stderr 需要 spawn 前可复制的
+    // 同一 fd。
+    #[cfg(unix)]
+    fn os_pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+        // O_CLOEXEC（tclUnixPipe.c TclpCreatePipe 律：管道两端 close-on-exec
+        // ——父进程其余管道 fd 不得泄漏进子进程，否则子进程持自身 stdin
+        // 写端 = EOF 永不到达，close 永等）。
+        use std::os::fd::FromRawFd;
+        let mut fds = [0i32; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((
+            unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[0]) },
+            unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[1]) },
+        ))
+    }
+
+    // 首段 stdin：herestring 临时文件 / 输入文件 / 父管道写端 / 继承
+    // （inputFile == NULL 三分支：inputLiteral → temp；inPipePtr →
+    // pipe；Tcl_GetStdChannel(TCL_STDIN) → 继承）。
+    let mut input_temp_path: Option<std::path::PathBuf> = None;
+    let stage0_stdin: std::process::Stdio;
+    let mut stage0_stdin_opt: Option<std::process::Stdio> = None;
+    let in_write: Option<std::os::fd::OwnedFd>;
+    if let Some(data) = &input_literal {
+        let p = unique_temp_path("rtclpipe");
+        std::fs::write(&p, data.as_bytes()).map_err(|err| {
+            super::io::posix_error(
+                interp,
+                "couldn't create input file for command".to_string(),
+                &err,
+            )
+        })?;
+        let f = std::fs::File::open(&p).map_err(|err| {
+            super::io::posix_error(
+                interp,
+                "couldn't create input file for command".to_string(),
+                &err,
+            )
+        })?;
+        input_temp_path = Some(p);
+        stage0_stdin = std::process::Stdio::from(f);
+        in_write = None;
+    } else if let Some(spec) = &input_file {
+        let f = std::fs::File::open(spec).map_err(|err| {
+            super::io::posix_error(interp, format!("couldn't read file \"{}\"", spec), &err)
+        })?;
+        stage0_stdin = std::process::Stdio::from(f);
+        in_write = None;
+    } else if want_write {
+        let (r, w) = os_pipe().map_err(|err| {
+            super::io::posix_error(
+                interp,
+                "couldn't create input pipe for command".to_string(),
+                &err,
+            )
+        })?;
+        stage0_stdin = std::process::Stdio::from(r);
+        in_write = Some(w);
+    } else {
+        stage0_stdin = std::process::Stdio::inherit();
+        in_write = None;
+    }
+
+    // 末段 stdout：输出文件 / 通道 fd / 父管道读端 / 继承（outputFile
+    // 三分支：outPipePtr → pipe；Tcl_GetStdChannel(TCL_STDOUT) → 继承）。
+    let mut output_target: Option<Target> = None;
+    if let Some((spec, append)) = &output_file {
+        let f = open_redirect_file(spec, *append).map_err(|err| {
+            super::io::posix_error(interp, format!("couldn't write file \"{}\"", spec), &err)
+        })?;
+        output_target = Some(Target::File(f));
+    } else if let Some(name) = &output_chan {
+        output_target = Some(Target::Chan(channel_fd_for_child(interp, name, true)?));
+    }
+    let out_read: Option<std::os::fd::OwnedFd>;
+    let out_write_for_err: Option<std::os::fd::OwnedFd>;
+    if output_target.is_none() && want_read {
+        let (r, w) = os_pipe().map_err(|err| {
+            super::io::posix_error(
+                interp,
+                "couldn't create output pipe for command".to_string(),
+                &err,
+            )
+        })?;
+        out_read = Some(r);
+        out_write_for_err = Some(w);
+    } else {
+        out_read = None;
+        out_write_for_err = None;
+    }
+
+    // 管线 stderr 目标（全段共用，tclPipe.c errorFile）：2> 文件 / 通道
+    // fd / 输出目标（>& / 2>@1——outputFile 或父管道写端或父 stdout）/
+    // 捕获临时文件（TCL_STDERR）/ 继承。
+    let mut stderr_capture: Option<std::fs::File> = None;
+    enum ErrTarget {
+        Target(Target),
+        Capture(std::fs::File),
+        Inherit,
+    }
+    let err_target: ErrTarget = if let Some((spec, append)) = &error_file {
+        ErrTarget::Target(Target::File(open_redirect_file(spec, *append).map_err(|err| {
+            super::io::posix_error(interp, format!("couldn't write file \"{}\"", spec), &err)
+        })?))
+    } else if let Some(name) = &error_chan {
+        ErrTarget::Target(Target::Chan(channel_fd_for_child(interp, name, true)?))
+    } else if error_to_output {
+        // errorToOutput：stderr 并入输出目标（outputFile 优先，其次
+        // outPipe 写端，末者父 stdout——TclpMakeFile(stdout) 面）。
+        if let Some(t) = &output_target {
+            ErrTarget::Target(Target::File(match t {
+                Target::File(f) => f.try_clone().map_err(|e| {
+                    Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+                })?,
+                Target::Chan(_) => unreachable!(),
+            }))
+        } else if let Some(w) = &out_write_for_err {
+            ErrTarget::Target(Target::Chan(w.try_clone().map_err(|e| {
+                Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+            })?))
+        } else {
+            ErrTarget::Target(Target::Chan(dup_parent_stdout_fd()))
+        }
+    } else {
+        let p = unique_temp_path("rtclstderr");
+        match (std::fs::File::create(&p), std::fs::File::open(&p)) {
+            (Ok(wf), Ok(rf)) => {
+                stderr_capture = Some(rf);
+                let _ = std::fs::remove_file(&p); // unix：句柄存续即 inode 存续
+                ErrTarget::Capture(wf)
+            }
+            _ => ErrTarget::Inherit,
         }
     };
-    if words.is_empty() {
-        return Err(io_err_str("empty pipe command"));
-    }
 
-    let mut herestring: Option<String> = None;
-    let mut infile: Option<String> = None;
-    let mut outfile: Option<String> = None;
-    let mut cmd_parts: Vec<String> = Vec::new();
-    let mut i = 0usize;
-    while i < words.len() {
-        match words[i].as_str() {
-            "<<" if i + 1 < words.len() => {
-                herestring = Some(words[i + 1].clone());
-                i += 2;
-            }
-            "<" if i + 1 < words.len() => {
-                infile = Some(words[i + 1].clone());
-                i += 2;
-            }
-            ">" if i + 1 < words.len() => {
-                outfile = Some(words[i + 1].clone());
-                i += 2;
-            }
-            p => {
-                cmd_parts.push(p.to_string());
-                i += 1;
-            }
-        }
-    }
-    if cmd_parts.is_empty() {
-        return Err(io_err_str("empty pipe command"));
-    }
-
-    // 模式解析（TclGetOpenMode 单源——字母形/POSIX 列表形同文件通道）。
-    let acc = crate::channel::parse_open_access(mode).map_err(|e| {
-        if e.has_ec() {
-            super::list::set_error_code(interp, "TCL OPENMODE INVALID");
+    stage0_stdin_opt = Some(stage0_stdin);
+    // 逐段 spawn：段间界管（TclpCreatePipe(&pipeIn, &curOutFile) 每边界
+    // 一管）；段 stdout = 界管写端 / 输出目标 / 父管道写端；段 stderr =
+    // |& 并入本段 stdout（同 fd dup）else 管线 stderr 目标。
+    let nstages = stages.len();
+    let mut children: Vec<std::process::Child> = Vec::with_capacity(nstages);
+    let mut boundary: Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> = None;
+    for (si, stage) in stages.iter().enumerate() {
+        let last = si == nstages - 1;
+        let mut cmd = std::process::Command::new(&stage[0]);
+        cmd.args(&stage[1..]);
+        // stdin：首段 stage0_stdin；其后上一界管读端。
+        if si == 0 {
+            let stdio = stage0_stdin_opt
+                .take()
+                .expect("stage0 stdin set before spawn loop");
+            cmd.stdin(stdio);
+        } else if let Some((r, _)) = &boundary {
+            // 界管读端（每段 dup——同管可多段并发读）。
+            cmd.stdin(std::process::Stdio::from(r.try_clone().map_err(|e| {
+                Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+            })?));
         } else {
-            super::list::set_error_code(interp, "NONE");
+            cmd.stdin(std::process::Stdio::inherit());
         }
-        Error::Msg(e.message())
-    })?;
-    let want_read = acc.read;
-    let want_write = acc.write;
+        // stdout：末段输出目标/父管道写端；中间段新界管写端。
+        let mut next_boundary: Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> = None;
+        let stdout_fd: Option<std::os::fd::OwnedFd> = if last {
+            match &output_target {
+                Some(t) => {
+                    cmd.stdout(t.stdio()?);
+                    None
+                }
+                None => match &out_write_for_err {
+                    Some(w) => {
+                        cmd.stdout(std::process::Stdio::from(w.try_clone().map_err(|e| {
+                            Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+                        })?));
+                        None
+                    }
+                    None => {
+                        cmd.stdout(std::process::Stdio::inherit());
+                        None
+                    }
+                },
+            }
+        } else {
+            let (r, w) = os_pipe().map_err(|err| {
+                super::io::posix_error(interp, "couldn't create pipe".to_string(), &err)
+            })?;
+            let w_child = w.try_clone().map_err(|e| {
+                Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+            })?;
+            let w_join = w_child.try_clone().map_err(|e| {
+                Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+            })?;
+            next_boundary = Some((r, w));
+            cmd.stdout(std::process::Stdio::from(w_child));
+            Some(w_join)
+        };
+        // stderr：|& join = 本段 stdout 同 fd；否则管线 stderr 目标。
+        if join_flags[si] {
+            // 本段 stderr = 本段 stdout 同一 fd（curErrFile = curOutFile）。
+            let fd = match (&stdout_fd, &output_target, &out_write_for_err) {
+                (Some(w), _, _) => w.try_clone().map_err(|e| {
+                    Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+                })?,
+                (None, Some(t), _) => match t {
+                    Target::File(f) => std::os::fd::OwnedFd::from(f.try_clone().map_err(
+                        |e| Error::runtime(e.to_string(), crate::error::ErrorCode::Io),
+                    )?),
+                    Target::Chan(fd) => fd.try_clone().map_err(|e| {
+                        Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+                    })?,
+                },
+                (None, None, Some(w)) => w.try_clone().map_err(|e| {
+                    Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+                })?,
+                (None, None, None) => dup_parent_stdout_fd(),
+            };
+            cmd.stderr(std::process::Stdio::from(fd));
+        } else {
+            match &err_target {
+                ErrTarget::Target(t) => {
+                    let stdio = t.stdio()?;
+                    cmd.stderr(stdio);
+                }
+                ErrTarget::Capture(f) => {
+                    let dup = f.try_clone().map_err(|e| {
+                        Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
+                    })?;
+                    cmd.stderr(std::process::Stdio::from(dup));
+                }
+                ErrTarget::Inherit => {
+                    cmd.stderr(std::process::Stdio::inherit());
+                }
+            }
+        }
+        let mut c = cmd.spawn().map_err(|e| {
+            io_err_str(format!("couldn't execute \"{}\": {}", stage[0], e))
+        })?;
+        let _ = c.stdout.take();
+        boundary = next_boundary;
+        children.push(c);
+    }
+    if let Some(p) = input_temp_path {
+        let _ = std::fs::remove_file(p);
+    }
 
-    // TCL_ENFORCE_MODE（tclPipe.c 1052-1068）：命令自带重定向与接端
-    // 冲突 → BADREDIRECT（spawn 前判——重定向文件不落、子进程不跑）。
-    if want_read && outfile.is_some() {
-        super::list::set_error_code(interp, "TCL OPERATION EXEC BADREDIRECT");
-        return Err(Error::runtime(
-            "can't read output from command: standard output was redirected",
-            crate::error::ErrorCode::Generic,
-        ));
-    }
-    if want_write && (infile.is_some() || herestring.is_some()) {
-        super::list::set_error_code(interp, "TCL OPERATION EXEC BADREDIRECT");
-        return Err(Error::runtime(
-            "can't write input to command: standard input was redirected",
-            crate::error::ErrorCode::Generic,
-        ));
-    }
-
-    let mut child_cmd = std::process::Command::new(&cmd_parts[0]);
-    child_cmd.args(&cmd_parts[1..]);
-
-    if want_write || herestring.is_some() {
-        child_cmd.stdin(std::process::Stdio::piped());
-    }
-    if want_read {
-        child_cmd.stdout(std::process::Stdio::piped());
-    }
-    if let Some(path) = &infile {
-        let fh = std::fs::File::open(path)
-            .map_err(|e| io_err_str(format!("couldn't open \"{}\": {}", path, e)))?;
-        child_cmd.stdin(std::process::Stdio::from(fh));
-    }
-    if let Some(path) = &outfile {
-        let fh = std::fs::File::create(path)
-            .map_err(|e| io_err_str(format!("couldn't open \"{}\": {}", path, e)))?;
-        child_cmd.stdout(std::process::Stdio::from(fh));
-    }
-
-    // 11.4 钉形：execute 失败报**首词** + POSIX EC（posix_error 面）。
-    let mut child = child_cmd.spawn().map_err(|e| {
-        super::io::posix_error(
-            interp,
-            format!("couldn't execute \"{}\"", cmd_parts[0]),
-            &e,
+    let mut it = children.into_iter();
+    let first = it.next().unwrap();
+    let extra: Vec<std::process::Child> = it.collect();
+    let pipe = if let Some(r) = out_read {
+        let reader = std::process::ChildStdout::from(r);
+        crate::channel::PipeChannel::from_parts(
+            first,
+            extra,
+            Some(reader),
+            in_write.map(std::process::ChildStdin::from),
+            stderr_capture,
         )
-    })?;
-
-    // herestring：spawn 后写数据、立即收管（子进程读到 EOF——
-    // `<< foo` 的 cat 输出 foo 后退出）。
-    if let Some(data) = &herestring {
-        if let Some(mut sin) = child.stdin.take() {
-            use std::io::Write;
-            let _ = sin.write_all(data.as_bytes());
-            let _ = sin.flush();
-            drop(sin);
-        }
-    }
-
-    let pipe = crate::channel::PipeChannel::new(child);
+    } else {
+        crate::channel::PipeChannel::from_parts(
+            first,
+            extra,
+            None,
+            in_write.map(std::process::ChildStdin::from),
+            stderr_capture,
+        )
+    };
     let pid = pipe.pid();
     let id = format!("file{}", pid);
     interp.channels.register(id.clone(), Box::new(pipe));
     Ok(Value::from_str(&id))
+}
+
+/// @fileId 重定向的子进程 fd（Channel::dup_for_child）。
+fn channel_fd_for_child(
+    interp: &mut Interp,
+    name: &str,
+    writing: bool,
+) -> Result<std::os::fd::OwnedFd> {
+    if !interp.channels.contains(name) {
+        return Err(super::chan_not_found(interp, name));
+    }
+    let dup_res = interp
+        .channels
+        .get_mut(name)
+        .map(|mut ch| ch.dup_for_child(writing));
+    let dup = match dup_res {
+        None => return Err(super::chan_not_found(interp, name)),
+        Some(r) => match r {
+            Ok(d) => d,
+            Err(e) => {
+                return Err(Error::runtime(e.to_string(), crate::error::ErrorCode::Io))
+            }
+        },
+    };
+    match dup {
+        Some(fd) => Ok(fd),
+        None => Err(not_opened(interp, name, !writing)),
+    }
+}
+
+/// 父进程自身 stdout 的 dup（写管线 2>@1/|& 的 errorFile = 父 stdout 面）。
+fn dup_parent_stdout_fd() -> std::os::fd::OwnedFd {
+    #[cfg(unix)]
+    {
+        use std::os::fd::FromRawFd;
+        let raw = unsafe { libc::dup(1) };
+        if raw < 0 {
+            unsafe {
+                let path = b"/dev/null\0";
+                std::os::fd::OwnedFd::from_raw_fd(libc::open(
+                    path.as_ptr() as *const libc::c_char,
+                    libc::O_WRONLY,
+                ))
+            }
+        } else {
+            unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        std::os::fd::OwnedFd::from(
+            std::fs::File::open(std::path::Path::new("/dev/null")).unwrap_or_else(|_| {
+                panic!("pipe for command could not be created")
+            }),
+        )
+    }
+}
+
+fn open_redirect_file(spec: &str, append: bool) -> std::io::Result<std::fs::File> {
+    if append {
+        std::fs::OpenOptions::new().create(true).append(true).open(spec)
+    } else {
+        std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(spec)
+    }
+}
+
+fn unique_temp_path(tag: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "{}_{}_{}_{}",
+        tag,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+        n
+    ))
 }
 
 // ---------- close ----------
@@ -384,10 +909,25 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         drained.map_err(|e| flush_io_err(interp, id, &e))?;
     }
-    // iocmd-22.x（oracle 钉形，X13）：finalize/drain 的错误**不阻**表
-    // 项摘除——通道必亡（错误照常上抛，file channels rc* 事后为空）。
+    // X13/iocmd-22.x（oracle 钉形）：finalize/drain 的错误**不阻**表项
+    // 摘除——通道必亡。A2 管线 close 子进程面（TclClosePipeChannel 律）：
+    // stderr 捕获内容 = close 消息（EC NONE）；退出码非 0 =
+    // "child process exited abnormally"（EC CHILDSTATUS pid code）。
     let reflected_res = close_reflected(interp, id);
-    let close_res = interp.channels.close(id).map_err(io_err);
+    let close_res = interp.channels.close(id).map_err(|e| {
+        if let Some(pc) = e
+            .get_ref()
+            .and_then(|r| r.downcast_ref::<crate::channel::PipeCloseError>())
+        {
+            if let Some((pid, code)) = pc.child_status {
+                super::list::set_error_code(interp, &format!("CHILDSTATUS {} {}", pid, code));
+            } else {
+                super::list::set_error_code(interp, "NONE");
+            }
+            return Error::runtime(pc.text.clone(), crate::error::ErrorCode::Io);
+        }
+        io_err(e)
+    });
     reflected_res?;
     close_res?;
     Ok(Value::empty())
@@ -491,18 +1031,33 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if has_copy_job(interp, chan_id) {
         return Err(copy_busy_error(interp, chan_id, true));
     }
-    let r = if count.is_some() {
+    // A 面 attach_read_data：strict 判废读错误的 -data 载荷抬升
+    //（EilseqReadError 的 payload 随 catch 面交出；守卫先_drop_ 再
+    // interp 裁决——X13 表项借用形）。
+    let blocking = interp
+        .channels
+        .config(chan_id)
+        .map(|c| c.blocking)
+        .unwrap_or(true);
+    let read_res = if let Some(count) = count {
         let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
-        crate::channel::channel_read_chars_cfg(&mut *ch, &mut *cfg, count.unwrap() as usize)
+        crate::channel::channel_read_chars_cfg(&mut *ch, &mut *cfg, count as usize)
     } else {
         let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
         crate::channel::channel_read_all_cfg(&mut *ch, &mut *cfg)
     };
+    let r = match read_res {
+        Ok(s) => Ok(s),
+        Err(e) => {
+            attach_read_data(interp, blocking, &e);
+            Err(read_io_err(interp, chan_id, &e))
+        }
+    };
     if let Some(count) = count {
-        let s = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
+        let s = r?;
         Ok(Value::from_str(&s))
     } else {
-        let mut s = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
+        let mut s = r?;
         if nonewline && s.ends_with('\n') {
             s.pop();
         }
@@ -655,11 +1210,14 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Error::runtime(format!("expected integer but got \"{}\"", args[2].as_str()), crate::error::ErrorCode::Generic)
     })?;
     let (origin, negative_start) = if args.len() == 4 {
-        match args[3].as_str() {
-            "start" => (std::io::SeekFrom::Start(offset.max(0) as u64), offset < 0),
-            "current" => (std::io::SeekFrom::Current(offset), false),
-            "end" => (std::io::SeekFrom::End(offset), false),
-            other => {
+        // origin 名 = Tcl_GetIndexFromObj 唯一前缀匹配（io-33.11-13/
+        // 34.12：reflected driver 与测试体用 `seek $chan 0 cur` 缩写）。
+        match resolve_prefix(&["start", "current", "end"], args[3].as_str()) {
+            Ok("start") => (std::io::SeekFrom::Start(offset.max(0) as u64), offset < 0),
+            Ok("current") => (std::io::SeekFrom::Current(offset), false),
+            Ok("end") => (std::io::SeekFrom::End(offset), false),
+            Ok(_) | Err(_) => {
+                let other = args[3].as_str();
                 super::list::set_error_code(
                     interp,
                     &format!("TCL LOOKUP INDEX origin {}", crate::value::tcl_quote(other)),
@@ -980,6 +1538,13 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let ch = interp.channels.get(chan_id).unwrap();
         (ch.is_readable(), ch.is_writable())
     };
+    // server 通道（tcp-server，不可读/写）：设置面静默忽略位（oracle
+    // io-39.24 钉形：-eofchar/-translation 设置后查询回原值）。
+    let server_chan = interp
+        .channels
+        .get(chan_id)
+        .map(|ch| ch.channel_type() == "tcp-server")
+        .unwrap_or(false);
     // socket 通道？（-peername/-sockname/-connecting 只对 socket 存在。
     // 判别用 -sockname 面（client/accepted/侦听通道都实现），不再借
     // sock_connecting 的有界探测（副作用去掉）。）
@@ -1426,9 +1991,18 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let platform = crate::channel::platform_translation();
+            // socket 的输出 auto = crlf（Tcl 套接字输出平移默认——oracle
+            // io-39.21 钉形：socket {auto auto} 查询回 auto crlf；
+            // platform 输出 = unix lf）。文件族 auto 输出 = 平台默认。
+            let is_socket = interp
+                .channels
+                .get(chan_id)
+                .map(|ch| ch.channel_type().starts_with("tcp"))
+                .unwrap_or(false);
             let resolve = |s: &str, output: bool| -> Option<Tm> {
                 match s {
                     "auto" if !output => Some(Tm::Auto),
+                    "auto" if output && is_socket => Some(Tm::CrLf),
                     "auto" | "platform" => Some(platform),
                     "lf" | "binary" => Some(Tm::Lf),
                     "crlf" => Some(Tm::CrLf),
@@ -1593,7 +2167,9 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "-eofchar" => {
                     // Validated above, before the config was borrowed.
                     let v = eof_val.unwrap();
-                    if ch_read {
+                    if ch_read && !server_chan {
+                        // server 通道（不可读/写）的 eofchar 设置静默忽略
+                        //（oracle io-39.24 钉形：查询回原值）。
                         cfg.eofchar_in = v;
                     }
                     // 写侧通道：静默忽略（9.1 无写侧 eofchar，实测 stdout
@@ -1611,20 +2187,24 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     cfg.profile = val.to_string();
                 }
                 "-translation" => {
-                    // 已在上方 cfg 借用前解析/校验。
+                    // 已在上方 cfg 借用前解析/校验。server 通道（不可读/
+                    // 写）的 translation 设置静默忽略（oracle io-39.24 钉
+                    // 形，A2 面）。
                     let (in_mode, out_mode, binary) = trans_pair.unwrap();
-                    cfg.translation_in = in_mode;
-                    cfg.translation_out = out_mode;
-                    if binary {
-                        // iocmd-8.9 + tclIO.c SetChannelOption（oracle 钉形
-                        // 2026-12-10）：-translation binary 连带编码 =
-                        // **binary 内部对象**（GetBinaryEncoding——-encoding
-                        // 查询渲染 iso8859-1，isbinary 按对象身份为真）。
-                        cfg.encoding = "binary".to_string();
-                        cfg.dec_state = 0;
-                        cfg.enc_started = false;
+                    if !server_chan {
+                        cfg.translation_in = in_mode;
+                        cfg.translation_out = out_mode;
+                        if binary {
+                            // iocmd-8.9 + tclIO.c SetChannelOption（oracle 钉形
+                            // 2026-12-10）：-translation binary 连带编码 =
+                            // **binary 内部对象**（GetBinaryEncoding——-encoding
+                            // 查询渲染 iso8859-1，isbinary 按对象身份为真）。
+                            cfg.encoding = "binary".to_string();
+                            cfg.dec_state = 0;
+                            cfg.enc_started = false;
+                        }
+                        line_state_changed = true;
                     }
-                    line_state_changed = true;
                 }
                 _ => unreachable!(),
             }
@@ -3258,12 +3838,21 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
     if !interp.channels.get(&to).map(|ch| ch.is_writable()).unwrap_or(false) {
         return Err(not_opened(interp, &to, false));
     }
-    // 任一端被后台拷贝占用 → busy（读端形优先）。
+    // 任一端被后台拷贝占用 → busy（读端形优先）。fcopy 面文案 =
+    // `channel "X" is busy`（io-52.1/52.2 oracle 钉形；EC NONE 实测）。
     if has_copy_job(interp, &from) {
-        return Err(copy_busy_error(interp, &from, true));
+        super::list::set_error_code(interp, "NONE");
+        return Err(Error::runtime(
+            format!("channel \"{}\" is busy", from),
+            crate::error::ErrorCode::Io,
+        ));
     }
     if has_copy_job(interp, &to) {
-        return Err(copy_busy_error(interp, &to, false));
+        super::list::set_error_code(interp, "NONE");
+        return Err(Error::runtime(
+            format!("channel \"{}\" is busy", to),
+            crate::error::ErrorCode::Io,
+        ));
     }
     // tclsh validates the two channel words before looking at options:
     // `chan copy -size 2 a b` blames channel "-size", and a direction error
@@ -3518,10 +4107,9 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 Ok(c) => c,
                 Err(e) => {
                     sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
-                    return Err(Error::runtime(
-                        format!("error reading \"{}\": {}", from, e),
-                        crate::error::ErrorCode::Io,
-                    ));
+                    // errno 形映射（EILSEQ 文案 + POSIX EC——io-52.20 族；
+                    // reflected 源的错误已是 Tcl 形，posix 面仅 io::Error）。
+                    return Err(e);
                 }
             };
             let chars = chunk.chars().count() as i64;
@@ -3535,7 +4123,32 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&to).unwrap();
                 // 目标 binary + 源为真实编码：写 UTF-8 内部字节（tclsh
                 // Tcl_WriteObj 的字节串/字符串差异；puts 不适用）。
+                // binary 目的地 + 真实编码源：strict profile 的写判废位
+                // 在 passthrough 之前落（io-52.10/52.11 钉形：koi8-r 读出
+                // 的西里尔写 binary → EILSEQ；> U+00FF 不可表示）。
                 let write_res = if cfg.encoding == "binary" && src_enc != "binary" {
+                    // binary 目的地 + 真实编码源：strict profile 的写判废
+                    // 位在 passthrough 之前落（io-52.10/52.11 钉形：
+                    // koi8-r 读出的西里尔写 binary → EILSEQ；> U+00FF
+                    // 不可表示）。X13 守卫形。
+                    if cfg.profile == "strict"
+                        && crate::encoding::first_unencodable(&chunk, "binary").is_some()
+                    {
+                        drop(ch);
+                        drop(cfg);
+                        sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
+                        super::list::set_error_code(
+                            interp,
+                            "POSIX EILSEQ {invalid or incomplete multibyte or wide character}",
+                        );
+                        return Err(Error::runtime(
+                            format!(
+                                "error writing \"{}\": invalid or incomplete multibyte or wide character",
+                                to
+                            ),
+                            crate::error::ErrorCode::Io,
+                        ));
+                    }
                     crate::channel::channel_write_str_utf8_cfg(&mut *ch, &mut *cfg, &chunk)
                 } else {
                     crate::channel::channel_write_str_cfg(&mut *ch, &mut *cfg, &chunk)
@@ -3546,9 +4159,11 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                         drop(ch);
                         drop(cfg);
                         sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
-                        return Err(Error::runtime(
-                            format!("error writing \"{}\": {}", to, e),
-                            crate::error::ErrorCode::Io,
+                        // errno 形映射（EILSEQ 文案 + POSIX EC——io-52.11/21）。
+                        return Err(super::io::posix_error(
+                            interp,
+                            format!("error writing \"{}\"", to),
+                            &e,
                         ));
                     }
                 };
@@ -3617,6 +4232,19 @@ pub(crate) fn cancel_copy_jobs(interp: &mut Interp, id: &str) {
 }
 
 /// busy 错误形（read/gets/chan copy 的读端、puts/写端的写端）。
+/// copy 错误消息（oracle CopyData 回调第二参形）：`error
+/// reading/writing "<chan>": <errno 文案>`——io_error_text 去
+/// (os error N) 尾注 + errno_text 小写首字（EILSEQ 族 io-52.20-23）。
+pub(crate) fn copy_err_msg(reading: bool, id: &str, e: &std::io::Error) -> String {
+    let text = super::io::io_error_text(e, "i/o error");
+    format!(
+        "{} \"{}\": {}",
+        if reading { "error reading" } else { "error writing" },
+        id,
+        text
+    )
+}
+
 pub(crate) fn copy_busy_error(interp: &mut Interp, id: &str, reading: bool) -> Error {
     super::list::set_error_code(interp, "POSIX EBUSY {file busy}");
     Error::runtime(
@@ -4022,8 +4650,7 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                     if let Err(e) = crate::channel::emit_overflowable(&mut *ch, cfg.blocking, &b) {
                         // oracle CopyData writeError 面：错误随回调第二参
                         // 交出（`error writing "<chan>": <text>`）。
-                        job.error =
-                            Some(format!("error writing \"{}\": {}", job.to, e));
+                        job.error = Some(copy_err_msg(false, &job.to, &e));
                         if std::env::var_os("RTCL_53DBG").is_some() {
                             eprintln!("53DBG write-err: {}", e);
                         }
@@ -4038,7 +4665,7 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                     return copy_source_pending(interp, job)
                 }
                 Err(e) => {
-                    job.error = Some(format!("error reading \"{}\": {}", job.from, e));
+                    job.error = Some(copy_err_msg(true, &job.from, &e));
                     if std::env::var_os("RTCL_53DBG").is_some() {
                         eprintln!("53DBG read-err: {} kind={:?}", e, e.kind());
                     }
@@ -4060,17 +4687,26 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                         .unwrap_or_else(|| "utf-8".to_string());
                     {
                         let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
-                        // binary 目标 + 真实编码源：写 UTF-8 内部字节
-                        //（与同步路径同款 Tcl_WriteObj 形）。
+                        // binary 目标 + 真实编码源：strict 写判废位在
+                        // passthrough 之前落（io-52.23 钉形——同步路径同
+                        // 律）；否则写 UTF-8 内部字节（Tcl_WriteObj 形）。
                         let res = if cfg.encoding == "binary" && src_enc != "binary" {
+                            if cfg.profile == "strict"
+                                && crate::encoding::first_unencodable(&c, "binary").is_some()
+                            {
+                                job.error = Some(format!(
+                                    "error writing \"{}\": invalid or incomplete multibyte or wide character",
+                                    job.to
+                                ));
+                                return CopyStep::Done(job.copied);
+                            }
                             crate::channel::channel_write_str_utf8_cfg(&mut *ch, &mut *cfg, &c)
                         } else {
                             crate::channel::channel_write_str_cfg(&mut *ch, &mut *cfg, &c)
                         };
                         if let Err(e) = res {
                             // oracle CopyData writeError 面：回调第二参。
-                            job.error =
-                                Some(format!("error writing \"{}\": {}", job.to, e));
+                            job.error = Some(copy_err_msg(false, &job.to, &e));
                             return CopyStep::Done(job.copied);
                         }
                         let _ = ch.flush();
@@ -4084,7 +4720,7 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                     return copy_source_pending(interp, job)
                 }
                 Err(e) => {
-                    job.error = Some(format!("error reading \"{}\": {}", job.from, e));
+                    job.error = Some(copy_err_msg(true, &job.from, &e));
                     return CopyStep::Done(job.copied);
                 }
             }

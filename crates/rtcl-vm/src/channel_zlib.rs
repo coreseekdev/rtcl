@@ -478,7 +478,14 @@ impl Channel for ZlibTransformChannel {
     }
 
     fn set_at_eof(&mut self) {
-        self.at_eof = true;
+        // oracle：zlib 通道 EOF 位 = **流干净终结**面（engine eof()：
+        // end_seen + 排水空 + gzip phase Done——pushchan_read/pipe 的
+        // clean eof=1 钉形）；截断/坏流/空流错误面 eof 恒 0（
+        // pushchan_err e-trunc/e-empty 钉形 2026-12-10——read 管线的
+        // set_at_eof 触底位不得越过未终结态）。
+        if self.engine.eof() {
+            self.at_eof = true;
+        }
     }
 
     /// 读快路径的块面：返回已解压排水队列的连续片段。空表 = 真 EOF 或

@@ -263,6 +263,34 @@ pub struct ZlibTransformInfo {
     pub set_extra: &'static str,
 }
 
+thread_local! {
+    /// 进程全局通道名册（oracle fd 全局序的对应物）：所有 interp 表
+    /// 的**在占通道名**——分配（lowest free）/移除（表项摘除/表整体
+    /// drop）两点维护。名字跨 interp 唯一 = share 同名异本体不可达面
+    /// 的第一道闸（ERR-2 #6）。
+    static GLOBAL_CHANNEL_NAMES: std::cell::RefCell<std::collections::BTreeSet<ChannelId>>
+        = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// 名册占用查询（分配探针用）。
+pub(crate) fn global_names_occupied(id: &str) -> bool {
+    GLOBAL_CHANNEL_NAMES.with(|g| g.borrow().contains(id))
+}
+
+/// 名册登记（register 全路径共用）。
+pub(crate) fn global_names_insert(id: &str) {
+    GLOBAL_CHANNEL_NAMES.with(|g| {
+        g.borrow_mut().insert(id.to_string());
+    });
+}
+
+/// 名册注销（表项摘除点共用）。
+pub(crate) fn global_names_remove(id: &str) {
+    GLOBAL_CHANNEL_NAMES.with(|g| {
+        g.borrow_mut().remove(id);
+    });
+}
+
 /// poll(2) 就绪探测结果（通道就绪事件层的探测面）。
 #[cfg(feature = "net")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -3137,6 +3165,9 @@ impl Drop for ChannelTable {
     /// >1）只摘本表项——末引用方才析构（X13 单咽喉）。
     fn drop(&mut self) {
         let ids: Vec<ChannelId> = self.channels.keys().cloned().collect();
+        for id in &ids {
+            global_names_remove(id);
+        }
         for id in ids {
             let _ = self.close(&id);
         }
@@ -3229,6 +3260,7 @@ impl ChannelTable {
             ..ChannelConfig::default()
         };
         self.channels.insert(id.clone(), Rc::new(RefCell::new(ChanUnit { ch: file, cfg })));
+        global_names_insert(&id);
         Ok(id)
     }
 
@@ -3371,6 +3403,7 @@ impl ChannelTable {
         };
         self.track(id.clone());
         self.channels.insert(id.clone(), Rc::new(RefCell::new(ChanUnit { ch, cfg })));
+        global_names_insert(&id);
         id
     }
 
@@ -3847,6 +3880,7 @@ impl ChannelTable {
     pub fn register(&mut self, id: ChannelId, channel: Box<dyn Channel>) {
         let sys = self.system_encoding.clone();
         self.track(id.clone());
+        global_names_insert(&id);
         match self.channels.entry(id) {
             std::collections::hash_map::Entry::Occupied(mut occ) => {
                 // 同名重注册（exec 管道复用 id 面）：换本体、保配置
@@ -3878,11 +3912,16 @@ impl ChannelTable {
     ///（tcl_library zipfs 面），用户通道自 file5 起——byte-parity 钉形
     ///（chan_io_p15/p10/p17 等全族 fileN 偏移）。
     fn next_file_name(&self) -> ChannelId {
+        // 命名序 = **进程全局 fd 序**（oracle：Tcl 的通道表是进程级的
+        // ——任一 interp 开的通道都占全局的最低空闲 fileN；rtcl 原 per-
+        // 表分配在子 interp 撞父表号——ERR-2 #5 钉形，oracle a=file5
+        // b=file6 c=file7 vs rtcl a=file5 b=file5 c=file6）。本表的
+        // contains_key 由全局名册替代（register/移除两点维护）。
         let mut n: u32 = 5;
         loop {
 // perf-lint:expect(PERF012, reason = "id-allocation probe loop — exits on the first free id")
             let id = format!("file{}", n);
-            if !self.channels.contains_key(&id) {
+            if !global_names_occupied(&id) {
                 return id;
             }
             n += 1;
@@ -3932,6 +3971,7 @@ impl ChannelTable {
         self.handlers.remove(id);
         self.paths.remove(id);
         self.untrack(id);
+        global_names_remove(id);
         match self.channels.remove(id) {
             Some(rc) => {
                 // 本地克隆移除后计数 = 1 意味着持有者只剩本表项
@@ -3968,6 +4008,7 @@ impl ChannelTable {
         }
         self.detach(&id);
         self.track(id.clone());
+        global_names_insert(&id);
         self.channels.insert(id, rc);
     }
 
@@ -4045,6 +4086,7 @@ impl ChannelTable {
         // take 的 Box 也从不显式 close，语义一致。
         self.handlers.remove(id);
         self.untrack(id);
+        global_names_remove(id);
         self.channels.remove(id)
     }
 

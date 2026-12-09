@@ -723,7 +723,7 @@ pub struct Interp {
     /// invocation name as written.  Both levels probe with `&str`, so a
     /// hit costs two Fx hashes and zero allocations.  Entries carry the
     /// command-table generation they resolved under; every mutation of
-    /// `commands`/`procs`/`ensembles`/`import_aliases`/`aliases` bumps
+    /// `entries`（命令表）/`aliases` bumps
     /// [`Interp::cmd_generation`], ageing every entry out at once.
     /// Bounded (`cmd_cache_len` cap, clear on overflow) — wasm32 is a
     /// target.
@@ -2290,20 +2290,19 @@ impl Interp {
     }
 
     /// Command-table insert hook: append the key to the iteration log.
-    /// 注册漏斗（ARCH-TODO §5 step-2 / B1-a）：键新入任一命令子表
-    /// （procs/commands/ensembles/import_aliases 的 insert 返回 None）
-    /// 后调——统一表的每命名空间序表记序：尾名摘链 + 桶头重插
-    /// （在席保位 / 删后重建换位 / 跨子表重注册换位——Tcl 哈希力学，
-    /// tclsh 注册序同构）。枚举面（info commands/procs）直接走序表
+    /// 注册漏斗（ARCH-TODO §5 step-2 / B1-a；X4 合并后 = 单 entries
+    /// 表）：键新入命令表（facet insert 返回 None = 新键）后调——统一
+    /// 表的每命名空间序表记序：尾名摘链 + 桶头重插（在席保位 / 删后
+    /// 重建换位 / 跨 facet 重注册换位——Tcl 哈希力学，tclsh 注册序
+    /// 同构）。枚举面（info commands/procs）直接走序表
     /// ——账本 + 重放已退役（本函数原 command_order push/重建护栏
     /// 随表序落地删除；churn 内存面由序表的槽位回收承载——活键为界）。
     pub(crate) fn note_new_command(&mut self, key: &str) {
         self.cmd.note_insert(key);
     }
 
-    /// 注销漏斗：键出命令表（procs/commands/ensembles/import_aliases
-    /// 的 remove / retain）后调——键四表全死（:: 双形同律）才从统一
-    /// 表序摘链（影子残留保位）。命令面的每个删除路径都要过这里，
+    /// 注销漏斗：键出命令表（facet remove / retain / cmd_take）后调
+    /// ——键全死（:: 双形同律）才从统一表序摘链（影子残留保位）。命令面的每个删除路径都要过这里，
     /// 序表才无墓碑（§5 step-2 的枚举权威面）。
     pub(crate) fn note_delete_command(&mut self, key: &str) {
         self.cmd.note_delete(key);
@@ -2758,8 +2757,8 @@ impl Interp {
             .map(|e| (Rc::clone(&e.values), Rc::clone(&e.sites)))
     }
 
-    /// A command table (`commands` / `procs` / `ensembles` /
-    /// `import_aliases`) is about to change / has just changed: age every
+    /// A command table (`entries` — the unified table) is about to
+    /// change / has just changed: age every
     /// resolution-cache entry out at once.  Cheap by construction — call
     /// it from every mutation site; resolution-affecting mutations never
     /// sit in hot loops.

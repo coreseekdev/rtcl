@@ -14,8 +14,10 @@
 //! - **SinkChannel** — discards all writes (like `/dev/null`)
 
 use crate::interp::varmap::FxHashedMap as HashMap;
+use std::cell::{Ref, RefCell, RefMut};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, Write};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 /// A unique channel identifier (e.g. "file3", "stdin").
@@ -482,6 +484,19 @@ pub(crate) fn channel_write_str_cfg(
     cfg: &mut ChannelConfig,
     s: &str,
 ) -> io::Result<usize> {
+    // iocmd-12.10.1（oracle EILSEQ 钉形，X13 分支）：字节透明编码
+    //（iso8859-1/ascii）遇不可表示字符 = 写错误（POSIX EILSEQ）——
+    // 阶段机入口前置守卫（翻译面仅作判废，产出弃用——阶段机自身
+    // 完成翻译/编码/出射）。full-buffering 的 TCL 级缓冲由阶段机
+    // out_stage + CheckFlush + pending output 收编（chan-16.13 钉形
+    // 在 A 门禁 chan 42/42 内）。
+    if matches!(cfg.encoding.as_str(), "binary" | "iso8859-1" | "ascii") {
+        let limit = if cfg.encoding == "ascii" { 0x7F } else { 0xFF };
+        // 原串直查：EOL 翻译只引入可表示字符（\r\n），判废面等价。
+        if s.chars().any(|c| (c as u32) > limit) {
+            return Err(io::Error::from_raw_os_error(84));
+        }
+    }
     write_stage_machine(ch, cfg, s, false)
 }
 
@@ -1362,7 +1377,13 @@ impl<'a> ChannelReader<'a> {
                 if let Some(b) = held.take() {
                     out.push(lone_cr_term(b, mode));
                 }
-                self.ch.set_at_eof();
+                // X13/io-53.3（oracle FilterInputBytes 律）：**瞬态无数据
+                // 面（blocked 位在席）不落 EOF**——EOF 位只在真 EOF 落，
+                // 否则后台拷贝的 pending 裁决（blocked && !eof）被污染
+                // （首泵即假性 Done）。
+                if !self.ch.input_blocked() {
+                    self.ch.set_at_eof();
+                }
                 break;
             }
             let n = avail.len();
@@ -1834,11 +1855,6 @@ pub struct ChannelConfig {
     /// 字节留驻头部 = 8.x saved/safe 面）；显式排空点 = flush/seek/
     /// read/close 与 CheckFlush（line/none 缓冲的写末裁决）。
     pub(crate) out_stage: Vec<u8>,
-    /// `fileevent ch readable script` 的当前脚本（查询用；rtcl 无事件
-    /// 循环，处理器只保存不派发）。
-    pub(crate) read_handler: String,
-    /// `fileevent ch writable script` 的当前脚本。
-    pub(crate) write_handler: String,
     /// 后台拷贝兴趣位（B 面 io-53.3/53.4，oracle CopyData 的 channel
     /// handler 对应物）：bit1 = 源侧 readable 关注（拷贝进行中），
     /// bit2 = 目标侧 writable 关注。vwait/update 的可等面与 poll 集
@@ -1850,6 +1866,35 @@ pub struct ChannelConfig {
     /// 入——处理器自读排空，下一边沿由新数据或排空后重建）。
     pub(crate) buffered_read_fired: bool,
 }
+
+/// `fileevent`/`chan event` 的当前脚本（X13：**per-interp 表项态**——
+/// tclIO.c 的 scriptRecordPtr 挂在 interp 视角，不随共享通道本体走：
+/// `interp share` 后各 interp 独立注册（oracle fe_iso 钉形））。本体
+/// （ChanUnit.cfg）不含此二项——共享后 fconfigure 传播、处理器不传播。
+#[derive(Default, Clone)]
+pub(crate) struct ChanHandlers {
+    pub(crate) read: String,
+    pub(crate) write: String,
+}
+
+impl ChanHandlers {
+    pub(crate) fn clear(&mut self) {
+        self.read.clear();
+        self.write.clear();
+    }
+}
+
+/// 通道表的一个**表项**：通道本体（IO 机）+ 共享配置。tclIO.c 的
+/// Channel+ChannelState 对应物——`interp share` 共享的是这个单元
+/// （Rc 同一分配），引用计数即 `Rc::strong_count`；各 interp 的表各自
+/// 持有自己的 Rc 克隆，最后一个克隆 detach 时本体析构（close 咽喉）。
+pub(crate) struct ChanUnit {
+    pub(crate) ch: Box<dyn Channel>,
+    pub(crate) cfg: ChannelConfig,
+}
+
+pub(crate) type ChanCell = RefCell<ChanUnit>;
+pub(crate) type ChanRef = Rc<ChanCell>;
 
 impl ChannelConfig {
     /// 清空读取器的行/字节前瞻状态（换入新通道时用）。
@@ -1880,8 +1925,6 @@ impl Default for ChannelConfig {
             dec_state: 0,
             enc_started: false,
             out_stage: Vec::new(),
-            read_handler: String::new(),
-            write_handler: String::new(),
             copy_watch: 0,
             buffered_read_fired: false,
         }
@@ -1892,53 +1935,182 @@ impl Default for ChannelConfig {
 //  ChannelTable
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Tcl/POSIX open 访问标志（`open name {RDONLY CREAT}` 形式）。
-#[derive(Default, Clone, Copy)]
-struct PosixAccess {
-    read: bool,
-    write: bool,
+/// Tcl/POSIX open 访问标志（tclIOUtil.c TclGetOpenMode 对应物）。
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct PosixAccess {
+    pub(crate) read: bool,
+    pub(crate) write: bool,
     append: bool,
     create: bool,
     truncate: bool,
     exclusive: bool,
+    /// 通道尾随 seek-to-EOF（'a' 字母形与 APPEND 的 modeFlags |= 1）。
+    pub seek_to_end: bool,
     binary: bool,
 }
 
-/// 解析 POSIX 标志列表；未知词 → None（调用方报 invalid access mode）。
-fn parse_posix_access(mode: &str) -> Option<PosixAccess> {
-    let mut acc = PosixAccess::default();
-    let mut any = false;
-    for tok in mode.split_whitespace() {
-        any = true;
-        match tok {
-            "RDONLY" => acc.read = true,
-            "WRONLY" => acc.write = true,
-            "RDWR" => {
-                acc.read = true;
-                acc.write = true;
-            }
-            "APPEND" => {
-                acc.append = true;
-                acc.write = true;
-            }
-            "CREAT" => acc.create = true,
-            "EXCL" => acc.exclusive = true,
-            "TRUNC" => {
-                acc.truncate = true;
-                acc.write = true;
-            }
-            "BINARY" => acc.binary = true,
-            "NOCTTY" | "NONBLOCK" => {}
-            _ => return None,
+/// 访问串解析错误（tclIOUtil.c TclGetOpenMode 的错误面，逐形）：
+/// * Illegal —— 字母简写形坏串：`illegal access mode "X"`；
+/// * SplitList —— 模式**列表**本身坏（Tcl_SplitList 失败）：消息 =
+///   列表解析错误原文，errorInfo 另附 `while processing …`；
+/// * InvalidToken —— 未知旗标词：`invalid access mode "X": must be …`；
+/// * BaseConflict —— 基模式冲突：`invalid access mode "X": modes …`；
+/// * Repeated —— 旗标重复：`access mode "X" repeated`；
+/// * NoBase —— 无基模式：`access mode must include either …`。
+/// EC 全 TCL OPENMODE INVALID（NoBase 无 EC——oracle 实测 NONE）。
+#[derive(Debug)]
+pub(crate) enum AccessError {
+    Illegal(String),
+    SplitList(String),
+    InvalidToken(String),
+    BaseConflict(String),
+    Repeated(String),
+    NoBase,
+}
+
+impl AccessError {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            AccessError::Illegal(m) => format!("illegal access mode \"{}\"", m),
+            AccessError::SplitList(m) => m.clone(),
+            AccessError::InvalidToken(t) => format!(
+                "invalid access mode \"{}\": must be APPEND, BINARY, CREAT, EXCL, NOCTTY, NONBLOCK, RDONLY, RDWR, TRUNC, or WRONLY",
+                t
+            ),
+            AccessError::BaseConflict(t) => format!(
+                "invalid access mode \"{}\": modes RDONLY, RDWR, and WRONLY cannot be combined",
+                t
+            ),
+            AccessError::Repeated(t) => format!("access mode \"{}\" repeated", t),
+            AccessError::NoBase =>
+                "access mode must include either RDONLY, RDWR, or WRONLY".to_string(),
         }
     }
-    if !any {
-        return None;
+
+    /// EC 装载面（NoBase = 无 EC，oracle 实测 NONE）。
+    pub(crate) fn has_ec(&self) -> bool {
+        !matches!(self, AccessError::NoBase)
     }
-    if !acc.read && !acc.write {
-        acc.read = true; // 默认 RDONLY
+}
+
+/// 解析 open 访问串（tclIOUtil.c TclGetOpenMode 逐行对应）：
+/// 首字节小写 = 字母简写形（r/w/a + `+`/`b`，至 3 字节、无相邻重复）；
+/// 其余 = POSIX 旗标**列表**（Tcl_SplitList 语义）。
+pub(crate) fn parse_open_access(mode: &str) -> Result<PosixAccess, AccessError> {
+    let bytes = mode.as_bytes();
+    if !bytes.is_empty() && (bytes[0] as char).is_ascii_lowercase() {
+        // ── 字母简写形（fopen-like）──
+        let mut acc = PosixAccess::default();
+        match bytes[0] {
+            b'r' => acc.read = true,
+            b'w' => {
+                acc.write = true;
+                acc.create = true;
+                acc.truncate = true;
+            }
+            b'a' => {
+                acc.write = true;
+                acc.create = true;
+                acc.append = true;
+                acc.seek_to_end = true;
+            }
+            _ => return Err(AccessError::Illegal(mode.to_string())),
+        }
+        let mut i = 1;
+        while i < 3 && i < bytes.len() {
+            if i > 0 && bytes[i] == bytes[i - 1] {
+                return Err(AccessError::Illegal(mode.to_string()));
+            }
+            match bytes[i] {
+                b'+' => {
+                    acc.read = true;
+                    acc.write = true;
+                    acc.append = false;
+                }
+                b'b' => acc.binary = true,
+                _ => return Err(AccessError::Illegal(mode.to_string())),
+            }
+            i += 1;
+        }
+        if i < bytes.len() {
+            return Err(AccessError::Illegal(mode.to_string()));
+        }
+        return Ok(acc);
     }
-    Some(acc)
+    // ── POSIX 旗标列表形 ──
+    let words = match crate::value::parse_list_full(mode) {
+        Ok(ws) => ws
+            .iter()
+            .map(|v| v.as_str().to_string())
+            .collect::<Vec<_>>(),
+        Err(e) => return Err(AccessError::SplitList(e.message)),
+    };
+    let mut acc = PosixAccess::default();
+    let mut got_rw = false;
+    for w in &words {
+        match w.as_str() {
+            "RDONLY" => {
+                if got_rw {
+                    return Err(AccessError::BaseConflict(w.clone()));
+                }
+                acc.read = true;
+                got_rw = true;
+            }
+            "WRONLY" => {
+                if got_rw {
+                    return Err(AccessError::BaseConflict(w.clone()));
+                }
+                acc.write = true;
+                got_rw = true;
+            }
+            "RDWR" => {
+                if got_rw {
+                    return Err(AccessError::BaseConflict(w.clone()));
+                }
+                acc.read = true;
+                acc.write = true;
+                got_rw = true;
+            }
+            "APPEND" => {
+                if acc.append {
+                    return Err(AccessError::Repeated(w.clone()));
+                }
+                acc.append = true;
+                acc.seek_to_end = true;
+            }
+            "CREAT" => {
+                if acc.create {
+                    return Err(AccessError::Repeated(w.clone()));
+                }
+                acc.create = true;
+            }
+            "EXCL" => {
+                if acc.exclusive {
+                    return Err(AccessError::Repeated(w.clone()));
+                }
+                acc.exclusive = true;
+            }
+            "NOCTTY" => {}
+            "NONBLOCK" => {}
+            "TRUNC" => {
+                if acc.truncate {
+                    return Err(AccessError::Repeated(w.clone()));
+                }
+                acc.truncate = true;
+            }
+            "BINARY" => {
+                if acc.binary {
+                    return Err(AccessError::Repeated(w.clone()));
+                }
+                acc.binary = true;
+            }
+            other => return Err(AccessError::InvalidToken(other.to_string())),
+        }
+    }
+    if !got_rw {
+        return Err(AccessError::NoBase);
+    }
+    Ok(acc)
 }
 
 /// TCP client socket channel (`socket host port`) — a `TcpStream` with
@@ -2895,8 +3067,18 @@ impl std::fmt::Display for SocketOpenError {
 }
 
 pub struct ChannelTable {
-    channels: HashMap<ChannelId, Box<dyn Channel>>,
-    configs: HashMap<ChannelId, ChannelConfig>,
+    /// 表项 = Rc<RefCell<ChanUnit>>（X13 共享通道模型：本体跨 interp
+    /// 表共享——tcl 的 per-interp Tcl_ChannelTable + 引用计数共享
+    /// ChannelState 对应物；`interp share`/`transfer` 搬运的就是 Rc）。
+    /// config 随本体（ChanUnit.cfg）——共享后 fconfigure 传播（oracle
+    /// 钉形）。
+    channels: HashMap<ChannelId, ChanRef>,
+    /// `fileevent`/`chan event` 当前脚本（**per-表项**——不随共享本体
+    /// 走，tcl scriptRecordPtr 的 interp 视角对应物）。
+    handlers: HashMap<ChannelId, ChanHandlers>,
+    /// 文件通道的**打开路径**（fconfigure -stat 的实值面——iocmd-13.12
+    /// 钉形；非文件通道缺席 = 零值定形列表）。
+    paths: HashMap<ChannelId, String>,
     /// 系统编码（`encoding system`）：新开通道的默认 `-encoding`。
     pub system_encoding: String,
     /// `encoding dirs` 的值。
@@ -2921,7 +3103,8 @@ impl Drop for ChannelTable {
     /// pipe children unreaped.  `close` runs each channel's own close
     /// (FileChannel flush/close, PipeChannel drops the pipes and waits);
     /// reflected/transform finalizers still require the interpreter and
-    /// are handled by explicit `close`, not here.
+    /// are handled by explicit `close`, not here.  共享本体（Rc 计数
+    /// >1）只摘本表项——末引用方才析构（X13 单咽喉）。
     fn drop(&mut self) {
         let ids: Vec<ChannelId> = self.channels.keys().cloned().collect();
         for id in ids {
@@ -2940,7 +3123,8 @@ impl ChannelTable {
         let sys_enc = crate::encoding::initial_system_encoding();
         let mut table = ChannelTable {
             channels: HashMap::default(),
-            configs: HashMap::default(),
+            handlers: HashMap::default(),
+            paths: HashMap::default(),
             system_encoding: sys_enc.clone(),
             encoding_dirs: std::env::var("TCL_LIBRARY")
                 .map(|p| format!("{}/encoding", p))
@@ -2952,13 +3136,19 @@ impl ChannelTable {
         table.track("stdin".to_string());
         table.track("stdout".to_string());
         table.track("stderr".to_string());
-        table.channels.insert("stdin".to_string(), Box::new(OsStdin::new()));
-        table.channels.insert("stdout".to_string(), Box::new(OsStdout));
-        table.channels.insert("stderr".to_string(), Box::new(OsStderr));
         // stderr defaults to unbuffered (line); stdin to line; stdout to line
-        table.configs.insert("stdin".to_string(), ChannelConfig { buffering: Buffering::Line, encoding: sys_enc.clone(), ..Default::default() });
-        table.configs.insert("stdout".to_string(), ChannelConfig { buffering: Buffering::Line, encoding: sys_enc.clone(), ..Default::default() });
-        table.configs.insert("stderr".to_string(), ChannelConfig { buffering: Buffering::None, encoding: sys_enc, ..Default::default() });
+        table.channels.insert("stdin".to_string(), Rc::new(RefCell::new(ChanUnit {
+            ch: Box::new(OsStdin::new()),
+            cfg: ChannelConfig { buffering: Buffering::Line, encoding: sys_enc.clone(), ..Default::default() },
+        })));
+        table.channels.insert("stdout".to_string(), Rc::new(RefCell::new(ChanUnit {
+            ch: Box::new(OsStdout),
+            cfg: ChannelConfig { buffering: Buffering::Line, encoding: sys_enc.clone(), ..Default::default() },
+        })));
+        table.channels.insert("stderr".to_string(), Rc::new(RefCell::new(ChanUnit {
+            ch: Box::new(OsStderr),
+            cfg: ChannelConfig { buffering: Buffering::None, encoding: sys_enc, ..Default::default() },
+        })));
         table
     }
 
@@ -2974,7 +3164,7 @@ impl ChannelTable {
     }
 
     pub fn open_file(&mut self, path: &str, mode: &str) -> io::Result<ChannelId> {
-        let (file, binary) = open_file_channel(path, mode)?;
+        let (file, binary) = open_file_channel(path, mode, 0o666)?;
         self.install_opened(file, binary)
     }
 
@@ -2984,10 +3174,13 @@ impl ChannelTable {
     pub fn install_opened(&mut self, file: Box<dyn Channel>, binary: bool) -> io::Result<ChannelId> {
         let id = self.next_file_name();
         self.track(id.clone());
-        self.channels.insert(id.clone(), file);
         // 文件通道默认：输入 auto、输出平台（unix lf）——与 tclsh 的
         // fconfigure 查询一致（读通道显示 auto，写通道显示 lf）。
-        self.configs.insert(id.clone(), ChannelConfig {
+        // BINARY 访问旗 / rb 后缀面（tclIO.c GetBinaryEncoding 对应物）：
+        // 编码对象 = **binary 内部对象**（-encoding 查询渲染 iso8859-1——
+        // 9.1 的 binary 对象改名面；isbinary 按对象身份判，iocmd-12.10.1
+        // 的 EILSEQ 写面同落此对象）。
+        let cfg = ChannelConfig {
             encoding: if binary {
                 "binary".to_string()
             } else {
@@ -3004,7 +3197,8 @@ impl ChannelTable {
                 platform_translation()
             },
             ..ChannelConfig::default()
-        });
+        };
+        self.channels.insert(id.clone(), Rc::new(RefCell::new(ChanUnit { ch: file, cfg })));
         Ok(id)
     }
 
@@ -3135,7 +3329,7 @@ impl ChannelTable {
             }
         };
         let sys = self.system_encoding.clone();
-        self.configs.insert(id.clone(), ChannelConfig {
+        let cfg = ChannelConfig {
             encoding: sys,
             translation_in: TranslationMode::Auto,
             translation_out: if server {
@@ -3144,9 +3338,9 @@ impl ChannelTable {
                 TranslationMode::CrLf
             },
             ..ChannelConfig::default()
-        });
+        };
         self.track(id.clone());
-        self.channels.insert(id.clone(), ch);
+        self.channels.insert(id.clone(), Rc::new(RefCell::new(ChanUnit { ch, cfg })));
         id
     }
 
@@ -3178,13 +3372,35 @@ impl ChannelTable {
     /// vwait forever + fileevent = 无限等待（处理器读 EOF 后 close +
     /// exit），不是 would-wait-forever 错误。
     pub fn has_pending_file_handlers(&self) -> bool {
-        self.configs.values().any(|cfg| {
-            !cfg.read_handler.is_empty()
-                || !cfg.write_handler.is_empty()
-                // B 面（io-53.3）：后台拷贝兴趣位也是可等面（oracle
-                // CopyData 挂 channel handler——vwait 等它的事件）。
-                || cfg.copy_watch != 0
-        })
+        // X13：处理器 per-表项（handlers map）；A 面 copy_watch
+        //（io-53.3 后台拷贝兴趣位——vwait 等它的事件）随共享本体 cfg。
+        self.handlers.values().any(|h| {
+            !h.read.is_empty() || !h.write.is_empty()
+        }) || self
+            .channels
+            .values()
+            .any(|u| u.borrow().cfg.copy_watch != 0)
+    }
+
+    /// 本表项的 fileevent 处理器（X13：per-表项——读侧，不在席 = 空）。
+    pub(crate) fn handlers_of(&self, id: &str) -> ChanHandlers {
+        self.handlers.get(id).cloned().unwrap_or_default()
+    }
+
+    /// 本表项的 fileevent 处理器（写侧；不在席 = 空表项）。
+    pub(crate) fn handlers_entry_mut(&mut self, id: &str) -> &mut ChanHandlers {
+        self.handlers.entry(id.to_string()).or_default()
+    }
+
+    /// 记录文件通道的打开路径（-stat 实值面）。文件通道 detach 时随
+    /// 表项清除（detach_ex）。
+    pub(crate) fn set_channel_path(&mut self, id: &str, path: &str) {
+        self.paths.insert(id.to_string(), path.to_string());
+    }
+
+    /// 文件通道的打开路径（-stat 面；非文件通道 = None）。
+    pub(crate) fn channel_path(&self, id: &str) -> Option<&str> {
+        self.paths.get(id).map(|s| s.as_str())
     }
 
     /// 就绪核对 + 睡眠 poll。先逐通道 poll(0)（顺带推进 async 连接
@@ -3193,9 +3409,25 @@ impl ChannelTable {
     /// 非 busy-wait；fd 事件即时唤醒，计时器按时醒）。返回"有就绪面"。
     #[cfg(all(feature = "net", unix))]
     pub fn poll_socket_watch(&mut self, timeout_ms: i32) -> bool {
+        self.poll_socket_watch_extra(timeout_ms, &[])
+    }
+
+    /// X13/io-53.3：pending 后台拷贝的**源通道**入 poll 集（notifier 的
+    /// readable 兴趣保持——tclsh TclCopyChannel 律：拷贝期间源 fd 的
+    /// 可等面不撤，数据到达即唤醒泵程续拷）。
+    #[cfg(all(feature = "net", unix))]
+    pub fn poll_socket_watch_extra(&mut self, timeout_ms: i32, extra_read: &[ChannelId]) -> bool {
         let (mut pollfds, ready_now) = self.socket_watch_pollfds();
+        for id in extra_read {
+            if let Some(rc) = self.channels.get(id) {
+                let mut unit = rc.borrow_mut();
+                for fd in unit.ch.watch_fds() {
+                    pollfds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+                }
+            }
+        }
         if std::env::var_os("RTCL_P17").is_some() {
-            eprintln!("SLEEPFD n={} ready_now={}", pollfds.len(), ready_now);
+            eprintln!("SLEEPFD n={} ready_now={} extra={}", pollfds.len(), ready_now, extra_read.len());
         }
         if ready_now {
             return true;
@@ -3216,19 +3448,22 @@ impl ChannelTable {
         use std::os::unix::io::AsRawFd;
         let mut pollfds: Vec<libc::pollfd> = Vec::new();
         let mut ready = false;
-        for (id, ch) in self.channels.iter_mut() {
-            let (want_read, want_write) = match self.configs.get(id) {
-                Some(cfg) => (
-                    !cfg.read_handler.is_empty() || (cfg.copy_watch & 1) != 0,
-                    // B 面（io-53.4）：写溢出队列滞留的通道（BG_FLUSH_
-                    // SCHEDULED 对应物）与拷贝目标（copy_watch bit2）
-                    // 也占 POLLOUT 观察面——writable 唤醒即续传。
-                    !cfg.write_handler.is_empty()
-                        || (cfg.copy_watch & 2) != 0
-                        || (!cfg.blocking && ch.pending_output() > 0),
-                ),
+        for (id, rc) in self.channels.iter_mut() {
+            let mut unit = rc.borrow_mut();
+            // X13：处理器 per-表项；A 面观察位随本体 cfg——copy_watch
+            // bit1（io-53.3 拷贝源 readable）/ bit2（io-53.4 拷贝目标
+            // writable）+ 写溢出队列滞留（BG_FLUSH_SCHEDULED 对应物，
+            // writable 唤醒即续传）。
+            let (has_r, has_w) = match self.handlers.get(id) {
+                Some(h) => (!h.read.is_empty(), !h.write.is_empty()),
                 None => (false, false),
             };
+            let cfg = &unit.cfg;
+            let want_read = has_r || (cfg.copy_watch & 1) != 0;
+            let want_write = has_w
+                || (cfg.copy_watch & 2) != 0
+                || (!cfg.blocking && unit.ch.pending_output() > 0);
+            let ch = &mut unit.ch;
             if ch.channel_type() == "tcp-server" {
                 // 侦听：POLLIN 即 accept 事件（无需处理器）。
                 for fd in ch.watch_fds() {
@@ -3581,15 +3816,23 @@ impl ChannelTable {
     /// Register a channel with a specific ID (used for pipe channels from exec).
     pub fn register(&mut self, id: ChannelId, channel: Box<dyn Channel>) {
         let sys = self.system_encoding.clone();
-        self.configs.entry(id.clone()).or_insert_with(|| ChannelConfig {
-            encoding: sys,
-            ..ChannelConfig::default()
-        });
-        if let Some(cfg) = self.configs.get_mut(&id) {
-            cfg.clear_read_state();
-        }
         self.track(id.clone());
-        self.channels.insert(id, channel);
+        match self.channels.entry(id) {
+            std::collections::hash_map::Entry::Occupied(mut occ) => {
+                // 同名重注册（exec 管道复用 id 面）：换本体、保配置
+                //（原 configs.entry().or_insert 律），读侧残段作废。
+                let mut unit = occ.get_mut().borrow_mut();
+                unit.ch = channel;
+                unit.cfg.clear_read_state();
+            }
+            std::collections::hash_map::Entry::Vacant(vac) => {
+                let cfg = ChannelConfig {
+                    encoding: sys,
+                    ..ChannelConfig::default()
+                };
+                vac.insert(Rc::new(RefCell::new(ChanUnit { ch: channel, cfg })));
+            }
+        }
     }
 
     /// Allocate a new file-style channel ID, register the channel, and return the ID.
@@ -3630,12 +3873,72 @@ impl ChannelTable {
         id
     }
 
-    pub fn get_mut(&mut self, id: &str) -> Option<&mut (dyn Channel + 'static)> {
-        self.channels.get_mut(id).map(|ch| ch.as_mut())
+    /// 可变借用通道本体（X13：共享单元走 RefMut——借用纪律同原
+    /// &mut 形，重入借用会 panic，与原借用检查同一约束面）。
+    pub fn get_mut(&mut self, id: &str) -> Option<RefMut<'_, dyn Channel>> {
+        let rc = self.channels.get(id)?;
+        Some(RefMut::map(rc.borrow_mut(), |unit| unit.ch.as_mut()))
     }
 
-    pub fn get(&self, id: &str) -> Option<&dyn Channel> {
-        self.channels.get(id).map(|ch| ch.as_ref())
+    pub fn get(&self, id: &str) -> Option<Ref<'_, dyn Channel>> {
+        let rc = self.channels.get(id)?;
+        Some(Ref::map(rc.borrow(), |unit| unit.ch.as_ref()))
+    }
+
+    /// 本体 Rc 取出（X13 share/transfer 搬运面——引用计数即 Rc 计数）。
+    pub(crate) fn share_clone(&self, id: &str) -> Option<ChanRef> {
+        self.channels.get(id).cloned()
+    }
+
+    /// 摘本表的一个表项（X13 单咽喉）：handlers 清、注册序摘、引用
+    /// -1；**末引用时**跑通道终结面（flush/close/等待子进程）。
+    /// 返回是否确实摘除了（通道不在席 = false）。
+    pub(crate) fn detach(&mut self, id: &str) -> bool {
+        self.detach_ex(id, false)
+    }
+
+    /// [`Self::detach`] 的进程退出变体（close_at_exit——不做等待收尾）。
+    pub(crate) fn detach_ex(&mut self, id: &str, at_exit: bool) -> bool {
+        self.handlers.remove(id);
+        self.paths.remove(id);
+        self.untrack(id);
+        match self.channels.remove(id) {
+            Some(rc) => {
+                // 本地克隆移除后计数 = 1 意味着持有者只剩本表项
+                // （Rc 语义：remove 拿走最后一个引用）。
+                let last = Rc::strong_count(&rc) == 1;
+                let mut unit = rc.borrow_mut();
+                if last {
+                    // Box 拿出后终结（close 消费 self）。
+                    let mut ch = std::mem::replace(
+                        &mut unit.ch,
+                        Box::new(PlaceholderChannel::new(false, false)),
+                    );
+                    if at_exit { ch.close_at_exit(); } else { let _ = ch.close(); }
+                }
+                drop(unit);
+                drop(rc);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 收纳一个共享本体为本表表项（X13 `interp share`/`transfer` 的
+    /// 目标面）：注册序记入、handlers 空起（per-表项律——oracle 钉形：
+    /// 重共享后的 fileevent 查询为空）。同名既有**异本体**表项时
+    /// 先摘（oracle 的 fd 全局命名使该形不可达；rtcl 取替换语义）。
+    pub(crate) fn admit(&mut self, id: ChannelId, rc: ChanRef) {
+        if let Some(existing) = self.channels.get(&id) {
+            if Rc::ptr_eq(existing, &rc) {
+                // 同本体同席：no-op（tcl Tcl_RegisterChannel 同通道
+                // 早返回——引用不增）。
+                return;
+            }
+        }
+        self.detach(&id);
+        self.track(id.clone());
+        self.channels.insert(id, rc);
     }
 
     /// The descriptor `exec` hands a child for `>@ chan` / `<@ chan`
@@ -3645,12 +3948,14 @@ impl ChannelTable {
     /// direction.
     #[cfg(unix)]
     pub fn fd_for_child(&mut self, id: &str, write: bool) -> io::Result<std::os::fd::OwnedFd> {
-        let ch = self.channels.get_mut(id).ok_or_else(|| {
+        let rc = self.channels.get(id).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("can not find channel named \"{}\"", id),
             )
         })?;
+        let mut guard = rc.borrow_mut();
+        let ch = guard.ch.as_mut();
         if write && !ch.is_writable() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -3692,27 +3997,23 @@ impl ChannelTable {
     fn close_with(&mut self, id: &str, at_exit: bool) -> io::Result<()> {
         // 8.6 的 out-eofchar close 时一次性写出已随 9.x 移除（9.0 起写
         // 侧 eofchar 消失；eofchar_out 不再落值，见 fconfigure set 路径）。
-        self.configs.remove(id);
-        self.untrack(id);
-        match self.channels.remove(id) {
-            Some(ch) => {
-                if at_exit {
-                    ch.close_at_exit()
-                } else {
-                    ch.close()
-                }
-            }
-            None => Err(io::Error::new(
+        if self.detach_ex(id, at_exit) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("can not find channel named \"{}\"", id),
-            )),
+            ))
         }
     }
 
     /// Remove a channel without invoking its close handler (used to swap in
     /// a transformed channel stack).
-    pub fn take(&mut self, id: &str) -> Option<Box<dyn Channel>> {
-        self.configs.remove(id);
+    pub fn take(&mut self, id: &str) -> Option<Rc<ChanCell>> {
+        // make_safe 的 std 摘除面等——原形不 close（本体原样交出）；
+        // 共享律：只摘本表项（引用 -1），末引用交由 Rc 析构——原形
+        // take 的 Box 也从不显式 close，语义一致。
+        self.handlers.remove(id);
         self.untrack(id);
         self.channels.remove(id)
     }
@@ -3721,15 +4022,18 @@ impl ChannelTable {
     /// 保留**——oracle：push/pop 不动通道配置（继承面钉形）、通道名在
     /// `chan names` 的位次不变。
     pub fn take_keep_config(&mut self, id: &str) -> Option<Box<dyn Channel>> {
-        self.channels.remove(id)
+        let rc = self.channels.get(id)?;
+        let mut unit = rc.borrow_mut();
+        Some(std::mem::replace(&mut unit.ch, Box::new(PlaceholderChannel::new(false, false))))
     }
 
     /// 变换栈缝：换入包装/换回内层（config 与注册序原位保留）。读侧
     /// 解码残段随层作废（clear_read_state——pop 后的数据面是新层）。
     pub fn install_transformed(&mut self, id: &str, channel: Box<dyn Channel>) {
-        self.channels.insert(id.to_string(), channel);
-        if let Some(cfg) = self.configs.get_mut(id) {
-            cfg.clear_read_state();
+        if let Some(rc) = self.channels.get_mut(id) {
+            let mut unit = rc.borrow_mut();
+            unit.ch = channel;
+            unit.cfg.clear_read_state();
         }
         self.track(id.to_string());
     }
@@ -3762,44 +4066,73 @@ impl ChannelTable {
     }
 
     /// Get the configuration for a channel.
-    pub fn config(&self, id: &str) -> Option<&ChannelConfig> {
-        self.configs.get(id)
+    pub fn config(&self, id: &str) -> Option<Ref<'_, ChannelConfig>> {
+        let rc = self.channels.get(id)?;
+        Some(Ref::map(rc.borrow(), |unit| &unit.cfg))
     }
 
     /// Mutably borrow the configuration for a channel.
-    pub fn config_mut(&mut self, id: &str) -> Option<&mut ChannelConfig> {
-        self.configs.get_mut(id)
+    pub fn config_mut(&mut self, id: &str) -> Option<RefMut<'_, ChannelConfig>> {
+        let rc = self.channels.get(id)?;
+        Some(RefMut::map(rc.borrow_mut(), |unit| &mut unit.cfg))
     }
 
-    /// 同时可变借用通道与其配置（两个独立 map，字段级拆分）。
+    /// 同时可变借用通道与其配置（同单元拆分借用——RefMut::map_split）。
     pub fn channel_ctx_mut(
         &mut self,
         id: &str,
-    ) -> Option<(&mut dyn Channel, &mut ChannelConfig)> {
-        let ch = self.channels.get_mut(id)?;
-        let cfg = self.configs.get_mut(id)?;
-        Some((ch.as_mut(), cfg))
+    ) -> Option<(RefMut<'_, dyn Channel>, RefMut<'_, ChannelConfig>)> {
+        let rc = self.channels.get(id)?;
+        let borrow = rc.borrow_mut();
+        Some(RefMut::map_split(borrow, |unit| {
+            (&mut *unit.ch as &mut dyn Channel, &mut unit.cfg)
+        }))
     }
 
     /// Replace stdin with a custom channel (for embedders / testing).
     pub fn set_stdin(&mut self, channel: Box<dyn Channel>) {
         self.track("stdin".to_string());
-        if let Some(cfg) = self.configs.get_mut("stdin") {
-            cfg.clear_read_state();
+        match self.channels.get("stdin") {
+            Some(rc) => {
+                let mut unit = rc.borrow_mut();
+                unit.ch = channel;
+                unit.cfg.clear_read_state();
+            }
+            None => {
+                let cfg = ChannelConfig::default();
+                self.channels.insert("stdin".to_string(), Rc::new(RefCell::new(ChanUnit { ch: channel, cfg })));
+            }
         }
-        self.channels.insert("stdin".to_string(), channel);
     }
 
     /// Replace stdout with a custom channel (for embedders / testing).
     pub fn set_stdout(&mut self, channel: Box<dyn Channel>) {
         self.track("stdout".to_string());
-        self.channels.insert("stdout".to_string(), channel);
+        match self.channels.get("stdout") {
+            Some(rc) => {
+                let mut unit = rc.borrow_mut();
+                unit.ch = channel;
+            }
+            None => {
+                let cfg = ChannelConfig::default();
+                self.channels.insert("stdout".to_string(), Rc::new(RefCell::new(ChanUnit { ch: channel, cfg })));
+            }
+        }
     }
 
     /// Replace stderr with a custom channel (for embedders / testing).
     pub fn set_stderr(&mut self, channel: Box<dyn Channel>) {
         self.track("stderr".to_string());
-        self.channels.insert("stderr".to_string(), channel);
+        match self.channels.get("stderr") {
+            Some(rc) => {
+                let mut unit = rc.borrow_mut();
+                unit.ch = channel;
+            }
+            None => {
+                let cfg = ChannelConfig::default();
+                self.channels.insert("stderr".to_string(), Rc::new(RefCell::new(ChanUnit { ch: channel, cfg })));
+            }
+        }
     }
 }
 
@@ -3872,12 +4205,12 @@ impl Channel for OsStdin {
     /// （oracle cat 子进程：`fileevent stdin readable` + `vwait forever`
     /// 读 EOF → exit——OsStdin 无 watch/poll 时 vwait 睡眠面漏 fd，
     /// 子进程永等 = io.test io-6.7 类挂死根因）。
-    #[cfg(all(feature = "net", unix))]
+    /// X13/io-53.3：后台拷贝源的可等面——拷贝 pending 期间源 fd 入
+    /// poll 集（notifier readable 兴趣）。
     fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
         use std::os::unix::io::AsRawFd;
         vec![self.reader.get_ref().as_raw_fd()]
     }
-    #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, _want_write: bool) -> Option<Readiness> {
         if !want_read {
             return Some(Readiness::default());
@@ -4118,6 +4451,11 @@ impl FileChannel {
     }
     fn new_readwrite(f: std::fs::File) -> Self {
         FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(0), out_buf: Vec::new() }
+    }
+    /// 'a+'/'ab+' 初定位形：逻辑位 = open 时的 seek-to-EOF 位
+    ///（ioCmd-13.11——a+ 不落 O_APPEND，读/写共享逻辑位从 EOF 起）。
+    fn new_readwrite_at(f: std::fs::File, pos: u64) -> Self {
+        FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(pos), out_buf: Vec::new() }
     }
 }
 
@@ -5124,7 +5462,7 @@ mod tests {
         let mut table = ChannelTable::new();
         let input = MemoryInputPipe::from("line one\nline two\n");
         table.set_stdin(Box::new(input));
-        let ch = table.get_mut("stdin").unwrap();
+        let mut ch = table.get_mut("stdin").unwrap();
         let line = ch.read_line().unwrap();
         assert_eq!(line, Some("line one".to_string()));
     }
@@ -5136,12 +5474,13 @@ mod tests {
         table.set_stdout(Box::new(MemoryOutputPipe::from_shared(capture.clone(), usize::MAX)));
         let ch = table.get_mut("stdout").unwrap();
         let mut cfg = ChannelConfig::default();
-        channel_write_str_cfg(ch, &mut cfg, "captured!\n").unwrap();
-        // 输出阶段机（tclIO.c Write 同构）：full 缓冲下写入滞留 stage
-        //（10 字节 < buffer_size，不触发满块隐式冲刷）；显式排空
-        //（Tcl_Flush → FlushChannel 全队列）才落通道。
+        // X13 表项守卫形（RefMut 解引用）；输出阶段机（tclIO.c Write
+        // 同构）：full 缓冲下写入滞留 stage（10 字节 < buffer_size，
+        // 不触发满块隐式冲刷）；显式排空（Tcl_Flush → FlushChannel
+        // 全队列）才落通道。
+        channel_write_str_cfg(&mut *ch, &mut cfg, "captured!\n").unwrap();
         assert_eq!(capture.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), b"");
-        drain_out_stage(ch, &mut cfg).unwrap();
+        drain_out_stage(&mut *ch, &mut cfg).unwrap();
         assert_eq!(capture.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), b"captured!\n");
     }
 
@@ -5160,75 +5499,70 @@ mod tests {
 pub(crate) fn open_file_channel(
     path: &str,
     mode: &str,
+    permissions: u32,
 ) -> io::Result<(Box<dyn Channel>, bool)> {
-    // 具名 binary 形（tclsh 9.1 实测钉形：rb/wb/ab/rb+/wb+/ab+ = 同名
-    // 无后缀形的 access + binary 翻译/iso8859-1 编码；大小写敏感）。
-    let (mode, mut binary) = match mode {
-        "rb" => ("r", true),
-        "wb" => ("w", true),
-        "ab" => ("a", true),
-        "rb+" => ("r+", true),
-        "wb+" => ("w+", true),
-        "ab+" => ("a+", true),
-        m => (m, false),
+    // 访问串解析（tclIOUtil.c TclGetOpenMode 单源：字母简写形 + POSIX
+    // 旗标列表形——错误面逐形，见 [`AccessError`]）。
+    let acc = parse_open_access(mode).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            OpenAccessError(e),
+        )
+    })?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(acc.read).write(acc.write);
+    if acc.append {
+        opts.append(true);
+    }
+    if acc.create {
+        opts.create(true);
+        // O_CREAT 的 mode 位（3 参 open 的 permissions；umask 语义随
+        // OS open(2)——与 tcl 传 prot 同面）。
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, permissions);
+    }
+    if acc.truncate {
+        opts.truncate(true);
+    }
+    if acc.exclusive && acc.create {
+        opts.create_new(true);
+    }
+    let mut f = opts.open(path)?;
+    // tcl modeFlags |= 1（'a' 字母形与 APPEND）：open 后定位 EOF。
+    // ioCmd-13.11（ab+ 不落 O_APPEND——Bug 1773127）：r+ 形的**逻辑位**
+    // 必须随初定位走（rw_pos = EOF——否则首写回卷 fd 到 0 覆盖旧内容）。
+    let seek_to_end = acc.seek_to_end;
+    if seek_to_end {
+        let _ = f.seek(io::SeekFrom::End(0));
+    }
+    // 方向位随访问面（FileMode 驱动 is_readable/is_writable——oracle
+    // `RDONLY 后 puts 报 wasn't opened for writing` 钉形）。
+    let file: Box<dyn Channel> = match (acc.read, acc.write) {
+        (true, true) => {
+            if seek_to_end {
+                let end = f.stream_position().unwrap_or(0);
+                Box::new(FileChannel::new_readwrite_at(f, end))
+            } else {
+                Box::new(FileChannel::new_readwrite(f))
+            }
+        }
+        (true, false) => Box::new(FileChannel::new_read(f)),
+        (false, true) => Box::new(FileChannel::new_write(f)),
+        _ => Box::new(FileChannel::new_readwrite(f)),
     };
-    let file = match mode {
-        "r" => {
-            let f = std::fs::File::open(path)?;
-            Box::new(FileChannel::new_read(f)) as Box<dyn Channel>
-        }
-        "w" => {
-            let f = std::fs::File::create(path)?;
-            Box::new(FileChannel::new_write(f)) as Box<dyn Channel>
-        }
-        "a" => {
-            let f = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
-            Box::new(FileChannel::new_write(f)) as Box<dyn Channel>
-        }
-        "r+" | "RDWR" => {
-            let f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-            Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
-        }
-        "w+" => {
-            let f = std::fs::OpenOptions::new()
-                .read(true).write(true).create(true).truncate(true).open(path)?;
-            Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
-        }
-        "a+" => {
-            let f = std::fs::OpenOptions::new()
-                .read(true).append(true).create(true).open(path)?;
-            Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
-        }
-        _ => {
-            // POSIX 标志列表（Tcl 8.6：RDONLY/WRONLY/RDWR/APPEND/
-            // BINARY/CREAT/EXCL/NOCTTY/NONBLOCK/TRUNC 的列表）。
-            let Some(acc) = parse_posix_access(mode) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "invalid access mode \"{}\": must be APPEND, BINARY, CREAT, EXCL, NOCTTY, NONBLOCK, RDONLY, RDWR, TRUNC, or WRONLY",
-                        mode
-                    ),
-                ));
-            };
-            binary = acc.binary;
-            let mut opts = std::fs::OpenOptions::new();
-            opts.read(acc.read).write(acc.write);
-            if acc.append {
-                opts.append(true);
-            }
-            if acc.create {
-                opts.create(true);
-            }
-            if acc.truncate {
-                opts.truncate(true);
-            }
-            if acc.exclusive && acc.create {
-                opts.create_new(true);
-            }
-            let f = opts.open(path)?;
-            Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
-        }
-    };
-    Ok((file, binary))
+    Ok((file, acc.binary))
 }
+
+/// 访问串解析错误包装（io::Error 承载 + kind 识别——cmd_open 的错误
+/// 分面用）。
+#[derive(Debug)]
+pub(crate) struct OpenAccessError(pub(crate) AccessError);
+
+impl std::fmt::Display for OpenAccessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.message())
+    }
+}
+
+impl std::error::Error for OpenAccessError {}
+

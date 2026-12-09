@@ -153,7 +153,8 @@ pub fn cmd_env(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// expr 求值路径一致（call_depth）。
 pub fn cmd_mathfunc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let fname = args[0].as_str().rsplit("::").next().unwrap_or("");
-    let seed = interp.call_depth;
+    // X13/zlib-7.8：rand/srand 种子存 interp（LCG 单源）。
+    let seed = interp as *const _ as usize;
     crate::types::expr_funcs::call_math_func(fname, args[1..].to_vec(), seed)
 }
 
@@ -613,7 +614,7 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             {
                 let (mut ch, _) = interp
                     .host_fs
-                    .open(zip_path, "w")
+                    .open(zip_path, "w", 0o666)
                     .map_err(|e| Error::runtime(
                         format!("couldn't write \"{}\": {}", zip_path, e),
                         crate::error::ErrorCode::Io,
@@ -698,7 +699,7 @@ fn read_zip_bytes(interp: &mut Interp, path: &str) -> Result<Vec<u8>> {
     use std::io::Read;
     let (mut chan, _append) = interp
         .host_fs
-        .open(path, "r")
+        .open(path, "r", 0o666)
         .map_err(|e| Error::runtime(
             format!("couldn't read \"{}\": {}", path, e),
             crate::error::ErrorCode::Io,

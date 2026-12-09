@@ -1688,6 +1688,47 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Ok(Value::from_str(&prefix))
             });
         }
+        // tclInterp.c OPT_SHARE/OPT_TRANSFER（1470-1504）：src interp 取
+        // 通道（**src 表解析**）、注册进 dst 表（Tcl_RegisterChannel——
+        // 本体引用 +1）、transfer 再从 src 表摘除（Tcl_UnregisterChannel
+        // ——引用 -1，末引用析构）。校验序 = src → chan → dst（oracle
+        // 错误序钉形 2026-12-09：bad src+chan 报 interp、bad chan+dst 报
+        // channel）。安全面：share/transfer 不在安全隐藏清单——safe
+        // interp 对自己的子树同样可用（oracle 实测）。
+        "share" | "transfer" => {
+            let transfer = INTERP_SUBCOMMANDS[index] == "transfer";
+            if args.len() != 5 {
+                return Err(Error::wrong_args_with_usage(
+                    &format!("interp {}", INTERP_SUBCOMMANDS[index]),
+                    2,
+                    args.len(),
+                    "srcPath channel destPath",
+                ));
+            }
+            let src = match interp.find(args[2].as_str()) {
+                Ok(p) => p,
+                Err(failure) => return Err(failure.raise(interp)),
+            };
+            let chan_name = args[3].as_str().to_string();
+            // Tcl_GetChannel(src, name)：查不到以 chan_not_found 原文报
+            //（消息/EC 两引擎同形——错误结果转交面）。
+            let rc = unsafe { &*src }.channels.share_clone(&chan_name);
+            let Some(rc) = rc else {
+                return Err(super::chan_not_found(interp, &chan_name));
+            };
+            let dst = match interp.find(args[4].as_str()) {
+                Ok(p) => p,
+                Err(failure) => return Err(failure.raise(interp)),
+            };
+            // SAFETY: see the pointer discipline note.
+            unsafe {
+                (*dst).channels.admit(chan_name.clone(), rc);
+                if transfer {
+                    (*src).channels.detach(&chan_name);
+                }
+            }
+            Ok(Value::empty())
+        }
         "limit" if args.len() < 4 => {
             return Err(Error::wrong_args_with_usage(
                 "interp limit",

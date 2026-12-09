@@ -1379,7 +1379,9 @@ impl<'a> ExprParser<'a> {
         parsed?;
         self.expect(")")?;
 
-        let rand_seed = (self.interp as *const Interp as usize) ^ self.pos;
+        // X13/zlib-7.8：rand/srand 的种子存 interp（LCG 单源）——传
+        // interp 指针面（expr_funcs 内经 Cell 字段读写）。
+        let rand_seed = self.interp as *const Interp as usize;
         super::expr_funcs::call_math_func(name, args, rand_seed)
     }
 

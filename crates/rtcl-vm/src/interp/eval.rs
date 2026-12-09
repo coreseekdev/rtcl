@@ -1608,7 +1608,8 @@ impl Interp {
                 .strip_prefix("::tcl::mathfunc::")
                 .or_else(|| cmd_name.strip_prefix("tcl::mathfunc::"));
             if let Some(fname) = mf {
-                let seed = self.call_depth;
+                // X13/zlib-7.8：rand/srand 种子存 interp（LCG 单源）。
+                let seed = self as *const _ as usize;
                 return crate::types::expr_funcs::call_math_func(
                     fname,
                     args[1..].to_vec(),

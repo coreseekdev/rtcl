@@ -36,9 +36,10 @@ pub(crate) fn errno_text(code: i32) -> Option<(&'static str, &'static str)> {
         111 => ("connection refused", "ECONNREFUSED"),
         98 => ("address already in use", "EADDRINUSE"),
         40 => ("too many levels of symbolic links", "ELOOP"),
-        // io-13.13/13.14 + io-bug-73bb43fb（oracle 钉形 2026-12-10）：
-        // strict profile 编码判废 = EILSEQ（error reading 前缀 + POSIX
-        // EC；文案 = glibc strerror(EILSEQ) 原样）。
+        // EILSEQ（oracle 钉形 2026-12-10，两面同码）：strict profile
+        // 编码判废（io-13.13/13.14 + io-bug-73bb43fb，error reading 前
+        // 缀 + POSIX EC）与字节透明编码写不可表示字符（iocmd-12.10.1
+        // 通道写转换失败面）；文案 = glibc strerror(EILSEQ) 原样。
         84 => ("invalid or incomplete multibyte or wide character", "EILSEQ"),
         _ => return None,
     })
@@ -232,7 +233,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Err(chan_io::copy_busy_error(interp, chan_id, false));
         }
 
-        let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id)
+        let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id)
             .ok_or_else(|| Error::runtime(
                 format!("can not find channel named \"{}\"", chan_id),
                 crate::error::ErrorCode::Io,
@@ -244,7 +245,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // read/close——pending output = 缓冲长 513/0 钉形）；line/none
         // 与 connecting 缓冲面照旧尾随。
         let full_buffered = cfg.buffering == crate::channel::Buffering::Full;
-        let wr = crate::channel::channel_write_str_cfg(ch, cfg, &out);
+        let wr = crate::channel::channel_write_str_cfg(&mut *ch, &mut *cfg, &out);
         let fl = if wr.is_ok() && !defer && !full_buffered { ch.flush().err() } else { None };
         let _ = (ch, cfg);
         // tclsh 形：`error writing "<chan>": <strerror>` /
@@ -566,6 +567,8 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let sub_usage: String = match subcmd {
         "tail" => "name".to_string(),
         "atime" | "mtime" => "name ?time?".to_string(),
+        // iocmd-21.18 钉形：channels 的零参形与 usage 文案。
+        "channels" => "?pattern?".to_string(),
         _ => "name ?arg ...?".to_string(),
     };
     // per-sub 上限（ua2 钉形：atime/mtime ≤ name+time——wrong-args
@@ -577,7 +580,11 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // file mkdir 零路径 = 静默成功（oracle 钉形 2026-12-06：
     // catch {file mkdir} = 0；mkdir 臂的零迭代循环即全语义）。
     let mkdir_zero_ok = subcmd == "mkdir" && args.len() == 2;
-    if !mkdir_zero_ok && (args.len() < 3 || sub_max.is_some_and(|m| args.len() > m)) {
+    let channels_zero_ok = subcmd == "channels" && args.len() == 2;
+    if !mkdir_zero_ok
+        && !channels_zero_ok
+        && (args.len() < 3 || sub_max.is_some_and(|m| args.len() > m))
+    {
         let head = if args[0]
             .as_str()
             .ends_with(&format!("::{}", subcmd))
@@ -602,6 +609,24 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .map_err(|e| posix_error(interp, format!("can't create directory \"{}\"", p), &e))?;
         }
         return Ok(Value::empty());
+    }
+
+    // channels 零参形已在上方放行——此处其后仍无路径参的形 = channels
+    // 本臂直接回（args[2] 的路径取用只在其余子命令）。
+    if subcmd == "channels" {
+        if args.len() > 3 {
+            return Err(Error::wrong_args_with_usage(
+                if args[0].as_str().ends_with("::channels") {
+                    args[0].as_str().to_string()
+                } else {
+                    "file channels".to_string()
+                },
+                3,
+                args.len(),
+                "?pattern?",
+            ));
+        }
+        return super::chan_io::chan_names(interp, &args[2..]);
     }
 
     let path = args[2].as_str();
@@ -1009,7 +1034,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         _ => Err(Error::runtime(
             format!(
-                "bad option \"{}\": must be atime, attributes, copy, delete, \
+                "bad option \"{}\": must be atime, attributes, channels, copy, delete, \
                  dirname, executable, exists, extension, home, isdirectory, \
                  isfile, join, link, lstat, mkdir, mtime, normalize, owned, \
                  readable, readlink, rename, rootname, separator, size, \

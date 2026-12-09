@@ -525,8 +525,9 @@ pub struct FsStat {
 
 pub trait HostFs: Send {
     /// 打开文件通道。`mode` 为 Tcl access 串（r/w/a/r+/w+/a+ 及
-    /// PLATFORM 兼容的 RB/WB 组合变体）。返回 (通道, 是否二进制)。
-    fn open(&mut self, path: &str, mode: &str)
+    /// PLATFORM 兼容的 RB/WB 组合变体）；`permissions` = O_CREAT 的
+    /// mode 位（3 参 open 形）。返回 (通道, 是否二进制)。
+    fn open(&mut self, path: &str, mode: &str, permissions: u32)
         -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)>;
     fn exists(&self, path: &str) -> bool;
     fn is_file(&self, path: &str) -> bool;
@@ -575,10 +576,10 @@ pub struct NativeFs;
 
 #[cfg(feature = "std")]
 impl HostFs for NativeFs {
-    fn open(&mut self, path: &str, mode: &str)
+    fn open(&mut self, path: &str, mode: &str, permissions: u32)
         -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)>
     {
-        crate::channel::open_file_channel(path, mode)
+        crate::channel::open_file_channel(path, mode, permissions)
     }
     fn exists(&self, path: &str) -> bool {
         std::path::Path::new(path).exists()

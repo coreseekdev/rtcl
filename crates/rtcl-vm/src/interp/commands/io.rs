@@ -443,6 +443,36 @@ pub fn cmd_source(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
 // ---------- file ----------
 
 #[cfg(feature = "file")]
+/// 目录递归拷贝（tclFCmd.c CopyDirectory 机制——`file copy dir dst`
+/// 深拷贝；dst 不存在 = 新建。逐项：目录递归、文件 host_fs.copy）。
+fn copy_dir_recursive(
+    interp: &mut Interp,
+    src: &str,
+    dst: &str,
+) -> std::result::Result<(), (String, std::io::Error)> {
+    interp
+        .host_fs
+        .mkdir(dst, true)
+        .map_err(|e| (format!("error copying \"{}\" to \"{}\"", src, dst), e))?;
+    let entries = interp
+        .host_fs
+        .list_dir(src)
+        .map_err(|e| (format!("error copying \"{}\" to \"{}\"", src, dst), e))?;
+    for name in entries {
+        let s = format!("{}/{}", src.trim_end_matches('/'), name);
+        let d = format!("{}/{}", dst.trim_end_matches('/'), name);
+        if interp.host_fs.is_dir(&s) {
+            copy_dir_recursive(interp, &s, &d)?;
+        } else {
+            interp
+                .host_fs
+                .copy(&s, &d)
+                .map_err(|e| (format!("error copying \"{}\" to \"{}\"", s, d), e))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
@@ -569,6 +599,8 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "atime" | "mtime" => "name ?time?".to_string(),
         // iocmd-21.18 钉形：channels 的零参形与 usage 文案。
         "channels" => "?pattern?".to_string(),
+        // fCmd-28.1/28.2 钉形：link 的 usage 三段形。
+        "link" => "?-linktype? linkname ?target?".to_string(),
         _ => "name ?arg ...?".to_string(),
     };
     // per-sub 上限（ua2 钉形：atime/mtime ≤ name+time——wrong-args
@@ -603,6 +635,15 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if subcmd == "mkdir" {
         for j in 2..args.len() {
             let p = args[j].as_str();
+            // 空路径 = SplitPath 归零（fCmd-4.5 钉形：`file mkdir ""`
+            // → can't create directory "": no such file or directory）。
+            if p.is_empty() {
+                return Err(posix_error(
+                    interp,
+                    "can't create directory \"\"".to_string(),
+                    &std::io::Error::from_raw_os_error(libc_enoent()),
+                ));
+            }
             interp
                 .host_fs
                 .mkdir(p, true)
@@ -895,6 +936,16 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "mkdir" => {
             for j in 2..args.len() {
                 let p = args[j].as_str();
+                // 空路径 = SplitPath 归零（fCmd-4.5 钉形：`file mkdir
+                // ""` → can't create directory "": no such file or
+                // directory——host mkdir("") 的 POSIX ENOENT）。
+                if p.is_empty() {
+                    return Err(posix_error(
+                        interp,
+                        "can't create directory \"\"".to_string(),
+                        &std::io::Error::from_raw_os_error(libc_enoent()),
+                    ));
+                }
                 interp
                     .host_fs
                     .mkdir(p, true)
@@ -903,9 +954,14 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "rename" => {
-            // file rename ?-force? ?--? source target
+            // file rename ?-force? ?--? source ?source ...? target
+            //（tclFCmd.c TclFileRenameCmd：多源时目标必须为已存在的
+            // 目录——`error renaming: target "X" is not a directory`；
+            // 单源时目标为已存在目录 = 源以自身尾名移入——oracle 实测
+            // 钉形 2026-12-10）。
             let (force, start) = file_force_options(interp, args)?;
-            if args.len() - start != 2 {
+            let nsources = args.len() - start - 1;
+            if nsources < 1 {
                 return Err(Error::wrong_args_with_usage(
                     "file rename",
                     3,
@@ -913,44 +969,88 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "?-option value ...? source ?source ...? target",
                 ));
             }
-            let src = args[start].as_str();
-            // A directory as the target receives the source under its
-            // own name (tclsh: `file rename f dir` makes `dir/f`).
-            let given = args[start + 1].as_str();
-            let dst = if interp.host_fs.is_dir(given) {
-                format!(
-                    "{}/{}",
-                    given.trim_end_matches('/'),
-                    src.rsplit('/').next().unwrap_or(src)
-                )
-            } else {
-                given.to_string()
-            };
-            // tclsh names the source alone when the file is not there.
-            if interp.host_fs.stat_full(src, false).is_err() {
-                return Err(posix_error(
-                    interp,
-                    format!("error renaming \"{}\"", src),
-                    &std::io::Error::from_raw_os_error(libc_enoent()),
-                ));
+            let given = args[args.len() - 1].as_str();
+            let multi = nsources > 1;
+            let target_is_dir = interp.host_fs.is_dir(given);
+            if multi && !target_is_dir {
+                return Err(super::list::tcl_err(format!(
+                    "error renaming: target \"{}\" is not a directory",
+                    given
+                )));
             }
-            if !force && interp.host_fs.exists(&dst) {
-                super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
-                return Err(Error::runtime(
-                    format!("error renaming \"{}\" to \"{}\": file exists", src, dst),
-                    crate::error::ErrorCode::Generic,
-                ));
+            // 逐源（单源 = 同一循环体；目录目标解析 dst = dir/tail——
+            // tclFCmd.c CopyRenameOneFile）。
+            for src_i in start..start + nsources {
+                let src = args[src_i].as_str();
+                let dst = if target_is_dir {
+                    format!(
+                        "{}/{}",
+                        given.trim_end_matches('/'),
+                        src.rsplit('/').next().unwrap_or(src)
+                    )
+                } else {
+                    given.to_string()
+                };
+                // tclsh names the source alone when the file is not there.
+                if interp.host_fs.stat_full(src, false).is_err() {
+                    return Err(posix_error(
+                        interp,
+                        format!("error renaming \"{}\"", src),
+                        &std::io::Error::from_raw_os_error(libc_enoent()),
+                    ));
+                }
+                if !force && interp.host_fs.exists(&dst) {
+                    super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
+                    return Err(Error::runtime(
+                        format!("error renaming \"{}\" to \"{}\": file exists", src, dst),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                let rn = interp.host_fs.rename(src, &dst);
+                if let Err(e) = rn {
+                    // 跨设备（fCmd-12.9/12.10 钉形——tclFCmd.c
+                    // TclFileRenameCmd 的 EXDEV → copy+delete 回退；
+                    // 文件=逐字节拷、目录=递归深拷后删源）。
+                    if e.raw_os_error() == Some(libc_exdev()) {
+                        let cp: std::result::Result<(), (String, std::io::Error)> =
+                            if interp.host_fs.is_dir(src) {
+                                copy_dir_recursive(interp, src, &dst).map(|_| ())
+                            } else {
+                                interp
+                                    .host_fs
+                                    .copy(src, &dst)
+                                    .map_err(|e| {
+                                        (
+                                            format!("error copying \"{}\" to \"{}\"", src, dst),
+                                            e,
+                                        )
+                                    })
+                                    .map(|_| ())
+                            };
+                        cp.map_err(|(m, e2)| posix_error(interp, m, &e2))?;
+                        interp
+                            .host_fs
+                            .delete(src)
+                            .map_err(|e2| posix_error(interp, format!("error deleting \"{}\"", src), &e2))?;
+                    } else {
+                        return Err(posix_error(
+                            interp,
+                            format!("error renaming \"{}\" to \"{}\"", src, dst),
+                            &e,
+                        ));
+                    }
+                }
             }
-            interp
-                .host_fs
-                .rename(src, &dst)
-                .map_err(|e| posix_error(interp, format!("error renaming \"{}\" to \"{}\"", src, dst), &e))?;
             Ok(Value::empty())
         }
         "copy" => {
-            // file copy ?-force? ?--? source target
+            // file copy ?-force? ?--? source ?source ...? target
+            //（tclFCmd.c TclFileCopyCmd：与 rename 同律——多源目标必须
+            // 为已存在目录；单源目录目标 = 源以尾名拷入——oracle 实测
+            // 钉形 2026-12-10）。
             let (force, start) = file_force_options(interp, args)?;
-            if args.len() - start != 2 {
+            let nsources = args.len() - start - 1;
+            if nsources < 1 {
                 return Err(Error::wrong_args_with_usage(
                     "file copy",
                     3,
@@ -958,78 +1058,179 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "?-option value ...? source ?source ...? target",
                 ));
             }
-            let src = args[start].as_str();
-            let dst = args[start + 1].as_str();
-            if interp.host_fs.stat_full(src, false).is_err() {
-                return Err(posix_error(
-                    interp,
-                    format!("error copying \"{}\"", src),
-                    &std::io::Error::from_raw_os_error(libc_enoent()),
-                ));
+            let given = args[args.len() - 1].as_str();
+            let multi = nsources > 1;
+            let target_is_dir = interp.host_fs.is_dir(given);
+            if multi && !target_is_dir {
+                return Err(super::list::tcl_err(format!(
+                    "error copying: target \"{}\" is not a directory",
+                    given
+                )));
             }
-            if !force && interp.host_fs.exists(dst) {
-                super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
-                return Err(Error::runtime(
-                    // tclsh 消息形状（D-33）：error copying "src" to
-                    // "dst": file exists。
-                    format!("error copying \"{}\" to \"{}\": file exists", src, dst),
-                    crate::error::ErrorCode::Generic,
-                ));
+            for src_i in start..start + nsources {
+                let src = args[src_i].as_str();
+                let dst = if target_is_dir {
+                    format!(
+                        "{}/{}",
+                        given.trim_end_matches('/'),
+                        src.rsplit('/').next().unwrap_or(src)
+                    )
+                } else {
+                    given.to_string()
+                };
+                if interp.host_fs.stat_full(src, false).is_err() {
+                    return Err(posix_error(
+                        interp,
+                        format!("error copying \"{}\"", src),
+                        &std::io::Error::from_raw_os_error(libc_enoent()),
+                    ));
+                }
+                if !force && interp.host_fs.exists(&dst) {
+                    super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
+                    return Err(Error::runtime(
+                        // tclsh 消息形状（D-33）：error copying "src" to
+                        // "dst": file exists。
+                        format!("error copying \"{}\" to \"{}\": file exists", src, dst),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                // 目录源 = 递归深拷贝（tclFCmd.c CopyDirectory；目录
+                // 尾名解出的 dst 已含 dir/tail 形）。
+                if interp.host_fs.is_dir(src) {
+                    copy_dir_recursive(interp, src, &dst).map_err(|e| {
+                        posix_error(interp, e.0, &e.1)
+                    })?;
+                    continue;
+                }
+                interp
+                    .host_fs
+                    .copy(src, &dst)
+                    .map_err(|e| posix_error(interp, format!("error copying \"{}\" to \"{}\"", src, &dst), &e))?;
             }
-            interp
-                .host_fs
-                .copy(src, dst)
-                .map_err(|e| posix_error(interp, format!("error copying \"{}\" to \"{}\"", src, dst), &e))?;
             Ok(Value::empty())
         }
         "link" => {
-            // file link ?-hard|-symbolic? newname target
-            let mut link_type = "hard";
-            let mut start = 2;
-            if start < args.len() && args[start].as_str().starts_with('-') {
-                match args[start].as_str() {
-                    "-hard" => { link_type = "hard"; start += 1; }
-                    "-symbolic" | "-sym" => { link_type = "symbolic"; start += 1; }
-                    _ => {}
-                }
-            }
-            if args.len() - start != 2 {
+            // file link ?-linktype? linkname ?target?（tclFCmd.c
+            // TclFileLinkCmd + tclUnixFCmd.c CreateLinks：objc 1/2/3 形；
+            // objc=3 的首词必为 -symbolic|-hard（GetIndexFromObj 前缀
+            // 匹配）；objc=2 = 双动作（先 hard 后 symbolic——文件落
+            // hard、目录落 symbolic）；相对 target 以 **linkname 的
+            // 目录** 解析（fCmd-28.20/21/22 钉形）；成功返回 target
+            // 原词；错误三面：already exists / target doesn't exist /
+            // 内层 posix 原文（fCmd-28.5/10/10.1 钉形）。
+            let objc = args.len() - 2;
+            if !(1..=3).contains(&objc) {
                 return Err(Error::wrong_args_with_usage(
-                    "file link", 4, args.len(), "?-hard|-symbolic? newname target",
+                    "file link", 2, args.len(), "?-linktype? linkname ?target?",
                 ));
             }
-            let new_name = args[start].as_str();
-            let target = args[start + 1].as_str();
-            if link_type == "symbolic" {
+            // 选项解析（objc=3：首词为选项；前缀唯一匹配）。
+            let mut kind_sym = false;
+            let mut both = false;
+            if objc == 3 {
+                let optname = args[2].as_str();
+                let table = vec!["-symbolic".to_string(), "-hard".to_string()];
+                match super::misc::index_in_table(optname, &table, "option", false) {
+                    Ok(0) => kind_sym = true,
+                    Ok(1) => kind_sym = false,
+                    Ok(_) => unreachable!(),
+                    Err((e, code)) => {
+                        super::list::set_error_code(interp, &code);
+                        return Err(e);
+                    }
+                }
+            } else if objc == 2 {
+                both = true;
+            }
+            let linkname = args[args.len() - 2].as_str();
+            let target_word = args[args.len() - 1].as_str();
+            if objc == 1 {
+                // 查询形：链接内容（readlink）——linkname = args[2]。
                 #[cfg(unix)]
-                std::os::unix::fs::symlink(target, new_name).map_err(|e| {
-                    Error::runtime(
-                        format!("couldn't create link \"{}\": {}", new_name, e),
-                        crate::error::ErrorCode::Io,
-                    )
+                {
+                    let got = std::fs::read_link(args[2].as_str()).map_err(|e| {
+                        posix_error(
+                            interp,
+                            format!("could not read link \"{}\"", linkname),
+                            &e,
+                        )
+                    })?;
+                    return Ok(Value::from_str(&got.to_string_lossy()));
+                }
+                #[cfg(windows)]
+                {
+                    return Ok(Value::from_str(linkname));
+                }
+            }
+            // 创建形。
+            let new_name = linkname;
+            if interp.host_fs.exists(new_name) || std::path::Path::new(new_name).is_symlink() {
+                return Err(Error::runtime(
+                    format!("could not create new link \"{}\": that path already exists", new_name),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            // 相对 target 以 linkname 的目录解析（tclUnixFCmd.c）。
+            let resolved = if std::path::Path::new(target_word).is_absolute() {
+                target_word.to_string()
+            } else {
+                let dir = std::path::Path::new(new_name)
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_default();
+                if dir.as_os_str().is_empty() {
+                    target_word.to_string()
+                } else {
+                    format!("{}/{}", dir.to_string_lossy(), target_word)
+                }
+            };
+            if !interp.host_fs.exists(&resolved) {
+                return Err(Error::runtime(
+                    format!(
+                        "could not create new link \"{}\": target \"{}\" doesn't exist",
+                        new_name, target_word
+                    ),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            let try_sym = |i: &mut Interp, nn: &str, t: &str| -> std::result::Result<(), Error> {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(t, nn).map_err(|e| {
+                    posix_error(i, format!("could not create new link \"{}\"", nn), &e)
                 })?;
                 #[cfg(windows)]
                 {
-                    if std::path::Path::new(target).is_dir() {
-                        std::os::windows::fs::symlink_dir(target, new_name)
+                    if std::path::Path::new(t).is_dir() {
+                        std::os::windows::fs::symlink_dir(t, nn)
                     } else {
-                        std::os::windows::fs::symlink_file(target, new_name)
-                    }.map_err(|e| {
-                        Error::runtime(
-                            format!("couldn't create link \"{}\": {}", new_name, e),
-                            crate::error::ErrorCode::Io,
-                        )
+                        std::os::windows::fs::symlink_file(t, nn)
+                    }
+                    .map_err(|e| {
+                        posix_error(i, format!("could not create new link \"{}\"", nn), &e)
                     })?;
                 }
+                Ok(())
+            };
+            let try_hard = |i: &mut Interp, nn: &str, t: &str| -> std::result::Result<(), Error> {
+                std::fs::hard_link(t, nn).map_err(|e| {
+                    posix_error(i, format!("could not create new link \"{}\"", nn), &e)
+                })
+            };
+            if kind_sym {
+                // symlink 存 **target 原词**（oracle readlink 面回原词
+                // ——fCmd-28.21/28.9 的 link-rel-val 钉形：`file link
+                // d1/l2 d2` 后 readlink = "d2"，非解析绝对/相对形）。
+                try_sym(interp, new_name, target_word)?;
+            } else if both {
+                // 双动作：hard 先行（文件落 hard——fCmd-28.9.1 的 nlink
+                // 计数钉形），目录 EPERM 落 symbolic。
+                if try_hard(interp, new_name, &resolved).is_err() {
+                    try_sym(interp, new_name, target_word)?;
+                }
             } else {
-                std::fs::hard_link(target, new_name).map_err(|e| {
-                    Error::runtime(
-                        format!("couldn't create link \"{}\": {}", new_name, e),
-                        crate::error::ErrorCode::Io,
-                    )
-                })?;
+                try_hard(interp, new_name, &resolved)?;
             }
-            Ok(Value::empty())
+            Ok(Value::from_str(target_word))
         }
 
         _ => Err(Error::runtime(
@@ -1954,6 +2155,16 @@ fn file_force_options(interp: &mut Interp, args: &[Value]) -> Result<(bool, usiz
 
 /// `ENOENT` as an `io::Error`, without naming a libc.
 #[cfg(feature = "file")]
+fn libc_exdev() -> i32 {
+    #[cfg(target_os = "linux")]
+    return 18; // EXDEV
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = std::io::Error::from_raw_os_error(0);
+        18
+    }
+}
+
 fn libc_enoent() -> i32 {
     #[cfg(unix)]
     {
@@ -3112,15 +3323,11 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
-        if out.is_empty() && !nocomplain {
-            return Err(Error::runtime(
-                format!(
-                    "no files matched glob pattern \"{}\"",
-                    raw_pats.join(" ")
-                ),
-                crate::error::ErrorCode::NotFound,
-            ));
-        }
+        // 9.1 glob 契约（oracle 实测 2026-12-10）：无匹配 = 空结果
+        // 不报错（全形——-nocomplain 与否、目录缺位、波浪线皆然）；
+        // pkgMkIndex.test 的 no-files 错误出自 library/package.tcl
+        // 141 的包装，非 glob 本体。
+        let _ = nocomplain;
         return Ok(Value::from_list(&out));
     }
     let want_readonly = types_list.iter().any(|t| t == "readonly");
@@ -3305,13 +3512,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
-    if results.is_empty() && !nocomplain {
-        return Err(Error::runtime(
-            "no files matched glob patterns",
-            crate::error::ErrorCode::NotFound,
-        ));
-    }
-
+    // 9.1 glob 契约：无匹配 = 空结果不报错（oracle 实测，同上）。
     Ok(Value::from_list_cached(results))
 }
 

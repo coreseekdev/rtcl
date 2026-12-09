@@ -1093,6 +1093,11 @@ pub struct Interp {
     /// `return -errorcode`); a `catch` must then preserve it instead of
     /// deriving the code from the error variant.
     pub(crate) err_code_raised: bool,
+    /// 读错误的部分数据（tclIOCmd.c Tcl_ReadObjCmd 的 -data 位：阻塞
+    /// 通道读失败 → returnOpts 附 `-data <本次调用已读出的字符>`——
+    /// 抬升点（read 命令）装入，catch 的 options dict 消费即清。
+    /// 非阻塞通道不装（oracle 同律，io-75.11 `dict exists -data` = 0）。
+    pub(crate) err_data: Option<String>,
     /// Line of the last erroring command recorded by a script harness;
     /// consumed by `(procedure ... line N)`, `(in namespace eval ...
     /// script line N)`, `("uplevel" body line N)`, `(file ... line N)`.
@@ -1534,6 +1539,7 @@ impl Interp {
             err_info: None,
             err_fresh: false,
             err_code_raised: false,
+            err_data: None,
             zlib_streams: HashMap::default(),
             zlib_stream_seq: 0,
             err_line: 1,

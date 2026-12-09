@@ -1312,6 +1312,18 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // -code 3 -level 0——原 return/非 return 的 0/1 倒置）。
                     return_options_dict(code, 0)
                 };
+                // -data 位（tclIOCmd.c Tcl_ReadObjCmd：阻塞通道读失败 →
+                // returnOpts 附 -data = 本次调用已读出的部分；抬升点装
+                // 入，此处消费即清——非阻塞通道抬升点不装）。
+                let opts = if let Some(d) = interp.err_data.take() {
+                    Value::from_str(&format!(
+                        "{} -data {}",
+                        opts.as_str(),
+                        crate::value::tcl_quote(&d)
+                    ))
+                } else {
+                    opts
+                };
                 interp.set_var(ov, opts)?;
             }
             Ok(Value::from_int(code))

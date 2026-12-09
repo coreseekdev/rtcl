@@ -25,7 +25,42 @@ fn read_io_err(interp: &mut Interp, id: &str, e: &std::io::Error) -> Error {
         super::list::set_error_code(interp, "NONE");
         return Error::runtime(z.0.clone(), crate::error::ErrorCode::Generic);
     }
+    if e.get_ref()
+        .and_then(|r| r.downcast_ref::<crate::channel::EilseqReadError>())
+        .is_some()
+    {
+        // 判废段读错误（载荷形无 raw errno）：EILSEQ 文案 + POSIX EC
+        // （errno 84 面同形——errno_text 84 条目的文案/EC 原样）。
+        super::list::set_error_code(
+            interp,
+            "POSIX EILSEQ {invalid or incomplete multibyte or wide character}",
+        );
+        return Error::runtime(
+            format!(
+                "error reading \"{}\": invalid or incomplete multibyte or wide character",
+                id
+            ),
+            crate::error::ErrorCode::Io,
+        );
+    }
     super::io::posix_error(interp, format!("error reading \"{}\"", id), e)
+}
+
+/// 读错误的 -data 选项位（tclIOCmd.c Tcl_ReadObjCmd 律 2026-12-10）：
+/// 阻塞通道读失败 → interp.err_data = 本次调用已读出的字符（恒装，
+/// 空串也装——oracle `Tcl_DictObjPut -data resultPtr` 无条件面）；
+/// 非阻塞通道不装（io-75.11 `dict exists -data` = 0 钉形）。判废段
+/// 读错误经 EilseqReadError 载荷携带前缀，其余错误空串。
+fn attach_read_data(interp: &mut Interp, blocking: bool, e: &std::io::Error) {
+    if !blocking {
+        return;
+    }
+    let partial = e
+        .get_ref()
+        .and_then(|r| r.downcast_ref::<crate::channel::EilseqReadError>())
+        .map(|p| p.partial.clone())
+        .unwrap_or_default();
+    interp.err_data = Some(partial);
 }
 
 /// flush 端同形（`error flushing "<chan>": <strerror>`）。
@@ -934,17 +969,24 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(copy_busy_error(interp, chan_id, true));
     }
     let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
+    let blocking = cfg.blocking;
 
     if let Some(count) = count {
         let r = crate::channel::channel_read_chars_cfg(ch, cfg, count as usize);
         let _ = cfg;
-        let s = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
+        let s = r.map_err(|e| {
+            attach_read_data(interp, blocking, &e);
+            read_io_err(interp, chan_id, &e)
+        })?;
         Ok(Value::from_str(&s))
     } else {
         // read channel  (read all)
         let r = crate::channel::channel_read_all_cfg(ch, cfg);
         let _ = cfg;
-        let mut s = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
+        let mut s = r.map_err(|e| {
+            attach_read_data(interp, blocking, &e);
+            read_io_err(interp, chan_id, &e)
+        })?;
         if nonewline && s.ends_with('\n') {
             s.pop();
         }

@@ -182,16 +182,19 @@ impl CommandTable {
     }
 
     /// 统一条目读取（facet 分岔单源——旧五表探查链的合并面）。
+    #[inline]
     pub(crate) fn entry_get(&self, k: &str) -> Option<&CmdEntry> {
         self.entries.get(k)
     }
 
     // ── Proc facet（X4 机械映射：旧 procs 子表的 op 面）────────────
 
+    #[inline]
     pub(crate) fn proc_contains(&self, k: &str) -> bool {
         matches!(self.entries.get(k), Some(CmdEntry::Proc(_)))
     }
 
+    #[inline]
     pub(crate) fn proc_get(&self, k: &str) -> Option<&Rc<ProcDef>> {
         match self.entries.get(k) {
             Some(CmdEntry::Proc(p)) => Some(p),
@@ -199,6 +202,7 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn proc_get_mut(&mut self, k: &str) -> Option<&mut Rc<ProcDef>> {
         match self.entries.get_mut(k) {
             Some(CmdEntry::Proc(p)) => Some(p),
@@ -210,6 +214,7 @@ impl CommandTable {
     /// 内建/ensemble/alias 同键条目再插 proc——X4 后单条目天然互斥，
     /// 覆写即换 facet，序面同「重建」律）。返回旧 **Proc** 载荷（仅
     /// 当旧条目是 proc——proc.rs 的 note_new/note_reinsert 分岔键）。
+    #[inline]
     pub(crate) fn proc_insert(&mut self, k: impl Into<String>, v: Rc<ProcDef>) -> Option<Rc<ProcDef>> {
         match self.entries.insert(k.into(), CmdEntry::Proc(v)) {
             Some(CmdEntry::Proc(old)) => Some(old),
@@ -220,6 +225,7 @@ impl CommandTable {
 
     /// 仅摘 Proc 条目（他 facet 条目原样保留并回 None——旧
     /// procs.remove 对非 proc 键回 None 的机械映射）。
+    #[inline]
     pub(crate) fn proc_remove(&mut self, k: &str) -> Option<Rc<ProcDef>> {
         if matches!(self.entries.get(k), Some(CmdEntry::Proc(_))) {
             match self.entries.remove(k) {
@@ -231,24 +237,28 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn proc_iter(&self) -> impl Iterator<Item = (&String, &Rc<ProcDef>)> {
         self.entries
             .iter()
             .filter_map(|(k, e)| e.as_proc().map(|p| (k, p)))
     }
 
+    #[inline]
     pub(crate) fn proc_keys(&self) -> impl Iterator<Item = &String> {
         self.entries
             .iter()
             .filter_map(|(k, e)| e.as_proc().map(|_| k))
     }
 
+    #[inline]
     pub(crate) fn proc_values(&self) -> impl Iterator<Item = &Rc<ProcDef>> {
         self.entries.iter().filter_map(|(_, e)| e.as_proc())
     }
 
     /// 只摘本 facet（他 facet 条目原样保留——旧 procs.retain 的机械
     /// 映射：闭包只对 proc 载荷求值）。
+    #[inline]
     pub(crate) fn proc_retain(&mut self, mut f: impl FnMut(&String, &Rc<ProcDef>) -> bool) {
         self.entries.retain(|k, e| match e {
             CmdEntry::Proc(p) => f(k, p),
@@ -256,17 +266,20 @@ impl CommandTable {
         });
     }
 
+    #[inline]
     pub(crate) fn proc_clear(&mut self) {
         self.entries.retain(|_, e| !e.is_proc());
     }
 
     // ── Builtin facet ────────────────────────────────────────────────
 
+    #[inline]
     pub(crate) fn builtin_contains(&self, k: &str) -> bool {
         matches!(self.entries.get(k), Some(CmdEntry::Builtin(_)))
     }
 
     /// CommandFunc 是 fn 指针（Copy）——值返回（热径零间接）。
+    #[inline]
     pub(crate) fn builtin_get(&self, k: &str) -> Option<CommandFunc> {
         match self.entries.get(k) {
             Some(CmdEntry::Builtin(f)) => Some(*f),
@@ -275,6 +288,7 @@ impl CommandTable {
     }
 
     /// 整条目替换；回旧 **Builtin** 载荷（registry 的 is_none 记序键）。
+    #[inline]
     pub(crate) fn builtin_insert(&mut self, k: impl Into<String>, v: CommandFunc) -> Option<CommandFunc> {
         match self.entries.insert(k.into(), CmdEntry::Builtin(v)) {
             Some(CmdEntry::Builtin(old)) => Some(old),
@@ -282,6 +296,7 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn builtin_remove(&mut self, k: &str) -> Option<CommandFunc> {
         if matches!(self.entries.get(k), Some(CmdEntry::Builtin(_))) {
             match self.entries.remove(k) {
@@ -293,26 +308,31 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn builtin_keys(&self) -> impl Iterator<Item = &String> {
         self.entries
             .iter()
             .filter_map(|(k, e)| e.as_builtin().map(|_| k))
     }
 
+    #[inline]
     pub(crate) fn builtin_len(&self) -> usize {
         self.entries.values().filter(|e| e.is_builtin()).count()
     }
 
+    #[inline]
     pub(crate) fn builtin_clear(&mut self) {
         self.entries.retain(|_, e| !e.is_builtin());
     }
 
     // ── Object facet ─────────────────────────────────────────────────
 
+    #[inline]
     pub(crate) fn object_contains(&self, k: &str) -> bool {
         matches!(self.entries.get(k), Some(CmdEntry::Object(_)))
     }
 
+    #[inline]
     pub(crate) fn object_get(&self, k: &str) -> Option<CommandFunc> {
         match self.entries.get(k) {
             Some(CmdEntry::Object(f)) => Some(*f),
@@ -320,6 +340,7 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn object_insert(&mut self, k: impl Into<String>, v: CommandFunc) -> Option<CommandFunc> {
         match self.entries.insert(k.into(), CmdEntry::Object(v)) {
             Some(CmdEntry::Object(old)) => Some(old),
@@ -327,6 +348,7 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn object_remove(&mut self, k: &str) -> Option<CommandFunc> {
         if matches!(self.entries.get(k), Some(CmdEntry::Object(_))) {
             match self.entries.remove(k) {
@@ -338,22 +360,26 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn object_keys(&self) -> impl Iterator<Item = &String> {
         self.entries
             .iter()
             .filter_map(|(k, e)| e.as_object().map(|_| k))
     }
 
+    #[inline]
     pub(crate) fn object_clear(&mut self) {
         self.entries.retain(|_, e| !e.is_object());
     }
 
     // ── Ensemble facet ───────────────────────────────────────────────
 
+    #[inline]
     pub(crate) fn ensemble_contains(&self, k: &str) -> bool {
         matches!(self.entries.get(k), Some(CmdEntry::Ensemble(_)))
     }
 
+    #[inline]
     pub(crate) fn ensemble_get(&self, k: &str) -> Option<&Rc<EnsembleDef>> {
         match self.entries.get(k) {
             Some(CmdEntry::Ensemble(d)) => Some(d),
@@ -361,6 +387,7 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn ensemble_get_mut(&mut self, k: &str) -> Option<&mut Rc<EnsembleDef>> {
         match self.entries.get_mut(k) {
             Some(CmdEntry::Ensemble(d)) => Some(d),
@@ -368,6 +395,7 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn ensemble_insert(&mut self, k: impl Into<String>, v: Rc<EnsembleDef>) -> Option<Rc<EnsembleDef>> {
         match self.entries.insert(k.into(), CmdEntry::Ensemble(v)) {
             Some(CmdEntry::Ensemble(old)) => Some(old),
@@ -375,6 +403,7 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn ensemble_remove(&mut self, k: &str) -> Option<Rc<EnsembleDef>> {
         if matches!(self.entries.get(k), Some(CmdEntry::Ensemble(_))) {
             match self.entries.remove(k) {
@@ -386,12 +415,14 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn ensemble_keys(&self) -> impl Iterator<Item = &String> {
         self.entries
             .iter()
             .filter_map(|(k, e)| e.as_ensemble().map(|_| k))
     }
 
+    #[inline]
     pub(crate) fn ensemble_retain(&mut self, mut f: impl FnMut(&String, &Rc<EnsembleDef>) -> bool) {
         self.entries.retain(|k, e| match e {
             CmdEntry::Ensemble(d) => f(k, d),
@@ -399,16 +430,19 @@ impl CommandTable {
         });
     }
 
+    #[inline]
     pub(crate) fn ensemble_clear(&mut self) {
         self.entries.retain(|_, e| !e.is_ensemble());
     }
 
     // ── Alias facet（import_aliases）────────────────────────────────
 
+    #[inline]
     pub(crate) fn alias_contains(&self, k: &str) -> bool {
         matches!(self.entries.get(k), Some(CmdEntry::Alias(_)))
     }
 
+    #[inline]
     pub(crate) fn alias_get(&self, k: &str) -> Option<&String> {
         match self.entries.get(k) {
             Some(CmdEntry::Alias(s)) => Some(s),
@@ -417,6 +451,7 @@ impl CommandTable {
     }
 
     /// 整条目替换；回旧 **Alias** 载荷。
+    #[inline]
     pub(crate) fn alias_insert(&mut self, k: impl Into<String>, v: String) -> Option<String> {
         match self.entries.insert(k.into(), CmdEntry::Alias(v)) {
             Some(CmdEntry::Alias(old)) => Some(old),
@@ -424,6 +459,7 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn alias_remove(&mut self, k: &str) -> Option<String> {
         if matches!(self.entries.get(k), Some(CmdEntry::Alias(_))) {
             match self.entries.remove(k) {
@@ -435,6 +471,7 @@ impl CommandTable {
         }
     }
 
+    #[inline]
     pub(crate) fn alias_iter(&self) -> impl Iterator<Item = (&String, &String)> {
         self.entries.iter().filter_map(|(k, e)| match e {
             CmdEntry::Alias(s) => Some((k, s)),
@@ -442,12 +479,14 @@ impl CommandTable {
         })
     }
 
+    #[inline]
     pub(crate) fn alias_keys(&self) -> impl Iterator<Item = &String> {
         self.entries
             .iter()
             .filter_map(|(k, e)| e.as_alias().map(|_| k))
     }
 
+    #[inline]
     pub(crate) fn alias_retain(&mut self, mut f: impl FnMut(&String, &String) -> bool) {
         self.entries.retain(|k, e| match e {
             CmdEntry::Alias(s) => f(k, s),
@@ -455,6 +494,7 @@ impl CommandTable {
         });
     }
 
+    #[inline]
     pub(crate) fn alias_clear(&mut self) {
         self.entries.retain(|_, e| !e.is_alias());
     }

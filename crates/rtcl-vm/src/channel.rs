@@ -295,6 +295,15 @@ pub(crate) fn channel_write_str_cfg(
     s: &str,
 ) -> io::Result<usize> {
     let translated = translate_output(s, cfg.translation_out);
+    // iocmd-12.10.1（oracle EILSEQ 钉形）：字节透明编码（iso8859-1/
+    // ascii）遇不可表示字符 = 写错误（POSIX EILSEQ，"invalid or
+    // incomplete multibyte or wide character"）——不是 '?' 替换。
+    if matches!(cfg.encoding.as_str(), "binary" | "iso8859-1" | "ascii") {
+        let limit = if cfg.encoding == "ascii" { 0x7F } else { 0xFF };
+        if translated.chars().any(|c| (c as u32) > limit) {
+            return Err(io::Error::from_raw_os_error(84));
+        }
+    }
     let encoded = crate::encoding::encode_cont(&translated, &cfg.encoding, !cfg.enc_started);
     cfg.enc_started = true;
     // X13/chan-16.13（oracle 缓冲律 2026-12-08）：full-buffering =
@@ -1153,7 +1162,13 @@ impl<'a> ChannelReader<'a> {
                 if let Some(b) = held.take() {
                     out.push(lone_cr_term(b, mode));
                 }
-                self.ch.set_at_eof();
+                // X13/io-53.3（oracle FilterInputBytes 律）：**瞬态无数据
+                // 面（blocked 位在席）不落 EOF**——EOF 位只在真 EOF 落，
+                // 否则后台拷贝的 pending 裁决（blocked && !eof）被污染
+                // （首泵即假性 Done）。
+                if !self.ch.input_blocked() {
+                    self.ch.set_at_eof();
+                }
                 break;
             }
             let n = avail.len();
@@ -1593,7 +1608,7 @@ pub(crate) struct ChanHandlers {
 }
 
 impl ChanHandlers {
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.read.clear();
         self.write.clear();
     }
@@ -1647,53 +1662,182 @@ impl Default for ChannelConfig {
 //  ChannelTable
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Tcl/POSIX open 访问标志（`open name {RDONLY CREAT}` 形式）。
-#[derive(Default, Clone, Copy)]
-struct PosixAccess {
-    read: bool,
-    write: bool,
+/// Tcl/POSIX open 访问标志（tclIOUtil.c TclGetOpenMode 对应物）。
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct PosixAccess {
+    pub(crate) read: bool,
+    pub(crate) write: bool,
     append: bool,
     create: bool,
     truncate: bool,
     exclusive: bool,
+    /// 通道尾随 seek-to-EOF（'a' 字母形与 APPEND 的 modeFlags |= 1）。
+    pub seek_to_end: bool,
     binary: bool,
 }
 
-/// 解析 POSIX 标志列表；未知词 → None（调用方报 invalid access mode）。
-fn parse_posix_access(mode: &str) -> Option<PosixAccess> {
-    let mut acc = PosixAccess::default();
-    let mut any = false;
-    for tok in mode.split_whitespace() {
-        any = true;
-        match tok {
-            "RDONLY" => acc.read = true,
-            "WRONLY" => acc.write = true,
-            "RDWR" => {
-                acc.read = true;
-                acc.write = true;
-            }
-            "APPEND" => {
-                acc.append = true;
-                acc.write = true;
-            }
-            "CREAT" => acc.create = true,
-            "EXCL" => acc.exclusive = true,
-            "TRUNC" => {
-                acc.truncate = true;
-                acc.write = true;
-            }
-            "BINARY" => acc.binary = true,
-            "NOCTTY" | "NONBLOCK" => {}
-            _ => return None,
+/// 访问串解析错误（tclIOUtil.c TclGetOpenMode 的错误面，逐形）：
+/// * Illegal —— 字母简写形坏串：`illegal access mode "X"`；
+/// * SplitList —— 模式**列表**本身坏（Tcl_SplitList 失败）：消息 =
+///   列表解析错误原文，errorInfo 另附 `while processing …`；
+/// * InvalidToken —— 未知旗标词：`invalid access mode "X": must be …`；
+/// * BaseConflict —— 基模式冲突：`invalid access mode "X": modes …`；
+/// * Repeated —— 旗标重复：`access mode "X" repeated`；
+/// * NoBase —— 无基模式：`access mode must include either …`。
+/// EC 全 TCL OPENMODE INVALID（NoBase 无 EC——oracle 实测 NONE）。
+#[derive(Debug)]
+pub(crate) enum AccessError {
+    Illegal(String),
+    SplitList(String),
+    InvalidToken(String),
+    BaseConflict(String),
+    Repeated(String),
+    NoBase,
+}
+
+impl AccessError {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            AccessError::Illegal(m) => format!("illegal access mode \"{}\"", m),
+            AccessError::SplitList(m) => m.clone(),
+            AccessError::InvalidToken(t) => format!(
+                "invalid access mode \"{}\": must be APPEND, BINARY, CREAT, EXCL, NOCTTY, NONBLOCK, RDONLY, RDWR, TRUNC, or WRONLY",
+                t
+            ),
+            AccessError::BaseConflict(t) => format!(
+                "invalid access mode \"{}\": modes RDONLY, RDWR, and WRONLY cannot be combined",
+                t
+            ),
+            AccessError::Repeated(t) => format!("access mode \"{}\" repeated", t),
+            AccessError::NoBase =>
+                "access mode must include either RDONLY, RDWR, or WRONLY".to_string(),
         }
     }
-    if !any {
-        return None;
+
+    /// EC 装载面（NoBase = 无 EC，oracle 实测 NONE）。
+    pub(crate) fn has_ec(&self) -> bool {
+        !matches!(self, AccessError::NoBase)
     }
-    if !acc.read && !acc.write {
-        acc.read = true; // 默认 RDONLY
+}
+
+/// 解析 open 访问串（tclIOUtil.c TclGetOpenMode 逐行对应）：
+/// 首字节小写 = 字母简写形（r/w/a + `+`/`b`，至 3 字节、无相邻重复）；
+/// 其余 = POSIX 旗标**列表**（Tcl_SplitList 语义）。
+pub(crate) fn parse_open_access(mode: &str) -> Result<PosixAccess, AccessError> {
+    let bytes = mode.as_bytes();
+    if !bytes.is_empty() && (bytes[0] as char).is_ascii_lowercase() {
+        // ── 字母简写形（fopen-like）──
+        let mut acc = PosixAccess::default();
+        match bytes[0] {
+            b'r' => acc.read = true,
+            b'w' => {
+                acc.write = true;
+                acc.create = true;
+                acc.truncate = true;
+            }
+            b'a' => {
+                acc.write = true;
+                acc.create = true;
+                acc.append = true;
+                acc.seek_to_end = true;
+            }
+            _ => return Err(AccessError::Illegal(mode.to_string())),
+        }
+        let mut i = 1;
+        while i < 3 && i < bytes.len() {
+            if i > 0 && bytes[i] == bytes[i - 1] {
+                return Err(AccessError::Illegal(mode.to_string()));
+            }
+            match bytes[i] {
+                b'+' => {
+                    acc.read = true;
+                    acc.write = true;
+                    acc.append = false;
+                }
+                b'b' => acc.binary = true,
+                _ => return Err(AccessError::Illegal(mode.to_string())),
+            }
+            i += 1;
+        }
+        if i < bytes.len() {
+            return Err(AccessError::Illegal(mode.to_string()));
+        }
+        return Ok(acc);
     }
-    Some(acc)
+    // ── POSIX 旗标列表形 ──
+    let words = match crate::value::parse_list_full(mode) {
+        Ok(ws) => ws
+            .iter()
+            .map(|v| v.as_str().to_string())
+            .collect::<Vec<_>>(),
+        Err(e) => return Err(AccessError::SplitList(e.message)),
+    };
+    let mut acc = PosixAccess::default();
+    let mut got_rw = false;
+    for w in &words {
+        match w.as_str() {
+            "RDONLY" => {
+                if got_rw {
+                    return Err(AccessError::BaseConflict(w.clone()));
+                }
+                acc.read = true;
+                got_rw = true;
+            }
+            "WRONLY" => {
+                if got_rw {
+                    return Err(AccessError::BaseConflict(w.clone()));
+                }
+                acc.write = true;
+                got_rw = true;
+            }
+            "RDWR" => {
+                if got_rw {
+                    return Err(AccessError::BaseConflict(w.clone()));
+                }
+                acc.read = true;
+                acc.write = true;
+                got_rw = true;
+            }
+            "APPEND" => {
+                if acc.append {
+                    return Err(AccessError::Repeated(w.clone()));
+                }
+                acc.append = true;
+                acc.seek_to_end = true;
+            }
+            "CREAT" => {
+                if acc.create {
+                    return Err(AccessError::Repeated(w.clone()));
+                }
+                acc.create = true;
+            }
+            "EXCL" => {
+                if acc.exclusive {
+                    return Err(AccessError::Repeated(w.clone()));
+                }
+                acc.exclusive = true;
+            }
+            "NOCTTY" => {}
+            "NONBLOCK" => {}
+            "TRUNC" => {
+                if acc.truncate {
+                    return Err(AccessError::Repeated(w.clone()));
+                }
+                acc.truncate = true;
+            }
+            "BINARY" => {
+                if acc.binary {
+                    return Err(AccessError::Repeated(w.clone()));
+                }
+                acc.binary = true;
+            }
+            other => return Err(AccessError::InvalidToken(other.to_string())),
+        }
+    }
+    if !got_rw {
+        return Err(AccessError::NoBase);
+    }
+    Ok(acc)
 }
 
 /// TCP client socket channel (`socket host port`) — a `TcpStream` with
@@ -2659,6 +2803,9 @@ pub struct ChannelTable {
     /// `fileevent`/`chan event` 当前脚本（**per-表项**——不随共享本体
     /// 走，tcl scriptRecordPtr 的 interp 视角对应物）。
     handlers: HashMap<ChannelId, ChanHandlers>,
+    /// 文件通道的**打开路径**（fconfigure -stat 的实值面——iocmd-13.12
+    /// 钉形；非文件通道缺席 = 零值定形列表）。
+    paths: HashMap<ChannelId, String>,
     /// 系统编码（`encoding system`）：新开通道的默认 `-encoding`。
     pub system_encoding: String,
     /// `encoding dirs` 的值。
@@ -2704,6 +2851,7 @@ impl ChannelTable {
         let mut table = ChannelTable {
             channels: HashMap::default(),
             handlers: HashMap::default(),
+            paths: HashMap::default(),
             system_encoding: sys_enc.clone(),
             encoding_dirs: std::env::var("TCL_LIBRARY")
                 .map(|p| format!("{}/encoding", p))
@@ -2743,7 +2891,7 @@ impl ChannelTable {
     }
 
     pub fn open_file(&mut self, path: &str, mode: &str) -> io::Result<ChannelId> {
-        let (file, binary) = open_file_channel(path, mode)?;
+        let (file, binary) = open_file_channel(path, mode, 0o666)?;
         self.install_opened(file, binary)
     }
 
@@ -2755,6 +2903,10 @@ impl ChannelTable {
         self.track(id.clone());
         // 文件通道默认：输入 auto、输出平台（unix lf）——与 tclsh 的
         // fconfigure 查询一致（读通道显示 auto，写通道显示 lf）。
+        // BINARY 访问旗 / rb 后缀面（tclIO.c GetBinaryEncoding 对应物）：
+        // 编码对象 = **binary 内部对象**（-encoding 查询渲染 iso8859-1——
+        // 9.1 的 binary 对象改名面；isbinary 按对象身份判，iocmd-12.10.1
+        // 的 EILSEQ 写面同落此对象）。
         let cfg = ChannelConfig {
             encoding: if binary {
                 "binary".to_string()
@@ -2962,15 +3114,42 @@ impl ChannelTable {
         self.handlers.entry(id.to_string()).or_default()
     }
 
+    /// 记录文件通道的打开路径（-stat 实值面）。文件通道 detach 时随
+    /// 表项清除（detach_ex）。
+    pub(crate) fn set_channel_path(&mut self, id: &str, path: &str) {
+        self.paths.insert(id.to_string(), path.to_string());
+    }
+
+    /// 文件通道的打开路径（-stat 面；非文件通道 = None）。
+    pub(crate) fn channel_path(&self, id: &str) -> Option<&str> {
+        self.paths.get(id).map(|s| s.as_str())
+    }
+
     /// 就绪核对 + 睡眠 poll。先逐通道 poll(0)（顺带推进 async 连接
     /// 状态），已有就绪面即返回 true；否则 poll(2) 阻塞至 fd 就绪或
     /// 超时（timeout_ms<0 永等）——vwait 的无事件睡眠即此（内核睡眠，
     /// 非 busy-wait；fd 事件即时唤醒，计时器按时醒）。返回"有就绪面"。
     #[cfg(all(feature = "net", unix))]
     pub fn poll_socket_watch(&mut self, timeout_ms: i32) -> bool {
+        self.poll_socket_watch_extra(timeout_ms, &[])
+    }
+
+    /// X13/io-53.3：pending 后台拷贝的**源通道**入 poll 集（notifier 的
+    /// readable 兴趣保持——tclsh TclCopyChannel 律：拷贝期间源 fd 的
+    /// 可等面不撤，数据到达即唤醒泵程续拷）。
+    #[cfg(all(feature = "net", unix))]
+    pub fn poll_socket_watch_extra(&mut self, timeout_ms: i32, extra_read: &[ChannelId]) -> bool {
         let (mut pollfds, ready_now) = self.socket_watch_pollfds();
+        for id in extra_read {
+            if let Some(rc) = self.channels.get(id) {
+                let mut unit = rc.borrow_mut();
+                for fd in unit.ch.watch_fds() {
+                    pollfds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+                }
+            }
+        }
         if std::env::var_os("RTCL_P17").is_some() {
-            eprintln!("SLEEPFD n={} ready_now={}", pollfds.len(), ready_now);
+            eprintln!("SLEEPFD n={} ready_now={} extra={}", pollfds.len(), ready_now, extra_read.len());
         }
         if ready_now {
             return true;
@@ -3435,6 +3614,7 @@ impl ChannelTable {
     /// [`Self::detach`] 的进程退出变体（close_at_exit——不做等待收尾）。
     pub(crate) fn detach_ex(&mut self, id: &str, at_exit: bool) -> bool {
         self.handlers.remove(id);
+        self.paths.remove(id);
         self.untrack(id);
         match self.channels.remove(id) {
             Some(rc) => {
@@ -3739,12 +3919,12 @@ impl Channel for OsStdin {
     /// （oracle cat 子进程：`fileevent stdin readable` + `vwait forever`
     /// 读 EOF → exit——OsStdin 无 watch/poll 时 vwait 睡眠面漏 fd，
     /// 子进程永等 = io.test io-6.7 类挂死根因）。
-    #[cfg(all(feature = "net", unix))]
+    /// X13/io-53.3：后台拷贝源的可等面——拷贝 pending 期间源 fd 入
+    /// poll 集（notifier readable 兴趣）。
     fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
         use std::os::unix::io::AsRawFd;
         vec![self.reader.get_ref().as_raw_fd()]
     }
-    #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, _want_write: bool) -> Option<Readiness> {
         if !want_read {
             return Some(Readiness::default());
@@ -3985,6 +4165,11 @@ impl FileChannel {
     }
     fn new_readwrite(f: std::fs::File) -> Self {
         FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(0), out_buf: Vec::new() }
+    }
+    /// 'a+'/'ab+' 初定位形：逻辑位 = open 时的 seek-to-EOF 位
+    ///（ioCmd-13.11——a+ 不落 O_APPEND，读/写共享逻辑位从 EOF 起）。
+    fn new_readwrite_at(f: std::fs::File, pos: u64) -> Self {
+        FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(pos), out_buf: Vec::new() }
     }
 }
 
@@ -4987,75 +5172,70 @@ mod tests {
 pub(crate) fn open_file_channel(
     path: &str,
     mode: &str,
+    permissions: u32,
 ) -> io::Result<(Box<dyn Channel>, bool)> {
-    // 具名 binary 形（tclsh 9.1 实测钉形：rb/wb/ab/rb+/wb+/ab+ = 同名
-    // 无后缀形的 access + binary 翻译/iso8859-1 编码；大小写敏感）。
-    let (mode, mut binary) = match mode {
-        "rb" => ("r", true),
-        "wb" => ("w", true),
-        "ab" => ("a", true),
-        "rb+" => ("r+", true),
-        "wb+" => ("w+", true),
-        "ab+" => ("a+", true),
-        m => (m, false),
+    // 访问串解析（tclIOUtil.c TclGetOpenMode 单源：字母简写形 + POSIX
+    // 旗标列表形——错误面逐形，见 [`AccessError`]）。
+    let acc = parse_open_access(mode).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            OpenAccessError(e),
+        )
+    })?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(acc.read).write(acc.write);
+    if acc.append {
+        opts.append(true);
+    }
+    if acc.create {
+        opts.create(true);
+        // O_CREAT 的 mode 位（3 参 open 的 permissions；umask 语义随
+        // OS open(2)——与 tcl 传 prot 同面）。
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, permissions);
+    }
+    if acc.truncate {
+        opts.truncate(true);
+    }
+    if acc.exclusive && acc.create {
+        opts.create_new(true);
+    }
+    let mut f = opts.open(path)?;
+    // tcl modeFlags |= 1（'a' 字母形与 APPEND）：open 后定位 EOF。
+    // ioCmd-13.11（ab+ 不落 O_APPEND——Bug 1773127）：r+ 形的**逻辑位**
+    // 必须随初定位走（rw_pos = EOF——否则首写回卷 fd 到 0 覆盖旧内容）。
+    let seek_to_end = acc.seek_to_end;
+    if seek_to_end {
+        let _ = f.seek(io::SeekFrom::End(0));
+    }
+    // 方向位随访问面（FileMode 驱动 is_readable/is_writable——oracle
+    // `RDONLY 后 puts 报 wasn't opened for writing` 钉形）。
+    let file: Box<dyn Channel> = match (acc.read, acc.write) {
+        (true, true) => {
+            if seek_to_end {
+                let end = f.stream_position().unwrap_or(0);
+                Box::new(FileChannel::new_readwrite_at(f, end))
+            } else {
+                Box::new(FileChannel::new_readwrite(f))
+            }
+        }
+        (true, false) => Box::new(FileChannel::new_read(f)),
+        (false, true) => Box::new(FileChannel::new_write(f)),
+        _ => Box::new(FileChannel::new_readwrite(f)),
     };
-    let file = match mode {
-        "r" => {
-            let f = std::fs::File::open(path)?;
-            Box::new(FileChannel::new_read(f)) as Box<dyn Channel>
-        }
-        "w" => {
-            let f = std::fs::File::create(path)?;
-            Box::new(FileChannel::new_write(f)) as Box<dyn Channel>
-        }
-        "a" => {
-            let f = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
-            Box::new(FileChannel::new_write(f)) as Box<dyn Channel>
-        }
-        "r+" | "RDWR" => {
-            let f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-            Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
-        }
-        "w+" => {
-            let f = std::fs::OpenOptions::new()
-                .read(true).write(true).create(true).truncate(true).open(path)?;
-            Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
-        }
-        "a+" => {
-            let f = std::fs::OpenOptions::new()
-                .read(true).append(true).create(true).open(path)?;
-            Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
-        }
-        _ => {
-            // POSIX 标志列表（Tcl 8.6：RDONLY/WRONLY/RDWR/APPEND/
-            // BINARY/CREAT/EXCL/NOCTTY/NONBLOCK/TRUNC 的列表）。
-            let Some(acc) = parse_posix_access(mode) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "invalid access mode \"{}\": must be APPEND, BINARY, CREAT, EXCL, NOCTTY, NONBLOCK, RDONLY, RDWR, TRUNC, or WRONLY",
-                        mode
-                    ),
-                ));
-            };
-            binary = acc.binary;
-            let mut opts = std::fs::OpenOptions::new();
-            opts.read(acc.read).write(acc.write);
-            if acc.append {
-                opts.append(true);
-            }
-            if acc.create {
-                opts.create(true);
-            }
-            if acc.truncate {
-                opts.truncate(true);
-            }
-            if acc.exclusive && acc.create {
-                opts.create_new(true);
-            }
-            let f = opts.open(path)?;
-            Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
-        }
-    };
-    Ok((file, binary))
+    Ok((file, acc.binary))
 }
+
+/// 访问串解析错误包装（io::Error 承载 + kind 识别——cmd_open 的错误
+/// 分面用）。
+#[derive(Debug)]
+pub(crate) struct OpenAccessError(pub(crate) AccessError);
+
+impl std::fmt::Display for OpenAccessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.message())
+    }
+}
+
+impl std::error::Error for OpenAccessError {}
+

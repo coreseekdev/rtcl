@@ -79,14 +79,41 @@ fn resolve_prefix(table: &[&'static str], s: &str) -> std::result::Result<&'stat
 // ---------- open ----------
 
 pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 || args.len() > 3 {
+    // tclIOCmd.c Tcl_OpenObjCmd：objc 2..4（name ?access? ?permissions?）。
+    if args.len() < 2 || args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
             "open", 2, args.len(),
-            "open fileName ?access?",
+            "fileName ?access? ?permissions?",
         ));
     }
     let path = args[1].as_str();
     let mode = if args.len() >= 3 { args[2].as_str() } else { "r" };
+    // 3 参 permissions（legacy 八进制 0xxx 支持——Tcl_OpenObjCmd 同面；
+    // GetInt 失败 = expected integer but got "X"，EC TCL VALUE NUMBER）。
+    let mut permissions: u32 = 0o666;
+    if args.len() == 4 {
+        let perm = args[3].as_str();
+        let legacy_octal = {
+            let t = perm.trim_start();
+            t.starts_with('0') && t.len() > 1 && t[1..].bytes().all(|b| (b'0'..=b'7').contains(&b))
+        };
+        let parsed = if legacy_octal {
+            let rest = perm.trim_start()[1..].to_string();
+            i64::from_str_radix(&format!("0o{}", rest), 8).ok()
+        } else {
+            args[3].as_int()
+        };
+        match parsed {
+            Some(v) if v >= 0 => permissions = v as u32,
+            _ => {
+                super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                return Err(Error::runtime(
+                    format!("expected integer but got \"{}\"", perm),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+        }
+    }
 
     // Pipe channel: open |command ?mode?
     if let Some(cmd_str) = path.strip_prefix('|') {
@@ -122,16 +149,30 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
-    let (chan, binary) = interp.host_fs.open(path, mode).map_err(|e| {
-        let msg = e.to_string();
-        if e.kind() == std::io::ErrorKind::InvalidInput
-            && msg.starts_with("invalid access mode")
-        {
-            super::list::set_error_code(interp, "NONE");
-            Error::Msg(msg)
-        } else {
-            super::io::posix_error(interp, format!("couldn't open \"{}\"", path), &e)
+    let (chan, binary) = interp.host_fs.open(path, mode, permissions).map_err(|e| {
+        // 访问串解析错误面（AccessError 随 io::Error 承载）：EC 与
+        // errorInfo 装饰按形（tclIOUtil.c invAccessMode / TclGetOpenMode）。
+        if e.kind() == std::io::ErrorKind::InvalidInput {
+            if let Some(acc) = e.get_ref().and_then(|r| r.downcast_ref::<crate::channel::OpenAccessError>()) {
+                if let crate::channel::AccessError::SplitList(msg) = &acc.0 {
+                    // 12.6 钉形：errorInfo = 消息 + while-processing 行
+                    //（命令帧装饰随后由 eval 层补）。
+                    let info = format!(
+                        "{}\n    while processing open access modes \"{}\"",
+                        msg, mode
+                    );
+                    interp.err_info = Some(info);
+                    interp.err_fresh = false;
+                }
+                if acc.0.has_ec() {
+                    super::list::set_error_code(interp, "TCL OPENMODE INVALID");
+                } else {
+                    super::list::set_error_code(interp, "NONE");
+                }
+                return Error::Msg(acc.0.message());
+            }
         }
+        super::io::posix_error(interp, format!("couldn't open \"{}\"", path), &e)
     })?;
     let id = interp
         .channels
@@ -139,69 +180,117 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .map_err(|e| {
             super::io::posix_error(interp, format!("couldn't open \"{}\"", path), &e)
         })?;
+    // -stat 实值面（iocmd-13.12）：文件通道记打开路径。
+    interp.channels.set_channel_path(&id, path);
     Ok(Value::from_str(&id))
 }
 
 fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
-    let parts: Vec<&str> = cmd_str.split_whitespace().collect();
-    if parts.is_empty() {
+    // tclPipe.c Tcl_OpenCommandChannel + Tcl_CreatePipeline 的 |open 面：
+    // * 命令串 = **Tcl 列表**（Tcl_SplitList——引号剥离，11.1 的
+    //   `cat < "test4"` 词面）；
+    // * 重定向词 `<`/`<<`/`>`（单级，文件词跟其后——io-44.5 面扩展
+    //   `>` 输出重定向）；
+    // * 模式经 TclGetOpenMode（O_ACCMODE 决定接哪端：RDONLY → STDOUT、
+    //   WRONLY → STDIN、RDWR → 双端）；TCL_ENFORCE_MODE 律（11.1/11.3
+    //   钉形）：接端与命令自带重定向冲突 = BADREDIRECT 错误（spawn 前
+    //   判——oracle 不跑子进程、不落重定向文件）。
+    let words: Vec<String> = match crate::value::parse_list_full(cmd_str) {
+        Ok(ws) => ws.iter().map(|v| v.as_str().to_string()).collect(),
+        Err(e) => {
+            super::list::set_error_code(interp, e.code);
+            return Err(Error::runtime(e.message, crate::error::ErrorCode::Generic));
+        }
+    };
+    if words.is_empty() {
         return Err(io_err_str("empty pipe command"));
     }
 
-    // X13/io-44.5（tclsh Tcl_CreatePipeline 的 |cmd 重定向面
-    // 2026-12-09）：`<< 数据`（herestring——数据为子进程 stdin，写后
-    // 即关 = cat << foo 的 EOF 律）、`< 文件`。原形不剥 → `<<` 进词表
-    // 当字面文件名（cat 报 couldn't open "<<"）。
     let mut herestring: Option<String> = None;
     let mut infile: Option<String> = None;
-    let mut cmd_parts: Vec<&str> = Vec::new();
+    let mut outfile: Option<String> = None;
+    let mut cmd_parts: Vec<String> = Vec::new();
     let mut i = 0usize;
-    while i < parts.len() {
-        match parts[i] {
-            "<<" if i + 1 < parts.len() => {
-                herestring = Some(parts[i + 1].to_string());
+    while i < words.len() {
+        match words[i].as_str() {
+            "<<" if i + 1 < words.len() => {
+                herestring = Some(words[i + 1].clone());
                 i += 2;
             }
-            "<" if i + 1 < parts.len() => {
-                infile = Some(parts[i + 1].to_string());
+            "<" if i + 1 < words.len() => {
+                infile = Some(words[i + 1].clone());
+                i += 2;
+            }
+            ">" if i + 1 < words.len() => {
+                outfile = Some(words[i + 1].clone());
                 i += 2;
             }
             p => {
-                cmd_parts.push(p);
+                cmd_parts.push(p.to_string());
                 i += 1;
             }
         }
     }
+    if cmd_parts.is_empty() {
+        return Err(io_err_str("empty pipe command"));
+    }
 
-    let mut child_cmd = std::process::Command::new(cmd_parts[0]);
+    // 模式解析（TclGetOpenMode 单源——字母形/POSIX 列表形同文件通道）。
+    let acc = crate::channel::parse_open_access(mode).map_err(|e| {
+        if e.has_ec() {
+            super::list::set_error_code(interp, "TCL OPENMODE INVALID");
+        } else {
+            super::list::set_error_code(interp, "NONE");
+        }
+        Error::Msg(e.message())
+    })?;
+    let want_read = acc.read;
+    let want_write = acc.write;
+
+    // TCL_ENFORCE_MODE（tclPipe.c 1052-1068）：命令自带重定向与接端
+    // 冲突 → BADREDIRECT（spawn 前判——重定向文件不落、子进程不跑）。
+    if want_read && outfile.is_some() {
+        super::list::set_error_code(interp, "TCL OPERATION EXEC BADREDIRECT");
+        return Err(Error::runtime(
+            "can't read output from command: standard output was redirected",
+            crate::error::ErrorCode::Generic,
+        ));
+    }
+    if want_write && (infile.is_some() || herestring.is_some()) {
+        super::list::set_error_code(interp, "TCL OPERATION EXEC BADREDIRECT");
+        return Err(Error::runtime(
+            "can't write input to command: standard input was redirected",
+            crate::error::ErrorCode::Generic,
+        ));
+    }
+
+    let mut child_cmd = std::process::Command::new(&cmd_parts[0]);
     child_cmd.args(&cmd_parts[1..]);
 
-    match mode {
-        "r" => {
-            child_cmd.stdout(std::process::Stdio::piped());
-        }
-        "w" => {
-            child_cmd.stdin(std::process::Stdio::piped());
-        }
-        "r+" | "w+" => {
-            child_cmd.stdin(std::process::Stdio::piped());
-            child_cmd.stdout(std::process::Stdio::piped());
-        }
-        _ => {
-            child_cmd.stdout(std::process::Stdio::piped());
-        }
-    }
-    if herestring.is_some() {
+    if want_write || herestring.is_some() {
         child_cmd.stdin(std::process::Stdio::piped());
+    }
+    if want_read {
+        child_cmd.stdout(std::process::Stdio::piped());
     }
     if let Some(path) = &infile {
         let fh = std::fs::File::open(path)
             .map_err(|e| io_err_str(format!("couldn't open \"{}\": {}", path, e)))?;
         child_cmd.stdin(std::process::Stdio::from(fh));
     }
+    if let Some(path) = &outfile {
+        let fh = std::fs::File::create(path)
+            .map_err(|e| io_err_str(format!("couldn't open \"{}\": {}", path, e)))?;
+        child_cmd.stdout(std::process::Stdio::from(fh));
+    }
 
+    // 11.4 钉形：execute 失败报**首词** + POSIX EC（posix_error 面）。
     let mut child = child_cmd.spawn().map_err(|e| {
-        io_err_str(format!("couldn't execute \"{}\": {}", cmd_str, e))
+        super::io::posix_error(
+            interp,
+            format!("couldn't execute \"{}\"", cmd_parts[0]),
+            &e,
+        )
     })?;
 
     // herestring：spawn 后写数据、立即收管（子进程读到 EOF——
@@ -256,8 +345,12 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // tclsh：close 中止涉及该通道的后台拷贝（静默——无回调、无错误）。
     cancel_copy_jobs(interp, id);
-    close_reflected(interp, id)?;
-    interp.channels.close(id).map_err(io_err)?;
+    // iocmd-22.x（oracle 钉形）：finalize/drain 的错误**不阻**表项摘除
+    // ——通道必亡（错误照常上抛，file channels rc* 事后为空）。
+    let reflected_res = close_reflected(interp, id);
+    let close_res = interp.channels.close(id).map_err(io_err);
+    reflected_res?;
+    close_res?;
     Ok(Value::empty())
 }
 
@@ -265,10 +358,16 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage("read", 2, args.len(), "channel ?numBytes?"));
+        // iocmd-4.x（oracle 钉形）：read 的 usage 双用法文案。
+        return Err(Error::wrong_args_msg(
+            "wrong # args: should be \"read channel ?numChars?\" or \"read ?-nonewline? channel\""
+                .to_string(),
+        ));
     }
 
     let mut i = 1;
+    // iocmd-4.5（oracle 钉形）：-nonewline 为**exact**匹配——前缀
+    // （`-nonew`）不缩写，落通道名解析（can not find channel "-nonew"）。
     let nonewline = if args[i].as_str() == "-nonewline" {
         i += 1;
         true
@@ -277,10 +376,20 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
 
     if i >= args.len() {
-        return Err(Error::wrong_args_with_usage("read", 2, args.len(), "?-nonewline? channel ?numBytes?"));
+        return Err(Error::wrong_args_msg(
+            "wrong # args: should be \"read channel ?numChars?\" or \"read ?-nonewline? channel\""
+                .to_string(),
+        ));
     }
 
     let chan_id = args[i].as_str();
+
+    // iocmd-4.5（oracle 钉形）：通道解析先于 numChars 求值
+    //（`read -nonew file4` 报 can not find channel "-nonew"）。
+    let is_reflected = interp.reflected.contains_key(chan_id);
+    if !is_reflected && !interp.channels.contains(chan_id) {
+        return Err(chan_not_found(interp, chan_id));
+    }
 
     // `read channel numBytes`
     let count: Option<i64> = if i + 1 < args.len() {
@@ -311,9 +420,6 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Ok(Value::from_str(&s));
     }
 
-    if !interp.channels.contains(chan_id) {
-        return Err(chan_not_found(interp, chan_id));
-    }
     // Channel transforms (chan push) filter bytes through their handler.
     let transform = interp.transforms.get(chan_id).cloned();
     if let Some(t) = &transform {
@@ -456,6 +562,52 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !interp.channels.contains(chan_id) {
         return Err(chan_not_found(interp, chan_id));
     }
+    // iocmd-28.10-18（oracle 钉形）：reflected 通道的 seek = 方法调用
+    //（offset + origin 词原样传入；结果整数 ≥ 0 吞掉返空、负 = "Tried
+    // to seek before origin"、非整 = expected integer、错误/bad code
+    // 原样上抛）；seek 方法未公布 = EINVAL seek 错面。
+    let origin_word = if args.len() == 4 {
+        match args[3].as_str() {
+            "start" | "current" | "end" => args[3].as_str().to_string(),
+            other => {
+                super::list::set_error_code(
+                    interp,
+                    &format!("TCL LOOKUP INDEX origin {}", crate::value::tcl_quote(other)),
+                );
+                return Err(Error::runtime(
+                    format!("bad origin \"{}\": must be start, current, or end", other),
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+        }
+    } else {
+        "start".to_string()
+    };
+    if let Some(info) = interp.reflected.get(chan_id).cloned() {
+        if !info.methods.iter().any(|m| m == "seek") {
+            super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+            return Err(Error::runtime(
+                format!("error during seek on \"{}\": invalid argument", chan_id),
+                crate::error::ErrorCode::InvalidOp,
+            ));
+        }
+        return invoke_handler(
+            interp,
+            &info.prefix,
+            &["seek", &info.handle, args[2].as_str(), &origin_word],
+        )
+        .and_then(|v| match v.as_int() {
+            Some(p) if p >= 0 => Ok(Value::empty()),
+            Some(_) => Err(Error::runtime(
+                "Tried to seek before origin".to_string(),
+                crate::error::ErrorCode::Generic,
+            )),
+            None => Err(Error::runtime(
+                format!("expected integer but got \"{}\"", v.as_str()),
+                crate::error::ErrorCode::Generic,
+            )),
+        });
+    }
     let offset = args[2].as_int().ok_or_else(|| {
         // Tcl_GetInt 失败：TCL VALUE NUMBER（read 计数同款）。
         super::list::set_error_code(interp, "TCL VALUE NUMBER");
@@ -522,6 +674,26 @@ pub fn cmd_tell(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if has_copy_job(interp, chan_id) {
         // tclsh：后台拷贝期间 tell 返回 -1（不抛错）。
         return Ok(Value::from_int(-1));
+    }
+    // iocmd-28.x（oracle 钉形）：reflected 通道的 tell = `seek 0 current`
+    // 方法调用——seek 方法未公布 → -1；结果整数原样；错误（含 bad
+    // code）上抛。
+    if let Some(info) = interp.reflected.get(chan_id).cloned() {
+        if !info.methods.iter().any(|m| m == "seek") {
+            return Ok(Value::from_int(-1));
+        }
+        return invoke_handler(interp, &info.prefix, &["seek", &info.handle, "0", "current"])
+            .and_then(|v| match v.as_int() {
+                Some(p) if p >= 0 => Ok(Value::from_int(p)),
+                Some(_) => Err(Error::runtime(
+                    "Tried to seek before origin".to_string(),
+                    crate::error::ErrorCode::Generic,
+                )),
+                None => Err(Error::runtime(
+                    format!("expected integer but got \"{}\"", v.as_str()),
+                    crate::error::ErrorCode::Generic,
+                )),
+            });
     }
     let mut ch = interp.channels.get_mut(chan_id).unwrap();
     // tclsh：不可 seek 的通道 tell 返回 -1（Tcl_Tell 失败不抛错）——
@@ -736,7 +908,10 @@ fn translation_query(
 }
 
 pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
+    // iocmd-8.2（oracle 钉形）：形状先于通道解析——extras > 1 且为奇数
+    // = wrong # args（配对错位；extras=1 是单键查询形，不在此列）。
+    let extras = args.len().saturating_sub(2);
+    if args.len() < 2 || (extras > 1 && extras % 2 != 0) {
         return Err(Error::wrong_args_with_usage("fconfigure", 2, args.len(), "channel ?-option value ...?"));
     }
     let chan_id = args[1].as_str();
@@ -793,9 +968,15 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else {
             eof
         };
+        // 9.1 binary 内部对象的查询渲染（同 cget 面——iso8859-1）。
+        let enc_display = if cfg.encoding == "binary" {
+            "iso8859-1"
+        } else {
+            &cfg.encoding
+        };
         let mut result = format!(
             "-blocking {} -buffering {} -buffersize {} -encoding {} -eofchar {} {} -translation {}",
-            blocking, buffering, cfg.buffer_size, cfg.encoding, eof_field, profile_elem, trans_field,
+            blocking, buffering, cfg.buffer_size, enc_display, eof_field, profile_elem, trans_field,
         );
         // zlib push 变换通道（task/pushchan）：全查询尾部追加
         // `-checksum <n> -dictionary <回显>`；gunzip 换 `-header <dict>`
@@ -807,6 +988,39 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             if let Some(header) = info.header {
                 let _ = write!(result, " -header {{{}}}", header);
+            }
+        }
+        // iocmd-25.x（oracle 钉形）：reflected 通道的全查询 → handler 的
+        // `cgetall` 追加在标准键之后（坏结果原样上抛——非 list/奇数元/
+        // 错误返回/bad code 各按其形）。
+        if let Some(info) = interp.reflected.get(chan_id).cloned() {
+            if info.methods.iter().any(|m| m == "cgetall") {
+                let res = invoke_handler(interp, &info.prefix, &["cgetall", &info.handle])?;
+                let elems = match Value::from_str(res.as_str()).as_list_strict() {
+                    Ok(e) => e,
+                    Err(e) => {
+                        super::list::set_error_code(interp, "NONE");
+                        return Err(Error::runtime(e.message, crate::error::ErrorCode::Generic));
+                    }
+                };
+                if elems.len() % 2 != 0 {
+                    super::list::set_error_code(interp, "NONE");
+                    return Err(Error::runtime(
+                        format!(
+                            "Expected list with even number of elements, got {} element{} instead",
+                            elems.len(),
+                            if elems.len() == 1 { "" } else { "s" }
+                        ),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                if !elems.is_empty() {
+                    let _ = write!(
+                        result,
+                        " {}",
+                        Value::from_list(&elems).as_str()
+                    );
+                }
             }
         }
         if is_socket {
@@ -876,6 +1090,17 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let opt = match resolve_prefix(table, args[2].as_str()) {
             Ok(o) => o,
             Err(()) => {
+                // iocmd-27.x（oracle 钉形）：reflected 通道的未知键 →
+                // handler 的 `cget <option>` 转发（结果原样；错误原样）。
+                if let Some(info) = interp.reflected.get(chan_id).cloned() {
+                    if info.methods.iter().any(|m| m == "cget") {
+                        return invoke_handler(
+                            interp,
+                            &info.prefix,
+                            &["cget", &info.handle, args[2].as_str()],
+                        );
+                    }
+                }
                 // Tcl's fconfigure does not attach an errorCode here.
                 super::list::set_error_code(interp, "NONE");
                 return Err(super::list::tcl_err(format!(
@@ -894,15 +1119,62 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 crate::channel::Buffering::None => "none",
             }),
             "-buffersize" => Value::from_int(cfg.buffer_size as i64),
-            "-encoding" => Value::from_str(&cfg.encoding),
+            // 9.1 的 binary 内部对象改名面：-encoding 查询渲染
+            // iso8859-1（tclIO.c UpdateInterest/GetBinaryEncoding——
+            // oracle 实测 -translation binary 后 -encoding = iso8859-1）。
+            "-encoding" => Value::from_str(if cfg.encoding == "binary" {
+                "iso8859-1"
+            } else {
+                &cfg.encoding
+            }),
             "-eofchar" => eofchar_query(cfg.eofchar_in),
             "-profile" => Value::from_str(&cfg.profile),
             "-stat" => {
                 // 9.1 oracle：dev ino nlink uid gid size blocks blksize
-                // atime mtime ctime mode type。Channel trait 无路径面——
-                // 当前出零值定形列表（无探针查询；真实 stat 待 trait
-                // 扩展 file_path 面）。
+                // atime mtime ctime mode type（实值——iocmd-13.12 钉形：
+                // type/size 随打开路径活取；非文件通道 = 零值定形）。
                 let iv = |v: i64| Value::from_int(v);
+                let mut stat_md: Option<std::fs::Metadata> = interp
+                    .channels
+                    .channel_path(chan_id)
+                    .and_then(|p| std::fs::metadata(p).ok());
+                #[cfg(not(unix))]
+                {
+                    stat_md = None;
+                }
+                #[cfg(unix)]
+                if let Some(md) = stat_md.clone() {
+                    use std::os::unix::fs::MetadataExt;
+                    let ftype = if md.is_dir() { "directory" } else { "file" };
+                    return Ok(Value::from_list(&[
+                        Value::from_str("dev"),
+                        iv(md.dev() as i64),
+                        Value::from_str("ino"),
+                        iv(md.ino() as i64),
+                        Value::from_str("nlink"),
+                        iv(md.nlink() as i64),
+                        Value::from_str("uid"),
+                        iv(md.uid() as i64),
+                        Value::from_str("gid"),
+                        iv(md.gid() as i64),
+                        Value::from_str("size"),
+                        iv(md.size() as i64),
+                        Value::from_str("blocks"),
+                        iv(md.blocks() as i64),
+                        Value::from_str("blksize"),
+                        iv(md.blksize() as i64),
+                        Value::from_str("atime"),
+                        iv(md.atime() as i64),
+                        Value::from_str("mtime"),
+                        iv(md.mtime() as i64),
+                        Value::from_str("ctime"),
+                        iv(md.ctime() as i64),
+                        Value::from_str("mode"),
+                        iv(md.mode() as i64),
+                        Value::from_str("type"),
+                        Value::from_str(ftype),
+                    ]));
+                }
                 Value::from_list(&[
                     Value::from_str("dev"),
                     iv(0),
@@ -1025,6 +1297,24 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let opt = match resolve_prefix(set_table, args[i].as_str()) {
             Ok(o) => o,
             Err(()) => {
+                // iocmd-26.x（oracle 钉形）：reflected 通道的未知键 →
+                // handler 的 `configure <option> <value>` 转发（错误/
+                // bad code 原样上抛）。
+                if let Some(info) = interp.reflected.get(chan_id).cloned() {
+                    if info.methods.iter().any(|m| m == "configure") {
+                        return invoke_handler(
+                            interp,
+                            &info.prefix,
+                            &[
+                                "configure",
+                                &info.handle,
+                                args[i].as_str(),
+                                args[i + 1].as_str(),
+                            ],
+                        )
+                        .map(|_| Value::empty());
+                    }
+                }
                 super::list::set_error_code(interp, "NONE");
                 return Err(super::list::tcl_err(format!(
                     "bad option \"{}\": should be one of {}",
@@ -1268,6 +1558,10 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     cfg.translation_in = in_mode;
                     cfg.translation_out = out_mode;
                     if binary {
+                        // iocmd-8.9 + tclIO.c SetChannelOption（oracle 钉形
+                        // 2026-12-10）：-translation binary 连带编码 =
+                        // **binary 内部对象**（GetBinaryEncoding——-encoding
+                        // 查询渲染 iso8859-1，isbinary 按对象身份为真）。
                         cfg.encoding = "binary".to_string();
                         cfg.dec_state = 0;
                         cfg.enc_started = false;
@@ -1356,6 +1650,9 @@ pub struct ReflectedChannel {
     pub prefix: Vec<String>,
     /// This channel's handle (`rc0`, `rc1`, ...).
     pub handle: String,
+    /// EAGAIN 后的 writable 兴趣挂起标记（write_watch_armed——排空后
+    /// watch 还原一次；interest 未变不回灌，iocmd-30.4 钉形）。
+    pub write_watch_armed: bool,
     /// Access modes: a subset of `read` / `write`.
     pub modes: Vec<String>,
     /// Methods the handler advertised (canonical names).
@@ -1428,16 +1725,56 @@ fn handler_script(prefix: &[String], args: &[&str]) -> String {
 /// 形；watch 臂全吞由调用点既有语义保持，帧无从观察）。errorCode 不装
 /// （= handler 自留）。
 fn invoke_handler(interp: &mut Interp, prefix: &[String], args: &[&str]) -> Result<Value> {
-    let r = interp.eval(&handler_script(prefix, args));
-    if let Err(e) = r {
-        if interp.err_is_error(&e) {
+    let script = handler_script(prefix, args);
+    match interp.eval(&script) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            if interp.err_is_error(&e) {
+                let sub = args.first().copied().unwrap_or("");
+                interp.err_exit_frame_raw(&format!("chan handler subcommand \"{}\"", sub));
+                return Err(e);
+            }
+            // 非 ok 非 error 完成码 → InvokeTclMethod 的 bad code 转换
+            //（tclIORChan.c 2413-2429：结果重置、bad code 消息、命令帧
+            // 信息、subcommand 尾帧；EC 归 NONE——iocmd-23.5-8/24.9-13/
+            // 25.7-10/29.7-10 钉形）。
+            let code = match &e {
+                crate::error::Error::ControlFlow {
+                    kind: crate::error::ControlFlow::Return,
+                    ret_code,
+                    ..
+                } => *ret_code,
+                _ if e.is_break() => 3,
+                _ if e.is_continue() => 4,
+                _ => 2,
+            };
+            let msg = format!("chan handler returned bad code: {}", code);
             let sub = args.first().copied().unwrap_or("");
-            interp.err_exit_frame_raw(&format!("chan handler subcommand \"{}\"", sub));
+            interp.err_info = Some(format!(
+                "{}\n    while executing\n\"{}\"\n    (chan handler subcommand \"{}\")",
+                msg, script, sub
+            ));
+            interp.err_fresh = false;
+            Err(Error::runtime(msg, crate::error::ErrorCode::Generic))
         }
-        Err(e)
-    } else {
-        r
     }
+}
+
+/// ErrnoReturn（tclIORChan.c 2497-2521 对应物）：handler 错误的**结果
+/// 串**errno 信号——"EAGAIN" → EAGAIN；负整数 → 该 errno；其余 None。
+/// iocmd-23.10（read EAGAIN = 无数据非 EOF）/ 24.15（write EAGAIN =
+/// 缓存 + watch writable）/ 24.3（write -1 = EINVAL 静默缓存）钉形。
+fn handler_errno_signal(e: &Error) -> Option<i32> {
+    let msg = e.message_text();
+    if msg == "EAGAIN" {
+        return Some(11); // EAGAIN
+    }
+    if let Ok(n) = msg.parse::<i32>() {
+        if n < 0 {
+            return Some(-n);
+        }
+    }
+    None
 }
 
 // ── reflected 就绪事件层（task/reflected：watch 协议 + postevent 同步派发）
@@ -1734,8 +2071,12 @@ fn missing_required_methods(prefix: &[String]) -> Error {
     )
 }
 
-/// Validate the list returned by a handler's `initialize`: every element
-/// must uniquely prefix-match a method of the channel kind.
+/// Validate the list returned by a handler's `initialize`（tclIORChan.c
+/// 608-642 对应物，iocmd-21.8/9/12 钉形）：
+/// * 非 list 结果 → `chan handler "<p> <kind>" returned non-list: <raw>`；
+/// * 元素**逆序**走查（listc--）、EXACT 匹配（GetIndexFromObj TCL_EXACT
+///   ——`-nonew` 同律，前缀不缩写）；坏词消息 = `chan handler
+///   "<p> <kind>" returned bad method "X": must be …`。
 fn validate_handler_methods(
     interp: &mut Interp,
     prefix: &[String],
@@ -1746,38 +2087,46 @@ fn validate_handler_methods(
     let raw = returned.as_str();
     let elems = match Value::from_str(raw).as_list_strict() {
         Ok(e) => e,
-        Err(e) => {
-            super::list::set_error_code(interp, e.code);
-            return Err(Error::runtime(e.message.clone(), crate::error::ErrorCode::Generic));
+        Err(_) => {
+            // iocmd-21.8/9：初始化结果非 list → non-list 形消息
+            //（解析错误原文不入消息——raw 结果入）。
+            super::list::set_error_code(interp, "NONE");
+            return Err(Error::runtime(
+                format!(
+                    "chan handler \"{} {}\" returned non-list: {}",
+                    prefix.join(" "),
+                    kind,
+                    raw
+                ),
+                crate::error::ErrorCode::Io,
+            ));
         }
     };
     let mut methods = Vec::new();
-    for el in &elems {
+    for el in elems.iter().rev() {
         let name = el.as_str();
-        match resolve_prefix(table, name) {
-            Ok(m) => methods.push(m.to_string()),
-            Err(()) => {
-                interp.global_insert(
-                    "errorCode".to_string(),
+        if !table.contains(&name) {
+            interp.global_insert(
+                "errorCode".to_string(),
 // perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
-                    Value::from_str(&format!(
-                        "TCL LOOKUP INDEX method {}",
-                        crate::value::tcl_quote(name)
-                    )),
-                );
-                interp.err_code_raised = true;
-                return Err(Error::runtime(
-                    format!(
-                        "chan handler \"{} {}\" returned bad method \"{}\": must be {}",
-                        prefix.join(" "),
-                        kind,
-                        name,
-                        must_be_list(table)
-                    ),
-                    crate::error::ErrorCode::Io,
-                ));
-            }
+                Value::from_str(&format!(
+                    "TCL LOOKUP INDEX method {}",
+                    crate::value::tcl_quote(name)
+                )),
+            );
+            interp.err_code_raised = true;
+            return Err(Error::runtime(
+                format!(
+                    "chan handler \"{} {}\" returned bad method \"{}\": must be {}",
+                    prefix.join(" "),
+                    kind,
+                    name,
+                    must_be_list(table)
+                ),
+                crate::error::ErrorCode::Io,
+            ));
         }
+        methods.push(name.to_string());
     }
     Ok(methods)
 }
@@ -1789,7 +2138,9 @@ pub fn cmd_fcopy(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let _ = args;
     // chan_copy raises `chan copy ...` usage text; retag the few usage
     // paths by pre-validating here with the fcopy text.
-    if args.len() < 2 || args.len() > 6 {
+    // 7 = 头词 + input + output + 4 选项词（oracle `-command bar -size
+    // foo` 序合法——15.12 钉形）。
+    if args.len() < 2 || args.len() > 7 {
         return Err(Error::wrong_args_msg(
             "wrong # args: should be \"fcopy input output ?-size size? ?-command callback?\""
                 .to_string(),
@@ -2475,7 +2826,7 @@ fn chan_not_found_reflected(interp: &mut Interp, id: &str) -> Error {
 }
 
 /// `chan names ?pattern?` — live channels in creation order.
-fn chan_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+pub(crate) fn chan_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 1 {
         return Err(Error::wrong_args_msg(
             "wrong # args: should be \"chan names ?pattern?\"".to_string(),
@@ -2654,24 +3005,52 @@ fn chan_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     )?;
     let methods =
         validate_handler_methods(interp, &prefix, "initialize", REFLECTED_METHODS, &returned)?;
-    // A usable channel needs initialize/finalize/watch plus every
-    // direction it was created with.
-    let mut required = vec!["initialize", "finalize", "watch"];
-    if modes.iter().any(|m| m == "read") {
-        required.push("read");
-    }
-    if modes.iter().any(|m| m == "write") {
-        required.push("write");
-    }
-    for r in required {
+    // tclIORChan.c 643-678 的校验序（iocmd-21.10/13/14/15/16/17 钉形）：
+    // ① REQUIRED = initialize|finalize|watch；② mode 方向各查
+    // `lacks a "read"/"write" method`；③ cget/cgetall 配对。
+    for r in ["initialize", "finalize", "watch"] {
         if !methods.iter().any(|m| m == r) {
             return Err(missing_required_methods(&prefix));
         }
+    }
+    let name = prefix.join(" ");
+    if modes.iter().any(|m| m == "read") && !methods.iter().any(|m| m == "read") {
+        return Err(Error::runtime(
+            format!("chan handler \"{}\" lacks a \"read\" method", name),
+            crate::error::ErrorCode::Io,
+        ));
+    }
+    if modes.iter().any(|m| m == "write") && !methods.iter().any(|m| m == "write") {
+        return Err(Error::runtime(
+            format!("chan handler \"{}\" lacks a \"write\" method", name),
+            crate::error::ErrorCode::Io,
+        ));
+    }
+    let has_cget = methods.iter().any(|m| m == "cget");
+    let has_cgetall = methods.iter().any(|m| m == "cgetall");
+    if has_cget && !has_cgetall {
+        return Err(Error::runtime(
+            format!(
+                "chan handler \"{}\" supports \"cget\" but not \"cgetall\"",
+                name
+            ),
+            crate::error::ErrorCode::Io,
+        ));
+    }
+    if has_cgetall && !has_cget {
+        return Err(Error::runtime(
+            format!(
+                "chan handler \"{}\" supports \"cgetall\" but not \"cget\"",
+                name
+            ),
+            crate::error::ErrorCode::Io,
+        ));
     }
 
     let info = ReflectedChannel {
         prefix,
         handle: handle.clone(),
+        write_watch_armed: false,
         modes,
         methods,
         at_eof: false,
@@ -2964,19 +3343,24 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
             if want == 0 {
                 break;
             }
-            let chunk = {
+            // iocmd-32.3（oracle 钉形）：reflected 源的拷贝走 handler 的
+            // read 方法（placeholder 直读恒空 = 假 EOF 热旋根因）；处理器
+            // 读中 close 通道 → EINVAL 错面（21.22 同律）。
+            let chunk: Result<String> = if interp.reflected.contains_key(&from) {
+                reflected_pull_chunk_ref(interp, &from, want)
+            } else {
                 let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&from).unwrap();
-                crate::channel::channel_read_chars_cfg(&mut *ch, &mut *cfg, want)
+                crate::channel::channel_read_chars_cfg(&mut *ch, &mut *cfg, want).map_err(|e| {
+                    Error::runtime(
+                        format!("error reading \"{}\": {}", from, e),
+                        crate::error::ErrorCode::Io,
+                    )
+                })
             };
             let chunk = match chunk {
                 Ok(c) if c.is_empty() => break,
                 Ok(c) => c,
-                Err(e) => {
-                    return Err(Error::runtime(
-                        format!("error reading \"{}\": {}", from, e),
-                        crate::error::ErrorCode::Io,
-                    ))
-                }
+                Err(e) => return Err(e),
             };
             let chars = chunk.chars().count() as i64;
             let chunk = if src_enc == "binary" && dst_enc != "binary" {
@@ -3206,6 +3590,9 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
         let outcome = run_copy_job(interp, &mut job);
         match outcome {
             CopyStep::Pending => {
+                if std::env::var_os("RTCL_53DBG").is_some() {
+                    eprintln!("53DBG pump-pending copied={}", job.copied);
+                }
                 // X13/io-53.3（oracle TclCopyChannel 非阻塞律
                 // 2026-12-09）：源现无数据（EAGAIN 面）——job 回队，
                 // 让到下一泵程（readable 到达再续）；本泵程不再顶旋。
@@ -3213,6 +3600,9 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                 break;
             }
             CopyStep::Done(total) => {
+                if std::env::var_os("RTCL_53DBG").is_some() {
+                    eprintln!("53DBG pump-done total={} job-from={} job-to={}", total, job.from, job.to);
+                }
                 restore_copy_source_blocking(interp, &job);
                 fired += 1;
                 fired += 1;
@@ -3303,7 +3693,13 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                 crate::channel::channel_read_translated_bytes_cfg(&mut *ch, &mut *cfg, want)
             };
             match bytes {
-                Ok(b) if b.is_empty() => return copy_source_pending(interp, job),
+                Ok(b) if b.is_empty() => {
+                    if std::env::var_os("RTCL_53DBG").is_some() {
+                        let st = interp.channels.get(&job.from).map(|c| (c.eof(), c.input_blocked(), c.channel_type().to_string()));
+                        eprintln!("53DBG empty-read state={:?} copied={}", st, job.copied);
+                    }
+                    return copy_source_pending(interp, job)
+                }
                 Ok(b) => {
                     let wr = {
                         let (mut ch, _cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
@@ -3313,12 +3709,20 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                         }
                         r
                     };
-                    if let Err(_e) = wr {
+                    if let Err(e2) = &wr {
+                        if std::env::var_os("RTCL_53DBG").is_some() {
+                            eprintln!("53DBG write-err: {}", e2);
+                        }
                         return CopyStep::Done(job.copied);
                     }
                     job.copied += b.len() as i64;
                 }
-                Err(_) => return CopyStep::Done(job.copied),
+                Err(e) => {
+                    if std::env::var_os("RTCL_53DBG").is_some() {
+                        eprintln!("53DBG read-err: {} kind={:?}", e, e.kind());
+                    }
+                    return CopyStep::Done(job.copied);
+                }
             }
         } else {
             let chunk = {
@@ -3441,6 +3845,27 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// 向 reflected handler 拉取一块（最多 `ask` 字节），溢出报
 /// `read delivered more than requested`（EC NONE）。
+/// reflected 源拷贝的拉取缝（chan copy 用）：按表项信息拉取；处理器
+/// 读中通道被 close（表项消失）→ EINVAL 错面（iocmd-21.22 同律）。
+fn reflected_pull_chunk_ref(interp: &mut Interp, chan_id: &str, ask: usize) -> Result<String> {
+    let Some(info) = interp.reflected.get(chan_id).cloned() else {
+        super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+        return Err(Error::runtime(
+            format!("error reading \"{}\": invalid argument", chan_id),
+            crate::error::ErrorCode::Io,
+        ));
+    };
+    let chunk = reflected_pull_chunk(interp, &info, ask)?;
+    if !interp.reflected.contains_key(chan_id) {
+        super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+        return Err(Error::runtime(
+            format!("error reading \"{}\": invalid argument", chan_id),
+            crate::error::ErrorCode::Io,
+        ));
+    }
+    Ok(chunk)
+}
+
 fn reflected_pull_chunk(
     interp: &mut Interp,
     info: &ReflectedChannel,
@@ -3480,6 +3905,15 @@ fn reflected_read(interp: &mut Interp, chan_id: &str, count: Option<i64>) -> Res
             return Ok(Some(String::new()));
         }
         loop {
+            // iocmd-21.22（oracle 钉形）：处理器在读中 close 通道 →
+            // 表项消失 → EINVAL 写错误面（error reading "rcX": …）。
+            if !interp.reflected.contains_key(chan_id) {
+                super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+                return Err(Error::runtime(
+                    format!("error reading \"{}\": invalid argument", chan_id),
+                    crate::error::ErrorCode::Io,
+                ));
+            }
             let have = interp
                 .reflected
                 .get(chan_id)
@@ -3488,7 +3922,17 @@ fn reflected_read(interp: &mut Interp, chan_id: &str, count: Option<i64>) -> Res
             if have >= want {
                 break;
             }
-            let chunk = reflected_pull_chunk(interp, &info, buf_size)?;
+            let chunk = match reflected_pull_chunk(interp, &info, buf_size) {
+                Ok(c) => c,
+                Err(e) => {
+                    // iocmd-23.10（oracle 钉形）：EAGAIN 信号 = 本轮无数据
+                    // 非 EOF——交出现有缓冲，不置 EOF、不报错。
+                    if handler_errno_signal(&e).is_some() {
+                        break;
+                    }
+                    return Err(e);
+                }
+            };
             if chunk.is_empty() {
                 if let Some(r) = interp.reflected.get_mut(chan_id) {
                     r.at_eof = true;
@@ -3515,7 +3959,22 @@ fn reflected_read(interp: &mut Interp, chan_id: &str, count: Option<i64>) -> Res
 
     // read channel (read all until EOF)
     loop {
-        let chunk = reflected_pull_chunk(interp, &info, buf_size)?;
+        if !interp.reflected.contains_key(chan_id) {
+            super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+            return Err(Error::runtime(
+                format!("error reading \"{}\": invalid argument", chan_id),
+                crate::error::ErrorCode::Io,
+            ));
+        }
+        let chunk = match reflected_pull_chunk(interp, &info, buf_size) {
+            Ok(c) => c,
+            Err(e) => {
+                if handler_errno_signal(&e).is_some() {
+                    break;
+                }
+                return Err(e);
+            }
+        };
         if chunk.is_empty() {
             if let Some(r) = interp.reflected.get_mut(chan_id) {
                 r.at_eof = true;
@@ -3561,7 +4020,21 @@ fn reflected_gets(interp: &mut Interp, chan_id: &str) -> Result<Option<Option<St
                 return Ok(Some(Some(line)));
             }
         }
-        let chunk = reflected_pull_chunk(interp, &info, buf_size)?;
+        // iocmd-21.23/24（oracle 钉形）：处理器在读中 close 通道 →
+        // gets 无行面（单参形 = 空串、双参形 = -1——oracle 实测双参 -1）。
+        if !interp.reflected.contains_key(chan_id) {
+            return Ok(Some(None));
+        }
+        let chunk = match reflected_pull_chunk(interp, &info, buf_size) {
+            Ok(c) => c,
+            Err(e) => {
+                // EAGAIN：无行可装配 = -1 面（gets 无数据，非 EOF）。
+                if handler_errno_signal(&e).is_some() {
+                    return Ok(Some(None));
+                }
+                return Err(e);
+            }
+        };
         if chunk.is_empty() {
             if let Some(r) = interp.reflected.get_mut(chan_id) {
                 r.at_eof = true;
@@ -3597,7 +4070,7 @@ pub(crate) fn reflected_flush_write(interp: &mut Interp, chan_id: &str) -> Resul
     if !info.modes.iter().any(|m| m == "write") || !info.methods.iter().any(|m| m == "write") {
         return Err(not_opened(interp, chan_id, false));
     }
-    let data = interp
+    let mut data = interp
         .reflected
         .get_mut(chan_id)
         .map(|r| std::mem::take(&mut r.write_buf))
@@ -3605,33 +4078,137 @@ pub(crate) fn reflected_flush_write(interp: &mut Interp, chan_id: &str) -> Resul
     if data.is_empty() {
         return Ok(());
     }
-    let ret = invoke_handler(interp, &info.prefix, &["write", &info.handle, &data])?;
-    let raw = ret.as_str();
-    let written: i64 = match raw.parse() {
-        Ok(n) => n,
-        Err(_) => {
-            super::list::set_error_code(interp, "TCL VALUE NUMBER");
+    // tclIORChan.c ReflectOutput 面经 I/O core 的分块律（iocmd-24.2/24.3/
+    // 24.15 钉形）：
+    // * 部分写（written < 给出量）→ 余量**重调**（write rc* arfsnarf）；
+    // * 0 写 → {write wrote nothing} 错；
+    // * 超量 → {write wrote more than requested} 错；
+    // * handler EAGAIN → 数据**留存** + watch(write)（writable 兴趣）；
+    // * handler -1（EINVAL）→ 数据留存、静默（无 watch——24.3 res 面）。
+    loop {
+        let ret = match invoke_handler(interp, &info.prefix, &["write", &info.handle, &data]) {
+            Ok(v) => v,
+            Err(e) => {
+                if handler_errno_signal(&e) == Some(11) {
+                    // EAGAIN：数据留存 + writable 兴趣回灌（24.15 的
+                    // {watch rc* write} 面）。
+                    if let Some(r) = interp.reflected.get_mut(chan_id) {
+                        r.write_buf = data;
+                        r.write_watch_armed = true;
+                    }
+                    reflected_write_pending_watch(interp, chan_id);
+                    return Ok(());
+                }
+                // EINVAL（-1）：数据**消费**、静默（24.3 的 res 面——
+                // close 不再重调 write；retention 无钉形，取钉形律）。
+                if handler_errno_signal(&e).is_some() {
+                    return Ok(());
+                }
+                return Err(e);
+            }
+        };
+        let raw = ret.as_str();
+        let written: i64 = match raw.parse() {
+            Ok(n) => n,
+            Err(_) => {
+                super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                return Err(Error::runtime(
+                    format!("expected integer but got \"{}\"", raw),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+        };
+        if written < 0 {
+            // EINVAL 面（24.3 钉形）：负写数 = 静默消费（无错误、close
+            // 不再重调——res 单 write 面）。
+            return Ok(());
+        }
+        if written == 0 && !data.is_empty() {
+            super::list::set_error_code(interp, "NONE");
             return Err(Error::runtime(
-                format!("expected integer but got \"{}\"", raw),
-                crate::error::ErrorCode::Generic,
+                "write wrote nothing",
+                crate::error::ErrorCode::Io,
             ));
         }
-    };
-    if written == 0 && !data.is_empty() {
-        super::list::set_error_code(interp, "NONE");
-        return Err(Error::runtime(
-            "write wrote nothing",
-            crate::error::ErrorCode::Io,
-        ));
+        if data.len() < written as usize {
+            super::list::set_error_code(interp, "NONE");
+            return Err(Error::runtime(
+                "write wrote more than requested",
+                crate::error::ErrorCode::Io,
+            ));
+        }
+        if (written as usize) < data.len() {
+            // 部分写：余量重调（24.2 的 arfsnarf 面）。
+            data.drain(..written as usize);
+            continue;
+        }
+        break;
     }
-    if data.len() < written as usize {
-        super::list::set_error_code(interp, "NONE");
-        return Err(Error::runtime(
-            "write wrote more than requested",
-            crate::error::ErrorCode::Io,
-        ));
-    }
+    // 全量排空后撤 writable 兴趣（若有挂起标记——watch 回还原 interest）。
+    reflected_write_drained_watch(interp, chan_id);
     Ok(())
+}
+
+/// EAGAIN 后的 writable 兴趣回灌（tclIORChan UpdateInterest：
+/// pending output → writable；与 fileevent 兴趣合并——watch(mask|write)）。
+fn reflected_write_pending_watch(interp: &mut Interp, chan_id: &str) {
+    let Some(info) = interp.reflected.get(chan_id) else {
+        return;
+    };
+    if !info.methods.iter().any(|m| m == "watch") {
+        return;
+    }
+    let base = {
+        let h = interp.channels.handlers_of(chan_id);
+        let mut m = 0u8;
+        if !h.read.is_empty() {
+            m |= 1;
+        }
+        if !h.write.is_empty() {
+            m |= 2;
+        }
+        m
+    };
+    let prefix = info.prefix.clone();
+    let handle = info.handle.clone();
+    reflected_watch_invoke(interp, &prefix, &handle, &reflected_mask_string(base | 2));
+}
+
+/// 写缓冲全量排空后的兴趣还原——**仅当 EAGAIN 曾置挂起标记**（interest
+/// 未变不回灌——24.1/24.2/24.14 无 watch 面 + 30.4 unchanged-interest
+/// 钉形）。标记存 ReflectedChannel.write_watch_armed。
+fn reflected_write_drained_watch(interp: &mut Interp, chan_id: &str) {
+    let armed = interp
+        .reflected
+        .get(chan_id)
+        .map(|i| i.write_watch_armed)
+        .unwrap_or(false);
+    if !armed {
+        return;
+    }
+    if let Some(info) = interp.reflected.get_mut(chan_id) {
+        info.write_watch_armed = false;
+    }
+    let Some(info) = interp.reflected.get(chan_id) else {
+        return;
+    };
+    if !info.methods.iter().any(|m| m == "watch") {
+        return;
+    }
+    let base = {
+        let h = interp.channels.handlers_of(chan_id);
+        let mut m = 0u8;
+        if !h.read.is_empty() {
+            m |= 1;
+        }
+        if !h.write.is_empty() {
+            m |= 2;
+        }
+        m
+    };
+    let prefix = info.prefix.clone();
+    let handle = info.handle.clone();
+    reflected_watch_invoke(interp, &prefix, &handle, &reflected_mask_string(base));
 }
 
 /// Write to a reflected channel through its handler (buffered according to
@@ -3684,6 +4261,50 @@ pub(crate) fn transform_write(
 /// when the channel was a reflected one (its handler has been finalized).
 pub(crate) fn close_reflected(interp: &mut Interp, chan_id: &str) -> Result<bool> {
     if interp.reflected.contains_key(chan_id) {
+        // iocmd-30.4（oracle 钉形）：close 的兴趣注销**逐向、变化沿**——
+        // read 位先撤（掩码变 → watch(余掩码)），write 位再撤（掩码变 →
+        // watch("")）；位未在席 = 掩码不变 = 不调（reflected_watch.tcl 的
+        // 单 watch 钉形：仅 read 在席时撤 read 即到零，write 撤无变化沿）。
+        {
+            let mut m = {
+                let h = interp.channels.handlers_of(chan_id);
+                let mut m0 = 0u8;
+                if !h.read.is_empty() {
+                    m0 |= 1;
+                }
+                if !h.write.is_empty() {
+                    m0 |= 2;
+                }
+                m0
+            };
+            if m != 0 {
+                if let Some(info) = interp.reflected.get(chan_id) {
+                    if info.methods.iter().any(|mm| mm == "watch") {
+                        let prefix = info.prefix.clone();
+                        let handle = info.handle.clone();
+                        if m & 1 != 0 {
+                            m &= !1;
+                            reflected_watch_invoke(
+                                interp,
+                                &prefix,
+                                &handle,
+                                &reflected_mask_string(m),
+                            );
+                        }
+                        if m & 2 != 0 {
+                            m &= !2;
+                            reflected_watch_invoke(
+                                interp,
+                                &prefix,
+                                &handle,
+                                &reflected_mask_string(m),
+                            );
+                        }
+                    }
+                }
+            }
+            interp.channels.handlers_entry_mut(chan_id).clear();
+        }
         // 先刷写缓冲（仅当有待刷数据时——read-only 通道 write_buf 恒空）。
         let has_pending = interp
             .reflected
@@ -3695,11 +4316,8 @@ pub(crate) fn close_reflected(interp: &mut Interp, chan_id: &str) -> Result<bool
             Ok(())
         };
         let info = interp.reflected.remove(chan_id).unwrap();
-        // close 撤 interest：watch ""（仅当有已注册方向——oracle 的
-        // UpdateInterest 在零 interest 时不触达 watch，直接 finalize）。
-        if info.watch_mask != 0 && info.methods.iter().any(|m| m == "watch") {
-            reflected_watch_invoke(interp, &info.prefix, &info.handle, "");
-        }
+        // close 撤 interest 的 watch 面已由上方逐向变化沿承载
+        //（iocmd-30.4 + reflected_watch 钉形——此处不再重复调用）。
         if info.methods.iter().any(|m| m == "finalize") {
             let fin_res = invoke_handler(interp, &info.prefix, &["finalize", &info.handle]);
             flush_res?;

@@ -52,6 +52,13 @@ const PULL_CHUNK: usize = 64 * 1024;
 /// zlib 变换包装：写侧 = 压缩器（输出滞留至定稿），读侧 = 增量解压
 /// 排水队列 + 楔死态。引擎复用 zlib.rs 的 [`ZStreamState`]（流命令同
 /// 源——字节面/容器尾/校验和语义天然一致）。
+/// pull_once 的错误二分（X13/zlib-8.3）：内层瞬态无数据（非阻塞
+/// EAGAIN——不粘滞、让回泵程）与致命 zlib/IO 错误（粘滞面）。
+enum PullError {
+    WouldBlock,
+    Fatal(String),
+}
+
 pub struct ZlibTransformChannel {
     inner: Box<dyn Channel>,
     engine: ZStreamState,
@@ -68,6 +75,8 @@ pub struct ZlibTransformChannel {
     /// 流收束（尾块/尾校验完成）——此后 EOF，底层残余字节无视。
     stream_done: bool,
     at_eof: bool,
+    /// 瞬态无数据位（非阻塞内层 EAGAIN——fcopy 源 pending 裁决面）。
+    would_block: bool,
     /// 粘滞错误（oracle：坏流后续读重复抛同一错误，eof 恒 0）。
     read_error: Option<String>,
     /// zlib 格式头检查一次性标记（CMF/FLG % 31——miniz 的同类检查在
@@ -113,6 +122,7 @@ impl ZlibTransformChannel {
             inner_eof: false,
             stream_done: false,
             at_eof: false,
+            would_block: false,
             read_error: None,
             zlib_header_checked: false,
             zlib_header_first_two: Vec::new(),
@@ -201,9 +211,15 @@ impl ZlibTransformChannel {
     }
 
     /// 从内层拉一块喂引擎、排水进 out。
-    fn pull_once(&mut self) -> std::result::Result<bool, String> {
+    fn pull_once(&mut self) -> std::result::Result<bool, PullError> {
         let mut buf = [0u8; PULL_CHUNK];
-        let n = self.inner.read_bytes(&mut buf).map_err(|e| e.to_string())?;
+        let n = self
+            .inner
+            .read_bytes(&mut buf)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::WouldBlock => PullError::WouldBlock,
+                _ => PullError::Fatal(e.to_string()),
+            })?;
         if n == 0 {
             self.inner_eof = true;
             return Ok(false);
@@ -213,14 +229,14 @@ impl ZlibTransformChannel {
             let take = 5 - self.first_five.len();
             self.first_five.extend_from_slice(&buf[..take.min(n)]);
         }
-        self.pre_check_zlib_header(&buf[..n])?;
+        self.pre_check_zlib_header(&buf[..n]).map_err(PullError::Fatal)?;
         if let Err(e) = self.engine.put(&buf[..n], PutFlush::None) {
-            return Err(self.classify_engine_error(e));
+            return Err(PullError::Fatal(self.classify_engine_error(e)));
         }
         // get(-1) 驱动解压（处理 pending 入 out_buf）并整体排水。
         let drained = match self.engine.get(-1) {
             Ok(d) => d,
-            Err(e) => return Err(self.classify_engine_error(e)),
+            Err(e) => return Err(PullError::Fatal(self.classify_engine_error(e))),
         };
         let produced = !drained.is_empty();
         if produced {
@@ -264,6 +280,7 @@ impl ZlibTransformChannel {
         if let Some(msg) = &self.read_error {
             return Err(Self::zlib_read_error(msg));
         }
+        self.would_block = false;
         loop {
             if self.out_pos < self.out.len() {
                 return Ok(());
@@ -279,8 +296,20 @@ impl ZlibTransformChannel {
                 return Ok(());
             }
             match self.pull_once() {
-                Ok(_) => {}
-                Err(msg) => {
+                Ok(produced) => {
+                    if produced {
+                        // 数据到位：reader 在空表上预置的 EOF 位撤销
+                        //（瞬态面不作 EOF——真实 EOF 走 stream_done）。
+                        self.at_eof = false;
+                    }
+                }
+                Err(PullError::WouldBlock) => {
+                    // 瞬态无数据（非阻塞内层 EAGAIN）：不置 EOF、不粘滞
+                    //——read 得空 / gets -1（iocmd-32.3 的 fcopy 异步泵面：
+                    // 数据未达即让回泵程， accept 继续走）。
+                    return Ok(());
+                }
+                Err(PullError::Fatal(msg)) => {
                     self.read_error = Some(msg.clone());
                     return Err(Self::zlib_read_error(&msg));
                 }
@@ -441,17 +470,26 @@ impl Channel for ZlibTransformChannel {
         Err(io::Error::new(io::ErrorKind::Unsupported, "no position on transform channel"))
     }
 
+    /// EOF 视图：真 EOF（stream_done/底层尽）——**瞬态 blocked 面不视
+    /// EOF**（reader 在空表上预置 at_eof；blocked 位在席 = 让回泵程——
+    /// iocmd-8.3 的 fcopy 源 pending 裁决 = blocked && !eof）。
     fn eof(&self) -> bool {
-        self.at_eof
+        self.at_eof && !self.would_block
     }
 
     fn set_at_eof(&mut self) {
         self.at_eof = true;
     }
 
-    /// 读快路径的块面：返回已解压排水队列的连续片段。
+    /// 读快路径的块面：返回已解压排水队列的连续片段。空表 = 真 EOF 或
+    /// 瞬态无数据——瞬态面置 blocked 位、**不落 EOF**（fcopy 源 pending
+    /// 裁决 = blocked && !eof——iocmd-8.3 的异步泵面）。
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         self.ensure_data()?;
+        let empty = self.available().is_empty();
+        if empty && !self.at_eof && !self.stream_done && !self.inner_eof {
+            self.would_block = true;
+        }
         Ok(self.available())
     }
 
@@ -509,6 +547,21 @@ impl Channel for ZlibTransformChannel {
 
     fn sock_keepalive(&self) -> Option<io::Result<bool>> {
         self.inner.sock_keepalive()
+    }
+
+    /// X13/zlib-8.3（oracle 栈面律）：变换**透明**于阻塞控制——
+    /// fcopy 的源非阻塞化（SetChannelOption -blocking）必须落到内层
+    /// fd，否则后台拷贝读阻塞（accept 泵无法推进 = 死锁）。
+    fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
+        self.inner.set_sock_blocking(enable)
+    }
+
+    fn input_blocked(&self) -> bool {
+        self.would_block
+    }
+
+    fn set_input_blocked(&mut self, blocked: bool) {
+        self.would_block = blocked;
     }
 
     fn set_sock_keepalive(&mut self, enable: bool) -> Option<io::Result<()>> {

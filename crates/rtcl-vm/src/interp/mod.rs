@@ -1372,6 +1372,10 @@ pub struct Interp {
     /// 双侧；批为 None = 非泵送期）。
     pub(crate) event_batch: Option<Vec<crate::interp::TimedEvent>>,
     pub(crate) event_stop_hit: std::cell::Cell<bool>,
+    /// `expr rand()/srand()` 的 LCG 种子（tclBasic.c iPtr->randSeed 对应
+    /// 物——Park-Miller 16807/2^31-1；None = 未初始化，首个 rand 取时钟
+    /// 面。X13/zlib-7.8 的 rand 面单源）。
+    pub(crate) rand_seed: std::cell::Cell<Option<i64>>,
     /// Next event ID counter for `after` scheduling.
     #[cfg(feature = "std")]
     pub(crate) next_event_id: u64,
@@ -1689,6 +1693,7 @@ impl Interp {
             event_stop_flag: None,
             event_batch: None,
             event_stop_hit: std::cell::Cell::new(false),
+            rand_seed: std::cell::Cell::new(None),
             #[cfg(feature = "io")]
             copy_jobs: Vec::new(),
             #[cfg(feature = "net")]

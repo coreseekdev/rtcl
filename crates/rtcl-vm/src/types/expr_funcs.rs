@@ -708,14 +708,82 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
             }
             Ok(best)
         }
+        // X13/zlib-7.8（tclBasic.c TclRand/ExprSrandFunc 对应物，
+        // 2026-12-10）：Park–Miller LCG（IA=16807、IM=2^31-1、IQ=127773、
+        // IR=2836）——种子存 interp（iPtr->randSeed 对应），srand 重置并
+        // 返回首个 rand 值；未初始化的首次 rand = 时钟 + 线程面。
+        // rand_seed 参数退役（原 hash 形每点恒值——oracle 序列钉形证伪）。
         "rand" => {
-            let val = ((rand_seed as u64).wrapping_mul(6364136223846793005u64).wrapping_add(1) as f64)
-                / (u64::MAX as f64);
-            Ok(float_value(val.abs() % 1.0))
+            require_args(name, 0, args.len())?;
+            let seed_state = unsafe {
+                (*(rand_seed as *const crate::interp::Interp
+                    as *mut crate::interp::Interp))
+                    .rand_seed
+                    .get()
+            };
+            let seed = match seed_state {
+                Some(s) => s,
+                None => {
+                    let s0 = (std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.subsec_nanos() as i64)
+                        .unwrap_or(0)
+                        ^ (rand_seed as i64))
+                        & 0x7FFF_FFFF;
+                    let s1 = if s0 == 0 || s0 == 0x7FFF_FFFF {
+                        s0 ^ 1_2345_9876
+                    } else {
+                        s0
+                    };
+                    unsafe {
+                        (*(rand_seed as *const crate::interp::Interp
+                            as *mut crate::interp::Interp))
+                            .rand_seed
+                            .set(Some(s1));
+                    }
+                    s1
+                }
+            };
+            // LCG 步进（无溢出的 Park–Miller 实现形）。
+            let tmp = seed / 127773;
+            let mut next = 16807 * (seed - tmp * 127773) - 2836 * tmp;
+            if next < 0 {
+                next += 2147483647;
+            }
+            unsafe {
+                (*(rand_seed as *const crate::interp::Interp
+                    as *mut crate::interp::Interp))
+                    .rand_seed
+                    .set(Some(next));
+            }
+            Ok(float_value(next as f64 / 2147483647.0))
         }
         "srand" => {
             require_args(name, 1, args.len())?;
-            Ok(Value::empty())
+            let w = match super::bignum::int_rep(&args[0]) {
+                Some(super::bignum::IntRep::I64(i)) => i,
+                Some(super::bignum::IntRep::Big(b)) => {
+                    super::bignum::to_i64_wrap(&b)
+                }
+                None => {
+                    return Err(Error::runtime(
+                        format!("expected integer but got \"{}\"", args[0].as_str()),
+                        crate::error::ErrorCode::Generic,
+                    ))
+                }
+            };
+            let mut seed = w & 0x7FFF_FFFF;
+            if seed == 0 || seed == 0x7FFF_FFFF {
+                seed ^= 1_2345_9876;
+            }
+            unsafe {
+                (*(rand_seed as *const crate::interp::Interp
+                    as *mut crate::interp::Interp))
+                    .rand_seed
+                    .set(Some(seed));
+            }
+            // srand 返回首个 rand 值（ExprSrandFunc 尾 = ExprRandFunc 直调）。
+            call_math_func("rand", Vec::new(), rand_seed)
         }
         "isqrt" => {
             if args.len() > 1 {

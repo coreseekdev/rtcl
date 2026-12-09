@@ -129,7 +129,7 @@ fn fs_obj(id: u64) -> io::Result<js_sys::Object> {
 }
 
 impl HostFs for JsFs {
-    fn open(&mut self, path: &str, mode: &str) -> io::Result<(Box<dyn Channel>, bool)> {
+    fn open(&mut self, path: &str, mode: &str, _permissions: u32) -> io::Result<(Box<dyn Channel>, bool)> {
         let obj = fs_obj(self.id)?;
         let binary = mode.to_ascii_lowercase().contains("binary")
             || mode.to_ascii_lowercase().contains('b');

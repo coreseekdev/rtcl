@@ -521,11 +521,18 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 子进程 2026-12-09：vwait forever + fileevent readable →
             // 处理器读 EOF → close → exit——oracle 同为无限等待面）。
             // X13：可等面 = 全树（子 interp 的处理器/通道同属进程事件
-            // 面——io-29.35 的 update 泵全树同律）。
+            // 面——io-29.35 的 update 泵全树同律）+ pending 后台拷贝
+            // （io-53.3：拷贝期间源 fd 的 notifier 兴趣保持——数据到达
+            // 即唤醒泵程续拷，would-wait-forever 不触发）。
             #[cfg(all(feature = "net", unix))]
-            let watchable = tree_watchable(interp);
+            let watchable = tree_watchable(interp) || !interp.copy_jobs.is_empty();
             #[cfg(not(all(feature = "net", unix)))]
-            let watchable = tree_has_pending_handlers(interp);
+            let watchable = tree_has_pending_handlers(interp) || !interp.copy_jobs.is_empty();
+            let copy_sources: Vec<crate::channel::ChannelId> = interp
+                .copy_jobs
+                .iter()
+                .map(|j| j.from.clone())
+                .collect();
             if interp.event_queue.is_empty() && !watchable {
                 if std::env::var_os("RTCL_X13_DBG").is_some() {
                     let dv = interp.get_var(varname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
@@ -568,7 +575,9 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             } else {
                                 delta as i32
                             };
-                            let _ = interp.channels.poll_socket_watch(timeout);
+                            let _ = interp
+                                .channels
+                                .poll_socket_watch_extra(timeout, &copy_sources);
                             continue;
                         }
                         // Blocking wait. Hosts that cannot sleep (browser
@@ -589,7 +598,9 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         if interp.event_queue.iter().any(|ev| ev.is_idle) {
                             process_events(interp, true, None)?;
                         } else {
-                            let _ = interp.channels.poll_socket_watch(-1);
+                            let _ = interp
+                                .channels
+                                .poll_socket_watch_extra(-1, &copy_sources);
                         }
                         continue;
                     }

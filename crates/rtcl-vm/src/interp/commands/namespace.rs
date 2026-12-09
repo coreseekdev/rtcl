@@ -1850,9 +1850,16 @@ fn ns_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if let Some(frame_idx) = interp.var_frame_idx() {
             let my_sym = interp.syms.borrow_mut().intern(my);
             let target_sym = interp.syms.borrow_mut().intern(&target);
+            let vlink = crate::interp::UpvarLink::Global(target_sym);
+            // 帧局部槽让位（`variable` 命令同律 degrade_frame_link）：
+            // 链接与槽单元不复用——别名名留在槽模型时，槽读旁路 upvar
+            // 链（写落槽、读走链 = `set y 5` 后 `set y` 报 no such
+            // variable 的二元分裂——io-44.6 refchan watch/post 的
+            // namespace upvar c_$chan 钉形 2026-12-09）。
+            interp.degrade_frame_link(frame_idx, my, &vlink);
             interp.frames[frame_idx]
                 .upvars
-                .insert(my_sym, crate::interp::UpvarLink::Global(target_sym));
+                .insert(my_sym, vlink);
         } else {
             // X7/upvar-NS 族（oracle A/B/D 钉形 2026-12-07）：ns 体的
             // namespace upvar = **命名空间变量链接**——活到 ns 体消
@@ -3532,6 +3539,35 @@ mod tests {
     fn eval(script: &str) -> String {
         let mut interp = Interp::new();
         interp.eval(script).unwrap().as_str().to_string()
+    }
+
+    /// X-nsupvar-frame（oracle tnu2 钉形 2026-12-09）：proc 帧内的
+    /// `namespace upvar` 必须让位帧局部槽（degrade_frame_link——
+    /// `variable` 命令同律）。缺位时写落槽、读走链 → `set y 5` 后
+    /// `set y` 报 no such variable 的二元分裂（io-44.6 refchan
+    /// watch/post 的 namespace upvar c_$chan 全链依赖此律）。
+    #[test]
+    fn ns_upvar_frame_degrades_slot() {
+        assert_eq!(
+            eval(
+                "proc p1 {} {\n\
+                 namespace eval c9 {}\n\
+                 namespace upvar c9 x y\n\
+                 set y 5\n\
+                 set y\n\
+                 }\n\
+                 list [p1] [namespace eval c9 {set x}]"
+            ),
+            "5 5"
+        );
+        assert_eq!(
+            eval(
+                "namespace eval cA {variable w 7}\n\
+                 proc p2 {} { namespace upvar ::cA w ww ; set ww 8 ; set ww }\n\
+                 list [p2] [set ::cA::w]"
+            ),
+            "8 8"
+        );
     }
 
     fn eval_err(script: &str) -> String {

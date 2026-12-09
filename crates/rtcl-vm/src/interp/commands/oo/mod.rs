@@ -78,7 +78,8 @@ mod resolve;
 pub(crate) use info::cmd_info_entry;
 pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use model::{
-    cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, oo_method_exit_tag, OoState,
+    cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, oo_frame_keys, oo_method_exit_tag,
+    OoState,
 };
 
 use defwords::*;
@@ -99,6 +100,7 @@ fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
         kind: MethodKind::Builtin(name),
         proc_memo: fresh_memo(),
         head_cache: RefCell::new(None),
+        src: None,
     }
 }
 
@@ -215,13 +217,23 @@ pub(crate) fn init(interp: &mut Interp) {
         defns_instance: Some("::oo::objdefine".to_string()),
         ..Default::default()
     };
-    root.methods.push(("destroy".to_string(), builtin_method(interp, "destroy")));
-    // D-43⑤：oo::object 私有核心方法（tclsh must-be 清单含它们）。
-    // D-43⑤：这四个是**私有**核心方法（tclsh：外部 o varname 报
-    // unknown；must-be 清单仅在 my 私有调用路径列出）。
-    for core in ["variable", "varname", "eval", "<cloned>"] {
-        let mut md = builtin_method(interp, core);
-        md.exported = false;
+    // D-43⑤ + oo-17 机制映射（tclOO.c objMethods[] 的 DCM visibility=
+    // false）：核心方法 = 第三可见性位（scope-0 internal，exported=
+    // false + private=false）——不入 -scope private 桶（真私有）、仅
+    // legacy -private 与 -scope unexported 可见（oo17b 探针矩阵）。
+    // 插入序 = objMethods[] 声明序（哈希序重放单源）。
+    const CORE_METHODS: [(&str, bool); 6] = [
+        ("<cloned>", false),
+        ("destroy", true),
+        ("eval", false),
+        ("unknown", false),
+        ("variable", false),
+        ("varname", false),
+    ];
+    for (core, exported) in CORE_METHODS {
+        let mut md = builtin_method(interp, "");
+        md.kind = MethodKind::Builtin(core);
+        md.exported = exported;
         root.methods.push((core.to_string(), md));
     }
     let root_ns = interp.oo.intern_name("::oo::Obj1");
@@ -242,8 +254,20 @@ pub(crate) fn init(interp: &mut Interp) {
         defns_class: Some("::oo::define".to_string()),
         ..Default::default()
     };
-    metaclass.methods.push(("create".to_string(), builtin_method(interp, "create")));
-    metaclass.methods.push(("new".to_string(), builtin_method(interp, "new")));
+    // clsMethods[]（tclOO.c）声明序（哈希序重放单源）：`<cloned>` /
+    // `createWithNamespace` = scope-0 internal（visibility=false）。
+    const CLASS_METHODS: [(&str, bool); 4] = [
+        ("<cloned>", false),
+        ("create", true),
+        ("new", true),
+        ("createWithNamespace", false),
+    ];
+    for (core, exported) in CLASS_METHODS {
+        let mut md = builtin_method(interp, "");
+        md.kind = MethodKind::Builtin(core);
+        md.exported = exported;
+        metaclass.methods.push((core.to_string(), md));
+    }
     let cls_ns = interp.oo.intern_name("::oo::Obj2");
     interp.oo.obj_insert("::oo::class", OoObject::new_class(cls_ns, 2, metaclass_id, metaclass));
     interp.oo.creation_order.push(metaclass_id);
@@ -257,18 +281,54 @@ pub(crate) fn init(interp: &mut Interp) {
     // order = tclsh's `info class instances oo::Slot`).
     // 注册序 = oracle `info class methods oo::Slot`（oo21 sl1 钉形
     // 2026-12-04）。
+    //
+    // oo-34 机制映射（tclOODefineCmds.c TclOODefineSlots/slotMethods[]）：
+    // 类级成员 = 6 个 PUBLIC 槽操作 + Get/Resolve/Set/unknown（scope-0
+    // internal，Slot_Unimplemented/Slot_Resolve/Slot_Unknown 系）+
+    // --default-operation forward（scope-0 internal，`my -append`）+
+    // `unexport destroy`（UnexportMethod 的 blank record：hidden 面——
+    // 公用 -all 清单遮蔽更深实现，oo-34.3 钉形）。成员面驱动
+    // `info class methods oo::Slot` 的 scope 矩阵（oo17b/oo34 探针）。
     let slot_op = |n: &'static str| MethodDef {
         kind: MethodKind::Slot(n),
         ..plain_method(interp)
     };
-    let slot_methods = vec![
+    fn slot_core(interp: &Interp, n: &'static str) -> MethodDef {
+        let mut md = builtin_method(interp, "");
+        md.kind = MethodKind::Slot(n);
+        md.exported = false;
+        md
+    }
+    // 插入序 = oracle slotMethods[] 声明序 + --default-operation
+    // forward + UnexportMethod(destroy) blank record（哈希序重放的
+    // 插入序单源——oo21 sl1 钉形）。
+    let mut slot_methods = vec![
+        ("Get".to_string(), slot_core(interp, "Get")),
+        ("Resolve".to_string(), slot_core(interp, "Resolve")),
+        ("Set".to_string(), slot_core(interp, "Set")),
         ("-append".to_string(), slot_op("-append")),
         ("-appendifnew".to_string(), slot_op("-appendifnew")),
         ("-clear".to_string(), slot_op("-clear")),
         ("-prepend".to_string(), slot_op("-prepend")),
         ("-remove".to_string(), slot_op("-remove")),
         ("-set".to_string(), slot_op("-set")),
+        ("unknown".to_string(), slot_core(interp, "unknown")),
+        (
+            "--default-operation".to_string(),
+            MethodDef {
+                kind: MethodKind::Forward {
+                    cmd: "my".to_string(),
+                    prefix: vec!["-append".to_string()],
+                },
+                ..plain_method(interp)
+            },
+        ),
     ];
+    for md in &mut slot_methods {
+        if matches!(md.1.kind, MethodKind::Forward { .. }) {
+            md.1.exported = false;
+        }
+    }
     let slot_ns = interp.oo.intern_name("::oo::Obj3");
     let sid = interp.oo.intern_name("::oo::Slot");
     interp.oo.obj_insert(
@@ -280,6 +340,9 @@ pub(crate) fn init(interp: &mut Interp) {
             ClassPart {
                 superclasses: vec!["::oo::object".to_string()],
                 methods: slot_methods,
+                // UnexportMethod(slotCls, "destroy")——blank record =
+                // rtcl 的 hidden 面（公用 -all 遮蔽 + 公用链截断）。
+                hidden: vec!["destroy".to_string()],
                 ..Default::default()
             },
         ),
@@ -296,27 +359,82 @@ pub(crate) fn init(interp: &mut Interp) {
     // `info class instances oo::Slot` — oo-34.2 的 11 元清单含 4 个
     // configuresupport property slot) — their COMMAND registration notes
     // land at the definition word positions below.
-    let slots: [(&str, &str, &str); 11] = [
-        ("::oo::define::filter", "::oo::Obj4", "filter"),
-        ("::oo::define::mixin", "::oo::Obj5", "mixin"),
-        ("::oo::define::superclass", "::oo::Obj6", "superclass"),
-        ("::oo::define::variable", "::oo::Obj7", "variable"),
-        ("::oo::objdefine::filter", "::oo::Obj8", "filter"),
-        ("::oo::objdefine::mixin", "::oo::Obj9", "mixin"),
-        ("::oo::objdefine::variable", "::oo::Obj10", "variable"),
-        ("::oo::configuresupport::readableproperties", "::oo::Obj11", ""),
-        ("::oo::configuresupport::writableproperties", "::oo::Obj12", ""),
-        ("::oo::configuresupport::objreadableproperties", "::oo::Obj13", ""),
-        ("::oo::configuresupport::objwritableproperties", "::oo::Obj14", ""),
+    //
+    // oo-34 机制映射（TclOODefineSlots 的逐 slot 段）：每个 slot 对象
+    // 自有 Get/Set（SlotAccessor，getterType/setterType），mixin/
+    // superclass 槽另有 Resolve（resolverType = Slot_ResolveClass）与
+    // --default-operation forward（`my -set`，defaultOp 非空者）；其余
+    // 槽走 ::oo::Slot 类级 --default-operation（`my -append`）。
+    // methodtype 形 `core method: <slot 名> Getter|Setter|Resolver`
+    // （oo34 钉形）。
+    fn slot_accessor(interp: &Interp, kid: u32, which: u8, word: &'static str) -> MethodDef {
+        let mut md = plain_method(interp);
+        md.kind = MethodKind::SlotAccessor { slot: kid, word, which };
+        md.exported = false;
+        md
+    }
+    fn slot_defop(interp: &Interp, target: &'static str) -> MethodDef {
+        let mut md = plain_method(interp);
+        md.kind = MethodKind::Forward {
+            cmd: "my".to_string(),
+            prefix: vec![target.to_string()],
+        };
+        md.exported = false;
+        md
+    }
+    let slots: [(&str, &str, &str, bool); 11] = [
+        ("::oo::define::filter", "::oo::Obj4", "filter", false),
+        ("::oo::define::mixin", "::oo::Obj5", "mixin", true),
+        ("::oo::define::superclass", "::oo::Obj6", "superclass", true),
+        ("::oo::define::variable", "::oo::Obj7", "variable", false),
+        ("::oo::objdefine::filter", "::oo::Obj8", "filter", false),
+        ("::oo::objdefine::mixin", "::oo::Obj9", "mixin", true),
+        ("::oo::objdefine::variable", "::oo::Obj10", "variable", false),
+        (
+            "::oo::configuresupport::readableproperties",
+            "::oo::Obj11",
+            "readableproperties",
+            false,
+        ),
+        (
+            "::oo::configuresupport::writableproperties",
+            "::oo::Obj12",
+            "writableproperties",
+            false,
+        ),
+        (
+            "::oo::configuresupport::objreadableproperties",
+            "::oo::Obj13",
+            "objreadableproperties",
+            false,
+        ),
+        (
+            "::oo::configuresupport::objwritableproperties",
+            "::oo::Obj14",
+            "objwritableproperties",
+            false,
+        ),
     ];
     // ::oo::configuresupport — 9.1 boot 即建的 ns（tclOO.c
     // InitFoundation），4 个 property slot 对象住在这里。
     interp.ensure_ns_path("::oo::configuresupport");
     let slot_class_id = interp.oo.intern_name("::oo::Slot");
-    for (i, (key, ns, word)) in slots.into_iter().enumerate() {
+    for (i, (key, ns, word, resolver)) in slots.into_iter().enumerate() {
         let nid = interp.oo.intern_name(ns);
         let kid = interp.oo.intern_name(key);
-        interp.oo.obj_insert(key, OoObject::new(nid, i + 4, slot_class_id));
+        let mut obj = OoObject::new(nid, i + 4, slot_class_id);
+        if !word.is_empty() {
+            let mut methods: Vec<(String, MethodDef)> = vec![
+                ("Get".to_string(), slot_accessor(interp, kid, SLOT_GETTER, word)),
+                ("Set".to_string(), slot_accessor(interp, kid, SLOT_SETTER, word)),
+            ];
+            if resolver {
+                methods.push(("Resolve".to_string(), slot_accessor(interp, kid, SLOT_RESOLVER, word)));
+                methods.push(("--default-operation".to_string(), slot_defop(interp, "-set")));
+            }
+            obj.extra_mut().methods = methods;
+        }
+        interp.oo.obj_insert(key, obj);
         interp.oo.ns_to_owner.insert(nid, kid);
         interp.oo.creation_order.push(kid);
         interp.oo.record_ns_insert(ns);
@@ -474,6 +592,7 @@ fn plain_method(interp: &Interp) -> MethodDef {
         kind: MethodKind::Tcl,
         proc_memo: fresh_memo(),
         head_cache: RefCell::new(None),
+        src: None,
     }
 }
 

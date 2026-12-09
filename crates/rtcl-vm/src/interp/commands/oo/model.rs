@@ -14,10 +14,25 @@ pub(crate) enum MethodKind {
     Forward { cmd: String, prefix: Vec<String> },
     /// Core behaviour reached through the chain (`create`, `new`, `destroy`).
     Builtin(&'static str),
-    /// oo::Slot 槽操作（-clear/-append/…）——methodtype 形
+    /// oo::Slot 槽操作（-clear/-append/…）与槽级核心方法（Get/Set/
+    /// Resolve/ResolveClass/unknown）——methodtype 形
     /// `core method: <name> slot`（oo21 sl8 钉形，无引号带 slot 尾词）。
     Slot(&'static str),
+    /// oo::Slot 实例的 Get/Set/Resolve 存取适配器（tclOODefineCmds.c
+    /// TclNewInstanceMethod 的 getterType/setterType/resolverType，
+    /// oo-34 机制映射）：methodtype 形 `core method: <slot 名> Getter|
+    /// Setter|Resolver`（oo34 钉形，无引号无 slot 尾词）。`slot` =
+    /// slot 对象键的 `NameId`（渲染时取驻留名）；`word` = 定义语境存
+    /// 储位（filter/mixin/superclass/variable），读写经 define_stack
+    /// 顶目标（ClassFilter_Get 的 GetClassDefineCmdContext 同构）；
+    /// `which`：0=Getter 1=Setter 2=Resolver。
+    SlotAccessor { slot: u32, word: &'static str, which: u8 },
 }
+
+/// [`MethodKind::SlotAccessor`] 的面别（Getter/Setter/Resolver）。
+pub(crate) const SLOT_GETTER: u8 = 0;
+pub(crate) const SLOT_SETTER: u8 = 1;
+pub(crate) const SLOT_RESOLVER: u8 = 2;
 
 /// 方法 proc 体 memo 的一条构建：`(owner vars 快照, method 名, 定义,
 /// 各实例命名空间的 prelink links)`。
@@ -94,6 +109,10 @@ pub(crate) struct MethodDef {
     /// 外部公用调用按非导出处理。
     pub private: bool,
     pub kind: MethodKind,
+    /// X15/info-frame 定义点锚定（oo-22 机制映射）：`method` 定义词的
+    /// 体词字面量 provenance（文件 + 体基线）——tclsh 的 procPtr 缓存
+    /// 体位置；`None` = 运行时构造（合成/引导方法，type proc 形）。
+    pub src: Option<(std::rc::Rc<str>, usize)>,
     /// Compiled form of the assembled method [`ProcDef`], memoised (see
     /// `memoised_proc_def`): entries keyed `(owner `variable` snapshot
     /// identity, invoked method name)`, each carrying the def PLUS a
@@ -162,6 +181,21 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
             "object \"{}\" method \"{}\"",
             interp.oo.name_of(a.obj), method
         )),
+    }
+}
+
+/// 当前帧的 OO 帧键（misc.rs info frame 的 method/class|object 面，
+/// oo-22 机制映射）：Some((方法名, "class"|"object", owner 名))——
+/// 判据 = ActiveMethod 顶条帧仍在栈（oo_method_frame 同构）。
+pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, String)> {
+    let a = interp.oo.active.last()?;
+    if a.frame_depth + 1 != interp.frames.len() {
+        return None;
+    }
+    let method = interp.oo.name_of(a.method).to_string();
+    match a.chain.get(a.index)?.owner {
+        Owner::Class(cid) => Some((method, "class", interp.oo.name_of(cid).to_string())),
+        Owner::Object => Some((method, "object", interp.oo.name_of(a.obj).to_string())),
     }
 }
 
@@ -466,6 +500,15 @@ pub(crate) struct ActiveMethod {
     /// `frames.len()` before the method's frame was pushed; the entry is
     /// live while `frames.len() > frame_depth`.
     pub frame_depth: usize,
+    /// 调用视图（TclOOInvokeContext 的 callPtr->flags 可见面）：true =
+    /// 私有/`my` 语义（flags 无 PUBLIC 位），false = 公用对象命令。
+    /// `next` 经此把视图贯穿到下一链条目（core unknown 的 must-be 清单
+    /// 视图取此处——oo-24 机制映射）。
+    pub private_view: bool,
+    /// TIP 500 私有调用语境（调用方声明 owner；None = 无语境）——
+    /// core unknown 的 must-be 清单语境（TclOOGetSortedMethodList 的
+    /// callerObj/callerCls 面）经 `next` 贯穿。
+    pub ctx: Option<Owner>,
 }
 
 /// Target of an open definition script / definition word.

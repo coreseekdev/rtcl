@@ -3893,6 +3893,19 @@ pub(crate) fn cancel_copy_jobs(interp: &mut Interp, id: &str) {
 }
 
 /// busy 错误形（read/gets/chan copy 的读端、puts/写端的写端）。
+/// copy 错误消息（oracle CopyData 回调第二参形）：`error
+/// reading/writing "<chan>": <errno 文案>`——io_error_text 去
+/// (os error N) 尾注 + errno_text 小写首字（EILSEQ 族 io-52.20-23）。
+pub(crate) fn copy_err_msg(reading: bool, id: &str, e: &std::io::Error) -> String {
+    let text = super::io::io_error_text(e, "i/o error");
+    format!(
+        "{} \"{}\": {}",
+        if reading { "error reading" } else { "error writing" },
+        id,
+        text
+    )
+}
+
 pub(crate) fn copy_busy_error(interp: &mut Interp, id: &str, reading: bool) -> Error {
     super::list::set_error_code(interp, "POSIX EBUSY {file busy}");
     Error::runtime(
@@ -4258,8 +4271,7 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                     if let Err(e) = crate::channel::emit_overflowable(ch, cfg.blocking, &b) {
                         // oracle CopyData writeError 面：错误随回调第二参
                         // 交出（`error writing "<chan>": <text>`）。
-                        job.error =
-                            Some(format!("error writing \"{}\": {}", job.to, e));
+                        job.error = Some(copy_err_msg(false, &job.to, &e));
                         return CopyStep::Done(job.copied);
                     }
                     let _ = interp.channels.get_mut(&job.to).unwrap().flush();
@@ -4272,7 +4284,7 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                     return copy_source_pending(interp, job)
                 }
                 Err(e) => {
-                    job.error = Some(format!("error reading \"{}\": {}", job.from, e));
+                    job.error = Some(copy_err_msg(true, &job.from, &e));
                     return CopyStep::Done(job.copied);
                 }
             }
@@ -4291,17 +4303,26 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                         .unwrap_or_else(|| "utf-8".to_string());
                     {
                         let (ch, cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
-                        // binary 目标 + 真实编码源：写 UTF-8 内部字节
-                        //（与同步路径同款 Tcl_WriteObj 形）。
+                        // binary 目标 + 真实编码源：strict 写判废位在
+                        // passthrough 之前落（io-52.23 钉形——同步路径同
+                        // 律）。
                         let res = if cfg.encoding == "binary" && src_enc != "binary" {
+                            if cfg.profile == "strict"
+                                && crate::encoding::first_unencodable(&c, "binary").is_some()
+                            {
+                                job.error = Some(format!(
+                                    "error writing \"{}\": invalid or incomplete multibyte or wide character",
+                                    job.to
+                                ));
+                                return CopyStep::Done(job.copied);
+                            }
                             crate::channel::channel_write_str_utf8_cfg(ch, cfg, &c)
                         } else {
                             crate::channel::channel_write_str_cfg(ch, cfg, &c)
                         };
                         if let Err(e) = res {
                             // oracle CopyData writeError 面：回调第二参。
-                            job.error =
-                                Some(format!("error writing \"{}\": {}", job.to, e));
+                            job.error = Some(copy_err_msg(false, &job.to, &e));
                             return CopyStep::Done(job.copied);
                         }
                         let _ = ch.flush();

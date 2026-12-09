@@ -13,20 +13,68 @@ use core::fmt::Write as _;
 
 /// 时钟选项/单位错配的错误出口（冷路径）：errorCode + 消息一体构造。
 /// `#[cold]` 标注使其豁免循环内 `format!` 的 PERF012——这些路径一次即
-/// 退出循环，不构成热径分配。
+/// 退出循环，不构成热径分配。消息/ec 字节 = oracle 钉形（2026-12-09）：
+/// add 选项错 `bad option "<w>": must be -gmt, -locale, or -timezone`
+/// （冒号 + 牛津逗号）+ CLOCK badOption；单位错 `bad unit "<u>": must
+/// be years, months, week, weeks, days, weekdays, hours, minutes, or
+/// seconds` + **TCL LOOKUP INDEX unit**（非 CLOCK badUnit——oracle
+/// a-badunit 钉形）。
 #[cold]
 fn clock_bad_option_err(interp: &mut Interp, w: &str, tail: &str) -> Error {
     set_error_code(interp, &format!("CLOCK badOption {w}"));
     Error::Msg(format!("bad option \"{w}\"{tail}"))
 }
 
+/// 重复选项（ClockParseFmtScnArgs 的 doubly present 面——oracle optpfx
+/// 探针 2026-12-09：`-gmt 1 -gmt 1` → `bad option "-gmt": doubly
+/// present` + CLOCK badOption -gmt）。
 #[cold]
-fn clock_bad_unit_err(interp: &mut Interp, unit: &str, tail: &str) -> Error {
-    set_error_code(interp, &format!("CLOCK badUnit {unit}"));
-    Error::Msg(format!("unknown unit \"{unit}\"{tail}"))
+fn clock_bad_opt_dup(interp: &mut Interp, w: &str) -> Error {
+    set_error_code(interp, &format!("CLOCK badOption {}", w));
+    Error::Msg(format!("bad option \"{}\": doubly present", w))
 }
 
-const CLOCK_SUBCMDS: &str = "add, clicks, format, microseconds, milliseconds, scan, or seconds";
+/// ClockParseFmtScnArgs 的选项词解析（9.1）：Tcl_GetIndexFromObj 唯一
+/// 前缀匹配（"-g" ≡ -gmt、"-timez" ≡ -timezone）；未命中/歧义 = bad
+/// option ": must be <list>"（冒号形）。
+fn clock_match_option(
+    interp: &mut Interp,
+    options: &[&str],
+    w: &str,
+    list: &str,
+) -> Result<usize> {
+    if let Some(k) = options.iter().position(|o| *o == w) {
+        return Ok(k);
+    }
+    let hits: Vec<usize> = options
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.starts_with(w))
+        .map(|(k, _)| k)
+        .collect();
+    if let [one] = hits.as_slice() {
+        return Ok(*one);
+    }
+    Err(clock_bad_option_err(interp, w, list))
+}
+
+#[cold]
+fn clock_bad_unit_err(interp: &mut Interp, unit: &str) -> Error {
+    set_error_code(interp, &format!("TCL LOOKUP INDEX unit {unit}"));
+    Error::Msg(format!(
+        "bad unit \"{unit}\": must be years, months, week, weeks, days, weekdays, hours, minutes, or seconds"
+    ))
+}
+
+/// clock ensemble 成员（tclClockImplMap 恰 8——tclClock.c:139-150；
+/// helper 名（catch/getenv/GetDateFields/…）不是 ensemble 成员，仅
+/// ::tcl::clock::<name> 直调形可达——oracle `clock catch` = unknown or
+/// ambiguous，clock_ensemble_surface 探针钉形 2026-12-09）。
+const CLOCK_ENSEMBLE_WORDS: [&str; 8] = [
+    "add", "clicks", "format", "microseconds", "milliseconds", "monotonic", "scan", "seconds",
+];
+const CLOCK_ENSEMBLE_LIST: &str =
+    "add, clicks, format, microseconds, milliseconds, monotonic, scan, or seconds";
 
 pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
@@ -36,67 +84,92 @@ pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
 
+    let invoked = args[0].as_str();
+    // ::tcl::clock::<name> 直调形（ns-split 转发器——T10）：恰 14 词，
+    // 精确名（拆分命令无前缀解析）。ensemble 形：恰 8 词 + 唯一前缀。
+    // 判定按**顶层注册名**（"clock"/"::clock"）而非调用原形——C2 裸名
+    // 律下转发器携 bare 调用名进入（`namespace eval ::tcl::clock
+    // {catch …}`→invoked="catch"；ns_split_barename deep-catch 钉形）。
+    let ns_form = !matches!(invoked, "clock" | "::clock");
     let subcmd = args[1].as_str();
-    match resolve_subcommand(subcmd) {
-        Some("seconds") => {
-            if args.len() != 2 {
-                return Err(usage_err(interp, "clock seconds".to_string(), None));
+    if ns_form {
+        match subcmd {
+            "seconds" => clock_read_arity(interp, args, "clock seconds", clock_seconds),
+            "monotonic" => clock_read_arity(interp, args, "clock monotonic", || {
+                Ok(Value::from_int(monotonic_us()))
+            }),
+            "clicks" => clock_clicks(interp, args),
+            "microseconds" => {
+                clock_read_arity(interp, args, "clock microseconds", clock_microseconds)
             }
-            clock_seconds()
-        }
-        // X13/timer 族（oracle 钉形 2026-12-07）：`clock monotonic` =
-        // 单调微秒（自启动；tclTimer 内部比较的钟源——timer.test 的
-        // 溢出界构造依赖它）。
-        Some("monotonic") => {
-            if args.len() != 2 {
-                return Err(usage_err(interp, "clock monotonic".to_string(), None));
+            "milliseconds" => {
+                clock_read_arity(interp, args, "clock milliseconds", clock_milliseconds)
             }
-            Ok(Value::from_int(monotonic_us()))
+            "format" => clock_format(interp, args),
+            "scan" => clock_scan(interp, args),
+            "add" => clock_add(interp, args),
+            "getenv" => clock_getenv(interp, args),
+            "catch" => clock_catch(interp, args),
+            "ConvertLocalToUTC" => clock_convert_local_to_utc(interp, args),
+            "GetDateFields" => clock_get_date_fields(interp, args),
+            "GetJulianDayFromEraYearMonthDay" => clock_jd_monthday_cmd(interp, args),
+            "GetJulianDayFromEraYearWeekDay" => clock_jd_weekday_cmd(interp, args),
+            // 直调形是精确名（在册校验在转发器；此臂防御性）。
+            _ => Err(Error::InvalidCommand { name: invoked.to_string() }),
         }
-        Some("clicks") => clock_clicks(interp, args),
-        Some("microseconds") => {
-            if args.len() != 2 {
-                return Err(usage_err(interp, "clock microseconds".to_string(), None));
+    } else {
+        match resolve_subcommand(subcmd) {
+            Some("seconds") => clock_read_arity(interp, args, "clock seconds", clock_seconds),
+            // X13/timer 族（oracle 钉形 2026-12-07）：`clock monotonic` =
+            // 单调微秒（自启动；tclTimer 内部比较的钟源——timer.test 的
+            // 溢出界构造依赖它）。
+            Some("monotonic") => clock_read_arity(interp, args, "clock monotonic", || {
+                Ok(Value::from_int(monotonic_us()))
+            }),
+            Some("clicks") => clock_clicks(interp, args),
+            Some("microseconds") => {
+                clock_read_arity(interp, args, "clock microseconds", clock_microseconds)
             }
-            clock_microseconds()
-        }
-        Some("milliseconds") => {
-            if args.len() != 2 {
-                return Err(usage_err(interp, "clock milliseconds".to_string(), None));
+            Some("milliseconds") => {
+                clock_read_arity(interp, args, "clock milliseconds", clock_milliseconds)
             }
-            clock_milliseconds()
-        }
-        Some("format") => clock_format(interp, args),
-        Some("scan") => clock_scan(interp, args),
-        Some("add") => clock_add(interp, args),
-        // ::tcl::clock:: date-dict helpers（tclClock.c 源移植；oracle
-        // 裸 boot 无 TZData 的错误面为可移植钉形——真表行走 = 非可
-        // 移植 succ 面仅 GetDateFields 有值形）。
-        Some("ConvertLocalToUTC") => clock_convert_local_to_utc(interp, args),
-        Some("GetDateFields") => clock_get_date_fields(interp, args),
-        Some("GetJulianDayFromEraYearMonthDay") => {
-            clock_jd_monthday_cmd(interp, args)
-        }
-        Some("GetJulianDayFromEraYearWeekDay") => clock_jd_weekday_cmd(interp, args),
-        Some("catch") => clock_catch(interp, args),
-        _ => {
-            // tclsh：Tcl_GetIndexFromObj 的未知/歧义消息 + 子命令码。
-            set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", subcmd));
-            Err(Error::Msg(format!(
-                "unknown or ambiguous subcommand \"{}\": must be {}",
-                subcmd, CLOCK_SUBCMDS
-            )))
+            Some("format") => clock_format(interp, args),
+            Some("scan") => clock_scan(interp, args),
+            Some("add") => clock_add(interp, args),
+            _ => {
+                // tclsh：Tcl_GetIndexFromObj 的未知/歧义消息 + 子命令码。
+                set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", subcmd));
+                Err(Error::Msg(format!(
+                    "unknown or ambiguous subcommand \"{}\": must be {}",
+                    subcmd, CLOCK_ENSEMBLE_LIST
+                )))
+            }
         }
     }
 }
 
+/// 读数族 arity 守卫（oracle：`clock seconds x` → should be "clock
+/// seconds" + TCL WRONGARGS——ClockSecondsObjCmd 的 WrongNumArgs 面）。
+fn clock_read_arity(
+    interp: &mut Interp,
+    args: &[Value],
+    usage: &str,
+    f: impl FnOnce() -> Result<Value>,
+) -> Result<Value> {
+    if args.len() != 2 {
+        // C 字面头（WrongNumArgs index 0 固定文本——ns 直调形也嵌 "clock
+        // seconds" 而非调用原形；oracle 钉形 2026-12-09）。Msg 形避开
+        // D1 EnsRewrite 的头改写；Msg wrong-#-args 前缀 → ec TCL
+        // WRONGARGS（error.rs 形状识别）。
+        return Err(usage_err(interp, usage.to_string(), None));
+    }
+    f()
+}
+
 /// 子命令词：精确名优先，否则唯一前缀（tclsh Tcl_GetIndexFromObj 语义）。
+/// 词表 = ensemble 恰 8 成员（tclClockImplMap；CLOCK_ENSEMBLE_WORDS）。
 fn resolve_subcommand(word: &str) -> Option<&'static str> {
-    const LIST: [&str; 13] = [
-        "add", "catch", "clicks", "format", "GetDateFields",
-        "GetJulianDayFromEraYearMonthDay", "GetJulianDayFromEraYearWeekDay",
-        "ConvertLocalToUTC", "microseconds", "milliseconds", "monotonic", "scan", "seconds",
-    ];
+    const LIST: [&str; 8] = CLOCK_ENSEMBLE_WORDS;
     if let Some(exact) = LIST.iter().find(|s| **s == word) {
         return Some(exact);
     }
@@ -106,6 +179,30 @@ fn resolve_subcommand(word: &str) -> Option<&'static str> {
         return None; // 歧义（"s"）——tclsh 报 unknown or ambiguous
     }
     Some(first)
+}
+
+/// `::tcl::clock::getenv name` — ClockGetenvObjCmd 对应物（tclClock.c
+/// :3021）：存在 → 值；缺席 → **TCL_OK + 空结果**（非错误）。读数走
+/// 脚本可见 $env 面（boot 物化遮 RTCL_* 实现旋钮 = is_impl_knob 单源
+/// 律；脚本运行期 set ::env(RTCL_*) 写入与 oracle 同形可见）。参数面
+/// 同 helper 约定：args = [调用名, "getenv", name]。
+fn clock_getenv(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 3 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "name",
+        ));
+    }
+    let name = args[2].as_str();
+    // $env 阵列元素 = 脚本可见 env 面（boot 物化已遮旋钮；直查阵列而
+    // 非 std::env——ClockGetenvObjCmd 的 getenv(3) 在 oracle 读进程
+    // 环境，rtcl 的对位面 = $env（env_proc_sync 双向同步进程环境））。
+    match interp.get_var(&format!("env({name})")) {
+        Ok(v) => Ok(v.clone()),
+        Err(_) => Ok(Value::empty()),
+    }
 }
 
 fn clock_seconds() -> Result<Value> {
@@ -118,7 +215,9 @@ fn clock_seconds() -> Result<Value> {
 
 fn clock_clicks(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // `clock clicks ?-milliseconds|-microseconds?`（默认微秒）。
-    // tclsh 先查 arity（多词 → wrong # args），再看选项。
+    // tclsh 先查 arity（多词 → wrong # args），再看选项；两选项的
+    // 公共前缀（"-"、"-" 短横、"-m"/"-mi"）= ambiguous（oracle 钉形
+    // `clock clicks -` 2026-12-09）。
     if args.len() > 3 {
         return Err(usage_err(interp, "clock clicks ?-switch?".to_string(), None));
     }
@@ -126,10 +225,18 @@ fn clock_clicks(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         None => false,
         Some(a) => {
             let w = a.as_str();
-            let by_prefix = |full: &str| full.starts_with(w);
-            if w == "-milliseconds" || (by_prefix("-milliseconds") && !by_prefix("-microseconds")) {
+            let hits_ms = "-milliseconds".starts_with(w);
+            let hits_us = "-microseconds".starts_with(w);
+            if hits_ms && hits_us {
+                set_error_code(interp, &format!("TCL LOOKUP INDEX option {}", w));
+                return Err(Error::Msg(format!(
+                    "ambiguous option \"{}\": must be -milliseconds or -microseconds",
+                    w
+                )));
+            }
+            if hits_ms {
                 true
-            } else if w == "-microseconds" || by_prefix("-microseconds") {
+            } else if hits_us {
                 false
             } else {
                 set_error_code(interp, &format!("TCL LOOKUP INDEX option {}", w));
@@ -186,56 +293,95 @@ fn clock_milliseconds() -> Result<Value> {
 // ── clock format ───────────────────────────────────────────────────────
 
 const FORMAT_USAGE: &str =
-    "clock format clockval ?-format string? ?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE?";
+    "clock format clockval|now ?-format string? ?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE?";
 
-/// `clock format clockval ?-format fmt? ?-gmt bool? ?-locale L? ?-timezone Z?`
+/// clockval 首参 = now|integer（ClockParseFmtScnArgs 的 "now" 字面）；
+/// 非两者 = `bad seconds "<v>": must be now or integer` + CLOCK
+/// badOption（oracle 钉形 2026-12-09，clock_ensemble_surface now-* 面）。
+fn clockval_arg(interp: &mut Interp, v: &Value) -> Result<i64> {
+    if v.as_str() == "now" {
+        return Ok(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64);
+    }
+    v.as_int().ok_or_else(|| {
+        set_error_code(interp, &format!("CLOCK badOption {}", v.as_str()));
+        Error::Msg(format!(
+            "bad seconds \"{}\": must be now or integer",
+            v.as_str()
+        ))
+    })
+}
+
+/// `clock format clockval|now ?-format fmt? ?-gmt bool? ?-locale L? ?-timezone Z?`
 fn clock_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 3 {
+    // 奇偶前置检查（ClockFormatObjCmd 的 (objc & 1) == 1 面）。
+    if args.len() % 2 == 0 || args.len() < 3 {
         return Err(usage_err(interp, FORMAT_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
     }
 
-    let seconds = args[2].as_int().ok_or_else(|| {
-        set_error_code(interp, "TCL VALUE NUMBER");
-        Error::Msg(format!("expected integer but got \"{}\"", args[2].as_str()))
-    })?;
+    let seconds = clockval_arg(interp, &args[2])?;
 
     let mut format_str = "%a %b %d %H:%M:%S %Z %Y".to_string();
     let mut use_gmt = false;
     let mut zone: Option<String> = None;
+    let mut locale: Option<String> = None;
+    const FMT_OPTS: [&str; 4] = ["-format", "-gmt", "-locale", "-timezone"];
+    let mut seen = [false; 4];
     let mut i = 3;
 
     while i < args.len() {
         let w = args[i].as_str();
-        match w {
-            "-format" | "-gmt" | "-locale" | "-timezone" => {
-                if i + 1 >= args.len() {
-                    return Err(usage_err(interp, FORMAT_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
-                }
-                let val = args[i + 1].as_str();
-                match w {
-                    "-format" => format_str = val.to_string(),
-                    "-gmt" => use_gmt = expr_bool(interp, val)?,
-                    "-locale" => {}
-                    _ => zone = Some(parse_zone(interp, val)?),
-                }
-                i += 2;
-            }
-            _ => {
-                // format 的 bad option 短语带冒号+牛津逗号（tclsh Tcl 实现差异）。
-                return Err(clock_bad_option_err(
-                    interp,
-                    w,
-                    ": must be -format, -gmt, -locale, or -timezone",
-                ));
-            }
+        let oi = clock_match_option(
+            interp,
+            &FMT_OPTS,
+            w,
+            ": must be -format, -gmt, -locale, or -timezone",
+        )?;
+        if seen[oi] {
+            return Err(clock_bad_opt_dup(interp, w));
         }
+        seen[oi] = true;
+        if i + 1 >= args.len() {
+            return Err(usage_err(interp, FORMAT_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
+        }
+        let val = args[i + 1].as_str();
+        match FMT_OPTS[oi] {
+            "-format" => format_str = val.to_string(),
+            "-gmt" => use_gmt = expr_bool(interp, val)?,
+            "-locale" => locale = Some(val.to_string()),
+            _ => zone = Some(val.to_string()),
+        }
+        i += 2;
     }
 
     if use_gmt && zone.is_some() {
         set_error_code(interp, "CLOCK gmtWithTimezone");
         return Err(Error::Msg("cannot use -gmt and -timezone in same call".to_string()));
     }
-    let out = with_zone(zone.as_deref(), || format_timestamp(seconds, &format_str, use_gmt));
+    let tzr = tz_resolve(interp, use_gmt, zone.as_deref())?;
+    // locale 面（C6）：EnterLocale（目录装载）/mcget（合并字典）/
+    // LocalizeFormat（骨架映射——%c/%x/%X/%T/%R/%r/%EY/%D/%+ 展开为
+    // locale 模板；三个钩子全在 clock.tcl——oracle C 引擎同链）。
+    let mcd = locale_mcd(interp, locale.as_deref())?;
+    let format_str = match &mcd {
+        Some(mcd) => {
+            let loc = locale.clone().unwrap_or_else(|| "current".to_string());
+            interp
+                .eval(&format!(
+                    "::tcl::clock::LocalizeFormat {} {} {}",
+                    crate::value::tcl_quote(&loc),
+                    crate::value::tcl_quote(&format_str),
+                    crate::value::tcl_quote(&mcd.as_str().to_string()),
+                ))?
+                .as_str()
+                .to_string()
+        }
+        None => format_str,
+    };
+    let ldata = mcd.as_ref().map(LocaleData::from_mcd);
+    let out = format_timestamp(seconds, &format_str, &tzr, ldata.as_ref());
     Ok(Value::from_str(&out))
 }
 
@@ -254,11 +400,12 @@ fn expr_bool(interp: &mut Interp, text: &str) -> Result<bool> {
 
 // ── clock scan ─────────────────────────────────────────────────────────
 
-const SCAN_USAGE: &str = "clock scan string ?-base seconds? ?-format string? ?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE?";
+const SCAN_USAGE: &str = "clock scan string ?-base seconds? ?-format string? ?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE? ?-validate boolean?";
 
 /// `clock scan string ?-format fmt? ?-gmt bool? ?-base secs? ...`
 fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 3 {
+    // 奇偶前置检查（ClockScanObjCmd 的 (objc & 1) == 1 面）。
+    if args.len() % 2 == 0 || args.len() < 3 {
         return Err(usage_err(interp, SCAN_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
     }
 
@@ -267,55 +414,74 @@ fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut zone: Option<String> = None;
     let mut format: Option<String> = None;
     let mut base: Option<i64> = None;
+    let mut locale: Option<String> = None;
+    let mut validate_opt: Option<bool> = None;
+    const SCAN_OPTS: [&str; 6] = [
+        "-base", "-format", "-gmt", "-locale", "-timezone", "-validate",
+    ];
+    let mut seen = [false; 6];
     let mut i = 3;
     while i < args.len() {
         let w = args[i].as_str();
-        match w {
-            "-base" | "-format" | "-gmt" | "-locale" | "-timezone" => {
-                if i + 1 >= args.len() {
-                    return Err(usage_err(interp, SCAN_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
-                }
-                let val = args[i + 1].as_str();
-                match w {
-                    "-gmt" => {
-                        use_gmt = strict_bool(val).ok_or_else(|| {
-                            Error::Msg(format!("expected boolean value but got \"{}\"", val))
-                        })?;
-                    }
-                    "-timezone" => zone = Some(parse_zone(interp, val)?),
-                    "-format" => format = Some(val.to_string()),
-                    "-base" => {
-                        // tclsh 的 scan -base 坏值不带错误码（ec=NONE）。
-                        match Value::from_str(val).as_int() {
-                            Some(b) => base = Some(b),
-                            None => {
-                                return Err(Error::Msg(format!(
-                                    "expected integer but got \"{}\"",
-                                    val
-                                )))
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                i += 2;
-            }
-            _ => {
-                // scan 的短语（逗号分隔、无冒号）与 format 不同源。
-                return Err(clock_bad_option_err(
-                    interp,
-                    w,
-                    ", must be -base, -format, -gmt, -locale or -timezone",
-                ));
-            }
+        let oi = clock_match_option(
+            interp,
+            &SCAN_OPTS,
+            w,
+            ": must be -base, -format, -gmt, -locale, -timezone or -validate",
+        )?;
+        if seen[oi] {
+            return Err(clock_bad_opt_dup(interp, w));
         }
+        seen[oi] = true;
+        if i + 1 >= args.len() {
+            return Err(usage_err(interp, SCAN_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
+        }
+        let val = args[i + 1].as_str();
+        match SCAN_OPTS[oi] {
+            "-gmt" => {
+                use_gmt = strict_bool(val).ok_or_else(|| {
+                    Error::Msg(format!("expected boolean value but got \"{}\"", val))
+                })?;
+            }
+            "-timezone" => zone = Some(val.to_string()),
+            "-format" => format = Some(val.to_string()),
+            "-locale" => locale = Some(val.to_string()),
+            // 9.1 CLC_OP_SCN 的 -validate（per-call 覆写全局
+            // defFlags——oracle sc-validate-* 钉形 2026-12-09）。
+            "-validate" => {
+                validate_opt = Some(strict_bool(val).ok_or_else(|| {
+                    Error::Msg(format!("expected boolean value but got \"{}\"", val))
+                })?);
+            }
+            "-base" => {
+                // tclsh 的 scan -base 坏值不带错误码（ec=NONE）。
+                match Value::from_str(val).as_int() {
+                    Some(b) => base = Some(b),
+                    None => {
+                        return Err(Error::Msg(format!(
+                            "expected integer but got \"{}\"",
+                            val
+                        )))
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 2;
     }
     if use_gmt && zone.is_some() {
         set_error_code(interp, "CLOCK gmtWithTimezone");
         return Err(Error::Msg("cannot use -gmt and -timezone in same call".to_string()));
     }
 
-    // 显式 -format：按格式解析（tclsh 的 strptime 面）。
+    // tz 面（ClockParseFmtScnArgs 后解析——SetupTimeZone/GetSystemTimeZone
+    // 钩子；坏名 = clock.tcl 原生错形）。
+    let tzr = tz_resolve(interp, use_gmt, zone.as_deref())?;
+    let mcd = locale_mcd(interp, locale.as_deref())?;
+    let ldata = mcd.as_ref().map(LocaleData::from_mcd);
+
+    // 显式 -format：按格式解析（tclsh 的 strptime 面）；自由格式（无
+    // -format）不收 -locale（ClockScanObjCmd 的 legacy 面）。
     if let Some(fmt) = format {
         let base_epoch = base.unwrap_or_else(|| {
             std::time::SystemTime::now()
@@ -324,25 +490,28 @@ fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .unwrap_or(0)
         });
         let mut fail = ScanFail::Mismatch;
-        let parsed = scan_with_format(
-            &input,
-            &fmt,
-            base_epoch,
-            use_gmt,
-            zone.as_deref(),
-            &mut fail,
-        );
+        let parsed =
+            scan_with_format(interp, &input, &fmt, base_epoch, &tzr, ldata.as_ref(), &mut fail);
         return match parsed {
             Some((epoch, fields)) => {
                 // -validate 日期校验（ARCH-TODO E3——oracle 初始即开；
-                // configure -validate 0 全关）。
-                validate_scan_fields(interp, &fields)?;
+                // configure -validate 0 全关；-validate 旗标 per-call
+                // 覆写）。
+                validate_scan_fields(interp, &fields, validate_opt)?;
                 Ok(Value::from_int(epoch))
             }
             None => match fail {
+                ScanFail::Propagate(e) => Err(e),
+                ScanFail::TooLarge => {
+                    set_error_code(interp, "CLOCK dateTooLarge");
+                    Err(Error::Msg("integer value too large to represent".to_string()))
+                }
                 ScanFail::BadZone(name) => {
-                    set_error_code(interp, &format!("CLOCK badTZName {}", name));
-                    Err(Error::Msg(format!("time zone \"{}\" not found", name)))
+                    set_error_code(interp, &format!("CLOCK badTimeZone :{}", name));
+                    Err(Error::Msg(format!(
+                        "time zone \":{}\" not found",
+                        name
+                    )))
                 }
                 ScanFail::Mismatch => {
                     set_error_code(interp, "CLOCK badInputString");
@@ -353,6 +522,12 @@ fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             },
         };
     }
+    if locale.is_some() {
+        set_error_code(interp, "CLOCK flagWithLegacyFormat");
+        return Err(Error::Msg(
+            "legacy [clock scan] does not support -locale".to_string(),
+        ));
+    }
 
     // 自由格式（tclsh ClockFreeScan 常用子集）：裸数字按 HHMM 时刻，
     // 不按 epoch 秒（tclsh `clock scan 123` = 今日 01:23）。
@@ -362,7 +537,7 @@ fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0)
     });
-    with_zone(zone.as_deref(), || scan_free(&input, base_epoch, use_gmt))
+    scan_free(interp, &input, base_epoch, &tzr, validate_opt)
 }
 
 /// 按 `-format` 解析（strptime 面的 Tcl 语义，2026-11-06 实测）：
@@ -380,6 +555,11 @@ fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 enum ScanFail {
     Mismatch,
     BadZone(String),
+    /// SetupTimeZone 钩子错误直传（clock.tcl 原生错形——`time zone
+    /// ":X" not found` 面）。
+    Propagate(Error),
+    /// %s 越出 i64 域（integer value too large + CLOCK dateTooLarge）。
+    TooLarge,
 }
 
 /// clock scan -format 的解析字段（ARCH-TODO E3 校验面）。`*_given` =
@@ -392,6 +572,8 @@ pub(crate) struct ScanFields {
     d_given: bool,
     yd_given: bool,
     time_given: bool,
+    /// %a/%A 星期（ISO 1..7）——月日组装的一致性校验面。
+    a_dow: Option<i64>,
     yd: i64,
     year: i64,
     month: i64,
@@ -411,6 +593,7 @@ impl ScanFields {
             d_given: false,
             yd_given: false,
             time_given: false,
+            a_dow: None,
             yd: 1,
             year: 1970,
             month: 1,
@@ -424,11 +607,12 @@ impl ScanFields {
 }
 
 fn scan_with_format(
+    interp: &mut Interp,
     input: &str,
     fmt: &str,
     base: i64,
-    gmt: bool,
-    zone_opt: Option<&str>,
+    tzr: &TzRes,
+    ldata: Option<&LocaleData>,
     fail: &mut ScanFail,
 ) -> Option<(i64, ScanFields)> {
     #[derive(Default)]
@@ -445,6 +629,20 @@ fn scan_with_format(
         epoch: Option<i64>,
         tz: Option<i64>,
         zone_name: Option<String>,
+        /// 小写化后的查找键（zone_abbrev 用——原形另存 zone_name）。
+        zone_lookup: Option<String>,
+        /// ISO 周三件套（%G 年 / %V 周 / %u 日 1..7——CLF_ISO8601WEEK
+        /// 面，组装走 GetJulianDayFromEraYearWeekDay 对应物）。
+        gy: Option<i64>,
+        wk: Option<i64>,
+        u_dow: Option<i64>,
+        /// %a/%A 星期名（ISO 1..7——CLF_DAYOFWEEK：ISO 组装参与、月日
+        /// 组装做一致性校验；9.1 起 %a 非“解析即忽略”）。
+        a_dow: Option<i64>,
+        /// %C 世纪（%C%y 组合 → year = C*100 + yoc——clock-8 面）。
+        century: Option<i64>,
+        /// %J 儒略日号（%s/%J 对日期字段取优先——clock-9/13 面）。
+        jday: Option<i64>,
     }
     let chars: Vec<char> = input.chars().collect();
     let mut pos = 0usize;
@@ -528,6 +726,123 @@ fn scan_with_format(
                     skip_ws(&mut pos);
                     f.yd = Some(digits(&mut pos, 1, 3)?);
                 }
+                'G' => {
+                    skip_ws(&mut pos);
+                    f.gy = Some(digits(&mut pos, 4, 4)?);
+                }
+                // %g = ISO 年两位（世纪窗——clock-17.1 钉形 70→1970）。
+                'g' => {
+                    skip_ws(&mut pos);
+                    f.gy = Some(map_two_digit_year(digits(&mut pos, 1, 2)?));
+                }
+                'V' => {
+                    skip_ws(&mut pos);
+                    f.wk = Some(digits(&mut pos, 1, 2)?);
+                }
+                'u' => {
+                    skip_ws(&mut pos);
+                    f.u_dow = Some(digits(&mut pos, 1, 1)?);
+                }
+                // %w = 周日基星期位（0=Sun → ISO 7——clock-12.4 钉形）。
+                'w' => {
+                    skip_ws(&mut pos);
+                    let w0 = digits(&mut pos, 1, 1)?;
+                    f.u_dow = Some(if w0 == 0 { 7 } else { w0 });
+                }
+                // %N = 空格补宽月（扫描面：吃空白后 1-2 位——clock-8.21
+                // 钉形）。
+                'N' => {
+                    skip_ws(&mut pos);
+                    f.mo = Some(digits(&mut pos, 1, 2)?);
+                }
+                'C' => {
+                    skip_ws(&mut pos);
+                    f.century = Some(digits(&mut pos, 1, 2)?);
+                }
+                'J' => {
+                    skip_ws(&mut pos);
+                    f.jday = Some(digits(&mut pos, 7, 10)?);
+                }
+                'O' => {
+                    if fi >= fmt_chars.len() {
+                        return None;
+                    }
+                    let ospec = fmt_chars[fi];
+                    fi += 1;
+                    // %O 数值 = 数字或 LOCALE_NUMERALS 词（逆查——罗马
+                    // "ii" → 2，clock-8.2 钉形）。
+                    macro_rules! ov {
+                        () => {{
+                            // 词形（罗马数字含 "?"——00 的词）= 非空格
+                            // 非数字非冒号段：先表内最长前缀逆查，未中
+                            // 退数字（clock-29.3 "?"→00 钉形）。
+                            // %O = LocaleListMatcher（ScnOTokenMap）：
+                            // 表内词条最长前缀匹配（大小写不敏感——
+                            // roman "ii"/"?"，clock-8.22/29.3 钉形）；
+                            // 表外（如 plain 数字）退数字解析。oracle 的
+                            // msgcat idx-tree 缓存序面（同 locale 首建
+                            // 后 mcmset 不重建）另案记录——套件序与隔
+                            // 离探针行为差由此而来（2026-12-10）。
+                            if pos < chars.len() && !chars[pos].is_ascii_digit() && chars[pos] != ':' {
+                                let mut best: Option<(usize, i64)> = None;
+                                if let Some(ns) = ldata.and_then(|l| l.numerals.as_ref()) {
+                                    for (idx, w) in ns.iter().enumerate() {
+                                        if w.is_empty() {
+                                            continue;
+                                        }
+                                        if pos + w.len() <= chars.len()
+                                            && chars[pos..pos + w.len()]
+                                                .iter()
+                                                .collect::<String>()
+                                                .eq_ignore_ascii_case(w)
+                                            && best.map(|(bl, _)| w.len() > bl).unwrap_or(true)
+                                        {
+                                            best = Some((w.len(), idx as i64));
+                                        }
+                                    }
+                                }
+                                match best {
+                                    Some((len, v)) => {
+                                        pos += len;
+                                        Some(v)
+                                    }
+                                    None => None,
+                                }
+                            } else {
+                                digits(&mut pos, 1, 2)
+                            }
+                        }};
+                    }
+                    match ospec {
+                        'd' | 'e' => {
+                            skip_ws(&mut pos);
+                            f.d = Some(ov!()?);
+                        }
+                        'm' => {
+                            skip_ws(&mut pos);
+                            f.mo = Some(ov!()?);
+                        }
+                        'y' => {
+                            skip_ws(&mut pos);
+                            f.y2 = Some(ov!()?);
+                        }
+                        'H' | 'I' | 'k' | 'l' => {
+                            // %Ol = 12 时（roman "xii" → 12——clock-29.1000
+                            // 钉形）；meridian 组合由 %p 臂承担。
+                            skip_ws(&mut pos);
+                            f.h = Some(ov!()?);
+                        }
+                        'M' => {
+                            skip_ws(&mut pos);
+                            f.mi = Some(ov!()?);
+                        }
+                        'S' => {
+                            skip_ws(&mut pos);
+                            f.se = Some(ov!()?);
+                        }
+                        _ => return None,
+                    }
+                }
                 'p' => {
                     skip_ws(&mut pos);
                     let w = word(&mut pos)?;
@@ -545,9 +860,20 @@ fn scan_with_format(
                 'a' | 'A' => {
                     skip_ws(&mut pos);
                     let w = word(&mut pos)?;
-                    if !WEEKDAY_NAMES.iter().any(|n| n.starts_with(&w)) {
-                        return None;
-                    }
+                    // LocaleListMatcher 面（DAYS_OF_WEEK_ABBREV 表——
+                    // 精确匹配大小写不敏感；"Ma" 前缀不收——clock-6.12
+                    // 钉形）；缺表退英文根表同法。
+                    let idx = ldata
+                        .and_then(|l| l.days_abbrev.as_ref())
+                        .and_then(|l| l.iter().position(|n| n.eq_ignore_ascii_case(&w)))
+                        .or_else(|| {
+                            ldata
+                                .and_then(|l| l.days_full.as_ref())
+                                .and_then(|l| l.iter().position(|n| n.eq_ignore_ascii_case(&w)))
+                        })
+                        .or_else(|| WEEKDAY_NAMES.iter().position(|n| n.eq_ignore_ascii_case(&w)))?;
+                    // 表序 0=Sunday → ISO 1..7（Mon=1..Sun=7）。
+                    f.a_dow = Some(if idx == 0 { 7 } else { idx as i64 });
                 }
                 's' => {
                     skip_ws(&mut pos);
@@ -555,8 +881,31 @@ fn scan_with_format(
                     if neg {
                         pos += 1;
                     }
-                    let v = digits(&mut pos, 1, 18)?;
-                    f.epoch = Some(if neg { -v } else { v });
+                    let st = pos;
+                    while pos < chars.len() && chars[pos].is_ascii_digit() {
+                        pos += 1;
+                    }
+                    if pos == st {
+                        return None;
+                    }
+                    let txt = chars[st..pos].iter().collect::<String>();
+                    // 全域解析（clock-6.0/6.1 i64 极值；越 i64 域 =
+                    // `integer value too large to represent` + CLOCK
+                    // dateTooLarge——clock-6.9/6.10 钉形）。
+                    match txt.parse::<i128>() {
+                        Ok(v) => {
+                            let sv = if neg { -v } else { v };
+                            if sv < i64::MIN as i128 || sv > i64::MAX as i128 {
+                                *fail = ScanFail::TooLarge;
+                                return None;
+                            }
+                            f.epoch = Some(sv as i64);
+                        }
+                        Err(_) => {
+                            *fail = ScanFail::TooLarge;
+                            return None;
+                        }
+                    }
                 }
                 'z' => {
                     skip_ws(&mut pos);
@@ -575,6 +924,7 @@ fn scan_with_format(
                 }
                 'Z' => {
                     skip_ws(&mut pos);
+                    let start = pos;
                     let mut w = word(&mut pos)?;
                     // tclsh 的 %Z token 收字母后**可选一串数字**（zp4/
                     // zp5/zp6；"est5edt" 仍 mismatch——数字后还有字母）。
@@ -585,7 +935,12 @@ fn scan_with_format(
                     if pos > dstart {
                         w.push_str(&chars[dstart..pos].iter().collect::<String>());
                     }
-                    f.zone_name = Some(w);
+                    // 未知缩写的错误面 = `time zone ":<原形>" not found`
+                    // + CLOCK badTimeZone :<原形>（oracle Z-upper-miss 钉
+                    // 形——大小写按输入原样；ClockScanCommit 的 TZData
+                    // 查找缺表路径）。缩写命中不分大小写（zone_abbrev）。
+                    f.zone_name = Some(chars[start..pos].iter().collect::<String>());
+                    f.zone_lookup = Some(w);
                 }
                 '%' => {
                     if chars.get(pos) != Some(&'%') {
@@ -630,33 +985,74 @@ fn scan_with_format(
     if let Some(e) = f.epoch {
         return Some((e, ScanFields::none()));
     }
+    if let Some(jd) = f.jday {
+        // %J 面：儒略日定日期，时刻字段照常叠加（oracle 钉形：
+        // %J %H:%M:%S + "00:00:59" → 59、+ "12 AM"（=0 时）→ 0——
+        // 加法模型 2026-12-10 双向验证）。
+        let (a, b, c) = civil_from_jdn(jd);
+        let _ = (a, b, c);
+        let epoch = (jd - JDN_POSIX_EPOCH) * 86400
+            + f.h.unwrap_or(0) * 3600
+            + f.mi.unwrap_or(0) * 60
+            + f.se.unwrap_or(0);
+        return Some((epoch, ScanFields::none()));
+    }
 
-    // -base 的历法分解（年/月/日兜底）+ 组合；`gmt_eff` 决定 UTC/本地
-    // （%Z / -timezone 时在对应时区上下文里按本地历法求值）。
-    let fields_of = |gmt_eff: bool| -> Option<(i64, i64, i64, i64, i64, i64)> {
-    let Some((by, bmo, bd, _, _, _)) = clock_civil(base, gmt_eff) else {
+    // -base 的历法分解（年/月/日兜底）+ 组合（%Z 臂以 UTC 上下文取
+    // base 历法——TzRes::Utc；其余按 tz 面）。
+    let fields_of = |tz_eff: &TzRes| -> Option<(i64, i64, i64, i64, i64, i64)> {
+    let Some((by, bmo, bd, _, _, _)) = clock_civil(base, tz_eff) else {
         return None;
     };
-    let has_y = f.y.or_else(|| f.y2.map(map_two_digit_year));
+    let has_y = if let Some(c) = f.century {
+        // %C%y 组合（clock-8 面）：year = C*100 + yoc。
+        Some(c * 100 + f.y2.unwrap_or(0))
+    } else {
+        f.y.or_else(|| f.y2.map(map_two_digit_year))
+    };
 
-    // tclsh 8.6.17 实测的字段合成规则：
-    // * 年只有与**月+日**（或 %j）同时出现才生效；单给年/月都忽略；
-    // * 日可单独生效（年/月取 base）；
-    // * %j 单独生效（年取 base）；
+    // 9.1 字段合成规则（oracle 2026-12-09 compo 探针钉形；base =
+    // 2000-02-29 闰日钉形）——**在席字段替换、缺席字段取 base、组合后
+    // 归一化**（%Y 单给 + base 2/29 → 1999-03-01：非法组合由 JDN 数学
+    // 归一化，非复位 1/1）：
+    // * %Y/%y 单给 → 年生效（月/日取 base，2/29→3/1 归一化）；
+    // * %m/%B 单给 → 月生效（日取 base）；
+    // * %d/%e 单给 → 日生效（月/年取 base）；
+    // * %j + 年 → 年 1 月 1 日起算 day-of-year；%j 单给 → 年取 base；
     // * 时间字段只有 %H/%I 出现才整体生效（单给 %M/%S 忽略）。
-    let (yy, mo, dd) = if let (Some(y), Some(yd)) = (has_y, f.yd) {
+    let (yy, mo, dd) = if f.gy.is_some() || f.wk.is_some() || f.u_dow.is_some() {
+        // ISO 周面（CLF_ISO8601WEEK——ClockAssembleJulianDay 的
+        // GetJulianDayFromEraYearWeekDay 臂；缺席字段取 base 的 ISO
+        // 分解同形）。
+        let (biy, bwk, bdw) = {
+            let mut bf = ClockDateFields { julian_day: jdn_from_civil(by, bmo, bd), ..Default::default() };
+            clock_year_week_day(&mut bf, GREGORIAN_CHANGE_JDN);
+            (bf.iso8601_year, bf.iso8601_week, bf.day_of_week)
+        };
+        let iy = f.gy.unwrap_or(has_y.unwrap_or(biy));
+        let wk = f.wk.unwrap_or(bwk);
+        let dow = f.u_dow.or(f.a_dow).unwrap_or(bdw);
+        let mut wf = ClockDateFields {
+            bce: false,
+            iso8601_year: iy,
+            iso8601_week: wk,
+            day_of_week: dow,
+            ..Default::default()
+        };
+        clock_jd_from_weekday(&mut wf, GREGORIAN_CHANGE_JDN);
+        civil_from_jdn(wf.julian_day)
+    } else if let (Some(y), Some(yd)) = (has_y, f.yd) {
         let (a, b, c) = civil_from_jdn(jdn_from_civil(y, 1, 1) + yd - 1);
         (a, b, c)
-    } else if f.mo.is_some() && f.d.is_some() {
-        (has_y.unwrap_or(by), f.mo.unwrap(), f.d.unwrap())
-    } else if let Some(d) = f.d {
-        (by, bmo, d)
     } else if let Some(yd) = f.yd {
         let (a, b, c) = civil_from_jdn(jdn_from_civil(by, 1, 1) + yd - 1);
         let _ = a;
         (by, b, c)
     } else {
-        (by, bmo, bd)
+        let y = has_y.unwrap_or(by);
+        let mo = f.mo.unwrap_or(bmo);
+        let dd = f.d.unwrap_or(bd);
+        (y, mo, dd)
     };
 
     let (mut hour, mut minute, mut second) = (0i64, 0i64, 0i64);
@@ -673,44 +1069,68 @@ fn scan_with_format(
 
     Some((yy, mo, dd, hour, minute, second))
     };
-    let compute = |gmt_eff: bool| -> Option<i64> {
-        let (yy, mo, dd, hour, minute, second) = fields_of(gmt_eff)?;
+    let compute = |tz_eff: &TzRes| -> Option<i64> {
+        let (yy, mo, dd, hour, minute, second) = fields_of(tz_eff)?;
         Some(if let Some(off) = f.tz {
             // %z：字段按 UTC 解释后减去偏移。
             epoch_from_jdn(jdn_from_civil(yy, mo, dd), hour, minute, second) - off
         } else {
-            clock_epoch(yy, mo, dd, hour, minute, second, gmt_eff)
+            clock_epoch(yy, mo, dd, hour, minute, second, tz_eff)
         })
     };
 
-    // %Z：tclsh 8.6.17 实测的**时区缩写表**（名字不分大小写、消息用
-    // 小写；%Z 优先于 -gmt 与 -timezone；未知缩写 = badTZName）。
+    // %Z：时区缩写表（tclDate.c TimezoneTable——名字不分大小写）；
+    // %Z 优先于 -gmt 与 -timezone；未知缩写 = `time zone ":<原形>" not
+    // found` + CLOCK badTimeZone（ClockScanCommit 的 TZData 查找缺表
+    // 面；tzdata 装载面见 miss 臂）。
+    let mut prop_err: Option<Error> = None;
     let epoch = if let Some(name) = &f.zone_name {
-        match zone_abbrev(name) {
+        match f.zone_lookup.as_deref().and_then(zone_abbrev) {
             Some(off) => {
-                let (yy, mo, dd, hour, minute, second) = fields_of(true)?;
+                let (yy, mo, dd, hour, minute, second) = fields_of(&TzRes::Utc)?;
                 epoch_from_jdn(jdn_from_civil(yy, mo, dd), hour, minute, second) + off
             }
             None => {
-                *fail = ScanFail::BadZone(name.clone());
-                return None;
+                // ClockScanCommit 的 tzName → TZData 链：SetupTimeZone
+                // 钩子装载（成功 → 表；失败 → clock.tcl 原生错形直传——
+                // `time zone ":X" not found`，oracle Z-upper-miss 钉形）。
+                match interp.eval(&format!(
+                    "::tcl::clock::SetupTimeZone {}",
+                    crate::value::tcl_quote(name)
+                )) {
+                    Err(e) => {
+                        prop_err = Some(e);
+                        0
+                    }
+                    Ok(_) => {
+                        let rows = tz_table(interp, name);
+                        let off = clock_lookup_last_transition(&rows, base)
+                            .map(|idx| rows[idx].1)
+                            .unwrap_or(0);
+                        let (yy, mo, dd, hour, minute, second) = fields_of(&TzRes::Utc)?;
+                        epoch_from_jdn(jdn_from_civil(yy, mo, dd), hour, minute, second) + off
+                    }
+                }
             }
         }
-    } else if let Some(z) = zone_opt {
-        with_zone(Some(z), || compute(gmt))?
     } else {
-        compute(gmt)?
+        compute(tzr)?
     };
-    // 校验面字段（ARCH-TODO E3）：合成值按 gmt 分解（%Z 分支的本地年
+    if let Some(e) = prop_err {
+        *fail = ScanFail::Propagate(e);
+        return None;
+    }
+    // 校验面字段（ARCH-TODO E3）：合成值按 tz 面分解（%Z 分支的本地年
     // 界差仅影响基准年缺席时的 leap 判定——年界 midnight 边缘，KNOWN-
     // STUBS 记录）。
-    let (year, month, day, _hour_composed, minute, second) = fields_of(gmt)?;
+    let (year, month, day, _hour_composed, minute, second) = fields_of(tzr)?;
     let sf = ScanFields {
         y_given: f.y.is_some() || f.y2.is_some(),
         mo_given: f.mo.is_some(),
         d_given: f.d.is_some(),
         yd_given: f.yd.is_some(),
         time_given: f.h.is_some(),
+        a_dow: f.a_dow,
         yd: f.yd.unwrap_or(1),
         year,
         month,
@@ -733,8 +1153,13 @@ fn scan_with_format(
 /// mmdd-vs-ddd 双路径对照）、day-of-week 一致性（%a rtcl 解析即忽略）、
 /// stage-2 的时区空洞（out-of-time）与 maxJDN 上限；自由格式 scan 的
 /// 校验（ClockFreeScan 面）同样未接。
-fn validate_scan_fields(interp: &mut Interp, f: &ScanFields) -> Result<()> {
-    if !interp.clock_cfg.validate {
+fn validate_scan_fields(
+    interp: &mut Interp,
+    f: &ScanFields,
+    validate_opt: Option<bool>,
+) -> Result<()> {
+    // -validate 旗标 per-call 覆写全局 defFlags（9.1 CLF_VALIDATE 面）。
+    if !validate_opt.unwrap_or(interp.clock_cfg.validate) {
         return Ok(());
     }
     let fail = |interp: &mut Interp, msg: &str, code: &str| -> Result<()> {
@@ -781,6 +1206,22 @@ fn validate_scan_fields(interp: &mut Interp, f: &ScanFields) -> Result<()> {
             return fail(interp, "invalid day of year", "day of year");
         }
     }
+    if f.yd_given && f.d_given {
+        // %j 与 %d 双路径（mmdd-vs-ddd 对照）→ ambiguous day（clock-11
+        // 面钉形；ClockValidDate 的 ambiguous-day 检查）。
+        return fail(interp, "ambiguous day", "{ambiguous day}");
+    }
+    if let Some(a_dow) = f.a_dow {
+        // CLF_DAYOFWEEK + date → 星期一致性（invalid day of week
+        // ——oracle date-wd 钉形；ISO 1..7，(JDN+1) mod 7 同面）。
+        if f.mo_given || f.d_given || f.y_given {
+            let got = ((jdn_from_civil(f.year, f.month, f.day) + 1).rem_euclid(7)) as i64;
+            let got = if got == 0 { 7 } else { got };
+            if got != a_dow {
+                return fail(interp, "invalid day of week", "{day of week}");
+            }
+        }
+    }
     if f.time_given {
         let limit = if f.pm.is_some() { 12 } else { 23 };
         if f.h_raw > limit {
@@ -801,16 +1242,6 @@ fn validate_scan_fields(interp: &mut Interp, f: &ScanFields) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// 该缩写是否 DST 变体（tclDate TimezoneTable 的 tDAYZONE 项）。
-fn zone_is_dst(name: &str) -> bool {
-    matches!(
-        name,
-        "bst" | "edt" | "cdt" | "mdt" | "pdt" | "ydt" | "akdt" | "hdt" | "adt" | "ndt"
-            | "cest" | "mest" | "sst" | "fst" | "wadt" | "cadt" | "eadt" | "jdt" | "kdt"
-            | "nzdt"
-    )
 }
 
 /// 时区缩写 → 偏移（epoch = 该墙钟按 UTC 解释 + off；off = -本地东向偏移）。
@@ -902,6 +1333,14 @@ const WEEKDAY_NAMES: [&str; 7] = [
     "saturday",
 ];
 
+const MONTHS_ABBREV_ROOT: [&str; 12] = [
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+const MONTHS_FULL_ROOT: [&str; 12] = [
+    "january", "february", "march", "april", "may", "june", "july", "august", "september",
+    "october", "november", "december",
+];
+
 /// 月份名匹配：全称或缩写前缀（大小写不敏感，已 lower）。
 fn match_month_name(w: &str) -> Option<i64> {
     for (i, name) in MONTH_NAMES.iter().enumerate() {
@@ -912,21 +1351,31 @@ fn match_month_name(w: &str) -> Option<i64> {
     None
 }
 
-/// 自由格式 `clock scan`（tclsh ClockFreeScan 的常用子集，2026-11-06
-/// 实测钉形）：
-/// * 空串/`now`/`today` → base 原值；`tomorrow`/`yesterday` → ±1 天 00:00；
-/// * 绝对日期：ISO（YYYY-MM-DD[ T]HH:MM[:SS][Z|±HHMM]）、YYYYMMDD、
-///   M/D[/Y[Y]]、Mon D[, YYYY] / D Mon [YYYY] / D-Mon-YYYY；
-/// * 时刻：H:MM[:SS][am|pm] / 3pm / 3 pm / 裸数字（≤4 位按 HHMM）；
-/// * 星期名（唯一前缀，可带 next/last；单独出现取 base 之后/之前）；
-/// * 相对短语：`<n> <unit>[s] [ago]`、`next|last <unit>`；单位
-///   second/minute/hour/day/week/fortnight/month/year（sec/secs 亦收）；
-/// * 数字时区 ±HHMM 与 UTC/GMT；`Z` 单独出现视为 UTC。
-/// 组合规则：缺席日期取 base；有日期或**非零日级相对量**时时刻归零
-/// （显式时刻优先）；相对量按序施加（月/年夹到月末）；weekday 单独
-/// 出现时 weekday 的 Plain 语义 = base 当天或之后（含当天），next =
-/// 下一周同名日，last = 严格之前最近一天。
-fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
+/// 自由格式 `clock scan`——9.1 tclGetDate.y 文法的直译面（2026-12-09
+/// 重写；8.6 时代口传规则全部退役）：
+/// * 文法 item 集 = time/zone/date/ordMonth/day/relspec/nmzone/iso/
+///   trek/numitem——**裸单位不是 item**（runit 必须带数字；OtherTable
+///   的 tomorrow/yesterday/today/now 例外）；
+/// * "last" = tUNUMBER(-1)：last <weekday> = 序数 -1；last <month> =
+///   date(day=-1) → 校验 invalid day；last <unit> = 相对 -1；
+/// * "next" = tNEXT：next <month> = ordMonth（incr 1）；next <n>
+///   <month> = incr n；next <weekday> = day 序数 2；
+/// * nmzone = sign + 1/2/4 位数字（3/5+ 位 = 空 detail 语法错）；
+/// * numitem：TIME+HAVEDATE 齐备时数字 = 年，否则 = 时刻（dc≤2 时，
+///   dc≥3 时 h/100 与 h%100）；6 位 = tISOBAS6 日期（YYMMDD）、8 位 =
+///   YYYYMMDD；
+/// * 重复 item：date > time > zone > weekday > ordinalMonth 优先级的
+///   "more than one …" + TCL VALUE DATE MULTIPLE；语法错 = TCL VALUE
+///   DATE PARSE；
+/// * 校验（ClockValidDate）：date 在席 → 月/日界；date+weekday → 星
+///   期一致性；time 在席 → 时/分/秒界。
+fn scan_free(
+    interp: &mut Interp,
+    input: &str,
+    base: i64,
+    tzr: &TzRes,
+    validate_opt: Option<bool>,
+) -> Result<Value> {
     let chars: Vec<char> = input.chars().collect();
     // 空白分词（记字符区间）。
     let mut toks: Vec<(usize, usize)> = Vec::new();
@@ -1124,21 +1573,34 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
     // ── 状态 ──
     let mut adate: Option<(Option<i64>, i64, i64)> = None; // (year?, month, day)
     let mut tset: Option<(i64, i64, i64)> = None;
+    let mut tset_meridian_raw: Option<i64> = None; // 12 时制换算前的原时
     let mut zone: Option<i64> = None;
-    let mut weekday: Option<(usize, WdMode)> = None;
-    // next/last <月名> 的序号月请求：(月, 是否 next) 与显式年份。
-    let mut ordinal: Option<(i64, bool)> = None;
-    let mut ordinal_year: Option<i64> = None;
+    let mut weekday: Option<(usize, i64)> = None; // (dow 0=Sun..6=Sat, 序数)
+    let mut ordinal_month: Option<(i64, i64)> = None; // (incr, month)
     let mut rel: Vec<(i64, FreeUnit)> = Vec::new();
     let mut ago_watermark: usize = 0;
-    let syntax_err = |input: &str, a: usize, b: usize| -> Error {
-        Error::runtime(
-            format!(
-                "unable to convert date-time string {:?}: syntax error (characters {}-{})",
-                input, a, b
-            ),
-            crate::error::ErrorCode::InvalidOp,
-        )
+    let mut small_secs_pre: i64 = 0;
+    let syntax_err = |a: usize, b: usize| -> Error {
+        // 语法错 = TCL VALUE DATE PARSE（ec 由 error.rs 消息形状识别，
+        // 同 dict 子命令臂构——tclDate.c TclClockFreeScan messages 路径
+        // 2716-2719）。
+        Error::Msg(format!(
+            "unable to convert date-time string {:?}: syntax error (characters {}-{})",
+            input, a, b
+        ))
+    };
+    let multiple_err = |msg: &str| -> Error {
+        // 重复 item = "more than one …" + TCL VALUE DATE MULTIPLE
+        //（tclDate.c errFlags 路径 2705-2714）。
+        Error::Msg(format!(
+            "unable to convert date-time string {:?}: {}",
+            input, msg
+        ))
+    };
+    let empty_err = || -> Error {
+        // sign + 3/5+ 位数字：detail 空（oracle +123/+12345 钉形——
+        // message 尾随 ": " 后即空）。
+        Error::Msg(format!("unable to convert date-time string {:?}: ", input))
     };
     let span_of = |ti: usize| -> (usize, usize) {
         let (st, en) = toks[ti];
@@ -1148,12 +1610,7 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
             (0, en - 1)
         }
     };
-    let more_than_one_time = || {
-        Error::Msg(format!(
-            "unable to convert date-time string {:?}: more than one time of day in string",
-            input
-        ))
-    };
+    let more_than_one_time = || multiple_err("more than one time of day in string");
 
     let mut ti = 0usize;
     while ti < toks.len() {
@@ -1176,11 +1633,10 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                 let y = if yv < 100 { map_two_digit_year(yv) } else { yv };
                 let mo: i64 = parts[1].parse().unwrap();
                 let d: i64 = parts[2].parse().unwrap();
-                if matches!(ordinal, Some((_, false))) {
-                    return Err(Error::Msg(format!(
-                        "unable to convert date-time string {:?}: more than one time zone in string",
-                        input
-                    )));
+                if adate.is_some() {
+                    // 重复 date item（CLF_HAVEDATE 重复——tclDate.c
+                    // errFlags 优先级头目）。
+                    return Err(multiple_err("more than one date in string"));
                 }
                 adate = Some((Some(y), mo, d));
                 ti += 1;
@@ -1190,18 +1646,17 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
             {
                 let e = toks[ti].1;
-                return Err(syntax_err(input, e, e));
+                return Err(syntax_err(e, e));
             }
         }
 
         // 1) ISO 日期（带 T 的时刻形；纯日期已由 0.5 覆盖）
         match parse_iso_tok(&tok_chars) {
             Ok(Some((y, mo, d, h, mi, se, z))) => {
-                if matches!(ordinal, Some((_, false))) {
-                    return Err(Error::Msg(format!(
-                        "unable to convert date-time string {:?}: more than one time zone in string",
-                        input
-                    )));
+                if adate.is_some() {
+                    // 重复 date item（CLF_HAVEDATE 重复——tclDate.c
+                    // errFlags 优先级头目）。
+                    return Err(multiple_err("more than one date in string"));
                 }
                 adate = Some((Some(y), mo, d));
                 if h != 0 || mi != 0 || se != 0 || raw.len() > 10 {
@@ -1218,7 +1673,7 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
             }
             Err(pos) => {
                 let g = toks[ti].0 + pos;
-                return Err(syntax_err(input, g, g));
+                return Err(syntax_err(g, g));
             }
             Ok(None) => {}
         }
@@ -1227,11 +1682,8 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
             let y: i64 = core[0..4].parse().unwrap();
             let mo: i64 = core[4..6].parse().unwrap();
             let d: i64 = core[6..8].parse().unwrap();
-            if matches!(ordinal, Some((_, false))) {
-                return Err(Error::Msg(format!(
-                        "unable to convert date-time string {:?}: more than one time zone in string",
-                        input
-                    )));
+            if adate.is_some() {
+                return Err(multiple_err("more than one date in string"));
             }
             adate = Some((Some(y), mo, d));
             ti += 1;
@@ -1245,11 +1697,10 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
             {
                 let mo: i64 = parts[0].parse().unwrap();
                 let d: i64 = parts[1].parse().unwrap();
-                if matches!(ordinal, Some((_, false))) {
-                    return Err(Error::Msg(format!(
-                        "unable to convert date-time string {:?}: more than one time zone in string",
-                        input
-                    )));
+                if adate.is_some() {
+                    // 重复 date item（CLF_HAVEDATE 重复——tclDate.c
+                    // errFlags 优先级头目）。
+                    return Err(multiple_err("more than one date in string"));
                 }
                 adate = Some((None, mo, d));
                 ti += 1;
@@ -1266,11 +1717,10 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                 } else {
                     ys.parse().unwrap()
                 };
-                if matches!(ordinal, Some((_, false))) {
-                    return Err(Error::Msg(format!(
-                        "unable to convert date-time string {:?}: more than one time zone in string",
-                        input
-                    )));
+                if adate.is_some() {
+                    // 重复 date item（CLF_HAVEDATE 重复——tclDate.c
+                    // errFlags 优先级头目）。
+                    return Err(multiple_err("more than one date in string"));
                 }
                 adate = Some((Some(y), mo, d));
                 ti += 1;
@@ -1294,13 +1744,10 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                             p2
                         }
                     } else {
-                        return Err(syntax_err(input, toks[ti].0, toks[ti].1 - 1));
+                        return Err(syntax_err(toks[ti].0, toks[ti].1 - 1));
                     };
-                    if matches!(ordinal, Some((_, false))) {
-                        return Err(Error::Msg(format!(
-                        "unable to convert date-time string {:?}: more than one time zone in string",
-                        input
-                    )));
+                    if adate.is_some() {
+                        return Err(multiple_err("more than one date in string"));
                     }
                     adate = Some((Some(y), mo, d));
                     ti += 1;
@@ -1312,13 +1759,13 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
         if let Some(mo) = free_month(&core) {
             let Some(nt) = toks.get(ti + 1).copied() else {
                 let e = toks[ti].1;
-                return Err(syntax_err(input, e, e));
+                return Err(syntax_err(e, e));
             };
             let nraw = joined(nt);
             let ncore = nraw.trim_end_matches(',');
             let ncomma = ncore.len() != nraw.len();
             let Some(d) = digits_of_str(ncore) else {
-                return Err(syntax_err(input, toks[ti].0, toks[ti].1 - 1));
+                return Err(syntax_err(toks[ti].0, toks[ti].1 - 1));
             };
             let mut adv = 2usize;
             let mut year: Option<i64> = None;
@@ -1346,11 +1793,8 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                     adv = 3;
                 }
             }
-            if matches!(ordinal, Some((_, false))) {
-                return Err(Error::Msg(format!(
-                        "unable to convert date-time string {:?}: more than one time zone in string",
-                        input
-                    )));
+            if adate.is_some() {
+                return Err(multiple_err("more than one date in string"));
             }
             adate = Some((year, mo, d));
             ti += adv;
@@ -1372,11 +1816,8 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                             adv = 3;
                         }
                     }
-                    if matches!(ordinal, Some((_, false))) {
-                        return Err(Error::Msg(format!(
-                        "unable to convert date-time string {:?}: more than one time zone in string",
-                        input
-                    )));
+                    if adate.is_some() {
+                        return Err(multiple_err("more than one date in string"));
                     }
                     adate = Some((year, mo, d));
                     ti += adv;
@@ -1384,65 +1825,96 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                 }
             }
         }
-        // 6.5) last <月名> 的后续数字 = 年份（%y 窗口）；同一 token 数字
-        // 后有剩余字符（"3pm"/"3:00"/"12:00"）→ syntax error 指向该字符
-        // （tclsh 8.6.17 实测）。
-        if let Some((_, false)) = ordinal {
-            let mut cs: &[char] = &tok_chars;
-            if cs.first() == Some(&'-') {
-                cs = &cs[1..];
-            }
-            if !cs.is_empty() && cs.iter().all(|c| c.is_ascii_digit()) {
-                let ys: String = cs.iter().collect();
-                let v: i64 = ys.parse().ok().unwrap_or(0);
-                ordinal_year = Some(if ys.len() <= 2 { map_two_digit_year(v) } else { v });
-                ti += 1;
-                continue;
-            }
-            if !cs.is_empty() && cs[0].is_ascii_digit() {
-                let ndig = cs.iter().take_while(|c| c.is_ascii_digit()).count();
-                let g = toks[ti].0 + ndig;
-                let end = if chars.get(g) == Some(&':') {
-                    g
-                } else {
-                    toks[ti].1.saturating_sub(1)
-                };
-                return Err(syntax_err(input, g, end));
-            }
-        }
-        // 7) next / last
-        if core == "next" || core == "last" {
-            let mode = if core == "next" { WdMode::Next } else { WdMode::Last };
+        // 7) next / last（9.1 文法：next = tNEXT；last = tUNUMBER(-1)）
+        if core == "next" {
             let Some(nt) = toks.get(ti + 1).copied() else {
-                return Err(syntax_err(input, toks[ti].0, toks[ti].1 - 1));
+                return Err(syntax_err(toks[ti].0, toks[ti].1 - 1));
             };
             let nlow = joined(nt).to_ascii_lowercase();
             if let Some(dow) = free_weekday(&nlow) {
-                weekday = Some((dow, mode));
+                // tNEXT tDAY → day 序数 2（tclGetDate.y day 产生式）。
+                if weekday.is_some() {
+                    return Err(multiple_err("more than one weekday in string"));
+                }
+                weekday = Some((dow, 2));
                 ti += 2;
                 continue;
             }
             if let Some(u) = free_unit(&nlow) {
-                let n = if core == "next" { 1 } else { -1 };
-                rel.push((n, u));
+                // tNEXT runit → +1 个单位。
+                rel.push((1, u));
                 ti += 2;
                 continue;
             }
             if let Some(mo) = free_month(&nlow) {
-                // next/last <月名>：见组合段（last 的公式很怪，实测钉形）。
-                ordinal = Some((mo, core == "next"));
+                // tNEXT tMONTH → ordMonth（incr 1）。
+                if ordinal_month.is_some() {
+                    return Err(multiple_err("more than one ordinal month in string"));
+                }
+                ordinal_month = Some((1, mo));
                 ti += 2;
                 continue;
             }
-            return Err(syntax_err(input, toks[ti].0, toks[ti].1 - 1));
+            // tNEXT tUNUMBER tMONTH → incr = n；第三词非月名 → 错误指向
+            // 第三词（oracle "next 2 friday" = 7-12 钉形）。
+            if let Some(yt) = toks.get(ti + 2).copied() {
+                let yv = joined(toks.get(ti + 1).copied().unwrap_or(nt));
+                if !yv.is_empty() && yv.chars().all(|c| c.is_ascii_digit()) {
+                    let incr: i64 = yv.parse().unwrap_or(1);
+                    let mo2 = free_month(&joined(yt).to_ascii_lowercase());
+                    let (a, b) = (yt.0, yt.1 - 1);
+                    match mo2 {
+                        Some(mo2) => {
+                            if ordinal_month.is_some() {
+                                return Err(multiple_err(
+                                    "more than one ordinal month in string",
+                                ));
+                            }
+                            ordinal_month = Some((incr, mo2));
+                            ti += 3;
+                            continue;
+                        }
+                        None => return Err(syntax_err(a, b)),
+                    }
+                }
+            }
+            return Err(syntax_err(toks[ti].0, toks[ti].1 - 1));
         }
-        // 7.5) 时区缩写（tclDate TimezoneTable，含军事单字母
-        // a=-1h…m=-12h、n=+1h…y=+12h、z=0；j 未定义）。tclsh 实测：
-        // * 无日期时可任意位置出现（时刻/相对量前后均可）；
-        // * 在**全日期之后**且尚无时刻时，只有 DST 缩写（tDAYZONE：
-        //   edt/cdt/…/bst）被接受，其余报 syntax error（指向 token 尾）；
-        // * 有时刻后（无论先后）全部接受；
-        // * epoch = 墙钟按 UTC 解释 + off。
+        // "last" = tUNUMBER(-1)（OtherTable）——三种绑定：
+        // * last <weekday> = day 序数 -1；
+        // * last <unit> = 相对 -1；
+        // * last <month> = date(day=-1) → 校验 invalid day 钉形。
+        if core == "last" {
+            let Some(nt) = toks.get(ti + 1).copied() else {
+                return Err(syntax_err(toks[ti].0, toks[ti].1 - 1));
+            };
+            let nlow = joined(nt).to_ascii_lowercase();
+            if let Some(dow) = free_weekday(&nlow) {
+                if weekday.is_some() {
+                    return Err(multiple_err("more than one weekday in string"));
+                }
+                weekday = Some((dow, -1));
+                ti += 2;
+                continue;
+            }
+            if let Some(u) = free_unit(&nlow) {
+                rel.push((-1, u));
+                ti += 2;
+                continue;
+            }
+            if let Some(mo) = free_month(&nlow) {
+                if adate.is_some() {
+                    return Err(multiple_err("more than one date in string"));
+                }
+                adate = Some((None, mo, -1));
+                ti += 2;
+                continue;
+            }
+            return Err(syntax_err(toks[ti].0, toks[ti].1 - 1));
+        }
+        // 7.5) 时区缩写（tclDate.c TimezoneTable，含军事单字母
+        // a=-1h…m=-12h、n=+1h…y=+12h、z=0；j 未定义）。9.1 文法：zone
+        // 是自由 item（任意位置可现）；重复 = CLF_ZONE 重复面。
         if !core.is_empty() && core.chars().all(|c| c.is_ascii_alphabetic()) {
             let mil: Option<i64> = if core.len() == 1 {
                 match core.as_bytes()[0] {
@@ -1456,36 +1928,72 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                 None
             };
             if let Some(off) = mil.or_else(|| zone_abbrev(&core)) {
-                if adate.is_some() && tset.is_none() && !zone_is_dst(&core) {
-                    let e = toks[ti].1;
-                    return Err(syntax_err(input, e, e));
+                if zone.is_some() {
+                    return Err(multiple_err("more than one time zone in string"));
                 }
-                // 日期后的半时区 DST 缩写：tclsh 8.6.17 的整数小时路径
-                // 与独立出现不同（实测 ndt=+2h、cadt=-10h、eadt=-11h）。
-                let off = if adate.is_some() && zone_is_dst(&core) {
-                    match core.as_str() {
-                        "ndt" => 7200,
-                        "cadt" => -36000,
-                        "eadt" => -39600,
-                        _ => off,
-                    }
-                } else {
-                    off
-                };
                 zone = Some(-off);
                 ti += 1;
                 continue;
             }
         }
-        // 8) 星期名
+        // 8) 星期名（plain = day 序数 1——tclGetDate.y day: tDAY）
         if let Some(dow) = free_weekday(&core) {
-            weekday = Some((dow, WdMode::Plain));
+            if weekday.is_some() {
+                return Err(multiple_err("more than one weekday in string"));
+            }
+            weekday = Some((dow, 1));
             ti += 1;
             continue;
         }
-        // 9) now / today / tomorrow / yesterday
+        // 9) now / today / tomorrow / yesterday（OtherTable：tSEC_UNIT
+        // 0 / tDAY_UNIT ±1）
         match core.as_str() {
             "now" | "today" => {
+                ti += 1;
+                continue;
+            }
+            "stardate" => {
+                // trek（tclGetDate.y trek 产生式）：tSTARDATE INTNUM
+                // '.' tUNUMBER——INTNUM 无符号；形不符 → 错误指向下一
+                // token 起始（oracle "stardate -310000.00" = 9-9 钉形）。
+                let Some(nt) = toks.get(ti + 1).copied() else {
+                    let (a, b) = span_of(ti);
+                    return Err(syntax_err(a, b));
+                };
+                let t = joined(nt);
+                let mut parts = t.split('.');
+                let (num, frac) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let ok = !num.is_empty()
+                    && num.chars().all(|c| c.is_ascii_digit())
+                    && !frac.is_empty()
+                    && frac.chars().all(|c| c.is_ascii_digit())
+                    && parts.next().is_none();
+                if !ok {
+                    return Err(syntax_err(nt.0, nt.0));
+                }
+                let n: i64 = num.parse().unwrap_or(0);
+                let f: i64 = frac.parse().unwrap_or(0);
+                let year = n / 1000 + 2323 - 377;
+                if adate.is_some() {
+                    return Err(multiple_err("more than one date in string"));
+                }
+                adate = Some((Some(year), 1, 1));
+                let ly = if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+                    366
+                } else {
+                    365
+                };
+                rel.push(((n % 1000) * ly / 1000, FreeUnit::Day));
+                small_secs_pre = f * 144 * 60;
+                ti += 2;
+                continue;
+            }
+            "epoch" => {
+                // tEPOCH（tclGetDate.y OtherTable）→ date 1970-01-01
+                if adate.is_some() {
+                    return Err(multiple_err("more than one date in string"));
+                }
+                adate = Some((Some(1970), 1, 1));
                 ti += 1;
                 continue;
             }
@@ -1501,37 +2009,77 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
             }
             _ => {}
         }
-
-
+        // 10) nmzone：sign + 1/2/4 位数字 = 定值时区（tclGetDate.y
+        // nmzone 产生式；3/5+ 位 = detail 空的语法错——oracle +123/
+        // +12345 钉形）。token 内多段 sign-数字逐对消费（"-0001-01-01"
+        // → 三 nmzone 段 → CLF_ZONE 重复面）。后随单位词则让位给相对
+        // 短语（relunits: sign INTNUM runit）。
         {
-            let cs: Vec<char> = core.chars().collect();
-            if cs.len() == 5
-                && (cs[0] == '+' || cs[0] == '-')
-                && cs[1..].iter().all(|c| c.is_ascii_digit())
+            let cs: &[char] = &tok_chars;
+            let nxt_unit = toks
+                .get(ti + 1)
+                .map(|t| free_unit(&joined(*t).to_ascii_lowercase()).is_some())
+                .unwrap_or(false);
+            if matches!(cs.first(), Some('+') | Some('-'))
+                && cs.len() > 1
+                && cs[1..].iter().all(|c| c.is_ascii_digit() || *c == '+' || *c == '-')
+                && !nxt_unit
             {
+                if zone.is_some() {
+                    return Err(multiple_err("more than one time zone in string"));
+                }
                 let sign = if cs[0] == '+' { 1i64 } else { -1 };
-                let zh = (cs[1] as i64 - '0' as i64) * 10 + (cs[2] as i64 - '0' as i64);
-                let zm = (cs[3] as i64 - '0' as i64) * 10 + (cs[4] as i64 - '0' as i64);
-                zone = Some(sign * (zh * 3600 + zm * 60));
+                // 逐段（支持内嵌 sign——"-0001-01-01" 三段面）
+                let mut segs: Vec<(i64, String)> = Vec::new();
+                let mut cur_sign = sign;
+                let mut cur = String::new();
+                for &c in &cs[1..] {
+                    if c == '+' || c == '-' {
+                        if cur.is_empty() {
+                            // 连续符号——回退未知词错误面
+                            let (a, b) = span_of(ti);
+                            return Err(syntax_err(a, b));
+                        }
+                        segs.push((cur_sign, std::mem::take(&mut cur)));
+                        cur_sign = if c == '+' { 1 } else { -1 };
+                    } else {
+                        cur.push(c);
+                    }
+                }
+                if !cur.is_empty() {
+                    segs.push((cur_sign, cur));
+                }
+                for (sg, num) in segs {
+                    if !matches!(num.len(), 1 | 2 | 4) {
+                        return Err(empty_err());
+                    }
+                    if zone.is_some() {
+                        return Err(multiple_err("more than one time zone in string"));
+                    }
+                    let n: i64 = num.parse().unwrap_or(0);
+                    let math = if num.len() == 4 {
+                        n % 100 + (n / 100) * 60
+                    } else {
+                        n * 60
+                    };
+                    // yyTimezone = -sign*math（分，西正）；rtcl zone 面
+                    // = -yyTimezone 秒（epoch = 墙钟 - zone）。
+                    zone = Some(sg * math * 60);
+                }
                 ti += 1;
                 continue;
             }
-        }
-        // 10.5) 裸单位 = +1 个单位（tclsh 实测："days" → +1 天，
-        // "hours" → +1 小时，与数字短语同规则）。
-        if let Some(u) = free_unit(&core) {
-            rel.push((1, u));
-            ti += 1;
-            continue;
         }
         // 11) 时刻 token（其后可跟独立的 am/pm）
         match parse_time_tok(&tok_chars) {
             Ok(Some((mut h, mi, se))) => {
                 let mut adv = 1usize;
+                let mut raw = h;
                 if let Some(nt) = toks.get(ti + 1).copied() {
                     let nlow = joined(nt).to_ascii_lowercase();
                     if nlow == "am" || nlow == "pm" {
                         h = meridian(h, nlow == "pm");
+                        tset_meridian_raw = Some(raw);
                         adv = 2;
                     }
                 }
@@ -1544,11 +2092,12 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
             }
             Err(pos) => {
                 let g = toks[ti].0 + pos;
-                return Err(syntax_err(input, g, g));
+                return Err(syntax_err(g, g));
             }
             Ok(None) => {}
         }
-        // 12) 数字 + 单位（相对） / 数字 + am|pm / 裸数字（HHMM）
+        // 12) 数字 + 单位（相对）/ 数字 + am|pm / 数字 + weekday（day
+        // 序数）/ 裸数字（numitem：时刻或年）
         let signed: Option<i64> = {
             let mut cs: &[char] = &tok_chars;
             let mut neg = false;
@@ -1559,14 +2108,25 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
             digits_of(cs).map(|v| if neg { -v } else { v })
         };
         if let Some(n) = signed {
-            // 数字 + am/pm（"3 pm"）
             if let Some(nt) = toks.get(ti + 1).copied() {
                 let nlow = joined(nt).to_ascii_lowercase();
                 if nlow == "am" || nlow == "pm" {
+                    // 数字 + am/pm（"3 pm"）
                     if tset.is_some() {
                         return Err(more_than_one_time());
                     }
+                    tset_meridian_raw = Some(n);
                     tset = Some((meridian(n, nlow == "pm"), 0, 0));
+                    ti += 2;
+                    continue;
+                }
+                if let Some(dow) = free_weekday(&nlow) {
+                    // 数字 + weekday = day 序数 n（tclGetDate.y
+                    // tUNUMBER tDAY；"2 friday" 钉形 = +8 天）。
+                    if weekday.is_some() {
+                        return Err(multiple_err("more than one weekday in string"));
+                    }
+                    weekday = Some((dow, n));
                     ti += 2;
                     continue;
                 }
@@ -1589,9 +2149,24 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                     continue;
                 }
             }
-            // 裸数字：1-2 位 = 小时（"2" → 02:00），3-4 位按 HHMM
-            // （"2000" → 20:00，"123" → 01:23）。
-            if !had_comma && n >= 0 && core.len() <= 4 {
+            // 裸数字（numitem）：TIME+HAVEDATE 齐备 = 年；6 位 =
+            // tISOBAS6 日期（YYMMDD）；dc≤2 = 时；dc≥3 = HHMM。
+            // （8 位已被 ISO 臂收口；"-1" 已被 nmzone 臂收口。）
+            if !had_comma && n >= 0 {
+                if tset.is_some() && adate.is_some() {
+                    adate = Some((Some(n), adate.unwrap().1, adate.unwrap().2));
+                    ti += 1;
+                    continue;
+                }
+                if core.len() == 6 {
+                    let y = map_two_digit_year(n / 10000);
+                    if adate.is_some() {
+                        return Err(multiple_err("more than one date in string"));
+                    }
+                    adate = Some((Some(y), (n / 100) % 100, n % 100));
+                    ti += 1;
+                    continue;
+                }
                 if tset.is_some() {
                     return Err(more_than_one_time());
                 }
@@ -1604,35 +2179,18 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
                 continue;
             }
         }
-        // 拼接缩写形（"est5edt"）：字母段都是时区缩写 → tclsh 的
-        // "more than one time zone/time of day in string"。
-        {
-            let segs: Vec<String> = core
-                .split(|c: char| c.is_ascii_digit())
-                .filter(|p| !p.is_empty())
-                .map(|p| p.to_string())
-                .collect();
-            if segs.len() >= 2
-                && segs.iter().all(|p| zone_abbrev(p).is_some())
-            {
-                let msg = if tset.is_some() {
-                    "more than one time of day in string"
-                } else {
-                    "more than one time zone in string"
-                };
-                return Err(Error::Msg(format!(
-                    "unable to convert date-time string {:?}: {}",
-                    input, msg
-                )));
-            }
-        }
-        // 无法识别（若 token 以数字开头，错误位从首个非数字字符起：
-        // 字母段 → 覆盖到 token 尾（"1st" → 1-2），标点 → 单字符
-        // （"2000.01.02" → 4-4））。
+        // 无法识别：字母开头的 token → 错误 span = 字母前缀段（"est5edt"
+        // → 0-2、"Ja" → 2-3、"hours" → 0-4——oracle 钉形）；数字开头的
+        // token → 首个非数字字符起：字母段 → 覆盖到 token 尾（"1st" →
+        // 1-2），标点 → 单字符（"2000.01.02" → 4-4）。
         let (a, b) = span_of(ti);
         let mut a = a;
         let tb = &tok_chars;
         let mut q = 0usize;
+        if tb[0].is_ascii_alphabetic() {
+            q = tb.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+            return Err(syntax_err(toks[ti].0, toks[ti].0 + q - 1));
+        }
         while q < tb.len() && tb[q].is_ascii_digit() {
             q += 1;
         }
@@ -1644,11 +2202,11 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
             }
         }
         let _ = had_comma;
-        return Err(syntax_err(input, a, b));
+        return Err(syntax_err(a, b));
     }
 
     // ── 组合 ──
-    let Some((by, bmo, bd, bh, bmi, bs)) = clock_civil(base, use_gmt) else {
+    let Some((by, bmo, bd, bh, bmi, bs)) = clock_civil(base, tzr) else {
         return Ok(Value::from_int(base));
     };
     let mut y = by;
@@ -1658,63 +2216,66 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
     let mut mi = bmi;
     let mut s = bs;
 
-    let (base_jdn, base_wd) = {
-        let jdn = jdn_from_civil(by, bmo, bd);
-        (jdn, ((jdn + 1).rem_euclid(7)) as usize)
-    };
+    let base_jdn = jdn_from_civil(by, bmo, bd);
     if let Some((ay, amo, ad)) = adate {
         y = ay.unwrap_or(by);
         mo = amo;
         d = ad;
-    } else if let Some((dow, mode)) = weekday {
-        let delta: i64 = match mode {
-            WdMode::Plain => ((dow + 7 - base_wd) % 7) as i64,
-            WdMode::Next => (((dow + 7 - base_wd) % 7) + 7) as i64,
-            WdMode::Last => {
-                let mut delta = (base_wd + 7 - dow) % 7;
-                if delta == 0 {
-                    delta = 7;
-                }
-                -(delta as i64)
-            }
-        };
-        let (ny, nm, nd) = civil_from_jdn(base_jdn + delta);
+    } else if let Some((dow, ordinal)) = weekday {
+        // 相对星期（tclClock.c commit 4310-4322 直译）：
+        // jd = WeekdayOnOrBefore(dow, base_jd + 6) + 7*ordinal；
+        // ordinal > 0 时再 -7。
+        let wbo = clock_weekday_on_or_before(dow as i64, base_jdn + 6);
+        let mut jd = wbo + 7 * ordinal;
+        if ordinal > 0 {
+            jd -= 7;
+        }
+        let (ny, nm, nd) = civil_from_jdn(jd);
         y = ny;
         mo = nm;
         d = nd;
-    } else if let Some((mon, next)) = ordinal {
-        // next <月名>：目标月 > base 月则同年，否则次年；日 = base 日
-        // 夹到目标月长（tclsh 实测：next june 从 6 月 → 次年 6 月同日）。
-        // last <月名>：(年, 月, 1) - 2 天；显式年份时 - 1 天（怪但实测
-        // 钉形：last june → (Y,6,1)-2d；last june 2005 → 2005-05-31? 否
-        // ——实测 last june 5 → 2005-05-30 = -2d）。
-        if next {
-            let year = by + if mon <= bmo { 1 } else { 0 };
-            let j0 = jdn_from_civil(year, mon, 1);
-            let j1 = if mon == 12 {
-                jdn_from_civil(year + 1, 1, 1)
-            } else {
-                jdn_from_civil(year, mon + 1, 1)
-            };
-            let dim = j1 - j0;
-            let (ny, nm, nd) = civil_from_jdn(j0 + (bd - 1).min(dim - 1));
-            y = ny;
-            mo = nm;
-            d = nd;
+    }
+
+    // ordMonth（tclClock.c commit 4237-4265 直译）：incr > 0 →
+    // monthDiff = ordinal - month（≤0 +12），incr--；否则 monthDiff =
+    // month - ordinal（≥0 -12），incr++；yyYear += incr；RelMonth +=
+    // monthDiff（月算术 + 日夹取）。
+    if let Some((mut incr, omo)) = ordinal_month {
+        let month_diff = if incr > 0 {
+            let mut md = omo - mo;
+            if md <= 0 {
+                md += 12;
+            }
+            incr -= 1;
+            md
         } else {
-            let year = ordinal_year.unwrap_or(by);
-            let (ny, nm, nd) = civil_from_jdn(jdn_from_civil(year, mon, 1) - 2);
-            y = ny;
-            mo = nm;
-            d = nd;
-        }
+            let mut md = mo - omo;
+            if md >= 0 {
+                md -= 12;
+            }
+            incr += 1;
+            md
+        };
+        y += incr;
+        // 月算术（RelMonth 面）：月分量加减 + 日夹到目标月长。
+        let total = y * 12 + (mo - 1) + month_diff;
+        let ny = total.div_euclid(12);
+        let nm = total.rem_euclid(12) + 1;
+        let dim = if nm == 2 && jdn_from_civil(ny, nm, 1) < GREGORIAN_CHANGE_JDN {
+            days_in_month_julian(ny, 2)
+        } else {
+            days_in_month(ny, nm)
+        };
+        y = ny;
+        mo = nm;
+        d = d.min(dim);
     }
 
     let day_scale_nonzero = rel.iter().any(|(n, u)| {
         *n != 0
             && !matches!(u, FreeUnit::Sec | FreeUnit::Min | FreeUnit::Hour)
     });
-    if adate.is_some() || weekday.is_some() || ordinal.is_some() || day_scale_nonzero {
+    if adate.is_some() || weekday.is_some() || ordinal_month.is_some() || day_scale_nonzero {
         h = 0;
         mi = 0;
         s = 0;
@@ -1726,7 +2287,7 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
     }
 
     // 相对量：日历级（日/周/双周/月/年）改字段，时间级（时/分/秒）改秒数。
-    let mut small_secs = 0i64;
+    let mut small_secs = small_secs_pre;
     for (n, u) in &rel {
         match u {
             FreeUnit::Sec => small_secs = small_secs.saturating_add(*n),
@@ -1769,10 +2330,64 @@ fn scan_free(input: &str, base: i64, use_gmt: bool) -> Result<Value> {
         }
     }
 
+    // 校验（ClockValidDate 面自由格式路）：date 在席 → 月/日界；
+    // date+weekday → 星期一致性；time 在席 → 时/分/秒界（错误形
+    // `unable to convert input string: <msg>` + CLOCK invInpStr <code>
+    // ——oracle compo 探针 2026-12-09 钉形）。
+    if validate_opt.unwrap_or(interp.clock_cfg.validate) {
+        let mut inv = |msg: &str, code: &str| -> Error {
+            set_error_code(interp, &format!("CLOCK invInpStr {code}"));
+            Error::Msg(format!("unable to convert input string: {msg}"))
+        };
+        if adate.is_some() {
+            if mo < 1 || mo > 12 {
+                return Err(inv("invalid month", "month"));
+            }
+            if d < 1 {
+                return Err(inv("invalid day", "day"));
+            }
+            let dim = if mo == 2 && jdn_from_civil(y, mo, 1) < GREGORIAN_CHANGE_JDN {
+                days_in_month_julian(y, 2)
+            } else {
+                days_in_month(y, mo)
+            };
+            if d > dim {
+                return Err(inv("invalid day", "day"));
+            }
+            if let Some((dow, _)) = weekday {
+                let got = ((jdn_from_civil(y, mo, d) + 1).rem_euclid(7)) as usize;
+                if got != dow {
+                    return Err(inv("invalid day of week", "{day of week}"));
+                }
+            }
+        }
+        if let Some((th, tm, tsx)) = tset {
+            let limit = if tset_meridian_raw.is_some() { 12 } else { 23 };
+            let raw = tset_meridian_raw.unwrap_or(th);
+            if raw > limit {
+                if tset_meridian_raw.is_none() && raw == 24 {
+                    // 24:00 特形 = 次日 00:00（tclClock.c aee9f2b916）。
+                    if tm != 0 || tsx != 0 {
+                        return Err(inv("invalid time", "time"));
+                    }
+                } else {
+                    return Err(inv("invalid time (hour)", "hour"));
+                }
+            }
+            if tm < 0 || tm > 59 {
+                return Err(inv("invalid time (minutes)", "minutes"));
+            }
+            if tsx < 0 || tsx > 59 {
+                return Err(inv("invalid time", "time"));
+            }
+        }
+    }
+
+
     let epoch = if let Some(off) = zone {
         epoch_from_jdn(jdn_from_civil(y, mo, d), h, mi, s) - off
     } else {
-        clock_epoch(y, mo, d, h, mi, s, use_gmt)
+        clock_epoch(y, mo, d, h, mi, s, tzr)
     };
     Ok(Value::from_int(epoch.saturating_add(small_secs)))
 }
@@ -1787,13 +2402,6 @@ enum FreeUnit {
     Fortnight,
     Month,
     Year,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum WdMode {
-    Plain,
-    Next,
-    Last,
 }
 
 fn free_unit(w: &str) -> Option<FreeUnit> {
@@ -1839,81 +2447,77 @@ fn free_month(w: &str) -> Option<i64> {
 // ── clock add ──────────────────────────────────────────────────────────
 
 const ADD_USAGE: &str =
-    "clock add clockval ?number units?... ?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE?";
+    "clock add clockval|now ?number units?...?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE?";
 
-/// `clock add clockval ?number unit?... ?-gmt bool? ?-locale L? ?-timezone Z?`
+/// `clock add clockval|now ?number unit?... ?-gmt bool? ?-locale L? ?-timezone Z?`
 ///
 /// 单位按给定顺序**顺序**作用（实测：Jan 30 +1 day +1 month = Feb 29，
 /// +1 month +1 day = Mar 1）。年/月/日/周按目标时区的**日历**运算
 /// （月份越界夹到月末：Jan 31 +1m = Feb 29；DST 下 +1 day 保持墙钟
 /// 12:00），时/分/秒是固定秒数。
 fn clock_add(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 3 {
-        return Err(usage_err(interp, "clock add clockval ?arg ...?".to_string(), None));
+    // 奇偶前置检查（ClockAddObjCmd 的 (objc & 1) == 1 面）。
+    if args.len() % 2 == 0 || args.len() < 3 {
+        return Err(usage_err(interp, ADD_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
     }
-    let clockval = match args[2].as_int() {
-        Some(v) => v,
-        None => {
-            return Err(Error::Msg(format!(
-                "expected number but got \"{}\"",
-                args[2].as_str()
-            )))
-        }
-    };
+    let clockval = clockval_arg(interp, &args[2])?;
 
     let mut pairs: Vec<(i64, String)> = Vec::new();
     let mut gmt = false;
     let mut zone: Option<String> = None;
+    const ADD_OPTS: [&str; 3] = ["-gmt", "-locale", "-timezone"];
+    let mut seen = [false; 3];
     let mut i = 3;
     while i < args.len() {
         let w = args[i].as_str();
-        match w {
-            "-gmt" => {
+        // 选项词 = 唯一前缀匹配；未命中再试计数-单位对（选项词先于对
+        // 解析——oracle ClockParseFmtScnArgs CLC_OP_ADD 同序）。
+        match clock_match_option(interp, &ADD_OPTS, w, ": must be -gmt, -locale, or -timezone") {
+            Ok(oi) => {
+                if seen[oi] {
+                    return Err(clock_bad_opt_dup(interp, w));
+                }
+                seen[oi] = true;
                 if i + 1 >= args.len() {
                     return Err(usage_err(interp, ADD_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
                 }
                 let val = args[i + 1].as_str();
-                gmt = strict_bool(val).ok_or_else(|| {
-                    Error::Msg(format!("expected boolean value but got \"{}\"", val))
-                })?;
-                i += 2;
-            }
-            "-timezone" => {
-                if i + 1 >= args.len() {
-                    return Err(usage_err(interp, ADD_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
-                }
-                zone = Some(parse_zone(interp, args[i + 1].as_str())?);
-                i += 2;
-            }
-            "-locale" => {
-                if i + 1 >= args.len() {
-                    return Err(usage_err(interp, ADD_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
+                match ADD_OPTS[oi] {
+                    "-gmt" => {
+                        gmt = strict_bool(val).ok_or_else(|| {
+                            Error::Msg(format!("expected boolean value but got \"{}\"", val))
+                        })?;
+                    }
+                    "-timezone" => {
+                        zone = Some(val.to_string());
+                    }
+                    _ => {}
                 }
                 i += 2;
             }
-            _ => {
+            Err(opt_err) => {
                 // 先试 Tcl 整数（0x 前缀同 tclsh）；失败即 bad option 短语。
                 let count = match Value::from_str(w).as_int() {
                     Some(n) => n,
                     None => {
-                        return Err(clock_bad_option_err(
-                            interp,
-                            w,
-                            ", must be -gmt, -locale or -timezone",
-                        ));
+                        return Err(opt_err);
                     }
                 };
                 if i + 1 >= args.len() {
                     return Err(usage_err(interp, ADD_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
                 }
-                let unit = args[i + 1].as_str().to_string();
-                if !is_time_unit(&unit) {
-                    return Err(clock_bad_unit_err(
-                        interp,
-                        &unit,
-                        ", must be  years, months, weeks, days, hours, minutes or seconds",
-                    ));
-                }
+                let unit = match clock_match_unit(args[i + 1].as_str()) {
+                    Ok(u) => u.to_string(),
+                    Err(amb) => {
+                        let u = args[i + 1].as_str();
+                        set_error_code(interp, &format!("TCL LOOKUP INDEX unit {}", u));
+                        return Err(Error::Msg(format!(
+                            "{} unit \"{}\": must be years, months, week, weeks, days, weekdays, hours, minutes, or seconds",
+                            if amb { "ambiguous" } else { "bad" },
+                            u
+                        )));
+                    }
+                };
                 pairs.push((count, unit));
                 i += 2;
             }
@@ -1925,59 +2529,112 @@ fn clock_add(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(Error::Msg("cannot use -gmt and -timezone in same call".to_string()));
     }
 
-    let out = with_zone(zone.as_deref(), || apply_add(clockval, &pairs, gmt));
+    let tzr = tz_resolve(interp, gmt, zone.as_deref())?;
+    let out = apply_add(clockval, &pairs, &tzr);
     Ok(Value::from_int(out))
 }
 
-fn is_time_unit(u: &str) -> bool {
-    matches!(
-        u,
-        "year" | "years"
-            | "month"
-            | "months"
-            | "week"
-            | "weeks"
-            | "day"
-            | "days"
-            | "hour"
-            | "hours"
-            | "minute"
-            | "minutes"
-            | "second"
-            | "seconds"
-    )
+/// add 单位词解析（ClockAddObjCmd 的 units 表——恰 9 词，Tcl_
+/// GetIndexFromObj 唯一前缀匹配；"da"→days、单数经前缀命中——oracle
+/// pfx-add 钉形 2026-12-09）。
+fn clock_match_unit(unit: &str) -> std::result::Result<&'static str, bool> {
+    // Ok = 命中（canonical 词）；Err(true) = 歧义前缀；Err(false) = 无
+    // 命中。歧义/无命中分别渲染 ambiguous/bad unit（oracle 钉形）。
+    const UNITS: [&str; 9] = [
+        "years", "months", "week", "weeks", "days", "weekdays", "hours", "minutes", "seconds",
+    ];
+    if let Some(k) = UNITS.iter().position(|o| *o == unit) {
+        return Ok(UNITS[k]);
+    }
+    let hits: Vec<usize> = UNITS
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.starts_with(unit))
+        .map(|(k, _)| k)
+        .collect();
+    match hits.as_slice() {
+        [one] => Ok(UNITS[*one]),
+        [_] | [_, _, ..] => Err(true),
+        [] => Err(false),
+    }
+}
+
+/// ClockWeekdaysOffs（tclClock.c:4401 移植——weekdays 单位 = 跳过周六
+/// 周日的日增量；dayOfWeek = ISO 1=Mon..7=Sun，6/7 = 周末）。C 截断
+/// 除法语义（Rust i64 / 同）。
+fn clock_weekdays_offs(day_of_week: i64, mut offs: i64) -> i64 {
+    let mut weeks = offs / 5;
+    offs %= 5;
+    // 负 offs 回卷（(0,-1) → (-1,4)）
+    if offs < 0 {
+        offs += 5;
+        weeks -= 1;
+    }
+    offs += 7 * weeks;
+
+    // 结果星期
+    let mut day = offs % 7;
+    if day < 0 {
+        day += 7;
+    }
+    let mut res_dow = day_of_week + day;
+
+    // 起点是周末：向周五方向调整
+    if day_of_week > 5 {
+        let adj = 5 - day_of_week;
+        offs += adj;
+        res_dow += adj;
+    }
+    // 落点是周末：跳到周一
+    if res_dow > 5 {
+        offs += 2;
+    }
+    offs
 }
 
 /// 按序应用各单位的调整（调用方已设好时区上下文）。
-fn apply_add(mut epoch: i64, pairs: &[(i64, String)], gmt: bool) -> i64 {
+fn apply_add(mut epoch: i64, pairs: &[(i64, String)], tzr: &TzRes) -> i64 {
     for (n, unit) in pairs {
         match unit.as_str() {
-            "second" | "seconds" => epoch = epoch.saturating_add(*n),
-            "minute" | "minutes" => epoch = epoch.saturating_add(n.saturating_mul(60)),
-            "hour" | "hours" => epoch = epoch.saturating_add(n.saturating_mul(3600)),
-            "week" | "weeks" | "day" | "days" => {
+            "seconds" => epoch = epoch.saturating_add(*n),
+            "minutes" => epoch = epoch.saturating_add(n.saturating_mul(60)),
+            "hours" => epoch = epoch.saturating_add(n.saturating_mul(3600)),
+            "weekdays" => {
+                // ClockWeekdaysOffs 移植（tclClock.c:4605 CLC_ADD_
+                // WEEKDAYS 臂）——以**当前合成日期**的 ISO 星期起算，
+                // 跳过周末，顺序作用于日级。
+                if let Some((y, mo, d, h, mi, s)) = clock_civil(epoch, tzr) {
+                    let jdn = jdn_from_civil(y, mo, d);
+                    let wday0 = (jdn + 1).rem_euclid(7); // 0=Sun
+                    let iso_dow = if wday0 == 0 { 7 } else { wday0 };
+                    let days = clock_weekdays_offs(iso_dow, *n);
+                    let (ny, nm, nd) = civil_from_jdn(jdn + days);
+                    epoch = clock_epoch(ny, nm, nd, h, mi, s, tzr);
+                }
+            }
+            "week" | "weeks" | "days" => {
                 let days = if unit.starts_with("week") { n.saturating_mul(7) } else { *n };
-                if gmt {
+                if matches!(tzr, TzRes::Utc) {
                     // UTC 无 DST：固定秒数（tclsh 对 -gmt 同）。
                     epoch = epoch.saturating_add(days.saturating_mul(86400));
                 } else {
-                    let Some((y, mo, d, h, mi, s)) = clock_civil(epoch, false) else { continue };
+                    let Some((y, mo, d, h, mi, s)) = clock_civil(epoch, tzr) else { continue };
                     let (ny, nm, nd) = civil_from_jdn(jdn_from_civil(y, mo, d) + days);
-                    epoch = clock_epoch(ny, nm, nd, h, mi, s, false);
+                    epoch = clock_epoch(ny, nm, nd, h, mi, s, tzr);
                 }
             }
             _ => {
                 // 年 / 月：日历月运算 + 月末夹取（tclsh：Jan 31 +1m =
                 // Feb 29、Feb 29 +1y = Feb 28）。
-                let months = if unit.starts_with("year") { n.saturating_mul(12) } else { *n };
-                let (y, mo, d, h, mi, s) = match clock_civil(epoch, gmt) {
+                let months = if unit == "years" { n.saturating_mul(12) } else { *n };
+                let (y, mo, d, h, mi, s) = match clock_civil(epoch, tzr) {
                     Some(t) => t,
                     None => continue,
                 };
                 let total = y.saturating_mul(12).saturating_add(mo - 1).saturating_add(months);
                 let ny = total.div_euclid(12);
                 let nm = total.rem_euclid(12) + 1;
-                // 月末夹取：儒略历区（<1582-10-15）用儒略闰年规则。
+                // 月末夹取：儒略历区（< changeover 2361222）用儒略闰年规则。
                 let calendar_jdn = jdn_from_civil(ny, nm, 1);
                 let dim = if nm == 2 {
                     if calendar_jdn < GREGORIAN_CHANGE_JDN {
@@ -1989,7 +2646,7 @@ fn apply_add(mut epoch: i64, pairs: &[(i64, String)], gmt: bool) -> i64 {
                     days_in_month(ny, nm)
                 };
                 let nd = d.min(dim);
-                epoch = clock_epoch(ny, nm, nd, h, mi, s, gmt);
+                epoch = clock_epoch(ny, nm, nd, h, mi, s, tzr);
             }
         }
     }
@@ -2005,26 +2662,13 @@ fn usage_err(interp: &mut Interp, usage: String, code: Option<&str>) -> Error {
     Error::Msg(format!("wrong # args: should be \"{}\"", usage))
 }
 
-/// 校验并规范化 -timezone 值：剥前导 ':'，须为 zoneinfo 文件（或
-/// localtime）。未知时 tclsh 报 `time zone ":<name>" not found` +
-/// `CLOCK badTimeZone :<name>`。
-fn parse_zone(interp: &mut Interp, raw: &str) -> Result<String> {
-    let name = raw.strip_prefix(':').unwrap_or(raw);
-    let ok = !name.is_empty()
-        && !name.starts_with('/')
-        && !name.split('/').any(|c| c == "." || c == "..")
-        && (name == "localtime"
-            || std::path::Path::new("/usr/share/zoneinfo").join(name).is_file());
-    if !ok {
-        let disp = format!(":{}", name);
-        set_error_code(interp, &format!("CLOCK badTimeZone {}", disp));
-        return Err(Error::Msg(format!("time zone \"{}\" not found", disp)));
-    }
-    Ok(name.to_string())
-}
+// （退役：parse_zone/with_zone——libc-TZ 直连面。时区校验/装载由
+// clock.tcl SetupTimeZone 钩子承担（clock-1.5.1 的 unsafe-path/not
+// valid 错形即其产物）；TZ 环境切换退役——TZData 表驱动。2026-12-09
+// 裁决 A C5。）
 
-/// 严格 Tcl 布尔（clock add/scan 的 -gmt）：0/1 或六个词的不含歧义前缀
-/// （tclsh：t/f/y/n 收，o 歧义拒，2 拒）。
+/// 严格 Tcl 布尔（clock add/scan 的 -gmt/-validate）：0/1 或六词的不含
+/// 歧义前缀（tclsh：t/f/y/n 收，o 歧义拒，2 拒）。
 fn strict_bool(s: &str) -> Option<bool> {
     if s.is_empty() {
         return None;
@@ -2053,40 +2697,6 @@ fn strict_bool(s: &str) -> Option<bool> {
         }
     }
     hit
-}
-
-/// 在指定时区上下文里执行（unix：临时 TZ + tzset，互斥保护；zone=None
-/// 时不改环境）。tclsh 的 -timezone 输出与 libc zoneinfo 同源（实测
-/// America/New_York、Europe/Berlin、Asia/Shanghai、Australia/Sydney 逐字
-/// 一致），因此直接借 libc 的转换表。
-#[cfg(unix)]
-fn with_zone<T>(zone: Option<&str>, f: impl FnOnce() -> T) -> T {
-    use std::sync::Mutex;
-    extern "C" {
-        fn tzset();
-    }
-    static TZ_LOCK: Mutex<()> = Mutex::new(());
-    match zone {
-        None => f(),
-        Some(z) => {
-            let _guard = TZ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let saved = std::env::var_os("TZ");
-            std::env::set_var("TZ", z);
-            unsafe { tzset() };
-            let out = f();
-            match saved {
-                Some(v) => std::env::set_var("TZ", v),
-                None => std::env::remove_var("TZ"),
-            }
-            unsafe { tzset() };
-            out
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn with_zone<T>(_zone: Option<&str>, f: impl FnOnce() -> T) -> T {
-    f()
 }
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -2132,14 +2742,16 @@ fn days_in_month(y: i64, m: i64) -> i64 {
     }
 }
 
-// ── 儒略历/格里历切换（tclsh 8.6.17 实测：1582-10-15 切换）──────────────
+// ── 儒略历/格里历切换（tclDate.h:21 GREGORIAN_CHANGE_DATE——9.1 C 侧
+// 历法引擎的分水岭：jd < 2361222 = 儒略历。2361222 = 1752-09-14 格里历
+// （英帝国切换面），非 8.6 时代口传的 2299161/1582-10-15——oracle 实测
+// 2026-12-09：`clock format -12218579516 -gmt 1`（jdn 2299169）= 儒略
+// 1582-10-13，旧值误判格里历 1582-10-23；clock.test 全套钉死）。
 
 /// JDN of the Posix epoch day (1970-01-01).
 const JDN_POSIX_EPOCH: i64 = 2440588;
-/// 1582-10-15（格里历）的 JDN——此日之前用儒略历，之后用格里历
-/// （tclsh 8.6.17 实测：1582-10-04 Julian = JDN 2299160，1582-10-15
-/// Gregorian = 2299161；1752 年前后无跳变）。
-const GREGORIAN_CHANGE_JDN: i64 = 2299161;
+/// 儒略/格里历分水岭（tclDate.h GREGORIAN_CHANGE_DATE = 2361222）。
+const GREGORIAN_CHANGE_JDN: i64 = 2361222;
 
 /// 格里历 JDN（不处理切换）。
 fn gregorian_jdn(y: i64, m: i64, d: i64) -> i64 {
@@ -2171,8 +2783,10 @@ fn days_in_month_julian(y: i64, m: i64) -> i64 {
     }
 }
 
-/// 民用历 → JDN：先按格里历算，落在切换点之前改用儒略历（Tcl 语义）；
-/// 月份先按 Tcl 的方式归约（13 月 → 次年 1 月）。
+/// 民用历 → JDN：先按格里历算，落在切换点之前改用儒略历（Tcl 语义，
+/// GetJulianDayFromEraYearMonthDay 的 changeover 复算——tclDate.h
+/// GREGORIAN_CHANGE_DATE = 2361222）；月份先按 Tcl 的方式归约（13 月
+/// → 次年 1 月）。
 fn jdn_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let q = (m - 1).div_euclid(12);
     let y = y + q;
@@ -2213,29 +2827,26 @@ fn epoch_from_jdn(jdn: i64, h: i64, mi: i64, s: i64) -> i64 {
     (jdn - JDN_POSIX_EPOCH) * 86400 + h * 3600 + mi * 60 + s
 }
 
-/// epoch 的日历分解（tclsh 的儒略/格里历切换；gmt=纯 UTC）。
-fn clock_civil(epoch: i64, gmt: bool) -> Option<(i64, i64, i64, i64, i64, i64)> {
-    let local = if gmt {
-        epoch
-    } else {
-        epoch + local_offset_name(epoch)?.0 as i64
-    };
+/// epoch 的日历分解（tz 面：UTC 直取；表 = tick 查表偏移；
+/// :localtime = libc localtime 面——UsingC 对应物）。
+fn clock_civil(epoch: i64, tzr: &TzRes) -> Option<(i64, i64, i64, i64, i64, i64)> {
+    let local = epoch + tzr.off_name_at(epoch).0;
     let days = local.div_euclid(86400);
     let secs = local.rem_euclid(86400);
     let (y, mo, d) = civil_from_jdn(days + JDN_POSIX_EPOCH);
     Some((y, mo, d, secs / 3600, (secs % 3600) / 60, secs % 60))
 }
 
-/// 日历字段 → epoch（现代日期走 mktime 以保留 DST 消解；古日期用
-/// JDN + 该时刻的本地偏移）。
-fn clock_epoch(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64, gmt: bool) -> i64 {
-    if gmt {
-        epoch_from_jdn(jdn_from_civil(y, mo, d), h, mi, s)
-    } else if y >= 1583 {
-        local_from_civil(y, mo, d, h, mi, s)
-    } else {
-        let utc = epoch_from_jdn(jdn_from_civil(y, mo, d), h, mi, s);
-        utc - local_offset_name(utc).map(|o| o.0 as i64).unwrap_or(0)
+/// 日历字段 → epoch（tz 面：表 = ConvertLocalToUTCUsingTable 直译；
+/// :localtime = mktime（UsingC——DST 消解由 libc 承担）；UTC = JDN 直
+/// 取。旧的 y>=1583 边界逻辑随 libc-TZ 链退役——表驱动历史转换由
+/// TZData 承担）。
+fn clock_epoch(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64, tzr: &TzRes) -> i64 {
+    let local = epoch_from_jdn(jdn_from_civil(y, mo, d), h, mi, s);
+    match tzr {
+        TzRes::Utc => local,
+        TzRes::Table(rows) => tz_to_utc(rows, local),
+        TzRes::LocaltimeC => local_from_civil(y, mo, d, h, mi, s),
     }
 }
 
@@ -2259,16 +2870,22 @@ fn local_from_civil(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
     days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s
 }
 
-/// 纯-Rust strftime-like 格式化（见 `format_timestamp`）。
+/// 纯-Rust strftime-like 格式化（见 `format_timestamp`）。历法字段 =
+/// tclClock.c 历法引擎的移植面（clock_gregorian_era_year_day/
+/// clock_month_day/clock_year_week_day——GetDateFields 同一套，约束②
+/// 单历法引擎；changeover = tclDate.h GREGORIAN_CHANGE_DATE 2361222）。
 struct DateTime {
-    year: i64,
+    year: i64,    // CE 正数形（BCE 亦正——oracle %Y 钉形 314912/0005）
     month: u32,   // 1..=12
     day: u32,     // 1..=31
     hour: u32,    // 0..=23
     minute: u32,  // 0..=59
     second: u32,  // 0..=59
     wday: u32,    // 0=Sunday
-    yday: u32,    // 0..=365
+    yday: u32,    // 0..=365（0 基）
+    iso_year: i64,
+    iso_week: i64,
+    iso_dow: i64, // 1=Monday..7=Sunday
 }
 
 /// D-24：本地时区（unix = libc localtime_r：/etc/localtime + TZ 环境变
@@ -2297,6 +2914,231 @@ fn local_offset_name(_epoch: i64) -> Option<(i32, String)> {
     None
 }
 
+// ── 时区链（裁决 A 退役面：libc-TZ 直连 → clock.tcl 钩子 + TZData 表
+// ——oracle 分层里这段在 clock.tcl（GetSystemTimeZone/SetupTimeZone/
+// TZData 装载），C 引擎只做表算术（ConvertLocalToUTCUsingTable/
+// UsingC 对应物）；2026-12-09 C5）──
+
+type TzRows = Vec<(i64, i64, String)>;
+
+/// 已解析时区（format/scan/add 的 tz 面单源）。
+#[derive(Clone, Debug)]
+enum TzRes {
+    /// -gmt → 纯 UTC。
+    Utc,
+    /// TZData 表（clock.tcl SetupTimeZone 装载——tzdata 目录/zoneinfo/
+    /// POSIX TZ 串/定值偏移全部在 Tcl 侧）。
+    Table(TzRows),
+    /// :localtime 空表 → libc mktime/localtime 面（C 的
+    /// ConvertLocalToUTCUsingC 对应物——tclClock.c 保留面）。
+    LocaltimeC,
+}
+
+impl TzRes {
+    /// UTC → (本地秒偏移, 名字)——format 面按 tick 查表。
+    fn off_name_at(&self, epoch: i64) -> (i64, String) {
+        match self {
+            TzRes::Utc => (0, "GMT".to_string()),
+            TzRes::Table(rows) => match clock_lookup_last_transition(rows, epoch) {
+                Some(idx) => {
+                    let (off, name) = (rows[idx].1, rows[idx].2.clone());
+                    (off, name)
+                }
+                None => (0, "UTC".to_string()),
+            },
+            TzRes::LocaltimeC => match local_offset_name(epoch) {
+                Some((off, name)) => (off as i64, name),
+                None => (0, "UTC".to_string()),
+            },
+        }
+    }
+}
+
+/// 解析时区上下文（ClockParseFmtScnArgs 后的 tz 面——oracle 分层：
+/// 显式名走 SetupTimeZone 钩子，缺省走 GetSystemTimeZone 钩子（经
+/// configure -system-tz 缓存协议），gmt 免钩子）。
+fn tz_resolve(interp: &mut Interp, gmt: bool, zone: Option<&str>) -> Result<TzRes> {
+    if gmt {
+        return Ok(TzRes::Utc);
+    }
+    let name = match zone {
+        Some(z) => z.to_string(),
+        None => {
+            if let Some(tz) = interp.clock_cfg.system_tz.clone() {
+                tz
+            } else {
+                let r = interp.eval("::tcl::clock::GetSystemTimeZone")?;
+                let tz = r.as_str().to_string();
+                interp.clock_cfg.system_tz = Some(tz.clone());
+                tz
+            }
+        }
+    };
+    if !interp.clock_cfg.tz_cache.contains_key(&name) {
+        // SetupTimeZone 钩子（幂等；装载失败 = clock.tcl 原生错形——
+        // `time zone ":X" not found(: <ret>)` + CLOCK badTimeZone，逐字
+        // 节即 oracle 面）。名字按原样（冒号与否——TZData 键 = 输入名）。
+        interp.eval(&format!(
+            "::tcl::clock::SetupTimeZone {}",
+            crate::value::tcl_quote(&name)
+        ))?;
+    }
+    let rows = tz_table(interp, &name);
+    Ok(if rows.is_empty() {
+        TzRes::LocaltimeC
+    } else {
+        TzRes::Table(rows)
+    })
+}
+
+/// TZData(name) 阵列读取（clock_cfg 缓存；缺失/解析败 = 空表——
+/// :localtime 语义）。
+fn tz_table(interp: &mut Interp, name: &str) -> TzRows {
+    if let Some(rows) = interp.clock_cfg.tz_cache.get(name) {
+        return rows.clone();
+    }
+    let rows = interp
+        .get_var(&format!("::tcl::clock::TZData({})", name))
+        .ok()
+        .and_then(|v| clock_parse_tzdata(v.as_str()))
+        .unwrap_or_default();
+    interp.clock_cfg.tz_cache.insert(name.to_string(), rows.clone());
+    rows
+}
+
+/// 本地 → UTC（ConvertLocalToUTCUsingTable 直译——offset 收敛环，
+/// 上限 8 同 C；rows 非空由 TzRes::Table 构造保证）。
+fn tz_to_utc(rows: &TzRows, local_seconds: i64) -> i64 {
+    let mut have: Vec<i64> = Vec::new();
+    let mut seconds = local_seconds;
+    loop {
+        let idx = clock_lookup_last_transition(rows, seconds).unwrap_or(0);
+        let offset = rows[idx].1;
+        if let Some(prev) = have.iter().find(|o| **o == offset) {
+            return local_seconds - prev;
+        }
+        if have.len() == 8 {
+            return local_seconds - offset;
+        }
+        have.push(offset);
+        seconds = local_seconds - offset;
+    }
+}
+
+// ── locale 面（C6：msgcat 钩子链——EnterLocale/mcget/LocalizeFormat
+// 全在 clock.tcl；rtcl 只做字典读取与 %E/%O 转换——oracle C 引擎同构）──
+
+/// 合并 locale 字典的 Rust 读取面（LOCALE_NUMERALS = 序表——C 侧
+/// lindex 语义（值作下标）；LOCALE_ERAS = {start era} 时代行表）。
+#[derive(Default, Clone)]
+struct LocaleData {
+    numerals: Option<Vec<String>>,
+    eras: Vec<(i64, String)>,
+    months_abbrev: Option<Vec<String>>,
+    months_full: Option<Vec<String>>,
+    days_abbrev: Option<Vec<String>>,
+    days_full: Option<Vec<String>>,
+}
+
+impl LocaleData {
+    /// %O 值面：LOCALE_NUMERALS[值]（缺表/越界 = 两位数字原形）。
+    fn o_num(&self, v: i64) -> String {
+        let plain = format!("{:02}", v);
+        match &self.numerals {
+            Some(n) if v >= 0 && (v as usize) < n.len() => n[v as usize].clone(),
+            _ => plain,
+        }
+    }
+
+    fn list_of(v: Option<Value>) -> Option<Vec<String>> {
+        v.and_then(|v| {
+            v.as_list()
+                .map(|l| l.iter().map(|i| i.as_str().to_string()).collect::<Vec<_>>())
+        })
+    }
+
+    /// mcd 字典 → LocaleData（键缺席 = 退默认英文表/无表）。
+    fn from_mcd(mcd: &Value) -> LocaleData {
+        let get = |k: &str| -> Option<Value> {
+            mcd.as_dict_ref().and_then(|d| d.get(k)).cloned()
+        };
+        let numerals = get("LOCALE_NUMERALS")
+            .and_then(|v| v.as_list())
+            .map(|l| l.iter().map(|i| i.as_str().to_string()).collect::<Vec<_>>());
+        let eras = get("LOCALE_ERAS")
+            .and_then(|v| v.as_list())
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let cells = row.as_list()?;
+                        if cells.len() < 2 {
+                            return None;
+                        }
+                        Some((cells[0].as_int()?, cells[1].as_str().to_string()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        LocaleData {
+            numerals,
+            eras,
+            months_abbrev: Self::list_of(get("MONTHS_ABBREV")),
+            months_full: Self::list_of(get("MONTHS_FULL")),
+            days_abbrev: Self::list_of(get("DAYS_OF_WEEK_ABBREV")),
+            days_full: Self::list_of(get("DAYS_OF_WEEK_FULL")),
+        }
+    }
+
+    /// LOCALE_NUMERALS 逆查（scan %O 面——值 → 下标）。
+    fn o_rev(&self, word: &str) -> Option<i64> {
+        self.numerals
+            .as_ref()?
+            .iter()
+            .position(|n| n == word)
+            .map(|i| i as i64)
+    }
+
+    /// 时代行表查找（%EC 面——last start ≤ date-midnight epoch）。
+    fn era_at(&self, y: i64) -> String {
+        if self.eras.is_empty() {
+            return format!("{:02}", y.div_euclid(100));
+        }
+        let secs = epoch_from_jdn(jdn_from_civil(y, 1, 1), 0, 0, 0);
+        let mut out = String::new();
+        for (start, era) in &self.eras {
+            if secs >= *start {
+                out = era.clone();
+            }
+        }
+        if out.is_empty() {
+            format!("{:02}", y.div_euclid(100))
+        } else {
+            out
+        }
+    }
+}
+
+/// locale 字典解析（EnterLocale 目录装载 + mcget 合并字典钩子；
+/// per-locale 缓存于 clock_cfg.mc_cache）。
+fn locale_mcd(interp: &mut Interp, locale: Option<&str>) -> Result<Option<Value>> {
+    let loc = locale.unwrap_or("current").to_string();
+    let cached = {
+        let cache = &interp.clock_cfg.mc_cache;
+        cache.iter().find(|(k, _)| k.as_str() == loc).map(|(_, v)| v.clone())
+    };
+    if let Some(mcd) = cached {
+        return Ok(Some(mcd));
+    }
+    let norm_loc = interp
+        .eval(&format!("::tcl::clock::EnterLocale {}", crate::value::tcl_quote(&loc)))?
+        .as_str()
+        .to_string();
+    let mcd = interp
+        .eval(&format!("::tcl::clock::mcget {}", crate::value::tcl_quote(&norm_loc)))?;
+    interp.clock_cfg.mc_cache.insert(norm_loc, mcd.clone());
+    Ok(Some(mcd))
+}
+
 /// gmtoff 秒 → "+HHMM"（%z 形状）。
 fn render_z(off: i32) -> String {
     let sign = if off < 0 { '-' } else { '+' };
@@ -2304,7 +3146,7 @@ fn render_z(off: i32) -> String {
     format!("{}{:02}{:02}", sign, a / 3600, (a % 3600) / 60)
 }
 
-fn epoch_to_datetime(epoch: i64, _gmt: bool) -> DateTime {
+fn epoch_to_datetime(epoch: i64) -> DateTime {
     let secs = epoch;
     let days = secs.div_euclid(86400);
     let day_secs = secs.rem_euclid(86400) as u32;
@@ -2313,63 +3155,41 @@ fn epoch_to_datetime(epoch: i64, _gmt: bool) -> DateTime {
     let minute = (day_secs % 3600) / 60;
     let second = day_secs % 60;
 
-    // D-25：儒略历/格里历切换（tclsh 8.6.17：<1582-10-15 用儒略历）。
+    // 历法字段 = tclClock.c 历法引擎移植面（changeover 2361222——儒略
+    // 区以 era 分解出 CE 正数年，负年/BCE 钉形 = clock.test 全套）。
     let jdn = days + JDN_POSIX_EPOCH;
-    let (year, m, d) = civil_from_jdn(jdn);
-    let julian = jdn < GREGORIAN_CHANGE_JDN;
+    let mut f = ClockDateFields { julian_day: jdn, ..Default::default() };
+    clock_gregorian_era_year_day(&mut f, GREGORIAN_CHANGE_JDN);
+    clock_month_day(&mut f);
+    clock_year_week_day(&mut f, GREGORIAN_CHANGE_JDN);
 
     // Day of week: 0=Sunday（JDN 连续，切换无关）。
     let wday = ((jdn + 1).rem_euclid(7)) as u32;
 
-    // Day of year（闰年规则随历法）。
-    let leap = if julian {
-        year.rem_euclid(4) == 0
-    } else {
-        year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-    };
-    let month_days: [u32; 12] = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let mut yday = d as i64;
-    for &md in &month_days[..(m as usize - 1)] {
-        yday += md as i64;
-    }
-
     DateTime {
-        year,
-        month: m as u32,
-        day: d as u32,
+        year: f.year,
+        month: f.month as u32,
+        day: f.day_of_month as u32,
         hour,
         minute,
         second,
         wday,
-        yday: yday as u32 - 1,
+        // f.day_of_year 1 基（era 分解面）→ 0 基存储。
+        yday: (f.day_of_year - 1) as u32,
+        iso_year: f.iso8601_year,
+        iso_week: f.iso8601_week,
+        iso_dow: f.day_of_week,
     }
 }
 
-fn format_timestamp(epoch: i64, fmt: &str, gmt: bool) -> String {
-    // D-24：非 -gmt 时按本地时区偏移折算（历史 DST 由 localtime_r 的
-    // 转换表承担）；%Z 出缩写、%z 出 +HHMM（原 %z 未实现原样输出）。
-    let (eff_epoch, tz_name, tz_off) = if gmt {
-        (epoch, "GMT".to_string(), 0)
-    } else {
-        match local_offset_name(epoch) {
-            Some((off, name)) => (epoch + off as i64, name, off),
-            None => (epoch, "UTC".to_string(), 0),
-        }
+fn format_timestamp(epoch: i64, fmt: &str, tzr: &TzRes, ldata: Option<&LocaleData>) -> String {
+    // tz 面：UTC/表/localtime（裁决 A 退役面——历史 DST 与缩写由
+    // TZData 行表承担；:localtime 兜底 = libc localtime（UsingC））。
+    let (eff_epoch, tz_name, tz_off) = {
+        let (off, name) = tzr.off_name_at(epoch);
+        (epoch + off, name, off)
     };
-    let dt = epoch_to_datetime(eff_epoch, gmt);
+    let dt = epoch_to_datetime(eff_epoch);
     let mut result = String::new();
     let chars: Vec<char> = fmt.chars().collect();
     let mut i = 0;
@@ -2428,18 +3248,165 @@ fn format_timestamp(epoch: i64, fmt: &str, gmt: bool) -> String {
                                 'S' => { let _ = write!(result, "{:02}", dt.second); },
                 'p' => result.push_str(if dt.hour < 12 { "AM" } else { "PM" }),
                 'P' => result.push_str(if dt.hour < 12 { "am" } else { "pm" }),
-                'a' => result.push_str(short_days[dt.wday as usize]),
-                'A' => result.push_str(full_days[dt.wday as usize]),
-                'b' | 'h' => result.push_str(short_months[(dt.month - 1) as usize]),
-                'B' => result.push_str(full_months[(dt.month - 1) as usize]),
+                // %a/%A/%b/%B = locale 名表（msgcat 链数据；缺表退英文
+                // 根表——en 链 fallback 同形）。
+                'a' => {
+                    let name = ldata
+                        .and_then(|l| l.days_abbrev.as_ref())
+                        .and_then(|l| l.get(dt.wday as usize).cloned());
+                    result.push_str(&name.unwrap_or_else(|| short_days[dt.wday as usize].to_string()));
+                }
+                'A' => {
+                    let name = ldata
+                        .and_then(|l| l.days_full.as_ref())
+                        .and_then(|l| l.get(dt.wday as usize).cloned());
+                    result.push_str(&name.unwrap_or_else(|| full_days[dt.wday as usize].to_string()));
+                }
+                'b' | 'h' => {
+                    let name = ldata
+                        .and_then(|l| l.months_abbrev.as_ref())
+                        .and_then(|l| l.get(dt.month as usize - 1).cloned());
+                    result.push_str(&name.unwrap_or_else(|| short_months[(dt.month - 1) as usize].to_string()));
+                }
+                'B' => {
+                    let name = ldata
+                        .and_then(|l| l.months_full.as_ref())
+                        .and_then(|l| l.get(dt.month as usize - 1).cloned());
+                    result.push_str(&name.unwrap_or_else(|| full_months[(dt.month - 1) as usize].to_string()));
+                }
+                // %E/%O locale 前缀（msgcat 数据——oracle C 引擎同构）。
+                'E' => {
+                    if i + 1 < chars.len() {
+                        i += 1;
+                        match chars[i] {
+                            // %EC = 时代名（LOCALE_ERAS 行表）。
+                            'C' => result.push_str(&ldata.map(|l| l.era_at(dt.year)).unwrap_or_else(|| {
+                                format!("{:02}", dt.year.div_euclid(100))
+                            })),
+                            // %Ey = 年内两位（LOCALE_NUMERALS）。
+                            'y' => {
+                                let v = dt.year.rem_euclid(100);
+                                let s = ldata.map(|l| l.o_num(v)).unwrap_or_else(|| format!("{:02}", v));
+                                result.push_str(&s);
+                            }
+                            // %EJ/%Ej = 含分数儒略日（ClockFmtToken_
+                            // JDN_Proc :2844 直译——整数部 + 当日秒折
+                            // 8 位小数（尾零修剪）；.0/.5 特形；负 JD
+                            // 的 -0.x 面同 C）。
+                            'J' | 'j' => {
+                                let offs: i64 = if chars[i] == 'J' { 0 } else { 43200 };
+                                let mut int_jd =
+                                    eff_epoch.div_euclid(86400) + JDN_POSIX_EPOCH;
+                                let mut fract = eff_epoch.rem_euclid(86400) - offs;
+                                if fract < 0 {
+                                    int_jd -= 1;
+                                    fract += 86400;
+                                }
+                                let _ = write!(result, "{}", int_jd);
+                                if fract != 0 && int_jd < 0 {
+                                    int_jd += 1;
+                                    if int_jd == 0 {
+                                        result.push('-');
+                                    }
+                                    fract = 86400 - fract;
+                                }
+                                if fract == 0 {
+                                    result.push_str(".0");
+                                } else if fract == 43200 {
+                                    result.push_str(".5");
+                                } else {
+                                    let frac8 =
+                                        ((fract as f64) * 1e8 / 86400.0 + 0.5) as i64;
+                                    let mut fs = format!("{:08}", frac8);
+                                    while fs.ends_with('0') {
+                                        fs.pop();
+                                    }
+                                    result.push('.');
+                                    result.push_str(&fs);
+                                }
+                            }
+                            other => {
+                                result.push('%');
+                                result.push('E');
+                                result.push(other);
+                            }
+                        }
+                    }
+                }
+                'O' => {
+                    if i + 1 < chars.len() {
+                        i += 1;
+                        let plain: i64 = match chars[i] {
+                            'd' => dt.day as i64,
+                            'e' => dt.day as i64,
+                            'H' => dt.hour as i64,
+                            'I' => {
+                                let h = match dt.hour {
+                                    0 => 12,
+                                    13..=23 => dt.hour - 12,
+                                    h => h,
+                                };
+                                h as i64
+                            }
+                            'k' => dt.hour as i64,
+                            'l' => match dt.hour {
+                                0 => 12i64,
+                                13..=23 => (dt.hour - 12) as i64,
+                                h => h as i64,
+                            },
+                            'M' => dt.minute as i64,
+                            'S' => dt.second as i64,
+                            'm' => dt.month as i64,
+                            'y' => dt.year.rem_euclid(100),
+                            'w' | 'u' => dt.wday as i64,
+                            _ => -1,
+                        };
+                        if plain >= 0 {
+                            let s = ldata.map(|l| l.o_num(plain)).unwrap_or_else(|| format!("{:02}", plain));
+                            result.push_str(&s);
+                        } else {
+                            result.push('%');
+                            result.push('O');
+                        }
+                    }
+                }
                                 'j' => { let _ = write!(result, "{:03}", dt.yday + 1); },
                                 'w' => { let _ = write!(result, "{}", dt.wday); },
+                // %u = ISO 星期（Mon=1..Sun=7）；%C = 世纪（{:02}，超出
+                // 两位自然展开）；%G/%V = ISO 年/周（oracle ancient 钉形
+                // 1582-41-6 / 314912-04-7）。
+                'u' => { let _ = write!(result, "{}", dt.iso_dow); },
+                'C' => { let _ = write!(result, "{:02}", dt.year.div_euclid(100)); },
+                'G' => { let _ = write!(result, "{:04}", dt.iso_year); },
+                // %g = ISO 年两位（oracle clock-3.* 钉形 71/72）。
+                'g' => { let _ = write!(result, "{:02}", dt.iso_year.rem_euclid(100)); },
+                'V' => { let _ = write!(result, "{:02}", dt.iso_week); },
+                // %U/%W = 年内周数（周日/周一首日，首周前计 0）。
+                'U' => {
+                    let _ = write!(result, "{:02}", (dt.yday + 7 - dt.wday) / 7);
+                }
+                'W' => {
+                    let wm = (dt.wday + 6) % 7;
+                    let _ = write!(result, "{:02}", (dt.yday + 7 - wm) / 7);
+                }
+                // %N = 空格补宽月；%k = 空格补宽时；%l = 空格补宽 12 时。
+                'N' => { let _ = write!(result, "{:>2}", dt.month); },
+                'k' => { let _ = write!(result, "{:>2}", dt.hour); },
+                'l' => {
+                    let h12 = match dt.hour { 0 => 12, 13..=23 => dt.hour - 12, h => h };
+                    let _ = write!(result, "{:>2}", h12);
+                }
                 'Z' => result.push_str(&tz_name),
-                'z' => result.push_str(&render_z(tz_off)),
+                'z' => result.push_str(&render_z(tz_off as i32)),
                 'n' => result.push('\n'),
                 't' => result.push('\t'),
                 '%' => result.push('%'),
-                                's' => { let _ = write!(result, "{}", epoch); },
+                                's' => { let _ = write!(result, "{}", epoch); }
+                                // %J = 儒略日号（本地当日 00:00 的 JDN——
+                                // tclClockFmt.c 的 %J 面）。
+                                'J' => {
+                                    let _ = write!(result, "{}", eff_epoch.div_euclid(86400) + JDN_POSIX_EPOCH);
+                                }
                 'c' => {
                     // Locale date/time: %a %b %e %H:%M:%S %Y
                     let _ = write!(result, 
@@ -2453,18 +3420,23 @@ fn format_timestamp(epoch: i64, fmt: &str, gmt: bool) -> String {
                         dt.year
                     );
                 }
-                'D' => {
-                    // %m/%d/%y
-                    let _ = write!(result, 
-                        "{:02}/{:02}/{:02}",
+                'D' | 'x' => {
+                    // %m/%d/%Y（oracle 钉形 11/14/2023——tclClockFmt.c
+                    // 与 C locale 的 %x 同形）
+                    let _ = write!(result,
+                        "{:02}/{:02}/{:04}",
                         dt.month,
                         dt.day,
-                        dt.year % 100
+                        dt.year
                     );
                 }
-                'T' => {
+                'X' | 'T' => {
                     // %H:%M:%S
                     let _ = write!(result, "{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
+                }
+                'R' => {
+                    // %H:%M
+                    let _ = write!(result, "{:02}:{:02}", dt.hour, dt.minute);
                 }
                 other => {
                     result.push('%');
@@ -2639,12 +3611,14 @@ fn clock_month_day(f: &mut ClockDateFields) {
     let dipm = &DAYS_IN_PRIOR_MONTHS[clock_is_greg_leap(f) as usize];
     let mut month = (day * 12) / dipm[12];
     loop {
+        // 前向校正只动月游标（day 的扣减在循环外按最终 month 一次
+        // 完成——C :2703-2709 逐行；master 版多扣一次 day 的移植错在
+        // day-of-year ≥ 60 的前向走查面发作——clock-2.x 钉形 2026-12-10）。
         if day > dipm[month as usize] {
             if month >= 11 || day <= dipm[month as usize + 1] {
                 break;
             }
             month += 1;
-            day -= dipm[month as usize];
         } else {
             if month == 0 {
                 break;
@@ -2948,8 +3922,12 @@ fn clock_convert_local_to_utc(interp: &mut Interp, args: &[Value]) -> Result<Val
 /// CE|BCE（`bad era "<v>": must be CE or BCE`）、缺键
 /// `expected key(s) not found in dictionary`、非整数
 /// `expected integer but got "<v>"`。
-fn clock_fetch_era(dict: &Value) -> Result<bool> {
-    let Some(v) = dict.as_dict_ref().and_then(|d| d.get("era")).cloned() else {
+fn clock_fetch_era(interp: &mut Interp, dict: &Value) -> Result<bool> {
+    // 脚本面字典 = 字符串字面量（C 侧 Tcl_GetObj 内化对位 = parse_dict
+    // 单源——as_dict_ref 只认已物化的 dict 表示，字面量即 missing-key
+    // 误报，rtcl 根因修正 2026-12-09）。
+    let entries = super::dict::parse_dict(interp, dict)?;
+    let Some(v) = entries.get("era").cloned() else {
         return Err(Error::Msg(
             "expected key(s) not found in dictionary".to_string(),
         ));
@@ -2964,8 +3942,9 @@ fn clock_fetch_era(dict: &Value) -> Result<bool> {
     }
 }
 
-fn clock_fetch_int(dict: &Value, key: &str) -> Result<i64> {
-    let Some(v) = dict.as_dict_ref().and_then(|d| d.get(key)).cloned() else {
+fn clock_fetch_int(interp: &mut Interp, dict: &Value, key: &str) -> Result<i64> {
+    let entries = super::dict::parse_dict(interp, dict)?;
+    let Some(v) = entries.get(key).cloned() else {
         return Err(Error::Msg(
             "expected key(s) not found in dictionary".to_string(),
         ));
@@ -2987,12 +3966,12 @@ fn clock_jd_monthday_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let dict = args[2].clone();
-    let bce = clock_fetch_era(&dict)?;
+    let bce = clock_fetch_era(interp, &dict)?;
     let mut f = ClockDateFields {
         bce,
-        year: clock_fetch_int(&dict, "year")?,
-        month: clock_fetch_int(&dict, "month")?,
-        day_of_month: clock_fetch_int(&dict, "dayOfMonth")?,
+        year: clock_fetch_int(interp, &dict, "year")?,
+        month: clock_fetch_int(interp, &dict, "month")?,
+        day_of_month: clock_fetch_int(interp, &dict, "dayOfMonth")?,
         ..Default::default()
     };
     let changeover = args[3].as_int().ok_or_else(|| {
@@ -3022,12 +4001,12 @@ fn clock_jd_weekday_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let dict = args[2].clone();
-    let bce = clock_fetch_era(&dict)?;
+    let bce = clock_fetch_era(interp, &dict)?;
     let mut f = ClockDateFields {
         bce,
-        iso8601_year: clock_fetch_int(&dict, "iso8601Year")?,
-        iso8601_week: clock_fetch_int(&dict, "iso8601Week")?,
-        day_of_week: clock_fetch_int(&dict, "dayOfWeek")?,
+        iso8601_year: clock_fetch_int(interp, &dict, "iso8601Year")?,
+        iso8601_week: clock_fetch_int(interp, &dict, "iso8601Week")?,
+        day_of_week: clock_fetch_int(interp, &dict, "dayOfWeek")?,
         ..Default::default()
     };
     let changeover = args[3].as_int().ok_or_else(|| {
@@ -3091,6 +4070,12 @@ pub(crate) struct ClockConfig {
     pub max_jdn: f64,
     pub system_tz: Option<String>,
     pub setup_tz: Option<String>,
+    /// TZData 表缓存（键 = 时区名原样——clock.tcl SetupTimeZone 的
+    /// TZData 键面；值 = {start offset name} 行表。:localtime 空表 =
+    /// LocaltimeC 面）。
+    pub tz_cache: std::collections::HashMap<String, TzRows>,
+    /// locale 合并字典缓存（键 = 归一 locale——EnterLocale 返回面）。
+    pub mc_cache: std::collections::HashMap<String, Value>,
 }
 
 impl Default for ClockConfig {
@@ -3106,6 +4091,8 @@ impl Default for ClockConfig {
             max_jdn: 5373484.499999994,
             system_tz: None,
             setup_tz: None,
+            tz_cache: std::collections::HashMap::new(),
+            mc_cache: std::collections::HashMap::new(),
         }
     }
 }
@@ -3193,9 +4180,14 @@ pub fn cmd_clock_configure(interp: &mut Interp, args: &[Value]) -> Result<Value>
                 }
             }
             1 => {
-                // -clear：ClockConfigureClear（缓存清理面）。rtcl 的
-                // tz/locale 查表为查询期直查，无可观察缓存面——记录在案
-                // （KNOWN-STUBS：-clear 后已缓存的 setup-tz 不失效）。
+                // -clear：ClockConfigureClear（缓存清理面）——TZData 表
+                // 缓存与 system/setup tz 复位（下一 format 重新走
+                // GetSystemTimeZone/SetupTimeZone 钩子——clock.tcl
+                // ClearCaches 的对位语义）。
+                interp.clock_cfg.tz_cache.clear();
+                interp.clock_cfg.mc_cache.clear();
+                interp.clock_cfg.system_tz = None;
+                interp.clock_cfg.setup_tz = None;
             }
             2 => {
                 // -current-locale

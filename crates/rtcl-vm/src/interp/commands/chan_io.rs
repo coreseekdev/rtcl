@@ -1223,8 +1223,10 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         )));
                     }
                 };
-                // Tcl clamps the buffer size to a minimum of one byte.
-                cfg.buffer_size = size.max(1) as usize;
+                // Tcl 钳位区间 [1, 1048576]（tclIO.c SetChannelOption
+                // "-buffersize"：下界 1，上界 1MB——io-39.12 oracle 钉形
+                // 10000000 → 1048576；查询回读 = 钳位后实值）。
+                cfg.buffer_size = size.clamp(1, 1024 * 1024) as usize;
             }
             "-encoding" => {
                 // 9.1：binary 编码已移除（TODO 勾销项）——oracle 双行

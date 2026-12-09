@@ -448,9 +448,28 @@ static CMD_TABLE_EVENT: &[CmdEntry] = &[
 // 族等）随拆分注册变为**调用面可见**，语义补齐归 T4 对应条目。
 
 /// `::tcl::<family>::<sub>` 通用转发——家族分派表见下方 match。
+///
+/// 裸名解析律（tclsh Tcl_GetCommandFromToken 尾回退，X 级通用缺陷
+/// 修正 2026-12-09）：命名空间内裸名命中本族拆分命令时调用名是未限定
+/// 形（`namespace eval ::tcl::string {length abc}`——oracle 全族钉形）
+/// ——fam/sub 派生用 **current_namespace 限定后的键**，a[0] 保调用原
+/// 形（wrong-args 头嵌调用原形：`should be "length string"`，oracle
+/// ns_split_barename 探针钉形）。
 fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let invoked = args[0].as_str();
-    let rest = invoked.strip_prefix("::").unwrap_or(invoked);
+    let lookup_key = if invoked.starts_with("::") {
+        invoked.to_string()
+    } else if invoked.contains("::") {
+        format!("::{}", invoked)
+    } else {
+        let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+        if cur == "::" {
+            format!("::{}", invoked)
+        } else {
+            format!("{}::{}", cur, invoked)
+        }
+    };
+    let rest = lookup_key.strip_prefix("::").unwrap_or(&lookup_key);
     let (fam, sub) = rest
         .strip_prefix("tcl::")
         .and_then(|r| r.split_once("::"))

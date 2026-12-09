@@ -3153,6 +3153,13 @@ pub struct ChannelTable {
     /// Registration order of live channels (`chan names` is not sorted —
     /// tclsh reports channels in creation order).
     order: Vec<ChannelId>,
+    /// std 三件套显式关闭后的空槽旗（tclIO.c Tcl_CreateChannel 律
+    /// 2026-12-10：「Install this channel in the first empty standard
+    /// channel slot, if the channel was previously closed explicitly」
+    /// ——io-14.3/14.4/14.8/14.9/20.5 家族）：[stdin, stdout, stderr]。
+    /// 置位后**下一个新建通道**接管该 std 槽位（含槽位名——open 的
+    /// 返回值即 "stdin"/"stdout"/"stderr"）。
+    std_freed: [bool; 3],
     /// Counter for reflected channel handles (`chan create` → `rc0`, `rc1`, ...).
     refl_counter: u32,
     /// Counter for transform handles (`chan push` → `rt0`, `rt1`, ...).
@@ -3195,6 +3202,7 @@ impl ChannelTable {
                 .map(|p| format!("{}/encoding", p))
                 .unwrap_or_else(|_| "/usr/share/tcltk/tcl8.6/encoding".to_string()),
             order: Vec::new(),
+            std_freed: [false; 3],
             refl_counter: 0,
             trans_counter: 0,
         };
@@ -3231,7 +3239,14 @@ impl ChannelTable {
     /// the host opens the file, the protocol face stays native).  Naming
     /// (fileN), registration and the default fconfigure view live here.
     pub fn install_opened(&mut self, file: Box<dyn Channel>, binary: bool) -> io::Result<ChannelId> {
-        let id = self.next_file_name();
+        // std 空槽接管（Tcl_CreateChannel 律）：首个空槽按 stdin →
+        // stdout → stderr 序；接管通道即新 std（open 的返回值 = 槽位名）。
+        let id = if let Some(i) = self.std_freed.iter().position(|f| *f) {
+            self.std_freed[i] = false;
+            ["stdin", "stdout", "stderr"][i].to_string()
+        } else {
+            self.next_file_name()
+        };
         self.track(id.clone());
         self.channels.insert(id.clone(), file);
         // 文件通道默认：输入 auto、输出平台（unix lf）——与 tclsh 的
@@ -3843,6 +3858,13 @@ impl ChannelTable {
 
     /// Allocate a new file-style channel ID, register the channel, and return the ID.
     pub fn register_new(&mut self, channel: Box<dyn Channel>) -> ChannelId {
+        // std 空槽接管（install_opened 同律）。
+        if let Some(i) = self.std_freed.iter().position(|f| *f) {
+            self.std_freed[i] = false;
+            let id = ["stdin", "stdout", "stderr"][i].to_string();
+            self.register(id.clone(), channel);
+            return id;
+        }
         let id = self.next_file_name();
         self.register(id.clone(), channel);
         id
@@ -3939,6 +3961,14 @@ impl ChannelTable {
     }
 
     fn close_with(&mut self, id: &str, at_exit: bool) -> io::Result<()> {
+        // std 槽位旗（Tcl_CreateChannel 接管律的前半）：显式关闭 std
+        // 三件套 → 槽位空出，下一个新建通道接管。
+        match id {
+            "stdin" => self.std_freed[0] = true,
+            "stdout" => self.std_freed[1] = true,
+            "stderr" => self.std_freed[2] = true,
+            _ => {}
+        }
         // 8.6 的 out-eofchar close 时一次性写出已随 9.x 移除（9.0 起写
         // 侧 eofchar 消失；eofchar_out 不再落值，见 fconfigure set 路径）。
         self.configs.remove(id);
@@ -5556,6 +5586,16 @@ pub(crate) fn open_file_channel(
     path: &str,
     mode: &str,
 ) -> io::Result<(Box<dyn Channel>, bool)> {
+    open_file_channel_perm(path, mode, None)
+}
+
+/// 带权限位（`open fileName access permissions` 第三参——io-40.2
+/// 0o600 形）：仅 create/new 面生效（unix mode 位）。
+pub(crate) fn open_file_channel_perm(
+    path: &str,
+    mode: &str,
+    perm: Option<u32>,
+) -> io::Result<(Box<dyn Channel>, bool)> {
     // 具名 binary 形（tclsh 9.1 实测钉形：rb/wb/ab/rb+/wb+/ab+ = 同名
     // 无后缀形的 access + binary 翻译/iso8859-1 编码；大小写敏感）。
     let (mode, mut binary) = match mode {
@@ -5621,8 +5661,22 @@ pub(crate) fn open_file_channel(
             if acc.exclusive && acc.create {
                 opts.create_new(true);
             }
+            #[cfg(unix)]
+            if let Some(m) = perm {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(m);
+            }
             let f = opts.open(path)?;
-            Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
+            // 按访问旗定通道方向（io-40.10/40.13 钉形：RDONLY 通道的
+            // puts/close 与 WRONLY 通道的 gets 各自报「wasn't opened」
+            // 而非 fd 错误——原形一律 new_readwrite = 方向旗失真）。
+            if acc.read && acc.write {
+                Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
+            } else if acc.write {
+                Box::new(FileChannel::new_write(f)) as Box<dyn Channel>
+            } else {
+                Box::new(FileChannel::new_read(f)) as Box<dyn Channel>
+            }
         }
     };
     Ok((file, binary))

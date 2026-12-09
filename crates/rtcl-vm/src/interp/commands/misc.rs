@@ -1784,6 +1784,21 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Ok(Value::from_bool(rtcl_parser::is_complete(args[2].as_str())))
         }
+        "coroutine" => {
+            // oracle：当前协程名（coroutine 体内），否则空串（info
+            // coroutine 无协程语境 → ""——io-44.7 等协程面依赖）。
+            if args.len() > 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "info coroutine",
+                    1,
+                    args.len(),
+                    "",
+                ));
+            }
+            Ok(Value::from_str(
+                interp.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
+            ))
+        }
         #[cfg(feature = "std")]
         "script" => {
             if args.len() > 3 {

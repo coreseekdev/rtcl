@@ -73,17 +73,15 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "fileevent",
             3,
             args.len(),
-            "channelId event ?script?",
+            "channel event ?script?",
         ));
-    }
-    let chan_id = args[1].as_str();
-    if !interp.channels.contains(chan_id) {
-        return Err(super::chan_not_found(interp, chan_id));
     }
     let event = args[2].as_str();
     // oracle Tcl_FileEventObjCmd 律：Tcl_GetIndexFromObj flags=0 = **唯
     // 一前缀匹配**——`fileevent $f read`（io-53.4 体）命中 readable；
     // 歧义/未命中报 `bad event name ...: must be readable or writable`。
+    // 事件名解析**先于**通道查证（io-41.5：`fileevent gorp who-knows`
+    // 报 bad event name 而非 can not find channel）。
     let resolved = match super::chan_io::resolve_prefix(&["readable", "writable"], event) {
         Ok(m) => m,
         Err(()) => {
@@ -97,6 +95,10 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             )));
         }
     };
+    let chan_id = args[1].as_str();
+    if !interp.channels.contains(chan_id) {
+        return Err(super::chan_not_found(interp, chan_id));
+    }
     let (readable, writable) = {
         let ch = interp.channels.get(chan_id).unwrap();
         (ch.is_readable(), ch.is_writable())

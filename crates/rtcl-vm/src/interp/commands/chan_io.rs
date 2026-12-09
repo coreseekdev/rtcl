@@ -139,14 +139,36 @@ pub(crate) fn resolve_prefix(table: &[&'static str], s: &str) -> std::result::Re
 // ---------- open ----------
 
 pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 || args.len() > 3 {
+    if args.len() < 2 || args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
             "open", 2, args.len(),
-            "open fileName ?access?",
+            "open fileName ?access? ?permissions?",
         ));
     }
     let path = args[1].as_str();
     let mode = if args.len() >= 3 { args[2].as_str() } else { "r" };
+    // 权限位（Tcl_OpenObjCmd 律：legacy "0"-前缀 → 八进制补 0o 前缀
+    // 再 GetInt；否则 GetInt——io-40.2 0o600 形）。
+    let permissions: Option<u32> = if args.len() == 4 {
+        let raw = args[3].as_str();
+        let v = if raw.starts_with('0') && raw.len() > 1 && !raw.starts_with("0o") && !raw.starts_with("0x") {
+            crate::value::Value::from_str(&format!("0o{}", &raw[1..])).as_int()
+        } else {
+            args[3].as_int()
+        };
+        match v {
+            Some(p) if p >= 0 && p <= 0o7777 => Some(p as u32),
+            _ => {
+                super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                return Err(Error::runtime(
+                    format!("expected integer but got \"{}\"", raw),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+        }
+    } else {
+        None
+    };
 
     // Pipe channel: open |command ?mode?
     if let Some(cmd_str) = path.strip_prefix('|') {
@@ -182,7 +204,7 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
-    let (chan, binary) = interp.host_fs.open(path, mode).map_err(|e| {
+    let (chan, binary) = crate::channel::open_file_channel_perm(path, mode, permissions).map_err(|e| {
         let msg = e.to_string();
         if e.kind() == std::io::ErrorKind::InvalidInput
             && msg.starts_with("invalid access mode")
@@ -1093,11 +1115,14 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Error::runtime(format!("expected integer but got \"{}\"", args[2].as_str()), crate::error::ErrorCode::Generic)
     })?;
     let (origin, negative_start) = if args.len() == 4 {
-        match args[3].as_str() {
-            "start" => (std::io::SeekFrom::Start(offset.max(0) as u64), offset < 0),
-            "current" => (std::io::SeekFrom::Current(offset), false),
-            "end" => (std::io::SeekFrom::End(offset), false),
-            other => {
+        // origin 名 = Tcl_GetIndexFromObj 唯一前缀匹配（io-33.11-13/
+        // 34.12：reflected driver 与测试体用 `seek $chan 0 cur` 缩写）。
+        match resolve_prefix(&["start", "current", "end"], args[3].as_str()) {
+            Ok("start") => (std::io::SeekFrom::Start(offset.max(0) as u64), offset < 0),
+            Ok("current") => (std::io::SeekFrom::Current(offset), false),
+            Ok("end") => (std::io::SeekFrom::End(offset), false),
+            Ok(_) | Err(_) => {
+                let other = args[3].as_str();
                 super::list::set_error_code(
                     interp,
                     &format!("TCL LOOKUP INDEX origin {}", crate::value::tcl_quote(other)),
@@ -1390,6 +1415,13 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let ch = interp.channels.get(chan_id).unwrap();
         (ch.is_readable(), ch.is_writable())
     };
+    // server 通道（tcp-server，不可读/写）：设置面静默忽略位（oracle
+    // io-39.24 钉形：-eofchar/-translation 设置后查询回原值）。
+    let server_chan = interp
+        .channels
+        .get(chan_id)
+        .map(|ch| ch.channel_type() == "tcp-server")
+        .unwrap_or(false);
     // socket 通道？（-peername/-sockname/-connecting 只对 socket 存在。
     // 判别用 -sockname 面（client/accepted/侦听通道都实现），不再借
     // sock_connecting 的有界探测（副作用去掉）。）
@@ -1721,9 +1753,18 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let platform = crate::channel::platform_translation();
+            // socket 的输出 auto = crlf（Tcl 套接字输出平移默认——oracle
+            // io-39.21 钉形：socket {auto auto} 查询回 auto crlf；
+            // platform 输出 = unix lf）。文件族 auto 输出 = 平台默认。
+            let is_socket = interp
+                .channels
+                .get(chan_id)
+                .map(|ch| ch.channel_type().starts_with("tcp"))
+                .unwrap_or(false);
             let resolve = |s: &str, output: bool| -> Option<Tm> {
                 match s {
                     "auto" if !output => Some(Tm::Auto),
+                    "auto" if output && is_socket => Some(Tm::CrLf),
                     "auto" | "platform" => Some(platform),
                     "lf" | "binary" => Some(Tm::Lf),
                     "crlf" => Some(Tm::CrLf),
@@ -1893,7 +1934,9 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-eofchar" => {
                 // Validated above, before the config was borrowed.
                 let v = eof_val.unwrap();
-                if ch_read {
+                if ch_read && !server_chan {
+                    // server 通道（不可读/写）的 eofchar 设置静默忽略
+                    // （oracle io-39.24 钉形：查询回原值）。
                     cfg.eofchar_in = v;
                 }
                 // 写侧通道：静默忽略（9.1 无写侧 eofchar，实测 stdout
@@ -1911,16 +1954,19 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 cfg.profile = val.to_string();
             }
             "-translation" => {
-                // 已在上方 cfg 借用前解析/校验。
+                // 已在上方 cfg 借用前解析/校验。server 通道（不可读/写）
+                // 的 translation 设置静默忽略（oracle io-39.24 钉形）。
                 let (in_mode, out_mode, binary) = trans_pair.unwrap();
-                cfg.translation_in = in_mode;
-                cfg.translation_out = out_mode;
-                if binary {
-                    cfg.encoding = "binary".to_string();
-                    cfg.dec_state = 0;
-                    cfg.enc_started = false;
+                if !server_chan {
+                    cfg.translation_in = in_mode;
+                    cfg.translation_out = out_mode;
+                    if binary {
+                        cfg.encoding = "binary".to_string();
+                        cfg.dec_state = 0;
+                        cfg.enc_started = false;
+                    }
+                    line_state_changed = true;
                 }
-                line_state_changed = true;
             }
             _ => unreachable!(),
         }

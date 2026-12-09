@@ -25,11 +25,15 @@ for f in judge/probes/*.tcl; do
     case "$b" in
         pw|pw2|bnprobe2|objmech|objsec|objtime|objquad) continue;;
     esac
-    { timeout 120 "$RTCL" "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$ta"
+    # 双臂 stdin </dev/null：探针面含 stdin 读语义（X13 后 chan copy
+    # stdin→stdout = oracle 的同步读到 EOF 律）时，继承的 stdin 永不
+    # EOF = 挂；harness 决定论化（oracle 侧等价 face 由探针自身面承
+    # 载，重定向不引入差分）。
+    { timeout 120 "$RTCL" "$f" </dev/null 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$ta"
     # uutils timeout 不受裸 VAR=val 前缀（execvp 失败 exit 127）——
     # env(1) 承载旋钮；旋钮对脚本面已由 env() 的 RTCL_* 遮蔽规则差分
     # 隔离（misc.rs is_impl_knob），$env(*) 两臂同视。
-    { timeout 120 env RTCL_NO_BYTECODE=1 "$RTCL" "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$te"
+    { timeout 120 env RTCL_NO_BYTECODE=1 "$RTCL" "$f" </dev/null 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$te"
     if ! cmp -s "$ta" "$te"; then
         echo "DIFF: $b"
         diffs=$((diffs+1))

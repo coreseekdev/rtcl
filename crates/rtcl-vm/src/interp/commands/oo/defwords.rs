@@ -369,16 +369,22 @@ pub(super) fn slot_read_storage(interp: &Interp, target: &DefineTarget, word: &s
             .class_of(c)
             .map(|cl| cl.superclasses.clone())
             .unwrap_or_default(),
-        ("variable", DefineTarget::Class(c)) => interp
-            .oo
-            .class_of(c)
-            .map(|cl| cl.variables.to_vec())
-            .unwrap_or_default(),
-        ("variable", DefineTarget::Object(o)) => interp
-            .oo
-            .obj_get(o)
-            .and_then(|ob| ob.variables_opt().map(|v| v.to_vec()))
-            .unwrap_or_default(),
+        // Get 与 Set 同面判 IsPrivateDefine（oracle ClassVars_Get/Set
+        // 的对称分支）——private 语境的 -append 组合读 private 名单
+        //（oo_features91 钉形：`variable x; private variable y` 的
+        // 追加段不串档）。
+        ("variable", DefineTarget::Class(c)) => {
+            let priv_ctx = interp.oo.define_private;
+            interp.oo.class_of(c).map(|cl| if priv_ctx { cl.private_variables.clone() } else { cl.variables.to_vec() }).unwrap_or_default()
+        }
+        ("variable", DefineTarget::Object(o)) => {
+            let priv_ctx = interp.oo.define_private;
+            interp.oo.obj_get(o).map(|ob| if priv_ctx {
+                ob.private_variables().to_vec()
+            } else {
+                ob.variables_opt().map(|v| v.to_vec()).unwrap_or_default()
+            }).unwrap_or_default()
+        }
         // TIP 558 可配置属性槽（tclOODefineCmds.c Configurable_*_Get）：
         // readable/writable × class/object 四面。
         ("readableproperties", DefineTarget::Class(c)) => interp

@@ -1944,7 +1944,9 @@ impl Interp {
     /// NUL）Rust 会 panic——静默跳过，tcl 端数组语义不变。
     #[cfg(feature = "env")]
     fn env_proc_sync(&mut self, base: &str, index: &str, value: Option<&Value>) {
-        if base != "env" {
+        // `::env` 限定名 = 同一全局数组（oracle 同步面——clock-38.x 的
+        // env(TZ) 切换依赖进程环境落位）。
+        if base.trim_start_matches(':') != "env" {
             return;
         }
         let sane = !index.is_empty()
@@ -2990,9 +2992,11 @@ impl Interp {
                         };
                         self.bump_stamp(&loc);
                     }
-                    self.env_proc_sync(array_name, index, Some(&value));
                 }
                 if wrote {
+                    // env 同步：写尾统走（覆写与新建成子同面——
+                    // clock-38.x 的 foreach env(TZ) 迭代覆写依赖此）。
+                    self.env_proc_sync(array_name, index, Some(&value));
                     // Same tail as the slow path: traces fire after the
                     // write; a fired write trace returns the variable's
                     // new value (D-36).  无宿主（n_trace_hosts == 0）时

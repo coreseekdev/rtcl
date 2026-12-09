@@ -138,18 +138,29 @@ pub(super) fn methods_listing(
     }
     let mut names: Vec<String> = Vec::new();
     if all {
+        // 9.1 的 -private = **非真私有**面（bug 36e5517a6850：true
+        // private 只经 -scope private 可见）。
         for (name, entry) in full_walk(interp, key) {
-            if (entry.def.exported || private) && !names.contains(&name) {
+            if (entry.def.exported || private)
+                && !entry.def.private
+                && !names.contains(&name)
+            {
                 names.push(name);
             }
         }
     } else {
-        let table: Vec<(String, bool)> = interp
+        let table: Vec<(String, bool, bool)> = interp
             .oo.obj_get(key)
-            .map(|o| o.methods().iter().map(|(n, d)| (n.clone(), d.exported)).collect())
+            .map(|o| {
+                o.methods()
+                    .iter()
+                    .map(|(n, d)| (n.clone(), d.exported, d.private))
+                    .collect()
+            })
             .unwrap_or_default();
-        for (name, exported) in table {
-            if (exported || private) && !names.contains(&name) {
+        for (name, exported, def_private) in table {
+            // 9.1 的 -private = 非真私有面（bug 36e5517a6850）。
+            if (exported || private) && !def_private && !names.contains(&name) {
                 names.push(name);
             }
         }
@@ -313,7 +324,11 @@ pub(super) fn class_methods_listing(
         for c in classes {
             if let Some(cls) = interp.oo.class_of(&c) {
                 for (name, def) in &cls.methods {
-                    if (def.exported || private) && !hidden.contains(name) && !names.contains(name) {
+                                        if (def.exported || private)
+                        && (private || !def.private)
+                        && !hidden.contains(name)
+                        && !names.contains(name)
+                    {
                         names.push(name.clone());
                     }
                 }
@@ -336,13 +351,15 @@ pub(super) fn class_methods_listing(
             .unwrap_or_default();
         for name in crate::interp::tclhash::tcl_order(own.iter().map(|n| n.as_str())) {
             let name = name.to_string();
-            let exported = interp
+            let (exported, def_private) = interp
                 .oo
                 .class_of(key)
                 .and_then(|cl| cl.methods.iter().find(|(n, _)| *n == name))
-                .map(|(_, d)| d.exported)
-                .unwrap_or(false);
+                .map(|(_, d)| (d.exported, d.private))
+                .unwrap_or((false, false));
+            // 9.1 的 -private = 非真私有面（bug 36e5517a6850）。
             if (exported || private)
+                && !def_private
                 && !chain_hidden.iter().any(|h| h == &name)
                 && !names.contains(&name)
             {
@@ -1112,15 +1129,18 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
             Ok(Value::from_list(&supers.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()))
         }
         "subclasses" => {
-            if args.len() != 4 {
+            // `subclasses className ?pattern?`（oo-17.8 机制映射：pattern
+            // 过滤面——TclOOInfo.c 的 TclOOClassSubclasses 同形）。
+            if args.len() != 4 && args.len() != 5 {
                 return Err(Error::wrong_args_with_usage(
                     &format!("{} subclasses", prefix),
                     4,
                     args.len(),
-                    "className",
+                    "className ?pattern?",
                 ));
             }
             let key = resolve_class_arg(interp, args[3].as_str())?;
+            let pattern = args.get(4).map(|v| v.as_str().to_string());
             // D-43②：直系子类/混入用户（不含自身——linearize 含自身）。
             let mut out: Vec<String> = Vec::new();
             for &kid in &interp.oo.creation_order {
@@ -1132,6 +1152,11 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
                     if c.superclasses.iter().any(|s| s == &key)
                         || c.mixins.iter().any(|m| m == &key)
                     {
+                        if let Some(pat) = &pattern {
+                            if !crate::interp::util::glob_match(pat, kname) {
+                                continue;
+                            }
+                        }
                         out.push(kname.to_string());
                     }
                 }

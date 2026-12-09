@@ -1365,7 +1365,7 @@ impl Interp {
                 // registered (every procs mutation bumps); the defensive
                 // fall-through covers a stale entry anyway.
                 let key_str = self.syms.borrow().get(key_id).to_string();
-                if let Some(def) = self.cmd.procs.get(key_str.as_str()).cloned() {
+                if let Some(def) = self.cmd.proc_get(key_str.as_str()).cloned() {
                     return self.with_sym_str(key_id, |this, key| {
                         this.call_proc(&def, args, key, None)
                     });
@@ -1373,7 +1373,7 @@ impl Interp {
             }
             Some(super::ResolvedCmd::Ensemble(key_id)) => {
                 let ens_str = self.syms.borrow().get(key_id).to_string();
-                if let Some(def) = self.cmd.ensembles.get(ens_str.as_str()).cloned() {
+                if let Some(def) = self.cmd.ensemble_get(ens_str.as_str()).cloned() {
                     if let Some(r) = restore.as_deref_mut() {
                         self.end_command_lookup(r);
                     }
@@ -1421,7 +1421,7 @@ impl Interp {
                 self.syms.borrow().get(self.current_namespace),
                 cmd_name,
             );
-            if !self.cmd.procs.contains_key(&qualified) && !self.cmd.commands.contains_key(&qualified) {
+            if !self.cmd.proc_contains(&qualified) && !self.cmd.builtin_contains(&qualified) {
                 let oo_fn = if cmd_name == "my" {
                     if self.oo.has_virtual_my(self.syms.borrow().get(self.current_namespace)) {
                         Some(crate::interp::commands::oo::cmd_oo_my_fn())
@@ -1437,7 +1437,7 @@ impl Interp {
                         "nextto" => "::oo::Helpers::nextto",
                         _ => "::oo::Helpers::classvariable",
                     };
-                    self.cmd.commands.get(helper_key).copied()
+                    self.cmd.builtin_get(helper_key)
                 };
                 if let Some(f) = oo_fn {
                     self.cmd_cache_put(cmd_name, super::ResolvedCmd::Builtin(f));
@@ -1476,8 +1476,7 @@ impl Interp {
                 match facet {
                     crate::interp::commands::namespace::CmdFacet::Proc => self
                         .cmd
-                        .procs
-                        .get(key.as_str())
+                        .proc_get(key.as_str())
                         .cloned()
                         .map(|d| {
                             Plan::Proc(
@@ -1495,47 +1494,44 @@ impl Interp {
                         // 显示恒 fq，但内建的**注册键 = 裸形**（::after 的
                         // 注册键 = after）——fq 探 miss 时剥前导 :: 复探
                         // （procs 优先裸/限定双探同序）。
-                        let probe = |tbl: &crate::interp::VarMap<crate::command::CommandFunc>,
+                        // X4 物理合并：object 与 builtin 同为 CommandFunc
+                        // 载荷，双形探测合一（fq miss 剥前导 :: 复探）。
+                        let probe = |tbl: &super::cmd_table::CommandTable,
+                                     get: fn(&super::cmd_table::CommandTable, &str) -> Option<crate::command::CommandFunc>,
                                      k: &str|
                          -> Option<crate::command::CommandFunc> {
-                            tbl.get(k)
-                                .cloned()
-                                .or_else(|| k.strip_prefix("::").and_then(|b| tbl.get(b).cloned()))
+                            get(tbl, k)
+                                .or_else(|| k.strip_prefix("::").and_then(|b| get(tbl, b)))
                         };
-                        if let Some(d) = self.cmd.procs.get(origin.as_str()).cloned() {
+                        if let Some(d) = self.cmd.proc_get(origin.as_str()).cloned() {
                             Some(Plan::Proc(d, origin))
-                        } else if let Some(d) = self.cmd.ensembles.get(origin.as_str()).cloned()
+                        } else if let Some(d) = self.cmd.ensemble_get(origin.as_str()).cloned()
                         {
                             Some(Plan::Ens(d, origin))
-                        } else if let Some(f) = probe(&self.cmd.objects, origin.as_str()) {
+                        } else if let Some(f) = probe(&self.cmd, super::cmd_table::CommandTable::object_get, origin.as_str()) {
                             // ARCH-TODO N11/X5: `namespace import ::oo::class`
                             // binds an import alias whose origin lives in
-                            // `cmd.objects` — dispatch it uniformly as an
+                            // the object facet — dispatch it uniformly as an
                             // object command.
                             Some(Plan::Builtin(f))
                         } else {
-                            probe(&self.cmd.commands, origin.as_str()).map(Plan::Builtin)
+                            probe(&self.cmd, super::cmd_table::CommandTable::builtin_get, origin.as_str()).map(Plan::Builtin)
                         }
                     }
                     crate::interp::commands::namespace::CmdFacet::Ensemble => self
                         .cmd
-                        .ensembles
-                        .get(key.as_str())
+                        .ensemble_get(key.as_str())
                         .cloned()
                         .map(|d| Plan::Ens(d, key.clone())),
                     crate::interp::commands::namespace::CmdFacet::Object => self
                         .cmd
-                        .objects
-                        .get(key.as_str())
-                        .copied()
+                        .object_get(key.as_str())
                         // 分发形与内建同路（cmd_oo_object fn 直调；cmd_cache
                         // 记账也同形——对象命令本就以 Builtin 形缓存）。
                         .map(Plan::Builtin),
                     crate::interp::commands::namespace::CmdFacet::Builtin => self
                         .cmd
-                        .commands
-                        .get(key.as_str())
-                        .copied()
+                        .builtin_get(key.as_str())
                         .map(Plan::Builtin),
                 }
             }
@@ -1714,10 +1710,10 @@ impl Interp {
             // tclsh 的隐藏命令对 unknown 同样不可见。
                 let hidden_hit = self.hidden_cmds.contains_key(cmd_name);
                 let has_unknown = !hidden_hit
-                    && (self.cmd.procs.contains_key("unknown")
-                    || self.cmd.procs.contains_key("::unknown")
-                    || self.cmd.ensembles.contains_key("unknown")
-                    || self.cmd.ensembles.contains_key("::unknown"));
+                    && (self.cmd.proc_contains("unknown")
+                    || self.cmd.proc_contains("::unknown")
+                    || self.cmd.ensemble_contains("unknown")
+                    || self.cmd.ensemble_contains("::unknown"));
                 if has_unknown {
                     let mut unknown_args = vec![Value::from_str("::unknown")];
                     unknown_args.extend(args.iter().cloned());
@@ -2256,7 +2252,7 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
             }
             let name = args[2].as_str();
             match resolve_proc_key(interp, name) {
-                Some(key) => compile(&interp.cmd.procs[&key].body.clone()),
+                Some(key) => compile(&interp.cmd.proc_get(&key).expect("proc 键在席").body.clone()),
                 None => Err(Error::Msg(format!("\"{}\" isn't a procedure", name))),
             }
         }
@@ -2462,25 +2458,25 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
 /// fallback chain (exact → namespace-qualified → `::`-prefixed → global
 /// bare).  Returns the registered key.
 fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
-    if interp.cmd.procs.contains_key(name) {
+    if interp.cmd.proc_contains(name) {
         return Some(name.to_string());
     }
     if interp.syms.borrow().get(interp.current_namespace) != "::" && !name.starts_with("::") {
         let qualified =
             crate::interp::commands::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
-        if interp.cmd.procs.contains_key(&qualified) {
+        if interp.cmd.proc_contains(&qualified) {
             return Some(qualified);
         }
     }
     if !name.starts_with("::") && name.contains("::") {
         let qualified = format!("::{}", name);
-        if interp.cmd.procs.contains_key(&qualified) {
+        if interp.cmd.proc_contains(&qualified) {
             return Some(qualified);
         }
     }
     if name.starts_with("::") && !name[2..].contains("::") {
         let bare = &name[2..];
-        if interp.cmd.procs.contains_key(bare) {
+        if interp.cmd.proc_contains(bare) {
             return Some(bare.to_string());
         }
     }

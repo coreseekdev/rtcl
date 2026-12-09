@@ -33,12 +33,11 @@ pub(crate) fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
         );
         let next = interp
             .cmd
-            .import_aliases
-            .get(&q)
-            .or_else(|| interp.cmd.import_aliases.get(&cur_name))
+            .alias_get(&q)
+            .or_else(|| interp.cmd.alias_get(&cur_name))
             .or_else(|| {
                 let bare = q.trim_start_matches("::");
-                interp.cmd.import_aliases.get(bare)
+                interp.cmd.alias_get(bare)
             });
         match next {
             Some(target) => cur_name = target.clone(),
@@ -49,7 +48,7 @@ pub(crate) fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
 }
 
 fn resolve_proc_key_direct(interp: &Interp, name: &str) -> Option<String> {
-    let has = |i: &Interp, k: &str| i.cmd.procs.contains_key(k);
+    let has = |i: &Interp, k: &str| i.cmd.proc_contains(k);
     if has(interp, name) {
         return Some(name.to_string());
     }
@@ -1017,14 +1016,14 @@ fn list_commands_in(
     // 与旧 live() 的 alt-form 检查同律。
     let listed_kind = |full: &str| -> bool {
         let hit = |k: &str| {
-            (interp.cmd.procs.contains_key(k)
-                || interp.cmd.import_aliases.contains_key(k)
-                || interp.cmd.ensembles.contains_key(k)
+            (interp.cmd.proc_contains(k)
+                || interp.cmd.alias_contains(k)
+                || interp.cmd.ensemble_contains(k)
                 || (builtins
-                    && (interp.cmd.commands.contains_key(k)
+                    && (interp.cmd.builtin_contains(k)
                         // X5：对象/类命令面（oracle V2 钉形——`info
                         // commands` 列对象命令，`info procs` 不列）。
-                        || interp.cmd.objects.contains_key(k))))
+                        || interp.cmd.object_contains(k))))
                 && !interp.oo.oo_hidden_ns_cmds.contains(k)
         };
         hit(full) || (full.starts_with("::") && hit(&full[2..]))
@@ -1525,7 +1524,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // X15/info-30（oracle 续行律 2026-12-08）：info body =
                 // **cooked** 词值（`\\`+`\n`+随缘空白 → 单空格——oracle
                 // len 28 钉形；编译体 = RAW 分离存储 body_braced 旗）。
-                let def = &interp.cmd.procs[&key];
+                let def = interp.cmd.proc_get(&key).expect("proc 键在席");
                 let rendered = if def.body_braced {
                     super::proc::cook_body_value(&def.body)
                 } else {
@@ -1550,7 +1549,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let name = args[2].as_str();
             if let Some(key) = resolve_proc_key(interp, name) {
-                let proc_def = &interp.cmd.procs[&key];
+                let proc_def = interp.cmd.proc_get(&key).expect("proc 键在席");
                 let arg_names: Vec<Value> = proc_def
                     .params
                     .iter()
@@ -1582,7 +1581,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             };
             let pname = args[3].as_str().to_string();
-            let param = interp.cmd.procs[&key]
+            let param = interp.cmd.proc_get(&key).expect("proc 键在席")
                 .params
                 .iter()
                 .find(|(n, _)| n.as_str() == pname)
@@ -2200,7 +2199,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::NotFound,
                 )
             })?;
-            let proc_def = &interp.cmd.procs[&key];
+            let proc_def = interp.cmd.proc_get(&key).expect("proc 键在席");
             let mut entries: Vec<Value> = Vec::new();
             let mut keys: Vec<&String> = proc_def.statics.keys().collect();
             keys.sort();
@@ -2216,7 +2215,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(Error::wrong_args("info source", 3, args.len()));
             }
             let name = args[2].as_str();
-            if !interp.cmd.procs.contains_key(name) && !interp.cmd.commands.contains_key(name) {
+            if !interp.cmd.proc_contains(name) && !interp.cmd.builtin_contains(name) {
                 return Err(Error::runtime(
                     format!("invalid command name \"{}\"", name),
                     crate::error::ErrorCode::NotFound,
@@ -5118,7 +5117,7 @@ pub fn cmd_load_icu(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 同形）——info commands 的 pattern 解析按 ns 走查，缺 ns 时
         // `info commands ::tcl::unsupported::icu::*` 恒空。
         interp.ensure_ns_path("::tcl::unsupported::icu");
-        if interp.cmd.commands.insert(name.to_string(), *func).is_none() {
+        if interp.cmd.builtin_insert(name.to_string(), *func).is_none() {
             interp.note_new_command(name);
         }
         interp

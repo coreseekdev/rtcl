@@ -115,8 +115,8 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         name.trim_start_matches("::").to_string()
     };
     if interp
-        .cmd.commands
-        .insert(resume_name.clone(), cmd_coro_resume)
+        .cmd
+        .builtin_insert(resume_name.clone(), cmd_coro_resume)
         .is_none()
     {
         interp.note_new_command(&resume_name);
@@ -240,11 +240,11 @@ pub(crate) fn destroy_record(interp: &mut Interp, name: &str) {
     }
     let bare = name.trim_start_matches("::");
     let mut removed = false;
-    if interp.cmd.commands.remove(name).is_some() {
+    if interp.cmd.builtin_remove(name).is_some() {
         interp.note_delete_command(name);
         removed = true;
     }
-    if interp.cmd.commands.remove(bare).is_some() {
+    if interp.cmd.builtin_remove(bare).is_some() {
         interp.note_delete_command(bare);
         removed = true;
     }

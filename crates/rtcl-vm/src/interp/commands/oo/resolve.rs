@@ -103,11 +103,7 @@ pub(super) fn resolve_object_key<'a>(interp: &'a Interp, typed: &str) -> Option<
 /// Does a command (builtin, proc, ensemble, alias or object) exist under
 /// this canonical key?
 pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
-    if interp.cmd.procs.contains_key(canonical)
-        || interp.cmd.commands.contains_key(canonical)
-        || interp.cmd.objects.contains_key(canonical)
-        || interp.cmd.ensembles.contains_key(canonical)
-        || interp.cmd.import_aliases.contains_key(canonical)
+    if interp.cmd.entries.contains_key(canonical)
         || interp.aliases.contains_key(canonical)
     {
         return true;
@@ -119,7 +115,7 @@ pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
     }
     let bare = canonical.trim_start_matches(':');
     if !bare.contains("::") && bare != canonical {
-        return interp.cmd.commands.contains_key(bare) || interp.cmd.procs.contains_key(bare);
+        return interp.cmd.builtin_contains(bare) || interp.cmd.proc_contains(bare);
     }
     false
 }

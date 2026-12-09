@@ -87,17 +87,17 @@ impl VmContext for Interp {
             && !cmd_name.contains("::")
         {
             let qualified = super::commands::namespace::qualify(&self.syms.borrow().get(self.current_namespace), cmd_name);
-            self.cmd.procs.get(&qualified).cloned()
-                .or_else(|| self.cmd.procs.get(cmd_name).cloned())
+            self.cmd.proc_get(&qualified).cloned()
+                .or_else(|| self.cmd.proc_get(cmd_name).cloned())
         } else {
-            self.cmd.procs.get(cmd_name).cloned()
+            self.cmd.proc_get(cmd_name).cloned()
         };
         if let Some(proc_def) = proc_def {
             return self.call_proc(&proc_def, args, cmd_name, None);
         }
 
         // Built-in commands
-        if let Some(f) = self.cmd.commands.get(cmd_name).cloned() {
+        if let Some(f) = self.cmd.builtin_get(cmd_name) {
             self.call_depth += 1;
             let result = f(self, args);
             self.call_depth -= 1;
@@ -108,10 +108,8 @@ impl VmContext for Interp {
         // （`::C`），裸名走全局回退双形探测（eval.rs dispatch ③ 同形）。
         if let Some(f) = self
             .cmd
-            .objects
-            .get(cmd_name)
-            .or_else(|| self.cmd.objects.get(&format!("::{}", cmd_name)))
-            .cloned()
+            .object_get(cmd_name)
+            .or_else(|| self.cmd.object_get(&format!("::{}", cmd_name)))
         {
             self.call_depth += 1;
             let result = f(self, args);

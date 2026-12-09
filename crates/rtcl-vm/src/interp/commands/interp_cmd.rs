@@ -106,6 +106,100 @@ thread_local! {
     /// interpreter that holds it and its name there — the lowest frame
     /// first.
     static IN_FLIGHT: RefCell<Vec<InFlight>> = const { RefCell::new(Vec::new()) };
+    /// Interpreters an alias invocation holds (oracle `Tcl_Preserve`/
+    /// `Tcl_Release`, tclInterp.c): while the invocation's words run in
+    /// the target — and until the post-call reads on it are done — its
+    /// `Box` must stay readable even when those very words delete it
+    /// (`interp-16.3`: the alias chain `ddd kill → xxx kill → kill {}`
+    /// deletes the words' own target mid-call).  A deleted-here Box moves
+    /// into [`PreservedInterp::boxed`] and drops when the last invocation
+    /// releases.  An entry whose target is alive elsewhere (its table or
+    /// an in-flight frame) only counts the invocations.
+    static PRESERVED: RefCell<Vec<PreservedInterp>> = const { RefCell::new(Vec::new()) };
+}
+
+struct PreservedInterp {
+    ptr: usize,
+    count: usize,
+    boxed: Option<Box<Interp>>,
+}
+
+/// Hold `target` against dropping for one alias invocation (and its
+/// post-call reads).  Pairs with [`PreserveGuard`]'s release.
+fn preserve(target: *mut Interp) {
+    let key = target as usize;
+    PRESERVED.with(|v| {
+        let mut v = v.borrow_mut();
+        match v.iter_mut().find(|p| p.ptr == key) {
+            Some(slot) => slot.count += 1,
+            None => v.push(PreservedInterp { ptr: key, count: 1, boxed: None }),
+        }
+    });
+}
+
+/// Whether any invocation currently holds `target` — the delete path
+/// checks this to divert the Box into the graveyard instead of dropping.
+fn is_preserved(target: *mut Interp) -> bool {
+    let key = target as usize;
+    PRESERVED.with(|v| v.borrow().iter().any(|p| p.ptr == key))
+}
+
+/// A deleted interpreter an invocation still holds: keep it readable
+/// until the last invocation releases (oracle: `Tcl_DeleteInterp` on a
+/// preserved interp defers the free to `Tcl_Release`).
+fn admit_preserved(target: *mut Interp, boxed: Box<Interp>) {
+    let key = target as usize;
+    PRESERVED.with(|v| {
+        let mut v = v.borrow_mut();
+        if let Some(slot) = v.iter_mut().find(|p| p.ptr == key) {
+            slot.boxed = Some(boxed);
+        }
+    });
+}
+
+/// The tree being dropped still holds preserved children in its tables:
+/// lift each into the graveyard and cut its line to the tree (oracle: a
+/// preserved interp survives its master's deletion, but the master link
+/// is gone — nothing above it resolves any more).  Deeper preserved
+/// descendants come out first, wherever they sit.
+fn lift_preserved_children(tree: &mut Interp) {
+    for slot in tree.child_interps.values_mut() {
+        let Some(mut child) = slot.take() else { continue };
+        let p = child.as_mut() as *mut Interp;
+        lift_preserved_children(&mut child);
+        if is_preserved(p) {
+            child.owner = std::ptr::null_mut();
+            admit_preserved(p, child);
+        }
+    }
+}
+
+/// RAII over [`preserve`]: the release runs however the invocation ends.
+struct PreserveGuard(*mut Interp);
+
+impl PreserveGuard {
+    fn new(target: *mut Interp) -> Self {
+        preserve(target);
+        Self(target)
+    }
+}
+
+impl Drop for PreserveGuard {
+    fn drop(&mut self) {
+        let key = self.0 as usize;
+        PRESERVED.with(|v| {
+            let mut v = v.borrow_mut();
+            let Some(i) = v.iter().position(|p| p.ptr == key) else {
+                return;
+            };
+            if v[i].count > 1 {
+                v[i].count -= 1;
+            } else {
+                // Drops the Box if the words deleted it mid-call.
+                v.remove(i);
+            }
+        });
+    }
 }
 
 // Pointer discipline.  An interpreter is in its parent's table or — while
@@ -116,7 +210,9 @@ thread_local! {
 // it could outlive that command.  The one pointer that is stored is
 // `Interp::owner`, and it is good for as long as the interpreter it is in:
 // a child lives inside its owner, and [`delete_child`] deletes no owner
-// that has a child being evaluated.
+// that has a child being evaluated.  [`PRESERVED`] is the one more place a
+// Box may wait, under the same stack discipline: a pointer formed for an
+// alias invocation is covered by that invocation's [`PreserveGuard`].
 
 use super::super::cmd_table::CmdEntry;
 
@@ -444,11 +540,6 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
         child.remove_cross_alias(&resolved_name);
         return Err(Error::invalid_command(name));
     };
-    let r = if target == here {
-        child.dispatch_values(&full)
-    } else {
-        run_words(child, target, &full)
-    };
     // C38（9.1 钉形）：别名目标的 wrong-args 消息命令名 = **别名调用词**，
     // 目标解释器是父（{pc a b}）还是兄弟（{sc a b}）同形（tclsh 8.6 自己
     // 不一致——父目标写别名名、兄弟目标写目标名；9.1 统一为别名名；
@@ -458,10 +549,25 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
     // d21 a-sibling-err 钉形：alias → set 的报错仍是
     // "set varName ?newValue?"）。
     let name_only = alias.words.len() > 1;
-    let target_is_proc = alias_target_head_is_proc(
-        if target == here { child } else { unsafe { &*target } },
-        alias.words.first().map(|w| w.as_str()).unwrap_or(""),
-    );
+    let head = alias.words.first().map(|w| w.as_str()).unwrap_or("");
+    let target_is_proc;
+    let r = if target == here {
+        target_is_proc = alias_target_head_is_proc(child, head);
+        child.dispatch_values(&full)
+    } else {
+        // The words may delete the very interpreter they run in — the
+        // interp-16.3 torture (`ddd kill → xxx kill → kill {}` deletes
+        // `xxx` mid-call): hold its `Box` until the post-call read below
+        // is done (oracle preserves an alias's target for the duration
+        // of the invocation — Tcl_Preserve/Tcl_Release in tclInterp.c).
+        let _alive = PreserveGuard::new(target);
+        let r = run_words(child, target, &full);
+        // SAFETY: the preserve window keeps the Box readable even when the
+        // words deleted the interpreter; `alias_target` handed the pointer
+        // over through a live table this call.
+        target_is_proc = alias_target_head_is_proc(unsafe { &*target }, head);
+        r
+    };
     match r {
         Err(e)
             if target_is_proc
@@ -694,8 +800,22 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
     // is currently in-flight (`slot.is_none()`), its owning `Restore` guard
     // keeps the `Box<Interp>` alive until its active evaluation unwinds, and
     // drops it on unwind once it sees the entry was unlinked here (`interp-16.*`).
+    // If an alias invocation holds it, the Box moves into the preserve
+    // graveyard and drops at the last release instead — the words that
+    // deleted it may still be reading it (oracle Tcl_Preserve/Tcl_Release).
     let holder = unsafe { &mut *holder };
-    holder.child_interps.remove(name);
+    if let Some(Some(boxed)) = holder.child_interps.remove(name) {
+        let mut boxed = boxed;
+        let p = boxed.as_mut() as *mut Interp;
+        if is_preserved(p) {
+            admit_preserved(p, boxed);
+        } else {
+            // Preserved children still in this tree come out first — the
+            // tree drops here, as it would have inside the parent's Box.
+            lift_preserved_children(&mut boxed);
+            drop(boxed);
+        }
+    }
     // …and its command, under whatever name it goes by then (the table
     // is by command name).
     let cmd = holder

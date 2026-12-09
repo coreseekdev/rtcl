@@ -18,3 +18,5 @@ source $aux
 p sourced {aux1}
 # 错误帧的 file 键 = 原始路径（errorInfo 面，不经归一化点）：
 p error-frame {source $auxerr}
+# 缺文件文案（oracle 字节形：no such file or directory，无 os error 后缀）：
+p missing-file {source $aux-nope.tcl}

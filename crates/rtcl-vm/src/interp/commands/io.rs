@@ -356,8 +356,15 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(Error::Msg(format!("unknown encoding \"{enc}\"")));
             }
             let bytes = interp.host_fs.read_file_bytes(path).map_err(|e| {
+                // 缺文件文案 = oracle 字节形（ENOENT → "no such file or
+                // directory"，无 os error 后缀；其余 IO 错误原样）。
+                let detail = if e.kind() == std::io::ErrorKind::NotFound {
+                    "no such file or directory".to_string()
+                } else {
+                    e.to_string()
+                };
                 Error::runtime(
-                    format!("couldn't read file \"{}\": {}", path, e),
+                    format!("couldn't read file \"{}\": {}", path, detail),
                     crate::error::ErrorCode::Io,
                 )
             })?;
@@ -378,8 +385,14 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     } else {
         interp.host_fs.read_file(path).map_err(|e| {
+            // 缺文件文案 = oracle 字节形（同 read_file_bytes 臂）。
+            let detail = if e.kind() == std::io::ErrorKind::NotFound {
+                "no such file or directory".to_string()
+            } else {
+                e.to_string()
+            };
             Error::runtime(
-                format!("couldn't read file \"{}\": {}", path, e),
+                format!("couldn't read file \"{}\": {}", path, detail),
                 crate::error::ErrorCode::Io,
             )
         })?

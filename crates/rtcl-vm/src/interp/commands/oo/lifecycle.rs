@@ -167,9 +167,11 @@ pub(super) fn ensure_parent_namespaces(interp: &mut Interp, full: &str) {
 }
 
 /// 为用户类 `class_key`（命名空间 `class_ns`）创建 Tcl 9.1 真实的
-/// `<class_ns>:: oo ::delegate` 类实体，并将其挂入 `class_key` 的对象
-/// mixin 名单与 `ClassPart.delegate`。delegate 自身 `delegate = None`，
-/// 不递归创建子 delegate。返回 `(delegate_key, delegate_ns)`。
+/// `<class_ns>:: oo ::delegate` 类实体，并记入 `ClassPart.delegate`。
+/// delegate 自身 `delegate = None`，不递归创建子 delegate。**不装
+/// mixin**——oracle 的 InstallDelegateAsMixin 在类构造脚本之后
+/// （MixinClassDelegates，PostClassConstructor 时点）经
+/// [`mixin_class_delegates`] 落位。返回 `(delegate_key, delegate_ns)`。
 pub(super) fn create_class_delegate(
     interp: &mut Interp,
     class_key: &str,
@@ -199,12 +201,144 @@ pub(super) fn create_class_delegate(
         if let Some(cp) = o.as_class_mut() {
             cp.delegate = Some(del_key_id);
         }
-        let mixins = &mut o.extra_mut().mixins;
-        if !mixins.iter().any(|m| m == &del_key_owned) {
-            mixins.push(del_key_owned);
-        }
     }
     (del_key_id, del_ns_id)
+}
+
+/// InstallDelegateAsMixin（tclOOBasic.c）：委托类实体尾插类对象的
+/// mixin 名单（在席即幂等跳过——oracle 的 mixin 序扫描同律）。
+pub(super) fn install_delegate_mixin(interp: &mut Interp, class_key: &str) {
+    let del_key = interp
+        .oo
+        .class_of(class_key)
+        .and_then(|c| c.delegate)
+        .map(|id| interp.oo.name_of(id).to_string());
+    if let Some(del_key) = del_key {
+        if let Some(o) = interp.oo.obj_get_mut(class_key) {
+            let mixins = &mut o.extra_mut().mixins;
+            if !mixins.iter().any(|m| m == &del_key) {
+                mixins.push(del_key);
+            }
+        }
+    }
+}
+
+/// MixinClassDelegates（tclOOBasic.c，PostClassConstructor 时点）：
+/// 类构造出口的委托补丁——SetDelegateSuperclasses（委托超类 =
+/// **现有 ∪** 当前类超类的委托实体，去重；超类无委托 = 跳过，oracle
+/// GetClassDelegate 查无即 continue）+ InstallDelegateAsMixin。
+/// 创建脚本/构造器 next 定义之后成败皆跑（oracle SaveInterpState/
+/// RestoreInterpState 形）；事后 `oo::define {superclass …}` **不**重入
+/// 本补丁（oracle 钉形：重定义后委托超类保留旧委托）。
+pub(super) fn mixin_class_delegates(interp: &mut Interp, class_key: &str) {
+    let Some(del_id) = interp.oo.class_of(class_key).and_then(|c| c.delegate) else {
+        return;
+    };
+    let supers_snapshot: Vec<String> = interp
+        .oo
+        .class_of(class_key)
+        .map(|c| c.superclasses.clone())
+        .unwrap_or_default();
+    let super_delegates: Vec<String> = supers_snapshot
+        .iter()
+        .filter_map(|s| interp.oo.class_of(s).and_then(|sc| sc.delegate))
+        .map(|id| interp.oo.name_of(id).to_string())
+        .collect();
+    if let Some(del_cls) = interp
+        .oo
+        .objects
+        .get_mut(&del_id)
+        .and_then(|o| o.as_class_mut())
+    {
+        for sd in super_delegates {
+            if !del_cls.superclasses.contains(&sd) {
+                del_cls.superclasses.push(sd);
+            }
+        }
+    }
+    install_delegate_mixin(interp, class_key);
+    bump_mutation_stamp(interp);
+}
+
+/// oo::class 内建构造器（tclOOBasic.c TclOO_Class_Constructor；D4
+/// oo-1.18.4/5）：ctor_chain 在 linearize 的 ::oo::class 链位插入的
+/// 条目；语境对象 = 元类实例（`B create C` 的 C——linearize(B) 含
+/// ::oo::class，C 自身即类），`next` 穿透或链尾自跑。
+///
+/// 1. 元数：>1 脚本参 = wrong-args（`next` 穿透形 usage 词 = `next`；
+///    create/new 链首形 = level0 头词 `M create X` / `M new`——oracle
+///    钉形，Tcl_WrongNumArgs 的 objv 重建）。
+/// 2. 委托实体 `<objns>:: oo ::delegate`：缺则建（Tcl_NewObjectInstance
+///    时点）；已在 = oracle 二发重建同名失败被吞（静默幂等——观测面
+///    逐字节同，oo_del1 d5-next-empty-twice 钉形）。
+/// 3. 脚本在席：`oo::define <C> <script>` 语义（oracle invoke =
+///    [oo::define, <C>, script] 的 TCL_EVAL_NOERR 求——定义出口帧在
+///    run_define_script 内落、外层 oo::define 词级无帧；词锚 = 合成
+///    3 词命令的 (2, 3)）。
+/// 4. MixinClassDelegates（PostClassConstructor：成败皆跑）。
+pub(super) fn oo_class_builtin_ctor(
+    interp: &mut Interp,
+    key: &str,
+    call_args: &[Value],
+    typed: &str,
+) -> Result<Value> {
+    // 帧旗标消费（call.rs 的 proc 帧入口同律——内建条目无 proc 帧，
+    // 不取即泄漏进下一个无关帧）。
+    let via_next = std::mem::take(&mut interp.frame_next_call);
+    let level0 = interp.frame_level0_args.take();
+    if call_args.len() > 1 {
+        let head = if via_next {
+            "next".to_string()
+        } else {
+            // level0 头词数：new 形 = [类词, new]（无实例词）；create 形
+            // = [类词, create, 实例词]。
+            let take = match level0.as_ref().and_then(|l0| l0.get(1)).map(|v| v.as_str()) {
+                Some("new") => 2,
+                _ => 3,
+            };
+            match level0.as_ref() {
+                Some(l0) if !l0.is_empty() => l0
+                    .iter()
+                    .take(take.min(l0.len()))
+                    .map(|v| crate::value::tcl_quote(v.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                _ => typed.to_string(),
+            }
+        };
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{head} ?definitionScript?\""
+        )));
+    }
+    let ns_str = object_ns_of(interp, key).to_string();
+    let del_key = format!("{}:: oo ::delegate", ns_str);
+    if !interp.oo.obj_contains(&del_key) {
+        create_class_delegate(interp, key, &ns_str);
+        bump_mutation_stamp(interp);
+    }
+    let r = match call_args.first() {
+        Some(script) => {
+            // 定义语境的调用方 ns（cmd_oo_define 同律——superclass 槽的
+            // GetClassInOuterContext 按此解析）。
+            let caller_id =
+                interp.oo.intern_name(interp.syms.borrow().get(interp.current_namespace));
+            let prev_caller =
+                core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
+            let r = run_define_script(
+                interp,
+                DefineTarget::Class(key.to_string()),
+                script,
+                "class",
+                2,
+                3,
+            );
+            interp.oo.define_caller_ns = prev_caller;
+            r
+        }
+        None => Ok(Value::empty()),
+    };
+    mixin_class_delegates(interp, key);
+    r
 }
 
 pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], typed: &str) -> Result<Value> {
@@ -276,7 +410,6 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
         );
         with_oo_name(interp, ns_id, |interp, ns| {
             attach_object(interp, &canonical, ns, true);
-            created_delegate = Some(create_class_delegate(interp, &canonical, ns));
         });
     } else {
         interp.oo.obj_insert(
@@ -289,52 +422,79 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
     }
     bump_mutation_stamp(interp);
 
+    // D4 路由（oo-1.18.4/5 委托对象子系统）：元类实例的创建链上**有用户
+    // 构造器**（元类自身构造器 / 根 ::oo::object 构造器等）= 构造器形
+    // ——create 的脚本实参只是构造器实参，定义脚本只经 oo::class 内建
+    // 构造器落地（`next` 转发或链尾自跑；用户构造器不 next = 脚本被吞、
+    // 委托实体不创建——oracle M-CTOR 面）。**无用户构造器** = 直行路径
+    // （词锚，D3 钉面）：create 尾词即定义脚本，委托实体先建（oracle
+    // Tcl_NewObjectInstance 时点）、mixin/supers 补丁在脚本出口
+    // （PostClassConstructor 时点）。
+    let meta_ctor_chain = if is_meta {
+        ctor_chain(interp, class_str)
+    } else {
+        None
+    };
+    let has_user_ctor = meta_ctor_chain.as_ref().is_some_and(|ch| {
+        ch.iter()
+            .any(|e| !matches!(&e.def.kind, MethodKind::Builtin(k) if *k == "class_ctor"))
+    });
+
     // Definition script (metaclass create only).
-    if is_meta && rest.len() > 1 {
+    if is_meta && !has_user_ctor {
         if rest.len() > 2 {
+            // oracle TclOO_Class_Constructor：元数裁决先于委托实体创建。
             let e = Error::wrong_args_with_usage(
                 typed,
                 2,
                 2 + rest.len(),
                 format!("create {} ?definitionScript?", name_typed),
             );
-            if let Some((dk_id, dns_id)) = created_delegate {
-                with_oo_name(interp, dk_id, |interp, dk| {
-                    with_oo_name(interp, dns_id, |interp, dns| {
-                        detach_object(interp, dk, dns, false);
-                    });
-                });
-            }
             with_oo_name(interp, ns_id, |interp, ns| {
                 detach_object(interp, &canonical, ns, false);
             });
             return Err(e);
         }
-        // 定义脚本词锚（oo-22 机制；TIP 280 词位律）：create 形的全命令
-        // = [classCmd, create, name, script]——脚本词位 = rest.len()+1，
-        // 词总数 = rest.len()+2（此前沿用 oo::define 形的 2/rest.len()+1，
-        // 与 4 词命令的字面量词序错位 → 锚落空 → type proc line 1）。
-        if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &rest[1], "class", rest.len() + 1, rest.len() + 2) {
-            if let Some((dk_id, dns_id)) = created_delegate {
-                with_oo_name(interp, dk_id, |interp, dk| {
-                    with_oo_name(interp, dns_id, |interp, dns| {
-                        detach_object(interp, dk, dns, false);
+        // 委托实体（oracle TclOO_Class_Constructor：先建，后评脚本）。
+        with_oo_name(interp, ns_id, |interp, ns| {
+            created_delegate = Some(create_class_delegate(interp, &canonical, ns));
+        });
+        bump_mutation_stamp(interp);
+        if rest.len() > 1 {
+            // 定义脚本词锚（oo-22 机制；TIP 280 词位律）：create 形的全命令
+            // = [classCmd, create, name, script]——脚本词位 = rest.len()+1，
+            // 词总数 = rest.len()+2（此前沿用 oo::define 形的 2/rest.len()+1，
+            // 与 4 词命令的字面量词序错位 → 锚落空 → type proc line 1）。
+            if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &rest[1], "class", rest.len() + 1, rest.len() + 2) {
+                if let Some((dk_id, dns_id)) = created_delegate {
+                    with_oo_name(interp, dk_id, |interp, dk| {
+                        with_oo_name(interp, dns_id, |interp, dns| {
+                            detach_object(interp, dk, dns, false);
+                        });
                     });
+                }
+                with_oo_name(interp, ns_id, |interp, ns| {
+                    detach_object(interp, &canonical, ns, false);
                 });
+                return Err(e);
             }
-            with_oo_name(interp, ns_id, |interp, ns| {
-                detach_object(interp, &canonical, ns, false);
-            });
-            return Err(e);
         }
+        // PostClassConstructor 时点：无脚本形（objc == skip 臂）或脚本
+        // 成功出口——委托 mixin/supers 补丁（失败路径实体随创建失败
+        // 级联销毁，rtcl 以 detach 同面，补丁免落）。
+        mixin_class_delegates(interp, &canonical);
     }
 
     // Constructor.  D-40②③：沿链找最具体的构造器（子类无 ctor 时继承
     // 链上的——create 参数不再静默丢弃），其 variable 链接到**定义该
     // 构造器的类**（memoised_proc_def 的 owner 路径），`next` 与普通
-    // 方法同机制。
-    if !is_meta {
-        if let Some(chain) = ctor_chain(interp, class_str) {
+    // 方法同机制。D4：元类形 = 构造器链含 oo::class 内建尾（用户构造器
+    // 在席才成链——直行路径已覆盖无构造器形的全部语义）。
+    if let Some(chain) = if is_meta {
+        meta_ctor_chain.filter(|_| has_user_ctor)
+    } else {
+        ctor_chain(interp, class_str)
+    } {
             let key_id = interp.oo.intern_name(&canonical);
             let method_id = interp.oo.intern_name("constructor");
             let typed_val = Value::from_str(&name_typed);
@@ -361,6 +521,21 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
                 2,
             );
             if let Err(e) = r {
+                // 委托实体在席（内建构造器先建后败）= 先撤委托再撤对象
+                // （与直行路径的 created_delegate detach 同形——oracle 级
+                // 联销毁的净态同款）。
+                let del = interp
+                    .oo
+                    .class_of(&canonical)
+                    .and_then(|c| c.delegate)
+                    .map(|id| (id, interp.oo.objects.get(&id).map(|o| o.ns)));
+                if let Some((dk_id, Some(dns_id))) = del {
+                    with_oo_name(interp, dk_id, |interp, dk| {
+                        with_oo_name(interp, dns_id, |interp, dns| {
+                            detach_object(interp, dk, dns, false);
+                        });
+                    });
+                }
                 with_oo_name(interp, ns_id, |interp, ns| {
                     detach_object(interp, &canonical, ns, false);
                 });
@@ -382,7 +557,6 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
                 }
                 return Err(e);
             }
-        }
     }
     Ok(Value::from_str(&canonical))
 }
@@ -409,6 +583,11 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
     if let Some(inst) = existing {
         return Ok(Value::from_str(&inst));
     }
+    // D4：元类实例（类链含 ::oo::class——singleton 的 new 被
+    // SingletonInstance 机制接管，不在此列）按类实体建模 + 构造器链
+    // （含 oo::class 内建尾：无用户构造器 = 链尾自跑 → 委托实体 +
+    // mixin 补丁；有 = `next` 穿透或脚本被吞，oracle new-arity 面）。
+    let is_meta_new = !is_singleton && class_hierarchy_contains(interp, class_str, "::oo::class");
     let ns_id = next_ns(interp);
     let epoch = interp.oo.next_obj_id;
     let class_id = interp.oo.intern_name(class_str);
@@ -416,10 +595,25 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
         let tail = &ns[6..]; // "ObjN"
         let need_cmd_gen_bump = interp.cmd.entries.contains_key(ns)
             || interp.cmd.entries.contains_key(tail);
-        interp
-            .oo
-            .objects
-            .insert(ns_id, OoObject::new(ns_id, epoch, class_id));
+        if is_meta_new {
+            interp.oo.objects.insert(
+                ns_id,
+                OoObject::new_class(
+                    ns_id,
+                    epoch,
+                    class_id,
+                    ClassPart {
+                        superclasses: vec!["::oo::object".to_string()],
+                        ..Default::default()
+                    },
+                ),
+            );
+        } else {
+            interp
+                .oo
+                .objects
+                .insert(ns_id, OoObject::new(ns_id, epoch, class_id));
+        }
         // Invalidate cached `::oo` namespace keys only if anything was cached under it.
         if let Some(oo_ns_id) = interp.oo.lookup_name("::oo") {
             interp.oo.caches.evict_oo_ns_keys(oo_ns_id);
@@ -544,8 +738,10 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
     }
     let mut out = Vec::new();
     for c in linearize(interp, class_key) {
+        let mut has_own_ctor = false;
         if let Some(cls) = interp.oo.class_of(&c) {
             if let Some(def) = &cls.constructor {
+                has_own_ctor = true;
                 out.push(ChainEntry {
                     vars: Some(Rc::clone(&cls.variables)),
                     owner: Owner::Class(interp.oo.lookup_name(&c).expect("class interned")),
@@ -554,6 +750,23 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
                 filter_declarer: None,
                 });
             }
+        }
+        // D4（oo-1.18.4/5）：oo::class 内建构造器（tclOOBasic.c
+        // classConstructor / TclOO_Class_Constructor）——元类实例的类
+        // （linearize 含 ::oo::class）在其链位获得内建条目（owner =
+        // ::oo::class，`next`/`nextto` 穿透同普通条目）：创建委托实体 +
+        // 语境对象定义脚本（TCL_EVAL_NOERR 形）+ MixinClassDelegates。
+        // ::oo::class 自身的用户构造器**遮蔽**内建（同链位最具体者胜
+        // ——p20 钉形：根构造器在席即无内建条目）。
+        if c == "::oo::class" && !has_own_ctor {
+            let oid = interp.oo.intern_name("::oo::class");
+            out.push(ChainEntry {
+                vars: None,
+                owner: Owner::Class(oid),
+                def: builtin_method(interp, "class_ctor"),
+                is_filter: false,
+                filter_declarer: None,
+            });
         }
     }
     let chain = if out.is_empty() {
@@ -970,6 +1183,10 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
                 *new_dcls = dp;
             }
         }
+        // 委托实体装 mixin（原 create_class_delegate 的内联尾插——副本
+        // 路径保留 D-42 面；create/renew 路径改走 MixinClassDelegates
+        // 时点补丁）。
+        install_delegate_mixin(interp, &full);
         bump_mutation_stamp(interp);
         return Ok(Value::from_str(&full));
     }

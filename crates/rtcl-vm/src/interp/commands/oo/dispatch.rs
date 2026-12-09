@@ -125,6 +125,11 @@ pub(super) fn exec_chain_entry(
                 ))
             }
             "<cloned>" => Ok(Value::empty()),
+            // D4（oo-1.18.4/5）：oo::class 内建构造器（tclOOBasic.c
+            // classConstructor / TclOO_Class_Constructor）——ctor_chain 在
+            // linearize 的 ::oo::class 链位插入的条目；语境对象 = 元类
+            // 实例（`B create C` 的 C），`next` 穿透或链尾自跑。
+            "class_ctor" => oo_class_builtin_ctor(interp, key, call_args, typed),
             _ => Ok(Value::empty()),
         },
         MethodKind::Forward { cmd, prefix } => {

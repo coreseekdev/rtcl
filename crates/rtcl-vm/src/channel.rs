@@ -3554,11 +3554,14 @@ fn std_fd_seek(_fd: i32, _whence: io::SeekFrom) -> io::Result<u64> {
 struct OsStdin {
     reader: BufReader<io::Stdin>,
     at_eof: bool,
+    /// fd 层 EWOULDBLOCK 位（X13/io-53.3 异步 fcopy 的 Pending 裁决
+    /// + fblocked 面；EAGAIN 空-表 ≠ EOF）。
+    fd_blocked: bool,
 }
 
 impl OsStdin {
     fn new() -> Self {
-        OsStdin { reader: BufReader::new(io::stdin()), at_eof: false }
+        OsStdin { reader: BufReader::new(io::stdin()), at_eof: false, fd_blocked: false }
     }
 }
 
@@ -3636,15 +3639,19 @@ impl Channel for OsStdin {
         let buf = match self.reader.fill_buf() {
             Ok(buf) => buf,
             // X13/io.test（oracle 16.9 同律 2026-12-09）：`-blocking 0`
-            // 的 stdin（fd O_NONBLOCK）现无数据 = 空表（gets/-1 面）。
+            // 的 stdin（fd O_NONBLOCK）现无数据 = 空表（gets/-1 面）
+            // + blocked 位落（io-53.3 异步 fcopy Pending 裁决面）。
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 self.at_eof = false;
+                self.fd_blocked = true;
                 return Ok(&[]);
             }
             Err(e) => return Err(e),
         };
         if buf.is_empty() {
             self.at_eof = true;
+        } else {
+            self.fd_blocked = false;
         }
         Ok(buf)
     }
@@ -3654,6 +3661,9 @@ impl Channel for OsStdin {
         }
     }
     fn close(self: Box<Self>) -> io::Result<()> { Ok(()) }
+    fn input_blocked(&self) -> bool {
+        self.fd_blocked
+    }
     /// X13/io.test（2026-12-09）：`-blocking 0` 落 fd 0 的 O_NONBLOCK
     /// （oracle cat 子进程面——fileevent readable 律的数据源）。
     fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {

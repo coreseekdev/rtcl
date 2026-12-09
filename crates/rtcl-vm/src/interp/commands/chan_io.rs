@@ -1389,6 +1389,9 @@ pub(crate) struct ChanCopyJob {
     pub callback: Vec<String>,
     /// 已拷贝的累计单位数。
     pub copied: i64,
+    /// 调度时的源通道阻塞旗（oracle TclCopyChannel 律：后台拷贝期间
+    /// 源通道**内部转非阻塞**，完成/中止时还原——io-53.3 钉形）。
+    pub was_blocking: bool,
 }
 
 /// Build a script string that invokes `prefix` with `args`, quoting each
@@ -2870,6 +2873,25 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
             Ok(ws) if !ws.is_empty() => ws.iter().map(|w| w.as_str().to_string()).collect(),
             _ => vec![cb.as_str().to_string()],
         };
+        // oracle TclCopyChannel 律：后台拷贝期间源通道**内部转非阻塞**
+        // （旗面 + fd 层）——阻塞源的分块读会等满块/EOF（io-53.3：
+        // fcopy stdin 阻塞 8192 读，对端等着回显 = 互等死锁）；完成/
+        // 中止时还原（was_blocking 随 job 记账）。
+        let was_blocking = interp
+            .channels
+            .config(&from)
+            .map(|c| c.blocking)
+            .unwrap_or(true);
+        if was_blocking {
+            if let Some(cfg) = interp.channels.config_mut(&from) {
+                cfg.blocking = false;
+            }
+            if let Some(ch) = interp.channels.get_mut(&from) {
+                // set_sock_blocking(false) = 置 O_NONBLOCK（旗语义：
+                // enable=BLOCKING）。
+                let _ = ch.set_sock_blocking(false);
+            }
+        }
         interp.copy_jobs.push(ChanCopyJob {
             from: from.clone(),
             to: to.clone(),
@@ -2877,6 +2899,7 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
             count_bytes: same_enc,
             callback: words,
             copied: 0,
+            was_blocking,
         });
         return Ok(Value::empty());
     }
@@ -3158,7 +3181,16 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
         let mut job = interp.copy_jobs.pop().unwrap();
         let outcome = run_copy_job(interp, &mut job);
         match outcome {
-            Some(total) => {
+            CopyStep::Pending => {
+                // X13/io-53.3（oracle TclCopyChannel 非阻塞律
+                // 2026-12-09）：源现无数据（EAGAIN 面）——job 回队，
+                // 让到下一泵程（readable 到达再续）；本泵程不再顶旋。
+                interp.copy_jobs.push(job);
+                break;
+            }
+            CopyStep::Done(total) => {
+                restore_copy_source_blocking(interp, &job);
+                fired += 1;
                 fired += 1;
                 let invocation = handler_script(&job.callback, &[&total.to_string()]);
                 // 回调用**非隔离** eval（errorInfo 需累计到完整链），调用
@@ -3193,19 +3225,45 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                 interp.err_pending_chain = saved_chain;
                 interp.err_pending_top = saved_pending;
             }
-            None => {
-                // 通道消失：静默中止，不回调。
+            CopyStep::Gone => {
+                // 通道消失：静默中止，不回调（源已亡无需还原旗）。
             }
         }
     }
     fired
 }
 
-/// 推进一个后台拷贝任务到 EOF/-size 尽头。通道缺失返回 None（静默
-/// 中止）；读/写失败返回 Some(copied) 并终止任务（tclsh：拷贝结束）。
-fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> Option<i64> {
+/// 后台拷贝收束/中止时的源通道阻塞旗还原（[`ChanCopyJob::was_blocking`]
+/// 记账对——oracle TclCopyChannel 完成面同律）。
+fn restore_copy_source_blocking(interp: &mut Interp, job: &ChanCopyJob) {
+    if job.was_blocking {
+        if let Some(cfg) = interp.channels.config_mut(&job.from) {
+            cfg.blocking = true;
+        }
+        if let Some(ch) = interp.channels.get_mut(&job.from) {
+            // set_sock_blocking(true) = 还原 BLOCKING（旗语义：enable=
+            // BLOCKING）。
+            let _ = ch.set_sock_blocking(true);
+        }
+    }
+}
+
+/// 后台拷贝单泵步的步进结果：`Done` = EOF/limit 尽头（回调即发）；
+/// `Pending` = 源暂无数据（blocked 未 EOF——job 回队让到下一泵程）；
+/// `Gone` = 通道消失（静默中止）。
+enum CopyStep {
+    Done(i64),
+    Pending,
+    Gone,
+}
+
+/// 推进一个后台拷贝任务到 EOF/-size 尽头。通道缺失返回 Gone（静默
+/// 中止）；读/写失败返回 Done(copied) 并终止任务（tclsh：拷贝结束）；
+/// 源 blocked 且未 EOF 返回 Pending（io-53.3 非阻塞律——原形阻塞
+/// 分块读等满块/EOF，对端等回显 = 互等死锁）。
+fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
     if !interp.channels.contains(&job.from) || !interp.channels.contains(&job.to) {
-        return None;
+        return CopyStep::Gone;
     }
     let limit = job.size.filter(|s| *s >= 0);
     loop {
@@ -3213,7 +3271,7 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> Option<i64> {
             .map(|s| (s - job.copied).clamp(0, 4096) as usize)
             .unwrap_or(4096);
         if want == 0 {
-            return Some(job.copied);
+            return CopyStep::Done(job.copied);
         }
         if job.count_bytes {
             let bytes = {
@@ -3221,16 +3279,16 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> Option<i64> {
                 crate::channel::channel_read_translated_bytes_cfg(ch, cfg, want)
             };
             match bytes {
-                Ok(b) if b.is_empty() => return Some(job.copied),
+                Ok(b) if b.is_empty() => return copy_source_pending(interp, job),
                 Ok(b) => {
                     let (ch, _cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
                     if let Err(_e) = ch.write_bytes(&b) {
-                        return Some(job.copied);
+                        return CopyStep::Done(job.copied);
                     }
                     let _ = interp.channels.get_mut(&job.to).unwrap().flush();
                     job.copied += b.len() as i64;
                 }
-                Err(_) => return Some(job.copied),
+                Err(_) => return CopyStep::Done(job.copied),
             }
         } else {
             let chunk = {
@@ -3238,7 +3296,7 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> Option<i64> {
                 crate::channel::channel_read_chars_cfg(ch, cfg, want)
             };
             match chunk {
-                Ok(c) if c.is_empty() => return Some(job.copied),
+                Ok(c) if c.is_empty() => return copy_source_pending(interp, job),
                 Ok(c) => {
                     let src_enc = interp
                         .channels
@@ -3255,15 +3313,35 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> Option<i64> {
                             crate::channel::channel_write_str_cfg(ch, cfg, &c)
                         };
                         if res.is_err() {
-                            return Some(job.copied);
+                            return CopyStep::Done(job.copied);
                         }
                         let _ = ch.flush();
                     }
                     job.copied += c.chars().count() as i64;
                 }
-                Err(_) => return Some(job.copied),
+                Err(_) => return CopyStep::Done(job.copied),
             }
         }
+    }
+}
+
+/// 空读裁决：源 blocked 且未 EOF = Pending（job 回队）；否则 = EOF
+/// 面（Done——回调即发）。
+fn copy_source_pending(interp: &Interp, job: &ChanCopyJob) -> CopyStep {
+    let blocked = interp
+        .channels
+        .get(&job.from)
+        .map(|ch| ch.input_blocked())
+        .unwrap_or(false);
+    let eof = interp
+        .channels
+        .get(&job.from)
+        .map(|ch| ch.eof())
+        .unwrap_or(true);
+    if blocked && !eof {
+        CopyStep::Pending
+    } else {
+        CopyStep::Done(job.copied)
     }
 }
 

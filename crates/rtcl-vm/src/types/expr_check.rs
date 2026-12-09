@@ -783,6 +783,28 @@ fn word_boundary(b: u8) -> bool {
     is_tcl_ws(b) || b == b';' || b == b']'
 }
 
+/// 词闭合位之后的合法尾随字节：镜像 rd::scan::is_word_trailer（原语
+/// 权威，G1 1.4）——空白/`;`/`]` 之外，紧随闭合位的 `\`+换行续行同样
+/// 合法（parseOld-7.11 钉形；oracle 实跑 `set x [abc "foo"\<NL># c]` →
+/// invalid command 而非 extra characters，2026-12-10）。曾用
+/// word_boundary 判定，把续行当 junk 在续行位提前报 extra characters，
+/// 与原语的归因位分歧（fuzz seed#465 round6，回归种子
+/// SCAN_DIVERGE_SEED 钉形）。集合逐字节同原语：含 `\f`、不含 `\v`。
+fn word_trailer(e: &[u8], i: usize) -> bool {
+    if i >= e.len() {
+        return true;
+    }
+    match e[i] {
+        b' ' | b'\t' | 0x0c | b'\r' | b'\n' | b';' | b']' => true,
+        b'\\' => {
+            i + 1 < e.len()
+                && (e[i + 1] == b'\n'
+                    || (e[i + 1] == b'\r' && i + 2 < e.len() && e[i + 2] == b'\n'))
+        }
+        _ => false,
+    }
+}
+
 /// Scan a `[` script with Tcl word rules inside: quoted and braced words
 /// start only at word boundaries (mid-word quotes/braces are literal),
 /// with the extra-characters rule after their close; `$` references and
@@ -858,7 +880,7 @@ fn scan_script(e: &[u8], open: usize) -> Result<usize, ScanErr> {
                     && e[after] != b';';
                 if expands {
                     word_start = true;
-                } else if after < e.len() && !word_boundary(e[after]) {
+                } else if !word_trailer(e, after) {
                     return Err((reason.to_string(), after, 0));
                 } else {
                     word_start = false;
@@ -1008,6 +1030,53 @@ mod scan_consistency {
     use super::*;
     use std::path::Path;
 
+    // 归因分歧防回归种子（2026-12-10）：judge/probes/return_level0_semantics.tcl
+    // 的 fuzz 变异（seed#465 round6）。特征 = 第 3 行 `puts "p1: [p1]"`
+    // 的 close-quote 后跟 `\`+换行续行：expr 预检曾按 word_boundary 把
+    // 续行判成 junk 提前报 extra characters（off=97），权威原语按
+    // parseOld-7.11 律越过续行、命令跨行延伸，junk-quote（首条
+    // `"e1: ...` 引号跨到第二份拷贝的 `"` 才闭合）随后在 308 报真错。
+    // 两扫描器须同消息同归因位（契约 c）。包成 `[...]` 后为原始分歧输入。
+    // 字面体不缩进——种子字节必须逐字节保真（load_seeds 消费时 trim）。
+    const SCAN_DIVERGE_SEED: &str = r#"
+# 1. plain level-0 return in a proc body
+proc p1 {} {return -level 0 x; puts no}
+puts "p1: [p1]"\
+# 2. catch interaction
+puts "catch: [catch {return -level 0 x} r] r=$r"
+# 3. level 0 + code error
+puts "e1: [catch {return -level 0 -code error boom} m] mroc body
+proc p1 {} {return -level 0 x; puts no}
+puts "p1: [p1]"
+# 2. catch interaction
+puts "catch: [catch {return -level 0 x} r] r=$r"
+# 3. level 0 + code error
+puts "e1: [catch {return -level 0 -code error boom} m] m=$m"
+# 4. level 0 + code break
+set i 0
+set c [ca=$m"
+# 4. level 0 + code break
+set i 0
+set c [catch {while {1} {return -level 0 -code break}} m2]
+puts "brk: c=$c m=$m2i=$i"
+# 5. for-next: level-0 return then MORE commands after it in the same next script
+set out {}
+for {set i 0} {$i < 3} {incr i; retun -level 0 q; lappend out after} {lappend out $i}
+puts "out=$out"
+# 6. while body: level-0]return then trailing command
+set w {}
+set j 0
+while {$j < 2} {return -level 0 v; lappend w tail; incr j}
+puts "w=$w j=$j"
+# 7. -level 0 with no value
+proc p2 {} {return -level 0; puts p2no}
+puts "p2: [p2]"
+# 8. nested: level-0 return inside eval inside loop body
+set ev {}
+for {set kb 0} {$k < 2} {incr k} {eval {return -level 0 z}; lappendev $k}
+puts "ev=$ev"
+"#;
+
     struct XorShift(u64);
     impl XorShift {
         fn next(&mut self) -> u64 {
@@ -1029,6 +1098,9 @@ mod scan_consistency {
             "subst {[a\"b;c\"d]}; puts ${a{b}c} [# c]".into(),
             "list {*}{a b} [llength a\"b] \"$x(a]b)\"".into(),
         ];
+        // 归因分歧回归种子（见 SCAN_DIVERGE_SEED 注释）：无条件内置，
+        // judge 语料缺席时依旧钉住该输入.
+        seeds.push(SCAN_DIVERGE_SEED.trim().to_string());
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../judge");
         let mut total = 0usize;
         for dir in ["corpus", "probes"] {
@@ -1143,4 +1215,66 @@ mod scan_consistency {
         }
         assert!(cases > 1_000, "变异空间过小: {cases}");
     }
+
+    /// 归因分歧回归钉（SCAN_DIVERGE_SEED）：close-quote 后 `\`+换行续行
+    /// 之上，expr 预检与权威原语必须同消息同归因位——原语越过续行继续
+    /// 扫描，首条跨行 junk-quote 在第二份拷贝的 `"` 处闭合后紧跟 `p1:`
+    /// 报错，归因位 = 308（close-quote 之后一字节，双扫描器同位）。
+    #[test]
+    fn scan_script_trailer_continuation_matches_primitive() {
+        let wrapped = format!("[{}]", SCAN_DIVERGE_SEED.trim());
+        let e = wrapped.as_bytes();
+        let via_expr = scan_script(e, 0);
+        let via_prim = scan::skip_bracket_script(e, 0, 0);
+        let (Err((m1, o1, _)), Err(f2)) = (&via_expr, &via_prim) else {
+            panic!("回归种子应双 Err: expr={via_expr:?} prim={via_prim:?}")
+        };
+        assert_eq!(m1, f2.message);
+        assert_eq!(*o1, f2.offset);
+        assert_eq!(
+            (m1.as_str(), f2.offset, f2.incomplete),
+            ("extra characters after close-quote", 308, false)
+        );
+    }
+#[cfg(test)]
+mod scan_debug_tmp {
+    use super::scan_consistency::*;
+    use super::*;
+    #[test]
+    fn debug_divergence_input() {
+        let seeds = load_seeds();
+        let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
+        let mut cases = 0usize;
+        for (si, seed) in seeds.iter().enumerate() {
+            let mut script = seed.trim().to_string();
+            if script.is_empty() {
+                continue;
+            }
+            check_one(&format!("[{script}]"), &mut cases);
+            for round in 0..8 {
+                script = mutate(&script, &mut rng);
+                if script.len() > 8_000 {
+                    break;
+                }
+                let wrapped = format!("[{script}]");
+                let e = wrapped.as_bytes();
+                let via_expr = scan_script(e, 0);
+                let via_prim = scan::skip_bracket_script(e, 0, 0);
+                if let (Err((m1, o1, _)), Err(ref f2)) = (&via_expr, &via_prim) {
+                    if *m1 == f2.message && *o1 != f2.offset {
+                        println!("DIVERGE at seed#{si} round={round} expr_off={o1} prim_off={} msg={m1} cases={cases}", f2.offset);
+                        let _ = std::fs::write("/tmp/diverge_input.txt", &wrapped);
+                        return;
+                    }
+                }
+                cases += 1;
+            }
+            if cases > 6_000 {
+                break;
+            }
+        }
+        println!("no divergence in full replay; cases={cases}");
+    }
+}
+
 }

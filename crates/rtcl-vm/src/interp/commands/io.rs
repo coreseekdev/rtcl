@@ -1322,6 +1322,13 @@ fn file_normalize(cwd: &str, path: &str) -> Result<Value> {
         return Ok(Value::empty());
     }
     let path = path.to_string();
+    // POSIX 双斜杠面（Tcl zipfs 挂载根 `//zipfs:/...`——实现定义，
+    // oracle 保留原样）：恰两个前导斜杠时归一结果保持 `//`。
+    let lead = if path.starts_with("//") && !path.starts_with("///") {
+        "//"
+    } else {
+        ""
+    };
     // Tcl 9 起路径名里的 `~` 不再展开（9.0 不兼容清单："Ended
     // interpretation of `~` as home directory in pathnames"）——`~` 与
     // `~user` 是普通路径分量；展开只有 `file tildeexpand`（与
@@ -1332,6 +1339,12 @@ fn file_normalize(cwd: &str, path: &str) -> Result<Value> {
         format!("{}/{}", cwd.trim_end_matches('/'), path)
     };
     let absolute = full.starts_with('/');
+    let parts_prefix = if absolute && !lead.is_empty() {
+        // 前导 // 的两个空分量不再进 parts——以 lead 补回。
+        lead
+    } else {
+        ""
+    };
     let mut parts: Vec<&str> = Vec::new();
     for component in full.split('/') {
         match component {
@@ -1348,7 +1361,11 @@ fn file_normalize(cwd: &str, path: &str) -> Result<Value> {
     }
     let joined = parts.join("/");
     Ok(Value::from_str(&if absolute {
-        format!("/{}", joined)
+        if parts_prefix.is_empty() {
+            format!("/{}", joined)
+        } else {
+            format!("//{}", joined)
+        }
     } else {
         joined
     }))

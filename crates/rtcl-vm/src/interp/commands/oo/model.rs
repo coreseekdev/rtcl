@@ -282,6 +282,13 @@ pub(crate) struct ChainEntry {
     /// chains handed out are stamped by it.  `None` (chains not from the
     /// stamp-checked memo) falls back to the per-call probe.
     pub vars: Option<Rc<[String]>>,
+    /// filter 段条目旗（oo-14.7 机制映射：tclOOCall.c 链条目的 isFilter
+    /// 位——`self filter`/`self target` 的语境判据；filter 段 = 前缀，
+    /// 方法段条目恒 false）。
+    pub is_filter: bool,
+    /// filter 声明类（tclOOCall.c 的 filterDeclarer——AddClassFilters…
+    /// 的 clsPtr；对象级 filter 声明 = None → `self filter` 报 object）。
+    pub filter_declarer: Option<u32>,
 }
 
 /// Scope discriminant of a unified resolution-chain cache key.
@@ -771,6 +778,14 @@ pub(crate) struct OoState {
     /// Sound across inheritance and mixins: when false and the receiver
     /// has no object-level filters, `invoke_method` skips `linearize`.
     pub has_any_class_filter: bool,
+    /// FILTER_HANDLING 旗（tclOOCall.c TclOOInvokeContext 的 oPtr->flags
+    /// FILTER_HANDLING 对应物，oo-12.4-6/14.7 机制映射）：filter 条目调
+    /// 用置位；非 filter 条目调用 = 条目自身非 filter 且**链条无 filter
+    /// 段**（filter 段在场 = next 贯穿过滤段——清位）时保持，否则清位。
+    /// 置位期间新建的方法调用不进 filter（12.4 的 filter 体内 my Bar
+    /// 不再拦——死循环面）；每次条目调用 save/restore（oracle 的
+    /// SetFilterFlags/ResetFilterFlags 回调同构）。
+    pub filter_handling: bool,
     /// True once any `my` command has been renamed away — gates
     /// `detach_object`'s renamed-my cleanup.
     pub has_renamed_my: bool,

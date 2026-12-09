@@ -1198,7 +1198,7 @@ impl ZStreamState {
         }
     }
 
-    fn eof(&self) -> bool {
+    pub(crate) fn eof(&self) -> bool {
         if self.mode.compressing() {
             false
         } else {

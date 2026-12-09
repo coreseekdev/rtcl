@@ -163,6 +163,94 @@ pub(super) fn methods_listing(
     Value::from_list(&ordered.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>())
 }
 
+/// `-scope public|unexported|private` 清单面（Tcl 9.1 TIP 500，
+/// oo-39.12 机制映射）：按 MethodDef 的 exported/private 位三分。
+/// `-scope` 可与 `-all` 组合（缺省 scope=public）；`-scope` 缺值 →
+/// `missing option for -scope`，坏值 → `bad scope "x": must be
+/// private, public, or unexported`（oracle 实测 2026-12-09）。
+pub(super) fn methods_scope(
+    interp: &Interp,
+    key: &str,
+    all: bool,
+    scope: &str,
+) -> Value {
+    let mut names: Vec<String> = Vec::new();
+    let take = |d_exported: bool, d_private: bool| -> bool {
+        match scope {
+            "public" => d_exported && !d_private,
+            "unexported" => !d_exported && !d_private,
+            _ => d_private,
+        }
+    };
+    if all {
+        for (name, entry) in full_walk(interp, key) {
+            if take(entry.def.exported, entry.def.private) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    } else {
+        let table: Vec<(String, bool, bool)> = interp
+            .oo
+            .obj_get(key)
+            .map(|o| {
+                o.methods()
+                    .iter()
+                    .map(|(n, d)| (n.clone(), d.exported, d.private))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (name, exported, private) in table {
+            if take(exported, private) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    let ordered = crate::interp::tclhash::tcl_order(names.iter().map(|n| n.as_str()))
+        .into_iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>();
+    Value::from_list(&ordered.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>())
+}
+
+/// 类侧 `-scope` 清单（TIP 500）。
+pub(super) fn class_methods_scope(
+    interp: &Interp,
+    key: &str,
+    all: bool,
+    scope: &str,
+) -> Value {
+    let mut names: Vec<String> = Vec::new();
+    let take = |d_exported: bool, d_private: bool| -> bool {
+        match scope {
+            "public" => d_exported && !d_private,
+            "unexported" => !d_exported && !d_private,
+            _ => d_private,
+        }
+    };
+    if all {
+        for c in linearize(interp, key) {
+            if let Some(cl) = interp.oo.class_of(&c) {
+                for (name, d) in &cl.methods {
+                    if take(d.exported, d.private) && !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                }
+            }
+        }
+    } else if let Some(cl) = interp.oo.class_of(key) {
+        for (name, d) in &cl.methods {
+            if take(d.exported, d.private) && !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+    }
+    let ordered = crate::interp::tclhash::tcl_order(names.iter().map(|n| n.as_str()))
+        .into_iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>();
+    Value::from_list(&ordered.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>())
+}
+
 /// Instance-method names of a class (own, or the full chain with `-all`).
 pub(super) fn class_methods_listing(
     interp: &Interp,
@@ -407,7 +495,7 @@ pub(super) fn call_chain_desc(interp: &Interp, key: &str, method: &str, class_in
         if class_instance {
             class_call_chain(interp, key, name)
         } else {
-            build_chain(interp, key, name, false)
+            build_chain(interp, key, name, false, None)
         }
     };
     let mut items: Vec<Value> = Vec::new();
@@ -567,22 +655,53 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                 "namespace" => Ok(Value::from_str(object_ns_of(interp, &key))),
                 "class" => Ok(Value::from_str(&object_class_of(interp, &key))),
                 "methods" => {
+                    // Tcl 9.1 TIP 500 选项面：-all + -scope
+                    // public|unexported|private（oo-39.12 机制映射）；
+                    // 旧 -private/-localprivate 面保留（oracle bad-option
+                    // 名单含它们——2026-12-09 实测）。
                     let mut all = false;
                     let mut private = false;
-                    for flag in &args[4..] {
-                        match flag.as_str() {
+                    let mut scope: Option<String> = None;
+                    let mut i = 4;
+                    while i < args.len() {
+                        match args[i].as_str() {
                             "-all" => all = true,
                             "-private" => private = true,
                             "-localprivate" => private = true,
+                            "-scope" => {
+                                if i + 1 >= args.len() {
+                                    return Err(Error::Msg(
+                                        "missing option for -scope".to_string(),
+                                    ));
+                                }
+                                let v = args[i + 1].as_str();
+                                if !matches!(v, "public" | "unexported" | "private") {
+                                    return Err(Error::Msg(format!(
+                                        "bad scope \"{}\": must be private, public, or unexported",
+                                        v
+                                    )));
+                                }
+                                scope = Some(v.to_string());
+                                i += 1;
+                            }
                             _ => {
                                 return Err(Error::Msg(format!(
-                                    "bad option \"{}\": must be -all, -localprivate, or -private",
-                                    flag.as_str()
+                                    "bad option \"{}\": must be -all, -localprivate, -private, or -scope",
+                                    args[i].as_str()
                                 )))
                             }
                         }
+                        i += 1;
                     }
-                    Ok(methods_listing(interp, &key, all, private))
+                    if let Some(sc) = scope.as_deref() {
+                        if private {
+                            // -private + -scope 同给：scope 主导（oracle
+                            // 组合面按 scope 裁决）。
+                        }
+                        Ok(methods_scope(interp, &key, all, sc))
+                    } else {
+                        Ok(methods_listing(interp, &key, all, private))
+                    }
                 }
                 "mixins" => {
                     let m = interp
@@ -1057,20 +1176,43 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
             let mut all = false;
             let mut private = false;
             let mut local_private = false;
-            for flag in &args[4..] {
-                match flag.as_str() {
+            let mut scope: Option<String> = None;
+            let mut i = 4;
+            while i < args.len() {
+                match args[i].as_str() {
                     "-all" => all = true,
                     "-private" => private = true,
                     "-localprivate" => local_private = true,
+                    "-scope" => {
+                        if i + 1 >= args.len() {
+                            return Err(Error::Msg(
+                                "missing option for -scope".to_string(),
+                            ));
+                        }
+                        let v = args[i + 1].as_str();
+                        if !matches!(v, "public" | "unexported" | "private") {
+                            return Err(Error::Msg(format!(
+                                "bad scope \"{}\": must be private, public, or unexported",
+                                v
+                            )));
+                        }
+                        scope = Some(v.to_string());
+                        i += 1;
+                    }
                     _ => {
                         return Err(Error::Msg(format!(
-                            "bad option \"{}\": must be -all, -localprivate, or -private",
-                            flag.as_str()
+                            "bad option \"{}\": must be -all, -localprivate, -private, or -scope",
+                            args[i].as_str()
                         )))
                     }
                 }
+                i += 1;
             }
-            Ok(class_methods_listing(interp, &key, all, private, local_private))
+            if let Some(sc) = scope.as_deref() {
+                Ok(class_methods_scope(interp, &key, all, sc))
+            } else {
+                Ok(class_methods_listing(interp, &key, all, private, local_private))
+            }
         }
         // D-43⑦ 精化（2026-11-15 复测）：constructor/destructor 返回实体
         // ——ctor = {参数列表 体}（ct1 = `{a {b 2}} {set v $a}`），dtor =

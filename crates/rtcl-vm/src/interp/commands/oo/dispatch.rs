@@ -532,19 +532,45 @@ pub(super) fn cache_entry_live(interp: &Interp, c: &OoCallCache, typed_val: &Val
         && interp.oo.lookup_name(lookup_ns(interp).as_str()) == Some(c.ns)
 }
 
-/// Two-entry probe for the `my` dispatcher's set.
-pub(super) fn my_cache_hit(interp: &Interp, typed_val: &Value, method_val: &Value) -> Option<usize> {
-    if let Some(c) = &interp.oo.caches.my_slots[0] {
-        if cache_entry_live(interp, c, typed_val, method_val) {
-            return Some(0);
-        }
-    }
-    if let Some(c) = &interp.oo.caches.my_slots[1] {
-        if cache_entry_live(interp, c, typed_val, method_val) {
-            return Some(1);
+/// Two-entry probe for the `my` dispatcher's set.  `ctx_id` = TIP 500
+/// 私有调用语境（缓存链随语境变，按值校验）。
+pub(super) fn my_cache_hit(
+    interp: &Interp,
+    typed_val: &Value,
+    method_val: &Value,
+    ctx_id: u32,
+) -> Option<usize> {
+    for i in 0..2 {
+        if let Some(c) = &interp.oo.caches.my_slots[i] {
+            if c.ctx == ctx_id && cache_entry_live(interp, c, typed_val, method_val) {
+                return Some(i);
+            }
         }
     }
     None
+}
+
+/// TIP 500 私有调用语境（oo-39 机制映射，oracle TclOOInvokeObject 的
+/// callerContext 面）：`my` 分派时**调用方方法帧**（ActiveMethod 顶条
+/// 且帧仍在栈）的当前链条目 owner = 调用方声明类/对象。对象自有方法
+/// 仅当其声明对象 == 被调对象才携带（oPtr == mPtr->declaringObjectPtr）。
+pub(super) fn my_call_ctx(interp: &Interp, key: &str) -> Option<Owner> {
+    let act = interp.oo.active.last()?;
+    if act.frame_depth + 1 != interp.frames.len() {
+        return None;
+    }
+    match act.chain.get(act.index).map(|e| e.owner) {
+        Some(Owner::Object) => {
+            let caller_obj = interp.oo.name_of(act.obj);
+            if caller_obj == key {
+                Some(Owner::Object)
+            } else {
+                None
+            }
+        }
+        Some(Owner::Class(cid)) => Some(Owner::Class(cid)),
+        None => None,
+    }
 }
 
 /// Build an entry for the current resolution (the caller only fills after
@@ -555,6 +581,7 @@ pub(super) fn cache_entry(
     method_val: &Value,
     key_id: u32,
     method_id: u32,
+    ctx_id: u32,
     // perf-lint:expect(PERF009, reason = "clones shared chain Rc into OoCallCache entry")
     chain: &Rc<[ChainEntry]>,
 ) -> OoCallCache {
@@ -575,6 +602,7 @@ pub(super) fn cache_entry(
         method: method_val.clone(),
         key: key_id,
         method_id,
+        ctx: ctx_id,
         chain: Rc::clone(chain),
     }
 }
@@ -596,13 +624,21 @@ pub(super) fn invoke_method(
     typed: &str,
     typed_val: &Value,
     include_private: bool,
+    // TIP 500 私有调用语境（oo-39）：`my` 分派从**调用方方法帧**取
+    // （ActiveMethod 顶条的 owner = 调用方声明类/对象——oracle 的
+    // framePtr->clientData CurrentlyInvoked 面）；公用分派 None。
+    ctx: Option<Owner>,
 ) -> Result<Value> {
     // D-41⑤：对象级 hidden 的方法对外部调用视同未定义（my 私有调用
     // 不受限——tclsh unexport 只对外）。tclsh 实测（2026-11-15 p1/p2）：
     // hidden 方法调用仍**先进 filter**（filter 链可含对象级 hidden 的
     // 方法——filter 名在私有视图解析），filter 用尽才落 unknown 错误，
     // 故此处不再提前返回，交给链空兜底。
-    let (chain0, method_id) = chain_for(interp, key, method, include_private);
+    // TIP 500：**公用分派同样携带调用方语境**（TclOOGetCallContext 的
+    // contextCls/contextObj 不分公用/私有——oo-39.5 的 $other x 面：
+    // 同类方法可调他对象的私有方法）——ctx 未显式给定时取调用方帧。
+    let lctx = ctx.or_else(|| my_call_ctx(interp, key));
+    let (chain0, method_id) = chain_for(interp, key, method, include_private, lctx);
     // D-41②：filter 前置进链——对象 filters 最先、类链 filter 按
     // linearize 序（最具体先），每个 filter 名在对象全链上解析取其
     // 最具体实现。filter 体内 `next` 顺着 (filter…→真实方法) 走，
@@ -647,7 +683,7 @@ pub(super) fn invoke_method(
                 // filter 方法名按**私有视图**解析（tclsh g5/g6：filter
                 // +h 自身被 unexport 后照常拦截；p1：对象级 hidden 的
                 // filter 同样生效）。
-                let (fchain, _) = chain_for(interp, key, f, true);
+                let (fchain, _) = chain_for(interp, key, f, true, None);
                 if let Some(entry) = fchain.first() {
                     prepended.push(entry.clone());
                 }
@@ -666,7 +702,7 @@ pub(super) fn invoke_method(
         // D-41①：未命中转调类的 `unknown` 方法（tclsh 语义——unknown
         // 收到 {原方法名 实参...}）；unknown 自身未命中才报
         // unknown-method 错误（此处不再二次转调，防递归）。
-        let (uchain, umethod_id) = chain_for(interp, key, "unknown", include_private);
+        let (uchain, umethod_id) = chain_for(interp, key, "unknown", include_private, ctx);
         if !uchain.is_empty() {
             let key_id = interp.oo.intern_name(key);
             let mut uargs: Vec<Value> = vec![Value::from_str(method)];
@@ -683,28 +719,40 @@ pub(super) fn invoke_method(
                 false,
             );
         }
-        return Err(unknown_method_error(interp, key, typed, method, include_private));
+        // 清单语境 = lctx（调用方方法帧——TclOOUnknownMethod 的
+        // framePtr->clientData 面；oo-39.6 的 $other y must-be 含私有 x）。
+        return Err(unknown_method_error(interp, key, typed, method, include_private, lctx));
     }
     let key_id = interp.oo.intern_name(key);
     if include_private {
         let idx = (interp.oo.caches.my_slot_next & 1) as usize;
         interp.oo.caches.my_slot_next = (idx as u8 + 1) & 1;
-        let entry = cache_entry(interp, typed_val, method_val, key_id, method_id, &chain);
+        let ctx_id = ctx.map(|o| match o {
+            Owner::Object => interp.oo.lookup_name(key).unwrap_or(0),
+            Owner::Class(cid) => cid,
+        }).unwrap_or(0);
+        let entry = cache_entry(interp, typed_val, method_val, key_id, method_id, ctx_id, &chain);
         interp.oo.caches.my_slots[idx] = Some(entry);
     } else {
-        let entry = cache_entry(interp, typed_val, method_val, key_id, method_id, &chain);
+        let obj_ctx_id = lctx.map(|o| match o {
+            Owner::Object => interp.oo.lookup_name(key).unwrap_or(0),
+            Owner::Class(cid) => cid,
+        }).unwrap_or(0);
+        let entry = cache_entry(interp, typed_val, method_val, key_id, method_id, obj_ctx_id, &chain);
         interp.oo.caches.obj_slot = Some(entry);
     }
     exec_chain_entry(interp, key_id, method_id, 0, &chain, call_args, typed, typed_val, true)
 }
 
 /// The memoised [`build_chain`] for this invocation context.  Single flat
-/// `(target, method, ChainKind)` lookup under `OoCaches::chains`.
+/// `(target, method, ChainKind, ctx)` lookup under `OoCaches::chains`.
+/// `ctx` = TIP 500 私有调用语境（None = 公用调用）。
 pub(super) fn chain_for(
     interp: &mut Interp,
     key: &str,
     method: &str,
     include_private: bool,
+    ctx: Option<super::Owner>,
 ) -> (Rc<[ChainEntry]>, u32) {
     // Plain instances (no per-object methods, mixins, or hidden list)
     // share their class's instance-chain entries in `caches.chains`.
@@ -718,17 +766,21 @@ pub(super) fn chain_for(
         (false, true) => ChainKind::ObjPrivate,
         (false, false) => ChainKind::ObjPublic,
     };
+    let ctxu = ctx.map(|o| match o {
+        super::Owner::Object => interp.oo.lookup_name(key).unwrap_or(0),
+        super::Owner::Class(cid) => cid,
+    }).unwrap_or(0);
     {
         let target_opt = plain_class.or_else(|| interp.oo.lookup_name(key));
         let method_opt = interp.oo.lookup_name(method);
         if let (Some(target), Some(method_id)) = (target_opt, method_opt) {
-            let ck = ChainCacheKey { target, method: method_id, kind };
+            let ck = ChainCacheKey { target, method: method_id, kind, ctx: ctxu };
             if let Some(chain) = interp.oo.caches.get_chain(ck, interp.oo.mutation_ctr) {
                 return (chain, method_id);
             }
         }
     }
-    let built = build_chain(interp, key, method, include_private);
+    let built = build_chain(interp, key, method, include_private, ctx);
     let chain = if built.is_empty() {
         Rc::clone(&interp.oo.caches.empty_chain)
     } else {
@@ -736,7 +788,7 @@ pub(super) fn chain_for(
     };
     let target = plain_class.unwrap_or_else(|| interp.oo.intern_name(key));
     let method_id = interp.oo.intern_name(method);
-    let ck = ChainCacheKey { target, method: method_id, kind };
+    let ck = ChainCacheKey { target, method: method_id, kind, ctx: ctxu };
     interp.oo.caches.put_chain(ck, interp.oo.mutation_ctr, Rc::clone(&chain));
     (chain, method_id)
 }
@@ -754,10 +806,20 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
     // word under the same namespace and live mutation stamp mean the
     // resolve and the chain memo would both hit — run the cached
     // resolution straight through.  `args.len() < 2` keeps falling into
-    // the arity error below.
+    // the arity error below.  TIP 500：缓存命中按**调用语境**校验（链随
+    // 语境变——语境 = 调用方方法帧 owner 对被调对象的可见面，须先解
+    // 析键再探缓存）。
+    let key_id = match resolve_object_key_id(interp, typed) {
+        Some(k) => k,
+        None => return Err(Error::invalid_command(typed)),
+    };
     if args.len() >= 2 {
+        let fast_ctx_id = match my_call_ctx(interp, &interp.oo.name_of(key_id)) {
+            Some(Owner::Class(cid)) => cid,
+            _ => 0,
+        };
         if let Some(c) = interp.oo.caches.obj_slot.as_ref() {
-            if cache_entry_live(interp, c, &args[0], &args[1]) {
+            if c.ctx == fast_ctx_id && cache_entry_live(interp, c, &args[0], &args[1]) {
                 let (key_id, method_id, chain) = (c.key, c.method_id, Rc::clone(&c.chain));
                 let r = exec_chain_entry(
                     interp,
@@ -774,10 +836,6 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
             }
         }
     }
-    let key_id = match resolve_object_key_id(interp, typed) {
-        Some(k) => k,
-        None => return Err(Error::invalid_command(typed)),
-    };
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
             typed,
@@ -788,7 +846,7 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
     }
     let method = args[1].as_str();
     with_oo_name(interp, key_id, |interp, key| {
-        invoke_method(interp, key, method, &args[1], &args[2..], typed, &args[0], false)
+        invoke_method(interp, key, method, &args[1], &args[2..], typed, &args[0], false, None)
     })
 }
 
@@ -1067,24 +1125,46 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
     // Dispatcher cache, `my` slot: the typed word ("my"), the method word,
     // the namespace and the stamp pin the resolution (`qualify` + the
     // `my_commands` probe) and the chain.
-    if args.len() >= 2 {
-        if let Some(i) = my_cache_hit(interp, &args[0], &args[1]) {
-            let (key_id, method_id, chain) = {
-                let c = interp.oo.caches.my_slots[i].as_ref().unwrap();
-                (c.key, c.method_id, Rc::clone(&c.chain))
-            };
-            return exec_chain_entry(
-                interp,
-                key_id,
-                method_id,
-                0,
-                &chain,
-                &args[2..],
-                typed,
-                &args[0],
-                true,
-            );
+    let ctx = if args.len() >= 2 {
+        match interp.oo.active.last().and_then(|act| {
+            if act.frame_depth + 1 == interp.frames.len() {
+                act.chain.get(act.index).map(|e| e.owner)
+            } else {
+                None
+            }
+        }) {
+            Some(Owner::Object) => {
+                // ctx 推导需要 key——延迟到 key 解析后再定；此处先按
+                // None 探缓存（跨对象 my 调用罕见，miss 落全链）。
+                my_cache_hit(interp, &args[0], &args[1], 0).map(|i| {
+                    let c = interp.oo.caches.my_slots[i].as_ref().unwrap();
+                    (c.key, c.method_id, Rc::clone(&c.chain), c.ctx)
+                })
+            }
+            Some(Owner::Class(cid)) => {
+                let cid_now = cid;
+                my_cache_hit(interp, &args[0], &args[1], cid_now).map(|i| {
+                    let c = interp.oo.caches.my_slots[i].as_ref().unwrap();
+                    (c.key, c.method_id, Rc::clone(&c.chain), c.ctx)
+                })
+            }
+            None => None,
         }
+    } else {
+        None
+    };
+    if let Some((key_id, method_id, chain, _ctx)) = ctx {
+        return exec_chain_entry(
+            interp,
+            key_id,
+            method_id,
+            0,
+            &chain,
+            &args[2..],
+            typed,
+            &args[0],
+            true,
+        );
     }
     // Which `my` is at hand is a question of the word and the namespace
     // it is looked up in, and nothing else: in tclsh `::oo::ObjN::my` is an
@@ -1109,7 +1189,8 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
         return Err(Error::wrong_args_with_usage("my", 2, args.len(), "method ?arg ...?"));
     }
     let method = args[1].as_str();
-    invoke_method(interp, &key, method, &args[1], &args[2..], typed, &args[0], true)
+    let ctx = my_call_ctx(interp, &key);
+    invoke_method(interp, &key, method, &args[1], &args[2..], typed, &args[0], true, ctx)
 }
 
 /// 9.1 `::oo::ObjN::myclass methodName ?arg ...?` — 面向当前对象所属类的
@@ -1117,7 +1198,18 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
 pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let typed = args[0].as_str();
     if args.len() >= 2 {
-        if let Some(i) = my_cache_hit(interp, &args[0], &args[1]) {
+        // myclass 的语境 = 当前方法帧 owner（同 my；类方法私有面）。
+        let ctx_id = match interp.oo.active.last().and_then(|act| {
+            if act.frame_depth + 1 == interp.frames.len() {
+                act.chain.get(act.index).map(|e| e.owner)
+            } else {
+                None
+            }
+        }) {
+            Some(Owner::Class(cid)) => cid,
+            _ => 0,
+        };
+        if let Some(i) = my_cache_hit(interp, &args[0], &args[1], ctx_id) {
             let (key_id, method_id, chain) = {
                 let c = interp.oo.caches.my_slots[i].as_ref().unwrap();
                 (c.key, c.method_id, Rc::clone(&c.chain))
@@ -1154,7 +1246,7 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
         .ok_or_else(|| Error::invalid_command(typed))?;
     let method = args[1].as_str();
     with_oo_name(interp, class_id, |interp, class_key| {
-        invoke_method(interp, class_key, method, &args[1], &args[2..], typed, &args[0], true)
+        invoke_method(interp, class_key, method, &args[1], &args[2..], typed, &args[0], true, my_call_ctx(interp, class_key))
     })
 }
 
@@ -1180,8 +1272,11 @@ pub(super) fn chain_desc(interp: &Interp, entry: &ChainEntry, method: &str) -> V
         Owner::Object => "",
         Owner::Class(cid) => interp.oo.name_of(cid),
     };
+    // TIP 500（oo-39.11 钉形）：真私有链条目的描述符首词 = "private"
+    // （oracle {private chain ::cls2 method}）。
+    let kind_word = if entry.def.private { "private" } else { "method" };
     Value::from_list(&[
-        Value::from_str("method"),
+        Value::from_str(kind_word),
         Value::from_str(method),
         Value::from_str(owner),
         Value::from_str("method"),

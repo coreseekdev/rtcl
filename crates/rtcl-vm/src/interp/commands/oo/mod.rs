@@ -92,6 +92,7 @@ use resolve::*;
 
 fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
     MethodDef {
+        private: false,
         params: Vec::new().into(),
         body: interp.oo.empty_id,
         exported: true,
@@ -466,6 +467,7 @@ fn register_define_word(interp: &mut Interp, ns: &str, word: &str) {
 /// `unknown method "-clear": must be create, destroy or new`).
 fn plain_method(interp: &Interp) -> MethodDef {
     MethodDef {
+        private: false,
         params: Vec::new().into(),
         body: interp.oo.empty_id,
         exported: true,

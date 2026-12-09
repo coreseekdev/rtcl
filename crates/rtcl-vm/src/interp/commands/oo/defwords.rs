@@ -735,6 +735,10 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 params: params.into(),
                 body: interp.oo.intern_name(rest[arg_idx + 1].as_str()),
                 exported,
+                // TIP 500：private 语境 / -private 旗标 = TRUE_PRIVATE_METHOD。
+                private: interp.oo.define_private || (!exported && rest.len() == 4 && {
+                    matches!(rest[1].as_str(), "-private")
+                }),
                 kind: MethodKind::Tcl,
                 proc_memo: fresh_memo(), head_cache: RefCell::new(None),
             };
@@ -748,6 +752,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 params: Vec::new().into(),
                 body: interp.oo.intern_name(""),
                 exported,
+                private: interp.oo.define_private,
                 kind: MethodKind::Forward {
                     cmd: rest[1].as_str().to_string(),
                     prefix: rest[2..].iter().map(|v| v.as_str().to_string()).collect(),
@@ -905,12 +910,14 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             }
             let params = parse_param_list(interp, rest[0].as_str())?;
             let body_id = interp.oo.intern_name(rest[1].as_str());
+            let ctor_private = interp.oo.define_private;
             if let DefineTarget::Class(name) = target {
                 if let Some(c) = interp.oo.class_of_mut(&name) {
                     c.constructor = Some(MethodDef {
                         params: params.into(),
                         body: body_id,
                         exported: false,
+                        private: ctor_private,
                         kind: MethodKind::Tcl,
                         proc_memo: fresh_memo(), head_cache: RefCell::new(None),
                     });
@@ -921,12 +928,14 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
         }
         "destructor" => {
             let body_id = interp.oo.intern_name(rest[0].as_str());
+            let dtor_private = interp.oo.define_private;
             if let DefineTarget::Class(name) = target {
                 if let Some(c) = interp.oo.class_of_mut(&name) {
                     c.destructor = Some(MethodDef {
                         params: Vec::new().into(),
                         body: body_id,
                         exported: false,
+                        private: dtor_private,
                         kind: MethodKind::Tcl,
                         proc_memo: fresh_memo(), head_cache: RefCell::new(None),
                     });
@@ -1378,6 +1387,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 params: params.into(),
                 body: interp.oo.intern_name(rest[2].as_str()),
                 exported,
+                private: interp.oo.define_private,
                 kind: MethodKind::Tcl,
                 proc_memo: fresh_memo(),
                 head_cache: RefCell::new(None),

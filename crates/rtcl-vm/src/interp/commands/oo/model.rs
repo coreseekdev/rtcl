@@ -87,6 +87,12 @@ pub(crate) struct MethodDef {
     /// Method body text interned in `OoState::interner` (`NameId`).
     pub body: u32,
     pub exported: bool,
+    /// TIP 500 TRUE_PRIVATE_METHOD 位（oo-39 机制映射）：`private
+    /// { method … }` / `method -private` 声明的真私有方法——`my` 调用
+    /// 语境（contextCls/contextObj = 调用方声明类/对象）在**自有方法
+    /// 表恰好命中语境类**时优先入链（AddPrivatesFromClassChain…），
+    /// 外部公用调用按非导出处理。
+    pub private: bool,
     pub kind: MethodKind,
     /// Compiled form of the assembled method [`ProcDef`], memoised (see
     /// `memoised_proc_def`): entries keyed `(owner `variable` snapshot
@@ -201,14 +207,18 @@ pub(crate) enum ChainKind {
     Ctor = 4,
 }
 
-/// Flat resolution-chain cache key `(target NameId, method NameId, ChainKind)`:
+/// Flat resolution-chain cache key `(target NameId, method NameId, ChainKind,
+/// ctx)`:
 /// unifies the 5 former memos (`chain_memo*`, `class_chain_memo*`, `ctor_memo`)
 /// into a single FxHash probe with zero per-object inner HashMap allocations.
+/// `ctx` = TIP 500 私有调用语境（调用方声明类/对象的 NameId；0 = 无语境
+/// ——公用调用与构造/析构链）：语境类的私有记录先序入链，链随语境变。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ChainCacheKey {
     pub target: u32,
     pub method: u32,
     pub kind: ChainKind,
+    pub ctx: u32,
 }
 
 /// Per-object override tables allocated lazily only when `oo::objdefine`
@@ -485,6 +495,9 @@ pub(crate) struct OoCallCache {
     pub method: Value,
     pub key: u32,
     pub method_id: u32,
+    /// TIP 500 私有调用语境（调用方声明 owner 的 NameId；0 = 无语境）：
+    /// `my` 链随语境变（语境类私有记录先序），缓存条目按值校验。
+    pub ctx: u32,
     pub chain: Rc<[ChainEntry]>,
 }
 

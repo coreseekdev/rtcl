@@ -33,6 +33,31 @@ fn flush_io_err(interp: &mut Interp, id: &str, e: &std::io::Error) -> Error {
     super::io::posix_error(interp, format!("error flushing \"{}\"", id), e)
 }
 
+/// 输出 stage 排空前置（oracle FlushChannel 显式面）：flush/seek/
+/// read/gets/close 对带滞留 stage（tclIO.c curOutPtr）的通道先出射
+/// 全量——这些操作在 tclIO.c 里先 FlushChannel 再动作。stage 空 =
+/// no-op（读侧只读通道常态）。
+#[cfg(feature = "io")]
+pub(crate) fn flush_out_stage_pre(interp: &mut Interp, id: &str) -> Result<()> {
+    let staged = interp
+        .channels
+        .config(id)
+        .map(|c| !c.out_stage.is_empty())
+        .unwrap_or(false);
+    if !staged {
+        return Ok(());
+    }
+    let (ch, cfg) = interp
+        .channels
+        .channel_ctx_mut(id)
+        .ok_or_else(|| Error::runtime(
+            format!("can not find channel named \"{}\"", id),
+            ErrorCode::Io,
+        ))?;
+    crate::channel::drain_out_stage(ch, cfg)
+        .map_err(|e| flush_io_err(interp, id, &e))
+}
+
 fn io_err_str(msg: impl std::fmt::Display) -> Error {
     Error::runtime(msg.to_string(), crate::error::ErrorCode::Io)
 }
@@ -58,7 +83,7 @@ pub(crate) fn not_opened(interp: &mut Interp, id: &str, reading: bool) -> Error 
 /// Resolve an option/method/subcommand name against `table` using Tcl's
 /// unique-prefix matching (exact matches win). `Err(())` = unknown or
 /// ambiguous.
-fn resolve_prefix(table: &[&'static str], s: &str) -> std::result::Result<&'static str, ()> {
+pub(crate) fn resolve_prefix(table: &[&'static str], s: &str) -> std::result::Result<&'static str, ()> {
     for t in table {
         if *t == s {
             return Ok(t);
@@ -256,6 +281,16 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // tclsh：close 中止涉及该通道的后台拷贝（静默——无回调、无错误）。
     cancel_copy_jobs(interp, id);
+    // stage 排空前置（Tcl_Close → FlushChannel 全队列——close 失败面
+    // 保留 flush 错误形）；溢出队列（非阻塞 BG_FLUSH 面）全量排空
+    // 后才落通道关闭（io-53.4.1：close 丢队列 = fcopy 尾数据截断）。
+    flush_out_stage_pre(interp, id)?;
+    let queue = interp.channels.get_mut(id).map(|ch| ch.pending_output() > 0).unwrap_or(false);
+    if queue {
+        let ch = interp.channels.get_mut(id).unwrap();
+        crate::channel::drain_out_queue_for_close(ch)
+            .map_err(|e| flush_io_err(interp, id, &e))?;
+    }
     close_reflected(interp, id)?;
     interp.channels.close(id).map_err(io_err)?;
     Ok(Value::empty())
@@ -408,6 +443,8 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if has_copy_job(interp, chan_id) {
         return Err(copy_busy_error(interp, chan_id, true));
     }
+    // stage 排空前置（读面 out_buf 排空契约的 stage 对称面）。
+    flush_out_stage_pre(interp, chan_id)?;
     let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
 
     // X13/io.test io-6.7（2026-12-09）：`-blocking 0` 的 gets 由
@@ -498,6 +535,10 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             crate::error::ErrorCode::InvalidOp,
         ));
     }
+    // stage 排空前置（Tcl_Seek → FlushChannel 先冲输出队——seek 失败
+    // 则位置不可恢复，oracle 同律）。
+    flush_out_stage_pre(interp, chan_id)?;
+    let ch = interp.channels.get_mut(chan_id).unwrap();
     let seek_result = ch.seek(origin);
     if let Err(e) = seek_result {
         return Err(super::io::seek_error(interp, chan_id, &e));
@@ -528,7 +569,16 @@ pub fn cmd_tell(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Ok(p) => p as i64,
         Err(_) => -1,
     };
-    Ok(Value::from_int(pos))
+    let _ = ch;
+    // 输出 stage 滞留计入逻辑位（oracle Tcl_Tell = fd 位 +
+    // Tcl_OutputBuffered——curOutPtr 队列未落盘的字节算在访问位内；
+    // chan_io_p12 tell-file 钉形：puts 5 字节后 tell = 5）。
+    let staged = interp
+        .channels
+        .config(chan_id)
+        .map(|c| c.out_stage.len())
+        .unwrap_or(0);
+    Ok(Value::from_int(pos + staged as i64))
 }
 
 // ---------- eof ----------
@@ -567,6 +617,9 @@ pub fn cmd_flush(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !ch.is_writable() {
         return Err(not_opened(interp, chan_id, false));
     }
+    // stage 排空前置（Tcl_Flush → FlushChannel 全队列出射）。
+    flush_out_stage_pre(interp, chan_id)?;
+    let ch = interp.channels.get_mut(chan_id).unwrap();
     let r = ch.flush();
     let _ = ch;
     r.map_err(|e| flush_io_err(interp, chan_id, &e))?;
@@ -1223,8 +1276,10 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         )));
                     }
                 };
-                // Tcl clamps the buffer size to a minimum of one byte.
-                cfg.buffer_size = size.max(1) as usize;
+                // Tcl 钳位区间 [1, 1048576]（tclIO.c SetChannelOption
+                // "-buffersize"：下界 1，上界 1MB——io-39.12 oracle 钉形
+                // 10000000 → 1048576；查询回读 = 钳位后实值）。
+                cfg.buffer_size = size.clamp(1, 1024 * 1024) as usize;
             }
             "-encoding" => {
                 // 9.1：binary 编码已移除（TODO 勾销项）——oracle 双行
@@ -1291,9 +1346,16 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let has_held_input = {
         let cfg = interp.channels.config(chan_id).unwrap();
-        !cfg.read_bytes.is_empty()
-            || !cfg.read_pending.is_empty()
-            || interp.channels.get(chan_id).unwrap().eof()
+        // 边沿补触发属**非阻塞面**（io-39.17 的钉形通道即 -blocking 0
+        // ——oracle CHANNEL_NEED_MORE_DATA 清除边只在非阻塞 gets 的
+        // HOLD 语义下安全：处理器里的 gets 至多 -1）。阻塞通道的盲
+        // firing 会让处理器里的 blocking gets 空读挂死（io-7.4 钉形
+        // 2026-12-09）——阻塞通道的处理器触发只随 fd readable 面
+        // （事件泵 poll 驱动，oracle 同律）。
+        !cfg.blocking
+            && (!cfg.read_bytes.is_empty()
+                || !cfg.read_pending.is_empty()
+                || interp.channels.get(chan_id).unwrap().eof())
     };
     if has_held_input {
         let script = {
@@ -1392,6 +1454,18 @@ pub(crate) struct ChanCopyJob {
     /// 调度时的源通道阻塞旗（oracle TclCopyChannel 律：后台拷贝期间
     /// 源通道**内部转非阻塞**，完成/中止时还原——io-53.3 钉形）。
     pub was_blocking: bool,
+    /// 调度时的目标通道阻塞旗（B 面 io-53.3/53.4 写侧对称律：后台拷
+    /// 贝期间目标通道**内部转非阻塞**——oracle SetBlockMode(outPtr,
+    /// NONBLOCKING)；StopCopy 还原）。
+    pub to_was_blocking: bool,
+    /// 调度时的目标通道缓冲模式（oracle TclCopyChannel 律：「Make
+    /// sure the output side is unbuffered」——ResetFlag LINEBUFFERED +
+    /// SetFlag UNBUFFERED，拷贝写即写即冲；StopCopy 还原）。
+    pub to_buffering: crate::channel::Buffering,
+    /// 拷贝期间的读/写错误面（oracle CopyData：错误收束时回调收
+    /// **第二参** errmsg——`error reading/writing "<chan>": <text>`；
+    /// None = 干净 EOF/limit 收束，回调单参 total）。
+    pub error: Option<String>,
 }
 
 /// Build a script string that invokes `prefix` with `args`, quoting each
@@ -1784,7 +1858,10 @@ pub fn cmd_fcopy(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let _ = args;
     // chan_copy raises `chan copy ...` usage text; retag the few usage
     // paths by pre-validating here with the fcopy text.
-    if args.len() < 2 || args.len() > 6 {
+    // oracle Tcl_FcopyObjCmd argc 律（tclIOCmd.c 1832）：objc ∈ {3, 5, 7}
+    // （含命令名——两个选项对 = 7 词；`fcopy a b -size 1000 -command
+    // {多词列表}` 的 after 链钉形 io-53.7 族）。
+    if args.len() < 3 || args.len() > 7 || args.len() == 4 || args.len() == 6 {
         return Err(Error::wrong_args_msg(
             "wrong # args: should be \"fcopy input output ?-size size? ?-command callback?\""
                 .to_string(),
@@ -2565,7 +2642,8 @@ let ch = interp.channels.get_mut(chan_id).unwrap();
     }
     // X13/chan-16.8/16.13（oracle 缓冲律 2026-12-08）：pending = 通道
     // 内部缓冲实数（输入 = 预读块余量——16.8 钉形 8；输出 = TCL 级
-    // out_buf 长——16.13 钉形 513/0）。X13/io-6.56 汇流律（2026-12-09）：
+    // 输出缓冲长——16.13 钉形 513/0，A 面阶段机后 = out_stage 滞留 +
+    // 通道 out_buf 溢出队列）。X13/io-6.56 汇流律（2026-12-09）：
     // 非阻塞 gets 把通道窗口并入 filter 缓冲（cfg.read_bytes）——该段
     // 对 Tcl 仍是「缓冲未消费输入」（tclsh Tcl_InputBuffered 计 filter
     // 链——16.9 的 36/72/108/144 递增钉形），与通道内部余量不相交
@@ -2577,13 +2655,17 @@ let ch = interp.channels.get_mut(chan_id).unwrap();
             .map(|cfg| cfg.read_bytes.len())
             .unwrap_or(0)
     } else {
-        0
+        interp
+            .channels
+            .config(chan_id)
+            .map(|cfg| cfg.out_stage.len())
+            .unwrap_or(0)
     };
     let ch = interp.channels.get_mut(chan_id).unwrap();
     Ok(Value::from_int(if reading {
         (held_filter + ch.pending_input()) as i64
     } else {
-        ch.pending_output() as i64
+        (held_filter + ch.pending_output()) as i64
     }))
 }
 
@@ -2892,6 +2974,41 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 let _ = ch.set_sock_blocking(false);
             }
         }
+        // B 面（io-53.3/53.4 写侧对称律，oracle TclCopyChannel）：目标
+        // 通道**内部转非阻塞**（SetBlockMode outPtr NONBLOCKING）+ 输出
+        // 侧强制无缓冲（「Make sure the output side is unbuffered」——
+        // 拷贝写即写即冲，line1 立达父端）；StopCopy 面还原（记账随
+        // job）。
+        let to_was_blocking = interp
+            .channels
+            .config(&to)
+            .map(|c| c.blocking)
+            .unwrap_or(true);
+        let to_buffering = interp
+            .channels
+            .config(&to)
+            .map(|c| c.buffering)
+            .unwrap_or(crate::channel::Buffering::Full);
+        if to_was_blocking {
+            if let Some(cfg) = interp.channels.config_mut(&to) {
+                cfg.blocking = false;
+            }
+            if let Some(ch) = interp.channels.get_mut(&to) {
+                let _ = ch.set_sock_blocking(false);
+            }
+        }
+        if let Some(cfg) = interp.channels.config_mut(&to) {
+            cfg.buffering = crate::channel::Buffering::None;
+        }
+        // 拷贝兴趣位（oracle CopyData 的 channel handler 对应物）：源
+        // 侧 readable、目标侧 writable——vwait/update 的可等面与 poll
+        // 观察面由此承载；收束/中止时随记账还原。
+        if let Some(cfg) = interp.channels.config_mut(&from) {
+            cfg.copy_watch |= 1;
+        }
+        if let Some(cfg) = interp.channels.config_mut(&to) {
+            cfg.copy_watch |= 2;
+        }
         interp.copy_jobs.push(ChanCopyJob {
             from: from.clone(),
             to: to.clone(),
@@ -2900,11 +3017,49 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
             callback: words,
             copied: 0,
             was_blocking,
+            to_was_blocking,
+            to_buffering,
+            error: None,
         });
         return Ok(Value::empty());
     }
 
     let mut copied: i64 = 0;
+    // oracle TclCopyChannel 律（无条件面，同步拷贝同律）：拷贝期间目
+    // 标输出侧**强制无缓冲**（ResetFlag LINEBUFFERED + SetFlag
+    // UNBUFFERED）——块写即写即冲；收束/出错还原。
+    let sync_to_buffering = interp
+        .channels
+        .config(&to)
+        .map(|c| c.buffering)
+        .unwrap_or(crate::channel::Buffering::Full);
+    if let Some(cfg) = interp.channels.config_mut(&to) {
+        cfg.buffering = crate::channel::Buffering::None;
+    }
+    // oracle TclCopyChannel fg 律：前台拷贝双端**强制阻塞**（SetBlock
+    // Mode ×2, TCL_MODE_BLOCKING；后台拷贝才转非阻塞）——非阻塞源上
+    // 的同步 fcopy 仍按阻塞读面推进（io-53.12.0 子进程 -blocking 0 +
+    // 同步 fcopy 钉形）；收束/出错还原。
+    let sync_from_blocking = interp
+        .channels
+        .config(&from)
+        .map(|c| c.blocking)
+        .unwrap_or(true);
+    let sync_to_blocking = interp
+        .channels
+        .config(&to)
+        .map(|c| c.blocking)
+        .unwrap_or(true);
+    for (id, was) in [(&from, sync_from_blocking), (&to, sync_to_blocking)] {
+        if !was {
+            if let Some(cfg) = interp.channels.config_mut(id) {
+                cfg.blocking = true;
+            }
+            if let Some(ch) = interp.channels.get_mut(id) {
+                let _ = ch.set_sock_blocking(true);
+            }
+        }
+    }
     if false {
         // （9.1 byte 快路退役：copy 全面字符化——same-full 钉形 utf-8
         // "héllo" → 5；旧 -size 字节切分钉形随 `-encoding binary` 移除
@@ -2960,16 +3115,17 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
             }
             let chunk = {
                 let (ch, cfg) = interp.channels.channel_ctx_mut(&from).unwrap();
-                crate::channel::channel_read_chars_cfg(ch, cfg, want)
+                crate::channel::channel_read_copy_chunk_cfg(ch, cfg, want)
             };
             let chunk = match chunk {
                 Ok(c) if c.is_empty() => break,
                 Ok(c) => c,
                 Err(e) => {
+                    sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
                     return Err(Error::runtime(
                         format!("error reading \"{}\": {}", from, e),
                         crate::error::ErrorCode::Io,
-                    ))
+                    ));
                 }
             };
             let chars = chunk.chars().count() as i64;
@@ -2991,10 +3147,11 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 let n = match write_res {
                     Ok(n) => n,
                     Err(e) => {
+                        sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
                         return Err(Error::runtime(
                             format!("error writing \"{}\": {}", to, e),
                             crate::error::ErrorCode::Io,
-                        ))
+                        ));
                     }
                 };
                 let _ = ch.flush();
@@ -3006,7 +3163,35 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
             copied += chars;
         }
     }
+    sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
     Ok(Value::from_int(copied))
+}
+
+/// 同步拷贝收束/出错还原（oracle TclCopyChannel 尾面：双端阻塞旗 +
+/// 目标缓冲模式记账还原）。
+fn sync_copy_restore(
+    interp: &mut Interp,
+    from: &str,
+    to: &str,
+    from_blocking: bool,
+    to_blocking: bool,
+    to_buffering: crate::channel::Buffering,
+) {
+    for (id, was) in [(from, from_blocking), (to, to_blocking)] {
+        if !was {
+            if let Some(cfg) = interp.channels.config_mut(id) {
+                cfg.blocking = was;
+            }
+            if let Some(ch) = interp.channels.get_mut(id) {
+                // set_sock_blocking(false) = 还原 O_NONBLOCK（旗语义：
+                // enable=BLOCKING；was=false 即非阻塞）。
+                let _ = ch.set_sock_blocking(was);
+            }
+        }
+    }
+    if let Some(cfg) = interp.channels.config_mut(to) {
+        cfg.buffering = to_buffering;
+    }
 }
 
 // ---------- 后台拷贝（chan copy -command） ----------
@@ -3018,7 +3203,19 @@ pub(crate) fn has_copy_job(interp: &Interp, id: &str) -> bool {
 
 /// 撤掉涉及 `id` 的后台拷贝（close 静默中止：无回调、无错误）。
 pub(crate) fn cancel_copy_jobs(interp: &mut Interp, id: &str) {
+    // oracle CloseChannel 中止拷贝面：StopCopy 对两端记账还原（阻塞旗
+    // + 缓冲模式）——被关通道本身消失即 no-op，对端照还原。
+    let cancelled: Vec<ChanCopyJob> = interp
+        .copy_jobs
+        .iter()
+        .filter(|j| j.from == id || j.to == id)
+        .cloned()
+        .collect();
     interp.copy_jobs.retain(|j| j.from != id && j.to != id);
+    for job in cancelled {
+        restore_copy_source_blocking(interp, &job);
+        restore_copy_target(interp, &job);
+    }
 }
 
 /// busy 错误形（read/gets/chan copy 的读端、puts/写端的写端）。
@@ -3074,7 +3271,10 @@ pub(crate) fn pump_channel_events(
     let mut fired = 0;
     // 快照（触发可能改注册/关通道）。
     let mut accepts: Vec<(String, Vec<String>)> = Vec::new();
-    let mut handlers: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    // 第四元 = 写溢出续传服务需求（B 面 io-53.4：非阻塞通道 out_buf
+    // 溢出队列滞留——BG_FLUSH_SCHEDULED 对应物，writable 到达即续传，
+    // 无处理器也观察）。
+    let mut handlers: Vec<(String, Option<String>, Option<String>, bool)> = Vec::new();
     for id in interp.channels.channel_names() {
         if let Some(prefix) = interp.server_callbacks.get(&id).cloned() {
             if interp.channels.contains(&id) {
@@ -3086,8 +3286,14 @@ pub(crate) fn pump_channel_events(
         if let Some(cfg) = interp.channels.config(&id) {
             let r = if cfg.read_handler.is_empty() { None } else { Some(cfg.read_handler.clone()) };
             let w = if cfg.write_handler.is_empty() { None } else { Some(cfg.write_handler.clone()) };
-            if r.is_some() || w.is_some() {
-                handlers.push((id.clone(), r, w));
+            let svc = !cfg.blocking
+                && interp
+                    .channels
+                    .get(&id)
+                    .map(|ch| ch.pending_output() > 0)
+                    .unwrap_or(false);
+            if r.is_some() || w.is_some() || svc {
+                handlers.push((id.clone(), r, w, svc));
             }
         }
     }
@@ -3119,19 +3325,53 @@ pub(crate) fn pump_channel_events(
         }
     }
     // 2) 处理器触发（同通道写侧先行——连接完成边沿属写侧）。
-    for (id, r, w) in handlers {
+    for (id, r, w, svc) in handlers {
         if !interp.channels.contains(&id) {
             continue;
         }
         let readiness = {
-            let ch = interp.channels.get_mut(&id).unwrap();
-            let rr = ch.poll_readiness(r.is_some(), w.is_some());
+            let (ch, cfg) = interp.channels.channel_ctx_mut(&id).unwrap();
+            let mut rr = ch.poll_readiness(r.is_some(), w.is_some() || svc);
+            if let Some(rd) = rr.as_mut() {
+                if r.is_some() && !rd.readable {
+                    // oracle Tcl_NotifyChannel 律（io-57.1 钉形
+                    // 2026-12-10）：通道内部缓冲有未消费输入（BufReader
+                    // 预读残余 / 汇流 filter）= readable 面——fd 静默
+                    // 也要触发处理器。边沿语义：一次缓冲驱动触发后置
+                    // 旗，缓冲排空/新 fd 数据前不重发（oracle 处理器
+                    // 不因持续缓冲重入——io-57.1 的 handler 只该收到
+                    // 一次 readable，余量由测试体自读）。
+                    let buffered = ch.pending_input() > 0;
+                    if buffered && !cfg.buffered_read_fired {
+                        rd.readable = true;
+                    } else if !buffered {
+                        // 缓冲已排空：边沿旗复位（下一边沿重新可发）。
+                        cfg.buffered_read_fired = false;
+                    }
+                }
+            }
             if std::env::var_os("RTCL_P17").is_some() {
-                eprintln!("PUMP {} readiness={:?} want_r={} want_w={}", id, rr, r.is_some(), w.is_some());
+                eprintln!("PUMP {} readiness={:?} want_r={} want_w={}", id, rr, r.is_some(), w.is_some() || svc);
             }
             rr
         };
         let Some(rd) = readiness else { continue };
+        // 写溢出续传（BG_FLUSH_SCHEDULED writable 面，先于处理器——
+        // 队列排空与处理器边沿语义互不相扰）。
+        if svc && rd.writable {
+            let flushed = {
+                let ch = interp.channels.get_mut(&id).unwrap();
+                crate::channel::bg_flush_step(ch)
+            };
+            if let Err(e) = flushed {
+                let msg = format!("error flushing \"{}\": {}", id, e);
+                if let Some(sink) = errors.as_deref_mut() {
+                    sink.push(msg);
+                } else {
+                    eprintln!("{}", msg);
+                }
+            }
+        }
         if w.is_some() && rd.writable {
             let key = (id.clone(), true);
             if !interp.fired_handlers.contains(&key) {
@@ -3156,6 +3396,12 @@ pub(crate) fn pump_channel_events(
             let key = (id.clone(), false);
             if !interp.fired_handlers.contains(&key) {
                 interp.fired_handlers.insert(key);
+                // 缓冲 readable 边沿记账：本次触发（fd 或缓冲面）已
+                // 消费当前可见输入的 readable 边沿——缓冲排空/新 fd
+                // 数据前不重发（io-57.1 oracle NotifyChannel 边沿律）。
+                if let Some(cfg) = interp.channels.config_mut(&id) {
+                    cfg.buffered_read_fired = true;
+                }
                 fired += 1;
                 let script = r.unwrap();
                 let errored =
@@ -3189,10 +3435,22 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                 break;
             }
             CopyStep::Done(total) => {
+                // oracle CopyData 终面（tclIO.c 9676）：FlushChannel 排
+                // 目标输出队列——stage 滞留全量出射（尽力面，错误仍走
+                // 回调收束流程）。
+                let _ = flush_out_stage_pre(interp, &job.to);
                 restore_copy_source_blocking(interp, &job);
+                restore_copy_target(interp, &job);
                 fired += 1;
                 fired += 1;
-                let invocation = handler_script(&job.callback, &[&total.to_string()]);
+                let invocation = if let Some(errmsg) = &job.error {
+                    // oracle CopyData 错误收束面：回调收 (total, errmsg)
+                    // 双参（FcopyTestDone 的 `error` 参 = fcopyTestDone 1
+                    // 钉形 io-53.5）。
+                    handler_script(&job.callback, &[&total.to_string(), errmsg])
+                } else {
+                    handler_script(&job.callback, &[&total.to_string()])
+                };
                 // 回调用**非隔离** eval（errorInfo 需累计到完整链），调用
                 // 方错误状态手动保存/恢复——等价 eval_isolated 的隔离语义。
                 let saved_info = interp.err_info.take();
@@ -3201,20 +3459,39 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                 let saved_pending = interp.err_pending_top.take();
                 let saved_chain = std::mem::take(&mut interp.err_pending_chain);
                 if let Err(e) = interp.eval(&invocation) {
-                    // tclsh bgerror：errorInfo 全链 + 调用帧转储到 stderr。
+                    // tclsh 后台错误分发律（Tcl_BackgroundException →
+                    // TclReportBackgroundError → bgerror proc 在席则
+                    // (msg options) 双参调用，缺 proc = ::tcl::Bgerror
+                    // 缺省 stderr 面「bgerror failed to handle...」——
+                    // io-53.8 钉形 2026-12-09）。
                     let info = interp
                         .err_info
                         .take()
                         .unwrap_or_else(|| e.to_string());
-                    let mut dump = info;
+                    let ec = interp
+                        .get_var("errorCode")
+                        .map(|v| v.as_str().to_string())
+                        .unwrap_or_else(|_| "NONE".to_string());
+                    let mut dump = info.clone();
                     if !dump.contains("invoked from within") {
-                        let _ = write!(dump, 
+                        let _ = write!(dump,
                             "\n    invoked from within\n\"{}\"",
                             invocation
                         );
                     }
+                    let opts = format!(
+                        "-code 1 -level 0 -errorinfo {{{}}} -errorcode {{{}}}",
+                        dump, ec
+                    );
+                    let call = format!(
+                        "::tcl::Bgerror {} {}",
+                        crate::value::tcl_quote(&e.to_string()),
+                        crate::value::tcl_quote(&opts)
+                    );
+                    if let Err(be) = interp.eval(&call) {
 // perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
-                    eprintln!("{}", dump);
+                        eprintln!("{}", be.to_string());
+                    }
                     if let Some(sink) = errors.as_deref_mut() {
                         sink.push(e.to_string());
                     }
@@ -3226,7 +3503,9 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                 interp.err_pending_top = saved_pending;
             }
             CopyStep::Gone => {
-                // 通道消失：静默中止，不回调（源已亡无需还原旗）。
+                // 通道消失：静默中止，不回调（源已亡无需还原旗）；尚存
+                // 的对端仍按 StopCopy 记账还原（B 面目标通道还原律）。
+                restore_copy_target(interp, &job);
             }
         }
     }
@@ -3236,13 +3515,33 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
 /// 后台拷贝收束/中止时的源通道阻塞旗还原（[`ChanCopyJob::was_blocking`]
 /// 记账对——oracle TclCopyChannel 完成面同律）。
 fn restore_copy_source_blocking(interp: &mut Interp, job: &ChanCopyJob) {
-    if job.was_blocking {
-        if let Some(cfg) = interp.channels.config_mut(&job.from) {
+    if let Some(cfg) = interp.channels.config_mut(&job.from) {
+        cfg.copy_watch &= !1;
+        if job.was_blocking {
             cfg.blocking = true;
         }
+    }
+    if job.was_blocking {
         if let Some(ch) = interp.channels.get_mut(&job.from) {
             // set_sock_blocking(true) = 还原 BLOCKING（旗语义：enable=
             // BLOCKING）。
+            let _ = ch.set_sock_blocking(true);
+        }
+    }
+}
+
+/// 后台拷贝收束/中止时的目标通道还原（B 面写侧对称律记账对——oracle
+/// StopCopy：阻塞旗 + 缓冲模式双还原）。
+fn restore_copy_target(interp: &mut Interp, job: &ChanCopyJob) {
+    if let Some(cfg) = interp.channels.config_mut(&job.to) {
+        cfg.copy_watch &= !2;
+        if job.to_was_blocking {
+            cfg.blocking = true;
+        }
+        cfg.buffering = job.to_buffering;
+    }
+    if job.to_was_blocking {
+        if let Some(ch) = interp.channels.get_mut(&job.to) {
             let _ = ch.set_sock_blocking(true);
         }
     }
@@ -3281,14 +3580,27 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
             match bytes {
                 Ok(b) if b.is_empty() => return copy_source_pending(interp, job),
                 Ok(b) => {
-                    let (ch, _cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
-                    if let Err(_e) = ch.write_bytes(&b) {
+                    let (ch, cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
+                    if let Err(e) = crate::channel::emit_overflowable(ch, cfg.blocking, &b) {
+                        // oracle CopyData writeError 面：错误随回调第二参
+                        // 交出（`error writing "<chan>": <text>`）。
+                        job.error =
+                            Some(format!("error writing \"{}\": {}", job.to, e));
                         return CopyStep::Done(job.copied);
                     }
                     let _ = interp.channels.get_mut(&job.to).unwrap().flush();
                     job.copied += b.len() as i64;
                 }
-                Err(_) => return CopyStep::Done(job.copied),
+                // X13/io-53.3（oracle CopyData 律 2026-12-09）：源暂无
+                // 数据（CHANNEL_NEED_MORE_DATA 面）≠ 读错误——归空读
+                // 裁决（Pending 回队），不得收束拷贝。
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    return copy_source_pending(interp, job)
+                }
+                Err(e) => {
+                    job.error = Some(format!("error reading \"{}\": {}", job.from, e));
+                    return CopyStep::Done(job.copied);
+                }
             }
         } else {
             let chunk = {
@@ -3312,14 +3624,26 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                         } else {
                             crate::channel::channel_write_str_cfg(ch, cfg, &c)
                         };
-                        if res.is_err() {
+                        if let Err(e) = res {
+                            // oracle CopyData writeError 面：回调第二参。
+                            job.error =
+                                Some(format!("error writing \"{}\": {}", job.to, e));
                             return CopyStep::Done(job.copied);
                         }
                         let _ = ch.flush();
                     }
                     job.copied += c.chars().count() as i64;
                 }
-                Err(_) => return CopyStep::Done(job.copied),
+                // X13/io-53.3（oracle CopyData 律 2026-12-09）：源暂无
+                // 数据（CHANNEL_NEED_MORE_DATA 面）≠ 读错误——归空读
+                // 裁决（Pending 回队），不得收束拷贝。
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    return copy_source_pending(interp, job)
+                }
+                Err(e) => {
+                    job.error = Some(format!("error reading \"{}\": {}", job.from, e));
+                    return CopyStep::Done(job.copied);
+                }
             }
         }
     }
@@ -3393,8 +3717,12 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if interp.transforms.remove(chan_id).is_some() {
         return Ok(Value::empty());
     }
-    // 原生 zlib 变换：解包一层（定稿输出写回内层）。非包装通道原位
-    // 不动（无操作成功面）。
+    // 原生 zlib 变换：解包一层（定稿输出写回内层）。解包前排空输出
+    // stage（A 面阶段机：包装通道的写滞留 stage——pop 丢 stage 即丢
+    // 已写数据，pushchan_push stack-double / pushchan_read
+    // trailing-streams 钉形 2026-12-10）。非包装通道原位不动（无操
+    // 作成功面）。
+    flush_out_stage_pre(interp, chan_id)?;
     let inner = interp.channels.get_mut(chan_id).and_then(|ch| ch.unwrap_transform());
     if let Some(inner) = inner {
         interp.channels.install_transformed(chan_id, inner);

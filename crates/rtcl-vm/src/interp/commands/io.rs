@@ -36,6 +36,10 @@ pub(crate) fn errno_text(code: i32) -> Option<(&'static str, &'static str)> {
         111 => ("connection refused", "ECONNREFUSED"),
         98 => ("address already in use", "EADDRINUSE"),
         40 => ("too many levels of symbolic links", "ELOOP"),
+        // io-13.13/13.14 + io-bug-73bb43fb（oracle 钉形 2026-12-10）：
+        // strict profile 编码判废 = EILSEQ（error reading 前缀 + POSIX
+        // EC；文案 = glibc strerror(EILSEQ) 原样）。
+        84 => ("invalid or incomplete multibyte or wide character", "EILSEQ"),
         _ => return None,
     })
 }

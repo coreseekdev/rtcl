@@ -4847,6 +4847,8 @@ pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // that would install its own errorCode.
     let saved_code = interp.global_get("errorCode").cloned();
     let saved_info = interp.global_get("errorInfo").cloned();
+    // oracle tclEvent.c（io-53.8 钉形 2026-12-09）：bgerror proc 收
+    // **单参** msg——`{bgerror/OK !STOP}`（无 options 字典）。
     let handler_args = [Value::from_str("bgerror"), msg.clone()];
     let r = interp.dispatch_values(&handler_args);
     if let Err(e) = &r {

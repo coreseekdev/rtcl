@@ -250,31 +250,8 @@ fn poll_once(fd: std::os::fd::RawFd, events: std::os::raw::c_short, timeout_ms: 
     unsafe { libc::poll(&mut pfd as *mut _, 1, timeout_ms) }
 }
 
-/// 输出 EOL 翻译（写侧，字符级——编码之前）。
-fn translate_output(s: &str, mode: TranslationMode) -> std::borrow::Cow<'_, str> {
-    use std::borrow::Cow;
-    match mode {
-        TranslationMode::Lf => Cow::Borrowed(s),
-        TranslationMode::Auto => translate_output(s, platform_translation()),
-        TranslationMode::Cr => {
-            if s.contains('\n') {
-                Cow::Owned(s.replace('\n', "\r"))
-            } else {
-                Cow::Borrowed(s)
-            }
-        }
-        TranslationMode::CrLf => {
-            if s.contains('\n') {
-                Cow::Owned(s.replace('\n', "\r\n"))
-            } else {
-                Cow::Borrowed(s)
-            }
-        }
-    }
-}
-
 /// 写完整字节串（处理短写）。
-fn write_all_bytes(ch: &mut dyn Channel, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_all_bytes(ch: &mut dyn Channel, bytes: &[u8]) -> io::Result<()> {
     let mut offset = 0;
     while offset < bytes.len() {
         let n = ch.write_bytes(&bytes[offset..])?;
@@ -286,27 +263,226 @@ fn write_all_bytes(ch: &mut dyn Channel, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// 写串：按通道 `-translation`（输出侧）翻译，再按 `-encoding` 编码。
+/// 行界 EOL 的输出翻译序列（tclIO.c Write() 行界 switch）：行界在
+/// `\n` 处**原子**展开——crlf 发 `\r\n`、cr 发 `\r`、lf/auto（unix
+/// 平台形）发 `\n`。9.1 以此取代 8.x 的 savedLF/sawLF 跨块状态：
+/// 行界永不跨块拆译，缓冲器边界只可能把 EOL 序列整段挪入下一块。
+fn output_eol_seq(mode: TranslationMode) -> &'static str {
+    match mode {
+        TranslationMode::Cr => "\r",
+        TranslationMode::CrLf => "\r\n",
+        _ => "\n",
+    }
+}
+
+/// stage 全量排空（FlushChannel 显式面）：checkflush / flush / seek /
+/// read / close 前置调用。stage 空 = no-op。非阻塞通道的 EAGAIN 溢出
+/// 入通道 out_buf 队列（不报错）。
+pub(crate) fn drain_out_stage(ch: &mut dyn Channel, cfg: &mut ChannelConfig) -> io::Result<()> {
+    if cfg.out_stage.is_empty() {
+        return Ok(());
+    }
+    let stage = std::mem::take(&mut cfg.out_stage);
+    emit_overflowable(ch, cfg.blocking, &stage)
+}
+
+/// stage 满块隐式冲刷的单块出射（FlushChannel at IsBufferFull）：块
+/// （恰 buffer_size 字节）直落通道——io-5.2 oracle 钉形（puts 途中
+/// 文件已见满块 16 字节）。非阻塞通道 EAGAIN/短写 → 残余入 out_buf
+/// 溢出队列（oracle FlushChannel 非阻塞面：BG_FLUSH_SCHEDULED）。
+fn emit_stage_block(ch: &mut dyn Channel, cfg: &ChannelConfig, block: &[u8]) -> io::Result<()> {
+    if !cfg.blocking {
+        return emit_overflowable(ch, false, block);
+    }
+    write_all_bytes(ch, block)
+}
+
+/// 非阻塞出射（oracle FlushChannel 非阻塞面对应物）：先出射通道
+/// out_buf 溢出队列（保序），再写新数据；`WouldBlock`/短写 → 残余回
+/// 队，**不报错**（tclsh：非阻塞 puts 溢出不产 EAGAIN 错误——io-53.4
+/// 钉形）。其余错误照旧上抛。`blocking = true` 或通道无 out_buf 面
+/// 时语义 = write_all_bytes（阻塞直写，不可能 EAGAIN 溢出）。
+pub(crate) fn emit_overflowable(
+    ch: &mut dyn Channel,
+    blocking: bool,
+    bytes: &[u8],
+) -> io::Result<()> {
+    if blocking || ch.out_buffer_mut().is_none() {
+        return write_all_bytes(ch, bytes);
+    }
+    let mut data: Vec<u8> = match ch.out_buffer_mut() {
+        Some(buf) if !buf.is_empty() => {
+            let mut d = std::mem::take(buf);
+            d.extend_from_slice(bytes);
+            d
+        }
+        _ => bytes.to_vec(),
+    };
+    let mut off = 0usize;
+    while off < data.len() {
+        match ch.write_bytes(&data[off..]) {
+            Ok(0) => break,
+            Ok(n) => off += n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(e),
+        }
+    }
+    if off < data.len() {
+        if let Some(buf) = ch.out_buffer_mut() {
+            *buf = data.split_off(off);
+        }
+    }
+    Ok(())
+}
+
+/// close 面的溢出队列全量排空（Tcl_Close → FlushChannel 全队列律，
+/// io-53.4.1 钉形：父 close 前的非阻塞溢出队列必须全量落管道——对端
+/// 消费即推进，fcopy 尾数据不得丢）。排空失败（真错误）上抛；可写
+/// 等待用 poll readiness 短眠推进（对端消费驱动，5ms 粒度）。
+pub(crate) fn drain_out_queue_for_close(ch: &mut dyn Channel) -> io::Result<()> {
+    loop {
+        if bg_flush_step(ch)? {
+            return Ok(());
+        }
+        match ch.poll_readiness(false, true) {
+            Some(r) if r.writable => continue,
+            _ => std::thread::sleep(std::time::Duration::from_millis(5)),
+        }
+    }
+}
+
+/// 写溢出队列的单步续传（BG_FLUSH_SCHEDULED 的 writable 事件面）：
+/// 尽力排 out_buf——EAGAIN 留队（返回 false = 未排空），排空返回
+/// true；其余错误上抛（oracle FlushChannel 错误面）。队列空 = 立即
+/// true（no-op）。
+pub(crate) fn bg_flush_step(ch: &mut dyn Channel) -> io::Result<bool> {
+    let mut queued = match ch.out_buffer_mut() {
+        Some(buf) if !buf.is_empty() => std::mem::take(buf),
+        _ => return Ok(true),
+    };
+    let mut off = 0usize;
+    let mut drained = true;
+    while off < queued.len() {
+        match ch.write_bytes(&queued[off..]) {
+            Ok(0) => {
+                drained = false;
+                break;
+            }
+            Ok(n) => off += n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                drained = false;
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if off < queued.len() {
+        if let Some(buf) = ch.out_buffer_mut() {
+            let mut rest = queued.split_off(off);
+            std::mem::swap(buf, &mut rest);
+        }
+    }
+    Ok(drained)
+}
+
+/// 写核心（tclIO.c `Write()` 阶段机，io-2.x/3.x/4.x/5.x 族的同构模型）：
+///
+/// 1. **stage 缓冲**：源串按「到下一个 `\n`」分块，逐块编码（或
+///    UTF-8 内部字节直通）进 `cfg.out_stage`；仅当 line 缓冲或输出
+///    翻译非 LF 才找行界（9.1 同条件 memchr——纯 LF/full 写单块直通，
+///    无逐字节分支惩罚）。
+/// 2. **行界原子翻译**：行界处整发 EOL 序列（[`output_eol_seq`]），
+///    `needNlFlush` 置位；stage 满块隐式冲刷时，EOL 序列若随块出射
+///    则 needNlFlush 清零、若跨界留驻 stage 头（8.x savedLF 例外面）
+///    则保持——CheckFlush 判据由此单点承载。
+/// 3. **CheckFlush（写末单点裁决）**：none 缓冲且本次有未出射字节
+///    → 全量排空；line 缓冲且 needNlFlush → 全量排空；full 永不
+///    自动冲（`flush/seek/read/close` 的显式排空点在调用层）。
+///
+/// 返回入 stage 的编码后字节数（= Tcl_WriteChars 的 total 口径）。
+fn write_stage_machine(
+    ch: &mut dyn Channel,
+    cfg: &mut ChannelConfig,
+    s: &str,
+    utf8_passthrough: bool,
+) -> io::Result<usize> {
+    let mut src = s;
+    let mut total: usize = 0;
+    let mut flushed: usize = 0;
+    // 未出射 EOL 的 stage 内结束位（needNlFlush + saved 例外面）。
+    let mut eol_pos: Option<usize> = None;
+    let line_buffered = cfg.buffering == Buffering::Line;
+    let unbuffered = cfg.buffering == Buffering::None;
+    let search_nl = line_buffered
+        || matches!(
+            cfg.translation_out,
+            TranslationMode::Cr | TranslationMode::CrLf
+        );
+    let mut next_nl = if search_nl { src.find('\n') } else { None };
+    loop {
+        let limit = next_nl.unwrap_or(src.len());
+        let encoded = if utf8_passthrough {
+            src[..limit].as_bytes().to_vec()
+        } else {
+            crate::encoding::encode_cont(&src[..limit], &cfg.encoding, !cfg.enc_started)
+        };
+        cfg.enc_started = true;
+        total += encoded.len();
+        cfg.out_stage.extend_from_slice(&encoded);
+        src = &src[limit..];
+        if next_nl.is_some() {
+            let eol = output_eol_seq(cfg.translation_out);
+            let eol_enc = if utf8_passthrough {
+                eol.as_bytes().to_vec()
+            } else {
+                crate::encoding::encode_cont(eol, &cfg.encoding, !cfg.enc_started)
+            };
+            cfg.enc_started = true;
+            total += eol_enc.len();
+            cfg.out_stage.extend_from_slice(&eol_enc);
+            eol_pos = Some(cfg.out_stage.len());
+            src = &src[1..];
+            next_nl = if search_nl { src.find('\n') } else { None };
+        }
+        // 满块隐式冲刷（IsBufferFull → FlushChannel）；溢出字节（EOL
+        // 展开 / 多字节编码跨界）留 stage 头 = 8.x saved/safe 面。
+        let bs = cfg.buffer_size.max(1);
+        while cfg.out_stage.len() >= bs {
+            let tail = cfg.out_stage.split_off(bs);
+            let head = std::mem::take(&mut cfg.out_stage);
+            emit_stage_block(ch, cfg, &head)?;
+            flushed += head.len();
+            // EOL 随块出射 → needNlFlush 清零；跨界留驻 → 位次换算
+            // 到新 stage 头（例外面：src[-1]=='\n' 且 saved!=0）。
+            if let Some(p) = eol_pos {
+                if p <= head.len() {
+                    eol_pos = None;
+                } else {
+                    eol_pos = Some(p - head.len());
+                }
+            }
+            cfg.out_stage = tail;
+        }
+        if src.is_empty() {
+            break;
+        }
+    }
+    // CheckFlush（单点裁决——oracle io-5.2/5.3 钉形）。
+    let need_nl_flush = eol_pos.is_some();
+    if (unbuffered && flushed < total) || (line_buffered && need_nl_flush) {
+        drain_out_stage(ch, cfg)?;
+    }
+    Ok(total)
+}
+
+/// 写串：按通道 `-translation`（输出侧）在行界翻译，按 `-encoding`
+/// 编码，经输出 stage 缓冲出射（[`write_stage_machine`]）。
 pub(crate) fn channel_write_str_cfg(
     ch: &mut dyn Channel,
     cfg: &mut ChannelConfig,
     s: &str,
 ) -> io::Result<usize> {
-    let translated = translate_output(s, cfg.translation_out);
-    let encoded = crate::encoding::encode_cont(&translated, &cfg.encoding, !cfg.enc_started);
-    cfg.enc_started = true;
-    // X13/chan-16.13（oracle 缓冲律 2026-12-08）：full-buffering =
-    // **TCL 级输出缓冲**（编码后入 out_buf，flush/seek/read/close 排
-    // 空——pending output = 缓冲长，oracle 513/0 钉形）；line/none =
-    // write-through（原口径）。
-    if cfg.buffering == Buffering::Full {
-        if let Some(buf) = ch.out_buffer_mut() {
-            buf.extend_from_slice(&encoded);
-            return Ok(encoded.len());
-        }
-    }
-    write_all_bytes(ch, &encoded)?;
-    Ok(encoded.len())
+    write_stage_machine(ch, cfg, s, false)
 }
 
 /// 写串（翻译后按 **UTF-8 内部字节** 落盘，忽略 `-encoding`）。
@@ -317,12 +493,10 @@ pub(crate) fn channel_write_str_cfg(
 /// （e9）。`puts` 不适用此规则（仍走 `channel_write_str_cfg`）。
 pub(crate) fn channel_write_str_utf8_cfg(
     ch: &mut dyn Channel,
-    cfg: &ChannelConfig,
+    cfg: &mut ChannelConfig,
     s: &str,
 ) -> io::Result<usize> {
-    let translated = translate_output(s, cfg.translation_out);
-    write_all_bytes(ch, translated.as_bytes())?;
-    Ok(translated.len())
+    write_stage_machine(ch, cfg, s, true)
 }
 
 /// 一次系统调用读入的预读块大小（P1/P9：读按块走——`read`/`gets`/
@@ -613,9 +787,11 @@ impl<'a> ChannelReader<'a> {
     }
 
     /// 从字节尾巴里尝试解出一个字符；`None` = 需要更多字节。
-    fn try_decode(&mut self, enc: &str) -> Option<char> {
+    /// strict profile 的判废段 → Err(EILSEQ)（io-13.13/13.14 +
+    /// io-bug-73bb43fb oracle 钉形 2026-12-10）。
+    fn try_decode(&mut self, enc: &str) -> io::Result<Option<char>> {
         if self.cfg.read_bytes.is_empty() {
-            return None;
+            return Ok(None);
         }
         match enc {
             "utf-8" => {
@@ -636,30 +812,34 @@ impl<'a> ChannelReader<'a> {
                                 let c = s.chars().next().unwrap();
                                 (c, c.len_utf8())
                             } else if e.error_len().is_some() {
+                                if self.cfg.profile == "strict" {
+                                    // strict profile：判废段 = EILSEQ。
+                                    return Err(io::Error::from_raw_os_error(84));
+                                }
                                 // 无效字节：按字节值出字符。
                                 (bytes[0] as char, 1)
                             } else {
-                                return None; // 不完整序列：继续读
+                                return Ok(None); // 不完整序列：继续读
                             }
                         }
                     }
                 };
                 self.cfg.read_bytes.drain(..used);
-                Some(c)
+                Ok(Some(c))
             }
             "ascii" | "iso8859-1" | "identity" | "binary" => {
                 let b = self.cfg.read_bytes[0];
                 self.cfg.read_bytes.drain(..1);
-                Some(b as char)
+                Ok(Some(b as char))
             }
             "unicode" => {
                 if self.cfg.read_bytes.len() < 2 {
-                    return None;
+                    return Ok(None);
                 }
                 let u = (self.cfg.read_bytes[0] as u32)
                     | ((self.cfg.read_bytes[1] as u32) << 8);
                 self.cfg.read_bytes.drain(..2);
-                Some(char::from_u32(u).unwrap_or('\u{FFFD}'))
+                Ok(Some(char::from_u32(u).unwrap_or('\u{FFFD}')))
             }
             _ => {
                 // .enc 表 / iconv / 字节直映统一走 decode_step；空文本
@@ -679,14 +859,14 @@ impl<'a> ChannelReader<'a> {
                             self.cfg.read_chars.push_back(c);
                         }
                         if first.is_some() {
-                            return first;
+                            return Ok(first);
                         }
                         if self.cfg.read_bytes.is_empty() || consumed == 0 {
-                            return None;
+                            return Ok(None);
                         }
                         continue;
                     }
-                    return None;
+                    return Ok(None);
                 }
             }
         }
@@ -735,7 +915,7 @@ impl<'a> ChannelReader<'a> {
             return Ok(Some(c));
         }
         loop {
-            if let Some(c) = self.try_decode(enc) {
+            if let Some(c) = self.try_decode(enc)? {
                 return Ok(Some(c));
             }
             match self.read_byte() {
@@ -796,12 +976,26 @@ impl<'a> ChannelReader<'a> {
     /// 原路径（语义等价——快路径只消费与原路径产出一致的字节，其余
     /// 原样留在实现缓冲里）。
     fn text_read(&mut self, enc: &str, cap: usize) -> io::Result<String> {
+        self.text_read_inner(enc, cap, usize::MAX)
+    }
+
+    /// 块读快路径（段数预算版）：`max_segments` = 至多消费多少个
+    /// `fill_buf` 片。1 = 拷贝短读面（oracle CopyData → DoReadChars
+    /// allowShortReads 的 rtcl 对应物：一次底层读供给即返，不顶满
+    /// 上限——io-53.12.1 前台短读钉形）。
+    fn text_read_inner(
+        &mut self,
+        enc: &str,
+        cap: usize,
+        max_segments: usize,
+    ) -> io::Result<String> {
         let mut out = String::new();
         let mut chars = 0usize;
+        let mut segs = 0usize;
         let utf8 = self.cfg.encoding == "utf-8";
         let mode = self.cfg.translation_in;
         loop {
-            if chars >= cap {
+            if chars >= cap || segs >= max_segments {
                 break;
             }
             let avail = match self.ch.fill_buf() {
@@ -843,9 +1037,18 @@ impl<'a> ChannelReader<'a> {
                 while !self.cfg.read_pending.is_empty() && chars < cap {
                     chars += self.text_slow(enc, 1, &mut out)?;
                 }
+                segs += 1;
                 continue;
             }
             match bad {
+                Some(k) if self.cfg.profile == "strict" => {
+                    // oracle（io-13.13/13.14 + io-bug-73bb43fb 钉形
+                    // 2026-12-10）：strict profile 的判废段 = EILSEQ 读
+                    // 错误（`error reading "<chan>": invalid or
+                    // incomplete multibyte...` + POSIX EILSEQ）——不留
+                    // 字节值面（那是 replace/tcl8 的退化面）。
+                    return Err(io::Error::from_raw_os_error(84));
+                }
                 // 判废字节段：逐字节值出字符（与逐字节路径一致；段内
                 // 字节均 ≥ 0x80，无 EOL 翻译面）。
                 Some(k) => {
@@ -854,6 +1057,7 @@ impl<'a> ChannelReader<'a> {
                     }
                     self.ch.buf_consume(k);
                     chars += k;
+                    segs += 1;
                 }
                 // 不完整多字节尾巴：慢路径单步补读解出。
                 None if valid == 0 => {
@@ -1147,6 +1351,13 @@ impl<'a> ChannelReader<'a> {
             }
             let avail = self.ch.fill_buf()?;
             if avail.is_empty() {
+                if self.ch.input_blocked() {
+                    // X13/io-53.3（oracle CopyData 律 2026-12-09）：非阻
+                    // 塞 EAGAIN 空-表 ≠ EOF——不置 EOF 位，按 CHANNEL_
+                    // NEED_MORE_DATA 收束（Ok 空 = 本轮无字节；真数据
+                    // 到达后从片首续扫）。read_byte 同律的字节快路径面。
+                    break;
+                }
                 // EOF：held CR 按孤立 CR 收束（原路径语义）。
                 if let Some(b) = held.take() {
                     out.push(lone_cr_term(b, mode));
@@ -1239,6 +1450,46 @@ pub(crate) fn channel_read_chars_cfg(
     }
     let mut out = String::new();
     reader.text_slow(&enc, count, &mut out)?;
+    Ok(out)
+}
+
+/// 拷贝读单块（oracle CopyData → DoReadChars(allowShortReads=true)
+/// 半阻塞律，io-53.12.1 前台短读钉形）：首块照常（阻塞通道等首数据
+/// = GetInput 阻塞语义）；此后仅在通道**仍立即可读**时续块——不可
+/// 读 = CHANNEL_BLOCKED → 短读收束。无 poll 面（poll_readiness 返
+/// None，文件类）不在此收束（满读语义保持）。慢路径逐字同律。
+pub(crate) fn channel_read_copy_chunk_cfg(
+    ch: &mut dyn Channel,
+    cfg: &mut ChannelConfig,
+    want: usize,
+) -> io::Result<String> {
+    let mut out = String::new();
+    let enc = cfg.encoding.clone();
+    let mut reader = ChannelReader::new(ch, cfg);
+    let fast = fast_read_ok(reader.cfg, &enc);
+    loop {
+        let done = out.chars().count();
+        if done >= want {
+            break;
+        }
+        if !out.is_empty() {
+            match reader.ch.poll_readiness(true, false) {
+                Some(r) if !r.readable => break,
+                _ => {}
+            }
+        }
+        let before = out.len();
+        if fast {
+            let got = reader.text_read_inner(&enc, want - done, 1)?;
+            out.push_str(&got);
+        } else {
+            let n = reader.text_slow(&enc, 1, &mut out)?;
+            let _ = n;
+        }
+        if out.len() == before {
+            break; // EOF / EAGAIN（空产出收束）
+        }
+    }
     Ok(out)
 }
 
@@ -1578,11 +1829,26 @@ pub struct ChannelConfig {
     pub(crate) dec_state: u32,
     /// 输出编码是否已写过首串（E 编码的 init 只发一次）。
     pub(crate) enc_started: bool,
+    /// 输出 stage 缓冲（tclIO.c `curOutPtr` 对应物）：编码 + EOL 翻译
+    /// 后的待发字节。容量纪律 = `-buffersize`（满块隐式冲刷，溢出
+    /// 字节留驻头部 = 8.x saved/safe 面）；显式排空点 = flush/seek/
+    /// read/close 与 CheckFlush（line/none 缓冲的写末裁决）。
+    pub(crate) out_stage: Vec<u8>,
     /// `fileevent ch readable script` 的当前脚本（查询用；rtcl 无事件
     /// 循环，处理器只保存不派发）。
     pub(crate) read_handler: String,
     /// `fileevent ch writable script` 的当前脚本。
     pub(crate) write_handler: String,
+    /// 后台拷贝兴趣位（B 面 io-53.3/53.4，oracle CopyData 的 channel
+    /// handler 对应物）：bit1 = 源侧 readable 关注（拷贝进行中），
+    /// bit2 = 目标侧 writable 关注。vwait/update 的可等面与 poll 集
+    /// 由此承载（job 本身不是 fileevent 处理器脚本）。
+    pub(crate) copy_watch: u8,
+    /// 缓冲 readable 边沿已发旗（io-57.1，oracle NotifyChannel 边沿
+    /// 律）：通道内部缓冲驱动的一次 readable 处理器触发完成后置位，
+    /// 缓冲排空/新 fd 数据前不再重发（oracle 处理器不因持续缓冲重
+    /// 入——处理器自读排空，下一边沿由新数据或排空后重建）。
+    pub(crate) buffered_read_fired: bool,
 }
 
 impl ChannelConfig {
@@ -1613,8 +1879,11 @@ impl Default for ChannelConfig {
             read_chars: VecDeque::new(),
             dec_state: 0,
             enc_started: false,
+            out_stage: Vec::new(),
             read_handler: String::new(),
             write_handler: String::new(),
+            copy_watch: 0,
+            buffered_read_fired: false,
         }
     }
 }
@@ -2910,7 +3179,11 @@ impl ChannelTable {
     /// exit），不是 would-wait-forever 错误。
     pub fn has_pending_file_handlers(&self) -> bool {
         self.configs.values().any(|cfg| {
-            !cfg.read_handler.is_empty() || !cfg.write_handler.is_empty()
+            !cfg.read_handler.is_empty()
+                || !cfg.write_handler.is_empty()
+                // B 面（io-53.3）：后台拷贝兴趣位也是可等面（oracle
+                // CopyData 挂 channel handler——vwait 等它的事件）。
+                || cfg.copy_watch != 0
         })
     }
 
@@ -2945,7 +3218,15 @@ impl ChannelTable {
         let mut ready = false;
         for (id, ch) in self.channels.iter_mut() {
             let (want_read, want_write) = match self.configs.get(id) {
-                Some(cfg) => (!cfg.read_handler.is_empty(), !cfg.write_handler.is_empty()),
+                Some(cfg) => (
+                    !cfg.read_handler.is_empty() || (cfg.copy_watch & 1) != 0,
+                    // B 面（io-53.4）：写溢出队列滞留的通道（BG_FLUSH_
+                    // SCHEDULED 对应物）与拷贝目标（copy_watch bit2）
+                    // 也占 POLLOUT 观察面——writable 唤醒即续传。
+                    !cfg.write_handler.is_empty()
+                        || (cfg.copy_watch & 2) != 0
+                        || (!cfg.blocking && ch.pending_output() > 0),
+                ),
                 None => (false, false),
             };
             if ch.channel_type() == "tcp-server" {
@@ -2983,8 +3264,7 @@ impl ChannelTable {
                     events |= libc::POLLOUT;
                 }
                 if events != 0 {
-                    pollfds.push(libc::pollfd { fd, events, revents: 0 });
-                }
+                    pollfds.push(libc::pollfd { fd, events, revents: 0 });                }
             } else if fds.len() == 2 {
                 // 双 fd 管道（r+：[stdout_fd, stdin_fd]）：按关注方向分别挂 poll。
                 if want_read {
@@ -4096,6 +4376,10 @@ pub(crate) struct PipeChannel {
     blocking: bool,
     /// X13/io.test：非阻塞现无数据的 WouldBlock 位（gets = -1/blocked）。
     would_block: bool,
+    /// B 面（io-53.4，tclIO.c FlushChannel 非阻塞面对应物）：非阻塞
+    /// 写溢出队列——puts/fcopy 写满管道缓冲（EAGAIN）后残余留驻，
+    /// writable 事件续传（bg_flush_step）。
+    out_buf: Vec<u8>,
 }
 
 impl PipeChannel {
@@ -4109,6 +4393,7 @@ impl PipeChannel {
             at_eof: false,
             blocking: true,
             would_block: false,
+            out_buf: Vec::new(),
         }
     }
 
@@ -4156,6 +4441,28 @@ impl Channel for PipeChannel {
         }
     }
     fn flush(&mut self) -> io::Result<()> {
+        // B 面（io-53.4）：溢出队列尽力续传（EAGAIN 留队不报错——
+        // tclsh flush 对 BG_FLUSH_SCHEDULED 通道返回成功面）。
+        let mut queued = std::mem::take(&mut self.out_buf);
+        if !queued.is_empty() {
+            let mut off = 0usize;
+            if let Some(w) = &mut self.writer {
+                while off < queued.len() {
+                    match w.write(&queued[off..]) {
+                        Ok(0) => break,
+                        Ok(n) => off += n,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(e) => {
+                            self.out_buf = queued;
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            if off < queued.len() {
+                self.out_buf = queued.split_off(off);
+            }
+        }
         if let Some(w) = &mut self.writer { w.flush() } else { Ok(()) }
     }
     fn seek(&mut self, _whence: io::SeekFrom) -> io::Result<u64> {
@@ -4278,6 +4585,14 @@ impl Channel for PipeChannel {
         Some(Ok(()))
     }
     fn pids(&self) -> Vec<u32> { vec![self.child.id()] }
+    /// B 面（io-53.4）：非阻塞写溢出队列面（emit_overflowable /
+    /// bg_flush_step 的落点；pending output 计数同步）。
+    fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> {
+        Some(&mut self.out_buf)
+    }
+    fn pending_output(&self) -> usize {
+        self.out_buf.len()
+    }
     #[cfg(all(feature = "net", unix))]
     fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
         use std::os::unix::io::AsRawFd;
@@ -4820,7 +5135,13 @@ mod tests {
         let mut table = ChannelTable::new();
         table.set_stdout(Box::new(MemoryOutputPipe::from_shared(capture.clone(), usize::MAX)));
         let ch = table.get_mut("stdout").unwrap();
-        channel_write_str_cfg(ch, &mut ChannelConfig::default(), "captured!\n").unwrap();
+        let mut cfg = ChannelConfig::default();
+        channel_write_str_cfg(ch, &mut cfg, "captured!\n").unwrap();
+        // 输出阶段机（tclIO.c Write 同构）：full 缓冲下写入滞留 stage
+        //（10 字节 < buffer_size，不触发满块隐式冲刷）；显式排空
+        //（Tcl_Flush → FlushChannel 全队列）才落通道。
+        assert_eq!(capture.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), b"");
+        drain_out_stage(ch, &mut cfg).unwrap();
         assert_eq!(capture.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), b"captured!\n");
     }
 

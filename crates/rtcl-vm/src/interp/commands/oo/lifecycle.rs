@@ -736,6 +736,28 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
         }
     }
 
+    // ns 删链级联（oo-1.22 机制映射：tclsh 的对象命名空间删除触发其内
+    // 命令删除——OO 对象命令删除即对象毁灭，析构器先于本对象的 ns 清点
+    // 跑，子对象的毁灭递归级联；two-children/chain3/child-then-base 探
+    // 针钉形：父析构先、ns 子对象后、创建序）。类级 victims（实例/子
+    // 类）走上面的既有面；此处只级联**本对象命名空间**内的对象命令。
+    if !keep_ns {
+        let ns_str = object_ns_of(interp, key).to_string();
+        let prefix = format!("{}::", ns_str);
+        let victims: Vec<String> = interp
+            .oo
+            .creation_order
+            .iter()
+            .copied()
+            .filter_map(|id| {
+                let k = interp.oo.name_of(id);
+                (k.starts_with(&prefix) && interp.oo.obj_contains(k)).then(|| k.to_string())
+            })
+            .collect();
+        for v in victims {
+            destroy_object(interp, &v, false)?;
+        }
+    }
     let ns_id = object_ns_id_of(interp, key);
     with_oo_name(interp, ns_id, |interp, ns| {
         detach_object(interp, key, ns, keep_ns);

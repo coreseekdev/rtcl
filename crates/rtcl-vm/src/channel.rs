@@ -5135,7 +5135,13 @@ mod tests {
         let mut table = ChannelTable::new();
         table.set_stdout(Box::new(MemoryOutputPipe::from_shared(capture.clone(), usize::MAX)));
         let ch = table.get_mut("stdout").unwrap();
-        channel_write_str_cfg(ch, &mut ChannelConfig::default(), "captured!\n").unwrap();
+        let mut cfg = ChannelConfig::default();
+        channel_write_str_cfg(ch, &mut cfg, "captured!\n").unwrap();
+        // 输出阶段机（tclIO.c Write 同构）：full 缓冲下写入滞留 stage
+        //（10 字节 < buffer_size，不触发满块隐式冲刷）；显式排空
+        //（Tcl_Flush → FlushChannel 全队列）才落通道。
+        assert_eq!(capture.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), b"");
+        drain_out_stage(ch, &mut cfg).unwrap();
         assert_eq!(capture.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), b"captured!\n");
     }
 

@@ -569,7 +569,16 @@ pub fn cmd_tell(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Ok(p) => p as i64,
         Err(_) => -1,
     };
-    Ok(Value::from_int(pos))
+    let _ = ch;
+    // 输出 stage 滞留计入逻辑位（oracle Tcl_Tell = fd 位 +
+    // Tcl_OutputBuffered——curOutPtr 队列未落盘的字节算在访问位内；
+    // chan_io_p12 tell-file 钉形：puts 5 字节后 tell = 5）。
+    let staged = interp
+        .channels
+        .config(chan_id)
+        .map(|c| c.out_stage.len())
+        .unwrap_or(0);
+    Ok(Value::from_int(pos + staged as i64))
 }
 
 // ---------- eof ----------
@@ -3708,8 +3717,12 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if interp.transforms.remove(chan_id).is_some() {
         return Ok(Value::empty());
     }
-    // 原生 zlib 变换：解包一层（定稿输出写回内层）。非包装通道原位
-    // 不动（无操作成功面）。
+    // 原生 zlib 变换：解包一层（定稿输出写回内层）。解包前排空输出
+    // stage（A 面阶段机：包装通道的写滞留 stage——pop 丢 stage 即丢
+    // 已写数据，pushchan_push stack-double / pushchan_read
+    // trailing-streams 钉形 2026-12-10）。非包装通道原位不动（无操
+    // 作成功面）。
+    flush_out_stage_pre(interp, chan_id)?;
     let inner = interp.channels.get_mut(chan_id).and_then(|ch| ch.unwrap_transform());
     if let Some(inner) = inner {
         interp.channels.install_transformed(chan_id, inner);

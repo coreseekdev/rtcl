@@ -13,7 +13,12 @@ use core::fmt::Write as _;
 
 /// 时钟选项/单位错配的错误出口（冷路径）：errorCode + 消息一体构造。
 /// `#[cold]` 标注使其豁免循环内 `format!` 的 PERF012——这些路径一次即
-/// 退出循环，不构成热径分配。
+/// 退出循环，不构成热径分配。消息/ec 字节 = oracle 钉形（2026-12-09）：
+/// add 选项错 `bad option "<w>": must be -gmt, -locale, or -timezone`
+/// （冒号 + 牛津逗号）+ CLOCK badOption；单位错 `bad unit "<u>": must
+/// be years, months, week, weeks, days, weekdays, hours, minutes, or
+/// seconds` + **TCL LOOKUP INDEX unit**（非 CLOCK badUnit——oracle
+/// a-badunit 钉形）。
 #[cold]
 fn clock_bad_option_err(interp: &mut Interp, w: &str, tail: &str) -> Error {
     set_error_code(interp, &format!("CLOCK badOption {w}"));
@@ -21,12 +26,22 @@ fn clock_bad_option_err(interp: &mut Interp, w: &str, tail: &str) -> Error {
 }
 
 #[cold]
-fn clock_bad_unit_err(interp: &mut Interp, unit: &str, tail: &str) -> Error {
-    set_error_code(interp, &format!("CLOCK badUnit {unit}"));
-    Error::Msg(format!("unknown unit \"{unit}\"{tail}"))
+fn clock_bad_unit_err(interp: &mut Interp, unit: &str) -> Error {
+    set_error_code(interp, &format!("TCL LOOKUP INDEX unit {unit}"));
+    Error::Msg(format!(
+        "bad unit \"{unit}\": must be years, months, week, weeks, days, weekdays, hours, minutes, or seconds"
+    ))
 }
 
-const CLOCK_SUBCMDS: &str = "add, clicks, format, microseconds, milliseconds, scan, or seconds";
+/// clock ensemble 成员（tclClockImplMap 恰 8——tclClock.c:139-150；
+/// helper 名（catch/getenv/GetDateFields/…）不是 ensemble 成员，仅
+/// ::tcl::clock::<name> 直调形可达——oracle `clock catch` = unknown or
+/// ambiguous，clock_ensemble_surface 探针钉形 2026-12-09）。
+const CLOCK_ENSEMBLE_WORDS: [&str; 8] = [
+    "add", "clicks", "format", "microseconds", "milliseconds", "monotonic", "scan", "seconds",
+];
+const CLOCK_ENSEMBLE_LIST: &str =
+    "add, clicks, format, microseconds, milliseconds, monotonic, scan, or seconds";
 
 pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
@@ -36,67 +51,92 @@ pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
 
+    let invoked = args[0].as_str();
+    // ::tcl::clock::<name> 直调形（ns-split 转发器——T10）：恰 14 词，
+    // 精确名（拆分命令无前缀解析）。ensemble 形：恰 8 词 + 唯一前缀。
+    // 判定按**顶层注册名**（"clock"/"::clock"）而非调用原形——C2 裸名
+    // 律下转发器携 bare 调用名进入（`namespace eval ::tcl::clock
+    // {catch …}`→invoked="catch"；ns_split_barename deep-catch 钉形）。
+    let ns_form = !matches!(invoked, "clock" | "::clock");
     let subcmd = args[1].as_str();
-    match resolve_subcommand(subcmd) {
-        Some("seconds") => {
-            if args.len() != 2 {
-                return Err(usage_err(interp, "clock seconds".to_string(), None));
+    if ns_form {
+        match subcmd {
+            "seconds" => clock_read_arity(interp, args, "clock seconds", clock_seconds),
+            "monotonic" => clock_read_arity(interp, args, "clock monotonic", || {
+                Ok(Value::from_int(monotonic_us()))
+            }),
+            "clicks" => clock_clicks(interp, args),
+            "microseconds" => {
+                clock_read_arity(interp, args, "clock microseconds", clock_microseconds)
             }
-            clock_seconds()
-        }
-        // X13/timer 族（oracle 钉形 2026-12-07）：`clock monotonic` =
-        // 单调微秒（自启动；tclTimer 内部比较的钟源——timer.test 的
-        // 溢出界构造依赖它）。
-        Some("monotonic") => {
-            if args.len() != 2 {
-                return Err(usage_err(interp, "clock monotonic".to_string(), None));
+            "milliseconds" => {
+                clock_read_arity(interp, args, "clock milliseconds", clock_milliseconds)
             }
-            Ok(Value::from_int(monotonic_us()))
+            "format" => clock_format(interp, args),
+            "scan" => clock_scan(interp, args),
+            "add" => clock_add(interp, args),
+            "getenv" => clock_getenv(interp, args),
+            "catch" => clock_catch(interp, args),
+            "ConvertLocalToUTC" => clock_convert_local_to_utc(interp, args),
+            "GetDateFields" => clock_get_date_fields(interp, args),
+            "GetJulianDayFromEraYearMonthDay" => clock_jd_monthday_cmd(interp, args),
+            "GetJulianDayFromEraYearWeekDay" => clock_jd_weekday_cmd(interp, args),
+            // 直调形是精确名（在册校验在转发器；此臂防御性）。
+            _ => Err(Error::InvalidCommand { name: invoked.to_string() }),
         }
-        Some("clicks") => clock_clicks(interp, args),
-        Some("microseconds") => {
-            if args.len() != 2 {
-                return Err(usage_err(interp, "clock microseconds".to_string(), None));
+    } else {
+        match resolve_subcommand(subcmd) {
+            Some("seconds") => clock_read_arity(interp, args, "clock seconds", clock_seconds),
+            // X13/timer 族（oracle 钉形 2026-12-07）：`clock monotonic` =
+            // 单调微秒（自启动；tclTimer 内部比较的钟源——timer.test 的
+            // 溢出界构造依赖它）。
+            Some("monotonic") => clock_read_arity(interp, args, "clock monotonic", || {
+                Ok(Value::from_int(monotonic_us()))
+            }),
+            Some("clicks") => clock_clicks(interp, args),
+            Some("microseconds") => {
+                clock_read_arity(interp, args, "clock microseconds", clock_microseconds)
             }
-            clock_microseconds()
-        }
-        Some("milliseconds") => {
-            if args.len() != 2 {
-                return Err(usage_err(interp, "clock milliseconds".to_string(), None));
+            Some("milliseconds") => {
+                clock_read_arity(interp, args, "clock milliseconds", clock_milliseconds)
             }
-            clock_milliseconds()
-        }
-        Some("format") => clock_format(interp, args),
-        Some("scan") => clock_scan(interp, args),
-        Some("add") => clock_add(interp, args),
-        // ::tcl::clock:: date-dict helpers（tclClock.c 源移植；oracle
-        // 裸 boot 无 TZData 的错误面为可移植钉形——真表行走 = 非可
-        // 移植 succ 面仅 GetDateFields 有值形）。
-        Some("ConvertLocalToUTC") => clock_convert_local_to_utc(interp, args),
-        Some("GetDateFields") => clock_get_date_fields(interp, args),
-        Some("GetJulianDayFromEraYearMonthDay") => {
-            clock_jd_monthday_cmd(interp, args)
-        }
-        Some("GetJulianDayFromEraYearWeekDay") => clock_jd_weekday_cmd(interp, args),
-        Some("catch") => clock_catch(interp, args),
-        _ => {
-            // tclsh：Tcl_GetIndexFromObj 的未知/歧义消息 + 子命令码。
-            set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", subcmd));
-            Err(Error::Msg(format!(
-                "unknown or ambiguous subcommand \"{}\": must be {}",
-                subcmd, CLOCK_SUBCMDS
-            )))
+            Some("format") => clock_format(interp, args),
+            Some("scan") => clock_scan(interp, args),
+            Some("add") => clock_add(interp, args),
+            _ => {
+                // tclsh：Tcl_GetIndexFromObj 的未知/歧义消息 + 子命令码。
+                set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", subcmd));
+                Err(Error::Msg(format!(
+                    "unknown or ambiguous subcommand \"{}\": must be {}",
+                    subcmd, CLOCK_ENSEMBLE_LIST
+                )))
+            }
         }
     }
 }
 
+/// 读数族 arity 守卫（oracle：`clock seconds x` → should be "clock
+/// seconds" + TCL WRONGARGS——ClockSecondsObjCmd 的 WrongNumArgs 面）。
+fn clock_read_arity(
+    interp: &mut Interp,
+    args: &[Value],
+    usage: &str,
+    f: impl FnOnce() -> Result<Value>,
+) -> Result<Value> {
+    if args.len() != 2 {
+        // C 字面头（WrongNumArgs index 0 固定文本——ns 直调形也嵌 "clock
+        // seconds" 而非调用原形；oracle 钉形 2026-12-09）。Msg 形避开
+        // D1 EnsRewrite 的头改写；Msg wrong-#-args 前缀 → ec TCL
+        // WRONGARGS（error.rs 形状识别）。
+        return Err(usage_err(interp, usage.to_string(), None));
+    }
+    f()
+}
+
 /// 子命令词：精确名优先，否则唯一前缀（tclsh Tcl_GetIndexFromObj 语义）。
+/// 词表 = ensemble 恰 8 成员（tclClockImplMap；CLOCK_ENSEMBLE_WORDS）。
 fn resolve_subcommand(word: &str) -> Option<&'static str> {
-    const LIST: [&str; 13] = [
-        "add", "catch", "clicks", "format", "GetDateFields",
-        "GetJulianDayFromEraYearMonthDay", "GetJulianDayFromEraYearWeekDay",
-        "ConvertLocalToUTC", "microseconds", "milliseconds", "monotonic", "scan", "seconds",
-    ];
+    const LIST: [&str; 8] = CLOCK_ENSEMBLE_WORDS;
     if let Some(exact) = LIST.iter().find(|s| **s == word) {
         return Some(exact);
     }
@@ -106,6 +146,30 @@ fn resolve_subcommand(word: &str) -> Option<&'static str> {
         return None; // 歧义（"s"）——tclsh 报 unknown or ambiguous
     }
     Some(first)
+}
+
+/// `::tcl::clock::getenv name` — ClockGetenvObjCmd 对应物（tclClock.c
+/// :3021）：存在 → 值；缺席 → **TCL_OK + 空结果**（非错误）。读数走
+/// 脚本可见 $env 面（boot 物化遮 RTCL_* 实现旋钮 = is_impl_knob 单源
+/// 律；脚本运行期 set ::env(RTCL_*) 写入与 oracle 同形可见）。参数面
+/// 同 helper 约定：args = [调用名, "getenv", name]。
+fn clock_getenv(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 3 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "name",
+        ));
+    }
+    let name = args[2].as_str();
+    // $env 阵列元素 = 脚本可见 env 面（boot 物化已遮旋钮；直查阵列而
+    // 非 std::env——ClockGetenvObjCmd 的 getenv(3) 在 oracle 读进程
+    // 环境，rtcl 的对位面 = $env（env_proc_sync 双向同步进程环境））。
+    match interp.get_var(&format!("env({name})")) {
+        Ok(v) => Ok(v.clone()),
+        Err(_) => Ok(Value::empty()),
+    }
 }
 
 fn clock_seconds() -> Result<Value> {
@@ -118,7 +182,9 @@ fn clock_seconds() -> Result<Value> {
 
 fn clock_clicks(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // `clock clicks ?-milliseconds|-microseconds?`（默认微秒）。
-    // tclsh 先查 arity（多词 → wrong # args），再看选项。
+    // tclsh 先查 arity（多词 → wrong # args），再看选项；两选项的
+    // 公共前缀（"-"、"-" 短横、"-m"/"-mi"）= ambiguous（oracle 钉形
+    // `clock clicks -` 2026-12-09）。
     if args.len() > 3 {
         return Err(usage_err(interp, "clock clicks ?-switch?".to_string(), None));
     }
@@ -126,10 +192,18 @@ fn clock_clicks(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         None => false,
         Some(a) => {
             let w = a.as_str();
-            let by_prefix = |full: &str| full.starts_with(w);
-            if w == "-milliseconds" || (by_prefix("-milliseconds") && !by_prefix("-microseconds")) {
+            let hits_ms = "-milliseconds".starts_with(w);
+            let hits_us = "-microseconds".starts_with(w);
+            if hits_ms && hits_us {
+                set_error_code(interp, &format!("TCL LOOKUP INDEX option {}", w));
+                return Err(Error::Msg(format!(
+                    "ambiguous option \"{}\": must be -milliseconds or -microseconds",
+                    w
+                )));
+            }
+            if hits_ms {
                 true
-            } else if w == "-microseconds" || by_prefix("-microseconds") {
+            } else if hits_us {
                 false
             } else {
                 set_error_code(interp, &format!("TCL LOOKUP INDEX option {}", w));
@@ -186,18 +260,34 @@ fn clock_milliseconds() -> Result<Value> {
 // ── clock format ───────────────────────────────────────────────────────
 
 const FORMAT_USAGE: &str =
-    "clock format clockval ?-format string? ?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE?";
+    "clock format clockval|now ?-format string? ?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE?";
 
-/// `clock format clockval ?-format fmt? ?-gmt bool? ?-locale L? ?-timezone Z?`
+/// clockval 首参 = now|integer（ClockParseFmtScnArgs 的 "now" 字面）；
+/// 非两者 = `bad seconds "<v>": must be now or integer` + CLOCK
+/// badOption（oracle 钉形 2026-12-09，clock_ensemble_surface now-* 面）。
+fn clockval_arg(interp: &mut Interp, v: &Value) -> Result<i64> {
+    if v.as_str() == "now" {
+        return Ok(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64);
+    }
+    v.as_int().ok_or_else(|| {
+        set_error_code(interp, &format!("CLOCK badOption {}", v.as_str()));
+        Error::Msg(format!(
+            "bad seconds \"{}\": must be now or integer",
+            v.as_str()
+        ))
+    })
+}
+
+/// `clock format clockval|now ?-format fmt? ?-gmt bool? ?-locale L? ?-timezone Z?`
 fn clock_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
         return Err(usage_err(interp, FORMAT_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
     }
 
-    let seconds = args[2].as_int().ok_or_else(|| {
-        set_error_code(interp, "TCL VALUE NUMBER");
-        Error::Msg(format!("expected integer but got \"{}\"", args[2].as_str()))
-    })?;
+    let seconds = clockval_arg(interp, &args[2])?;
 
     let mut format_str = "%a %b %d %H:%M:%S %Z %Y".to_string();
     let mut use_gmt = false;
@@ -254,7 +344,7 @@ fn expr_bool(interp: &mut Interp, text: &str) -> Result<bool> {
 
 // ── clock scan ─────────────────────────────────────────────────────────
 
-const SCAN_USAGE: &str = "clock scan string ?-base seconds? ?-format string? ?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE?";
+const SCAN_USAGE: &str = "clock scan string ?-base seconds? ?-format string? ?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE? ?-validate boolean?";
 
 /// `clock scan string ?-format fmt? ?-gmt bool? ?-base secs? ...`
 fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -1839,9 +1929,9 @@ fn free_month(w: &str) -> Option<i64> {
 // ── clock add ──────────────────────────────────────────────────────────
 
 const ADD_USAGE: &str =
-    "clock add clockval ?number units?... ?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE?";
+    "clock add clockval|now ?number units?...?-gmt boolean? ?-locale LOCALE? ?-timezone ZONE?";
 
-/// `clock add clockval ?number unit?... ?-gmt bool? ?-locale L? ?-timezone Z?`
+/// `clock add clockval|now ?number unit?... ?-gmt bool? ?-locale L? ?-timezone Z?`
 ///
 /// 单位按给定顺序**顺序**作用（实测：Jan 30 +1 day +1 month = Feb 29，
 /// +1 month +1 day = Mar 1）。年/月/日/周按目标时区的**日历**运算
@@ -1849,17 +1939,9 @@ const ADD_USAGE: &str =
 /// 12:00），时/分/秒是固定秒数。
 fn clock_add(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
-        return Err(usage_err(interp, "clock add clockval ?arg ...?".to_string(), None));
+        return Err(usage_err(interp, ADD_USAGE.to_string(), Some("CLOCK wrongNumArgs")));
     }
-    let clockval = match args[2].as_int() {
-        Some(v) => v,
-        None => {
-            return Err(Error::Msg(format!(
-                "expected number but got \"{}\"",
-                args[2].as_str()
-            )))
-        }
-    };
+    let clockval = clockval_arg(interp, &args[2])?;
 
     let mut pairs: Vec<(i64, String)> = Vec::new();
     let mut gmt = false;
@@ -1899,7 +1981,7 @@ fn clock_add(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         return Err(clock_bad_option_err(
                             interp,
                             w,
-                            ", must be -gmt, -locale or -timezone",
+                            ": must be -gmt, -locale, or -timezone",
                         ));
                     }
                 };
@@ -1908,11 +1990,7 @@ fn clock_add(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 let unit = args[i + 1].as_str().to_string();
                 if !is_time_unit(&unit) {
-                    return Err(clock_bad_unit_err(
-                        interp,
-                        &unit,
-                        ", must be  years, months, weeks, days, hours, minutes or seconds",
-                    ));
+                    return Err(clock_bad_unit_err(interp, &unit));
                 }
                 pairs.push((count, unit));
                 i += 2;

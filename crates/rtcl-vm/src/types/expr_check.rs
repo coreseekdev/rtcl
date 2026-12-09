@@ -1236,45 +1236,5 @@ puts "ev=$ev"
             ("extra characters after close-quote", 308, false)
         );
     }
-#[cfg(test)]
-mod scan_debug_tmp {
-    use super::scan_consistency::*;
-    use super::*;
-    #[test]
-    fn debug_divergence_input() {
-        let seeds = load_seeds();
-        let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
-        let mut cases = 0usize;
-        for (si, seed) in seeds.iter().enumerate() {
-            let mut script = seed.trim().to_string();
-            if script.is_empty() {
-                continue;
-            }
-            check_one(&format!("[{script}]"), &mut cases);
-            for round in 0..8 {
-                script = mutate(&script, &mut rng);
-                if script.len() > 8_000 {
-                    break;
-                }
-                let wrapped = format!("[{script}]");
-                let e = wrapped.as_bytes();
-                let via_expr = scan_script(e, 0);
-                let via_prim = scan::skip_bracket_script(e, 0, 0);
-                if let (Err((m1, o1, _)), Err(ref f2)) = (&via_expr, &via_prim) {
-                    if *m1 == f2.message && *o1 != f2.offset {
-                        println!("DIVERGE at seed#{si} round={round} expr_off={o1} prim_off={} msg={m1} cases={cases}", f2.offset);
-                        let _ = std::fs::write("/tmp/diverge_input.txt", &wrapped);
-                        return;
-                    }
-                }
-                cases += 1;
-            }
-            if cases > 6_000 {
-                break;
-            }
-        }
-        println!("no divergence in full replay; cases={cases}");
-    }
-}
 
 }

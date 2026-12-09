@@ -371,6 +371,8 @@ pub(super) fn walk_visible(
                     owner: Owner::Object,
                     def: def.clone(),
                     vars: obj.variables_opt().cloned(),
+                    is_filter: false,
+                filter_declarer: None,
                 },
                 masked.iter().any(|m| m == name),
             ));
@@ -424,6 +426,8 @@ fn class_walk_push(
                                 owner: Owner::Class(m2),
                                 def: def.clone(),
                                 vars: Some(Rc::clone(&mcls.variables)),
+                                is_filter: false,
+                            filter_declarer: None,
                             },
                             masked.iter().any(|m| m == name),
                         ));
@@ -442,6 +446,8 @@ fn class_walk_push(
                     owner: Owner::Class(cid),
                     def: def.clone(),
                     vars: Some(Rc::clone(&cls.variables)),
+                    is_filter: false,
+                filter_declarer: None,
                 },
                 masked.iter().any(|m| m == name),
             ));

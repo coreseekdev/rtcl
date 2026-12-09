@@ -550,6 +550,8 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
                     vars: Some(Rc::clone(&cls.variables)),
                     owner: Owner::Class(interp.oo.lookup_name(&c).expect("class interned")),
                     def: def.clone(),
+                    is_filter: false,
+                filter_declarer: None,
                 });
             }
         }
@@ -585,6 +587,8 @@ pub(super) fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {
                     vars: Some(Rc::clone(&cls.variables)),
                     owner: Owner::Class(interp.oo.lookup_name(&c).expect("class interned")),
                     def: def.clone(),
+                    is_filter: false,
+                filter_declarer: None,
                 });
             }
         }

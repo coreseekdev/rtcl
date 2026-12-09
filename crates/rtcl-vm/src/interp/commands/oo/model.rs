@@ -188,6 +188,14 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
 /// oo-22 机制映射）：Some((方法名, "class"|"object", owner 名))——
 /// 判据 = ActiveMethod 顶条帧仍在栈（oo_method_frame 同构）。
 pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, String)> {
+    // D4（oo-1.18.4/5 钉形 oo_del1 d7）：定义脚本体**不产** OO 帧键——
+    // oracle 的 oo::define 语境经 TclPushStackFrame 压栈求值，脚本内命令
+    // 的 CmdFrame 不挂方法体帧的 ExtraFrameInfo（`next {info frame 0}` =
+    // `type eval line 1`，无 method/class 键）。define_stack 非空 = 在
+    // 定义脚本体内（run_define_script 推栈）。
+    if !interp.oo.define_stack.is_empty() {
+        return None;
+    }
     let a = interp.oo.active.last()?;
     if a.frame_depth + 1 != interp.frames.len() {
         return None;
@@ -754,6 +762,12 @@ pub(crate) struct OoState {
     /// nothing for the argument vector.
     pub args_pool: Vec<Vec<Value>>,
     pub define_stack: Vec<DefineTarget>,
+    /// D4（oo_del1 d7 钉形）：定义脚本体求值所在的**帧栈深**——定义
+    /// 脚本不推新帧（rtcl 在定义目标帧内求值），info frame 的 proc 键
+    /// 依此判「命令帧属于定义脚本体」（oracle 的 oo::define 语境帧 =
+    /// FRAME_IS_OO_DEFINE 栈帧，非 proc 帧，永不产 proc 键；脚本内调
+    /// 用的 proc 有独立帧，不受影响）。
+    pub define_frame_depths: Vec<usize>,
     /// Multi-word `oo::define C <word> ...` / `oo::objdefine o <word> ...`
     /// prefix used in that form's arity messages; `None` inside a
     /// definition script, where tclsh names the bare word.

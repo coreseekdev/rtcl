@@ -982,12 +982,12 @@ pub(crate) fn fire_event_script(
                 let hdump = interp.err_info.take().unwrap_or_else(|| he.to_string());
                 let _ = writeln!(std::io::stderr(), "{}", hdump);
             }
-        } else {
+        } else if interp.cmd.is_live("bgerror") {
             // 缺省处理器（tclEvent.c TclDefaultBgErrorHandlerObjCmd）：
-            // 经 `::tcl::Bgerror msg options` 分发——在席 bgerror proc 收
-            // 单参 msg（zlib-9.9/10.x 的 bgerror 面）；proc 缺席 = stderr
-            // 报原链（cmd_tcl_bgerror）。::tcl::Bgerror 自身缺席/失败
-            // = 原 stderr 转储面（裸构建同形）。
+            // 在席 **bgerror proc** 时经 `::tcl::Bgerror msg options`
+            // 分发（zlib-9.9/10.x 的 bgerror 面——proc 收单参 msg）。
+            // proc 缺席 = 原 stderr 转储面（sockev_bgerror 钉形——
+            // oracle 同打原始链、EC 不动）。
             let call = vec![
                 Value::from_str("::tcl::Bgerror"),
                 Value::from_str(&e.to_string()),
@@ -1001,6 +1001,11 @@ pub(crate) fn fire_event_script(
                 use std::io::Write;
                 let _ = writeln!(std::io::stderr(), "{}", dump);
             }
+        } else if errors.is_none() {
+            // bgerror proc 缺席（sockev_bgerror 钉形）：原始链 → stderr、
+            // EC 不动；脚本继续。写失败静默（tclsh 同面）。
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "{}", dump);
         }
         if let Some(sink) = errors.as_deref_mut() {
             sink.push(e.to_string());

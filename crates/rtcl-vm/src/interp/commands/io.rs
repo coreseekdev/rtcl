@@ -4108,11 +4108,14 @@ mod tests {
 
     #[test]
     fn test_glob_error_no_match() {
+        // 9.1 glob 契约（oracle 实测 2026-12-10）：无匹配 = 空结果
+        // 不报错（原形钉 error——9.1 起恒空表）。
         let dir = make_temp_dir();
         let mut interp = Interp::new();
         let dstr = dir.to_string_lossy().replace('\\', "/");
         let result = interp.eval(&format!("glob -directory {{{}}} -- *.nonexistent", dstr));
-        assert!(result.is_err());
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().as_str(), "");
         cleanup(&dir);
     }
 }

@@ -42,8 +42,8 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
     // invalidates chains of its subclasses/instances, so clear both maps.
     let kid = interp.oo.lookup_name(key);
     interp.oo.caches.on_detach(kid, was_class);
-    // X5 facet 迁移：命令条目在 objects 子表，qualified 单键。
-    interp.cmd.objects.remove(key);
+    // X5 facet 迁移：命令条目在 objects facet，qualified 单键。
+    interp.cmd.object_remove(key);
     interp.note_delete_command(key);
     if let Some(nid) = interp.oo.lookup_name(ns) {
         interp.oo.ns_to_owner.remove(&nid);
@@ -62,11 +62,11 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
             .collect();
         for k in owned {
             interp.oo.my_commands.remove(&k);
-            interp.cmd.commands.remove(&k);
+            interp.cmd.builtin_remove(&k);
             interp.note_delete_command(&k);
             if let Some(bare) = k.strip_prefix("::") {
                 if !bare.contains("::") {
-                    interp.cmd.commands.remove(bare);
+                    interp.cmd.builtin_remove(bare);
                     interp.note_delete_command(bare);
                 }
             }
@@ -74,19 +74,21 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
     }
     if interp.oo.has_renamed_my {
         let orphans: Vec<String> = interp
-            .cmd.commands
+            .cmd
+            .entries
             .iter()
+            .filter_map(|(k, e)| e.as_builtin().map(|f| (k, *f)))
             .filter(|(k, f)| {
-                let is_oo = **f as usize == cmd_oo_my as *const () as usize
-                    || **f as usize == cmd_oo_self as *const () as usize
-                    || **f as usize == cmd_oo_next as *const () as usize
-                    || **f as usize == cmd_oo_nextto as *const () as usize;
+                let is_oo = *f as usize == cmd_oo_my as *const () as usize
+                    || *f as usize == cmd_oo_self as *const () as usize
+                    || *f as usize == cmd_oo_next as *const () as usize
+                    || *f as usize == cmd_oo_nextto as *const () as usize;
                 is_oo && !k.starts_with("::oo::Helpers::") && !interp.oo.my_commands.contains_key(*k)
             })
             .map(|(k, _)| k.clone())
             .collect();
         for k in orphans {
-            interp.cmd.commands.remove(&k);
+            interp.cmd.builtin_remove(&k);
             interp.note_delete_command(&k);
         }
     }
@@ -134,7 +136,7 @@ pub(super) fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_g
     // 键单键**（tclsh 律：`::C` 一条命令条目；裸名 `C` 经全局回退
     // 双形探测命中——原 bare 键双插是 rename 残影的病根，oracle
     // `rename C D` 后 `namespace which C` 为空）。
-    if interp.cmd.objects.insert(key.to_string(), cmd_oo_object).is_none() {
+    if interp.cmd.object_insert(key.to_string(), cmd_oo_object).is_none() {
         interp.note_new_command(key);
     }
     if key != ns {
@@ -400,16 +402,8 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
     let class_id = interp.oo.intern_name(class_str);
     with_oo_name(interp, ns_id, |interp, ns| {
         let tail = &ns[6..]; // "ObjN"
-        let need_cmd_gen_bump = interp.cmd.commands.contains_key(ns)
-            || interp.cmd.objects.contains_key(ns)
-            || interp.cmd.procs.contains_key(ns)
-            || interp.cmd.ensembles.contains_key(ns)
-            || interp.cmd.import_aliases.contains_key(ns)
-            || interp.cmd.commands.contains_key(tail)
-            || interp.cmd.objects.contains_key(tail)
-            || interp.cmd.procs.contains_key(tail)
-            || interp.cmd.ensembles.contains_key(tail)
-            || interp.cmd.import_aliases.contains_key(tail);
+        let need_cmd_gen_bump = interp.cmd.entries.contains_key(ns)
+            || interp.cmd.entries.contains_key(tail);
         interp
             .oo
             .objects
@@ -752,7 +746,7 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     interp.oo.caches.clear_all();
     let move_cmd = |interp: &mut Interp, old_key: &str, new_key: &str| {
         for ov in [old_key.to_string(), canon(old_key)] {
-            let removed = interp.cmd.objects.remove(&ov);
+            let removed = interp.cmd.object_remove(&ov);
             // 统一表序（§5 step-2）：旧键出表即走注销漏斗（key 别形
             // 与 canon 形各自判定——各表全死才摘链）。
             interp.note_delete_command(&ov);
@@ -761,7 +755,7 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
                 // 无条件 break（clippy::never_loop）——行为等价展开：
                 // 只装 new_key 本字面。
                 let nv = new_key.to_string();
-                if interp.cmd.objects.insert(nv.clone(), func.clone()).is_none() {
+                if interp.cmd.object_insert(nv.clone(), func.clone()).is_none() {
                     interp.note_new_command(&nv);
                 }
                 if let Some(c) = interp.command_categories.remove(&ov).clone() {

@@ -112,7 +112,7 @@ fn register_object_command(interp: &mut Interp, key: &str, func: crate::command:
     // X5 facet 迁移：对象命令注册面 = objects 子表（`info cmdtype`
     // = `object` 族）——原 commands 表混装 object/native 两 facet 的
     // 建模缺陷随迁消除。
-    if interp.cmd.objects.insert(key.to_string(), func).is_none() {
+    if interp.cmd.object_insert(key.to_string(), func).is_none() {
         interp.note_new_command(key);
     }
     // 内存批（task/oomem）：per-instance 的 command_categories/
@@ -124,7 +124,7 @@ fn register_object_command(interp: &mut Interp, key: &str, func: crate::command:
 }
 
 fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func: crate::command::CommandFunc) {
-    if interp.cmd.commands.insert(key.to_string(), func).is_none() {
+    if interp.cmd.builtin_insert(key.to_string(), func).is_none() {
         interp.note_new_command(key);
     }
     interp

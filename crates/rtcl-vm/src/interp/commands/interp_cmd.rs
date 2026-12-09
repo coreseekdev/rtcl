@@ -118,6 +118,8 @@ thread_local! {
 // a child lives inside its owner, and [`delete_child`] deletes no owner
 // that has a child being evaluated.
 
+use super::super::cmd_table::CmdEntry;
+
 /// An error to raise, with the errorCode to raise it with.  The handlers
 /// below run with the child in hand and raise on the parent, so the code
 /// travels with the message and is installed when it gets there.
@@ -481,7 +483,7 @@ pub(crate) fn alias_target_head_is_proc(interp: &Interp, head: &str) -> bool {
     let dotted = format!("::{}", head);
     let keys = [head, dotted.as_str(), qualified.as_str()];
     keys.iter()
-        .any(|k| interp.cmd.procs.contains_key(*k))
+        .any(|k| interp.cmd.proc_contains(*k))
 }
 
 /// 把 wrong-args 消息里的命令名改写为别名调用词（变体保持——
@@ -704,11 +706,11 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
     if let Some(cmd) = cmd {
         holder.interp_path_names.remove(&cmd);
         if holder
-            .cmd.commands
-            .get(&cmd)
-            .is_some_and(|f| std::ptr::fn_addr_eq(*f, interp_path_command as CommandFunc))
+            .cmd
+            .builtin_get(&cmd)
+            .is_some_and(|f| std::ptr::fn_addr_eq(f, interp_path_command as CommandFunc))
         {
-            holder.cmd.commands.remove(&cmd);
+            holder.cmd.builtin_remove(&cmd);
             holder.command_categories.remove(&cmd);
             holder.command_meta.remove(&cmd);
             holder.note_delete_command(&cmd);
@@ -730,8 +732,8 @@ fn make_safe(child: &mut Interp) {
         "auto_execok", "auto_import", "auto_load", "auto_load_index", "auto_qualify",
         "unknown", "::unknown",
     ] {
-        child.cmd.commands.remove(name);
-        child.cmd.procs.remove(name);
+        child.cmd.builtin_remove(name);
+        child.cmd.proc_remove(name);
         child.note_delete_command(name);
     }
     for name in SAFE_HIDDEN {
@@ -754,8 +756,8 @@ fn make_safe(child: &mut Interp) {
     // safe 词表（不是隐藏——**不存在**：交互面专属，safe boot 不建）。
     // history 是 proc（history.tcl boot 装载）+ tclLog 是内建——双表摘。
     for name in ["history", "::history", "tclLog", "::tclLog"] {
-        child.cmd.commands.remove(name);
-        child.cmd.procs.remove(name);
+        child.cmd.builtin_remove(name);
+        child.cmd.proc_remove(name);
         child.note_delete_command(name);
     }
     child.is_safe = true;
@@ -786,7 +788,7 @@ fn make_safe(child: &mut Interp) {
                 words: vec![name.clone()],
             },
         );
-        child.cmd.commands.insert(name.clone(), cross_alias_dispatch);
+        child.cmd.builtin_insert(name.clone(), cross_alias_dispatch);
         child.note_new_command(&name);
         child.note_cmd_mutation();
     }
@@ -804,10 +806,10 @@ impl Interp {
     /// Whether a command goes by `name` here.
     fn has_command(&self, name: &str) -> bool {
         [name.to_string(), format!("::{}", name)].iter().any(|k| {
-            self.cmd.commands.contains_key(k)
-                || self.cmd.objects.contains_key(k)
-                || self.cmd.procs.contains_key(k)
-                || self.cmd.ensembles.contains_key(k)
+            self.cmd.builtin_contains(k)
+                || self.cmd.object_contains(k)
+                || self.cmd.proc_contains(k)
+                || self.cmd.ensemble_contains(k)
         })
     }
 
@@ -839,10 +841,10 @@ impl Interp {
         let key = [name.to_string(), format!("::{}", name)]
             .into_iter()
             .find(|k| {
-                self.cmd.commands.contains_key(k)
-                    || self.cmd.objects.contains_key(k)
-                    || self.cmd.procs.contains_key(k)
-                    || self.cmd.ensembles.contains_key(k)
+                self.cmd.builtin_contains(k)
+                    || self.cmd.object_contains(k)
+                    || self.cmd.proc_contains(k)
+                    || self.cmd.ensemble_contains(k)
             })
             .ok_or_else(|| {
                 Failure::new(
@@ -865,36 +867,30 @@ impl Interp {
                 "TCL HIDE ALREADY_HIDDEN",
             ));
         }
-        let hidden = if let Some(func) = self.cmd.commands.remove(&key) {
-            HiddenCmd::Builtin {
+        // X4：条目整条摘取走 cmd_take 单咽喉（unlink + tier1 失效 +
+        // 世代老化 + 序摘链）。facet 载荷即条目身份（同键恰一条目）。
+        let hidden = match self.cmd_take(&key) {
+            Some(CmdEntry::Builtin(func)) => HiddenCmd::Builtin {
                 func,
                 key: key.clone(),
-            }
-        } else if let Some(p) = self.cmd.procs.remove(&key) {
-            HiddenCmd::Proc(p)
-        } else if let Some(f) = self.cmd.objects.remove(&key) {
-            HiddenCmd::Object(f)
-        } else {
-            HiddenCmd::Ensemble(self.cmd.ensembles.remove(&key).expect("found above"))
+            },
+            Some(CmdEntry::Proc(p)) => HiddenCmd::Proc(p),
+            Some(CmdEntry::Object(f)) => HiddenCmd::Object(f),
+            Some(CmdEntry::Ensemble(d)) => HiddenCmd::Ensemble(d),
+            Some(CmdEntry::Alias(_)) => unreachable!("hide 的 found 键探测不含 alias facet"),
+            None => unreachable!("found 探测已确认在席"),
         };
         // 全局 proc 的**双键**存储（裸名 + ::-名——`proc unknown` 落
         // "::unknown"，裸键同席）只摘一个时另一键仍可派发/被
         // `namespace which` 看到——同名全部摘除（expose 回原 key）。
+        // 统一表序（§5 step-2）：键全死即摘链——隐藏命令不可枚举
+        // 的序面同律（oracle：hide = 命令出表；expose = 新表项）。
         for alias in [name.to_string(), format!("::{}", name)] {
-            self.cmd.commands.remove(&alias);
-            self.cmd.objects.remove(&alias);
-            self.cmd.procs.remove(&alias);
-            self.cmd.ensembles.remove(&alias);
-            self.cmd.import_aliases.remove(&alias);
-            // 统一表序（§5 step-2）：键全死即摘链——隐藏命令不可枚举
-            // 的序面同律（oracle：hide = 命令出表；expose = 新表项）。
-            self.note_delete_command(&alias);
+            if self.cmd.entries.remove(&alias).is_some() {
+                self.note_delete_command(&alias);
+            }
         }
         self.hidden_cmds.insert(token.to_string(), hidden);
-        // Compiled bodies that folded this name, or resolved it, must not
-        // keep doing so.
-        crate::interp::vm_exec::note_tier1_mutation(self, &key);
-        self.note_cmd_mutation();
         Ok(())
     }
 
@@ -924,35 +920,37 @@ impl Interp {
             _ => token.to_string(),
         };
         let key = name.to_string();
+        // X4：条目整条挂表走 cmd_link 单咽喉（占位律 + note_new 序漏
+        // 斗 + tier1 失效 + 世代老化——与旧 note_new/tier1/世代序列
+        // 同形；占位冲突已被上方 has_command 预检拦截，其文案面更
+        // 精确）。
         match hidden {
             HiddenCmd::Builtin { func, .. } => {
-                self.cmd.commands.insert(key.clone(), func);
+                self.cmd_link(&key, CmdEntry::Builtin(func))
+                    .map_err(|e| Failure::new(e.message_text(), "TCL COMMAND EXISTS"))?;
                 // Its arity errors name it as they did.
                 if let Some(meta) = self.command_meta.get(&was).cloned() {
                     self.command_meta.insert(key.clone(), meta);
                 }
             }
             HiddenCmd::Proc(p) => {
-                self.cmd.procs.insert(key.clone().into(), p);
+                self.cmd_link(&key, CmdEntry::Proc(p))
+                    .map_err(|e| Failure::new(e.message_text(), "TCL COMMAND EXISTS"))?;
             }
             HiddenCmd::Object(f) => {
                 // 对象命令键恒 qualified（X5）——expose 回原形。
-                self.cmd.objects.insert(key.clone(), f);
+                self.cmd_link(&key, CmdEntry::Object(f))
+                    .map_err(|e| Failure::new(e.message_text(), "TCL COMMAND EXISTS"))?;
             }
             HiddenCmd::Ensemble(d) => {
-                self.cmd.ensembles.insert(key.clone(), d);
+                self.cmd_link(&key, CmdEntry::Ensemble(d))
+                    .map_err(|e| Failure::new(e.message_text(), "TCL COMMAND EXISTS"))?;
             }
             // X11 余段：Virtual（tcl:*）无实体命令——expose 面 = 名义插
             // 入（cmd 缺席 = 调用即 invalid，安全近似；tclsh 的子命令
             // 实现体安全感知，rtcl 无此架构）。
             HiddenCmd::Virtual => {}
         }
-        // 统一表序（§5 step-2）：expose = 新表项（oracle 的
-        // Tcl_ExposeCommand 同形——重插 = 桶头位）。hide 曾把尾名摘链，
-        // 不补漏斗则序表缺项（枚举幽灵缺口）。
-        self.note_new_command(&key);
-        crate::interp::vm_exec::note_tier1_mutation(self, &key);
-        self.note_cmd_mutation();
         Ok(())
     }
 
@@ -1035,7 +1033,7 @@ impl Interp {
             return;
         };
         self.cross_aliases.remove(&key);
-        self.cmd.commands.remove(&key);
+        self.cmd.builtin_remove(&key);
         self.command_categories.remove(&key);
         self.command_meta.remove(&key);
         self.note_delete_command(&key);
@@ -1117,11 +1115,11 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // through the tables. 统一表序（§5 step-2）：临时入表走漏
             // 斗记账、临时出表摘链——瞬态窗口内枚举面不可观测（调度
             // 在内），序表账面保持一致。
-            interp.cmd.ensembles.insert(name.to_string(), Rc::clone(&d));
+            interp.cmd.ensemble_insert(name.to_string(), Rc::clone(&d));
             interp.note_new_command(name);
             interp.note_cmd_mutation();
             let r = interp.dispatch_values(args);
-            interp.cmd.ensembles.remove(name);
+            interp.cmd.ensemble_remove(name);
             interp.note_delete_command(name);
             interp.note_cmd_mutation();
             r
@@ -1826,8 +1824,8 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         holder.interp_path_names.insert(name.clone(), name.clone());
         if holder
-            .cmd.commands
-            .insert(name.clone(), interp_path_command)
+            .cmd
+            .builtin_insert(name.clone(), interp_path_command)
             .is_none()
         {
             holder.note_new_command(&name);
@@ -1959,7 +1957,7 @@ fn alias_delete(interp: &mut Interp, path: &str, name: &str) -> Result<Value> {
         };
         child.cross_aliases.remove(&key);
         child.aliases.remove(&key);
-        child.cmd.commands.remove(&key);
+        child.cmd.builtin_remove(&key);
         child.command_categories.remove(&key);
         child.command_meta.remove(&key);
         child.note_delete_command(&key);
@@ -2047,8 +2045,8 @@ fn alias_create(
             CrossAlias { up, down, words },
         );
         if s
-            .cmd.commands
-            .insert(name.clone(), cross_alias_dispatch)
+            .cmd
+            .builtin_insert(name.clone(), cross_alias_dispatch)
             .is_none()
         {
             s.note_new_command(&name);

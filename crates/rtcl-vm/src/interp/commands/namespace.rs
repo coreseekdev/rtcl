@@ -581,21 +581,17 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 只活到体帧退出；复活名单也在此收敛）。
             interp.ns_resurrect_cmds.remove(qualified.as_str());
             let dead_cmd_keys: Vec<String> = interp
-                .cmd.procs
+                .cmd
+                .entries
                 .keys()
-                .chain(interp.cmd.commands.keys())
-                .chain(interp.cmd.ensembles.keys())
                 .filter(|k| k.starts_with(&cmd_prefix))
                 .cloned()
                 .collect();
             if !dead_cmd_keys.is_empty() {
                 for k in &dead_cmd_keys {
-                    interp.cmd.procs.remove(k);
-                    interp.cmd.commands.remove(k);
-                    interp.cmd.ensembles.remove(k);
+                    interp.cmd.entries.remove(k);
                     interp.command_categories.remove(k);
                     interp.command_meta.remove(k);
-                    interp.cmd.import_aliases.remove(k);
                     interp.note_delete_command(k);
                 }
                 interp.note_cmd_mutation();
@@ -885,10 +881,9 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // oracle n8：不同名新建只在体帧内可解析、随体消亡）。
         if inside {
             let mut dead_cmd_keys: Vec<String> = interp
-                .cmd.procs
+                .cmd
+                .entries
                 .keys()
-                .chain(interp.cmd.commands.keys())
-                .chain(interp.cmd.ensembles.keys())
                 .filter(|k| *k == &qualified || k.starts_with(&prefix))
                 .cloned()
                 .collect();
@@ -901,8 +896,8 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         let mut dead_procs: Vec<String> = interp
-            .cmd.procs
-            .keys()
+            .cmd
+            .proc_keys()
             .filter(|k| *k == &qualified || k.starts_with(&prefix))
             .cloned()
             .collect();
@@ -910,10 +905,10 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 // perf-lint:expect(PERF004, reason = "shared ensemble/command registry values — per-entry Rc is the sharing design (never copied)")
         let dead_defs: Vec<crate::interp::Rc<crate::interp::ProcDef>> = dead_procs
             .iter()
-            .filter_map(|k| interp.cmd.procs.get(k).cloned())
+            .filter_map(|k| interp.cmd.proc_get(k).cloned())
             .collect();
         if inside {
-            interp.cmd.procs.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+            interp.cmd.proc_retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         }
         let saved_ns = Some(std::mem::replace(&mut interp.current_namespace, interp.ns_root));
         for key in &dead_procs {
@@ -937,7 +932,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.current_namespace = ns;
         }
         if !inside {
-            interp.cmd.procs.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+            interp.cmd.proc_retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         }
         // 统一表序（§5 step-2）：ns 注销的序面 = 键摘链（子树各 ns 的
         // 序表条目随键清——与活性过滤同律，序表无墓碑）。
@@ -977,14 +972,14 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 统一表序（§5 step-2）：retain 摘除的键同走注销漏斗。
         {
             let dead_aliases: Vec<String> = interp
-                .cmd.import_aliases
-                .iter()
+                .cmd
+                .alias_iter()
                 .filter(|(alias, origin)| {
                     alias.starts_with(&prefix) || origin.starts_with(&prefix)
                 })
                 .map(|(alias, _)| alias.clone())
                 .collect();
-            interp.cmd.import_aliases.retain(|alias, origin| {
+            interp.cmd.alias_retain(|alias, origin| {
                 !alias.starts_with(&prefix) && !origin.starts_with(&prefix)
             });
             for alias in dead_aliases {
@@ -996,8 +991,10 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // BACKING namespace goes away goes too.
         {
             let dead_ens: Vec<String> = interp
-                .cmd.ensembles
+                .cmd
+                .entries
                 .iter()
+                .filter_map(|(k, e)| e.as_ensemble().map(|d| (k, d)))
                 .filter(|(k, def)| {
                     // retain 保留条件的补集（树内键 或 背靠 ns 已死）。
                     k.starts_with(&prefix)
@@ -1006,7 +1003,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 })
                 .map(|(k, _)| k.clone())
                 .collect();
-            interp.cmd.ensembles.retain(|k, def| {
+            interp.cmd.ensemble_retain(|k, def| {
                 !k.starts_with(&prefix)
                     && def.namespace != qualified
                     && !def.namespace.starts_with(&prefix)
@@ -1039,11 +1036,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             root.export_patterns.clear();
             root.variables.clear();
         }
-        interp.cmd.commands.clear();
-        interp.cmd.procs.clear();
-        interp.cmd.ensembles.clear();
-        interp.cmd.import_aliases.clear();
-        interp.cmd.objects.clear();
+        interp.cmd.entries.clear();
         interp.aliases.clear();
         interp.cross_aliases.clear();
         interp.var_arena.root_mut().reset();
@@ -1292,7 +1285,7 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 // object ns resolve to `::oo::Helpers::<name>`; explicit
                 // `::oo::ObjN::self` does not exist (falls through to empty).
                 let helper = format!("::oo::Helpers::{}", name);
-                if interp.cmd.commands.contains_key(&helper) || interp.cmd.procs.contains_key(&helper) {
+                if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
                     Ok(Value::from_str(&helper))
                 } else {
                     Ok(Value::empty())
@@ -1473,8 +1466,8 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if i >= args.len() {
         let prefix = ns_child_prefix(interp.syms.borrow().get(cur));
         let mut names: Vec<String> = interp
-            .cmd.import_aliases
-            .keys()
+            .cmd
+            .alias_keys()
             .filter_map(|k| k.strip_prefix(prefix.as_str()))
             .filter(|r| !r.contains("::"))
             .map(|s| s.to_string())
@@ -1578,13 +1571,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     format!("{}::{}", src, rest)
                 };
-                let stored = |k: &str| {
-                    interp.cmd.procs.contains_key(k)
-                        || interp.cmd.import_aliases.contains_key(k)
-                        || interp.cmd.ensembles.contains_key(k)
-                        || interp.cmd.objects.contains_key(k)
-                        || interp.cmd.commands.contains_key(k)
-                };
+                let stored = |k: &str| interp.cmd.entries.contains_key(k);
                 if std::env::var_os("RTCL_X13_DBG").is_some() {
                     eprintln!("X12DBG cand rest={} fq={} stored-fq={} stored-bare={}", rest, fq, stored(&fq), stored(fq.strip_prefix("::").unwrap_or(&fq)));
                 }
@@ -1606,7 +1593,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut conflict: Option<String> = None;
         for (short_name, full_name) in &matching {
             let target = qualify(interp.syms.borrow().get(cur), short_name);
-            if let Some(existing) = interp.cmd.import_aliases.get(&target) {
+            if let Some(existing) = interp.cmd.alias_get(&target) {
                 if existing == full_name {
                     continue; // re-import of the same origin: silent
                 }
@@ -1623,15 +1610,15 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // as-typed name ("cmd1", not "::cmd1").
             let at_global = interp.syms.borrow().get(cur) == "::";
             let bare = target.trim_start_matches("::").to_string();
-            let proc_hit = interp.cmd.procs.contains_key(&target)
-                || (at_global && interp.cmd.procs.contains_key(&bare));
-            let ens_hit = interp.cmd.ensembles.contains_key(&target)
-                || (at_global && interp.cmd.ensembles.contains_key(&bare));
+            let proc_hit = interp.cmd.proc_contains(&target)
+                || (at_global && interp.cmd.proc_contains(&bare));
+            let ens_hit = interp.cmd.ensemble_contains(&target)
+                || (at_global && interp.cmd.ensemble_contains(&bare));
             // Importing over a builtin conflicts too (unknown is not a
             // command tclsh has pre-defined, so it never conflicts).
             let builtin_hit = at_global
                 && bare != "unknown"
-                && interp.cmd.commands.contains_key(&bare);
+                && interp.cmd.builtin_contains(&bare);
             if proc_hit || ens_hit || builtin_hit {
                 if !force {
                     conflict = Some(short_name.clone());
@@ -1659,10 +1646,10 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         for key in removes {
             super::super::vm_exec::note_tier1_mutation(interp, &key);
-            if let Some(def) = interp.cmd.procs.remove(&key) {
+            if let Some(def) = interp.cmd.proc_remove(&key) {
                 interp.purge_proc_artifacts(&def);
             }
-            interp.cmd.ensembles.remove(&key);
+            interp.cmd.ensemble_remove(&key);
             move_alias_origins(interp, &key, "");
             interp.note_delete_command(&key);
         }
@@ -1671,7 +1658,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 eprintln!("X12DBG bind target={} full={}", target, full_name);
             }
             super::super::vm_exec::note_tier1_mutation(interp, &target);
-            if interp.cmd.import_aliases.insert(target.clone(), full_name).is_none() {
+            if interp.cmd.alias_insert(target.clone(), full_name).is_none() {
                 interp.note_new_command(&target);
             }
         }
@@ -1702,8 +1689,8 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let src_prefix = ns_child_prefix(&src);
         // 统一表序（§5 step-2）：forget 摘除的别名同走注销漏斗。
         let doomed: Vec<String> = interp
-            .cmd.import_aliases
-            .iter()
+            .cmd
+            .alias_iter()
             .filter(|(alias, origin)| {
                 let alias_ns = ns_qualifiers_str(alias);
                 let in_cur = if interp.syms.borrow().get(cur) == "::" {
@@ -1719,7 +1706,7 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             })
             .map(|(alias, _)| alias.clone())
             .collect();
-        interp.cmd.import_aliases.retain(|alias, origin| {
+        interp.cmd.alias_retain(|alias, origin| {
             // The alias lives in the current namespace iff its qualifiers
             // ARE the current namespace (global aliases have none).
             let alias_ns = ns_qualifiers_str(alias);
@@ -2109,7 +2096,7 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
     // （h3 探针定谳：tclsh/树遍历报 unknown subcommand，interp/jit=n=6）。
     // note_tier1_mutation 自带叶名过滤——非 Tier1 名的 ensemble 零成本。
     super::super::vm_exec::note_tier1_mutation(interp, &name);
-    if interp.cmd.ensembles.insert(name.clone(), Rc::new(def)).is_none() {
+    if interp.cmd.ensemble_insert(name.clone(), Rc::new(def)).is_none() {
         interp.note_new_command(&name);
     }
     interp.note_cmd_mutation();
@@ -2150,7 +2137,7 @@ pub(crate) fn find_ensemble_key(interp: &Interp, name: &str) -> Option<String> {
             // Import alias pointing at an ensemble: the origin chain lands
             // on the backing command.
             let origin = origin_of(interp, &key)?;
-            interp.cmd.ensembles.contains_key(&origin).then_some(origin)
+            interp.cmd.ensemble_contains(&origin).then_some(origin)
         }
         _ => None,
     }
@@ -2161,7 +2148,7 @@ pub(crate) fn find_ensemble(
     name: &str,
 ) -> Option<(String, Rc<crate::interp::EnsembleDef>)> {
     let key = find_ensemble_key(interp, name)?;
-    let def = interp.cmd.ensembles.get(&key).cloned()?;
+    let def = interp.cmd.ensemble_get(&key).cloned()?;
     Some((key, def))
 }
 
@@ -2188,10 +2175,10 @@ fn ens_candidates(interp: &Interp, def: &crate::interp::EnsembleDef) -> Vec<Stri
         .unwrap_or_default();
     let prefix = ns_child_prefix(&def.namespace);
     let mut names: Vec<String> = interp
-        .cmd.procs
-        .keys()
+        .cmd
+        .proc_keys()
         .map(|s| s.as_str())
-        .chain(interp.cmd.import_aliases.keys().map(|s| s.as_str()))
+        .chain(interp.cmd.alias_keys().map(|s| s.as_str()))
         .filter_map(|k| {
             k.strip_prefix(&prefix)
                 .filter(|rest| !rest.contains("::"))
@@ -2648,9 +2635,9 @@ fn dispatch_ensemble_resolved(
                     // 回退裸键（ns_import at_global 同形）；调用名仍传
                     // qualified（帧名/usage 头与 dispatch 同形）。
                     interp
-                        .cmd.procs
-                        .get(target.as_str())
-                        .or_else(|| interp.cmd.procs.get(target.trim_start_matches("::")))
+                        .cmd
+                        .proc_get(target.as_str())
+                        .or_else(|| interp.cmd.proc_get(target.trim_start_matches("::")))
                         .cloned()
                         .map(|proc_def| {
                             interp.err_code_raised = false;
@@ -2806,7 +2793,7 @@ fn dispatch_ensemble_resolved(
         };
         // Retry the subcommand lookup once (the handler may have defined
         // implementations); refresh the definition first.
-        let def2 = interp.cmd.ensembles.get(ens_key).cloned();
+        let def2 = interp.cmd.ensemble_get(ens_key).cloned();
         if let Some(def2) = def2 {
             match ens_resolve(interp, &def2, sub) {
                 Err(e) => return Err(e),
@@ -2892,7 +2879,7 @@ fn materialize_family_ensemble(interp: &mut Interp, key: &str) {
         Some(s) => s,
         None => return,
     };
-    if interp.cmd.ensembles.contains_key(key) {
+    if interp.cmd.ensemble_contains(key) {
         return;
     }
     let ns = format!("::tcl::{}", fam);
@@ -2910,7 +2897,7 @@ fn materialize_family_ensemble(interp: &mut Interp, key: &str) {
         parameters: Vec::new(),
     };
     def.set_map(map);
-    interp.cmd.ensembles.insert(key.to_string(), Rc::new(def));
+    interp.cmd.ensemble_insert(key.to_string(), Rc::new(def));
     interp.note_new_command(key);
     interp.note_cmd_mutation();
 }
@@ -2935,8 +2922,10 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             qualify(interp.syms.borrow().get(interp.current_namespace), &typed)
         };
         interp
-            .cmd.ensembles
+            .cmd
+            .entries
             .iter()
+            .filter_map(|(k, e)| e.as_ensemble().map(|d| (k, d)))
             .find(|(_, def)| def.namespace == ns)
             .map(|(k, _)| k.clone())
     }) {
@@ -2966,7 +2955,7 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Commands that exist as procs/builtins/aliases but not ensembles.
     if args.len() == 1 {
         // Full option list, tclsh's fixed order.
-        let def = interp.cmd.ensembles.get(&key).unwrap();
+        let def = interp.cmd.ensemble_get(&key).unwrap();
         let map_items: Vec<Value> = def
             .map
             .iter()
@@ -3030,7 +3019,7 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let get_only = opt == "-namespace";
         if i + 1 >= args.len() || get_only {
             // GET
-            let def = interp.cmd.ensembles.get(&key).unwrap();
+            let def = interp.cmd.ensemble_get(&key).unwrap();
             return match opt {
                 "-map" => {
                     let items: Vec<Value> = def
@@ -3087,12 +3076,12 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let val = &args[i + 1];
         match opt {
             "-map" => {
-                let ns = interp.cmd.ensembles.get(&key).unwrap().namespace.clone();
+                let ns = interp.cmd.ensemble_get(&key).unwrap().namespace.clone();
                 let parsed = parse_ens_map(interp, &ns, val)?;
-                Rc::make_mut(interp.cmd.ensembles.get_mut(&key).unwrap()).set_map(parsed);
+                Rc::make_mut(interp.cmd.ensemble_get_mut(&key).unwrap()).set_map(parsed);
             }
             _ => {
-                let def = Rc::make_mut(interp.cmd.ensembles.get_mut(&key).unwrap());
+                let def = Rc::make_mut(interp.cmd.ensemble_get_mut(&key).unwrap());
                 match opt {
                 "-parameters" => {
                     def.parameters = val
@@ -3372,18 +3361,15 @@ pub(crate) enum CmdFacet {
 }
 
 pub(crate) fn command_facet_of(interp: &Interp, key: &str) -> Option<CmdFacet> {
-    if interp.cmd.procs.contains_key(key) {
-        Some(CmdFacet::Proc)
-    } else if interp.cmd.import_aliases.contains_key(key) {
-        Some(CmdFacet::Alias)
-    } else if interp.cmd.ensembles.contains_key(key) {
-        Some(CmdFacet::Ensemble)
-    } else if interp.cmd.objects.contains_key(key) {
-        Some(CmdFacet::Object)
-    } else if interp.cmd.commands.contains_key(key) {
-        Some(CmdFacet::Builtin)
-    } else {
-        None
+    // X4 物理合并：单条目 facet 即身份（原五表探查链随合并退役——
+    // 探查序 Proc>Alias>Ensemble>Object>Builtin 由单条目构造性保证）。
+    match interp.cmd.entry_get(key) {
+        Some(crate::interp::cmd_table::CmdEntry::Proc(_)) => Some(CmdFacet::Proc),
+        Some(crate::interp::cmd_table::CmdEntry::Alias(_)) => Some(CmdFacet::Alias),
+        Some(crate::interp::cmd_table::CmdEntry::Ensemble(_)) => Some(CmdFacet::Ensemble),
+        Some(crate::interp::cmd_table::CmdEntry::Object(_)) => Some(CmdFacet::Object),
+        Some(crate::interp::cmd_table::CmdEntry::Builtin(_)) => Some(CmdFacet::Builtin),
+        None => None,
     }
 }
 
@@ -3393,8 +3379,8 @@ pub(crate) fn resolve_command_common(
 ) -> Option<(String, CmdFacet)> {
     let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
     if std::env::var_os("RTCL_X12_DBG").is_some() && name.contains("foo") {
-        let al = interp.cmd.import_aliases.contains_key("::foo::after");
-        let al2 = interp.cmd.import_aliases.contains_key("foo::after");
+        let al = interp.cmd.alias_contains("::foo::after");
+        let al2 = interp.cmd.alias_contains("foo::after");
         eprintln!("X12DBG resolve name={} cur={} al-fq={} al-bare={}", name, cur, al, al2);
     }
     let cur_is_global = cur == "::";
@@ -3422,46 +3408,20 @@ pub(crate) fn resolve_command_common(
             }
         }
     }
-    // ③ 全局回退**双形 facet 分组**（§5 step-2 同源化，2026-12-06）：
-    //    facet 先于键形（procs[裸,::形] → aliases → ensembles →
-    //    commands）——
-    //    · `::set` 影子案（oracle：`proc ::set` 即替换内建——分发面
-    //      旧 ⑧ 臂 = procs["::set"] 压 commands["set"]）要求 facet
-    //      分组（键形先分组会让内建抢先）；
+    // ③ 全局回退**双形 facet 分组**（§5 step-2 同源化，2026-12-06；
+    //    X4 合并后 facet 分组退化为单表双形探测——facet 即条目身份）：
+    //    · `::set` 影子案（oracle：`proc ::set` 即替换内建）由单条目
+    //      覆写律承担（proc 定义摘同键内建——proc.rs 定义咽喉）；
     //    · `::` 字面形键（`proc ::ghist`）的**裸调用**从非全局 ns
     //      解析（oracle 钉形：origin/which/rename 双返 ::ghist——
     //      step-1 冷核曾漏，分发面旧 ⑧ 臂独有——矩阵探针第 10 段）。
-    if interp.cmd.procs.contains_key(name) {
-        return Some((name.to_string(), CmdFacet::Proc));
-    }
-    if interp.cmd.import_aliases.contains_key(name) {
-        return Some((name.to_string(), CmdFacet::Alias));
-    }
-    if interp.cmd.ensembles.contains_key(name) {
-        return Some((name.to_string(), CmdFacet::Ensemble));
-    }
-    if interp.cmd.objects.contains_key(name) {
-        return Some((name.to_string(), CmdFacet::Object));
-    }
-    if interp.cmd.commands.contains_key(name) {
-        return Some((name.to_string(), CmdFacet::Builtin));
+    if let Some(f) = command_facet_of(interp, name) {
+        return Some((name.to_string(), f));
     }
     if !name.starts_with("::") {
         let alt = format!("::{}", name);
-        if interp.cmd.procs.contains_key(&alt) {
-            return Some((alt, CmdFacet::Proc));
-        }
-        if interp.cmd.import_aliases.contains_key(&alt) {
-            return Some((alt, CmdFacet::Alias));
-        }
-        if interp.cmd.ensembles.contains_key(&alt) {
-            return Some((alt, CmdFacet::Ensemble));
-        }
-        if interp.cmd.objects.contains_key(&alt) {
-            return Some((alt, CmdFacet::Object));
-        }
-        if interp.cmd.commands.contains_key(&alt) {
-            return Some((alt, CmdFacet::Builtin));
+        if let Some(f) = command_facet_of(interp, &alt) {
+            return Some((alt, f));
         }
     }
     // ④ 相对限定 `foo::p` → `::foo::p`（ensemble `-command ::foo`
@@ -3506,7 +3466,7 @@ pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> 
 /// qualified name of the original command.
 pub(crate) fn origin_of(interp: &Interp, name: &str) -> Option<String> {
     let mut key = lookup_command_key(interp, name)?;
-    while let Some(next) = interp.cmd.import_aliases.get(&key) {
+    while let Some(next) = interp.cmd.alias_get(&key) {
         key = next.clone();
     }
     // X13/timer-10.1（oracle 钉形 2026-12-07）：namespace origin 恒

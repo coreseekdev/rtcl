@@ -1,33 +1,105 @@
-//! 统一命令表（ARCH-TODO §5 step-2 / B1-a，2026-12-06）。
+//! 统一命令表（ARCH-TODO §5 step-2 / B1-a，2026-12-06；X4 物理合并
+//! 2026-12-09）。
 //!
-//! 一个解释器一张命令表：值存储（procs / commands / ensembles /
-//! import_aliases 四张子表——kind 面的分立保留，§5 的 CmdEntry 物理合并
-//! 是后续融合面）+ **每命名空间一张 Tcl 力学增量序表**（键 = 命令尾名，
-//! [`TclTableOwned`]——insert_find 保位 / 删除原位摘链 / 槽位回收，
-//! B1 止血验证过的机制先例）+ 表世代计数（cmd_cache 的解析缓存老化代数）。
+//! 一个解释器一张命令表：值存储 = **单一 [`VarMap<CmdEntry>`]**（X4：
+//! 原 procs / commands / objects / ensembles / import_aliases 五张平行
+//! 子表物理合并——同键恰一条目，tclsh「一命令一 Var」的物理不变式；
+//! 合并前全表探查证实五咽喉互斥，无同键多 facet 状态）+ **每命名空间
+//! 一张 Tcl 力学增量序表**（键 = 命令尾名，[`TclTableOwned`]——
+//! insert_find 保位 / 删除原位摘链 / 槽位回收，B1 止血验证过的机制
+//! 先例）+ 表世代计数（cmd_cache 的解析缓存老化代数）。
 //!
 //! **权威面**（本步落定的契约）：
 //! - 注册/定义/rename/ensemble/import/expose 的**一切写入**经
-//!   [`CommandTable::note_insert`]（键入任一子表即记序）；一切注销经
-//!   [`CommandTable::note_delete`]（键四表全死才摘链——影子残留仍在表
-//!   时保位，与旧枚举 live() 过滤逐位同律）。
+//!   [`CommandTable::note_insert`]（键入表即记序）；一切注销经
+//!   [`CommandTable::note_delete`]（键全死（含 `::` 双形）才摘链——
+//!   影子残留仍在表时保位，与旧枚举 live() 过滤逐位同律）。
 //! - `info commands` / `info procs` 的枚举序 = 本表的表序
 //!   （[`CommandTable::order_tails`]）——tclsh 的命名空间表本就按尾名
-//!   散列（namespace.n），每 ns 一张序表即其精确同构；旧
-//!   `command_order` 账本 + `tcl_order` 重放随读路径切换退役。
+//!   散列（namespace.n），每 ns 一张序表即其精确同构。
 //! - 序语义 = Tcl 哈希力学：在席重定义保位（insert_find 找到即返）；
-//!   删后重建换位（桶头）；跨子表重注册（影子键 proc→builtin 覆写）
-//!   同「重建」换位——与旧重放的 dedup-to-last 喂序逐位一致（两者对
-//!   同一注册史生成同一桶布局，单测 [`tests::order_matches_replay`] 钉）。
+//!   删后重建换位（桶头）；跨 facet 重注册（proc 覆写 builtin 等）
+//!   同「重建」换位——与旧重放的 dedup-to-last 喂序逐位一致（单测
+//!   [`tests::order_pins_oracle_facts`] 钉）。
+//!
+//! **表搬移类变异的单咽喉**（X4）：[`Interp::cmd_mutate`]（= unlink 源
+//! → 占位律 link 目标 → tier1 双端失效 → 世代老化 → 序漏斗）承载
+//! rename / namespace forget / interp hide·expose 的表搬移段；
+//! [`Interp::cmd_take`]（纯注销，回载荷）与 [`Interp::cmd_link`]（纯
+//! 挂表）是其分解面。facet 载荷的用户可见 trace（rename/delete）需
+//! 用户敲入名（非注册键形），仍由 rename 的 finish_cmd_rename 统一
+//! 触发——不属表机制面。
 //!
 //! 种子序：`TCL_INIT_CMD_ORDER` 保留**序**的职责（canonical 名按
 //! tclsh 注册序灌入表）——白名单职责已随 A1 退役；[`Interp::seed_command_order`]
-//! 把同一目标序列灌入旧账本与本表（读路径切换后只剩本表）。
+//! 把同一目标序列灌入本表。
 
 use super::tclhash::TclTableOwned;
 use super::varmap::{FxHashedMap, FxHashedSet, VarMap};
-use super::{EnsembleDef, ProcDef, Rc};
+use super::{EnsembleDef, Interp, ProcDef, Rc};
 use crate::command::CommandFunc;
+use crate::error::{Error, ErrorCode};
+
+/// 统一命令条目（X4 物理合并）：同键在 [`CommandTable::entries`] 中
+/// 恰一条目——facet 即条目身份（解析 facet 优先序 Proc > Alias >
+/// Ensemble > Object > Builtin 由「单条目」构造性保证，不再靠多表
+/// 探查序）。
+pub(crate) enum CmdEntry {
+    Proc(Rc<ProcDef>),
+    Builtin(CommandFunc),
+    Object(CommandFunc),
+    Ensemble(Rc<EnsembleDef>),
+    /// import 别名（键恒全限定；值 = 源命令键）。
+    Alias(String),
+}
+
+impl CmdEntry {
+    pub(crate) fn as_proc(&self) -> Option<&Rc<ProcDef>> {
+        match self {
+            CmdEntry::Proc(p) => Some(p),
+            _ => None,
+        }
+    }
+    pub(crate) fn as_builtin(&self) -> Option<&CommandFunc> {
+        match self {
+            CmdEntry::Builtin(f) => Some(f),
+            _ => None,
+        }
+    }
+    pub(crate) fn as_object(&self) -> Option<&CommandFunc> {
+        match self {
+            CmdEntry::Object(f) => Some(f),
+            _ => None,
+        }
+    }
+    pub(crate) fn as_ensemble(&self) -> Option<&Rc<EnsembleDef>> {
+        match self {
+            CmdEntry::Ensemble(d) => Some(d),
+            _ => None,
+        }
+    }
+    pub(crate) fn as_alias(&self) -> Option<&String> {
+        match self {
+            CmdEntry::Alias(s) => Some(s),
+            _ => None,
+        }
+    }
+    pub(crate) fn is_proc(&self) -> bool {
+        matches!(self, CmdEntry::Proc(_))
+    }
+    pub(crate) fn is_builtin(&self) -> bool {
+        matches!(self, CmdEntry::Builtin(_))
+    }
+    pub(crate) fn is_object(&self) -> bool {
+        matches!(self, CmdEntry::Object(_))
+    }
+    pub(crate) fn is_ensemble(&self) -> bool {
+        matches!(self, CmdEntry::Ensemble(_))
+    }
+    pub(crate) fn is_alias(&self) -> bool {
+        matches!(self, CmdEntry::Alias(_))
+    }
+}
 
 /// 键 → (命名空间, 尾名)。全表唯一的拆分律（枚举 split 的单源——
 /// `::n1::b` → ("::n1","b")、裸键 "set" → ("::","set")、裸带 :: 的
@@ -47,22 +119,10 @@ pub(crate) fn split_ns_tail(key: &str) -> (String, String) {
 
 /// 统一命令表（见模块注）。
 pub(crate) struct CommandTable {
-    /// 用户 proc（全局裸键 / 命名空间限定键——注册原形键）。
-    pub(crate) procs: VarMap<Rc<ProcDef>>,
-    /// 内建与注册命令（裸键为主；拆分族等限定键）。
-    pub(crate) commands: VarMap<CommandFunc>,
-    /// OO 对象/类命令（X5 facet 迁移，2026-12-07）：键恒全限定
-    /// （`::oo::class` / 用户类 `::C` / 对象 `::oo::ObjN`）——`info
-    /// cmdtype` 回 `object` 的那一族（oracle tclOO 律：对象命令 =
-    /// 命令表一等条目，仅 facet/标签异）。裸名解析走全局回退双形
-    /// 探测（resolve_command_common ③），注册端不再双键灌表。
-    pub(crate) objects: VarMap<CommandFunc>,
-    /// ensemble 定义（限定键）。
-    pub(crate) ensembles: VarMap<Rc<EnsembleDef>>,
-    /// import 别名（键恒全限定；值 = 源命令键）。X15/D1：std SipHash
-    /// → FxHash（fast-hash 纪律——clippy.toml 禁 std HashMap 面；
-    /// import_aliases 的解析热径每次命令分派两探）。
-    pub(crate) import_aliases: FxHashedMap<String, String>,
+    /// X4 物理合并的单一值表：键 = 注册原形（proc 全局裸键 / 命名
+    /// 空间限定键；builtin 裸键为主；object/alias 键恒全限定；
+    /// ensemble 限定键——各 facet 的键形契约不变，仅存储合体）。
+    pub(crate) entries: VarMap<CmdEntry>,
     /// 每命名空间的 Tcl 力学序表（键 = 尾名）。ns 键与
     /// `namespaces` 表的键形一致（"::" / "::n1"）。
     pub(crate) order: FxHashedMap<String, TclTableOwned>,
@@ -101,11 +161,7 @@ pub(crate) struct CommandTable {
 impl CommandTable {
     pub(crate) fn new() -> Self {
         Self {
-            procs: VarMap::default(),
-            commands: VarMap::default(),
-            objects: VarMap::default(),
-            ensembles: VarMap::default(),
-            import_aliases: FxHashedMap::default(),
+            entries: VarMap::default(),
             order: FxHashedMap::default(),
             generation: 0,
             loopctl_redefined: false,
@@ -115,20 +171,292 @@ impl CommandTable {
         }
     }
 
-    /// 引擎内权威活性律：键（或其 `::` 双形变体）在任一子表在席。
+    /// 引擎内权威活性律：键（或其 `::` 双形变体）在表在席。
     /// 与旧枚举的 live() 过滤同一律（键形按注册原形记账，双形探测
-    /// 是账本时代的兼容面——序表时代键仍在四子表，活性判定不变）。
+    /// 是账本时代的兼容面——序表时代键仍在表，活性判定不变）。
     pub(crate) fn is_live(&self, key: &str) -> bool {
-        let hit = |k: &str| {
-            self.procs.contains_key(k)
-                || self.import_aliases.contains_key(k)
-                || self.ensembles.contains_key(k)
-                || self.objects.contains_key(k)
-                || self.commands.contains_key(k)
-        };
+        let hit = |k: &str| self.entries.contains_key(k);
         hit(key)
             || (key.starts_with("::") && hit(&key[2..]))
             || hit(&format!("::{}", key))
+    }
+
+    /// 统一条目读取（facet 分岔单源——旧五表探查链的合并面）。
+    pub(crate) fn entry_get(&self, k: &str) -> Option<&CmdEntry> {
+        self.entries.get(k)
+    }
+
+    // ── Proc facet（X4 机械映射：旧 procs 子表的 op 面）────────────
+
+    pub(crate) fn proc_contains(&self, k: &str) -> bool {
+        matches!(self.entries.get(k), Some(CmdEntry::Proc(_)))
+    }
+
+    pub(crate) fn proc_get(&self, k: &str) -> Option<&Rc<ProcDef>> {
+        match self.entries.get(k) {
+            Some(CmdEntry::Proc(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn proc_get_mut(&mut self, k: &str) -> Option<&mut Rc<ProcDef>> {
+        match self.entries.get_mut(k) {
+            Some(CmdEntry::Proc(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// proc 注册/重定义：**整条目替换**（旧五表时代 proc 定义先摘
+    /// 内建/ensemble/alias 同键条目再插 proc——X4 后单条目天然互斥，
+    /// 覆写即换 facet，序面同「重建」律）。返回旧 **Proc** 载荷（仅
+    /// 当旧条目是 proc——proc.rs 的 note_new/note_reinsert 分岔键）。
+    pub(crate) fn proc_insert(&mut self, k: impl Into<String>, v: Rc<ProcDef>) -> Option<Rc<ProcDef>> {
+        match self.entries.insert(k.into(), CmdEntry::Proc(v)) {
+            Some(CmdEntry::Proc(old)) => Some(old),
+            Some(_) => None,
+            None => None,
+        }
+    }
+
+    /// 仅摘 Proc 条目（他 facet 条目原样保留并回 None——旧
+    /// procs.remove 对非 proc 键回 None 的机械映射）。
+    pub(crate) fn proc_remove(&mut self, k: &str) -> Option<Rc<ProcDef>> {
+        if matches!(self.entries.get(k), Some(CmdEntry::Proc(_))) {
+            match self.entries.remove(k) {
+                Some(CmdEntry::Proc(p)) => Some(p),
+                _ => unreachable!("facet 探测后条目形变"),
+            }
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn proc_iter(&self) -> impl Iterator<Item = (&String, &Rc<ProcDef>)> {
+        self.entries
+            .iter()
+            .filter_map(|(k, e)| e.as_proc().map(|p| (k, p)))
+    }
+
+    pub(crate) fn proc_keys(&self) -> impl Iterator<Item = &String> {
+        self.entries
+            .iter()
+            .filter_map(|(k, e)| e.as_proc().map(|_| k))
+    }
+
+    pub(crate) fn proc_values(&self) -> impl Iterator<Item = &Rc<ProcDef>> {
+        self.entries.iter().filter_map(|(_, e)| e.as_proc())
+    }
+
+    /// 只摘本 facet（他 facet 条目原样保留——旧 procs.retain 的机械
+    /// 映射：闭包只对 proc 载荷求值）。
+    pub(crate) fn proc_retain(&mut self, mut f: impl FnMut(&String, &Rc<ProcDef>) -> bool) {
+        self.entries.retain(|k, e| match e {
+            CmdEntry::Proc(p) => f(k, p),
+            _ => true,
+        });
+    }
+
+    pub(crate) fn proc_clear(&mut self) {
+        self.entries.retain(|_, e| !e.is_proc());
+    }
+
+    // ── Builtin facet ────────────────────────────────────────────────
+
+    pub(crate) fn builtin_contains(&self, k: &str) -> bool {
+        matches!(self.entries.get(k), Some(CmdEntry::Builtin(_)))
+    }
+
+    /// CommandFunc 是 fn 指针（Copy）——值返回（热径零间接）。
+    pub(crate) fn builtin_get(&self, k: &str) -> Option<CommandFunc> {
+        match self.entries.get(k) {
+            Some(CmdEntry::Builtin(f)) => Some(*f),
+            _ => None,
+        }
+    }
+
+    /// 整条目替换；回旧 **Builtin** 载荷（registry 的 is_none 记序键）。
+    pub(crate) fn builtin_insert(&mut self, k: impl Into<String>, v: CommandFunc) -> Option<CommandFunc> {
+        match self.entries.insert(k.into(), CmdEntry::Builtin(v)) {
+            Some(CmdEntry::Builtin(old)) => Some(old),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn builtin_remove(&mut self, k: &str) -> Option<CommandFunc> {
+        if matches!(self.entries.get(k), Some(CmdEntry::Builtin(_))) {
+            match self.entries.remove(k) {
+                Some(CmdEntry::Builtin(f)) => Some(f),
+                _ => unreachable!("facet 探测后条目形变"),
+            }
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn builtin_keys(&self) -> impl Iterator<Item = &String> {
+        self.entries
+            .iter()
+            .filter_map(|(k, e)| e.as_builtin().map(|_| k))
+    }
+
+    pub(crate) fn builtin_len(&self) -> usize {
+        self.entries.values().filter(|e| e.is_builtin()).count()
+    }
+
+    pub(crate) fn builtin_clear(&mut self) {
+        self.entries.retain(|_, e| !e.is_builtin());
+    }
+
+    // ── Object facet ─────────────────────────────────────────────────
+
+    pub(crate) fn object_contains(&self, k: &str) -> bool {
+        matches!(self.entries.get(k), Some(CmdEntry::Object(_)))
+    }
+
+    pub(crate) fn object_get(&self, k: &str) -> Option<CommandFunc> {
+        match self.entries.get(k) {
+            Some(CmdEntry::Object(f)) => Some(*f),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn object_insert(&mut self, k: impl Into<String>, v: CommandFunc) -> Option<CommandFunc> {
+        match self.entries.insert(k.into(), CmdEntry::Object(v)) {
+            Some(CmdEntry::Object(old)) => Some(old),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn object_remove(&mut self, k: &str) -> Option<CommandFunc> {
+        if matches!(self.entries.get(k), Some(CmdEntry::Object(_))) {
+            match self.entries.remove(k) {
+                Some(CmdEntry::Object(f)) => Some(f),
+                _ => unreachable!("facet 探测后条目形变"),
+            }
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn object_keys(&self) -> impl Iterator<Item = &String> {
+        self.entries
+            .iter()
+            .filter_map(|(k, e)| e.as_object().map(|_| k))
+    }
+
+    pub(crate) fn object_clear(&mut self) {
+        self.entries.retain(|_, e| !e.is_object());
+    }
+
+    // ── Ensemble facet ───────────────────────────────────────────────
+
+    pub(crate) fn ensemble_contains(&self, k: &str) -> bool {
+        matches!(self.entries.get(k), Some(CmdEntry::Ensemble(_)))
+    }
+
+    pub(crate) fn ensemble_get(&self, k: &str) -> Option<&Rc<EnsembleDef>> {
+        match self.entries.get(k) {
+            Some(CmdEntry::Ensemble(d)) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ensemble_get_mut(&mut self, k: &str) -> Option<&mut Rc<EnsembleDef>> {
+        match self.entries.get_mut(k) {
+            Some(CmdEntry::Ensemble(d)) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ensemble_insert(&mut self, k: impl Into<String>, v: Rc<EnsembleDef>) -> Option<Rc<EnsembleDef>> {
+        match self.entries.insert(k.into(), CmdEntry::Ensemble(v)) {
+            Some(CmdEntry::Ensemble(old)) => Some(old),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ensemble_remove(&mut self, k: &str) -> Option<Rc<EnsembleDef>> {
+        if matches!(self.entries.get(k), Some(CmdEntry::Ensemble(_))) {
+            match self.entries.remove(k) {
+                Some(CmdEntry::Ensemble(d)) => Some(d),
+                _ => unreachable!("facet 探测后条目形变"),
+            }
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn ensemble_keys(&self) -> impl Iterator<Item = &String> {
+        self.entries
+            .iter()
+            .filter_map(|(k, e)| e.as_ensemble().map(|_| k))
+    }
+
+    pub(crate) fn ensemble_retain(&mut self, mut f: impl FnMut(&String, &Rc<EnsembleDef>) -> bool) {
+        self.entries.retain(|k, e| match e {
+            CmdEntry::Ensemble(d) => f(k, d),
+            _ => true,
+        });
+    }
+
+    pub(crate) fn ensemble_clear(&mut self) {
+        self.entries.retain(|_, e| !e.is_ensemble());
+    }
+
+    // ── Alias facet（import_aliases）────────────────────────────────
+
+    pub(crate) fn alias_contains(&self, k: &str) -> bool {
+        matches!(self.entries.get(k), Some(CmdEntry::Alias(_)))
+    }
+
+    pub(crate) fn alias_get(&self, k: &str) -> Option<&String> {
+        match self.entries.get(k) {
+            Some(CmdEntry::Alias(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// 整条目替换；回旧 **Alias** 载荷。
+    pub(crate) fn alias_insert(&mut self, k: impl Into<String>, v: String) -> Option<String> {
+        match self.entries.insert(k.into(), CmdEntry::Alias(v)) {
+            Some(CmdEntry::Alias(old)) => Some(old),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn alias_remove(&mut self, k: &str) -> Option<String> {
+        if matches!(self.entries.get(k), Some(CmdEntry::Alias(_))) {
+            match self.entries.remove(k) {
+                Some(CmdEntry::Alias(s)) => Some(s),
+                _ => unreachable!("facet 探测后条目形变"),
+            }
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn alias_iter(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.entries.iter().filter_map(|(k, e)| match e {
+            CmdEntry::Alias(s) => Some((k, s)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn alias_keys(&self) -> impl Iterator<Item = &String> {
+        self.entries
+            .iter()
+            .filter_map(|(k, e)| e.as_alias().map(|_| k))
+    }
+
+    pub(crate) fn alias_retain(&mut self, mut f: impl FnMut(&String, &String) -> bool) {
+        self.entries.retain(|k, e| match e {
+            CmdEntry::Alias(s) => f(k, s),
+            _ => true,
+        });
+    }
+
+    pub(crate) fn alias_clear(&mut self) {
+        self.entries.retain(|_, e| !e.is_alias());
     }
 
     /// 统一命令类型查询（ARCH-TODO X4/X5）：单源解析 `name` 的真实命令
@@ -336,6 +664,97 @@ impl CommandTable {
     }
 }
 
+// ── X4 表搬移单咽喉（cmd_mutate 家族）────────────────────────────────
+//
+// unlink 源 → 占位律 link 目标 → tier1 双端失效 → 世代老化 → 序漏斗
+// （note_new/note_delete）。承载 rename 的表搬移段 / namespace forget /
+// interp hide·expose；facet 侧的用户可见 trace（rename/delete——需用户
+// 敲入名形，非注册键形）仍由 rename 的 finish_cmd_rename 统一触发。
+
+impl Interp {
+    /// 纯注销：键出 [`CommandTable::entries`]（原样返回条目载荷），
+    /// 随后 tier1 失效 + 世代老化 + 序摘链（note_delete_command——
+    /// 键全死含 `::` 双形才摘，序表无墓碑律同旧）。键不在表 = None，
+    /// 零副作用。
+    pub(crate) fn cmd_take(&mut self, src_key: &str) -> Option<CmdEntry> {
+        let entry = self.cmd.entries.remove(src_key)?;
+        crate::interp::vm_exec::note_tier1_mutation(self, src_key);
+        self.note_cmd_mutation();
+        self.note_delete_command(src_key);
+        Some(entry)
+    }
+
+    /// 纯挂表：条目入 [`CommandTable::entries`]。占位律
+    /// （tclBasic.c:3179）：目标键已被任何 facet 占用 = 错
+    /// （`can't rename to "X": command already exists`——调用方有更
+    /// 精确文案面时先自行预检，如 expose 的 TCL EXPOSE COMMAND
+    /// EXISTS）。挂上后 note_new_command（序面 = 桶头位）+ tier1
+    /// 失效 + 世代老化。
+    pub(crate) fn cmd_link(&mut self, dst_key: &str, entry: CmdEntry) -> crate::error::Result<()> {
+        if self.cmd.entries.contains_key(dst_key) {
+            crate::interp::commands::list::set_error_code(self, "TCL COMMAND EXISTS");
+            return Err(Error::runtime(
+                format!("can't rename to \"{}\": command already exists", dst_key),
+                ErrorCode::Generic,
+            ));
+        }
+        self.cmd.entries.insert(dst_key.to_string(), entry);
+        self.note_new_command(dst_key);
+        crate::interp::vm_exec::note_tier1_mutation(self, dst_key);
+        self.note_cmd_mutation();
+        Ok(())
+    }
+
+    /// 表搬移单咽喉：unlink 源 → 占位律 link 目标（空目标 = 纯注销）
+    /// → tier1 双端失效 → 世代老化 → 序漏斗（源摘链 / 目标桶头位）。
+    /// 占位冲突时源条目原样恢复（原子性——表无净变化）。
+    ///
+    /// proc 载荷的 qualified_name 随目标键重写（proc facet 的键形契约
+    /// ——rename proc 臂同款）；目标空且载荷是 proc 时
+    /// purge_proc_artifacts（statics/闭包连带清理，同款）。facet 侧的
+    /// 连带面（alias 级联 move_alias_origins、oo 状态迁移、zlib 流、
+    /// categories/meta 平移、rename/delete trace——需用户敲入名形）
+    /// 仍属调用方。
+    pub(crate) fn cmd_mutate(&mut self, src_key: &str, dst_key: &str) -> crate::error::Result<()> {
+        let Some(mut entry) = self.cmd.entries.remove(src_key) else {
+            return Ok(());
+        };
+        if dst_key.is_empty() {
+            crate::interp::vm_exec::note_tier1_mutation(self, src_key);
+            self.note_cmd_mutation();
+            if let CmdEntry::Proc(p) = &entry {
+                self.purge_proc_artifacts(p);
+            }
+            self.note_delete_command(src_key);
+            return Ok(());
+        }
+        if self.cmd.entries.contains_key(dst_key) {
+            self.cmd.entries.insert(src_key.to_string(), entry);
+            crate::interp::commands::list::set_error_code(self, "TCL COMMAND EXISTS");
+            return Err(Error::runtime(
+                format!("can't rename to \"{}\": command already exists", dst_key),
+                ErrorCode::Generic,
+            ));
+        }
+        if let CmdEntry::Proc(p) = &mut entry {
+            let new_qn: Rc<str> = if dst_key.starts_with("::") {
+                Rc::from(dst_key)
+            } else {
+                Rc::from(format!("::{}", dst_key))
+            };
+            Rc::make_mut(p).qualified_name = Some(new_qn);
+        }
+        self.cmd.entries.insert(dst_key.to_string(), entry);
+        // tier1 双端失效 + 世代老化 + 序漏斗（目标新表项 = 桶头位；
+        // 源键全死即摘链——序表无墓碑律）。
+        crate::interp::vm_exec::note_tier1_mutation(self, src_key);
+        self.note_new_command(dst_key);
+        self.note_cmd_mutation();
+        self.note_delete_command(src_key);
+        Ok(())
+    }
+}
+
 impl Default for CommandTable {
     fn default() -> Self {
         Self::new()
@@ -446,13 +865,14 @@ mod tests {
             .collect();
         for t in &raw {
             let full = format!("::{}", t);
-            let ok = interp.cmd.procs.contains_key(t)
-                || interp.cmd.procs.contains_key(&full)
-                || interp.cmd.import_aliases.contains_key(&full)
-                || interp.cmd.ensembles.contains_key(&full)
-                || interp.cmd.commands.contains_key(t)
-                || interp.cmd.commands.contains_key(&full);
-            assert!(ok, ":: 序表幽灵项：{}（四表全无）", t);
+            let ok = interp.cmd.proc_contains(t)
+                || interp.cmd.proc_contains(&full)
+                || interp.cmd.alias_contains(&full)
+                || interp.cmd.ensemble_contains(&full)
+                || interp.cmd.builtin_contains(t)
+                || interp.cmd.builtin_contains(&full)
+                || interp.cmd.object_contains(&full);
+            assert!(ok, ":: 序表幽灵项：{}（全表无）", t);
         }
         // 列出面 ⊆ 序表面（裸 pattern 的列出形 = 尾名；除 ns 内合成面
         // my/myclass）。
@@ -476,5 +896,124 @@ mod tests {
         interp.eval("proc zz {} {}").unwrap();
         assert!(interp.cmd.registration_sequence().is_empty());
         assert!(interp.cmd.is_live("::zz"));
+    }
+
+    /// X4 合并不变式 battery：覆盖注册/遮蔽/rename/hide/expose/import/
+    /// forget/ensemble/oo/coroutine/unknown/namespace delete 的脚本
+    /// battery，逐 interp 验证「entries 同键恰一条目」（物理构造保证）
+    /// 与「活性律 = 序表律」一致（entries 全员 live；live 键全在
+    /// entries——含 :: 双形）。合并前本测试枚举五表双 facet（实证：
+    /// 五咽喉互斥，无同键多 facet 状态）。
+    #[test]
+    fn probe_dual_facet_keys() {
+        // 依赖成组的片段各自一个 fresh Interp（set/unset 遮蔽会破坏
+        // oo 内部的单参 set 调用，不能与 oo 组共 interp）。
+        let groups: Vec<(&str, &str)> = vec![
+            (
+                "遮蔽面",
+                r#"
+                proc set {a b} { return "shadowed $a $b" }
+                proc ::unset {x} { return "u $x" }
+                proc unknown {args} { return "u" }
+                proc ::unknown {args} { return "u2" }
+                rename unknown {}
+                proc dup {a} { return $a }
+                proc dup {a} { return $a }
+                proc objname {} {}
+                rename objname {}
+                proc ::oo::ObjShadow {} { return x }
+            "#,
+            ),
+            (
+                "rename/import/ensemble 面",
+                r#"
+                proc p1 {} {}
+                rename p1 p2
+                proc q1 {} {}
+                namespace eval ::n1 { proc p1 {} {} }
+                namespace eval ::n1 { namespace ensemble create -command ::n1::ens -map {s {return S}} }
+                namespace eval ::n1 { namespace export p1 }
+                namespace eval ::n2 { proc q1 {} {}; namespace export q1 }
+                namespace eval ::n1 { namespace import ::n2::q1 }
+                namespace eval ::n1 { namespace forget ::n2::q1 }
+                namespace eval ::n3 { proc gone {} {} }
+                namespace delete ::n3
+            "#,
+            ),
+            (
+                "oo 面",
+                r#"
+                oo::class create ::ooN::C { method m1 {} { return 1 } }
+                ::ooN::C create o1
+                oo::copy o1 o2
+                rename o2 o3
+                o3 destroy
+                ::ooN::C create o4
+                o4 destroy
+            "#,
+            ),
+            (
+                "coroutine 面",
+                r#"
+                proc gen {} { yield; return done }
+                coroutine cor1 gen
+                cor1
+                catch { rename cor1 {} }
+            "#,
+            ),
+            (
+                "interp hide/expose 面",
+                r#"
+                interp create child
+                child eval { proc pp {} { return 1 } }
+                child eval { rename pp qq }
+                interp hide child qq
+                interp expose child qq
+                child eval { qq }
+                interp delete child
+            "#,
+            ),
+            (
+                "proc/object 互相覆盖面",
+                r#"
+                oo::class create ::Ko { method m {} { return m } }
+                ::Ko create ox
+                proc ox {} { return px }
+                proc p9 {} { return p9 }
+                catch { ::Ko create p9 }
+            "#,
+            ),
+        ];
+        let mut failed: Vec<String> = Vec::new();
+        for (label, script) in &groups {
+            let mut interp = Interp::new();
+            if let Err(e) = interp.eval(script) {
+                failed.push(format!("{}: {}", label, e));
+            }
+            // entries 同键恰一条目（单 VarMap 构造性保证——此断言只钉
+            // 活性律的一致面：entries 全员 live、live 键全在 entries）。
+            for k in interp.cmd.entries.keys() {
+                assert!(
+                    interp.cmd.is_live(k),
+                    "[{}] entries 键 {} 失活（活性律断裂）",
+                    label,
+                    k
+                );
+            }
+            for t in interp.cmd.order_tails("::") {
+                let full = format!("::{}", t);
+                assert!(
+                    interp.cmd.is_live(&full) || interp.cmd.is_live(t),
+                    "[{}] 序表项 ::{} 无 entries 残体（幽灵）",
+                    label,
+                    t
+                );
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "分段求值失败（探针覆盖不全）：{:?}",
+            failed
+        );
     }
 }

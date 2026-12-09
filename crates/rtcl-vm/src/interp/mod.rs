@@ -2602,9 +2602,9 @@ impl Interp {
             "::tcl::HistNextID",
         ];
         for key in keys {
-            self.cmd.procs.remove(key);
-            self.cmd.commands.remove(key);
-            self.cmd.import_aliases.remove(key);
+            self.cmd.proc_remove(key);
+            self.cmd.builtin_remove(key);
+            self.cmd.alias_remove(key);
         }
         // 序面 = 重放式强制摘除（§5 step-2）：旧账本时代本路径对
         // command_order 做 retain（含 `::tcl::history` ensemble——表里

@@ -78,8 +78,8 @@ mod resolve;
 pub(crate) use info::cmd_info_entry;
 pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use model::{
-    cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, oo_frame_keys, oo_method_exit_tag,
-    OoState,
+    cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, oo_ctx_resume, oo_ctx_suspend,
+    oo_frame_keys, oo_frame_keys_at, oo_method_exit_tag, ActiveMethod, OoState,
 };
 
 use defwords::*;

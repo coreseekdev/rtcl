@@ -373,11 +373,11 @@ impl Drop for Restore {
 /// Run `f` on the interpreter at `path`; its error becomes `interp`'s as it
 /// was there — the message, the errorCode, the errorInfo — as for
 /// `interp eval`.
-fn run_eval<R>(
+fn run_eval(
     interp: &mut Interp,
     path: &str,
-    f: impl FnOnce(&mut Interp) -> Result<R>,
-) -> Result<R> {
+    f: impl FnOnce(&mut Interp) -> Result<Value>,
+) -> Result<Value> {
     match with_child(interp, path, |child| {
         // The evaluation starts a new error in the child, and the state it
         // starts from comes back when it is over: an error the caller
@@ -386,6 +386,16 @@ fn run_eval<R>(
         let r = f(child);
         let state = child.error_state();
         child.error_restore(saved);
+        // Child-eval 边界完成码物化（oracle ChildEval 的
+        // Tcl_AllowExceptions + eval 边界 TclUpdateReturnInfo 律，
+        // 2026-12-10 探针钉形）：`return v` → OK v（此前 Return 完成
+        // 码逸出边界，`interp eval child {return 42}` 把 Return 抛回
+        // 调用方——顶层即静默终止）；`-code error/break/continue/N`
+        // 照原完成码穿过（catch 3/4/N、error 文本照传）。
+        let r = match r {
+            Err(e) if e.is_return() => child.decode_proc_return(e),
+            other => other,
+        };
         (r, state)
     }) {
         Ok((Ok(v), _)) => Ok(v),

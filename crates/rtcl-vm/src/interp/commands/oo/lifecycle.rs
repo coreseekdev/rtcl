@@ -310,7 +310,11 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
             });
             return Err(e);
         }
-        if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &rest[1], "class", 2, rest.len() + 1) {
+        // 定义脚本词锚（oo-22 机制；TIP 280 词位律）：create 形的全命令
+        // = [classCmd, create, name, script]——脚本词位 = rest.len()+1，
+        // 词总数 = rest.len()+2（此前沿用 oo::define 形的 2/rest.len()+1，
+        // 与 4 词命令的字面量词序错位 → 锚落空 → type proc line 1）。
+        if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &rest[1], "class", rest.len() + 1, rest.len() + 2) {
             if let Some((dk_id, dns_id)) = created_delegate {
                 with_oo_name(interp, dk_id, |interp, dk| {
                     with_oo_name(interp, dns_id, |interp, dns| {

@@ -199,6 +199,29 @@ pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, St
     }
 }
 
+/// 指定帧栈位（frames 下标）的 OO 方法语境键（oo-22.3-6 机制扩展，
+/// tclCmdIL.c TclInfoFrame 的 procPtr->cmdPtr ExtraFrameInfo 律：
+/// ExtraFrameInfo 挂在**方法体帧**上——任意帧位的命令帧，其所属
+/// CallFrame 是 OO 方法实现帧时都产出 method/class|object 键，如
+/// `info frame -1`（dump 的调用方 = Work 体帧）。同帧位多语境
+/// （next 链逐条目推栈）取栈顶 = 最内实现。
+pub(crate) fn oo_frame_keys_at(
+    interp: &Interp,
+    frames_idx: usize,
+) -> Option<(String, &'static str, String)> {
+    let a = interp
+        .oo
+        .active
+        .iter()
+        .rev()
+        .find(|a| a.frame_depth == frames_idx)?;
+    let method = interp.oo.name_of(a.method).to_string();
+    match a.chain.get(a.index)?.owner {
+        Owner::Class(cid) => Some((method, "class", interp.oo.name_of(cid).to_string())),
+        Owner::Object => Some((method, "object", interp.oo.name_of(a.obj).to_string())),
+    }
+}
+
 /// 当前出口帧是否为 OO 方法实现帧（类或对象自有方法，含 `next` 目标
 /// 帧）。CALL 条目抑制与出口帧 tag 共用同一判据：调用帧仍在栈上
 /// （len = depth + 1，与 cleanup_active 的 depth >= len 弹出判据互补）。
@@ -209,6 +232,42 @@ pub(crate) fn oo_method_frame(interp: &Interp) -> bool {
         .last()
         .map(|a| a.frame_depth + 1 == interp.frames.len())
         .unwrap_or(false)
+}
+
+// ── 协程 OO 语境冻结/回放（oo-22.3-6，Bug 87271f7cd6）──────────────────
+// tclsh 机制映射（tclOOMethod.c ProcedureMethod 的 Command cmd +
+// ExtraFrameInfo efi）：方法体的 procPtr->cmdPtr 指向随方法走的隐命令，
+// 其 clientData 携带 method/class|object 帧信息面——协程挂起（yield）
+// 时帧链随记录冻结，`my`/`next` 的私有语境与 info frame 的 OO 键在
+// resume 回放时照常可见。rtcl 的对应物 = ActiveMethod 栈随帧链同进同
+// 出：挂起摘出（frame_depth 平移到记录坐标），恢复回栈（平移回栈坐标）。
+// coro.rs 在挂起/恢复边界调用此对助手（单源）。
+
+/// 摘出 `frames_base` 之上的全部活跃方法语境（挂起边界）。返回底→顶序
+/// 的条目，frame_depth 已平移到记录坐标（0 = 记录帧链底）。
+pub(crate) fn oo_ctx_suspend(interp: &mut Interp, frames_base: usize) -> Vec<ActiveMethod> {
+    let mut moved: Vec<ActiveMethod> = Vec::new();
+    while let Some(a) = interp.oo.active.last() {
+        if a.frame_depth >= frames_base {
+            let mut a = interp.oo.active.pop().unwrap();
+            a.frame_depth -= frames_base;
+            moved.push(a);
+        } else {
+            break;
+        }
+    }
+    moved.reverse();
+    moved
+}
+
+/// 回放冻结的方法语境（恢复边界）：frame_depth 平移回栈坐标后按原栈序
+/// 压回。与 [`Self::oo_ctx_suspend`] 严格成对（终态路径的条目由 coro.rs
+/// 以同函数摘出后丢弃）。
+pub(crate) fn oo_ctx_resume(interp: &mut Interp, frames_base: usize, entries: Vec<ActiveMethod>) {
+    for mut a in entries {
+        a.frame_depth += frames_base;
+        interp.oo.active.push(a);
+    }
 }
 
 /// One resolvable link in a method chain.

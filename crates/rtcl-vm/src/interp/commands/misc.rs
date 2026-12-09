@@ -2161,31 +2161,54 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             out.push_str(&format!(" line {}", line));
             if kind == crate::interp::tip280::CmdFrameKind::Source {
                 if let Some(f) = &file {
-                    out.push_str(&format!(" file {}", crate::value::tcl_quote(f)));
+                    // file 键单点绝对化（oracle TclEvalEx 的
+                    // Tcl_FSGetNormalizedPath 律，2026-12-10 探针钉形：
+                    // 相对路径脚本/source 的 file 键恒绝对路径）。
+                    // errorInfo 的 (file "..." line N) 帧走 script_name
+                    // 原样，不经此点——两面对拍钉定各自形态。
+                    let shown = if f.starts_with('/') {
+                        f.to_string()
+                    } else {
+                        match std::env::current_dir() {
+                            Ok(cwd) => format!("{}/{}", cwd.to_string_lossy(), f),
+                            Err(_) => f.to_string(),
+                        }
+                    };
+                    out.push_str(&format!(" file {}", crate::value::tcl_quote(&shown)));
                 }
             }
             out.push_str(&format!(" cmd {}", cmd_rendered));
+            // oo-22 机制映射（tclCmdIL.c TclInfoFrame 的 OO 帧）：方法
+            // 体帧 = `method <名>` + `class <定义类>` / `object <对象>`
+            // 键（替换 proc 键位——oracle 22.1 钉形无 proc 键）。内层帧
+            // （pos == top_level）= ActiveMethod 顶条（oo_method_frame
+            // 同构判据）；深层帧 = 帧位 p 的 CallFrame（frames[p-2]）
+            // 所属方法语境——tclsh 的 ExtraFrameInfo 挂在方法体帧上，
+            // 任意帧位逐帧产出（oo-22.3-6 的 `info frame -1` 面）。
+            let oo_keys = if pos == top_level {
+                crate::interp::commands::oo::oo_frame_keys(interp)
+            } else if pos >= 2 {
+                // 深层帧 = 该命令帧的 call_frame_id 反查 CallFrame 栈位
+                // （p-2 算术在事件回调 Eval 根帧在场时错位——回调根帧
+                // 无 CallFrame；oracle 的 CmdFrame 自带 framePtr）。
+                interp
+                    .frames
+                    .iter()
+                    .rposition(|f| f.frame_id == call_frame_id)
+                    .and_then(|idx| crate::interp::commands::oo::oo_frame_keys_at(interp, idx))
+            } else {
+                None
+            };
             if let Some(term) = &lambda_term {
                 out.push_str(&format!(" lambda {}", crate::value::tcl_quote(term)));
             } else if let Some(pn) = &proc_name {
-                // OO 方法帧：proc 键让位 method/class|object 键（oracle
-                // 22.1 钉形无 proc 键）。
-                let oo_frame = pos == top_level
-                    && crate::interp::commands::oo::oo_frame_keys(interp).is_some();
-                if !oo_frame {
+                if oo_keys.is_none() {
                     out.push_str(&format!(" proc {}", crate::value::tcl_quote(pn)));
                 }
             }
-            // oo-22 机制映射（tclCmdIL.c TclInfoFrame 的 OO 帧）：方法
-            // 体帧 = `method <名>` + `class <定义类>` / `object <对象>`
-            // 键（替换 proc 键位——oracle 22.1 钉形 `method frames class
-            // ::c level 0`）。判据 = 当前帧仍在栈的 ActiveMethod 顶条
-            //（oo_method_frame 同构），条目 owner = 声明类/对象。
-            if pos == top_level {
-                if let Some((method, kind, owner)) = crate::interp::commands::oo::oo_frame_keys(interp) {
-                    out.push_str(&format!(" method {}", crate::value::tcl_quote(&method)));
-                    out.push_str(&format!(" {} {}", kind, crate::value::tcl_quote(&owner)));
-                }
+            if let Some((method, kind, owner)) = oo_keys {
+                out.push_str(&format!(" method {}", crate::value::tcl_quote(&method)));
+                out.push_str(&format!(" {} {}", kind, crate::value::tcl_quote(&owner)));
             }
             let vis = interp.visible_var_frame_ids();
             let top_vis = vis.len().saturating_sub(1);

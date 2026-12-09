@@ -1189,6 +1189,13 @@ pub struct Interp {
     pub(crate) phys_call_frame: (u64, Option<Rc<str>>, Option<Rc<str>>),
     /// TIP #280 command-frame stack (`iPtr->cmdFramePtr` in Tcl 9.1).
     pub(crate) cmd_frames: Vec<tip280::CmdFrame>,
+    /// 协程挂起展开中的 CmdFrame 停放位（oo-22.3-6/X15）。cmd_yield/
+    /// cmd_yieldto 置位后，suspend 错误沿协程自身栈展开，各边界
+    /// （call_proc/catch/uplevel…）的 pop_cmd_frame 把弹出的帧改道
+    /// 入此栈（它们全部属于协程帧链——tclsh 的 CmdFrame 随 ExecEnv
+    /// 冻结同构）；collect_suspend 取走随记录冻结，resume 回放时压回
+    /// cmd_frames。None = 非挂起展开（pop 照常丢弃）。
+    pub(crate) coro_suspend_park: Option<Vec<tip280::CmdFrame>>,
     /// TIP #280 literal-argument provenance table (`iPtr->lineLAPtr` in Tcl 9.1).
     pub(crate) line_la: HashMap<usize, tip280::LiteralArgLoc>,
     /// TIP #280 total commands executed in this interpreter (`info cmdcount`).
@@ -1580,6 +1587,7 @@ impl Interp {
             next_frame_id: 1,
             phys_call_frame: (0, None, None),
             cmd_frames: Vec::new(),
+            coro_suspend_park: None,
             line_la: HashMap::default(),
             cmd_count: 0,
             pending_exit: None,

@@ -4338,7 +4338,7 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                     return copy_source_pending(interp, job)
                 }
                 Err(e) => {
-                    job.error = Some(format!("error reading \"{}\": {}", job.from, e));
+                    job.error = Some(copy_err_msg(true, &job.from, &e));
                     return CopyStep::Done(job.copied);
                 }
             }

@@ -4369,6 +4369,15 @@ impl Channel for FileChannel {
 /// A channel wrapping a child process's stdin/stdout.
 pub(crate) struct PipeChannel {
     child: std::process::Child,
+    /// 管线其余阶段的子进程（tclPipe.c TclCreatePipeline：`|` 分段每段
+    /// 一进程；pids()/close 的 wait 全量覆盖）。首段在 `child`。
+    extra_children: Vec<std::process::Child>,
+    /// 子进程 stderr 捕获读端（Tcl_OpenCommandChannel 的 TCL_STDERR
+    /// 面：open 管线的 stderr 进临时文件——TclpCreateTempFile(NULL)——
+    /// close 时读回：内容非空 → close 报错（内容为消息）；全空且子进程
+    /// 退出码非 0 → "child process exited abnormally"（TclClosePipeChannel
+    /// 律，io-20.5/io-58.1 oracle 钉形 2026-12-10）。
+    stderr_capture: Option<std::fs::File>,
     reader: Option<BufReader<std::process::ChildStdout>>,
     writer: Option<std::process::ChildStdin>,
     at_eof: bool,
@@ -4388,8 +4397,33 @@ impl PipeChannel {
         let stdin = child.stdin.take();
         PipeChannel {
             child,
+            extra_children: Vec::new(),
+            stderr_capture: None,
             reader: stdout.map(BufReader::new),
             writer: stdin,
+            at_eof: false,
+            blocking: true,
+            would_block: false,
+            out_buf: Vec::new(),
+        }
+    }
+
+    /// 管线通道（TclCreatePipeline 全量面）：首段 + 中间段 + 显式 os
+    /// pipe 端 + stderr 捕获读端（对应 TclpCreateCommandChannel(outPipe,
+    /// inPipe, errFile, numPids, pidPtr)）。
+    pub fn from_parts(
+        child: std::process::Child,
+        extra_children: Vec<std::process::Child>,
+        reader: Option<std::process::ChildStdout>,
+        writer: Option<std::process::ChildStdin>,
+        stderr_capture: Option<std::fs::File>,
+    ) -> Self {
+        PipeChannel {
+            child,
+            extra_children,
+            stderr_capture,
+            reader: reader.map(BufReader::new),
+            writer,
             at_eof: false,
             blocking: true,
             would_block: false,
@@ -4400,7 +4434,73 @@ impl PipeChannel {
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
+
+    /// close 的子进程收尾（TclClosePipeChannel）：全量 wait + stderr
+    /// 捕获读回。错误形：stderr 内容（剥一个尾 \n）→ 内容即消息
+    /// （EC NONE）；无 stderr 且任一子退出码非 0 → "child process
+    /// exited abnormally"（EC CHILDSTATUS pid code）。
+    fn wait_and_collect(&mut self) -> io::Result<()> {
+        let mut status: Option<i32> = None;
+        let pid0 = self.child.id();
+        if let Ok(st) = self.child.wait() {
+            status = st.code();
+        }
+        for c in self.extra_children.iter_mut() {
+            let _ = c.wait();
+        }
+        // stderr 捕获读回（temp 文件读端——读尽为止）。
+        if let Some(f) = self.stderr_capture.as_mut() {
+            use std::io::Read as _;
+            let mut content = Vec::new();
+            let _ = f.read_to_end(&mut content);
+            let mut text = String::from_utf8_lossy(&content).into_owned();
+            // 剥一个尾 \n（tclPipe.c：同命令输出多余换行的剥除位）。
+            if text.ends_with('\n') {
+                text.pop();
+                if text.ends_with('\r') {
+                    text.pop();
+                }
+            }
+            if !text.is_empty() {
+                return Err(io::Error::other(PipeCloseError {
+                    text,
+                    child_status: None,
+                }));
+            }
+        }
+        if let Some(code) = status {
+            if code != 0 {
+                return Err(io::Error::other(PipeCloseError {
+                    text: "child process exited abnormally".to_string(),
+                    child_status: Some((pid0, code)),
+                }));
+            }
+        }
+        Ok(())
+    }
 }
+
+/// close 的管线子进程错误载荷（read_io_err 同款 downcast 位）：text =
+/// close 报错消息；child_status = 退出码非 0 的 (首段 pid, code)——
+/// errorCode CHILDSTATUS <pid> <code>（tclProcess.c 钉形）。
+pub(crate) struct PipeCloseError {
+    pub text: String,
+    pub child_status: Option<(u32, i32)>,
+}
+
+impl std::fmt::Debug for PipeCloseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PipeCloseError").field("text", &self.text).finish()
+    }
+}
+
+impl std::fmt::Display for PipeCloseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for PipeCloseError {}
 
 impl Channel for PipeChannel {
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -4497,6 +4597,11 @@ impl Channel for PipeChannel {
             // 有数据 = 现实可读——EWOULDBLOCK 位摘除（下轮 fill 的
             // EAGAIN 再落）。
             self.would_block = false;
+            // 管道 EOF 非永久面（io-73.3/73.4/73.5 oracle 钉形
+            // 2026-12-10）：写端续写后 read()==0 之外再现数据 → EOF 位
+            // 撤销（tclIO.c ReadChars 每次入口 ResetFlag CHANNEL_EOF 的
+            // 管道对应面；文件 EOF 恒定不受此影响）。
+            self.at_eof = false;
         }
         Ok(buf)
     }
@@ -4516,8 +4621,9 @@ impl Channel for PipeChannel {
     fn close(mut self: Box<Self>) -> io::Result<()> {
         drop(self.writer.take());
         drop(self.reader.take());
-        let _ = self.child.wait();
-        Ok(())
+        // TclClosePipeChannel：全段 wait + stderr 捕获读回（错误形见
+        // wait_and_collect）。
+        self.wait_and_collect()
     }
     fn close_at_exit(mut self: Box<Self>) -> io::Result<()> {
         // Leaving the process: drop the pipe ends — the child reads EOF,
@@ -4526,6 +4632,7 @@ impl Channel for PipeChannel {
         // (`set f [open "|sleep 3"]; exit 0` took 3 seconds here).
         drop(self.writer.take());
         drop(self.reader.take());
+        drop(self.stderr_capture.take());
         Ok(())
     }
     #[cfg(unix)]
@@ -4584,7 +4691,11 @@ impl Channel for PipeChannel {
         }
         Some(Ok(()))
     }
-    fn pids(&self) -> Vec<u32> { vec![self.child.id()] }
+    fn pids(&self) -> Vec<u32> {
+        let mut v = vec![self.child.id()];
+        v.extend(self.extra_children.iter().map(|c| c.id()));
+        v
+    }
     /// B 面（io-53.4）：非阻塞写溢出队列面（emit_overflowable /
     /// bg_flush_step 的落点；pending output 计数同步）。
     fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> {

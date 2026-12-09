@@ -418,10 +418,12 @@ pub(super) fn unknown_method_error(
         // 核心私有方法与全部链名已由上面的 include_private 分支收齐；
         // `unknown` 无实体也进清单（`my` 的转调兜底名）。
         names.push("unknown".to_string());
-    } else if fw.iter().any(|n| n == "destroy") {
+    } else if fw.iter().any(|n| n == "destroy") && !hidden.iter().any(|n| n == "destroy") {
         // destroy 的可见性与 full_walk 一致——类链 hidden（unexport
         // destroy）已在 walk 里排除，这里不能凭对象 hidden 无条件重推
-        // （否则全隐藏判定永不触发——实测回归点）。
+        // （否则全隐藏判定永不触发——实测回归点）；对象级 hidden
+        // （oo::objdefine o unexport destroy，oo-1.6）同样要排除——
+        // tclOOBasic.c TclOOUnknownMethod：可见方法集为空时的消息裁决。
         names.push("destroy".to_string());
     }
     if key == "::oo::class" {
@@ -429,12 +431,15 @@ pub(super) fn unknown_method_error(
     }
     names.sort();
     names.dedup();
-    // D-41⑥：全部可见方法被隐藏（如 unexport destroy）时的消息。
-    // 键用 canonical（tclsh ::o）。
+    // D-41⑥：全部可见方法被隐藏（如 unexport destroy）时的消息
+    // （tclOOBasic.c "Special message when there are no visible methods
+    // at all"：public 调用 = "has no visible methods"，private（my）
+    // 调用 = "has no methods"）。键用 canonical（tclsh ::o）。
     if names.is_empty() {
         return Error::Msg(format!(
-            "object \"{}\" has no visible methods",
-            key
+            "object \"{}\" has no {}",
+            key,
+            if include_private { "methods" } else { "visible methods" }
         ));
     }
     let _ = typed;

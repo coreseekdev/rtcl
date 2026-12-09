@@ -232,6 +232,12 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
         return Err(Error::wrong_args_with_usage(typed, 2, 2, "create objectName ?arg ...?"));
     }
     let name_typed = rest[0].as_str().to_string();
+    // tclOOBasic.c TclOO_Class_Create（oo-1.4）：空对象名在创建前拒绝
+    // （len == 0 → "object name must not be empty"，TCL OO EMPTY_NAME）。
+    if name_typed.is_empty() {
+        crate::interp::commands::list::set_error_code(interp, "TCL OO EMPTY_NAME");
+        return Err(Error::Msg("object name must not be empty".to_string()));
+    }
     let canonical = qualify(&interp.syms.borrow().get(interp.current_namespace), &name_typed);
     ensure_parent_namespaces(interp, &canonical);
     if command_exists_any(interp, &canonical) {

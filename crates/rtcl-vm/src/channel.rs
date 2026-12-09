@@ -5472,7 +5472,7 @@ mod tests {
         let capture = Arc::new(Mutex::new(Vec::new()));
         let mut table = ChannelTable::new();
         table.set_stdout(Box::new(MemoryOutputPipe::from_shared(capture.clone(), usize::MAX)));
-        let ch = table.get_mut("stdout").unwrap();
+        let mut ch = table.get_mut("stdout").unwrap();
         let mut cfg = ChannelConfig::default();
         // X13 表项守卫形（RefMut 解引用）；输出阶段机（tclIO.c Write
         // 同构）：full 缓冲下写入滞留 stage（10 字节 < buffer_size，

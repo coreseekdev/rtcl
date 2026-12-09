@@ -967,6 +967,10 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         FCONFIGURE_SET_OPTIONS
     };
     let mut i = 2;
+    // X13/io-39.17：行状态改变边旗（仅 -encoding/-translation 置值
+    // ——oracle CHANNEL_NEED_MORE_DATA 清除面；-blocking/-buffering
+    // 等不在此列，io-6.56 的 blocking 往返不触发边沿）。
+    let mut line_state_changed = false;
     while i + 1 < args.len() {
         let opt = match resolve_prefix(set_table, args[i].as_str()) {
             Ok(o) => o,
@@ -1191,6 +1195,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 转义编码的读写状态按新编码重置。
                 cfg.dec_state = 0;
                 cfg.enc_started = false;
+                line_state_changed = true;
             }
             "-eofchar" => {
                 // Validated above, before the config was borrowed.
@@ -1222,10 +1227,42 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     cfg.dec_state = 0;
                     cfg.enc_started = false;
                 }
+                line_state_changed = true;
             }
             _ => unreachable!(),
         }
         i += 2;
+    }
+
+    // X13/io-39.17（oracle Tcl_SetChannelOption 律 2026-12-09）：行状
+    // 态选项（-encoding/-translation）设置是 CHANNEL_NEED_MORE_DATA
+    // 清除边——通道**持输入残料**（filter 字节/字符缓冲，或已 EOF）且
+    // 有 readable 处理器时，下一泵程边沿补触发一次处理器（io-39.17
+    // 的 `{}` 面：incomplete utf-8 序列持留，-encoding/-translation 各
+    // 置一次即各来一次 readable）。fd 层无新数据（poll 静默），边沿
+    // 由显式入队事件承载；处理器随后的 gets/read 若仍不成行，数据留
+    // filter（io-6.56 HOLD 律不破）。
+    if !line_state_changed {
+        return Ok(Value::empty());
+    }
+    let has_held_input = {
+        let cfg = interp.channels.config(chan_id).unwrap();
+        !cfg.read_bytes.is_empty()
+            || !cfg.read_pending.is_empty()
+            || interp.channels.get(chan_id).unwrap().eof()
+    };
+    if has_held_input {
+        let script = {
+            let cfg = interp.channels.config(chan_id).unwrap();
+            if cfg.read_handler.is_empty() {
+                None
+            } else {
+                Some(cfg.read_handler.clone())
+            }
+        };
+        if let Some(script) = script {
+            interp.post_event(&script);
+        }
     }
 
     Ok(Value::empty())
@@ -2481,10 +2518,23 @@ let ch = interp.channels.get_mut(chan_id).unwrap();
     }
     // X13/chan-16.8/16.13（oracle 缓冲律 2026-12-08）：pending = 通道
     // 内部缓冲实数（输入 = 预读块余量——16.8 钉形 8；输出 = TCL 级
-    // out_buf 长——16.13 钉形 513/0）。
+    // out_buf 长——16.13 钉形 513/0）。X13/io-6.56 汇流律（2026-12-09）：
+    // 非阻塞 gets 把通道窗口并入 filter 缓冲（cfg.read_bytes）——该段
+    // 对 Tcl 仍是「缓冲未消费输入」（tclsh Tcl_InputBuffered 计 filter
+    // 链——16.9 的 36/72/108/144 递增钉形），与通道内部余量不相交
+    // （汇流自通道消耗）——求和。
+    let held_filter = if reading {
+        interp
+            .channels
+            .config(chan_id)
+            .map(|cfg| cfg.read_bytes.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let ch = interp.channels.get_mut(chan_id).unwrap();
     Ok(Value::from_int(if reading {
-        ch.pending_input() as i64
+        (held_filter + ch.pending_input()) as i64
     } else {
         ch.pending_output() as i64
     }))

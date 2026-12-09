@@ -86,6 +86,9 @@ pub trait Channel: Send {
     fn input_blocked(&self) -> bool {
         false
     }
+    /// X13/io-6.56（2026-12-09）：filter 汇流 -1 门落位（gets 无完整
+    /// 行 = blocked 面——`chan blocked` 须 1）。缺省空实现。
+    fn set_input_blocked(&mut self, _blocked: bool) {}
     /// X13/chan-16.13：full-buffering 的 TCL 级输出缓冲挂点（缺省
     /// None = 非 buffer 面 write-through）。调用方 = puts 编码管线。
     fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> {
@@ -582,7 +585,18 @@ impl<'a> ChannelReader<'a> {
 
     fn read_byte(&mut self) -> io::Result<Option<u8>> {
         match self.ch.fill_buf() {
-            Ok(buf) if buf.is_empty() => Ok(None),
+            Ok(buf) if buf.is_empty() => {
+                if self.ch.input_blocked() {
+                    // X13/io-39.17（oracle CHANNEL_NEED_MORE_DATA 律
+                    // 2026-12-09）：非阻塞 EAGAIN ≠ EOF——以 WouldBlock
+                    // 出，next_raw 持留不完整序列（原形 None 触发
+                    // flush_eof 把残尾按字节值出字 = "\xE7"→"ç" 数据
+                    // 破坏）。
+                    Err(io::Error::from(io::ErrorKind::WouldBlock))
+                } else {
+                    Ok(None)
+                }
+            }
             Ok(buf) => {
                 let b = buf[0];
                 self.ch.buf_consume(1);
@@ -724,9 +738,14 @@ impl<'a> ChannelReader<'a> {
             if let Some(c) = self.try_decode(enc) {
                 return Ok(Some(c));
             }
-            match self.read_byte()? {
-                Some(b) => self.cfg.read_bytes.push(b),
-                None => return Ok(self.flush_eof(enc)),
+            match self.read_byte() {
+                Ok(Some(b)) => self.cfg.read_bytes.push(b),
+                Ok(None) => return Ok(self.flush_eof(enc)),
+                // X13/io-39.17：非阻塞 EAGAIN——不完整序列持留（
+                // try_decode 未消费），Ok(None) = 本轮无字符可出；
+                // 真数据到达后从此处续解。
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) => return Err(e),
             }
         }
     }
@@ -1223,6 +1242,21 @@ pub(crate) fn channel_read_chars_cfg(
     Ok(out)
 }
 
+/// 非阻塞 gets 的**门探**（非裁决）：held/窗口字节里是否存在可能的
+/// 行界字节。有 → 落常规路径按 translation 精确裁决；无 → -1 HOLD。
+/// （裁决权威仍是 line_read/line_slow，此处只决定走哪条路。）
+fn line_gate_has_eol(bytes: &[u8], mode: &TranslationMode) -> bool {
+    match mode {
+        TranslationMode::Lf => bytes.contains(&b'\n'),
+        TranslationMode::Cr => bytes.contains(&b'\r'),
+        // auto：CR/LF 皆界；crlf：见界字符即走常规路径（孤立界字符
+        // 由慢路径回推留内容）。
+        TranslationMode::Auto | TranslationMode::CrLf => {
+            bytes.contains(&b'\r') || bytes.contains(&b'\n')
+        }
+    }
+}
+
 /// 按通道 `-encoding`/`-translation` 读一整行（gets 用，返回不含行尾）。
 ///
 /// gets 的行界由**原始字符流**上的 translation 模式决定（不是先翻译
@@ -1242,6 +1276,31 @@ pub(crate) fn channel_read_line_cfg(
     // EOF 位（review M1 防线同 read 面）。
     if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
         return Ok(None);
+    }
+    // X13/io-6.56（oracle FilterInputBytes 律 2026-12-09）：非阻塞
+    // gets 先**汇流**——通道窗口可用字节全部并入 filter 缓冲
+    // （read_bytes，自通道消耗 → poll 转静默 = readable 兴趣自动摘
+    // 除），行装配只看合一队列（held+新数据内内联合并，无竞窗——
+    // io-6.56 的 foobarbaz 律）。合流后无完整行界 → gets = -1、数据
+    // HELD 不丢。真 EOF 不入 -1 门（残尾无行界也须按末行交出）。
+    if !cfg.blocking && !ch.eof() {
+        loop {
+            match ch.fill_buf() {
+                Ok(buf) if buf.is_empty() => break,
+                Ok(buf) => {
+                    cfg.read_bytes.extend_from_slice(buf);
+                    let n = buf.len();
+                    ch.buf_consume(n);
+                }
+                Err(_) => break,
+            }
+        }
+        if !line_gate_has_eol(&cfg.read_bytes, &cfg.translation_in) {
+            // gets 无完整行 = blocked 面（`chan blocked` → 1，16.9 的
+            // b=1 钉形）。
+            ch.set_input_blocked(true);
+            return Ok(None);
+        }
     }
     let enc = cfg.encoding.clone();
     let mode = cfg.translation_in;
@@ -2189,6 +2248,9 @@ impl Channel for TcpChannel {
     }
     fn input_blocked(&self) -> bool {
         self.would_block
+    }
+    fn set_input_blocked(&mut self, blocked: bool) {
+        self.would_block = blocked;
     }
     fn pending_input(&self) -> usize {
         self.in_buf.len().saturating_sub(self.in_pos)
@@ -4091,11 +4153,18 @@ impl Channel for PipeChannel {
                 return Ok(&[]);
             }
             self.at_eof = true;
+        } else {
+            // 有数据 = 现实可读——EWOULDBLOCK 位摘除（下轮 fill 的
+            // EAGAIN 再落）。
+            self.would_block = false;
         }
         Ok(buf)
     }
     fn input_blocked(&self) -> bool {
         self.would_block
+    }
+    fn set_input_blocked(&mut self, blocked: bool) {
+        self.would_block = blocked;
     }
     fn buf_consume(&mut self, n: usize) {
         if n != 0 {

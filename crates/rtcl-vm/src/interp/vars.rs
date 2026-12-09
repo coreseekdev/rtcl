@@ -91,7 +91,19 @@ impl Interp {
         }
         match link {
             super::UpvarLink::Global(g) => {
-                Some(self.syms.borrow().get(g).to_string())
+                let key = self.syms.borrow().get(g).to_string();
+                // 绝对形返回：链接落点已越过 ns 语境（upvar #0 的根 ns
+                // 臂存**裸**键 "P(k)"；`variable` 链存限定键）——若按
+                // 裸形交还，trace add 的下游 resolve_loc 会把 "P(k)" 再
+                // 次 ns 相对解析（proc 帧内落帧局部 vt，随帧亡——9.1
+                // tcltest Option 的 upvar 0 Option(-match) match 钉形：
+                // trace 必须落 ::tcltest 本体）。绝对形令 resolve_loc
+                // 走 split_global 直达 arena 键。
+                if key.starts_with("::") {
+                    Some(key)
+                } else {
+                    Some(format!("::{}", key))
+                }
             }
             _ => None,
         }

@@ -450,7 +450,12 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         quoted, quoted
     ));
     // X13/timer-5.1：挂泵停止旗（写触发即断出——tclsh trace 即返）。
-    interp.event_stop_flag = Some("__rtcl_vwait_fired".to_string());
+    // 旗名**绝对形**：mark proc 写全局 ::__rtcl_vwait_fired，读取侧
+    // （fire_event_script 停旗检查 + 本循环）必须同形——相对名在
+    // ns-eval 语境（io.test 全文件包 namespace eval ::tcl::test::io）
+    // 解析到 ::ns::__rtcl_vwait_fired 恒空 → vwait 永等（io-6.56 套件
+    // 语境挂死根因 2026-12-09；全局脚本相对≡绝对，旧门禁全绿漏放）。
+    interp.event_stop_flag = Some("::__rtcl_vwait_fired".to_string());
     interp.event_stop_hit.set(false);
 
     loop {
@@ -471,10 +476,11 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Err(Error::exit(Some(code)));
         }
 
-        // Check the write flag (X15 trace 律——任意写即触发，含同值重写)
+        // Check the write flag (X15 trace 律——任意写即触发，含同值重写；
+        // 绝对名——旗由 mark proc 写全局，见上)
         let fired = interp.event_stop_hit.get()
             || interp
-                .get_var("__rtcl_vwait_fired")
+                .get_var("::__rtcl_vwait_fired")
                 .map(|v| v.as_str() == "1")
                 .unwrap_or(false);
         if fired {

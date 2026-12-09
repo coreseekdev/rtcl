@@ -1320,3 +1320,43 @@ mod tests {
         assert_eq!(r, "g5 {} 0");
     }
 }
+
+#[cfg(test)]
+mod tmp_alias_tests {
+    use crate::interp::Interp;
+
+    /// X-trace-alias（oracle C 探针钉形 2026-12-09）：upvar 链接名上的
+    /// `trace add variable` 必须落链接的**全局本体**（::P(k)），不得把
+    /// 解析出的裸键再次 ns 相对解析（proc 帧内落帧局部 vt、随帧亡，
+    /// 读零触发）。9.1 tcltest Option 机制（upvar 0 Option(-match)
+    /// match + EstablishAutoConfigureTraces 的 read trace）依赖此律。
+    #[test]
+    fn upvar_alias_elem_trace_lands_on_target() {
+        let mut interp = Interp::new();
+        let r = interp.eval(
+            "array set P {k 0}\n\
+             proc proc1 args { set ::t2(alias) 1 }\n\
+             namespace eval zz {}\n\
+             proc zz::setup {} { upvar #0 ::P(k) m2 ; trace add variable m2 read [namespace code {proc1 ;#}] }\n\
+             zz::setup\n\
+             proc readP {} { global P ; return $P(k) }\n\
+             set _ [readP]\n\
+             list [info exists ::t2(alias)] [trace info variable P(k)]",
+        );
+        let out = r.unwrap().as_str().to_string();
+        assert!(
+            out.starts_with("1 {"),
+            "alias-registered elem trace must land on ::P(k) and fire: {out}"
+        );
+        let mut interp2 = Interp::new();
+        // 同律整变量形（::tcltest::temporaryDirectory 钉形的帧内变体）。
+        let r2 = interp2.eval(
+            "proc proc1 args { set ::t3(v) 1 }\n\
+             proc setup2 {} { upvar #0 ::V m ; trace add variable m write {proc1 ;#} }\n\
+             setup2\n\
+             set V 5\n\
+             set ::t3(v)",
+        );
+        assert_eq!(r2.unwrap().as_str(), "1");
+    }
+}

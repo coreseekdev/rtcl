@@ -214,6 +214,29 @@ pub trait Channel: Send {
     fn zlib_transform_info(&self) -> Option<ZlibTransformInfo> {
         None
     }
+
+    /// zlib 变换通道的 fconfigure **设置面**（oracle
+    /// ZlibTransformSetOption，tclZlib.c 3548：-flush 仅压缩侧、
+    /// -dictionary 非 gzip 形、-limit 解压侧值校验）。None = 非变换
+    /// 通道（键落通用表）。
+    fn zlib_transform_set_option(&mut self, _option: &str, _value: &str) -> Option<ZlibSetOutcome> {
+        None
+    }
+}
+
+/// zlib 变换通道 fconfigure **设置面**的裁决（oracle
+/// ZlibTransformSetOption）。
+pub enum ZlibSetOutcome {
+    /// 键已消化（-flush full|sync 挂引擎并外送、-dictionary 回显更新）。
+    Ok,
+    /// 值错误（unknown -flush type / -limit 越界）——msg 原样上抛、
+    /// errorCode 装载（oracle 同形：TCL VALUE FLUSH / TCL VALUE
+    /// READLIMIT）。
+    Err { msg: String, error_code: &'static str },
+    /// 键不属于变换设置面（或值合法但需转发父通道——file 父无
+    /// set-option proc = bad option，oracle 实测 -limit 5 即此形）：
+    /// 按 [`ZlibTransformInfo::set_extra`] 的模式列表报。
+    Bad,
 }
 
 /// zlib 变换通道的 fconfigure 查询值（oracle 钉形，tclsh 9.1.0）：
@@ -231,6 +254,13 @@ pub struct ZlibTransformInfo {
     pub dict: Option<String>,
     /// gunzip 的 `-header` 字典渲染；其余模式 None。
     pub header: Option<String>,
+    /// 设置面 bad-option 文案的**模式专属尾段**（oracle
+    /// ZlibTransformSetOption 的 per-mode 列表，tclZlib.c 3567）：
+    /// compress = "-dictionary, or -flush"、gzip = "-or -flush"、
+    /// decompress = "-dictionary, or -limit"、gunzip = "-flush, or
+    /// -limit"——渲染为
+    /// `bad option "x": should be one of -blocking, …, -translation, {tail}`。
+    pub set_extra: &'static str,
 }
 
 /// poll(2) 就绪探测结果（通道就绪事件层的探测面）。

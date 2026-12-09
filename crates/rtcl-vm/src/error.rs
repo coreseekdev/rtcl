@@ -683,6 +683,16 @@ impl Error {
                 let word = rest.split('"').next().unwrap_or("");
                 format!("TCL LOOKUP SUBCOMMAND {}", word)
             }
+            Error::Msg(m) if m.starts_with("unable to convert date-time string") => {
+                // clock scan 自由格式错面（tclDate.c TclClockFreeScan
+                // 2026-12-09 直译）：重复 item（errFlags 簇）→ MULTIPLE，
+                // 其余（messages 簇——语法/空 detail）→ PARSE。
+                if m.contains("more than one") {
+                    "TCL VALUE DATE MULTIPLE".to_string()
+                } else {
+                    "TCL VALUE DATE PARSE".to_string()
+                }
+            }
             Error::Runtime { message: m, .. } if m.starts_with("wrong # args") => {
                 "TCL WRONGARGS".to_string()
             }

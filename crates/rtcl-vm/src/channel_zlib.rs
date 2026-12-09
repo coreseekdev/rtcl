@@ -204,9 +204,6 @@ impl ZlibTransformChannel {
         self.zlib_header_checked = true;
         let cmf = self.zlib_header_first_two[0] as u32;
         let flg = self.zlib_header_first_two[1] as u32;
-        if std::env::var_os("RTCL_ZSETDBG").is_some() {
-            eprintln!("[zdbg] precheck cmf={cmf:#x} flg={flg:#x} n={}", self.zlib_header_first_two.len());
-        }
         if (cmf << 8 | flg) % 31 != 0 {
             return Err("incorrect header check".to_string());
         }
@@ -223,9 +220,6 @@ impl ZlibTransformChannel {
                 io::ErrorKind::WouldBlock => PullError::WouldBlock,
                 _ => PullError::Fatal(e.to_string()),
             })?;
-        if std::env::var_os("RTCL_ZSETDBG").is_some() {
-            eprintln!("[zdbg] pull_once n={} feed={} done={}", n, self.feed_count, self.stream_done);
-        }
         if n == 0 {
             // n=0 的两义性（zlib-8.5 钉形 2026-12-10）：内层**真 EOF**
             // （文件读尽/管道写端已关）= 楔死态锁存（oracle truncated
@@ -366,9 +360,6 @@ impl ZlibTransformChannel {
     /// 写出（oracle：输出滞留至此）。幂等——pop 解包与 close 共用。
     fn finalize_write(&mut self) -> io::Result<()> {
         if !self.finalized {
-            if std::env::var_os("RTCL_ZSETDBG").is_some() {
-                eprintln!("[zdbg] finalize enter in_buf={}", self.in_buf.len());
-            }
             self.finalized = true;
             if self.engine.compressing() {
                 self.feed_engine();
@@ -442,11 +433,6 @@ impl ZlibTransformChannel {
                 .flush_only(sentinel)
                 .map_err(|e| (e.message.to_string(), "NONE"))?;
             self.acc.extend_from_slice(&self.engine.take_output());
-        }
-        if std::env::var_os("RTCL_ZSETDBG").is_some() {
-            let mut hx = String::new();
-            for b in &self.acc { hx.push_str(&format!("{:02x}", b)); }
-            eprintln!("[zdbg] flush-emit acc_len={} hex={}", self.acc.len(), hx);
         }
         // 产出外送（含此前滞留的 acc——定稿前唯一的外送点）。
         if !self.acc.is_empty() {
@@ -530,9 +516,6 @@ impl Channel for ZlibTransformChannel {
     }
 
     fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
-        if std::env::var_os("RTCL_ZSETDBG").is_some() {
-            eprintln!("[zdbg] write_bytes n={} total_buf={}", data.len(), self.in_buf.len() + data.len());
-        }
         // oracle 时序：变换把写入滞留到 flush 才喂引擎（checksum 在
         // flush 后才动——checksum-after-flush 钉形）；line 缓冲见换行即
         // 喂引擎（chanres 批钉形）；压缩产出再滞留到定稿才外送。

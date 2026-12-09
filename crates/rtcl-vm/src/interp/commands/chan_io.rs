@@ -1372,15 +1372,6 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             .get_mut(chan_id)
                             .unwrap()
                             .zlib_transform_set_option(opt_raw, val);
-                    if std::env::var_os("RTCL_ZSETDBG").is_some() {
-                        let kind = match &outcome {
-                            Some(crate::channel::ZlibSetOutcome::Ok) => "Ok",
-                            Some(crate::channel::ZlibSetOutcome::Err { .. }) => "Err",
-                            Some(crate::channel::ZlibSetOutcome::Bad) => "Bad",
-                            None => "NONE",
-                        };
-                        eprintln!("[zsetdbg] outcome={kind}");
-                    }
                     if let Some(outcome) = outcome {
                         match outcome {
                             crate::channel::ZlibSetOutcome::Ok => {

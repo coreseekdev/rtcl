@@ -250,31 +250,8 @@ fn poll_once(fd: std::os::fd::RawFd, events: std::os::raw::c_short, timeout_ms: 
     unsafe { libc::poll(&mut pfd as *mut _, 1, timeout_ms) }
 }
 
-/// 输出 EOL 翻译（写侧，字符级——编码之前）。
-fn translate_output(s: &str, mode: TranslationMode) -> std::borrow::Cow<'_, str> {
-    use std::borrow::Cow;
-    match mode {
-        TranslationMode::Lf => Cow::Borrowed(s),
-        TranslationMode::Auto => translate_output(s, platform_translation()),
-        TranslationMode::Cr => {
-            if s.contains('\n') {
-                Cow::Owned(s.replace('\n', "\r"))
-            } else {
-                Cow::Borrowed(s)
-            }
-        }
-        TranslationMode::CrLf => {
-            if s.contains('\n') {
-                Cow::Owned(s.replace('\n', "\r\n"))
-            } else {
-                Cow::Borrowed(s)
-            }
-        }
-    }
-}
-
 /// 写完整字节串（处理短写）。
-fn write_all_bytes(ch: &mut dyn Channel, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_all_bytes(ch: &mut dyn Channel, bytes: &[u8]) -> io::Result<()> {
     let mut offset = 0;
     while offset < bytes.len() {
         let n = ch.write_bytes(&bytes[offset..])?;
@@ -286,27 +263,134 @@ fn write_all_bytes(ch: &mut dyn Channel, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// 写串：按通道 `-translation`（输出侧）翻译，再按 `-encoding` 编码。
+/// 行界 EOL 的输出翻译序列（tclIO.c Write() 行界 switch）：行界在
+/// `\n` 处**原子**展开——crlf 发 `\r\n`、cr 发 `\r`、lf/auto（unix
+/// 平台形）发 `\n`。9.1 以此取代 8.x 的 savedLF/sawLF 跨块状态：
+/// 行界永不跨块拆译，缓冲器边界只可能把 EOL 序列整段挪入下一块。
+fn output_eol_seq(mode: TranslationMode) -> &'static str {
+    match mode {
+        TranslationMode::Cr => "\r",
+        TranslationMode::CrLf => "\r\n",
+        _ => "\n",
+    }
+}
+
+/// stage 全量排空（FlushChannel 显式面）：checkflush / flush / seek /
+/// read / close 前置调用。stage 空 = no-op。
+pub(crate) fn drain_out_stage(ch: &mut dyn Channel, cfg: &mut ChannelConfig) -> io::Result<()> {
+    if cfg.out_stage.is_empty() {
+        return Ok(());
+    }
+    let stage = std::mem::take(&mut cfg.out_stage);
+    write_all_bytes(ch, &stage)
+}
+
+/// stage 满块隐式冲刷的单块出射（FlushChannel at IsBufferFull）：块
+/// （恰 buffer_size 字节）直落通道——io-5.2 oracle 钉形（puts 途中
+/// 文件已见满块 16 字节）。非阻塞通道的 EAGAIN/短写溢出由写溢出面
+/// 接管（本函数保持阻塞直写语义）。
+fn emit_stage_block(ch: &mut dyn Channel, block: &[u8]) -> io::Result<()> {
+    write_all_bytes(ch, block)
+}
+
+/// 写核心（tclIO.c `Write()` 阶段机，io-2.x/3.x/4.x/5.x 族的同构模型）：
+///
+/// 1. **stage 缓冲**：源串按「到下一个 `\n`」分块，逐块编码（或
+///    UTF-8 内部字节直通）进 `cfg.out_stage`；仅当 line 缓冲或输出
+///    翻译非 LF 才找行界（9.1 同条件 memchr——纯 LF/full 写单块直通，
+///    无逐字节分支惩罚）。
+/// 2. **行界原子翻译**：行界处整发 EOL 序列（[`output_eol_seq`]），
+///    `needNlFlush` 置位；stage 满块隐式冲刷时，EOL 序列若随块出射
+///    则 needNlFlush 清零、若跨界留驻 stage 头（8.x savedLF 例外面）
+///    则保持——CheckFlush 判据由此单点承载。
+/// 3. **CheckFlush（写末单点裁决）**：none 缓冲且本次有未出射字节
+///    → 全量排空；line 缓冲且 needNlFlush → 全量排空；full 永不
+///    自动冲（`flush/seek/read/close` 的显式排空点在调用层）。
+///
+/// 返回入 stage 的编码后字节数（= Tcl_WriteChars 的 total 口径）。
+fn write_stage_machine(
+    ch: &mut dyn Channel,
+    cfg: &mut ChannelConfig,
+    s: &str,
+    utf8_passthrough: bool,
+) -> io::Result<usize> {
+    let mut src = s;
+    let mut total: usize = 0;
+    let mut flushed: usize = 0;
+    // 未出射 EOL 的 stage 内结束位（needNlFlush + saved 例外面）。
+    let mut eol_pos: Option<usize> = None;
+    let line_buffered = cfg.buffering == Buffering::Line;
+    let unbuffered = cfg.buffering == Buffering::None;
+    let search_nl = line_buffered
+        || matches!(
+            cfg.translation_out,
+            TranslationMode::Cr | TranslationMode::CrLf
+        );
+    let mut next_nl = if search_nl { src.find('\n') } else { None };
+    loop {
+        let limit = next_nl.unwrap_or(src.len());
+        let encoded = if utf8_passthrough {
+            src[..limit].as_bytes().to_vec()
+        } else {
+            crate::encoding::encode_cont(&src[..limit], &cfg.encoding, !cfg.enc_started)
+        };
+        cfg.enc_started = true;
+        total += encoded.len();
+        cfg.out_stage.extend_from_slice(&encoded);
+        src = &src[limit..];
+        if next_nl.is_some() {
+            let eol = output_eol_seq(cfg.translation_out);
+            let eol_enc = if utf8_passthrough {
+                eol.as_bytes().to_vec()
+            } else {
+                crate::encoding::encode_cont(eol, &cfg.encoding, !cfg.enc_started)
+            };
+            cfg.enc_started = true;
+            total += eol_enc.len();
+            cfg.out_stage.extend_from_slice(&eol_enc);
+            eol_pos = Some(cfg.out_stage.len());
+            src = &src[1..];
+            next_nl = if search_nl { src.find('\n') } else { None };
+        }
+        // 满块隐式冲刷（IsBufferFull → FlushChannel）；溢出字节（EOL
+        // 展开 / 多字节编码跨界）留 stage 头 = 8.x saved/safe 面。
+        let bs = cfg.buffer_size.max(1);
+        while cfg.out_stage.len() >= bs {
+            let tail = cfg.out_stage.split_off(bs);
+            let head = std::mem::take(&mut cfg.out_stage);
+            emit_stage_block(ch, &head)?;
+            flushed += head.len();
+            // EOL 随块出射 → needNlFlush 清零；跨界留驻 → 位次换算
+            // 到新 stage 头（例外面：src[-1]=='\n' 且 saved!=0）。
+            if let Some(p) = eol_pos {
+                if p <= head.len() {
+                    eol_pos = None;
+                } else {
+                    eol_pos = Some(p - head.len());
+                }
+            }
+            cfg.out_stage = tail;
+        }
+        if src.is_empty() {
+            break;
+        }
+    }
+    // CheckFlush（单点裁决——oracle io-5.2/5.3 钉形）。
+    let need_nl_flush = eol_pos.is_some();
+    if (unbuffered && flushed < total) || (line_buffered && need_nl_flush) {
+        drain_out_stage(ch, cfg)?;
+    }
+    Ok(total)
+}
+
+/// 写串：按通道 `-translation`（输出侧）在行界翻译，按 `-encoding`
+/// 编码，经输出 stage 缓冲出射（[`write_stage_machine`]）。
 pub(crate) fn channel_write_str_cfg(
     ch: &mut dyn Channel,
     cfg: &mut ChannelConfig,
     s: &str,
 ) -> io::Result<usize> {
-    let translated = translate_output(s, cfg.translation_out);
-    let encoded = crate::encoding::encode_cont(&translated, &cfg.encoding, !cfg.enc_started);
-    cfg.enc_started = true;
-    // X13/chan-16.13（oracle 缓冲律 2026-12-08）：full-buffering =
-    // **TCL 级输出缓冲**（编码后入 out_buf，flush/seek/read/close 排
-    // 空——pending output = 缓冲长，oracle 513/0 钉形）；line/none =
-    // write-through（原口径）。
-    if cfg.buffering == Buffering::Full {
-        if let Some(buf) = ch.out_buffer_mut() {
-            buf.extend_from_slice(&encoded);
-            return Ok(encoded.len());
-        }
-    }
-    write_all_bytes(ch, &encoded)?;
-    Ok(encoded.len())
+    write_stage_machine(ch, cfg, s, false)
 }
 
 /// 写串（翻译后按 **UTF-8 内部字节** 落盘，忽略 `-encoding`）。
@@ -317,12 +401,10 @@ pub(crate) fn channel_write_str_cfg(
 /// （e9）。`puts` 不适用此规则（仍走 `channel_write_str_cfg`）。
 pub(crate) fn channel_write_str_utf8_cfg(
     ch: &mut dyn Channel,
-    cfg: &ChannelConfig,
+    cfg: &mut ChannelConfig,
     s: &str,
 ) -> io::Result<usize> {
-    let translated = translate_output(s, cfg.translation_out);
-    write_all_bytes(ch, translated.as_bytes())?;
-    Ok(translated.len())
+    write_stage_machine(ch, cfg, s, true)
 }
 
 /// 一次系统调用读入的预读块大小（P1/P9：读按块走——`read`/`gets`/
@@ -1578,6 +1660,11 @@ pub struct ChannelConfig {
     pub(crate) dec_state: u32,
     /// 输出编码是否已写过首串（E 编码的 init 只发一次）。
     pub(crate) enc_started: bool,
+    /// 输出 stage 缓冲（tclIO.c `curOutPtr` 对应物）：编码 + EOL 翻译
+    /// 后的待发字节。容量纪律 = `-buffersize`（满块隐式冲刷，溢出
+    /// 字节留驻头部 = 8.x saved/safe 面）；显式排空点 = flush/seek/
+    /// read/close 与 CheckFlush（line/none 缓冲的写末裁决）。
+    pub(crate) out_stage: Vec<u8>,
     /// `fileevent ch readable script` 的当前脚本（查询用；rtcl 无事件
     /// 循环，处理器只保存不派发）。
     pub(crate) read_handler: String,
@@ -1613,6 +1700,7 @@ impl Default for ChannelConfig {
             read_chars: VecDeque::new(),
             dec_state: 0,
             enc_started: false,
+            out_stage: Vec::new(),
             read_handler: String::new(),
             write_handler: String::new(),
         }

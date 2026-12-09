@@ -33,6 +33,31 @@ fn flush_io_err(interp: &mut Interp, id: &str, e: &std::io::Error) -> Error {
     super::io::posix_error(interp, format!("error flushing \"{}\"", id), e)
 }
 
+/// 输出 stage 排空前置（oracle FlushChannel 显式面）：flush/seek/
+/// read/gets/close 对带滞留 stage（tclIO.c curOutPtr）的通道先出射
+/// 全量——这些操作在 tclIO.c 里先 FlushChannel 再动作。stage 空 =
+/// no-op（读侧只读通道常态）。
+#[cfg(feature = "io")]
+pub(crate) fn flush_out_stage_pre(interp: &mut Interp, id: &str) -> Result<()> {
+    let staged = interp
+        .channels
+        .config(id)
+        .map(|c| !c.out_stage.is_empty())
+        .unwrap_or(false);
+    if !staged {
+        return Ok(());
+    }
+    let (ch, cfg) = interp
+        .channels
+        .channel_ctx_mut(id)
+        .ok_or_else(|| Error::runtime(
+            format!("can not find channel named \"{}\"", id),
+            ErrorCode::Io,
+        ))?;
+    crate::channel::drain_out_stage(ch, cfg)
+        .map_err(|e| flush_io_err(interp, id, &e))
+}
+
 fn io_err_str(msg: impl std::fmt::Display) -> Error {
     Error::runtime(msg.to_string(), crate::error::ErrorCode::Io)
 }
@@ -256,6 +281,9 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // tclsh：close 中止涉及该通道的后台拷贝（静默——无回调、无错误）。
     cancel_copy_jobs(interp, id);
+    // stage 排空前置（Tcl_Close → FlushChannel 全队列——close 失败面
+    // 保留 flush 错误形）。
+    flush_out_stage_pre(interp, id)?;
     close_reflected(interp, id)?;
     interp.channels.close(id).map_err(io_err)?;
     Ok(Value::empty())
@@ -408,6 +436,8 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if has_copy_job(interp, chan_id) {
         return Err(copy_busy_error(interp, chan_id, true));
     }
+    // stage 排空前置（读面 out_buf 排空契约的 stage 对称面）。
+    flush_out_stage_pre(interp, chan_id)?;
     let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
 
     // X13/io.test io-6.7（2026-12-09）：`-blocking 0` 的 gets 由
@@ -498,6 +528,10 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             crate::error::ErrorCode::InvalidOp,
         ));
     }
+    // stage 排空前置（Tcl_Seek → FlushChannel 先冲输出队——seek 失败
+    // 则位置不可恢复，oracle 同律）。
+    flush_out_stage_pre(interp, chan_id)?;
+    let ch = interp.channels.get_mut(chan_id).unwrap();
     let seek_result = ch.seek(origin);
     if let Err(e) = seek_result {
         return Err(super::io::seek_error(interp, chan_id, &e));
@@ -567,6 +601,9 @@ pub fn cmd_flush(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !ch.is_writable() {
         return Err(not_opened(interp, chan_id, false));
     }
+    // stage 排空前置（Tcl_Flush → FlushChannel 全队列出射）。
+    flush_out_stage_pre(interp, chan_id)?;
+    let ch = interp.channels.get_mut(chan_id).unwrap();
     let r = ch.flush();
     let _ = ch;
     r.map_err(|e| flush_io_err(interp, chan_id, &e))?;
@@ -2567,7 +2604,8 @@ let ch = interp.channels.get_mut(chan_id).unwrap();
     }
     // X13/chan-16.8/16.13（oracle 缓冲律 2026-12-08）：pending = 通道
     // 内部缓冲实数（输入 = 预读块余量——16.8 钉形 8；输出 = TCL 级
-    // out_buf 长——16.13 钉形 513/0）。X13/io-6.56 汇流律（2026-12-09）：
+    // 输出缓冲长——16.13 钉形 513/0，A 面阶段机后 = out_stage 滞留 +
+    // 通道 out_buf 溢出队列）。X13/io-6.56 汇流律（2026-12-09）：
     // 非阻塞 gets 把通道窗口并入 filter 缓冲（cfg.read_bytes）——该段
     // 对 Tcl 仍是「缓冲未消费输入」（tclsh Tcl_InputBuffered 计 filter
     // 链——16.9 的 36/72/108/144 递增钉形），与通道内部余量不相交
@@ -2579,13 +2617,17 @@ let ch = interp.channels.get_mut(chan_id).unwrap();
             .map(|cfg| cfg.read_bytes.len())
             .unwrap_or(0)
     } else {
-        0
+        interp
+            .channels
+            .config(chan_id)
+            .map(|cfg| cfg.out_stage.len())
+            .unwrap_or(0)
     };
     let ch = interp.channels.get_mut(chan_id).unwrap();
     Ok(Value::from_int(if reading {
         (held_filter + ch.pending_input()) as i64
     } else {
-        ch.pending_output() as i64
+        (held_filter + ch.pending_output()) as i64
     }))
 }
 
@@ -3191,6 +3233,10 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                 break;
             }
             CopyStep::Done(total) => {
+                // oracle CopyData 终面（tclIO.c 9676）：FlushChannel 排
+                // 目标输出队列——stage 滞留全量出射（尽力面，错误仍走
+                // 回调收束流程）。
+                let _ = flush_out_stage_pre(interp, &job.to);
                 restore_copy_source_blocking(interp, &job);
                 fired += 1;
                 fired += 1;

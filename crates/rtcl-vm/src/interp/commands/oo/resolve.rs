@@ -191,6 +191,29 @@ pub(super) fn lin_rec(
 
 // ── method chains ──────────────────────────────────────────────────────
 
+/// 空记录旗标名单（tclOO ExportMethod 的 blank record 面，oo-20 机制
+/// 映射）：`export` 非自有方法（核心私有 variable/varname/eval、继承
+/// 名）在对象/类上装的 PUBLIC 旗标——链构建时**更具体实体先访问**，
+/// 其旗标反转更深处（继承）实现的可见性。union 语义：链上任一 blank
+/// PUBLIC 即强制可见（unexport-blank 走 hidden 单独裁决）。
+pub(super) fn forced_export_names(interp: &Interp, key: &str) -> HashSet<String> {
+    let mut forced: HashSet<String> = HashSet::default();
+    if let Some(o) = interp.oo.obj_get(key) {
+        forced.extend(o.exported_extra().iter().cloned());
+        let mut classes: Vec<String> = Vec::new();
+        for m in o.mixins() {
+            classes.extend(linearize(interp, m));
+        }
+        classes.extend(linearize(interp, interp.oo.name_of(o.class)));
+        for c in classes {
+            if let Some(cl) = interp.oo.class_of(&c) {
+                forced.extend(cl.exported_extra.iter().cloned());
+            }
+        }
+    }
+    forced
+}
+
 /// Push one class's method-table match, honouring the `hidden` set.
 pub(super) fn push_class_entry(
     interp: &Interp,
@@ -199,6 +222,7 @@ pub(super) fn push_class_entry(
     include_private: bool,
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     hidden: &mut HashSet<String>,
+    forced: &HashSet<String>,
     out: &mut Vec<ChainEntry>,
 ) {
     let cls = match interp.oo.class_of(class) {
@@ -213,7 +237,10 @@ pub(super) fn push_class_entry(
     }
     if let Some((_, def)) = cls.methods.iter().find(|(n, _)| n == method) {
         let cid = interp.oo.lookup_name(class).expect("class interned");
-        if (def.exported || include_private)
+        // TIP 500：真私有记录**永不**走标准链（AddSimpleClassChain…
+        // 的 !IS_PRIVATE 门）——只经语境先序面入链（AddPrivatesFrom…）。
+        if !def.private
+            && (def.exported || forced.contains(method) || include_private)
             && !out.iter().any(|e| e.owner == Owner::Class(cid))
         {
             out.push(ChainEntry {
@@ -227,13 +254,136 @@ pub(super) fn push_class_entry(
 }
 
 /// Build the resolution chain for `method` on object/class `key`.
-/// First match wins; the whole chain is kept for `next`.
-pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_private: bool) -> Vec<ChainEntry> {
+/// First match wins; the whole chain is kept for `next`. `ctx` = TIP 500
+/// 私有调用语境（调用方声明 owner；None = 公用调用）。
+pub(super) fn build_chain(
+    interp: &Interp,
+    key: &str,
+    method: &str,
+    include_private: bool,
+    ctx: Option<Owner>,
+) -> Vec<ChainEntry> {
     let mut out: Vec<ChainEntry> = Vec::new();
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
+    let forced = forced_export_names(interp, key);
 
     if let Some(obj) = interp.oo.obj_get(key) {
+        // TIP 500 私有记录先序（tclOOCall.c 驱动序，oo-39 机制映射）：
+        // ① 调用方对象 == 本对象 且对象自有表有真私有方法 → 先入链
+        //（AddInstancePrivateToCallContext）；② mixin 类链 → 类链
+        // （selfCls linearize 序）**走到语境类自身**（classPtr ==
+        // contextCls）且其自有表有真私有方法 → 先入链并终止私有两遍
+        //（AddPrivatesFromClassChainToCallContext 的 contextCls 恰点
+        // 命中）。语境类不在链上则私有记录永不入链（可达性天然由
+        // 走链承载）。语境臂对**公用调用**同样生效（oo-39.5 钉形：
+        // $other x 从同类方法可调他对象私有方法——contextCls 不分
+        // 公用/私有）。
+        {
+            if let Some(ctx_owner) = ctx {
+                let ctx_id = match ctx_owner {
+                    Owner::Object => interp.oo.lookup_name(key),
+                    Owner::Class(cid) => Some(cid),
+                };
+                if let Some(ctx_id) = ctx_id {
+                    let ctx_name = interp.oo.name_of(ctx_id).to_string();
+                    let mut prepend = |interp: &Interp, owner: Owner, out: &mut Vec<ChainEntry>| {
+                        let tbl_ok = match owner {
+                            Owner::Object => interp
+                                .oo
+                                .obj_get(key)
+                                .and_then(|o| o.methods().iter().find(|(n, d)| n == method && d.private))
+                                .is_some(),
+                            Owner::Class(cid) => {
+                                let cn = interp.oo.name_of(cid);
+                                let is_ctx = owner == ctx_owner;
+                                is_ctx
+                                    && interp
+                                        .oo
+                                        .class_of(cn)
+                                        .and_then(|c| c.methods.iter().find(|(n, d)| n == method && d.private))
+                                        .is_some_and(|_| true)
+                            }
+                        };
+                        if !tbl_ok {
+                            return false;
+                        }
+                        if out.iter().any(|e| e.owner == owner) {
+                            return true;
+                        }
+                        let entry = match owner {
+                            Owner::Object => interp.oo.obj_get(key).map(|o| ChainEntry {
+                                vars: o.variables_opt().cloned(),
+                                owner: Owner::Object,
+                                def: o
+                                    .methods()
+                                    .iter()
+                                    .find(|(n, _)| n == method)
+                                    .expect("private presence checked")
+                                    .1
+                                    .clone(),
+                            }),
+                            Owner::Class(cid) => {
+                                let cn = interp.oo.name_of(cid);
+                                interp.oo.class_of(cn).map(|c| ChainEntry {
+                                    vars: Some(Rc::clone(&c.variables)),
+                                    owner: Owner::Class(cid),
+                                    def: c
+                                        .methods
+                                        .iter()
+                                        .find(|(n, _)| n == method)
+                                        .expect("private presence checked")
+                                        .1
+                                        .clone(),
+                                })
+                            }
+                        };
+                        match entry {
+                            Some(e) => {
+                                out.push(e);
+                                true
+                            }
+                            None => false,
+                        }
+                    };
+                    // ① 对象自有私有（AddInstancePrivateToCallContext）。
+                    if matches!(ctx_owner, Owner::Object) {
+                        prepend(interp, Owner::Object, &mut out);
+                    }
+                    // ② mixin 类链 → 类链走到语境类（privates 两遍的净序
+                    // ：mixin 段在前）。
+                    'privates: {
+                        let ctx_cid = match ctx_owner {
+                            Owner::Class(cid) => Some(cid),
+                            Owner::Object => None,
+                        };
+                        let mut walk_chain = |classes: &[String],
+                                              out: &mut Vec<ChainEntry>|
+                         -> bool {
+                            for c in classes {
+                                if let Some(cid) = interp.oo.lookup_name(c) {
+                                    if Some(cid) == ctx_cid {
+                                        return prepend(interp, Owner::Class(cid), out);
+                                    }
+                                }
+                            }
+                            false
+                        };
+                        for m in obj.mixins() {
+                            if ctx_cid.is_some()
+                                && walk_chain(&linearize(interp, m), &mut out)
+                            {
+                                break 'privates;
+                            }
+                        }
+                        if ctx_cid.is_some() {
+                            let cls_chain = linearize(interp, interp.oo.name_of(obj.class));
+                            walk_chain(&cls_chain, &mut out);
+                        }
+                    }
+                }
+            }
+        }
         // `oo::objdefine o unexport m` makes the method private to the
         // object: an outside call does not find it, `my m` still does.
         // The object's list feeds the same set the class-level `unexport`
@@ -246,11 +396,16 @@ pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_priv
         // 类对象与普通实例共用同一实体模型，沿其元类 `obj.class` 展开。
         for m in obj.mixins() {
             for c in linearize(interp, m) {
-                push_class_entry(interp, &c, method, include_private, &mut hidden, &mut out);
+                push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
             }
         }
         if let Some((_, def)) = obj.methods().iter().find(|(n, _)| n == method) {
-            if (def.exported || include_private) && !obj_hides(method) {
+            // 对象自有**真私有**方法仅 AddInstancePrivateToCallContext
+            // 语境（调用方对象 == 本对象）可见（oo-39.4 钉形：clsA 的
+            // act 里 my step 不见 obj 私有 step，obj 自有 act 才见）。
+            let obj_private_ok = !def.private
+                || (include_private && matches!(ctx, Some(Owner::Object)));
+            if (def.exported || include_private) && obj_private_ok && !obj_hides(method) {
                 out.push(ChainEntry {
                     vars: obj.variables_opt().cloned(),
                     owner: Owner::Object,
@@ -262,10 +417,10 @@ pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_priv
             let mixins = interp.oo.class_of(&c).map(|x| x.mixins.clone()).unwrap_or_default();
             for mx in &mixins {
                 for c2 in linearize(interp, mx) {
-                    push_class_entry(interp, &c2, method, include_private, &mut hidden, &mut out);
+                    push_class_entry(interp, &c2, method, include_private, &mut hidden, &forced, &mut out);
                 }
             }
-            push_class_entry(interp, &c, method, include_private, &mut hidden, &mut out);
+            push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
         }
     }
     out
@@ -400,17 +555,51 @@ pub(super) fn unknown_method_error(
     typed: &str,
     method: &str,
     include_private: bool,
+    ctx: Option<Owner>,
 ) -> Error {
     let hidden: Vec<String> = interp
         .oo.obj_get(key)
         .map(|o| o.hidden().to_vec())
         .unwrap_or_default();
+    let forced = forced_export_names(interp, key);
     let walk = full_walk(interp, key);
     let fw: Vec<String> = walk.iter().map(|(n, _)| n.clone()).collect();
+    // TIP 500 清单语境（TclOOGetSortedMethodList 的 contextObj/contextCls
+    // 面，oo-39.5/6/7/9/10 机制映射）：**私有**记录只在语境可达时入列
+    // ——语境 = 调用方声明类（在 key 的类链/mixin 链上）或调用方对象
+    // （== key），且入列的是**语境自身表**的私有名（祖先私有不入，
+    // 39.9/39.10 钉形：cls2 语境不列 cls 的私有 x）。语境可达时私有名
+    // 对**公用调用**同样入列（39.6：$other y 的 must-be 含私有 x）。
+    let ctx_reachable = match ctx {
+        None => false,
+        Some(Owner::Object) => true,
+        Some(Owner::Class(cid)) => {
+            let cn = interp.oo.name_of(cid).to_string();
+            let mut classes: Vec<String> = Vec::new();
+            if let Some(o) = interp.oo.obj_get(key) {
+                for m in o.mixins() {
+                    classes.extend(linearize(interp, m));
+                }
+                classes.extend(linearize(interp, interp.oo.name_of(o.class)));
+            }
+            classes.iter().any(|c| c == &cn)
+        }
+    };
     let mut names: Vec<String> = Vec::new();
     for (name, entry) in &walk {
-        let visible = entry.def.exported && !hidden.contains(name);
-        if (visible || include_private) && !names.contains(name) {
+        // 空记录旗标面（forced）：export 非自有方法反转继承实现的
+        // 可见性（oo-20.3/20.6/20.13 的 export variable/varname 面）。
+        let ctx_private = entry.def.private
+            && match ctx {
+                Some(Owner::Object) => matches!(entry.owner, Owner::Object),
+                Some(Owner::Class(cid)) => matches!(entry.owner, Owner::Class(c2) if c2 == cid),
+                None => false,
+            };
+        let visible = (entry.def.exported || forced.contains(name)) && !hidden.contains(name);
+        if ((visible || (include_private && !entry.def.private) || ctx_private)
+            && !hidden.contains(name))
+            && !names.contains(name)
+        {
             names.push(name.clone());
         }
     }
@@ -418,10 +607,12 @@ pub(super) fn unknown_method_error(
         // 核心私有方法与全部链名已由上面的 include_private 分支收齐；
         // `unknown` 无实体也进清单（`my` 的转调兜底名）。
         names.push("unknown".to_string());
-    } else if fw.iter().any(|n| n == "destroy") {
+    } else if fw.iter().any(|n| n == "destroy") && !hidden.iter().any(|n| n == "destroy") {
         // destroy 的可见性与 full_walk 一致——类链 hidden（unexport
         // destroy）已在 walk 里排除，这里不能凭对象 hidden 无条件重推
-        // （否则全隐藏判定永不触发——实测回归点）。
+        // （否则全隐藏判定永不触发——实测回归点）；对象级 hidden
+        // （oo::objdefine o unexport destroy，oo-1.6）同样要排除——
+        // tclOOBasic.c TclOOUnknownMethod：可见方法集为空时的消息裁决。
         names.push("destroy".to_string());
     }
     if key == "::oo::class" {
@@ -429,12 +620,15 @@ pub(super) fn unknown_method_error(
     }
     names.sort();
     names.dedup();
-    // D-41⑥：全部可见方法被隐藏（如 unexport destroy）时的消息。
-    // 键用 canonical（tclsh ::o）。
+    // D-41⑥：全部可见方法被隐藏（如 unexport destroy）时的消息
+    // （tclOOBasic.c "Special message when there are no visible methods
+    // at all"：public 调用 = "has no visible methods"，private（my）
+    // 调用 = "has no methods"）。键用 canonical（tclsh ::o）。
     if names.is_empty() {
         return Error::Msg(format!(
-            "object \"{}\" has no visible methods",
-            key
+            "object \"{}\" has no {}",
+            key,
+            if include_private { "methods" } else { "visible methods" }
         ));
     }
     let _ = typed;

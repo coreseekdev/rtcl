@@ -1736,6 +1736,18 @@ impl Interp {
         ] {
             interp.packages.insert(name.to_string(), ver.to_string());
         }
+        // tclOO.c TclOOInit 的 initScript（oo-0.9 机制映射）：
+        // `package ifneeded TclOO/tcl::oo 1.3.1 {# Already present, OK?}`
+        // ——`package versions tcl::oo` 列 1.3.1 的出处（Tcl/tcl::
+        // tommath 等纯 provide 包 versions 为空的同形差异由此而来）。
+        #[cfg(feature = "package")]
+        for name in ["TclOO", "tcl::oo"] {
+            interp.packages_ifneeded.entry(name.to_string()).or_default().push((
+                "1.3.1".to_string(),
+                "# Already present, OK?".to_string(),
+                None,
+            ));
+        }
         interp.ensure_ns_path("::zlib");
         interp.register_builtins();
         interp.init_special_vars();

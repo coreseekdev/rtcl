@@ -87,6 +87,12 @@ pub(crate) struct MethodDef {
     /// Method body text interned in `OoState::interner` (`NameId`).
     pub body: u32,
     pub exported: bool,
+    /// TIP 500 TRUE_PRIVATE_METHOD 位（oo-39 机制映射）：`private
+    /// { method … }` / `method -private` 声明的真私有方法——`my` 调用
+    /// 语境（contextCls/contextObj = 调用方声明类/对象）在**自有方法
+    /// 表恰好命中语境类**时优先入链（AddPrivatesFromClassChain…），
+    /// 外部公用调用按非导出处理。
+    pub private: bool,
     pub kind: MethodKind,
     /// Compiled form of the assembled method [`ProcDef`], memoised (see
     /// `memoised_proc_def`): entries keyed `(owner `variable` snapshot
@@ -201,14 +207,18 @@ pub(crate) enum ChainKind {
     Ctor = 4,
 }
 
-/// Flat resolution-chain cache key `(target NameId, method NameId, ChainKind)`:
+/// Flat resolution-chain cache key `(target NameId, method NameId, ChainKind,
+/// ctx)`:
 /// unifies the 5 former memos (`chain_memo*`, `class_chain_memo*`, `ctor_memo`)
 /// into a single FxHash probe with zero per-object inner HashMap allocations.
+/// `ctx` = TIP 500 私有调用语境（调用方声明类/对象的 NameId；0 = 无语境
+/// ——公用调用与构造/析构链）：语境类的私有记录先序入链，链随语境变。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ChainCacheKey {
     pub target: u32,
     pub method: u32,
     pub kind: ChainKind,
+    pub ctx: u32,
 }
 
 /// Per-object override tables allocated lazily only when `oo::objdefine`
@@ -223,6 +233,8 @@ pub(crate) struct OoObjectExtra {
     pub filters: Vec<String>,
     /// Object-level hidden（oo::objdefine o {unexport m}，D-41⑤）.
     pub hidden: Vec<String>,
+    /// 对象级空记录旗标面（见 [`ClassPart::exported_extra`]）。
+    pub exported_extra: Vec<String>,
     /// 对象侧的同款提及名单（见 OoClass.mentioned）。
     pub mentioned: Vec<String>,
     /// `variable` declarations (definition order).  `Rc`: the method-call
@@ -309,6 +321,12 @@ impl OoObject {
         self.extra.as_deref().map_or(&[], |e| e.hidden.as_slice())
     }
 
+    /// 对象级空记录旗标名单（export 非自有方法）。
+    #[inline]
+    pub(crate) fn exported_extra(&self) -> &[String] {
+        self.extra.as_deref().map_or(&[], |e| e.exported_extra.as_slice())
+    }
+
     #[inline]
     // perf-lint:expect(PERF009, reason = "returns Rc identity for O(1) pointer-eq memo lookup")
     pub(crate) fn variables_opt(&self) -> Option<&Rc<[String]>> {
@@ -389,6 +407,11 @@ pub(crate) struct ClassPart {
     /// `renamemethod` 遇到名单上的名字静默消费（oo7 d15/u2/n2），不在
     /// 名单上才报 `method X does not exist`（u5/u6/n3）。
     pub mentioned: Vec<String>,
+    /// tclOO 空记录旗标面（ExportMethod/GetOrCreateMethod，oo-20 机制
+    /// 映射）：本类 `export` 了**非自有**方法（核心私有方法 variable/
+    /// varname/eval、继承方法）——空记录只持 PUBLIC 旗标，链引擎跳过
+    /// 它但旗标反转更深处实现的可见性。rtcl 载体 = 强制可见名单。
+    pub exported_extra: Vec<String>,
     pub constructor: Option<MethodDef>,
     pub destructor: Option<MethodDef>,
     /// `filter` names.
@@ -472,6 +495,9 @@ pub(crate) struct OoCallCache {
     pub method: Value,
     pub key: u32,
     pub method_id: u32,
+    /// TIP 500 私有调用语境（调用方声明 owner 的 NameId；0 = 无语境）：
+    /// `my` 链随语境变（语境类私有记录先序），缓存条目按值校验。
+    pub ctx: u32,
     pub chain: Rc<[ChainEntry]>,
 }
 

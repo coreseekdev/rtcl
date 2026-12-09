@@ -232,6 +232,12 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
         return Err(Error::wrong_args_with_usage(typed, 2, 2, "create objectName ?arg ...?"));
     }
     let name_typed = rest[0].as_str().to_string();
+    // tclOOBasic.c TclOO_Class_Create（oo-1.4）：空对象名在创建前拒绝
+    // （len == 0 → "object name must not be empty"，TCL OO EMPTY_NAME）。
+    if name_typed.is_empty() {
+        crate::interp::commands::list::set_error_code(interp, "TCL OO EMPTY_NAME");
+        return Err(Error::Msg("object name must not be empty".to_string()));
+    }
     let canonical = qualify(&interp.syms.borrow().get(interp.current_namespace), &name_typed);
     ensure_parent_namespaces(interp, &canonical);
     if command_exists_any(interp, &canonical) {
@@ -522,7 +528,7 @@ pub(super) fn ctor_arity_rewrite(
 /// the linearize and the table walk on every `new` with zero allocations.
 pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[ChainEntry]>> {
     if let Some(cid) = interp.oo.lookup_name(class_key) {
-        let ck = ChainCacheKey { target: cid, method: 0, kind: ChainKind::Ctor };
+        let ck = ChainCacheKey { target: cid, method: 0, kind: ChainKind::Ctor, ctx: 0 };
         if let Some(chain) = interp.oo.caches.get_chain(ck, interp.oo.mutation_ctr) {
             return if chain.is_empty() { None } else { Some(chain) };
         }
@@ -545,7 +551,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
         Rc::from(out)
     };
     let cid = interp.oo.intern_name(class_key);
-    let ck = ChainCacheKey { target: cid, method: 0, kind: ChainKind::Ctor };
+    let ck = ChainCacheKey { target: cid, method: 0, kind: ChainKind::Ctor, ctx: 0 };
     interp.oo.caches.put_chain(ck, interp.oo.mutation_ctr, Rc::clone(&chain));
     if chain.is_empty() { None } else { Some(chain) }
 }
@@ -962,7 +968,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
     }
 
     // `<cloned>` hook on the copy, with the source name as the sole argument.
-    let chain: Rc<[ChainEntry]> = Rc::from(build_chain(interp, &full, "<cloned>", true));
+    let chain: Rc<[ChainEntry]> = Rc::from(build_chain(interp, &full, "<cloned>", true, None));
     if !chain.is_empty() {
         let key_id = interp.oo.intern_name(&full);
         let method_id = interp.oo.intern_name("<cloned>");

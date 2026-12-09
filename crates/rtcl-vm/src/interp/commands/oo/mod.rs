@@ -92,6 +92,7 @@ use resolve::*;
 
 fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
     MethodDef {
+        private: false,
         params: Vec::new().into(),
         body: interp.oo.empty_id,
         exported: true,
@@ -331,6 +332,12 @@ pub(crate) fn init(interp: &mut Interp) {
     // ::oo commands, in the ::oo namespace-table insertion order
     // (tclhash replay of `info commands ::oo::*`).
     register_oo_command(interp, "::oo::UnknownDefinition", "?arg ...?", cmd_oo_unknown_definition);
+    // 定义语境 ns 的 unknown 处理器（tclOO.c InitFoundation：
+    // Tcl_SetNamespaceUnknownHandler(define/objdef, ::oo::UnknownDefinition)
+    // ——oo-1.11-1.16 缩写机制的机制面：定义脚本内未知命令按当前定义
+    // ns 的命令表做唯一前缀匹配）。
+    interp.ns_unknown.insert("::oo::define".to_string(), "::oo::UnknownDefinition".to_string());
+    interp.ns_unknown.insert("::oo::objdefine".to_string(), "::oo::UnknownDefinition".to_string());
     register_object_command(interp, "::oo::class", cmd_oo_object);
     register_oo_command(interp, "::oo::objdefine", "objectName arg ?arg ...?", cmd_oo_objdefine);
     register_oo_command(interp, "::oo::InfoClass", "subcommand ?arg ...?", cmd_oo_infoclass);
@@ -460,6 +467,7 @@ fn register_define_word(interp: &mut Interp, ns: &str, word: &str) {
 /// `unknown method "-clear": must be create, destroy or new`).
 fn plain_method(interp: &Interp) -> MethodDef {
     MethodDef {
+        private: false,
         params: Vec::new().into(),
         body: interp.oo.empty_id,
         exported: true,

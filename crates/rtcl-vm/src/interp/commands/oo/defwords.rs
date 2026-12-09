@@ -14,9 +14,23 @@ pub(super) fn run_define_script(
     let name = match &target {
         DefineTarget::Class(c) | DefineTarget::Object(c) => c.clone(),
     };
+    // TIP 524 语境 ns 单源（tclOOCall.c TclOOGetDefineContextNamespace，
+    // oo-43 机制映射）：定义脚本在定义链解析出的命名空间求值——
+    // 类目标 = ::oo::define 语境（forClass），对象目标 = ::oo::objdefine
+    // 语境。
+    let for_class = matches!(target, DefineTarget::Class(_));
+    let ns_name = resolve_defns_ns(interp, &name, for_class)
+        .ok_or_else(|| {
+            crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+            Error::Msg("no definition namespace available".to_string())
+        })?;
+    // tclOODefineCmds.c GenerateErrorInfo（oo-18.6/18.7/18.9）：出口帧名
+    // = 求值后实体的**当前**名（脚本内 rename 即时生效），实体已删则
+    // 用入场名；>30 字节截断加 "..."（OBJNAME_LENGTH_IN_ERRORINFO_LIMIT）。
+    let ns_id = interp.oo.obj_get(&name).map(|o| o.ns);
     interp.oo.define_stack.push(target);
     let prev = interp.current_namespace;
-    let mut new_ns = interp.syms.borrow_mut().intern("::oo::define");
+    let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
     core::mem::swap(&mut interp.current_namespace, &mut new_ns);
     let r = interp.eval(script);
     interp.current_namespace = prev;
@@ -26,11 +40,96 @@ pub(super) fn run_define_script(
             // 出口标记词：oo::define 脚本 = "class"、oo::objdefine 脚本
             // = "object"、类语境的 `self <script>`（对类跑 objdefine 语
             // 境）= "class object"（oracle s1/s2 实测）。
-            let tag = format!("in definition script for {tag_kind} \"{name}\"");
+            let cur_name = match ns_id {
+                Some(nid) => current_key_of_ns(interp, nid).unwrap_or_else(|| name.clone()),
+                None => name.clone(),
+            };
+            let limit = 30usize;
+            let shown = if cur_name.len() > limit {
+                format!("{}...", &cur_name[..limit])
+            } else {
+                cur_name.clone()
+            };
+            let tag = format!("in definition script for {tag_kind} \"{shown}\"");
             interp.err_exit_frame(&tag);
         }
     }
     r
+}
+
+/// TIP 524 定义语境 ns 解析（tclOOCall.c TclOOGetDefineContextNamespace
+/// + AddSimpleDefineNamespaces 机制映射）：定义链 = 对象 mixins 的类链
+/// （mixin 一致段）→ selfCls 类链（本类 → superclasses 递归，类级
+/// mixins 先行）；逐类取 clsDefinitionNs（for_class）/objDefinitionNs
+/// （非 for_class），**首个可解析**（ns 在席）的名胜出；全空/不可解析
+/// → None（oracle："no definition namespace available"）。核心锁定值
+/// （::oo::class 的 ::oo::define / ::oo::object 的 ::oo::objdefine）
+/// 由链尾自然覆盖。
+pub(super) fn resolve_defns_ns(interp: &Interp, target_key: &str, for_class: bool) -> Option<String> {
+    let mut chain: Vec<String> = Vec::new();
+    // 同一 definer 类再现 = 链位后移（AddDefinitionNamespaceToChain 的
+    // memmove「as late as possible」律）——重复键移到当前尾。
+    let mut push_late = |chain: &mut Vec<String>, k: String| {
+        if let Some(pos) = chain.iter().position(|x| x == &k) {
+            let e = chain.remove(pos);
+            chain.push(e);
+        } else {
+            chain.push(k);
+        }
+    };
+    fn collect(interp: &Interp, cls_key: &str, chain: &mut Vec<String>, push_late: &mut impl FnMut(&mut Vec<String>, String)) {
+        let Some(c) = interp.oo.class_of(cls_key) else {
+            return;
+        };
+        for m in &c.mixins {
+            collect(interp, m, chain, push_late);
+        }
+        push_late(chain, cls_key.to_string());
+        for s in &c.superclasses {
+            collect(interp, s, chain, push_late);
+        }
+    }
+    // 对象 mixins 的类链（两遍扫描的净序：mixin 段在前）。
+    let obj_mixins: Vec<String> = interp
+        .oo
+        .obj_get(target_key)
+        .map(|o| o.mixins().to_vec())
+        .unwrap_or_default();
+    for m in &obj_mixins {
+        collect(interp, m, &mut chain, &mut push_late);
+    }
+    // selfCls：类目标 = 元类链；对象目标 = 所属类链。
+    if let Some(o) = interp.oo.obj_get(target_key) {
+        let cls = interp.oo.name_of(o.class).to_string();
+        collect(interp, &cls, &mut chain, &mut push_late);
+    }
+    for cls in &chain {
+        let defns = interp.oo.class_of(cls).and_then(|c| {
+            if for_class {
+                c.defns_class.clone()
+            } else {
+                c.defns_instance.clone()
+            }
+        });
+        if let Some(ns) = defns {
+            if interp.ns_exists(&ns) {
+                return Some(ns);
+            }
+        }
+    }
+    None
+}
+
+/// 对象命名空间的当前属主键（oo_rename 保持 ns id、平移 ns_to_owner；
+/// key==ns 形无条目）：oo-18.6/18.7 出口帧改名跟随的解析单源。
+fn current_key_of_ns(interp: &Interp, ns_id: u32) -> Option<String> {
+    if let Some(&owner) = interp.oo.ns_to_owner.get(&ns_id) {
+        return Some(interp.oo.name_of(owner).to_string());
+    }
+    if interp.oo.objects.contains_key(&ns_id) {
+        return Some(interp.oo.name_of(ns_id).to_string());
+    }
+    None
 }
 
 pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -66,7 +165,11 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
         interp.oo.define_stack.push(DefineTarget::Class(canonical.to_string()));
         let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::define {}", typed));
         let prev = interp.current_namespace;
-    let mut new_ns = interp.syms.borrow_mut().intern("::oo::define");
+    let ns_name = resolve_defns_ns(interp, &canonical, true).ok_or_else(|| {
+        crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+        Error::Msg("no definition namespace available".to_string())
+    })?;
+    let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
     core::mem::swap(&mut interp.current_namespace, &mut new_ns);
         let caller_id = interp.oo.intern_name(interp.syms.borrow().get(prev));
         let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
@@ -103,11 +206,16 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
         interp.oo.define_caller_ns = prev_caller;
         r
     } else {
-        // Multi-word form — see cmd_oo_define.
+        // Multi-word form — see cmd_oo_define.（语境 ns = objdefine 语境
+        // 的 TIP 524 解析——tclOO 的 TclOOObjDefObjCmd 同构。）
         interp.oo.define_stack.push(DefineTarget::Object(canonical.to_string()));
         let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::objdefine {}", typed));
         let prev = interp.current_namespace;
-    let mut new_ns = interp.syms.borrow_mut().intern("::oo::define");
+    let ns_name = resolve_defns_ns(interp, &canonical, false).ok_or_else(|| {
+        crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+        Error::Msg("no definition namespace available".to_string())
+    })?;
+    let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
     core::mem::swap(&mut interp.current_namespace, &mut new_ns);
         let caller_id = interp.oo.intern_name(interp.syms.borrow().get(prev));
         let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
@@ -187,6 +295,29 @@ pub(super) extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Valu
         crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
         return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
     }
+    // 类侧词误用裁决（tclOODefineCmds.c ReportAbuse / oo-1.7 / oo-13.11）：
+    // ::oo::define 族词（clientData = NULL 的类侧注册——脚本形经当前
+    // 定义 ns ::oo::define 解析，args[0] 是裸词，族别按当前 ns 判）在
+    // 没有类 guts 的定义语境里被调用 → "attempt to misuse API"。对象
+    // 目标（oo::objdefine / self 语境）与**中途脱类的类目标**（self
+    // class oo::object 删 guts 后的后续类侧词，oPtr->classPtr == NULL
+    // 同路）都命中。
+    {
+        let cur_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+        let class_side =
+            key.starts_with("::oo::define::") || cur_ns == "::oo::define";
+        if class_side {
+            let misuse = match interp.oo.define_stack.last() {
+                Some(DefineTarget::Object(_)) => true,
+                Some(DefineTarget::Class(c)) => !interp.oo.is_class(c.as_str()),
+                None => false,
+            };
+            if misuse {
+                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                return Err(Error::Msg("attempt to misuse API".to_string()));
+            }
+        }
+    }
     run_def_word(interp, &word, &args[1..])
 }
 
@@ -233,18 +364,75 @@ pub(super) fn run_def_word(interp: &mut Interp, word: &str, rest: &[Value]) -> R
     def_dispatch(interp, word, rest)
 }
 
-/// `::oo::UnknownDefinition` — tclsh's unknown-method machinery hook.
-/// Direct calls: 0 args → `bad call of unknown handler`; anything else →
-/// the define-context error (oracle ud/ud2).
-pub(super) extern "Rust" fn cmd_oo_unknown_definition(interp: &mut Interp, _args: &[Value]) -> Result<Value> {
-    let _ = interp;
-    Err(Error::Msg(
-        if _args.len() <= 1 {
-            "bad call of unknown handler".to_string()
-        } else {
-            DEF_CONTEXT_ERR.to_string()
-        },
-    ))
+/// `::oo::UnknownDefinition` — tclsh's unknown-command handler for the
+/// ::oo::define / ::oo::objdefine namespaces (tclOODefineCmds.c
+/// TclOOUnknownDefinition，tclOO.c InitFoundation 的
+/// Tcl_SetNamespaceUnknownHandler 注册；oo-1.11-1.16 缩写机制的机制面）。
+/// 语义：定义语境未开 → 语境错误；否则在**当前命名空间**（发生查找
+/// 失败处）的命令表上做**唯一前缀匹配**，命中即以全名重派
+/// （`oo::define c {super …}` → superclass）；零/多命中 → `invalid
+/// command name "<sought>"`（TCL LOOKUP COMMAND）。
+pub(super) extern "Rust" fn cmd_oo_unknown_definition(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 {
+        crate::interp::commands::list::set_error_code(interp, "TCL OO BAD_UNKNOWN");
+        return Err(Error::Msg("bad call of unknown handler".to_string()));
+    }
+    if interp.oo.define_stack.is_empty() {
+        crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+        return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
+    }
+    let sought = args[1].as_str();
+    let no_match = |interp: &mut Interp| -> Error {
+        crate::interp::commands::list::set_error_code(
+            interp,
+            &format!("TCL LOOKUP COMMAND {sought}"),
+        );
+        Error::InvalidCommand { name: sought.to_string() }
+    };
+    if sought.is_empty() || sought.contains("::") {
+        return Err(no_match(interp));
+    }
+    let cur_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+    let prefix = format!("{cur_ns}::");
+    let mut matches: Vec<String> = Vec::new();
+    // 当前命名空间自有命令（qualified 单段尾键）——tclsh 的 nsPtr->
+    // cmdTable；rtcl 的四 facet 表按键前缀过滤等价。rtcl 扩展的隐藏
+    // 命令（::oo::define::property）不在 oracle 表内，一并摘除。
+    let mut consider = |key: &str, matches: &mut Vec<String>| {
+        if let Some(tail) = key.strip_prefix(prefix.as_str()) {
+            if !tail.contains("::") && !interp.oo.oo_hidden_ns_cmds.contains(key) {
+                if tail.starts_with(sought) && !matches.contains(&tail.to_string()) {
+                    matches.push(tail.to_string());
+                }
+            }
+        }
+    };
+    {
+        let cmds = &interp.cmd;
+        for key in cmds.proc_keys() {
+            consider(key, &mut matches);
+        }
+        for key in cmds.builtin_keys() {
+            consider(key, &mut matches);
+        }
+        for key in cmds.ensemble_keys() {
+            consider(key, &mut matches);
+        }
+        for key in cmds.object_keys() {
+            consider(key, &mut matches);
+        }
+        for key in cmds.alias_keys() {
+            consider(key, &mut matches);
+        }
+    }
+    if matches.len() != 1 {
+        return Err(no_match(interp));
+    }
+    let full = format!("{prefix}{}", matches[0]);
+    let mut a: Vec<Value> = Vec::with_capacity(args.len());
+    a.push(Value::from_str(&full));
+    a.extend_from_slice(&args[2..]);
+    interp.dispatch_values(&a)
 }
 
 
@@ -547,6 +735,10 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 params: params.into(),
                 body: interp.oo.intern_name(rest[arg_idx + 1].as_str()),
                 exported,
+                // TIP 500：private 语境 / -private 旗标 = TRUE_PRIVATE_METHOD。
+                private: interp.oo.define_private || (!exported && rest.len() == 4 && {
+                    matches!(rest[1].as_str(), "-private")
+                }),
                 kind: MethodKind::Tcl,
                 proc_memo: fresh_memo(), head_cache: RefCell::new(None),
             };
@@ -560,6 +752,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 params: Vec::new().into(),
                 body: interp.oo.intern_name(""),
                 exported,
+                private: interp.oo.define_private,
                 kind: MethodKind::Forward {
                     cmd: rest[1].as_str().to_string(),
                     prefix: rest[2..].iter().map(|v| v.as_str().to_string()).collect(),
@@ -577,16 +770,19 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                     None => return Err(does_not_refer!(interp, true, typed)),
                 };
                 if !interp.oo.is_class(canonical) {
-                    if canonical == def_target_name(&target) {
-                        return Err(Error::Msg("may not mix a class into itself".to_string()));
-                    }
                     crate::interp::commands::list::set_error_code(
                         interp,
                         &format!("TCL LOOKUP CLASS {}", typed),
                     );
                     return Err(Error::Msg("may only mix in classes".to_string()));
                 }
-                if canonical == def_target_name(&target) {
+                // 直混自身守卫 = ClassMixin_Set 专属（tclOODefineCmds.c
+                // 的 TclOOIsReachable(clsPtr, mixin)——oo-13.7 机制映射）；
+                // ObjMixin_Set 无可达性检查——类对象可混入自身（对象级
+                // mixin），oo-13.7 的 `self mixin foo` 面由此成立。
+                if canonical == def_target_name(&target)
+                    && matches!(target, DefineTarget::Class(_))
+                {
                     return Err(Error::Msg("may not mix a class into itself".to_string()));
                 }
                 mixins.push(canonical.to_string());
@@ -714,12 +910,14 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             }
             let params = parse_param_list(interp, rest[0].as_str())?;
             let body_id = interp.oo.intern_name(rest[1].as_str());
+            let ctor_private = interp.oo.define_private;
             if let DefineTarget::Class(name) = target {
                 if let Some(c) = interp.oo.class_of_mut(&name) {
                     c.constructor = Some(MethodDef {
                         params: params.into(),
                         body: body_id,
                         exported: false,
+                        private: ctor_private,
                         kind: MethodKind::Tcl,
                         proc_memo: fresh_memo(), head_cache: RefCell::new(None),
                     });
@@ -730,12 +928,14 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
         }
         "destructor" => {
             let body_id = interp.oo.intern_name(rest[0].as_str());
+            let dtor_private = interp.oo.define_private;
             if let DefineTarget::Class(name) = target {
                 if let Some(c) = interp.oo.class_of_mut(&name) {
                     c.destructor = Some(MethodDef {
                         params: Vec::new().into(),
                         body: body_id,
                         exported: false,
+                        private: dtor_private,
                         kind: MethodKind::Tcl,
                         proc_memo: fresh_memo(), head_cache: RefCell::new(None),
                     });
@@ -906,10 +1106,13 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             }
             if let DefineTarget::Class(cname) = target {
                 let obj_target = DefineTarget::Object(cname.clone());
-                let script = Value::from_list(rest);
                 *interp.oo.define_stack.last_mut().unwrap() = obj_target.clone();
-                // 单脚本形（rest 只 1 词）走 tclsh 的 objc==2 分支，
-                // 命令头即脚本首词；多词形经 ensemble 重写带上 `self`。
+                // TclOODefineSelfObjCmd（oo-18.8/18.10/18.12 机制面）：
+                // 单参形（objc==2）= objv[1] 整体作为**脚本**在 objdefine
+                // 语境求值（TclEvalObjEx）；多参形 = MagicDefinitionInvoke
+                // ——**单条命令**（FindCommand 缩写头 + 余词）派发，不组
+                // 脚本。此前两种形都组脚本（单参形把 braced 词再列表化
+                // ——`self {forw a b}` 被当单命令名 `{forw a b}` 派发）。
                 let prev_prefix = if rest.len() == 1 {
                     interp.oo.define_cmd_prefix.take()
                 } else {
@@ -920,12 +1123,136 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                     });
                     base
                 };
-                let r = run_define_script(interp, obj_target, script.as_str(), "class object");
+                let r = if rest.len() == 1 {
+                    let script = rest[0].as_str().to_string();
+                    run_define_script(interp, obj_target, &script, "class object")
+                } else {
+                    // 多词形：单命令派发（无脚本出口帧——tclsh 的
+                    // MagicDefinitionInvoke 形）。
+                    let ns_name = resolve_defns_ns(interp, &cname, false).ok_or_else(|| {
+                        crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                        Error::Msg("no definition namespace available".to_string())
+                    })?;
+                    let prev = interp.current_namespace;
+                    let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
+                    core::mem::swap(&mut interp.current_namespace, &mut new_ns);
+                    let r = interp.dispatch_values(rest);
+                    interp.current_namespace = prev;
+                    r
+                };
                 interp.oo.define_cmd_prefix = prev_prefix;
                 // run_define_script 弹栈——恢复类目标（外层 define
                 // 脚本还开着）。
                 interp.oo.define_stack.push(DefineTarget::Class(cname));
                 return r;
+            }
+            Ok(Value::empty())
+        }
+        "class" => {
+            // TclOODefineClassObjCmd（oo-13 改类机制映射）：对象目标的
+            // `class <cls>`——换对象所属类；类 guts 的生灭随
+            // wasClass/willBeClass 迁移（类→非类 = 删 guts + 级联毁灭
+            // 子类与实例，析构器照跑；非类→类 = 空 guts、superclasses
+            // = [::oo::object]，TclOOAllocClass 同形）。
+            let cname = def_target_name(&target);
+            // 根类锁（ROOT_OBJECT/ROOT_CLASS 先于元数）。
+            if cname == "::oo::object" {
+                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                return Err(Error::Msg(
+                    "may not modify the class of the root object class".to_string(),
+                ));
+            }
+            if cname == "::oo::class" {
+                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                return Err(Error::Msg(
+                    "may not modify the class of the class of classes".to_string(),
+                ));
+            }
+            if rest.len() != 1 {
+                return Err(Error::wrong_args_with_usage(
+                    &cmd_name, 2, rest.len() + 1, "className",
+                ));
+            }
+            // 新类在**调用方**语境解析（GetClassInOuterContext）。
+            let caller = interp
+                .oo
+                .define_caller_ns
+                .map(|id| interp.oo.name_of(id).to_string())
+                .unwrap_or_else(|| "::".to_string());
+            let typed_cls = rest[0].as_str();
+            let new_cls = if typed_cls.starts_with("::") {
+                typed_cls.to_string()
+            } else {
+                crate::interp::commands::namespace::qualify(&caller, typed_cls)
+            };
+            let Some(_) = interp.oo.obj_get(&new_cls) else {
+                return Err(does_not_refer!(interp, true, typed_cls));
+            };
+            if !interp.oo.is_class(&new_cls) {
+                crate::interp::commands::list::set_error_code(
+                    interp,
+                    &format!("TCL LOOKUP CLASS {}", typed_cls),
+                );
+                return Err(Error::Msg(
+                    "the class of an object must be a class".to_string(),
+                ));
+            }
+            if cname == new_cls {
+                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                return Err(Error::Msg(
+                    "may not change classes into an instance of themselves".to_string(),
+                ));
+            }
+            let old_cls = interp.oo.obj_get(&cname).map(|o| o.class);
+            let was_class = interp.oo.obj_get(&cname).is_some_and(|o| o.is_class());
+            let will_be_class =
+                class_hierarchy_contains(interp, &new_cls, "::oo::class");
+            if let Some(old_id) = old_cls {
+                if interp.oo.name_of(old_id) != new_cls {
+                    if was_class && !will_be_class {
+                        // 类→非类：TclOODeleteDescendants（mixinSubs/
+                        // subclasses/instances 自尾出栈毁灭，析构器照跑）
+                        // 后 TclOOReleaseClassContents。
+                        let cid = interp.oo.intern_name(&cname);
+                        let mut doomed: Vec<String> = Vec::new();
+                        for &kid in interp.oo.creation_order.iter().rev() {
+                            let kn = interp.oo.name_of(kid).to_string();
+                            if kn == cname {
+                                continue;
+                            }
+                            let Some(o) = interp.oo.obj_get(&kn) else {
+                                continue;
+                            };
+                            let is_sub = o.as_class().is_some_and(|c| c.superclasses.iter().any(|s| {
+                                interp.oo.lookup_name(s) == Some(cid)
+                            }));
+                            let is_inst = o.class == cid && !o.is_class();
+                            if is_sub || is_inst {
+                                doomed.push(kn);
+                            }
+                        }
+                        for k in doomed {
+                            destroy_object(interp, &k, false)?;
+                        }
+                        if let Some(o) = interp.oo.obj_get_mut(&cname) {
+                            o.class_part = None;
+                        }
+                    } else if !was_class && will_be_class {
+                        // 非类→类：TclOOAllocClass（superclasses =
+                        // [::oo::object]）。
+                        if let Some(o) = interp.oo.obj_get_mut(&cname) {
+                            o.class_part = Some(Box::new(ClassPart {
+                                superclasses: vec!["::oo::object".to_string()],
+                                ..Default::default()
+                            }));
+                        }
+                    }
+                    let new_id = interp.oo.intern_name(&new_cls);
+                    if let Some(o) = interp.oo.obj_get_mut(&cname) {
+                        o.class = new_id;
+                    }
+                    bump_mutation_stamp(interp);
+                }
             }
             Ok(Value::empty())
         }
@@ -1060,6 +1387,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 params: params.into(),
                 body: interp.oo.intern_name(rest[2].as_str()),
                 exported,
+                private: interp.oo.define_private,
                 kind: MethodKind::Tcl,
                 proc_memo: fresh_memo(),
                 head_cache: RefCell::new(None),
@@ -1242,20 +1570,53 @@ pub(super) fn set_export(interp: &mut Interp, target: &DefineTarget, name: &str,
                 }
                 return true;
             }
-            // 未定义名：unexport 隐藏继承实现；export 解除隐藏。
+            // 非自有名：tclOO 空记录旗标面（oo-20 机制映射）——export
+            // 装空记录只持 PUBLIC 旗标（强制可见名单），unexport 装
+            // 空 hidden 记录（hidden 名单）。
             if exported {
                 ex.hidden.retain(|h| h != name);
-            } else if !ex.hidden.iter().any(|h| h == name) {
-                ex.hidden.push(name.to_string());
+                if !ex.exported_extra.iter().any(|x| x == name) {
+                    ex.exported_extra.push(name.to_string());
+                }
+            } else {
+                ex.exported_extra.retain(|x| x != name);
+                if !ex.hidden.iter().any(|h| h == name) {
+                    ex.hidden.push(name.to_string());
+                }
             }
             return true;
         }
         return false;
     }
-    if let Some(table) = find_table_mut(interp, target) {
-        if let Some(slot) = table.iter_mut().find(|(n, _)| n == name) {
-            slot.1.exported = exported;
-            return true;
+    if let Some(cn) = match target {
+        DefineTarget::Class(c) => Some(c.clone()),
+        _ => None,
+    } {
+        // 类自有方法走 exported 位；非自有名（核心私有方法/继承名）
+        // 走类级空记录旗标名单。
+        let has_own = interp
+            .oo
+            .class_of(&cn)
+            .is_some_and(|c| c.methods.iter().any(|(n, _)| n == name));
+        if has_own {
+            if let Some(table) = find_table_mut(interp, target) {
+                if let Some(slot) = table.iter_mut().find(|(n, _)| n == name) {
+                    slot.1.exported = exported;
+                    return true;
+                }
+            }
+        }
+        if let Some(c) = interp.oo.class_of_mut(&cn) {
+            if exported {
+                if !c.exported_extra.iter().any(|x| x == name) {
+                    c.exported_extra.push(name.to_string());
+                }
+                return true;
+            }
+            // 非自有名的 unexport：清旗标后回 false——unexport 词臂的
+            // 既有回落（cls.hidden push）继续持有隐藏面。
+            c.exported_extra.retain(|x| x != name);
+            return false;
         }
     }
     false

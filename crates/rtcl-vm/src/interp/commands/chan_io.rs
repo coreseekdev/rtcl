@@ -4121,6 +4121,14 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                     }
                 }
             };
+            // EOF 收束位（oracle TclCopyChannel 尾面：读尽即收束——空
+            // chunk = 源 EOF；**先于空写**出循环，拷贝返回已交字符数）。
+            // 969acd88 分臂合流时丢失的共臂 `Ok(c) if c.is_empty() =>
+            // break` 在此恢复：reflected/非 reflected 两臂同律（reflected
+            // handler 的 EOF 空读同走此位）。
+            if chunk.is_empty() {
+                break;
+            }
             let chars = chunk.chars().count() as i64;
             let chunk = if src_enc == "binary" && dst_enc != "binary" {
                 let raw: Vec<u8> = chunk.chars().map(|c| (c as u32 & 0xFF) as u8).collect();

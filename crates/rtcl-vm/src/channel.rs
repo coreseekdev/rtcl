@@ -768,7 +768,9 @@ fn line_scan(s: &[u8], mode: TranslationMode) -> LineScan {
                         consumed: if s[k + 1] == b'\n' { k + 2 } else { k + 1 },
                     }
                 } else {
-                    LineScan::Content { content: k } // 悬置
+                    // 缓冲尾 \r = 行界即落（INPUT_SAW_CR 律——b3977d199b
+                    // 修后形；悬置等后视 = QA 问答面死锁，oracle 钉形）。
+                    LineScan::Hit { content: k, consumed: k + 1 }
                 }
             };
             match (lf, cr) {
@@ -990,6 +992,36 @@ impl<'a> ChannelReader<'a> {
         Ok(Some(ch))
     }
 
+    /// INPUT_SAW_CR 入口跳位（oracle ReadChars/GetsObj 入口律）：上次
+    /// 行界落在缓冲尾 \r 上 → 本次读/gets 首字节若为 \n 则消费掉一次
+    /// （CRLF 跨缓冲界）。**非破坏窥探**：非 \n 字节原地不动（原形
+    /// read_byte 消费再回插 = 快路径条件破坏 + \r 后视阻塞面）；无字
+    /// 节可判（EAGAIN）→ 位保留待下次入口。
+    fn consume_saw_cr(&mut self) {
+        if !self.cfg.input_saw_cr {
+            return;
+        }
+        match self.ch.fill_buf() {
+            Ok(buf) if !buf.is_empty() => {
+                self.cfg.input_saw_cr = false;
+                if buf[0] == b'\n' {
+                    self.ch.buf_consume(1);
+                }
+            }
+            Ok(_) => {
+                // 真 EOF：位清（尾 \r 即行界，无 \n 可跳）。
+                self.cfg.input_saw_cr = false;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                // 无字节可判：位保留（数据到达后的入口再判）。
+                let _ = e;
+            }
+            Err(_) => {
+                self.cfg.input_saw_cr = false;
+            }
+        }
+    }
+
     /// 下一个原始（未翻译）字符。
     fn next_raw(&mut self, enc: &str) -> io::Result<Option<char>> {
         if let Some(c) = self.cfg.read_chars.pop_front() {
@@ -1055,7 +1087,14 @@ impl<'a> ChannelReader<'a> {
                         self.cfg.read_pending.push_back(other);
                         Ok(Some(term))
                     }
-                    None => Ok(Some(term)),
+                    None => {
+                        // 缓冲尽（EOF 或 EAGAIN）= 行界落在本 \r →
+                        // INPUT_SAW_CR 位（下次读/gets 首字节 \n 跳一次）。
+                        if self.cfg.translation_in == TranslationMode::Auto {
+                            self.cfg.input_saw_cr = true;
+                        }
+                        Ok(Some(term))
+                    }
                 }
             }
         }
@@ -1263,6 +1302,15 @@ impl<'a> ChannelReader<'a> {
                     match std::str::from_utf8(&avail[..content]) {
                         Ok(_) => {
                             emit_text(&mut out, &avail[..content], true);
+                            // auto 翻译：界字节是缓冲尾 \r → INPUT_SAW_CR
+                            // 位落（下次读/gets 首字节 \n 跳一次）。
+                            if mode == TranslationMode::Auto
+                                && consumed == content + 1
+                                && content + 1 == avail.len()
+                                && avail[content] == b'\r'
+                            {
+                                self.cfg.input_saw_cr = true;
+                            }
                             self.ch.buf_consume(consumed);
                             pending_raw.clear();
                             return Ok(Some(out));
@@ -1588,6 +1636,7 @@ pub(crate) fn channel_read_chars_cfg(
     let blocking = cfg.blocking;
     let r = {
         let mut reader = ChannelReader::new(ch, cfg);
+        reader.consume_saw_cr();
         if fast_read_ok(reader.cfg, &enc) {
             reader.text_read(&enc, count, &mut out)
         } else {
@@ -1641,6 +1690,7 @@ pub(crate) fn channel_read_copy_chunk_cfg(
     let mut out = String::new();
     let enc = cfg.encoding.clone();
     let mut reader = ChannelReader::new(ch, cfg);
+    reader.consume_saw_cr();
     let fast = fast_read_ok(reader.cfg, &enc);
     loop {
         let done = out.chars().count();
@@ -1739,6 +1789,7 @@ pub(crate) fn channel_read_line_cfg(
     let enc = cfg.encoding.clone();
     let mode = cfg.translation_in;
     let mut reader = ChannelReader::new(ch, cfg);
+    reader.consume_saw_cr();
     if fast_read_ok(reader.cfg, &enc) {
         // 行交出 = 本 gets **成功收束**——EWOULDBLOCK 残留位摘除
         // （io-48.3：fblocked 反映「上一次输入操作是否因无数据半途
@@ -1784,6 +1835,7 @@ pub(crate) fn channel_read_all_cfg(
     let blocking = cfg.blocking;
     let r = {
         let mut reader = ChannelReader::new(ch, cfg);
+        reader.consume_saw_cr();
         if fast_read_ok(reader.cfg, &enc) {
             reader.text_read(&enc, usize::MAX, &mut out)
         } else {
@@ -1999,6 +2051,11 @@ pub struct ChannelConfig {
     /// EILSEQ（读/写）；replace → 判废段逐字节 U+FFFD；tcl8 → 逐字节
     /// 值出字（EOF 未成形尾同律——oracle R-strict/-replace/-tcl8 钉形）。
     pub profile: String,
+    /// INPUT_SAW_CR 位（tclIO.c 输入翻译律——b3977d199b 修后形，oracle
+    /// io-29.36.1/.2 钉形 2026-12-10）：auto 翻译下**缓冲尾**的 \r 即行
+    /// 界（不等后视字节——等 = QA 问答面死锁）；下次读/gets 入口若
+    /// 首字节是 \n 则跳过一次（CRLF 跨缓冲界）。
+    pub(crate) input_saw_cr: bool,
     /// CHANNEL_ENCODING_ERROR 粘滞位（tclIO.c TclReadChars 律 2026-12-10）：
     /// 非阻塞读在已产出字符后遇判废段 → 短读返回已转前缀 + 置位；下次
     /// read 入口见位 → 立即 EILSEQ（位清）。gets 不置/不清（oracle
@@ -2063,6 +2120,7 @@ impl Default for ChannelConfig {
             encoding: "utf-8".to_string(),
             profile: "strict".to_string(),
             input_encoding_error: false,
+            input_saw_cr: false,
             eofchar_in: None,
             eofchar_out: None,
             read_pending: VecDeque::new(),
@@ -4840,9 +4898,16 @@ impl Channel for PipeChannel {
     fn close(mut self: Box<Self>) -> io::Result<()> {
         drop(self.writer.take());
         drop(self.reader.take());
-        // TclClosePipeChannel：全段 wait + stderr 捕获读回（错误形见
-        // wait_and_collect）。
-        self.wait_and_collect()
+        // PipeClose2Proc 律（oracle 钉形 2026-12-10）：**非阻塞**管线
+        // close → detach（不 wait、无错误、stderr 捕获丢弃——p_wait5
+        // 钉形 CLOSED-NONBLOCK）；**阻塞** close → 全段 wait + stderr
+        // 读回（wait_and_collect 的错误形）。
+        if self.blocking {
+            self.wait_and_collect()
+        } else {
+            drop(self.stderr_capture.take());
+            Ok(())
+        }
     }
     fn close_at_exit(mut self: Box<Self>) -> io::Result<()> {
         // Leaving the process: drop the pipe ends — the child reads EOF,

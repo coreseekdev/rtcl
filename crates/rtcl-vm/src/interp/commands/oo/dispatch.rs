@@ -1139,7 +1139,24 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
     let method_name = interp.oo.name_of(act.method);
     match sub {
         "object" => Ok(Value::from_str(obj_name)),
-        "class" => Ok(Value::from_str(&object_class_of(interp, obj_name))),
+        "class" => {
+            // tclOOBasic.c SELF_CLASS（oo-13.4 机制映射）：当前调用链
+            // 条目（CurrentlyInvoked）的**声明类**，不是对象此刻的类
+            // （方法执行中途改类，self class 不随动）；对象自有方法
+            // （declaringClassPtr == NULL）→ "method not defined by a
+            // class"（TCL OO UNMATCHED_CONTEXT）。
+            match act.chain.get(act.index).map(|e| e.owner) {
+                Some(Owner::Class(cid)) => Ok(Value::from_str(interp.oo.name_of(cid))),
+                Some(Owner::Object) => {
+                    crate::interp::commands::list::set_error_code(
+                        interp,
+                        "TCL OO UNMATCHED_CONTEXT",
+                    );
+                    Err(Error::Msg("method not defined by a class".to_string()))
+                }
+                None => Ok(Value::from_str(&object_class_of(interp, obj_name))),
+            }
+        }
         "namespace" => Ok(Value::from_str(object_ns_of(interp, obj_name))),
         "method" => Ok(Value::from_str(method_name)),
         "call" => {

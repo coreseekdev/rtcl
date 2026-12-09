@@ -296,15 +296,18 @@ pub(super) extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Valu
         return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
     }
     // 类侧词误用裁决（tclOODefineCmds.c ReportAbuse / oo-1.7）：`::oo::
-    // define::*` 族词（clientData = NULL 的类侧注册）在**对象目标**的
-    // 定义语境（oo::objdefine / self）内被点名调用 → "attempt to
-    // misuse API"。目标为类时照常。
+    // define::*` 族词（clientData = NULL 的类侧注册）在没有类 guts 的
+    // 定义语境里被点名调用 → "attempt to misuse API"。对象目标
+    // （oo::objdefine / self 语境）与**中途脱类的类目标**（oo-13.11：
+    // self class oo::object 删 guts 后的后续类侧词，oPtr->classPtr ==
+    // NULL 同路）都命中。
     if key.starts_with("::oo::define::") {
-        let target_is_object = matches!(
-            interp.oo.define_stack.last(),
-            Some(DefineTarget::Object(_))
-        );
-        if target_is_object {
+        let misuse = match interp.oo.define_stack.last() {
+            Some(DefineTarget::Object(_)) => true,
+            Some(DefineTarget::Class(c)) => !interp.oo.is_class(c.as_str()),
+            None => false,
+        };
+        if misuse {
             crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
             return Err(Error::Msg("attempt to misuse API".to_string()));
         }
@@ -1124,6 +1127,114 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 // 脚本还开着）。
                 interp.oo.define_stack.push(DefineTarget::Class(cname));
                 return r;
+            }
+            Ok(Value::empty())
+        }
+        "class" => {
+            // TclOODefineClassObjCmd（oo-13 改类机制映射）：对象目标的
+            // `class <cls>`——换对象所属类；类 guts 的生灭随
+            // wasClass/willBeClass 迁移（类→非类 = 删 guts + 级联毁灭
+            // 子类与实例，析构器照跑；非类→类 = 空 guts、superclasses
+            // = [::oo::object]，TclOOAllocClass 同形）。
+            let cname = def_target_name(&target);
+            // 根类锁（ROOT_OBJECT/ROOT_CLASS 先于元数）。
+            if cname == "::oo::object" {
+                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                return Err(Error::Msg(
+                    "may not modify the class of the root object class".to_string(),
+                ));
+            }
+            if cname == "::oo::class" {
+                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                return Err(Error::Msg(
+                    "may not modify the class of the class of classes".to_string(),
+                ));
+            }
+            if rest.len() != 1 {
+                return Err(Error::wrong_args_with_usage(
+                    &cmd_name, 2, rest.len() + 1, "className",
+                ));
+            }
+            // 新类在**调用方**语境解析（GetClassInOuterContext）。
+            let caller = interp
+                .oo
+                .define_caller_ns
+                .map(|id| interp.oo.name_of(id).to_string())
+                .unwrap_or_else(|| "::".to_string());
+            let typed_cls = rest[0].as_str();
+            let new_cls = if typed_cls.starts_with("::") {
+                typed_cls.to_string()
+            } else {
+                crate::interp::commands::namespace::qualify(&caller, typed_cls)
+            };
+            let Some(_) = interp.oo.obj_get(&new_cls) else {
+                return Err(does_not_refer!(interp, true, typed_cls));
+            };
+            if !interp.oo.is_class(&new_cls) {
+                crate::interp::commands::list::set_error_code(
+                    interp,
+                    &format!("TCL LOOKUP CLASS {}", typed_cls),
+                );
+                return Err(Error::Msg(
+                    "the class of an object must be a class".to_string(),
+                ));
+            }
+            if cname == new_cls {
+                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                return Err(Error::Msg(
+                    "may not change classes into an instance of themselves".to_string(),
+                ));
+            }
+            let old_cls = interp.oo.obj_get(&cname).map(|o| o.class);
+            let was_class = interp.oo.obj_get(&cname).is_some_and(|o| o.is_class());
+            let will_be_class =
+                class_hierarchy_contains(interp, &new_cls, "::oo::class");
+            if let Some(old_id) = old_cls {
+                if interp.oo.name_of(old_id) != new_cls {
+                    if was_class && !will_be_class {
+                        // 类→非类：TclOODeleteDescendants（mixinSubs/
+                        // subclasses/instances 自尾出栈毁灭，析构器照跑）
+                        // 后 TclOOReleaseClassContents。
+                        let cid = interp.oo.intern_name(&cname);
+                        let mut doomed: Vec<String> = Vec::new();
+                        for &kid in interp.oo.creation_order.iter().rev() {
+                            let kn = interp.oo.name_of(kid).to_string();
+                            if kn == cname {
+                                continue;
+                            }
+                            let Some(o) = interp.oo.obj_get(&kn) else {
+                                continue;
+                            };
+                            let is_sub = o.as_class().is_some_and(|c| c.superclasses.iter().any(|s| {
+                                interp.oo.lookup_name(s) == Some(cid)
+                            }));
+                            let is_inst = o.class == cid && !o.is_class();
+                            if is_sub || is_inst {
+                                doomed.push(kn);
+                            }
+                        }
+                        for k in doomed {
+                            destroy_object(interp, &k, false)?;
+                        }
+                        if let Some(o) = interp.oo.obj_get_mut(&cname) {
+                            o.class_part = None;
+                        }
+                    } else if !was_class && will_be_class {
+                        // 非类→类：TclOOAllocClass（superclasses =
+                        // [::oo::object]）。
+                        if let Some(o) = interp.oo.obj_get_mut(&cname) {
+                            o.class_part = Some(Box::new(ClassPart {
+                                superclasses: vec!["::oo::object".to_string()],
+                                ..Default::default()
+                            }));
+                        }
+                    }
+                    let new_id = interp.oo.intern_name(&new_cls);
+                    if let Some(o) = interp.oo.obj_get_mut(&cname) {
+                        o.class = new_id;
+                    }
+                    bump_mutation_stamp(interp);
+                }
             }
             Ok(Value::empty())
         }

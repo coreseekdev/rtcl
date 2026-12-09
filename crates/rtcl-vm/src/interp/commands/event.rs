@@ -952,12 +952,24 @@ pub(crate) fn fire_event_script(
         //（tclsh bgerror-of-bgerror 同形）。options = 错误 return-options
         //（-code/-level/-errorinfo/-errorcode——8.2 钉形取 -errorinfo =
         // 全链含 ("after" script) 尾帧）。
-        let handler = interp.bgerror_handler.clone();
-        if let Some(prefix) = handler {
-            let ec = interp
+        // options 字典以 **Value 列表** 构造（字符串 format 的 `{}`
+        // 引用在链文本含花括号时破字典——apply/lambda 的 errorInfo 链
+        // 即含 `{s} {`，zlib-9.9 钉形；列表值的 as_str 渲染自动转义）。
+        let options = Value::from_list(&[
+            Value::from_str("-code"),
+            Value::from_int(1),
+            Value::from_str("-level"),
+            Value::from_int(0),
+            Value::from_str("-errorinfo"),
+            Value::from_str(&dump),
+            Value::from_str("-errorcode"),
+            Value::from_str(&interp
                 .get_var("errorCode")
                 .map(|v| v.as_str().to_string())
-                .unwrap_or_else(|_| "NONE".to_string());
+                .unwrap_or_else(|_| "NONE".to_string())),
+        ]);
+        let handler = interp.bgerror_handler.clone();
+        if let Some(prefix) = handler {
             let mut call: Vec<Value> = Vec::new();
             let parsed = Value::from_str(&prefix).as_list().map(|l| l.to_vec());
             match parsed {
@@ -965,20 +977,35 @@ pub(crate) fn fire_event_script(
                 _ => call.push(Value::from_str(&prefix)),
             }
             call.push(Value::from_str(&e.to_string()));
-            call.push(Value::from_str(&format!(
-                "-code 1 -level 0 -errorinfo {{{}}} -errorcode {{{}}}",
-                dump, ec
-            )));
+            call.push(options);
             let hres = interp.dispatch_values(&call);
             if let Err(he) = hres {
                 use std::io::Write;
                 let hdump = interp.err_info.take().unwrap_or_else(|| he.to_string());
                 let _ = writeln!(std::io::stderr(), "{}", hdump);
             }
+        } else if interp.cmd.is_live("bgerror") {
+            // 缺省处理器（tclEvent.c TclDefaultBgErrorHandlerObjCmd）：
+            // 在席 **bgerror proc** 时经 `::tcl::Bgerror msg options`
+            // 分发（zlib-9.9/10.x 的 bgerror 面——proc 收单参 msg）。
+            // proc 缺席 = 原 stderr 转储面（sockev_bgerror 钉形——
+            // oracle 同打原始链、EC 不动）。
+            let call = vec![
+                Value::from_str("::tcl::Bgerror"),
+                Value::from_str(&e.to_string()),
+                options,
+            ];
+            if interp.dispatch_values(&call).is_err() {
+                // tclsh bgerror：完整 errorInfo 链 → stderr；脚本继续。
+                // 写失败（stderr 已关）静默——tclsh 同面（探针
+                // sockev_bgerror 用 `chan close stderr` 压 dump、只钉
+                // 计数/EC 面）。
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "{}", dump);
+            }
         } else if errors.is_none() {
-            // tclsh bgerror：完整 errorInfo 链 → stderr；脚本继续。写失败
-            // （stderr 已关）静默——tclsh 同面（探针 sockev_bgerror 用
-            // `chan close stderr` 压 dump、只钉计数/EC 面）。
+            // bgerror proc 缺席（sockev_bgerror 钉形）：原始链 → stderr、
+            // EC 不动；脚本继续。写失败静默（tclsh 同面）。
             use std::io::Write;
             let _ = writeln!(std::io::stderr(), "{}", dump);
         }

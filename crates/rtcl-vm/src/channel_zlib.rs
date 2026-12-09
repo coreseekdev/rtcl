@@ -26,7 +26,7 @@
 
 use std::io;
 
-use crate::channel::{Channel, ZlibTransformInfo};
+use crate::channel::{Channel, ZlibSetOutcome, ZlibTransformInfo};
 use crate::interp::commands::zlib::{
     adler32 as zlib_adler32, crc32 as zlib_crc32, GzFooterFail, GzPhase, PutFlush, ZErr, ZMode,
     ZStreamState,
@@ -221,7 +221,19 @@ impl ZlibTransformChannel {
                 _ => PullError::Fatal(e.to_string()),
             })?;
         if n == 0 {
-            self.inner_eof = true;
+            // n=0 的两义性（zlib-8.5 钉形 2026-12-10）：内层**真 EOF**
+            // （文件读尽/管道写端已关）= 楔死态锁存（oracle truncated
+            // 钉形）；内层**瞬时无数据**（非阻塞管道 EAGAIN——rtcl 的
+            // 管道读此刻回 Ok(0)，写端未关、后续字节到达即产）= 瞬态面
+            // 不锁存，读得空、事件再驱（oracle 管道变换同步冲刷的
+            // 中途可读形）。以 [`Channel::eof`] 判真 EOF。
+            self.inner_eof = self.inner.eof();
+            if !self.inner_eof {
+                // 瞬态无数据：按 WouldBlock 让出（ensure_data 返空、
+                // would_block 置位、事件泵/定时器继续——写端后到的字节
+                // 走 fd readable 边沿再驱）。
+                return Err(PullError::WouldBlock);
+            }
             return Ok(false);
         }
         self.feed_count += 1;
@@ -259,6 +271,20 @@ impl ZlibTransformChannel {
         }
         if self.engine.stream_done() {
             self.stream_done = true;
+            // 多流拼接（zlib-13.2，oracle Ticket f70ce1fead）：流尾后
+            // 引擎 pending 里剩的是内层被 64K 块过读的**下一条流前缀**
+            // ——可 seek 的内层（文件）把读位退回流边界，字节归还内层
+            // （pop 后的再 push 从边界续读）；不可 seek 的内层（管道）
+            // 按楔死态归档语义丢弃。
+            let leftover = self.engine.pending_leftover();
+            if leftover > 0 {
+                let back = self
+                    .inner
+                    .seek(io::SeekFrom::Current(-(leftover as i64)));
+                if back.is_ok() {
+                    self.engine.clear_pending();
+                }
+            }
         }
         Ok(produced)
     }
@@ -373,6 +399,59 @@ enum ModeClass {
     Gzip,
     Zlib,
     Raw,
+}
+
+impl ZlibTransformChannel {
+    /// 变换层 flush 的真实外送（fconfigure -flush 面）：滞留输入喂引擎
+    /// （Sync/Full 冲刷位直达 miniz），产出连旧滞留一并写穿内层——
+    /// oracle `fconfigure $fd -flush sync` 后文件即有压缩前缀字节
+    ///（flush-comp-sync 钉形 2026-12-10）。Err = (消息, errorCode)。
+    fn transform_flush(&mut self, flush: PutFlush) -> Result<(), (String, &'static str)> {
+        // PutFlush 非 Copy——put 与哨兵补发按枚举位各自取值。
+        let sentinel = match flush {
+            PutFlush::None => PutFlush::None,
+            PutFlush::Sync => PutFlush::Sync,
+            PutFlush::Full => PutFlush::Full,
+            PutFlush::Finish => PutFlush::Finish,
+        };
+        if !self.in_buf.is_empty() {
+            let data = std::mem::take(&mut self.in_buf);
+            self.engine
+                .put(&data, flush)
+                .map_err(|e| (e.message.to_string(), "NONE"))?;
+            self.acc.extend_from_slice(&self.engine.take_output());
+            // 哨兵补发：空输入冲刷使已喂块完整可解（oracle Z_SYNC_FLUSH
+            // 契约——管道面 8.5 的中途可读钉形；put 的空输入早退绕行）。
+            self.engine
+                .flush_only(sentinel)
+                .map_err(|e| (e.message.to_string(), "NONE"))?;
+            self.acc.extend_from_slice(&self.engine.take_output());
+        } else {
+            // flush 前无写入的调用面：哨兵单发（幂等语义与 oracle 一致——
+            // 空流的 Z_SYNC_FLUSH 也出空 stored 块标记）。
+            self.engine
+                .flush_only(sentinel)
+                .map_err(|e| (e.message.to_string(), "NONE"))?;
+            self.acc.extend_from_slice(&self.engine.take_output());
+        }
+        // 产出外送（含此前滞留的 acc——定稿前唯一的外送点）。
+        if !self.acc.is_empty() {
+            let mut offset = 0usize;
+            while offset < self.acc.len() {
+                let n = self
+                    .inner
+                    .write_bytes(&self.acc[offset..])
+                    .map_err(|e| (e.to_string(), "NONE"))?;
+                if n == 0 {
+                    break;
+                }
+                offset += n;
+            }
+            self.acc.drain(..offset);
+            let _ = self.inner.flush();
+        }
+        Ok(())
+    }
 }
 
 impl Channel for ZlibTransformChannel {
@@ -645,9 +724,10 @@ impl Channel for ZlibTransformChannel {
             } else {
                 self.read_checksum
             },
-            // -dictionary 键：gunzip 无（单键查询报 bad option——oracle
-            // 钉形），其余模式有（回显 push 的 -dictionary 原值）。
-            dict: if self.is_gunzip { None } else { Some(self.dict_echo.clone()) },
+            // -dictionary 键：gzip 形无（gunzip 单键报 bad option、gzip
+            // 全查询无此键——zlib-8.7 oracle 钉形），其余模式有（回显
+            // push 的 -dictionary 原值）。
+            dict: if self.engine.gzip_format() { None } else { Some(self.dict_echo.clone()) },
             // -header 键：仅 gunzip（memset-0 两态视图，流命令 $s header
             // 同源）。gzip 写侧的 -header 不回显（oracle 单键查询 bad
             // option 钉形）。
@@ -656,6 +736,62 @@ impl Channel for ZlibTransformChannel {
             } else {
                 None
             },
+            // 设置面 bad-option 尾段（oracle ZlibTransformSetOption 的
+            // per-mode 列表，实测钉形 2026-12-10）。
+            set_extra: if self.engine.compressing() {
+                if self.engine.gzip_format() {
+                    "or -flush"
+                } else {
+                    "-dictionary, or -flush"
+                }
+            } else if self.engine.gzip_format() {
+                "-flush, or -limit"
+            } else {
+                "-dictionary, or -limit"
+            },
+        })
+    }
+
+    fn zlib_transform_set_option(&mut self, option: &str, value: &str) -> Option<ZlibSetOutcome> {
+        Some(match option {
+            // -flush：仅压缩侧（oracle haveFlushOpt = DEFLATE）；解压侧
+            // 落 Bad（per-mode 列表——flush-decomp-rd 钉形）。
+            "-flush" if self.engine.compressing() => match value {
+                "full" => match self.transform_flush(PutFlush::Full) {
+                    Ok(()) => ZlibSetOutcome::Ok,
+                    Err((msg, error_code)) => ZlibSetOutcome::Err { msg, error_code },
+                },
+                "sync" => match self.transform_flush(PutFlush::Sync) {
+                    Ok(()) => ZlibSetOutcome::Ok,
+                    Err((msg, error_code)) => ZlibSetOutcome::Err { msg, error_code },
+                },
+                _ => ZlibSetOutcome::Err {
+                    msg: format!("unknown -flush type \"{value}\": must be full or sync"),
+                    error_code: "TCL VALUE FLUSH",
+                },
+            },
+            // -dictionary：非 gzip 形（compress/decompress）接受——回显
+            // 更新（oracle dict-comp/dict-decomp-rd 钉形 0||）；压缩效果
+            // miniz 无预置字典支持（DIVERGENCES 在案）。gzip 形落 Bad
+            //（dict-gzip 钉形：列表只到 -flush）。
+            "-dictionary" if !self.engine.gzip_format() => {
+                self.dict_echo = value.to_string();
+                ZlibSetOutcome::Ok
+            }
+            // -limit：仅解压侧值校验（oracle 先值后转发：70000 越界 =
+            // READLIMIT 错、5 合法 = 转发父通道 → file 无 setproc =
+            // bad option——limit-decomp-rd 钉形）。压缩侧落 Bad
+            //（limit-comp 钉形）。
+            "-limit" if !self.engine.compressing() => {
+                match value.parse::<i64>() {
+                    Ok(n) if (1..=65536).contains(&n) => ZlibSetOutcome::Bad,
+                    _ => ZlibSetOutcome::Err {
+                        msg: "-limit must be between 1 and 65536".to_string(),
+                        error_code: "TCL VALUE READLIMIT",
+                    },
+                }
+            }
+            _ => ZlibSetOutcome::Bad,
         })
     }
 }

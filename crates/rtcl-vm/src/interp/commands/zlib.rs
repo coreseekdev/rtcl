@@ -631,7 +631,14 @@ fn parse_gz_header_dict(interp: &mut Interp, dictv: &Value) -> Result<GzHeaderOp
         if s.chars().any(|c| (c as u32) > 0xFF) {
             nonlatin1 = Some("Comment");
         } else {
-            opts.comment = Some(s.chars().map(|c| c as u8).collect());
+            // 容量校验（oracle tclZlib.c 466：UtfToExternal 目标
+            // MAX_COMMENT_LEN-1 = 255 字节，超限 = "Comment too large
+            // for zip"——zlib-8.19 钉形）。
+            let bytes: Vec<u8> = s.chars().map(|c| c as u8).collect();
+            if bytes.len() > 255 {
+                return Err(tcl_err("Comment too large for zip"));
+            }
+            opts.comment = Some(bytes);
         }
     }
     if let Some(v) = map.get("crc") {
@@ -642,7 +649,14 @@ fn parse_gz_header_dict(interp: &mut Interp, dictv: &Value) -> Result<GzHeaderOp
         if s.chars().any(|c| (c as u32) > 0xFF) {
             nonlatin1 = Some("Filename");
         } else {
-            opts.filename = Some(s.chars().map(|c| c as u8).collect());
+            // 容量校验（oracle tclZlib.c 513：目标 MAXPATHLEN-1 =
+            // 4095 字节，超限 = "Filename too large for zip"——
+            // zlib-8.20 钉形）。
+            let bytes: Vec<u8> = s.chars().map(|c| c as u8).collect();
+            if bytes.len() > 4095 {
+                return Err(tcl_err("Filename too large for zip"));
+            }
+            opts.filename = Some(bytes);
         }
     }
     if let Some(v) = map.get("os") {
@@ -890,6 +904,47 @@ fn gunzip_one_shot(input: &[u8], bufsize: usize) -> std::result::Result<(Vec<u8>
     dict.push(Value::from_str("size"));
     dict.push(Value::from_int(out.len() as i64));
     Ok((out, Value::from_list(&dict)))
+}
+
+// ── zlib::pkgconfig（oracle tclZlib.c 的独立 ensemble 命令——
+// zlib.test 1.3 钉形：list → zlibVersion、get zlibVersion → 1.3.1）──
+
+/// `zlib::pkgconfig subcommand ?arg?`——oracle 的编译期 zlib 配置查询
+/// 面（rtcl 的对齐值钉 oracle 字节：引擎 = zlib 1.3.1 兼容域）。
+pub fn cmd_zlib_pkgconfig(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    const USAGE: &str = "zlib::pkgconfig subcommand ?arg?";
+    if args.len() < 2 {
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{}\"",
+            USAGE
+        )));
+    }
+    let sub = args[1].as_str();
+    match sub {
+        "list" | "li" | "lis" => {
+            if args.len() != 2 {
+                return Err(Error::wrong_args_msg(
+                    "wrong # args: should be \"zlib::pkgconfig list\"".to_string(),
+                ));
+            }
+            Ok(Value::from_str("zlibVersion"))
+        }
+        "get" | "g" | "ge" => {
+            if args.len() != 3 {
+                return Err(Error::wrong_args_msg(
+                    "wrong # args: should be \"zlib::pkgconfig get key\"".to_string(),
+                ));
+            }
+            match args[2].as_str() {
+                "zlibVersion" => Ok(Value::from_str("1.3.1")),
+                _ => Err(tcl_err("key not known")),
+            }
+        }
+        other => Err(tcl_err(format!(
+            "bad subcommand \"{}\": must be get or list",
+            other
+        ))),
+    }
 }
 
 // ── zlib push（活通道变换——channel_zlib.rs 的包装栈） ───────────────
@@ -1175,6 +1230,52 @@ impl ZStreamState {
     /// 判定面（gunzip 容器头在 gzip 解析内、inflate 是 raw）。
     pub(crate) fn zlib_format(&self) -> bool {
         self.mode == ZMode::DecZlib
+    }
+
+    /// gzip 容器形判别（fconfigure 设置面 bad-option 列表按形分派——
+    /// oracle ZlibTransformSetOption 的 gzipChanOptions/gunzipChanOptions
+    /// 分支，tclZlib.c 3577）。
+    /// 流尾后的未消费输入（多流拼接面，zlib-13.2）：end_seen 后
+    /// pending 里剩下的字节 = 内层通道被过读的下一条流前缀。
+    pub(crate) fn pending_leftover(&self) -> usize {
+        if self.end_seen {
+            self.pending.len()
+        } else {
+            0
+        }
+    }
+
+    /// 清空 pending（流尾 seek 回退后调用——余量已归还内层通道）。
+    pub(crate) fn clear_pending(&mut self) {
+        self.pending.clear();
+    }
+
+    pub(crate) fn gzip_format(&self) -> bool {
+        matches!(self.mode, ZMode::CompGzip | ZMode::DecGzip)
+    }
+
+    /// 空输入冲刷（fconfigure -flush 面，oracle tclZlib.c
+    /// ZlibTransformFlush 的 deflate(strm, Z_SYNC_FLUSH/Z_FULL_FLUSH)
+    /// 语义）：滞留块补哨兵使已喂数据立即可解。绕过 [`Self::put`] 的
+    /// 空输入早退（流命令 `$s flush` 的 no-op 契约不变——oracle
+    /// tclZlib.c 1284 空输入非 Finish 直接放行）。
+    pub(crate) fn flush_only(&mut self, flush: PutFlush) -> std::result::Result<(), ZErr> {
+        if !self.mode.compressing() || self.finalized {
+            return Ok(());
+        }
+        let mflush = match flush {
+            PutFlush::None => TDEFLFlush::None,
+            PutFlush::Sync => TDEFLFlush::Sync,
+            PutFlush::Full => TDEFLFlush::Full,
+            PutFlush::Finish => TDEFLFlush::Finish,
+        };
+        compress_feed(
+            self.compressor.as_mut().unwrap(),
+            &[],
+            &mut self.out_buf,
+            mflush,
+        )
+        .map_err(|_| zdata())
     }
 
     /// 压缩/解压侧判别（channel_zlib 的写/读路径分派面）。

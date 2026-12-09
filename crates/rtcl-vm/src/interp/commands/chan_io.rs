@@ -1909,15 +1909,88 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         FCONFIGURE_SET_OPTIONS
     };
+    // zlib push 变换通道的设置面（oracle ZlibTransformSetOption，
+    // tclZlib.c 3548）：-flush（压缩侧 full|sync，挂引擎并外送）/
+    // -dictionary（非 gzip 形回显更新）/-limit（解压侧值校验——合法值
+    // 转发父通道 = file 无 setproc = bad option，oracle 实测钉形）。
+    // 裁决先于通用表（一错即抛、不落账）。
+    // 变换设置面已消费的选项位（-flush/-dictionary 消化后通用循环
+    // 跳过该键值对——同调用其余对照常走通用表）。
+    let mut zconsumed: Vec<usize> = Vec::new();
+    {
+        let mut zi = 2;
+        while zi + 1 < args.len() {
+            let opt_raw = args[zi].as_str();
+            let val = args[zi + 1].as_str();
+            let val = args[zi + 1].as_str();
+            if matches!(opt_raw, "-flush" | "-dictionary" | "-limit") {
+                let extra = interp
+                    .channels
+                    .get(chan_id)
+                    .unwrap()
+                    .zlib_transform_info()
+                    .map(|info| info.set_extra);
+                if let Some(extra) = extra {
+                    let outcome =
+                        interp
+                            .channels
+                            .get_mut(chan_id)
+                            .unwrap()
+                            .zlib_transform_set_option(opt_raw, val);
+                    if let Some(outcome) = outcome {
+                        match outcome {
+                            crate::channel::ZlibSetOutcome::Ok => {
+                                zconsumed.push(zi);
+                                zi += 2;
+                                continue;
+                            }
+                            crate::channel::ZlibSetOutcome::Err { msg, error_code } => {
+                                super::list::set_error_code(interp, error_code);
+                                return Err(super::list::tcl_err(msg));
+                            }
+                            crate::channel::ZlibSetOutcome::Bad => {
+                                super::list::set_error_code(interp, "NONE");
+                                return Err(super::list::tcl_err(format!(
+                                    "bad option \"{}\": should be one of -blocking, -buffering, -buffersize, -encoding, -eofchar, -profile, -translation, {}",
+                                    opt_raw, extra
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+            zi += 2;
+        }
+    }
     let mut i = 2;
     // X13/io-39.17：行状态改变边旗（仅 -encoding/-translation 置值
     // ——oracle CHANNEL_NEED_MORE_DATA 清除面；-blocking/-buffering
     // 等不在此列，io-6.56 的 blocking 往返不触发边沿）。
     let mut line_state_changed = false;
     while i + 1 < args.len() {
+        if zconsumed.contains(&i) {
+            i += 2;
+            continue;
+        }
         let opt = match resolve_prefix(set_table, args[i].as_str()) {
             Ok(o) => o,
             Err(()) => {
+                // 变换通道的未知设置键 = per-mode 列表（oracle
+                // ZlibTransformSetOption 的转发-父通道无 setproc 形——
+                // gunzip-bogus 钉形）。
+                let zextra = interp
+                    .channels
+                    .get(chan_id)
+                    .unwrap()
+                    .zlib_transform_info()
+                    .map(|info| info.set_extra);
+                if let Some(extra) = zextra {
+                    super::list::set_error_code(interp, "NONE");
+                    return Err(super::list::tcl_err(format!(
+                        "bad option \"{}\": should be one of -blocking, -buffering, -buffersize, -encoding, -eofchar, -profile, -translation, {}",
+                        args[i].as_str(), extra
+                    )));
+                }
                 // iocmd-26.x（oracle 钉形）：reflected 通道的未知键 →
                 // handler 的 `configure <option> <value>` 转发（错误/
                 // bad code 原样上抛）。
@@ -4556,16 +4629,26 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                             invocation
                         );
                     }
-                    let opts = format!(
-                        "-code 1 -level 0 -errorinfo {{{}}} -errorcode {{{}}}",
-                        dump, ec
-                    );
-                    let call = format!(
-                        "::tcl::Bgerror {} {}",
-                        crate::value::tcl_quote(&e.to_string()),
-                        crate::value::tcl_quote(&opts)
-                    );
-                    if let Err(be) = interp.eval(&call) {
+                    // options 字典以 **Value 列表** 构造（字符串 format
+                    // 的 `{}` 引用在链文本含花括号时破字典——apply/lambda
+                    // 的 errorInfo 链即含 `{s} {`；列表值的 as_str 渲染
+                    // 自动转义——zlib-9.9 同形钉）。
+                    let opts = Value::from_list(&[
+                        Value::from_str("-code"),
+                        Value::from_int(1),
+                        Value::from_str("-level"),
+                        Value::from_int(0),
+                        Value::from_str("-errorinfo"),
+                        Value::from_str(&dump),
+                        Value::from_str("-errorcode"),
+                        Value::from_str(&ec),
+                    ]);
+                    let call = vec![
+                        Value::from_str("::tcl::Bgerror"),
+                        Value::from_str(&e.to_string()),
+                        opts,
+                    ];
+                    if let Err(be) = interp.dispatch_values(&call) {
 // perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
                         eprintln!("{}", be.to_string());
                     }

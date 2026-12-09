@@ -320,11 +320,11 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if t.methods.iter().any(|m| m == "read") {
             let want = count.unwrap_or(4096).max(0) as usize;
             let raw = {
-                let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
+                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
                 if want == 0 {
                     String::new()
                 } else {
-                    crate::channel::channel_read_chars_cfg(ch, cfg, want).map_err(io_err)?
+                    crate::channel::channel_read_chars_cfg(&mut *ch, &mut *cfg, want).map_err(io_err)?
                 }
             };
             let mut data = transform_through_read(interp, t, &raw)?;
@@ -346,17 +346,17 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if has_copy_job(interp, chan_id) {
         return Err(copy_busy_error(interp, chan_id, true));
     }
-    let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
-
+    let r = if count.is_some() {
+        let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
+        crate::channel::channel_read_chars_cfg(&mut *ch, &mut *cfg, count.unwrap() as usize)
+    } else {
+        let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
+        crate::channel::channel_read_all_cfg(&mut *ch, &mut *cfg)
+    };
     if let Some(count) = count {
-        let r = crate::channel::channel_read_chars_cfg(ch, cfg, count as usize);
-        let _ = cfg;
         let s = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
         Ok(Value::from_str(&s))
     } else {
-        // read channel  (read all)
-        let r = crate::channel::channel_read_all_cfg(ch, cfg);
-        let _ = cfg;
         let mut s = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
         if nonewline && s.ends_with('\n') {
             s.pop();
@@ -386,8 +386,8 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some(t) = &transform {
         if t.methods.iter().any(|m| m == "read") {
             let line = {
-                let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
-                crate::channel::channel_read_line_cfg(ch, cfg).map_err(io_err)?
+                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
+                crate::channel::channel_read_line_cfg(&mut *ch, &mut *cfg).map_err(io_err)?
             };
             let line = match line {
                 Some(s) => Some(transform_through_read(interp, t, &s)?),
@@ -408,16 +408,16 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if has_copy_job(interp, chan_id) {
         return Err(copy_busy_error(interp, chan_id, true));
     }
-    let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
-
     // X13/io.test io-6.7（2026-12-09）：`-blocking 0` 的 gets 由
     // **fd 层 O_NONBLOCK** 承接（set_sock_blocking → fill_buf EAGAIN →
     // 空表 + would_block 位 → gets = -1/blocked，数据留缓冲不消耗）。
     // 此前的 cmd_gets 就绪预检 + fill_buf 行扫描绕过了 ChannelReader
     // 的 pending/translation 缓冲（chan-16.9 的分段数据面回归）。
 
-    let r = crate::channel::channel_read_line_cfg(ch, cfg);
-    let _ = cfg;
+    let r = {
+        let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
+        crate::channel::channel_read_line_cfg(&mut *ch, &mut *cfg)
+    };
     let line = r.map_err(|e| read_io_err(interp, chan_id, &e))?;
     finish_gets(interp, args, line.as_deref())
 }
@@ -489,7 +489,6 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             crate::error::ErrorCode::Io,
         ));
     }
-    let ch = interp.channels.get_mut(chan_id).unwrap();
     if negative_start {
         // TclSeek: a negative offset from "start" is EINVAL。
         super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
@@ -498,7 +497,10 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             crate::error::ErrorCode::InvalidOp,
         ));
     }
-    let seek_result = ch.seek(origin);
+    let seek_result = {
+        let mut ch = interp.channels.get_mut(chan_id).unwrap();
+        ch.seek(origin)
+    };
     if let Err(e) = seek_result {
         return Err(super::io::seek_error(interp, chan_id, &e));
     }
@@ -521,7 +523,7 @@ pub fn cmd_tell(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // tclsh：后台拷贝期间 tell 返回 -1（不抛错）。
         return Ok(Value::from_int(-1));
     }
-    let ch = interp.channels.get_mut(chan_id).unwrap();
+    let mut ch = interp.channels.get_mut(chan_id).unwrap();
     // tclsh：不可 seek 的通道 tell 返回 -1（Tcl_Tell 失败不抛错）——
     // 管道、socket、tty stdio 都是 -1；文件/重定向 stdio 给真实位。
     let pos = match ch.tell() {
@@ -545,7 +547,7 @@ pub fn cmd_eof(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !interp.channels.contains(chan_id) {
         return Err(chan_not_found(interp, chan_id));
     }
-    let ch = interp.channels.get_mut(chan_id).unwrap();
+    let mut ch = interp.channels.get_mut(chan_id).unwrap();
     Ok(Value::from_bool(ch.eof()))
 }
 
@@ -563,13 +565,14 @@ pub fn cmd_flush(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         reflected_flush_write(interp, chan_id)?;
         return Ok(Value::empty());
     }
-    let ch = interp.channels.get_mut(chan_id).unwrap();
-    if !ch.is_writable() {
+    let (writable, r) = {
+        let mut ch = interp.channels.get_mut(chan_id).unwrap();
+        (ch.is_writable(), if ch.is_writable() { Some(ch.flush()) } else { None })
+    };
+    if !writable {
         return Err(not_opened(interp, chan_id, false));
     }
-    let r = ch.flush();
-    let _ = ch;
-    r.map_err(|e| flush_io_err(interp, chan_id, &e))?;
+    r.unwrap().map_err(|e| flush_io_err(interp, chan_id, &e))?;
     Ok(Value::empty())
 }
 
@@ -587,13 +590,16 @@ pub fn cmd_fblocked(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !interp.channels.contains(chan_id) {
         return Err(chan_not_found(interp, chan_id));
     }
-    let ch = interp.channels.get_mut(chan_id).unwrap();
-    if !ch.is_readable() {
+    let (readable, blocked) = {
+        let mut ch = interp.channels.get_mut(chan_id).unwrap();
+        (ch.is_readable(), ch.input_blocked())
+    };
+    if !readable {
         return Err(not_opened(interp, chan_id, true));
     }
     // X13/chan-16.9（oracle 非阻塞 gets 律 2026-12-08）：非阻塞通道的
     // EWOULDBLOCK 位（fd 层 O_NONBLOCK + fill_buf WouldBlock 落位）。
-    Ok(Value::from_bool(ch.input_blocked()))
+    Ok(Value::from_bool(blocked))
 }
 
 // ---------- fconfigure ----------
@@ -757,7 +763,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Query all options.  translation 的 rw 二元组与 rw eofchar
         // 在 tclsh 的输出里带外层括引（`-translation {auto lf}` /
         // `-eofchar {{} {}}`），其余为裸词。
-        let cfg = interp.channels.config(chan_id).cloned().unwrap_or_default();
+        let cfg = interp.channels.config(chan_id).map(|c| c.clone()).unwrap_or_default();
         // 9.1 query-all 序含 -profile（-eofchar 后、-translation 前）；
         // -stat 不出现在 query-all（oracle full-cfg 钉形）。
         let profile_elem = format!("-profile {}", cfg.profile);
@@ -879,7 +885,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 )));
             }
         };
-        let cfg = interp.channels.config(chan_id).cloned().unwrap_or_default();
+        let cfg = interp.channels.config(chan_id).map(|c| c.clone()).unwrap_or_default();
         let val = match opt {
             "-blocking" => Value::from_str(if cfg.blocking { "1" } else { "0" }),
             "-buffering" => Value::from_str(match cfg.buffering {
@@ -1181,99 +1187,108 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             i += 2;
             continue;
         }
-        let cfg = interp.channels.config_mut(chan_id).unwrap();
-        match opt {
-            "-blocking" => {
-                cfg.blocking = blocking_val.unwrap();
-                // X13/sockev（oracle 16.9 律 2026-12-08）：旗外落 fd 层
-                // O_NONBLOCK（挂死复现 c169c——旗 0 fd 阻 → 二次 gets
-                // 阻塞 recv 恒挂）。非 socket 面缺省 None 静默。
-                let res = interp
-                    .channels
-                    .get_mut(chan_id)
-                    .unwrap()
-                    .set_sock_blocking(blocking_val.unwrap());
-                if let Some(Err(e)) = res {
-                    return Err(sock_addr_err(interp, &opt[1..], &e));
+        // X13：config 随共享本体（ChanUnit.cfg）——per-arm 取还守卫
+        //（RefMut 作用域短于 interp 借用面）。
+        {
+            let mut cfg = interp.channels.config_mut(chan_id).unwrap();
+            match opt {
+                "-blocking" => {
+                    cfg.blocking = blocking_val.unwrap();
                 }
-            }
-            "-buffering" => {
-                cfg.buffering = match val {
-                    "full" => crate::channel::Buffering::Full,
-                    "line" => crate::channel::Buffering::Line,
-                    "none" => crate::channel::Buffering::None,
-                    _ => {
+                "-buffering" => {
+                    cfg.buffering = match val {
+                        "full" => crate::channel::Buffering::Full,
+                        "line" => crate::channel::Buffering::Line,
+                        "none" => crate::channel::Buffering::None,
+                        _ => {
+                            drop(cfg);
+                            super::list::set_error_code(interp, "NONE");
+                            return Err(super::list::tcl_err(
+                                "bad value for -buffering: must be one of full, line, or none",
+                            ));
+                        }
+                    };
+                }
+                "-buffersize" => {
+                    let size: i64 = match val.parse() {
+                        Ok(v) => v,
+                        Err(_) => {
+                            // 9.1 oracle：buffersize 非整 → TCL VALUE NUMBER
+                            //（chan_io_p11 size-bad 钉形；8.6 为 INTEGER）
+                            drop(cfg);
+                            super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                            return Err(super::list::tcl_err(format!(
+                                "expected integer but got \"{}\"",
+                                val
+                            )));
+                        }
+                    };
+                    // Tcl clamps the buffer size to a minimum of one byte.
+                    cfg.buffer_size = size.max(1) as usize;
+                }
+                "-encoding" => {
+                    // 9.1：binary 编码已移除（TODO 勾销项）——oracle 双行
+                    // 文案 + EC NONE（2026-12-04 钉形）。
+                    if val == "binary" {
+                        drop(cfg);
                         super::list::set_error_code(interp, "NONE");
                         return Err(super::list::tcl_err(
-                            "bad value for -buffering: must be one of full, line, or none",
+                            "unknown encoding \"binary\": No longer supported.\n\tplease use either \"-translation binary\" or \"-encoding iso8859-1\"",
                         ));
                     }
-                };
-            }
-            "-buffersize" => {
-                let size: i64 = match val.parse() {
-                    Ok(v) => v,
-                    Err(_) => {
-                        // 9.1 oracle：buffersize 非整 → TCL VALUE NUMBER
-                        //（chan_io_p11 size-bad 钉形；8.6 为 INTEGER）
-                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                    cfg.encoding = val.to_string();
+                    // 转义编码的读写状态按新编码重置。
+                    cfg.dec_state = 0;
+                    cfg.enc_started = false;
+                    line_state_changed = true;
+                }
+                "-eofchar" => {
+                    // Validated above, before the config was borrowed.
+                    let v = eof_val.unwrap();
+                    if ch_read {
+                        cfg.eofchar_in = v;
+                    }
+                    // 写侧通道：静默忽略（9.1 无写侧 eofchar，实测 stdout
+                    // set x → 查询空、无错误）。eofchar_out 不再落值。
+                }
+                "-profile" => {
+                    // replace/strict/tcl8；坏值 → bad profile name "X":
+                    // must be replace, strict, or tcl8（oracle 钉形）。
+                    if !matches!(val, "replace" | "strict" | "tcl8") {
                         return Err(super::list::tcl_err(format!(
-                            "expected integer but got \"{}\"",
+                            "bad profile name \"{}\": must be replace, strict, or tcl8",
                             val
                         )));
                     }
-                };
-                // Tcl clamps the buffer size to a minimum of one byte.
-                cfg.buffer_size = size.max(1) as usize;
-            }
-            "-encoding" => {
-                // 9.1：binary 编码已移除（TODO 勾销项）——oracle 双行
-                // 文案 + EC NONE（2026-12-04 钉形）。
-                if val == "binary" {
-                    super::list::set_error_code(interp, "NONE");
-                    return Err(super::list::tcl_err(
-                        "unknown encoding \"binary\": No longer supported.\n\tplease use either \"-translation binary\" or \"-encoding iso8859-1\"",
-                    ));
+                    cfg.profile = val.to_string();
                 }
-                cfg.encoding = val.to_string();
-                // 转义编码的读写状态按新编码重置。
-                cfg.dec_state = 0;
-                cfg.enc_started = false;
-                line_state_changed = true;
-            }
-            "-eofchar" => {
-                // Validated above, before the config was borrowed.
-                let v = eof_val.unwrap();
-                if ch_read {
-                    cfg.eofchar_in = v;
+                "-translation" => {
+                    // 已在上方 cfg 借用前解析/校验。
+                    let (in_mode, out_mode, binary) = trans_pair.unwrap();
+                    cfg.translation_in = in_mode;
+                    cfg.translation_out = out_mode;
+                    if binary {
+                        cfg.encoding = "binary".to_string();
+                        cfg.dec_state = 0;
+                        cfg.enc_started = false;
+                    }
+                    line_state_changed = true;
                 }
-                // 写侧通道：静默忽略（9.1 无写侧 eofchar，实测 stdout
-                // set x → 查询空、无错误）。eofchar_out 不再落值。
+                _ => unreachable!(),
             }
-            "-profile" => {
-                // replace/strict/tcl8；坏值 → bad profile name "X":
-                // must be replace, strict, or tcl8（oracle 钉形）。
-                if !matches!(val, "replace" | "strict" | "tcl8") {
-                    return Err(super::list::tcl_err(format!(
-                        "bad profile name \"{}\": must be replace, strict, or tcl8",
-                        val
-                    )));
-                }
-                cfg.profile = val.to_string();
+        }
+        if opt == "-blocking" {
+            // X13/sockev（oracle 16.9 律 2026-12-08）：旗外落 fd 层
+            // O_NONBLOCK（挂死复现 c169c——旗 0 fd 阻 → 二次 gets
+            // 阻塞 recv 恒挂）。非 socket 面缺省 None 静默。
+            let res = interp
+                .channels
+                .get_mut(chan_id)
+                .unwrap()
+                .set_sock_blocking(blocking_val.unwrap());
+            if let Some(Err(e)) = res {
+                return Err(sock_addr_err(interp, &opt[1..], &e));
             }
-            "-translation" => {
-                // 已在上方 cfg 借用前解析/校验。
-                let (in_mode, out_mode, binary) = trans_pair.unwrap();
-                cfg.translation_in = in_mode;
-                cfg.translation_out = out_mode;
-                if binary {
-                    cfg.encoding = "binary".to_string();
-                    cfg.dec_state = 0;
-                    cfg.enc_started = false;
-                }
-                line_state_changed = true;
-            }
-            _ => unreachable!(),
         }
         i += 2;
     }
@@ -1296,12 +1311,13 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             || interp.channels.get(chan_id).unwrap().eof()
     };
     if has_held_input {
+        // X13：处理器 = per-表项态（handlers map）。
         let script = {
-            let cfg = interp.channels.config(chan_id).unwrap();
-            if cfg.read_handler.is_empty() {
+            let h = interp.channels.handlers_of(chan_id);
+            if h.read.is_empty() {
                 None
             } else {
-                Some(cfg.read_handler.clone())
+                Some(h.read)
             }
         };
         if let Some(script) = script {
@@ -1515,18 +1531,14 @@ pub(crate) fn reflected_event_registered(
     if !interp.reflected.contains_key(chan_id) {
         return;
     }
+    if !interp.channels.contains(chan_id) {
+        return;
+    }
     let new_mask = {
-        let cfg = match interp.channels.config(chan_id) {
-            Some(c) => c,
-            None => return,
-        };
         let mut m = 0u8;
-        if !cfg.read_handler.is_empty() {
-            m |= 1;
-        }
-        if !cfg.write_handler.is_empty() {
-            m |= 2;
-        }
+        let h = interp.channels.handlers_of(chan_id);
+        m |= u8::from(!h.read.is_empty());
+        m |= u8::from(!h.write.is_empty()) << 1;
         m
     };
     let was = old_mask & direction != 0;
@@ -1579,15 +1591,12 @@ fn reflected_postevent_dispatch(interp: &mut Interp, chan_id: &str, mut pending:
         // LIFO 头部：pending 掩码内已注册方向中序号最大者。
         let dir = {
             let info = interp.reflected.get(chan_id).unwrap();
-            let cfg = match interp.channels.config(chan_id) {
-                Some(c) => c,
-                None => return,
-            };
+            let h = interp.channels.handlers_of(chan_id);
             let read_ok = pending & 1 != 0
-                && !cfg.read_handler.is_empty()
+                && !h.read.is_empty()
                 && info.order_read > 0;
             let write_ok = pending & 2 != 0
-                && !cfg.write_handler.is_empty()
+                && !h.write.is_empty()
                 && info.order_write > 0;
             if read_ok && (!write_ok || info.order_read > info.order_write) {
                 1
@@ -1600,12 +1609,8 @@ fn reflected_postevent_dispatch(interp: &mut Interp, chan_id: &str, mut pending:
         };
         pending &= !dir;
         let script = {
-            let cfg = interp.channels.config(chan_id).unwrap();
-            if dir == 1 {
-                cfg.read_handler.clone()
-            } else {
-                cfg.write_handler.clone()
-            }
+            let h = interp.channels.handlers_of(chan_id);
+            if dir == 1 { h.read } else { h.write }
         };
         if script.is_empty() {
             continue;
@@ -1615,11 +1620,11 @@ fn reflected_postevent_dispatch(interp: &mut Interp, chan_id: &str, mut pending:
             interp.pending_bg_dumps.push(dump);
             // 摘除该向处理器 + interest 重算 + watch 回灌（错误同样吞）。
             let old_mask = {
-                let cfg = interp.channels.config_mut(chan_id).unwrap();
+                let h = interp.channels.handlers_entry_mut(chan_id);
                 if dir == 1 {
-                    cfg.read_handler.clear();
+                    h.read.clear();
                 } else {
-                    cfg.write_handler.clear();
+                    h.write.clear();
                 }
                 let info = interp.reflected.get_mut(chan_id).unwrap();
                 if dir == 1 {
@@ -2300,20 +2305,21 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             #[cfg(feature = "io")]
             let old_mask = reflected_interest_mask(interp, chan_id);
             let result = {
-                let cfg = interp.channels.config_mut(chan_id).unwrap();
+                // X13：处理器 = per-表项态（handlers map）。
+                let h = interp.channels.handlers_entry_mut(chan_id);
                 if n == 3 {
                     let script = rest[2].as_str().to_string();
                     if resolved == "readable" {
-                        cfg.read_handler = script;
+                        h.read = script;
                     } else {
-                        cfg.write_handler = script;
+                        h.write = script;
                     }
                     Ok(Value::empty())
                 } else {
                     Ok(Value::from_str(if resolved == "readable" {
-                        cfg.read_handler.as_str()
+                        h.read.as_str()
                     } else {
-                        cfg.write_handler.as_str()
+                        h.write.as_str()
                     }))
                 }
             };
@@ -2557,7 +2563,7 @@ fn chan_pending(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if !interp.channels.contains(chan_id) {
                 return Err(chan_not_found(interp, chan_id));
             }
-let ch = interp.channels.get_mut(chan_id).unwrap();
+let mut ch = interp.channels.get_mut(chan_id).unwrap();
         if reading { ch.is_readable() } else { ch.is_writable() }
     };
     if !supported {
@@ -2579,7 +2585,7 @@ let ch = interp.channels.get_mut(chan_id).unwrap();
     } else {
         0
     };
-    let ch = interp.channels.get_mut(chan_id).unwrap();
+    let mut ch = interp.channels.get_mut(chan_id).unwrap();
     Ok(Value::from_int(if reading {
         (held_filter + ch.pending_input()) as i64
     } else {
@@ -2701,7 +2707,7 @@ fn chan_push(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if !interp.channels.contains(chan_id) {
                 return Err(chan_not_found(interp, chan_id));
             }
-let ch = interp.channels.get_mut(chan_id).unwrap();
+let mut ch = interp.channels.get_mut(chan_id).unwrap();
         (ch.is_readable(), ch.is_writable())
     };
     let prefix_elems = match Value::from_str(args[1].as_str()).as_list_strict() {
@@ -2883,10 +2889,10 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
             .map(|c| c.blocking)
             .unwrap_or(true);
         if was_blocking {
-            if let Some(cfg) = interp.channels.config_mut(&from) {
+            if let Some(mut cfg) = interp.channels.config_mut(&from) {
                 cfg.blocking = false;
             }
-            if let Some(ch) = interp.channels.get_mut(&from) {
+            if let Some(mut ch) = interp.channels.get_mut(&from) {
                 // set_sock_blocking(false) = 置 O_NONBLOCK（旗语义：
                 // enable=BLOCKING）。
                 let _ = ch.set_sock_blocking(false);
@@ -2918,8 +2924,8 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 break;
             }
             let bytes = {
-                let (ch, cfg) = interp.channels.channel_ctx_mut(&from).unwrap();
-                crate::channel::channel_read_translated_bytes_cfg(ch, cfg, want)
+                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&from).unwrap();
+                crate::channel::channel_read_translated_bytes_cfg(&mut *ch, &mut *cfg, want)
             };
             let bytes = match bytes {
                 Ok(b) if b.is_empty() => break,
@@ -2932,7 +2938,7 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 }
             };
             let written = {
-                let (ch, _cfg) = interp.channels.channel_ctx_mut(&to).unwrap();
+                let (mut ch, _cfg) = interp.channels.channel_ctx_mut(&to).unwrap();
                 match ch.write_bytes(&bytes) {
                     Ok(n) => {
                         let _ = ch.flush();
@@ -2959,8 +2965,8 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 break;
             }
             let chunk = {
-                let (ch, cfg) = interp.channels.channel_ctx_mut(&from).unwrap();
-                crate::channel::channel_read_chars_cfg(ch, cfg, want)
+                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&from).unwrap();
+                crate::channel::channel_read_chars_cfg(&mut *ch, &mut *cfg, want)
             };
             let chunk = match chunk {
                 Ok(c) if c.is_empty() => break,
@@ -2980,13 +2986,13 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 chunk
             };
             let written = {
-                let (ch, cfg) = interp.channels.channel_ctx_mut(&to).unwrap();
+                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&to).unwrap();
                 // 目标 binary + 源为真实编码：写 UTF-8 内部字节（tclsh
                 // Tcl_WriteObj 的字节串/字符串差异；puts 不适用）。
                 let write_res = if cfg.encoding == "binary" && src_enc != "binary" {
-                    crate::channel::channel_write_str_utf8_cfg(ch, cfg, &chunk)
+                    crate::channel::channel_write_str_utf8_cfg(&mut *ch, &mut *cfg, &chunk)
                 } else {
-                    crate::channel::channel_write_str_cfg(ch, cfg, &chunk)
+                    crate::channel::channel_write_str_cfg(&mut *ch, &mut *cfg, &chunk)
                 };
                 let n = match write_res {
                     Ok(n) => n,
@@ -3066,8 +3072,37 @@ pub(crate) use super::event::fire_event_script;
 ///    （fired_handlers 批标记，update/pump 一次进场一清、vwait 每轮
 ///    一清），update 循环不至于无限旋。
 /// 通道消失（处理器内 close）即静默跳过。
+/// 通道就绪事件泵（sockev 批 + X13 共享通道模型）。**树面泵**：
+/// tclsh 的 notifier 是进程级的——任一 interp 的 update/vwait 泵
+/// 全树 interp 的通道处理器（io-29.35：主 interp `update` 触发子
+/// interp x 的 readit 钉形）。子树递归在派发器里做（回调脚本在各自
+/// interp 语境求值——fire_event_script）。
+///
+/// 处理器电平语义（tclsh：注册保持、就绪持续触发——oracle_pin8/9 钉
+/// 形；io-29.35 的 {hello} EOF 单次 update 两钉形 2026-12-09）：泵程
+/// 内每处理器至多一次、跨泵程（仍就绪）再触发；泵速由就绪消费自然
+/// 收束（消费型处理器耗尽即静默——readit 读完 EOF 后 close）。tclsh
+/// 对常就绪不消费处理器同为热旋（探针不可钉形）。原 fired_handlers
+/// 批标记退役——它与 io-29.35 的单 update 两钉形相抵。
+/// 通道消失（处理器内 close / 本表项摘除——detach 咽喉清 per-表项
+/// 处理器）即静默跳过。
 #[cfg(feature = "net")]
 pub(crate) fn pump_channel_events(
+    interp: &mut Interp,
+    mut errors: Option<&mut Vec<String>>,
+) -> usize {
+    let mut fired = fire_own_channel_events(interp, errors.as_deref_mut());
+    // X13：子树（tcl notifier 进程级——update/vwait 泵全树；in-flight
+    // 子 interp 的槽位为 None，flatten 自然跳过）。
+    for child in interp.child_interps.values_mut().flatten() {
+        fired += pump_channel_events(child, errors.as_deref_mut());
+    }
+    fired
+}
+
+/// 本 interp 表的通道就绪事件（accept + per-表项处理器）。
+#[cfg(feature = "net")]
+fn fire_own_channel_events(
     interp: &mut Interp,
     mut errors: Option<&mut Vec<String>>,
 ) -> usize {
@@ -3083,12 +3118,11 @@ pub(crate) fn pump_channel_events(
                 interp.server_callbacks.remove(&id);
             }
         }
-        if let Some(cfg) = interp.channels.config(&id) {
-            let r = if cfg.read_handler.is_empty() { None } else { Some(cfg.read_handler.clone()) };
-            let w = if cfg.write_handler.is_empty() { None } else { Some(cfg.write_handler.clone()) };
-            if r.is_some() || w.is_some() {
-                handlers.push((id.clone(), r, w));
-            }
+        let h = interp.channels.handlers_of(&id);
+        let r = if h.read.is_empty() { None } else { Some(h.read) };
+        let w = if h.write.is_empty() { None } else { Some(h.write) };
+        if r.is_some() || w.is_some() {
+            handlers.push((id.clone(), r, w));
         }
     }
     // 1) 侦听 accept。
@@ -3097,7 +3131,7 @@ pub(crate) fn pump_channel_events(
             continue;
         }
         let ready = {
-            let ch = interp.channels.get_mut(&id).unwrap();
+            let mut ch = interp.channels.get_mut(&id).unwrap();
             ch.poll_readiness(false, false)
                 .map(|r| r.readable)
                 .unwrap_or(false)
@@ -3118,13 +3152,15 @@ pub(crate) fn pump_channel_events(
             fire_event_script(interp, &invocation, None, errors.as_deref_mut());
         }
     }
-    // 2) 处理器触发（同通道写侧先行——连接完成边沿属写侧）。
+    // 2) 处理器触发（同通道写侧先行——连接完成边沿属写侧）。电平语义：
+    //    本泵程每处理器至多一次；跨泵程仍就绪再触发（快照脚本，
+    //    错误触发一次即摘除——per-表项处理器面）。
     for (id, r, w) in handlers {
         if !interp.channels.contains(&id) {
             continue;
         }
         let readiness = {
-            let ch = interp.channels.get_mut(&id).unwrap();
+            let mut ch = interp.channels.get_mut(&id).unwrap();
             let rr = ch.poll_readiness(r.is_some(), w.is_some());
             if std::env::var_os("RTCL_P17").is_some() {
                 eprintln!("PUMP {} readiness={:?} want_r={} want_w={}", id, rr, r.is_some(), w.is_some());
@@ -3133,19 +3169,13 @@ pub(crate) fn pump_channel_events(
         };
         let Some(rd) = readiness else { continue };
         if w.is_some() && rd.writable {
-            let key = (id.clone(), true);
-            if !interp.fired_handlers.contains(&key) {
-                interp.fired_handlers.insert(key);
-                fired += 1;
-                let script = w.unwrap();
-                let errored =
-                    fire_event_script(interp, &script, None, errors.as_deref_mut());
-                if errored {
-                    // tclsh 9.1：错误触发一次即摘除处理器（查询返空）。
-                    if let Some(cfg) = interp.channels.config_mut(&id) {
-                        cfg.write_handler.clear();
-                    }
-                }
+            fired += 1;
+            let script = w.unwrap();
+            let errored =
+                fire_event_script(interp, &script, None, errors.as_deref_mut());
+            if errored {
+                // tclsh 9.1：错误触发一次即摘除处理器（查询返空）。
+                interp.channels.handlers_entry_mut(&id).write.clear();
             }
         }
         // 处理器可能刚关掉了通道（close 面），读侧触发前复核。
@@ -3153,18 +3183,12 @@ pub(crate) fn pump_channel_events(
             continue;
         }
         if r.is_some() && rd.readable {
-            let key = (id.clone(), false);
-            if !interp.fired_handlers.contains(&key) {
-                interp.fired_handlers.insert(key);
-                fired += 1;
-                let script = r.unwrap();
-                let errored =
-                    fire_event_script(interp, &script, None, errors.as_deref_mut());
-                if errored {
-                    if let Some(cfg) = interp.channels.config_mut(&id) {
-                        cfg.read_handler.clear();
-                    }
-                }
+            fired += 1;
+            let script = r.unwrap();
+            let errored =
+                fire_event_script(interp, &script, None, errors.as_deref_mut());
+            if errored {
+                interp.channels.handlers_entry_mut(&id).read.clear();
             }
         }
     }
@@ -3237,10 +3261,10 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
 /// 记账对——oracle TclCopyChannel 完成面同律）。
 fn restore_copy_source_blocking(interp: &mut Interp, job: &ChanCopyJob) {
     if job.was_blocking {
-        if let Some(cfg) = interp.channels.config_mut(&job.from) {
+        if let Some(mut cfg) = interp.channels.config_mut(&job.from) {
             cfg.blocking = true;
         }
-        if let Some(ch) = interp.channels.get_mut(&job.from) {
+        if let Some(mut ch) = interp.channels.get_mut(&job.from) {
             // set_sock_blocking(true) = 还原 BLOCKING（旗语义：enable=
             // BLOCKING）。
             let _ = ch.set_sock_blocking(true);
@@ -3275,25 +3299,31 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
         }
         if job.count_bytes {
             let bytes = {
-                let (ch, cfg) = interp.channels.channel_ctx_mut(&job.from).unwrap();
-                crate::channel::channel_read_translated_bytes_cfg(ch, cfg, want)
+                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&job.from).unwrap();
+                crate::channel::channel_read_translated_bytes_cfg(&mut *ch, &mut *cfg, want)
             };
             match bytes {
                 Ok(b) if b.is_empty() => return copy_source_pending(interp, job),
                 Ok(b) => {
-                    let (ch, _cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
-                    if let Err(_e) = ch.write_bytes(&b) {
+                    let wr = {
+                        let (mut ch, _cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
+                        let r = ch.write_bytes(&b);
+                        if r.is_ok() {
+                            let _ = ch.flush();
+                        }
+                        r
+                    };
+                    if let Err(_e) = wr {
                         return CopyStep::Done(job.copied);
                     }
-                    let _ = interp.channels.get_mut(&job.to).unwrap().flush();
                     job.copied += b.len() as i64;
                 }
                 Err(_) => return CopyStep::Done(job.copied),
             }
         } else {
             let chunk = {
-                let (ch, cfg) = interp.channels.channel_ctx_mut(&job.from).unwrap();
-                crate::channel::channel_read_chars_cfg(ch, cfg, want)
+                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&job.from).unwrap();
+                crate::channel::channel_read_chars_cfg(&mut *ch, &mut *cfg, want)
             };
             match chunk {
                 Ok(c) if c.is_empty() => return copy_source_pending(interp, job),
@@ -3304,13 +3334,13 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                         .map(|x| x.encoding.clone())
                         .unwrap_or_else(|| "utf-8".to_string());
                     {
-                        let (ch, cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
+                        let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
                         // binary 目标 + 真实编码源：写 UTF-8 内部字节
                         //（与同步路径同款 Tcl_WriteObj 形）。
                         let res = if cfg.encoding == "binary" && src_enc != "binary" {
-                            crate::channel::channel_write_str_utf8_cfg(ch, cfg, &c)
+                            crate::channel::channel_write_str_utf8_cfg(&mut *ch, &mut *cfg, &c)
                         } else {
-                            crate::channel::channel_write_str_cfg(ch, cfg, &c)
+                            crate::channel::channel_write_str_cfg(&mut *ch, &mut *cfg, &c)
                         };
                         if res.is_err() {
                             return CopyStep::Done(job.copied);
@@ -3359,17 +3389,24 @@ fn chan_truncate(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Valu
         if !interp.channels.contains(chan_id) {
                 return Err(chan_not_found(interp, chan_id));
             }
-let ch = interp.channels.get_mut(chan_id).unwrap();
+let mut ch = interp.channels.get_mut(chan_id).unwrap();
         ch.tell().unwrap_or(0)
     };
     if !interp.channels.contains(chan_id) {
         return Err(chan_not_found(interp, chan_id));
     }
-    let ch = interp.channels.get_mut(chan_id).unwrap();
-    if !ch.is_writable() {
+    let (writable, set_res) = {
+        let mut ch = interp.channels.get_mut(chan_id).unwrap();
+        if ch.is_writable() {
+            (true, Some(ch.set_length(length)))
+        } else {
+            (false, None)
+        }
+    };
+    if !writable {
         return Err(not_opened(interp, chan_id, false));
     }
-    ch.set_length(length).map_err(io_err)?;
+    set_res.unwrap().map_err(io_err)?;
     Ok(Value::empty())
 }
 
@@ -3395,7 +3432,7 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // 原生 zlib 变换：解包一层（定稿输出写回内层）。非包装通道原位
     // 不动（无操作成功面）。
-    let inner = interp.channels.get_mut(chan_id).and_then(|ch| ch.unwrap_transform());
+    let inner = interp.channels.get_mut(chan_id).and_then(|mut ch| ch.unwrap_transform());
     if let Some(inner) = inner {
         interp.channels.install_transformed(chan_id, inner);
     }
@@ -3696,7 +3733,7 @@ pub fn cmd_pid(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else if args.len() == 2 {
         // pid channel — return PID(s) of pipe channel as a list
         let chan_id = args[1].as_str();
-        let ch = interp.channels.get_mut(chan_id)
+        let mut ch = interp.channels.get_mut(chan_id)
             .ok_or_else(|| io_err_str(format!("can not find channel named \"{}\"", chan_id)))?;
         let pids = ch.pids();
         if pids.is_empty() {

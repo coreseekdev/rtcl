@@ -98,12 +98,14 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             #[cfg(feature = "io")]
             let old_mask = super::chan_io::reflected_interest_mask(interp, chan_id);
             let result = {
-                let cfg = interp.channels.config_mut(chan_id).unwrap();
+                // X13：处理器 = per-表项态（handlers map，不随共享本体走
+                // ——`interp share` 后各 interp 独立注册，oracle 钉形）。
+                let h = interp.channels.handlers_entry_mut(chan_id);
                 if args.len() == 4 {
-                    cfg.read_handler = args[3].as_str().to_string();
+                    h.read = args[3].as_str().to_string();
                     Ok(Value::empty())
                 } else {
-                    Ok(Value::from_str(&cfg.read_handler))
+                    Ok(Value::from_str(&h.read))
                 }
             };
             #[cfg(feature = "io")]
@@ -123,12 +125,12 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             #[cfg(feature = "io")]
             let old_mask = super::chan_io::reflected_interest_mask(interp, chan_id);
             let result = {
-                let cfg = interp.channels.config_mut(chan_id).unwrap();
+                let h = interp.channels.handlers_entry_mut(chan_id);
                 if args.len() == 4 {
-                    cfg.write_handler = args[3].as_str().to_string();
+                    h.write = args[3].as_str().to_string();
                     Ok(Value::empty())
                 } else {
-                    Ok(Value::from_str(&cfg.write_handler))
+                    Ok(Value::from_str(&h.write))
                 }
             };
             #[cfg(feature = "io")]
@@ -151,6 +153,34 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 // ---------- after ----------
+
+/// vwait 的可等面（无 net 退化构建）：本 interp 或全树任一子 interp 有
+/// 挂起的通道处理器（X13：处理器面随 interp 树全收——事件面是进程级）。
+#[cfg(not(all(feature = "net", unix)))]
+fn tree_has_pending_handlers(interp: &Interp) -> bool {
+    interp.channels.has_pending_file_handlers()
+        || interp
+            .child_interps
+            .values()
+            .flatten()
+            .any(|child| tree_has_pending_handlers(child))
+}
+
+/// vwait 的可等面（net+unix）：本 interp 或全树任一子 interp 有 socket
+/// 等待面或挂起的通道处理器。事件面是进程级（tcl notifier 全局），
+/// 子 interp 的通道同样占睡眠面。
+#[cfg(all(feature = "net", unix))]
+fn tree_watchable(interp: &mut Interp) -> bool {
+    if interp.channels.has_watchable_sockets() || interp.channels.has_pending_file_handlers() {
+        return true;
+    }
+    interp
+        .child_interps
+        .values_mut()
+        .flatten()
+        .any(|child| tree_watchable(child))
+}
+
 
 /// `after ms ?script ...?`
 pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -459,11 +489,6 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp.event_stop_hit.set(false);
 
     loop {
-        // vwait 每轮重臂通道处理器批标记（tclsh 电平语义：注册保持、
-        // 就绪持续触发；泵速由下方睡眠面的 poll 粒度约束）。
-        #[cfg(feature = "net")]
-        interp.fired_handlers.clear();
-
         // Process at least one round of events
         let processed = process_events(interp, false, None)?;
 
@@ -495,11 +520,12 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 挂 fileevent 处理器的文件/管道通道同样可等（X13/io.test cat
             // 子进程 2026-12-09：vwait forever + fileevent readable →
             // 处理器读 EOF → close → exit——oracle 同为无限等待面）。
+            // X13：可等面 = 全树（子 interp 的处理器/通道同属进程事件
+            // 面——io-29.35 的 update 泵全树同律）。
             #[cfg(all(feature = "net", unix))]
-            let watchable = interp.channels.has_watchable_sockets()
-                || interp.channels.has_pending_file_handlers();
+            let watchable = tree_watchable(interp);
             #[cfg(not(all(feature = "net", unix)))]
-            let watchable = interp.channels.has_pending_file_handlers();
+            let watchable = tree_has_pending_handlers(interp);
             if interp.event_queue.is_empty() && !watchable {
                 if std::env::var_os("RTCL_X13_DBG").is_some() {
                     let dv = interp.get_var(varname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
@@ -610,11 +636,10 @@ pub fn cmd_update(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
 
     // Process all currently-ready events (non-blocking)
-    // update 一次进场：通道处理器每处理器至多一次（进程内的 process_events
-    // 循环不至于就绪常驻处理器无限旋——tclsh 的 update 对常就绪 writable
-    // 处理器是热旋，探针不可钉形，rtcl 取有界语义）。
-    #[cfg(feature = "net")]
-    interp.fired_handlers.clear();
+    // X13 电平泵（oracle 律 2026-12-09）：通道处理器按**就绪电平**触发
+    // ——处理器保持注册且通道仍就绪时跨泵程再触发（io-29.35 的
+    // {hello} EOF 单次 update 两钉形）；泵速由就绪消费自然收束
+    //（消费型处理器耗尽即静默）。tcl 对常就绪不消费处理器同为热旋。
     loop {
         let mut processed = process_events(interp, idle_only, None)?;
         // X13/timer-6.15（oracle 线程级 idle 链律，2026-12-07）：子
@@ -672,9 +697,6 @@ impl Interp {
     /// UI hosts use the count to re-render only when a timer or idle script
     /// actually ran.
     pub fn pump_events_counted(&mut self) -> (usize, Vec<String>) {
-        // 宿主桥进场：每处理器至多一次（sockev 批的批标记）。
-        #[cfg(feature = "net")]
-        self.fired_handlers.clear();
         let mut errors = Vec::new();
         let mut fired = 0;
         loop {

@@ -228,7 +228,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Err(chan_io::copy_busy_error(interp, chan_id, false));
         }
 
-        let (ch, cfg) = interp.channels.channel_ctx_mut(chan_id)
+        let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id)
             .ok_or_else(|| Error::runtime(
                 format!("can not find channel named \"{}\"", chan_id),
                 crate::error::ErrorCode::Io,
@@ -240,7 +240,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // read/close——pending output = 缓冲长 513/0 钉形）；line/none
         // 与 connecting 缓冲面照旧尾随。
         let full_buffered = cfg.buffering == crate::channel::Buffering::Full;
-        let wr = crate::channel::channel_write_str_cfg(ch, cfg, &out);
+        let wr = crate::channel::channel_write_str_cfg(&mut *ch, &mut *cfg, &out);
         let fl = if wr.is_ok() && !defer && !full_buffered { ch.flush().err() } else { None };
         let _ = (ch, cfg);
         // tclsh 形：`error writing "<chan>": <strerror>` /

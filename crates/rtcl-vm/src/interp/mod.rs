@@ -1385,11 +1385,6 @@ pub struct Interp {
     /// 事件泵惰性清除（close 命令面无 server 概念）。
     #[cfg(feature = "net")]
     pub(crate) server_callbacks: HashMap<crate::channel::ChannelId, Vec<String>>,
-    /// 本次事件批内已触发的通道处理器（通道 id, 写侧?）——update/
-    /// pump_events 一次进场每处理器至多一次（update 的 process_events
-    /// 循环不至于无限旋）；vwait 每轮清（tclsh 电平语义、泵速有界）。
-    #[cfg(feature = "net")]
-    pub(crate) fired_handlers: FxHashedSet<(crate::channel::ChannelId, bool)>,
     /// Child interpreter table for `interp` command, keyed by the
     /// interpreter's name.  `None` while the interpreter is
     /// being evaluated (`interp eval` takes it out so that it and its
@@ -1699,7 +1694,6 @@ impl Interp {
             #[cfg(feature = "net")]
             server_callbacks: HashMap::default(),
             #[cfg(feature = "net")]
-            fired_handlers: FxHashedSet::default(),
             #[cfg(feature = "std")]
             next_event_id: 0,  // tclsh 9.x: after/timer ids start at after#0 (8.6 was 1-based)
             #[cfg(feature = "std")]

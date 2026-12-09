@@ -2188,8 +2188,22 @@ pub(crate) fn fs_access(path: &str, check: AccessCheck) -> bool {
     if !p.exists() { return false; }
     match check {
         AccessCheck::Read => {
-            // Try opening for read
-            std::fs::File::open(path).is_ok()
+            // access(2) 面（oracle 同源）：**不得 open 探测**——FIFO 的
+            // 读 open 会阻塞到对端（unixFCmd.test 挂死根因：mknod 的
+            // FIFO 使 file stat 的 readable 探测永久等对端）。
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                let cpath =
+                    std::ffi::CString::new(p.as_os_str().as_bytes()).map_or(false, |c| {
+                        unsafe { libc::access(c.as_ptr(), libc::R_OK) == 0 }
+                    });
+                return cpath;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::File::open(path).is_ok()
+            }
         }
         AccessCheck::Write => {
             // Check if metadata says read-only

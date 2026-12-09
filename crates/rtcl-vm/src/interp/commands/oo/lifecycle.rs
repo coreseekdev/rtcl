@@ -591,6 +591,10 @@ pub(super) fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {
 /// Does class `class_key`'s **class hierarchy** (superclasses + class-level
 /// mixins) reference `target`?
 pub(super) fn class_hierarchy_contains(interp: &Interp, class_key: &str, target: &str) -> bool {
+    // TclOOIsReachable（tclOO.c 机制映射）：superclasses **与 mixins**
+    // 双边递归可达——mixin 的自身层级（mixin 的 superclass 链）同样
+    // 计入（oo-16.9 钉形：Dc mixin Cc{superclass Bc} → F typeof Bc
+    // = 1）。
     if !interp.oo.is_class(class_key) {
         return false;
     }
@@ -599,8 +603,10 @@ pub(super) fn class_hierarchy_contains(interp: &Interp, class_key: &str, target:
             return true;
         }
         if let Some(cls) = interp.oo.class_of(&c) {
-            if cls.mixins.iter().any(|m| m == target) {
-                return true;
+            for m in &cls.mixins {
+                if m == target || linearize(interp, m).iter().any(|x| x == target) {
+                    return true;
+                }
             }
         }
     }

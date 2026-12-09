@@ -1273,8 +1273,10 @@ pub(crate) fn channel_read_line_cfg(
     cfg: &mut ChannelConfig,
 ) -> io::Result<Option<String>> {
     // EOF 位已置：gets 立即 -1（tclsh 状态机）。残余非空时不信任
-    // EOF 位（review M1 防线同 read 面）。
+    // EOF 位（review M1 防线同 read 面）。EOF 面 = 非 blocked
+    // （io-48.3：eof 旗优先于 EWOULDBLOCK 残留位）。
     if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
+        ch.set_input_blocked(false);
         return Ok(None);
     }
     // X13/io-6.56（oracle FilterInputBytes 律 2026-12-09）：非阻塞
@@ -1296,24 +1298,44 @@ pub(crate) fn channel_read_line_cfg(
             }
         }
         if !line_gate_has_eol(&cfg.read_bytes, &cfg.translation_in) {
-            // gets 无完整行 = blocked 面（`chan blocked` → 1，16.9 的
-            // b=1 钉形）。
-            ch.set_input_blocked(true);
-            return Ok(None);
+            // EOF 在汇流中落位（对端退出：fill_buf 空表 latch）→
+            // 不入 -1 门——落常规路径交残尾/EOF -1（blocked 位由
+            // EOF 面摘除，io-48.3 末事件 fb=0 钉形）。
+            if ch.eof() {
+                // fall through
+            } else {
+                // gets 无完整行 = blocked 面（`chan blocked` → 1，
+                // 16.9 的 b=1 钉形）。
+                ch.set_input_blocked(true);
+                return Ok(None);
+            }
         }
     }
     let enc = cfg.encoding.clone();
     let mode = cfg.translation_in;
     let mut reader = ChannelReader::new(ch, cfg);
     if fast_read_ok(reader.cfg, &enc) {
-        return reader.line_read(&enc, mode);
+        // 行交出 = 本 gets **成功收束**——EWOULDBLOCK 残留位摘除
+        // （io-48.3：fblocked 反映「上一次输入操作是否因无数据半途
+        // 而止」——成功的 gets 不 blocked；慢路径末步的 EAGAIN 落位
+        // 不得外泄）。
+        let r = reader.line_read(&enc, mode);
+        if matches!(&r, Ok(Some(_))) || (matches!(&r, Ok(None)) && ch.eof()) {
+            ch.set_input_blocked(false);
+        }
+        return r;
     }
     let mut out = String::new();
     let mut saw = false;
     reader.line_slow(&enc, mode, &mut out, &mut saw)?;
     if !saw {
+        if ch.eof() {
+            ch.set_input_blocked(false);
+        }
         return Ok(None);
     }
+    // 行交出 = 本 gets 成功收束（blocked 位摘除，快路径同律）。
+    ch.set_input_blocked(false);
     Ok(Some(out))
 }
 
@@ -4148,10 +4170,11 @@ impl Channel for PipeChannel {
             Err(e) => return Err(e),
         };
         if buf.is_empty() {
-            if !self.at_eof && !self.blocking {
-                self.would_block = true;
-                return Ok(&[]);
-            }
+            // X13/io-48.3（oracle 律 2026-12-09）：BufReader::fill_buf
+            // 的空表 = 底层 read()==0 = **真 EOF**（EAGAIN 走上方
+            // Err(WouldBlock) 臂早退）——与阻塞旗无关，EOF 位必须落。
+            // 原形非阻塞旗下漏落 EOF → eof 恒假，POLLHUP 面热旋
+            // （consume 的 eof 探针永假 → vwait 永等）。
             self.at_eof = true;
         } else {
             // 有数据 = 现实可读——EWOULDBLOCK 位摘除（下轮 fill 的

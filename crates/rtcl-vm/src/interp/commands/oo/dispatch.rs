@@ -72,12 +72,60 @@ pub(super) fn exec_chain_entry(
             _ => Ok(Value::empty()),
         },
         MethodKind::Forward { cmd, prefix } => {
+            // tclOOMethod.c InvokeForwardMethod（oo-6.x 机制映射）：
+            //
+            // 1. 解析 scope：`lookupNsPtr = oPtr->namespacePtr`——目标
+            //    命令在**被调对象的命名空间**按普通 ns 解析律解析
+            //    （相对名先试 <objns>::name 再回全局 ::name；绝对名
+            //    直达）。解析发生在**调用时**（Bug 3610404：对象 ns 内
+            //    的 rename/traces 即时生效），且只影响命令词解析——
+            //    目标命令随后看到的变量/命名空间语境仍是调用方的
+            //    （oo-6.1：forward lappend 写的是调用方帧的 result）。
+            //    rtcl 载体 = `Interp::cmd_lookup_ns`（tailcall 同款的
+            //    lookup-only 覆盖，dispatch_values_body 在命令取得后
+            //    归还 caller 语境）。
+            //
+            // 2. wrong-args 改写：tclEnsemble.c TclInitRewriteEnsemble
+            //    的累计律（tclIndexObj.c Tcl_WrongNumArgs 的 rewrite
+            //    面，Bug 3400658）——根 rewrite：source = 方法调用词
+            //    [typed, method]、removed = skip = 2、inserted =
+            //    prefix 词数（cmdName + 前缀注入词）；嵌套（多步
+            //    forward）在已开的 rewrite 上累计：inserted < 2 时
+            //    removed 补差、inserted 换新，否则 inserted 加差。
+            //    消费方 = proc_arity_error（proc/方法 arity 面）与
+            //    作用域出口的 render_ens_wrong_args（内建目标面）。
+            let ns_str = object_ns_of(interp, key).to_string();
+            let ns_id = interp.syms.borrow_mut().intern(&ns_str);
+            interp.cmd_lookup_ns = Some(ns_id);
+            let to_insert = prefix.len() + 1; // prefixObj = [cmdName] + prefix
+            let saved = interp.ens_rewrite.take();
+            interp.ens_rewrite = match &saved {
+                None => Some(crate::error::EnsRewrite {
+                    source: vec![typed.to_string(), method.to_string()],
+                    removed: 2,
+                    inserted: to_insert,
+                }),
+                Some(rw) => {
+                    let mut n = rw.clone();
+                    if n.inserted < 2 {
+                        n.removed += 2 - n.inserted;
+                        n.inserted = to_insert;
+                    } else {
+                        n.inserted += to_insert - 2;
+                    }
+                    Some(n)
+                }
+            };
             let mut args: Vec<Value> = vec![Value::from_str(&cmd)];
             for p in &prefix {
                 args.push(Value::from_str(p));
             }
             args.extend_from_slice(call_args);
-            interp.dispatch_values(&args)
+            let r = interp
+                .dispatch_values(&args)
+                .map_err(|e| crate::interp::commands::namespace::render_ens_wrong_args(interp, e));
+            interp.ens_rewrite = saved;
+            r
         }
         MethodKind::Slot(_) => {
             // 槽操作（-clear/-append/…）在 rtcl 经槽变量路径执行

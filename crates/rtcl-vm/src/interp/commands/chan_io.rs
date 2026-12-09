@@ -3512,12 +3512,21 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
     if !interp.channels.get(&to).map(|ch| ch.is_writable()).unwrap_or(false) {
         return Err(not_opened(interp, &to, false));
     }
-    // 任一端被后台拷贝占用 → busy（读端形优先）。
+    // 任一端被后台拷贝占用 → busy（读端形优先）。fcopy 面文案 =
+    // `channel "X" is busy`（io-52.1/52.2 oracle 钉形；EC NONE 实测）。
     if has_copy_job(interp, &from) {
-        return Err(copy_busy_error(interp, &from, true));
+        super::list::set_error_code(interp, "NONE");
+        return Err(Error::runtime(
+            format!("channel \"{}\" is busy", from),
+            crate::error::ErrorCode::Io,
+        ));
     }
     if has_copy_job(interp, &to) {
-        return Err(copy_busy_error(interp, &to, false));
+        super::list::set_error_code(interp, "NONE");
+        return Err(Error::runtime(
+            format!("channel \"{}\" is busy", to),
+            crate::error::ErrorCode::Io,
+        ));
     }
     // tclsh validates the two channel words before looking at options:
     // `chan copy -size 2 a b` blames channel "-size", and a direction error
@@ -3762,9 +3771,11 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 Ok(c) => c,
                 Err(e) => {
                     sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
-                    return Err(Error::runtime(
-                        format!("error reading \"{}\": {}", from, e),
-                        crate::error::ErrorCode::Io,
+                    // errno 形映射（EILSEQ 文案 + POSIX EC——io-52.20 族）。
+                    return Err(super::io::posix_error(
+                        interp,
+                        format!("error reading \"{}\"", from),
+                        &e,
                     ));
                 }
             };
@@ -3779,7 +3790,30 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 let (ch, cfg) = interp.channels.channel_ctx_mut(&to).unwrap();
                 // 目标 binary + 源为真实编码：写 UTF-8 内部字节（tclsh
                 // Tcl_WriteObj 的字节串/字符串差异；puts 不适用）。
+                // binary 目的地 + 真实编码源：strict profile 的写判废位
+                // 在 passthrough 之前落（io-52.10/52.11 钉形：koi8-r 读出
+                // 的西里尔写 binary → EILSEQ；> U+00FF 不可表示）。
                 let write_res = if cfg.encoding == "binary" && src_enc != "binary" {
+                    // binary 目的地 + 真实编码源：strict profile 的写判废
+                    // 位在 passthrough 之前落（io-52.10/52.11 钉形：
+                    // koi8-r 读出的西里尔写 binary → EILSEQ；> U+00FF
+                    // 不可表示）。
+                    if cfg.profile == "strict"
+                        && crate::encoding::first_unencodable(&chunk, "binary").is_some()
+                    {
+                        sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
+                        super::list::set_error_code(
+                            interp,
+                            "POSIX EILSEQ {invalid or incomplete multibyte or wide character}",
+                        );
+                        return Err(Error::runtime(
+                            format!(
+                                "error writing \"{}\": invalid or incomplete multibyte or wide character",
+                                to
+                            ),
+                            crate::error::ErrorCode::Io,
+                        ));
+                    }
                     crate::channel::channel_write_str_utf8_cfg(ch, cfg, &chunk)
                 } else {
                     crate::channel::channel_write_str_cfg(ch, cfg, &chunk)

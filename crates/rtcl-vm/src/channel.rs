@@ -902,6 +902,17 @@ impl<'a> ChannelReader<'a> {
             }
             "ascii" | "iso8859-1" | "identity" | "binary" => {
                 let b = self.cfg.read_bytes[0];
+                // ascii strict 判废位（io-52.20/20.2 钉形）：字节 ≥ 0x80
+                // = 不可解码 → EILSEQ；replace → U+FFFD；tcl8/iso8859-1/
+                // identity/binary → 字节值（iso8859-1 全域可解码）。
+                if enc == "ascii" && b >= 0x80 {
+                    if self.cfg.profile == "strict" {
+                        return Err(io::Error::from_raw_os_error(84));
+                    }
+                    let ch = bad_byte_char(&self.cfg.profile, b);
+                    self.cfg.read_bytes.drain(..1);
+                    return Ok(Some(ch));
+                }
                 self.cfg.read_bytes.drain(..1);
                 Ok(Some(b as char))
             }
@@ -1147,6 +1158,20 @@ impl<'a> ChannelReader<'a> {
                 }
                 break;
             }
+            // ascii strict 判废位（快路径面）：字节 ≥ 0x80 判废。
+            if !utf8 && enc == "ascii" && self.cfg.profile == "strict" {
+                if let Some(pos) = avail.iter().position(|&b| b >= 0x80) {
+                    if pos == 0 {
+                        return Err(io::Error::from_raw_os_error(84));
+                    }
+                    let (consumed, pushed) = push_translated_text(
+                        &avail[..pos], mode, cap - chars, utf8, out,
+                    );
+                    self.ch.buf_consume(consumed);
+                    chars += pushed;
+                    return Err(io::Error::from_raw_os_error(84));
+                }
+            }
             let (valid, bad) = if utf8 { utf8_head(avail) } else { (avail.len(), None) };
             if valid > 0 {
                 let (consumed, pushed) =
@@ -1343,6 +1368,15 @@ impl<'a> ChannelReader<'a> {
                 }
                 LineScan::Content { content } => {
                     // 段内无行界：整段验证（每块至多一次，非热面）。
+                    // ascii strict 判废位（gets 快路径面）：段内字节
+                    // ≥ 0x80 判废（io-52.20 族 gets 面）。
+                    if !utf8
+                        && enc == "ascii"
+                        && self.cfg.profile == "strict"
+                        && avail.iter().any(|&b| b >= 0x80)
+                    {
+                        return Err(io::Error::from_raw_os_error(84));
+                    }
                     let (valid, bad) = if utf8 { utf8_head(avail) } else { (avail.len(), None) };
                     if content == 0 {
                         // 片头即悬置 CR：慢路径单步裁决（行界或行内容）。
@@ -1687,6 +1721,12 @@ pub(crate) fn channel_read_copy_chunk_cfg(
     cfg: &mut ChannelConfig,
     want: usize,
 ) -> io::Result<String> {
+    // EOF 位已置（含 eofchar 命中面——io-52.17/18/19 钉形：copy 在
+    // eofchar 处收束 = 上一 chunk 的 set_at_eof，本 chunk 入口即空）：
+    // 残余非空时不信任 EOF 位（review M1 防线同 read 面）。
+    if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
+        return Ok(String::new());
+    }
     let mut out = String::new();
     let enc = cfg.encoding.clone();
     let mut reader = ChannelReader::new(ch, cfg);
@@ -1753,6 +1793,34 @@ pub(crate) fn channel_read_line_cfg(
     if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
         ch.set_input_blocked(false);
         return Ok(None);
+    }
+    // INPUT_SAW_CR 跳位（gets 入口——**汇流前**）：held/read_bytes 或
+    // 通道窗口的首字节 \n 消费一次（CRLF 跨缓冲界——io-29.36.2 钉形）。
+    // 汇流把窗口搬空，reader 层的 consume_saw_cr 看到的 fill_buf 已空
+    // ——跳位必须在汇流之前对两处缓冲判。
+    if cfg.input_saw_cr {
+        if !cfg.read_bytes.is_empty() {
+            cfg.input_saw_cr = false;
+            if cfg.read_bytes[0] == b'\n' {
+                cfg.read_bytes.drain(..1);
+            }
+        } else {
+            match ch.fill_buf() {
+                Ok(buf) if !buf.is_empty() => {
+                    cfg.input_saw_cr = false;
+                    if buf[0] == b'\n' {
+                        ch.buf_consume(1);
+                    }
+                }
+                Ok(_) => {
+                    cfg.input_saw_cr = false;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => {
+                    cfg.input_saw_cr = false;
+                }
+            }
+        }
     }
     // X13/io-6.56（oracle FilterInputBytes 律 2026-12-09）：非阻塞
     // gets 先**汇流**——通道窗口可用字节全部并入 filter 缓冲
@@ -4356,6 +4424,9 @@ enum FileMode {
 }
 
 struct FileChannel {
+    /// append 打开（"a"/"a+"/APPEND 面）：tell = 文件尾（O_APPEND 位
+    /// 置语义——oracle io-34.19 钉形：append open 后 tell 即文件长）。
+    append_opened: bool,
     mode: FileMode,
     at_eof: bool,
     /// X13/chan-16.13（oracle 缓冲律 2026-12-08）：full-buffering 的
@@ -4389,14 +4460,23 @@ impl FileChannel {
             FileMode::Read(_) => Ok(()),
         }
     }
+    /// append 面的文件长（tell/rw_pos 初始化——所有权移入前取）。
+    fn append_file_len(&self) -> u64 {
+        match &self.mode {
+            FileMode::Write(f) => f.metadata().map(|m| m.len()).unwrap_or(0),
+            FileMode::ReadWrite(r) => r.get_ref().metadata().map(|m| m.len()).unwrap_or(0),
+            FileMode::Read(r) => r.get_ref().metadata().map(|m| m.len()).unwrap_or(0),
+        }
+    }
+
     fn new_read(f: std::fs::File) -> Self {
-        FileChannel { mode: FileMode::Read(BufReader::new(f)), at_eof: false, rw_pos: None, out_buf: Vec::new() }
+        FileChannel { mode: FileMode::Read(BufReader::new(f)), at_eof: false, rw_pos: None, out_buf: Vec::new(), append_opened: false }
     }
     fn new_write(f: std::fs::File) -> Self {
-        FileChannel { mode: FileMode::Write(f), at_eof: false, rw_pos: None, out_buf: Vec::new() }
+        FileChannel { mode: FileMode::Write(f), at_eof: false, rw_pos: None, out_buf: Vec::new(), append_opened: false }
     }
     fn new_readwrite(f: std::fs::File) -> Self {
-        FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(0), out_buf: Vec::new() }
+        FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(0), out_buf: Vec::new(), append_opened: false }
     }
 }
 
@@ -4501,6 +4581,19 @@ impl Channel for FileChannel {
         Ok(pos)
     }
     fn tell(&mut self) -> io::Result<u64> {
+        // append 打开面（io-34.19 oracle 钉形）：tell = 文件尾（O_APPEND
+        // 位置语义；写后 = 新文件长）。
+        if self.append_opened {
+            if let Some(pos) = self.rw_pos {
+                return Ok(pos);
+            }
+            let f = match &self.mode {
+                FileMode::Write(f) => f,
+                FileMode::ReadWrite(r) => r.get_ref(),
+                FileMode::Read(r) => r.get_ref(),
+            };
+            return f.metadata().map(|m| m.len());
+        }
         // ReadWrite 的逻辑位由 rw_pos 记账（BufReader 预读使 fd 位超前，
         // seek(Current 0) 探到的是 fd 位而非 tclsh 语义的通道位）。
         if let Some(pos) = self.rw_pos {
@@ -5618,7 +5711,9 @@ pub(crate) fn open_file_channel_perm(
         }
         "a" => {
             let f = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
-            Box::new(FileChannel::new_write(f)) as Box<dyn Channel>
+            let mut fc = FileChannel::new_write(f);
+            fc.append_opened = true;
+            Box::new(fc) as Box<dyn Channel>
         }
         "r+" | "RDWR" => {
             let f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
@@ -5632,7 +5727,11 @@ pub(crate) fn open_file_channel_perm(
         "a+" => {
             let f = std::fs::OpenOptions::new()
                 .read(true).append(true).create(true).open(path)?;
-            Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
+            let mut fc = FileChannel::new_readwrite(f);
+            fc.append_opened = true;
+            // a+ 的读/写位从文件尾起（O_APPEND 位语义；tell = 文件长）。
+            fc.rw_pos = Some(fc.append_file_len());
+            Box::new(fc) as Box<dyn Channel>
         }
         _ => {
             // POSIX 标志列表（Tcl 8.6：RDONLY/WRONLY/RDWR/APPEND/
@@ -5670,13 +5769,20 @@ pub(crate) fn open_file_channel_perm(
             // 按访问旗定通道方向（io-40.10/40.13 钉形：RDONLY 通道的
             // puts/close 与 WRONLY 通道的 gets 各自报「wasn't opened」
             // 而非 fd 错误——原形一律 new_readwrite = 方向旗失真）。
-            if acc.read && acc.write {
-                Box::new(FileChannel::new_readwrite(f)) as Box<dyn Channel>
+            let mut fc = if acc.read && acc.write {
+                FileChannel::new_readwrite(f)
             } else if acc.write {
-                Box::new(FileChannel::new_write(f)) as Box<dyn Channel>
+                FileChannel::new_write(f)
             } else {
-                Box::new(FileChannel::new_read(f)) as Box<dyn Channel>
+                FileChannel::new_read(f)
+            };
+            if acc.append {
+                fc.append_opened = true;
+                if let FileMode::ReadWrite(_) = fc.mode {
+                    fc.rw_pos = Some(fc.append_file_len());
+                }
             }
+            Box::new(fc) as Box<dyn Channel>
         }
     };
     Ok((file, binary))

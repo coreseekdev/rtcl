@@ -1665,7 +1665,14 @@ pub fn first_unencodable(text: &str, enc: &str) -> Option<usize> {
         None
     };
     match enc {
-        "utf-8" | "identity" | "binary" => always_ok(text),
+        "utf-8" | "identity" => always_ok(text),
+        // binary：> U+00FF 不可表示（& 0xFF 截断是 replace/tcl8 面——
+        // strict 写判废，io-52.10 钉形：koi8-r 读出西里尔 → binary 写
+        // 即 EILSEQ）。
+        "binary" => text
+            .char_indices()
+            .find(|(_, c)| (*c as u32) > 0xFF)
+            .map(|(i, _)| i),
         "unicode" | "utf-16" | "utf-16le" | "utf-16be" | "utf-32" | "utf-32le"
         | "utf-32be" | "cesu-8" => always_ok(text),
         "ascii" => text

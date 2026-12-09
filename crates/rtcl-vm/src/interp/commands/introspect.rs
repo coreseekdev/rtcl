@@ -37,7 +37,24 @@ pub fn cmd_exists(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 || interp.cmd.proc_contains(name);
             Ok(Value::from_bool(found))
         }
-        "-alias" => Ok(Value::from_bool(interp.aliases.contains_key(name))),
+        "-alias" => {
+            // 键解析同 alias_dispatch（注册键归一带前导 ::——相对词按
+            // 当前 ns 限定；::name 双形）。
+            let mut found = interp.aliases.contains_key(name);
+            if !found {
+                found = crate::interp::util::with_joined_str("::", name, |k| {
+                    interp.aliases.contains_key(k)
+                });
+            }
+            if !found && !name.contains("::") {
+                let q = crate::interp::commands::namespace::qualify(
+                    &interp.syms.borrow().get(interp.current_namespace),
+                    name,
+                );
+                found = interp.aliases.contains_key(&q);
+            }
+            Ok(Value::from_bool(found))
+        }
         #[cfg(feature = "std")]
         "-channel" => Ok(Value::from_bool(interp.channels.contains(name))),
         _ => Err(Error::runtime(
@@ -84,6 +101,8 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
+    // 注册键限定（tclsh：别名 = 注册在创建 ns 的命令——`interp alias {}
+    // nn::al` 的命令在 ::nn::al；相对词按当前 ns 限定，proc 同律）。
     // Store the alias definition
     super::super::vm_exec::note_tier1_mutation(interp, &new_name);
     interp.aliases.insert(new_name.clone(), AliasInfo {
@@ -103,13 +122,34 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Alias dispatch function — looks up the alias definition and calls the target.
 pub(crate) fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[0].as_str();
-    // Invoked under either spelling of its name (`x`, `::x`).
-    let info = interp
+    // Invoked under either spelling of its name (`x`, `::x`), or by a
+    // RELATIVE word resolved through the current namespace (the command
+    // resolution qualifies; the map lookup must too — oo-6.16 的
+    // forward→alias 链：forward 目标词 `handler1` 在对象 ns 限定解析到
+    // `::oo::ObjN::handler1`，alias 表按注册键在席).
+    let mut info = interp
         .aliases
         .get(name)
         .or_else(|| crate::interp::util::with_joined_str("::", name, |k| interp.aliases.get(k)))
-        .cloned()
-        .ok_or_else(|| {
+        .cloned();
+    if info.is_none() {
+        // 限定源优先 cmd_lookup_in（lookup-override 分派——forward 目标
+        // 词在对象 ns 解析；oo-6.16 链），无覆盖回落当前 ns；注册键 =
+        // 调用拼写原样（可带/不带前导 ::）——限定形双探。
+        let ns = interp.cmd_lookup_in.unwrap_or(interp.current_namespace);
+        let q = crate::interp::commands::namespace::qualify(
+            &interp.syms.borrow().get(ns),
+            name,
+        );
+        info = interp.aliases.get(&q).cloned();
+        if info.is_none() {
+            let alt = q.trim_start_matches("::").to_string();
+            if alt != q {
+                info = interp.aliases.get(&alt).cloned();
+            }
+        }
+    }
+    let info = info.ok_or_else(|| {
         Error::runtime(format!("alias \"{}\" not found", name), ErrorCode::NotFound)
     })?;
 
@@ -135,7 +175,32 @@ pub(crate) fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Valu
     use super::interp_cmd::{alias_target_head_is_proc, rename_wrong_args};
     let name_only = !info.prefix_args.is_empty();
     let target_is_proc = alias_target_head_is_proc(interp, &info.target);
+    // alias hop 加入 ensemble rewrite（tclInterp.c AliasCmd 的
+    // TclInitRewriteEnsemble(interp, 1, prefc, objv) 同构，oo-6.16 的
+    // forward→alias→forward 链改写累计面）：removed = 1（别名调用词），
+    // inserted = 1 + 前缀词数（目标命令词 + prefix_args）；嵌套累计律与
+    // forward 同源（numIns < numRemoved 补差换新，否则加差）。
+    let saved_rw = interp.ens_rewrite.take();
+    let ins_new = 1 + info.prefix_args.len();
+    interp.ens_rewrite = Some(match &saved_rw {
+        None => crate::error::EnsRewrite {
+            source: vec![name.to_string()],
+            removed: 1,
+            inserted: ins_new,
+        },
+        Some(rw) => {
+            let mut n = rw.clone();
+            if n.inserted < 1 {
+                n.removed += 1 - n.inserted;
+                n.inserted = ins_new;
+            } else {
+                n.inserted += ins_new - 1;
+            }
+            n
+        }
+    });
     let r = interp.dispatch_values(&full_args);
+    interp.ens_rewrite = saved_rw;
     match r {
         Err(e)
             if target_is_proc

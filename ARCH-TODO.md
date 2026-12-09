@@ -2631,7 +2631,7 @@ if mode in ('all', 'E'):
 | X6/X7 余量 | trace 按 Var 定位（空名数组 base="" 名字路径歧义）；变量 17 处 expect 清点 | 中 |
 | X10 | 编译产物命令身份缓存失效（proc-7.3 已过 = loopctl_redefined 落过大半；nre-4.2 余 ensemble configure 重映射） | 小 |
 | X11 余量 | N7.1 余量核对（名字不复用已 SAME）；safe 隐藏集 76 项序面（X9 同根哈希序） | 小 |
-| X13 余量 | interp-15.8（interp transfer 通道迁移机制）；chan/ioCmd/zlib/fCmd/unixFCmd/unicodeNormalize/http ERR 逐查（多已随 TIP280/包发现修复翻绿，待全量复测） | 中 |
+| X13 余量 | interp-15.8（interp transfer 通道迁移机制）；chan/ioCmd/zlib/fCmd/unixFCmd/unicodeNormalize/http ERR 逐查（多已随 TIP280/包发现修复翻绿，待全量复测）。**io.test 前导挂死已解除（2026-12-09）**：管道/stdin 非阻塞就绪面（PipeChannel/OsStdin 的 O_NONBLOCK + WouldBlock 律 + 事件处理器内 exit 的 pending_exit 上抛）——70 测推进至 **io-6.56**。余根因已勘：`PipeChannel.unread_bytes` 为 no-op 默认 → 非阻塞 gets 的不完整行（"foobar" 无 eol）经 pending_raw 退回时**数据丢失**，且 unread 后 fd 可写面丢失可等性 = 套件语境双进程互等（standalone io-6.56 完成但结果失真 `{}` timeout baz timeout ≠ `{}` timeout foobarbaz timeout）。目标律 = oracle FilterInputBytes：不完整行**挪进 filter 缓冲**（poll 不可见 = readable 兴趣自动摘除）、新数据到达重挂（edge-trigger），此后 gets 合并 filter+新数据。 | 中 |
 | X14 余量 | probes-known 9 DIFF 逐个裁定；acceptance 脚本 RTCL_QUIET=1 | 小 |
 | X15 余量 | split 转发 usage 头全面普查（本轮修 read/gets/file 三处，同族剩余摸排） | 小 |
 | 约束② 主批 | stdlib 脚本实现 vs Rust builtin 全量清单逐项清退（clock.rs 3340 行为最大项——K5–K13 裁定后执行；words.rs 已清） | 大 |

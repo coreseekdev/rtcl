@@ -5,11 +5,16 @@ use super::*;
 
 // ── oo::define / oo::objdefine ─────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_define_script(
     interp: &mut Interp,
     target: DefineTarget,
-    script: &str,
+    script_val: &Value,
     tag_kind: &str,
+    // 体词坐标（TIP #280 provenance：oo::define 命令词序内的脚本词位
+    // 与总数——定义脚本内命令的绝对行锚，oo-22.7/8 机制映射）。
+    script_word_idx: usize,
+    script_total_args: usize,
 ) -> Result<Value> {
     let name = match &target {
         DefineTarget::Class(c) | DefineTarget::Object(c) => c.clone(),
@@ -32,7 +37,11 @@ pub(super) fn run_define_script(
     let prev = interp.current_namespace;
     let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
     core::mem::swap(&mut interp.current_namespace, &mut new_ns);
-    let r = interp.eval(script);
+    // X15/info-frame：脚本 Value 携带字面量 provenance——经
+    // eval_arg_with_cmd_frame 锚定（namespace eval 同律）；此前 &str
+    // 裸 eval 丢锚，定义脚本内命令行坍缩为括号相对（oo-22.7 钉形：
+    // `method line1 {} {info frame 0}` 的行 = 文件行）。
+    let r = interp.eval_arg_with_cmd_frame(script_word_idx, script_val, script_total_args);
     interp.current_namespace = prev;
     interp.oo.define_stack.pop();
     if let Err(e) = &r {
@@ -155,7 +164,8 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
         let caller_id = interp.oo.intern_name(interp.syms.borrow().get(interp.current_namespace));
         let prev_caller =
             core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
-        let r = run_define_script(interp, DefineTarget::Class(canonical), &script, "class");
+        drop(script);
+        let r = run_define_script(interp, DefineTarget::Class(canonical), &args[2], "class", 2, args.len());
         interp.oo.define_caller_ns = prev_caller;
         r
     } else {
@@ -202,7 +212,8 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
         let caller_id = interp.oo.intern_name(interp.syms.borrow().get(interp.current_namespace));
         let prev_caller =
             core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
-        let r = run_define_script(interp, DefineTarget::Object(canonical), &script, "object");
+        drop(script);
+        let r = run_define_script(interp, DefineTarget::Object(canonical), &args[2], "object", 2, args.len());
         interp.oo.define_caller_ns = prev_caller;
         r
     } else {
@@ -1130,9 +1141,22 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             };
             let arg_idx = rest.len() - 2;
             let params = parse_param_list(interp, rest[arg_idx].as_str())?;
+            // X15/info-frame 定义点锚定（oo-22 机制映射；proc.rs
+            // body_provenance 同源）：体词 = 命令词序 [defcmd, …rest] 的
+            // 第 rest.len() 位（0 基，含命令头），字面量词 → 文件 + 绝
+            // 对基线。rtcl 的 ProcDef.src_file 缺席 = type proc 形（
+            // oracle 非文件面同形）。
+            let body_val = &rest[arg_idx + 1];
+            let (prov_file, prov_line) = crate::interp::commands::proc::body_provenance(
+                interp,
+                rest.len(),
+                body_val,
+                rest.len() + 1,
+            );
+            let src = prov_file.map(|f| (f, prov_line));
             let def = MethodDef {
                 params: params.into(),
-                body: interp.oo.intern_name(rest[arg_idx + 1].as_str()),
+                body: interp.oo.intern_name(body_val.as_str()),
                 exported,
                 // TIP 500：private 语境 / -private 旗标 = TRUE_PRIVATE_METHOD。
                 private: interp.oo.define_private || (!exported && rest.len() == 4 && {
@@ -1140,6 +1164,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 }),
                 kind: MethodKind::Tcl,
                 proc_memo: fresh_memo(), head_cache: RefCell::new(None),
+                src,
             };
             set_method(interp, &target, &name, def)
         }
@@ -1157,7 +1182,8 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                     prefix: rest[2..].iter().map(|v| v.as_str().to_string()).collect(),
                 },
                 proc_memo: fresh_memo(), head_cache: RefCell::new(None),
-            };
+                src: None,
+};
             set_method(interp, &target, &name, def)
         }
         "constructor" => {
@@ -1187,7 +1213,8 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                         private: ctor_private,
                         kind: MethodKind::Tcl,
                         proc_memo: fresh_memo(), head_cache: RefCell::new(None),
-                    });
+                        src: None,
+});
                 }
             }
             bump_mutation_stamp(interp);
@@ -1205,7 +1232,8 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                         private: dtor_private,
                         kind: MethodKind::Tcl,
                         proc_memo: fresh_memo(), head_cache: RefCell::new(None),
-                    });
+                        src: None,
+});
                 }
             }
             bump_mutation_stamp(interp);
@@ -1334,8 +1362,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                     base
                 };
                 let r = if rest.len() == 1 {
-                    let script = rest[0].as_str().to_string();
-                    run_define_script(interp, obj_target, &script, "class object")
+                    run_define_script(interp, obj_target, &rest[0], "class object", 1, 2)
                 } else {
                     // 多词形：单命令派发（无脚本出口帧——tclsh 的
                     // MagicDefinitionInvoke 形）。
@@ -1551,7 +1578,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 };
                 let t = target.clone();
                 let prev_prefix = interp.oo.define_cmd_prefix.take();
-                let r = run_define_script(interp, t, rest[0].as_str(), tag);
+                let r = run_define_script(interp, t, &rest[0], tag, 1, 2);
                 interp.oo.define_cmd_prefix = prev_prefix;
                 r
             } else {
@@ -1601,7 +1628,8 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 kind: MethodKind::Tcl,
                 proc_memo: fresh_memo(),
                 head_cache: RefCell::new(None),
-            };
+                src: None,
+};
             let dest = match del_key {
                 Some(dk) => DefineTarget::Class(dk),
                 None => DefineTarget::Object(cname),

@@ -463,10 +463,12 @@ pub(super) fn exec_chain_entry(
 /// any `variable` link prefix).  The first parameter carries the invoked
 /// method's name so arity errors read `wrong # args: should be
 /// "obj m a b"` and `info level 0` is `obj m x`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn method_proc_def(
     body: &str,
     def_params: &[(String, Option<String>)],
     method: &str,
+    src: Option<(Rc<str>, usize)>,
 ) -> ProcDef {
     let mut params: Vec<(String, Option<String>)> = vec![(method.to_string(), None)];
     params.extend(def_params.iter().cloned());
@@ -477,8 +479,10 @@ pub(super) fn method_proc_def(
         compiled: None,
         // OO 合成体 = 运行时构造（无定义词现场）——`type proc` 体相对
         //（X15/info-frame provenance 律）。
-        src_file: None,
-        body_base: 0,
+        // X15/info-frame：定义点锚定（method 定义词捕获的体 provenance
+        // ——oo-22 机制映射；合成面 None = type proc 形）。
+        src_file: src.as_ref().map(|(f, _)| Rc::clone(f)),
+        body_base: src.as_ref().map(|(_, l)| *l).unwrap_or(0),
         lambda_term: None,
         body_braced: false,
         body_cl: None,
@@ -578,7 +582,7 @@ pub(super) fn memoised_proc_def(
             let empty: Vec<String> = Vec::new();
             let vars_slice: &[String] = vars.as_deref().unwrap_or(&empty);
             let body = interp.oo.name_of(def.body);
-            let mut pd = method_proc_def(body, &def.params, method);
+            let mut pd = method_proc_def(body, &def.params, method, def.src.clone());
             let shadows = interp.shadowed_tier1_folds();
             let compiled = crate::interp::vm_exec::compile_proc_body(
                 &pd.params,

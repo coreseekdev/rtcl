@@ -109,6 +109,10 @@ pub(crate) struct MethodDef {
     /// 外部公用调用按非导出处理。
     pub private: bool,
     pub kind: MethodKind,
+    /// X15/info-frame 定义点锚定（oo-22 机制映射）：`method` 定义词的
+    /// 体词字面量 provenance（文件 + 体基线）——tclsh 的 procPtr 缓存
+    /// 体位置；`None` = 运行时构造（合成/引导方法，type proc 形）。
+    pub src: Option<(std::rc::Rc<str>, usize)>,
     /// Compiled form of the assembled method [`ProcDef`], memoised (see
     /// `memoised_proc_def`): entries keyed `(owner `variable` snapshot
     /// identity, invoked method name)`, each carrying the def PLUS a
@@ -177,6 +181,21 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
             "object \"{}\" method \"{}\"",
             interp.oo.name_of(a.obj), method
         )),
+    }
+}
+
+/// 当前帧的 OO 帧键（misc.rs info frame 的 method/class|object 面，
+/// oo-22 机制映射）：Some((方法名, "class"|"object", owner 名))——
+/// 判据 = ActiveMethod 顶条帧仍在栈（oo_method_frame 同构）。
+pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, String)> {
+    let a = interp.oo.active.last()?;
+    if a.frame_depth + 1 != interp.frames.len() {
+        return None;
+    }
+    let method = interp.oo.name_of(a.method).to_string();
+    match a.chain.get(a.index)?.owner {
+        Owner::Class(cid) => Some((method, "class", interp.oo.name_of(cid).to_string())),
+        Owner::Object => Some((method, "object", interp.oo.name_of(a.obj).to_string())),
     }
 }
 

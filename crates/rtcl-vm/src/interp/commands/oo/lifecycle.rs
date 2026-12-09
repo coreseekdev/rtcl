@@ -310,8 +310,7 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
             });
             return Err(e);
         }
-        let script = rest[1].as_str().to_string();
-        if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &script, "class") {
+        if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &rest[1], "class", 2, rest.len() + 1) {
             if let Some((dk_id, dns_id)) = created_delegate {
                 with_oo_name(interp, dk_id, |interp, dk| {
                     with_oo_name(interp, dns_id, |interp, dns| {

@@ -1188,7 +1188,7 @@ fn resolve_info_subcmd(sub_raw: &str) -> Result<String> {
         "locals", "nameofexecutable", "patchlevel", "library", "procs", "script", "vars", "alias",
         "aliases", "channels", "version", "help", "returncodes", "usage", "frame",
         "stacktrace", "references", "tainted", "statics", "source",
-        "constant", "consts", "cmdtype",
+        "constant", "consts", "cmdtype", "coroutine",
     ];
     if EXACT_KNOWN.contains(&sub_raw) {
         return Ok(sub_raw.to_string());
@@ -2168,7 +2168,24 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(term) = &lambda_term {
                 out.push_str(&format!(" lambda {}", crate::value::tcl_quote(term)));
             } else if let Some(pn) = &proc_name {
-                out.push_str(&format!(" proc {}", crate::value::tcl_quote(pn)));
+                // OO 方法帧：proc 键让位 method/class|object 键（oracle
+                // 22.1 钉形无 proc 键）。
+                let oo_frame = pos == top_level
+                    && crate::interp::commands::oo::oo_frame_keys(interp).is_some();
+                if !oo_frame {
+                    out.push_str(&format!(" proc {}", crate::value::tcl_quote(pn)));
+                }
+            }
+            // oo-22 机制映射（tclCmdIL.c TclInfoFrame 的 OO 帧）：方法
+            // 体帧 = `method <名>` + `class <定义类>` / `object <对象>`
+            // 键（替换 proc 键位——oracle 22.1 钉形 `method frames class
+            // ::c level 0`）。判据 = 当前帧仍在栈的 ActiveMethod 顶条
+            //（oo_method_frame 同构），条目 owner = 声明类/对象。
+            if pos == top_level {
+                if let Some((method, kind, owner)) = crate::interp::commands::oo::oo_frame_keys(interp) {
+                    out.push_str(&format!(" method {}", crate::value::tcl_quote(&method)));
+                    out.push_str(&format!(" {} {}", kind, crate::value::tcl_quote(&owner)));
+                }
             }
             let vis = interp.visible_var_frame_ids();
             let top_vis = vis.len().saturating_sub(1);
@@ -2176,6 +2193,16 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 out.push_str(&format!(" level {}", top_vis - c));
             }
             Ok(Value::from_str(&out))
+        }
+        "coroutine" => {
+            // info coroutine——当前运行中协程名（CoroCtx.name 单源；
+            // 非协程序 = 空串）。oo-22.3-6（Bug 87271f7cd6 面）的前置。
+            if args.len() != 2 {
+                return Err(Error::wrong_args("info coroutine", 2, args.len()));
+            }
+            Ok(Value::from_str(
+                interp.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
+            ))
         }
         "stacktrace" => {
             // info stacktrace — reuse the stacktrace command logic

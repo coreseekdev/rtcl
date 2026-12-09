@@ -78,7 +78,8 @@ mod resolve;
 pub(crate) use info::cmd_info_entry;
 pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use model::{
-    cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, oo_method_exit_tag, OoState,
+    cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, oo_frame_keys, oo_method_exit_tag,
+    OoState,
 };
 
 use defwords::*;
@@ -99,6 +100,7 @@ fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
         kind: MethodKind::Builtin(name),
         proc_memo: fresh_memo(),
         head_cache: RefCell::new(None),
+        src: None,
     }
 }
 
@@ -590,6 +592,7 @@ fn plain_method(interp: &Interp) -> MethodDef {
         kind: MethodKind::Tcl,
         proc_memo: fresh_memo(),
         head_cache: RefCell::new(None),
+        src: None,
     }
 }
 

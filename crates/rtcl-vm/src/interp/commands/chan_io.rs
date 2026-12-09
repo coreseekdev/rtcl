@@ -4091,25 +4091,34 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
             // iocmd-32.3（oracle 钉形，X13）：reflected 源的拷贝走
             // handler 的 read 方法（placeholder 直读恒空 = 假 EOF 热旋
             // 根因）；非 reflected 源走 A 的拷贝块读（阶段机感知面）。
-            let chunk: Result<String> = if interp.reflected.contains_key(&from) {
-                reflected_pull_chunk_ref(interp, &from, want)
+            let chunk = if interp.reflected.contains_key(&from) {
+                // iocmd-32.3（oracle 钉形，X13）：reflected 源走 handler
+                // 的 read 方法；错误已是 Tcl 形。
+                match reflected_pull_chunk_ref(interp, &from, want) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
+                        return Err(e);
+                    }
+                }
             } else {
-                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&from).unwrap();
-                crate::channel::channel_read_copy_chunk_cfg(&mut *ch, &mut *cfg, want).map_err(|e| {
-                    Error::runtime(
-                        format!("error reading \"{}\": {}", from, e),
-                        crate::error::ErrorCode::Io,
-                    )
-                })
-            };
-            let chunk = match chunk {
-                Ok(c) if c.is_empty() => break,
-                Ok(c) => c,
-                Err(e) => {
-                    sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
-                    // errno 形映射（EILSEQ 文案 + POSIX EC——io-52.20 族；
-                    // reflected 源的错误已是 Tcl 形，posix 面仅 io::Error）。
-                    return Err(e);
+                // 非 reflected 源走 A 的拷贝块读（阶段机感知面）；io 错
+                // 误经 posix_error 映射（EILSEQ 文案 + POSIX EC——
+                // io-52.20 族）。
+                let read_res = {
+                    let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&from).unwrap();
+                    crate::channel::channel_read_copy_chunk_cfg(&mut *ch, &mut *cfg, want)
+                };
+                match read_res {
+                    Ok(c) => c,
+                    Err(e) => {
+                        sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
+                        return Err(super::io::posix_error(
+                            interp,
+                            format!("error reading \"{}\"", from),
+                            &e,
+                        ));
+                    }
                 }
             };
             let chars = chunk.chars().count() as i64;

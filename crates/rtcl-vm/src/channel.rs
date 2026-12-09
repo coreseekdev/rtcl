@@ -4233,11 +4233,16 @@ impl ChannelTable {
     /// -1；**末引用时**跑通道终结面（flush/close/等待子进程）。
     /// 返回是否确实摘除了（通道不在席 = false）。
     pub(crate) fn detach(&mut self, id: &str) -> bool {
-        self.detach_ex(id, false)
+        let _ = self.detach_ex(id, false);
+        true
     }
 
     /// [`Self::detach`] 的进程退出变体（close_at_exit——不做等待收尾）。
-    pub(crate) fn detach_ex(&mut self, id: &str, at_exit: bool) -> bool {
+    /// 返回 close 的错误面：A2 管线子进程面（PipeCloseError =
+    /// CHILDSTATUS/stderr 捕获）经 [`Self::close`] 上浮至 cmd_close 的
+    /// 错误裁决——原形 `let _ = ch.close()` 吞错 = exit 非零子进程的
+    /// close 静默成功（io-bug io-52.x EXIT7/STDERRCAP 钉形 2026-12-10）。
+    pub(crate) fn detach_ex(&mut self, id: &str, at_exit: bool) -> io::Result<bool> {
         self.handlers.remove(id);
         self.paths.remove(id);
         self.untrack(id);
@@ -4253,13 +4258,17 @@ impl ChannelTable {
                         &mut unit.ch,
                         Box::new(PlaceholderChannel::new(false, false)),
                     );
-                    if at_exit { ch.close_at_exit(); } else { let _ = ch.close(); }
+                    if at_exit {
+                        ch.close_at_exit();
+                    } else {
+                        ch.close()?;
+                    }
                 }
                 drop(unit);
                 drop(rc);
-                true
+                Ok(true)
             }
-            None => false,
+            None => Ok(false),
         }
     }
 
@@ -4344,7 +4353,7 @@ impl ChannelTable {
         }
         // 8.6 的 out-eofchar close 时一次性写出已随 9.x 移除（9.0 起写
         // 侧 eofchar 消失；eofchar_out 不再落值，见 fconfigure set 路径）。
-        if self.detach_ex(id, at_exit) {
+        if self.detach_ex(id, at_exit)? {
             Ok(())
         } else {
             Err(io::Error::new(

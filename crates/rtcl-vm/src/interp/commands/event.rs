@@ -81,11 +81,27 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(super::chan_not_found(interp, chan_id));
     }
     let event = args[2].as_str();
+    // oracle Tcl_FileEventObjCmd 律：Tcl_GetIndexFromObj flags=0 = **唯
+    // 一前缀匹配**——`fileevent $f read`（io-53.4 体）命中 readable；
+    // 歧义/未命中报 `bad event name ...: must be readable or writable`。
+    let resolved = match super::chan_io::resolve_prefix(&["readable", "writable"], event) {
+        Ok(m) => m,
+        Err(()) => {
+            super::list::set_error_code(
+                interp,
+                &format!("TCL LOOKUP INDEX {{event name}} {}", event),
+            );
+            return Err(Error::Msg(format!(
+                "bad event name \"{}\": must be readable or writable",
+                event
+            )));
+        }
+    };
     let (readable, writable) = {
         let ch = interp.channels.get(chan_id).unwrap();
         (ch.is_readable(), ch.is_writable())
     };
-    match event {
+    match resolved {
         "readable" => {
             if !readable {
                 super::list::set_error_code(interp, "NONE");

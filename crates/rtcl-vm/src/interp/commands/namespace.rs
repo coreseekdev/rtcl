@@ -1706,23 +1706,13 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             })
             .map(|(alias, _)| alias.clone())
             .collect();
-        interp.cmd.alias_retain(|alias, origin| {
-            // The alias lives in the current namespace iff its qualifiers
-            // ARE the current namespace (global aliases have none).
-            let alias_ns = ns_qualifiers_str(alias);
-            let in_cur = if interp.syms.borrow().get(cur) == "::" {
-                alias_ns.is_empty()
-            } else {
-                alias_ns == interp.syms.borrow().get(cur)
-            };
-            let from_src = origin
-                .strip_prefix(&src_prefix)
-                .filter(|rest| !rest.contains("::") && crate::interp::glob_match(&tail, rest))
-                .is_some();
-            !(in_cur && from_src)
-        });
+        // X4：别名摘除逐条走 cmd_mutate 单咽喉（unlink + tier1 失效 +
+        // 世代老化 + 序摘链——别名命令随 forget 离表，解析缓存同律老
+        // 化；尾部粗粒度 sweep + 世代老化保留为面级护栏）。旧 retain
+        // 面被逐条摘除吸收——retain 先摘条目会让 cmd_mutate 对缺失键
+        // 早退、注销漏斗漏钩（order_pins 钉形抓出）。
         for alias in doomed {
-            interp.note_delete_command(&alias);
+            interp.cmd_mutate(&alias, "")?;
         }
         super::super::vm_exec::note_tier1_sweep(interp);
         interp.note_cmd_mutation();

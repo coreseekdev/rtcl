@@ -938,6 +938,7 @@ mod tests {
         assert!(interp.cmd.is_live("::zz"));
     }
 
+
     /// X4 合并不变式 battery：覆盖注册/遮蔽/rename/hide/expose/import/
     /// forget/ensemble/oo/coroutine/unknown/namespace delete 的脚本
     /// battery，逐 interp 验证「entries 同键恰一条目」（物理构造保证）

@@ -26,7 +26,10 @@ for f in judge/probes/*.tcl; do
         pw|pw2|bnprobe2|objmech|objsec|objtime|objquad) continue;;
     esac
     { timeout 120 "$RTCL" "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$ta"
-    { timeout 120 RTCL_NO_BYTECODE=1 "$RTCL" "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$te"
+    # uutils timeout 不受裸 VAR=val 前缀（execvp 失败 exit 127）——
+    # env(1) 承载旋钮；旋钮对脚本面已由 env() 的 RTCL_* 遮蔽规则差分
+    # 隔离（misc.rs is_impl_knob），$env(*) 两臂同视。
+    { timeout 120 env RTCL_NO_BYTECODE=1 "$RTCL" "$f" 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$te"
     if ! cmp -s "$ta" "$te"; then
         echo "DIFF: $b"
         diffs=$((diffs+1))

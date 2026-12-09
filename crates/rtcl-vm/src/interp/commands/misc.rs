@@ -84,6 +84,17 @@ fn resolve_proc_key_direct(interp: &Interp, name: &str) -> Option<String> {
 
 // ---------- env ----------
 
+/// X13/sweep（oracle 差分不变式 2026-12-09）：`RTCL_` 前缀 = 解释器
+/// **实现旋钮**命名空间（RTCL_NO_BYTECODE/RTCL_P17/RTCL_X13_DBG…）。
+/// oracle 的进程环境无此族——脚本可见的 $env 面必须遮蔽（单规则：
+/// 任何现存/未来实现旋钮自动覆盖，differential sweep 的 tree 臂由此
+/// 差分干净；进程级读取走 std::env::var_os，不经本面，旋钮功能不受
+/// 影响——X1 裁定的 env 承载机制保持）。
+#[cfg(feature = "env")]
+fn is_impl_knob(key: &std::ffi::OsStr) -> bool {
+    key.to_string_lossy().starts_with("RTCL_")
+}
+
 /// `env ?varName? ?default?` — Read environment variables.
 #[cfg(feature = "env")]
 pub fn cmd_env(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -94,6 +105,9 @@ pub fn cmd_env(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // `vars_os` / `var_os` + lossy: `std::env::vars` and
             // `std::env::var` panic on a value that is not valid Unicode.
             for (k, v) in std::env::vars_os() {
+                if is_impl_knob(&k) {
+                    continue;
+                }
                 list.push(Value::from_str(&k.to_string_lossy()));
                 list.push(Value::from_str(&v.to_string_lossy()));
             }
@@ -101,6 +115,12 @@ pub fn cmd_env(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         2 => {
             let key = args[1].as_str();
+            if is_impl_knob(std::ffi::OsStr::new(key)) {
+                return Err(Error::runtime(
+                    format!("environment variable \"{}\" does not exist", key),
+                    crate::error::ErrorCode::NotFound,
+                ));
+            }
             match std::env::var_os(key).map(|v| v.to_string_lossy().into_owned()).ok_or(()) {
                 Ok(val) => Ok(Value::from_str(&val)),
                 Err(_) => Err(Error::runtime(
@@ -111,6 +131,9 @@ pub fn cmd_env(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         3 => {
             let key = args[1].as_str();
+            if is_impl_knob(std::ffi::OsStr::new(key)) {
+                return Ok(args[2].clone()); // default
+            }
             match std::env::var_os(key).map(|v| v.to_string_lossy().into_owned()).ok_or(()) {
                 Ok(val) => Ok(Value::from_str(&val)),
                 Err(_) => Ok(args[2].clone()), // default

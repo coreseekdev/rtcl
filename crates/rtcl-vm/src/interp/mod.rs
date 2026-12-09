@@ -2429,6 +2429,13 @@ impl Interp {
         let mut env_elems = 0usize;
         #[cfg(feature = "env")]
         for (key, val) in std::env::vars_os() {
+            // X13/sweep（oracle 差分不变式 2026-12-09）：RTCL_* 实现
+            // 旋钮不入脚本可见的 $env 面（misc.rs is_impl_knob 同一
+            // 规则的数组侧——oracle 无此族，differential sweep 的
+            // tree 臂由此差分干净）。
+            if key.to_string_lossy().starts_with("RTCL_") {
+                continue;
+            }
 // perf-lint:expect(PERF012, reason = "once-per-env-key name construction")
             let full = format!("env({})", key.to_string_lossy());
             self.global_insert(full, Value::from_str(&val.to_string_lossy()));

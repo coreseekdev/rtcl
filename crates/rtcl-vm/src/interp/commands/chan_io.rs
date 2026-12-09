@@ -148,8 +148,33 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
         return Err(io_err_str("empty pipe command"));
     }
 
-    let mut child_cmd = std::process::Command::new(parts[0]);
-    child_cmd.args(&parts[1..]);
+    // X13/io-44.5（tclsh Tcl_CreatePipeline 的 |cmd 重定向面
+    // 2026-12-09）：`<< 数据`（herestring——数据为子进程 stdin，写后
+    // 即关 = cat << foo 的 EOF 律）、`< 文件`。原形不剥 → `<<` 进词表
+    // 当字面文件名（cat 报 couldn't open "<<"）。
+    let mut herestring: Option<String> = None;
+    let mut infile: Option<String> = None;
+    let mut cmd_parts: Vec<&str> = Vec::new();
+    let mut i = 0usize;
+    while i < parts.len() {
+        match parts[i] {
+            "<<" if i + 1 < parts.len() => {
+                herestring = Some(parts[i + 1].to_string());
+                i += 2;
+            }
+            "<" if i + 1 < parts.len() => {
+                infile = Some(parts[i + 1].to_string());
+                i += 2;
+            }
+            p => {
+                cmd_parts.push(p);
+                i += 1;
+            }
+        }
+    }
+
+    let mut child_cmd = std::process::Command::new(cmd_parts[0]);
+    child_cmd.args(&cmd_parts[1..]);
 
     match mode {
         "r" => {
@@ -166,10 +191,29 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
             child_cmd.stdout(std::process::Stdio::piped());
         }
     }
+    if herestring.is_some() {
+        child_cmd.stdin(std::process::Stdio::piped());
+    }
+    if let Some(path) = &infile {
+        let fh = std::fs::File::open(path)
+            .map_err(|e| io_err_str(format!("couldn't open \"{}\": {}", path, e)))?;
+        child_cmd.stdin(std::process::Stdio::from(fh));
+    }
 
-    let child = child_cmd.spawn().map_err(|e| {
+    let mut child = child_cmd.spawn().map_err(|e| {
         io_err_str(format!("couldn't execute \"{}\": {}", cmd_str, e))
     })?;
+
+    // herestring：spawn 后写数据、立即收管（子进程读到 EOF——
+    // `<< foo` 的 cat 输出 foo 后退出）。
+    if let Some(data) = &herestring {
+        if let Some(mut sin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = sin.write_all(data.as_bytes());
+            let _ = sin.flush();
+            drop(sin);
+        }
+    }
 
     let pipe = crate::channel::PipeChannel::new(child);
     let pid = pipe.pid();

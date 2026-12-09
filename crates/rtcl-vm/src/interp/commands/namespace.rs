@@ -295,6 +295,23 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 值写穿链接（oracle：variable 对链接 Var 赋值落目标）。
             let q_key = interp.follow_flat_key(q_owned);
             interp.global_insert(q_key, val);
+            // X13/io-44.2（oracle Tcl_VariableObjCmd 律 2026-12-09）：
+            // 带值声明 = Tcl_SetVar2Ex 面——write trace 必须火。原形
+            // global_insert 裸插旁路 trace 机制 → vwait 盯被声明变量
+            // 永等（io-44.2 bgerror handler `variable x $msg` 写 ::x
+            // 不触发 vwait 停旗 → gaveup；tbg 钉形 = oracle 双
+            // TRACE-FIRED）。键面写 + 显式 write trace 火（set_var 的
+            // ns 再解析会 mangling 尾单冒号名——var-7.13 的 tnv:::）。
+            if interp.n_trace_hosts != 0 {
+                interp
+                    .fire_traces(raw_name, None, "write")
+                    .map_err(|e| {
+                        crate::error::Error::runtime(
+                            format!("can't set \"{}\": {}", raw_name, e),
+                            crate::error::ErrorCode::Generic,
+                        )
+                    })?;
+            }
             i += 2;
             Some(args[i - 1].clone())
         } else {
@@ -388,6 +405,21 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     );
                 }
             }
+        }
+        // X13/io-44.2（oracle Tcl_VariableObjCmd 律 2026-12-09）：带值
+        // 声明 = Tcl_SetVar2Ex 面——write trace 必须火。原形
+        // global_insert 裸插旁路 trace 机制 → vwait 盯被声明变量永等
+        // （io-44.2 bgerror handler `variable x $msg` 写 ::x 不触发
+        // vwait 停旗 → gaveup；tbg 钉形 = oracle 双 TRACE-FIRED）。
+        // 火点在链接/槽位安置**之后**（proc 帧内 resolve_loc 经链落
+        // 全局，::x 上的 trace 方可见——tbg 单命令钉形）。
+        if init_value.is_some() && interp.n_trace_hosts != 0 {
+            interp.fire_traces(raw_name, None, "write").map_err(|e| {
+                crate::error::Error::runtime(
+                    format!("can't set \"{}\": {}", raw_name, e),
+                    crate::error::ErrorCode::Generic,
+                )
+            })?;
         }
     }
     Ok(Value::empty())

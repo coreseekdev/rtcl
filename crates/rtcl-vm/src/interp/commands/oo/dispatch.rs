@@ -39,15 +39,8 @@ pub(super) fn exec_chain_entry(
             // 在对象 ns 求值）。<cloned> 为复制钩子占位（oo::copy 另走
             // build_chain 探测）。
             "variable" => {
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
                 let ns_str = object_ns_of(interp, key).to_string();
-                let ns_id = interp.syms.borrow_mut().intern(&ns_str);
-                let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
-                let mut a: Vec<Value> = vec![Value::from_str("variable")];
-                a.extend_from_slice(call_args);
-                let r = interp.dispatch_values(&a);
-                interp.current_namespace = prev;
-                r
+                oo_variable_method(interp, &ns_str, call_args)
             }
             "varname" => {
                 let ns = object_ns_of(interp, key);
@@ -420,6 +413,101 @@ pub(super) fn memoised_proc_def(
     (proc_def, Some(crate::interp::FramePrelink::Cached(links)))
         })
     })
+}
+
+/// TclOO_Object_LinkVar（tclOOBasic.c，oo-20 机制映射）：`variable`
+/// 方法 = 对象命名空间变量到**当前作用域**的逐名链接（"?varName ...?"
+/// ——无值配对，`my variable a b c` 是三个名字）。逐名顺序处理：
+/// 名字含 `::` 非法（TCL UPVAR INVERTED）；数组元素形拒绝（TCL UPVAR
+/// LOCAL_ELEMENT，can't define "a(b)"）；当前作用域已有值/数组容器的
+/// 名字拒链（TCL UPVAR EXISTS，variable "x" already exists——
+/// TclPtrMakeUpvar 的 !TclIsVarUndefined 检查）。Bug 2903811 后任何
+/// varFrame 都可调（export variable，oo-20.13/14）：
+/// - proc 帧 = variable 命令的帧链接臂逐名走（帧 upvars + 值种子）；
+/// - ns 体/求值级 = C1 键链接（别名 = 当前作用域 canonical 键 → 对象
+///   ns 键；rtcl 解析层链接咽喉 resolve_loc→follow_flat_key 的同落点
+///   ——upvar eval 臂同机制，link_count 门让快径让位全链）。
+pub(super) fn oo_variable_method(
+    interp: &mut Interp,
+    obj_ns: &str,
+    call_args: &[Value],
+) -> Result<Value> {
+    let caller_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+    let objkey_prefix = format!("{obj_ns}::");
+    for a in call_args {
+        let name = a.as_str();
+        if name.contains("::") {
+            crate::interp::commands::list::set_error_code(interp, "TCL UPVAR INVERTED");
+            return Err(Error::runtime(
+                format!(
+                    "variable name \"{name}\" illegal: must not contain namespace separator"
+                ),
+                ErrorCode::Generic,
+            ));
+        }
+        if crate::interp::util::split_array_ref(name).is_some() {
+            crate::interp::commands::list::set_error_code(interp, "TCL UPVAR LOCAL_ELEMENT");
+            return Err(Error::runtime(
+                format!("can't define \"{name}\": name refers to an element in an array"),
+                ErrorCode::Generic,
+            ));
+        }
+        if interp.var_frame_idx().is_some() {
+            // proc 帧：当前帧同名额已有值 → MakeUpvar 的 exists 拒链。
+            let exists = interp
+                .var_frame()
+                .and_then(|f| crate::interp::vars::frame_local_get(f, name))
+                .is_some_and(|v| !v.is_unset());
+            if exists {
+                crate::interp::commands::list::set_error_code(interp, "TCL UPVAR EXISTS");
+                return Err(Error::Msg(format!("variable \"{name}\" already exists")));
+            }
+        } else {
+            let alias_key = interp.canonical_global_in(&caller_ns, name);
+            if alias_key == format!("{objkey_prefix}{name}") {
+                crate::interp::commands::list::set_error_code(interp, "TCL UPVAR SELF");
+                return Err(Error::Msg(
+                    "can't upvar from variable to itself".to_string(),
+                ));
+            }
+            if interp
+                .var_arena
+                .root()
+                .get(&alias_key)
+                .is_some_and(|v| v.has_value() || v.is_array())
+            {
+                crate::interp::commands::list::set_error_code(interp, "TCL UPVAR EXISTS");
+                return Err(Error::Msg(format!("variable \"{name}\" already exists")));
+            }
+        }
+        // 对象 ns 变量槽创建（TclObjLookupVar create=1 + NamespaceVar
+        // 位——无值声明 = phantom 席位）。
+        let objkey = format!("{objkey_prefix}{name}");
+        interp.global_note_phantom(&objkey);
+        if let Some(info) = interp.namespaces.get_mut(obj_ns) {
+            info.variables.insert(name.to_string());
+        }
+        if interp.var_frame_idx().is_some() {
+            // variable 命令的帧链接臂逐名走（链接落帧 upvars + 值种子）。
+            let ns_id = interp.syms.borrow_mut().intern(obj_ns);
+            let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
+            let one = [Value::from_str("variable"), a.clone()];
+            let r = interp.dispatch_values(&one);
+            interp.current_namespace = prev;
+            r?;
+        } else {
+            // C1：链接落别名条目（Var.link = 目标平键）；同目标静默
+            // 无操作（set_link false）。
+            let alias_key = interp.canonical_global_in(&caller_ns, name);
+            let target_sym = interp.syms.borrow_mut().intern(objkey.as_str());
+            interp.var_arena.root_mut().set_link(&alias_key, target_sym);
+            // 顶层 slot 缓存存有全局副本——链接改写读写落点后失效
+            //（upvar eval 臂同律）。
+            interp.top_flush();
+            interp.top_slots = None;
+        }
+    }
+    Ok(Value::empty())
 }
 
 pub(super) fn object_ns_id_of(interp: &Interp, key: &str) -> u32 {

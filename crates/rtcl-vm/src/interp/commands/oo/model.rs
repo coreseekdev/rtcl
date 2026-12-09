@@ -223,6 +223,8 @@ pub(crate) struct OoObjectExtra {
     pub filters: Vec<String>,
     /// Object-level hidden（oo::objdefine o {unexport m}，D-41⑤）.
     pub hidden: Vec<String>,
+    /// 对象级空记录旗标面（见 [`ClassPart::exported_extra`]）。
+    pub exported_extra: Vec<String>,
     /// 对象侧的同款提及名单（见 OoClass.mentioned）。
     pub mentioned: Vec<String>,
     /// `variable` declarations (definition order).  `Rc`: the method-call
@@ -309,6 +311,12 @@ impl OoObject {
         self.extra.as_deref().map_or(&[], |e| e.hidden.as_slice())
     }
 
+    /// 对象级空记录旗标名单（export 非自有方法）。
+    #[inline]
+    pub(crate) fn exported_extra(&self) -> &[String] {
+        self.extra.as_deref().map_or(&[], |e| e.exported_extra.as_slice())
+    }
+
     #[inline]
     // perf-lint:expect(PERF009, reason = "returns Rc identity for O(1) pointer-eq memo lookup")
     pub(crate) fn variables_opt(&self) -> Option<&Rc<[String]>> {
@@ -389,6 +397,11 @@ pub(crate) struct ClassPart {
     /// `renamemethod` 遇到名单上的名字静默消费（oo7 d15/u2/n2），不在
     /// 名单上才报 `method X does not exist`（u5/u6/n3）。
     pub mentioned: Vec<String>,
+    /// tclOO 空记录旗标面（ExportMethod/GetOrCreateMethod，oo-20 机制
+    /// 映射）：本类 `export` 了**非自有**方法（核心私有方法 variable/
+    /// varname/eval、继承方法）——空记录只持 PUBLIC 旗标，链引擎跳过
+    /// 它但旗标反转更深处实现的可见性。rtcl 载体 = 强制可见名单。
+    pub exported_extra: Vec<String>,
     pub constructor: Option<MethodDef>,
     pub destructor: Option<MethodDef>,
     /// `filter` names.

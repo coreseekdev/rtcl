@@ -191,6 +191,29 @@ pub(super) fn lin_rec(
 
 // ── method chains ──────────────────────────────────────────────────────
 
+/// 空记录旗标名单（tclOO ExportMethod 的 blank record 面，oo-20 机制
+/// 映射）：`export` 非自有方法（核心私有 variable/varname/eval、继承
+/// 名）在对象/类上装的 PUBLIC 旗标——链构建时**更具体实体先访问**，
+/// 其旗标反转更深处（继承）实现的可见性。union 语义：链上任一 blank
+/// PUBLIC 即强制可见（unexport-blank 走 hidden 单独裁决）。
+pub(super) fn forced_export_names(interp: &Interp, key: &str) -> HashSet<String> {
+    let mut forced: HashSet<String> = HashSet::default();
+    if let Some(o) = interp.oo.obj_get(key) {
+        forced.extend(o.exported_extra().iter().cloned());
+        let mut classes: Vec<String> = Vec::new();
+        for m in o.mixins() {
+            classes.extend(linearize(interp, m));
+        }
+        classes.extend(linearize(interp, interp.oo.name_of(o.class)));
+        for c in classes {
+            if let Some(cl) = interp.oo.class_of(&c) {
+                forced.extend(cl.exported_extra.iter().cloned());
+            }
+        }
+    }
+    forced
+}
+
 /// Push one class's method-table match, honouring the `hidden` set.
 pub(super) fn push_class_entry(
     interp: &Interp,
@@ -199,6 +222,7 @@ pub(super) fn push_class_entry(
     include_private: bool,
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     hidden: &mut HashSet<String>,
+    forced: &HashSet<String>,
     out: &mut Vec<ChainEntry>,
 ) {
     let cls = match interp.oo.class_of(class) {
@@ -213,7 +237,7 @@ pub(super) fn push_class_entry(
     }
     if let Some((_, def)) = cls.methods.iter().find(|(n, _)| n == method) {
         let cid = interp.oo.lookup_name(class).expect("class interned");
-        if (def.exported || include_private)
+        if (def.exported || forced.contains(method) || include_private)
             && !out.iter().any(|e| e.owner == Owner::Class(cid))
         {
             out.push(ChainEntry {
@@ -232,6 +256,7 @@ pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_priv
     let mut out: Vec<ChainEntry> = Vec::new();
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
+    let forced = forced_export_names(interp, key);
 
     if let Some(obj) = interp.oo.obj_get(key) {
         // `oo::objdefine o unexport m` makes the method private to the
@@ -246,7 +271,7 @@ pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_priv
         // 类对象与普通实例共用同一实体模型，沿其元类 `obj.class` 展开。
         for m in obj.mixins() {
             for c in linearize(interp, m) {
-                push_class_entry(interp, &c, method, include_private, &mut hidden, &mut out);
+                push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
             }
         }
         if let Some((_, def)) = obj.methods().iter().find(|(n, _)| n == method) {
@@ -262,10 +287,10 @@ pub(super) fn build_chain(interp: &Interp, key: &str, method: &str, include_priv
             let mixins = interp.oo.class_of(&c).map(|x| x.mixins.clone()).unwrap_or_default();
             for mx in &mixins {
                 for c2 in linearize(interp, mx) {
-                    push_class_entry(interp, &c2, method, include_private, &mut hidden, &mut out);
+                    push_class_entry(interp, &c2, method, include_private, &mut hidden, &forced, &mut out);
                 }
             }
-            push_class_entry(interp, &c, method, include_private, &mut hidden, &mut out);
+            push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
         }
     }
     out
@@ -405,11 +430,14 @@ pub(super) fn unknown_method_error(
         .oo.obj_get(key)
         .map(|o| o.hidden().to_vec())
         .unwrap_or_default();
+    let forced = forced_export_names(interp, key);
     let walk = full_walk(interp, key);
     let fw: Vec<String> = walk.iter().map(|(n, _)| n.clone()).collect();
     let mut names: Vec<String> = Vec::new();
     for (name, entry) in &walk {
-        let visible = entry.def.exported && !hidden.contains(name);
+        // 空记录旗标面（forced）：export 非自有方法反转继承实现的
+        // 可见性（oo-20.3/20.6/20.13 的 export variable/varname 面）。
+        let visible = (entry.def.exported || forced.contains(name)) && !hidden.contains(name);
         if (visible || include_private) && !names.contains(name) {
             names.push(name.clone());
         }

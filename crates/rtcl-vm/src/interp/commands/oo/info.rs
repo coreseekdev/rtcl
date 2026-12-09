@@ -321,10 +321,18 @@ pub(super) fn class_call_chain(interp: &Interp, key: &str, method: &str) -> Vec<
     let mut out: Vec<ChainEntry> = Vec::new();
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
+    // 空记录旗标面（oo-20）：链上任一类的 export 空记录反转继承实现
+    // 可见性——类侧调用链同律。
+    let mut forced: HashSet<String> = HashSet::default();
+    for c in linearize(interp, key) {
+        if let Some(cl) = interp.oo.class_of(&c) {
+            forced.extend(cl.exported_extra.iter().cloned());
+        }
+    }
     if let Some(cls) = interp.oo.class_of(key) {
         for m in &cls.mixins {
             for c in linearize(interp, m) {
-                push_class_entry(interp, &c, method, false, &mut hidden, &mut out);
+                push_class_entry(interp, &c, method, false, &mut hidden, &forced, &mut out);
             }
         }
     }
@@ -332,10 +340,10 @@ pub(super) fn class_call_chain(interp: &Interp, key: &str, method: &str) -> Vec<
         let mixins = interp.oo.class_of(&c).map(|x| x.mixins.clone()).unwrap_or_default();
         for mx in &mixins {
             for c2 in linearize(interp, mx) {
-                push_class_entry(interp, &c2, method, false, &mut hidden, &mut out);
+                push_class_entry(interp, &c2, method, false, &mut hidden, &forced, &mut out);
             }
         }
-        push_class_entry(interp, &c, method, false, &mut hidden, &mut out);
+        push_class_entry(interp, &c, method, false, &mut hidden, &forced, &mut out);
     }
     out
 }

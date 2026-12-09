@@ -295,21 +295,27 @@ pub(super) extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Valu
         crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
         return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
     }
-    // 类侧词误用裁决（tclOODefineCmds.c ReportAbuse / oo-1.7）：`::oo::
-    // define::*` 族词（clientData = NULL 的类侧注册）在没有类 guts 的
-    // 定义语境里被点名调用 → "attempt to misuse API"。对象目标
-    // （oo::objdefine / self 语境）与**中途脱类的类目标**（oo-13.11：
-    // self class oo::object 删 guts 后的后续类侧词，oPtr->classPtr ==
-    // NULL 同路）都命中。
-    if key.starts_with("::oo::define::") {
-        let misuse = match interp.oo.define_stack.last() {
-            Some(DefineTarget::Object(_)) => true,
-            Some(DefineTarget::Class(c)) => !interp.oo.is_class(c.as_str()),
-            None => false,
-        };
-        if misuse {
-            crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
-            return Err(Error::Msg("attempt to misuse API".to_string()));
+    // 类侧词误用裁决（tclOODefineCmds.c ReportAbuse / oo-1.7 / oo-13.11）：
+    // ::oo::define 族词（clientData = NULL 的类侧注册——脚本形经当前
+    // 定义 ns ::oo::define 解析，args[0] 是裸词，族别按当前 ns 判）在
+    // 没有类 guts 的定义语境里被调用 → "attempt to misuse API"。对象
+    // 目标（oo::objdefine / self 语境）与**中途脱类的类目标**（self
+    // class oo::object 删 guts 后的后续类侧词，oPtr->classPtr == NULL
+    // 同路）都命中。
+    {
+        let cur_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+        let class_side =
+            key.starts_with("::oo::define::") || cur_ns == "::oo::define";
+        if class_side {
+            let misuse = match interp.oo.define_stack.last() {
+                Some(DefineTarget::Object(_)) => true,
+                Some(DefineTarget::Class(c)) => !interp.oo.is_class(c.as_str()),
+                None => false,
+            };
+            if misuse {
+                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                return Err(Error::Msg("attempt to misuse API".to_string()));
+            }
         }
     }
     run_def_word(interp, &word, &args[1..])
@@ -759,16 +765,19 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                     None => return Err(does_not_refer!(interp, true, typed)),
                 };
                 if !interp.oo.is_class(canonical) {
-                    if canonical == def_target_name(&target) {
-                        return Err(Error::Msg("may not mix a class into itself".to_string()));
-                    }
                     crate::interp::commands::list::set_error_code(
                         interp,
                         &format!("TCL LOOKUP CLASS {}", typed),
                     );
                     return Err(Error::Msg("may only mix in classes".to_string()));
                 }
-                if canonical == def_target_name(&target) {
+                // 直混自身守卫 = ClassMixin_Set 专属（tclOODefineCmds.c
+                // 的 TclOOIsReachable(clsPtr, mixin)——oo-13.7 机制映射）；
+                // ObjMixin_Set 无可达性检查——类对象可混入自身（对象级
+                // mixin），oo-13.7 的 `self mixin foo` 面由此成立。
+                if canonical == def_target_name(&target)
+                    && matches!(target, DefineTarget::Class(_))
+                {
                     return Err(Error::Msg("may not mix a class into itself".to_string()));
                 }
                 mixins.push(canonical.to_string());
@@ -1551,20 +1560,53 @@ pub(super) fn set_export(interp: &mut Interp, target: &DefineTarget, name: &str,
                 }
                 return true;
             }
-            // 未定义名：unexport 隐藏继承实现；export 解除隐藏。
+            // 非自有名：tclOO 空记录旗标面（oo-20 机制映射）——export
+            // 装空记录只持 PUBLIC 旗标（强制可见名单），unexport 装
+            // 空 hidden 记录（hidden 名单）。
             if exported {
                 ex.hidden.retain(|h| h != name);
-            } else if !ex.hidden.iter().any(|h| h == name) {
-                ex.hidden.push(name.to_string());
+                if !ex.exported_extra.iter().any(|x| x == name) {
+                    ex.exported_extra.push(name.to_string());
+                }
+            } else {
+                ex.exported_extra.retain(|x| x != name);
+                if !ex.hidden.iter().any(|h| h == name) {
+                    ex.hidden.push(name.to_string());
+                }
             }
             return true;
         }
         return false;
     }
-    if let Some(table) = find_table_mut(interp, target) {
-        if let Some(slot) = table.iter_mut().find(|(n, _)| n == name) {
-            slot.1.exported = exported;
-            return true;
+    if let Some(cn) = match target {
+        DefineTarget::Class(c) => Some(c.clone()),
+        _ => None,
+    } {
+        // 类自有方法走 exported 位；非自有名（核心私有方法/继承名）
+        // 走类级空记录旗标名单。
+        let has_own = interp
+            .oo
+            .class_of(&cn)
+            .is_some_and(|c| c.methods.iter().any(|(n, _)| n == name));
+        if has_own {
+            if let Some(table) = find_table_mut(interp, target) {
+                if let Some(slot) = table.iter_mut().find(|(n, _)| n == name) {
+                    slot.1.exported = exported;
+                    return true;
+                }
+            }
+        }
+        if let Some(c) = interp.oo.class_of_mut(&cn) {
+            if exported {
+                if !c.exported_extra.iter().any(|x| x == name) {
+                    c.exported_extra.push(name.to_string());
+                }
+                return true;
+            }
+            // 非自有名的 unexport：清旗标后回 false——unexport 词臂的
+            // 既有回落（cls.hidden push）继续持有隐藏面。
+            c.exported_extra.retain(|x| x != name);
+            return false;
         }
     }
     false

@@ -280,6 +280,9 @@ if {[info exists ::env(CLOCK_TEST_FILE)]} {
     set code [catch {source $::env(CLOCK_TEST_FILE)} sr]
     if {$code} {
         puts "clockgate: source-err [string range $sr 0 200]"
+        if {[info exists ::errorInfo]} {
+            puts "clockgate: source-ei [string map [list \n { | }] [string range $::errorInfo 0 500]]"
+        }
     }
 }
 

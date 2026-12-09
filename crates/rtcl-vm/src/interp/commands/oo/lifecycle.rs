@@ -310,7 +310,11 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
             });
             return Err(e);
         }
-        if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &rest[1], "class", 2, rest.len() + 1) {
+        // 定义脚本词锚（oo-22 机制；TIP 280 词位律）：create 形的全命令
+        // = [classCmd, create, name, script]——脚本词位 = rest.len()+1，
+        // 词总数 = rest.len()+2（此前沿用 oo::define 形的 2/rest.len()+1，
+        // 与 4 词命令的字面量词序错位 → 锚落空 → type proc line 1）。
+        if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &rest[1], "class", rest.len() + 1, rest.len() + 2) {
             if let Some((dk_id, dns_id)) = created_delegate {
                 with_oo_name(interp, dk_id, |interp, dk| {
                     with_oo_name(interp, dns_id, |interp, dns| {
@@ -546,6 +550,8 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
                     vars: Some(Rc::clone(&cls.variables)),
                     owner: Owner::Class(interp.oo.lookup_name(&c).expect("class interned")),
                     def: def.clone(),
+                    is_filter: false,
+                filter_declarer: None,
                 });
             }
         }
@@ -581,6 +587,8 @@ pub(super) fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {
                     vars: Some(Rc::clone(&cls.variables)),
                     owner: Owner::Class(interp.oo.lookup_name(&c).expect("class interned")),
                     def: def.clone(),
+                    is_filter: false,
+                filter_declarer: None,
                 });
             }
         }
@@ -728,6 +736,28 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
         }
     }
 
+    // ns 删链级联（oo-1.22 机制映射：tclsh 的对象命名空间删除触发其内
+    // 命令删除——OO 对象命令删除即对象毁灭，析构器先于本对象的 ns 清点
+    // 跑，子对象的毁灭递归级联；two-children/chain3/child-then-base 探
+    // 针钉形：父析构先、ns 子对象后、创建序）。类级 victims（实例/子
+    // 类）走上面的既有面；此处只级联**本对象命名空间**内的对象命令。
+    if !keep_ns {
+        let ns_str = object_ns_of(interp, key).to_string();
+        let prefix = format!("{}::", ns_str);
+        let victims: Vec<String> = interp
+            .oo
+            .creation_order
+            .iter()
+            .copied()
+            .filter_map(|id| {
+                let k = interp.oo.name_of(id);
+                (k.starts_with(&prefix) && interp.oo.obj_contains(k)).then(|| k.to_string())
+            })
+            .collect();
+        for v in victims {
+            destroy_object(interp, &v, false)?;
+        }
+    }
     let ns_id = object_ns_id_of(interp, key);
     with_oo_name(interp, ns_id, |interp, ns| {
         detach_object(interp, key, ns, keep_ns);

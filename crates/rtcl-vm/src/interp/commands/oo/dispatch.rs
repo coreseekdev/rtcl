@@ -444,9 +444,18 @@ pub(super) fn exec_chain_entry(
                 private_view,
                 ctx,
             });
+            // FILTER_HANDLING 生命周期（tclOOCall.c TclOOInvokeContext +
+            // SetFilterFlags/ResetFilterFlags 回调同构）：filter 条目调
+            // 用置位；非 filter 条目 = 链条无 filter 段（fresh FH 链——
+            // 置位域内的 my 调用链不带 filter 段）时保持，有 filter 段
+            // （next 贯穿过滤段）则清位；条目调用结束恢复原值。
+            let was_fh_entry = interp.oo.filter_handling;
+            interp.oo.filter_handling = entry.is_filter
+                || (was_fh_entry && !chain.first().is_some_and(|e| e.is_filter));
             let r = with_oo_name(interp, ns_id, |interp, ns| {
                 interp.call_proc(&proc_def, &args, typed, Some(ns))
             });
+            interp.oo.filter_handling = was_fh_entry;
             cleanup_active(interp);
             args.clear();
             if interp.oo.args_pool.len() < 8 {
@@ -903,53 +912,83 @@ pub(super) fn invoke_method(
     // 拦截**未知方法**调用（tclsh: filter 存在时 o whatever 也进
     // filter——D-41①② 交互）；链空且无 filter 才走 unknown 转调。
     // create/new/destroy 与私有调用不过滤。
-    let chain = if !include_private
+    // filter 门（oo-14.7 机制面，2026-12-10 pmyf 钉形）：**my 调用同样
+    // 进 filter**（oracle 的  被拦——TclOOGetCallContext 的
+    // doFilters 不分公用/私有）；create/new/destroy/destructor/
+    // constructor（SPECIAL 面）不过滤。
+    // FILTER_HANDLING（oo-12.4-6 机制面）：filter 体内（含其嵌套调用
+    // 动态域——链条无 filter 段者保持置位）新建的方法调用不进 filter。
+    let was_fh = interp.oo.filter_handling;
+    let chain = if !was_fh
         && !matches!(method, "create" | "new" | "destroy" | "destructor" | "constructor")
     {
-        // Fast gate: skip `linearize` completely when neither the receiver
-        // nor any live class defines filters (the common case — zero allocs).
+        // Fast gate: skip the filter walk completely when neither the
+        // receiver nor any live class defines filters (the common case —
+        // zero allocs).
         let any_obj_filters = interp
             .oo.obj_get(key)
             .is_some_and(|o| !o.filters().is_empty());
-        let mut flist: Vec<String> = Vec::new();
+        let mut fdecl: Vec<(String, String)> = Vec::new();
         if any_obj_filters || interp.oo.has_any_class_filter {
+            // AddClassFiltersToCallContext 序（oo-14.3/5/7 机制映射）：
+            // 对象 mixin 类链的 filter 名收集（mixins 先序递归——mixin
+            // 的 mixin filter 参与）→ 对象自有 filters → selfCls 走序
+            // （collect_filter_names 与方法链同走序）；名字集去重
+            // （doneFilters 的 isNew 律——同名 filter 只解析一次）。
             if let Some(o) = interp.oo.obj_get(key) {
-                flist.extend(o.filters().iter().cloned());
+                for m in o.mixins() {
+                    let mut seen: Vec<(String, String)> = Vec::new();
+                    collect_filter_names(interp, m, 0, &mut seen);
+                    for pf in seen {
+                        if !fdecl.iter().any(|(n, _)| n == &pf.0) {
+                            fdecl.push(pf);
+                        }
+                    }
+                }
+                for f in o.filters() {
+                    if !fdecl.iter().any(|(n, _)| n == f) {
+                        fdecl.push((f.clone(), key.to_string()));
+                    }
+                }
             }
             if interp.oo.has_any_class_filter {
                 let chain_root = interp
                     .oo.obj_get(key)
                     .map(|o| interp.oo.name_of(o.class).to_string())
                     .unwrap_or_else(|| key.to_string());
-                for c in linearize(interp, &chain_root) {
-                    if let Some(cls) = interp.oo.class_of(&c) {
-                        for f in &cls.filters {
-                            if !flist.contains(f) {
-                                flist.push(f.clone());
-                            }
-                        }
+                let mut seen: Vec<(String, String)> = Vec::new();
+                collect_filter_names(interp, &chain_root, 0, &mut seen);
+                for pf in seen {
+                    if !fdecl.iter().any(|(n, _)| n == &pf.0) {
+                        fdecl.push(pf);
                     }
                 }
             }
         }
-        if flist.is_empty() {
+        if fdecl.is_empty() {
             chain0
         } else {
-            let mut prepended: Vec<ChainEntry> = Vec::new();
-            for f in flist.iter().rev() {
-                // filter 方法名按**私有视图**解析（tclsh g5/g6：filter
-                // +h 自身被 unexport 后照常拦截；p1：对象级 hidden 的
-                // filter 同样生效）。
+            // 每个名字一次，解析 = 全链方法走（**私有视图**——tclsh
+            // g5/g6：filter +h 自身被 unexport 后照常拦截；p1：对象级
+            // hidden 的 filter 同样生效），**每个实现条目**入 filter 段
+            // （AddSimpleChainToCallContext 的逐实现入链——14.7 的
+            // per-declarer 面由名字级收集 + 全实现展开合成；实现条目
+            // 走序 = 类访问序）。
+            let mut filter_entries: Vec<ChainEntry> = Vec::new();
+            for (f, declarer) in &fdecl {
+                let declarer_id = interp.oo.lookup_name(declarer);
                 let (fchain, _) = chain_for(interp, key, f, true, None);
-                if let Some(entry) = fchain.first() {
-                    prepended.push(entry.clone());
+                for mut e in fchain.iter().cloned() {
+                    e.is_filter = true;
+                    e.filter_declarer = declarer_id;
+                    filter_entries.push(e);
                 }
             }
-            if prepended.is_empty() {
+            if filter_entries.is_empty() {
                 chain0
             } else {
-                prepended.extend(chain0.iter().cloned());
-                Rc::from(prepended)
+                filter_entries.extend(chain0.iter().cloned());
+                Rc::from(filter_entries)
             }
         }
     } else {
@@ -1703,7 +1742,57 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
             }
             Ok(Value::from_list(&items))
         }
-        "filter" | "target" => Err(Error::Msg("not inside a filtering context".to_string())),
+        // self filter / self target（tclOOBasic.c SELF_FILTER/SELF_TARGET
+        // 机制映射，oo-14.7 面）：当前链条目 isFilter 位判语境；filter =
+        // {声明者名, "class"|"object", filter 名}；target = 自当前位向
+        // 后扫首个非 filter 条目 {声明类, 方法名}（全非 filter = panic
+        // 面——rtcl 以错误落地）。
+        "filter" => {
+            let e = act.chain.get(act.index).ok_or_else(|| {
+                Error::Msg("not inside a filtering context".to_string())
+            })?;
+            if !e.is_filter {
+                return Err(Error::Msg("not inside a filtering context".to_string()));
+            }
+            let (dname, dtype) = match e.filter_declarer
+                .and_then(|id| interp.oo.obj_get(interp.oo.name_of(id)))
+            {
+                Some(_) => (
+                    e.filter_declarer
+                        .map(|id| interp.oo.name_of(id).to_string())
+                        .unwrap_or_default(),
+                    "class",
+                ),
+                None => (obj_name.to_string(), "object"),
+            };
+            Ok(Value::from_list(&[
+                Value::from_str(&dname),
+                Value::from_str(dtype),
+                Value::from_str(method_name),
+            ]))
+        }
+        "target" => {
+            let e = act.chain.get(act.index).ok_or_else(|| {
+                Error::Msg("not inside a filtering context".to_string())
+            })?;
+            if !e.is_filter {
+                return Err(Error::Msg("not inside a filtering context".to_string()));
+            }
+            let t = act.chain[act.index..]
+                .iter()
+                .find(|e| !e.is_filter)
+                .ok_or_else(|| {
+                    Error::Msg("not inside a filtering context".to_string())
+                })?;
+            let owner = match t.owner {
+                Owner::Object => String::new(),
+                Owner::Class(cid) => interp.oo.name_of(cid).to_string(),
+            };
+            Ok(Value::from_list(&[
+                Value::from_str(&owner),
+                Value::from_str(method_name),
+            ]))
+        }
         "caller" => Err(Error::Msg("caller is not an object".to_string())),
         _ => Err(Error::invalid_command("self")),
     }

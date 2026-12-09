@@ -183,7 +183,22 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
     core::mem::swap(&mut interp.current_namespace, &mut new_ns);
         let caller_id = interp.oo.intern_name(interp.syms.borrow().get(prev));
         let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
+        // 多词形词锚（oo-22.7/8；tclOODefineCmds.c MagicDefinitionInvoke
+        // 的 TclInitRewriteEnsemble 词位携带律）：def 词重分派沿用**外层
+        // 命令**的字面量词序（剥去 [defcmd, target] 两头词），def 词体的
+        // TIP280 词锚（body_provenance 臂 1）在外层文件行上解析。词序
+        // 1:1 对齐（无动态词/{*}）才携带——否则保原样（oracle 的
+        // TclArgumentGet 同样只跟踪字面量词）。
+        let saved_srcs = if interp.cur_cmd_word_srcs.len() == args.len() && args.len() > 2 {
+            let sliced = interp.cur_cmd_word_srcs.offset_skip(2);
+            Some(std::mem::replace(&mut interp.cur_cmd_word_srcs, sliced))
+        } else {
+            None
+        };
         let r = interp.dispatch_values(&args[2..]);
+        if let Some(saved) = saved_srcs {
+            interp.cur_cmd_word_srcs = saved;
+        }
         interp.oo.define_caller_ns = prev_caller;
         interp.current_namespace = prev;
         interp.oo.define_cmd_prefix = prev_prefix;
@@ -218,7 +233,8 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
         r
     } else {
         // Multi-word form — see cmd_oo_define.（语境 ns = objdefine 语境
-        // 的 TIP 524 解析——tclOO 的 TclOOObjDefObjCmd 同构。）
+        // 的 TIP 524 解析——tclOO 的 TclOOObjDefObjCmd 同构。多词形词锚
+        // 同 cmd_oo_define：MagicDefinitionInvoke 词位携带律。）
         interp.oo.define_stack.push(DefineTarget::Object(canonical.to_string()));
         let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::objdefine {}", typed));
         let prev = interp.current_namespace;
@@ -230,7 +246,16 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
     core::mem::swap(&mut interp.current_namespace, &mut new_ns);
         let caller_id = interp.oo.intern_name(interp.syms.borrow().get(prev));
         let prev_caller = core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
+        let saved_srcs = if interp.cur_cmd_word_srcs.len() == args.len() && args.len() > 2 {
+            let sliced = interp.cur_cmd_word_srcs.offset_skip(2);
+            Some(std::mem::replace(&mut interp.cur_cmd_word_srcs, sliced))
+        } else {
+            None
+        };
         let r = interp.dispatch_values(&args[2..]);
+        if let Some(saved) = saved_srcs {
+            interp.cur_cmd_word_srcs = saved;
+        }
         interp.oo.define_caller_ns = prev_caller;
         interp.current_namespace = prev;
         interp.oo.define_cmd_prefix = prev_prefix;

@@ -3422,6 +3422,13 @@ pub(crate) fn resolve_command_common(
         if let Some(f) = command_facet_of(interp, &qualified) {
             return Some((qualified, f));
         }
+        // 双形探测（别名注册键 = 调用拼写原样—— 注册 nn::al，限定解析 ::nn::al 双探；oo616 钉形）。
+        let alt = qualified.trim_start_matches("::").to_string();
+        if alt != qualified {
+            if let Some(f) = command_facet_of(interp, &alt) {
+                return Some((alt, f));
+            }
+        }
     }
     // ② namespace path 走查。次序纪律（ARCH-TODO A2/§5）：**path 先
     //    于全局裸键**——oracle 钉形（双存在案）：全局 p + ::z::p +

@@ -160,6 +160,14 @@ impl Interp {
     /// Pop the innermost [`CmdFrame`].
     #[inline]
     pub(crate) fn pop_cmd_frame(&mut self) {
+        // 协程挂起展开（coro_suspend_park 在席）：弹出的帧属于协程帧链，
+        // 改道入停放栈（oo-22.3-6/X15——随记录冻结，resume 回放时压回）。
+        if let Some(park) = self.coro_suspend_park.as_mut() {
+            if let Some(f) = self.cmd_frames.pop() {
+                park.push(f);
+            }
+            return;
+        }
         self.cmd_frames.pop();
     }
 

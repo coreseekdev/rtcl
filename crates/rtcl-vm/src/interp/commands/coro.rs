@@ -40,6 +40,12 @@ pub(crate) struct CoroCtx {
     /// started — frames above belong to the coroutine and move into the
     /// record on suspension.
     pub frames_base: usize,
+    /// `interp.cmd_frames.len()` at the same boundary — the coroutine's
+    /// CmdFrames live above this line (oo-22.3-6/X15 冻结面).
+    pub cmd_base: usize,
+    /// resumer 语境的 current_namespace（边界入口捕获——ns eval 体不推
+    /// CallFrame，帧下方的 ns 不可靠；挂起/终态边界按此复位）。
+    pub resumer_ns: perf_guard::SymId,
     /// `interp.call_depth` at the same boundary — the suspension moves
     /// the outstanding chain's depth units off the stack into the
     /// record (memory audit 2026-11-20: a suspended-forever coroutine
@@ -74,6 +80,20 @@ pub(crate) struct Coroutine {
     /// 挂起时的暂停命令名（"yield"/"yieldto"）——注入命令的两个
     /// 追加尾参之一。
     pub suspend_cmd: String,
+    /// 协程帧链的 OO 活跃方法语境（ActiveMethod，frame_depth 已平移到
+    /// 记录坐标；空 = 不在方法内挂起）。oo-22.3-6（Bug 87271f7cd6）
+    /// 机制映射：tclOOMethod.c 的 procPtr->cmdPtr（ExtraFrameInfo）随
+    /// 协程帧走——resume 回放时 `my`/`next` 私有语境与 info frame 的
+    /// method/class 键照常可见。
+    pub oo_active: Vec<super::oo::ActiveMethod>,
+    /// 协程帧链的 CmdFrame（tip280，底→顶序）。挂起展开经各边界弹出时
+    /// 由 coro_suspend_park 改道收集——tclsh 的 CmdFrame 随 ExecEnv 冻结
+    /// 同构：resume 回放压回 cmd_frames，info frame 的 type/file/line 面
+    /// （含 oo-22.3-6 协程帧的 source 锚）照常可见。
+    pub cmd_frames_frozen: Vec<crate::interp::tip280::CmdFrame>,
+    /// 创建语境的 current_namespace（cmd_coroutine 入场捕获）——无帧
+    /// 回放（frameless 单元挂起）的 resume ns 恢复源。
+    pub body_ns: perf_guard::SymId,
 }
 
 use std::rc::Rc;
@@ -105,6 +125,9 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             on_stack: false,
             injections: Vec::new(),
             suspend_cmd: String::new(),
+            oo_active: Vec::new(),
+            cmd_frames_frozen: Vec::new(),
+            body_ns: interp.current_namespace,
         },
     );
     // Register the resume command (visible, like any user command). Keep
@@ -147,11 +170,38 @@ fn run_coro_entry(interp: &mut Interp, name: &str, invocation: Vec<Value>) -> Re
     interp.coro_ctx = Some(CoroCtx {
         name: name.to_string(),
         frames_base: interp.frames.len(),
+        cmd_base: interp.cmd_frames.len(),
+        resumer_ns: interp.current_namespace,
         depth_base: interp.call_depth,
         pending: None,
     });
     let r = interp.dispatch_values(&invocation);
     collect_suspend(interp, name, r)
+}
+
+/// 挂起/终态边界语境复位（oo-22.3-6 + X15 语境律）：摘出 `frames_base`
+/// 之上的 OO 活跃方法语境（随帧链冻结，返回待存记录的条目）并把
+/// `current_namespace` 复位为 `resumer_ns`（边界入口捕获——ns eval 体
+/// 不推 CallFrame，帧下方栈顶帧的 ns 不可靠）。tclsh：协程帧的 ns
+/// 语境随帧走，resumer 语境不动。
+fn boundary_ctx(
+    interp: &mut Interp,
+    frames_base: usize,
+    resumer_ns: perf_guard::SymId,
+) -> Vec<super::oo::ActiveMethod> {
+    let moved = super::oo::oo_ctx_suspend(interp, frames_base);
+    interp.current_namespace = resumer_ns;
+    moved
+}
+
+/// `cmd_base` 之上的 CmdFrame 弹出（协程终态——回放压回的帧随帧链
+/// 终止离栈；oo-22.3-6/X15）。返回被弹出的帧（coroprobe 原样归还记录）。
+fn drain_cmd_above(interp: &mut Interp, cmd_base: usize) -> Vec<crate::interp::tip280::CmdFrame> {
+    let above = interp.cmd_frames.len().saturating_sub(cmd_base);
+    interp
+        .cmd_frames
+        .drain(interp.cmd_frames.len() - above..)
+        .collect()
 }
 
 /// Common suspend/completion/error collector for both the entry run and
@@ -162,8 +212,26 @@ fn collect_suspend(interp: &mut Interp, name: &str, r: Result<Value>) -> Result<
     match r {
         Err(e) if e.is_suspend() => {
             let ctx = ctx.expect("suspend without context");
+            let frames_base = ctx.frames_base;
             let chain = std::mem::take(&mut interp.coro_chain);
             let pending = ctx.pending;
+            // 挂起展开结束：停放栈（内顶先弹）反转 + cmd_base 之上的
+            // 残余帧（首挂起 = 空——全部在展开途中弹出停放）= 协程帧链
+            // 的完整 CmdFrame 集（底→顶序），随记录冻结（oo-22.3-6/X15
+            // ——tclsh 的 CmdFrame 随 ExecEnv 冻结同构）。
+            let parked = interp.coro_suspend_park.take();
+            let above = interp.cmd_frames.len().saturating_sub(ctx.cmd_base);
+            let mut frozen_cf = interp
+                .cmd_frames
+                .drain(interp.cmd_frames.len() - above..)
+                .collect::<Vec<_>>();
+            if let Some(mut p) = parked {
+                p.reverse();
+                frozen_cf.extend(p);
+            }
+            // OO 活跃方法语境随帧链冻结（oo-22.3-6）；ns 语境复位
+            // （boundary_ctx 在帧离栈前读下方栈顶帧）。
+            let oo_moved = boundary_ctx(interp, frames_base, ctx.resumer_ns);
             if chain.is_empty() {
                 // No bytecode level froze (AST-eval yield): the
                 // continuation is unrecoverable.
@@ -177,7 +245,7 @@ fn collect_suspend(interp: &mut Interp, name: &str, r: Result<Value>) -> Result<
                 // Coroutine deleted itself (e.g. `rename foo {}`) before
                 // yielding (`coroutine-2.6`): discard its frames/continuation,
                 // restore call depth, and return the yielded value.
-                interp.frames.truncate(ctx.frames_base);
+                interp.frames.truncate(frames_base);
                 interp.call_depth = ctx.depth_base;
                 return match pending {
                     Some(Pending::Yield(v)) => Ok(v),
@@ -195,7 +263,9 @@ fn collect_suspend(interp: &mut Interp, name: &str, r: Result<Value>) -> Result<
             let mut chain = chain;
             chain.reverse();
             record.levels = chain;
-            record.frames = interp.frames.drain(ctx.frames_base..).collect();
+            record.oo_active = oo_moved;
+            record.cmd_frames_frozen = frozen_cf;
+            record.frames = interp.frames.drain(frames_base..).collect();
             // 深度位随帧走（内存审计 2026-11-20）：挂起链的 call_depth
             // 单元移交 record，栈上恢复入口基线——挂起后永不 resume 的
             // record 不再钉住深度预算（此前每次挂起永久 +N，约 1000 个
@@ -217,10 +287,20 @@ fn collect_suspend(interp: &mut Interp, name: &str, r: Result<Value>) -> Result<
         Ok(v) => {
             // Body completed: the coroutine is done, its command deleted
             // (tclsh coro-2.7).
+            interp.coro_suspend_park = None;
+            if let Some(ctx) = ctx {
+                drain_cmd_above(interp, ctx.cmd_base);
+                let _ = boundary_ctx(interp, ctx.frames_base, ctx.resumer_ns);
+            }
             destroy_record(interp, name);
             Ok(v)
         }
         Err(e) => {
+            interp.coro_suspend_park = None;
+            if let Some(ctx) = ctx {
+                drain_cmd_above(interp, ctx.cmd_base);
+                let _ = boundary_ctx(interp, ctx.frames_base, ctx.resumer_ns);
+            }
             destroy_record(interp, name);
             Err(e)
         }
@@ -282,10 +362,21 @@ pub fn cmd_coro_resume(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn resolve_record(interp: &Interp, word: &str) -> Option<String> {
-    for cand in [
+    let mut cands = vec![
         word.to_string(),
         format!("::{}", word.trim_start_matches("::")),
-    ] {
+    ];
+    // 相对名按当前 ns 限定（tclsh：协程命令 = 注册在创建 ns 的命令，
+    // 相对调用走 `namespace which` 同款限定解析——pns3 钉形：ns eval
+    // 体内 `coroutine c ...` 后 `c` 恢复）。
+    if !word.contains("::") {
+        let q = super::namespace::qualify(
+            &interp.syms.borrow().get(interp.current_namespace),
+            word,
+        );
+        cands.push(q);
+    }
+    for cand in cands {
         if interp.coroutines.contains_key(&cand) {
             return Some(cand);
         }
@@ -323,9 +414,37 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
         let rec = interp.coroutines.get_mut(name).unwrap();
         rec.on_stack = true;
     }
+    // 语境回放（oo-22.3-6，Bug 87271f7cd6）：冻结的 OO 活跃方法语境回栈
+    // （`my`/`next` 私有语境 + info frame 的 method/class 键——
+    // tclOOMethod.c procPtr->cmdPtr 随帧走的对应物）；冻结的 CmdFrame
+    // 压回（info frame 的 type/file/line 帧面照常可见——tclsh 的
+    // CmdFrame 随 ExecEnv 冻结同构）。
+    let resumer_ns = interp.current_namespace;
+    let (oo_moved, frozen_cf, body_ns) = {
+        let rec = interp.coroutines.get_mut(name).unwrap();
+        (
+            std::mem::take(&mut rec.oo_active),
+            std::mem::take(&mut rec.cmd_frames_frozen),
+            rec.body_ns,
+        )
+    };
+    super::oo::oo_ctx_resume(interp, frames_base, oo_moved);
+    let cmd_base = interp.cmd_frames.len();
+    for cf in frozen_cf {
+        interp.cmd_frames.push(cf);
+    }
+    // 回放语境 ns：栈顶帧的 ns（proc 帧——call_proc 推进器维护的语境）；
+    // 无帧回放（frameless 单元挂起）→ 创建语境 ns（body_ns）。
+    interp.current_namespace = interp
+        .frames
+        .last()
+        .and_then(|f| f.ns)
+        .unwrap_or(body_ns);
     interp.coro_ctx = Some(CoroCtx {
         name: name.to_string(),
         frames_base,
+        cmd_base,
+        resumer_ns,
         depth_base,
         pending: None,
     });
@@ -363,10 +482,13 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
             // completion — impossible (the innermost run either
             // suspends, errors, or completes).  Treat as done-empty.
             // 回栈帧随终态丢弃（防残留帧钉住作用域/深度）。
-            let fb = interp.coro_ctx.as_ref().map(|c| c.frames_base);
-            if let Some(fb) = fb {
-                interp.frames.truncate(fb);
+            let ctx_ref = interp.coro_ctx.as_ref();
+            let (fb, cb, rns) = ctx_ref.map(|c| (c.frames_base, Some(c.cmd_base), c.resumer_ns)).unwrap_or((0, None, interp.ns_root));
+            if let Some(cb) = cb {
+                drain_cmd_above(interp, cb);
             }
+            let _ = boundary_ctx(interp, fb, rns);
+            interp.frames.truncate(fb);
             interp.coro_ctx = None;
             destroy_record(interp, name);
             return Ok(Value::empty());
@@ -390,6 +512,21 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
                 let ctx = ctx.expect("suspend without context");
                 let chain = std::mem::take(&mut interp.coro_chain);
                 let pending = ctx.pending;
+                // 再挂起：OO 活跃方法语境随帧链再度冻结（oo-22.3-6）；
+                // ns 语境复位（boundary_ctx 在帧离栈前读下方栈顶帧）；
+                // CmdFrame 集 = 回放压回的帧（cmd_base 之上）+ 展开途中
+                // 停放的帧（与首挂起同律，oo-22.3-6/X15）。
+                let oo_moved = boundary_ctx(interp, ctx.frames_base, ctx.resumer_ns);
+                let parked = interp.coro_suspend_park.take();
+                let above = interp.cmd_frames.len().saturating_sub(ctx.cmd_base);
+                let mut frozen_cf = interp
+                    .cmd_frames
+                    .drain(interp.cmd_frames.len() - above..)
+                    .collect::<Vec<_>>();
+                if let Some(mut p) = parked {
+                    p.reverse();
+                    frozen_cf.extend(p);
+                }
                 if chain.is_empty() {
                     // 回栈帧整段丢弃（与错误臂同口径——跨 eval 边界的
                     // yield 不可恢复，协程即终态）。
@@ -420,6 +557,8 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
                 let mut chain = chain;
                 chain.reverse();
                 record.levels.extend(chain);
+                record.oo_active = oo_moved;
+                record.cmd_frames_frozen = frozen_cf;
                 record.frames = interp.frames.drain(ctx.frames_base..).collect();
                 // 再挂起：深度单元再度移交 record（与首挂起同口径——
                 // resume 回栈的单元 + replay 期间的净增量，一并离栈）。
@@ -440,6 +579,11 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
                 // base owns the rest).
                 interp.frames.pop();
                 if interp.coroutines.get(name).map(|r| r.levels.is_empty()).unwrap_or(true) {
+                    // 终态：回放的 CmdFrame 弹出（协程帧链已终）、OO 活跃
+                    // 方法语境摘出丢弃，ns 语境复位（oo-22.3-6——resumer
+                    // 在自己的语境里继续）。
+                    drain_cmd_above(interp, cmd_base);
+                    let _ = boundary_ctx(interp, frames_base, resumer_ns);
                     interp.coro_ctx = None;
                     destroy_record(interp, name);
                     return Ok(v);
@@ -454,8 +598,10 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
                 // 弹的是**别人的帧**：残留帧破坏作用域解析（一轮即可让
                 // 顶层 `$var` 读失败）且无 epilogue 深度递减。truncate 回
                 // frames_base 把协程帧整段丢弃，深度单元由 destroy 归还。
-                let fb = interp.coro_ctx.as_ref().map(|c| c.frames_base);
-                if let Some(fb) = fb {
+                if let Some(c) = interp.coro_ctx.as_ref() {
+                    let (fb, cb, rns) = (c.frames_base, c.cmd_base, c.resumer_ns);
+                    drain_cmd_above(interp, cb);
+                    let _ = boundary_ctx(interp, fb, rns);
                     interp.frames.truncate(fb);
                 }
                 interp.coro_ctx = None;
@@ -478,6 +624,11 @@ pub fn cmd_yield(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match interp.coro_ctx.as_mut() {
         Some(ctx) => {
             ctx.pending = Some(Pending::Yield(value));
+            // 挂起展开开始：停放位就位——展开途中各边界的 pop_cmd_frame
+            // 改道入停放栈（协程帧链的 CmdFrame 随记录冻结，oo-22.3-6）。
+            if interp.coro_suspend_park.is_none() {
+                interp.coro_suspend_park = Some(Vec::new());
+            }
             Err(Error::Suspend)
         }
         None => Err(Error::runtime(
@@ -503,6 +654,10 @@ pub fn cmd_yieldto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match interp.coro_ctx.as_mut() {
         Some(ctx) => {
             ctx.pending = Some(Pending::YieldTo(vals));
+            // 挂起展开开始：停放位就位（与 cmd_yield 同律）。
+            if interp.coro_suspend_park.is_none() {
+                interp.coro_suspend_park = Some(Vec::new());
+            }
             Err(Error::Suspend)
         }
         None => Err(Error::runtime(
@@ -576,9 +731,17 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     let cmd_vals: Vec<Value> = args[2..].to_vec();
     // 冻结帧回栈（不触 levels/on_stack——非 resume，重放状态原样）。
-    let (frames, depth) = {
+    // OO 活跃方法语境随帧回栈（oo-22.3-6 同律——probe 命令内 `my`/
+    // `next`/info frame 的 OO 键在协程语境可见）；冻结 CmdFrame 同步
+    // 压回（info frame 的 type/file/line 帧面）。
+    let (frames, depth, oo_moved, frozen_cf) = {
         let rec = interp.coroutines.get_mut(&name).unwrap();
-        (rec.frames.drain(..).collect::<Vec<_>>(), rec.depth)
+        (
+            rec.frames.drain(..).collect::<Vec<_>>(),
+            rec.depth,
+            std::mem::take(&mut rec.oo_active),
+            std::mem::take(&mut rec.cmd_frames_frozen),
+        )
     };
     let saved_depth = interp.call_depth;
     interp.call_depth += depth;
@@ -587,16 +750,29 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for (i, f) in interp.frames.iter_mut().enumerate().skip(frames_base) {
         f.bind_var_table(i);
     }
+    super::oo::oo_ctx_resume(interp, frames_base, oo_moved);
+    let cmd_base = interp.cmd_frames.len();
+    for cf in frozen_cf {
+        interp.cmd_frames.push(cf);
+    }
     let saved_ns = interp.current_namespace;
     // 协程语境的名字空间 = 栈顶帧的 ns（帧推进器维护的语境）。
+    if let Some(ns) = interp.frames.last().and_then(|f| f.ns) {
+        interp.current_namespace = ns;
+    }
     let r = interp.dispatch_values(&cmd_vals);
     // 原样归还：帧（**回到记录**——drain 走的帧必须归还，否则记录
-    // 失帧，后续 probe/resume 全空）/深度/名字空间。
+    // 失帧，后续 probe/resume 全空）/深度/名字空间/OO 语境（frame_depth
+    // 平移回记录坐标）/CmdFrame（cmd_base 之上弹出）。
+    let oo_back = super::oo::oo_ctx_suspend(interp, frames_base);
+    let cf_back = drain_cmd_above(interp, cmd_base);
     let restored = interp.frames.drain(frames_base..).collect::<Vec<_>>();
     interp.call_depth = saved_depth;
     interp.current_namespace = saved_ns;
     if let Some(rec) = interp.coroutines.get_mut(&name) {
         rec.frames = restored;
+        rec.oo_active = oo_back;
+        rec.cmd_frames_frozen = cf_back;
     }
     r
 }

@@ -191,6 +191,58 @@ pub(super) fn lin_rec(
 
 // ── method chains ──────────────────────────────────────────────────────
 
+/// tclOOCall.c AddSimpleClassChainToCallContext 的类访问序（oo-14.6/7/8
+/// 机制映射）：每类 **mixins 先序**（递归全链——mixin 的 mixin 参与），
+/// 本类自有，superclasses 递归。方法链与 filter 名收集共用（oracle 的
+/// 方法链不走 C3——本走序 + AddMethodToCallChain 的「同实现条目尽可能
+/// 晚」移尾律合成；单继承两者同形）。
+pub(super) fn class_walk_order(interp: &Interp, class: &str, depth: usize, out: &mut Vec<String>) {
+    if depth > 64 {
+        out.push(class.to_string());
+        return;
+    }
+    if let Some(c) = interp.oo.class_of(class) {
+        for m in &c.mixins {
+            class_walk_order(interp, m, depth + 1, out);
+        }
+        out.push(class.to_string());
+        for sup in &c.superclasses {
+            class_walk_order(interp, sup, depth + 1, out);
+        }
+    } else {
+        out.push(class.to_string());
+    }
+}
+
+/// AddClassFiltersToCallContext 的 filter 名收集序（oo-14.3/5/7 机制
+/// 映射）：每类 mixins 先序递归 → 本类 filters → superclasses 尾递归；
+/// 调用方以名字集去重（doneFilters 的 isNew 律——同名 filter 只解析
+/// 一次，实现条目由全链展开给出）。条目 = (filter 名, 声明类键)——
+/// 声明类 = filterDeclarer（`self filter` 的报告语境）。
+pub(super) fn collect_filter_names(
+    interp: &Interp,
+    class: &str,
+    depth: usize,
+    seen: &mut Vec<(String, String)>,
+) {
+    if depth > 64 {
+        return;
+    }
+    if let Some(c) = interp.oo.class_of(class) {
+        for m in &c.mixins {
+            collect_filter_names(interp, m, depth + 1, seen);
+        }
+        for f in &c.filters {
+            if !seen.iter().any(|(n, _)| n == f) {
+                seen.push((f.clone(), class.to_string()));
+            }
+        }
+        for sup in &c.superclasses {
+            collect_filter_names(interp, sup, depth + 1, seen);
+        }
+    }
+}
+
 /// 空记录旗标名单（tclOO ExportMethod 的 blank record 面，oo-20 机制
 /// 映射）：`export` 非自有方法（核心私有 variable/varname/eval、继承
 /// 名）在对象/类上装的 PUBLIC 旗标——链构建时**更具体实体先访问**，
@@ -241,12 +293,22 @@ pub(super) fn push_class_entry(
         // 的 !IS_PRIVATE 门）——只经语境先序面入链（AddPrivatesFrom…）。
         if !def.private
             && (def.exported || forced.contains(method) || include_private)
-            && !out.iter().any(|e| e.owner == Owner::Class(cid))
         {
+            // AddMethodToCallChain 的移尾律（oo-14.8 机制映射）：
+            // "methods come as *late* in the call chain as possible"——
+            // 同实现条目已在链上时，**既有条目移到链尾**（首次语义位
+            // 次序重排，条目数不变），而非跳过。
+            if let Some(pos) = out.iter().position(|e| e.owner == Owner::Class(cid)) {
+                let e = out.remove(pos);
+                out.push(e);
+                return;
+            }
             out.push(ChainEntry {
                 vars: Some(Rc::clone(&cls.variables)),
                 owner: Owner::Class(cid),
                 def: def.clone(),
+                is_filter: false,
+            filter_declarer: None,
             });
             hidden.remove(method);
         }
@@ -322,6 +384,8 @@ pub(super) fn build_chain(
                                     .expect("private presence checked")
                                     .1
                                     .clone(),
+                                is_filter: false,
+                            filter_declarer: None,
                             }),
                             Owner::Class(cid) => {
                                 let cn = interp.oo.name_of(cid);
@@ -335,6 +399,8 @@ pub(super) fn build_chain(
                                         .expect("private presence checked")
                                         .1
                                         .clone(),
+                                    is_filter: false,
+                                filter_declarer: None,
                                 })
                             }
                         };
@@ -394,8 +460,13 @@ pub(super) fn build_chain(
         // 方法**，再类链——`oo::objdefine o method m` 与 mixin 同名时
         // mixin 的 m 先跑，其 `next` 落到对象自有方法（随后类链）。
         // 类对象与普通实例共用同一实体模型，沿其元类 `obj.class` 展开。
+        // 类链访问序 = AddSimpleClassChainToCallContext 递归（mixins
+        // 先序全链 → 本类 → superclasses；oo-14.6 的 mixin-of-mixin
+        // 参与面）——非 C3（oracle 方法链无 C3；菱形由移尾律重排）。
         for m in obj.mixins() {
-            for c in linearize(interp, m) {
+            let mut walk: Vec<String> = Vec::new();
+            class_walk_order(interp, m, 0, &mut walk);
+            for c in walk {
                 push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
             }
         }
@@ -410,16 +481,14 @@ pub(super) fn build_chain(
                     vars: obj.variables_opt().cloned(),
                     owner: Owner::Object,
                     def: def.clone(),
+                    is_filter: false,
+                filter_declarer: None,
                 });
             }
         }
-        for c in linearize(interp, interp.oo.name_of(obj.class)) {
-            let mixins = interp.oo.class_of(&c).map(|x| x.mixins.clone()).unwrap_or_default();
-            for mx in &mixins {
-                for c2 in linearize(interp, mx) {
-                    push_class_entry(interp, &c2, method, include_private, &mut hidden, &forced, &mut out);
-                }
-            }
+        let mut walk: Vec<String> = Vec::new();
+        class_walk_order(interp, interp.oo.name_of(obj.class), 0, &mut walk);
+        for c in walk {
             push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
         }
     }
@@ -446,6 +515,8 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
                             vars: Some(Rc::clone(&cls.variables)),
                             owner: Owner::Class(interp.oo.lookup_name(&$class).expect("linearized class interned")),
                             def: def.clone(),
+                            is_filter: false,
+                        filter_declarer: None,
                         }));
                         hidden.remove(name);
                     }
@@ -466,6 +537,8 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
                     vars: obj.variables_opt().cloned(),
                     owner: Owner::Object,
                     def: def.clone(),
+                    is_filter: false,
+                filter_declarer: None,
                 }));
             }
         }

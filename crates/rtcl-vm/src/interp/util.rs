@@ -238,6 +238,24 @@ impl WordSrcs {
             len: spans.len(),
         }
     }
+
+    /// 词序切片：跳过前 `skip` 个词（借种契约同 [`Self::from_slice`]——
+    /// 同属主的后续词）。def 多词形重分派用（oo-22.7/8 机制映射：
+    /// tclOODefineCmds.c MagicDefinitionInvoke 的 TclInitRewriteEnsemble
+    /// 词位携带律——def 词保持**外层命令**的字面量词位）。
+    #[inline]
+    pub(crate) fn offset_skip(&self, skip: usize) -> Self {
+        if skip == 0 {
+            return *self;
+        }
+        if skip >= self.len {
+            return Self::empty();
+        }
+        Self {
+            ptr: unsafe { self.ptr.add(skip) },
+            len: self.len - skip,
+        }
+    }
 }
 
 impl core::ops::Deref for WordSrcs {

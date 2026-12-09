@@ -2203,7 +2203,13 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(term) = &lambda_term {
                 out.push_str(&format!(" lambda {}", crate::value::tcl_quote(term)));
             } else if let Some(pn) = &proc_name {
-                if oo_keys.is_none() {
+                // D4（oo_del1 d7 钉形）：定义脚本体帧不产 proc 键——
+                // oracle 的 oo::define 语境帧（FRAME_IS_OO_DEFINE 栈帧）
+                // 非 proc 帧；脚本内调用的 proc 有独立帧（帧深差），照常
+                // 出 proc 键。
+                let in_define_body = !interp.oo.define_frame_depths.is_empty()
+                    && interp.oo.define_frame_depths.last() == Some(&interp.frames.len());
+                if oo_keys.is_none() && !in_define_body {
                     out.push_str(&format!(" proc {}", crate::value::tcl_quote(pn)));
                 }
             }

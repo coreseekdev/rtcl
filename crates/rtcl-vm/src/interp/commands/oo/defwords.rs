@@ -34,6 +34,10 @@ pub(super) fn run_define_script(
     // 用入场名；>30 字节截断加 "..."（OBJNAME_LENGTH_IN_ERRORINFO_LIMIT）。
     let ns_id = interp.oo.obj_get(&name).map(|o| o.ns);
     interp.oo.define_stack.push(target);
+    // D4：定义脚本体帧深记录（info frame proc 键抑制判据——定义脚本
+    // 不推帧，命令帧属于本帧；与 define_stack 同生灭）。
+    let define_body_depth = interp.frames.len();
+    interp.oo.define_frame_depths.push(define_body_depth);
     let prev = interp.current_namespace;
     let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
     core::mem::swap(&mut interp.current_namespace, &mut new_ns);
@@ -43,6 +47,7 @@ pub(super) fn run_define_script(
     // `method line1 {} {info frame 0}` 的行 = 文件行）。
     let r = interp.eval_arg_with_cmd_frame(script_word_idx, script_val, script_total_args);
     interp.current_namespace = prev;
+    interp.oo.define_frame_depths.pop();
     interp.oo.define_stack.pop();
     if let Err(e) = &r {
         if interp.err_is_error(e) {
@@ -533,6 +538,7 @@ pub(super) fn slot_write_storage(
                 if canon.iter().any(|c| c == &target_name)
                     && matches!(target, DefineTarget::Class(_))
                 {
+                    crate::interp::commands::list::set_error_code(interp, "TCL OO SELF_MIXIN");
                     return Err(Error::Msg("may not mix a class into itself".to_string()));
                 }
                 // 一次性守卫（oo-14.9/10）：Set 收到的是**合成后全列**
@@ -540,6 +546,7 @@ pub(super) fn slot_write_storage(
                 // -append A` 时 A 已在 Get 段回显 → 全列两席，同报）。
                 for i in 1..canon.len() {
                     if canon[..i].contains(&canon[i]) {
+                        crate::interp::commands::list::set_error_code(interp, "TCL OO REPETITIOUS");
                         return Err(Error::Msg(
                             "class should only be a direct mixin once".to_string(),
                         ));
@@ -573,6 +580,7 @@ pub(super) fn slot_write_storage(
                         frontier = next;
                     }
                     if cyc {
+                        crate::interp::commands::list::set_error_code(interp, "TCL OO SELF_MIXIN");
                         return Err(Error::Msg(
                             "may not mix a class into itself".to_string(),
                         ));
@@ -597,6 +605,7 @@ pub(super) fn slot_write_storage(
                     if c == &target_name
                         || linearize(interp, c).contains(&target_name)
                     {
+                        crate::interp::commands::list::set_error_code(interp, "TCL OO CIRCULARITY");
                         return Err(Error::Msg(
                             "attempt to form circular dependency graph".to_string(),
                         ));
@@ -605,6 +614,7 @@ pub(super) fn slot_write_storage(
                 // 一次性守卫：合成后全列的列内重复裁决（同 mixin 律）。
                 for i in 1..canon.len() {
                     if canon[..i].contains(&canon[i]) {
+                        crate::interp::commands::list::set_error_code(interp, "TCL OO REPETITIOUS");
                         return Err(Error::Msg(
                             "class should only be a direct superclass once".to_string(),
                         ));
@@ -615,28 +625,13 @@ pub(super) fn slot_write_storage(
                     if supers.is_empty() {
                         supers.push("::oo::object".to_string());
                     }
-                    let del_id = interp.oo.class_of(name).and_then(|c| c.delegate);
+                    // D4：委托超类跟随**不**在此落——oracle 的
+                    // SetDelegateSuperclasses 只在类构造出口
+                    // （PostClassConstructor/MixinClassDelegates）跑一次，
+                    // 事后 `oo::define {superclass …}` 不重补丁（oo_del1
+                    // d6-redefine-norepatch 钉形：委托超类保留旧委托）。
                     if let Some(c) = interp.oo.class_of_mut(name) {
                         c.superclasses = supers.clone();
-                    }
-                    if let Some(del_id) = del_id {
-                        let mut del_supers = vec!["::oo::object".to_string()];
-                        for s in &supers {
-                            if let Some(sd_id) = interp.oo.class_of(s).and_then(|sc| sc.delegate) {
-                                let sd = interp.oo.name_of(sd_id).to_string();
-                                if !del_supers.contains(&sd) {
-                                    del_supers.push(sd);
-                                }
-                            }
-                        }
-                        if let Some(del_cls) = interp
-                            .oo
-                            .objects
-                            .get_mut(&del_id)
-                            .and_then(|o| o.as_class_mut())
-                        {
-                            del_cls.superclasses = del_supers;
-                        }
                     }
                 }
             }
@@ -1369,7 +1364,16 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             }
             if let DefineTarget::Class(cname) = target {
                 let obj_target = DefineTarget::Object(cname.clone());
-                *interp.oo.define_stack.last_mut().unwrap() = obj_target.clone();
+                // D4（委托子系统：定义栈严格平衡——此前「顶位改写 + 事后
+                // 重推」每次 self 泄漏一条 Object 条目（run_define_script
+                // 只弹自己推的那条），oo_del1 d6 钉形经 info frame 面
+                // 显形）：摘出类目标、内层自平衡、出口原样压回——错误
+                // 路径同样无残渣。
+                let outer_target = interp
+                    .oo
+                    .define_stack
+                    .pop()
+                    .unwrap_or_else(|| obj_target.clone());
                 // TclOODefineSelfObjCmd（oo-18.8/18.10/18.12 机制面）：
                 // 单参形（objc==2）= objv[1] 整体作为**脚本**在 objdefine
                 // 语境求值（TclEvalObjEx）；多参形 = MagicDefinitionInvoke
@@ -1390,22 +1394,35 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                     run_define_script(interp, obj_target, &rest[0], "class object", 1, 2)
                 } else {
                     // 多词形：单命令派发（无脚本出口帧——tclsh 的
-                    // MagicDefinitionInvoke 形）。
-                    let ns_name = resolve_defns_ns(interp, &cname, false).ok_or_else(|| {
-                        crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
-                        Error::Msg("no definition namespace available".to_string())
-                    })?;
-                    let prev = interp.current_namespace;
-                    let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
-                    core::mem::swap(&mut interp.current_namespace, &mut new_ns);
-                    let r = interp.dispatch_values(rest);
-                    interp.current_namespace = prev;
-                    r
+                    // MagicDefinitionInvoke 形）。目标顶位在栈（对象目标
+                    // ——内层定义词的存储位读取走 define_stack.last）。
+                    match resolve_defns_ns(interp, &cname, false) {
+                        None => {
+                            interp.oo.define_stack.push(outer_target);
+                            crate::interp::commands::list::set_error_code(
+                                interp,
+                                "TCL OO MONKEY_BUSINESS",
+                            );
+                            return Err(Error::Msg(
+                                "no definition namespace available".to_string(),
+                            ));
+                        }
+                        Some(ns_name) => {
+                            interp.oo.define_stack.push(obj_target.clone());
+                            let prev = interp.current_namespace;
+                            let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
+                            core::mem::swap(&mut interp.current_namespace, &mut new_ns);
+                            let r = interp.dispatch_values(rest);
+                            interp.current_namespace = prev;
+                            interp.oo.define_stack.pop();
+                            r
+                        }
+                    }
                 };
                 interp.oo.define_cmd_prefix = prev_prefix;
-                // run_define_script 弹栈——恢复类目标（外层 define
-                // 脚本还开着）。
-                interp.oo.define_stack.push(DefineTarget::Class(cname));
+                // 内层已自平衡（run_define_script 弹自己推的目标/多词形
+                // 显式弹）——恢复类目标（外层 define 脚本还开着）。
+                interp.oo.define_stack.push(outer_target);
                 return r;
             }
             Ok(Value::empty())

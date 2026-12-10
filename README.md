@@ -169,9 +169,9 @@ cargo test -p rtcl-vm --no-default-features --features rtcl_std --lib
 ```
 
 全绿才可提交；判官/差分必须用刚构建的二进制（防陈旧二进制假绿）。
-一次跑全部门禁：`bash judge/gates/quick-gates.sh <tag>`（22 步，约
+一次跑全部门禁：`bash judge/gates/quick-gates.sh <tag>`（23 步，约
 5 分钟：judge/crash/probes/vm 特性组合/wasm32/minimal-default/
-tcl-stdlib/zlib-layout/fcmd（fCmd+unixFCmd）/error/boundaries/perf-lint/fuzz/bench）；`all-gates.sh` 另加 sweep 与
+tcl-stdlib/zlib-layout/fcmd（fCmd+unixFCmd）/error/trace/boundaries/perf-lint/fuzz/bench）；`all-gates.sh` 另加 sweep 与
 workspace 测试（约 25 分钟）。多 agent 纪律见 `Agent.md`。
 
 ## 与标准 Tcl 的差异

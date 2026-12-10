@@ -154,6 +154,10 @@ pub struct ParseError {
     /// Line number of that outermost command (tclsh's errorLine for the
     /// parse log event).
     pub cmd_line: Option<usize>,
+    /// Tcl `parse.incomplete`（tclParse.c）：错误是否只是「区域尚未闭合
+    /// /续行/下标缺 `)`」——更多输入可能补全；硬解析错（闭括号后多余
+    /// 字符、坏下标字符）为 false。`info complete` = 解析成功 或 硬错。
+    pub incomplete: bool,
 }
 
 impl fmt::Display for ParseError {

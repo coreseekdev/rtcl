@@ -132,6 +132,11 @@ pub fn backslash_subst_ex(cur: &mut Cursor) -> (char, bool) {
     // 字符窗口，不能覆盖任意长的缩进）；规则本体与 decode 的 '\n' 臂
     // 一致 = 丢换行 + 吞行空白。
     if cur.is(Token::Newline) {
+        // tclParse.c ParseTokens：`\`+换行 且**恰在此结束**（numBytes==2）
+        // = 命令未完（info complete 0）；换行后还有任何字符则不置。
+        if cur.rest() == "\n" {
+            cur.note_incomplete();
+        }
         cur.advance();
         while cur.peek().is_line_whitespace() {
             cur.advance();

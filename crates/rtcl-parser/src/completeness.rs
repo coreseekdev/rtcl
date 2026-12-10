@@ -1,223 +1,24 @@
 /// Check whether `source` is a complete Tcl script (balanced braces, quotes,
-/// and brackets).  Returns `true` if the script can be parsed without needing
-/// more input.  Used by `info complete` and multi-line REPL input.
+/// brackets and unclosed continuations).  Used by `info complete` and the
+/// multi-line REPL input.
 ///
-/// ARCH-TODO G1 结构项 1.4（2026-12-06）：本文件是 oracle
-/// `CommandComplete`（tclParse.c:2407）的语义——**结果 = !incomplete**，
-/// 不是"无解析错误"：引号/花括号闭合后的多余字符、下标里的非法字符
-/// 都是硬解析错但不等待更多输入（p1a `info complete {set v "ab"cd}`
-/// → 1、n8 钉形），只有未闭合区域（含缺 `)` 的下标——n2 钉形）返回 0。
-///
-/// 区域配对全部委托 rd::scan 原语（单一规则源）；词首/注释状态是
-/// 顶层循环自有的：
-/// * 注释态：`#` 在命令起始位（脚本头 / 换行 / `;`）起注释到行尾，
-///   反斜杠续行延展——注释内引号/花括号是字面（oracle 钉形
-///   `# say "hello` / `# {` → complete=1）；
-/// * 词首跟踪：`"` / `{` 只在词首开区域；词中 `{` 是普通字符
-///   （z1/z6 钉形 `info complete "llength a{b"` → 1）；`${` 的变量名
-///   区域任意位置配对（ParseVarName）；
-/// * 嵌套 `[...]` 闭合后**非**词首（p2a 钉形 `info complete {set x
-///   [a]"b}` → 1——词中引号不再开字符串）；
-/// * `[...]` 内部（含注释、`$` 下标吞 `]` 等）由 skip_bracket_script
-///   按 oracle 全律处理。
+/// R3：**canonical 解析器单源**——与 eval 同一次 `rd` 解析给出
+/// tclParse.c `CommandComplete` 语义的结果 = `!parse.incomplete`：
+/// * 区域未闭合（引号/花括号/`[`/`${`/缺 `)` 下标）→ 解析错误携带
+///   `incomplete=true`；
+/// * 成功路径的「命令未完」现场位：`\`+LF 恰在 EOF、注释续行收尾；
+/// * 其后硬解析错（闭括号后多余字符、坏下标字符、词中孤立 `]`）**不**
+///   等待更多输入 → complete（oracle p1a/n8 钉形）。
 pub fn is_complete(source: &str) -> bool {
-    let b = source.as_bytes();
-    let mut i = 0;
-    // 命令起始位（注释可起）：脚本头 / 换行 / `;` / `\r`。
-    let mut at_cmd_start = true;
-    // 词首位（`"` / `{` 开区域）：空白 / 换行 / `;` / `[` 之后——嵌套
-    // `]` 闭合后置否（D1）。
-    let mut at_word_start = true;
-    while i < b.len() {
-        match b[i] {
-            b' ' | b'\t' | 0x0c => {
-                i += 1;
-                at_word_start = true;
-            }
-            b'\n' | b'\r' | b';' => {
-                i += 1;
-                at_cmd_start = true;
-                at_word_start = true;
-            }
-            b'#' if at_cmd_start => {
-                // 注释：到行尾；反斜杠续行延展（`# \\\n}` 的 `}` 是
-                // 注释字面）。注释内引号/花括号不参与配对。
-                i = scan::skip_comment(b, i);
-                if i >= b.len() {
-                    let n = b.len();
-                    // 注释以 `\<NL>` 收尾 = 续行未完（ParseComment 律，
-                    // oracle `# c\`+`\n` 末尾形 0）。
-                    if n >= 2 && b[n - 2] == b'\\' && b[n - 1] == b'\n' {
-                        return false;
-                    }
-                    // 续行后的新行恰为 lone `\` + EOF（`# c\`+`\n`+`\`
-                    // 末尾形 0——oracle 钉形 2026-12-09：续行首字符的
-                    // `\` 逃逸 EOF = 注释未完；`# c\`+`\n`+`x\` 形 = 1）。
-                    if n >= 3 && b[n - 1] == b'\\' && b[n - 2] == b'\n' && b[n - 3] == b'\\' {
-                        return false;
-                    }
-                    if n >= 4
-                        && b[n - 1] == b'\\'
-                        && b[n - 2] == b'\n'
-                        && b[n - 3] == b'\r'
-                        && b[n - 4] == b'\\'
-                    {
-                        return false;
-                    }
-                }
-            }
-            b'"' if at_word_start => {
-                at_cmd_start = false;
-                at_word_start = false;
-                // tclParseCommand 是**左到右** token 化：引号词内容里的
-                // `$` 引用在闭合引号之前就被 ParseVarName 解析——下标
-                // 里的非法字符（如 `{`）= 硬解析错，先于「缺引号」的
-                // incomplete 判定（oracle `set x [ " $({}$x)\a\t` = 1
-                // 钉形 2026-12-09）。引号未闭合时逐 token 扫描内容，
-                // 命中 var-ref 硬错即刻 complete。
-                let mut q = i + 1;
-                let mut hard_err = false;
-                while q < b.len() {
-                    match b[q] {
-                        b'"' => break,
-                        b'\\' => q += 2, // 转义吞一字节（EOF 边界无害）
-                        b'[' => {
-                            match scan::skip_bracket_script(b, q, 1) {
-                                Ok(after) => q = after,
-                                Err(f) => {
-                                    // 括号未闭 = incomplete（整个词等更多
-                                    // 输入）；括号内硬解析错（下标非法字符
-                                    // 等）= complete（与 `$` 臂同律）。
-                                    if f.incomplete {
-                                        return false;
-                                    }
-                                    hard_err = true;
-                                    break;
-                                }
-                            }
-                        }
-                        b'$' => match scan::skip_var_ref(b, q, 1) {
-                            Ok(after) => q = after,
-                            Err(f) => {
-                                if !f.incomplete {
-                                    hard_err = true;
-                                    break;
-                                }
-                                // 下标缺 ) = 等更多输入
-                                return false;
-                            }
-                        },
-                        _ => q += 1,
-                    }
-                }
-                if hard_err {
-                    return true;
-                }
-                if q >= b.len() {
-                    return false; // 缺引号
-                }
-                let after = q + 1; // 过闭合引号
-                // 闭合后的**下一字节**不是词终止符 = "extra characters
-                // after close-quote" 硬解析错 → complete（oracle `"a"x`/
-                // `"a"{`/`"a"$`/`"a"(` 全 1 钉形 2026-12-09）。
-                if after < b.len() {
-                    let nb = b[after];
-                    let is_trailer = matches!(
-                        nb,
-                        b' ' | b'\t' | 0x0c | b'\r' | b'\n' | b';'
-                    ) || (nb == b'\\'
-                        && after + 1 < b.len()
-                        && (b[after + 1] == b'\n'
-                            || (b[after + 1] == b'\r'
-                                && after + 2 < b.len()
-                                && b[after + 2] == b'\n')));
-                    if !is_trailer {
-                        return true;
-                    }
-                }
-                i = after;
-            }
-            b'{' if at_word_start => {
-                at_cmd_start = false;
-                at_word_start = false;
-                match scan::skip_braced(b, i, "missing close-brace") {
-                    Ok(after) => {
-                        // tclParse 律：花括号词闭合后的**下一字节**不是词
-                        // 终止符 = "extra characters after close-brace"
-                        // 硬解析错 → complete（oracle `{}{`/`{}$`/`{}x`/
-                        // `{}"`/`{}(` 全 1 钉形 2026-12-09；`\`+`\n` 续行
-                        // 与空白/`;`/`]` 仍为合法词尾）。X3 的 `{}`[` 特
-                        // 例由此一般化覆盖。
-                        if after < b.len() {
-                            let nb = b[after];
-                            let is_trailer = matches!(
-                                nb,
-                                b' ' | b'\t' | 0x0c | b'\r' | b'\n' | b';'
-                            ) || (nb == b'\\'
-                                && after + 1 < b.len()
-                                && (b[after + 1] == b'\n'
-                                    || (b[after + 1] == b'\r'
-                                        && after + 2 < b.len()
-                                        && b[after + 2] == b'\n')));
-                            if !is_trailer {
-                                return true;
-                            }
-                        }
-                        i = after;
-                    }
-                    Err(f) => return !f.incomplete,
-                }
-            }
-            b'$' => {
-                // `$` 引用整体律（tclVar.c ParseVarName）：`${` 变量名
-                // 区域任意位置配对（z2 钉形 `${a{b` → incomplete）、
-                // `(`-下标缺 `)` 等待更多输入（n2 钉形）、下标非法字符
-                // 硬解析错（n8 钉形）。
-                at_cmd_start = false;
-                match scan::skip_var_ref(b, i, 0) {
-                    Ok(after) => {
-                        i = after;
-                        at_word_start = false;
-                    }
-                    Err(f) => return !f.incomplete,
-                }
-            }
-            b'[' => {
-                // 嵌套命令替换：整体律（注释/词首/`$` 下标吞 `]`）在
-                // 原语内；闭合后非词首（D1，p2a 钉形）。
-                at_cmd_start = false;
-                at_word_start = false;
-                match scan::skip_bracket_script(b, i, 0) {
-                    Ok(after) => i = after,
-                    Err(f) => return !f.incomplete,
-                }
-            }
-            b'\\' => {
-                at_cmd_start = false;
-                i += 1;
-                if i < b.len() {
-                    // `\\<NL>` 是输入最后两字节 = 未完（X3 精化——
-                    // oracle：`a\\<NL>` 末尾形 = 0、`a\\<NL>␠` 形 = 1；
-                    // 原空格跳过把尾随空格误算进未完判定）。lone `\` +
-                    // EOF = 逃逸空字符，oracle `abc\` = 1（complete）。
-                    if b[i] == b'\n' && i + 1 == b.len() {
-                        return false;
-                    }
-                    i += 1;
-                }
-            }
-            _ => {
-                // 词中 `"` / `{` 普通字符（D6，z1/z6 钉形）。
-                at_cmd_start = false;
-                at_word_start = false;
-                i += 1;
-            }
-        }
+    // R3 单源：canonical 解析器（rd）同一次解析给出 completeness——
+    // 区域未闭合/续行未做完经 `ParseError.incomplete` / cursor 现场位；
+    // 其后**硬解析错**（闭括号后多余字符、坏下标字符）不算 incomplete
+    // （tclParse.c CommandComplete = !parse.incomplete）。
+    match crate::rd::parse_partial(source) {
+        (Ok(_), incomplete) => !incomplete,
+        (Err(e), _) => !e.incomplete,
     }
-    true
 }
-
-use crate::rd::scan as scan;
 
 #[cfg(test)]
 mod tests {
@@ -284,4 +85,33 @@ mod tests {
         // oracle p3b 钉形：[..] 内注释吞掉 ] —— 括号未闭.
         assert!(!is_complete("set x [# c]"));
     }
+
+    #[test]
+    fn canonical_parse_completeness_matrix() {
+        // oracle tclsh9.1 逐项对拍（2026-12-10）：false = 需更多输入。
+        let incomplete: &[&str] = &[
+            "set x {", "set x \"", "set x \"abc", "set x [", "set x [abc",
+            "a\\\n", "# c\\\n", "# c\\\n\\", "${", "${x",
+            "$a(", "$a(b", "{", "\"", "\\\n", "set x \"a\\\n",
+            "set x {a\\\n", "set x \\\n", "set x \"[",
+            "set x \"[a", "set x {a{b}c", "proc p {} {", "if {1} {",
+            "expr {1+", "list {a", "list [list a",
+        ];
+        let complete: &[&str] = &[
+            "", "a", "a b", "set x }", "a\\", "a\\\n ", "# c",
+            "# c\n", "$", "$a(b)", "$()", "$(x)", "$(x)\n", "{}{",
+            "{}$", "\"a\"x", "]", "}", "llength a{b", "set x [a]\"b}",
+            "set v \"ab\"cd", "set x {a}b", "set x a\\;b",
+            "# {", "# \"hello", "set x \\\n\n", "set x \"[a]\"",
+            "\r\n", "a\r", "a\rb", ";\n", "set x {a{b}c}",
+            "set x $(a(b)", "set x $(a)b", "set x ${a}b", "set x {}$",
+        ];
+        for c in incomplete {
+            assert!(!is_complete(c), "expected incomplete: {:?}", c);
+        }
+        for c in complete {
+            assert!(is_complete(c), "expected complete: {:?}", c);
+        }
+    }
 }
+

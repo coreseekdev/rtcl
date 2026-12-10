@@ -10,6 +10,9 @@ use super::token::{Tokenizer, Token, Checkpoint};
 
 pub(crate) struct Cursor<'a> {
     input: &'a str,
+    /// 解析器级 completeness（成功路径——续行在 EOF；tclParse.c 的
+    /// parse.incomplete）。`parse_partial` 读取。
+    pub(crate) parser_incomplete: bool,
     tokenizer: Tokenizer<'a>,
     /// The current token (what `peek()` returns).
     current: Token,
@@ -31,6 +34,7 @@ impl<'a> Cursor<'a> {
             current,
             token_start,
             token_line,
+            parser_incomplete: false,
         }
     }
 
@@ -48,6 +52,7 @@ impl<'a> Cursor<'a> {
             current,
             token_start,
             token_line,
+            parser_incomplete: false,
         }
     }
 
@@ -186,11 +191,17 @@ impl<'a> Cursor<'a> {
             }
             if self.current == Token::Backslash {
                 let cp = self.checkpoint();
+                // tclParse.c ParseWhiteSpace：`\`+LF 恰在 EOF（原始
+                // numBytes==2）= 命令未完（CRLF 不在此列——p[1] 非 LF）。
+                let lone_cont = self.rest() == "\\\n";
                 self.advance(); // consume backslash
                 if self.current == Token::Newline {
                     // Line continuation — consume newline, then loop
                     // back to skip whitespace on the next line.
                     self.advance();
+                    if lone_cont {
+                        self.parser_incomplete = true;
+                    }
                     continue;
                 } else {
                     // Not a continuation — restore and stop.
@@ -247,7 +258,22 @@ impl<'a> Cursor<'a> {
             offset: self.pos(),
             cmd_start: None,
             cmd_line: None,
+            incomplete: false,
         }
+    }
+
+    /// 标记「本命令解析遇到需更多输入的续行」（`\`+换行恰在 EOF）——
+    /// tclParse.c ParseTokens 的 `numBytes == 2` 律；解析成功后由
+    /// `parse_partial` 读出。
+    pub fn note_incomplete(&mut self) {
+        self.parser_incomplete = true;
+    }
+
+    /// `error` 的 incomplete 变体（缺 `)` 等需更多输入的错误）。
+    pub fn error_incomplete(&self, msg: impl Into<String>) -> ParseError {
+        let mut e = self.error(msg);
+        e.incomplete = true;
+        e
     }
 
     /// Consume a specific token or return error if not present.

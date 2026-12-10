@@ -25,7 +25,7 @@
 - 验收：`\x`/`\u`/`\U`/八进制/续行矩阵逐字节；expr-8.13 语义保持；
   模糊器 complete/cmds/order/vars2 绿。
 
-## R3. canonical token 流统一 `info complete`（Tcl_ParseCommand partial 对位）`[ ]`
+## R3. canonical token 流统一 `info complete`（Tcl_ParseCommand partial 对位）`[x]` ~~（本提交）~~
 - 现状：`is_complete` 是第三套边界扫描器（G1/N3 已知），需单独补三条
   oracle 规则；引号内 `$(` 的 token 级次序与主解析器分歧（fuzz_complete）。
 - 目标：解析器产出带完成态的 token 流，`info complete` 走同一解析器的

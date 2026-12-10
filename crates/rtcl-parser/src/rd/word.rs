@@ -87,6 +87,7 @@ fn parse_braced_word(cur: &mut Cursor) -> ParseResult<Word> {
             offset: opener,
             cmd_start: None,
             cmd_line: None,
+            incomplete: true,
         },
     )?;
     let text = cur.slice_range(start, after - 1);
@@ -172,6 +173,7 @@ fn parse_quoted_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word> 
         offset: opener,
         cmd_start: None,
         cmd_line: None,
+        incomplete: true,
     })
 }
 
@@ -274,7 +276,21 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
                 start - 1,
                 "missing close-brace for variable name",
             )
-            .map_err(|_| cur.error("missing close-brace for variable name"))?;
+            .map_err(|f| {
+                if f.incomplete {
+                    cur.error_incomplete("missing close-brace for variable name")
+                } else {
+                    ParseError {
+                        message: f.message.into(),
+                        line: scan::line_at(cur.src_bytes(), f.offset),
+                        column: 0,
+                        offset: f.offset,
+                        cmd_start: None,
+                        cmd_line: None,
+                        incomplete: false,
+                    }
+                }
+            })?;
             let name = cur.slice_range(start, after - 1).to_string();
             let line = scan::line_at(cur.src_bytes(), after);
             cur.reset_to(after, line);
@@ -294,7 +310,7 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
             let paren = cur.pos();
             let after = scan::skip_var_index(cur.src_bytes(), paren, 0).map_err(|f| {
                 if f.incomplete {
-                    cur.error("missing )")
+                    cur.error_incomplete("missing )")
                 } else {
                     ParseError {
                         message: f.message.into(),
@@ -303,6 +319,7 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
                         offset: f.offset,
                         cmd_start: None,
                         cmd_line: None,
+                        incomplete: false,
                     }
                 }
             })?;
@@ -343,7 +360,7 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
                     let paren = cur.pos();
                     let after = scan::skip_var_index(cur.src_bytes(), paren, 0).map_err(|f| {
                         if f.incomplete {
-                            cur.error("missing )")
+                            cur.error_incomplete("missing )")
                         } else {
                             ParseError {
                                 message: f.message.into(),
@@ -352,6 +369,7 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
                                 offset: f.offset,
                                 cmd_start: None,
                                 cmd_line: None,
+                                incomplete: false,
                             }
                         }
                     })?;
@@ -456,6 +474,7 @@ fn scan_fail_error(src: &[u8], err_line: usize, f: ScanFail) -> ParseError {
         offset: f.offset,
         cmd_start: None,
         cmd_line: None,
+        incomplete: f.incomplete,
     }
 }
 

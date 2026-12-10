@@ -24,6 +24,15 @@ pub fn parse(source: &str) -> ParseResult<Vec<Command>> {
     parse_script(&mut cur, false)
 }
 
+/// 与 [`parse`] 同一次 canonical 解析，并带回 tclParse.c 的
+/// `parse.incomplete`（`info complete` 的单源：成功路径的续行/注释
+/// 未完由解析器现场记录，区域未闭合经 `ParseError.incomplete`）。
+pub fn parse_partial(source: &str) -> (ParseResult<Vec<Command>>, bool) {
+    let mut cur = Cursor::new(source);
+    let r = parse_script(&mut cur, false);
+    (r, cur.parser_incomplete)
+}
+
 /// Incremental command reader, matching tclsh's eval model: each command is
 /// parsed only when the previous one has finished executing, so an earlier
 /// command runs (and prints) before a later syntax error is reported.
@@ -105,6 +114,10 @@ fn skip_command_separators(cur: &mut Cursor) {
 fn skip_comment(cur: &mut Cursor) {
     debug_assert!(cur.is(Token::Hash));
     cur.advance(); // skip '#'
+    // tclParse.c ParseComment 的 incomplete 跟踪：注释内 `\`+换行 续行
+    // 置真；任何随后的普通字符（含续行后的正文）置假；行尾普通换行
+    // 结束注释**不改**该值；EOF 前的 lone `\` 直接 break 保留旧值。
+    let mut incomplete = false;
     loop {
         match cur.peek() {
             Token::Eof => break,
@@ -114,18 +127,24 @@ fn skip_comment(cur: &mut Cursor) {
             }
             Token::Backslash => {
                 cur.advance(); // skip '\'
-                // Check for line continuation
-                if cur.peek() == Token::Newline {
-                    cur.advance(); // continuation: comment extends to next line
-                } else if !cur.at_end() {
-                    cur.advance(); // skip the char after backslash
+                if cur.at_end() {
+                    break; // lone '\' at EOF: keep current value
+                }
+                if cur.is(Token::Newline) {
+                    incomplete = true;
+                    cur.advance();
+                } else {
+                    incomplete = false;
+                    cur.advance(); // skip the escaped char
                 }
             }
             _ => {
+                incomplete = false;
                 cur.advance();
             }
         }
     }
+    cur.parser_incomplete |= incomplete;
 }
 
 fn parse_command(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Command> {

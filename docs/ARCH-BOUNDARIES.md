@@ -6,9 +6,9 @@
 
 | 问题类 | 唯一拥有者 | 迁移后禁止 |
 |---|---|---|
-| 完成码/返回选项（`-code/-level/-errorcode/-errorinfo/-errorline/-errorstack/-data/-during`） | `interp/return_opts.rs`（后续落地） | 其他文件手拼这些键/字典 |
-| 可变错误状态与错误栈（`err_*`、INNER/CALL/UP） | `interp/error_state.rs`（后续落地） | 模块外直接读写字段 |
-| proc 出口/帧拆除/tailcall/deferred/statics/trace 拆除 | `interp/proc_exit.rs`（后续落地） | call.rs 与 JIT 各写一套出口 |
+| 完成码/返回选项（`-code/-level/-errorcode/-errorinfo/-errorline/-errorstack/-data/-during`） | `interp/return_opts.rs`（已落地） | 其他文件手拼这些键/字典 |
+| 可变错误状态（`err_*`） | `interp/error_state.rs`（已落地，字段迁移中） | 模块外直接读写字段 |
+| proc 出口/帧拆除/tailcall/deferred/statics/trace 拆除 | `interp/proc_exit.rs`（待抽取；JIT 私有实现已删） | call.rs 与 JIT 各写一套出口 |
 | 脚本片段求值入口/模式/provenance | `interp/eval_site.rs`（后续落地） | 直呼 `eval_arg_*`/`eval_body_value`/`eval_with_cl` |
 | trace 回调拼命令/守卫/错误策略 | `interp/trace_invoke.rs`（后续落地） | vars.rs / commands/trace.rs 手拼 |
 | 命令元数据（info/list/usage） | `interp/registry.rs` + `cmd_meta`（后续落地） | misc.rs/namespace.rs/tests 手抄名册 |

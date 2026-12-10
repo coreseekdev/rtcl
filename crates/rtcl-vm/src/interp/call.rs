@@ -799,6 +799,9 @@ impl Interp {
                 // `info level -1` = 出错 proc；随后 catch 再写一次——
                 // error-7.1 双触发钉形）。trace 自身的错误/状态变换不
                 // 干扰展开中的错误（D-43 同律）。
+                // unset trace 回调的错误被整吞（背景错误），不写全局
+                // errorInfo（h_teardown 3：错误后 info exists -> 0）。
+                let prepop = self.trace_unset_depth == 0;
                 let info = self
                     .err_info
                     .clone()
@@ -808,7 +811,9 @@ impl Interp {
                 let saved_raised = std::mem::take(&mut self.err_code_raised);
                 let saved_pending = self.err_pending_top.take();
                 let saved_chain = std::mem::take(&mut self.err_pending_chain);
-                let _ = self.set_var("::errorInfo", Value::from_str(&info));
+                if prepop {
+                    let _ = self.set_var("::errorInfo", Value::from_str(&info));
+                }
                 self.err_info = saved_info;
                 self.err_fresh = saved_fresh;
                 self.err_code_raised = saved_raised;

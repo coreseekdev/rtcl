@@ -1102,6 +1102,9 @@ pub struct Interp {
     /// （tclCmdMZ.c `During`：新错误的 options 追加 `-during <old>`）。
     /// 与 -data 同生命周期：catch/try 消费即清。
     pub(crate) err_during: Option<String>,
+    /// 正在执行的 unset 变量 trace 回调层数（回调错误被整吞/背景化，
+    /// 其 proc 边界不得把 errorInfo 写回全局变量——h_teardown 3）。
+    pub(crate) trace_unset_depth: usize,
     /// Line of the last erroring command recorded by a script harness;
     /// consumed by `(procedure ... line N)`, `(in namespace eval ...
     /// script line N)`, `("uplevel" body line N)`, `(file ... line N)`.
@@ -1556,6 +1559,7 @@ impl Interp {
             err_code_raised: false,
             err_data: None,
             err_during: None,
+            trace_unset_depth: 0,
             zlib_streams: HashMap::default(),
             zlib_stream_seq: 0,
             err_line: 1,

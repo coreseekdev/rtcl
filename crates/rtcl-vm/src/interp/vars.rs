@@ -4833,6 +4833,9 @@ impl Interp {
         } else {
             None
         };
+        if unset_envelope {
+            self.trace_unset_depth += 1;
+        }
         let run = || -> Result<bool> {
             for s in whole.into_iter().rev().chain(elems.into_iter().rev()) {
 // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
@@ -4877,6 +4880,9 @@ impl Interp {
             Ok(fired)
         };
         let result = run();
+        if unset_envelope {
+            self.trace_unset_depth -= 1;
+        }
         self.trace_active.remove(&guard);
         if unset_envelope {
             // 全状态恢复（吞错不留痕）。

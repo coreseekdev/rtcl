@@ -51,7 +51,8 @@ pub enum Error {
         command: String,
         expected: usize,
         actual: usize,
-        usage: Option<String>,
+        /// Boxed cold payload (size budget: keep Error <= 64B).
+        usage: Option<Box<str>>,
     },
 
     /// Wrong-args error whose message is already in Tcl's exact format,
@@ -96,10 +97,11 @@ pub enum Error {
         /// 2=return, 3=break, 4=continue, or arbitrary negative/positive user
         /// code). Unused (`0`) for other `ControlFlow` kinds.
         ret_code: i32,
-        /// Optional `-errorinfo` string (for stack trace).
-        error_info: Option<String>,
+        /// Optional `-errorinfo` string (for stack trace).  Boxed: cold
+        /// payload must not grow Error's hot 64B budget.
+        error_info: Option<Box<str>>,
         /// Optional `-errorcode` list (e.g. "POSIX ENOENT {no such file}").
-        error_code: Option<String>,
+        error_code: Option<Box<str>>,
     },
 
     /// Tail-call request — signals that `tailcall` wants the
@@ -222,7 +224,7 @@ impl Error {
             command: cmd.into(),
             expected,
             actual,
-            usage: Some(usage.into()),
+            usage: Some(usage.into().into()),
         }
     }
 
@@ -249,7 +251,7 @@ impl Error {
     pub(crate) fn wrong_args_plain(
         command: &str,
         expected: usize,
-        usage: &Option<String>,
+        usage: &Option<Box<str>>,
     ) -> Error {
         Error::WrongArgsMsg(match usage {
             Some(u) if u.is_empty() => {
@@ -315,8 +317,8 @@ impl Error {
             value,
             level,
             ret_code: code,
-            error_info,
-            error_code,
+            error_info: error_info.map(Into::into),
+            error_code: error_code.map(Into::into),
         }
     }
 
@@ -334,8 +336,8 @@ impl Error {
             value,
             level: 0,
             ret_code: code,
-            error_info,
-            error_code,
+            error_info: error_info.map(Into::into),
+            error_code: error_code.map(Into::into),
         }
     }
 
@@ -363,8 +365,8 @@ impl Error {
             value,
             level: 1,
             ret_code: code,
-            error_info,
-            error_code,
+            error_info: error_info.map(Into::into),
+            error_code: error_code.map(Into::into),
         }
     }
 
@@ -574,7 +576,7 @@ impl Error {
     /// `ARITH DIVZERO {divide by zero}`).
     pub fn tcl_error_code(&self) -> String {
         match self {
-            Error::ControlFlow { error_code: Some(c), .. } => c.clone(),
+            Error::ControlFlow { error_code: Some(c), .. } => c.to_string(),
             Error::DivisionByZero => "ARITH DIVZERO {divide by zero}".to_string(),
             Error::Runtime { message, .. } if message.starts_with("domain error") => {
                 "ARITH DOMAIN {domain error: argument not in valid range}".to_string()

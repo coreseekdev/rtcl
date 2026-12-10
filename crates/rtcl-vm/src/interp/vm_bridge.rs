@@ -20,7 +20,7 @@ impl Interp {
                         Some(meta.usage.to_string())
                     }
                 });
-                Err(Error::WrongNumArgs { command, expected, actual, usage })
+                Err(Error::WrongNumArgs { command, expected, actual, usage: usage.map(Into::into) })
             }
             other => other,
         }

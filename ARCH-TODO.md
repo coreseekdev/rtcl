@@ -154,6 +154,10 @@
   - `-permissions` 取值格式 `%0#5o`（0 → `00000`；非 0 → `0o740`/`0o001`）；
   - rename/copy 源 stat 失败使用真实 errno（EACCES 不再误报 ENOENT）。
 
+### 第七轮（架构治理，进行中）
+
+- [x] 错误热路径尺寸红线：`Error` 80→64B、`Result<Value,Error>` 80→64B（`ControlFlow.error_info/error_code` 与 `WrongNumArgs.usage` 改 `Box<str>`）；`crates/rtcl-vm/tests/arch_budgets.rs` 硬断言；`docs/ARCH-BOUNDARIES.md` 所有权矩阵。
+
 ## 3. 历史入口
 
 - 第一/二轮条目原文、R-A/R-B 探针脚本、第三/四/五轮逐项叙事：git history（`git log -- ARCH-TODO.md`，旧版至 `7b544a2d`）。

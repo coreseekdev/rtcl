@@ -2603,7 +2603,7 @@ fn fmt_double_value(interp: &mut Interp, v: &Value) -> Result<f64> {
                 level: 1,
                 ret_code: 0,
                 error_info: None,
-                error_code: Some("TCL VALUE DOUBLE NAN".to_string()),
+                error_code: Some("TCL VALUE DOUBLE NAN".to_string().into()),
             })
         }
         Some(f) => Ok(f),
@@ -2616,7 +2616,7 @@ fn fmt_double_value(interp: &mut Interp, v: &Value) -> Result<f64> {
                 level: 1,
                 ret_code: 0,
                 error_info: None,
-                error_code: Some("TCL VALUE NUMBER".to_string()),
+                error_code: Some("TCL VALUE NUMBER".to_string().into()),
             })
         }
     }
@@ -2810,7 +2810,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 level: 1,
                 ret_code: 0,
                 error_info: None,
-                error_code: Some($code.to_string()),
+                error_code: Some($code.to_string().into()),
             })
         }};
     }

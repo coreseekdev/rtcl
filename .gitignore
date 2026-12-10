@@ -56,6 +56,7 @@ judge/acceptance/diag/*.out
 !bench/BASELINE.md
 !docs/PRODUCTION.md
 !docs/HISTORY.md
+!docs/ARCH-BOUNDARIES.md
 !docs/ALIGNMENT-SPEC.md
 !docs/ACCEPTANCE.md
 !docs/REPL-TCLSH-PARITY.md

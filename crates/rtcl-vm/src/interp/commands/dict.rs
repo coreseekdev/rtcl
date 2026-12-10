@@ -94,7 +94,7 @@ pub(crate) fn parse_dict(interp: &mut Interp, val: &Value) -> Result<DictMap> {
             level: 1,
             ret_code: 0,
             error_info: None,
-            error_code: Some(e.code.to_string()),
+            error_code: Some(e.code.to_string().into()),
         }
     })
 }

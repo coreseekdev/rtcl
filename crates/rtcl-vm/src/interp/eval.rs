@@ -1864,7 +1864,7 @@ impl Interp {
             Error::ControlFlow { error_info: Some(info), .. } => {
                 self.err_pending_top = None;
                 self.err_pending_chain.clear();
-                Some(info.clone())
+                Some(info.to_string())
             }
             _ => {
                 // flow 转换不落替换链（tclsh `set x [break]`/`set x
@@ -1892,7 +1892,7 @@ impl Interp {
             value: Some(Value::from_str(&msg)),
             level: 1,
             ret_code: 0,
-            error_info,
+            error_info: error_info.map(Into::into),
             error_code: match &e {
                 Error::ControlFlow { error_code, .. } => error_code.clone(),
                 _ => None,

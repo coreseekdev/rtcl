@@ -978,8 +978,8 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         value: result,
                         level: 1,
                         ret_code: 0,
-                        error_info,
-                        error_code,
+                        error_info: error_info.map(Into::into),
+                        error_code: error_code.map(Into::into),
                     },
                     // -level 0 的 break/continue：完成码直接物化，值随完成
                     // 走（tclsh 实测 `catch {return -level 0 -code break zz}`
@@ -1543,7 +1543,7 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         value: Some(Value::from_str(&msg)),
         level: 1,
         ret_code: 0,
-        error_info,
+        error_info: error_info.map(Into::into),
         // error 命令的 -errorcode 经 Tcl_SetErrorCode 落全局（上方
         // set_var），**不带在错误对象上**——ControlFlow 的 error_code
         // 载荷专属 return 式抬升（returnOpts 键位 → catch options 的
@@ -2406,7 +2406,7 @@ pub fn cmd_throw(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 level: 1,
                 ret_code: 0,
                 error_info: None,
-                error_code: Some(args[1].as_str().to_string()),
+                error_code: Some(args[1].as_str().to_string().into()),
             })
         }
     }

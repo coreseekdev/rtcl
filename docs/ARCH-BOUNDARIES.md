@@ -1,0 +1,33 @@
+# ARCH-BOUNDARIES — 一类问题一个拥有者
+
+> 本文件是 `ARCH-TODO.md` §1 结构项与 `docs/HISTORY.md` 方法论的执行细则。
+> 规则：同一类状态/逻辑只能有一个模块可写；其它模块经 API 访问。
+> 新增代码若落不进下表，先改表再写代码。
+
+| 问题类 | 唯一拥有者 | 迁移后禁止 |
+|---|---|---|
+| 完成码/返回选项（`-code/-level/-errorcode/-errorinfo/-errorline/-errorstack/-data/-during`） | `interp/return_opts.rs`（后续落地） | 其他文件手拼这些键/字典 |
+| 可变错误状态与错误栈（`err_*`、INNER/CALL/UP） | `interp/error_state.rs`（后续落地） | 模块外直接读写字段 |
+| proc 出口/帧拆除/tailcall/deferred/statics/trace 拆除 | `interp/proc_exit.rs`（后续落地） | call.rs 与 JIT 各写一套出口 |
+| 脚本片段求值入口/模式/provenance | `interp/eval_site.rs`（后续落地） | 直呼 `eval_arg_*`/`eval_body_value`/`eval_with_cl` |
+| trace 回调拼命令/守卫/错误策略 | `interp/trace_invoke.rs`（后续落地） | vars.rs / commands/trace.rs 手拼 |
+| 命令元数据（info/list/usage） | `interp/registry.rs` + `cmd_meta`（后续落地） | misc.rs/namespace.rs/tests 手抄名册 |
+| 门禁环境（stdio/profile/超时） | `judge/gates/*` | 各探针各自假设 stdio 类型 |
+
+## 热路径尺寸红线
+
+- `Error` ≤ **64B**、`Result<Value, Error>` ≤ 64B、`Value` = 8B；
+  由 `crates/rtcl-vm/tests/arch_budgets.rs` 硬断言。
+- `ReturnOptions`/错误字典是冷侧状态，只能经 `ErrorState`/`Box` 持有，
+  禁止嵌入 `Error`、`Value`、`CallFrame` 或每次成功路径分配。
+- 冷载荷用 `Box<str>`/`Box<...>`；热变体（Msg/Runtime/Syntax）不变。
+
+## 防复发
+
+1. 所有权规则写入 `Agent.md` 提交纪律与 `ARCH-TODO.md`。
+2. 源码边界检查（后续 `judge/gates/boundaries.sh`）：
+   - 除 owner 外禁止出现返回选项键格式化；
+   - 禁止第二套 proc 调用实现；
+   - 禁止 info/子命令名册复制；
+   - `ErrorState` 字段私有，模块外只经方法。
+3. JIT/解释器同一语义双跑探针（同一脚本分别走直调与解释路径）。

@@ -28,6 +28,7 @@
 | zlib.test | 68 / 0（4 例引擎布局差 → acceptance skip + self-oracle，见 §1） |
 | unit（rtcl-vm） | 904 / 904 |
 | error.test | 318 / 0 |
+| trace.test | 250 / 23（余：append/lappend 读写序、element reset、command trace 生命周期、dynamic traces） |
 | oo.test | 315 / 57（余项见 §1） |
 | clock-gate | 3 / 0（对拍覆盖 83%，余差见 §1） |
 | fuzz（4 件套） | PASS |
@@ -42,6 +43,7 @@
 | oo.test 余 57 | `oo::singleton` mixin、`-errorstack` 合成帧、`::oo::ObjN` 跨 interp 全局计数、`nextto` usage 角落 | 机制已建（类链/委托/槽/可见性），余为细节面 |
 | clock 余差 | clock.test 对拍余 1482 面：msgcat idx-tree 缓存序、tclGetDate lexer 数字域、%E 长尾、DST-hole 相对秒、debug 构建 tm::path | `judge/clock-gate` 在岗 |
 | socket 阻塞 connect 事件泵 | `io-29.34` 类：connect 等待中的嵌套事件循环（Tcl_OpenTcpClient 对位）未展开 | 需事件泵在阻塞连接期间可重入 |
+| trace.test 余 23 | append/lappend 的 read-modify-write trace 序（3.1/3.2）；元素 reset 缓存（16.7/16.14）；command trace rename/delete 生命周期（20.8/20.9/20.10、25.x）；dynamic trace 创建/删除（36–39）；exec alias（21.11） | 逐族机制修正，trace 模块 owner |
 | X3 余量 | VT(0x0b) 词间空白面（现不可达；理论边界） | parser token 级，暂不触达 |
 | X6/X7 余量 | 变量核心类余量（用户可达面已闭）；空基名数组 trace 的 `""`/`":"` 键域悖论 | trace 按 Var 定位；模糊门禁盯守 |
 

@@ -1096,7 +1096,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.set_var(var, v)?;
             }
             if let Some(ov) = opts_var {
-                interp.set_var(ov, return_options_dict(0, 0))?;
+                interp.set_var(ov, crate::interp::ReturnOptions::plain(0, 0).render())?;
             }
             Ok(Value::from_int(0))
         }
@@ -1270,17 +1270,34 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         None
                     };
                     match tec_override {
-                        Some(tec) => error_options_dict_with_ec(
+                        Some(tec) => {
+                            let payload = matches!(e, Error::InvalidCommand { .. })
+                                || matches!(
+                                    e,
+                                    Error::ControlFlow { error_code: Some(_), .. }
+                                );
+                            let parse_arith = tec.starts_with("ARITH");
+                            crate::interp::ReturnOptions::error(
+                                1,
+                                0,
+                                tec,
+                                error_info.clone(),
+                                interp.error_stack_render(),
+                                opts_line,
+                                payload,
+                                parse_arith,
+                            )
+                            .render()
+                        }
+                        None => crate::interp::ReturnOptions::from_error(
+                            &e,
                             1,
                             0,
-                            tec,
-                            &error_info,
+                            error_info.clone(),
+                            interp.error_stack_render(),
                             opts_line,
-                            interp,
-                            matches!(e, Error::InvalidCommand { .. })
-                                || matches!(e, Error::ControlFlow { error_code: Some(_), .. }),
-                        ),
-                        None => error_options_dict(1, 0, &e, script, &error_info, opts_line, interp),
+                        )
+                        .render(),
                     }
                 } else if e.is_return() {
                     let (lvl, cd) = match &e {
@@ -1297,7 +1314,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     // break/continue：-level 0（tclsh `catch {break}` →
                     // -code 3 -level 0——原 return/非 return 的 0/1 倒置）。
-                    return_options_dict(code, 0)
+                    crate::interp::ReturnOptions::plain(code, 0).render()
                 };
                 // -data 位（tclIOCmd.c Tcl_ReadObjCmd：阻塞通道读失败 →
                 // returnOpts 附 -data = 本次调用已读出的部分；抬升点装
@@ -1325,61 +1342,6 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_int(code))
         }
     }
-}
-
-/// Minimal Tcl return-options dict: `-code` and `-level` are the keys
-/// real scripts consult (e.g. `dict get $opts -code`).
-fn return_options_dict(code: i64, level: i64) -> Value {
-    crate::interp::ReturnOptions::plain(code, level).render()
-}
-
-/// Tcl return-options dict for an error completion: adds `-errorcode`
-/// and `-errorinfo` next to `-code`/`-level`.
-fn error_options_dict(
-    code: i64,
-    level: i64,
-    err: &Error,
-    _script: &str,
-    accumulated: &str,
-    err_line: usize,
-    interp: &Interp,
-) -> Value {
-    crate::interp::ReturnOptions::from_error(
-        err,
-        code,
-        level,
-        accumulated.to_string(),
-        interp.error_stack_render(),
-        err_line,
-    )
-    .render()
-}
-
-/// 同 [`error_options_dict`]，但 -errorcode 直接取抬升点解析值。
-/// `payload` = 错误对象是否带 return 式 -errorcode 载荷（键序判据，
-/// 见 [`error_options_dict`] 的注释）。
-fn error_options_dict_with_ec(
-    code: i64,
-    level: i64,
-    error_code: String,
-    accumulated: &str,
-    err_line: usize,
-    interp: &Interp,
-    payload: bool,
-) -> Value {
-    let errorstack = interp.error_stack_render();
-    let parse_arith = error_code.starts_with("ARITH");
-    crate::interp::ReturnOptions::error(
-        code,
-        level,
-        error_code,
-        accumulated.to_string(),
-        errorstack,
-        err_line,
-        payload,
-        parse_arith,
-    )
-    .render()
 }
 
 pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -1460,7 +1422,7 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // error 命令的 -errorcode 经 Tcl_SetErrorCode 落全局（上方
         // set_var），**不带在错误对象上**——ControlFlow 的 error_code
         // 载荷专属 return 式抬升（returnOpts 键位 → catch options 的
-        // ec-first 键序判据，见 error_options_dict）。
+        // ec-first 键序判据，见 return_opts 的 layout 策略）。
         error_code: None,
     })
 }
@@ -1640,15 +1602,15 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .get_var("::errorInfo")
                     .map(|v| v.as_str().to_string())
                     .unwrap_or_default();
-                error_options_dict(
+                crate::interp::ReturnOptions::from_error(
+                    e,
                     exit_code as i64,
                     0,
-                    e,
-                    body,
-                    &accumulated,
+                    accumulated.clone(),
+                    interp.error_stack_render(),
                     interp.error_state.err_line(),
-                    interp,
                 )
+                .render()
             }
             // Return 完成：options 的 -level 是**待决层数**，-code 是
             // ret_code（catch 同形；error-15.10：此前用 level 0 导致
@@ -1665,9 +1627,9 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     error_code.as_ref().map(|c| c.to_string()),
                 )
                 .render(),
-                _ => return_options_dict(exit_code as i64, 0),
+                _ => crate::interp::ReturnOptions::plain(exit_code as i64, 0).render(),
             },
-            _ => return_options_dict(exit_code as i64, 0),
+            _ => crate::interp::ReturnOptions::plain(exit_code as i64, 0).render(),
         };
         let mut o = base.as_str().to_string();
         if exit_code == 1 {
@@ -1790,15 +1752,15 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                         .get_var("::errorInfo")
                                         .map(|v| v.as_str().to_string())
                                         .unwrap_or_default();
-                                    let mut h = error_options_dict(
+                                    let mut h = crate::interp::ReturnOptions::from_error(
+                                        he,
                                         1,
                                         0,
-                                        he,
-                                        body,
-                                        &accumulated,
+                                        accumulated.clone(),
+                                        interp.error_stack_render(),
                                         interp.error_state.err_line(),
-                                        interp,
                                     )
+                                    .render()
                                     .as_str()
                                     .to_string();
                                     if let Some(d) = interp.error_state.data() {
@@ -1929,15 +1891,15 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                         .get_var("::errorInfo")
                                         .map(|v| v.as_str().to_string())
                                         .unwrap_or_default();
-                                    let mut h = error_options_dict(
+                                    let mut h = crate::interp::ReturnOptions::from_error(
+                                        he,
                                         1,
                                         0,
-                                        he,
-                                        body,
-                                        &accumulated,
+                                        accumulated.clone(),
+                                        interp.error_stack_render(),
                                         interp.error_state.err_line(),
-                                        interp,
                                     )
+                                    .render()
                                     .as_str()
                                     .to_string();
                                     if let Some(d) = interp.error_state.data() {
@@ -1996,11 +1958,11 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         handler_opts_full.clone().unwrap_or_else(|| body_opts_full.clone())
                     }
                     Some(Err(he)) => {
-                        return_options_dict(he.return_code() as i64, 0)
+                        crate::interp::ReturnOptions::plain(he.return_code() as i64, 0).render()
                             .as_str()
                             .to_string()
                     }
-                    Some(Ok(_)) => return_options_dict(0, 0).as_str().to_string(),
+                    Some(Ok(_)) => crate::interp::ReturnOptions::plain(0, 0).render().as_str().to_string(),
                     None => body_opts_full.clone(),
                 };
                 interp.error_state.set_during(Some(cur));

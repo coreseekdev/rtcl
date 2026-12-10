@@ -20,7 +20,10 @@ n=$(grep -rn 'fn call_proc' crates --include='*.rs' | wc -l)
 # 3. 返回选项键格式只允许在 return_opts.rs。
 n=$(grep -rn --include="*.rs" -e '"-errorcode {}' -e '"-errorstack {}' -e '"-code {} -level' crates/rtcl-vm/src | grep -v return_opts.rs | wc -l)
 [ "$n" -eq 0 ] || { echo "boundaries: 返回选项格式外溢 ($n)"; fail=1; }
-# 4. 尺寸红线测试在位。
+# 4. 返回选项字典只经 ReturnOptions 构造（禁止 control.rs 再长 wrapper 层）。
+n=$(grep -rn -e 'fn error_options_dict' -e 'fn return_options_dict' crates/rtcl-vm/src --include='*.rs' | grep -v return_opts.rs | wc -l)
+[ "$n" -eq 0 ] || { echo "boundaries: return-options wrapper ($n)"; fail=1; }
+# 5. 尺寸红线测试在位。
 [ -f crates/rtcl-vm/tests/arch_budgets.rs ] || { echo "boundaries: arch_budgets.rs missing"; fail=1; }
 [ $fail -eq 0 ] && echo "boundaries: ok"
 exit $fail

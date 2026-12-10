@@ -3423,6 +3423,21 @@ impl Interp {
     pub fn abandon_channels(&mut self) {
         self.channels.abandon_all();
     }
+
+    /// 非交互 stdin 脚本循环的读行（`tclMain.c :445-534` 的
+    /// `Tcl_GetsObj(Tcl_GetStdChannel(TCL_STDIN))` 对位）：脚本输入必须
+    /// 走 `stdin` 通道——通道缓冲/EOF 位与 `[gets stdin]`、
+    /// `fileevent stdin readable` 单源。若宿主另起读者（如直接读 OS
+    /// fd），子进程脚本里 `fileevent stdin readable` + `vwait` 的 EOF
+    /// 面与自己读脚本的读者互相吞数据（io.test io-53.9 挂死根因）。
+    pub fn read_script_line_stdin(&mut self) -> std::io::Result<Option<String>> {
+        match self.channels.channel_ctx_mut("stdin") {
+            Some((mut ch, mut cfg)) => {
+                crate::channel::channel_read_line_cfg(&mut *ch, &mut *cfg)
+            }
+            None => Ok(None),
+        }
+    }
 }
 
 /// Dropping the last interpreter handle releases OS resources via field

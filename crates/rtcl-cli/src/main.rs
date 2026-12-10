@@ -420,13 +420,16 @@ fn eval_interactive(interp: &mut Interp, script: &str, echo: bool) -> Result<(),
 /// 回显，与 oracle 相反）、错误 = 完整报告落 stderr 且继续；`exit N`
 /// 以 N 退出；EOF 后残余完整缓冲照常求值（G1 止血第 4 条）。
 fn run_stdin_loop(interp: &mut Session, encoding: Option<&str>) -> Result<(), TopExit> {
-    use std::io::BufRead;
     let enc = encoding.unwrap_or("utf-8").to_string();
     let mut input = repl::ReplInput::new();
-    let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(l) => l,
+    // tclMain.c :445-534：脚本行经 stdin 通道（Tcl_GetsObj）读入——
+    // 通道缓冲与 EOF 位是 [gets stdin]/fileevent stdin 的单源。直接读
+    // OS fd 会让子进程脚本里的 fileevent stdin 永远读不到 EOF
+    // （io.test io-53.9/53.10 挂死根因）。
+    loop {
+        let line = match interp.read_script_line_stdin() {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
             Err(_) => break,
         };
         // 行内 `\x1A`：其后（含本行残余）不执行（脚本文件同语义）。

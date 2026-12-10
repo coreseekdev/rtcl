@@ -19,6 +19,8 @@ pub(crate) mod stdlib_data;
 mod vars;
 mod error_state;
 mod return_opts;
+pub(crate) mod trace_invoke;
+mod eval_site;
 pub(crate) use error_state::ErrorState;
 pub(crate) use return_opts::ReturnOptions;
 pub(crate) mod eval;

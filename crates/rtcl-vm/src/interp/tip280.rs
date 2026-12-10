@@ -501,48 +501,6 @@ impl Interp {
         (CmdFrameKind::Eval, None, 1)
     }
 
-    /// TIP #280: evaluate `body_val` (at `args[word_idx]` of `total_args`)
-    /// inside a `CmdFrame` carrying its resolved source/eval provenance and
-    /// `body_val.cl_locs()`.
-    pub(crate) fn eval_arg_with_cmd_frame(
-        &mut self,
-        word_idx: usize,
-        body_val: &Value,
-        total_args: usize,
-    ) -> crate::error::Result<Value> {
-        let (kind, file, base_line) =
-            self.resolve_script_provenance(word_idx, body_val, total_args);
-        let saved_offset = self.line_offset;
-        self.line_offset = 0;
-        self.push_cmd_frame(kind, file, base_line);
-        let r = self.eval_body_value(body_val);
-        self.pop_cmd_frame();
-        self.line_offset = saved_offset;
-        r
-    }
-
-    /// try 处理器/finally 的脚本求值：与 catch 体同一路径（provenance
-    /// 帧 + `eval_with_cl`，**不经** body memo/编译单元路径）。后者在
-    /// 根帧对 `return -options -level N` 多做一次 level 解码，导致
-    /// try 处理器返回的完成 level 比 oracle 少 1（error-15.10 coverage）。
-    pub(crate) fn eval_arg_script_with_cmd_frame(
-        &mut self,
-        word_idx: usize,
-        body_val: &Value,
-        total_args: usize,
-    ) -> crate::error::Result<Value> {
-        let (kind, file, base_line) =
-            self.resolve_script_provenance(word_idx, body_val, total_args);
-        let cl = body_val.cl_locs();
-        let saved_offset = self.line_offset;
-        self.line_offset = 0;
-        self.push_cmd_frame(kind, file, base_line);
-        let r = self.eval_with_cl(body_val.as_str(), cl);
-        self.pop_cmd_frame();
-        self.line_offset = saved_offset;
-        r
-    }
-
     /// TIP #280: evaluate a condition expression `args[word_idx]` with
     /// `cur_cmd_line_abs` temporarily shifted to the literal/expanded word's
     /// line so `[...]` inside `{*}` condition words reports the right line.

@@ -424,13 +424,16 @@ impl Interp {
                 break;
             }
 // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
-            let mut cmd = format!("{} {}", script, q(cmdtext));
+            let mut trace_args: Vec<&str> = Vec::with_capacity(1 + extra.len());
+            trace_args.push(cmdtext);
             for e in &extra {
-                cmd.push(' ');
-                cmd.push_str(&q(e));
+                trace_args.push(e.as_str());
             }
-            cmd.push(' ');
-            cmd.push_str(op);
+            let cmd = crate::interp::trace_invoke::compose_callback(
+                &script,
+                &trace_args,
+                op,
+            );
             self.exec_step_running += 1;
             // errframe 批：handler 报错的 errorInfo 面按 oracle 形补齐。
             // 旧形 eval_isolated 把 handler 自身链整体丢弃——错误直挂

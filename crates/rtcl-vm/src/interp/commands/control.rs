@@ -1576,7 +1576,12 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Execute the body
     let body = args[1].as_str();
-    let body_result = interp.eval_arg_with_cmd_frame(1, &args[1], args.len());
+    let body_result = interp.eval_site_word(
+        crate::interp::eval_site::EvalSite::TryBody,
+        1,
+        &args[1],
+        args.len(),
+    );
     // tclsh 的 try 有两条路径：
     // * **编译态**（compiledLocals 上下文——proc 体里；TclCompileTryCmd
     //   用 AnonymousLocal，顶层/eval 里退化为 C 实现）：体/处理器/收尾
@@ -1767,7 +1772,8 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         interp.error_state.err_info = None;
                         interp.error_state.err_fresh = false;
                         interp.error_state.err_from_subst = false;
-                        let r = interp.eval_arg_script_with_cmd_frame(
+                        let r = interp.eval_site_word(
+                            crate::interp::eval_site::EvalSite::TryHandler,
                             handler_idx,
                             &args[handler_idx],
                             args.len(),
@@ -1905,7 +1911,8 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         interp.error_state.err_info = None;
                         interp.error_state.err_fresh = false;
                         interp.error_state.err_from_subst = false;
-                        let r = interp.eval_arg_script_with_cmd_frame(
+                        let r = interp.eval_site_word(
+                            crate::interp::eval_site::EvalSite::TryHandler,
                             trap_body_idx,
                             &args[trap_body_idx],
                             args.len(),
@@ -1970,7 +1977,12 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let saved_data = interp.error_state.err_data.take();
         let saved_during = interp.error_state.err_during.clone();
         interp.error_state.err_fresh = false;
-        let fr = interp.eval_arg_script_with_cmd_frame(fidx, &args[fidx], args.len());
+        let fr = interp.eval_site_word(
+            crate::interp::eval_site::EvalSite::TryFinally,
+            fidx,
+            &args[fidx],
+            args.len(),
+        );
         let fr_ok = fr.is_ok();
         if let Err(fe) = &fr {
             if interp.err_is_error(fe) {

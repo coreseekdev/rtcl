@@ -4839,7 +4839,11 @@ impl Interp {
         let run = || -> Result<bool> {
             for s in whole.into_iter().rev().chain(elems.into_iter().rev()) {
 // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
-                let cmd = format!("{} {} {} {}", s, q(n1), q(elem.unwrap_or("")), op);
+                let cmd = crate::interp::trace_invoke::compose_callback(
+                    &s,
+                    &[n1, elem.unwrap_or("")],
+                    op,
+                );
                 // The callback writes another traced variable, which fires
                 // again from inside this frame: one nesting level per fire.
                 self.enter_nested()?;

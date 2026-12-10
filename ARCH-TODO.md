@@ -48,6 +48,11 @@
 | X15 余量 | split 转发 usage 头全面普查（本轮已修 read/gets/file 三处） | 小 |
 | A3/A4/A5/D1 余量 | split 转发器手抄名册、`namespace import` 候选集、分发器按名特判、usage 字符串手术残余 | 命令表统一咽喉的收尾（X4 主体已落） |
 | B1 结构 / E5 / F2 / F3 / H2 / H3 | 迭代序结构面、身份占位面、磁盘目录双数据源、strict lint 余量、验收口径、提交卫生 | P1-P2，按需排期 |
+| proc 调用出口重复（ARCH 结构） | `call_proc` 内并存两套 epilogue（活动 ~800 行 / 备用 ~1690 行）；本轮 errorInfo 补丁首次落在不执行副本（静默无效） | 收敛为单一 epilogue/RAII 退出守卫；与 Interp 分解同批 |
+| ReturnOptions 单源（ARCH） | error/return 完成选项由 raise/catch/try/proc 各自重建（-level/-data/-during 分居 ControlFlow 与旁字段）；15.10 与 -during 差异根因 | 完成携带单一 ReturnOptions，渲染器/读取器唯一（对位 Tcl_GetReturnOptions） |
+| 求值模式/INNER provenance（ARCH） | errorstack INNER 需区分编译单元（invokeStk）与 direct eval（裸词）；现用 exec_step_running/首词启发式 | 站点显式携带 eval-mode/provenance（TIP#280 同源） |
+| trace 回调帧透明（ARCH） | 变量/执行 trace 回调的 `info level` 上下文与 tclsh 不一致；errorInfo 写 trace 需在出错 proc 帧仍在时触发 | trace 调用走 caller-frame 语义（对位 TCL_EVAL_GLOBAL/INVOKE） |
+| 门禁环境固定（ARCH/Gate） | probes 的 stdio 类型改变 seek/tell 期望（ESPIPE vs EINVAL）；acceptance test-support 探针无效（H2） | gate harness 固定 stdio + 二进制特性 profile |
 | 命令解析/元数据咽喉（ARCH） | `namespace import` 自导入/父链/候选集含 commands；`encoding convertfrom` 单参 bad-option；split 调用 usage argv0；mathop 编译形 literal-head REVERSE | 单一命令解析/元数据机制；禁止按命令特判 |
 | 变量/命令可见性（ARCH） | 空 ns eval 的全局初始变量集与 `info vars`；import 后 `info commands` 不可列（验收 skipped 解锁）；upvar autoMkindex read-trace 链 | 可见性来源统一（命令表/变量表） |
 | 执行器深度核算（ARCH） | `interp-15.8`：`uplevel 1 $script` 递归 stack overflow（崩溃级） | 与 TIP#280 CmdFrame/深度核算同源 |

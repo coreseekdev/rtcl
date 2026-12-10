@@ -125,6 +125,7 @@
 | 变量与命令可见性 | 全局初始变量集、test-support 后 `info commands`、upvar autoMkindex read-trace 链 |
 | 执行器深度核算 | `interp-15.8` 栈溢出 |
 | 编译器路由/表示层 | foreach lexical 路由、`Value` 字符串共享、`VarMap` Rc 键 |
+| 错误/调用模型结构 | proc 双 epilogue 收敛、ReturnOptions 单源、eval-mode/INNER provenance、trace 回调帧透明 |
 | 事件泵/引擎布局 | socket 阻塞 connect 嵌套事件泵、zlib 编码器布局（已 skip+self-oracle） |
 
 ## 已完成（一行索引；证据见对应账本）

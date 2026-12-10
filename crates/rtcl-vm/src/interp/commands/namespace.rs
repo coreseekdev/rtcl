@@ -233,7 +233,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if crate::interp::util::split_array_ref(raw_name).is_some() {
                 crate::interp::commands::list::set_error_code(
                     interp,
-                    &format!("TCL UPVAR LOCAL_ELEMENT"),
+                    ec::TCL_UPVAR_LOCAL_ELEMENT,
                 );
                 return Err(Error::runtime(
                     format!(

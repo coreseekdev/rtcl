@@ -16,7 +16,7 @@
   比较/写通道/编码转换集中到 Value 层。
 - 验收：io-60.1 PASS；52.11/73.5 不回退；judge/sweep/fuzz 绿。
 
-## R2. 单反斜杠引擎（tclParse.c TclParseBackslash 单源）`[ ]`
+## R2. 单反斜杠引擎（tclParse.c TclParseBackslash 单源）`[x]` ~~（177b4533）~~
 - 现状：word parser（rd/escape.rs）、expr 字面量（types/expr.rs）、
   subst 模板（misc.rs::subst_escape）各一份；`\x` 位数、`\u/\U` 的
   ParseHex 停止规则、八进制越 0xFF 规则、`\`+换行吞空白均漂移。

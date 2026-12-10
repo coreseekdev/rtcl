@@ -944,10 +944,10 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp.error_state.err_info = error_info.clone();
                     interp.error_state.err_fresh = false;
                     interp.error_state.err_pending_top = None;
-                    interp.error_state.err_pending_unit_frame = false;
+                    interp.error_state.set_err_pending_unit_frame(false);
                     interp.error_state.err_pending_chain.clear();
-                    interp.error_state.err_skip_log = true;
-                    interp.error_state.err_force_inner = true;
+                    interp.error_state.set_err_skip_log(true);
+                    interp.error_state.set_err_force_inner(true);
                 } else if c == 1 {
                     // tclsh 的 returnImm INNER 形：<msg> <显式 options 列表>
                     // （给定序、去掉 -code/-level；-options 已展开；未知键照收；
@@ -1130,10 +1130,10 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 误判为替换起点而吞帧（q5 钉形：catch {set m [expr …]} 后
             // 跟同形未捕获错误，内层帧整体消失）。
             if interp.err_is_error(&e) {
-                interp.error_state.err_force_inner = false;
-                interp.error_state.err_while_exec = false;
-                interp.error_state.err_skip_log = false;
-                interp.error_state.err_from_subst = false;
+                interp.error_state.set_err_force_inner(false);
+                interp.error_state.set_err_while_exec(false);
+                interp.error_state.set_err_skip_log(false);
+                interp.error_state.set_err_from_subst(false);
             }
             // A `tailcall` completion caught here: the deferred command
             // stays armed on the frame marker and fires at frame exit;
@@ -1176,7 +1176,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // The catch consumed the propagation — no deferred
             // enclosing-command frame can reach the top-level report.
             interp.error_state.err_pending_top = None;
-            interp.error_state.err_pending_unit_frame = false;
+            interp.error_state.set_err_pending_unit_frame(false);
             interp.error_state.err_pending_chain.clear();
             // Only an ERROR completion touches ::errorInfo — a caught
             // break/continue/plain-return leaves whatever is in there
@@ -1442,7 +1442,7 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.error_state.err_info = Some(info.clone());
             interp.error_state.err_fresh = true;
             interp.error_state.err_pending_top = None;
-            interp.error_state.err_pending_unit_frame = false;
+            interp.error_state.set_err_pending_unit_frame(false);
             interp.error_state.err_pending_chain.clear();
             // INNER/CALL 全部保持陈旧（tclsh 同形：非空 info 的
             // errorstack 原样保留上一错误的条目）。
@@ -1771,7 +1771,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // err_from_subst 同批（见 catch 消费点注）。
                         interp.error_state.err_info = None;
                         interp.error_state.err_fresh = false;
-                        interp.error_state.err_from_subst = false;
+                        interp.error_state.set_err_from_subst(false);
                         let r = interp.eval_site_word(
                             crate::interp::eval_site::EvalSite::TryHandler,
                             handler_idx,
@@ -1910,7 +1910,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // err_from_subst 同批（见 catch 消费点注）。
                         interp.error_state.err_info = None;
                         interp.error_state.err_fresh = false;
-                        interp.error_state.err_from_subst = false;
+                        interp.error_state.set_err_from_subst(false);
                         let r = interp.eval_site_word(
                             crate::interp::eval_site::EvalSite::TryHandler,
                             trap_body_idx,

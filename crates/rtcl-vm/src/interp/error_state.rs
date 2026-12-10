@@ -82,23 +82,23 @@ pub(crate) struct ErrorState {
     /// Line of the last erroring command recorded by a harness.
     pub(crate) err_line: usize,
     /// Error came through a command-substitution unit boundary.
-    pub(crate) err_from_subst: bool,
+    err_from_subst: bool,
     /// Deferred enclosing-command frame (text, unit line, unit-relative).
     pub(crate) err_pending_top: Option<(String, usize, Option<usize>)>,
     /// Chain carrier when a pending top is displaced (e8/e9).
     pub(crate) err_pending_chain: Vec<(String, usize)>,
     /// Source marker for `err_pending_top` (unit boundary vs expr).
-    pub(crate) err_pending_unit_frame: bool,
+    err_pending_unit_frame: bool,
     /// Error originated in the runtime expr evaluator's bracket operand.
-    pub(crate) err_expr_origin: bool,
+    err_expr_origin: bool,
     /// `-errorstack` accumulator (single owner).
     pub(crate) stack: ErrorStack,
     /// Skip the next error log event (`return -level 0 -errorinfo` site).
-    pub(crate) err_skip_log: bool,
+    err_skip_log: bool,
     /// Next log event must set INNER and clear the stack.
-    pub(crate) err_force_inner: bool,
+    err_force_inner: bool,
     /// Next errorInfo frame uses `while executing` rather than `invoked`.
-    pub(crate) err_while_exec: bool,
+    err_while_exec: bool,
 }
 
 impl ErrorState {
@@ -124,6 +124,60 @@ impl ErrorState {
 }
 
 impl ErrorState {
+    pub(crate) fn err_while_exec(&self) -> bool {
+        self.err_while_exec
+    }
+    pub(crate) fn set_err_while_exec(&mut self, v: bool) {
+        self.err_while_exec = v;
+    }
+    pub(crate) fn take_err_while_exec(&mut self) -> bool {
+        std::mem::take(&mut self.err_while_exec)
+    }
+    pub(crate) fn err_skip_log(&self) -> bool {
+        self.err_skip_log
+    }
+    pub(crate) fn set_err_skip_log(&mut self, v: bool) {
+        self.err_skip_log = v;
+    }
+    pub(crate) fn take_err_skip_log(&mut self) -> bool {
+        std::mem::take(&mut self.err_skip_log)
+    }
+    pub(crate) fn err_pending_unit_frame(&self) -> bool {
+        self.err_pending_unit_frame
+    }
+    pub(crate) fn set_err_pending_unit_frame(&mut self, v: bool) {
+        self.err_pending_unit_frame = v;
+    }
+    pub(crate) fn take_err_pending_unit_frame(&mut self) -> bool {
+        std::mem::take(&mut self.err_pending_unit_frame)
+    }
+    pub(crate) fn err_force_inner(&self) -> bool {
+        self.err_force_inner
+    }
+    pub(crate) fn set_err_force_inner(&mut self, v: bool) {
+        self.err_force_inner = v;
+    }
+    pub(crate) fn take_err_force_inner(&mut self) -> bool {
+        std::mem::take(&mut self.err_force_inner)
+    }
+    pub(crate) fn err_from_subst(&self) -> bool {
+        self.err_from_subst
+    }
+    pub(crate) fn set_err_from_subst(&mut self, v: bool) {
+        self.err_from_subst = v;
+    }
+    pub(crate) fn take_err_from_subst(&mut self) -> bool {
+        std::mem::take(&mut self.err_from_subst)
+    }
+    pub(crate) fn err_expr_origin(&self) -> bool {
+        self.err_expr_origin
+    }
+    pub(crate) fn set_err_expr_origin(&mut self, v: bool) {
+        self.err_expr_origin = v;
+    }
+    pub(crate) fn take_err_expr_origin(&mut self) -> bool {
+        std::mem::take(&mut self.err_expr_origin)
+    }
     /// Save the log-event fields around a nested evaluation window.
     pub(crate) fn save_log_state(
         &mut self,

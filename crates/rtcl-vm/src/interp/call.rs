@@ -1091,7 +1091,7 @@ impl Interp {
     /// `-errorstack`: its INNER entry is the words unless the raise site
     /// brought its own form (expr's `syntax`).
     fn log_tailcalled(&mut self, words: &[Value], e: &Error) {
-        if self.error_state.err_skip_log {
+        if self.error_state.err_skip_log() {
             return;
         }
         let text = Value::from_list(words).as_str().to_string();
@@ -1115,12 +1115,12 @@ impl Interp {
         // (an expr parse error's `(parsing expression …)` line, or frames
         // logged in a body the command ran).
         let msg = e.message_text();
-        self.error_state.err_while_exec = self.error_state.err_info.as_deref() == Some(msg.as_str());
+        self.error_state.set_err_while_exec(self.error_state.err_info.as_deref() == Some(msg.as_str()));
         // The parked form goes on the stack only when the raise site
         // logged: the first frame of an error builds a fresh stack, an
         // error logged deeper already carries the deeper entry.
-        std::mem::take(&mut self.error_state.err_force_inner);
-        self.error_state.err_force_inner = raise_site_form;
+        self.error_state.take_err_force_inner();
+        self.error_state.set_err_force_inner(raise_site_form);
         // tclsh counts the error line from the start of the command's own
         // text, which here is the whole of it.
         self.err_harness_frame_words(&e.message_text(), &text, 1, Some(words), None);
@@ -1131,8 +1131,8 @@ impl Interp {
         }
         // Nothing consumed them (the errorInfo was given): drop what this
         // armed, so it cannot colour the next error.
-        self.error_state.err_force_inner = false;
-        self.error_state.err_while_exec = false;
+        self.error_state.set_err_force_inner(false);
+        self.error_state.set_err_while_exec(false);
         self.error_state.stack.pending_inner = None;
     }
 }
@@ -1508,11 +1508,13 @@ impl Interp {
                 self.error_state.err_fresh = false;
                 self.error_state.err_pending_top = None;
                 self.error_state.err_pending_chain.clear();
-                self.error_state.err_force_inner = true;
-                self.error_state.err_while_exec = error_info
-                    .as_deref()
-                    .map(|s| s.is_empty())
-                    .unwrap_or(true);
+                self.error_state.set_err_force_inner(true);
+                self.error_state.set_err_while_exec(
+                    error_info
+                        .as_deref()
+                        .map(|s| s.is_empty())
+                        .unwrap_or(true),
+                );
                 if let Some(info) = &error_info {
                     let _ = self.set_var("::errorInfo", Value::from_str(info));
                 }

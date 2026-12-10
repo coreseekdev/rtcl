@@ -835,7 +835,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 } else if !flow {
                     // expr 抑制后的覆写：旧 pending（抑制帧）丢弃。
                     interp.error_state.err_pending_top = None;
-                    interp.error_state.err_pending_unit_frame = false;
+                    interp.error_state.set_err_pending_unit_frame(false);
                 }
                 // 行号随帧走（append 时才更新 err_line）。err_line =
                 // 内层失败命令的**单元相对行**（X15 行基律 2026-12-07：
@@ -847,11 +847,11 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     st.entry_offset + site.line as usize,
                     Some(interp.error_state.err_line.max(site.line as usize)),
                 ));
-                interp.error_state.err_pending_unit_frame = true;
+                interp.error_state.set_err_pending_unit_frame(true);
                 // A word/operand bracket error is a substitution-origin
                 // error: an enclosing expr region must not append its own
                 // `expr {...}` frame (tclsh suppresses it).
-                interp.error_state.err_from_subst = true;
+                interp.error_state.set_err_from_subst(true);
             }
             Region::Expr(site_idx) => {
                 let site = &code.sites[site_idx];
@@ -863,7 +863,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 // command substitution (or a nested expr), and tclsh
                 // suppresses every enclosing expr frame in that case.
                 let substitution_origin = interp.error_state.err_info.is_some()
-                    || std::mem::take(&mut interp.error_state.err_from_subst);
+                    || interp.error_state.take_err_from_subst();
                 if flow || substitution_origin {
                     interp.error_state.err_pending_top =
                         Some((text.to_string(), line, Some(site.line as usize)));
@@ -872,9 +872,9 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     // （e8/e9 与 expr 帧抑制的正交性；flag 同时标记
                     // pending 非单元边界帧）。
                     suppressed = true;
-                    interp.error_state.err_pending_unit_frame = false;
+                    interp.error_state.set_err_pending_unit_frame(false);
                     if substitution_origin {
-                        interp.error_state.err_from_subst = true;
+                        interp.error_state.set_err_from_subst(true);
                     }
                 } else {
                     let msg = e.message_text();
@@ -2027,7 +2027,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                     | OpCode::EvalScript
                     | OpCode::EvalExpr | OpCode::EvalExprCond
             );
-            if is_word_op && std::mem::take(&mut interp.error_state.err_from_subst) {
+            if is_word_op && interp.error_state.take_err_from_subst() {
                 // 顶替纪律（e8/e9 链式载体）：在位单元边界帧先入链——
                 // 嵌套替换单元的出口帧（depth-2 trace 钉形：`set x [[
                 // [[a]b]c]d]` 的 [A]×3 → [B] → 报告五帧）。
@@ -2045,7 +2045,8 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 // tclsh 对替换源错误不落 `expr {...}` 帧——defer 的
                 // pending（外层命令文本）不是单元边界帧（下游 Sub 区的
                 // 越界提交必须跳过；e8/e9 与 expr 帧抑制的正交性）。
-                interp.error_state.err_pending_unit_frame = !std::mem::take(&mut interp.error_state.err_expr_origin);
+                let expr_origin = interp.error_state.take_err_expr_origin();
+                interp.error_state.set_err_pending_unit_frame(!expr_origin);
             } else {
                 let msg = e.message_text();
                 // 调用类 op：INNER 的 invokeStk1 载荷用栈上**已求值
@@ -4021,7 +4022,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
                     // Word context: the nested eval logged its own frames;
                     // the enclosing command's frame defers to the top
                     // level (eval_word's CommandSub arm).
-                    interp.error_state.err_from_subst = true;
+                    interp.error_state.set_err_from_subst(true);
                     return Err(e);
                 }
             }
@@ -6122,7 +6123,7 @@ fn op_expr_fold_error(
             if interp.error_state.err_info.is_none() {
                 interp.error_state.err_info = Some(e.message_text());
                 interp.error_state.err_fresh = false;
-                interp.error_state.err_force_inner = true;
+                interp.error_state.set_err_force_inner(true);
             }
             interp.arm_expr_syntax_inner(&e);
             return Err(e);

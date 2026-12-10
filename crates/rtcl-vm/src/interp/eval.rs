@@ -693,8 +693,8 @@ impl Interp {
             // 替换旗标同批（不跨错误泄漏——见 catch 消费点注）。
             self.error_state.err_pending_top = None;
             self.error_state.err_pending_chain.clear();
-            self.error_state.err_from_subst = false;
-            self.error_state.err_expr_origin = false;
+            self.error_state.set_err_from_subst(false);
+            self.error_state.set_err_expr_origin(false);
         }
         Error::syntax(&pe.message, pe.line, pe.column)
     }
@@ -741,28 +741,32 @@ impl Interp {
     ) {
         // -errorinfo 物化点：return 命令站点不产生日志事件（无帧、
         // 无 INNER、无 CALL）。
-        if std::mem::take(&mut self.error_state.err_skip_log) {
+        if self.error_state.take_err_skip_log() {
             return;
         }
-        match (&mut self.error_state.err_info, self.error_state.err_fresh) {
-            (Some(_), true) => {
+        let fresh = self.error_state.err_fresh;
+        let has_info = self.error_state.err_info.is_some();
+        match (has_info, fresh) {
+            (true, true) => {
                 self.error_state.err_fresh = false;
             }
-            (Some(info), false) => {
-                let kw = if std::mem::take(&mut self.error_state.err_while_exec) {
+            (true, false) => {
+                let kw = if self.error_state.take_err_while_exec() {
                     "while executing"
                 } else {
                     "invoked from within"
                 };
-                let _ = write!(info, 
-                    "\n    {}\n\"{}\"",
-                    kw,
-                    tcl_log_excerpt(text)
-                );
+                if let Some(info) = &mut self.error_state.err_info {
+                    let _ = write!(info, 
+                        "\n    {}\n\"{}\"",
+                        kw,
+                        tcl_log_excerpt(text)
+                    );
+                }
                 self.error_state.err_line = line;
                 // -errorinfo 物化后的首个调用方站点：设 INNER 并清栈
                 // （tclsh resetErrorStack），随后照常记 CALL。
-                if std::mem::take(&mut self.error_state.err_force_inner) {
+                if self.error_state.take_err_force_inner() {
                     self.error_state.stack.calls.clear();
                     self.error_state.stack.call_body = false;
                     self.error_state.stack.inner = Some(
@@ -780,9 +784,9 @@ impl Interp {
                 }
                 self.err_log_call();
             }
-            (None, _) => {
-                self.error_state.err_force_inner = false;
-                self.error_state.err_while_exec = false;
+            (false, _) => {
+                self.error_state.set_err_force_inner(false);
+                self.error_state.set_err_while_exec(false);
                 self.error_state.err_info = Some(format!(
                     "{}\n    while executing\n\"{}\"",
                     msg,
@@ -893,7 +897,7 @@ impl Interp {
     /// 臂置 false 的 pending）按旧口径静默丢弃。
     pub(crate) fn err_pending_supersede(&mut self) {
         if let Some((text, line, _)) = self.error_state.err_pending_top.take() {
-            if std::mem::take(&mut self.error_state.err_pending_unit_frame) {
+            if self.error_state.take_err_pending_unit_frame() {
                 self.error_state.err_pending_chain.push((text, line));
             }
         }
@@ -1800,11 +1804,11 @@ impl Interp {
     /// option replaces the auto base (TclProcessReturn).  Plain value
     /// returns and exit pass through untouched.
     pub fn decode_toplevel_flow(&mut self, e: Error) -> Error {
-        self.error_state.err_force_inner = false;
-        self.error_state.err_while_exec = false;
-        self.error_state.err_skip_log = false;
-        self.error_state.err_from_subst = false;
-        self.error_state.err_expr_origin = false;
+        self.error_state.set_err_force_inner(false);
+        self.error_state.set_err_while_exec(false);
+        self.error_state.set_err_skip_log(false);
+        self.error_state.set_err_from_subst(false);
+        self.error_state.set_err_expr_origin(false);
         if self.err_is_error(&e) || e.is_exit() {
             return e;
         }
@@ -1974,7 +1978,7 @@ impl Interp {
                         // （`set x [a]` 的 "a"——分派路径已直落）。
                         // Mark the boundary: the enclosing command must not
                         // log its own frame (the nested eval just did).
-                        self.error_state.err_from_subst = true;
+                        self.error_state.set_err_from_subst(true);
                         Err(e)
                     }
                 }
@@ -2187,7 +2191,7 @@ impl Interp {
             // a fresh -errorstack with that entry (tclsh
             // TclErrorStackResetIf).  Without this the event appended
             // the frame and left the previous error's stack standing.
-            self.error_state.err_force_inner = true;
+            self.error_state.set_err_force_inner(true);
         }
     }
 }

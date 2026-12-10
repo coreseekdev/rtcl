@@ -1112,7 +1112,7 @@ impl Interp {
                     self.error_state.err_info = Some(e.message_text());
                 }
                 self.error_state.err_fresh = false;
-                self.error_state.err_while_exec = false;
+                self.error_state.set_err_while_exec(false);
             }
         }
     }
@@ -1151,7 +1151,7 @@ impl Interp {
         }
         self.error_state.err_info = info;
         self.error_state.err_fresh = fresh;
-        self.error_state.err_while_exec = false;
+        self.error_state.set_err_while_exec(false);
     }
 
     /// An alias into another interpreter, gone with its command.

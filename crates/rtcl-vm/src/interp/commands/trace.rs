@@ -452,7 +452,7 @@ impl Interp {
             //   （fresh 错误语义，oracle f2d 臂一）。
             let saved_info = self.error_state.err_info.take();
             let saved_fresh = std::mem::take(&mut self.error_state.err_fresh);
-            let saved_subst = std::mem::take(&mut self.error_state.err_from_subst);
+            let saved_subst = self.error_state.take_err_from_subst();
             let saved_pending = self.error_state.err_pending_top.take();
             let saved_chain = std::mem::take(&mut self.error_state.err_pending_chain);
             let saved_offset = self.line_offset;
@@ -461,7 +461,7 @@ impl Interp {
             let r = self.eval(&cmd);
             self.pop_cmd_frame();
             self.line_offset = saved_offset;
-            self.error_state.err_from_subst = saved_subst;
+            self.error_state.set_err_from_subst(saved_subst);
             self.error_state.err_pending_top = saved_pending;
             self.error_state.err_pending_chain = saved_chain;
             self.exec_step_running -= 1;

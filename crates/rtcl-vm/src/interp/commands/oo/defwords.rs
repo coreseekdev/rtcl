@@ -288,11 +288,11 @@ pub(super) extern "Rust" fn cmd_oo_def(interp: &mut Interp, args: &[Value]) -> R
                 interp.error_state.stack.calls.clear();
                 interp.error_state.stack.inner = None;
                 interp.error_state.err_fresh = false;
-                interp.error_state.err_from_subst = false;
+                interp.error_state.set_err_from_subst(false);
                 // The wrapper command (`::tcl::oo::def ...`) must not log
                 // its own frame either; the definition-script harness
                 // outside logs the real `method/constructor ...` command.
-                interp.error_state.err_skip_log = true;
+                interp.error_state.set_err_skip_log(true);
             }
             Err(e)
         }

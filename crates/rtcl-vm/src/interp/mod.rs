@@ -2116,7 +2116,7 @@ impl Interp {
     /// errorLine 只在日志事件处更新）。
     pub fn jit_err_set_pending(&mut self, text: &str, line: usize) {
         self.error_state.err_pending_top = Some((text.to_string(), line, None));
-        self.error_state.err_pending_unit_frame = true;
+        self.error_state.set_err_pending_unit_frame(true);
     }
 
     /// Intern a symbol into the interpreter's contiguous `StringArena` (4B `SymId`, freed on Drop).
@@ -2160,7 +2160,7 @@ impl Interp {
     /// 被顶替）。
     pub fn jit_err_clear_pending(&mut self) {
         self.error_state.err_pending_top = None;
-        self.error_state.err_pending_unit_frame = false;
+        self.error_state.set_err_pending_unit_frame(false);
         self.error_state.err_pending_chain.clear();
     }
 

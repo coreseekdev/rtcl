@@ -96,7 +96,7 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
             {
                 interp.error_state.err_info = Some(e.message_text());
                 interp.error_state.err_fresh = false;
-                interp.error_state.err_force_inner = true;
+                interp.error_state.set_err_force_inner(true);
             }
             Err(e)
         }
@@ -756,8 +756,8 @@ impl<'a> ExprParser<'a> {
                 // tclsh suppresses the enclosing `expr {...}` frame for an
                 // error raised by a command substitution (the same
                 // word-substitution deferral as `set q [nosuch]`).
-                self.interp.error_state.err_from_subst = true;
-                self.interp.error_state.err_expr_origin = true;
+                self.interp.error_state.set_err_from_subst(true);
+                self.interp.error_state.set_err_expr_origin(true);
             }
             return r;
         }
@@ -1130,8 +1130,8 @@ impl<'a> ExprParser<'a> {
                             Ok(v) => v,
                             Err(e) => {
                                 self.interp.line_offset = saved_offset;
-                                self.interp.error_state.err_from_subst = true;
-                                self.interp.error_state.err_expr_origin = true;
+                                self.interp.error_state.set_err_from_subst(true);
+                                self.interp.error_state.set_err_expr_origin(true);
                                 return Err(e);
                             }
                         };

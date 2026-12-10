@@ -80,6 +80,15 @@ impl ErrorState {
     }
 }
 
+impl ErrorState {
+    /// Consume the one-shot `-data`/`-during` payload exactly once
+    /// (catch/try option binding).  Leaving them installed lets a later
+    /// unrelated error inherit stale values.
+    pub(crate) fn take_payload(&mut self) -> (Option<String>, Option<String>) {
+        (self.err_data.take(), self.err_during.take())
+    }
+}
+
 impl Default for ErrorState {
     fn default() -> Self {
         Self::new()

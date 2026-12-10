@@ -1232,8 +1232,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // -data 位随**本错误**消费一次即清：无论 catch 是否收
             // options 变量（2 参 catch 也必须消费，否则残留载荷会被
             // 下一错误误装——io-75.13 全文件语境钉形）。
-            let err_data = interp.error_state.err_data.take();
-            let err_during = interp.error_state.err_during.take();
+            let (err_data, err_during) = interp.error_state.take_payload();
             if let Some(ov) = opts_var {
                 // tclsh's -errorline for a caught error is the line of the
                 // catch command inside the enclosing proc/namespace unit
@@ -1288,29 +1287,13 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         Error::ControlFlow { level, ret_code, .. } => (*level as i64, *ret_code as i64),
                         _ => (1, 0),
                     };
-                    if lvl == 0 {
-                        // Already-materialized completion code: `-code <cd> -level 0`.
-                        interp.set_var(
-                            ov,
-                            Value::from_str(&format!("-code {} -level 0", cd)),
-                        )?;
-                        return Ok(Value::from_int(code));
-                    }
-                    match &e {
-                        Error::ControlFlow { error_code: Some(c), .. } => Value::from_str(
-                            &format!(
-                                "-errorcode {} -code {} -level {}",
-                                crate::value::tcl_quote(c),
-                                cd,
-                                lvl
-                            ),
-                        ),
-                        _ if cd == 1 => Value::from_str(&format!(
-                            "-code 1 -level {} -errorcode NONE",
-                            lvl
-                        )),
-                        _ => return_options_dict(cd, lvl),
-                    }
+                    let ec = match &e {
+                        Error::ControlFlow { error_code: Some(c), .. } => {
+                            Some(c.to_string())
+                        }
+                        _ => None,
+                    };
+                    crate::interp::ReturnOptions::completion(cd, lvl, ec).render()
                 } else {
                     // break/continue：-level 0（tclsh `catch {break}` →
                     // -code 3 -level 0——原 return/非 return 的 0/1 倒置）。
@@ -1347,7 +1330,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Minimal Tcl return-options dict: `-code` and `-level` are the keys
 /// real scripts consult (e.g. `dict get $opts -code`).
 fn return_options_dict(code: i64, level: i64) -> Value {
-    Value::from_str(&format!("-code {} -level {}", code, level))
+    crate::interp::ReturnOptions::plain(code, level).render()
 }
 
 /// Tcl return-options dict for an error completion: adds `-errorcode`
@@ -1361,62 +1344,15 @@ fn error_options_dict(
     err_line: usize,
     interp: &Interp,
 ) -> Value {
-    let error_code = err.tcl_error_code();
-    let errorstack = interp.error_stack_render();
-    // D-3：-errorline + -errorstack（INNER/CALL 条目，tclsh 实测形状）。
-    // 键序按错误种类三分（tclsh 的 dict 构造路径各有插入序——四形状
-    // 实测稳定）：error 命令 raise → code-level-es-ec-ei-el；invalid
-    // command/一般 invokeStk 失败 → ec-code-level-es-ei-el；ARITH
-    // （expr）→ code-level-ec-ei-el-es（errorstack 垫底）。
-    // 键序的根因模型（tclsh Tcl_GetReturnOptions + returnOpts 键位）：
-    // options 字典 = [用户 returnOpts 键位...] + 追加 -code/-level +
-    // -errorstack + (-errorcode/-errorinfo 原位更新) + -errorline。
-    // ec-first（序 1）当且仅当**return 式抬升带 -errorcode 载荷**——
-    // tclsh 的 invalid command 走 unknown proc 的
-    // `return -code error -errorcode {TCL LOOKUP COMMAND ...}`，载荷进
-    // returnOpts 键首位；`error msg info code` 与一般失败经
-    // Tcl_SetErrorCode（无 returnOpts）→ 序 0。
-    let order = if matches!(err, Error::InvalidCommand { .. })
-        || matches!(err, Error::ControlFlow { error_code: Some(_), .. })
-    {
-        1
-    // Parse failures: -code -level -errorcode -errorinfo -errorline
-    // -errorstack (tclsh TclEvalEx syntax completion).
-    } else if matches!(err, Error::Syntax { .. }) || error_code.starts_with("ARITH") {
-        2
-    } else {
-        0
-    };
-    let body = match order {
-        0 => format!(
-            "-code {} -level {} -errorstack {} -errorcode {} -errorinfo {} -errorline {}",
-            code,
-            level,
-            crate::value::tcl_quote(&errorstack),
-            crate::value::tcl_quote(&error_code),
-            crate::value::tcl_quote(accumulated),
-            err_line
-        ),
-        1 => format!(
-            "-errorcode {} -code {} -level {} -errorstack {} -errorinfo {} -errorline {}",
-            crate::value::tcl_quote(&error_code),
-            code,
-            level,
-            crate::value::tcl_quote(&errorstack),
-            crate::value::tcl_quote(accumulated),
-            err_line
-        ),
-        _ => format!(
-            "-code {} -level {} -errorcode {} -errorinfo {} -errorline {} -errorstack {}",
-            code,
-            level,
-            crate::value::tcl_quote(&error_code),
-            crate::value::tcl_quote(accumulated),
-            err_line,
-            crate::value::tcl_quote(&errorstack)
-        ),
-    };
-    Value::from_str(&body)
+    crate::interp::ReturnOptions::from_error(
+        err,
+        code,
+        level,
+        accumulated.to_string(),
+        interp.error_stack_render(),
+        err_line,
+    )
+    .render()
 }
 
 /// 同 [`error_options_dict`]，但 -errorcode 直接取抬升点解析值。
@@ -1432,40 +1368,18 @@ fn error_options_dict_with_ec(
     payload: bool,
 ) -> Value {
     let errorstack = interp.error_stack_render();
-    let order = if payload {
-        1
-    } else if error_code.starts_with("ARITH") {
-        2
-    } else {
-        0
-    };
-    let body = match order {
-        0 => format!(
-            "-code {} -level {} -errorstack {} -errorcode {} -errorinfo {} -errorline {}",
-            code, level,
-            crate::value::tcl_quote(&errorstack),
-            crate::value::tcl_quote(&error_code),
-            crate::value::tcl_quote(accumulated),
-            err_line
-        ),
-        1 => format!(
-            "-errorcode {} -code {} -level {} -errorstack {} -errorinfo {} -errorline {}",
-            crate::value::tcl_quote(&error_code),
-            code, level,
-            crate::value::tcl_quote(&errorstack),
-            crate::value::tcl_quote(accumulated),
-            err_line
-        ),
-        _ => format!(
-            "-code {} -level {} -errorcode {} -errorinfo {} -errorline {} -errorstack {}",
-            code, level,
-            crate::value::tcl_quote(&error_code),
-            crate::value::tcl_quote(accumulated),
-            err_line,
-            crate::value::tcl_quote(&errorstack)
-        ),
-    };
-    Value::from_str(&body)
+    let parse_arith = error_code.starts_with("ARITH");
+    crate::interp::ReturnOptions::error(
+        code,
+        level,
+        error_code,
+        accumulated.to_string(),
+        errorstack,
+        err_line,
+        payload,
+        parse_arith,
+    )
+    .render()
 }
 
 pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -1740,25 +1654,12 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ret_code,
                     error_code,
                     ..
-                } => {
-                    let lvl = *level as i64;
-                    let cd = *ret_code as i64;
-                    if let Some(ec) = error_code {
-                        Value::from_str(&format!(
-                            "-errorcode {} -code {} -level {}",
-                            crate::value::tcl_quote(ec),
-                            cd,
-                            lvl
-                        ))
-                    } else if *ret_code == 1 {
-                        Value::from_str(&format!(
-                            "-code 1 -level {} -errorcode NONE",
-                            lvl
-                        ))
-                    } else {
-                        return_options_dict(cd, lvl)
-                    }
-                }
+                } => crate::interp::ReturnOptions::completion(
+                    *ret_code as i64,
+                    *level as i64,
+                    error_code.as_ref().map(|c| c.to_string()),
+                )
+                .render(),
                 _ => return_options_dict(exit_code as i64, 0),
             },
             _ => return_options_dict(exit_code as i64, 0),

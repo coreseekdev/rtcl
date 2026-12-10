@@ -67,6 +67,29 @@ fn now_ms(interp: &Interp) -> u64 {
 /// 的 `watch` 方法，事件由 handler 的 `chan postevent` **同步**派发
 /// （task/reflected）。方向错误/未知通道的错误形与 tclsh 一致
 ///（TCL LOOKUP CHANNEL / TCL LOOKUP INDEX {event name}）。
+#[cfg(feature = "io")]
+fn resolve_event_prefix(event: &str) -> std::result::Result<&'static str, ()> {
+    super::chan_io::resolve_prefix(&["readable", "writable"], event)
+}
+
+#[cfg(not(feature = "io"))]
+fn resolve_event_prefix(event: &str) -> std::result::Result<&'static str, ()> {
+    let table = ["readable", "writable"];
+    if let Some(t) = table.iter().find(|t| **t == event) {
+        return Ok(t);
+    }
+    let mut found: Option<&'static str> = None;
+    for t in table {
+        if t.starts_with(event) {
+            if found.is_some() {
+                return Err(());
+            }
+            found = Some(t);
+        }
+    }
+    found.ok_or(())
+}
+
 pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 || args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
@@ -82,7 +105,7 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 歧义/未命中报 `bad event name ...: must be readable or writable`。
     // 事件名解析**先于**通道查证（io-41.5：`fileevent gorp who-knows`
     // 报 bad event name 而非 can not find channel）。
-    let resolved = match super::chan_io::resolve_prefix(&["readable", "writable"], event) {
+    let resolved = match resolve_event_prefix(event) {
         Ok(m) => m,
         Err(()) => {
             super::list::set_error_code(
@@ -556,15 +579,22 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 面——io-29.35 的 update 泵全树同律）+ pending 后台拷贝
             // （io-53.3：拷贝期间源 fd 的 notifier 兴趣保持——数据到达
             // 即唤醒泵程续拷，would-wait-forever 不触发）。
+            #[cfg(feature = "io")]
+            let copy_pending = !interp.copy_jobs.is_empty();
+            #[cfg(not(feature = "io"))]
+            let copy_pending = false;
             #[cfg(all(feature = "net", unix))]
-            let watchable = tree_watchable(interp) || !interp.copy_jobs.is_empty();
+            let watchable = tree_watchable(interp) || copy_pending;
             #[cfg(not(all(feature = "net", unix)))]
-            let watchable = tree_has_pending_handlers(interp) || !interp.copy_jobs.is_empty();
+            let watchable = tree_has_pending_handlers(interp) || copy_pending;
+            #[cfg(feature = "io")]
             let copy_sources: Vec<crate::channel::ChannelId> = interp
                 .copy_jobs
                 .iter()
                 .map(|j| j.from.clone())
                 .collect();
+            #[cfg(not(feature = "io"))]
+            let copy_sources: Vec<crate::channel::ChannelId> = Vec::new();
             if interp.event_queue.is_empty() && !watchable {
                 if std::env::var_os("RTCL_X13_DBG").is_some() {
                     let dv = interp.get_var(&gvname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());

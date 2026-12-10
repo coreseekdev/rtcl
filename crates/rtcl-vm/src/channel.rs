@@ -411,10 +411,12 @@ pub(crate) fn drain_out_queue_for_close(ch: &mut dyn Channel) -> io::Result<()> 
         if bg_flush_step(ch)? {
             return Ok(());
         }
+        #[cfg(feature = "net")]
         match ch.poll_readiness(false, true) {
             Some(r) if r.writable => continue,
-            _ => std::thread::sleep(std::time::Duration::from_millis(5)),
+            _ => {}
         }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
@@ -1892,6 +1894,7 @@ pub(crate) fn channel_read_copy_chunk_cfg(
             break;
         }
         if !out.is_empty() {
+            #[cfg(feature = "net")]
             match reader.ch.poll_readiness(true, false) {
                 Some(r) if !r.readable => break,
                 _ => {}
@@ -4699,7 +4702,7 @@ fn std_fd_seek(_fd: i32, _whence: io::SeekFrom) -> io::Result<u64> {
 /// 标准流 fd 的 O_NONBLOCK 切换（tclIO.c SetBlockMode：`fconfigure
 /// stdout -blocking 0` 落 fd 层——否则 TIP#398 的退出面 write 仍被内核
 /// 阻塞/EPIPE，io-29.33b）。
-#[cfg(unix)]
+#[cfg(all(unix, any(feature = "clock", feature = "net", feature = "exec")))]
 fn set_fd_blocking(fd: i32, blocking: bool) -> io::Result<()> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 {
@@ -4713,6 +4716,12 @@ fn set_fd_blocking(fd: i32, blocking: bool) -> io::Result<()> {
     if unsafe { libc::fcntl(fd, libc::F_SETFL, new) } < 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(())
+}
+
+/// 无 libc 链接的精简组合：fd 旗标不可调，保持原状（no-op）。
+#[cfg(all(unix, not(any(feature = "clock", feature = "net", feature = "exec"))))]
+fn set_fd_blocking(_fd: i32, _blocking: bool) -> io::Result<()> {
     Ok(())
 }
 
@@ -4759,10 +4768,12 @@ impl Channel for OsStdin {
     /// 子进程永等 = io.test io-6.7 类挂死根因）。
     /// X13/io-53.3：后台拷贝源的可等面——拷贝 pending 期间源 fd 入
     /// poll 集（notifier readable 兴趣）。
+    #[cfg(feature = "net")]
     fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
         use std::os::unix::io::AsRawFd;
         vec![self.reader.get_ref().as_raw_fd()]
     }
+    #[cfg(feature = "net")]
     fn poll_readiness(&mut self, want_read: bool, _want_write: bool) -> Option<Readiness> {
         if !want_read {
             return Some(Readiness::default());
@@ -4833,22 +4844,30 @@ impl Channel for OsStdin {
     /// X13/io.test（2026-12-09）：`-blocking 0` 落 fd 0 的 O_NONBLOCK
     /// （oracle cat 子进程面——fileevent readable 律的数据源）。
     fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
-        use std::os::unix::io::AsRawFd;
-        let fd = io::stdin().as_raw_fd();
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
-        if flags < 0 {
-            return Some(Err(io::Error::last_os_error()));
+        #[cfg(all(unix, any(feature = "clock", feature = "net", feature = "exec")))]
+        {
+            use std::os::unix::io::AsRawFd;
+            let fd = io::stdin().as_raw_fd();
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+            if flags < 0 {
+                return Some(Err(io::Error::last_os_error()));
+            }
+            let nf = if enable {
+                flags & !libc::O_NONBLOCK
+            } else {
+                flags | libc::O_NONBLOCK
+            };
+            let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, nf) };
+            if rc < 0 {
+                return Some(Err(io::Error::last_os_error()));
+            }
+            Some(Ok(()))
         }
-        let nf = if enable {
-            flags & !libc::O_NONBLOCK
-        } else {
-            flags | libc::O_NONBLOCK
-        };
-        let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, nf) };
-        if rc < 0 {
-            return Some(Err(io::Error::last_os_error()));
+        #[cfg(not(all(unix, any(feature = "clock", feature = "net", feature = "exec"))))]
+        {
+            let _ = enable;
+            None
         }
-        Some(Ok(()))
     }
     #[cfg(unix)]
     fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
@@ -4926,7 +4945,7 @@ impl Channel for OsStdout {
     fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
         Some(set_fd_blocking(1, enable))
     }
-    #[cfg(unix)]
+    #[cfg(all(feature = "net", unix))]
     fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
         vec![1]
     }
@@ -4991,7 +5010,7 @@ impl Channel for OsStderr {
     fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
         Some(set_fd_blocking(2, enable))
     }
-    #[cfg(unix)]
+    #[cfg(all(feature = "net", unix))]
     fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
         vec![2]
     }
@@ -5693,26 +5712,29 @@ impl Channel for PipeChannel {
     /// 断（io-6.7 的第二次 gets 曾阻塞 read_line 恒挂）。
     fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
         self.blocking = enable;
-        use std::os::unix::io::AsRawFd;
-        for fd in [
-            self.reader.as_ref().map(|r| r.get_ref().as_raw_fd()),
-            self.writer.as_ref().map(|w| w.as_raw_fd()),
-        ]
-        .into_iter()
-        .flatten()
+        #[cfg(all(unix, any(feature = "clock", feature = "net", feature = "exec")))]
         {
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
-            if flags < 0 {
-                return Some(Err(io::Error::last_os_error()));
-            }
-            let nf = if enable {
-                flags & !libc::O_NONBLOCK
-            } else {
-                flags | libc::O_NONBLOCK
-            };
-            let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, nf) };
-            if rc < 0 {
-                return Some(Err(io::Error::last_os_error()));
+            use std::os::unix::io::AsRawFd;
+            for fd in [
+                self.reader.as_ref().map(|r| r.get_ref().as_raw_fd()),
+                self.writer.as_ref().map(|w| w.as_raw_fd()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+                if flags < 0 {
+                    return Some(Err(io::Error::last_os_error()));
+                }
+                let nf = if enable {
+                    flags & !libc::O_NONBLOCK
+                } else {
+                    flags | libc::O_NONBLOCK
+                };
+                let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, nf) };
+                if rc < 0 {
+                    return Some(Err(io::Error::last_os_error()));
+                }
             }
         }
         Some(Ok(()))

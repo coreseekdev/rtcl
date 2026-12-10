@@ -100,7 +100,7 @@ pub(crate) fn seek_error(interp: &mut Interp, chan: &str, e: &std::io::Error) ->
 
 // ---------- puts ----------
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "io"))]
 /// puts 的写通道段（普通通道）：可写/拷贝占用检查 → 通道写阶段机 →
 /// 尾随 flush 裁决。`text` 已完成变换/换行拼接（或字节校验的合法前缀）。
 fn puts_write_text(interp: &mut Interp, chan_id: &str, text: &str) -> Result<()> {
@@ -531,6 +531,7 @@ fn copy_dir_recursive(
     Ok(())
 }
 
+#[cfg(feature = "file")]
 pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
@@ -1441,6 +1442,7 @@ fn default_temp_dir() -> String {
     "/tmp".to_string()
 }
 
+#[cfg(feature = "file")]
 fn file_tempfile(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
@@ -2266,7 +2268,7 @@ pub(crate) fn fs_access(path: &str, check: AccessCheck) -> bool {
             // access(2) 面（oracle 同源）：**不得 open 探测**——FIFO 的
             // 读 open 会阻塞到对端（unixFCmd.test 挂死根因：mknod 的
             // FIFO 使 file stat 的 readable 探测永久等对端）。
-            #[cfg(unix)]
+            #[cfg(all(unix, any(feature = "clock", feature = "net", feature = "exec")))]
             {
                 use std::os::unix::ffi::OsStrExt;
                 let cpath =
@@ -2274,6 +2276,15 @@ pub(crate) fn fs_access(path: &str, check: AccessCheck) -> bool {
                         unsafe { libc::access(c.as_ptr(), libc::R_OK) == 0 }
                     });
                 return cpath;
+            }
+            #[cfg(all(unix, not(any(feature = "clock", feature = "net", feature = "exec"))))]
+            {
+                // 无 libc 链接（io/file 最小组合、wasi）：权限位近似——
+                // 同样不 open 探测，FIFO 安全。
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::metadata(path)
+                    .map(|m| m.permissions().mode() & 0o444 != 0)
+                    .unwrap_or(false)
             }
             #[cfg(not(unix))]
             {

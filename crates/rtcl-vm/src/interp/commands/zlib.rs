@@ -258,6 +258,16 @@ fn zstream() -> ZErr {
 
 /// zlib FDICT 面（预设字典缺失）：errorCode 尾部携带字典 adler32
 /// （oracle：`TCL ZLIB NEED_DICT <adler>`）。
+/// zlib 头合法性（RFC1950）：CM=8、CINFO<=7、CMF/FLG % 31 == 0。
+/// FDICT 位只有在合法头里才有意义——garbage 输入必须先落 engine 的
+/// data error（oracle：`zlib decompress garbage` = data error），不能
+/// 被误判为预设字典请求。
+fn valid_zlib_header(cmf: u8, flg: u8) -> bool {
+    cmf & 0x0f == 8
+        && cmf >> 4 <= 7
+        && ((cmf as u32) * 256 + flg as u32) % 31 == 0
+}
+
 fn need_dict(adler: u32) -> ZErr {
     ZErr {
         message: "need dictionary",
@@ -502,7 +512,11 @@ fn inflate_cmd(interp: &mut Interp, args: &[Value], fmt: ZFmt) -> Result<Value> 
     };
     // zlib FDICT（预设字典）：无字典可用 → need dictionary + 字典 adler
     // （oracle zlib-8.8；单参 decompress 无字典选项）。
-    if fmt == ZFmt::Zlib && data.len() >= 6 && (data[1] & 0x20) != 0 {
+    if fmt == ZFmt::Zlib
+        && data.len() >= 6
+        && valid_zlib_header(data[0], data[1])
+        && (data[1] & 0x20) != 0
+    {
         let adler = u32::from_be_bytes([data[2], data[3], data[4], data[5]]);
         return Err(raise(interp, need_dict(adler)));
     }
@@ -1471,6 +1485,11 @@ impl ZStreamState {
         }
         let cmf = self.pending[0];
         let flg = self.pending[1];
+        if !valid_zlib_header(cmf, flg) {
+            // 非法头：交给引擎报 data error（FDICT 位不可信）。
+            self.zlib_dec_header_done = true;
+            return Ok(());
+        }
         if (flg & 0x20) == 0 {
             self.zlib_dec_header_done = true;
             return Ok(());

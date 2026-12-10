@@ -276,6 +276,7 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::from_str(&id))
 }
 
+#[cfg(all(unix, feature = "exec"))]
 fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
     // tclPipe.c Tcl_OpenCommandChannel + TclCreatePipeline 的 rtcl 对应
     // 面（单源机制；X13/io-bug-73bb43fb-3/-4、io-29.25、io-14.9 钉形
@@ -812,7 +813,18 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
     Ok(Value::from_str(&id))
 }
 
+/// wasm 等无 OS 进程模型的目标：`open "|…"` 无 fork/spawn、无 fd 面——
+/// 返回清晰的不可用错误（宿主侧 exec 走 dynmod 注入，不经此处）。
+#[cfg(not(all(unix, feature = "exec")))]
+fn open_pipe(_interp: &mut Interp, _cmd_str: &str, _mode: &str) -> Result<Value> {
+    Err(Error::runtime(
+        "open: command pipelines are not supported in this build".to_string(),
+        crate::error::ErrorCode::Generic,
+    ))
+}
+
 /// @fileId 重定向的子进程 fd（Channel::dup_for_child）。
+#[cfg(all(unix, feature = "exec"))]
 fn channel_fd_for_child(
     interp: &mut Interp,
     name: &str,
@@ -841,8 +853,8 @@ fn channel_fd_for_child(
 }
 
 /// 父进程自身 stdout 的 dup（写管线 2>@1/|& 的 errorFile = 父 stdout 面）。
+#[cfg(all(unix, feature = "exec"))]
 fn dup_parent_stdout_fd() -> std::os::fd::OwnedFd {
-    #[cfg(unix)]
     {
         use std::os::fd::FromRawFd;
         let raw = unsafe { libc::dup(1) };
@@ -857,14 +869,6 @@ fn dup_parent_stdout_fd() -> std::os::fd::OwnedFd {
         } else {
             unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) }
         }
-    }
-    #[cfg(not(unix))]
-    {
-        std::os::fd::OwnedFd::from(
-            std::fs::File::open(std::path::Path::new("/dev/null")).unwrap_or_else(|_| {
-                panic!("pipe for command could not be created")
-            }),
-        )
     }
 }
 
@@ -1389,16 +1393,16 @@ pub fn cmd_flush(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         reflected_flush_write(interp, chan_id)?;
         return Ok(Value::empty());
     }
-    let (writable, r) = {
-        let mut ch = interp.channels.get_mut(chan_id).unwrap();
-        (ch.is_writable(), if ch.is_writable() { Some(ch.flush()) } else { None })
-    };
+    let writable = interp.channels.get(chan_id).map(|ch| ch.is_writable()).unwrap_or(false);
     if !writable {
         return Err(not_opened(interp, chan_id, false));
     }
-    // stage 排空前置（Tcl_Flush → FlushChannel 全队列出射）。
+    // Tcl_Flush 语义：先把 stage 全量落到通道（FlushChannel 的写队列
+    // 出射），再 flush 通道本体——顺序不可反：变换通道的引擎喂入与
+    // async socket 的缓冲外送都发生在通道 flush 内。
     flush_out_stage_pre(interp, chan_id)?;
-    r.unwrap().map_err(|e| flush_io_err(interp, chan_id, &e))?;
+    let r = interp.channels.get_mut(chan_id).unwrap().flush();
+    r.map_err(|e| flush_io_err(interp, chan_id, &e))?;
     Ok(Value::empty())
 }
 

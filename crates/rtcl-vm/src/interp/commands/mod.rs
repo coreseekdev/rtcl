@@ -22,6 +22,7 @@ pub mod regexp_cmds;
 pub use rtcl_regexp_spencer as regexp_spencer;
 #[cfg(feature = "clock")]
 pub mod clock;
+#[cfg(feature = "clock")]
 pub mod clock_date;
 #[cfg(feature = "package")]
 pub mod package;

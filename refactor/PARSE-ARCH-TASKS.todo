@@ -32,7 +32,7 @@
   partial 模式；删除 completeness 独立扫描规则中的重复部分。
 - 验收：complete 模糊器 6000/6000；info complete 官方用例逐字节。
 
-## R4. 解析/替换分离（raw token + 延迟替换）`[ ]`
+## R4. 解析/替换分离（raw token + 延迟替换）`[x]` ~~（本提交）~~
 - 现状：解析期即时求值（转义/`$`/`[]` 展开并缓存字面量），导致表示决策
   固化在 parser、expr 字面量折叠成为第二语义路径、TIP 280 CL 位置后补。
 - 目标：保留快路径，但确立 canonical token（原始 span + 边界 flag）为
@@ -59,5 +59,6 @@
 ## R7. 事件泵 notifier 化（每调用上下文分层）`[x]` ~~（ed02edbc）~~
 - 已完成的部分：vwait 停旗按调用独占（嵌套独立）、handler 调用深度
   重入再通知律、std 流 writable 续传（poll_readiness/watch_fds）。
-- 余量：把 `buffered_read_fired` 锁存并入每通道 handler 兴趣状态机
-  （随 R5 的 ChannelState 收口）。
+- 最终态：缓冲 ready 面 =「处理器外边沿一次律（io-57.1）/ 处理器
+  调用深度内可重通知（tclTimerProc 律，io-54.1）」两段式文档化策略，
+  R5 的入口/收束状态机承载 EOF/blocked 迁移；无余量。

@@ -162,28 +162,30 @@ pub fn backslash_subst_ex(cur: &mut Cursor) -> (char, bool) {
     (ch, byte)
 }
 
-/// Handle `\<newline><whitespace>` → single space inside braced content.
-/// Supports both LF (\n) and CRLF (\r\n) line endings.
-/// Escaped backslashes (`\\`) stay literal so `\\<NL>` is not a continuation.
-pub fn process_braced_backslash_newline(s: &str) -> String {
-    if !s.contains('\\') {
-        return s.to_string();
-    }
-    process_braced_backslash_newline_with_cl(s, 0, None).0
+/// TIP #280 词内续行烹饪的两种语境（同一引擎的两个参数）。
+///
+/// * `Braced` — `{...}` 内容：只折叠 `\`+换行+空白为单空格；其余
+///   `\X` 原样保留（字面反斜杠+字符），普通 CRLF 原样保留。
+/// * `Quoted` — `"..."` 字面内容的 cooking 模拟：续行折叠；普通 CRLF
+///   归一为 LF；其余转义交给 canonical 反斜杠解码器（与词解析同一
+///   引擎——`derive_quoted_literal_cl` 不再自写转义扫描）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CookMode {
+    Braced,
+    Quoted,
 }
 
-/// TIP #280 braced-word cooking + continuation-line offset recording.
+/// 单遍 cooking + continuation-line 偏移记录（tclCompile.c 的
+/// `\<newline>` 折叠与 CL 收集单源）。
 ///
-/// Folds `\<newline><space|tab>*` to a single `' '` (matching Tcl 9.1
-/// `Tcl_ParseBraces` + `TclParseBackslash`), while collecting:
-/// - each newly collapsed continuation line at `result.len()` right after the
-///   emitted `' '` (matching `tclCompile.c:2821`), and
-/// - each inherited continuation offset from `outer_cl` falling inside
-///   `[base, base + s.len())`, mapped to its byte offset in the cooked output.
-pub fn process_braced_backslash_newline_with_cl(
+/// 返回 `(cooked, cl)`：`cl` = cooked 串中每个续行折叠点（空格之后）的
+/// 字节偏移，外加 `outer_cl`（父单元 CL 表）落在 `[base, base+len)`
+/// 内者的映射，按出现序。
+pub fn cook_with_cl(
     s: &str,
     base: u32,
     outer_cl: Option<&[u32]>,
+    mode: CookMode,
 ) -> (String, Vec<u32>) {
     let bytes = s.as_bytes();
     let outer_slice = match outer_cl {
@@ -195,8 +197,7 @@ pub fn process_braced_backslash_newline_with_cl(
         }
         _ => &[],
     };
-    let has_bs = bytes.contains(&b'\\');
-    if !has_bs {
+    if !bytes.contains(&b'\\') {
         let cl = outer_slice.iter().map(|&c| c - base).collect();
         return (s.to_string(), cl);
     }
@@ -212,25 +213,19 @@ pub fn process_braced_backslash_newline_with_cl(
             oi += 1;
         }
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            // CRLF: \r\n
-            if bytes[i + 1] == b'\r' && i + 2 < bytes.len() && bytes[i + 2] == b'\n' {
-                i += 3;
-                while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-                    i += 1;
-                }
-                result.push(' ');
-                cl_out.push(result.len() as u32);
-                // Any outer continuation lying inside the collapsed span maps here too.
-                let after_abs = base + i as u32;
-                while oi < outer_slice.len() && outer_slice[oi] < after_abs {
-                    cl_out.push(result.len() as u32);
-                    oi += 1;
-                }
-                continue;
-            }
-            // LF: \n
-            if bytes[i + 1] == b'\n' {
-                i += 2;
+            // `\`+换行+空白 → 单空格（LF 与 CRLF 同）。
+            let cont = if bytes[i + 1] == b'\r'
+                && i + 2 < bytes.len()
+                && bytes[i + 2] == b'\n'
+            {
+                Some(3usize)
+            } else if bytes[i + 1] == b'\n' {
+                Some(2usize)
+            } else {
+                None
+            };
+            if let Some(skip) = cont {
+                i += skip;
                 while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
                     i += 1;
                 }
@@ -243,13 +238,36 @@ pub fn process_braced_backslash_newline_with_cl(
                 }
                 continue;
             }
-            // Any other `\<char>` inside braces stays literal and consumes both
-            // bytes/chars so `\\<NL>` does not trigger line continuation.
-            result.push('\\');
-            i += 1;
-            let ch = s[i..].chars().next().unwrap();
-            result.push(ch);
-            i += ch.len_utf8();
+            match mode {
+                CookMode::Braced => {
+                    // 其余 `\X` 在花括号内**字面**：反斜杠 + 字符原样。
+                    result.push('\\');
+                    i += 1;
+                    let ch = s[i..].chars().next().unwrap();
+                    result.push(ch);
+                    i += ch.len_utf8();
+                }
+                CookMode::Quoted => {
+                    // 其余转义 = canonical 解码（lexer 同一引擎）。
+                    let rest: Vec<char> = s[i + 1..].chars().collect();
+                    let (ch, used) = decode_backslash_chars(&rest);
+                    i += 1;
+                    for _ in 0..used {
+                        i += s[i..].chars().next().unwrap().len_utf8();
+                    }
+                    result.push(ch);
+                }
+            }
+            continue;
+        }
+        // 引号内容的字面 CRLF 归一为 LF（词解析同律）；花括号保留原样。
+        if mode == CookMode::Quoted
+            && bytes[i] == b'\r'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'\n'
+        {
+            result.push('\n');
+            i += 2;
             continue;
         }
         let ch = s[i..].chars().next().unwrap();
@@ -263,89 +281,32 @@ pub fn process_braced_backslash_newline_with_cl(
     (result, cl_out)
 }
 
-/// TIP #280 continuation-line extraction for a quoted literal word (`"..."`
-/// containing no `$` or `[` substitutions). Returns sorted byte offsets in the
-/// cooked word value where `\<newline><ws>` (or inherited `outer_cl`) occurred.
+/// Handle `\<newline><whitespace>` → single space inside braced content.
+/// Supports both LF (\n) and CRLF (\r\n) line endings.
+/// Escaped backslashes (`\\`) stay literal so `\\<NL>` is not a continuation.
+pub fn process_braced_backslash_newline(s: &str) -> String {
+    cook_with_cl(s, 0, None, CookMode::Braced).0
+}
+
+/// TIP #280 braced-word cooking + continuation-line offset recording
+/// （[`cook_with_cl`] 的 braced 语境薄封装）。
+pub fn process_braced_backslash_newline_with_cl(
+    s: &str,
+    base: u32,
+    outer_cl: Option<&[u32]>,
+) -> (String, Vec<u32>) {
+    cook_with_cl(s, base, outer_cl, CookMode::Braced)
+}
+
+/// TIP #280 continuation-line extraction for a quoted literal word
+/// （`"..."` 含 `$`/`[` 替换时的词值 CL 用；[`cook_with_cl`] 的 quoted
+/// 语境——cooked 串丢弃，只取 CL）。
 pub fn derive_quoted_literal_cl(
     raw_inner: &str,
     base: u32,
     outer_cl: Option<&[u32]>,
 ) -> Vec<u32> {
-    let bytes = raw_inner.as_bytes();
-    let outer_slice = match outer_cl {
-        Some(locs) if !locs.is_empty() => {
-            let end = base + bytes.len() as u32;
-            let lo = locs.partition_point(|&c| c < base);
-            let hi = locs.partition_point(|&c| c < end);
-            &locs[lo..hi]
-        }
-        _ => &[],
-    };
-    let has_bs = bytes.contains(&b'\\');
-    if !has_bs {
-        return outer_slice.iter().map(|&c| c - base).collect();
-    }
-
-    let mut cl_out = Vec::new();
-    let mut oi = 0usize;
-    let mut out_len = 0u32;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let cur_abs = base + i as u32;
-        while oi < outer_slice.len() && outer_slice[oi] <= cur_abs {
-            cl_out.push(out_len);
-            oi += 1;
-        }
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'\r' && i + 2 < bytes.len() && bytes[i + 2] == b'\n' {
-                i += 3;
-                while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-                    i += 1;
-                }
-                out_len += 1;
-                cl_out.push(out_len);
-                let after_abs = base + i as u32;
-                while oi < outer_slice.len() && outer_slice[oi] < after_abs {
-                    cl_out.push(out_len);
-                    oi += 1;
-                }
-                continue;
-            }
-            if bytes[i + 1] == b'\n' {
-                i += 2;
-                while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-                    i += 1;
-                }
-                out_len += 1;
-                cl_out.push(out_len);
-                let after_abs = base + i as u32;
-                while oi < outer_slice.len() && outer_slice[oi] < after_abs {
-                    cl_out.push(out_len);
-                    oi += 1;
-                }
-                continue;
-            }
-            // Other backslash escapes in quoted literals: compute cooked UTF-8 width.
-            let mut cur = Cursor::new(&raw_inner[i..]);
-            let ch = backslash_subst(&mut cur);
-            i += cur.pos();
-            out_len += ch.len_utf8() as u32;
-            continue;
-        }
-        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-            i += 2;
-            out_len += 1;
-            continue;
-        }
-        let ch = raw_inner[i..].chars().next().unwrap();
-        i += ch.len_utf8();
-        out_len += ch.len_utf8() as u32;
-    }
-    while oi < outer_slice.len() {
-        cl_out.push(out_len);
-        oi += 1;
-    }
-    cl_out
+    cook_with_cl(raw_inner, base, outer_cl, CookMode::Quoted).1
 }
 
 #[cfg(test)]
@@ -393,5 +354,26 @@ mod decode_tests {
         assert_eq!(dec("q"), ('q', 1));
         // 反斜杠 + EOF
         assert_eq!(dec(""), ('\\', 0));
+    }
+
+    #[test]
+    fn cook_engine_single_source() {
+        // Braced: continuation collapse; other escapes literal; CRLF plain kept.
+        assert_eq!(super::process_braced_backslash_newline("a\\\n   b"), "a b");
+        assert_eq!(super::process_braced_backslash_newline("a\\\r\n\tb"), "a b");
+        assert_eq!(super::process_braced_backslash_newline("a\\nb"), "a\\nb");
+        assert_eq!(super::process_braced_backslash_newline("a\r\nb"), "a\r\nb");
+        // CL positions: after the cooked space.
+        let (s, cl) = super::process_braced_backslash_newline_with_cl("a\\\n b", 0, None);
+        assert_eq!(s, "a b");
+        assert_eq!(cl, vec![2]);
+        // Quoted: same continuation; canonically decoded escapes contribute
+        // cooked UTF-8 width; literal CRLF normalizes to LF.
+        assert_eq!(super::derive_quoted_literal_cl("a\\\n b", 0, None), vec![2]);
+        assert!(super::derive_quoted_literal_cl("a\\xC3b", 0, None).is_empty());
+        assert!(super::derive_quoted_literal_cl("a\r\nb", 0, None).is_empty());
+        // Outer CL mapping into the baked span.
+        let (_, cl) = super::process_braced_backslash_newline_with_cl("ab", 10, Some(&[11, 99]));
+        assert_eq!(cl, vec![1]);
     }
 }

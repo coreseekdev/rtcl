@@ -1255,7 +1255,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     _ => {
                         crate::interp::commands::list::set_error_code(
                             interp,
-                            &format!("TCL LOOKUP INTERP {{{}}}", name),
+                            &ec::lookup_interp(&name),
                         );
                         Err(Error::runtime(
                             format!("could not find interpreter \"{name}\""),
@@ -2140,7 +2140,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if n > top_level as i64 || n <= -(top_level as i64) {
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP LEVEL {}", crate::value::tcl_quote(args[2].as_str())),
+                    &ec::lookup_level(&crate::value::tcl_quote(args[2].as_str())),
                 );
                 return Err(Error::runtime(
                     format!("bad level \"{}\"", args[2].as_str()),
@@ -3095,7 +3095,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 156 名全量候选，两文案必然不同）。
                 set_error_code(
                     interp,
-                    &format!("TCL LOOKUP INDEX instruction {}", crate::value::tcl_quote(other)),
+                    &ec::lookup_index_instruction(&crate::value::tcl_quote(other)),
                 );
                 return Err(Error::runtime(
                     format!(
@@ -4697,7 +4697,7 @@ pub(crate) fn index_in_table(
             kind, message, word, must
         ))
     };
-    Err((e, format!("TCL LOOKUP INDEX {} {}", message, crate::value::tcl_quote(word))))
+    Err((e, ec::lookup_index(&message, &crate::value::tcl_quote(word))))
 }
 
 fn prefix_match(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<Value> {

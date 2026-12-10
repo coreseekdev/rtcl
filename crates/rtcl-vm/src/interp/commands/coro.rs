@@ -97,6 +97,7 @@ pub(crate) struct Coroutine {
 }
 
 use std::rc::Rc;
+use crate::interp::error_code as ec;
 
 /// `coroutine name cmd ?arg ...?` — create the coroutine, register the
 /// resume command `name` (deleted on completion), then run the first
@@ -692,7 +693,7 @@ pub fn cmd_coro_type(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let Some(key) = resolve_record(interp, raw) else {
         super::list::set_error_code(
             interp,
-            &format!("TCL LOOKUP COROUTINE {}", crate::value::tcl_quote(raw)),
+            &ec::lookup_coroutine(&crate::value::tcl_quote(raw)),
         );
         return Err(Error::Msg(
             "can only get coroutine type of a coroutine".to_string(),

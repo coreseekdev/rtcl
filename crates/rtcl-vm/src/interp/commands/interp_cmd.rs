@@ -256,7 +256,7 @@ impl Failure {
 fn no_interp(path: &str) -> Failure {
     Failure::new(
         format!("could not find interpreter \"{}\"", path),
-        &format!("TCL LOOKUP INTERP {}", crate::value::tcl_quote(path)),
+        &ec::lookup_interp(&crate::value::tcl_quote(path)),
     )
 }
 
@@ -1036,7 +1036,7 @@ impl Interp {
         let Some(hidden) = self.hidden_cmds.get(token).cloned() else {
             return Err(Failure::new(
                 format!("unknown hidden command \"{}\"", token),
-                &format!("TCL LOOKUP HIDDENTOKEN {}", crate::value::tcl_quote(token)),
+                &ec::lookup_hiddentoken(&crate::value::tcl_quote(token)),
             ));
         };
         if self.has_command(name) {
@@ -1215,7 +1215,7 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let Some(hidden) = interp.hidden_cmds.get(name).cloned() else {
         super::list::set_error_code(
             interp,
-            &format!("TCL LOOKUP HIDDENTOKEN {}", crate::value::tcl_quote(name)),
+            &ec::lookup_hiddentoken(&crate::value::tcl_quote(name)),
         );
         return Err(Error::runtime(
             format!("invalid hidden command name \"{}\"", name),
@@ -1735,7 +1735,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let Some(target) = found else {
                 return Err(Failure::new(
                     format!("alias \"{}\" in path \"{}\" not found", name, path),
-                    &format!("TCL LOOKUP ALIAS {}", crate::value::tcl_quote(&name)),
+                    &ec::lookup_alias(&crate::value::tcl_quote(&name)),
                 )
                 .raise(interp));
             };
@@ -2125,7 +2125,7 @@ fn alias_delete(interp: &mut Interp, path: &str, name: &str) -> Result<Value> {
         let Some(key) = child.alias_key(name) else {
             return Err(Failure::new(
                 format!("alias \"{}\" not found", name),
-                &format!("TCL LOOKUP ALIAS {}", crate::value::tcl_quote(name)),
+                &ec::lookup_alias(&crate::value::tcl_quote(name)),
             ));
         };
         child.cross_aliases.remove(&key);

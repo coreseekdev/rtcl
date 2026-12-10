@@ -32,7 +32,10 @@ n=$(grep -rn 'eval_with_cl(' crates/rtcl-vm/src --include='*.rs' | grep -v 'src/
 # 7. 固定 TCL/NONE 错误码只允许 error_code.rs（禁止 set_error_code 字面量）。
 n=$(grep -rn -E 'set_error_code\([^,]*, *"(NONE|TCL [A-Z_ ]+)"' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)
 [ "$n" -eq 0 ] || { echo "boundaries: raw TCL error code ($n)"; fail=1; }
-# 8. 尺寸红线测试在位。
+# 8. TCL LOOKUP 动态码只允许 error_code.rs 构造。
+n=$(grep -rn 'format!("TCL LOOKUP' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)
+[ "$n" -eq 0 ] || { echo "boundaries: raw TCL LOOKUP format ($n)"; fail=1; }
+# 9. 尺寸红线测试在位。
 [ -f crates/rtcl-vm/tests/arch_budgets.rs ] || { echo "boundaries: arch_budgets.rs missing"; fail=1; }
 [ $fail -eq 0 ] && echo "boundaries: ok"
 exit $fail

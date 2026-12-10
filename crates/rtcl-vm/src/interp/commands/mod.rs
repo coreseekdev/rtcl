@@ -1,5 +1,7 @@
 //! Command implementations, split by category.
 
+use crate::interp::error_code as ec;
+
 pub mod control;
 pub mod loops;
 pub mod string_cmds;
@@ -39,7 +41,7 @@ pub mod dynmod;
 pub(crate) fn chan_not_found(interp: &mut super::Interp, id: &str) -> crate::error::Error {
     list::set_error_code(
         interp,
-        &format!("TCL LOOKUP CHANNEL {}", crate::value::tcl_quote(id)),
+        &ec::lookup_channel(&crate::value::tcl_quote(id)),
     );
     crate::error::Error::runtime(
         format!("can not find channel named \"{}\"", id),

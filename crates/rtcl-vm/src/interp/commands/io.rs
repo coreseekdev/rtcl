@@ -312,7 +312,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn puts_chan_not_found(interp: &mut Interp, id: &str) -> Error {
     super::list::set_error_code(
         interp,
-        &format!("TCL LOOKUP CHANNEL {}", crate::value::tcl_quote(id)),
+        &ec::lookup_channel(&crate::value::tcl_quote(id)),
     );
     Error::runtime(
         format!("can not find channel named \"{}\"", id),
@@ -399,7 +399,7 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if !crate::encoding::known(enc) {
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP ENCODING {enc}"),
+                    &ec::lookup_encoding(&enc),
                 );
                 return Err(Error::Msg(format!("unknown encoding \"{enc}\"")));
             }

@@ -1162,7 +1162,7 @@ pub(super) fn resolve_class_arg(interp: &mut Interp, typed: &str) -> std::result
     } else {
         // tclsh（TclOOGetClassFromObj）：存在但不是类 → `"X" is not a
         // class`（带引号；实测 p16，与 info class 全部子命令一致）。
-        crate::interp::commands::list::set_error_code(interp, &format!("TCL LOOKUP CLASS {typed}"));
+        crate::interp::commands::list::set_error_code(interp, &ec::lookup_class(&typed));
         Err(Error::Msg(format!("\"{}\" is not a class", typed)))
     }
 }
@@ -1386,7 +1386,7 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
                     None => {
                         crate::interp::commands::list::set_error_code(
                             interp,
-                            &format!("TCL LOOKUP INDEX kind {}", args[4].as_str()),
+                            &ec::lookup_index_kind(&args[4].as_str()),
                         );
                         return Err(Error::Msg(format!(
                             "bad kind \"{}\": must be -class or -instance",

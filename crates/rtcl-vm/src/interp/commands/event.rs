@@ -111,7 +111,7 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Err(()) => {
             super::list::set_error_code(
                 interp,
-                &format!("TCL LOOKUP INDEX {{event name}} {}", event),
+                &ec::lookup_index_event_name(&event),
             );
             return Err(Error::Msg(format!(
                 "bad event name \"{}\": must be readable or writable",
@@ -184,7 +184,7 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         other => {
             super::list::set_error_code(
                 interp,
-                &format!("TCL LOOKUP INDEX {{event name}} {}", other),
+                &ec::lookup_index_event_name(&other),
             );
             Err(Error::Msg(format!(
                 "bad event name \"{}\": must be readable or writable",

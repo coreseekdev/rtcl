@@ -241,7 +241,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // INST_DICT_GET 指令名，eval 形同——C4 实测）。
                         super::list::set_error_code(
                             interp,
-                            &format!("TCL LOOKUP DICT {}", crate::value::tcl_quote(key)),
+                            &ec::lookup_dict(&crate::value::tcl_quote(key)),
                         );
                         interp.error_state.stack.set_pending_inner(Some("dictGet".to_string()));
                         Err(Error::runtime(
@@ -261,7 +261,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     None => {
                         super::list::set_error_code(
                             interp,
-                            &format!("TCL LOOKUP DICT {}", crate::value::tcl_quote(key)),
+                            &ec::lookup_dict(&crate::value::tcl_quote(key)),
                         );
                         interp.error_state.stack.set_pending_inner(Some("dictGet".to_string()));
                         return Err(Error::runtime(

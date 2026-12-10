@@ -816,7 +816,7 @@ pub(super) extern "Rust" fn cmd_oo_unknown_definition(interp: &mut Interp, args:
     let no_match = |interp: &mut Interp| -> Error {
         crate::interp::commands::list::set_error_code(
             interp,
-            &format!("TCL LOOKUP COMMAND {sought}"),
+            &ec::lookup_command(&sought),
         );
         Error::InvalidCommand { name: sought.to_string() }
     };
@@ -1546,7 +1546,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                     None => {
                         crate::interp::commands::list::set_error_code(
                             interp,
-                            &format!("TCL LOOKUP INDEX kind {}", rest[0].as_str()),
+                            &ec::lookup_index_kind(&rest[0].as_str()),
                         );
                         return Err(Error::Msg(format!(
                             "bad kind \"{}\": must be -class or -instance",
@@ -1577,7 +1577,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 if !interp.ns_exists(&canon) {
                     crate::interp::commands::list::set_error_code(
                         interp,
-                        &format!("TCL LOOKUP NAMESPACE {ns_arg}"),
+                        &ec::lookup_namespace(&ns_arg),
                     );
                     return Err(Error::Msg(format!(
                         "namespace \"{}\" not found in \"{}\"",

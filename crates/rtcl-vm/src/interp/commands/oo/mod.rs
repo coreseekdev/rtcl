@@ -55,13 +55,13 @@ macro_rules! does_not_refer {
         if $kind_obj {
             crate::interp::commands::list::set_error_code(
                 $interp,
-                &format!("TCL LOOKUP OBJECT {}", crate::value::tcl_quote(typed)),
+                &ec::lookup_object(&crate::value::tcl_quote(typed)),
             );
             Error::Msg(format!("{} does not refer to an object", typed))
         } else {
             crate::interp::commands::list::set_error_code(
                 $interp,
-                &format!("TCL LOOKUP CLASS {}", crate::value::tcl_quote(typed)),
+                &ec::lookup_class(&crate::value::tcl_quote(typed)),
             );
             Error::Msg(format!("{} does not refer to a class", typed))
         }
@@ -88,6 +88,7 @@ use info::*;
 use lifecycle::*;
 use model::*;
 use resolve::*;
+use crate::interp::error_code as ec;
 
 // ── init ───────────────────────────────────────────────────────────────
 

@@ -119,3 +119,15 @@ code_fn!(lookup_argument, "TCL LOOKUP ARGUMENT");
 code_fn!(lookup_array, "TCL LOOKUP ARRAY");
 code_fn!(lookup_namespace, "TCL LOOKUP NAMESPACE");
 code_fn!(lookup_method, "TCL LOOKUP METHOD");
+code_fn!(lookup_coroutine, "TCL LOOKUP COROUTINE");
+code_fn!(lookup_dict, "TCL LOOKUP DICT");
+code_fn!(lookup_alias, "TCL LOOKUP ALIAS");
+code_fn!(lookup_hiddentoken, "TCL LOOKUP HIDDENTOKEN");
+code_fn!(lookup_interp, "TCL LOOKUP INTERP");
+code_fn!(lookup_index_instruction, "TCL LOOKUP INDEX instruction");
+code_fn!(lookup_index_origin, "TCL LOOKUP INDEX origin");
+code_fn!(lookup_index_kind, "TCL LOOKUP INDEX kind");
+code_fn!(lookup_index_event_name, "TCL LOOKUP INDEX {event name}");
+pub(crate) fn lookup_index(kind: &str, arg: &str) -> String {
+    format!("TCL LOOKUP INDEX {} {}", kind, arg)
+}

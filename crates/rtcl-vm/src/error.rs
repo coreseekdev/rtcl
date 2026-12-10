@@ -659,7 +659,7 @@ impl Error {
                 lookup_varname(message)
             }
             Error::InvalidCommand { name } => {
-                format!("TCL LOOKUP COMMAND {}", crate::value::tcl_quote(name))
+                ec::lookup_command(&crate::value::tcl_quote(name))
             }
             // The message says "no such variable", but the entry is there:
             // tclsh found the Var, which makes it a read, not a lookup.
@@ -668,7 +668,7 @@ impl Error {
                 // An element read of a wholly-missing array (`$zz(5)`)
                 // blames the base name: `TCL LOOKUP VARNAME zz`.
                 let base = name.split('(').next().unwrap_or(name);
-                format!("TCL LOOKUP VARNAME {}", crate::value::tcl_quote(base))
+                ec::lookup_varname(&crate::value::tcl_quote(base))
             }
             Error::WrongNumArgs { .. } | Error::WrongArgsMsg(_) => {
                 "TCL WRONGARGS".to_string()

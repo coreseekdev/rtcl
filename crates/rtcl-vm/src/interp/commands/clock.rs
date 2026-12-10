@@ -61,7 +61,7 @@ fn clock_match_option(
 
 #[cold]
 fn clock_bad_unit_err(interp: &mut Interp, unit: &str) -> Error {
-    set_error_code(interp, &format!("TCL LOOKUP INDEX unit {unit}"));
+    set_error_code(interp, &ec::lookup_index_unit(&unit));
     Error::Msg(format!(
         "bad unit \"{unit}\": must be years, months, week, weeks, days, weekdays, hours, minutes, or seconds"
     ))

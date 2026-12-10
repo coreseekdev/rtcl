@@ -1206,7 +1206,7 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let other = args[3].as_str();
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP INDEX origin {}", crate::value::tcl_quote(other)),
+                    &ec::lookup_index_origin(&crate::value::tcl_quote(other)),
                 );
                 return Err(Error::runtime(
                     format!("bad origin \"{}\": must be start, current, or end", other),
@@ -1258,7 +1258,7 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let other = args[3].as_str();
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP INDEX origin {}", crate::value::tcl_quote(other)),
+                    &ec::lookup_index_origin(&crate::value::tcl_quote(other)),
                 );
                 return Err(Error::runtime(
                     format!("bad origin \"{}\": must be start, current, or end", other),
@@ -3239,7 +3239,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Err(()) => {
             interp.global_insert(
                 "errorCode".to_string(),
-                Value::from_str(&format!("TCL LOOKUP SUBCOMMAND {}", crate::value::tcl_quote(sub))),
+                Value::from_str(&ec::lookup_subcommand(&crate::value::tcl_quote(sub))),
             );
             interp.error_state.set_err_code_raised(true);
             return Err(Error::runtime(
@@ -3613,7 +3613,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn chan_not_found_reflected(interp: &mut Interp, id: &str) -> Error {
     interp.global_insert(
         "errorCode".to_string(),
-        Value::from_str(&format!("TCL LOOKUP CHANNEL {}", crate::value::tcl_quote(id))),
+        Value::from_str(&ec::lookup_channel(&crate::value::tcl_quote(id))),
     );
     interp.error_state.set_err_code_raised(true);
     Error::runtime(
@@ -4047,7 +4047,7 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
         if args.len() - i == 2 {
             super::list::set_error_code(
                 interp,
-                &format!("TCL LOOKUP INDEX option {}", crate::value::tcl_quote(args[i].as_str())),
+                &ec::lookup_index_option(&crate::value::tcl_quote(args[i].as_str())),
             );
             return Err(Error::runtime(
                 format!(

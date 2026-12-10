@@ -550,7 +550,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if !interp.ns_exists(&qualified) {
             super::list::set_error_code(
                 interp,
-                &format!("TCL LOOKUP NAMESPACE {}", crate::value::tcl_quote(&qualified)),
+                &ec::lookup_namespace(&crate::value::tcl_quote(&qualified)),
             );
             return Err(Error::runtime(
                 format!("namespace \"{}\" not found", qualified),
@@ -2027,7 +2027,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // tclsh: can't rename "name": command doesn't exist
     super::list::set_error_code(
         interp,
-        &format!("TCL LOOKUP COMMAND {}", crate::value::tcl_quote(&old_name)),
+        &ec::lookup_command(&crate::value::tcl_quote(&old_name)),
     );
     Err(Error::runtime(
         format!("can't rename \"{}\": command doesn't exist", old_name),

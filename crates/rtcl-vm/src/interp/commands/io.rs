@@ -228,8 +228,9 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if !interp.channels.get(chan_id).map(|ch| ch.is_writable()).unwrap_or(false) {
             return Err(chan_io::not_opened(interp, chan_id, false));
         }
-        if chan_io::has_copy_job(interp, chan_id) {
-            // tclsh：后台拷贝占用期间 puts → file busy（EC POSIX EBUSY）。
+        if chan_io::is_copy_target(interp, chan_id) {
+            // tclsh：后台拷贝写目标占用期间 puts → file busy（EC POSIX EBUSY）。
+            // 仅写目标方向（tclIO.c BUSY_STATE 方向律）。
             return Err(chan_io::copy_busy_error(interp, chan_id, false));
         }
 

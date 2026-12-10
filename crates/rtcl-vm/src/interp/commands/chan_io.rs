@@ -1028,7 +1028,7 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     {
         return Err(not_opened(interp, chan_id, true));
     }
-    if has_copy_job(interp, chan_id) {
+    if is_copy_source(interp, chan_id) {
         return Err(copy_busy_error(interp, chan_id, true));
     }
     // A 面 attach_read_data：strict 判废读错误的 -data 载荷抬升
@@ -1105,7 +1105,7 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     {
         return Err(not_opened(interp, chan_id, true));
     }
-    if has_copy_job(interp, chan_id) {
+    if is_copy_source(interp, chan_id) {
         return Err(copy_busy_error(interp, chan_id, true));
     }
     // stage 排空前置（读面 out_buf 排空契约的 stage 对称面）。
@@ -3913,14 +3913,16 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
     }
     // 任一端被后台拷贝占用 → busy（读端形优先）。fcopy 面文案 =
     // `channel "X" is busy`（io-52.1/52.2 oracle 钉形；EC NONE 实测）。
-    if has_copy_job(interp, &from) {
+    // 读源占用 → busy；写目标占用不拦（tclIO.c BUSY_STATE 方向律——
+    // 多向 fcopy：同一通道同时是另一路的写目标）。
+    if is_copy_source(interp, &from) {
         super::list::set_error_code(interp, "NONE");
         return Err(Error::runtime(
             format!("channel \"{}\" is busy", from),
             crate::error::ErrorCode::Io,
         ));
     }
-    if has_copy_job(interp, &to) {
+    if is_copy_target(interp, &to) {
         super::list::set_error_code(interp, "NONE");
         return Err(Error::runtime(
             format!("channel \"{}\" is busy", to),
@@ -4304,6 +4306,18 @@ pub(crate) fn has_copy_job(interp: &Interp, id: &str) -> bool {
     interp.copy_jobs.iter().any(|j| j.from == id || j.to == id)
 }
 
+/// 通道是否为后台拷贝的**读源**（tclIO.c `statePtr->csPtrR`）。
+/// 读/gets/copy 读端只与读占用冲突；同一通道可同时做另一路拷贝的
+/// 写目标（io-53.10 多向 fcopy 的 BUSY_STATE 方向律）。
+pub(crate) fn is_copy_source(interp: &Interp, id: &str) -> bool {
+    interp.copy_jobs.iter().any(|j| j.from == id)
+}
+
+/// 通道是否为后台拷贝的**写目标**（tclIO.c `statePtr->csPtrW`）。
+pub(crate) fn is_copy_target(interp: &Interp, id: &str) -> bool {
+    interp.copy_jobs.iter().any(|j| j.to == id)
+}
+
 /// 撤掉涉及 `id` 的后台拷贝（close 静默中止：无回调、无错误）。
 pub(crate) fn cancel_copy_jobs(interp: &mut Interp, id: &str) {
     // oracle CloseChannel 中止拷贝面：StopCopy 对两端记账还原（阻塞旗
@@ -4562,14 +4576,21 @@ fn fire_own_channel_events(
     fired
 }
 
-/// 泵送后台拷贝（LIFO——tclsh 三并发实测 C/B/A）。文件类通道一次泵
-/// 移完全部可移数据（tclsh 单次事件排空整个拷贝、单回调收累计总数）；
-/// 完成即回调并摘除任务。回调错误走后台错误转储（stderr 立即），
-/// 任务终止。通道已关 → 静默中止。
+/// 泵送后台拷贝（每趟**逐任务各推进一步**，旧任务优先级：tclsh 每个
+/// 拷贝各挂源的 notifier，事件到达只驱动对应那一路）。文件类通道一次
+/// 泵移完全部可移数据（tclsh 单次事件排空整个拷贝、单回调收累计
+/// 总数）；完成即回调并摘除任务。回调错误走后台错误转储（stderr
+/// 立即），任务终止。通道已关 → 静默中止。
+///
+/// io-53.10（多向 fcopy）：原形 LIFO + 首个 Pending 即 `break`，两路
+/// 拷贝都在等各自源数据时后入队者恒顶在前面——先入队那路永远轮不到
+/// （AB/BA 双向穿过同一对 socket 时 100% 挂死，泵程在可读 fd 上热旋）。
+/// oracle 的等价物是 per-源 fd 事件，单趟应把每个可推进的任务都走一步。
 pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> usize {
     let mut fired = 0;
-    while !interp.copy_jobs.is_empty() {
-        let mut job = interp.copy_jobs.pop().unwrap();
+    let jobs = std::mem::take(&mut interp.copy_jobs);
+    let mut pending: Vec<ChanCopyJob> = Vec::new();
+    for mut job in jobs {
         let outcome = run_copy_job(interp, &mut job);
         match outcome {
             CopyStep::Pending => {
@@ -4578,9 +4599,8 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                 }
                 // X13/io-53.3（oracle TclCopyChannel 非阻塞律
                 // 2026-12-09）：源现无数据（EAGAIN 面）——job 回队，
-                // 让到下一泵程（readable 到达再续）；本泵程不再顶旋。
-                interp.copy_jobs.push(job);
-                break;
+                // 让到下一泵程（readable 到达再续）；本趟不再对它顶旋。
+                pending.push(job);
             }
             CopyStep::Done(total) => {
                 // oracle CopyData 终面（tclIO.c 9676）：FlushChannel 排
@@ -4669,6 +4689,9 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
             }
         }
     }
+    // 回调里新注册的 fcopy 已在 interp.copy_jobs；本轮 Pending 任务接
+    // 尾——下一趟取尾先服务旧任务（旧任务优先序）。
+    interp.copy_jobs.extend(pending);
     fired
 }
 

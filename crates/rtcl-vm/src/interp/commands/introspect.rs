@@ -289,7 +289,7 @@ pub fn cmd_upcall(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_unknown(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Default unknown handler: just error
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage("unknown", 2, args.len(), "cmdName ?arg ...?"));
+        return Err(Error::wrong_args_with_usage("unknown", 2, args.len(), crate::interp::registry::usage("unknown")));
     }
     Err(Error::invalid_command(args[1].as_str()))
 }

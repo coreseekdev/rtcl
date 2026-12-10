@@ -1216,3 +1216,53 @@ impl Interp {
         None
     }
 }
+
+/// Usage string of a registered command (single source: CmdEntry).
+pub(crate) fn usage(name: &str) -> &'static str {
+    for table in [
+        CMD_TABLE, CMD_TABLE_ENSEMBLE, CMD_TABLE_MATHFUNC, CMD_TABLE_CLOCK,
+        CMD_TABLE_PKG, CMD_TABLE_FILE, CMD_TABLE_IO, CMD_TABLE_EXEC,
+        CMD_TABLE_REGEXP, CMD_TABLE_SIGNAL, CMD_TABLE_ENV, CMD_TABLE_EVENT,
+    ] {
+        if let Some(e) = table.iter().find(|e| e.name == name) {
+            return e.usage;
+        }
+    }
+    panic!("usage: unregistered command {name}");
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::usage;
+
+    #[test]
+    fn usage_lookup_covers_sites() {
+        let names = [
+            "cd",
+            "close",
+            "const",
+            "dict",
+            "eof",
+            "exit",
+            "fblocked",
+            "fconfigure",
+            "flush",
+            "for",
+            "gets",
+            "interp",
+            "pid",
+            "puts",
+            "rename",
+            "seek",
+            "tell",
+            "trace",
+            "unknown",
+            "upvar",
+            "while",
+            "yield",
+        ];
+        for n in names {
+            assert!(!usage(n).is_empty(), "usage for {n}");
+        }
+    }
+}

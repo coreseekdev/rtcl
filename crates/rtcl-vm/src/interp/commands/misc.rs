@@ -310,7 +310,7 @@ pub fn cmd_xtrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_const(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
         set_error_code(interp, ec::TCL_WRONGARGS);
-        return Err(Error::wrong_args_with_usage("const", 3, args.len(), "varName value"));
+        return Err(Error::wrong_args_with_usage("const", 3, args.len(), crate::interp::registry::usage("const")));
     }
     let name = args[1].as_str();
     if name.contains('(') {

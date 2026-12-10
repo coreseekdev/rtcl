@@ -1024,7 +1024,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_exit(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 2 {
-        return Err(Error::wrong_args_with_usage("exit", 1, args.len(), "?returnCode?"));
+        return Err(Error::wrong_args_with_usage("exit", 1, args.len(), crate::interp::registry::usage("exit")));
     }
     let code = if args.len() > 1 {
         args[1].as_int().ok_or_else(|| {

@@ -167,7 +167,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             chan_id = args[2].as_str();
             msg_val = &args[3];
         }
-        _ => return Err(Error::wrong_args_with_usage("puts", 2, args.len(), "?-nonewline? ?channel? string")),
+        _ => return Err(Error::wrong_args_with_usage("puts", 2, args.len(), crate::interp::registry::usage("puts"))),
     }
 
     // ── 非 io 构建：宿主控制台路径 ─────────────────────────────────

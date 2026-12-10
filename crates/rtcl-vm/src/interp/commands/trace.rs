@@ -730,7 +730,7 @@ impl Interp {
 
 pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage("trace", 2, args.len(), "option ?arg ...?"));
+        return Err(Error::wrong_args_with_usage("trace", 2, args.len(), crate::interp::registry::usage("trace")));
     }
     let sub = resolve_subcmd(args[1].as_str())?;
     match sub {

@@ -16,7 +16,7 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .unwrap_or_else(|_| ".".to_string())
         }
         2 => args[1].as_str().to_string(),
-        _ => return Err(Error::wrong_args_with_usage("cd", 1, args.len(), "?dirName?")),
+        _ => return Err(Error::wrong_args_with_usage("cd", 1, args.len(), crate::interp::registry::usage("cd"))),
     };
     interp.host_fs.cd(&dir).map_err(|e| {
         Error::runtime(

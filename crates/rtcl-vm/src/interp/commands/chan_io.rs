@@ -901,7 +901,7 @@ fn unique_temp_path(tag: &str) -> std::path::PathBuf {
 
 pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage("close", 2, args.len(), "channel ?direction?"));
+        return Err(Error::wrong_args_with_usage("close", 2, args.len(), crate::interp::registry::usage("close")));
     }
     let id = args[1].as_str();
     // Reflected/transform handlers run their finalize/drain methods first;
@@ -1103,7 +1103,7 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage("gets", 2, args.len(), "channel ?varName?"));
+        return Err(Error::wrong_args_with_usage("gets", 2, args.len(), crate::interp::registry::usage("gets")));
     }
     let chan_id = args[1].as_str();
 
@@ -1185,7 +1185,7 @@ fn finish_gets(interp: &mut Interp, args: &[Value], line: Option<&str>) -> Resul
 
 pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 || args.len() > 4 {
-        return Err(Error::wrong_args_with_usage("seek", 3, args.len(), "channel offset ?origin?"));
+        return Err(Error::wrong_args_with_usage("seek", 3, args.len(), crate::interp::registry::usage("seek")));
     }
     let chan_id = args[1].as_str();
     // oracle 次序（ua2 钉形）：通道查证**先于** offset 整数解析
@@ -1303,7 +1303,7 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_tell(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("tell", 2, args.len(), "channel"));
+        return Err(Error::wrong_args_with_usage("tell", 2, args.len(), crate::interp::registry::usage("tell")));
     }
     let chan_id = args[1].as_str();
     // 通道查证（曾与 seek 的次序修正在同形守卫处被连带删除——tell 的
@@ -1359,7 +1359,7 @@ pub fn cmd_tell(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_eof(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("eof", 2, args.len(), "channel"));
+        return Err(Error::wrong_args_with_usage("eof", 2, args.len(), crate::interp::registry::usage("eof")));
     }
     let chan_id = args[1].as_str();
     // `chan create` channels report EOF through their read handler.
@@ -1384,7 +1384,7 @@ pub fn cmd_eof(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_flush(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("flush", 2, args.len(), "channel"));
+        return Err(Error::wrong_args_with_usage("flush", 2, args.len(), crate::interp::registry::usage("flush")));
     }
     let chan_id = args[1].as_str();
     if !interp.channels.contains(chan_id) {
@@ -1411,7 +1411,7 @@ pub fn cmd_flush(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_fblocked(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("fblocked", 2, args.len(), "channel"));
+        return Err(Error::wrong_args_with_usage("fblocked", 2, args.len(), crate::interp::registry::usage("fblocked")));
     }
     let chan_id = args[1].as_str();
     if interp.reflected.contains_key(chan_id) {
@@ -1571,7 +1571,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // = wrong # args（配对错位；extras=1 是单键查询形，不在此列）。
     let extras = args.len().saturating_sub(2);
     if args.len() < 2 || (extras > 1 && extras % 2 != 0) {
-        return Err(Error::wrong_args_with_usage("fconfigure", 2, args.len(), "channel ?-option value ...?"));
+        return Err(Error::wrong_args_with_usage("fconfigure", 2, args.len(), crate::interp::registry::usage("fconfigure")));
     }
     let chan_id = args[1].as_str();
 
@@ -5616,7 +5616,7 @@ pub fn cmd_pid(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_list(&pid_strs))
         }
     } else {
-        Err(Error::wrong_args_with_usage("pid", 1, args.len(), "?channel?"))
+        Err(Error::wrong_args_with_usage("pid", 1, args.len(), crate::interp::registry::usage("pid")))
     }
 }
 

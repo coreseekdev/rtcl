@@ -111,7 +111,7 @@ fn borrow_dict<'a>(interp: &mut Interp, val: &'a Value) -> Result<Cow<'a, DictMa
 
 pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage("dict", 2, args.len(), "subcommand ?arg ...?"));
+        return Err(Error::wrong_args_with_usage("dict", 2, args.len(), crate::interp::registry::usage("dict")));
     }
 
     // 子命令解析：全名 → 唯一前缀缩写（dict-deep 探针：`dict cr a 1`

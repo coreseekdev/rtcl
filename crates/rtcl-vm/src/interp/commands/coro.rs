@@ -619,7 +619,7 @@ pub fn cmd_yield(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         1 => Value::empty(),
         2 => args[1].clone(),
         _ => {
-            return Err(Error::wrong_args_with_usage("yield", 1, args.len(), "?value?"));
+            return Err(Error::wrong_args_with_usage("yield", 1, args.len(), crate::interp::registry::usage("yield")));
         }
     };
     match interp.coro_ctx.as_mut() {

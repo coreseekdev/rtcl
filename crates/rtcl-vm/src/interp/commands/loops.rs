@@ -55,7 +55,7 @@ pub(crate) fn list_data<'a>(interp: &mut Interp, v: &'a Value) -> Result<ListDat
 
 pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage("while", 3, args.len(), "test command"));
+        return Err(Error::wrong_args_with_usage("while", 3, args.len(), crate::interp::registry::usage("while")));
     }
 
     let test = args[1].as_str();
@@ -160,7 +160,7 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 5 {
-        return Err(Error::wrong_args_with_usage("for", 5, args.len(), "start test next command"));
+        return Err(Error::wrong_args_with_usage("for", 5, args.len(), crate::interp::registry::usage("for")));
     }
 
     let start = args[1].as_str();

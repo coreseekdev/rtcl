@@ -1406,7 +1406,7 @@ fn sorted_names(names: impl Iterator<Item = String>) -> Value {
 /// `interp cmd ?arg …?`
 pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let Some(sub) = args.get(1) else {
-        return Err(Error::wrong_args_with_usage("interp", 1, args.len(), "cmd ?arg ...?"));
+        return Err(Error::wrong_args_with_usage("interp", 1, args.len(), crate::interp::registry::usage("interp")));
     };
     let index = match table_index(sub.as_str(), INTERP_SUBCOMMANDS, "option") {
         Ok(index) => index,

@@ -997,7 +997,7 @@ fn f_ns_of(interp: &Interp, fi: usize) -> String {
 }
 pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
-        return Err(Error::wrong_args_with_usage("upvar", 3, args.len(), "?level? otherVar localVar ?otherVar localVar ...?"));
+        return Err(Error::wrong_args_with_usage("upvar", 3, args.len(), crate::interp::registry::usage("upvar")));
     }
 
     // Level-word detection: PARITY decides everywhere — an even argument
@@ -1034,7 +1034,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     let start = if has_level { 2usize } else { 1usize };
     if start >= args.len() {
-        return Err(Error::wrong_args_with_usage("upvar", 3, args.len(), "?level? otherVar localVar ?otherVar localVar ...?"));
+        return Err(Error::wrong_args_with_usage("upvar", 3, args.len(), crate::interp::registry::usage("upvar")));
     }
 
     let scopes_total = interp.frames.len() + interp.ns_stack.len();
@@ -1754,7 +1754,7 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage("rename", 3, args.len(), "oldName newName"));
+        return Err(Error::wrong_args_with_usage("rename", 3, args.len(), crate::interp::registry::usage("rename")));
     }
 
     let old_name = args[1].as_str().to_string();

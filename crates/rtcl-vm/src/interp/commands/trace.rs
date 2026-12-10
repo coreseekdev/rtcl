@@ -434,7 +434,7 @@ impl Interp {
                 &trace_args,
                 op,
             );
-            self.exec_step_running += 1;
+            self.trace_guards.enter_step_run();
             // errframe 批：handler 报错的 errorInfo 面按 oracle 形补齐。
             // 旧形 eval_isolated 把 handler 自身链整体丢弃——错误直挂
             // 被追踪命令帧（ensstep 归档④）。oracle 形（f2b/f2c/f2d
@@ -464,7 +464,7 @@ impl Interp {
             self.error_state.set_err_from_subst(saved_subst);
             self.error_state.set_pending_top(saved_pending);
             self.error_state.set_pending_chain(saved_chain);
-            self.exec_step_running -= 1;
+            self.trace_guards.leave_step_run();
             let ok_val = match r {
                 Err(e) => {
                     // 执行 trace 回调按 tclsh 的直接求值（TCL_EVAL_DIRECT）
@@ -527,7 +527,7 @@ impl Interp {
         cmdtext: &str,
         frame_text: Option<&str>,
     ) -> Result<()> {
-        if self.exec_step_running > 0 || self.exec_traces.is_empty() {
+        if self.trace_guards.step_running() > 0 || self.exec_traces.is_empty() {
             return Ok(());
         }
         let ids: Vec<u64> = match self.exec_traces.get(key) {
@@ -548,7 +548,7 @@ impl Interp {
         result: &str,
         frame_text: Option<&str>,
     ) -> Result<()> {
-        if self.exec_step_running > 0 || self.exec_traces.is_empty() {
+        if self.trace_guards.step_running() > 0 || self.exec_traces.is_empty() {
             return Ok(());
         }
         let ids: Vec<u64> = match self.exec_traces.get(key) {
@@ -573,10 +573,10 @@ impl Interp {
         args: &[Value],
         frame_text: Option<&str>,
     ) -> Result<Option<ExecStepCtx>> {
-        if self.exec_step_running > 0 || self.exec_traces.is_empty() {
+        if self.trace_guards.step_running() > 0 || self.exec_traces.is_empty() {
             return Ok(None);
         }
-        if self.exec_step_stack.is_empty() {
+        if self.trace_guards.step_stack_empty() {
             return Ok(None);
         }
         let cmdtext = Value::from_list(args).as_str().to_string();
@@ -595,7 +595,7 @@ impl Interp {
         }
         .to_string();
         let mut steps: Vec<(String, Vec<u64>)> = Vec::new();
-        for (key, ids) in &self.exec_step_stack {
+        for (key, ids) in self.trace_guards.step_stack() {
             // 同键去重（traceev 批 2026-11-30，oracle 钉形 p10/p11/p15）：
             // 递归 traced proc / 嵌套 traced eval 使同键在栈上叠多帧，
             // 每步只发一批——批序 = 栈内首现序（最外层先），leavestep
@@ -638,7 +638,7 @@ impl Interp {
     /// from that command's own result; the command's outcome itself is
     /// not replaced.
     pub(crate) fn exec_step_end(&mut self, ctx: &ExecStepCtx, code: &str, result: &str) -> Result<()> {
-        if self.exec_step_running > 0 {
+        if self.trace_guards.step_running() > 0 {
             return Ok(());
         }
         let mut chained: Option<String> = None;

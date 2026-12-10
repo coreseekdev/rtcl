@@ -18,6 +18,8 @@ use crate::value::{tcl_quote, Value};
 pub(crate) struct TraceGuards {
     active: FxHashedSet<String>,
     unset_depth: usize,
+    exec_running: u32,
+    exec_stack: Vec<(String, Vec<u64>)>,
 }
 
 impl TraceGuards {
@@ -35,6 +37,30 @@ impl TraceGuards {
     }
     pub(crate) fn leave_unset(&mut self) {
         self.unset_depth -= 1;
+    }
+    pub(crate) fn step_running(&self) -> u32 {
+        self.exec_running
+    }
+    pub(crate) fn enter_step_run(&mut self) {
+        self.exec_running += 1;
+    }
+    pub(crate) fn leave_step_run(&mut self) {
+        self.exec_running -= 1;
+    }
+    pub(crate) fn step_stack(&self) -> &[(String, Vec<u64>)] {
+        &self.exec_stack
+    }
+    pub(crate) fn step_stack_empty(&self) -> bool {
+        self.exec_stack.is_empty()
+    }
+    pub(crate) fn push_step(&mut self, v: (String, Vec<u64>)) {
+        self.exec_stack.push(v);
+    }
+    pub(crate) fn pop_step(&mut self) {
+        self.exec_stack.pop();
+    }
+    pub(crate) fn last_step_mut(&mut self) -> Option<&mut (String, Vec<u64>)> {
+        self.exec_stack.last_mut()
     }
 }
 

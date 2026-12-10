@@ -1104,7 +1104,7 @@ impl Interp {
         f: crate::command::CommandFunc,
     ) -> Result<Value> {
         self.note_builtin_ensemble_cmd_count(cmd_name, args.len());
-        let traced = !self.exec_traces.is_empty() && self.exec_step_running == 0;
+        let traced = !self.exec_traces.is_empty() && self.trace_guards.step_running() == 0;
         let (exec_key, cmdtext) = if traced {
             let key = super::commands::proc::resolve_command_key(self, cmd_name)
                 .unwrap_or_else(|| cmd_name.to_string());
@@ -1156,7 +1156,7 @@ impl Interp {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.exec_step_stack.push((k.clone(), ids));
+            self.trace_guards.push_step((k.clone(), ids));
         }
         // D-39① ensstep 批（2026-11-30）：std 族 ensemble 命令的改写形
         // 步事件对。oracle 9.1 的 string/dict/namespace/info/file/chan/
@@ -1174,7 +1174,7 @@ impl Interp {
         // 钉形）。enterstep begin 的 handler 错误照 dispatch_dynamic 同
         // 形传播（`?`）；leavestep end 的 handler 错误替换后**继续向外
         // 发外层改写对**（嵌套漏斗：外层以内层替换后的结果完成）。
-        let ens_rw = if step_key.is_some() || !self.exec_step_stack.is_empty() {
+        let ens_rw = if step_key.is_some() || !self.trace_guards.step_stack_empty() {
             super::commands::namespace::ens_step_rewrites(cmd_name, args)
         } else {
             None
@@ -1201,7 +1201,7 @@ impl Interp {
         }
         if let Some(e) = ens_err {
             if step_key.is_some() {
-                self.exec_step_stack.pop();
+                self.trace_guards.pop_step();
             }
             return Err(e);
         }
@@ -1251,7 +1251,7 @@ impl Interp {
         // 弹出本帧推入的 step 键（f 同步执行、内层推入/弹出配平——栈顶
         // 恒为本帧键；错误路径照弹，与 call_proc 的无条件弹出同形）。
         if step_key.is_some() {
-            self.exec_step_stack.pop();
+            self.trace_guards.pop_step();
         }
         let result = self.fill_wrong_args(cmd_name, result);
         if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {

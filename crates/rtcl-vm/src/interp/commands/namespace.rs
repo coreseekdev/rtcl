@@ -2517,7 +2517,7 @@ pub(crate) fn dispatch_ensemble(
     if interp.exec_traces.is_empty() {
         return dispatch_ensemble_resolved(interp, ens_key, &def, args);
     }
-    let traced = interp.exec_step_running == 0;
+    let traced = interp.trace_guards.step_running() == 0;
     let (exec_key, cmdtext) = if traced {
         if interp.exec_traces.contains_key(ens_key) {
             let t = Value::from_list(args).as_str().to_string();
@@ -2554,11 +2554,11 @@ pub(crate) fn dispatch_ensemble(
                     .collect()
             })
             .unwrap_or_default();
-        interp.exec_step_stack.push((k.clone(), ids));
+        interp.trace_guards.push_step((k.clone(), ids));
     }
     let result = dispatch_ensemble_resolved(interp, ens_key, &def, args);
     if step_key.is_some() {
-        interp.exec_step_stack.pop();
+        interp.trace_guards.pop_step();
     }
     if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
         let (code, res) = match &result {

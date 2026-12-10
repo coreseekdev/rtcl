@@ -1374,7 +1374,7 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 执行 trace 回调内的 error：tclsh 直接/dynamic 求值形，INNER =
         // 命令词（`error bar`），不取编译内联的 returnImm 形
         // （error-4.8 钉形）。exec_step_running 是回调求值窗标记。
-        if !nonempty_info && interp.exec_step_running == 0 {
+        if !nonempty_info && interp.trace_guards.step_running() == 0 {
             let mut opts: Vec<Value> = Vec::new();
             if let Some(info) = &error_info {
                 opts.push(Value::from_str("-errorinfo"));

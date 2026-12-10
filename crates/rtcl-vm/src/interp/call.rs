@@ -703,7 +703,7 @@ impl Interp {
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                            if let Some(top) = self.exec_step_stack.last_mut() {
+                            if let Some(top) = self.trace_guards.last_step_mut() {
                                 top.0 = new_key;
                                 top.1 = ids;
                             }
@@ -979,7 +979,7 @@ impl Interp {
         // registered mid-body does not fire for the already-running
         // invocation (tclsh-probed above).
         if traced_entry {
-            self.exec_step_stack.pop();
+            self.trace_guards.pop_step();
             if leave_ctx.as_ref().is_some_and(|c| !c.2.is_empty()) {
                 if let Some((exec_key, exec_cmdtext, _entry_ids)) = &leave_ctx {
                     let pair = match &final_result {
@@ -1080,7 +1080,7 @@ impl Interp {
                     .collect()
             })
             .unwrap_or_default();
-        self.exec_step_stack.push((exec_key.clone(), step_ids));
+        self.trace_guards.push_step((exec_key.clone(), step_ids));
         Ok((exec_key, exec_cmdtext, entry_ids))
     }
 

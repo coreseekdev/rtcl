@@ -91,7 +91,7 @@ pub(crate) fn seek_error(interp: &mut Interp, chan: &str, e: &std::io::Error) ->
     // 有 SeekProc 的 stdio/file 走真实 lseek —— ESPIPE 原样上报
     // “illegal seek” + POSIX ESPIPE（管道上 `seek stdin` 的 9.1 实测）。
     if e.kind() == std::io::ErrorKind::Unsupported {
-        super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+        super::list::set_error_code(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
         return Error::runtime(
             format!("error during seek on \"{}\": invalid argument", chan),
             crate::error::ErrorCode::Io,
@@ -268,7 +268,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                     super::list::set_error_code(
                         interp,
-                        "POSIX EILSEQ {invalid or incomplete multibyte or wide character}",
+                        ec::POSIX_EILSEQ_INVALID_OR_INCOMPLETE_MULTIBYTE_OR_WIDE_CHARACTER,
                     );
                     return Err(Error::runtime(
                         format!(
@@ -1128,7 +1128,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     && interp.host_fs.is_dir(p)
                     && !interp.host_fs.list_dir(p).unwrap_or_default().is_empty()
                 {
-                    super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
+                    super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
                     return Err(Error::runtime(
                         format!("error deleting \"{}\": directory not empty", p),
                         crate::error::ErrorCode::Generic,
@@ -1206,7 +1206,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ));
                 }
                 if !force && interp.host_fs.exists(&dst) {
-                    super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
+                    super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
                     return Err(Error::runtime(
                         format!("error renaming \"{}\" to \"{}\": file exists", src, dst),
                         crate::error::ErrorCode::Generic,
@@ -1339,7 +1339,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     continue;
                 }
                 if !force && interp.host_fs.exists(&dst) {
-                    super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
+                    super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
                     return Err(Error::runtime(
                         // tclsh 消息形状（D-33）：error copying "src" to
                         // "dst": file exists。
@@ -2153,7 +2153,7 @@ fn chown_one(
     #[cfg(not(unix))]
     {
         let _ = (path, what);
-        super::list::set_error_code(interp, "POSIX EPERM {operation not permitted}");
+        super::list::set_error_code(interp, ec::POSIX_EPERM_OPERATION_NOT_PERMITTED);
         Err(Error::runtime(
             format!("could not set {} for file \"{}\": operation not permitted", what, path),
             crate::error::ErrorCode::Io,
@@ -2243,7 +2243,7 @@ fn set_permissions_attr(interp: &mut Interp, path: &str, value: &str) -> Result<
     #[cfg(not(unix))]
     {
         let _ = (path, new_mode);
-        super::list::set_error_code(interp, "POSIX EPERM {operation not permitted}");
+        super::list::set_error_code(interp, ec::POSIX_EPERM_OPERATION_NOT_PERMITTED);
         Err(Error::runtime(
             format!("could not set permissions for file \"{}\": operation not permitted", path),
             crate::error::ErrorCode::Io,

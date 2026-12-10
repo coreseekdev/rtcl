@@ -1267,7 +1267,7 @@ fn check_match_finished(interp: &mut Interp) -> Result<()> {
     }
     super::list::set_error_code(
         interp,
-        "REGEXP REG_ESPACE {regular expression match is too complex}",
+        ec::REGEXP_REG_ESPACE_REGULAR_EXPRESSION_MATCH_IS_TOO_COMPLEX,
     );
     Err(Error::runtime(
         "regular expression match is too complex",

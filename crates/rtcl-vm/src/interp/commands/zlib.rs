@@ -113,7 +113,7 @@ fn int_overflow() -> Error {
 /// `TCL VALUE NUMBER`, genuine overflow → `ARITH IOVERFLOW {...}`.
 fn int_parse_err(interp: &mut Interp, e: Error) -> Error {
     if e.to_string() == "integer value too large to represent" {
-        set_error_code(interp, "ARITH IOVERFLOW {integer value too large to represent}");
+        set_error_code(interp, ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT);
     } else {
         set_error_code(interp, ec::TCL_VALUE_NUMBER);
     }

@@ -34,7 +34,7 @@ fn read_io_err(interp: &mut Interp, id: &str, e: &std::io::Error) -> Error {
         // （errno 84 面同形——errno_text 84 条目的文案/EC 原样）。
         super::list::set_error_code(
             interp,
-            "POSIX EILSEQ {invalid or incomplete multibyte or wide character}",
+            ec::POSIX_EILSEQ_INVALID_OR_INCOMPLETE_MULTIBYTE_OR_WIDE_CHARACTER,
         );
         return Error::runtime(
             format!(
@@ -1219,7 +1219,7 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     if let Some(info) = interp.reflected.get(chan_id).cloned() {
         if !info.methods.iter().any(|m| m == "seek") {
-            super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+            super::list::set_error_code(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
             return Err(Error::runtime(
                 format!("error during seek on \"{}\": invalid argument", chan_id),
                 crate::error::ErrorCode::InvalidOp,
@@ -1272,7 +1272,7 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     if has_copy_job(interp, chan_id) {
         // tclsh：后台拷贝期间 seek → file busy（EC POSIX EBUSY）。
-        super::list::set_error_code(interp, "POSIX EBUSY {file busy}");
+        super::list::set_error_code(interp, ec::POSIX_EBUSY_FILE_BUSY);
         return Err(Error::runtime(
             format!("error during seek on \"{}\": file busy", chan_id),
             crate::error::ErrorCode::Io,
@@ -1280,7 +1280,7 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     if negative_start {
         // TclSeek: a negative offset from "start" is EINVAL。
-        super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+        super::list::set_error_code(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
         return Err(Error::runtime(
             format!("error during seek on \"{}\": invalid argument", chan_id),
             crate::error::ErrorCode::InvalidOp,
@@ -4364,7 +4364,7 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                         sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
                         super::list::set_error_code(
                             interp,
-                            "POSIX EILSEQ {invalid or incomplete multibyte or wide character}",
+                            ec::POSIX_EILSEQ_INVALID_OR_INCOMPLETE_MULTIBYTE_OR_WIDE_CHARACTER,
                         );
                         return Err(Error::runtime(
                             format!(
@@ -4482,7 +4482,7 @@ pub(crate) fn copy_err_msg(reading: bool, id: &str, e: &std::io::Error) -> Strin
 }
 
 pub(crate) fn copy_busy_error(interp: &mut Interp, id: &str, reading: bool) -> Error {
-    super::list::set_error_code(interp, "POSIX EBUSY {file busy}");
+    super::list::set_error_code(interp, ec::POSIX_EBUSY_FILE_BUSY);
     Error::runtime(
         format!(
             "{} \"{}\": file busy",
@@ -5086,7 +5086,7 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// 读中通道被 close（表项消失）→ EINVAL 错面（iocmd-21.22 同律）。
 fn reflected_pull_chunk_ref(interp: &mut Interp, chan_id: &str, ask: usize) -> Result<String> {
     let Some(info) = interp.reflected.get(chan_id).cloned() else {
-        super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+        super::list::set_error_code(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
         return Err(Error::runtime(
             format!("error reading \"{}\": invalid argument", chan_id),
             crate::error::ErrorCode::Io,
@@ -5094,7 +5094,7 @@ fn reflected_pull_chunk_ref(interp: &mut Interp, chan_id: &str, ask: usize) -> R
     };
     let chunk = reflected_pull_chunk(interp, &info, ask)?;
     if !interp.reflected.contains_key(chan_id) {
-        super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+        super::list::set_error_code(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
         return Err(Error::runtime(
             format!("error reading \"{}\": invalid argument", chan_id),
             crate::error::ErrorCode::Io,
@@ -5145,7 +5145,7 @@ fn reflected_read(interp: &mut Interp, chan_id: &str, count: Option<i64>) -> Res
             // iocmd-21.22（oracle 钉形）：处理器在读中 close 通道 →
             // 表项消失 → EINVAL 写错误面（error reading "rcX": …）。
             if !interp.reflected.contains_key(chan_id) {
-                super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+                super::list::set_error_code(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
                 return Err(Error::runtime(
                     format!("error reading \"{}\": invalid argument", chan_id),
                     crate::error::ErrorCode::Io,
@@ -5197,7 +5197,7 @@ fn reflected_read(interp: &mut Interp, chan_id: &str, count: Option<i64>) -> Res
     // read channel (read all until EOF)
     loop {
         if !interp.reflected.contains_key(chan_id) {
-            super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
+            super::list::set_error_code(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
             return Err(Error::runtime(
                 format!("error reading \"{}\": invalid argument", chan_id),
                 crate::error::ErrorCode::Io,

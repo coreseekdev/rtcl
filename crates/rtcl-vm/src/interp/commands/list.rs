@@ -164,7 +164,7 @@ pub(crate) fn tcl_count(interp: &mut Interp, v: &Value) -> Result<i64> {
             Some(_) => {
                 set_error_code(
                     interp,
-                    "ARITH IOVERFLOW {integer value too large to represent}",
+                    ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT,
                 );
                 Err(tcl_err("integer value too large to represent"))
             }
@@ -1248,7 +1248,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // shimmer 成 double 再报本错（`set x 1e20; lseq 5 count $x`
         // 变量间接也同报文，双路一致）。
         let ioverflow = |interp: &mut Interp| -> Error {
-            set_error_code(interp, "ARITH IOVERFLOW {integer value too large to represent}");
+            set_error_code(interp, ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT);
             tcl_err("integer value too large to represent")
         };
         count_val = Some(match num_at(&nums, &count) {
@@ -1276,7 +1276,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 对超 wide 的 bignum 报 IOVERFLOW（`lseq 0 10
                 // 0x8000000000000000` → integer value too large to
                 // represent，9.1 实测，start/end/step 同）。
-                set_error_code(interp, "ARITH IOVERFLOW {integer value too large to represent}");
+                set_error_code(interp, ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT);
                 Err(tcl_err("integer value too large to represent"))
             }
             Num::Dbl(_) => {
@@ -1434,7 +1434,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // start 有效才报 estimate-length 文案，且 Tcl_PrintDouble
                 // 渲染小写 "nan"（与 rtcl 值规范形 "NaN" 不同）。
                 if dend.is_nan() && !dstart.is_nan() {
-                    set_error_code(interp, "ARITH DOMAIN non-numeric floating-point value");
+                    set_error_code(interp, ec::ARITH_DOMAIN_NON_NUMERIC_FLOATING_POINT_VALUE);
                     return Err(tcl_err(
                         "cannot use non-numeric floating-point value \"nan\" to estimate length of arith-series",
                     ));
@@ -1465,7 +1465,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // ── Validation (NewArithSeriesInt's overflow checks) ────────────────
     let invalid = |interp: &mut Interp| -> Error {
-        set_error_code(interp, "ARITH DOMAIN invalid arithmetic series parameter values");
+        set_error_code(interp, ec::ARITH_DOMAIN_INVALID_ARITHMETIC_SERIES_PARAMETER_VALUES);
         tcl_err("invalid arithmetic series parameter values")
     };
     if !use_d && len >= 1 {
@@ -1496,7 +1496,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if use_d {
         let d = dstart + ((len - 1) as f64) * dstep;
         if d.is_nan() {
-            set_error_code(interp, "ARITH DOMAIN domain error: argument not in valid range");
+            set_error_code(interp, ec::ARITH_DOMAIN_DOMAIN_ERROR_ARGUMENT_NOT_IN_VALID_RANGE);
             return Err(tcl_err("domain error: argument not in valid range"));
         }
     }

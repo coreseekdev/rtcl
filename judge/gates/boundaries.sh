@@ -38,7 +38,10 @@ n=$(grep -rn 'format!("TCL LOOKUP' crates/rtcl-vm/src --include='*.rs' | grep -v
 # 9. 其他动态错误码族（POSIX/CLOCK/VALUE/ASSEM/ENCODING/ZLIB）只允许 error_code.rs。
 n=$(grep -rEn 'format!\("(POSIX|CLOCK |TCL VALUE|TCL ASSEM|TCL ENCODING|TCL ZLIB)' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)
 [ "$n" -eq 0 ] || { echo "boundaries: raw dynamic code family ($n)"; fail=1; }
-# 10. 尺寸红线测试在位。
+# 10. 固定 ARITH/POSIX/CLOCK/REGEXP 码只允许 error_code.rs。
+n=$(grep -rEn 'set_error_code\([^,]*, *"(ARITH|POSIX|CLOCK|REGEXP)' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)
+[ "$n" -eq 0 ] || { echo "boundaries: raw fixed code family ($n)"; fail=1; }
+# 11. 尺寸红线测试在位。
 [ -f crates/rtcl-vm/tests/arch_budgets.rs ] || { echo "boundaries: arch_budgets.rs missing"; fail=1; }
 [ $fail -eq 0 ] && echo "boundaries: ok"
 exit $fail

@@ -152,3 +152,15 @@ pub(crate) fn posix(name: &str, text: &str) -> String {
 pub(crate) fn posix_errno(code: impl std::fmt::Display) -> String {
     format!("POSIX ERRNO {{{}}}", code)
 }
+pub(crate) const ARITH_DOMAIN_DOMAIN_ERROR_ARGUMENT_NOT_IN_VALID_RANGE: &str = "ARITH DOMAIN domain error: argument not in valid range";
+pub(crate) const ARITH_DOMAIN_INVALID_ARITHMETIC_SERIES_PARAMETER_VALUES: &str = "ARITH DOMAIN invalid arithmetic series parameter values";
+pub(crate) const ARITH_DOMAIN_NON_NUMERIC_FLOATING_POINT_VALUE: &str = "ARITH DOMAIN non-numeric floating-point value";
+pub(crate) const ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT: &str = "ARITH IOVERFLOW {integer value too large to represent}";
+pub(crate) const CLOCK_FLAGWITHLEGACYFORMAT: &str = "CLOCK flagWithLegacyFormat";
+pub(crate) const CLOCK_GMTWITHTIMEZONE: &str = "CLOCK gmtWithTimezone";
+pub(crate) const POSIX_EBUSY_FILE_BUSY: &str = "POSIX EBUSY {file busy}";
+pub(crate) const POSIX_EEXIST_FILE_EXISTS: &str = "POSIX EEXIST {file exists}";
+pub(crate) const POSIX_EILSEQ_INVALID_OR_INCOMPLETE_MULTIBYTE_OR_WIDE_CHARACTER: &str = "POSIX EILSEQ {invalid or incomplete multibyte or wide character}";
+pub(crate) const POSIX_EINVAL_INVALID_ARGUMENT: &str = "POSIX EINVAL {invalid argument}";
+pub(crate) const POSIX_EPERM_OPERATION_NOT_PERMITTED: &str = "POSIX EPERM {operation not permitted}";
+pub(crate) const REGEXP_REG_ESPACE_REGULAR_EXPRESSION_MATCH_IS_TOO_COMPLEX: &str = "REGEXP REG_ESPACE {regular expression match is too complex}";

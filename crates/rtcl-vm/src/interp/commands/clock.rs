@@ -386,7 +386,7 @@ fn clock_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     if use_gmt && zone.is_some() {
-        set_error_code(interp, "CLOCK gmtWithTimezone");
+        set_error_code(interp, ec::CLOCK_GMTWITHTIMEZONE);
         return Err(Error::Msg("cannot use -gmt and -timezone in same call".to_string()));
     }
     let (tzr, _tz_key) = tz_resolve(interp, use_gmt, zone.as_deref())?;
@@ -524,7 +524,7 @@ fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         i += 2;
     }
     if use_gmt && zone.is_some() {
-        set_error_code(interp, "CLOCK gmtWithTimezone");
+        set_error_code(interp, ec::CLOCK_GMTWITHTIMEZONE);
         return Err(Error::Msg("cannot use -gmt and -timezone in same call".to_string()));
     }
 
@@ -603,7 +603,7 @@ fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
     if locale.is_some() {
-        set_error_code(interp, "CLOCK flagWithLegacyFormat");
+        set_error_code(interp, ec::CLOCK_FLAGWITHLEGACYFORMAT);
         return Err(Error::Msg(
             "legacy [clock scan] does not support -locale".to_string(),
         ));
@@ -2631,7 +2631,7 @@ fn clock_add(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     if gmt && zone.is_some() {
-        set_error_code(interp, "CLOCK gmtWithTimezone");
+        set_error_code(interp, ec::CLOCK_GMTWITHTIMEZONE);
         return Err(Error::Msg("cannot use -gmt and -timezone in same call".to_string()));
     }
 

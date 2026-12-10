@@ -755,7 +755,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Some(_) => {
                     super::list::set_error_code(
                         interp,
-                        "ARITH IOVERFLOW {integer value too large to represent}",
+                        ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT,
                     );
                     return Err(Error::runtime(
                         "integer value too large to represent".to_string(),

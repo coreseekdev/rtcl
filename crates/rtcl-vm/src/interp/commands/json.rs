@@ -56,7 +56,7 @@ pub fn cmd_json_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     if i >= args.len() {
         return Err(Error::wrong_args_with_usage(
-            "::rtcl::json::decode", 1, 0, "?-index? ?-null string? ?-schema? json-string"));
+            "::rtcl::json::decode", 1, 0, crate::interp::registry::usage("::rtcl::json::decode")));
     }
     let json_str = args[i].as_str();
 
@@ -79,7 +79,7 @@ pub fn cmd_json_encode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let start = if args.len() > 1 && args[1].as_str() == "encode" { 2 } else { 1 };
     if args.len() <= start {
         return Err(Error::wrong_args_with_usage(
-            "::rtcl::json::encode", 1, 0, "value ?schema?"));
+            "::rtcl::json::encode", 1, 0, crate::interp::registry::usage("::rtcl::json::encode")));
     }
     let value = &args[start];
     let schema_str = if args.len() > start + 1 {

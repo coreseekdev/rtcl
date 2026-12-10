@@ -4981,21 +4981,7 @@ impl Interp {
         // 因归一化掩蔽了残留面）。信封只套 op=unset（write/read 的错误
         // 照常上抛、array 面在 array.rs 自包）。
         let policy = crate::interp::trace_invoke::variable_op(op);
-        let unset_envelope = policy.swallows_errors();
-        let saved_ei = if unset_envelope { self.error_state.take_info() } else { None };
-        let saved_ec = if unset_envelope {
-            self.global_get("errorCode").map(|v| v.clone())
-        } else {
-            None
-        };
-        let saved_raised = if unset_envelope {
-            Some(self.error_state.err_code_raised())
-        } else {
-            None
-        };
-        if unset_envelope {
-            self.trace_guards.enter_unset();
-        }
+        let envelope = self.begin_variable_trace_envelope(policy);
         let run = || -> Result<bool> {
             // unset traces fire in registration order (tclsh trace-8.4：
             // tag 先于其后的报错 handler)；read/write 仍 latest-first。
@@ -5036,18 +5022,7 @@ impl Interp {
                     // 面由 array.rs 触发点自包（帧 `(array trace on …)`
                     // + `can't trace array` 包裹、ec 不装）——此处两者
                     // 不落痕迹。
-                    if let Some(word) = policy.error_frame_word() {
-                        let display = match elem {
-// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
-                            Some(el) => format!("{}({})", n1, el),
-                            None => n1.to_string(),
-                        };
-// perf-lint:expect(PERF012, reason = "cold error-exit construction")
-                        self.err_exit_frame_raw(&format!("{} trace on \"{}\"", word, display));
-                        if let Some(code) = policy.error_code() {
-                            crate::interp::commands::list::set_error_code(self, code);
-                        }
-                    }
+                    self.variable_trace_error_frame(policy, n1, elem);
                     return Err(e);
                 }
                 // read trace handler 删除了被追踪变量（trace-16.21/22）：
@@ -5059,25 +5034,8 @@ impl Interp {
             Ok(fired)
         };
         let result = run();
-        if unset_envelope {
-            self.trace_guards.leave_unset();
-        }
         self.trace_guards.leave(&guard);
-        if unset_envelope {
-            // 全状态恢复（吞错不留痕）。
-            self.error_state.set_err_info(saved_ei);
-            match (saved_ec, saved_raised) {
-                (Some(v), Some(r)) => {
-                    self.global_insert("errorCode".to_string(), v);
-                    self.error_state.set_err_code_raised(r);
-                }
-                (None, Some(r)) => {
-                    self.global_remove("errorCode");
-                    self.error_state.set_err_code_raised(r);
-                }
-                _ => {}
-            }
-        }
+        self.end_variable_trace_envelope(envelope);
         result
     }
 
@@ -5125,10 +5083,10 @@ impl Interp {
         };
         // D1 步骤 4：收集走宿主 Var 的 TraceSet（键字符串退役）。
         let (whole, elems) = self.collect_trace_scripts(base, Some(elem), "read");
-        let q = |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
         let mut recreated = false;
         // 元素读取 trace：整变量组先、元素组后（A1E1 同序），组内
         // latest-first（tclsh per-Var 触发、Tcl 列表序）。
+        let q = |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
         for s in whole.into_iter().rev().chain(elems.into_iter().rev()) {
 // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
             let cmd = format!("{} {} {} {}", s, q(base), q(elem), "read");

@@ -10,6 +10,8 @@
 use crate::interp::varmap::FxHashedSet;
 use crate::value::{tcl_quote, Value};
 
+use super::Interp;
+
 /// Variable-trace reentrancy state (tclsh VAR_TRACE_ACTIVE):
 /// `active` keys are `V\0<stamp>[\0<elem>]` for read/write and
 /// `E\0<stamp>\0<elem>\0<op>` for unset; `unset_depth` counts unset
@@ -121,4 +123,72 @@ pub(crate) fn variable_op(op: &str) -> VariableTraceOp {
 /// Quote one word as a Tcl list element (trace argument form).
 pub(crate) fn quote_word(v: &str) -> String {
     Value::from_list(&[Value::from_str(v)]).as_str().to_string()
+}
+
+
+/// State saved around an unset-trace callback (tclsh
+/// SaveInterpState/RestoreInterpState): handler errors are swallowed and
+/// leave no errorInfo/errorCode residue.
+pub(crate) struct UnsetEnvelope {
+    info: Option<String>,
+    code: Option<Value>,
+    raised: bool,
+}
+
+impl Interp {
+    /// Begin the unset-trace error envelope; `None` for read/write ops
+    /// (their errors propagate and are framed by
+    /// [`Self::variable_trace_error_frame`]).
+    pub(crate) fn begin_variable_trace_envelope(
+        &mut self,
+        policy: VariableTraceOp,
+    ) -> Option<UnsetEnvelope> {
+        if !policy.swallows_errors() {
+            return None;
+        }
+        let info = self.error_state.take_info();
+        let code = self.global_get("errorCode").map(|v| v.clone());
+        let raised = self.error_state.err_code_raised();
+        self.trace_guards.enter_unset();
+        Some(UnsetEnvelope { info, code, raised })
+    }
+
+    pub(crate) fn end_variable_trace_envelope(&mut self, env: Option<UnsetEnvelope>) {
+        let Some(env) = env else { return };
+        self.trace_guards.leave_unset();
+        self.error_state.set_err_info(env.info);
+        match (env.code, env.raised) {
+            (Some(v), raised) => {
+                self.global_insert("errorCode".to_string(), v);
+                self.error_state.set_err_code_raised(raised);
+            }
+            (None, raised) => {
+                self.global_remove("errorCode");
+                self.error_state.set_err_code_raised(raised);
+            }
+        }
+    }
+
+    /// read/write handler error decoration: `(read|write trace on "n1")`
+    /// frame plus `TCL READ|WRITE VARNAME`; unset swallows (no frame).
+    pub(crate) fn variable_trace_error_frame(
+        &mut self,
+        policy: VariableTraceOp,
+        name1: &str,
+        elem: Option<&str>,
+    ) {
+        let Some(word) = policy.error_frame_word() else {
+            return;
+        };
+        let display = match elem {
+// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per trace fire")
+            Some(el) => format!("{}({})", name1, el),
+            None => name1.to_string(),
+        };
+// perf-lint:expect(PERF012, reason = "cold error-exit construction")
+        self.err_exit_frame_raw(&format!("{} trace on \"{}\"", word, display));
+        if let Some(code) = policy.error_code() {
+            crate::interp::commands::list::set_error_code(self, code);
+        }
+    }
 }

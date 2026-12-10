@@ -1236,6 +1236,39 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Ok(Value::from_int(interp.cmd_count as i64))
         }
+        // `info errorstack ?interp?`（9.1 TIP 482）：当前/子解释器最近
+        // 一次错误的内核错误栈，形与 -errorstack 选项同源。
+        "errorstack" => {
+            if args.len() > 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "info errorstack",
+                    2,
+                    args.len(),
+                    "?interp?",
+                ));
+            }
+            match args.get(2).map(|v| v.as_str()) {
+                None => Ok(Value::from_str(&interp.error_stack_render())),
+                Some(name) if name.is_empty() => {
+                    Ok(Value::from_str(&interp.error_stack_render()))
+                }
+                Some(name) => match interp.child_interps.get(name) {
+                    Some(Some(child)) => {
+                        Ok(Value::from_str(&child.error_stack_render()))
+                    }
+                    _ => {
+                        crate::interp::commands::list::set_error_code(
+                            interp,
+                            &format!("TCL LOOKUP INTERP {{{}}}", name),
+                        );
+                        Err(Error::runtime(
+                            format!("could not find interpreter \"{name}\""),
+                            crate::error::ErrorCode::NotFound,
+                        ))
+                    }
+                },
+            }
+        }
         "commands" => {
             if args.len() > 3 {
                 return Err(Error::wrong_args_with_usage(

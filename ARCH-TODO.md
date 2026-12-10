@@ -27,7 +27,7 @@
 | io.test | 481 / 0 |
 | zlib.test | 68 / 0（4 例引擎布局差 → acceptance skip + self-oracle，见 §1） |
 | unit（rtcl-vm） | 904 / 904 |
-| error.test | 308 / 10（15.10 coverage ×6 + errorstack ×4） |
+| error.test | 318 / 0 |
 | oo.test | 315 / 57（余项见 §1） |
 | clock-gate | 3 / 0（对拍覆盖 83%，余差见 §1） |
 | fuzz（4 件套） | PASS |
@@ -49,7 +49,6 @@
 | A3/A4/A5/D1 余量 | split 转发器手抄名册、`namespace import` 候选集、分发器按名特判、usage 字符串手术残余 | 命令表统一咽喉的收尾（X4 主体已落） |
 | B1 结构 / E5 / F2 / F3 / H2 / H3 | 迭代序结构面、身份占位面、磁盘目录双数据源、strict lint 余量、验收口径、提交卫生 | P1-P2，按需排期 |
 | 命令解析/元数据咽喉（ARCH） | `namespace import` 自导入/父链/候选集含 commands；`encoding convertfrom` 单参 bad-option；split 调用 usage argv0；mathop 编译形 literal-head REVERSE | 单一命令解析/元数据机制；禁止按命令特判 |
-| 错误帧协议（ARCH） | error.test 余 10 面：15.10 coverage ×6（`return -options` level 归一）+ errorstack 4.6/4.8/6.10/7.1 ×4；errorCode/errorInfo 初始不预置 | err_* 协议单咽喉；禁止按测试特判 |
 | 变量/命令可见性（ARCH） | 空 ns eval 的全局初始变量集与 `info vars`；import 后 `info commands` 不可列（验收 skipped 解锁）；upvar autoMkindex read-trace 链 | 可见性来源统一（命令表/变量表） |
 | 执行器深度核算（ARCH） | `interp-15.8`：`uplevel 1 $script` 递归 stack overflow（崩溃级） | 与 TIP#280 CmdFrame/深度核算同源 |
 | 编译器路由/表示层（ARCH） | foreach 在 uplevel/ns eval 的 lexical 路由；`Value` 字符串共享表示；`VarMap` Rc 键 | 编译/表示层改造，bench 数据驱动 |
@@ -127,6 +126,7 @@
 - [x] `flush` 顺序改正为 Tcl_Flush 语义（先排 stage 再 flush 通道本体）——修复 zlib push `-checksum` 初值滞留与 async socket 死路 flush 报错错位（chan_io_p23/pushchan_* 探针回归共因）。
 - [x] zlib 解压前置 FDICT 判定加 RFC1950 头合法性——garbage 回 data error，不再误报 need dictionary。
 - [x] quick-gates 20/20 绿；io,file / regexp-lite,io,file / regexp,io,file 组合构建绿。
+- [x] **error.test 318/0**：15.10 coverage 全绿——try 体完成 options 的 `-level` 用 ControlFlow 待决层数（非 0），处理器 `return -options` 不再吞层；errorstack 4.6/6.10 由 `info errorstack ?interp?` 落地；4.8 执行 trace 回调按 direct-eval 记 INNER 命令词（非 invokeStk）；7.1 proc 边界把累加 errorInfo 写回全局变量（写 trace 在 proc 帧仍在时触发，catch 再写一次，双触发与 `info level -1` 对齐）。
 - [x] **X10**：编译产物命令身份缓存——`nre-4.2` 已过（nre.test 5/0，双引擎一致），X4/X5 单条目命令表收口后无余量。
 - [x] **X11**：safe 隐藏集序面——interp-21 全簇 9/0（rtcl 与 oracle 双跑一致），哈希序同根已随命令表插入序收口。
 - [x] **X14**：probes-known 15→9（cases/cases2/probe_round3/smallface_p24_open/trv_p11/dbg_basic 双跑 SAME 移回 active）；9 DIFF 定调——6 名既有条目 + oo1/oo4/trv_p10 唯一差异为 `::rtcl` 扩展命名空间出现在 `namespace children ::`。

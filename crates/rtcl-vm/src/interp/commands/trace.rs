@@ -464,6 +464,26 @@ impl Interp {
             self.exec_step_running -= 1;
             let ok_val = match r {
                 Err(e) => {
+                    // 执行 trace 回调按 tclsh 的直接求值（TCL_EVAL_DIRECT）
+                    // 记 INNER：回调脚本自身的命令词形（`error bar`），
+                    // 不是编译态 invokeStk 形；若回调首词是 proc，错误
+                    // 在 proc 体内，保留 invokeStk（trace 实测矩阵）。
+                    let first = script
+                        .split(|c: char| c.is_whitespace() || c == ';')
+                        .find(|w| !w.is_empty())
+                        .unwrap_or("");
+                    let first_is_proc = !first.is_empty()
+                        && (self.cmd.proc_contains(first)
+                            || self.cmd.proc_contains(&format!("::{first}")));
+                    if !first_is_proc {
+                        if let Some(inner) = &mut self.err_inner {
+                            if let Some(rest) = inner.strip_prefix("invokeStk ") {
+                                *inner = rest.to_string();
+                            } else if let Some(rest) = inner.strip_prefix("invokeStk1 ") {
+                                *inner = rest.to_string();
+                            }
+                        }
+                    }
                     // 错误臂：不回填旧链（置换），补专帧 + fresh 抑制旗。
 // perf-lint:expect(PERF012, reason = "cold error-exit construction")
                     self.err_exit_frame_raw(&format!(

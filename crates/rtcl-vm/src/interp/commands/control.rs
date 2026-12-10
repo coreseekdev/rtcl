@@ -1496,7 +1496,10 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 抑制自身帧，errorstack 全项陈旧泄漏同形（FORM 矩阵实测）。
     {
         let nonempty_info = error_info.as_deref().map_or(false, |i| !i.is_empty());
-        if !nonempty_info {
+        // 执行 trace 回调内的 error：tclsh 直接/dynamic 求值形，INNER =
+        // 命令词（`error bar`），不取编译内联的 returnImm 形
+        // （error-4.8 钉形）。exec_step_running 是回调求值窗标记。
+        if !nonempty_info && interp.exec_step_running == 0 {
             let mut opts: Vec<Value> = Vec::new();
             if let Some(info) = &error_info {
                 opts.push(Value::from_str("-errorinfo"));
@@ -1729,6 +1732,36 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp,
                 )
             }
+            // Return 完成：options 的 -level 是**待决层数**，-code 是
+            // ret_code（catch 同形；error-15.10：此前用 level 0 导致
+            // 处理器 `return -options` 的层数被吞）。
+            Err(e) if e.is_return() => match e {
+                Error::ControlFlow {
+                    level,
+                    ret_code,
+                    error_code,
+                    ..
+                } => {
+                    let lvl = *level as i64;
+                    let cd = *ret_code as i64;
+                    if let Some(ec) = error_code {
+                        Value::from_str(&format!(
+                            "-errorcode {} -code {} -level {}",
+                            crate::value::tcl_quote(ec),
+                            cd,
+                            lvl
+                        ))
+                    } else if *ret_code == 1 {
+                        Value::from_str(&format!(
+                            "-code 1 -level {} -errorcode NONE",
+                            lvl
+                        ))
+                    } else {
+                        return_options_dict(cd, lvl)
+                    }
+                }
+                _ => return_options_dict(exit_code as i64, 0),
+            },
             _ => return_options_dict(exit_code as i64, 0),
         };
         let mut o = base.as_str().to_string();
@@ -1834,7 +1867,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         interp.err_info = None;
                         interp.err_fresh = false;
                         interp.err_from_subst = false;
-                        let r = interp.eval_arg_with_cmd_frame(
+                        let r = interp.eval_arg_script_with_cmd_frame(
                             handler_idx,
                             &args[handler_idx],
                             args.len(),
@@ -1972,7 +2005,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         interp.err_info = None;
                         interp.err_fresh = false;
                         interp.err_from_subst = false;
-                        let r = interp.eval_arg_with_cmd_frame(
+                        let r = interp.eval_arg_script_with_cmd_frame(
                             trap_body_idx,
                             &args[trap_body_idx],
                             args.len(),
@@ -2037,7 +2070,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let saved_data = interp.err_data.take();
         let saved_during = interp.err_during.clone();
         interp.err_fresh = false;
-        let fr = interp.eval_arg_with_cmd_frame(fidx, &args[fidx], args.len());
+        let fr = interp.eval_arg_script_with_cmd_frame(fidx, &args[fidx], args.len());
         let fr_ok = fr.is_ok();
         if let Err(fe) = &fr {
             if interp.err_is_error(fe) {

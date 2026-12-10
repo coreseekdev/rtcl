@@ -794,6 +794,26 @@ impl Interp {
                         format!("procedure \"{}\"", invoked)
                     });
                 self.err_exit_frame(&tag);
+                // tclsh 在 proc 边界把已累加的 errorInfo **写回全局变量**
+                // （Tcl_AddErrorInfo → 写 trace 在 proc 帧仍在时触发，
+                // `info level -1` = 出错 proc；随后 catch 再写一次——
+                // error-7.1 双触发钉形）。trace 自身的错误/状态变换不
+                // 干扰展开中的错误（D-43 同律）。
+                let info = self
+                    .err_info
+                    .clone()
+                    .unwrap_or_else(|| e.message_text());
+                let saved_info = self.err_info.take();
+                let saved_fresh = std::mem::take(&mut self.err_fresh);
+                let saved_raised = std::mem::take(&mut self.err_code_raised);
+                let saved_pending = self.err_pending_top.take();
+                let saved_chain = std::mem::take(&mut self.err_pending_chain);
+                let _ = self.set_var("::errorInfo", Value::from_str(&info));
+                self.err_info = saved_info;
+                self.err_fresh = saved_fresh;
+                self.err_code_raised = saved_raised;
+                self.err_pending_top = saved_pending;
+                self.err_pending_chain = saved_chain;
             }
         }
         // OO 调用边界的 CALL 判据：错误来自体执行才记（分派/绑定期

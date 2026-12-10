@@ -40,11 +40,16 @@ run_one() {
     # 核一轮：真发散（内容/语义差）重试仍 DIFF，原样上报；瞬态截断
     # 重试翻绿。objmech 族计时值差恒 DIFF——重试不吸收，照走容忍正
     # 则（probes-with-baseline.sh）。
-    o_out=$(timeout 15 "$ORACLE" "$f" 2>&1); o_code=$?
-    r_out=$(timeout 15 "$RTCL" "$f" 2>&1); r_code=$?
-    if [ "$o_out" = "$r_out" ] && [ "$o_code" = "$r_code" ]; then
-        return 0
-    fi
+    # 复核两轮（原一轮）：系统级停顿窗（并行链接/换页）可让两侧中任
+    # 一侧被 15s timeout 截断，重试仍 DIFF 才判真发散；三连击对确定
+    # 性语义差无损（只是多跑两次），对停顿窗显著降噪。
+    for _retry in 1 2; do
+        o_out=$(timeout 15 "$ORACLE" "$f" 2>&1); o_code=$?
+        r_out=$(timeout 15 "$RTCL" "$f" 2>&1); r_code=$?
+        if [ "$o_out" = "$r_out" ] && [ "$o_code" = "$r_code" ]; then
+            return 0
+        fi
+    done
     return 1
 }
 

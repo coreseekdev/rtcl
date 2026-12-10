@@ -1122,7 +1122,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if allowed & NUMERIC == 0 {
             // NoneArg: report through the operation table (tclCmdIL.c
             // calls Tcl_GetIndexFromObj with msg "operation").
-            set_error_code(interp, "TCL LOOKUP INDEX operation");
+            set_error_code(interp, ec::TCL_LOOKUP_INDEX_OPERATION);
             return Err(tcl_err(format!(
                 "bad operation \"{}\": must be .., to, count, or by",
                 v.as_str()

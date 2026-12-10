@@ -164,3 +164,13 @@ pub(crate) const POSIX_EILSEQ_INVALID_OR_INCOMPLETE_MULTIBYTE_OR_WIDE_CHARACTER:
 pub(crate) const POSIX_EINVAL_INVALID_ARGUMENT: &str = "POSIX EINVAL {invalid argument}";
 pub(crate) const POSIX_EPERM_OPERATION_NOT_PERMITTED: &str = "POSIX EPERM {operation not permitted}";
 pub(crate) const REGEXP_REG_ESPACE_REGULAR_EXPRESSION_MATCH_IS_TOO_COMPLEX: &str = "REGEXP REG_ESPACE {regular expression match is too complex}";
+
+pub(crate) fn regexp(code: &str, message: &str) -> String {
+    format!("REGEXP {} {{{}}}", code, message)
+}
+pub(crate) const TCL_SYNTAX_ARRAY_FOR: &str = "TCL SYNTAX array for";
+pub(crate) const TCL_READ_ARRAY_FOR: &str = "TCL READ array for";
+pub(crate) const TCL_LOOKUP_INDEX_OPERATION: &str = "TCL LOOKUP INDEX operation";
+pub(crate) const TCL_SYNTAX_DICT_FOR: &str = "TCL SYNTAX dict for";
+pub(crate) const TCL_SYNTAX_DICT_FILTER: &str = "TCL SYNTAX dict filter";
+pub(crate) const TCL_SYNTAX_DICT_MAP: &str = "TCL SYNTAX dict map";

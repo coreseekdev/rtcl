@@ -589,7 +589,7 @@ fn compile_real(
             Err(e) => {
                 super::list::set_error_code(
                     interp,
-                    &format!("REGEXP {} {{{}}}", e.code, e.message),
+                    &ec::regexp(&e.code, &e.message),
                 );
                 Err(format!(
                     "cannot compile regular expression pattern: {}",
@@ -599,7 +599,7 @@ fn compile_real(
         };
     }
     if let Some((code, msg)) = validate_are(pattern) {
-        super::list::set_error_code(interp, &format!("REGEXP {} {{{}}}", code, msg));
+        super::list::set_error_code(interp, &ec::regexp(&code, &msg));
         return Err(format!(
             "cannot compile regular expression pattern: {}",
             msg

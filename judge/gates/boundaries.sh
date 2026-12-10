@@ -30,13 +30,13 @@ n=$(grep -rn -e 'eval_body_value(' -e 'eval_arg_with_cmd_frame(' -e 'eval_arg_sc
 n=$(grep -rn 'eval_with_cl(' crates/rtcl-vm/src --include='*.rs' | grep -v 'src/interp/eval_site.rs' | grep -v 'src/interp/eval.rs' | wc -l)
 [ "$n" -eq 0 ] || { echo "boundaries: direct eval_with_cl ($n)"; fail=1; }
 # 7. 固定 TCL/NONE 错误码只允许 error_code.rs（禁止 set_error_code 字面量）。
-n=$(grep -rn -E 'set_error_code\([^,]*, *"(NONE|TCL [A-Z_ ]+)"' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)
+n=$(grep -rn -E 'set_error_code\([^,]*, *"(NONE|TCL [^"]*|POSIX [^"]*|ARITH [^"]*|CLOCK [^"]*|REGEXP [^"]*)"' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)
 [ "$n" -eq 0 ] || { echo "boundaries: raw TCL error code ($n)"; fail=1; }
 # 8. TCL LOOKUP 动态码只允许 error_code.rs 构造。
 n=$(grep -rn 'format!("TCL LOOKUP' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)
 [ "$n" -eq 0 ] || { echo "boundaries: raw TCL LOOKUP format ($n)"; fail=1; }
 # 9. 其他动态错误码族（POSIX/CLOCK/VALUE/ASSEM/ENCODING/ZLIB）只允许 error_code.rs。
-n=$(grep -rEn 'format!\("(POSIX|CLOCK |TCL VALUE|TCL ASSEM|TCL ENCODING|TCL ZLIB)' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)
+n=$(grep -rEn 'format!\("(POSIX|CLOCK |TCL VALUE|TCL ASSEM|TCL ENCODING|TCL ZLIB|REGEXP)' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)
 [ "$n" -eq 0 ] || { echo "boundaries: raw dynamic code family ($n)"; fail=1; }
 # 10. 固定 ARITH/POSIX/CLOCK/REGEXP 码只允许 error_code.rs。
 n=$(grep -rEn 'set_error_code\([^,]*, *"(ARITH|POSIX|CLOCK|REGEXP)' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)

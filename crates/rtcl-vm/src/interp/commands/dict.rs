@@ -477,7 +477,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let var_list = super::list::strict_list(interp, &args[2])?;
             if var_list.len() != 2 {
-                super::list::set_error_code(interp, "TCL SYNTAX dict for");
+                super::list::set_error_code(interp, ec::TCL_SYNTAX_DICT_FOR);
                 return Err(Error::Msg(
                     "must have exactly two variable names".to_string(),
                 ));
@@ -798,7 +798,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let var_list =
                         super::list::strict_list(interp, &args[4])?;
                     if var_list.len() != 2 {
-                        super::list::set_error_code(interp, "TCL SYNTAX dict filter");
+                        super::list::set_error_code(interp, ec::TCL_SYNTAX_DICT_FILTER);
                         return Err(Error::Msg(
                             "must have exactly two variable names".to_string(),
                         ));
@@ -856,7 +856,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let var_list = super::list::strict_list(interp, &args[2])?;
             if var_list.len() != 2 {
-                super::list::set_error_code(interp, "TCL SYNTAX dict map");
+                super::list::set_error_code(interp, ec::TCL_SYNTAX_DICT_MAP);
                 return Err(Error::Msg(
                     "must have exactly two variable names".to_string(),
                 ));

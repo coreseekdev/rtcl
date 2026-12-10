@@ -648,7 +648,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let var_list = strict_list(interp, &args[2])?;
             if var_list.len() != 2 {
-                set_error_code(interp, "TCL SYNTAX array for");
+                set_error_code(interp, ec::TCL_SYNTAX_ARRAY_FOR);
                 return Err(tcl_err("must have two variable names"));
             }
             let array_name2 = args[3].as_str();
@@ -692,7 +692,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 }
                 if interp.array_stamp(array_name2) != stamp {
-                    set_error_code(interp, "TCL READ array for");
+                    set_error_code(interp, ec::TCL_READ_ARRAY_FOR);
                     return Err(tcl_err("array changed during iteration"));
                 }
             }

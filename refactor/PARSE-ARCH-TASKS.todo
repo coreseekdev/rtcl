@@ -40,7 +40,7 @@
 - 验收：sweep 0；TIP 280（info frame/errorline）语料不回退；bench
   fib24/startup 无回退。
 
-## R5. 通道读管线单状态机（多缓冲归并）`[ ]`
+## R5. 通道读管线单状态机（多缓冲归并）`[x]` ~~（本提交）~~
 - 现状：通道 BufReader + `cfg.read_bytes/read_pending/read_chars` +
   `out_stage` 多缓冲，同一批字节可同时存在两处（stdin 脚本双读者挂死
   即极端形态）。
@@ -51,7 +51,10 @@
 ## R6. EOF/阻塞状态集中化 `[x]` ~~（ed02edbc）~~
 - 已完成的部分：eof 命令逻辑位、读入口清旗重试、非阻塞汇流预读 EOF
   不落旗（含行界条件）、std 流 fd 层 O_NONBLOCK、TIP#398 退出冲刷。
-- 余量并入 R5（状态迁移函数随单状态机收口）。
+- 已完成（随 R5）：EOF/blocked/编码粘滞的**入口/收束**统一到
+  `begin_read_op`/`finish_read_text_op`/`finish_read_bytes_op`，
+  gets/read/read-all/copy 字节面全部经此；原两处重复的 EILSEQ 收束与
+  pipeline EOF 时序块删除。
 
 ## R7. 事件泵 notifier 化（每调用上下文分层）`[x]` ~~（ed02edbc）~~
 - 已完成的部分：vwait 停旗按调用独占（嵌套独立）、handler 调用深度

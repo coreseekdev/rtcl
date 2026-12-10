@@ -1753,27 +1753,65 @@ fn lone_cr_term(b: u8, mode: TranslationMode) -> u8 {
 }
 
 /// 按通道 `-encoding` 读 `count` 个**字符**（翻译后计数）。
+/// 读操作统一入口（tclIO.c 各 Read* 的入口旗面）：
+/// * 编码判废粘滞位（仅解码读面启用）= 上次非阻塞短读以 EILSEQ 收场；
+/// * 动态 EOF（[Bug 5adc350683]）：EOF 位不短路读尝试——无残料时清旗，
+///   由下层重判（真 EOF 再置）。返回「入口曾清 EOF」。
+pub(crate) fn begin_read_op(
+    ch: &mut dyn Channel,
+    cfg: &mut ChannelConfig,
+    sticky_eilseq: bool,
+) -> io::Result<bool> {
+    if sticky_eilseq && cfg.input_encoding_error {
+        cfg.input_encoding_error = false;
+        return Err(io::Error::from_raw_os_error(84));
+    }
+    let cleared = ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty();
+    if cleared {
+        ch.clear_at_eof();
+    }
+    Ok(cleared)
+}
+
+/// 解码读面的统一收束：EILSEQ 载荷裁决（阻塞即抛；非阻塞已产出 → 粘滞
+/// 位 + 前缀返回）后，非阻塞 pipeline 通道在**本次已产出**时把同调用
+/// 探测到的 EOF 留给下一次读（tclsh 流水线驱动的用户级 EOF 时序，
+/// io-12.5）；文件/其他通道即时生效（io-36.5）。
+pub(crate) fn finish_read_text_op(
+    ch: &mut dyn Channel,
+    cfg: &mut ChannelConfig,
+    r: io::Result<usize>,
+    out: &str,
+    blocking: bool,
+) -> io::Result<()> {
+    finish_read_eilseq(ch, cfg, r, out, blocking)?;
+    if !blocking && !out.is_empty() && ch.eof() && ch.channel_type() == "pipe" {
+        ch.clear_at_eof();
+    }
+    Ok(())
+}
+
+/// 字节读面的收束：同一条 pipeline EOF 时序律（无编码判废面）。
+pub(crate) fn finish_read_bytes_op(
+    ch: &mut dyn Channel,
+    out_nonempty: bool,
+    blocking: bool,
+) {
+    if !blocking && out_nonempty && ch.eof() && ch.channel_type() == "pipe" {
+        ch.clear_at_eof();
+    }
+}
+
 pub(crate) fn channel_read_chars_cfg(
     ch: &mut dyn Channel,
     cfg: &mut ChannelConfig,
     count: usize,
 ) -> io::Result<String> {
-    // CHANNEL_ENCODING_ERROR 粘滞位入口（tclIO.c TclReadChars 律
-    // 2026-12-10）：上一次非阻塞短读带判废段收场 → 本次 read 立即
-    // EILSEQ（位清，EOF 位同清——oracle 入口 ResetFlag 两旗）。
-    if cfg.input_encoding_error {
-        cfg.input_encoding_error = false;
-        return Err(io::Error::from_raw_os_error(84));
-    }
     // count=0 不触碰 at_eof（tclsh：read ch 0 不置 EOF）。
     if count == 0 {
         return Ok(String::new());
     }
-    // EOF 位不短路读尝试（[Bug 5adc350683]：EOF 后文件增长/管道新数据
-    // 仍可读——首读清旗，真 EOF 由下层重判。残余非空时不信任 EOF 位）。
-    if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
-        ch.clear_at_eof();
-    }
+    begin_read_op(ch, cfg, true)?;
     let enc = cfg.encoding.clone();
     let mut out = String::new();
     let blocking = cfg.blocking;
@@ -1786,10 +1824,7 @@ pub(crate) fn channel_read_chars_cfg(
             reader.text_slow(&enc, count, &mut out).map(|_| 0)
         }
     };
-    finish_read_eilseq(ch, cfg, r, &out, blocking)?;
-    if !blocking && !out.is_empty() && ch.eof() && ch.channel_type() == "pipe" {
-        ch.clear_at_eof();
-    }
+    finish_read_text_op(ch, cfg, r, &out, blocking)?;
     Ok(out)
 }
 
@@ -1900,8 +1935,7 @@ pub(crate) fn channel_read_line_cfg(
 ) -> io::Result<Option<String>> {
     // [Bug 5adc350683]：EOF 后 gets 仍尝试读（新数据可读且清 eof）；
     // 真 EOF 由 line 机重判。EOF 面 = 非 blocked。
-    if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
-        ch.clear_at_eof();
+    if begin_read_op(ch, cfg, false)? {
         ch.set_input_blocked(false);
     }
     // INPUT_SAW_CR 跳位（gets 入口——**汇流前**）：held/read_bytes 或
@@ -2030,15 +2064,7 @@ pub(crate) fn channel_read_all_cfg(
             reader.text_slow(&enc, usize::MAX, &mut out).map(|_| 0)
         }
     };
-    finish_read_eilseq(ch, cfg, r, &out, blocking)?;
-    // 管道子进程的 EOF 竞争（io-12.5）：非阻塞 read 在**产出数据**的
-    // 同一次调用里探测到 EOF 时，把 EOF 旗留给下一次读——tclsh 的
-    // 流水线驱动在子进程回收前不把该次探测当作用户级 EOF（事件序
-    // 牦 / {} / eof）；文件通道不受影响（36.5 的 read-all 同调用即
-    // 得 eof）。
-    if !blocking && !out.is_empty() && ch.eof() && ch.channel_type() == "pipe" {
-        ch.clear_at_eof();
-    }
+    finish_read_text_op(ch, cfg, r, &out, blocking)?;
     Ok(out)
 }
 
@@ -2055,13 +2081,21 @@ pub(crate) fn channel_read_translated_bytes_cfg(
     cfg: &mut ChannelConfig,
     max: usize,
 ) -> io::Result<Vec<u8>> {
-    // 残余非空时不信任 EOF 位；EOF 位亦不短路（5adc350683）。
     if max == 0 {
         return Ok(Vec::new());
     }
-    if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
-        ch.clear_at_eof();
-    }
+    begin_read_op(ch, cfg, false)?;
+    let blocking = cfg.blocking;
+    let out = channel_read_translated_bytes_impl(ch, cfg, max)?;
+    finish_read_bytes_op(ch, !out.is_empty(), blocking);
+    Ok(out)
+}
+
+fn channel_read_translated_bytes_impl(
+    ch: &mut dyn Channel,
+    cfg: &mut ChannelConfig,
+    max: usize,
+) -> io::Result<Vec<u8>> {
     // 快路径（前提同 fast_read_ok 的状态项）+ 实现支持块面：管线无
     // 残留时整片扫描；否则走原逐字节路径（不动）。
     if cfg.eofchar_in.is_none()

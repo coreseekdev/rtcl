@@ -5,6 +5,7 @@ use crate::interp::Interp;
 use crate::value::Value;
 
 use crate::interp::varmap::FxHashedSet as HashSet;
+use crate::interp::error_code as ec;
 
 // ---------- exists ----------
 
@@ -85,7 +86,7 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut t = target_cmd.clone();
         for _ in 0..10_000 {
             if t == new_name {
-                super::list::set_error_code(interp, "TCL OPERATION INTERP ALIASLOOP");
+                super::list::set_error_code(interp, ec::TCL_OPERATION_INTERP_ALIASLOOP);
                 return Err(Error::runtime(
                     format!(
                         "cannot define or rename alias \"{}\": would create a loop",
@@ -583,7 +584,7 @@ pub fn cmd_pack(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .map(|bits| bits.div_ceil(8))
         .filter(|&n| n <= super::list::MAX_VALUE_BYTES)
         .ok_or_else(|| {
-            super::list::set_error_code(interp, "TCL MEMORY");
+            super::list::set_error_code(interp, ec::TCL_MEMORY);
             Error::runtime(
                 "result exceeds max size for a Tcl value (2147483647 bytes)".to_string(),
                 ErrorCode::Generic,

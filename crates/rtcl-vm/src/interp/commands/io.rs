@@ -6,6 +6,7 @@ use super::chan_io;
 use crate::error::{Error, Result};
 use crate::interp::Interp;
 use crate::value::Value;
+use crate::interp::error_code as ec;
 
 // ---------- POSIX 错误形 ----------
 
@@ -322,7 +323,7 @@ fn puts_chan_not_found(interp: &mut Interp, id: &str) -> Error {
 /// 非 io 构建的通道方向错误（与 chan_io::not_opened 同形）。
 #[cfg(all(feature = "std", not(feature = "io")))]
 fn puts_not_opened(interp: &mut Interp, id: &str, reading: bool) -> Error {
-    super::list::set_error_code(interp, "NONE");
+    super::list::set_error_code(interp, ec::NONE);
     Error::runtime(
         format!(
             "channel \"{}\" wasn't opened for {}",
@@ -1016,7 +1017,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let secs = match args[3].as_int() {
                     Some(v) => v,
                     None => {
-                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                         return Err(Error::runtime(
                             format!("expected integer but got \"{}\"", args[3].as_str()),
                             crate::error::ErrorCode::Generic,
@@ -2061,7 +2062,7 @@ fn file_attributes(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 e
             })?;
         let Some(value) = rest.get(i + 1) else {
-            super::list::set_error_code(interp, "TCL OPERATION FATTR NOVALUE");
+            super::list::set_error_code(interp, ec::TCL_OPERATION_FATTR_NOVALUE);
             return Err(Error::runtime(
                 format!("value for \"{}\" missing", rest[i].as_str()),
                 crate::error::ErrorCode::Generic,
@@ -2086,7 +2087,7 @@ fn set_owner_attr(interp: &mut Interp, path: &str, value: &str) -> Result<()> {
         _ => match uid_of(value) {
             Some(u) => u,
             None => {
-                super::list::set_error_code(interp, "TCL OPERATION SETOWN NO_USER");
+                super::list::set_error_code(interp, ec::TCL_OPERATION_SETOWN_NO_USER);
                 return Err(Error::runtime(
                     format!(
                         "could not set owner for file \"{}\": user \"{}\" does not exist",
@@ -2108,7 +2109,7 @@ fn set_group_attr(interp: &mut Interp, path: &str, value: &str) -> Result<()> {
         _ => match gid_of(value) {
             Some(g) => g,
             None => {
-                super::list::set_error_code(interp, "TCL OPERATION SETGRP NO_GROUP");
+                super::list::set_error_code(interp, ec::TCL_OPERATION_SETGRP_NO_GROUP);
                 return Err(Error::runtime(
                     format!(
                         "could not set group for file \"{}\": group \"{}\" does not exist",
@@ -2217,7 +2218,7 @@ fn set_permissions_attr(interp: &mut Interp, path: &str, value: &str) -> Result<
             })?;
             let mut m = (st.mode as u32) & 0x7FFF;
             if !get_mode_from_perm_string(value, &mut m) {
-                super::list::set_error_code(interp, "TCL VALUE PERMISSION");
+                super::list::set_error_code(interp, ec::TCL_VALUE_PERMISSION);
                 return Err(Error::runtime(
                     format!("unknown permission string format \"{}\"", value),
                     crate::error::ErrorCode::Generic,
@@ -2388,7 +2389,7 @@ fn user_home_dir(interp: &mut Interp, user: Option<&str>) -> Result<String> {
         None | Some("") => match std::env::var("HOME") {
             Ok(h) => Ok(h),
             Err(_) => {
-                super::list::set_error_code(interp, "TCL VALUE PATH HOMELESS");
+                super::list::set_error_code(interp, ec::TCL_VALUE_PATH_HOMELESS);
                 Err(Error::runtime(
                     "couldn't find HOME environment variable to expand path",
                     crate::error::ErrorCode::Generic,
@@ -2408,7 +2409,7 @@ fn user_home_dir(interp: &mut Interp, user: Option<&str>) -> Result<String> {
                 match dir {
                     Some(d) => Ok(d),
                     None => {
-                        super::list::set_error_code(interp, "TCL VALUE PATH NOUSER");
+                        super::list::set_error_code(interp, ec::TCL_VALUE_PATH_NOUSER);
                         Err(Error::runtime(
                             format!("user \"{}\" doesn't exist", u),
                             crate::error::ErrorCode::Generic,
@@ -2419,7 +2420,7 @@ fn user_home_dir(interp: &mut Interp, user: Option<&str>) -> Result<String> {
             #[cfg(not(unix))]
             {
                 let _ = u;
-                super::list::set_error_code(interp, "TCL VALUE PATH NOUSER");
+                super::list::set_error_code(interp, ec::TCL_VALUE_PATH_NOUSER);
                 Err(Error::runtime(
                     format!("user \"{}\" doesn't exist", u),
                     crate::error::ErrorCode::Generic,
@@ -2596,7 +2597,7 @@ fn fmt_double_value(interp: &mut Interp, v: &Value) -> Result<f64> {
     }
     match v.as_float() {
         Some(f) if f.is_nan() => {
-            super::list::set_error_code(interp, "TCL VALUE DOUBLE NAN");
+            super::list::set_error_code(interp, ec::TCL_VALUE_DOUBLE_NAN);
             Err(Error::ControlFlow {
                 kind: crate::error::ControlFlow::Error,
                 value: Some(Value::from_str("floating point value is Not a Number")),
@@ -2608,7 +2609,7 @@ fn fmt_double_value(interp: &mut Interp, v: &Value) -> Result<f64> {
         }
         Some(f) => Ok(f),
         None => {
-            super::list::set_error_code(interp, "TCL VALUE NUMBER");
+            super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
             let msg = crate::value::value_report("floating-point number", v.as_str());
             Err(Error::ControlFlow {
                 kind: crate::error::ControlFlow::Error,

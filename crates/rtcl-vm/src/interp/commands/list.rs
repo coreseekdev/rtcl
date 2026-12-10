@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::interp::Interp;
 use crate::value::{is_tcl_space, SeriesRep, Value};
 use core::fmt::Write as _;
+use crate::interp::error_code as ec;
 
 
 /// Build an error whose message survives `catch` verbatim (the interp
@@ -73,7 +74,7 @@ pub(crate) fn strict_list_cow<'a>(interp: &mut Interp, v: &'a Value) -> Result<C
 /// "(looks like invalid octal number)" hint (TclCheckBadOctal) — oracle:
 /// `string index abc 0o8` is the plain message.
 pub(crate) fn bad_index(interp: &mut Interp, idx: &str) -> Error {
-    set_error_code(interp, "TCL VALUE INDEX");
+    set_error_code(interp, ec::TCL_VALUE_INDEX);
     tcl_err(format!(
         "bad index \"{}\": must be integer?[+-]integer? or end?[+-]integer?",
         idx
@@ -168,7 +169,7 @@ pub(crate) fn tcl_count(interp: &mut Interp, v: &Value) -> Result<i64> {
                 Err(tcl_err("integer value too large to represent"))
             }
             None => {
-                set_error_code(interp, "TCL VALUE NUMBER");
+                set_error_code(interp, ec::TCL_VALUE_NUMBER);
                 Err(tcl_err(format!("expected integer but got \"{}\"", v.as_str())))
             }
         },
@@ -179,7 +180,7 @@ pub(crate) fn tcl_count(interp: &mut Interp, v: &Value) -> Result<i64> {
 /// aborts the process on a failed allocation, which Tcl `catch` cannot
 /// intercept).
 pub(crate) fn out_of_memory(interp: &mut Interp, bytes: usize) -> Error {
-    set_error_code(interp, "TCL MEMORY");
+    set_error_code(interp, ec::TCL_MEMORY);
     tcl_err(format!("not enough memory to allocate {} bytes", bytes))
 }
 
@@ -340,7 +341,7 @@ pub fn cmd_list(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_llength(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("llength", "list"));
     }
     if let Some(n) = args[1].lazy_len() {
@@ -352,7 +353,7 @@ pub fn cmd_llength(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_lindex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lindex", "list ?index ...?"));
     }
     // Tcl: with no index, the list is returned unparsed.
@@ -400,7 +401,7 @@ pub fn cmd_lindex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_lappend(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lappend", "varName ?value ...?"));
     }
     let var_name = args[1].as_str();
@@ -451,7 +452,7 @@ pub fn cmd_lappend(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_lrange(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 4 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lrange", "list first last"));
     }
     // Lazy lseq series: resolve the requested window without materializing
@@ -507,7 +508,7 @@ pub fn cmd_lrange(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_linsert(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("linsert", "list index ?element ...?"));
     }
     if let Some(len) = args[1].lazy_len() {
@@ -553,7 +554,7 @@ pub fn cmd_linsert(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_lreplace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lreplace", "list first last ?element ...?"));
     }
     if let Some(len) = args[1].lazy_len() {
@@ -615,7 +616,7 @@ pub fn cmd_lreplace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_lassign(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lassign", "list ?varName ...?"));
     }
     if let Some(len) = args[1].lazy_len() {
@@ -658,12 +659,12 @@ pub fn cmd_lassign(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_lrepeat(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lrepeat", "count ?value ...?"));
     }
     let count = tcl_count(interp, &args[1])?;
     if count < 0 {
-        set_error_code(interp, "TCL OPERATION LREPEAT NEGARG");
+        set_error_code(interp, ec::TCL_OPERATION_LREPEAT_NEGARG);
         return Err(tcl_err(format!(
             "bad count \"{}\": must be integer >= 0",
             args[1].as_str()
@@ -680,7 +681,7 @@ pub fn cmd_lrepeat(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // the budget as the number (tclsh never errors inside its budget, so
     // that band has no byte-comparable oracle).
     let over = |interp: &mut Interp, max: u64| -> Error {
-        set_error_code(interp, "TCL MEMORY");
+        set_error_code(interp, ec::TCL_MEMORY);
         tcl_err(format!("max length ({max}) of a Tcl list exceeded"))
     };
     // S21 wasm32 兼容：count×elements 的守卫留在 u128 域——usize=u32
@@ -708,7 +709,7 @@ pub fn cmd_lrepeat(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_lreverse(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lreverse", "list"));
     }
     if let Some(len) = args[1].lazy_len() {
@@ -770,7 +771,7 @@ fn concat_trim(s: &str) -> &str {
 
 pub fn cmd_split(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("split", "string ?splitChars?"));
     }
     let string = args[1].as_str();
@@ -793,7 +794,7 @@ pub fn cmd_split(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_join(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("join", "list ?joinString?"));
     }
     let list = strict_list(interp, &args[1])?;
@@ -806,7 +807,7 @@ pub fn cmd_join(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Usage: lmap varList list ?varList list ...? body
 pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 || !args.len().is_multiple_of(2) {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lmap", "varList list ?varList list ...? command"));
     }
 
@@ -832,7 +833,7 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     while i < args.len() - 1 {
         let var_list = strict_list(interp, &args[i])?;
         if var_list.is_empty() {
-            set_error_code(interp, "TCL OPERATION LMAP NEEDVARS");
+            set_error_code(interp, ec::TCL_OPERATION_LMAP_NEEDVARS);
             return Err(tcl_err("lmap varlist is empty"));
         }
         let vars: Vec<String> = var_list.iter().map(|v| v.as_str().to_string()).collect();
@@ -863,7 +864,7 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // frame replaces the `while executing` one, and TCL
                     // WRITE VARNAME installs as ::errorCode).
                     if interp.err_is_error(&e) {
-                        set_error_code(interp, "TCL WRITE VARNAME");
+                        set_error_code(interp, ec::TCL_WRITE_VARNAME);
                         if interp.error_state.info_is_none() {
                             interp.error_state.set_err_info(Some(e.message_text()));
                         }
@@ -910,7 +911,7 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// (tclCmdAH.c `EachloopCmd(TCL_EACH_FILTER)` + `ForeachLoopStep`).
 pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 || !args.len().is_multiple_of(2) {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lfilter", "varList list ?varList list ...? command"));
     }
 
@@ -935,7 +936,7 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     while i < args.len() - 1 {
         let var_list = strict_list(interp, &args[i])?;
         if var_list.is_empty() {
-            set_error_code(interp, "TCL OPERATION LFILTER NEEDVARS");
+            set_error_code(interp, ec::TCL_OPERATION_LFILTER_NEEDVARS);
             return Err(tcl_err("lfilter varlist is empty"));
         }
         let vars: Vec<String> = var_list.iter().map(|v| v.as_str().to_string()).collect();
@@ -969,7 +970,7 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // Dispatched lfilter decorates a loop-variable write
                     // failure like dispatched foreach/lmap.
                     if interp.err_is_error(&e) {
-                        set_error_code(interp, "TCL WRITE VARNAME");
+                        set_error_code(interp, ec::TCL_WRITE_VARNAME);
                         if interp.error_state.info_is_none() {
                             interp.error_state.set_err_info(Some(e.message_text()));
                         }
@@ -1039,7 +1040,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let wrong = |interp: &mut Interp| -> Error {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         wrong_args("lseq", "n ??op? n ??by? n??")
     };
     // Tcl_GetNumberFromObj's view of a value: integer (i64/big), double,
@@ -1129,7 +1130,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         // ErrArg: numeric was allowed but the value is not a number
         // (Tcl_GetNumberFromObj's error, TCL VALUE NUMBER).
-        set_error_code(interp, "TCL VALUE NUMBER");
+        set_error_code(interp, ec::TCL_VALUE_NUMBER);
         return Err(tcl_err(format!("expected number but got \"{}\"", v.as_str())));
     }
 
@@ -1236,7 +1237,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut count_val: Option<i64> = None;
     if let Some(cv) = &count {
         let wide = |interp: &mut Interp, v: &Value| -> Error {
-            set_error_code(interp, "TCL VALUE INTEGER");
+            set_error_code(interp, ec::TCL_VALUE_INTEGER);
             tcl_err(format!("expected integer but got \"{}\"", v.as_str()))
         };
         // GetWideIntFromObj 的两条失败路径（9.1 实测）：文本 bignum
@@ -1285,7 +1286,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if d.is_finite() && d >= -(2f64.powi(63)) && d < 2f64.powi(63) {
                     Ok(d as i64)
                 } else {
-                    set_error_code(interp, "TCL VALUE INTEGER");
+                    set_error_code(interp, ec::TCL_VALUE_INTEGER);
                     Err(tcl_err(format!("expected integer but got \"{}\"", v.as_str())))
                 }
             }
@@ -1423,7 +1424,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if count_val.is_none() {
             if use_d {
                 if dstart.is_infinite() || dend.is_infinite() {
-                    set_error_code(interp, "TCL MEMORY");
+                    set_error_code(interp, ec::TCL_MEMORY);
                     return Err(tcl_err("max length of a Tcl list exceeded"));
                 }
                 // 9.1 实测分诊（tclArithSeries 长度估计）：start 为 NaN
@@ -1545,7 +1546,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// removal with `index "raw" out of range`).
 pub fn cmd_lpop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lpop", "listvar ?index?"));
     }
     let var_name = args[1].as_str().to_string();
@@ -1556,7 +1557,7 @@ pub fn cmd_lpop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // same error as an explicit "end").
     let indices: Vec<Value> = if args.len() == 2 {
         if list.is_empty() {
-            set_error_code(interp, "TCL VALUE INDEX OUTOFRANGE");
+            set_error_code(interp, ec::TCL_VALUE_INDEX_OUTOFRANGE);
             return Err(tcl_err("index \"end\" out of range"));
         }
         vec![Value::from_int(list.len() as i64 - 1)]
@@ -1616,7 +1617,7 @@ fn lremove_flat(interp: &mut Interp, list: &[Value], indices: &[Value]) -> Resul
     let idx_str = indices[0].as_str();
     let raw = parse_tcl_index(idx_str, list.len()).ok_or_else(|| bad_index(interp, idx_str))?;
     if raw < 0 || raw >= list.len() as i64 {
-        set_error_code(interp, "TCL VALUE INDEX OUTOFRANGE");
+        set_error_code(interp, ec::TCL_VALUE_INDEX_OUTOFRANGE);
         return Err(tcl_err(format!("index \"{}\" out of range", idx_str)));
     }
     let idx = raw as usize;
@@ -1636,7 +1637,7 @@ fn lremove_flat(interp: &mut Interp, list: &[Value], indices: &[Value]) -> Resul
 /// duplicates and out-of-range values skipped).
 pub fn cmd_lremove(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lremove", "list ?index ...?"));
     }
     let list = strict_list(interp, &args[1])?;
@@ -1669,7 +1670,7 @@ pub fn cmd_lremove(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// [0, len], last clamped to < len, last < first is a pure insert).
 pub fn cmd_ledit(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("ledit", "listVar first last ?element ...?"));
     }
     let var_name = args[1].as_str().to_string();
@@ -1704,7 +1705,7 @@ pub fn cmd_ledit(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Set an element in a list variable.
 pub fn cmd_lset(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("lset", "listVar ?index? ?index ...? value"));
     }
 
@@ -1758,7 +1759,7 @@ fn lset_nested(interp: &mut Interp, list: &[Value], indices: &[Value], value: &V
     };
     // Tcl allows idx == len: the list grows by one element.
     if raw < 0 || raw > len as i64 {
-        set_error_code(interp, "TCL OPERATION LSET BADINDEX");
+        set_error_code(interp, ec::TCL_OPERATION_LSET_BADINDEX);
         return Err(tcl_err("list index out of range"));
     }
     let idx = raw as usize;

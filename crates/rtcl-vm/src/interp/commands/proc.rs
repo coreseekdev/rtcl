@@ -9,6 +9,7 @@ use super::super::Rc;
 use super::list::{set_error_code, strict_list, tcl_get_int};
 
 use crate::interp::varmap::FxHashedMap as HashMap;
+use crate::interp::error_code as ec;
 
 /// Parse a proc/lambda parameter list into (name, default) pairs.
 /// Tcl validates the specifiers at definition time, per parameter, in
@@ -219,7 +220,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Ok(d) => d,
         Err(e) => {
             if let Error::Msg(_) = &e {
-                set_error_code(interp, "TCL OPERATION PROC FORMALARGUMENTFORMAT");
+                set_error_code(interp, ec::TCL_OPERATION_PROC_FORMALARGUMENTFORMAT);
             }
             interp.error_state.set_err_info(Some(format!(
                 "{}\n    (creating proc \"{}\")",
@@ -1099,7 +1100,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // frame and the link would dangle.  A `::`-qualified name
             // is a namespace's variable and links fine.
             if proc_target && !other_var.starts_with("::") {
-                set_error_code(interp, "TCL UPVAR INVERTED");
+                set_error_code(interp, ec::TCL_UPVAR_INVERTED);
                 return Err(Error::runtime(
                     format!(
                         "bad variable name \"{}\": can't create namespace variable that refers to procedure variable",
@@ -1142,7 +1143,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 别名名不得形似数组元素（oracle TclPtrObjMakeUpvarIdx 的
             // Bug 600812/TIP 184 检查——eval 臂与帧臂同律）。
             if super::super::util::split_array_ref(local_var).is_some() {
-                set_error_code(interp, "TCL UPVAR LOCAL_ELEMENT");
+                set_error_code(interp, ec::TCL_UPVAR_LOCAL_ELEMENT);
                 return Err(Error::runtime(
                     format!(
                         "bad variable name \"{}\": can't create a scalar variable that looks like an array element",
@@ -1189,7 +1190,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // itself: `upvar 0 zz zz` is a self-reference (tclsh
             // 8.6.17).  目标已随链解析（L8 的二元环在此撞出）。
             if target_key == alias_key {
-                set_error_code(interp, "TCL UPVAR SELF");
+                set_error_code(interp, ec::TCL_UPVAR_SELF);
                 return Err(Error::Msg(
                     "can't upvar from variable to itself".to_string(),
                 ));
@@ -1201,7 +1202,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .get(&alias_key)
                 .is_some_and(|v| v.trace_set().is_some_and(|s| s.var_linger))
             {
-                set_error_code(interp, "TCL UPVAR TRACED");
+                set_error_code(interp, ec::TCL_UPVAR_TRACED);
                 return Err(Error::Msg(format!(
                     "variable \"{}\" has traces: can't use for upvar",
                     local_var
@@ -1216,7 +1217,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .get(&alias_key)
                 .is_some_and(|v| v.has_value() || v.is_array())
             {
-                set_error_code(interp, "TCL UPVAR EXISTS");
+                set_error_code(interp, ec::TCL_UPVAR_EXISTS);
                 return Err(Error::Msg(format!(
                     "variable \"{}\" already exists",
                     local_var
@@ -1471,7 +1472,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Self-reference, direct or through a link chain.
         if let UpvarLink::Frame { frame_index, var_name } = &link {
             if *frame_index == current_idx && interp.syms.borrow().get(*var_name) == local_var {
-                set_error_code(interp, "TCL UPVAR SELF");
+                set_error_code(interp, ec::TCL_UPVAR_SELF);
                 return Err(Error::Msg(
                     "can't upvar from variable to itself".to_string(),
                 ));
@@ -1490,7 +1491,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .get(local_var.as_str())
             .is_some_and(|v| v.trace_set().is_some_and(|s| s.var_linger))
         {
-            set_error_code(interp, "TCL UPVAR TRACED");
+            set_error_code(interp, ec::TCL_UPVAR_TRACED);
             return Err(Error::Msg(format!(
                 "variable \"{}\" has traces: can't use for upvar",
                 local_var
@@ -1516,7 +1517,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 || super::super::vars::frame_local_is_array(&interp.frames[current_idx], &local_var)
                 || interp.frames[current_idx].slot_value(&local_var).is_some())
         {
-            set_error_code(interp, "TCL UPVAR EXISTS");
+            set_error_code(interp, ec::TCL_UPVAR_EXISTS);
             return Err(Error::Msg(format!(
                 "variable \"{}\" already exists",
                 local_var
@@ -1653,7 +1654,7 @@ fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
 /// "can't define"形——namespace.rs）不入本咽喉。
 pub(crate) fn check_link_local_name(interp: &mut Interp, local: &str) -> Result<()> {
     if local.contains('(') && local.ends_with(')') {
-        crate::interp::commands::list::set_error_code(interp, "TCL UPVAR LOCAL_ELEMENT");
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_LOCAL_ELEMENT);
         return Err(Error::runtime(
             format!(
                 "bad variable name \"{local}\": can't create a scalar variable that looks like an array element"
@@ -1716,7 +1717,7 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 || super::super::vars::frame_local_is_array(&interp.frames[current_idx], &local)
                 || interp.frames[current_idx].slot_value(&local).is_some())
         {
-            set_error_code(interp, "TCL UPVAR EXISTS");
+            set_error_code(interp, ec::TCL_UPVAR_EXISTS);
             return Err(Error::Msg(format!(
                 "variable \"{}\" already exists",
                 local
@@ -1807,7 +1808,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             super::namespace::resolve_command_common(interp, &new_name)
         {
             let _ = tf;
-            super::list::set_error_code(interp, "TCL COMMAND EXISTS");
+            super::list::set_error_code(interp, ec::TCL_COMMAND_EXISTS);
             return Err(Error::runtime(
                 format!(
                     "can't rename to \"{}\": command already exists",

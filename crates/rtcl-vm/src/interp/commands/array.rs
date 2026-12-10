@@ -7,6 +7,7 @@ use crate::value::Value;
 
 use super::list::{set_error_code, strict_list, tcl_err};
 use core::fmt::Write as _;
+use crate::interp::error_code as ec;
 
 /// tclsh 9.1.0's `array` subcommand list, in the order it prints on an
 /// unknown-or-ambiguous error (`default` and `for` are 9.x additions).
@@ -520,7 +521,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // the can't-set-is-array error).
         "default" => {
             if args.len() < 3 {
-                set_error_code(interp, "TCL WRONGARGS");
+                set_error_code(interp, ec::TCL_WRONGARGS);
                 return Err(Error::wrong_args_with_usage(
                     "array",
                     3,
@@ -532,7 +533,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // usage text wins (pinned: `array default set` -> `array
             // default option arrayName ?value?`).
             if args.len() < 4 {
-                set_error_code(interp, "TCL WRONGARGS");
+                set_error_code(interp, ec::TCL_WRONGARGS);
                 return Err(Error::wrong_args_with_usage(
                     "array",
                     3,
@@ -572,7 +573,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         return Ok(Value::from_bool(false));
                     }
                     if !interp.is_array_semantic(name) {
-                        set_error_code(interp, "TCL WRONGARGS");
+                        set_error_code(interp, ec::TCL_WRONGARGS);
                         return Err(Error::wrong_args_with_usage(
                             "array",
                             0,
@@ -589,14 +590,14 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     match interp.array_default_of(name) {
                         Some(v) => Ok(v),
                         None => {
-                            set_error_code(interp, "TCL READ ARRAY DEFAULT");
+                            set_error_code(interp, ec::TCL_READ_ARRAY_DEFAULT);
                             Err(tcl_err("array has no default value"))
                         }
                     }
                 }
                 ("set", 5) => {
                     if interp.var_exists_quiet(name) && !interp.is_array_semantic(name) {
-                        set_error_code(interp, "TCL WRITE VARNAME");
+                        set_error_code(interp, ec::TCL_WRITE_VARNAME);
                         return Err(tcl_err(format!(
                             "can't set \"{}\": variable is array",
                             name
@@ -623,7 +624,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // ::tcl::array::default path (pinned: `array default
                     // exists a b` -> `wrong # args: should be
                     // "::tcl::array::default exists arrayName"`).
-                    set_error_code(interp, "TCL WRONGARGS");
+                    set_error_code(interp, ec::TCL_WRONGARGS);
                     Err(Error::Msg(format!(
                         "wrong # args: should be \"::tcl::array::default {} arrayName\"",
                         opt
@@ -637,7 +638,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // errors `array changed during iteration` (TCL READ array for).
         "for" => {
             if args.len() != 5 {
-                set_error_code(interp, "TCL WRONGARGS");
+                set_error_code(interp, ec::TCL_WRONGARGS);
                 return Err(Error::wrong_args_with_usage(
                     "array",
                     3,

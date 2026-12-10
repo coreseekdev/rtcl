@@ -19,6 +19,7 @@ use crate::interp::Rc;
 use crate::interp::commands::proc::move_alias_origins;
 use crate::value::Value;
 use core::fmt::Write as _;
+use crate::interp::error_code as ec;
 
 /// Metadata for a single namespace.
 #[derive(Debug, Clone, Default)]
@@ -1515,7 +1516,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for pat in &args[i..] {
         let p = pat.as_str();
         if p.is_empty() {
-            crate::interp::commands::list::set_error_code(interp, "TCL IMPORT EMPTY");
+            crate::interp::commands::list::set_error_code(interp, ec::TCL_IMPORT_EMPTY);
             return Err(Error::runtime(
                 "empty import pattern".to_string(),
                 ErrorCode::InvalidOp,
@@ -1531,7 +1532,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 命令导入（timer.test 10.1 的跨 interp 导出/import 链根）。
         // 无限定判定 = 不含任何冒号。
         if !p.contains(':') {
-            crate::interp::commands::list::set_error_code(interp, "TCL IMPORT ORIGIN");
+            crate::interp::commands::list::set_error_code(interp, ec::TCL_IMPORT_ORIGIN);
             return Err(Error::runtime(
                 format!("no namespace specified in import pattern \"{}\"", p),
                 ErrorCode::InvalidOp,
@@ -1560,7 +1561,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 8.6 的 force no-op 口径作废）。先于命令存在性检查
             //（`::nosuchcmd` 也报 SELF）。
             let simple = ns_tail_str(&src).to_string();
-            crate::interp::commands::list::set_error_code(interp, "TCL IMPORT SELF");
+            crate::interp::commands::list::set_error_code(interp, ec::TCL_IMPORT_SELF);
             return Err(Error::runtime(
                 format!(
                     "import pattern \"{}\" tries to import from namespace \"{}\" into itself",

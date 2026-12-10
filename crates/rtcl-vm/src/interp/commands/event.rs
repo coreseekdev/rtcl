@@ -17,6 +17,7 @@
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
 use crate::value::{tcl_quote, Value};
+use crate::interp::error_code as ec;
 
 /// Current monotonic time in milliseconds, from the host clock.
 /// X13/timer-1.1.2（oracle 钟源律）：`timer at` 绝对时间的 epoch µs
@@ -129,7 +130,7 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match resolved {
         "readable" => {
             if !readable {
-                super::list::set_error_code(interp, "NONE");
+                super::list::set_error_code(interp, ec::NONE);
                 return Err(Error::runtime(
                     "channel is not readable",
                     crate::error::ErrorCode::Generic,
@@ -157,7 +158,7 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "writable" => {
             if !writable {
-                super::list::set_error_code(interp, "NONE");
+                super::list::set_error_code(interp, ec::NONE);
                 return Err(Error::runtime(
                     "channel is not writable",
                     crate::error::ErrorCode::Generic,
@@ -273,7 +274,7 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 + (ms as i128).saturating_mul(1000)
                 > i64::MAX as i128
             {
-                super::list::set_error_code(interp, "TCL TIME OVERFLOW");
+                super::list::set_error_code(interp, ec::TCL_TIME_OVERFLOW);
                 return Err(Error::runtime("time too far away", ErrorCode::Generic));
             }
             if args.len() == 2 {
@@ -1255,14 +1256,14 @@ fn timer_delay_us(interp: &mut Interp, time: &str) -> Result<u64> {
     match parse_int(time) {
         Some(IntRep::I64(i)) if i >= 0 => Ok(i as u64),
         Some(IntRep::I64(_)) => {
-            super::list::set_error_code(interp, "TCL OPERATION TIMER NEGARG");
+            super::list::set_error_code(interp, ec::TCL_OPERATION_TIMER_NEGARG);
             Err(Error::runtime(
                 "bad argument \"time\": must be non-negative integer",
                 ErrorCode::Generic,
             ))
         }
         _ => {
-            super::list::set_error_code(interp, "TCL VALUE NUMBER");
+            super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
             Err(Error::runtime(
                 format!("expected integer but got \"{}\"", time),
                 ErrorCode::Generic,
@@ -1327,7 +1328,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Some(IntRep::I64(i)) => i,
                 Some(_) => i64::MAX,
                 None => {
-                    super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     return Err(Error::runtime(
                         format!("expected integer but got \"{}\"", rest[0].as_str()),
                         ErrorCode::Generic,
@@ -1350,7 +1351,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if sub == "in"
                 && now_mono_us + (delay_us as i128) * (unit_us as i128) > i64::MAX as i128
             {
-                super::list::set_error_code(interp, "TCL TIME OVERFLOW");
+                super::list::set_error_code(interp, ec::TCL_TIME_OVERFLOW);
                 return Err(Error::runtime("time too far away", ErrorCode::Generic));
             }
             let script = rest[2].as_str().to_string();
@@ -1389,7 +1390,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // (…854000000µs+1e6 > MAX 拒)、14.1 (…853000000+1e6 <
                 // MAX 收)——ns 二次转换律过度拒（14.1 同样溢）退役。
                 if target_i + 1_000_000 > i64::MAX as i128 {
-                    super::list::set_error_code(interp, "TCL TIME OVERFLOW");
+                    super::list::set_error_code(interp, ec::TCL_TIME_OVERFLOW);
                     return Err(Error::runtime("time too far away", ErrorCode::Generic));
                 }
                 let id = schedule_event_info(
@@ -1442,7 +1443,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // monotonic + 1e6；now_ms 钟源与构造钟源错位 1e6 余量曾漏
             // 检——真实 292k 年 sleep = 测试挂死）。
             if (monotonic_base_us() as i128) + total_us as i128 > i64::MAX as i128 {
-                super::list::set_error_code(interp, "TCL TIME OVERFLOW");
+                super::list::set_error_code(interp, ec::TCL_TIME_OVERFLOW);
                 return Err(Error::runtime("time too far away", ErrorCode::Generic));
             }
             if mode == "for" {

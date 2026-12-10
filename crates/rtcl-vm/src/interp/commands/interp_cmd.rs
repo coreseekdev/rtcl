@@ -215,6 +215,7 @@ impl Drop for PreserveGuard {
 // alias invocation is covered by that invocation's [`PreserveGuard`].
 
 use super::super::cmd_table::CmdEntry;
+use crate::interp::error_code as ec;
 
 /// An error to raise, with the errorCode to raise it with.  The handlers
 /// below run with the child in hand and raise on the parent, so the code
@@ -673,7 +674,7 @@ fn run_words(source: &mut Interp, target: *mut Interp, words: &[Value]) -> Resul
             target.error_state.set_err_info(None);
             target.error_state.set_err_fresh(false);
             target.error_state.set_err_line(1);
-            super::list::set_error_code(target, "TCL RESULT UNEXPECTED");
+            super::list::set_error_code(target, ec::TCL_RESULT_UNEXPECTED);
             Err(Error::Msg(msg))
         }
         other => other,

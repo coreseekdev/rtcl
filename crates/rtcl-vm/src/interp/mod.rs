@@ -17,6 +17,7 @@ pub use rtcl_unicode as unicode;
 mod registry;
 pub(crate) mod stdlib_data;
 mod vars;
+mod error_code;
 mod error_state;
 mod return_opts;
 pub(crate) mod trace_invoke;

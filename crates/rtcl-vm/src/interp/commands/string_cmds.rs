@@ -5,6 +5,7 @@ use crate::interp::commands::list::{bad_index, parse_tcl_index, tcl_get_int};
 use crate::interp::unicode;
 use crate::interp::{glob_match, Interp};
 use crate::value::{char_len_of, count_continuations, Value};
+use crate::interp::error_code as ec;
 
 /// tclsh's `string` ensemble in canonical order (used verbatim in the
 /// unknown-subcommand message). `byterange` is an rtcl extension and is
@@ -727,7 +728,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // elements.
             let mapping = super::list::strict_list(interp, &args[idx])?;
             if mapping.len() % 2 != 0 {
-                super::list::set_error_code(interp, "TCL OPERATION MAP UNBALANCED");
+                super::list::set_error_code(interp, ec::TCL_OPERATION_MAP_UNBALANCED);
                 return Err(Error::Msg("char map list unbalanced".to_string()));
             }
             let sources: Vec<&str> = (0..mapping.len() / 2).map(|k| mapping[2 * k].as_str()).collect();
@@ -762,7 +763,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ));
                 }
                 None => {
-                    super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     return Err(Error::runtime(
                         format!("expected integer but got \"{}\"", args[3].as_str()),
                         crate::error::ErrorCode::Generic,
@@ -785,7 +786,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // （预算内的分配仍可失败——fallible reserve，绝不中止进程）。
             let total = match (count as u128).checked_mul(str_val.len() as u128) {
                 Some(t) if t > (i64::MAX - 1) as u128 => {
-                    super::list::set_error_code(interp, "TCL MEMORY");
+                    super::list::set_error_code(interp, ec::TCL_MEMORY);
                     return Err(Error::runtime(
                         format!(
                             "max size for a Tcl value ({} bytes) exceeded",
@@ -796,7 +797,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 Some(t) => t,
                 None => {
-                    super::list::set_error_code(interp, "TCL MEMORY");
+                    super::list::set_error_code(interp, ec::TCL_MEMORY);
                     return Err(Error::runtime(
                         format!(
                             "max size for a Tcl value ({} bytes) exceeded",
@@ -811,7 +812,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // push 撑爆线性内存 → 不可捕获 trap）。预算内再窄化（≤
             // i32::MAX 两个目标都放得下）。
             if total > super::list::MAX_VALUE_BYTES as u128 {
-                super::list::set_error_code(interp, "TCL MEMORY");
+                super::list::set_error_code(interp, ec::TCL_MEMORY);
                 return Err(Error::runtime(
                     format!("string size overflow: unable to alloc {total} bytes"),
                     crate::error::ErrorCode::Generic,
@@ -1108,7 +1109,7 @@ fn parse_compare_args<'a>(
                     Some(v) => v,
                     None => {
                         crate::interp::commands::list::set_error_code(
-                            interp, "TCL VALUE INTEGER",
+                            interp, ec::TCL_VALUE_INTEGER,
                         );
                         return Err(Error::runtime(
                             format!("expected integer but got \"{}\"", args[i].as_str()),

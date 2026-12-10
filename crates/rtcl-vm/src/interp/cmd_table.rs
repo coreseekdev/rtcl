@@ -39,6 +39,7 @@ use super::varmap::{FxHashedMap, FxHashedSet, VarMap};
 use super::{EnsembleDef, Interp, ProcDef, Rc};
 use crate::command::CommandFunc;
 use crate::error::{Error, ErrorCode};
+use crate::interp::error_code as ec;
 
 /// 统一命令条目（X4 物理合并）：同键在 [`CommandTable::entries`] 中
 /// 恰一条目——facet 即条目身份（解析 facet 优先序 Proc > Alias >
@@ -732,7 +733,7 @@ impl Interp {
     /// 失效 + 世代老化。
     pub(crate) fn cmd_link(&mut self, dst_key: &str, entry: CmdEntry) -> crate::error::Result<()> {
         if self.cmd.entries.contains_key(dst_key) {
-            crate::interp::commands::list::set_error_code(self, "TCL COMMAND EXISTS");
+            crate::interp::commands::list::set_error_code(self, ec::TCL_COMMAND_EXISTS);
             return Err(Error::runtime(
                 format!("can't rename to \"{}\": command already exists", dst_key),
                 ErrorCode::Generic,
@@ -770,7 +771,7 @@ impl Interp {
         }
         if self.cmd.entries.contains_key(dst_key) {
             self.cmd.entries.insert(src_key.to_string(), entry);
-            crate::interp::commands::list::set_error_code(self, "TCL COMMAND EXISTS");
+            crate::interp::commands::list::set_error_code(self, ec::TCL_COMMAND_EXISTS);
             return Err(Error::runtime(
                 format!("can't rename to \"{}\": command already exists", dst_key),
                 ErrorCode::Generic,

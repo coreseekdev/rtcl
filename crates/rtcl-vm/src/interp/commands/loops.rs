@@ -8,6 +8,7 @@ use crate::value::{ConcatRep, SeriesRep, Value};
 
 use super::list::{set_error_code, strict_list, strict_list_cow, tcl_err};
 use core::fmt::Write as _;
+use crate::interp::error_code as ec;
 
 /// Foreach/lmap/lfilter source: an ordinary list slice, a lazy `lseq`
 /// series, or a lazy concat (linsert/lreplace result).
@@ -343,7 +344,7 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let vars: Vec<String> = var_list.iter().map(|v| v.as_str().to_string()).collect();
         // tclsh: an empty varlist is an error, not zero iterations.
         if vars.is_empty() {
-            set_error_code(interp, "TCL OPERATION FOREACH NEEDVARS");
+            set_error_code(interp, ec::TCL_OPERATION_FOREACH_NEEDVARS);
             return Err(tcl_err("foreach varlist is empty"));
         }
         // A value already carrying a list rep is viewed in place — the
@@ -381,7 +382,7 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // 的 var-write 失败 PLAIN（语料钉形 gen_lmap-4.15：
                     // proc 体直排=装饰 foreach-1.14，catch 体=plain）。
                     if interp.err_is_error(&e) && !interp.lexical_ctx_unit {
-                        set_error_code(interp, "TCL WRITE VARNAME");
+                        set_error_code(interp, ec::TCL_WRITE_VARNAME);
                         if interp.error_state.info_is_none() {
                             interp.error_state.set_err_info(Some(e.message_text()));
                         }
@@ -565,7 +566,7 @@ pub(crate) fn foreach_lexical(interp: &mut Interp, args: &[Value], kind: LoopKin
                     // 的 var-write 失败 PLAIN（语料钉形 gen_lmap-4.15：
                     // proc 体直排=装饰 foreach-1.14，catch 体=plain）。
                     if interp.err_is_error(&e) && !interp.lexical_ctx_unit {
-                        set_error_code(interp, "TCL WRITE VARNAME");
+                        set_error_code(interp, ec::TCL_WRITE_VARNAME);
                     }
                     return Err(e);
                 }

@@ -14,6 +14,7 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use crate::interp::error_code as ec;
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 mod tty {
@@ -864,7 +865,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if failed {
         match error_code {
             Some(code) => super::list::set_error_code(interp, &code),
-            None => super::list::set_error_code(interp, "NONE"),
+            None => super::list::set_error_code(interp, ec::NONE),
         }
         return Err(Error::runtime(text, ErrorCode::Generic));
     }
@@ -1359,7 +1360,7 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if failed {
         match error_code {
             Some(code) => super::list::set_error_code(interp, &code),
-            None => super::list::set_error_code(interp, "NONE"),
+            None => super::list::set_error_code(interp, ec::NONE),
         }
         return Err(Error::runtime(text, ErrorCode::Generic));
     }

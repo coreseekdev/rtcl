@@ -6,6 +6,7 @@ use crate::interp::Interp;
 use crate::value::Value;
 
 use super::list::{set_error_code, tcl_err};
+use crate::interp::error_code as ec;
 
 /// Evaluate an `if` arm body script.  tclsh compiles these constructs
 /// inline: a body error propagates framelessly (F2/N8 — no frame names the
@@ -349,7 +350,7 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // -integer rejects -nocase (9.1; either spelling order, pinned:
     // TCL OPERATION SWITCH MODERESTRICTION).
     if nocase && mode == MatchMode::Integer {
-        set_error_code(interp, "TCL OPERATION SWITCH MODERESTRICTION");
+        set_error_code(interp, ec::TCL_OPERATION_SWITCH_MODERESTRICTION);
         return Err(tcl_err(
             "-nocase option cannot be used with -integer option",
         ));
@@ -525,11 +526,11 @@ fn switch_int_value(interp: &mut Interp, v: &str) -> Result<i64> {
     match parse_int(v) {
         Some(IntRep::I64(i)) => Ok(i),
         Some(IntRep::Big(_)) => {
-            set_error_code(interp, "TCL VALUE INTEGER");
+            set_error_code(interp, ec::TCL_VALUE_INTEGER);
             Err(tcl_err("integer value too large to represent"))
         }
         None => {
-            set_error_code(interp, "TCL VALUE NUMBER");
+            set_error_code(interp, ec::TCL_VALUE_NUMBER);
             Err(tcl_err(format!("expected integer but got \"{}\"", v)))
         }
     }
@@ -813,7 +814,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // A malformed -options value is a RESULT-family error
             // (tclsh: `return -options {-code} x` → TCL RESULT
             // ILLEGAL_OPTIONS).
-            set_error_code(interp, "TCL RESULT ILLEGAL_OPTIONS");
+            set_error_code(interp, ec::TCL_RESULT_ILLEGAL_OPTIONS);
         })?;
     }
 
@@ -837,7 +838,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => match super::list::tcl_get_int(c) {
                 Some(v) => v as i32,
                 None => {
-                    set_error_code(interp, "TCL RESULT ILLEGAL_CODE");
+                    set_error_code(interp, ec::TCL_RESULT_ILLEGAL_CODE);
                     return Err(Error::runtime(
                         format!("bad completion code \"{}\": must be ok, error, return, break, continue, or an integer", c),
                         crate::error::ErrorCode::Generic,
@@ -853,7 +854,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         level = v.as_str().parse::<i32>().map_err(|_| {
             set_error_code(
                 interp,
-                "TCL RESULT ILLEGAL_LEVEL",
+                ec::TCL_RESULT_ILLEGAL_LEVEL,
             );
             Error::runtime(
                 format!(
@@ -864,7 +865,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             )
         })?;
         if level < 0 {
-            set_error_code(interp, "TCL RESULT ILLEGAL_LEVEL");
+            set_error_code(interp, ec::TCL_RESULT_ILLEGAL_LEVEL);
             return Err(Error::runtime(
                 format!(
                     "bad -level value: expected non-negative integer but got \"{}\"",
@@ -897,7 +898,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // tclsh validates the value as a list before installing it
         // as errorCode (result-6.3).
         if v.as_list_strict().is_err() {
-            set_error_code(interp, "TCL RESULT ILLEGAL_ERRORCODE");
+            set_error_code(interp, ec::TCL_RESULT_ILLEGAL_ERRORCODE);
             return Err(Error::runtime(
                 format!(
                     "bad -errorcode value: expected a list but got \"{}\"",
@@ -1374,7 +1375,7 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 执行 trace 回调内的 error：tclsh 直接/dynamic 求值形，INNER =
         // 命令词（`error bar`），不取编译内联的 returnImm 形
         // （error-4.8 钉形）。exec_step_running 是回调求值窗标记。
-        if !nonempty_info && interp.trace_guards.step_running() == 0 {
+        if !nonempty_info && !interp.trace_guards.in_callback() {
             let mut opts: Vec<Value> = Vec::new();
             if let Some(info) = &error_info {
                 opts.push(Value::from_str("-errorinfo"));
@@ -1528,7 +1529,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if last_non_finally_body == Some("-") {
         crate::interp::commands::list::set_error_code(
             interp,
-            "TCL OPERATION TRY BADFALLTHROUGH",
+            ec::TCL_OPERATION_TRY_BADFALLTHROUGH,
         );
         return Err(Error::runtime(
             "last non-finally clause must not have a body of \"-\"".to_string(),
@@ -2263,7 +2264,7 @@ pub fn cmd_throw(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Err(Error::Msg(e.message))
         }
         Ok(elems) if elems.is_empty() => {
-            super::list::set_error_code(interp, "TCL OPERATION THROW BADEXCEPTION");
+            super::list::set_error_code(interp, ec::TCL_OPERATION_THROW_BADEXCEPTION);
             Err(Error::Msg("type must be non-empty list".to_string()))
         }
         Ok(_) => {

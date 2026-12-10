@@ -5,6 +5,7 @@ use crate::error::{Error, Result, ErrorCode};
 use crate::interp::Interp;
 use crate::value::Value;
 use core::fmt::Write as _;
+use crate::interp::error_code as ec;
 
 fn io_err(msg: std::io::Error) -> Error {
     Error::runtime(msg.to_string(), crate::error::ErrorCode::Io)
@@ -22,7 +23,7 @@ fn read_io_err(interp: &mut Interp, id: &str, e: &std::io::Error) -> Error {
         .get_ref()
         .and_then(|r| r.downcast_ref::<crate::channel_zlib::ZlibReadError>())
     {
-        super::list::set_error_code(interp, "NONE");
+        super::list::set_error_code(interp, ec::NONE);
         return Error::runtime(z.0.clone(), crate::error::ErrorCode::Generic);
     }
     if e.get_ref()
@@ -135,7 +136,7 @@ pub(crate) use super::chan_not_found;
 /// Tcl's direction mismatch failure: the channel exists but is not open
 /// for the requested access. No ::errorCode (tclsh leaves it at NONE).
 pub(crate) fn not_opened(interp: &mut Interp, id: &str, reading: bool) -> Error {
-    super::list::set_error_code(interp, "NONE");
+    super::list::set_error_code(interp, ec::NONE);
     Error::runtime(
         format!(
             "channel \"{}\" wasn't opened for {}",
@@ -192,7 +193,7 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         match v {
             Some(p) if p >= 0 && p <= 0o7777 => Some(p as u32),
             _ => {
-                super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                 return Err(Error::runtime(
                     format!("expected integer but got \"{}\"", raw),
                     crate::error::ErrorCode::Generic,
@@ -256,9 +257,9 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp.error_state.set_err_fresh(false);
                 }
                 if acc.0.has_ec() {
-                    super::list::set_error_code(interp, "TCL OPENMODE INVALID");
+                    super::list::set_error_code(interp, ec::TCL_OPENMODE_INVALID);
                 } else {
-                    super::list::set_error_code(interp, "NONE");
+                    super::list::set_error_code(interp, ec::NONE);
                 }
                 return Error::Msg(acc.0.message());
             }
@@ -295,18 +296,18 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
     let mut elems: Vec<String> = elems_v.into_iter().map(|v| v.as_str().to_string()).collect();
 
     fn pipesyntax(interp: &mut Interp, msg: &str) -> Error {
-        super::list::set_error_code(interp, "TCL OPERATION EXEC PIPESYNTAX");
+        super::list::set_error_code(interp, ec::TCL_OPERATION_EXEC_PIPESYNTAX);
         Error::runtime(msg.to_string(), crate::error::ErrorCode::Generic)
     }
     fn last_word_err(interp: &mut Interp, arg: &str) -> Error {
-        super::list::set_error_code(interp, "TCL OPERATION EXEC SYNTAX");
+        super::list::set_error_code(interp, ec::TCL_OPERATION_EXEC_SYNTAX);
         Error::runtime(
             format!("can't specify \"{}\" as last word in command", arg),
             crate::error::ErrorCode::Generic,
         )
     }
     fn bad_redirect_mode(interp: &mut Interp, msg: &str) -> Error {
-        super::list::set_error_code(interp, "TCL OPERATION EXEC BADREDIRECT");
+        super::list::set_error_code(interp, ec::TCL_OPERATION_EXEC_BADREDIRECT);
         Error::runtime(msg.to_string(), crate::error::ErrorCode::Generic)
     }
 
@@ -437,7 +438,7 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
                     if rest == "@1" {
                         // 2>@1：必须为末元；stderr 归并到管线输出目标。
                         if i != elems.len() - 1 {
-                            super::list::set_error_code(interp, "TCL OPERATION EXEC PIPESYNTAX");
+                            super::list::set_error_code(interp, ec::TCL_OPERATION_EXEC_PIPESYNTAX);
                             return Err(Error::runtime(
                                 format!("must specify \"{}\" as last word in command", e),
                                 crate::error::ErrorCode::Generic,
@@ -955,7 +956,7 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some((pid, code)) = pc.child_status {
                 super::list::set_error_code(interp, &format!("CHILDSTATUS {} {}", pid, code));
             } else {
-                super::list::set_error_code(interp, "NONE");
+                super::list::set_error_code(interp, ec::NONE);
             }
             return Error::runtime(pc.text.clone(), crate::error::ErrorCode::Io);
         }
@@ -1011,7 +1012,7 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => {
                 // Tcl_GetInt/Tcl_GetWideInt failure at the command site:
                 // tclsh stamps TCL VALUE NUMBER.
-                super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                 return Err(Error::runtime(
                     format!("expected non-negative integer but got \"{}\"", raw),
                     crate::error::ErrorCode::Generic,
@@ -1243,7 +1244,7 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let offset = args[2].as_int().ok_or_else(|| {
         // Tcl_GetInt 失败：TCL VALUE NUMBER（read 计数同款）。
-        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
         Error::runtime(format!("expected integer but got \"{}\"", args[2].as_str()), crate::error::ErrorCode::Generic)
     })?;
     let (origin, negative_start) = if args.len() == 4 {
@@ -1664,12 +1665,12 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let elems = match Value::from_str(res.as_str()).as_list_strict() {
                     Ok(e) => e,
                     Err(e) => {
-                        super::list::set_error_code(interp, "NONE");
+                        super::list::set_error_code(interp, ec::NONE);
                         return Err(Error::runtime(e.message, crate::error::ErrorCode::Generic));
                     }
                 };
                 if elems.len() % 2 != 0 {
-                    super::list::set_error_code(interp, "NONE");
+                    super::list::set_error_code(interp, ec::NONE);
                     return Err(Error::runtime(
                         format!(
                             "Expected list with even number of elements, got {} element{} instead",
@@ -1767,7 +1768,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 }
                 // Tcl's fconfigure does not attach an errorCode here.
-                super::list::set_error_code(interp, "NONE");
+                super::list::set_error_code(interp, ec::NONE);
                 return Err(super::list::tcl_err(format!(
                     "bad option \"{}\": should be one of {}",
                     args[2].as_str(),
@@ -1993,7 +1994,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 return Err(super::list::tcl_err(msg));
                             }
                             crate::channel::ZlibSetOutcome::Bad => {
-                                super::list::set_error_code(interp, "NONE");
+                                super::list::set_error_code(interp, ec::NONE);
                                 return Err(super::list::tcl_err(format!(
                                     "bad option \"{}\": should be one of -blocking, -buffering, -buffersize, -encoding, -eofchar, -profile, -translation, {}",
                                     opt_raw, extra
@@ -2031,7 +2032,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .zlib_transform_info()
                     .map(|info| info.set_extra);
                 if let Some(extra) = zextra {
-                    super::list::set_error_code(interp, "NONE");
+                    super::list::set_error_code(interp, ec::NONE);
                     return Err(super::list::tcl_err(format!(
                         "bad option \"{}\": should be one of -blocking, -buffering, -buffersize, -encoding, -eofchar, -profile, -translation, {}",
                         args[i].as_str(), extra
@@ -2055,7 +2056,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         .map(|_| Value::empty());
                     }
                 }
-                super::list::set_error_code(interp, "NONE");
+                super::list::set_error_code(interp, ec::NONE);
                 return Err(super::list::tcl_err(format!(
                     "bad option \"{}\": should be one of {}",
                     args[i].as_str(),
@@ -2083,7 +2084,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else if b.len() == 4 && &b[1..] == b" {}" && b[0] < 0x80 && b[0] != 0 {
                 Some(Some(b[0] as char))
             } else {
-                super::list::set_error_code(interp, "NONE");
+                super::list::set_error_code(interp, ec::NONE);
                 return Err(super::list::tcl_err(
                     "bad value for -eofchar: must be non-NUL ASCII character",
                 ));
@@ -2104,7 +2105,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .as_list()
                 .unwrap_or_else(|| vec![Value::from_str(val)]);
             if elems.len() != 1 && elems.len() != 2 {
-                super::list::set_error_code(interp, "NONE");
+                super::list::set_error_code(interp, ec::NONE);
                 return Err(super::list::tcl_err(
                     "bad value for -translation: must be a one or two element list",
                 ));
@@ -2137,7 +2138,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
             if bad_elem {
-                super::list::set_error_code(interp, "NONE");
+                super::list::set_error_code(interp, ec::NONE);
                 return Err(super::list::tcl_err(
                     "bad value for -translation: must be one of auto, binary, cr, lf, crlf, or platform",
                 ));
@@ -2174,7 +2175,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             match Value::from_str(val).as_bool() {
                 Some(b) => Some(b),
                 None => {
-                    super::list::set_error_code(interp, "TCL VALUE BOOLEAN");
+                    super::list::set_error_code(interp, ec::TCL_VALUE_BOOLEAN);
                     return Err(super::list::tcl_err(format!(
                         "expected boolean value but got \"{}\"",
                         val
@@ -2208,7 +2209,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let b = match Value::from_str(val).as_bool() {
                 Some(b) => b,
                 None => {
-                    super::list::set_error_code(interp, "TCL VALUE BOOLEAN");
+                    super::list::set_error_code(interp, ec::TCL_VALUE_BOOLEAN);
                     return Err(super::list::tcl_err(format!(
                         "expected boolean value but got \"{}\"",
                         val
@@ -2241,7 +2242,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "none" => crate::channel::Buffering::None,
                         _ => {
                             drop(cfg);
-                            super::list::set_error_code(interp, "NONE");
+                            super::list::set_error_code(interp, ec::NONE);
                             return Err(super::list::tcl_err(
                                 "bad value for -buffering: must be one of full, line, or none",
                             ));
@@ -2255,7 +2256,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             // 9.1 oracle：buffersize 非整 → TCL VALUE NUMBER
                             //（chan_io_p11 size-bad 钉形；8.6 为 INTEGER）
                             drop(cfg);
-                            super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                            super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                             return Err(super::list::tcl_err(format!(
                                 "expected integer but got \"{}\"",
                                 val
@@ -2272,7 +2273,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // 文案 + EC NONE（2026-12-04 钉形）。
                     if val == "binary" {
                         drop(cfg);
-                        super::list::set_error_code(interp, "NONE");
+                        super::list::set_error_code(interp, ec::NONE);
                         return Err(super::list::tcl_err(
                             "unknown encoding \"binary\": No longer supported.\n\tplease use either \"-translation binary\" or \"-encoding iso8859-1\"",
                         ));
@@ -2806,7 +2807,7 @@ fn chan_postevent(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
         }
     };
     if elems.is_empty() {
-        super::list::set_error_code(interp, "NONE");
+        super::list::set_error_code(interp, ec::NONE);
         return Err(Error::runtime(
             "bad event list: is empty",
             crate::error::ErrorCode::Io,
@@ -2837,7 +2838,7 @@ fn chan_postevent(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
     }
     let interest = interp.reflected.get(chan_id).map(|i| i.watch_mask).unwrap_or(0);
     if events & !interest != 0 {
-        super::list::set_error_code(interp, "NONE");
+        super::list::set_error_code(interp, ec::NONE);
         return Err(Error::runtime(
             format!(
                 "tried to post events channel \"{}\" is not interested in",
@@ -2881,7 +2882,7 @@ fn validate_handler_methods(
         Err(_) => {
             // iocmd-21.8/9：初始化结果非 list → non-list 形消息
             //（解析错误原文不入消息——raw 结果入）。
-            super::list::set_error_code(interp, "NONE");
+            super::list::set_error_code(interp, ec::NONE);
             return Err(Error::runtime(
                 format!(
                     "chan handler \"{} {}\" returned non-list: {}",
@@ -3018,7 +3019,7 @@ pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 backlog = Some(match v.parse::<i32>() {
                     Ok(n) => n,
                     Err(_) => {
-                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                         return Err(Error::runtime(
                             format!("expected integer but got \"{}\"", v),
                             crate::error::ErrorCode::Generic,
@@ -3048,7 +3049,7 @@ pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 match v.parse::<i32>() {
                     Ok(n) => myport = Some(n),
                     Err(_) => {
-                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                         return Err(Error::runtime(
                             format!("expected integer but got \"{}\"", v),
                             crate::error::ErrorCode::Generic,
@@ -3068,7 +3069,7 @@ pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 match parse_tcl_boolean(interp, v) {
                     Some(b) => reuseaddr = Some(b),
                     None => {
-                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                         return Err(Error::runtime(
                             format!("expected boolean value but got \"{}\"", v),
                             crate::error::ErrorCode::Generic,
@@ -3088,7 +3089,7 @@ pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 match parse_tcl_boolean(interp, v) {
                     Some(b) => reuseport = Some(b),
                     None => {
-                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                         return Err(Error::runtime(
                             format!("expected boolean value but got \"{}\"", v),
                             crate::error::ErrorCode::Generic,
@@ -3188,15 +3189,15 @@ pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 #[cfg(feature = "net")]
 fn socket_open_err(interp: &mut Interp, e: crate::channel::SocketOpenError) -> Error {
     if e.value_error {
-        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
         Error::runtime(e.message, crate::error::ErrorCode::Generic)
     } else if e.value_number {
-        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
         Error::runtime(e.message, crate::error::ErrorCode::Generic)
     } else if let Some(ioe) = &e.os {
         super::io::posix_error(interp, "couldn't open socket".to_string(), ioe)
     } else {
-        super::list::set_error_code(interp, "NONE");
+        super::list::set_error_code(interp, ec::NONE);
         Error::runtime(e.message, crate::error::ErrorCode::Io)
     }
 }
@@ -3335,7 +3336,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // Tcl refuses half-closes it cannot perform: a side that
                     // is not open, or (on bidirectional channels) either side
                     // -- the latter failing with an empty message.
-                    super::list::set_error_code(interp, "NONE");
+                    super::list::set_error_code(interp, ec::NONE);
                     let msg = if !supported {
                         format!(
                             "Half-close of {}-side not possible, side not opened or already closed",
@@ -3431,14 +3432,14 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 (ch.is_readable(), ch.is_writable())
             };
             if resolved == "readable" && !readable {
-                super::list::set_error_code(interp, "NONE");
+                super::list::set_error_code(interp, ec::NONE);
                 return Err(Error::runtime(
                     "channel is not readable",
                     crate::error::ErrorCode::Generic,
                 ));
             }
             if resolved == "writable" && !writable {
-                super::list::set_error_code(interp, "NONE");
+                super::list::set_error_code(interp, ec::NONE);
                 return Err(Error::runtime(
                     "channel is not writable",
                     crate::error::ErrorCode::Generic,
@@ -3989,14 +3990,14 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
     // 读源占用 → busy；写目标占用不拦（tclIO.c BUSY_STATE 方向律——
     // 多向 fcopy：同一通道同时是另一路的写目标）。
     if is_copy_source(interp, &from) {
-        super::list::set_error_code(interp, "NONE");
+        super::list::set_error_code(interp, ec::NONE);
         return Err(Error::runtime(
             format!("channel \"{}\" is busy", from),
             crate::error::ErrorCode::Io,
         ));
     }
     if is_copy_target(interp, &to) {
-        super::list::set_error_code(interp, "NONE");
+        super::list::set_error_code(interp, ec::NONE);
         return Err(Error::runtime(
             format!("channel \"{}\" is busy", to),
             crate::error::ErrorCode::Io,
@@ -4020,7 +4021,7 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
             match args[i + 1].as_int() {
                 Some(v) => size = Some(v),
                 None => {
-                    super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     return Err(super::list::tcl_err(format!(
                         "expected integer but got \"{}\"",
                         args[i + 1].as_str()
@@ -5107,7 +5108,7 @@ fn reflected_pull_chunk(
     let data = invoke_handler(interp, &info.prefix, &["read", &info.handle, &ask_s])?;
     let s = data.as_str().to_string();
     if s.len() > ask {
-        super::list::set_error_code(interp, "NONE");
+        super::list::set_error_code(interp, ec::NONE);
         return Err(Error::runtime(
             "read delivered more than requested",
             crate::error::ErrorCode::Io,
@@ -5361,7 +5362,7 @@ pub(crate) fn reflected_flush_write(interp: &mut Interp, chan_id: &str) -> Resul
         let written: i64 = match raw.parse() {
             Ok(n) => n,
             Err(_) => {
-                super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                 return Err(Error::runtime(
                     format!("expected integer but got \"{}\"", raw),
                     crate::error::ErrorCode::Generic,
@@ -5374,14 +5375,14 @@ pub(crate) fn reflected_flush_write(interp: &mut Interp, chan_id: &str) -> Resul
             return Ok(());
         }
         if written == 0 && !data.is_empty() {
-            super::list::set_error_code(interp, "NONE");
+            super::list::set_error_code(interp, ec::NONE);
             return Err(Error::runtime(
                 "write wrote nothing",
                 crate::error::ErrorCode::Io,
             ));
         }
         if data.len() < written as usize {
-            super::list::set_error_code(interp, "NONE");
+            super::list::set_error_code(interp, ec::NONE);
             return Err(Error::runtime(
                 "write wrote more than requested",
                 crate::error::ErrorCode::Io,

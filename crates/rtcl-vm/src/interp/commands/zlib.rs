@@ -67,6 +67,7 @@ use miniz_oxide::deflate::core::{
 };
 use miniz_oxide::inflate::stream::{inflate, InflateState};
 use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+use crate::interp::error_code as ec;
 
 // ── byte-view conventions ──────────────────────────────────────────
 
@@ -79,7 +80,7 @@ fn bytes_of(interp: &mut Interp, v: &Value) -> Result<Vec<u8>> {
     for ch in v.as_str().chars() {
         let cp = ch as u32;
         if cp > 0xFF {
-            set_error_code(interp, "TCL VALUE BYTES");
+            set_error_code(interp, ec::TCL_VALUE_BYTES);
             return Err(tcl_err(format!(
                 "expected code point values below 0xff but value at byte offset {} was 0x{:x}",
                 offset, cp
@@ -114,7 +115,7 @@ fn int_parse_err(interp: &mut Interp, e: Error) -> Error {
     if e.to_string() == "integer value too large to represent" {
         set_error_code(interp, "ARITH IOVERFLOW {integer value too large to represent}");
     } else {
-        set_error_code(interp, "TCL VALUE NUMBER");
+        set_error_code(interp, ec::TCL_VALUE_NUMBER);
     }
     e
 }
@@ -410,7 +411,7 @@ fn level_of(interp: &mut Interp, v: Option<&Value>) -> Result<u8> {
     };
     let n = int32_of(v).map_err(|e| int_parse_err(interp, e))?;
     if n > 9 {
-        set_error_code(interp, "TCL VALUE COMPRESSIONLEVEL");
+        set_error_code(interp, ec::TCL_VALUE_COMPRESSIONLEVEL);
         return Err(tcl_err("level must be 0 to 9"));
     }
     Ok(n as u8)
@@ -419,7 +420,7 @@ fn level_of(interp: &mut Interp, v: Option<&Value>) -> Result<u8> {
 fn buffer_size_of(interp: &mut Interp, v: &Value) -> Result<usize> {
     let n = wide_of(v).map_err(|e| int_parse_err(interp, e))?;
     if !(16..=65536).contains(&n) {
-        set_error_code(interp, "TCL VALUE BUFFERSIZE");
+        set_error_code(interp, ec::TCL_VALUE_BUFFERSIZE);
         return Err(tcl_err("buffer size must be 16 to 65536"));
     }
     Ok(n as usize)
@@ -651,7 +652,7 @@ fn parse_gz_header_dict(interp: &mut Interp, dictv: &Value) -> Result<GzHeaderOp
         // 奇数元素 dict（如裸词）：`missing value to go with key` +
         // EC TCL VALUE DICTIONARY（oracle 实测：zlib push gunzip
         // -header hd 与 stream 同面）。
-        set_error_code(interp, "TCL VALUE DICTIONARY");
+        set_error_code(interp, ec::TCL_VALUE_DICTIONARY);
         tcl_err("missing value to go with key")
     })?;
     let mut nonlatin1: Option<&'static str> = None;
@@ -1038,11 +1039,11 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         (ch.is_readable(), ch.is_writable())
     };
     if zmode.compressing() && !ch_write {
-        set_error_code(interp, "TCL ZIP UNWRITABLE");
+        set_error_code(interp, ec::TCL_ZIP_UNWRITABLE);
         return Err(tcl_err("compression may only be applied to writable channels"));
     }
     if !zmode.compressing() && !ch_read {
-        set_error_code(interp, "TCL ZIP UNREADABLE");
+        set_error_code(interp, ec::TCL_ZIP_UNREADABLE);
         return Err(tcl_err("decompression may only be applied to readable channels"));
     }
     // 选项在通道之后（`zlib push deflate -level 1 $w` 报 can not find
@@ -1057,7 +1058,7 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let opt = resolve_option(interp, &["-dictionary", "-header", "-level"], optname)?;
         let Some(value) = args.get(i + 1) else {
             // 值缺失：`value missing for <opt> option`（EC TCL ZIP NOVAL）。
-            set_error_code(interp, "TCL ZIP NOVAL");
+            set_error_code(interp, ec::TCL_ZIP_NOVAL);
             return Err(tcl_err(format!("value missing for {} option", optname)));
         };
         match opt {
@@ -1809,7 +1810,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let st = interp.zlib_streams.get(&name).unwrap();
             if st.mode != ZMode::DecGzip {
-                set_error_code(interp, "TCL ZIP BADOP");
+                set_error_code(interp, ec::TCL_ZIP_BADOP);
                 return Err(tcl_err("only gunzip streams can produce header information"));
             }
             match &st.gz_header_dict {
@@ -1900,7 +1901,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 match opt {
                     "-flush" | "-fullflush" | "-finalize" => {
                         if seen_flush {
-                            set_error_code(interp, "TCL ZIP EXCLUSIVE");
+                            set_error_code(interp, ec::TCL_ZIP_EXCLUSIVE);
                             return Err(tcl_err(
                                 "\"-flush\", \"-fullflush\" and \"-finalize\" options are mutually exclusive",
                             ));
@@ -1914,14 +1915,14 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                     "-buffer" => {
                         if i == last - 1 {
-                            set_error_code(interp, "TCL ZIP NOVAL");
+                            set_error_code(interp, ec::TCL_ZIP_NOVAL);
                             return Err(tcl_err(
                                 "\"-buffer\" option must be followed by integer decompression buffersize",
                             ));
                         }
                         let n = wide_of(&args[i + 1]).map_err(|e| int_parse_err(interp, e))?;
                         if !(1..=65536).contains(&n) {
-                            set_error_code(interp, "TCL VALUE BUFFERSIZE");
+                            set_error_code(interp, ec::TCL_VALUE_BUFFERSIZE);
                             return Err(tcl_err("buffer size must be 1 to 65536"));
                         }
                         bufsize = n;
@@ -1929,7 +1930,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                     "-dictionary" => {
                         if i == last - 1 {
-                            set_error_code(interp, "TCL ZIP NOVAL");
+                            set_error_code(interp, ec::TCL_ZIP_NOVAL);
                             return Err(tcl_err(
                                 "\"-dictionary\" option must be followed by compression dictionary bytes",
                             ));

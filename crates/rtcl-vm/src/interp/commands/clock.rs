@@ -10,6 +10,7 @@ use crate::interp::commands::list::set_error_code;
 use crate::interp::Interp;
 use crate::value::Value;
 use core::fmt::Write as _;
+use crate::interp::error_code as ec;
 
 /// 时钟选项/单位错配的错误出口（冷路径）：errorCode + 消息一体构造。
 /// `#[cold]` 标注使其豁免循环内 `format!` 的 PERF012——这些路径一次即
@@ -420,7 +421,7 @@ fn expr_bool(interp: &mut Interp, text: &str) -> Result<bool> {
     strict_bool(text).ok_or_else(|| {
         // format 走 Tcl 实现的 expr 布尔上下文：错误码是 TCL VALUE
         // NUMBER（与 add/scan 的 Tcl_GetBoolean 路径 ec=NONE 不同）。
-        set_error_code(interp, "TCL VALUE NUMBER");
+        set_error_code(interp, ec::TCL_VALUE_NUMBER);
         Error::Msg(format!("expected boolean value but got \"{}\"", text))
     })
 }

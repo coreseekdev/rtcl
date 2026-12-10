@@ -3,6 +3,7 @@
 use crate::error::{Error, Result};
 use crate::interp::{glob_match, Interp};
 use crate::value::Value;
+use crate::interp::error_code as ec;
 
 /// The lsearch option table, in tclsh 8.6.17's order. `-bool`, `-command`
 /// and `-stride` are rtcl extensions: accepted (and prefix-matched), but
@@ -128,7 +129,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // its own "cannot select" wording).
     let validate_spec = |interp: &mut Interp, s: &str| -> Result<IndexSpec> {
         let reject = |interp: &mut Interp, s: &str| -> Result<IndexSpec> {
-            set_error_code(interp, "TCL VALUE INDEX OUTOFRANGE");
+            set_error_code(interp, ec::TCL_VALUE_INDEX_OUTOFRANGE);
             Err(tcl_err(format!("index \"{}\" out of range", s)))
         };
         let t = trim_tcl_space(s);
@@ -190,7 +191,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 1 => cands[0],
                 _ => {
                     let kind = if cands.is_empty() { "bad option" } else { "ambiguous option" };
-                    set_error_code(interp, "TCL LOOKUP INDEX OPTION");
+                    set_error_code(interp, ec::TCL_LOOKUP_INDEX_OPTION);
                     return Err(tcl_err(format!(
                         "{} \"{}\": {}",
                         kind,
@@ -210,7 +211,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-bool" => bool_mode = true,
             "-command" => {
                 if i > args.len() - 4 {
-                    set_error_code(interp, "TCL ARGUMENT MISSING");
+                    set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                     return Err(tcl_err("missing value for -command"));
                 }
                 i += 1;
@@ -223,7 +224,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-increasing" => increasing = true,
             "-index" => {
                 if i > args.len() - 4 {
-                    set_error_code(interp, "TCL ARGUMENT MISSING");
+                    set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                     return Err(tcl_err("\"-index\" option must be followed by list index"));
                 }
                 i += 1;
@@ -242,7 +243,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-sorted" => mode = Mode::Sorted,
             "-start" => {
                 if i > args.len() - 4 {
-                    set_error_code(interp, "TCL ARGUMENT MISSING");
+                    set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                     return Err(tcl_err("missing starting index"));
                 }
                 i += 1;
@@ -250,19 +251,19 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             "-stride" => {
                 if i > args.len() - 4 {
-                    set_error_code(interp, "TCL ARGUMENT MISSING");
+                    set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                     return Err(tcl_err("\"-stride\" option must be followed by stride length"));
                 }
                 i += 1;
                 let Some(w) = tcl_get_int(args[i].as_str()) else {
-                    set_error_code(interp, "TCL VALUE NUMBER");
+                    set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     return Err(tcl_err(format!(
                         "expected integer but got \"{}\"",
                         args[i].as_str()
                     )));
                 };
                 if w < 1 {
-                    set_error_code(interp, "TCL OPERATION LSEARCH BADSTRIDE");
+                    set_error_code(interp, ec::TCL_OPERATION_LSEARCH_BADSTRIDE);
                     return Err(tcl_err("stride length must be at least 1"));
                 }
                 stride = w;
@@ -274,11 +275,11 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     if subindices && index_specs.is_empty() {
-        set_error_code(interp, "TCL OPERATION LSEARCH BAD_OPTION_MIX");
+        set_error_code(interp, ec::TCL_OPERATION_LSEARCH_BAD_OPTION_MIX);
         return Err(tcl_err("-subindices cannot be used without -index option"));
     }
     if bisect && (all || not_match) {
-        set_error_code(interp, "TCL OPERATION LSEARCH BAD_OPTION_MIX");
+        set_error_code(interp, ec::TCL_OPERATION_LSEARCH_BAD_OPTION_MIX);
         return Err(tcl_err("-bisect is not compatible with -all or -not"));
     }
 
@@ -310,13 +311,13 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut group_offset: i64 = 0;
     let index_specs: &[IndexSpec] = if stride > 1 {
         if list.len() as i64 % stride != 0 {
-            set_error_code(interp, "TCL OPERATION LSEARCH BADSTRIDE");
+            set_error_code(interp, ec::TCL_OPERATION_LSEARCH_BADSTRIDE);
             return Err(tcl_err("list size must be a multiple of the stride length"));
         }
         if !index_specs.is_empty() {
             group_offset = index_specs[0].decode(stride - 1);
             if group_offset < 0 || group_offset >= stride {
-                set_error_code(interp, "TCL OPERATION LSEARCH BADINDEX");
+                set_error_code(interp, ec::TCL_OPERATION_LSEARCH_BADINDEX);
                 return Err(tcl_err(
                     "when used with \"-stride\", the leading \"-index\" value must be within the group",
                 ));
@@ -356,14 +357,14 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             DataType::Integer => match tcl_get_int(pat_str) {
                 Some(v) => pat_wide = v,
                 None => {
-                    set_error_code(interp, "TCL VALUE NUMBER");
+                    set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     return Err(tcl_err(format!("expected integer but got \"{}\"", pat_str)));
                 }
             },
             DataType::Real => match parse_tcl_double(pat_str) {
                 Some(v) => pat_double = v,
                 None => {
-                    set_error_code(interp, "TCL VALUE NUMBER");
+                    set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     return Err(tcl_err(format!(
                         "expected floating-point number but got \"{}\"",
                         pat_str
@@ -721,7 +722,7 @@ fn validate_index_spec(interp: &mut Interp, s: &str) -> Result<IndexSpec> {
     // range`, errorCode TCL VALUE INDEX OUTOFRANGE (8.6 said "cannot
     // select an element from any list" with a glued INDEXOUTOFRANGE).
     let reject = |interp: &mut Interp, s: &str| -> Result<IndexSpec> {
-        super::list::set_error_code(interp, "TCL VALUE INDEX OUTOFRANGE");
+        super::list::set_error_code(interp, ec::TCL_VALUE_INDEX_OUTOFRANGE);
         Err(super::list::tcl_err(format!("index \"{}\" out of range", s)))
     };
     // TclGetIntForIndex grammar: integer?[+-]integer? or end?[+-]integer?
@@ -782,7 +783,7 @@ fn select_from_sublist(interp: &mut Interp, obj: &Value, specs: &[IndexSpec]) ->
         let elems = super::list::strict_list(interp, &cur)?;
         let idx = spec.decode(elems.len() as i64 - 1);
         if idx < 0 {
-            super::list::set_error_code(interp, "TCL OPERATION LSORT INDEXFAILED");
+            super::list::set_error_code(interp, ec::TCL_OPERATION_LSORT_INDEXFAILED);
             let off = match spec { IndexSpec::End(o) => -*o, IndexSpec::Plain(_) => 0 };
             return Err(super::list::tcl_err(format!(
                 "element end-{} missing from sublist \"{}\"",
@@ -791,7 +792,7 @@ fn select_from_sublist(interp: &mut Interp, obj: &Value, specs: &[IndexSpec]) ->
             )));
         }
         if idx as usize >= elems.len() {
-            super::list::set_error_code(interp, "TCL OPERATION LSORT INDEXFAILED");
+            super::list::set_error_code(interp, ec::TCL_OPERATION_LSORT_INDEXFAILED);
             return Err(super::list::tcl_err(format!(
                 "element {} missing from sublist \"{}\"",
                 idx,
@@ -968,7 +969,7 @@ fn sort_compare(
                 Ok(v) => match v.as_int() {
                     Some(n) => n,
                     None => {
-                        super::list::set_error_code(interp, "TCL OPERATION LSORT COMPARISONFAILED");
+                        super::list::set_error_code(interp, ec::TCL_OPERATION_LSORT_COMPARISONFAILED);
                         st.error = Some(super::list::tcl_err(
                             "-compare command returned non-integer result",
                         ));
@@ -1054,7 +1055,7 @@ fn merge_lists(
 
 pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        super::list::set_error_code(interp, "TCL WRONGARGS");
+        super::list::set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(super::list::tcl_err(
             "wrong # args: should be \"lsort ?-option value ...? list\"",
         ));
@@ -1105,7 +1106,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-ascii" => mode = SortMode::Ascii,
             "-command" => {
                 if i + 1 >= args.len() - 1 {
-                    super::list::set_error_code(interp, "TCL ARGUMENT MISSING");
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                     return Err(super::list::tcl_err(
                         "\"-command\" option must be followed by comparison command",
                     ));
@@ -1119,7 +1120,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-increasing" => decreasing = false,
             "-index" => {
                 if i + 1 >= args.len() - 1 {
-                    super::list::set_error_code(interp, "TCL ARGUMENT MISSING");
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                     return Err(super::list::tcl_err(
                         "\"-index\" option must be followed by list index",
                     ));
@@ -1137,7 +1138,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-real" => mode = SortMode::Real,
             "-stride" => {
                 if i + 1 >= args.len() - 1 {
-                    super::list::set_error_code(interp, "TCL ARGUMENT MISSING");
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                     return Err(super::list::tcl_err(
                         "\"-stride\" option must be followed by stride length",
                     ));
@@ -1145,7 +1146,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let wide = match super::list::tcl_get_int(args[i + 1].as_str()) {
                     Some(w) => w,
                     None => {
-                        super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                         return Err(super::list::tcl_err(format!(
                             "expected integer but got \"{}\"",
                             args[i + 1].as_str()
@@ -1153,7 +1154,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 };
                 if wide < 2 {
-                    super::list::set_error_code(interp, "TCL OPERATION LSORT BADSTRIDE");
+                    super::list::set_error_code(interp, ec::TCL_OPERATION_LSORT_BADSTRIDE);
                     return Err(super::list::tcl_err("stride length must be at least 2"));
                 }
                 group_size = wide;
@@ -1235,7 +1236,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // -stride sanity: the list must decompose into whole groups.
     if group && list.len() as i64 % group_size != 0 {
-        super::list::set_error_code(interp, "TCL OPERATION LSORT BADSTRIDE");
+        super::list::set_error_code(interp, ec::TCL_OPERATION_LSORT_BADSTRIDE);
         return Err(super::list::tcl_err(
             "list size must be a multiple of the stride length",
         ));
@@ -1248,7 +1249,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let index_specs: &[IndexSpec] = if group && !index_specs.is_empty() {
         group_offset = index_specs[0].decode(group_size - 1);
         if group_offset < 0 || group_offset >= group_size {
-            super::list::set_error_code(interp, "TCL OPERATION LSORT BADINDEX");
+            super::list::set_error_code(interp, ec::TCL_OPERATION_LSORT_BADINDEX);
             return Err(super::list::tcl_err(
                 "when used with \"-stride\", the leading \"-index\" value must be within the group",
             ));
@@ -1286,7 +1287,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             SortMode::Integer => match super::list::tcl_get_int(key_obj.as_str()) {
                 Some(n) => Key::Wide(n),
                 None => {
-                    super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     return Err(super::list::tcl_err(format!(
                         "expected integer but got \"{}\"",
                         key_obj.as_str()
@@ -1296,7 +1297,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             SortMode::Real => match parse_tcl_double(key_obj.as_str()) {
                 Some(f) => Key::Real(f),
                 None => {
-                    super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     return Err(super::list::tcl_err(format!(
                         "expected floating-point number but got \"{}\"",
                         key_obj.as_str()

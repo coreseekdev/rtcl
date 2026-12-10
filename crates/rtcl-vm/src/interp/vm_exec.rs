@@ -27,6 +27,7 @@ use rtcl_parser::{ByteCode, Compiler, OpCode};
 
 use std::sync::OnceLock;
 use core::fmt::Write as _;
+use crate::interp::error_code as ec;
 
 /// Compile a proc body once, at definition time.  `None` when the body
 /// does not parse — the tree-walk reproduces the per-call parse error
@@ -4255,7 +4256,7 @@ fn foreach_bind(
                         if interp.err_is_error(&e) {
                             super::commands::list::set_error_code(
                                 interp,
-                                "TCL WRITE VARNAME",
+                                ec::TCL_WRITE_VARNAME,
                             );
                             if info.framed {
                                 // FRAMED unit: the dispatched foreach's

@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::interp::{glob_match, Interp};
 use crate::value::{DictMap, Value};
 use core::fmt::Write as _;
+use crate::interp::error_code as ec;
 
 /// Parse a value as a dict, returning an owned DictMap (for mutation).
 /// Apply `dict with` write-back updates at the end of a (possibly nested)
@@ -609,7 +610,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 非数字现值 errorCode = TCL VALUE NUMBER（smallface d2）。
             let cur = match entries.get(key) {
                 Some(v) => v.as_int().ok_or_else(|| {
-                    super::list::set_error_code(interp, "TCL VALUE NUMBER");
+                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     Error::runtime(
                         format!("expected integer but got \"{}\"", v.as_str()),
                         crate::error::ErrorCode::Generic,

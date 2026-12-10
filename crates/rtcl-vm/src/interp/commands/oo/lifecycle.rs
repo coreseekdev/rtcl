@@ -3,6 +3,7 @@
 //! and the `namespace delete` hook.
 
 use super::*;
+use crate::interp::error_code as ec;
 
 // ── create / new / destroy builtins ────────────────────────────────────
 
@@ -369,14 +370,14 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
     // tclOOBasic.c TclOO_Class_Create（oo-1.4）：空对象名在创建前拒绝
     // （len == 0 → "object name must not be empty"，TCL OO EMPTY_NAME）。
     if name_typed.is_empty() {
-        crate::interp::commands::list::set_error_code(interp, "TCL OO EMPTY_NAME");
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_EMPTY_NAME);
         return Err(Error::Msg("object name must not be empty".to_string()));
     }
     let canonical = qualify(&interp.syms.borrow().get(interp.current_namespace), &name_typed);
     ensure_parent_namespaces(interp, &canonical);
     if command_exists_any(interp, &canonical) {
         // tclsh raises this one with its own code (TclOOCreateObject).
-        crate::interp::commands::list::set_error_code(interp, "TCL OO OVERWRITE_OBJECT");
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_OVERWRITE_OBJECT);
         return Err(Error::Msg(format!(
             "can't create object \"{}\": command already exists with that name",
             name_typed
@@ -1131,7 +1132,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
     };
     ensure_parent_namespaces(interp, &full);
     if command_exists_any(interp, &full) {
-        crate::interp::commands::list::set_error_code(interp, "TCL OO OVERWRITE_OBJECT");
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_OVERWRITE_OBJECT);
         return Err(Error::Msg(format!(
             "can't create object \"{}\": command already exists with that name",
             target_typed

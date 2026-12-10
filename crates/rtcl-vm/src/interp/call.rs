@@ -10,6 +10,7 @@ use crate::value::Value;
 use crate::interp::varmap::FxHashedMap as HashMap;
 
 use super::Rc;
+use crate::interp::error_code as ec;
 
 impl Interp {
     /// Call a user-defined procedure.
@@ -369,7 +370,7 @@ impl Interp {
                 if !arity_ok {
                     // tclsh stamps errorCode `TCL WRONGARGS` on proc
                     // arity errors, like builtin wrong-#-args errors.
-                    super::commands::list::set_error_code(self, "TCL WRONGARGS");
+                    super::commands::list::set_error_code(self, ec::TCL_WRONGARGS);
                     // 帧重优化批：usage 装配（quote+push 循环+format）离
                     // 驻留链（[`Self::proc_arity_error`]）——错误面冷路径
                     // 不占热帧。
@@ -759,7 +760,7 @@ impl Interp {
                 self.error_state.set_err_info(Some(msg.to_string()));
                 self.error_state.set_err_fresh(false);
                 self.error_state.set_err_line(1);
-                super::commands::list::set_error_code(self, "TCL RESULT UNEXPECTED");
+                super::commands::list::set_error_code(self, ec::TCL_RESULT_UNEXPECTED);
                 Err(Error::Msg(msg.to_string()))
             }
             other => other,

@@ -13,6 +13,7 @@ use crate::value::Value;
 use regex::Regex;
 #[cfg(all(feature = "regexp-lite", not(feature = "regexp")))]
 use regex_lite::Regex;
+use crate::interp::error_code as ec;
 
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
 /// Escape regex metacharacters (for Tcl's `***=` literal prefix).
@@ -2580,7 +2581,7 @@ pub fn cmd_regsub(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if command {
         let prefix = strict_list(interp, &args[i + 2])?;
         if prefix.is_empty() {
-            super::list::set_error_code(interp, "TCL OPERATION REGSUB CMDEMPTY");
+            super::list::set_error_code(interp, ec::TCL_OPERATION_REGSUB_CMDEMPTY);
             return Err(Error::runtime(
                 "command prefix must be a list of at least one element",
                 ErrorCode::Generic,

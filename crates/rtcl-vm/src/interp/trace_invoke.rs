@@ -43,6 +43,12 @@ impl TraceGuards {
     pub(crate) fn step_running(&self) -> u32 {
         self.exec_running
     }
+    /// True while an execution-trace callback itself is being evaluated
+    /// (explicit callback context — replaces the old `exec_step_running`
+    /// inference at error sites).
+    pub(crate) fn in_callback(&self) -> bool {
+        self.exec_running > 0
+    }
     pub(crate) fn enter_step_run(&mut self) {
         self.exec_running += 1;
     }

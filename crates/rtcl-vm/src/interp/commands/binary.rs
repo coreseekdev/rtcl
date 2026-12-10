@@ -16,6 +16,7 @@ use crate::interp::commands::list::wrong_args_f;
 use super::list::tcl_err;
 use super::list::set_error_code;
 use crate::value::Value;
+use crate::interp::error_code as ec;
 
 /// Maximum Tcl value size; larger format results are refused (8.6.17:
 /// "max size for a Tcl value (2147483647 bytes) exceeded").
@@ -37,7 +38,7 @@ fn check_latin1(interp: &mut Interp, s: &str) -> Result<()> {
     for (i, c) in s.chars().enumerate() {
         let cp = c as u32;
         if cp > 0xFF {
-            set_error_code(interp, "TCL VALUE BYTES");
+            set_error_code(interp, ec::TCL_VALUE_BYTES);
             return Err(tcl_err(format!(
                 "expected code point values below 0xff but value at byte offset {i} was 0x{cp:x}"
             )));

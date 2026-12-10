@@ -9,6 +9,7 @@ use super::vararena::{TableId, Var, VarFlags, VarRef};
 use super::{glob_match, tclhash, CallFrame, Interp, Rc, UpvarLink};
 use crate::error::{Error, ErrorCode, Result};
 use crate::value::Value;
+use crate::interp::error_code as ec;
 
 impl Interp {
     // ── D1 步骤 5：全局表 arena 单一权威（镜像/对拍退役）─────────
@@ -4320,7 +4321,7 @@ impl Interp {
     /// error (tclsh tclVar.c ISCONST via the "set" path).
     pub(crate) fn const_write_err(&mut self, name: &str) -> Option<Error> {
         if self.is_const_marked(name) {
-            crate::interp::commands::list::set_error_code(self, "TCL WRITE VARNAME");
+            crate::interp::commands::list::set_error_code(self, ec::TCL_WRITE_VARNAME);
             return Some(Error::runtime(
                 format!("can't set \"{}\": variable is a constant", name),
                 ErrorCode::Generic,
@@ -4333,7 +4334,7 @@ impl Interp {
     /// path reports ISCONST with TCL UNSET CONST).
     pub(crate) fn const_unset_err(&mut self, name: &str) -> Option<Error> {
         if self.is_const_marked(name) {
-            crate::interp::commands::list::set_error_code(self, "TCL UNSET CONST");
+            crate::interp::commands::list::set_error_code(self, ec::TCL_UNSET_CONST);
             return Some(Error::runtime(
                 format!("can't unset \"{}\": variable is a constant", name),
                 ErrorCode::Generic,
@@ -4346,7 +4347,7 @@ impl Interp {
     /// path reports ISCONST with TCL WRITE CONST).
     pub(crate) fn const_incr_err(&mut self, name: &str) -> Option<Error> {
         if self.is_const_marked(name) {
-            crate::interp::commands::list::set_error_code(self, "TCL WRITE CONST");
+            crate::interp::commands::list::set_error_code(self, ec::TCL_WRITE_CONST);
             return Some(Error::runtime(
                 format!("can't incr \"{}\": variable is a constant", name),
                 ErrorCode::Generic,
@@ -5095,7 +5096,7 @@ impl Interp {
             }
             match alive(self) {
                 None | Some(false) => {
-                    crate::interp::commands::list::set_error_code(self, "TCL READ VARNAME");
+                    crate::interp::commands::list::set_error_code(self, ec::TCL_READ_VARNAME);
                     return Err(Error::runtime(
                         format!("can't read \"{}({})\": no such variable", base, elem),
                         ErrorCode::Generic,

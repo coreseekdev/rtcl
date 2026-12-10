@@ -2,6 +2,7 @@
 //! dispatchers, `self`/`next`/`nextto`/`classvariable`, and `configure`.
 
 use super::*;
+use crate::interp::error_code as ec;
 
 // ── method execution ───────────────────────────────────────────────────
 
@@ -260,7 +261,7 @@ pub(super) fn exec_chain_entry(
                 }
                 // Slot_Unimplemented（类级缺省 Get/Set）：ABSTRACT_SLOT。
                 "Get" | "Set" => {
-                    crate::interp::commands::list::set_error_code(interp, "TCL OO ABSTRACT_SLOT");
+                    crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_ABSTRACT_SLOT);
                     Err(Error::Msg("unimplemented".to_string()))
                 }
                 // Slot_Resolve：单参恒等（`should be "<typed> Resolve list"`）。
@@ -332,7 +333,7 @@ pub(super) fn exec_chain_entry(
             // = 语境错误（MONKEY_BUSINESS，oracle out-* 钉形）。
             let _ = slot;
             let Some(target) = interp.oo.define_stack.last().cloned() else {
-                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
                 return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
             };
             match which {
@@ -708,7 +709,7 @@ pub(super) fn oo_variable_method(
     for a in call_args {
         let name = a.as_str();
         if name.contains("::") {
-            crate::interp::commands::list::set_error_code(interp, "TCL UPVAR INVERTED");
+            crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_INVERTED);
             return Err(Error::runtime(
                 format!(
                     "variable name \"{name}\" illegal: must not contain namespace separator"
@@ -717,7 +718,7 @@ pub(super) fn oo_variable_method(
             ));
         }
         if crate::interp::util::split_array_ref(name).is_some() {
-            crate::interp::commands::list::set_error_code(interp, "TCL UPVAR LOCAL_ELEMENT");
+            crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_LOCAL_ELEMENT);
             return Err(Error::runtime(
                 format!("can't define \"{name}\": name refers to an element in an array"),
                 ErrorCode::Generic,
@@ -730,13 +731,13 @@ pub(super) fn oo_variable_method(
                 .and_then(|f| crate::interp::vars::frame_local_get(f, name))
                 .is_some_and(|v| !v.is_unset());
             if exists {
-                crate::interp::commands::list::set_error_code(interp, "TCL UPVAR EXISTS");
+                crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_EXISTS);
                 return Err(Error::Msg(format!("variable \"{name}\" already exists")));
             }
         } else {
             let alias_key = interp.canonical_global_in(&caller_ns, name);
             if alias_key == format!("{objkey_prefix}{name}") {
-                crate::interp::commands::list::set_error_code(interp, "TCL UPVAR SELF");
+                crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_SELF);
                 return Err(Error::Msg(
                     "can't upvar from variable to itself".to_string(),
                 ));
@@ -747,7 +748,7 @@ pub(super) fn oo_variable_method(
                 .get(&alias_key)
                 .is_some_and(|v| v.has_value() || v.is_array())
             {
-                crate::interp::commands::list::set_error_code(interp, "TCL UPVAR EXISTS");
+                crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_EXISTS);
                 return Err(Error::Msg(format!("variable \"{name}\" already exists")));
             }
         }
@@ -1711,7 +1712,7 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
                 Some(Owner::Object) => {
                     crate::interp::commands::list::set_error_code(
                         interp,
-                        "TCL OO UNMATCHED_CONTEXT",
+                        ec::TCL_OO_UNMATCHED_CONTEXT,
                     );
                     Err(Error::Msg("method not defined by a class".to_string()))
                 }
@@ -1958,7 +1959,7 @@ pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -
 /// here — the tailcalled command runs once the method's frame is gone — as
 /// does a plain `::oo::Helpers::next` at the top level.
 pub(super) fn context_required(interp: &mut Interp, cmd: &str) -> Error {
-    crate::interp::commands::list::set_error_code(interp, "TCL OO CONTEXT_REQUIRED");
+    crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_CONTEXT_REQUIRED);
     Error::Msg(format!("{cmd} may only be called from inside a method"))
 }
 

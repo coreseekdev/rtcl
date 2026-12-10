@@ -7,6 +7,7 @@ use crate::value::Value;
 use rtcl_parser::Compiler;
 
 use super::list::{set_error_code, tcl_err, tcl_get_int};
+use crate::interp::error_code as ec;
 
 /// Get the hostname (cross-platform via environment variables).
 #[cfg(feature = "std")]
@@ -308,12 +309,12 @@ pub fn cmd_xtrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// non-constant it errors (TCL LOOKUP CONST).
 pub fn cmd_const(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(Error::wrong_args_with_usage("const", 3, args.len(), "varName value"));
     }
     let name = args[1].as_str();
     if name.contains('(') {
-        set_error_code(interp, "TCL LOOKUP CONST");
+        set_error_code(interp, ec::TCL_LOOKUP_CONST);
         return Err(tcl_err(format!(
             "can't make constant \"{}\": name refers to an element in an array",
             name
@@ -321,7 +322,7 @@ pub fn cmd_const(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // An existing array cannot become a constant.
     if interp.is_array_semantic(name) {
-        set_error_code(interp, "TCL LOOKUP CONST");
+        set_error_code(interp, ec::TCL_LOOKUP_CONST);
         return Err(tcl_err(format!(
             "can't make constant \"{}\": variable is array",
             name
@@ -331,7 +332,7 @@ pub fn cmd_const(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if interp.is_const_marked(name) {
             return Ok(Value::empty());
         }
-        set_error_code(interp, "TCL LOOKUP CONST");
+        set_error_code(interp, ec::TCL_LOOKUP_CONST);
         return Err(tcl_err(format!(
             "can't make constant \"{}\": variable already exists",
             name
@@ -347,7 +348,7 @@ pub fn cmd_const(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Err(e) = interp.set_var(name, args[2].clone()) {
         let msg = e.to_string();
         if msg.contains("parent namespace doesn't exist") {
-            set_error_code(interp, "TCL LOOKUP VARNAME");
+            set_error_code(interp, ec::TCL_LOOKUP_VARNAME);
             return Err(tcl_err(format!(
                 "can't const \"{}\": parent namespace doesn't exist",
                 name
@@ -817,9 +818,9 @@ fn incr_int_of(interp: &mut Interp, v: &Value) -> std::result::Result<num_bigint
         Some(crate::types::bignum::IntRep::Big(b)) => Ok(b),
         None => {
             if v.as_float().is_some() {
-                set_error_code(interp, "TCL VALUE INTEGER");
+                set_error_code(interp, ec::TCL_VALUE_INTEGER);
             } else {
-                set_error_code(interp, "TCL VALUE NUMBER");
+                set_error_code(interp, ec::TCL_VALUE_NUMBER);
             }
             // 9.1 报错尾注（tclStrToD.c formaterr）：值是列表样串
             // （≥2 词）→ but got a list（incr-2.32/2.33、incr-old-2.10）。
@@ -853,7 +854,7 @@ pub fn cmd_incr(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 数组元素目标而基名是标量 → 读错误（TCL LOOKUP VARNAME）。
             if interp.var_exists(var_name) {
                 if e.message_text().contains("variable is array") {
-                    set_error_code(interp, "TCL WRITE VARNAME");
+                    set_error_code(interp, ec::TCL_WRITE_VARNAME);
                     return Err(Error::Msg(format!(
                         "can't set \"{}\": variable is array",
                         var_name
@@ -1904,7 +1905,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // variable reads 0 (pinned: `info constant foo` -> 0).
         "constant" => {
             if args.len() != 3 {
-                set_error_code(interp, "TCL WRONGARGS");
+                set_error_code(interp, ec::TCL_WRONGARGS);
                 return Err(Error::wrong_args_with_usage(
                     "info",
                     2,
@@ -1919,7 +1920,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // hash-table replay order.
         "consts" => {
             if args.len() > 3 {
-                set_error_code(interp, "TCL WRONGARGS");
+                set_error_code(interp, ec::TCL_WRONGARGS);
                 return Err(Error::wrong_args_with_usage(
                     "info",
                     2,
@@ -1958,7 +1959,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(tcl_err("not allowed to invoke subcommand cmdtype of info"));
             }
             if args.len() != 3 {
-                set_error_code(interp, "TCL WRONGARGS");
+                set_error_code(interp, ec::TCL_WRONGARGS);
                 return Err(Error::wrong_args_with_usage(
                     "info",
                     2,
@@ -1970,7 +1971,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             match crate::interp::cmd_table::CommandTable::resolve_cmd_type(interp, name) {
                 Some(kind) => Ok(Value::from_str(kind)),
                 None => {
-                    set_error_code(interp, "TCL LOOKUP COMMAND");
+                    set_error_code(interp, ec::TCL_LOOKUP_COMMAND);
                     Err(tcl_err(format!("unknown command \"{}\"", name)))
                 }
             }
@@ -3178,7 +3179,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 match visited[pc] {
                     Some((old_enc, old_state)) => {
                         if old_enc != enclosing {
-                            set_error_code(interp, "TCL ASSEM BADCATCH");
+                            set_error_code(interp, ec::TCL_ASSEM_BADCATCH);
                             return Err(Error::runtime(
                                 "execution reaches an instruction in inconsistent exception contexts".to_string(),
                                 crate::error::ErrorCode::Generic,
@@ -3202,7 +3203,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     AsmIns::EndCatch => {
                         match enclosing {
                             None => {
-                                set_error_code(interp, "TCL ASSEM BADENDCATCH");
+                                set_error_code(interp, ec::TCL_ASSEM_BADENDCATCH);
                                 return Err(Error::runtime(
                                     "endCatch without a corresponding beginCatch".to_string(),
                                     crate::error::ErrorCode::Generic,
@@ -3225,7 +3226,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if state >= INCATCH
                 && !matches!(code[last], AsmIns::EndCatch | AsmIns::Jump(_))
             {
-                set_error_code(interp, "TCL ASSEM UNCLOSEDCATCH");
+                set_error_code(interp, ec::TCL_ASSEM_UNCLOSEDCATCH);
                 return Err(Error::runtime(
                     "catch still active on exit from assembly code".to_string(),
                     crate::error::ErrorCode::Generic,
@@ -3320,7 +3321,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         0 => Ok(Value::empty()),
         1 => Ok(stack.pop().unwrap()),
         n => {
-            set_error_code(interp, "TCL ASSEM BADSTACK");
+            set_error_code(interp, ec::TCL_ASSEM_BADSTACK);
             Err(Error::runtime(
                 format!("stack is unbalanced on exit from the code (depth={})", n),
                 crate::error::ErrorCode::Generic,
@@ -4575,14 +4576,14 @@ fn pkgconfig_code(parts: &[&str]) -> String {
 
 /// Wrong-args failure for pkgconfig: message as decoded + `TCL WRONGARGS`.
 fn pkgconfig_wrong(interp: &mut Interp, msg: String) -> Error {
-    set_error_code(interp, "TCL WRONGARGS");
+    set_error_code(interp, ec::TCL_WRONGARGS);
     tcl_err(msg)
 }
 
 // ── ::tcl::prefix（tclsh 8.6 ensemble，tclIndexObj.c）────────────────
 
 fn prefix_usage_error(interp: &mut Interp, invoked: &str, usage: &str) -> Error {
-    set_error_code(interp, "TCL WRONGARGS");
+    set_error_code(interp, ec::TCL_WRONGARGS);
     tcl_err(format!("wrong # args: should be \"{} {}\"", invoked, usage))
 }
 
@@ -4602,7 +4603,7 @@ fn prefix_all(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<Valu
     let table = args[0]
         .as_list()
         .ok_or_else(|| {
-            set_error_code(interp, "TCL VALUE LIST");
+            set_error_code(interp, ec::TCL_VALUE_LIST);
             tcl_err(format!("invalid list \"{}\"", args[0].as_str()))
         })?;
     let s = args[1].as_str();
@@ -4624,7 +4625,7 @@ fn prefix_longest(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<
     let table = args[0]
         .as_list()
         .ok_or_else(|| {
-            set_error_code(interp, "TCL VALUE LIST");
+            set_error_code(interp, ec::TCL_VALUE_LIST);
             tcl_err(format!("invalid list \"{}\"", args[0].as_str()))
         })?;
     let s: Vec<char> = args[1].as_str().chars().collect();
@@ -4723,7 +4724,7 @@ fn prefix_match(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<Va
             "-exact" => exact = true,
             "-message" => {
                 if i + 3 >= args.len() {
-                    set_error_code(interp, "TCL OPERATION NOARG");
+                    set_error_code(interp, ec::TCL_OPERATION_NOARG);
                     return Err(tcl_err("missing value for -message".to_string()));
                 }
                 i += 1;
@@ -4731,13 +4732,13 @@ fn prefix_match(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<Va
             }
             _ => {
                 if i + 3 >= args.len() {
-                    set_error_code(interp, "TCL OPERATION NOARG");
+                    set_error_code(interp, ec::TCL_OPERATION_NOARG);
                     return Err(tcl_err("missing value for -error".to_string()));
                 }
                 i += 1;
                 let items = super::list::strict_list(interp, &args[i])?;
                 if items.len() % 2 != 0 {
-                    set_error_code(interp, "TCL VALUE DICTIONARY");
+                    set_error_code(interp, ec::TCL_VALUE_DICTIONARY);
                     return Err(tcl_err(
                         "error options must have an even number of elements".to_string(),
                     ));
@@ -4806,7 +4807,7 @@ pub fn cmd_tcl_prefix(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let invoked = args[0].as_str();
     if args.len() != 3 {
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(tcl_err(format!(
             "wrong # args: should be \"{} msg options\"",
             invoked
@@ -4817,11 +4818,11 @@ pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .as_dict()
             .and_then(|d| d.get(key).cloned())
             .ok_or_else(|| {
-                set_error_code(interp, "TCL ARGUMENT MISSING");
+                set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                 tcl_err(format!("missing return option \"{}\"", key))
             })?;
         let n = v.as_int().ok_or_else(|| {
-            set_error_code(interp, "TCL VALUE INTEGER");
+            set_error_code(interp, ec::TCL_VALUE_INTEGER);
             tcl_err(format!("expected integer but got \"{}\"", v.as_str()))
         })?;
         Ok((v, n))

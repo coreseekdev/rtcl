@@ -2,6 +2,7 @@
 //! table, slot dispatch, `def_dispatch`, and `property` definitions.
 
 use super::*;
+use crate::interp::error_code as ec;
 
 // ── oo::define / oo::objdefine ─────────────────────────────────────────
 
@@ -26,7 +27,7 @@ pub(super) fn run_define_script(
     let for_class = matches!(target, DefineTarget::Class(_));
     let ns_name = resolve_defns_ns(interp, &name, for_class)
         .ok_or_else(|| {
-            crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+            crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
             Error::Msg("no definition namespace available".to_string())
         })?;
     // tclOODefineCmds.c GenerateErrorInfo（oo-18.6/18.7/18.9）：出口帧名
@@ -181,7 +182,7 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
         let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::define {}", typed));
         let prev = interp.current_namespace;
     let ns_name = resolve_defns_ns(interp, &canonical, true).ok_or_else(|| {
-        crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
         Error::Msg("no definition namespace available".to_string())
     })?;
     let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
@@ -244,7 +245,7 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
         let prev_prefix = interp.oo.define_cmd_prefix.replace(format!("oo::objdefine {}", typed));
         let prev = interp.current_namespace;
     let ns_name = resolve_defns_ns(interp, &canonical, false).ok_or_else(|| {
-        crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
         Error::Msg("no definition namespace available".to_string())
     })?;
     let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
@@ -333,7 +334,7 @@ pub(super) extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Valu
                 ));
             }
         }
-        crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
         return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
     }
     // 类侧词误用裁决（tclOODefineCmds.c ReportAbuse / oo-1.7 / oo-13.11）：
@@ -354,7 +355,7 @@ pub(super) extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Valu
                 None => false,
             };
             if misuse {
-                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
                 return Err(Error::Msg("attempt to misuse API".to_string()));
             }
         }
@@ -538,7 +539,7 @@ pub(super) fn slot_write_storage(
                 if canon.iter().any(|c| c == &target_name)
                     && matches!(target, DefineTarget::Class(_))
                 {
-                    crate::interp::commands::list::set_error_code(interp, "TCL OO SELF_MIXIN");
+                    crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_SELF_MIXIN);
                     return Err(Error::Msg("may not mix a class into itself".to_string()));
                 }
                 // 一次性守卫（oo-14.9/10）：Set 收到的是**合成后全列**
@@ -546,7 +547,7 @@ pub(super) fn slot_write_storage(
                 // -append A` 时 A 已在 Get 段回显 → 全列两席，同报）。
                 for i in 1..canon.len() {
                     if canon[..i].contains(&canon[i]) {
-                        crate::interp::commands::list::set_error_code(interp, "TCL OO REPETITIOUS");
+                        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_REPETITIOUS);
                         return Err(Error::Msg(
                             "class should only be a direct mixin once".to_string(),
                         ));
@@ -580,7 +581,7 @@ pub(super) fn slot_write_storage(
                         frontier = next;
                     }
                     if cyc {
-                        crate::interp::commands::list::set_error_code(interp, "TCL OO SELF_MIXIN");
+                        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_SELF_MIXIN);
                         return Err(Error::Msg(
                             "may not mix a class into itself".to_string(),
                         ));
@@ -605,7 +606,7 @@ pub(super) fn slot_write_storage(
                     if c == &target_name
                         || linearize(interp, c).contains(&target_name)
                     {
-                        crate::interp::commands::list::set_error_code(interp, "TCL OO CIRCULARITY");
+                        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_CIRCULARITY);
                         return Err(Error::Msg(
                             "attempt to form circular dependency graph".to_string(),
                         ));
@@ -614,7 +615,7 @@ pub(super) fn slot_write_storage(
                 // 一次性守卫：合成后全列的列内重复裁决（同 mixin 律）。
                 for i in 1..canon.len() {
                     if canon[..i].contains(&canon[i]) {
-                        crate::interp::commands::list::set_error_code(interp, "TCL OO REPETITIOUS");
+                        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_REPETITIOUS);
                         return Err(Error::Msg(
                             "class should only be a direct superclass once".to_string(),
                         ));
@@ -804,11 +805,11 @@ pub(super) fn run_def_word(interp: &mut Interp, word: &str, rest: &[Value]) -> R
 /// command name "<sought>"`（TCL LOOKUP COMMAND）。
 pub(super) extern "Rust" fn cmd_oo_unknown_definition(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        crate::interp::commands::list::set_error_code(interp, "TCL OO BAD_UNKNOWN");
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_BAD_UNKNOWN);
         return Err(Error::Msg("bad call of unknown handler".to_string()));
     }
     if interp.oo.define_stack.is_empty() {
-        crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
         return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
     }
     let sought = args[1].as_str();
@@ -872,7 +873,7 @@ pub(super) fn parse_param_list(interp: &mut Interp, text: &str) -> Result<Vec<(S
     let items = Value::from_str(text).as_list().unwrap_or_else(|| vec![Value::from_str(text)]);
     let mut specs: Vec<(String, Option<String>)> = Vec::new();
     let formal_error = |interp: &mut Interp, msg: String| -> Result<()> {
-        crate::interp::commands::list::set_error_code(interp, "TCL OPERATION PROC FORMALARGUMENTFORMAT");
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OPERATION_PROC_FORMALARGUMENTFORMAT);
         Err(Error::Msg(msg))
     };
     for item in items {
@@ -1136,7 +1137,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
         if spec.root_guard_first
             && matches!(def_target_name(&target).as_str(), "::oo::object" | "::oo::class")
         {
-            crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+            crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
             return Err(Error::Msg(
                 "may not modify the definition namespace of the root classes".to_string(),
             ));
@@ -1401,7 +1402,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                             interp.oo.define_stack.push(outer_target);
                             crate::interp::commands::list::set_error_code(
                                 interp,
-                                "TCL OO MONKEY_BUSINESS",
+                                ec::TCL_OO_MONKEY_BUSINESS,
                             );
                             return Err(Error::Msg(
                                 "no definition namespace available".to_string(),
@@ -1436,13 +1437,13 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             let cname = def_target_name(&target);
             // 根类锁（ROOT_OBJECT/ROOT_CLASS 先于元数）。
             if cname == "::oo::object" {
-                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
                 return Err(Error::Msg(
                     "may not modify the class of the root object class".to_string(),
                 ));
             }
             if cname == "::oo::class" {
-                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
                 return Err(Error::Msg(
                     "may not modify the class of the class of classes".to_string(),
                 ));
@@ -1477,7 +1478,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 ));
             }
             if cname == new_cls {
-                crate::interp::commands::list::set_error_code(interp, "TCL OO MONKEY_BUSINESS");
+                crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
                 return Err(Error::Msg(
                     "may not change classes into an instance of themselves".to_string(),
                 ));

@@ -471,14 +471,10 @@ impl Interp {
                     // 记 INNER：回调脚本自身的命令词形（`error bar`），
                     // 不是编译态 invokeStk 形；若回调首词是 proc，错误
                     // 在 proc 体内，保留 invokeStk（trace 实测矩阵）。
-                    let first = script
-                        .split(|c: char| c.is_whitespace() || c == ';')
-                        .find(|w| !w.is_empty())
-                        .unwrap_or("");
-                    let first_is_proc = !first.is_empty()
-                        && (self.cmd.proc_contains(first)
-                            || self.cmd.proc_contains(&format!("::{first}")));
-                    if !first_is_proc {
+                    // Explicit provenance from the proc boundary: an error
+                    // whose INNER came from a proc body keeps invokeStk;
+                    // a direct-eval callback error records command words.
+                    if !self.error_state.stack.call_body() {
                         if let Some(inner) = self.error_state.stack.inner_mut() {
                             if let Some(rest) = inner.strip_prefix("invokeStk ") {
                                 *inner = rest.to_string();

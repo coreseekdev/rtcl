@@ -56,7 +56,7 @@ fn attach_read_data(interp: &mut Interp, blocking: bool, e: &std::io::Error) {
         // 非阻塞读错误不带 -data；**复位**槽位——错误状态是逐次的，
         // 残留的前一错误载荷不得被外层 catch 误装（io-75.13 全文件
         // 语境：前一测试的阻塞读错误载荷漏进本测试的 options）。
-        interp.error_state.err_data = None;
+        interp.error_state.set_data(None);
         return;
     }
     let partial = e
@@ -64,7 +64,7 @@ fn attach_read_data(interp: &mut Interp, blocking: bool, e: &std::io::Error) {
         .and_then(|r| r.downcast_ref::<crate::channel::EilseqReadError>())
         .map(|p| p.partial.clone())
         .unwrap_or_default();
-    interp.error_state.err_data = Some(partial);
+    interp.error_state.set_data(Some(partial));
 }
 
 /// flush 端同形（`error flushing "<chan>": <strerror>`）。

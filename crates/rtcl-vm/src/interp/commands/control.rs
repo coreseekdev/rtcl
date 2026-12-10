@@ -1671,11 +1671,11 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         let mut o = base.as_str().to_string();
         if exit_code == 1 {
-            if let Some(d) = interp.error_state.err_data.as_ref() {
+            if let Some(d) = interp.error_state.data() {
                 o.push_str(&format!(" -data {}", crate::value::tcl_quote(d)));
             }
         }
-        if let Some(d) = interp.error_state.err_during.as_ref() {
+        if let Some(d) = interp.error_state.during() {
             o.push_str(&format!(" -during {}", crate::value::tcl_quote(d)));
         }
         o
@@ -1743,7 +1743,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             if let Err(e) = interp.set_var(msg_var, Value::from_str(&result_value)) {
                                 // 处理器变量绑定失败 = 处理器错误；finally
                                 // 仍须执行（error-19.11/12/13）。
-                                interp.error_state.err_during = Some(body_opts_full.clone());
+                                interp.error_state.set_during(Some(body_opts_full.clone()));
                                 handler_result = Some(Err(e));
                                 break;
                             }
@@ -1754,12 +1754,12 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             // 读错误的 -data 载荷随 options 交处理器，
                             // 消费即清（-during 已并入 body_opts_full）。
                             if exit_code == 1 {
-                                let _ = interp.error_state.err_data.take();
+                                let _ = interp.error_state.take_data();
                             }
                             if let Err(e) =
                                 interp.set_var(opts_var, Value::from_str(&body_opts_full))
                             {
-                                interp.error_state.err_during = Some(body_opts_full.clone());
+                                interp.error_state.set_during(Some(body_opts_full.clone()));
                                 handler_result = Some(Err(e));
                                 break;
                             }
@@ -1784,7 +1784,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                     interp.error_state.err_fresh = true;
                                 }
                                 // During：处理器错误链到体完成 options。
-                                interp.error_state.err_during = Some(body_opts_full.clone());
+                                interp.error_state.set_during(Some(body_opts_full.clone()));
                                 if has_finally {
                                     let accumulated = interp
                                         .get_var("::errorInfo")
@@ -1801,7 +1801,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                     )
                                     .as_str()
                                     .to_string();
-                                    if let Some(d) = interp.error_state.err_data.as_ref() {
+                                    if let Some(d) = interp.error_state.data() {
                                         h.push_str(&format!(
                                             " -data {}",
                                             crate::value::tcl_quote(d)
@@ -1882,7 +1882,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 if let Err(e) =
                                     interp.set_var(msg_var, Value::from_str(&result_value))
                                 {
-                                    interp.error_state.err_during = Some(body_opts_full.clone());
+                                    interp.error_state.set_during(Some(body_opts_full.clone()));
                                     handler_result = Some(Err(e));
                                     break;
                                 }
@@ -1892,12 +1892,12 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             if !opts_var.is_empty() {
                                 if let Err(_) = &body_result {
                                     // 同 on 臂：-data 随 options 交出并消费。
-                                    let _ = interp.error_state.err_data.take();
+                                    let _ = interp.error_state.take_data();
                                     if let Err(e) = interp.set_var(
                                         opts_var,
                                         Value::from_str(&body_opts_full),
                                     ) {
-                                        interp.error_state.err_during = Some(body_opts_full.clone());
+                                        interp.error_state.set_during(Some(body_opts_full.clone()));
                                         handler_result = Some(Err(e));
                                         break;
                                     }
@@ -1923,7 +1923,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                     interp.error_state.err_fresh = true;
                                 }
                                 // During：处理器错误链到体完成 options。
-                                interp.error_state.err_during = Some(body_opts_full.clone());
+                                interp.error_state.set_during(Some(body_opts_full.clone()));
                                 if has_finally {
                                     let accumulated = interp
                                         .get_var("::errorInfo")
@@ -1940,7 +1940,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                     )
                                     .as_str()
                                     .to_string();
-                                    if let Some(d) = interp.error_state.err_data.as_ref() {
+                                    if let Some(d) = interp.error_state.data() {
                                         h.push_str(&format!(
                                             " -data {}",
                                             crate::value::tcl_quote(d)
@@ -1974,8 +1974,8 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some(fidx) = finally_idx {
         let saved_info = interp.error_state.err_info.take();
         // finally 成功时体错误的 -data 载荷同样随体错误继续传播。
-        let saved_data = interp.error_state.err_data.take();
-        let saved_during = interp.error_state.err_during.clone();
+        let saved_data = interp.error_state.take_data();
+        let saved_during = interp.error_state.during().map(str::to_string);
         interp.error_state.err_fresh = false;
         let fr = interp.eval_site_word(
             crate::interp::eval_site::EvalSite::TryFinally,
@@ -2003,17 +2003,17 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Some(Ok(_)) => return_options_dict(0, 0).as_str().to_string(),
                     None => body_opts_full.clone(),
                 };
-                interp.error_state.err_during = Some(cur);
+                interp.error_state.set_during(Some(cur));
             } else {
                 // finally 以 break/continue/return 完成 = 新完成取代原
                 // 完成，不产生 -during（error-18.11）。
-                interp.error_state.err_during = None;
+                interp.error_state.set_during(None);
             }
         }
         if fr_ok {
             interp.error_state.err_info = saved_info;
-            interp.error_state.err_data = saved_data;
-            interp.error_state.err_during = saved_during;
+            interp.error_state.set_data(saved_data);
+            interp.error_state.set_during(saved_during);
             interp.error_state.err_fresh = suppress_site;
         }
         fr?;

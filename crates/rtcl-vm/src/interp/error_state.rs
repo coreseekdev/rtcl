@@ -76,9 +76,9 @@ pub(crate) struct ErrorState {
     /// Raise site installed ::errorCode itself.
     pub(crate) err_code_raised: bool,
     /// `-data` partial-read payload (consumed once by catch/options).
-    pub(crate) err_data: Option<String>,
+    err_data: Option<String>,
     /// `-during` chained completion options (consumed once).
-    pub(crate) err_during: Option<String>,
+    err_during: Option<String>,
     /// Line of the last erroring command recorded by a harness.
     pub(crate) err_line: usize,
     /// Error came through a command-substitution unit boundary.
@@ -159,6 +159,24 @@ impl ErrorState {
         }
         self.err_pending_top = s.pending_top;
         self.err_pending_chain = s.pending_chain;
+    }
+
+    /// One-shot `-data` / `-during` payload views and setters (fields are
+    /// private: the cold payload lifecycle belongs to this module).
+    pub(crate) fn data(&self) -> Option<&str> {
+        self.err_data.as_deref()
+    }
+    pub(crate) fn during(&self) -> Option<&str> {
+        self.err_during.as_deref()
+    }
+    pub(crate) fn take_data(&mut self) -> Option<String> {
+        self.err_data.take()
+    }
+    pub(crate) fn set_data(&mut self, v: Option<String>) {
+        self.err_data = v;
+    }
+    pub(crate) fn set_during(&mut self, v: Option<String>) {
+        self.err_during = v;
     }
 
     /// Consume the one-shot `-data`/`-during` payload exactly once

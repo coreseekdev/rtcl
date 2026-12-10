@@ -1996,8 +1996,10 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             crate::channel::ZlibSetOutcome::Bad => {
                                 super::list::set_error_code(interp, ec::NONE);
                                 return Err(super::list::tcl_err(format!(
-                                    "bad option \"{}\": should be one of -blocking, -buffering, -buffersize, -encoding, -eofchar, -profile, -translation, {}",
-                                    opt_raw, extra
+                                    "bad option \"{}\": should be one of {}, {}",
+                                    opt_raw,
+                                    FCONFIGURE_SET_OPTIONS.join(", "),
+                                    extra
                                 )));
                             }
                         }
@@ -2034,8 +2036,10 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if let Some(extra) = zextra {
                     super::list::set_error_code(interp, ec::NONE);
                     return Err(super::list::tcl_err(format!(
-                        "bad option \"{}\": should be one of -blocking, -buffering, -buffersize, -encoding, -eofchar, -profile, -translation, {}",
-                        args[i].as_str(), extra
+                        "bad option \"{}\": should be one of {}, {}",
+                        args[i].as_str(),
+                        FCONFIGURE_SET_OPTIONS.join(", "),
+                        extra
                     )));
                 }
                 // iocmd-26.x（oracle 钉形）：reflected 通道的未知键 →

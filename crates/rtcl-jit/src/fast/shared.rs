@@ -222,14 +222,10 @@ pub(crate) fn sh_call_dispatch(
     epoch0: u64,
     direct: bool,
 ) -> (i64, bool) {
-    let r = if direct {
-        match s.irp().jit_call_proc_direct(args[0].as_str(), &args) {
-            Some(r) => r,
-            None => s.irp().dispatch_values(&args),
-        }
-    } else {
-        s.irp().dispatch_values(&args)
-    };
+    // 架构合并（2026-12-10）：direct 与非 direct 同一路径；JIT 私有
+    // proc 直调实现已删除，统一 dispatch_values → call_proc。
+    let _ = direct;
+    let r = s.irp().dispatch_values(&args);
     // 无条件 dirty：非 proc 命令的宿主分派可能改任意帧变量
     //（lappend/eval 型 catch…）；proc 直呼的 Some 臂不经此处。
     // 仅靠跨帧哨兵会漏（judge catch_error 实证）。跨帧哨兵仍在

@@ -2365,13 +2365,7 @@ const ENS_NAMESPACE_SUBS: &[&str] = &[
     "export", "forget", "import", "inscope", "origin", "parent", "path",
     "qualifiers", "tail", "unknown", "upvar", "which",
 ];
-const ENS_INFO_SUBS: &[&str] = &[
-    "args", "body", "cmdcount", "cmdtype", "commands", "complete",
-    "constant", "consts", "coroutine", "default", "errorstack", "exists",
-    "frame", "functions", "globals", "hostname", "level", "library",
-    "loaded", "locals", "nameofexecutable", "patchlevel", "procs", "script",
-    "sharedlibextension", "tclversion", "vars", "object", "class",
-];
+
 const ENS_FILE_SUBS: &[&str] = &[
     "atime", "attributes", "channels", "copy", "delete", "dirname",
     "executable", "exists", "extension", "home", "isdirectory", "isfile",
@@ -2422,7 +2416,7 @@ pub(crate) fn ens_family_subs(fam: &str) -> Option<(&'static [&'static str], boo
         "string" => (ENS_STRING_SUBS, true),
         "dict" => (ENS_DICT_SUBS, true),
         "namespace" => (ENS_NAMESPACE_SUBS, true),
-        "info" => (ENS_INFO_SUBS, true),
+        "info" => (crate::interp::cmd_meta::INFO_ENSEMBLE, true),
         "file" => (ENS_FILE_SUBS, true),
         "chan" => (ENS_CHAN_SUBS, true),
         "clock" => (ENS_CLOCK_SUBS, true),

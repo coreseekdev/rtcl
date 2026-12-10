@@ -703,17 +703,9 @@ impl Interp {
     /// side-evals (deferred scripts, trace callbacks, package indexes)
     /// must not append frames to an error propagating through the caller.
     pub(crate) fn eval_isolated(&mut self, script: &str) -> Result<Value> {
-        let saved_info = self.error_state.err_info.take();
-        let saved_fresh = std::mem::take(&mut self.error_state.err_fresh);
-        let saved_subst = std::mem::take(&mut self.error_state.err_from_subst);
-        let saved_pending = self.error_state.err_pending_top.take();
-        let saved_chain = std::mem::take(&mut self.error_state.err_pending_chain);
+        let saved_log = self.error_state.save_log_state(true, false);
         let r = self.eval(script);
-        self.error_state.err_info = saved_info;
-        self.error_state.err_fresh = saved_fresh;
-        self.error_state.err_from_subst = saved_subst;
-        self.error_state.err_pending_top = saved_pending;
-        self.error_state.err_pending_chain = saved_chain;
+        self.error_state.restore_log_state(saved_log);
         r
     }
 

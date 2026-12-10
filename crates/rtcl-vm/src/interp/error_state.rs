@@ -7,6 +7,19 @@
 //! **cold** (only touched on an error path); it must never be embedded in
 //! `Error`, `Value`, or `CallFrame` (see tests/arch_budgets.rs).
 
+/// Saved log-event window (trace callback / eval isolation): the six
+/// fields constructs save around nested evaluation.  Missing variants
+/// (subst/raised) are restored only when the caller asked to save them.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct SavedLogState {
+    info: Option<String>,
+    fresh: bool,
+    subst: Option<bool>,
+    raised: Option<bool>,
+    pending_top: Option<(String, usize, Option<usize>)>,
+    pending_chain: Vec<(String, usize)>,
+}
+
 /// `-errorstack` accumulator (INNER/CALL/UP) — owned by ErrorState.
 #[derive(Debug)]
 pub(crate) struct ErrorStack {
@@ -111,6 +124,43 @@ impl ErrorState {
 }
 
 impl ErrorState {
+    /// Save the log-event fields around a nested evaluation window.
+    pub(crate) fn save_log_state(
+        &mut self,
+        with_subst: bool,
+        with_raised: bool,
+    ) -> SavedLogState {
+        SavedLogState {
+            info: self.err_info.take(),
+            fresh: std::mem::take(&mut self.err_fresh),
+            subst: if with_subst {
+                Some(std::mem::take(&mut self.err_from_subst))
+            } else {
+                None
+            },
+            raised: if with_raised {
+                Some(std::mem::take(&mut self.err_code_raised))
+            } else {
+                None
+            },
+            pending_top: self.err_pending_top.take(),
+            pending_chain: std::mem::take(&mut self.err_pending_chain),
+        }
+    }
+
+    pub(crate) fn restore_log_state(&mut self, s: SavedLogState) {
+        self.err_info = s.info;
+        self.err_fresh = s.fresh;
+        if let Some(v) = s.subst {
+            self.err_from_subst = v;
+        }
+        if let Some(v) = s.raised {
+            self.err_code_raised = v;
+        }
+        self.err_pending_top = s.pending_top;
+        self.err_pending_chain = s.pending_chain;
+    }
+
     /// Consume the one-shot `-data`/`-during` payload exactly once
     /// (catch/try option binding).  Leaving them installed lets a later
     /// unrelated error inherit stale values.

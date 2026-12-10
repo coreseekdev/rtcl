@@ -2628,18 +2628,10 @@ fn reflected_watch_invoke(interp: &mut Interp, prefix: &[String], handle: &str, 
         .get_var("::errorCode")
         .ok()
         .map(|v| v.as_str().to_string());
-    let saved_info = interp.error_state.err_info.take();
-    let saved_fresh = std::mem::take(&mut interp.error_state.err_fresh);
-    let saved_subst = std::mem::take(&mut interp.error_state.err_from_subst);
-    let saved_pending = interp.error_state.err_pending_top.take();
-    let saved_chain = std::mem::take(&mut interp.error_state.err_pending_chain);
+    let saved_log = interp.error_state.save_log_state(true, false);
     let saved_raised = interp.error_state.err_code_raised;
     let _ = interp.eval(&handler_script(prefix, &["watch", handle, mask]));
-    interp.error_state.err_info = saved_info;
-    interp.error_state.err_fresh = saved_fresh;
-    interp.error_state.err_from_subst = saved_subst;
-    interp.error_state.err_pending_chain = saved_chain;
-    interp.error_state.err_pending_top = saved_pending;
+    interp.error_state.restore_log_state(saved_log.clone());
     interp.error_state.err_code_raised = saved_raised;
     match saved_ec {
         Some(v) => {
@@ -4776,11 +4768,7 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                 };
                 // 回调用**非隔离** eval（errorInfo 需累计到完整链），调用
                 // 方错误状态手动保存/恢复——等价 eval_isolated 的隔离语义。
-                let saved_info = interp.error_state.err_info.take();
-                let saved_fresh = std::mem::take(&mut interp.error_state.err_fresh);
-                let saved_subst = std::mem::take(&mut interp.error_state.err_from_subst);
-                let saved_pending = interp.error_state.err_pending_top.take();
-                let saved_chain = std::mem::take(&mut interp.error_state.err_pending_chain);
+                let saved_log = interp.error_state.save_log_state(true, false);
                 if let Err(e) = interp.eval(&invocation) {
                     // tclsh 后台错误分发律（Tcl_BackgroundException →
                     // TclReportBackgroundError → bgerror proc 在席则
@@ -4829,11 +4817,7 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                         sink.push(e.to_string());
                     }
                 }
-                interp.error_state.err_info = saved_info;
-                interp.error_state.err_fresh = saved_fresh;
-                interp.error_state.err_from_subst = saved_subst;
-                interp.error_state.err_pending_chain = saved_chain;
-                interp.error_state.err_pending_top = saved_pending;
+                interp.error_state.restore_log_state(saved_log.clone());
             }
             CopyStep::Gone => {
                 // 通道消失：静默中止，不回调（源已亡无需还原旗）；尚存

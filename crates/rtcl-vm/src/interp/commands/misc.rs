@@ -1172,12 +1172,7 @@ const EXPR_MATH_FUNCTIONS: &[&str] = &[
 
 /// tclsh 9.1.0's `info` subcommand list (unknown-or-ambiguous error
 /// order; `cmdtype`/`constant`/`consts` are 9.x additions).
-const INFO_CANONICAL_SUBCMDS: &[&str] = &[
-    "args", "body", "class", "cmdcount", "cmdtype", "commands", "complete", "constant",
-    "consts", "coroutine", "default", "errorstack", "exists", "frame", "functions",
-    "globals", "hostname", "level", "library", "loaded", "locals", "nameofexecutable",
-    "object", "patchlevel", "procs", "script", "sharedlibextension", "tclversion", "vars",
-];
+
 
 /// Resolve an `info` subcommand word: exact matches win (including the
 /// jimtflavored extras rtcl supports), otherwise a unique prefix of
@@ -1194,7 +1189,7 @@ fn resolve_info_subcmd(sub_raw: &str) -> Result<String> {
     if EXACT_KNOWN.contains(&sub_raw) {
         return Ok(sub_raw.to_string());
     }
-    let matches: Vec<&str> = INFO_CANONICAL_SUBCMDS
+    let matches: Vec<&str> = crate::interp::cmd_meta::INFO_CANONICAL
         .iter()
         .copied()
         .filter(|s| s.starts_with(sub_raw))
@@ -1202,7 +1197,7 @@ fn resolve_info_subcmd(sub_raw: &str) -> Result<String> {
     match matches.as_slice() {
         [one] => Ok((*one).to_string()),
         _ => {
-            let list = INFO_CANONICAL_SUBCMDS.join(", ").replacen(
+            let list = crate::interp::cmd_meta::INFO_CANONICAL.join(", ").replacen(
                 ", vars",
                 ", or vars",
                 1,

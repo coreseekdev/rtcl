@@ -947,11 +947,7 @@ pub(crate) fn fire_event_script(
         interp.syms.borrow_mut().intern("::"),
     );
     let mut errored = false;
-    let saved_info = interp.error_state.err_info.take();
-    let saved_fresh = std::mem::take(&mut interp.error_state.err_fresh);
-    let saved_subst = std::mem::take(&mut interp.error_state.err_from_subst);
-    let saved_pending = interp.error_state.err_pending_top.take();
-    let saved_chain = std::mem::take(&mut interp.error_state.err_pending_chain);
+    let saved_log = interp.error_state.save_log_state(true, false);
     interp.push_cmd_frame(crate::interp::tip280::CmdFrameKind::Eval, None, 1);
     interp.event_handler_depth += 1;
     let eval_res = interp.eval(script);
@@ -982,11 +978,7 @@ pub(crate) fn fire_event_script(
                 }
                 _ => 0,
             };
-            interp.error_state.err_info = saved_info;
-            interp.error_state.err_fresh = saved_fresh;
-            interp.error_state.err_from_subst = saved_subst;
-            interp.error_state.err_pending_chain = saved_chain;
-            interp.error_state.err_pending_top = saved_pending;
+            interp.error_state.restore_log_state(saved_log.clone());
             interp.pending_exit = Some(code);
             return true;
         }
@@ -1065,11 +1057,7 @@ pub(crate) fn fire_event_script(
             sink.push(e.to_string());
         }
     }
-    interp.error_state.err_info = saved_info;
-    interp.error_state.err_fresh = saved_fresh;
-    interp.error_state.err_from_subst = saved_subst;
-    interp.error_state.err_pending_chain = saved_chain;
-    interp.error_state.err_pending_top = saved_pending;
+    interp.error_state.restore_log_state(saved_log.clone());
     errored
 }
 

@@ -584,6 +584,11 @@ static MATHFUNC_EXPORTS: &[&str] = &[
     "srand", "tan", "tanh", "trunc", "wide",
 ];
 
+/// Test/metadata view of the namespace-split roster (single source check).
+pub(crate) fn ns_split_families() -> &'static [(&'static str, &'static [&'static str])] {
+    CMD_TABLE_NS_SPLIT_PARTS.1
+}
+
 static CMD_TABLE_NS_SPLIT_PARTS: (&[CmdEntry], &[(&str, &[&str])]) = ns_split_parts! {
     "array", "subcommand ?arg ...?", ["anymore", "default", "donesearch",
         "exists", "for", "get", "names", "nextelement", "set", "size",

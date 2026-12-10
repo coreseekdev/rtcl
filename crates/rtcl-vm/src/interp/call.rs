@@ -806,19 +806,11 @@ impl Interp {
                     .error_state.err_info
                     .clone()
                     .unwrap_or_else(|| e.message_text());
-                let saved_info = self.error_state.err_info.take();
-                let saved_fresh = std::mem::take(&mut self.error_state.err_fresh);
-                let saved_raised = std::mem::take(&mut self.error_state.err_code_raised);
-                let saved_pending = self.error_state.err_pending_top.take();
-                let saved_chain = std::mem::take(&mut self.error_state.err_pending_chain);
+                let saved_log = self.error_state.save_log_state(false, true);
                 if prepop {
                     let _ = self.set_var("::errorInfo", Value::from_str(&info));
                 }
-                self.error_state.err_info = saved_info;
-                self.error_state.err_fresh = saved_fresh;
-                self.error_state.err_code_raised = saved_raised;
-                self.error_state.err_pending_top = saved_pending;
-                self.error_state.err_pending_chain = saved_chain;
+                self.error_state.restore_log_state(saved_log.clone());
             }
         }
         // OO 调用边界的 CALL 判据：错误来自体执行才记（分派/绑定期
@@ -952,11 +944,7 @@ impl Interp {
         // (tclsh: callbacks see caller's `info level` and `uplevel 1` scope,
         // and trace errors must not disturb the unwinding errorInfo).
         if !traced_teardown.is_empty() {
-            let saved_info = self.error_state.err_info.take();
-            let saved_fresh = std::mem::take(&mut self.error_state.err_fresh);
-            let saved_raised = std::mem::take(&mut self.error_state.err_code_raised);
-            let saved_pending = self.error_state.err_pending_top.take();
-            let saved_chain = std::mem::take(&mut self.error_state.err_pending_chain);
+            let saved_log = self.error_state.save_log_state(false, true);
             for (name, stamp, set, is_local) in &traced_teardown {
                 if *is_local {
                     let _ = self.fire_trace_snapshot(stamp, name, None, "unset", Some(set), true);
@@ -964,11 +952,7 @@ impl Interp {
                     let _ = self.fire_traces(name, None, "unset");
                 }
             }
-            self.error_state.err_info = saved_info;
-            self.error_state.err_fresh = saved_fresh;
-            self.error_state.err_code_raised = saved_raised;
-            self.error_state.err_pending_chain = saved_chain;
-            self.error_state.err_pending_top = saved_pending;
+            self.error_state.restore_log_state(saved_log.clone());
         }
 
         // Execution traces: the frame is gone; `leave` fires with the

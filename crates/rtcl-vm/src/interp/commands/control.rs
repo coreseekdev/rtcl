@@ -962,7 +962,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         flat.push(v.clone());
                     }
                     let opt_str = Value::from_list(&flat).as_str().to_string();
-                    interp.error_state.err_pending_inner = Some(
+                    interp.error_state.stack.pending_inner = Some(
                         Value::from_list(&[
                             Value::from_str("returnImm"),
                             Value::from_str(&msg),
@@ -1422,7 +1422,7 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 opts.push(Value::from_str("-errorcode"));
                 opts.push(Value::from_str(code));
             }
-            interp.error_state.err_pending_inner = Some(
+            interp.error_state.stack.pending_inner = Some(
                 Value::from_list(&[
                     Value::from_str("returnImm"),
                     Value::from_str(&msg),

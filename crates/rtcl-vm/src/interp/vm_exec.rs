@@ -1983,7 +1983,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 .as_str()
                 .to_string();
 // perf-lint:expect(PERF012, reason = "cold error decoration")
-                interp.error_state.err_pending_inner = Some(format!(
+                interp.error_state.stack.pending_inner = Some(format!(
                     "syntax {} {}",
                     crate::value::tcl_quote(msg),
                     crate::value::tcl_quote(&opts)

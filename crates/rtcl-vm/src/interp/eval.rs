@@ -680,12 +680,12 @@ impl Interp {
                 crate::value::tcl_quote(&partial),
                 log_line
             );
-            self.error_state.err_inner = Some(format!(
+            self.error_state.stack.inner = Some(format!(
                 "syntax {} {}",
                 crate::value::tcl_quote(&pe.message),
                 crate::value::tcl_quote(&inner_opts)
             ));
-            self.error_state.err_calls.clear();
+            self.error_state.stack.calls.clear();
             self.error_state.err_info = Some(partial);
             self.error_state.err_line = log_line;
             // 一个新错误的 errorInfo 是全新的（tclsh ERR_LOGGED 语义）：
@@ -771,10 +771,10 @@ impl Interp {
                 // -errorinfo 物化后的首个调用方站点：设 INNER 并清栈
                 // （tclsh resetErrorStack），随后照常记 CALL。
                 if std::mem::take(&mut self.error_state.err_force_inner) {
-                    self.error_state.err_calls.clear();
-                    self.error_state.err_call_body = false;
-                    self.error_state.err_inner = Some(
-                        self.error_state.err_pending_inner
+                    self.error_state.stack.calls.clear();
+                    self.error_state.stack.call_body = false;
+                    self.error_state.stack.inner = Some(
+                        self.error_state.stack.pending_inner
                             .take()
                             .map(|p| op_word_91(&p))
                             .or_else(|| inner_hint_text(hint, words, text))
@@ -800,10 +800,10 @@ impl Interp {
                 // D-3 -errorstack：新错误的 INNER 条目——cmd_error 预装
                 // 的 returnImm 形优先（一次性），其余失败为 invokeStk1
                 // <命令文本>；CALL/UP 条目随本次日志事件追加。
-                self.error_state.err_calls.clear();
-                self.error_state.err_call_body = false;
-                self.error_state.err_inner = Some(
-                    self.error_state.err_pending_inner
+                self.error_state.stack.calls.clear();
+                self.error_state.stack.call_body = false;
+                self.error_state.stack.inner = Some(
+                    self.error_state.stack.pending_inner
                         .take()
                         .map(|p| op_word_91(&p))
                         .or_else(|| inner_hint_text(hint, words, text))
@@ -836,15 +836,15 @@ impl Interp {
     ///   objv 重建）；
     /// * 根帧（顶层脚本）不记。
     pub(crate) fn err_log_call(&mut self) {
-        if let Some(&(delta, base)) = self.error_state.err_uplevel.last() {
+        if let Some(&(delta, base)) = self.error_state.stack.uplevel.last() {
             // UP 仅在当前帧仍是 uplevel 帧本体（其后未进 proc 帧）时记：
             // tclsh Tcl_LogCommandInfo 的 varFramePtr 分支按
             // framePtr.level != varFramePtr.level 判定，uplevel 脚本里
             // 调用的 proc 帧（framePtr == varFramePtr）走 CALL 分支
             // （probe return_decode_matrix N 形：CALL p7 UP 1 CALL …）。
             if self.frames.len() == base {
-                self.error_state.err_calls.push("UP".to_string());
-                self.error_state.err_calls.push(delta.to_string());
+                self.error_state.stack.calls.push("UP".to_string());
+                self.error_state.stack.calls.push(delta.to_string());
                 return;
             }
         }
@@ -853,16 +853,16 @@ impl Interp {
             // 最内层作用域是 namespace eval（它的 varFrame 未随 proc
             // 帧记录）。
             if let Some(words) = self.ns_call_text.last() {
-                self.error_state.err_calls.push("CALL".to_string());
-                self.error_state.err_calls.push(words.clone());
+                self.error_state.stack.calls.push("CALL".to_string());
+                self.error_state.stack.calls.push(words.clone());
             }
         } else if let Some(f) = self.frames.last() {
             let words = crate::interp::frame_level0(f);
             // 空 level0 = tclsh 的 objc==0 特殊帧（析构器）：
             // "Special frame, nothing to report"。
             if !words.is_empty() {
-                self.error_state.err_calls.push("CALL".to_string());
-                self.error_state.err_calls.push(words);
+                self.error_state.stack.calls.push("CALL".to_string());
+                self.error_state.stack.calls.push(words);
             }
         }
     }
@@ -1751,20 +1751,8 @@ impl Interp {
     /// `INNER {invokeStk1 nosuchcmd a}`；双层 proc →
     /// `INNER {invokeStk1 nosuch z} CALL p1 CALL outer`。
     pub(crate) fn error_stack_render(&self) -> String {
-        // -errorstack 值 = 平铺 [INNER, <体>, CALL, <名>, ...]（tclsh
-        // 实测：dict get 出 `INNER {returnImm x {}} CALL p1`——条目的
-        // tag 与载荷是独立元素，载荷由列表渲染自动括引）。
-        let mut el: Vec<String> = Vec::new();
-        if let Some(inner) = &self.error_state.err_inner {
-            el.push("INNER".to_string());
-            el.push(inner.clone());
-        }
-        for c in &self.error_state.err_calls {
-            el.push(c.clone());
-        }
-        Value::from_list(&el.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>())
-            .as_str()
-            .to_string()
+        // -errorstack 值由 ErrorStack 单一渲染（INNER/CALL/UP）。
+        self.error_state.stack.render()
     }
 
     /// Full uncaught-error report for the `-f`/`-c` top level: the
@@ -2186,7 +2174,7 @@ impl Interp {
             crate::value::tcl_quote(&ei),
             line
         );
-        self.error_state.err_pending_inner = Some(format!(
+        self.error_state.stack.pending_inner = Some(format!(
             "syntax {} {}",
             crate::value::tcl_quote(&msg),
             crate::value::tcl_quote(&opts)

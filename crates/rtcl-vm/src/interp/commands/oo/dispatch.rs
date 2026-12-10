@@ -1864,7 +1864,7 @@ pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> 
     // 只留 INNER=tclooNext（CALL 条目由外层日志事件按帧追加）；
     // 目标方法体出错则 INNER 已由体内事件给出，不动。
     if let Err(e) = &r {
-        if interp.err_is_error(e) && !interp.error_state.err_call_body {
+        if interp.err_is_error(e) && !interp.error_state.stack.call_body {
             set_tcloo_next_inner(interp);
         }
     }
@@ -1945,7 +1945,7 @@ pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -
         1,
     );
     if let Err(e) = &r {
-        if interp.err_is_error(e) && !interp.error_state.err_call_body {
+        if interp.err_is_error(e) && !interp.error_state.stack.call_body {
             set_tcloo_next_inner(interp);
         }
     }
@@ -1964,7 +1964,7 @@ pub(super) fn context_required(interp: &mut Interp, cmd: &str) -> Error {
 
 /// next 自身分派失败时的 INNER（tclsh 的内部命令名，实测原样单词）。
 pub(super) fn set_tcloo_next_inner(interp: &mut Interp) {
-    interp.error_state.err_pending_inner = Some("tclooNext".to_string());
-    interp.error_state.err_call_body = false;
+    interp.error_state.stack.pending_inner = Some("tclooNext".to_string());
+    interp.error_state.stack.call_body = false;
 }
 

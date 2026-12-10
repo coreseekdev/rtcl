@@ -899,7 +899,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if up_delta > 0 {
         // (delta, 帧基)：UP 条目只在 frames.len() == 帧基（当前帧仍是
         // uplevel 帧）时记——uplevel 脚本里调用的 proc 帧记 CALL。
-        interp.error_state.err_uplevel.push((up_delta, interp.frames.len()));
+        interp.error_state.stack.uplevel.push((up_delta, interp.frames.len()));
     }
     let saved_offset = interp.line_offset;
     interp.line_offset = 0;
@@ -920,7 +920,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     interp.line_offset = saved_offset;
     if up_delta > 0 {
-        interp.error_state.err_uplevel.pop();
+        interp.error_state.stack.uplevel.pop();
     }
     interp.current_namespace = saved_ns;
     interp.ns_level0.extend(saved_l0);

@@ -7,6 +7,48 @@
 //! **cold** (only touched on an error path); it must never be embedded in
 //! `Error`, `Value`, or `CallFrame` (see tests/arch_budgets.rs).
 
+/// `-errorstack` accumulator (INNER/CALL/UP) — owned by ErrorState.
+#[derive(Debug)]
+pub(crate) struct ErrorStack {
+    /// INNER entry body.
+    pub(crate) inner: Option<String>,
+    /// One-shot INNER form parked by `error`/`return -level 0`.
+    pub(crate) pending_inner: Option<String>,
+    /// CALL/UP entries accumulated while unwinding.
+    pub(crate) calls: Vec<String>,
+    /// Whether the last call_proc error came from body execution.
+    pub(crate) call_body: bool,
+    /// Active `uplevel` level deltas (stack).
+    pub(crate) uplevel: Vec<(usize, usize)>,
+}
+
+impl ErrorStack {
+    fn new() -> Self {
+        Self {
+            inner: None,
+            pending_inner: None,
+            calls: Vec::new(),
+            call_body: false,
+            uplevel: Vec::new(),
+        }
+    }
+
+    /// `-errorstack` value: flat `[INNER, body, CALL, name, ...]`.
+    pub(crate) fn render(&self) -> String {
+        let mut el: Vec<String> = Vec::new();
+        if let Some(inner) = &self.inner {
+            el.push("INNER".to_string());
+            el.push(inner.clone());
+        }
+        el.extend(self.calls.iter().cloned());
+        crate::value::Value::from_list(
+            &el.iter().map(|v| crate::value::Value::from_str(v)).collect::<Vec<_>>(),
+        )
+        .as_str()
+        .to_string()
+    }
+}
+
 /// Mutable error state carried by one interpreter.
 ///
 /// Field names are historical (kept during the mechanical migration) and
@@ -36,16 +78,8 @@ pub(crate) struct ErrorState {
     pub(crate) err_pending_unit_frame: bool,
     /// Error originated in the runtime expr evaluator's bracket operand.
     pub(crate) err_expr_origin: bool,
-    /// `-errorstack` INNER entry body.
-    pub(crate) err_inner: Option<String>,
-    /// One-shot INNER form parked by `error`/`return -level 0`.
-    pub(crate) err_pending_inner: Option<String>,
-    /// CALL/UP stack entries accumulated while unwinding.
-    pub(crate) err_calls: Vec<String>,
-    /// Whether the last call_proc error came from body execution.
-    pub(crate) err_call_body: bool,
-    /// Active `uplevel` level deltas (stack).
-    pub(crate) err_uplevel: Vec<(usize, usize)>,
+    /// `-errorstack` accumulator (single owner).
+    pub(crate) stack: ErrorStack,
     /// Skip the next error log event (`return -level 0 -errorinfo` site).
     pub(crate) err_skip_log: bool,
     /// Next log event must set INNER and clear the stack.
@@ -68,11 +102,7 @@ impl ErrorState {
             err_pending_chain: Vec::new(),
             err_pending_unit_frame: false,
             err_expr_origin: false,
-            err_inner: None,
-            err_pending_inner: None,
-            err_calls: Vec::new(),
-            err_call_body: false,
-            err_uplevel: Vec::new(),
+            stack: ErrorStack::new(),
             err_skip_log: false,
             err_force_inner: false,
             err_while_exec: false,

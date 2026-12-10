@@ -479,7 +479,7 @@ impl Interp {
                         && (self.cmd.proc_contains(first)
                             || self.cmd.proc_contains(&format!("::{first}")));
                     if !first_is_proc {
-                        if let Some(inner) = &mut self.error_state.err_inner {
+                        if let Some(inner) = &mut self.error_state.stack.inner {
                             if let Some(rest) = inner.strip_prefix("invokeStk ") {
                                 *inner = rest.to_string();
                             } else if let Some(rest) = inner.strip_prefix("invokeStk1 ") {

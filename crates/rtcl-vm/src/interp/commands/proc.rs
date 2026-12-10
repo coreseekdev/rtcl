@@ -484,7 +484,7 @@ fn eval_tagged_cl(
 ) -> Result<Value> {
     // Tcl_EvalEx parses one command at a time; an early command's output
     // survives a later syntax error.
-    let r = interp.eval_with_cl(script, cl_locs);
+    let r = interp.eval_site_plain(super::super::eval_site::EvalSite::EvalString, script, cl_locs);
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             if interp.error_state.info_is_none() {

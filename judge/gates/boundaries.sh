@@ -26,7 +26,10 @@ n=$(grep -rn -e 'fn error_options_dict' -e 'fn return_options_dict' crates/rtcl-
 # 5. 脚本片段求值入口只经 eval_site.rs（直接直呼 eval_arg_*/eval_body_value 禁止）。
 n=$(grep -rn -e 'eval_body_value(' -e 'eval_arg_with_cmd_frame(' -e 'eval_arg_script_with_cmd_frame(' crates/rtcl-vm/src --include='*.rs' | grep -v 'src/interp/eval_site.rs' | grep -v 'src/interp/eval.rs' | wc -l)
 [ "$n" -eq 0 ] || { echo "boundaries: direct eval entry ($n)"; fail=1; }
-# 6. 尺寸红线测试在位。
+# 6. eval_with_cl 只允许在 eval.rs / eval_site.rs（provenance 入口单源）。
+n=$(grep -rn 'eval_with_cl(' crates/rtcl-vm/src --include='*.rs' | grep -v 'src/interp/eval_site.rs' | grep -v 'src/interp/eval.rs' | wc -l)
+[ "$n" -eq 0 ] || { echo "boundaries: direct eval_with_cl ($n)"; fail=1; }
+# 7. 尺寸红线测试在位。
 [ -f crates/rtcl-vm/tests/arch_budgets.rs ] || { echo "boundaries: arch_budgets.rs missing"; fail=1; }
 [ $fail -eq 0 ] && echo "boundaries: ok"
 exit $fail

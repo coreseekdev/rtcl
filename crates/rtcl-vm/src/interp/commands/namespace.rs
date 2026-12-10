@@ -536,12 +536,14 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.top_flush();
     }
     let saved_ts = interp.top_slots.take();
-    let saved_offset = interp.line_offset;
-    interp.line_offset = 0;
-    interp.push_cmd_frame(prov.0, prov.1, prov.2);
-    let result = interp.eval_with_cl(&body, body_cl);
-    interp.pop_cmd_frame();
-    interp.line_offset = saved_offset;
+    let result = interp.eval_site_script_prov(
+        super::super::eval_site::EvalSite::NamespaceBody,
+        &body,
+        body_cl,
+        prov.0,
+        prov.1,
+        prov.2,
+    );
     interp.phys_call_frame = saved_phys;
     interp.top_slots = saved_ts;
     if interp.top_slots.is_some() {

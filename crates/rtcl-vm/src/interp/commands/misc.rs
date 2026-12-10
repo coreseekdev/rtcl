@@ -2680,16 +2680,14 @@ fn run_bracket_script(
             } else {
                 Some(std::rc::Rc::from(seg_cl_vec))
             };
-            let saved_offset = interp.line_offset;
-            interp.line_offset = 0;
-            interp.push_cmd_frame(
+            let eval_res = interp.eval_site_script_prov(
+                super::super::eval_site::EvalSite::SubstSegment,
+                &cmd,
+                seg_cl,
                 loc_ctx.kind,
                 loc_ctx.file.clone(),
                 loc_ctx.base_line + delta,
             );
-            let eval_res = interp.eval_with_cl(&cmd, seg_cl);
-            interp.pop_cmd_frame();
-            interp.line_offset = saved_offset;
             match eval_res {
                 Ok(v) => result.push_str(v.as_str()),
                 Err(Error::ControlFlow {

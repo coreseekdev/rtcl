@@ -200,7 +200,7 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     if let Some(off) = start_offset {
         interp.line_offset = off;
-        let sr = interp.eval_with_cl(start, args[1].cl_locs());
+        let sr = interp.eval_site_plain(super::super::eval_site::EvalSite::ForStart, start, args[1].cl_locs());
         interp.line_offset = saved_offset;
         sr?;
     } else {

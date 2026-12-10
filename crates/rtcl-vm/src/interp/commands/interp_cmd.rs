@@ -1500,13 +1500,14 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return run_eval(interp, &path, |child| {
                 child.max_steps = max_steps;
                 child.max_call_depth = max_call_depth;
-                let saved_offset = child.line_offset;
-                child.line_offset = 0;
-                child.push_cmd_frame(prov.0, prov.1, prov.2);
-                let r = child.eval_with_cl(&script, script_cl);
-                child.pop_cmd_frame();
-                child.line_offset = saved_offset;
-                r
+                child.eval_site_script_prov(
+                    super::super::eval_site::EvalSite::InterpEval,
+                    &script,
+                    script_cl,
+                    prov.0,
+                    prov.1,
+                    prov.2,
+                )
             });
         }
         "issafe" => {

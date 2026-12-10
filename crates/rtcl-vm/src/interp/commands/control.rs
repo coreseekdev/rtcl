@@ -50,7 +50,7 @@ fn eval_arm_body(
     if same_unit {
         interp.next_eval_lexical = true;
     }
-    let r = interp.eval_with_cl(script, body_val.cl_locs());
+    let r = interp.eval_site_plain(super::super::eval_site::EvalSite::EvalString, script, body_val.cl_locs());
     if pushed_cf {
         interp.pop_cmd_frame();
     }
@@ -588,12 +588,14 @@ fn eval_switch_arm(
         let prov = interp.resolve_script_provenance(arg_idx, &args[arg_idx], args.len());
         (prov, args[arg_idx].cl_locs())
     };
-    let saved_offset = interp.line_offset;
-    interp.line_offset = 0;
-    interp.push_cmd_frame(kind, file, base_line);
-    let r = interp.eval_with_cl(body, arm_cl);
-    interp.pop_cmd_frame();
-    interp.line_offset = saved_offset;
+    let r = interp.eval_site_script_prov(
+        super::super::eval_site::EvalSite::SwitchArm,
+        body,
+        arm_cl,
+        kind,
+        file,
+        base_line,
+    );
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             interp.err_exit_frame(&format!("\"{}\" arm", pattern));

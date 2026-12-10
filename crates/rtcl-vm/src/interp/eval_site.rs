@@ -7,7 +7,8 @@
 use crate::error::Result;
 use crate::value::Value;
 
-use super::Interp;
+use super::{Interp, Rc};
+use super::tip280::CmdFrameKind;
 
 /// The construct requesting a script-fragment evaluation.  The variant
 /// (not scattered booleans) decides body-memo vs plain eval and the
@@ -19,12 +20,18 @@ pub(crate) enum EvalSite {
     TryFinally,
     ScriptArgument,
     CatchBody,
+    SwitchArm,
     LoopBody,
     LoopArg,
     ArrayForBody,
     LmapBody,
     LfilterBody,
     DictArg,
+    SubstSegment,
+    NamespaceBody,
+    InterpEval,
+    EvalString,
+    ForStart,
 }
 
 impl Interp {
@@ -42,12 +49,18 @@ impl Interp {
             EvalSite::TryHandler
             | EvalSite::TryFinally
             | EvalSite::ScriptArgument
-            | EvalSite::CatchBody => {
+            | EvalSite::CatchBody
+            | EvalSite::SwitchArm
+            | EvalSite::SubstSegment
+            | EvalSite::NamespaceBody
+            | EvalSite::InterpEval => {
                 self.eval_arg_script_with_cmd_frame(word_idx, body_val, total_args)
             }
             EvalSite::TryBody
             | EvalSite::LoopArg
-            | EvalSite::DictArg => {
+            | EvalSite::DictArg
+            | EvalSite::EvalString
+            | EvalSite::ForStart => {
                 self.eval_arg_with_cmd_frame(word_idx, body_val, total_args)
             }
             EvalSite::LoopBody
@@ -66,6 +79,38 @@ impl Interp {
     /// site name is the mode decision, the body memo path is shared.
     pub(crate) fn eval_site_body(&mut self, _site: EvalSite, body: &Value) -> Result<Value> {
         self.eval_body_value(body)
+    }
+
+    /// Plain string evaluation (no CmdFrame push): eval/uplevel-style
+    /// script words whose enclosing harness owns the frame.
+    pub(crate) fn eval_site_plain(
+        &mut self,
+        _site: EvalSite,
+        script: &str,
+        cl: Option<Rc<[u32]>>,
+    ) -> Result<Value> {
+        self.eval_with_cl(script, cl)
+    }
+
+    /// Script evaluation with caller-supplied provenance (switch arm list
+    /// slices carry their own CmdFrame): frame push/pop and line-offset
+    /// isolation belong here, not at the construct.
+    pub(crate) fn eval_site_script_prov(
+        &mut self,
+        _site: EvalSite,
+        script: &str,
+        cl: Option<Rc<[u32]>>,
+        kind: CmdFrameKind,
+        file: Option<Rc<str>>,
+        base_line: usize,
+    ) -> Result<Value> {
+        let saved_offset = self.line_offset;
+        self.line_offset = 0;
+        self.push_cmd_frame(kind, file, base_line);
+        let r = self.eval_with_cl(script, cl);
+        self.pop_cmd_frame();
+        self.line_offset = saved_offset;
+        r
     }
 
     /// Argument-script evaluation entry (dict/loop start/next): provenance

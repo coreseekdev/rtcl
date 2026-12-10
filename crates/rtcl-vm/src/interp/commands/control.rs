@@ -1234,6 +1234,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // options 变量（2 参 catch 也必须消费，否则残留载荷会被
             // 下一错误误装——io-75.13 全文件语境钉形）。
             let err_data = interp.err_data.take();
+            let err_during = interp.err_during.take();
             if let Some(ov) = opts_var {
                 // tclsh's -errorline for a caught error is the line of the
                 // catch command inside the enclosing proc/namespace unit
@@ -1322,6 +1323,15 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let opts = if let Some(d) = err_data {
                     Value::from_str(&format!(
                         "{} -data {}",
+                        opts.as_str(),
+                        crate::value::tcl_quote(&d)
+                    ))
+                } else {
+                    opts
+                };
+                let opts = if let Some(d) = err_during {
+                    Value::from_str(&format!(
+                        "{} -during {}",
                         opts.as_str(),
                         crate::value::tcl_quote(&d)
                     ))
@@ -1545,21 +1555,37 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// （含 rtcl 旧发明通配 `*`、braced 列表词）报
 /// `bad completion code "<spec>": must be ok, error, return, break,
 /// continue, or an integer`。整个词是单个 spec——braced 列表不拆。
-fn validate_completion_code(spec: &str) -> Result<()> {
+/// try `on`/`trap` 的 completion code 词：五关键字或 Tcl 整数
+/// （含 0x/0b/0o 与符号；`on 0x123456` 收——error-10.11 钉形）。
+fn parse_completion_code(spec: &str) -> Option<i32> {
     match spec {
-        "ok" | "error" | "return" | "break" | "continue" => Ok(()),
-        s => {
-            if s.parse::<i32>().is_ok() {
-                return Ok(());
+        "ok" => Some(0),
+        "error" => Some(1),
+        "return" => Some(2),
+        "break" => Some(3),
+        "continue" => Some(4),
+        s => match crate::types::bignum::parse_int(s) {
+            Some(crate::types::bignum::IntRep::I64(v))
+                if v >= i32::MIN as i64 && v <= i32::MAX as i64 =>
+            {
+                Some(v as i32)
             }
-            Err(Error::runtime(
-                format!(
-                    "bad completion code \"{}\": must be ok, error, return, break, continue, or an integer",
-                    s
-                ),
-                crate::error::ErrorCode::Generic,
-            ))
-        }
+            _ => None,
+        },
+    }
+}
+
+fn validate_completion_code(spec: &str) -> Result<()> {
+    if parse_completion_code(spec).is_some() {
+        Ok(())
+    } else {
+        Err(Error::runtime(
+            format!(
+                "bad completion code \"{}\": must be ok, error, return, break, continue, or an integer",
+                spec
+            ),
+            crate::error::ErrorCode::Generic,
+        ))
     }
 }
 
@@ -1578,6 +1604,8 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 不打 RAN，直接报 bad completion code）。步进形状与下方 handler
     // 循环同构（on=4/trap=4/finally=2，未知词 = bad handler type）。
     let mut pre = 2;
+    let mut last_non_finally_body: Option<&str> = None;
+    let mut has_finally = false;
     while pre < args.len() {
         match args[pre].as_str() {
             "on" => {
@@ -1587,6 +1615,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ));
                 }
                 validate_completion_code(args[pre + 1].as_str())?;
+                last_non_finally_body = Some(args[pre + 3].as_str());
                 pre += 4;
             }
             "trap" => {
@@ -1595,6 +1624,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "wrong # args to trap clause: must be \"... trap pattern variableList script\"",
                     ));
                 }
+                last_non_finally_body = Some(args[pre + 3].as_str());
                 pre += 4;
             }
             "finally" => {
@@ -1603,6 +1633,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "wrong # args to finally clause: must be \"... finally script\"",
                     ));
                 }
+                has_finally = true;
                 pre += 2;
             }
             kw => {
@@ -1612,6 +1643,19 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
         }
+    }
+
+    // 末个非 finally 处理器不得是 fallthrough 标记 "-"（tclCmdMZ.c
+    // TRY BADFALLTHROUGH；error-13.9/13.10，体执行前拒绝）。
+    if last_non_finally_body == Some("-") {
+        crate::interp::commands::list::set_error_code(
+            interp,
+            "TCL OPERATION TRY BADFALLTHROUGH",
+        );
+        return Err(Error::runtime(
+            "last non-finally clause must not have a body of \"-\"".to_string(),
+            crate::error::ErrorCode::Generic,
+        ));
     }
 
     // Execute the body
@@ -1665,10 +1709,65 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Err(e) => (e.return_code(), e.message_text()),
     };
 
+    // 体完成的 return options（tclsh TryPostBody 的 options）：handler
+    // 的整参变量拿它；处理器/finally 失败时它成为新错误的 `-during`。
+    // -data 与嵌套 try 的 -during 一并附上（不在此处消费）。
+    let body_opts_full: String = {
+        let base = match &body_result {
+            Err(e) if exit_code == 1 => {
+                let accumulated = interp
+                    .get_var("::errorInfo")
+                    .map(|v| v.as_str().to_string())
+                    .unwrap_or_default();
+                error_options_dict(
+                    exit_code as i64,
+                    0,
+                    e,
+                    body,
+                    &accumulated,
+                    interp.err_line,
+                    interp,
+                )
+            }
+            _ => return_options_dict(exit_code as i64, 0),
+        };
+        let mut o = base.as_str().to_string();
+        if exit_code == 1 {
+            if let Some(d) = interp.err_data.as_ref() {
+                o.push_str(&format!(" -data {}", crate::value::tcl_quote(d)));
+            }
+        }
+        if let Some(d) = interp.err_during.as_ref() {
+            o.push_str(&format!(" -during {}", crate::value::tcl_quote(d)));
+        }
+        o
+    };
+    // 处理器错误且 finally 在席时，处理器错误的 options（含
+    // `-during <body_opts>`）将作为 finally 错误的 -during。
+    let mut handler_opts_full: Option<String> = None;
+
     // Parse on/finally handlers
     let mut i = 2;
     let mut handler_result: Option<Result<Value>> = None;
+    // tclsh TryPostBody 的 `found`：首个 code 匹配后，后续 "-" 处理器
+    // 顺序落到首个非 "-" 体执行，且**不再按 code 匹配**（error-19.x）。
+    let mut handler_found = false;
+    // finally 子句位置**预扫描**：处理器变量绑定失败会在中途 break，
+    // 仍必须执行 finally（error-19.11）。
     let mut finally_idx: Option<usize> = None;
+    {
+        let mut p = 2;
+        while p < args.len() {
+            match args[p].as_str() {
+                "on" | "trap" => p += 4,
+                "finally" => {
+                    finally_idx = Some(p + 1);
+                    p += 2;
+                }
+                _ => p += 1,
+            }
+        }
+    }
 
     while i < args.len() {
         let keyword = args[i].as_str();
@@ -1685,52 +1784,47 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let handler_idx = i + 3;
 
                 // Parse the code spec（前置校验已过——此处必为合法词）。
-                let match_code = match code_spec {
-                    "ok" => 0,
-                    "error" => 1,
-                    "return" => 2,
-                    "break" => 3,
-                    "continue" => 4,
-                    s => s.parse::<i32>().unwrap_or(-2),
-                };
+                let match_code = parse_completion_code(code_spec).unwrap_or(-2);
 
                 // Check if this handler matches (only use first match)
-                if handler_result.is_none() && (match_code == -1 || match_code == exit_code) {
+                if handler_result.is_none()
+                    && (handler_found || match_code == -1 || match_code == exit_code)
+                {
+                    // "-" body = fallthrough 到下一个处理器（不再按 code
+                    // 匹配；校验已保证末个非 finally 处理器不是 "-"）。
+                    if args[handler_idx].as_str() == "-" {
+                        handler_found = true;
+                        i += 4;
+                        continue;
+                    }
+                    handler_found = true;
                     // Set variables from varList
                     let vars: Vec<&str> = var_list.split_whitespace().collect();
                     if let Some(msg_var) = vars.first() {
                         if !msg_var.is_empty() {
-                            interp.set_var(msg_var, Value::from_str(&result_value))?;
+                            if let Err(e) = interp.set_var(msg_var, Value::from_str(&result_value)) {
+                                // 处理器变量绑定失败 = 处理器错误；finally
+                                // 仍须执行（error-19.11/12/13）。
+                                interp.err_during = Some(body_opts_full.clone());
+                                handler_result = Some(Err(e));
+                                break;
+                            }
                         }
                     }
                     if let Some(opts_var) = vars.get(1) {
                         if !opts_var.is_empty() {
-                            let opts = match &body_result {
-                                Err(e) if exit_code == 1 => {
-                                    let accumulated = interp
-                                        .get_var("::errorInfo")
-                                        .map(|v| v.as_str().to_string())
-                                        .unwrap_or_default();
-                                    error_options_dict(exit_code as i64, 0, e, body, &accumulated, interp.err_line, interp)
-                                }
-                                _ => return_options_dict(exit_code as i64, 0),
-                            };
-                            // 读错误的 -data 载荷随 error options 交处理器
-                            // （Tcl_GetReturnOptions 同律），消费即清。
-                            let opts = if exit_code == 1 {
-                                if let Some(d) = interp.err_data.take() {
-                                    Value::from_str(&format!(
-                                        "{} -data {}",
-                                        opts.as_str(),
-                                        crate::value::tcl_quote(&d)
-                                    ))
-                                } else {
-                                    opts
-                                }
-                            } else {
-                                opts
-                            };
-                            interp.set_var(opts_var, opts)?;
+                            // 读错误的 -data 载荷随 options 交处理器，
+                            // 消费即清（-during 已并入 body_opts_full）。
+                            if exit_code == 1 {
+                                let _ = interp.err_data.take();
+                            }
+                            if let Err(e) =
+                                interp.set_var(opts_var, Value::from_str(&body_opts_full))
+                            {
+                                interp.err_during = Some(body_opts_full.clone());
+                                handler_result = Some(Err(e));
+                                break;
+                            }
                         }
                     }
                     handler_result = Some({
@@ -1746,8 +1840,40 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             args.len(),
                         );
                         if let Err(he) = &r {
-                            if interp.err_is_error(he) && suppress_site {
-                                interp.err_fresh = true;
+                            if interp.err_is_error(he) {
+                                if suppress_site {
+                                    interp.err_fresh = true;
+                                }
+                                // During：处理器错误链到体完成 options。
+                                interp.err_during = Some(body_opts_full.clone());
+                                if has_finally {
+                                    let accumulated = interp
+                                        .get_var("::errorInfo")
+                                        .map(|v| v.as_str().to_string())
+                                        .unwrap_or_default();
+                                    let mut h = error_options_dict(
+                                        1,
+                                        0,
+                                        he,
+                                        body,
+                                        &accumulated,
+                                        interp.err_line,
+                                        interp,
+                                    )
+                                    .as_str()
+                                    .to_string();
+                                    if let Some(d) = interp.err_data.as_ref() {
+                                        h.push_str(&format!(
+                                            " -data {}",
+                                            crate::value::tcl_quote(d)
+                                        ));
+                                    }
+                                    h.push_str(&format!(
+                                        " -during {}",
+                                        crate::value::tcl_quote(&body_opts_full)
+                                    ));
+                                    handler_opts_full = Some(h);
+                                }
                             }
                         }
                         r
@@ -1776,62 +1902,66 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let pattern = args[i + 1].as_str();
                 let var_list = args[i + 2].as_str();
                 let trap_body_idx = i + 3;
-                if handler_result.is_none() && exit_code == 1 {
-                    // errorCode 取自**错误对象**（try 体错误未落
-                    // ::errorCode 变量——catch 才消费 err_code_raised；
-                    // tcl_error_code 已按列表语义渲染）。
-                    let tec = match &body_result {
-                        Err(e) => e.tcl_error_code(),
-                        _ => String::new(),
+                if handler_result.is_none()
+                    && (handler_found || exit_code == 1)
+                {
+                    let matched = if handler_found {
+                        true
+                    } else {
+                        // errorCode 取自**错误对象**（try 体错误未落
+                        // ::errorCode 变量——catch 才消费 err_code_raised；
+                        // tcl_error_code 已按列表语义渲染）。
+                        let tec = match &body_result {
+                            Err(e) => e.tcl_error_code(),
+                            _ => String::new(),
+                        };
+                        let pats: Vec<&str> = pattern.split_whitespace().collect();
+                        // tec 是列表渲染串（"ARITH DIVZERO {divide by zero}"）
+                        // ——按列表解析取元素，失败退整串单元素。
+                        let tec_list: Vec<String> = crate::value::parse_dict_full(&tec)
+                            .map(|vs| vs.iter().map(|v| v.as_str().to_string()).collect())
+                            .unwrap_or_else(|_| vec![tec.clone()]);
+                        // tclsh 8.6.17 实测：元素级**精确前缀**——{E} 匹配
+                        // [E C]、{A B *X} 不匹配 [A B C]（glob 是 Tcl 9 语义；
+                        // {ARITH DIVZERO *} 惯用法在 8.6 本就不匹配）。
+                        pats.len() <= tec_list.len()
+                            && pats
+                                .iter()
+                                .zip(&tec_list)
+                                .all(|(p, w)| p == w)
                     };
-                    let pats: Vec<&str> = pattern.split_whitespace().collect();
-                    // tec 是列表渲染串（"ARITH DIVZERO {divide by zero}"）
-                    // ——按列表解析取元素，失败退整串单元素。
-                    let tec_list: Vec<String> = crate::value::parse_dict_full(&tec)
-                        .map(|vs| vs.iter().map(|v| v.as_str().to_string()).collect())
-                        .unwrap_or_else(|_| vec![tec.clone()]);
-                    // tclsh 8.6.17 实测：元素级**精确前缀**——{E} 匹配
-                    // [E C]、{A B *X} 不匹配 [A B C]（glob 是 Tcl 9 语义；
-                    // {ARITH DIVZERO *} 惯用法在 8.6 本就不匹配）。
-                    let matched = pats.len() <= tec_list.len()
-                        && pats
-                            .iter()
-                            .zip(&tec_list)
-                            .all(|(p, w)| p == w);
                     if matched {
+                        if args[trap_body_idx].as_str() == "-" {
+                            handler_found = true;
+                            i += 4;
+                            continue;
+                        }
+                        handler_found = true;
                         let vars: Vec<&str> = var_list.split_whitespace().collect();
                         if let Some(msg_var) = vars.first() {
                             if !msg_var.is_empty() {
-                                interp.set_var(msg_var, Value::from_str(&result_value))?;
+                                if let Err(e) =
+                                    interp.set_var(msg_var, Value::from_str(&result_value))
+                                {
+                                    interp.err_during = Some(body_opts_full.clone());
+                                    handler_result = Some(Err(e));
+                                    break;
+                                }
                             }
                         }
                         if let Some(opts_var) = vars.get(1) {
                             if !opts_var.is_empty() {
-                                let accumulated = interp
-                                    .get_var("::errorInfo")
-                                    .map(|v| v.as_str().to_string())
-                                    .unwrap_or_default();
-                                if let Err(e) = &body_result {
-                                    let opts = error_options_dict(
-                                        exit_code as i64,
-                                        0,
-                                        e,
-                                        body,
-                                        &accumulated,
-                                        interp.err_line,
-                                        interp,
-                                    );
-                                    // 同 on 臂：-data 载荷随 options 交出。
-                                    let opts = if let Some(d) = interp.err_data.take() {
-                                        Value::from_str(&format!(
-                                            "{} -data {}",
-                                            opts.as_str(),
-                                            crate::value::tcl_quote(&d)
-                                        ))
-                                    } else {
-                                        opts
-                                    };
-                                    interp.set_var(opts_var, opts)?;
+                                if let Err(_) = &body_result {
+                                    // 同 on 臂：-data 随 options 交出并消费。
+                                    let _ = interp.err_data.take();
+                                    if let Err(e) = interp.set_var(
+                                        opts_var,
+                                        Value::from_str(&body_opts_full),
+                                    ) {
+                                        interp.err_during = Some(body_opts_full.clone());
+                                        handler_result = Some(Err(e));
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -1848,8 +1978,40 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             args.len(),
                         );
                         if let Err(he) = &r {
-                            if interp.err_is_error(he) && suppress_site {
-                                interp.err_fresh = true;
+                            if interp.err_is_error(he) {
+                                if suppress_site {
+                                    interp.err_fresh = true;
+                                }
+                                // During：处理器错误链到体完成 options。
+                                interp.err_during = Some(body_opts_full.clone());
+                                if has_finally {
+                                    let accumulated = interp
+                                        .get_var("::errorInfo")
+                                        .map(|v| v.as_str().to_string())
+                                        .unwrap_or_default();
+                                    let mut h = error_options_dict(
+                                        1,
+                                        0,
+                                        he,
+                                        body,
+                                        &accumulated,
+                                        interp.err_line,
+                                        interp,
+                                    )
+                                    .as_str()
+                                    .to_string();
+                                    if let Some(d) = interp.err_data.as_ref() {
+                                        h.push_str(&format!(
+                                            " -data {}",
+                                            crate::value::tcl_quote(d)
+                                        ));
+                                    }
+                                    h.push_str(&format!(
+                                        " -during {}",
+                                        crate::value::tcl_quote(&body_opts_full)
+                                    ));
+                                    handler_opts_full = Some(h);
+                                }
                             }
                         }
                         r
@@ -1873,17 +2035,40 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let saved_info = interp.err_info.take();
         // finally 成功时体错误的 -data 载荷同样随体错误继续传播。
         let saved_data = interp.err_data.take();
+        let saved_during = interp.err_during.clone();
         interp.err_fresh = false;
         let fr = interp.eval_arg_with_cmd_frame(fidx, &args[fidx], args.len());
         let fr_ok = fr.is_ok();
         if let Err(fe) = &fr {
-            if interp.err_is_error(fe) && suppress_site {
-                interp.err_fresh = true;
+            if interp.err_is_error(fe) {
+                if suppress_site {
+                    interp.err_fresh = true;
+                }
+                // During：finally 错误链到当前完成（处理器错误 →
+                // 处理器 options；处理器 ok → code 0；否则体 options）。
+                let cur = match &handler_result {
+                    Some(Err(he)) if interp.err_is_error(he) => {
+                        handler_opts_full.clone().unwrap_or_else(|| body_opts_full.clone())
+                    }
+                    Some(Err(he)) => {
+                        return_options_dict(he.return_code() as i64, 0)
+                            .as_str()
+                            .to_string()
+                    }
+                    Some(Ok(_)) => return_options_dict(0, 0).as_str().to_string(),
+                    None => body_opts_full.clone(),
+                };
+                interp.err_during = Some(cur);
+            } else {
+                // finally 以 break/continue/return 完成 = 新完成取代原
+                // 完成，不产生 -during（error-18.11）。
+                interp.err_during = None;
             }
         }
         if fr_ok {
             interp.err_info = saved_info;
             interp.err_data = saved_data;
+            interp.err_during = saved_during;
             interp.err_fresh = suppress_site;
         }
         fr?;

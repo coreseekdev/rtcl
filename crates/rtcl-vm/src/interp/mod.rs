@@ -1098,6 +1098,10 @@ pub struct Interp {
     /// 抬升点（read 命令）装入，catch 的 options dict 消费即清。
     /// 非阻塞通道不装（oracle 同律，io-75.11 `dict exists -data` = 0）。
     pub(crate) err_data: Option<String>,
+    /// try 处理器/finally 失败时链到被处理完成的 return options
+    /// （tclCmdMZ.c `During`：新错误的 options 追加 `-during <old>`）。
+    /// 与 -data 同生命周期：catch/try 消费即清。
+    pub(crate) err_during: Option<String>,
     /// Line of the last erroring command recorded by a script harness;
     /// consumed by `(procedure ... line N)`, `(in namespace eval ...
     /// script line N)`, `("uplevel" body line N)`, `(file ... line N)`.
@@ -1551,6 +1555,7 @@ impl Interp {
             err_fresh: false,
             err_code_raised: false,
             err_data: None,
+            err_during: None,
             zlib_streams: HashMap::default(),
             zlib_stream_seq: 0,
             err_line: 1,

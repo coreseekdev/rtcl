@@ -1513,6 +1513,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for pat in &args[i..] {
         let p = pat.as_str();
         if p.is_empty() {
+            crate::interp::commands::list::set_error_code(interp, "TCL IMPORT EMPTY");
             return Err(Error::runtime(
                 "empty import pattern".to_string(),
                 ErrorCode::InvalidOp,
@@ -1528,6 +1529,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 命令导入（timer.test 10.1 的跨 interp 导出/import 链根）。
         // 无限定判定 = 不含任何冒号。
         if !p.contains(':') {
+            crate::interp::commands::list::set_error_code(interp, "TCL IMPORT ORIGIN");
             return Err(Error::runtime(
                 format!("no namespace specified in import pattern \"{}\"", p),
                 ErrorCode::InvalidOp,
@@ -1542,26 +1544,28 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let tail = ns_tail_str(p).to_string();
 
         if !interp.ns_exists(&src) {
+            crate::interp::commands::list::set_error_code(
+                interp,
+                &format!("TCL LOOKUP NAMESPACE {}", p),
+            );
             return Err(Error::runtime(
                 format!("unknown namespace in import pattern \"{}\"", p),
                 ErrorCode::NotFound,
             ));
         }
         if src == interp.syms.borrow().get(cur) {
-            // 自导入双形（oracle 钉形）：无 -force = 报 into itself
-            //（官方 namespace-9.3）；有 -force = 合法静默无操作
-            //（nsimp 钉形——error.test 的全局 testConstraint 导入）。
-            if !force {
-                let simple = ns_tail_str(&src).to_string();
-                return Err(Error::runtime(
-                    format!(
-                        "import pattern \"{}\" tries to import from namespace \"{}\" into itself",
-                        p, simple
-                    ),
-                    ErrorCode::InvalidOp,
-                ));
-            }
-            continue;
+            // 9.1 实测：自导入恒错——`-force` 也不例外（nsimp/nsi3 钉形；
+            // 8.6 的 force no-op 口径作废）。先于命令存在性检查
+            //（`::nosuchcmd` 也报 SELF）。
+            let simple = ns_tail_str(&src).to_string();
+            crate::interp::commands::list::set_error_code(interp, "TCL IMPORT SELF");
+            return Err(Error::runtime(
+                format!(
+                    "import pattern \"{}\" tries to import from namespace \"{}\" into itself",
+                    p, simple
+                ),
+                ErrorCode::InvalidOp,
+            ));
         }
 
         let exports = interp

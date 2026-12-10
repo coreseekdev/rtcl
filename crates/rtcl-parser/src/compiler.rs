@@ -712,6 +712,16 @@ impl Compiler {
                     self.bytecode.emit_push_const(s, line);
                 }
             }
+            Word::ByteLiteral(bytes) => {
+                // 字节字面量：常量池走 byte_consts 标记（PushConst 命中
+                // 时以原始字节建 byte-array 值）。
+                if bytes.is_empty() {
+                    self.bytecode.emit(OpCode::PushEmpty, line);
+                } else {
+                    let s: String = bytes.iter().map(|&b| b as char).collect();
+                    self.bytecode.emit_push_bytes_const(&s, line);
+                }
+            }
             Word::VarRef(name) => {
                 self.emit_var_read(name, line);
             }

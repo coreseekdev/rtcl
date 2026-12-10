@@ -10,50 +10,58 @@ use super::token::Token;
 /// `\u`/`\U` 的 ParseHex 停止规则、八进制越 0xFF 即停、`\`+换行吞
 /// 后续空白等语义只在此定义一次。
 pub fn decode_backslash_chars(chars: &[char]) -> (char, usize) {
+    let (ch, used, _byte) = decode_backslash_chars_ex(chars);
+    (ch, used)
+}
+
+/// [`decode_backslash_chars`] 的扩展形：第三元 = 该转义是否产出**字节**
+/// （`\xNN`/八进制且值 >0x7F——Tcl 的 byte-array 身份来源）。
+pub fn decode_backslash_chars_ex(chars: &[char]) -> (char, usize, bool) {
     let Some(&c0) = chars.first() else {
         // 反斜杠 + EOF：字面反斜杠（不消费输入）。
-        return ('\\', 0);
+        return ('\\', 0, false);
     };
     match c0 {
-        'a' => ('\x07', 1),
-        'b' => ('\x08', 1),
-        'f' => ('\x0c', 1),
-        'n' => ('\n', 1),
-        'r' => ('\r', 1),
-        't' => ('\t', 1),
-        'v' => ('\x0b', 1),
+        'a' => ('\x07', 1, false),
+        'b' => ('\x08', 1, false),
+        'f' => ('\x0c', 1, false),
+        'n' => ('\n', 1, false),
+        'r' => ('\r', 1, false),
+        't' => ('\t', 1, false),
+        'v' => ('\x0b', 1, false),
         // Line continuation: \<newline><whitespace> → single space。
         // 只认 '\n'（tclParse.c TclParseBackslash 原样输入规则）——
         // subst/expr 见到的是**原始**字符串，`\`+CRLF 是字面 CR；
         // 脚本里的 CRLF 已在 tokenizer 归一为 Newline（backslash_subst
         // 入口预处理）。
-        '\n' => (' ', skip_hspace(chars, 1)),
+        '\n' => (' ', skip_hspace(chars, 1), false),
         'x' => {
             // \xHH — 1–2 位十六进制；无位则字面 'x'（消费该 x）。
             let (v, n) = parse_hex_chars(&chars[1..], 2);
             if n == 0 {
-                ('x', 1)
+                ('x', 1, false)
             } else {
                 (
                     char::from_u32(v & 0xff).unwrap_or('\u{FFFD}'),
                     1 + n,
+                    v > 0x7F,
                 )
             }
         }
         'u' => {
             let (v, n) = parse_hex_chars(&chars[1..], 4);
             if n == 0 {
-                ('u', 1)
+                ('u', 1, false)
             } else {
-                (escape_char(v), 1 + n)
+                (escape_char(v), 1 + n, false)
             }
         }
         'U' => {
             let (v, n) = parse_hex_chars(&chars[1..], 8);
             if n == 0 {
-                ('U', 1)
+                ('U', 1, false)
             } else {
-                (escape_char(v), 1 + n)
+                (escape_char(v), 1 + n, false)
             }
         }
         '0'..='7' => {
@@ -71,9 +79,9 @@ pub fn decode_backslash_chars(chars: &[char]) -> (char, usize) {
                 value = value * 8 + d;
                 count += 1;
             }
-            (char::from_u32(value).unwrap_or('\0'), count)
+            (char::from_u32(value).unwrap_or('\0'), count, value > 0x7F)
         }
-        _ => (c0, 1),
+        _ => (c0, 1, false),
     }
 }
 
@@ -112,6 +120,12 @@ fn escape_char(value: u32) -> char {
 /// sequence, returns the substituted character（解码本体在
 /// [`decode_backslash_chars`]）。
 pub fn backslash_subst(cur: &mut Cursor) -> char {
+    backslash_subst_ex(cur).0
+}
+
+/// [`backslash_subst`] 的扩展形：第二元 = 该转义是否产出原始字节
+/// （字面量词以 byte-array 值落地用）。
+pub fn backslash_subst_ex(cur: &mut Cursor) -> (char, bool) {
     debug_assert!(cur.is(Token::Backslash));
     cur.advance(); // skip '\'
     // 续行单独走 cursor 面：空白游程**无界**（char-slice 解码器用 10
@@ -122,7 +136,7 @@ pub fn backslash_subst(cur: &mut Cursor) -> char {
         while cur.peek().is_line_whitespace() {
             cur.advance();
         }
-        return ' ';
+        return (' ', false);
     }
     let rest = cur.rest();
     let mut buf = ['\0'; 10];
@@ -134,13 +148,13 @@ pub fn backslash_subst(cur: &mut Cursor) -> char {
         buf[n] = c;
         n += 1;
     }
-    let (ch, used) = decode_backslash_chars(&buf[..n]);
+    let (ch, used, byte) = decode_backslash_chars_ex(&buf[..n]);
     let mut consumed = 0usize;
     while consumed < used && !cur.at_end() {
         cur.advance();
         consumed += 1;
     }
-    ch
+    (ch, byte)
 }
 
 /// Handle `\<newline><whitespace>` → single space inside braced content.

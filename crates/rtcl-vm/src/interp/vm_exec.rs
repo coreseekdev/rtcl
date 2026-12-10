@@ -2240,7 +2240,7 @@ fn op_push_const(st: &mut VmState, code: &ByteCode, idx: u16) {
         .as_deref()
         .and_then(|vs| vs.get(idx as usize))
         .cloned()
-        .unwrap_or_else(|| Value::from_str(code.get_const(u32::from(idx)).unwrap_or("")));
+        .unwrap_or_else(|| const_value(code, u32::from(idx), code.get_const(u32::from(idx)).unwrap_or("")));
     st.stack.push(v);
 }
 
@@ -2251,8 +2251,19 @@ fn op_push_const_wide(st: &mut VmState, code: &ByteCode, idx: u32) {
         .as_deref()
         .and_then(|vs| vs.get(idx as usize))
         .cloned()
-        .unwrap_or_else(|| Value::from_str(code.get_const_wide(idx).unwrap_or("")));
+        .unwrap_or_else(|| const_value(code, idx, code.get_const_wide(idx).unwrap_or("")));
     st.stack.push(v);
+}
+
+/// 常量池取值的单源：字节常量 → `Value::from_bytes`（串表示逐字节
+/// Latin-1），其余 → 普通字符串。
+#[inline]
+pub(crate) fn const_value(code: &ByteCode, idx: u32, s: &str) -> Value {
+    if code.is_byte_const(idx) {
+        Value::from_bytes(s.chars().map(|c| c as u32 as u8).collect())
+    } else {
+        Value::from_str(s)
+    }
 }
 
 #[inline]

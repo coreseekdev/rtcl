@@ -96,6 +96,10 @@ pub struct Command {
 pub enum Word {
     /// Literal string — no substitution.
     Literal(String),
+    /// 字节字面量（`\xNN`/八进制 ≥0x80 的转义产出）：值层以
+    /// byte-array rep 落地（Tcl_Obj 双表示）——写编码通道按原始字节
+    /// 校验、binary 面直取。
+    ByteLiteral(Vec<u8>),
     /// Variable reference: `$var`, `${var}`, `$var(index)`.
     VarRef(String),
     /// Command substitution: `[cmd args...]`.
@@ -110,6 +114,12 @@ impl fmt::Display for Word {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Word::Literal(s) => write!(f, "{}", s),
+            Word::ByteLiteral(b) => {
+                for &byte in b {
+                    write!(f, "{}", byte as char)?;
+                }
+                Ok(())
+            }
             Word::VarRef(n) => write!(f, "${}", n),
             Word::CommandSub(c) => write!(f, "[{}]", c),
             Word::Concat(parts) => {

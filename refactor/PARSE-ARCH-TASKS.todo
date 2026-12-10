@@ -6,7 +6,7 @@
 > oo 315/57 不回退、clock-gate 3/0、fuzz 4 PASS、bench 8 OK、
 > io.test 不回退（当前 480/1，且验收逐字节）。
 
-## R1. Value 字节数组表示（Tcl_Obj 双表示对位）`[ ]`
+## R1. Value 字节数组表示（Tcl_Obj 双表示对位）`[x]` ~~（本提交）~~
 - 现状：`Value` 仅 UTF-8 `String` + 数值 rep；`\xNN`（NN≥0x80）、binary
   通道读入被记为 Unicode 字符，字节身份在解析期丢失。
 - 症状：io-60.1（非法 UTF-8 写出应前缀+EILSEQ）；fcopy binary 源需按

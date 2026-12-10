@@ -1787,6 +1787,9 @@ pub(crate) fn channel_read_chars_cfg(
         }
     };
     finish_read_eilseq(ch, cfg, r, &out, blocking)?;
+    if !blocking && !out.is_empty() && ch.eof() && ch.channel_type() == "pipe" {
+        ch.clear_at_eof();
+    }
     Ok(out)
 }
 
@@ -2028,6 +2031,14 @@ pub(crate) fn channel_read_all_cfg(
         }
     };
     finish_read_eilseq(ch, cfg, r, &out, blocking)?;
+    // 管道子进程的 EOF 竞争（io-12.5）：非阻塞 read 在**产出数据**的
+    // 同一次调用里探测到 EOF 时，把 EOF 旗留给下一次读——tclsh 的
+    // 流水线驱动在子进程回收前不把该次探测当作用户级 EOF（事件序
+    // 牦 / {} / eof）；文件通道不受影响（36.5 的 read-all 同调用即
+    // 得 eof）。
+    if !blocking && !out.is_empty() && ch.eof() && ch.channel_type() == "pipe" {
+        ch.clear_at_eof();
+    }
     Ok(out)
 }
 

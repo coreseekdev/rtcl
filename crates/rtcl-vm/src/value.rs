@@ -667,6 +667,7 @@ enum RepTag {
     Big = 7,     // rep_payload = *const BigInt (Rc::into_raw)
     Concat = 8,  // rep_payload = *const ConcatRep (Rc::into_raw)
     HostStr = 9, // rep_payload = idx as u64
+    Bytes = 10,  // rep_payload = *mut Vec<u8> (Box::into_raw) — 字节数组
 }
 
 /// Single-allocation variable-length heap string buffer (>16B strings).
@@ -982,6 +983,7 @@ impl ValueInner {
                 RepTag::HostStr => {
                     crate::host_string::with_backing(|b| b.release(self.rep_payload as u32));
                 }
+                RepTag::Bytes => drop(Box::from_raw(self.rep_payload as *mut Vec<u8>)),
                 RepTag::None | RepTag::Int | RepTag::Float | RepTag::Bool => {}
             }
         }
@@ -1039,6 +1041,19 @@ impl Drop for ValueInner {
     }
 }
 
+/// 字节拼接的单段追加：byte-array 取原始字节，普通值取串表示字节
+/// （整数先按十进制渲染——与 concat_values 的快路径同口径）。
+fn push_value_raw_bytes(out: &mut Vec<u8>, v: &Value) {
+    if v.is_imm() {
+        let mut buf = [MaybeUninit::<u8>::uninit(); 20];
+        out.extend_from_slice(format_int_into(v.imm(), &mut buf));
+    } else if let Some(b) = v.bytes_rep() {
+        out.extend_from_slice(b);
+    } else {
+        out.extend_from_slice(v.as_str().as_bytes());
+    }
+}
+
 impl Clone for ValueInner {
     fn clone(&self) -> Self {
         let str_tag = self.str_tag.get();
@@ -1075,6 +1090,10 @@ impl Clone for ValueInner {
                 RepTag::HostStr => {
                     crate::host_string::with_backing(|b| b.acquire(self.rep_payload as u32));
                     self.rep_payload
+                }
+                RepTag::Bytes => {
+                    let v = &*(self.rep_payload as *const Vec<u8>);
+                    Box::into_raw(Box::new(v.clone())) as u64
                 }
             }
         };
@@ -1568,6 +1587,39 @@ impl Value {
         Value::from_str(&s)
     }
 
+    /// 从**原始字节**建值（Tcl_Obj 的 byte-array rep 对位）。
+    ///
+    /// 字符串表示 = 逐字节 Latin-1 出字（每字节 b → 字符 U+00b）——
+    /// 与既有「通道读入 b as char」及 Tcl 的字节数组比较语义一致；
+    /// 原始字节另存于 `RepTag::Bytes`，供 `bytes_rep()` 消费（写 utf-8
+    /// 通道时按原始字节校验、binary 面直取）。
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        let s: String = bytes.iter().map(|&b| b as char).collect();
+        let mut v = Value::from_str(&s);
+        let inner = v.heap_make_mut();
+        inner.set_rep(RepTag::Bytes, Box::into_raw(Box::new(bytes)) as u64);
+        v
+    }
+
+    /// 是否为字节数组表示（原始字节可经 [`Self::bytes_rep`] 取得）。
+    #[inline]
+    pub fn has_bytes_rep(&self) -> bool {
+        !self.is_imm() && unsafe { self.heap_inner().rep_tag == RepTag::Bytes }
+    }
+
+    /// 字节数组表示的原始字节；普通字符串 → None。
+    pub fn bytes_rep(&self) -> Option<&[u8]> {
+        if self.is_imm() {
+            return None;
+        }
+        let inner = unsafe { self.heap_inner() };
+        if inner.rep_tag == RepTag::Bytes {
+            Some(unsafe { &*(inner.rep_payload as *const Vec<u8>) })
+        } else {
+            None
+        }
+    }
+
     /// Concatenate a slice of values directly into a Delta-32 `Value` without
     /// intermediate `String` allocations or immediate-integer heap upgrades.
     ///
@@ -1577,6 +1629,17 @@ impl Value {
     /// - N parts → inline assembly into `MaybeUninit<[u8; 16]>`, spilling to
     ///   `HeapStrBuf` only when total bytes exceed 16.
     pub fn concat_values(parts: &[Value]) -> Self {
+        // 字节面（Tcl_ConcatObj）：任一部分是 byte-array rep 时按原始
+        // 字节拼接（Bytes → 原始字节；字符串 → 其 UTF-8 串表示字节），
+        // 结果仍是字节数组——io-60.1 的 `ABC[testbytestring \xE2]`
+        // 在拼接后保留 E2 的字节身份。
+        if parts.iter().any(|v| v.has_bytes_rep()) {
+            let mut out: Vec<u8> = Vec::new();
+            for v in parts {
+                push_value_raw_bytes(&mut out, v);
+            }
+            return Value::from_bytes(out);
+        }
         match parts {
             [] => Value::empty(),
             [only] => {
@@ -1922,6 +1985,13 @@ impl Value {
                     let items = inner.concat_ref().to_values();
                     materialize_below(items.iter());
                     let s = serialize_list(&items);
+                    inner.init_str_bytes(s.as_bytes())
+                }
+                RepTag::Bytes => {
+                    // 正常路径 str rep 在 from_bytes 已装；此处兜底重算
+                    // （逐字节 Latin-1 出字）。
+                    let bytes = &*(inner.rep_payload as *const Vec<u8>);
+                    let s: String = bytes.iter().map(|&b| b as char).collect();
                     inner.init_str_bytes(s.as_bytes())
                 }
                 RepTag::None => inner.init_str_bytes(b""),
@@ -2565,6 +2635,12 @@ impl Value {
     /// allocation or immediate-integer heap upgrades.
     #[inline]
     pub fn concat(&self, other: &Value) -> Value {
+        if self.has_bytes_rep() || other.has_bytes_rep() {
+            let mut out: Vec<u8> = Vec::new();
+            push_value_raw_bytes(&mut out, self);
+            push_value_raw_bytes(&mut out, other);
+            return Value::from_bytes(out);
+        }
         let mut int_a = [MaybeUninit::<u8>::uninit(); 20];
         let mut int_b = [MaybeUninit::<u8>::uninit(); 20];
         let a: &[u8] = if self.is_imm() {
@@ -2645,6 +2721,7 @@ impl Value {
             RepTag::Bool => "bool",
             RepTag::List | RepTag::Series | RepTag::Concat => "list",
             RepTag::Dict => "dict",
+            RepTag::Bytes => "bytearray",
         }
     }
 

@@ -101,6 +101,32 @@ pub(crate) fn seek_error(interp: &mut Interp, chan: &str, e: &std::io::Error) ->
 // ---------- puts ----------
 
 #[cfg(feature = "std")]
+/// puts 的写通道段（普通通道）：可写/拷贝占用检查 → 通道写阶段机 →
+/// 尾随 flush 裁决。`text` 已完成变换/换行拼接（或字节校验的合法前缀）。
+fn puts_write_text(interp: &mut Interp, chan_id: &str, text: &str) -> Result<()> {
+    if !interp.channels.get(chan_id).map(|ch| ch.is_writable()).unwrap_or(false) {
+        return Err(chan_io::not_opened(interp, chan_id, false));
+    }
+    if chan_io::is_copy_target(interp, chan_id) {
+        return Err(chan_io::copy_busy_error(interp, chan_id, false));
+    }
+    let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id)
+        .ok_or_else(|| Error::runtime(
+            format!("can not find channel named \"{}\"", chan_id),
+            crate::error::ErrorCode::Io,
+        ))?;
+    let defer = ch.flush_deferred();
+    let full_buffered = cfg.buffering == crate::channel::Buffering::Full;
+    let wr = crate::channel::channel_write_str_cfg(&mut *ch, &mut *cfg, text);
+    let fl = if wr.is_ok() && !defer && !full_buffered { ch.flush().err() } else { None };
+    let _ = (ch, cfg);
+    wr.map_err(|e| posix_error(interp, format!("error writing \"{}\"", chan_id), &e))?;
+    if let Some(e) = fl {
+        return Err(posix_error(interp, format!("error flushing \"{}\"", chan_id), &e));
+    }
+    Ok(())
+}
+
 pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // puts ?-nonewline? ?channel? string
     let mut nonewline = false;
@@ -210,6 +236,50 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Err(chan_io::chan_not_found(interp, chan_id));
         }
 
+        // 字节数组值写真实 utf-8 通道（Tcl UtfToUtf）：按**原始字节**校
+        // 验——合法即原样写出（解码→重编码恒等），非法则先写合法前缀
+        // 再 EILSEQ（io-60.1：`ABC\xE2` 写出 "ABC" 后报错）。非 utf-8
+        // 目标 / 反射·变换通道落常规字符串路径（Tcl 的逐字节 Latin-1
+        // 出字语义）。
+        if let Some(bytes) = msg_val.bytes_rep() {
+            let plain = !interp.reflected.contains_key(chan_id)
+                && !interp.transforms.contains_key(chan_id);
+            let utf8_strict = interp
+                .channels
+                .config(chan_id)
+                .map(|c| c.encoding == "utf-8" && c.profile == "strict")
+                .unwrap_or(false);
+            if plain && utf8_strict {
+                let (valid_bytes, invalid) = match std::str::from_utf8(bytes) {
+                    Ok(_) => (bytes, false),
+                    Err(e) => (&bytes[..e.valid_up_to()], true),
+                };
+                // SAFETY: valid_up_to 必为字符边界。
+                let mut text = unsafe {
+                    std::str::from_utf8_unchecked(valid_bytes)
+                }.to_string();
+                if invalid {
+                    // 判废：只落合法前缀，**不补换行**（Tcl puts 先写
+                    // 对象再写换行，对象写失败即中止）。
+                    if !text.is_empty() {
+                        puts_write_text(interp, chan_id, &text)?;
+                    }
+                    super::list::set_error_code(
+                        interp,
+                        "POSIX EILSEQ {invalid or incomplete multibyte or wide character}",
+                    );
+                    return Err(Error::runtime(
+                        format!(
+                            "error writing \"{}\": invalid or incomplete multibyte or wide character",
+                            chan_id
+                        ),
+                        crate::error::ErrorCode::Io,
+                    ));
+                }
+                return Ok(Value::empty());
+            }
+        }
+
         // Reflected channels (chan create) write through their handler script.
         if chan_io::reflected_write(interp, chan_id, msg)? {
             if !nonewline {
@@ -225,36 +295,10 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let newline = if nonewline { String::new() } else { "\n".to_string() };
         let out = if newline.is_empty() { out } else { format!("{}{}", out, newline) };
 
-        if !interp.channels.get(chan_id).map(|ch| ch.is_writable()).unwrap_or(false) {
-            return Err(chan_io::not_opened(interp, chan_id, false));
-        }
-        if chan_io::is_copy_target(interp, chan_id) {
-            // tclsh：后台拷贝写目标占用期间 puts → file busy（EC POSIX EBUSY）。
-            // 仅写目标方向（tclIO.c BUSY_STATE 方向律）。
-            return Err(chan_io::copy_busy_error(interp, chan_id, false));
-        }
-
-        let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id)
-            .ok_or_else(|| Error::runtime(
-                format!("can not find channel named \"{}\"", chan_id),
-                crate::error::ErrorCode::Io,
-            ))?;
-
-        let defer = ch.flush_deferred();
-        // X13/chan-16.13（oracle 缓冲律 2026-12-08）：full-buffering 的
-        // puts = **不尾随 flush**（内容入 out_buf 待显式 flush/seek/
-        // read/close——pending output = 缓冲长 513/0 钉形）；line/none
-        // 与 connecting 缓冲面照旧尾随。
-        let full_buffered = cfg.buffering == crate::channel::Buffering::Full;
-        let wr = crate::channel::channel_write_str_cfg(&mut *ch, &mut *cfg, &out);
-        let fl = if wr.is_ok() && !defer && !full_buffered { ch.flush().err() } else { None };
-        let _ = (ch, cfg);
-        // tclsh 形：`error writing "<chan>": <strerror>` /
-        // `error flushing "<chan>": <strerror>` + POSIX errorCode。
-        wr.map_err(|e| posix_error(interp, format!("error writing \"{}\"", chan_id), &e))?;
-        if let Some(e) = fl {
-            return Err(posix_error(interp, format!("error flushing \"{}\"", chan_id), &e));
-        }
+        // X13/chan-16.13（oracle 缓冲律）：full-buffering 的 puts = 不尾随
+        // flush（内容入 out_buf 待显式 flush/seek/read/close）；line/none
+        // 与 connecting 缓冲面照旧尾随——裁决在 puts_write_text 内。
+        puts_write_text(interp, chan_id, &out)?;
 
         Ok(Value::empty())
     }

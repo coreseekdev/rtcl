@@ -2735,7 +2735,10 @@ impl Interp {
         let values: Rc<[Value]> = code
             .constants()
             .iter()
-            .map(|s| Value::from_str(s))
+            .enumerate()
+            .map(|(i, s)| {
+                crate::interp::vm_exec::const_value(code, i as u32, s)
+            })
             .collect();
         for &(idx, ref cl) in &code.const_cls {
             if let Some(v) = values.get(idx as usize) {

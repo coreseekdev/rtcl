@@ -25,18 +25,22 @@ pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value>
             "hexEscapes",
         ));
     }
-    let src = args[1].as_str();
+    // 输入按**字节**扫描：byte-array 实参取其原始字节（不重编码），
+    // 普通字符串取 UTF-8 串表示字节——tclTest.c 同层面对字节串解析
+    // \xNN；其余字节原样通过。
+    let raw: Vec<u8> = match args[1].bytes_rep() {
+        Some(b) => b.to_vec(),
+        None => args[1].as_str().as_bytes().to_vec(),
+    };
     let mut out = Vec::new();
-    let chars: Vec<char> = src.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == 'x' {
-            // \xNN — consume up to 2 hex digits
+    let mut i = 0usize;
+    while i < raw.len() {
+        if raw[i] == b'\\' && i + 1 < raw.len() && raw[i + 1] == b'x' {
             i += 2;
             let mut byte = 0u8;
             let mut digits = 0;
-            while i < chars.len() && digits < 2 {
-                if let Some(d) = chars[i].to_digit(16) {
+            while i < raw.len() && digits < 2 {
+                if let Some(d) = (raw[i] as char).to_digit(16) {
                     byte = byte * 16 + d as u8;
                     i += 1;
                     digits += 1;
@@ -48,15 +52,12 @@ pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value>
                 out.push(byte);
             }
         } else {
-            // Non-escape chars pass through as UTF-8
-            let mut buf = [0u8; 4];
-            let encoded = chars[i].encode_utf8(&mut buf);
-            out.extend_from_slice(encoded.as_bytes());
+            out.push(raw[i]);
             i += 1;
         }
     }
-    // Create a value from raw bytes (may not be valid UTF-8)
-    Ok(Value::from_str(&String::from_utf8_lossy(&out)))
+    // 原始字节 → byte-array 值（Tcl_Obj 双表示：不要求合法 UTF-8）。
+    Ok(Value::from_bytes(out))
 }
 
 /// Register test-support commands behind the feature flag.

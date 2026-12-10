@@ -1910,6 +1910,7 @@ impl Interp {
     fn eval_word_ctx(&mut self, word: &Word, same_unit: bool, word_idx: Option<usize>) -> Result<Value> {
         match word {
             Word::Literal(s) => Ok(Value::from_str(s)),
+            Word::ByteLiteral(b) => Ok(Value::from_bytes(b.clone())),
             Word::VarRef(name) => self.eval_var_ref(name),
             Word::CommandSub(cmd_text) => {
                 // X15 词级行（NS-3.3/upvar-10.1 钉形）：替换词的绝对行
@@ -1976,12 +1977,13 @@ impl Interp {
                 }
             }
             Word::Concat(parts) => {
-                let mut result = String::new();
+                // 与 VM 的 Concat op 同一装配律（Value::concat_values）：
+                // byte-array 部件保留原始字节（io-60.1）。
+                let mut values: Vec<Value> = Vec::with_capacity(parts.len());
                 for part in parts {
-                    let value = self.eval_word_ctx(part, false, None)?;
-                    result.push_str(value.as_str());
+                    values.push(self.eval_word_ctx(part, false, None)?);
                 }
-                Ok(Value::from_str(&result))
+                Ok(Value::concat_values(&values))
             }
             Word::Expand(inner) => self.eval_word_ctx(inner, false, None),
         }

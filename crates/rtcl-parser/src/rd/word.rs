@@ -4,7 +4,7 @@ use crate::{ParseError, ParseResult, Word};
 use super::cursor::Cursor;
 use super::scan::{self, ScanFail};
 use super::token::Token;
-use super::escape::{backslash_subst, process_braced_backslash_newline};
+use super::escape::{backslash_subst, backslash_subst_ex, process_braced_backslash_newline};
 use super::tokens::Tokens;
 
 // ---------------------------------------------------------------------------
@@ -137,7 +137,13 @@ fn parse_quoted_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word> 
                 if cur.pos() != start {
                     tokens.push_str(cur.slice(start));
                 }
-                tokens.push_char(backslash_subst(cur));
+                {
+                    let (ch, byte) = backslash_subst_ex(cur);
+                    if byte {
+                        tokens.mark_bytes();
+                    }
+                    tokens.push_char(ch);
+                }
                 start = cur.pos();
             }
             Token::Newline => {
@@ -216,7 +222,13 @@ fn parse_bare_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word> {
                 if cur.pos() != start {
                     tokens.push_str(cur.slice(start));
                 }
-                tokens.push_char(backslash_subst(cur));
+                {
+                    let (ch, byte) = backslash_subst_ex(cur);
+                    if byte {
+                        tokens.mark_bytes();
+                    }
+                    tokens.push_char(ch);
+                }
                 start = cur.pos();
             }
             _ => {

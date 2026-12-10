@@ -394,6 +394,10 @@ pub struct ByteCode {
     /// TIP #280 sparse per-constant continuation-line tables `(const_idx, cl)`.
     /// Empty for normal units with no continuation-bearing literals.
     pub const_cls: Vec<(u32, Rc<[u32]>)>,
+    /// 字节常量下标（升序）：`PushConst` 命中时以**原始字节**建
+    /// byte-array 值（`Word::ByteLiteral`）。不复用 `const_index`——
+    /// 同文本可同时是普通字符串，碰撞会把文本面误标为字节面。
+    byte_consts: Vec<u32>,
 }
 
 static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -425,6 +429,7 @@ impl Default for ByteCode {
             jit_skip: std::cell::Cell::new(false),
             cl_locs: None,
             const_cls: Vec::new(),
+            byte_consts: Vec::new(),
         }
     }
 }
@@ -455,6 +460,7 @@ impl Clone for ByteCode {
             jit_skip: std::cell::Cell::new(false),
             cl_locs: self.cl_locs.clone(),
             const_cls: self.const_cls.clone(),
+            byte_consts: self.byte_consts.clone(),
         }
     }
 }
@@ -559,6 +565,30 @@ impl ByteCode {
         self.constants.push(s.to_string());
         self.const_index.insert(s.into(), idx);
         idx
+    }
+
+    /// 追加一个字节常量（串表示为逐字节 Latin-1 出字），返回宽下标；
+    /// **不做文本去重**（见 `byte_consts` 注释）。
+    pub fn add_bytes_const(&mut self, s: &str) -> u32 {
+        let idx = self.constants.len() as u32;
+        self.constants.push(s.to_string());
+        self.byte_consts.push(idx);
+        idx
+    }
+
+    /// `idx` 是否字节常量（升序表二分）。
+    pub fn is_byte_const(&self, idx: u32) -> bool {
+        self.byte_consts.binary_search(&idx).is_ok()
+    }
+
+    /// Emit PushConst/PushConstWide for a **byte** literal.
+    pub fn emit_push_bytes_const(&mut self, s: &str, line: u32) -> usize {
+        let idx = self.add_bytes_const(s);
+        if idx <= u16::MAX as u32 {
+            self.emit(OpCode::PushConst(idx as u16), line)
+        } else {
+            self.emit(OpCode::PushConstWide(idx), line)
+        }
     }
 
     /// An operand the instruction set cannot carry (see

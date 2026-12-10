@@ -164,7 +164,7 @@
 - [x] **trace 文件门**：`judge/gates/trace.sh`（官方 trace.test，Failed=0）挂 quick-gates（23 步），防变量/命令/执行 trace 生命周期回归；README 门禁清单同步。
 - [x] **INNER provenance 显式化**：trace 回调不再按脚本首词猜 proc——proc 边界记录的 `call_body` 判定 invokeStk 保留；cmd_error 的 returnImm 装配改用 `TraceGuards::in_callback`（不再推断 exec_step_running）。
 - [x] **usage 单源首片**：`registry::usage(name)` 跨静态命令表取 `CmdEntry.usage`；23 处可精确匹配的单行 wrong-args 调用改经查表，`usage_lookup_covers_sites` 钉住名册；多行/复合 usage 仍留构造点。
-- [x] **错误码单源（两片）**：`interp/error_code.rs` 收纳 87 个精确 TCL/NONE 常量 + TCL LOOKUP 动态构造器（60 处简单 format! 迁移）；TCL LOOKUP 动态码全量经构造器（含 tcl_quote/内联/两参 INDEX），boundaries 禁模块外 format!("TCL LOOKUP …")；其余族（VALUE/OO/ARITH/POSIX/CLOCK）仍留构造点。
+- [x] **错误码单源（两片）**：`interp/error_code.rs` 收纳 87 个精确 TCL/NONE 常量 + TCL LOOKUP 动态构造器（60 处简单 format! 迁移）；全族错误码已单源：固定 TCL/NONE/ARITH/POSIX/CLOCK/REGEXP 常量；TCL LOOKUP 与 POSIX/CLOCK/VALUE/ASSEM/ENCODING/ZLIB 动态构造器；boundaries 禁模块外裸写/重抄。
 - [x] **fconfigure 文案单源**：bad-option 候选列表由 `FCONFIGURE_SET_OPTIONS` 生成，不再手抄。
 - [x] **变量 trace 错误策略收口**：unset 的 errorInfo/errorCode 信封（begin/end_variable_trace_envelope）与 read/write 的 `(trace on "n")` 专帧 + `TCL READ|WRITE VARNAME`（variable_trace_error_frame）迁入 trace_invoke；vars 火循环只留流程。
 - [x] **TraceGuards 收口（P3B 主体）**：变量 trace 活动位/unset 深度与执行 step running/栈迁入 `trace_invoke::TraceGuards`；vars/trace/eval/ensemble/call 全部经组件方法。

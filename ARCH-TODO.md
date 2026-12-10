@@ -128,7 +128,7 @@
 - [x] wasm32-unknown-unknown 默认/core、wasm32-wasip1 wasi 三轨构建归零：clock_date 随 clock 特性门、std 下 host_fs 在席、file/io 专属面按特性门收口、unix fd/libc 按 libc 提供特性（clock/net/exec）分档、非 unix `open |…` 清晰不可用（`40cda3a5`）。
 - [x] `flush` 顺序改正为 Tcl_Flush 语义（先排 stage 再 flush 通道本体）——修复 zlib push `-checksum` 初值滞留与 async socket 死路 flush 报错错位（chan_io_p23/pushchan_* 探针回归共因）。
 - [x] zlib 解压前置 FDICT 判定加 RFC1950 头合法性——garbage 回 data error，不再误报 need dictionary。
-- [x] quick-gates 20/20 绿；io,file / regexp-lite,io,file / regexp,io,file 组合构建绿。
+- [x] quick-gates 当时 20/20（现 22/22，含 fcmd/error/boundaries）；io,file / regexp-lite,io,file / regexp,io,file 组合构建绿。
 - [x] **error.test 318/0**：15.10 coverage 全绿——try 体完成 options 的 `-level` 用 ControlFlow 待决层数（非 0），处理器 `return -options` 不再吞层；errorstack 4.6/6.10 由 `info errorstack ?interp?` 落地；4.8 执行 trace 回调按 direct-eval 记 INNER 命令词（非 invokeStk）；7.1 proc 边界把累加 errorInfo 写回全局变量（写 trace 在 proc 帧仍在时触发，catch 再写一次，双触发与 `info level -1` 对齐）。
 - [x] **X10**：编译产物命令身份缓存——`nre-4.2` 已过（nre.test 5/0，双引擎一致），X4/X5 单条目命令表收口后无余量。
 - [x] **X11**：safe 隐藏集序面——interp-21 全簇 9/0（rtcl 与 oracle 双跑一致），哈希序同根已随命令表插入序收口。

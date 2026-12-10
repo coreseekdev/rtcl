@@ -117,6 +117,17 @@
 - [ ] P2 ctor/dtor 未迁移 prelink；`oo::objdefine renamemethod` 类方法静默成功；PrelinkEntry 无 ns 重建重注册；Tier1 折叠不计步（文档化）。
 - [ ] Tk/nsh：渲染器 wrap 一致性、a11y 深度、IME 深度（建议收口）、MSVC/macOS 矩阵、treeview DnD。
 
+## ARCH 归属索引（根因在 `ARCH-TODO.md` §1，本清单只留执行拆解）
+
+| ARCH 机制 | 本清单条目 |
+|---|---|
+| 命令解析/元数据咽喉 | `namespace import` 父链/候选集、`encoding convertfrom` 单参、split usage argv0、mathop literal-head |
+| 错误帧协议 | 3 参 error 的 errorInfo 行号、初始 `errorCode`/`errorInfo` |
+| 变量与命令可见性 | 全局初始变量集、test-support 后 `info commands`、upvar autoMkindex read-trace 链 |
+| 执行器深度核算 | `interp-15.8` 栈溢出 |
+| 编译器路由/表示层 | foreach lexical 路由、`Value` 字符串共享、`VarMap` Rc 键 |
+| 事件泵/引擎布局 | socket 阻塞 connect 嵌套事件泵、zlib 编码器布局（已 skip+self-oracle） |
+
 ## 已完成（一行索引；证据见对应账本）
 
 ### 迁移 / 对齐

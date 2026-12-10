@@ -55,6 +55,7 @@ judge/acceptance/diag/*.out
 !HANDOFF.md
 !bench/BASELINE.md
 !docs/PRODUCTION.md
+!docs/HISTORY.md
 !docs/ALIGNMENT-SPEC.md
 !docs/ACCEPTANCE.md
 !docs/REPL-TCLSH-PARITY.md

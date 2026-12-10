@@ -1151,97 +1151,13 @@ impl<'a> ExprParser<'a> {
         Ok(Value::from_str(&s))
     }
 
-    /// Tcl backslash substitution inside double-quoted expr strings
-    /// (tclsh: `expr {"\374" eq "\xFC"}` — both are ü, expr-8.13).
+    /// Tcl backslash substitution inside double-quoted expr strings.
+    /// 解码单源 = `rtcl_parser::decode_backslash_chars`（与 word parser/
+    /// subst 同一 tclParse.c 规则；本函数只剩位置推进）。
     fn parse_escape_char(&mut self) -> char {
-        match self.advance() {
-            'n' => '\n',
-            't' => '\t',
-            'r' => '\r',
-            'f' => '\u{0c}',
-            'v' => '\u{0b}',
-            'b' => '\u{08}',
-            'a' => '\u{07}',
-            '\\' => '\\',
-            '"' => '"',
-            'x' => {
-                // \xHH — 1–2 hex digits（Tcl 的 \x 恰两位；原形收满 8 位
-                // 取低字节把 `"A\xC3B"` 的 C3B 读成 0x3B ';'——expr 字面量
-                // 与词法面/通道字节串逐字节分歧，io-75.6.2）。
-                let mut val: u32 = 0;
-                let mut count = 0;
-                while count < 2 && self.is_hex_digit() {
-                    let d = self.advance().to_digit(16).unwrap_or(0);
-                    val = val * 16 + d;
-                    count += 1;
-                }
-                if count == 0 {
-                    'x'
-                } else {
-                    char::from_u32(val & 0xff).unwrap_or('\u{fffd}')
-                }
-            }
-            'u' => {
-                // \uHHHH — up to four hex digits.
-                let mut val: u32 = 0;
-                let mut count = 0;
-                while count < 4 && self.is_hex_digit() {
-                    let d = self.advance().to_digit(16).unwrap_or(0);
-                    val = val * 16 + d;
-                    count += 1;
-                }
-                if count == 0 {
-                    'u'
-                } else {
-                    Self::escape_char_value(val)
-                }
-            }
-            'U' => {
-                // \UHHHHHHHH — up to eight hex digits (tclParse.c ParseHex):
-                // stop consuming once the accumulator exceeds 0x10FFF; the
-                // remaining digits stay in the string as literal characters.
-                let mut val: u32 = 0;
-                let mut count = 0;
-                while count < 8 && self.is_hex_digit() {
-                    if val > 0x10FFF {
-                        break;
-                    }
-                    let d = self.advance().to_digit(16).unwrap_or(0);
-                    val = val * 16 + d;
-                    count += 1;
-                }
-                if count == 0 {
-                    'U'
-                } else {
-                    Self::escape_char_value(val)
-                }
-            }
-            c if ('0'..='7').contains(&c) => {
-                // \NNN — up to three octal digits, the first consumed.
-                let mut val = c.to_digit(8).unwrap_or(0);
-                let mut count = 1;
-                while count < 3 && ('0'..='7').contains(&self.peek()) {
-                    val = val * 8 + self.advance().to_digit(8).unwrap_or(0);
-                    count += 1;
-                }
-                char::from_u32(val & 0xff).unwrap_or('\u{fffd}')
-            }
-            '\n' => ' ',
-            c => c,
-        }
-    }
-
-    /// Encode a \u/\U value. tclsh's default 8.6 build (TCL_UTF_MAX < 4)
-    /// clamps values above 0xFFFF to U+FFFD; surrogates are clamped too
-    /// (tclsh keeps them internally, but they never survive a round-trip
-    /// through a script), so "\UD842" and "\uD842" compare equal, as in
-    /// tclsh.
-    fn escape_char_value(value: u32) -> char {
-        if value > 0xFFFF || (0xD800..=0xDFFF).contains(&value) {
-            '\u{fffd}'
-        } else {
-            char::from_u32(value).unwrap_or('\u{fffd}')
-        }
+        let (ch, used) = rtcl_parser::decode_backslash_chars(&self.chars[self.pos..]);
+        self.pos += used;
+        ch
     }
 
     fn parse_identifier(&mut self) -> String {

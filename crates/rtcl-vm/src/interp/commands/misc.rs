@@ -2559,86 +2559,13 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::from_str(&result))
 }
 
-/// Decode one backslash escape in a subst template; `ci` points at the
-/// character following the backslash and advances past the escape.
-/// Mirrors the parser's rules: `\n`-style shorthands, `\xHH` (1–2 hex
-/// digits — Tcl 的 \x 恰两位；原形收满 8 位取低字节把 `\xC3B` 读成
-/// 0x3B ';'，expr/subst 字符串面逐字节分歧), `\uHHHH`, 1-3 octal
-/// digits, and backslash-newline collapsing to a single space.
+/// Decode one backslash escape in a subst template（解码单源 =
+/// `rtcl_parser::decode_backslash_chars`，tclParse.c 同一规则）。
+/// `ci` 指向反斜杠**之后**的字符，推进到转义之后。
 fn subst_escape(chars: &[char], ci: &mut usize) -> String {
-    let c = chars[*ci];
-    let simple = match c {
-        'n' => Some('\n'),
-        't' => Some('\t'),
-        'r' => Some('\r'),
-        'f' => Some('\u{000C}'),
-        'v' => Some('\u{000B}'),
-        'b' => Some('\u{0008}'),
-        'a' => Some('\u{0007}'),
-        '\\' => Some('\\'),
-        '"' => Some('"'),
-        _ => None,
-    };
-    if let Some(ch) = simple {
-        *ci += 1;
-        return ch.to_string();
-    }
-    match c {
-        'x' => {
-            *ci += 1;
-            let mut v: u32 = 0;
-            let mut n = 0;
-            while *ci < chars.len() && n < 2 {
-                match chars[*ci].to_digit(16) {
-                    Some(d) => { v = v * 16 + d; *ci += 1; n += 1; }
-                    None => break,
-                }
-            }
-            if n == 0 {
-                "x".to_string()
-            } else {
-                char::from_u32(v & 0xff).unwrap_or('\u{FFFD}').to_string()
-            }
-        }
-        'u' => {
-            *ci += 1;
-            let mut v: u32 = 0;
-            let mut n = 0;
-            while *ci < chars.len() && n < 4 {
-                match chars[*ci].to_digit(16) {
-                    Some(d) => { v = v * 16 + d; *ci += 1; n += 1; }
-                    None => break,
-                }
-            }
-            if n == 0 {
-                "u".to_string()
-            } else {
-                char::from_u32(v).unwrap_or('\u{FFFD}').to_string()
-            }
-        }
-        '0'..='7' => {
-            let mut v: u32 = 0;
-            let mut n = 0;
-            while *ci < chars.len() && n < 3 {
-                match chars[*ci].to_digit(8) {
-                    Some(d) => { v = v * 8 + d; *ci += 1; n += 1; }
-                    None => break,
-                }
-            }
-            char::from_u32(v & 0xff).unwrap_or('\u{FFFD}').to_string()
-        }
-        '\n' => {
-            *ci += 1;
-            while *ci < chars.len() && (chars[*ci] == ' ' || chars[*ci] == '\t') {
-                *ci += 1;
-            }
-            " ".to_string()
-        }
-        other => {
-            *ci += 1;
-            other.to_string()
-        }
-    }
+    let (ch, used) = rtcl_parser::decode_backslash_chars(&chars[*ci..]);
+    *ci += used;
+    ch.to_string()
 }
 
 /// What a bracketed script did for the surrounding subst.

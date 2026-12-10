@@ -3,139 +3,149 @@
 use super::cursor::Cursor;
 use super::token::Token;
 
-/// Process a backslash escape at the cursor. Consumes the `\` and the escape
-/// sequence, returns the substituted character.
-pub fn backslash_subst(cur: &mut Cursor) -> char {
-    debug_assert!(cur.is(Token::Backslash));
-    cur.advance(); // skip '\'
-
-    match cur.peek() {
-        Token::Eof => '\\',
-        Token::Other('a') => { cur.advance(); '\x07' }
-        Token::Other('b') => { cur.advance(); '\x08' }
-        Token::Other('f') => { cur.advance(); '\x0c' }
-        Token::Other('n') => { cur.advance(); '\n' }
-        Token::Other('r') => { cur.advance(); '\r' }
-        Token::Other('t') => { cur.advance(); '\t' }
-        Token::Other('v') => { cur.advance(); '\x0b' }
-        Token::Newline => {
-            // Line continuation: \<newline><whitespace> → single space
-            // The tokenizer normalizes \r\n to Newline, so we just handle Newline
-            cur.advance(); // skip newline
-            while cur.peek().is_line_whitespace() || cur.peek() == Token::Whitespace {
-                cur.advance();
+/// 单反斜杠转义解码的单源（tclParse.c `TclParseBackslash` 对位）。
+///
+/// `chars` 从反斜杠**之后**的字符开始；返回 `(产出字符, 消耗的字符数)`。
+/// word parser / expr 字面量 / subst 模板三处共用此函数——`\x` 恰两位、
+/// `\u`/`\U` 的 ParseHex 停止规则、八进制越 0xFF 即停、`\`+换行吞
+/// 后续空白等语义只在此定义一次。
+pub fn decode_backslash_chars(chars: &[char]) -> (char, usize) {
+    let Some(&c0) = chars.first() else {
+        // 反斜杠 + EOF：字面反斜杠（不消费输入）。
+        return ('\\', 0);
+    };
+    match c0 {
+        'a' => ('\x07', 1),
+        'b' => ('\x08', 1),
+        'f' => ('\x0c', 1),
+        'n' => ('\n', 1),
+        'r' => ('\r', 1),
+        't' => ('\t', 1),
+        'v' => ('\x0b', 1),
+        // Line continuation: \<newline><whitespace> → single space。
+        // 只认 '\n'（tclParse.c TclParseBackslash 原样输入规则）——
+        // subst/expr 见到的是**原始**字符串，`\`+CRLF 是字面 CR；
+        // 脚本里的 CRLF 已在 tokenizer 归一为 Newline（backslash_subst
+        // 入口预处理）。
+        '\n' => (' ', skip_hspace(chars, 1)),
+        'x' => {
+            // \xHH — 1–2 位十六进制；无位则字面 'x'（消费该 x）。
+            let (v, n) = parse_hex_chars(&chars[1..], 2);
+            if n == 0 {
+                ('x', 1)
+            } else {
+                (
+                    char::from_u32(v & 0xff).unwrap_or('\u{FFFD}'),
+                    1 + n,
+                )
             }
-            ' '
         }
-        Token::Other('x') => {
-            cur.advance(); // skip 'x'
-            let start = cur.pos();
-            let mut count = 0;
-            while count < 2 {
-                let ch = match cur.peek() {
-                    Token::Other(c) => c,
-                    _ => break,
+        'u' => {
+            let (v, n) = parse_hex_chars(&chars[1..], 4);
+            if n == 0 {
+                ('u', 1)
+            } else {
+                (escape_char(v), 1 + n)
+            }
+        }
+        'U' => {
+            let (v, n) = parse_hex_chars(&chars[1..], 8);
+            if n == 0 {
+                ('U', 1)
+            } else {
+                (escape_char(v), 1 + n)
+            }
+        }
+        '0'..='7' => {
+            // tclParse.c 八进制转义：逐位累加，**值将超 0xFF 即停**——
+            // 未消耗的数位留作字面字符（`\777` → `\77` = '?' + '7'）。
+            let mut value: u32 = c0.to_digit(8).unwrap_or(0);
+            let mut count = 1usize;
+            while count < 3 {
+                let Some(d) = chars.get(count).and_then(|c| c.to_digit(8)) else {
+                    break;
                 };
-                if ch.is_ascii_hexdigit() {
-                    cur.advance();
-                    count += 1;
-                } else {
+                if value * 8 + d > 0xFF {
                     break;
                 }
+                value = value * 8 + d;
+                count += 1;
             }
-            if count == 0 {
-                'x'
-            } else {
-                let hex = cur.slice(start);
-                u8::from_str_radix(hex, 16).map(|v| v as char).unwrap_or('x')
-            }
+            (char::from_u32(value).unwrap_or('\0'), count)
         }
-        Token::Other('u') => {
-            cur.advance(); // skip 'u'
-            match parse_hex(cur, 4) {
-                Some(value) => escape_char(value),
-                None => 'u',
-            }
-        }
-        Token::Other('U') => {
-            cur.advance(); // skip 'U'
-            match parse_hex(cur, 8) {
-                Some(value) => escape_char(value),
-                None => 'U',
-            }
-        }
-        Token::Other(c) if c.is_ascii_digit() && c <= '7' => {
-            // tclParse.c 八进制转义：逐位累加，**值将超 0xFF 即停**
-            // ——未消耗的数位留作字面字符（oracle 钉形 2026-12-04：
-            // \777 → \77 = '?' + 字面 '7'；\400 → \40 = ' ' + '0'；
-            // 旧实现吞满 3 位后 u8 解析失败落 NUL）。
-            let start = cur.pos();
-            let mut value: u32 = 0;
-            let mut count = 0;
-            while count < 3 {
-                match cur.peek() {
-                    Token::Other(d) if d.is_ascii_digit() && d <= '7' => {
-                        let digit = (d as u32) - ('0' as u32);
-                        if value * 8 + digit > 0xFF {
-                            break;
-                        }
-                        value = value * 8 + digit;
-                        cur.advance();
-                        count += 1;
-                    }
-                    _ => break,
-                }
-            }
-            char::from_u32(value).unwrap_or('\0')
-        }
-        _ => {
-            // Unknown escape: return the character literally
-            cur.advance_char().unwrap_or('\\')
-        }
+        _ => (c0, 1),
     }
 }
 
-/// ParseHex (tclParse.c): consume up to `max` hex digits, stopping early once
-/// the accumulator exceeds 0x10FFF — digits past that stay in the stream and
-/// surface as literal characters ("\UFFFFFFFF" is U+FFFD followed by "FFF",
-/// "\U00110000" is U+FFFD followed by "0"). Returns None when no hex digit
-/// was consumed (the escape letter is then returned literally).
-fn parse_hex(cur: &mut Cursor, max: usize) -> Option<u32> {
+/// `\<newline>` 之后吞掉的空格/制表符数（含起始偏移）。
+fn skip_hspace(chars: &[char], mut i: usize) -> usize {
+    while i < chars.len() && (chars[i] == ' ' || chars[i] == '\t') {
+        i += 1;
+    }
+    i
+}
+
+/// ParseHex（tclParse.c）：至多 `max` 位十六进制；累加值超 0x10FFF 即停，
+/// 余下数位留作字面字符（`\UFFFFFFFF` = U+FFFD 后跟 "FFF"）。
+fn parse_hex_chars(chars: &[char], max: usize) -> (u32, usize) {
     let mut result = 0u32;
-    let mut count = 0;
+    let mut count = 0usize;
     while count < max {
-        let ch = match cur.peek() {
-            Token::Other(c) => c,
-            _ => break,
-        };
-        let digit = match ch.to_digit(16) {
-            Some(d) => d,
-            None => break,
+        let Some(d) = chars.get(count).and_then(|c| c.to_digit(16)) else {
+            break;
         };
         if result > 0x10FFF {
             break;
         }
-        cur.advance();
-        result = (result << 4) | digit;
+        result = (result << 4) | d;
         count += 1;
     }
-    if count == 0 {
-        None
-    } else {
-        Some(result)
-    }
+    (result, count)
 }
 
-/// Encode a \u/\U value. tclsh's default 8.6 build (TCL_UTF_MAX < 4) clamps
-/// values above 0xFFFF to U+FFFD, and Rust chars cannot hold unpaired
-/// surrogates at all (tclsh keeps them internally, but they never survive a
-/// round-trip through a script), so both become U+FFFD. This makes
-/// "\UD842" and "\uD842" compare equal, as in tclsh.
+/// `\u`/`\U` 值编码：9.1 全 Unicode（代理区/越界 → U+FFFD）。
 fn escape_char(value: u32) -> char {
-    // 9.1 全 Unicode 码点（\U0001E950 Adlam 等——旧 0xFFFF 上限是
-    // BMP 时代遗留）；代理区与 > 0x10FFFF 仍落替换符（tclParse.c：
-    // "\U00110000" 是 U+FFFD 后跟 '0'）。
     char::from_u32(value).unwrap_or('\u{FFFD}')
+}
+
+/// Process a backslash escape at the cursor. Consumes the `\` and the escape
+/// sequence, returns the substituted character（解码本体在
+/// [`decode_backslash_chars`]）。
+pub fn backslash_subst(cur: &mut Cursor) -> char {
+    debug_assert!(cur.is(Token::Backslash));
+    cur.advance(); // skip '\'
+    let rest = cur.rest();
+    let mut buf = ['\0'; 10];
+    let mut n = 0usize;
+    // tokenizer 把 CRLF 归一为 Newline token；解码输入同步归一为 '\n'，
+    // 与脚本解析的「\+换行 = 续行」语义一致（subst 原始串不归一）。
+    let mut chars = rest.chars();
+    let crlf = rest.starts_with("\r\n");
+    if crlf {
+        buf[0] = '\n';
+        n = 1;
+        chars = rest[2..].chars();
+    }
+    for c in chars {
+        if n >= buf.len() {
+            break;
+        }
+        buf[n] = c;
+        n += 1;
+    }
+    let (ch, mut used) = decode_backslash_chars(&buf[..n]);
+    // 归一化把 CRLF 折成 1 字符；推进 token 按**原始**字符数算。
+    if crlf && used > 0 {
+        used += 1;
+    }
+    // 按字符数推进 token（CRLF 的 Newline token = 2 字符）。
+    let mut consumed = 0usize;
+    while consumed < used && !cur.at_end() {
+        let crlf = cur.is(Token::Newline) && cur.rest().starts_with('\r');
+        cur.advance();
+        consumed += if crlf { 2 } else { 1 };
+    }
+    ch
 }
 
 /// Handle `\<newline><whitespace>` → single space inside braced content.
@@ -322,4 +332,44 @@ pub fn derive_quoted_literal_cl(
         oi += 1;
     }
     cl_out
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::decode_backslash_chars;
+
+    fn dec(s: &str) -> (char, usize) {
+        let v: Vec<char> = s.chars().collect();
+        decode_backslash_chars(&v)
+    }
+
+    #[test]
+    fn tclparsebackslash_table() {
+        // 简单转义
+        assert_eq!(dec("n"), ('\n', 1));
+        assert_eq!(dec("t"), ('\t', 1));
+        assert_eq!(dec("\\"), ('\\', 1));
+        // \x 恰两位（tclParse.c）：\xC3B 留下 B
+        assert_eq!(dec("x41"), ('A', 3));
+        assert_eq!(dec("xC3B"), ('\u{C3}', 3));
+        assert_eq!(dec("x"), ('x', 1));
+        // \u 至多 4 位；\U 至多 8 位（>0x10FFF 停止）
+        assert_eq!(dec("u00FC"), ('\u{FC}', 5));
+        assert_eq!(dec("u"), ('u', 1));
+        assert_eq!(dec("U0001E950"), ('\u{1E950}', 9));
+        assert_eq!(dec("UFFFFFFFF"), ('\u{FFFFF}', 6)); // 累计 >0x10FFF 停，余 FFF
+        assert_eq!(dec("U00110000"), ('\u{11000}', 8)); // 累计 >0x10FFF 停，余 "0"
+        // 八进制：越 0xFF 即停（\777 → \77='?' + '7'；\400 → \40=' ' + '0'）
+        assert_eq!(dec("777"), ('?', 2));
+        assert_eq!(dec("400"), (' ', 2));
+        assert_eq!(dec("101"), ('A', 3));
+        // 续行（原始串规则：只认 \n）+ 吞空白
+        assert_eq!(dec("\n   b"), (' ', 4));
+        // 原始 CR 不是续行（TclParseBackslash 原样输入）
+        assert_eq!(dec("\r\n   b"), ('\r', 1));
+        // 未知转义 = 字面字符
+        assert_eq!(dec("q"), ('q', 1));
+        // 反斜杠 + EOF
+        assert_eq!(dec(""), ('\\', 0));
+    }
 }

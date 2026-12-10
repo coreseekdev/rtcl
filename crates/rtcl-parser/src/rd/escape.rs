@@ -114,36 +114,31 @@ fn escape_char(value: u32) -> char {
 pub fn backslash_subst(cur: &mut Cursor) -> char {
     debug_assert!(cur.is(Token::Backslash));
     cur.advance(); // skip '\'
+    // 续行单独走 cursor 面：空白游程**无界**（char-slice 解码器用 10
+    // 字符窗口，不能覆盖任意长的缩进）；规则本体与 decode 的 '\n' 臂
+    // 一致 = 丢换行 + 吞行空白。
+    if cur.is(Token::Newline) {
+        cur.advance();
+        while cur.peek().is_line_whitespace() {
+            cur.advance();
+        }
+        return ' ';
+    }
     let rest = cur.rest();
     let mut buf = ['\0'; 10];
     let mut n = 0usize;
-    // tokenizer 把 CRLF 归一为 Newline token；解码输入同步归一为 '\n'，
-    // 与脚本解析的「\+换行 = 续行」语义一致（subst 原始串不归一）。
-    let mut chars = rest.chars();
-    let crlf = rest.starts_with("\r\n");
-    if crlf {
-        buf[0] = '\n';
-        n = 1;
-        chars = rest[2..].chars();
-    }
-    for c in chars {
+    for c in rest.chars() {
         if n >= buf.len() {
             break;
         }
         buf[n] = c;
         n += 1;
     }
-    let (ch, mut used) = decode_backslash_chars(&buf[..n]);
-    // 归一化把 CRLF 折成 1 字符；推进 token 按**原始**字符数算。
-    if crlf && used > 0 {
-        used += 1;
-    }
-    // 按字符数推进 token（CRLF 的 Newline token = 2 字符）。
+    let (ch, used) = decode_backslash_chars(&buf[..n]);
     let mut consumed = 0usize;
     while consumed < used && !cur.at_end() {
-        let crlf = cur.is(Token::Newline) && cur.rest().starts_with('\r');
         cur.advance();
-        consumed += if crlf { 2 } else { 1 };
+        consumed += 1;
     }
     ch
 }
@@ -341,6 +336,14 @@ mod decode_tests {
     fn dec(s: &str) -> (char, usize) {
         let v: Vec<char> = s.chars().collect();
         decode_backslash_chars(&v)
+    }
+
+    #[test]
+    fn continuation_consumes_unbounded_whitespace() {
+        use super::super::cursor::Cursor;
+        let mut cur = Cursor::new("\\\n            b");
+        assert_eq!(super::backslash_subst(&mut cur), ' ');
+        assert_eq!(cur.rest(), "b");
     }
 
     #[test]

@@ -157,7 +157,7 @@
 - [x] **JIT 直调完全合并**：删除 `jit_call_proc_direct`（392 行独立 proc 调用实现），rtcl-jit host/fast 统一 `dispatch_values → call_proc`；JIT 直调现在与解释器同源触发 trace/statics/errorInfo。`cargo test -p rtcl-jit` 全绿。
 - [x] **ReturnOptions 单源**：`interp/return_opts.rs` 唯一渲染 `-code/-level/-errorcode/-errorinfo/-errorline/-errorstack/-data/-during`，layout 策略（raise/payload-first/parse-stack-last/return-with-ec/no-ec）内聚；catch/try/error 包装器改薄。
 - [x] **ErrorState 收拢**：19 个 `err_*` 字段迁入 `interp/error_state.rs`（单 owner），删除只写不读的 `err_boundary_line`；`take_payload()` 统一一次性消费 `-data/-during`；`-errorstack` 的 INNER/pending/calls/call_body/uplevel 收进子结构 `ErrorStack` 并由其唯一渲染。
-- [x] **trace 9.0 移除面**：`trace variable|vdelete|vinfo` 子命令删除（~98 行 legacy 实现），bad-option 表回归 `add, info, remove`；`trace info` wrong-args usage 按 type 动态渲染。trace.test 50→41（EXEC_OPS 顺序按 tcl 9.1：enter, leave, enterstep, leavestep）。
+- [x] **trace 9.0 移除面**：`trace variable|vdelete|vinfo` 子命令删除（~98 行 legacy 实现），bad-option 表回归 `add, info, remove`；`trace info` wrong-args usage 按 type 动态渲染。trace.test 50→34（EXEC_OPS 9.1 序；trace 重入守卫按 (var,elem,op) 精确；read 处理器删变量后停止后续快照；unset 帧级 upvar 别名随目标消耗，消除空值幻影）。
 - [x] **ErrorState 私有化首片**：`-data/-during` 字段改私有，经 `data()/during()/take_data()/set_data()/set_during()` 访问；payload 生命周期只属 error_state.rs。
 - [x] **门禁环境固定（首片）**：probes 两侧固定 `</dev/null`（消除 stdin 类型导致的 seek/tell 假 DIFF）；sweep 排除恒挂 bn14（`1<<99999999`，probes 门已覆盖）。H2 test-support 探针仍待基线重录。
 - [x] **info 子命令名册单源**：`interp/cmd_meta.rs` 提供 canonical/ensemble 两视图（同集合、序不同）；misc/namespace 引用同一常量；`roster_matches_registry` 测试绑定 registry 静态拆分表，漂移即红。

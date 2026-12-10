@@ -3832,6 +3832,30 @@ impl Interp {
     /// {tb(j) j unset}、`unset ::tc(k)` 是 {::tc(k) k unset}——name1 =
     /// unset 写下的全名，C 阶段钉形）。
     pub fn unset_var_form(&mut self, name: &str, elem_trace_full: bool) -> Result<()> {
+        // 别名消耗（C1/U1）：unset 一个帧级 upvar 别名 = 目标 unset +
+        // 别名条目出表（tclsh Tcl_UnsetVar 的链接语义）。缺此则目标
+        // 被删后别名仍以“空值幻影”存活，read 返回 "" 而非报错
+        // （trace-16.3/10/17 钉形）。
+        let alias = self.var_frame_idx().and_then(|fi| {
+            let sym = self.syms.borrow().lookup(name)?;
+            if self.frames.get(fi)?.upvars.contains_key(&sym) {
+                Some((fi, sym))
+            } else {
+                None
+            }
+        });
+        let r = self.unset_var_form_inner(name, elem_trace_full);
+        if r.is_ok() {
+            if let Some((fi, sym)) = alias {
+                if let Some(f) = self.frames.get_mut(fi) {
+                    f.upvars.remove(&sym);
+                }
+            }
+        }
+        r
+    }
+
+    fn unset_var_form_inner(&mut self, name: &str, elem_trace_full: bool) -> Result<()> {
         // const 守卫（tclVar.c 2547：unset 路径的 ISCONST）。
         if let Some(e) = self.const_unset_err(name) {
             return Err(e);
@@ -4797,9 +4821,12 @@ impl Interp {
         whole: Vec<String>,
         elems: Vec<String>,
     ) -> Result<bool> {
+        // 重入守卫按 (变量, 元素, op) 精确：tclsh 在同一 Var 的读/写
+        // trace 活跃期间仍允许 unset trace（trace-16.x 钉形：read/write
+        // 回调 unset 必须触发 unset 处理器），同 op 自递归才跳过。
         let guard = match elem {
-            Some(e) => format!("E\x00{}\x00{}", stamp, e),
-            None => format!("W\x00{}", stamp),
+            Some(e) => format!("E\x00{}\x00{}\x00{}", stamp, e, op),
+            None => format!("W\x00{}\x00{}", stamp, op),
         };
         if !self.trace_active.insert(guard.clone()) {
             return Ok(false);
@@ -4875,6 +4902,11 @@ impl Interp {
                         }
                     }
                     return Err(e);
+                }
+                // read trace handler 删除了被追踪变量（trace-16.21/22）：
+                // tclsh 不再调用后续 read 处理器（快照已失效）。
+                if op == "read" && self.trace_set_of(base).is_none() {
+                    break;
                 }
             }
             Ok(fired)

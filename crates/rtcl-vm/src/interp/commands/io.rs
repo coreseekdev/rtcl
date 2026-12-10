@@ -500,9 +500,61 @@ pub fn cmd_source(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
 
 // ---------- file ----------
 
+/// `file delete -force` 的目录可删性预处理（tclUnixFCmd.c DoRemoveDirectory：
+/// 删除本目录前 chmod `u+rwx`——**只对本层**；子目录在遍历打开阶段仍按
+/// 原权限失败（fCmd-20.1：mode 0 的子目录使 delete 报 EACCES）。
+/// 尽力而为：宿主非本地文件系统时 metadata 失败即跳过。
 #[cfg(feature = "file")]
-/// 目录递归拷贝（tclFCmd.c CopyDirectory 机制——`file copy dir dst`
-/// 深拷贝；dst 不存在 = 新建。逐项：目录递归、文件 host_fs.copy）。
+fn force_make_tree_writable(path: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(md) = std::fs::symlink_metadata(path) else { return };
+        let ft = md.file_type();
+        if ft.is_symlink() || !ft.is_dir() {
+            return;
+        }
+        let mode = md.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = std::fs::set_permissions(
+                path,
+                std::fs::Permissions::from_mode(mode | 0o700),
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// 复制一个符号链接（保留链接文本；目标可悬空）。
+#[cfg(feature = "file")]
+fn copy_one_symlink(target: &str, dst: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, dst)?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, dst)?;
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, dst);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "symbolic links are not supported",
+        ))
+    }
+}
+
+#[cfg(feature = "file")]
+/// 目录递归拷贝（tclUnixFCmd.c TclpObjCopyDirectory）：**目标必须不
+/// 存在、绝不合并**（空目录也不会合并）；失败返回出错的路径（errfile）
+/// + errno，由调用方按 tclFCmd.c 的形状组装文案。
 fn copy_dir_recursive(
     interp: &mut Interp,
     src: &str,
@@ -510,25 +562,63 @@ fn copy_dir_recursive(
 ) -> std::result::Result<(), (String, std::io::Error)> {
     interp
         .host_fs
-        .mkdir(dst, true)
-        .map_err(|e| (format!("error copying \"{}\" to \"{}\"", src, dst), e))?;
+        .mkdir(dst, false)
+        .map_err(|e| (dst.to_string(), e))?;
     let entries = interp
         .host_fs
         .list_dir(src)
-        .map_err(|e| (format!("error copying \"{}\" to \"{}\"", src, dst), e))?;
+        .map_err(|e| (src.to_string(), e))?;
     for name in entries {
         let s = format!("{}/{}", src.trim_end_matches('/'), name);
         let d = format!("{}/{}", dst.trim_end_matches('/'), name);
-        if interp.host_fs.is_dir(&s) {
+        if let Ok(link_target) = interp.host_fs.read_link(&s) {
+            copy_one_symlink(&link_target, &d).map_err(|e| (d, e))?;
+        } else if interp.host_fs.is_dir(&s) {
             copy_dir_recursive(interp, &s, &d)?;
         } else {
             interp
                 .host_fs
                 .copy(&s, &d)
-                .map_err(|e| (format!("error copying \"{}\" to \"{}\"", s, d), e))?;
+                .map_err(|e| (s, e))?;
         }
     }
     Ok(())
+}
+
+/// tclFCmd.c CopyRenameOneFile 的错误文案：`error copying|renaming "src"`
+/// + （errfile != src 时）` to "dst"` + （errfile != dst 时）`: "errfile"`
+/// + `: <posix>`。errfile 是内核失败的**实际**路径（源/目标/内层）。
+#[cfg(feature = "file")]
+fn copy_rename_error(
+    interp: &mut Interp,
+    verb: &str,
+    src: &str,
+    dst: &str,
+    errfile: &str,
+    e: &std::io::Error,
+) -> Error {
+    let mut prefix = format!("error {} \"{}\"", verb, src);
+    if errfile != src {
+        prefix.push_str(&format!(" to \"{}\"", dst));
+        if errfile != dst {
+            prefix.push_str(&format!(": \"{}\"", errfile));
+        }
+    }
+    posix_error(interp, prefix, e)
+}
+
+/// `file copy/rename` 的目录目标拼名（tclFCmd.c CopyRenameOneFile）：
+/// 尾名取源路径最后一段；源尾为空（如 "/"）时目标就是目录本身——
+/// 不得产出 `dir/` 形态（fCmd-3.15 钉形：错误文案用 "td1" 非 "td1/"）。
+#[cfg(feature = "file")]
+fn join_into_dir(dir: &str, src: &str) -> String {
+    let tail = src.rsplit('/').next().unwrap_or(src);
+    let base = dir.trim_end_matches('/');
+    if tail.is_empty() {
+        base.to_string()
+    } else {
+        format!("{}/{}", base, tail)
+    }
 }
 
 #[cfg(feature = "file")]
@@ -986,6 +1076,9 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         crate::error::ErrorCode::Generic,
                     ));
                 }
+                if force && !is_link && interp.host_fs.is_dir(p) {
+                    force_make_tree_writable(p);
+                }
                 interp.host_fs.delete(p).map_err(|e| {
                     posix_error(interp, format!("error deleting \"{}\"", p), &e)
                 })?;
@@ -1042,11 +1135,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             for src_i in start..start + nsources {
                 let src = args[src_i].as_str();
                 let dst = if target_is_dir {
-                    format!(
-                        "{}/{}",
-                        given.trim_end_matches('/'),
-                        src.rsplit('/').next().unwrap_or(src)
-                    )
+                    join_into_dir(given, src)
                 } else {
                     given.to_string()
                 };
@@ -1065,32 +1154,61 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         crate::error::ErrorCode::Generic,
                     ));
                 }
+                // -force 的类型不兼容守卫（tclFCmd.c CopyRenameOneFile）：
+                // 目录不得覆盖文件、文件不得覆盖目录——在 rename 前报
+                // 结构化文案（fCmd-6.13/6.14/9.15/9.16）。
+                if force && interp.host_fs.exists(&dst) {
+                    let src_is_dir = interp.host_fs.is_dir(src);
+                    let dst_is_dir = interp.host_fs.is_dir(&dst);
+                    if src_is_dir && !dst_is_dir {
+                        return Err(Error::runtime(
+                            format!(
+                                "can't overwrite file \"{}\" with directory \"{}\"",
+                                dst, src
+                            ),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                    if !src_is_dir && dst_is_dir {
+                        return Err(Error::runtime(
+                            format!(
+                                "can't overwrite directory \"{}\" with file \"{}\"",
+                                dst, src
+                            ),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                }
                 let rn = interp.host_fs.rename(src, &dst);
                 if let Err(e) = rn {
                     // 跨设备（fCmd-12.9/12.10 钉形——tclFCmd.c
                     // TclFileRenameCmd 的 EXDEV → copy+delete 回退；
                     // 文件=逐字节拷、目录=递归深拷后删源）。
                     if e.raw_os_error() == Some(libc_exdev()) {
-                        let cp: std::result::Result<(), (String, std::io::Error)> =
-                            if interp.host_fs.is_dir(src) {
-                                copy_dir_recursive(interp, src, &dst).map(|_| ())
-                            } else {
-                                interp
-                                    .host_fs
-                                    .copy(src, &dst)
-                                    .map_err(|e| {
-                                        (
-                                            format!("error copying \"{}\" to \"{}\"", src, dst),
-                                            e,
-                                        )
-                                    })
-                                    .map(|_| ())
-                            };
-                        cp.map_err(|(m, e2)| posix_error(interp, m, &e2))?;
+                        if interp.host_fs.is_dir(src) {
+                            copy_dir_recursive(interp, src, &dst)
+                                .map_err(|(errfile, e2)| {
+                                    copy_rename_error(interp, "renaming", src, &dst, &errfile, &e2)
+                                })?;
+                        } else {
+                            interp.host_fs.copy(src, &dst).map_err(|e2| {
+                                copy_rename_error(interp, "renaming", src, &dst, &dst, &e2)
+                            })?;
+                        }
                         interp
                             .host_fs
                             .delete(src)
                             .map_err(|e2| posix_error(interp, format!("error deleting \"{}\"", src), &e2))?;
+                    } else if e.raw_os_error() == Some(22) {
+                        // tclFCmd.c CopyRenameOneFile：rename EINVAL =
+                        // 目录移入自身/卷边界（fCmd-9.14.3 钉形；EC NONE）。
+                        return Err(Error::runtime(
+                            format!(
+                                "error renaming \"{}\" to \"{}\": trying to rename a volume or move a directory into itself",
+                                src, dst
+                            ),
+                            crate::error::ErrorCode::Generic,
+                        ));
                     } else {
                         return Err(posix_error(
                             interp,
@@ -1129,11 +1247,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             for src_i in start..start + nsources {
                 let src = args[src_i].as_str();
                 let dst = if target_is_dir {
-                    format!(
-                        "{}/{}",
-                        given.trim_end_matches('/'),
-                        src.rsplit('/').next().unwrap_or(src)
-                    )
+                    join_into_dir(given, src)
                 } else {
                     given.to_string()
                 };
@@ -1144,6 +1258,17 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         &std::io::Error::from_raw_os_error(libc_enoent()),
                     ));
                 }
+                // 符号链接按链接本体复制（tclFCmd.c：不跟随——fCmd-21.7.2/
+                // 21.8.2 的 dangling/type 钉形）。
+                if let Ok(link_target) = interp.host_fs.read_link(src) {
+                    if force && interp.host_fs.exists(&dst) {
+                        let _ = interp.host_fs.delete(&dst);
+                    }
+                    copy_one_symlink(&link_target, &dst).map_err(|e| {
+                        copy_rename_error(interp, "copying", src, &dst, &dst, &e)
+                    })?;
+                    continue;
+                }
                 if !force && interp.host_fs.exists(&dst) {
                     super::list::set_error_code(interp, "POSIX EEXIST {file exists}");
                     return Err(Error::runtime(
@@ -1153,11 +1278,34 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         crate::error::ErrorCode::Generic,
                     ));
                 }
+                // -force 类型不兼容守卫（同 rename；fCmd-10.9/10.10）。
+                if force && interp.host_fs.exists(&dst) {
+                    let src_is_dir = interp.host_fs.is_dir(src);
+                    let dst_is_dir = interp.host_fs.is_dir(&dst);
+                    if src_is_dir && !dst_is_dir {
+                        return Err(Error::runtime(
+                            format!(
+                                "can't overwrite file \"{}\" with directory \"{}\"",
+                                dst, src
+                            ),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                    if !src_is_dir && dst_is_dir {
+                        return Err(Error::runtime(
+                            format!(
+                                "can't overwrite directory \"{}\" with file \"{}\"",
+                                dst, src
+                            ),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                }
                 // 目录源 = 递归深拷贝（tclFCmd.c CopyDirectory；目录
                 // 尾名解出的 dst 已含 dir/tail 形）。
                 if interp.host_fs.is_dir(src) {
-                    copy_dir_recursive(interp, src, &dst).map_err(|e| {
-                        posix_error(interp, e.0, &e.1)
+                    copy_dir_recursive(interp, src, &dst).map_err(|(errfile, e)| {
+                        copy_rename_error(interp, "copying", src, &dst, &errfile, &e)
                     })?;
                     continue;
                 }
@@ -1243,7 +1391,23 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     format!("{}/{}", dir.to_string_lossy(), target_word)
                 }
             };
-            if !interp.host_fs.exists(&resolved) {
+            // ENOENT 分类（tclFCmd.c TclFileLinkCmd）：先看 linkname 的
+            // 父目录——父目录缺失 → POSIX ENOENT 文案；否则（非显式
+            // symbolic）目标缺失 → target doesn't exist 文案。
+            let link_parent = std::path::Path::new(new_name)
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default();
+            let parent_missing = !link_parent.as_os_str().is_empty()
+                && !interp.host_fs.exists(&link_parent.to_string_lossy());
+            if parent_missing {
+                return Err(posix_error(
+                    interp,
+                    format!("could not create new link \"{}\"", new_name),
+                    &std::io::Error::from_raw_os_error(libc_enoent()),
+                ));
+            }
+            if !kind_sym && !interp.host_fs.exists(&resolved) {
                 return Err(Error::runtime(
                     format!(
                         "could not create new link \"{}\": target \"{}\" doesn't exist",

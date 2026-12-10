@@ -46,6 +46,8 @@ run relocated-bin bash judge/gates/relocated-bin.sh
 # miniz_oxide 编码器布局 self-oracle（acceptance known-skip 的配套看护；
 # 官方 zlib.test 4 例为系统 zlib 布局钉形，见 specs/DIVERGENCES.md）。
 run zlib-layout bash judge/gates/zlib-layout.sh
+# tclFCmd.c 机制面文件门（官方 fCmd.test，Failed=0）。
+run fcmd bash judge/gates/fcmd.sh
 # X15（ARCH-TODO R5，2026-12-07 接入）：perf-lint 静态红线随速跑集
 # （expect 注记漂移守卫——report 模式 rc=0，红线面即 quick 可见）。
 run perf-lint bash judge/gates/perf-lint.sh

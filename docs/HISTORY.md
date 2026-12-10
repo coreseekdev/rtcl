@@ -75,7 +75,7 @@
 | 2026-12-08 | TIP#280 + timer 收尾 | info.test 283/288；timer.test 136/136 |
 | 2026-12-09 | 第三轮 + io 挂面清零 | 快照事件泵、err 状态机、stdin 通道、fcopy 方向律；io 481/0 |
 | 2026-12-10 | 第四/五轮 zlib | miniz_oxide fork/vendor 预设字典；zlib 68/4；ERR 第二轮（UAF panic 修复） |
-| 2026-12-10 | 第六轮（本轮） | wasm 三轨构建归零；flush 顺序；zlib FDICT 头合法性（40cda3a5） |
+| 2026-12-10 | 第六轮（本轮） | wasm 三轨构建归零；flush 顺序；zlib FDICT 头/布局裁定；error-2.3/2.6 与 fCmd 231/0（tclFCmd 机制） |
 
 ## 4. 旧文档迁移映射
 

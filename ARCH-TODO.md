@@ -38,7 +38,7 @@
 | 项 | 内容 | 归因 / 下一步 |
 |---|---|---|
 | zlib 编码器布局（已裁定） | 官方 4 例（7.8 +15B、12.1 −9B、12.2 −1B、8.16 +377B）断言系统 zlib 长度；解压内容/长度全等 | **已按引擎差异处置**：`judge/acceptance/known-skips.txt` 经官方 tcltest `-skip` 跳过（不改 `.refer`）；`judge/gates/zlib-layout.sh` 以 miniz 输出为 self-oracle 钉形。reopen = 移植 zlib deflate/换兼容引擎 |
-| fCmd 长尾 | `file`/`unixFCmd`/`fileN` 残余失败块（以 `tools/acceptance.sh` 复跑为准） | 逐条 CopyRenameOneFile/mkdir/glob 9.1 契约长尾 |
+| unixFCmd / fileN 长尾 | `unixFCmd.test` 仍挂（1.1 EACCES、2.3 块设备）+ fileN 残余块（以 `tools/acceptance.sh` 复跑为准） | 逐条 unix 低层 attr/device 面；fCmd.test 已 231/0（`judge/gates/fcmd.sh` 常驻） |
 | oo.test 余 57 | `oo::singleton` mixin、`-errorstack` 合成帧、`::oo::ObjN` 跨 interp 全局计数、`nextto` usage 角落 | 机制已建（类链/委托/槽/可见性），余为细节面 |
 | clock 余差 | clock.test 对拍余 1482 面：msgcat idx-tree 缓存序、tclGetDate lexer 数字域、%E 长尾、DST-hole 相对秒、debug 构建 tm::path | `judge/clock-gate` 在岗 |
 | socket 阻塞 connect 事件泵 | `io-29.34` 类：connect 等待中的嵌套事件循环（Tcl_OpenTcpClient 对位）未展开 | 需事件泵在阻塞连接期间可重入 |
@@ -129,7 +129,15 @@
 - [x] wasm32-unknown-unknown 默认/core、wasm32-wasip1 wasi 三轨构建归零：clock_date 随 clock 特性门、std 下 host_fs 在席、file/io 专属面按特性门收口、unix fd/libc 按 libc 提供特性（clock/net/exec）分档、非 unix `open |…` 清晰不可用（`40cda3a5`）。
 - [x] `flush` 顺序改正为 Tcl_Flush 语义（先排 stage 再 flush 通道本体）——修复 zlib push `-checksum` 初值滞留与 async socket 死路 flush 报错错位（chan_io_p23/pushchan_* 探针回归共因）。
 - [x] zlib 解压前置 FDICT 判定加 RFC1950 头合法性——garbage 回 data error，不再误报 need dictionary。
-- [x] quick-gates 18/18 绿；io,file / regexp-lite,io,file / regexp,io,file 组合构建绿。
+- [x] quick-gates 20/20 绿；io,file / regexp-lite,io,file / regexp,io,file 组合构建绿。
+- [x] **fCmd.test 231/0**（file copy/rename/delete/link 机制面对齐 tclFCmd.c/tclUnixFCmd.c）：
+  - `-force` 类型不兼容守卫（目录↔文件，fCmd-6.13/6.14/9.15/9.16/10.9/10.10）；
+  - 目录拷贝不合并（`TclpObjCopyDirectory` 目标必须不存在，fCmd-21.12/6.27）；
+  - errfile 形状文案 `error copying|renaming "src"( to "dst")(: "inner"): posix`（6.23/6.24/6.26/6.28/8.3）；
+  - `delete -force` 仅对本层目录 chmod `u+rwx`（子目录保持原权限，4.14/9.1/20.1 三面同 oracle）；
+  - 符号链接按本体复制（dangling/link-in-dir，21.7.2/21.8.2/21.9）；`file link` ENOENT 分类（28.10.1）；
+  - rename EINVAL → “trying to rename a volume or move a directory into itself”（9.14.3）；目录目标拼名去尾斜杠（3.15）。
+  门禁：`judge/gates/fcmd.sh`（官方 all.tcl 单文件，Failed=0）。
 
 ## 3. 历史入口
 

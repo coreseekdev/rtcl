@@ -99,6 +99,31 @@ pub(crate) fn flush_out_stage_pre(interp: &mut Interp, id: &str) -> Result<()> {
     mapped.map_err(|e| flush_io_err(interp, id, &e))
 }
 
+impl Interp {
+    /// 进程退出前的通道冲刷（TIP#398 / tclIO.c TclFinalizeIOSubsystem）：
+    /// **阻塞**通道把 stage + 通道输出缓冲全量外送；**非阻塞**通道丢弃
+    /// （退出不因对端不读而阻塞、也不报 EPIPE——io-29.33 阻塞文件被冲刷
+    /// 而 io-29.33b 非阻塞 stdout 不冲刷）。宿主在 drop 解释器前调用。
+    pub fn flush_on_exit(&mut self) {
+        for id in self.channels.ids_in_order() {
+            let blocking = self
+                .channels
+                .config(&id)
+                .map(|c| c.blocking)
+                .unwrap_or(false);
+            if !blocking {
+                continue;
+            }
+            let _ = flush_out_stage_pre(self, &id);
+            if let Some(mut ch) = self.channels.get_mut(&id) {
+                if ch.is_writable() {
+                    let _ = ch.flush();
+                }
+            }
+        }
+    }
+}
+
 fn io_err_str(msg: impl std::fmt::Display) -> Error {
     Error::runtime(msg.to_string(), crate::error::ErrorCode::Io)
 }
@@ -1112,8 +1137,9 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if is_copy_source(interp, chan_id) {
         return Err(copy_busy_error(interp, chan_id, true));
     }
-    // stage 排空前置（读面 out_buf 排空契约的 stage 对称面）。
-    flush_out_stage_pre(interp, chan_id)?;
+    // 读不冲写：Tcl_GetsObj/Read 不调 FlushChannel（io-36.1.1：
+    // r+ 管道 gets 前未 flush 的 puts 数据仍留输出缓冲，gets 应见
+    // fblocked=1；原形前置 stage 排空把脚本提前送给子进程）。
     // X13/io.test io-6.7（2026-12-09）：`-blocking 0` 的 gets 由
     // **fd 层 O_NONBLOCK** 承接（set_sock_blocking → fill_buf EAGAIN →
     // 空表 + would_block 位 → gets = -1/blocked，数据留缓冲不消耗）。
@@ -1338,8 +1364,15 @@ pub fn cmd_eof(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !interp.channels.contains(chan_id) {
         return Err(chan_not_found(interp, chan_id));
     }
+    // Tcl 的 EOF 是**逻辑位**：通道缓冲（filter 字节/字符残料）非空时
+    // 即使底层 fd 已见 EOF 也报 0——数据消费完才算 eof（io-48.2：文件
+    // 批量入 filter 后处理器按行推进，eof 在末行后变 1）。
+    let has_buf = interp.channels.config(chan_id).map(|c| {
+        !c.read_bytes.is_empty() || !c.read_pending.is_empty() || !c.read_chars.is_empty()
+    }).unwrap_or(false);
     let mut ch = interp.channels.get_mut(chan_id).unwrap();
-    Ok(Value::from_bool(ch.eof()))
+    let eof = ch.eof();
+    Ok(Value::from_bool(eof && !has_buf))
 }
 
 // ---------- flush ----------
@@ -3696,9 +3729,21 @@ let mut ch = interp.channels.get_mut(chan_id).unwrap();
             .map(|cfg| cfg.out_stage.len())
             .unwrap_or(0)
     };
+    // 5.9（reflected）：gets 预读留下的 handler 数据（ReflectedChannel
+    // ::read_buf）同样计入「缓冲未消费输入」（io-53.17 `chan pending
+    // input` = 102 钉形）。
+    let refl_held = if reading {
+        interp
+            .reflected
+            .get(chan_id)
+            .map(|r| r.read_buf.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let mut ch = interp.channels.get_mut(chan_id).unwrap();
     Ok(Value::from_int(if reading {
-        (held_filter + ch.pending_input()) as i64
+        (held_filter + refl_held + ch.pending_input()) as i64
     } else {
         (held_filter + ch.pending_output()) as i64
     }))
@@ -4192,14 +4237,49 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
             // 根因）；非 reflected 源走 A 的拷贝块读（阶段机感知面）。
             let chunk = if interp.reflected.contains_key(&from) {
                 // iocmd-32.3（oracle 钉形，X13）：reflected 源走 handler
-                // 的 read 方法；错误已是 Tcl 形。
-                match reflected_pull_chunk_ref(interp, &from, want) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
-                        return Err(e);
+                // 的 read 方法；错误已是 Tcl 形。io-53.13：handler 错误
+                // 以 `error reading "<chan>": <msg>` 交出；`EAGAIN` 是
+                // 阻塞信号（tclIORChan ErrnoReturn）→ 重试（io-53.15/16）。
+                // io-53.17：先消费通道 buffer 残料（gets 预读留下的
+                // read_buf），handler 只在残料尽后拉取——oracle
+                // `chan pending input` 非零即此残料。
+                let mut buffered = {
+                    match interp.reflected.get_mut(&from) {
+                        Some(r) if !r.read_buf.is_empty() => {
+                            let take = want.min(r.read_buf.chars().count());
+                            let b = r
+                                .read_buf
+                                .char_indices()
+                                .nth(take)
+                                .map(|(i, _)| i)
+                                .unwrap_or(r.read_buf.len());
+                            let rest = r.read_buf.split_off(b);
+                            std::mem::replace(&mut r.read_buf, rest)
+                        }
+                        _ => String::new(),
+                    }
+                };
+                if buffered.is_empty() {
+                    loop {
+                        match reflected_pull_chunk_ref(interp, &from, want) {
+                            Ok(c) => {
+                                buffered = c;
+                                break;
+                            }
+                            Err(e) => {
+                                if e.to_string() == "EAGAIN" {
+                                    continue;
+                                }
+                                sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
+                                return Err(Error::runtime(
+                                    format!("error reading \"{}\": {}", from, e.to_string()),
+                                    crate::error::ErrorCode::Io,
+                                ));
+                            }
+                        }
                     }
                 }
+                buffered
             } else {
                 // 非 reflected 源走 A 的拷贝块读（阶段机感知面）；io 错
                 // 误经 posix_error 映射（EILSEQ 文案 + POSIX EC——
@@ -4229,13 +4309,33 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 break;
             }
             let chars = chunk.chars().count() as i64;
-            let chunk = if src_enc == "binary" && dst_enc != "binary" {
-                let raw: Vec<u8> = chunk.chars().map(|c| (c as u32 & 0xFF) as u8).collect();
-                crate::encoding::decode(&raw, "utf-8")
-            } else {
-                chunk
-            };
+            // binary 源读到的是**字节串对象**：Tcl 9 的字节数组字符串表示
+            // 按 Latin-1 字符看待（`encoding convertto utf-8 [binary format
+            // H* c3a9]` → c383c2a9）。真实编码目标按这些字符查目标表——
+            // koi8-r 无 U+00D0 → strict 判废（io-52.11 的 EILSEQ）。原形
+            // 「按 UTF-8 重解码」把字节 D0 90 解成 U+0410 反而可编码。
             let written = {
+                if interp.reflected.contains_key(&to) {
+                    // io-53.14：reflected 目标走 handler 的 write 方法（占位
+                    // 通道直写是 no-op，错误不上抛——原形返回 0）；EAGAIN
+                    // 为阻塞信号重试；其余错误 `error writing "<chan>": <msg>`。
+                    loop {
+                        match reflected_write(interp, &to, &chunk) {
+                            Ok(_) => break,
+                            Err(e) => {
+                                if e.to_string() == "EAGAIN" {
+                                    continue;
+                                }
+                                sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
+                                return Err(Error::runtime(
+                                    format!("error writing \"{}\": {}", to, e.to_string()),
+                                    crate::error::ErrorCode::Io,
+                                ));
+                            }
+                        }
+                    }
+                    chars as usize
+                } else {
                 let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(&to).unwrap();
                 // 目标 binary + 源为真实编码：写 UTF-8 内部字节（tclsh
                 // Tcl_WriteObj 的字节串/字符串差异；puts 不适用）。
@@ -4285,9 +4385,8 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                 };
                 let _ = ch.flush();
                 n
+                }
             };
-            // 计数 = 字符数（oracle same-full 钉形：utf-8 "héllo" 6 字
-            // 节 5 字符 → 5；两种编码同一规则）。
             let _ = written;
             copied += chars;
         }
@@ -4628,14 +4727,26 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
             }
             CopyStep::Done(total) => {
                 // oracle CopyData 终面（tclIO.c 9676）：FlushChannel 排
-                // 目标输出队列——stage 滞留全量出射（尽力面，错误仍走
-                // 回调收束流程）。
+                // 目标输出队列。先还原阻塞旗——**阻塞目标**（含 fcopy
+                // 期间被强制非阻塞的标准流）此时才能把通道溢出队列真排空
+                // （io-53.4：原序先冲 stage 后还原，残留队列无人再泵 =
+                // 退出丢 4160 字节）；随后 stage 全量出射 + 队列排空。
+                restore_copy_source_blocking(interp, &job);
+                restore_copy_target(interp, &job);
+                let to_blocking = interp
+                    .channels
+                    .config(&job.to)
+                    .map(|c| c.blocking)
+                    .unwrap_or(true);
                 let _ = flush_out_stage_pre(interp, &job.to);
+                if to_blocking {
+                    if let Some(mut ch) = interp.channels.get_mut(&job.to) {
+                        let _ = crate::channel::drain_out_queue_for_close(&mut *ch);
+                    }
+                }
                 if std::env::var_os("RTCL_53DBG").is_some() {
                     eprintln!("53DBG pump-done total={} job-from={} job-to={}", total, job.from, job.to);
                 }
-                restore_copy_source_blocking(interp, &job);
-                restore_copy_target(interp, &job);
                 fired += 1;
                 let invocation = if let Some(errmsg) = &job.error {
                     // oracle CopyData 错误收束面：回调收 (total, errmsg)
@@ -5168,6 +5279,24 @@ fn reflected_gets(interp: &mut Interp, chan_id: &str) -> Result<Option<Option<St
         }
         if let Some(r) = interp.reflected.get_mut(chan_id) {
             r.read_buf.push_str(&chunk);
+        }
+        // 非阻塞面（[10dc6daa37]，io-33.11/12/13）：本次 handler 数据
+        // 仍无行界 → gets = **空串**（数据 HOLD 到下次；oracle 逐次
+        // 返回 {}，行在后续 chunk 补上行界时交出）。阻塞面继续读到行界。
+        let blocking = interp
+            .channels
+            .config(chan_id)
+            .map(|c| c.blocking)
+            .unwrap_or(true);
+        if !blocking {
+            let no_nl = interp
+                .reflected
+                .get(chan_id)
+                .map(|r| !r.read_buf.contains('\n'))
+                .unwrap_or(false);
+            if no_nl {
+                return Ok(Some(Some(String::new())));
+            }
         }
     }
 }

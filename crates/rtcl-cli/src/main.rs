@@ -29,6 +29,8 @@ struct Session(Interp);
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // TIP#398：退出冲刷只对阻塞通道（非阻塞丢弃，不阻塞/不报错）。
+        self.0.flush_on_exit();
         self.0.abandon_channels();
     }
 }

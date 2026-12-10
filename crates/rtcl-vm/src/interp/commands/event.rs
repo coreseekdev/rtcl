@@ -485,6 +485,15 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let varname = args[1].as_str();
+    // tclEvent.c VwaitObjCmd：Tcl_TraceVar2(..., TCL_GLOBAL_ONLY)——
+    // vwait 的变量**恒在全局命名空间**解析（裸名 = ::v，`ns::v` =
+    // ::ns::v）。ns-eval 语境里裸 `vwait v` 盯 ::v，而 `after 100 set v 1`
+    // 的回调亦在全局求值写 ::v（io-29.31 的 vwait 永等根因）。
+    let gvname = if varname.starts_with("::") {
+        varname.to_string()
+    } else {
+        format!("::{}", varname)
+    };
 
     // X13（tclsh vwait = **写 trace** 律，2026-12-07）：vwait 挂写
     // trace、事件写入即置旗——值轮询漏**同值重写**（timer-1.1.2 钉形：
@@ -492,7 +501,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !interp.cmd.is_live("__rtcl_vwait_mark") {
         let _ = interp.eval("proc ::__rtcl_vwait_mark {args} {set ::__rtcl_vwait_fired 1}");
     }
-    let quoted = crate::value::tcl_quote(varname);
+    let quoted = crate::value::tcl_quote(&gvname);
     let _ = interp.eval(&format!(
         "catch {{trace remove variable {} write ::__rtcl_vwait_mark}}; set ::__rtcl_vwait_fired 0; trace add variable {} write ::__rtcl_vwait_mark",
         quoted, quoted
@@ -553,11 +562,11 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .collect();
             if interp.event_queue.is_empty() && !watchable {
                 if std::env::var_os("RTCL_X13_DBG").is_some() {
-                    let dv = interp.get_var(varname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
+                    let dv = interp.get_var(&gvname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
                     eprintln!("X13DBG would-forever var={} val={} frames={} lvl0={} q={}", varname, dv, interp.frames.len(), interp.ns_level0.len(), interp.event_queue.len());
                 }
                 if std::env::var_os("RTCL_X13_DBG").is_some() {
-                    let dv = interp.get_var(varname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
+                    let dv = interp.get_var(&gvname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
                     let fr = interp.frames.len();
                     eprintln!("X13DBG would-forever var={} val={} frames={} lvl0={}", varname, dv, fr, interp.ns_level0.len());
                 }

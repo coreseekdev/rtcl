@@ -1769,11 +1769,10 @@ pub(crate) fn channel_read_chars_cfg(
     if count == 0 {
         return Ok(String::new());
     }
-    // EOF 位已置的通道（eofchar 命中/真 EOF）：tclsh 后续读立即得
-    // 空串。残余非空时不信任 EOF 位（review M1 防线：截断尾排空
-    // 前不得吞数据），落读路径排空后自然收束。
+    // EOF 位不短路读尝试（[Bug 5adc350683]：EOF 后文件增长/管道新数据
+    // 仍可读——首读清旗，真 EOF 由下层重判。残余非空时不信任 EOF 位）。
     if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
-        return Ok(String::new());
+        ch.clear_at_eof();
     }
     let enc = cfg.encoding.clone();
     let mut out = String::new();
@@ -1831,11 +1830,10 @@ pub(crate) fn channel_read_copy_chunk_cfg(
     cfg: &mut ChannelConfig,
     want: usize,
 ) -> io::Result<String> {
-    // EOF 位已置（含 eofchar 命中面——io-52.17/18/19 钉形：copy 在
-    // eofchar 处收束 = 上一 chunk 的 set_at_eof，本 chunk 入口即空）：
-    // 残余非空时不信任 EOF 位（review M1 防线同 read 面）。
+    // 同 read：[Bug 5adc350683] 不短路——清旗后由下层重判（eofchar
+    // 命中面下一读仍在该字节处再命中，收束语义不变）。
     if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
-        return Ok(String::new());
+        ch.clear_at_eof();
     }
     let mut out = String::new();
     let enc = cfg.encoding.clone();
@@ -1897,12 +1895,11 @@ pub(crate) fn channel_read_line_cfg(
     ch: &mut dyn Channel,
     cfg: &mut ChannelConfig,
 ) -> io::Result<Option<String>> {
-    // EOF 位已置：gets 立即 -1（tclsh 状态机）。残余非空时不信任
-    // EOF 位（review M1 防线同 read 面）。EOF 面 = 非 blocked
-    // （io-48.3：eof 旗优先于 EWOULDBLOCK 残留位）。
+    // [Bug 5adc350683]：EOF 后 gets 仍尝试读（新数据可读且清 eof）；
+    // 真 EOF 由 line 机重判。EOF 面 = 非 blocked。
     if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
+        ch.clear_at_eof();
         ch.set_input_blocked(false);
-        return Ok(None);
     }
     // INPUT_SAW_CR 跳位（gets 入口——**汇流前**）：held/read_bytes 或
     // 通道窗口的首字节 \n 消费一次（CRLF 跨缓冲界——io-29.36.2 钉形）。
@@ -1963,6 +1960,13 @@ pub(crate) fn channel_read_line_cfg(
                 return Ok(None);
             }
         }
+        // 汇流读前探到 EOF 只是**预读观察**——Tcl 的 eof 旗在用户级
+        // 读触底时才落（io-48.2：末行消费后 eof 仍 0，下一次 gets 才
+        // 见 1；原形预读置位少一次事件）。filter 缓冲还持数据即清旗，
+        // 由行机在真正读空时重判。
+        if !cfg.read_bytes.is_empty() && ch.eof() {
+            ch.clear_at_eof();
+        }
     }
     let enc = cfg.encoding.clone();
     let mode = cfg.translation_in;
@@ -2003,10 +2007,9 @@ pub(crate) fn channel_read_all_cfg(
         cfg.input_encoding_error = false;
         return Err(io::Error::from_raw_os_error(84));
     }
-    // EOF 位已置：读立即空串（tclsh 状态机）。残余非空时不信任
-    // EOF 位（review M1 防线同 read 面）。
+    // 同 read（read_all）：[Bug 5adc350683] 清旗后由下层重判。
     if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
-        return Ok(String::new());
+        ch.clear_at_eof();
     }
     let enc = cfg.encoding.clone();
     let mut out = String::new();
@@ -2037,9 +2040,12 @@ pub(crate) fn channel_read_translated_bytes_cfg(
     cfg: &mut ChannelConfig,
     max: usize,
 ) -> io::Result<Vec<u8>> {
-    // 残余非空时不信任 EOF 位（review M1 防线同 read 面）。
-    if max == 0 || (ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty()) {
+    // 残余非空时不信任 EOF 位；EOF 位亦不短路（5adc350683）。
+    if max == 0 {
         return Ok(Vec::new());
+    }
+    if ch.eof() && cfg.read_bytes.is_empty() && cfg.read_pending.is_empty() {
+        ch.clear_at_eof();
     }
     // 快路径（前提同 fast_read_ok 的状态项）+ 实现支持块面：管线无
     // 残留时整片扫描；否则走原逐字节路径（不动）。
@@ -3002,6 +3008,10 @@ impl Channel for TcpChannel {
             let _ = self.ensure_connected();
         }
         if !self.failed && !self.out_buf.is_empty() {
+            // close 前隐式全量 flush：先把 fd 切回阻塞（tclsh CloseChannel
+            // 的 FlushChannel 等待排空——io-29.34 非阻塞 socket 9000 行
+            // close 后对端须收全），再排空溢出队列。
+            let _ = self.set_sock_blocking(true);
             let _ = self.drain_out_buf();
         }
         Ok(())
@@ -3560,7 +3570,7 @@ impl ChannelTable {
             cfg: ChannelConfig { buffering: Buffering::Line, encoding: sys_enc.clone(), ..Default::default() },
         })));
         table.channels.insert("stdout".to_string(), Rc::new(RefCell::new(ChanUnit {
-            ch: Box::new(OsStdout),
+            ch: Box::new(OsStdout { out_buf: Vec::new() }),
             cfg: ChannelConfig { buffering: Buffering::Line, encoding: sys_enc.clone(), ..Default::default() },
         })));
         table.channels.insert("stderr".to_string(), Rc::new(RefCell::new(ChanUnit {
@@ -3575,6 +3585,11 @@ impl ChannelTable {
         if !self.order.iter().any(|e| e == &id) {
             self.order.push(id);
         }
+    }
+
+    /// 注册序通道名快照（进程退出冲刷面按此序）。
+    pub fn ids_in_order(&self) -> Vec<ChannelId> {
+        self.order.clone()
     }
 
     fn untrack(&mut self, id: &str) {
@@ -4624,6 +4639,26 @@ fn std_fd_seek(_fd: i32, _whence: io::SeekFrom) -> io::Result<u64> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "invalid seek"))
 }
 
+/// 标准流 fd 的 O_NONBLOCK 切换（tclIO.c SetBlockMode：`fconfigure
+/// stdout -blocking 0` 落 fd 层——否则 TIP#398 的退出面 write 仍被内核
+/// 阻塞/EPIPE，io-29.33b）。
+#[cfg(unix)]
+fn set_fd_blocking(fd: i32, blocking: bool) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let new = if blocking {
+        flags & !libc::O_NONBLOCK
+    } else {
+        flags | libc::O_NONBLOCK
+    };
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, new) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 struct OsStdin {
     reader: BufReader<io::Stdin>,
     at_eof: bool,
@@ -4775,7 +4810,10 @@ impl Channel for OsStdin {
     fn channel_type(&self) -> &'static str { "tty" }
 }
 
-struct OsStdout;
+struct OsStdout {
+    /// 非阻塞溢出队列（emit_overflowable 面；TIP#398 退出不冲刷）。
+    out_buf: Vec<u8>,
+}
 
 impl Channel for OsStdout {
     fn read_bytes(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
@@ -4790,7 +4828,35 @@ impl Channel for OsStdout {
     fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
         io::stdout().write(data)
     }
-    fn flush(&mut self) -> io::Result<()> { io::stdout().flush() }
+    fn flush(&mut self) -> io::Result<()> {
+        // 非阻塞 stdout：溢队列尽力外送；WouldBlock 保留（不报错——
+        // io-29.33b 的 puts/flush 面 oracle rc=0；退出按 TIP#398 丢弃）。
+        if !self.out_buf.is_empty() {
+            let buf = std::mem::take(&mut self.out_buf);
+            let mut off = 0usize;
+            while off < buf.len() {
+                match io::stdout().write(&buf[off..]) {
+                    Ok(0) => break,
+                    Ok(n) => off += n,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(e),
+                }
+            }
+            if off < buf.len() {
+                self.out_buf = buf[off..].to_vec();
+            }
+        }
+        match io::stdout().flush() {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            other => other,
+        }
+    }
+    fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> {
+        Some(&mut self.out_buf)
+    }
+    fn pending_output(&self) -> usize {
+        self.out_buf.len()
+    }
     fn seek(&mut self, whence: io::SeekFrom) -> io::Result<u64> {
         std_fd_seek(1, whence)
     }
@@ -4798,6 +4864,29 @@ impl Channel for OsStdout {
         // LineWriter 可能持未落盘输出：先 flush 再探 fd 位。
         io::stdout().flush()?;
         std_fd_seek(1, io::SeekFrom::Current(0))
+    }
+    #[cfg(unix)]
+    fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
+        Some(set_fd_blocking(1, enable))
+    }
+    #[cfg(unix)]
+    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+        vec![1]
+    }
+    #[cfg(all(feature = "net", unix))]
+    fn poll_readiness(&mut self, _want_read: bool, want_write: bool) -> Option<Readiness> {
+        // 写溢出续传面（bg_flush_step 的 svc 门）：fd1 POLLOUT 即就绪。
+        let re = if want_write {
+            let mut pfd = libc::pollfd { fd: 1, events: libc::POLLOUT, revents: 0 };
+            let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, 0) };
+            if rc > 0 { pfd.revents } else { 0 }
+        } else {
+            0
+        };
+        Some(Readiness {
+            readable: false,
+            writable: want_write && (re & (libc::POLLOUT | libc::POLLHUP | libc::POLLERR) != 0),
+        })
     }
     fn eof(&self) -> bool { false }
     fn close(self: Box<Self>) -> io::Result<()> { Ok(()) }
@@ -4840,6 +4929,14 @@ impl Channel for OsStderr {
     fn tell(&mut self) -> io::Result<u64> {
         io::stderr().flush()?;
         std_fd_seek(2, io::SeekFrom::Current(0))
+    }
+    #[cfg(unix)]
+    fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
+        Some(set_fd_blocking(2, enable))
+    }
+    #[cfg(unix)]
+    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+        vec![2]
     }
     fn eof(&self) -> bool { false }
     fn close(self: Box<Self>) -> io::Result<()> { Ok(()) }

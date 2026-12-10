@@ -2746,3 +2746,35 @@ def show(label, lines, env=None, args=None):
 | oo 余 57 | singleton mixin/-errorstack/跨 interp ObjN 计数/nextto usage | 前轮已归档 |
 | clock 余差 | msgcat idx-tree/tclGetDate lexer 数字域/%E/DST | 前轮已归档 |
 | socket 阻塞 connect 事件泵 | io-29.34 类（Tcl_OpenTcpConn 在 connect 等待中泵事件） | Tcl_OpenTcpClient 嵌套事件循环对位，本轮未展开 |
+
+## 第五轮（2026-12-10）——zlib 预设字典 + miniz_oxide fork/vendor
+
+### 变更
+
+- **fork/vendor**：`coreseekdev/miniz_oxide` 分支 `rtcl-dictionary`
+  （base b28c237 / 0.9.1）新增预设字典支持，vendor 至
+  `vendor/miniz_oxide`（workspace 改 path 依赖）：
+  - `CompressorOxide::set_dictionary`（deflateSetDictionary 语义：LZ
+    历史 + 哈希链 + code_buf_dict_pos 对齐）；
+  - `InflateState::set_dictionary`（窗口预置 + 距离历史；
+    FINISH-first-call 直接输出路径在预置时禁用）；
+  - `DecompressorOxide::set_dictionary_history`（State::Start 不再遮蔽
+    预置历史）。
+  - 同时把 0.8.9 → 0.9.1（>0.8.4，无 Rust 1.81 压缩性能回归问题）。
+- rtcl zlib 面：压缩侧 -dictionary 真正使用字典历史；解压侧 FDICT
+  头识别/剥离 + 引擎窗口预置；`fconfigure -dictionary` / `put
+  -dictionary` 均落入引擎。
+
+### 门禁
+
+zlib.test **64/8 → 68/4**（8.5/8.8/8.9/8.10/8.11/8.12/8.13/8.14/8.15
+诸字典面全绿）；其余全部原生门禁不回退：judge 97、sweep 0、crash
+134、stdlib 21、chan 42、io 481/0、unit 904、oo 315/57、clock 3/0、
+fuzz 4 PASS、bench 8 OK。
+
+### 余项
+
+| 项 | 内容 | 归因 |
+|---|---|---|
+| zlib 余 4 | zlib-7.8 / 12.1 / 12.2 / 8.16：压缩字节长与 oracle（系统 zlib）差 1–15 字节 / 8.16 比例差 0.65% | **deflate 算法输出布局**：miniz_oxide 与 zlib 的块划分/lazy 匹配不同；解压内容全等。需移植 zlib deflate 或换 zlib 兼容引擎（另案） |
+| **wasm32 构建** | `cargo build -p rtcl-wasm --target wasm32-unknown-unknown` 在 **7b544a2d（合并基）即 73 错**（非本轮引入）：`commands/mod.rs:24` clock_date cfg 泄漏 17 处；`std::os::unix` 直用散在 channel/vars/vm_exec/oo/zlib 等 | 既有门禁缺口（Agent.md quick-gates 含 wasm32，实际长期红）；单独立项修复 |

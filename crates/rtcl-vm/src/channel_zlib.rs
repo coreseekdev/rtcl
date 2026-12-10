@@ -516,17 +516,30 @@ impl Channel for ZlibTransformChannel {
     }
 
     fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
-        // oracle 时序：变换把写入滞留到 flush 才喂引擎（checksum 在
-        // flush 后才动——checksum-after-flush 钉形）；line 缓冲见换行即
-        // 喂引擎（chanres 批钉形）；压缩产出再滞留到定稿才外送。
+        // oracle 时序：Full 缓冲把写入滞留到 flush 才喂引擎（checksum
+        // 在 flush 后才动——checksum-after-flush 钉形）；Line 见换行即
+        // 喂；**None 即写即喂**（zlib-8.9：`-buffering none` 后 puts 即
+        // 可查 -checksum 为 adler(body)）；压缩产出再滞留到定稿才外送。
         self.in_buf.extend_from_slice(data);
-        if self.buffering == crate::channel::Buffering::Line
-            && self.engine.compressing()
-            && data.contains(&b'\n')
-        {
+        let feed_now = self.engine.compressing()
+            && match self.buffering {
+                crate::channel::Buffering::None => true,
+                crate::channel::Buffering::Line => data.contains(&b'\n'),
+                crate::channel::Buffering::Full => false,
+            };
+        if feed_now {
             self.feed_engine();
         }
         Ok(data.len())
+    }
+
+    fn set_transform_buffering(&mut self, b: crate::channel::Buffering) {
+        self.buffering = b;
+    }
+
+    fn clear_at_eof(&mut self) {
+        // 用户级 EOF 由下一次读触发（与 pipeline 通道同律，zlib-8.5）。
+        self.at_eof = false;
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -688,14 +701,18 @@ impl Channel for ZlibTransformChannel {
         want_write: bool,
     ) -> Option<crate::channel::Readiness> {
         let has_out = want_read && self.out_pos < self.out.len();
+        // 流已干净终结（stream_done/at_eof）= readable-至-EOF 面：处理器
+        // 需收到一次「读空 + eof」事件（zlib-8.5 的收尾 {}；与文件通道
+        // has_buf 同律——底层 fd 已 HUP 但排水队列空）。
+        let at_stream_end = want_read && (self.stream_done || self.at_eof);
         match self.inner.poll_readiness(want_read && !has_out, want_write) {
             Some(mut r) => {
-                if has_out {
+                if has_out || at_stream_end {
                     r.readable = true;
                 }
                 Some(r)
             }
-            None if has_out => Some(crate::channel::Readiness {
+            None if has_out || at_stream_end => Some(crate::channel::Readiness {
                 readable: true,
                 writable: false,
             }),
@@ -775,6 +792,10 @@ impl Channel for ZlibTransformChannel {
             // miniz 无预置字典支持（DIVERGENCES 在案）。gzip 形落 Bad
             //（dict-gzip 钉形：列表只到 -flush）。
             "-dictionary" if !self.engine.gzip_format() => {
+                // 解压变换的设置面：预设字典**生效**（FDICT 头识别/
+                // 剥离——zlib-8.12 的 fconfigure 后置字典面）；压缩侧
+                // 头未出时同样落引擎（FDICT 头字节）。
+                self.engine.set_dictionary(value.as_bytes().to_vec());
                 self.dict_echo = value.to_string();
                 ZlibSetOutcome::Ok
             }

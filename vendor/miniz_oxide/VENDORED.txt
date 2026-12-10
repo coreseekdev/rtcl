@@ -1,0 +1,13 @@
+# Vendored miniz_oxide
+
+Origin: https://github.com/coreseekdev/miniz_oxide (fork of Frommi/miniz_oxide)
+Branch: rtcl-dictionary
+Base:   b28c237 (upstream master, 0.9.1)
+Patch:  preset dictionary support
+        - CompressorOxide::set_dictionary  (deflateSetDictionary semantics:
+          LZ history + hash chains + code_buf_dict_pos aligned)
+        - InflateState::set_dictionary     (window preset + distance history;
+          FINISH-first-call direct-output path disabled when preset)
+        - DecompressorOxide::set_dictionary_history (honored at State::Start)
+Vendored by rtcl for zlib `-dictionary` parity (zlib.test 8.8–8.15).
+Do not edit here without mirroring the fork branch.

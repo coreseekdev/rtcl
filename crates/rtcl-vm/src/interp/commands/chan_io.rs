@@ -2341,6 +2341,14 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         i += 2;
     }
 
+    // 变换包装的缓冲模式同步（zlib 写侧喂引擎时序依赖它）。
+    let cur_buffering = interp.channels.config(chan_id).map(|c| c.buffering);
+    if let Some(b) = cur_buffering {
+        if let Some(mut ch) = interp.channels.get_mut(chan_id) {
+            ch.set_transform_buffering(b);
+        }
+    }
+
     // [Bug 930851]（tclIO.c SetChannelOption "-eofchar"）：改 eofchar 可把
     // 当前 EOF 变成「可继续读」——复位 EOF/STICKY_EOF/BLOCKED 与编码
     // START/END 位（io-61.1：`-eofchar {}` 后 read 1 重得 '='）。

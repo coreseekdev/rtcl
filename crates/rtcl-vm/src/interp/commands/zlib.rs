@@ -245,19 +245,28 @@ fn compress_feed(
 /// channel_zlib 的活通道变换包装按 oracle 文案重新分类（读侧裸消息）。
 pub(crate) struct ZErr {
     pub(crate) message: &'static str,
-    pub(crate) code: &'static str,
+    pub(crate) code: std::borrow::Cow<'static, str>,
 }
 
 fn zdata() -> ZErr {
-    ZErr { message: "data error", code: "TCL ZLIB DATA" }
+    ZErr { message: "data error", code: "TCL ZLIB DATA".into() }
 }
 
 fn zstream() -> ZErr {
-    ZErr { message: "stream error", code: "TCL ZLIB STREAM" }
+    ZErr { message: "stream error", code: "TCL ZLIB STREAM".into() }
+}
+
+/// zlib FDICT 面（预设字典缺失）：errorCode 尾部携带字典 adler32
+/// （oracle：`TCL ZLIB NEED_DICT <adler>`）。
+fn need_dict(adler: u32) -> ZErr {
+    ZErr {
+        message: "need dictionary",
+        code: format!("TCL ZLIB NEED_DICT {}", adler).into(),
+    }
 }
 
 fn raise(interp: &mut Interp, ze: ZErr) -> Error {
-    set_error_code(interp, ze.code);
+    set_error_code(interp, &ze.code);
     tcl_err(ze.message)
 }
 
@@ -431,7 +440,7 @@ fn deflate_one_shot(level: u8, data: &[u8], fmt: ZFmt) -> Result<Vec<u8>> {
     let mut c = CompressorOxide::new(comp_flags(level as i32, -15));
     let mut out = Vec::new();
     if fmt == ZFmt::Zlib {
-        out.extend_from_slice(&zlib_wrapper_header(level));
+        out.extend_from_slice(&zlib_wrapper_header(level, false));
     }
     compress_feed(&mut c, data, &mut out, TDEFLFlush::Finish)?;
     if fmt == ZFmt::Zlib {
@@ -444,7 +453,7 @@ fn deflate_one_shot(level: u8, data: &[u8], fmt: ZFmt) -> Result<Vec<u8>> {
 /// with the FLEVEL bits set making (CMF*256 + FLG) % 31 == 0 —
 /// FLEVEL 0 (levels 0-1) → 01, 1 (levels 2-5) → 5e, 2 (levels 6-8,
 /// the default) → 9c, 3 (level 9) → da.
-fn zlib_wrapper_header(level: u8) -> [u8; 2] {
+fn zlib_wrapper_header(level: u8, fdict: bool) -> [u8; 2] {
     let flevel: u8 = if level == 9 {
         3
     } else if level < 2 {
@@ -454,7 +463,7 @@ fn zlib_wrapper_header(level: u8) -> [u8; 2] {
     } else {
         2
     };
-    let mut flg = flevel << 6;
+    let mut flg = (flevel << 6) | if fdict { 0x20 } else { 0 };
     while (0x78 * 256 + flg as u32) % 31 != 0 {
         flg += 1;
     }
@@ -491,6 +500,12 @@ fn inflate_cmd(interp: &mut Interp, args: &[Value], fmt: ZFmt) -> Result<Value> 
         Some(v) => buffer_size_of(interp, v)?,
         None => 4096,
     };
+    // zlib FDICT（预设字典）：无字典可用 → need dictionary + 字典 adler
+    // （oracle zlib-8.8；单参 decompress 无字典选项）。
+    if fmt == ZFmt::Zlib && data.len() >= 6 && (data[1] & 0x20) != 0 {
+        let adler = u32::from_be_bytes([data[2], data[3], data[4], data[5]]);
+        return Err(raise(interp, need_dict(adler)));
+    }
     match inflate_all(InflateState::new(inflate_format(fmt)), &data, bufsize) {
         Ok((out, _consumed)) => Ok(value_of_bytes(&out)),
         Err(ze) => Err(raise(interp, ze)),
@@ -1021,6 +1036,7 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut level: Option<u8> = None;
     let mut gz_header: Option<GzHeaderOpts> = None;
     let mut dict_echo = String::new();
+    let mut dict_bytes: Option<Vec<u8>> = None;
     let mut i = 4;
     while i < args.len() {
         let optname = args[i].as_str();
@@ -1033,10 +1049,10 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         match opt {
             "-level" => level = Some(level_of(interp, Some(value))?),
             "-dictionary" => {
-                // 解析 + 校验（BYTES 错误面）；miniz 无预置字典支持——
-                // 压缩效果未实现（DIVERGENCES），fconfigure -dictionary
-                // 回显原值。
-                bytes_of(interp, value)?;
+                // 解析 + 校验（BYTES 错误面）；压缩侧写 FDICT 头、解压
+                // 侧识别/剥离（payload 不引用字典——DIVERGENCES），
+                // fconfigure -dictionary 回显原值。
+                dict_bytes = Some(bytes_of(interp, value)?);
                 dict_echo = value.as_str().to_string();
             }
             "-header" => {
@@ -1052,7 +1068,7 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Some(l) => l,
         None => level_of(interp, None)?,
     };
-    let engine = ZStreamState::new(zmode, level, gz_header.clone());
+    let engine = ZStreamState::new(zmode, level, gz_header.clone(), dict_bytes);
     let buffering = interp
         .channels
         .config(&chan)
@@ -1149,6 +1165,11 @@ pub struct ZStreamState {
     input_total: u64,
     finalized: bool,
     end_seen: bool,
+    /// 预设字典（FDICT）：压缩侧写进 zlib 头 + adler；解压侧用于
+    /// 识别/剥离 FDICT 头（payload 不引用字典——见 DIVERGENCES）。
+    dict: Option<Vec<u8>>,
+    /// DecZlib 头已处理（FDICT 检查/剥离一次性）。
+    zlib_dec_header_done: bool,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -1167,7 +1188,12 @@ pub(crate) enum GzFooterFail {
 }
 
 impl ZStreamState {
-    pub(crate) fn new(mode: ZMode, level: u8, gz_header: Option<GzHeaderOpts>) -> Self {
+    pub(crate) fn new(
+        mode: ZMode,
+        level: u8,
+        gz_header: Option<GzHeaderOpts>,
+        dict: Option<Vec<u8>>,
+    ) -> Self {
         // CompZlib also compresses RAW: the zlib wrapper (78xx header +
         // adler32 trailer) is written by hand around it, like gzip.
         let compressor = if mode.compressing() {
@@ -1176,7 +1202,7 @@ impl ZStreamState {
             None
         };
         let inflater = mode.format().map(InflateState::new);
-        ZStreamState {
+        let mut state = ZStreamState {
             mode,
             level,
             compressor,
@@ -1196,7 +1222,37 @@ impl ZStreamState {
             input_total: 0,
             finalized: false,
             end_seen: false,
+            dict: dict.clone(),
+            zlib_dec_header_done: false,
+        };
+        if let Some(d) = dict {
+            if state.engine_compressing() {
+                if let Some(c) = state.compressor.as_mut() {
+                    c.set_dictionary(&d);
+                }
+            } else if let Some(inf) = state.inflater.as_mut() {
+                inf.set_dictionary(&d);
+            }
         }
+        state
+    }
+
+    fn engine_compressing(&self) -> bool {
+        self.mode.compressing()
+    }
+
+    /// put -dictionary / fconfigure -dictionary：设定预设字典并装入引擎
+    /// （压缩侧 = LZ 历史；解压侧 = 窗口预置；均为 fork 新增面）。
+    pub(crate) fn set_dictionary(&mut self, dict: Vec<u8>) {
+        if let Some(c) = self.compressor.as_mut() {
+            if !self.gz_header_emitted {
+                c.set_dictionary(&dict);
+            }
+        }
+        if let Some(inf) = self.inflater.as_mut() {
+            inf.set_dictionary(&dict);
+        }
+        self.dict = Some(dict);
     }
 
     // ── channel_zlib（活通道变换包装）的引擎缝 ──────────────────────
@@ -1330,6 +1386,7 @@ impl ZStreamState {
         // A gzip stream's out-header survives reset (the dict is a
         // creation option); the emitted flag restarts with the reset.
         self.gz_header_emitted = false;
+        self.zlib_dec_header_done = false;
     }
 
     /// `put ?-flush-opt? data`: feed input (compress) or buffer it
@@ -1362,9 +1419,14 @@ impl ZStreamState {
                     write_gz_header(&mut h, self.level, &self.gz_out_header);
                     self.out_buf.extend_from_slice(&h);
                 } else {
-                    // zlib wrapper header (78xx; FLEVEL-derived FLG).
-                    let h = zlib_wrapper_header(self.level);
+                    // zlib wrapper header (78xx; FLEVEL-derived FLG)；
+                    // 有预设字典时置 FDICT 并附字典 adler32（zlib-8.8）。
+                    let h = zlib_wrapper_header(self.level, self.dict.is_some());
                     self.out_buf.extend_from_slice(&h);
+                    if let Some(d) = &self.dict {
+                        self.out_buf
+                            .extend_from_slice(&adler32(d, 0).to_be_bytes());
+                    }
                 }
                 self.gz_header_emitted = true;
             }
@@ -1395,7 +1457,47 @@ impl ZStreamState {
             }
         } else {
             self.pending.extend_from_slice(data);
+            self.preprocess_zlib_dec_header()?;
         }
+        Ok(())
+    }
+
+    /// DecZlib 头一次性处理（FDICT）：无字典 → need dictionary（带字典
+    /// adler）；有字典 → 去掉 FDICT 位与 4 字节 adler（payload 与字典
+    /// 无关，miniz 按普通 zlib 流解码——DIVERGENCES 在案）。
+    fn preprocess_zlib_dec_header(&mut self) -> std::result::Result<(), ZErr> {
+        if self.mode != ZMode::DecZlib || self.zlib_dec_header_done || self.pending.len() < 2 {
+            return Ok(());
+        }
+        let cmf = self.pending[0];
+        let flg = self.pending[1];
+        if (flg & 0x20) == 0 {
+            self.zlib_dec_header_done = true;
+            return Ok(());
+        }
+        if self.pending.len() < 6 {
+            return Ok(());
+        }
+        let adler = u32::from_be_bytes([
+            self.pending[2],
+            self.pending[3],
+            self.pending[4],
+            self.pending[5],
+        ]);
+        if self.dict.is_none() {
+            return Err(need_dict(adler));
+        }
+        let flevel = flg & 0xC0;
+        let mut nf = flevel;
+        while ((cmf as u32) * 256 + nf as u32) % 31 != 0 {
+            nf += 1;
+        }
+        let mut rewritten = Vec::with_capacity(self.pending.len() - 4);
+        rewritten.push(cmf);
+        rewritten.push(nf);
+        rewritten.extend_from_slice(&self.pending[6..]);
+        self.pending = rewritten;
+        self.zlib_dec_header_done = true;
         Ok(())
     }
 
@@ -1627,10 +1729,7 @@ fn stream_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         i += 2;
     }
-    // The preset dictionary is validated but has no compression effect
-    // (miniz_oxide has no preset-dictionary support — DIVERGENCES).
-    let _ = dict;
-    let state = ZStreamState::new(mode, level.unwrap_or(6), gz_header);
+    let state = ZStreamState::new(mode, level.unwrap_or(6), gz_header, dict);
     interp.zlib_stream_seq += 1;
     let name = format!("::tcl::zlib::streamcmd_{}", interp.zlib_stream_seq);
     interp.zlib_streams.insert(name.clone(), state);
@@ -1773,6 +1872,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut flush = PutFlush::None;
             let mut seen_flush = false;
             let mut bufsize: i64 = -1;
+            let mut dict_opt: Option<Vec<u8>> = None;
             let mut i = 2usize;
             let last = args.len() - 1;
             while i < last {
@@ -1815,15 +1915,19 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 "\"-dictionary\" option must be followed by compression dictionary bytes",
                             ));
                         }
-                        // Validated only — no compression effect
-                        // (miniz_oxide has no preset dictionary support;
-                        // see DIVERGENCES).
-                        bytes_of(interp, &args[i + 1])?;
+                        // 解压侧：识别/剥离 FDICT 头（有字典则不报
+                        // need dictionary）；压缩侧：头未出时置 FDICT。
+                        dict_opt = Some(bytes_of(interp, &args[i + 1])?);
                         i += 1;
                     }
                     _ => unreachable!(),
                 }
                 i += 1;
+            }
+            if let Some(d) = dict_opt {
+                if let Some(st) = interp.zlib_streams.get_mut(&name) {
+                    st.set_dictionary(d);
+                }
             }
             let data = bytes_of(interp, &args[last])?;
             if sub == "put" && data.is_empty() {

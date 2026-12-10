@@ -217,6 +217,11 @@ pub trait Channel: Send {
         None
     }
 
+    /// 变换包装的缓冲模式同步（`fconfigure -buffering` 改变后由调用方
+    /// 推送——zlib 写侧「None 即写即喂 / Line 换行喂 / Full flush 喂」
+    /// 依赖它）。非变换通道缺省无操作。
+    fn set_transform_buffering(&mut self, _b: crate::channel::Buffering) {}
+
     /// zlib 变换通道的 fconfigure **设置面**（oracle
     /// ZlibTransformSetOption，tclZlib.c 3548：-flush 仅压缩侧、
     /// -dictionary 非 gzip 形、-limit 解压侧值校验）。None = 非变换
@@ -1785,7 +1790,10 @@ pub(crate) fn finish_read_text_op(
     blocking: bool,
 ) -> io::Result<()> {
     finish_read_eilseq(ch, cfg, r, out, blocking)?;
-    if !blocking && !out.is_empty() && ch.eof() && ch.channel_type() == "pipe" {
+    // 用户级 EOF 时序：非阻塞下**本次已产出**时，同调用探测到的 EOF 留给
+    // 下一次读（tclsh pipeline/变换通道律——io-12.5、zlib-8.5）。
+    let pipeline_like = ch.channel_type() == "pipe" || ch.zlib_transform_info().is_some();
+    if !blocking && !out.is_empty() && ch.eof() && pipeline_like {
         ch.clear_at_eof();
     }
     Ok(())

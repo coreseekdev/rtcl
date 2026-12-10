@@ -18,7 +18,7 @@ const VAR_OPS: &[&str] = &["array", "read", "unset", "write"];
 /// info 渲染是 read,write,unset,array；legacy 单字符序 r,w,u,a）。
 const VAR_OPS_RENDER: &[&str] = &["read", "write", "unset", "array"];
 const CMD_OPS: &[&str] = &["delete", "rename"];
-const EXEC_OPS: &[&str] = &["enter", "enterstep", "leave", "leavestep"];
+const EXEC_OPS: &[&str] = &["enter", "leave", "enterstep", "leavestep"];
 
 fn bad_option(what: &str, ops: &[&str]) -> Error {
     let joined = match ops.len() {

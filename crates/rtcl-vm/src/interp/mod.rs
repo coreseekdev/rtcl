@@ -1384,6 +1384,11 @@ pub struct Interp {
     /// 双侧；批为 None = 非泵送期）。
     pub(crate) event_batch: Option<Vec<crate::interp::TimedEvent>>,
     pub(crate) event_stop_hit: std::cell::Cell<bool>,
+    /// 事件处理器调用深度（handler 内可重入 vwait/update——缓冲 ready
+    /// 面在递归事件循环里可再触发，tclTimerProc 律；io-54.1）。
+    pub(crate) event_handler_depth: usize,
+    /// vwait 调用序号（每个 vwait 独占停止旗——嵌套 vwait 互不误触）。
+    pub(crate) vwait_seq: u64,
     /// `expr rand()/srand()` 的 LCG 种子（tclBasic.c iPtr->randSeed 对应
     /// 物——Park-Miller 16807/2^31-1；None = 未初始化，首个 rand 取时钟
     /// 面。X13/zlib-7.8 的 rand 面单源）。
@@ -1707,6 +1712,8 @@ impl Interp {
             event_stop_flag: None,
             event_batch: None,
             event_stop_hit: std::cell::Cell::new(false),
+            event_handler_depth: 0,
+            vwait_seq: 0,
             rand_seed: std::cell::Cell::new(None),
             #[cfg(feature = "io")]
             copy_jobs: Vec::new(),

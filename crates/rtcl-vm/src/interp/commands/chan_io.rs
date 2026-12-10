@@ -4635,7 +4635,13 @@ fn fire_own_channel_events(
                     // 不因持续缓冲重入——io-57.1 的 handler 只该收到
                     // 一次 readable，余量由测试体自读）。
                     let buffered = ch.pending_input() > 0;
-                    if buffered && !cfg.buffered_read_fired {
+                    // 处理器内可重入 vwait/update：缓冲 ready 面在递归
+                    // 事件循环里照常再通知（tclTimerProc 在 NotifyChannel
+                    // 返前持续重排——io-54.1 的 handler 1 内 vwait 须见
+                    // handler 2）；处理器外保持边沿一次律（io-57.1）。
+                    if buffered
+                        && (!cfg.buffered_read_fired || interp.event_handler_depth > 0)
+                    {
                         rd.readable = true;
                     } else if !buffered {
                         // 缓冲已排空：边沿旗复位（下一边沿重新可发）。

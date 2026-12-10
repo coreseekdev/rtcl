@@ -495,25 +495,32 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         format!("::{}", varname)
     };
 
-    // X13（tclsh vwait = **写 trace** 律，2026-12-07）：vwait 挂写
-    // trace、事件写入即置旗——值轮询漏**同值重写**（timer-1.1.2 钉形：
-    // 前测 ::done=1 残留、本轮事件再写 1 → 值比较不触发 → 永等）。
+    // tclsh vwait = **写 trace** 律：事件写入即置旗——值轮询漏同值
+    // 重写（timer-1.1.2 钉形）。**每次调用独占旗**（mark 前缀带调用
+    // 序号）：嵌套 vwait（io-54.1/29.36.2 的 accept 内 vwait ::cli +
+    // 外层 vwait ::done）各自只看自己的写；共用一旗会让任一变量的写
+    // 唤醒所有等待者（tclsh 每 vwait 各挂各的 trace，done 各自独立）。
+    let seq = interp.vwait_seq;
+    interp.vwait_seq = seq.wrapping_add(1);
+    let flag = format!("::__rtcl_vwait_fired_{}", seq);
     if !interp.cmd.is_live("__rtcl_vwait_mark") {
-        let _ = interp.eval("proc ::__rtcl_vwait_mark {args} {set ::__rtcl_vwait_fired 1}");
+        let _ = interp.eval(
+            "proc ::__rtcl_vwait_mark {flag args} {uplevel #0 [list set $flag 1]}",
+        );
     }
     let quoted = crate::value::tcl_quote(&gvname);
+    let flagq = crate::value::tcl_quote(&flag);
     let _ = interp.eval(&format!(
-        "catch {{trace remove variable {} write ::__rtcl_vwait_mark}}; set ::__rtcl_vwait_fired 0; trace add variable {} write ::__rtcl_vwait_mark",
-        quoted, quoted
+        "catch {{trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]}}; set {f} 0; trace add variable {v} write [list ::__rtcl_vwait_mark {f}]",
+        v = quoted,
+        f = flagq
     ));
-    // X13/timer-5.1：挂泵停止旗（写触发即断出——tclsh trace 即返）。
-    // 旗名**绝对形**：mark proc 写全局 ::__rtcl_vwait_fired，读取侧
-    // （fire_event_script 停旗检查 + 本循环）必须同形——相对名在
-    // ns-eval 语境（io.test 全文件包 namespace eval ::tcl::test::io）
-    // 解析到 ::ns::__rtcl_vwait_fired 恒空 → vwait 永等（io-6.56 套件
-    // 语境挂死根因 2026-12-09；全局脚本相对≡绝对，旧门禁全绿漏放）。
-    interp.event_stop_flag = Some("::__rtcl_vwait_fired".to_string());
-    interp.event_stop_hit.set(false);
+    // 泵停止旗：保存外层 vwait 的（嵌套返回后复原）。
+    let saved_flag = interp.event_stop_flag.take();
+    let saved_hit = interp.event_stop_hit.replace(false);
+    interp.event_stop_flag = Some(flag.clone());
+
+    let outcome = (|| -> Result<Value> {
 
     loop {
         // Process at least one round of events
@@ -523,8 +530,6 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // → read EOF → close → exit 0）= 终止进程——pending_exit 在此上抛
         // （CLI decode_toplevel_flow → TopExit → process::exit）。
         if let Some(code) = interp.pending_exit.take() {
-            interp.event_stop_flag = None;
-            interp.event_stop_hit.set(false);
             return Err(Error::exit(Some(code)));
         }
 
@@ -532,7 +537,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 绝对名——旗由 mark proc 写全局，见上)
         let fired = interp.event_stop_hit.get()
             || interp
-                .get_var("::__rtcl_vwait_fired")
+                .get_var(&flag)
                 .map(|v| v.as_str() == "1")
                 .unwrap_or(false);
         if fired {
@@ -636,11 +641,17 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
-    interp.event_stop_flag = None;
-    interp.event_stop_hit.set(false);
     }
-
     Ok(Value::empty())
+    })();
+    let _ = interp.eval(&format!(
+        "catch {{trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]}}",
+        v = quoted,
+        f = flagq
+    ));
+    interp.event_stop_flag = saved_flag;
+    interp.event_stop_hit.set(saved_hit);
+    outcome
 }
 
 // ---------- update ----------
@@ -912,7 +923,9 @@ pub(crate) fn fire_event_script(
     let saved_pending = interp.err_pending_top.take();
     let saved_chain = std::mem::take(&mut interp.err_pending_chain);
     interp.push_cmd_frame(crate::interp::tip280::CmdFrameKind::Eval, None, 1);
+    interp.event_handler_depth += 1;
     let eval_res = interp.eval(script);
+    interp.event_handler_depth -= 1;
     interp.pop_cmd_frame();
     // 作用域恢复先于错误落账（帧/ns 已回——errorInfo 的帧归因与调用
     // 方一致）。

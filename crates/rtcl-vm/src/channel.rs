@@ -1962,9 +1962,13 @@ pub(crate) fn channel_read_line_cfg(
         }
         // 汇流读前探到 EOF 只是**预读观察**——Tcl 的 eof 旗在用户级
         // 读触底时才落（io-48.2：末行消费后 eof 仍 0，下一次 gets 才
-        // 见 1；原形预读置位少一次事件）。filter 缓冲还持数据即清旗，
-        // 由行机在真正读空时重判。
-        if !cfg.read_bytes.is_empty() && ch.eof() {
+        // 见 1；原形预读置位少一次事件）。仅当缓冲**含完整行界**时
+        // 清旗（行机可继续消费）；无行界的尾巴必须保留 EOF——它正是
+        // 「EOF 前最后一行」的收束信号（io-29.36.2 的 "3 line" 尾）。
+        if ch.eof()
+            && !cfg.read_bytes.is_empty()
+            && line_gate_has_eol(&cfg.read_bytes, &cfg.translation_in)
+        {
             ch.clear_at_eof();
         }
     }

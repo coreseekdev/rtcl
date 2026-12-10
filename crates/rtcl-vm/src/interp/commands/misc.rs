@@ -2561,9 +2561,10 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// Decode one backslash escape in a subst template; `ci` points at the
 /// character following the backslash and advances past the escape.
-/// Mirrors the parser's rules: `\n`-style shorthands, `\xHH` (all hex
-/// digits, low 8 bits), `\uHHHH`, 1-3 octal digits, and
-/// backslash-newline collapsing to a single space.
+/// Mirrors the parser's rules: `\n`-style shorthands, `\xHH` (1–2 hex
+/// digits — Tcl 的 \x 恰两位；原形收满 8 位取低字节把 `\xC3B` 读成
+/// 0x3B ';'，expr/subst 字符串面逐字节分歧), `\uHHHH`, 1-3 octal
+/// digits, and backslash-newline collapsing to a single space.
 fn subst_escape(chars: &[char], ci: &mut usize) -> String {
     let c = chars[*ci];
     let simple = match c {
@@ -2587,7 +2588,7 @@ fn subst_escape(chars: &[char], ci: &mut usize) -> String {
             *ci += 1;
             let mut v: u32 = 0;
             let mut n = 0;
-            while *ci < chars.len() && n < 8 {
+            while *ci < chars.len() && n < 2 {
                 match chars[*ci].to_digit(16) {
                     Some(d) => { v = v * 16 + d; *ci += 1; n += 1; }
                     None => break,

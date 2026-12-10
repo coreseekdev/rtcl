@@ -1974,6 +1974,8 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // ——oracle CHANNEL_NEED_MORE_DATA 清除面；-blocking/-buffering
     // 等不在此列，io-6.56 的 blocking 往返不触发边沿）。
     let mut line_state_changed = false;
+    // -eofchar 改变 = [Bug 930851] 的 EOF/BLOCKED 复位面（io-61.1）。
+    let mut eofchar_changed = false;
     while i + 1 < args.len() {
         if zconsumed.contains(&i) {
             i += 2;
@@ -2252,6 +2254,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         //（oracle io-39.24 钉形：查询回原值）。
                         cfg.eofchar_in = v;
                     }
+                    eofchar_changed = true;
                     // 写侧通道：静默忽略（9.1 无写侧 eofchar，实测 stdout
                     // set x → 查询空、无错误）。eofchar_out 不再落值。
                 }
@@ -2303,6 +2306,20 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         i += 2;
+    }
+
+    // [Bug 930851]（tclIO.c SetChannelOption "-eofchar"）：改 eofchar 可把
+    // 当前 EOF 变成「可继续读」——复位 EOF/STICKY_EOF/BLOCKED 与编码
+    // START/END 位（io-61.1：`-eofchar {}` 后 read 1 重得 '='）。
+    if eofchar_changed {
+        if let Some((mut ch, mut cfg)) = interp.channels.channel_ctx_mut(chan_id) {
+            ch.clear_at_eof();
+            ch.set_input_blocked(false);
+            cfg.input_encoding_error = false;
+            cfg.dec_state = 0;
+            cfg.enc_started = false;
+            cfg.input_saw_cr = false;
+        }
     }
 
     // X13/io-39.17（oracle Tcl_SetChannelOption 律 2026-12-09）：行状

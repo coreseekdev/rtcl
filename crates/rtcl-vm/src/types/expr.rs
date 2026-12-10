@@ -1165,10 +1165,12 @@ impl<'a> ExprParser<'a> {
             '\\' => '\\',
             '"' => '"',
             'x' => {
-                // \xHH — all hex digits consumed, last two used.
+                // \xHH — 1–2 hex digits（Tcl 的 \x 恰两位；原形收满 8 位
+                // 取低字节把 `"A\xC3B"` 的 C3B 读成 0x3B ';'——expr 字面量
+                // 与词法面/通道字节串逐字节分歧，io-75.6.2）。
                 let mut val: u32 = 0;
                 let mut count = 0;
-                while count < 8 && self.is_hex_digit() {
+                while count < 2 && self.is_hex_digit() {
                     let d = self.advance().to_digit(16).unwrap_or(0);
                     val = val * 16 + d;
                     count += 1;

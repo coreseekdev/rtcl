@@ -48,6 +48,8 @@ pub trait Channel: Send {
     fn eof(&self) -> bool;
     /// 标记通道 EOF（`-eofchar` 命中——tclsh 的 eofchar 等价 EOF 位）。
     fn set_at_eof(&mut self) {}
+    /// 清 EOF 位（[Bug 930851]：改 eofchar 可把当前 EOF 变成可继续读）。
+    fn clear_at_eof(&mut self) {}
     /// 块读快路径的填充-消费面（std `BufRead` 的通道版，P1/P9 缓冲读）。
     /// `fill_buf` 返回当前可连续读取的字节（空切片 = 缓冲尽且底层读到
     /// EOF，实现应自置 EOF 位）；`buf_consume(n)` 随后报告消费。两者
@@ -559,19 +561,11 @@ pub(crate) fn channel_write_str_cfg(
     cfg: &mut ChannelConfig,
     s: &str,
 ) -> io::Result<usize> {
-    // iocmd-12.10.1（oracle EILSEQ 钉形，X13 分支）：字节透明编码
-    //（iso8859-1/ascii）遇不可表示字符 = 写错误（POSIX EILSEQ）——
-    // 阶段机入口前置守卫（翻译面仅作判废，产出弃用——阶段机自身
-    // 完成翻译/编码/出射）。full-buffering 的 TCL 级缓冲由阶段机
-    // out_stage + CheckFlush + pending output 收编（chan-16.13 钉形
-    // 在 A 门禁 chan 42/42 内）。
-    if matches!(cfg.encoding.as_str(), "binary" | "iso8859-1" | "ascii") {
-        let limit = if cfg.encoding == "ascii" { 0x7F } else { 0xFF };
-        // 原串直查：EOL 翻译只引入可表示字符（\r\n），判废面等价。
-        if s.chars().any(|c| (c as u32) > limit) {
-            return Err(io::Error::from_raw_os_error(84));
-        }
-    }
+    // profile 语义统一由阶段机承载：strict = 可编码前缀入 stage、判废
+    // 字符处 EILSEQ（75.9 写后回读 "A"）；tcl8/replace = fallback 出字
+    // （ascii/iso8859-1 的 '?'、表编码的 .enc fallback → 75.2 "A?"）。
+    // 原前置守卫「任一不可表示字符即错」会把前缀整个丢掉，且不分
+    // profile（tcl8 也报错）——移除，判废位只留阶段机单源。
     write_stage_machine(ch, cfg, s, false)
 }
 
@@ -1001,29 +995,44 @@ impl<'a> ChannelReader<'a> {
             _ => {
                 // .enc 表 / iconv / 字节直映统一走 decode_step；空文本
                 // + consumed 表示只消费了转义序列（iso2022），继续解析。
+                // strict profile：表编码先判废（shiftjis 等双/多字节表
+                // 的非法对 → EILSEQ，io-75.11；utf-8/ascii 另有上方快判）。
                 loop {
-                    if let Some((text, consumed)) = crate::encoding::decode_step(
-                        &self.cfg.read_bytes,
-                        enc,
-                        &mut self.cfg.dec_state,
-                    ) {
-                        if consumed > 0 {
-                            self.cfg.read_bytes.drain(..consumed);
-                        }
-                        let mut it = text.chars();
-                        let first = it.next();
-                        for c in it {
-                            self.cfg.read_chars.push_back(c);
-                        }
-                        if first.is_some() {
-                            return Ok(first);
-                        }
-                        if self.cfg.read_bytes.is_empty() || consumed == 0 {
-                            return Ok(None);
-                        }
-                        continue;
+                    let mut state = self.cfg.dec_state;
+                    let stepped = if self.cfg.profile == "strict" {
+                        crate::encoding::decode_step_strict(
+                            &self.cfg.read_bytes,
+                            enc,
+                            &mut state,
+                        )
+                    } else {
+                        Ok(crate::encoding::decode_step(
+                            &self.cfg.read_bytes,
+                            enc,
+                            &mut state,
+                        ))
+                    };
+                    self.cfg.dec_state = state;
+                    let (text, consumed) = match stepped {
+                        Err(()) => return Err(io::Error::from_raw_os_error(84)),
+                        Ok(None) => return Ok(None),
+                        Ok(Some(v)) => v,
+                    };
+                    if consumed > 0 {
+                        self.cfg.read_bytes.drain(..consumed);
                     }
-                    return Ok(None);
+                    let mut it = text.chars();
+                    let first = it.next();
+                    for c in it {
+                        self.cfg.read_chars.push_back(c);
+                    }
+                    if first.is_some() {
+                        return Ok(first);
+                    }
+                    if self.cfg.read_bytes.is_empty() || consumed == 0 {
+                        return Ok(None);
+                    }
+                    continue;
                 }
             }
         }
@@ -1144,6 +1153,19 @@ impl<'a> ChannelReader<'a> {
         self.next_raw(enc)
     }
 
+    /// eofchar 命中：置 EOF，但**不消费**该字节——Tcl（tclIO.c
+    /// CheckForEofChar/ReadChars）把位置停在 eofchar 前（io-61.1
+    /// `[read $f; tell $f]` → 77 而非 78；改 eofchar 后可继续读它）。
+    /// 原始字节回推（文件通道 = 相对 seek 回卷）。
+    fn eofchar_rewind(&mut self, enc: &str, c: char) {
+        let bytes = crate::encoding::encode_cont(&c.to_string(), enc, !self.cfg.enc_started);
+        if !bytes.is_empty() {
+            self.ch.unread_bytes(&bytes);
+        }
+        self.ch.set_at_eof();
+        self.ch.set_input_blocked(false);
+    }
+
     /// 下一个翻译后的字符（输入侧 EOL 归一）。
     ///
     /// eofchar 检查在**原始字符层**（先于 EOL 翻译，等价 tclsh 的字节层
@@ -1153,7 +1175,7 @@ impl<'a> ChannelReader<'a> {
             return Ok(None);
         };
         if self.cfg.eofchar_in == Some(c) {
-            self.ch.set_at_eof();
+            self.eofchar_rewind(enc, c);
             return Ok(None);
         }
         match self.cfg.translation_in {
@@ -1475,12 +1497,15 @@ impl<'a> ChannelReader<'a> {
                         saw = true;
                     }
                     let mut consumed = emit_n;
-                    pending_raw.extend_from_slice(&avail[..emit_n.min(avail.len())]);
                     match bad {
                         // 判废字节段：strict → 判废（行首复原由包装落）；
                         // replace → 逐字节 U+FFFD；tcl8 → 字节值出字。
                         Some(k) => {
                             if self.cfg.profile == "strict" {
+                                // 本段尚未消费：不进 pending_raw（否则
+                                // line_read 的错误复原会把已仍在通道窗口
+                                // 的前缀再登记一遍——切换 binary 后
+                                // "A\xC3B" 读成 "AA\xC3B"，io-75.6.2）。
                                 return Err(io::Error::from_raw_os_error(84));
                             }
                             let prof = self.cfg.profile.clone();
@@ -1489,7 +1514,7 @@ impl<'a> ChannelReader<'a> {
                             }
                             saw = true;
                             consumed += k;
-                            pending_raw.extend_from_slice(&avail[emit_n..emit_n + k]);
+                            pending_raw.extend_from_slice(&avail[..consumed]);
                         }
                         // 不完整多字节尾巴且无内容可收：慢路径单步补读。
                         None if emit_n == 0 => {
@@ -1503,7 +1528,13 @@ impl<'a> ChannelReader<'a> {
                                 }
                             }
                         }
-                        None => {}
+                        None => {
+                            if consumed > 0 {
+                                // 错误行首复原（line_read 包装）只登记
+                                // **已消费**的 raw 字节。
+                                pending_raw.extend_from_slice(&avail[..consumed]);
+                            }
+                        }
                     }
                     if consumed > 0 {
                         self.ch.buf_consume(consumed);
@@ -1543,7 +1574,7 @@ impl<'a> ChannelReader<'a> {
         let next = self.next_raw_or_pending(enc)?;
         if let Some(c) = next {
             if self.cfg.eofchar_in == Some(c) {
-                self.ch.set_at_eof();
+                self.eofchar_rewind(enc, c);
                 if out.is_empty() {
                     return Ok(true);
                 }
@@ -2952,6 +2983,7 @@ impl Channel for TcpChannel {
         self.eof
     }
     fn set_at_eof(&mut self) { self.eof = true; }
+    fn clear_at_eof(&mut self) { self.eof = false; }
     fn close(mut self: Box<Self>) -> io::Result<()> {
         // 关通道外送连接期间的缓冲（tclsh close 前隐式 flush；flush 错误
         // 在 close 面被吞）。Nothing buffered → nothing to wait for: the
@@ -4676,6 +4708,7 @@ impl Channel for OsStdin {
     }
     fn eof(&self) -> bool { self.at_eof }
     fn set_at_eof(&mut self) { self.at_eof = true; }
+    fn clear_at_eof(&mut self) { self.at_eof = false; }
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         let buf = match self.reader.fill_buf() {
             Ok(buf) => buf,
@@ -5025,6 +5058,17 @@ impl Channel for FileChannel {
         self.at_eof = was_eof;
         Ok(pos)
     }
+    /// 原始字节回推（eofchar 不消费语义）：BufReader 的 relative seek
+    /// 从**逻辑位**回卷并弃预读缓冲；ReadWrite 同步 rw_pos。
+    fn unread_bytes(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let n = data.len() as i64;
+        let was_eof = self.at_eof;
+        let _ = self.seek(io::SeekFrom::Current(-n));
+        self.at_eof = was_eof;
+    }
     fn eof(&self) -> bool { self.at_eof }
     fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> {
         Some(&mut self.out_buf)
@@ -5043,6 +5087,7 @@ impl Channel for FileChannel {
         self.out_buf.len()
     }
     fn set_at_eof(&mut self) { self.at_eof = true; }
+    fn clear_at_eof(&mut self) { self.at_eof = false; }
     /// 块读快路径面：BufReader 自身的缓冲即预读块（fill_buf/consume
     /// 不脱同步——tell/seek/r+ 写回卷的位置语义仍由 BufReader 记账）。
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
@@ -5390,6 +5435,7 @@ impl Channel for PipeChannel {
     fn tell(&mut self) -> io::Result<u64> { self.seek(io::SeekFrom::Current(0)) }
     fn eof(&self) -> bool { self.at_eof }
     fn set_at_eof(&mut self) { self.at_eof = true; }
+    fn clear_at_eof(&mut self) { self.at_eof = false; }
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         let r = self.reader.as_mut().ok_or_else(|| {
             io::Error::new(io::ErrorKind::Unsupported, "pipe channel not readable")

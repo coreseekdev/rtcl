@@ -776,6 +776,37 @@ mod table {
             }
         }
 
+        /// 严格判废（tclEncoding.c CONVERT_SYNTAX 律）：返回首个非法
+        /// 序列的偏移。不完整尾（需更多字节）不算非法；未收录字节/
+        /// 未收录双字节对算非法。多字节表（shiftjis/big5/…）的 strict
+        /// 面靠它（utf-8/ascii 在通道层另有快判）。
+        pub fn first_invalid(&self, bytes: &[u8]) -> Option<usize> {
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let b = bytes[i] as usize;
+                if self.prefix[b] {
+                    if i + 1 >= bytes.len() {
+                        return None;
+                    }
+                    let ch = self
+                        .to[b]
+                        .as_ref()
+                        .map(|p| p[bytes[i + 1] as usize])
+                        .unwrap_or(0);
+                    if ch == 0 && b != 0 {
+                        return Some(i);
+                    }
+                    i += 2;
+                } else {
+                    if self.page0(b) == 0 && b != 0 {
+                        return Some(i);
+                    }
+                    i += 1;
+                }
+            }
+            None
+        }
+
         /// 编码整串：未收录字符 → fallback word（tclsh 同）。
         /// strict 写判废位：首个 from 表 miss 的字符字节偏（None =
         /// 全可编码）——TableEncoding::encode 的 fallback 位同判。
@@ -1509,6 +1540,26 @@ pub fn decode_step(bytes: &[u8], enc: &str, state: &mut u32) -> Option<(String, 
             Some(((bytes[0] as char).to_string(), 1))
         }
     }
+}
+
+/// 通道 `-profile strict` 的增量解码：表编码先判废（首个非法序列 →
+/// Err）。utf-8/ascii 的判废在通道层已有快判；16/32 位族按 builtin
+/// 解码（其非法面由通道 flush/strict 面收束）。
+pub fn decode_step_strict(
+    bytes: &[u8],
+    enc: &str,
+    state: &mut u32,
+) -> Result<Option<(String, usize)>, ()> {
+    #[cfg(feature = "std")]
+    if let Some(codec) = table::load(enc) {
+        if let table::Codec::Table(t) = &*codec {
+            if t.first_invalid(bytes).is_some() {
+                return Err(());
+            }
+        }
+        return Ok(codec.decode_step(bytes, state));
+    }
+    Ok(decode_step(bytes, enc, state))
 }
 
 /// 设置 .enc 表搜索目录（`encoding dirs` 设置时调用；std 构建）。

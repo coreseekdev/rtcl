@@ -162,6 +162,7 @@
 - [x] **info 子命令名册单源**：`interp/cmd_meta.rs` 提供 canonical/ensemble 两视图（同集合、序不同）；misc/namespace 引用同一常量；`roster_matches_registry` 测试绑定 registry 静态拆分表，漂移即红。
 - [x] **H2 acceptance 探针 + 基线重录**：`catch {testbytestring}` 两构建同返 1 的无效判据改为 `llength [info commands testbytestring] == 1`；`target/ts` 隔离 test-support 构建重录基线（ERR 56→28，passed/runnable 19370/20862），`--gate` 以新基线比较。
 - [x] **trace 文件门**：`judge/gates/trace.sh`（官方 trace.test，Failed=0）挂 quick-gates（23 步），防变量/命令/执行 trace 生命周期回归；README 门禁清单同步。
+- [x] **变量 trace 错误策略收口**：unset 的 errorInfo/errorCode 信封（begin/end_variable_trace_envelope）与 read/write 的 `(trace on "n")` 专帧 + `TCL READ|WRITE VARNAME`（variable_trace_error_frame）迁入 trace_invoke；vars 火循环只留流程。
 - [x] **TraceGuards 收口（P3B 主体）**：变量 trace 活动位/unset 深度与执行 step running/栈迁入 `trace_invoke::TraceGuards`；vars/trace/eval/ensemble/call 全部经组件方法。
 - [x] **ErrorStack 私有 + record_inner（P3C 主体）**：inner/pending_inner/calls/call_body/uplevel 全私有；INNER 物化（raise-site 优先、hint/invokeStk 回退）收进 `ErrorStack::record_inner`。
 - [x] **边界门**：`judge/gates/boundaries.sh`（禁 jit_call_proc_direct 残留、call_proc 单定义、返回选项格式仅 return_opts.rs、尺寸测试在位）挂 quick-gates；TraceInvoker 组合单源（`trace_invoke::compose_callback`）、EvalSite 全量入口（try/catch/switch/loops/dict/lmap/lfilter/array-for/subst/namespace/interp/eval-string）落地；boundaries 禁直呼 eval_arg_*/eval_body_value/eval_with_cl。

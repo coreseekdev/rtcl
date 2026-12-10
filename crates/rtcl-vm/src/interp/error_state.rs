@@ -24,15 +24,15 @@ pub(crate) struct SavedLogState {
 #[derive(Debug)]
 pub(crate) struct ErrorStack {
     /// INNER entry body.
-    pub(crate) inner: Option<String>,
+    inner: Option<String>,
     /// One-shot INNER form parked by `error`/`return -level 0`.
-    pub(crate) pending_inner: Option<String>,
+    pending_inner: Option<String>,
     /// CALL/UP entries accumulated while unwinding.
-    pub(crate) calls: Vec<String>,
+    calls: Vec<String>,
     /// Whether the last call_proc error came from body execution.
-    pub(crate) call_body: bool,
+    call_body: bool,
     /// Active `uplevel` level deltas (stack).
-    pub(crate) uplevel: Vec<(usize, usize)>,
+    uplevel: Vec<(usize, usize)>,
 }
 
 impl ErrorStack {
@@ -44,6 +44,43 @@ impl ErrorStack {
             call_body: false,
             uplevel: Vec::new(),
         }
+    }
+
+    pub(crate) fn inner_mut(&mut self) -> &mut Option<String> {
+        &mut self.inner
+    }
+    pub(crate) fn set_inner(&mut self, v: Option<String>) {
+        self.inner = v;
+    }
+    pub(crate) fn pending_inner_deref(&self) -> Option<&str> {
+        self.pending_inner.as_deref()
+    }
+    pub(crate) fn take_pending_inner(&mut self) -> Option<String> {
+        self.pending_inner.take()
+    }
+    pub(crate) fn set_pending_inner(&mut self, v: Option<String>) {
+        self.pending_inner = v;
+    }
+    pub(crate) fn clear_calls(&mut self) {
+        self.calls.clear();
+    }
+    pub(crate) fn push_call(&mut self, v: String) {
+        self.calls.push(v);
+    }
+    pub(crate) fn call_body(&self) -> bool {
+        self.call_body
+    }
+    pub(crate) fn set_call_body(&mut self, v: bool) {
+        self.call_body = v;
+    }
+    pub(crate) fn push_uplevel(&mut self, v: (usize, usize)) {
+        self.uplevel.push(v);
+    }
+    pub(crate) fn pop_uplevel(&mut self) {
+        self.uplevel.pop();
+    }
+    pub(crate) fn uplevel_last(&self) -> Option<&(usize, usize)> {
+        self.uplevel.last()
     }
 
     /// `-errorstack` value: flat `[INNER, body, CALL, name, ...]`.

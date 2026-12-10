@@ -285,8 +285,8 @@ pub(super) extern "Rust" fn cmd_oo_def(interp: &mut Interp, args: &[Value]) -> R
             // `::tcl::oo::def`/proc-wrapper frames.
             if interp.err_is_error(&e) {
                 interp.error_state.set_err_info(None);
-                interp.error_state.stack.calls.clear();
-                interp.error_state.stack.inner = None;
+                interp.error_state.stack.clear_calls();
+                interp.error_state.stack.set_inner(None);
                 interp.error_state.set_err_fresh(false);
                 interp.error_state.set_err_from_subst(false);
                 // The wrapper command (`::tcl::oo::def ...`) must not log

@@ -782,11 +782,11 @@ impl Interp {
                 if !body_entered && tailcall_rebound {
                     // tailcall 目标绑定失败：INNER = 目标调用词（无
                     // invokeStk1 词缀；tclsh 实测 `{f 9}`）。
-                    self.error_state.stack.pending_inner = Some(
+                    self.error_state.stack.set_pending_inner(Some(
                         Value::from_list(owned_args.as_deref().unwrap_or(args))
                             .as_str()
                             .to_string(),
-                    );
+                    ));
                 }
                 // 原始入口的绑定失败（arity 错）：外层 harness 记
                 // `invokeStk1 <源片段>`（tclsh 同）。
@@ -830,8 +830,8 @@ impl Interp {
         }
         // OO 调用边界的 CALL 判据：错误来自体执行才记（分派/绑定期
         // 失败不记——tclsh 只留 INNER）。每次出口都写，防陈旧。
-        self.error_state.stack.call_body = body_entered
-            && matches!(&final_result, Err(e) if self.err_is_error(e));
+        self.error_state.stack.set_call_body(body_entered
+            && matches!(&final_result, Err(e) if self.err_is_error(e)));
 
         // Write back static variables to the proc definition
         // 帧重优化批：回写装配离驻留链（帧出口同款 helpers——判空后的
@@ -1100,13 +1100,13 @@ impl Interp {
         // `error`/`return`; invoked by words, the command is its own inner
         // context (`INNER {error x3}`) — as is any command with nothing
         // parked (`INNER {nosuch a b}`).
-        let raise_site_form = match self.error_state.stack.pending_inner.as_deref() {
+        let raise_site_form = match self.error_state.stack.pending_inner_deref() {
             None => false,
             Some(p) if p.starts_with("returnImm") => false,
             Some(_) => true,
         };
         if !raise_site_form {
-            self.error_state.stack.pending_inner = Some(text.clone());
+            self.error_state.stack.set_pending_inner(Some(text.clone()));
         }
         // The keyword is tclsh's: the frame is the error's first
         // (`while executing`) while the errorInfo holds no more than the
@@ -1133,7 +1133,7 @@ impl Interp {
         // armed, so it cannot colour the next error.
         self.error_state.set_err_force_inner(false);
         self.error_state.set_err_while_exec(false);
-        self.error_state.stack.pending_inner = None;
+        self.error_state.stack.set_pending_inner(None);
     }
 }
 

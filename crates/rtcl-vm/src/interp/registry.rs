@@ -1279,6 +1279,8 @@ mod usage_tests {
             "upvar",
             "while",
             "yield",
+            "::rtcl::json::decode",
+            "::rtcl::json::encode",
         ];
         for n in names {
             assert!(!usage(n).is_empty(), "usage for {n}");

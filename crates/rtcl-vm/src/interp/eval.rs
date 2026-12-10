@@ -687,7 +687,7 @@ impl Interp {
             ));
             self.error_state.stack.calls.clear();
             self.error_state.err_info = Some(partial);
-            self.error_state.err_line = log_line;
+            self.error_state.set_err_line(log_line);
             // 一个新错误的 errorInfo 是全新的（tclsh ERR_LOGGED 语义）：
             // 之前被循环吞掉的控制流完成留下的延迟帧在此作废；词括号
             // 替换旗标同批（不跨错误泄漏——见 catch 消费点注）。
@@ -744,11 +744,11 @@ impl Interp {
         if self.error_state.take_err_skip_log() {
             return;
         }
-        let fresh = self.error_state.err_fresh;
+        let fresh = self.error_state.err_fresh();
         let has_info = self.error_state.err_info.is_some();
         match (has_info, fresh) {
             (true, true) => {
-                self.error_state.err_fresh = false;
+                self.error_state.set_err_fresh(false);
             }
             (true, false) => {
                 let kw = if self.error_state.take_err_while_exec() {
@@ -763,7 +763,7 @@ impl Interp {
                         tcl_log_excerpt(text)
                     );
                 }
-                self.error_state.err_line = line;
+                self.error_state.set_err_line(line);
                 // -errorinfo 物化后的首个调用方站点：设 INNER 并清栈
                 // （tclsh resetErrorStack），随后照常记 CALL。
                 if self.error_state.take_err_force_inner() {
@@ -792,7 +792,7 @@ impl Interp {
                     msg,
                     tcl_log_excerpt(text)
                 ));
-                self.error_state.err_line = line;
+                self.error_state.set_err_line(line);
                 // D-3 -errorstack：新错误的 INNER 条目——cmd_error 预装
                 // 的 returnImm 形优先（一次性），其余失败为 invokeStk1
                 // <命令文本>；CALL/UP 条目随本次日志事件追加。
@@ -868,8 +868,9 @@ impl Interp {
     /// N)`, `(file "p" line N)`: pass the tag without the `line N` tail.
     /// No-op when no error info is accumulating.
     pub(crate) fn err_exit_frame(&mut self, tag: &str) {
+        let line = self.error_state.err_line();
         if let Some(info) = &mut self.error_state.err_info {
-            let _ = write!(info, "\n    ({} line {})", tag, self.error_state.err_line);
+            let _ = write!(info, "\n    ({} line {})", tag, line);
         }
     }
 
@@ -913,7 +914,7 @@ impl Interp {
                     "\n    invoked from within\n\"{}\"",
                     tcl_log_excerpt(&text)
                 );
-                self.error_state.err_line = line;
+                self.error_state.set_err_line(line);
             }
         }
     }
@@ -1302,7 +1303,7 @@ impl Interp {
         // A fresh dispatch starts a fresh error: raise-site ::errorCode
         // installs (scan formats, exec, `error`) mark this flag, and a
         // `catch` later decides preserve-vs-derive from it.
-        self.error_state.err_code_raised = false;
+        self.error_state.set_err_code_raised(false);
 
         // tclsh's `lookupNsPtr` (TclNRTailcallEval → TEOV_LookupCmdFromObj):
         // under an override the command *name* resolves in that namespace
@@ -1784,7 +1785,7 @@ impl Interp {
                     );
                     // 追加即日志事件：errorLine 更新为该命令的行
                     // （tclsh TclEvalEx 错误路径）。
-                    self.error_state.err_line = line;
+                    self.error_state.set_err_line(line);
                 }
             }
             self.err_exit_frame(&tag);
@@ -1865,7 +1866,7 @@ impl Interp {
                 // [[break]c]`：EI 只有 converting 命令帧 + file）。
                 self.error_state.err_pending_chain.clear();
                 self.error_state.err_pending_top.take().map(|(text, line, _unit)| {
-                    self.error_state.err_line = line;
+                    self.error_state.set_err_line(line);
                     format!(
                         "{}\n    while executing\n\"{}\"",
                         msg,
@@ -1876,7 +1877,7 @@ impl Interp {
         };
         if let Some(info) = &error_info {
             self.error_state.err_info = Some(info.clone());
-            self.error_state.err_fresh = false;
+            self.error_state.set_err_fresh(false);
             let _ = self.set_var("::errorInfo", Value::from_str(info));
         } else {
             let _ = self.set_var("::errorInfo", Value::from_str(&msg));
@@ -2165,7 +2166,7 @@ impl Interp {
         // err_info（解析错误带 (parsing expression …) 帧、ARITH 带
         // 裸消息）；-errorcode = 解析错误的 TCL PARSE EXPR <CLASS>
         // 抬升码（err_code_raised 已装全局），其余按变体派生。
-        let tec = if self.error_state.err_code_raised {
+        let tec = if self.error_state.err_code_raised() {
             self.global_get("errorCode")
                 .map(|v| v.as_str().to_string())
                 .unwrap_or_else(|| e.tcl_error_code())
@@ -2173,7 +2174,7 @@ impl Interp {
             e.tcl_error_code()
         };
         let msg = e.message_text();
-        let line = self.error_state.err_line;
+        let line = self.error_state.err_line();
         let ei = self.error_state.err_info.clone().unwrap_or_else(|| msg.clone());
         let opts = format!(
             "-code 1 -level 0 -errorcode {} -errorinfo {} -errorline {}",

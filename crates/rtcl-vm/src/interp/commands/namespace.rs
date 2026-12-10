@@ -2677,7 +2677,7 @@ fn dispatch_ensemble_resolved(
                         .or_else(|| interp.cmd.proc_get(target.trim_start_matches("::")))
                         .cloned()
                         .map(|proc_def| {
-                            interp.error_state.err_code_raised = false;
+                            interp.error_state.set_err_code_raised(false);
                             interp.call_proc(&proc_def, &call, target.as_str(), None)
                         })
                 } else {

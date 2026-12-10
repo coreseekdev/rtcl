@@ -247,7 +247,7 @@ impl Failure {
     fn raise_in(self, interp: &mut Interp) -> Error {
         let e = self.raise(interp);
         interp.error_state.err_info = Some(e.message_text());
-        interp.error_state.err_fresh = false;
+        interp.error_state.set_err_fresh(false);
         e
     }
 }
@@ -671,8 +671,8 @@ fn run_words(source: &mut Interp, target: *mut Interp, words: &[Value]) -> Resul
             };
             let msg = format!("invoked \"{what}\" outside of a {scope}");
             target.error_state.err_info = None;
-            target.error_state.err_fresh = false;
-            target.error_state.err_line = 1;
+            target.error_state.set_err_fresh(false);
+            target.error_state.set_err_line(1);
             super::list::set_error_code(target, "TCL RESULT UNEXPECTED");
             Err(Error::Msg(msg))
         }
@@ -1090,15 +1090,15 @@ impl Interp {
     fn error_start(&mut self) -> (Option<String>, bool, bool) {
         let saved = (
             self.error_state.err_info.take(),
-            std::mem::take(&mut self.error_state.err_fresh),
-            self.error_state.err_code_raised,
+            self.error_state.take_err_fresh(),
+            self.error_state.err_code_raised(),
         );
-        self.error_state.err_code_raised = false;
+        self.error_state.set_err_code_raised(false);
         saved
     }
 
     fn error_restore(&mut self, saved: (Option<String>, bool, bool)) {
-        (self.error_state.err_info, self.error_state.err_fresh, self.error_state.err_code_raised) = saved;
+        self.error_state.restore_info_fresh_raised(saved);
     }
 
     /// The end of such a command: an error is its own message, code and
@@ -1111,7 +1111,7 @@ impl Interp {
                 if self.error_state.err_info.is_none() {
                     self.error_state.err_info = Some(e.message_text());
                 }
-                self.error_state.err_fresh = false;
+                self.error_state.set_err_fresh(false);
                 self.error_state.set_err_while_exec(false);
             }
         }
@@ -1123,9 +1123,9 @@ impl Interp {
         (
             // D1 步骤 1：读经 arena。
             self.global_get("errorCode").cloned(),
-            self.error_state.err_code_raised,
+            self.error_state.err_code_raised(),
             self.error_state.err_info.clone(),
-            self.error_state.err_fresh,
+            self.error_state.err_fresh(),
         )
     }
 
@@ -1145,12 +1145,12 @@ impl Interp {
         info: Option<String>,
         fresh: bool,
     ) {
-        self.error_state.err_code_raised = raised;
+        self.error_state.set_err_code_raised(raised);
         if let Some(v) = code {
             let _ = self.global_insert("errorCode".to_string(), v);
         }
         self.error_state.err_info = info;
-        self.error_state.err_fresh = fresh;
+        self.error_state.set_err_fresh(fresh);
         self.error_state.set_err_while_exec(false);
     }
 

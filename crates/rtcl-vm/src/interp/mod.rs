@@ -2146,13 +2146,13 @@ impl Interp {
 
     /// 同上：行号直设（exit_frame 前置读取的口径）。
     pub fn jit_err_set_line(&mut self, line: usize) {
-        self.error_state.err_line = line;
+        self.error_state.set_err_line(line);
     }
 
     /// 同上：当前行号（体帧的 body-relative 行计算——vm unwind_subs
     /// 的 n = err_line - (体首行 - 1) 同口径）。
     pub fn jit_err_line(&self) -> usize {
-        self.error_state.err_line
+        self.error_state.err_line()
     }
 
     /// 同上：defer 帧清除（err_harness_frame 的 superseded 规则暴露给

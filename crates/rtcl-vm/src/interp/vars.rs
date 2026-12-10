@@ -3728,7 +3728,7 @@ impl Interp {
             }
         }
         // dispatch 的 builtin 臂先复位（fresh error state）；回落同款。
-        self.error_state.err_code_raised = false;
+        self.error_state.set_err_code_raised(false);
         let args = [Value::from_str("incr"), Value::from_str(name), amount];
         super::commands::misc::cmd_incr(self, &args)
     }
@@ -3744,7 +3744,7 @@ impl Interp {
     ) -> Result<Value> {
         let name = || code.locals().get(slot).map(String::as_str).unwrap_or("");
         if self.frame_local_is_const(slot, code) {
-            self.error_state.err_code_raised = false;
+            self.error_state.set_err_code_raised(false);
             let args = [Value::from_str("incr"), Value::from_str(name()), amount_v];
             return super::commands::misc::cmd_incr(self, &args);
         }
@@ -3760,7 +3760,7 @@ impl Interp {
                 return Ok(v);
             }
         }
-        self.error_state.err_code_raised = false;
+        self.error_state.set_err_code_raised(false);
         let args = [Value::from_str("incr"), Value::from_str(name()), amount_v];
         super::commands::misc::cmd_incr(self, &args)
     }
@@ -4989,7 +4989,7 @@ impl Interp {
             None
         };
         let saved_raised = if unset_envelope {
-            Some(self.error_state.err_code_raised)
+            Some(self.error_state.err_code_raised())
         } else {
             None
         };
@@ -5069,11 +5069,11 @@ impl Interp {
             match (saved_ec, saved_raised) {
                 (Some(v), Some(r)) => {
                     self.global_insert("errorCode".to_string(), v);
-                    self.error_state.err_code_raised = r;
+                    self.error_state.set_err_code_raised(r);
                 }
                 (None, Some(r)) => {
                     self.global_remove("errorCode");
-                    self.error_state.err_code_raised = r;
+                    self.error_state.set_err_code_raised(r);
                 }
                 _ => {}
             }

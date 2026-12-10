@@ -72,15 +72,15 @@ pub(crate) struct ErrorState {
     /// Accumulated `errorInfo` of the currently propagating error.
     pub(crate) err_info: Option<String>,
     /// Suppress the next script-harness frame append.
-    pub(crate) err_fresh: bool,
+    err_fresh: bool,
     /// Raise site installed ::errorCode itself.
-    pub(crate) err_code_raised: bool,
+    err_code_raised: bool,
     /// `-data` partial-read payload (consumed once by catch/options).
     err_data: Option<String>,
     /// `-during` chained completion options (consumed once).
     err_during: Option<String>,
     /// Line of the last erroring command recorded by a harness.
-    pub(crate) err_line: usize,
+    err_line: usize,
     /// Error came through a command-substitution unit boundary.
     err_from_subst: bool,
     /// Deferred enclosing-command frame (text, unit line, unit-relative).
@@ -168,6 +168,39 @@ impl ErrorState {
     }
     pub(crate) fn take_err_from_subst(&mut self) -> bool {
         std::mem::take(&mut self.err_from_subst)
+    }
+    pub(crate) fn err_fresh(&self) -> bool {
+        self.err_fresh
+    }
+    pub(crate) fn set_err_fresh(&mut self, v: bool) {
+        self.err_fresh = v;
+    }
+    pub(crate) fn take_err_fresh(&mut self) -> bool {
+        std::mem::take(&mut self.err_fresh)
+    }
+    pub(crate) fn err_code_raised(&self) -> bool {
+        self.err_code_raised
+    }
+    pub(crate) fn set_err_code_raised(&mut self, v: bool) {
+        self.err_code_raised = v;
+    }
+    pub(crate) fn take_err_code_raised(&mut self) -> bool {
+        std::mem::take(&mut self.err_code_raised)
+    }
+    /// Save/restore the log bits transferred with cross-interp results.
+    pub(crate) fn restore_info_fresh_raised(
+        &mut self,
+        (info, fresh, raised): (Option<String>, bool, bool),
+    ) {
+        self.err_info = info;
+        self.err_fresh = fresh;
+        self.err_code_raised = raised;
+    }
+    pub(crate) fn err_line(&self) -> usize {
+        self.err_line
+    }
+    pub(crate) fn set_err_line(&mut self, v: usize) {
+        self.err_line = v;
     }
     pub(crate) fn err_expr_origin(&self) -> bool {
         self.err_expr_origin

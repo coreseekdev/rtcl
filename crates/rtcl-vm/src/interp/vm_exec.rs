@@ -845,7 +845,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 interp.error_state.err_pending_top = Some((
                     text.to_string(),
                     st.entry_offset + site.line as usize,
-                    Some(interp.error_state.err_line.max(site.line as usize)),
+                    Some(interp.error_state.err_line().max(site.line as usize)),
                 ));
                 interp.error_state.set_err_pending_unit_frame(true);
                 // A word/operand bracket error is a substitution-origin
@@ -935,10 +935,10 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                     let open_line = 1
                                         + code.source[..start].bytes().filter(|b| *b == b'\n').count();
                                     pending_line
-                                        .unwrap_or(interp.error_state.err_line)
+                                        .unwrap_or(interp.error_state.err_line())
                                         .saturating_sub(open_line - 1)
                                 })
-                                .unwrap_or_else(|| pending_line.unwrap_or(interp.error_state.err_line));
+                                .unwrap_or_else(|| pending_line.unwrap_or(interp.error_state.err_line()));
                             if let Some(info) = &mut interp.error_state.err_info {
                                 let _ = write!(info, "\n    (\"while\" body line {})", n);
                             }
@@ -968,10 +968,10 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                                 .filter(|b| *b == b'\n')
                                                 .count();
                                         pending_line
-                                            .unwrap_or(interp.error_state.err_line)
+                                            .unwrap_or(interp.error_state.err_line())
                                             .saturating_sub(open_line - 1)
                                     })
-                                    .unwrap_or_else(|| pending_line.unwrap_or(interp.error_state.err_line));
+                                    .unwrap_or_else(|| pending_line.unwrap_or(interp.error_state.err_line()));
                                 if let Some(info) = &mut interp.error_state.err_info {
                                     let _ = write!(info, "\n    (\"for\" body line {})", n);
                                 }
@@ -1020,10 +1020,10 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                             let start = (sp.start as usize).min(code.source.len());
                             let open_line =
                                 1 + code.source[..start].bytes().filter(|b| *b == b'\n').count();
-                            base.unwrap_or(interp.error_state.err_line).saturating_sub(open_line - 1)
+                            base.unwrap_or(interp.error_state.err_line()).saturating_sub(open_line - 1)
                         });
                         if let Some(n) = n {
-                            interp.error_state.err_line = n;
+                            interp.error_state.set_err_line(n);
                         }
                     }
                     let tag = if lmap { "\"lmap\" body" } else { "\"foreach\" body" };
@@ -2035,7 +2035,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 interp.error_state.err_pending_top = Some((
                     text.to_string(),
                     line,
-                    Some(site.line as usize + interp.error_state.err_line.saturating_sub(1)),
+                    Some(site.line as usize + interp.error_state.err_line().saturating_sub(1)),
                 ));
                 // expr 操作数括号（运行时求值器路径）的 EvalScript
                 // defer：tclsh 对替换源错误不落 `expr {...}` 帧——该
@@ -2344,7 +2344,7 @@ fn op_incr_var(
             ];
             // dispatch's builtin arm resets first (fresh error state);
             // the fallback owns its errors the same way.
-            interp.error_state.err_code_raised = false;
+            interp.error_state.set_err_code_raised(false);
             let v = super::commands::misc::cmd_incr(interp, &args)?;
             st.stack.push(v);
         }
@@ -2901,7 +2901,7 @@ fn incr_local_value(
                 ];
                 // dispatch's builtin arm resets first (fresh error state);
                 // the fallback owns its errors the same way.
-                interp.error_state.err_code_raised = false;
+                interp.error_state.set_err_code_raised(false);
                 super::commands::misc::cmd_incr(interp, &args)
             }
         },
@@ -2937,7 +2937,7 @@ fn incr_local_local_value(
         }
     }
     let name = code.locals().get(slot as usize).map(String::as_str).unwrap_or("");
-    interp.error_state.err_code_raised = false;
+    interp.error_state.set_err_code_raised(false);
     super::commands::misc::cmd_incr(interp, &[Value::from_str("incr"), Value::from_str(name), amount])
 }
 
@@ -3188,7 +3188,7 @@ fn lappend_var_impl(
     ];
     // dispatch's builtin arm resets first (fresh error state); the
     // fallback owns its errors the same way.
-    interp.error_state.err_code_raised = false;
+    interp.error_state.set_err_code_raised(false);
     super::commands::list::cmd_lappend(interp, &args)
 }
 
@@ -3217,7 +3217,7 @@ fn op_incr_var_pop(interp: &mut Interp, code: &ByteCode, idx: u16, amount: i64) 
             ];
             // dispatch's builtin arm resets first (fresh error state);
             // the fallback owns its errors the same way.
-            interp.error_state.err_code_raised = false;
+            interp.error_state.set_err_code_raised(false);
             let _ = super::commands::misc::cmd_incr(interp, &args)?;
             // Pure 重分类补偿（步 2；合并验收修同 op_store_var）：fast
             // 回落 = cmd_incr 全链——限定名（`incr ::x`）经 set_var 的
@@ -3334,7 +3334,7 @@ fn op_lappend_slot_slot(interp: &mut Interp, code: &ByteCode, src: u16, dst: u16
     ];
     // dispatch's builtin arm resets first (fresh error state); the
     // fallback owns its errors the same way.
-    interp.error_state.err_code_raised = false;
+    interp.error_state.set_err_code_raised(false);
     let _ = super::commands::list::cmd_lappend(interp, &args)?;
     Ok(())
 }
@@ -4351,7 +4351,7 @@ fn dispatch_site(
                     // arm, verbatim: fresh error state, depth bracket,
                     // wrong-#-args post-fill. eval/uplevel 豁免（脚本层
                     // 由 eval_depth 计，见 dispatch_counts_level）。
-                    interp.error_state.err_code_raised = false;
+                    interp.error_state.set_err_code_raised(false);
                     interp.note_builtin_ensemble_cmd_count(name, st.scratch.len());
                     if dispatch_counts_level(name) {
                         interp.call_depth += 1;
@@ -4364,7 +4364,7 @@ fn dispatch_site(
                 }
                 Some(super::ResolvedCmd::Proc(key_id)) => {
                     if let Some(def) = site_def {
-                        interp.error_state.err_code_raised = false;
+                        interp.error_state.set_err_code_raised(false);
                         return interp.with_sym_str(key_id, |this, key| {
                             this.call_proc(&def, &st.scratch, key, None)
                         });
@@ -4373,7 +4373,7 @@ fn dispatch_site(
                             let ks = interp.syms.borrow().get(key_id).to_string();
                             interp.cmd.proc_get(ks.as_str()).cloned()
                         } {
-                        interp.error_state.err_code_raised = false;
+                        interp.error_state.set_err_code_raised(false);
                         return interp.with_sym_str(key_id, |this, key| {
                             this.call_proc(&def, &st.scratch, key, None)
                         });
@@ -4381,7 +4381,7 @@ fn dispatch_site(
                 }
                 Some(super::ResolvedCmd::Ensemble(key_id)) => {
                     if let Some(def) = site_ens_def {
-                        interp.error_state.err_code_raised = false;
+                        interp.error_state.set_err_code_raised(false);
                         return interp.with_sym_str(key_id, |this, key| {
                             super::commands::namespace::dispatch_ensemble(
                                 this,
@@ -4395,7 +4395,7 @@ fn dispatch_site(
                             let ks = interp.syms.borrow().get(key_id).to_string();
                             interp.cmd.ensemble_get(ks.as_str()).cloned()
                         } {
-                        interp.error_state.err_code_raised = false;
+                        interp.error_state.set_err_code_raised(false);
                         return interp.with_sym_str(key_id, |this, key| {
                             super::commands::namespace::dispatch_ensemble(
                                 this,
@@ -6122,7 +6122,7 @@ fn op_expr_fold_error(
         Err(e) => {
             if interp.error_state.err_info.is_none() {
                 interp.error_state.err_info = Some(e.message_text());
-                interp.error_state.err_fresh = false;
+                interp.error_state.set_err_fresh(false);
                 interp.error_state.set_err_force_inner(true);
             }
             interp.arm_expr_syntax_inner(&e);

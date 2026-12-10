@@ -757,8 +757,8 @@ impl Interp {
                     "invoked \"continue\" outside of a loop"
                 };
                 self.error_state.err_info = Some(msg.to_string());
-                self.error_state.err_fresh = false;
-                self.error_state.err_line = 1;
+                self.error_state.set_err_fresh(false);
+                self.error_state.set_err_line(1);
                 super::commands::list::set_error_code(self, "TCL RESULT UNEXPECTED");
                 Err(Error::Msg(msg.to_string()))
             }
@@ -1498,14 +1498,14 @@ impl Interp {
             1 => {
                 if let Some(code) = &error_code {
                     let _ = self.set_var("::errorCode", Value::from_str(code));
-                    self.error_state.err_code_raised = true;
+                    self.error_state.set_err_code_raised(true);
                 }
                 let base = match error_info.as_deref() {
                     Some(s) if !s.is_empty() => s.to_string(),
                     _ => val.as_str().to_string(),
                 };
                 self.error_state.err_info = Some(base);
-                self.error_state.err_fresh = false;
+                self.error_state.set_err_fresh(false);
                 self.error_state.err_pending_top = None;
                 self.error_state.err_pending_chain.clear();
                 self.error_state.set_err_force_inner(true);

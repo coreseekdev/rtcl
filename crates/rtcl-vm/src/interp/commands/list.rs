@@ -45,7 +45,7 @@ pub(crate) fn wrong_args_f(interp: &Interp, fam: &str, msg: &str) -> Error {
 /// Mirror Tcl setting `::errorCode` at the point an error is raised.
 pub(crate) fn set_error_code(interp: &mut Interp, code: &str) {
     interp.global_insert("errorCode".to_string(), Value::from_str(code));
-    interp.error_state.err_code_raised = true;
+    interp.error_state.set_err_code_raised(true);
 }
 
 /// Parse a command argument as a list; malformed lists raise Tcl's error

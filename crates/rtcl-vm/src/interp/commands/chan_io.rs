@@ -253,7 +253,7 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         msg, mode
                     );
                     interp.error_state.err_info = Some(info);
-                    interp.error_state.err_fresh = false;
+                    interp.error_state.set_err_fresh(false);
                 }
                 if acc.0.has_ec() {
                     super::list::set_error_code(interp, "TCL OPENMODE INVALID");
@@ -2553,7 +2553,7 @@ fn invoke_handler(interp: &mut Interp, prefix: &[String], args: &[&str]) -> Resu
                 "{}\n    while executing\n\"{}\"\n    (chan handler subcommand \"{}\")",
                 msg, script, sub
             ));
-            interp.error_state.err_fresh = false;
+            interp.error_state.set_err_fresh(false);
             Err(Error::runtime(msg, crate::error::ErrorCode::Generic))
         }
     }
@@ -2629,10 +2629,10 @@ fn reflected_watch_invoke(interp: &mut Interp, prefix: &[String], handle: &str, 
         .ok()
         .map(|v| v.as_str().to_string());
     let saved_log = interp.error_state.save_log_state(true, false);
-    let saved_raised = interp.error_state.err_code_raised;
+    let saved_raised = interp.error_state.err_code_raised();
     let _ = interp.eval(&handler_script(prefix, &["watch", handle, mask]));
     interp.error_state.restore_log_state(saved_log.clone());
-    interp.error_state.err_code_raised = saved_raised;
+    interp.error_state.set_err_code_raised(saved_raised);
     match saved_ec {
         Some(v) => {
             let _ = interp.set_var("::errorCode", Value::from_str(&v));
@@ -2827,7 +2827,7 @@ fn chan_postevent(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
                         crate::value::tcl_quote(name)
                     )),
                 );
-                interp.error_state.err_code_raised = true;
+                interp.error_state.set_err_code_raised(true);
                 return Err(Error::runtime(
                     format!("bad event \"{}\": must be read or write", name),
                     crate::error::ErrorCode::Io,
@@ -2905,7 +2905,7 @@ fn validate_handler_methods(
                     crate::value::tcl_quote(name)
                 )),
             );
-            interp.error_state.err_code_raised = true;
+            interp.error_state.set_err_code_raised(true);
             return Err(Error::runtime(
                 format!(
                     "chan handler \"{} {}\" returned bad method \"{}\": must be {}",
@@ -3236,7 +3236,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "errorCode".to_string(),
                 Value::from_str(&format!("TCL LOOKUP SUBCOMMAND {}", crate::value::tcl_quote(sub))),
             );
-            interp.error_state.err_code_raised = true;
+            interp.error_state.set_err_code_raised(true);
             return Err(Error::runtime(
                 format!(
                     "unknown or ambiguous subcommand \"{}\": must be {}",
@@ -3411,7 +3411,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             crate::value::tcl_quote(event)
                         )),
                     );
-                    interp.error_state.err_code_raised = true;
+                    interp.error_state.set_err_code_raised(true);
                     // Empty string (or any shared prefix) is ambiguous in
                     // Tcl_GetIndexFromObj; only a non-matching word is "bad".
                     let kind = if ambiguous { "ambiguous" } else { "bad" };
@@ -3610,7 +3610,7 @@ fn chan_not_found_reflected(interp: &mut Interp, id: &str) -> Error {
         "errorCode".to_string(),
         Value::from_str(&format!("TCL LOOKUP CHANNEL {}", crate::value::tcl_quote(id))),
     );
-    interp.error_state.err_code_raised = true;
+    interp.error_state.set_err_code_raised(true);
     Error::runtime(
         format!("can not find reflected channel named \"{}\"", id),
         crate::error::ErrorCode::Io,
@@ -3694,7 +3694,7 @@ fn chan_pending(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::value::tcl_quote(mode)
                 )),
             );
-            interp.error_state.err_code_raised = true;
+            interp.error_state.set_err_code_raised(true);
             return Err(Error::runtime(
                 format!("bad mode \"{}\": must be input or output", mode),
                 crate::error::ErrorCode::Io,
@@ -3783,7 +3783,7 @@ fn chan_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         crate::value::tcl_quote(name)
                     )),
                 );
-                interp.error_state.err_code_raised = true;
+                interp.error_state.set_err_code_raised(true);
                 return Err(Error::runtime(
                     format!("bad mode \"{}\": must be read or write", name),
                     crate::error::ErrorCode::Io,

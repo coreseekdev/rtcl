@@ -66,7 +66,7 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
     if let Err(msg) = verdict {
         interp.error_state.err_info =
             Some(format!("{}\n{}", msg, super::expr_check::parsing_frame(expr)));
-        interp.error_state.err_fresh = false;
+        interp.error_state.set_err_fresh(false);
         // C3（2026-11-16）：expr **解析**错误的 -errorcode =
         // TCL PARSE EXPR <CLASS>（tclsh 8.6.17 实测分类：MISSING/
         // UNBALANCED/BADCHAR/BAREWORD；原先 NONE 且 INNER 陈旧泄漏）。
@@ -95,7 +95,7 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
             if interp.error_state.err_info.is_none() && fold_err == Some(true)
             {
                 interp.error_state.err_info = Some(e.message_text());
-                interp.error_state.err_fresh = false;
+                interp.error_state.set_err_fresh(false);
                 interp.error_state.set_err_force_inner(true);
             }
             Err(e)

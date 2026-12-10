@@ -11,6 +11,7 @@
 | proc 出口/帧拆除/tailcall/deferred/statics/trace 拆除 | `interp/proc_exit.rs`（待抽取；JIT 私有实现已删、call_proc 唯一） | call.rs 与 JIT 各写一套出口 |
 | 脚本片段求值入口/模式/provenance | `interp/eval_site.rs`（首片：TIP280 两求值器 + try 全站点） | 新增直呼 `eval_arg_*`/`eval_body_value`/`eval_with_cl` |
 | trace 回调拼命令/守卫/错误策略 | `interp/trace_invoke.rs`（首片：组合 + 变量 op 策略） | vars.rs / commands/trace.rs 手拼 |
+| 固定错误码（`TCL …`/`NONE`） | `interp/error_code.rs`（精确字面量单源） | 模块外裸写这些字符串 |
 | 命令元数据（info 子命令） | `interp/cmd_meta.rs`（已落地；registry 名册由一致性测试绑定） | misc.rs/namespace.rs 手抄名册 |
 | 门禁环境（stdio/profile/超时） | `judge/gates/*` | 各探针各自假设 stdio 类型 |
 

@@ -1117,7 +1117,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 命令的源码文本），随日志事件追加 CALL；顶层（根帧）不记。
             // 字面量体被编译进同一单元，无此帧。
             if interp.err_is_error(&e)
-                && interp.body_is_verbatim_script(1, script).is_none()
+                && !interp.word_is_compile_time_literal(1)
                 && (!interp.frames.is_empty() || !interp.ns_stack.is_empty())
             {
                 let text = interp.cur_cmd_text.slice(&interp.cur_source).to_string();

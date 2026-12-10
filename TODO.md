@@ -65,7 +65,7 @@
 - [ ] mathop ≥4 参 REVERSE 折叠判别（ARCH；需 Tier1 literal-head 特化，编译形与 runtime 形异序）。
 - [ ] `encoding convertfrom` 单参 = bad option（ARCH；选项解析机制，Tcl_GetIndexFromObj 检测先行）。
 - [ ] `namespace import` 自导入拒判 + 父链解析（ARCH）；候选集含 commands（不限于 procs）。
-- [ ] `errorInfo` 行号族（ARCH；error-2.3/2.6：3 参 error 的 pending 载荷线 1 vs 3）。
+- [ ] error.test 余 36 面（ARCH；errorstack 累积/try 异常链；error-2.3/2.6 catch 字面体帧已修）。
 - [ ] **interp.test stack overflow**（interp-15.8 后 `uplevel 1 $script` 递归——崩溃级；**（ARCH）** 深度核算，见 ARCH-TODO §1）。
 - [ ] **test-support 约束翻转（ARCH）**：`namespace import -force ::tcltest::*` 后 `info commands` 不可列（验收 skipped 解锁阻塞项）。
 - [ ] ERR 文件逐个收口：encoding（-profile 缺失）、exec（`exec [interpreter]`）、ioCmd（21.19 后）、chan/ioSock（socket accept/event 能力缺口）、clock 族（DataDir 组合态）。

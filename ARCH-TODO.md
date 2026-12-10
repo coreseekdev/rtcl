@@ -52,7 +52,7 @@
 | A3/A4/A5/D1 余量 | split 转发器手抄名册、`namespace import` 候选集、分发器按名特判、usage 字符串手术残余 | 命令表统一咽喉的收尾（X4 主体已落） |
 | B1 结构 / E5 / F2 / F3 / H2 / H3 | 迭代序结构面、身份占位面、磁盘目录双数据源、strict lint 余量、验收口径、提交卫生 | P1-P2，按需排期 |
 | 命令解析/元数据咽喉（ARCH） | `namespace import` 自导入/父链/候选集含 commands；`encoding convertfrom` 单参 bad-option；split 调用 usage argv0；mathop 编译形 literal-head REVERSE | 单一命令解析/元数据机制；禁止按命令特判 |
-| 错误帧协议（ARCH） | 3 参 error 的 errorInfo 行号（pending 载荷线 1 vs 3）；errorCode/errorInfo 初始不预置 | err_* 协议单咽喉 |
+| 错误帧协议（ARCH） | error.test 余 36 面：errorstack 累积/try 异常链（handler/finally 错误链）；errorCode/errorInfo 初始不预置 | err_* 协议单咽喉；禁止按测试特判 |
 | 变量/命令可见性（ARCH） | 空 ns eval 的全局初始变量集与 `info vars`；import 后 `info commands` 不可列（验收 skipped 解锁）；upvar autoMkindex read-trace 链 | 可见性来源统一（命令表/变量表） |
 | 执行器深度核算（ARCH） | `interp-15.8`：`uplevel 1 $script` 递归 stack overflow（崩溃级） | 与 TIP#280 CmdFrame/深度核算同源 |
 | 编译器路由/表示层（ARCH） | foreach 在 uplevel/ns eval 的 lexical 路由；`Value` 字符串共享表示；`VarMap` Rc 键 | 编译/表示层改造，bench 数据驱动 |
@@ -102,6 +102,7 @@
 - [x] `cmd_mutate`/`cmd_take`/`cmd_link` 单咽喉；`resolve_cmd_type` 单源。
 - [x] `is_complete` trailing-garbage / `\`+EOF / 注释续行 / 顶层 `]` 律（fuzz 232→1）。
 - [x] subst 空名数组（`${}` + `$(idx)` Tcl 9 语义）。
+- [x] error-2.3/2.6：catch 字面体（bare/braced/quoted 无替换）按 tclsh `TclWordKnownAtCompileTime` 判据内联——不再追加 `invoked from within "catch …"` 帧；动态体（`$s`）保持 oracle 帧。`word_is_compile_time_literal` 单源，vm_exec `src_word_is_literal` 共用。
 
 ### 第四轮（2026-12-10）io.test 挂面清零
 

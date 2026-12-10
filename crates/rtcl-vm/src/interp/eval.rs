@@ -991,6 +991,19 @@ impl Interp {
         }
     }
 
+    /// Is word `idx` of the command currently dispatching known literal
+    /// at compile time (tclsh `TclWordKnownAtCompileTime` 近似)?  Braced
+    /// words, quoted words without `$`/`[`, and bare words without
+    /// substitution/backslash/`{*}`.  Used where tclsh's bytecode decides
+    /// whether a body runs inline (no invoking-command error frame) or as
+    /// a dynamic eval unit (frame logged).
+    pub(crate) fn word_is_compile_time_literal(&self, idx: usize) -> bool {
+        self.cur_cmd_word_srcs
+            .get(idx)
+            .map(|ws| super::vm_exec::src_word_is_literal(ws.slice(&self.cur_source)))
+            .unwrap_or(false)
+    }
+
     /// Is word `idx` of the command currently dispatching a plain literal
     /// word — no substitution, bare/braced/quoted text — whose content is
     /// `value`?  The value-level mirror of `matches!(words[idx],

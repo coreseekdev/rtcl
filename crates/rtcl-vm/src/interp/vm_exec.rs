@@ -453,7 +453,7 @@ fn loop_signal(st: &mut VmState, e: Error) -> Result<()> {
 // ── D-3 残差：INNER 的 bytecode 操作码形（vm 路径）─────────────────
 
 /// 命令词的源码是否编译期已知字面（tclsh TclWordKnownAtCompileTime 近似）。
-fn src_word_is_literal(src: &str) -> bool {
+pub(crate) fn src_word_is_literal(src: &str) -> bool {
     if src.len() >= 2 && src.starts_with('{') && src.ends_with('}') {
         return true;
     }

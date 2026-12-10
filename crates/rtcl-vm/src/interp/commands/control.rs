@@ -943,9 +943,9 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if c == 1 && error_info.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
                     interp.error_state.err_info = error_info.clone();
                     interp.error_state.set_err_fresh(false);
-                    interp.error_state.err_pending_top = None;
+                    interp.error_state.clear_pending_top();
                     interp.error_state.set_err_pending_unit_frame(false);
-                    interp.error_state.err_pending_chain.clear();
+                    interp.error_state.clear_pending_chain();
                     interp.error_state.set_err_skip_log(true);
                     interp.error_state.set_err_force_inner(true);
                 } else if c == 1 {
@@ -1175,9 +1175,9 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.error_state.set_err_fresh(false);
             // The catch consumed the propagation — no deferred
             // enclosing-command frame can reach the top-level report.
-            interp.error_state.err_pending_top = None;
+            interp.error_state.clear_pending_top();
             interp.error_state.set_err_pending_unit_frame(false);
-            interp.error_state.err_pending_chain.clear();
+            interp.error_state.clear_pending_chain();
             // Only an ERROR completion touches ::errorInfo — a caught
             // break/continue/plain-return leaves whatever is in there
             // alone (tclsh: catching `return -code break x` does not
@@ -1403,9 +1403,9 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if !info.is_empty() {
             interp.error_state.err_info = Some(info.clone());
             interp.error_state.set_err_fresh(true);
-            interp.error_state.err_pending_top = None;
+            interp.error_state.clear_pending_top();
             interp.error_state.set_err_pending_unit_frame(false);
-            interp.error_state.err_pending_chain.clear();
+            interp.error_state.clear_pending_chain();
             // INNER/CALL 全部保持陈旧（tclsh 同形：非空 info 的
             // errorstack 原样保留上一错误的条目）。
         }

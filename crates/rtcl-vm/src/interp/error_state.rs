@@ -84,9 +84,9 @@ pub(crate) struct ErrorState {
     /// Error came through a command-substitution unit boundary.
     err_from_subst: bool,
     /// Deferred enclosing-command frame (text, unit line, unit-relative).
-    pub(crate) err_pending_top: Option<(String, usize, Option<usize>)>,
+    err_pending_top: Option<(String, usize, Option<usize>)>,
     /// Chain carrier when a pending top is displaced (e8/e9).
-    pub(crate) err_pending_chain: Vec<(String, usize)>,
+    err_pending_chain: Vec<(String, usize)>,
     /// Source marker for `err_pending_top` (unit boundary vs expr).
     err_pending_unit_frame: bool,
     /// Error originated in the runtime expr evaluator's bracket operand.
@@ -168,6 +168,42 @@ impl ErrorState {
     }
     pub(crate) fn take_err_from_subst(&mut self) -> bool {
         std::mem::take(&mut self.err_from_subst)
+    }
+    pub(crate) fn pending_top(&self) -> Option<&(String, usize, Option<usize>)> {
+        self.err_pending_top.as_ref()
+    }
+    pub(crate) fn pending_top_line(&self) -> Option<usize> {
+        self.err_pending_top.as_ref().map(|p| p.1)
+    }
+    pub(crate) fn pending_top_rel_line(&self) -> Option<usize> {
+        self.err_pending_top.as_ref().and_then(|p| p.2)
+    }
+    pub(crate) fn pending_top_is_some(&self) -> bool {
+        self.err_pending_top.is_some()
+    }
+    pub(crate) fn take_pending_top(&mut self) -> Option<(String, usize, Option<usize>)> {
+        self.err_pending_top.take()
+    }
+    pub(crate) fn set_pending_top(&mut self, v: Option<(String, usize, Option<usize>)>) {
+        self.err_pending_top = v;
+    }
+    pub(crate) fn clear_pending_top(&mut self) {
+        self.err_pending_top = None;
+    }
+    pub(crate) fn pending_chain(&self) -> &[(String, usize)] {
+        &self.err_pending_chain
+    }
+    pub(crate) fn clear_pending_chain(&mut self) {
+        self.err_pending_chain.clear();
+    }
+    pub(crate) fn take_pending_chain(&mut self) -> Vec<(String, usize)> {
+        std::mem::take(&mut self.err_pending_chain)
+    }
+    pub(crate) fn set_pending_chain(&mut self, v: Vec<(String, usize)>) {
+        self.err_pending_chain = v;
+    }
+    pub(crate) fn push_pending_chain(&mut self, v: (String, usize)) {
+        self.err_pending_chain.push(v);
     }
     pub(crate) fn err_fresh(&self) -> bool {
         self.err_fresh

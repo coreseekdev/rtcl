@@ -1506,8 +1506,8 @@ impl Interp {
                 };
                 self.error_state.err_info = Some(base);
                 self.error_state.set_err_fresh(false);
-                self.error_state.err_pending_top = None;
-                self.error_state.err_pending_chain.clear();
+                self.error_state.clear_pending_top();
+                self.error_state.clear_pending_chain();
                 self.error_state.set_err_force_inner(true);
                 self.error_state.set_err_while_exec(
                     error_info

@@ -2115,7 +2115,7 @@ impl Interp {
     /// 不动 err_line：构造出口帧读的是最内层日志命令的行，tclsh 的
     /// errorLine 只在日志事件处更新）。
     pub fn jit_err_set_pending(&mut self, text: &str, line: usize) {
-        self.error_state.err_pending_top = Some((text.to_string(), line, None));
+        self.error_state.set_pending_top(Some((text.to_string(), line, None)));
         self.error_state.set_err_pending_unit_frame(true);
     }
 
@@ -2159,9 +2159,9 @@ impl Interp {
     /// JIT 驱动——本层 harness 已 append 时，Sub defer 的外围命令帧
     /// 被顶替）。
     pub fn jit_err_clear_pending(&mut self) {
-        self.error_state.err_pending_top = None;
+        self.error_state.clear_pending_top();
         self.error_state.set_err_pending_unit_frame(false);
-        self.error_state.err_pending_chain.clear();
+        self.error_state.clear_pending_chain();
     }
 
     /// 同上：defer 帧在位查询——顶层 D-11 解码（decode_toplevel_flow）
@@ -2169,7 +2169,7 @@ impl Interp {
     /// 以自己的 cur_site 快照顶替（i2：`if 1 {return -code break}` 的
     /// 外围 if 帧由嵌套 eval 的 unwind_subs 种）。
     pub fn jit_err_has_pending(&self) -> bool {
-        self.error_state.err_pending_top.is_some()
+        self.error_state.pending_top_is_some()
     }
 
     /// 同上：文件执行语境查询（unwind_subs 的体帧分支开关——rtcl-cli

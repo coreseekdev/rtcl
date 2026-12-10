@@ -834,7 +834,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     interp.err_pending_supersede();
                 } else if !flow {
                     // expr 抑制后的覆写：旧 pending（抑制帧）丢弃。
-                    interp.error_state.err_pending_top = None;
+                    interp.error_state.clear_pending_top();
                     interp.error_state.set_err_pending_unit_frame(false);
                 }
                 // 行号随帧走（append 时才更新 err_line）。err_line =
@@ -842,11 +842,11 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 // 内联括号内容行 = 单元绝对行——flip 后 err_line 已是
                 // 体/单元相对真值，旧「属主行 + 括号相对内容行 - 1」折
                 // 叠双计平移——we5/D 双钉形 = err_line 直取（两形皆 2）。
-                interp.error_state.err_pending_top = Some((
+                interp.error_state.set_pending_top(Some((
                     text.to_string(),
                     st.entry_offset + site.line as usize,
                     Some(interp.error_state.err_line().max(site.line as usize)),
-                ));
+                )));
                 interp.error_state.set_err_pending_unit_frame(true);
                 // A word/operand bracket error is a substitution-origin
                 // error: an enclosing expr region must not append its own
@@ -865,8 +865,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 let substitution_origin = interp.error_state.err_info.is_some()
                     || interp.error_state.take_err_from_subst();
                 if flow || substitution_origin {
-                    interp.error_state.err_pending_top =
-                        Some((text.to_string(), line, Some(site.line as usize)));
+                    interp.error_state.set_pending_top(Some((text.to_string(), line, Some(site.line as usize))));
                     // expr 抑制帧：tclsh 对替换源错误不落 `expr {...}`
                     // 帧——本 unwind 内后续 Sub 区的越界提交全部跳过
                     // （e8/e9 与 expr 帧抑制的正交性；flag 同时标记
@@ -884,11 +883,11 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
             Region::Body(site_idx) | Region::Next(site_idx) | Region::Cond(site_idx) => {
                 if flow {
                     let site = &code.sites[site_idx];
-                    interp.error_state.err_pending_top = Some((
+                    interp.error_state.set_pending_top(Some((
                         site.text.slice(&code.source).to_string(),
                         st.entry_offset + site.line as usize,
                         Some(site.line as usize),
-                    ));
+                    )));
                 } else if interp.in_file_script
                     && !st
                         .bodies
@@ -922,7 +921,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     // 是绝对行）回落 err_line。跨行括号的最内层内联命令
                     // 行残差（l1 钉形）双引擎同形（jit fi.site 同取属主）。
                     let pending_line =
-                        interp.error_state.err_pending_top.as_ref().map(|p| p.1);
+                        interp.error_state.pending_top_line();
                     match first.as_deref() {
                         Some("while") if !is_next => {
                             // 体相对行 = 行基 - 体首行 + 1（体首字 =
@@ -1006,8 +1005,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 let text = site.text.slice(&code.source);
                 let line = st.entry_offset + site.line as usize;
                 if flow {
-                    interp.error_state.err_pending_top =
-                        Some((text.to_string(), line, Some(site.line as usize)));
+                    interp.error_state.set_pending_top(Some((text.to_string(), line, Some(site.line as usize))));
                 } else {
                     // 体帧行基 = 词括号 defer 行（见上方 Body/Next 臂注）：
                     // foreach 体内词括号失败的 err_line 是内层括号单元的
@@ -1015,7 +1013,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     // 行）减体首行才是 tclsh 体相对行。仅文件语境（proc
                     // 体编译语境的 err_line 已是单元绝对行，保持原口径）。
                     if interp.in_file_script {
-                        let base = interp.error_state.err_pending_top.as_ref().map(|p| p.1);
+                        let base = interp.error_state.pending_top_line();
                         let n = site.word_srcs.last().map(|sp| {
                             let start = (sp.start as usize).min(code.source.len());
                             let open_line =
@@ -1057,11 +1055,11 @@ fn defer_flow_frame(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &
     }
     if st.cur_site != usize::MAX {
         let site = &code.sites[st.cur_site];
-        interp.error_state.err_pending_top = Some((
+        interp.error_state.set_pending_top(Some((
             site.text.slice(&code.source).to_string(),
             st.entry_offset + site.line as usize,
             Some(site.line as usize),
-        ));
+        )));
     }
     unwind_subs(interp, code, st, e, true);
 }
@@ -2032,11 +2030,11 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 // 嵌套替换单元的出口帧（depth-2 trace 钉形：`set x [[
                 // [[a]b]c]d]` 的 [A]×3 → [B] → 报告五帧）。
                 interp.err_pending_supersede();
-                interp.error_state.err_pending_top = Some((
+                interp.error_state.set_pending_top(Some((
                     text.to_string(),
                     line,
                     Some(site.line as usize + interp.error_state.err_line().saturating_sub(1)),
-                ));
+                )));
                 // expr 操作数括号（运行时求值器路径）的 EvalScript
                 // defer：tclsh 对替换源错误不落 `expr {...}` 帧——该
                 // pending 不是单元边界帧（下游 Sub 区的越界提交必须
@@ -4710,14 +4708,14 @@ mod sub_inline_tests {
         assert!(r.is_err());
         let info = interp.error_state.err_info.take().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
-        assert_eq!(interp.error_state.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()), Some("set x [nosuch a]"));
+        assert_eq!(interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()), Some("set x [nosuch a]"));
 
         // Nested: the outermost bracket's deferral wins.
         let mut interp = Interp::new();
         let r = interp.eval("set x [string length [nosuch a]]");
         assert!(r.is_err());
         assert_eq!(
-            interp.error_state.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()),
+            interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()),
             Some("set x [string length [nosuch a]]")
         );
     }
@@ -4762,7 +4760,7 @@ mod sub_inline_tests {
         let info = interp.error_state.err_info.take().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
         assert!(!info.contains("expr {[nosuch a]}"), "no expr frame in {info}");
-        assert_eq!(interp.error_state.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()), Some("expr {[nosuch a]}"));
+        assert_eq!(interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()), Some("expr {[nosuch a]}"));
 
         // Mixed: word bracket defers, and the expr inside it does too.
         let mut interp = Interp::new();
@@ -4771,7 +4769,7 @@ mod sub_inline_tests {
         let info = interp.error_state.err_info.take().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
         assert!(!info.contains("expr {[nosuch a]}"), "no expr frame in {info}");
-        assert_eq!(interp.error_state.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()), Some("set x [expr {[nosuch a]}]"));
+        assert_eq!(interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()), Some("set x [expr {[nosuch a]}]"));
 
         // Transparent-body suppression: `if`'s body error adds no if frame
         // and no enclosing expr frame.

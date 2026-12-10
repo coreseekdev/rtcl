@@ -453,8 +453,8 @@ impl Interp {
             let saved_info = self.error_state.err_info.take();
             let saved_fresh = self.error_state.take_err_fresh();
             let saved_subst = self.error_state.take_err_from_subst();
-            let saved_pending = self.error_state.err_pending_top.take();
-            let saved_chain = std::mem::take(&mut self.error_state.err_pending_chain);
+            let saved_pending = self.error_state.take_pending_top();
+            let saved_chain = self.error_state.take_pending_chain();
             let saved_offset = self.line_offset;
             self.line_offset = 0;
             self.push_cmd_frame(crate::interp::tip280::CmdFrameKind::Eval, None, 1);
@@ -462,8 +462,8 @@ impl Interp {
             self.pop_cmd_frame();
             self.line_offset = saved_offset;
             self.error_state.set_err_from_subst(saved_subst);
-            self.error_state.err_pending_top = saved_pending;
-            self.error_state.err_pending_chain = saved_chain;
+            self.error_state.set_pending_top(saved_pending);
+            self.error_state.set_pending_chain(saved_chain);
             self.exec_step_running -= 1;
             let ok_val = match r {
                 Err(e) => {

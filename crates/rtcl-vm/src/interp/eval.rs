@@ -691,8 +691,8 @@ impl Interp {
             // 一个新错误的 errorInfo 是全新的（tclsh ERR_LOGGED 语义）：
             // 之前被循环吞掉的控制流完成留下的延迟帧在此作废；词括号
             // 替换旗标同批（不跨错误泄漏——见 catch 消费点注）。
-            self.error_state.err_pending_top = None;
-            self.error_state.err_pending_chain.clear();
+            self.error_state.clear_pending_top();
+            self.error_state.clear_pending_chain();
             self.error_state.set_err_from_subst(false);
             self.error_state.set_err_expr_origin(false);
         }
@@ -820,8 +820,8 @@ impl Interp {
         // ERR_ALREADY_LOGGED is consumed by one level).  链式载体同款
         // 纪律（e8/e9）：直落帧消费掉整条内层链——proc/while 体边界
         // 的 tclsh 形不带替换帧（P6/P9 钉形）。
-        self.error_state.err_pending_top = None;
-        self.error_state.err_pending_chain.clear();
+        self.error_state.clear_pending_top();
+        self.error_state.clear_pending_chain();
     }
 
     /// D-3 -errorstack 的 CALL/UP 追加——每次错误日志事件（tclsh
@@ -897,9 +897,9 @@ impl Interp {
     /// 现——tclsh `set x [[ [[a]b]c]d]` 五帧序）；非单元帧（expr 抑制
     /// 臂置 false 的 pending）按旧口径静默丢弃。
     pub(crate) fn err_pending_supersede(&mut self) {
-        if let Some((text, line, _)) = self.error_state.err_pending_top.take() {
+        if let Some((text, line, _)) = self.error_state.take_pending_top() {
             if self.error_state.take_err_pending_unit_frame() {
-                self.error_state.err_pending_chain.push((text, line));
+                self.error_state.push_pending_chain((text, line));
             }
         }
     }
@@ -907,7 +907,7 @@ impl Interp {
     /// 链式载体提交（e8/e9）：`error_report` 的文件级退出——先链后顶
     /// 逐帧追加 `invoked from within`（弹出序 = 内层先），行随帧走。
     pub(crate) fn err_pending_chain_commit(&mut self) {
-        let chain = std::mem::take(&mut self.error_state.err_pending_chain);
+        let chain = self.error_state.take_pending_chain();
         for (text, line) in chain {
             if let Some(info) = &mut self.error_state.err_info {
                 let _ = write!(info, 
@@ -1777,7 +1777,7 @@ impl Interp {
             // 落账（tclsh 文件级退出——`set x [[ [[a]b]c]d]` 五帧序：
             // "[a]b"/"[[a]b]c"/"[ [[a]b]c]d"/"set x …"/file）。
             self.err_pending_chain_commit();
-            if let Some((text, line, _unit_rel)) = self.error_state.err_pending_top.take() {
+            if let Some((text, line, _unit_rel)) = self.error_state.take_pending_top() {
                 if let Some(info) = &mut self.error_state.err_info {
                     let _ = write!(info, 
                         "\n    invoked from within\n\"{}\"",
@@ -1857,15 +1857,15 @@ impl Interp {
         // trace (tclsh logs it at the conversion point).
         let error_info = match &e {
             Error::ControlFlow { error_info: Some(info), .. } => {
-                self.error_state.err_pending_top = None;
-                self.error_state.err_pending_chain.clear();
+                self.error_state.clear_pending_top();
+                self.error_state.clear_pending_chain();
                 Some(info.to_string())
             }
             _ => {
                 // flow 转换不落替换链（tclsh `set x [break]`/`set x
                 // [[break]c]`：EI 只有 converting 命令帧 + file）。
-                self.error_state.err_pending_chain.clear();
-                self.error_state.err_pending_top.take().map(|(text, line, _unit)| {
+                self.error_state.clear_pending_chain();
+                self.error_state.take_pending_top().map(|(text, line, _unit)| {
                     self.error_state.set_err_line(line);
                     format!(
                         "{}\n    while executing\n\"{}\"",

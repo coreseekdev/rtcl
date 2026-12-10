@@ -315,7 +315,7 @@ fn fast_linker<C: wasmi::AsContextMut<Data = FastHost>>(store: &mut C, site_cach
         unreachable!("lappend in fast store (gated)")
     }).unwrap();
 
-    // call_argv：resolve 未命中（cache=-1）后的常驻回落——jit_call_proc_direct
+    // call_argv：resolve 未命中（cache=-1）后的常驻回落——统一
     // 优先，dispatch_values 兜底；④ epoch 门同 call_argv_raw。
     linker.func_wrap("rtcl", "sync_var", |mut c: Caller<'_, FastHost>, name_h: i32| -> i64 {
         let cur = read_cur(&mut c);

@@ -211,7 +211,8 @@ pub(crate) fn sh_sync_var(s: &mut FastShared, cur: usize, name_h: i32) -> i64 {
     r
 }
 
-/// call_argv / resolve_proc 分派臂共用：jit_call_proc_direct（direct）
+/// call_argv / resolve_proc 分派臂共用（direct 仅保留调用点标记；
+/// 2026-12-10 起统一 dispatch_values → call_proc）
 /// 或 dispatch_values 直连分派 → 跨帧哨兵消费 → epoch 门 → tag/哨兵。
 /// 返回 (tagged|ERR_SENTINEL, cross_frame)——dirty 置位是引擎胶水。
 pub(crate) fn sh_call_dispatch(

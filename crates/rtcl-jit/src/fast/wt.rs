@@ -341,7 +341,7 @@ fn fast_linker_wt<C: wasmtime::AsContextMut<Data = FastHostWt>>(
         sh_sync_var(&mut c.data_mut().sh, cur, name_h)
     }).unwrap();
 
-    // call_argv：resolve 未命中后的常驻回落——jit_call_proc_direct 优先，
+    // call_argv：resolve 未命中后的常驻回落——统一 dispatch_values，
     // dispatch_values 兜底；epoch 门 + cross-frame 哨兵传播（wasmi 同）。
     linker.func_wrap("rtcl", "call_argv", |mut c: Caller<'_, FastHostWt>, base: i32, argc: i32, site: i32| -> i64 {
         let cur = read_cur_wt(&mut c);

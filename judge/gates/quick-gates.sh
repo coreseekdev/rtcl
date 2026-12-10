@@ -49,6 +49,8 @@ run zlib-layout bash judge/gates/zlib-layout.sh
 # tclFCmd.c 机制面文件门（官方 fCmd.test，Failed=0）。
 run fcmd bash judge/gates/fcmd.sh
 run error bash judge/gates/error.sh
+# 架构边界腐败剂（P6）：第二套 proc 实现/选项格式外溢/尺寸红线。
+run boundaries bash judge/gates/boundaries.sh
 # X15（ARCH-TODO R5，2026-12-07 接入）：perf-lint 静态红线随速跑集
 # （expect 注记漂移守卫——report 模式 rc=0，红线面即 quick 可见）。
 run perf-lint bash judge/gates/perf-lint.sh

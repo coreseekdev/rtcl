@@ -1,0 +1,26 @@
+#!/bin/bash
+# 架构边界门（docs/ARCH-BOUNDARIES.md / P6）：防止所有权再次散落。
+cd "$(dirname "$0")/../.."
+fail=0
+check_zero() {
+    local name=$1; shift
+    local n
+    n=$("$@" | wc -l)
+    if [ "$n" -ne 0 ]; then
+        echo "boundaries: $name ($n)"
+        "$@" | head -5
+        fail=1
+    fi
+}
+# 1. 第二套 proc 调用实现（含注释引用）禁止。
+check_zero "jit_call_proc_direct 残留" grep -rn 'jit_call_proc_direct' crates --include='*.rs'
+# 2. call_proc 只允许一个定义。
+n=$(grep -rn 'fn call_proc' crates --include='*.rs' | wc -l)
+[ "$n" -eq 1 ] || { echo "boundaries: call_proc definitions=$n"; fail=1; }
+# 3. 返回选项键格式只允许在 return_opts.rs。
+n=$(grep -rn --include="*.rs" -e '"-errorcode {}' -e '"-errorstack {}' -e '"-code {} -level' crates/rtcl-vm/src | grep -v return_opts.rs | wc -l)
+[ "$n" -eq 0 ] || { echo "boundaries: 返回选项格式外溢 ($n)"; fail=1; }
+# 4. 尺寸红线测试在位。
+[ -f crates/rtcl-vm/tests/arch_budgets.rs ] || { echo "boundaries: arch_budgets.rs missing"; fail=1; }
+[ $fail -eq 0 ] && echo "boundaries: ok"
+exit $fail

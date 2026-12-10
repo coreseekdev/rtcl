@@ -2020,7 +2020,7 @@ fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .cloned()
         .unwrap_or_else(|| word.clone());
     let Some(sub) = args.get(1) else {
-        return Err(Error::wrong_args_with_usage(&word, 1, args.len(), "cmd ?arg ...?"));
+        return Err(Error::wrong_args_with_usage(&word, 1, args.len(),crate::interp::usage::U_CMD_ARG));
     };
     let index = match table_index(sub.as_str(), PATH_SUBCOMMANDS, "option") {
         Ok(index) => index,
@@ -2037,28 +2037,28 @@ fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
         "bgerror" if args.len() > 3 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} bgerror"), 2, args.len(), "?cmdPrefix?"));
+            return Err(Error::wrong_args_with_usage(&format!("{word} bgerror"), 2, args.len(),crate::interp::usage::U_CMDPREFIX));
         }
         "debug" if args.len() > 4 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} debug"), 2, args.len(), "?-frame ?bool??"));
+            return Err(Error::wrong_args_with_usage(&format!("{word} debug"), 2, args.len(),crate::interp::usage::U_FRAME_BOOL));
         }
         "eval" if args.len() < 3 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} eval"), 2, args.len(), "arg ?arg ...?"));
+            return Err(Error::wrong_args_with_usage(&format!("{word} eval"), 2, args.len(),crate::interp::usage::U_ARG_ARG));
         }
         "expose" if !(3..=4).contains(&args.len()) => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} expose"), 2, args.len(), "hiddenCmdName ?cmdName?"));
+            return Err(Error::wrong_args_with_usage(&format!("{word} expose"), 2, args.len(),crate::interp::usage::U_HIDDENCMDNAME_CMDNAME));
         }
         "hide" if !(3..=4).contains(&args.len()) => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} hide"), 2, args.len(), "cmdName ?hiddenCmdName?"));
+            return Err(Error::wrong_args_with_usage(&format!("{word} hide"), 2, args.len(),crate::interp::usage::U_CMDNAME_HIDDENCMDNAME));
         }
         "invokehidden" if args.len() < 3 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} invokehidden"), 2, args.len(), "?-namespace ns? ?-global? ?--? cmd ?arg ..?"));
+            return Err(Error::wrong_args_with_usage(&format!("{word} invokehidden"), 2, args.len(),crate::interp::usage::U_NAMESPACE_NS_GLOBAL_CMD_ARG));
         }
         "limit" if args.len() < 3 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} limit"), 2, args.len(), "limitType ?-option value ...?"));
+            return Err(Error::wrong_args_with_usage(&format!("{word} limit"), 2, args.len(),crate::interp::usage::U_LIMITTYPE_OPTION_VALUE));
         }
         "recursionlimit" if args.len() > 3 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} recursionlimit"), 2, args.len(), "?newlimit?"));
+            return Err(Error::wrong_args_with_usage(&format!("{word} recursionlimit"), 2, args.len(),crate::interp::usage::U_NEWLIMIT));
         }
         _ => {}
     }

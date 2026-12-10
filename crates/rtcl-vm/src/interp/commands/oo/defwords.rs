@@ -274,7 +274,7 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
 /// definition-word procs.
 pub(super) extern "Rust" fn cmd_oo_def(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage("::tcl::oo::def", 2, args.len(), "word ?arg ...?"));
+        return Err(crate::interp::usage::wrong_args("::tcl::oo::def", 2, args.len()));
     }
     let word = args[1].as_str().to_string();
     match def_dispatch(interp, &word, &args[2..]) {

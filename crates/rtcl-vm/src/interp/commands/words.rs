@@ -17,7 +17,7 @@ fn is_word_char(c: char) -> bool {
 /// Shared argument handling: (chars, clamped start index).
 fn word_args(interp: &mut Interp, args: &[Value], name: &str) -> Result<(Vec<char>, usize)> {
     if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage(name, 2, args.len(), "string startIndex"));
+        return Err(Error::wrong_args_with_usage(name, 2, args.len(),crate::interp::usage::U_STRING_STARTINDEX));
     }
     let chars: Vec<char> = args[1].as_str().chars().collect();
     let raw = args[2].as_str();

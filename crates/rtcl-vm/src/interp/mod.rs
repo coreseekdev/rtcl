@@ -19,6 +19,7 @@ pub(crate) mod stdlib_data;
 mod vars;
 pub(crate) mod error_code;
 mod error_state;
+pub(crate) mod usage;
 mod return_opts;
 pub(crate) mod trace_invoke;
 mod eval_site;

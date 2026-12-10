@@ -704,7 +704,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // 的头由 ns_split 转发器的 EnsRewrite 统一还原为调
                     // 用名（原 ends_with 判别式退役）。
                     "string map",
-                    4, args.len(), "?-nocase? mapping string"));
+                    4, args.len(),crate::interp::usage::U_NOCASE_MAPPING_STRING));
             }
             let (nocase, idx) = if args.len() == 5 {
                 if args[2].as_str() != "-nocase" {
@@ -832,9 +832,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "replace" => {
             if args.len() < 5 {
-                return Err(Error::wrong_args_with_usage(
-                    "string replace",
-                    5, args.len(), "string first last ?newString?"));
+                return Err(crate::interp::usage::wrong_args("string replace", 5, args.len()));
             }
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len() as i64;

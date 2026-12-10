@@ -364,7 +364,7 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
     if rest.is_empty() {
         // tclsh names the create form identically for ordinary and meta
         // classes (`objectName ?arg ...?`), never `?definitionScript?`.
-        return Err(Error::wrong_args_with_usage(typed, 2, 2, "create objectName ?arg ...?"));
+        return Err(Error::wrong_args_with_usage(typed, 2, 2,crate::interp::usage::U_CREATE_OBJECTNAME_ARG));
     }
     let name_typed = rest[0].as_str().to_string();
     // tclOOBasic.c TclOO_Class_Create（oo-1.4）：空对象名在创建前拒绝

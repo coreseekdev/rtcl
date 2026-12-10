@@ -742,7 +742,7 @@ pub fn cmd_break(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Tcl 8.6 `break` takes no arguments — any argument is an arity
     // error (`break foo` / `break 2` → wrong # args, for-3.1).
     if args.len() != 1 {
-        return Err(Error::wrong_args_with_usage("break", 1, args.len(), ""));
+        return Err(crate::interp::usage::wrong_args("break", 1, args.len()));
     }
     Err(Error::brk())
 }
@@ -750,7 +750,7 @@ pub fn cmd_break(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_continue(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Tcl 8.6 `continue` takes no arguments (for-2.1).
     if args.len() != 1 {
-        return Err(Error::wrong_args_with_usage("continue", 1, args.len(), ""));
+        return Err(crate::interp::usage::wrong_args("continue", 1, args.len()));
     }
     Err(Error::cont())
 }

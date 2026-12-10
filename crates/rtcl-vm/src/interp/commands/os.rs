@@ -42,7 +42,7 @@ pub fn cmd_pwd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 #[cfg(feature = "signal")]
 pub fn cmd_sleep(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("sleep", 2, args.len(), "seconds"));
+        return Err(crate::interp::usage::wrong_args("sleep", 2, args.len()));
     }
     let secs_str = args[1].as_str();
     // Support fractional seconds like jimtcl
@@ -73,11 +73,11 @@ pub fn cmd_sleep(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 #[cfg(feature = "file")]
 pub fn cmd_readdir(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage("readdir", 2, args.len(), "?-nocomplain? dirPath"));
+        return Err(crate::interp::usage::wrong_args("readdir", 2, args.len()));
     }
     let (nocomplain, dir) = if args.len() == 3 {
         if args[1].as_str() != "-nocomplain" {
-            return Err(Error::wrong_args_with_usage("readdir", 2, args.len(), "?-nocomplain? dirPath"));
+            return Err(crate::interp::usage::wrong_args("readdir", 2, args.len()));
         }
         (true, args[2].as_str())
     } else {
@@ -117,7 +117,7 @@ pub fn cmd_kill(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let pid = parse_pid(args[2].as_str())?;
             kill_process(pid, signal)
         }
-        _ => Err(Error::wrong_args_with_usage("kill", 2, args.len(), "?signal? pid")),
+        _ => Err(crate::interp::usage::wrong_args("kill", 2, args.len())),
     }
 }
 
@@ -223,7 +223,7 @@ fn kill_process(pid: u32, signal: &str) -> Result<Value> {
 pub fn cmd_wait(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // wait ?-nohang? ?pid?
     if args.len() > 3 {
-        return Err(Error::wrong_args_with_usage("wait", 1, args.len(), "?-nohang? ?pid?"));
+        return Err(crate::interp::usage::wrong_args("wait", 1, args.len()));
     }
     let mut nohang = false;
     let mut pid_val: Option<u32> = None;

@@ -140,7 +140,7 @@ pub fn cmd_env(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Err(_) => Ok(args[2].clone()), // default
             }
         }
-        _ => Err(Error::wrong_args_with_usage("env", 1, args.len(), "?varName? ?default?")),
+        _ => Err(crate::interp::usage::wrong_args("env", 1, args.len())),
     }
 }
 
@@ -186,7 +186,7 @@ pub fn cmd_rand(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
             })?;
             (lo, hi)
         }
-        _ => return Err(Error::wrong_args_with_usage("rand", 1, args.len(), "?min? ?max?")),
+        _ => return Err(crate::interp::usage::wrong_args("rand", 1, args.len())),
     };
     if max < min {
         return Err(Error::runtime(
@@ -236,7 +236,7 @@ fn simple_random(range: u64) -> u64 {
 /// `debug subcommand ?arg ...?` — Interpreter debug introspection.
 pub fn cmd_debug(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage("debug", 2, args.len(), "subcommand ?arg ...?"));
+        return Err(crate::interp::usage::wrong_args("debug", 2, args.len()));
     }
     let sub = args[1].as_str();
     match sub {
@@ -254,7 +254,7 @@ pub fn cmd_debug(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "scriptlen" => {
             if args.len() != 3 {
-                return Err(Error::wrong_args_with_usage("debug scriptlen", 3, args.len(), "script"));
+                return Err(crate::interp::usage::wrong_args("debug scriptlen", 3, args.len()));
             }
             let compiled = rtcl_parser::Compiler::compile_script(args[2].as_str())
                 .map_err(|e| Error::runtime(e.to_string(), crate::error::ErrorCode::Generic))?;
@@ -262,7 +262,7 @@ pub fn cmd_debug(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "exprlen" => {
             if args.len() != 3 {
-                return Err(Error::wrong_args_with_usage("debug exprlen", 3, args.len(), "expression"));
+                return Err(crate::interp::usage::wrong_args("debug exprlen", 3, args.len()));
             }
             let expr_script = format!("expr {{{}}}", args[2].as_str());
             let compiled = rtcl_parser::Compiler::compile_script(&expr_script)
@@ -271,7 +271,7 @@ pub fn cmd_debug(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "show" => {
             if args.len() != 3 {
-                return Err(Error::wrong_args_with_usage("debug show", 3, args.len(), "object"));
+                return Err(crate::interp::usage::wrong_args("debug show", 3, args.len()));
             }
             let v = &args[2];
             let detail = format!("type=string, len={}, value={}", v.as_str().len(), v.as_str());
@@ -297,7 +297,7 @@ pub fn cmd_debug(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `xtrace callback` — Set/clear execution trace callback. Empty string disables.
 pub fn cmd_xtrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("xtrace", 2, args.len(), "callback"));
+        return Err(crate::interp::usage::wrong_args("xtrace", 2, args.len()));
     }
     interp.xtrace_callback = args[1].as_str().to_string();
     Ok(Value::empty())
@@ -3034,7 +3034,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "swap" => raw.push(RawAsmIns::Swap),
             "over" => {
                 if arity != 2 {
-                    return Err(Error::wrong_args_with_usage("over", 2, arity, "count"));
+                    return Err(crate::interp::usage::wrong_args("over", 2, arity));
                 }
                 let text = assemble_operand(interp, &cmd.words[1])?;
                 let n = tcl_get_int(&text).ok_or_else(|| {

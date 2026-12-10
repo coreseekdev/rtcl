@@ -70,7 +70,7 @@ pub fn cmd_exists(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// alias newname cmd ?arg ...?
 pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
-        return Err(Error::wrong_args_with_usage("alias", 3, args.len(), "newname cmd ?arg ...?"));
+        return Err(crate::interp::usage::wrong_args("alias", 3, args.len()));
     }
     let new_name = args[1].as_str().to_string();
     let target_cmd = args[2].as_str().to_string();
@@ -228,7 +228,7 @@ pub(crate) fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Valu
 /// the current call frame exits.
 pub fn cmd_local(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage("local", 2, args.len(), "cmd ?arg ...?"));
+        return Err(crate::interp::usage::wrong_args("local", 2, args.len()));
     }
 
     // First, evaluate the command (which typically creates the proc)
@@ -262,7 +262,7 @@ pub fn cmd_local(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Calls the previous definition of a command that was overridden with `local`.
 pub fn cmd_upcall(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage("upcall", 2, args.len(), "cmd ?arg ...?"));
+        return Err(crate::interp::usage::wrong_args("upcall", 2, args.len()));
     }
     let name = args[1].as_str();
 
@@ -300,7 +300,7 @@ pub fn cmd_unknown(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Register a script to be executed when the current proc exits.
 pub fn cmd_defer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("defer", 2, args.len(), "script"));
+        return Err(crate::interp::usage::wrong_args("defer", 2, args.len()));
     }
     let script = args[1].as_str().to_string();
     if let Some(frame) = interp.frames.last_mut() {
@@ -315,7 +315,7 @@ pub fn cmd_defer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Creates a reference (opaque handle) to a value.
 pub fn cmd_ref(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 4 {
-        return Err(Error::wrong_args_with_usage("ref", 2, args.len(), "value ?tag? ?finalizer?"));
+        return Err(crate::interp::usage::wrong_args("ref", 2, args.len()));
     }
     let value = args[1].clone();
     let tag = if args.len() > 2 { args[2].as_str().to_string() } else { String::new() };
@@ -332,7 +332,7 @@ pub fn cmd_ref(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// getref reference
 pub fn cmd_getref(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("getref", 2, args.len(), "reference"));
+        return Err(crate::interp::usage::wrong_args("getref", 2, args.len()));
     }
     let handle = args[1].as_str();
     let info = interp.references.get(handle).ok_or_else(|| {
@@ -344,7 +344,7 @@ pub fn cmd_getref(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// setref reference value
 pub fn cmd_setref(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage("setref", 3, args.len(), "reference newValue"));
+        return Err(crate::interp::usage::wrong_args("setref", 3, args.len()));
     }
     let handle = args[1].as_str().to_string();
     let new_value = args[2].clone();
@@ -491,7 +491,7 @@ fn scan_for_handles(value: &Value, handles: &HashSet<String>, found: &mut Vec<St
 /// finalize reference ?destructor?
 pub fn cmd_finalize(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage("finalize", 2, args.len(), "reference ?destructor?"));
+        return Err(crate::interp::usage::wrong_args("finalize", 2, args.len()));
     }
     let handle = args[1].as_str().to_string();
     let info = interp.references.get_mut(&handle).ok_or_else(|| {
@@ -783,7 +783,7 @@ pub(crate) enum SavedCommand {
 /// `taint varName` — Mark a variable as tainted (untrusted input).
 pub fn cmd_taint(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("taint", 2, args.len(), "varName"));
+        return Err(crate::interp::usage::wrong_args("taint", 2, args.len()));
     }
     let name = args[1].as_str().to_string();
     // Verify variable exists
@@ -795,7 +795,7 @@ pub fn cmd_taint(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `untaint varName` — Clear the taint flag on a variable.
 pub fn cmd_untaint(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage("untaint", 2, args.len(), "varName"));
+        return Err(crate::interp::usage::wrong_args("untaint", 2, args.len()));
     }
     let name = args[1].as_str().to_string();
     interp.tainted_vars.remove(&name);

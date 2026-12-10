@@ -68,7 +68,7 @@ pub(super) fn exec_chain_entry(
         MethodKind::Builtin(name) => match name {
             "destroy" => {
                 if !call_args.is_empty() {
-                    return Err(Error::wrong_args_with_usage(typed, 2, 2 + call_args.len(), "destroy"));
+                    return Err(Error::wrong_args_with_usage(typed, 2, 2 + call_args.len(),crate::interp::usage::U_DESTROY));
                 }
                 destroy_object(interp, key, false)
             }

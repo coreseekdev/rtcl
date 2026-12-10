@@ -35,6 +35,42 @@ pub(crate) struct ErrorStack {
     uplevel: Vec<(usize, usize)>,
 }
 
+/// 新编译一律宽形，errorstack 词随指令形走（9.1 `tclCompile.c` 指令
+/// 表：`loadScalar1`→`loadScalar`、`storeScalar1`→`storeScalar`、
+/// `incrScalar1Imm`→`incrScalarImm`、`invokeStk1`→`invokeStk`；8.6
+/// 的词形随 8.6 编译器走）。只认已知的操作码词族——`syntax`/
+/// `returnImm`/命令词列表原样返回。
+pub(crate) fn op_word_91(w: &str) -> String {
+    const FAMILIES: &[&str] = &[
+        "loadScalar",
+        "loadArray",
+        "storeScalar",
+        "storeArray",
+        "incrScalar",
+        "incrArray",
+        "lappendScalar",
+        "lappendArray",
+        "unsetScalar",
+        "unsetArray",
+        "invokeStk",
+    ];
+    for f in FAMILIES {
+        let rest = match w.strip_prefix(f) {
+            Some(r) => r,
+            None => continue,
+        };
+        if rest == "1" || rest == "4" {
+            return f.to_string();
+        }
+        if rest == "1Imm" || rest == "4Imm" {
+// perf-lint:expect(PERF012, reason = "flag-name construction in cold trace introspection")
+            return format!("{}Imm", f);
+        }
+    }
+    w.to_string()
+}
+
+
 impl ErrorStack {
     fn new() -> Self {
         Self {
@@ -81,6 +117,21 @@ impl ErrorStack {
     }
     pub(crate) fn uplevel_last(&self) -> Option<&(usize, usize)> {
         self.uplevel.last()
+    }
+
+    /// Single owner of the log event's INNER entry: an explicit
+    /// raise-site form (`pending_inner`, returnImm/syntax) wins, else the
+    /// caller-selected hint/default (`invokeStk <words|text>`).
+    pub(crate) fn record_inner<F: FnOnce() -> String>(
+        &mut self,
+        hint: Option<String>,
+        default: F,
+    ) {
+        let form = match self.pending_inner.take() {
+            Some(p) => op_word_91(&p),
+            None => hint.unwrap_or_else(default),
+        };
+        self.inner = Some(form);
     }
 
     /// `-errorstack` value: flat `[INNER, body, CALL, name, ...]`.

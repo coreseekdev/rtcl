@@ -816,7 +816,7 @@ impl Interp {
                 // 干扰展开中的错误（D-43 同律）。
                 // unset trace 回调的错误被整吞（背景错误），不写全局
                 // errorInfo（h_teardown 3：错误后 info exists -> 0）。
-                let prepop = self.trace_unset_depth == 0;
+                let prepop = self.trace_guards.unset_depth() == 0;
                 let info = self
                     .error_state.info_slot()
                     .clone()

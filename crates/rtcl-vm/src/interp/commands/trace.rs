@@ -665,11 +665,11 @@ impl Interp {
         // tclsh 的 CommandTrace 活动位：rename 回调里再 rename 同一
         // 命令（trace-20.10）不得递归重入本 (key,op)。
         let guard = format!("C\0{}\0{}", key, op);
-        if !self.trace_active.insert(guard.clone()) {
+        if !self.trace_guards.enter(&guard) {
             return;
         }
         self.fire_cmd_traces_unguarded(key, old, new, op);
-        self.trace_active.remove(&guard);
+        self.trace_guards.leave(&guard);
     }
 
     fn fire_cmd_traces_unguarded(&mut self, key: &str, old: &str, new: &str, op: &str) {

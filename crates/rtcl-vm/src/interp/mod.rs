@@ -1026,7 +1026,7 @@ pub struct Interp {
     /// `W\0{stamp}` for whole-variable fires, `E\0{stamp}\0{elem}` for
     /// element fires.  A fire on an active target is skipped, so a
     /// callback reading/writing its own traced variable cannot recurse.
-    pub(crate) trace_active: FxHashedSet<String>,
+    pub(crate) trace_guards: trace_invoke::TraceGuards,
     /// `trace add command` registrations (stored; rename/delete traces).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) cmd_traces: HashMap<String, Vec<(Vec<String>, String)>>,
@@ -1088,9 +1088,6 @@ pub struct Interp {
     pub(crate) ns_eval_keep_rebuild: Vec<(String, Value)>,
     /// In-flight error protocol state (single owner; see error_state.rs).
     pub(crate) error_state: ErrorState,
-    /// 正在执行的 unset 变量 trace 回调层数（回调错误被整吞/背景化，
-    /// 其 proc 边界不得把 errorInfo 写回全局变量——h_teardown 3）。
-    pub(crate) trace_unset_depth: usize,
     /// X7（upvar-5.4-5.6/N6.1 域）：元素别名访问的 trace **name1 覆盖**
     /// ——链接写/读/unset 的重入/换道面在入径时置位（= 调用词
     /// `x1`），fire_traces 取用即清（take-on-use——trace 回调内层
@@ -1456,7 +1453,7 @@ impl Interp {
             array_stamps: HashMap::default(),
             array_generation: 0,
             n_trace_hosts: 0,
-            trace_active: FxHashedSet::default(),
+            trace_guards: trace_invoke::TraceGuards::default(),
             cmd_traces: HashMap::default(),
             exec_traces: HashMap::default(),
             exec_trace_ids: 0,
@@ -1468,7 +1465,6 @@ impl Interp {
             ns_eval_keep: Vec::new(),
             ns_eval_keep_rebuild: Vec::new(),
             error_state: ErrorState::new(),
-            trace_unset_depth: 0,
             zlib_streams: HashMap::default(),
             zlib_stream_seq: 0,
             trace_name1: None,

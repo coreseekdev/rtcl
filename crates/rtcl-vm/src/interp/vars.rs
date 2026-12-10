@@ -4960,7 +4960,7 @@ impl Interp {
                 None => format!("W\x00{}\x00{}", stamp, op),
             },
         };
-        if !self.trace_active.insert(guard.clone()) {
+        if !self.trace_guards.enter(&guard) {
             return Ok(false);
         }
         let whole: Vec<String> = if include_whole { whole } else { Vec::new() };
@@ -4994,7 +4994,7 @@ impl Interp {
             None
         };
         if unset_envelope {
-            self.trace_unset_depth += 1;
+            self.trace_guards.enter_unset();
         }
         let run = || -> Result<bool> {
             // unset traces fire in registration order (tclsh trace-8.4：
@@ -5060,9 +5060,9 @@ impl Interp {
         };
         let result = run();
         if unset_envelope {
-            self.trace_unset_depth -= 1;
+            self.trace_guards.leave_unset();
         }
-        self.trace_active.remove(&guard);
+        self.trace_guards.leave(&guard);
         if unset_envelope {
             // 全状态恢复（吞错不留痕）。
             self.error_state.set_err_info(saved_ei);

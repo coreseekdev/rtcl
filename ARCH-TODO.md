@@ -44,9 +44,7 @@
 | socket 阻塞 connect 事件泵 | `io-29.34` 类：connect 等待中的嵌套事件循环（Tcl_OpenTcpClient 对位）未展开 | 需事件泵在阻塞连接期间可重入 |
 | X3 余量 | `info complete` 引号扫描左到右化（1/6000 形）；VT(0x0b) 词间空白面（现不可达） | parser token 级改造 |
 | X6/X7 余量 | 变量核心类余量（用户可达面已闭）；空基名数组 trace 的 `""`/`":"` 键域悖论 | trace 按 Var 定位；模糊门禁盯守 |
-| X10 余量 | 编译产物命令身份缓存：`nre-4.2` ensemble configure 重映射 | 编译期重扫 |
-| X11 余量 | safe 隐藏集 76 项序面（哈希序同根） | 与 X9 同批 |
-| X14 余量 | `probes-known` 9 DIFF 逐个裁定；acceptance 脚本 `RTCL_QUIET=1` | 文档/脚本批 |
+
 | X15 余量 | split 转发 usage 头全面普查（本轮已修 read/gets/file 三处） | 小 |
 | 约束③ 深化 | perf 预算线（比值红线）接入 perf-gate | 小 |
 | A3/A4/A5/D1 余量 | split 转发器手抄名册、`namespace import` 候选集、分发器按名特判、usage 字符串手术残余 | 命令表统一咽喉的收尾（X4 主体已落） |
@@ -130,6 +128,9 @@
 - [x] `flush` 顺序改正为 Tcl_Flush 语义（先排 stage 再 flush 通道本体）——修复 zlib push `-checksum` 初值滞留与 async socket 死路 flush 报错错位（chan_io_p23/pushchan_* 探针回归共因）。
 - [x] zlib 解压前置 FDICT 判定加 RFC1950 头合法性——garbage 回 data error，不再误报 need dictionary。
 - [x] quick-gates 20/20 绿；io,file / regexp-lite,io,file / regexp,io,file 组合构建绿。
+- [x] **X10**：编译产物命令身份缓存——`nre-4.2` 已过（nre.test 5/0，双引擎一致），X4/X5 单条目命令表收口后无余量。
+- [x] **X11**：safe 隐藏集序面——interp-21 全簇 9/0（rtcl 与 oracle 双跑一致），哈希序同根已随命令表插入序收口。
+- [x] **X14**：probes-known 15→9（cases/cases2/probe_round3/smallface_p24_open/trv_p11/dbg_basic 双跑 SAME 移回 active）；9 DIFF 定调——6 名既有条目 + oo1/oo4/trv_p10 唯一差异为 `::rtcl` 扩展命名空间出现在 `namespace children ::`。
 - [x] **fCmd.test 231/0**（file copy/rename/delete/link 机制面对齐 tclFCmd.c/tclUnixFCmd.c）：
   - `-force` 类型不兼容守卫（目录↔文件，fCmd-6.13/6.14/9.15/9.16/10.9/10.10）；
   - 目录拷贝不合并（`TclpObjCopyDirectory` 目标必须不存在，fCmd-21.12/6.27）；

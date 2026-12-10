@@ -144,7 +144,7 @@ pub fn cmd_clock(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Some("add") => clock_add(interp, args),
             _ => {
                 // tclsh：Tcl_GetIndexFromObj 的未知/歧义消息 + 子命令码。
-                set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", subcmd));
+                set_error_code(interp, &ec::lookup_subcommand(&subcmd));
                 Err(Error::Msg(format!(
                     "unknown or ambiguous subcommand \"{}\": must be {}",
                     subcmd, CLOCK_ENSEMBLE_LIST
@@ -237,7 +237,7 @@ fn clock_clicks(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let hits_ms = "-milliseconds".starts_with(w);
             let hits_us = "-microseconds".starts_with(w);
             if hits_ms && hits_us {
-                set_error_code(interp, &format!("TCL LOOKUP INDEX option {}", w));
+                set_error_code(interp, &ec::lookup_index_option(&w));
                 return Err(Error::Msg(format!(
                     "ambiguous option \"{}\": must be -milliseconds or -microseconds",
                     w
@@ -248,7 +248,7 @@ fn clock_clicks(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else if hits_us {
                 false
             } else {
-                set_error_code(interp, &format!("TCL LOOKUP INDEX option {}", w));
+                set_error_code(interp, &ec::lookup_index_option(&w));
                 return Err(Error::Msg(format!(
                     "bad option \"{}\": must be -milliseconds or -microseconds",
                     w
@@ -2616,7 +2616,7 @@ fn clock_add(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(u) => u.to_string(),
                     Err(amb) => {
                         let u = args[i + 1].as_str();
-                        set_error_code(interp, &format!("TCL LOOKUP INDEX unit {}", u));
+                        set_error_code(interp, &ec::lookup_index_unit(&u));
                         return Err(Error::Msg(format!(
                             "{} unit \"{}\": must be years, months, week, weeks, days, weekdays, hours, minutes, or seconds",
                             if amb { "ambiguous" } else { "bad" },

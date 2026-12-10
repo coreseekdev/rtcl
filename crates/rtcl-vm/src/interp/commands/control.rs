@@ -286,7 +286,7 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp,
                     word,
                     OPTION_LIST,
-                    &format!("TCL LOOKUP INDEX option {}", word),
+                    &ec::lookup_index_option(&word),
                 ));
             }
         };

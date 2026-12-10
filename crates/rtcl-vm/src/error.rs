@@ -4,6 +4,7 @@ use core::fmt;
 use core::result;
 
 use crate::value::Value;
+use crate::interp::error_code as ec;
 
 /// Ensemble rewrite 状态（tclEnsemble.c `ensembleRewrite` 的 rtcl 形，
 /// namespace-50.x 钉族）：wrong-args 消息头改写为根 ensemble 调用词。
@@ -162,7 +163,7 @@ fn lookup_varname(message: &str) -> String {
             let rest = &message[q0 + 1..];
             let name = rest.split('"').next().unwrap_or(rest);
             let base = name.split('(').next().unwrap_or(name);
-            format!("TCL LOOKUP VARNAME {}", base)
+            ec::lookup_varname(&base)
         }
         None => "NONE".to_string(),
     }
@@ -683,7 +684,7 @@ impl Error {
                 // getwithdefault）。
                 let rest = &m["unknown or ambiguous subcommand \"".len()..];
                 let word = rest.split('"').next().unwrap_or("");
-                format!("TCL LOOKUP SUBCOMMAND {}", word)
+                ec::lookup_subcommand(&word)
             }
             Error::Msg(m) if m.starts_with("unable to convert date-time string") => {
                 // clock scan 自由格式错面（tclDate.c TclClockFreeScan
@@ -704,7 +705,7 @@ impl Error {
             {
                 let rest = &m["can not find channel named \"".len()..];
                 let name = rest.split('"').next().unwrap_or("");
-                format!("TCL LOOKUP CHANNEL {}", name)
+                ec::lookup_channel(&name)
             }
             _ => "NONE".to_string(),
         }

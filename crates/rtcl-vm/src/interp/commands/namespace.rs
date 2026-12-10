@@ -271,7 +271,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let in_proc = interp.var_frame_idx().is_some();
                 crate::interp::commands::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP VARNAME {}", raw_name),
+                    &ec::lookup_varname(&raw_name),
                 );
                 return Err(Error::runtime(
                     format!(
@@ -1549,7 +1549,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if !interp.ns_exists(&src) {
             crate::interp::commands::list::set_error_code(
                 interp,
-                &format!("TCL LOOKUP NAMESPACE {}", p),
+                &ec::lookup_namespace(&p),
             );
             return Err(Error::runtime(
                 format!("unknown namespace in import pattern \"{}\"", p),

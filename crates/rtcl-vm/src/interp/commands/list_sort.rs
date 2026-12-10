@@ -1091,7 +1091,7 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let kind = if matches.is_empty() { "bad option" } else { "ambiguous option" };
                     super::list::set_error_code(
                         interp,
-                        &format!("TCL LOOKUP INDEX option {}", name),
+                        &ec::lookup_index_option(&name),
                     );
                     return Err(super::list::tcl_err(format!(
                         "{} \"{}\": {}",

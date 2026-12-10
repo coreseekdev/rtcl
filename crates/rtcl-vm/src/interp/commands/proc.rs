@@ -752,7 +752,7 @@ fn parse_level(spec: &str) -> std::result::Result<LevelSpec, String> {
 
 /// Tcl's `bad level` error with its `TCL LOOKUP LEVEL <word>` errorCode.
 fn bad_level(interp: &mut Interp, spec: &str) -> Error {
-    set_error_code(interp, &format!("TCL LOOKUP LEVEL {}", spec));
+    set_error_code(interp, &ec::lookup_level(&spec));
     Error::Msg(format!("bad level \"{}\"", spec))
 }
 
@@ -1120,7 +1120,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     if parent != "::" && !interp.ns_exists(&parent) {
                         set_error_code(
                             interp,
-                            &format!("TCL LOOKUP VARNAME {}", other_var),
+                            &ec::lookup_varname(&other_var),
                         );
                         return Err(Error::runtime(
                             format!(
@@ -1157,7 +1157,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(pos) = alias_key.rfind("::") {
                 let parent = format!("::{}", &alias_key[..pos]);
                 if !interp.ns_exists(&parent) {
-                    set_error_code(interp, &format!("TCL LOOKUP VARNAME {}", local_var));
+                    set_error_code(interp, &ec::lookup_varname(&local_var));
                     return Err(Error::runtime(
                         format!(
                             "can't create \"{}\": parent namespace doesn't exist",
@@ -1289,7 +1289,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     if parent != "::" && !interp.ns_exists(&parent) {
                         set_error_code(
                             interp,
-                            &format!("TCL LOOKUP VARNAME {}", other_var),
+                            &ec::lookup_varname(&other_var),
                         );
                         return Err(Error::runtime(
                             format!(
@@ -1322,7 +1322,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             if parent != "::" && !interp.ns_exists(&parent) {
                                 set_error_code(
                                     interp,
-                                    &format!("TCL LOOKUP VARNAME {}", other_var),
+                                    &ec::lookup_varname(&other_var),
                                 );
                                 return Err(Error::runtime(
                                     format!(
@@ -1360,7 +1360,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 if parent != "::" && !interp.ns_exists(&parent) {
                                     set_error_code(
                                         interp,
-                                        &format!("TCL LOOKUP VARNAME {}", other_var),
+                                        &ec::lookup_varname(&other_var),
                                     );
                                     return Err(Error::runtime(
                                         format!(
@@ -1455,7 +1455,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         if super::super::vars::frame_local_contains(f, &base)
                             && !super::super::vars::frame_local_is_array(f, &base)
                         {
-                            set_error_code(interp, &format!("TCL LOOKUP VARNAME {}", base));
+                            set_error_code(interp, &ec::lookup_varname(&base));
                             return Err(Error::runtime(
                                 format!("can't access \"{}\": variable isn't array", other_var),
                                 crate::error::ErrorCode::Generic,
@@ -1772,7 +1772,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // tclsh: can't rename "name": command doesn't exist
         super::list::set_error_code(
             interp,
-            &format!("TCL LOOKUP COMMAND {}", old_name),
+            &ec::lookup_command(&old_name),
         );
         Error::runtime(
             format!("can't rename \"{}\": command doesn't exist", old_name),

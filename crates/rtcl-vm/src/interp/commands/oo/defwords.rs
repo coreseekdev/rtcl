@@ -522,7 +522,7 @@ pub(super) fn slot_write_storage(
                 if !interp.oo.is_class(&key) {
                     crate::interp::commands::list::set_error_code(
                         interp,
-                        &format!("TCL LOOKUP CLASS {}", typed),
+                        &ec::lookup_class(&typed),
                     );
                     return Err(Error::Msg(if word == "mixin" {
                         "may only mix in classes".to_string()
@@ -1471,7 +1471,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             if !interp.oo.is_class(&new_cls) {
                 crate::interp::commands::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP CLASS {}", typed_cls),
+                    &ec::lookup_class(&typed_cls),
                 );
                 return Err(Error::Msg(
                     "the class of an object must be a class".to_string(),

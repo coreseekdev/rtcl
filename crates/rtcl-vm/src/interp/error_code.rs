@@ -92,3 +92,30 @@ pub(crate) const TCL_ZIP_EXCLUSIVE: &str = "TCL ZIP EXCLUSIVE";
 pub(crate) const TCL_ZIP_NOVAL: &str = "TCL ZIP NOVAL";
 pub(crate) const TCL_ZIP_UNREADABLE: &str = "TCL ZIP UNREADABLE";
 pub(crate) const TCL_ZIP_UNWRITABLE: &str = "TCL ZIP UNWRITABLE";
+
+/// Dynamic-code constructors: textual prefix lives here.
+macro_rules! code_fn {
+    ($name:ident, $prefix:literal) => {
+        pub(crate) fn $name(arg: &str) -> String {
+            format!("{} {}", $prefix, arg)
+        }
+    };
+}
+code_fn!(lookup_varname, "TCL LOOKUP VARNAME");
+code_fn!(lookup_index_option, "TCL LOOKUP INDEX option");
+code_fn!(lookup_subcommand, "TCL LOOKUP SUBCOMMAND");
+code_fn!(lookup_command, "TCL LOOKUP COMMAND");
+code_fn!(lookup_encoding, "TCL LOOKUP ENCODING");
+code_fn!(lookup_class, "TCL LOOKUP CLASS");
+code_fn!(lookup_channel, "TCL LOOKUP CHANNEL");
+code_fn!(lookup_event, "TCL LOOKUP EVENT");
+code_fn!(lookup_index_unit, "TCL LOOKUP INDEX unit");
+code_fn!(lookup_index_mode, "TCL LOOKUP INDEX mode");
+code_fn!(lookup_object, "TCL LOOKUP OBJECT");
+code_fn!(lookup_element, "TCL LOOKUP ELEMENT");
+code_fn!(lookup_level, "TCL LOOKUP LEVEL");
+code_fn!(lookup_procedure, "TCL LOOKUP PROCEDURE");
+code_fn!(lookup_argument, "TCL LOOKUP ARGUMENT");
+code_fn!(lookup_array, "TCL LOOKUP ARRAY");
+code_fn!(lookup_namespace, "TCL LOOKUP NAMESPACE");
+code_fn!(lookup_method, "TCL LOOKUP METHOD");

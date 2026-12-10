@@ -4,6 +4,7 @@ use super::Interp;
 use crate::error::{Error, Result};
 use crate::value::Value;
 use crate::VmContext;
+use crate::interp::error_code as ec;
 
 impl Interp {
     /// Tcl renders every arity error with the command's usage text; fill it
@@ -123,7 +124,7 @@ impl VmContext for Interp {
         let name = cmd_name.to_string();
         super::commands::list::set_error_code(
             self,
-            &format!("TCL LOOKUP COMMAND {}", name),
+            &ec::lookup_command(&name),
         );
         Err(Error::invalid_command(name))
     }

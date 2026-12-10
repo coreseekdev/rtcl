@@ -8,6 +8,7 @@ use crate::parser::{Command, Word};
 use crate::value::Value;
 use rtcl_parser::Compiler;
 use core::fmt::Write as _;
+use crate::interp::error_code as ec;
 
 /// tclsh's TclMaxLogLength: the command/script excerpt logged in errorInfo
 /// is capped at `min(max(len,100),150)` — so anything longer than 150
@@ -1737,7 +1738,7 @@ impl Interp {
             let name = cmd_name.to_string();
             super::commands::list::set_error_code(
                 self,
-                &format!("TCL LOOKUP COMMAND {}", name),
+                &ec::lookup_command(&name),
             );
             Err(Error::invalid_command(name))
         }

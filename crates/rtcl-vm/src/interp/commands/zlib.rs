@@ -311,7 +311,7 @@ pub fn cmd_zlib(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             )),
         },
         None => {
-            set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", sub));
+            set_error_code(interp, &ec::lookup_subcommand(&sub));
             Err(tcl_err(format!(
                 "unknown or ambiguous subcommand \"{}\": must be {}",
                 sub,
@@ -377,7 +377,7 @@ fn resolve_option<'t>(
     if count == 1 {
         return Ok(hit.unwrap());
     }
-    set_error_code(interp, &format!("TCL LOOKUP INDEX option {}", s));
+    set_error_code(interp, &ec::lookup_index_option(&s));
     Err(tcl_err(if count > 1 {
         format!("ambiguous option \"{}\": must be {}", s, render_or_list(table))
     } else {
@@ -996,7 +996,7 @@ fn resolve_push_mode<'t>(interp: &mut Interp, table: &[&'t str], s: &str) -> Res
     if count == 1 {
         return Ok(hit.unwrap());
     }
-    set_error_code(interp, &format!("TCL LOOKUP INDEX mode {}", s));
+    set_error_code(interp, &ec::lookup_index_mode(&s));
     Err(tcl_err(if count > 1 {
         format!(
             "ambiguous mode \"{}\": must be compress, decompress, deflate, gunzip, gzip, or inflate",
@@ -1712,7 +1712,7 @@ fn stream_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "compress", "decompress", "deflate", "gunzip", "gzip", "inflate",
     ];
     let mode = resolve_prefix(MODES, modename).ok_or_else(|| {
-        set_error_code(interp, &format!("TCL LOOKUP INDEX mode {}", modename));
+        set_error_code(interp, &ec::lookup_index_mode(&modename));
         tcl_err(format!(
             "bad mode \"{}\": must be compress, decompress, deflate, gunzip, gzip, or inflate",
             modename

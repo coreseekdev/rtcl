@@ -2,6 +2,7 @@
 //! stack helpers, and unknown-method error formatting.
 
 use super::*;
+use crate::interp::error_code as ec;
 
 // ── namespace helpers ──────────────────────────────────────────────────
 
@@ -707,7 +708,7 @@ pub(super) fn unknown_method_error(
     let _ = typed;
     // tclsh's core `unknown` method raises this error with that code —
     // for an object command and for `my` alike, the name as typed.
-    crate::interp::commands::list::set_error_code(interp, &format!("TCL LOOKUP METHOD {}", method));
+    crate::interp::commands::list::set_error_code(interp, &ec::lookup_method(&method));
     Error::Msg(format!(
         "unknown method \"{}\": must be {}",
         method,

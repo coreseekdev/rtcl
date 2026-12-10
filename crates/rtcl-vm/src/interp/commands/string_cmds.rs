@@ -597,7 +597,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // TCL LOOKUP INDEX option <word>。
                     super::list::set_error_code(
                         interp,
-                        &format!("TCL LOOKUP INDEX option {}", word),
+                        &ec::lookup_index_option(&word),
                     );
                     return Err(Error::Msg(format!(
                         "bad option \"{}\": must be -nocase",

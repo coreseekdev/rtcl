@@ -4534,7 +4534,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if !crate::encoding::known(name) {
                     super::list::set_error_code(
                         interp,
-                        &format!("TCL LOOKUP ENCODING {}", name),
+                        &ec::lookup_encoding(&name),
                     );
                     return Err(Error::Msg(format!("unknown encoding \"{}\"", name)));
                 }
@@ -4598,7 +4598,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let opt = rest[0].as_str();
                     super::list::set_error_code(
                         interp,
-                        &format!("TCL LOOKUP INDEX option {}", opt),
+                        &ec::lookup_index_option(&opt),
                     );
                     return Err(Error::Msg(format!(
                         "bad option \"{}\": must be -profile or -failindex",
@@ -4609,7 +4609,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if !crate::encoding::known(&name) {
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP ENCODING {}", name),
+                    &ec::lookup_encoding(&name),
                 );
                 return Err(Error::Msg(format!("unknown encoding \"{}\"", name)));
             }

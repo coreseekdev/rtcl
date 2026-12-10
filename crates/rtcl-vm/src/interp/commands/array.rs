@@ -64,7 +64,7 @@ fn require_array(interp: &mut Interp, array_name: &str) -> Result<()> {
     if interp.is_array_semantic(array_name) {
         Ok(())
     } else {
-        set_error_code(interp, &format!("TCL LOOKUP ARRAY {}", array_name));
+        set_error_code(interp, &ec::lookup_array(&array_name));
         Err(tcl_err(format!("\"{}\" isn't an array", array_name)))
     }
 }
@@ -553,7 +553,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     _ => {
                         set_error_code(
                             interp,
-                            &format!("TCL LOOKUP INDEX option {}", option),
+                            &ec::lookup_index_option(&option),
                         );
                         return Err(tcl_err(format!(
                             "bad option \"{}\": must be get, set, exists, or unset",

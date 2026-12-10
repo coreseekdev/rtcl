@@ -651,7 +651,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             std::io::ErrorKind::NotFound => exec_usage_error(
                                 interp,
                                 e.to_string(),
-                                &format!("TCL LOOKUP CHANNEL {}", name),
+                                &ec::lookup_channel(&name),
                             ),
                             std::io::ErrorKind::PermissionDenied => {
                                 exec_usage_error(interp, e.to_string(), "TCL OPERATION EXEC BADCHAN")
@@ -2125,7 +2125,7 @@ pub fn cmd_tcl_process(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => {
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP SUBCOMMAND {}", raw),
+                    &ec::lookup_subcommand(&raw),
                 );
                 return Err(Error::runtime(
                     format!("unknown or ambiguous subcommand \"{}\": must be {}", raw, SUBCMDS),

@@ -2,6 +2,7 @@
 //! and `::oo::InfoClass`.
 
 use super::*;
+use crate::interp::error_code as ec;
 
 /// `::oo::InfoClass` — direct alias of `info class` with the invoked name
 /// as the usage prefix (oracle ic2/a6).
@@ -1095,7 +1096,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
             let key_id = match resolve_object_key_id(interp, typed) {
                 Some(id) => id,
                 None => {
-                    crate::interp::commands::list::set_error_code(interp, &format!("TCL LOOKUP OBJECT {}", typed));
+                    crate::interp::commands::list::set_error_code(interp, &ec::lookup_object(&typed));
                     return Err(does_not_refer!(interp, true, typed));
                 }
             };
@@ -1536,14 +1537,14 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
             let key_id = match resolve_object_key_id(interp, typed) {
                 Some(id) => id,
                 None => {
-                    crate::interp::commands::list::set_error_code(interp, &format!("TCL LOOKUP OBJECT {}", typed));
+                    crate::interp::commands::list::set_error_code(interp, &ec::lookup_object(&typed));
                     return Err(does_not_refer!(interp, true, typed));
                 }
             };
             if !interp.oo.objects.get(&key_id).is_some_and(|o| o.is_class()) {
                 // Not-a-class: `TCL LOOKUP CLASS <name>` accompanies the
                 // message.
-                crate::interp::commands::list::set_error_code(interp, &format!("TCL LOOKUP CLASS {}", typed));
+                crate::interp::commands::list::set_error_code(interp, &ec::lookup_class(&typed));
                 return Err(Error::Msg(format!("\"{}\" is not a class", typed)));
             }
             let key = interp.oo.name_of(key_id);

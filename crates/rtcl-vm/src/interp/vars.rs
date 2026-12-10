@@ -2798,7 +2798,7 @@ impl Interp {
         }
         crate::interp::commands::list::set_error_code(
             self,
-            &format!("TCL LOOKUP VARNAME {}", name),
+            &ec::lookup_varname(&name),
         );
         Err(Error::runtime(
             format!("can't set \"{}\": parent namespace doesn't exist", name),
@@ -3050,7 +3050,7 @@ impl Interp {
             if let Some((base, msg)) = Self::elem_alias_array_err(&base_key_owned, name, "set") {
                 crate::interp::commands::list::set_error_code(
                     self,
-                    &format!("TCL LOOKUP VARNAME {}", base),
+                    &ec::lookup_varname(&base),
                 );
                 return Err(Error::runtime(msg, ErrorCode::Generic));
             }
@@ -3068,7 +3068,7 @@ impl Interp {
                 let base = name.split('(').next().unwrap_or(name);
                 crate::interp::commands::list::set_error_code(
                     self,
-                    &format!("TCL LOOKUP VARNAME {}", base),
+                    &ec::lookup_varname(&base),
                 );
                 return Err(Error::runtime(
                     format!("can't set \"{}\": variable isn't array", name),
@@ -3889,7 +3889,7 @@ impl Interp {
             if let Some((base, msg)) = Self::elem_alias_array_err(&base_key_owned, name, "unset") {
                 crate::interp::commands::list::set_error_code(
                     self,
-                    &format!("TCL LOOKUP VARNAME {}", base),
+                    &ec::lookup_varname(&base),
                 );
                 return Err(Error::runtime(msg, ErrorCode::Generic));
             }
@@ -3972,7 +3972,7 @@ impl Interp {
                     let _ = elem_trace_full;
                     crate::interp::commands::list::set_error_code(
                         self,
-                        &format!("TCL LOOKUP ELEMENT {}", idx),
+                        &ec::lookup_element(&idx),
                     );
                     Err(Error::runtime(
                         format!("can't unset \"{}\": no such element in array", name),
@@ -3982,7 +3982,7 @@ impl Interp {
             } else if self.loc_base_exists(&loc) {
                 crate::interp::commands::list::set_error_code(
                     self,
-                    &format!("TCL LOOKUP VARNAME {}", base),
+                    &ec::lookup_varname(&base),
                 );
                 Err(Error::runtime(
                     format!("can't unset \"{}\": variable isn't array", name),
@@ -3991,7 +3991,7 @@ impl Interp {
             } else {
                 crate::interp::commands::list::set_error_code(
                     self,
-                    &format!("TCL LOOKUP VARNAME {}", base),
+                    &ec::lookup_varname(&base),
                 );
                 Err(Error::runtime(
                     format!("can't unset \"{}\": no such variable", name),
@@ -4138,7 +4138,7 @@ impl Interp {
                 let code = if found_entry {
                     "TCL UNSET VARNAME".to_string()
                 } else {
-                    format!("TCL LOOKUP VARNAME {}", name)
+                    ec::lookup_varname(&name)
                 };
                 crate::interp::commands::list::set_error_code(self, &code);
                 Err(Error::runtime(

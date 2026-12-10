@@ -443,7 +443,7 @@ fn after_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .ok_or_else(|| {
             super::list::set_error_code(
                 interp,
-                &format!("TCL LOOKUP EVENT {}", target),
+                &ec::lookup_event(&target),
             );
             Error::runtime(
                 format!("event \"{}\" doesn't exist", target),
@@ -464,7 +464,7 @@ fn after_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let ev = match ev {
         Some(ev) => ev,
         None => {
-            super::list::set_error_code(interp, &format!("TCL LOOKUP EVENT {}", target));
+            super::list::set_error_code(interp, &ec::lookup_event(&target));
             return Err(Error::runtime(
                 format!("event \"{}\" doesn't exist", target),
                 ErrorCode::NotFound,
@@ -1236,7 +1236,7 @@ fn timer_unit_us(interp: &mut Interp, word: &str) -> Result<u64> {
             _ => {
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP INDEX unit {}", word),
+                    &ec::lookup_index_unit(&word),
                 );
                 let kind = if hits.is_empty() { "bad" } else { "ambiguous" };
                 return Err(Error::runtime(
@@ -1293,7 +1293,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => {
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP SUBCOMMAND {}", raw),
+                    &ec::lookup_subcommand(&raw),
                 );
                 return Err(Error::runtime(
                     format!(
@@ -1418,7 +1418,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if mode != "for" && mode != "until" {
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP INDEX option {}", mode),
+                    &ec::lookup_index_option(&mode),
                 );
                 return Err(Error::runtime(
                     format!("bad option \"{}\": must be for or until", mode),

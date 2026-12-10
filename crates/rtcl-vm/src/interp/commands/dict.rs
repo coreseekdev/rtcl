@@ -171,7 +171,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             {
                 raw.to_string()
             } else {
-                super::list::set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", raw));
+                super::list::set_error_code(interp, &ec::lookup_subcommand(&raw));
                 return Err(Error::runtime(
                     format!(
                         "unknown or ambiguous subcommand \"{}\": must be {}",
@@ -182,7 +182,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         _ => {
-            super::list::set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", raw));
+            super::list::set_error_code(interp, &ec::lookup_subcommand(&raw));
             return Err(Error::runtime(
                 format!(
                     "unknown or ambiguous subcommand \"{}\": must be {}",

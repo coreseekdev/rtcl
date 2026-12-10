@@ -2164,7 +2164,7 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if opt == "-encoding" && !crate::encoding::known_for_channel(val) {
             super::list::set_error_code(
                 interp,
-                &format!("TCL LOOKUP ENCODING {}", val),
+                &ec::lookup_encoding(&val),
             );
             return Err(super::list::tcl_err(&format!(
                 "unknown encoding \"{}\"",

@@ -1627,7 +1627,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let name = args[2].as_str();
             let Some(key) = resolve_proc_key(interp, name) else {
-                set_error_code(interp, &format!("TCL LOOKUP PROCEDURE {}", name));
+                set_error_code(interp, &ec::lookup_procedure(&name));
                 return Err(Error::runtime(
                     format!("\"{}\" isn't a procedure", name),
                     crate::error::ErrorCode::NotFound,
@@ -1640,7 +1640,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .find(|(n, _)| n.as_str() == pname)
                 .map(|(_, d)| d.clone());
             let Some(param) = param else {
-                set_error_code(interp, &format!("TCL LOOKUP ARGUMENT {}", pname));
+                set_error_code(interp, &ec::lookup_argument(&pname));
                 return Err(Error::runtime(
                     format!(
                         "procedure \"{}\" doesn't have an argument \"{}\"",
@@ -2402,7 +2402,7 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 _ => {
                     set_error_code(
                         interp,
-                        &format!("TCL LOOKUP INDEX option {}", word),
+                        &ec::lookup_index_option(&word),
                     );
                     let kind = if hits.is_empty() { "bad" } else { "ambiguous" };
                     return Err(tcl_err(format!(
@@ -4588,7 +4588,7 @@ fn prefix_usage_error(interp: &mut Interp, invoked: &str, usage: &str) -> Error 
 }
 
 fn prefix_sub_not_found(interp: &mut Interp, sub: &str) -> Error {
-    set_error_code(interp, &format!("TCL LOOKUP SUBCOMMAND {}", sub));
+    set_error_code(interp, &ec::lookup_subcommand(&sub));
     tcl_err(format!(
         "unknown or ambiguous subcommand \"{}\": must be all, longest, or match",
         sub

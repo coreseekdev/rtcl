@@ -2503,7 +2503,7 @@ pub fn cmd_regsub(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 原 rtcl 扩展按 parity 原则移除——错误形状与 tclsh 一致）。
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP INDEX option {}", s),
+                    &ec::lookup_index_option(&s),
                 );
                 return Err(Error::Msg(format!(
                     "bad option \"{}\": must be -all, -command, -expanded, -line, \

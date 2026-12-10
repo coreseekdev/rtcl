@@ -3123,7 +3123,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let RawAsmIns::Label(name) = ins {
                 if !seen.insert(name.as_str()) {
                     // tclsh names the label in the code (TclAssembleObjCmd).
-                    set_error_code(interp, &format!("TCL ASSEM DUPLABEL {}", name));
+                    set_error_code(interp, &ec::assem_duplabel(&name));
                     return Err(Error::runtime(
                         format!("duplicate definition of label \"{}\"", name),
                         crate::error::ErrorCode::Generic,
@@ -3134,7 +3134,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let mut resolve = |name: &str| -> Result<usize> {
         labels.get(name).copied().ok_or_else(|| {
-            set_error_code(interp, &format!("TCL ASSEM NOLABEL {}", name));
+            set_error_code(interp, &ec::assem_nolabel(&name));
             Error::runtime(
                 format!("undefined label \"{}\"", name),
                 crate::error::ErrorCode::NotFound,

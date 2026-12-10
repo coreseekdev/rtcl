@@ -77,7 +77,7 @@ pub(crate) fn io_error_text(e: &std::io::Error, fallback: &str) -> String {
 pub(crate) fn posix_error(interp: &mut Interp, prefix: String, e: &std::io::Error) -> Error {
     let text = io_error_text(e, "i/o error");
     if let Some((_, name)) = e.raw_os_error().and_then(errno_text) {
-        super::list::set_error_code(interp, &format!("POSIX {} {{{}}}", name, text));
+        super::list::set_error_code(interp, &ec::posix(name, &text));
     }
     Error::runtime(format!("{}: {}", prefix, text), crate::error::ErrorCode::Io)
 }
@@ -1076,7 +1076,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if let Some(code) = e.raw_os_error() {
                     super::list::set_error_code(
                         interp,
-                        &format!("POSIX ERRNO {{{}}}", code),
+                        &ec::posix_errno(code),
                     );
                 }
                 Error::runtime(

@@ -131,3 +131,24 @@ code_fn!(lookup_index_event_name, "TCL LOOKUP INDEX {event name}");
 pub(crate) fn lookup_index(kind: &str, arg: &str) -> String {
     format!("TCL LOOKUP INDEX {} {}", kind, arg)
 }
+
+macro_rules! code_fn_disp {
+    ($name:ident, $prefix:literal) => {
+        pub(crate) fn $name(arg: impl std::fmt::Display) -> String {
+            format!("{} {}", $prefix, arg)
+        }
+    };
+}
+code_fn_disp!(assem_duplabel, "TCL ASSEM DUPLABEL");
+code_fn_disp!(assem_nolabel, "TCL ASSEM NOLABEL");
+code_fn_disp!(clock_invinpstr, "CLOCK invInpStr");
+code_fn_disp!(value_list, "TCL VALUE LIST");
+code_fn_disp!(zlib_need_dict, "TCL ZLIB NEED_DICT");
+code_fn_disp!(encoding_illlegalsequence, "TCL ENCODING ILLEGALSEQUENCE");
+
+pub(crate) fn posix(name: &str, text: &str) -> String {
+    format!("POSIX {} {{{}}}", name, text)
+}
+pub(crate) fn posix_errno(code: impl std::fmt::Display) -> String {
+    format!("POSIX ERRNO {{{}}}", code)
+}

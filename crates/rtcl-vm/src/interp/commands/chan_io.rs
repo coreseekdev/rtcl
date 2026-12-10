@@ -290,7 +290,7 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
     // stdin（TclpCreateTempFile 律）；stderr 进临时捕获文件，close 时
     // 读回报错（TclClosePipeChannel 律）。
     let elems_v = crate::value::parse_list_full(cmd_str).map_err(|e| {
-        super::list::set_error_code(interp, &format!("TCL VALUE LIST {}", e.code));
+        super::list::set_error_code(interp, &ec::value_list(&e.code));
         Error::runtime(e.message, crate::error::ErrorCode::Generic)
     })?;
     let mut elems: Vec<String> = elems_v.into_iter().map(|v| v.as_str().to_string()).collect();

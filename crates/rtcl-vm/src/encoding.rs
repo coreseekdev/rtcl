@@ -28,6 +28,7 @@
 //! Cargo.toml）：仅在 unix + feature 同时成立时编译。wasm/无 libc 目标
 //! 或关闭 feature 时，非内建编码退化为字节直映（decode）/UTF-8 直传
 //! （encode），名字表与命令面保持完整。
+use crate::interp::error_code as ec;
 
 /// tclsh 9.1 `encoding names` 的精确顺序（95 项；2026-12-04 本仓
 /// oracle 构建（.refer/tcl910，非 zipfs 内嵌版）逐字实测重排——表序
@@ -181,7 +182,7 @@ impl ConvError {
         let index = match self {
             ConvError::Byte { index, .. } | ConvError::Char { index, .. } => *index,
         };
-        format!("TCL ENCODING ILLEGALSEQUENCE {}", index)
+        ec::encoding_illlegalsequence(index)
     }
 }
 

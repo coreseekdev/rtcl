@@ -1269,7 +1269,7 @@ fn validate_scan_fields(
         return Ok(());
     }
     let fail = |interp: &mut Interp, msg: &str, code: &str| -> Result<()> {
-        set_error_code(interp, &format!("CLOCK invInpStr {code}"));
+        set_error_code(interp, &ec::clock_invinpstr(&code));
         Err(Error::Msg(format!(
             "unable to convert input string: {msg}"
         )))
@@ -2442,7 +2442,7 @@ fn scan_free(
     // ——oracle compo 探针 2026-12-09 钉形）。
     if validate_opt.unwrap_or(interp.clock_cfg.validate) {
         let mut inv = |msg: &str, code: &str| -> Error {
-            set_error_code(interp, &format!("CLOCK invInpStr {code}"));
+            set_error_code(interp, &ec::clock_invinpstr(&code));
             Error::Msg(format!("unable to convert input string: {msg}"))
         };
         if adate.is_some() {

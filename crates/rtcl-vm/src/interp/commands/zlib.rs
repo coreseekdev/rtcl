@@ -272,7 +272,7 @@ fn valid_zlib_header(cmf: u8, flg: u8) -> bool {
 fn need_dict(adler: u32) -> ZErr {
     ZErr {
         message: "need dictionary",
-        code: format!("TCL ZLIB NEED_DICT {}", adler).into(),
+        code: ec::zlib_need_dict(adler).into(),
     }
 }
 

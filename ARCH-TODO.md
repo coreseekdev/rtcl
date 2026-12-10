@@ -32,7 +32,7 @@
 
 | 项 | 内容 | 归因 / 下一步 |
 |---|---|---|
-| zlib 余 4 | 7.8 / 12.1 / 12.2 / 8.16：压缩字节长与系统 zlib 差 1–15 字节（8.16 比例差 0.65% 越过阈值）；解压内容全等 | miniz_oxide 与 zlib 的 deflate 块划分/lazy 匹配布局不同；闭合需移植 zlib deflate 或换 zlib 兼容引擎（引擎级另案） |
+| zlib 余 4 | 7.8 压缩长 120200 vs 120185（+15）；12.1 12017 vs 12026（-9）；12.2 55 vs 56（-1）；8.16 gzip 58024 vs 57647（测试断言 `<57648`，越界 376）；解压内容/长度全等 | miniz_oxide 与系统 zlib 的 deflate 块划分/lazy 匹配布局不同（非正确性缺陷）；闭合需移植 zlib deflate 或换 zlib 兼容引擎（引擎级另案） |
 | fCmd 长尾 | `file`/`unixFCmd`/`fileN` 残余失败块（以 `tools/acceptance.sh` 复跑为准） | 逐条 CopyRenameOneFile/mkdir/glob 9.1 契约长尾 |
 | oo.test 余 57 | `oo::singleton` mixin、`-errorstack` 合成帧、`::oo::ObjN` 跨 interp 全局计数、`nextto` usage 角落 | 机制已建（类链/委托/槽/可见性），余为细节面 |
 | clock 余差 | clock.test 对拍余 1482 面：msgcat idx-tree 缓存序、tclGetDate lexer 数字域、%E 长尾、DST-hole 相对秒、debug 构建 tm::path | `judge/clock-gate` 在岗 |

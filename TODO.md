@@ -65,7 +65,7 @@
 - [ ] mathop ≥4 参 REVERSE 折叠判别（ARCH；需 Tier1 literal-head 特化，编译形与 runtime 形异序）。
 - [ ] `encoding convertfrom` 单参 = bad option（ARCH；选项解析机制，Tcl_GetIndexFromObj 检测先行）。
 - [ ] `namespace import` 自导入拒判 + 父链解析（ARCH）；候选集含 commands（不限于 procs）。
-- [ ] error.test 余 36 面（ARCH；errorstack 累积/try 异常链；error-2.3/2.6 catch 字面体帧已修）。
+- [ ] error.test 余 10 面（ARCH；15.10 `return -options` level ×6 + errorstack 4.6/4.8/6.10/7.1 ×4；`-during`/fallthrough/catch 帧已修）。
 - [ ] **interp.test stack overflow**（interp-15.8 后 `uplevel 1 $script` 递归——崩溃级；**（ARCH）** 深度核算，见 ARCH-TODO §1）。
 - [ ] **test-support 约束翻转（ARCH）**：`namespace import -force ::tcltest::*` 后 `info commands` 不可列（验收 skipped 解锁阻塞项）。
 - [ ] ERR 文件逐个收口：encoding（-profile 缺失）、exec（`exec [interpreter]`）、ioCmd（21.19 后）、chan/ioSock（socket accept/event 能力缺口）、clock 族（DataDir 组合态）。
@@ -142,7 +142,8 @@
 - X3 info complete 三律 + 后续 rd 单源（refactor R1–R7）；X8 panic 清；X9 四模糊器 PASS。
 - X4 命令表咽喉四修 + 单条目物化（1aa927f6）；X5 OO objects facet；X6/X7 链接与 trace 主环；X13 timer.test 136/136。
 - ARCH 第一/二/三轮机制面（C1 Var.link、A1/A2、TIP#280、ControlFlow ret_code、namespace delete 两阶段等）——`ARCH-TODO.md` §2。
-- io.test 481/0（round-4 机制面）；fCmd.test 231/0、unixFCmd.test 30/0（tclFCmd/tclUnixFCmd 机制面，`judge/gates/fcmd.sh`）；zlib 68/0：miniz_oxide fork/vendor 预设字典；4 例“系统 zlib 压缩长”用例经 acceptance known-skip 跳过，布局由 `judge/gates/zlib-layout.sh` self-oracle 钉住（`specs/DIVERGENCES.md` 2026-12-10）。
+- io.test 481/0（round-4 机制面）；fCmd.test 231/0、unixFCmd.test 30/0（tclFCmd/tclUnixFCmd 机制面，`judge/gates/fcmd.sh`）；
+- error.test 36→10（try `-during`/fallthrough/变量写失败+finally、catch 字面体帧、error-13.x/16.x 全绿）；namespace import SELF/错误码；seek 错误分层。zlib 68/0：miniz_oxide fork/vendor 预设字典；4 例“系统 zlib 压缩长”用例经 acceptance known-skip 跳过，布局由 `judge/gates/zlib-layout.sh` self-oracle 钉住（`specs/DIVERGENCES.md` 2026-12-10）。
 - wasm 三轨构建归零 + flush 顺序 + zlib FDICT 头合法性（`40cda3a5`）。
 
 ### 性能

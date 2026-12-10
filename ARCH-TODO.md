@@ -27,6 +27,7 @@
 | io.test | 481 / 0 |
 | zlib.test | 68 / 0（4 例引擎布局差 → acceptance skip + self-oracle，见 §1） |
 | unit（rtcl-vm） | 904 / 904 |
+| error.test | 308 / 10（15.10 coverage ×6 + errorstack ×4） |
 | oo.test | 315 / 57（余项见 §1） |
 | clock-gate | 3 / 0（对拍覆盖 83%，余差见 §1） |
 | fuzz（4 件套） | PASS |
@@ -38,18 +39,17 @@
 | 项 | 内容 | 归因 / 下一步 |
 |---|---|---|
 | zlib 编码器布局（已裁定） | 官方 4 例（7.8 +15B、12.1 −9B、12.2 −1B、8.16 +377B）断言系统 zlib 长度；解压内容/长度全等 | **已按引擎差异处置**：`judge/acceptance/known-skips.txt` 经官方 tcltest `-skip` 跳过（不改 `.refer`）；`judge/gates/zlib-layout.sh` 以 miniz 输出为 self-oracle 钉形。reopen = 移植 zlib deflate/换兼容引擎 |
-| 文件命令门 | fCmd 231/0、unixFCmd 30/0（`judge/gates/fcmd.sh` 常驻）；fileN 0 用例 | 余 = 无（acceptance 复跑确认） |
 | oo.test 余 57 | `oo::singleton` mixin、`-errorstack` 合成帧、`::oo::ObjN` 跨 interp 全局计数、`nextto` usage 角落 | 机制已建（类链/委托/槽/可见性），余为细节面 |
 | clock 余差 | clock.test 对拍余 1482 面：msgcat idx-tree 缓存序、tclGetDate lexer 数字域、%E 长尾、DST-hole 相对秒、debug 构建 tm::path | `judge/clock-gate` 在岗 |
 | socket 阻塞 connect 事件泵 | `io-29.34` 类：connect 等待中的嵌套事件循环（Tcl_OpenTcpClient 对位）未展开 | 需事件泵在阻塞连接期间可重入 |
-| X3 余量 | `info complete` 引号扫描左到右化（1/6000 形）；VT(0x0b) 词间空白面（现不可达） | parser token 级改造 |
+| X3 余量 | VT(0x0b) 词间空白面（现不可达；理论边界） | parser token 级，暂不触达 |
 | X6/X7 余量 | 变量核心类余量（用户可达面已闭）；空基名数组 trace 的 `""`/`":"` 键域悖论 | trace 按 Var 定位；模糊门禁盯守 |
 
 | X15 余量 | split 转发 usage 头全面普查（本轮已修 read/gets/file 三处） | 小 |
 | A3/A4/A5/D1 余量 | split 转发器手抄名册、`namespace import` 候选集、分发器按名特判、usage 字符串手术残余 | 命令表统一咽喉的收尾（X4 主体已落） |
 | B1 结构 / E5 / F2 / F3 / H2 / H3 | 迭代序结构面、身份占位面、磁盘目录双数据源、strict lint 余量、验收口径、提交卫生 | P1-P2，按需排期 |
 | 命令解析/元数据咽喉（ARCH） | `namespace import` 自导入/父链/候选集含 commands；`encoding convertfrom` 单参 bad-option；split 调用 usage argv0；mathop 编译形 literal-head REVERSE | 单一命令解析/元数据机制；禁止按命令特判 |
-| 错误帧协议（ARCH） | error.test 余 36 面：errorstack 累积/try 异常链（handler/finally 错误链）；errorCode/errorInfo 初始不预置 | err_* 协议单咽喉；禁止按测试特判 |
+| 错误帧协议（ARCH） | error.test 余 10 面：15.10 coverage ×6（`return -options` level 归一）+ errorstack 4.6/4.8/6.10/7.1 ×4；errorCode/errorInfo 初始不预置 | err_* 协议单咽喉；禁止按测试特判 |
 | 变量/命令可见性（ARCH） | 空 ns eval 的全局初始变量集与 `info vars`；import 后 `info commands` 不可列（验收 skipped 解锁）；upvar autoMkindex read-trace 链 | 可见性来源统一（命令表/变量表） |
 | 执行器深度核算（ARCH） | `interp-15.8`：`uplevel 1 $script` 递归 stack overflow（崩溃级） | 与 TIP#280 CmdFrame/深度核算同源 |
 | 编译器路由/表示层（ARCH） | foreach 在 uplevel/ns eval 的 lexical 路由；`Value` 字符串共享表示；`VarMap` Rc 键 | 编译/表示层改造，bench 数据驱动 |
@@ -139,6 +139,9 @@
   - rename EINVAL → “trying to rename a volume or move a directory into itself”（9.14.3）；目录目标拼名去尾斜杠（3.15）。
   门禁：`judge/gates/fcmd.sh`（官方 all.tcl 单文件，Failed=0）。
 - [x] 约束③：`tools/perf-gate.sh` 提供比值预算线（`record` 基线 + 回归 >25% 非零退出 + load≥4 跳过计时 + ≥3µs 面裁决），Agent 提交门槛已引用；quick-gates 因计时噪声不挂。
+- [x] X3 引号扫描余量：complete 模糊 6000/6000 逐字节 PASS（R 系列 canonical `parse_partial` 后；run-fuzz 常驻）。
+- [x] try 机制收口（error.test 36→10）：`-during` 异常链（处理器/finally 错误链到被处理完成 options，嵌套 `-during` 保持）、`-` fallthrough（共享 found，跨 on/trap 不再按 code 匹配）、末个非 finally 体禁 `-`（TRY BADFALLTHROUGH）、`on 0x…` 整数完成码、处理器变量写失败仍执行 finally（预扫描 finally）。
+- [x] namespace import 机制：`-force` 自导入也报 SELF（9.1）、空/无限定/未知 ns/自导入的 errorCode（TCL IMPORT EMPTY/ORIGIN/LOOKUP NAMESPACE/SELF）。
 - [x] seek 错误分层（io.rs `seek_error`）：有 SeekProc 的 stdio/file 通道 ESPIPE 原文（"illegal seek"+POSIX ESPIPE）；无 SeekProc 的 PipeChannel/socket/reflected 才 EINVAL（io-34.8 钉形）。修复 stdio 为管道时 `seek stdin`/`tell stdout` 的 9.1 分叉。
 - [x] **unixFCmd.test 30/0**（tclUnixFCmd.c 特殊文件/属性面）：
   - FIFO 复制用 `mkfifo` 重建（绝不 open 读——原形 `file copy fifo` 永久阻塞，套件挂死根因）；`file type` 补 characterSpecial/blockSpecial/fifo/socket；

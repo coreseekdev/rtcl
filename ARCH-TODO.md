@@ -2689,3 +2689,60 @@ def show(label, lines, env=None, args=None):
     print(f"      oracle: {o[0]!r} rc={o[1]}")
     if not same: print(f"      rtcl:   {r[0]!r} rc={r[1]}")
 ```
+
+## 第四轮收敛实测（2026-12-10）——io.test 挂面清零
+
+### 门禁数字（全合并 master 实测）
+
+| 面 | 数字 |
+|---|---|
+| io.test | **480 passed / 403 skipped / 1 failed**（起点：22 失败块 + 全文件连跑 10 分钟超时挂死） |
+| judge / sweep | 97/97、total-diffs 0 |
+| crash / stdlib / chan | 134/134、21/21、42/42 |
+| unit / oo / clock | rtcl-vm 904/904、oo 315/57（不回退）、clock-gate pass=3 fail=0 |
+| fuzz / bench | 四 PASS（plain 构建）、8 基准 OK |
+
+### 本轮落地的机制面（全部对照 tclIO.c/tclMain.c/tclEvent.c，非按用例特判）
+
+1. **stdin 脚本循环走 stdin 通道**（tclMain.c :445-534 `Tcl_GetsObj` 对位）：
+   `run_stdin_loop` 原直读 OS fd，与 Tcl stdin 通道（OsStdin）双读者争
+   `std::Stdin` 全局锁 → 子进程脚本 `fileevent stdin readable` 永不出队
+   （io-53.9/53.10 挂死）。
+2. **多向 fcopy**：`BUSY_STATE` 方向律（csPtrR/csPtrW）——读/puts/chan copy
+   只与同方向占用冲突；拷贝泵每趟逐任务各推一步（原 LIFO+首个 Pending
+   即 break → 先入队那路饿死热旋）。
+3. **错误状态生命周期**：read 错误 -data 随错误消费即清（2 参 catch 也
+   消费）；try 在体错误处快照 (raised, ::errorCode)，finally/handler 后
+   重抛前恢复（命令分派每条复位 err_code_raised 会冲掉）；seek origin
+   唯一前缀（`cur`）。
+4. **编码面**：表编码（shiftjis 等）strict 增量判废；写 profile 判废单源
+   到阶段机（strict 前缀入 stage 后 EILSEQ、tcl8/replace fallback）；
+   `\x` 恰两位（expr 字面量 + subst 模板原形收满 8 位）；`-translation
+   binary` 连带 encoding 已在位。
+5. **eofchar**：[Bug 930851]——命中不消费该字节（位置停在 eofchar 前）、
+   改 eofchar 复位 EOF/BLOCKED/编码 START 位。
+6. **EOF 逻辑位**：eof 命令在 filter 缓冲非空时报 0；读入口清旗重试
+   （[Bug 5adc350683] 新数据可读）；非阻塞汇流预读 EOF 只在缓冲含完整
+   行界时清旗（无行界尾巴=EOF 前最后一行，须保留 EOF 收束）。
+7. **gets 不冲写**：Tcl_GetsObj/Read 不调 FlushChannel（io-36.1.1）。
+8. **reflected 通道**：非阻塞 gets 无行界=空串 HOLD（33.11-13）；同步
+   copy 先消费 read_buf 残料再拉 handler、错误带通道名、EAGAIN 作阻塞
+   信号重试、reflected 写目标走 handler（53.13-17）；pending input 计残料。
+9. **标准流**：OsStdout/OsStderr 落 fd 层 O_NONBLOCK + 溢出队列 +
+   watch_fds/poll_readiness（后台 fcopy 目标强制非阻塞时写溢出可续传）；
+   退出 TIP#398 只冲刷阻塞通道；TcpChannel close 切回阻塞全量排空。
+10. **事件循环**：vwait 停止旗按调用序号独占（嵌套 vwait 各自独立，
+    tclEvent.c VwaitVarProc 对位）；处理器调用深度跟踪——handler 内可重入
+    vwait/update 时缓冲 ready 面照常再通知（tclTimerProc 律），处理器外
+    保持边沿一次律（io-57.1）。
+
+### 余项
+
+| 项 | 内容 | 归因 |
+|---|---|---|
+| io-60.1 | 非法 UTF-8 字节串写 stdout 应"前缀+EILSEQ" | **字节数组对象身份**：Tcl 9 的 Tcl_Obj 有 byte-array/string 双表示；rtcl Value 仅 UTF-8 串，`\xE2`/binary 读入被记为 U+00E2，写出时无法区分"原始字节"与 Unicode 字符。需 Value 级 byte-array rep（架构项） |
+| zlib 余 8 块 | miniz-oxide 引擎内部分块布局/预置字典 | 引擎替换级（前轮已归档） |
+| fCmd/unixFCmd 长尾 | 逐条失败清单 | 前轮已归档 |
+| oo 余 57 | singleton mixin/-errorstack/跨 interp ObjN 计数/nextto usage | 前轮已归档 |
+| clock 余差 | msgcat idx-tree/tclGetDate lexer 数字域/%E/DST | 前轮已归档 |
+| socket 阻塞 connect 事件泵 | io-29.34 类（Tcl_OpenTcpConn 在 connect 等待中泵事件） | Tcl_OpenTcpClient 嵌套事件循环对位，本轮未展开 |

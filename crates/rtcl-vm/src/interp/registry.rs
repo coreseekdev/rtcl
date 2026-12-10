@@ -1219,19 +1219,38 @@ impl Interp {
 
 /// Usage string of a registered command (single source: CmdEntry).
 pub(crate) fn usage(name: &str) -> &'static str {
-    for table in [
-        CMD_TABLE, CMD_TABLE_ENSEMBLE, CMD_TABLE_MATHFUNC, CMD_TABLE_CLOCK,
-        CMD_TABLE_PKG, CMD_TABLE_FILE, CMD_TABLE_IO, CMD_TABLE_EXEC,
-        CMD_TABLE_REGEXP, CMD_TABLE_SIGNAL, CMD_TABLE_ENV, CMD_TABLE_EVENT,
-    ] {
-        if let Some(e) = table.iter().find(|e| e.name == name) {
-            return e.usage;
-        }
+    macro_rules! scan {
+        ($table:expr) => {
+            if let Some(e) = $table.iter().find(|e| e.name == name) {
+                return e.usage;
+            }
+        };
     }
+    scan!(CMD_TABLE);
+    scan!(CMD_TABLE_ENSEMBLE);
+    scan!(CMD_TABLE_MATHFUNC);
+    #[cfg(feature = "clock")]
+    scan!(CMD_TABLE_CLOCK);
+    #[cfg(feature = "package")]
+    scan!(CMD_TABLE_PKG);
+    #[cfg(feature = "file")]
+    scan!(CMD_TABLE_FILE);
+    #[cfg(feature = "io")]
+    scan!(CMD_TABLE_IO);
+    #[cfg(feature = "exec")]
+    scan!(CMD_TABLE_EXEC);
+    #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
+    scan!(CMD_TABLE_REGEXP);
+    #[cfg(feature = "signal")]
+    scan!(CMD_TABLE_SIGNAL);
+    #[cfg(feature = "env")]
+    scan!(CMD_TABLE_ENV);
+    #[cfg(feature = "std")]
+    scan!(CMD_TABLE_EVENT);
     panic!("usage: unregistered command {name}");
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "io", feature = "file"))]
 mod usage_tests {
     use super::usage;
 

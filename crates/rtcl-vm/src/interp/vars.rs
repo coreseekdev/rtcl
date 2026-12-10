@@ -4821,7 +4821,8 @@ impl Interp {
         // ——SaveInterpState/RestoreInterpState 形；h_teardown 3 旧钉形
         // 因归一化掩蔽了残留面）。信封只套 op=unset（write/read 的错误
         // 照常上抛、array 面在 array.rs 自包）。
-        let unset_envelope = op == "unset";
+        let policy = crate::interp::trace_invoke::variable_op(op);
+        let unset_envelope = policy.swallows_errors();
         let saved_ei = if unset_envelope { self.error_state.err_info.take() } else { None };
         let saved_ec = if unset_envelope {
             self.global_get("errorCode").map(|v| v.clone())
@@ -4861,22 +4862,17 @@ impl Interp {
                     // 面由 array.rs 触发点自包（帧 `(array trace on …)`
                     // + `can't trace array` 包裹、ec 不装）——此处两者
                     // 不落痕迹。
-                    if op == "write" || op == "read" {
+                    if let Some(word) = policy.error_frame_word() {
                         let display = match elem {
 // perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
                             Some(el) => format!("{}({})", n1, el),
                             None => n1.to_string(),
                         };
 // perf-lint:expect(PERF012, reason = "cold error-exit construction")
-                        self.err_exit_frame_raw(&format!("{} trace on \"{}\"", op, display));
-                        crate::interp::commands::list::set_error_code(
-                            self,
-                            if op == "write" {
-                                "TCL WRITE VARNAME"
-                            } else {
-                                "TCL READ VARNAME"
-                            },
-                        );
+                        self.err_exit_frame_raw(&format!("{} trace on \"{}\"", word, display));
+                        if let Some(code) = policy.error_code() {
+                            crate::interp::commands::list::set_error_code(self, code);
+                        }
                     }
                     return Err(e);
                 }

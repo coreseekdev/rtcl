@@ -22,6 +22,46 @@ pub(crate) fn compose_callback(script: &str, args: &[&str], op: &str) -> String 
     cmd
 }
 
+/// Variable-trace operation policy: which ops swallow callback errors
+/// (unset = background), and the error frame/code shape for write/read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VariableTraceOp {
+    Unset,
+    Write,
+    Read,
+    Other,
+}
+
+impl VariableTraceOp {
+    pub(crate) fn swallows_errors(self) -> bool {
+        matches!(self, Self::Unset)
+    }
+    /// Frame prefix word for the `(<op> trace on "name")` exit frame.
+    pub(crate) fn error_frame_word(self) -> Option<&'static str> {
+        match self {
+            Self::Write => Some("write"),
+            Self::Read => Some("read"),
+            _ => None,
+        }
+    }
+    pub(crate) fn error_code(self) -> Option<&'static str> {
+        match self {
+            Self::Write => Some("TCL WRITE VARNAME"),
+            Self::Read => Some("TCL READ VARNAME"),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn variable_op(op: &str) -> VariableTraceOp {
+    match op {
+        "unset" => VariableTraceOp::Unset,
+        "write" => VariableTraceOp::Write,
+        "read" => VariableTraceOp::Read,
+        _ => VariableTraceOp::Other,
+    }
+}
+
 /// Quote one word as a Tcl list element (trace argument form).
 pub(crate) fn quote_word(v: &str) -> String {
     Value::from_list(&[Value::from_str(v)]).as_str().to_string()

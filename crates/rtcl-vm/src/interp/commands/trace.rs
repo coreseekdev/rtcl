@@ -11,7 +11,7 @@ use crate::interp::{ExecStepCtx, ExecTrace, VarTrace};
 use crate::interp::Interp;
 use crate::value::Value;
 
-const TRACE_SUBCMDS: &[&str] = &["add", "info", "remove", "variable", "vdelete", "vinfo"];
+const TRACE_SUBCMDS: &[&str] = &["add", "info", "remove"];
 const VAR_OPS: &[&str] = &["array", "read", "unset", "write"];
 /// info/vinfo 的渲染序（tclsh traceCmd.c 的固定序，与 VAR_OPS 的错误
 /// 文本序不同——bad-operation 消息是 "array, read, unset, or write"，
@@ -799,7 +799,18 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "info" => {
             if args.len() != 4 {
-                return Err(Error::wrong_args_with_usage("trace info", 3, args.len(), "type name"));
+                // tclsh 9.1 usage 头带具体 type（variable/command/execution）；
+                // 未给出/不可解析时用字面 type。
+                let ty = args
+                    .get(2)
+                    .and_then(|v| resolve_type(v.as_str()).ok())
+                    .unwrap_or("type");
+                return Err(Error::wrong_args_with_usage(
+                    "trace info",
+                    3,
+                    args.len(),
+                    &format!("{ty} name"),
+                ));
             }
             match resolve_type(args[2].as_str())? {
                 "variable" => info_variable(interp, &args[3..]),
@@ -817,10 +828,6 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 _ => unreachable!(),
             }
-        }
-        // Legacy character-op forms (rwua); rare, corpus-free, but parse.
-        "variable" | "vdelete" | "vinfo" => {
-            legacy_trace(interp, sub, &args[2..])
         }
         _ => unreachable!(),
     }
@@ -956,104 +963,6 @@ fn info_exec_trace(
     Ok(Value::from_list(&out))
 }
 
-/// Legacy `trace variable name opChars command` (also vdelete/vinfo).
-fn legacy_trace(interp: &mut Interp, sub: &str, rest: &[Value]) -> Result<Value> {
-    match sub {
-        "vinfo" => {
-            if rest.len() != 1 {
-                return Err(Error::wrong_args_with_usage(
-                    "trace vinfo",
-                    3,
-                    rest.len(),
-                    "name",
-                ));
-            }
-            let name = rest[0].as_str();
-            // Render whole-var traces with character ops (tclsh legacy);
-            // element forms look up the element's table（D-38②）。
-            let (base, elem) = match split_elem(name) {
-                Some((b, e)) => (b, Some(e)),
-                None => (name, None),
-            };
-            let traces = match elem {
-                Some(e) => interp.trace_info_elem(base, e),
-                None => interp.trace_info_var(base),
-            };
-            let mut out: Vec<Value> = Vec::new();
-            for t in traces {
-                let chars: String = t
-                    .ops
-                    .iter()
-                    .map(|o| match o.as_str() {
-                        "read" => 'r',
-                        "write" => 'w',
-                        "unset" => 'u',
-                        _ => 'a',
-                    })
-                    .collect();
-                out.push(Value::from_list(&[
-                    Value::from_str(&chars),
-                    Value::from_str(&t.script),
-                ]));
-            }
-            Ok(Value::from_list(&out))
-        }
-        _ => {
-            if rest.len() != 3 {
-                return Err(Error::wrong_args_with_usage(
-                    format!("trace {}", sub).as_str(),
-                    4,
-                    rest.len(),
-                    "name ops command",
-                ));
-            }
-            let name = rest[0].as_str().to_string();
-            let raw = rest[1].as_str();
-            let mut ops: Vec<String> = Vec::new();
-            for c in raw.chars() {
-                let op = match c {
-                    'r' => "read",
-                    'w' => "write",
-                    'u' => "unset",
-                    'a' => "array",
-                    // tclsh legacy 文本（D-38①）：bad operations "q":
-                    // should be one or more of rwua（整个 op 串入文）。
-                    _ => {
-                        return Err(Error::runtime(
-                            format!("bad operations \"{raw}\": should be one or more of rwua"),
-                            crate::error::ErrorCode::Generic,
-                        ))
-                    }
-                };
-                if !ops.iter().any(|o| o == op) {
-                    ops.push(op.to_string());
-                }
-            }
-            if ops.is_empty() {
-                return Err(Error::runtime(
-                    format!("bad operations \"{raw}\": should be one or more of rwua"),
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-            ops.sort_by_key(|o| VAR_OPS_RENDER.iter().position(|v| v == o).unwrap());
-            let script = rest[2].as_str().to_string();
-            if sub == "variable" {
-                // D-38②：legacy 同样路由元素形式（trace variable a(k) w cb
-                // 注册的是元素 trace，元素写触发）。D1 步骤 4：挂 Var。
-                if let Some((base, elem)) = split_elem(&name) {
-                    interp.trace_register_elem(base, elem, VarTrace { ops, script });
-                } else {
-                    interp.trace_register_var(&name, VarTrace { ops, script }, false);
-                }
-            } else if let Some((base, elem)) = split_elem(&name) {
-                interp.trace_unregister_elem(base, elem, &ops, &script);
-            } else {
-                interp.trace_unregister_var(&name, &ops, &script);
-            }
-            Ok(Value::empty())
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

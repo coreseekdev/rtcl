@@ -64,9 +64,9 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
         }
     };
     if let Err(msg) = verdict {
-        interp.err_info =
+        interp.error_state.err_info =
             Some(format!("{}\n{}", msg, super::expr_check::parsing_frame(expr)));
-        interp.err_fresh = false;
+        interp.error_state.err_fresh = false;
         // C3（2026-11-16）：expr **解析**错误的 -errorcode =
         // TCL PARSE EXPR <CLASS>（tclsh 8.6.17 实测分类：MISSING/
         // UNBALANCED/BADCHAR/BAREWORD；原先 NONE 且 INNER 陈旧泄漏）。
@@ -92,11 +92,11 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
             // 双日志模型（`invoked from within`）；含运行期值（变量、
             // 命令替换、函数调用）的节点错误是普通命令错误，帧关键词
             // 是 `while executing`（`expr {1/$z}`、`expr {sqrt(-1)}`）。
-            if interp.err_info.is_none() && fold_err == Some(true)
+            if interp.error_state.err_info.is_none() && fold_err == Some(true)
             {
-                interp.err_info = Some(e.message_text());
-                interp.err_fresh = false;
-                interp.err_force_inner = true;
+                interp.error_state.err_info = Some(e.message_text());
+                interp.error_state.err_fresh = false;
+                interp.error_state.err_force_inner = true;
             }
             Err(e)
         }
@@ -756,8 +756,8 @@ impl<'a> ExprParser<'a> {
                 // tclsh suppresses the enclosing `expr {...}` frame for an
                 // error raised by a command substitution (the same
                 // word-substitution deferral as `set q [nosuch]`).
-                self.interp.err_from_subst = true;
-                self.interp.err_expr_origin = true;
+                self.interp.error_state.err_from_subst = true;
+                self.interp.error_state.err_expr_origin = true;
             }
             return r;
         }
@@ -1130,8 +1130,8 @@ impl<'a> ExprParser<'a> {
                             Ok(v) => v,
                             Err(e) => {
                                 self.interp.line_offset = saved_offset;
-                                self.interp.err_from_subst = true;
-                                self.interp.err_expr_origin = true;
+                                self.interp.error_state.err_from_subst = true;
+                                self.interp.error_state.err_expr_origin = true;
                                 return Err(e);
                             }
                         };

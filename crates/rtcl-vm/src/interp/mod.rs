@@ -17,6 +17,8 @@ pub use rtcl_unicode as unicode;
 mod registry;
 pub(crate) mod stdlib_data;
 mod vars;
+mod error_state;
+pub(crate) use error_state::ErrorState;
 pub(crate) mod eval;
 pub(crate) mod test_support;
 pub(crate) mod boot_snapshot;
@@ -1079,41 +1081,11 @@ pub struct Interp {
     /// 钉形：abs 重建后旧 v=1 死、重建 q=2 存；shape E/F：重建体重声
     /// 明同名 → 新值存）。值快照 = `Value` 克隆（COW 句柄，引用计数）。
     pub(crate) ns_eval_keep_rebuild: Vec<(String, Value)>,
-    /// Accumulated `errorInfo` of the error currently propagating
-    /// (message + `while executing` / `invoked from within` frames).
-    /// `None` when no error is in flight; consumed by `catch`.
-    pub(crate) err_info: Option<String>,
-    /// Suppress the next script-harness frame append — the erroring
-    /// command already wrote errorInfo itself (`error msg info`) or
-    /// propagates framelessly (`while`/`if` bodies, tclsh's inlined loop
-    /// instructions).
-    pub(crate) err_fresh: bool,
-    /// Set when the raise site of the in-flight error installed
-    /// ::errorCode itself (scan formats, exec CHILDSTATUS, `error`,
-    /// `return -errorcode`); a `catch` must then preserve it instead of
-    /// deriving the code from the error variant.
-    pub(crate) err_code_raised: bool,
-    /// 读错误的部分数据（tclIOCmd.c Tcl_ReadObjCmd 的 -data 位：阻塞
-    /// 通道读失败 → returnOpts 附 `-data <本次调用已读出的字符>`——
-    /// 抬升点（read 命令）装入，catch 的 options dict 消费即清。
-    /// 非阻塞通道不装（oracle 同律，io-75.11 `dict exists -data` = 0）。
-    pub(crate) err_data: Option<String>,
-    /// try 处理器/finally 失败时链到被处理完成的 return options
-    /// （tclCmdMZ.c `During`：新错误的 options 追加 `-during <old>`）。
-    /// 与 -data 同生命周期：catch/try 消费即清。
-    pub(crate) err_during: Option<String>,
+    /// In-flight error protocol state (single owner; see error_state.rs).
+    pub(crate) error_state: ErrorState,
     /// 正在执行的 unset 变量 trace 回调层数（回调错误被整吞/背景化，
     /// 其 proc 边界不得把 errorInfo 写回全局变量——h_teardown 3）。
     pub(crate) trace_unset_depth: usize,
-    /// Line of the last erroring command recorded by a script harness;
-    /// consumed by `(procedure ... line N)`, `(in namespace eval ...
-    /// script line N)`, `("uplevel" body line N)`, `(file ... line N)`.
-    pub(crate) err_line: usize,
-    /// C1（2026-11-16）：本次错误传播中**最后一条失败命令**在其单元内
-    /// 的行（dispatch_values 出错时捕获，传播由内向外逐层覆写 → catch
-    /// 读到的是 catch 体单元内最外层失败命令的行——tclsh 的 errorLine
-    /// 在每个日志事件处即时更新，catch 读到的是外围命令日志事件的行）。
-    pub(crate) err_boundary_line: Option<usize>,
     /// X7（upvar-5.4-5.6/N6.1 域）：元素别名访问的 trace **name1 覆盖**
     /// ——链接写/读/unset 的重入/换道面在入径时置位（= 调用词
     /// `x1`），fire_traces 取用即清（take-on-use——trace 回调内层
@@ -1217,10 +1189,6 @@ pub struct Interp {
     /// 转存于此，vwait/update 泵出场时作为 Exit 完成上抛（CLI 的
     /// decode_toplevel_flow → TopExit 终止进程）。
     pub(crate) pending_exit: Option<i32>,
-    /// Set when a word's error came from a command substitution (the
-    /// nested eval already logged its frames; the enclosing command logs
-    /// none and marks [`Interp::err_pending_top`] instead).
-    pub(crate) err_from_subst: bool,
     /// The script unit currently tree-walking is part of a proc body —
     /// the context tclsh compiles foreach/lmap in (compiledLocals), so
     /// dispatched `foreach` takes the compiled semantics (frameless body
@@ -1240,54 +1208,6 @@ pub struct Interp {
     /// Pending "the next `eval` is part of the current proc body unit"
     /// request (see [`Interp::lexical_body`]).
     pub(crate) next_eval_lexical: bool,
-    /// Source of the outermost command whose word substitution errored,
-    /// waiting to see if the error escapes uncaught — the top-level
-    /// report then adds `invoked from within "<text>"` (tclsh logs the
-    /// enclosing command only when nothing else consumed the log).
-    /// Payload = (命令文本, 单元内绝对行, 单元相对行)。第三项 Some 时
-    /// 构造出口帧（ns eval 体）可还原体相对行——defer 形态下 err_line
-    /// 停在最内层日志命令（可能在嵌套 proc 单元）的行，属主命令的行
-    /// 显式携带（we5 钉形；JIT 路径的挂起帧无相对行，置 None 走
-    /// err_line 旧口径）。
-    pub(crate) err_pending_top: Option<(String, usize, Option<usize>)>,
-    /// [`Interp::err_pending_top`] 被更外层 defer **顶替**时，原单元边界
-    /// 帧（内层替换单元的命令帧）的**链式载体**（e8/e9）：嵌套替换词
-    /// `set x [[ [[a]b]c]d]` 的每层单元出口帧按顶替序入链，顶层报告
-    /// （`error_report`）先链后顶逐帧落账（tclsh 文件级退出的逐单元
-    /// 日志——五帧序）；其余边界与 `pending_top` 同生死：catch 消费
-    /// 清空、harness 直落帧清空（ERR_ALREADY_LOGGED 单次消费的同款
-    /// 纪律）、eval_isolated/trace 回调 save-restore 同步、flow 转换
-    /// 丢弃（tclsh 的 `set x [break]` 不落替换帧）。
-    pub(crate) err_pending_chain: Vec<(String, usize)>,
-    /// [`Interp::err_pending_top`] 的来源标记：true = 替换**单元边界**
-    /// 写入（bytecode 的 Sub 区弹出 / 词级 defer、tree-walk 的词级
-    /// defer）——该 pending 是内层单元的出口帧，可在下一个单元边界
-    /// 提交为 `invoked from within`（e8/e9 三帧 errorInfo 的中间帧）。
-    /// false = expr 抑制臂写入（字节码 Expr 区——tclsh 对替换源错误
-    /// 不落 `expr {...}` 帧，提交必须跳过）或 pending 已消费/为空。
-    pub(crate) err_pending_unit_frame: bool,
-    /// 本次错误源自**运行时 expr 求值器的括号操作数**（sticky——穿过
-    /// 嵌套单元机器直达词级 defer 消费点）：其 EvalScript defer 的
-    /// pending 是被 tclsh 抑制的 `expr {...}` 帧，不可提交（e8/e9 与
-    /// expr 帧抑制的正交性；expr.rs 两处括号臂置位、wordop-defer/
-    /// 新错误复位消费）。
-    pub(crate) err_expr_origin: bool,
-    /// D-3 -errorstack：当前错误的 INNER 条目体（"returnImm x {}" /
-    /// "invokeStk1 <cmdtext>"）；新错误在 harness 首帧处重建。
-    pub(crate) err_inner: Option<String>,
-    /// cmd_error 预装的 returnImm 形（一次性，harness 首帧消费——否则
-    /// 会被自身 dispatch 的 harness 帧覆写成 invokeStk 形）。
-    pub(crate) err_pending_inner: Option<String>,
-    /// 错误传播途中离开的 proc 帧（CALL 条目，内层先）——call_proc 错
-    /// 误出口 push，fresh 错误清空。
-    pub(crate) err_calls: Vec<String>,
-    /// 最近一次 call_proc 的错误是否来自**体执行**（true）而非入口
-    /// 绑定/分派失败（false）。`next` 用它区分"目标方法体出错"
-    /// （正常 INNER）与"next 自身分派失败"（INNER=tclooNext）。
-    pub(crate) err_call_body: bool,
-    /// 活动 `uplevel` 的跨层数（栈；每次错误日志事件追加
-    /// `UP <delta>`，tclsh Tcl_LogCommandInfo 的 varFramePtr 判定）。
-    pub(crate) err_uplevel: Vec<(usize, usize)>,
     /// 每个活动 `namespace eval` 的调用词重建文本（CALL 条目载荷；
     /// 与 [`Interp::ns_stack`] 平行），不是 ns_level0 的源文本。
     pub(crate) ns_call_text: Vec<String>,
@@ -1295,14 +1215,6 @@ pub struct Interp {
     /// 词是 `next`（`wrong # args: should be "next x"`），且合成的方法
     /// 名参数不进 usage。
     pub(crate) frame_next_call: bool,
-    /// 跳过**下一次**错误日志事件（不追加 errorInfo 帧、不记 INNER/CALL）
-    /// ——`return -level 0 -code error -errorinfo <非空>` 的物化点
-    /// （tclsh：return 命令自身不产生日志事件）。
-    pub(crate) err_skip_log: bool,
-    /// 下一次日志事件（errorInfo 已有帧）仍要**设置 INNER 并清栈**——
-    /// 上述 -errorinfo 物化后的首个调用方站点（tclsh resetErrorStack
-    /// 在物化后的首个 Tcl_LogCommandInfo 生效）。
-    pub(crate) err_force_inner: bool,
     /// 当前脚本单元是否处于**文件执行语境**（tclsh 的 TclEvalEx 逐命令
     /// 路径：`rtcl -f` 的文件、`source` 的文件）。tclsh 的文件脚本经
     /// TclNREvalFile → TclEvalEx 逐命令执行：每条顶层命令经
@@ -1315,10 +1227,6 @@ pub struct Interp {
     /// [`Interp::in_file_script`] 的入口武装位（文件入口 set，首个
     /// eval_impl 消费）。
     pub(crate) file_script_armed: bool,
-    /// 下一次 errorInfo 帧用 `while executing`（而非 invoked from
-    /// within）：帧边界物化的 `return -code error`（无显式 -errorinfo）
-    /// 由 msg 作基、errorInfo 内部为 NULL（tclsh 实测 B/I/J 形）。
-    pub(crate) err_while_exec: bool,
     /// 下一次 call_proc 建 **objc=0 特殊帧**（tclsh 析构器帧）：
     /// `info level 0` 为空、错误日志事件不追加 CALL。
     pub(crate) frame_level0_empty: bool,
@@ -1554,16 +1462,10 @@ impl Interp {
             interp_name_counter: core::cell::Cell::new(0),
             ns_eval_keep: Vec::new(),
             ns_eval_keep_rebuild: Vec::new(),
-            err_info: None,
-            err_fresh: false,
-            err_code_raised: false,
-            err_data: None,
-            err_during: None,
+            error_state: ErrorState::new(),
             trace_unset_depth: 0,
             zlib_streams: HashMap::default(),
             zlib_stream_seq: 0,
-            err_line: 1,
-            err_boundary_line: None,
             trace_name1: None,
             line_offset: 0,
             cur_cmd_line: 0,
@@ -1574,9 +1476,6 @@ impl Interp {
             step_frame_override: None,
             cur_source: Rc::from(""),
             cur_cl_locs: None,
-            err_from_subst: false,
-            err_pending_unit_frame: false,
-            err_expr_origin: false,
             lexical_body: false,
             in_file_script: false,
             file_script_armed: false,
@@ -1587,19 +1486,9 @@ impl Interp {
             eval_depth: 0,
             top_slots: None,
             next_eval_lexical: false,
-            err_pending_top: None,
-            err_pending_chain: Vec::new(),
-            err_inner: None,
-            err_pending_inner: None,
-            err_calls: Vec::new(),
-            err_call_body: false,
-            err_uplevel: Vec::new(),
             ns_call_text: Vec::new(),
             frame_next_call: false,
             frame_level0_empty: false,
-            err_skip_log: false,
-            err_force_inner: false,
-            err_while_exec: false,
             ns_level0: Vec::new(),
             ns_stack: Vec::new(),
             ns_frame_ids: Vec::new(),
@@ -2221,8 +2110,8 @@ impl Interp {
     /// 不动 err_line：构造出口帧读的是最内层日志命令的行，tclsh 的
     /// errorLine 只在日志事件处更新）。
     pub fn jit_err_set_pending(&mut self, text: &str, line: usize) {
-        self.err_pending_top = Some((text.to_string(), line, None));
-        self.err_pending_unit_frame = true;
+        self.error_state.err_pending_top = Some((text.to_string(), line, None));
+        self.error_state.err_pending_unit_frame = true;
     }
 
     /// Intern a symbol into the interpreter's contiguous `StringArena` (4B `SymId`, freed on Drop).
@@ -2252,22 +2141,22 @@ impl Interp {
 
     /// 同上：行号直设（exit_frame 前置读取的口径）。
     pub fn jit_err_set_line(&mut self, line: usize) {
-        self.err_line = line;
+        self.error_state.err_line = line;
     }
 
     /// 同上：当前行号（体帧的 body-relative 行计算——vm unwind_subs
     /// 的 n = err_line - (体首行 - 1) 同口径）。
     pub fn jit_err_line(&self) -> usize {
-        self.err_line
+        self.error_state.err_line
     }
 
     /// 同上：defer 帧清除（err_harness_frame 的 superseded 规则暴露给
     /// JIT 驱动——本层 harness 已 append 时，Sub defer 的外围命令帧
     /// 被顶替）。
     pub fn jit_err_clear_pending(&mut self) {
-        self.err_pending_top = None;
-        self.err_pending_unit_frame = false;
-        self.err_pending_chain.clear();
+        self.error_state.err_pending_top = None;
+        self.error_state.err_pending_unit_frame = false;
+        self.error_state.err_pending_chain.clear();
     }
 
     /// 同上：defer 帧在位查询——顶层 D-11 解码（decode_toplevel_flow）
@@ -2275,7 +2164,7 @@ impl Interp {
     /// 以自己的 cur_site 快照顶替（i2：`if 1 {return -code break}` 的
     /// 外围 if 帧由嵌套 eval 的 unwind_subs 种）。
     pub fn jit_err_has_pending(&self) -> bool {
-        self.err_pending_top.is_some()
+        self.error_state.err_pending_top.is_some()
     }
 
     /// 同上：文件执行语境查询（unwind_subs 的体帧分支开关——rtcl-cli
@@ -2300,13 +2189,13 @@ impl Interp {
     /// 同上：errorInfo 累积器在位查询（体帧 append 的 vm 语义 =
     /// `if let Some(info)`——累积器为空时跳过，不造首帧）。
     pub fn jit_err_has_info(&self) -> bool {
-        self.err_info.is_some()
+        self.error_state.err_info.is_some()
     }
 
     /// 同上：累积器 raw append（体帧退出行 `("while" body line N)` 的
     /// vm 形 = `if let Some(info) { info.push_str }`——空时跳过）。
     pub fn jit_err_append_info_raw(&mut self, text: &str) {
-        if let Some(info) = &mut self.err_info {
+        if let Some(info) = &mut self.error_state.err_info {
             info.push_str(text);
         }
     }

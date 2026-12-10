@@ -653,7 +653,7 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // nosuch@2 → 2——两形同为体行 2，tclsh 一致）。无挂起
             // （内层日志已顶替）维持 err_line 口径。
             let tag = format!("in namespace eval \"{}\" script", qualified);
-            let pending_rel = interp.err_pending_top.as_ref().and_then(|p| p.2);
+            let pending_rel = interp.error_state.err_pending_top.as_ref().and_then(|p| p.2);
             match pending_rel {
                 Some(n) => interp.err_exit_frame_at(&tag, n),
                 None => interp.err_exit_frame(&tag),
@@ -2497,7 +2497,7 @@ pub(crate) fn ens_step_rewrites(
 /// `result of ensemble unknown subcommand handler: <call>` tag — that the
 /// enclosing harness then appends `invoked from within` to.
 fn ens_tag_handler_error(interp: &mut Interp, msg: &str, call_text: &str) {
-    interp.err_info = Some(format!(
+    interp.error_state.err_info = Some(format!(
         "{}\n    result of ensemble unknown subcommand handler: {}",
         msg, call_text
     ));
@@ -2673,7 +2673,7 @@ fn dispatch_ensemble_resolved(
                         .or_else(|| interp.cmd.proc_get(target.trim_start_matches("::")))
                         .cloned()
                         .map(|proc_def| {
-                            interp.err_code_raised = false;
+                            interp.error_state.err_code_raised = false;
                             interp.call_proc(&proc_def, &call, target.as_str(), None)
                         })
                 } else {
@@ -2813,7 +2813,7 @@ fn dispatch_ensemble_resolved(
             }
             Err(e) => {
                 if interp.err_is_error(&e) {
-                    if let Some(info) = &mut interp.err_info {
+                    if let Some(info) = &mut interp.error_state.err_info {
                         let _ = write!(info, 
                             "\n    invoked from within\n\"{}\"\n    (ensemble unknown subcommand handler)",
                             call_text
@@ -2867,7 +2867,7 @@ fn dispatch_ensemble_resolved(
                 // The handler's result must parse as a list; unparseable
                 // results error here (47.6: `return "\{"` → unmatched
                 // open brace).
-                interp.err_info = Some(format!(
+                interp.error_state.err_info = Some(format!(
                     "{}\n    while parsing result of ensemble unknown subcommand handler",
                     e.message
                 ));

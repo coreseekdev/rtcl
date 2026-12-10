@@ -143,7 +143,7 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 同样经 TEOV 分派（体 = 独立单元），帧形与动态体一致。
                 if interp.err_is_error(&e) {
                     if inline_shape && !file_ctx {
-                        interp.err_fresh = true;
+                        interp.error_state.err_fresh = true;
                     } else {
                         interp.err_exit_frame("\"while\" body");
                     }
@@ -249,7 +249,7 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // 语境字面体同形（体 = 独立单元）。
                     if interp.err_is_error(&e) {
                         if inline_shape && !file_ctx {
-                            interp.err_fresh = true;
+                            interp.error_state.err_fresh = true;
                         } else {
                             interp.err_exit_frame("\"for\" body");
                         }
@@ -294,7 +294,7 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // 字面 next 同形。
                     if interp.err_is_error(&e) {
                         if inline_shape && !file_ctx {
-                            interp.err_fresh = true;
+                            interp.error_state.err_fresh = true;
                         } else {
                             interp.err_exit_frame_raw("\"for\" loop-end command");
                         }
@@ -382,10 +382,10 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // proc 体直排=装饰 foreach-1.14，catch 体=plain）。
                     if interp.err_is_error(&e) && !interp.lexical_ctx_unit {
                         set_error_code(interp, "TCL WRITE VARNAME");
-                        if interp.err_info.is_none() {
-                            interp.err_info = Some(e.message_text());
+                        if interp.error_state.err_info.is_none() {
+                            interp.error_state.err_info = Some(e.message_text());
                         }
-                        if let Some(info) = &mut interp.err_info {
+                        if let Some(info) = &mut interp.error_state.err_info {
                             let _ = write!(info, 
                                 "\n    (setting foreach loop variable \"{}\")",
                                 var
@@ -626,7 +626,7 @@ pub(crate) fn foreach_lexical(interp: &mut Interp, args: &[Value], kind: LoopKin
                 // append, and a leaked `fresh` would eat the NEXT error's
                 // frame).
                 if interp.err_is_error(&e) {
-                    interp.err_fresh = true;
+                    interp.error_state.err_fresh = true;
                 }
                 return Err(e);
             }

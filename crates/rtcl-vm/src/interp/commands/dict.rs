@@ -242,7 +242,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             interp,
                             &format!("TCL LOOKUP DICT {}", crate::value::tcl_quote(key)),
                         );
-                        interp.err_pending_inner = Some("dictGet".to_string());
+                        interp.error_state.err_pending_inner = Some("dictGet".to_string());
                         Err(Error::runtime(
                             format!("key \"{}\" not known in dictionary", key),
                             crate::error::ErrorCode::NotFound,
@@ -262,7 +262,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             interp,
                             &format!("TCL LOOKUP DICT {}", crate::value::tcl_quote(key)),
                         );
-                        interp.err_pending_inner = Some("dictGet".to_string());
+                        interp.error_state.err_pending_inner = Some("dictGet".to_string());
                         return Err(Error::runtime(
                             format!("key \"{}\" not known in dictionary", key),
                             crate::error::ErrorCode::NotFound,

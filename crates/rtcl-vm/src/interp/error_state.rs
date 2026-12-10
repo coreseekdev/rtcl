@@ -1,0 +1,87 @@
+//! In-flight error state — the single owner of the mutable error protocol
+//! (`errorInfo` accumulation, errorstack, pending frames, options payload).
+//!
+//! Ownership rule (docs/ARCH-BOUNDARIES.md): this module owns the fields.
+//! Other modules access them through `Interp::error_state` during the
+//! migration window; new code must use the methods below.  The state is
+//! **cold** (only touched on an error path); it must never be embedded in
+//! `Error`, `Value`, or `CallFrame` (see tests/arch_budgets.rs).
+
+/// Mutable error state carried by one interpreter.
+///
+/// Field names are historical (kept during the mechanical migration) and
+/// mirror tclBasic.c's `errInfo` / error-stack machinery.  A later batch
+/// makes them private and moves the writers behind methods.
+#[derive(Debug)]
+pub(crate) struct ErrorState {
+    /// Accumulated `errorInfo` of the currently propagating error.
+    pub(crate) err_info: Option<String>,
+    /// Suppress the next script-harness frame append.
+    pub(crate) err_fresh: bool,
+    /// Raise site installed ::errorCode itself.
+    pub(crate) err_code_raised: bool,
+    /// `-data` partial-read payload (consumed once by catch/options).
+    pub(crate) err_data: Option<String>,
+    /// `-during` chained completion options (consumed once).
+    pub(crate) err_during: Option<String>,
+    /// Line of the last erroring command recorded by a harness.
+    pub(crate) err_line: usize,
+    /// Error came through a command-substitution unit boundary.
+    pub(crate) err_from_subst: bool,
+    /// Deferred enclosing-command frame (text, unit line, unit-relative).
+    pub(crate) err_pending_top: Option<(String, usize, Option<usize>)>,
+    /// Chain carrier when a pending top is displaced (e8/e9).
+    pub(crate) err_pending_chain: Vec<(String, usize)>,
+    /// Source marker for `err_pending_top` (unit boundary vs expr).
+    pub(crate) err_pending_unit_frame: bool,
+    /// Error originated in the runtime expr evaluator's bracket operand.
+    pub(crate) err_expr_origin: bool,
+    /// `-errorstack` INNER entry body.
+    pub(crate) err_inner: Option<String>,
+    /// One-shot INNER form parked by `error`/`return -level 0`.
+    pub(crate) err_pending_inner: Option<String>,
+    /// CALL/UP stack entries accumulated while unwinding.
+    pub(crate) err_calls: Vec<String>,
+    /// Whether the last call_proc error came from body execution.
+    pub(crate) err_call_body: bool,
+    /// Active `uplevel` level deltas (stack).
+    pub(crate) err_uplevel: Vec<(usize, usize)>,
+    /// Skip the next error log event (`return -level 0 -errorinfo` site).
+    pub(crate) err_skip_log: bool,
+    /// Next log event must set INNER and clear the stack.
+    pub(crate) err_force_inner: bool,
+    /// Next errorInfo frame uses `while executing` rather than `invoked`.
+    pub(crate) err_while_exec: bool,
+}
+
+impl ErrorState {
+    pub(crate) fn new() -> Self {
+        Self {
+            err_info: None,
+            err_fresh: false,
+            err_code_raised: false,
+            err_data: None,
+            err_during: None,
+            err_line: 1,
+            err_from_subst: false,
+            err_pending_top: None,
+            err_pending_chain: Vec::new(),
+            err_pending_unit_frame: false,
+            err_expr_origin: false,
+            err_inner: None,
+            err_pending_inner: None,
+            err_calls: Vec::new(),
+            err_call_body: false,
+            err_uplevel: Vec::new(),
+            err_skip_log: false,
+            err_force_inner: false,
+            err_while_exec: false,
+        }
+    }
+}
+
+impl Default for ErrorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}

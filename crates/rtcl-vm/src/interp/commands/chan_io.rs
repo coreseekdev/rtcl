@@ -47,7 +47,7 @@ fn read_io_err(interp: &mut Interp, id: &str, e: &std::io::Error) -> Error {
 }
 
 /// 读错误的 -data 选项位（tclIOCmd.c Tcl_ReadObjCmd 律 2026-12-10）：
-/// 阻塞通道读失败 → interp.err_data = 本次调用已读出的字符（恒装，
+/// 阻塞通道读失败 → interp.error_state.err_data = 本次调用已读出的字符（恒装，
 /// 空串也装——oracle `Tcl_DictObjPut -data resultPtr` 无条件面）；
 /// 非阻塞通道不装（io-75.11 `dict exists -data` = 0 钉形）。判废段
 /// 读错误经 EilseqReadError 载荷携带前缀，其余错误空串。
@@ -56,7 +56,7 @@ fn attach_read_data(interp: &mut Interp, blocking: bool, e: &std::io::Error) {
         // 非阻塞读错误不带 -data；**复位**槽位——错误状态是逐次的，
         // 残留的前一错误载荷不得被外层 catch 误装（io-75.13 全文件
         // 语境：前一测试的阻塞读错误载荷漏进本测试的 options）。
-        interp.err_data = None;
+        interp.error_state.err_data = None;
         return;
     }
     let partial = e
@@ -64,7 +64,7 @@ fn attach_read_data(interp: &mut Interp, blocking: bool, e: &std::io::Error) {
         .and_then(|r| r.downcast_ref::<crate::channel::EilseqReadError>())
         .map(|p| p.partial.clone())
         .unwrap_or_default();
-    interp.err_data = Some(partial);
+    interp.error_state.err_data = Some(partial);
 }
 
 /// flush 端同形（`error flushing "<chan>": <strerror>`）。
@@ -252,8 +252,8 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "{}\n    while processing open access modes \"{}\"",
                         msg, mode
                     );
-                    interp.err_info = Some(info);
-                    interp.err_fresh = false;
+                    interp.error_state.err_info = Some(info);
+                    interp.error_state.err_fresh = false;
                 }
                 if acc.0.has_ec() {
                     super::list::set_error_code(interp, "TCL OPENMODE INVALID");
@@ -2549,11 +2549,11 @@ fn invoke_handler(interp: &mut Interp, prefix: &[String], args: &[&str]) -> Resu
             };
             let msg = format!("chan handler returned bad code: {}", code);
             let sub = args.first().copied().unwrap_or("");
-            interp.err_info = Some(format!(
+            interp.error_state.err_info = Some(format!(
                 "{}\n    while executing\n\"{}\"\n    (chan handler subcommand \"{}\")",
                 msg, script, sub
             ));
-            interp.err_fresh = false;
+            interp.error_state.err_fresh = false;
             Err(Error::runtime(msg, crate::error::ErrorCode::Generic))
         }
     }
@@ -2628,19 +2628,19 @@ fn reflected_watch_invoke(interp: &mut Interp, prefix: &[String], handle: &str, 
         .get_var("::errorCode")
         .ok()
         .map(|v| v.as_str().to_string());
-    let saved_info = interp.err_info.take();
-    let saved_fresh = std::mem::take(&mut interp.err_fresh);
-    let saved_subst = std::mem::take(&mut interp.err_from_subst);
-    let saved_pending = interp.err_pending_top.take();
-    let saved_chain = std::mem::take(&mut interp.err_pending_chain);
-    let saved_raised = interp.err_code_raised;
+    let saved_info = interp.error_state.err_info.take();
+    let saved_fresh = std::mem::take(&mut interp.error_state.err_fresh);
+    let saved_subst = std::mem::take(&mut interp.error_state.err_from_subst);
+    let saved_pending = interp.error_state.err_pending_top.take();
+    let saved_chain = std::mem::take(&mut interp.error_state.err_pending_chain);
+    let saved_raised = interp.error_state.err_code_raised;
     let _ = interp.eval(&handler_script(prefix, &["watch", handle, mask]));
-    interp.err_info = saved_info;
-    interp.err_fresh = saved_fresh;
-    interp.err_from_subst = saved_subst;
-    interp.err_pending_chain = saved_chain;
-    interp.err_pending_top = saved_pending;
-    interp.err_code_raised = saved_raised;
+    interp.error_state.err_info = saved_info;
+    interp.error_state.err_fresh = saved_fresh;
+    interp.error_state.err_from_subst = saved_subst;
+    interp.error_state.err_pending_chain = saved_chain;
+    interp.error_state.err_pending_top = saved_pending;
+    interp.error_state.err_code_raised = saved_raised;
     match saved_ec {
         Some(v) => {
             let _ = interp.set_var("::errorCode", Value::from_str(&v));
@@ -2752,7 +2752,7 @@ fn reflected_postevent_dispatch(interp: &mut Interp, chan_id: &str, mut pending:
             continue;
         }
         if let Err(e) = interp.eval(&script) {
-            let dump = interp.err_info.take().unwrap_or_else(|| e.to_string());
+            let dump = interp.error_state.err_info.take().unwrap_or_else(|| e.to_string());
             interp.pending_bg_dumps.push(dump);
             // 摘除该向处理器 + interest 重算 + watch 回灌（错误同样吞）。
             let old_mask = {
@@ -2835,7 +2835,7 @@ fn chan_postevent(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
                         crate::value::tcl_quote(name)
                     )),
                 );
-                interp.err_code_raised = true;
+                interp.error_state.err_code_raised = true;
                 return Err(Error::runtime(
                     format!("bad event \"{}\": must be read or write", name),
                     crate::error::ErrorCode::Io,
@@ -2913,7 +2913,7 @@ fn validate_handler_methods(
                     crate::value::tcl_quote(name)
                 )),
             );
-            interp.err_code_raised = true;
+            interp.error_state.err_code_raised = true;
             return Err(Error::runtime(
                 format!(
                     "chan handler \"{} {}\" returned bad method \"{}\": must be {}",
@@ -3244,7 +3244,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "errorCode".to_string(),
                 Value::from_str(&format!("TCL LOOKUP SUBCOMMAND {}", crate::value::tcl_quote(sub))),
             );
-            interp.err_code_raised = true;
+            interp.error_state.err_code_raised = true;
             return Err(Error::runtime(
                 format!(
                     "unknown or ambiguous subcommand \"{}\": must be {}",
@@ -3419,7 +3419,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             crate::value::tcl_quote(event)
                         )),
                     );
-                    interp.err_code_raised = true;
+                    interp.error_state.err_code_raised = true;
                     // Empty string (or any shared prefix) is ambiguous in
                     // Tcl_GetIndexFromObj; only a non-matching word is "bad".
                     let kind = if ambiguous { "ambiguous" } else { "bad" };
@@ -3618,7 +3618,7 @@ fn chan_not_found_reflected(interp: &mut Interp, id: &str) -> Error {
         "errorCode".to_string(),
         Value::from_str(&format!("TCL LOOKUP CHANNEL {}", crate::value::tcl_quote(id))),
     );
-    interp.err_code_raised = true;
+    interp.error_state.err_code_raised = true;
     Error::runtime(
         format!("can not find reflected channel named \"{}\"", id),
         crate::error::ErrorCode::Io,
@@ -3702,7 +3702,7 @@ fn chan_pending(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::value::tcl_quote(mode)
                 )),
             );
-            interp.err_code_raised = true;
+            interp.error_state.err_code_raised = true;
             return Err(Error::runtime(
                 format!("bad mode \"{}\": must be input or output", mode),
                 crate::error::ErrorCode::Io,
@@ -3791,7 +3791,7 @@ fn chan_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         crate::value::tcl_quote(name)
                     )),
                 );
-                interp.err_code_raised = true;
+                interp.error_state.err_code_raised = true;
                 return Err(Error::runtime(
                     format!("bad mode \"{}\": must be read or write", name),
                     crate::error::ErrorCode::Io,
@@ -4776,11 +4776,11 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                 };
                 // 回调用**非隔离** eval（errorInfo 需累计到完整链），调用
                 // 方错误状态手动保存/恢复——等价 eval_isolated 的隔离语义。
-                let saved_info = interp.err_info.take();
-                let saved_fresh = std::mem::take(&mut interp.err_fresh);
-                let saved_subst = std::mem::take(&mut interp.err_from_subst);
-                let saved_pending = interp.err_pending_top.take();
-                let saved_chain = std::mem::take(&mut interp.err_pending_chain);
+                let saved_info = interp.error_state.err_info.take();
+                let saved_fresh = std::mem::take(&mut interp.error_state.err_fresh);
+                let saved_subst = std::mem::take(&mut interp.error_state.err_from_subst);
+                let saved_pending = interp.error_state.err_pending_top.take();
+                let saved_chain = std::mem::take(&mut interp.error_state.err_pending_chain);
                 if let Err(e) = interp.eval(&invocation) {
                     // tclsh 后台错误分发律（Tcl_BackgroundException →
                     // TclReportBackgroundError → bgerror proc 在席则
@@ -4788,7 +4788,7 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                     // 缺省 stderr 面「bgerror failed to handle...」——
                     // io-53.8 钉形 2026-12-09）。
                     let info = interp
-                        .err_info
+                        .error_state.err_info
                         .take()
                         .unwrap_or_else(|| e.to_string());
                     let ec = interp
@@ -4829,11 +4829,11 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                         sink.push(e.to_string());
                     }
                 }
-                interp.err_info = saved_info;
-                interp.err_fresh = saved_fresh;
-                interp.err_from_subst = saved_subst;
-                interp.err_pending_chain = saved_chain;
-                interp.err_pending_top = saved_pending;
+                interp.error_state.err_info = saved_info;
+                interp.error_state.err_fresh = saved_fresh;
+                interp.error_state.err_from_subst = saved_subst;
+                interp.error_state.err_pending_chain = saved_chain;
+                interp.error_state.err_pending_top = saved_pending;
             }
             CopyStep::Gone => {
                 // 通道消失：静默中止，不回调（源已亡无需还原旗）；尚存

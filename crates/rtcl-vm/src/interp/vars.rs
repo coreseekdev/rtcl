@@ -3704,7 +3704,7 @@ impl Interp {
             }
         }
         // dispatch 的 builtin 臂先复位（fresh error state）；回落同款。
-        self.err_code_raised = false;
+        self.error_state.err_code_raised = false;
         let args = [Value::from_str("incr"), Value::from_str(name), amount];
         super::commands::misc::cmd_incr(self, &args)
     }
@@ -3720,7 +3720,7 @@ impl Interp {
     ) -> Result<Value> {
         let name = || code.locals().get(slot).map(String::as_str).unwrap_or("");
         if self.frame_local_is_const(slot, code) {
-            self.err_code_raised = false;
+            self.error_state.err_code_raised = false;
             let args = [Value::from_str("incr"), Value::from_str(name()), amount_v];
             return super::commands::misc::cmd_incr(self, &args);
         }
@@ -3736,7 +3736,7 @@ impl Interp {
                 return Ok(v);
             }
         }
-        self.err_code_raised = false;
+        self.error_state.err_code_raised = false;
         let args = [Value::from_str("incr"), Value::from_str(name()), amount_v];
         super::commands::misc::cmd_incr(self, &args)
     }
@@ -4822,14 +4822,14 @@ impl Interp {
         // 因归一化掩蔽了残留面）。信封只套 op=unset（write/read 的错误
         // 照常上抛、array 面在 array.rs 自包）。
         let unset_envelope = op == "unset";
-        let saved_ei = if unset_envelope { self.err_info.take() } else { None };
+        let saved_ei = if unset_envelope { self.error_state.err_info.take() } else { None };
         let saved_ec = if unset_envelope {
             self.global_get("errorCode").map(|v| v.clone())
         } else {
             None
         };
         let saved_raised = if unset_envelope {
-            Some(self.err_code_raised)
+            Some(self.error_state.err_code_raised)
         } else {
             None
         };
@@ -4886,15 +4886,15 @@ impl Interp {
         self.trace_active.remove(&guard);
         if unset_envelope {
             // 全状态恢复（吞错不留痕）。
-            self.err_info = saved_ei;
+            self.error_state.err_info = saved_ei;
             match (saved_ec, saved_raised) {
                 (Some(v), Some(r)) => {
                     self.global_insert("errorCode".to_string(), v);
-                    self.err_code_raised = r;
+                    self.error_state.err_code_raised = r;
                 }
                 (None, Some(r)) => {
                     self.global_remove("errorCode");
-                    self.err_code_raised = r;
+                    self.error_state.err_code_raised = r;
                 }
                 _ => {}
             }

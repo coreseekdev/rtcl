@@ -45,7 +45,7 @@ pub(crate) fn wrong_args_f(interp: &Interp, fam: &str, msg: &str) -> Error {
 /// Mirror Tcl setting `::errorCode` at the point an error is raised.
 pub(crate) fn set_error_code(interp: &mut Interp, code: &str) {
     interp.global_insert("errorCode".to_string(), Value::from_str(code));
-    interp.err_code_raised = true;
+    interp.error_state.err_code_raised = true;
 }
 
 /// Parse a command argument as a list; malformed lists raise Tcl's error
@@ -854,10 +854,10 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // WRITE VARNAME installs as ::errorCode).
                     if interp.err_is_error(&e) {
                         set_error_code(interp, "TCL WRITE VARNAME");
-                        if interp.err_info.is_none() {
-                            interp.err_info = Some(e.message_text());
+                        if interp.error_state.err_info.is_none() {
+                            interp.error_state.err_info = Some(e.message_text());
                         }
-                        if let Some(info) = &mut interp.err_info {
+                        if let Some(info) = &mut interp.error_state.err_info {
                             let _ = write!(info, 
                                 "\n    (setting lmap loop variable \"{}\")",
                                 var
@@ -960,10 +960,10 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // failure like dispatched foreach/lmap.
                     if interp.err_is_error(&e) {
                         set_error_code(interp, "TCL WRITE VARNAME");
-                        if interp.err_info.is_none() {
-                            interp.err_info = Some(e.message_text());
+                        if interp.error_state.err_info.is_none() {
+                            interp.error_state.err_info = Some(e.message_text());
                         }
-                        if let Some(info) = &mut interp.err_info {
+                        if let Some(info) = &mut interp.error_state.err_info {
                             let _ = write!(info, 
                                 "\n    (setting lfilter loop variable \"{}\")",
                                 var

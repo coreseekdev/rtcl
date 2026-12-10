@@ -246,8 +246,8 @@ impl Failure {
     /// errorInfo starts with the message alone, as a transferred one does.
     fn raise_in(self, interp: &mut Interp) -> Error {
         let e = self.raise(interp);
-        interp.err_info = Some(e.message_text());
-        interp.err_fresh = false;
+        interp.error_state.err_info = Some(e.message_text());
+        interp.error_state.err_fresh = false;
         e
     }
 }
@@ -670,9 +670,9 @@ fn run_words(source: &mut Interp, target: *mut Interp, words: &[Value]) -> Resul
                 ("continue", "loop")
             };
             let msg = format!("invoked \"{what}\" outside of a {scope}");
-            target.err_info = None;
-            target.err_fresh = false;
-            target.err_line = 1;
+            target.error_state.err_info = None;
+            target.error_state.err_fresh = false;
+            target.error_state.err_line = 1;
             super::list::set_error_code(target, "TCL RESULT UNEXPECTED");
             Err(Error::Msg(msg))
         }
@@ -1089,16 +1089,16 @@ impl Interp {
     /// earlier one left here is put aside for the time it runs.
     fn error_start(&mut self) -> (Option<String>, bool, bool) {
         let saved = (
-            self.err_info.take(),
-            std::mem::take(&mut self.err_fresh),
-            self.err_code_raised,
+            self.error_state.err_info.take(),
+            std::mem::take(&mut self.error_state.err_fresh),
+            self.error_state.err_code_raised,
         );
-        self.err_code_raised = false;
+        self.error_state.err_code_raised = false;
         saved
     }
 
     fn error_restore(&mut self, saved: (Option<String>, bool, bool)) {
-        (self.err_info, self.err_fresh, self.err_code_raised) = saved;
+        (self.error_state.err_info, self.error_state.err_fresh, self.error_state.err_code_raised) = saved;
     }
 
     /// The end of such a command: an error is its own message, code and
@@ -1108,11 +1108,11 @@ impl Interp {
     fn error_end(&mut self, r: &Result<Value>) {
         if let Err(e) = r {
             if self.err_is_error(e) {
-                if self.err_info.is_none() {
-                    self.err_info = Some(e.message_text());
+                if self.error_state.err_info.is_none() {
+                    self.error_state.err_info = Some(e.message_text());
                 }
-                self.err_fresh = false;
-                self.err_while_exec = false;
+                self.error_state.err_fresh = false;
+                self.error_state.err_while_exec = false;
             }
         }
     }
@@ -1123,9 +1123,9 @@ impl Interp {
         (
             // D1 步骤 1：读经 arena。
             self.global_get("errorCode").cloned(),
-            self.err_code_raised,
-            self.err_info.clone(),
-            self.err_fresh,
+            self.error_state.err_code_raised,
+            self.error_state.err_info.clone(),
+            self.error_state.err_fresh,
         )
     }
 
@@ -1145,13 +1145,13 @@ impl Interp {
         info: Option<String>,
         fresh: bool,
     ) {
-        self.err_code_raised = raised;
+        self.error_state.err_code_raised = raised;
         if let Some(v) = code {
             let _ = self.global_insert("errorCode".to_string(), v);
         }
-        self.err_info = info;
-        self.err_fresh = fresh;
-        self.err_while_exec = false;
+        self.error_state.err_info = info;
+        self.error_state.err_fresh = fresh;
+        self.error_state.err_while_exec = false;
     }
 
     /// An alias into another interpreter, gone with its command.

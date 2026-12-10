@@ -1933,7 +1933,7 @@ fn clock_calc_rel_time(
 pub(crate) fn set_ec_elems(interp: &mut Interp, elems: &[&str]) {
     let vs: Vec<Value> = elems.iter().map(|e| Value::from_str(e)).collect();
     interp.global_insert("errorCode".to_string(), Value::from_list(&vs));
-    interp.err_code_raised = true;
+    interp.error_state.err_code_raised = true;
 }
 
 /// 自由格式扫描总入口。

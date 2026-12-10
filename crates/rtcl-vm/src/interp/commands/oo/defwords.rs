@@ -284,15 +284,15 @@ pub(super) extern "Rust" fn cmd_oo_def(interp: &mut Interp, args: &[Value]) -> R
             // (`while executing "method ..."`), with no internal
             // `::tcl::oo::def`/proc-wrapper frames.
             if interp.err_is_error(&e) {
-                interp.err_info = None;
-                interp.err_calls.clear();
-                interp.err_inner = None;
-                interp.err_fresh = false;
-                interp.err_from_subst = false;
+                interp.error_state.err_info = None;
+                interp.error_state.err_calls.clear();
+                interp.error_state.err_inner = None;
+                interp.error_state.err_fresh = false;
+                interp.error_state.err_from_subst = false;
                 // The wrapper command (`::tcl::oo::def ...`) must not log
                 // its own frame either; the definition-script harness
                 // outside logs the real `method/constructor ...` command.
-                interp.err_skip_log = true;
+                interp.error_state.err_skip_log = true;
             }
             Err(e)
         }

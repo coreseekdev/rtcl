@@ -878,8 +878,8 @@ pub fn cmd_incr(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // no line number (`incr-old-2.5`).  帧只进 errorInfo，
                 // catch 面的消息不带（incr_window_p07 钉形）。
                 let msg = e.message_text().to_string();
-                interp.err_info = Some(msg.clone());
-                if let Some(info) = &mut interp.err_info {
+                interp.error_state.err_info = Some(msg.clone());
+                if let Some(info) = &mut interp.error_state.err_info {
                     info.push_str("\n    (reading increment)");
                 }
                 return Err(tcl_err(msg));
@@ -920,7 +920,7 @@ pub fn cmd_unset(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // touch ::errorCode).
             // D1 步骤 1：读经 arena、删经 global_remove（双删）。
             let saved_code = interp.global_get("errorCode").cloned();
-            let saved_raised = interp.err_code_raised;
+            let saved_raised = interp.error_state.err_code_raised;
             if interp.unset_var(name).is_err() {
                 match saved_code {
                     Some(v) => {
@@ -930,7 +930,7 @@ pub fn cmd_unset(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         interp.global_remove("errorCode");
                     }
                 }
-                interp.err_code_raised = saved_raised;
+                interp.error_state.err_code_raised = saved_raised;
             }
         } else {
             interp.unset_var(name)?;

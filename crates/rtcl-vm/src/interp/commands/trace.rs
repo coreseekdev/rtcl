@@ -447,20 +447,20 @@ impl Interp {
             //   链止于专帧（oracle f2b enter 臂 / f2d leave 臂）；
             // - leave-after-error：被追踪命令自身的旧链整链**置换**
             //   （fresh 错误语义，oracle f2d 臂一）。
-            let saved_info = self.err_info.take();
-            let saved_fresh = std::mem::take(&mut self.err_fresh);
-            let saved_subst = std::mem::take(&mut self.err_from_subst);
-            let saved_pending = self.err_pending_top.take();
-            let saved_chain = std::mem::take(&mut self.err_pending_chain);
+            let saved_info = self.error_state.err_info.take();
+            let saved_fresh = std::mem::take(&mut self.error_state.err_fresh);
+            let saved_subst = std::mem::take(&mut self.error_state.err_from_subst);
+            let saved_pending = self.error_state.err_pending_top.take();
+            let saved_chain = std::mem::take(&mut self.error_state.err_pending_chain);
             let saved_offset = self.line_offset;
             self.line_offset = 0;
             self.push_cmd_frame(crate::interp::tip280::CmdFrameKind::Eval, None, 1);
             let r = self.eval(&cmd);
             self.pop_cmd_frame();
             self.line_offset = saved_offset;
-            self.err_from_subst = saved_subst;
-            self.err_pending_top = saved_pending;
-            self.err_pending_chain = saved_chain;
+            self.error_state.err_from_subst = saved_subst;
+            self.error_state.err_pending_top = saved_pending;
+            self.error_state.err_pending_chain = saved_chain;
             self.exec_step_running -= 1;
             let ok_val = match r {
                 Err(e) => {
@@ -476,7 +476,7 @@ impl Interp {
                         && (self.cmd.proc_contains(first)
                             || self.cmd.proc_contains(&format!("::{first}")));
                     if !first_is_proc {
-                        if let Some(inner) = &mut self.err_inner {
+                        if let Some(inner) = &mut self.error_state.err_inner {
                             if let Some(rest) = inner.strip_prefix("invokeStk ") {
                                 *inner = rest.to_string();
                             } else if let Some(rest) = inner.strip_prefix("invokeStk1 ") {
@@ -490,14 +490,14 @@ impl Interp {
                         "{} trace on \"{}\"",
                         frame_op, frame_text
                     ));
-                    self.err_fresh = true;
+                    self.error_state.err_fresh = true;
                     return Err(e);
                 }
                 // 成功臂：side-eval 不污染外层 errorInfo 态（旧形
                 // eval_isolated 同款隔离）。
                 Ok(v) => {
-                    self.err_info = saved_info;
-                    self.err_fresh = saved_fresh;
+                    self.error_state.err_info = saved_info;
+                    self.error_state.err_fresh = saved_fresh;
                     Some(v)
                 }
             };

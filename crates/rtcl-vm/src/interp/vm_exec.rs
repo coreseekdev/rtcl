@@ -834,24 +834,24 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     interp.err_pending_supersede();
                 } else if !flow {
                     // expr 抑制后的覆写：旧 pending（抑制帧）丢弃。
-                    interp.err_pending_top = None;
-                    interp.err_pending_unit_frame = false;
+                    interp.error_state.err_pending_top = None;
+                    interp.error_state.err_pending_unit_frame = false;
                 }
                 // 行号随帧走（append 时才更新 err_line）。err_line =
                 // 内层失败命令的**单元相对行**（X15 行基律 2026-12-07：
                 // 内联括号内容行 = 单元绝对行——flip 后 err_line 已是
                 // 体/单元相对真值，旧「属主行 + 括号相对内容行 - 1」折
                 // 叠双计平移——we5/D 双钉形 = err_line 直取（两形皆 2）。
-                interp.err_pending_top = Some((
+                interp.error_state.err_pending_top = Some((
                     text.to_string(),
                     st.entry_offset + site.line as usize,
-                    Some(interp.err_line.max(site.line as usize)),
+                    Some(interp.error_state.err_line.max(site.line as usize)),
                 ));
-                interp.err_pending_unit_frame = true;
+                interp.error_state.err_pending_unit_frame = true;
                 // A word/operand bracket error is a substitution-origin
                 // error: an enclosing expr region must not append its own
                 // `expr {...}` frame (tclsh suppresses it).
-                interp.err_from_subst = true;
+                interp.error_state.err_from_subst = true;
             }
             Region::Expr(site_idx) => {
                 let site = &code.sites[site_idx];
@@ -862,19 +862,19 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 // yet).  An error that already logged a frame came from a
                 // command substitution (or a nested expr), and tclsh
                 // suppresses every enclosing expr frame in that case.
-                let substitution_origin = interp.err_info.is_some()
-                    || std::mem::take(&mut interp.err_from_subst);
+                let substitution_origin = interp.error_state.err_info.is_some()
+                    || std::mem::take(&mut interp.error_state.err_from_subst);
                 if flow || substitution_origin {
-                    interp.err_pending_top =
+                    interp.error_state.err_pending_top =
                         Some((text.to_string(), line, Some(site.line as usize)));
                     // expr 抑制帧：tclsh 对替换源错误不落 `expr {...}`
                     // 帧——本 unwind 内后续 Sub 区的越界提交全部跳过
                     // （e8/e9 与 expr 帧抑制的正交性；flag 同时标记
                     // pending 非单元边界帧）。
                     suppressed = true;
-                    interp.err_pending_unit_frame = false;
+                    interp.error_state.err_pending_unit_frame = false;
                     if substitution_origin {
-                        interp.err_from_subst = true;
+                        interp.error_state.err_from_subst = true;
                     }
                 } else {
                     let msg = e.message_text();
@@ -884,7 +884,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
             Region::Body(site_idx) | Region::Next(site_idx) | Region::Cond(site_idx) => {
                 if flow {
                     let site = &code.sites[site_idx];
-                    interp.err_pending_top = Some((
+                    interp.error_state.err_pending_top = Some((
                         site.text.slice(&code.source).to_string(),
                         st.entry_offset + site.line as usize,
                         Some(site.line as usize),
@@ -922,7 +922,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     // 是绝对行）回落 err_line。跨行括号的最内层内联命令
                     // 行残差（l1 钉形）双引擎同形（jit fi.site 同取属主）。
                     let pending_line =
-                        interp.err_pending_top.as_ref().map(|p| p.1);
+                        interp.error_state.err_pending_top.as_ref().map(|p| p.1);
                     match first.as_deref() {
                         Some("while") if !is_next => {
                             // 体相对行 = 行基 - 体首行 + 1（体首字 =
@@ -935,11 +935,11 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                     let open_line = 1
                                         + code.source[..start].bytes().filter(|b| *b == b'\n').count();
                                     pending_line
-                                        .unwrap_or(interp.err_line)
+                                        .unwrap_or(interp.error_state.err_line)
                                         .saturating_sub(open_line - 1)
                                 })
-                                .unwrap_or_else(|| pending_line.unwrap_or(interp.err_line));
-                            if let Some(info) = &mut interp.err_info {
+                                .unwrap_or_else(|| pending_line.unwrap_or(interp.error_state.err_line));
+                            if let Some(info) = &mut interp.error_state.err_info {
                                 let _ = write!(info, "\n    (\"while\" body line {})", n);
                             }
                             let line = st.entry_offset + site.line as usize;
@@ -968,11 +968,11 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                                 .filter(|b| *b == b'\n')
                                                 .count();
                                         pending_line
-                                            .unwrap_or(interp.err_line)
+                                            .unwrap_or(interp.error_state.err_line)
                                             .saturating_sub(open_line - 1)
                                     })
-                                    .unwrap_or_else(|| pending_line.unwrap_or(interp.err_line));
-                                if let Some(info) = &mut interp.err_info {
+                                    .unwrap_or_else(|| pending_line.unwrap_or(interp.error_state.err_line));
+                                if let Some(info) = &mut interp.error_state.err_info {
                                     let _ = write!(info, "\n    (\"for\" body line {})", n);
                                 }
                             }
@@ -1006,7 +1006,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 let text = site.text.slice(&code.source);
                 let line = st.entry_offset + site.line as usize;
                 if flow {
-                    interp.err_pending_top =
+                    interp.error_state.err_pending_top =
                         Some((text.to_string(), line, Some(site.line as usize)));
                 } else {
                     // 体帧行基 = 词括号 defer 行（见上方 Body/Next 臂注）：
@@ -1015,15 +1015,15 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     // 行）减体首行才是 tclsh 体相对行。仅文件语境（proc
                     // 体编译语境的 err_line 已是单元绝对行，保持原口径）。
                     if interp.in_file_script {
-                        let base = interp.err_pending_top.as_ref().map(|p| p.1);
+                        let base = interp.error_state.err_pending_top.as_ref().map(|p| p.1);
                         let n = site.word_srcs.last().map(|sp| {
                             let start = (sp.start as usize).min(code.source.len());
                             let open_line =
                                 1 + code.source[..start].bytes().filter(|b| *b == b'\n').count();
-                            base.unwrap_or(interp.err_line).saturating_sub(open_line - 1)
+                            base.unwrap_or(interp.error_state.err_line).saturating_sub(open_line - 1)
                         });
                         if let Some(n) = n {
-                            interp.err_line = n;
+                            interp.error_state.err_line = n;
                         }
                     }
                     let tag = if lmap { "\"lmap\" body" } else { "\"foreach\" body" };
@@ -1057,7 +1057,7 @@ fn defer_flow_frame(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &
     }
     if st.cur_site != usize::MAX {
         let site = &code.sites[st.cur_site];
-        interp.err_pending_top = Some((
+        interp.error_state.err_pending_top = Some((
             site.text.slice(&code.source).to_string(),
             st.entry_offset + site.line as usize,
             Some(site.line as usize),
@@ -1983,7 +1983,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 .as_str()
                 .to_string();
 // perf-lint:expect(PERF012, reason = "cold error decoration")
-                interp.err_pending_inner = Some(format!(
+                interp.error_state.err_pending_inner = Some(format!(
                     "syntax {} {}",
                     crate::value::tcl_quote(msg),
                     crate::value::tcl_quote(&opts)
@@ -2027,15 +2027,15 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                     | OpCode::EvalScript
                     | OpCode::EvalExpr | OpCode::EvalExprCond
             );
-            if is_word_op && std::mem::take(&mut interp.err_from_subst) {
+            if is_word_op && std::mem::take(&mut interp.error_state.err_from_subst) {
                 // 顶替纪律（e8/e9 链式载体）：在位单元边界帧先入链——
                 // 嵌套替换单元的出口帧（depth-2 trace 钉形：`set x [[
                 // [[a]b]c]d]` 的 [A]×3 → [B] → 报告五帧）。
                 interp.err_pending_supersede();
-                interp.err_pending_top = Some((
+                interp.error_state.err_pending_top = Some((
                     text.to_string(),
                     line,
-                    Some(site.line as usize + interp.err_line.saturating_sub(1)),
+                    Some(site.line as usize + interp.error_state.err_line.saturating_sub(1)),
                 ));
                 // expr 操作数括号（运行时求值器路径）的 EvalScript
                 // defer：tclsh 对替换源错误不落 `expr {...}` 帧——该
@@ -2045,7 +2045,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 // tclsh 对替换源错误不落 `expr {...}` 帧——defer 的
                 // pending（外层命令文本）不是单元边界帧（下游 Sub 区的
                 // 越界提交必须跳过；e8/e9 与 expr 帧抑制的正交性）。
-                interp.err_pending_unit_frame = !std::mem::take(&mut interp.err_expr_origin);
+                interp.error_state.err_pending_unit_frame = !std::mem::take(&mut interp.error_state.err_expr_origin);
             } else {
                 let msg = e.message_text();
                 // 调用类 op：INNER 的 invokeStk1 载荷用栈上**已求值
@@ -2343,7 +2343,7 @@ fn op_incr_var(
             ];
             // dispatch's builtin arm resets first (fresh error state);
             // the fallback owns its errors the same way.
-            interp.err_code_raised = false;
+            interp.error_state.err_code_raised = false;
             let v = super::commands::misc::cmd_incr(interp, &args)?;
             st.stack.push(v);
         }
@@ -2900,7 +2900,7 @@ fn incr_local_value(
                 ];
                 // dispatch's builtin arm resets first (fresh error state);
                 // the fallback owns its errors the same way.
-                interp.err_code_raised = false;
+                interp.error_state.err_code_raised = false;
                 super::commands::misc::cmd_incr(interp, &args)
             }
         },
@@ -2936,7 +2936,7 @@ fn incr_local_local_value(
         }
     }
     let name = code.locals().get(slot as usize).map(String::as_str).unwrap_or("");
-    interp.err_code_raised = false;
+    interp.error_state.err_code_raised = false;
     super::commands::misc::cmd_incr(interp, &[Value::from_str("incr"), Value::from_str(name), amount])
 }
 
@@ -3187,7 +3187,7 @@ fn lappend_var_impl(
     ];
     // dispatch's builtin arm resets first (fresh error state); the
     // fallback owns its errors the same way.
-    interp.err_code_raised = false;
+    interp.error_state.err_code_raised = false;
     super::commands::list::cmd_lappend(interp, &args)
 }
 
@@ -3216,7 +3216,7 @@ fn op_incr_var_pop(interp: &mut Interp, code: &ByteCode, idx: u16, amount: i64) 
             ];
             // dispatch's builtin arm resets first (fresh error state);
             // the fallback owns its errors the same way.
-            interp.err_code_raised = false;
+            interp.error_state.err_code_raised = false;
             let _ = super::commands::misc::cmd_incr(interp, &args)?;
             // Pure 重分类补偿（步 2；合并验收修同 op_store_var）：fast
             // 回落 = cmd_incr 全链——限定名（`incr ::x`）经 set_var 的
@@ -3333,7 +3333,7 @@ fn op_lappend_slot_slot(interp: &mut Interp, code: &ByteCode, src: u16, dst: u16
     ];
     // dispatch's builtin arm resets first (fresh error state); the
     // fallback owns its errors the same way.
-    interp.err_code_raised = false;
+    interp.error_state.err_code_raised = false;
     let _ = super::commands::list::cmd_lappend(interp, &args)?;
     Ok(())
 }
@@ -4021,7 +4021,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
                     // Word context: the nested eval logged its own frames;
                     // the enclosing command's frame defers to the top
                     // level (eval_word's CommandSub arm).
-                    interp.err_from_subst = true;
+                    interp.error_state.err_from_subst = true;
                     return Err(e);
                 }
             }
@@ -4270,10 +4270,10 @@ fn foreach_bind(
                                     what,
                                     name
                                 );
-                                if interp.err_info.is_none() {
-                                    interp.err_info = Some(e.message_text());
+                                if interp.error_state.err_info.is_none() {
+                                    interp.error_state.err_info = Some(e.message_text());
                                 }
-                                if let Some(info_s) = &mut interp.err_info {
+                                if let Some(info_s) = &mut interp.error_state.err_info {
                                     info_s.push_str(&deco);
                                 }
                             }
@@ -4350,7 +4350,7 @@ fn dispatch_site(
                     // arm, verbatim: fresh error state, depth bracket,
                     // wrong-#-args post-fill. eval/uplevel 豁免（脚本层
                     // 由 eval_depth 计，见 dispatch_counts_level）。
-                    interp.err_code_raised = false;
+                    interp.error_state.err_code_raised = false;
                     interp.note_builtin_ensemble_cmd_count(name, st.scratch.len());
                     if dispatch_counts_level(name) {
                         interp.call_depth += 1;
@@ -4363,7 +4363,7 @@ fn dispatch_site(
                 }
                 Some(super::ResolvedCmd::Proc(key_id)) => {
                     if let Some(def) = site_def {
-                        interp.err_code_raised = false;
+                        interp.error_state.err_code_raised = false;
                         return interp.with_sym_str(key_id, |this, key| {
                             this.call_proc(&def, &st.scratch, key, None)
                         });
@@ -4372,7 +4372,7 @@ fn dispatch_site(
                             let ks = interp.syms.borrow().get(key_id).to_string();
                             interp.cmd.proc_get(ks.as_str()).cloned()
                         } {
-                        interp.err_code_raised = false;
+                        interp.error_state.err_code_raised = false;
                         return interp.with_sym_str(key_id, |this, key| {
                             this.call_proc(&def, &st.scratch, key, None)
                         });
@@ -4380,7 +4380,7 @@ fn dispatch_site(
                 }
                 Some(super::ResolvedCmd::Ensemble(key_id)) => {
                     if let Some(def) = site_ens_def {
-                        interp.err_code_raised = false;
+                        interp.error_state.err_code_raised = false;
                         return interp.with_sym_str(key_id, |this, key| {
                             super::commands::namespace::dispatch_ensemble(
                                 this,
@@ -4394,7 +4394,7 @@ fn dispatch_site(
                             let ks = interp.syms.borrow().get(key_id).to_string();
                             interp.cmd.ensemble_get(ks.as_str()).cloned()
                         } {
-                        interp.err_code_raised = false;
+                        interp.error_state.err_code_raised = false;
                         return interp.with_sym_str(key_id, |this, key| {
                             super::commands::namespace::dispatch_ensemble(
                                 this,
@@ -4707,16 +4707,16 @@ mod sub_inline_tests {
         let mut interp = Interp::new();
         let r = interp.eval("set x [nosuch a]");
         assert!(r.is_err());
-        let info = interp.err_info.take().unwrap_or_default();
+        let info = interp.error_state.err_info.take().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
-        assert_eq!(interp.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()), Some("set x [nosuch a]"));
+        assert_eq!(interp.error_state.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()), Some("set x [nosuch a]"));
 
         // Nested: the outermost bracket's deferral wins.
         let mut interp = Interp::new();
         let r = interp.eval("set x [string length [nosuch a]]");
         assert!(r.is_err());
         assert_eq!(
-            interp.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()),
+            interp.error_state.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()),
             Some("set x [string length [nosuch a]]")
         );
     }
@@ -4758,19 +4758,19 @@ mod sub_inline_tests {
         let r = interp.eval("expr {[nosuch a]}");
         assert!(r.is_err());
         assert_eq!(r.unwrap_err().message_text(), "invalid command name \"nosuch\"");
-        let info = interp.err_info.take().unwrap_or_default();
+        let info = interp.error_state.err_info.take().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
         assert!(!info.contains("expr {[nosuch a]}"), "no expr frame in {info}");
-        assert_eq!(interp.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()), Some("expr {[nosuch a]}"));
+        assert_eq!(interp.error_state.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()), Some("expr {[nosuch a]}"));
 
         // Mixed: word bracket defers, and the expr inside it does too.
         let mut interp = Interp::new();
         let r = interp.eval("set x [expr {[nosuch a]}]");
         assert!(r.is_err());
-        let info = interp.err_info.take().unwrap_or_default();
+        let info = interp.error_state.err_info.take().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
         assert!(!info.contains("expr {[nosuch a]}"), "no expr frame in {info}");
-        assert_eq!(interp.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()), Some("set x [expr {[nosuch a]}]"));
+        assert_eq!(interp.error_state.err_pending_top.as_ref().map(|(t, _, _)| t.as_ref()), Some("set x [expr {[nosuch a]}]"));
 
         // Transparent-body suppression: `if`'s body error adds no if frame
         // and no enclosing expr frame.
@@ -4778,7 +4778,7 @@ mod sub_inline_tests {
         let r = interp.eval("expr {1 + [if {1} {error mid}]}");
         assert!(r.is_err());
         assert_eq!(r.unwrap_err().message_text(), "mid");
-        let info = interp.err_info.take().unwrap_or_default();
+        let info = interp.error_state.err_info.take().unwrap_or_default();
         assert!(info.contains("\"error mid\""), "inner frame in {info}");
         assert!(!info.contains("expr {1 +"), "no expr frame: {info}");
         assert!(!info.contains("\"if {1} {error mid}\""), "no if frame: {info}");
@@ -6119,10 +6119,10 @@ fn op_expr_fold_error(
         // (defensive — should not happen): keep the computed value.
         Ok(v) => st.stack.push(v),
         Err(e) => {
-            if interp.err_info.is_none() {
-                interp.err_info = Some(e.message_text());
-                interp.err_fresh = false;
-                interp.err_force_inner = true;
+            if interp.error_state.err_info.is_none() {
+                interp.error_state.err_info = Some(e.message_text());
+                interp.error_state.err_fresh = false;
+                interp.error_state.err_force_inner = true;
             }
             interp.arm_expr_syntax_inner(&e);
             return Err(e);

@@ -741,9 +741,9 @@ impl Interp {
                 } else {
                     "invoked \"continue\" outside of a loop"
                 };
-                self.err_info = Some(msg.to_string());
-                self.err_fresh = false;
-                self.err_line = 1;
+                self.error_state.err_info = Some(msg.to_string());
+                self.error_state.err_fresh = false;
+                self.error_state.err_line = 1;
                 super::commands::list::set_error_code(self, "TCL RESULT UNEXPECTED");
                 Err(Error::Msg(msg.to_string()))
             }
@@ -767,7 +767,7 @@ impl Interp {
                 if !body_entered && tailcall_rebound {
                     // tailcall 目标绑定失败：INNER = 目标调用词（无
                     // invokeStk1 词缀；tclsh 实测 `{f 9}`）。
-                    self.err_pending_inner = Some(
+                    self.error_state.err_pending_inner = Some(
                         Value::from_list(owned_args.as_deref().unwrap_or(args))
                             .as_str()
                             .to_string(),
@@ -803,27 +803,27 @@ impl Interp {
                 // errorInfo（h_teardown 3：错误后 info exists -> 0）。
                 let prepop = self.trace_unset_depth == 0;
                 let info = self
-                    .err_info
+                    .error_state.err_info
                     .clone()
                     .unwrap_or_else(|| e.message_text());
-                let saved_info = self.err_info.take();
-                let saved_fresh = std::mem::take(&mut self.err_fresh);
-                let saved_raised = std::mem::take(&mut self.err_code_raised);
-                let saved_pending = self.err_pending_top.take();
-                let saved_chain = std::mem::take(&mut self.err_pending_chain);
+                let saved_info = self.error_state.err_info.take();
+                let saved_fresh = std::mem::take(&mut self.error_state.err_fresh);
+                let saved_raised = std::mem::take(&mut self.error_state.err_code_raised);
+                let saved_pending = self.error_state.err_pending_top.take();
+                let saved_chain = std::mem::take(&mut self.error_state.err_pending_chain);
                 if prepop {
                     let _ = self.set_var("::errorInfo", Value::from_str(&info));
                 }
-                self.err_info = saved_info;
-                self.err_fresh = saved_fresh;
-                self.err_code_raised = saved_raised;
-                self.err_pending_top = saved_pending;
-                self.err_pending_chain = saved_chain;
+                self.error_state.err_info = saved_info;
+                self.error_state.err_fresh = saved_fresh;
+                self.error_state.err_code_raised = saved_raised;
+                self.error_state.err_pending_top = saved_pending;
+                self.error_state.err_pending_chain = saved_chain;
             }
         }
         // OO 调用边界的 CALL 判据：错误来自体执行才记（分派/绑定期
         // 失败不记——tclsh 只留 INNER）。每次出口都写，防陈旧。
-        self.err_call_body = body_entered
+        self.error_state.err_call_body = body_entered
             && matches!(&final_result, Err(e) if self.err_is_error(e));
 
         // Write back static variables to the proc definition
@@ -952,11 +952,11 @@ impl Interp {
         // (tclsh: callbacks see caller's `info level` and `uplevel 1` scope,
         // and trace errors must not disturb the unwinding errorInfo).
         if !traced_teardown.is_empty() {
-            let saved_info = self.err_info.take();
-            let saved_fresh = std::mem::take(&mut self.err_fresh);
-            let saved_raised = std::mem::take(&mut self.err_code_raised);
-            let saved_pending = self.err_pending_top.take();
-            let saved_chain = std::mem::take(&mut self.err_pending_chain);
+            let saved_info = self.error_state.err_info.take();
+            let saved_fresh = std::mem::take(&mut self.error_state.err_fresh);
+            let saved_raised = std::mem::take(&mut self.error_state.err_code_raised);
+            let saved_pending = self.error_state.err_pending_top.take();
+            let saved_chain = std::mem::take(&mut self.error_state.err_pending_chain);
             for (name, stamp, set, is_local) in &traced_teardown {
                 if *is_local {
                     let _ = self.fire_trace_snapshot(stamp, name, None, "unset", Some(set), true);
@@ -964,11 +964,11 @@ impl Interp {
                     let _ = self.fire_traces(name, None, "unset");
                 }
             }
-            self.err_info = saved_info;
-            self.err_fresh = saved_fresh;
-            self.err_code_raised = saved_raised;
-            self.err_pending_chain = saved_chain;
-            self.err_pending_top = saved_pending;
+            self.error_state.err_info = saved_info;
+            self.error_state.err_fresh = saved_fresh;
+            self.error_state.err_code_raised = saved_raised;
+            self.error_state.err_pending_chain = saved_chain;
+            self.error_state.err_pending_top = saved_pending;
         }
 
         // Execution traces: the frame is gone; `leave` fires with the
@@ -1061,7 +1061,7 @@ impl Interp {
     /// `-errorstack`: its INNER entry is the words unless the raise site
     /// brought its own form (expr's `syntax`).
     fn log_tailcalled(&mut self, words: &[Value], e: &Error) {
-        if self.err_skip_log {
+        if self.error_state.err_skip_log {
             return;
         }
         let text = Value::from_list(words).as_str().to_string();
@@ -1070,13 +1070,13 @@ impl Interp {
         // `error`/`return`; invoked by words, the command is its own inner
         // context (`INNER {error x3}`) — as is any command with nothing
         // parked (`INNER {nosuch a b}`).
-        let raise_site_form = match self.err_pending_inner.as_deref() {
+        let raise_site_form = match self.error_state.err_pending_inner.as_deref() {
             None => false,
             Some(p) if p.starts_with("returnImm") => false,
             Some(_) => true,
         };
         if !raise_site_form {
-            self.err_pending_inner = Some(text.clone());
+            self.error_state.err_pending_inner = Some(text.clone());
         }
         // The keyword is tclsh's: the frame is the error's first
         // (`while executing`) while the errorInfo holds no more than the
@@ -1085,12 +1085,12 @@ impl Interp {
         // (an expr parse error's `(parsing expression …)` line, or frames
         // logged in a body the command ran).
         let msg = e.message_text();
-        self.err_while_exec = self.err_info.as_deref() == Some(msg.as_str());
+        self.error_state.err_while_exec = self.error_state.err_info.as_deref() == Some(msg.as_str());
         // The parked form goes on the stack only when the raise site
         // logged: the first frame of an error builds a fresh stack, an
         // error logged deeper already carries the deeper entry.
-        std::mem::take(&mut self.err_force_inner);
-        self.err_force_inner = raise_site_form;
+        std::mem::take(&mut self.error_state.err_force_inner);
+        self.error_state.err_force_inner = raise_site_form;
         // tclsh counts the error line from the start of the command's own
         // text, which here is the whole of it.
         self.err_harness_frame_words(&e.message_text(), &text, 1, Some(words), None);
@@ -1101,9 +1101,9 @@ impl Interp {
         }
         // Nothing consumed them (the errorInfo was given): drop what this
         // armed, so it cannot colour the next error.
-        self.err_force_inner = false;
-        self.err_while_exec = false;
-        self.err_pending_inner = None;
+        self.error_state.err_force_inner = false;
+        self.error_state.err_while_exec = false;
+        self.error_state.err_pending_inner = None;
     }
 }
 
@@ -1701,9 +1701,9 @@ impl Interp {
                 } else {
                     "invoked \"continue\" outside of a loop"
                 };
-                self.err_info = Some(msg.to_string());
-                self.err_fresh = false;
-                self.err_line = 1;
+                self.error_state.err_info = Some(msg.to_string());
+                self.error_state.err_fresh = false;
+                self.error_state.err_line = 1;
                 super::commands::list::set_error_code(self, "TCL RESULT UNEXPECTED");
                 Err(Error::Msg(msg.to_string()))
             }
@@ -1777,11 +1777,11 @@ impl Interp {
                     frame.reset_var_state();
                     frame.consts = None;
                 }
-                let saved_info = self.err_info.take();
-                let saved_fresh = std::mem::take(&mut self.err_fresh);
-                let saved_raised = std::mem::take(&mut self.err_code_raised);
-                let saved_pending = self.err_pending_top.take();
-                let saved_chain = std::mem::take(&mut self.err_pending_chain);
+                let saved_info = self.error_state.err_info.take();
+                let saved_fresh = std::mem::take(&mut self.error_state.err_fresh);
+                let saved_raised = std::mem::take(&mut self.error_state.err_code_raised);
+                let saved_pending = self.error_state.err_pending_top.take();
+                let saved_chain = std::mem::take(&mut self.error_state.err_pending_chain);
                 for (tname, stamp, set) in &traced {
                     // 同 call_proc 清场：注册后链接过的名字解析键已变，
                     // F 记录不触发（离场），解析目标上的记录在席触发。
@@ -1791,11 +1791,11 @@ impl Interp {
                         let _ = self.fire_traces(tname, None, "unset");
                     }
                 }
-                self.err_info = saved_info;
-                self.err_fresh = saved_fresh;
-                self.err_pending_chain = saved_chain;
-                self.err_code_raised = saved_raised;
-                self.err_pending_top = saved_pending;
+                self.error_state.err_info = saved_info;
+                self.error_state.err_fresh = saved_fresh;
+                self.error_state.err_pending_chain = saved_chain;
+                self.error_state.err_code_raised = saved_raised;
+                self.error_state.err_pending_top = saved_pending;
             }
         }
 
@@ -1860,18 +1860,18 @@ impl Interp {
             1 => {
                 if let Some(code) = &error_code {
                     let _ = self.set_var("::errorCode", Value::from_str(code));
-                    self.err_code_raised = true;
+                    self.error_state.err_code_raised = true;
                 }
                 let base = match error_info.as_deref() {
                     Some(s) if !s.is_empty() => s.to_string(),
                     _ => val.as_str().to_string(),
                 };
-                self.err_info = Some(base);
-                self.err_fresh = false;
-                self.err_pending_top = None;
-                self.err_pending_chain.clear();
-                self.err_force_inner = true;
-                self.err_while_exec = error_info
+                self.error_state.err_info = Some(base);
+                self.error_state.err_fresh = false;
+                self.error_state.err_pending_top = None;
+                self.error_state.err_pending_chain.clear();
+                self.error_state.err_force_inner = true;
+                self.error_state.err_while_exec = error_info
                     .as_deref()
                     .map(|s| s.is_empty())
                     .unwrap_or(true);

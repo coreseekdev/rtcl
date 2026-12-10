@@ -221,7 +221,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Error::Msg(_) = &e {
                 set_error_code(interp, "TCL OPERATION PROC FORMALARGUMENTFORMAT");
             }
-            interp.err_info = Some(format!(
+            interp.error_state.err_info = Some(format!(
                 "{}\n    (creating proc \"{}\")",
                 e,
                 args[1].as_str()
@@ -459,9 +459,9 @@ fn dispatch_pure_list_tagged(
     interp.cur_cmd_word_srcs = saved_srcs;
     if let Err(e) = &r {
         if interp.err_is_error(e) {
-            if interp.err_info.is_none() {
+            if interp.error_state.err_info.is_none() {
                 let cmd_str = Value::from_list(elems).as_str().to_string();
-                interp.err_info = Some(format!(
+                interp.error_state.err_info = Some(format!(
                     "{}\n    while executing\n\"{}\"",
                     e,
                     crate::interp::eval::tcl_log_excerpt(&cmd_str)
@@ -487,13 +487,13 @@ fn eval_tagged_cl(
     let r = interp.eval_with_cl(script, cl_locs);
     if let Err(e) = &r {
         if interp.err_is_error(e) {
-            if interp.err_info.is_none() {
+            if interp.error_state.err_info.is_none() {
                 if let Error::Syntax { .. } = e {
                     // A parse failure inside eval/uplevel has no parsed
                     // command to name: tclsh logs the SCRIPT text itself
                     // as the failing "command", with TclMaxLogLength
                     // truncation (parseOld-10.14).
-                    interp.err_info = Some(format!(
+                    interp.error_state.err_info = Some(format!(
                         "{}\n    while executing\n\"{}\"",
                         e,
                         crate::interp::eval::tcl_log_excerpt(script)
@@ -568,7 +568,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let defaults = match parse_param_specs(&param_list) {
         Ok(d) => d,
         Err(e) => {
-            interp.err_info = Some(format!(
+            interp.error_state.err_info = Some(format!(
                 "{}\n    (parsing lambda expression \"{}\")",
                 e,
                 args[1].as_str()
@@ -899,7 +899,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if up_delta > 0 {
         // (delta, 帧基)：UP 条目只在 frames.len() == 帧基（当前帧仍是
         // uplevel 帧）时记——uplevel 脚本里调用的 proc 帧记 CALL。
-        interp.err_uplevel.push((up_delta, interp.frames.len()));
+        interp.error_state.err_uplevel.push((up_delta, interp.frames.len()));
     }
     let saved_offset = interp.line_offset;
     interp.line_offset = 0;
@@ -920,7 +920,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     interp.line_offset = saved_offset;
     if up_delta > 0 {
-        interp.err_uplevel.pop();
+        interp.error_state.err_uplevel.pop();
     }
     interp.current_namespace = saved_ns;
     interp.ns_level0.extend(saved_l0);

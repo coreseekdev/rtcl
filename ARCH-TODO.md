@@ -26,7 +26,7 @@
 | tcl-stdlib / chan | 21 / 21、42 / 42 |
 | io.test | 481 / 0 |
 | zlib.test | 68 / 0（4 例引擎布局差 → acceptance skip + self-oracle，见 §1） |
-| unit（rtcl-vm） | 904 / 904 |
+| unit（rtcl-vm） | 907 / 907 |
 | error.test | 318 / 0 |
 | trace.test | 273 / 0（17 约束跳过：memory/testcmdtrace/testevalobjv/emptyTest） |
 | oo.test | 315 / 57（余项见 §1） |
@@ -162,6 +162,7 @@
 - [x] **info 子命令名册单源**：`interp/cmd_meta.rs` 提供 canonical/ensemble 两视图（同集合、序不同）；misc/namespace 引用同一常量；`roster_matches_registry` 测试绑定 registry 静态拆分表，漂移即红。
 - [x] **H2 acceptance 探针 + 基线重录**：`catch {testbytestring}` 两构建同返 1 的无效判据改为 `llength [info commands testbytestring] == 1`；`target/ts` 隔离 test-support 构建重录基线（ERR 56→28，passed/runnable 19370/20862），`--gate` 以新基线比较。
 - [x] **trace 文件门**：`judge/gates/trace.sh`（官方 trace.test，Failed=0）挂 quick-gates（23 步），防变量/命令/执行 trace 生命周期回归；README 门禁清单同步。
+- [x] **usage 单源首片**：`registry::usage(name)` 跨静态命令表取 `CmdEntry.usage`；23 处可精确匹配的单行 wrong-args 调用改经查表，`usage_lookup_covers_sites` 钉住名册；多行/复合 usage 仍留构造点。
 - [x] **错误码单源（两片）**：`interp/error_code.rs` 收纳 87 个精确 TCL/NONE 常量 + TCL LOOKUP 动态构造器（60 处简单 format! 迁移）；TCL LOOKUP 动态码全量经构造器（含 tcl_quote/内联/两参 INDEX），boundaries 禁模块外 format!("TCL LOOKUP …")；其余族（VALUE/OO/ARITH/POSIX/CLOCK）仍留构造点。
 - [x] **fconfigure 文案单源**：bad-option 候选列表由 `FCONFIGURE_SET_OPTIONS` 生成，不再手抄。
 - [x] **变量 trace 错误策略收口**：unset 的 errorInfo/errorCode 信封（begin/end_variable_trace_envelope）与 read/write 的 `(trace on "n")` 专帧 + `TCL READ|WRITE VARNAME`（variable_trace_error_frame）迁入 trace_invoke；vars 火循环只留流程。

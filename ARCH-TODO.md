@@ -56,6 +56,7 @@
 | 变量/命令可见性（ARCH） | 空 ns eval 的全局初始变量集与 `info vars`；import 后 `info commands` 不可列（验收 skipped 解锁）；upvar autoMkindex read-trace 链 | 可见性来源统一（命令表/变量表） |
 | 执行器深度核算（ARCH） | `interp-15.8`：`uplevel 1 $script` 递归 stack overflow（崩溃级） | 与 TIP#280 CmdFrame/深度核算同源 |
 | 编译器路由/表示层（ARCH） | foreach 在 uplevel/ns eval 的 lexical 路由；`Value` 字符串共享表示；`VarMap` Rc 键 | 编译/表示层改造，bench 数据驱动 |
+| 验收口径 H2（ARCH/门禁） | `tools/acceptance.sh` 的 test-support 探针是**无效判据**：`catch {testbytestring}` 在两种构建都返回 1（有命令 = wrong # args，无命令 = unknown），无法区分；应为 `[llength [info commands testbytestring]] == 1`。修复需 test-support 构建重录基线 | 门禁口径修正，单独批，禁止按文件特判 |
 | 大项 | JIT 重启（TASK-JIT-WASM.md）；Interp 分解（126 字段 + RAII 上下文） | 独立批 |
 
 ## 2. 已完成（一行账）

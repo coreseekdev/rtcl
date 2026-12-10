@@ -14,8 +14,9 @@ judge/probes/extract 的 oracle 已默认指向仓内构建的
 judge/run.sh` 当场给数；探针既有 DIFF 基线 =
 `judge/gates/probe-baseline.txt`（不新增即可）；按测试文件的缺口账见
 `docs/ACCEPTANCE.md`，裁定与长期约束见 `docs/ALIGNMENT-SPEC.md`，
-迁移任务见 TODO.md「对标迁移」。生产可用基线（对 8.6.17 建立）见
-`docs/PRODUCTION.md`。
+迁移任务见 TODO.md「对标迁移」，架构状态账见 `ARCH-TODO.md`，工程
+时间线与基础设施见 `docs/HISTORY.md`。生产状态见
+`docs/PRODUCTION.md`（正文 8.6 数字为历史，顶部有当前门禁摘要）。
 
 ### 关键事实（动手前必读）
 - **判官**：`judge/run.sh` — 全语料文件（数量以运行输出为准）与

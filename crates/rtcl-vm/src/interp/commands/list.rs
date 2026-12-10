@@ -881,7 +881,7 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // A `return -level 0 $v` completes as an ordinary command
         // whose result is $v: lmap collects it and keeps iterating
         // (lmap-1.2a).
-        match interp.eval_body_value(body) {
+        match interp.eval_site_body(super::super::eval_site::EvalSite::LmapBody, body) {
             Ok(v) => collected.push(v),
             Err(e) => {
                 if e.is_break() {
@@ -987,7 +987,7 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // A `return -level 0 $v` completes as an ordinary command whose
         // result is $v; the boolean decides collection, the loop keeps
         // iterating (same shape as lmap's handling).
-        match interp.eval_body_value(body) {
+        match interp.eval_site_body(super::super::eval_site::EvalSite::LfilterBody, body) {
             Ok(v) => {
                 if let Some(p) = prime {
                     match crate::types::expr_funcs::strict_bool(&v) {

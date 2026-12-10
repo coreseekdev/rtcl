@@ -669,7 +669,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 };
                 interp.set_var(var_list[0].as_str(), Value::from_str(key))?;
                 interp.set_var(var_list[1].as_str(), value)?;
-                match interp.eval_body_value(&args[4]) {
+                match interp.eval_site_body(super::super::eval_site::EvalSite::ArrayForBody, &args[4]) {
                     Ok(_) => {}
                     Err(e) => {
                         if e.is_break() {

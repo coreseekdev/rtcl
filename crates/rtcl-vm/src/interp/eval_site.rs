@@ -18,6 +18,13 @@ pub(crate) enum EvalSite {
     TryHandler,
     TryFinally,
     ScriptArgument,
+    CatchBody,
+    LoopBody,
+    LoopArg,
+    ArrayForBody,
+    LmapBody,
+    LfilterBody,
+    DictArg,
 }
 
 impl Interp {
@@ -32,12 +39,21 @@ impl Interp {
         total_args: usize,
     ) -> Result<Value> {
         match site {
-            EvalSite::TryHandler | EvalSite::TryFinally | EvalSite::ScriptArgument => {
+            EvalSite::TryHandler
+            | EvalSite::TryFinally
+            | EvalSite::ScriptArgument
+            | EvalSite::CatchBody => {
                 self.eval_arg_script_with_cmd_frame(word_idx, body_val, total_args)
             }
-            EvalSite::TryBody => {
+            EvalSite::TryBody
+            | EvalSite::LoopArg
+            | EvalSite::DictArg => {
                 self.eval_arg_with_cmd_frame(word_idx, body_val, total_args)
             }
+            EvalSite::LoopBody
+            | EvalSite::ArrayForBody
+            | EvalSite::LmapBody
+            | EvalSite::LfilterBody => self.eval_body_value(body_val),
         }
     }
 }
@@ -46,6 +62,24 @@ impl Interp {
     /// TIP #280: evaluate `body_val` (at `args[word_idx]` of `total_args`)
     /// inside a `CmdFrame` carrying its resolved source/eval provenance and
     /// `body_val.cl_locs()`.
+    /// Body-script evaluation entry (loops/lmap/lfilter/array-for): the
+    /// site name is the mode decision, the body memo path is shared.
+    pub(crate) fn eval_site_body(&mut self, _site: EvalSite, body: &Value) -> Result<Value> {
+        self.eval_body_value(body)
+    }
+
+    /// Argument-script evaluation entry (dict/loop start/next): provenance
+    /// CmdFrame + `eval_with_cl` via the argument evaluator.
+    pub(crate) fn eval_site_arg(
+        &mut self,
+        _site: EvalSite,
+        word_idx: usize,
+        body_val: &Value,
+        total_args: usize,
+    ) -> Result<Value> {
+        self.eval_arg_with_cmd_frame(word_idx, body_val, total_args)
+    }
+
     pub(crate) fn eval_arg_with_cmd_frame(
         &mut self,
         word_idx: usize,

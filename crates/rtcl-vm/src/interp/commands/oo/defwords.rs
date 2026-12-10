@@ -45,7 +45,7 @@ pub(super) fn run_define_script(
     // eval_arg_with_cmd_frame 锚定（namespace eval 同律）；此前 &str
     // 裸 eval 丢锚，定义脚本内命令行坍缩为括号相对（oo-22.7 钉形：
     // `method line1 {} {info frame 0}` 的行 = 文件行）。
-    let r = interp.eval_arg_with_cmd_frame(script_word_idx, script_val, script_total_args);
+    let r = interp.eval_site_arg(super::super::super::eval_site::EvalSite::ScriptArgument, script_word_idx, script_val, script_total_args);
     interp.current_namespace = prev;
     interp.oo.define_frame_depths.pop();
     interp.oo.define_stack.pop();

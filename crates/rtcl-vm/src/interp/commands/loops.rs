@@ -116,7 +116,7 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if same_unit {
             interp.next_eval_lexical = true;
         }
-        let r = interp.eval_body_value(body);
+        let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
         if pushed_cf {
             interp.pop_cmd_frame();
         }
@@ -204,7 +204,7 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.line_offset = saved_offset;
         sr?;
     } else {
-        interp.eval_arg_with_cmd_frame(1, &args[1], args.len())?;
+        interp.eval_site_arg(super::super::eval_site::EvalSite::LoopArg, 1, &args[1], args.len())?;
     }
 
     loop {
@@ -225,7 +225,7 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if same_unit {
             interp.next_eval_lexical = true;
         }
-        let body_res = interp.eval_body_value(body);
+        let body_res = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
         if pushed_cf {
             interp.pop_cmd_frame();
         }
@@ -264,11 +264,11 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         let next_res = if let Some(off) = next_offset {
             interp.line_offset = off;
-            let r = interp.eval_body_value(next);
+            let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, next);
             interp.line_offset = saved_offset;
             r
         } else {
-            interp.eval_arg_with_cmd_frame(3, next, args.len())
+            interp.eval_site_arg(super::super::eval_site::EvalSite::LoopArg, 3, next, args.len())
         };
         match next_res {
             Ok(_) => {}
@@ -404,11 +404,11 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         let iter_res = if let Some(off) = body_offset {
             interp.line_offset = off;
-            let r = interp.eval_body_value(body);
+            let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
             interp.line_offset = saved_offset;
             r
         } else {
-            interp.eval_arg_with_cmd_frame(body_idx, body, args.len())
+            interp.eval_site_arg(super::super::eval_site::EvalSite::LoopArg, body_idx, body, args.len())
         };
         match iter_res {
             Ok(_) => {}
@@ -584,7 +584,7 @@ pub(crate) fn foreach_lexical(interp: &mut Interp, args: &[Value], kind: LoopKin
             true
         };
         interp.next_eval_lexical = true;
-        let r = interp.eval_body_value(body);
+        let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
         if pushed_cf {
             interp.pop_cmd_frame();
         }
@@ -662,7 +662,7 @@ pub fn cmd_time(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let start_ms = interp.clock.now_ms();
     for _ in 0..count {
         interp.charge_step()?;
-        let _ = interp.eval_body_value(script)?;
+        let _ = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script)?;
     }
     let elapsed_ms = interp.clock.now_ms() - start_ms;
     let us_per_iter = if count > 0 {
@@ -718,7 +718,7 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // never saw these iterations (`timerate {} 100000000` outran an
         // armed step budget).
         interp.charge_step()?;
-        let _ = interp.eval_body_value(script)?;
+        let _ = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script)?;
         count += 1;
     }
 
@@ -892,7 +892,7 @@ pub fn cmd_loop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             break;
         }
         interp.set_var(&var, Value::from_int(i))?;
-        match interp.eval_body_value(body) {
+        match interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body) {
             Ok(v) => result = v,
             Err(e) => {
                 if e.is_break() {

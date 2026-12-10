@@ -23,7 +23,10 @@ n=$(grep -rn --include="*.rs" -e '"-errorcode {}' -e '"-errorstack {}' -e '"-cod
 # 4. 返回选项字典只经 ReturnOptions 构造（禁止 control.rs 再长 wrapper 层）。
 n=$(grep -rn -e 'fn error_options_dict' -e 'fn return_options_dict' crates/rtcl-vm/src --include='*.rs' | grep -v return_opts.rs | wc -l)
 [ "$n" -eq 0 ] || { echo "boundaries: return-options wrapper ($n)"; fail=1; }
-# 5. 尺寸红线测试在位。
+# 5. 脚本片段求值入口只经 eval_site.rs（直接直呼 eval_arg_*/eval_body_value 禁止）。
+n=$(grep -rn -e 'eval_body_value(' -e 'eval_arg_with_cmd_frame(' -e 'eval_arg_script_with_cmd_frame(' crates/rtcl-vm/src --include='*.rs' | grep -v 'src/interp/eval_site.rs' | grep -v 'src/interp/eval.rs' | wc -l)
+[ "$n" -eq 0 ] || { echo "boundaries: direct eval entry ($n)"; fail=1; }
+# 6. 尺寸红线测试在位。
 [ -f crates/rtcl-vm/tests/arch_budgets.rs ] || { echo "boundaries: arch_budgets.rs missing"; fail=1; }
 [ $fail -eq 0 ] && echo "boundaries: ok"
 exit $fail

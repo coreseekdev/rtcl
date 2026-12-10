@@ -1081,14 +1081,12 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.line_offset = saved_offset;
         r
     } else {
-        let (kind, file, base_line) = interp.resolve_script_provenance(1, &args[1], args.len());
-        let saved_offset = interp.line_offset;
-        interp.line_offset = 0;
-        interp.push_cmd_frame(kind, file, base_line);
-        let r = interp.eval_with_cl(script, body_cl);
-        interp.pop_cmd_frame();
-        interp.line_offset = saved_offset;
-        r
+        interp.eval_site_word(
+            super::super::eval_site::EvalSite::CatchBody,
+            1,
+            &args[1],
+            args.len(),
+        )
     };
     match caught {
         Ok(v) => {

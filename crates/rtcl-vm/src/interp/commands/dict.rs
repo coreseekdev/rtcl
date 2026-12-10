@@ -490,7 +490,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.charge_step()?;
                 interp.set_var(&key_var, Value::from_str(k))?;
                 interp.set_var(&val_var, v.clone())?;
-                match interp.eval_arg_with_cmd_frame(4, body, args.len()) {
+                match interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, 4, body, args.len()) {
                     Ok(_) => {}
                     Err(e) => {
                         if e.is_break() {
@@ -713,7 +713,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.set_var(k, v.clone())?;
             }
 
-            let result = interp.eval_arg_with_cmd_frame(args.len() - 1, body, args.len());
+            let result = interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, args.len() - 1, body, args.len());
             if let Err(e) = &result {
                 if interp.err_is_error(e) {
                     interp.err_exit_frame_raw("body of \"dict with\"");
@@ -809,7 +809,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     for (k, v) in &entries {
                         interp.set_var(&key_var, Value::from_str(k))?;
                         interp.set_var(&val_var, v.clone())?;
-                        match interp.eval_arg_with_cmd_frame(5, script, args.len()) {
+                        match interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, 5, script, args.len()) {
                             Ok(r) => {
                                 // tclsh requires a boolean body result
                                 // ("expected boolean value but got ...").
@@ -868,7 +868,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             for (k, v) in &entries {
                 interp.set_var(&key_var, Value::from_str(k))?;
                 interp.set_var(&val_var, v.clone())?;
-                match interp.eval_arg_with_cmd_frame(4, body, args.len()) {
+                match interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, 4, body, args.len()) {
                     Ok(new_v) => {
                         result_entries.insert(k.clone(), new_v);
                     }
@@ -957,7 +957,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
 
-            let result = interp.eval_arg_with_cmd_frame(args.len() - 1, body, args.len());
+            let result = interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, args.len() - 1, body, args.len());
 
             if interp.get_var(&var_name).is_ok() {
                 let cur_val = interp.get_var(&var_name).ok().cloned().unwrap_or_default();

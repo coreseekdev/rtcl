@@ -53,6 +53,10 @@ fn read_io_err(interp: &mut Interp, id: &str, e: &std::io::Error) -> Error {
 /// 读错误经 EilseqReadError 载荷携带前缀，其余错误空串。
 fn attach_read_data(interp: &mut Interp, blocking: bool, e: &std::io::Error) {
     if !blocking {
+        // 非阻塞读错误不带 -data；**复位**槽位——错误状态是逐次的，
+        // 残留的前一错误载荷不得被外层 catch 误装（io-75.13 全文件
+        // 语境：前一测试的阻塞读错误载荷漏进本测试的 options）。
+        interp.err_data = None;
         return;
     }
     let partial = e
@@ -1163,9 +1167,12 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // to seek before origin"、非整 = expected integer、错误/bad code
     // 原样上抛）；seek 方法未公布 = EINVAL seek 错面。
     let origin_word = if args.len() == 4 {
-        match args[3].as_str() {
-            "start" | "current" | "end" => args[3].as_str().to_string(),
-            other => {
+        // Tcl_SeekObjCmd：Tcl_GetIndexFromObj 唯一前缀（`cur`/`s`/`e`
+        // 均合法——io-34.12 的 `seek $f -4 cur`）；坏词 = bad origin。
+        match resolve_prefix(&["start", "current", "end"], args[3].as_str()) {
+            Ok(name) => name.to_string(),
+            Err(()) => {
+                let other = args[3].as_str();
                 super::list::set_error_code(
                     interp,
                     &format!("TCL LOOKUP INDEX origin {}", crate::value::tcl_quote(other)),

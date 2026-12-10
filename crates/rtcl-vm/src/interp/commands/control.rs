@@ -1230,6 +1230,10 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else if interp.err_is_error(&e) {
                 let _ = interp.set_var("::errorInfo", Value::from_str(&error_info));
             }
+            // -data 位随**本错误**消费一次即清：无论 catch 是否收
+            // options 变量（2 参 catch 也必须消费，否则残留载荷会被
+            // 下一错误误装——io-75.13 全文件语境钉形）。
+            let err_data = interp.err_data.take();
             if let Some(ov) = opts_var {
                 // tclsh's -errorline for a caught error is the line of the
                 // catch command inside the enclosing proc/namespace unit
@@ -1315,7 +1319,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // -data 位（tclIOCmd.c Tcl_ReadObjCmd：阻塞通道读失败 →
                 // returnOpts 附 -data = 本次调用已读出的部分；抬升点装
                 // 入，此处消费即清——非阻塞通道抬升点不装）。
-                let opts = if let Some(d) = interp.err_data.take() {
+                let opts = if let Some(d) = err_data {
                     Value::from_str(&format!(
                         "{} -data {}",
                         opts.as_str(),
@@ -1626,8 +1630,21 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 回到 try 站点时记 invoker 帧；字面体编进同一单元，不记。
     let body_verbatim = interp.body_is_verbatim_script(1, body).is_some();
     let suppress_site = compiled_ctx && body_verbatim;
+    // 体错误的 errorCode 抬升态快照（F2）：命令分派在每条命令前复位
+    // err_code_raised（fresh error state），finally/handler 里任何命令
+    // 执行都会冲掉体错误的码；无处理器重抛时必须恢复体错误自己的
+    // 码（`try {read} finally {unset …}` + 外层 catch → POSIX EILSEQ，
+    // 原形派生成 NONE——io-bug-73bb42fb/75.x 的 errorcode 面）。
+    let mut body_raised = false;
+    let mut body_code: Option<String> = None;
     if let Err(e) = &body_result {
         if interp.err_is_error(e) {
+            body_raised = interp.err_code_raised;
+            if body_raised {
+                body_code = interp
+                    .global_get("errorCode")
+                    .map(|v| v.as_str().to_string());
+            }
             if !compiled_ctx {
                 interp.err_exit_frame("\"try\" body");
             }
@@ -1697,6 +1714,21 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                     error_options_dict(exit_code as i64, 0, e, body, &accumulated, interp.err_line, interp)
                                 }
                                 _ => return_options_dict(exit_code as i64, 0),
+                            };
+                            // 读错误的 -data 载荷随 error options 交处理器
+                            // （Tcl_GetReturnOptions 同律），消费即清。
+                            let opts = if exit_code == 1 {
+                                if let Some(d) = interp.err_data.take() {
+                                    Value::from_str(&format!(
+                                        "{} -data {}",
+                                        opts.as_str(),
+                                        crate::value::tcl_quote(&d)
+                                    ))
+                                } else {
+                                    opts
+                                }
+                            } else {
+                                opts
                             };
                             interp.set_var(opts_var, opts)?;
                         }
@@ -1789,6 +1821,16 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                         interp.err_line,
                                         interp,
                                     );
+                                    // 同 on 臂：-data 载荷随 options 交出。
+                                    let opts = if let Some(d) = interp.err_data.take() {
+                                        Value::from_str(&format!(
+                                            "{} -data {}",
+                                            opts.as_str(),
+                                            crate::value::tcl_quote(&d)
+                                        ))
+                                    } else {
+                                        opts
+                                    };
                                     interp.set_var(opts_var, opts)?;
                                 }
                             }
@@ -1829,6 +1871,8 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 取代体错误（帧序另起）；收尾成功则体错误的帧原样保留传播。
     if let Some(fidx) = finally_idx {
         let saved_info = interp.err_info.take();
+        // finally 成功时体错误的 -data 载荷同样随体错误继续传播。
+        let saved_data = interp.err_data.take();
         interp.err_fresh = false;
         let fr = interp.eval_arg_with_cmd_frame(fidx, &args[fidx], args.len());
         let fr_ok = fr.is_ok();
@@ -1839,6 +1883,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         if fr_ok {
             interp.err_info = saved_info;
+            interp.err_data = saved_data;
             interp.err_fresh = suppress_site;
         }
         fr?;
@@ -1850,7 +1895,19 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         hr
     } else {
         // No handler matched — re-raise original error/result（累加器未
-        // 被 take：体帧随错误继续传播）
+        // 被 take：体帧随错误继续传播）。体错误的 errorCode 抬升态
+        // 复原：handler/finally 的命令分派已把它复位（F2）。
+        if let Err(e) = &body_result {
+            if interp.err_is_error(e) {
+                match &body_code {
+                    Some(code) => {
+                        interp.global_insert("errorCode".to_string(), Value::from_str(code));
+                    }
+                    None => {}
+                }
+                interp.err_code_raised = body_raised;
+            }
+        }
         body_result
     }
 }

@@ -50,6 +50,11 @@ run_one() {
             return 0
         fi
     done
+    if [ -n "${RTCL_PROBE_DEBUG:-}" ]; then
+        base=$(basename "$f")
+        printf '%s' "$o_out" > "/tmp/probe-dbg-$base.o"
+        printf '%s' "$r_out" > "/tmp/probe-dbg-$base.r"
+    fi
     return 1
 }
 

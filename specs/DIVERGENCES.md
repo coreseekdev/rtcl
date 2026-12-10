@@ -2798,3 +2798,15 @@ gz_phase/gz_footer_fail/gz_header_view/zlib_format）。
    configure/fconfigure 全查询含 `-profile strict`、文件通道含 `-stat`（`-flush`
    非查询选项）——rtcl 基础表六项（**既有分歧**，改动将扰动全部既有 fconfigure
    全查询钉形，维持归档；reopen = 统一升级 fconfigure 9.1 全表时同步重钉）。
+
+## 2026-12-10 seek 错误分层重钉（9.1 实测：stdio pipe = ESPIPE）
+
+`seek stdin 0` / `tell stdout` 当 stdio 是管道时，tclsh 9.1 报
+`error during seek on "stdin": illegal seek` + `POSIX ESPIPE`（带
+SeekProc 的 stdio/file 通道 = 真实 lseek 错误原样上抛）；只有
+**无 SeekProc** 的通道（子进程 PipeChannel、socket、reflected）才归一
+`invalid argument` + `POSIX EINVAL`（io-34.8 钉形）。rtcl 原实现把
+errno 29（ESPIPE）也归一 EINVAL，是错误分层——已改为仅
+`ErrorKind::Unsupported` 归 EINVAL，ESPIPE 走 POSIX 原文。
+探针 `chan_seek_tell`/`chan_io_p9` 在 stdin 为管道的门禁环境下
+逐字节对齐（此前在 stdout 重定向环境下会暴露该差异）。

@@ -85,10 +85,11 @@ pub(crate) fn posix_error(interp: &mut Interp, prefix: String, e: &std::io::Erro
 /// 其余按 POSIX 文本。
 #[cfg(feature = "std")]
 pub(crate) fn seek_error(interp: &mut Interp, chan: &str, e: &std::io::Error) -> Error {
-    // 非 seekable 面（管道/终端）：oracle 9.1 = EINVAL 文本 + POSIX
-    // EINVAL {invalid argument}（ESPIPE/invalid seek 是 8.6.17 形状，
-    // D-45 旧钉——9.1 重钉见本轮；errno_text 29 条目同步改）。
-    if e.raw_os_error() == Some(29) || e.kind() == std::io::ErrorKind::Unsupported {
+    // tclIO.c 分层：通道**无 SeekProc**（PipeChannel/reflected 等）→
+    // Tcl_Seek 归一 EINVAL/“invalid argument”（io-34.8 钉形）；
+    // 有 SeekProc 的 stdio/file 走真实 lseek —— ESPIPE 原样上报
+    // “illegal seek” + POSIX ESPIPE（管道上 `seek stdin` 的 9.1 实测）。
+    if e.kind() == std::io::ErrorKind::Unsupported {
         super::list::set_error_code(interp, "POSIX EINVAL {invalid argument}");
         return Error::runtime(
             format!("error during seek on \"{}\": invalid argument", chan),

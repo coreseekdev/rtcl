@@ -3882,25 +3882,30 @@ impl Interp {
                     // Unset traces fire after deletion; errors are
                     // discarded (tclsh: the unset still succeeds).
                     // 9.1：元素 unset 的 name1 = unset 写下的全名
-                    // （ta(k) / ::ta(k)），n2 = 元素。宿主 Var 在席——
-                    // trace 挂宿主（元素摘除不摘 trace——基线钉形）。
-                    let _ = if elem_trace_full {
-                        self.fire_traces_name1(&base, Some(&idx), "unset", name)
-                    } else {
-                        self.fire_traces(&base, Some(&idx), "unset")
-                    };
+                    // （ta(k) / ::ta(k)），n2 = 元素。先快照并摘除元素
+                    // 记录，再火——回调内 trace info 不再看到自身
+                    // （trace-10.3）。
+                    let (whole, elems) = self.take_elem_firing(&base, &idx, "unset");
+                    let stamp = stamp_key(&self.resolve_loc(&base), &self.syms);
+                    // 整变量组：name2 空（`x {} unset`）；元素组：
+                    // name1=base、name2=元素（`x 1 unset`）——tcl 9.1
+                    // trace-4.4/4.5/4.8 钉形。
+                    let _ = self.fire_scripts(
+                        &stamp, &base, Some(&idx), "unset", true, None, whole, elems,
+                    );
+                    let _ = elem_trace_full;
                     Ok(())
                 } else {
                     // tclsh：对缺失元素的 unset 仍触发 unset trace（且抹
                     // 该元素的记录——trace-14.17 族，D-37⑤）。name1 形
                     // 同上（全名 / 裸名按调用方）。宿主在席（在席火），
                     // 火后抹该元素的记录。
-                    let _ = if elem_trace_full {
-                        self.fire_traces_name1(&base, Some(&idx), "unset", name)
-                    } else {
-                        self.fire_traces(&base, Some(&idx), "unset")
-                    };
-                    self.trace_wipe_elem(&base, &idx);
+                    let (whole, elems) = self.take_elem_firing(&base, &idx, "unset");
+                    let stamp = stamp_key(&self.resolve_loc(&base), &self.syms);
+                    let _ = self.fire_scripts(
+                        &stamp, &base, Some(&idx), "unset", true, None, whole, elems,
+                    );
+                    let _ = elem_trace_full;
                     crate::interp::commands::list::set_error_code(
                         self,
                         &format!("TCL LOOKUP ELEMENT {}", idx),
@@ -3953,19 +3958,13 @@ impl Interp {
                         .iter()
                         .any(|(_, ts)| ts.iter().any(|t| t.ops.iter().any(|o| o == "unset")))
                 });
-                if has_elem_unset {
-                    let elems = self.array_element_names(&given);
-                    for e in elems {
-                        let _ = self.fire_trace_snapshot(
-                            &sk,
-                            &given,
-                            Some(&e),
-                            "unset",
-                            snap.as_deref(),
-                            false,
-                        );
-                    }
-                }
+                // 元素名先枚举；元素 unset trace 在**删除之后**火
+                // （trace-4.6：回调读元素必须 already gone）。
+                let elem_names = if has_elem_unset {
+                    self.array_element_names(&given)
+                } else {
+                    Vec::new()
+                };
                 // D1 步骤 3：搜索/戳键 = 宿主 VarRef——宿主句柄须在摘
                 // 除前解出（摘除后代数即失效）。
                 let host = self.array_host_ref(&loc);
@@ -3979,6 +3978,16 @@ impl Interp {
                 if let Some(r) = &host {
                     self.array_searches.remove(r);
                     self.array_stamps.remove(r);
+                }
+                for e in elem_names {
+                    let _ = self.fire_trace_snapshot(
+                        &sk,
+                        &given,
+                        Some(&e),
+                        "unset",
+                        snap.as_deref(),
+                        false,
+                    );
                 }
                 let _ = self.fire_trace_snapshot(&sk, &given, None, "unset", snap.as_deref(), true);
                 self.unset_consume_alias(&key0, &loc);
@@ -4783,6 +4792,24 @@ impl Interp {
                 .unwrap_or(0),
         };
         removed
+    }
+
+    /// 元素 unset 的“先摘后火”：快照该元素的 (whole, elems) 脚本，
+    /// 摘除元素记录，再由调用方 fire_scripts——回调内 `trace info
+    /// variable x(k)` 不再看到自身（trace-10.3/10.4 钉形）。
+    fn take_elem_firing(
+        &mut self,
+        base: &str,
+        elem: &str,
+        op: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let elem_id = self.syms.borrow().lookup(elem);
+        let (whole, elems) = match (elem_id, self.trace_set_of(base)) {
+            (Some(id), Some(set)) => set.firing_scripts(Some(id), op),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let _ = self.trace_wipe_elem(base, elem);
+        (whole, elems)
     }
 
     /// base 的整变量族信息读取（trace info / vinfo——注册序）。

@@ -343,10 +343,10 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
-    // Redefining a command is a silent delete+create (tclsh 8.6.17): no
-    // rename/delete trace fires and the old command's stored traces are
-    // dropped (trace-19.5, trace-20.3.1).
+    // 9.1：重定义 = delete+create，且**触发旧命令的 delete trace**
+    // （trace-20.3 钉形；8.6 的静默口径作废）。trace 脚本先消费。
     if interp.cmd.entries.contains_key(&name) {
+        interp.fire_cmd_traces(&name, &name, "", "delete");
         interp.wipe_cmd_exec_traces(&name);
         if let Some(old) = interp.cmd.proc_get(&name).cloned() {
             interp.purge_proc_artifacts(&old);

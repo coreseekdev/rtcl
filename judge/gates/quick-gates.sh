@@ -43,6 +43,9 @@ run tcl-stdlib bash judge/gates/tcl-stdlib.sh
 # 发布物门禁（ARCH-TODO F2，2026-12-06 接入）：仓库外二进制跑 judge
 # ——blob 单源化后「被测路径 = 运行路径」的防腐剂。
 run relocated-bin bash judge/gates/relocated-bin.sh
+# miniz_oxide 编码器布局 self-oracle（acceptance known-skip 的配套看护；
+# 官方 zlib.test 4 例为系统 zlib 布局钉形，见 specs/DIVERGENCES.md）。
+run zlib-layout bash judge/gates/zlib-layout.sh
 # X15（ARCH-TODO R5，2026-12-07 接入）：perf-lint 静态红线随速跑集
 # （expect 注记漂移守卫——report 模式 rc=0，红线面即 quick 可见）。
 run perf-lint bash judge/gates/perf-lint.sh

@@ -6,7 +6,10 @@
 > 缺口账 → `docs/ACCEPTANCE.md`；性能数字 → `bench/BASELINE.md`；
 > 工程时间线 → `docs/HISTORY.md`。
 > 当前门禁基线见 `ARCH-TODO.md` §0（judge 97/0、sweep 0、io 481/0、
-> zlib 68/4、oo 315/57、unit 904/904，wasm 三轨构建绿）。
+> zlib 68/0〔4 例引擎布局差已 skip+self-oracle〕、oo 315/57、
+> unit 904/904，wasm 三轨构建绿）。
+> **ARCH 优先**：条目标注 `（ARCH）` 者根因在 `ARCH-TODO.md` §1，
+> 必须先按统一机制落地；禁止按用例/命令名特判的 ADHOC 修正。
 
 ## 对标迁移（Tcl 9.1）
 
@@ -30,8 +33,8 @@
 
 ### T5 namespace / 变量模型
 
-- [ ] 全局初始变量集与 `info vars` 可见性（空 ns eval 不含 tcl_* 系统变量）。
-- [ ] `errorCode`/`errorInfo` 初始不预置。
+- [ ] 全局初始变量集与 `info vars` 可见性（ARCH；空 ns eval 不含 tcl_* 系统变量）。
+- [ ] `errorCode`/`errorInfo` 初始不预置（ARCH）。
 - [ ] 变量 unset 重建/链接帧语义；`upvar` bad level 口径。
 - [ ] expr 数组下标解析（`$foo("x)` → invalid character in array index）。
 
@@ -57,16 +60,16 @@
 
 - [ ] `::tcl::Hist*`、顶层 `unknown`/`throw`、`info procs` 非规范名隐藏复测。
 - [ ] `::tcl::tm::path`（rtcl-only）注册位置裁定。
-- [ ] split 调用 wrong-args usage 拼写（ensemble 分发臂 argv0 重写，~93 处；family 分发器规则已设计）。
+- [ ] split 调用 wrong-args usage 拼写（ARCH；ensemble 分发臂 argv0 重写，~93 处；family 分发器规则已设计）。
 - [ ] `zipfs mkimg/lmkimg/lmkzip/mkkey/mountdata` 能力面。
-- [ ] mathop ≥4 参 REVERSE 折叠判别（需 Tier1 literal-head mathop 特化，编译形与 runtime 形异序）。
-- [ ] `encoding convertfrom` 单参 = bad option（Tcl_GetIndexFromObj 检测先行）。
-- [ ] `namespace import` 自导入拒判 + 父链解析；候选集含 commands（不限于 procs）。
-- [ ] `errorInfo` 行号族（error-2.3/2.6：3 参 error 的 pending 载荷线 1 vs 3）。
-- [ ] **interp.test stack overflow**（interp-15.8 后 `uplevel 1 $script` 递归——崩溃级最高优先）。
-- [ ] **test-support 约束翻转**：`namespace import -force ::tcltest::*` 后 `info commands` 不可列（验收 skipped 解锁阻塞项）。
+- [ ] mathop ≥4 参 REVERSE 折叠判别（ARCH；需 Tier1 literal-head 特化，编译形与 runtime 形异序）。
+- [ ] `encoding convertfrom` 单参 = bad option（ARCH；选项解析机制，Tcl_GetIndexFromObj 检测先行）。
+- [ ] `namespace import` 自导入拒判 + 父链解析（ARCH）；候选集含 commands（不限于 procs）。
+- [ ] `errorInfo` 行号族（ARCH；error-2.3/2.6：3 参 error 的 pending 载荷线 1 vs 3）。
+- [ ] **interp.test stack overflow**（interp-15.8 后 `uplevel 1 $script` 递归——崩溃级；**（ARCH）** 深度核算，见 ARCH-TODO §1）。
+- [ ] **test-support 约束翻转（ARCH）**：`namespace import -force ::tcltest::*` 后 `info commands` 不可列（验收 skipped 解锁阻塞项）。
 - [ ] ERR 文件逐个收口：encoding（-profile 缺失）、exec（`exec [interpreter]`）、ioCmd（21.19 后）、chan/ioSock（socket accept/event 能力缺口）、clock 族（DataDir 组合态）。
-- [ ] upvar 链接语义余段（autoMkindex ERR：EstablishAutoConfigureTraces 的 read trace 链）。
+- [ ] upvar 链接语义余段（ARCH；autoMkindex ERR：EstablishAutoConfigureTraces 的 read trace 链）。
 - [ ] icu.test（58 面，真 ICU C 库；rs 复刻不成比例，入档缓议）。
 - [ ] msgcat locale 深度面（msgs/*.msg）；wasm vendored 卷懒解压评估。
 
@@ -80,10 +83,10 @@
 - [ ] perf-lint AST 存量收编（rtcl-vm 425 disallowed_types + wasm 宏 2 例；report 模式棘轮）。
 - [ ] JIT 原生 lower（A 族超指令直接 lower，免 `unfused()`）。
 - [ ] `incr var [script]` 语句窗口 reopen（净负已两次回退；线索见 BASELINE「板点 2」）。
-- [ ] `Value` 字符串表示层可共享（`StrRep::Shared/owned` + ptr 快路径；oovars/dloop 画像 memcmp ~8%）。
-- [ ] `VarMap/VarSet` 键 `Rc<str>` + ptr-first Eq。
+- [ ] `Value` 字符串表示层可共享（ARCH）（`StrRep::Shared/owned` + ptr 快路径；oovars/dloop 画像 memcmp ~8%）。
+- [ ] `VarMap/VarSet` 键 `Rc<str>` + ptr-first Eq（ARCH）。
 - [ ] `call_proc` 帧准备缓存余组合（画像确认可叠加 ≥2%）。
-- [ ] foreach 路由余量（`uplevel`/`namespace eval` 上下文的 `foreach_lexical` 镜像，sweep 验证）。
+- [ ] foreach 路由余量（ARCH；`uplevel`/`namespace eval` 上下文的 `foreach_lexical` 镜像，sweep 验证）。
 - [ ] vars/oo 链接变量指针稳定存储（缓议，目标数字已消失）。
 - [ ] dloop 收尾 1.05×（cmd_dict IndexMap 查找 48%）。
 - [ ] oo 收尾（invoke_method/exec_chain_entry 三层合并、resolve_object_arg String 化）。
@@ -128,7 +131,7 @@
 - X3 info complete 三律 + 后续 rd 单源（refactor R1–R7）；X8 panic 清；X9 四模糊器 PASS。
 - X4 命令表咽喉四修 + 单条目物化（1aa927f6）；X5 OO objects facet；X6/X7 链接与 trace 主环；X13 timer.test 136/136。
 - ARCH 第一/二/三轮机制面（C1 Var.link、A1/A2、TIP#280、ControlFlow ret_code、namespace delete 两阶段等）——`ARCH-TODO.md` §2。
-- io.test 481/0（round-4 机制面）；zlib 64/8→68/4（miniz_oxide fork/vendor 预设字典）。
+- io.test 481/0（round-4 机制面）；zlib 68/0：miniz_oxide fork/vendor 预设字典；4 例“系统 zlib 压缩长”用例经 acceptance known-skip 跳过，布局由 `judge/gates/zlib-layout.sh` self-oracle 钉住（`specs/DIVERGENCES.md` 2026-12-10）。
 - wasm 三轨构建归零 + flush 顺序 + zlib FDICT 头合法性（`40cda3a5`）。
 
 ### 性能

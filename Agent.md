@@ -18,6 +18,13 @@ judge/run.sh` 当场给数；探针既有 DIFF 基线 =
 时间线与基础设施见 `docs/HISTORY.md`。生产状态见
 `docs/PRODUCTION.md`（正文 8.6 数字为历史，顶部有当前门禁摘要）。
 
+### 修正红线
+- **禁止 ADHOC**：修复必须落在统一机制/咽喉（命令解析、错误帧、
+  变量链接、编译/表示层、门禁口径），不得按测试用例或命令名特判。
+- 已知不修的差异 = `judge/acceptance/known-skips.txt`（官方 tcltest
+  `-skip`，不改 `.refer`）+ `self-oracle` 门禁 + `specs/DIVERGENCES.md`
+  的 reopen 条件；三项齐全才允许 skip。
+
 ### 关键事实（动手前必读）
 - **判官**：`judge/run.sh` — 全语料文件（数量以运行输出为准）与
   oracle（默认 tclsh9.1 = 9.1.0；`JUDGE_ORACLE` 可覆盖）**逐字节**

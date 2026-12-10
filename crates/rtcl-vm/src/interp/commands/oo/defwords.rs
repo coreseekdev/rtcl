@@ -284,7 +284,7 @@ pub(super) extern "Rust" fn cmd_oo_def(interp: &mut Interp, args: &[Value]) -> R
             // (`while executing "method ..."`), with no internal
             // `::tcl::oo::def`/proc-wrapper frames.
             if interp.err_is_error(&e) {
-                interp.error_state.err_info = None;
+                interp.error_state.set_err_info(None);
                 interp.error_state.stack.calls.clear();
                 interp.error_state.stack.inner = None;
                 interp.error_state.set_err_fresh(false);

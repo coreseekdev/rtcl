@@ -2491,10 +2491,10 @@ pub(crate) fn ens_step_rewrites(
 /// `result of ensemble unknown subcommand handler: <call>` tag — that the
 /// enclosing harness then appends `invoked from within` to.
 fn ens_tag_handler_error(interp: &mut Interp, msg: &str, call_text: &str) {
-    interp.error_state.err_info = Some(format!(
+    interp.error_state.set_err_info(Some(format!(
         "{}\n    result of ensemble unknown subcommand handler: {}",
         msg, call_text
-    ));
+    )));
 }
 
 /// Ensemble command dispatch: `ens sub ?args...?`.
@@ -2817,7 +2817,7 @@ fn dispatch_ensemble_resolved(
             }
             Err(e) => {
                 if interp.err_is_error(&e) {
-                    if let Some(info) = &mut interp.error_state.err_info {
+                    if let Some(info) = interp.error_state.info_mut() {
                         let _ = write!(info, 
                             "\n    invoked from within\n\"{}\"\n    (ensemble unknown subcommand handler)",
                             call_text
@@ -2871,10 +2871,10 @@ fn dispatch_ensemble_resolved(
                 // The handler's result must parse as a list; unparseable
                 // results error here (47.6: `return "\{"` → unmatched
                 // open brace).
-                interp.error_state.err_info = Some(format!(
+                interp.error_state.set_err_info(Some(format!(
                     "{}\n    while parsing result of ensemble unknown subcommand handler",
                     e.message
-                ));
+                )));
                 return Err(Error::Msg(e.message.to_string()));
             }
         }

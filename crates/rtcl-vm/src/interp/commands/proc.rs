@@ -221,11 +221,11 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Error::Msg(_) = &e {
                 set_error_code(interp, "TCL OPERATION PROC FORMALARGUMENTFORMAT");
             }
-            interp.error_state.err_info = Some(format!(
+            interp.error_state.set_err_info(Some(format!(
                 "{}\n    (creating proc \"{}\")",
                 e,
                 args[1].as_str()
-            ));
+            )));
             return Err(e);
         }
     };
@@ -459,13 +459,13 @@ fn dispatch_pure_list_tagged(
     interp.cur_cmd_word_srcs = saved_srcs;
     if let Err(e) = &r {
         if interp.err_is_error(e) {
-            if interp.error_state.err_info.is_none() {
+            if interp.error_state.info_is_none() {
                 let cmd_str = Value::from_list(elems).as_str().to_string();
-                interp.error_state.err_info = Some(format!(
+                interp.error_state.set_err_info(Some(format!(
                     "{}\n    while executing\n\"{}\"",
                     e,
                     crate::interp::eval::tcl_log_excerpt(&cmd_str)
-                ));
+                )));
             }
             interp.err_exit_frame(&format!("\"{}\" body", tag));
         }
@@ -487,17 +487,17 @@ fn eval_tagged_cl(
     let r = interp.eval_with_cl(script, cl_locs);
     if let Err(e) = &r {
         if interp.err_is_error(e) {
-            if interp.error_state.err_info.is_none() {
+            if interp.error_state.info_is_none() {
                 if let Error::Syntax { .. } = e {
                     // A parse failure inside eval/uplevel has no parsed
                     // command to name: tclsh logs the SCRIPT text itself
                     // as the failing "command", with TclMaxLogLength
                     // truncation (parseOld-10.14).
-                    interp.error_state.err_info = Some(format!(
+                    interp.error_state.set_err_info(Some(format!(
                         "{}\n    while executing\n\"{}\"",
                         e,
                         crate::interp::eval::tcl_log_excerpt(script)
-                    ));
+                    )));
                 }
             }
             interp.err_exit_frame(&format!("\"{}\" body", tag));
@@ -568,11 +568,11 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let defaults = match parse_param_specs(&param_list) {
         Ok(d) => d,
         Err(e) => {
-            interp.error_state.err_info = Some(format!(
+            interp.error_state.set_err_info(Some(format!(
                 "{}\n    (parsing lambda expression \"{}\")",
                 e,
                 args[1].as_str()
-            ));
+            )));
             return Err(e);
         }
     };

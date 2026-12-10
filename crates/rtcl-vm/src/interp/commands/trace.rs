@@ -450,7 +450,7 @@ impl Interp {
             //   链止于专帧（oracle f2b enter 臂 / f2d leave 臂）；
             // - leave-after-error：被追踪命令自身的旧链整链**置换**
             //   （fresh 错误语义，oracle f2d 臂一）。
-            let saved_info = self.error_state.err_info.take();
+            let saved_info = self.error_state.take_info();
             let saved_fresh = self.error_state.take_err_fresh();
             let saved_subst = self.error_state.take_err_from_subst();
             let saved_pending = self.error_state.take_pending_top();
@@ -499,7 +499,7 @@ impl Interp {
                 // 成功臂：side-eval 不污染外层 errorInfo 态（旧形
                 // eval_isolated 同款隔离）。
                 Ok(v) => {
-                    self.error_state.err_info = saved_info;
+                    self.error_state.set_err_info(saved_info);
                     self.error_state.set_err_fresh(saved_fresh);
                     Some(v)
                 }

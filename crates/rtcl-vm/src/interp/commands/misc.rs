@@ -878,8 +878,8 @@ pub fn cmd_incr(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // no line number (`incr-old-2.5`).  帧只进 errorInfo，
                 // catch 面的消息不带（incr_window_p07 钉形）。
                 let msg = e.message_text().to_string();
-                interp.error_state.err_info = Some(msg.clone());
-                if let Some(info) = &mut interp.error_state.err_info {
+                interp.error_state.set_err_info(Some(msg.clone()));
+                if let Some(info) = interp.error_state.info_mut() {
                     info.push_str("\n    (reading increment)");
                 }
                 return Err(tcl_err(msg));

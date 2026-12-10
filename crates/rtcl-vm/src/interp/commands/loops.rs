@@ -382,10 +382,10 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // proc 体直排=装饰 foreach-1.14，catch 体=plain）。
                     if interp.err_is_error(&e) && !interp.lexical_ctx_unit {
                         set_error_code(interp, "TCL WRITE VARNAME");
-                        if interp.error_state.err_info.is_none() {
-                            interp.error_state.err_info = Some(e.message_text());
+                        if interp.error_state.info_is_none() {
+                            interp.error_state.set_err_info(Some(e.message_text()));
                         }
-                        if let Some(info) = &mut interp.error_state.err_info {
+                        if let Some(info) = interp.error_state.info_mut() {
                             let _ = write!(info, 
                                 "\n    (setting foreach loop variable \"{}\")",
                                 var

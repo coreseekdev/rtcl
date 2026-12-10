@@ -4982,7 +4982,7 @@ impl Interp {
         // 照常上抛、array 面在 array.rs 自包）。
         let policy = crate::interp::trace_invoke::variable_op(op);
         let unset_envelope = policy.swallows_errors();
-        let saved_ei = if unset_envelope { self.error_state.err_info.take() } else { None };
+        let saved_ei = if unset_envelope { self.error_state.take_info() } else { None };
         let saved_ec = if unset_envelope {
             self.global_get("errorCode").map(|v| v.clone())
         } else {
@@ -5065,7 +5065,7 @@ impl Interp {
         self.trace_active.remove(&guard);
         if unset_envelope {
             // 全状态恢复（吞错不留痕）。
-            self.error_state.err_info = saved_ei;
+            self.error_state.set_err_info(saved_ei);
             match (saved_ec, saved_raised) {
                 (Some(v), Some(r)) => {
                     self.global_insert("errorCode".to_string(), v);

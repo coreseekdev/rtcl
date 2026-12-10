@@ -984,8 +984,7 @@ pub(crate) fn fire_event_script(
         }
         errored = true;
         let mut dump = interp
-            .error_state.err_info
-            .take()
+            .error_state.take_info()
             .unwrap_or_else(|| e.to_string());
         if let Some(sfx) = suffix {
             dump.push_str(sfx);
@@ -1025,7 +1024,7 @@ pub(crate) fn fire_event_script(
             let hres = interp.dispatch_values(&call);
             if let Err(he) = hres {
                 use std::io::Write;
-                let hdump = interp.error_state.err_info.take().unwrap_or_else(|| he.to_string());
+                let hdump = interp.error_state.take_info().unwrap_or_else(|| he.to_string());
                 let _ = writeln!(std::io::stderr(), "{}", hdump);
             }
         } else if interp.cmd.is_live("bgerror") {

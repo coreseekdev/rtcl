@@ -252,7 +252,7 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "{}\n    while processing open access modes \"{}\"",
                         msg, mode
                     );
-                    interp.error_state.err_info = Some(info);
+                    interp.error_state.set_err_info(Some(info));
                     interp.error_state.set_err_fresh(false);
                 }
                 if acc.0.has_ec() {
@@ -2549,10 +2549,10 @@ fn invoke_handler(interp: &mut Interp, prefix: &[String], args: &[&str]) -> Resu
             };
             let msg = format!("chan handler returned bad code: {}", code);
             let sub = args.first().copied().unwrap_or("");
-            interp.error_state.err_info = Some(format!(
+            interp.error_state.set_err_info(Some(format!(
                 "{}\n    while executing\n\"{}\"\n    (chan handler subcommand \"{}\")",
                 msg, script, sub
-            ));
+            )));
             interp.error_state.set_err_fresh(false);
             Err(Error::runtime(msg, crate::error::ErrorCode::Generic))
         }
@@ -2744,7 +2744,7 @@ fn reflected_postevent_dispatch(interp: &mut Interp, chan_id: &str, mut pending:
             continue;
         }
         if let Err(e) = interp.eval(&script) {
-            let dump = interp.error_state.err_info.take().unwrap_or_else(|| e.to_string());
+            let dump = interp.error_state.take_info().unwrap_or_else(|| e.to_string());
             interp.pending_bg_dumps.push(dump);
             // 摘除该向处理器 + interest 重算 + watch 回灌（错误同样吞）。
             let old_mask = {
@@ -4776,8 +4776,7 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                     // 缺省 stderr 面「bgerror failed to handle...」——
                     // io-53.8 钉形 2026-12-09）。
                     let info = interp
-                        .error_state.err_info
-                        .take()
+                        .error_state.take_info()
                         .unwrap_or_else(|| e.to_string());
                     let ec = interp
                         .get_var("errorCode")

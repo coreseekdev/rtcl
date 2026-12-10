@@ -64,8 +64,7 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
         }
     };
     if let Err(msg) = verdict {
-        interp.error_state.err_info =
-            Some(format!("{}\n{}", msg, super::expr_check::parsing_frame(expr)));
+        interp.error_state.set_err_info(Some(format!("{}\n{}", msg, super::expr_check::parsing_frame(expr))));
         interp.error_state.set_err_fresh(false);
         // C3（2026-11-16）：expr **解析**错误的 -errorcode =
         // TCL PARSE EXPR <CLASS>（tclsh 8.6.17 实测分类：MISSING/
@@ -92,9 +91,9 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
             // 双日志模型（`invoked from within`）；含运行期值（变量、
             // 命令替换、函数调用）的节点错误是普通命令错误，帧关键词
             // 是 `while executing`（`expr {1/$z}`、`expr {sqrt(-1)}`）。
-            if interp.error_state.err_info.is_none() && fold_err == Some(true)
+            if interp.error_state.info_is_none() && fold_err == Some(true)
             {
-                interp.error_state.err_info = Some(e.message_text());
+                interp.error_state.set_err_info(Some(e.message_text()));
                 interp.error_state.set_err_fresh(false);
                 interp.error_state.set_err_force_inner(true);
             }

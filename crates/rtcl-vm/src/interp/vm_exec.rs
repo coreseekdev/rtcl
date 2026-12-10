@@ -862,7 +862,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 // yet).  An error that already logged a frame came from a
                 // command substitution (or a nested expr), and tclsh
                 // suppresses every enclosing expr frame in that case.
-                let substitution_origin = interp.error_state.err_info.is_some()
+                let substitution_origin = interp.error_state.info_is_some()
                     || interp.error_state.take_err_from_subst();
                 if flow || substitution_origin {
                     interp.error_state.set_pending_top(Some((text.to_string(), line, Some(site.line as usize))));
@@ -938,7 +938,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                         .saturating_sub(open_line - 1)
                                 })
                                 .unwrap_or_else(|| pending_line.unwrap_or(interp.error_state.err_line()));
-                            if let Some(info) = &mut interp.error_state.err_info {
+                            if let Some(info) = interp.error_state.info_mut() {
                                 let _ = write!(info, "\n    (\"while\" body line {})", n);
                             }
                             let line = st.entry_offset + site.line as usize;
@@ -971,7 +971,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                             .saturating_sub(open_line - 1)
                                     })
                                     .unwrap_or_else(|| pending_line.unwrap_or(interp.error_state.err_line()));
-                                if let Some(info) = &mut interp.error_state.err_info {
+                                if let Some(info) = interp.error_state.info_mut() {
                                     let _ = write!(info, "\n    (\"for\" body line {})", n);
                                 }
                             }
@@ -4269,10 +4269,10 @@ fn foreach_bind(
                                     what,
                                     name
                                 );
-                                if interp.error_state.err_info.is_none() {
-                                    interp.error_state.err_info = Some(e.message_text());
+                                if interp.error_state.info_is_none() {
+                                    interp.error_state.set_err_info(Some(e.message_text()));
                                 }
-                                if let Some(info_s) = &mut interp.error_state.err_info {
+                                if let Some(info_s) = interp.error_state.info_mut() {
                                     info_s.push_str(&deco);
                                 }
                             }
@@ -4706,7 +4706,7 @@ mod sub_inline_tests {
         let mut interp = Interp::new();
         let r = interp.eval("set x [nosuch a]");
         assert!(r.is_err());
-        let info = interp.error_state.err_info.take().unwrap_or_default();
+        let info = interp.error_state.take_info().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
         assert_eq!(interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()), Some("set x [nosuch a]"));
 
@@ -4757,7 +4757,7 @@ mod sub_inline_tests {
         let r = interp.eval("expr {[nosuch a]}");
         assert!(r.is_err());
         assert_eq!(r.unwrap_err().message_text(), "invalid command name \"nosuch\"");
-        let info = interp.error_state.err_info.take().unwrap_or_default();
+        let info = interp.error_state.take_info().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
         assert!(!info.contains("expr {[nosuch a]}"), "no expr frame in {info}");
         assert_eq!(interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()), Some("expr {[nosuch a]}"));
@@ -4766,7 +4766,7 @@ mod sub_inline_tests {
         let mut interp = Interp::new();
         let r = interp.eval("set x [expr {[nosuch a]}]");
         assert!(r.is_err());
-        let info = interp.error_state.err_info.take().unwrap_or_default();
+        let info = interp.error_state.take_info().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
         assert!(!info.contains("expr {[nosuch a]}"), "no expr frame in {info}");
         assert_eq!(interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()), Some("set x [expr {[nosuch a]}]"));
@@ -4777,7 +4777,7 @@ mod sub_inline_tests {
         let r = interp.eval("expr {1 + [if {1} {error mid}]}");
         assert!(r.is_err());
         assert_eq!(r.unwrap_err().message_text(), "mid");
-        let info = interp.error_state.err_info.take().unwrap_or_default();
+        let info = interp.error_state.take_info().unwrap_or_default();
         assert!(info.contains("\"error mid\""), "inner frame in {info}");
         assert!(!info.contains("expr {1 +"), "no expr frame: {info}");
         assert!(!info.contains("\"if {1} {error mid}\""), "no if frame: {info}");
@@ -6118,8 +6118,8 @@ fn op_expr_fold_error(
         // (defensive — should not happen): keep the computed value.
         Ok(v) => st.stack.push(v),
         Err(e) => {
-            if interp.error_state.err_info.is_none() {
-                interp.error_state.err_info = Some(e.message_text());
+            if interp.error_state.info_is_none() {
+                interp.error_state.set_err_info(Some(e.message_text()));
                 interp.error_state.set_err_fresh(false);
                 interp.error_state.set_err_force_inner(true);
             }

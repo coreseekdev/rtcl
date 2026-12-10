@@ -756,7 +756,7 @@ impl Interp {
                 } else {
                     "invoked \"continue\" outside of a loop"
                 };
-                self.error_state.err_info = Some(msg.to_string());
+                self.error_state.set_err_info(Some(msg.to_string()));
                 self.error_state.set_err_fresh(false);
                 self.error_state.set_err_line(1);
                 super::commands::list::set_error_code(self, "TCL RESULT UNEXPECTED");
@@ -818,7 +818,7 @@ impl Interp {
                 // errorInfo（h_teardown 3：错误后 info exists -> 0）。
                 let prepop = self.trace_unset_depth == 0;
                 let info = self
-                    .error_state.err_info
+                    .error_state.info_slot()
                     .clone()
                     .unwrap_or_else(|| e.message_text());
                 let saved_log = self.error_state.save_log_state(false, true);
@@ -1115,7 +1115,7 @@ impl Interp {
         // (an expr parse error's `(parsing expression …)` line, or frames
         // logged in a body the command ran).
         let msg = e.message_text();
-        self.error_state.set_err_while_exec(self.error_state.err_info.as_deref() == Some(msg.as_str()));
+        self.error_state.set_err_while_exec(self.error_state.info() == Some(msg.as_str()));
         // The parked form goes on the stack only when the raise site
         // logged: the first frame of an error builds a fresh stack, an
         // error logged deeper already carries the deeper entry.
@@ -1504,7 +1504,7 @@ impl Interp {
                     Some(s) if !s.is_empty() => s.to_string(),
                     _ => val.as_str().to_string(),
                 };
-                self.error_state.err_info = Some(base);
+                self.error_state.set_err_info(Some(base));
                 self.error_state.set_err_fresh(false);
                 self.error_state.clear_pending_top();
                 self.error_state.clear_pending_chain();

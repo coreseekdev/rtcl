@@ -7,7 +7,7 @@
 | 问题类 | 唯一拥有者 | 迁移后禁止 |
 |---|---|---|
 | 完成码/返回选项（`-code/-level/-errorcode/-errorinfo/-errorline/-errorstack/-data/-during`） | `interp/return_opts.rs`（已落地） | 其他文件手拼这些键/字典 |
-| 可变错误状态（`err_*`） | `interp/error_state.rs`（已落地，字段迁移中） | 模块外直接读写字段 |
+| 可变错误状态（`err_*`） | `interp/error_state.rs`（字段**全部私有**，仅经方法） | 模块外直接读写字段（编译器拒绝） |
 | proc 出口/帧拆除/tailcall/deferred/statics/trace 拆除 | `interp/proc_exit.rs`（待抽取；JIT 私有实现已删、call_proc 唯一） | call.rs 与 JIT 各写一套出口 |
 | 脚本片段求值入口/模式/provenance | `interp/eval_site.rs`（首片：TIP280 两求值器 + try 全站点） | 新增直呼 `eval_arg_*`/`eval_body_value`/`eval_with_cl` |
 | trace 回调拼命令/守卫/错误策略 | `interp/trace_invoke.rs`（首片：组合 + 变量 op 策略） | vars.rs / commands/trace.rs 手拼 |
@@ -29,5 +29,5 @@
    - 除 owner 外禁止出现返回选项键格式化；
    - 禁止第二套 proc 调用实现；
    - 禁止 info/子命令名册复制；
-   - `ErrorState` 字段私有，模块外只经方法。
+   - `ErrorState` 字段私有，模块外只经方法（2026-12-11 全部落地）。
 3. JIT/解释器同一语义双跑探针（同一脚本分别走直调与解释路径）。

@@ -864,10 +864,10 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // WRITE VARNAME installs as ::errorCode).
                     if interp.err_is_error(&e) {
                         set_error_code(interp, "TCL WRITE VARNAME");
-                        if interp.error_state.err_info.is_none() {
-                            interp.error_state.err_info = Some(e.message_text());
+                        if interp.error_state.info_is_none() {
+                            interp.error_state.set_err_info(Some(e.message_text()));
                         }
-                        if let Some(info) = &mut interp.error_state.err_info {
+                        if let Some(info) = interp.error_state.info_mut() {
                             let _ = write!(info, 
                                 "\n    (setting lmap loop variable \"{}\")",
                                 var
@@ -970,10 +970,10 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // failure like dispatched foreach/lmap.
                     if interp.err_is_error(&e) {
                         set_error_code(interp, "TCL WRITE VARNAME");
-                        if interp.error_state.err_info.is_none() {
-                            interp.error_state.err_info = Some(e.message_text());
+                        if interp.error_state.info_is_none() {
+                            interp.error_state.set_err_info(Some(e.message_text()));
                         }
-                        if let Some(info) = &mut interp.error_state.err_info {
+                        if let Some(info) = interp.error_state.info_mut() {
                             let _ = write!(info, 
                                 "\n    (setting lfilter loop variable \"{}\")",
                                 var

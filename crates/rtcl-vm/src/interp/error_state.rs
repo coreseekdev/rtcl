@@ -70,7 +70,7 @@ impl ErrorStack {
 #[derive(Debug)]
 pub(crate) struct ErrorState {
     /// Accumulated `errorInfo` of the currently propagating error.
-    pub(crate) err_info: Option<String>,
+    err_info: Option<String>,
     /// Suppress the next script-harness frame append.
     err_fresh: bool,
     /// Raise site installed ::errorCode itself.
@@ -124,6 +124,30 @@ impl ErrorState {
 }
 
 impl ErrorState {
+    pub(crate) fn info(&self) -> Option<&str> {
+        self.err_info.as_deref()
+    }
+    pub(crate) fn info_clone(&self) -> Option<String> {
+        self.err_info.clone()
+    }
+    pub(crate) fn info_slot(&self) -> &Option<String> {
+        &self.err_info
+    }
+    pub(crate) fn info_mut(&mut self) -> &mut Option<String> {
+        &mut self.err_info
+    }
+    pub(crate) fn take_info(&mut self) -> Option<String> {
+        self.err_info.take()
+    }
+    pub(crate) fn set_err_info(&mut self, v: Option<String>) {
+        self.err_info = v;
+    }
+    pub(crate) fn info_is_some(&self) -> bool {
+        self.err_info.is_some()
+    }
+    pub(crate) fn info_is_none(&self) -> bool {
+        self.err_info.is_none()
+    }
     pub(crate) fn err_while_exec(&self) -> bool {
         self.err_while_exec
     }

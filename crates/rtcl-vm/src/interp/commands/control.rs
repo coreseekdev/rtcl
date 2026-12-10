@@ -941,7 +941,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 首个调用方站点设 INNER 并清栈（tclsh 实测 A 形：
                 // INNER invokeStk1 caller + EI + (procedure) + invoked...）。
                 if c == 1 && error_info.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
-                    interp.error_state.err_info = error_info.clone();
+                    interp.error_state.set_err_info(error_info.clone());
                     interp.error_state.set_err_fresh(false);
                     interp.error_state.clear_pending_top();
                     interp.error_state.set_err_pending_unit_frame(false);
@@ -1168,7 +1168,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // error propagated from its raise site to this catch) and
             // ::errorCode as soon as the error is caught.
             let accumulated = if interp.err_is_error(&e) {
-                interp.error_state.err_info.take()
+                interp.error_state.take_info()
             } else {
                 None
             };
@@ -1401,7 +1401,7 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // any failing command (N5).
     if let Some(info) = &error_info {
         if !info.is_empty() {
-            interp.error_state.err_info = Some(info.clone());
+            interp.error_state.set_err_info(Some(info.clone()));
             interp.error_state.set_err_fresh(true);
             interp.error_state.clear_pending_top();
             interp.error_state.set_err_pending_unit_frame(false);
@@ -1577,7 +1577,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             // 快照（不 take）：无匹配 handler 时错误要带帧继续传播；
             // 处理器执行前再清累加器（处理器的错误另起新帧序）。
-            let info = interp.error_state.err_info.clone().unwrap_or_else(|| e.message_text());
+            let info = interp.error_state.info_clone().unwrap_or_else(|| e.message_text());
             let _ = interp.set_var("::errorInfo", Value::from_str(&info));
             // 编译态 + 字面体：try 站点不记帧（同一单元已记过）。
             interp.error_state.set_err_fresh(suppress_site);
@@ -1731,7 +1731,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // 处理器错误另起帧序（tclsh：errorInfo 只含处理器
                         // 自己的帧）；编译态再由 err_fresh 抑制 try 站点帧。
                         // err_from_subst 同批（见 catch 消费点注）。
-                        interp.error_state.err_info = None;
+                        interp.error_state.set_err_info(None);
                         interp.error_state.set_err_fresh(false);
                         interp.error_state.set_err_from_subst(false);
                         let r = interp.eval_site_word(
@@ -1870,7 +1870,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // 处理器错误另起帧序（tclsh：errorInfo 只含处理器
                         // 自己的帧）；编译态再由 err_fresh 抑制 try 站点帧。
                         // err_from_subst 同批（见 catch 消费点注）。
-                        interp.error_state.err_info = None;
+                        interp.error_state.set_err_info(None);
                         interp.error_state.set_err_fresh(false);
                         interp.error_state.set_err_from_subst(false);
                         let r = interp.eval_site_word(
@@ -1934,7 +1934,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Execute finally script if present.  tclsh：收尾脚本自身出错时错误
     // 取代体错误（帧序另起）；收尾成功则体错误的帧原样保留传播。
     if let Some(fidx) = finally_idx {
-        let saved_info = interp.error_state.err_info.take();
+        let saved_info = interp.error_state.take_info();
         // finally 成功时体错误的 -data 载荷同样随体错误继续传播。
         let saved_data = interp.error_state.take_data();
         let saved_during = interp.error_state.during().map(str::to_string);
@@ -1973,7 +1973,7 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         if fr_ok {
-            interp.error_state.err_info = saved_info;
+            interp.error_state.set_err_info(saved_info);
             interp.error_state.set_data(saved_data);
             interp.error_state.set_during(saved_during);
             interp.error_state.set_err_fresh(suppress_site);

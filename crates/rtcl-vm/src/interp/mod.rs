@@ -2194,13 +2194,13 @@ impl Interp {
     /// 同上：errorInfo 累积器在位查询（体帧 append 的 vm 语义 =
     /// `if let Some(info)`——累积器为空时跳过，不造首帧）。
     pub fn jit_err_has_info(&self) -> bool {
-        self.error_state.err_info.is_some()
+        self.error_state.info_is_some()
     }
 
     /// 同上：累积器 raw append（体帧退出行 `("while" body line N)` 的
     /// vm 形 = `if let Some(info) { info.push_str }`——空时跳过）。
     pub fn jit_err_append_info_raw(&mut self, text: &str) {
-        if let Some(info) = &mut self.error_state.err_info {
+        if let Some(info) = self.error_state.info_mut() {
             info.push_str(text);
         }
     }

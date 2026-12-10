@@ -648,7 +648,7 @@ impl Interp {
     /// Error stays message-only — a catch'd nested parse error is bare
     /// (tclsh: `catch {set x $a(} m` → `m` = `missing )`).
     fn seed_parse_error(&mut self, script: &str, pe: &rtcl_parser::ParseError) -> Error {
-        if self.error_state.err_info.is_none() {
+        if self.error_state.info_is_none() {
             let mut end = (pe.offset + 1).min(script.len());
             while end > 0 && !script.is_char_boundary(end) {
                 end -= 1;
@@ -686,7 +686,7 @@ impl Interp {
                 crate::value::tcl_quote(&inner_opts)
             ));
             self.error_state.stack.calls.clear();
-            self.error_state.err_info = Some(partial);
+            self.error_state.set_err_info(Some(partial));
             self.error_state.set_err_line(log_line);
             // 一个新错误的 errorInfo 是全新的（tclsh ERR_LOGGED 语义）：
             // 之前被循环吞掉的控制流完成留下的延迟帧在此作废；词括号
@@ -745,7 +745,7 @@ impl Interp {
             return;
         }
         let fresh = self.error_state.err_fresh();
-        let has_info = self.error_state.err_info.is_some();
+        let has_info = self.error_state.info_is_some();
         match (has_info, fresh) {
             (true, true) => {
                 self.error_state.set_err_fresh(false);
@@ -756,7 +756,7 @@ impl Interp {
                 } else {
                     "invoked from within"
                 };
-                if let Some(info) = &mut self.error_state.err_info {
+                if let Some(info) = self.error_state.info_mut() {
                     let _ = write!(info, 
                         "\n    {}\n\"{}\"",
                         kw,
@@ -787,11 +787,11 @@ impl Interp {
             (false, _) => {
                 self.error_state.set_err_force_inner(false);
                 self.error_state.set_err_while_exec(false);
-                self.error_state.err_info = Some(format!(
+                self.error_state.set_err_info(Some(format!(
                     "{}\n    while executing\n\"{}\"",
                     msg,
                     tcl_log_excerpt(text)
-                ));
+                )));
                 self.error_state.set_err_line(line);
                 // D-3 -errorstack：新错误的 INNER 条目——cmd_error 预装
                 // 的 returnImm 形优先（一次性），其余失败为 invokeStk1
@@ -869,7 +869,7 @@ impl Interp {
     /// No-op when no error info is accumulating.
     pub(crate) fn err_exit_frame(&mut self, tag: &str) {
         let line = self.error_state.err_line();
-        if let Some(info) = &mut self.error_state.err_info {
+        if let Some(info) = self.error_state.info_mut() {
             let _ = write!(info, "\n    ({} line {})", tag, line);
         }
     }
@@ -879,14 +879,14 @@ impl Interp {
     /// UNIT-RELATIVE line (we5: the innermost log line sits in the nested
     /// proc's unit; tclsh's errorLine at that boundary is body-relative).
     pub(crate) fn err_exit_frame_at(&mut self, tag: &str, line: usize) {
-        if let Some(info) = &mut self.error_state.err_info {
+        if let Some(info) = self.error_state.info_mut() {
             let _ = write!(info, "\n    ({} line {})", tag, line);
         }
     }
 
     /// 无行号的错误出口帧（tclsh：`("for" loop-end command)`）。
     pub(crate) fn err_exit_frame_raw(&mut self, text: &str) {
-        if let Some(info) = &mut self.error_state.err_info {
+        if let Some(info) = self.error_state.info_mut() {
             let _ = write!(info, "\n    ({})", text);
         }
     }
@@ -909,7 +909,7 @@ impl Interp {
     pub(crate) fn err_pending_chain_commit(&mut self) {
         let chain = self.error_state.take_pending_chain();
         for (text, line) in chain {
-            if let Some(info) = &mut self.error_state.err_info {
+            if let Some(info) = self.error_state.info_mut() {
                 let _ = write!(info, 
                     "\n    invoked from within\n\"{}\"",
                     tcl_log_excerpt(&text)
@@ -1778,7 +1778,7 @@ impl Interp {
             // "[a]b"/"[[a]b]c"/"[ [[a]b]c]d"/"set x …"/file）。
             self.err_pending_chain_commit();
             if let Some((text, line, _unit_rel)) = self.error_state.take_pending_top() {
-                if let Some(info) = &mut self.error_state.err_info {
+                if let Some(info) = self.error_state.info_mut() {
                     let _ = write!(info, 
                         "\n    invoked from within\n\"{}\"",
                         tcl_log_excerpt(&text)
@@ -1789,7 +1789,7 @@ impl Interp {
                 }
             }
             self.err_exit_frame(&tag);
-            if let Some(info) = self.error_state.err_info.take() {
+            if let Some(info) = self.error_state.take_info() {
                 return info;
             }
         }
@@ -1876,7 +1876,7 @@ impl Interp {
             }
         };
         if let Some(info) = &error_info {
-            self.error_state.err_info = Some(info.clone());
+            self.error_state.set_err_info(Some(info.clone()));
             self.error_state.set_err_fresh(false);
             let _ = self.set_var("::errorInfo", Value::from_str(info));
         } else {
@@ -2175,7 +2175,7 @@ impl Interp {
         };
         let msg = e.message_text();
         let line = self.error_state.err_line();
-        let ei = self.error_state.err_info.clone().unwrap_or_else(|| msg.clone());
+        let ei = self.error_state.info_clone().unwrap_or_else(|| msg.clone());
         let opts = format!(
             "-code 1 -level 0 -errorcode {} -errorinfo {} -errorline {}",
             crate::value::tcl_quote(&tec),
@@ -2588,7 +2588,7 @@ mod incremental_tests {
         // The two complete commands ran before the parse error was seen.
         assert_eq!(interp.eval("set x").unwrap().as_str(), "1");
         assert_eq!(interp.eval("set y").unwrap().as_str(), "1");
-        let info = interp.error_state.err_info.as_deref().unwrap_or("");
+        let info = interp.error_state.info().unwrap_or("");
         assert!(info.starts_with("missing close-brace"), "info={info}");
         assert!(info.contains("set z {"), "info={info}");
         assert!(interp.error_stack_render().starts_with("INNER {syntax "));

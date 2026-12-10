@@ -87,7 +87,7 @@ fn wasm_magic_prefix_and_size() {
     let bc = Compiler::compile_unit(unit.source, &unit.commands, false).unfused();
     let m = rtcl_jit::emit::compile(&bc, &Default::default()).expect("compiles");
     assert_eq!(&m.bytes[..4], b"\0asm");
-    // per-proc/unit 模块 <4KB 预算（HANDOFF §6）——含完整 ABI 导入段。
+    // per-proc/unit 模块 <4KB 预算（docs/JIT-WASM-GC.md）——含完整 ABI 导入段。
     assert!(m.bytes.len() < 4096, "module too large: {}", m.bytes.len());
 }
 

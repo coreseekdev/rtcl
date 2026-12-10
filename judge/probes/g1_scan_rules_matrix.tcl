@@ -5,7 +5,7 @@
 # ParseCommand/ParseTokens 律）逐字节对拍的钉形电池。每段都用 catch 包
 # 装以稳定输出形态；双引擎逐字节一致 = 守卫基线。
 #
-# 钉形编号与 HANDOFF G1 节的分歧清单对应：
+# 钉形编号与 git history（原 HANDOFF G1 节）的分歧清单对应：
 #   D1 p2a/p2b —— 嵌套 ] 闭合后非词首（词中引号字面）
 #   D2 p3a/p3b/p3c/g3 —— [..] 内命令起始位注释（主扫描器与 subst 内部）
 #   D3 e4 —— expr 引号串内 $ 字面（名字起始才解析引用，e3/p7d 反向钉形）

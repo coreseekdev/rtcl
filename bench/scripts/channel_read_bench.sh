@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# T6 通道缓冲读基准（HANDOFF §4 T6：P1 TCP 3MiB、P9 文件 32MB）。
+# T6 通道缓冲读基准（git history（原 HANDOFF §4 T6）：P1 TCP 3MiB、P9 文件 32MB）。
 #
 # 并排同窗交错测量（机器负载常 10–20，比值才有意义）：每轮先 tclsh9.1
 # 后 rtcl 各测一次，各 7 轮取中位数。输出每项一行：

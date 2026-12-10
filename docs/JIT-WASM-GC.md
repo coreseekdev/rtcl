@@ -1,9 +1,9 @@
 # JIT/WASM 内存管理与编译管线设计（路线 C）
 
-> **状态**：设计定稿（2026-10-17）。JIT 实现仍处暂停（HANDOFF.md §5
+> **状态**：设计定稿（2026-10-17）。JIT 实现仍处暂停（docs/JIT-WASM-GC.md
 > 裁决），本文是重启时的施工图：定架构、ABI、开关与验收口径，不改任何
 > 现有代码。
-> 关联：`HANDOFF.md` §6（里程碑与裁决）、`TODO.md`（fuel/epoch 缺口）、
+> 关联：`docs/JIT-WASM-GC.md` §9（里程碑与裁决）、`TODO.md`（fuel/epoch 缺口）、
 > `docs/PRODUCTION.md` §3（wasm 部署现状）。
 
 ## 1. 问题与结论
@@ -48,7 +48,7 @@ WasmGC 工具链成熟后再评估」的远期实验。
    立即数穿越边界 = 纯拷贝（宿主 `from_bits` 零分配，不进 arena）。
 2. **守卫失败 = 调宿主 full-semantics import**，不是错误、不是拒发。从
    M0 的编译级全有/全无演进为「编译仍全量、运行时快慢分流」——与
-   HANDOFF §6 给 M1 定的 InternalRep 守卫一致，措辞修订记录在此。
+   docs/JIT-WASM-GC.md 给 M1 定的 InternalRep 守卫一致，措辞修订记录在此。
 3. **字符串内部表示不换**（UTF-8 SmallVec 不动），只优化边界（§6）。
 
 **术语约定——「回退」有两个粒度**（勿混）：
@@ -459,7 +459,7 @@ js-string builtins。若未来评估 §1 的 WasmGC 远期实验，这套编码�
 | HotSpot | 解释器 → C1（带 profiling）→ C2（tiered level 1-4） | OSR：长循环回边中途切换编译版本 |
 | JSC | LLInt → Baseline → DFG → FTL | Baseline 同为模板化直译 |
 | LuaJIT | tracing：热循环录制 trace，线性 IR | snapshot 记录每点解释器帧状态，guard 失败按 snapshot 重建 |
-| Mono jiterpreter | IL trace → wasm 模块 → 实例化，不支持即回解释器 | per-trace 模块粒度；rtcl-jit M0 的直接对标（HANDOFF §6） |
+| Mono jiterpreter | IL trace → wasm 模块 → 实例化，不支持即回解释器 | per-trace 模块粒度；rtcl-jit M0 的直接对标（docs/JIT-WASM-GC.md） |
 | CPython | 3.11 PEP 659 特化自适应解释器（字节码按 site 画像原地特化，~1.25×）→ 3.13 实验 copy-and-patch JIT（3.14 仍 `PYTHON_JIT=1` 可选，实测 -10%~+20%） | stencil 模板拷贝+常量打洞；特化失败原地反特化 |
 | wasmtime | Winch 基线 + Cranelift 优化档 | 基线快编译占位，优化档异步替换 |
 
@@ -489,7 +489,7 @@ js-string builtins。若未来评估 §1 的 WasmGC 远期实验，这套编码�
    的 LEB 位置）。列为评估项，不预做。
 6. **产物二次优化**（Binaryen wasm-opt）：V8 在 WasmGC 产物上实测
    wasm-opt 平均再提速 ~1.9×。rtcl per-proc 模块太小，多半不值得挂
-   Binaryen（且违背 HANDOFF §6 不引 C++ 的裁决）；若未来做 AOT 全脚本
+   Binaryen（且违背 docs/JIT-WASM-GC.md 不引 C++ 的裁决）；若未来做 AOT 全脚本
    编译（单模块体量上来），再评估 wasm-opt 作为离线 pass。
 
 ### 7.10 反面教材与边界
@@ -538,7 +538,7 @@ interp / jit，`judge/run.sh --engine jit`）全绿为门。新增 probe：
 - E：lazy-string 物化命中率（Dual 占比）——高说明负载字节密集，惰性
   无害但收益有限；JS↔Tcl echo 路径转码次数应从 2 降到 0。
 
-## 9. 里程碑映射（修订 HANDOFF §6）
+## 9. 里程碑映射（修订 docs/JIT-WASM-GC.md）
 
 | 里程碑 | 内容 | 变化 |
 |---|---|---|
@@ -546,7 +546,7 @@ interp / jit，`judge/run.sh --engine jit`）全绿为门。新增 probe：
 | M1' | ABI v2 整体切换 + Int 快车道 + fuel/epoch globals + emit.rs 按 §7.3 拆分为 nanopass 链 | 修订原 M1；步数预算缺口（TODO）在此补齐 |
 | M2 | proc body + 原语；slot 单态 int 缓存 | 不变 |
 | M3 | epoch 接 Tier1 bump 信号 | M1' 已埋线，此处接线 |
-| M4 | **重新定位**：默认 proc 定义即编译（Chez/Racket CS 模式，§7.4）；热点计数仅驱动可选的画像增强重编译，不作默认路径 | ✅ 定义点部分已完成（perf/wave2 0bf0564：定义点预编译 + 预置层排除 + 拒绝负缓存，HANDOFF 10undevicesimus）；画像增强重编译为可选余项 |
+| M4 | **重新定位**：默认 proc 定义即编译（Chez/Racket CS 模式，§7.4）；热点计数仅驱动可选的画像增强重编译，不作默认路径 | ✅ 定义点部分已完成（perf/wave2 0bf0564：定义点预编译 + 预置层排除 + 拒绝负缓存，git history（原 HANDOFF §10undevicesimus））；画像增强重编译为可选余项 |
 | C-lazy | lazy-string（§6） | 新增；**独立于 JIT，可先行** |
 | C-float | jit-float-lane（§5） | 新增；依赖 ABI v2，默认 off |
 | C-str | js-string-builtins 两切口（§6） | 新增可选；依赖 StringMode 检测 |

@@ -32,7 +32,7 @@
 
 ## 1. 必读清单（按序）
 
-1. `HANDOFF.md` §0/§1/§5/§6 —— 项目状态、基础设施、阶段一裁决、JIT 裁决
+1. `docs/HISTORY.md` §0/§1 —— 项目状态、基础设施；JIT 裁决与里程碑见 `docs/JIT-WASM-GC.md`
    全文（含 2026-10-17 设计定稿摘要）。
 2. `docs/JIT-WASM-GC.md` —— 重点 §1（为什么不用 WasmGC）、§2（三原则 +
    「回退」两粒度术语约定）、§3（ABI v2）、§4（Int 快车道）、§7.3
@@ -51,7 +51,7 @@
      （`gen_*.tcl`，4072 case；由 `judge/extract/extract.py` 从官方
      tcltest 套件保守提取、oracle 自验证）；
    - `.refer/tcl` —— Tcl 官方源码（行为 oracle 的测试语料来源；若被删
-     按 HANDOFF §0 重新 clone）；
+     按 docs/HISTORY.md §0 重新 clone）；
    - `specs/*.allium` + `specs/probe.sh` —— 行为规格与逐行对拍探针
      （stdin 喂 Tcl 片段，自动 tclsh vs rtcl diff，改语义时先用它取证）。
 6. 已批准的工具链：wasm-encoder 0.261（发射）、js-sys（jit-wasm 引擎）、
@@ -130,7 +130,7 @@ C-float / C-str / C-lazy 见设计文档 §5/§6/§9。
    确需改动（如 value.rs）时停下来回报，由协调者决定。
 9. **不许为过关动语料**：`judge/corpus/**` 与 `judge/extract/extract.py`
    的提取协议只读。发现语料本身问题（如 tclsh 独立运行的上下文失败）
-   按 HANDOFF §3 先例定性记录、先回报，由协调者裁决——**考卷不许改，
+   按 docs/HISTORY.md §3 先例定性记录、先回报，由协调者裁决——**考卷不许改，
    只能改答卷**。
 
 ## 4. 验收命令速查
@@ -150,7 +150,7 @@ oracle：`echo '<script>' | tclsh`（Tcl 8.6.17）。
 tclsh vs rtcl diff；改语义前先用它取证）。
 快速验证：`./target/release/rtcl -c '<script>'`。
 
-## 5. 返回格式（按 HANDOFF.md §7 纪律）
+## 5. 返回格式（按 Agent.md 纪律）
 
 每项改动回报：设计依据一句话（引用设计文档 §x.y）+ 修改位置 path:line +
 验证证据（judge / cargo test / bench 前后数字）+ 未解决项及原因。

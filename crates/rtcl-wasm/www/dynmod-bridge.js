@@ -1,6 +1,6 @@
 // dynmod-bridge.js — rtcl 的 wasm `load`/`unload` 扩展模块桥。
 //
-// 约定（与 HANDOFF §10quater 同文档）：
+// 约定（与 git history（原 HANDOFF §10quater） 同文档）：
 //   1. JS 宿主先把侧 wasm 模块实例化好（WebAssembly.instantiate 是异步的，
 //      而 Tcl 的 load 是同步命令——所以走"宿主预实例化 + 注册表挂线"）。
 //   2. `rtclHandle.register_module(name, exports)` 把 exports 的函数值属性

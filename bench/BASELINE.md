@@ -2434,7 +2434,7 @@ dict getdef（rtcl 多出的 8.7 特性）/errorstack+errorline+options 键序
 # ---------------------------------------------------------------------------
 # perf/wave2 深水区组合拳（2026-11-16，基线 7f2e0df）
 #
-# 起点重锚定：HANDOFF §10.2 的六基准数字（fib 0.83x 等）是
+# 起点重锚定：git history（原 HANDOFF §10.2） 的六基准数字（fib 0.83x 等）是
 # perf/interp-arch-opt-2 分支快照（Round AH 收口时点）。wave2 语义轮
 # （errorInfo/IO/OO 可见性/dict/expr，367 提交）落在其后，热径有新增
 # 簿记——本分支今日实测（指令数，确定性口径）：

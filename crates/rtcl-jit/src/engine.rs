@@ -25,7 +25,7 @@ pub mod js {
     /// Compile `bytes` and instantiate it against the embedder-supplied
     /// import object.  Mirrors `new WebAssembly.Instance(new
     /// WebAssembly.Module(bytes), imports)` — synchronous, so the module
-    /// must stay small (per-proc modules are <4KB, HANDOFF §5).
+    /// must stay small (per-proc modules are <4KB, docs/JIT-WASM-GC.md).
     pub fn instantiate(bytes: &[u8], imports: &Object) -> Result<JitInstance, JsValue> {
         // Uint8Array::from copies; the module section of the resulting
         // wasm keeps its own copy of everything it needs, so the caller's
@@ -57,7 +57,7 @@ pub mod js {
 #[cfg(feature = "jit-native")]
 pub mod native {
     //! wasmtime-backed native instantiation — lands with JIT M1
-    //! (HANDOFF §5), together with the first native bench target.  The
+    //! (docs/JIT-WASM-GC.md), together with the first native bench target.  The
     //! emitter in [`crate::emit`] is engine-agnostic; only this module
     //! changes.
 }

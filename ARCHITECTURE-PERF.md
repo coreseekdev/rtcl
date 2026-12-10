@@ -1,9 +1,12 @@
 # rtcl architecture review — where the remaining order-of-magnitude lives
 
-> **状态横幅（2026-10-07）**：本文是 2026-10-02..04 的历史分析，其中
-> "argument binding by name ~7x" 的主要缺口已由 E2 slot locals、G13
-> 链接键缓存、G18 env-only 标志关闭；bench 数字已过时（当前见
-> `bench/BASELINE.md` 尾部与 `docs/PRODUCTION.md`）。分解方法论与
+> **状态横幅（2026-12-10 更新）**：本文是 2026-10-02..04 的历史分析；
+> 其中 "argument binding by name ~7x" 已由 E2 slot locals、G13 链接键
+> 缓存、G18 env-only 标志关闭，E1/E2/F/C/D 各系列均已落地（proc_fib
+> 3.0→1.8×）。当前性能数字以 `bench/BASELINE.md` 与
+> `judge/gates/bench/run.sh` 为准；当前正确性门禁基线（judge 97/0、
+> sweep 0、io 481/0、zlib 68/4、wasm 三轨构建绿）见 `ARCH-TODO.md` §0。
+> JIT 仍暂停（路线 C，`docs/JIT-WASM-GC.md`）。下文分解方法论与
 > "call machinery 1.6× vs binding 7×" 的结论仍有参考价值。
 
 Consolidated view after the 2026-10-02..04 architecture series (parse cache,
@@ -168,7 +171,7 @@ per-call dead work in call_proc:
   (89.7-99.0 → 80.4-83.1ms interleaved vs F1); dloop/fe_bench neutral.
 Full notes in BASELINE.md "F1"/"F2".
 
-### JIT (HANDOFF §5, M0-M4) — after the interpreter plateaus
+### JIT (docs/JIT-WASM-GC.md, M0-M4) — after the interpreter plateaus
 Tcl → wasm per-proc modules, interpreter stays as fallback.  The slot-
 locals work (E2) is a prerequisite in spirit: the JIT's frame layout is
 exactly the dense-slots repr, and the locals-table builder becomes the

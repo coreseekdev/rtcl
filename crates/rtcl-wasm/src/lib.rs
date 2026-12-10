@@ -255,7 +255,7 @@ mod rtcl_handle {
             Ok(self.interp.unregister_dyn_module(bare))
         }
 
-        /// Inject the JS filesystem data plane (HANDOFF §10quinter): the
+        /// Inject the JS filesystem data plane (git history（原 HANDOFF §10quinter）): the
         /// object's methods serve `open`/`file`/`source`/`glob`/`cd`/`pwd`
         /// — see fs_bridge.rs for the method contract.  The channel protocol
         /// face stays native; a memory-fs or OPFS-worker implementation both

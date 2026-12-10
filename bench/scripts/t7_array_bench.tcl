@@ -1,5 +1,5 @@
 #!/usr/bin/env tclsh
-# T7 数组基准（HANDOFF §4 T7：P5 + 数组元素读写）。
+# T7 数组基准（git history（原 HANDOFF §4 T7）：P5 + 数组元素读写）。
 #
 # 环境变量 T7_CASE 选案例，脚本自己用 clock microseconds 计整段时间
 # （rtcl 的 time 只报整数微秒，亚微秒一律整段墙钟），打印该案例的

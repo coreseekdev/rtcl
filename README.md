@@ -19,10 +19,16 @@
   [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)）
 - **双引擎**：字节码 VM（主）+ 树遍历（语义回退），`judge/sweep.sh`
   双引擎差分 0 分歧
+- **通道 / I/O**：io.test 481/0（tclIO.c 阶段机、fcopy 方向律、事件泵、
+  TIP#398 退出冲刷）；Tcl 9 byte-array 双表示（binary/`\x` 字节身份）
+- **zlib**：预设字典（FDICT）全链路；miniz_oxide fork + vendor
+  （`vendor/miniz_oxide`，0.9.1 + deflate/inflate 字典历史），
+  zlib.test 68/4（余 4 为 deflate 布局与系统 zlib 的字节差）
 - **WASM 主目标**：wasm-bindgen 绑定（exec / JS 命令注册 / puts 路由 /
-  实例隔离），node 测试套件（`node test.js`）；原生外部能力
-  （iconv 宽表编码、libc 本地时区）均为**可选 feature**，wasm 构建不
-  依赖任何外部 C 库
+  实例隔离），node 测试套件（`node test.js`）；三轨构建全绿：
+  wasm32-unknown-unknown 默认轨、Core Profile（`--core`）、
+  wasm32-wasip1（`--wasi`）；原生外部能力（iconv 宽表编码、libc
+  本地时区）均为**可选 feature**，wasm 构建不依赖任何外部 C 库
 - **性能**：基准 oracle 为 tclsh 9.1.0（2026-11-26 起）——逐面对比
   数字与负结果台账见 bench/BASELINE.md（关键路径已达到或超过 tclsh）；
   历史微基准数字是 tclsh 8.6.17 时代建立，9.1 全套重测列 TODO
@@ -45,9 +51,9 @@
 
 ```bash
 cargo build --release
-./target/release/rtcl -f script.tcl   # 执行脚本（注意 -f）
-./target/release/rtcl -c "puts hello" # 内联求值
-./target/release/rtcl -i              # REPL
+./target/release/rtcl script.tcl   # 执行脚本（argv[1] 位置参数）
+./target/release/rtcl              # tty = REPL；管道 = 执行 stdin 脚本
+echo 'puts hello' | ./target/release/rtcl
 ```
 
 ### 最小默认构建（default-members）
@@ -129,12 +135,15 @@ rtcl/
 │   ├── rtcl-wasm/     # wasm-bindgen 绑定（浏览器主目标）
 │   ├── rtcl-cli/      # 命令行接口
 │   └── rtcl-expect/   # expect 风格进程自动化
+├── vendor/miniz_oxide # 预设字典 fork（coreseekdev, rtcl-dictionary）
 ├── judge/             # 判官：tclsh 官方测试提取语料 + 双引擎差分
-│   ├── run.sh         #   88 文件逐字节判定（oracle 默认 tclsh9.1）
+│   ├── run.sh         #   97 文件逐字节判定（oracle 默认 tclsh9.1）
 │   ├── sweep.sh       #   双引擎差分（0 分歧门槛）
 │   └── extract/       #   tclsh 测试套件 -> 语料的机械提取器
 ├── bench/             # 性能台账 BASELINE.md + 基准脚本
-└── docs/PRODUCTION.md # 生产就绪状态
+├── docs/              # HISTORY（时间线）/ ACCEPTANCE（缺口账）/
+│                      # PRODUCTION / DIVERGENCES 等
+└── ARCH-TODO.md       # 架构状态账（已完成一行式 + 当前余项）
 ```
 
 ## 高性能 Rust 规范
@@ -159,8 +168,11 @@ cargo build -p rtcl-wasm --target wasm32-unknown-unknown
 cargo test -p rtcl-vm --no-default-features --features rtcl_std --lib
 ```
 
-全绿才可提交；判官/差分必须用刚构建的二进制（防陈旧二进制假绿；
-worktree 门禁用 `judge/gates/`，多 agent 纪律见 Agent.md）。
+全绿才可提交；判官/差分必须用刚构建的二进制（防陈旧二进制假绿）。
+一次跑全部门禁：`bash judge/gates/quick-gates.sh <tag>`（18 步，约
+5 分钟：judge/crash/probes/vm 特性组合/wasm32/minimal-default/
+tcl-stdlib/perf-lint/fuzz/bench）；`all-gates.sh` 另加 sweep 与
+workspace 测试（约 25 分钟）。多 agent 纪律见 `Agent.md`。
 
 ## 与标准 Tcl 的差异
 
@@ -186,9 +198,9 @@ tclsh 约 996——超限同样报 `too many nested evaluations`，不是崩溃�
 | 目标 | 状态 |
 |---|---|
 | 原生（Linux/macOS/Windows） | ✅ |
-| wasm32-unknown-unknown（主目标） | ✅ ~2.1MB（wasm-bindgen 产物）+ node 测试套件 |
-| wasm32-wasip1 | ✅ |
-| no_std + alloc（embedded 特性） | ✅（quick-gates `vm-embedded` 门在位） |
+| wasm32-unknown-unknown（主目标） | ✅ 默认轨 + Core Profile（`--core`）；node 测试套件 |
+| wasm32-wasip1 | ✅（`build.sh --wasi`） |
+| Rust 宿主内嵌（embedded 特性） | ✅（quick-gates `vm-embedded` 门在位） |
 
 ### 可选特性（外部依赖开关）
 
@@ -206,10 +218,12 @@ tclsh 约 996——超限同样报 `too many nested evaluations`，不是崩溃�
   S/D/M/E 四种格式全支持，含 iso2022-*），表不可用时才回退 iconv/
   字节直映。Tcl 9.1 的 `.enc` 文件仍在 `tcl_library/encoding`（格式未
   变），默认路径随 9.1 对齐迁移一并切换。
-- `libc` 依赖只在 unix 且 `clock` 开启时引入；iconv 后端仅在
-  `cfg(all(unix, feature = "iconv"))` 下编译（wasm 天然关闭）。
-- wasm32 构建（rtcl-wasm）用 `default-features = false` 的安全子集，
-  不含 iconv/libc；`puts` 经 HostConsole 落 JS 回调。
+- `libc` 依赖由 `clock`/`net`/`exec` 任一特性引入（unix）；
+  三者皆关的精简组合走 std 近似（seek/阻塞旗标降级），仍可构建。
+  iconv 后端仅在 `cfg(all(unix, feature = "iconv"))` 下编译。
+- wasm32 构建（rtcl-wasm）默认轨用 `default-features = false` 的安全子集，
+  不含 iconv/libc；wasi 轨因 `clock` 链接 libc crate（纯 Rust 声明，
+  无外部 C 库）；`puts` 经 HostConsole 落 JS 回调。
 - 无用的 `glob`/`anyhow`/`annotate-snippets` 依赖已移除。
 
 ## 许可

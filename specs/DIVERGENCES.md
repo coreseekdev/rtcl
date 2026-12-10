@@ -671,7 +671,7 @@ for/foreach/for 四构形的 catch 无体帧钉段 + 尾段未捕获最小复现
 
 ## 2026-11-16b 组 6/7 小尾巴 + 两轮移交残差收口（judge 88/88；probes 378/36——基线 373/41，翻绿 bn13/pbr3/probe1/ivars2/tclns；workspace tests 全绿）
 
-HANDOFF §10.1 组 4（dict 残差）+ 组 5（小尾巴）+ 2026-11-14 节 5 条 EI 相邻
+git history（原 HANDOFF §10.1） 组 4（dict 残差）+ 组 5（小尾巴）+ 2026-11-14 节 5 条 EI 相邻
 残差 + var-order 组移交的 oo2.r4，逐例三选一定调：
 
 **A. dict 残差**
@@ -798,7 +798,7 @@ dict/alias 6 形）+ bnprobe2 repr 行归一化。probe 数字：373/41 →
 
 ## 2026-11-16 OO 可见性组收口（judge 88/88；probes 373 pass / 41 fail（含新固化 oo21/oo22）；order.probes 48/48；workspace tests 1420/0）
 
-HANDOFF §10.1 组 3（OO 可见性面，~10 例）全数定调入账。基线探针
+git history（原 HANDOFF §10.1） 组 3（OO 可见性面，~10 例）全数定调入账。基线探针
 362/50 → 371/41：oo1、oo4 本组收口，**连带修复 order 组 7 个挂账**
 （cmds/dict_p40/ic/ic2/info2/p40/topcmds——根因同为 history 命令列名）。
 新固化探针 judge/probes/oo21.tcl（methodtype/forward/ctor-dtor/Slot 面）
@@ -1172,7 +1172,7 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
 - file+io 净重 164KiB raw（≈56KiB gzip，本体 6%）——外置动机是浏览器
   里 std::fs 必败（功能诚实性），不是尺寸。
 - 外置形态：通道协议面留原生（反射通道机制已在），数据面走 HostFs
-  宿主服务（HostConsole/HostClock 同款缝）——详见 HANDOFF §10quinter。
+  宿主服务（HostConsole/HostClock 同款缝）——详见 git history（原 HANDOFF §10quinter）。
   尚未实现。
 - feature 图修复：event→io 解耦后 `(std,dynmod)` 构建可达（含无
   regexp 构建的 parse_index_int cfg bug）。
@@ -1217,7 +1217,7 @@ ARE 的 quoting 细目/collating 元素/反向引用组**起点偏移为 indexOf
 - **wasm 可选特性门控**（rtcl 定位=网页 command dispatcher）：`net`
   （socket，TCP 仅原生）与 `load-cmd`（load/unload 动态加载）从
   rtcl_std 拆出、默认仅原生；wasm 构建显式不含 → info commands 计数
-  wasm=98/原生=101（可选差异，记录于 HANDOFF）。纯 Rust/纯 Tcl 面
+  wasm=98/原生=101（可选差异，记录于 docs/HISTORY.md）。纯 Rust/纯 Tcl 面
   （coroutine/zlib crc32/adler32/fcopy/case/history）全平台保留。
 
 ## 2026-11-12 哈希/迭代序对齐 + 命令面补齐（judge 88/88；order.probes 48/48）

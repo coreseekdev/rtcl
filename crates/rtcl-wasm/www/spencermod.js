@@ -2,7 +2,7 @@
 // 语义 wrapper（单一注册源：rtcl-worker.js 与 dynmod-test.html 共用，
 // 各宿主 handle 只 register 一次，勿重复注册）。
 //
-// 结构（HANDOFF §10tredecimus）：
+// 结构（git history（原 HANDOFF §10tredecimus））：
 //   - www/spencermod.wasm = native 同源 Spencer 引擎侧模块（数值 ABI +
 //     envelope 字节交接）：exec = 单次/全部匹配（跨度表），about =
 //     `regexp -about` 分析面（native 输出逐字段对齐，oracle =

@@ -1,4 +1,4 @@
-//! JsFs — the JS-side [`HostFs`] data plane (HANDOFF §10quinter).
+//! JsFs — the JS-side [`HostFs`] data plane (git history（原 HANDOFF §10quinter）).
 //!
 //! The host registers a JS object via `RtclHandle::set_fs(fs)`; its
 //! methods are the data plane for `open`/`file`/`source`/`glob`/`cd`/

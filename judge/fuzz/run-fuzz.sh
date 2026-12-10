@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X9 差分模糊门禁（ARCH-TODO 第二轮审查 R-A.3/X9）：固定种子生成 →
+# X9 差分模糊门禁：固定种子生成 →
 # oracle 与 rtcl 各跑一遍 → cmp 输出。不存 oracle 基线（每次现跑，
 # 两边合计 <1 秒）。红时用 ddmin2.py 自动压最小操作序列。
 #

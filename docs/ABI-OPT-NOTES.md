@@ -4,7 +4,7 @@
 > + 已做优化序 + 候选清单（含 feat/rtcl-wasi 蓝本借鉴，逐条
 > 内容/收益/成本/风险/时点）。候选 a（ABI 版本 export）本轮落地，
 > 其余候选定性归档。
-> 关联：`docs/JIT-WASM-GC.md` §3（ABI v2 定稿）、`HANDOFF.md`
+> 关联：`docs/JIT-WASM-GC.md` §3（ABI v2 定稿）、`docs/HISTORY.md`
 > §10duodevicesimus（fast 调用协议）/§10vicesimusprimus（C-float）/
 > §10vicesimustertius（wasi 蓝本激活）、`crates/rtcl-jit/src/abi.rs`
 > （单一事实源）。
@@ -65,7 +65,7 @@
   加载后比对，不匹配 → init-error（防 HTTP 缓存旧模块 + 新 worker
   的错配——`?v=` 参数只是缓解，这是硬校验）。
 - **蓝本来源**：wasi 线 C ABI 面 `rtcl_abi_version`（abi-v2 feature：
-  `ABI: 2` 协商过，init(2)→handle 1，HANDOFF §10vicesimustertius）。
+  `ABI: 2` 协商过，init(2)→handle 1，git history（原 HANDOFF §10vicesimustertius））。
   本家无版本字段的根因：宿主与模块同构建发布（in-process 发射），
   从未需要；towasm 产物（跨引擎/跨构建消费）与 pkg/worker（HTTP
   缓存）两个面把「同构建」假设打破了。

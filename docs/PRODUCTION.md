@@ -1,12 +1,11 @@
 # rtcl 生产就绪状态 (2026-10-07)
 
-> **2026-11-25 对标更新**：项目对标版本由 tclsh 8.6.17 改为 **Tcl
-> 9.1.0**（官方 release [core-9-1-0](https://github.com/tcltk/tcl/releases/tag/core-9-1-0)，
-> 参考源码与本地构建见 `.refer/tcl910/`），judge/probes/extract 的
-> oracle 已切换（`JUDGE_ORACLE=tclsh` 可指回 8.6.17）。**实测**：judge
-> 88/88 语料文件对 9.1.0 逐字节一致；探针档案 312/437——125 项
-> 8.6→9.1 语义差是迁移面（见 TODO.md「对标迁移」）。本文余下的差异
-> 分析与判定数字是对历史 oracle tclsh 8.6.17 建立的事实记录。
+> **2026-12-10 状态**：对标 **Tcl 9.1.0**（oracle
+> `.refer/tcl910/inst/bin/tclsh9.1`）。当前门禁：judge 97/0、sweep 0、
+> probes 0 新增 DIFF、crash 134/134、io 481/0、zlib 68/4、unit 904/904、
+> oo 315/57、wasm 三轨构建绿（基线表见 `ARCH-TODO.md` §0；缺口账见
+> `docs/ACCEPTANCE.md`）。本文正文的 8.6.17 差异分析与性能判定数字是
+> 历史记录，阅读时以顶部状态与各账本为准。
 
 **判定：生产可用** — 浏览器 WASM VM 场景为主目标的嵌入式 Tcl 解释器。
 本文件整理与标准 tclsh 8.6.17 的差异分析、性能定位与部署状态。

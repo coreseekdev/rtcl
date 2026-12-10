@@ -9,7 +9,7 @@
 > profile）为增量；结果层不综合（master 产物已同时比 wasi 更小更强：
 > pkg 2.01MiB < wasi 2.25MB（10vicesimustertius 实测），且 99 命令 +
 > 字节码 VM vs 树走查）。
-> 关联：`HANDOFF.md` §10quinter（file/io 评估定调）/§10septem（json
+> 关联：git history（原 HANDOFF §10quinter，file/io 评估定调）/§10septem（json
 > 外置）/§10tertio（dynmod ABI v2）/§10tredecimus（spencermod）/
 > §10decimus（OPFS）/§10undecimus（regexp+encoding 外置）/§10sexter
 > （CommandFunc 表定调 + wasm-opt）。
@@ -27,7 +27,7 @@ wasm-bindgen + wasm-opt -Oz 之后；gzip = pkg 压缩面。
 | **侧模块 spencermod.wasm** | **120KB**（独立构建） | 本体小 + 热路径侧载的样板：native 同源 Spencer 引擎，数值 ABI + envelope 交接；regsub/捕获/选项全集对齐 native | 完成（§3 规范正文以此为参照实现） |
 | **clock + package** | 净重 **85KiB** raw（perf 轨剥离实测 −85,307） | ~~候选拆分~~ → **落地（2026-11-19，方案 a = JS dynmod）**：wasm 的 clock 本是 UTC-only stub（libc 不进 wasm），package 是 pkgIndex 面——JS 面（clockpkgmod.js）同面补回并**升级**：本地时区 + IANA `-timezone`（Intl tzdata 求值）+ 完整 D-24/D-25 行为矩阵移植 | 完成（§4 记录定调；计数面零变化） |
 | **stdlib proc** | 0（wasm） | ui/http/log/rules 等是 Tcl 源码（`load_*` 注入），非 wasm 代码 | 非议题 |
-| **C-float / C-lazy** | — | float 快车道（feature 默认 off，off 轮零成本）/ lazy-string（wasm 默认 on） | 已落地（HANDOFF §10vicesimusprimus / §10vicesimus） |
+| **C-float / C-lazy** | — | float 快车道（feature 默认 off，off 轮零成本）/ lazy-string（wasm 默认 on） | 已落地（git history（原 HANDOFF §10vicesimusprimus）  / git history（原 HANDOFF §10vicesimus）） |
 
 本体数字链（perf 轨，wasm-opt 后，2026-11-19 clock/package 剥离后）：
 raw **2.61MiB**（2,739,147）→ pkg **1.94MiB**（2,031,839）→ gzip

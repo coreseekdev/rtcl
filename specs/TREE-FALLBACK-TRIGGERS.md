@@ -1,6 +1,6 @@
 # 树引擎回落触发点全清单（T13 产出，2026-11-26）
 
-> 只列不改。这是 HANDOFF「审计后续轮」§3.3（树引擎去留）的决策输入：
+> 只列不改。这是 git history（原 HANDOFF「审计后续轮」§3.3）（树引擎去留）的决策输入：
 > 每个触发点给出触发条件、复现、VM 补齐还缺什么。基线 migrate/ns91
 > （perf/wave2 + T1/T2）。扫源：`RTCL_NO_BYTECODE`、`bytecode_applicable`、
 > `fallback`、`mark_index_overflow`、`PARSE_CACHE_MAX_SCRIPT`、
@@ -37,7 +37,7 @@ fallback）。**故真实回落面 = F2/F3/F4/F5/F6；F1 已收（D2 宽操作
   （同 `mark_index_overflow` 通路）。置 `fallback=true`，整单元落树。
 - **复现**：`bash judge/audit-cases/big-unit.sh`（约 5900 个 for；
   小单元 errorInfo 同 tclsh、大单元多一层 `invoked from within "set x …"`）。
-- **VM 补齐**：码表第二步（HANDOFF §3.2）——跳转改宽形或相对 i32；
+- **VM 补齐**：码表第二步（git history（原 HANDOFF §3.2））——跳转改宽形或相对 i32；
   `Call`/`DynCall` 的 argc 宽形；常量索引已有 `PushConstWide` 但
   `get_const` 仍 u16 通路。补齐后 F1 消失（大单元照常编译）。
 - **tclsh 对照**：tclsh 9.1.0 同场景照常编译执行（经典字节码引擎，

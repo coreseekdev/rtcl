@@ -28,7 +28,7 @@
 - [ ] `array default`（影响 append/incr/lappend，单独钉语义）/`array for`。
 - [ ] 新选项线：`regsub -command`、`lsearch -stride`、`clock add weekdays`、`clock scan -validate`、`chan configure -inputmode`、`encoding user`、`exec -encoding`、`subst -backslashes/-commands/-variables`、`vwait` 新选项（socket -nodelay/-keepalive 探针钉形待补。
 - [ ] utility 族清单面对拍：`readFile`/`writeFile`/`foreachLine`/`tcl::process`/`tcl::idna`、`package files`。
-- [ ] 移除项：`case` 命令、`puts`/`read` 旧变体、`trace variable|vdelete|vinfo`（9.0 移除清单；rtcl 仍暴露 `case`）。
+- [ ] 移除项：`case` 命令、`puts`/`read` 旧变体（9.0 移除清单；rtcl 仍暴露 `case`；`trace variable|vdelete|vinfo` 已删）。
 - [ ] `::tcl::` 命名空间命令集余量（9.1 共 27 个）+ `::tcl::pkgconfig` 键集余量（`dllfile,runtime` 等）。
 
 ### T5 namespace / 变量模型

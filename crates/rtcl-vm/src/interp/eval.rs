@@ -1149,7 +1149,19 @@ impl Interp {
             None
         };
         if let Some(k) = &step_key {
-            self.exec_step_stack.push(k.clone());
+            // 入口快照：本调用动态范围内后加的执行 trace 不参与本帧
+            // 的 step 事件（trace-36/37/38）。
+            let ids: Vec<u64> = self
+                .exec_traces
+                .get(k)
+                .map(|v| {
+                    v.iter()
+                        .filter(|t| t.ops.iter().any(|o| o == "enterstep" || o == "leavestep"))
+                        .map(|t| t.id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.exec_step_stack.push((k.clone(), ids));
         }
         // D-39① ensstep 批（2026-11-30）：std 族 ensemble 命令的改写形
         // 步事件对。oracle 9.1 的 string/dict/namespace/info/file/chan/
@@ -1349,7 +1361,6 @@ impl Interp {
         mut restore: Option<&mut Option<perf_guard::SymId>>,
     ) -> Result<Value> {
         let cmd_name = args[0].as_str();
-
         // Resolution cache (tclsh's resolved command tokens): the probe
         // costs two Fx hashes and reproduces the winner the chain below
         // produced for this (namespace, name, table generation) — the

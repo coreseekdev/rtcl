@@ -28,7 +28,7 @@
 | zlib.test | 68 / 0（4 例引擎布局差 → acceptance skip + self-oracle，见 §1） |
 | unit（rtcl-vm） | 904 / 904 |
 | error.test | 318 / 0 |
-| trace.test | 250 / 23（余：append/lappend 读写序、element reset、command trace 生命周期、dynamic traces） |
+| trace.test | 273 / 0（17 约束跳过：memory/testcmdtrace/testevalobjv/emptyTest） |
 | oo.test | 315 / 57（余项见 §1） |
 | clock-gate | 3 / 0（对拍覆盖 83%，余差见 §1） |
 | fuzz（4 件套） | PASS |
@@ -43,7 +43,6 @@
 | oo.test 余 57 | `oo::singleton` mixin、`-errorstack` 合成帧、`::oo::ObjN` 跨 interp 全局计数、`nextto` usage 角落 | 机制已建（类链/委托/槽/可见性），余为细节面 |
 | clock 余差 | clock.test 对拍余 1482 面：msgcat idx-tree 缓存序、tclGetDate lexer 数字域、%E 长尾、DST-hole 相对秒、debug 构建 tm::path | `judge/clock-gate` 在岗 |
 | socket 阻塞 connect 事件泵 | `io-29.34` 类：connect 等待中的嵌套事件循环（Tcl_OpenTcpClient 对位）未展开 | 需事件泵在阻塞连接期间可重入 |
-| trace.test 余 23 | append/lappend 的 read-modify-write trace 序（3.1/3.2）；元素 reset 缓存（16.7/16.14）；command trace rename/delete 生命周期（20.8/20.9/20.10、25.x）；dynamic trace 创建/删除（36–39）；exec alias（21.11） | 逐族机制修正，trace 模块 owner |
 | X3 余量 | VT(0x0b) 词间空白面（现不可达；理论边界） | parser token 级，暂不触达 |
 | X6/X7 余量 | 变量核心类余量（用户可达面已闭）；空基名数组 trace 的 `""`/`":"` 键域悖论 | trace 按 Var 定位；模糊门禁盯守 |
 
@@ -159,7 +158,7 @@
 - [x] **JIT 直调完全合并**：删除 `jit_call_proc_direct`（392 行独立 proc 调用实现），rtcl-jit host/fast 统一 `dispatch_values → call_proc`；JIT 直调现在与解释器同源触发 trace/statics/errorInfo。`cargo test -p rtcl-jit` 全绿。
 - [x] **ReturnOptions 单源**：`interp/return_opts.rs` 唯一渲染 `-code/-level/-errorcode/-errorinfo/-errorline/-errorstack/-data/-during`，layout 策略（raise/payload-first/parse-stack-last/return-with-ec/no-ec）内聚；catch/try/error 包装器改薄。
 - [x] **ErrorState 收拢**：19 个 `err_*` 字段迁入 `interp/error_state.rs`（单 owner），删除只写不读的 `err_boundary_line`；`take_payload()` 统一一次性消费 `-data/-during`；`-errorstack` 的 INNER/pending/calls/call_body/uplevel 收进子结构 `ErrorStack` 并由其唯一渲染。
-- [x] **trace 9.0 移除面**：`trace variable|vdelete|vinfo` 子命令删除（~98 行 legacy 实现），bad-option 表回归 `add, info, remove`；`trace info` wrong-args usage 按 type 动态渲染。trace.test 50→23（EXEC_OPS 9.1 序；重入守卫按 (var,elem,op) 精确；read 处理器删变量后停止快照；unset 帧级 upvar 别名随目标消耗；元素 unset 先摘记录后火、name1=base/name2=elem、整数组元素 trace 删除后火；proc 重定义触发 delete trace；unset traces 注册序）。
+- [x] **trace 9.0 移除面**：`trace variable|vdelete|vinfo` 子命令删除（~98 行 legacy 实现），bad-option 表回归 `add, info, remove`；`trace info` wrong-args usage 按 type 动态渲染。trace.test 50→0（EXEC_OPS 9.1 序；read/write 共享 VAR_TRACE_ACTIVE 目标位、unset 独立；活火链逐条现取（回调删除的后续 trace 哑火）；元素 unset 先摘记录后火、直接/编译单元 name1 分界；整数组删除重建按 Var 身份判读/写结果；lappend 读阶段发 read trace、append 不发；命令 trace 前置火（rename/delete 可重入）且 delete 在摘链后火；执行 trace 入口快照（动态新增不参与本帧）；成员 trace 经真实分派（string ensemble）；别名目标在全局上下文求值）。
 - [x] **ErrorState 私有化首片**：`-data/-during` 字段改私有，经 `data()/during()/take_data()/set_data()/set_during()` 访问；payload 生命周期只属 error_state.rs。
 - [x] **门禁环境固定（首片）**：probes 两侧固定 `</dev/null`（消除 stdin 类型导致的 seek/tell 假 DIFF）；sweep 排除恒挂 bn14（`1<<99999999`，probes 门已覆盖）。H2 test-support 探针仍待基线重录。
 - [x] **info 子命令名册单源**：`interp/cmd_meta.rs` 提供 canonical/ensemble 两视图（同集合、序不同）；misc/namespace 引用同一常量；`roster_matches_registry` 测试绑定 registry 静态拆分表，漂移即红。

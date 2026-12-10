@@ -199,7 +199,15 @@ pub(crate) fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Valu
             n
         }
     });
+    // tclsh 在目标解释器的**全局**上下文求值别名目标词（别名在
+    // `namespace eval a` 内调用时 `y -> x` 仍解析 ::x，trace-21.11）。
+    let saved_ns = std::mem::replace(&mut interp.current_namespace, interp.ns_root);
+    let saved_in = interp.cmd_lookup_in.take();
+    let saved_lookup_ns = interp.cmd_lookup_ns.take();
     let r = interp.dispatch_values(&full_args);
+    interp.current_namespace = saved_ns;
+    interp.cmd_lookup_in = saved_in;
+    interp.cmd_lookup_ns = saved_lookup_ns;
     interp.ens_rewrite = saved_rw;
     match r {
         Err(e)

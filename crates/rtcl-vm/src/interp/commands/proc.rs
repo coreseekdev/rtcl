@@ -1818,6 +1818,24 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
+    // Command traces fire BEFORE the rename/delete (tclsh TclRenameCommand):
+    // the callback sees the command still in place and may itself rename or
+    // delete it (trace-20.8/20.9/20.10).  Names are fully qualified.
+    let fire_key = old_key.clone();
+    let display_old = super::namespace::qualify("::", &old_key);
+    let display_new = if new_key.is_empty() {
+        String::new()
+    } else {
+        super::namespace::qualify("::", &new_key)
+    };
+    if !new_key.is_empty() {
+        interp.fire_cmd_traces(&fire_key, &display_old, &display_new, "rename");
+        // 回调已把源命令改名/删除：本次 rename 无事可做（trace-20.9/20.10）。
+        if !interp.cmd.entries.contains_key(&old_key) {
+            return Ok(Value::empty());
+        }
+    }
+
     // A rename touching a Tier1-named command — either end — invalidates
     // compiled bodies (the old binding's fold may now be shadowed, or a
     // shadow just went away; the bump only costs those bodies the VM).
@@ -1839,7 +1857,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     if interp.oo.obj_contains(oo_old.as_str()) {
         super::oo::oo_rename(interp, &old_key, &new_key)?;
-        finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
+        finish_cmd_rename(interp, &old_key, &new_key);
         return Ok(Value::empty());
     }
 
@@ -1880,7 +1898,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // X4：resume 命令条目的表搬移走 cmd_mutate 单咽喉。
                 interp.cmd_mutate(&old_key, &new_key)?;
             }
-            finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
+            finish_cmd_rename(interp, &old_key, &new_key);
             return Ok(Value::empty());
         }
     }
@@ -1951,7 +1969,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.command_meta.insert(new_key.clone(), m);
             }
         }
-        finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
+        finish_cmd_rename(interp, &old_key, &new_key);
         return Ok(Value::empty());
     }
 
@@ -1960,7 +1978,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some(super::namespace::CmdFacet::Proc) = facet {
         interp.cmd_mutate(&old_key, &new_key)?;
         move_alias_origins(interp, &old_key, &new_key);
-        finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
+        finish_cmd_rename(interp, &old_key, &new_key);
         return Ok(Value::empty());
     }
 
@@ -1968,7 +1986,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some(super::namespace::CmdFacet::Ensemble) = facet {
         interp.cmd_mutate(&old_key, &new_key)?;
         move_alias_origins(interp, &old_key, &new_key);
-        finish_cmd_rename(interp, &old_key, &new_key, &old_name, &new_name);
+        finish_cmd_rename(interp, &old_key, &new_key);
         return Ok(Value::empty());
     }
 
@@ -2016,22 +2034,20 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     ))
 }
 
-/// Post-rename bookkeeping shared by the builtin and proc paths: move
-/// command traces to the new key, then fire rename/delete traces
-/// (tclsh fires them after the operation; callback errors are
-/// background errors and never fail the rename).
-fn finish_cmd_rename(
-    interp: &mut Interp,
-    old_key: &str,
-    new_key: &str,
-    old_name: &str,
-    new_name: &str,
-) {
+/// Post-rename bookkeeping shared by the builtin and proc paths: rename
+/// traces already fired before the operation, so only the registration
+/// moves; delete traces fire once the command is unlinked (callback
+/// errors are background errors and never fail the rename).
+fn finish_cmd_rename(interp: &mut Interp, old_key: &str, new_key: &str) {
+    // Rename traces fired before the operation and only the registration
+    // moves with the command; delete traces fire after the command is
+    // unlinked (a callback that renames it cannot resurrect a name:
+    // trace-20.12), consuming the registration.
     if new_key.is_empty() {
-        interp.fire_cmd_traces(old_key, old_name, "", "delete");
+        let display = super::namespace::qualify("::", old_key);
+        interp.fire_cmd_traces(old_key, &display, "", "delete");
     } else {
         interp.rekey_cmd_traces(old_key, new_key);
-        interp.fire_cmd_traces(new_key, old_name, new_name, "rename");
     }
 }
 

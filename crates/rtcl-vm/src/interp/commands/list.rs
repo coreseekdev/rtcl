@@ -425,6 +425,16 @@ pub fn cmd_lappend(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Ok(v);
         }
     }
+    // lappend 是 read-modify-write：读阶段触发 read trace（tclsh 实测；
+    // append 不触发——trace-3.1/3.2 钉形）。
+    if interp.n_trace_hosts != 0 {
+        let (base, elem) = match crate::interp::util::split_array_ref(var_name) {
+            Some((b, i)) => (b.to_string(), i.to_string()),
+            None => (var_name.to_string(), String::new()),
+        };
+        let elem_opt = (!elem.is_empty()).then_some(elem.as_str());
+        let _ = interp.fire_traces(&base, elem_opt, "read");
+    }
     let mut list = match interp.get_var(var_name) {
         Ok(v) => {
             let v = v.clone();

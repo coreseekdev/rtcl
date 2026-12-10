@@ -3003,6 +3003,11 @@ impl Interp {
                     // fire 一趟是可证空转且白付 resolve_loc/stamp_key 的
                     // 两次分配——read_var 同款门控前置（t7 micro-write
                     // 每迭代一发）。
+                    let host_before = if self.n_trace_hosts != 0 {
+                        self.array_host_ref(&self.resolve_loc(array_name))
+                    } else {
+                        None
+                    };
                     let fired = if self.n_trace_hosts != 0 {
                         self.fire_traces(array_name, Some(index), "write").map_err(
                             |e| {
@@ -3016,6 +3021,14 @@ impl Interp {
                         false
                     };
                     if fired {
+                        // 写回调把整个数组删除并重建：tclsh 的 set 结果
+                        // 为空串（trace-16.14；请求的写不再落到新数组）。
+                        if let Some(h0) = host_before {
+                            let h1 = self.array_host_ref(&self.resolve_loc(array_name));
+                            if h1.as_ref() != Some(&h0) {
+                                return Ok(Value::empty());
+                            }
+                        }
                         return Ok(
                             self.get_var(name).map(|v| v.clone()).unwrap_or_default()
                         );
@@ -3072,6 +3085,11 @@ impl Interp {
             // Write traces fire after the write lands; a trace error is
             // reported as the set's failure (trace-0.0) but the write
             // itself persists.  门控同快径（无宿主不付 resolve/stamp 分配）。
+            let host_before = if self.n_trace_hosts != 0 {
+                self.array_host_ref(&self.resolve_loc(&base))
+            } else {
+                None
+            };
             if self.n_trace_hosts != 0 {
                 self.fire_traces(&base, Some(&idx), "write")
                     .map_err(|e| {
@@ -3080,6 +3098,12 @@ impl Interp {
                             ErrorCode::Generic,
                         )
                     })?;
+                if let Some(h0) = host_before {
+                    let h1 = self.array_host_ref(&self.resolve_loc(&base));
+                    if h1.as_ref() != Some(&h0) {
+                        return Ok(Value::empty());
+                    }
+                }
             }
         } else {
             // Fast path: unqualified scalar write hitting an existing
@@ -3832,23 +3856,18 @@ impl Interp {
     /// {tb(j) j unset}、`unset ::tc(k)` 是 {::tc(k) k unset}——name1 =
     /// unset 写下的全名，C 阶段钉形）。
     pub fn unset_var_form(&mut self, name: &str, elem_trace_full: bool) -> Result<()> {
-        // 别名消耗（C1/U1）：unset 一个帧级 upvar 别名 = 目标 unset +
-        // 别名条目出表（tclsh Tcl_UnsetVar 的链接语义）。缺此则目标
-        // 被删后别名仍以“空值幻影”存活，read 返回 "" 而非报错
-        // （trace-16.3/10/17 钉形）。
+        // unset 一个链接名后：**保留链接**（set-old-7.9/upvar-3.6：
+        // 后续写经链接重建目标），但清掉别名自己的帧局部值（trace-16.x
+        // 的“空值幻影”根因：目标已删而缓存值仍在，read 返回 ""）。
         let alias = self.var_frame_idx().and_then(|fi| {
             let sym = self.syms.borrow().lookup(name)?;
-            if self.frames.get(fi)?.upvars.contains_key(&sym) {
-                Some((fi, sym))
-            } else {
-                None
-            }
+            self.frames.get(fi)?.upvars.contains_key(&sym).then_some((fi, sym))
         });
         let r = self.unset_var_form_inner(name, elem_trace_full);
         if r.is_ok() {
-            if let Some((fi, sym)) = alias {
+            if let Some((fi, _)) = alias {
                 if let Some(f) = self.frames.get_mut(fi) {
-                    f.upvars.remove(&sym);
+                    let _ = frame_local_remove(f, name);
                 }
             }
         }
@@ -3886,12 +3905,34 @@ impl Interp {
                     // 记录，再火——回调内 trace info 不再看到自身
                     // （trace-10.3）。
                     let (whole, elems) = self.take_elem_firing(&base, &idx, "unset");
-                    let stamp = stamp_key(&self.resolve_loc(&base), &self.syms);
-                    // 整变量组：name2 空（`x {} unset`）；元素组：
-                    // name1=base、name2=元素（`x 1 unset`）——tcl 9.1
-                    // trace-4.4/4.5/4.8 钉形。
+                    // 用删除前解析的 loc（局部数组=Frame → name1=base；
+                    // 全局数组=写下的全名）——删除后重解析会误导到同名
+                    // 全局（trace-4.4/4.5 vs c_trace 探针）。
+                    let stamp = stamp_key(&loc, &self.syms);
+                    // 9.1：全局数组的直元素 unset name1=写下的全名
+                    // （ta(k)/::tc(k)）；帧局部数组 name1=base
+                    // （trace-4.4/4.5 的 test 体局部形）。n2=元素。
+                    // tclsh 的编译单元把字面 `x(1)` 拆成 base/elem 传给
+                    // trace（name1=裸名）；只有最外层直接 eval（脚本
+                    // 顶层）才保留写下的全名。eval_depth 就是这条分界。
+                    let name1 = match &loc {
+                        VarLoc::Global(_)
+                            if self.eval_depth <= 1 && self.frames.is_empty() =>
+                        {
+                            Some(name.to_string())
+                        }
+                        _ => None,
+                    };
                     let _ = self.fire_scripts(
-                        &stamp, &base, Some(&idx), "unset", true, None, whole, elems,
+                        &stamp,
+                        &base,
+                        Some(&idx),
+                        "unset",
+                        true,
+                        name1.as_deref(),
+                        whole,
+                        elems,
+                        false,
                     );
                     let _ = elem_trace_full;
                     Ok(())
@@ -3901,9 +3942,31 @@ impl Interp {
                     // 同上（全名 / 裸名按调用方）。宿主在席（在席火），
                     // 火后抹该元素的记录。
                     let (whole, elems) = self.take_elem_firing(&base, &idx, "unset");
-                    let stamp = stamp_key(&self.resolve_loc(&base), &self.syms);
+                    // 用删除前解析的 loc（局部数组=Frame → name1=base；
+                    // 全局数组=写下的全名）——删除后重解析会误导到同名
+                    // 全局（trace-4.4/4.5 vs c_trace 探针）。
+                    let stamp = stamp_key(&loc, &self.syms);
+                    // tclsh 的编译单元把字面 `x(1)` 拆成 base/elem 传给
+                    // trace（name1=裸名）；只有最外层直接 eval（脚本
+                    // 顶层）才保留写下的全名。eval_depth 就是这条分界。
+                    let name1 = match &loc {
+                        VarLoc::Global(_)
+                            if self.eval_depth <= 1 && self.frames.is_empty() =>
+                        {
+                            Some(name.to_string())
+                        }
+                        _ => None,
+                    };
                     let _ = self.fire_scripts(
-                        &stamp, &base, Some(&idx), "unset", true, None, whole, elems,
+                        &stamp,
+                        &base,
+                        Some(&idx),
+                        "unset",
+                        true,
+                        name1.as_deref(),
+                        whole,
+                        elems,
+                        false,
                     );
                     let _ = elem_trace_full;
                     crate::interp::commands::list::set_error_code(
@@ -4433,6 +4496,7 @@ impl Interp {
             Some(name1),
             whole,
             elems,
+            true,
         )
     }
 
@@ -4569,6 +4633,7 @@ impl Interp {
             name1.as_deref(),
             whole,
             elems,
+            true,
         )
     }
 
@@ -4587,7 +4652,7 @@ impl Interp {
             Some(set) => set.firing_scripts(elem_id, op),
             None => (Vec::new(), Vec::new()),
         };
-        self.fire_scripts(&stamp, base, elem, op, true, Some(name1), whole, elems)
+        self.fire_scripts(&stamp, base, elem, op, true, Some(name1), whole, elems, true)
     }
 
     /// Element-only fire：不触发整变量组（tclsh 整数组 unset 的逐元素
@@ -4607,7 +4672,7 @@ impl Interp {
             Some(set) => set.firing_scripts(elem_id, op),
             None => (Vec::new(), Vec::new()),
         };
-        self.fire_scripts(&stamp, base, Some(elem), op, false, None, Vec::new(), elems)
+        self.fire_scripts(&stamp, base, Some(elem), op, false, None, Vec::new(), elems, true)
     }
 
     /// 快照火（移除后）：整变量组 + 指定元素组，从已摘除的快照触发。
@@ -4636,6 +4701,7 @@ impl Interp {
             Some(n1),
             whole,
             elems,
+            false,
         )
     }
 
@@ -4834,6 +4900,35 @@ impl Interp {
         self.trace_set_of(name).is_none_or(|s| s.is_empty())
     }
 
+    /// 活火链上的记录是否仍在册（trace-13.1：回调删后续 trace）。
+    /// 精确 (组, op, script) 命中即火——重复注册的同一脚本删掉一条时
+    /// 另一条仍在，tclsh 也会调用它。
+    fn trace_script_registered(
+        &self,
+        base: &str,
+        elem: Option<&str>,
+        op: &str,
+        whole_group: bool,
+        script: &str,
+    ) -> bool {
+        let elem_id = elem.and_then(|e| self.syms.borrow().lookup(e));
+        let Some(set) = self.trace_set_of(base) else {
+            return false;
+        };
+        if whole_group {
+            set.var
+                .iter()
+                .any(|t| t.script == script && t.ops.iter().any(|o| o == op))
+        } else {
+            elem_id.is_some_and(|e| {
+                set.elem_vec(e).is_some_and(|trs| {
+                    trs.iter()
+                        .any(|t| t.script == script && t.ops.iter().any(|o| o == op))
+                })
+            })
+        }
+    }
+
     /// 火循环（收集已完成）：守卫 + 组序 + 求值。整变量组先于元素组
     /// （A1E1，D-37⑦），组内 latest-first（T2 T1）；name1 缺省 = 裸基
     /// 名（元素 unset 全名形由调用方显式传，9.1 钉形）。
@@ -4847,13 +4942,23 @@ impl Interp {
         name1: Option<&str>,
         whole: Vec<String>,
         elems: Vec<String>,
+        live: bool,
     ) -> Result<bool> {
         // 重入守卫按 (变量, 元素, op) 精确：tclsh 在同一 Var 的读/写
         // trace 活跃期间仍允许 unset trace（trace-16.x 钉形：read/write
         // 回调 unset 必须触发 unset 处理器），同 op 自递归才跳过。
-        let guard = match elem {
-            Some(e) => format!("E\x00{}\x00{}\x00{}", stamp, e, op),
-            None => format!("W\x00{}\x00{}", stamp, op),
+        // read/write 共享同一目标活动位（tclsh VAR_TRACE_ACTIVE：write
+        // 回调里读同变量不再触发 read trace），unset 独立（read/write
+        // 回调可 unset——trace-16.x）。
+        let guard = match op {
+            "read" | "write" => match elem {
+                Some(e) => format!("V\x00{}\x00{}", stamp, e),
+                None => format!("V\x00{}", stamp),
+            },
+            _ => match elem {
+                Some(e) => format!("E\x00{}\x00{}\x00{}", stamp, e, op),
+                None => format!("W\x00{}\x00{}", stamp, op),
+            },
         };
         if !self.trace_active.insert(guard.clone()) {
             return Ok(false);
@@ -4896,7 +5001,18 @@ impl Interp {
             // tag 先于其后的报错 handler)；read/write 仍 latest-first。
             let whole: Vec<String> = if op == "unset" { whole } else { whole.into_iter().rev().collect() };
             let elems: Vec<String> = if op == "unset" { elems } else { elems.into_iter().rev().collect() };
-            for s in whole.into_iter().chain(elems) {
+            for (group, s) in whole
+                .into_iter()
+                .map(|s| (true, s))
+                .chain(elems.into_iter().map(|s| (false, s)))
+            {
+                // tclsh 在触发链上**逐条现取**：回调里 trace remove 掉
+                // 的后续记录不再调用（trace-13.1：5 与 1 仍火，2/3/4
+                // 被 delTraces 摘除即哑）。快照火（unset 等记录已整体
+                // 摘除）不查。
+                if live && !self.trace_script_registered(base, elem, op, group, &s) {
+                    continue;
+                }
 // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
                 let cmd = crate::interp::trace_invoke::compose_callback(
                     &s,
@@ -5294,6 +5410,9 @@ impl Interp {
                 Some(_) => self.is_array_semantic(&base),
             },
         };
+        let host_before = idx
+            .as_ref()
+            .and_then(|_| self.array_host_ref(&self.resolve_loc(&base)));
         if fire {
             if let Some((hl, ti)) = &alias_fire {
                 if let Err(e) = self.fire_traces_loc(hl, ti, "read", name) {
@@ -5311,6 +5430,20 @@ impl Interp {
                     ErrorCode::Generic,
                 ));
             }
+        }
+        // 读回调把整个数组删除并重建：tclsh 对原元素读报 no such
+        // element（新数组是另一个 Var——trace-16.7）；元素级删除/重
+        // 建（宿主不变）仍读新值（trace-16.5）。
+        if let Some(h0) = host_before {
+            if let Some(h1) = self.array_host_ref(&self.resolve_loc(&base)) {
+                if h1 != h0 {
+                    return Err(Error::runtime(
+                        format!("can't read \"{}\": no such element in array", name),
+                        ErrorCode::NotFound,
+                    ));
+                }
+            }
+            // 数组整体消失（未重建）：get_var 给出 no such variable。
         }
         self.get_var_at(name, site).cloned()
     }

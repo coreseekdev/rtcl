@@ -419,6 +419,27 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
     }
+    // Execution traces on a member (`trace add execution
+    // ::tcl::string::equal …`) require the member to be a real dispatch:
+    // tclsh's `string` is an ensemble and the subcommand invocation is a
+    // command of its own (trace-39.1).  Only the family form re-routes;
+    // the split-form entry (args[0] = `::tcl::string::<sub>`) is already
+    // the traced dispatch.
+    let invoked_leaf = args[0].as_str().rsplit("::").next().unwrap_or("");
+    if invoked_leaf == "string" && !interp.exec_traces.is_empty() {
+        let member = format!("::tcl::string::{}", subcmd);
+        let member_bare = member.trim_start_matches("::");
+        let traced_member = interp.exec_traces.contains_key(&member)
+            || interp
+                .exec_traces
+                .contains_key(member_bare);
+        if traced_member {
+            let mut call: Vec<Value> = Vec::with_capacity(args.len() - 1);
+            call.push(Value::from_str(&member));
+            call.extend(args[2..].iter().cloned());
+            return interp.dispatch_values(&call);
+        }
+    }
     // lazy-string（§6）：equal/compare/cat 的操作数可能持宿主句柄——主体
     // 串对这三个子命令延迟物化（equal 有免物化快路径；compare 刻意物化，
     // 见 host_string.rs 白名单表；cat 全折叠）。其余子命令照旧即时物化。

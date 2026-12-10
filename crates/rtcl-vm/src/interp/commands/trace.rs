@@ -595,7 +595,7 @@ impl Interp {
         }
         .to_string();
         let mut steps: Vec<(String, Vec<u64>)> = Vec::new();
-        for key in &self.exec_step_stack {
+        for (key, ids) in &self.exec_step_stack {
             // 同键去重（traceev 批 2026-11-30，oracle 钉形 p10/p11/p15）：
             // 递归 traced proc / 嵌套 traced eval 使同键在栈上叠多帧，
             // 每步只发一批——批序 = 栈内首现序（最外层先），leavestep
@@ -604,11 +604,10 @@ impl Interp {
             if steps.iter().any(|(k, _)| k == key) {
                 continue;
             }
-            if let Some(v) = self.exec_traces.get(key) {
-                let ids: Vec<u64> = v.iter().map(|t| t.id).collect();
-                if !ids.is_empty() {
-                    steps.push((key.clone(), ids));
-                }
+            // 入口快照（非现取）：调用期内新加的执行 trace 不参与本帧
+            // step（trace-36/37/38）。
+            if !ids.is_empty() {
+                steps.push((key.clone(), ids.clone()));
             }
         }
         if steps.is_empty() {
@@ -663,6 +662,17 @@ impl Interp {
     /// background errors and discarded. Delete traces die with the
     /// command.
     pub(crate) fn fire_cmd_traces(&mut self, key: &str, old: &str, new: &str, op: &str) {
+        // tclsh 的 CommandTrace 活动位：rename 回调里再 rename 同一
+        // 命令（trace-20.10）不得递归重入本 (key,op)。
+        let guard = format!("C\0{}\0{}", key, op);
+        if !self.trace_active.insert(guard.clone()) {
+            return;
+        }
+        self.fire_cmd_traces_unguarded(key, old, new, op);
+        self.trace_active.remove(&guard);
+    }
+
+    fn fire_cmd_traces_unguarded(&mut self, key: &str, old: &str, new: &str, op: &str) {
         let scripts: Vec<String> = self
             .cmd_traces
             .get(key)

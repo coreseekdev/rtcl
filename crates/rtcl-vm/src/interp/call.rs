@@ -689,8 +689,23 @@ impl Interp {
                             let new_key = target_key
                                 .clone()
                                 .unwrap_or_else(|| cmd_name.clone());
+                            let ids = self
+                                .exec_traces
+                                .get(&new_key)
+                                .map(|v| {
+                                    v.iter()
+                                        .filter(|t| {
+                                            t.ops
+                                                .iter()
+                                                .any(|o| o == "enterstep" || o == "leavestep")
+                                        })
+                                        .map(|t| t.id)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
                             if let Some(top) = self.exec_step_stack.last_mut() {
-                                *top = new_key;
+                                top.0 = new_key;
+                                top.1 = ids;
                             }
                         }
                         // 重绑后的迭代：体尚未执行（目标若在绑定/分派期
@@ -965,8 +980,8 @@ impl Interp {
         // invocation (tclsh-probed above).
         if traced_entry {
             self.exec_step_stack.pop();
-            if !self.exec_traces.is_empty() {
-                if let Some((exec_key, exec_cmdtext)) = &leave_ctx {
+            if leave_ctx.as_ref().is_some_and(|c| !c.2.is_empty()) {
+                if let Some((exec_key, exec_cmdtext, _entry_ids)) = &leave_ctx {
                     let pair = match &final_result {
                         Ok(v) => Some(("0", v.as_str().to_string())),
                         Err(e) if self.err_is_error(e) => {
@@ -1029,13 +1044,44 @@ impl Interp {
     /// from_list 装配 + enterstep push 只在 trace 在席时驻留专帧，常规
     /// 调用的热帧不再为它保留活集位。
     #[inline(never)]
-    fn proc_trace_enter(&mut self, proc_name: &str, args: &[Value]) -> Result<(String, String)> {
-        let exec_key = super::commands::proc::resolve_command_key(self, proc_name)
+    fn proc_trace_enter(
+        &mut self,
+        proc_name: &str,
+        args: &[Value],
+    ) -> Result<(String, String, Vec<u64>)> {
+        // `apply`/lambda 帧没有命令表条目（合成名）——存活复核只针对
+        // 真实注册的命令（trace-25.x），否则 lambda 回调链全被误杀。
+        let resolved_key = super::commands::proc::resolve_command_key(self, proc_name);
+        let exec_key = resolved_key
+            .clone()
             .unwrap_or_else(|| proc_name.to_string());
         let exec_cmdtext = Value::from_list(args).as_str().to_string();
+        // 入口记录快照：本调用期内后加/摘除的执行 trace 只在**现取**
+        // 时参与（leave 用现表；step 用本快照）。
+        let entry_ids: Vec<u64> = self
+            .exec_traces
+            .get(&exec_key)
+            .map(|v| v.iter().map(|t| t.id).collect())
+            .unwrap_or_default();
         self.exec_fire_enter(&exec_key, &exec_cmdtext, None)?;
-        self.exec_step_stack.push(exec_key.clone());
-        Ok((exec_key, exec_cmdtext))
+        // tclsh 在 enter 回调返回后复核命令仍在（回调可 rename/delete
+        // 本命令）：缺失即 `invalid command name`，不再调用 proc 体
+        // （trace-25.x）。
+        if resolved_key.is_some() && !self.cmd.entries.contains_key(&exec_key) {
+            return Err(Error::InvalidCommand { name: proc_name.to_string() });
+        }
+        let step_ids: Vec<u64> = self
+            .exec_traces
+            .get(&exec_key)
+            .map(|v| {
+                v.iter()
+                    .filter(|t| t.ops.iter().any(|o| o == "enterstep" || o == "leavestep"))
+                    .map(|t| t.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.exec_step_stack.push((exec_key.clone(), step_ids));
+        Ok((exec_key, exec_cmdtext, entry_ids))
     }
 
     /// words in list form; `while executing` while the errorInfo is still

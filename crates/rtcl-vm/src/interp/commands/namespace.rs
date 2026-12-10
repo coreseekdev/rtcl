@@ -2544,7 +2544,17 @@ pub(crate) fn dispatch_ensemble(
         None
     };
     if let Some(k) = &step_key {
-        interp.exec_step_stack.push(k.clone());
+        let ids: Vec<u64> = interp
+            .exec_traces
+            .get(k)
+            .map(|v| {
+                v.iter()
+                    .filter(|t| t.ops.iter().any(|o| o == "enterstep" || o == "leavestep"))
+                    .map(|t| t.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        interp.exec_step_stack.push((k.clone(), ids));
     }
     let result = dispatch_ensemble_resolved(interp, ens_key, &def, args);
     if step_key.is_some() {

@@ -1038,7 +1038,7 @@ pub struct Interp {
     /// Resolved command keys of the procs currently executing (innermost
     /// last) — execution `enterstep` traces resolve the *caller* command
     /// through this stack.
-    pub(crate) exec_step_stack: Vec<String>,
+    pub(crate) exec_step_stack: Vec<(String, Vec<u64>)>,
     /// `> 0` while an execution-trace callback itself is running (its inner
     /// commands do not re-trigger step traces — tclsh suppresses them).
     pub(crate) exec_step_running: u32,

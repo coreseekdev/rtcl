@@ -33,7 +33,7 @@ mkdir -p "$DIAG"
 [ -f "$BASE" ] || : > "$BASE"
 
 # test-support 面探针：裸构建拒跑（约束面不翻转 = 数字虚高）。
-if ! printf 'puts [catch {testbytestring}]\n' | "$BIN" 2>/dev/null | grep -q '^1$'; then
+if [ "$(printf 'puts [llength [info commands testbytestring]]\n' | "$BIN" 2>/dev/null)" != "1" ]; then
     echo "acceptance: $BIN 非 test-support 构建（cargo build --release -p rtcl-cli --features test-support）" >&2
     exit 2
 fi

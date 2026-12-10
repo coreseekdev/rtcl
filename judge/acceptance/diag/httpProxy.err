@@ -1,1 +1,2 @@
-rc=0
+==== Test with ThreadLevel 0 ====
+rc=124

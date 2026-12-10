@@ -19,6 +19,13 @@
 > 数字，脚本拒跑）：`cargo build --release -p rtcl-cli --features
 > test-support`。
 
+> **最新整表刷账（2026-12-11，test-support 隔离构建）**：files=176
+> err=28 total=40061 passed=19370 skipped=19199 failed=1492
+> runnable=20862（passed/runnable ≈ 92.8%）。H2 探针修正：
+> `catch {testbytestring}` 在两种构建同返 1（无效判据），改用
+> `llength [info commands testbytestring] == 1`；基线已按
+> test-support 构建重录（ERR 56→28）。
+
 ## 账面总览（时点 2026-12-07，X1 后首刷）
 
 > **X1 CLI 对齐 tclsh 落地**（tclMain.c 契约：位置脚本 + argv + 

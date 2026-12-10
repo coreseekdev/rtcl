@@ -4892,7 +4892,11 @@ impl Interp {
             self.trace_unset_depth += 1;
         }
         let run = || -> Result<bool> {
-            for s in whole.into_iter().rev().chain(elems.into_iter().rev()) {
+            // unset traces fire in registration order (tclsh trace-8.4：
+            // tag 先于其后的报错 handler)；read/write 仍 latest-first。
+            let whole: Vec<String> = if op == "unset" { whole } else { whole.into_iter().rev().collect() };
+            let elems: Vec<String> = if op == "unset" { elems } else { elems.into_iter().rev().collect() };
+            for s in whole.into_iter().chain(elems) {
 // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
                 let cmd = crate::interp::trace_invoke::compose_callback(
                     &s,

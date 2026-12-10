@@ -23,7 +23,9 @@ trap 'rm -f "$ta" "$te"' EXIT
 for f in judge/probes/*.tcl; do
     b=$(basename "$f" .tcl)
     case "$b" in
-        pw|pw2|bnprobe2|objmech|objsec|objtime|objquad) continue;;
+        # bn14 故意 `1 << 99999999` 双引擎 >15s 挂死（空转探针，
+        # probes 门已覆盖）；sweep 双跑 2×120s 纯耗时不产生新信息。
+        pw|pw2|bn14|bnprobe2|objmech|objsec|objtime|objquad) continue;;
     esac
     # 双臂 stdin </dev/null：探针面含 stdin 读语义（X13 后 chan copy
     # stdin→stdout = oracle 的同步读到 EOF 律）时，继承的 stdin 永不

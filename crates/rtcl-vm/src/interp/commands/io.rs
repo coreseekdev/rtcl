@@ -528,6 +528,61 @@ fn force_make_tree_writable(path: &str) {
     }
 }
 
+/// 文件类型名（tclUnixFCmd / Tcl_StatBuf 面）：link/directory/file/
+/// characterSpecial/blockSpecial/fifo/socket。
+#[cfg(feature = "file")]
+fn file_type_name(path: &str) -> &'static str {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(md) = std::fs::symlink_metadata(path) {
+            let ft = md.file_type();
+            if ft.is_symlink() {
+                return "link";
+            }
+            if ft.is_dir() {
+                return "directory";
+            }
+            if ft.is_char_device() {
+                return "characterSpecial";
+            }
+            if ft.is_block_device() {
+                return "blockSpecial";
+            }
+            if ft.is_fifo() {
+                return "fifo";
+            }
+            if ft.is_socket() {
+                return "socket";
+            }
+        }
+        return "file";
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        "file"
+    }
+}
+
+/// FIFO 复制（tclUnixFCmd.c TclpCopyFile S_IFIFO：mkfifo 重建特殊文件，
+/// 不打开读——直接 open/read 会永久阻塞，是 unixFCmd.test 挂死根因）。
+#[cfg(all(feature = "file", unix))]
+fn copy_fifo(src_mode: u32, dst: &str) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn mkfifo(path: *const std::os::raw::c_char, mode: u32) -> std::os::raw::c_int;
+    }
+    let c = std::ffi::CString::new(dst.as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path"))?;
+    let _ = std::fs::remove_file(dst);
+    let rc = unsafe { mkfifo(c.as_ptr(), src_mode & 0o7777) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// 复制一个符号链接（保留链接文本；目标可悬空）。
 #[cfg(feature = "file")]
 fn copy_one_symlink(target: &str, dst: &str) -> std::io::Result<()> {
@@ -573,6 +628,17 @@ fn copy_dir_recursive(
         let d = format!("{}/{}", dst.trim_end_matches('/'), name);
         if let Ok(link_target) = interp.host_fs.read_link(&s) {
             copy_one_symlink(&link_target, &d).map_err(|e| (d, e))?;
+        } else if interp
+            .host_fs
+            .stat_full(&s, false)
+            .map(|st| st.mode & 0o170000 == 0o010000)
+            .unwrap_or(false)
+        {
+            #[cfg(unix)]
+            {
+                let mode = interp.host_fs.stat_full(&s, false).map(|st| st.mode as u32).unwrap_or(0o644);
+                copy_fifo(mode, &d).map_err(|e| (d, e))?;
+            }
         } else if interp.host_fs.is_dir(&s) {
             copy_dir_recursive(interp, &s, &d)?;
         } else {
@@ -851,17 +917,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 数据面：目录/文件判定走 HostFs；link 判定是 unix 深水面
             //（symlink_metadata），留原生直连——HostFs 实现不支持时
             // 统一报 "file"（tclsh 的回退类型）。
-            let link = std::fs::symlink_metadata(path)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false);
-            let t = if link {
-                "link"
-            } else if interp.host_fs.is_dir(path) {
-                "directory"
-            } else {
-                "file"
-            };
-            Ok(Value::from_str(t))
+            Ok(Value::from_str(file_type_name(path)))
         }
 
         // ── path manipulation ───────────────────────────────────────
@@ -1140,11 +1196,11 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     given.to_string()
                 };
                 // tclsh names the source alone when the file is not there.
-                if interp.host_fs.stat_full(src, false).is_err() {
+                if let Err(e) = interp.host_fs.stat_full(src, false) {
                     return Err(posix_error(
                         interp,
                         format!("error renaming \"{}\"", src),
-                        &std::io::Error::from_raw_os_error(libc_enoent()),
+                        &e,
                     ));
                 }
                 if !force && interp.host_fs.exists(&dst) {
@@ -1251,13 +1307,16 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     given.to_string()
                 };
-                if interp.host_fs.stat_full(src, false).is_err() {
-                    return Err(posix_error(
-                        interp,
-                        format!("error copying \"{}\"", src),
-                        &std::io::Error::from_raw_os_error(libc_enoent()),
-                    ));
-                }
+                let src_stat = match interp.host_fs.stat_full(src, false) {
+                    Ok(st) => st,
+                    Err(e) => {
+                        return Err(posix_error(
+                            interp,
+                            format!("error copying \"{}\"", src),
+                            &e,
+                        ));
+                    }
+                };
                 // 符号链接按链接本体复制（tclFCmd.c：不跟随——fCmd-21.7.2/
                 // 21.8.2 的 dangling/type 钉形）。
                 if let Ok(link_target) = interp.host_fs.read_link(src) {
@@ -1265,6 +1324,14 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         let _ = interp.host_fs.delete(&dst);
                     }
                     copy_one_symlink(&link_target, &dst).map_err(|e| {
+                        copy_rename_error(interp, "copying", src, &dst, &dst, &e)
+                    })?;
+                    continue;
+                }
+                // FIFO 等特殊文件按类型重建（TclpCopyFile），绝不 open 读。
+                #[cfg(unix)]
+                if src_stat.mode & 0o170000 == 0o010000 {
+                    copy_fifo(src_stat.mode as u32, &dst).map_err(|e| {
                         copy_rename_error(interp, "copying", src, &dst, &dst, &e)
                     })?;
                     continue;
@@ -1897,6 +1964,18 @@ fn name_of_gid(gid: u32) -> Option<String> {
     }
 }
 
+/// `-permissions` 取值格式（tclUnixFCmd.c `"%0#5o"` + Tcl 9 的 0o
+/// 前缀）：mode 0 → "00000"，其余 "0o%03o"（最小宽 5，超宽不截）。
+#[cfg(feature = "file")]
+fn fmt_perms(mode: i64) -> String {
+    let m = mode & 0x7FFF;
+    if m == 0 {
+        "00000".to_string()
+    } else {
+        format!("0o{:03o}", m)
+    }
+}
+
 /// `file attributes name ?-option value ...?`（9.1 unix 属性集：
 /// -group / -owner / -permissions，tclUnixFCmd.c 的
 /// tclpFileAttrStrings）。取得/设置的消息与 errorCode 按实测钉形：
@@ -1920,24 +1999,24 @@ fn file_attributes(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let path = args[2].as_str();
     let rest = &args[3..];
 
-    // 一次 stat 支撑取值（tclsh 每个属性各 stat 一次，可观察行为相同：
-    // 文件不存在时同样报 could not read + POSIX ENOENT）。
-    let s = match interp.host_fs.stat_full(path, true) {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(posix_error(
-                interp,
-                format!("could not read \"{}\"", path),
-                &e,
-            ))
-        }
-    };
-
+    // 取值面才需要 stat；设置面由各 setter 自行报错（tclUnixFCmd.c：
+    // -group/-owner 先校验名字再 chown；-permissions 数字串直接 chmod，
+    // 因此“文件不存在”的文案是 could not set ... 而非 could not read）。
     if rest.is_empty() {
+        let s = match interp.host_fs.stat_full(path, true) {
+            Ok(s) => s,
+            Err(e) => {
+                return Err(posix_error(
+                    interp,
+                    format!("could not read \"{}\"", path),
+                    &e,
+                ))
+            }
+        };
         // 全部属性：-group <g> -owner <u> -permissions <mode>（9.1 顺序）。
         let group = name_of_gid(s.gid as u32).unwrap_or_else(|| s.gid.to_string());
         let owner = name_of_uid(s.uid as u32).unwrap_or_else(|| s.uid.to_string());
-        let perms = format!("{:#05o}", s.mode & 0x7FFF);
+        let perms = fmt_perms(s.mode);
         return Ok(Value::from_list(&[
             Value::from_str("-group"),
             Value::from_str(&group),
@@ -1955,10 +2034,20 @@ fn file_attributes(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 super::list::set_error_code(interp, &code);
                 e
             })?;
+        let s = match interp.host_fs.stat_full(path, true) {
+            Ok(s) => s,
+            Err(e) => {
+                return Err(posix_error(
+                    interp,
+                    format!("could not read \"{}\"", path),
+                    &e,
+                ))
+            }
+        };
         return Ok(match which {
             0 => Value::from_str(&name_of_gid(s.gid as u32).unwrap_or_else(|| s.gid.to_string())),
             1 => Value::from_str(&name_of_uid(s.uid as u32).unwrap_or_else(|| s.uid.to_string())),
-            _ => Value::from_str(&format!("{:#05o}", s.mode & 0x7FFF)),
+            _ => Value::from_str(&fmt_perms(s.mode)),
         });
     }
 
@@ -1980,7 +2069,7 @@ fn file_attributes(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         match which {
             0 => set_group_attr(interp, path, value.as_str())?,
             1 => set_owner_attr(interp, path, value.as_str())?,
-            _ => set_permissions_attr(interp, path, s.mode as u32, value.as_str())?,
+            _ => set_permissions_attr(interp, path, value.as_str())?,
         }
         i += 2;
     }
@@ -2075,7 +2164,7 @@ fn chown_one(
 /// 模式解析 `rwxrwxrwx` 与 `ugoa+-=rwxst` 形式的 chmod 串。掩码
 /// 0x7FFF，与 tclsh 相同。
 #[cfg(feature = "file")]
-fn set_permissions_attr(interp: &mut Interp, path: &str, old_mode: u32, value: &str) -> Result<()> {
+fn set_permissions_attr(interp: &mut Interp, path: &str, value: &str) -> Result<()> {
     let mode: Option<i64> = {
         // SetPermissionsAttribute 的两个分支按原文与 9.1 实测：
         // 分支一，前导 `0` 跟 [0-7] 时跳过这个 `0`、加 `0o` 前缀按
@@ -2120,7 +2209,12 @@ fn set_permissions_attr(interp: &mut Interp, path: &str, old_mode: u32, value: &
     let new_mode = match mode {
         Some(v) => (v & 0x7FFF) as u32,
         None => {
-            let mut m = old_mode & 0x7FFF;
+            // 符号串需要当前模式（tclUnixFCmd.c：先 TclpObjStat，
+            // 失败报 could not read "path": posix）。
+            let st = interp.host_fs.stat_full(path, true).map_err(|e| {
+                posix_error(interp, format!("could not read \"{}\"", path), &e)
+            })?;
+            let mut m = (st.mode as u32) & 0x7FFF;
             if !get_mode_from_perm_string(value, &mut m) {
                 super::list::set_error_code(interp, "TCL VALUE PERMISSION");
                 return Err(Error::runtime(

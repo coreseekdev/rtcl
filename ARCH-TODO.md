@@ -38,7 +38,7 @@
 | 项 | 内容 | 归因 / 下一步 |
 |---|---|---|
 | zlib 编码器布局（已裁定） | 官方 4 例（7.8 +15B、12.1 −9B、12.2 −1B、8.16 +377B）断言系统 zlib 长度；解压内容/长度全等 | **已按引擎差异处置**：`judge/acceptance/known-skips.txt` 经官方 tcltest `-skip` 跳过（不改 `.refer`）；`judge/gates/zlib-layout.sh` 以 miniz 输出为 self-oracle 钉形。reopen = 移植 zlib deflate/换兼容引擎 |
-| unixFCmd / fileN 长尾 | `unixFCmd.test` 仍挂（1.1 EACCES、2.3 块设备）+ fileN 残余块（以 `tools/acceptance.sh` 复跑为准） | 逐条 unix 低层 attr/device 面；fCmd.test 已 231/0（`judge/gates/fcmd.sh` 常驻） |
+| 文件命令门 | fCmd 231/0、unixFCmd 30/0（`judge/gates/fcmd.sh` 常驻）；fileN 0 用例 | 余 = 无（acceptance 复跑确认） |
 | oo.test 余 57 | `oo::singleton` mixin、`-errorstack` 合成帧、`::oo::ObjN` 跨 interp 全局计数、`nextto` usage 角落 | 机制已建（类链/委托/槽/可见性），余为细节面 |
 | clock 余差 | clock.test 对拍余 1482 面：msgcat idx-tree 缓存序、tclGetDate lexer 数字域、%E 长尾、DST-hole 相对秒、debug 构建 tm::path | `judge/clock-gate` 在岗 |
 | socket 阻塞 connect 事件泵 | `io-29.34` 类：connect 等待中的嵌套事件循环（Tcl_OpenTcpClient 对位）未展开 | 需事件泵在阻塞连接期间可重入 |
@@ -138,6 +138,11 @@
   - 符号链接按本体复制（dangling/link-in-dir，21.7.2/21.8.2/21.9）；`file link` ENOENT 分类（28.10.1）；
   - rename EINVAL → “trying to rename a volume or move a directory into itself”（9.14.3）；目录目标拼名去尾斜杠（3.15）。
   门禁：`judge/gates/fcmd.sh`（官方 all.tcl 单文件，Failed=0）。
+- [x] **unixFCmd.test 30/0**（tclUnixFCmd.c 特殊文件/属性面）：
+  - FIFO 复制用 `mkfifo` 重建（绝不 open 读——原形 `file copy fifo` 永久阻塞，套件挂死根因）；`file type` 补 characterSpecial/blockSpecial/fifo/socket；
+  - `file attributes` 设置顺序：`-group/-owner` 先校验名字再 chown（不存在文件报 `could not set ...`）；`-permissions` 数字串直接 chmod、符号串才 stat（`could not read`）；
+  - `-permissions` 取值格式 `%0#5o`（0 → `00000`；非 0 → `0o740`/`0o001`）；
+  - rename/copy 源 stat 失败使用真实 errno（EACCES 不再误报 ENOENT）。
 
 ## 3. 历史入口
 

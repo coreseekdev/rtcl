@@ -1494,13 +1494,12 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 )
             };
             let path = args[2].as_str().to_string();
-            // The parent's limits as they are now — they may have been
-            // lowered since the child was created.
+            // Step budget may be armed after creation; the recursion
+            // limit belongs to the child (tclsh recursionlimit is
+            // per-interpreter), so do not clobber it with the parent's.
             let max_steps = interp.max_steps;
-            let max_call_depth = interp.max_call_depth;
             return run_eval(interp, &path, |child| {
                 child.max_steps = max_steps;
-                child.max_call_depth = max_call_depth;
                 child.eval_site_script_prov(
                     super::super::eval_site::EvalSite::InterpEval,
                     &script,

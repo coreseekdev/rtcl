@@ -50,7 +50,8 @@
 | B1 结构 / E5 / F2 / F3 / H3 | 迭代序结构面、身份占位面、磁盘目录双数据源、strict lint 余量、验收口径、提交卫生 | P1-P2，按需排期 |
 | 命令解析/元数据咽喉（ARCH） | usage/错误码单源已落；余 `namespace import` 自导入/父链/候选集、`encoding convertfrom` 单参 bad-option、split 调用 usage argv0（~93）、mathop ≥4 参 REVERSE | 单一命令解析/元数据机制；禁止按命令特判 |
 | 变量/命令可见性（ARCH） | 空 ns eval 的全局初始变量集与 `info vars`；import 后 `info commands` 不可列（验收 skipped 解锁）；upvar autoMkindex read-trace 链 | 可见性来源统一（命令表/变量表） |
-| 执行器深度核算（ARCH） | `interp-15.8`：`uplevel 1 $script` 递归 stack overflow（崩溃级） | 与 TIP#280 CmdFrame/深度核算同源 |
+| 递归 nesting 余量（ARCH） | 栈溢出核心已修：子 interp 继承 stack budget/recursionlimit；`interp eval` 不再覆盖子 limit。余：子 interp 显式 limit 的计数 off-by-one（29.3.1-3 仍差1），内联 `[ ]`/if 体的 nesting 增量未逐形对齐 | 需在 EvalSite/内联区域边界建立独立 Tcl nesting 度量（不复用 `eval_depth`/`call_depth`）；禁止降 limit 或命令特判 |
+| 命令替换结果表示（ARCH） | 同一命令内多个 `[lappend]` 的后续替换结果为空（`list [lappend x a] [lappend x b]`；直接文件路径可见） | Value 表示/COW 与替换结果传递单源；禁止命令特判 |
 | 编译器路由/表示层（ARCH） | foreach 在 uplevel/ns eval 的 lexical 路由；`Value` 字符串共享表示；`VarMap` Rc 键 | 编译/表示层改造，bench 数据驱动 |
 | 变量/数组存储语义（ARCH） | `array default`/`array for`；`array size/exists/get` 全表扫描；set 元素键存储与基址缓存 | `interp/vararena.rs`/`vars.rs` 的 Var/元素/default API；禁止在 append/incr/lappend/array 命令分别特判 |
 | expr ↔ 变量引用（ARCH） | `$foo("x)` 等下标解析/错误口径 | parser 变量引用解析 + 运行时 var-ref 单源 |
@@ -62,6 +63,7 @@
 
 ## 2. 已完成（一行账）
 
+- [x] **P0 执行器深度机制化（2026-12-11）**：子 interp `inherit_from` 继承 `gauge_budget`/`max_call_depth`；`interp eval` 不再用父 limit 覆盖子 `recursionlimit`；新增 `proc_depth + nest_level`（Tcl 语义）与 `call_depth/eval_depth`（物理栈/编译模式）分离；VM per-command 递归门移除（由 unit/proc 入口统一核算）。29.3.1–3 过，uplevel 深递归为可捕获错误而非崩溃。
 - [x] **架构治理 P0–P4（2026-12-11，`1351eaad`）**：ReturnOptions 消费点收口、ErrorState 19 字段全私有、TraceGuards/错误信封、record_inner + INNER provenance（call_body/in_callback）、EvalSite 全量入口、usage/错误码单源、trace/H2/boundaries 门禁；quick 23 步、sweep 0、workspace 0、acceptance 基线 err 28/failed 1492。
 
 ### 第一轮审查（2026-12-04/05）

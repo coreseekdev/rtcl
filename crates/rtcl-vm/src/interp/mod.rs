@@ -1968,6 +1968,10 @@ impl Interp {
         self.steps = Rc::clone(&parent.steps);
         self.max_steps = parent.max_steps;
         self.max_call_depth = parent.max_call_depth;
+        // Native-stack gauge budget is a property of the hosting thread:
+        // a fresh child must carry the parent's calibrated budget, or the
+        // unknown-thread 1MB default trips ~3x earlier inside child eval.
+        self.gauge_budget = parent.gauge_budget;
     }
 
     /// A1 eval 步数预算：武装 `Some(n)` = 每次 eval 的命令步数上限，
@@ -2771,6 +2775,31 @@ mod tests {
         let r = interp.eval("timerate {} 10 -5");
         let msg = format!("{}", r.expect_err("negative maxcount"));
         assert!(msg.contains("bad maxcount: must be an integer >= 0"), "{msg}");
+    }
+
+    #[test]
+    fn interp_eval_does_not_clobber_child_recursionlimit() {
+        let mut interp = Interp::new();
+        let v = interp
+            .eval(
+                "interp create c\n\
+                 interp recursionlimit c 50\n\
+                 interp eval c {interp recursionlimit {}}",
+            )
+            .expect("configured child");
+        assert_eq!(v.as_str(), "50");
+        let _ = interp.eval("interp delete c");
+    }
+
+    #[test]
+    fn child_inherits_stack_budget_and_limit() {
+        let mut parent = Interp::new();
+        parent.set_max_call_depth(77);
+        parent.set_stack_budget(6 * 1024 * 1024);
+        let mut child = Interp::new();
+        child.inherit_from(&parent);
+        assert_eq!(child.max_call_depth(), 77);
+        assert_eq!(child.gauge_budget, parent.gauge_budget);
     }
 
     #[test]

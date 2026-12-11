@@ -11,6 +11,7 @@
 | proc 出口/帧拆除/tailcall/deferred/statics/trace 拆除 | `interp/proc_exit.rs`（待抽取；JIT 私有实现已删、call_proc 唯一） | call.rs 与 JIT 各写一套出口 |
 | 脚本片段求值入口/模式/provenance | `interp/eval_site.rs`（首片：TIP280 两求值器 + try 全站点） | 新增直呼 `eval_arg_*`/`eval_body_value`/`eval_with_cl` |
 | trace 回调拼命令/守卫/错误策略 | `interp/trace_invoke.rs`（首片：组合 + 变量 op 策略） | vars.rs / commands/trace.rs 手拼 |
+| 递归深度/栈量规 | `stack_guard` 物理栈预算（`set_stack_budget` 按承载线程，子 interp 继承）；Tcl 计数仍用 `call_depth+eval_depth`，独立 nesting 度量待建 | 在命令内加局部深度计数/按测试降 recursionlimit |
 | usage 字符串（wrong-args） | `interp/usage.rs`（静态命令）+ `registry::usage`（注册命令） | 调用点裸写 usage 字面量 |
 | 错误码（全族） | `interp/error_code.rs`（固定常量 + LOOKUP/POSIX/CLOCK/VALUE/ASSEM/ENCODING/ZLIB 构造器） | 模块外 `format!("TCL/POSIX/…")` 或裸写固定码 |
 | 命令元数据（info 子命令） | `interp/cmd_meta.rs`（已落地；registry 名册由一致性测试绑定） | misc.rs/namespace.rs 手抄名册 |

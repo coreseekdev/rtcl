@@ -14,7 +14,7 @@
   错误帧、变量链接、编译/表示层、门禁口径），不得按测试用例或命令
   名特判。已知且不修的差异必须走「skip + self-oracle + reopen 条件」
   （见 `judge/acceptance/known-skips.txt`、`specs/DIVERGENCES.md`）。
-- 当前门禁基线（2026-12-10，master `40cda3a5` 后）：
+- 当前门禁基线（2026-12-11，master `1351eaad` 后；acceptance 基线 err 28/failed 1492）：
 
 | 门 | 数字 |
 |---|---|
@@ -45,19 +45,24 @@
 | socket 阻塞 connect 事件泵 | `io-29.34` 类：connect 等待中的嵌套事件循环（Tcl_OpenTcpClient 对位）未展开 | 需事件泵在阻塞连接期间可重入 |
 | X3 余量 | VT(0x0b) 词间空白面（现不可达；理论边界） | parser token 级，暂不触达 |
 | X6/X7 余量 | 变量核心类余量（用户可达面已闭）；空基名数组 trace 的 `""`/`":"` 键域悖论 | trace 按 Var 定位；模糊门禁盯守 |
-
 | X15 余量 | split 转发 usage 头全面普查（本轮已修 read/gets/file 三处） | 小 |
 | A3/A4/A5/D1 余量 | split 转发器手抄名册、`namespace import` 候选集、分发器按名特判、usage 字符串手术残余 | 命令表统一咽喉的收尾（X4 主体已落） |
 | B1 结构 / E5 / F2 / F3 / H3 | 迭代序结构面、身份占位面、磁盘目录双数据源、strict lint 余量、验收口径、提交卫生 | P1-P2，按需排期 |
-| 求值模式/INNER provenance（ARCH） | errorstack INNER 需区分编译单元（invokeStk）与 direct eval（裸词）；现用 exec_step_running/首词启发式 | 站点显式携带 eval-mode/provenance（TIP#280 同源） |
-| trace 回调帧透明（ARCH） | 变量/执行 trace 回调的 `info level` 上下文与 tclsh 不一致；errorInfo 写 trace 需在出错 proc 帧仍在时触发 | trace 调用走 caller-frame 语义（对位 TCL_EVAL_GLOBAL/INVOKE） |
-| 命令解析/元数据咽喉（ARCH） | `namespace import` 自导入/父链/候选集含 commands；`encoding convertfrom` 单参 bad-option；split 调用 usage argv0；mathop 编译形 literal-head REVERSE | 单一命令解析/元数据机制；禁止按命令特判 |
+| 命令解析/元数据咽喉（ARCH） | usage/错误码单源已落；余 `namespace import` 自导入/父链/候选集、`encoding convertfrom` 单参 bad-option、split 调用 usage argv0（~93）、mathop ≥4 参 REVERSE | 单一命令解析/元数据机制；禁止按命令特判 |
 | 变量/命令可见性（ARCH） | 空 ns eval 的全局初始变量集与 `info vars`；import 后 `info commands` 不可列（验收 skipped 解锁）；upvar autoMkindex read-trace 链 | 可见性来源统一（命令表/变量表） |
 | 执行器深度核算（ARCH） | `interp-15.8`：`uplevel 1 $script` 递归 stack overflow（崩溃级） | 与 TIP#280 CmdFrame/深度核算同源 |
 | 编译器路由/表示层（ARCH） | foreach 在 uplevel/ns eval 的 lexical 路由；`Value` 字符串共享表示；`VarMap` Rc 键 | 编译/表示层改造，bench 数据驱动 |
-| 大项 | JIT 重启（TASK-JIT-WASM.md）；Interp 分解（126 字段 + RAII 上下文） | 独立批 |
+| 变量/数组存储语义（ARCH） | `array default`/`array for`；`array size/exists/get` 全表扫描；set 元素键存储与基址缓存 | `interp/vararena.rs`/`vars.rs` 的 Var/元素/default API；禁止在 append/incr/lappend/array 命令分别特判 |
+| expr ↔ 变量引用（ARCH） | `$foo("x)` 等下标解析/错误口径 | parser 变量引用解析 + 运行时 var-ref 单源 |
+| 通道/事件/解码策略（ARCH） | socket 阻塞 connect 嵌套泵、ioSock accept/event、通道同步空壳→HostExec、source/chan 严格解码策略 | channel/event/encoding 解码策略单源；禁止逐测试命令轮询 |
+| 编译/IR 表示（ARCH） | unsupported assemble bytecode 形态/新指令、ISA `Op`/`OPS`/`lowers_to`、Tier1 折叠计步 | rtcl-ir/rtcl-parser 编译规则；禁止在文本层逐指令对照 |
+| Prelink/OO 生命周期（ARCH） | ctor/dtor 未迁移 prelink、`oo::objdefine renamemethod` 静默成功、PrelinkEntry 无 ns 重建重注册 | OO prelink 生命周期 owner；禁止按 objdefine/rename 补分支 |
+| Interp 状态骨架（ARCH） | 126 字段分解、eval 上下文 RAII、`cmd_generation`/`tier1_epoch` 合并为带原因 `invalidate()` | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
+| 大项 | JIT 重启（TASK-JIT-WASM.md）；表示层共享（Value 字符串/VarMap Rc 键/lazy HostStr/offset+len） | 独立批，bench 数据驱动 |
 
 ## 2. 已完成（一行账）
+
+- [x] **架构治理 P0–P4（2026-12-11，`1351eaad`）**：ReturnOptions 消费点收口、ErrorState 19 字段全私有、TraceGuards/错误信封、record_inner + INNER provenance（call_body/in_callback）、EvalSite 全量入口、usage/错误码单源、trace/H2/boundaries 门禁；quick 23 步、sweep 0、workspace 0、acceptance 基线 err 28/failed 1492。
 
 ### 第一轮审查（2026-12-04/05）
 

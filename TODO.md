@@ -7,9 +7,35 @@
 > 工程时间线 → `docs/HISTORY.md`。
 > 当前门禁基线见 `ARCH-TODO.md` §0（judge 97/0、sweep 0、io 481/0、
 > zlib 68/0〔4 例引擎布局差已 skip+self-oracle〕、oo 315/57、
-> unit 904/904，wasm 三轨构建绿）。
+> unit 907/907，wasm 三轨构建绿）。
 > **ARCH 优先**：条目标注 `（ARCH）` 者根因在 `ARCH-TODO.md` §1，
 > 必须先按统一机制落地；禁止按用例/命令名特判的 ADHOC 修正。
+
+## ARCH 优先识别（2026-12-11 核验）
+
+判定规则：**根因跨命令/跨路径、需要统一状态所有者或解析机制** = ARCH；
+单命令功能、数据版本、工具链 = 非 ARCH。ARCH 项先落机制/owner，禁止按
+命令名、用例或错误文本特判。
+
+| ARCH 类 | 本清单条目 | 唯一机制 / owner | 禁止的 ADHOC 形 |
+|---|---|---|---|
+| 变量/数组存储语义 | `array default`/`array for`、`array size/exists/get` 全表扫描、set 元素键存储与基址缓存 | `interp/vararena.rs`/`vars.rs`（Var/元素/default API） | 在 append/incr/lappend/array 命令里分别特判 |
+| expr ↔ 变量引用 | `$foo("x)` 下标错误口径 | parser 的变量引用解析 + 运行时 var-ref 单源 | 在 expr 错误分支补字符串/特判 |
+| 命令解析/元数据 | split wrong-args argv0（~93 处）、`encoding convertfrom` 单参 bad-option、mathop ≥4 参 REVERSE、`namespace import` 自导入/父链/候选集 | 命令表 + OptionTable/GetIndexFromObj + Tier1 literal-head 编译规则 | 按命令/子命令逐个改写 usage 或白名单 |
+| 可见性来源 | 全局初始变量集与 `info vars`、初始 `errorCode/errorInfo`、test-support 后 `info commands`、import 后 `info commands` | 命令表/变量表可见性 API（同一枚举源） | 在 tcltest/import 路径按名过滤 |
+| 执行器深度 | `interp-15.8` `uplevel 1 $script` 递归 stack overflow | 统一深度核算（与 TIP#280 CmdFrame 同源），可捕获错误 | 降 recursionlimit 或特判 uplevel |
+| 变量链接 / trace 时序 | unset 重建与链接帧语义、upvar bad level、autoMkindex 的 read-trace 链 | Var.link + trace 注册/触发模型（vars/trace owner） | 为 autoMkindex 单独插 read trace |
+| 通道 / 事件泵 | socket 阻塞 connect 嵌套泵、ioSock accept/event 能力、通道同步空壳收敛 HostExec、严格解码策略（source/chan 共用） | channel/event/encoding 解码策略单源 | 为单个测试命令加轮询/特判 |
+| 编译 / IR 表示 | unsupported assemble 的 bytecode 形态与新指令、ISA `Op`/`OPS` 表、Tier1 折叠计步 | 编译器/IR（rtcl-ir/rtcl-parser） | 在 disassemble/assemble 文本层逐指令对照 |
+| Prelink / OO 生命周期 | ctor/dtor 未迁移 prelink、`renamemethod` 静默成功、PrelinkEntry ns 重建重注册 | OO prelink 生命周期 owner | 在 objdefine/rename 命令里补个别分支 |
+| Interp 状态骨架 | 126 字段分解、`cmd_generation`/`tier1_epoch` 合并、eval 上下文 RAII | `interp` 状态组件（单一 invalidate/eval 上下文） | 继续加散落 bool/字段与第二套失效机制 |
+| 表示层/性能 ARCH | `Value` Shared 字符串、`VarMap` Rc 键、lazy-string HostStr、offset+len | Value/vararena 表示层（bench 数据驱动） | 在热点命令里局部 memo/特判 |
+
+**非 ARCH（按功能/数据/工具链排期，仍禁止特判）**：Unicode 18 数据升级；
+T4 列表族/新选项/utility 族/移除项；T6 OO 子命令与错误文案；T7
+tcl_library/ICU/unsupported 新命令；T9 语料与 bench 重测；T10 清单
+对拍余量（除上表已列 ARCH 项）；性能优化（JIT/wasm/AOT/局部 memo）；
+Tk/nsh 功能面。
 
 ## 对标迁移（Tcl 9.1）
 
@@ -124,9 +150,9 @@
 | 错误帧协议 | 3 参 error 的 errorInfo 行号、初始 `errorCode`/`errorInfo` |
 | 变量与命令可见性 | 全局初始变量集、test-support 后 `info commands`、upvar autoMkindex read-trace 链 |
 | 执行器深度核算 | `interp-15.8` 栈溢出 |
-| 编译器路由/表示层 | foreach lexical 路由、`Value` 字符串共享、`VarMap` Rc 键 |
-| 错误/调用模型结构 | proc 双 epilogue 收敛、ReturnOptions 单源、eval-mode/INNER provenance、trace 回调帧透明 |
-| 事件泵/引擎布局 | socket 阻塞 connect 嵌套事件泵、zlib 编码器布局（已 skip+self-oracle） |
+| 编译器路由/表示层 | foreach lexical 路由、`Value` 字符串共享、`VarMap` Rc 键、lazy-string HostStr、ISA Op 表 |
+| 错误/调用模型结构 | （ReturnOptions/INNER provenance/trace 回调帧已收口）余：错误帧极端 TIP#280 形 |
+| 事件泵/引擎布局 | socket 阻塞 connect 嵌套泵、ioSock accept/event、HostExec 收敛、zlib 编码器布局（已 skip+self-oracle） |
 
 ## 已完成（一行索引；证据见对应账本）
 

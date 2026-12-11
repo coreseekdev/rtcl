@@ -188,6 +188,7 @@ pub(crate) fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Valu
             source: vec![name.to_string()],
             removed: 1,
             inserted: ins_new,
+            arg_positions: Vec::new(),
         },
         Some(rw) => {
             let mut n = rw.clone();

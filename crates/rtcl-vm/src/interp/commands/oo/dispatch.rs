@@ -73,6 +73,7 @@ pub(super) fn exec_chain_entry(
                 destroy_object(interp, key, false)
             }
             "create" => oo_create(interp, key, call_args, typed),
+            "createWithNamespace" => oo_create_with_ns(interp, key, call_args, typed),
             "new" => oo_new(interp, key, call_args, typed),
             "configure" => cmd_configure(interp, key, call_args, typed),
             // D-43⑤：my variable / my varname / my eval——对象 ns 语义
@@ -84,22 +85,111 @@ pub(super) fn exec_chain_entry(
                 oo_variable_method(interp, &ns_str, call_args)
             }
             "varname" => {
-                let ns = object_ns_of(interp, key);
+                // Tcl_GetVariableFullName 面：对象命名空间里的变量若是
+                // `namespace upvar`/`upvar` 别名，报**目标**全名
+                // （oo-19.4/19.5：`namespace upvar :: tcl_platform(platform)
+                // foo` → ::tcl_platform(platform)）。
+                let ns = object_ns_of(interp, key).to_string();
                 let name = call_args.first().map(|v| v.as_str()).unwrap_or("");
-                Ok(Value::from_str(&format!("{}::{}", ns, name)))
+                if let Some(suffix) = active_private_suffix(interp, name) {
+                    let keyp = format!("{}::{}", ns, suffix);
+                    if !interp.var_arena.root().contains(&keyp.trim_start_matches(':')) {
+                        interp.global_note_phantom(&keyp);
+                    }
+                    return Ok(Value::from_str(&keyp));
+                }
+                let (base, elem) = crate::interp::util::split_array_ref(name)
+                    .map(|(b, i)| (b, Some(i)))
+                    .unwrap_or((name, None));
+                let key0 = format!("{}::{}", ns.trim_start_matches(':'), base);
+                let full = match interp.link_follow(&key0) {
+                    Some(t) => match elem {
+                        Some(i) => format!("::{}({})", t, i),
+                        None => format!("::{}", t),
+                    },
+                    None => {
+                        // TclOOLookupObjectVar 的副作用：变量在对象表
+                        // 落一个无值 Var（"ghost"），`namespace which
+                        // -variable` 随即可见而 `info exists` 仍为 0
+                        //（oo-19.4，Bug 74b6110204）。
+                        if !interp.var_arena.root().contains(&key0) {
+                            interp.global_note_phantom(&key0);
+                        }
+                        format!("{}::{}", ns, name)
+                    }
+                };
+                Ok(Value::from_str(&full))
             }
             "eval" => {
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
                 let ns_str = object_ns_of(interp, key).to_string();
-                let ns_id = interp.syms.borrow_mut().intern(&ns_str);
-                let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
+                interp.ensure_ns_materialized(&ns_str);
                 let script = call_args
                     .iter()
                     .map(|v| v.as_str())
                     .collect::<Vec<_>>()
                     .join(" ");
-                let r = interp.eval(&script);
-                interp.current_namespace = prev;
+                // TclOO_Object_Eval：TclPushStackFrame 绑定对象命名空间的
+                // varTable——体是独立的 info level 帧（level0 = 调用词）、
+                // 未限定变量落 ns 表、`upvar 0` 别名随 ns 存活（oo-3.5a）。
+                let mut words = vec![Value::from_str(typed), Value::from_str(method)];
+                words.extend(call_args.iter().cloned());
+                let level0_text = Value::from_list(&words).as_str().to_string();
+                let call_text = level0_text.clone();
+                let body_cl = if call_args.len() == 1 {
+                    call_args[0].cl_locs()
+                } else {
+                    None
+                };
+                // TclOO_Object_Eval 的帧 clientData = 方法语境：eval 体内
+                // `self`/`my` 仍以本对象为当前对象（oo-18.12）。
+                let eval_obj = interp.oo.intern_name(key);
+                let eval_method = interp.oo.intern_name("eval");
+                let eval_chain = Rc::clone(&interp.oo.caches.empty_chain);
+                let eval_depth = interp.frames.len();
+                interp.oo.active.push(ActiveMethod {
+                    obj: eval_obj,
+                    method: eval_method,
+                    chain: eval_chain,
+                    index: 0,
+                    frame_depth: eval_depth,
+                    virtual_frame: true,
+                    chain_invalid: false,
+                    private_view: false,
+                    ctx: None,
+                });
+                let r = crate::interp::commands::namespace::eval_namespace_body(
+                    interp,
+                    &ns_str,
+                    &script,
+                    body_cl,
+                    (crate::interp::tip280::CmdFrameKind::Eval, None, 1),
+                    level0_text,
+                    call_text,
+                );
+                interp.oo.active.pop();
+                if let Err(e) = &r {
+                    if interp.err_is_error(e) {
+                        // TclOO_Object_Eval 出口帧：`(in "my eval" script
+                        // line N)` / `(in "::obj eval" script line N)`
+                        // （oo-18.4/18.5）。
+                        // 调用词形决定帧名：`my eval` 保留 as-typed 头，
+                        // 对象命令形用对象规范名（oo-18.4/18.5）。
+                        // 调用视图：`my`（私有）保留 as-typed 头，对象
+                        // 命令形用对象规范名（oo-18.4/18.5）。
+                        let head = if private_view {
+                            "my eval".to_string()
+                        } else {
+                            format!("{} eval", key)
+                        };
+                        let tag = format!("in \"{}\" script", head);
+                        let pending_rel = interp.error_state.pending_top_rel_line();
+                        match pending_rel {
+                            Some(n) => interp.err_exit_frame_at(&tag, n),
+                            None => interp.err_exit_frame(&tag),
+                        }
+                    }
+                }
                 r
             }
             // oo-17 机制映射：`unknown` 核心方法（tclOOBasic.c
@@ -166,6 +256,7 @@ pub(super) fn exec_chain_entry(
                     source: vec![typed.to_string(), method.to_string()],
                     removed: 2,
                     inserted: to_insert,
+                    arg_positions: Vec::new(),
                 }),
                 Some(rw) => {
                     let mut n = rw.clone();
@@ -402,7 +493,16 @@ pub(super) fn exec_chain_entry(
                 // memo; `next`/cold paths keep the live probe so a
                 // mid-body `variable` declaration is observed there.
                 let vars_hint = if fresh_chain { entry.vars.as_ref() } else { None };
-                memoised_proc_def(interp, &entry.owner, key, &entry.def, method_id, ns_id, vars_hint)
+                memoised_proc_def(
+                    interp,
+                    &entry.owner,
+                    key,
+                    &entry.def,
+                    method_id,
+                    ns_id,
+                    vars_hint,
+                    entry.private_vars.as_ref(),
+                )
             };
             if let Some(pl) = prelink {
                 interp.frame_prelink = Some(pl);
@@ -447,6 +547,8 @@ pub(super) fn exec_chain_entry(
                 chain: Rc::clone(chain),
                 index,
                 frame_depth: interp.frames.len(),
+                virtual_frame: false,
+                chain_invalid: false,
                 private_view,
                 ctx,
             });
@@ -499,6 +601,7 @@ pub(super) fn method_proc_def(
         src_file: src.as_ref().map(|(f, _)| Rc::clone(f)),
         body_base: src.as_ref().map(|(_, l)| *l).unwrap_or(0),
         lambda_term: None,
+        synthetic_method_param: true,
         body_braced: false,
         body_cl: None,
         qualified_name: Some(Rc::from(if method.starts_with("::") {
@@ -534,6 +637,7 @@ pub(super) fn memoised_proc_def(
     ns_id: u32,
     // perf-lint:expect(PERF009, reason = "memo keys on vars Rc pointer identity via Rc::ptr_eq")
     vars_hint: Option<&Rc<[String]>>,
+    private_hint: Option<&Rc<[(String, usize)]>>,
 ) -> (
     Rc<ProcDef>,
     Option<crate::interp::FramePrelink>,
@@ -547,11 +651,20 @@ pub(super) fn memoised_proc_def(
         Some(v) => Some(Rc::clone(v)),
         None => owner_variables(interp, owner, key).cloned(),
     };
+    let private: Option<Rc<[(String, usize)]>> = match private_hint {
+        Some(p) => Some(Rc::clone(p)),
+        None => owner_private_variables(interp, owner, key),
+    };
     // Memo identity: (invoked method NameId, owner-vars Rc identity) —
     // namespace-independent (see [`ProcMemoEntry`]).
     let same_identity = |e: &ProcMemoEntry| {
         e.method == method_id
             && match (&e.vars, &vars) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                _ => false,
+            }
+            && match (&e.private, &private) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Rc::ptr_eq(a, b),
                 _ => false,
@@ -599,11 +712,13 @@ pub(super) fn memoised_proc_def(
             let body = interp.oo.name_of(def.body);
             let mut pd = method_proc_def(body, &def.params, method, def.src.clone());
             let shadows = interp.shadowed_tier1_folds();
+            let mathop_folds = interp.mathop_fold_heads();
             let compiled = crate::interp::vm_exec::compile_proc_body(
                 &pd.params,
                 body,
                 interp.tier1_epoch,
                 &shadows,
+                &mathop_folds,
                 !interp.exec_traces.is_empty(),
             );
             if let Some(code) = &compiled {
@@ -611,7 +726,7 @@ pub(super) fn memoised_proc_def(
             }
             pd.compiled = compiled;
             let names: Vec<&str> = def.params.iter().map(|(p, _)| p.as_str()).collect();
-            let specs: Vec<crate::interp::MethodVarSpec> = vars_slice
+            let mut specs: Vec<crate::interp::MethodVarSpec> = vars_slice
                 .iter()
                 .filter(|v| !names.contains(&v.as_str()))
                 .map(|v| {
@@ -622,12 +737,38 @@ pub(super) fn memoised_proc_def(
                             .map(|i| i as u32)
                     });
                     crate::interp::MethodVarSpec {
+                        target: None,
                         name: interp.syms.borrow_mut().intern(v.as_str()),
                         slot,
                         has_colons: v.contains(':'),
                     }
                 })
                 .collect();
+            if let Some(plist) = private.as_deref() {
+                for (pname, epoch) in plist {
+                    if names.contains(&pname.as_str()) {
+                        continue;
+                    }
+                    if specs.iter().any(|s| interp.syms.borrow().get(s.name) == pname) {
+                        continue;
+                    }
+                    let slot = pd.compiled.as_ref().and_then(|c| {
+                        c.locals()
+                            .iter()
+                            .position(|l| l == pname)
+                            .map(|i| i as u32)
+                    });
+                    let suffix = format!("{} : {}", epoch, pname);
+                    let target = interp.syms.borrow_mut().intern(&suffix);
+                    let local = interp.syms.borrow_mut().intern(pname);
+                    specs.push(crate::interp::MethodVarSpec {
+                        target: Some(target),
+                        name: local,
+                        slot,
+                        has_colons: true,
+                    });
+                }
+            }
             let specs: Rc<[crate::interp::MethodVarSpec]> = Rc::from(specs);
             let proc_def = Rc::new(pd);
             let mut memo = def.proc_memo.borrow_mut();
@@ -637,6 +778,7 @@ pub(super) fn memoised_proc_def(
             let empty_specs = specs.is_empty();
             memo.push_back(ProcMemoEntry {
                 vars: vars.clone(),
+                private: private.clone(),
                 method: method_id,
                 def: Rc::clone(&proc_def),
                 var_specs: Rc::clone(&specs),
@@ -658,8 +800,23 @@ pub(super) fn memoised_proc_def(
             .iter()
             .map(|spec| {
                 let spec_name = interp.syms.borrow().get(spec.name).to_string();
-                let (qualified, ns_part) =
-                    crate::interp::commands::namespace::resolve_var_link(interp, ns, &spec_name);
+                let (qualified, ns_part) = match spec.target {
+                    Some(suffix) => {
+                        let suf = interp.syms.borrow().get(suffix).to_string();
+                        let base = ns.strip_prefix("::").unwrap_or(ns);
+                        let q = if base.is_empty() {
+                            suf
+                        } else {
+                            format!("{}::{}", base, suf)
+                        };
+                        let q_id = interp.syms.borrow_mut().intern(&q);
+                        let ns_sym = interp.syms.borrow_mut().intern(ns);
+                        (q_id, ns_sym)
+                    }
+                    None => crate::interp::commands::namespace::resolve_var_link(
+                        interp, ns, &spec_name,
+                    ),
+                };
                 crate::interp::PrelinkEntry {
                     name: spec.name,
                     qualified,
@@ -699,6 +856,26 @@ pub(super) fn memoised_proc_def(
 /// - ns 体/求值级 = C1 键链接（别名 = 当前作用域 canonical 键 → 对象
 ///   ns 键；rtcl 解析层链接咽喉 resolve_loc→follow_flat_key 的同落点
 ///   ——upvar eval 臂同机制，link_count 门让快径让位全链）。
+/// TIP 500: the currently executing method entry's private declaration of
+/// `name` → object-namespace key suffix `<epoch> : <name>`.
+fn active_private_suffix(interp: &mut Interp, name: &str) -> Option<String> {
+    let _ = interp;
+    // 跳过当前 `varname`/`variable` 自身的内建条目——私有声明归属
+    // **调用方方法**的声明类（TIP 500）。
+    for a in interp.oo.active.iter().rev() {
+        let Some(e) = a.chain.get(a.index) else { continue };
+        if matches!(&e.def.kind, MethodKind::Builtin("varname") | MethodKind::Builtin("variable")) {
+            continue;
+        }
+        let list = e.private_vars.as_ref()?;
+        return list
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(n, id)| format!("{} : {}", id, n));
+    }
+    None
+}
+
 pub(super) fn oo_variable_method(
     interp: &mut Interp,
     obj_ns: &str,
@@ -708,6 +885,7 @@ pub(super) fn oo_variable_method(
     let objkey_prefix = format!("{obj_ns}::");
     for a in call_args {
         let name = a.as_str();
+        let private_suffix = active_private_suffix(interp, name);
         if name.contains("::") {
             crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_INVERTED);
             return Err(Error::runtime(
@@ -753,13 +931,47 @@ pub(super) fn oo_variable_method(
             }
         }
         // 对象 ns 变量槽创建（TclObjLookupVar create=1 + NamespaceVar
-        // 位——无值声明 = phantom 席位）。
-        let objkey = format!("{objkey_prefix}{name}");
+        // 位——无值声明 = phantom 席位）。TIP 500：私有声明落 mangled
+        // 键 `<epoch> : <name>`。
+        let target_local = private_suffix.clone().unwrap_or_else(|| name.to_string());
+        // 私有平键落**规范化**键（无前导 ::）——arena 键与 ovars 前缀同律。
+        let objkey = match &private_suffix {
+            Some(_) => format!(
+                "{}::{}{}",
+                obj_ns.trim_start_matches(':'),
+                "",
+                target_local
+            ),
+            None => format!("{objkey_prefix}{target_local}"),
+        };
         interp.global_note_phantom(&objkey);
         if let Some(info) = interp.namespaces.get_mut(obj_ns) {
-            info.variables.insert(name.to_string());
+            info.variables.insert(target_local.clone());
         }
-        if interp.var_frame_idx().is_some() {
+        if let (Some(_), Some(fi)) = (&private_suffix, interp.var_frame_idx()) {
+            // 私有目标：直接的帧链接（本地名 = name，目标键 = mangled）。
+            let name_sym = interp.syms.borrow_mut().intern(name);
+            if let Some(crate::interp::UpvarLink::Global(g)) =
+                interp.frames[fi].upvars.get(&name_sym).cloned()
+            {
+                if interp.syms.borrow().get(g) == objkey.as_str() {
+                    continue;
+                }
+            }
+            let slot = interp.frames[fi].slot_index_of(name).map(|i| i as u32);
+            let glink =
+                crate::interp::UpvarLink::Global(interp.syms.borrow_mut().intern(&objkey));
+            interp.degrade_frame_link_sym(fi, name_sym, slot, &glink);
+            let seed = interp
+                .global_get(&objkey)
+                .cloned()
+                .or_else(|| interp.global_get(name).cloned());
+            if let Some(v) = seed {
+                crate::interp::vars::frame_local_insert(&mut interp.frames[fi], name.to_string(), v);
+            }
+            interp.frames[fi].upvars.insert(name_sym, glink);
+            crate::interp::vars::frame_log_link(&mut interp.frames[fi], name);
+        } else if interp.var_frame_idx().is_some() {
             // variable 命令的帧链接臂逐名走（链接落帧 upvars + 值种子）。
             let ns_id = interp.syms.borrow_mut().intern(obj_ns);
             let prev = std::mem::replace(&mut interp.current_namespace, ns_id);
@@ -886,6 +1098,13 @@ pub(super) fn cache_entry(
 /// call, a third of the OO call bench.  A miss builds and backfills under
 /// the live mutation stamp; empty chains memo too (the unknown-method
 /// error path then skips the walk as well).
+fn torn_down_error(interp: &mut Interp, method: &str) -> Error {
+    crate::interp::commands::list::set_error_code(interp, &ec::lookup_method(method));
+    Error::Msg(format!(
+        "impossible to invoke method \"{method}\": no defined method or unknown method"
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn invoke_method(
     interp: &mut Interp,
@@ -901,6 +1120,9 @@ pub(super) fn invoke_method(
     // framePtr->clientData CurrentlyInvoked 面）；公用分派 None。
     ctx: Option<Owner>,
 ) -> Result<Value> {
+    if interp.oo.torn_down.contains(key) {
+        return Err(torn_down_error(interp, method));
+    }
     // D-41⑤：对象级 hidden 的方法对外部调用视同未定义（my 私有调用
     // 不受限——tclsh unexport 只对外）。tclsh 实测（2026-11-15 p1/p2）：
     // hidden 方法调用仍**先进 filter**（filter 链可含对象级 hidden 的
@@ -911,6 +1133,9 @@ pub(super) fn invoke_method(
     // 同类方法可调他对象的私有方法）——ctx 未显式给定时取调用方帧。
     let lctx = ctx.or_else(|| my_call_ctx(interp, key));
     let (chain0, method_id) = chain_for(interp, key, method, include_private, lctx);
+    // DCM internal 不能作为公开入口：无用户公开实现时走 FORCE_UNKNOWN
+    // 面（`next` 从用户实现能继续到它——oo-18.5；裸公开调用报未知）。
+    let public_internal = !include_private && chain0.first().is_some_and(|e| e.internal);
     // D-41②：filter 前置进链——对象 filters 最先、类链 filter 按
     // linearize 序（最具体先），每个 filter 名在对象全链上解析取其
     // 最具体实现。filter 体内 `next` 顺着 (filter…→真实方法) 走，
@@ -925,8 +1150,12 @@ pub(super) fn invoke_method(
     // FILTER_HANDLING（oo-12.4-6 机制面）：filter 体内（含其嵌套调用
     // 动态域——链条无 filter 段者保持置位）新建的方法调用不进 filter。
     let was_fh = interp.oo.filter_handling;
-    let chain = if !was_fh
-        && !matches!(method, "create" | "new" | "destroy" | "destructor" | "constructor")
+    let chain = if public_internal {
+        Rc::clone(&interp.oo.caches.empty_chain)
+    } else if !was_fh
+        // destroy 是普通核心方法（12.2/12.8：对象/类 filter 拦截
+        // destroy 调用）；SPECIAL 面只有构造/析构。
+        && !matches!(method, "create" | "new" | "destructor" | "constructor")
     {
         // Fast gate: skip the filter walk completely when neither the
         // receiver nor any live class defines filters (the common case —
@@ -987,6 +1216,9 @@ pub(super) fn invoke_method(
                 for mut e in fchain.iter().cloned() {
                     e.is_filter = true;
                     e.filter_declarer = declarer_id;
+                    // 链条目自身的方法名 = filter 名（self method/
+                    // 描述符按条目报告，而非被拦截的 target 名）。
+                    e.name = f.clone();
                     filter_entries.push(e);
                 }
             }
@@ -1172,6 +1404,11 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
         Some(k) => k,
         None => return Err(Error::invalid_command(typed)),
     };
+    // Namespace-teardown window (Bug 7842f33a5c): the object's class
+    // reference is already released, so no method lookup can succeed.
+    if args.len() >= 2 && interp.oo.torn_down.contains(interp.oo.name_of(key_id)) {
+        return Err(torn_down_error(interp, args[1].as_str()));
+    }
     if args.len() >= 2 {
         let fast_ctx_id = match my_call_ctx(interp, &interp.oo.name_of(key_id)) {
             Some(Owner::Class(cid)) => cid,
@@ -1554,6 +1791,14 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
         k.to_string()
     } else if let Some(k) = interp.oo.my_commands.get(typed) {
         k.clone()
+    } else if let Some(k) = interp
+        .oo
+        .my_commands
+        .get(&format!("::{}", typed.trim_start_matches("::")))
+    {
+        // Renamed `my` (`rename objNs::my ::objmy`) is invoked from the
+        // object's namespace, so the current-ns qualification misses.
+        k.clone()
     } else {
         return Err(Error::invalid_command(typed));
     };
@@ -1607,10 +1852,19 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
         }
     }
     let cmd_key = qualify(lookup_ns(interp).as_str(), typed);
-    let owner = interp
-        .oo
-        .resolve_virtual_myclass_owner(&cmd_key)
-        .ok_or_else(|| Error::invalid_command(typed))?;
+    let qualified_typed = format!("::{}", typed.trim_start_matches("::"));
+    let owner: String = if let Some(k) = interp.oo.myclass_commands.get(&cmd_key) {
+        k.clone()
+    } else if let Some(k) = interp.oo.myclass_commands.get(typed) {
+        k.clone()
+    } else if let Some(k) = interp.oo.myclass_commands.get(&qualified_typed) {
+        k.clone()
+    } else if let Some(k) = interp.oo.resolve_virtual_myclass_owner(&cmd_key) {
+        k.to_string()
+    } else {
+        return Err(Error::invalid_command(typed));
+    };
+    let owner = owner.as_str();
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
             typed,
@@ -1646,7 +1900,7 @@ pub(super) fn resolve_sub<'a>(word: &str, list: &[&'a str]) -> Option<&'a str> {
     None
 }
 
-pub(super) fn chain_desc(interp: &Interp, entry: &ChainEntry, method: &str) -> Value {
+pub(super) fn chain_desc(interp: &Interp, entry: &ChainEntry) -> Value {
     let owner = match entry.owner {
         Owner::Object => "",
         Owner::Class(cid) => interp.oo.name_of(cid),
@@ -1656,7 +1910,7 @@ pub(super) fn chain_desc(interp: &Interp, entry: &ChainEntry, method: &str) -> V
     let kind_word = if entry.def.private { "private" } else { "method" };
     Value::from_list(&[
         Value::from_str(kind_word),
-        Value::from_str(method),
+        Value::from_str(&entry.name),
         Value::from_str(owner),
         Value::from_str("method"),
     ])
@@ -1699,6 +1953,13 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
     };
     let obj_name = interp.oo.name_of(act.obj);
     let method_name = interp.oo.name_of(act.method);
+    // 当前链条目自身的方法名（filter 段 = filter 名；tclOO 的
+    // methodPtr 按条目切换——self method 不随 target 名）。
+    let entry_name = act
+        .chain
+        .get(act.index)
+        .map(|e| e.name.as_str())
+        .unwrap_or(method_name);
     match sub {
         "object" => Ok(Value::from_str(obj_name)),
         "class" => {
@@ -1720,14 +1981,14 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
             }
         }
         "namespace" => Ok(Value::from_str(object_ns_of(interp, obj_name))),
-        "method" => Ok(Value::from_str(method_name)),
+        "method" => Ok(Value::from_str(entry_name)),
         "call" => {
             // tclsh 形状（D-43⑥ 深链实测）：{全链描述符列表 当前索引}
             // ——描述符覆盖整条调用链（B 的链含 A 的条目）。
             let descs: Vec<Value> = act
                 .chain
                 .iter()
-                .map(|e| chain_desc(interp, e, method_name))
+                .map(|e| chain_desc(interp, e))
                 .collect();
             Ok(Value::from_list(&[
                 Value::from_list(&descs),
@@ -1744,7 +2005,7 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
                     Owner::Class(cid) => interp.oo.name_of(cid),
                 };
                 items.push(Value::from_str(owner));
-                items.push(Value::from_str(method_name));
+                items.push(Value::from_str(&e.name));
             }
             Ok(Value::from_list(&items))
         }
@@ -1774,7 +2035,7 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
             Ok(Value::from_list(&[
                 Value::from_str(&dname),
                 Value::from_str(dtype),
-                Value::from_str(method_name),
+                Value::from_str(entry_name),
             ]))
         }
         "target" => {
@@ -1796,7 +2057,7 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
             };
             Ok(Value::from_list(&[
                 Value::from_str(&owner),
-                Value::from_str(method_name),
+                Value::from_str(&t.name),
             ]))
         }
         "caller" => Err(Error::Msg("caller is not an object".to_string())),
@@ -1817,7 +2078,7 @@ pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> 
         None => return Err(context_required(interp, "next")),
     };
     let next_index = act.index + 1;
-    if next_index >= act.chain.len() {
+    if act.chain_invalid || next_index >= act.chain.len() {
         // D-40⑤：用尽消息按方法名（tclsh：析构器/构造器各有其文）。
         // D-3：next 自身的分派失败 → INNER 记为 tclooNext（tclsh 实测）。
         set_tcloo_next_inner(interp);

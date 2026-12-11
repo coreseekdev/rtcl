@@ -12,6 +12,12 @@
 | 脚本片段求值入口/模式/provenance | `interp/eval_site.rs`（首片：TIP280 两求值器 + try 全站点） | 新增直呼 `eval_arg_*`/`eval_body_value`/`eval_with_cl` |
 | trace 回调拼命令/守卫/错误策略 | `interp/trace_invoke.rs`（首片：组合 + 变量 op 策略） | vars.rs / commands/trace.rs 手拼 |
 | 递归深度/栈量规 | `stack_guard` 物理栈预算（`set_stack_budget` 按承载线程，子 interp 继承）；Tcl 计数仍用 `call_depth+eval_depth`，独立 nesting 度量待建 | 在命令内加局部深度计数/按测试降 recursionlimit |
+| 命令名解析次序（current ns → path → global） | `namespace::resolve_command_common` | 调用点/rename 各写一套 path/全局探测 |
+| mathop literal-head 编译特化 | 解释器传入 `mathop_folds` 解析集 + 编译器 REVERSE 形；runtime 形归 `cmd_mathop` | 在 mathop 命令实现里嗅探调用来源/按测试改折叠序 |
+| Tcl 递归层数（recursionlimit） | `tcl_nesting` + `frames.len()`：proc/eval 入口 `enter_tcl_eval`；物理安全归 `stack_guard` | 在命令/site 内比较 call_depth 或按测试改 limit |
+| TIP280 文件语境体帧 | `tip280.rs`（`in_file_script` + `file_body_depth`：仅最外层文件体建 CmdFrame）；VM region/`EvalSite` 只报告体边界 | 在命令实现里按构造名补 `info frame` 层 |
+| 槽值读取（call-frame 槽 / 顶层 slot 缓存） | `vars.rs::frame_slot_value`（唯一双存储访问器；未设/退化槽走名路径） | executor/pass 直读 `frames.last().slots` 或 `top_slots.values` |
+| ISA 栈效应（pops/pushes） | `rtcl_ir::opspec::stack_effect`（穷举至每个 OpCode；融合 op 净效应 == 展开净效应由普查测试钉住） | JIT/pass 自带 per-op 栈效应表或 `(0,0)` 静默默认 |
 | usage 字符串（wrong-args） | `interp/usage.rs`（静态命令）+ `registry::usage`（注册命令） | 调用点裸写 usage 字面量 |
 | 错误码（全族） | `interp/error_code.rs`（固定常量 + LOOKUP/POSIX/CLOCK/VALUE/ASSEM/ENCODING/ZLIB 构造器） | 模块外 `format!("TCL/POSIX/…")` 或裸写固定码 |
 | 命令元数据（info 子命令） | `interp/cmd_meta.rs`（已落地；registry 名册由一致性测试绑定） | misc.rs/namespace.rs 手抄名册 |

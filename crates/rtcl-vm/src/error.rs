@@ -21,6 +21,11 @@ pub(crate) struct EnsRewrite {
     /// map 前缀注入词数（oracle numInsertedObjs = prefixObjc +
     /// numParameters；消费时跳过目标 usage 的前 inserted-1 个参数）。
     pub inserted: usize,
+    /// Root-source index of every argument word handed to the current
+    /// target (parameters + post-subcommand words), in call order.  A
+    /// nested ensemble's subcommand maps back through this list so a
+    /// dynamically substituted/abbreviated word still renders resolved.
+    pub arg_positions: Vec<usize>,
 }
 
 /// Result type alias for rtcl operations

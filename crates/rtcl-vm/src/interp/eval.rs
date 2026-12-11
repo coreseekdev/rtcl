@@ -60,6 +60,26 @@ impl Interp {
         Self::compile_eval_unit_cl(interp, source, commands, None)
     }
 
+    /// Literal heads that currently resolve to `::tcl::mathop` under this
+    /// interpreter's namespace path/imports.  The compiler receives this
+    /// per-unit set for the REVERSE mathop fold; definitions that shadow an
+    /// operator (bare or qualified) drop it from the set.
+    pub(crate) fn mathop_fold_heads(&self) -> Vec<String> {
+        use crate::interp::commands::namespace::origin_of;
+        let mut out = Vec::new();
+        for &head in rtcl_parser::compiler::ASSOC_MATHOP_HEADS {
+            let origin = format!("::tcl::mathop::{head}");
+            for name in [head.to_string(), format!("tcl::mathop::{head}"), origin.clone()] {
+                if origin_of(self, &name).as_deref() == Some(origin.as_str()) {
+                    out.push(name);
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     fn compile_eval_unit_cl(
         interp: &Interp,
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure")
@@ -86,11 +106,13 @@ impl Interp {
         // 外层 proc 帧的槽表（p9g/p10 钉形：$r2 读到 label="d1"）——
         // proc 语境余段必须非顶层槽形（名键读解活帧）。顶层 eval（帧
         // 空）C1 形不变。
+        let mathop_folds = interp.mathop_fold_heads();
         let mut code = if interp.eval_depth == 1 && interp.frames.is_empty() && !has_foreach {
             Compiler::compile_unit_toplevel_skipping_cl(
                 Rc::clone(source),
                 commands,
                 &shadows,
+                &mathop_folds,
                 trace_mode,
                 no_fuse,
                 cl_locs,
@@ -100,6 +122,7 @@ impl Interp {
                 Rc::clone(source),
                 commands,
                 &shadows,
+                &mathop_folds,
                 trace_mode,
                 no_fuse,
                 cl_locs,
@@ -116,6 +139,22 @@ impl Interp {
     /// TIP #280: evaluate `script` with invisible continuation-line offsets
     /// `cl_locs` (e.g. extracted from a `Value::cl_locs()`).
     pub(crate) fn eval_with_cl(
+        &mut self,
+        script: &str,
+        cl_locs: Option<Rc<[u32]>>,
+    ) -> Result<Value> {
+        let counted = !std::mem::take(&mut self.skip_next_tcl_level);
+        if counted {
+            self.enter_tcl_eval()?;
+        }
+        let r = self.eval_with_cl_inner(script, cl_locs);
+        if counted {
+            self.leave_tcl_eval();
+        }
+        r
+    }
+
+    fn eval_with_cl_inner(
         &mut self,
         script: &str,
         cl_locs: Option<Rc<[u32]>>,
@@ -145,6 +184,9 @@ impl Interp {
     /// eval_impl 的合一层数门（call+eval ≥ limit）承担——括号求值本
     /// 身伴随 eval 深度预算内的原生栈消耗，不会绕过限制。
     pub(crate) fn eval_bracket(&mut self, script: &str) -> Result<Value> {
+        // tclsh compiles bracket substitution into the enclosing unit; it
+        // does not add a `numLevels` level (C39: recursive `[R ...]` still
+        // reaches 998 @limit 1000).
         self.eval_impl_cl(script, None)
     }
 
@@ -211,9 +253,6 @@ impl Interp {
         // recursionlimit（proc 帧 + eval 层共享），纯 eval 深套是
         // catchable 错误而非栈溢出（wasm 面栈溢出 = 实例不可用的
         // trap，见 default_max_call_depth 注）。
-        if !self.no_limit_dbg && self.call_depth + self.eval_depth > self.max_call_depth {
-            return Err(Error::recursion_limit());
-        }
         self.stack_guard()?;
         let saved_lexical = self.lexical_body;
         self.lexical_body = std::mem::take(&mut self.next_eval_lexical);
@@ -1474,6 +1513,10 @@ impl Interp {
             Proc(super::Rc<super::ProcDef>, String),
             Ens(super::Rc<super::EnsembleDef>, String),
             Builtin(crate::command::CommandFunc),
+            /// Import alias whose origin is a (builtin/object) command:
+            /// dispatch carries the **origin** word, not the alias word
+            /// (namespace-57.0：ns3::p2 → ::ns2::p2 的 alias_dispatch)。
+            BuiltinNamed(crate::command::CommandFunc, String),
         }
         let plan = match
             crate::interp::commands::namespace::resolve_command_common(self, cmd_name)
@@ -1523,10 +1566,11 @@ impl Interp {
                             // ARCH-TODO N11/X5: `namespace import ::oo::class`
                             // binds an import alias whose origin lives in
                             // the object facet — dispatch it uniformly as an
-                            // object command.
-                            Some(Plan::Builtin(f))
+                            // object command, carrying the origin word.
+                            Some(Plan::BuiltinNamed(f, origin.clone()))
                         } else {
-                            probe(&self.cmd, super::cmd_table::CommandTable::builtin_get, origin.as_str()).map(Plan::Builtin)
+                            probe(&self.cmd, super::cmd_table::CommandTable::builtin_get, origin.as_str())
+                                .map(|f| Plan::BuiltinNamed(f, origin.clone()))
                         }
                     }
                     crate::interp::commands::namespace::CmdFacet::Ensemble => self
@@ -1563,6 +1607,18 @@ impl Interp {
                 return crate::interp::commands::namespace::dispatch_ensemble(
                     self, ens_key.as_str(), ens_def, args,
                 );
+            }
+            Some(Plan::BuiltinNamed(f, carried)) => {
+                // 不缓存：同一原始别名词可指向不同 origin 拼写；冷路径。
+                // argv[0] 换成 **origin 词**：alias_dispatch 以 argv[0]
+                // 查别名定义（导入别名条目只持有 origin）。
+                let mut call = args.to_vec();
+                call[0] = Value::from_str(&carried);
+                let looked_up_in = match restore.as_deref_mut() {
+                    Some(r) => self.end_command_lookup(r),
+                    None => None,
+                };
+                return self.invoke_looked_up(looked_up_in, &carried, &call, f);
             }
             Some(Plan::Builtin(f)) => {
                 self.cmd_cache_put(cmd_name, super::ResolvedCmd::Builtin(f));
@@ -1606,6 +1662,28 @@ impl Interp {
             };
             if let Some(f) = vf {
                 self.cmd_cache_put(cmd_name, super::ResolvedCmd::Builtin(f));
+                let looked_up_in = match restore.as_deref_mut() {
+                    Some(r) => self.end_command_lookup(r),
+                    None => None,
+                };
+                return self.invoke_looked_up(looked_up_in, cmd_name, args, f);
+            }
+        }
+        // TclOO 方法体的词法助手命令：`next`/`self`/`nextto`/`link`/
+        // `classvariable`/`mymethod`/`callback` 在对象命名空间注入；对象
+        // 已被销毁（方法体内 rename/destroy）后命名空间查找落空，但
+        // 方法帧语境仍在——按 `::oo::Helpers::<name>` 词法回退
+        // （oo-7.10：next 报 "no next method implementation" 而非
+        // invalid command name）。
+        if !cmd_name.contains("::")
+            && matches!(
+                cmd_name,
+                "callback" | "classvariable" | "link" | "mymethod" | "next" | "nextto" | "self"
+            )
+            && crate::interp::commands::oo::method_context_live(self)
+        {
+            let helper = format!("::oo::Helpers::{}", cmd_name);
+            if let Some(f) = self.cmd.builtin_get(&helper) {
                 let looked_up_in = match restore.as_deref_mut() {
                     Some(r) => self.end_command_lookup(r),
                     None => None,

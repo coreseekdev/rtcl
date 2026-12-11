@@ -32,7 +32,18 @@ pub(super) fn next_ns(interp: &mut Interp) -> u32 {
 }
 
 /// Remove everything a create/new (or destroy) attached for `key`.
+/// Two phases, because tclsh erases an object in this order: the command
+/// and identity go first (`ObjectNamespaceDeleted` early-delete proc),
+/// then the namespace's remaining commands (child objects), then the
+/// namespace's variable storage.  Child destructors must observe the
+/// owner as already gone (Bug 7842f33a5c, oo-35.7).
 pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: bool) {
+    purge_ns_storage(interp, ns, keep_ns);
+    detach_identity(interp, key, ns);
+}
+
+/// Phase 1: command entries, OO identity and `my`/`myclass` sweep.
+pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     let was_class = interp.oo.is_class(key);
     crate::interp::vm_exec::note_tier1_mutation(interp, key);
     interp.note_cmd_mutation();
@@ -49,6 +60,7 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
     if let Some(nid) = interp.oo.lookup_name(ns) {
         interp.oo.ns_to_owner.remove(&nid);
         interp.oo.my_detached.remove(&nid);
+        interp.oo.myclass_detached.remove(&nid);
     }
     // Sweep any materialised/renamed `my` commands owned by `key`
     // (oo-1.20).  In the common case where `my` was never renamed,
@@ -73,6 +85,26 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
             }
         }
     }
+    if !interp.oo.myclass_commands.is_empty() {
+        let owned: Vec<String> = interp
+            .oo
+            .myclass_commands
+            .iter()
+            .filter(|(_, owner)| owner.as_str() == key)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in owned {
+            interp.oo.myclass_commands.remove(&k);
+            interp.cmd.builtin_remove(&k);
+            interp.note_delete_command(&k);
+            if let Some(bare) = k.strip_prefix("::") {
+                if !bare.contains("::") {
+                    interp.cmd.builtin_remove(bare);
+                    interp.note_delete_command(bare);
+                }
+            }
+        }
+    }
     if interp.oo.has_renamed_my {
         let orphans: Vec<String> = interp
             .cmd
@@ -81,10 +113,14 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
             .filter_map(|(k, e)| e.as_builtin().map(|f| (k, *f)))
             .filter(|(k, f)| {
                 let is_oo = *f as usize == cmd_oo_my as *const () as usize
+                    || *f as usize == cmd_oo_myclass as *const () as usize
                     || *f as usize == cmd_oo_self as *const () as usize
                     || *f as usize == cmd_oo_next as *const () as usize
                     || *f as usize == cmd_oo_nextto as *const () as usize;
-                is_oo && !k.starts_with("::oo::Helpers::") && !interp.oo.my_commands.contains_key(*k)
+                is_oo
+                    && !k.starts_with("::oo::Helpers::")
+                    && !interp.oo.my_commands.contains_key(*k)
+                    && !interp.oo.myclass_commands.contains_key(*k)
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -93,31 +129,55 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
             interp.note_delete_command(&k);
         }
     }
+    // 方法体内对象被销毁：在席方法帧的链条目引用随对象释放失效，
+    // `next` 按“已无下一实现”报告（oo-7.10）。
+    if let Some(key_id) = interp.oo.lookup_name(key) {
+        for a in interp.oo.active.iter_mut() {
+            if a.obj == key_id {
+                a.chain_invalid = true;
+            }
+        }
+    }
     interp.oo.obj_remove(key);
+    interp.oo.torn_down.remove(key);
     bump_mutation_stamp(interp);
     if let Some(kid) = interp.oo.lookup_name(key) {
         interp.oo.creation_order.retain(|&k| k != kid);
     }
+}
+
+/// Phase 2: namespace-scoped variable storage and (unless `keep_ns`) the
+/// namespace table entry itself.
+pub(super) fn purge_ns_storage(interp: &mut Interp, ns: &str, keep_ns: bool) {
     // Namespace-scoped storage.  A running method's `variable` links into
     // this namespace keep their value as a seeded local copy (tclsh: the
     // linked Var is refcounted — the destroy purge must not strand the
     // frame's reads).
     let var_prefix = format!("{}::", ns.trim_start_matches(':'));
     interp.materialize_frame_links(&var_prefix);
-    // D1 步骤 1：purge 经 global_purge_prefix（arena 枚举 + 逐键双删，
-    // 数组位/元素计数随键清理；arrays_env_only 随 unmark 重算——与旧
-    // 逐键重算同终值）。
-    interp.global_purge_prefix(&var_prefix);
     if !keep_ns {
         // ::oo children-table delete event（audit oo4 x2）：真实子表的
         // 删除是原位摘链 + 计数回落——死键存活期间的计数曾推过 rebuild
-        // 里程碑，事件史重放靠这条记录还原里程碑轨迹。
+        // 里程碑，事件史重放靠这条记录还原里程碑轨迹。命名空间表先于
+        // 变量清扫离表：tclsh 的 unset trace 此刻 `namespace exists`
+        // 已为 0，而对象实体尚未释放（oo-11.8）。
+        // 对象命名空间的虚拟存在面（ns_to_owner）随表一并失效：
+        // 变量 unset trace 里 `namespace exists` 应为 0（oo-11.8）。
+        if let Some(nid) = interp.oo.lookup_name(ns) {
+            interp.oo.ns_to_owner.remove(&nid);
+            interp.oo.my_detached.remove(&nid);
+            interp.oo.myclass_detached.remove(&nid);
+        }
         interp.oo.record_ns_delete(ns);
         interp.namespaces.remove(ns);
         crate::interp::util::with_joined_str(ns, ":: oo ", |k| {
             interp.namespaces.remove(k);
         });
     }
+    // D1 步骤 1：purge 经 global_purge_prefix（arena 枚举 + 逐键双删，
+    // 数组位/元素计数随键清理；arrays_env_only 随 unmark 重算——与旧
+    // 逐键重算同终值）。最后跑：unset trace 这时仍可重入 OO 面。
+    interp.global_purge_prefix(&var_prefix);
 }
 
 /// Register a freshly created object/class in every table.  A global-scope
@@ -342,7 +402,71 @@ pub(super) fn oo_class_builtin_ctor(
     r
 }
 
+fn begin_construct(interp: &mut Interp, key: &str) {
+    interp.oo.constructing.insert(key.to_string());
+}
+
+fn abandon_construct(interp: &mut Interp, key: &str) {
+    interp.oo.constructing.remove(key);
+    interp.oo.stillborn.remove(key);
+}
+
+/// tclOO.c `AfterConstructor`: a constructor that deleted its own object
+/// must surface `TCL OO STILLBORN` even when it returned normally.
+fn finish_construct(interp: &mut Interp, key: &str) -> Result<()> {
+    interp.oo.constructing.remove(key);
+    if interp.oo.stillborn.remove(key) {
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_STILLBORN);
+        return Err(Error::Msg("object deleted in constructor".to_string()));
+    }
+    Ok(())
+}
+
 pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], typed: &str) -> Result<Value> {
+    oo_create_inner(interp, class_key, rest, typed, None)
+}
+
+/// `createWithNamespace name namespaceName ?arg ...?`（TclOO_Class_CreateNs）：
+/// 与 `create` 同一创建/构造机制，仅底层命名空间由调用方指定且必须
+/// 不存在（oo-11.7）。定义脚本词锚按原始命令补一个词位。
+pub(super) fn oo_create_with_ns(
+    interp: &mut Interp,
+    class_key: &str,
+    rest: &[Value],
+    typed: &str,
+) -> Result<Value> {
+    if rest.len() < 2 {
+        return Err(Error::wrong_args_with_usage(
+            typed,
+            3,
+            2 + rest.len(),
+            "objectName namespaceName ?arg ...?",
+        ));
+    }
+    let ns = qualify(
+        &interp.syms.borrow().get(interp.current_namespace),
+        rest[1].as_str(),
+    );
+    if interp.ns_exists(&ns) {
+        return Err(Error::Msg(format!(
+            "can't create namespace \"{}\": already exists",
+            ns
+        )));
+    }
+    let mut inner_rest: Vec<Value> = Vec::with_capacity(rest.len() - 1);
+    inner_rest.push(rest[0].clone());
+    inner_rest.extend_from_slice(&rest[2..]);
+    let ns_owned = ns;
+    oo_create_inner(interp, class_key, &inner_rest, typed, Some(&ns_owned))
+}
+
+fn oo_create_inner(
+    interp: &mut Interp,
+    class_key: &str,
+    rest: &[Value],
+    typed: &str,
+    ns_override: Option<&str>,
+) -> Result<Value> {
     let class_str: &str = class_key;
     // D-41④：元类判定 = 类链含 ::oo::class（用户元类 K{superclass
     // oo::class} 的 create 定义脚本照常求值；::oo::class 自身线性化
@@ -383,7 +507,13 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
             name_typed
         )));
     }
-    let ns_id = next_ns(interp);
+    let ns_id = match ns_override {
+        Some(ns) => {
+            interp.oo.next_obj_id += 1;
+            interp.oo.intern_name(ns)
+        }
+        None => next_ns(interp),
+    };
     let epoch = interp.oo.next_obj_id;
     let class_id = interp.oo.intern_name(class_str);
     let mut created_delegate: Option<(u32, u32)> = None;
@@ -466,7 +596,17 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
             // = [classCmd, create, name, script]——脚本词位 = rest.len()+1，
             // 词总数 = rest.len()+2（此前沿用 oo::define 形的 2/rest.len()+1，
             // 与 4 词命令的字面量词序错位 → 锚落空 → type proc line 1）。
-            if let Err(e) = run_define_script(interp, DefineTarget::Class(canonical.clone()), &rest[1], "class", rest.len() + 1, rest.len() + 2) {
+            // GetClassInOuterContext 语境：定义脚本里的类别名按**调用
+            // 方** ns 解析（oo-2.8 `oo::class create t {superclass s}`
+            // 于 `namespace eval k` 内）。
+            let caller_id =
+                interp.oo.intern_name(interp.syms.borrow().get(interp.current_namespace));
+            let prev_caller =
+                core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
+            let shift = usize::from(ns_override.is_some());
+            let r = run_define_script(interp, DefineTarget::Class(canonical.clone()), &rest[1], "class", rest.len() + 1 + shift, rest.len() + 2 + shift);
+            interp.oo.define_caller_ns = prev_caller;
+            if let Err(e) = r {
                 if let Some((dk_id, dns_id)) = created_delegate {
                     with_oo_name(interp, dk_id, |interp, dk| {
                         with_oo_name(interp, dns_id, |interp, dns| {
@@ -507,6 +647,7 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
                 l0.extend(rest.iter().cloned());
                 interp.frame_level0_args = Some(l0);
             }
+            begin_construct(interp, &canonical);
             let r = exec_chain_entry(
                 interp,
                 key_id,
@@ -522,24 +663,11 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
                 2,
             );
             if let Err(e) = r {
-                // 委托实体在席（内建构造器先建后败）= 先撤委托再撤对象
-                // （与直行路径的 created_delegate detach 同形——oracle 级
-                // 联销毁的净态同款）。
-                let del = interp
-                    .oo
-                    .class_of(&canonical)
-                    .and_then(|c| c.delegate)
-                    .map(|id| (id, interp.oo.objects.get(&id).map(|o| o.ns)));
-                if let Some((dk_id, Some(dns_id))) = del {
-                    with_oo_name(interp, dk_id, |interp, dk| {
-                        with_oo_name(interp, dns_id, |interp, dns| {
-                            detach_object(interp, dk, dns, false);
-                        });
-                    });
-                }
-                with_oo_name(interp, ns_id, |interp, ns| {
-                    detach_object(interp, &canonical, ns, false);
-                });
+                abandon_construct(interp, &canonical);
+                // 构造失败 = tclsh 对半成品对象的正常销毁（析构器链
+                // 照跑——oo-2.9；元类委托随类级联）。析构器错误走
+                // 后台面，创建结局仍为构造器错误。
+                destroy_object_implicit(interp, &canonical, false)?;
                 // 残差①：create 的链首构造器 arity 错误以 create 调用词
                 // 渲染（tclsh：`should be "B create bb y z"`——类词 +
                 // create + 实例词 + 谱，逐词 list 引号；内部
@@ -554,10 +682,11 @@ pub(super) fn oo_create(interp: &mut Interp, class_key: &str, rest: &[Value], ty
                     typed,
                     &["create", name_typed.as_str()],
                 ) {
-                    return Err(Error::Msg(msg));
+                    return Err(Error::WrongArgsMsg(msg));
                 }
                 return Err(e);
             }
+            finish_construct(interp, &canonical)?;
     }
     Ok(Value::from_str(&canonical))
 }
@@ -632,6 +761,7 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
                 l0.extend(rest.iter().cloned());
                 interp.frame_level0_args = Some(l0);
             }
+            begin_construct(interp, ns);
             let r = exec_chain_entry(
                 interp,
                 ns_id,
@@ -647,14 +777,16 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
                 2,
             );
             if let Err(e) = r {
-                detach_object(interp, ns, ns, false);
+                abandon_construct(interp, ns);
+                destroy_object_implicit(interp, ns, false)?;
                 if let Some(msg) =
                     ctor_arity_rewrite(interp, e.to_string(), &chain, ns, typed, &["new"])
                 {
-                    return Err(Error::Msg(msg));
+                    return Err(Error::WrongArgsMsg(msg));
                 }
                 return Err(e);
             }
+            finish_construct(interp, ns)?;
         }
         if is_singleton {
             if let Some(c) = interp.oo.class_of_mut(class_str) {
@@ -712,8 +844,20 @@ pub(super) fn ctor_arity_rewrite(
         spec.push(word);
     }
     old.push('"');
-    if msg != old {
-        return None;
+    // 帧头词在别名的 ensemble 语境下可能是外层调用词（"k s
+    // constructor j"），而非本函数按 old_head 拼出的形——只认尾部
+    // ` constructor <spec>` 谱面（errorCode 已限定 WRONGARGS）。
+    const PFX: &str = "wrong # args: should be \"";
+    let old_inner = &old[PFX.len()..old.len() - 1];
+    let suffix = old_inner
+        .strip_prefix(crate::value::tcl_quote(old_head).as_str())
+        .unwrap_or("");
+    let msg_inner = msg
+        .strip_prefix(PFX)
+        .and_then(|m| m.strip_suffix('"'));
+    match msg_inner {
+        Some(inner) if suffix.starts_with(" constructor") && inner.ends_with(suffix) => {}
+        _ => return None,
     }
     // 新消息 = 调用词列表（类词 + mid 词 + 谱）逐词 list 引号后空格连接
     // （tclsh 的 objv 词表重建——`BB create {bb cc} y z` 形）。
@@ -747,6 +891,9 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
                     vars: Some(Rc::clone(&cls.variables)),
                     owner: Owner::Class(interp.oo.lookup_name(&c).expect("class interned")),
                     def: def.clone(),
+                    name: "constructor".to_string(),
+                    internal: false,
+                    private_vars: None,
                     is_filter: false,
                 filter_declarer: None,
                 });
@@ -765,6 +912,9 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
                 vars: None,
                 owner: Owner::Class(oid),
                 def: builtin_method(interp, "class_ctor"),
+                name: "constructor".to_string(),
+                internal: false,
+                private_vars: None,
                 is_filter: false,
                 filter_declarer: None,
             });
@@ -801,6 +951,9 @@ pub(super) fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {
                     vars: Some(Rc::clone(&cls.variables)),
                     owner: Owner::Class(interp.oo.lookup_name(&c).expect("class interned")),
                     def: def.clone(),
+                    name: "constructor".to_string(),
+                    internal: false,
+                    private_vars: None,
                     is_filter: false,
                 filter_declarer: None,
                 });
@@ -852,11 +1005,43 @@ pub(super) fn object_is_instance_of(interp: &Interp, key: &str, class_key: &str)
     false
 }
 
+/// Destructor-error routing, per tclOO.c:
+/// * `Explicit` — the `destroy` method (`TclOO_Object_Destroy`) runs the
+///   destructor inline and a failure is the method's result (oo-3.6).
+/// * `Implicit` — erase driven by rename/namespace-delete/class cascade
+///   (`TclOODestroyObject`) reports a destructor failure through
+///   `Tcl_BackgroundException`; the erase itself still succeeds
+///   (oo-3.7/3.8).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DestroyMode {
+    Explicit,
+    Implicit,
+}
+
+/// Explicit `destroy` (object/class method).
+pub(super) fn destroy_object(interp: &mut Interp, key: &str, keep_ns: bool) -> Result<Value> {
+    destroy_object_mode(interp, key, keep_ns, DestroyMode::Explicit)
+}
+
+/// Implicit teardown: rename-to-empty, namespace delete, class cascade.
+pub(super) fn destroy_object_implicit(
+    interp: &mut Interp,
+    key: &str,
+    keep_ns: bool,
+) -> Result<Value> {
+    destroy_object_mode(interp, key, keep_ns, DestroyMode::Implicit)
+}
+
 /// Destroy an object or class.  Classes cascade onto every object whose
 /// chain contains them and every class (subclass or mixin user) whose
 /// chain contains them.  Destructor errors are raised *after* removal
 /// (tclsh: the object is gone either way).
-pub(super) fn destroy_object(interp: &mut Interp, key: &str, keep_ns: bool) -> Result<Value> {
+fn destroy_object_mode(
+    interp: &mut Interp,
+    key: &str,
+    keep_ns: bool,
+    mode: DestroyMode,
+) -> Result<Value> {
     if !interp.oo.obj_contains(key) {
         return Ok(Value::empty());
     }
@@ -864,12 +1049,20 @@ pub(super) fn destroy_object(interp: &mut Interp, key: &str, keep_ns: bool) -> R
     if !interp.oo.destroying.insert(key.to_string()) {
         return Ok(Value::empty());
     }
-    let r = destroy_object_inner(interp, key, keep_ns);
+    if interp.oo.constructing.contains(key) {
+        interp.oo.stillborn.insert(key.to_string());
+    }
+    let r = destroy_object_inner(interp, key, keep_ns, mode);
     interp.oo.destroying.remove(key);
     r
 }
 
-pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool) -> Result<Value> {
+pub(super) fn destroy_object_inner(
+    interp: &mut Interp,
+    key: &str,
+    keep_ns: bool,
+    mode: DestroyMode,
+) -> Result<Value> {
     let Some((is_class, class_key, delegate_key)) = interp.oo.obj_get(key).map(|o| {
         (
             o.is_class(),
@@ -893,6 +1086,12 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
         // "Special frame, nothing to report"）：info level 0 为空、
         // 错误日志事件不追加 CALL。
         interp.frame_level0_empty = true;
+        // TclOODestroyObject 以 Tcl_SaveInterpState 包住析构调用：错误
+        // 由 Tcl_BackgroundException 接管，interp 结果/错误状态复原。
+        let saved_log = match mode {
+            DestroyMode::Implicit => Some(interp.error_state.save_log_state(true, true)),
+            DestroyMode::Explicit => None,
+        };
         match exec_chain_entry(
             interp,
             key_id,
@@ -908,7 +1107,15 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
             2,
         ) {
             Ok(v) => dtor_result = v,
-            Err(e) => dtor_error = Some(e),
+            Err(e) => match mode {
+                DestroyMode::Implicit => {
+                    crate::interp::commands::event::queue_background_error(interp, &e);
+                }
+                DestroyMode::Explicit => dtor_error = Some(e),
+            },
+        }
+        if let Some(saved) = saved_log {
+            interp.error_state.restore_log_state(saved);
         }
     }
     if is_class {
@@ -927,7 +1134,7 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
             })
             .collect();
         for vid in victims {
-            with_oo_name(interp, vid, |interp, v| destroy_object(interp, v, false))?;
+            with_oo_name(interp, vid, |interp, v| destroy_object_implicit(interp, v, false))?;
         }
         let subvictims: Vec<u32> = interp
             .oo
@@ -943,10 +1150,10 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
             })
             .collect();
         for vid in subvictims {
-            with_oo_name(interp, vid, |interp, v| destroy_object(interp, v, false))?;
+            with_oo_name(interp, vid, |interp, v| destroy_object_implicit(interp, v, false))?;
         }
         if let Some(dk_id) = delegate_key {
-            with_oo_name(interp, dk_id, |interp, dk| destroy_object(interp, dk, false))?;
+            with_oo_name(interp, dk_id, |interp, dk| destroy_object_implicit(interp, dk, false))?;
         }
     }
 
@@ -955,6 +1162,11 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
     // 跑，子对象的毁灭递归级联；two-children/chain3/child-then-base 探
     // 针钉形：父析构先、ns 子对象后、创建序）。类级 victims（实例/子
     // 类）走上面的既有面；此处只级联**本对象命名空间**内的对象命令。
+    // 属主已进入 teardown 窗口（tclOO early-delete 已摘命令、释放
+    // 自类；selfCls == NULL）：子对象析构器再调回本对象 → 方法查找
+    // 失败（Bug 7842f33a5c）。torn_down 重现该窗口而不提前摘表——
+    // 名字仍可解析，分派点统一报 "impossible to invoke method"。
+    interp.oo.torn_down.insert(key.to_string());
     if !keep_ns {
         let ns_str = object_ns_of(interp, key).to_string();
         let prefix = format!("{}::", ns_str);
@@ -969,12 +1181,15 @@ pub(super) fn destroy_object_inner(interp: &mut Interp, key: &str, keep_ns: bool
             })
             .collect();
         for v in victims {
-            destroy_object(interp, &v, false)?;
+            destroy_object_implicit(interp, &v, false)?;
         }
     }
     let ns_id = object_ns_id_of(interp, key);
     with_oo_name(interp, ns_id, |interp, ns| {
-        detach_object(interp, key, ns, keep_ns);
+        purge_ns_storage(interp, ns, keep_ns);
+    });
+    with_oo_name(interp, ns_id, |interp, ns| {
+        detach_identity(interp, key, ns);
     });
     match dtor_error {
         Some(e) => Err(e),
@@ -1002,10 +1217,24 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
     };
     let oo_old = canon(old_key);
     if new_key.is_empty() {
-        destroy_object(interp, &oo_old, false)?;
+        // 定义脚本内删除自身：定义语境目标转墓碑，后续定义词报
+        // tclsh 的 deletion 错误（oo-18.11）。
+        if let Some(set) = interp.oo.define_deleted.last_mut() {
+            set.insert(oo_old.clone());
+        }
+        destroy_object_implicit(interp, &oo_old, false)?;
         return Ok(());
     }
     let oo_new = canon(new_key);
+    // 定义脚本内改名：在席定义语境跟随新键（oo-18.8 self 脚本）。
+    for t in interp.oo.define_stack.iter_mut() {
+        match t {
+            DefineTarget::Class(k) | DefineTarget::Object(k) if *k == oo_old => {
+                *k = oo_new.clone();
+            }
+            _ => {}
+        }
+    }
     bump_mutation_stamp(interp);
     interp.oo.caches.clear_all();
     let move_cmd = |interp: &mut Interp, old_key: &str, new_key: &str| {
@@ -1058,18 +1287,22 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
         } else {
             interp.oo.ns_to_owner.insert(ns_id, new_id);
         }
-        if is_class {
-            for ent in interp.oo.objects.values_mut() {
-                if ent.class == old_id {
-                    ent.class = new_id;
-                }
-                if let Some(ex) = ent.extra.as_deref_mut() {
-                    for m in ex.mixins.iter_mut() {
-                        if m == &oo_old {
-                            *m = oo_new.clone();
-                        }
+        // 引用边全实体迁移：类引用（仅类可能被 class 引用）与对象/
+        // 类级 mixin 字符串（自 mixin 也随改名跟随——oo-23.1
+        // `mixin $o` 后 rename，mixin 必须是新名）。
+        interp.oo.obj_insert(oo_new.as_str(), o);
+        for ent in interp.oo.objects.values_mut() {
+            if is_class && ent.class == old_id {
+                ent.class = new_id;
+            }
+            if let Some(ex) = ent.extra.as_deref_mut() {
+                for m in ex.mixins.iter_mut() {
+                    if m == &oo_old {
+                        *m = oo_new.clone();
                     }
                 }
+            }
+            if is_class {
                 if let Some(cl) = ent.as_class_mut() {
                     for s in cl.superclasses.iter_mut() {
                         if s == &oo_old {
@@ -1084,7 +1317,6 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
                 }
             }
         }
-        interp.oo.obj_insert(oo_new.as_str(), o);
         move_cmd(interp, old_key, new_key);
         return Ok(());
     }
@@ -1092,6 +1324,109 @@ pub(crate) fn oo_rename(interp: &mut Interp, old_key: &str, new_key: &str) -> Re
 }
 
 // ── oo::copy ───────────────────────────────────────────────────────────
+
+/// 命名空间内容复制（tclOO Tcl_CopyObjectNamespace 面）：`oo::copy`
+/// 连同源命名空间里的**命令**一起复制——proc/ensemble/导出模式；目标
+/// 命名空间里的相对实现词按新 ns 重写（oo-15.6/15.14）。变量复制在
+/// 调用方按 arena 序完成（含数组元素）。
+fn copy_ns_commands(interp: &mut Interp, src_ns: &str, dst_ns: &str) {
+    if src_ns == dst_ns {
+        return;
+    }
+    interp.ensure_ns_materialized(dst_ns);
+    let src_pfx = format!("{}::", src_ns.trim_end_matches(':'));
+    let dst_pfx = format!("{}::", dst_ns.trim_end_matches(':'));
+    let rewrite = |word: &str| -> String {
+        if let Some(tail) = word.strip_prefix(&src_pfx) {
+            format!("{}{}", dst_pfx, tail)
+        } else {
+            word.to_string()
+        }
+    };
+    // 导出模式随命名空间内容走（ensemble 候选来自此）。
+    if let Some(src) = interp.namespaces.get(src_ns) {
+        let pats = src.export_patterns.clone();
+        if let Some(dst) = interp.namespaces.get_mut(dst_ns) {
+            dst.export_patterns = pats;
+        }
+    }
+    let procs: Vec<(String, Rc<ProcDef>)> = interp
+        .cmd
+        .proc_keys()
+        .filter_map(|k| {
+            k.strip_prefix(&src_pfx)
+                .filter(|rest| !rest.contains("::"))
+                .and_then(|rest| {
+                    interp
+                        .cmd
+                        .proc_get(k)
+                        .map(|d| (format!("{}{}", dst_pfx, rest), Rc::clone(d)))
+                })
+        })
+        .collect();
+    for (nk, def) in procs {
+        if interp.cmd.proc_insert(nk.clone(), def).is_none() {
+            interp.note_new_command(&nk);
+        }
+    }
+    let aliases: Vec<(String, String)> = interp
+        .cmd
+        .alias_keys()
+        .filter_map(|k| {
+            k.strip_prefix(&src_pfx)
+                .filter(|rest| !rest.contains("::"))
+                .map(|rest| {
+                    let target = interp.cmd.alias_get(k).cloned().unwrap_or_default();
+                    (format!("{}{}", dst_pfx, rest), target)
+                })
+        })
+        .collect();
+    for (nk, target) in aliases {
+        interp.cmd.alias_insert(nk, target);
+    }
+    let ensembles: Vec<(String, Rc<crate::interp::EnsembleDef>)> = interp
+        .cmd
+        .ensemble_keys()
+        .filter_map(|k| {
+            k.strip_prefix(&src_pfx)
+                .filter(|rest| !rest.contains("::"))
+                .and_then(|rest| {
+                    interp.cmd.ensemble_get(k).map(|d| {
+                        let mut nd = (**d).clone();
+                        nd.namespace = dst_ns.to_string();
+                        nd.map = nd
+                            .map
+                            .iter()
+                            .map(|(sub, words)| {
+                                let mut w = words.clone();
+                                if let Some(first) = w.first_mut() {
+                                    *first = rewrite(first);
+                                }
+                                (sub.clone(), w)
+                            })
+                            .collect();
+                        nd.map_vals = nd
+                            .map
+                            .iter()
+                            .map(|(_, words)| words.iter().map(|w| Value::from_str(w.as_str())).collect())
+                            .collect();
+                        if let Some(u) = nd.unknown.as_mut() {
+                            if let Some(first) = u.first_mut() {
+                                *first = rewrite(first);
+                            }
+                        }
+                        (format!("{}{}", dst_pfx, rest), Rc::new(nd))
+                    })
+                })
+        })
+        .collect();
+    for (nk, def) in ensembles {
+        if interp.cmd.ensemble_insert(nk.clone(), def).is_none() {
+            interp.note_new_command(&nk);
+        }
+    }
+    interp.note_cmd_mutation();
+}
 
 pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 4 {
@@ -1188,9 +1523,11 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         // 路径保留 D-42 面；create/renew 路径改走 MixinClassDelegates
         // 时点补丁）。
         install_delegate_mixin(interp, &full);
+        copy_ns_commands(interp, &ns, &new_ns);
         bump_mutation_stamp(interp);
         return Ok(Value::from_str(&full));
     }
+    copy_ns_commands(interp, &ns, &new_ns);
     bump_mutation_stamp(interp);
 
     // Copy namespace variables.
@@ -1235,6 +1572,11 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         let key_id = interp.oo.intern_name(&full);
         let method_id = interp.oo.intern_name("<cloned>");
         let src_val = Value::from_str(interp.oo.name_of(src_id));
+        // <cloned> 帧头 = 新对象的规范命令名（oo-15.9：arity 报
+        // "::bar <cloned> a b"，不吃 alias 调用词）。
+        // <cloned> 调用是复制自己的求值语境：外层 alias/ensemble 的
+        // 头词改写不贯穿（oo-15.9 arity 报规范对象名）。
+        let saved_rewrite = interp.ens_rewrite.take();
         let r = exec_chain_entry(
             interp,
             key_id,
@@ -1242,13 +1584,14 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
             0,
             &chain,
             &[src_val],
-            &target_typed,
-            &Value::from_str(&target_typed),
+            &full,
+            &Value::from_str(&full),
             false,
             true,
             None,
             2,
         );
+        interp.ens_rewrite = saved_rewrite;
         if let Err(e) = r {
             detach_object(interp, &full, &new_ns, false);
             return Err(e);
@@ -1302,7 +1645,7 @@ pub(crate) extern "Rust" fn cmd_namespace_entry(interp: &mut Interp, args: &[Val
                     with_oo_name(interp, vns_id, |interp, vns| {
                         interp.ensure_ns_materialized(vns);
                     });
-                    destroy_object(interp, v, true)
+                    destroy_object_implicit(interp, v, true)
                 })?;
             }
         }

@@ -38,7 +38,12 @@ impl Interp {
         // 9.1 边界（C39）：完成层数 998 @limit 1000——== 也要拒。
         // §3.5（步骤 6e 树删除后）：调用深度与求值嵌套合一记账——
         // tclsh 的 recursionlimit 是单一层数（proc 帧 + eval 层共享）。
-        if !self.no_limit_dbg && self.call_depth + self.eval_depth > self.max_call_depth {
+        // Tcl numLevels: the proc body about to run is one level above the
+        // active script levels (`tcl_nesting`) and proc bodies already on
+        // the frame stack.
+        if !self.no_limit_dbg
+            && self.frames.len() + self.tcl_nesting >= self.max_call_depth
+        {
             return Err(Error::recursion_limit());
         }
         self.stack_guard()?;
@@ -140,6 +145,8 @@ impl Interp {
                 slot_aliased: Vec::new(),
                 has_aliased: false,
                 link_keys: Vec::new(),
+                hide_local: None,
+                level_transparent: false,
                 slot_table: None,
                 compiled: None,
                 tailcall: None,
@@ -380,6 +387,7 @@ impl Interp {
                         &def.params,
                         has_args,
                         next_frame,
+                        def.synthetic_method_param,
                         cur.len(),
                     ));
                 }
@@ -390,8 +398,22 @@ impl Interp {
             // seeding is the positional contract), the name-keyed frame
             // inserts into the map.
             {
+                let hide_sym = if def.synthetic_method_param {
+                    regular_params
+                        .first()
+                        .map(|(p, _)| self.syms.borrow_mut().intern(p))
+                } else {
+                    None
+                };
                 let frame = self.frames.last_mut().unwrap();
+                frame.hide_local = hide_sym;
+                frame.level_transparent = next_frame;
                 for (i, (param, default)) in regular_params.iter().enumerate() {
+                    // 方法帧合成名参不是 Tcl 变量：不落帧（只参与元数/
+                    // 头词渲染）——`$method名` 按普通名解析。
+                    if i == 0 && hide_sym.is_some() {
+                        continue;
+                    }
                     let value = if i + 1 < cur.len() {
                         cur[i + 1].clone()
                     } else if let Some(d) = default {
@@ -486,6 +508,16 @@ impl Interp {
                             self.frames[frame_idx]
                                 .upvars
                                 .insert(name, crate::interp::UpvarLink::Global(qualified));
+                            // 链接条目入帧建名日志：`info vars` 动态段
+                            // 按日志重放（oo-27.19/20：声明变量即使方法
+                            // 体未提及也必须可见）。
+                            {
+                                let n = self.syms.borrow().get(name).to_string();
+                                crate::interp::vars::frame_log_link(
+                                    &mut self.frames[frame_idx],
+                                    &n,
+                                );
+                            }
                         }
                     }
                     Some(crate::interp::FramePrelink::Direct { ns_id, specs }) => {
@@ -496,7 +528,15 @@ impl Interp {
                         for spec in specs.iter() {
                             let (qualified, ns_part) = {
                                 let name_s = self.syms.borrow().get(spec.name).to_string();
-                                if !spec.has_colons
+                                if let Some(suffix) = spec.target {
+                                    let suf = self.syms.borrow().get(suffix).to_string();
+                                    let q = if ns_stripped.is_empty() {
+                                        suf
+                                    } else {
+                                        format!("{}::{}", ns_stripped, suf)
+                                    };
+                                    (self.syms.borrow_mut().intern(&q), ns_sym)
+                                } else if !spec.has_colons
                                     && !name_s.is_empty()
                                     && !ns_stripped.is_empty()
                                     && ns_stripped.len() + 2 + name_s.len() <= 128
@@ -531,6 +571,13 @@ impl Interp {
                             self.frames[frame_idx]
                                 .upvars
                                 .insert(spec.name, crate::interp::UpvarLink::Global(qualified));
+                            {
+                                let n = self.syms.borrow().get(spec.name).to_string();
+                                crate::interp::vars::frame_log_link(
+                                    &mut self.frames[frame_idx],
+                                    &n,
+                                );
+                            }
                         }
                     }
                     None => {}
@@ -566,6 +613,12 @@ impl Interp {
             // compilation no longer pins here — the stale unit was
             // recompiled at the `effective` resolution above and runs
             // bytecode with the live binding surface.
+            // tclsh 的 NRE 律：根 ensemble 改写只在目标命令的**调用
+            // 装配期**（含 arity 校验）有效，目标过程体执行前即清
+            //（TclClearRootEnsemble 回调）——体内嵌套命令的 arity 错误
+            // 以自身调用词渲染（{n outer} → "inner a"，非 "n outer a"）。
+            // 体退出恢复，外层作用域出口的 render 仍见本层状态。
+            let saved_ens_rewrite = self.ens_rewrite.take();
             let mut result = match &effective {
                 Some(code) => {
                     // M2 seam: the process-level JIT hook (if installed)
@@ -599,10 +652,13 @@ impl Interp {
                     }
                     // 树遍历回落点（诊断写点）：编译体在席但门未过
                     // （F3 后仅 trace/手动关断/fallback/重编译拒绝）。
+                    // The pushed proc frame already counts this body level.
                     crate::interp::dbgtrace::event("tf_proc", "");
+                    self.skip_next_tcl_level = true;
                     self.eval(&def.body)
                 }
             };
+            self.ens_rewrite = saved_ens_rewrite;
             self.line_offset = saved_body_offset;
             self.in_file_script = saved_file_ctx;
 
@@ -1173,6 +1229,7 @@ fn proc_arity_error(
     params: &[(String, Option<String>)],
     has_args: bool,
     next_frame: bool,
+    synthetic_method: bool,
     objc: usize,
 ) -> Error {
     // ensemble rewrite 在席（namespace-50.x 钉族）：头 = 根 ensemble
@@ -1185,11 +1242,9 @@ fn proc_arity_error(
     // interp.ens_rewrite）。
     let taken = interp.ens_rewrite.take();
     let desired_len = 1 + params.len() - if has_args { 1 } else { 0 };
+    let _ = synthetic_method;
     let rewrite = match &taken {
-        Some(rw) if desired_len < rw.inserted => {
-            interp.ens_rewrite = taken;
-            None
-        }
+        Some(rw) if desired_len < rw.inserted => None,
         other => other.clone(),
     };
     let _ = objc;
@@ -1229,6 +1284,10 @@ fn proc_arity_error(
             usage.push_str(p);
         }
     }
+    // 状态配对（D2 载体 = Interp::ens_rewrite）：作用域出口的
+    // render_ens_wrong_args 还要用本状态改写头词（export/map ensemble
+    // 的 create/new arity 面，oo-2.7/2.8）。
+    interp.ens_rewrite = taken;
     Error::Msg(format!("wrong # args: should be \"{}\"", usage))
 }
 

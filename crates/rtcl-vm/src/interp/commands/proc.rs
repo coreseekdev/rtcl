@@ -256,6 +256,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 每定义新建——隔离不变）。门外（用户脚本/任何形状漂移）走常规
     // 编译，现状不变。
     let shadows = interp.shadowed_tier1_folds();
+    let mathop_folds = interp.mathop_fold_heads();
     let trace_mode = !interp.exec_traces.is_empty();
     let compiled = if body_cl.is_none() && interp.boot_snapshot_eligible() {
         let params_key = super::super::boot_snapshot::proc_params_key(&defaults);
@@ -268,6 +269,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     &body,
                     interp.tier1_epoch,
                     &shadows,
+                    &mathop_folds,
                     trace_mode,
                 );
                 if let Some(code) = &code {
@@ -282,6 +284,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             &body,
             interp.tier1_epoch,
             &shadows,
+            &mathop_folds,
             trace_mode,
             body_cl.clone(),
         )
@@ -309,6 +312,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         src_file: None,
         body_base: 0,
         lambda_term: None,
+        synthetic_method_param: false,
         body_braced: false,
         body_cl,
         qualified_name: Some(qname),
@@ -611,11 +615,13 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Some(c) => Some(Rc::clone(c)),
         None => {
             let shadows = interp.shadowed_tier1_folds_any_ns();
+            let mathop_folds = interp.mathop_fold_heads();
             let c = super::super::vm_exec::compile_proc_body_cl(
                 &defaults,
                 &body,
                 interp.tier1_epoch,
                 &shadows,
+                &mathop_folds,
                 !interp.exec_traces.is_empty(),
                 body_cl.clone(),
             );
@@ -660,6 +666,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         src_file,
         body_base,
         lambda_term: Some(Rc::from(term)),
+        synthetic_method_param: false,
         body_braced: false,
         body_cl,
         qualified_name: None,
@@ -1037,7 +1044,13 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(Error::wrong_args_with_usage("upvar", 3, args.len(), crate::interp::registry::usage("upvar")));
     }
 
-    let scopes_total = interp.frames.len() + interp.ns_stack.len();
+    // `next` 帧对调用方不可见（tclOO InvokeNext 同层）——层号计数跳过。
+    let scopes_total = interp
+        .frames
+        .iter()
+        .filter(|f| !f.level_transparent)
+        .count()
+        + interp.ns_stack.len();
     let scope: TargetScope = match &spec {
         LevelSpec::Abs(n, word) => {
             if *n == 0 {
@@ -1058,11 +1071,16 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if m > scopes_total {
                 return Err(bad_level(interp, word));
             }
-            let t = scopes_total as isize - m as isize - 1;
-            if t < 0 {
-                TargetScope::Bottom
+            // Level 0 = 当前帧本身（`next` 帧仍是自己的 level 0）。
+            if m == 0 {
+                TargetScope::Current
             } else {
-                TargetScope::Idx(t as usize)
+                let t = scopes_total as isize - m as isize - 1;
+                if t < 0 {
+                    TargetScope::Bottom
+                } else {
+                    TargetScope::Idx(t as usize)
+                }
             }
         }
     };
@@ -1079,6 +1097,11 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut proc_target = false;
         let target_ns = match scope {
             TargetScope::Global | TargetScope::Bottom => "::".to_string(),
+            TargetScope::Current => interp
+                .syms
+                .borrow()
+                .get(interp.current_namespace)
+                .to_string(),
             TargetScope::Idx(k) => match upvar_target(interp, k) {
                 UpvarTarget::Frame(_) => {
                     proc_target = true;
@@ -1254,10 +1277,16 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Fell off every scope: the CALLER's namespace context
             // (var-15.1: `namespace eval test A ...` + `upvar $name`
             // lands in ::test, not the proc's own ns).
-            let ns = interp.frames[current_idx].call_ns.unwrap_or(interp.ns_root);
+            // `next` 透明帧与外层方法同层：调用方 ns 取透明段的基帧。
+            let mut base = current_idx;
+            while base > 0 && interp.frames[base].level_transparent {
+                base -= 1;
+            }
+            let ns = interp.frames[base].call_ns.unwrap_or(interp.ns_root);
             UpvarTarget::Ns(ns)
         }
         TargetScope::Idx(k) => upvar_target(interp, k),
+        TargetScope::Current => UpvarTarget::Frame(current_idx),
     };
 
     // Create upvar links
@@ -1611,6 +1640,8 @@ enum TargetScope {
     Global,
     /// A scope-chain index (bottom→top over frames + ns evals).
     Idx(usize),
+    /// The current frame itself (`upvar 0`).
+    Current,
 }
 
 /// Which scope an `upvar` level names.
@@ -1627,6 +1658,9 @@ enum UpvarTarget {
 fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
     let mut idx = target;
     for (i, f) in interp.frames.iter().enumerate() {
+        if f.level_transparent {
+            continue;
+        }
         let below = f.ns_depth.min(interp.ns_stack.len());
         if idx < below {
             return UpvarTarget::Ns(interp.syms.borrow_mut().intern(interp.ns_stack[idx].as_str()));
@@ -1764,6 +1798,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // `rename [info object namespace o]::my newname` (oo-1.20) works
     // identically to eager registration.
     super::oo::materialize_virtual_my(interp, &old_name);
+    super::oo::materialize_virtual_myclass(interp, &old_name);
 
     // Command names resolve through the same fallback chain dispatch uses:
     // exact, namespace-qualified, then `::`-prefixed (tclsh: `rename
@@ -1918,6 +1953,18 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .cmd
             .builtin_get(&old_key)
             .expect("facet 分岔后条目在席");
+        // `interp alias` 创建的是 alias_dispatch 内建：删除 trace 必须在
+        // 别名定义/命令条目尚在席时触发（导入别名在回调内仍可经
+        // token 调用——namespace-57.0）。
+        if new_key.is_empty()
+            && std::ptr::fn_addr_eq(
+                func,
+                super::introspect::alias_dispatch as crate::command::CommandFunc,
+            )
+        {
+            let display = super::namespace::qualify("::", &old_key);
+            interp.fire_cmd_traces(&old_key, &display, "", "delete");
+        }
         if let Err(e) = super::interp_cmd::rename_bound(interp, &old_key, &new_key, func) {
             return Err(e);
         }
@@ -1948,20 +1995,28 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .my_commands
             .remove(&old_key)
             .or_else(|| interp.oo.my_commands.remove(&oo_old));
-        if my_owner.is_some() {
+        let myclass_owner = interp
+            .oo
+            .myclass_commands
+            .remove(&old_key)
+            .or_else(|| interp.oo.myclass_commands.remove(&oo_old));
+        if my_owner.is_some() || myclass_owner.is_some() {
             interp.oo.has_renamed_my = true;
         }
         let cat = interp.command_categories.remove(&old_key);
         let meta = interp.command_meta.remove(&old_key);
         interp.cmd_mutate(&old_key, &new_key)?;
         if !new_key.is_empty() {
+            let canon_new = if new_key.starts_with("::") {
+                new_key.clone()
+            } else {
+                format!("::{}", new_key)
+            };
             if let Some(owner) = my_owner {
-                let canon_new = if new_key.starts_with("::") {
-                    new_key.clone()
-                } else {
-                    format!("::{}", new_key)
-                };
-                interp.oo.my_commands.insert(canon_new, owner);
+                interp.oo.my_commands.insert(canon_new.clone(), owner);
+            }
+            if let Some(owner) = myclass_owner {
+                interp.oo.myclass_commands.insert(canon_new, owner);
             }
             if let Some(c) = cat {
                 interp.command_categories.insert(new_key.clone(), c);
@@ -2001,7 +2056,17 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else {
             format!("::{}", new_key)
         };
-        interp.cmd_mutate(&old_key, &new_alias_key)?;
+        if new_alias_key.is_empty() {
+            // 别名删除：delete trace 在命令/依赖重导入仍可达时触发
+            // （tclsh 的 alias 命令 token 在 trace 期间仍可经导入别名
+            // 调用——namespace-57.0）。
+            let display = super::namespace::qualify("::", &old_key);
+            interp.fire_cmd_traces(&old_key, &display, "", "delete");
+            interp.cmd_mutate(&old_key, &new_alias_key)?;
+        } else {
+            interp.cmd_mutate(&old_key, &new_alias_key)?;
+            finish_cmd_rename(interp, &old_key, &new_alias_key);
+        }
         if !new_alias_key.is_empty() {
             // Aliases imported *from* this alias track the origin command,
             // not its name, so they follow the rename.

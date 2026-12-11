@@ -56,6 +56,8 @@ pub(crate) const SLOT_RESOLVER: u8 = 2;
 #[derive(Debug, Clone)]
 pub(crate) struct ProcMemoEntry {
     pub(super) vars: Option<Rc<[String]>>,
+    /// TIP 500 private-variable snapshot (Rc identity, like `vars`).
+    pub(super) private: Option<Rc<[(String, usize)]>>,
     pub(super) method: u32,
     /// Assembled+compiled ProcDef — instance-namespace independent,
     /// shared by every instance of the owner (never written back: OO
@@ -282,6 +284,11 @@ pub(crate) fn oo_ctx_resume(interp: &mut Interp, frames_base: usize, entries: Ve
 #[derive(Debug, Clone)]
 pub(crate) struct ChainEntry {
     pub owner: Owner,
+    /// This entry's own method name (filter entries carry the *filter*'s
+    /// name, not the dispatched target's).  `self method`, `self next`,
+    /// `self target` and `self call` report the executing entry's
+    /// identity, which tclOO tracks per chain entry (`methodPtr`).
+    pub name: String,
     pub def: MethodDef,
     /// The owner's `variable` list (identity) as of chain construction,
     /// captured while the table entry was already at hand.  Sound to reuse
@@ -290,6 +297,14 @@ pub(crate) struct ChainEntry {
     /// chains handed out are stamped by it.  `None` (chains not from the
     /// stamp-checked memo) falls back to the per-call probe.
     pub vars: Option<Rc<[String]>>,
+    /// DCM scope-0 internal (`::oo::object` core eval/variable/varname/
+    /// `<cloned>`): a continuation for `next`, never a public entry point
+    /// (the head entry rejects public dispatch → unknown chain).
+    pub internal: bool,
+    /// TIP 500 private variables declared by the entry's owner: (name,
+    /// owning class/object creation id).  Method frames link `name` to the
+    /// mangled object-namespace variable `<epoch> : <name>`.
+    pub private_vars: Option<Rc<[(String, usize)]>>,
     /// filter 段条目旗（oo-14.7 机制映射：tclOOCall.c 链条目的 isFilter
     /// 位——`self filter`/`self target` 的语境判据；filter 段 = 前缀，
     /// 方法段条目恒 false）。
@@ -574,6 +589,14 @@ pub(crate) struct ActiveMethod {
     /// `frames.len()` before the method's frame was pushed; the entry is
     /// live while `frames.len() > frame_depth`.
     pub frame_depth: usize,
+    /// Eval-method context (TclOO_Object_Eval): no call frame is pushed,
+    /// so the entry stays live at `frames.len() == frame_depth` while its
+    /// body evaluates.
+    pub virtual_frame: bool,
+    /// The owning object was destroyed while this method frame was live:
+    /// its chain references are gone, so `next` reports the exhausted
+    /// form (oo-7.10).  `my`/`self` keep working off `obj`.
+    pub chain_invalid: bool,
     /// 调用视图（TclOOInvokeContext 的 callPtr->flags 可见面）：true =
     /// 私有/`my` 语义（flags 无 PUBLIC 位），false = 公用对象命令。
     /// `next` 经此把视图贯穿到下一链条目（core unknown 的 must-be 清单
@@ -737,6 +760,17 @@ pub(crate) struct OoState {
     /// (`oo::class create C {destructor {C destroy}}`); a second request
     /// for a key in here does nothing.
     pub destroying: crate::interp::varmap::FxHashedSet<String>,
+    /// Objects currently running their constructor (tclOO `Destructing`
+    /// observation window): a destroy in this set records [`Self::stillborn`].
+    pub constructing: crate::interp::varmap::FxHashedSet<String>,
+    /// Destructor phase finished, namespace teardown in progress
+    /// (tclOO `selfCls == NULL` window, Bug 7842f33a5c): a method call
+    /// reaching this object while its namespace children are still being
+    /// erased reports the method-lookup failure instead of dispatching.
+    pub torn_down: crate::interp::varmap::FxHashedSet<String>,
+    /// Objects deleted while their constructor ran; the create/new exit
+    /// converts a normal constructor return into `TCL OO STILLBORN`.
+    pub stillborn: crate::interp::varmap::FxHashedSet<String>,
     /// rtcl 扩展命令的清单隐藏集（::oo::define::property 等注册为
     /// 命令但 oracle `info commands ::oo::*` 无此名）。
     pub oo_hidden_ns_cmds: crate::interp::varmap::FxHashedSet<String>,
@@ -762,6 +796,11 @@ pub(crate) struct OoState {
     /// nothing for the argument vector.
     pub args_pool: Vec<Vec<Value>>,
     pub define_stack: Vec<DefineTarget>,
+    /// Per open definition script: targets deleted by a rename-to-empty
+    /// inside their own script (parallel to `define_stack`).  Definition
+    /// words then report tclsh's deletion error (oo-18.11).  Cleared with
+    /// the script so a later same-named class is unaffected.
+    pub define_deleted: Vec<crate::interp::varmap::FxHashedSet<String>>,
     /// D4（oo_del1 d7 钉形）：定义脚本体求值所在的**帧栈深**——定义
     /// 脚本不推新帧（rtcl 在定义目标帧内求值），info frame 的 proc 键
     /// 依此判「命令帧属于定义脚本体」（oracle 的 oo::define 语境帧 =
@@ -777,6 +816,9 @@ pub(crate) struct OoState {
     /// when their owner is destroyed (oo-1.20).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub my_commands: FxMapK<String, String>,
+    /// Materialised/renamed `myclass` commands (same lifecycle as
+    /// [`Self::my_commands`]).
+    pub myclass_commands: FxMapK<String, String>,
     /// Native OO namespace commands whose dispatch derives the def word or
     /// info subcommand from the invoked key: `::oo::define::method` →
     /// "method", `::oo::define::variable` → slot "variable",
@@ -812,6 +854,8 @@ pub(crate) struct OoState {
     /// Object namespaces whose virtual `my` command has been explicitly
     /// materialised/renamed/deleted (empty in normal programs) — keyed by `NameId`.
     pub my_detached: FxMapK<u32, ()>,
+    /// Namespaces whose virtual `myclass` was materialised by `rename`.
+    pub myclass_detached: FxMapK<u32, ()>,
     /// Unified OO dispatch, chain-resolution, constructor, and key-lookup caches.
     pub caches: OoCaches,
 }
@@ -999,6 +1043,11 @@ impl OoState {
     #[inline]
     pub(crate) fn resolve_virtual_myclass_owner(&self, qualified_cmd: &str) -> Option<&str> {
         let ns = qualified_cmd.strip_suffix("::myclass")?;
+        if let Some(id) = self.lookup_name(ns) {
+            if self.myclass_detached.contains_key(&id) {
+                return None;
+            }
+        }
         self.ns_owner(ns)
     }
 }
@@ -1047,6 +1096,38 @@ pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
     interp.oo.my_detached.insert(ns_id, ());
     interp.cmd.builtin_insert(cand.clone(), cmd_oo_my);
     interp.oo.my_commands.insert(cand, owner);
+    interp.oo.has_renamed_my = true;
+}
+
+/// Materialise a virtual `::oo::ObjN::myclass` before `rename` resolves it.
+pub(crate) fn materialize_virtual_myclass(interp: &mut Interp, old_name: &str) {
+    let cand = if old_name.starts_with("::") {
+        normalise(old_name)
+    } else if old_name.contains("::") {
+        let q = qualify(&interp.syms.borrow().get(interp.current_namespace), old_name);
+        if interp.oo.resolve_virtual_myclass_owner(&q).is_some() {
+            q
+        } else {
+            format!("::{}", old_name)
+        }
+    } else if old_name == "myclass" {
+        qualify(&interp.syms.borrow().get(interp.current_namespace), "myclass")
+    } else {
+        return;
+    };
+    let Some(owner) = interp.oo.resolve_virtual_myclass_owner(&cand).map(str::to_string) else {
+        return;
+    };
+    let Some(ns) = cand.strip_suffix("::myclass") else {
+        return;
+    };
+    if interp.cmd.builtin_contains(&cand) || interp.cmd.proc_contains(&cand) {
+        return;
+    }
+    let ns_id = interp.oo.intern_name(ns);
+    interp.oo.myclass_detached.insert(ns_id, ());
+    interp.cmd.builtin_insert(cand.clone(), cmd_oo_myclass);
+    interp.oo.myclass_commands.insert(cand, owner);
     interp.oo.has_renamed_my = true;
 }
 

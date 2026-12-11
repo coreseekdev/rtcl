@@ -7,7 +7,7 @@
 > 工程时间线 → `docs/HISTORY.md`。
 > 当前门禁基线见 `ARCH-TODO.md` §0（judge 97/0、sweep 0、io 481/0、
 > zlib 68/0〔4 例引擎布局差已 skip+self-oracle〕、oo 315/57、
-> unit 907/907，wasm 三轨构建绿）。
+> unit 914/914，wasm 三轨构建绿）。
 > **ARCH 优先**：条目标注 `（ARCH）` 者根因在 `ARCH-TODO.md` §1，
 > 必须先按统一机制落地；禁止按用例/命令名特判的 ADHOC 修正。
 
@@ -19,18 +19,14 @@
 
 | ARCH 类 | 本清单条目 | 唯一机制 / owner | 禁止的 ADHOC 形 |
 |---|---|---|---|
-| 变量/数组存储语义 | `array default`/`array for`、`array size/exists/get` 全表扫描、set 元素键存储与基址缓存 | `interp/vararena.rs`/`vars.rs`（Var/元素/default API） | 在 append/incr/lappend/array 命令里分别特判 |
-| expr ↔ 变量引用 | `$foo("x)` 下标错误口径 | parser 的变量引用解析 + 运行时 var-ref 单源 | 在 expr 错误分支补字符串/特判 |
-| 命令解析/元数据 | split wrong-args argv0（~93 处）、`encoding convertfrom` 单参 bad-option、mathop ≥4 参 REVERSE、`namespace import` 自导入/父链/候选集 | 命令表 + OptionTable/GetIndexFromObj + Tier1 literal-head 编译规则 | 按命令/子命令逐个改写 usage 或白名单 |
-| 可见性来源 | 全局初始变量集与 `info vars`、初始 `errorCode/errorInfo`、test-support 后 `info commands`、import 后 `info commands` | 命令表/变量表可见性 API（同一枚举源） | 在 tcltest/import 路径按名过滤 |
-| 递归 nesting 余量 | 子 interp 显式 limit 计数差1；`[ ]`/内联 if 体 nesting 增量未对齐（栈溢出/预算继承已修） | 独立 Tcl nesting 度量 + 内联区域边界 | 降 limit/命令特判 |
+| 变量/数组存储（性能） | `array size/exists/get` 全表扫描、set 元素键存储与基址缓存（`array default/for` 语义已核验） | `interp/vararena.rs`/`vars.rs`（Var/元素 API，bench 驱动） | 在 append/incr/lappend/array 命令里分别特判 |
+| 命令解析/元数据 | split wrong-args argv0（~93 处）；namespace path/import/forget/children/export/which、嵌套 ensemble 候选与 mathop 编译形已收口（namespace.test 302/9，余 unknown retry/参数重解析、safe ensemble、teardown） | 命令表/ensemble + Tier1 literal-head 编译规则 | 按命令/子命令逐个改写 usage 或白名单 |
+| 递归 nesting 余量 | 独立 `tcl_nesting` 已落（29.3.1-3/5）；余复杂 catch 体编译形状分层与 update 事件期 limit 生效（29.3.4/10b/11b） | 编译形状 catch 层 + update 边界 | 降 limit/命令特判 |
 | 变量链接 / trace 时序 | unset 重建与链接帧语义、upvar bad level、autoMkindex 的 read-trace 链 | Var.link + trace 注册/触发模型（vars/trace owner） | 为 autoMkindex 单独插 read trace |
 | 通道 / 事件泵 | socket 阻塞 connect 嵌套泵、ioSock accept/event 能力、通道同步空壳收敛 HostExec、严格解码策略（source/chan 共用） | channel/event/encoding 解码策略单源 | 为单个测试命令加轮询/特判 |
 | 编译 / IR 表示 | unsupported assemble 的 bytecode 形态与新指令、ISA `Op`/`OPS` 表、Tier1 折叠计步 | 编译器/IR（rtcl-ir/rtcl-parser） | 在 disassemble/assemble 文本层逐指令对照 |
 | Prelink / OO 生命周期 | ctor/dtor 未迁移 prelink、`renamemethod` 静默成功、PrelinkEntry ns 重建重注册 | OO prelink 生命周期 owner | 在 objdefine/rename 命令里补个别分支 |
 | Interp 状态骨架 | 126 字段分解、`cmd_generation`/`tier1_epoch` 合并、eval 上下文 RAII | `interp` 状态组件（单一 invalidate/eval 上下文） | 继续加散落 bool/字段与第二套失效机制 |
-| TIP280 帧栈 | 顶层 `while`/`foreach` 体内 `info frame` 少一层（`frame 1` 仍是当前命令，oracle 为外层循环命令；动态 catch 体内同因 2 vs 3） | `tip280` CmdFrame 栈：循环命令帧在体求值期间保持 |
-| 命令替换结果/表示层 | 同一命令参数中多个 `[lappend x …]` 后续结果为空（`list [lappend…] [lappend…]`；直接嵌套可见，catch 语料未覆盖） | Value/list COW 与替换结果传递（禁止 lappend 特判） |
 | 表示层/性能 ARCH | `Value` Shared 字符串、`VarMap` Rc 键、lazy-string HostStr、offset+len | Value/vararena 表示层（bench 数据驱动） | 在热点命令里局部 memo/特判 |
 
 **非 ARCH（按功能/数据/工具链排期，仍禁止特判）**：Unicode 18 数据升级；
@@ -53,7 +49,7 @@ Tk/nsh 功能面。
 ### T4 命令清单
 
 - [ ] 列表族 `lpop`/`lremove`/`ledit`/`lseq`/`lfilter`（注意 TIP 746 去掉 expr 行为）。
-- [ ] `array default`（影响 append/incr/lappend，单独钉语义）/`array for`。
+
 - [ ] 新选项线：`regsub -command`、`lsearch -stride`、`clock add weekdays`、`clock scan -validate`、`chan configure -inputmode`、`encoding user`、`exec -encoding`、`subst -backslashes/-commands/-variables`、`vwait` 新选项（socket -nodelay/-keepalive 探针钉形待补。
 - [ ] utility 族清单面对拍：`readFile`/`writeFile`/`foreachLine`/`tcl::process`/`tcl::idna`、`package files`。
 - [ ] 移除项：`case` 命令、`puts`/`read` 旧变体（9.0 移除清单；rtcl 仍暴露 `case`；`trace variable|vdelete|vinfo` 已删）。
@@ -61,10 +57,10 @@ Tk/nsh 功能面。
 
 ### T5 namespace / 变量模型
 
-- [ ] 全局初始变量集与 `info vars` 可见性（ARCH；空 ns eval 不含 tcl_* 系统变量）。
-- [ ] `errorCode`/`errorInfo` 初始不预置（ARCH）。
+- [x] 全局初始变量集与 `info vars` 可见性（2026-12-11 核验同 oracle）。
+- [x] `errorCode`/`errorInfo` 初始面（核验同 oracle）。
 - [ ] 变量 unset 重建/链接帧语义；`upvar` bad level 口径。
-- [ ] expr 数组下标解析（`$foo("x)` → invalid character in array index）。
+- [x] expr 数组下标解析（`$foo("x)` 等边界与 oracle 逐字节一致）。
 
 ### T6 TclOO
 
@@ -90,10 +86,10 @@ Tk/nsh 功能面。
 - [ ] `::tcl::tm::path`（rtcl-only）注册位置裁定。
 - [ ] split 调用 wrong-args usage 拼写（ARCH；ensemble 分发臂 argv0 重写，~93 处；family 分发器规则已设计）。
 - [ ] `zipfs mkimg/lmkimg/lmkzip/mkkey/mountdata` 能力面。
-- [ ] mathop ≥4 参 REVERSE 折叠判别（ARCH；需 Tier1 literal-head 特化，编译形与 runtime 形异序）。
-- [ ] `encoding convertfrom` 单参 = bad option（ARCH；选项解析机制，Tcl_GetIndexFromObj 检测先行）。
-- [ ] `namespace import` 自导入拒判 + 父链解析（ARCH）；候选集含 commands（不限于 procs）。
-- [x] **interp.test stack overflow 已机制化**（子 interp stack budget/limit 继承 + `interp eval` 不覆盖子 limit；uplevel 深递归为可捕获错误）。余显式 limit 计数 off-by-one 与内联区域 nesting 增量。
+
+- [x] `encoding convertfrom/convertto` 单参错形（核验同 oracle）。
+- [x] `namespace import` 自导入/父链/候选集（含 commands）与导入环、forget first-link（2026-12-11）。
+- [x] **interp.test stack overflow / nesting 机制化**：子 interp budget/limit 继承、`interp eval` 不覆盖子 limit；独立 `tcl_nesting`（frames+显式 eval 层），29.3.1-3/5 与 C39 五形对齐。余 29.3.4 复杂 catch 体编译形状与 29.3.10b/11b update 事件期 limit。
 - [ ] **test-support 约束翻转（ARCH）**：`namespace import -force ::tcltest::*` 后 `info commands` 不可列（验收 skipped 解锁阻塞项）。
 - [ ] ERR 文件逐个收口：encoding（-profile 缺失）、exec（`exec [interpreter]`）、ioCmd（21.19 后）、chan/ioSock（socket accept/event 能力缺口）、clock 族（DataDir 组合态）。
 - [ ] upvar 链接语义余段（ARCH；autoMkindex ERR：EstablishAutoConfigureTraces 的 read trace 链）。
@@ -148,10 +144,10 @@ Tk/nsh 功能面。
 
 | ARCH 机制 | 本清单条目 |
 |---|---|
-| 命令解析/元数据咽喉 | `namespace import` 父链/候选集、`encoding convertfrom` 单参、split usage argv0、mathop literal-head |
+| 命令解析/元数据咽喉 | split usage argv0、ensemble rewrite/unknown/parameters 余量（path/import/forget/children/export/which/mathop 已收口） |
 | 错误帧协议 | 3 参 error 的 errorInfo 行号、初始 `errorCode`/`errorInfo` |
-| 变量与命令可见性 | 全局初始变量集、test-support 后 `info commands`、upvar autoMkindex read-trace 链 |
-| 递归 nesting 余量 | 显式 limit 差1/内联区域增量 |
+| 变量与命令可见性 | test-support 后 `info commands`、upvar autoMkindex read-trace 链（全局初始变量/path 可见性已核验） |
+| 递归 nesting 余量 | 29.3.4 复杂 catch 体编译形状、29.3.10b/11b update 事件期 limit |
 | 编译器路由/表示层 | foreach lexical 路由、`Value` 字符串共享、`VarMap` Rc 键、lazy-string HostStr、ISA Op 表 |
 | 错误/调用模型结构 | （ReturnOptions/INNER provenance/trace 回调帧已收口）余：错误帧极端 TIP#280 形 |
 | 事件泵/引擎布局 | socket 阻塞 connect 嵌套泵、ioSock accept/event、HostExec 收敛、zlib 编码器布局（已 skip+self-oracle） |

@@ -267,7 +267,7 @@ fn stored_command_key(interp: &Interp, name: &str) -> Result<String> {
 fn store_trace(
     interp: &mut Interp,
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    table: &mut HashMap<String, Vec<(Vec<String>, String)>>,
+    table: &mut HashMap<String, Vec<(Vec<String>, String, String)>>,
     ty: &str,
     vocab: &[&str],
     rest: &[Value],
@@ -284,7 +284,10 @@ fn store_trace(
     let ops = parse_ops(interp, &rest[1], vocab)?;
     let script = rest[2].as_str().to_string();
     let key = stored_command_key(interp, &name)?;
-    table.entry(key).or_default().push((ops, script));
+    // 命令 trace 记录**声明命名空间**：delete/rename 回调在注册者
+    // 的命名空间语境求值（namespace-7.9/51.13/56.6/57.0）。
+    let decl_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+    table.entry(key).or_default().push((ops, script, decl_ns));
     Ok(Value::empty())
 }
 
@@ -669,13 +672,13 @@ impl Interp {
     }
 
     fn fire_cmd_traces_unguarded(&mut self, key: &str, old: &str, new: &str, op: &str) {
-        let scripts: Vec<String> = self
+        let scripts: Vec<(String, String)> = self
             .cmd_traces
             .get(key)
             .map(|v| {
                 v.iter()
-                    .filter(|(ops, _)| ops.iter().any(|o| o == op))
-                    .map(|(_, s)| s.clone())
+                    .filter(|(ops, _, _)| ops.iter().any(|o| o == op))
+                    .map(|(_, s, ns)| (s.clone(), ns.clone()))
                     .collect()
             })
             .unwrap_or_default();
@@ -698,7 +701,7 @@ impl Interp {
         old: &str,
         new: &str,
         op: &str,
-        scripts: Vec<String>,
+        scripts: Vec<(String, String)>,
     ) {
         let qual = |v: &str| {
             if v.is_empty() {
@@ -710,10 +713,15 @@ impl Interp {
         let q =
             |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
         let (oldq, newq) = (qual(old), qual(new));
-        for s in scripts.into_iter().rev() {
+        for (s, ns_name) in scripts.into_iter().rev() {
 // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
             let cmd = format!("{} {} {} {}", s, q(&oldq), q(&newq), op);
+            // 回调在 trace 的**声明命名空间**求值（tclsh 保存其
+            // framePtr/ns；路径/相对命令名随之解析）。
+            let saved_ns = self.current_namespace;
+            self.current_namespace = self.syms.borrow_mut().intern(&ns_name);
             let _ = self.eval_isolated(&cmd);
+            self.current_namespace = saved_ns;
         }
         if op == "delete" {
             // Execution traces are command traces too: a deleted command
@@ -842,7 +850,7 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn remove_stored(
     interp: &mut Interp,
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    table: &mut HashMap<String, Vec<(Vec<String>, String)>>,
+    table: &mut HashMap<String, Vec<(Vec<String>, String, String)>>,
     vocab: &[&str],
     rest: &[Value],
     ty: &str,
@@ -862,7 +870,7 @@ fn remove_stored(
     // (trace-27.2, trace-27.3).
     let key = stored_command_key(interp, &name)?;
     if let Some(v) = table.get_mut(&key) {
-        if let Some(i) = v.iter().position(|(o, s)| *o == ops && *s == script) {
+        if let Some(i) = v.iter().position(|(o, s, _)| *o == ops && *s == script) {
             v.remove(i);
             // 末条摘除即摘 key（同 remove_exec_trace：空 Vec 残留钉形状）。
             if v.is_empty() {
@@ -910,7 +918,7 @@ fn remove_exec_trace(
 fn info_stored(
     interp: &mut Interp,
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    table: &HashMap<String, Vec<(Vec<String>, String)>>,
+    table: &HashMap<String, Vec<(Vec<String>, String, String)>>,
     rest: &[Value],
 ) -> Result<Value> {
     if rest.len() != 1 {
@@ -926,7 +934,7 @@ fn info_stored(
     // A missing command errors (trace-27.3 shape).
     let key = stored_command_key(interp, name)?;
     if let Some(v) = table.get(&key) {
-        for (ops, script) in v {
+        for (ops, script, _) in v {
             out.push(Value::from_list(&[
                 Value::from_str(&ops.join(" ")),
                 Value::from_str(script),

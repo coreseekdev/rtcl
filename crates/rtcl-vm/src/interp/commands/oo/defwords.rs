@@ -35,6 +35,7 @@ pub(super) fn run_define_script(
     // 用入场名；>30 字节截断加 "..."（OBJNAME_LENGTH_IN_ERRORINFO_LIMIT）。
     let ns_id = interp.oo.obj_get(&name).map(|o| o.ns);
     interp.oo.define_stack.push(target);
+    interp.oo.define_deleted.push(Default::default());
     // D4：定义脚本体帧深记录（info frame proc 键抑制判据——定义脚本
     // 不推帧，命令帧属于本帧；与 define_stack 同生灭）。
     let define_body_depth = interp.frames.len();
@@ -42,14 +43,37 @@ pub(super) fn run_define_script(
     let prev = interp.current_namespace;
     let mut new_ns = interp.syms.borrow_mut().intern(&ns_name);
     core::mem::swap(&mut interp.current_namespace, &mut new_ns);
+    // 定义脚本 = 一个 Tcl 作用域（tclsh：`uplevel 1`/`info level` 从体内
+    // proc 回到定义语境，level 0 = 外层定义命令文本；oo-28.1/36.9）。
+    let ns_fid = interp.alloc_frame_id();
+    interp.ns_stack.push(ns_name.clone());
+    interp.ns_frame_ids.push(ns_fid);
+    let level0_text = interp.cur_cmd_text.slice(&interp.cur_source).to_string();
+    interp.ns_level0.push(level0_text.clone());
+    interp.ns_call_text.push(level0_text);
+    let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (ns_fid, None, None));
+    if interp.top_slots.is_some() {
+        interp.top_flush();
+    }
+    let saved_ts = interp.top_slots.take();
     // X15/info-frame：脚本 Value 携带字面量 provenance——经
     // eval_arg_with_cmd_frame 锚定（namespace eval 同律）；此前 &str
     // 裸 eval 丢锚，定义脚本内命令行坍缩为括号相对（oo-22.7 钉形：
     // `method line1 {} {info frame 0}` 的行 = 文件行）。
     let r = interp.eval_site_arg(super::super::super::eval_site::EvalSite::ScriptArgument, script_word_idx, script_val, script_total_args);
+    interp.phys_call_frame = saved_phys;
+    interp.top_slots = saved_ts;
+    if interp.top_slots.is_some() {
+        interp.top_invalidate();
+    }
+    interp.ns_stack.pop();
+    interp.ns_frame_ids.pop();
+    interp.ns_level0.pop();
+    interp.ns_call_text.pop();
     interp.current_namespace = prev;
     interp.oo.define_frame_depths.pop();
     interp.oo.define_stack.pop();
+    interp.oo.define_deleted.pop();
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             // 出口标记词：oo::define 脚本 = "class"、oo::objdefine 脚本
@@ -201,7 +225,36 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
         } else {
             None
         };
-        let r = interp.dispatch_values(&args[2..]);
+        // 定义词上下文以**帧深**为界：多词形的词在调用方帧执行，
+        // 嵌套 proc 里的 `self` 等定义词不再有效（oo-36.9：直接调用
+        // 报语境错，`uplevel 1 self` 回调用帧才有效）。
+        interp.oo.define_frame_depths.push(interp.frames.len());
+        interp.oo.define_deleted.push(Default::default());
+        let level0 = Value::from_list(&args[2..]).as_str().to_string();
+        // 定义语境在定义命名空间上装扮 unknown 解析器（tclsh
+        // TclOOUnknownDefinition 面）：词查找失败时按当前命名空间
+        // 命令做唯一前缀匹配（oo-43.7 `spar` → sparkle）。
+        let saved_unknown = interp.ns_unknown.get(&ns_name).cloned();
+        interp
+            .ns_unknown
+            .insert(ns_name.clone(), "::oo::UnknownDefinition".to_string());
+        let r = crate::interp::commands::namespace::dispatch_in_namespace_body(
+            interp,
+            &ns_name,
+            &args[2..],
+            level0.clone(),
+            level0,
+        );
+        match saved_unknown {
+            Some(v) => {
+                interp.ns_unknown.insert(ns_name.clone(), v);
+            }
+            None => {
+                interp.ns_unknown.remove(&ns_name);
+            }
+        }
+        interp.oo.define_deleted.pop();
+        interp.oo.define_frame_depths.pop();
         if let Some(saved) = saved_srcs {
             interp.cur_cmd_word_srcs = saved;
         }
@@ -258,7 +311,36 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
         } else {
             None
         };
-        let r = interp.dispatch_values(&args[2..]);
+        // 定义词上下文以**帧深**为界：多词形的词在调用方帧执行，
+        // 嵌套 proc 里的 `self` 等定义词不再有效（oo-36.9：直接调用
+        // 报语境错，`uplevel 1 self` 回调用帧才有效）。
+        interp.oo.define_frame_depths.push(interp.frames.len());
+        interp.oo.define_deleted.push(Default::default());
+        let level0 = Value::from_list(&args[2..]).as_str().to_string();
+        // 定义语境在定义命名空间上装扮 unknown 解析器（tclsh
+        // TclOOUnknownDefinition 面）：词查找失败时按当前命名空间
+        // 命令做唯一前缀匹配（oo-43.7 `spar` → sparkle）。
+        let saved_unknown = interp.ns_unknown.get(&ns_name).cloned();
+        interp
+            .ns_unknown
+            .insert(ns_name.clone(), "::oo::UnknownDefinition".to_string());
+        let r = crate::interp::commands::namespace::dispatch_in_namespace_body(
+            interp,
+            &ns_name,
+            &args[2..],
+            level0.clone(),
+            level0,
+        );
+        match saved_unknown {
+            Some(v) => {
+                interp.ns_unknown.insert(ns_name.clone(), v);
+            }
+            None => {
+                interp.ns_unknown.remove(&ns_name);
+            }
+        }
+        interp.oo.define_deleted.pop();
+        interp.oo.define_frame_depths.pop();
         if let Some(saved) = saved_srcs {
             interp.cur_cmd_word_srcs = saved;
         }
@@ -321,7 +403,29 @@ pub(super) extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Valu
         .get(key)
         .map(|w| w.to_string())
         .unwrap_or_else(|| key.rsplit("::").next().unwrap_or(key).to_string());
-    if interp.oo.define_stack.is_empty() {
+    if interp
+        .oo
+        .define_deleted
+        .last()
+        .is_some_and(|set| {
+            interp
+                .oo
+                .define_stack
+                .last()
+                .is_some_and(|t| set.contains(&def_target_name(t)))
+        })
+    {
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
+        return Err(Error::Msg(
+            "this command cannot be called when the object has been deleted".to_string(),
+        ));
+    }
+    let frame_in_context = interp
+        .oo
+        .define_frame_depths
+        .last()
+        .is_some_and(|d| *d == interp.frames.len());
+    if interp.oo.define_stack.is_empty() || !frame_in_context {
         // P-D：语境外按谱判元数——`context_first` 词（constructor/
         // destructor）语境检查先于元数（一律语境错误）；其余列名词元数
         // 合格才落语境错误；未列名词直接语境错误。语境错误带
@@ -366,20 +470,18 @@ pub(super) extern "Rust" fn cmd_oo_define_word(interp: &mut Interp, args: &[Valu
 /// GetClassInOuterContext（tclOODefineCmds.c）：定义调用方 ns 解析类
 /// （`define_caller_ns` 单源；`::` 绝对名直达）。失败剥错返回 None
 /// （Slot_ResolveClass 的「失败原样返回词」面）。
-pub(super) fn resolve_class_in_outer_context(interp: &Interp, typed: &str) -> Option<String> {
+pub(super) fn resolve_object_key_in_outer_context(interp: &Interp, typed: &str) -> Option<String> {
     let outer = interp
         .oo
         .define_caller_ns
         .map(|id| interp.oo.name_of(id).to_string())
         .unwrap_or_else(|| interp.syms.borrow().get(interp.current_namespace).to_string());
-    for cand in [qualify(&outer, typed), format!("::{}", typed)] {
-        if let Some(key) = interp.oo.obj_get(&cand).map(|_| cand.clone()) {
-            if interp.oo.is_class(&key) {
-                return Some(key);
-            }
-        }
-    }
-    None
+    resolve_object_key_id_in(interp, &outer, typed).map(|id| interp.oo.name_of(id).to_string())
+}
+
+pub(super) fn resolve_class_in_outer_context(interp: &Interp, typed: &str) -> Option<String> {
+    resolve_object_key_in_outer_context(interp, typed)
+        .filter(|k| interp.oo.is_class(k))
 }
 
 /// 槽存储读取（SlotAccessor Getter / ClassFilter_Get 系）：当前定义
@@ -513,8 +615,11 @@ pub(super) fn slot_write_storage(
             // in classes`；不可解析 → does-not-refer（oo-33 钉形）。
             let mut canon: Vec<String> = Vec::new();
             for typed in &items {
-                let key = match resolve_object_key(interp, typed) {
-                    Some(k) => k.to_string(),
+                // Slot_ResolveClass = GetClassInOuterContext：相对名按
+                // 定义调用方 ns 解析，再落全局回退（oo-2.8：
+                // `namespace eval k {oo::class create t {superclass s}}`）。
+                let key = match resolve_object_key_in_outer_context(interp, typed) {
+                    Some(k) => k,
                     None => {
                         return Err(does_not_refer!(interp, true, typed));
                     }
@@ -624,7 +729,15 @@ pub(super) fn slot_write_storage(
                 let mut supers = canon.clone();
                 if let DefineTarget::Class(name) = &target {
                     if supers.is_empty() {
-                        supers.push("::oo::object".to_string());
+                        // A metaclass (its chain reaches ::oo::class)
+                        // resets to ::oo::class; ordinary classes to
+                        // ::oo::object (oo-35.1/35.2).
+                        let was_meta = class_hierarchy_contains(interp, name, "::oo::class");
+                        supers.push(if was_meta {
+                            "::oo::class".to_string()
+                        } else {
+                            "::oo::object".to_string()
+                        });
                     }
                     // D4：委托超类跟随**不**在此落——oracle 的
                     // SetDelegateSuperclasses 只在类构造出口
@@ -808,7 +921,29 @@ pub(super) extern "Rust" fn cmd_oo_unknown_definition(interp: &mut Interp, args:
         crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_BAD_UNKNOWN);
         return Err(Error::Msg("bad call of unknown handler".to_string()));
     }
-    if interp.oo.define_stack.is_empty() {
+    if interp
+        .oo
+        .define_deleted
+        .last()
+        .is_some_and(|set| {
+            interp
+                .oo
+                .define_stack
+                .last()
+                .is_some_and(|t| set.contains(&def_target_name(t)))
+        })
+    {
+        crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
+        return Err(Error::Msg(
+            "this command cannot be called when the object has been deleted".to_string(),
+        ));
+    }
+    let frame_in_context = interp
+        .oo
+        .define_frame_depths
+        .last()
+        .is_some_and(|d| *d == interp.frames.len());
+    if interp.oo.define_stack.is_empty() || !frame_in_context {
         crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_MONKEY_BUSINESS);
         return Err(Error::Msg(DEF_CONTEXT_ERR.to_string()));
     }
@@ -1460,14 +1595,13 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 .map(|id| interp.oo.name_of(id).to_string())
                 .unwrap_or_else(|| "::".to_string());
             let typed_cls = rest[0].as_str();
-            let new_cls = if typed_cls.starts_with("::") {
-                typed_cls.to_string()
-            } else {
-                crate::interp::commands::namespace::qualify(&caller, typed_cls)
-            };
-            let Some(_) = interp.oo.obj_get(&new_cls) else {
+            // GetClassInOuterContext：调用方语境解析（相对调用方 ns，
+            // 再落全局回退——方法内 `oo::objdefine obj class Sub` 的
+            // Sub 按命令解析找到 ::Sub）。
+            let Some(new_id) = resolve_object_key_id_in(interp, &caller, typed_cls) else {
                 return Err(does_not_refer!(interp, true, typed_cls));
             };
+            let new_cls = interp.oo.name_of(new_id).to_string();
             if !interp.oo.is_class(&new_cls) {
                 crate::interp::commands::list::set_error_code(
                     interp,
@@ -1512,7 +1646,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                             }
                         }
                         for k in doomed {
-                            destroy_object(interp, &k, false)?;
+                            destroy_object_implicit(interp, &k, false)?;
                         }
                         if let Some(o) = interp.oo.obj_get_mut(&cname) {
                             o.class_part = None;
@@ -1579,10 +1713,13 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                         interp,
                         &ec::lookup_namespace(&ns_arg),
                     );
-                    return Err(Error::Msg(format!(
-                        "namespace \"{}\" not found in \"{}\"",
-                        ns_arg, caller
-                    )));
+                    // tclsh 口径：绝对名 = 裸 not found；相对名带
+                    // `in "<caller>"` 后缀（oo-43.11）。
+                    return Err(Error::Msg(if ns_arg.starts_with("::") {
+                        format!("namespace \"{}\" not found", ns_arg)
+                    } else {
+                        format!("namespace \"{}\" not found in \"{}\"", ns_arg, caller)
+                    }));
                 }
                 Some(canon)
             };
@@ -1632,7 +1769,13 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                     _ => "private".to_string(),
                 };
                 interp.oo.define_cmd_prefix = Some(joined);
-                let r = def_dispatch(interp, rest[0].as_str(), &rest[1..]);
+                // 非定义词 = 私有语境里的普通命令（`private ::error msg`
+                // 执行并传播错误——oo-37.1/37.3）。
+                let r = if def_word_spec(rest[0].as_str()).is_some() {
+                    def_dispatch(interp, rest[0].as_str(), &rest[1..])
+                } else {
+                    interp.dispatch_values(rest)
+                };
                 interp.oo.define_cmd_prefix = prev_prefix;
                 r
             };
@@ -1800,6 +1943,7 @@ pub(super) fn def_target_name(target: &DefineTarget) -> String {
 /// Insert or replace a method in the target's own table (redefinition
 /// resets the export state to the name-derived default).
 pub(super) fn set_method(interp: &mut Interp, target: &DefineTarget, name: &str, def: MethodDef) -> Result<Value> {
+    let exported = def.exported;
     match target {
         DefineTarget::Class(cn) => {
             if let Some(c) = interp.oo.class_of_mut(cn) {
@@ -1808,15 +1952,26 @@ pub(super) fn set_method(interp: &mut Interp, target: &DefineTarget, name: &str,
                 } else {
                     c.methods.push((name.to_string(), def));
                 }
+                if exported {
+                    // A fresh exporting definition overrides an earlier
+                    // `unexport name` (oo-4.6).
+                    c.hidden.retain(|h| h != name);
+                    c.mentioned.retain(|m| m != name);
+                }
             }
         }
         DefineTarget::Object(on) => {
             if let Some(o) = interp.oo.obj_get_mut(on.as_str()) {
-                let methods = &mut o.extra_mut().methods;
+                let ex = o.extra_mut();
+                let methods = &mut ex.methods;
                 if let Some(slot) = methods.iter_mut().find(|(n, _)| n == name) {
                     slot.1 = def;
                 } else {
                     methods.push((name.to_string(), def));
+                }
+                if exported {
+                    ex.hidden.retain(|h| h != name);
+                    ex.mentioned.retain(|m| m != name);
                 }
             }
         }
@@ -1846,6 +2001,9 @@ pub(super) fn set_export(interp: &mut Interp, target: &DefineTarget, name: &str,
             // 方法经 export Foo 转正——oo-4.1）。
             if let Some(slot) = ex.methods.iter_mut().find(|(n, _)| n == name) {
                 slot.1.exported = exported;
+                // TIP500：显式 export/unexport 都是可见性重定——同时
+                // 脱离 private 面（oo-40.2/40.3）。
+                slot.1.private = false;
                 if exported {
                     ex.hidden.retain(|h| h != name);
                 }
@@ -1883,6 +2041,7 @@ pub(super) fn set_export(interp: &mut Interp, target: &DefineTarget, name: &str,
             if let Some(table) = find_table_mut(interp, target) {
                 if let Some(slot) = table.iter_mut().find(|(n, _)| n == name) {
                     slot.1.exported = exported;
+                    slot.1.private = false;
                     return true;
                 }
             }

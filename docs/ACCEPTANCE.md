@@ -137,7 +137,7 @@
 
 **未清缺口**（任务见 TODO.md「对标迁移 T4」）：
 - 列表族 lpop/lremove/ledit/lseq（TIP 746）/lfilter。
-- array default（影响 append/incr/lappend——需单独钉语义）/array for。
+- ~~array default / array for~~：语义已核验同 oracle（2026-12-11；余仅扫描性能）。
 - 新选项线（regsub -command、lsearch -stride、clock add weekdays、
   clock scan -validate、chan configure -inputmode、encoding user、
   exec -encoding、subst 新旗标、vwait 新选项；socket -nodelay/
@@ -353,26 +353,21 @@ judge/run.sh / probes.sh / extract.py oracle 默认仓内构建 tclsh9.1，
   （error-11.7/12.4：errorCode 变量 NONE vs FOO——on handler 的
   -errorcode varname 传播；error-14.3 handler 变量赋值面；
   error-15.10.x [try] 覆盖面；error-16.x return-in-handler 语义）。
-- **namespace.test 四角 triage**（47，2026-12-05 扫描）：①ensemble
-  usage 前缀族（44.5/50.x ~10 faces——首破已落 thread-local rewrite
-  状态；余 3 = 非 qualified 目标经 dispatch_values 分发后 restore
-  先于嵌套执行，状态载体需迁 Interp 字段并随 deferred 链传递）；
-  ②42.10 unknown 子命令名回显去限定 + 42.7 ensemble unknown handler；
-  ③26.6 `namespace export` 无模式面泄漏全局导入命令；④21.8 import
-  列举去重；⑤28.2 namespace vars 序（::env 泄漏）；⑥7.7 eval trace
-  faces。
-- **mathop.test 根因链**（bignum 批已收八因，余 7）：编译形 ≥4 参
-  REVERSE 折叠判别（mathop-6.5/6.6 + 7.5/7.6 + 8.5/8.6 族）——oracle
-  编译形 literal-head 调用对 ≥4 词 REVERSE 参数序再左折叠、runtime 形
-  正常序，两形并存；rtcl 单一 runtime 分发不可判别——需 Tier1
-  literal-head mathop 特化。
+- **namespace.test triage（2026-12-11 刷新：273→302/9）**：已收口
+  path 优先级/`::` 条目/删除清理、children 全限定 pattern、export uniq、
+  import -force 空操作/导入环、forget 本地名与 first-link、which -variable
+  无全局回退、info commands path 可见性、嵌套 ensemble 候选、rewrite 头
+  arg_positions/参数必需词/同名命令替换。余 9 面：52.11 unknown invoke、
+  53.8/9 unknown 改参重解析、55.2 safe ensemble、7.7/8.7 teardown。
+- ~~mathop.test 编译形 REVERSE 折叠~~：已落（2026-12-11）——解释器
+  传入 mathop 字面头解析集，编译器对 ≥3 参结合律算子发 `REVERSE` +
+  结合 op；runtime 形保持左折叠，两形并存。全局命令优先于
+  `namespace path` 的解析序同时修正。
 - **icu.test 深坑**（58 faces）：真 ICU C 库功能面——rtcl 的 rs 复刻
   不成比例，入档缓议；ensemble 经 namespace path 解析已修（2/58）。
 - **info frame 机器**（info-22/23/24 族 52 faces）：逐帧源位置面——
   CmdSite span 基础在位，face 未实现，大特性后置。
-- **encoding convertfrom 单参** = bad option（非 wrong args）：
-  oracle 先行当选项名解析；rtcl 报 wrong # args（pre-existing 分歧，
-  encoding -profile 重构暴露；修点 = 单参非选项走 bad option 错形）。
+- ~~encoding convertfrom/convertto 单参错形~~：已核验同 oracle（2026-12-11）。
 - **upvar 链接语义余段**（autoMkindex ERR，2026-12-05 精化定标）：
   第一环已落（variable 无值形落 phantom 槽五件套）；级联环 =
   EstablishAutoConfigureTraces 的 read trace 链（oracle：声明落槽 +

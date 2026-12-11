@@ -500,6 +500,7 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         source: vec![invoked.to_string()],
         removed: 1,
         inserted: 1,
+        arg_positions: Vec::new(),
     });
     // WrongArgsMsg 族（array/dict/zlib/binary——D1 主体构造侧统一）
     // 的拆分形头来源：Some(调用名) = 拆分形。

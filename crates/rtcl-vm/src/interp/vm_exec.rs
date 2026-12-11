@@ -44,9 +44,10 @@ pub(crate) fn compile_proc_body(
     body: &str,
     epoch: u64,
     skip_folds: &[String],
+    mathop_folds: &[String],
     trace_mode: bool,
 ) -> Option<Rc<ByteCode>> {
-    compile_proc_body_cl(params, body, epoch, skip_folds, trace_mode, None)
+    compile_proc_body_cl(params, body, epoch, skip_folds, mathop_folds, trace_mode, None)
 }
 
 /// TIP #280 variant of [`compile_proc_body`] accepting invisible
@@ -56,6 +57,7 @@ pub(crate) fn compile_proc_body_cl(
     body: &str,
     epoch: u64,
     skip_folds: &[String],
+    mathop_folds: &[String],
     trace_mode: bool,
     cl_locs: Option<Rc<[u32]>>,
 ) -> Option<Rc<ByteCode>> {
@@ -70,6 +72,7 @@ pub(crate) fn compile_proc_body_cl(
         &unit.commands,
         &names,
         skip_folds,
+        mathop_folds,
         trace_mode,
         no_fuse,
         cl_locs,
@@ -118,11 +121,13 @@ pub(crate) fn recompile_stale_body(
         }
     }
     let shadows = interp.shadowed_tier1_folds();
+    let mathop_folds = interp.mathop_fold_heads();
     let fresh = compile_proc_body_cl(
         params,
         body,
         interp.tier1_epoch,
         &shadows,
+        &mathop_folds,
         !interp.exec_traces.is_empty(),
         stale.cl_locs.clone(),
     )?;
@@ -152,7 +157,9 @@ pub(crate) fn note_tier1_mutation(interp: &mut Interp, key: &str) {
     // 单源名单：rtcl-parser 的 `TIER1_FOLD_LEAVES`（编译器折叠分派与
     // 本 bump 表、M3 遮蔽探测三处共用）。历史上此处与编译器的折叠
     // match 双表 KEEP-IN-SYNC（lappend 曾是漏网），M3 收拢为常量。
-    if rtcl_parser::compiler::TIER1_FOLD_LEAVES.contains(&leaf) {
+    if rtcl_parser::compiler::TIER1_FOLD_LEAVES.contains(&leaf)
+        || rtcl_parser::compiler::ASSOC_MATHOP_HEADS.contains(&leaf)
+    {
         interp.tier1_epoch += 1;
     }
 }
@@ -343,95 +350,163 @@ impl Region {
     }
 }
 
+/// Open a region.  A body region entered in the file-execution context also
+/// opens the TIP #280 CmdFrame that tclsh's per-body Tcl_EvalObjEx would
+/// have pushed; the parallel flag lets the matching pop/truncate retire it.
+/// A top-level file command's inline `[...]` is a separate Tcl_EvalObjEx
+/// level in tclsh (its compiled proc/eval brackets are not).  Body/nested
+/// levels are counted by the body-frame owner instead.
+#[inline]
+fn region_owns_tcl_level(interp: &Interp, region: Region) -> bool {
+    matches!(region, Region::Sub(_))
+        && interp.in_file_script
+        && interp.file_body_depth == 0
+}
+
+#[inline]
+fn push_region(interp: &mut Interp, code: &ByteCode, st: &mut VmState, region: Region) {
+    let body = matches!(region, Region::Body(_) | Region::BodyFramed(_, _));
+    // The region ops are pure and normally skip the lazy site sync; a
+    // file-context body frame snapshots the construct command, so flush
+    // the pending site first (only on the rare outermost-body edge).
+    if body && interp.in_file_script && interp.file_body_depth == 0 {
+        sync_interp_site(interp, code, st);
+    }
+    let owns = body && interp.push_inline_body_frame();
+    if region_owns_tcl_level(interp, region) {
+        interp.tcl_nesting += 1;
+    }
+    st.bodies.push(region);
+    st.region_frames.push(owns);
+}
+
+/// Close the innermost region (and its body CmdFrame, if it opened one).
+#[inline]
+pub(crate) fn pop_region(interp: &mut Interp, st: &mut VmState) -> Option<Region> {
+    debug_assert_eq!(st.bodies.len(), st.region_frames.len());
+    let owns = st.region_frames.pop().unwrap_or(false);
+    let region = st.bodies.pop();
+    if owns {
+        interp.pop_inline_body_frame();
+    }
+    if let Some(r) = region {
+        if region_owns_tcl_level(interp, r) {
+            interp.leave_tcl_eval();
+        }
+    }
+    region
+}
+
+/// Truncate regions to `len` (break/continue/loop-exit unwinds), retiring
+/// every body CmdFrame those regions opened.
+#[inline]
+fn truncate_regions(interp: &mut Interp, st: &mut VmState, len: usize) {
+    debug_assert_eq!(st.bodies.len(), st.region_frames.len());
+    while st.bodies.len() > len {
+        let owns = st.region_frames.pop().unwrap_or(false);
+        if let Some(r) = st.bodies.pop() {
+            if owns {
+                interp.pop_inline_body_frame();
+            }
+            if region_owns_tcl_level(interp, r) {
+                interp.leave_tcl_eval();
+            }
+        } else if owns {
+            interp.pop_inline_body_frame();
+        }
+    }
+}
+
 /// Route a break/continue that surfaced as an *error* (it crossed a
 /// dispatched command or nested-script boundary — the compiled Break /
 /// Continue ops jump directly) to the innermost inline loop, mirroring
 /// cmd_while/cmd_for's body-eval handling.  With no inline loop of our
 /// own the signal belongs to an enclosing tree-walk construct: propagate
 /// unchanged.
-fn loop_signal(st: &mut VmState, e: Error) -> Result<()> {
+fn loop_signal(interp: &mut Interp, st: &mut VmState, e: Error) -> Result<()> {
     if e.loop_level() > 1 {
         return Err(e.with_decremented_loop_level());
     }
     let is_brk = e.is_break();
-    match st.loops.last() {
-        Some(l) => {
-            // X13/for-6.17（tclsh Tcl_ForObjCmd 条件律）：条件位 raise 的
-            // break/continue **外传**（oracle `for {} {[break]} {} {}`
-            // → catch 3、`{[continue]}` → 4）——体/next 位信号才归本循
-            // 环消费。pc 范围判定（LoopCond 声明的 [cond_start, cond_end)，
-            // st.pc 已越触发 op 一格）。
-            if std::env::var_os("RTCL_X13_DBG").is_some() {
-                let regions: Vec<String> = st.bodies[l.bodies_len..]
-                    .iter()
-                    .map(|r| match r {
-                        Region::Body(_) => "B".into(),
-                        Region::BodyFramed(_, _) => "BF".into(),
-                        Region::Next(_) => "N".into(),
-                        Region::Cond(_) => "C".into(),
-                        Region::Sub(_) => "S".into(),
-                        Region::Expr(_) => "E".into(),
-                    })
-                    .collect();
-                eprintln!("X13SIG pc={} cond=[{}, {}) is_brk={} regions={:?} bodies_len={}", st.pc, l.cond_start, l.cond_end, e.is_break(), regions, l.bodies_len);
-            }
-            if cond_in_range(l, st.pc.wrapping_sub(1)) {
-                st.bodies.truncate(l.bodies_len);
-                st.stack.truncate(l.stack_len);
-                st.loops.pop();
-                return Err(e);
-            }
-            // A continue raised inside this loop's NEXT region escapes the
-            // loop entirely (for-8.2: the compiled next script has no
-            // in-loop continue target, so `eval continue` there unwinds
-            // the `for` too).  A break from anywhere in the loop — body
-            // or next — ends it (for-8.1).
-            if !is_brk
-                && st.bodies[l.bodies_len..]
-                    .iter()
-                    .any(|r| matches!(r, Region::Next(_)))
-            {
-                st.bodies.truncate(l.bodies_len);
-                let stack_len = l.stack_len;
-                st.stack.truncate(stack_len);
-                st.loops.pop();
-                // The escaped signal surfaces where the `for` command
-                // itself sits (for-8.10: an inner for's next script runs
-                // `eval continue`; the OUTER loop continues from its own
-                // step).  Hand it to the enclosing inline loop — unless
-                // the for sat in *that* loop's next region, which has no
-                // continue target either: escape it too, and so on until
-                // a body region or the unit boundary.
-                loop {
-                    match st.loops.last() {
-                        Some(enc) => {
-                            let in_next = st.bodies[enc.bodies_len..]
-                                .iter()
-                                .any(|r| matches!(r, Region::Next(_)));
-                            let (bodies_len, stack_len, cont, owner) =
-                                (enc.bodies_len, enc.stack_len, enc.cont, enc.owner);
-                            st.bodies.truncate(bodies_len);
-                            st.stack.truncate(stack_len);
-                            if in_next {
-                                st.loops.pop();
-                                continue;
-                            }
-                            st.cur_site = owner;
-                            st.pc = cont as usize;
-                            return Ok(());
-                        }
-                        None => return Err(e),
-                    }
-                }
-            }
-            st.bodies.truncate(l.bodies_len);
-            st.stack.truncate(l.stack_len);
-            st.cur_site = l.owner;
-            st.pc = if is_brk { l.brk as usize } else { l.cont as usize };
-            Ok(())
-        }
-        None => Err(e),
+    let Some((bodies_len, stack_len, cond_start, cond_end, brk, cont, owner)) =
+        st.loops
+            .last()
+            .map(|l| (l.bodies_len, l.stack_len, l.cond_start, l.cond_end, l.brk, l.cont, l.owner))
+    else {
+        return Err(e);
+    };
+    // X13/for-6.17（tclsh Tcl_ForObjCmd 条件律）：条件位 raise 的
+    // break/continue **外传**（oracle `for {} {[break]} {} {}`
+    // → catch 3、`{[continue]}` → 4）——体/next 位信号才归本循
+    // 环消费。pc 范围判定（LoopCond 声明的 [cond_start, cond_end)，
+    // st.pc 已越触发 op 一格）。
+    if std::env::var_os("RTCL_X13_DBG").is_some() {
+        let regions: Vec<String> = st.bodies[bodies_len..]
+            .iter()
+            .map(|r| match r {
+                Region::Body(_) => "B".into(),
+                Region::BodyFramed(_, _) => "BF".into(),
+                Region::Next(_) => "N".into(),
+                Region::Cond(_) => "C".into(),
+                Region::Sub(_) => "S".into(),
+                Region::Expr(_) => "E".into(),
+            })
+            .collect();
+        eprintln!("X13SIG pc={} cond=[{}, {}) is_brk={} regions={:?} bodies_len={}", st.pc, cond_start, cond_end, e.is_break(), regions, bodies_len);
     }
+    if cond_start != 0 && st.pc.wrapping_sub(1) >= cond_start as usize && st.pc.wrapping_sub(1) < cond_end as usize {
+        truncate_regions(interp, st, bodies_len);
+        st.stack.truncate(stack_len);
+        st.loops.pop();
+        return Err(e);
+    }
+    // A continue raised inside this loop's NEXT region escapes the
+    // loop entirely (for-8.2: the compiled next script has no
+    // in-loop continue target, so `eval continue` there unwinds
+    // the `for` too).  A break from anywhere in the loop — body
+    // or next — ends it (for-8.1).
+    if !is_brk
+        && st.bodies[bodies_len..]
+            .iter()
+            .any(|r| matches!(r, Region::Next(_)))
+    {
+        truncate_regions(interp, st, bodies_len);
+        st.stack.truncate(stack_len);
+        st.loops.pop();
+        // The escaped signal surfaces where the `for` command
+        // itself sits (for-8.10: an inner for's next script runs
+        // `eval continue`; the OUTER loop continues from its own
+        // step).  Hand it to the enclosing inline loop — unless
+        // the for sat in *that* loop's next region, which has no
+        // continue target either: escape it too, and so on until
+        // a body region or the unit boundary.
+        loop {
+            let Some((enc_bodies, enc_stack, enc_cont, enc_owner)) =
+                st.loops
+                    .last()
+                    .map(|l| (l.bodies_len, l.stack_len, l.cont, l.owner))
+            else {
+                return Err(e);
+            };
+            let in_next = st.bodies[enc_bodies..]
+                .iter()
+                .any(|r| matches!(r, Region::Next(_)));
+            truncate_regions(interp, st, enc_bodies);
+            st.stack.truncate(enc_stack);
+            if in_next {
+                st.loops.pop();
+                continue;
+            }
+            st.cur_site = enc_owner;
+            st.pc = enc_cont as usize;
+            return Ok(());
+        }
+    }
+    truncate_regions(interp, st, bodies_len);
+    st.stack.truncate(stack_len);
+    st.cur_site = owner;
+    st.pc = if is_brk { brk as usize } else { cont as usize };
+    Ok(())
 }
 
 /// Deferred/appended frames for the inlined `[...]` regions an error
@@ -815,8 +890,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
     // ——其后所有 Sub 越界提交跳过（tclsh 对替换源错误不落 expr 帧，
     // 其内层/外层替换帧一并抑制——E 钉形）。
     let mut suppressed = false;
-    while let Some(region) = st.bodies.last().copied() {
-        st.bodies.pop();
+    while let Some(region) = pop_region(interp, st) {
         match region {
             Region::Sub(site_idx) => {
                 let site = &code.sites[site_idx];
@@ -1305,6 +1379,7 @@ fn exec_bytecode_with(
     // 体单元（lexical_ctx）例外——内容是 proc 语境的编译体（名键变
     // 量解活帧），in_locals_unit 继承真值。
     let saved_inl = interp.in_locals_unit;
+    let saved_body_depth = interp.file_body_depth;
     // 顶层 slot 单元：非 proc 语境（catch 内联/信号语义与 proc 区分
     // ——tclsh 顶层 catch 保持分派形状）。
     interp.in_locals_unit = code.lexical_ctx || (code.locals_mode && !code.toplevel_slots);
@@ -1426,6 +1501,10 @@ fn exec_bytecode_with(
     interp.lexical_body = saved_lexical;
     interp.in_locals_unit = saved_inl;
     interp.lexical_ctx_unit = saved_lctx;
+    debug_assert_eq!(
+        interp.file_body_depth, saved_body_depth,
+        "file-context body frame leaked across the unit"
+    );
     r
 }
 
@@ -1738,7 +1817,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             OpCode::SubEndStoreVarPop(idx) => op_sub_end_store_var_pop(interp, code, st, *idx),
             OpCode::SubEndReturn => op_sub_end_return(interp, code, st),
             OpCode::SwapToNextMark => {
-                op_swap_to_next_mark(st);
+                op_swap_to_next_mark(interp, code, st);
                 Ok(())
             }
             OpCode::ForNextIncrLocal(site, slot, amount, t) => {
@@ -1769,7 +1848,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             // rest of the fib family rides `exec_op` (keeping the hot-lane
             // match small measured faster for the fe/build loops).
             OpCode::PushConstSubMark(idx) => {
-                op_push_const_sub_mark(st, code, *idx);
+                op_push_const_sub_mark(interp, st, code, *idx);
                 Ok(())
             }
             OpCode::SubSlotImm(a, k) => op_sub_slot_imm(interp, code, st, *a, *k),
@@ -1833,8 +1912,8 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
 
             // ── Control flow ────────────────────────────────────────────
             OpCode::Jump(t) => op_jump(interp, st, *t),
-            OpCode::JumpTrue(t) => op_jump_if(interp, st, *t, true),
-            OpCode::JumpFalse(t) => op_jump_if(interp, st, *t, false),
+            OpCode::JumpTrue(t) => op_jump_if(interp, code, st, *t, true),
+            OpCode::JumpFalse(t) => op_jump_if(interp, code, st, *t, false),
 
             // ── Loops / regions ─────────────────────────────────────────
             OpCode::LoopEnter { cont, brk } => {
@@ -1853,33 +1932,33 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 // 置 SubEnd 的假出口路径）与任何区域泄漏截到入场基线。
                 if let Some(l) = st.loops.last() {
                     let bl = l.bodies_len;
-                    st.bodies.truncate(bl);
+                    truncate_regions(interp, st, bl);
                 }
                 st.loops.pop();
                 Ok(())
             }
             OpCode::BodyMark => {
-                st.bodies.push(Region::Body(st.cur_site));
+                push_region(interp, code, st, Region::Body(st.cur_site));
                 Ok(())
             }
             OpCode::BodyMarkFramed => {
-                op_body_mark_framed(st);
+                op_body_mark_framed(interp, code, st);
                 Ok(())
             }
             OpCode::NextMark => {
-                st.bodies.push(Region::Next(st.cur_site));
+                push_region(interp, code, st, Region::Next(st.cur_site));
                 Ok(())
             }
             OpCode::CondMark => {
-                st.bodies.push(Region::Cond(st.cur_site));
+                push_region(interp, code, st, Region::Cond(st.cur_site));
                 Ok(())
             }
             OpCode::SubMark => {
-                st.bodies.push(Region::Sub(st.cur_site));
+                push_region(interp, code, st, Region::Sub(st.cur_site));
                 Ok(())
             }
             OpCode::ExprMark => {
-                st.bodies.push(Region::Expr(st.cur_site));
+                push_region(interp, code, st, Region::Expr(st.cur_site));
                 Ok(())
             }
             OpCode::SubEnd => {
@@ -1935,7 +2014,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                     let fo = st.pc.checked_sub(1).map(|p| format!("pc{}", p));
                     eprintln!("X13CALL pc={} is_brk={} failop={:?}", st.pc, e.is_break(), fo);
                 }
-                match loop_signal(st, e) {
+                match loop_signal(interp, st, e) {
                     Ok(()) => continue,
                     // 无循环消费（顶层裸 break/continue）：D-11 帧延迟
                     // 与下方 gate 同款，再传播。
@@ -2093,6 +2172,10 @@ pub(crate) struct VmState {
     /// script).  Pushed by not-taken condition jumps and the region marks,
     /// popped by the plain `Jump` that ends every body.
     pub(crate) bodies: Vec<Region>,
+    /// Parallel to [`Self::bodies`]: whether that region pushed a TIP #280
+    /// body CmdFrame (file-script inline bodies only).  Pop/truncate must
+    /// retire exactly the frames the matching push created.
+    region_frames: Vec<bool>,
     /// Reusable argument buffer for the dispatch ops: entries are MOVED
     /// off the stack into it (drain), not cloned — one buffer per executor
     /// state instead of a fresh Vec per dispatched command.
@@ -2139,6 +2222,7 @@ impl VmState {
             loops: Vec::new(),
             foreaches: Vec::new(),
             bodies: Vec::new(),
+            region_frames: Vec::new(),
             scratch: Vec::new(),
             consts: None,
             cmd_sites: None,
@@ -2211,6 +2295,7 @@ impl VmPool {
         st.loops.clear();
         st.foreaches.clear();
         st.bodies.clear();
+        st.region_frames.clear();
         st.scratch.clear();
         // consts/cmd_sites/consts_code deliberately stay: the next
         // execution of the SAME unit reuses them without touching the
@@ -2470,7 +2555,7 @@ fn op_begin_cmd_sub_mark(
     site: u32,
 ) -> Result<()> {
     op_begin_cmd(interp, code, st, site)?;
-    st.bodies.push(Region::Sub(st.cur_site));
+    push_region(interp, code, st, Region::Sub(st.cur_site));
     Ok(())
 }
 
@@ -2483,7 +2568,7 @@ fn op_expr_mark_begin_cmd(
     st: &mut VmState,
     site: u32,
 ) -> Result<()> {
-    st.bodies.push(Region::Expr(st.cur_site));
+    push_region(interp, code, st, Region::Expr(st.cur_site));
     op_begin_cmd(interp, code, st, site)
 }
 
@@ -2512,19 +2597,19 @@ fn op_begin_cmd_push_const(
 /// backward-step charge: the trampoline's target is one past the jump,
 /// and `continue` charged its own edge.
 #[inline]
-fn op_swap_to_next_mark(st: &mut VmState) {
-    match st.loops.last() {
-        Some(l) => {
-            st.bodies.truncate(l.bodies_len);
-            st.cur_site = l.owner;
+fn op_swap_to_next_mark(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
+    match st.loops.last().map(|l| (l.bodies_len, l.owner)) {
+        Some((bodies_len, owner)) => {
+            truncate_regions(interp, st, bodies_len);
+            st.cur_site = owner;
         }
         None => {
-            if let Some(region) = st.bodies.pop() {
+            if let Some(region) = pop_region(interp, st) {
                 st.cur_site = region.site();
             }
         }
     }
-    st.bodies.push(Region::Next(st.cur_site));
+    push_region(interp, code, st, Region::Next(st.cur_site));
 }
 
 /// The `for` next-script tail `[SwapToNextMark, BeginCmdIncrLocalPop,
@@ -2549,13 +2634,13 @@ fn op_for_next_incr_local(
     // 的推入即弹出与 cur_site 的双写，直接截齐 bodies、恢复循环主站并回跳。
     // 任一条件不满足时回落原四步序列，错误帧与递归门语义逐字节同构。
     if st.guard_ok && interp.frame_slot_incr_discard(usize::from(slot), amount as i64) {
-        match st.loops.last() {
-            Some(l) => {
-                st.bodies.truncate(l.bodies_len);
-                st.cur_site = l.owner;
+        match st.loops.last().map(|l| (l.bodies_len, l.owner)) {
+            Some((bodies_len, owner)) => {
+                truncate_regions(interp, st, bodies_len);
+                st.cur_site = owner;
             }
             None => {
-                if let Some(region) = st.bodies.pop() {
+                if let Some(region) = pop_region(interp, st) {
                     st.cur_site = region.site();
                 }
             }
@@ -2567,7 +2652,7 @@ fn op_for_next_incr_local(
         st.pc = t as usize;
         return Ok(());
     }
-    op_swap_to_next_mark(st);
+    op_swap_to_next_mark(interp, code, st);
     op_begin_cmd(interp, code, st, site)?;
     let _ = incr_local_value(interp, code, u32::from(slot), amount as i64)?;
     op_jump_from(interp, st, t, st.pc + 1)
@@ -2585,7 +2670,7 @@ fn op_for_next_incr_var(
     amount: i32,
     t: u32,
 ) -> Result<()> {
-    op_swap_to_next_mark(st);
+    op_swap_to_next_mark(interp, code, st);
     op_begin_cmd(interp, code, st, site)?;
     op_incr_var_pop(interp, code, idx, amount as i64)?;
     op_jump_from(interp, st, t, st.pc + 1)
@@ -2600,7 +2685,7 @@ fn op_next_mark_begin_cmd(
     st: &mut VmState,
     site: u32,
 ) -> Result<()> {
-    st.bodies.push(Region::Next(st.cur_site));
+    push_region(interp, code, st, Region::Next(st.cur_site));
     op_begin_cmd(interp, code, st, site)
 }
 
@@ -2652,7 +2737,7 @@ fn op_slot_set_add_ss(
     dst: u16,
 ) -> Result<()> {
     op_begin_cmd(interp, code, st, set_site)?;
-    st.bodies.push(Region::Sub(st.cur_site));
+    push_region(interp, code, st, Region::Sub(st.cur_site));
     op_begin_cmd(interp, code, st, expr_site)?;
     let va = slot_read_or_name(interp, code, a as usize)?;
     let vb = slot_read_or_name(interp, code, b as usize)?;
@@ -2680,7 +2765,7 @@ fn op_var_set_add_vv(
     dst: u16,
 ) -> Result<()> {
     op_begin_cmd(interp, code, st, set_site)?;
-    st.bodies.push(Region::Sub(st.cur_site));
+    push_region(interp, code, st, Region::Sub(st.cur_site));
     op_begin_cmd(interp, code, st, expr_site)?;
     let va = var_read(interp, code, u32::from(a))?;
     let vb = var_read(interp, code, u32::from(b))?;
@@ -2693,9 +2778,9 @@ fn op_var_set_add_vv(
 
 /// `[PushConst i, SubMark]` — the name push plus the bracket region open.
 #[inline]
-fn op_push_const_sub_mark(st: &mut VmState, code: &ByteCode, idx: u16) {
+fn op_push_const_sub_mark(interp: &mut Interp, st: &mut VmState, code: &ByteCode, idx: u16) {
     op_push_const(st, code, idx);
-    st.bodies.push(Region::Sub(st.cur_site));
+    push_region(interp, code, st, Region::Sub(st.cur_site));
 }
 
 /// `[SubMark, BeginCmd s]` — the argument-bracket entry.
@@ -2706,7 +2791,7 @@ fn op_sub_mark_begin_cmd(
     st: &mut VmState,
     site: u32,
 ) -> Result<()> {
-    st.bodies.push(Region::Sub(st.cur_site));
+    push_region(interp, code, st, Region::Sub(st.cur_site));
     op_begin_cmd(interp, code, st, site)
 }
 
@@ -2720,7 +2805,7 @@ fn op_expr_mark_begin_push_const(
     site: u32,
     idx: u16,
 ) -> Result<()> {
-    st.bodies.push(Region::Expr(st.cur_site));
+    push_region(interp, code, st, Region::Expr(st.cur_site));
     op_begin_cmd(interp, code, st, site)?;
     op_push_const(st, code, idx);
     Ok(())
@@ -2828,13 +2913,13 @@ fn op_foreach_next_close(
     info: u32,
     body: u32,
 ) -> Result<()> {
-    match st.loops.last() {
-        Some(l) => {
-            st.bodies.truncate(l.bodies_len);
-            st.cur_site = l.owner;
+    match st.loops.last().map(|l| (l.bodies_len, l.owner)) {
+        Some((bodies_len, owner)) => {
+            truncate_regions(interp, st, bodies_len);
+            st.cur_site = owner;
         }
         None => {
-            if let Some(region) = st.bodies.pop() {
+            if let Some(region) = pop_region(interp, st) {
                 st.cur_site = region.site();
             }
         }
@@ -2853,9 +2938,9 @@ fn op_foreach_next_close(
             (ff.framed, ff.lmap)
         };
         if framed {
-            st.bodies.push(Region::BodyFramed(st.cur_site, lmap));
+            push_region(interp, code, st, Region::BodyFramed(st.cur_site, lmap));
         } else {
-            st.bodies.push(Region::Body(st.cur_site));
+            push_region(interp, code, st, Region::Body(st.cur_site));
         }
         st.pc = body as usize;
     }
@@ -3133,7 +3218,7 @@ fn op_cmp_vv_jump(
     let va = var_read(interp, code, u32::from(a))?;
     let vb = var_read(interp, code, u32::from(b))?;
     let cond = crate::types::expr_ops::cmp_bool(&va, &vb, cc);
-    jump_if_bool(interp, st, cond, t, want, st.pc)?;
+    jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
     Ok(())
 }
 
@@ -3153,7 +3238,7 @@ fn op_cmp_vi_jump(
 ) -> Result<()> {
     let va = var_read(interp, code, u32::from(a))?;
     let cond = crate::types::expr_ops::cmp_bool(&va, &Value::from_int(k), cc);
-    jump_if_bool(interp, st, cond, t, want, st.pc)?;
+    jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
     Ok(())
 }
 
@@ -3259,7 +3344,7 @@ fn op_cmp_ss_jump(
             4 => va == vb,
             _ => va != vb,
         };
-        jump_if_bool(interp, st, cond, t, want, st.pc)?;
+        jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
         return Ok(());
     }
     let va = slot_read_or_name(interp, code, a as usize)?;
@@ -3271,7 +3356,7 @@ fn op_cmp_ss_jump(
     // points at the op after the pair, so the not-taken fall-through is
     // simply "leave `st.pc` alone" (the charge parity below still uses
     // `st.pc + 1`, the pair's original jump-op index).
-    jump_if_bool(interp, st, cond, t, want, st.pc)?;
+    jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
     Ok(())
 }
 
@@ -3298,12 +3383,12 @@ fn op_cmp_si_jump(
             4 => va == k,
             _ => va != k,
         };
-        jump_if_bool(interp, st, cond, t, want, st.pc)?;
+        jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
         return Ok(());
     }
     let va = slot_read_or_name(interp, code, a as usize)?;
     let cond = crate::types::expr_ops::cmp_bool(&va, &Value::from_int(k), cc);
-    jump_if_bool(interp, st, cond, t, want, st.pc)?;
+    jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
     Ok(())
 }
 
@@ -3356,7 +3441,7 @@ fn op_jump_from(interp: &mut Interp, st: &mut VmState, t: u32, jump_pc: usize) -
     // the construct's remaining ops (a re-checked loop condition, the
     // result push) must attribute to the construct, not to the last inner
     // command.
-    if let Some(region) = st.bodies.pop() {
+    if let Some(region) = pop_region(interp, st) {
         st.cur_site = region.site();
     }
     // A1 step budget: backward jump = loop back-edge — pure control flow
@@ -3381,6 +3466,7 @@ fn op_jump_from(interp: &mut Interp, st: &mut VmState, t: u32, jump_pc: usize) -
 #[inline]
 fn jump_if_value(
     interp: &mut Interp,
+    code: &ByteCode,
     st: &mut VmState,
     v: &Value,
     t: u32,
@@ -3389,6 +3475,7 @@ fn jump_if_value(
 ) -> Result<bool> {
     jump_if_bool(
         interp,
+        code,
         st,
         crate::types::expr_funcs::strict_bool(v)?,
         t,
@@ -3404,6 +3491,7 @@ fn jump_if_value(
 #[inline]
 fn jump_if_bool(
     interp: &mut Interp,
+    code: &ByteCode,
     st: &mut VmState,
     cond: bool,
     t: u32,
@@ -3419,17 +3507,23 @@ fn jump_if_bool(
     } else {
         // Not taken → entering an inline body of the current command's
         // construct.
-        st.bodies.push(Region::Body(st.cur_site));
+        push_region(interp, code, st, Region::Body(st.cur_site));
         Ok(false)
     }
 }
 
 #[inline]
-fn op_jump_if(interp: &mut Interp, st: &mut VmState, t: u32, want: bool) -> Result<()> {
+fn op_jump_if(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    t: u32,
+    want: bool,
+) -> Result<()> {
     let v = st.pop_val();
     // The dispatch incremented past the jump op: its own index is
     // `st.pc - 1`.
-    jump_if_value(interp, st, &v, t, want, st.pc - 1)?;
+    jump_if_value(interp, code, st, &v, t, want, st.pc - 1)?;
     Ok(())
 }
 
@@ -3578,15 +3672,15 @@ fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
     if interp.cmd.loopctl_redefined {
         interp.dispatch_values(&[Value::from_str("break")])?;
     }
-    match st.loops.last() {
-        Some(l) => {
-            st.bodies.truncate(l.bodies_len);
-            st.stack.truncate(l.stack_len);
-            st.cur_site = l.owner;
-            if l.brk < st.pc as u32 {
+    match st.loops.last().map(|l| (l.bodies_len, l.stack_len, l.owner, l.brk)) {
+        Some((bodies_len, stack_len, owner, brk)) => {
+            truncate_regions(interp, st, bodies_len);
+            st.stack.truncate(stack_len);
+            st.cur_site = owner;
+            if brk < st.pc as u32 {
                 interp.charge_step()?;
             }
-            st.pc = l.brk as usize;
+            st.pc = brk as usize;
             Ok(())
         }
         None => Err(Error::brk()),
@@ -3632,18 +3726,18 @@ fn op_continue(interp: &mut Interp, st: &mut VmState) -> Result<()> {
     if interp.cmd.loopctl_redefined {
         interp.dispatch_values(&[Value::from_str("continue")])?;
     }
-    match st.loops.last() {
-        Some(l) => {
-            st.bodies.truncate(l.bodies_len);
-            st.stack.truncate(l.stack_len);
-            st.cur_site = l.owner;
+    match st.loops.last().map(|l| (l.bodies_len, l.stack_len, l.owner, l.cont)) {
+        Some((bodies_len, stack_len, owner, cont)) => {
+            truncate_regions(interp, st, bodies_len);
+            st.stack.truncate(stack_len);
+            st.cur_site = owner;
             // A1 step budget: continue jumps back to the loop's condition —
             // a backward transfer IS the iteration edge when the body ends
             // in `continue` (no plain Jump runs).
-            if l.cont < st.pc as u32 {
+            if cont < st.pc as u32 {
                 interp.charge_step()?;
             }
-            st.pc = l.cont as usize;
+            st.pc = cont as usize;
             Ok(())
         }
         None => Err(Error::cont()),
@@ -3691,9 +3785,10 @@ fn op_begin_cmd(
     site_idx: u32,
 ) -> Result<()> {
     if !st.guard_ok {
-        if !interp.no_limit_dbg && interp.call_depth >= interp.max_call_depth {
-            return Err(Error::recursion_limit());
-        }
+        // Physical-stack safety only; the Tcl `numLevels` limit is owned by
+        // the proc/eval entries (`frames + tcl_nesting`), not by a
+        // per-command call_depth comparison (which also counts eval-like
+        // command dispatches and therefore trips one level early).
         interp.stack_guard()?;
         st.guard_ok = true;
     }
@@ -3707,11 +3802,11 @@ fn op_begin_cmd(
 }
 
 #[inline]
-fn op_body_mark_framed(st: &mut VmState) {
+fn op_body_mark_framed(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
     // The compiler only emits this op for framed units, so `framed` is
     // known true here — `lmap` is the only per-iteration input.
     let lmap = st.foreaches.last().map(|ff| ff.lmap).unwrap_or(false);
-    st.bodies.push(Region::BodyFramed(st.cur_site, lmap));
+    push_region(interp, code, st, Region::BodyFramed(st.cur_site, lmap));
 }
 
 #[inline]
@@ -3721,7 +3816,7 @@ fn op_sub_end(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
     // the bracket's inner commands clobbered cur_site, and the owner's
     // remaining words / its own dispatch must attribute to the owner (e.g.
     // `nosuch [list a]` logs `"nosuch [list a]"`, not `"list a"`).
-    if let Some(region) = st.bodies.pop() {
+    if let Some(region) = pop_region(interp, st) {
         st.cur_site = region.site();
         // X15/info-frame（owner 不变式，2026-12-07）：内层括号命令的分
         // 派同步消费 pending_site——owner 其后的词求值/自身分派（def 锚
@@ -3749,6 +3844,16 @@ fn op_load_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, idx: u32)
 fn concat_dbg_enabled() -> bool {
     static CONCAT_DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CONCAT_DBG.get_or_init(|| std::env::var_os("RTCL_CONCAT_DBG").is_some())
+}
+
+/// Reverse the top `n` operand values (tclsh's compiled mathop REVERSE).
+#[inline]
+fn op_reverse(st: &mut VmState, n: u16) {
+    let n = n as usize;
+    if n > 1 && n <= st.stack.len() {
+        let from = st.stack.len() - n;
+        st.stack[from..].reverse();
+    }
 }
 
 #[inline]
@@ -3815,6 +3920,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             let v = st.top_val();
             st.stack.push(v);
         }
+        OpCode::Reverse(n) => op_reverse(st, *n),
 
         // ── Variables ───────────────────────────────────────────────────
         OpCode::LoadVar(idx) => op_load_var(interp, code, st, *idx)?,
@@ -3848,12 +3954,10 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             let slot = *slot as usize;
             let value = st.pop_val();
             if interp.lappend_slot_fast(slot, &value) {
-                let result = interp
-                    .frames
-                    .last()
-                    .and_then(|f| f.slots.get(slot))
-                    .cloned()
-                    .unwrap_or_else(Value::empty);
+                // The fast path may have written either a call-frame slot or
+                // a top-level slot cache entry — frame_slot_value is the one
+                // accessor that owns both storage forms.
+                let result = interp.frame_slot_value(slot).unwrap_or_else(Value::empty);
                 st.stack.push(result);
             } else {
                 // 回落 = cmd_lappend 全语义（var_slot_fast 原地追加，
@@ -3912,8 +4016,8 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
 
         // ── Control flow ────────────────────────────────────────────────
         OpCode::Jump(t) => op_jump(interp, st, *t)?,
-        OpCode::JumpTrue(t) => op_jump_if(interp, st, *t, true)?,
-        OpCode::JumpFalse(t) => op_jump_if(interp, st, *t, false)?,
+        OpCode::JumpTrue(t) => op_jump_if(interp, code, st, *t, true)?,
+        OpCode::JumpFalse(t) => op_jump_if(interp, code, st, *t, false)?,
 
         // ── Loops ───────────────────────────────────────────────────────
         OpCode::LoopEnter { cont, brk } => op_loop_enter(st, *cont, *brk),
@@ -3947,17 +4051,17 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         // ── Commands ────────────────────────────────────────────────────
         OpCode::BeginCmd(site_idx) => op_begin_cmd(interp, code, st, *site_idx)?,
         OpCode::BodyMark => {
-            st.bodies.push(Region::Body(st.cur_site));
+            push_region(interp, code, st, Region::Body(st.cur_site));
         }
-        OpCode::BodyMarkFramed => op_body_mark_framed(st),
+        OpCode::BodyMarkFramed => op_body_mark_framed(interp, code, st),
         OpCode::NextMark => {
-            st.bodies.push(Region::Next(st.cur_site));
+            push_region(interp, code, st, Region::Next(st.cur_site));
         }
         OpCode::SubMark => {
-            st.bodies.push(Region::Sub(st.cur_site));
+            push_region(interp, code, st, Region::Sub(st.cur_site));
         }
         OpCode::ExprMark => {
-            st.bodies.push(Region::Expr(st.cur_site));
+            push_region(interp, code, st, Region::Expr(st.cur_site));
         }
         OpCode::SubEnd => op_sub_end(interp, code, st),
         OpCode::Call { argc, .. } => {
@@ -4082,7 +4186,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         }
         OpCode::SubEndStoreVarPop(idx) => op_sub_end_store_var_pop(interp, code, st, *idx)?,
         OpCode::SubEndReturn => op_sub_end_return(interp, code, st)?,
-        OpCode::SwapToNextMark => op_swap_to_next_mark(st),
+        OpCode::SwapToNextMark => op_swap_to_next_mark(interp, code, st),
         OpCode::ForNextIncrLocal(site, slot, amount, t) => {
             op_for_next_incr_local(interp, code, st, *site, *slot, *amount, *t)?
         }
@@ -4105,7 +4209,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         OpCode::VarSetAddVV { set_site, expr_site, a, b, dst } => {
             op_var_set_add_vv(interp, code, st, *set_site, *expr_site, *a, *b, *dst)?
         }
-        OpCode::PushConstSubMark(idx) => op_push_const_sub_mark(st, code, *idx),
+        OpCode::PushConstSubMark(idx) => op_push_const_sub_mark(interp, st, code, *idx),
         OpCode::SubMarkBeginCmd(site) => op_sub_mark_begin_cmd(interp, code, st, *site)?,
         OpCode::ExprMarkBeginPushConst(site, idx) => {
             op_expr_mark_begin_push_const(interp, code, st, *site, *idx)?
@@ -4553,20 +4657,13 @@ pub(crate) fn dispatch_dynamic(interp: &mut Interp, args: &[Value]) -> Result<Va
 /// linked-slot resolution, canonical errors — all owned by the name path).
 #[inline(always)]
 fn slot_read_or_name(interp: &mut Interp, code: &ByteCode, slot: usize) -> Result<Value> {
-    if let Some(ts) = &interp.top_slots {
-        if let Some(v) = ts.values.get(slot).filter(|v| !v.is_unset()) {
-            return Ok(v.clone());
-        }
-        return slot_read_name_fallback(interp, code, slot);
+    // Both storage forms (call frame / top-level slot cache) are owned by
+    // `frame_slot_value`; an unset or degraded slot falls back to the name
+    // path, which owns global/link resolution and canonical errors.
+    match interp.frame_slot_value(slot) {
+        Some(v) => Ok(v),
+        None => slot_read_name_fallback(interp, code, slot),
     }
-    if let Some(f) = interp.frames.last() {
-        if !(f.has_aliased && f.slot_aliased.get(slot).copied().unwrap_or(false)) {
-            if let Some(v) = f.slots.get(slot).filter(|v| !v.is_unset()) {
-                return Ok(v.clone());
-            }
-        }
-    }
-    slot_read_name_fallback(interp, code, slot)
 }
 
 #[cold]
@@ -4658,6 +4755,39 @@ mod sub_inline_tests {
         // The bracket result is the LAST command's value; earlier results
         // are discarded like any script.
         assert_eq!(ev("set x [list a; list b]; set x"), "b");
+    }
+
+    #[test]
+    fn file_context_bodies_get_one_info_frame() {
+        // tclsh evaluates a top-level file command's body as a separate
+        // script (one extra info frame); constructs nested in that body
+        // and proc/eval bodies share the compiled unit and add none.
+        let mut interp = Interp::new();
+        interp.arm_file_script();
+        let r = interp
+            .eval(
+                "set outer [info frame]\n\
+                 while {1} { set inner [info frame]; break }\n\
+                 if {1} { set ifn [info frame] }\n\
+                 foreach x {a} { set fn [info frame] }\n\
+                 for {set i 0} {$i < 1} {incr i} { set for_n [info frame] }\n\
+                 list $outer $inner $ifn $fn $for_n",
+            )
+            .unwrap();
+        assert_eq!(r.as_str(), "1 2 2 2 2");
+    }
+
+    #[test]
+    fn lappend_slot_result_reads_top_level_slot_cache() {
+        // LappendLocal's fast path writes the authoritative slot storage:
+        // a call-frame slot inside a proc, the top-level slot cache in a
+        // top-level unit. The result must be read through the same
+        // accessor, or the second bracket (where the variable already has
+        // a list rep and takes the fast path) substitutes to empty.
+        assert_eq!(
+            ev(r#"set x ""; set r [list [lappend x first] [lappend x second]]; list $r $x"#),
+            "{first {first second}} {first second}"
+        );
     }
 
     /// The fused `[cmp, jcc]` superinstruction must not skip the op that

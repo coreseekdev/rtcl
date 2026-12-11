@@ -1566,9 +1566,22 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Some((_, Some(n))) => Some(n as usize),
                 None => None,
             };
+            let self_ptr: *const Interp = interp;
             return run(interp, &path, |child| {
                 if let Some(limit) = limit {
                     child.set_max_call_depth(limit);
+                    // tclInterp.c: setting the limit on the *current*
+                    // interpreter while already deeper fails immediately.
+                    if std::ptr::eq(
+                        child as *const Interp,
+                        self_ptr,
+                    ) && child.frames.len() + child.tcl_nesting > child.max_call_depth
+                    {
+                        return Err(Failure::new(
+                            "falling back due to new recursion limit",
+                            "TCL RECURSION",
+                        ));
+                    }
                 }
                 Ok(Value::from_int(child.max_call_depth as i64))
             });

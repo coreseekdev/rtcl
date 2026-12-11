@@ -812,6 +812,13 @@ pub enum OpCode {
 
     /// Fusion of `[SubEnd, IncrLocalStack s]` — the slot twin.
     SubEndIncrLocalStack(u16),
+
+    /// Reverse the order of the top `n` operand-stack values.  tclsh's
+    /// compiled associative mathop commands (`+ * & | ^`) evaluate their
+    /// arguments left-to-right, then reverse the operand block before
+    /// folding it, so the association (and therefore error orientation /
+    /// floating roundoff) matches `expr`.
+    Reverse(u16),
 }
 
 impl fmt::Display for OpCode {

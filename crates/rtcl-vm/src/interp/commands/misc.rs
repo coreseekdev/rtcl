@@ -1072,6 +1072,19 @@ fn list_commands_in(
         }
     };
     push_table(&eff, &mut eff_keys);
+    // `namespace path` entries are visible to `info commands`/`info procs`
+    // after the current namespace's own table (tclsh's path walk in
+    // InfoCommandsCmd); tail dedupe keeps the local definition first.
+    let path_ns: Vec<String> = interp
+        .ns_command_path
+        .get(&eff)
+        .cloned()
+        .unwrap_or_default();
+    for ns in path_ns {
+        if ns != eff {
+            push_table(&ns, &mut eff_keys);
+        }
+    }
     if merge_globals && eff != "::" {
         push_table("::", &mut glob_keys);
     }
@@ -1742,7 +1755,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let depth = interp
                     .frames
                     .iter()
-                    .filter(|f| !f.is_ns_frame)
+                    .filter(|f| !f.is_ns_frame && !f.level_transparent)
                     .count()
                     + interp.ns_level0.len();
                 return Ok(Value::from_int(depth as i64));
@@ -1754,10 +1767,19 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::Generic,
                 )
             })?;
+            // `info level 0` = the current frame itself even when it is a
+            // level-transparent `next` frame (oo-7.6：体面仍是 "next")。
+            if n == 0 {
+                if let Some(f) = interp.frames.iter().rev().find(|f| !f.is_ns_frame) {
+                    return Ok(Value::from_str(
+                        &crate::interp::frame_level0(f),
+                    ));
+                }
+            }
             let depth = (interp
                 .frames
                 .iter()
-                .filter(|f| !f.is_ns_frame)
+                .filter(|f| !f.is_ns_frame && !f.level_transparent)
                 .count()
                 + interp.ns_level0.len()) as i64;
             // Resolve n to a 1-based position: positive is absolute;

@@ -44,7 +44,10 @@ n=$(grep -rEn 'set_error_code\([^,]*, *"(ARITH|POSIX|CLOCK|REGEXP)' crates/rtcl-
 # 11. 动态 TCL 码只允许 error_code.rs 构造。
 n=$(grep -rn 'format!("TCL' crates/rtcl-vm/src --include='*.rs' | grep -v error_code.rs | wc -l)
 [ "$n" -eq 0 ] || { echo "boundaries: raw TCL format ($n)"; fail=1; }
-# 12. 尺寸红线测试在位。
+# 12. 槽值双存储（call-frame / top-level cache）只经 frame_slot_value。
+n=$(grep -rEn 'frames\.last\(\)[^;]*\.slots\.get|top_slots[^;]*\.values\.get|ts\.values\.get' crates/rtcl-vm/src --include='*.rs' | grep -v 'src/interp/vars.rs' | wc -l)
+[ "$n" -eq 0 ] || { echo "boundaries: direct slot storage read ($n)"; fail=1; }
+# 13. 尺寸红线测试在位。
 [ -f crates/rtcl-vm/tests/arch_budgets.rs ] || { echo "boundaries: arch_budgets.rs missing"; fail=1; }
 [ $fail -eq 0 ] && echo "boundaries: ok"
 exit $fail

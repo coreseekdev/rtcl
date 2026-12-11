@@ -226,4 +226,38 @@ fn numeric_binop_str(a: &Value, b: &Value, ch: char, op: &str) -> Result<Value> 
     expr_ops::numeric_binop(a, b, ch)
 }
 
+#[cfg(test)]
+mod compile_tests {
+    use crate::interp::Interp;
+
+    #[test]
+    fn compiled_assoc_mathop_uses_tcl_reverse_fold() {
+        let mut interp = Interp::new();
+        interp
+            .eval(
+                "namespace eval ::tm {
+                    namespace path ::tcl::mathop
+                    proc vals {} { list [& 3 7 6] [| 3 7 6] [^ 3 7 6] [+ 1 2 3 4] [* 2 3 4] }
+                    proc bad {} { & 1 2 3.0 }
+                }",
+            )
+            .unwrap();
+        assert_eq!(interp.eval("::tm::vals").unwrap().as_str(), "2 7 2 10 24");
+        let e = interp.eval("::tm::bad").unwrap_err();
+        assert!(
+            e.message_text().contains("as left operand of \"&\""),
+            "compiled fold must reverse the operand block: {e}"
+        );
+
+        // Runtime (dynamic-name) mathop calls keep the left fold.
+        let e = interp
+            .eval("::tcl::mathop::& {*}{1 2 3.0}")
+            .unwrap_err();
+        assert!(
+            e.message_text().contains("as right operand of \"&\""),
+            "runtime form must stay left-folded: {e}"
+        );
+    }
+}
+
 

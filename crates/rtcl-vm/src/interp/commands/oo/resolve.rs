@@ -8,12 +8,26 @@ use crate::interp::error_code as ec;
 
 /// Ensure a namespace and its ancestors exist (local copy of the namespace
 /// module's `ensure_namespace`, which is private).
-/// Canonical candidates for an as-typed object name.
-pub(super) fn object_key_candidates(interp: &Interp, typed: &str) -> Vec<String> {
+/// Candidate keys for `typed` resolved in namespace `ns`: relative first,
+/// then the global fallback (tclsh command lookup order).
+pub(super) fn object_key_candidates_in(ns: &str, typed: &str) -> Vec<String> {
     if typed.starts_with("::") {
         vec![normalise(typed)]
     } else {
-        vec![qualify(lookup_ns(interp).as_str(), typed), format!("::{}", typed)]
+        vec![qualify(ns, typed), format!("::{}", typed)]
+    }
+}
+
+/// TIP 500 private-variable snapshot for one owner (chain-build cold path).
+pub(super) fn make_private_map(list: &[String], epoch: usize) -> Option<Rc<[(String, usize)]>> {
+    if list.is_empty() {
+        None
+    } else {
+        Some(Rc::from(
+            list.iter()
+                .map(|n| (n.clone(), epoch))
+                .collect::<Vec<_>>(),
+        ))
     }
 }
 
@@ -34,6 +48,16 @@ pub(super) fn lookup_ns(interp: &Interp) -> String {
 
 /// Resolve an as-typed name to a canonical interned object/class `NameId` (`u32`).
 pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32> {
+    resolve_object_key_id_in(interp, &lookup_ns(interp), typed)
+}
+
+/// Resolve `typed` in an explicit namespace context (`GetClassInOuterContext`
+/// 等：解析语境的 ns 由调用方给出，而非当前 ns)。
+pub(super) fn resolve_object_key_id_in(
+    interp: &Interp,
+    ns: &str,
+    typed: &str,
+) -> Option<u32> {
     if typed.starts_with("::") && !typed.contains(":::") {
         if let Some(id) = interp.oo.lookup_name(typed) {
             if interp.oo.objects.contains_key(&id) {
@@ -43,7 +67,10 @@ pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32>
     }
     // X5（N11 修复）：通过命令表公共核解析对象身份，覆盖直接对象命令与
     // `namespace import` 导入的对象别名（`namespace import ::oo::class`）。
-    {
+    // 命令表解析按当前查找 ns 进行——仅在与目标解析语境一致时使用，
+    // 否则外层语境（GetClassInOuterContext）会被当前 ns 的全局回退
+    // 抢先（oo-34.10：::516b vs ::516test::516b）。
+    if lookup_ns(interp) == ns {
         use crate::interp::commands::namespace::{origin_of, resolve_command_common, CmdFacet};
         if let Some((key, facet)) = resolve_command_common(interp, typed) {
             let target_key = match facet {
@@ -60,7 +87,7 @@ pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32>
             }
         }
     }
-    let ns_id = interp.oo.lookup_name(lookup_ns(interp).as_str());
+    let ns_id = interp.oo.lookup_name(ns);
     let typed_id = interp.oo.lookup_name(typed);
     if let (Some(ns_id), Some(typed_id)) = (ns_id, typed_id) {
         let memo = interp.oo.caches.keys.borrow();
@@ -71,7 +98,7 @@ pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32>
         }
     }
     let resolved: Option<u32> = (|| {
-        for cand in object_key_candidates(interp, typed) {
+        for cand in object_key_candidates_in(ns, typed) {
             if let Some(id) = interp.oo.lookup_name(cand.as_str()) {
                 if interp.oo.objects.contains_key(&id) {
                     return Some(id);
@@ -86,7 +113,7 @@ pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32>
             memo.clear();
             interp.oo.caches.has_oo_ns_key.set(false);
         }
-        if lookup_ns(interp) == "::oo" {
+        if ns == "::oo" {
             interp.oo.caches.has_oo_ns_key.set(true);
         }
         memo.insert((ns_id, typed_id), (interp.oo.mutation_ctr, res));
@@ -282,18 +309,29 @@ pub(super) fn push_class_entry(
         Some(c) => c,
         None => return,
     };
-    if cls.hidden.iter().any(|h| h == method) {
-        hidden.insert(method.to_string());
-    }
-    if hidden.contains(method) {
-        return;
+    // 类级 unexport/hidden 只约束**公开**视图；`my` 私有视图仍可
+    // 取到被隐藏的继承实现（oo-23.1：M unexport create new 后
+    // `my new` 在 M 的方法内可用）。
+    if !include_private {
+        if cls.hidden.iter().any(|h| h == method) {
+            hidden.insert(method.to_string());
+        }
+        if hidden.contains(method) {
+            return;
+        }
     }
     if let Some((_, def)) = cls.methods.iter().find(|(n, _)| n == method) {
         let cid = interp.oo.lookup_name(class).expect("class interned");
         // TIP 500：真私有记录**永不**走标准链（AddSimpleClassChain…
         // 的 !IS_PRIVATE 门）——只经语境先序面入链（AddPrivatesFrom…）。
+        // 显式 export（对象/类空记录旗标 forced）把继承的核心方法转正，
+        // 不再算 internal（oo-19.2 `objdefine inst export eval` 等）。
+        let internal = !def.exported
+            && !def.private
+            && !forced.contains(method)
+            && matches!(&def.kind, MethodKind::Builtin(b) if *b != "unknown");
         if !def.private
-            && (def.exported || forced.contains(method) || include_private)
+            && (def.exported || forced.contains(method) || include_private || internal)
         {
             // AddMethodToCallChain 的移尾律（oo-14.8 机制映射）：
             // "methods come as *late* in the call chain as possible"——
@@ -304,10 +342,17 @@ pub(super) fn push_class_entry(
                 out.push(e);
                 return;
             }
+            let private_map = make_private_map(
+                &cls.private_variables,
+                interp.oo.objects.get(&cid).map(|o| o.epoch).unwrap_or(0),
+            );
             out.push(ChainEntry {
                 vars: Some(Rc::clone(&cls.variables)),
                 owner: Owner::Class(cid),
                 def: def.clone(),
+                name: method.to_string(),
+                internal,
+                private_vars: private_map,
                 is_filter: false,
             filter_declarer: None,
             });
@@ -378,6 +423,9 @@ pub(super) fn build_chain(
                             Owner::Object => interp.oo.obj_get(key).map(|o| ChainEntry {
                                 vars: o.variables_opt().cloned(),
                                 owner: Owner::Object,
+                                name: method.to_string(),
+                                internal: false,
+                                private_vars: None,
                                 def: o
                                     .methods()
                                     .iter()
@@ -393,6 +441,9 @@ pub(super) fn build_chain(
                                 interp.oo.class_of(cn).map(|c| ChainEntry {
                                     vars: Some(Rc::clone(&c.variables)),
                                     owner: Owner::Class(cid),
+                                    name: method.to_string(),
+                                    internal: false,
+                                    private_vars: None,
                                     def: c
                                         .methods
                                         .iter()
@@ -464,13 +515,20 @@ pub(super) fn build_chain(
         // 类链访问序 = AddSimpleClassChainToCallContext 递归（mixins
         // 先序全链 → 本类 → superclasses；oo-14.6 的 mixin-of-mixin
         // 参与面）——非 C3（oracle 方法链无 C3；菱形由移尾律重排）。
+        // 类级 unexport/hidden 只在**该 mixin 组内**遮蔽其继承面；组间
+        // 不泄漏（oo-23.1 `self mixin SELF`：SELF 的 unexport create/new
+        // 不应遮蔽随后 selfCls ::oo::class 的实现）。对象级 hidden 保留
+        // 贯穿（对象 unexport 继承名对全链生效）。
+        let base_hidden = hidden.clone();
         for m in obj.mixins() {
+            hidden = base_hidden.clone();
             let mut walk: Vec<String> = Vec::new();
             class_walk_order(interp, m, 0, &mut walk);
             for c in walk {
                 push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
             }
         }
+        hidden = base_hidden;
         if let Some((_, def)) = obj.methods().iter().find(|(n, _)| n == method) {
             // 对象自有**真私有**方法仅 AddInstancePrivateToCallContext
             // 语境（调用方对象 == 本对象）可见（oo-39.4 钉形：clsA 的
@@ -482,6 +540,9 @@ pub(super) fn build_chain(
                     vars: obj.variables_opt().cloned(),
                     owner: Owner::Object,
                     def: def.clone(),
+                    name: method.to_string(),
+                    internal: false,
+                    private_vars: None,
                     is_filter: false,
                 filter_declarer: None,
                 });
@@ -516,6 +577,9 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
                             vars: Some(Rc::clone(&cls.variables)),
                             owner: Owner::Class(interp.oo.lookup_name(&$class).expect("linearized class interned")),
                             def: def.clone(),
+                            name: name.clone(),
+                            internal: false,
+                            private_vars: None,
                             is_filter: false,
                         filter_declarer: None,
                         }));
@@ -538,6 +602,9 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
                     vars: obj.variables_opt().cloned(),
                     owner: Owner::Object,
                     def: def.clone(),
+                    name: name.clone(),
+                    internal: false,
+                    private_vars: None,
                     is_filter: false,
                 filter_declarer: None,
                 }));
@@ -557,6 +624,29 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
 }
 
 /// Owner-specific variable declarations for a chain entry.
+/// TIP 500 private-variable snapshot for a non-chain caller (fallback;
+/// rebuilt per call — chain entries hand their prebuilt `Rc` instead).
+pub(super) fn owner_private_variables(
+    interp: &Interp,
+    owner: &Owner,
+    key: &str,
+) -> Option<Rc<[(String, usize)]>> {
+    match owner {
+        Owner::Object => interp.oo.obj_get(key).and_then(|o| {
+            make_private_map(o.private_variables(), o.epoch)
+        }),
+        Owner::Class(cid) => {
+            let cn = interp.oo.name_of(*cid);
+            interp.oo.class_of(cn).and_then(|cls| {
+                make_private_map(
+                    &cls.private_variables,
+                    interp.oo.objects.get(cid).map(|o| o.epoch).unwrap_or(0),
+                )
+            })
+        }
+    }
+}
+
 pub(super) fn owner_variables<'a>(
     interp: &'a Interp,
     owner: &'a Owner,
@@ -575,17 +665,32 @@ pub(super) fn owner_variables<'a>(
 pub(super) fn top_active(interp: &mut Interp) -> Option<ActiveMethod> {
     loop {
         let a = interp.oo.active.last()?;
-        if interp.frames.len() > a.frame_depth {
+        if interp.frames.len() > a.frame_depth
+            || (a.virtual_frame && interp.frames.len() >= a.frame_depth)
+        {
             return Some(a.clone());
         }
         interp.oo.active.pop();
     }
 }
 
+/// Is there a live OO method context for the current frame stack (without
+/// consuming stale entries)? Used by the lexical helper-command fallback
+/// (`next`/`self`/... after the object namespace is gone).
+pub(crate) fn method_context_live(interp: &Interp) -> bool {
+    let len = interp.frames.len();
+    interp
+        .oo
+        .active
+        .iter()
+        .rev()
+        .any(|a| len > a.frame_depth || (a.virtual_frame && len >= a.frame_depth))
+}
+
 pub(super) fn cleanup_active(interp: &mut Interp) {
     let len = interp.frames.len();
     while let Some(a) = interp.oo.active.last() {
-        if a.frame_depth >= len {
+        if a.frame_depth > len || (a.frame_depth == len && !a.virtual_frame) {
             interp.oo.active.pop();
         } else {
             break;

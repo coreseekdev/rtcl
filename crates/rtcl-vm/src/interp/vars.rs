@@ -378,7 +378,27 @@ impl Interp {
             if self.global_is_array(&k) {
                 self.global_unmark_array(&k);
             }
-            self.global_remove(&k);
+            // 命名空间删除先摘条目再火 unset trace（Bug 708422：
+            // tclsh 的 TclDeleteVars 面）。别名条目不抢目标 trace（链接
+            // 解析会落到目标 Var），直接随表离场。
+            let linked = self.var_arena.root().link_of(&k).is_some();
+            if !linked {
+                let given = format!("::{}", k);
+                let (stamp, snap) = self.take_trace_set(&given);
+                self.global_remove(&k);
+                if snap.is_some() {
+                    let _ = self.fire_trace_snapshot(
+                        &stamp,
+                        &given,
+                        None,
+                        "unset",
+                        snap.as_deref(),
+                        true,
+                    );
+                }
+            } else {
+                self.global_remove(&k);
+            }
             out.push(k);
         }
         out
@@ -1468,6 +1488,11 @@ impl Interp {
         // Any kind of upvar link is a link: `info locals` skips it
         // (tclsh `TclIsVarLink`), `info vars`/`info frame` list it.
         let linked = |name: &str| frame.upvar_contains(&self.syms, name);
+        let hidden = |name: &str| {
+            frame
+                .hide_local
+                .is_some_and(|h| self.syms.borrow().lookup(name) == Some(h))
+        };
         let mut names: Vec<String> = Vec::new();
         // 1. Compiled locals, in the slot table's order.  Listed while a
         //    value is attached: the slot cell, an aliased slot's
@@ -1479,7 +1504,7 @@ impl Interp {
             .map(|t| t.locals())
             .unwrap_or(&[]);
         for (i, name) in compiled.iter().enumerate() {
-            if !include_links && linked(name) {
+            if hidden(name) || (!include_links && linked(name)) {
                 continue;
             }
             let exists = if frame.has_aliased
@@ -1670,6 +1695,12 @@ impl Interp {
                     // 清的东西（有值的变量本来就该留下）。
                     if !self.global_has(self.syms.borrow().get(*g))
                         && self.global_is_undefined(self.syms.borrow().get(*g))
+                        // Aliases are namespace variables in their own right
+                        // (tnode/Var.link): only the *unlinked* placeholder
+                        // a `global` made is transient.  Dropping a linked
+                        // entry destroys a namespace-level `upvar 0` alias
+                        // that outlives the frame (oo-3.5a).
+                        && self.var_arena.root().link_of(self.syms.borrow().get(*g)).is_none()
                         && !keys.iter().any(|k| k == self.syms.borrow().get(*g))
                     {
                         keys.push(self.syms.borrow().get(*g).to_string());
@@ -3690,7 +3721,7 @@ impl Interp {
         // SubEnd 前置（融合形）：关括号区域并还原属主命令现场——
         // op_sub_end 的逐字（vars.rs 布局下 st 字段已可见）。
         if matches!(op, SubEndIncrVarStack(_) | SubEndIncrLocalStack(_)) {
-            if let Some(region) = st.bodies.pop() {
+            if let Some(region) = super::vm_exec::pop_region(self, st) {
                 st.cur_site = region.site();
             }
         }

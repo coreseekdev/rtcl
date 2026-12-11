@@ -100,27 +100,13 @@ pub fn classify(op: &rtcl_ir::opcode::OpCode) -> Option<Flow> {
     })
 }
 
-/// op 的值栈效应：`(pops, pushes)`。
+/// op 的值栈效应：`(pops, pushes)`。唯一的 op 语义表在
+/// [`rtcl_ir::opspec::stack_effect`]；这里只把“运行期相关/不可静态建模”
+/// 的 op 折成旧的 `(0, 0)`（这些 op 由 classify/低层单独处理）。
 pub fn stack_effect(op: &rtcl_ir::opcode::OpCode) -> (u32, u32) {
-    use rtcl_ir::opcode::OpCode as O;
-    match op {
-        O::PushInt(_) | O::PushTrue | O::PushFalse | O::PushEmpty | O::PushFloat(_)
-        | O::PushConst(_) | O::PushConstWide(_) | O::LoadVar(_) | O::IncrVar(_, _) => (0, 1),
-        O::Dup => (1, 2),
-        O::Pop | O::JumpTrue(_) | O::JumpFalse(_) | O::Return => (1, 0),
-        O::StoreVar(_) => (1, 1),
-        O::StoreVarPop(_) => (1, 0),
-        O::Add | O::Sub | O::Mul | O::Div | O::Mod | O::Pow | O::And | O::Or
-        | O::BitAnd | O::BitOr | O::BitXor | O::Shl | O::Shr | O::Eq | O::Ne | O::Lt
-        | O::Gt | O::Le | O::Ge | O::StrEq | O::StrNe => (2, 1),
-        O::Neg | O::Not | O::BitNot => (1, 1),
-        O::Call { argc, .. } | O::DynCall { argc } => (*argc as u32, 1),
-        O::Concat(n) => (*n as u32, 1),
-        O::EvalScript | O::EvalExpr | O::EvalExprCond => (1, 1),
-        O::ForeachCollect => (1, 0),
-        O::LappendVar(_) => (1, 1),
-        _ => (0, 0),
-    }
+    rtcl_ir::opspec::stack_effect(op)
+        .map(|e| (e.pops, e.pushes))
+        .unwrap_or((0, 0))
 }
 
 /// Nanopass L0 → L3 (without final single-unit Wasm assembly).

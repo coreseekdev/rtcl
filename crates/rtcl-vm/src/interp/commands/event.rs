@@ -827,6 +827,21 @@ fn process_events(
     let now = now_ms(interp);
     let mut fired = 0;
 
+    // `Tcl_BackgroundException` 空闲队列（DoWhenIdle 面）：update /
+    // update idletasks / vwait 进场时分发既往排队的后台错误。OO 隐式
+    // 销毁析构器错误由此抵达 bgerror handler（oo-3.7/3.8）。
+    if !interp.pending_bg_errors.is_empty() {
+        for err in std::mem::take(&mut interp.pending_bg_errors) {
+            dispatch_background_error(
+                interp,
+                &err.msg,
+                &err.dump,
+                err.options,
+                errors.as_deref_mut(),
+            );
+        }
+    }
+
     // 推迟的后台错误转储（reflected `chan postevent` 派发脚本错误——
     // tclsh Tcl_BackgroundException 面：报错排队，下一次事件循环进场
     // 才落 stderr / 收集槽；脚本不经事件循环结束则静默）。队列空则零
@@ -990,75 +1005,88 @@ pub(crate) fn fire_event_script(
         if let Some(sfx) = suffix {
             dump.push_str(sfx);
         }
-        // X13/timer-8.2（oracle bgerror 分发律，2026-12-08）：在席
-        // handler（`interp bgerror {} prefix`）顶替 stderr 转储——分发
-        // prefix + (msg, options dict)；handler 自身错误回落 stderr 面
-        //（tclsh bgerror-of-bgerror 同形）。options = 错误 return-options
-        //（-code/-level/-errorinfo/-errorcode——8.2 钉形取 -errorinfo =
-        // 全链含 ("after" script) 尾帧）。
-        // options 字典以 **Value 列表** 构造（字符串 format 的 `{}`
-        // 引用在链文本含花括号时破字典——apply/lambda 的 errorInfo 链
-        // 即含 `{s} {`，zlib-9.9 钉形；列表值的 as_str 渲染自动转义）。
-        let options = Value::from_list(&[
-            Value::from_str("-code"),
-            Value::from_int(1),
-            Value::from_str("-level"),
-            Value::from_int(0),
-            Value::from_str("-errorinfo"),
-            Value::from_str(&dump),
-            Value::from_str("-errorcode"),
-            Value::from_str(&interp
-                .get_var("errorCode")
-                .map(|v| v.as_str().to_string())
-                .unwrap_or_else(|_| "NONE".to_string())),
-        ]);
-        let handler = interp.bgerror_handler.clone();
-        if let Some(prefix) = handler {
-            let mut call: Vec<Value> = Vec::new();
-            let parsed = Value::from_str(&prefix).as_list().map(|l| l.to_vec());
-            match parsed {
-                Some(l) if !l.is_empty() => call.extend(l),
-                _ => call.push(Value::from_str(&prefix)),
-            }
-            call.push(Value::from_str(&e.to_string()));
-            call.push(options);
-            let hres = interp.dispatch_values(&call);
-            if let Err(he) = hres {
-                use std::io::Write;
-                let hdump = interp.error_state.take_info().unwrap_or_else(|| he.to_string());
-                let _ = writeln!(std::io::stderr(), "{}", hdump);
-            }
-        } else if interp.cmd.is_live("bgerror") {
-            // 缺省处理器（tclEvent.c TclDefaultBgErrorHandlerObjCmd）：
-            // 在席 **bgerror proc** 时经 `::tcl::Bgerror msg options`
-            // 分发（zlib-9.9/10.x 的 bgerror 面——proc 收单参 msg）。
-            // proc 缺席 = 原 stderr 转储面（sockev_bgerror 钉形——
-            // oracle 同打原始链、EC 不动）。
-            let call = vec![
-                Value::from_str("::tcl::Bgerror"),
-                Value::from_str(&e.to_string()),
-                options,
-            ];
-            if interp.dispatch_values(&call).is_err() {
-                // tclsh bgerror：完整 errorInfo 链 → stderr；脚本继续。
-                // 写失败（stderr 已关）静默——tclsh 同面（探针
-                // sockev_bgerror 用 `chan close stderr` 压 dump、只钉
-                // 计数/EC 面）。
-                use std::io::Write;
-                let _ = writeln!(std::io::stderr(), "{}", dump);
-            }
-        } else if errors.is_none() {
-            // bgerror proc 缺席（sockev_bgerror 钉形）：原始链 → stderr、
-            // EC 不动；脚本继续。写失败静默（tclsh 同面）。
-            use std::io::Write;
-            let _ = writeln!(std::io::stderr(), "{}", dump);
-        }
-        if let Some(sink) = errors.as_deref_mut() {
-            sink.push(e.to_string());
-        }
+        let options = background_error_options(interp, &dump);
+        dispatch_background_error(interp, &e.to_string(), &dump, options, errors.as_deref_mut());
     }
     interp.error_state.restore_log_state(saved_log.clone());
     errored
+}
+
+/// Return-options dict for a background error (`Tcl_GetReturnOptions` 面).
+/// 字典以 **Value 列表** 构造（字符串 format 的 `{}` 引用在链文本含花
+/// 括号时破字典——apply/lambda 的 errorInfo 链即含 `{s} {`，zlib-9.9
+/// 钉形；列表值的 as_str 渲染自动转义）。
+fn background_error_options(interp: &Interp, dump: &str) -> Value {
+    Value::from_list(&[
+        Value::from_str("-code"),
+        Value::from_int(1),
+        Value::from_str("-level"),
+        Value::from_int(0),
+        Value::from_str("-errorinfo"),
+        Value::from_str(dump),
+        Value::from_str("-errorcode"),
+        Value::from_str(&interp
+            .get_var("errorCode")
+            .map(|v| v.as_str().to_string())
+            .unwrap_or_else(|_| "NONE".to_string())),
+    ])
+}
+
+/// The interpreter's single background-error owner (`HandleBgErrors` 面):
+/// 在席 `interp bgerror` handler 顶替 stderr 转储——分发 prefix + (msg,
+/// options dict)；handler 自身错误回落 stderr。缺省处理器经在席
+/// `bgerror` proc（`::tcl::Bgerror msg options`）；两者皆无 = 原始链 →
+/// stderr、脚本继续。事件回调与 OO 隐式销毁析构器错误共用此入口。
+pub(crate) fn dispatch_background_error(
+    interp: &mut Interp,
+    msg: &str,
+    dump: &str,
+    options: Value,
+    mut errors: Option<&mut Vec<String>>,
+) {
+    let handler = interp.bgerror_handler.clone();
+    if let Some(prefix) = handler {
+        let mut call: Vec<Value> = Vec::new();
+        let parsed = Value::from_str(&prefix).as_list().map(|l| l.to_vec());
+        match parsed {
+            Some(l) if !l.is_empty() => call.extend(l),
+            _ => call.push(Value::from_str(&prefix)),
+        }
+        call.push(Value::from_str(msg));
+        call.push(options);
+        if let Err(he) = interp.dispatch_values(&call) {
+            use std::io::Write;
+            let hdump = interp.error_state.take_info().unwrap_or_else(|| he.to_string());
+            let _ = writeln!(std::io::stderr(), "{}", hdump);
+        }
+    } else if interp.cmd.is_live("bgerror") {
+        let call = vec![
+            Value::from_str("::tcl::Bgerror"),
+            Value::from_str(msg),
+            options,
+        ];
+        if interp.dispatch_values(&call).is_err() {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "{}", dump);
+        }
+    } else if errors.is_none() {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{}", dump);
+    }
+    if let Some(sink) = errors.as_deref_mut() {
+        sink.push(msg.to_string());
+    }
+}
+
+/// `Tcl_BackgroundException(interp, code)`: 捕获当前错误为后台错误并排入
+/// 空闲队列（下一次事件循环进场才分发；脚本不经事件循环结束则静默）。
+pub(crate) fn queue_background_error(interp: &mut Interp, e: &Error) {
+    let msg = e.to_string();
+    let dump = interp.error_state.take_info().unwrap_or_else(|| msg.clone());
+    let options = background_error_options(interp, &dump);
+    interp
+        .pending_bg_errors
+        .push(crate::interp::BackgroundError { msg, dump, options });
 }
 
 // ---------- Tests ----------

@@ -288,6 +288,7 @@ pub mod ix {
     pub const SUB_END: OpIdx = 138;
     pub const EXPR_MARK: OpIdx = 139;
     pub const NOP: OpIdx = 140;
+    pub const REVERSE: OpIdx = 147;
 }
 
 /// cc 值 → 比较算 op（`cmp_op_of` 的表形；越界归 !=）。
@@ -296,7 +297,7 @@ static CMP_OPS: [OpIdx; 6] = [
 ];
 
 /// The table — one row per variant, [`ix`] order (= enum declaration order).
-pub static OPS: [OpSpec; 147] = [
+pub static OPS: [OpSpec; 148] = [
     OpSpec {
         name: "PUSH_CONST",
         args: &[a(Opnd::Const16)],
@@ -1628,6 +1629,15 @@ pub static OPS: [OpSpec; 147] = [
         fused: false,
         lowers: &[],
     },
+    OpSpec {
+        name: "REVERSE",
+        args: &[a(Opnd::Count16)],
+        top: OpClass::Pure,
+        site_open: false,
+        emittable: true,
+        fused: false,
+        lowers: &[],
+    },
 ];
 
 pub const OP_COUNT: usize = OPS.len();
@@ -1785,6 +1795,7 @@ pub fn decompose(op: &OpCode) -> (OpIdx, [u64; 5]) {
         // 的注释）：
         OpCode::EvalExprCond => (141, [0, 0, 0, 0, 0]),
         OpCode::ExprFoldError(a0, a1, a2) => (142, [*a0 as u64, *a1 as u64, *a2 as u64, 0, 0]),
+        OpCode::Reverse(a0) => (147, [*a0 as u64, 0, 0, 0, 0]),
     }
 }
 
@@ -1940,6 +1951,7 @@ pub fn compose(idx: OpIdx, f: &[u64; 5]) -> Option<OpCode> {
         140 => OpCode::Nop,
         141 => OpCode::EvalExprCond,
         142 => OpCode::ExprFoldError(g(0) as u16, g(1) as u32, g(2) as u32),
+        147 => OpCode::Reverse(g(0) as u16),
         _ => return None,
     })
 }
@@ -1948,6 +1960,136 @@ pub fn compose(idx: OpIdx, f: &[u64; 5]) -> Option<OpCode> {
 pub fn spec_of(op: &OpCode) -> &'static OpSpec {
     let (idx, _) = decompose(op);
     &OPS[idx as usize]
+}
+
+/// The value-stack effect of one instruction: how many words it consumes
+/// and produces.  `None` = the count depends on runtime state (a `{*}`
+/// expansion, a foreach group count) or the op never falls through and is
+/// not part of a stack-discipline walk.
+///
+/// This is the ISA's single source for stack effects: consumers (the JIT
+/// passes, fusion validation) must not carry their own per-op copies.
+/// The exhaustive match makes a new [`OpCode`] variant a compile error
+/// here instead of a silent `(0, 0)` default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackEffect {
+    pub pops: u32,
+    pub pushes: u32,
+}
+
+impl StackEffect {
+    pub const fn new(pops: u32, pushes: u32) -> Self {
+        StackEffect { pops, pushes }
+    }
+
+    /// Net depth change (`pushes - pops`).
+    pub const fn net(self) -> i64 {
+        self.pushes as i64 - self.pops as i64
+    }
+}
+
+pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
+    use OpCode as O;
+    let e = |pops, pushes| Some(StackEffect::new(pops, pushes));
+    match op {
+        // Stack manipulation.
+        O::PushConst(_) | O::PushConstWide(_) | O::PushEmpty | O::PushInt(_)
+        | O::PushFloat(_) | O::PushTrue | O::PushFalse => e(0, 1),
+        O::Pop => e(1, 0),
+        O::Dup => e(1, 2),
+        O::Reverse(n) => e(u32::from(*n), u32::from(*n)),
+
+        // Variables.
+        O::LoadVar(_) | O::LoadLocal(_) | O::LoadArrayElem(_) => e(0, 1),
+        O::StoreVar(_) | O::StoreLocal(_) => e(1, 1),
+        O::StoreVarPop(_) | O::StoreLocalPop(_) => e(1, 0),
+        O::StoreVarStk => e(2, 1),
+        O::StoreArrayElem(_) => e(1, 0),
+        O::IncrVar(_, _) | O::IncrLocal(_, _) | O::IncrLocalLocal(_, _) => e(0, 1),
+        O::IncrVarPop(_, _) | O::IncrLocalPop(_, _) => e(0, 0),
+        O::AppendVar(_) => e(1, 1),
+        O::VarExists(_) => e(0, 1),
+        O::UnsetVar(_) => None,
+
+        // Scope / namespace: frame bookkeeping only.
+        O::PushFrame(_) | O::PopFrame | O::UpVar { .. } | O::Global(_) => e(0, 0),
+
+        // Control flow.
+        O::Jump(_) | O::LoopEnter { .. } | O::LoopCond { .. } | O::LoopExit => e(0, 0),
+        O::JumpTrue(_) | O::JumpFalse(_) => e(1, 0),
+        O::ForeachStart { .. } => None,
+        O::ForeachNext { .. } => e(0, 0),
+        O::ForeachCollect => e(1, 0),
+        O::ForeachEnd => e(0, 1),
+        O::Break | O::Continue => e(0, 0),
+        O::Return => e(1, 0),
+        O::ReturnCode(_) | O::Exit(_) => e(0, 0),
+
+        // Arithmetic / lappend.  The statement-shaped lappend fusions read
+        // their operands from variables/slots directly, so they neither
+        // consume nor produce stack words.
+        O::Add | O::Sub | O::Mul | O::Div | O::Mod | O::Pow => e(2, 1),
+        O::LappendLocal(_) | O::LappendVar(_) => e(1, 1),
+        O::LappendVarVar(_, _) | O::LappendSlotSlot(_, _) => e(0, 0),
+        O::BodyMarkFramed => e(0, 0),
+        O::AddSlotSlot(_, _) | O::AddSlotImm(_, _) => e(0, 1),
+        O::CmpSlotSlot(_, _, _) | O::CmpSlotImm(_, _, _) => e(0, 1),
+        O::AddVarVar(_, _) | O::AddVarImm(_, _) => e(0, 1),
+        O::CmpVarVar(_, _, _) | O::CmpVarImm(_, _, _) => e(0, 1),
+        O::CmpSlotSlotJumpTrue(_, _, _, _) | O::CmpSlotSlotJumpFalse(_, _, _, _)
+        | O::CmpSlotImmJumpTrue(_, _, _, _) | O::CmpSlotImmJumpFalse(_, _, _, _)
+        | O::CmpVarVarJumpTrue(_, _, _, _) | O::CmpVarVarJumpFalse(_, _, _, _)
+        | O::CmpVarImmJumpTrue(_, _, _, _) | O::CmpVarImmJumpFalse(_, _, _, _) => e(0, 0),
+        O::ExprFoldError(_, _, _) => e(0, 1),
+        O::Neg => e(1, 1),
+
+        // Comparison / logical / bitwise.
+        O::Eq | O::Ne | O::Lt | O::Gt | O::Le | O::Ge | O::StrEq | O::StrNe
+        | O::And | O::Or | O::BitAnd | O::BitOr | O::BitXor | O::Shl | O::Shr => e(2, 1),
+        O::Not | O::BitNot => e(1, 1),
+
+        // String / list primitives.
+        O::Concat(n) => e(*n as u32, 1),
+        O::MakeList(n) => e(*n as u32, 1),
+        O::ListAppend | O::ListIndex | O::StrIndex => e(2, 1),
+        O::ListLength | O::StrLen => e(1, 1),
+        O::ExpandList => None,
+        O::ExpandMark => e(0, 0),
+
+        // Calls.
+        O::Call { argc, .. } | O::DynCall { argc } => e(*argc, 1),
+        O::CallExpand { .. } | O::DynCallExpand { .. } => None,
+        O::CallProc { argc, .. } => e(u32::from(*argc), 1),
+        O::TailCallProc { argc, .. } => e(u32::from(*argc), 0),
+
+        // Evaluation.
+        O::EvalScript | O::EvalExpr | O::EvalExprCond => e(1, 1),
+        O::CatchStart(_) => e(0, 0),
+        O::CatchEnd => None,
+
+        // Debug / meta.
+        O::Line(_) | O::BeginCmd(_) | O::BeginCmdSubMark(_) | O::ExprMarkBeginCmd(_) => e(0, 0),
+        O::BeginCmdPushConst(_, _) => e(0, 1),
+        O::SubEndStoreLocalPop(_) | O::SubEndStoreVarPop(_) | O::SubEndReturn => e(1, 0),
+        O::SwapToNextMark | O::NextMarkBeginCmd(_) => e(0, 0),
+        O::BeginCmdIncrLocalPop(_, _, _) | O::BeginCmdIncrVarPop(_, _, _) => e(0, 0),
+        O::ForNextIncrLocal(_, _, _, _) | O::ForNextIncrVar(_, _, _, _) => e(0, 0),
+        O::ForeachNextClose(_, _) => e(0, 0),
+        O::SlotSetAddSS { .. } | O::VarSetAddVV { .. } => e(0, 0),
+        O::PushConstSubMark(_) => e(0, 1),
+        O::SubMarkBeginCmd(_) => e(0, 0),
+        O::ExprMarkBeginPushConst(_, _) => e(0, 1),
+        O::SubSlotImm(_, _) | O::SubSlotSlot(_, _) => e(0, 1),
+        O::SubEndDynCall(argc) | O::SubEndCall { argc, .. } => e(u32::from(*argc), 1),
+        O::SubEndAdd => e(2, 1),
+        O::BodyMark | O::NextMark | O::CondMark | O::SubMark | O::SubEnd | O::ExprMark | O::Nop => {
+            e(0, 0)
+        }
+
+        // incr statement windows.
+        O::IncrVarStack(_) | O::IncrLocalStack(_) => e(1, 1),
+        O::SubEndIncrVarStack(_) | O::SubEndIncrLocalStack(_) => e(1, 1),
+    }
 }
 
 /// Expand one fused op into its canonical window (the old `expand_into`);
@@ -2137,7 +2279,7 @@ mod tests {
             OpCode::Nop,
             OpCode::EvalExprCond,
             OpCode::ExprFoldError(1, 2, 3),
-        
+            OpCode::Reverse(155),
         ]
     }
 
@@ -2321,11 +2463,51 @@ mod tests {
             "NOP",
             "EVAL_EXPR_COND",
             "EXPR_FOLD_ERROR 1 c2 c3",
+            "REVERSE 155",
         ];
         let census = census();
         assert_eq!(census.len(), golden.len());
         for (op, want) in census.iter().zip(golden) {
             assert_eq!(&op.to_string(), want, "Display drifted");
+        }
+    }
+
+    /// Every fused op must carry a statically known stack effect, and its
+    /// net depth change must equal the canonical expansion's net change.
+    /// This is the context invariant behind the statement/value fusion
+    /// families: a fused op that leaves a different number of words than
+    /// the window it replaces silently corrupts every surrounding value
+    /// context.
+    #[test]
+    fn fused_effects_match_expansion() {
+        for op in census() {
+            let spec = spec_of(&op);
+            if !spec.fused {
+                continue;
+            }
+            let fused = stack_effect(&op).unwrap_or_else(|| {
+                panic!("{}: fused op has no static stack effect", spec.name)
+            });
+            let mut window = Vec::new();
+            assert!(expand_into(&op, &mut window), "{}: no expansion", spec.name);
+            let mut net = 0i64;
+            for low in window {
+                let effect = stack_effect(&low).unwrap_or_else(|| {
+                    panic!(
+                        "{}: expansion op {low} has no static stack effect",
+                        spec.name
+                    )
+                });
+                net += effect.net();
+            }
+            assert_eq!(
+                fused.net(),
+                net,
+                "{}: fused net {} != expansion net {}",
+                spec.name,
+                fused.net(),
+                net
+            );
         }
     }
 }

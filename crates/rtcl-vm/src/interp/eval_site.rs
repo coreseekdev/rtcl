@@ -46,14 +46,17 @@ impl Interp {
         total_args: usize,
     ) -> Result<Value> {
         match site {
+            EvalSite::ScriptArgument | EvalSite::NamespaceBody | EvalSite::InterpEval => {
+                self.eval_arg_script_with_cmd_frame(word_idx, body_val, total_args)
+            }
+            // tclsh compiles these bodies inline into the enclosing unit;
+            // they do not add a Tcl `numLevels` level.
             EvalSite::TryHandler
             | EvalSite::TryFinally
-            | EvalSite::ScriptArgument
             | EvalSite::CatchBody
             | EvalSite::SwitchArm
-            | EvalSite::SubstSegment
-            | EvalSite::NamespaceBody
-            | EvalSite::InterpEval => {
+            | EvalSite::SubstSegment => {
+                self.skip_next_tcl_level = true;
                 self.eval_arg_script_with_cmd_frame(word_idx, body_val, total_args)
             }
             EvalSite::TryBody
@@ -66,7 +69,7 @@ impl Interp {
             EvalSite::LoopBody
             | EvalSite::ArrayForBody
             | EvalSite::LmapBody
-            | EvalSite::LfilterBody => self.eval_body_value(body_val),
+            | EvalSite::LfilterBody => self.eval_loop_body(body_val),
         }
     }
 }
@@ -78,7 +81,20 @@ impl Interp {
     /// Body-script evaluation entry (loops/lmap/lfilter/array-for): the
     /// site name is the mode decision, the body memo path is shared.
     pub(crate) fn eval_site_body(&mut self, _site: EvalSite, body: &Value) -> Result<Value> {
-        self.eval_body_value(body)
+        self.eval_loop_body(body)
+    }
+
+    /// Loop bodies in the file-execution context are separate
+    /// `Tcl_EvalObjEx` calls in tclsh, so they own an `info frame` level;
+    /// proc/eval units compile them inline and must not gain one.  This is
+    /// the dispatched twin of the VM's inline body-region frame.
+    fn eval_loop_body(&mut self, body: &Value) -> Result<Value> {
+        if !self.push_inline_body_frame() {
+            return self.eval_body_value(body);
+        }
+        let r = self.eval_body_value(body);
+        self.pop_inline_body_frame();
+        r
     }
 
     /// Plain string evaluation (no CmdFrame push): eval/uplevel-style

@@ -45,6 +45,23 @@ pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "foreach", "lmap", "lappend",
 ];
 
+/// Literal-head mathop associative operators whose compiled form reverses
+/// the argument block before folding (tclsh `CompileAssociativeBinaryOpCmd`).
+/// The compiler only folds a head present in the per-unit resolved set
+/// (`mathop_folds`), so shadowed/redefined names keep ordinary dispatch.
+pub const ASSOC_MATHOP_HEADS: &[&str] = &["+", "*", "&", "|", "^"];
+
+fn assoc_mathop_op(name: &str) -> Option<OpCode> {
+    Some(match name {
+        "+" => OpCode::Add,
+        "*" => OpCode::Mul,
+        "&" => OpCode::BitAnd,
+        "|" => OpCode::BitOr,
+        "^" => OpCode::BitXor,
+        _ => return None,
+    })
+}
+
 /// Compiler state.
 pub struct Compiler {
     bytecode: ByteCode,
@@ -108,6 +125,9 @@ pub struct Compiler {
     /// 照发 enter/leave。世界切换面（trace add/remove execution bump
     /// `tier1_epoch`）由 F3 的失配重编译承接，无新增机制。
     trace_mode: bool,
+    /// 解析到 `::tcl::mathop` 的结合律算子字面头（解释器按当前
+    /// namespace path/import 计算；被遮蔽/重定义的名字不在集内）。
+    mathop_folds: Vec<String>,
     /// 单元源码的前缀行号索引（编译入口一次 O(n)）：内联体的
     /// `line_base` 重算从 O(off) 逐体重扫降到 O(log 行数) 查表。
     /// `line_of` 与被替换的 `count_lines` 同值（见类型注释）——
@@ -227,7 +247,7 @@ impl Compiler {
     /// （jitsh/towasm/inspect 工具）传 `false` 与旧行为同形。
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit(source: Rc<str>, commands: &[Command], trace_mode: bool) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, &[], trace_mode, false, None)
+        Self::compile_impl(source, commands, false, &[], false, &[], &[], trace_mode, false, None)
     }
 
     /// 顶层 slot 单元（top-level slot 化 C1）：locals_mode 的槽位资格
@@ -236,7 +256,7 @@ impl Compiler {
     ///（ByteCode.toplevel_slots）。
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit_toplevel(source: Rc<str>, commands: &[Command]) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, &[], false, false, None)
+        Self::compile_impl(source, commands, true, &[], true, &[], &[], false, false, None)
     }
 
     /// [`Self::compile_unit`] + M3 遮蔽感知折叠。D3 F3 后 eval/顶层单元
@@ -251,7 +271,7 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, trace_mode, no_fuse, None)
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, &[], trace_mode, no_fuse, None)
     }
 
     /// TIP #280 variant of [`Self::compile_unit_skipping`] carrying
@@ -261,11 +281,12 @@ impl Compiler {
         source: Rc<str>,
         commands: &[Command],
         skip_folds: &[String],
+        mathop_folds: &[String],
         trace_mode: bool,
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, trace_mode, no_fuse, cl_locs)
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs)
     }
 
     /// [`Self::compile_unit_toplevel`] + M3 遮蔽感知折叠（见
@@ -278,7 +299,7 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, trace_mode, no_fuse, None)
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, &[], trace_mode, no_fuse, None)
     }
 
     /// TIP #280 variant of [`Self::compile_unit_toplevel_skipping`] carrying
@@ -288,11 +309,12 @@ impl Compiler {
         source: Rc<str>,
         commands: &[Command],
         skip_folds: &[String],
+        mathop_folds: &[String],
         trace_mode: bool,
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, trace_mode, no_fuse, cl_locs)
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs)
     }
 
     /// [`Self::compile_unit`] for a procedure body: `param_names` seed the
@@ -305,7 +327,7 @@ impl Compiler {
         commands: &[Command],
         param_names: &[&str],
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, &[], false, false, None)
+        Self::compile_impl(source, commands, true, param_names, false, &[], &[], false, false, None)
     }
 
     /// [`Self::compile_unit_locals`] + M3 遮蔽感知折叠：`skip_folds`
@@ -319,7 +341,7 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, trace_mode, no_fuse, None)
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, &[], trace_mode, no_fuse, None)
     }
 
     /// TIP #280 variant of [`Self::compile_unit_locals_skipping`] carrying
@@ -330,11 +352,12 @@ impl Compiler {
         commands: &[Command],
         param_names: &[&str],
         skip_folds: &[String],
+        mathop_folds: &[String],
         trace_mode: bool,
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, trace_mode, no_fuse, cl_locs)
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -346,6 +369,7 @@ impl Compiler {
         params: &[&str],
         toplevel_slots: bool,
         skip_folds: &[String],
+        mathop_folds: &[String],
         trace_mode: bool,
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
@@ -363,6 +387,7 @@ impl Compiler {
             locals_mode,
             toplevel_slots,
             skip_folds: skip_folds.to_vec(),
+            mathop_folds: mathop_folds.to_vec(),
             trace_mode,
             line_index,
             cl_locs: cl_locs.clone(),
@@ -494,6 +519,22 @@ impl Compiler {
         // `note_tier1_mutation` (rtcl-vm vm_exec.rs) bumps its invalidation
         // epoch from the same single-source const.
         if let Word::Literal(name) = &cmd.words[0] {
+            // Compiled associative mathop (tclsh CompileAssociativeBinaryOpCmd):
+            // the interpreter hands us the heads that currently resolve to
+            // ::tcl::mathop; >2 arguments evaluate left-to-right, then the
+            // operand block is reversed so the fold association matches expr.
+            // Trace mode keeps ordinary dispatch so execution traces fire.
+            if !self.trace_mode
+                && cmd.words.len() > 3
+                && cmd.words.len() <= 1 + u16::MAX as usize
+                && !cmd.words.iter().any(|w| matches!(w, Word::Expand(_)))
+                && self.mathop_folds.iter().any(|h| h == name)
+            {
+                if let Some(op) = assoc_mathop_op(name) {
+                    self.compile_assoc_mathop(cmd, op);
+                    return;
+                }
+            }
             // M3 遮蔽感知折叠：编译时已被遮蔽的折叠名不内联（epoch 戳
             // 只防「编译后」的遮蔽；既有遮蔽在此点名分派——dispatch
             // 运行时解析活绑定，遮蔽体/内建皆按 tclsh 语义可见）。
@@ -1429,6 +1470,21 @@ impl Compiler {
             self.compile_expr_word(&cmd.words[1], line, cmd, 1);
         } else {
             self.compile_dyncall(cmd);
+        }
+    }
+
+    /// Compiled associative mathop fold: push the arguments in source
+    /// order (evaluation order preserved), reverse the block, then apply
+    /// the binary op `n-1` times — the exact tclsh compiled shape.
+    fn compile_assoc_mathop(&mut self, cmd: &Command, op: OpCode) {
+        let line = self.abs_line(cmd);
+        let nargs = cmd.words.len() - 1;
+        for wi in 1..cmd.words.len() {
+            self.compile_word_spanned(&cmd.words[wi], line, cmd, wi);
+        }
+        self.bytecode.emit(OpCode::Reverse(nargs as u16), line);
+        for _ in 1..nargs {
+            self.bytecode.emit(op.clone(), line);
         }
     }
 

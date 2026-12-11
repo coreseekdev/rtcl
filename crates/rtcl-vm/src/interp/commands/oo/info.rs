@@ -371,6 +371,9 @@ pub(super) fn walk_visible(
                 ChainEntry {
                     owner: Owner::Object,
                     def: def.clone(),
+                    name: name.clone(),
+                    internal: false,
+                    private_vars: None,
                     vars: obj.variables_opt().cloned(),
                     is_filter: false,
                 filter_declarer: None,
@@ -426,6 +429,9 @@ fn class_walk_push(
                             ChainEntry {
                                 owner: Owner::Class(m2),
                                 def: def.clone(),
+                                name: name.clone(),
+                                internal: false,
+                                private_vars: None,
                                 vars: Some(Rc::clone(&mcls.variables)),
                                 is_filter: false,
                             filter_declarer: None,
@@ -446,6 +452,9 @@ fn class_walk_push(
                 ChainEntry {
                     owner: Owner::Class(cid),
                     def: def.clone(),
+                    name: name.clone(),
+                    internal: false,
+                    private_vars: None,
                     vars: Some(Rc::clone(&cls.variables)),
                     is_filter: false,
                 filter_declarer: None,
@@ -781,19 +790,42 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
     };
     match sub {
         "namespace" | "class" | "methods" | "mixins" | "vars" => {
-            if args.len() != 4 && !(sub == "methods" && args.len() >= 4) {
+            let arity_ok = match sub {
+                // TIP 486: `info object class obj ?className?`.
+                "class" => (4..=5).contains(&args.len()),
+                "methods" => args.len() >= 4,
+                "vars" => (4..=5).contains(&args.len()),
+                _ => args.len() == 4,
+            };
+            if !arity_ok {
                 return Err(Error::wrong_args_with_usage(
                     usage_of(prefix, sub),
                     4,
                     args.len(),
-                    "objName",
+                    if sub == "class" {
+                        "objName ?className?"
+                    } else if sub == "vars" {
+                        "objName ?pattern?"
+                    } else {
+                        "objName"
+                    },
                 ));
             }
             let typed = args[3].as_str();
             let key = resolve_object_arg(interp, typed)?;
             match sub {
                 "namespace" => Ok(Value::from_str(object_ns_of(interp, &key))),
-                "class" => Ok(Value::from_str(&object_class_of(interp, &key))),
+                "class" => {
+                    let cls = object_class_of(interp, &key);
+                    if args.len() == 5 {
+                        let want = resolve_class_arg(interp, args[4].as_str())?;
+                        Ok(Value::from_bool(super::lifecycle::class_hierarchy_contains(
+                            interp, &cls, &want,
+                        )))
+                    } else {
+                        Ok(Value::from_str(&cls))
+                    }
+                }
                 "methods" => {
                     // Tcl 9.1 TIP 500 选项面：-all + -scope
                     // public|unexported|private（oo-39.12 机制映射）；
@@ -878,6 +910,18 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                                 }
                             }
                         }
+                    }
+                    // tclsh 的 object vars 只列**有值**的命名空间变量：
+                    // `variable e`（无值声明）不入表（oo-16.10）。
+                    names.retain(|n| {
+                        let k = format!("{}{}", prefix, n);
+                        let k = interp.follow_flat_key(k);
+                        interp.global_has(&k)
+                            || interp.global_is_array(&k)
+                    });
+                    if args.len() == 5 {
+                        let pat = args[4].as_str().to_string();
+                        names.retain(|n| crate::interp::glob_match(&pat, n));
                     }
                     names.sort();
                     names.dedup();

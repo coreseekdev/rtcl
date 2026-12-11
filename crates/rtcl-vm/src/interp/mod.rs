@@ -87,6 +87,11 @@ pub(crate) struct ProcDef {
     /// apply 帧 `lambda` 键原文（整词元 `{params body}` 文本；named
     /// proc = None）。
     pub lambda_term: Option<Rc<str>>,
+    /// OO method frame: `params[0]` is the synthetic invoked-method word
+    /// (arity/usage/info level 0), not a Tcl variable — it is bound for
+    /// positional accounting but hidden from `info vars`/`info locals`
+    /// and never read as a local (oo-27.6/19/20).
+    pub synthetic_method_param: bool,
     /// X15/info-30（oracle 续行律 2026-12-08）：编译体 = RAW 词内容
     /// （body = braced 字面量内文）——info body 渲染 = cooked 分离。
     pub body_braced: bool,
@@ -176,6 +181,9 @@ pub(crate) struct PrelinkEntry {
 /// all instances of the class (zero per-instance memory).
 #[derive(Debug)]
 pub(crate) struct MethodVarSpec {
+    /// TIP 500 private variable: object-namespace key suffix
+    /// `<epoch> : <name>` instead of the bare name.
+    pub target: Option<perf_guard::SymId>,
     pub(crate) name: perf_guard::SymId,
     pub(crate) slot: Option<u32>,
     pub(crate) has_colons: bool,
@@ -227,11 +235,21 @@ pub(crate) struct EnsembleDef {
 impl EnsembleDef {
     /// Update `-map` and rebuild the parallel cached `Value` prefix table.
     pub(crate) fn set_map(&mut self, map: Vec<(String, Vec<String>)>) {
-        self.map_vals = map
+        // tclsh 的 -map 是 **dict**：重复子命令键后者胜（位置保留首次
+        // 插入序）——`{one x one y}` 的 `one` → y（namespace-42.10）。
+        let mut merged: Vec<(String, Vec<String>)> = Vec::with_capacity(map.len());
+        for (k, v) in map {
+            if let Some(slot) = merged.iter_mut().find(|(mk, _)| *mk == k) {
+                slot.1 = v;
+            } else {
+                merged.push((k, v));
+            }
+        }
+        self.map_vals = merged
             .iter()
             .map(|(_, words)| words.iter().map(|w| Value::from_str(w.as_str())).collect())
             .collect();
-        self.map = map;
+        self.map = merged;
     }
 }
 
@@ -354,6 +372,13 @@ pub(crate) struct CallFrame {
     /// non-linked slots and for link kinds the direct path can't serve
     /// (frame-to-frame upvar, dead targets).
     pub link_keys: Vec<Option<perf_guard::SymId>>,
+    /// Local name to hide from `info vars`/`info locals` (the synthetic
+    /// method-name parameter of an OO method frame).
+    pub hide_local: Option<perf_guard::SymId>,
+    /// OO `next` frame: the next implementation runs at the caller
+    /// method's Tcl level (tclOO InvokeNext); `info level` and `upvar`
+    /// level numbering skip it (oo-7.6).
+    pub level_transparent: bool,
     /// The compiled unit the slots belong to; its `locals()` table names
     /// slot i.  `Rc` — one bump per call, taken on degrade.
     pub slot_table: Option<Rc<ByteCode>>,
@@ -630,6 +655,15 @@ pub(crate) const NO_VAR_SITE: u32 = u32::MAX;
 /// 站点级基槽提示的直接映射路数（按执行点位 `pc` 取模）。
 const BASE_SITE_WAYS: usize = 8;
 const NO_SITE_HINT: (u32, u32) = (u32::MAX, 0);
+
+/// One queued background error (`Tcl_BackgroundException`): the error message,
+/// its `-errorinfo` chain at raise time, and the return-options dict handed to
+/// the bgerror handler.
+pub(crate) struct BackgroundError {
+    pub(crate) msg: String,
+    pub(crate) dump: String,
+    pub(crate) options: Value,
+}
 
 pub struct Interp {
     /// D1 步骤 1（specs/ARCH-DESIGN-20261126.md D1）：全局变量表
@@ -1031,7 +1065,7 @@ pub struct Interp {
     pub(crate) trace_guards: trace_invoke::TraceGuards,
     /// `trace add command` registrations (stored; rename/delete traces).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) cmd_traces: HashMap<String, Vec<(Vec<String>, String)>>,
+    pub(crate) cmd_traces: HashMap<String, Vec<(Vec<String>, String, String)>>,
     /// `trace add execution` registrations (stored; enter/leave/step traces).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) exec_traces: HashMap<String, Vec<ExecTrace>>,
@@ -1170,6 +1204,18 @@ pub struct Interp {
     pub(crate) phys_call_frame: (u64, Option<Rc<str>>, Option<Rc<str>>),
     /// TIP #280 command-frame stack (`iPtr->cmdFramePtr` in Tcl 9.1).
     pub(crate) cmd_frames: Vec<tip280::CmdFrame>,
+    /// Number of synthetic file-context body frames currently open.  Only
+    /// the outermost inline/dispatched body of a top-level file command is
+    /// a distinct `info frame` level; nested constructs share that unit.
+    pub(crate) file_body_depth: usize,
+    /// Tcl's `numLevels`: active explicit script-evaluation levels
+    /// (root eval, eval/uplevel/namespace-eval scripts, file-context body
+    /// evals).  Proc bodies are counted by `frames.len()` instead; inline
+    /// bodies tclsh compiles (catch/try/switch, proc-local loops) add 0.
+    pub(crate) tcl_nesting: usize,
+    /// One-shot suppression for the proc body tree-walk fallback: the
+    /// frame already counts that body level.
+    pub(crate) skip_next_tcl_level: bool,
     /// 协程挂起展开中的 CmdFrame 停放位（oo-22.3-6/X15）。cmd_yield/
     /// cmd_yieldto 置位后，suspend 错误沿协程自身栈展开，各边界
     /// （call_proc/catch/uplevel…）的 pop_cmd_frame 把弹出的帧改道
@@ -1389,6 +1435,11 @@ pub struct Interp {
     /// 错误仍当场转储（既有钉形）。
     #[cfg(feature = "io")]
     pub(crate) pending_bg_dumps: Vec<String>,
+    /// `Tcl_BackgroundException` 队列：错误值 + return options，由下一次
+    /// 事件循环（update / update idletasks / vwait）经 bgerror 面分发。
+    /// OO 隐式销毁（rename 空名 / namespace delete / 类级联析构）的析构
+    /// 器错误即此面（tclOO.c:1448）；显式 `destroy` 方法仍同步传播。
+    pub(crate) pending_bg_errors: Vec<BackgroundError>,
     /// Transforms pushed with `chan push`, keyed by the channel handle they
     /// wrap.
     #[cfg(feature = "io")]
@@ -1489,6 +1540,9 @@ impl Interp {
             next_frame_id: 1,
             phys_call_frame: (0, None, None),
             cmd_frames: Vec::new(),
+            file_body_depth: 0,
+            tcl_nesting: 0,
+            skip_next_tcl_level: false,
             coro_suspend_park: None,
             line_la: HashMap::default(),
             cmd_count: 0,
@@ -1627,6 +1681,7 @@ impl Interp {
             reflected: HashMap::default(),
             #[cfg(feature = "io")]
             pending_bg_dumps: Vec::new(),
+            pending_bg_errors: Vec::new(),
             #[cfg(feature = "io")]
             transforms: HashMap::default(),
             in_rt_prelude: false,
@@ -2042,6 +2097,23 @@ impl Interp {
     /// 离开一层脚本重入。
     pub(crate) fn leave_nested(&mut self) {
         self.nest_depth = self.nest_depth.saturating_sub(1);
+    }
+
+    /// Enter one Tcl `numLevels` script-evaluation level.  Reject when the
+    /// would-be level exceeds `recursionlimit` (the root eval is level 1,
+    /// each proc body adds one via `frames.len()`).
+    pub(crate) fn enter_tcl_eval(&mut self) -> std::result::Result<(), crate::error::Error> {
+        if !self.no_limit_dbg
+            && self.frames.len() + self.tcl_nesting >= self.max_call_depth
+        {
+            return Err(crate::error::Error::recursion_limit());
+        }
+        self.tcl_nesting += 1;
+        Ok(())
+    }
+
+    pub(crate) fn leave_tcl_eval(&mut self) {
+        self.tcl_nesting = self.tcl_nesting.saturating_sub(1);
     }
 
     /// Tier1 折叠代（只读）。Tier1 命令（`set`/`if`/`while`/…，PR#2 起
@@ -2789,6 +2861,31 @@ mod tests {
             .expect("configured child");
         assert_eq!(v.as_str(), "50");
         let _ = interp.eval("interp delete c");
+    }
+
+    #[test]
+    fn recursion_limit_counts_tcl_levels_only() {
+        // Root eval = level 1; each proc body adds one.  An inline `catch`
+        // body adds none (tclsh compiles it into the enclosing unit), so
+        // limit 10 allows 9 recursive proc entries before rejecting.
+        let mut interp = Interp::new();
+        let v = interp
+            .eval(
+                "set c [interp create]\n\
+                 set r [interp eval $c {\n\
+                     interp recursionlimit {} 10\n\
+                     proc p {} {incr ::i; p}\n\
+                     set i 0\n\
+                     list [catch p m] $m $i\n\
+                 }]\n\
+                 interp delete $c\n\
+                 set r",
+            )
+            .expect("child recursion");
+        assert_eq!(
+            v.as_str(),
+            "1 {too many nested evaluations (infinite loop?)} 9"
+        );
     }
 
     #[test]

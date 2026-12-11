@@ -132,6 +132,45 @@ impl Interp {
         });
     }
 
+    /// Push the CmdFrame of an *inlined* body script in the file-execution
+    /// context.  tclsh dispatches top-level file `if`/`while`/`for` bodies
+    /// through Tcl_EvalObjEx, so each active body is its own `info frame`
+    /// level (`frame 1` = the containing construct); rtcl compiles those
+    /// bodies inline, so the VM opens the equivalent frame around the body
+    /// region.  Proc/eval units compile bodies inline in tclsh too and must
+    /// NOT gain a level — `in_file_script` is exactly that discriminator.
+    #[inline]
+    pub(crate) fn push_inline_body_frame(&mut self) -> bool {
+        // Only the outermost body of a file-context command is a separate
+        // script evaluation in tclsh; a construct nested inside that body
+        // belongs to the same compiled unit and adds no frame (the same
+        // rule the Body/Next error-frame path encodes).
+        if !self.in_file_script || self.file_body_depth != 0 {
+            return false;
+        }
+        let Some(top) = self.cmd_frames.last() else {
+            return false;
+        };
+        let (kind, file) = (top.kind, top.file.clone());
+        // saved/current command lines are already absolute in the file
+        // unit; a base of 1 keeps `base + rel - 1` from double-counting.
+        self.push_cmd_frame(kind, file, 1);
+        self.file_body_depth += 1;
+        // A file-context body is a separate Tcl_EvalObjEx script level.
+        self.tcl_nesting += 1;
+        true
+    }
+
+    /// Retire a frame opened by [`Self::push_inline_body_frame`].
+    #[inline]
+    pub(crate) fn pop_inline_body_frame(&mut self) {
+        if self.file_body_depth > 0 {
+            self.file_body_depth -= 1;
+        }
+        self.tcl_nesting = self.tcl_nesting.saturating_sub(1);
+        self.pop_cmd_frame();
+    }
+
     /// Push a pure-list `eval`/`uplevel` frame (line 1, `type eval`, lazily
     /// rendered from `list_val` without eager stringification).
     #[inline]

@@ -51,6 +51,7 @@
 | 命令解析/元数据咽喉（ARCH） | usage/错误码单源已落；余 `namespace import` 自导入/父链/候选集、`encoding convertfrom` 单参 bad-option、split 调用 usage argv0（~93）、mathop ≥4 参 REVERSE | 单一命令解析/元数据机制；禁止按命令特判 |
 | 变量/命令可见性（ARCH） | 空 ns eval 的全局初始变量集与 `info vars`；import 后 `info commands` 不可列（验收 skipped 解锁）；upvar autoMkindex read-trace 链 | 可见性来源统一（命令表/变量表） |
 | 递归 nesting 余量（ARCH） | 栈溢出核心已修：子 interp 继承 stack budget/recursionlimit；`interp eval` 不再覆盖子 limit。余：子 interp 显式 limit 的计数 off-by-one（29.3.1-3 仍差1），内联 `[ ]`/if 体的 nesting 增量未逐形对齐 | 需在 EvalSite/内联区域边界建立独立 Tcl nesting 度量（不复用 `eval_depth`/`call_depth`）；禁止降 limit 或命令特判 |
+| TIP280 帧栈（ARCH） | 顶层循环体（while/foreach）内 `info frame` 比 oracle 少一层；`frame 1` 未指向外层循环命令；循环体动态 catch 的 frame 计数同因 | `interp/tip280.rs` CmdFrame 栈：循环命令帧必须在体求值期间在席 |
 | 命令替换结果表示（ARCH） | 同一命令内多个 `[lappend]` 的后续替换结果为空（`list [lappend x a] [lappend x b]`；直接文件路径可见） | Value 表示/COW 与替换结果传递单源；禁止命令特判 |
 | 编译器路由/表示层（ARCH） | foreach 在 uplevel/ns eval 的 lexical 路由；`Value` 字符串共享表示；`VarMap` Rc 键 | 编译/表示层改造，bench 数据驱动 |
 | 变量/数组存储语义（ARCH） | `array default`/`array for`；`array size/exists/get` 全表扫描；set 元素键存储与基址缓存 | `interp/vararena.rs`/`vars.rs` 的 Var/元素/default API；禁止在 append/incr/lappend/array 命令分别特判 |

@@ -29,6 +29,7 @@
 | 编译 / IR 表示 | unsupported assemble 的 bytecode 形态与新指令、ISA `Op`/`OPS` 表、Tier1 折叠计步 | 编译器/IR（rtcl-ir/rtcl-parser） | 在 disassemble/assemble 文本层逐指令对照 |
 | Prelink / OO 生命周期 | ctor/dtor 未迁移 prelink、`renamemethod` 静默成功、PrelinkEntry ns 重建重注册 | OO prelink 生命周期 owner | 在 objdefine/rename 命令里补个别分支 |
 | Interp 状态骨架 | 126 字段分解、`cmd_generation`/`tier1_epoch` 合并、eval 上下文 RAII | `interp` 状态组件（单一 invalidate/eval 上下文） | 继续加散落 bool/字段与第二套失效机制 |
+| TIP280 帧栈 | 顶层 `while`/`foreach` 体内 `info frame` 少一层（`frame 1` 仍是当前命令，oracle 为外层循环命令；动态 catch 体内同因 2 vs 3） | `tip280` CmdFrame 栈：循环命令帧在体求值期间保持 |
 | 命令替换结果/表示层 | 同一命令参数中多个 `[lappend x …]` 后续结果为空（`list [lappend…] [lappend…]`；直接嵌套可见，catch 语料未覆盖） | Value/list COW 与替换结果传递（禁止 lappend 特判） |
 | 表示层/性能 ARCH | `Value` Shared 字符串、`VarMap` Rc 键、lazy-string HostStr、offset+len | Value/vararena 表示层（bench 数据驱动） | 在热点命令里局部 memo/特判 |
 

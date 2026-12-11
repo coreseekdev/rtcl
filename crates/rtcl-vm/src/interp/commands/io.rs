@@ -4574,9 +4574,15 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 9.1 双形（oracle 钉形）：`?enc? data`（缺省 = 系统编码）与
             // 单 data 形；-profile/-failindex 选项面未实现（先按 oracle
             // 选项错形回报）。
+            // Split form carries the invoked split name (ns_split
+            // forwarder context); flat form keeps `encoding <sub>`.
+            let head = interp
+                .ns_split_head
+                .clone()
+                .unwrap_or_else(|| format!("encoding {sub}"));
             let usage = format!(
-                "wrong # args: should be \"encoding {sub} ?-profile profile? \
-                 ?-failindex var? encoding data\" or \"encoding {sub} data\""
+                "wrong # args: should be \"{head} ?-profile profile? \
+                 ?-failindex var? encoding data\" or \"{head} data\""
             );
             // 选项解析（tcl 9.1 encoding-16.17 钉形：-profile/-failindex
             // 在 encoding 名之前——`encoding convertto -profile 1 enc data`）。

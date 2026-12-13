@@ -1791,6 +1791,21 @@ pub(crate) fn begin_read_op(
     Ok(cleared)
 }
 
+/// oracle UpdateInterest/ChannelTimerProc 的**缓冲 readable 面**（tclIO.c
+/// 8795-8856；SYNTHETIC_EVENT_TIME = 0，tclIO.h 286）：输入缓冲持数据
+/// 且无 CHANNEL_NEED_MORE_DATA → readable notify 立即再发（每趟事件环
+/// 一次——oracle 的 0ms 合成定时器对应物）。就绪数据 = 传输窗口残料
+/// （pending_input）/合一队列（read_bytes——非阻塞 gets 先汇流）/解码
+/// 残字（read_chars）/CR 回推（read_pending）。泵（chan_io.rs）与 poll
+/// 睡眠面（socket_watch_pollfds）共用此判定（单源）。
+pub(crate) fn input_notify_ready(cfg: &ChannelConfig, ch: &dyn Channel) -> bool {
+    !cfg.input_want_more
+        && (ch.pending_input() > 0
+            || !cfg.read_bytes.is_empty()
+            || !cfg.read_chars.is_empty()
+            || !cfg.read_pending.is_empty())
+}
+
 /// 解码读面的统一收束：EILSEQ 载荷裁决（阻塞即抛；非阻塞已产出 → 粘滞
 /// 位 + 前缀返回）后，非阻塞 pipeline 通道在**本次已产出**时把同调用
 /// 探测到的 EOF 留给下一次读（tclsh 流水线驱动的用户级 EOF 时序，
@@ -1809,17 +1824,27 @@ pub(crate) fn finish_read_text_op(
     if !blocking && !out.is_empty() && ch.eof() && pipeline_like {
         ch.clear_at_eof();
     }
+    // 已产出 = 消费型操作成功 → NEED_MORE_DATA 复位（oracle「some
+    // operation is performed」律——下一次缓冲就绪面可再发）。
+    if !out.is_empty() {
+        cfg.input_want_more = false;
+    }
     Ok(())
 }
 
 /// 字节读面的收束：同一条 pipeline EOF 时序律（无编码判废面）。
 pub(crate) fn finish_read_bytes_op(
     ch: &mut dyn Channel,
+    cfg: &mut ChannelConfig,
     out_nonempty: bool,
     blocking: bool,
 ) {
     if !blocking && out_nonempty && ch.eof() && ch.channel_type() == "pipe" {
         ch.clear_at_eof();
+    }
+    // 已产出 = 消费型操作成功 → NEED_MORE_DATA 复位（文本面同律）。
+    if out_nonempty {
+        cfg.input_want_more = false;
     }
 }
 
@@ -2014,7 +2039,9 @@ pub(crate) fn channel_read_line_cfg(
                 // fall through
             } else {
                 // gets 无完整行 = blocked 面（`chan blocked` → 1，
-                // 16.9 的 b=1 钉形）。
+                // 16.9 的 b=1 钉形）。CHANNEL_NEED_MORE_DATA 置位
+                //（tclIO.c 8289-8306：合成定时重发面就此收手防热旋）。
+                cfg.input_want_more = true;
                 ch.set_input_blocked(true);
                 return Ok(None);
             }
@@ -2044,6 +2071,9 @@ pub(crate) fn channel_read_line_cfg(
         if matches!(&r, Ok(Some(_))) || (matches!(&r, Ok(None)) && ch.eof()) {
             ch.set_input_blocked(false);
         }
+        // 行交出 = 本 gets 成功收束 → NEED_MORE_DATA 复位（oracle「some
+        // operation is performed」律）；无行交出（-1）→ 置位同汇流门。
+        cfg.input_want_more = !matches!(&r, Ok(Some(_)));
         return r;
     }
     let mut out = String::new();
@@ -2053,10 +2083,12 @@ pub(crate) fn channel_read_line_cfg(
         if ch.eof() {
             ch.set_input_blocked(false);
         }
+        cfg.input_want_more = true;
         return Ok(None);
     }
     // 行交出 = 本 gets 成功收束（blocked 位摘除，快路径同律）。
     ch.set_input_blocked(false);
+    cfg.input_want_more = false;
     Ok(Some(out))
 }
 
@@ -2109,7 +2141,7 @@ pub(crate) fn channel_read_translated_bytes_cfg(
     begin_read_op(ch, cfg, false)?;
     let blocking = cfg.blocking;
     let out = channel_read_translated_bytes_impl(ch, cfg, max)?;
-    finish_read_bytes_op(ch, !out.is_empty(), blocking);
+    finish_read_bytes_op(ch, cfg, !out.is_empty(), blocking);
     Ok(out)
 }
 
@@ -2341,11 +2373,13 @@ pub struct ChannelConfig {
     /// bit2 = 目标侧 writable 关注。vwait/update 的可等面与 poll 集
     /// 由此承载（job 本身不是 fileevent 处理器脚本）。
     pub(crate) copy_watch: u8,
-    /// 缓冲 readable 边沿已发旗（io-57.1，oracle NotifyChannel 边沿
-    /// 律）：通道内部缓冲驱动的一次 readable 处理器触发完成后置位，
-    /// 缓冲排空/新 fd 数据前不再重发（oracle 处理器不因持续缓冲重
-    /// 入——处理器自读排空，下一边沿由新数据或排空后重建）。
-    pub(crate) buffered_read_fired: bool,
+    /// CHANNEL_NEED_MORE_DATA 对应物（tclIO.c 8289-8306 注释律）：非
+    /// 阻塞 gets 无完整行返回 -1 时置位——UpdateInterest 的合成定时
+    /// 重发面（ChannelTimerProc）就此收手（fd 边沿不受影响），避免
+    /// partial 行上的热旋；成功收束的 gets/read / 行状态 fconfigure
+    /// 复位（oracle「until new data arrives or some operation is
+    /// performed」）。
+    pub(crate) input_want_more: bool,
     /// 半关死位（Tcl_CloseEx 文件族 EINVAL 面，chan-io-28.x oracle 钉形
     /// 2026-12-13）：close chan write 经 CloseWrite 置 CHANNEL_CLOSEDWRITE
     /// 后 close2Proc 报 EINVAL——侧旗不清，但后续显式 flush/写末隐式
@@ -2415,7 +2449,7 @@ impl Default for ChannelConfig {
             enc_started: false,
             out_stage: Vec::new(),
             copy_watch: 0,
-            buffered_read_fired: false,
+            input_want_more: false,
             write_flush_dead: false,
         }
     }
@@ -4022,6 +4056,12 @@ impl ChannelTable {
             let want_write = has_w
                 || (cfg.copy_watch & 2) != 0
                 || (!cfg.blocking && unit.ch.pending_output() > 0);
+            // 缓冲 readable 面（oracle 0ms 合成定时器对应物——poll 立即
+            // 返回，vwait 环回泵重发处理器；input_notify_ready 单源）。
+            // 只在真有读处理器（has_r）时观察——拷贝面走 pump_chan_copies。
+            if has_r && crate::channel::input_notify_ready(cfg, unit.ch.as_ref()) {
+                ready = true;
+            }
             let ch = &mut unit.ch;
             if ch.channel_type() == "tcp-server" {
                 // 侦听：POLLIN 即 accept 事件（无需处理器）。

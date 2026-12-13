@@ -2477,41 +2477,21 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // X13/io-39.17（oracle Tcl_SetChannelOption 律 2026-12-09）：行状
     // 态选项（-encoding/-translation）设置是 CHANNEL_NEED_MORE_DATA
-    // 清除边——通道**持输入残料**（filter 字节/字符缓冲，或已 EOF）且
-    // 有 readable 处理器时，下一泵程边沿补触发一次处理器（io-39.17
-    // 的 `{}` 面：incomplete utf-8 序列持留，-encoding/-translation 各
-    // 置一次即各来一次 readable）。fd 层无新数据（poll 静默），边沿
-    // 由显式入队事件承载；处理器随后的 gets/read 若仍不成行，数据留
-    // filter（io-6.56 HOLD 律不破）。
+    // 清除边（tclIO.c 8330 ResetFlag 同面）——want_more 复位后，通道
+    // 持输入残料且处理器在席的再驱动交回**泵的自然重发**（oracle
+    // UpdateInterest：清除边后合成定时/缓冲面重新评估 → readable
+    // notify；input_notify_ready + socket_watch_pollfds ready 面承载
+    // fd 静默形）。g2 修正（2026-12-14）：原 post_event 直发处理器
+    // 脚本 = After 形事件——脚本含 ("after" script) 尾帧后缀、且入队
+    // →分派间隙协程改名/处理器摘除时不复核在席（http.test 的
+    // ::http::N--EventCoroutine "invalid command name" bgerror 噪声
+    // 根因）——与 oracle 的通道 notify 形分歧，退役。处理器随后的
+    // gets/read 若仍不成行，数据留 filter（io-6.56 HOLD 律不破）。
     if !line_state_changed {
         return Ok(Value::empty());
     }
-    let has_held_input = {
-        let cfg = interp.channels.config(chan_id).unwrap();
-        // 边沿补触发属**非阻塞面**（io-39.17 的钉形通道即 -blocking 0
-        // ——oracle CHANNEL_NEED_MORE_DATA 清除边只在非阻塞 gets 的
-        // HOLD 语义下安全：处理器里的 gets 至多 -1）。阻塞通道的盲
-        // firing 会让处理器里的 blocking gets 空读挂死（io-7.4 钉形
-        // 2026-12-09）——阻塞通道的处理器触发只随 fd readable 面
-        // （事件泵 poll 驱动，oracle 同律）。
-        !cfg.blocking
-            && (!cfg.read_bytes.is_empty()
-                || !cfg.read_pending.is_empty()
-                || interp.channels.get(chan_id).unwrap().eof())
-    };
-    if has_held_input {
-        // X13：处理器 = per-表项态（handlers map）。
-        let script = {
-            let h = interp.channels.handlers_of(chan_id);
-            if h.read.is_empty() {
-                None
-            } else {
-                Some(h.read)
-            }
-        };
-        if let Some(script) = script {
-            interp.post_event(&script);
-        }
+    if let Some((_, mut cfg)) = interp.channels.channel_ctx_mut(chan_id) {
+        cfg.input_want_more = false;
     }
 
     Ok(Value::empty())
@@ -4650,8 +4630,16 @@ fn fire_own_channel_events(
     }
     // 2) 处理器触发（同通道写侧先行——连接完成边沿属写侧）。电平语义：
     //    本泵程每处理器至多一次；跨泵程仍就绪再触发（快照脚本，
-    //    错误触发一次即摘除——per-表项处理器面）。缓冲残料面例外 =
-    //    io-57.1 边沿律（buffered_read_fired 锁存，见 readiness 块）。
+    //    错误触发一次即摘除——per-表项处理器面）。缓冲残料面 =
+    //    oracle UpdateInterest/ChannelTimerProc 合成定时律（tclIO.c
+    //    8795-8856，SYNTHETIC_EVENT_TIME=0）：输入缓冲持就绪数据且无
+    //    NEED_MORE_DATA → 每趟泵程重发 readable（input_notify_ready
+    //    单源判定）。io-57.1 的 handler 单发来自测试体自读排空
+    //    （oracle io.test 8860：直接 gets "12" 后 vwait 内 handler 对
+    //    缓冲行 "34567890" 照发一次）；oracle 实跑（g2 取证 2026-12-14
+    //    http.test 挂面）：一次写入三行逐行触发 3 次——原
+    //    buffered_read_fired 边沿锁存与 oracle 分歧（http.test httpd
+    //    逐行 gets 协议第一行读走后死等），退役。
     for (id, r, w, svc) in handlers {
         if !interp.channels.contains(&id) {
             continue;
@@ -4661,25 +4649,12 @@ fn fire_own_channel_events(
             let mut rr = ch.poll_readiness(r.is_some(), w.is_some() || svc);
             if let Some(rd) = rr.as_mut() {
                 if r.is_some() && !rd.readable {
-                    // oracle Tcl_NotifyChannel 律（io-57.1 钉形
-                    // 2026-12-10）：通道内部缓冲有未消费输入（BufReader
-                    // 预读残余 / 汇流 filter）= readable 面——fd 静默
-                    // 也要触发处理器。边沿语义：一次缓冲驱动触发后置
-                    // 旗，缓冲排空/新 fd 数据前不重发（oracle 处理器
-                    // 不因持续缓冲重入——io-57.1 的 handler 只该收到
-                    // 一次 readable，余量由测试体自读）。
-                    let buffered = ch.pending_input() > 0;
-                    // 处理器内可重入 vwait/update：缓冲 ready 面在递归
-                    // 事件循环里照常再通知（tclTimerProc 在 NotifyChannel
-                    // 返前持续重排——io-54.1 的 handler 1 内 vwait 须见
-                    // handler 2）；处理器外保持边沿一次律（io-57.1）。
-                    if buffered
-                        && (!cfg.buffered_read_fired || interp.event_handler_depth > 0)
-                    {
+                    // fd 静默而缓冲持就绪数据 = readable 面（oracle
+                    // ChannelTimerProc 电平重发；NEED_MORE_DATA =
+                    // blocked gets 置位、成功收束/fconfigure 复位——
+                    // partial 行不打扰）。
+                    if crate::channel::input_notify_ready(&cfg, &*ch) {
                         rd.readable = true;
-                    } else if !buffered {
-                        // 缓冲已排空：边沿旗复位（下一边沿重新可发）。
-                        cfg.buffered_read_fired = false;
                     }
                 }
             }
@@ -4723,13 +4698,10 @@ fn fire_own_channel_events(
             continue;
         }
         if r.is_some() && rd.readable {
-            // 缓冲 readable 边沿记账（io-57.1 oracle NotifyChannel 边
-            // 沿律）：本次触发消费当前可见输入的 readable 边沿——缓冲
-            // 排空/新 fd 数据前不重发。X13：处理器摘除走 per-表项。
-            {
-                let (_ch, mut cfg) = interp.channels.channel_ctx_mut(&id).unwrap();
-                cfg.buffered_read_fired = true;
-            }
+            // 电平律：无锁存记账——下一泵程缓冲仍持就绪数据照常重发
+            //（oracle ChannelTimerProc 0ms 定时器同形；消费型处理器
+            // 自然收束，非消费型与 oracle 同为热旋面）。X13：处理器
+            // 摘除走 per-表项。
             fired += 1;
             let script = r.unwrap();
             // E 批入队模型：读侧处理器入队（dir=1——错误触发一次即摘

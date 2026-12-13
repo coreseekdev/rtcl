@@ -63,6 +63,11 @@
 | Interp 状态骨架（ARCH） | 126 字段分解、eval 上下文 RAII、`cmd_generation`/`tier1_epoch` 合并为带原因 `invalidate()` | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
 | 大项 | JIT 重启（TASK-JIT-WASM.md）；表示层共享（Value 字符串/VarMap Rc 键/lazy HostStr/offset+len） | 独立批，bench 数据驱动 |
 
+### G2/F2 轮运行中（限额中断后 resume 2026-12-14）
+
+- **G2（feat/g2-smallfaces）**：通道写孤立代理判废单源（strict EILSEQ + tcl8/replace 出字表）与 VT(0x0b) 归位词间空白（tclCharTypeTable TYPE_SPACE 单律）两提交已落，余 http.test 归因复测 + 全门禁。
+- **F2（feat/f2-tails）**：X15 usage 全命令普查 + fCmd 31 长尾 + oo 四小面进行中（中断恢复，盘点未提交 WIP 后续做）。
+
 ### string.test 693/0 oracle 同分（feat/string-faces @ 3f2c2338+4f1fa3e4 合入 2026-12-13）
 
 - **孤立代理桥单源**（rtcl-unicode `surrogate_to_internal/from_internal` +0x800 平移双射）：\u/\U 词解析/scan_backslash/regexp 模式+主体/format %c/scan %c/binary hex/convertto（cesu-8 豁免）/encoding 全面收口——此前词解析器与 value 侧成对折叠分叉。

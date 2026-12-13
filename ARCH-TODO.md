@@ -69,6 +69,14 @@
 - 门禁：unit 919/919、judge 97/97、sweep 0、crash 134/134、stdlib 21/21、bench 8 OK、clock-gate 3/0、chan 42/42、string 693/0、oo 372/0 保持。
 - **http.test 归因复测**：待最终报告（G2 收尾项，事件环路重构后）。
 
+### F2 轮已合入（3e164ad4 经 e26cecee 合入 master，2026-12-14）
+
+- **X15 全命令 usage 普查 DIFF 392→1**（431 用例 430 逐字节一致；唯一余 `::tcl::chan::pipe` 尾空格在 chan_io.rs——chan 面本轮空闲，随手收口）；单源机制 = fill_wrong_args registry usage 补齐 + argv0 调用名改写冻结 WrongArgsMsg + split 转发器头规范化 + alias TclInitRewriteEnsemble 对齐。
+- **oo 四小面全收**：oo::singleton（SingletonInstance mixin 前置 + destroy/cloned SINGLETON 错误码 + 活实例复查）、-errorstack 合成帧（`CALL {::oo::define ::C {...}}` + info level 0）、ObjN 树共享计数（Rc<Cell> 跨 interp 递进，oracle Obj20/40/41 面）、nextto 全形（CONTEXT_REQUIRED/LOOKUP OBJECT/CLASS 区分/CLASS_NOT_REACHABLE/THERE + args[2..] 转发）。ooNext2 +9、ooUtil +3。
+- **file 命令普查缺口**：file link 读链名/校验序、file 全子命令严格 arity、glob 零参/-path/选项面、vwait 零参=update、timerate 选项面+8 元列表、encoding profiles/user、array default 上限、info hostname、if 缺表达式、assemble 指令级 arity。
+- **合流后补修**：file rename/copy 选项吞尽无源 usize 下溢 panic（fCmd.test abort 根因）——oracle 四钉形对齐。
+- 门禁：unit 919/919、fCmd 231/0、unixFCmd 30/0、judge 97/97、sweep 0、fuzz 四 PASS、crash 134/134、stdlib 21/21、bench 8 OK、clock-gate 3/0、string 693/0、oo 372/0、io 480/0。
+
 ### F2 轮运行中（限额中断后 resume 2026-12-14）
 
 - **G2（feat/g2-smallfaces）**：通道写孤立代理判废单源（strict EILSEQ + tcl8/replace 出字表）与 VT(0x0b) 归位词间空白（tclCharTypeTable TYPE_SPACE 单律）两提交已落，余 http.test 归因复测 + 全门禁。

@@ -33,7 +33,7 @@ encoding: ERR
 env: env.test:	Total	32	Passed	12	Skipped	6	Failed	14
 error: error.test:	Total	326	Passed	318	Skipped	8	Failed	0
 eval: eval.test:	Total	12	Passed	12	Skipped	0	Failed	0
-event: event.test:	Total	65	Passed	29	Skipped	29	Failed	7
+event: event.test:	Total	65	Passed	28	Skipped	29	Failed	8
 exec: ERR
 execute: execute.test:	Total	157	Passed	79	Skipped	78	Failed	0
 expr-old: expr-old.test:	Total	461	Passed	430	Skipped	31	Failed	0
@@ -49,11 +49,11 @@ for: for.test:	Total	88	Passed	61	Skipped	24	Failed	3
 get: get.test:	Total	23	Passed	6	Skipped	17	Failed	0
 grapheme: ERR
 history: history.test:	Total	62	Passed	60	Skipped	0	Failed	2
-http11: ERR
+http11: http11.test:	Total	98	Passed	86	Skipped	12	Failed	0
 httpcookie: httpcookie.test:	Total	60	Passed	0	Skipped	60	Failed	0
 httpPipeline: httpPipeline.test:	Total	3992	Passed	0	Skipped	3992	Failed	0
 httpProxy: ERR
-http: ERR
+http: http.test:	Total	150	Passed	144	Skipped	6	Failed	0
 icu: icu.test:	Total	58	Passed	6	Skipped	0	Failed	52
 idna: idna.test:	Total	101	Passed	100	Skipped	0	Failed	1
 if-old: if-old.test:	Total	33	Passed	33	Skipped	0	Failed	0
@@ -63,7 +63,7 @@ incr: incr.test:	Total	69	Passed	69	Skipped	0	Failed	0
 indexObj: indexObj.test:	Total	65	Passed	0	Skipped	65	Failed	0
 info: info.test:	Total	288	Passed	283	Skipped	3	Failed	2
 init: init.test:	Total	37	Passed	26	Skipped	0	Failed	11
-interp: interp.test:	Total	390	Passed	281	Skipped	31	Failed	78
+interp: interp.test:	Total	390	Passed	286	Skipped	31	Failed	73
 ioCmd: ioCmd.test:	Total	377	Passed	274	Skipped	103	Failed	0
 iogt: iogt.test:	Total	17	Passed	0	Skipped	17	Failed	0
 io: io.test:	Total	884	Passed	481	Skipped	403	Failed	0
@@ -108,7 +108,7 @@ ooUtil: ooUtil.test:	Total	33	Passed	21	Skipped	0	Failed	12
 opt: opt.test:	Total	31	Passed	31	Skipped	0	Failed	0
 package: package.test:	Total	403	Passed	245	Skipped	8	Failed	150
 parseExpr: parseExpr.test:	Total	286	Passed	64	Skipped	219	Failed	3
-parseOld: parseOld.test:	Total	158	Passed	157	Skipped	0	Failed	1
+parseOld: parseOld.test:	Total	158	Passed	158	Skipped	0	Failed	0
 parse: parse.test:	Total	271	Passed	114	Skipped	149	Failed	8
 pid: pid.test:	Total	5	Passed	5	Skipped	0	Failed	0
 pkgMkIndex: pkgMkIndex.test:	Total	27	Passed	25	Skipped	2	Failed	0
@@ -138,7 +138,7 @@ source: source.test:	Total	23	Passed	15	Skipped	0	Failed	8
 split: split.test:	Total	18	Passed	18	Skipped	0	Failed	0
 stack: stack.test:	Total	3	Passed	2	Skipped	0	Failed	1
 stringObj: stringObj.test:	Total	85	Passed	0	Skipped	85	Failed	0
-string: string.test:	Total	1419	Passed	1375	Skipped	10	Failed	34
+string: string.test:	Total	1419	Passed	1397	Skipped	10	Failed	12
 subst: subst.test:	Total	71	Passed	71	Skipped	0	Failed	0
 switch: switch.test:	Total	144	Passed	144	Skipped	0	Failed	0
 tailcall: tailcall.test:	Total	40	Passed	26	Skipped	11	Failed	3

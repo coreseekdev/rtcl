@@ -67,7 +67,7 @@
 
 以下问题都在单个模块之上，改动会重塑所有权/边界，按约定先与用户确认方向：
 
-- **事件环路所有权（最高杠杆）**：tclsh 的事件是**线程级**的，回调携带其所有者解释器并在该解释器上求值；rtcl 每个 `Interp` 自带 `event_queue`/`next_event_id`，且解释器统一以 `&mut` 独占传递——跨解释器回调（child 的 `update` 期间执行 master 的 `after`，或 socket 阻塞 connect 的内嵌泵）无法安全重入。阻塞面：`interp-29.3.7c/8b/10b/11b`、`io-29.34` 类嵌套泵、跨 interp vwait。需要「事件环路 owner + 解释器句柄（内部可变性/注册表）」级重构。
+- **事件环路所有权（最高杠杆，用户两原则裁决 2026-12-13：「尽可能对齐 tclsh 行为」+「不允许跨解释器 callback，跨解释器经事件队列机制」→ 架构唯一确定 = 线程级事件队列 + 所有者句柄 + 顺序分派**）：队列从 Interp 内上移线程级（thread_local，graveyard 先例）；事件携带所有者 interp 句柄（id + Weak 存活检查，亡 interp 事件自弃 = tclsh Tcl_InterpDeleted bail 律）；分派单点顺序（任意 interp 的 update/vwait = 向线程队列要下一事件 → 句柄查所有者 → **在所有者上**求值——Tcl_DoOneEvent 语义，io-29.35 钉形自然成立）；消灭 `unsafe { &*src }` 裸指针树遍历泵；channel/fileevent 处理器保留为注册、触发改入队。解锁：interp-29.3.10b/11b 事件期 limit、io-29.34 嵌套泵、跨 interp vwait、http.test 泵集成面。**排期：A3c 已收官（io.test 481/0 全绿）即启动**。
 - **编译形状契约**：tclsh 由 compileProc 决定哪些命令 inline（`catch` 无结果变量/局部标量、`set/if/while`、`dict for`→dictFirst 特化）；rtcl 目前以运行期谓词对齐（`num_levels` 分派记账 + `control::catch_inlines`），行为已对齐但编译器未承担形状。**IR/字节码格式（opcode 集/编号/汇编文本/getbytecode 指令名）经用户裁定属可豁免对齐范围**：`assemble.test` 与 `namespace-55.2` 已入 known-skips（reopen = Tcl-ISA 兼容视图），不作为架构债务计量。
 - **Interp 状态骨架**：~130 字段单结构、`cmd_generation`/`tier1_epoch` 双失效纪元、eval 上下文散落；与事件可重入目标叠合（重构后重入面才可控）。
 - **表示层**：`Value` 无字符串共享/offset+len/延迟 host 串，`VarMap` Rc 键——bench 数据驱动。

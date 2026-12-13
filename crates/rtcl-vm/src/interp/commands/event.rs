@@ -463,25 +463,59 @@ fn after_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Enter the event loop and process events until the named variable is
 /// modified (set or unset).
 pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage(
-            "vwait",
-            2,
-            args.len(),
-            "vwait varName",
-        ));
+    // tclEvent.c VwaitObjCmd（1562-1571）：objc==2 且词非 `--` = legacy
+    // 单变量形；其余走选项窗口（非 `-` 词 break），余词全部作为变量名
+    // trace（1718-1730）。零变量（objc==1 或全选项）：1760-1768——
+    // numItems==0 && timeout==0 → any=1/DONT_WAIT = 单轮 update 语义，
+    // 立即返回空（f2/X15 普查钉形：`vwait` 成功）。
+    let legacy = args.len() == 2 && args[1].as_str() != "--";
+    let varnames: Vec<String> = if legacy {
+        vec![args[1].as_str().to_string()]
+    } else {
+        // 选项窗口（仅语义面用到的面：非 - 词 break，余词=变量名）。
+        // rtcl 事件泵暂无 -timeout/-readable 等通道面——这些词按 oracle
+        // 的选项表判读，未知选项按变量名路径走（oracle 同样把带 - 的
+        // 未知词当变量 trace 挂——`vwait -gorp` 挂等 -gorp 变量）。
+        let mut i = 1usize;
+        let mut out = Vec::new();
+        while i < args.len() {
+            if args[i].as_str().starts_with('-') && args[i].as_str() != "--" {
+                // 已知选项词（oracle vWaitOptionStrings）按序消费其参数，
+                // 保变量窗口对齐；无参数面落当前 rtcl 语义（忽略）。
+                match args[i].as_str() {
+                    "-timeout" | "-variable" | "-readable" | "-writable" => i += 2,
+                    "-all" | "-extended" | "-nofileevents" | "-noidleevents"
+                    | "-notimerevents" | "-nowindowevents" | "--" => i += 1,
+                    _ => {
+                        out.push(args[i].as_str().to_string());
+                        i += 1;
+                    }
+                }
+            } else {
+                if args[i].as_str() == "--" {
+                    i += 1;
+                }
+                break;
+            }
+        }
+        for v in &args[i.min(args.len())..] {
+            out.push(v.as_str().to_string());
+        }
+        out
+    };
+    if varnames.is_empty() {
+        // update 等价：单轮非阻塞泵。
+        let _ = process_events(interp, false, None)?;
+        if let Some(code) = interp.pending_exit.take() {
+            return Err(Error::exit(Some(code)));
+        }
+        return Ok(Value::empty());
     }
-    let varname = args[1].as_str();
     // tclEvent.c VwaitObjCmd：Tcl_TraceVar2(..., TCL_GLOBAL_ONLY)——
     // vwait 的变量**恒在全局命名空间**解析（裸名 = ::v，`ns::v` =
     // ::ns::v）。ns-eval 语境里裸 `vwait v` 盯 ::v，而 `after 100 set v 1`
     // 的回调亦在全局求值写 ::v（io-29.31 的 vwait 永等根因）。
-    let gvname = if varname.starts_with("::") {
-        varname.to_string()
-    } else {
-        format!("::{}", varname)
-    };
-
+    //
     // tclsh vwait = **写 trace** 律：事件写入即置旗——值轮询漏同值
     // 重写（timer-1.1.2 钉形）。**每次调用独占旗**（mark 前缀带调用
     // 序号）：嵌套 vwait（io-54.1/29.36.2 的 accept 内 vwait ::cli +
@@ -495,13 +529,24 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "proc ::__rtcl_vwait_mark {flag args} {uplevel #0 [list set $flag 1]}",
         );
     }
-    let quoted = crate::value::tcl_quote(&gvname);
     let flagq = crate::value::tcl_quote(&flag);
-    let _ = interp.eval(&format!(
-        "catch {{trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]}}; set {f} 0; trace add variable {v} write [list ::__rtcl_vwait_mark {f}]",
-        v = quoted,
-        f = flagq
-    ));
+    // 多变量（f2/X15 tclEvent.c:1718-1730）：每变量各挂同一 mark——
+    // 任一写置共享旗。trace 脚本逐变量展开。
+    let mut trace_script = format!("set {f} 0;", f = flagq);
+    for vn in &varnames {
+        let gvn = if vn.starts_with("::") {
+            vn.clone()
+        } else {
+            format!("::{}", vn)
+        };
+        let vq = crate::value::tcl_quote(&gvn);
+        trace_script.push_str(&format!(
+            "catch {{trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]}}; trace add variable {v} write [list ::__rtcl_vwait_mark {f}];",
+            v = vq,
+            f = flagq
+        ));
+    }
+    let _ = interp.eval(&trace_script);
 
     let outcome = (|| -> Result<Value> {
 
@@ -570,7 +615,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(Error::runtime(
                     format!(
                         "can't wait for variable \"{}\": would wait forever",
-                        varname
+                        varnames[0]
                     ),
                     ErrorCode::Generic,
                 ));
@@ -629,11 +674,21 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     Ok(Value::empty())
     })();
-    let _ = interp.eval(&format!(
-        "catch {{trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]}}",
-        v = quoted,
-        f = flagq
-    ));
+    let mut remove_script = String::new();
+    for vn in &varnames {
+        let gvn = if vn.starts_with("::") {
+            vn.clone()
+        } else {
+            format!("::{}", vn)
+        };
+        let vq = crate::value::tcl_quote(&gvn);
+        remove_script.push_str(&format!(
+            "catch {{trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]}};",
+            v = vq,
+            f = flagq
+        ));
+    }
+    let _ = interp.eval(&remove_script);
     crate::interp::eventloop::stop_restore(saved_flag, saved_hit);
     outcome
 }

@@ -198,17 +198,23 @@ pub(crate) fn init(interp: &mut Interp) {
     if let Some(info) = interp.namespaces.get_mut("::oo") {
         info.export_patterns = vec!["[a-z]*".to_string()];
     }
+    // 2c (tclOO.c:904 `++fPtr->tsdPtr->nsCount`): 同一解释器树的子解释器
+    // 从父树已消耗的 ObjN 计数续排（根 interp base=0 → Obj1..19；首子 interp
+    // 在 1 个用户对象后 base=20 → Obj21..39，首个用户对象 = Obj40）。
+    let base = interp.oo.cur_obj_id();
+    let boot_ns = |offset: usize| format!("::oo::Obj{}", base + offset);
     // ::oo child-namespace insertion order — solved (specs/tclhash fit
     // machinery) to reproduce tclsh 8.6.17's `namespace children ::oo` in
     // BOTH the fresh-boot state (15 children) and the oo4 x2 state (33
     // children after user objects); replay-verified.
     for ns in [
-        "::oo::Obj7", "::oo::Obj6", "::oo::define", "::oo::Obj10", "::oo::Helpers",
-        "::oo::Obj9", "::oo::Obj2", "::oo::InfoObject", "::oo::InfoClass",
-        "::oo::Obj5", "::oo::Obj1", "::oo::Obj3", "::oo::Obj8", "::oo::objdefine",
-        "::oo::Obj4",
+        boot_ns(7), boot_ns(6), "::oo::define".to_string(), boot_ns(10),
+        "::oo::Helpers".to_string(), boot_ns(9), boot_ns(2),
+        "::oo::InfoObject".to_string(), "::oo::InfoClass".to_string(),
+        boot_ns(5), boot_ns(1), boot_ns(3), boot_ns(8),
+        "::oo::objdefine".to_string(), boot_ns(4),
     ] {
-        interp.ensure_ns_path(ns);
+        interp.ensure_ns_path(&ns);
     }
 
     // ::oo::object — the root class.  `destroy` is its own (core) method so
@@ -239,11 +245,12 @@ pub(crate) fn init(interp: &mut Interp) {
         md.exported = exported;
         root.methods.push((core.to_string(), md));
     }
-    let root_ns = interp.oo.intern_name("::oo::Obj1");
+    let root_ns_str = boot_ns(1);
+    let root_ns = interp.oo.intern_name(&root_ns_str);
     let oid = interp.oo.intern_name("::oo::object");
-    interp.oo.obj_insert("::oo::object", OoObject::new_class(root_ns, 1, metaclass_id, root));
+    interp.oo.obj_insert("::oo::object", OoObject::new_class(root_ns, base + 1, metaclass_id, root));
     interp.oo.creation_order.push(oid);
-    interp.oo.record_ns_insert("::oo::Obj1");
+    interp.oo.record_ns_insert(&root_ns_str);
     interp.oo.ns_to_owner.insert(root_ns, oid);
 
     // ::oo::class — the metaclass.  Its instances are every class object:
@@ -271,10 +278,11 @@ pub(crate) fn init(interp: &mut Interp) {
         md.exported = exported;
         metaclass.methods.push((core.to_string(), md));
     }
-    let cls_ns = interp.oo.intern_name("::oo::Obj2");
-    interp.oo.obj_insert("::oo::class", OoObject::new_class(cls_ns, 2, metaclass_id, metaclass));
+    let cls_ns_str = boot_ns(2);
+    let cls_ns = interp.oo.intern_name(&cls_ns_str);
+    interp.oo.obj_insert("::oo::class", OoObject::new_class(cls_ns, base + 2, metaclass_id, metaclass));
     interp.oo.creation_order.push(metaclass_id);
-    interp.oo.record_ns_insert("::oo::Obj2");
+    interp.oo.record_ns_insert(&cls_ns_str);
     interp.oo.ns_to_owner.insert(cls_ns, metaclass_id);
 
     // ::oo::Slot — the slot class tclsh ships as a direct subclass of
@@ -332,13 +340,14 @@ pub(crate) fn init(interp: &mut Interp) {
             md.1.exported = false;
         }
     }
-    let slot_ns = interp.oo.intern_name("::oo::Obj3");
+    let slot_ns_str = boot_ns(3);
+    let slot_ns = interp.oo.intern_name(&slot_ns_str);
     let sid = interp.oo.intern_name("::oo::Slot");
     interp.oo.obj_insert(
         "::oo::Slot",
         OoObject::new_class(
             slot_ns,
-            3,
+            base + 3,
             metaclass_id,
             ClassPart {
                 superclasses: vec!["::oo::object".to_string()],
@@ -351,7 +360,7 @@ pub(crate) fn init(interp: &mut Interp) {
         ),
     );
     interp.oo.creation_order.push(sid);
-    interp.oo.record_ns_insert("::oo::Obj3");
+    interp.oo.record_ns_insert(&slot_ns_str);
     interp.oo.ns_to_owner.insert(slot_ns, sid);
 
     // The eleven slot objects (instances of ::oo::Slot, namespaces
@@ -385,47 +394,28 @@ pub(crate) fn init(interp: &mut Interp) {
         md.exported = false;
         md
     }
-    let slots: [(&str, &str, &str, bool); 11] = [
-        ("::oo::define::filter", "::oo::Obj4", "filter", false),
-        ("::oo::define::mixin", "::oo::Obj5", "mixin", true),
-        ("::oo::define::superclass", "::oo::Obj6", "superclass", true),
-        ("::oo::define::variable", "::oo::Obj7", "variable", false),
-        ("::oo::objdefine::filter", "::oo::Obj8", "filter", false),
-        ("::oo::objdefine::mixin", "::oo::Obj9", "mixin", true),
-        ("::oo::objdefine::variable", "::oo::Obj10", "variable", false),
-        (
-            "::oo::configuresupport::readableproperties",
-            "::oo::Obj11",
-            "readableproperties",
-            false,
-        ),
-        (
-            "::oo::configuresupport::writableproperties",
-            "::oo::Obj12",
-            "writableproperties",
-            false,
-        ),
-        (
-            "::oo::configuresupport::objreadableproperties",
-            "::oo::Obj13",
-            "objreadableproperties",
-            false,
-        ),
-        (
-            "::oo::configuresupport::objwritableproperties",
-            "::oo::Obj14",
-            "objwritableproperties",
-            false,
-        ),
+    let slots: [(&str, usize, &str, bool); 11] = [
+        ("::oo::define::filter", 4, "filter", false),
+        ("::oo::define::mixin", 5, "mixin", true),
+        ("::oo::define::superclass", 6, "superclass", true),
+        ("::oo::define::variable", 7, "variable", false),
+        ("::oo::objdefine::filter", 8, "filter", false),
+        ("::oo::objdefine::mixin", 9, "mixin", true),
+        ("::oo::objdefine::variable", 10, "variable", false),
+        ("::oo::configuresupport::readableproperties", 11, "readableproperties", false),
+        ("::oo::configuresupport::writableproperties", 12, "writableproperties", false),
+        ("::oo::configuresupport::objreadableproperties", 13, "objreadableproperties", false),
+        ("::oo::configuresupport::objwritableproperties", 14, "objwritableproperties", false),
     ];
     // ::oo::configuresupport — 9.1 boot 即建的 ns（tclOO.c
     // InitFoundation），4 个 property slot 对象住在这里。
     interp.ensure_ns_path("::oo::configuresupport");
     let slot_class_id = interp.oo.intern_name("::oo::Slot");
-    for (i, (key, ns, word, resolver)) in slots.into_iter().enumerate() {
-        let nid = interp.oo.intern_name(ns);
+    for (key, offset, word, resolver) in slots {
+        let ns_str = boot_ns(offset);
+        let nid = interp.oo.intern_name(&ns_str);
         let kid = interp.oo.intern_name(key);
-        let mut obj = OoObject::new(nid, i + 4, slot_class_id);
+        let mut obj = OoObject::new(nid, base + offset, slot_class_id);
         if !word.is_empty() {
             let mut methods: Vec<(String, MethodDef)> = vec![
                 ("Get".to_string(), slot_accessor(interp, kid, SLOT_GETTER, word)),
@@ -440,7 +430,7 @@ pub(crate) fn init(interp: &mut Interp) {
         interp.oo.obj_insert(key, obj);
         interp.oo.ns_to_owner.insert(nid, kid);
         interp.oo.creation_order.push(kid);
-        interp.oo.record_ns_insert(ns);
+        interp.oo.record_ns_insert(&ns_str);
         if !word.is_empty() {
             interp.oo.slot_words.insert(key.to_string(), word.to_string());
         }
@@ -538,39 +528,54 @@ pub(crate) fn init(interp: &mut Interp) {
     // oo::configurable.  singleton/abstract/configurable are metaclasses
     // (superclass oo::class); SingletonInstance and
     // configuresupport::configurable are plain classes.
-    let extra_classes: [(&str, &str, usize, &str); 5] = [
-        ("::oo::singleton", "::oo::Obj15", 15, "::oo::class"),
-        ("::oo::SingletonInstance", "::oo::Obj16", 16, "::oo::object"),
-        ("::oo::abstract", "::oo::Obj17", 17, "::oo::class"),
-        ("::oo::configuresupport::configurable", "::oo::Obj18", 18, "::oo::object"),
-        ("::oo::configurable", "::oo::Obj19", 19, "::oo::class"),
+    // tclOO.c:153-159/666-681:
+    // - ::oo::singleton 定义 `new`（exported）并 unexport `create` /
+    //   `createWithNamespace`（hidden 遮蔽）；
+    // - ::oo::SingletonInstance 定义 `<cloned>`（scope-0 internal）与
+    //   `destroy`（exported）——单源阻止单例销毁与克隆（TCL OO SINGLETON）。
+    let extra_classes: [(&str, usize, &str); 5] = [
+        ("::oo::singleton", 15, "::oo::class"),
+        ("::oo::SingletonInstance", 16, "::oo::object"),
+        ("::oo::abstract", 17, "::oo::class"),
+        ("::oo::configuresupport::configurable", 18, "::oo::object"),
+        ("::oo::configurable", 19, "::oo::class"),
     ];
-    for (key, ns, epoch, superclass) in extra_classes {
-        let nid = interp.oo.intern_name(ns);
+    for (key, offset, superclass) in extra_classes {
+        let ns_str = boot_ns(offset);
+        let nid = interp.oo.intern_name(&ns_str);
         let kid = interp.oo.intern_name(key);
+        let mut cls_part = ClassPart {
+            superclasses: vec![superclass.to_string()],
+            ..Default::default()
+        };
+        if key == "::oo::singleton" {
+            let mut m_new = builtin_method(interp, "new");
+            m_new.exported = true;
+            cls_part.methods.push(("new".to_string(), m_new));
+            cls_part.hidden.push("create".to_string());
+            cls_part.hidden.push("createWithNamespace".to_string());
+        } else if key == "::oo::SingletonInstance" {
+            let mut m_cloned = builtin_method(interp, "singleton_cloned");
+            m_cloned.exported = false;
+            let mut m_destroy = builtin_method(interp, "singleton_destroy");
+            m_destroy.exported = true;
+            cls_part.methods.push(("<cloned>".to_string(), m_cloned));
+            cls_part.methods.push(("destroy".to_string(), m_destroy));
+        }
         interp.oo.obj_insert(
             key,
-            OoObject::new_class(
-                nid,
-                epoch,
-                metaclass_id,
-                ClassPart {
-                    superclasses: vec![superclass.to_string()],
-                    ..Default::default()
-                },
-            ),
+            OoObject::new_class(nid, base + offset, metaclass_id, cls_part),
         );
         interp.oo.ns_to_owner.insert(nid, kid);
         interp.oo.creation_order.push(kid);
-        interp.oo.record_ns_insert(ns);
+        interp.oo.record_ns_insert(&ns_str);
         register_object_command(interp, key, cmd_oo_object);
     }
 
-    // tclsh 9.1 的 ObjN 计数器在用户代码前已消耗到 19（object/class/
-    // Slot=Obj1..3、11 个 slot=Obj4..14、singleton 系 5 个=Obj15..19；
-    // 可观察的核心名仍是 oo::object=Obj1 / oo::class=Obj2）。首个用户
-    // 对象是 ::oo::Obj20（tclsh 9.1.0 实测）。
-    interp.oo.next_obj_id = 19;
+    // tclsh 9.1 的 ObjN 计数器在用户代码前消耗 19 个（object/class/
+    // Slot=1..3、11 个 slot=4..14、singleton 系 5 个=15..19）。根 interp
+    // 首个用户对象为 ::oo::Obj20；子 interp 从父树计数续排（tclOO.c:904）。
+    interp.oo.ns_counter.set(base + 19);
 }
 
 /// Register one definition word as a native command under `ns`.

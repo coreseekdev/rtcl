@@ -127,9 +127,10 @@ fn if_inline_body_indices(interp: &Interp, args: &[Value]) -> Option<Vec<usize>>
 
 pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_msg(
-            "wrong # args: no expression after \"if\" argument",
-        ));
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: no expression after \"{}\" argument",
+            args[0].as_str()
+        )));
     }
 
     // The compiler's all-or-nothing inline decision, evaluated before any

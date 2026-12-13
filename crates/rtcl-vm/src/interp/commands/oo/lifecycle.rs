@@ -8,8 +8,7 @@ use crate::interp::error_code as ec;
 // ── create / new / destroy builtins ────────────────────────────────────
 
 pub(super) fn next_ns(interp: &mut Interp) -> u32 {
-    interp.oo.next_obj_id += 1;
-    let id = interp.oo.next_obj_id;
+    let id = interp.oo.alloc_obj_id();
     let mut buf = [0u8; 40];
     let prefix = b"::oo::Obj";
     buf[..9].copy_from_slice(prefix);
@@ -241,7 +240,7 @@ pub(super) fn create_class_delegate(
     let del_key_owned = format!("{}:: oo ::delegate", class_ns);
     let del_key_id = interp.oo.intern_name(&del_key_owned);
     let del_ns_id = next_ns(interp);
-    let del_epoch = interp.oo.next_obj_id;
+    let del_epoch = interp.oo.cur_obj_id();
     let oo_class_id = interp.oo.intern_name("::oo::class");
     interp.oo.objects.insert(
         del_key_id,
@@ -349,7 +348,10 @@ pub(super) fn oo_class_builtin_ctor(
     let level0 = interp.frame_level0_args.take();
     if call_args.len() > 1 {
         let head = if via_next {
-            "next".to_string()
+            // 2d（tclOOBasic.c:254 Tcl_WrongNumArgs(interp, skip, objv, ...)）：
+            // `next` 穿透 typed = "next"；`nextto` 穿透 typed = "nextto <class>"
+            // （已逐词 tcl_quote）。
+            typed.to_string()
         } else {
             // level0 头词数：new 形 = [类词, new]（无实例词）；create 形
             // = [类词, create, 实例词]。
@@ -385,6 +387,15 @@ pub(super) fn oo_class_builtin_ctor(
                 interp.oo.intern_name(interp.syms.borrow().get(interp.current_namespace));
             let prev_caller =
                 core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
+            // 2b（tclOOBasic.c:287-308）：合成 `{::oo::define <key> <script>}`
+            // 驱动 info level 0 与 -errorstack CALL 条目。
+            let synth_call = Value::from_list(&[
+                Value::from_str("::oo::define"),
+                Value::from_str(key),
+                script.clone(),
+            ])
+            .as_str()
+            .to_string();
             let r = run_define_script(
                 interp,
                 DefineTarget::Class(key.to_string()),
@@ -392,6 +403,7 @@ pub(super) fn oo_class_builtin_ctor(
                 "class",
                 2,
                 3,
+                Some(synth_call),
             );
             interp.oo.define_caller_ns = prev_caller;
             r
@@ -475,11 +487,13 @@ fn oo_create_inner(
         || class_hierarchy_contains(interp, class_str, "::oo::class");
     if let Some(c) = interp.oo.class_of(class_str) {
         if c.abstract_class {
+            crate::interp::commands::list::set_error_code(interp, &ec::lookup_method("create"));
             return Err(Error::Msg(
                 "unknown method \"create\": must be destroy".to_string(),
             ));
         }
         if c.singleton_class {
+            crate::interp::commands::list::set_error_code(interp, &ec::lookup_method("create"));
             return Err(Error::Msg(
                 "unknown method \"create\": must be destroy or new".to_string(),
             ));
@@ -509,12 +523,12 @@ fn oo_create_inner(
     }
     let ns_id = match ns_override {
         Some(ns) => {
-            interp.oo.next_obj_id += 1;
+            let _ = interp.oo.alloc_obj_id();
             interp.oo.intern_name(ns)
         }
         None => next_ns(interp),
     };
-    let epoch = interp.oo.next_obj_id;
+    let epoch = interp.oo.cur_obj_id();
     let class_id = interp.oo.intern_name(class_str);
     let mut created_delegate: Option<(u32, u32)> = None;
     if is_meta {
@@ -604,7 +618,25 @@ fn oo_create_inner(
             let prev_caller =
                 core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
             let shift = usize::from(ns_override.is_some());
-            let r = run_define_script(interp, DefineTarget::Class(canonical.clone()), &rest[1], "class", rest.len() + 1 + shift, rest.len() + 2 + shift);
+            // 2b（tclOOBasic.c:287-308）：oo::class create 同样经合成
+            // `{::oo::define <canonical> <script>}` 记 info level 0 与
+            // -errorstack CALL 条目。
+            let synth_call = Value::from_list(&[
+                Value::from_str("::oo::define"),
+                Value::from_str(&canonical),
+                rest[1].clone(),
+            ])
+            .as_str()
+            .to_string();
+            let r = run_define_script(
+                interp,
+                DefineTarget::Class(canonical.clone()),
+                &rest[1],
+                "class",
+                rest.len() + 1 + shift,
+                rest.len() + 2 + shift,
+                Some(synth_call),
+            );
             interp.oo.define_caller_ns = prev_caller;
             if let Err(e) = r {
                 if let Some((dk_id, dns_id)) = created_delegate {
@@ -711,7 +743,10 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
         ));
     }
     if let Some(inst) = existing {
-        return Ok(Value::from_str(&inst));
+        // tclOOBasic.c:1993: 仅活实例复用（rename "" 销毁后下次 new 重建）。
+        if interp.oo.obj_contains(&inst) {
+            return Ok(Value::from_str(&inst));
+        }
     }
     // D4：元类实例（类链含 ::oo::class——singleton 的 new 被
     // SingletonInstance 机制接管，不在此列）按类实体建模 + 构造器链
@@ -719,7 +754,7 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
     // mixin 补丁；有 = `next` 穿透或脚本被吞，oracle new-arity 面）。
     let is_meta_new = !is_singleton && class_hierarchy_contains(interp, class_str, "::oo::class");
     let ns_id = next_ns(interp);
-    let epoch = interp.oo.next_obj_id;
+    let epoch = interp.oo.cur_obj_id();
     let class_id = interp.oo.intern_name(class_str);
     with_oo_name(interp, ns_id, |interp, ns| {
         let tail = &ns[6..]; // "ObjN"
@@ -792,6 +827,16 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
             if let Some(c) = interp.oo.class_of_mut(class_str) {
                 c.singleton_instance = Some(ns.to_string());
             }
+            // 2a（tclOOBasic.c:2007-2034 MarkAsSingleton）：构造成功后把
+            // `::oo::SingletonInstance` 前置入实例的 mixins 列表（保留构造器
+            // 内设置的自定义 mixins 顺序），单源接入 destroy / <cloned> 守卫。
+            if let Some(o) = interp.oo.objects.get_mut(&ns_id) {
+                let mixins = &mut o.extra_mut().mixins;
+                if !mixins.iter().any(|m| m == "::oo::SingletonInstance") {
+                    mixins.insert(0, "::oo::SingletonInstance".to_string());
+                }
+            }
+            bump_mutation_stamp(interp);
         }
         Ok(Value::from_str(ns))
     })
@@ -1461,8 +1506,8 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         let full = qualify(&interp.syms.borrow().get(interp.current_namespace), &name);
         (name, full, None)
     } else {
-        interp.oo.next_obj_id += 1;
-        let name = format!("::oo::Obj{}", interp.oo.next_obj_id);
+        let id = interp.oo.alloc_obj_id();
+        let name = format!("::oo::Obj{}", id);
         (name.clone(), name, None)
     };
     ensure_parent_namespaces(interp, &full);
@@ -1494,13 +1539,13 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
             del_part,
         )
     };
-    interp.oo.next_obj_id += 1;
-    let new_ns = ns_override.unwrap_or_else(|| format!("::oo::Obj{}", interp.oo.next_obj_id));
+    let copy_id = interp.oo.alloc_obj_id();
+    let new_ns = ns_override.unwrap_or_else(|| format!("::oo::Obj{}", copy_id));
     let mut copy = source;
     copy.ns = interp.oo.intern_name(new_ns.as_str());
     // tclOO.c：指定 ns 的分配路径也 `++nsCount` 记 epoch（与 ObjN
     // 名同计数器，指定名只是不渲染 ObjN 后缀）。
-    copy.epoch = interp.oo.next_obj_id;
+    copy.epoch = copy_id;
     if let Some(cl) = copy.as_class_mut() {
         cl.delegate = None;
     }

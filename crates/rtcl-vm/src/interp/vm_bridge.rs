@@ -7,21 +7,67 @@ use crate::VmContext;
 use crate::interp::error_code as ec;
 
 impl Interp {
-    /// Tcl renders every arity error with the command's usage text; fill it
-    /// in from the registry when a builtin raised a bare WrongNumArgs
-    /// (tclsh prints `should be "set varName ?newValue?"`, never
-    /// `set 2 args`).
+    /// Tcl renders every arity error with the command's usage text and the
+    /// **invoked** argv0 (`Tcl_WrongNumArgs(interp, 1, objv, ...)`):
+    /// 1. Fill missing `usage: None` from the registry `command_meta`
+    ///    (checking invoked `cmd_name` and canonical `command`).
+    /// 2. Outside an active ensemble / ns-split rewrite (which owns its own
+    ///    head rewrite), substitute word 0 of `command` with `tcl_quote(cmd_name)`
+    ///    and freeze into `Error::WrongArgsMsg` so outer wrapper builtins
+    ///    (`eval`, `uplevel`, `catch`, `if`, …) never clobber an inner
+    ///    command's already-rendered wrong-args head.
     pub(crate) fn fill_wrong_args(&self, cmd_name: &str, result: Result<Value>) -> Result<Value> {
-        match result {
-            Err(Error::WrongNumArgs { command, expected, actual, usage: None }) => {
-                let usage = self.command_meta.get(cmd_name).and_then(|meta| {
+        let lookup_usage = |k: &str| -> Option<Box<str>> {
+            self.command_meta
+                .get(k)
+                .or_else(|| k.strip_prefix("::").and_then(|b| self.command_meta.get(b)))
+                .and_then(|meta| {
                     if meta.usage.is_empty() {
                         None
                     } else {
-                        Some(meta.usage.to_string())
+                        Some(meta.usage.into())
                     }
-                });
-                Err(Error::WrongNumArgs { command, expected, actual, usage: usage.map(Into::into) })
+                })
+        };
+        match result {
+            Err(Error::WrongNumArgs { command, expected, actual, usage }) => {
+                let usage = usage
+                    .or_else(|| lookup_usage(cmd_name))
+                    .or_else(|| lookup_usage(command.as_str()));
+                if self.ens_rewrite.is_none()
+                    && self.ns_split_head.is_none()
+                    && !cmd_name.is_empty()
+                {
+                    let rewritten_cmd = if self.oo.define_cmd_prefix.is_some() {
+                        command
+                    } else {
+                        let head = crate::value::tcl_quote(cmd_name);
+                        match command.split_once(' ') {
+                            Some((_, rest)) => format!("{head} {rest}"),
+                            None => head,
+                        }
+                    };
+                    return Err(Error::wrong_args_plain(&rewritten_cmd, expected, &usage));
+                }
+                Err(Error::WrongNumArgs { command, expected, actual, usage })
+            }
+            Err(e)
+                if self.ens_rewrite.is_none()
+                    && self.ns_split_head.is_none()
+                    && cmd_name.starts_with("::") =>
+            {
+                const P: &str = "wrong # args: should be \"";
+                let msg = e.message_text();
+                if let Some(rest) = msg.strip_prefix(P) {
+                    let bare = cmd_name.trim_start_matches("::");
+                    let first_word = rest.split([' ', '"']).next().unwrap_or("");
+                    if first_word == bare && first_word != cmd_name {
+                        return Err(super::commands::interp_cmd::rename_wrong_args(
+                            &e, cmd_name, false,
+                        ));
+                    }
+                }
+                Err(e)
             }
             other => other,
         }

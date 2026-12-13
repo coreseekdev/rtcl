@@ -18,10 +18,11 @@ pub(crate) fn tcl_err(msg: impl Into<String>) -> Error {
     Error::Msg(msg.into())
 }
 
-/// Tcl's wrong-#-args error text: `wrong # args: should be "name usage"`.
+/// Tcl's wrong-#-args error (`WrongNumArgs` so `fill_wrong_args` and
+/// `render_ens_wrong_args` substitute the invoked argv0 / ensemble head).
 #[allow(dead_code)]
 pub(crate) fn wrong_args(name: &str, usage: &str) -> Error {
-    tcl_err(format!("wrong # args: should be \"{} {}\"", name, usage))
+    Error::wrong_args_with_usage(name, 1, 0, usage)
 }
 
 /// 形态感知族 wrong-args（ARCH-TODO D1 主体，2026-12-06）：msg 首词 =

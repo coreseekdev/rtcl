@@ -1765,7 +1765,17 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             })?;
             // `info level 0` = the current frame itself even when it is a
             // level-transparent `next` frame (oo-7.6：体面仍是 "next")。
+            // 若最内层作用域是 `namespace eval` / `oo::define`（`ns_stack.len() >
+            // top_frame.ns_depth`，同 eval.rs:871 err_log_call 判据），先取
+            // `ns_level0.last()`（2b 钉形：Meta 构造器 `next` 驱动定义脚本内
+            // `info level 0` = `::oo::define ::D {...}`）。
             if n == 0 {
+                let frame_ns_depth = interp.frames.last().map(|f| f.ns_depth).unwrap_or(0);
+                if interp.ns_stack.len() > frame_ns_depth {
+                    if let Some(s) = interp.ns_level0.last() {
+                        return Ok(Value::from_str(s));
+                    }
+                }
                 if let Some(f) = interp.frames.iter().rev().find(|f| !f.is_ns_frame) {
                     return Ok(Value::from_str(
                         &crate::interp::frame_level0(f),
@@ -2044,6 +2054,13 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             })
         }
         "hostname" => {
+            // tclCmdAH.c Tcl_HostnameCmd：objc>1 → WrongNumArgs NULL
+            // （should be "info hostname"，f2/X15 普查钉形）。
+            if args.len() != 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "info hostname", 2, args.len(), "",
+                ));
+            }
             #[cfg(feature = "std")]
             {
                 let name = hostname_get();
@@ -3085,8 +3102,8 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         match op.as_str() {
             "push" => {
                 if arity != 2 {
-                    return Err(Error::wrong_args_with_usage(
-                        "push", 2, arity, "value",
+                    return Err(Error::wrong_args_msg(
+                        "wrong # args: should be \"push value\"",
                     ));
                 }
                 // push stores the word's VALUE (literal text for literal
@@ -3100,7 +3117,9 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "swap" => raw.push(RawAsmIns::Swap),
             "over" => {
                 if arity != 2 {
-                    return Err(crate::interp::usage::wrong_args("over", 2, arity));
+                    return Err(Error::wrong_args_msg(
+                        "wrong # args: should be \"over count\"",
+                    ));
                 }
                 let text = assemble_operand(interp, &cmd.words[1])?;
                 let n = tcl_get_int(&text).ok_or_else(|| {
@@ -3114,8 +3133,8 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "nop" => raw.push(RawAsmIns::Nop),
             "invokeStk" => {
                 if arity != 2 {
-                    return Err(Error::wrong_args_with_usage(
-                        "invokeStk", 2, arity, "invokeStk count",
+                    return Err(Error::wrong_args_msg(
+                        "wrong # args: should be \"invokeStk count\"",
                     ));
                 }
                 let text = assemble_operand(interp, &cmd.words[1])?;
@@ -3129,16 +3148,16 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             "jump" | "jump4" => {
                 if arity != 2 {
-                    return Err(Error::wrong_args_with_usage(
-                        "jump", 2, arity, "jump label",
+                    return Err(Error::wrong_args_msg(
+                        "wrong # args: should be \"jump label\"",
                     ));
                 }
                 raw.push(RawAsmIns::Jump(assemble_operand(interp, &cmd.words[1])?));
             }
             "beginCatch" => {
                 if arity != 2 {
-                    return Err(Error::wrong_args_with_usage(
-                        "beginCatch", 2, arity, "beginCatch label",
+                    return Err(Error::wrong_args_msg(
+                        "wrong # args: should be \"beginCatch label\"",
                     ));
                 }
                 raw.push(RawAsmIns::BeginCatch(assemble_operand(
@@ -3149,8 +3168,8 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "endCatch" => raw.push(RawAsmIns::EndCatch),
             "label" => {
                 if arity != 2 {
-                    return Err(Error::wrong_args_with_usage(
-                        "label", 2, arity, "label name",
+                    return Err(Error::wrong_args_msg(
+                        "wrong # args: should be \"label name\"",
                     ));
                 }
                 raw.push(RawAsmIns::Label(assemble_operand(interp, &cmd.words[1])?));

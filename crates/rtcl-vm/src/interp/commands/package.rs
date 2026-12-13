@@ -9,9 +9,10 @@ use crate::value::Value;
 
 pub fn cmd_package(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
+        // tclPkg.c:1090：WrongNumArgs 词 = "option ?arg ...?"（f2/X15）。
         return Err(Error::wrong_args_with_usage(
             "package", 2, args.len(),
-            "subcommand ?arg ...?",
+            "option ?arg ...?",
         ));
     }
 

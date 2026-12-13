@@ -284,9 +284,11 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "getdef" | "getwithdefault" => {
             if args.len() < 5 {
                 // The usage names the INVOKED spelling (dict-26.7 vs
-                // dict-27.7 pin both forms).
-                return Err(Error::wrong_args_with_usage(
-                    format!("dict {}", subcmd),
+                // dict-27.7 pin both forms), and respects ns_split_head
+                // when invoked via `::tcl::dict::getdef|getwithdefault`.
+                return Err(dict_wrong_usage(
+                    interp,
+                    subcmd,
                     4,
                     args.len(),
                     "dictionary ?key ...? key default",
@@ -590,7 +592,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "incr",
                     4,
                     args.len(),
-                    "dictVariable key ?increment?",
+                    "dictVarName key ?increment?",
                 ));
             }
             let var_name = args[2].as_str();
@@ -684,7 +686,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "with",
                     4,
                     args.len(),
-                    "dictVariable ?key ...? body",
+                    "dictVarName ?key ...? script",
                 ));
             }
             let var_name = args[2].as_str();

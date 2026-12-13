@@ -32,7 +32,9 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 #[cfg(feature = "file")]
 pub fn cmd_pwd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 1 {
-        return Err(Error::wrong_args("pwd", 1, args.len()));
+        // tclCmdAH.c Tcl_PwdObjCmd：WrongNumArgs(..., NULL)——空 usage
+        // 词，should be "pwd" 无尾（f2/X15 普查钉形）。
+        return Err(Error::wrong_args_with_usage("pwd", 1, args.len(), ""));
     }
     Ok(Value::from_str(&interp.host_fs.pwd()))
 }

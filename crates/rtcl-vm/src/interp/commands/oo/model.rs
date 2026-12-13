@@ -736,7 +736,10 @@ impl OoCaches {
 /// All OO state, hanging off [`Interp`].
 #[derive(Debug, Default)]
 pub(crate) struct OoState {
-    pub next_obj_id: usize,
+    /// 跨子解释器共享的 `::oo::ObjN` / `creationid` 分配器（tclOO.c:904
+    /// `++fPtr->tsdPtr->nsCount`——同一解释器树的父/子 interp 共享同一
+    /// `Rc<Cell<usize>>`，独立 `Interp::new()` 各自从 0 起步保单测确定性）。
+    pub ns_counter: Rc<std::cell::Cell<usize>>,
     /// 零泄漏连续字符串驻留器（`perf_guard::StringArena`）：随 `Interp` Drop 整体回收，
     /// 无 `Box::leak`、无 `Rc<RefCell<...>>`、无每桶堆 `Vec`。
     pub interner: perf_guard::StringArena,
@@ -863,15 +866,33 @@ pub(crate) struct OoState {
 impl OoState {
     /// 新实例（`interner` 为单份 `perf_guard::StringArena`，预驻留 `"::"`）。
     pub(crate) fn new() -> Self {
+        Self::new_with_counter(Rc::new(std::cell::Cell::new(0)))
+    }
+
+    /// 共享 `ns_counter` 的新实例（子解释器 `interp create` 继承父树计数器）。
+    pub(crate) fn new_with_counter(ns_counter: Rc<std::cell::Cell<usize>>) -> Self {
         let mut interner = perf_guard::StringArena::new();
         let root_ns_id = interner.intern("::").as_u32();
         let empty_id = interner.intern("").as_u32();
         OoState {
+            ns_counter,
             interner,
             root_ns_id,
             empty_id,
             ..Default::default()
         }
+    }
+
+    #[inline]
+    pub(crate) fn alloc_obj_id(&self) -> usize {
+        let next = self.ns_counter.get() + 1;
+        self.ns_counter.set(next);
+        next
+    }
+
+    #[inline]
+    pub(crate) fn cur_obj_id(&self) -> usize {
+        self.ns_counter.get()
     }
 
     /// 按名字查实体（只读）。

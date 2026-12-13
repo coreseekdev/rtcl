@@ -1093,7 +1093,21 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                     let arg = args[5].as_str().to_string();
                     let target = resolve_object_key(interp, &arg);
                     match target {
-                        Some(t) => object_is_instance_of(interp, &key, t),
+                        Some(t) => {
+                            // tclOOInfo.c:627-635 `IsType`：只看 `selfCls`
+                            //（实例化类）的可达性——对象 mixins 不参与
+                            //（2a 探针钉形：SingletonInstance mixin 实例
+                            // `typeof ::oo::SingletonInstance` = 0）。
+                            let obj = interp.oo.obj_get(&key);
+                            match obj {
+                                Some(o) => class_hierarchy_contains(
+                                    interp,
+                                    interp.oo.name_of(o.class),
+                                    t,
+                                ),
+                                None => false,
+                            }
+                        }
                         None => false,
                     }
                 }

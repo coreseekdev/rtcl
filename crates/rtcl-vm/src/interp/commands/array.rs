@@ -532,7 +532,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Three words (no option value pair): the `default`-level
             // usage text wins (pinned: `array default set` -> `array
             // default option arrayName ?value?`).
-            if args.len() < 4 {
+            if args.len() < 4 || args.len() > 5 {
                 set_error_code(interp, ec::TCL_WRONGARGS);
                 return Err(Error::wrong_args_with_usage(
                     "array",

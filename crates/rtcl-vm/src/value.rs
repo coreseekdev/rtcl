@@ -623,6 +623,19 @@ const RC_IMMORTAL: u32 = u32::MAX;
 const TIP280_HAS_CL: u8 = 1 << 0;
 const TIP280_HAS_LA: u8 = 1 << 1;
 const TIP280_CANONICAL_LIST: u8 = 1 << 2;
+/// tclStringObj.c 的 SetStringFromAny 位（Tcl 9.1 `tclStringType`）：
+/// char 级操作把主体转成 string 型（string-4.16 机制族，oracle 钉形
+/// 2026-12-13——string index/length/range/first/last/wordend/wordstart/
+/// reverse/map/replace/is*/append、带 match 变量/-inline/-indices 的
+/// regexp 都置位；match/trim 族/case 族/split/equal/compare/expr eq/
+/// format/scan/无变量 regexp 不置位）。
+const REP_FLAG_STRING_TYPE: u8 = 1 << 3;
+/// `obj->bytes == NULL` 位（无字节表示态）：regexp match 变量、string
+/// map 结果等以 unicode 路径构造的值在 oracle 里尚无字节表示——
+/// `tcl::unsupported::representation` 报 "no string representation"。
+/// 字节级读（compare/equal/trim 族/case 族/encoding convertto/binary
+/// 编解码）落地清位；char 级读（index/length/range/first/match）不清。
+const REP_FLAG_NO_STR_REP: u8 = 1 << 4;
 
 thread_local! {
     /// TIP #280 (`lineCLPtr` in `tclObj.c`): maps `ValueInner` heap address to
@@ -2157,6 +2170,93 @@ impl Value {
         unsafe { (*self.heap_ptr()).has_str() }
     }
 
+    // ── rep 纯度面（tclStringObj.c SetStringFromAny / obj->bytes 位，
+    //    string-4.16 机制族；状态语义见 REP_FLAG_* 常量注）──────────
+
+    /// 主体已被 char 级操作转成 string 型（`tclStringType`）。
+    #[inline]
+    pub fn is_string_typed(&self) -> bool {
+        if self.is_imm() || self.is_unset() {
+            return false;
+        }
+        let p = self.heap_ptr();
+        unsafe { ((*p).tip280_flags.get() & REP_FLAG_STRING_TYPE) != 0 }
+    }
+
+    /// 置 string 型位（共享值上直接置——Tcl 对共享 obj 的类型转换同
+    /// 律，shimmer 可见于字面量常量表）。
+    #[inline]
+    pub fn mark_string_type(&self) {
+        if self.is_imm() || self.is_unset() {
+            return;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            let f = (*p).tip280_flags.get();
+            if f & REP_FLAG_STRING_TYPE == 0 {
+                (*p).tip280_flags.set(f | REP_FLAG_STRING_TYPE);
+            }
+        }
+    }
+
+    /// 无字节表示态（oracle `obj->bytes == NULL`）。
+    #[inline]
+    pub fn lacks_str_rep(&self) -> bool {
+        if self.is_imm() || self.is_unset() {
+            return false;
+        }
+        let p = self.heap_ptr();
+        unsafe { ((*p).tip280_flags.get() & REP_FLAG_NO_STR_REP) != 0 }
+    }
+
+    /// 以「string 型 + 无字节表示」建值（oracle 里 regexp match 变量、
+    /// string map 结果的构造位：unicode 路径产出的新 obj，bytes 尚未
+    /// 生成）。数据仍存 `str_data`（rtcl 的唯一字符存储），本位只登记
+    /// oracle 的生命周期视图；字节级读经 [`Value::materialize_str_rep`]
+    /// 清位。
+    #[inline]
+    pub fn new_string_no_rep(s: &str) -> Self {
+        let v = Value::from_str(s);
+        v.mark_string_type();
+        v.mark_no_str_rep();
+        v
+    }
+
+    /// 置无字节表示位（`new_string_no_rep` 的拆分形，给在既有值上打
+    /// 标的调用点用）。
+    #[inline]
+    fn mark_no_str_rep(&self) {
+        if self.is_imm() || self.is_unset() {
+            return;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            let f = (*p).tip280_flags.get();
+            if f & REP_FLAG_NO_STR_REP == 0 {
+                (*p).tip280_flags.set(f | REP_FLAG_NO_STR_REP);
+            }
+        }
+    }
+
+    /// 字节表示落地：oracle 的字节级读（TclGetString 族——compare/
+    /// equal/trim 族/case 族/encoding convertto/binary 编解码）在
+    /// bytes==NULL 的 obj 上生成字节表示。由字节级命令显式调用；
+    /// **不**挂在 `as_str`（char 级读——index/length/range/first/
+    /// match——在 oracle 里不落地，pin4/pin5 钉形）。
+    #[inline]
+    pub fn materialize_str_rep(&self) {
+        if self.is_imm() || self.is_unset() {
+            return;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            let f = (*p).tip280_flags.get();
+            if f & REP_FLAG_NO_STR_REP != 0 {
+                (*p).tip280_flags.set(f & !REP_FLAG_NO_STR_REP);
+            }
+        }
+    }
+
     /// True when this value is a canonical Tcl list (built from list ops,
     /// matching Tcl 9.1 `TclListObjIsCanonical`).
     #[inline]
@@ -3207,10 +3307,12 @@ fn junk_error(s: &str, i: usize, kind: &str, dict: bool) -> ListParseError {
     }
 }
 
-/// STR_IS_DICT 的 failindex 步进（tclCmdMZ.c:1707-1745 源移植）：
-/// 逐元素 `find_element`（dict 模式）前进；首败偏移 = 元素起点
-/// （:1737 的前导空白再跳）。全部走通 = None。
-pub(crate) fn list_first_element_fail_offset(s: &str) -> Option<usize> {
+/// `string is list/dict -failindex` 的首败偏移步进（tclCmdMZ.c
+/// STR_IS_LIST :1877-1927 / STR_IS_DICT :1707-1745 源移植）：逐元素
+/// `find_element` 前进；首败偏移 = 元素起点的**字符**数（:1918 前导
+/// 空白再跳、:1922 Tcl_GetCharLength——\uABCD 算 1 字符，字节偏移会是
+/// 4）。全部走通 = None。
+pub(crate) fn list_first_element_fail_offset(s: &str, dict: bool) -> Option<usize> {
     let b = s.as_bytes();
     let mut i = 0usize;
     while i < b.len() {
@@ -3221,7 +3323,7 @@ pub(crate) fn list_first_element_fail_offset(s: &str) -> Option<usize> {
         if j >= b.len() {
             return None;
         }
-        match find_element(s, j, true) {
+        match find_element(s, j, dict) {
             Ok((_, next)) => i = next,
             Err(_) => return Some(s[..j].chars().count()),
         }
@@ -3376,9 +3478,14 @@ fn utf8_len(b: u8) -> usize {
     }
 }
 
-/// Scan the backslash sequence starting at `s[i]` (which must be `\\`),
+/// Scan the backslash sequence starting at `s[i]` (which must be `\`),
 /// following Tcl's `TclParseBackslash` rules. Returns the number of bytes
 /// consumed (including the backslash) and the substituted text.
+///
+/// 解码本体 = `rtcl_parser::decode_backslash_chars_ex`（tclParse.c
+/// 单源——rtcl-parser escape.rs；此前本函数的 \u 成对合并/孤立代理折叠
+/// FFFD 与词解析器不一致，\U 溢出停位规则也分叉，2026-12-13 统一）。
+/// `\`+换行续行单独走字节循环（空白游程无界，字符窗覆盖不了）。
 fn scan_backslash(s: &str, i: usize) -> (usize, String) {
     let b = s.as_bytes();
     debug_assert!(b[i] == b'\\');
@@ -3386,100 +3493,31 @@ fn scan_backslash(s: &str, i: usize) -> (usize, String) {
         // Lone trailing backslash stays a backslash.
         return (1, "\\".to_string());
     }
-    let c = b[i + 1];
-    match c {
-        b'a' => (2, "\x07".to_string()),
-        b'b' => (2, "\x08".to_string()),
-        b'f' => (2, "\x0c".to_string()),
-        b'n' => (2, "\n".to_string()),
-        b'r' => (2, "\r".to_string()),
-        b't' => (2, "\t".to_string()),
-        b'v' => (2, "\x0b".to_string()),
-        b'x' => {
-            let mut val: u32 = 0;
-            let mut n = 0;
-            while n < 2 && i + 2 + n < b.len() && (b[i + 2 + n] as char).is_ascii_hexdigit() {
-                val = val * 16 + (b[i + 2 + n] as char).to_digit(16).unwrap_or(0);
-                n += 1;
-            }
-            if n == 0 {
-                (2, "x".to_string())
-            } else {
-                let ch = char::from_u32(val & 0xff).unwrap_or('\u{fffd}');
-                (2 + n, ch.to_string())
-            }
+    if b[i + 1] == b'\n' {
+        // Backslash-newline and following spaces/tabs collapse to one space.
+        let mut j = i + 2;
+        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
+            j += 1;
         }
-        b'u' | b'U' => {
-            let max_digits = if c == b'u' { 4 } else { 8 };
-            let mut val: u32 = 0;
-            let mut n = 0;
-            while n < max_digits && i + 2 + n < b.len() && (b[i + 2 + n] as char).is_ascii_hexdigit()
-            {
-                val = val
-                    .saturating_mul(16)
-                    .saturating_add((b[i + 2 + n] as char).to_digit(16).unwrap_or(0));
-                n += 1;
-            }
-            if n == 0 {
-                return (2, (c as char).to_string());
-            }
-            // Combine a \u high surrogate with a following \u low surrogate.
-            if c == b'u'
-                && n == 4
-                && (0xd800..0xdc00).contains(&val)
-                && i + 2 + n + 1 < b.len()
-                && b[i + 2 + n] == b'\\'
-                && b[i + 2 + n + 1] == b'u'
-            {
-                let lo_start = i + 2 + n + 2;
-                let mut low: u32 = 0;
-                let mut m = 0;
-                while m < 4 && lo_start + m < b.len() && (b[lo_start + m] as char).is_ascii_hexdigit()
-                {
-                    low = low * 16 + (b[lo_start + m] as char).to_digit(16).unwrap_or(0);
-                    m += 1;
-                }
-                if m == 4 && (0xdc00..0xe000).contains(&low) {
-                    let combined = ((val & 0x3ff) << 10 | (low & 0x3ff)) + 0x10000;
-                    let ch = char::from_u32(combined).unwrap_or('\u{fffd}');
-                    return (2 + n + 2 + m, ch.to_string());
-                }
-            }
-            if (0xd800..0xe000).contains(&val) {
-                return (2 + n, '\u{fffd}'.to_string());
-            }
-            let ch = char::from_u32(val).unwrap_or('\u{fffd}');
-            (2 + n, ch.to_string())
-        }
-        b'0'..=b'7' => {
-            let mut val: u32 = (c - b'0') as u32;
-            let mut n = 1;
-            while n < 3 && i + 1 + n < b.len() && matches!(b[i + 1 + n], b'0'..=b'7') {
-                // Tcl only takes a third octal digit when the value stays < 256.
-                if n == 2 && val >= 0x20 {
-                    break;
-                }
-                val = val * 8 + (b[i + 1 + n] - b'0') as u32;
-                n += 1;
-            }
-            let ch = char::from_u32(val & 0xff).unwrap_or('\u{fffd}');
-            (1 + n, ch.to_string())
-        }
-        b'\n' => {
-            // Backslash-newline and following spaces/tabs collapse to one space.
-            let mut j = i + 2;
-            while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
-                j += 1;
-            }
-            (j - i, " ".to_string())
-        }
-        _ => {
-            // Unknown escape: the backslash quotes the following character.
-            let ch_len = utf8_len(c);
-            let end = (i + 1 + ch_len).min(b.len());
-            (1 + (end - (i + 1)), s[i + 1..end].to_string())
-        }
+        return (j - i, " ".to_string());
     }
+    let rest = &s[i + 1..];
+    let mut buf = ['\0'; 10];
+    let mut n = 0usize;
+    for c in rest.chars() {
+        if n >= buf.len() {
+            break;
+        }
+        buf[n] = c;
+        n += 1;
+    }
+    let (ch, used, _byte) = rtcl_parser::decode_backslash_chars_ex(&buf[..n]);
+    // 字节推进 = 反斜杠 + 前 used 个字符的 UTF-8 宽度和。
+    let mut adv = 1usize;
+    for c in rest.chars().take(used) {
+        adv += c.len_utf8();
+    }
+    (adv, ch.to_string())
 }
 
 /// Format an integer directly into an uninitialized 20-byte stack buffer,

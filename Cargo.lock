@@ -4618,6 +4618,7 @@ name = "rtcl-parser"
 version = "0.1.0"
 dependencies = [
  "rtcl-ir",
+ "rtcl-unicode",
 ]
 
 [[package]]

@@ -3294,9 +3294,9 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // %c 接受完整 Unicode——0x10000 → U+10000 单字符；size 修饰
                 // 符不窄化（%hc/%lc 0x10000 均 65536）；负数与 >0x10FFFF
                 // → U+FFFD；超 i64 的 bignum 报 ARITH IOVERFLOW（非
-                // expected integer）。代理区 rtcl 字符串层（Rust String）
-                // 不可存独代理 → 同 U+FFFD（oracle 可存但 puts 报 invalid
-                // multibyte，语料不钉此面）。
+                // expected integer）。孤立代理码点经 rtcl-unicode 桥落
+                // 内部字符（+0x800，string_surrogate_lone91 钉形：
+                // `format %c 0xD93D` eq `"\uD93D"`）。
                 let v = match parse_tcl_int_strict(arg.as_str()) {
                     Some(v) => v,
                     None => {
@@ -3321,7 +3321,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     );
                 }
                 if (0..=0x10FFFF).contains(&v) {
-                    char::from_u32(v as u32).unwrap_or('\u{FFFD}').to_string()
+                    rtcl_unicode::surrogate_to_internal(v as u32).to_string()
                 } else {
                     '\u{FFFD}'.to_string()
                 }
@@ -4639,6 +4639,11 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(Error::Msg(format!("unknown encoding \"{}\"", name)));
             }
             let data = rest[rest.len() - 1].as_str();
+            if !from {
+                // 字节级读落地（rep 纯度面，pin5 then_enc oracle 钉形：
+                // no-rep match 变量经 encoding convertto → string 1）。
+                rest[rest.len() - 1].materialize_str_rep();
+            }
             if from {
                 let bytes = byte_str_to_bytes(data);
                 match crate::encoding::decode_checked(&bytes, &name) {

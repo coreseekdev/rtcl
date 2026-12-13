@@ -111,9 +111,13 @@ fn parse_hex_chars(chars: &[char], max: usize) -> (u32, usize) {
     (result, count)
 }
 
-/// `\u`/`\U` 值编码：9.1 全 Unicode（代理区/越界 → U+FFFD）。
+/// `\u`/`\U` 值编码：9.1 概念字符串是码点序列——孤立代理 U+D800..U+DFFF
+/// 各自为**独立字符**（不合并成对、不折叠 U+FFFD；oracle 钉形：
+/// `string length "\uD83D\uDE02"` = 2、string-21.23/24/25 trim 面）。
+/// Rust String 装不下代理码点 → rtcl-unicode 桥（+0x800 平移
+/// E000..E7FF，双射保序）为全仓库单源；越界值仍 U+FFFD。
 fn escape_char(value: u32) -> char {
-    char::from_u32(value).unwrap_or('\u{FFFD}')
+    rtcl_unicode::surrogate_to_internal(value)
 }
 
 /// Process a backslash escape at the cursor. Consumes the `\` and the escape

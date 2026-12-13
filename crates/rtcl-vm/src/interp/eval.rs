@@ -2304,14 +2304,26 @@ pub(crate) fn cmd_unsupported_representation(
         format!(
             "value is a {tn} with a refcount of 2, object pointer at 0x{ptr:x}, internal representation: {tn}, no string representation"
         )
+    } else if v.lacks_str_rep() {
+        // obj->bytes == NULL 位（string-4.16 机制族：regexp match 变量、
+        // string map 结果——oracle 报 no string representation，且**不
+        // 得**在此物化：representation 是纯读命令）。
+        let name = if v.is_string_typed() { "string" } else { "pure string" };
+        format!(
+            "value is a {name} with a refcount of 2, object pointer at 0x{ptr:x}, no string representation"
+        )
     } else {
+        // 类型词 = oracle typePtr->name：char 级操作转成的 string 型
+        // 值报 "string"（string-4.16：regexp 主体 {string 1}），字面量
+        // 等未转型值仍 "pure string"（probes/unsupported_matrix 钉形）。
+        let name = if v.is_string_typed() { "string" } else { "pure string" };
         let sv = v.as_str();
         // tclsh Tcl_AppendLimitedToObj(limit=16, "...")：>16 字节截为
         // 前 13 字符 + "..."（UtfPrev 对齐，ASCII = 13+3=16）。
         let head: String = sv.chars().take(13).collect();
         let dots = if sv.chars().count() > 16 { "..." } else { "" };
         format!(
-            "value is a pure string with a refcount of 2, object pointer at 0x{ptr:x}, string representation \"{head}{dots}\""
+            "value is a {name} with a refcount of 2, object pointer at 0x{ptr:x}, string representation \"{head}{dots}\""
         )
     };
     Ok(Value::from_str(&text))

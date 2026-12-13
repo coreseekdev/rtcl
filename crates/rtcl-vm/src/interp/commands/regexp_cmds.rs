@@ -186,7 +186,13 @@ fn expand_unicode_escapes(pat: &str) -> (String, bool) {
                 continue;
             }
             match char::from_u32(v) {
-                Some(ch) => out.push_str(&regex_escape(&ch.to_string())),
+                // 孤立代理桥（oracle 钉形：regexp {\uD93D} 匹配含同码点的
+                // 主体——2026-12-13 probe）：\u/U 码点经 rtcl-unicode 桥落
+                // 内部字符，与主体侧同一恒等面。
+                Some(_) => {
+                    let ch = rtcl_unicode::surrogate_to_internal(v);
+                    out.push_str(&regex_escape(&ch.to_string()));
+                }
                 // 代理区（U+D800..DFFF）在 Tcl 中永不匹配；Rust 字符串
                 // 也不能含代理。类内没有"永不匹配元素"的表示，用
                 // U+10FFFF 占位（实际文本几乎不会包含）。
@@ -2339,6 +2345,13 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     let full_string = args[i + 1].as_str();
     let var_args = &args[i + 2..];
+    // rep 纯度面（string-4.16 机制族，pin7 oracle 钉形）：带 match 变量/
+    // -inline/-indices 的 regexp 把主体转成 string 型——无论命中与否
+    //（regNoHitSubj = string 1）；无变量的裸 regexp 不转型
+    //（regNoVarSubj = pure 1）。
+    if inline || indices || !var_args.is_empty() {
+        args[i + 1].mark_string_type();
+    }
 
     let char_len = char_len(full_string);
     let char_start = match &start_offset {
@@ -2445,7 +2458,11 @@ fn set_match_var_groups(
                         )),
                     )?;
                 } else {
-                    interp.set_var(var.as_str(), Value::from_str(&full[s..e]))?;
+                    // match 变量 = Tcl_GetRange 结果：string 型 + 无字节
+                    // 表示（oracle regVar 的 m = {string 0}——
+                    // tclRegexp.c 经 unicode 路径构造，bytes 未生成；
+                    // string-4.16 钉形本体）。
+                    interp.set_var(var.as_str(), Value::new_string_no_rep(&full[s..e]))?;
                 }
             }
             None => {

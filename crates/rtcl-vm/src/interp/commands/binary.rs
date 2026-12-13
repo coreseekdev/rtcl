@@ -36,7 +36,11 @@ fn string_to_bytes(s: &str) -> Vec<u8> {
 /// `TCL VALUE BYTES`。
 fn check_latin1(interp: &mut Interp, s: &str) -> Result<()> {
     for (i, c) in s.chars().enumerate() {
-        let cp = c as u32;
+        // 桥区字符（孤立代理的内部平移）映回**原码点**再作 Latin-1 界
+        // 检查——oracle 钉形（string_surrogate_lone91）：
+        // `binary encode hex "\uD93D"` 报 `... was 0xd93d`（不是桥值）。
+        let cp = rtcl_unicode::surrogate_from_internal(c)
+            .unwrap_or_else(|| c as u32);
         if cp > 0xFF {
             set_error_code(interp, ec::TCL_VALUE_BYTES);
             return Err(tcl_err(format!(
@@ -223,6 +227,7 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             b'a' | b'A' => {
                 let arg = args.get(argi).ok_or_else(not_enough_args)?;
                 argi += 1;
+                arg.materialize_str_rep(); // 字节级读落地（rep 纯度面，pin5 then_binfmt）
                 let chars: Vec<char> = arg.as_str().chars().collect();
                 let count = if f.star { chars.len() } else { f.count.unwrap_or(1) };
                 if pos.saturating_add(count) > MAXOBJ {
@@ -678,6 +683,7 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() != 2 {
                 return Err(wrong_args_f(interp, "binary", "encode hex data"));
             }
+            args[1].materialize_str_rep(); // 字节级读落地（rep 纯度面）
             check_latin1(interp, args[1].as_str())?;
             let data = string_to_bytes(args[1].as_str());
             let mut s = String::with_capacity(data.len() * 2);
@@ -696,6 +702,7 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let (maxlen, wrapchar) = parse_encode_opts(args, false)?;
+            args[args.len() - 1].materialize_str_rep(); // 字节级读落地（rep 纯度面）
             check_latin1(interp, args[args.len() - 1].as_str())?;
             let data = string_to_bytes(args[args.len() - 1].as_str());
             let encoded = base64_encode(&data);
@@ -711,6 +718,7 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let (line_length, wrapchar) = parse_encode_opts(args, true)?;
+            args[args.len() - 1].materialize_str_rep(); // 字节级读落地（rep 纯度面）
             check_latin1(interp, args[args.len() - 1].as_str())?;
             // Bytes of raw data encoded per line (line_length includes the
             // leading count character).

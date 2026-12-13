@@ -33,6 +33,7 @@ mod completeness;
 // Re-exports
 pub use opcode::OpCode;
 pub use rd::escape::decode_backslash_chars;
+pub use rd::escape::decode_backslash_chars_ex;
 pub use opcode::CmdId;
 pub use bytecode::ByteCode;
 pub use compiler::Compiler;

@@ -58,7 +58,19 @@ t encU8 {encoding convertto utf-8 "\uD93D"}
 t encU8Mixed {encoding convertto utf-8 "a\uD93Db"}
 t encU16 {encoding convertto utf-16 "\uD93D"}
 t encU8Pair {encoding convertto utf-8 "\uD83D\uDE02"}
+# cesu-8 例外面（encoding-15.19/20 钉形）：孤立代理合法编码 3 字节，
+# 两独立字符不成对合成
+t encCesuLone {encoding convertto cesu-8 "\uD800"}
+t encCesuPair {encoding convertto cesu-8 "\uD83D\uDE02"}
+t encCesuNorm {encoding convertto cesu-8 "\u4E4E"}
 # string is：孤立代理（Cs）与 PUA（Co）同判——全类 0
 t isAlpha {string is alpha "\uD93D"}
 t isGraph {string is graph "\uD93D"}
 t isControl {string is control "\uD93D"}
+# regexp 面同一恒等律：模式 \uDxxx 与主体桥字符同源（oracle 全 1）
+t reMatch {regexp {\uD93D} "\uD93Dx"}
+t reMatchPair {regexp {\uD83D\uDE02} "a\uD83D\uDE02b"}
+t reClass {regexp {[\uD800-\uDFFF]} "\uD93D"}
+t reSub {regsub {\uD93D} "\uD93Dx" Y r; set r}
+t reNorm {regexp {(?:\uD93D)} "\uD93D"}
+t reNoMatch {regexp {\uD93D} "\uD83Dx"}

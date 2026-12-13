@@ -957,7 +957,13 @@ impl Parser {
         if n == 0 {
             return Err(Self::err("REG_EESCAPE", "invalid escape \\ sequence"));
         }
-        Ok(Node::char(v))
+        // \u/\U 孤立代理码点经桥落内部字符（与主体侧同一恒等面；\x
+        // 上限 0xFF 无代理）。越界值由 surrogate_to_internal 占位。
+        Ok(Node::char(if kind == 'x' {
+            v
+        } else {
+            rtcl_unicode::surrogate_to_internal(v) as u32
+        }))
     }
 
     /// 八进制/反向引用启发式（Spencer）：整个数字串作为一个数。
@@ -1303,7 +1309,12 @@ impl Parser {
                 if n == 0 {
                     return Err(Self::err("REG_EESCAPE", "invalid escape \\ sequence"));
                 }
-                Ok(ClassAtom::Char(char::from_u32(v).unwrap_or('\u{FFFD}')))
+                // 类内 \u/\U 同桥（孤立代理 → 内部字符；\x/越界仍占位）。
+                Ok(ClassAtom::Char(if e == 'x' {
+                    char::from_u32(v).unwrap_or('\u{FFFD}')
+                } else {
+                    rtcl_unicode::surrogate_to_internal(v)
+                }))
             }
             '0'..='9' => {
                 // 类内：单个非零数字非法（回引）；多位按八进制（首位

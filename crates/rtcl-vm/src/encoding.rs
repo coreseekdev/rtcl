@@ -581,7 +581,12 @@ fn decode_cesu8(bytes: &[u8], checked: bool) -> Result<String, ConvError> {
 fn encode_cesu8(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len() * 3);
     for c in text.chars() {
-        let u = c as u32;
+        // 桥区字符（孤立代理的内部平移）映回原码点——oracle 钉形
+        // encoding-15.19/20 + string_surrogate_lone91：\uD800 → eda080、
+        // "\\uD83D\\uDE02" 两独立字符 → eda0bd edb882
+        //（不成对合成）。
+        let u = rtcl_unicode::surrogate_from_internal(c)
+            .unwrap_or_else(|| c as u32);
         if u >= 0x10000 {
             let v = u - 0x10000;
             for half in [0xD800 + (v >> 10), 0xDC00 + (v & 0x3FF)] {
@@ -638,15 +643,19 @@ pub fn decode_checked(bytes: &[u8], enc: &str) -> Result<String, ConvError> {
 /// 命令层严格编码（`encoding convertto`）：builtin 族 oracle 同形报
 /// 错；宽表/iconv 族持替换面（残差）。
 pub fn encode_checked(text: &str, enc: &str) -> Result<Vec<u8>, ConvError> {
-    // 孤立代理桥区字符（E000..E7FF = U+D800..U+DFFF 的内部平移）在任何
-    // 目标编码上都非法——oracle 钉形（string_surrogate_lone91）：报
-    // `unexpected character at index <i>: 'U+<原码点>'`（UTF-8/UTF-16/
-    // ascii/iso8859-1 全同），**成对代理也不在此合成**（首个桥字符即
-    // 报）。真实 E000..E7FF PUA 字符会误伤——rtcl 内部无法区分桥字符
-    // 与真 PUA（映射的固有代价，specs/DIVERGENCES.md 记录）。
-    for (idx, c) in text.chars().enumerate() {
-        if let Some(surrogate) = rtcl_unicode::surrogate_from_internal(c) {
-            return Err(ConvError::Char { index: idx, ch: surrogate });
+    // 孤立代理桥区字符（E000..E7FF = U+D800..U+DFFF 的内部平移）在目标
+    // 编码上非法——oracle 钉形（string_surrogate_lone91）：报
+    // `unexpected character at index <i>: 'U+<原码点>'`（UTF-8/UTF-16
+    // 族/UTF-32 族/ucs-2 族/ascii/iso8859-1/big5/shiftjis 等全同），
+    // **成对代理也不在此合成**（首个桥字符即报）。例外：cesu-8——
+    // oracle 钉形 encoding-15.19/20：孤立代理合法编码为 3 字节
+    // eda080（编码器内部自行处理桥区）。真实 E000..E7FF PUA 字符会
+    // 误伤——rtcl 内部无法区分桥字符与真 PUA（映射的固有代价）。
+    if enc != "cesu-8" {
+        for (idx, c) in text.chars().enumerate() {
+            if let Some(surrogate) = rtcl_unicode::surrogate_from_internal(c) {
+                return Err(ConvError::Char { index: idx, ch: surrogate });
+            }
         }
     }
     match enc {

@@ -67,6 +67,14 @@ const STRING_IS_CLASSES: &[&str] = &[
     "print", "punct", "space", "true", "upper", "wideinteger", "wordchar",
     "xdigit",
 ];
+/// char 级类别（逐字符判定的子集）——仅这些把主体转成 string 型
+///（pin11 oracle 钉形：alpha/ascii/xdigit 主体 string 1；
+/// integer/double/boolean/entier/wideinteger/list/dict 走数值/结构
+/// 解析，主体保持原 rep）。
+const STRING_IS_CHAR_CLASSES: &[&str] = &[
+    "alnum", "alpha", "ascii", "control", "digit", "graph", "lower",
+    "print", "punct", "space", "upper", "wordchar", "xdigit",
+];
 
 fn string_is_class_list() -> String {
     STRING_IS_CLASSES
@@ -928,11 +936,14 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "is" => {
             // string is class ?-strict? ?-failindex var? str
-            // char 类判定把主体转成 string 型（pin7 isSubj = string 1），
-            // 但不落地字节（pin5 then_is：no-rep 主体仍 string 0）。
             let n = args.len();
-            args[n - 1].mark_string_type();
             let class = resolve_is_class(interp, args[2].as_str())?;
+            // char 级类别把主体转成 string 型（pin7 isSubj = string 1），
+            // 但不落地字节（pin5 then_is：no-rep 主体仍 string 0）；
+            // 数值/结构类别不转型（pin11：integer 主体仍 int rep）。
+            if STRING_IS_CHAR_CLASSES.contains(&class.as_str()) {
+                args[n - 1].mark_string_type();
+            }
             let mut strict = false;
             let mut failvar: Option<String> = None;
             // tclsh parses options only when there are more than four

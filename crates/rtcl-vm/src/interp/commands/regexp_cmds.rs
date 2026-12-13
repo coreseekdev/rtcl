@@ -186,7 +186,13 @@ fn expand_unicode_escapes(pat: &str) -> (String, bool) {
                 continue;
             }
             match char::from_u32(v) {
-                Some(ch) => out.push_str(&regex_escape(&ch.to_string())),
+                // 孤立代理桥（oracle 钉形：regexp {\uD93D} 匹配含同码点的
+                // 主体——2026-12-13 probe）：\u/U 码点经 rtcl-unicode 桥落
+                // 内部字符，与主体侧同一恒等面。
+                Some(_) => {
+                    let ch = rtcl_unicode::surrogate_to_internal(v);
+                    out.push_str(&regex_escape(&ch.to_string()));
+                }
                 // 代理区（U+D800..DFFF）在 Tcl 中永不匹配；Rust 字符串
                 // 也不能含代理。类内没有"永不匹配元素"的表示，用
                 // U+10FFFF 占位（实际文本几乎不会包含）。

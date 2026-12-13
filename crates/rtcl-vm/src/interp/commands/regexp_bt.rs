@@ -546,7 +546,8 @@ impl Parser {
             if n == 0 {
                 return Err("invalid hex escape".to_string());
             }
-            return Ok(Node::Char(char::from_u32(v).unwrap_or('\u{FFFD}')));
+            // \u/\U 孤立代理码点经桥（与主体侧同一恒等面）。
+            return Ok(Node::Char(rtcl_unicode::surrogate_to_internal(v)));
         }
         if c.is_ascii_digit() {
             let mut run = String::new();
@@ -682,7 +683,7 @@ impl Parser {
                 if n == 0 {
                     return Err("invalid hex escape".to_string());
                 }
-                ClassItem::One(char::from_u32(v).unwrap_or('\u{FFFD}'))
+                ClassItem::One(rtcl_unicode::surrogate_to_internal(v))
             }
             'd' => ClassItem::Set(vec![Pred::Digit]),
             'D' => ClassItem::Set(vec![Pred::NotDigit]),

@@ -63,7 +63,13 @@
 | Interp 状态骨架（ARCH） | **用户已批准（2026-12-14）**：126 字段分解、eval 上下文 RAII、`cmd_generation`/`tier1_epoch` 合并为带原因 `invalidate()`。分阶段：**P1 = 失效纪元统一**（双轨违例既定设计原则——单点 invalidate(reason) 带原因分类，先行的窄口独立提交）；**P2 = Interp 组件分解**（命令表/通道表/变量 arena/事件队列各自成体，引用面重构）。验证纪律：全套件字节面零变化 + bench-compare 每阶段数据 | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
 | 大项 | JIT 重启（TASK-JIT-WASM.md）；**表示层共享（用户已批准 2026-12-14，P3）**：Value 字符串共享（offset+len 子串视图/写时物化/lazy HostStr）+ VarMap Rc 键——零行为面，每阶段 bench 数据入账 | 独立批，bench 数据驱动 |
 
-### G2/F2 轮运行中（限额中断后 resume 2026-12-14）
+### G2 轮已合入（三面全收，2026-12-13/14）
+
+- **通道写孤立代理判废单源**：字节透明编码面写桥字符 → EILSEQ（strict EILSEQ + tcl8/replace 出字表协调）；**VT(0x0b) 归位词间空白**（tclCharTypeTable TYPE_SPACE 单律——原语 skip_command/is_word_trailer 与 expr mirror 同步对齐 oracle）；探针 g2_chan_surrogate_write/g2_vt_word_space/g2_buffered_readevent 先红后绿。
+- 门禁：unit 919/919、judge 97/97、sweep 0、crash 134/134、stdlib 21/21、bench 8 OK、clock-gate 3/0、chan 42/42、string 693/0、oo 372/0 保持。
+- **http.test 归因复测**：待最终报告（G2 收尾项，事件环路重构后）。
+
+### F2 轮运行中（限额中断后 resume 2026-12-14）
 
 - **G2（feat/g2-smallfaces）**：通道写孤立代理判废单源（strict EILSEQ + tcl8/replace 出字表）与 VT(0x0b) 归位词间空白（tclCharTypeTable TYPE_SPACE 单律）两提交已落，余 http.test 归因复测 + 全门禁。
 - **F2（feat/f2-tails）**：X15 usage 全命令普查 + fCmd 31 长尾 + oo 四小面进行中（中断恢复，盘点未提交 WIP 后续做）。

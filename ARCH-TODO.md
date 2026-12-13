@@ -43,7 +43,7 @@
 
 | 项 | 内容 | 归因 / 下一步 |
 |---|---|---|
-| zlib 编码器布局（已裁定） | 官方 4 例（7.8 +15B、12.1 −9B、12.2 −1B、8.16 +377B）断言系统 zlib 长度；解压内容/长度全等 | **已按引擎差异处置**：`judge/acceptance/known-skips.txt` 经官方 tcltest `-skip` 跳过（不改 `.refer`）；`judge/gates/zlib-layout.sh` 以 miniz 输出为 self-oracle 钉形。reopen = 移植 zlib deflate/换兼容引擎 |
+| zlib 编码器布局（已裁定） | 官方 4 例（7.8 +15B、12.1 −9B、12.2 −1B、8.16 +377B）断言系统 zlib 长度；解压内容/长度全等 | **已按引擎差异处置**：`judge/acceptance/known-skips.txt` 经官方 tcltest `-skip` 跳过（不改 `.refer`）；`judge/gates/zlib-layout.sh` 以 miniz 输出为 self-oracle 钉形。reopen = 移植 zlib deflate/换兼容引擎（**用户裁定 2026-12-14：本轮不 reopen**——skip + self-oracle 为终态口径） |
 
 | clock 余差 | clock.test 对拍余 1482 面：msgcat idx-tree 缓存序、tclGetDate lexer 数字域、%E 长尾、DST-hole 相对秒、debug 构建 tm::path | `judge/clock-gate` 在岗 |
 | socket 阻塞 connect 事件泵 | `io-29.34` 类：connect 等待中的嵌套事件循环（Tcl_OpenTcpClient 对位）未展开 | 需事件泵在阻塞连接期间可重入 |

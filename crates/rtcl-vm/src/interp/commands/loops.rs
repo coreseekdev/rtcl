@@ -682,58 +682,245 @@ pub fn cmd_time(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
     Err(Error::runtime("time requires std feature", crate::error::ErrorCode::Generic))
 }
 
-/// `timerate script ?duration? ?maxcount?`
+/// `timerate ?-direct? ?-calibrate? ?-overhead double? command ?time ?max-count??`
 /// Calibrated timing: runs script repeatedly for at least `duration` ms.
+/// 选项/usage/结果格式按 tclCmdMZ.c Tcl_TimeRateObjCmd（f2/X15 普查）。
 #[cfg(feature = "std")]
 pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 || args.len() > 4 {
+    const TMR_USAGE: &str = "?-direct? ?-calibrate? ?-overhead double? command ?time ?max-count??";
+    // 选项窗口（tclCmdMZ.c:4208-4239）：i+1<objc 才解析；TCL_EXACT；
+    // -- 跳过后停。非选项词 break。
+    let mut i = 1usize;
+    let mut calibrate = false;
+    let mut overhead: Option<f64> = None;
+    while i + 1 < args.len() {
+        let w = args[i].as_str();
+        match w {
+            "-direct" => i += 1,
+            "-calibrate" => {
+                calibrate = true;
+                i += 1;
+            }
+            "-overhead" => {
+                i += 1;
+                // 4224-4226：++i 后 i+1>=objc → usage。
+                if i + 1 >= args.len() {
+                    return Err(Error::wrong_args_with_usage(
+                        "timerate", 2, args.len(), TMR_USAGE,
+                    ));
+                }
+                match args[i].as_str().parse::<f64>() {
+                    Ok(v) => overhead = Some(v),
+                    Err(_) => {
+                        return Err(Error::runtime(
+                            format!(
+                                "expected real number but got \"{}\"",
+                                args[i].as_str()
+                            ),
+                            crate::error::ErrorCode::InvalidOp,
+                        ))
+                    }
+                }
+                i += 1;
+            }
+            "--" => {
+                i += 1;
+                break;
+            }
+            _ => break,
+        }
+    }
+    // 4241：i>=objc || i+3<objc → usage。
+    if i >= args.len() || i + 3 < args.len() {
         return Err(Error::wrong_args_with_usage(
-            "timerate",
-            2,
-            args.len(),
-            "script ?duration? ?maxcount?",
+            "timerate", 2, args.len(), TMR_USAGE,
         ));
     }
 
-    let script = &args[1];
-    // A negative count is a caller error, not `as u64` wrapped into a
-    // deadline days away (`timerate {} -1` never returned).
-    let non_negative = |v: &Value, what: &str| -> Result<u64> {
-        match v.as_int() {
-            Some(n) if n >= 0 => Ok(n as u64),
-            _ => Err(Error::runtime(
-                format!("bad {what}: must be an integer >= 0"),
-                crate::error::ErrorCode::Generic,
-            )),
-        }
+    let script = &args[i];
+    i += 1;
+    // time/max-count（tclCmdMZ.c:4249-4263）：maxms 缺省 1000（4373）；
+    // max-count ≤0 → 0（即不跑）。oracle 的 GetWideIntFromObj 失败直接
+    // 上抛（expected integer but got ...；列表词 = but got a list 形）。
+    let wide_int = |v: &Value| -> Result<i64> {
+        v.as_int().ok_or_else(|| {
+            Error::runtime(
+                crate::value::value_report("integer", v.as_str()),
+                crate::error::ErrorCode::InvalidOp,
+            )
+        })
     };
-    let duration_ms: u64 = if args.len() >= 3 { non_negative(&args[2], "duration")? } else { 1000 };
-    let max_count: u64 = if args.len() >= 4 { non_negative(&args[3], "maxcount")? } else { u64::MAX };
+    let duration_ms: u64 = if i < args.len() {
+        let v = wide_int(&args[i])?;
+        if v < 0 {
+            // oracle 负时长：stop=start+负 → 主循环条件 middle>=stop 首轮
+            // 即 break——0 次迭代结果。映射为 0。
+            0
+        } else {
+            v as u64
+        }
+    } else {
+        1000
+    };
+    i += 1;
+    let max_count: u64 = if i < args.len() {
+        let v = wide_int(&args[i])?;
+        if v > 0 {
+            v as u64
+        } else {
+            0
+        }
+    } else {
+        u64::MAX
+    };
 
     let deadline_ms = interp.clock.now_ms() + duration_ms as f64;
     let start_ms = interp.clock.now_ms();
     let mut count: u64 = 0;
 
-    while interp.clock.now_ms() < deadline_ms && count < max_count {
-        // An empty script dispatches nothing, so the per-command budget
-        // never saw these iterations (`timerate {} 100000000` outran an
-        // armed step budget).
-        interp.charge_step()?;
-        let _ = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script)?;
-        count += 1;
+    if max_count > 0 {
+        loop {
+            // An empty script dispatches nothing, so the per-command budget
+            // never saw these iterations (`timerate {} 100000000` outran an
+            // armed step budget).
+            interp.charge_step()?;
+            let _ = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script)?;
+            count += 1;
+            if interp.clock.now_ms() >= deadline_ms || count >= max_count {
+                break;
+            }
+        }
     }
 
-    let elapsed_ms = interp.clock.now_ms() - start_ms;
-    let us_per_iter = if count > 0 {
-        elapsed_ms * 1000.0 / count as f64
+    // 结果 8 元列表（tclCmdMZ.c:4591-4718）：
+    //   {us_per_iter µs/# count # rate #/sec net_ms net-ms}
+    // count==0：{0 µs/# 0 # 0 #/sec net_ms net-ms}；calibrate 臂标签
+    // µs/#-overhead、无尾四元。rate = count*1e6/usec（usec==0 → ++）。
+    let elapsed_us = ((interp.clock.now_ms() - start_ms) * 1000.0) as u64;
+    let mut out: Vec<Value>;
+    if !calibrate {
+        if count == 0 {
+            out = vec![
+                Value::from_int(0),
+                Value::from_str("\u{b5}s/#"),
+                Value::from_int(0),
+                Value::from_str("#"),
+                Value::from_int(0),
+                Value::from_str("#/sec"),
+            ];
+        } else {
+            let mut usec = elapsed_us;
+            if let Some(ov) = overhead {
+                if ov > 0.0 {
+                    let cur = (ov * count as f64) as u64;
+                    usec = usec.saturating_sub(cur);
+                }
+            }
+            let val = usec / count;
+            let per_iter = if val >= 1_000_000 {
+                Value::from_int(val as i64)
+            } else {
+                let digits = if val < 10 {
+                    6
+                } else if val < 100 {
+                    4
+                } else if val < 1000 {
+                    3
+                } else if val < 10000 {
+                    2
+                } else {
+                    1
+                };
+                Value::from_str(&format!(
+                    "{:.*}",
+                    digits as usize,
+                    usec as f64 / count as f64
+                ))
+            };
+            let mut usec_rate = usec;
+            if usec_rate == 0 {
+                usec_rate = 1;
+            }
+            let rate = if count < (i64::MAX as u64) / 1_000_000 {
+                let val = count * 1_000_000 / usec_rate;
+                if val < 100_000 {
+                    let digits = if val < 100 {
+                        3
+                    } else if val < 1000 {
+                        2
+                    } else {
+                        1
+                    };
+                    Value::from_str(&format!(
+                        "{:.*}",
+                        digits as usize,
+                        count as f64 * 1_000_000.0 / usec_rate as f64
+                    ))
+                } else {
+                    Value::from_int(val as i64)
+                }
+            } else {
+                Value::from_int((count / usec_rate * 1_000_000) as i64)
+            };
+            let net_ms = if usec >= 1 {
+                Value::from_str(&format!("{:.3}", usec as f64 / 1000.0))
+            } else {
+                Value::from_int(0)
+            };
+            out = vec![
+                per_iter,
+                Value::from_str("\u{b5}s/#"),
+                Value::from_int(count as i64),
+                Value::from_str("#"),
+                rate,
+                Value::from_str("#/sec"),
+                net_ms,
+                Value::from_str("net-ms"),
+            ];
+        }
     } else {
-        0.0
-    };
-
-    Ok(Value::from_str(&format!(
-        "{} microseconds per iteration",
-        us_per_iter as u64
-    )))
+        // -calibrate 臂（4642-4647）：本轮 overhead = usec/count，
+        // 结果 {overhead µs/#-overhead count # rate #/sec net_ms net-ms}？
+        // 4645-4647 只 objs[0]/objs[1] 换双元，其余同形。measureOverhead
+        // 是进程级静态——rtcl 无跨调用静态（单 interp 语境），此处落
+        // 本轮观测值。
+        let ov = if count > 0 {
+            elapsed_us as f64 / count as f64
+        } else {
+            0.0
+        };
+        let mut usec_rate = elapsed_us;
+        if usec_rate == 0 {
+            usec_rate = 1;
+        }
+        let rate = if count > 0 {
+            Value::from_int((count * 1_000_000 / usec_rate) as i64)
+        } else {
+            Value::from_int(0)
+        };
+        out = vec![
+            Value::from_str(&format!("{}", ov)),
+            Value::from_str("\u{b5}s/#-overhead"),
+            Value::from_int(count as i64),
+            Value::from_str("#"),
+            rate,
+            Value::from_str("#/sec"),
+            Value::from_int(0),
+            Value::from_str("net-ms"),
+        ];
+    }
+    // count==0 且非 calibrate 的尾四元：4696 retRes 在 objs[4] 之后
+    // 继续 objs[6]/objs[7]——上面的 0 计数臂只填到 objs[4]。
+    if count == 0 && !calibrate {
+        let net_ms = if elapsed_us >= 1 {
+            Value::from_str(&format!("{:.3}", elapsed_us as f64 / 1000.0))
+        } else {
+            Value::from_int(0)
+        };
+        out.push(net_ms);
+        out.push(Value::from_str("net-ms"));
+    }
+    Ok(Value::from_list(&out))
 }
 
 #[cfg(not(feature = "std"))]

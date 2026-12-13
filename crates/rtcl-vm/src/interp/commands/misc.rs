@@ -2044,6 +2044,13 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             })
         }
         "hostname" => {
+            // tclCmdAH.c Tcl_HostnameCmd：objc>1 → WrongNumArgs NULL
+            // （should be "info hostname"，f2/X15 普查钉形）。
+            if args.len() != 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "info hostname", 2, args.len(), "",
+                ));
+            }
             #[cfg(feature = "std")]
             {
                 let name = hostname_get();

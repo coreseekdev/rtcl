@@ -620,11 +620,49 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
         r
     };
     match r {
-        Err(e)
-            if target_is_proc
-                && e.message_text().starts_with("wrong # args: should be \"") =>
-        {
-            Err(rename_wrong_args(&e, name, name_only))
+        Err(e) => {
+            // 先冻结未渲染的 WrongNumArgs，防外层 fill_wrong_args 用别名名
+            // 覆写已判放弃改写的带前缀别名（`alias c a_set1 {} set x; a_set1 y z`）。
+            let frozen = match e {
+                Error::WrongNumArgs { command, expected, actual: _, usage } => {
+                    let usage = usage.or_else(|| {
+                        child
+                            .command_meta
+                            .get(command.as_str())
+                            .and_then(|m| (!m.usage.is_empty()).then(|| m.usage.into()))
+                    });
+                    Error::wrong_args_plain(&command, expected, &usage)
+                }
+                other => other,
+            };
+            let msg = frozen.message_text();
+            if let Some(rest) = msg.strip_prefix("wrong # args: should be \"") {
+                let head_bare = head.trim_start_matches("::");
+                let first_word = rest
+                    .split([' ', '"'])
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches("::");
+                if !name_only {
+                    if first_word == head_bare {
+                        return Err(rename_wrong_args(&frozen, name, false));
+                    }
+                } else if target_is_proc && first_word == head_bare {
+                    return Err(rename_wrong_args(&frozen, name, true));
+                } else if !target_is_proc {
+                    let prefix = alias.words.join(" ");
+                    let prefix_bare = prefix.trim_start_matches("::");
+                    let rest_bare = rest.trim_start_matches("::");
+                    if let Some(after) = rest_bare.strip_prefix(prefix_bare) {
+                        if after.starts_with(' ') || after.starts_with('"') {
+                            let qname = crate::value::tcl_quote(name);
+                            let new_msg = format!("wrong # args: should be \"{qname}{after}");
+                            return Err(Error::WrongArgsMsg(new_msg));
+                        }
+                    }
+                }
+            }
+            Err(frozen)
         }
         other => other,
     }
@@ -645,25 +683,39 @@ pub(crate) fn alias_target_head_is_proc(interp: &Interp, head: &str) -> bool {
 
 /// 把 wrong-args 消息里的命令名改写为别名调用词（变体保持——
 /// WrongArgsMsg/WrongNumArgs 的 -errorcode TCL WRONGARGS 不变）。
-/// `name_only=true`（带前缀实参的别名）消息到名字为止。
+/// `name_only=true`（带前缀实参的别名）消息到名字为止；
+/// `name_only=false` 同时改写多子句形（`" or "`，如 read/socket）。
 pub(crate) fn rename_wrong_args(e: &Error, name: &str, name_only: bool) -> Error {
     const P: &str = "wrong # args: should be \"";
     let msg = e.message_text();
     let Some(rest) = msg.strip_prefix(P) else {
         return e.clone();
     };
+    let qname = crate::value::tcl_quote(name);
     let new_msg = if name_only {
-        format!("{}{}\"", P, name)
+        format!("{}{}\"", P, qname)
     } else {
-        let Some(sp) = rest.find(' ').or_else(|| rest.find('"')) else {
-            return e.clone();
-        };
-        format!("{}{}{}", P, name, &rest[sp..])
+        let mut out = String::with_capacity(msg.len() + qname.len());
+        out.push_str(P);
+        let mut first = true;
+        for clause in rest.split("\" or \"") {
+            if !first {
+                out.push_str("\" or \"");
+            }
+            first = false;
+            if let Some(sp) = clause.find(' ').or_else(|| clause.find('"')) {
+                out.push_str(&qname);
+                out.push_str(&clause[sp..]);
+            } else {
+                out.push_str(clause);
+            }
+        }
+        out
     };
     match e {
         Error::WrongArgsMsg(_) => Error::WrongArgsMsg(new_msg),
         Error::WrongNumArgs { expected, actual, usage, .. } => Error::WrongNumArgs {
-            command: name.to_string(),
+            command: qname,
             expected: *expected,
             actual: *actual,
             usage: usage.clone(),

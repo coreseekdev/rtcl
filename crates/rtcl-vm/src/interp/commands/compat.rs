@@ -54,7 +54,7 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Native-only: dynamic loading does not exist on wasm (feature "load-cmd").
 #[cfg(feature = "load-cmd")]
 pub fn cmd_load_dlopen(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // load ?-global? ?-lazy? ?--? fileName ?packageName? ?interp?
+    // load ?-global? ?-lazy? ?--? fileName ?prefix? ?interp?
     let mut i = 1;
     while i < args.len() && args[i].as_str().starts_with('-') {
         match args[i].as_str() {
@@ -67,7 +67,7 @@ pub fn cmd_load_dlopen(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "load",
             1,
             args.len(),
-            "?-global? ?-lazy? ?--? fileName ?packageName? ?interp?",
+            "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?",
         ));
     }
     let file = args[i].as_str();
@@ -94,7 +94,7 @@ pub fn cmd_unload_dlopen(_interp: &mut Interp, args: &[Value]) -> Result<Value> 
             "unload",
             1,
             args.len(),
-            "?-switch ...? fileName ?packageName? ?interp?",
+            "?-switch ...? fileName ?prefix? ?interp?",
         ));
     }
     // rtcl's dlopen form tracks no loaded files, so every unload target

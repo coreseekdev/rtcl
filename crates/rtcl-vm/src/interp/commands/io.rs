@@ -371,35 +371,41 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // （auto_mkindex 写进 tclIndex 的形）。-encoding 真解码：字节读 +
     // 命名编码表转储（crate::encoding::decode_checked；UTF-8 走严格
     // 校验——oracle 对无效字节报错而非替换）。
-    let mut i = 1;
-    let mut encoding: Option<String> = None;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-nopkg" => i += 1,
-            "-encoding" if i + 1 < args.len() => {
-                encoding = Some(args[i + 1].as_str().to_string());
-                i += 2;
-            }
-            s if s.starts_with('-') && s != "--" => {
-                return Err(Error::wrong_args_with_usage(
-                    "source",
-                    2,
-                    args.len(),
-                    "?-encoding name? ?-nopkg? fileName",
-                ));
-            }
-            _ => break,
-        }
-    }
-    if args.len() - i != 1 {
+    // tclCmdMZ.c TclNRSourceObjCmd（1181-1216）：objc<2||objc>4 →
+    // WrongNumArgs "?-encoding encoding? fileName"；fileName 恒取
+    // objv[objc-1]；objc==4 → objv[1] 必须 -encoding（TCL_EXACT），
+    // objc==3 → objv[1] 必须 -nopkg；GetIndexFromObj 的坏词文案 =
+    // bad option "X": must be -encoding|-nopkg（f2/X15 普查钉形）。
+    if args.len() < 2 || args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
             "source",
             2,
             args.len(),
-            "?-encoding name? ?-nopkg? fileName",
+            "?-encoding encoding? fileName",
         ));
     }
-    let path = args[i].as_str();
+    let mut encoding: Option<String> = None;
+    match args.len() {
+        4 => {
+            if args[1].as_str() != "-encoding" {
+                return Err(Error::runtime(
+                    format!("bad option \"{}\": must be -encoding", args[1].as_str()),
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+            encoding = Some(args[2].as_str().to_string());
+        }
+        3 => {
+            if args[1].as_str() != "-nopkg" {
+                return Err(Error::runtime(
+                    format!("bad option \"{}\": must be -nopkg", args[1].as_str()),
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+        }
+        _ => {}
+    }
+    let path = args[args.len() - 1].as_str();
     // 内嵌 zipfs 树 = 已解码文本（UTF-8），-encoding 对其无意义——照旧
     // 走文本面；native 文件按编码字节读。
     let contents = if let Some(enc) = &encoding {
@@ -808,6 +814,11 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
         "separator" | "sep" => {
+            if args.len() > 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "file separator", 2, args.len(), "?name?",
+                ));
+            }
             return Ok(Value::from_str(std::path::MAIN_SEPARATOR_STR));
         }
         "volumes" => {
@@ -828,8 +839,11 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     //
     // per-sub usage（C 各 impl fn 的 WrongNumArgs 逐字——atime/mtime
     // = "name ?time?"（tclCmdAH.c:1170/1252）、tail = "name"
-    // （tclFCmd.c:1367）；未列者走通用近似）+ usage 头 = objv 重写形
-    //（顶层 "file <sub>"/拆分调用名逐字——oracle objv[0] 嵌调用名）。
+    // （tclFCmd.c:1367）；FileAttr*/Path* 全 "name"（tclCmdAH.c
+    // 1410-1786）；stat/lstat = "name ?varName?"（1366/1327）；
+    // join = "name ?name ...?"（1938）；未列者走通用近似）+ usage 头
+    // = objv 重写形（顶层 "file <sub>"/拆分调用名逐字——oracle
+    // objv[0] 嵌调用名）。
     let sub_usage: String = match subcmd {
         "tail" => "name".to_string(),
         "atime" | "mtime" => "name ?time?".to_string(),
@@ -837,21 +851,39 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "channels" => "?pattern?".to_string(),
         // fCmd-28.1/28.2 钉形：link 的 usage 三段形。
         "link" => "?-linktype? linkname ?target?".to_string(),
+        // f2/X15 普查（tclCmdAH.c FileAttr*/Path* 单源）：单参面
+        // 严格 "name"；stat/lstat "name ?varName?"；join "name ?name ...?"。
+        "stat" | "lstat" => "name ?varName?".to_string(),
+        "join" => "name ?name ...?".to_string(),
+        "dirname" | "executable" | "exists" | "extension" | "isdirectory"
+        | "isfile" | "nativename" | "normalize" | "owned" | "pathtype"
+        | "readable" | "readlink" | "rootname" | "separator" | "size"
+        | "split" | "system" | "type" | "writable" => "name".to_string(),
         _ => "name ?arg ...?".to_string(),
     };
-    // per-sub 上限（ua2 钉形：atime/mtime ≤ name+time——wrong-args
-    // 先于执行）。
-    let sub_max: Option<usize> = match subcmd {
-        "atime" | "mtime" => Some(4),
+    // per-sub 严格 arity（oracle ==2/==3 形——f2/X15 普查钉形）：
+    // - 单参强制（argc==1）：FileAttr* 判定族 + Path* 词面族
+    // - atime/mtime/stat/lstat：1..=2 个路径参（objc 2..3）
+    // - join：min 1（无上限）
+    let sub_arity: Option<(usize, usize)> = match subcmd {
+        "dirname" | "executable" | "exists" | "extension" | "isdirectory"
+        | "isfile" | "nativename" | "normalize" | "owned" | "pathtype"
+        | "readable" | "readlink" | "rootname" | "size" | "split"
+        | "system" | "tail" | "type" | "writable" => Some((3, 3)),
+        "atime" | "mtime" | "stat" | "lstat" => Some((3, 4)),
         _ => None,
     };
     // file mkdir 零路径 = 静默成功（oracle 钉形 2026-12-06：
     // catch {file mkdir} = 0；mkdir 臂的零迭代循环即全语义）。
     let mkdir_zero_ok = subcmd == "mkdir" && args.len() == 2;
     let channels_zero_ok = subcmd == "channels" && args.len() == 2;
+    let arity_violated = match sub_arity {
+        Some((lo, hi)) => args.len() < lo || args.len() > hi,
+        None => args.len() < 3,
+    };
     if !mkdir_zero_ok
         && !channels_zero_ok
-        && (args.len() < 3 || sub_max.is_some_and(|m| args.len() > m))
+        && arity_violated
     {
         let head = if args[0]
             .as_str()
@@ -1054,21 +1086,38 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_int(secs as i64))
         }
         "stat" | "lstat" => {
-            // file stat name varName / file lstat name varName
-            if args.len() < 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "file", 4, args.len(),
-                    format!("{} name varName", subcmd),
-                ));
-            }
-            let var_name = args[3].as_str();
+            // tclCmdAH.c FileAttrStatCmd（1369-1393）/FileAttrLinkStatCmd：
+            // objc==2（无 varName）→ 结果 = StoreStatData(NULL) 的键值
+            // 列表（f2/X15 普查钉形：`file stat @@` 直接回 13 键列表）。
             let s = interp.host_fs.stat_full(path, subcmd != "lstat").map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
             })?;
             let ftype = if s.is_link { "link" }
                 else if s.is_dir { "directory" }
                 else { "file" };
-
+            let kv: Vec<Value> = vec![
+                ("dev", Value::from_int(s.dev)),
+                ("ino", Value::from_int(s.ino)),
+                ("nlink", Value::from_int(s.nlink)),
+                ("uid", Value::from_int(s.uid)),
+                ("gid", Value::from_int(s.gid)),
+                ("size", Value::from_int(s.size)),
+                ("blocks", Value::from_int(s.blocks)),
+                ("blksize", Value::from_int(s.blksize)),
+                ("atime", Value::from_int(s.atime)),
+                ("mtime", Value::from_int(s.mtime)),
+                ("ctime", Value::from_int(s.ctime)),
+                ("mode", Value::from_int(s.mode)),
+                ("type", Value::from_str(ftype)),
+            ]
+            .into_iter()
+            .flat_map(|(k, v)| [Value::from_str(k), v])
+            .collect();
+            if args.len() == 3 {
+                // oracle StoreStatData(interp, NULL, ...)：结果 = 列表。
+                return Ok(Value::from_list(&kv));
+            }
+            let var_name = args[3].as_str();
             interp.set_var(&format!("{}(size)", var_name), Value::from_int(s.size))?;
             interp.set_var(&format!("{}(mtime)", var_name), Value::from_int(s.mtime))?;
             interp.set_var(&format!("{}(atime)", var_name), Value::from_int(s.atime))?;
@@ -1441,12 +1490,13 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let target_word = args[args.len() - 1].as_str();
             if objc == 1 {
                 // 查询形：链接内容（readlink）——linkname = args[2]。
+                let qname = args[2].as_str();
                 #[cfg(unix)]
                 {
-                    let got = std::fs::read_link(args[2].as_str()).map_err(|e| {
+                    let got = std::fs::read_link(qname).map_err(|e| {
                         posix_error(
                             interp,
-                            format!("could not read link \"{}\"", linkname),
+                            format!("could not read link \"{}\"", qname),
                             &e,
                         )
                     })?;
@@ -1454,19 +1504,18 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 #[cfg(windows)]
                 {
-                    return Ok(Value::from_str(linkname));
+                    return Ok(Value::from_str(qname));
                 }
             }
-            // 创建形。
+            // 创建形（tclUnixFile.c TclpObjLink:944-985 + tclFCmd.c
+            // TclFileLinkCmd:1266-1299）：先校验目标存在（相对 symbolic
+            // 或双动作以 linkname 父目录解析；显式 -hard 或绝对路径直
+            // 查），缺目标/缺 linkname 父目录统一走 ENOENT 分类（父目录
+            // 缺失 → POSIX ENOENT，否则 → target doesn't exist），之后才
+            // 落 EEXIST（that path already exists）。
             let new_name = linkname;
-            if interp.host_fs.exists(new_name) || std::path::Path::new(new_name).is_symlink() {
-                return Err(Error::runtime(
-                    format!("could not create new link \"{}\": that path already exists", new_name),
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-            // 相对 target 以 linkname 的目录解析（tclUnixFCmd.c）。
-            let resolved = if std::path::Path::new(target_word).is_absolute() {
+            let hard_only = !kind_sym && !both;
+            let resolved = if hard_only || std::path::Path::new(target_word).is_absolute() {
                 target_word.to_string()
             } else {
                 let dir = std::path::Path::new(new_name)
@@ -1479,9 +1528,6 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     format!("{}/{}", dir.to_string_lossy(), target_word)
                 }
             };
-            // ENOENT 分类（tclFCmd.c TclFileLinkCmd）：先看 linkname 的
-            // 父目录——父目录缺失 → POSIX ENOENT 文案；否则（非显式
-            // symbolic）目标缺失 → target doesn't exist 文案。
             let link_parent = std::path::Path::new(new_name)
                 .parent()
                 .map(|p| p.to_path_buf())
@@ -1495,12 +1541,19 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     &std::io::Error::from_raw_os_error(libc_enoent()),
                 ));
             }
-            if !kind_sym && !interp.host_fs.exists(&resolved) {
+            if !interp.host_fs.exists(&resolved) {
+                super::list::set_error_code(interp, &ec::posix_errno(libc_enoent()));
                 return Err(Error::runtime(
                     format!(
                         "could not create new link \"{}\": target \"{}\" doesn't exist",
                         new_name, target_word
                     ),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            if interp.host_fs.exists(new_name) || std::path::Path::new(new_name).is_symlink() {
+                return Err(Error::runtime(
+                    format!("could not create new link \"{}\": that path already exists", new_name),
                     crate::error::ErrorCode::Generic,
                 ));
             }
@@ -3581,14 +3634,14 @@ fn format_g(v: f64, prec: usize, upper: bool, hash: bool) -> String {
 
 #[cfg(feature = "file")]
 pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(Error::wrong_args("glob", 2, args.len()));
-    }
-
+    // tclFileName.c Tcl_GlobObjCmd：**无 wrong-args 门**——零 pattern =
+    // 选项循环后 i 直达 objc，pattern 循环零迭代 = 空结果（f2/X15
+    // 普查钉形：`glob` 成功返回空）。坏 - 词在此报 bad option 面。
     let mut i = 1;
     let mut nocomplain = false;
     let mut join_pats = false;
     let mut directory: Option<String> = None;
+    let mut path_prefix: Option<String> = None;
     let mut types: Option<String> = None;
     let mut tails = false;
 
@@ -3597,25 +3650,71 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-nocomplain" => { nocomplain = true; i += 1; }
             "-join" => { join_pats = true; i += 1; }
             "-directory" => {
-                if i + 1 < args.len() {
-                    directory = Some(args[i + 1].as_str().to_string());
-                    i += 2;
-                } else {
-                    return Err(Error::wrong_args("glob", 2, args.len()));
+                if i + 1 >= args.len() {
+                    // tclFileName.c:1210-1214（TCL ARGUMENT MISSING）。
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
+                    return Err(Error::wrong_args_msg(
+                        "missing argument to \"-directory\""));
                 }
+                if directory.is_some() || path_prefix.is_some() {
+                    return Err(Error::wrong_args_msg(if directory.is_some() {
+                        "\"-directory\" may only be used once"
+                    } else {
+                        "\"-directory\" cannot be used with \"-path\""
+                    }));
+                }
+                directory = Some(args[i + 1].as_str().to_string());
+                i += 2;
+            }
+            "-path" => {
+                if i + 1 >= args.len() {
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
+                    return Err(Error::wrong_args_msg(
+                        "missing argument to \"-path\""));
+                }
+                if directory.is_some() || path_prefix.is_some() {
+                    // tclFileName.c:1245-1248 原文（9.1 沿用 -dictionary
+                    // 措辞——源码即此形，逐字节照抄）。
+                    return Err(Error::wrong_args_msg(if path_prefix.is_some() {
+                        "\"-path\" may only be used once"
+                    } else {
+                        "\"-path\" cannot be used with \"-dictionary\""
+                    }));
+                }
+                path_prefix = Some(args[i + 1].as_str().to_string());
+                i += 2;
             }
             "-tails" => { tails = true; i += 1; }
             "-types" | "-type" => {
-                if i + 1 < args.len() {
-                    types = Some(args[i + 1].as_str().to_ascii_lowercase());
-                    i += 2;
-                } else {
-                    return Err(Error::wrong_args("glob", 2, args.len()));
+                if i + 1 >= args.len() {
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
+                    return Err(Error::wrong_args_msg(
+                        "missing argument to \"-types\""));
                 }
+                types = Some(args[i + 1].as_str().to_ascii_lowercase());
+                i += 2;
             }
             "--" => { i += 1; break; }
-            _ => break,
+            other => {
+                // tclFileName.c:1180-1199：选项词被 GetIndexFromObj 拒绝
+                // 后，首字符 `-` 即报错（文案 = 全选项表 must be 形），
+                // 非 `-` 词 = 首 pattern（清结果，跳出）。
+                if other.starts_with('-') {
+                    return Err(Error::runtime(
+                        format!("bad option \"{}\": must be -directory, -join, -nocomplain, -path, -tails, -types, or --", other),
+                        crate::error::ErrorCode::InvalidOp,
+                    ));
+                }
+                break;
+            }
         }
+    }
+    // tclFileName.c:1280-1287：-tails 必须随 -directory/-path。
+    if tails && directory.is_none() && path_prefix.is_none() {
+        return Err(Error::runtime(
+            "\"-tails\" must be used with either \"-directory\" or \"-path\"",
+            crate::error::ErrorCode::InvalidOp,
+        ));
     }
 
     // `-join` joins all remaining pattern arguments with `/` into a single
@@ -3628,6 +3727,37 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         vec![joined_storage[0].as_str()]
     } else {
         args[i..].iter().map(|a| a.as_str()).collect()
+    };
+
+    // -path 折算（tclFileName.c:1299-1381 PATH_GENERAL）：值的尾段
+    // （尾分隔符后）成为 pattern 前缀（glob 元字符转义），余部成
+    // directory；无尾分隔符 = 值整体为 directory（尾斜杠去重）。f2/X15
+    // 普查钉形（`glob -path /tmp/ x*` → /tmp/x*）。
+    let pat_prefix_storage: Vec<String>;
+    let raw_pats: Vec<&str> = if let Some(pfx) = path_prefix {
+        let (dir, tail) = match pfx.rfind(|c| c == '/') {
+            Some(pos) if pos + 1 < pfx.len() => {
+                let d = pfx[..pos].to_string();
+                let t = pfx[pos + 1..].to_string();
+                (d, t)
+            }
+            _ => (pfx.clone(), String::new()),
+        };
+        let dir = if dir.is_empty() { "/".to_string() } else { dir };
+        directory = Some(dir);
+        pat_prefix_storage = raw_pats
+            .iter()
+            .map(|p| {
+                if tail.is_empty() {
+                    (*p).to_string()
+                } else {
+                    format!("{}{}", tail, p)
+                }
+            })
+            .collect();
+        pat_prefix_storage.iter().map(|s| s.as_str()).collect()
+    } else {
+        raw_pats
     };
 
     // -types 解码（tclFileName.c:1393-1450）：arg 是 Tcl **列表**——
@@ -4506,7 +4636,12 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let resolve = |w: &str| -> Result<&'static str> {
-        const SUBS: &[&str] = &["convertfrom", "convertto", "dirs", "names", "system"];
+        // 9.1 名册（tclCmdAH.c tclEncodingImplMap：convertfrom/
+        // convertto/dirs/names/profiles/system/user——f2/X15 普查）。
+        const SUBS: &[&str] = &[
+            "convertfrom", "convertto", "dirs", "names", "profiles",
+            "system", "user",
+        ];
         let hits: Vec<&str> = SUBS.iter().filter(|s| s.starts_with(w)).copied().collect();
         match hits.len() {
             1 => Ok(hits[0]),
@@ -4529,12 +4664,48 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     };
     match resolve(args[1].as_str())? {
-        "names" => Ok(Value::from_list(
-            &crate::encoding::NAMES
-                .iter()
-                .map(|e| Value::from_str(e))
-                .collect::<Vec<_>>(),
-        )),
+        "names" => {
+            // EncodingNamesObjCmd（tclCmdAH.c）：objc>1 → WrongNumArgs
+            // NULL = should be "encoding names"（f2/X15 普查钉形）。
+            if args.len() > 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "encoding names", 2, args.len(), "",
+                ));
+            }
+            Ok(Value::from_list(
+                &crate::encoding::NAMES
+                    .iter()
+                    .map(|e| Value::from_str(e))
+                    .collect::<Vec<_>>(),
+            ))
+        }
+        "profiles" => {
+            // EncodingProfilesObjCmd：objc>1 → WrongNumArgs NULL；结果 =
+            // encodingProfiles 表（tclEncoding.c:201-205，字母序）。
+            if args.len() > 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "encoding profiles", 2, args.len(), "",
+                ));
+            }
+            Ok(Value::from_list(&[
+                Value::from_str("replace"),
+                Value::from_str("strict"),
+                Value::from_str("tcl8"),
+            ]))
+        }
+        "user" => {
+            // EncodingUserObjCmd（tclCmdAH.c:876-887；unix 面 =
+            // Tcl_GetEncodingNameFromEnvironment——locale 推导，与
+            // initial_system_encoding 同一 env 面）。WrongNumArgs 的
+            // message 为 ""（非 NULL）→ 尾空格保留：
+            // should be "encoding user "（字节照抄，f2/X15 普查）。
+            if args.len() > 2 {
+                return Err(Error::wrong_args_msg(
+                    "wrong # args: should be \"encoding user \"",
+                ));
+            }
+            Ok(Value::from_str(&crate::encoding::initial_system_encoding()))
+        }
         "system" => {
             if args.len() > 3 {
                 return Err(Error::wrong_args_with_usage(

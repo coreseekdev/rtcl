@@ -210,15 +210,63 @@ pub(crate) fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Valu
     interp.current_namespace = saved_ns;
     interp.cmd_lookup_in = saved_in;
     interp.cmd_lookup_ns = saved_lookup_ns;
+    let is_root_rw = saved_rw.is_none();
     interp.ens_rewrite = saved_rw;
+    if !is_root_rw {
+        return r;
+    }
     match r {
-        Err(e)
-            if target_is_proc
-                && e.message_text().starts_with("wrong # args: should be \"") =>
-        {
-            Err(rename_wrong_args(&e, name, name_only))
+        Err(e) => {
+            // 先把未渲染的 WrongNumArgs 补齐 registry usage 并冻成平面串
+            // （防外层 fill_wrong_args 用别名名覆写已判放弃改写的目标词，
+            // 如 `alias mya1 split x; mya1 y z` → 保持 `split ...`）。
+            let frozen = match e {
+                Error::WrongNumArgs { command, expected, actual: _, usage } => {
+                    let usage = usage.or_else(|| {
+                        interp
+                            .command_meta
+                            .get(command.as_str())
+                            .and_then(|m| (!m.usage.is_empty()).then(|| m.usage.into()))
+                    });
+                    Error::wrong_args_plain(&command, expected, &usage)
+                }
+                other => other,
+            };
+            let msg = frozen.message_text();
+            if let Some(rest) = msg.strip_prefix("wrong # args: should be \"") {
+                let target_bare = info.target.trim_start_matches("::");
+                let first_word = rest
+                    .split([' ', '"'])
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches("::");
+                if !name_only {
+                    if first_word == target_bare {
+                        return Err(rename_wrong_args(&frozen, name, false));
+                    }
+                } else if target_is_proc && first_word == target_bare {
+                    return Err(rename_wrong_args(&frozen, name, true));
+                } else if !target_is_proc {
+                    let mut pref = info.target.clone();
+                    for a in &info.prefix_args {
+                        pref.push(' ');
+                        pref.push_str(a);
+                    }
+                    let pref_bare = pref.trim_start_matches("::");
+                    let rest_bare = rest.trim_start_matches("::");
+                    if let Some(after) = rest_bare.strip_prefix(pref_bare) {
+                        if after.starts_with(' ') || after.starts_with('"') {
+                            let qname = crate::value::tcl_quote(name);
+                            return Err(Error::WrongArgsMsg(format!(
+                                "wrong # args: should be \"{qname}{after}"
+                            )));
+                        }
+                    }
+                }
+            }
+            Err(frozen)
         }
-        other => other,
+        ok => ok,
     }
 }
 

@@ -2838,15 +2838,18 @@ mod tests {
 
     #[test]
     fn timerate_rejects_negative_counts() {
-        // `as u64` used to wrap a negative duration into a deadline days
-        // away.
+        // `as u64` used to wrap a negative duration/maxcount into a deadline
+        // days away. Tcl 9.1 (tclCmdMZ.c Tcl_TimeRateObjCmd) clamps: negative
+        // duration stops after 1 iter; negative maxcount yields 0 iters.
         let mut interp = Interp::new();
-        let r = interp.eval("timerate {} -1");
-        let msg = format!("{}", r.expect_err("negative duration"));
-        assert!(msg.contains("bad duration: must be an integer >= 0"), "{msg}");
-        let r = interp.eval("timerate {} 10 -5");
-        let msg = format!("{}", r.expect_err("negative maxcount"));
-        assert!(msg.contains("bad maxcount: must be an integer >= 0"), "{msg}");
+        let v1 = interp.eval("timerate {} -1").expect("negative duration returns immediately");
+        let list1 = v1.as_list().expect("8-element list");
+        assert_eq!(list1.len(), 8);
+        assert_eq!(list1[2].as_str(), "1");
+        let v2 = interp.eval("timerate {} 10 -5").expect("negative maxcount returns immediately");
+        let list2 = v2.as_list().expect("8-element list");
+        assert_eq!(list2.len(), 8);
+        assert_eq!(list2[2].as_str(), "0");
     }
 
     #[test]

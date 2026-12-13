@@ -50,18 +50,18 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     #[cfg(feature = "io")]
     CmdEntry { name: "fcopy",     func: chan_io::cmd_fcopy,     cat: Standard, cmd_id: None,                             usage: "input output ?-size size? ?-command callback?", help: "Copy between channels" },
     #[cfg(feature = "dynmod")]
-    CmdEntry { name: "load",      func: dynmod::cmd_load,       cat: Extension, cmd_id: None,                            usage: "?-global? ?-lazy? ?--? fileName ?packageName? ?interp?", help: "Attach a host-declared extension module (or dlopen a binary one)" },
+    CmdEntry { name: "load",      func: dynmod::cmd_load,       cat: Extension, cmd_id: None,                            usage: "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?", help: "Attach a host-declared extension module (or dlopen a binary one)" },
     #[cfg(not(feature = "dynmod"))]
     #[cfg(feature = "load-cmd")]
-    CmdEntry { name: "load",      func: compat::cmd_load_dlopen,       cat: Extension, cmd_id: None,                            usage: "?-global? ?-lazy? ?--? fileName ?packageName? ?interp?", help: "Load a binary extension (stub; no dynamic loader)" },
+    CmdEntry { name: "load",      func: compat::cmd_load_dlopen,       cat: Extension, cmd_id: None,                            usage: "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?", help: "Load a binary extension (stub; no dynamic loader)" },
     #[cfg(feature = "net")]
     CmdEntry { name: "socket",    func: chan_io::cmd_socket,    cat: Extension, cmd_id: None,                            usage: "?-myaddr addr? ?-myport myport? ?-async? host port", help: "Open a TCP client connection" },
     #[cfg(feature = "dynmod")]
-    CmdEntry { name: "unload",    func: dynmod::cmd_unload,     cat: Extension, cmd_id: None,                            usage: "?-switch ...? fileName ?packageName? ?interp?", help: "Detach a loaded extension module (or unload a binary one)" },
+    CmdEntry { name: "unload",    func: dynmod::cmd_unload,     cat: Extension, cmd_id: None,                            usage: "?-switch ...? fileName ?prefix? ?interp?", help: "Detach a loaded extension module (or unload a binary one)" },
     #[cfg(not(feature = "dynmod"))]
     #[cfg(feature = "load-cmd")]
-    CmdEntry { name: "unload",    func: compat::cmd_unload_dlopen,     cat: Extension, cmd_id: None,                            usage: "?-switch ...? fileName ?packageName? ?interp?", help: "Unload a loaded extension (stub)" },
-    CmdEntry { name: "yield",     func: coro::cmd_yield,        cat: Standard, cmd_id: None,                             usage: "?value?",                            help: "Suspend the coroutine, returning value" },
+    CmdEntry { name: "unload",    func: compat::cmd_unload_dlopen,     cat: Extension, cmd_id: None,                            usage: "?-switch ...? fileName ?prefix? ?interp?", help: "Unload a loaded extension (stub)" },
+    CmdEntry { name: "yield",     func: coro::cmd_yield,        cat: Standard, cmd_id: None,                             usage: "?returnValue?",                      help: "Suspend the coroutine, returning value" },
     CmdEntry { name: "yieldto",   func: coro::cmd_yieldto,      cat: Standard, cmd_id: None,                             usage: "command ?arg ...?",                  help: "Suspend and tailcall command in the outer context" },
     CmdEntry { name: "zlib::pkgconfig", func: zlib::cmd_zlib_pkgconfig, cat: Standard, cmd_id: None,  usage: "subcommand ?arg?",                     help: "zlib compile-time configuration (list/get)" },
     CmdEntry { name: "zlib",      func: zlib::cmd_zlib,         cat: Standard, cmd_id: None,                             usage: "subcommand ?arg ...?",               help: "Checksums, compress/decompress, gzip, deflate, streams (miniz_oxide)" },
@@ -367,7 +367,7 @@ static CMD_TABLE_PKG: &[CmdEntry] = &[
 /// File system commands gated behind `feature = "file"`.
 #[cfg(feature = "file")]
 static CMD_TABLE_FILE: &[CmdEntry] = &[
-    CmdEntry { name: "source",  func: io::cmd_source,   cat: Extension, cmd_id: Some(CmdId::Source as u16), usage: "?-encoding name? fileName",       help: "Evaluate a file as a Tcl script" },
+    CmdEntry { name: "source",  func: io::cmd_source,   cat: Extension, cmd_id: Some(CmdId::Source as u16), usage: "?-encoding encoding? fileName",   help: "Evaluate a file as a Tcl script" },
     CmdEntry { name: "file",    func: io::cmd_file,     cat: Extension, cmd_id: Some(CmdId::File   as u16), usage: "subcommand ?arg ...?", help: "File system operations" },
     CmdEntry { name: "glob",    func: io::cmd_glob,     cat: Extension, cmd_id: Some(CmdId::Glob   as u16), usage: "?options? pattern ?pattern ...?", help: "Return filenames matching patterns" },
     #[cfg(feature = "encoding")]
@@ -531,9 +531,47 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         )),
     }
     .map_err(|e| {
+        // D1/X15 单源改写：
+        // 1. 某些子命令（array anymore/donesearch/nextelement/for/default、
+        //    info cmdtype/constant/consts/tclversion、chan postevent 等）以
+        //    WrongNumArgs { command: fam, usage: Some("sub ...") } 抛出——
+        //    先把前导 sub 词剥到 command 侧再进 render_ens_wrong_args，避免
+        //    渲染出 `::tcl::<fam>::<sub> <sub> ...` 双子命令词。
+        // 2. WrongArgsMsg 以 `"<fam> <sub> ..."`（如 `encoding user ` 带尾
+        //    空格）抛出时直接用调用名替换 `<fam> <sub>`（保留尾空格）。
+        let normalized = match e {
+            Error::WrongNumArgs { mut command, expected, actual, mut usage } => {
+                if command == fam {
+                    if let Some(u) = usage.as_deref() {
+                        if u == sub {
+                            command = format!("{fam} {sub}");
+                            usage = Some("".into());
+                        } else if let Some(rest) = u.strip_prefix(sub).and_then(|r| r.strip_prefix(' ')) {
+                            command = format!("{fam} {sub}");
+                            usage = Some(rest.into());
+                        }
+                    }
+                }
+                Error::WrongNumArgs { command, expected, actual, usage }
+            }
+            Error::WrongArgsMsg(m) => {
+                const PREFIX: &str = "wrong # args: should be \"";
+                let fam_sub = format!("{fam} {sub}");
+                if let Some(inner) = m.strip_prefix(PREFIX).and_then(|s| s.strip_suffix('"')) {
+                    let qinv = crate::value::tcl_quote(invoked);
+                    if inner == fam_sub {
+                        return Error::WrongArgsMsg(format!("{PREFIX}{qinv}\""));
+                    } else if let Some(after) = inner.strip_prefix(&fam_sub).and_then(|r| r.strip_prefix(' ')) {
+                        return Error::WrongArgsMsg(format!("{PREFIX}{qinv} {after}\""));
+                    }
+                }
+                Error::WrongArgsMsg(m)
+            }
+            other => other,
+        };
         // D1：wrong-args 于作用域内即席渲染（头 = 拆分调用名）——
         // restore 后渲染则状态已清、头回平面形（首批实测回归案）。
-        super::commands::namespace::render_ens_wrong_args(interp, e)
+        super::commands::namespace::render_ens_wrong_args(interp, normalized)
     });
     interp.ens_rewrite = saved_rewrite;
     interp.ns_split_head = saved_split_head;

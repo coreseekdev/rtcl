@@ -138,7 +138,7 @@ impl Interp {
     }
 }
 
-/// `load ?-global? ?-lazy? ?--? fileName ?packageName? ?interp?` —
+/// `load ?-global? ?-lazy? ?--? fileName ?prefix? ?interp?` —
 /// registry form first, tclsh's dlopen form as the fallback.
 pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Option window mirrors tclsh's load: the flags precede the file.
@@ -154,7 +154,7 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "load",
             1,
             args.len(),
-            "?-global? ?-lazy? ?--? fileName ?packageName? ?interp?",
+            "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?",
         ));
     }
     let file = args[i].as_str();
@@ -218,18 +218,29 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-/// `unload ?-switch ...? fileName ?packageName? ?interp?` — registry
+/// `unload ?-switch ...? fileName ?prefix? ?interp?` — registry
 /// form first, dlopen fallback.
 pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
+    let mut i = 1;
+    while i < args.len() && args[i].as_str().starts_with('-') {
+        match args[i].as_str() {
+            "-nocomplain" | "-keeplibrary" => i += 1,
+            "--" => {
+                i += 1;
+                break;
+            }
+            _ => break,
+        }
+    }
+    if args.len() - i < 1 || args.len() - i > 3 {
         return Err(Error::wrong_args_with_usage(
             "unload",
             1,
             args.len(),
-            "?-switch ...? fileName ?packageName? ?interp?",
+            "?-switch ...? fileName ?prefix? ?interp?",
         ));
     }
-    let file = args[1].as_str();
+    let file = args[i].as_str();
     if let Some(key) = interp.dyn_module_lookup(file) {
         let rec = interp.dyn_modules.get(&key).expect("record");
         if rec.installed.is_empty() {

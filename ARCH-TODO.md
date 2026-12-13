@@ -24,7 +24,7 @@
 | zlib-layout（self-oracle） | pinned（miniz_oxide engine） |
 | crash-gate | 134 / 134 |
 | tcl-stdlib / chan | 21 / 21、42 / 42 |
-| io.test | 481 / 0 |
+| io.test | 481 / 0（**2026-12-14 当前树全文件复测：884 总 / 480 passed / 0 failed / rc=0 无挂点——A2 轮的 22 残余块已全部被后续合并收编**） |
 | zlib.test | 68 / 0（4 例引擎布局差 → acceptance skip + self-oracle，见 §1） |
 | unit（rtcl-vm） | 914 / 914 |
 | error.test | 318 / 0 |

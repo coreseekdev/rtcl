@@ -198,13 +198,16 @@ pub fn skip_comment<S: ScanSrc>(b: S, hash: usize) -> usize {
 
 /// May the byte at `i` follow a closed word inside a bracket?  Mirrors
 /// Cursor::at_end_of_command(true) + next_is_line_white + the
-/// backslash-continuation case of check_no_trailing_garbage.
+/// backslash-continuation case of check_no_trailing_garbage.  空白集合 =
+/// tclCharTypeTable TYPE_SPACE（space/tab/**VT 0x0b**/FF/CR——g2 钉形
+/// 2026-12-14）+ 换行/`;`；expr_check::word_trailer 逐字节镜像此集合
+/// （两侧同改保持互为镜像）.
 fn is_word_trailer<S: ScanSrc>(b: S, i: usize) -> bool {
     if i >= b.len() {
         return true;
     }
     match b.at(i) {
-        b' ' | b'\t' | 0x0c | b'\r' | b'\n' | b';' | b']' => true,
+        b' ' | b'\t' | 0x0b | 0x0c | b'\r' | b'\n' | b';' | b']' => true,
         b'\\' => {
             // Line continuation right after the closer is whitespace
             // (parseOld-7.11).
@@ -217,15 +220,20 @@ fn is_word_trailer<S: ScanSrc>(b: S, i: usize) -> bool {
 }
 
 /// tclParse.c 的 `{*}` 判定（word.rs 原实现平移）：词首 `{` 的内容恰为
-/// `*` 且其后是非法终止字符时为展开前缀. 4 字节直查守 EOF.
+/// `*` 且其后**零空白**（`0 == ParseWhiteSpace(termPtr, …)`）且 type !=
+/// TYPE_COMMAND_END 时为展开前缀（tclParse.c 330-346 行，g2 钉形
+/// 2026-12-14：VT/FF 都是 TYPE_SPACE、`\`+LF 续行被 ParseWhiteSpace
+/// 消费——三者都使 scanned>0 → 非展开；`\`+ 非 LF = scanned==0 → 展开；
+/// `\` 恰在 EOF = consumed `\` 后 break → 非展开）.
 fn is_expand_marker<S: ScanSrc>(b: S, i: usize) -> bool {
-    b.len() >= i + 4
-        && b.at(i + 1) == b'*'
-        && b.at(i + 2) == b'}'
-        && !matches!(
-            b.at(i + 3),
-            b' ' | b'\t' | b'\r' | b'\n' | b';'
-        )
+    if b.len() < i + 4 || b.at(i + 1) != b'*' || b.at(i + 2) != b'}' {
+        return false;
+    }
+    match b.at(i + 3) {
+        b' ' | b'\t' | 0x0b | 0x0c | b'\r' | b'\n' | b';' => false,
+        b'\\' => !(i + 4 < b.len() && b.at(i + 4) == b'\n') && i + 4 < b.len(),
+        _ => true,
+    }
 }
 
 #[inline]
@@ -333,7 +341,9 @@ pub fn skip_command<S: ScanSrc>(
     let mut at_word_start = true;
     while i < b.len() {
         match b.at(i) {
-            b' ' | b'\t' | 0x0c | b'\r' => {
+            // 空白 = tclCharTypeTable TYPE_SPACE（含 VT 0x0b，g2 钉形
+            // 2026-12-14）。
+            b' ' | b'\t' | 0x0b | 0x0c | b'\r' => {
                 i += 1;
                 at_word_start = true;
             }
@@ -697,6 +707,34 @@ mod tests {
     fn expand_marker_and_trailer_rules() {
         // {*} 后跟非空白 = 展开前缀，词重新开始（} 不触发 trailing）.
         assert_eq!(skip_bracket_script(b"[list {*}{a} b]", 0, 0).unwrap(), 15);
+    }
+
+    #[test]
+    fn vt_is_word_space() {
+        // g2 钉形（oracle tclsh9.1 2026-12-14）：VT(0x0b) =
+        // tclCharTypeTable TYPE_SPACE——词循环里分词。
+        assert_eq!(skip_command(b"a\x0bb]", 0, 0, 0).unwrap(), CmdEnd::Close(3));
+        // 闭合词后的 VT 是合法尾随（oracle `[expr "1"<VT>+1]` 不报
+        // extra characters）。
+        assert!(is_word_trailer(b"\"ab\"\x0bc", 4));
+        assert!(is_word_trailer(b"{ab}\x0b", 4));
+    }
+
+    #[test]
+    fn expand_marker_vt_ff_bs_lf_not_expand() {
+        // oracle ParseCommand：`0 == ParseWhiteSpace(termPtr,…)` 才展开
+        // ——VT/FF 是 TYPE_SPACE、`\`+LF 与 `\` 恰在 EOF 被消费 → 非展开
+        // （oracle 实跑 `[list {*}<VT>{a} b]` = 3 词、`[list {*}\<NL>{a}
+        // b]` = 3 词，2026-12-14）；`\`+ 非 LF = scanned==0 → 展开。
+        assert!(!is_expand_marker(b"{*}\x0b{a}", 0));
+        assert!(!is_expand_marker(b"{*}\x0c{a}", 0));
+        assert!(!is_expand_marker(b"{*}\r{a}", 0));
+        assert!(!is_expand_marker(b"{*};b", 0));
+        assert!(!is_expand_marker(b"{*}\\\n{a}", 0));
+        assert!(!is_expand_marker(b"{*}\\", 0));
+        assert!(is_expand_marker(b"{*}{a}", 0));
+        assert!(is_expand_marker(b"{*}\\x{a}", 0));
+        assert!(is_expand_marker(b"{*}\\\r{a}", 0)); // `\`+CR 非 LF → 展开
     }
 
     #[test]

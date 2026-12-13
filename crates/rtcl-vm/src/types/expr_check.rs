@@ -789,13 +789,15 @@ fn word_boundary(b: u8) -> bool {
 /// invalid command 而非 extra characters，2026-12-10）。曾用
 /// word_boundary 判定，把续行当 junk 在续行位提前报 extra characters，
 /// 与原语的归因位分歧（fuzz seed#465 round6，回归种子
-/// SCAN_DIVERGE_SEED 钉形）。集合逐字节同原语：含 `\f`、不含 `\v`。
+/// SCAN_DIVERGE_SEED 钉形）。集合逐字节同原语：含 `\f`、**含 `\v`**
+/// （tclCharTypeTable[0x0b]=TYPE_SPACE，g2 钉形 2026-12-14——原语与
+/// 本镜像同改，保持互为镜像）。
 fn word_trailer(e: &[u8], i: usize) -> bool {
     if i >= e.len() {
         return true;
     }
     match e[i] {
-        b' ' | b'\t' | 0x0c | b'\r' | b'\n' | b';' | b']' => true,
+        b' ' | b'\t' | 0x0b | 0x0c | b'\r' | b'\n' | b';' | b']' => true,
         b'\\' => {
             i + 1 < e.len()
                 && (e[i + 1] == b'\n'

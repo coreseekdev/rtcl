@@ -16,15 +16,20 @@ pub fn parse_next_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word
         Token::LeftBrace => {
             // Check for {*} expand syntax
             // We need to look at the raw string to detect "{*}"
+            //（oracle tclParse.c 330-346：`0 == ParseWhiteSpace(termPtr,…)`
+            // 且 type != TYPE_COMMAND_END 才展开——空白含 VT/FF，`\`+LF
+            // 续行与 `\` 恰在 EOF 均被 ParseWhiteSpace 消费 → 非展开，
+            // g2 钉形 2026-12-14；`\`+非 LF = scanned==0 → 展开）。
             let rest = cur.rest();
             if rest.starts_with("{*}") {
-                let after = rest.get(3..).and_then(|s| s.chars().next());
-                // {*} followed by non-whitespace and not end = expand
-                let is_expand = match after {
-                    None => false,
-                    Some(c) => {
-                        !c.is_whitespace() && c != ';' && !(bracket_term && c == ']')
-                    }
+                let rb = rest.as_bytes();
+                let is_expand = if rb.len() <= 3 {
+                    false
+                } else {
+                    let c = rb[3];
+                    !matches!(c, b' ' | b'\t' | 0x0b | 0x0c | b'\r' | b'\n' | b';')
+                        && !(c == b'\\' && (rb.len() == 4 || rb[4] == b'\n'))
+                        && !(bracket_term && c == b']')
                 };
                 if is_expand {
                     cur.advance(); // {

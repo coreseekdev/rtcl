@@ -182,8 +182,8 @@ impl<'a> Cursor<'a> {
         self.token_line = cp.token_line;
     }
 
-    /// Skip line whitespace (spaces, tabs, standalone `\r`, form feed)
-    /// and backslash-newline continuations.
+    /// Skip line whitespace (spaces, tabs, vertical tab, standalone `\r`,
+    /// form feed) and backslash-newline continuations.
     pub fn skip_line_whitespace(&mut self) {
         loop {
             while self.current.is_line_whitespace() {

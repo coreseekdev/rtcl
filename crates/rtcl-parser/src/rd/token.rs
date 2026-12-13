@@ -18,7 +18,9 @@ pub enum Token {
     /// Standalone `\r` (not followed by `\n`) - treated as whitespace in Tcl
     CarriageReturn,
 
-    /// Whitespace: space, tab, form feed
+    /// Whitespace: space, tab, vertical tab, form feed
+    /// (tclParse.c tclCharTypeTable[0x0b] = TYPE_SPACE，g2 钉形
+    /// 2026-12-14——VT 与空格/tab/FF/CR 同为词间空白).
     Whitespace,
 
     /// Backslash `\`
@@ -228,7 +230,7 @@ impl<'a> Tokenizer<'a> {
             }
 
             // Single-character tokens
-            b' ' | b'\t' | 0x0c => {
+            b' ' | b'\t' | 0x0b | 0x0c => {
                 self.pos += 1;
                 Token::Whitespace
             }
@@ -411,6 +413,18 @@ mod tests {
         assert_eq!(tz.next_token(), Token::CarriageReturn);  // \r followed by space
         assert_eq!(tz.next_token(), Token::Whitespace);
         assert_eq!(tz.next_token(), Token::Other('b'));
+    }
+
+    #[test]
+    fn test_vt_is_whitespace() {
+        // g2 钉形（tclCharTypeTable[0x0b]=TYPE_SPACE，2026-12-14）：VT 与
+        // FF 同为 Whitespace——词间空白（oracle `p a<VT>b` = 2 词）。
+        let mut tz = Tokenizer::new("a\u{0b}b\u{0c}c");
+        assert_eq!(tz.next_token(), Token::Other('a'));
+        assert_eq!(tz.next_token(), Token::Whitespace);
+        assert_eq!(tz.next_token(), Token::Other('b'));
+        assert_eq!(tz.next_token(), Token::Whitespace);
+        assert_eq!(tz.next_token(), Token::Other('c'));
     }
 
     #[test]

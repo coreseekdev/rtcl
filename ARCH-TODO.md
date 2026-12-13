@@ -63,6 +63,13 @@
 | Interp 状态骨架（ARCH） | 126 字段分解、eval 上下文 RAII、`cmd_generation`/`tier1_epoch` 合并为带原因 `invalidate()` | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
 | 大项 | JIT 重启（TASK-JIT-WASM.md）；表示层共享（Value 字符串/VarMap Rc 键/lazy HostStr/offset+len） | 独立批，bench 数据驱动 |
 
+### string.test 693/0 oracle 同分（feat/string-faces @ 3f2c2338+4f1fa3e4 合入 2026-12-13）
+
+- **孤立代理桥单源**（rtcl-unicode `surrogate_to_internal/from_internal` +0x800 平移双射）：\u/\U 词解析/scan_backslash/regexp 模式+主体/format %c/scan %c/binary hex/convertto（cesu-8 豁免）/encoding 全面收口——此前词解析器与 value 侧成对折叠分叉。
+- **rep 纯度位**（tclStringObj.c SetStringFromAny 生命周期移植）：char 级子命令标 string 型/字节级子命令清位/结果构造位/regexp match 变量面——`tcl::unsupported::representation` 逐位 oracle。
+- wordend/wordstart 词字符表（rtcl-unicode::is_word L+Nd+Pc）、`string is list -failindex`（dict 类单源）、`tcl::prefix` 底层 list 解析错误原样传播。
+- 五探针先红后绿（judge/probes/string_*91.tcl）。**余（记录面）**：通道写孤立代理报错形（channel 归 A3c 已收官，下轮）；桥区 PUA 真字符不可区分（映射固有代价，套件无数据）；binary w/s/i 桥值面；-profile tcl8 孤立代理接受面（既有缺口）。
+
 ### 上层架构审查（2026-12-12，本轮 REVIEW 产出）
 
 以下问题都在单个模块之上，改动会重塑所有权/边界，按约定先与用户确认方向：

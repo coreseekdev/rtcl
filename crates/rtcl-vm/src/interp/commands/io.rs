@@ -1238,7 +1238,9 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 单源时目标为已存在目录 = 源以自身尾名移入——oracle 实测
             // 钉形 2026-12-10）。
             let (force, start) = file_force_options(interp, args)?;
-            let nsources = args.len() - start - 1;
+            // 选项吞尽后无源（`file rename -force`）：usize 下溢防线
+            //（oracle = wrong # args；delete 同形 = 空操作成功，无此算式）。
+            let nsources = args.len().saturating_sub(start + 1);
             if nsources < 1 {
                 return Err(Error::wrong_args_with_usage(
                     "file rename",
@@ -1352,7 +1354,9 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 为已存在目录；单源目录目标 = 源以尾名拷入——oracle 实测
             // 钉形 2026-12-10）。
             let (force, start) = file_force_options(interp, args)?;
-            let nsources = args.len() - start - 1;
+            // 选项吞尽后无源（`file rename -force`）：usize 下溢防线
+            //（oracle = wrong # args；delete 同形 = 空操作成功，无此算式）。
+            let nsources = args.len().saturating_sub(start + 1);
             if nsources < 1 {
                 return Err(Error::wrong_args_with_usage(
                     "file copy",

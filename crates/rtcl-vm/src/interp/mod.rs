@@ -1468,6 +1468,13 @@ impl Default for Interp {
 impl Interp {
     /// Create a new interpreter.
     pub fn new() -> Self {
+        Self::new_with_oo_counter(Rc::new(Cell::new(0)))
+    }
+
+    /// Create a new interpreter sharing `oo_counter` with its parent tree
+    /// (tclOO.c `tsdPtr->nsCount`: child interpreters advance the same
+    /// `::oo::ObjN` / `creationid` sequence).
+    pub(crate) fn new_with_oo_counter(oo_counter: Rc<Cell<usize>>) -> Self {
         let mut syms = perf_guard::StringArena::new();
         let root_ns_init = syms.intern("::");
         let current_ns_init = root_ns_init;
@@ -1649,7 +1656,7 @@ impl Interp {
             #[cfg(feature = "std")]
             frame_level0_args: None,
             frame_prelink: None,
-            oo: commands::oo::OoState::new(),
+            oo: commands::oo::OoState::new_with_counter(oo_counter),
             zipfs: crate::zipfs::ZipFs::default(),
             unknown_pending: crate::interp::varmap::FxHashedSet::default(),
             #[cfg(feature = "io")]

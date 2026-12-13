@@ -216,6 +216,16 @@ pub(super) fn exec_chain_entry(
                 ))
             }
             "<cloned>" => Ok(Value::empty()),
+            // 2a（tclOOBasic.c:2048-2074）：::oo::SingletonInstance 的 destroy /
+            // <cloned> 内建方法——阻止单例销毁与克隆（TCL OO SINGLETON）。
+            "singleton_destroy" => {
+                crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_SINGLETON);
+                Err(Error::Msg("may not destroy a singleton object".to_string()))
+            }
+            "singleton_cloned" => {
+                crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_SINGLETON);
+                Err(Error::Msg("may not clone a singleton object".to_string()))
+            }
             // D4（oo-1.18.4/5）：oo::class 内建构造器（tclOOBasic.c
             // classConstructor / TclOO_Class_Constructor）——ctor_chain 在
             // linearize 的 ::oo::class 链位插入的条目；语境对象 = 元类
@@ -2134,65 +2144,92 @@ pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> 
     r
 }
 
-/// `::oo::Helpers::nextto className ?arg ...?` — 以**指定类**的实现为
-/// 下一站调用当前方法（nx1/nx3：N2+[nextto N1] → N1.m 以**显式实参**
-/// 调用，无实参即空参——与 next 一样不重转发）。元数错误按 tclsh
-/// nt1 形：`wrong # args: should be "nextto N1"`（usage 词 = `nextto`
-/// + 给定的类名实参）。
+/// `::oo::Helpers::nextto className ?arg ...?` — tclOOBasic.c `TclOONextToObjCmd`
+/// (1403-1484) 单源实现：
+/// 1. 先验调用语境（`context_required`，`TCL OO CONTEXT_REQUIRED`）；
+/// 2. `objc < 2` 报 `nextto class ?arg...?`（`TCL WRONGARGS`）；
+/// 3. 目标经 `TclOOGetClassFromObj` 解析：非对象 → `does not refer to an object`
+///    （`TCL LOOKUP OBJECT`），非类对象 → `"<typed>" is not a class`（`TCL LOOKUP CLASS`）；
+/// 4. 在调用链 `act.index+1..` 中跳过 filter 查找 `Owner::Class(target_id)`，命中则
+///    以 `args[2..]`、level0 = `args`、usage 头 = `<cmd> <class>`（skip=2）派发；
+/// 5. 未命中则回扫 `..=act.index` 区分 `not reachable from here`
+///    （`TCL OO CLASS_NOT_REACHABLE`）与 `has no non-filter implementation`
+///    （`TCL OO CLASS_NOT_THERE`）。
 pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        // tclsh 元数文案分形：0 参 → `nextto class ?arg...?`（oo22 nt1）；
-        // ≥2 参 → usage 词带给定类名 `nextto N1`（早批 nt1 探针）。
-        if args.len() < 2 {
-            return Err(Error::Msg(
-                "wrong # args: should be \"nextto class ?arg...?\"".to_string(),
-            ));
-        }
-        return Err(Error::Msg(format!(
-            "wrong # args: should be \"nextto {}\"",
-            args[1].as_str()
-        )));
-    }
     let act = match top_active(interp) {
         Some(a) => a,
-        None => return Err(context_required(interp, "nextto")),
+        None => return Err(context_required(interp, args[0].as_str())),
     };
-    // 目标类按对象键解析（tclsh nt2/nt3：语境外的 nextto 不可见——
-    // 本命令仅在对象 ns path 上，方法体内可达）。
+    if args.len() < 2 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            2,
+            args.len(),
+            "class ?arg...?",
+        ));
+    }
     let typed = args[1].as_str();
     let target_id = match resolve_object_key_id(interp, typed) {
         Some(id) => id,
-        None => return Err(does_not_refer!(interp, true, typed)),
+        None => {
+            crate::interp::commands::list::set_error_code(
+                interp,
+                &ec::lookup_object(&crate::value::tcl_quote(typed)),
+            );
+            return Err(Error::Msg(format!("{typed} does not refer to an object")));
+        }
     };
+    if !interp
+        .oo
+        .objects
+        .get(&target_id)
+        .is_some_and(|o| o.is_class())
+    {
+        crate::interp::commands::list::set_error_code(
+            interp,
+            &ec::lookup_class(&crate::value::tcl_quote(typed)),
+        );
+        return Err(Error::Msg(format!("\"{typed}\" is not a class")));
+    }
     let start = act.index + 1;
     let hit = act.chain[start..]
         .iter()
-        .position(|e| e.owner == Owner::Class(target_id))
+        .position(|e| !e.is_filter && e.owner == Owner::Class(target_id))
         .map(|p| start + p);
     let next_index = match hit {
         Some(i) => i,
         None => {
-            set_tcloo_next_inner(interp);
-            return Err(Error::Msg(
-                match interp.oo.name_of(act.method) {
-                    "destructor" => "no next destructor implementation",
-                    "constructor" => "no next constructor implementation",
-                    _ => "no next method implementation",
-                }
-                .to_string(),
-            ));
+            let method_type = match interp.oo.name_of(act.method) {
+                "destructor" => "destructor",
+                "constructor" => "constructor",
+                _ => "method",
+            };
+            let earlier = act.chain[..=act.index]
+                .iter()
+                .any(|e| !e.is_filter && e.owner == Owner::Class(target_id));
+            if earlier {
+                crate::interp::commands::list::set_error_code(
+                    interp,
+                    ec::TCL_OO_CLASS_NOT_REACHABLE,
+                );
+                return Err(Error::Msg(format!(
+                    "{method_type} implementation by \"{typed}\" not reachable from here"
+                )));
+            }
+            crate::interp::commands::list::set_error_code(interp, ec::TCL_OO_CLASS_NOT_THERE);
+            return Err(Error::Msg(format!(
+                "{method_type} has no non-filter implementation by \"{typed}\""
+            )));
         }
     };
-    let call_args: Vec<Value> = if args.len() > 2 {
-        args[2..].to_vec()
-    } else {
-        Vec::new()
-    };
-    let mut l0 = vec![Value::from_str("next")];
-    l0.extend(args[2..].iter().cloned());
-    interp.frame_level0_args = Some(l0);
+    let call_args: Vec<Value> = args[2..].to_vec();
+    interp.frame_level0_args = Some(args.to_vec());
     interp.frame_next_call = true;
-    let typed_word = "next";
+    let typed_head = format!(
+        "{} {}",
+        crate::value::tcl_quote(args[0].as_str()),
+        crate::value::tcl_quote(typed)
+    );
     let r = exec_chain_entry(
         interp,
         act.obj,
@@ -2200,12 +2237,12 @@ pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -
         next_index,
         &act.chain,
         &call_args,
-        typed_word,
-        &Value::from_str(typed_word),
+        &typed_head,
+        &Value::from_str(&typed_head),
         false,
         act.private_view,
         act.ctx,
-        1,
+        2,
     );
     if let Err(e) = &r {
         if interp.err_is_error(e) && !interp.error_state.stack.call_body() {

@@ -38,10 +38,14 @@ impl Interp {
                     && self.ns_split_head.is_none()
                     && !cmd_name.is_empty()
                 {
-                    let head = crate::value::tcl_quote(cmd_name);
-                    let rewritten_cmd = match command.split_once(' ') {
-                        Some((_, rest)) => format!("{head} {rest}"),
-                        None => head,
+                    let rewritten_cmd = if self.oo.define_cmd_prefix.is_some() {
+                        command
+                    } else {
+                        let head = crate::value::tcl_quote(cmd_name);
+                        match command.split_once(' ') {
+                            Some((_, rest)) => format!("{head} {rest}"),
+                            None => head,
+                        }
                     };
                     return Err(Error::wrong_args_plain(&rewritten_cmd, expected, &usage));
                 }

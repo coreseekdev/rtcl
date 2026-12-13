@@ -16,6 +16,11 @@ pub(super) fn run_define_script(
     // 与总数——定义脚本内命令的绝对行锚，oo-22.7/8 机制映射）。
     script_word_idx: usize,
     script_total_args: usize,
+    // 2b（tclOOBasic.c:287-308 TclOO_Class_Constructor）：类内建构造器经
+    // 合成调用 `{::oo::define <obj> <script>}` 驱动定义脚本——该合成列表
+    // 作为本层 ns_level0 / ns_call_text（`info level 0` 与 `-errorstack`
+    // 的 `CALL {::oo::define ::C {...}}` 单源）。
+    call_override: Option<String>,
 ) -> Result<Value> {
     let name = match &target {
         DefineTarget::Class(c) | DefineTarget::Object(c) => c.clone(),
@@ -48,7 +53,8 @@ pub(super) fn run_define_script(
     let ns_fid = interp.alloc_frame_id();
     interp.ns_stack.push(ns_name.clone());
     interp.ns_frame_ids.push(ns_fid);
-    let level0_text = interp.cur_cmd_text.slice(&interp.cur_source).to_string();
+    let level0_text = call_override
+        .unwrap_or_else(|| interp.cur_cmd_text.slice(&interp.cur_source).to_string());
     interp.ns_level0.push(level0_text.clone());
     interp.ns_call_text.push(level0_text);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (ns_fid, None, None));
@@ -195,7 +201,7 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
         let prev_caller =
             core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
         drop(script);
-        let r = run_define_script(interp, DefineTarget::Class(canonical), &args[2], "class", 2, args.len());
+        let r = run_define_script(interp, DefineTarget::Class(canonical), &args[2], "class", 2, args.len(), None);
         interp.oo.define_caller_ns = prev_caller;
         r
     } else {
@@ -287,7 +293,7 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
         let prev_caller =
             core::mem::replace(&mut interp.oo.define_caller_ns, Some(caller_id));
         drop(script);
-        let r = run_define_script(interp, DefineTarget::Object(canonical), &args[2], "object", 2, args.len());
+        let r = run_define_script(interp, DefineTarget::Object(canonical), &args[2], "object", 2, args.len(), None);
         interp.oo.define_caller_ns = prev_caller;
         r
     } else {
@@ -1527,7 +1533,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                     base
                 };
                 let r = if rest.len() == 1 {
-                    run_define_script(interp, obj_target, &rest[0], "class object", 1, 2)
+                    run_define_script(interp, obj_target, &rest[0], "class object", 1, 2, None)
                 } else {
                     // 多词形：单命令派发（无脚本出口帧——tclsh 的
                     // MagicDefinitionInvoke 形）。目标顶位在栈（对象目标
@@ -1758,7 +1764,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 };
                 let t = target.clone();
                 let prev_prefix = interp.oo.define_cmd_prefix.take();
-                let r = run_define_script(interp, t, &rest[0], tag, 1, 2);
+                let r = run_define_script(interp, t, &rest[0], tag, 1, 2, None);
                 interp.oo.define_cmd_prefix = prev_prefix;
                 r
             } else {

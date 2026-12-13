@@ -1254,8 +1254,8 @@ fn proc_arity_error(
     let _ = objc;
     let name_word = if let Some(rw) = &rewrite {
         crate::error::Error::ens_rewrite_head(rw)
-    } else if proc_name == "apply lambdaExpr" {
-        // Synthetic apply frame: Tcl renders this prefix literally.
+    } else if proc_name == "apply lambdaExpr" || (next_frame && proc_name.contains(' ')) {
+        // Synthetic apply frame or pre-quoted `nextto <class>` header: render literally.
         proc_name.to_string()
     } else {
         crate::value::tcl_quote(proc_name)

@@ -98,8 +98,11 @@ struct ThreadEventLoop {
     /// 泵的**快照批**（X13/timer-5.1/3.3：趟内新增让下一趟；重入
     /// cancel 触达批——批挂队列不挂 interp，跨 interp 同律）。
     batch: Option<Vec<OwnedEvent>>,
-    /// 线程级 afterId 计数器（oracle tsdPtr->afterId）。
+    /// 线程级 afterId 计数器（oracle tsdPtr->afterId；只被 after/timer
+    /// 排程消费——通道事件走独立段，见 CHAN_ID_BASE）。
     next_event_id: u64,
+    /// 通道就绪事件 id（CHAN_ID_BASE 起段）。
+    next_chan_event_id: u64,
     /// InterpId 分配器（Interp::new 时取号——登记表主键）。
     next_interp_id: u64,
     /// vwait 停止旗（随队列走线程级；嵌套 vwait 保存/复原外层的）。
@@ -116,12 +119,18 @@ thread_local! {
             queue: Vec::new(),
             batch: None,
             next_event_id: 0,
+            next_chan_event_id: CHAN_ID_BASE,
             next_interp_id: 0,
             stop: None,
             stop_hit: false,
             vwait_seq: 0,
         }) };
 }
+
+/// 通道就绪事件的 id 段基址（与 afterId 不同空间——oracle 的 afterId
+/// 只被 `after`/`timer` 排程消费，通道回调不占 after 号；1<<62 远超
+/// 任何 after 序，fire_at=0 主序下通道事件自序入批）。
+const CHAN_ID_BASE: u64 = 1u64 << 62;
 
 // ── InterpId 分配（Interp::new 调用；登记表 = interp 树本身）───────
 
@@ -171,6 +180,12 @@ fn now_ms(interp: &Interp) -> u64 {
 }
 
 /// 排程一个事件（所有者 = 调用 interp）。返回事件 id。
+/// - After 类：id = 线程级 afterId（oracle tsdPtr->afterId 律），
+///   fire_at = now + delay（idle = 0）。
+/// - Channel 类：id = CHAN_ID_BASE 段独立序（**不占 afterId**——oracle
+///   的 accept/fileevent 回调不在 after 号空间）；fire_at = 0——入队
+///   事件在本泵程的分派单点先于计时器批求值（旧「泵送先于计时器」
+///   的序律保持）。
 pub(crate) fn schedule_event(
     interp: &mut Interp,
     delay_ms: u64,
@@ -183,9 +198,19 @@ pub(crate) fn schedule_event(
     let owner = owner_handle(interp);
     EVENT_LOOP.with(|el| {
         let mut el = el.borrow_mut();
-        let id = el.next_event_id;
-        el.next_event_id += 1;
-        let fire_at_ms = if is_idle { 0 } else { now_ms(interp) + delay_ms };
+        let (id, fire_at_ms) = match &kind {
+            EventKind::After => {
+                let id = el.next_event_id;
+                el.next_event_id += 1;
+                let fire_at_ms = if is_idle { 0 } else { now_ms(interp) + delay_ms };
+                (id, fire_at_ms)
+            }
+            EventKind::Channel { .. } => {
+                let id = el.next_chan_event_id;
+                el.next_chan_event_id += 1;
+                (id, 0)
+            }
+        };
         el.queue.push(OwnedEvent {
             id,
             fire_at_ms,

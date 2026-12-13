@@ -4539,20 +4539,24 @@ pub(crate) use super::event::fire_event_script;
 ///    （fired_handlers 批标记，update/pump 一次进场一清、vwait 每轮
 ///    一清），update 循环不至于无限旋。
 /// 通道消失（处理器内 close）即静默跳过。
-/// 通道就绪事件泵（sockev 批 + X13 共享通道模型）。**树面泵**：
-/// tclsh 的 notifier 是进程级的——任一 interp 的 update/vwait 泵
-/// 全树 interp 的通道处理器（io-29.35：主 interp `update` 触发子
-/// interp x 的 readit 钉形）。子树递归在派发器里做（回调脚本在各自
-/// interp 语境求值——fire_event_script）。
+/// 通道就绪事件泵（sockev 批 + X13 共享通道模型；E 批入队模型）。
+/// **树面泵**：tclsh 的 notifier 是进程级的——任一 interp 的
+/// update/vwait 泵全树 interp 的通道处理器（io-29.35：主 interp
+/// `update` 触发子 interp x 的 readit 钉形）。**就绪探测照旧在泵程做
+/// （accept 安装 / poll(2) 就绪 / BG_FLUSH 续传——通道机器面），回调
+/// 脚本改为入队**（所有者句柄 + 调用词串 → 线程级队列），由本泵程的
+/// 分派单点（eventloop::process_events——fire_at=0 先于计时器）在各自
+/// 所有者语境求值——不再当场跨 interp 派发。
 ///
 /// 处理器电平语义（tclsh：注册保持、就绪持续触发——oracle_pin8/9 钉
 /// 形；io-29.35 的 {hello} EOF 单次 update 两钉形 2026-12-09）：泵程
-/// 内每处理器至多一次、跨泵程（仍就绪）再触发；泵速由就绪消费自然
-/// 收束（消费型处理器耗尽即静默——readit 读完 EOF 后 close）。tclsh
-/// 对常就绪不消费处理器同为热旋（探针不可钉形）。原 fired_handlers
-/// 批标记退役——它与 io-29.35 的单 update 两钉形相抵。
+/// 内每处理器至多一次（入队一次）、跨泵程（仍就绪）再入队；泵速由
+/// 就绪消费自然收束（消费型处理器耗尽即静默——readit 读完 EOF 后
+/// close）。tclsh 对常就绪不消费处理器同为热旋（探针不可钉形）。原
+/// fired_handlers 批标记退役——它与 io-29.35 的单 update 两钉形相抵。
 /// 通道消失（处理器内 close / 本表项摘除——detach 咽喉清 per-表项
-/// 处理器）即静默跳过。
+/// 处理器）即静默跳过；入队→分派间隙的关闭由分派单点复核（在席
+/// 检查）。
 #[cfg(feature = "net")]
 pub(crate) fn pump_channel_events(
     interp: &mut Interp,
@@ -4611,6 +4615,8 @@ fn fire_own_channel_events(
         }
     }
     // 1) 侦听 accept。
+    // E 批入队模型：accept 回调**入队**（所有者句柄 + 调用词串），由
+    // 本泵程的分派单点在所有者语境求值——不再当场跨 interp 派发。
     for (id, prefix) in accepts {
         if !interp.channels.contains(&id) {
             continue;
@@ -4634,7 +4640,12 @@ fn fire_own_channel_events(
             let host = peer_addr.ip().to_string();
             let port = peer_addr.port().to_string();
             let invocation = handler_script(&prefix, &[&chan_id, &host, &port]);
-            fire_event_script(interp, &invocation, None, errors.as_deref_mut());
+            crate::interp::eventloop::enqueue_channel_event(
+                interp,
+                chan_id.clone(),
+                None,
+                invocation,
+            );
         }
     }
     // 2) 处理器触发（同通道写侧先行——连接完成边沿属写侧）。电平语义：
@@ -4698,12 +4709,14 @@ fn fire_own_channel_events(
         if w.is_some() && rd.writable {
             fired += 1;
             let script = w.unwrap();
-            let errored =
-                fire_event_script(interp, &script, None, errors.as_deref_mut());
-            if errored {
-                // tclsh 9.1：错误触发一次即摘除处理器（查询返空）。
-                interp.channels.handlers_entry_mut(&id).write.clear();
-            }
+            // E 批入队模型：写侧处理器入队（dir=2——错误触发一次即摘
+            // 除的收束面在分派单点）。
+            crate::interp::eventloop::enqueue_channel_event(
+                interp,
+                id.clone(),
+                Some(2),
+                script,
+            );
         }
         // 处理器可能刚关掉了通道（close 面），读侧触发前复核。
         if !interp.channels.contains(&id) {
@@ -4719,10 +4732,14 @@ fn fire_own_channel_events(
             }
             fired += 1;
             let script = r.unwrap();
-            let errored = fire_event_script(interp, &script, None, errors.as_deref_mut());
-            if errored {
-                interp.channels.handlers_entry_mut(&id).read.clear();
-            }
+            // E 批入队模型：读侧处理器入队（dir=1——错误触发一次即摘
+            // 除的收束面在分派单点）。
+            crate::interp::eventloop::enqueue_channel_event(
+                interp,
+                id.clone(),
+                Some(1),
+                script,
+            );
         }
     }
     fired

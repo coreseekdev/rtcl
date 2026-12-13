@@ -443,9 +443,6 @@ pub(crate) fn enqueue_channel_event(
 fn take_due_batch(idle_only: bool, now: u64) {
     EVENT_LOOP.with(|el| {
         let mut el = el.borrow_mut();
-        if el.batch.is_some() {
-            return; // 重入泵送：批已在途（趟内新增让下一趟）
-        }
         let (due, rest): (Vec<OwnedEvent>, Vec<OwnedEvent>) =
             std::mem::take(&mut el.queue)
                 .into_iter()
@@ -460,7 +457,17 @@ fn take_due_batch(idle_only: bool, now: u64) {
                     EventKind::Channel { .. } => !idle_only,
                 });
         el.queue = rest;
-        el.batch = Some(due);
+        // 重入泵送（事件处理器内 update/vwait——io-54.1 递归事件环钉
+        // 形）：合并进在途批（外层趟的未派发残余保序留存，两级一并按
+        // (fire_at, id) 序取——嵌套环必须吃得到本环新到事件）。
+        if let Some(existing) = el.batch.take() {
+            let mut merged = due;
+            merged.extend(existing);
+            merged.sort_by(|a, b| a.fire_at_ms.cmp(&b.fire_at_ms).then(a.id.cmp(&b.id)));
+            el.batch = Some(merged);
+        } else {
+            el.batch = Some(due);
+        }
     })
 }
 
@@ -548,8 +555,15 @@ pub(crate) fn process_events(
     loop {
         let Some(ev) = batch_pick(idle_only, now) else { break };
 
-        // 本 interp 快路径（所有者 = 调用者）。
+        // 本 interp 快路径（所有者 = 调用者）。通道事件在席复核：同趟
+        // 更早求值的事件可能已把通道关掉（close 面——静默跳过，与旧
+        // 泵的逐触发 contains 复核同律）。
         if ev.owner.id == interp.id {
+            if let EventKind::Channel { chan, .. } = &ev.kind {
+                if !interp.channels.contains(chan) {
+                    continue;
+                }
+            }
             fired += 1;
             fire_owned(interp, &ev, errors.as_deref_mut());
             continue;

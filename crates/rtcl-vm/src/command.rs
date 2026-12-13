@@ -62,4 +62,7 @@ pub struct CommandMeta {
     pub usage: &'static str,
     /// One-line help summary, e.g. `"Sort a list"`.
     pub help: &'static str,
+    /// `::tcl::<family>::<sub>` split-forwarder identity (X4/A3 单表
+    /// 身份：随命令条目 rename/expose 迁移，不再有旁表)。
+    pub split: Option<(&'static str, &'static str)>,
 }

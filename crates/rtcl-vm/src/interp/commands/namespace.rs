@@ -366,6 +366,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 local_sym,
                 crate::interp::UpvarLink::Global(qualified),
             );
+            interp.shadow_prelink_var(frame_idx, &local_name);
             // C1：proc 级声明 = **创建 ns 变量本体**（oracle：NSPVAR 位
             // 的 Var 在 ns 表——V5 钉形：proc 退出后 which -variable 仍
             // 见、info exists 0；keep-alive 判据 = 声明集

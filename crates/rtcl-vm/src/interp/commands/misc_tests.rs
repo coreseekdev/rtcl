@@ -370,7 +370,7 @@ fn test_register_command_with_meta() {
     interp.register_command_with_meta(
         "mycmd",
         cmd_custom,
-        CommandMeta { usage: "arg1 ?arg2?", help: "A custom command" },
+        CommandMeta { usage: "arg1 ?arg2?", help: "A custom command", split: None },
     );
 
     let r = interp.eval("info usage mycmd").unwrap();
@@ -396,7 +396,7 @@ fn test_delete_command_clears_meta() {
     interp.register_command_with_meta(
         "tmpcmd",
         cmd_tmp,
-        CommandMeta { usage: "x", help: "Temporary" },
+        CommandMeta { usage: "x", help: "Temporary", split: None },
     );
 
     // Metadata accessible before delete

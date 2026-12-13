@@ -470,22 +470,19 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             format!("{}::{}", cur, invoked)
         }
     };
-    let rest = lookup_key.strip_prefix("::").unwrap_or(&lookup_key);
-    let (fam, sub) = rest
-        .strip_prefix("tcl::")
-        .and_then(|r| r.split_once("::"))
-        .ok_or(Error::InvalidCommand { name: invoked.to_string() })?;
-    // 拆分命令是**精确名**（oracle 钉形：`::tcl::array::def` = invalid
-    // command name——ensemble 顶层的前缀解析在拆分形态不存在）。不在
-    // 册子命令按未知命令报错，与未注册形态逐字节同形（InvalidCommand
-    // 的 TCL LOOKUP COMMAND errorCode 同路）。
-    let in_registry = NS_SPLIT_FWD_SUBS
-        .iter()
-        .chain(NS_SPLIT_FWD_SUBS_GATED.iter())
-        .any(|(f, subs)| *f == fam && subs.contains(&sub));
-    if !in_registry {
+    // 注册身份 = 唯一名册来源：`command_meta.split` 在注册时盖章、随
+    // rename/hide 迁移（拆分身份批）。名册外的 `::tcl::array::def` 从未
+    // 注册 → 无 meta → 与未注册形态逐字节同形（InvalidCommand 的 TCL
+    // LOOKUP COMMAND 同路）；不再旁路解析名字拼出族/子命令。
+    let Some((fam, sub)) = interp
+        .command_meta
+        .get(&lookup_key)
+        .or_else(|| interp.command_meta.get(lookup_key.trim_start_matches(':')))
+        .and_then(|m| m.split)
+        .map(|(f, s)| (f, s))
+    else {
         return Err(Error::InvalidCommand { name: invoked.to_string() });
-    }
+    };
     let mut a: Vec<Value> = Vec::with_capacity(args.len() + 1);
     a.push(args[0].clone());
     a.push(Value::from_str(sub));
@@ -735,6 +732,7 @@ impl Interp {
         self.command_meta.insert(entry.name.to_string(), CommandMeta {
             usage: entry.usage,
             help: entry.help,
+            split: None,
         });
         self.note_cmd_mutation();
     }
@@ -838,6 +836,21 @@ impl Interp {
         #[cfg(feature = "std")]
         for entry in CMD_TABLE_NS_SPLIT_EVENT {
             self.register_entry(entry);
+        }
+        // 拆分命令身份写入**条目元数据**（单表身份）：转发器不再只靠
+        // 调用名反推族/子命令，rename/hide 由 meta 载体自然跟随。
+        for (fam, subs) in NS_SPLIT_FWD_SUBS
+            .iter()
+            .chain(NS_SPLIT_FWD_SUBS_GATED.iter())
+        {
+            for sub in *subs {
+                if let Some(m) = self
+                    .command_meta
+                    .get_mut(&format!("::tcl::{}::{}", fam, sub))
+                {
+                    m.split = Some((fam, sub));
+                }
+            }
         }
         // tclsh 的 BuiltinFuncTable 注册即创建 ::tcl::mathfunc 名字空间
         // ——没有它 `info commands ::tcl::mathfunc::*` 列出 0 项（命令

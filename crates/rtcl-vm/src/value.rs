@@ -2304,6 +2304,19 @@ impl Value {
         }
     }
 
+    /// tclsh `TclGetWideIntFromObj`'s out-of-range face: the text parses
+    /// as an integer but does not fit an i64 ("ARITH IOVERFLOW"), as
+    /// opposed to a value that isn't an integer at all.
+    pub fn is_out_of_wide_integer(&self) -> bool {
+        if self.as_int().is_some() {
+            return false;
+        }
+        matches!(
+            crate::types::bignum::parse_int(self.to_str().trim()),
+            Some(crate::types::bignum::IntRep::Big(_))
+        )
+    }
+
     #[inline(never)]
     fn as_int_from_string(&self) -> Option<i64> {
         match crate::types::bignum::parse_int(self.to_str().trim())? {

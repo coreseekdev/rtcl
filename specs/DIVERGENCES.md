@@ -8,6 +8,24 @@
 > （本节）。条目后括注的
 > spec [D-x] 是规格文件内的 spec-local 编号，以本台账为准。
 
+## 2026-12-12 IR/字节码格式豁免（用户裁定；assemble/getbytecode 格式耦合测试走 known-skips）
+
+- **声明**：引擎 IR（字节码 opcode 集与编号、汇编文本、`getbytecode`/
+  `disassemble` 的指令名）是**引擎内部表示**，允许与 tclsh 不同，不纳入
+  行为对齐范围。
+- **tclsh**：Tcl bytecode ISA；`::tcl::unsupported::assemble` 消费 Tcl
+  opcode 名；`getbytecode` 打印 Tcl 指令名（如 `dictFirst`）。
+- **rtcl**：rtcl-parser/rtcl-ir 自有 ISA（Tier1 折叠、`Op/OPS/lowers_to`
+  自有形态）；`assemble` 为子集实现，指令名/编号不承诺与 Tcl 同。
+- **复现**：`assemble.test`（ISA 名/形态断言）、`namespace-55.2`
+  （断言 `getbytecode` 含 `dictFirst`）。
+- **处置**：acceptance known-skips 跳过 `assemble assemble-*` 与
+  `namespace namespace-55.2`（不改 `.refer`）。self-oracle = rtcl-parser/
+  rtcl-ir 的 ISA 往返单测 + judge 语料；语义面（递归深度、dispatch 形状）
+  由 Tcl 层行为测试承担，不以指令文本对照。
+- **reopen 条件**：实现 Tcl-ISA 兼容汇编/反汇编视图（或 `-tcl` 视图），
+  使 `assemble`/`getbytecode` 的指令名与 Tcl 9.1 对齐。
+
 ## 2026-12-06 A1 ::rtcl 扩展命名空间可见性（ext 轨；3 探针归档 known；用户裁定 = 必须 import）
 
 ARCH-TODO A1 迁移（rtcl 专属命令 :: 顶层隐藏面 → ::rtcl 命名空间，

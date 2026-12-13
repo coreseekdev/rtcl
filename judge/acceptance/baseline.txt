@@ -3,7 +3,7 @@ abstractlist 123 0 123 0 OK
 appendComp 48 41 5 2 OK
 append 52 50 0 2 OK
 apply 44 37 4 3 OK
-assemble 281 31 4 246 OK
+assemble 281 0 281 0 OK
 assocd 11 0 11 0 OK
 async 12 0 12 0 OK
 autoMkindex 11 8 1 2 OK
@@ -63,7 +63,7 @@ incr 69 69 0 0 OK
 indexObj 65 0 65 0 OK
 info 288 283 3 2 OK
 init 37 26 0 11 OK
-interp 390 257 31 102 OK
+interp 390 281 31 78 OK
 ioCmd 377 271 103 3 OK
 iogt 17 0 17 0 OK
 io 884 481 403 0 OK
@@ -97,7 +97,7 @@ misc 301 1 299 1 OK
 msgcat 135 79 0 56 OK
 mutex 12 0 12 0 OK
 namespace-old 126 123 0 3 OK
-namespace 314 303 3 8 OK
+namespace 314 310 4 0 OK
 notify 23 0 23 0 OK
 nre 29 5 24 0 OK
 obj 84 8 76 0 OK
@@ -111,7 +111,7 @@ parseExpr 286 64 219 3 OK
 parseOld 158 157 0 1 OK
 parse 271 114 149 8 OK
 pid 5 5 0 0 OK
-pkgMkIndex: 0 0 0 0 ERR
+pkgMkIndex 27 25 2 0 OK
 platform 9 7 2 0 OK
 process 18 7 1 10 OK
 proc-old 74 74 0 0 OK
@@ -138,7 +138,7 @@ source 23 15 0 8 OK
 split 18 18 0 0 OK
 stack 3 2 0 1 OK
 stringObj 85 0 85 0 OK
-string 1419 1241 10 168 OK
+string 1419 1375 10 34 OK
 subst 71 71 0 0 OK
 switch 144 144 0 0 OK
 tailcall 40 26 11 3 OK
@@ -161,7 +161,7 @@ upvar 70 58 8 4 OK
 utfext: 0 0 0 0 ERR
 utf 399 158 223 18 OK
 util 462 244 151 67 OK
-var 221 180 21 20 OK
+var 221 194 21 6 OK
 while-old 15 15 0 0 OK
 while 46 45 0 1 OK
 winConsole 47 0 47 0 OK

@@ -12,3 +12,8 @@ zlib zlib-7.8    # 压缩长 120200 vs 120185（miniz 块划分）
 zlib zlib-12.1   # 压缩长 12017 vs 12026
 zlib zlib-12.2   # gzip 文件 55 vs 56
 zlib zlib-8.16   # gzip 58024 vs 57647（断言 <57648）
+# IR/字节码格式豁免（specs/DIVERGENCES.md 2026-12-12；用户裁定）：
+# 引擎 ISA/指令名属内部表示，assemble/getbytecode 的格式断言不纳入
+# 对齐；self-oracle = rtcl-parser/rtcl-ir ISA 往返单测 + judge。
+assemble assemble-*  # Tcl ISA 名/形态断言（rtcl 自有 ISA）
+namespace namespace-55.2  # getbytecode 断言 dictFirst 指令名

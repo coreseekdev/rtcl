@@ -1,7 +1,9 @@
 //! String commands: string subcommands.
 
 use crate::error::{Error, Result};
-use crate::interp::commands::list::{bad_index, parse_tcl_index, tcl_get_int};
+use crate::interp::commands::list::{
+    bad_index, parse_tcl_index, parse_tcl_index_end,
+};
 use crate::interp::unicode;
 use crate::interp::{glob_match, Interp};
 use crate::value::{char_len_of, count_continuations, Value};
@@ -384,7 +386,9 @@ fn string_subcmd_usage(sub: &str) -> Option<(usize, Option<usize>, &'static str)
         // 9.1 TIP 586 新面
         "insert" => (5, Some(5), "string index insertString"),
         "index" => (4, Some(4), "string charIndex"),
-        "is" => (4, None, "class ?-strict? ?-failindex var? str"),
+        // tclCmdMZ.c StringIsCmd: objc (ensemble word trimmed) in 3..=6
+        // ⇒ four to seven words as invoked.
+        "is" => (4, Some(7), "class ?-strict? ?-failindex var? str"),
         "map" => (4, Some(5), "?-nocase? charMap string"),
         "match" => (4, Some(6), "?-nocase? pattern string"),
         "range" => (5, Some(5), "string first last"),
@@ -707,7 +711,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     4, args.len(),crate::interp::usage::U_NOCASE_MAPPING_STRING));
             }
             let (nocase, idx) = if args.len() == 5 {
-                if args[2].as_str() != "-nocase" {
+                // Tcl_GetIndexFromObj prefix form (`-no`... spells -nocase).
+                let opt = args[2].as_str();
+                if !(opt.len() > 1 && "-nocase".starts_with(opt)) {
                     super::list::set_error_code(
                         interp,
                         &format!(
@@ -844,17 +850,19 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Some(v) => v,
                 None => return Err(bad_index(interp, args[4].as_str())),
             };
-            let first = first_raw.max(0);
-            let last = last_raw.min(len - 1);
-            let new_str = if args.len() > 5 { args[5].as_str() } else { "" };
-            if first > last || first >= len {
+            // tclCmdMZ.c StringRplcCmd: the empty-substring screen uses
+            // the raw indices; an empty ORIGINAL string is the documented
+            // exception (`first <= end < 0 <= last`) and still replaces.
+            let end = len - 1;
+            if last_raw < 0 || first_raw > end || last_raw < first_raw {
                 return Ok(Value::from_str(str_val));
             }
-            let mut result: String = chars[..first as usize].iter().collect();
+            let first = first_raw.max(0).min(len) as usize;
+            let tail = (last_raw.min(end) + 1).max(0).min(len) as usize;
+            let new_str = if args.len() > 5 { args[5].as_str() } else { "" };
+            let mut result: String = chars[..first].iter().collect();
             result.push_str(new_str);
-            if last + 1 < len {
-                result.extend(&chars[(last + 1) as usize..]);
-            }
+            result.extend(&chars[tail..]);
             Ok(Value::from_str(&result))
         }
         "is" => {
@@ -869,49 +877,38 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if n > 4 {
                 let mut i = 3;
                 while i + 1 < n {
-                    match args[i].as_str() {
-                        "-strict" => {
-                            strict = true;
-                            i += 1;
+                    // tclCmdMZ.c StringIsCmd: options are Tcl_GetIndexFromObj
+                    // prefixes of "-strict"/"-failindex" (len > 1), and the
+                    // failindex word must leave at least one word after the
+                    // variable (`i+1 >= objc-1` in tclsh's trimmed objv).
+                    let word = args[i].as_str();
+                    if word.len() > 1 && "-strict".starts_with(word) {
+                        strict = true;
+                        i += 1;
+                    } else if word.len() > 1 && "-failindex".starts_with(word) {
+                        i += 1;
+                        if i + 1 >= n {
+                            return Err(Error::wrong_args_with_usage(
+                                format!("string is {}", class),
+                                5,
+                                n,
+                                "?-strict? ?-failindex var? str",
+                            ));
                         }
-                        "-failindex" => {
-                            i += 1;
-                            if i + 1 >= n {
-                                return Err(Error::wrong_args_with_usage(
-                                    format!("string is {}", class),
-                                    5,
-                                    n,
-                                    "?-strict? ?-failindex var? str",
-                                ));
-                            }
-                            failvar = Some(args[i].as_str().to_string());
-                            i += 1;
-                        }
-                        other => {
-                            super::list::set_error_code(
-                                interp,
-                                &format!(
-                                    "TCL LOOKUP INDEX option {}",
-                                    crate::value::tcl_quote(other)
-                                ),
-                            );
-                            // oracle strncmp 形（string is 选项循环）：
-                            // arg 是候选选项的**前缀**即命中（"-failin" ≈
-                            // -failindex）；非前缀才报 bad option。
-                            if "-strict".starts_with(other) && other.len() > 1 {
-                                strict = true;
-                                i += 1;
-                                continue;
-                            }
-                            if "-failindex".starts_with(other) && other.len() > 1 {
-                                i += 2;
-                                continue;
-                            }
-                            return Err(Error::Msg(format!(
-                                "bad option \"{}\": must be -strict or -failindex",
-                                other
-                            )));
-                        }
+                        failvar = Some(args[i].as_str().to_string());
+                        i += 1;
+                    } else {
+                        super::list::set_error_code(
+                            interp,
+                            &format!(
+                                "TCL LOOKUP INDEX option {}",
+                                crate::value::tcl_quote(word)
+                            ),
+                        );
+                        return Err(Error::Msg(format!(
+                            "bad option \"{}\": must be -strict or -failindex",
+                            word
+                        )));
                     }
                 }
             }
@@ -1004,10 +1001,22 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len();
+            // tclCmdMZ.c StringStartCmd: index >= length clamps to the
+            // last char; a NON-word char at the index is returned as-is
+            // (the backward scan starts only from a word char).
             let idx = match parse_tcl_index(args[3].as_str(), len) {
-                Some(v) => v.max(0).min(len as i64 - 1).max(0) as usize,
+                Some(v) => {
+                    if len == 0 {
+                        0
+                    } else {
+                        v.max(0).min(len as i64 - 1) as usize
+                    }
+                }
                 None => return Err(bad_index(interp, args[3].as_str())),
             };
+            if idx > 0 && !is_word_char(chars[idx]) {
+                return Ok(Value::from_int(idx as i64));
+            }
             let mut start = idx;
             while start > 0 && is_word_char(chars[start - 1]) {
                 start -= 1;
@@ -1020,7 +1029,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "insert" => {
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len() as i64;
-            let idx = match parse_tcl_index(args[3].as_str(), len.max(1) as usize) {
+            // StringInsertCmd resolves the index with endValue = length
+            // (`insert 0123 end-2 _` = 01_23, not end-1's 0_123).
+            let idx = match parse_tcl_index_end(args[3].as_str(), len) {
                 Some(v) => v.clamp(0, len),
                 None => return Err(bad_index(interp, args[3].as_str())),
             };
@@ -1039,12 +1050,20 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len();
+            // tclCmdMZ.c StringEndCmd: an index at/past the end is the
+            // string length; a non-word char at the index advances one.
             let idx = match parse_tcl_index(args[3].as_str(), len) {
-                Some(v) => v.max(0).min(len as i64 - 1).max(0) as usize,
+                Some(v) => v.max(0),
                 None => return Err(bad_index(interp, args[3].as_str())),
             };
-            let mut end = idx;
+            if idx >= len as i64 {
+                return Ok(Value::from_int(len as i64));
+            }
+            let mut end = idx as usize;
             while end < len && is_word_char(chars[end]) {
+                end += 1;
+            }
+            if end == idx as usize {
                 end += 1;
             }
             Ok(Value::from_int(end as i64))
@@ -1075,7 +1094,10 @@ fn parse_compare_args<'a>(
     name: &str,
 ) -> Result<(bool, Option<usize>, &'a str, &'a str)> {
     let n = args.len();
-    if n < 4 {
+    // tclCmdMZ.c StringCmpCmd/StringEqualCmd: `objc < 3 || objc > 6` is
+    // the wrong-#-args form, checked BEFORE any option parsing (a 7th
+    // word is never read as an option).
+    if n < 4 || n > 7 {
         return Err(Error::wrong_args_with_usage(
             format!("string {}", name),
             4,
@@ -1087,51 +1109,62 @@ fn parse_compare_args<'a>(
     let mut length: Option<usize> = None;
     let mut i = 2;
     while i + 2 < n {
-        match args[i].as_str() {
-            "-nocase" => {
-                nocase = true;
-                i += 1;
-            }
-            "-length" => {
-                i += 1;
-                // The value must still leave two positional strings.
-                if i >= n - 2 {
-                    return Err(Error::wrong_args_with_usage(
-                        format!("string {}", name),
-                        4,
-                        n,
-                        "?-nocase? ?-length int? string1 string2",
-                    ));
-                }
-                let v = match tcl_get_int(args[i].as_str()) {
-                    Some(v) => v,
-                    None => {
-                        crate::interp::commands::list::set_error_code(
-                            interp, ec::TCL_VALUE_INTEGER,
-                        );
-                        return Err(Error::runtime(
-                            format!("expected integer but got \"{}\"", args[i].as_str()),
-                            crate::error::ErrorCode::Generic,
-                        ));
-                    }
-                };
-                // Negative lengths mean "compare the whole string".
-                length = if v < 0 { None } else { Some(v as usize) };
-                i += 1;
-            }
-            other => {
-                crate::interp::commands::list::set_error_code(
-                    interp,
-                    &format!(
-                        "TCL LOOKUP INDEX option {}",
-                        crate::value::tcl_quote(other)
-                    ),
-                );
-                return Err(Error::runtime(
-                    format!("bad option \"{}\": must be -nocase or -length", other),
-                    crate::error::ErrorCode::InvalidOp,
+        // Option words are the *prefixes* of "-nocase"/"-length" longer
+        // than one char (`-n`, `-len`, ...), as Tcl's strncmp parser.
+        let word = args[i].as_str();
+        if word.len() > 1 && "-nocase".starts_with(word) {
+            nocase = true;
+            i += 1;
+        } else if word.len() > 1 && "-length".starts_with(word) {
+            i += 1;
+            // The value must still leave two positional strings.
+            if i >= n - 2 {
+                return Err(Error::wrong_args_with_usage(
+                    format!("string {}", name),
+                    4,
+                    n,
+                    "?-nocase? ?-length int? string1 string2",
                 ));
             }
+            // TclGetWideIntFromObj: a parsed bignum outside i64 is the
+            // ARITH IOVERFLOW face, not "expected integer".
+            let v = match crate::types::bignum::parse_int(args[i].as_str().trim()) {
+                Some(crate::types::bignum::IntRep::I64(v)) => v,
+                Some(_) => {
+                    crate::interp::commands::list::set_error_code(
+                        interp,
+                        ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT,
+                    );
+                    return Err(Error::runtime(
+                        "integer value too large to represent".to_string(),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                None => {
+                    crate::interp::commands::list::set_error_code(
+                        interp, ec::TCL_VALUE_NUMBER,
+                    );
+                    return Err(Error::runtime(
+                        format!("expected integer but got \"{}\"", args[i].as_str()),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+            };
+            // Negative lengths mean "compare the whole string".
+            length = if v < 0 { None } else { Some(v as usize) };
+            i += 1;
+        } else {
+            crate::interp::commands::list::set_error_code(
+                interp,
+                &format!(
+                    "TCL LOOKUP INDEX option {}",
+                    crate::value::tcl_quote(word)
+                ),
+            );
+            return Err(Error::runtime(
+                format!("bad option \"{}\": must be -nocase or -length", word),
+                crate::error::ErrorCode::InvalidOp,
+            ));
         }
     }
     Ok((nocase, length, args[n - 2].as_str(), args[n - 1].as_str()))

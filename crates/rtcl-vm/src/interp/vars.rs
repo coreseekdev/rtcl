@@ -203,7 +203,14 @@ impl Interp {
         }
         // 单探测：arena 有值才摘（remove_value）。占位条目（无值）不
         // 经此臂（remove_value 不动——归 forget_phantom 面）。
-        self.var_arena.root_mut().remove_value(key)
+        let removed = self.var_arena.root_mut().remove_value(key);
+        // The storage is gone, so its VAR_CONSTANT flag is too (tclsh:
+        // the flag lives on the Var).  Every deletion funnel funnels
+        // through here — `namespace delete`, OO destroy, root teardown.
+        if removed.is_some() && !self.const_globals.is_empty() {
+            self.const_globals.retain(|c| c != key);
+        }
+        removed
     }
 
     /// 原地覆盖（存在有值条目才写；`set_var`/`store_var` 的链接写与
@@ -788,6 +795,7 @@ impl Interp {
             }
         }
         self.top_slots = Some(ts);
+        self.top_slots_refresh_const_aliases();
     }
 
     /// 顶层 slot 单元（C2'）：单槽失效（纯 op 回落名路径写全局后——
@@ -965,6 +973,12 @@ impl Interp {
             *cell = value.clone();
             return true;
         }
+        // A frame that declared constants may not take slot stores at
+        // all: the name path owns the barrier (`consts` present is rare;
+        // the precise per-slot test lives in `frame_local_is_const`).
+        if self.frames.last().is_some_and(|f| f.consts.is_some()) {
+            return false;
+        }
         let aliased = self
             .frames
             .last()
@@ -989,6 +1003,13 @@ impl Interp {
                 .and_then(|f| f.link_keys.get(slot))
                 .and_then(|k| *k);
             if let Some(key_id) = key_id {
+                // A link may target a constant (a `global`/`variable`
+                // alias): the name path owns that barrier.
+                if self.with_sym_str(key_id, |this, key| {
+                    this.const_globals.iter().any(|c| c == key)
+                }) {
+                    return false;
+                }
                 if self.with_sym_str(key_id, |this, key| this.global_overwrite(key, &value)) {
                     return true;
                 }
@@ -1071,6 +1092,11 @@ impl Interp {
             *cell = value;
             return Ok(());
         }
+        // Same const rule as `frame_slot_write`: a frame with declared
+        // constants writes through the name path.
+        if self.frames.last().is_some_and(|f| f.consts.is_some()) {
+            return Err(value);
+        }
         let aliased = self
             .frames
             .last()
@@ -1094,6 +1120,12 @@ impl Interp {
                 .and_then(|f| f.link_keys.get(slot))
                 .and_then(|k| *k);
             if let Some(key_id) = key_id {
+                // Constant link target: leave the value to the name path.
+                if self.with_sym_str(key_id, |this, key| {
+                    this.const_globals.iter().any(|c| c == key)
+                }) {
+                    return Err(value);
+                }
                 if self.with_sym_str(key_id, |this, key| this.global_overwrite(key, &value)) {
                     return Ok(());
                 }
@@ -1148,7 +1180,7 @@ impl Interp {
         let Some(f) = self.frames.last_mut() else {
             return false;
         };
-        if f.has_aliased && f.slot_aliased.get(slot).copied().unwrap_or(false) {
+        if f.consts.is_some() || f.has_aliased && f.slot_aliased.get(slot).copied().unwrap_or(false) {
             return false;
         }
         let Some(cell) = f.slots.get_mut(slot) else {
@@ -1174,7 +1206,7 @@ impl Interp {
         }
         if self.top_slots.is_none() {
             let f = self.frames.last_mut()?;
-            if !f.has_aliased {
+            if !f.has_aliased && f.consts.is_none() {
                 let cell = f.slots.get_mut(slot)?;
                 if let Some(cur) = cell.as_imm_i64() {
                     let next = cur.checked_add(amount)?;
@@ -1200,7 +1232,7 @@ impl Interp {
     pub(crate) fn frame_slot_incr_discard(&mut self, slot: usize, amount: i64) -> bool {
         if self.n_trace_hosts == 0 && self.top_slots.is_none() {
             if let Some(f) = self.frames.last_mut() {
-                if !f.has_aliased {
+                if !f.has_aliased && f.consts.is_none() {
                     if let Some(cell) = f.slots.get_mut(slot) {
                         if let Some(cur) = cell.as_imm_i64() {
                             if let Some(next) = cur.checked_add(amount) {
@@ -1307,6 +1339,12 @@ impl Interp {
                     .last()
                     .and_then(|f| f.link_keys.get(slot))
                     .and_then(|k| *k)?;
+                // A constant link target: the name path owns that barrier.
+                if self.with_sym_str(key_id, |this, key| {
+                    this.const_globals.iter().any(|c| c == key)
+                }) {
+                    return None;
+                }
                 return self
                     .with_sym_str(key_id, |this, key| {
                         this.global_cell(key, |cell| {
@@ -1317,6 +1355,9 @@ impl Interp {
                         })
                     })
                     .flatten();
+            }
+            if self.frames.last().is_some_and(|f| f.consts.is_some()) {
+                return None;
             }
         }
         let cell = self.frames.last_mut()?.slots.get_mut(slot)?;
@@ -3446,6 +3487,12 @@ impl Interp {
         {
             return None;
         }
+        // The in-place cell mutation (`append`/`lappend`/`dict set`/…)
+        // must not pass a constant's write barrier; the command's name
+        // path raises the tclsh can't-set error.
+        if self.is_const_marked(name) {
+            return None;
+        }
         // 顶层 slot 单元（C2'）：名路径——ts 权威。
         if let Some(ts) = self.top_slots.as_ref() {
             if self.frames.is_empty() && self.syms.borrow().get(self.current_namespace) == "::" {
@@ -4332,20 +4379,145 @@ impl Interp {
         }
     }
 
-    /// Whether `name` is const-marked in the scope a write would land in
-    /// (frame-scoped marks or the global set).  Frames without declared
-    /// constants (`consts == None`) and an empty global set pay one
-    /// branch each.
+    /// Whether `name` is const-marked in the scope a write would land in.
+    /// The mark belongs to the resolved variable (tclsh's VAR_CONSTANT on
+    /// the Var), so it is looked up at the storage [`VarLoc::resolve_loc`]
+    /// lands on: an upvar/`global` link asks its target's scope, and a
+    /// global name is canonicalised (`::y`, `y` and a namespace body's
+    /// bare `y` are one variable).  Interps with no constants anywhere
+    /// pay one emptiness pass.
     pub(crate) fn is_const_marked(&self, name: &str) -> bool {
-        if !self.const_globals.is_empty() && self.const_globals.iter().any(|c| c == name) {
-            return true;
+        if self.const_globals.is_empty() && !self.frames.iter().any(|f| f.consts.is_some()) {
+            return false;
         }
-        if let Some(frame) = self.var_frame() {
-            if let Some(consts) = &frame.consts {
-                return consts.iter().any(|c| c == name);
+        match self.resolve_loc(name) {
+            VarLoc::Global(key) => self.const_globals.iter().any(|c| c == &key),
+            VarLoc::Frame(idx, sym) => {
+                let Some(consts) = self.frames.get(idx).and_then(|f| f.consts.as_ref()) else {
+                    return false;
+                };
+                let syms = self.syms.borrow();
+                let local = syms.get(sym);
+                consts.iter().any(|c| c == local)
             }
         }
-        false
+    }
+
+    /// Mark `name` constant in the scope a write lands in — the resolved
+    /// owner, not the alias (`const y` after `global y` flags the global
+    /// `y`, which is where `info consts` at the global level then reports
+    /// it).  Idempotent; the caller has already refused non-constant
+    /// existing variables.
+    pub(crate) fn const_mark(&mut self, name: &str) {
+        match self.resolve_loc(name) {
+            VarLoc::Global(key) => {
+                if !self.const_globals.iter().any(|c| c == &key) {
+                    self.const_globals.push(key);
+                }
+                self.top_slots_refresh_const_aliases();
+            }
+            VarLoc::Frame(idx, sym) => {
+                let name = self.syms.borrow().get(sym).to_string();
+                if let Some(frame) = self.frames.get_mut(idx) {
+                    let consts = frame.consts.get_or_insert_with(Vec::new);
+                    if !consts.iter().any(|c| c == &name) {
+                        consts.push(name);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The constants `info consts` reports outside a proc frame: the
+    /// current namespace's own table (leaf names), then — when that is
+    /// not `::` — the global table's, minus names the namespace's table
+    /// already holds (tclsh TclInfoConstsCmd's fallback scan).
+    pub(crate) fn current_namespace_const_names(&self) -> Vec<String> {
+        let ns = self.syms.borrow().get(self.current_namespace).to_string();
+        let mut names: Vec<String> = Vec::new();
+        let own = |key: &str, prefix: &str| -> Option<String> {
+            let leaf = key.strip_prefix(prefix)?;
+            (!leaf.contains("::")).then(|| leaf.to_string())
+        };
+        if ns == "::" {
+            for key in &self.const_globals {
+                if let Some(leaf) = own(key, "") {
+                    names.push(leaf);
+                }
+            }
+            return names;
+        }
+        let prefix = format!("{}::", &ns[2..]);
+        for key in &self.const_globals {
+            if let Some(leaf) = own(key, &prefix) {
+                names.push(leaf);
+            }
+        }
+        for key in &self.const_globals {
+            if own(key, "").is_some() {
+                // Hidden when the effective namespace defines any
+                // variable of that name (constant or not).
+                if !self.global_has(&format!("{}{}", prefix, key)) {
+                    names.push(key.clone());
+                }
+            }
+        }
+        names
+    }
+
+    /// Constants of one namespace table, matching `simple` (a leaf-name
+    /// glob), rendered as fully-qualified `::ns::name` — an
+    /// `info consts` pattern that carries namespace qualifiers addresses
+    /// exactly that table (tclsh's `specificNsInPattern` branch), no
+    /// proc frame or global fallback involved.
+    pub(crate) fn const_names_in_table(&self, ns: &str, simple: &str) -> Vec<String> {
+        let prefix = if ns == "::" {
+            String::new()
+        } else {
+            format!("{}::", ns.trim_start_matches(':'))
+        };
+        self.const_globals
+            .iter()
+            .filter_map(|key| {
+                let leaf = key.strip_prefix(&prefix)?;
+                (!leaf.contains("::") && glob_match(simple, leaf))
+                    .then(|| format!("::{}", key))
+            })
+            .collect()
+    }
+
+    /// A user link (`variable`/`global`/`upvar`) of `name` takes the
+    /// name out of the frame's OO context-variable list: tclsh's frame
+    /// then carries a real local entry, which shadows the class/object
+    /// entry `info consts` would otherwise report.
+    pub(crate) fn shadow_prelink_var(&mut self, frame_idx: usize, name: &str) {
+        if let Some(f) = self.frames.get_mut(frame_idx) {
+            if !f.prelink_vars.is_empty() {
+                f.prelink_vars.retain(|n| n != name);
+            }
+        }
+    }
+
+    /// Top-level slot units must not let a const global be written through
+    /// the slot (the store ops bypass `set_var`'s barrier); mark their
+    /// slots as name-path-only, exactly as arrays and links are.
+    pub(crate) fn top_slots_refresh_const_aliases(&mut self) {
+        if self.const_globals.is_empty() {
+            return;
+        }
+        let Some(ts) = self.top_slots.as_mut() else {
+            return;
+        };
+        for i in 0..ts.names.len() {
+            let nm = ts.names[i].as_str();
+            let leaf = nm
+                .strip_prefix("::")
+                .map(|r| r.trim_start_matches(':'))
+                .unwrap_or(nm);
+            if self.const_globals.iter().any(|c| c == leaf) {
+                ts.aliased[i] = true;
+            }
+        }
     }
 
     /// A write (`set`/`append`/`lappend`) onto a constant variable's

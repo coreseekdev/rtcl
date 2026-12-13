@@ -138,7 +138,7 @@ fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func
         .insert(key.to_string(), crate::command::CommandCategory::Extension);
     interp.command_meta.insert(
         key.to_string(),
-        crate::command::CommandMeta { usage, help: "TclOO command" },
+        crate::command::CommandMeta { usage, help: "TclOO command", split: None },
     );
     interp.note_cmd_mutation();
 }

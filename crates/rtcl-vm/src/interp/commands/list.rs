@@ -197,10 +197,15 @@ pub(crate) fn out_of_memory(interp: &mut Interp, bytes: usize) -> Error {
 /// 之废除（`-4294967295` 不再回绕成 1）。仅真正解析不出（`0x`、
 /// `1.5`、`1+1+1`、`1 + 1`、多元素列表）才 None → bad index。
 pub(crate) fn parse_tcl_index(s: &str, len: usize) -> Option<i64> {
+    parse_tcl_index_end(s, len as i64 - 1)
+}
+
+/// [`parse_tcl_index`] with tclsh's explicit `endValue` (TclGetIntForIndexM
+/// callers differ: most pass `length-1`, `string insert` passes `length`).
+pub(crate) fn parse_tcl_index_end(s: &str, end_value: i64) -> Option<i64> {
     use crate::types::bignum::{parse_int, scan_number, IntRep, NumPayload};
     use num_bigint::BigInt;
     use num_traits::{Signed, ToPrimitive};
-    let end_value = len as i64 - 1;
     let t = trim_tcl_space(s);
     // 按符号饱和到 wide（Tcl：BIG → ±WIDE_MAX，C 源 mp_isneg 分支）。
     // 热路径（`12345`/`end-7`）全程 i64/i128，零 BigInt 分配——只有

@@ -143,15 +143,9 @@ impl Interp {
         script: &str,
         cl_locs: Option<Rc<[u32]>>,
     ) -> Result<Value> {
-        let counted = !std::mem::take(&mut self.skip_next_tcl_level);
-        if counted {
-            self.enter_tcl_eval()?;
-        }
-        let r = self.eval_with_cl_inner(script, cl_locs);
-        if counted {
-            self.leave_tcl_eval();
-        }
-        r
+        // Script evaluation adds no `numLevels` (tclsh Tcl_EvalEx does
+        // not bump it either); only the commands inside are counted.
+        self.eval_with_cl_inner(script, cl_locs)
     }
 
     fn eval_with_cl_inner(
@@ -1317,7 +1311,22 @@ impl Interp {
     /// builtins/unknown）、无自身 harness 帧（调用方负责站点帧——
     /// vm_exec exec_inner 同款职责）。
     pub fn dispatch_values(&mut self, args: &[Value]) -> Result<Value> {
+        if args.is_empty() {
+            return Ok(Value::empty());
+        }
+        // tclsh TclNREvalObjv: every dispatched command holds one
+        // level for its whole run (TclInterpReady rejects above the
+        // recursion limit).  The empty vector is no command at all;
+        // a compiler-inlined `catch` shape never dispatches in tclsh
+        // and adds none.
+        let skip_level = self.inline_catch_dispatch(args);
+        if !skip_level {
+            self.enter_command_level()?;
+        }
         let r = self.dispatch_values_inner(args);
+        if !skip_level {
+            self.leave_command_level();
+        }
         // C1：错误传播链上**最后一条失败命令**在其单元内的行——由内向外
         // 逐层覆写，catch 读到的是 catch 体单元内最外层失败命令的行
         // （tclsh errorLine 在每个外围命令日志事件处即时更新）。

@@ -353,9 +353,10 @@ impl Region {
 /// Open a region.  A body region entered in the file-execution context also
 /// opens the TIP #280 CmdFrame that tclsh's per-body Tcl_EvalObjEx would
 /// have pushed; the parallel flag lets the matching pop/truncate retire it.
-/// A top-level file command's inline `[...]` is a separate Tcl_EvalObjEx
-/// level in tclsh (its compiled proc/eval brackets are not).  Body/nested
-/// levels are counted by the body-frame owner instead.
+/// A top-level file command's inline `[...]` is a separate
+/// Tcl_EvalObjEx level in tclsh (its compiled proc/eval brackets are
+/// not) — observable at the recursion boundary (c39 probe), so it holds
+/// one `num_levels` while it runs.
 #[inline]
 fn region_owns_tcl_level(interp: &Interp, region: Region) -> bool {
     matches!(region, Region::Sub(_))
@@ -374,7 +375,7 @@ fn push_region(interp: &mut Interp, code: &ByteCode, st: &mut VmState, region: R
     }
     let owns = body && interp.push_inline_body_frame();
     if region_owns_tcl_level(interp, region) {
-        interp.tcl_nesting += 1;
+        interp.num_levels += 1;
     }
     st.bodies.push(region);
     st.region_frames.push(owns);
@@ -391,7 +392,7 @@ pub(crate) fn pop_region(interp: &mut Interp, st: &mut VmState) -> Option<Region
     }
     if let Some(r) = region {
         if region_owns_tcl_level(interp, r) {
-            interp.leave_tcl_eval();
+            interp.num_levels = interp.num_levels.saturating_sub(1);
         }
     }
     region
@@ -404,12 +405,13 @@ fn truncate_regions(interp: &mut Interp, st: &mut VmState, len: usize) {
     debug_assert_eq!(st.bodies.len(), st.region_frames.len());
     while st.bodies.len() > len {
         let owns = st.region_frames.pop().unwrap_or(false);
-        if let Some(r) = st.bodies.pop() {
+        let popped = st.bodies.pop();
+        if let Some(r) = popped {
             if owns {
                 interp.pop_inline_body_frame();
             }
             if region_owns_tcl_level(interp, r) {
-                interp.leave_tcl_eval();
+                interp.num_levels = interp.num_levels.saturating_sub(1);
             }
         } else if owns {
             interp.pop_inline_body_frame();
@@ -1548,6 +1550,7 @@ fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
         values: vec![crate::value::Value::unset(); n],
         aliased,
     });
+    interp.top_slots_refresh_const_aliases();
     true
 }
 
@@ -3786,9 +3789,8 @@ fn op_begin_cmd(
 ) -> Result<()> {
     if !st.guard_ok {
         // Physical-stack safety only; the Tcl `numLevels` limit is owned by
-        // the proc/eval entries (`frames + tcl_nesting`), not by a
-        // per-command call_depth comparison (which also counts eval-like
-        // command dispatches and therefore trips one level early).
+        // the command dispatch entry (`enter_command_level`), not by a
+        // per-op call_depth comparison.
         interp.stack_guard()?;
         st.guard_ok = true;
     }
@@ -4456,36 +4458,51 @@ fn dispatch_site(
                     // 由 eval_depth 计，见 dispatch_counts_level）。
                     interp.error_state.set_err_code_raised(false);
                     interp.note_builtin_ensemble_cmd_count(name, st.scratch.len());
-                    if dispatch_counts_level(name) {
+                    let skip_level = std::ptr::fn_addr_eq(
+                        f,
+                        super::commands::control::cmd_catch as crate::command::CommandFunc,
+                    ) && super::commands::control::catch_inlines(&st.scratch, !interp.frames.is_empty())
+                        && interp.syms.borrow().get(interp.current_namespace) == "::";
+                    if !skip_level {
+                        interp.enter_command_level()?;
+                    }
+                    let r = if dispatch_counts_level(name) {
                         interp.call_depth += 1;
                         let r = f(interp, &st.scratch);
                         interp.call_depth -= 1;
-                        return interp.fill_wrong_args(name, r);
+                        r
+                    } else {
+                        f(interp, &st.scratch)
+                    };
+                    if !skip_level {
+                        interp.leave_command_level();
                     }
-                    let r = f(interp, &st.scratch);
                     return interp.fill_wrong_args(name, r);
                 }
                 Some(super::ResolvedCmd::Proc(key_id)) => {
-                    if let Some(def) = site_def {
+                    let def = site_def.or_else(|| {
+                        let ks = interp.syms.borrow().get(key_id).to_string();
+                        interp.cmd.proc_get(ks.as_str()).cloned()
+                    });
+                    if let Some(def) = def {
                         interp.error_state.set_err_code_raised(false);
-                        return interp.with_sym_str(key_id, |this, key| {
+                        interp.enter_command_level()?;
+                        let r = interp.with_sym_str(key_id, |this, key| {
                             this.call_proc(&def, &st.scratch, key, None)
                         });
-                    }
-                    if let Some(def) = {
-                            let ks = interp.syms.borrow().get(key_id).to_string();
-                            interp.cmd.proc_get(ks.as_str()).cloned()
-                        } {
-                        interp.error_state.set_err_code_raised(false);
-                        return interp.with_sym_str(key_id, |this, key| {
-                            this.call_proc(&def, &st.scratch, key, None)
-                        });
+                        interp.leave_command_level();
+                        return r;
                     }
                 }
                 Some(super::ResolvedCmd::Ensemble(key_id)) => {
-                    if let Some(def) = site_ens_def {
+                    let def = site_ens_def.or_else(|| {
+                        let ks = interp.syms.borrow().get(key_id).to_string();
+                        interp.cmd.ensemble_get(ks.as_str()).cloned()
+                    });
+                    if let Some(def) = def {
                         interp.error_state.set_err_code_raised(false);
-                        return interp.with_sym_str(key_id, |this, key| {
+                        interp.enter_command_level()?;
+                        let r = interp.with_sym_str(key_id, |this, key| {
                             super::commands::namespace::dispatch_ensemble(
                                 this,
                                 key,
@@ -4493,20 +4510,8 @@ fn dispatch_site(
                                 &st.scratch,
                             )
                         });
-                    }
-                    if let Some(def) = {
-                            let ks = interp.syms.borrow().get(key_id).to_string();
-                            interp.cmd.ensemble_get(ks.as_str()).cloned()
-                        } {
-                        interp.error_state.set_err_code_raised(false);
-                        return interp.with_sym_str(key_id, |this, key| {
-                            super::commands::namespace::dispatch_ensemble(
-                                this,
-                                key,
-                                def,
-                                &st.scratch,
-                            )
-                        });
+                        interp.leave_command_level();
+                        return r;
                     }
                 }
                 None => {}
@@ -4573,13 +4578,25 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if let Some(f) = hit {
             let name = args[0].as_str();
             interp.note_builtin_ensemble_cmd_count(name, args.len());
-            if dispatch_counts_level(name) {
+            let skip_level = std::ptr::fn_addr_eq(
+                f,
+                super::commands::control::cmd_catch as crate::command::CommandFunc,
+            ) && super::commands::control::catch_inlines(args, !interp.frames.is_empty())
+                && interp.syms.borrow().get(interp.current_namespace) == "::";
+            if !skip_level {
+                interp.enter_command_level()?;
+            }
+            let r = if dispatch_counts_level(name) {
                 interp.call_depth += 1;
                 let r = f(interp, args);
                 interp.call_depth -= 1;
-                return interp.fill_wrong_args(name, r);
+                r
+            } else {
+                f(interp, args)
+            };
+            if !skip_level {
+                interp.leave_command_level();
             }
-            let r = f(interp, args);
             return interp.fill_wrong_args(name, r);
         }
     }

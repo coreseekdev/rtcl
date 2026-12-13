@@ -156,8 +156,6 @@ impl Interp {
         // unit; a base of 1 keeps `base + rel - 1` from double-counting.
         self.push_cmd_frame(kind, file, 1);
         self.file_body_depth += 1;
-        // A file-context body is a separate Tcl_EvalObjEx script level.
-        self.tcl_nesting += 1;
         true
     }
 
@@ -167,7 +165,6 @@ impl Interp {
         if self.file_body_depth > 0 {
             self.file_body_depth -= 1;
         }
-        self.tcl_nesting = self.tcl_nesting.saturating_sub(1);
         self.pop_cmd_frame();
     }
 

@@ -1761,6 +1761,7 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.note_global_key(&target);
         interp.degrade_frame_link(current_idx, &local, &glink);
         interp.frames[current_idx].upvars.insert(local_sym, glink);
+        interp.shadow_prelink_var(current_idx, &local);
         // The linked name lives in the proc's variable table (tclsh's
         // `info vars` lists it) — mirror the current value when one
         // exists; reads/writes still go through the link.  With no

@@ -14,7 +14,7 @@
   错误帧、变量链接、编译/表示层、门禁口径），不得按测试用例或命令
   名特判。已知且不修的差异必须走「skip + self-oracle + reopen 条件」
   （见 `judge/acceptance/known-skips.txt`、`specs/DIVERGENCES.md`）。
-- 当前门禁基线（2026-12-11，master `1351eaad` 后；acceptance 基线 err 28/failed 1492）：
+- 当前门禁基线（2026-12-12，master `7b544a2d` 后的未提交批；acceptance 基线 err 24/failed 1386）：
 
 | 门 | 数字 |
 |---|---|
@@ -30,6 +30,10 @@
 | error.test | 318 / 0 |
 | trace.test | 273 / 0（17 约束跳过：memory/testcmdtrace/testevalobjv/emptyTest） |
 | oo.test | 372 / 0 ✅（acceptance gate / archq23 绿） |
+| info.test | 283 / 0（标准构建；test-support 283/2 为既有探针面） |
+| var.test | 194 / 6（余 6 为既有数组/限定变量面） |
+| interp.test | 281 / 78（acceptance 基线；余含 unsupported/assemble 族） |
+| acceptance --gate | err 24 / failed 1386（passed/runnable 19620/21006） |
 | clock-gate | 3 / 0（对拍覆盖 83%，余差见 §1） |
 | fuzz（4 件套） | PASS |
 | bench（8 项） | 全部 OK（比值带内） |
@@ -46,18 +50,29 @@
 | X3 余量 | VT(0x0b) 词间空白面（现不可达；理论边界） | parser token 级，暂不触达 |
 | X6/X7 余量 | 变量核心类余量（用户可达面已闭）；空基名数组 trace 的 `""`/`":"` 键域悖论 | trace 按 Var 定位；模糊门禁盯守 |
 | X15 余量 | split 转发 usage 头全面普查（本轮已修 read/gets/file 三处） | 小 |
-| A3/A4/A5/D1 余量 | split 转发器手抄名册、`namespace import` 候选集、分发器按名特判、usage 字符串手术残余 | 命令表统一咽喉的收尾（X4 主体已落） |
+| A3/A4/A5/D1 余量 | split 转发器的**成员校验旁路与名字拼解回退**已退役：族/子命令唯一来源 = 注册期写入并随 rename/hide 迁移的 `CommandMeta.split`，名册外 name 直接 InvalidCommand（`NS_SPLIT_FWD_SUBS` 仅保留注册盖章职责）。余：`namespace import` 候选集、其余分发器按名特判审计、usage 字符串手术残余 | 命令表统一咽喉的收尾（X4 主体已落） |
 | B1 结构 / E5 / F2 / F3 / H3 | 迭代序结构面、身份占位面、磁盘目录双数据源、strict lint 余量、验收口径、提交卫生 | P1-P2，按需排期 |
-| 递归 nesting 余量（ARCH） | 独立 `tcl_nesting` 已落：Tcl 层数 = `frames + tcl_nesting`（root/eval 命令/文件体计层；proc 体用 frames；inline catch/try/switch 与 proc 内联体不计）。29.3.1–3、29.3.5 已对齐；降 limit 当场 `TCL RECURSION` 已落。余：29.3.4 的复杂 catch 体（Tcl 因编译形状计层）与 29.3.10b/11b 的 update 事件期 limit 生效面 | 编译形状驱动的 catch 体层判定 + update 事件边界的 level 检查；禁止按测试降/加 limit |
+| 递归 nesting 余量（ARCH） | `num_levels`（tclsh `iPtr->numLevels`）已落：每条**分派**命令占一层至其完成，编译器内联 op（tier1 set/incr/循环等）不计——分配点 = `dispatch_values`、`dispatch_call` 快径、VM 站点快径（Builtin/Proc/Ensemble）；file 语境命令替换占一层（c39 探针 998/499/998/998/998 同 oracle）；catch 按 TclCompileCatchCmd 形状计层（全局无结果变量 / proc 内局部标量结果名 = inline 形，不计）——单源谓词 `control::catch_inlines` + 核心命令身份校验。proc 入口旧 `frames+tcl_nesting` 门退役（`tcl_nesting` 删除），`interp recursionlimit` 自降比较 `num_levels > limit`。29.3.4/5/6/7a/8a/9a/9b、29.4.1/2 对齐（余 29.1.7/12 大整数文案、29.3.7c/8b/10b/11b 事件期） | 余 B：update 事件期跨解释器 limit 生效面 = 线程级事件队列（见下一行），属事件环路架构；29.1.7/12 属整数解析文案面 |
 
 | 编译器路由/表示层（ARCH） | foreach 在 uplevel/ns eval 的 lexical 路由；`Value` 字符串共享表示；`VarMap` Rc 键 | 编译/表示层改造，bench 数据驱动 |
 | 变量/数组存储（性能，ARCH） | 语义面已核验：`array default`（set/get/exists/unset、default 不物化、unset 后消失）与 `array for`/size/exists/get 同 oracle。余仅为元素键/基址缓存与全表扫描性能 | `interp/vararena.rs`/`vars.rs` 的 Var/元素 API（bench 驱动）；语义不再扩 |
-| 命令解析/元数据余量（ARCH） | 余 `split` wrong-args argv0 与 ensemble/unknown 余量；mathop 编译形 REVERSE、全局命令优先于 path、path 条目 `::` 归一/删除清理、`info commands` path 可见性、forget 简单名/first-link、import loop、export uniq、children 全限定 pattern、空 ns eval 错形均已落（namespace.test 307/4：ensemble `-map` 字典语义（42.10）、命令 trace 记录声明命名空间并在其语境求值、ns teardown 对别名/ensemble 触发删除 trace、path 列表延迟到回调后清理、别名删除 trace 先于命令/依赖拆除（7.9/51.13/56.6/57.0）已落；余 7.7（`::tcl::info::*` 命令桥未按 Tcl 拆为真实子命令）、8.7（teardown 后 errorCode 保留）、52.11（TCL_EVAL_INVOKE 的 unknown 归属）、55.2（safe getbytecode 描述符形状） | 命令表/ensemble/编译期 literal-head 元数据；禁止按命令名在 runtime 特判 |
+| 命令解析/元数据余量（ARCH） | 余 `split` wrong-args argv0 与 ensemble/unknown 余量；mathop 编译形 REVERSE、全局命令优先于 path、path 条目 `::` 归一/删除清理、`info commands` path 可见性、forget 简单名/first-link、import loop、export uniq、children 全限定 pattern、空 ns eval 错形均已落（namespace.test 310/1：ensemble `-map` 字典语义（42.10）、命令 trace 记录声明命名空间并在其语境求值、ns teardown 对别名/ensemble 触发删除 trace、path 延迟清理、别名删除 trace 先于依赖拆除（7.9/51.13/56.6/57.0）、拆分转发命令的注册身份随 rename/hide 迁移（7.7）、root teardown 保全 errorInfo/errorCode 与跨 interp errorCode raised 语义（8.7）、cross-alias 目标在目标解释器全局语境求值（52.11）已落；余 55.2（`dict for` 未编译特化为 dictFirst/dictNext，属编译器特化面） | 命令表/ensemble/编译期 literal-head 元数据；禁止按命令名在 runtime 特判 |
 | 通道/事件/解码策略（ARCH） | socket 阻塞 connect 嵌套泵、ioSock accept/event、通道同步空壳→HostExec、source/chan 严格解码策略 | channel/event/encoding 解码策略单源；禁止逐测试命令轮询 |
-| 编译/IR 表示（ARCH） | unsupported assemble bytecode 形态/新指令、ISA `Op`/`OPS`/`lowers_to`、Tier1 折叠计步 | rtcl-ir/rtcl-parser 编译规则；禁止在文本层逐指令对照 |
+| 编译/IR 表示（ARCH） | **IR/字节码格式豁免（用户裁定 2026-12-12）**：opcode 集/编号/汇编文本/getbytecode 指令名属引擎内部表示，允许与 tclsh 不同；`assemble.test`（ISA 名断言）与 `namespace-55.2`（dictFirst）走 known-skips（`specs/DIVERGENCES.md` 2026-12-12，self-oracle = rtcl-parser/rtcl-ir ISA 往返单测 + judge，reopen = Tcl-ISA 兼容视图）。余语义面：Tier1 折叠计步、编译形状驱动行为（已由 `num_levels`/`catch_inlines` 对齐） | rtcl-ir/rtcl-parser 编译规则；禁止在文本层逐指令对照 |
 | Prelink/OO 生命周期（ARCH） | ctor/dtor prelink 已随统一链/私有变量快照落位；余 `oo::objdefine renamemethod` 静默成功面、PrelinkEntry 的 ns 重建重注册 | OO prelink 生命周期 owner；禁止按 objdefine/rename 补分支 |
 | Interp 状态骨架（ARCH） | 126 字段分解、eval 上下文 RAII、`cmd_generation`/`tier1_epoch` 合并为带原因 `invalidate()` | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
 | 大项 | JIT 重启（TASK-JIT-WASM.md）；表示层共享（Value 字符串/VarMap Rc 键/lazy HostStr/offset+len） | 独立批，bench 数据驱动 |
+
+### 上层架构审查（2026-12-12，本轮 REVIEW 产出）
+
+以下问题都在单个模块之上，改动会重塑所有权/边界，按约定先与用户确认方向：
+
+- **事件环路所有权（最高杠杆）**：tclsh 的事件是**线程级**的，回调携带其所有者解释器并在该解释器上求值；rtcl 每个 `Interp` 自带 `event_queue`/`next_event_id`，且解释器统一以 `&mut` 独占传递——跨解释器回调（child 的 `update` 期间执行 master 的 `after`，或 socket 阻塞 connect 的内嵌泵）无法安全重入。阻塞面：`interp-29.3.7c/8b/10b/11b`、`io-29.34` 类嵌套泵、跨 interp vwait。需要「事件环路 owner + 解释器句柄（内部可变性/注册表）」级重构。
+- **编译形状契约**：tclsh 由 compileProc 决定哪些命令 inline（`catch` 无结果变量/局部标量、`set/if/while`、`dict for`→dictFirst 特化）；rtcl 目前以运行期谓词对齐（`num_levels` 分派记账 + `control::catch_inlines`），行为已对齐但编译器未承担形状。**IR/字节码格式（opcode 集/编号/汇编文本/getbytecode 指令名）经用户裁定属可豁免对齐范围**：`assemble.test` 与 `namespace-55.2` 已入 known-skips（reopen = Tcl-ISA 兼容视图），不作为架构债务计量。
+- **Interp 状态骨架**：~130 字段单结构、`cmd_generation`/`tier1_epoch` 双失效纪元、eval 上下文散落；与事件可重入目标叠合（重构后重入面才可控）。
+- **表示层**：`Value` 无字符串共享/offset+len/延迟 host 串，`VarMap` Rc 键——bench 数据驱动。
+- **验收口径**：余 24 ERR + 1386 failed 的主族 = unsupported/assemble、clock 余差、interp 剩余面；字面「全部通过」需先完成上述编译/IR 与事件环路两项。
+- **小项**：X6/X7 变量核心余量、X15/A4/A5 usage/候选集审计、B1/E5/F2/F3/H3 卫生项。
 
 ## 2. 已完成（一行账）
 - [x] **OO 生命周期二期 + 作用域/错误面机制（2026-12-11）**：`Tcl_BackgroundException` 空闲队列（`pending_bg_errors`）与 bgerror 分发单源，隐式销毁（rename 空名/namespace delete/类级联）析构错误转后台、显式 `destroy` 同步传播；析构器变量链接存活（frame teardown 不摘 `Var.link` 别名）；`my eval` 走 namespace-body 帧原语（`eval_namespace_body`：独立 level、level0=调用词、未限定变量落 ns、`upvar 0` 别名持久）；`CreateWithNamespace` 泛化 create 的 ns 选择；类/对象命令并入 namespace export 候选（oo-2.7/2.8）；`createWithNamespace` 实现（11.7/11.8/19.2）；`self method/target/call` 按链条目身份（`ChainEntry.name`）报告；destroy 过滤（12.2/12.8）；teardown 顺序 = 析构→级联→`torn_down` 窗口→ns 子对象→ns 表/变量（unset trace 先于对象释放，oo-11.8/35.7）；`proc_arity_error` 的 EnsRewrite 状态配对与过程体入口清根改写（嵌套 ensemble 头词）；`varname` 跟随链接并落 ghost Var。oo.test 315→372（全绿）：15.6/15.14 `oo::copy` 命名空间命令复制；7.6/7.10 `next` 同层帧（`level_transparent`、`chain_invalid`、词法 helper 回退）；27.x 方法合成名参隐藏与 prelink 链接建名日志；18.x eval/define errorInfo 出口与 rename 跟随/删除墓碑；43.11 definitionnamespace 绝对名 not-found 形；16.10 `info object vars ?pattern?` 与有值过滤；36.9/36.10 定义脚本 Tcl 作用域（`uplevel 1` 回到定义语境）；28.1 定义词经 ns-body 派发；43.7 定义命名空间 unknown 前缀解析；15.9 `<cloned>` 独立求值语境与规范帧头；`next` 同层/链条失效、方法合成名参隐藏、DCM internal 续接与公开入口拒绝、prelink 链接建名日志；TIP500 私有变量子系统（`<epoch> : name` 私有存储、per-entry 方法帧 prelink、`my variable/varname` 私有解析、对象变量内省面）；`rename` 的对象/类级 mixin 自引用迁移；私有视图绕过类级 unexport。另：private 命令多词形执行普通命令（37.1/37.3）、export/unexport 清除 TIP500 private 位（40.2/40.3）、eval 方法虚拟 ActiveMethod 语境（`self` in `foo eval`，18.12）。
@@ -185,6 +200,7 @@
 - [x] **ErrorStack 私有 + record_inner（P3C 主体）**：inner/pending_inner/calls/call_body/uplevel 全私有；INNER 物化（raise-site 优先、hint/invokeStk 回退）收进 `ErrorStack::record_inner`。
 - [x] **边界门**：`judge/gates/boundaries.sh`（禁 jit_call_proc_direct 残留、call_proc 单定义、返回选项格式仅 return_opts.rs、尺寸测试在位）挂 quick-gates；TraceInvoker 组合单源（`trace_invoke::compose_callback`）、EvalSite 全量入口（try/catch/switch/loops/dict/lmap/lfilter/array-for/subst/namespace/interp/eval-string）落地；boundaries 禁直呼 eval_arg_*/eval_body_value/eval_with_cl。
 - [x] 错误热路径尺寸红线：`Error` 80→64B、`Result<Value,Error>` 80→64B（`ControlFlow.error_info/error_code` 与 `WrongNumArgs.usage` 改 `Box<str>`）；`crates/rtcl-vm/tests/arch_budgets.rs` 硬断言；`docs/ARCH-BOUNDARIES.md` 所有权矩阵。
+- [x] **const/VAR_CONSTANT 机制统一（2026-12-12）**：常量属主 = 变量解析落点（tclsh 的 Var 旗）——`resolve_loc` 驱动 `const_mark`/`is_const_marked`（`global x`/`variable x`/upvar 链接标在目标；`::y`/`y`/ns 体裸名同一 canonical 键）；全局名规范化后 `const ::y` 拦 `set y`。写屏障覆盖全部槽快径：top-slots 把常量槽并入 `aliased`（setup/invalidate/新标三处刷新）、帧内 `consts` 在席即退名路径（store/move/lappend/incr 快径）、`with_var_slot`（append/lappend/dict set 的全链原地改）过 `is_const_marked`、链接直写检查目标常量。Flag 生命周期随存储：`global_remove` 唯一摘口（`namespace delete`/OO destroy/root teardown 自动清标）。`info consts` 按 TclInfoConstsCmd：无帧 = 当前 ns 表 + 全局回退（同名遮蔽）；带限定 pattern = 该 ns 表、全限定名；proc/OO 方法帧 = 帧常标 + 方法声明上下文变量（目标常量；方法体显式 `variable`/`global`/`upvar` 建本地项后遮蔽）。`interp set path varName ?value?` 加 9.1 子命令：目标解释器全局语境读写、报错名按写出拼写（`can't set "x"`）。收益：var 180→194（余 6 为既有数组/限定变量面）、info 283/0、interp 276/83。
 
 ## 3. 历史入口
 

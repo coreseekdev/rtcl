@@ -356,13 +356,9 @@ pub fn cmd_const(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         return Err(e);
     }
-    if interp.frames.is_empty() {
-        interp.const_globals.push(name.to_string());
-    } else {
-        if let Some(frame) = interp.frames.last_mut() {
-            frame.consts.get_or_insert_with(Vec::new).push(name.to_string());
-        }
-    }
+    // The flag belongs to the variable the name resolved to (an upvar or
+    // `global` link marks its target; a global name is canonicalised).
+    interp.const_mark(name);
     Ok(Value::empty())
 }
 
@@ -1950,9 +1946,29 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "consts ?pattern?",
                 ));
             }
-            let pattern = args.get(2).map(|v| v.as_str());
-            // Proc scope lists only the frame's constants (pinned:
-            // `info consts` inside apply does not leak the global ones).
+            let pattern = args.get(2).map(|v| v.as_str().to_string());
+            // tclsh TclInfoConstsCmd: a pattern carrying namespace
+            // qualifiers addresses exactly that namespace's variable
+            // table and renders fully-qualified names, whatever the
+            // current frame.
+            if let Some(p) = pattern.as_deref() {
+                if p.contains("::") {
+                    let stripped = p.trim_start_matches(':');
+                    let (ns, simple) = match stripped.rfind("::") {
+                        Some(i) => (format!("::{}", &stripped[..i]), &stripped[i + 2..]),
+                        None => ("::".to_string(), stripped),
+                    };
+                    let names: Vec<Value> = interp
+                        .const_names_in_table(&ns, simple)
+                        .into_iter()
+                        .map(|n| Value::from_str(&n))
+                        .collect();
+                    return Ok(Value::from_list(&names));
+                }
+            }
+            // Proc scope lists the frame's constants, then the OO
+            // class/object context variables whose object variable is a
+            // constant (tclsh AppendLocals' object-vars branch).
             let mut names: Vec<Value> = Vec::new();
             if let Some(frame) = interp.frames.last() {
                 if let Some(consts) = &frame.consts {
@@ -1960,12 +1976,25 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         names.push(Value::from_str(c));
                     }
                 }
+                let prelinked = frame.prelink_vars.clone();
+                for c in prelinked {
+                    if names.iter().any(|n| n.as_str() == c.as_str()) {
+                        continue;
+                    }
+                    if interp.is_const_marked(&c) {
+                        names.push(Value::from_str(&c));
+                    }
+                }
             } else {
-                for c in &interp.const_globals {
-                    names.push(Value::from_str(c));
+                // Eval level: the current namespace's own constants, by
+                // their leaf names, then the global table's (tclsh's
+                // namespace chain; a `::n::x` constant shows as `x` in
+                // ::n and not at all in ::).
+                for c in interp.current_namespace_const_names() {
+                    names.push(Value::from_str(&c));
                 }
             }
-            if let Some(p) = pattern {
+            if let Some(p) = pattern.as_deref() {
                 names.retain(|n| crate::interp::glob_match(p, n.as_str()));
             }
             Ok(Value::from_list(&names))
@@ -5202,6 +5231,7 @@ pub fn cmd_load_icu(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             crate::command::CommandMeta {
                 usage,
                 help,
+                split: None,
             },
         );
         interp.note_cmd_mutation();

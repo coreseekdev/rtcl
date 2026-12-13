@@ -253,6 +253,16 @@ impl Failure {
     }
 }
 
+/// 变量读的子 interp 错误面：把 `read_var` 的错误换成可跨 interp
+/// 上抛的 Failure（errorCode 取自子 interp 的 ::errorCode）。
+fn child_read_failure(child: &Interp, e: &Error) -> Failure {
+    let code = child
+        .get_var("errorCode")
+        .map(|v| v.as_str().to_string())
+        .unwrap_or_else(|_| "NONE".to_string());
+    Failure::new(e.message_text(), &code)
+}
+
 fn no_interp(path: &str) -> Failure {
     Failure::new(
         format!("could not find interpreter \"{}\"", path),
@@ -650,7 +660,14 @@ fn run_words(source: &mut Interp, target: *mut Interp, words: &[Value]) -> Resul
     // Whatever an earlier error left in the target is put aside, to come
     // back when the words are done.
     let saved = target.error_start();
+    // tclInterp.c：alias 目标词在目标解释器的**全局**上下文求值
+    // （TCL_EVAL_INVOKE 的 lookupNsPtr = globalNsPtr）。target 的
+    // current_namespace 可能正被其外层调用者占用（如 namespace eval），
+    // 不能泄漏进 alias 目标解析（namespace-52.11）。
+    let saved_ns = target.current_namespace;
+    target.current_namespace = target.ns_root;
     let r = target.dispatch_values(words);
+    target.current_namespace = saved_ns;
     // Tcl 9.1 `TclEvalObjv` at level #0 (`basic-50.1`): a plain `return ?val?`
     // (`level == 1 && ret_code == 0`) completes as `TCL_OK` with its value;
     // break/continue/non-ok return become unexpected-result errors.
@@ -1146,6 +1163,13 @@ impl Interp {
         info: Option<String>,
         fresh: bool,
     ) {
+        // -errorcode 在席即视为 raised（teardown 保全的显式错误码——
+        // namespace-8.7：源 interp 的 raised 位可能在 trace 求值窗口
+        // 被清，但 code 是权威）。
+        let raised = raised
+            || code
+                .as_ref()
+                .is_some_and(|v| v.as_str() != "NONE" && !v.as_str().is_empty());
         self.error_state.set_err_code_raised(raised);
         if let Some(v) = code {
             let _ = self.global_insert("errorCode".to_string(), v);
@@ -1380,12 +1404,12 @@ fn alias_loop(name: &str) -> Failure {
 const INTERP_SUBCOMMANDS: &[&str] = &[
     "alias", "aliases", "bgerror", "cancel", "children", "create", "debug", "delete", "eval",
     "exists", "expose", "hide", "hidden", "issafe", "invokehidden", "limit", "marktrusted",
-    "recursionlimit", "slaves", "share", "target", "transfer",
+    "recursionlimit", "set", "share", "slaves", "target", "transfer",
 ];
 /// What an interpreter's own path command takes.
 const PATH_SUBCOMMANDS: &[&str] = &[
     "alias", "aliases", "bgerror", "debug", "eval", "expose", "hide", "hidden", "issafe",
-    "invokehidden", "limit", "marktrusted", "recursionlimit",
+    "invokehidden", "limit", "marktrusted", "recursionlimit", "set",
 ];
 
 /// The index of `word` in `names`, by the tclsh rules: exact, or an
@@ -1557,6 +1581,13 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .raise(interp));
                 }
                 Some((text, None)) => {
+                    if Value::from_str(text).is_out_of_wide_integer() {
+                        return Err(Failure::new(
+                            "integer value too large to represent",
+                            "ARITH IOVERFLOW {integer value too large to represent}",
+                        )
+                        .raise(interp));
+                    }
                     return Err(Failure::new(
                         format!("expected integer but got \"{}\"", text),
                         "TCL VALUE NUMBER",
@@ -1575,7 +1606,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     if std::ptr::eq(
                         child as *const Interp,
                         self_ptr,
-                    ) && child.frames.len() + child.tcl_nesting > child.max_call_depth
+                    ) && child.num_levels > child.max_call_depth
                     {
                         return Err(Failure::new(
                             "falling back due to new recursion limit",
@@ -1720,6 +1751,58 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 None => Ok(interp.alias_names()),
                 Some(path) => run(interp, path.as_str(), |child| Ok(child.alias_names())),
             };
+        }
+        // Tcl 9.1 `interp set path varName ?value?`：目标解释器的全局
+        // 变量读写（path 空 = 当前变量帧，apply/catch 内可见）；
+        // trace/const 语义由变量层自然承载（读写在 set/get 咽喉）。
+        "set" => {
+            if !(4..=5).contains(&args.len()) {
+                return Err(Error::wrong_args_with_usage(
+                    "interp set",
+                    3,
+                    args.len(),
+                    "path varName ?value?",
+                ));
+            }
+            let path = args[2].as_str().to_string();
+            let name = args[3].as_str().to_string();
+            let value = args.get(4).cloned();
+            if path.is_empty() {
+                return match value {
+                    Some(v) => {
+                        interp.set_var(&name, v)?;
+                        interp.read_var(&name)
+                    }
+                    None => interp.read_var(&name),
+                };
+            }
+            if let Err(failure) = interp.find(&path) {
+                return Err(failure.raise(interp));
+            }
+            return run(interp, &path, move |child| {
+                // The variable is the child's global one; run the read/
+                // write at its global context (as the alias words run)
+                // without rewriting the user's spelling — errors quote
+                // the name as given (`can't set "x"`, not `"::x"`).
+                let saved_ns = child.current_namespace;
+                child.current_namespace = child.ns_root;
+                let out = match value {
+                    Some(v) => {
+                        if let Err(e) = child.set_var(&name, v) {
+                            let code = child
+                                .get_var("errorCode")
+                                .map(|v| v.as_str().to_string())
+                                .unwrap_or_else(|_| "NONE".to_string());
+                            Err(Failure::new(e.message_text(), &code))
+                        } else {
+                            child.read_var(&name).map_err(|e| child_read_failure(child, &e))
+                        }
+                    }
+                    None => child.read_var(&name).map_err(|e| child_read_failure(child, &e)),
+                };
+                child.current_namespace = saved_ns;
+                out
+            });
         }
         "target" => {
             if args.len() != 4 {
@@ -2068,6 +2151,14 @@ fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "limit" if args.len() < 3 => {
             return Err(Error::wrong_args_with_usage(&format!("{word} limit"), 2, args.len(),crate::interp::usage::U_LIMITTYPE_OPTION_VALUE));
+        }
+        "set" if !(3..=4).contains(&args.len()) => {
+            return Err(Error::wrong_args_with_usage(
+                &format!("{word} set"),
+                3,
+                args.len(),
+                "varName ?value?",
+            ));
         }
         "recursionlimit" if args.len() > 3 => {
             return Err(Error::wrong_args_with_usage(&format!("{word} recursionlimit"), 2, args.len(),crate::interp::usage::U_NEWLIMIT));

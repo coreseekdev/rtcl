@@ -970,6 +970,7 @@ pub(super) fn oo_variable_method(
                 crate::interp::vars::frame_local_insert(&mut interp.frames[fi], name.to_string(), v);
             }
             interp.frames[fi].upvars.insert(name_sym, glink);
+            interp.shadow_prelink_var(fi, name);
             crate::interp::vars::frame_log_link(&mut interp.frames[fi], name);
         } else if interp.var_frame_idx().is_some() {
             // variable 命令的帧链接臂逐名走（链接落帧 upvars + 值种子）。

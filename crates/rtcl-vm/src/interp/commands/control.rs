@@ -1039,6 +1039,24 @@ pub fn cmd_exit(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Err(Error::exit(Some(code)))
 }
 
+/// Whether tclsh's compiler would inline this `catch body ?result?
+/// ?opts?` (TclCompileCatchCmd) — an inline form carries no
+/// `numLevels`.  At global level only the varless form compiles; inside
+/// a proc unit any form whose result/opts words are simple local scalar
+/// names does (the unit has a local variable table).
+pub(crate) fn catch_inlines(args: &[Value], in_proc_frame: bool) -> bool {
+    if args.len() < 2 || args.len() > 4 {
+        return false;
+    }
+    if !in_proc_frame {
+        return args.len() == 2;
+    }
+    args.iter().skip(2).all(|v| {
+        let n = v.as_str();
+        !n.contains('(') && !n.contains("::")
+    })
+}
+
 pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 4 {
         // usage 前缀 = 调用名（args[0]）——顶层 "catch" 同值；::tcl::

@@ -312,6 +312,14 @@ pub(crate) struct CallFrame {
     /// const-free frames pay one branch.  Cleared in
     /// [`CallFrame::reset_var_state`].
     pub consts: Option<Vec<String>>,
+    /// OO method frames: class/object-declared variables the prelink
+    /// bound as `variable` links.  They are *context* variables (tclsh
+    /// keeps them in the declaring class/object, not in the frame's
+    /// local table), so `info consts` lists the ones whose object
+    /// variable is a constant — until the body installs a user link of
+    /// its own (`variable`/`global`/`upvar`), which shadows the context
+    /// entry exactly as tclsh's local scan does.  Cleared with the frame.
+    pub prelink_vars: Vec<String>,
     /// 帧内链接登记表（别名名 → 目标）。D1 步骤 5 决策：**保留**，不
     /// 收编 Var.link——链接名可无 vt 条目（link-only，T3 直列经
     /// locals_order 日志 + in_table 过滤列举）；三链接形含 Dead（惰性
@@ -417,6 +425,7 @@ impl CallFrame {
     pub(crate) fn reset_var_state(&mut self) {
         self.vt.reset();
         self.locals_order.clear();
+        self.prelink_vars.clear();
     }
 
     /// 刷新帧表的表身份（推栈点——池化帧可换帧栈深度复用；协程 resume
@@ -1208,14 +1217,16 @@ pub struct Interp {
     /// the outermost inline/dispatched body of a top-level file command is
     /// a distinct `info frame` level; nested constructs share that unit.
     pub(crate) file_body_depth: usize,
-    /// Tcl's `numLevels`: active explicit script-evaluation levels
-    /// (root eval, eval/uplevel/namespace-eval scripts, file-context body
-    /// evals).  Proc bodies are counted by `frames.len()` instead; inline
-    /// bodies tclsh compiles (catch/try/switch, proc-local loops) add 0.
-    pub(crate) tcl_nesting: usize,
-    /// One-shot suppression for the proc body tree-walk fallback: the
-    /// frame already counts that body level.
-    pub(crate) skip_next_tcl_level: bool,
+    /// tclsh `iPtr->numLevels`: command invocations currently on the
+    /// evaluation stack.  A dispatched command counts for its whole run
+    /// (its body's commands dispatch deeper); compiler-inlined ops (the
+    /// tier1 `set`/`incr`/loop forms) never dispatch and add none — the
+    /// same shape tclsh's bytecode has.  `recursionlimit` is enforced
+    /// against this at every command start (TclInterpReady), and
+    /// `interp recursionlimit` compares it for the fallback error.  This
+    /// is the single depth metric — script evaluation levels add nothing
+    /// (tclsh's Tcl_EvalEx does not bump numLevels either).
+    pub(crate) num_levels: usize,
     /// 协程挂起展开中的 CmdFrame 停放位（oo-22.3-6/X15）。cmd_yield/
     /// cmd_yieldto 置位后，suspend 错误沿协程自身栈展开，各边界
     /// （call_proc/catch/uplevel…）的 pop_cmd_frame 把弹出的帧改道
@@ -1541,8 +1552,7 @@ impl Interp {
             phys_call_frame: (0, None, None),
             cmd_frames: Vec::new(),
             file_body_depth: 0,
-            tcl_nesting: 0,
-            skip_next_tcl_level: false,
+            num_levels: 0,
             coro_suspend_park: None,
             line_la: HashMap::default(),
             cmd_count: 0,
@@ -2099,22 +2109,47 @@ impl Interp {
         self.nest_depth = self.nest_depth.saturating_sub(1);
     }
 
-    /// Enter one Tcl `numLevels` script-evaluation level.  Reject when the
-    /// would-be level exceeds `recursionlimit` (the root eval is level 1,
-    /// each proc body adds one via `frames.len()`).
-    pub(crate) fn enter_tcl_eval(&mut self) -> std::result::Result<(), crate::error::Error> {
-        if !self.no_limit_dbg
-            && self.frames.len() + self.tcl_nesting >= self.max_call_depth
-        {
+    /// Enter one command-invocation level (tclsh TclNREvalObjv's
+    /// `numLevels++`; TclInterpReady's check turns it into the recursion
+    /// error).  Compiled-inline ops do not pass here — the compiler
+    /// shape decides, as in tclsh.
+    pub(crate) fn enter_command_level(&mut self) -> std::result::Result<(), crate::error::Error> {
+        if !self.no_limit_dbg && self.num_levels >= self.max_call_depth {
             return Err(crate::error::Error::recursion_limit());
         }
-        self.tcl_nesting += 1;
+        self.num_levels += 1;
         Ok(())
     }
 
-    pub(crate) fn leave_tcl_eval(&mut self) {
-        self.tcl_nesting = self.tcl_nesting.saturating_sub(1);
+    pub(crate) fn leave_command_level(&mut self) {
+        self.num_levels = self.num_levels.saturating_sub(1);
     }
+
+    /// A core `catch` in a shape tclsh's compiler inlines (no
+    /// `numLevels`).  The name must still resolve to the core builtin at
+    /// global level (a proc/ensemble of that name shadows it, and
+    /// tclsh's compileProc decision follows resolution).
+    pub(crate) fn inline_catch_dispatch(&self, args: &[Value]) -> bool {
+        if self.syms.borrow().get(self.current_namespace) != "::" {
+            return false;
+        }
+        let name = args.first().map(|v| v.as_str()).unwrap_or("");
+        if name != "catch" && name != "::catch" {
+            return false;
+        }
+        if self.cmd.proc_contains("catch") || self.cmd.ensemble_get("catch").is_some() {
+            return false;
+        }
+        let Some(f) = self.cmd.builtin_get("catch") else {
+            return false;
+        };
+        std::ptr::fn_addr_eq(
+            f,
+            crate::interp::commands::control::cmd_catch as crate::command::CommandFunc,
+        ) && crate::interp::commands::control::catch_inlines(args, !self.frames.is_empty())
+    }
+
+
 
     /// Tier1 折叠代（只读）。Tier1 命令（`set`/`if`/`while`/…，PR#2 起
     /// 含 `lappend` 与宿主注册命令）被编译单元内联折叠，任何同名命令

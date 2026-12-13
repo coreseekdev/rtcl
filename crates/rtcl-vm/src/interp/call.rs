@@ -35,17 +35,10 @@ impl Interp {
         // the same leak reason; installed at frame setup below).
         let prelink = self.frame_prelink.take();
         let mut prelink_done = prelink.is_none();
-        // 9.1 边界（C39）：完成层数 998 @limit 1000——== 也要拒。
-        // §3.5（步骤 6e 树删除后）：调用深度与求值嵌套合一记账——
-        // tclsh 的 recursionlimit 是单一层数（proc 帧 + eval 层共享）。
-        // Tcl numLevels: the proc body about to run is one level above the
-        // active script levels (`tcl_nesting`) and proc bodies already on
-        // the frame stack.
-        if !self.no_limit_dbg
-            && self.frames.len() + self.tcl_nesting >= self.max_call_depth
-        {
-            return Err(Error::recursion_limit());
-        }
+        // The recursion limit was checked when this invocation was
+        // dispatched (`num_levels`, tclsh TclInterpReady); the frame
+        // itself adds no separate level.  Only the physical stack guard
+        // is left here.
         self.stack_guard()?;
         // The def's params/body/compiled are read through a reference for
         // the whole call; only a tail-call rebind needs an owned def (the
@@ -133,6 +126,7 @@ impl Interp {
                 vt: super::vararena::VarTable::new_frame(self.frames.len() as u32),
                 locals_order: Vec::new(),
                 consts: None,
+                prelink_vars: Vec::new(),
                 upvars: UpvarMap::default(),
                 ns: None,
                 call_ns: None,
@@ -517,6 +511,12 @@ impl Interp {
                                     &mut self.frames[frame_idx],
                                     &n,
                                 );
+                                // Still a class/object context variable —
+                                // `info consts` reports it from there.
+                                let pv = &mut self.frames[frame_idx].prelink_vars;
+                                if !pv.iter().any(|x| x == &n) {
+                                    pv.push(n);
+                                }
                             }
                         }
                     }
@@ -577,6 +577,12 @@ impl Interp {
                                     &mut self.frames[frame_idx],
                                     &n,
                                 );
+                                // Class/object context variable (unless the
+                                // body later shadows it with its own link).
+                                let pv = &mut self.frames[frame_idx].prelink_vars;
+                                if !pv.iter().any(|x| x == &n) {
+                                    pv.push(n);
+                                }
                             }
                         }
                     }
@@ -652,9 +658,7 @@ impl Interp {
                     }
                     // 树遍历回落点（诊断写点）：编译体在席但门未过
                     // （F3 后仅 trace/手动关断/fallback/重编译拒绝）。
-                    // The pushed proc frame already counts this body level.
                     crate::interp::dbgtrace::event("tf_proc", "");
-                    self.skip_next_tcl_level = true;
                     self.eval(&def.body)
                 }
             };

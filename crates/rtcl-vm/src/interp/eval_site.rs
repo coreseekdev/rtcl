@@ -50,13 +50,12 @@ impl Interp {
                 self.eval_arg_script_with_cmd_frame(word_idx, body_val, total_args)
             }
             // tclsh compiles these bodies inline into the enclosing unit;
-            // they do not add a Tcl `numLevels` level.
+            // no script level is added (dispatch levels are per command).
             EvalSite::TryHandler
             | EvalSite::TryFinally
             | EvalSite::CatchBody
             | EvalSite::SwitchArm
             | EvalSite::SubstSegment => {
-                self.skip_next_tcl_level = true;
                 self.eval_arg_script_with_cmd_frame(word_idx, body_val, total_args)
             }
             EvalSite::TryBody

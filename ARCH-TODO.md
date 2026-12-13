@@ -60,8 +60,8 @@
 | 通道/事件/解码策略（ARCH） | socket 阻塞 connect 嵌套泵、ioSock accept/event、通道同步空壳→HostExec、source/chan 严格解码策略 | channel/event/encoding 解码策略单源；禁止逐测试命令轮询 |
 | 编译/IR 表示（ARCH） | **IR/字节码格式豁免（用户裁定 2026-12-12）**：opcode 集/编号/汇编文本/getbytecode 指令名属引擎内部表示，允许与 tclsh 不同；`assemble.test`（ISA 名断言）与 `namespace-55.2`（dictFirst）走 known-skips（`specs/DIVERGENCES.md` 2026-12-12，self-oracle = rtcl-parser/rtcl-ir ISA 往返单测 + judge，reopen = Tcl-ISA 兼容视图）。余语义面：Tier1 折叠计步、编译形状驱动行为（已由 `num_levels`/`catch_inlines` 对齐） | rtcl-ir/rtcl-parser 编译规则；禁止在文本层逐指令对照 |
 | Prelink/OO 生命周期（ARCH） | ctor/dtor prelink 已随统一链/私有变量快照落位；余 `oo::objdefine renamemethod` 静默成功面、PrelinkEntry 的 ns 重建重注册 | OO prelink 生命周期 owner；禁止按 objdefine/rename 补分支 |
-| Interp 状态骨架（ARCH） | 126 字段分解、eval 上下文 RAII、`cmd_generation`/`tier1_epoch` 合并为带原因 `invalidate()` | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
-| 大项 | JIT 重启（TASK-JIT-WASM.md）；表示层共享（Value 字符串/VarMap Rc 键/lazy HostStr/offset+len） | 独立批，bench 数据驱动 |
+| Interp 状态骨架（ARCH） | **用户已批准（2026-12-14）**：126 字段分解、eval 上下文 RAII、`cmd_generation`/`tier1_epoch` 合并为带原因 `invalidate()`。分阶段：**P1 = 失效纪元统一**（双轨违例既定设计原则——单点 invalidate(reason) 带原因分类，先行的窄口独立提交）；**P2 = Interp 组件分解**（命令表/通道表/变量 arena/事件队列各自成体，引用面重构）。验证纪律：全套件字节面零变化 + bench-compare 每阶段数据 | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
+| 大项 | JIT 重启（TASK-JIT-WASM.md）；**表示层共享（用户已批准 2026-12-14，P3）**：Value 字符串共享（offset+len 子串视图/写时物化/lazy HostStr）+ VarMap Rc 键——零行为面，每阶段 bench 数据入账 | 独立批，bench 数据驱动 |
 
 ### G2/F2 轮运行中（限额中断后 resume 2026-12-14）
 

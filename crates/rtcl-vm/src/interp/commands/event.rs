@@ -311,6 +311,7 @@ fn schedule_event(interp: &mut Interp, delay_ms: u64, script: String, is_idle: b
 
 /// X13/timer-14.x：带信息域的排程（timer in = monotonic 绝对 µs、
 /// timer at = wallclock 绝对 µs——info 细节 3 元形的来源）。
+/// E 批：落**线程级**队列，所有者 = 本 interp（AfterAssocData 律）。
 fn schedule_event_info(
     interp: &mut Interp,
     delay_ms: u64,
@@ -319,22 +320,15 @@ fn schedule_event_info(
     info_domain: u8,
     info_abs_us: i64,
 ) -> u64 {
-    let id = interp.next_event_id;
-    interp.next_event_id += 1;
-    let fire_at_ms = if is_idle {
-        0
-    } else {
-        now_ms(interp) + delay_ms
-    };
-    interp.event_queue.push(crate::interp::TimedEvent {
-        id,
-        fire_at_ms,
+    crate::interp::eventloop::schedule_event(
+        interp,
+        delay_ms,
         script,
         is_idle,
         info_domain,
         info_abs_us,
-    });
-    id
+        crate::interp::eventloop::EventKind::After,
+    )
 }
 
 fn after_idle(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -375,19 +369,11 @@ fn after_cancel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let target = args[2].as_str();
 
     // Try matching as "after#N"
+    // E 批：摘除走线程级队列的**本 interp 登记**视图（assocPtr 律；
+    // 队列 + 泵批双侧——timer-3.3 钉形保持）。
     if let Some(id_str) = target.strip_prefix("after#") {
         if let Ok(id) = id_str.parse::<u64>() {
-            if std::env::var_os("RTCL_X13_DBG").is_some() {
-                let ids: Vec<u64> = interp.event_queue.iter().map(|ev| ev.id).collect();
-                let fires: Vec<u64> = interp.event_queue.iter().map(|ev| ev.fire_at_ms).collect();
-                eprintln!("X13DBG cancel id={} queue={:?} fires={:?}", id, ids, fires);
-            }
-            interp.event_queue.retain(|ev| ev.id != id);
-            // X13/timer-3.3：泵快照批内的未触发事件同样删除（重入
-            // cancel 触达批——3.3 钉形：200ms cancel 删 300ms 事件）。
-            if let Some(b) = interp.event_batch.as_mut() {
-                b.retain(|ev| ev.id != id);
-            }
+            crate::interp::eventloop::cancel_by_id(interp, id);
             return Ok(Value::empty());
         }
     }
@@ -404,9 +390,9 @@ fn after_cancel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     // X13/timer-6.15（oracle 钉形 2026-12-07）：cancel-by-script =
     // **interp 本地**（父层 cancel 不删子 interp 的事件——6.15 的
-    // b-after 在子 x 照跑，oracle {before b-after} 钉形）。子队列由
-    // 线程级 idle 泵派发（下方 cmd_update 的子 interp 泵送）。
-    interp.event_queue.retain(|ev| ev.script != script);
+    // b-after 在子 x 照跑，oracle {before b-after} 钉形）。线程级队列
+    // 按 owner 过滤即此律。
+    crate::interp::eventloop::cancel_by_script(interp, &script);
     Ok(Value::empty())
 }
 
@@ -423,15 +409,12 @@ fn after_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     if args.len() == 2 {
         // List all pending event IDs（队列 + 泵批在途——快照趟内批中未
-        // 触发者 tclsh 同样在列，oracle 8.3/8.4 钉形）。
-        let mut ids: Vec<String> = interp
-            .event_queue
-            .iter()
-            .map(|ev| format!("after#{}", ev.id))
+        // 触发者 tclsh 同样在列，oracle 8.3/8.4 钉形）。E 批：本 interp
+        // 登记视图（线程级队列按 owner 过滤——assocPtr 律）。
+        let ids: Vec<String> = crate::interp::eventloop::info_ids(interp)
+            .into_iter()
+            .map(|id| format!("after#{}", id))
             .collect();
-        if let Some(b) = interp.event_batch.as_ref() {
-            ids.extend(b.iter().map(|ev| format!("after#{}", ev.id)));
-        }
         return Ok(Value::from_str(&ids.join(" ")));
     }
 
@@ -451,44 +434,24 @@ fn after_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             )
         })?;
 
-    let ev = interp
-        .event_queue
-        .iter()
-        .find(|ev| ev.id == id)
-        .or_else(|| {
-            interp
-                .event_batch
-                .as_ref()
-                .and_then(|b| b.iter().find(|ev| ev.id == id))
-        });
-    let ev = match ev {
-        Some(ev) => ev,
-        None => {
-            super::list::set_error_code(interp, &ec::lookup_event(&target));
-            return Err(Error::runtime(
-                format!("event \"{}\" doesn't exist", target),
-                ErrorCode::NotFound,
-            ));
-        }
+    let ev = crate::interp::eventloop::info_lookup(interp, id);
+    let Some((script, is_idle, info_domain, info_abs_us)) = ev else {
+        super::list::set_error_code(interp, &ec::lookup_event(&target));
+        return Err(Error::runtime(
+            format!("event \"{}\" doesn't exist", target),
+            ErrorCode::NotFound,
+        ));
     };
 
     // X13/timer-14.x（oracle info 细节形 2026-12-08）：域 0 = after 形
     // {script timer|idle}；域 1/2 = 3 元 {script monotonic|wallclock
     // 绝对µs}。脚本经列表词括（6.22/8.3 D1 钉形——含空格脚本不裂元）。
-    Ok(Value::from_str(&match ev.info_domain {
-        1 => format!(
-            "{} monotonic {}",
-            crate::value::tcl_quote(&ev.script),
-            ev.info_abs_us
-        ),
-        2 => format!(
-            "{} wallclock {}",
-            crate::value::tcl_quote(&ev.script),
-            ev.info_abs_us
-        ),
+    Ok(Value::from_str(&match info_domain {
+        1 => format!("{} monotonic {}", crate::value::tcl_quote(&script), info_abs_us),
+        2 => format!("{} wallclock {}", crate::value::tcl_quote(&script), info_abs_us),
         _ => {
-            let kind = if ev.is_idle { "idle" } else { "timer" };
-            format!("{} {}", crate::value::tcl_quote(&ev.script), kind)
+            let kind = if is_idle { "idle" } else { "timer" };
+            format!("{} {}", crate::value::tcl_quote(&script), kind)
         }
     }))
 }
@@ -524,9 +487,9 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 序号）：嵌套 vwait（io-54.1/29.36.2 的 accept 内 vwait ::cli +
     // 外层 vwait ::done）各自只看自己的写；共用一旗会让任一变量的写
     // 唤醒所有等待者（tclsh 每 vwait 各挂各的 trace，done 各自独立）。
-    let seq = interp.vwait_seq;
-    interp.vwait_seq = seq.wrapping_add(1);
-    let flag = format!("::__rtcl_vwait_fired_{}", seq);
+    // E 批：停止旗随队列走**线程级**（旗主 = 本 vwait 的 interp；
+    // 嵌套保存/复原外层旗与 hit 位）。
+    let (flag, saved_flag, saved_hit) = crate::interp::eventloop::stop_push(interp);
     if !interp.cmd.is_live("__rtcl_vwait_mark") {
         let _ = interp.eval(
             "proc ::__rtcl_vwait_mark {flag args} {uplevel #0 [list set $flag 1]}",
@@ -539,32 +502,26 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         v = quoted,
         f = flagq
     ));
-    // 泵停止旗：保存外层 vwait 的（嵌套返回后复原）。
-    let saved_flag = interp.event_stop_flag.take();
-    let saved_hit = interp.event_stop_hit.replace(false);
-    interp.event_stop_flag = Some(flag.clone());
 
     let outcome = (|| -> Result<Value> {
 
     loop {
-        // Process at least one round of events
+        // Process at least one round of events（分派单点——线程级队列，
+        // 全部 interp 的到期事件在各自所有者语境求值）
         let processed = process_events(interp, false, None)?;
 
         // X13/io.test：事件处理器内的 exit（cat 子进程：fileevent readable
         // → read EOF → close → exit 0）= 终止进程——pending_exit 在此上抛
-        // （CLI decode_toplevel_flow → TopExit → process::exit）。
+        // （CLI decode_toplevel_flow → TopExit → process::exit）。跨
+        // interp 事件的 exit 由 process_events 直接上抛（Error::exit）。
         if let Some(code) = interp.pending_exit.take() {
             return Err(Error::exit(Some(code)));
         }
 
         // Check the write flag (X15 trace 律——任意写即触发，含同值重写；
-        // 绝对名——旗由 mark proc 写全局，见上)
-        let fired = interp.event_stop_hit.get()
-            || interp
-                .get_var(&flag)
-                .map(|v| v.as_str() == "1")
-                .unwrap_or(false);
-        if fired {
+        // 绝对名——旗由 mark proc 写全局，见上)。E 批：旗随队列走线程级
+        //（hit 位 + 旗主旗变量）。
+        if crate::interp::eventloop::stop_fired(interp) {
             break;
         }
 
@@ -596,16 +553,19 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .collect();
             #[cfg(not(feature = "io"))]
             let copy_sources: Vec<crate::channel::ChannelId> = Vec::new();
-            if interp.event_queue.is_empty() && !watchable {
-                if std::env::var_os("RTCL_X13_DBG").is_some() {
-                    let dv = interp.get_var(&gvname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
-                    eprintln!("X13DBG would-forever var={} val={} frames={} lvl0={} q={}", varname, dv, interp.frames.len(), interp.ns_level0.len(), interp.event_queue.len());
-                }
-                if std::env::var_os("RTCL_X13_DBG").is_some() {
-                    let dv = interp.get_var(&gvname).map(|v| v.as_str().to_string()).unwrap_or_else(|_| "<unset>".into());
-                    let fr = interp.frames.len();
-                    eprintln!("X13DBG would-forever var={} val={} frames={} lvl0={}", varname, dv, fr, interp.ns_level0.len());
-                }
+            // E 批：线程级队列——任一 interp 的在队可见事件都占等面
+            //（oracle notifier 进程级：child 的计时器同样可能经 alias
+            // 写本 vwait 的变量——跨 interp vwait 编排面）。
+            if std::env::var_os("RTCL_EVDBG").is_some() {
+                eprintln!(
+                    "EVDBG processed={} vis_any={} watchable={} next={:?}",
+                    processed,
+                    crate::interp::eventloop::has_visible_events_any(),
+                    watchable,
+                    crate::interp::eventloop::next_fire_ms(interp),
+                );
+            }
+            if !crate::interp::eventloop::has_visible_events_any() && !watchable {
                 // No events pending at all — variable can only change if we break out
                 return Err(Error::runtime(
                     format!(
@@ -615,18 +575,12 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ErrorCode::Generic,
                 ));
             }
-            // Sleep until the next timed event or channel event
-            let next_fire = interp
-                .event_queue
-                .iter()
-                .filter(|ev| !ev.is_idle)
-                .map(|ev| ev.fire_at_ms)
-                .min();
+            // Sleep until the next timed event or channel event（线程级
+            // 队列的最早到期——oracle notifier maxBlockTime 律）。
+            let next_fire = crate::interp::eventloop::next_fire_ms(interp);
             match next_fire {
-                Some(fire_at) => {
-                    let now = now_ms(interp);
-                    if fire_at > now {
-                        let delta = fire_at - now;
+                Some(delta) => {
+                    if delta > 0 {
                         // 有 socket 面时用 poll 睡眠：fd 事件即时唤醒
                         //（内核睡眠，非 busy-wait），计时器按时醒（超时
                         // 即回泵）。无 socket 面保持纯 sleep（poll 空集
@@ -658,8 +612,8 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // 无计时器、有 socket 面：idle 先泵（不空转），
                         // 然后阻塞 poll 等 socket 事件（tclsh vwait 无限
                         // 等待面；变量只能由事件改）。
-                        if interp.event_queue.iter().any(|ev| ev.is_idle) {
-                            process_events(interp, true, None)?;
+                        if crate::interp::eventloop::has_idle_events_any() {
+                            crate::interp::eventloop::process_events(interp, true, None)?;
                         } else {
                             let _ = interp
                                 .channels
@@ -668,7 +622,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         continue;
                     }
                     // Only idle events — process them
-                    process_events(interp, true, None)?;
+                    crate::interp::eventloop::process_events(interp, true, None)?;
                 }
             }
         }
@@ -680,8 +634,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         v = quoted,
         f = flagq
     ));
-    interp.event_stop_flag = saved_flag;
-    interp.event_stop_hit.set(saved_hit);
+    crate::interp::eventloop::stop_restore(saved_flag, saved_hit);
     outcome
 }
 
@@ -721,18 +674,10 @@ pub fn cmd_update(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // {hello} EOF 单次 update 两钉形）；泵速由就绪消费自然收束
     //（消费型处理器耗尽即静默）。tcl 对常就绪不消费处理器同为热旋。
     loop {
-        let mut processed = process_events(interp, idle_only, None)?;
-        // X13/timer-6.15（oracle 线程级 idle 链律，2026-12-07）：子
-        // interp 的 idle 事件挂**线程级**链——父层 update idletasks
-        // 泵子 interp 的就绪事件（派发回子 interp 语境求值）。轮次与
-        // 父队列同循环（链式新增随子泵自续）。
-        if idle_only {
-            for child in interp.child_interps.values_mut().flatten() {
-                if let Ok(n) = process_events(child, idle_only, None) {
-                    processed += n;
-                }
-            }
-        }
+        // E 批：子 interp 的 idle/timer 事件在线程级队列——分派单点把
+        // 全部 interp 的到期事件派发回各自所有者语境求值（oracle 线程级
+        // idle 链律——原「逐子 interp 泵送」循环退役）。
+        let processed = process_events(interp, idle_only, None)?;
         if processed == 0 {
             break;
         }
@@ -750,19 +695,19 @@ pub fn cmd_update(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 // ---------- Host-facing event injection ----------
 
 impl Interp {
-    /// 外部事件入队（UI 事件、宿主回调）：作为立即触发的事件进入事件
-    /// 队列，由 `update`/`vwait`/[`Interp::pump_events`] 消费。
+    /// 外部事件入队（UI 事件、宿主回调）：作为立即触发的事件进入
+    /// **线程级**事件队列（所有者 = 本 interp），由 `update`/`vwait`/
+    /// [`Interp::pump_events`] 消费。
     pub fn post_event(&mut self, script: &str) {
-        let id = self.next_event_id;
-        self.next_event_id += 1;
-        self.event_queue.push(crate::interp::TimedEvent {
-            id,
-            fire_at_ms: 0,
-            script: script.to_string(),
-            is_idle: false,
-            info_domain: 0,
-            info_abs_us: 0,
-        });
+        crate::interp::eventloop::schedule_event(
+            self,
+            0,
+            script.to_string(),
+            false,
+            0,
+            0,
+            crate::interp::eventloop::EventKind::After,
+        );
     }
 
     /// 泵入并执行所有就绪事件（含 [`Interp::post_event`] 注入的外部
@@ -792,20 +737,17 @@ impl Interp {
         (fired, errors)
     }
 
-    /// Whether any `after` timer or idle callback is still queued.
+    /// Whether any `after` timer or idle callback is still queued
+    ///（本 interp 登记视图——AfterAssocData 律）。
     pub fn has_scheduled_events(&self) -> bool {
-        !self.event_queue.is_empty()
+        crate::interp::eventloop::has_visible_events_for(self)
     }
 
     /// Milliseconds until the earliest timed event (0 when one is ready
     /// now), or `None` when only idle events (or none) are queued.
+    /// E 批：线程级队列全视图（oracle notifier maxBlockTime 律）。
     pub fn next_event_delay_ms(&self) -> Option<u64> {
-        let now = now_ms(self);
-        self.event_queue
-            .iter()
-            .filter(|ev| !ev.is_idle)
-            .map(|ev| ev.fire_at_ms.saturating_sub(now))
-            .min()
+        crate::interp::eventloop::next_fire_ms(self)
     }
 }
 
@@ -824,7 +766,6 @@ fn process_events(
     idle_only: bool,
     mut errors: Option<&mut Vec<String>>,
 ) -> Result<usize> {
-    let now = now_ms(interp);
     let mut fired = 0;
 
     // `Tcl_BackgroundException` 空闲队列（DoWhenIdle 面）：update /
@@ -879,62 +820,10 @@ fn process_events(
         }
     }
 
-    // X13/timer-5.1（oracle {2 24 4} 钉形，2026-12-07）：事件泵 =
-    // **快照趟**——入泵时**已到期**者触发，趟内链式新增（回调里 after
-    // idle/in）让到**下一趟**（tclsh 的 ServiceIdle 快照语义 + vwait
-    // trace 即返在趟边界断出）。按 fire-time 序出队（timer-3.3 律：
-    // 200ms 的 cancel 必先于 300ms 的事件）。
-    // X13/timer-8.3（oracle 8.3/8.4 钉形，2026-12-08）：快照 = **仅到
-    // 期者**——未到期项留队列（回调内 `after info` 可见，oracle
-    // foo 回调见 1000ms 项；原形整队搬批 → 回调内 info 恒空）。
-    let (due, rest): (Vec<crate::interp::TimedEvent>, Vec<crate::interp::TimedEvent>) =
-        std::mem::take(&mut interp.event_queue)
-            .into_iter()
-            .partition(|ev| if idle_only { ev.is_idle } else { ev.is_idle || ev.fire_at_ms <= now });
-    interp.event_queue = rest;
-    // X13/timer-3.3：批挂 Interp（重入 after cancel 删批+队列双侧）。
-    interp.event_batch = Some(due);
-    loop {
-        // X13/timer-5.1：趟走完整快照（tclsh 律：快照内全部触发、
-        // 链式新增让到下一趟；vwait 的 trace 即返在**趟边界**生效
-        // ——{2 24 4} 钉形：趟内 A(x=2)+B(y=24)、B3 让出）。
-        let Some(b) = interp.event_batch.as_mut() else { break };
-        let idx = b
-            .iter()
-            .enumerate()
-            .filter(|(_, ev)| {
-                if idle_only {
-                    ev.is_idle
-                } else {
-                    ev.is_idle || ev.fire_at_ms <= now
-                }
-            })
-            .min_by_key(|(_, ev)| ev.fire_at_ms)
-            .map(|(i, _)| i);
-
-        let Some(idx) = idx else { break };
-
-        // Remove the event before executing (prevents infinite loops with `after 0`)
-        let ev = b.remove(idx);
-        fired += 1;
-
-        // Execute the script; console face dumps errorInfo + ("after"
-        // script) 尾帧（tclsh bgerror 实测形），the host bridge collects.
-        // 趟内新增事件落 interp.event_queue（下一趟）。
-        fire_event_script(
-            interp,
-            &ev.script,
-            Some("\n    (\"after\" script)"),
-            errors.as_deref_mut(),
-        );
-    }
-    // 批残余回队并与趟内新增归并（fire_at, id 序保持触发序）。
-    if let Some(left) = interp.event_batch.take() {
-        interp.event_queue.extend(left);
-        interp
-            .event_queue
-            .sort_by(|a, b| a.fire_at_ms.cmp(&b.fire_at_ms).then(a.id.cmp(&b.id)));
-    }
+    // E 批：线程级队列分派单点（计时器/idle 快照趟 + 通道入队事件——
+    // oracle Tcl_DoOneEvent 律：任一 interp 的泵消费全部 interp 的到期
+    // 事件、在各事件所有者语境求值）。
+    fired += crate::interp::eventloop::process_events(interp, idle_only, errors.as_deref_mut())?;
 
     Ok(fired)
 }
@@ -978,11 +867,9 @@ pub(crate) fn fire_event_script(
     interp.phys_call_frame = saved_phys;
     interp.current_namespace = saved_ns;
     // X13/timer-5.1：vwait 停止旗检查（旗名在役且已置 = 中段断出）。
-    if let Some(name) = interp.event_stop_flag.clone() {
-        if interp.get_var(&name).map(|v| v.as_str() == "1").unwrap_or(false) {
-            interp.event_stop_hit.set(true);
-        }
-    }
+    // E 批：旗随队列走线程级——旗主 = 本事件所有者时才看旗变量
+    //（跨 interp 事件的写入由旗主 vwait 循环边界检查覆盖）。
+    crate::interp::eventloop::stop_check(interp.id, interp);
     if let Err(e) = eval_res {
         // X13/io.test（2026-12-09）：事件处理器内的 `exit` = **立即终止
         // 进程**（tclsh 律）——Exit 完成不进 bgerror/stderr 转储面，转存

@@ -320,7 +320,7 @@ fn child_names(x: *mut Interp) -> Vec<String> {
 
 /// The interpreter a path names as seen from `origin`: no names is `origin`
 /// itself, each name a child's on the way down.
-fn locate(origin: *mut Interp, names: &[String]) -> Option<*mut Interp> {
+pub(crate) fn locate(origin: *mut Interp, names: &[String]) -> Option<*mut Interp> {
     let mut cur = origin;
     for name in names {
         cur = child_of(cur, name)?;
@@ -348,7 +348,14 @@ fn alias_target(from: *mut Interp, up: usize, down: &[String]) -> Option<*mut In
 
 /// The top of the family: the interpreter no other one holds.
 fn chain_top(interp: &mut Interp) -> *mut Interp {
-    let mut cur = interp as *mut Interp;
+    chain_top_ptr(interp as *mut Interp)
+}
+
+/// [`chain_top`] from a raw pointer (the event loop's dispatch point
+/// walks the owner chain under the same discipline/SAFY note as every
+/// pointer this module forms).
+pub(crate) fn chain_top_ptr(interp: *mut Interp) -> *mut Interp {
+    let mut cur = interp;
     while let Some(owner) = owner_of(cur) {
         cur = owner;
     }
@@ -383,7 +390,7 @@ fn walk(
 
 /// The names from `origin` down to `to`: none when it is `origin` itself;
 /// `None` when `to` is neither `origin` nor below it.
-fn path_down(origin: *mut Interp, to: *mut Interp) -> Option<Vec<String>> {
+pub(crate) fn path_down(origin: *mut Interp, to: *mut Interp) -> Option<Vec<String>> {
     if origin == to {
         return Some(Vec::new());
     }
@@ -411,6 +418,28 @@ fn with_child<R>(
     f: impl FnOnce(&mut Interp) -> R,
 ) -> std::result::Result<R, Failure> {
     let names = path_names(path)?;
+    with_child_names_text(interp, &names, path, f)
+}
+
+/// [`with_child`] with the path already split into names — the event
+/// loop's dispatch point dispatches owner handles as name chains.
+pub(crate) fn with_child_names<R>(
+    interp: &mut Interp,
+    names: &[String],
+    f: impl FnOnce(&mut Interp) -> R,
+) -> std::result::Result<R, Failure> {
+    with_child_names_text(interp, names, &names.join(" "), f)
+}
+
+/// [`with_child_names`] with the error-message text for resolution
+/// misses spelled separately (interp-command paths keep the original
+/// spelling; event-dispatch owner chains never surface it).
+fn with_child_names_text<R>(
+    interp: &mut Interp,
+    names: &[String],
+    path_text: &str,
+    f: impl FnOnce(&mut Interp) -> R,
+) -> std::result::Result<R, Failure> {
     // No names: the interpreter running the command.
     if names.is_empty() {
         return Ok(f(interp));
@@ -418,13 +447,14 @@ fn with_child<R>(
     let (name, parents) = names.split_last().expect("at least one name");
     let mut holder = interp as *mut Interp;
     for parent in parents {
-        holder = child_of(holder, parent).ok_or_else(|| no_interp(path))?;
+        holder = child_of(holder, parent).ok_or_else(|| no_interp(path_text))?;
     }
     // SAFETY: `holder` is the interpreter the child's table is in — see
     // the pointer discipline note.
-    let slot = unsafe { (*holder).child_interps.get_mut(name) }.ok_or_else(|| no_interp(path))?;
+    let slot =
+        unsafe { (*holder).child_interps.get_mut(name) }.ok_or_else(|| no_interp(path_text))?;
     let Some(child) = child_of(holder, name) else {
-        return Err(no_interp(path));
+        return Err(no_interp(path_text));
     };
     if slot.is_none() {
         // SAFETY: the frame that took the child owns it for the whole

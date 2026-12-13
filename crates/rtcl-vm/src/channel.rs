@@ -3942,6 +3942,12 @@ impl ChannelTable {
         self.handlers.entry(id.to_string()).or_default()
     }
 
+    /// 本表项的 fileevent 处理器（**不建表项**；不在席 = None）——
+    /// E 批入队模型的分派期错误收束用（通道已关/无注册 = 无操作）。
+    pub(crate) fn handlers_get_mut(&mut self, id: &str) -> Option<&mut ChanHandlers> {
+        self.handlers.get_mut(id)
+    }
+
     /// 记录文件通道的打开路径（-stat 实值面）。文件通道 detach 时随
     /// 表项清除（detach_ex）。
     pub(crate) fn set_channel_path(&mut self, id: &str, path: &str) {

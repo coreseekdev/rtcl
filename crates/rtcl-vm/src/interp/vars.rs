@@ -2896,7 +2896,13 @@ impl Interp {
         }
         // 顶层 slot 单元（C2'）：ts 分支——标量写 / 数组-标量归属 /
         // ::-leaf 写（顶层槽 = 全局）。
-        if let Some(ts) = self.top_slots.as_mut() {
+        // E 批守卫补：ts 装配后注册的 trace 宿主（vm_exec 的 top_active
+        // 守卫只在单元入口看 n_trace_hosts）——槽直写会绕过写 trace。
+        // 宿主在席 = 命中槽让位（现值落全局真值、aliased + unset，读写
+        // 自此走名域），本写落名域慢径（写 trace 随之）。整体摘下再放
+        // 回（同 top_flush——让位体的 global 写免借用冲突）。
+        let slot_yield: Option<(String, Value)> = 'outer: {
+            let Some(ts) = self.top_slots.as_mut() else { break 'outer None };
             if !ns_sep {
                 if let Some((base, _)) = split {
                     if let Some(i) = ts.names.iter().position(|n| n == base) {
@@ -2907,29 +2913,45 @@ impl Interp {
                             ));
                         }
                     }
+                    break 'outer None;
                 } else if !name.contains('(') {
                     if let Some(i) = ts.names.iter().position(|n| n == name) {
                         if !ts.aliased[i] {
-                            ts.values[i] = value.clone();
-                            return Ok(value);
+                            if self.n_trace_hosts == 0 {
+                                ts.values[i] = value.clone();
+                                return Ok(value);
+                            }
+                            let prior = std::mem::replace(&mut ts.values[i], Value::unset());
+                            ts.aliased[i] = true;
+                            break 'outer (!prior.is_unset()).then(|| (name.to_string(), prior));
                         }
                     }
+                    break 'outer None;
                 }
-            } else {
-                // ::-资格写：仅**根限定**（::leaf）→ ts 写（同读臂——
-                // 非根 ns::leaf 是别的变量，leaf 撞名不得劫持）。
-                if let Some(leaf) = name
-                    .strip_prefix("::")
-                    .filter(|rest| !rest.contains("::") && !rest.contains('('))
-                {
-                    if let Some(i) = ts.names.iter().position(|n| n == leaf) {
-                        if !ts.aliased[i] {
+                break 'outer None;
+            }
+            // ::-资格写：仅**根限定**（::leaf）→ ts 写（同读臂——
+            // 非根 ns::leaf 是别的变量，leaf 撞名不得劫持）。
+            if let Some(leaf) = name
+                .strip_prefix("::")
+                .filter(|rest| !rest.contains("::") && !rest.contains('('))
+            {
+                if let Some(i) = ts.names.iter().position(|n| n == leaf) {
+                    if !ts.aliased[i] {
+                        if self.n_trace_hosts == 0 {
                             ts.values[i] = value.clone();
                             return Ok(value);
                         }
+                        let prior = std::mem::replace(&mut ts.values[i], Value::unset());
+                        ts.aliased[i] = true;
+                        break 'outer (!prior.is_unset()).then(|| (leaf.to_string(), prior));
                     }
                 }
             }
+            break 'outer None;
+        };
+        if let Some((slot_name, prior)) = slot_yield {
+            self.global_insert_str(&slot_name, prior);
         }
         // A write through an alias whose target namespace/array was
         // destroyed errors (var-1.15/1.16/1.17); reads keep working.

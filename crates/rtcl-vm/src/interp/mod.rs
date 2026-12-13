@@ -29,6 +29,9 @@ pub(crate) use return_opts::ReturnOptions;
 pub(crate) mod eval;
 pub(crate) mod test_support;
 pub(crate) mod boot_snapshot;
+/// E 批：线程级事件环路（队列 + 所有者句柄 + 分派单点——tclTimer.c
+/// ThreadSpecificData / tclEvent.c Tcl_DoOneEvent 的机制对应物）。
+pub(crate) mod eventloop;
 mod call;
 mod vm_bridge;
 mod vm_exec;
@@ -1340,31 +1343,18 @@ pub struct Interp {
     pub(crate) tainted_vars: HashMap<String, bool>,
     /// Execution trace callback script (xtrace). Empty = disabled.
     pub(crate) xtrace_callback: String,
-    /// Event queue for `after`/`vwait`/`update`.
-    #[cfg(feature = "std")]
-    pub(crate) event_queue: Vec<TimedEvent>,
-    /// X13/timer-5.1（tclsh vwait = trace 即返律，2026-12-07）：vwait
-    /// 挂事件泵停止旗——写 trace 触发即中断 process_events 中段（tclsh
-    /// 的 trace 即返语义：首个写事件后 vwait 立即返回，残余链交后续
-    /// update；泵末轮询会漏中段断点——timer-5.1 {2 24 4} 钉形）。
-    pub(crate) event_stop_flag: Option<String>,
-    /// X13/timer-3.3：泵的**快照批**（process_events 持有期间挂此）——
-    /// 重入 `after cancel` 必须触达批内未触发事件（cancel 删批+队列
-    /// 双侧；批为 None = 非泵送期）。
-    pub(crate) event_batch: Option<Vec<crate::interp::TimedEvent>>,
-    pub(crate) event_stop_hit: std::cell::Cell<bool>,
+    /// E 批：本解释器的登记表主键（线程级事件环路的 InterpId——
+    /// Interp::new 取号；事件的所有者句柄即此 id + 树根名字链，见
+    /// eventloop.rs）。after/timer 队列、泵批、停止旗全部**线程级**
+    /// （tclTimer.c ThreadSpecificData 律）——本结构不再各自持有。
+    pub(crate) id: u64,
     /// 事件处理器调用深度（handler 内可重入 vwait/update——缓冲 ready
     /// 面在递归事件循环里可再触发，tclTimerProc 律；io-54.1）。
     pub(crate) event_handler_depth: usize,
-    /// vwait 调用序号（每个 vwait 独占停止旗——嵌套 vwait 互不误触）。
-    pub(crate) vwait_seq: u64,
     /// `expr rand()/srand()` 的 LCG 种子（tclBasic.c iPtr->randSeed 对应
     /// 物——Park-Miller 16807/2^31-1；None = 未初始化，首个 rand 取时钟
     /// 面。X13/zlib-7.8 的 rand 面单源）。
     pub(crate) rand_seed: std::cell::Cell<Option<i64>>,
-    /// Next event ID counter for `after` scheduling.
-    #[cfg(feature = "std")]
-    pub(crate) next_event_id: u64,
     /// 后台 `chan copy -command` 任务（tclsh TclCopyChannel 模型）：
     /// 调度即挂起、事件循环（update/vwait）泵送、回调收累计数。
     /// 门随类型走 `io`（chan_io 模块）；std-without-io 组合（wasm
@@ -1467,28 +1457,8 @@ pub struct Interp {
     pub(crate) zlib_stream_seq: u64,
 }
 
-/// A scheduled time event (for `after ms script`).
-#[cfg(feature = "std")]
-#[derive(Debug, Clone)]
-pub(crate) struct TimedEvent {
-    /// Unique event ID.
-    pub id: u64,
-    /// Absolute fire time (milliseconds since process start, from `Instant`).
-    pub fire_at_ms: u64,
-    /// Script to evaluate when the event fires.
-    pub script: String,
-    /// Whether this is an idle event (`after idle`).
-    pub is_idle: bool,
-    /// X13/timer-14.x（oracle timer info 细节形 2026-12-08）：信息域 —
-    /// 0 = after 形（{script timer|idle}——after info 钉形）、1 =
-    /// monotonic（{script monotonic <绝对单调µs>}——timer in）、2 =
-    /// wallclock（{script wallclock <绝对 epoch µs>}——timer at）。
-    pub info_domain: u8,
-    /// 域 1/2 的绝对时刻 µs（info 第 3 元；14.1 钉形 = maxwideSeconds
-    /// ×1e6 逐字节等）。
-    pub info_abs_us: i64,
-}
-
+/// E 批退役：TimedEvent 迁线程级队列（eventloop::OwnedEvent——事件
+/// 携带所有者句柄）。
 impl Default for Interp {
     fn default() -> Self {
         Self::new()
@@ -1663,20 +1633,15 @@ impl Interp {
             saved_commands: HashMap::default(),
             tainted_vars: HashMap::default(),
             xtrace_callback: String::new(),
-            #[cfg(feature = "std")]
-            event_queue: Vec::new(),
-            event_stop_flag: None,
-            event_batch: None,
-            event_stop_hit: std::cell::Cell::new(false),
+            // E 批：InterpId = 线程级事件环路的登记表主键（Interp::new
+            // 取号——interp create 的子解释器同源；见 eventloop.rs）。
+            id: crate::interp::eventloop::alloc_interp_id(),
             event_handler_depth: 0,
-            vwait_seq: 0,
             rand_seed: std::cell::Cell::new(None),
             #[cfg(feature = "io")]
             copy_jobs: Vec::new(),
             #[cfg(feature = "net")]
             server_callbacks: HashMap::default(),
-            #[cfg(feature = "std")]
-            next_event_id: 0,  // tclsh 9.x: after/timer ids start at after#0 (8.6 was 1-based)
             #[cfg(feature = "std")]
             clock: Rc::new(crate::host::NativeClock),
             #[cfg(feature = "std")]
@@ -3508,6 +3473,9 @@ impl Interp {
 /// interpreter pointer.  No Tcl code runs here.
 impl Drop for Interp {
     fn drop(&mut self) {
+        // E 批：oracle AfterCleanupProc（tclTimer.c 的 interp 删除关联
+        // 注销）——本 interp 的在队事件随解释器一起从线程级队列摘除。
+        crate::interp::eventloop::purge_owner(self.id);
         #[cfg(feature = "exec")]
         self.reap_background_children();
         crate::interp::vm_exec::run_interp_teardown_hook(self as *mut Interp);

@@ -33,7 +33,7 @@ encoding: 0 0 0 0 ERR
 env 32 12 6 14 OK
 error 326 318 8 0 OK
 eval 12 12 0 0 OK
-event 65 29 29 7 OK
+event 65 28 29 8 OK
 exec: 0 0 0 0 ERR
 execute 157 79 78 0 OK
 expr-old 461 430 31 0 OK
@@ -49,11 +49,11 @@ for 88 61 24 3 OK
 get 23 6 17 0 OK
 grapheme: 0 0 0 0 ERR
 history 62 60 0 2 OK
-http11: 0 0 0 0 ERR
+http11 98 86 12 0 OK
 httpcookie 60 0 60 0 OK
 httpPipeline 3992 0 3992 0 OK
 httpProxy: 0 0 0 0 ERR
-http: 0 0 0 0 ERR
+http 150 144 6 0 OK
 icu 58 6 0 52 OK
 idna 101 100 0 1 OK
 if-old 33 33 0 0 OK
@@ -63,7 +63,7 @@ incr 69 69 0 0 OK
 indexObj 65 0 65 0 OK
 info 288 283 3 2 OK
 init 37 26 0 11 OK
-interp 390 281 31 78 OK
+interp 390 286 31 73 OK
 ioCmd 377 274 103 0 OK
 iogt 17 0 17 0 OK
 io 884 481 403 0 OK
@@ -108,7 +108,7 @@ ooUtil 33 21 0 12 OK
 opt 31 31 0 0 OK
 package 403 245 8 150 OK
 parseExpr 286 64 219 3 OK
-parseOld 158 157 0 1 OK
+parseOld 158 158 0 0 OK
 parse 271 114 149 8 OK
 pid 5 5 0 0 OK
 pkgMkIndex 27 25 2 0 OK
@@ -138,7 +138,7 @@ source 23 15 0 8 OK
 split 18 18 0 0 OK
 stack 3 2 0 1 OK
 stringObj 85 0 85 0 OK
-string 1419 1375 10 34 OK
+string 1419 1397 10 12 OK
 subst 71 71 0 0 OK
 switch 144 144 0 0 OK
 tailcall 40 26 11 3 OK

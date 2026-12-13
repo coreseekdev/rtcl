@@ -514,7 +514,10 @@ fn write_stage_machine(
         let encoded = if utf8_passthrough {
             seg.as_bytes().to_vec()
         } else {
-            crate::encoding::encode_cont(seg, &cfg.encoding, !cfg.enc_started)
+            // profile 感知编码：tcl8/replace 面的孤立代理桥字符按 oracle
+            // 出字表出码（strict 面已在 strict_cut 判废断前）；g2 钉形
+            // 2026-12-14（g2_chan_surrogate_write 探针）。
+            crate::encoding::encode_cont_prof(seg, &cfg.encoding, !cfg.enc_started, &cfg.profile)
         };
         cfg.enc_started = true;
         total += encoded.len();

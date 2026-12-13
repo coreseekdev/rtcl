@@ -1728,25 +1728,42 @@ pub fn encode(text: &str, enc: &str) -> Vec<u8> {
 /// strict 写面的可编码检查：返回首个**不可编码**字符的字节偏位
 /// （tclEncoding.c strict profile 的 TCL_CONVERT_UNKNOWN 律——write
 /// 阶段机在其前编码前缀、报 EILSEQ）。utf-8/identity/binary/16/32 位
-/// 族全可编码（None）；ascii/iso8859-1 按域；表编码按 from 表命中
-/// （miss = fallback 字节位）。
+/// 族按域；ascii/iso8859-1 按域；表编码按 from 表命中（miss =
+/// fallback 字节位）。
+///
+/// 孤立代理桥区字符（E000..E7FF = U+D800..U+DFFF 的内部平移）在**除
+/// cesu-8 外全部面**非法——oracle strict 通道写 EILSEQ（g2 钉形
+/// 2026-12-14：utf-8/utf-16 族/ucs-2 族/utf-32 族全同，前缀照写），
+/// 与 `encoding convertto` 的桥判废（encode_checked 桥检查）同一律，
+/// 单源 [`rtcl_unicode::surrogate_from_internal`]。真实 E000..E7FF PUA
+/// 会被误伤——rtcl 内部无法区分桥字符与真 PUA（映射的固有代价，与
+/// encode_checked 的既有注释同源）。
 pub fn first_unencodable(text: &str, enc: &str) -> Option<usize> {
     let always_ok = |t: &str| -> Option<usize> {
         // 全可编码（None = 无判废位）——统一形便于 match 臂直返。
         let _ = t;
         None
     };
+    // 桥字符判废位：首个孤立代理平移字符的字节偏位。
+    let bridge = |t: &str| -> Option<usize> {
+        t.char_indices()
+            .find(|(_, c)| rtcl_unicode::surrogate_from_internal(*c).is_some())
+            .map(|(i, _)| i)
+    };
     match enc {
-        "utf-8" | "identity" => always_ok(text),
+        "utf-8" | "identity" => bridge(text),
         // binary：> U+00FF 不可表示（& 0xFF 截断是 replace/tcl8 面——
         // strict 写判废，io-52.10 钉形：koi8-r 读出西里尔 → binary 写
-        // 即 EILSEQ）。
+        // 即 EILSEQ）。桥字符 E000 > 0xFF 已被此域覆盖。
         "binary" => text
             .char_indices()
             .find(|(_, c)| (*c as u32) > 0xFF)
             .map(|(i, _)| i),
         "unicode" | "utf-16" | "utf-16le" | "utf-16be" | "utf-32" | "utf-32le"
-        | "utf-32be" | "cesu-8" => always_ok(text),
+        | "utf-32be" => bridge(text),
+        // cesu-8：孤立代理合法编码为 3 字节 eda080（oracle
+        // encoding-15.19/20 钉形）——唯一放行面。
+        "cesu-8" => always_ok(text),
         "ascii" => text
             .char_indices()
             .find(|(_, c)| (*c as u32) >= 128)
@@ -1757,14 +1774,18 @@ pub fn first_unencodable(text: &str, enc: &str) -> Option<usize> {
             .map(|(i, _)| i),
         "ucs-2" | "ucs-2le" | "ucs-2be" => text
             .char_indices()
-            .find(|(_, c)| (*c as u32) > 0xFFFF)
+            .find(|(_, c)| {
+                (*c as u32) > 0xFFFF || rtcl_unicode::surrogate_from_internal(*c).is_some()
+            })
             .map(|(i, _)| i),
         _ => {
             #[cfg(feature = "std")]
             if let Some(codec) = table::load(enc) {
                 // 表编码：from 表 miss = fallback 字节位（TableEncoding
-                // ::encode 同判）。转义编码（iso2022 系）的 strict 写判
-                // 废位不在本轮面内（None = 无判废段）。
+                // ::encode 同判）。桥字符不在 from 表 → miss 判废（同
+                // oracle：表编码 strict 写孤立代理 EILSEQ，g2 钉形
+                // big5 行）。转义编码（iso2022 系）的 strict 写判废位
+                // 不在本轮面内（None = 无判废段）。
                 if let table::Codec::Table(t) = &*codec {
                     return t.first_unencodable(text);
                 }
@@ -1774,6 +1795,110 @@ pub fn first_unencodable(text: &str, enc: &str) -> Option<usize> {
             always_ok(text)
         }
     }
+}
+
+/// 通道写串（**profile 感知**）：strict 面桥字符已被
+/// [`first_unencodable`] 判废断前，直通 [`encode_cont`]；tcl8/replace
+/// 面的孤立代理桥字符按 oracle 出字表出码（g2_chan_surrogate_write
+/// 探针 2026-12-14 逐字节钉形）：
+/// * tcl8：utf-8 → 原半形 CESU 3 字节（D800 → eda080）；utf-16/ucs-2
+///   族 → 原半形单元（D800 → 00d8/d800）；utf-32 族 → 原半形 4 字节
+///   （0000d800）；其余面保持 fallback（'?' / 表 miss → 3f）。
+/// * replace：utf-8 → EF BF BD（U+FFFD）；utf-16 族 → FFFD 单元；
+///   utf-32 族 → FFFD 4 字节；**ucs-2 族出原半形单元**（oracle
+///   replace ucs-2 = d800 非 fffd 的钉形）；其余面 fallback。
+/// * cesu-8：两 profile 恒直通（encode_cesu8 已按桥映射出 eda080）。
+pub fn encode_cont_prof(text: &str, enc: &str, emit_init: bool, profile: &str) -> Vec<u8> {
+    if profile == "strict" {
+        return encode_cont(text, enc, emit_init);
+    }
+    // 需要桥字符出码特化的面只有 utf-8/16/32/ucs-2 四族（无编码器状态，
+    // emit_init 不参与）。其余面（cesu-8 的桥映射、ascii/iso8859-1/
+    // binary/表编码的 fallback '?'/3f）整段直通即是 oracle 同形。
+    const PROF_FACES: &[&str] = &[
+        "utf-8",
+        "identity",
+        "unicode",
+        "utf-16",
+        "utf-16le",
+        "utf-16be",
+        "ucs-2",
+        "ucs-2le",
+        "ucs-2be",
+        "utf-32",
+        "utf-32le",
+        "utf-32be",
+    ];
+    if !PROF_FACES.contains(&enc) {
+        return encode_cont(text, enc, emit_init);
+    }
+    // 快路：无桥字符（常态）。
+    if !text
+        .chars()
+        .any(|c| rtcl_unicode::surrogate_from_internal(c).is_some())
+    {
+        return encode_cont(text, enc, emit_init);
+    }
+    let le = |enc: &str| -> bool {
+        // 小端名（含无后缀的 unicode/utf-16/utf-32/ucs-2 = LE 钉形）。
+        !enc.ends_with("be")
+    };
+    let bridge_bytes = |c: char| -> Vec<u8> {
+        let half = rtcl_unicode::surrogate_from_internal(c).unwrap_or(0xD800) as u16;
+        match enc {
+            "utf-8" | "identity" => {
+                if profile == "tcl8" {
+                    vec![
+                        0xE0 | (half >> 12) as u8,
+                        0x80 | ((half >> 6) & 0x3F) as u8,
+                        0x80 | (half & 0x3F) as u8,
+                    ]
+                } else {
+                    vec![0xEF, 0xBF, 0xBD]
+                }
+            }
+            "ucs-2" | "ucs-2le" | "ucs-2be" => {
+                // 两 profile 均出原半形单元（oracle replace ucs-2 = d800
+                // 非 fffd 的钉形）。
+                if le(enc) {
+                    vec![half as u8, (half >> 8) as u8]
+                } else {
+                    vec![(half >> 8) as u8, half as u8]
+                }
+            }
+            "utf-32" | "utf-32le" | "utf-32be" => {
+                let v: u32 = if profile == "tcl8" { half as u32 } else { 0xFFFD };
+                if le(enc) {
+                    v.to_le_bytes().to_vec()
+                } else {
+                    v.to_be_bytes().to_vec()
+                }
+            }
+            // utf-16 族：tcl8 出原半形单元、replace 出 FFFD 单元。
+            _ => {
+                let u: u16 = if profile == "tcl8" { half } else { 0xFFFD };
+                if le(enc) {
+                    vec![u as u8, (u >> 8) as u8]
+                } else {
+                    vec![(u >> 8) as u8, u as u8]
+                }
+            }
+        }
+    };
+    // 分段编码：桥字符之间夹的非桥段走 encode_cont（这四族无编码器
+    // 状态，分段拼接逐字节同整段；emit_init 对四族是空参）；桥字符出
+    // profile 字节。
+    let mut out = Vec::with_capacity(text.len() * 2);
+    let mut seg_start = 0usize;
+    for (i, c) in text.char_indices() {
+        if rtcl_unicode::surrogate_from_internal(c).is_some() {
+            out.extend_from_slice(&encode_cont(&text[seg_start..i], enc, false));
+            out.extend_from_slice(&bridge_bytes(c));
+            seg_start = i + c.len_utf8();
+        }
+    }
+    out.extend_from_slice(&encode_cont(&text[seg_start..], enc, false));
+    out
 }
 
 /// 通道写串：`emit_init=false` 时省掉 E 编码的起始转义（tclsh 的
@@ -2022,6 +2147,69 @@ fn iconv_encode(text: &str, enc: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_unencodable_bridge_char_faces() {
+        // g2 钉形（oracle 通道 strict 写 2026-12-14）：桥字符（孤立代理
+        // 内部平移 E000）在除 cesu-8 外全部面判废，位次 = 桥字符字节位。
+        let text = "A\u{E000}B";
+        assert_eq!(first_unencodable(text, "utf-8"), Some(1));
+        assert_eq!(first_unencodable(text, "utf-16le"), Some(1));
+        assert_eq!(first_unencodable(text, "utf-16be"), Some(1));
+        assert_eq!(first_unencodable(text, "utf-32be"), Some(1));
+        assert_eq!(first_unencodable(text, "ucs-2"), Some(1));
+        // cesu-8 唯一放行；纯 ASCII/星形无判废位。
+        assert_eq!(first_unencodable(text, "cesu-8"), None);
+        assert_eq!(first_unencodable("\u{1F600}", "utf-8"), None);
+        assert_eq!(first_unencodable("A", "utf-8"), None);
+        // ucs-2 组合：桥在前出桥位、星形在前出星形位。
+        assert_eq!(first_unencodable("\u{1F600}\u{E000}", "ucs-2be"), Some(0));
+    }
+
+    #[test]
+    fn encode_cont_prof_bridge_byte_forms() {
+        // oracle 出字表（g2_chan_surrogate_write 2026-12-14 逐字节）。
+        let br = "\u{E000}"; // 桥字符（D800）
+        assert_eq!(encode_cont_prof(br, "utf-8", true, "tcl8"), b"\xed\xa0\x80");
+        assert_eq!(encode_cont_prof(br, "utf-8", true, "replace"), b"\xef\xbf\xbd");
+        assert_eq!(encode_cont_prof(br, "utf-16le", true, "tcl8"), b"\x00\xd8");
+        assert_eq!(encode_cont_prof(br, "utf-16be", true, "replace"), b"\xff\xfd");
+        assert_eq!(encode_cont_prof(br, "ucs-2be", true, "tcl8"), b"\xd8\x00");
+        assert_eq!(encode_cont_prof(br, "ucs-2be", true, "replace"), b"\xd8\x00");
+        assert_eq!(encode_cont_prof(br, "ucs-2le", true, "replace"), b"\x00\xd8");
+        assert_eq!(encode_cont_prof(br, "utf-32be", true, "tcl8"), b"\x00\x00\xd8\x00");
+        assert_eq!(encode_cont_prof(br, "utf-32be", true, "replace"), b"\x00\x00\xff\xfd");
+        assert_eq!(encode_cont_prof(br, "utf-32le", true, "replace"), b"\xfd\xff\x00\x00");
+        // 成对半形：逐字符出字不成对（utf-16 tcl8 = 3dd800de、utf-8
+        // tcl8 = eda0bd edb880、replace 各一份 fffd）。
+        let pair = "\u{E03D}\u{E600}";
+        assert_eq!(
+            encode_cont_prof(pair, "utf-16", true, "tcl8"),
+            b"\x3d\xd8\x00\xde"
+        );
+        assert_eq!(
+            encode_cont_prof(pair, "utf-8", true, "tcl8"),
+            b"\xed\xa0\xbd\xed\xb8\x80"
+        );
+        assert_eq!(
+            encode_cont_prof(pair, "utf-8", true, "replace"),
+            b"\xef\xbf\xbd\xef\xbf\xbd"
+        );
+        // 非桥内容 strict/tcl8/replace 全同星形形（utf-16 = 代理对）。
+        let astral = "\u{1F600}";
+        for p in ["strict", "tcl8", "replace"] {
+            assert_eq!(encode_cont_prof(astral, "utf-8", true, p), b"\xf0\x9f\x98\x80");
+            assert_eq!(
+                encode_cont_prof(astral, "utf-16", true, p),
+                b"\x3d\xd8\x00\xde"
+            );
+        }
+        // 混合段：前缀 A + 桥 + B 分段拼接同整段。
+        assert_eq!(
+            encode_cont_prof("A\u{E000}B", "utf-8", true, "tcl8"),
+            b"A\xed\xa0\x80B"
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -776,9 +776,25 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
                 }
             }
         }
-        let mut c = cmd.spawn().map_err(|e| {
-            io_err_str(format!("couldn't execute \"{}\": {}", stage[0], e))
-        })?;
+        // TclCreatePipeline exec 失败面（iocmd-11.4 oracle 钉形
+        // 2026-12-13）：`couldn't execute "cmd": <strerror 小写>` +
+        // EC `POSIX ENOENT {no such file or directory}`——Rust Display
+        // 的 "No such file or directory (os error 2)" 大写与后缀都按
+        // Tcl_PosixError 形重排。
+        let spawned = cmd.spawn();
+        let mut c = match spawned {
+            Ok(c) => c,
+            Err(e) => {
+                let text = super::io::io_error_text(&e, "i/o error");
+                if let Some((_, name)) = e.raw_os_error().and_then(super::io::errno_text) {
+                    super::list::set_error_code(interp, &ec::posix(name, &text));
+                }
+                return Err(Error::runtime(
+                    format!("couldn't execute \"{}\": {}", stage[0], text),
+                    crate::error::ErrorCode::Io,
+                ));
+            }
+        };
         let _ = c.stdout.take();
         boundary = next_boundary;
         children.push(c);

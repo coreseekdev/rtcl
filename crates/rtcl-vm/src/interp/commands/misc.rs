@@ -2878,7 +2878,12 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 break;
             }
         }
-        in_place.then(|| slot.clone())
+        // append 把主体转成 string 型（tclStringObj.c AppendUnicode 位，
+        // pin7 appendSubj oracle 钉形——rep 纯度面）。
+        in_place.then(|| {
+            slot.mark_string_type();
+            slot.clone()
+        })
     }) {
         return Ok(v);
     }
@@ -2921,7 +2926,11 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                             break;
                                         }
                                     }
-                                    in_place.then(|| c.value.clone())
+                                    // append 转型位（rep 纯度面，同标量径）。
+                                    in_place.then(|| {
+                                        c.value.mark_string_type();
+                                        c.value.clone()
+                                    })
                                 });
                             r
                         } else {
@@ -2950,7 +2959,11 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                         break;
                                     }
                                 }
-                                in_place.then(|| c.value.clone())
+                                // append 转型位（rep 纯度面，同标量径）。
+                                in_place.then(|| {
+                                    c.value.mark_string_type();
+                                    c.value.clone()
+                                })
                             }),
                         _ => None,
                     }
@@ -2978,6 +2991,8 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some(cl) = old_cl {
         new_val.set_cl(cl);
     }
+    // append 转型位（rep 纯度面，通用重建径同标量径）。
+    new_val.mark_string_type();
     interp.set_var(var_name, new_val)
 }
 
@@ -4278,7 +4293,12 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             b'c' => {
                 if !spec.suppress {
-                    store!(spec, Value::from_int(s[pos] as u32 as i64));
+                    // scan %c 码点回读：桥区字符映回孤立代理码点
+                    //（oracle scan "\uD93D" %c = 55613 —— 桥 +0x800 的
+                    // 逆映射，string_surrogate_lone91 钉形）。
+                    let cp = rtcl_unicode::surrogate_from_internal(s[pos])
+                        .unwrap_or_else(|| s[pos] as u32);
+                    store!(spec, Value::from_int(cp as i64));
                 }
                 pos += 1;
             }
@@ -4651,12 +4671,11 @@ fn prefix_all(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<Valu
     if args.len() != 2 {
         return Err(prefix_usage_error(interp, invoked, "table string"));
     }
-    let table = args[0]
-        .as_list()
-        .ok_or_else(|| {
-            set_error_code(interp, ec::TCL_VALUE_LIST);
-            tcl_err(format!("invalid list \"{}\"", args[0].as_str()))
-        })?;
+    // table 走 Tcl_ListObjGetElements——畸形 table 把底层 list 解析错误
+    // 原样传播（string-27.3 oracle 钉形：`list element in braces followed
+    // by "x" instead of space` + TCL VALUE LIST JUNK；与 match 同一
+    // strict_list 单源，此前自造 "invalid list" 消息已退役）。
+    let table = super::list::strict_list(interp, &args[0])?;
     let s = args[1].as_str();
     let mut out = Vec::new();
     for t in &table {
@@ -4673,12 +4692,11 @@ fn prefix_longest(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<
     if args.len() != 2 {
         return Err(prefix_usage_error(interp, invoked, "table string"));
     }
-    let table = args[0]
-        .as_list()
-        .ok_or_else(|| {
-            set_error_code(interp, ec::TCL_VALUE_LIST);
-            tcl_err(format!("invalid list \"{}\"", args[0].as_str()))
-        })?;
+    // table 走 Tcl_ListObjGetElements——畸形 table 把底层 list 解析错误
+    // 原样传播（string-27.3 oracle 钉形：`list element in braces followed
+    // by "x" instead of space` + TCL VALUE LIST JUNK；与 match 同一
+    // strict_list 单源，此前自造 "invalid list" 消息已退役）。
+    let table = super::list::strict_list(interp, &args[0])?;
     let s: Vec<char> = args[1].as_str().chars().collect();
     let mut best: Option<Vec<char>> = None;
     for t in &table {

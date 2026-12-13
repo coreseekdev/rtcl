@@ -638,6 +638,17 @@ pub fn decode_checked(bytes: &[u8], enc: &str) -> Result<String, ConvError> {
 /// 命令层严格编码（`encoding convertto`）：builtin 族 oracle 同形报
 /// 错；宽表/iconv 族持替换面（残差）。
 pub fn encode_checked(text: &str, enc: &str) -> Result<Vec<u8>, ConvError> {
+    // 孤立代理桥区字符（E000..E7FF = U+D800..U+DFFF 的内部平移）在任何
+    // 目标编码上都非法——oracle 钉形（string_surrogate_lone91）：报
+    // `unexpected character at index <i>: 'U+<原码点>'`（UTF-8/UTF-16/
+    // ascii/iso8859-1 全同），**成对代理也不在此合成**（首个桥字符即
+    // 报）。真实 E000..E7FF PUA 字符会误伤——rtcl 内部无法区分桥字符
+    // 与真 PUA（映射的固有代价，specs/DIVERGENCES.md 记录）。
+    for (idx, c) in text.chars().enumerate() {
+        if let Some(surrogate) = rtcl_unicode::surrogate_from_internal(c) {
+            return Err(ConvError::Char { index: idx, ch: surrogate });
+        }
+    }
     match enc {
         "utf-8" | "identity" => Ok(text.as_bytes().to_vec()),
         "ascii" => {

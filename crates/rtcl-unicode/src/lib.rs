@@ -784,6 +784,46 @@ pub fn is_blank(c: char) -> bool {
 pub fn is_xdigit(c: char) -> bool {
     c.is_ascii_hexdigit()
 }
+
+// ── 孤立代理码点的内部表示桥（tcl 9.1 码点序列模型）────────────────────
+
+/// 内部表示桥基址：孤立代理 U+D800..U+DFFF 平移到 BMP PUA U+E000..U+E7FF。
+const SURROGATE_BRIDGE_BASE: u32 = 0x800;
+
+/// `\u`/`\U` 转义产出的码点 → 内部字符。
+///
+/// Tcl 9.1 概念字符串是**码点序列**（tclStringObj.c 头注），孤立代理
+/// U+D800..U+DFFF 各自为独立字符——不合并成对（oracle 钉形：
+/// `string length "\uD83D\uDE02"` = 2）、不折叠 U+FFFD（`string trim`
+/// 孤立代理 trimset 不匹配代理对字面量，string-21.23/24/25；`format %c
+/// 0xD93D` eq `"\uD93D"`）。Rust `String` 装不下代理码点，故平移
+/// +0x800 落入 BMP PUA（双射、保序——与 oracle 纯串 WTF-8 字节比较序
+/// 一致：D800<FFFD、D800<U+10000、D800>D7FF；PUA 无大小写/类别数据，
+/// case 族与 charclass 全类同判），输出/编码/scan 边界用
+/// [`surrogate_from_internal`] 映回原码点。
+#[inline]
+pub fn surrogate_to_internal(cp: u32) -> char {
+    if (0xD800..0xE000).contains(&cp) {
+        char::from_u32(cp + SURROGATE_BRIDGE_BASE).unwrap_or('\u{FFFD}')
+    } else {
+        char::from_u32(cp).unwrap_or('\u{FFFD}')
+    }
+}
+
+/// 内部字符 → 原码点：桥区字符映回孤立代理码点，其余原样。
+///
+/// 输出/编码/scan 边界（encoding convertto 的非法序列报错、binary
+/// encode hex 的 Latin-1 界检查、scan %c 码点回读）用；返回 `None`
+/// 表示非桥区字符。
+#[inline]
+pub fn surrogate_from_internal(c: char) -> Option<u32> {
+    let cp = c as u32;
+    if (0xE000..0xE800).contains(&cp) {
+        Some(cp - SURROGATE_BRIDGE_BASE)
+    } else {
+        None
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -827,5 +867,21 @@ mod tests {
         assert!(is_ll('a') && is_ll(ch(0x10D0)) && !is_ll(ch(0x1C90)));
         assert!(is_lt(ch(0x01C5)) && is_lt(ch(0x01F2)));
         assert!(!is_lt(ch(0x01C4)));
+    }
+    #[test]
+    fn surrogate_bridge() {
+        // 双射 + 保序：D800..DFFF ↔ E000..E7FF，低 8 位不变（binary a*）。
+        for cp in [0xD800u32, 0xD93D, 0xDBFF, 0xDC00, 0xDE02, 0xDFFF] {
+            let icp = surrogate_to_internal(cp) as u32;
+            assert_eq!(icp, cp + 0x800);
+            assert_eq!(surrogate_from_internal(char::from_u32(icp).unwrap()), Some(cp));
+            assert_eq!(icp & 0xFF, cp & 0xFF);
+        }
+        // 非代理原样；桥区外 None。
+        assert_eq!(surrogate_to_internal(0x203F) as u32, 0x203F);
+        assert_eq!(surrogate_to_internal(0x1F602) as u32, 0x1F602);
+        assert_eq!(surrogate_from_internal('\u{FFFD}'), None);
+        assert_eq!(surrogate_from_internal('\u{E800}'), None);
+        assert_eq!(surrogate_from_internal('\u{D7FF}'), None);
     }
 }

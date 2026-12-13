@@ -178,9 +178,18 @@ fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
             Ok(()) => (true, None),
             Err(pos) => (false, Some(pos)),
         },
+        // STR_IS_LIST（tclCmdMZ.c:1877-1927 源钉）：TclListObjLength 试
+        // 解析失败后逐元素 TclFindElement 步进定位首败元素，failat =
+        // 前缀的**字符**数（前导空白跳过；Tcl_GetCharLength——
+        // \uABCD 算 1 字符）。步进与 dict 类共用
+        // list_first_element_fail_offset 单源。
         "list" => match Value::from_str(s).as_list() {
             Some(_) => (true, None),
-            None => (false, Some(usize::MAX)),
+            None => (
+                false,
+                Some(crate::value::list_first_element_fail_offset(s, false)
+                    .unwrap_or(usize::MAX)),
+            ),
         },
         // STR_IS_DICT（tclCmdMZ.c:1700-1747 源钉）：Tcl_DictObjSize 试
         // 解析（错误吞掉——ResetResult，不传播）；步进走通而元素数奇
@@ -191,7 +200,7 @@ fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
             Ok(_) => (true, None),
             Err(_) => (
                 false,
-                Some(crate::value::list_first_element_fail_offset(s)
+                Some(crate::value::list_first_element_fail_offset(s, true)
                     .unwrap_or(usize::MAX)),
             ),
         },
@@ -454,6 +463,43 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         args.get(2).map(|v| v.as_str()).unwrap_or("")
     };
+    // rep 纯度面（tclStringObj.c SetStringFromAny 位 + obj->bytes 落地位，
+    // string-4.16 机制族，oracle 逐用例钉形 2026-12-13，见
+    // judge/probes/string_rep_purity91.tcl）：
+    // - char 级子命令把主体转成 string 型（`is` 的主体是**末参**，臂内
+    //   自理；`replace` 的结果态依赖主体原态，也在臂内处理）；
+    // - 字节级子命令把无字节表示的主体落地（oracle TclGetString 族）。
+    match subcmd.as_str() {
+        "index" | "length" | "range" | "wordend" | "wordstart" | "reverse" => {
+            if let Some(v) = args.get(2) {
+                v.mark_string_type();
+            }
+        }
+        // first/last：针与主体都转型（firstNeedle/firstHay oracle 钉形），
+        // 但都不落地（firstNeedleNoRep/firstHayNoRep = string 0）。
+        "first" | "last" => {
+            if let Some(v) = args.get(2) {
+                v.mark_string_type();
+            }
+            if let Some(v) = args.get(3) {
+                v.mark_string_type();
+            }
+        }
+        "compare" | "equal" => {
+            if let Some(v) = args.get(2) {
+                v.materialize_str_rep();
+            }
+            if let Some(v) = args.get(3) {
+                v.materialize_str_rep();
+            }
+        }
+        "trim" | "trimleft" | "trimright" | "toupper" | "tolower" | "totitle" | "split" => {
+            if let Some(v) = args.get(2) {
+                v.materialize_str_rep();
+            }
+        }
+        _ => {}
+    }
 
     match subcmd.as_str() {
         // D4：字符长度走 Value 的惰性缓存——命中 O(1)，未命中 SWAR 一次
@@ -493,7 +539,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let start = start_raw.max(0);
             let end = end_raw.min(len as i64 - 1);
             if start <= end && start < len as i64 {
-                Ok(Value::from_str(char_slice(
+                Ok(string_op_result(&args[2], &char_slice(
                     str_val,
                     start as usize,
                     end as usize + 1,
@@ -730,6 +776,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else {
                 (false, 2)
             };
+            // 主体（映射表后的输入）转 string 型（pin7 mapSubj 钉形——
+            // args[2] 是映射表，不能走前置批标记）。
+            args[idx + 1].mark_string_type();
             // tclsh: the map has to be a list, with an even number of
             // elements.
             let mapping = super::list::strict_list(interp, &args[idx])?;
@@ -739,13 +788,20 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let sources: Vec<&str> = (0..mapping.len() / 2).map(|k| mapping[2 * k].as_str()).collect();
             let targets: Vec<&str> = (0..mapping.len() / 2).map(|k| mapping[2 * k + 1].as_str()).collect();
+            // 空映射表 = 主体原值（oracle mapEmpty 钉形：共享主体，报告
+            // 主体自身状态——纯字面量 → pure 1）。
+            if sources.is_empty() {
+                return Ok(args[idx + 1].clone());
+            }
             let input = args[idx + 1].as_str();
             let result = if nocase {
                 string_map_nocase(input, &sources, &targets)
             } else {
                 string_map(input, &sources, &targets)
             };
-            Ok(Value::from_str(&result))
+            // StringMapCmd 恒走 unicode 路径重建 → 结果恒无字节表示
+            //（pin7 mapRes / pin10 mapNoHit/mapNoCaseHit = string 0）。
+            Ok(Value::new_string_no_rep(&result))
         }
         "repeat" => {
             if args.len() != 4 {
@@ -831,15 +887,18 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             for _ in 0..count {
                 out.push_str(&str_val);
             }
-            Ok(Value::from_str(&out))
+            Ok(string_op_result(&args[2], &out))
         }
         "reverse" => {
-            Ok(Value::from_str(&str_val.chars().rev().collect::<String>()))
+            Ok(string_op_result(&args[2], &str_val.chars().rev().collect::<String>()))
         }
         "replace" => {
             if args.len() < 5 {
                 return Err(crate::interp::usage::wrong_args("string replace", 5, args.len()));
             }
+            // 主体转 string 型（pin7 replSubj 钉形）。结果的无字节态取
+            // 决于源的 obj->bytes 位（lacks_str_rep 与本位独立，先后无涉）。
+            args[2].mark_string_type();
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len() as i64;
             let first_raw = match parse_tcl_index(args[3].as_str(), chars.len()) {
@@ -855,7 +914,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // exception (`first <= end < 0 <= last`) and still replaces.
             let end = len - 1;
             if last_raw < 0 || first_raw > end || last_raw < first_raw {
-                return Ok(Value::from_str(str_val));
+                // 空替换窗 = 主体原值（oracle StringRplcCmd 早退路径共享
+                // 主体 obj——结果态 = 主体态）。
+                return Ok(string_op_result(&args[2], str_val));
             }
             let first = first_raw.max(0).min(len) as usize;
             let tail = (last_raw.min(end) + 1).max(0).min(len) as usize;
@@ -863,11 +924,14 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut result: String = chars[..first].iter().collect();
             result.push_str(new_str);
             result.extend(&chars[tail..]);
-            Ok(Value::from_str(&result))
+            Ok(string_op_result(&args[2], &result))
         }
         "is" => {
             // string is class ?-strict? ?-failindex var? str
+            // char 类判定把主体转成 string 型（pin7 isSubj = string 1），
+            // 但不落地字节（pin5 then_is：no-rep 主体仍 string 0）。
             let n = args.len();
+            args[n - 1].mark_string_type();
             let class = resolve_is_class(interp, args[2].as_str())?;
             let mut strict = false;
             let mut failvar: Option<String> = None;
@@ -965,7 +1029,13 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             for arg in &args[2..] {
                 result.push_str(arg.as_str());
             }
-            Ok(Value::from_str(&result))
+            // 结果态由**首操作数**领（catRes 首纯 → string 1；
+            // catNoRep 首 no-rep → string 0——pin10 钉形）。无参 cat =
+            // 空串（string-29.1：`string cat` 合法）。
+            Ok(match args.get(2) {
+                Some(first) => string_op_result(first, &result),
+                None => Value::from_str(&result),
+            })
         }
         "byterange" => {
             if args.len() != 5 {
@@ -1313,9 +1383,30 @@ fn char_slice(s: &str, start: usize, end: usize, total: usize) -> &str {
     &s[char_byte_offset(s, start, total)..char_byte_offset(s, end, total)]
 }
 
-/// A word character: alphanumeric or underscore (jimtcl convention).
+/// A word character for wordend/wordstart: Tcl_UniCharIsWordChar
+///（tclUtf.c:2241 = ALPHA_BITS | DIGIT_BITS | PC——连接标点 U+203F/U+2040
+/// 是词字符，string-21.12 oracle 钉形）→ rtcl-unicode::is_word 单源表
+///（与 `string is wordchar`、regexp \w 同源）。
 fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    unicode::is_word(c)
+}
+
+/// 范围/替换/翻转/重复/拼接族的结果构造位（string-4.16 机制族，
+/// pin7/pin9/pin10 oracle 钉形）：结果恒 string 型
+///（SetStringFromAny 位）；无字节表示态**仅当源无字节表示**——
+/// Tcl_GetRange/StringReplace/TclStringRepeat 的
+/// AppendUnicodeToUnicodeRep 只在源 bytes != NULL 时把字节带入新 obj
+///（indexRangeNoRep/revNoRep/repeatNoRep/catNoRep = string 0，
+/// rangeRes/replRes/revRes/repRes/catRes = string 1）。`map` 例外——
+/// 恒无字节表示（StringMapCmd 恒走 unicode 重建路径）。
+fn string_op_result(src: &Value, text: &str) -> Value {
+    if src.lacks_str_rep() {
+        Value::new_string_no_rep(text)
+    } else {
+        let v = Value::from_str(text);
+        v.mark_string_type();
+        v
+    }
 }
 
 /// Tcl titlecase (UCS4ToTitle, tclUtf.c): only Ll characters with a simple

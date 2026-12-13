@@ -3433,10 +3433,10 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if n != 2 && n != 3 {
                 wrong_usage!("chan event channel event ?script?");
             }
-            let chan_id = rest[0].as_str();
-            if !interp.channels.contains(chan_id) {
-                return Err(chan_not_found(interp, chan_id));
-            }
+            // 校验序 = Tcl_FileEventObjCmd（chan-io-41.5 oracle 钉形）：
+            // 事件名解析**先于**通道查证（`chan event gorp who-knows`
+            // 报 bad event name 而非 can not find channel）。注册/查询/
+            // 方向校验单源在 cmd_fileevent。
             let event = rest[1].as_str();
             const EVENTS: &[&str] = &["readable", "writable"];
             let ambiguous = EVENTS
@@ -3467,54 +3467,12 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ));
                 }
             };
-            // 方向校验（tclsh：不可读通道的 readable 注册报
-            // "channel is not readable"，EC 不装——fileevent 同面）。
-            let (readable, writable) = {
-                let ch = interp.channels.get(chan_id).unwrap();
-                (ch.is_readable(), ch.is_writable())
-            };
-            if resolved == "readable" && !readable {
-                super::list::set_error_code(interp, ec::NONE);
-                return Err(Error::runtime(
-                    "channel is not readable",
-                    crate::error::ErrorCode::Generic,
-                ));
+            let _ = resolved;
+            let mut new_args: Vec<Value> = vec![Value::from_str("fileevent")];
+            for a in rest {
+                new_args.push(a.clone());
             }
-            if resolved == "writable" && !writable {
-                super::list::set_error_code(interp, ec::NONE);
-                return Err(Error::runtime(
-                    "channel is not writable",
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-            // reflected 侧账务（watch 回灌 + LIFO 序号；io 面）。
-            #[cfg(feature = "io")]
-            let old_mask = reflected_interest_mask(interp, chan_id);
-            let result = {
-                // X13：处理器 = per-表项态（handlers map）。
-                let h = interp.channels.handlers_entry_mut(chan_id);
-                if n == 3 {
-                    let script = rest[2].as_str().to_string();
-                    if resolved == "readable" {
-                        h.read = script;
-                    } else {
-                        h.write = script;
-                    }
-                    Ok(Value::empty())
-                } else {
-                    Ok(Value::from_str(if resolved == "readable" {
-                        h.read.as_str()
-                    } else {
-                        h.write.as_str()
-                    }))
-                }
-            };
-            #[cfg(feature = "io")]
-            if n == 3 {
-                let dir = if resolved == "readable" { 1 } else { 2 };
-                reflected_event_registered(interp, chan_id, dir, old_mask);
-            }
-            result
+            return (super::event::cmd_fileevent)(interp, &new_args);
         }
         "flush" => {
             if n != 1 {

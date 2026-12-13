@@ -1829,6 +1829,17 @@ pub(crate) fn finish_read_text_op(
     if !out.is_empty() {
         cfg.input_want_more = false;
     }
+    // 零产出 + 残字节持留（read_bytes 未成形尾 / read_pending CR 前瞻）
+    // = NEED_MORE_DATA 置位（oracle ReadChars tclIO.c 6593 律：src 非空
+    // 而零字符解出且无后续缓冲 → SetFlag——io-12.5/39.17 钉形：partial
+    // utf-8 序列持留期间 readable 处理器不被定时面重发，timeout 面在
+    // 300/500ms 窗内唯一）。EOF 残尾排空面不置位（read_bytes 排空中）。
+    if out.is_empty()
+        && !ch.eof()
+        && (!cfg.read_bytes.is_empty() || !cfg.read_pending.is_empty())
+    {
+        cfg.input_want_more = true;
+    }
     Ok(())
 }
 

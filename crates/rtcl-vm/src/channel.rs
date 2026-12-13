@@ -102,6 +102,14 @@ pub trait Channel: Send {
     fn close_at_exit(self: Box<Self>) -> io::Result<()> {
         self.close()
     }
+    /// Tcl_CloseEx 半关（`close chan read|write` → close2Proc 律）：关断
+    /// 单侧、通道保持开启。Ok(()) = 侧已关断（随后清该侧模式旗——
+    /// CloseChannelPart 尾部 ResetFlag）；Err = 驱动不支持半关（文件族
+    /// FileCloseProc 的 EINVAL 面：侧保持原样，oracle 钉形 rc1 空消息）。
+    /// 默认 = EINVAL。
+    fn close_side(&mut self, _write: bool) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(22))
+    }
     /// A descriptor a child process can use in place of this stream —
     /// `exec … >@ chan` hands it to the child.  `None` for a channel that
     /// has no descriptor to give (one over memory).
@@ -2335,6 +2343,12 @@ pub struct ChannelConfig {
     /// 缓冲排空/新 fd 数据前不再重发（oracle 处理器不因持续缓冲重
     /// 入——处理器自读排空，下一边沿由新数据或排空后重建）。
     pub(crate) buffered_read_fired: bool,
+    /// 半关死位（Tcl_CloseEx 文件族 EINVAL 面，chan-io-28.x oracle 钉形
+    /// 2026-12-13）：close chan write 经 CloseWrite 置 CHANNEL_CLOSEDWRITE
+    /// 后 close2Proc 报 EINVAL——侧旗不清，但后续显式 flush/写末隐式
+    /// flush 恒报 `error (writing|flushing) "ch": invalid argument`
+    ///（POSIX EINVAL），队列保留（整关时照常落地）。仅写侧有此位。
+    pub(crate) write_flush_dead: bool,
 }
 
 /// `fileevent`/`chan event` 的当前脚本（X13：**per-interp 表项态**——
@@ -2399,6 +2413,7 @@ impl Default for ChannelConfig {
             out_stage: Vec::new(),
             copy_watch: 0,
             buffered_read_fired: false,
+            write_flush_dead: false,
         }
     }
 }
@@ -2618,6 +2633,10 @@ pub struct TcpChannel {
     eof: bool,
     /// X13/chan-16.9：非阻塞读 EWOULDBLOCK 位（fblocked/pending 面）。
     would_block: bool,
+    /// 半关位（Tcl_CloseEx → TcpClose2Proc shutdown 律；CloseChannelPart
+    /// 成功后 ResetFlag 通道模式旗——单侧位，另一侧不受影响）。
+    write_shut: bool,
+    read_shut: bool,
 }
 
 /// getnameinfo 的主机名（127.0.0.1 → "localhost"——tclsh -peername/-sockname
@@ -2686,7 +2705,7 @@ pub(crate) fn sock_hostname(addr: &std::net::SocketAddr) -> String {
 #[cfg(feature = "net")]
 impl TcpChannel {
     pub fn new(stream: std::net::TcpStream) -> Self {
-        Self { stream: Some(stream), connecting: false, failed: false, last_error: None, out_buf: Vec::new(), in_buf: Vec::new(), in_pos: 0, eof: false, would_block: false }
+        Self { stream: Some(stream), connecting: false, failed: false, last_error: None, out_buf: Vec::new(), in_buf: Vec::new(), in_pos: 0, eof: false, would_block: false, write_shut: false, read_shut: false }
     }
 
     /// `-async`：先建 socket（非阻塞 connect 发起），句柄立即返回。
@@ -2708,6 +2727,8 @@ impl TcpChannel {
                 in_pos: 0,
                 eof: false,
                 would_block: false,
+                write_shut: false,
+                read_shut: false,
             })
         }
         #[cfg(not(unix))]
@@ -3096,13 +3117,40 @@ impl Channel for TcpChannel {
         }
     }
     fn is_readable(&self) -> bool {
-        true
+        !self.read_shut
     }
     fn is_writable(&self) -> bool {
-        true
+        !self.write_shut
     }
     fn channel_type(&self) -> &'static str {
         "tcp"
+    }
+    fn close_side(&mut self, write: bool) -> io::Result<()> {
+        // Tcl_CloseEx → TcpClose2Proc：shutdown 单侧（SHUT_WR/SHUT_RD）。
+        // 对端收到半关（写侧 = EOF 序列），本侧继续可用；再经
+        // CloseChannelPart 成功路径的模式旗清位（is_readable/is_writable）。
+        if let Some(s) = self.stream.as_ref() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::io::AsRawFd;
+                let how = if write { libc::SHUT_WR } else { libc::SHUT_RD };
+                if unsafe { libc::shutdown(s.as_raw_fd(), how) } < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = s;
+                let _ = write;
+                return Err(io::Error::from_raw_os_error(22));
+            }
+        }
+        if write {
+            self.write_shut = true;
+        } else {
+            self.read_shut = true;
+        }
+        Ok(())
     }
     fn sock_peer_addr(&mut self) -> Option<io::Result<std::net::SocketAddr>> {
         if let Err(e) = self.ensure_connected() {
@@ -5678,6 +5726,17 @@ impl Channel for PipeChannel {
         drop(self.writer.take());
         drop(self.reader.take());
         drop(self.stderr_capture.take());
+        Ok(())
+    }
+    fn close_side(&mut self, write: bool) -> io::Result<()> {
+        // Tcl_CloseEx → PipeClose2Proc：半关 = 仅落对应侧 fd（inFile/
+        // outFile），不取子进程、不动 errorFile——chan-io-28.6（close w
+        // 后子进程见 EOF 续读、读侧继续可用）。
+        if write {
+            drop(self.writer.take());
+        } else {
+            drop(self.reader.take());
+        }
         Ok(())
     }
     #[cfg(unix)]

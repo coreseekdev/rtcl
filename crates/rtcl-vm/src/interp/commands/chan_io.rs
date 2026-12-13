@@ -171,12 +171,14 @@ pub(crate) fn resolve_prefix(table: &[&'static str], s: &str) -> std::result::Re
 // ---------- open ----------
 
 pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // tclIOCmd.c Tcl_OpenObjCmd：objc 2..4（oracle 钉形：usage 含命令
-    // 词 "open fileName ?access? ?permissions?"）。
+    // tclIOCmd.c Tcl_OpenObjCmd：objc 2..4（iocmd-13.1/13.2 oracle 钉形
+    // 2026-12-13：Tcl_WrongNumArgs(interp, 1, objv, "fileName ?access?
+    // ?permissions?")——命令词 = **实际调用名**（rename 后逐字跟随），
+    // usage 只含参数形）。
     if args.len() < 2 || args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
-            "open", 2, args.len(),
-            "open fileName ?access? ?permissions?",
+            args[0].as_str(), 2, args.len(),
+            "fileName ?access? ?permissions?",
         ));
     }
     let path = args[1].as_str();
@@ -776,9 +778,25 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
                 }
             }
         }
-        let mut c = cmd.spawn().map_err(|e| {
-            io_err_str(format!("couldn't execute \"{}\": {}", stage[0], e))
-        })?;
+        // TclCreatePipeline exec 失败面（iocmd-11.4 oracle 钉形
+        // 2026-12-13）：`couldn't execute "cmd": <strerror 小写>` +
+        // EC `POSIX ENOENT {no such file or directory}`——Rust Display
+        // 的 "No such file or directory (os error 2)" 大写与后缀都按
+        // Tcl_PosixError 形重排。
+        let spawned = cmd.spawn();
+        let mut c = match spawned {
+            Ok(c) => c,
+            Err(e) => {
+                let text = super::io::io_error_text(&e, "i/o error");
+                if let Some((_, name)) = e.raw_os_error().and_then(super::io::errno_text) {
+                    super::list::set_error_code(interp, &ec::posix(name, &text));
+                }
+                return Err(Error::runtime(
+                    format!("couldn't execute \"{}\": {}", stage[0], text),
+                    crate::error::ErrorCode::Io,
+                ));
+            }
+        };
         let _ = c.stdout.take();
         boundary = next_boundary;
         children.push(c);
@@ -909,25 +927,81 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !interp.channels.contains(id) {
         return Err(chan_not_found(interp, id));
     }
-    // `close channel ?direction?`（9.1 半关闭面，oracle 钉形 2026-12-04）：
-    // 方向 ∈ {read, write} 校验（`bad direction "X": must be read or
-    // write`）；单向通道关闭其唯一开启方向 = 整关闭（通道销毁——oracle
-    // 只读文件 `close $r read` 后 `read $r` 报 can not find channel）；
-    // 双向通道的半关闭 rtcl 通道模型未承载——按 oracle 的空消息错误
-    // 原样钉（通道保持开启：后续 puts/close 均 OK）。
+    // `close channel ?direction?`（Tcl_CloseObjCmd → Tcl_CloseEx 律，
+    // chan-io-28.6/28.7 oracle 钉形 2026-12-13）：方向词 = 唯一前缀
+    //（`w`/`r` 均可；`""` 双命中 = ambiguous），坏词/歧义词报
+    // `bad|ambiguous direction "X": must be read or write`（EC = TCL
+    // LOOKUP INDEX direction）。侧未开 → `Half-close of X-side not
+    // possible, side not opened or already closed`（EC NONE）。双向通道
+    // = 真半关（管道落侧 fd / socket shutdown；文件族 close2Proc
+    // EINVAL → rc1 空消息、侧原样、写侧 flush 死位）；单向通道关其
+    // 唯一开启方向 = 落整关闭。
     if let Some(dir) = args.get(2).map(|v| v.as_str()) {
-        if dir != "read" && dir != "write" {
-            return Err(Error::runtime(
-                format!("bad direction \"{dir}\": must be read or write"),
-                ErrorCode::Generic,
-            ));
-        }
+        const DIRS: &[&str] = &["read", "write"];
+        let ambiguous = DIRS.iter().filter(|d| d.starts_with(dir)).count() > 1;
+        let which = match resolve_prefix(DIRS, dir) {
+            Ok(w) => w,
+            Err(()) => {
+                super::list::set_error_code(
+                    interp,
+                    &format!(
+                        "TCL LOOKUP INDEX direction {}",
+                        crate::value::tcl_quote(dir)
+                    ),
+                );
+                let kind = if ambiguous { "ambiguous" } else { "bad" };
+                return Err(Error::runtime(
+                    format!("{kind} direction \"{dir}\": must be read or write"),
+                    crate::error::ErrorCode::Io,
+                ));
+            }
+        };
         let (readable, writable) = interp.channels.directions(id);
-        let unidirectional = readable != writable;
-        let closing_open_dir = (dir == "read" && readable) || (dir == "write" && writable);
-        if !(unidirectional && closing_open_dir) {
-            return Err(Error::Msg(String::new()));
+        let closing = if which == "read" { readable } else { writable };
+        if !closing {
+            super::list::set_error_code(interp, ec::NONE);
+            return Err(Error::Msg(format!(
+                "Half-close of {which}-side not possible, side not opened or already closed"
+            )));
         }
+        if readable && writable {
+            // 双向通道：半关本身（CloseWrite 先冲输出队——FlushChannel
+            // 在 close2Proc 之前把队列写穿，oracle probe6 mid 钉形）。
+            if which == "write" {
+                flush_out_stage_pre(interp, id)?;
+                let queue = interp
+                    .channels
+                    .get_mut(id)
+                    .map(|ch| ch.pending_output() > 0)
+                    .unwrap_or(false);
+                if queue {
+                    let drained = {
+                        let mut ch = interp.channels.get_mut(id).unwrap();
+                        crate::channel::drain_out_queue_for_close(&mut *ch)
+                    };
+                    drained.map_err(|e| flush_io_err(interp, id, &e))?;
+                }
+            }
+            let side_err = {
+                let mut ch = interp.channels.get_mut(id).unwrap();
+                ch.close_side(which == "write")
+            };
+            if let Err(_e) = side_err {
+                // 文件族 EINVAL 面：rc1、空消息、EC NONE；侧原样保留。
+                // 写侧：后续显式/隐式 flush 恒报 invalid argument（EC
+                // POSIX EINVAL），队列保留——write_flush_dead 位承载。
+                if which == "write" {
+                    if let Some(mut cfg) = interp.channels.config_mut(id) {
+                        cfg.write_flush_dead = true;
+                    }
+                }
+                super::list::set_error_code(interp, ec::NONE);
+                return Err(Error::Msg(String::new()));
+            }
+            return Ok(Value::empty());
+        }
+        // 单向通道 + 关其唯一开启方向 = 常规整关闭（CloseCmd 落
+        // Tcl_UnregisterChannel），继续走下方整关路径。
     }
     // tclsh：close 中止涉及该通道的后台拷贝（静默——无回调、无错误）。
     cancel_copy_jobs(interp, id);
@@ -1270,6 +1344,21 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         (std::io::SeekFrom::Start(offset.max(0) as u64), offset < 0)
     };
 
+    // 文件族半关写死位（CHANNEL_CLOSEDWRITE 粘滞）：Tcl_Seek 先冲
+    // 输出队 → FlushChannel EINVAL（oracle hc_probe 钉形 2026-12-13：
+    // seek 落 `error during seek` EINVAL 面，队列/侧原样）。
+    if interp
+        .channels
+        .config(chan_id)
+        .map(|c| c.write_flush_dead)
+        .unwrap_or(false)
+    {
+        super::list::set_error_code(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
+        return Err(Error::runtime(
+            format!("error during seek on \"{chan_id}\": invalid argument"),
+            crate::error::ErrorCode::Io,
+        ));
+    }
     if has_copy_job(interp, chan_id) {
         // tclsh：后台拷贝期间 seek → file busy（EC POSIX EBUSY）。
         super::list::set_error_code(interp, ec::POSIX_EBUSY_FILE_BUSY);
@@ -1397,6 +1486,20 @@ pub fn cmd_flush(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let writable = interp.channels.get(chan_id).map(|ch| ch.is_writable()).unwrap_or(false);
     if !writable {
         return Err(not_opened(interp, chan_id, false));
+    }
+    // 文件族半关写失败面（close chan write 的 EINVAL）：CHANNEL_CLOSEDWRITE
+    // 粘滞——显式 flush 恒报 invalid argument（oracle hc_probe7 钉形）。
+    if interp
+        .channels
+        .config(chan_id)
+        .map(|c| c.write_flush_dead)
+        .unwrap_or(false)
+    {
+        super::list::set_error_code(interp, &ec::posix("EINVAL", "invalid argument"));
+        return Err(Error::runtime(
+            format!("error flushing \"{chan_id}\": invalid argument"),
+            crate::error::ErrorCode::Io,
+        ));
     }
     // Tcl_Flush 语义：先把 stage 全量落到通道（FlushChannel 的写队列
     // 出射），再 flush 通道本体——顺序不可反：变换通道的引擎喂入与
@@ -3307,55 +3410,8 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if n != 1 && n != 2 {
                 wrong_usage!("chan close channel ?direction?");
             }
-            let id = rest[0].as_str().to_string();
-            if !interp.channels.contains(&id) {
-                return Err(chan_not_found(interp, &id));
-            }
-            if n == 2 {
-                let dir = rest[1].as_str();
-                let which = match resolve_prefix(&["read", "write"], dir) {
-                    Ok(w) => w,
-                    Err(()) => {
-                        super::list::set_error_code(
-                            interp,
-                            &format!(
-                                "TCL LOOKUP INDEX direction {}",
-                                crate::value::tcl_quote(dir)
-                            ),
-                        );
-                        return Err(Error::runtime(
-                            format!("bad direction \"{}\": must be read or write", dir),
-                            crate::error::ErrorCode::Io,
-                        ));
-                    }
-                };
-                let (supported, both) = {
-                    let ch = interp.channels.get(&id).unwrap();
-                    match which {
-                        "read" => (ch.is_readable(), ch.is_writable()),
-                        _ => (ch.is_writable(), ch.is_readable()),
-                    }
-                };
-                if !supported || both {
-                    // Tcl refuses half-closes it cannot perform: a side that
-                    // is not open, or (on bidirectional channels) either side
-                    // -- the latter failing with an empty message.
-                    super::list::set_error_code(interp, ec::NONE);
-                    let msg = if !supported {
-                        format!(
-                            "Half-close of {}-side not possible, side not opened or already closed",
-                            which
-                        )
-                    } else {
-                        String::new()
-                    };
-                    return Err(super::list::tcl_err(msg));
-                }
-                // Half-closing the only open direction closes the channel.
-                let mut new_args: Vec<Value> = vec![Value::from_str("close")];
-                new_args.push(rest[0].clone());
-                return (cmd_close)(interp, &new_args);
-            }
+            // 半关律全量在 cmd_close（CloseCmd/Tcl_CloseEx 单源——方向
+            // 前缀、模式校验、双向半关、文件族 EINVAL 面同权）。
             delegate!(cmd_close, "close")
         }
         "configure" => {
@@ -3395,10 +3451,10 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if n != 2 && n != 3 {
                 wrong_usage!("chan event channel event ?script?");
             }
-            let chan_id = rest[0].as_str();
-            if !interp.channels.contains(chan_id) {
-                return Err(chan_not_found(interp, chan_id));
-            }
+            // 校验序 = Tcl_FileEventObjCmd（chan-io-41.5 oracle 钉形）：
+            // 事件名解析**先于**通道查证（`chan event gorp who-knows`
+            // 报 bad event name 而非 can not find channel）。注册/查询/
+            // 方向校验单源在 cmd_fileevent。
             let event = rest[1].as_str();
             const EVENTS: &[&str] = &["readable", "writable"];
             let ambiguous = EVENTS
@@ -3429,54 +3485,12 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ));
                 }
             };
-            // 方向校验（tclsh：不可读通道的 readable 注册报
-            // "channel is not readable"，EC 不装——fileevent 同面）。
-            let (readable, writable) = {
-                let ch = interp.channels.get(chan_id).unwrap();
-                (ch.is_readable(), ch.is_writable())
-            };
-            if resolved == "readable" && !readable {
-                super::list::set_error_code(interp, ec::NONE);
-                return Err(Error::runtime(
-                    "channel is not readable",
-                    crate::error::ErrorCode::Generic,
-                ));
+            let _ = resolved;
+            let mut new_args: Vec<Value> = vec![Value::from_str("fileevent")];
+            for a in rest {
+                new_args.push(a.clone());
             }
-            if resolved == "writable" && !writable {
-                super::list::set_error_code(interp, ec::NONE);
-                return Err(Error::runtime(
-                    "channel is not writable",
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-            // reflected 侧账务（watch 回灌 + LIFO 序号；io 面）。
-            #[cfg(feature = "io")]
-            let old_mask = reflected_interest_mask(interp, chan_id);
-            let result = {
-                // X13：处理器 = per-表项态（handlers map）。
-                let h = interp.channels.handlers_entry_mut(chan_id);
-                if n == 3 {
-                    let script = rest[2].as_str().to_string();
-                    if resolved == "readable" {
-                        h.read = script;
-                    } else {
-                        h.write = script;
-                    }
-                    Ok(Value::empty())
-                } else {
-                    Ok(Value::from_str(if resolved == "readable" {
-                        h.read.as_str()
-                    } else {
-                        h.write.as_str()
-                    }))
-                }
-            };
-            #[cfg(feature = "io")]
-            if n == 3 {
-                let dir = if resolved == "readable" { 1 } else { 2 };
-                reflected_event_registered(interp, chan_id, dir, old_mask);
-            }
-            result
+            return (super::event::cmd_fileevent)(interp, &new_args);
         }
         "flush" => {
             if n != 1 {

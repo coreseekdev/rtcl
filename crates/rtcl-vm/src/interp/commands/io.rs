@@ -119,12 +119,31 @@ fn puts_write_text(interp: &mut Interp, chan_id: &str, text: &str) -> Result<()>
         ))?;
     let defer = ch.flush_deferred();
     let full_buffered = cfg.buffering == crate::channel::Buffering::Full;
+    // 半关写死位（close chan write 的文件族 EINVAL 面）：写末隐式
+    // flush 恒报 invalid argument（oracle hc_probe7 nb-puts-after 钉形
+    // ——`error writing "ch": invalid argument` + POSIX EINVAL）。
+    let flush_dead = cfg.write_flush_dead;
     let wr = crate::channel::channel_write_str_cfg(&mut *ch, &mut *cfg, text);
-    let fl = if wr.is_ok() && !defer && !full_buffered { ch.flush().err() } else { None };
+    let fl = if wr.is_ok() && !defer && !full_buffered {
+        if flush_dead {
+            Some(std::io::Error::from_raw_os_error(22))
+        } else {
+            ch.flush().err()
+        }
+    } else {
+        None
+    };
     let _ = (ch, cfg);
     wr.map_err(|e| posix_error(interp, format!("error writing \"{}\"", chan_id), &e))?;
     if let Some(e) = fl {
-        return Err(posix_error(interp, format!("error flushing \"{}\"", chan_id), &e));
+        // 半关写死位 = Tcl_WriteObj 面（`error writing`，oracle hc_probe7
+        // 钉形）；常规 flush 失败保留既有 `error flushing` 钉形。
+        let prefix = if flush_dead { "error writing" } else { "error flushing" };
+        return Err(posix_error(
+            interp,
+            format!("{} \"{}\"", prefix, chan_id),
+            &e,
+        ));
     }
     Ok(())
 }

@@ -11,7 +11,7 @@ basic 147 109 34 4 OK
 bigdata 113 0 113 0 OK
 binary 751 628 86 37 OK
 brodnik 422 0 422 0 OK
-chanio 781 390 388 3 OK
+chanio 781 393 388 0 OK
 chan 42 42 0 0 OK
 clock-ivm: 0 0 0 0 ERR
 clock-no-tzdata: 0 0 0 0 ERR
@@ -64,7 +64,7 @@ indexObj 65 0 65 0 OK
 info 288 283 3 2 OK
 init 37 26 0 11 OK
 interp 390 281 31 78 OK
-ioCmd 377 271 103 3 OK
+ioCmd 377 274 103 0 OK
 iogt 17 0 17 0 OK
 io 884 481 403 0 OK
 ioTrans: 0 0 0 0 ERR

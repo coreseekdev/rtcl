@@ -11,7 +11,7 @@ basic: basic.test:	Total	147	Passed	109	Skipped	34	Failed	4
 bigdata: bigdata.test:	Total	113	Passed	0	Skipped	113	Failed	0
 binary: binary.test:	Total	751	Passed	628	Skipped	86	Failed	37
 brodnik: brodnik.test:	Total	422	Passed	0	Skipped	422	Failed	0
-chanio: chanio.test:	Total	781	Passed	390	Skipped	388	Failed	3
+chanio: chanio.test:	Total	781	Passed	393	Skipped	388	Failed	0
 chan: chan.test:	Total	42	Passed	42	Skipped	0	Failed	0
 clock-ivm: ERR
 clock-no-tzdata: ERR
@@ -64,7 +64,7 @@ indexObj: indexObj.test:	Total	65	Passed	0	Skipped	65	Failed	0
 info: info.test:	Total	288	Passed	283	Skipped	3	Failed	2
 init: init.test:	Total	37	Passed	26	Skipped	0	Failed	11
 interp: interp.test:	Total	390	Passed	281	Skipped	31	Failed	78
-ioCmd: ioCmd.test:	Total	377	Passed	271	Skipped	103	Failed	3
+ioCmd: ioCmd.test:	Total	377	Passed	274	Skipped	103	Failed	0
 iogt: iogt.test:	Total	17	Passed	0	Skipped	17	Failed	0
 io: io.test:	Total	884	Passed	481	Skipped	403	Failed	0
 ioTrans: ERR

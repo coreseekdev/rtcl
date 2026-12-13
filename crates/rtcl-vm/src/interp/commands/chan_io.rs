@@ -171,12 +171,14 @@ pub(crate) fn resolve_prefix(table: &[&'static str], s: &str) -> std::result::Re
 // ---------- open ----------
 
 pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // tclIOCmd.c Tcl_OpenObjCmd：objc 2..4（oracle 钉形：usage 含命令
-    // 词 "open fileName ?access? ?permissions?"）。
+    // tclIOCmd.c Tcl_OpenObjCmd：objc 2..4（iocmd-13.1/13.2 oracle 钉形
+    // 2026-12-13：Tcl_WrongNumArgs(interp, 1, objv, "fileName ?access?
+    // ?permissions?")——命令词 = **实际调用名**（rename 后逐字跟随），
+    // usage 只含参数形）。
     if args.len() < 2 || args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
-            "open", 2, args.len(),
-            "open fileName ?access? ?permissions?",
+            args[0].as_str(), 2, args.len(),
+            "fileName ?access? ?permissions?",
         ));
     }
     let path = args[1].as_str();

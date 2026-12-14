@@ -701,7 +701,7 @@ fn fast_read_ok(cfg: &ChannelConfig, enc: &str) -> bool {
 /// 0x80 → U+20AC、0x99 → U+2122…… = cp1252 C1 半区映射；未定义位
 /// （0x81/8D/8F/90/9D）→ 字节值；0xA0-0xFF → 字节值）。Tcl 8.6 的
 /// UtfToUtfProc 判废字节律。
-fn tcl8_byte_char(b: u8) -> char {
+pub(crate) fn tcl8_byte_char(b: u8) -> char {
     match b {
         0x80 => '\u{20AC}',
         0x82 => '\u{201A}',

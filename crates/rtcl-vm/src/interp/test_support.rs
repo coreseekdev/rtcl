@@ -27,10 +27,26 @@ pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value>
     }
     // 输入按**字节**扫描：byte-array 实参取其原始字节（不重编码），
     // 普通字符串取 UTF-8 串表示字节——tclTest.c 同层面对字节串解析
-    // \xNN；其余字节原样通过。
+    // \xNN；其余字节原样通过。>0xFF 码点报
+    // `expected code point values below 0xff but value at byte offset <i>
+    // was 0x<cp>`（EC TCL VALUE BYTES——encoding-24.16 钉形 2026-12-14；
+    // offset = 源 UTF-8 字节偏，与 encoding convertfrom 的 GetBytes
+    // 判废同一机制族）。
     let raw: Vec<u8> = match args[1].bytes_rep() {
         Some(b) => b.to_vec(),
-        None => args[1].as_str().as_bytes().to_vec(),
+        None => {
+            let s = args[1].as_str();
+            for (bi, c) in s.char_indices() {
+                let cp = rtcl_unicode::surrogate_from_internal(c)
+                    .unwrap_or_else(|| c as u32);
+                if cp > 0xFF {
+                    return Err(Error::Msg(format!(
+                        "expected code point values below 0xff but value at byte offset {bi} was 0x{cp:x}"
+                    )));
+                }
+            }
+            s.as_bytes().to_vec()
+        }
     };
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -56,67 +72,10 @@ pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value>
             i += 1;
         }
     }
-    // Tcl_NewStringObj(p, n)（tclTest.c TestbytestringCmd）：字节经
-    // Tcl 宽表 UTF-8 解码成**字符串**值——宽容表（C0 80 过长形 →
-    // U+0000、ED A0-BF 代理三字节、F0-F7 四字节；截断/坏续字节落
-    // latin1 单字节）。utf.test 1.x/10.x 的
-    // `testbytestring \xC3\xA0 eq "\xE0"` 钉形依赖；byte-array 面
-    // （解析器 ByteLiteral）不走此路径。
-    let mut out_s = String::new();
-    let mut i = 0usize;
-    let n = out.len();
-    while i < n {
-        let b = out[i];
-        let (cp, adv) = if b < 0x80 {
-            (b as u32, 1usize)
-        } else if (0xC0..=0xDF).contains(&b)
-            && i + 1 < n
-            && (0x80..=0xBF).contains(&out[i + 1])
-        {
-            ((((b & 0x1F) as u32) << 6) | (out[i + 1] & 0x3F) as u32, 2)
-        } else if (0xE0..=0xEF).contains(&b)
-            && i + 2 < n
-            && (0x80..=0xBF).contains(&out[i + 1])
-            && (0x80..=0xBF).contains(&out[i + 2])
-        {
-            (
-                (((b & 0x0F) as u32) << 12)
-                    | (((out[i + 1] & 0x3F) as u32) << 6)
-                    | (out[i + 2] & 0x3F) as u32,
-                3,
-            )
-        } else if (0xF0..=0xF4).contains(&b)
-            && i + 3 < n
-            && (0x80..=0xBF).contains(&out[i + 1])
-            && (0x80..=0xBF).contains(&out[i + 2])
-            && (0x80..=0xBF).contains(&out[i + 3])
-            // 过长/溢出 4 字节形拒收（Tcl_UtfToUniChar：F0 首续 ≥ 0x90、
-            // F4 首续 ≤ 0x8F；utf-2.10/2.11——拒收后逐字节回落）。
-            && match b {
-                0xF0 => out[i + 1] >= 0x90,
-                0xF4 => out[i + 1] <= 0x8F,
-                _ => true,
-            }
-        {
-            (
-                (((b & 0x07) as u32) << 18)
-                    | (((out[i + 1] & 0x3F) as u32) << 12)
-                    | (((out[i + 2] & 0x3F) as u32) << 6)
-                    | (out[i + 3] & 0x3F) as u32,
-                4,
-            )
-        } else {
-            (b as u32, 1)
-        };
-        out_s.push(rtcl_unicode::surrogate_to_internal(cp));
-        i += adv;
-    }
-    // 双表示：串形 = 解码文本（eq 面——utf.test 钉形）；Bytes rep =
-    // 原始字节（binary 面 + 写路径的 EILSEQ 判废——io-60.1 的
-    // `puts ABC[testbytestring \xE2]` 写失败面）。tclsh 的
-    // TestbytestringCmd 是纯 Tcl_NewStringObj——rtcl 的双表示是
-    // superset（写判废需要字节侧在案）。
-    Ok(Value::from_bytes_decoded(out, out_s))
+    // 原始字节 → **字符串载荷** 值（tclTest.c 造的是带非法 UTF-8 的
+    // 字符串对象——串面走 Tcl_UtfToUniChar 宽容律，字节面 bytes_rep
+    // 取原始字节；encoding-24.17 钉形 2026-12-14）。
+    Ok(Value::from_string_bytes(out))
 }
 
 /// Register test-support commands behind the feature flag.

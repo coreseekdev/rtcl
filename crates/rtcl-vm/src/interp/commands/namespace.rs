@@ -2901,12 +2901,17 @@ fn dispatch_ensemble_resolved(
     let (params, rest) = words.split_at(nparams);
     if rest.is_empty() {
         let usage = ens_subcommand_usage(def);
-        return Err(Error::wrong_args_with_usage(
+        // 预渲染固化（N2/icu 2026-12-14）：bare-call 的 wrong-args 头 =
+        // **调用形**（args[0] 自装）——以 WrongArgsMsg 固化，外层
+        // fill_wrong_args（tcltest uplevel 站点等）不得改写（oracle 钉
+        // 形：tcltest 体 `icu convertfrom` → "icu convertfrom
+        // ?-profile ..."，非 "uplevel convertfrom ..."——msgcat-18.1 同
+        // 机制）。
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{} {}\"",
             args[0].as_str(),
-            2,
-            args.len(),
-            &usage,
-        ));
+            usage
+        )));
     }
     let sub = rest[0].as_str();
 
@@ -3018,6 +3023,48 @@ fn dispatch_ensemble_resolved(
     match ens_resolve(interp, def, sub) {
         Err(e) => return Err(e),
         Ok(Some(impl_words)) => {
+            // Tcl ensemble 协议（tclEnsemble.c TclInvokeEnsemble，N2/icu
+            // 2026-12-14）：builtin 实现面收到的 objv[0] = **调用形** =
+            // ensemble 调用词 + " " + 匹配子命令名（oracle 钉形：`icu
+            // normalize` 裸调 → "icu normalize ?-profile ...?"；全路径 →
+            // "::tcl::unsupported::icu normalize ..."），且以解析的
+            // Tcl_ObjCmd **直派**（组合名不再走名字解析）。proc 实现面
+            // 不改（50.x 钉族依赖 resolved 名 + ens_rewrite 机制）。
+            if interp.cmd.proc_get(&impl_words[0]).is_none() {
+                if let Some(f) = interp.cmd.builtin_get(&impl_words[0]) {
+                    let matched = impl_words[0]
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or(impl_words[0].as_str())
+                        .to_string();
+                    let mut call: smallvec::SmallVec<[Value; 8]> =
+                        smallvec::SmallVec::new();
+                    call.push(Value::from_str(&format!(
+                        "{} {}",
+                        args[0].as_str(),
+                        matched
+                    )));
+                    call.extend(params.iter().cloned());
+                    call.extend(rest[1..].iter().cloned());
+                    interp.error_state.set_err_code_raised(false);
+                    interp.enter_command_level()?;
+                    let r = f(interp, &call);
+                    interp.leave_command_level();
+                    // WrongNumArgs 预渲染固化（同 bare-call 律——外层
+                    // fill 不得用站点词改写调用形头；oracle 同形）。
+                    return match r {
+                        Err(Error::WrongNumArgs { command, expected, actual, usage }) => {
+                            let _ = actual;
+                            Err(Error::wrong_args_plain(
+                                &command,
+                                expected,
+                                &usage,
+                            ))
+                        }
+                        other => other,
+                    };
+                }
+            }
             let mut call: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
             call.extend(impl_words.iter().map(|w| Value::from_str(w.as_str())));
             call.extend(params.iter().cloned());

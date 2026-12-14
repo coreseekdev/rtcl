@@ -54,6 +54,9 @@ fn check_latin1(interp: &mut Interp, s: &str) -> Result<()> {
 /// Bytes → string: one character per byte (latin-1), so the mapping is
 /// invertible.
 fn bytes_to_string(bytes: &[u8]) -> String {
+    // ByteArray 串表示 = 逐字节 Latin-1（oracle 实跑钉形 2026-12-14：
+    // binary format H* 5AE080 的 string index 2 = U+0080——byte array 的
+    // 串面每字节一字；testbytestring 的 lenient 面归其自有构造器）。
     bytes.iter().map(|&b| char::from_u32(b as u32).unwrap()).collect()
 }
 
@@ -408,6 +411,9 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => unreachable!(),
         }
     }
+    // 结果 = latin1 串值（每字节一字——oracle ByteArray 的串面同值域；
+    // rtcl 的 byte-rep 携带面归 from_bytes/from_string_bytes 构造器，
+    // format 结果的 concat/插值面依赖串值路径——pbcheck/pbreg 钉形）。
     Ok(Value::from_str(&bytes_to_string(&out)))
 }
 
@@ -443,8 +449,42 @@ fn select_numeric_args(
 fn format_int_values(args: &[Value], argi: &mut usize, f: &Field) -> Result<Vec<i64>> {
     select_numeric_args(args, argi, f)?
         .iter()
-        .map(|v| v.as_int().ok_or_else(|| expected_int(v)))
+        .map(|v| wide_bits_from(v).ok_or_else(|| expected_int(v)))
         .collect()
+}
+
+/// `TclGetWideBitsFromObj`（tclObj.c:3108，N2/util-10.x 钉形
+/// 2026-12-14）：宽位提取——out-of-i64 **不报错**，取精确整数的低
+/// 64 位（bignum magnitude mod 2^64；负值 = 位样取反——libtommath
+/// `mp_mod_2d` 保号 + `-(Tcl_WideInt)value` 同构）；double 与非整数串
+/// 拒绝（expected integer，oracle 双臂同文）。
+fn wide_bits_from(v: &Value) -> Option<i64> {
+    if let Some(i) = v.as_int() {
+        return Some(i);
+    }
+    if let Some(big) = v.as_big() {
+        return Some(wide_bits_of_big(big));
+    }
+    // `as_int` 吃掉所有 i64 域字面量；更宽的精确整数字面量（0x8000…、
+    // 2^64 形）经 parse_int 落 Big——oracle TclParseNumber 整数-only 同径。
+    match crate::types::bignum::parse_int(v.as_str().trim())? {
+        crate::types::bignum::IntRep::I64(i) => Some(i),
+        crate::types::bignum::IntRep::Big(b) => Some(wide_bits_of_big(&b)),
+    }
+}
+
+/// bignum 的低 64 位（`iter_u64_digits` 首 digit 即 mod 2^64）；
+/// 负值按 C `(Tcl_WideInt)value` 后取负的位样（wrapping——i64::MIN
+/// 自反同 oracle 实机 wrap）。
+fn wide_bits_of_big(big: &num_bigint::BigInt) -> i64 {
+    use num_traits::Signed;
+    let digit = big.magnitude().iter_u64_digits().next().unwrap_or(0);
+    let bits = digit as i64;
+    if big.is_negative() {
+        bits.wrapping_neg()
+    } else {
+        bits
+    }
 }
 
 #[allow(dead_code)]
@@ -593,22 +633,26 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             v |= b << (8 * k);
                         }
                     }
-                    let out = if f.unsigned {
+                    // u 旗标（oracle 同律）：64 位无符号超 wide 域 → bignum
+                    //（util-17.1 的 wu 回读钉形 2026-12-14——0xC3FF...FC 读
+                    // 14123288431433875452，非负 i64）；其余宽度按零扩展。
+                    let out: Value = if f.unsigned {
                         match size {
-                            1 => v as u8 as i64,
-                            2 => v as u16 as i64,
-                            4 => v as u32 as i64,
-                            _ => v as i64,
+                            1 => Value::from_int(v as u8 as i64),
+                            2 => Value::from_int(v as u16 as i64),
+                            4 => Value::from_int(v as u32 as i64),
+                            _ if v <= i64::MAX as u64 => Value::from_int(v as i64),
+                            _ => Value::from_bigint(num_bigint::BigInt::from(v)),
                         }
                     } else {
                         match size {
-                            1 => v as u8 as i8 as i64,
-                            2 => v as u16 as i16 as i64,
-                            4 => v as u32 as i32 as i64,
-                            _ => v as i64,
+                            1 => Value::from_int(v as u8 as i8 as i64),
+                            2 => Value::from_int(v as u16 as i16 as i64),
+                            4 => Value::from_int(v as u32 as i32 as i64),
+                            _ => Value::from_int(v as i64),
                         }
                     };
-                    values.push(Value::from_int(out));
+                    values.push(out);
                 }
                 let val =
                     if count == 1 { values.pop().unwrap() } else { Value::from_list(&values) };

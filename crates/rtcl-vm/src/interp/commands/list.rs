@@ -207,7 +207,17 @@ pub(crate) fn parse_tcl_index_end(s: &str, end_value: i64) -> Option<i64> {
     use crate::types::bignum::{parse_int, scan_number, IntRep, NumPayload};
     use num_bigint::BigInt;
     use num_traits::{Signed, ToPrimitive};
-    let t = trim_tcl_space(s);
+    // 'e' 分流在**原始串**上（oracle GetEndOffsetFromObj tclUtil.c:3596
+    // 的 `*bytes != 'e'`——end 臂无首部空白容许：" end"/"end "/" end-1"
+    // 拒（9.1 实跑钉形 2026-12-14，N2/util-9.2.x）；"end-1 " 的尾部
+    // 空白由 offset 数的 TclParseNumber 容许 → offset 尾 trim 保留。
+    // 数字臂自吃首尾空白（TclParseNumber 同——" 3"/"3 " 均合法）。
+    // Tcl 数字不以 'e' 起头，两臂互斥同 oracle。
+    let t = if s.starts_with('e') {
+        s
+    } else {
+        trim_tcl_space(s)
+    };
     // 按符号饱和到 wide（Tcl：BIG → ±WIDE_MAX，C 源 mp_isneg 分支）。
     // 热路径（`12345`/`end-7`）全程 i64/i128，零 BigInt 分配——只有
     // bignum 项才提升（基准 e1_iostr_bench：BigInt 回退曾致 ix 命中
@@ -259,24 +269,28 @@ pub(crate) fn parse_tcl_index_end(s: &str, end_value: i64) -> Option<i64> {
             }
         }
     }
+    // 2. "end[+-]integer"（先于数字臂——oracle 'e' 分流先行）：操作符
+    // 后无空白，第二项保留自己的符号。
+    if s.starts_with('e') {
+        if let Some(rest) = t.strip_prefix("end") {
+            if rest.is_empty() {
+                return Some(end_value);
+            }
+            let rb = rest.as_bytes();
+            if rb.len() < 2 || (rb[0] != b'+' && rb[0] != b'-') || is_tcl_space(rb[1]) {
+                return None;
+            }
+            let off = parse_int(trim_tcl_space(&rest[1..]))?;
+            return Some(op_sum(IntRep::I64(end_value), rb[0] == b'-', off));
+        }
+        return None;
+    }
     // 1. 整值数字（Tcl_GetNumberFromObj 先行；end/表达式不是数字）。
     if let Some(rep) = parse_int(t) {
         return Some(match rep {
             IntRep::I64(i) => i,
             r => saturate(&r.to_big()),
         });
-    }
-    // 2. "end[+-]integer"：操作符后无空白，第二项保留自己的符号。
-    if let Some(rest) = t.strip_prefix("end") {
-        if rest.is_empty() {
-            return Some(end_value);
-        }
-        let rb = rest.as_bytes();
-        if rb.len() < 2 || (rb[0] != b'+' && rb[0] != b'-') || is_tcl_space(rb[1]) {
-            return None;
-        }
-        let off = parse_int(&rest[1..])?;
-        return Some(op_sum(IntRep::I64(end_value), rb[0] == b'-', off));
     }
     // 3. "integer[+-]integer"：首项是前缀扫描（剩余留给第二项）。
     //    量级在 i64 内攒 u64（与 parse_int 同法），溢出转 bignum。

@@ -13,6 +13,7 @@ pub mod binary;
 pub mod zlib;
 pub mod proc;
 pub mod io;
+pub mod icu_ffi;
 pub mod misc;
 // 回溯引擎只服务全量 regexp 引擎（regexp-lite 构建没有 Full 分支）。
 #[cfg(feature = "regexp")]

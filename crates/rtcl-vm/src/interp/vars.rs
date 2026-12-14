@@ -2347,11 +2347,14 @@ impl Interp {
             }
             // Slotted name: the slot is the canonical store (unset slots
             // fall through — the map never holds a table name).
-            // 相对 ns 限定名(n::v,非 :: 开头)不属于 proc 局部——
-            // tclsh 按全局解析(deep::r2 内 $n::v 读 ::n::v 钉形);
-            // 字面 frame 查找不适用,variable 链接已由 upvars 臂处理。
+            // 相对 ns 限定名(n::v,非 :: 开头)不属于 proc 局部——9.1
+            // 按帧命名空间解析（TclLookupSimpleVar 相对 current ns——
+            // oracle 实跑钉形 2026-12-14，N2/msgcat 15.2：deep::r2 内
+            // `$n::v` 读 ::deep::n::v，不落全局 ::n::v；旧 8.6 全局根
+            // 钉形退役）。X6/resolve_loc 同律，variable 链接已由
+            // upvars 臂处理。
             if name.contains("::") {
-                let key = self.follow_flat_key(name.to_string());
+                let key = self.follow_flat_key(self.canonical_global(name));
                 return self.global_get(key.as_str());
             }
             frame
@@ -2429,9 +2432,12 @@ impl Interp {
                 }
             }
         } else if name.contains("::") {
-            // 相对 ns 限定名写全局(tclsh:proc 内 `set n::v 9` 写 ::n::v,
-            // 顶层 $n::v 可见钉形);局部名不含 `::`,字面 frame 写不适用。
-            let key = self.follow_flat_key(name.to_string());
+            // 相对 ns 限定名按帧命名空间解析（X6/resolve_loc/
+            // check_parent_ns 同律——oracle 9.1 实跑钉形 2026-12-14，
+            // N2/msgcat：proc 内 `set n::v 9` 落 ::deep::n::v；全局语境
+            // 帧（ns = ::）canonical 即裸词，旧全局根形不变）。局部名
+            // 不含 `::`，字面 frame 写不适用。
+            let key = self.follow_flat_key(self.canonical_global(name));
             self.global_insert(key, value);
         } else {
             let f = &mut self.frames[frame_idx];
@@ -2661,17 +2667,21 @@ impl Interp {
             // 宿主 ns 由 tclsh 分段给出（`::t4:::` 的宿主是 ::t4——尾
             // 串冒号 = 空名变量；旧 rsplit_once 把宿主算成 `::t4:` 恒
             // miss——读在查表前就报 no such variable，trv_p11 ②根因）。
-            // 相对限定名的解析根是全局(tclsh:deep::r2 内 `$n::v` 读
-            // ::n::v 钉形)——不拼 current ns(ns 语境裸名的 canonical
-            // 在 resolve_var/store_var 的非 frame 分支处理)。
-            let key = name.strip_prefix("::").unwrap_or(name);
+            // 相对限定名按 current ns 解析（9.1 实跑钉形 2026-12-14，
+            // N2/msgcat：X6/resolve_var 同律；绝对名 canonical 吞前导
+            // `::` 同形）。proc 帧的 current_namespace = 定义 ns
+            // （canonical_global_in 契约）——oracle 四语境探针钉形
+            // （2026-12-15）：proc 帧（定义 ns ≠ 调用 ns）读定义 ns
+            // 根、ns eval 体读当前 ns、顶层面读全局根（= current ::
+            // 同值）；旧 8.6 全局根形退役。
+            let key = self.canonical_global(name);
             // N1：数组元素形（`::x::a(p::q)`）的宿主 ns 分段只作用于
             // base——括号内元素键含 `::` 不是 ns 限定（元素键逐字，
             // oracle 双端钉形；本预检曾对整串分段把宿主算成
             // `::x::a(p` → 恒 no such variable，safe-Opt 链根因之一）。
-            let base = match split_array_ref(key) {
+            let base = match split_array_ref(&key) {
                 Some((b, _)) => b,
-                None => key,
+                None => &key,
             };
             let (quals, _) = super::commands::namespace::split_ns_tail(base);
             if !quals.is_empty() {

@@ -2304,9 +2304,25 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// The command of an interpreter's path: the path is the invoked word.
 fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let word = args[0].as_str().to_string();
-    let path: String = lookup(&interp.sub.interp_path_names, &word)
-        .cloned()
-        .unwrap_or_else(|| word.clone());
+    // 命名空间内短名拼写（N2/msgcat 0.x，2026-12-14）：`interp create
+    // ::ns::path` 的命令注册键 = 全路径（child_interps 键域），命名空间
+    // 内以短名调用时 tclsh 的命令绑定即子 interp 本体——rtcl 以
+    // （当前 ns :: 词）补映射查找；词自带 `::`（全路径拼写）直查同形。
+    // 命名空间内拼写先试（ns 遮蔽全局——oracle 命令解析序）：相对多段
+    // 路径（`s2::g1`——中间段是 ns）与短名同律；绝对词（`::` 开头）
+    // lookup 的 `::word` 臂已覆，再拼必 miss。
+    let mut found = None;
+    {
+        let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+        if cur != "::" && !word.starts_with("::") {
+            let qualified = format!("{}::{}", cur, word);
+            found = lookup(&interp.sub.interp_path_names, &qualified).cloned();
+        }
+    }
+    if found.is_none() {
+        found = lookup(&interp.sub.interp_path_names, &word).cloned();
+    }
+    let path: String = found.unwrap_or_else(|| word.clone());
     let Some(sub) = args.get(1) else {
         return Err(Error::wrong_args_with_usage(&word, 1, args.len(),crate::interp::usage::U_CMD_ARG));
     };

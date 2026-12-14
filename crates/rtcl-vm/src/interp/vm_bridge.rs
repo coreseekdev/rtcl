@@ -37,6 +37,19 @@ impl Interp {
                 if self.ens_rewrite.is_none()
                     && self.ns_split_head.is_none()
                     && !cmd_name.is_empty()
+                    // ensemble 守卫（N2/icu 2026-12-14）：command 解析到
+                    // **ensemble** 时跳过头词替换——ensemble 的 wrong-args
+                    // 头已是**调用形**（dispatch_ensemble_resolved 用
+                    // args[0] 自装），再替换 = 外层调用词误入（oracle 钉
+                    // 形：冷 auto-load 的 `catch {::coldens}` →
+                    // "::coldens subcommand ?arg ...?"，非 "uplevel
+                    // subcommand ..."；uplevel/eval 求值面同）。builtin
+                    // 面（rename 后的 split 等——f2_x15 ren-split 钉形）
+                    // 保持替换（调用形 objv[0] 律）。键经
+                    // find_ensemble_key 单源解析（ensemble 表键域 =
+                    // 解析键，非字面 command）。
+                    && !super::commands::namespace::find_ensemble_key(self, &command)
+                        .is_some()
                 {
                     let rewritten_cmd = if self.oo.define_cmd_prefix.is_some() {
                         command

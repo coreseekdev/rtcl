@@ -1682,6 +1682,10 @@ impl Value {
     /// 原始字节另存于 `RepTag::Bytes`，供 `bytes_rep()` 消费（写 utf-8
     /// 通道时按原始字节校验、binary 面直取）。
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        // ByteArray 串表示 = 逐字节 Latin-1（oracle 实跑钉形 2026-12-14：
+        // binary format H* 5AE080 的 string index 1 = U+00E0、index 2 =
+        // U+0080——byte array 串面每字节一字；lenient 面只归
+        // [`Self::from_string_bytes`]（testbytestring 同位））。
         let s: String = bytes.iter().map(|&b| b as char).collect();
         let mut v = Value::from_str(&s);
         let inner = v.heap_make_mut();
@@ -1689,11 +1693,18 @@ impl Value {
         v
     }
 
-    /// testbytestring 面（tclTest.c TestbytestringCmd 对应物）：Bytes
-    /// rep + 解码串形双表示——eq 面走解码串（utf.test 钉形），binary/
-    /// 写判废面走原始字节（io-60.1 的 EILSEQ 写失败面）。
-    pub fn from_bytes_decoded(bytes: Vec<u8>, decoded: String) -> Self {
-        let mut v = Value::from_str(&decoded);
+    /// 字节串构造（lenient 串表示版）：字节作为 **Tcl 字符串的原始
+    /// UTF-8 载荷**（testbytestring 同位——tclTest.c 造的是带非法
+    /// UTF-8 的字符串对象，读面走 Tcl_UtfToUniChar 宽容律：合法序列
+    /// 按码点、裸尾字节 0x80-0x9F = cp1252、非法/截断字节自表；
+    /// encoding-24.17 钉形 Z\xE0\x80 → Z à €）。字节级读
+    /// （[`Self::bytes_rep`]）仍取原始字节——两表示并存同 oracle 的
+    /// 双 rep 律。eq/utf 面同走此串形（utf.test 1.x/10.x 钉形与
+    /// encoding-24.17 的宽容律同表——N3 内联解码器的 latin1 尾字节
+    /// 律与此冲突，取 N2 的 cp1252 形为准）。
+    pub fn from_string_bytes(bytes: Vec<u8>) -> Self {
+        let s = bytes_to_tcl_string(&bytes);
+        let mut v = Value::from_str(&s);
         let inner = v.heap_make_mut();
         inner.set_rep(RepTag::Bytes, Box::into_raw(Box::new(bytes)) as u64);
         v
@@ -2086,8 +2097,9 @@ impl Value {
                     inner.init_str_bytes(s.as_bytes())
                 }
                 RepTag::Bytes => {
-                    // 正常路径 str rep 在 from_bytes 已装；此处兜底重算
-                    // （逐字节 Latin-1 出字）。
+                    // 正常路径 str rep 在 from_bytes/from_string_bytes
+                    // 已装；此处兜底重算（逐字节 Latin-1——byte array
+                    // 串面律；lenient 面归 from_string_bytes 的预装）。
                     let bytes = &*(inner.rep_payload as *const Vec<u8>);
                     let s: String = bytes.iter().map(|&b| b as char).collect();
                     inner.init_str_bytes(s.as_bytes())
@@ -3111,6 +3123,97 @@ pub fn is_tcl_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
+/// 字节串 → Tcl 字符串表示（`Tcl_UtfToUniChar` 的宽容律逐字节移植——
+/// tclUtf.c:451，N2/encoding 24.17 钉形 2026-12-14）：合法 UTF-8 序列
+/// 按码点出字；裸尾字节 0x80-0x9F = cp1252 表字符；其余非法/截断字节
+/// = 字节本身（U+00XX）。oracle 的 ByteArray 串表示生成同律。
+pub fn bytes_to_tcl_string(bytes: &[u8]) -> String {
+    // cp1252 表（tclUtf.c:444）：0x80-0x9F 的裸尾字节映射。
+    const CP1252: [u16; 32] = [
+        0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+        0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013,
+        0x2014, 0x2DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
+    ];
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0xC0 {
+            // 合法单字节 + 裸尾字节：0x80-0x9F = cp1252，其余（0x00-0x7F、
+            // 0xA0-0xBF）= 自身。
+            if (0x80..0xA0).contains(&b) {
+                out.push(char::from_u32(CP1252[(b - 0x80) as usize] as u32).unwrap_or('\u{FFFD}'));
+            } else {
+                out.push(b as char);
+            }
+            i += 1;
+        } else if b < 0xE0 {
+            // 双字节：C1 恒非法；尾字节非续 = 首字节自表；解码值 <0x80
+            // （过长形）= 首字节自表（UNICODE_SELF = 0x80）。特例：
+            // C0 80 = Tcl 9 的 Modified-UTF-8 NUL 承载形（内部嵌 NUL
+            // 即此编码）——解码 U+0000（utf-1.2 钉形
+            // `testbytestring \xC0\x80 eq "\x00"`，2026-12-15 N2×N3
+            // 合流补臂）；其余过长双字节照自表。
+            if b == 0xC0 && i + 1 < bytes.len() && bytes[i + 1] == 0x80 {
+                out.push('\u{0000}');
+                i += 2;
+            } else if b != 0xC1
+                && i + 1 < bytes.len()
+                && (bytes[i + 1] & 0xC0) == 0x80
+                && (((b & 0x1F) as u32) << 6) >= 0x80
+            {
+                let ch = (((b & 0x1F) as u32) << 6) | ((bytes[i + 1] & 0x3F) as u32);
+                out.push(char::from_u32(ch).unwrap_or('\u{FFFD}'));
+                i += 2;
+            } else {
+                out.push(b as char);
+                i += 1;
+            }
+        } else if b < 0xF0 {
+            // 三字节：解码值须 >0x7FF（过长形自表）。
+            if i + 2 < bytes.len()
+                && (bytes[i + 1] & 0xC0) == 0x80
+                && (bytes[i + 2] & 0xC0) == 0x80
+            {
+                let ch = ((b & 0x0F) as u32) << 12
+                    | (((bytes[i + 1] & 0x3F) as u32) << 6)
+                    | ((bytes[i + 2] & 0x3F) as u32);
+                if ch > 0x7FF {
+                    // 代理段（ED A0-ED BF）= Tcl 9 内部孤立代理承载面。
+                    out.push(rtcl_unicode::surrogate_to_internal(ch));
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(b as char);
+            i += 1;
+        } else if b < 0xF5 {
+            // 四字节：解码值须 0x10000-0x10FFFF。
+            if i + 3 < bytes.len()
+                && (bytes[i + 1] & 0xC0) == 0x80
+                && (bytes[i + 2] & 0xC0) == 0x80
+                && (bytes[i + 3] & 0xC0) == 0x80
+            {
+                let ch = (((b & 0x07) as u32) << 18)
+                    | (((bytes[i + 1] & 0x3F) as u32) << 12)
+                    | (((bytes[i + 2] & 0x3F) as u32) << 6)
+                    | ((bytes[i + 3] & 0x3F) as u32);
+                if (0x10000..=0x10FFFF).contains(&ch) {
+                    out.push(char::from_u32(ch).unwrap_or('\u{FFFD}'));
+                    i += 4;
+                    continue;
+                }
+            }
+            out.push(b as char);
+            i += 1;
+        } else {
+            out.push(b as char);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// How a list element must be quoted (mirrors Tcl's CONVERT_* flags).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConvMode {
@@ -3643,11 +3746,16 @@ fn format_float(n: f64) -> String {
         return if n > 0.0 { "Inf".to_string() } else { "-Inf".to_string() };
     }
     if n.is_nan() {
-        // 符号位跟随（remquo 域错误的 NaN 在 tclsh 印作 "-NaN"）。
-        return if n.is_sign_negative() {
-            "-NaN".to_string()
+        // 符号位跟随 + 载荷面（oracle 9.1 实跑钉形 2026-12-14，util-14.2
+        // /controversialNaN）：载荷 = 尾码去 quiet 位（0x8000_0000_0000_0）
+        // 的**小写十六进制**，非零 → "NaN(<hex>)"，零 → 裸 "NaN"；符号
+        // 位（remquo 域错误的 NaN 在 tclsh 印作 "-NaN"）。
+        let shown = n.to_bits() & 0x0007_FFFF_FFFF_FFFF;
+        let sign = if n.is_sign_negative() { "-" } else { "" };
+        return if shown != 0 {
+            format!("{sign}NaN({shown:x})")
         } else {
-            "NaN".to_string()
+            format!("{sign}NaN")
         };
     }
     // tclsh (8.6.17, verified): shortest round-trip digits, laid out in

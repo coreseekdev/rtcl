@@ -3,6 +3,8 @@
 # 机制装载；Tcl 侧 tclToIcu/icuToTcl 归 icu.tcl stdlib）。逐字节钉
 # oracle 2026-12-14。stderr（icu.tcl LogError 环节）两侧同捕。
 set out {}
+proc in {needle hay} {expr {[lsearch -exact $hay $needle] >= 0}}
+
 set code [catch {::tcl::unsupported::icu} r]
 lappend out "bare:$code|$r"
 set encoders [::tcl::unsupported::icu detect]
@@ -15,7 +17,7 @@ close $f
 lappend out "detect1:[catch {::tcl::unsupported::icu detect $data} r]; $r"
 lappend out "detect2:[catch {::tcl::unsupported::icu detect $data -all} r]; [in UTF-8 $r]|[in ISO-8859-1 $r]"
 lappend out "detect3:[catch {icu detect gorp gorp gorp} r]; $r"
-proc in {needle hay} {expr {[lsearch -exact $hay $needle] >= 0}}
+
 # tclToIcu / icuToTcl（icu.tcl Tcl 侧面 + aliases C 侧面）
 lappend out "t2i0:[lmap enc {utf-8 tis-620 shiftjis} {::tcl::unsupported::icu tclToIcu $enc}]"
 lappend out "t2i1:[::tcl::unsupported::icu tclToIcu dummy]"
@@ -38,7 +40,7 @@ lappend out "cf1:[catch {$icu convertfrom -profile strict UTF-8 \xf0\x9f\x98\x80
 lappend out "cf2:[catch {$icu convertfrom -profile replace UTF-8 \xf0\x9f\x98\x80} r]; [format %x [scan $r %c]]"
 lappend out "cf3:[catch {$icu convertfrom UTF-8 \xC0\x80} r]; $r"
 lappend out "cf4:[catch {$icu convertfrom -profile strict UTF-8 \xC0\x80} r]; $r"
-lappend out "cf5:[catch {$icu convertfrom -profile replace UTF-8 \xC0\x80} r]; [llength $r]|[join [lmap c [split $r {}] {format %x [scan $c %c]}] ,]"
+lappend out "cf5:[catch {$icu convertfrom -profile replace UTF-8 \xC0\x80} r]; [string length $r]|[join [lmap c [split $r {}] {format %x [scan $c %c]}] ,]"
 # convertto 面
 lappend out "cte0:[catch {$icu convertto} r]; $r"
 lappend out "cte1:[catch {$icu convertto ASCII} r]; $r"

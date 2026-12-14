@@ -276,9 +276,10 @@ fn get_index_from<'a>(word: &str, table: &[&'a str], msg: &str) -> std::result::
 }
 
 /// IcuParseConvertOptions（tclIcu.c:967）：argc < 3 → WrongNumArgs
-/// "?-profile PROFILE? ICUENCNAME STRING"；`-failindex` 恒
-/// "Option -failindex not implemented."；profile ∈ {strict, replace}。
-/// 返回 (strict, 编码名, 数据词 Value)。
+/// "?-profile PROFILE? ICUENCNAME STRING"；选项位于 args[1..len-2]
+/// （C 的 objc -= 2 律——尾两词 = ICUENCNAME + STRING 固定位）；
+/// `-failindex` 恒 "Option -failindex not implemented."；profile ∈
+/// {strict, replace}。返回 (strict, 编码名, 数据词)。
 fn parse_convert_options<'a>(args: &'a [Value]) -> Result<(bool, &'a str, &'a Value)> {
     if args.len() < 3 {
         return Err(Error::wrong_args_with_usage(
@@ -290,10 +291,10 @@ fn parse_convert_options<'a>(args: &'a [Value]) -> Result<(bool, &'a str, &'a Va
     }
     let mut strict = true;
     let mut i = 1usize;
-    while i < args.len() - 1 {
+    while i < args.len() - 2 {
         let opt = get_index_from(args[i].as_str(), &["-profile", "-failindex"], "option")?;
         i += 1;
-        if i == args.len() - 1 {
+        if i == args.len() - 2 {
             return Err(Error::Msg(format!(
                 "Missing value for option {}.",
                 args[i - 1].as_str()
@@ -317,13 +318,27 @@ fn parse_convert_options<'a>(args: &'a [Value]) -> Result<(bool, &'a str, &'a Va
     Ok((strict, args[args.len() - 2].as_str(), &args[args.len() - 1]))
 }
 
-/// 字节承载：byte-array rep 取原始字节；字符串取其串表示字节
-/// （Tcl_GetBytesFromObj 的串分支同层）。
-fn bytes_of(v: &Value) -> Vec<u8> {
-    match v.bytes_rep() {
-        Some(b) => b.to_vec(),
-        None => v.as_str().as_bytes().to_vec(),
+/// 字节承载（`Tcl_GetBytesFromObj`，tclCmdAH.c 同律）：byte-array rep
+/// 取原始字节；**串**值按码点 latin1 出字节（>0xFF 码点报
+/// `expected code point values below 0xff but value at byte offset <i>
+/// was 0x<cp>`——encoding-24.16 同一机制族；rtcl 的 chan rb read 出
+/// latin1 字符串值——串分支 latin1 化后与 oracle 的原始字节同域）。
+fn bytes_of(v: &Value) -> std::result::Result<Vec<u8>, Error> {
+    if let Some(b) = v.bytes_rep() {
+        return Ok(b.to_vec());
     }
+    let s = v.as_str();
+    let mut out = Vec::with_capacity(s.len());
+    for (i, c) in s.chars().enumerate() {
+        let cp = rtcl_unicode::surrogate_from_internal(c).unwrap_or_else(|| c as u32);
+        if cp > 0xFF {
+            return Err(Error::Msg(format!(
+                "expected code point values below 0xff but value at byte offset {i} was 0x{cp:x}"
+            )));
+        }
+        out.push(cp as u8);
+    }
+    Ok(out)
 }
 
 /// utf-16 → String：replace 走 lossy（UCNV replace 同为 U+FFFD 注入），
@@ -424,7 +439,7 @@ pub fn cmd_detect(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if status > 0 || csd.is_null() {
             return Err(icu_error(interp, "Could not open charset detector", status));
         }
-        let bytes = bytes_of(&args[1]);
+        let bytes = bytes_of(&args[1])?;
         (s.ucsdet_setText)(
             csd,
             bytes.as_ptr() as *const c_char,
@@ -449,8 +464,14 @@ pub fn cmd_detect(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 (s.ucsdet_close)(csd);
                 return Err(icu_error(interp, "Could not detect character set", status));
             }
-            // 单匹配 = 指针即数组首址。
-            collect_names(s, m as *mut *const UCharsetMatch, 1)
+            // 单匹配 = 指针即匹配本体（非数组）——直接取名牌。
+            let mut nstatus: UErrorCode = 0;
+            let name = (s.ucsdet_getName)(m, &mut nstatus);
+            if name.is_null() || nstatus > 0 {
+                vec!["unknown".to_string()]
+            } else {
+                vec![std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned()]
+            }
         };
         (s.ucsdet_close)(csd);
         Ok(Value::from_list(
@@ -721,7 +742,7 @@ pub fn cmd_convertfrom(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let Some(s) = libs() else {
         return Err(function_not_available(interp));
     };
-    let bytes = bytes_of(data);
+    let bytes = bytes_of(data)?;
     // SAFETY: conv 生命周期 open…close 界内。
     unsafe {
         let cname = cstring_trunc(enc);

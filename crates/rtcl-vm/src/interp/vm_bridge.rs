@@ -37,6 +37,19 @@ impl Interp {
                 if self.ens_rewrite.is_none()
                     && self.ns_split_head.is_none()
                     && !cmd_name.is_empty()
+                    // 同命令守卫（N2/icu 2026-12-14）：头词替换只对**本
+                    // 命令**的 wrong-args（command 首词 = 调用词——builtin
+                    // 以注册名报、调用形替换）；嵌套 dispatch（uplevel/
+                    // eval 求值的 ensemble 等用户命令）的 wrong-args 头是
+                    // 内层调用形，不得被外层调用词改写（oracle 钉形：
+                    // `uplevel #0 ::coldens` 裸调 → "::coldens subcommand
+                    // ?arg ...?"，非 "uplevel subcommand ..."）。
+                    && {
+                        let first = command.split(' ').next().unwrap_or("");
+                        first == cmd_name
+                            || first.trim_start_matches(':')
+                                == cmd_name.trim_start_matches(':')
+                    }
                 {
                     let rewritten_cmd = if self.oo.define_cmd_prefix.is_some() {
                         command

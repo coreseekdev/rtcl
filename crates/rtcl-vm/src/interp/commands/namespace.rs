@@ -2900,6 +2900,9 @@ fn dispatch_ensemble_resolved(
     let nparams = def.parameters.len().min(words.len());
     let (params, rest) = words.split_at(nparams);
     if rest.is_empty() {
+        if std::env::var_os("RTCL_ENS_DBG").is_some() {
+            eprintln!("ENSDBG bare-call args={:?}", args.iter().map(|v| v.as_str()).collect::<Vec<_>>());
+        }
         let usage = ens_subcommand_usage(def);
         return Err(Error::wrong_args_with_usage(
             args[0].as_str(),
@@ -3018,6 +3021,36 @@ fn dispatch_ensemble_resolved(
     match ens_resolve(interp, def, sub) {
         Err(e) => return Err(e),
         Ok(Some(impl_words)) => {
+            // Tcl ensemble 协议（tclEnsemble.c TclInvokeEnsemble，N2/icu
+            // 2026-12-14）：builtin 实现面收到的 objv[0] = **调用形** =
+            // ensemble 调用词 + " " + 匹配子命令名（oracle 钉形：`icu
+            // normalize` 裸调 → "icu normalize ?-profile ...?"；全路径 →
+            // "::tcl::unsupported::icu normalize ..."），且以解析的
+            // Tcl_ObjCmd **直派**（组合名不再走名字解析）。proc 实现面
+            // 不改（50.x 钉族依赖 resolved 名 + ens_rewrite 机制）。
+            if interp.cmd.proc_get(&impl_words[0]).is_none() {
+                if let Some(f) = interp.cmd.builtin_get(&impl_words[0]) {
+                    let matched = impl_words[0]
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or(impl_words[0].as_str())
+                        .to_string();
+                    let mut call: smallvec::SmallVec<[Value; 8]> =
+                        smallvec::SmallVec::new();
+                    call.push(Value::from_str(&format!(
+                        "{} {}",
+                        args[0].as_str(),
+                        matched
+                    )));
+                    call.extend(params.iter().cloned());
+                    call.extend(rest[1..].iter().cloned());
+                    interp.error_state.set_err_code_raised(false);
+                    interp.enter_command_level()?;
+                    let r = f(interp, &call);
+                    interp.leave_command_level();
+                    return r;
+                }
+            }
             let mut call: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
             call.extend(impl_words.iter().map(|w| Value::from_str(w.as_str())));
             call.extend(params.iter().cloned());

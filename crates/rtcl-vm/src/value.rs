@@ -3737,11 +3737,16 @@ fn format_float(n: f64) -> String {
         return if n > 0.0 { "Inf".to_string() } else { "-Inf".to_string() };
     }
     if n.is_nan() {
-        // 符号位跟随（remquo 域错误的 NaN 在 tclsh 印作 "-NaN"）。
-        return if n.is_sign_negative() {
-            "-NaN".to_string()
+        // 符号位跟随 + 载荷面（oracle 9.1 实跑钉形 2026-12-14，util-14.2
+        // /controversialNaN）：载荷 = 尾码去 quiet 位（0x8000_0000_0000_0）
+        // 的**小写十六进制**，非零 → "NaN(<hex>)"，零 → 裸 "NaN"；符号
+        // 位（remquo 域错误的 NaN 在 tclsh 印作 "-NaN"）。
+        let shown = n.to_bits() & 0x0007_FFFF_FFFF_FFFF;
+        let sign = if n.is_sign_negative() { "-" } else { "" };
+        return if shown != 0 {
+            format!("{sign}NaN({shown:x})")
         } else {
-            "NaN".to_string()
+            format!("{sign}NaN")
         };
     }
     // tclsh (8.6.17, verified): shortest round-trip digits, laid out in

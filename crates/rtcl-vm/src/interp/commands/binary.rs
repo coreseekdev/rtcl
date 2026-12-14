@@ -411,7 +411,10 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => unreachable!(),
         }
     }
-    Ok(Value::from_str(&bytes_to_string(&out)))
+    // 结果 = ByteArray（oracle Tcl_NewByteArrayObj）：latin1 串表示 +
+    // 原始字节 rep 并存（GetBytes 律——icu detect 的字节输入、
+    // binary scan 面同一值）。
+    Ok(Value::from_bytes(out))
 }
 
 /// Write `bytes` at `pos`, zero-extending the buffer if needed.
@@ -630,22 +633,26 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             v |= b << (8 * k);
                         }
                     }
-                    let out = if f.unsigned {
+                    // u 旗标（oracle 同律）：64 位无符号超 wide 域 → bignum
+                    //（util-17.1 的 wu 回读钉形 2026-12-14——0xC3FF...FC 读
+                    // 14123288431433875452，非负 i64）；其余宽度按零扩展。
+                    let out: Value = if f.unsigned {
                         match size {
-                            1 => v as u8 as i64,
-                            2 => v as u16 as i64,
-                            4 => v as u32 as i64,
-                            _ => v as i64,
+                            1 => Value::from_int(v as u8 as i64),
+                            2 => Value::from_int(v as u16 as i64),
+                            4 => Value::from_int(v as u32 as i64),
+                            _ if v <= i64::MAX as u64 => Value::from_int(v as i64),
+                            _ => Value::from_bigint(num_bigint::BigInt::from(v)),
                         }
                     } else {
                         match size {
-                            1 => v as u8 as i8 as i64,
-                            2 => v as u16 as i16 as i64,
-                            4 => v as u32 as i32 as i64,
-                            _ => v as i64,
+                            1 => Value::from_int(v as u8 as i8 as i64),
+                            2 => Value::from_int(v as u16 as i16 as i64),
+                            4 => Value::from_int(v as u32 as i32 as i64),
+                            _ => Value::from_int(v as i64),
                         }
                     };
-                    values.push(Value::from_int(out));
+                    values.push(out);
                 }
                 let val =
                     if count == 1 { values.pop().unwrap() } else { Value::from_list(&values) };

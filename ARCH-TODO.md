@@ -70,6 +70,14 @@
 - **http.test 挂面解除（事件环路重构验收）**：test-support 构建 rc=0，150/144/6/0 与 oracle 逐字节一致；http11.test 98/86/12/0 逐字节一致——重构前与 master 自身二进制同点挂死，重构后解除。
 - 门禁：unit 919/919、judge 97/97、sweep 0、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、acceptance 基线行零回退。
 
+### IO2 轮已合入（feat/io-file-faces @ 3d28471e，io/file 命令族勘定收敛 2026-12-14）
+
+- **fileName.test 121/0 = oracle 同分**（自 51/70）：glob 选项面（GetIndexFromObj 前缀匹配/-types 校验/-path 折算/-tails）、DoGlob 引擎重写（大括号交替/转义分隔符/尾分隔符保形/hidden/mode 位类型/空 pattern/matchHidden）、file nativename/pathtype/system/separator/	link 尾分隔符剥除/rootname 扩展名界/normalize 链解析（`..` 弹已解析前缀/末分量保链名）/NUL 路径 EFAULT/ENOTTY 矩阵/file type-mtime 错误形/link 双动作。
+- **fileSystem.test 120/43/0 = oracle clean**（自 80/38）：normalize 链解析归一 + PATH_REP_FLAG 表示位（tip280_flags bit6）+ INNER_FILE_SUB 错误帧哨兵（`invokeStk ::tcl::file::<sub> <args>`，wrong-args 与 rename/copy/attributes 族 invokeReplace 保持 oracle 同形）。
+- **parser 裸词续行律**（word.rs/tokens.rs：backslash-newline 产出 token 即终止词——ParseTokens numTokens==originalTokens 对位）——fileName-11.17 族根因。
+- **反射通道写面接入编码判废单源**（strict EILSEQ 前缀留存 + written 按字符数 drain——is_char_boundary panic 修复；encode_output_chunk 与写阶段机同一单源）。
+- 门禁：unit 919/919（+rtcl-parser）、judge 97/97、sweep 0、probes 603/1（pkgconfig 既有）、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、chan 42/42、oo 372/0、string 693/0、fCmd 231/0、io 480/0 全保持。移交记录：string-4.16 子句形/format %x 桥字符渲染/chan create handler 过程名拼写（X15 面）——三小面已列清单。
+
 ### G2 轮已合入（三面全收，2026-12-13/14）
 
 - **通道写孤立代理判废单源**：字节透明编码面写桥字符 → EILSEQ（strict EILSEQ + tcl8/replace 出字表协调）；**VT(0x0b) 归位词间空白**（tclCharTypeTable TYPE_SPACE 单律——原语 skip_command/is_word_trailer 与 expr mirror 同步对齐 oracle）；探针 g2_chan_surrogate_write/g2_vt_word_space/g2_buffered_readevent 先红后绿。

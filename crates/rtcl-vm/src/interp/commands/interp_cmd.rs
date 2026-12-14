@@ -1352,17 +1352,17 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let r = match hidden {
         HiddenCmd::Builtin { func, key } => {
             // The shape of a dispatch: a depth level, the arity repair.
-            interp.call_depth += 1;
+            interp.limits.call_depth += 1;
             let result = func(interp, args);
-            interp.call_depth -= 1;
+            interp.limits.call_depth -= 1;
             interp.fill_wrong_args(&key, result)
         }
         HiddenCmd::Proc(p) => interp.call_proc(&p, args, name, None),
         HiddenCmd::Object(f) => {
             // 与 Builtin 同分派形（对象命令 = CommandFunc 直调，X5）。
-            interp.call_depth += 1;
+            interp.limits.call_depth += 1;
             let result = f(interp, args);
-            interp.call_depth -= 1;
+            interp.limits.call_depth -= 1;
             interp.fill_wrong_args(name, result)
         }
         HiddenCmd::Ensemble(d) => {
@@ -1621,9 +1621,9 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Step budget may be armed after creation; the recursion
             // limit belongs to the child (tclsh recursionlimit is
             // per-interpreter), so do not clobber it with the parent's.
-            let max_steps = interp.max_steps;
+            let max_steps = interp.limits.max_steps;
             return run_eval(interp, &path, |child| {
-                child.max_steps = max_steps;
+                child.limits.max_steps = max_steps;
                 child.eval_site_script_prov(
                     super::super::eval_site::EvalSite::InterpEval,
                     &script,
@@ -1706,7 +1706,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     if std::ptr::eq(
                         child as *const Interp,
                         self_ptr,
-                    ) && child.num_levels > child.max_call_depth
+                    ) && child.num_levels > child.limits.max_call_depth
                     {
                         return Err(Failure::new(
                             "falling back due to new recursion limit",
@@ -1714,7 +1714,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         ));
                     }
                 }
-                Ok(Value::from_int(child.max_call_depth as i64))
+                Ok(Value::from_int(child.limits.max_call_depth as i64))
             });
         }
         "marktrusted" => {

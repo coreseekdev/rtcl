@@ -104,7 +104,7 @@ impl Interp {
             None
         };
 
-        self.call_depth += 1;
+        self.limits.call_depth += 1;
 
         // A proc executes in the namespace where it was defined (the
         // qualifiers of its registered name), not the caller's namespace.
@@ -1011,7 +1011,7 @@ impl Interp {
             self.array_stamps.retain(|k, _| !frame_host(k));
         }
         self.current_namespace = prev_namespace;
-        self.call_depth -= 1;
+        self.limits.call_depth -= 1;
         self.pop_cmd_frame();
         self.phys_call_frame = saved_phys;
         self.release_arg_locs(entered_la);

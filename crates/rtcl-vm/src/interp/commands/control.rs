@@ -1274,7 +1274,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let opts_line = if code == 1
                     && same_unit
                     && !same_unit_rebased
-                    && (interp.call_depth > 0 || !interp.ns_stack.is_empty())
+                    && (interp.limits.call_depth > 0 || !interp.ns_stack.is_empty())
                 {
                     let base = (interp.cur_cmd_line + interp.line_offset).max(1) - 1;
                     interp.error_state.err_line() + base

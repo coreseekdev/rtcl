@@ -809,51 +809,12 @@ pub struct Interp {
     /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
     /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
     pub(crate) canonical_builtins: core::cell::RefCell<Option<Rc<registry::CanonMap>>>,
-    /// Call stack depth (for recursion limit).
-    pub(crate) call_depth: usize,
-    /// Maximum call depth.
-    pub(crate) max_call_depth: usize,
-    /// Script-driven re-entry that nests native frames *without* a proc
-    /// call: an `unknown`-handler re-dispatch (namespace or ensemble), an
-    /// alias chain, a trace callback's evaluation. `call_depth` counts
-    /// proc calls and traced builtin dispatches only, so none of these
-    /// were bounded — a handler naming itself, `alias a a`, or a ring of
-    /// write traces each setting the next variable ran the native stack
-    /// out (abort; wasm: a trap that kills the instance). One shared
-    /// budget, sized like the recursion limit.
-    pub(crate) nest_depth: usize,
-    /// 原生栈量规基址（ARCH-DEPTH-ACCOUNTING §4）：Interp::new 时记录
-    /// 构造点栈地址；各重入面入口取当前栈地址，消耗 = 基址 − 当前
-    /// （x86_64/aarch64 栈向下生长）。门：消耗 > 预算即拒——量规测的是
-    /// 真实栈消耗，与面混合无关，复合链（::unknown + namespace eval +
-    /// uplevel 等）自动覆盖。wasm 降级不启用（层数门兜底）。
-    pub(crate) gauge_base: Cell<usize>,
-    /// 量规锚定线程哨兵地址（review M2）：构造线程的 TLS 哨兵地址；
-    /// stack_guard 检测异哨兵（异线程）即以当前栈位重锚——嵌入常见
-    /// 形态（主线程建引擎、worker 跑脚本）下跨线程栈区地址不可比，
-    /// 不重锚则量规恒 0（静默失效）或恒超（假阳 recursion_limit）。
-    gauge_tls_addr: Cell<usize>,
-    /// 量规字节预算（宿主可设）：默认 1MB（未知线程安全值）。设定后
-    /// 向子 interp 传播（对照 set_max_call_depth）。宿主应按承载线程
-    /// 的栈尺寸校准——重锚换基不换预算。
-    pub(crate) gauge_budget: usize,
-    /// 测量桩（临时，架构分析批）：RTCL_NO_LIMITS 置位时三处层数门全
-    /// 部失效，用于实测各重入面的原生栈每层成本。不进任何门禁。
-    pub(crate) no_limit_dbg: bool,
-    /// Eval step budget (A1): commands dispatched since last arm; every
-    /// command dispatch charges one step (interpreter `eval_command` and
-    /// the VM funnels `invoke_command`/`call` alike — pure control flow
-    /// like `while {1} {}` is caught too).
-    /// `Rc`: a child interpreter shares its parent's counter.  The budget
-    /// then bounds the work of the whole family — with a counter of its
-    /// own a child ran forever inside a budget the host had armed (one
-    /// created before arming inherited "unlimited", and nested
-    /// `interp eval` multiplied the budget by the family's size).
-    pub(crate) steps: Rc<Cell<u64>>,
-    /// `None` = unlimited (default — zero behavior change); `Some(n)` =
-    /// trip past n steps with `ErrorCode::Timeout`. Arming re-zeroes the
-    /// counter (nesting-proof: the host arms before each top-level eval).
-    pub(crate) max_steps: Option<u64>,
+    /// 递归深度、原生栈量规与步数预算面（P2 批次 D 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；call_depth/max_call_depth/
+    /// nest_depth/gauge_base/gauge_tls_addr/gauge_budget/no_limit_dbg/
+    /// steps/max_steps 九字段一体迁入 [`components::LimitState`]，
+    /// 字段文档随迁——耦合族清单第 2 条）。
+    pub(crate) limits: components::LimitState,
     /// Last result.
     pub(crate) result: Value,
     /// `package` 命令族注册面（P2 批次 A 组件——勘定报告
@@ -1420,15 +1381,7 @@ impl Interp {
             cc: components::CompileCache::default(),
             canonical_builtins: core::cell::RefCell::new(None),
             in_locals_unit: false,
-            call_depth: 0,
-            max_call_depth: default_max_call_depth(),
-            nest_depth: 0,
-            gauge_base: Cell::new(stack_ptr()),
-            gauge_tls_addr: Cell::new(tls_sentinel_addr()),
-            gauge_budget: 1024 * 1024,
-            no_limit_dbg: std::env::var_os("RTCL_NO_LIMITS").is_some(),
-            steps: Rc::new(Cell::new(0)),
-            max_steps: None,
+            limits: components::LimitState::new(default_max_call_depth()),
             result: Value::empty(),
             #[cfg(feature = "package")]
             pkg: components::PackageState::default(),
@@ -1837,13 +1790,13 @@ impl Interp {
         {
             self.host.clock = Rc::clone(&parent.host.clock);
         }
-        self.steps = Rc::clone(&parent.steps);
-        self.max_steps = parent.max_steps;
-        self.max_call_depth = parent.max_call_depth;
+        self.limits.steps = Rc::clone(&parent.limits.steps);
+        self.limits.max_steps = parent.limits.max_steps;
+        self.limits.max_call_depth = parent.limits.max_call_depth;
         // Native-stack gauge budget is a property of the hosting thread:
         // a fresh child must carry the parent's calibrated budget, or the
         // unknown-thread 1MB default trips ~3x earlier inside child eval.
-        self.gauge_budget = parent.gauge_budget;
+        self.limits.gauge_budget = parent.limits.gauge_budget;
     }
 
     /// A1 eval 步数预算：武装 `Some(n)` = 每次 eval 的命令步数上限，
@@ -1851,17 +1804,17 @@ impl Interp {
     /// 计数——宿主每次顶层 eval 前武装一次，嵌套 eval/命令替换不重置
     ///（预算跨嵌套累计，防 `while {1} {eval {...}}` 绕过）。
     pub fn set_max_steps(&mut self, max: Option<u64>) {
-        self.steps.set(0);
-        self.max_steps = max;
+        self.limits.steps.set(0);
+        self.limits.max_steps = max;
         // The children share the counter; they get the new bound too.
         for child in self.child_interps.values_mut().flatten() {
-            child.max_steps = max;
+            child.limits.max_steps = max;
         }
     }
 
     /// 当前步数预算（None = 不限）。
     pub fn max_steps(&self) -> Option<u64> {
-        self.max_steps
+        self.limits.max_steps
     }
 
     /// 递归/嵌套上限。同时约束 proc 递归（`call_depth`）与不经 proc
@@ -1876,23 +1829,23 @@ impl Interp {
     /// 重锚（异线程求值，见 gauge_thread）只换基不换预算——承载线程
     /// 栈更小时宿主须按承载线程校准。
     pub fn set_stack_budget(&mut self, bytes: usize) {
-        self.gauge_budget = bytes;
+        self.limits.gauge_budget = bytes;
         for child in self.child_interps.values_mut().flatten() {
-            child.gauge_budget = bytes;
+            child.limits.gauge_budget = bytes;
         }
     }
 
     pub fn set_max_call_depth(&mut self, max: usize) {
-        self.max_call_depth = max.max(1);
+        self.limits.max_call_depth = max.max(1);
         // Children never get to recurse deeper than their parent.
         for child in self.child_interps.values_mut().flatten() {
-            child.max_call_depth = self.max_call_depth;
+            child.limits.max_call_depth = self.limits.max_call_depth;
         }
     }
 
     /// 当前递归/嵌套上限。
     pub fn max_call_depth(&self) -> usize {
-        self.max_call_depth
+        self.limits.max_call_depth
     }
 
     /// 进入一层脚本重入（见 [`Interp::nest_depth`]）。每个
@@ -1904,16 +1857,16 @@ impl Interp {
         // 预算——移除本门后 b01/b02 在层数门触发前栈溢出（abort）。
         // 求值层数记账的 oracle 对齐（eval-form 499 vs 333）另批处理，
         // 以「调 nest 门限」而非「删门」实现。
-        if !self.no_limit_dbg && self.nest_depth >= self.max_call_depth {
+        if !self.limits.no_limit_dbg && self.limits.nest_depth >= self.limits.max_call_depth {
             return Err(crate::error::Error::recursion_limit());
         }
-        self.nest_depth += 1;
+        self.limits.nest_depth += 1;
         Ok(())
     }
 
     /// 离开一层脚本重入。
     pub(crate) fn leave_nested(&mut self) {
-        self.nest_depth = self.nest_depth.saturating_sub(1);
+        self.limits.nest_depth = self.limits.nest_depth.saturating_sub(1);
     }
 
     /// Enter one command-invocation level (tclsh TclNREvalObjv's
@@ -1921,7 +1874,7 @@ impl Interp {
     /// error).  Compiled-inline ops do not pass here — the compiler
     /// shape decides, as in tclsh.
     pub(crate) fn enter_command_level(&mut self) -> std::result::Result<(), crate::error::Error> {
-        if !self.no_limit_dbg && self.num_levels >= self.max_call_depth {
+        if !self.limits.no_limit_dbg && self.num_levels >= self.limits.max_call_depth {
             return Err(crate::error::Error::recursion_limit());
         }
         self.num_levels += 1;
@@ -1969,7 +1922,7 @@ impl Interp {
     /// 即拒。零记账漏洞——量规测物理栈，与计数器混合无关。wasm 降级
     /// 不启用（wasm 线性内存栈语义待验证，层数门兜底）。
     pub(crate) fn stack_guard(&self) -> std::result::Result<(), crate::error::Error> {
-        if cfg!(target_arch = "wasm32") || self.no_limit_dbg {
+        if cfg!(target_arch = "wasm32") || self.limits.no_limit_dbg {
             return Ok(());
         }
         let cur = stack_ptr();
@@ -1978,13 +1931,13 @@ impl Interp {
         // 层数门仍是独立第二防线。线程身份用 TLS 哨兵地址（fs 段相对
         // 一次取址，每线程唯一且恒定）——std::thread::current() 每调
         // 走 TLS 表 + Arc 引用计数，守卫热径实测 3.4% 不可接受。
-        if tls_sentinel_addr() != self.gauge_tls_addr.get() {
-            self.gauge_tls_addr.set(tls_sentinel_addr());
-            self.gauge_base.set(cur);
+        if tls_sentinel_addr() != self.limits.gauge_tls_addr.get() {
+            self.limits.gauge_tls_addr.set(tls_sentinel_addr());
+            self.limits.gauge_base.set(cur);
         }
-        let base = self.gauge_base.get();
+        let base = self.limits.gauge_base.get();
         let used = if cur < base { base - cur } else { 0 };
-        if used > self.gauge_budget {
+        if used > self.limits.gauge_budget {
             return Err(crate::error::Error::recursion_limit());
         }
         Ok(())
@@ -2117,9 +2070,9 @@ impl Interp {
     /// 每条命令分派计一步；超限抛错。解释器（`eval_command`）与 VM
     ///（`invoke_command`/`call`）两条分派路都过这里。
     pub(crate) fn charge_step(&mut self) -> crate::error::Result<()> {
-        if let Some(max) = self.max_steps {
-            let steps = self.steps.get().saturating_add(1);
-            self.steps.set(steps);
+        if let Some(max) = self.limits.max_steps {
+            let steps = self.limits.steps.get().saturating_add(1);
+            self.limits.steps.set(steps);
             if steps > max {
                 return Err(crate::error::Error::runtime(
                     format!("eval step budget exceeded: {max}"),
@@ -2783,7 +2736,7 @@ mod tests {
         let mut child = Interp::new();
         child.inherit_from(&parent);
         assert_eq!(child.max_call_depth(), 77);
-        assert_eq!(child.gauge_budget, parent.gauge_budget);
+        assert_eq!(child.limits.gauge_budget, parent.limits.gauge_budget);
     }
 
     #[test]

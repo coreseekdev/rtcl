@@ -46,7 +46,7 @@ pub(crate) struct CoroCtx {
     /// resumer 语境的 current_namespace（边界入口捕获——ns eval 体不推
     /// CallFrame，帧下方的 ns 不可靠；挂起/终态边界按此复位）。
     pub resumer_ns: perf_guard::SymId,
-    /// `interp.call_depth` at the same boundary — the suspension moves
+    /// `interp.limits.call_depth` at the same boundary — the suspension moves
     /// the outstanding chain's depth units off the stack into the
     /// record (memory audit 2026-11-20: a suspended-forever coroutine
     /// used to leak its whole call_depth contribution, exhausting the
@@ -173,7 +173,7 @@ fn run_coro_entry(interp: &mut Interp, name: &str, invocation: Vec<Value>) -> Re
         frames_base: interp.frames.len(),
         cmd_base: interp.cmd_frames.len(),
         resumer_ns: interp.current_namespace,
-        depth_base: interp.call_depth,
+        depth_base: interp.limits.call_depth,
         pending: None,
     });
     let r = interp.dispatch_values(&invocation);
@@ -247,7 +247,7 @@ fn collect_suspend(interp: &mut Interp, name: &str, r: Result<Value>) -> Result<
                 // yielding (`coroutine-2.6`): discard its frames/continuation,
                 // restore call depth, and return the yielded value.
                 interp.frames.truncate(frames_base);
-                interp.call_depth = ctx.depth_base;
+                interp.limits.call_depth = ctx.depth_base;
                 return match pending {
                     Some(Pending::Yield(v)) => Ok(v),
                     Some(Pending::YieldTo(vals)) => interp.dispatch_values(&vals),
@@ -271,8 +271,8 @@ fn collect_suspend(interp: &mut Interp, name: &str, r: Result<Value>) -> Result<
             // 单元移交 record，栈上恢复入口基线——挂起后永不 resume 的
             // record 不再钉住深度预算（此前每次挂起永久 +N，约 1000 个
             // 挂起即耗尽递归预算）。
-            record.depth = interp.call_depth.saturating_sub(ctx.depth_base);
-            interp.call_depth = ctx.depth_base;
+            record.depth = interp.limits.call_depth.saturating_sub(ctx.depth_base);
+            interp.limits.call_depth = ctx.depth_base;
             record.on_stack = false;
             match pending {
                 Some(Pending::Yield(v)) => Ok(v),
@@ -316,7 +316,7 @@ pub(crate) fn destroy_record(interp: &mut Interp, name: &str) {
         // exactly once, for a chain that was on-stack.  A suspended
         // (off-stack) record had its units restored at suspension.
         if rec.on_stack {
-            interp.call_depth = interp.call_depth.saturating_sub(rec.depth);
+            interp.limits.call_depth = interp.limits.call_depth.saturating_sub(rec.depth);
         }
     }
     let bare = name.trim_start_matches("::");
@@ -402,8 +402,8 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
         let rec = interp.coroutines.get_mut(name).unwrap();
         (rec.frames.drain(..).collect::<Vec<_>>(), rec.depth)
     };
-    let depth_base = interp.call_depth;
-    interp.call_depth += depth;
+    let depth_base = interp.limits.call_depth;
+    interp.limits.call_depth += depth;
     let frames_base = interp.frames.len();
     interp.frames.extend(frames);
     // D1 步骤 2：帧表身份随栈位刷新（resume 的栈位不必与挂起时同——
@@ -543,7 +543,7 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
                     // (`coroutine-2.6`): discard frames & continuation,
                     // restore call depth, and return the yielded value.
                     interp.frames.truncate(ctx.frames_base);
-                    interp.call_depth = ctx.depth_base;
+                    interp.limits.call_depth = ctx.depth_base;
                     return match pending {
                         Some(Pending::Yield(v)) => Ok(v),
                         Some(Pending::YieldTo(vals)) => interp.dispatch_values(&vals),
@@ -563,8 +563,8 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
                 record.frames = interp.frames.drain(ctx.frames_base..).collect();
                 // 再挂起：深度单元再度移交 record（与首挂起同口径——
                 // resume 回栈的单元 + replay 期间的净增量，一并离栈）。
-                record.depth = interp.call_depth.saturating_sub(ctx.depth_base);
-                interp.call_depth = ctx.depth_base;
+                record.depth = interp.limits.call_depth.saturating_sub(ctx.depth_base);
+                interp.limits.call_depth = ctx.depth_base;
                 record.on_stack = false;
                 return match pending {
                     Some(Pending::Yield(v)) => Ok(v),
@@ -753,8 +753,8 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             std::mem::take(&mut rec.cmd_frames_frozen),
         )
     };
-    let saved_depth = interp.call_depth;
-    interp.call_depth += depth;
+    let saved_depth = interp.limits.call_depth;
+    interp.limits.call_depth += depth;
     let frames_base = interp.frames.len();
     interp.frames.extend(frames);
     for (i, f) in interp.frames.iter_mut().enumerate().skip(frames_base) {
@@ -777,7 +777,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let oo_back = super::oo::oo_ctx_suspend(interp, frames_base);
     let cf_back = drain_cmd_above(interp, cmd_base);
     let restored = interp.frames.drain(frames_base..).collect::<Vec<_>>();
-    interp.call_depth = saved_depth;
+    interp.limits.call_depth = saved_depth;
     interp.current_namespace = saved_ns;
     if let Some(rec) = interp.coroutines.get_mut(&name) {
         rec.frames = restored;

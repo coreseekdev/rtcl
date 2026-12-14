@@ -14,6 +14,7 @@ use super::commands;
 use super::varmap::{self, VarMap};
 use crate::interp::varmap::FxHashedMap as HashMap;
 use crate::value::Value;
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// `package` 命令族的注册面（勘定报告批次 A，2026-12-14 自 Interp 迁入）。
@@ -252,6 +253,54 @@ impl Default for CompileCache {
             lambda_code_cache: HashMap::default(),
             const_pool: HashMap::default(),
             expr_check_cache: varmap::FxHashedMap::default(),
+        }
+    }
+}
+
+/// 递归深度、原生栈量规与步数预算面（勘定报告批次 D，2026-12-14 自 Interp 迁入）。
+/// 九字段一体（耦合族清单第 2 条）：`call_depth` / `max_call_depth` /
+/// `nest_depth` / `gauge_base` / `gauge_tls_addr` / `gauge_budget` /
+/// `no_limit_dbg` / `steps` / `max_steps`。子解释器经 `inherit_from`
+/// 共享 `steps` 的 `Rc` 与预算上限。
+pub(crate) struct LimitState {
+    /// Call stack depth (for recursion limit).
+    pub(crate) call_depth: usize,
+    /// Maximum call depth.
+    pub(crate) max_call_depth: usize,
+    /// Script-driven re-entry that nests native frames *without* a proc
+    /// call: an `unknown`-handler re-dispatch (namespace or ensemble), an
+    /// alias chain, a trace callback's evaluation.
+    pub(crate) nest_depth: usize,
+    /// 原生栈量规基址（ARCH-DEPTH-ACCOUNTING §4）：Interp::new 时记录
+    /// 构造点栈地址；各重入面入口取当前栈地址，消耗 = 基址 − 当前。
+    pub(crate) gauge_base: Cell<usize>,
+    /// 量规锚定线程哨兵地址（review M2）：构造线程的 TLS 哨兵地址；
+    /// stack_guard 检测异哨兵（异线程）即以当前栈位重锚。
+    pub(crate) gauge_tls_addr: Cell<usize>,
+    /// 量规字节预算（宿主可设）：默认 1MB（未知线程安全值）。
+    pub(crate) gauge_budget: usize,
+    /// 测量桩（临时，架构分析批）：RTCL_NO_LIMITS 置位时三处层数门全部失效。
+    pub(crate) no_limit_dbg: bool,
+    /// Eval step budget (A1): commands dispatched since last arm; shared via
+    /// `Rc` across parent/child interpreters.
+    pub(crate) steps: Rc<Cell<u64>>,
+    /// `None` = unlimited (default); `Some(n)` = trip past n steps with
+    /// `ErrorCode::Timeout`.
+    pub(crate) max_steps: Option<u64>,
+}
+
+impl LimitState {
+    pub(crate) fn new(max_call_depth: usize) -> Self {
+        Self {
+            call_depth: 0,
+            max_call_depth,
+            nest_depth: 0,
+            gauge_base: Cell::new(super::stack_ptr()),
+            gauge_tls_addr: Cell::new(super::tls_sentinel_addr()),
+            gauge_budget: 1024 * 1024,
+            no_limit_dbg: std::env::var_os("RTCL_NO_LIMITS").is_some(),
+            steps: Rc::new(Cell::new(0)),
+            max_steps: None,
         }
     }
 }

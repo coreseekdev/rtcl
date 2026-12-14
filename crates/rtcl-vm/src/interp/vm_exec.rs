@@ -4459,9 +4459,9 @@ fn dispatch_site(
                         interp.enter_command_level()?;
                     }
                     let r = if dispatch_counts_level(name) {
-                        interp.call_depth += 1;
+                        interp.limits.call_depth += 1;
                         let r = f(interp, &st.scratch);
-                        interp.call_depth -= 1;
+                        interp.limits.call_depth -= 1;
                         r
                     } else {
                         f(interp, &st.scratch)
@@ -4579,9 +4579,9 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.enter_command_level()?;
             }
             let r = if dispatch_counts_level(name) {
-                interp.call_depth += 1;
+                interp.limits.call_depth += 1;
                 let r = f(interp, args);
-                interp.call_depth -= 1;
+                interp.limits.call_depth -= 1;
                 r
             } else {
                 f(interp, args)

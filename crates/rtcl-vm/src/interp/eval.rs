@@ -1256,11 +1256,11 @@ impl Interp {
         // （C39 体不内联计层）已含于谓词。
         let depth_free = !super::vm_exec::dispatch_counts_level(cmd_name);
         if !depth_free {
-            self.call_depth += 1;
+            self.limits.call_depth += 1;
         }
         let result = f(self, args);
         if !depth_free {
-            self.call_depth -= 1;
+            self.limits.call_depth -= 1;
         }
         // 改写形 leavestep：内层先（嵌套反序）；完成码映射与
         // dispatch_dynamic 的原词形臂同口径（return 命令层完成码 2）。

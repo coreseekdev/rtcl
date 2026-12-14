@@ -145,9 +145,9 @@ impl VmContext for Interp {
 
         // Built-in commands
         if let Some(f) = self.cmd.builtin_get(cmd_name) {
-            self.call_depth += 1;
+            self.limits.call_depth += 1;
             let result = f(self, args);
-            self.call_depth -= 1;
+            self.limits.call_depth -= 1;
             return self.fill_wrong_args(cmd_name, result);
         }
 
@@ -158,9 +158,9 @@ impl VmContext for Interp {
             .object_get(cmd_name)
             .or_else(|| self.cmd.object_get(&format!("::{}", cmd_name)))
         {
-            self.call_depth += 1;
+            self.limits.call_depth += 1;
             let result = f(self, args);
-            self.call_depth -= 1;
+            self.limits.call_depth -= 1;
             return self.fill_wrong_args(cmd_name, result);
         }
 
@@ -180,9 +180,9 @@ impl VmContext for Interp {
         let func = self.resolve_cmd(cmd_id);
         match func {
             Some(f) => {
-                self.call_depth += 1;
+                self.limits.call_depth += 1;
                 let result = f(self, args);
-                self.call_depth -= 1;
+                self.limits.call_depth -= 1;
                 let name = args.first().map(|a| a.as_str()).unwrap_or("");
                 self.fill_wrong_args(name, result)
             }

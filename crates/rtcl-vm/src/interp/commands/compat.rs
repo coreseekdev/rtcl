@@ -56,10 +56,22 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_load_dlopen(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // load ?-global? ?-lazy? ?--? fileName ?prefix? ?interp?
     let mut i = 1;
-    while i < args.len() && args[i].as_str().starts_with('-') {
+    // 选项窗同 tclLoad.c C:159-176（dynmod::cmd_load 同窗同语义——双
+    // front 单语义：仅后继有实参时消费、-- 断窗、未知选项错误形）。
+    while args.len() - i > 1 && args[i].as_str().starts_with('-') {
         match args[i].as_str() {
-            "-global" | "-lazy" | "--" => i += 1,
-            _ => break,
+            "-global" | "-lazy" => i += 1,
+            "--" => {
+                i += 1;
+                break;
+            }
+            opt => {
+                super::list::set_error_code(interp, "TCL LOOKUP INDEX option");
+                return Err(Error::runtime(
+                    format!("bad option \"{opt}\": must be -global, -lazy, or --"),
+                    ErrorCode::Generic,
+                ));
+            }
         }
     }
     if args.len() - i < 1 || args.len() - i > 3 {
@@ -71,6 +83,26 @@ pub fn cmd_load_dlopen(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let file = args[i].as_str();
+    // tclLoad.c C:354-393：prefix 猜测先于平台装载——末段剥 lib/tcl9
+    // 前缀后取词字符（word char 断于非字母/下划线，数字即断）；猜不
+    // 出 = WHATLIBRARY 错误形（load-1.8 钉形：`load -global` 的
+    // -global 落 fileName，'-' 非词字符即空猜）。
+    {
+        let stem = file.rsplit('/').next().unwrap_or(file);
+        let stem = stem.strip_prefix("lib").unwrap_or(stem);
+        let stem = stem.strip_prefix("tcl9").unwrap_or(stem);
+        let guess: String = stem
+            .chars()
+            .take_while(|c| c.is_alphabetic() || *c == '_')
+            .collect();
+        if guess.is_empty() {
+            super::list::set_error_code(interp, "TCL OPERATION LOAD WHATLIBRARY");
+            return Err(Error::runtime(
+                format!("cannot figure out prefix for {file}"),
+                ErrorCode::Generic,
+            ));
+        }
+    }
     if !std::path::Path::new(file).exists() {
         return Err(Error::runtime(
             format!(

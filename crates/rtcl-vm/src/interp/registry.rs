@@ -766,7 +766,31 @@ static CMD_TABLE_TEST_SUPPORT: &[CmdEntry] = &[
     CmdEntry { name: "testbytelength", func: crate::interp::test_support::cmd_testbytelength, cat: Standard, cmd_id: None, usage: "string", help: "Byte length" },
 ];
 
+// testpreferstable 触碰 interp.pkg（package feature 门控字段）——双门
+// （test-support 实用构建恒与 package 同开；单独开 test-support 不破坏
+// 编译）。
+#[cfg(all(feature = "test-support", feature = "package"))]
+static CMD_TABLE_TEST_SUPPORT_PKG: &[CmdEntry] = &[
+    CmdEntry { name: "testpreferstable", func: crate::interp::test_support::cmd_testpreferstable, cat: Standard, cmd_id: None, usage: "", help: "Reset package prefer to stable" },
+];
+
 impl Interp {
+    /// test-support 命令表注册（tclTest.c TestCommonInit 对应物——
+    /// 双入口同源单表：① interp 构造点（oracle 静态构建
+    /// TcltestStaticInit 后置回调「所有 interp」面，rtcl 静态二进制
+    /// 同形）② `load {} Tcltest`（dynmod::static_libraries 的
+    /// Tcltest_Init，oracle 共享构建 tclAppInit 面）。
+    pub(crate) fn register_test_support(&mut self) {
+        #[cfg(feature = "test-support")]
+        for entry in CMD_TABLE_TEST_SUPPORT {
+            self.register_entry(entry);
+        }
+        #[cfg(all(feature = "test-support", feature = "package"))]
+        for entry in CMD_TABLE_TEST_SUPPORT_PKG {
+            self.register_entry(entry);
+        }
+    }
+
     /// Insert a `CmdEntry` into the interpreter tables.
     fn register_entry(&mut self, entry: &CmdEntry) {
         if self.cmd.builtin_insert(entry.name.to_string(), entry.func).is_none() {
@@ -841,10 +865,7 @@ impl Interp {
         }
         // tcltest 支持命令（test-support feature 门控——CMD_TABLE 正规
         // 路径：register_entry 维护 command_order = info commands 可列）。
-        #[cfg(feature = "test-support")]
-        for entry in CMD_TABLE_TEST_SUPPORT {
-            self.register_entry(entry);
-        }
+        self.register_test_support();
         for entry in CMD_TABLE_ENSEMBLE {
             self.register_entry(entry);
         }

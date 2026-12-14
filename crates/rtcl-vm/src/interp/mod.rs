@@ -762,6 +762,10 @@ pub struct Interp {
     pub(crate) dyn_modules:
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         varmap::FxHashedMap<String, commands::dynmod::DynModule>,
+    /// 已载入本 interp 的静态库前缀（tclLoad.c InterpLibrary assoc data
+    /// 对应物——`load {} Tcltest` 二次载入 = no-op 的 per-interp 在册
+    /// 面；registry 见 dynmod::static_libraries）。
+    pub(crate) static_loaded: Vec<&'static str>,
     /// 宿主服务接缝面（P2 批次 B-2 组件——勘定报告
     /// specs/P2-INTERP-COMPONENTS.md §1.3；fs/console/http/exec/fd_fs/
     /// jobs/clock/host_instance_id 八字段一体迁入
@@ -1259,6 +1263,7 @@ impl Interp {
             ns_split_head: None,
             coro: components::CoroState::default(),
             dyn_modules: varmap::FxHashedMap::default(),
+            static_loaded: Vec::new(),
             #[cfg(feature = "std")]
             script_name: String::new(),
             #[cfg(feature = "std")]

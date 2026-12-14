@@ -129,3 +129,38 @@ pub fn cmd_testbytelength(_interp: &mut Interp, args: &[Value]) -> Result<Value>
 pub fn cmd_test_bytelength_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     cmd_testbytelength(interp, args)
 }
+
+/// `testpreferstable` — tclTest.c TestpreferstableCmd：当前 interp 的
+/// `package prefer` 置回 stable（无条件覆盖，无视粘性下移——测试装置
+/// 语义，非 `package prefer stable` 的粘性面）。存在动机（tclTest.c
+/// 注释）：环境里 TCL_PKG_PREFER_LATEST 在席时仍可测 stable 路径。
+/// package.test 的 testConstraint 依其在席性解锁 15.x 族。
+#[cfg(feature = "package")]
+pub fn cmd_testpreferstable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 1 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            1,
+            args.len(),
+            "",
+        ));
+    }
+    interp.pkg.package_prefer = "stable".to_string();
+    Ok(Value::empty())
+}
+
+/// Tcltest 静态库 init proc（tclTest.c Tcltest_Init/SafeInit 的
+/// TestCommonInit 段对应物，dynmod::static_libraries 引用）：
+/// `package provide tcl::test <patchlevel>`（tclTest.c:544
+/// Tcl_PkgProvideEx，core-9-1-0 的 TCL_PATCH_LEVEL = "9.1.0"）+
+/// test 命令表注册（registry::register_test_support 单源双入口）。
+/// SafeInit 同面（tclTest.c:833-839 SafeInit 同走 TestCommonInit）。
+#[cfg(all(feature = "test-support", feature = "package"))]
+pub(crate) fn tcltest_init(interp: &mut Interp) -> Result<()> {
+    interp
+        .pkg
+        .packages
+        .insert("tcl::test".to_string(), "9.1.0".to_string());
+    interp.register_test_support();
+    Ok(())
+}

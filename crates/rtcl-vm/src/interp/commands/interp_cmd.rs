@@ -236,7 +236,7 @@ impl Failure {
         }
     }
 
-    fn raise(self, interp: &mut Interp) -> Error {
+    pub(crate) fn raise(self, interp: &mut Interp) -> Error {
         if let Some(code) = self.code {
             super::list::set_error_code(interp, &code);
         }
@@ -426,7 +426,7 @@ pub(crate) fn path_down(origin: *mut Interp, to: *mut Interp) -> Option<Vec<Stri
 /// interpreters.  A child that is already being evaluated (an alias in it
 /// ran `interp eval` on it again) is reached where its evaluating frame
 /// holds it.
-fn with_child<R>(
+pub(crate) fn with_child<R>(
     interp: &mut Interp,
     path: &str,
     f: impl FnOnce(&mut Interp) -> R,

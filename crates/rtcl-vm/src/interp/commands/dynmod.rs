@@ -138,18 +138,107 @@ impl Interp {
     }
 }
 
+/// 静态库注册表条目（tclLoad.c Tcl_StaticLibrary 的 LoadedLibrary
+/// 对应物：`load {} <prefix>` 的查找面；per-interp 已载在册 =
+/// [`Interp::static_loaded`]）。
+pub(crate) struct StaticLibrary {
+    pub prefix: &'static str,
+    pub init: fn(&mut Interp) -> Result<()>,
+    /// safe interp 臂（oracle Tcl_LoadObjCmd C:452-460：NULL → UNSAFE
+    /// 错误形）。Tcltest 有 SafeInit（tclTest.c:833 同走
+    /// TestCommonInit）。
+    pub safe_init: Option<fn(&mut Interp) -> Result<()>>,
+}
+
+/// 进程级静态库注册表。oracle 测试构建经 TcltestStaticInit 注册
+/// Tcltest（tclTest.c:890 `Tcl_StaticLibrary(NULL, "Tcltest",
+/// Tcltest_Init, Tcltest_SafeInit)`——NULL interp = 载入命令发生时才
+/// init）；rtcl test-support 构建同形。其余构建空表 → NOTSTATIC 同
+/// 文案（inst tclsh9.1 探针字节钉形：`load {} Tcltest` → `no library
+/// with prefix "Tcltest" is loaded statically`）。
+pub(crate) fn static_libraries() -> &'static [StaticLibrary] {
+    #[cfg(all(feature = "test-support", feature = "package"))]
+    {
+        &[StaticLibrary {
+            prefix: "Tcltest",
+            init: crate::interp::test_support::tcltest_init,
+            safe_init: Some(crate::interp::test_support::tcltest_init),
+        }]
+    }
+    #[cfg(not(all(feature = "test-support", feature = "package")))]
+    {
+        &[]
+    }
+}
+
+/// 静态臂的载入体（tclLoad.c Tcl_LoadObjCmd 逐臂）：
+/// NOTSTATIC（C:300-307）→ 在册 no-op（C:280-291 per-interp 在册
+/// 检查）→ safe 臂 UNSAFE（C:452-460）→ init 调用（C:461-479）→
+/// 成功后在册（C:495-504 assoc data 记录）。
+fn load_static_into(target: &mut Interp, prefix: &str) -> Result<()> {
+    let lib = match static_libraries().iter().find(|l| l.prefix == prefix) {
+        Some(l) => l,
+        None => {
+            super::list::set_error_code(target, "TCL OPERATION LOAD NOTSTATIC");
+            return Err(Error::runtime(
+                format!("no library with prefix \"{prefix}\" is loaded statically"),
+                ErrorCode::Generic,
+            ));
+        }
+    };
+    if target.static_loaded.contains(&lib.prefix) {
+        // C:280-291：已在 target 在册 → 无操作成功（跨 interp 不共享
+        // 在册——`load {} Tcltest child` 在父已载时仍 init 子）。
+        return Ok(());
+    }
+    if target.sub.is_safe {
+        match lib.safe_init {
+            Some(f) => f(target)?,
+            None => {
+                super::list::set_error_code(target, "TCL OPERATION LOAD UNSAFE");
+                return Err(Error::runtime(
+                    format!(
+                        "cannot use library in a safe interpreter: no {}_SafeInit procedure",
+                        lib.prefix
+                    ),
+                    ErrorCode::Generic,
+                ));
+            }
+        }
+    } else {
+        (lib.init)(target)?;
+    }
+    // C:495-504：init 成功后方在册（oracle 同序——失败不入 assoc）。
+    target.static_loaded.push(lib.prefix);
+    Ok(())
+}
+
 /// `load ?-global? ?-lazy? ?--? fileName ?prefix? ?interp?` —
 /// registry form first, tclsh's dlopen form as the fallback.
 pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // Option window mirrors tclsh's load: the flags precede the file.
+    // Option window（tclLoad.c C:159-176）：选项仅在后继仍有实参时消费
+    // （while objc > 2——`load -global` 的 -global 是 fileName，C:186
+    // 逐字取用）；`--` 消费后断窗；未知选项 = bad option 错误形
+    // （C:166-171 GetIndexFromObj，探针字节钉形 2026-12-14）。
     let mut i = 1;
-    while i < args.len() && args[i].as_str().starts_with('-') {
+    while args.len() - i > 1 && args[i].as_str().starts_with('-') {
         match args[i].as_str() {
-            "-global" | "-lazy" | "--" => i += 1,
-            _ => break,
+            "-global" | "-lazy" => i += 1,
+            "--" => {
+                i += 1;
+                break;
+            }
+            opt => {
+                super::list::set_error_code(interp, "TCL LOOKUP INDEX option");
+                return Err(Error::runtime(
+                    format!("bad option \"{opt}\": must be -global, -lazy, or --"),
+                    ErrorCode::Generic,
+                ));
+            }
         }
     }
-    if args.len() - i < 1 {
+    // C:181-183：实参窗 file+prefix+interp ≤ 3。
+    if args.len() - i < 1 || args.len() - i > 3 {
         return Err(Error::wrong_args_with_usage(
             "load",
             1,
@@ -158,6 +247,35 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let file = args[i].as_str();
+
+    // tclLoad.c C:197：空文件名 = 静态臂（不落 dynmod/dlopen 面）。
+    if file.is_empty() {
+        // C:186-200：prefix = 第 2 实参；空串/缺席同视 → NOLIBRARY
+        // （"must specify either file name or prefix"）。
+        let prefix = match args.get(i + 1).map(|v| v.as_str()) {
+            Some(p) if !p.is_empty() => p.to_string(),
+            _ => {
+                super::list::set_error_code(interp, "TCL OPERATION LOAD NOLIBRARY");
+                return Err(Error::runtime(
+                    "must specify either file name or prefix",
+                    ErrorCode::Generic,
+                ));
+            }
+        };
+        // C:209-217：target = 第 3 实参（GetChild 失败 =
+        // could not find interpreter ...——interp_cmd with_child 同面）。
+        return match args.get(i + 2).map(|v| v.as_str()) {
+            Some(path) => {
+                match super::interp_cmd::with_child(interp, path, |child| {
+                    load_static_into(child, &prefix)
+                }) {
+                    Ok(inner) => inner.map(|()| Value::empty()),
+                    Err(f) => Err(f.raise(interp)),
+                }
+            }
+            None => load_static_into(interp, &prefix).map(|()| Value::empty()),
+        };
+    }
 
     if let Some(key) = interp.dyn_module_lookup(file) {
         let already_loaded = interp
@@ -206,7 +324,18 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     #[cfg(feature = "load-cmd")]
     {
-        return super::compat::cmd_load_dlopen(interp, args);
+        // C:209-217：target 解析先于文件访问——不存在即
+        // could not find interpreter（load-1.3 钉形）；存在则装载落子
+        // interp（stub 错误同面穿出）。
+        return match args.get(i + 2).map(|v| v.as_str()) {
+            Some(path) => match super::interp_cmd::with_child(interp, path, |child| {
+                super::compat::cmd_load_dlopen(child, args)
+            }) {
+                Ok(inner) => inner,
+                Err(f) => Err(f.raise(interp)),
+            },
+            None => super::compat::cmd_load_dlopen(interp, args),
+        };
     }
     #[cfg(not(feature = "load-cmd"))]
     {

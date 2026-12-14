@@ -59,7 +59,16 @@ impl Default for PackageState {
             packages: HashMap::default(),
             packages_ifneeded: HashMap::default(),
             pkg_sourcing_pkgindex: None,
-            package_prefer: "stable".to_string(),
+            // TIP #268（tclBasic.c:929，final release 臂）：TCL_PKG_PREFER_LATEST
+            // 在席（值无关，getenv 非 NULL 即 latest）→ 新 interp 默认 latest；
+            // 缺席 → stable。oracle 在**每个** interp 创建时重读（tclBasic.c
+            // TclCreateInterp），子 interp 不继承父的显式设置——本 Default 经
+            // Interp::new* 单点为父/子共享构造路径，同律。
+            package_prefer: if std::env::var_os("TCL_PKG_PREFER_LATEST").is_some() {
+                "latest".to_string()
+            } else {
+                "stable".to_string()
+            },
             package_files: HashMap::default(),
             package_unknown_handler: None,
             package_inprogress: HashMap::default(),

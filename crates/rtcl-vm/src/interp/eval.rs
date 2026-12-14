@@ -281,7 +281,7 @@ impl Interp {
         // F4 诊断模式：小单元同样旁路 bytecode_cache，落到
         // eval_impl_uncached 按请求编译即弃。
         if script.len() <= parse_cache_max_script() && !super::vm_exec::vm_diag_mode() {
-            let code = match self.bytecode_cache.get(script).map(Rc::clone) {
+            let code = match self.cc.bytecode_cache.get(script).map(Rc::clone) {
                 Some(code) if !code.fallback && super::vm_exec::bytecode_applicable(self) => {
                     if code.epoch == self.tier1_epoch {
                         Some(code)
@@ -391,7 +391,7 @@ impl Interp {
         saved_file_ctx: bool,
     ) -> Result<Value> {
         crate::interp::dbgtrace::event("recompile_eval", "");
-        let unit = match self.parse_cache.get(script).cloned() {
+        let unit = match self.cc.parse_cache.get(script).cloned() {
             Some(rc) => rc,
             None => match rtcl_parser::ScriptUnit::parse(script) {
                 Ok(unit) => Rc::new(unit),
@@ -407,12 +407,12 @@ impl Interp {
         };
         let fresh = Rc::new(Self::compile_eval_unit(self, &unit.source, &unit.commands));
         let byte_cost = fresh.estimated_heap_size();
-        self.bytecode_cache_bytes = self
-            .bytecode_cache_bytes
+        self.cc.bytecode_cache_bytes = self
+            .cc.bytecode_cache_bytes
             .saturating_sub(stale.estimated_heap_size())
             + byte_cost;
         self.const_pool_insert(&fresh);
-        self.bytecode_cache
+        self.cc.bytecode_cache
             .insert(Rc::clone(&unit.source), Rc::clone(&fresh));
         self.exec_unit_restore(&fresh, saved_lexical, saved_inl, saved_file_ctx)
     }
@@ -446,7 +446,7 @@ impl Interp {
         let cached = if super::vm_exec::vm_diag_mode() {
             None
         } else {
-            self.parse_cache.get(script).cloned()
+            self.cc.parse_cache.get(script).cloned()
         };
         let unit = match cached {
             Some(rc) => rc,
@@ -477,14 +477,14 @@ impl Interp {
                 // F4 诊断模式：parse_cache/bytecode_cache 存入旁路。
                 if script.len() <= parse_cache_max_script && !super::vm_exec::vm_diag_mode() {
                     let parse_cost = script.len().saturating_mul(2) + 128;
-                    if self.parse_cache.len() >= PARSE_CACHE_MAX
-                        || self.parse_cache_bytes + parse_cost > PARSE_CACHE_BYTE_BUDGET
+                    if self.cc.parse_cache.len() >= PARSE_CACHE_MAX
+                        || self.cc.parse_cache_bytes + parse_cost > PARSE_CACHE_BYTE_BUDGET
                     {
                         self.clear_compile_caches();
                     }
                     // Key shares the unit's source allocation (one Rc clone).
-                    self.parse_cache.insert(Rc::clone(&rc.source), Rc::clone(&rc));
-                    self.parse_cache_bytes += parse_cost;
+                    self.cc.parse_cache.insert(Rc::clone(&rc.source), Rc::clone(&rc));
+                    self.cc.parse_cache_bytes += parse_cost;
                     // Compiled once per cached text; the executor reproduces
                     // the tree-walk's frames, so the op loop is
                     // interchangeable with `eval_commands`.  Compiled units
@@ -507,7 +507,7 @@ impl Interp {
                         super::boot_snapshot::unit_insert(&code);
                     }
                     let byte_cost = code.estimated_heap_size();
-                    if self.bytecode_cache_bytes + byte_cost
+                    if self.cc.bytecode_cache_bytes + byte_cost
                         > BYTECODE_CACHE_BYTE_BUDGET
                     {
                         // Clears the parse entry inserted above with the
@@ -515,8 +515,8 @@ impl Interp {
                         self.clear_compile_caches();
                     }
                     self.const_pool_insert(&code);
-                    self.bytecode_cache.insert(Rc::clone(&rc.source), code);
-                    self.bytecode_cache_bytes += byte_cost;
+                    self.cc.bytecode_cache.insert(Rc::clone(&rc.source), code);
+                    self.cc.bytecode_cache_bytes += byte_cost;
                 }
                 rc
             }
@@ -524,7 +524,7 @@ impl Interp {
         // 执行面：新装配体即插即用（原快路径的探针+执行，随装配在席，
         // 与原流逐字一致）；fallback/诊断/大单元落 F5 尾。
         if script.len() <= parse_cache_max_script && !super::vm_exec::vm_diag_mode() {
-            let hit = match self.bytecode_cache.get(script).map(Rc::clone) {
+            let hit = match self.cc.bytecode_cache.get(script).map(Rc::clone) {
                 Some(code) if !code.fallback && super::vm_exec::bytecode_applicable(self) => {
                     (code.epoch == self.tier1_epoch).then_some(code)
                 }
@@ -649,7 +649,7 @@ impl Interp {
         let hit = if super::vm_exec::vm_diag_mode() {
             None
         } else {
-            self.body_memo
+            self.cc.body_memo
                 .iter()
                 .find(|(v, c)| v.same_allocation(body) && !c.fallback && c.epoch == self.tier1_epoch)
                 .map(|(_, c)| Rc::clone(c))
@@ -663,12 +663,12 @@ impl Interp {
         let text = body.as_str();
         let r = self.eval(text);
         if r.is_ok() && !super::vm_exec::vm_diag_mode() {
-            if let Some(code) = self.bytecode_cache.get(text) {
+            if let Some(code) = self.cc.bytecode_cache.get(text) {
                 const BODY_MEMO_MAX: usize = 32;
-                if self.body_memo.len() == BODY_MEMO_MAX {
-                    self.body_memo.pop_front();
+                if self.cc.body_memo.len() == BODY_MEMO_MAX {
+                    self.cc.body_memo.pop_front();
                 }
-                self.body_memo.push_back((body.clone(), Rc::clone(code)));
+                self.cc.body_memo.push_back((body.clone(), Rc::clone(code)));
             }
         }
         r

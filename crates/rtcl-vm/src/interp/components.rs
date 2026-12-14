@@ -11,7 +11,9 @@
 //! 每个组件一个迁出提交，提交内含全门（unit/judge/sweep）。
 
 use super::commands;
+use super::varmap::{self, VarMap};
 use crate::interp::varmap::FxHashedMap as HashMap;
+use crate::value::Value;
 use std::rc::Rc;
 
 /// `package` 命令族的注册面（勘定报告批次 A，2026-12-14 自 Interp 迁入）。
@@ -145,6 +147,111 @@ impl Default for HostServices {
             clock: Rc::new(crate::host::NativeClock),
             // No instance: a value no host hands out.
             host_instance_id: u64::MAX,
+        }
+    }
+}
+
+/// 编译缓存面（勘定报告批次 C，2026-12-14 自 Interp 迁入）。
+/// 十三字段一体（耦合族清单第 1 条）：AST/字节码缓存 + 五个字节
+/// 预算 + 常量池 + 循环体 memo + F3 重编译 memo + lambda 缓存 +
+/// expr 校验 memo + `variable` 链接解析 memo——清理与预算必须同族
+/// 同步（`clear_compile_caches` 单点），缓存键共享 `Rc<str>` 源分配。
+pub(crate) struct CompileCache {
+    /// `variable`-link resolution memo: current namespace → declared name →
+    /// (canonical variable key, parent-namespace part).  The resolution is
+    /// a pure string function of (ns, name) — a hot loop's `variable acc;`
+    /// re-ran `qualify`/`normalise`/`parent_of` (three allocations) on
+    /// every call, ~25% of an OO method-call benchmark whose bodies carry
+    /// the link prefix.  The LIVE checks around it (parent exists, the
+    /// owning namespace's variable-set insert, the per-frame upvar link)
+    /// stay per-call.  No invalidation is needed; bounded like the other
+    /// caches (wasm32 is a target).
+    // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
+    // perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
+    pub(crate) var_link_cache: VarMap<VarMap<(perf_guard::SymId, perf_guard::SymId)>>,
+    /// Parse-tree cache: script text → AST (with the source text the
+    /// commands' spans point into; the key `Rc<str>` shares the unit's
+    /// source allocation).  Parsing is a pure function of the text
+    /// (substitution happens after parse), so a cached tree is
+    /// interchangeable with a fresh parse; bodies re-evaluated per
+    /// call/iteration (procs, loops) skip re-tokenization.  Entries are
+    /// bounded (see `eval`) — wasm32 is a target.
+    // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选")
+    // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
+    pub(crate) parse_cache: HashMap<Rc<str>, Rc<rtcl_parser::ScriptUnit>>,
+    /// Compiled-form cache: script text → bytecode (keyed by the same
+    /// shared source allocation as the parse cache).  Compiled
+    /// once per cached text; the executor reproduces the tree-walk's
+    /// frames exactly (see `vm_exec`), so a cached unit running op-by-op
+    /// is interchangeable with the AST walk.  Bound and cleared together
+    /// with the parse cache (see `eval`).
+    // perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选")
+    // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
+    pub(crate) bytecode_cache: varmap::FxHashedMap<Rc<str>, Rc<rtcl_parser::ByteCode>>,
+    /// Approximate byte budgets for the compile caches (embedding
+    /// high-water guard): source/AST, bytecode, materialised literal
+    /// values, lambda bodies and expression-verdict entries.
+    pub(crate) parse_cache_bytes: usize,
+    pub(crate) bytecode_cache_bytes: usize,
+    pub(crate) const_pool_bytes: usize,
+    pub(crate) lambda_code_cache_bytes: usize,
+    pub(crate) expr_check_cache_bytes: usize,
+    /// Loop-body memo: recent body `Value`s handed to
+    /// [`Interp::eval_body_value`] plus their compiled forms — a pointer
+    /// compare replaces `eval`'s two full-text cache hashes on every hit
+    /// (while/for/foreach bodies, `time` scripts).  32 slots, not one
+    /// (D3 F6：三层以上嵌套循环的驻留集不再互相挤出): `for` alternates
+    /// body and next scripts every iteration, and each nesting level
+    /// keeps its own body/next resident (tclsh instead compiles loop
+    /// bodies inline into the surrounding bytecode and pays nothing per
+    /// iteration).  Eviction never tree-falls (F3/F5 invariant): the
+    /// miss path recompiles through `eval`'s cache gates.
+    pub(crate) body_memo: std::collections::VecDeque<(Value, Rc<rtcl_parser::ByteCode>)>,
+    /// F3：epoch 失配体的重编译 memo（键 = 失配单元的 `Rc` 身份——
+    /// stale 副本被条目钉住所以键不悬垂；体重定义后旧键随 FIFO 有界
+    /// 驻留，上限 [`crate::interp::vm_exec`] 侧 `STALE_RECOMPILE_MAX`）。
+    /// 值 = 当前世代的重编译产物（epoch 戳对齐消费门，跨代即废）。
+    pub(crate) stale_recompiles:
+        std::collections::VecDeque<(Rc<rtcl_parser::ByteCode>, Rc<rtcl_parser::ByteCode>)>,
+    /// Compiled lambda bodies keyed by the apply term string — the term
+    /// IS the lambda's identity, so params/body/bytecode are pure
+    /// functions of it (tclsh caches the compiled form on the lambda
+    /// obj).  Bounded like the parse cache (wasm32 is a target).
+    // perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
+    // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
+    pub(crate) lambda_code_cache: HashMap<String, Rc<rtcl_parser::ByteCode>>,
+    /// Literal value pool: compiled unit (by `Rc` allocation address) →
+    /// its constants as ready `Value`s.  `PushConst` then pushes an
+    /// Rc bump instead of re-materialising the literal string on every
+    /// execution (tclsh keeps literal objects in a table exactly like
+    /// this).  The entry keeps the `Rc<ByteCode>` alive, so the address
+    /// is unique and stable for the entry's lifetime; bounded with
+    /// clear-on-overflow (wasm32 is a target).  A miss simply falls back
+    /// to `Value::from_str` — correctness never depends on residency.
+    pub(crate) const_pool: HashMap<usize, super::ConstPoolEntry>,
+    /// `check_expr` verdict memo: expr text → `Err(msg)` on syntax error,
+    /// `Ok(())` when clean (see `types::expr::eval_expr`).  Pure function
+    /// of the text; loop conditions re-check every iteration.
+    // perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning arbitrary script-text keys into a non-evicting arena is an anti-pattern")
+    pub(crate) expr_check_cache: varmap::FxHashedMap<String, Result<(), String>>,
+}
+
+impl Default for CompileCache {
+    fn default() -> Self {
+        Self {
+            var_link_cache: VarMap::default(),
+            parse_cache: HashMap::default(),
+            bytecode_cache: varmap::FxHashedMap::default(),
+            parse_cache_bytes: 0,
+            bytecode_cache_bytes: 0,
+            const_pool_bytes: 0,
+            lambda_code_cache_bytes: 0,
+            expr_check_cache_bytes: 0,
+            body_memo: std::collections::VecDeque::new(),
+            stale_recompiles: std::collections::VecDeque::new(),
+            lambda_code_cache: HashMap::default(),
+            const_pool: HashMap::default(),
+            expr_check_cache: varmap::FxHashedMap::default(),
         }
     }
 }

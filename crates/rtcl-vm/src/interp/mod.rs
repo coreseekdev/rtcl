@@ -799,87 +799,16 @@ pub struct Interp {
     /// 复核（纯提示，重入/覆写安全）。非站点面（eval/命令）走根表自带的
     /// 2 路提示。
     base_site_hints: [Cell<(u32, u32)>; BASE_SITE_WAYS],
-    /// `variable`-link resolution memo: current namespace → declared name →
-    /// (canonical variable key, parent-namespace part).  The resolution is
-    /// a pure string function of (ns, name) — a hot loop's `variable acc;`
-    /// re-ran `qualify`/`normalise`/`parent_of` (three allocations) on
-    /// every call, ~25% of an OO method-call benchmark whose bodies carry
-    /// the link prefix.  The LIVE checks around it (parent exists, the
-    /// owning namespace's variable-set insert, the per-frame upvar link)
-    /// stay per-call.  No invalidation is needed; bounded like the other
-    /// caches (wasm32 is a target).
-// perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
-// perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
-    pub(crate) var_link_cache: VarMap<VarMap<(perf_guard::SymId, perf_guard::SymId)>>,
+    /// 编译缓存面（P2 批次 C 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；var_link_cache/parse_cache/
+    /// bytecode_cache/五字节预算/body_memo/stale_recompiles/
+    /// lambda_code_cache/const_pool/expr_check_cache 十三字段一体迁入
+    /// [`components::CompileCache`]，字段文档随迁——耦合族清单第 1 条）。
+    pub(crate) cc: components::CompileCache,
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
     /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
     /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
     pub(crate) canonical_builtins: core::cell::RefCell<Option<Rc<registry::CanonMap>>>,
-    /// Parse-tree cache: script text → AST (with the source text the
-    /// commands' spans point into; the key `Rc<str>` shares the unit's
-    /// source allocation).  Parsing is a pure function of the text
-    /// (substitution happens after parse), so a cached tree is
-    /// interchangeable with a fresh parse; bodies re-evaluated per
-    /// call/iteration (procs, loops) skip re-tokenization.  Entries are
-    /// bounded (see `eval`) — wasm32 is a target.
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选")
-// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
-    pub(crate) parse_cache: HashMap<Rc<str>, Rc<rtcl_parser::ScriptUnit>>,
-    /// Compiled-form cache: script text → bytecode (keyed by the same
-    /// shared source allocation as [`Interp::parse_cache`]).  Compiled
-    /// once per cached text; the executor reproduces the tree-walk's
-    /// frames exactly (see `vm_exec`), so a cached unit running op-by-op
-    /// is interchangeable with the AST walk.  Bound and cleared together
-    /// with the parse cache (see `eval`).
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选")
-// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
-    pub(crate) bytecode_cache: varmap::FxHashedMap<Rc<str>, Rc<rtcl_parser::ByteCode>>,
-    /// Approximate byte budgets for the compile caches (embedding
-    /// high-water guard): source/AST, bytecode, materialised literal
-    /// values, lambda bodies and expression-verdict entries.
-    pub(crate) parse_cache_bytes: usize,
-    pub(crate) bytecode_cache_bytes: usize,
-    pub(crate) const_pool_bytes: usize,
-    pub(crate) lambda_code_cache_bytes: usize,
-    pub(crate) expr_check_cache_bytes: usize,
-    /// Loop-body memo: recent body `Value`s handed to
-    /// [`Interp::eval_body_value`] plus their compiled forms — a pointer
-    /// compare replaces `eval`'s two full-text cache hashes on every hit
-    /// (while/for/foreach bodies, `time` scripts).  32 slots, not one
-    /// (D3 F6：三层以上嵌套循环的驻留集不再互相挤出): `for` alternates
-    /// body and next scripts every iteration, and each nesting level
-    /// keeps its own body/next resident (tclsh instead compiles loop
-    /// bodies inline into the surrounding bytecode and pays nothing per
-    /// iteration).  Eviction never tree-falls (F3/F5 invariant): the
-    /// miss path recompiles through `eval`'s cache gates.
-    pub(crate) body_memo: std::collections::VecDeque<(Value, Rc<rtcl_parser::ByteCode>)>,
-    /// F3：epoch 失配体的重编译 memo（键 = 失配单元的 `Rc` 身份——
-    /// stale 副本被条目钉住所以键不悬垂；体重定义后旧键随 FIFO 有界
-    /// 驻留，上限 [`crate::interp::vm_exec`] 侧 `STALE_RECOMPILE_MAX`）。
-    /// 值 = 当前世代的重编译产物（epoch 戳对齐消费门，跨代即废）。
-    pub(crate) stale_recompiles:
-        std::collections::VecDeque<(Rc<rtcl_parser::ByteCode>, Rc<rtcl_parser::ByteCode>)>,
-    /// Compiled lambda bodies keyed by the apply term string — the term
-    /// IS the lambda's identity, so params/body/bytecode are pure
-    /// functions of it (tclsh caches the compiled form on the lambda
-    /// obj).  Bounded like the parse cache (wasm32 is a target).
-// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
-// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
-    pub(crate) lambda_code_cache: HashMap<String, Rc<rtcl_parser::ByteCode>>,
-    /// Literal value pool: compiled unit (by `Rc` allocation address) →
-    /// its constants as ready `Value`s.  `PushConst` then pushes an
-    /// Rc bump instead of re-materialising the literal string on every
-    /// execution (tclsh keeps literal objects in a table exactly like
-    /// this).  The entry keeps the `Rc<ByteCode>` alive, so the address
-    /// is unique and stable for the entry's lifetime; bounded with
-    /// clear-on-overflow (wasm32 is a target).  A miss simply falls back
-    /// to `Value::from_str` — correctness never depends on residency.
-    pub(crate) const_pool: HashMap<usize, ConstPoolEntry>,
-    /// `check_expr` verdict memo: expr text → `Err(msg)` on syntax error,
-    /// `Ok(())` when clean (see `types::expr::eval_expr`).  Pure function
-    /// of the text; loop conditions re-check every iteration.
-// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning arbitrary script-text keys into a non-evicting arena is an anti-pattern")
-    pub(crate) expr_check_cache: varmap::FxHashedMap<String, Result<(), String>>,
     /// Call stack depth (for recursion limit).
     pub(crate) call_depth: usize,
     /// Maximum call depth.
@@ -1488,21 +1417,9 @@ impl Interp {
             cmd_cache_root: VarMap::default(),
             cmd_cache_len: 0,
             base_site_hints: core::array::from_fn(|_| Cell::new(NO_SITE_HINT)),
-            var_link_cache: VarMap::default(),
+            cc: components::CompileCache::default(),
             canonical_builtins: core::cell::RefCell::new(None),
-            parse_cache: HashMap::default(),
-            bytecode_cache: varmap::FxHashedMap::default(),
-            parse_cache_bytes: 0,
-            bytecode_cache_bytes: 0,
-            const_pool_bytes: 0,
-            lambda_code_cache_bytes: 0,
-            expr_check_cache_bytes: 0,
-            body_memo: std::collections::VecDeque::new(),
-            stale_recompiles: std::collections::VecDeque::new(),
-            lambda_code_cache: HashMap::default(),
-            const_pool: HashMap::default(),
             in_locals_unit: false,
-            expr_check_cache: varmap::FxHashedMap::default(),
             call_depth: 0,
             max_call_depth: default_max_call_depth(),
             nest_depth: 0,
@@ -2603,12 +2520,12 @@ impl Interp {
     /// Used by the count/byte high-water guards so a single eviction
     /// cannot leave a half-evicted unit family behind.
     pub(crate) fn clear_compile_caches(&mut self) {
-        self.parse_cache.clear();
-        self.bytecode_cache.clear();
-        self.const_pool.clear();
-        self.parse_cache_bytes = 0;
-        self.bytecode_cache_bytes = 0;
-        self.const_pool_bytes = 0;
+        self.cc.parse_cache.clear();
+        self.cc.bytecode_cache.clear();
+        self.cc.const_pool.clear();
+        self.cc.parse_cache_bytes = 0;
+        self.cc.bytecode_cache_bytes = 0;
+        self.cc.const_pool_bytes = 0;
     }
 
     /// Materialise `code`'s constants into the literal pool (idempotent
@@ -2641,13 +2558,13 @@ impl Interp {
             .iter()
             .map(|v| v.as_str().len() + 32)
             .sum();
-        if self.const_pool.len() >= CONST_POOL_MAX
-            || self.const_pool_bytes + value_bytes > CONST_POOL_BYTE_BUDGET
+        if self.cc.const_pool.len() >= CONST_POOL_MAX
+            || self.cc.const_pool_bytes + value_bytes > CONST_POOL_BYTE_BUDGET
         {
-            self.const_pool.clear();
-            self.const_pool_bytes = 0;
+            self.cc.const_pool.clear();
+            self.cc.const_pool_bytes = 0;
         }
-        self.const_pool.insert(
+        self.cc.const_pool.insert(
             Rc::as_ptr(code) as usize,
             ConstPoolEntry {
                 code: Rc::clone(code),
@@ -2655,7 +2572,7 @@ impl Interp {
                 sites: Rc::default(),
             },
         );
-        self.const_pool_bytes += value_bytes;
+        self.cc.const_pool_bytes += value_bytes;
     }
 
     /// Drop a dead proc's compiled unit from the literal/call-site pool and
@@ -2665,10 +2582,10 @@ impl Interp {
     // perf-lint:expect(PERF009, reason = "matches cached CallSite entries by Rc::ptr_eq(def)")
     pub(crate) fn purge_proc_artifacts(&mut self, def: &Rc<ProcDef>) {
         if let Some(code) = &def.compiled {
-            self.const_pool.remove(&(Rc::as_ptr(code) as usize));
+            self.cc.const_pool.remove(&(Rc::as_ptr(code) as usize));
             crate::interp::vm_exec::run_bytecode_retire_hook(Rc::as_ptr(code));
         }
-        for entry in self.const_pool.values() {
+        for entry in self.cc.const_pool.values() {
             let mut sites = entry.sites.borrow_mut();
             for (_, site) in sites.iter_mut() {
                 if site
@@ -2686,7 +2603,7 @@ impl Interp {
     /// call, amortised over every PushConst and call-site token it uses):
     /// the literal slice plus the call-site token table.
     pub(crate) fn const_pool_get(&self, code: &ByteCode) -> Option<LoadedUnitParts> {
-        self.const_pool
+        self.cc.const_pool
             .get(&(code as *const ByteCode as usize))
             .map(|e| (Rc::clone(&e.values), Rc::clone(&e.sites)))
     }

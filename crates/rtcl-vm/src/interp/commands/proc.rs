@@ -610,7 +610,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let compiled = match if body_cl.is_some() || super::super::vm_exec::vm_diag_mode() {
         None
     } else {
-        interp.lambda_code_cache.get(term)
+        interp.cc.lambda_code_cache.get(term)
     } {
         Some(c) => Some(Rc::clone(c)),
         None => {
@@ -629,17 +629,17 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // F4 诊断模式：编译即用，不驻 lambda_code_cache。
                 if body_cl.is_none() && !super::super::vm_exec::vm_diag_mode() {
                     let cost = code.estimated_heap_size() + term.len() * 2 + 64;
-                    if interp.lambda_code_cache.len() >= 1024
-                        || interp.lambda_code_cache_bytes + cost
+                    if interp.cc.lambda_code_cache.len() >= 1024
+                        || interp.cc.lambda_code_cache_bytes + cost
                             > crate::interp::LAMBDA_CACHE_BYTE_BUDGET
                     {
-                        interp.lambda_code_cache.clear();
-                        interp.lambda_code_cache_bytes = 0;
+                        interp.cc.lambda_code_cache.clear();
+                        interp.cc.lambda_code_cache_bytes = 0;
                     }
                     interp.const_pool_insert(code);
-                    interp.lambda_code_cache
+                    interp.cc.lambda_code_cache
                         .insert(term.to_string(), Rc::clone(code));
-                    interp.lambda_code_cache_bytes += cost;
+                    interp.cc.lambda_code_cache_bytes += cost;
                 }
             }
             c

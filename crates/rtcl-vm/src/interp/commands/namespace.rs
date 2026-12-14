@@ -155,7 +155,7 @@ pub(crate) fn resolve_var_link(
 ) -> (perf_guard::SymId, perf_guard::SymId) {
     const VAR_LINK_CACHE_MAX: usize = 1024;
     {
-        let memo = interp.var_link_cache.get(ns);
+        let memo = interp.cc.var_link_cache.get(ns);
         if let Some(&(q, np)) = memo.and_then(|inner| inner.get(raw_name)) {
             // `SymId`-valued memo: a hit copies two 4-byte handles, zero
             // allocations and zero refcount traffic.
@@ -202,13 +202,13 @@ pub(crate) fn resolve_var_link(
             qualify(ns, quals)
         }
     };
-    if interp.var_link_cache.len() >= VAR_LINK_CACHE_MAX {
-        interp.var_link_cache.clear();
+    if interp.cc.var_link_cache.len() >= VAR_LINK_CACHE_MAX {
+        interp.cc.var_link_cache.clear();
     }
     let qid = interp.syms.borrow_mut().intern(qualified.as_str());
     let npid = interp.syms.borrow_mut().intern(ns_part.as_str());
     const VAR_LINK_NS_MAX: usize = 256;
-    let inner = interp.var_link_cache.entry(ns.to_string()).or_default();
+    let inner = interp.cc.var_link_cache.entry(ns.to_string()).or_default();
     if inner.len() >= VAR_LINK_NS_MAX {
         // Per-namespace bound: the outer map is capped at 1024 namespaces,
         // but a script can declare unbounded distinct names in one ns.

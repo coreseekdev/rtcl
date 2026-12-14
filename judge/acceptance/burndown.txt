@@ -49,7 +49,7 @@ for: for.test:	Total	88	Passed	61	Skipped	24	Failed	3
 get: get.test:	Total	23	Passed	6	Skipped	17	Failed	0
 grapheme: ERR
 history: history.test:	Total	62	Passed	60	Skipped	0	Failed	2
-http11: http11.test:	Total	98	Passed	86	Skipped	12	Failed	0
+http11: ERR
 httpcookie: httpcookie.test:	Total	60	Passed	0	Skipped	60	Failed	0
 httpPipeline: httpPipeline.test:	Total	3992	Passed	0	Skipped	3992	Failed	0
 httpProxy: ERR
@@ -149,7 +149,7 @@ tm: tm.test:	Total	21	Passed	21	Skipped	0	Failed	0
 trace: trace.test:	Total	290	Passed	273	Skipped	17	Failed	0
 unicodeNormalize: ERR
 unicodeProperties: unicodeProperties.test:	Total	21	Passed	0	Skipped	21	Failed	0
-unixFCmd: unixFCmd.test:	Total	49	Passed	29	Skipped	19	Failed	1
+unixFCmd: unixFCmd.test:	Total	49	Passed	30	Skipped	19	Failed	0
 unixFile: unixFile.test:	Total	7	Passed	0	Skipped	7	Failed	0
 unixForkEvent: unixForkEvent.test:	Total	1	Passed	0	Skipped	1	Failed	0
 unixInit: unixInit.test:	Total	8	Passed	3	Skipped	2	Failed	3

@@ -828,20 +828,47 @@ pub fn cmd_split(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(wrong_args("split", "string ?splitChars?"));
     }
+    // P3 视图：片 = 源串连续字节区间 → 子串视图。共享面三态：父精确
+    // 堆串/已冻结 → 原地冻结共享；父 append 缓冲（cap != len）→ 冻结
+    // 拷贝一次（1 次整串拷贝替代 N 次片拷贝）；内联父 → 内联拷贝（片
+    // ≤16B 零载荷分配，今日同形）。
+    let _ = args[1].as_str();
+    let parts = args[1].shared_parts();
     let string = args[1].as_str();
     if string.is_empty() {
         return Ok(Value::empty());
     }
     let split_chars = if args.len() == 3 { args[2].as_str() } else { " \t\n\r" };
-    let result: Vec<Value> = if split_chars.is_empty() {
-        string.chars().map(|c| Value::from_str(&c.to_string())).collect()
-    } else {
-        // Tcl splits on each splitChars byte individually, producing
-        // empty fields for adjacent separators.
-        string
-            .split(|c| split_chars.contains(c))
-            .map(Value::from_str)
-            .collect()
+    let result: Vec<Value> = match parts {
+        Some(pp) => {
+            if split_chars.is_empty() {
+                string
+                    .char_indices()
+                    .map(|(i, c)| Value::view_from_parts(pp, i, i + c.len_utf8()))
+                    .collect()
+            } else {
+                // Tcl splits on each splitChars byte individually, producing
+                // empty fields for adjacent separators.
+                string
+                    .split(|c| split_chars.contains(c))
+                    .map(|piece| {
+                        let st = piece.as_ptr() as usize - string.as_ptr() as usize;
+                        Value::view_from_parts(pp, st, st + piece.len())
+                    })
+                    .collect()
+            }
+        }
+        None => {
+            if split_chars.is_empty() {
+                let mut buf = [0u8; 4];
+                string
+                    .chars()
+                    .map(|c| Value::from_str(c.encode_utf8(&mut buf)))
+                    .collect()
+            } else {
+                string.split(|c| split_chars.contains(c)).map(Value::from_str).collect()
+            }
+        }
     };
     Ok(Value::from_list(&result))
 }

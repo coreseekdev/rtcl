@@ -612,8 +612,13 @@ fn d4_selfcheck(v: &Value, cached: usize) {
 }
 
 /// Maximum inline string length in the 32B ValueInner box (Delta-32 layout).
-const INLINE_STR_MAX: usize = 16;
+pub(crate) const INLINE_STR_MAX: usize = 16;
 const STR_TAG_HEAP: u8 = 0xFE;
+/// offset+len 子串视图（P3 表示层共享）：str_data 16B = [`ViewStr`]。
+/// 与内联长度 0..=16、`STR_TAG_HEAP`（0xFE）、`STR_TAG_UNINIT`（0xFF）
+/// 三态并立的第四态——字节借用自共享冻结缓冲（[`FrozenStrBuf`]），
+/// 修改面（append 等）物化落独占（写时物化）。
+const STR_TAG_VIEW: u8 = 0xFD;
 const STR_TAG_UNINIT: u8 = 0xFF;
 const INLINE_CL_UNKNOWN: u8 = 0xFF;
 const RC_IMMORTAL: u32 = u32::MAX;
@@ -829,6 +834,132 @@ unsafe fn heap_str_append(mut h: *mut HeapStrBuf, text: &str) -> *mut HeapStrBuf
     h
 }
 
+// ── 冻结共享缓冲 + 子串视图（P3 表示层共享） ───────────────────
+//
+// tclStringObj.c 共享模型的对位补充：`HeapStrBuf` 是**独占可变**的串
+// 缓冲（amortized append 会 realloc），视图不能指它；共享字节面用独立
+// 的**不可变引用计数**缓冲 [`FrozenStrBuf`]。两种缓冲 24B 头同构：
+//
+// ```text
+// HeapStrBuf  { len: usize, cap: usize, char_len: Cell }   独占可变
+// FrozenStrBuf { rc+_pad: (u32,u32), len: usize, char_len: Cell } 共享不可变
+// ```
+//
+// `cap == len`（from_str/init_str_bytes 的精确分配——未 append 过）时
+// 冻结 = **原地**头字段 reinterpret：len 槽改写 {rc=1, pad=0}、cap 槽
+// 语义转为 len（数值不变）、char_len 槽原值保留、数据区一字节不动。
+// 释放布局 size（头 + len）与原分配（头 + cap）相同。零分配零拷贝；
+// 任何 outstanding `&str` 借用指向同一分配的同一字节，保持有效。
+//
+// `cap != len`（append 过的缓冲）不冻结（父保持 Heap 态）——子串走
+// 拷贝回落（今日行为），避免「冻结需重分配 → outstanding 借用悬挂」。
+//
+// 引用计数 = 手写 `Cell<u32>`（与 [`VPtr`] 同形同律：单线程 !Send、
+// `RC_IMMORTAL` 饱和不增不减）。
+
+/// 共享冻结串缓冲（不可变；rc 归零释放）。pub(crate)——句柄三元组
+/// 跨漏斗签名（`shared_parts`/`view_from_parts`）。
+#[repr(C)]
+pub(crate) struct FrozenStrBuf {
+    rc: Cell<u32>,
+    _pad: u32,
+    /// 字节长度（也是释放布局 size 的组成：alloc = 头 + len）。
+    len: usize,
+    char_len: Cell<usize>,
+    // data: [u8] 紧随头后（24B 头与 HeapStrBuf 同构——原地转换的前提）。
+}
+
+const _: () = assert!(std::mem::size_of::<FrozenStrBuf>() == std::mem::size_of::<HeapStrBuf>());
+const _: () = assert!(std::mem::align_of::<FrozenStrBuf>() == std::mem::align_of::<HeapStrBuf>());
+
+/// 子串视图三元组（str_data 16B 载荷）：父冻结缓冲指针 + 字节区间。
+#[repr(C)]
+struct ViewStr {
+    parent: *const FrozenStrBuf,
+    /// 视图起点的父缓冲字节偏移。
+    off: u32,
+    /// 视图字节长度。
+    len: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<ViewStr>() == INLINE_STR_MAX);
+const _: () = assert!(std::mem::offset_of!(ViewStr, parent) == 0);
+const _: () = assert!(std::mem::offset_of!(ViewStr, off) == 8);
+const _: () = assert!(std::mem::offset_of!(ViewStr, len) == 12);
+
+#[inline]
+fn frozen_layout(len: usize) -> std::alloc::Layout {
+    let size = std::mem::size_of::<FrozenStrBuf>()
+        .checked_add(len)
+        .expect("FrozenStrBuf size overflow");
+    std::alloc::Layout::from_size_align(size, std::mem::align_of::<FrozenStrBuf>())
+        .expect("FrozenStrBuf layout")
+}
+
+/// # Safety
+/// `f` 必须指向活缓冲；返回数据区起点（头后第一字节）。
+#[inline]
+unsafe fn frozen_data_ptr(f: *mut FrozenStrBuf) -> *mut u8 {
+    f.add(1).cast::<u8>()
+}
+
+/// # Safety
+/// `f` 必须指向活缓冲。
+#[inline]
+unsafe fn frozen_as_bytes<'a>(f: *const FrozenStrBuf) -> &'a [u8] {
+    let data = (f as *mut FrozenStrBuf).add(1).cast::<u8>();
+    std::slice::from_raw_parts(data, (*f).len)
+}
+
+/// 分配冻结缓冲头（rc=0 = 无自有持有者——子视图各持一处引用、末子
+/// 释放；split 多片形的「冻结拷贝」用。字节由调用方拷入）。
+#[inline]
+fn frozen_from_bytes_rc(len: usize) -> *mut FrozenStrBuf {
+    let layout = frozen_layout(len);
+    unsafe {
+        let raw = std::alloc::alloc(layout);
+        if raw.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        let f = raw.cast::<FrozenStrBuf>();
+        std::ptr::write(
+            f,
+            FrozenStrBuf {
+                rc: Cell::new(0),
+                _pad: 0,
+                len,
+                char_len: Cell::new(CHAR_LEN_UNKNOWN),
+            },
+        );
+        f
+    }
+}
+
+/// # Safety
+/// `f` 必须指向活缓冲（调用方持有引用）。
+#[inline]
+unsafe fn frozen_rc_inc(f: *const FrozenStrBuf) {
+    let n = (*f).rc.get();
+    if n != RC_IMMORTAL {
+        (*f).rc.set(n + 1);
+    }
+}
+
+/// # Safety
+/// `f` 必须指向活缓冲且调用方放弃一处引用；归零释放。
+#[inline]
+unsafe fn frozen_rc_dec(f: *const FrozenStrBuf) {
+    let n = (*f).rc.get();
+    if n == RC_IMMORTAL {
+        return;
+    }
+    if n > 1 {
+        (*f).rc.set(n - 1);
+        return;
+    }
+    std::alloc::dealloc(f as *mut u8, frozen_layout((*f).len));
+}
+
 /// 32-byte dual-representation ValueInner (Delta-32 layout):
 /// - Dual representation preserved (`str_data` + `rep_payload` orthogonal)
 /// - <=16B strings stored inline inside `str_data` (zero secondary malloc)
@@ -934,6 +1065,64 @@ impl ValueInner {
         std::ptr::write_unaligned(self.str_data.get().cast::<*mut HeapStrBuf>(), h);
     }
 
+    /// 视图三元组读（str_tag == [`STR_TAG_VIEW`] 前置）。
+    #[inline]
+    unsafe fn view_triple(&self) -> (*const FrozenStrBuf, u32, u32) {
+        let v = std::ptr::read_unaligned(self.str_data.get().cast::<ViewStr>());
+        (v.parent, v.off, v.len)
+    }
+
+    /// 视图三元组写（str_tag == [`STR_TAG_VIEW`] 前置）。
+    #[inline]
+    unsafe fn set_view_triple(&self, parent: *const FrozenStrBuf, off: u32, len: u32) {
+        std::ptr::write_unaligned(
+            self.str_data.get().cast::<ViewStr>(),
+            ViewStr { parent, off, len },
+        );
+    }
+
+    /// 视图物化（写时物化的落点）：视图字节拷出为带 growth room 的
+    /// 独占堆缓冲，父 rc -1，str_tag → [`STR_TAG_HEAP`]。
+    ///
+    /// # Safety
+    /// str_tag 必须 == [`STR_TAG_VIEW`]；本箱须独占（调用方先过
+    /// `heap_make_mut` 的 COW 闸）。冷径（每箱至多一次）。
+    #[cold]
+    #[inline(never)]
+    unsafe fn materialize_view_str(&mut self) {
+        debug_assert!(self.str_tag.get() == STR_TAG_VIEW);
+        let (p, off, len) = self.view_triple();
+        let bytes = &frozen_as_bytes(p)[off as usize..off as usize + len as usize];
+        let old_cl = self.inline_cl.get();
+        let cap = bytes.len().next_power_of_two().max(32);
+        let layout = heap_str_layout(cap);
+        let raw = std::alloc::alloc(layout);
+        if raw.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        let h = raw.cast::<HeapStrBuf>();
+        std::ptr::write(
+            h,
+            HeapStrBuf {
+                len: bytes.len(),
+                cap,
+                char_len: Cell::new(if old_cl != INLINE_CL_UNKNOWN {
+                    old_cl as usize
+                } else {
+                    CHAR_LEN_UNKNOWN
+                }),
+            },
+        );
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), heap_str_data_ptr(h), bytes.len());
+        self.set_heap_str_ptr(h);
+        self.str_tag.set(STR_TAG_HEAP);
+        // inline_cl 复位：其缓存语义是「内联/视图字节」的 char_len——物化
+        // 后走堆串头缓存（char_len 已随 old_cl 迁入 header）；残留的视图
+        // 缓存会在本箱再冻结时被误读（fresh/cached 漂移——D4 自检钉形）。
+        self.inline_cl.set(INLINE_CL_UNKNOWN);
+        frozen_rc_dec(p);
+    }
+
     #[inline]
     fn has_str(&self) -> bool {
         self.str_tag.get() != STR_TAG_UNINIT
@@ -946,9 +1135,25 @@ impl ValueInner {
             Some(unsafe { std::slice::from_raw_parts(self.str_data.get().cast::<u8>(), tag as usize) })
         } else if tag == STR_TAG_HEAP {
             Some(unsafe { heap_str_as_bytes(self.heap_str_ptr()) })
+        } else if tag == STR_TAG_VIEW {
+            Some(unsafe { self.view_str_bytes() })
         } else {
             None
         }
+    }
+
+    /// 视图字节读（冷臂——VIEW 是少数态；热函数体内只留 tag 判别）。
+    /// 字节借用自父冻结缓冲；父 rc 由本箱持有——箱存活即父存活，返回
+    /// 切片的生命周期与内联/堆串同律（随 &self）。
+    #[cold]
+    #[inline(never)]
+    unsafe fn view_str_bytes(&self) -> &[u8] {
+        let (p, off, len) = self.view_triple();
+        let data = frozen_as_bytes(p);
+        let o = off as usize;
+        let l = len as usize;
+        debug_assert!(o + l <= data.len(), "视图越界（构造不变式破坏）");
+        data.get_unchecked(o..o + l)
     }
 
     /// One-way idempotent string materialization (equivalent to OnceCell::get_or_init).
@@ -979,6 +1184,10 @@ impl ValueInner {
     fn invalidate_str(&mut self) {
         if self.str_tag.get() == STR_TAG_HEAP {
             unsafe { heap_str_dealloc(self.heap_str_ptr()) };
+        } else if self.str_tag.get() == STR_TAG_VIEW {
+            // 放弃父冻结缓冲的一处引用（子元素视图各自持引用，父串
+            // 生命周期由全体引用共同钉住）。冷臂。
+            unsafe { self.release_view_parent() };
         }
         self.str_tag.set(STR_TAG_UNINIT);
         self.inline_cl.set(INLINE_CL_UNKNOWN);
@@ -989,6 +1198,57 @@ impl ValueInner {
             }
             self.tip280_flags.set(0);
         }
+    }
+
+    /// 视图父引用释放（冷臂）。
+    #[cold]
+    #[inline(never)]
+    unsafe fn release_view_parent(&self) {
+        let (p, _, _) = self.view_triple();
+        frozen_rc_dec(p);
+    }
+
+    /// 视图箱 COW 克隆（冷臂）：父 rc +1、三元组复制。
+    #[cold]
+    #[inline(never)]
+    unsafe fn clone_view_into(&self, str_data: &mut MaybeUninit<[u8; INLINE_STR_MAX]>) {
+        let (p, off, len) = self.view_triple();
+        frozen_rc_inc(p);
+        std::ptr::write_unaligned(
+            str_data.as_mut_ptr().cast::<ViewStr>(),
+            ViewStr { parent: p, off, len },
+        );
+    }
+
+    /// 视图 char_len（冷臂）：inline_cl 字节作子串缓存（<255）；全量
+    /// 视图直读/写父冻结头缓存（与堆串同律）。
+    #[cold]
+    #[inline(never)]
+    unsafe fn char_len_view(&self) -> usize {
+        let cached = self.inline_cl.get();
+        if cached != INLINE_CL_UNKNOWN {
+            return cached as usize;
+        }
+        let (p, off, len) = self.view_triple();
+        let data = frozen_as_bytes(p);
+        let s = core::str::from_utf8_unchecked(&data[off as usize..off as usize + len as usize]);
+        let full = off == 0 && len as usize == data.len();
+        let n = if full {
+            let cl = (*p).char_len.get();
+            if cl != CHAR_LEN_UNKNOWN {
+                cl
+            } else {
+                let n = char_len_of(s);
+                (*p).char_len.set(n);
+                n
+            }
+        } else {
+            char_len_of(s)
+        };
+        if n < 255 {
+            self.inline_cl.set(n as u8);
+        }
+        n
     }
 
     #[inline]
@@ -1093,6 +1353,10 @@ impl Clone for ValueInner {
                 let h = heap_str_clone(self.heap_str_ptr());
                 std::ptr::write_unaligned(str_data.as_mut_ptr().cast::<*mut HeapStrBuf>(), h);
             }
+        } else if str_tag == STR_TAG_VIEW {
+            // COW 深拷贝的视图臂：父 rc +1、三元组原样复制（字节共享
+            // ——与堆串臂的字节拷贝不同，这正是视图的收益本体）。冷臂。
+            unsafe { self.clone_view_into(&mut str_data) };
         }
         let rep_payload = unsafe {
             match self.rep_tag {
@@ -2139,6 +2403,11 @@ impl Value {
             d4_selfcheck(self, n);
             return n;
         }
+        if tag == STR_TAG_VIEW {
+            let n = unsafe { inner.char_len_view() };
+            d4_selfcheck(self, n);
+            return n;
+        }
         if tag == STR_TAG_HEAP {
             let h = unsafe { inner.heap_str_ptr() };
             let cached = unsafe { (*h).char_len.get() };
@@ -2325,7 +2594,7 @@ impl Value {
     /// 置无字节表示位（`new_string_no_rep` 的拆分形，给在既有值上打
     /// 标的调用点用）。
     #[inline]
-    fn mark_no_str_rep(&self) {
+    pub(crate) fn mark_no_str_rep(&self) {
         if self.is_imm() || self.is_unset() {
             return;
         }
@@ -2408,6 +2677,12 @@ impl Value {
             }
         }
         let tag = inner.str_tag.get();
+        if tag == STR_TAG_VIEW {
+            // 视图是共享不可变面——追加 = 物化落独占（拷出视图字节为
+            // 带 growth room 的堆缓冲），随后走堆串追加快径。
+            unsafe { inner.materialize_view_str() };
+        }
+        let tag = inner.str_tag.get();
         let add = text.len();
         if tag == STR_TAG_UNINIT {
             unsafe {
@@ -2477,6 +2752,189 @@ impl Value {
     /// With `OnceCell`, `as_str()` auto-materializes, so this is now a convenience.
     pub fn ensure_string(&mut self) {
         let _ = self.as_str();
+    }
+
+    // ── 子串视图（P3 表示层共享） ──────────────────────────────
+
+    /// 冻结字符串态为可共享形：堆串（`cap == len` 的精确缓冲）**原地**
+    /// 转 `[`STR_TAG_VIEW`]` 全量视图（字节区不动、零分配）；已是视图
+    /// 直通。内联/未物化串返回 false（子串走拷贝——内联子串本就 ≤16B
+    /// 零载荷分配）；append 过的缓冲（`cap != len`）不冻结——重分配会
+    /// 悬挂 outstanding `&str` 借用，回落拷贝形。
+    ///
+    /// `&self` 内部转变（与 `as_str` 的 imm 物化、`mark_path_with_norm`
+    /// 的共享箱 rep 写同族）：只改写本箱字符串态，字节面逐字节不变，
+    /// 一切持有者可见的串内容相同。冷径（每父至多一次）。
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn freeze_str_for_view(&self) -> bool {
+        if self.is_imm() || self.is_unset() {
+            return false;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            let inner = &*p;
+            match inner.str_tag.get() {
+                STR_TAG_VIEW => true,
+                STR_TAG_HEAP => {
+                    let h = inner.heap_str_ptr();
+                    if (*h).cap != (*h).len {
+                        return false;
+                    }
+                    // 原地冻结：头字段 reinterpret（见 FrozenStrBuf 块注），
+                    // char_len 槽（D4 缓存）原值保留——全量视图 char_len
+                    // 直读它，缓存不丢。len 先读（len 槽即将被 rc/pad
+                    // 覆写）；Frozen.len 槽 = Heap.cap 槽（同位同值）。
+                    let full_len = (*h).len;
+                    let f = h.cast::<FrozenStrBuf>();
+                    (*f).rc.set(1);
+                    (*f)._pad = 0;
+                    inner.set_view_triple(f, 0, full_len as u32);
+                    inner.str_tag.set(STR_TAG_VIEW);
+                    // inline_cl 复位（防线）：堆串态的 inline_cl 本应恒
+                    // UNKNOWN（缓存走 header）——冻结后视图态读它，任何
+                    // 残留都会被误当作视图 char_len 缓存。
+                    inner.inline_cl.set(INLINE_CL_UNKNOWN);
+                    true
+                }
+                // 内联（≤16B）：子串 ≤16B 走内联拷贝零载荷分配，无视图收益。
+                // UNINIT：无字节（调用方先 as_str 物化——str_view_of 已保证）。
+                _ => false,
+            }
+        }
+    }
+
+    /// 子串视图构造：字节区间 `[start, end)`（须为 char 边界；调用方
+    /// 契约）。父串可共享（堆精确缓冲原地冻结 / 已冻结）时零拷贝共享
+    /// 父缓冲；否则回落 `from_str` 拷贝（今日行为——字节相同）。
+    ///
+    /// 空/倒序区间 → `from_str("")`（与今日 `from_str(空切片)` 同形：
+    /// 独立空箱，不换共享空单例）。imm/未物化先经 `as_str` 物化。
+    #[must_use]
+    pub(crate) fn str_view_of(&self, start: usize, end: usize) -> Value {
+        if end <= start {
+            // 空/倒序区间 = 今日 from_str(空切片) 同形（独立空箱）。
+            return Value::from_str("");
+        }
+        let s = self.as_str();
+        // ≤16B 子串走内联拷贝（零载荷分配 + 盒内字节局域性——视图的
+        // 父缓冲指针追逐对短片是净亏；视图收益面 = >16B 的堆载荷拷贝
+        // 消除）。imm/未物化同回落（bytes = as_str 渲染）。
+        if end - start <= INLINE_STR_MAX || self.is_imm() || self.is_unset() {
+            return Value::from_str(&s[start..end]);
+        }
+        if self.freeze_str_for_view() {
+            let inner = unsafe { self.heap_inner() };
+            let (parent, off0, plen) = unsafe { inner.view_triple() };
+            // start/end 相对**父视图字节**（s = as_str = 父视图切片）；
+            // 子绝对偏移 = off0 + start（父不变式 off0 + plen ≤ 缓冲长
+            // 保证组合后仍在界内）。
+            debug_assert!(end <= plen as usize, "视图区间越父界（构造不变式）");
+            Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
+        } else {
+            Value::from_str(&s[start..end])
+        }
+    }
+
+    /// 已冻结父上的区间视图（`parse_elements_viewed` 专用——父冻结状态
+    /// 已由漏斗保证，不重复冻结）。start/end 相对父**视图字节**。≤16B
+    /// 片走内联拷贝（str_view_of 同截断：短片的视图指针追逐是净亏，
+    /// find_element 的 String 临时消除与片长无关——两收益独立）。
+    #[must_use]
+    pub(crate) fn view_on_frozen(&self, start: usize, end: usize) -> Value {
+        debug_assert!(!self.is_imm() && !self.is_unset());
+        let inner = unsafe { self.heap_inner() };
+        debug_assert!(inner.str_tag.get() == STR_TAG_VIEW);
+        let (parent, off0, plen) = unsafe { inner.view_triple() };
+        debug_assert!(end <= plen as usize, "视图区间越父界（相对父视图字节）");
+        if start >= end {
+            return Value::from_str("");
+        }
+        if end - start <= INLINE_STR_MAX {
+            let s = self.as_str();
+            return Value::from_str(&s[start..end]);
+        }
+        Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
+    }
+
+    /// 可共享字节面句柄（多片形——split——的共享前置）：视图/精确堆串
+    /// 返回冻结三元组（精确串原地冻结）；**append 过的缓冲**（cap !=
+    /// len，不可原地冻结——重分配悬挂 outstanding 借用）返回 rc=0 冻结
+    /// 拷贝三元组——1 次整串拷贝替代 N 次片拷贝，子视图各持引用、末子
+    /// 释放。内联/imm/unset 返回 None（片 ≤16B 走内联拷贝零载荷分配，
+    /// 无共享收益）。
+    #[must_use]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn shared_parts(&self) -> Option<(*const FrozenStrBuf, u32, u32)> {
+        if self.is_imm() || self.is_unset() {
+            return None;
+        }
+        let inner = unsafe { self.heap_inner() };
+        match inner.str_tag.get() {
+            STR_TAG_VIEW => Some(unsafe { inner.view_triple() }),
+            STR_TAG_HEAP => {
+                let h = unsafe { inner.heap_str_ptr() };
+                if unsafe { (*h).cap == (*h).len } {
+                    self.freeze_str_for_view();
+                    Some(unsafe { inner.view_triple() })
+                } else {
+                    let bytes = unsafe { heap_str_as_bytes(h) };
+                    let f = frozen_from_bytes_rc(bytes.len());
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            frozen_data_ptr(f),
+                            bytes.len(),
+                        );
+                    }
+                    Some((f, 0, bytes.len() as u32))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// 共享句柄上的区间视图（[`Value::shared_parts`] 配对；start/end 相
+    /// 对 parts 的 len）。start ≥ end 返回 `from_str("")`（今日空切片
+    /// 同形——不占用共享引用）。≤16B 片走内联拷贝（str_view_of 同截断
+    /// ——split 的冻结拷贝只在出现 >16B 片时有净收益）。
+    #[must_use]
+    pub(crate) fn view_from_parts(
+        parts: (*const FrozenStrBuf, u32, u32),
+        start: usize,
+        end: usize,
+    ) -> Value {
+        let (parent, off0, plen) = parts;
+        debug_assert!(end <= plen as usize, "视图区间越共享面界");
+        if start >= end {
+            return Value::from_str("");
+        }
+        if end - start <= INLINE_STR_MAX {
+            // 内联回落需父字节——共享面可能是不属本箱的冻结拷贝，从
+            // parts 缓冲直读（指针来自 shared_parts，仍存活）。
+            let data = unsafe { frozen_as_bytes(parent) };
+            let o = (off0 + start as u32) as usize;
+            let z = (off0 + end as u32) as usize;
+            return Value::from_str(unsafe {
+                core::str::from_utf8_unchecked(&data[o..z])
+            });
+        }
+        Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
+    }
+
+    /// 从视图三元组直构新箱（rep None、tip280 标志不带、inline_cl 未知
+    /// ——子串 char_len 缓存按需建）。新箱持父缓冲**一处引用**（rc +1
+    /// ——构造即持有，与堆串箱持自身缓冲、HostStr 箱持池槽同律）。
+    #[inline]
+    fn from_view_triple(parent: *const FrozenStrBuf, off: u32, len: u32) -> Value {
+        let mut inner = ValueInner::new_lazy(RepTag::None, 0);
+        unsafe {
+            frozen_rc_inc(parent);
+            inner.set_view_triple(parent, off, len);
+        }
+        inner.str_tag.set(STR_TAG_VIEW);
+        Value::from_vptr(VPtr::new(inner))
     }
 
     /// Get the string representation, materializing it if needed.
@@ -2600,8 +3058,7 @@ impl Value {
 
     pub fn as_list(&self) -> Option<Vec<Value>> {
         if self.is_imm() {
-            let s = self.as_str();
-            return parse_list(s);
+            return parse_elements_viewed(self, false).ok();
         }
         let inner = unsafe { self.heap_inner() };
         match inner.rep_tag {
@@ -2619,17 +3076,13 @@ impl Value {
                 }
             }
             RepTag::Concat => Some(unsafe { inner.concat_ref() }.to_values()),
-            _ => {
-                let s = self.to_str();
-                parse_list(&s)
-            }
+            _ => parse_elements_viewed(self, false).ok(),
         }
     }
 
     pub fn as_list_strict(&self) -> std::result::Result<Vec<Value>, ListParseError> {
         if self.is_imm() {
-            let s = self.as_str();
-            return parse_list_full(s);
+            return parse_elements_viewed(self, false);
         }
         let inner = unsafe { self.heap_inner() };
         match inner.rep_tag {
@@ -2650,10 +3103,7 @@ impl Value {
                 }
             }
             RepTag::Concat => Ok(unsafe { inner.concat_ref() }.to_values()),
-            _ => {
-                let s = self.to_str();
-                parse_list_full(&s)
-            }
+            _ => parse_elements_viewed(self, false),
         }
     }
 
@@ -2744,8 +3194,7 @@ impl Value {
     /// Parse or return a dict as an owned DictMap.
     pub fn as_dict(&self) -> Option<DictMap> {
         if self.is_imm() {
-            let s = self.as_str();
-            let list = parse_list(s)?;
+            let list = parse_elements_viewed(self, true).ok()?;
             if list.len() % 2 != 0 {
                 return None;
             }
@@ -2768,8 +3217,7 @@ impl Value {
                 Some(map)
             }
             _ => {
-                let s = self.to_str();
-                let list = parse_list(&s)?;
+                let list = parse_elements_viewed(self, true).ok()?;
                 if list.len() % 2 != 0 { return None; }
                 let mut map = DictMap::ordered_with_capacity(list.len() / 2);
                 for c in list.chunks(2) {
@@ -2799,8 +3247,7 @@ impl Value {
                 Some(std::borrow::Cow::Owned(map))
             }
             _ => {
-                let s = self.to_str();
-                let list = parse_list(&s)?;
+                let list = parse_elements_viewed(self, true).ok()?;
                 if list.len() % 2 != 0 { return None; }
                 let mut map = DictMap::ordered_with_capacity(list.len() / 2);
                 for c in list.chunks(2) {
@@ -3377,12 +3824,6 @@ fn needs_braces(s: &str) -> bool {
     brace_depth != 0
 }
 
-/// Parse a string as a Tcl list. Returns `None` for malformed lists
-/// (unbalanced braces/quotes, junk after a braced or quoted element).
-fn parse_list(s: &str) -> Option<Vec<Value>> {
-    parse_list_full(s).ok()
-}
-
 /// Error produced when parsing a malformed Tcl list string.
 ///
 /// `message` matches Tcl 8.6's error text (e.g. "unmatched open brace in
@@ -3468,7 +3909,48 @@ fn parse_elements(s: &str, dict: bool) -> std::result::Result<Vec<Value>, ListPa
             break;
         }
         let (elem, next) = find_element(s, i, dict)?;
-        result.push(Value::from_str(&elem));
+        result.push(match elem {
+            ListElem::Range(a, z) => Value::from_str(&s[a..z]),
+            ListElem::Owned(v) => Value::from_str(&v),
+        });
+        i = next;
+    }
+    Ok(result)
+}
+
+/// 值漏斗的视图化解析：`parent` 的字符串态先冻结为可共享形，逐元素
+/// `find_element` 命中的**连续源字节区间**零拷贝成视图；反斜杠折叠面
+/// （字节 ≠ 源区间）保持 `collapse` 拷贝（语义不变——折叠字节无法共享）。
+/// 冻结不成立（内联父/append 过的缓冲）时整体回落 [`parse_elements`]
+/// 拷贝路径（今日行为）。
+fn parse_elements_viewed(
+    parent: &Value,
+    dict: bool,
+) -> std::result::Result<Vec<Value>, ListParseError> {
+    // 物化（imm → 箱的内部转变；未物化串 → init_str_bytes）。
+    let _ = parent.as_str();
+    if !parent.freeze_str_for_view() {
+        let s = parent.as_str();
+        return parse_elements(s, dict);
+    }
+    // 冻结后再取借用（原地冻结不搬字节——冻结前的旧借用亦有效，
+    // 但这里显式重取，杜绝「fresh-copy 冻结」形态下的悬挂可能）。
+    let s = parent.as_str();
+    let b = s.as_bytes();
+    let mut result = Vec::new();
+    let mut i = 0;
+    loop {
+        while i < b.len() && is_tcl_space(b[i]) {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let (elem, next) = find_element(s, i, dict)?;
+        result.push(match elem {
+            ListElem::Range(a, z) => parent.view_on_frozen(a, z),
+            ListElem::Owned(v) => Value::from_str(&v),
+        });
         i = next;
     }
     Ok(result)
@@ -3527,11 +4009,19 @@ pub(crate) fn list_first_element_fail_offset(s: &str, dict: bool) -> Option<usiz
 /// Locate the list element starting at byte `start` (which must not be
 /// whitespace). Returns the element value and the position just past any
 /// whitespace following the element.
+/// 单个列表元素的产出形：`Range` = 源串上的**连续字节区间**（裸词/
+/// 无反斜杠引号串/花括号内容——字节与源一致，可零拷贝视图化）；
+/// `Owned` = 反斜杠折叠后的新字节（`collapse`——无法共享源字节）。
+enum ListElem {
+    Range(usize, usize),
+    Owned(String),
+}
+
 fn find_element(
     s: &str,
     start: usize,
     dict: bool,
-) -> std::result::Result<(String, usize), ListParseError> {
+) -> std::result::Result<(ListElem, usize), ListParseError> {
     let b = s.as_bytes();
     let mut i = start;
 
@@ -3556,7 +4046,7 @@ fn find_element(
                             while j < b.len() && is_tcl_space(b[j]) {
                                 j += 1;
                             }
-                            return Ok((s[elem_start..i - 1].to_string(), j));
+                            return Ok((ListElem::Range(elem_start, i - 1), j));
                         }
                         return Err(junk_error(s, i, "braces", dict));
                     }
@@ -3596,7 +4086,11 @@ fn find_element(
                         while j < b.len() && is_tcl_space(b[j]) {
                             j += 1;
                         }
-                        let v = if has_backslash { collapse(raw) } else { raw.to_string() };
+                        let v = if has_backslash {
+                            ListElem::Owned(collapse(raw))
+                        } else {
+                            ListElem::Range(elem_start, i - 1)
+                        };
                         return Ok((v, j));
                     }
                     return Err(junk_error(s, i, "quotes", dict));
@@ -3634,8 +4128,11 @@ fn find_element(
             i += 1;
         }
     }
-    let raw = &s[elem_start..i];
-    let v = if has_backslash { collapse(raw) } else { raw.to_string() };
+    let v = if has_backslash {
+        ListElem::Owned(collapse(&s[elem_start..i]))
+    } else {
+        ListElem::Range(elem_start, i)
+    };
     Ok((v, i))
 }
 
@@ -3849,6 +4346,159 @@ mod tests {
             align_of::<HeapStrBuf>(),
         );
     }
+
+    // ── P3 子串视图（offset+len 共享 + 写时物化） ──────────────
+
+    /// 精确堆串（>16B、from_str 直构）冻结后 str_tag 萬 VIEW，自身
+    /// as_str 字节不变；子视图字节与源切片一致。
+    #[test]
+    fn test_view_freeze_and_slice() {
+        let src = "abcdefghijklmnopqrstuvwxyz012345"; // 32B 堆精确
+        let v = Value::from_str(src);
+        assert!(v.freeze_str_for_view(), "精确堆缓冲应原地冻结");
+        // 冻结后父串字节不变。
+        assert_eq!(v.as_str(), src);
+        let sub = v.str_view_of(3, 11);
+        assert_eq!(sub.as_str(), &src[3..11]);
+        // 全量视图 char_len：全 ASCII 直读头缓存。
+        assert_eq!(v.char_len(), src.len());
+        // 视图 char_len：子串独立缓存。
+        assert_eq!(sub.char_len(), 8);
+    }
+
+    /// 视图引用计数生命周期：父先亡，子视图仍活（rc 钉住父缓冲）；
+    /// 全员退场后缓冲释放（无泄漏——释放面由 frozen_rc_dec 单点）。
+    #[test]
+    fn test_view_outlives_parent() {
+        let src = "abcdefghijklmnopqrstuvwxyz012345";
+        let sub = {
+            let v = Value::from_str(src);
+            let s = v.str_view_of(0, 10);
+            assert_eq!(s.as_str(), &src[..10]);
+            s // v 在此 drop——子视图应钉住冻结缓冲
+        };
+        assert_eq!(sub.as_str(), &src[..10]);
+        // 同父多视图并存。
+        let v2 = Value::from_str(src);
+        let a = v2.str_view_of(1, 5);
+        let b = v2.str_view_of(5, 9);
+        assert_eq!(a.as_str(), &src[1..5]);
+        assert_eq!(b.as_str(), &src[5..9]);
+        drop(v2);
+        assert_eq!(a.as_str(), "bcde");
+        assert_eq!(b.as_str(), "fghi");
+        drop((a, b, sub));
+    }
+
+    /// 写时物化：视图上 append 落独占拷贝（父与兄弟视图字节不变）。
+    #[test]
+    fn test_view_append_materializes() {
+        let src = "abcdefghijklmnopqrstuvwxyz012345";
+        let v = Value::from_str(src);
+        let mut sub = v.str_view_of(3, 11);
+        let sibling = v.str_view_of(3, 11);
+        assert!(sub.append_str_in_place("-appended"));
+        assert_eq!(sub.as_str(), "defghijk-appended");
+        // 父与兄弟不受物化影响。
+        assert_eq!(v.as_str(), src);
+        assert_eq!(sibling.as_str(), "defghijk");
+    }
+
+    /// COW 克隆：视图箱 clone 父 rc +1，两侧独立可变（克隆侧 append
+    /// 物化，原侧视图保持）。
+    #[test]
+    fn test_view_cow_clone() {
+        let src = "abcdefghijklmnopqrstuvwxyz012345";
+        let v = Value::from_str(src);
+        let sub = v.str_view_of(0, 16);
+        let cloned = sub.clone();
+        assert_eq!(cloned.as_str(), sub.as_str());
+        let mut owned = cloned;
+        assert!(owned.append_str_in_place("!"));
+        assert_eq!(owned.as_str(), format!("{}!", &src[..16]));
+        assert_eq!(sub.as_str(), &src[..16]); // 原视图不受克隆侧物化影响
+    }
+
+    /// 不可冻结面回落拷贝：内联父（≤16B）与 append 过的缓冲（cap !=
+    /// len）——str_view_of 字节正确、不冻结父。
+    #[test]
+    fn test_view_fallback_copies() {
+        let inline = Value::from_str("short"); // ≤16B 内联
+        assert!(!inline.freeze_str_for_view(), "内联父不冻结");
+        let sub = inline.str_view_of(1, 3);
+        assert_eq!(sub.as_str(), "ho");
+
+        let mut grown = Value::from_str("abcdefghijklmnopqrstuvwxyz012345");
+        assert!(grown.append_str_in_place("MORE")); // cap 增长 → cap != len
+        assert!(!grown.freeze_str_for_view(), "append 过的缓冲不冻结");
+        let gsub = grown.str_view_of(0, 4);
+        assert_eq!(gsub.as_str(), "abcd");
+    }
+
+    /// 视图化列表解析：冻结父上解析出视图元素（字节与 from_str 拷贝
+    /// 路径逐字节一致）；反斜杠元素走折叠拷贝；空串/花括号/引号同形。
+    #[test]
+    fn test_parse_viewed_elements() {
+        let cases = [
+            "a b c",
+            "{a b} {c} x{y}z",
+            "\"q s\" plain",
+            "a\\tb c\\nd",
+            "  lead trail  ",
+            "你好 世界",
+            "",
+        ];
+        for src in cases {
+            let v = Value::from_str(src);
+            let viewed = parse_elements_viewed(&v, false).unwrap();
+            let owned = parse_list_full(src).unwrap();
+            assert_eq!(viewed.len(), owned.len(), "元素数不一致: {src:?}");
+            for (a, b) in viewed.iter().zip(owned.iter()) {
+                assert_eq!(a.as_str(), b.as_str(), "元素字节不一致: {src:?}");
+                assert_eq!(a.char_len(), b.char_len());
+                assert_eq!(a.as_int(), b.as_int());
+            }
+        }
+    }
+
+    /// 视图元素的独立性：解析出的视图元素 append/变异不回写父串，
+    /// 也不影响兄弟元素。
+    #[test]
+    fn test_parse_viewed_independence() {
+        let src = "element_one element_two element_three_extra_long";
+        let v = Value::from_str(src);
+        let list = v.as_list().unwrap();
+        assert_eq!(list.len(), 3);
+        let mut e0 = list[0].clone();
+        assert!(e0.append_str_in_place("!"));
+        assert_eq!(e0.as_str(), "element_one!");
+        assert_eq!(v.as_str(), src);
+        assert_eq!(list[1].as_str(), "element_two");
+        assert_eq!(list[2].as_str(), "element_three_extra_long");
+    }
+
+    /// 视图的视图：解析出的元素（子视图，off0 > 0）再作解析父——区间
+    /// 组合（子绝对偏移 = 父 off0 + 区间）与断言口径（相对父视图字节）
+    /// 的钉形。
+    #[test]
+    fn test_parse_viewed_nested() {
+        let src = "{a b} {c d} tail_part_longer";
+        let v = Value::from_str(src);
+        let list = v.as_list().unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].as_str(), "a b");
+        let nested = list[0].as_list().unwrap();
+        // 元素字节 = "a b"——再解析得两个元素（视图组合的正确钉形）。
+        assert_eq!(nested.len(), 2);
+        assert_eq!(nested[0].as_str(), "a");
+        assert_eq!(nested[1].as_str(), "b");
+        let tail = list[2].str_view_of(0, 4);
+        assert_eq!(tail.as_str(), "tail");
+        // 父串与兄弟元素不受嵌套解析影响。
+        assert_eq!(v.as_str(), src);
+        assert_eq!(list[1].as_str(), "c d");
+    }
+
 
     #[test]
     fn test_delta32_concat_values_and_format_int() {

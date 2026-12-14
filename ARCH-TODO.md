@@ -97,6 +97,13 @@
 - **G2（feat/g2-smallfaces）**：通道写孤立代理判废单源（strict EILSEQ + tcl8/replace 出字表）与 VT(0x0b) 归位词间空白（tclCharTypeTable TYPE_SPACE 单律）两提交已落，余 http.test 归因复测 + 全门禁。
 - **F2（feat/f2-tails）**：X15 usage 全命令普查 + fCmd 31 长尾 + oo 四小面进行中（中断恢复，盘点未提交 WIP 后续做）。
 
+### P1 + β 轮已合入（P1 @ 9aacdbb9 经 merge；β @ 4353b373 经 merge 2026-12-14）
+
+- **P1 失效纪元统一**：三阶段（失效行为矩阵 36 行钉形 → `InvalidationReason`/`invalidate` 单点入口（白名单裁决收进）→ 调用点全树改写 67 处/note_* 三函数退役）——三分支保持各自单纪元语义不合并（任务书核对项），矩阵重构前后逐行等价（unit 922/922 含 3 矩阵测试）。quick-gates 23 段 rc=0（nostd/embedded/wasm/checks/relocated/zlib-layout/boundaries/perf-lint）。acceptance err 21 与基线账逐名一致。
+- **β OO 反射/property**：oo-call 反射面收敛（tclOOCall.c 两遍 pass/移尾律/PUBLIC_METHOD stop + self call 族命名律）——ooNext2 **21 块全收清零**（36/21 → 57/0）；**ooProp 42 块全收 = oracle 同分**（tclOOProp.c 单源重构：PropertyStorage 双列 + PropAccessor + configure 协议，59/59/0）；实现层归属勘定 = C 侧（tclOOProp.c 在席，Rust 对应物合规）。
+- **E 批 2 保守行为钉形定谳**：rename 句柄 = 删除解释器（事件字面求值失败）；单进程共享事件队列（child vwait 泵 master timer）——五形 oracle 与 rtcl 逐字节一致 = **一致行为非分歧**（钉形 evloop_interp_event.tcl 在案）。
+- **sweep 时序抖动记录**：合并后首次 sweep 在并发负载下 30 DIFF（时序敏感探针抖动——sweep.sh 头注同型现象），串行复跑 **total-diffs 0** 稳定。
+
 ### SV 轮已合入（feat/string-rep-tails @ b74187f2，三面全收 2026-12-14）
 
 - **binary 数值格式桥值面**：w/s/i 等数值格式对孤立代理桥字符经桥映回代理码点（rtcl-unicode 单源桥，oracle 语义 = 内部概念字符串为码点序列）。

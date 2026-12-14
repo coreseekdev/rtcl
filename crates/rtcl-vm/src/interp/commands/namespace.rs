@@ -3715,25 +3715,59 @@ pub(crate) fn render_ens_wrong_args(interp: &Interp, e: Error) -> Error {
                 return Error::WrongArgsMsg(m);
             }
             let body = &m[body_start..m.len() - 1];
-            let tail_start = if rw.inserted == 0 {
-                0
-            } else {
-                match rtcl_parser::scan::list_element_byte_span(body, rw.inserted) {
-                    Some((start, _)) => start,
-                    None => body.len(),
-                }
-            };
-            let tail = body[tail_start..].trim_start();
             let head = Error::ens_rewrite_head(rw);
-            let msg = if tail.is_empty() {
-                format!("{PREFIX}{head}\"")
+            // 双子句形（`... ?numChars?" or "...`——read/socket 族）：每
+            // 子句独立改写（oracle INTER_ALTERNATE_WRONG_ARGS 两次
+            // Tcl_WrongNumArgs 同在 rewrite 之下——两子句头同源）。
+            let msg = if body.contains("\" or \"") {
+                let parts: Vec<String> = body
+                    .split("\" or \"")
+                    .map(|clause| rewrite_wrong_args_clause(clause, rw, &head))
+                    .collect();
+                format!("{PREFIX}{}\"", parts.join("\" or \""))
             } else {
-                format!("{PREFIX}{head} {tail}\"")
+                format!("{PREFIX}{}\"", rewrite_wrong_args_clause(body, rw, &head))
             };
             Error::WrongArgsMsg(msg)
         }
         // ns_split 转发器族的预渲染面原样通过。
         other => other,
+    }
+}
+
+/// 单子句 usage 体改写（render_ens_wrong_args 的 WrongArgsMsg 臂单源）：
+///   * 头已终形（体以 rewrite 头 + 词界开头——ns_split 转发器/站点
+///     chan_usage_head 单源已把头写成调用名）：原样放行。尾空格 =
+///     C 面 message="" 非 NULL 的字节形（chan pipe / encoding user
+///     钉形），不得剥离；
+///   * 体整体不足 inserted 个元素（目标命令名 + 裸空白尾，如
+///     ensemble→`::tcl::chan::pipe`）：头替换全体目标词，裸空白尾
+///     随头逐字节保留；
+///   * 常规：头替换前 inserted 个元素（span 起点即元素内容起点，无
+///     前导空白），余段原样拼接。
+fn rewrite_wrong_args_clause(body: &str, rw: &crate::error::EnsRewrite, head: &str) -> String {
+    if body == head
+        || (body.len() > head.len()
+            && body.starts_with(head)
+            && body.as_bytes()[head.len()] == b' ')
+    {
+        return body.to_string();
+    }
+    let tail_start = if rw.inserted == 0 {
+        0
+    } else {
+        match rtcl_parser::scan::list_element_byte_span(body, rw.inserted) {
+            Some((start, _)) => start,
+            None => body.trim_end().len(),
+        }
+    };
+    let tail = &body[tail_start..];
+    if tail.is_empty() {
+        head.to_string()
+    } else if tail.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')) {
+        format!("{head}{tail}")
+    } else {
+        format!("{head} {tail}")
     }
 }
 

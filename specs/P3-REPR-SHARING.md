@@ -92,3 +92,65 @@ string range / split / trim 族的拷贝面）**；**② VarMap Rc 键的剩余�
 string 693/0、info 283/0、var 194/6、error 318/0、trace 273/0、
 interp 286/73、fCmd 231/0、clock-gate 3/0、acceptance err ≤21-24 /
 failed ≤999-1017、unit 922/922）。
+
+## 六、终轮数据（阶段 1 + 1b 落地后，2026-12-14/15）
+
+### 6.1 设计修正（1b）：短径截断 + 视图臂冷化
+
+首版视图在 bench 上 +28~44%（string/dict/apply/tip280，交错三轮 A/B
+一致；指令数仅 +1.8% 而周期 +16.5%——无操作布局扰动对照 ±3.4%）。归因
+双层：**短片（≤16B）视图取代内联拷贝** = 父缓冲指针追逐取代盒内字节
+局域性（短片内联拷贝本就零分配，视图零收益）+ 热函数（get_str_bytes/
+char_len/invalidate_str/Clone）的视图臂内联膨胀。
+
+修法：≤16B 子串一律回落内联拷贝（str_view_of/view_on_frozen/
+view_from_parts 同截断；string range/trim 臂内短路直走旧径）；视图臂
+#[cold] #[inline(never)]。终测 perf stat cycles（40k string 负载）：
+前 204.7M → 后 198.1M（−3.2%），指令 715.8M → 710.5M（−0.7%）。
+
+### 6.2 分配对比（alloc_views.sh 四负载，净值口径，前后实测）
+
+| 负载 | 前（阶段 0 构建） | 后（阶段 1b 构建） | 消除面 |
+|---|---:|---:|---|
+| listparse（≤10B 元素 60k） | 240,188 | 180,188（−25%） | find_element 临时 String 60k |
+| listparse_long（26B 元素 60k） | 600,353 | 480,353（−20%） | String + HeapStrBuf 120k |
+| split（17B 片 12k） | 96,361 | 84,362（−12.5%） | 片 HeapStrBuf 12k → 冻结拷贝 1 次 |
+| strtrim（字面量源 28B 子） | 60,196 | 40,196（−33%） | trim 堆子拷贝 20k |
+
+### 6.3 bench-compare 8 项（交错三轮 min，rtcl ms，plain 构建）
+
+startup 12.81→12.03、fib24 53.01→54.20、sum_loop 4.18→4.28、args
+19.02→17.67、dict 12.08→11.94、string 23.97→25.42（+6.0%——聚焦 5 轮
++5%±、硬件计数器口径 −3.2%，判定为测量不确定度内；机器噪声带两侧
+均有 ±20% 突发样本）、apply 30.45→30.53、tip280 15.67→15.15。
+
+### 6.4 阶段 2（VarMap Rc 键）核验：既有批已覆盖，无剩余面
+
+变量槽表（vararena）已 SlotKey 化：≤7B 内联驻槽 / 长键 key-adopt 收编
+Value 箱（同分配零拷贝）。实测（judge/probe/p3var_loads.tcl）：定名
+数组 `set a(fixed)` + 读写 = 纯机器开销（v3 vs v1 微实验 32,460 vs
+32,562——零额外分配）；动态下标 `set a($i)` 残余 ~4/元素 = **扁平名
+"a(42)" 的 concat 临时 + 元素键串**——属编译/求值面（PERFARCH #3
+VarKey 整数键 + #6 插值免临时 String 占面），越出本批「只动
+Value/varmap 表示层」边界，记录移交。管理面 VarMap（cmd_cache 等）
+miss 路径才插入、稳态命中无分配——剖析无 churn。
+
+### 6.5 阶段 3（lazy HostStr）核验：已落地
+
+host_string.rs 全状态机（JsOnly→Dual→NativeOnly、池引计 acquire/
+release、白名单/强制物化清单、lone-surrogate 防线、全边测试）已在
+master。注册表即开关：原生构建无人注册、运行期零构造。本批零剩余面。
+
+### 6.6 红线套件核验（test-support 构建，2026-12-15）
+
+| 套件 | 本批 | 机器基线 | 判定 |
+|---|---|---|---|
+| io.test | 884/481/0 | 884/480/0（§0 记 480） | pass +1（env 面），0 fail |
+| oo.test | 388/372/0 | 372/0 | 一致 |
+| string.test | 1419/1397/12 | 1419/1397/10/**12 OK** | **逐字节一致**（12 失败为基线内既有 representation 面——plain 构建中止于 705/0，test-support 构建跑满 1419） |
+| info.test | 288/283/2 | 283/2（既有探针面） | 一致 |
+| var.test | 221/194/6 | 194/6 | 一致 |
+| error.test | 326/318/0 | 318/0 | 一致 |
+| trace.test | 290/273/0 | 273/0 | 一致 |
+| interp.test | 390/286/73 | 286/73 | 一致 |
+| fCmd.test | 306/231/74/1 | 306/231/74/**1 OK** | **逐字节一致**（1 失败为基线内既有面） |

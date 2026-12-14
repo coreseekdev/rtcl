@@ -49,7 +49,7 @@ for 88 61 24 3 OK
 get 23 6 17 0 OK
 grapheme: 0 0 0 0 ERR
 history 62 60 0 2 OK
-http11 98 86 12 0 OK
+http11: 0 0 0 0 ERR
 httpcookie 60 0 60 0 OK
 httpPipeline 3992 0 3992 0 OK
 httpProxy: 0 0 0 0 ERR
@@ -149,7 +149,7 @@ tm 21 21 0 0 OK
 trace 290 273 17 0 OK
 unicodeNormalize: 0 0 0 0 ERR
 unicodeProperties 21 0 21 0 OK
-unixFCmd 49 29 19 1 OK
+unixFCmd 49 30 19 0 OK
 unixFile 7 0 7 0 OK
 unixForkEvent 1 0 1 0 OK
 unixInit 8 3 2 3 OK

@@ -63,6 +63,13 @@
 | Interp 状态骨架（ARCH） | **用户已批准（2026-12-14）**：126 字段分解、eval 上下文 RAII、`cmd_generation`/`tier1_epoch` 合并为带原因 `invalidate()`。分阶段：**P1 = 失效纪元统一**（双轨违例既定设计原则——单点 invalidate(reason) 带原因分类，先行的窄口独立提交）；**P2 = Interp 组件分解**（命令表/通道表/变量 arena/事件队列各自成体，引用面重构）。验证纪律：全套件字节面零变化 + bench-compare 每阶段数据 | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
 | 大项 | JIT 重启（TASK-JIT-WASM.md）；**表示层共享（用户已批准 2026-12-14，P3）**：Value 字符串共享（offset+len 子串视图/写时物化/lazy HostStr）+ VarMap Rc 键——零行为面，每阶段 bench 数据入账 | 独立批，bench 数据驱动 |
 
+### H2 轮已合入（feat/h2-chan-misc @ 137a3e99，三件全收 2026-12-14）
+
+- **chan 家族 wrong-args usage 头全形单源**（X15 唯一余项 `::tcl::chan::pipe` 尾空格 + `::chan <sub>`/改名族缺子命令词 38 形 + or 双子句第二子句头改写 + 含空白改名 Tcl-引用——oracle 机制：Tcl_WrongNumArgs message="" 闭引号前尾空格 + ensemble rewrite source 调用词）：`chan_usage_head` 单源收口六站点 + `rewrite_wrong_args_clause` 抽取 + 别名多词内建目标双子句剥前缀；探针 h2_chan_usage_heads 176 行先红（48 DIFF）后绿逐字节。
+- **通道写孤立代理报错形复核**：G2 面与 oracle 逐字节（含 EC POSIX EILSEQ/errorInfo 帧/写后 hex）——验收通过零改动。
+- **http.test 挂面解除（事件环路重构验收）**：test-support 构建 rc=0，150/144/6/0 与 oracle 逐字节一致；http11.test 98/86/12/0 逐字节一致——重构前与 master 自身二进制同点挂死，重构后解除。
+- 门禁：unit 919/919、judge 97/97、sweep 0、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、acceptance 基线行零回退。
+
 ### G2 轮已合入（三面全收，2026-12-13/14）
 
 - **通道写孤立代理判废单源**：字节透明编码面写桥字符 → EILSEQ（strict EILSEQ + tcl8/replace 出字表协调）；**VT(0x0b) 归位词间空白**（tclCharTypeTable TYPE_SPACE 单律——原语 skip_command/is_word_trailer 与 expr mirror 同步对齐 oracle）；探针 g2_chan_surrogate_write/g2_vt_word_space/g2_buffered_readevent 先红后绿。

@@ -736,12 +736,44 @@ pub fn cmd_lreverse(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 pub fn cmd_concat(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // Tcl_Concat joins the *string reps* of the arguments, stripping
+    // Tcl_ConcatObj（tclUtil.c）：先查全参数是否 canonical list（或空
+    // 串）——是则走 **list 路径**（元素级拼接 → canonical list、无字节
+    // 表示；首元素 '#' 检查只作用于第二及之后的 list——首个 list 直接
+    // copy，oracle concat [list #a] [list b] = list rep 钉形）；否则串接
+    // *string reps*（Tcl_ConcatObj 慢路径：TclNewObj + Tcl_SetObjLength
+    // → SetStringFromAny → **string 型 + 字节面**），stripping
     // leading/trailing whitespace — but a trailing whitespace run whose
     // last char is backslash-escaped stays, so `{b\   }` trims to `b\ `
     // (util-4.2) while `b\\   ` trims to `b\\` (util-4.3).  No list
     // parsing, no re-escaping (probed: `{"x y"}` keeps its quotes,
     // `{a$b}` keeps the dollar, `a {b{c}` is not validated).
+    // 全参数为非 canonical 空串时 list 路径 resPtr = TclNewObj 空对象
+    // （pure + 字节面 tclEmptyString，oracle concat {} {} = pure 1）。
+    let mut canon: Vec<Value> = Vec::new();
+    let mut any_canon = false;
+    for arg in &args[1..] {
+        if let Some(elems) = arg.canonical_list_elems() {
+            any_canon = true;
+            if !canon.is_empty()
+                && elems.first().is_some_and(|e| e.as_str().starts_with('#'))
+            {
+                // Abandon ship（tclUtil.c '#' 律）→ slow 路径。
+                return Ok(concat_slow(args));
+            }
+            canon.extend(elems);
+        } else if !arg.as_str().is_empty() {
+            return Ok(concat_slow(args));
+        }
+    }
+    if !any_canon {
+        // 无 canonical 贡献（全空串）→ 新空对象（pure + 字节面）。
+        return Ok(Value::from_str(""));
+    }
+    Ok(Value::from_list(&canon))
+}
+
+/// Tcl_ConcatObj 慢路径（字符串表示拼接 → string 型 + 字节面）。
+fn concat_slow(args: &[Value]) -> Value {
     let mut result = String::new();
     for arg in &args[1..] {
         let trimmed = concat_trim(arg.as_str());
@@ -753,7 +785,9 @@ pub fn cmd_concat(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         result.push_str(trimmed);
     }
-    Ok(Value::from_str(&result))
+    let v = Value::from_str(&result);
+    v.mark_string_type();
+    v
 }
 
 /// Strip leading Tcl whitespace; strip trailing whitespace but stop as

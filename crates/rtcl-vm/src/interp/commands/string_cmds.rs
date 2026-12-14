@@ -1107,6 +1107,21 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 9.1 TIP 586：在 index 前插入（index 0 = 头部；end± 同
         // parse_tcl_index 语义，截到 0..len——oracle: insert abc 1 xy =
         // axybc、insert abc end xy = abcxy）。
+        //
+        // rep 纯度面按 tclsh 的**构造形状**逐位钉形（rep_result_bits91，
+        // tclCompCmdsSZ.c TclCompileStringInsertCmd 三形 + tclStringObj.c
+        // TclStringReplace/TclStringCat 语义）：
+        // - index==0 形 = concat(插入串, 主体)（SWAP+STR_CONCAT1 2）；
+        // - end 形   = concat(主体, 插入串)（STR_CONCAT1 2）；
+        //   两形操作数为**原值**（字面量共享 → 不走 in-place）→ 全 Tcl_NewObj
+        //   + SetObjLength → string 型 + 字节面；单操作数空 → 原值原样
+        //   返回（rep 位保留）；
+        // - 中间形   = range/range/concat——range 把主体转 string 型；
+        //   前后段为**新构造值**（不共享 → in-place 拼接）：ASCII 主体段
+        //   带字节（Tcl_GetRange 单字节快路径）→ in-place 落首段、
+        //   TclFreeInternalRep → **pure + 字节面**；多字节主体段走 unicode
+        //   路径无字节 → uniChar 分支 → **string 型无字节**；插入串无字
+        //   节表示（no-rep 值）同落 uniChar 分支。
         "insert" => {
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len() as i64;
@@ -1117,11 +1132,32 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 None => return Err(bad_index(interp, args[3].as_str())),
             };
             let at = idx as usize;
-            let mut out = String::with_capacity(str_val.len() + args[4].as_str().len());
+            let ins_val = &args[4];
+            if at == 0 {
+                // prepend 形：concat(插入串, 主体)——操作数为原值。
+                return Ok(concat2_rep_result(ins_val, &args[2]));
+            }
+            if at == chars.len() {
+                // append 形：concat(主体, 插入串)。
+                return Ok(concat2_rep_result(&args[2], ins_val));
+            }
+            // 中间形：range 语义触发的主体转型（STR_RANGE 的
+            // SetStringFromAny 律，S 轮 string-4.16 机制族）。
+            args[2].mark_string_type();
+            let mut out =
+                String::with_capacity(str_val.len() + ins_val.as_str().len());
             out.extend(&chars[..at]);
-            out.push_str(args[4].as_str());
+            out.push_str(ins_val.as_str());
             out.extend(&chars[at..]);
-            Ok(Value::from_str(&out))
+            if chars.iter().any(|&c| (c as u32) > 0x7F) || ins_val.lacks_str_rep() {
+                // 多字节主体段（GetRange unicode 路径）/插入串无字节 →
+                // uniChar 分支 → string 型、无字节表示。
+                Ok(Value::new_string_no_rep(&out))
+            } else {
+                // ASCII 段带字节 → in-place 拼落首段、内转 freed →
+                // pure + 字节面（oracle insLitRes = pure 1 钉形）。
+                Ok(Value::from_str(&out))
+            }
         }
         "wordend" => {
             if args.len() != 4 {
@@ -1418,6 +1454,30 @@ fn string_op_result(src: &Value, text: &str) -> Value {
         v.mark_string_type();
         v
     }
+}
+
+/// concat(两个**原值**操作数) 的 rep 位结果（string insert 前插/尾插形；
+/// Tcl_ConcatObj 双操作数慢路径：操作数为共享字面量/变量原值 → 不走
+/// in-place → Tcl_NewObj + Tcl_SetObjLength（内含 SetStringFromAny）→
+/// string 型 + 字节面；单操作数空 → `return objv[first]` 另一操作数
+/// **原样**返回（rep 位保留，oracle `insert abc 0 ""` = 主体原值钉形）；
+/// 任一操作数无字节表示 → uniChar 分支 → string 型无字节）。
+fn concat2_rep_result(a: &Value, b: &Value) -> Value {
+    if a.as_str().is_empty() {
+        return b.clone();
+    }
+    if b.as_str().is_empty() {
+        return a.clone();
+    }
+    let mut s = String::with_capacity(a.as_str().len() + b.as_str().len());
+    s.push_str(a.as_str());
+    s.push_str(b.as_str());
+    if a.lacks_str_rep() || b.lacks_str_rep() {
+        return Value::new_string_no_rep(&s);
+    }
+    let v = Value::from_str(&s);
+    v.mark_string_type();
+    v
 }
 
 /// Tcl titlecase (UCS4ToTitle, tclUtf.c): only Ll characters with a simple

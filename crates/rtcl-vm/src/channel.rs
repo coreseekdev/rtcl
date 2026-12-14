@@ -131,11 +131,15 @@ pub trait Channel: Send {
     fn pids(&self) -> Vec<u32> { vec![] }
     /// tcl::process 刷新面（`tcl::process status` 对 open | 管线的
     /// WNOHANG 观察）：返回有终态的子进程 (pid, ExitKind)。缺省空 =
-    /// 非管线通道。
+    /// 非管线通道。exec 门内方法（ExitKind 定义在 exec_cmd——同
+    /// icu_ffi 门，无 exec 的构建组合 trait 上无此方法；调用方
+    /// exec_cmd.rs 亦在 exec 门内）。
+    #[cfg(feature = "exec")]
     fn pipe_try_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
         Vec::new()
     }
     /// tcl::process `-wait` 面：阻塞等管线子进程，返回全部 (pid, ExitKind)。
+    #[cfg(feature = "exec")]
     fn pipe_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
         Vec::new()
     }
@@ -5560,10 +5564,15 @@ impl Channel for FileChannel {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-//  PipeChannel (child process)
+//  PipeChannel (child process) — exec 门内（同 icu_ffi 门）：唯一构造点
+//  = chan_io open_pipe 的 `#[cfg(all(unix, feature = "exec"))]` 臂；无
+//  OS 进程模型的目标（wasm 等）整块不编译（exec_cmd::ExitKind 等符号
+//  不进链接面）。PipeCloseError 在门外（纯数据载荷，cmd_close 的
+//  downcast 位是 io 面非 exec 面）。
 // ═══════════════════════════════════════════════════════════════════════
 
 /// A channel wrapping a child process's stdin/stdout.
+#[cfg(all(unix, feature = "exec"))]
 pub(crate) struct PipeChannel {
     child: std::process::Child,
     /// 管线其余阶段的子进程（tclPipe.c TclCreatePipeline：`|` 分段每段
@@ -5588,6 +5597,7 @@ pub(crate) struct PipeChannel {
     out_buf: Vec<u8>,
 }
 
+#[cfg(all(unix, feature = "exec"))]
 impl PipeChannel {
     pub fn new(mut child: std::process::Child) -> Self {
         let stdout = child.stdout.take();
@@ -5736,6 +5746,7 @@ impl std::fmt::Display for PipeCloseError {
 
 impl std::error::Error for PipeCloseError {}
 
+#[cfg(all(unix, feature = "exec"))]
 impl Channel for PipeChannel {
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if let Some(r) = &mut self.reader {

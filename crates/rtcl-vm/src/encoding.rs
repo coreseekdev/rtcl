@@ -1166,12 +1166,17 @@ pub fn encode_prof(
     if enc == "binary" {
         return Ok(text.chars().map(|c| (orig_cp(c) & 0xFF) as u8).collect());
     }
-    let be16 = |enc: &str| enc == "utf-16be" || enc == "ucs-2be";
     let is16 = |enc: &str| {
-        enc == "unicode" || enc == "utf-16" || enc == "utf-16le" || enc == "utf-16be"
+        enc == "unicode"
+            || enc == "utf-16"
+            || enc == "utf-16le"
+            || enc == "utf-16be"
+            || enc == "ucs-2"
+            || enc == "ucs-2le"
+            || enc == "ucs-2be"
     };
-    if is16(enc) || enc == "ucs-2" || enc == "ucs-2le" {
-        let be = be16(enc);
+    if is16(enc) {
+        let be = enc == "utf-16be" || enc == "ucs-2be";
         let ucs2 = enc == "ucs-2" || enc == "ucs-2le" || enc == "ucs-2be";
         let mut out = Vec::with_capacity(text.len() * 2 + 4);
         for (idx, c) in text.chars().enumerate() {

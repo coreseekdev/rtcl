@@ -45,6 +45,7 @@ type UcnvCallback = unsafe extern "C" fn(
     *mut UErrorCode,
 );
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
@@ -100,6 +101,7 @@ struct Syms {
     ucsdet_getAllDetectableCharsets: unsafe fn(*mut UCharsetDetector, *mut UErrorCode) -> *mut UEnumeration,
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 unsafe fn dlopen_lib(name: &str) -> Option<*mut c_void> {
     let cname = std::ffi::CString::new(name).ok()?;
     let h = dlopen(cname.as_ptr(), RTLD_NOW | RTLD_GLOBAL);
@@ -112,6 +114,7 @@ unsafe fn dlopen_lib(name: &str) -> Option<*mut c_void> {
 
 /// IcuFindSymbol 的裸名→`名+后缀` 粘性律（tclIcu.c:1258）：先试裸名
 /// （无后缀构建），miss 再试 `名+NN`；粘性记忆省重试。
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn find_symbol(handle: *mut c_void, name: &str, suffix: &str) -> Option<*mut c_void> {
     fn sticky() -> &'static std::sync::Mutex<i8> {
         static S: std::sync::Mutex<i8> = std::sync::Mutex::new(0);
@@ -142,6 +145,7 @@ fn find_symbol(handle: *mut c_void, name: &str, suffix: &str) -> Option<*mut c_v
 /// oracle TclIcuInit 的库名环：libicuuc.so.NN + 同版 libicui18n.so.NN
 /// （i18n 装载失败忽略——detect/convertto/from 只在双库齐时注册）。
 /// 返回符号表 + 双库齐标志。
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 unsafe fn load_library_pair(version: &str) -> Option<(Box<Syms>, bool)> {
     let uc = dlopen_lib(&format!("libicuuc.so.{version}"))?;
     let i18n = dlopen_lib(&format!("libicui18n.so.{version}"));
@@ -196,6 +200,7 @@ unsafe fn load_library_pair(version: &str) -> Option<(Box<Syms>, bool)> {
     Some((Box::new(syms), has_i18n))
 }
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 fn libs() -> Option<&'static Syms> {
     static L: std::sync::Mutex<Option<&'static Syms>> = std::sync::Mutex::new(None);
     let mut slot = L.lock().unwrap();
@@ -217,9 +222,23 @@ fn libs() -> Option<&'static Syms> {
 }
 
 /// loadIcu 成功装载的系统 ICU 是否在席（misc.rs 的命令注册门禁——
-/// oracle 同形：库缺席不注册命令）。
+/// oracle 同形：库缺席不注册命令）。非 unix/wasm 目标 = 恒否（dlopen
+/// 面缺席——loadIcu 注册空，icu.test 的 icu 约束翻 0 = 跳过同形）。
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 pub fn icu_available() -> bool {
     libs().is_some()
+}
+
+#[cfg(any(not(unix), target_arch = "wasm32"))]
+pub fn icu_available() -> bool {
+    false
+}
+
+/// 非 unix/wasm 目标的符号表桩（命令不可达——icu_available 恒否 =
+/// loadIcu 不注册；Syms 类型体无 FFI，纯定义可编译）。
+#[cfg(any(not(unix), target_arch = "wasm32"))]
+fn libs() -> Option<&'static Syms> {
+    None
 }
 
 /// IcuError（tclIcu.c:277）：`"%s. ICU error (%d): %s"`（无 message 时

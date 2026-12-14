@@ -338,6 +338,11 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(usage(interp, "get", "arrayName ?pattern?"));
             }
             let pattern = if args.len() > 3 { Some(args[3].as_str()) } else { None };
+            // env 数组枚举先整表刷新为当前 environ（TclSetupEnv 面——
+            // 子 interp 写入的 putenv 即时可见，env.test 1.3/envprep）。
+            if is_env_array_name(array_name) {
+                interp.env_array_refresh();
+            }
             // arr-list 批：无 trace 宿主时借用域批量装配——逐元素
             // `array_get_element` 的平键拼接（format! ekey + 再拆解析
             // + trace 收集双空 Vec）+ 逐键中间 String 是大数组 get 面
@@ -385,6 +390,10 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // array names arrayName ?mode? ?pattern?
             if args.len() < 3 || args.len() > 5 {
                 return Err(usage(interp, "names", "arrayName ?mode? ?pattern?"));
+            }
+            // env 数组枚举先整表刷新为当前 environ（TclSetupEnv 面）。
+            if is_env_array_name(args[2].as_str()) {
+                interp.env_array_refresh();
             }
             let mut mode = "glob";
             let mut pattern: Option<&str> = None;
@@ -1131,4 +1140,9 @@ mod search_tests {
             .to_string();
         assert_eq!(r, "1 2");
     }
+}
+
+/// env 数组基名判定（`env` / `::env`——array 面的 environ 刷新守卫）。
+fn is_env_array_name(name: &str) -> bool {
+    name.trim_start_matches(':') == "env"
 }

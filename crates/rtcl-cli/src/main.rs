@@ -217,7 +217,7 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
     match finish_toplevel(&mut interp, result, &path_s) {
         FlowEnd::Exit(code) => {
             drop(interp);
-            std::process::exit(code);
+            alloc_stats_exit(code);
         }
         FlowEnd::Quiet => {
             // 跑完：tclMain.c:608 求值 `exit %d`（重定义的 exit 再被调）。
@@ -227,17 +227,32 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
                     let e = interp.decode_toplevel_flow(e);
                     let code = if e.is_exit() { repl::exit_code_of(&e) } else { 0 };
                     drop(interp);
-                    std::process::exit(code);
+                    alloc_stats_exit(code);
                 }
             }
-            Ok(())
+            alloc_stats_exit(0);
         }
         FlowEnd::Error(report) => {
             drop(interp);
             eprintln!("{}", report);
-            std::process::exit(1);
+            alloc_stats_exit(1);
         }
     }
+}
+
+/// 统一进程出口：alloc-stats 计数构建在**脚本模式**的三条
+/// `process::exit` 直落臂上也出 `ALLOC_STATS`（run_script 不回落到
+/// main 尾部的 `print_stats_if_env`——那是主循环路径专属）。零
+/// feature 构建下 cfg 剥离为裸 `exit`，字节面不变。
+#[cfg(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc"))))]
+fn alloc_stats_exit(code: i32) -> ! {
+    alloc_counter::print_stats_if_env("RTCL_ALLOC_STATS");
+    std::process::exit(code)
+}
+
+#[cfg(not(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc")))))]
+fn alloc_stats_exit(code: i32) -> ! {
+    std::process::exit(code)
 }
 
 /// 主循环模式（无脚本）：argv0 = 二进制路径、argc/argv = 其余参数、

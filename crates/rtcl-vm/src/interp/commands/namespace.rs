@@ -3630,6 +3630,24 @@ pub(crate) fn join_var_key(quals: &str, tail: &str) -> String {
     }
 }
 
+/// 数组元素名感知的变量键 canonical 化：`a::b(p::q)` 的 ns/尾分段只
+/// 作用于 base，括号内元素键**逐字**保留（tclsh
+/// TclGetNamespaceForQualName 对元素部分不做 ns 限定解析——
+/// `::tcl::OptDesc(::safe::interpIC)` 读侧钉形，safe-Opt 链 N1
+/// 2026-12-14）。非元素形同 [`join_var_key`] 组合 [`split_ns_tail`]。
+pub(crate) fn split_ns_tail_elem(name: &str) -> String {
+    match crate::interp::util::split_array_ref(name) {
+        Some((base, elem)) => {
+            let (quals, tail) = split_ns_tail(base);
+            format!("{}({})", join_var_key(quals, tail), elem)
+        }
+        None => {
+            let (quals, tail) = split_ns_tail(name);
+            join_var_key(quals, tail)
+        }
+    }
+}
+
 /// Split at the final run of colons: `(qualifiers, tail)`.  tclsh walks
 /// back over the whole run — `a::::b` → `("a", "b")`,
 /// `:::x::y:::` → `(":::x::y", "")`.

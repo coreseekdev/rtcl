@@ -47,6 +47,9 @@ pub(crate) struct PackageState {
     /// `package unknown ?script?` —— 找不到包时的兜底处理器（init.tcl
     /// 设 `::tcl::tm::UnknownHandler ::tclPkgUnknown`，tm 集成入口）。
     pub(crate) package_unknown_handler: Option<String>,
+    /// provide 在册标记（tclPkg.c Package.clientData：SelectPackage 执
+    /// 行 ifneeded 脚本前置 versionToProvide，循环依赖检测 + 收束面）。
+    pub(crate) package_inprogress: HashMap<String, String>,
 }
 
 #[cfg(feature = "package")]
@@ -59,6 +62,7 @@ impl Default for PackageState {
             package_prefer: "stable".to_string(),
             package_files: HashMap::default(),
             package_unknown_handler: None,
+            package_inprogress: HashMap::default(),
         }
     }
 }

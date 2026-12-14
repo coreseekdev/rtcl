@@ -737,7 +737,11 @@ pub fn cmd_tcl_build_info(interp: &mut Interp, args: &[Value]) -> Result<Value> 
 /// `::tcl::InitAutoPath ?dir?`——tclsh 引导 proc（9.1）：把目录前置
 /// 追加进 auto_path（oracle 实测调用后 auto_path 前插）。
 pub fn cmd_tcl_init_auto_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let dirs = if args.is_empty() {
+    // args[0] = 命令词（rtcl 调用约定）——无实参（args.len() == 1）时
+    // 不改 auto_path（oracle：`tcl::InitAutoPath` 裸调用 = 现值回放；
+    // 原形把 args[0] 当目录——safe 子 interp 的 token auto_path 被前
+    // 插命令词字面，safe-14.2 dict-get miss 根因，N1 2026-12-14）。
+    let dirs = if args.len() < 2 {
         Value::from_list(&[])
     } else {
         args[args.len() - 1].clone()

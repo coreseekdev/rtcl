@@ -283,6 +283,20 @@ fn path_names(path: &str) -> Fallible<Vec<String>> {
 /// The value under `name`, or under its `::`-qualified spelling.
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 fn lookup<'a, T>(map: &'a crate::interp::varmap::FxHashedMap<String, T>, name: &str) -> Option<&'a T> {
+    // N1（safe-7.x 钉形 2026-12-14）：`::` 限定的调用词（`::source`）的
+    // **裸形**回退——别名注册键 = 创建词面（safe.tcl 的 `source`），
+    // tclsh 的别名可达性走命令解析（:: 限定与裸名同一命令）；原形只
+    // 探裸名 + `::name` 双形，漏 `::name` → 裸键臂。
+    if let Some(rest) = name.strip_prefix("::") {
+        let bare = rest.trim_start_matches(':');
+        if !bare.is_empty() && !bare.contains("::") {
+            if let Some(v) = map.get(bare) {
+                return Some(v);
+            }
+        } else if let Some(v) = map.get(bare) {
+            return Some(v);
+        }
+    }
     map.get(name)
         .or_else(|| crate::interp::util::with_joined_str("::", name, |k| map.get(k)))
 }
@@ -1040,6 +1054,80 @@ fn make_safe(child: &mut Interp) {
         child.note_new_command(&name);
         child.invalidate(InvalidationReason::TableMutated);
     }
+    // N1（safe-15.1 钉形 2026-12-14，tclBasic.c TclHideUnsafeCommands
+    // 的 BadEnsembleSubcommand 机制）：非 safe ensemble 的 unsafe 子命
+    // 令，可见 `tcl::<ens>::<sub>` 键装 backstop 内建——直呼/invokehidden
+    // 皆 `not allowed to invoke subcommand <sub> of <ens>` +
+    // TCL SAFE SUBCOMMAND（真身仍走 tcl:<单冒号> 隐藏 token 面）。
+    for (ens, subs) in BAD_ENSEMBLE_SUBS {
+        for sub in *subs {
+            let name = format!("tcl::{ens}::{}", sub);
+            let _ = child.cmd.builtin_insert(name.clone(), bad_ensemble_subcommand);
+            child.note_new_command(&name);
+        }
+    }
+    // N1（safe-6.1 钉形 2026-12-14）：oracle 的 fresh safe child 全局面
+    // = tcl_interactive/tcl_patchLevel/tcl_platform/tcl_version 四项——
+    // boot 侧泄漏（auto_noexec/auto_path/errorCode/errorInfo）按
+    // TclCreateInterp 的新生态摘除。**置末**：上方的 catch-eval（unset
+    // env/tcl_platform(os) 族失败项）本身物化 ::errorCode/::errorInfo
+    // （oracle catch 同形），须在其后再摘；Safe Base 的 auto_path 由
+    // SyncAccessPath 事后设（oracle 同形）。exec 族已摘，auto_noexec
+    // 面 crash-probe d21 s-exec 钉形不依赖。
+    let _ = child.eval("catch {unset -nocomplain auto_noexec auto_path errorCode errorInfo}");
+    child.invalidate(InvalidationReason::TableMutated);
+}
+
+/// oracle 9.1 的非 safe ensemble unsafe 子命令面（tclCmdAH.c
+/// tclEncodingImplMap / tclFileImplMap、tclClock.c tclClockImplMap、
+/// tclProcess.c tclProcessImplMap、tclZipfs.c tclZipfsImplMap 的
+/// unsafe 旗标位，逐名照抄）。
+const BAD_ENSEMBLE_SUBS: &[(&str, &[&str])] = &[
+    (
+        "clock",
+        &["add", "format", "scan"],
+    ),
+    (
+        "encoding",
+        &["dirs", "system"],
+    ),
+    (
+        "file",
+        &[
+            "atime", "attributes", "copy", "delete", "dirname", "executable", "exists",
+            "extension", "home", "isdirectory", "isfile", "link", "lstat", "mtime",
+            "mkdir", "nativename", "normalize", "owned", "readable", "readlink",
+            "rename", "rootname", "size", "stat", "tail", "tempdir", "tempfile",
+            "tildeexpand", "type", "volumes", "writable",
+        ],
+    ),
+    (
+        "process",
+        &["list", "status", "purge", "autopurge"],
+    ),
+    (
+        "zipfs",
+        &[
+            "mkimg", "mkzip", "lmkimg", "lmkzip", "mount", "mountdata", "unmount",
+            "mkkey", "exists", "info", "list", "canonical", "root",
+        ],
+    ),
+];
+
+/// BadEnsembleSubcommand 对应物（tclBasic.c:1533）：安装键尾段 = 子命
+/// 令名、中段 = ensemble 名（`tcl::file::isdirectory` → file/isdirectory）。
+extern "Rust" fn bad_ensemble_subcommand(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let invoked = args.first().map(|v| v.as_str()).unwrap_or("");
+    let rest = invoked.strip_prefix("tcl::").unwrap_or(invoked);
+    let (ens, sub) = match rest.rsplit_once("::") {
+        Some((e, s)) => (e, s),
+        None => (rest, ""),
+    };
+    super::list::set_error_code(interp, "TCL SAFE SUBCOMMAND");
+    Err(Error::runtime(
+        format!("not allowed to invoke subcommand {sub} of {ens}"),
+        ErrorCode::Generic,
+    ))
 }
 
 // ── hiding ──────────────────────────────────────────────────────────────
@@ -2185,7 +2273,11 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let ns = if cut == 0 { "::" } else { &name[..cut] };
             holder.ensure_ns_path(ns);
         }
-        child.sub.owner = interp as *mut Interp;
+        // N1（safe-7.3 钉形 2026-12-14，tclInterp.c slavePtr->masterPtr）：
+        // owner = **直接持有者**（holder——路径末段之前的 interp），不是
+        // 发令 interp——孙 interp 的 owner 曾被设成顶层，别名 up 链
+        // （alias_target 的 owner_of 走链）在孙层断链 → invalid command。
+        child.sub.owner = holder as *mut Interp;
         holder.sub.child_interps.insert(name.clone(), Some(child));
         // The command of its own name replaces whatever went by it.
         if holder.sub.interp_path_names.get(&name).is_none() {

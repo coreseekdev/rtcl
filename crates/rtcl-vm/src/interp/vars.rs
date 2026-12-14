@@ -2092,8 +2092,10 @@ impl Interp {
         // normalise+ends_with 修补对混合形（`::a::b:`）把空名错安到
         // `::a::b` 上。
         let rest = rest.trim_start_matches(':');
-        let (quals, tail) = super::commands::namespace::split_ns_tail(rest);
-        Some(super::commands::namespace::join_var_key(quals, tail))
+        // N1（safe-Opt 链钉形 2026-12-14）：数组元素形的 ns 分段只作用
+        // 于 base——括号内是不透明元素键（`::x::a(p::q)` 的元素 `p::q`
+        // 含 `::` 不是 ns 限定名；元素部分逐字，oracle 双端钉形）。
+        Some(super::commands::namespace::split_ns_tail_elem(rest))
     }
 
     /// Canonical key for a variable name reached at the global frame
@@ -2132,8 +2134,13 @@ impl Interp {
             // tclsh 分段结构拼接：quals 并入 ns 路径、tail 逐字（尾 `::`
             // 串 = 空名变量——`set q::` 在 ns w7 建的是 w7::q 的空名，
             // 键 `w7::q::`；qualify 的整体 normalise 会把尾段吞成
-            // `w7::q`）。
-            let (quals, tail) = super::commands::namespace::split_ns_tail(name);
+            // `w7::q`）。N1：数组元素形（`OptDesc(::k)`）的元素键逐字
+            // ——ns 分段只作用于 base（同 split_global）。
+            let elem = split_array_ref(name);
+            let (quals, tail) = match elem {
+                Some((base, _)) => super::commands::namespace::split_ns_tail(base),
+                None => super::commands::namespace::split_ns_tail(name),
+            };
             let ns_path = if name.starts_with("::") {
                 super::commands::namespace::normalise(quals)
             } else if quals.is_empty() {
@@ -2142,11 +2149,17 @@ impl Interp {
                 super::commands::namespace::qualify(ns, quals)
             };
             let base = ns_path.strip_prefix("::").unwrap_or(&ns_path);
-            if base.is_empty() {
+            let mut key = if base.is_empty() {
                 tail.to_string()
             } else {
                 format!("{}::{}", base, tail)
+            };
+            if let Some((_, e)) = elem {
+                key.push('(');
+                key.push_str(e);
+                key.push(')');
             }
+            key
         } else {
             format!("{}::{}", ns, name)
         };
@@ -2521,7 +2534,15 @@ impl Interp {
             // ::n::v 钉形)——不拼 current ns(ns 语境裸名的 canonical
             // 在 resolve_var/store_var 的非 frame 分支处理)。
             let key = name.strip_prefix("::").unwrap_or(name);
-            let (quals, _) = super::commands::namespace::split_ns_tail(key);
+            // N1：数组元素形（`::x::a(p::q)`）的宿主 ns 分段只作用于
+            // base——括号内元素键含 `::` 不是 ns 限定（元素键逐字，
+            // oracle 双端钉形；本预检曾对整串分段把宿主算成
+            // `::x::a(p` → 恒 no such variable，safe-Opt 链根因之一）。
+            let base = match split_array_ref(key) {
+                Some((b, _)) => b,
+                None => key,
+            };
+            let (quals, _) = super::commands::namespace::split_ns_tail(base);
             if !quals.is_empty() {
                 let containing = super::commands::namespace::normalise(quals);
                 if containing != "::" && !self.ns_exists(&containing) {

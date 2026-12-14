@@ -1854,7 +1854,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             Ok(Value::from_str(
-                interp.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
+                interp.coro.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
             ))
         }
         #[cfg(feature = "std")]
@@ -2343,7 +2343,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(Error::wrong_args("info coroutine", 2, args.len()));
             }
             Ok(Value::from_str(
-                interp.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
+                interp.coro.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
             ))
         }
         "stacktrace" => {

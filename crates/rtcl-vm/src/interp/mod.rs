@@ -750,20 +750,11 @@ pub struct Interp {
     pub(crate) in_rt_prelude: bool,
     /// Namespace creation order (`namespace children` replay).
     pub(crate) ns_order: Vec<String>,
-    /// Live coroutines (`coroutine name cmd` → record).  A suspended
-    /// record owns the coroutine's frames and the frozen bytecode-level
-    /// chain (innermost last); a running record is empty (state lives in
-    /// [`Interp::coro_ctx`]).
-    pub(crate) coroutines: VarMap<crate::interp::commands::coro::Coroutine>,
-    /// Context of the coroutine currently RUNNING on this interpreter:
-    /// its record key, the frames-base at entry (frames above belong to
-    /// the coroutine) and the pending suspend value.
-    pub(crate) coro_ctx: Option<crate::interp::commands::coro::CoroCtx>,
-    /// Suspend chain: bytecode levels that unwound on
-    /// [`Error::Suspend`] freeze their executor state here, innermost
-    /// first; the collector moves it into the coroutine record.
-    pub(crate) coro_chain:
-        Vec<(Rc<rtcl_parser::ByteCode>, vm_exec::SuspendedState)>,
+    /// 协程面（P2 批次 F 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；coroutines/coro_ctx/
+    /// coro_chain/coro_suspend_park 四字段一体迁入
+    /// [`components::CoroState`]，字段文档随迁——耦合族清单第 4 条）。
+    pub(crate) coro: components::CoroState,
     /// Host-declared extension modules (`dynmod`): pre-instantiated by
     /// the host (wasm side modules via rtcl-wasm's `register_module`),
     /// attached to the command table by `load` / detached by `unload`.
@@ -1088,13 +1079,6 @@ pub struct Interp {
     /// is the single depth metric — script evaluation levels add nothing
     /// (tclsh's Tcl_EvalEx does not bump numLevels either).
     pub(crate) num_levels: usize,
-    /// 协程挂起展开中的 CmdFrame 停放位（oo-22.3-6/X15）。cmd_yield/
-    /// cmd_yieldto 置位后，suspend 错误沿协程自身栈展开，各边界
-    /// （call_proc/catch/uplevel…）的 pop_cmd_frame 把弹出的帧改道
-    /// 入此栈（它们全部属于协程帧链——tclsh 的 CmdFrame 随 ExecEnv
-    /// 冻结同构）；collect_suspend 取走随记录冻结，resume 回放时压回
-    /// cmd_frames。None = 非挂起展开（pop 照常丢弃）。
-    pub(crate) coro_suspend_park: Option<Vec<tip280::CmdFrame>>,
     /// TIP #280 literal-argument provenance table (`iPtr->lineLAPtr` in Tcl 9.1).
     pub(crate) line_la: HashMap<usize, tip280::LiteralArgLoc>,
     /// TIP #280 total commands executed in this interpreter (`info cmdcount`).
@@ -1327,7 +1311,6 @@ impl Interp {
             cmd_frames: Vec::new(),
             file_body_depth: 0,
             num_levels: 0,
-            coro_suspend_park: None,
             line_la: HashMap::default(),
             cmd_count: 0,
             pending_exit: None,
@@ -1371,9 +1354,7 @@ impl Interp {
             ens_rewrite: None,
             ns_split_head: None,
             ns_order: vec!["::".to_string()],
-            coroutines: VarMap::default(),
-            coro_ctx: None,
-            coro_chain: Vec::new(),
+            coro: components::CoroState::default(),
             dyn_modules: varmap::FxHashedMap::default(),
             #[cfg(feature = "std")]
             script_name: String::new(),

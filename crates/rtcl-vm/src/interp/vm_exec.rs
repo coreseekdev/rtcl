@@ -1470,7 +1470,7 @@ fn exec_bytecode_with(
         r
     };
     if let Some(state) = frozen {
-        interp.coro_chain
+        interp.coro.coro_chain
             .push((Rc::clone(code), SuspendedState { inner: state }));
     }
     if top_active {

@@ -11,7 +11,9 @@
 //! 每个组件一个迁出提交，提交内含全门（unit/judge/sweep）。
 
 use super::commands;
+use super::tip280;
 use super::varmap::{self, VarMap};
+use super::vm_exec;
 use crate::interp::varmap::FxHashedMap as HashMap;
 use crate::value::Value;
 use std::cell::Cell;
@@ -369,6 +371,45 @@ impl Default for ChildInterpState {
             #[cfg(feature = "std")]
             interp_path_names: HashMap::default(),
             interp_name_counter: Cell::new(0),
+        }
+    }
+}
+
+/// 协程面（勘定报告批次 F，2026-12-14 自 Interp 迁入）。
+/// 四字段一体（耦合族清单第 4 条）：在册协程表（`coroutines`）、
+/// 运行中协程上下文（`coro_ctx`）、挂起展开链（`coro_chain`）、
+/// 挂起展开的 CmdFrame 停放位（`coro_suspend_park`）——suspend/
+/// resume 一体搬运。
+pub(crate) struct CoroState {
+    /// Live coroutines (`coroutine name cmd` → record).  A suspended
+    /// record owns the coroutine's frames and the frozen bytecode-level
+    /// chain (innermost last); a running record is empty (state lives in
+    /// the `coro_ctx`).
+    pub(crate) coroutines: VarMap<crate::interp::commands::coro::Coroutine>,
+    /// Context of the coroutine currently RUNNING on this interpreter:
+    /// its record key, the frames-base at entry (frames above belong to
+    /// the coroutine) and the pending suspend value.
+    pub(crate) coro_ctx: Option<crate::interp::commands::coro::CoroCtx>,
+    /// Suspend chain: bytecode levels that unwound on
+    /// [`crate::error::Error::Suspend`] freeze their executor state here,
+    /// innermost first; the collector moves it into the coroutine record.
+    pub(crate) coro_chain: Vec<(Rc<rtcl_parser::ByteCode>, vm_exec::SuspendedState)>,
+    /// 协程挂起展开中的 CmdFrame 停放位（oo-22.3-6/X15）。cmd_yield/
+    /// cmd_yieldto 置位后，suspend 错误沿协程自身栈展开，各边界
+    /// （call_proc/catch/uplevel…）的 pop_cmd_frame 把弹出的帧改道
+    /// 入此栈（它们全部属于协程帧链——tclsh 的 CmdFrame 随 ExecEnv
+    /// 冻结同构）；collect_suspend 取走随记录冻结，resume 回放时压回
+    /// cmd_frames。None = 非挂起展开（pop 照常丢弃）。
+    pub(crate) coro_suspend_park: Option<Vec<tip280::CmdFrame>>,
+}
+
+impl Default for CoroState {
+    fn default() -> Self {
+        Self {
+            coroutines: VarMap::default(),
+            coro_ctx: None,
+            coro_chain: Vec::new(),
+            coro_suspend_park: None,
         }
     }
 }

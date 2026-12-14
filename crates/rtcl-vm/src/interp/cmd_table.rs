@@ -530,7 +530,7 @@ impl CommandTable {
                         "interp"
                     } else if in_map(&|k| interp.zlib.zlib_streams.contains_key(k)) {
                         "zlibStream"
-                    } else if in_map(&|k| interp.coroutines.contains_key(k)) {
+                    } else if in_map(&|k| interp.coro.coroutines.contains_key(k)) {
                         "coroutine"
                     } else {
                         let leaf = key.rsplit("::").next().unwrap_or(key.as_str());

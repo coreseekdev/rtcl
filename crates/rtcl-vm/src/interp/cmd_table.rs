@@ -528,7 +528,7 @@ impl CommandTable {
                         "alias"
                     } else if in_map(&|k| interp.interp_path_names.contains_key(k)) {
                         "interp"
-                    } else if in_map(&|k| interp.zlib_streams.contains_key(k)) {
+                    } else if in_map(&|k| interp.zlib.zlib_streams.contains_key(k)) {
                         "zlibStream"
                     } else if in_map(&|k| interp.coroutines.contains_key(k)) {
                         "coroutine"

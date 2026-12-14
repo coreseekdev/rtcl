@@ -1969,25 +1969,25 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if let Err(e) = super::interp_cmd::rename_bound(interp, &old_key, &new_key, func) {
             return Err(e);
         }
-        // Zlib stream commands carry state in `interp.zlib_streams` keyed by
+        // Zlib stream commands carry state in `interp.zlib.zlib_streams` keyed by
         // qualified command name — move/delete with `rename` (`info-40.14`).
-        let zold = if interp.zlib_streams.contains_key(&old_key) {
+        let zold = if interp.zlib.zlib_streams.contains_key(&old_key) {
             Some(old_key.clone())
         } else {
             let q = super::namespace::qualify(
                 interp.syms.borrow().get(interp.current_namespace),
                 &old_name,
             );
-            interp.zlib_streams.contains_key(&q).then_some(q)
+            interp.zlib.zlib_streams.contains_key(&q).then_some(q)
         };
         if let Some(zk) = zold {
-            if let Some(state) = interp.zlib_streams.remove(&zk) {
+            if let Some(state) = interp.zlib.zlib_streams.remove(&zk) {
                 if !new_key.is_empty() {
                     let znew = super::namespace::qualify(
                         interp.syms.borrow().get(interp.current_namespace),
                         &new_name,
                     );
-                    interp.zlib_streams.insert(znew, state);
+                    interp.zlib.zlib_streams.insert(znew, state);
                 }
             }
         }

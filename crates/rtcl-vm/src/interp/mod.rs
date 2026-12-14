@@ -42,6 +42,9 @@ pub(crate) mod varmap;
 // 模块顶部的 dead_code 暂免收窄到未接线句柄 API。
 pub(crate) mod vararena;
 pub(crate) mod tclhash;
+/// P2 组件分解（specs/P2-INTERP-COMPONENTS.md）：Interp 单体字段的
+/// 组件化载体——按勘定批次逐组件迁入。
+pub(crate) mod components;
 pub(crate) mod dbgtrace;
 pub(crate) mod cmd_table;
 pub(crate) mod tip280;
@@ -925,34 +928,11 @@ pub struct Interp {
     pub(crate) max_steps: Option<u64>,
     /// Last result.
     pub(crate) result: Value,
-    /// Package registry: name → version string.
+    /// `package` 命令族注册面（P2 批次 A 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；六字段一体迁入
+    /// [`components::PackageState`]，字段文档随迁）。
     #[cfg(feature = "package")]
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) packages: HashMap<String, String>,
-    /// `package ifneeded` 登记：name → [(version, script,
-    /// source_pkgindex)]（**注册序**——`package versions` 按 oracle 语义
-    /// 回放注册序，specs/package.allium
-    /// PackageIfneededVersionsListsRegistered；第三元 = 注册发生时正在
-    /// source 的 pkgIndex（`package files` 的归属凭证，oracle 跨 require
-    /// 归属同形）。require 在 provided 未命中时按最高满足版本取脚本执行。
-    #[cfg(feature = "package")]
-    pub(crate) packages_ifneeded:
-        HashMap<String, Vec<(String, String, Option<String>)>>,
-    /// pkgIndex 递归扫描的当前 source 对象（`package ifneeded` 登记时
-    /// 捕捉归属——扫描循环置位/清位）。
-    #[cfg(feature = "package")]
-    pub(crate) pkg_sourcing_pkgindex: Option<String>,
-    /// `package prefer`（latest|stable；oracle 默认 stable）。
-    #[cfg(feature = "package")]
-    pub(crate) package_prefer: String,
-    /// `package files` 追踪：name → 装载路径上 source 的文件（pkgIndex
-    /// 在前、包主脚本在后——oracle `package files msgcat` 钉形）。
-    #[cfg(feature = "package")]
-    pub(crate) package_files: HashMap<String, Vec<String>>,
-    /// `package unknown ?script?` —— 找不到包时的兜底处理器（init.tcl
-    /// 设 `::tcl::tm::UnknownHandler ::tclPkgUnknown`，tm 集成入口）。
-    #[cfg(feature = "package")]
-    pub(crate) package_unknown_handler: Option<String>,
+    pub(crate) pkg: components::PackageState,
     /// Current namespace ("::") at the global level.  `Rc<str>` — a proc
     /// call swaps this to the definition namespace and back, and the swap
     /// is a refcount bump rather than a heap copy; same for the frame's
@@ -1446,15 +1426,10 @@ pub struct Interp {
     #[cfg(feature = "io")]
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) transforms: HashMap<String, commands::chan_io::ChannelTransform>,
-    /// `zlib stream` objects keyed by their instance command name
-    /// (`::tcl::zlib::streamcmd_N`); `close` removes both the entry and
-    /// the command.  Unconditional: the zlib command family is a
-    /// Standard-cat builtin (no feature gating).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) zlib_streams: HashMap<String, commands::zlib::ZStreamState>,
-    /// `zlib stream` creation counter — names run streamcmd_1, _2, ...
-    /// (oracle-pinned: the first stream in an interp is streamcmd_1).
-    pub(crate) zlib_stream_seq: u64,
+    /// `zlib stream` 对象面（P2 批次 B-1 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；流表 + 命名序号一体迁入
+    /// [`components::ZlibState`]，字段文档随迁）。
+    pub(crate) zlib: components::ZlibState,
 }
 
 /// E 批退役：TimedEvent 迁线程级队列（eventloop::OwnedEvent——事件
@@ -1497,8 +1472,7 @@ impl Interp {
             ns_eval_keep: Vec::new(),
             ns_eval_keep_rebuild: Vec::new(),
             error_state: ErrorState::new(),
-            zlib_streams: HashMap::default(),
-            zlib_stream_seq: 0,
+            zlib: components::ZlibState::default(),
             trace_name1: None,
             line_offset: 0,
             cur_cmd_line: 0,
@@ -1570,17 +1544,7 @@ impl Interp {
             max_steps: None,
             result: Value::empty(),
             #[cfg(feature = "package")]
-            packages: HashMap::default(),
-            #[cfg(feature = "package")]
-            packages_ifneeded: HashMap::default(),
-            #[cfg(feature = "package")]
-            pkg_sourcing_pkgindex: None,
-            #[cfg(feature = "package")]
-            package_prefer: "stable".to_string(),
-            #[cfg(feature = "package")]
-            package_files: HashMap::default(),
-            #[cfg(feature = "package")]
-            package_unknown_handler: None,
+            pkg: components::PackageState::default(),
             current_namespace: syms.intern("::"),
             cmd_lookup_ns: None,
             cmd_lookup_in: None,
@@ -1682,7 +1646,7 @@ impl Interp {
             ("tcl::oo", "1.3.1"),
             ("tcl::zlib", "2.0.1"),
         ] {
-            interp.packages.insert(name.to_string(), ver.to_string());
+            interp.pkg.packages.insert(name.to_string(), ver.to_string());
         }
         // tclOO.c TclOOInit 的 initScript（oo-0.9 机制映射）：
         // `package ifneeded TclOO/tcl::oo 1.3.1 {# Already present, OK?}`
@@ -1690,7 +1654,7 @@ impl Interp {
         // tommath 等纯 provide 包 versions 为空的同形差异由此而来）。
         #[cfg(feature = "package")]
         for name in ["TclOO", "tcl::oo"] {
-            interp.packages_ifneeded.entry(name.to_string()).or_default().push((
+            interp.pkg.packages_ifneeded.entry(name.to_string()).or_default().push((
                 "1.3.1".to_string(),
                 "# Already present, OK?".to_string(),
                 None,

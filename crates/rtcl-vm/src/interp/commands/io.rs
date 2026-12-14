@@ -4632,6 +4632,25 @@ fn bytes_to_byte_str(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| b as char).collect()
 }
 
+/// -failindex 变量写入（EncodingConvertfromObjCmd/…toObjCmd 的
+/// Tcl_ObjSetVar2 面）：成功写 -1（TclNewIndexObj(TCL_INDEX_NONE)），
+/// 转换失败写失败位（decode = 字节位、encode = 字符位）。写失败按
+/// TCL_LEAVE_ERR_MSG 律上报。
+fn set_failindex(
+    interp: &mut Interp,
+    var: Option<&str>,
+    index: Option<usize>,
+) -> Result<()> {
+    if let Some(name) = var {
+        let v = match index {
+            Some(i) => Value::from_int(i as i64),
+            None => Value::from_int(-1),
+        };
+        interp.set_var(name, v)?;
+    }
+    Ok(())
+}
+
 pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
@@ -4766,10 +4785,10 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let from = args[1].as_str().ends_with("from");
             let sub = if from { "convertfrom" } else { "convertto" };
             // 9.1 双形（oracle 钉形）：`?enc? data`（缺省 = 系统编码）与
-            // 单 data 形；-profile/-failindex 选项面未实现（先按 oracle
-            // 选项错形回报）。
-            // Split form carries the invoked split name (ns_split
-            // forwarder context); flat form keeps `encoding <sub>`.
+            // 单 data 形。无参错形 = 平面头（ensemble 面 wrong-args，与
+            // f2/X15 普查一致）；选项吃尽后无 encoding+data 对 =
+            // **成员头** `::tcl::encoding::<sub>`（成员内 numArgsError，
+            // EncodingConvertParseOptions objv[0] 面）。
             let head = interp
                 .ns_split_head
                 .clone()
@@ -4778,33 +4797,67 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "wrong # args: should be \"{head} ?-profile profile? \
                  ?-failindex var? encoding data\" or \"{head} data\""
             );
-            // 选项解析（tcl 9.1 encoding-16.17 钉形：-profile/-failindex
-            // 在 encoding 名之前——`encoding convertto -profile 1 enc data`）。
-            let mut idx = 2usize;
-            while idx + 1 < args.len() {
-                match args[idx].as_str() {
-                    "-profile" | "-failindex" => idx += 2,
-                    _ => break,
-                }
-            }
-            let rest = &args[idx..];
+            let member_usage = format!(
+                "wrong # args: should be \"::tcl::encoding::{sub} \
+                 ?-profile profile? ?-failindex var? encoding data\" or \
+                 \"::tcl::encoding::{sub} data\""
+            );
+            // 选项解析（tclCmdAH.c EncodingConvertParseOptions 律：
+            // -profile/-failindex 在 encoding 名之前、可重复（后者胜）；
+            // 选项词吃尽即报 bad option、值吃尽无 encoding+data 对报
+            // wrong # args）。
+            let rest = &args[2..];
             if rest.is_empty() {
                 return Err(Error::Msg(usage));
             }
+            let mut profile = crate::encoding::EncProfile::Strict;
+            let mut fail_var: Option<String> = None;
+            if rest.len() >= 2 {
+                let mut i = 0usize;
+                while i < rest.len() - 2 {
+                    let which = match rest[i].as_str() {
+                        "-profile" => 0u8,
+                        "-failindex" => 1u8,
+                        other => {
+                            super::list::set_error_code(
+                                interp,
+                                &ec::lookup_index_option(other),
+                            );
+                            return Err(Error::Msg(format!(
+                                "bad option \"{}\": must be -profile or -failindex",
+                                other
+                            )));
+                        }
+                    };
+                    i += 1;
+                    if i == rest.len() - 2 {
+                        return Err(Error::Msg(member_usage));
+                    }
+                    let val = rest[i].as_str();
+                    match which {
+                        0 => {
+                            profile = match crate::encoding::profile_from_name(val) {
+                                Some(p) => p,
+                                None => {
+                                    super::list::set_error_code(
+                                        interp,
+                                        "TCL ENCODING PROFILE",
+                                    );
+                                    return Err(Error::Msg(format!(
+                                        "bad profile name \"{}\": must be replace, strict, or tcl8",
+                                        val
+                                    )));
+                                }
+                            };
+                        }
+                        _ => fail_var = Some(val.to_string()),
+                    }
+                    i += 1;
+                }
+            }
             let name = match rest.len() {
                 1 => interp.channels.system_encoding.clone(),
-                2 => rest[0].as_str().to_string(),
-                _ => {
-                    let opt = rest[0].as_str();
-                    super::list::set_error_code(
-                        interp,
-                        &ec::lookup_index_option(&opt),
-                    );
-                    return Err(Error::Msg(format!(
-                        "bad option \"{}\": must be -profile or -failindex",
-                        opt
-                    )));
-                }
+                _ => rest[rest.len() - 2].as_str().to_string(),
             };
             if !crate::encoding::known(&name) {
                 super::list::set_error_code(
@@ -4813,27 +4866,64 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 );
                 return Err(Error::Msg(format!("unknown encoding \"{}\"", name)));
             }
-            let data = rest[rest.len() - 1].as_str();
+            let data_val = &rest[rest.len() - 1];
+            let data = data_val.as_str();
             if !from {
                 // 字节级读落地（rep 纯度面，pin5 then_enc oracle 钉形：
                 // no-rep match 变量经 encoding convertto → string 1）。
-                rest[rest.len() - 1].materialize_str_rep();
+                data_val.materialize_str_rep();
+            } else {
+                // convertfrom 数据参 = 字节串（Tcl_GetBytesFromObj 律）：
+                // >0xFF 码点报 `expected code point values below 0xff but
+                // value at byte offset <i> was 0x<cp>`（EC
+                // TCL VALUE BYTES——与 binary encode hex 同一机制族）。
+                for (i, c) in data.chars().enumerate() {
+                    let cp = rtcl_unicode::surrogate_from_internal(c)
+                        .unwrap_or_else(|| c as u32);
+                    if cp > 0xFF {
+                        super::list::set_error_code(interp, ec::TCL_VALUE_BYTES);
+                        return Err(Error::Msg(format!(
+                            "expected code point values below 0xff but value at byte offset {i} was 0x{cp:x}"
+                        )));
+                    }
+                }
             }
             if from {
                 let bytes = byte_str_to_bytes(data);
-                match crate::encoding::decode_checked(&bytes, &name) {
-                    Ok(s) => Ok(Value::from_str(&s)),
-                    Err(e) => {
-                        super::list::set_error_code(interp, &e.error_code());
-                        Err(Error::Msg(e.message()))
+                match crate::encoding::decode_prof(&bytes, &name, profile) {
+                    Ok(s) => {
+                        set_failindex(interp, fail_var.as_deref(), None)?;
+                        Ok(Value::from_str(&s))
+                    }
+                    Err((e, partial)) => {
+                        if let Some(var) = fail_var.as_deref() {
+                            // -failindex 面：转换错误不报错——返回已解码
+                            // 前缀 + 失败字节位（oracle fiDecPart 钉形）。
+                            set_failindex(interp, Some(var), Some(e.index()))?;
+                            Ok(Value::from_str(&partial))
+                        } else {
+                            super::list::set_error_code(interp, &e.error_code());
+                            Err(Error::Msg(e.message()))
+                        }
                     }
                 }
             } else {
-                match crate::encoding::encode_checked(data, &name) {
-                    Ok(bytes) => Ok(Value::from_str(&bytes_to_byte_str(&bytes))),
-                    Err(e) => {
-                        super::list::set_error_code(interp, &e.error_code());
-                        Err(Error::Msg(e.message()))
+                match crate::encoding::encode_prof(data, &name, profile) {
+                    Ok(bytes) => {
+                        set_failindex(interp, fail_var.as_deref(), None)?;
+                        Ok(Value::from_str(&bytes_to_byte_str(&bytes)))
+                    }
+                    Err((e, partial)) => {
+                        if let Some(var) = fail_var.as_deref() {
+                            // encode 失败位 = **字符** index（oracle
+                            // failEncPart "ab€cd" → v=2 钉形；ConvError::Char
+                            // 的 index 即字符位）。
+                            set_failindex(interp, Some(var), Some(e.index()))?;
+                            Ok(Value::from_str(&bytes_to_byte_str(&partial)))
+                        } else {
+                            super::list::set_error_code(interp, &e.error_code());
+                            Err(Error::Msg(e.message()))
+                        }
                     }
                 }
             }

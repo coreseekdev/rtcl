@@ -79,6 +79,22 @@
 - **反射通道写面接入编码判废单源**（strict EILSEQ 前缀留存 + written 按字符数 drain——is_char_boundary panic 修复；encode_output_chunk 与写阶段机同一单源）。
 - 门禁：unit 919/919（+rtcl-parser）、judge 97/97、sweep 0、probes 603/1（pkgconfig 既有）、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、chan 42/42、oo 372/0、string 693/0、fCmd 231/0、io 480/0 全保持。移交记录：string-4.16 子句形/format %x 桥字符渲染/chan create handler 过程名拼写（X15 面）——三小面已列清单。
 
+### N1 轮已合入（feat/n1-package-safe @ b9787f70 经 ac32ae48 合流，2026-12-14）
+
+- **package.test 149 失败 → 2**（403/393/8/2；oracle 395/0）：tclPkg.c 逐函数移植（check_version 段位语法/compare_versions 兼容下界/requirement 语法/require SelectPackage 三态+循环依赖+最高满足/unknown 链原文拼接/provide 冲突/present 不装载/ifneeded 等值/prefer 粘性/names 含 ifneeded/-exact 严格/错误码五形）。
+- **safe.test 135 → 6、safe-stock 11 → 2**：safe 链总根因修复（//zipfs: file 谓词走挂载表——file exists/readable 探测链总根因）、var 元素键 `::` ns 分段错切（split_ns_tail_elem 单源）、别名 `::` 调用词双引擎、孙 owner=holder 直持者、BadEnsembleSubcommand backstop、make_safe boot 泄漏摘除、encoding system 限设、InitAutoPath。
+- 冲突合流纪律实例：N1 的 tclPkg.c 移植语义 × P2 的 PackageState 组件结构（状态访问路由 interp.pkg.*）；mod.rs 字段区两处小改（package_inprogress + prefer env 默认）与 P2 组件族文本冲突按行保真解。
+- 门禁：package 393/2、unit 922/922、judge 97/97、sweep 0、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、string 693/0、oo 372/0、io 480/0 全保持。
+- 移交记录：package-3.54（yield 在 ifneeded 脚本内——N3 占用面）；safe 余 6/2 = 套件态+安装布局环境归因（已记录）。
+
+### N1 轮已合入（feat/n1-package-safe @ b9787f70 经 ac32ae48 合流，2026-12-14）
+
+- **package.test 149 失败 → 2**（403/393/8/2；oracle 395/0）：tclPkg.c 逐函数移植（check_version 段位语法/compare_versions 兼容下界/requirement 语法/require SelectPackage 三态+循环依赖+最高满足/unknown 链原文拼接/provide 冲突/present 不装载/ifneeded 等值/prefer 粘性/names 含 ifneeded/-exact 严格/错误码五形）。
+- **safe.test 135 → 6、safe-stock 11 → 2**：safe 链总根因修复（//zipfs: file 谓词走挂载表——file exists/readable 探测链总根因）、var 元素键 `::` ns 分段错切（split_ns_tail_elem 单源）、别名 `::` 调用词双引擎、孙 owner=holder 直持者、BadEnsembleSubcommand backstop、make_safe boot 泄漏摘除、encoding system 限设、InitAutoPath。
+- 冲突合流纪律实例：N1 的 tclPkg.c 移植语义 × P2 的 PackageState 组件结构（状态访问路由 interp.pkg.*）；mod.rs 字段区两处小改（package_inprogress + prefer env 默认）与 P2 组件族文本冲突按行保真解。
+- 门禁：package 393/2、unit 922/922、judge 97/97、sweep 0、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、string 693/0、oo 372/0、io 480/0 全保持。
+- 移交记录：package-3.54（yield 在 ifneeded 脚本内——N3 占用面）；safe 余 6/2 = 套件态+安装布局环境归因（已记录）。
+
 ### G2 轮已合入（三面全收，2026-12-13/14）
 
 - **通道写孤立代理判废单源**：字节透明编码面写桥字符 → EILSEQ（strict EILSEQ + tcl8/replace 出字表协调）；**VT(0x0b) 归位词间空白**（tclCharTypeTable TYPE_SPACE 单律——原语 skip_command/is_word_trailer 与 expr mirror 同步对齐 oracle）；探针 g2_chan_surrogate_write/g2_vt_word_space/g2_buffered_readevent 先红后绿。

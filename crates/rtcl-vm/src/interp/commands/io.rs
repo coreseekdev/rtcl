@@ -5367,6 +5367,9 @@ fn byte_str_to_bytes(data: &str) -> Vec<u8> {
 
 /// Vec<u8> → 字节串（每字节一个 0..255 的字符）。
 fn bytes_to_byte_str(bytes: &[u8]) -> String {
+    // convertto 结果 = ByteArray，串表示 = 逐字节 Latin-1（oracle
+    // 实跑钉形 2026-12-14：utf-8 编码结果 5AC3A0C280 的串面回读即
+    // 5A E0 80——byte array 串面每字节一字）。
     bytes.iter().map(|&b| b as char).collect()
 }
 
@@ -5504,20 +5507,33 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             if args.len() == 3 {
+                // Tcl_SetEncodingSearchPath 律（tclCmdAH.c:756-765，N2
+                // 2026-12-14）：非法 list → "expected directory list but
+                // got \"%s\"" + TCL OPERATION ENCODING BADPATH；合法 =
+                // **回显 dirList**（EncodingDirsObjCmd 的 SetObjResult
+                // dirListObj 支）。
+                let list = match Value::from_str(args[2].as_str()).as_list_strict() {
+                    Ok(l) => l,
+                    Err(_) => {
+                        super::list::set_error_code(interp, "TCL OPERATION ENCODING BADPATH");
+                        return Err(Error::Msg(format!(
+                            "expected directory list but got \"{}\"",
+                            args[2].as_str()
+                        )));
+                    }
+                };
                 interp.channels.encoding_dirs = args[2].as_str().to_string();
                 // tclsh 的 encoding dirs 是进程级搜索路径：同步 .enc 表
                 // 后端并清空已加载缓存。
-                let list = Value::from_str(args[2].as_str())
-                    .as_list()
-                    .unwrap_or_else(|| vec![args[2].clone()]);
                 let dirs: Vec<String> =
                     list.iter().map(|v| v.as_str().to_string()).collect();
                 crate::encoding::set_table_dirs(&dirs);
-                return Ok(Value::empty());
+                return Ok(args[2].clone());
             }
-            Ok(Value::from_list(&[Value::from_str(
-                &interp.channels.encoding_dirs.clone(),
-            )]))
+            // getter = Tcl_GetEncodingSearchPath（存的列表对象原样回）——
+            // rtcl 存的是列表形字符串，按**列表值**回（原 from_list 单元
+            // 包裹 = 87b69745be 的 {\{not\ a\ list /temp} 双包裹钉形）。
+            Ok(Value::from_str(&interp.channels.encoding_dirs.clone()))
         }
         "convertfrom" | "convertto" => {
             let from = args[1].as_str().ends_with("from");
@@ -5610,11 +5626,12 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 字节级读落地（rep 纯度面，pin5 then_enc oracle 钉形：
                 // no-rep match 变量经 encoding convertto → string 1）。
                 data_val.materialize_str_rep();
-            } else {
+            } else if data_val.bytes_rep().is_none() {
                 // convertfrom 数据参 = 字节串（Tcl_GetBytesFromObj 律）：
-                // >0xFF 码点报 `expected code point values below 0xff but
-                // value at byte offset <i> was 0x<cp>`（EC
-                // TCL VALUE BYTES——与 binary encode hex 同一机制族）。
+                // **串**实参 >0xFF 码点报 `expected code point values below
+                // 0xff but value at byte offset <i> was 0x<cp>`（EC
+                // TCL VALUE BYTES）；byte-array 实参（testbytestring 面）
+                // 原始字节直取**无判废**（GetBytes 的 ByteArray 分支）。
                 for (i, c) in data.chars().enumerate() {
                     let cp = rtcl_unicode::surrogate_from_internal(c)
                         .unwrap_or_else(|| c as u32);
@@ -5627,7 +5644,12 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
             if from {
-                let bytes = byte_str_to_bytes(data);
+                // byte-array 实参 = 原始字节直取（lenient 串表示不经
+                // 重映射——testbytestring 0x80-0x9F 面字节保真）。
+                let bytes = match data_val.bytes_rep() {
+                    Some(b) => b.to_vec(),
+                    None => byte_str_to_bytes(data),
+                };
                 match crate::encoding::decode_prof(&bytes, &name, profile) {
                     Ok(s) => {
                         set_failindex(interp, fail_var.as_deref(), None)?;
@@ -5653,10 +5675,16 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                     Err((e, partial)) => {
                         if let Some(var) = fail_var.as_deref() {
-                            // encode 失败位 = **字符** index（oracle
-                            // failEncPart "ab€cd" → v=2 钉形；ConvError::Char
-                            // 的 index 即字符位）。
-                            set_failindex(interp, Some(var), Some(e.index()))?;
+                            // encode 失败位 = **源 UTF-8 字节偏**（C
+                            // errorLocation = nBytesProcessed——源已消费字
+                            // 节数 = 失败字符的首字节偏；消息面仍字符位
+                            // ——Tcl_NumUtfChars 律）。
+                            let byte_off = data
+                                .char_indices()
+                                .nth(e.index())
+                                .map(|(bi, _)| bi)
+                                .unwrap_or(data.len());
+                            set_failindex(interp, Some(var), Some(byte_off))?;
                             Ok(Value::from_str(&bytes_to_byte_str(&partial)))
                         } else {
                             super::list::set_error_code(interp, &e.error_code());

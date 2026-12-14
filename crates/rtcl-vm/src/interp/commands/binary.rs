@@ -54,6 +54,9 @@ fn check_latin1(interp: &mut Interp, s: &str) -> Result<()> {
 /// Bytes → string: one character per byte (latin-1), so the mapping is
 /// invertible.
 fn bytes_to_string(bytes: &[u8]) -> String {
+    // ByteArray 串表示 = 逐字节 Latin-1（oracle 实跑钉形 2026-12-14：
+    // binary format H* 5AE080 的 string index 2 = U+0080——byte array 的
+    // 串面每字节一字；testbytestring 的 lenient 面归其自有构造器）。
     bytes.iter().map(|&b| char::from_u32(b as u32).unwrap()).collect()
 }
 

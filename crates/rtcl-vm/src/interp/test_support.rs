@@ -27,10 +27,26 @@ pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value>
     }
     // 输入按**字节**扫描：byte-array 实参取其原始字节（不重编码），
     // 普通字符串取 UTF-8 串表示字节——tclTest.c 同层面对字节串解析
-    // \xNN；其余字节原样通过。
+    // \xNN；其余字节原样通过。>0xFF 码点报
+    // `expected code point values below 0xff but value at byte offset <i>
+    // was 0x<cp>`（EC TCL VALUE BYTES——encoding-24.16 钉形 2026-12-14；
+    // offset = 源 UTF-8 字节偏，与 encoding convertfrom 的 GetBytes
+    // 判废同一机制族）。
     let raw: Vec<u8> = match args[1].bytes_rep() {
         Some(b) => b.to_vec(),
-        None => args[1].as_str().as_bytes().to_vec(),
+        None => {
+            let s = args[1].as_str();
+            for (bi, c) in s.char_indices() {
+                let cp = rtcl_unicode::surrogate_from_internal(c)
+                    .unwrap_or_else(|| c as u32);
+                if cp > 0xFF {
+                    return Err(Error::Msg(format!(
+                        "expected code point values below 0xff but value at byte offset {bi} was 0x{cp:x}"
+                    )));
+                }
+            }
+            s.as_bytes().to_vec()
+        }
     };
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -56,8 +72,10 @@ pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value>
             i += 1;
         }
     }
-    // 原始字节 → byte-array 值（Tcl_Obj 双表示：不要求合法 UTF-8）。
-    Ok(Value::from_bytes(out))
+    // 原始字节 → **字符串载荷** 值（tclTest.c 造的是带非法 UTF-8 的
+    // 字符串对象——串面走 Tcl_UtfToUniChar 宽容律，字节面 bytes_rep
+    // 取原始字节；encoding-24.17 钉形 2026-12-14）。
+    Ok(Value::from_string_bytes(out))
 }
 
 /// Register test-support commands behind the feature flag.

@@ -831,7 +831,14 @@ fn decode_utf8_prof(bytes: &[u8], prof: EncProfile) -> Result<String, (ConvError
 /// cp1252 字节字符。
 fn decode_cesu8_prof(bytes: &[u8], prof: EncProfile) -> Result<String, (ConvError, String)> {
     if prof == EncProfile::Strict {
-        return decode_cesu8(bytes, true).map_err(|e| (e, String::new()));
+        // strict 错误携带已解码前缀（-failindex 面——C 的部分输出律：
+        // prefix 由合法序列构成，lenient 解码即 prefix 本身）。
+        return decode_cesu8(bytes, true).map_err(|e| {
+            let ix = e.index().min(bytes.len());
+            let prefix = decode_cesu8_prof(&bytes[..ix], EncProfile::Tcl8)
+                .unwrap_or_default();
+            (e, prefix)
+        });
     }
     let mut out = String::new();
     let mut i = 0usize;
@@ -840,6 +847,18 @@ fn decode_cesu8_prof(bytes: &[u8], prof: EncProfile) -> Result<String, (ConvErro
         if b < 0x80 {
             out.push(b as char);
             i += 1;
+            continue;
+        }
+        // C0 80 特列（UtfToCesu8Proc 的 ENCODING_INPUT 支——tclEncoding.c
+        // 3041-3057，N2/encoding 15.26 钉形 2026-12-14）：tcl8 = NUL 字符
+        // （modified UTF-8 NUL）；replace = 单 FFFD；strict = Err（既有
+        // strict 面 15.28 同位）。
+        if b == 0xC0 && bytes.get(i + 1) == Some(&0x80) && prof != EncProfile::Strict {
+            match prof {
+                EncProfile::Replace => out.push('\u{FFFD}'),
+                _ => out.push('\0'),
+            }
+            i += 2;
             continue;
         }
         // 3 字节窗（ED 全窗：代理形按轮廓出字符/FFFD）。
@@ -985,6 +1004,19 @@ fn decode_ucs2_prof(bytes: &[u8], be: bool, prof: EncProfile) -> Result<String, 
     let mut i = 0usize;
     while i + 1 < bytes.len() {
         let u = unit16(bytes, i, be);
+        if (0xD800..0xDC00).contains(&u)
+            && i + 3 < bytes.len()
+            && (0xDC00..0xE000).contains(&unit16(bytes, i + 2, be))
+        {
+            // 代理对合成（Ucs2ToUtfProc 的对读律——encoding-16.5 钉形
+            // 2026-12-14：D8D8 DCDC → U+460DC，三轮廓同）。
+            let hi = u - 0xD800;
+            let lo = unit16(bytes, i + 2, be) - 0xDC00;
+            let cp = 0x10000 + (hi << 10) + lo;
+            out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+            i += 4;
+            continue;
+        }
         if (0xD800..0xE000).contains(&u) {
             match prof {
                 EncProfile::Strict => {
@@ -1069,12 +1101,16 @@ fn decode_utf32_prof(bytes: &[u8], be: bool, prof: EncProfile) -> Result<String,
 fn decode_ascii_prof(bytes: &[u8], prof: EncProfile) -> Result<String, (ConvError, String)> {
     match prof {
         EncProfile::Strict => {
+            // strict 错误携带已解码前缀（-failindex 面——oracle fiDecPart
+            // 律：返回 "A" + 失败位 1，N2/encoding 19.5 钉形）。
+            let mut out = String::with_capacity(bytes.len());
             for (i, &b) in bytes.iter().enumerate() {
                 if b > 0x7F {
-                    return Err((ConvError::Byte { index: i, byte: b }, String::new()));
+                    return Err((ConvError::Byte { index: i, byte: b }, out));
                 }
+                out.push(b as char);
             }
-            Ok(bytes.iter().map(|&b| b as char).collect())
+            Ok(out)
         }
         EncProfile::Replace => Ok(bytes
             .iter()
@@ -1105,7 +1141,16 @@ pub fn decode_prof(
         "ucs-2be" => decode_ucs2_prof(bytes, true, prof),
         "utf-32" | "utf-32le" => decode_utf32_prof(bytes, false, prof),
         "utf-32be" => decode_utf32_prof(bytes, true, prof),
-        _ => Ok(decode(bytes, enc)),
+        _ => {
+            // 表/转义编码：轮廓面 = TableToUtfProc/EscapeToUtfProc 移植
+            //（N2/encoding 2026-12-14）；无表（iconv 兜底域）回落既有
+            // 宽松面。
+            #[cfg(feature = "std")]
+            if let Some(codec) = table::load(enc) {
+                return codec.decode_prof(bytes, prof);
+            }
+            Ok(decode(bytes, enc))
+        }
     }
 }
 
@@ -1244,9 +1289,13 @@ pub fn encode_prof(
         }
         return Ok(out);
     }
-    // 表/iconv 编码：strict = 既有桥判废（partial = 前缀编码）+ lenient
-    // 兜底；replace/tcl8 = lenient 兜底（'?' fallback 字节面——oracle
-    // isoT8 = 3f 钉形；宽表 strict 判废 = 记录残差）。
+    // 表/转义编码：轮廓面 = TableFromUtfProc/EscapeFromUtfProc 移植
+    //（N2/encoding 2026-12-14——strict 表 miss Err、replace/tcl8 fallback
+    // word）。无表（iconv 兜底域）保持既有桥判废 + lenient 兜底。
+    #[cfg(feature = "std")]
+    if let Some(codec) = table::load(enc) {
+        return codec.encode_prof(text, prof);
+    }
     if prof == EncProfile::Strict {
         for (idx, c) in text.chars().enumerate() {
             if let Some(surrogate) = rtcl_unicode::surrogate_from_internal(c) {
@@ -1275,6 +1324,8 @@ pub fn encode_prof(
 // 子表名+转义字节）。仅 std 构建可用；wasm/无文件系统回退 iconv。
 #[cfg(feature = "std")]
 mod table {
+    use super::{ConvError, EncProfile};
+    use crate::channel::tcl8_byte_char;
     use crate::interp::varmap::FxHashedMap as HashMap;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -1428,6 +1479,126 @@ mod table {
                 }
             }
             out
+        }
+
+        /// `TableToUtfProc` 的轮廓移植（tclEncoding.c:4252，N2/encoding
+        /// 2026-12-14）：strict = 非法位 Err（index = 已消费字节数——无效
+        /// 对在**尾字节位**、截断首字节/无效单字节在自身位；byte = 该位
+        /// 字节）；replace = FFFD（无效对回退尾字节再单字节处理——两
+        /// FFFD 钉形）；tcl8 = 原字节字符（截断首字节不落 cp1252
+        /// ——[1355b9a874]；无效对/单字节经 TclUtfToUniChar = cp1252 律）。
+        pub fn decode_prof(
+            &self,
+            bytes: &[u8],
+            prof: EncProfile,
+        ) -> Result<String, (ConvError, String)> {
+            let mut out = String::new();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let b = bytes[i] as usize;
+                if self.prefix[b] {
+                    if i + 1 >= bytes.len() {
+                        // 截断首字节（整串转换 = END 语境）。
+                        match prof {
+                            EncProfile::Strict => {
+                                return Err((ConvError::Byte { index: i, byte: bytes[i] }, out))
+                            }
+                            EncProfile::Replace => out.push('\u{FFFD}'),
+                            // 首字节截断：不落 cp1252（[1355b9a874]）。
+                            _ => out.push(bytes[i] as char),
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    let ch = self
+                        .to[b]
+                        .as_ref()
+                        .map(|p| p[bytes[i + 1] as usize])
+                        .unwrap_or(0);
+                    // C 律：++src 消费尾字节后停住——strict 错误位 = **尾字
+                    // 节位**（jis0208 7879 → index 1 '\x79' 钉形）；replace/
+                    // tcl8 = FFFD/尾字节字符 + 回退尾字节单字节重处理
+                    //（src-- → src++ 律——尾字节在 D 表仍是 prefix 字节 →
+                    // 截断形第二 FFFD/'y' 钉形）。
+                    if ch == 0 && b != 0 {
+                        match prof {
+                            EncProfile::Strict => {
+                                return Err((
+                                    ConvError::Byte { index: i + 1, byte: bytes[i + 1] },
+                                    out,
+                                ))
+                            }
+                            EncProfile::Replace => {
+                                out.push('\u{FFFD}');
+                                i += 1;
+                            }
+                            // tcl8 = 首字节字符（C chbuf[0] = byte——lead，
+                            // 78 → 'x' 钉形；cp1252 律同 TclUtfToUniChar）。
+                            _ => {
+                                out.push(tcl8_byte_char(bytes[i]));
+                                i += 1;
+                            }
+                        }
+                    } else {
+                        out.push(char::from_u32(ch as u32).unwrap_or('\u{FFFD}'));
+                        i += 2;
+                    }
+                } else {
+                    let ch = self.page0(b);
+                    i += 1;
+                    if ch == 0 && b != 0 {
+                        // 无效单字节（src 未消费——错误位 = 自身位）。
+                        match prof {
+                            EncProfile::Strict => {
+                                return Err((
+                                    ConvError::Byte { index: i - 1, byte: bytes[i - 1] },
+                                    out,
+                                ))
+                            }
+                            EncProfile::Replace => out.push('\u{FFFD}'),
+                            _ => out.push(tcl8_byte_char(bytes[i - 1])),
+                        }
+                    } else {
+                        out.push(char::from_u32(ch as u32).unwrap_or('\u{FFFD}'));
+                    }
+                }
+            }
+            Ok(out)
+        }
+
+        /// `TableFromUtfProc` 的轮廓移植（tclEncoding.c:4380）：strict =
+        /// 表 miss 字符 Err（Char index = 字符序数——消息面；-failindex 变
+        /// 位 = 源 UTF-8 字节偏，由 io 层自 Char index 推）；replace/tcl8
+        /// = fallback word（两轮廓同——C 4450 行）；>U+FFFF 全 miss。
+        pub fn encode_prof(
+            &self,
+            text: &str,
+            prof: EncProfile,
+        ) -> Result<Vec<u8>, (ConvError, Vec<u8>)> {
+            let mut out = Vec::with_capacity(text.len());
+            for (char_ordinal, c) in text.chars().enumerate() {
+                let u0 = rtcl_unicode::surrogate_from_internal(c).unwrap_or(c as u32);
+                let word = if u0 <= 0xFFFF && u0 != 0 {
+                    self.from.get(&(u0 as u16)).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                let word = if word == 0 && u0 != 0 {
+                    if prof == EncProfile::Strict {
+                        return Err((ConvError::Char { index: char_ordinal, ch: u0 }, out));
+                    }
+                    self.fallback
+                } else {
+                    word
+                };
+                if self.prefix[(word >> 8) as usize] {
+                    out.push((word >> 8) as u8);
+                    out.push(word as u8);
+                } else {
+                    out.push(word as u8);
+                }
+            }
+            Ok(out)
         }
     }
 
@@ -1630,6 +1801,139 @@ mod table {
                 ))
             }
         }
+
+        /// `EscapeToUtfProc` 的轮廓移植（tclEncoding.c:4708，N2/encoding
+        /// 2026-12-14）：strict = 未知/拆散转义（END 语境）与截断子表对
+        /// 均 Err（index = 转义/首字节位）；replace 与 tcl8 同 FFFD 面
+        /// （C 4902——"Tcl8 was broken in this regard"：截断对两轮廓同
+        /// FFFD，非原字节）。
+        pub fn decode_prof(
+            &self,
+            bytes: &[u8],
+            prof: EncProfile,
+        ) -> Result<String, (ConvError, String)> {
+            let mut out = String::with_capacity(bytes.len());
+            let mut i = 0usize;
+            let mut state = 0usize;
+            while i < bytes.len() {
+                let b = bytes[i] as usize;
+                if self.prefix[b] {
+                    let cur = &bytes[i..];
+                    if !self.init.is_empty() && cur.starts_with(&self.init) {
+                        i += self.init.len();
+                        continue;
+                    }
+                    if !self.fin.is_empty() && cur.starts_with(&self.fin) {
+                        i += self.fin.len();
+                        continue;
+                    }
+                    let mut matched = false;
+                    let mut partial = false;
+                    let mut longest = self.init.len().max(self.fin.len());
+                    for (si, (seq, _)) in self.subs.iter().enumerate() {
+                        longest = longest.max(seq.len());
+                        if cur.starts_with(seq) {
+                            state = si;
+                            i += seq.len();
+                            matched = true;
+                            break;
+                        }
+                        if seq.starts_with(cur) {
+                            partial = true;
+                        }
+                    }
+                    if matched {
+                        continue;
+                    }
+                    // 未知/拆散转义（整串转换 = END 语境）：strict 报转义
+                    // 首位；lenient = FFFD + 跳 longest（C 4852-4857）；
+                    // 拆散形（有候选序列前缀）= 消费到串尾（C END 支同
+                    // FFFD，src = srcEnd）。
+                    match prof {
+                        EncProfile::Strict => {
+                            return Err((ConvError::Byte { index: i, byte: bytes[i] }, out))
+                        }
+                        _ => {
+                            out.push('\u{FFFD}');
+                            if partial {
+                                i = bytes.len();
+                            } else {
+                                i += longest.min(cur.len()).max(1);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let table = &self.subs[state].1;
+                if table.prefix[b] {
+                    if i + 1 >= bytes.len() {
+                        // 截断子表对（C 4876-4882 + 4896-4917）：strict 报
+                        // 首字节位；lenient = FFFD（replace/tcl8 同）。
+                        match prof {
+                            EncProfile::Strict => {
+                                return Err((ConvError::Byte { index: i, byte: bytes[i] }, out))
+                            }
+                            _ => out.push('\u{FFFD}'),
+                        }
+                        i = bytes.len();
+                        continue;
+                    }
+                    let ch = table
+                        .to[b]
+                        .as_ref()
+                        .map(|p| p[bytes[i + 1] as usize])
+                        .unwrap_or(0);
+                    out.push(char::from_u32(ch as u32).unwrap_or('\0'));
+                    i += 2;
+                } else {
+                    let ch = table.page0(b);
+                    out.push(char::from_u32(ch as u32).unwrap_or('\0'));
+                    i += 1;
+                }
+            }
+            Ok(out)
+        }
+
+        /// `EscapeFromUtfProc` 的轮廓移植：strict = 任一字符全子表 miss →
+        /// Err（消息面 = 字符序数；-failindex 变位由 io 层自 Char index
+        /// 推源字节偏；partial = 前缀的 lenient 编码——错误中断在终序
+        /// 列写出前（C 的 END 尾序只在成功完成时写））；replace/tcl8 =
+        /// 既有 fallback 面（lenient encode）。
+        pub fn encode_prof(
+            &self,
+            text: &str,
+            prof: EncProfile,
+        ) -> Result<Vec<u8>, (ConvError, Vec<u8>)> {
+            if prof == EncProfile::Strict {
+                for (char_ordinal, c) in text.chars().enumerate() {
+                    let u0 = rtcl_unicode::surrogate_from_internal(c).unwrap_or(c as u32);
+                    let hit = u0 != 0
+                        && u0 <= 0xFFFF
+                        && self
+                            .subs
+                            .iter()
+                            .any(|(_, t)| t.from.get(&(u0 as u16)).copied().unwrap_or(0) != 0);
+                    if !hit {
+                        let prefix: String =
+                            text.chars().take(char_ordinal).collect();
+                        // partial = 前缀编码去终序（C 中断面无 ESC(B/SI 尾）。
+                        let mut partial = self.encode(&prefix, true);
+                        if !self.fin.is_empty()
+                            && partial.ends_with(&self.fin)
+                        {
+                            partial.truncate(partial.len() - self.fin.len());
+                        }
+                        if !self.subs[0].0.is_empty()
+                            && partial.ends_with(&self.subs[0].0)
+                        {
+                            partial.truncate(partial.len() - self.subs[0].0.len());
+                        }
+                        return Err((ConvError::Char { index: char_ordinal, ch: u0 }, partial));
+                    }
+                }
+            }
+            Ok(self.encode(text, true))
+        }
     }
 
     pub enum Codec {
@@ -1658,6 +1962,31 @@ mod table {
             match self {
                 Codec::Table(t) => t.decode_step(bytes),
                 Codec::Escape(e) => e.decode_step(bytes, state),
+            }
+        }
+        /// 整串轮廓解码（`encoding convertfrom -profile` 的表/转义路由，
+        /// N2/encoding 2026-12-14）。
+        pub fn decode_prof(
+            &self,
+            bytes: &[u8],
+            prof: EncProfile,
+        ) -> Result<String, (ConvError, String)> {
+            match self {
+                Codec::Table(t) => t.decode_prof(bytes, prof),
+                Codec::Escape(e) => e.decode_prof(bytes, prof),
+            }
+        }
+        /// 整串轮廓编码（`encoding convertto -profile` 的表/转义路由）。
+        pub fn encode_prof(
+            &self,
+            text: &str,
+            prof: EncProfile,
+        ) -> Result<Vec<u8>, (ConvError, Vec<u8>)> {
+            match self {
+                Codec::Table(t) => t.encode_prof(text, prof),
+                // EscapeFromUtfProc：strict 与表同律（未知字符 → fallback
+                // 面；strict → Err）；replace/tcl8 → fallback（C 4550 同支）。
+                Codec::Escape(e) => e.encode_prof(text, prof),
             }
         }
     }

@@ -2383,17 +2383,27 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Build a per-match list element: the group's text, or its
     // inclusive `start end` index pair under -indices.
+    //
+    // rep 纯度面（tclCmdMZ.c Tcl_RegexpObjCmd 构造位，
+    // rep_result_bits91 钉形）：-inline 匹配元素 = Tcl_GetRange 结果
+    // ——regexp 引擎把主体转 unicode 表示后 GetRange 走
+    // Tcl_NewUnicodeObj → **string 型、无字节表示**（与 match 变量同
+    // 律）；空组元素（z* 空匹配）= TclNewObj 空对象（pure + 字节面
+    // tclEmptyString）；-indices 元素 = Tcl_NewListObj(2, objs) →
+    // **2 元 canonical list**（list、无字节表示——rtcl 从 "S E" 串改
+    // 出列表形，内容渲染恒同）。
     let group_elem = |groups: &GroupRanges, j: usize| -> Value {
         match groups.get(j).and_then(|g| *g) {
             Some((s, e)) => {
                 if indices {
-                    Value::from_str(&format!(
-                        "{} {}",
-                        byte_to_char(full_string, s) as i64 + index_delta,
-                        byte_to_char(full_string, e) as i64 - 1 + index_delta
-                    ))
+                    Value::from_list(&[
+                        Value::from_int(byte_to_char(full_string, s) as i64 + index_delta),
+                        Value::from_int(byte_to_char(full_string, e) as i64 - 1 + index_delta),
+                    ])
+                } else if s < e {
+                    Value::new_string_no_rep(&full_string[s..e])
                 } else {
-                    Value::from_str(&full_string[s..e])
+                    Value::from_str("")
                 }
             }
             None => {
@@ -2407,6 +2417,12 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
 
     if inline {
+        // 无命中：interp 结果保持空串（tclCmdMZ.c：doinline 未建
+        // resultPtr、不设结果——求值器已把结果复位为空串对象，pure +
+        // 字节面；rep_result_bits91 inlNoHit 钉形）。**不是**空列表。
+        if matches.is_empty() {
+            return Ok(Value::from_str(""));
+        }
         // -inline: list of matched substrings (all matches under -all)
         let mut results = Vec::new();
         for groups in &matches {

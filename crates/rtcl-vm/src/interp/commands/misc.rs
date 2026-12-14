@@ -299,7 +299,7 @@ pub fn cmd_xtrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(crate::interp::usage::wrong_args("xtrace", 2, args.len()));
     }
-    interp.xtrace_callback = args[1].as_str().to_string();
+    interp.trace.xtrace_callback = args[1].as_str().to_string();
     Ok(Value::empty())
 }
 
@@ -2917,7 +2917,7 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some((array_name, elem_index)) = crate::interp::util::split_array_ref(var_name) {
         // C1：基名带链接（含死链）→ 回通用重建（链接改写解析落点）。
         if !crate::interp::util::has_ns_sep(var_name)
-            && interp.n_trace_hosts == 0
+            && interp.trace.n_trace_hosts == 0
             && interp.var_arena.root().link_of(array_name).is_none()
         {
             let array_sym = interp.syms.borrow().lookup(array_name);

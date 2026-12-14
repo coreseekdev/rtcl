@@ -12,6 +12,7 @@
 
 use super::commands;
 use super::tip280;
+use super::trace_invoke;
 use super::varmap::{self, VarMap};
 use super::vm_exec;
 use crate::interp::varmap::FxHashedMap as HashMap;
@@ -410,6 +411,51 @@ impl Default for CoroState {
             coro_ctx: None,
             coro_chain: Vec::new(),
             coro_suspend_park: None,
+        }
+    }
+}
+
+/// trace 面（勘定报告批次 G，2026-12-14 自 Interp 迁入）。
+/// 七字段一体（耦合族清单第 5 条）：变量 trace 宿主计数（快径守卫
+/// 真源）+ 重入守卫 + 命令/执行 trace 注册表 + ID 计数器 + 元素
+/// 别名 name1 覆盖 + xtrace 回调脚本——注册/摘除/在册判定同族。
+pub(crate) struct TraceState {
+    /// 持有 trace 集（`Var.traces: Option<Box<TraceSet>>` 在席）的宿主
+    /// Var 数——「任意变量 trace 在册」的 O(1) 真源（D1 步骤 4）。
+    /// 计数形与旧字符串表的「键 linger」守卫语义逐字同：注册建集 +1；
+    /// `trace remove` 只摘记录（空集**留存**——lingering 键形，基线钉
+    /// 形：摘净后 upvar-8.7 仍拦）；宿主整体消亡时 −1。
+    pub(crate) n_trace_hosts: usize,
+    /// Currently-firing trace targets (tclsh's VAR_TRACE_ACTIVE, D-36):
+    /// a fire on an active target is skipped, so a callback reading/
+    /// writing its own traced variable cannot recurse.
+    pub(crate) trace_guards: trace_invoke::TraceGuards,
+    /// `trace add command` registrations (stored; rename/delete traces).
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) cmd_traces: HashMap<String, Vec<(Vec<String>, String, String)>>,
+    /// `trace add execution` registrations (stored; enter/leave/step traces).
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) exec_traces: HashMap<String, Vec<super::ExecTrace>>,
+    /// Identity counter for `ExecTrace` records.
+    pub(crate) exec_trace_ids: u64,
+    /// X7（upvar-5.4-5.6/N6.1 域）：元素别名访问的 trace **name1 覆盖**
+    /// ——链接写/读/unset 的重入/换道面在入径时置位（= 调用词
+    /// `x1`），fire_traces 取用即清（take-on-use）。
+    pub(crate) trace_name1: Option<String>,
+    /// Execution trace callback script (xtrace). Empty = disabled.
+    pub(crate) xtrace_callback: String,
+}
+
+impl Default for TraceState {
+    fn default() -> Self {
+        Self {
+            n_trace_hosts: 0,
+            trace_guards: trace_invoke::TraceGuards::default(),
+            cmd_traces: HashMap::default(),
+            exec_traces: HashMap::default(),
+            exec_trace_ids: 0,
+            trace_name1: None,
+            xtrace_callback: String::new(),
         }
     }
 }

@@ -762,7 +762,7 @@ pub(super) fn memoised_proc_def(
                 interp.tier1_epoch,
                 &shadows,
                 &mathop_folds,
-                !interp.exec_traces.is_empty(),
+                !interp.trace.exec_traces.is_empty(),
             );
             if let Some(code) = &compiled {
                 interp.const_pool_insert(code);

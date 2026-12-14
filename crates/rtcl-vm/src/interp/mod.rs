@@ -915,29 +915,12 @@ pub struct Interp {
     /// grew with array-name churn and had no removal path): `array get`
     /// snapshots are conservatively invalidated by any array mutation.
     pub(crate) array_generation: u64,
-    /// 持有 trace 集（`Var.traces: Option<Box<TraceSet>>` 在席）的宿主
-    /// Var 数——「任意变量 trace 在册」的 O(1) 真源（D1 步骤 4）。快径
-    /// 守卫（ts 单元、scalar_top 读写、incr/lappend/append 元素快径、
-    /// read_var 免火臂、槽 fast path……）据此让路：>0 走全语义链。
-    /// 计数形与旧字符串表的「键 linger」守卫语义逐字同：注册建集 +1；
-    /// `trace remove` 只摘记录（空集**留存**——lingering 键形，基线钉
-    /// 形：摘净后 upvar-8.7 仍拦）；宿主整体消亡（快照 take/unset 摘
-    /// 除/帧清场/ns 清扫）时 −1。方向偏差只可能偏保守（守卫多让路 =
-    /// 走全链 = 语义等价，仅慢）。
-    pub(crate) n_trace_hosts: usize,
-    /// Currently-firing trace targets (tclsh's VAR_TRACE_ACTIVE, D-36):
-    /// `W\0{stamp}` for whole-variable fires, `E\0{stamp}\0{elem}` for
-    /// element fires.  A fire on an active target is skipped, so a
-    /// callback reading/writing its own traced variable cannot recurse.
-    pub(crate) trace_guards: trace_invoke::TraceGuards,
-    /// `trace add command` registrations (stored; rename/delete traces).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) cmd_traces: HashMap<String, Vec<(Vec<String>, String, String)>>,
-    /// `trace add execution` registrations (stored; enter/leave/step traces).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) exec_traces: HashMap<String, Vec<ExecTrace>>,
-    /// Identity counter for [`ExecTrace`] records.
-    pub(crate) exec_trace_ids: u64,
+    /// trace 面（P2 批次 G 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；n_trace_hosts/trace_guards/
+    /// cmd_traces/exec_traces/exec_trace_ids/trace_name1/
+    /// xtrace_callback 七字段一体迁入 [`components::TraceState`]，
+    /// 字段文档随迁——耦合族清单第 5 条）。
+    pub(crate) trace: components::TraceState,
     /// 步骤 6b（C 面）：当前单元是 catch 词法体（ByteCode.lexical_ctx
     /// 置位）——循环族分派 reader 的 same_unit 门据此取 frameless 形
     /// （编译等价 tclsh 的 catch 体 inline 语义）。exec_bytecode 按
@@ -978,12 +961,6 @@ pub struct Interp {
     pub(crate) ns_eval_keep_rebuild: Vec<(String, Value)>,
     /// In-flight error protocol state (single owner; see error_state.rs).
     pub(crate) error_state: ErrorState,
-    /// X7（upvar-5.4-5.6/N6.1 域）：元素别名访问的 trace **name1 覆盖**
-    /// ——链接写/读/unset 的重入/换道面在入径时置位（= 调用词
-    /// `x1`），fire_traces 取用即清（take-on-use——trace 回调内层
-    /// set 的自有 fire 看到已清的 None，嵌套安全）。同步重入窗内无
-    /// 第三方 fire 可窃（别名换道后直落元素写路径）。
-    pub(crate) trace_name1: Option<String>,
     /// Newlines between the enclosing script's first line and the script
     /// currently being evaluated by a construct that re-evals a word of
     /// its own source (`while`/`for`/`foreach` bodies): a body command's
@@ -1159,8 +1136,6 @@ pub struct Interp {
     /// Set of tainted variable names.
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) tainted_vars: HashMap<String, bool>,
-    /// Execution trace callback script (xtrace). Empty = disabled.
-    pub(crate) xtrace_callback: String,
     /// E 批：本解释器的登记表主键（线程级事件环路的 InterpId——
     /// Interp::new 取号；事件的所有者句柄即此 id + 树根名字链，见
     /// eventloop.rs）。after/timer 队列、泵批、停止旗全部**线程级**
@@ -1269,18 +1244,13 @@ impl Interp {
             array_searches: HashMap::default(),
             array_stamps: HashMap::default(),
             array_generation: 0,
-            n_trace_hosts: 0,
-            trace_guards: trace_invoke::TraceGuards::default(),
-            cmd_traces: HashMap::default(),
-            exec_traces: HashMap::default(),
-            exec_trace_ids: 0,
+            trace: components::TraceState::default(),
             lexical_ctx_unit: false,
             tier1_epoch: 0,
             ns_eval_keep: Vec::new(),
             ns_eval_keep_rebuild: Vec::new(),
             error_state: ErrorState::new(),
             zlib: components::ZlibState::default(),
-            trace_name1: None,
             line_offset: 0,
             cur_cmd_line: 0,
             cur_cmd_base_pos: 0,
@@ -1368,7 +1338,6 @@ impl Interp {
             next_ref_id: 0,
             saved_commands: HashMap::default(),
             tainted_vars: HashMap::default(),
-            xtrace_callback: String::new(),
             // E 批：InterpId = 线程级事件环路的登记表主键（Interp::new
             // 取号——interp create 的子解释器同源；见 eventloop.rs）。
             id: crate::interp::eventloop::alloc_interp_id(),
@@ -1891,7 +1860,7 @@ impl Interp {
     /// 的首个门同口径。JIT 顶层驱动在单元入口以此回退解释器
     /// （M3：trace 先于单元注册的嵌入式窗口，h2/h5 探针面）。
     pub fn has_exec_traces(&self) -> bool {
-        !self.exec_traces.is_empty()
+        !self.trace.exec_traces.is_empty()
     }
 
     /// JIT/嵌入式执行器的错误帧写入口（case-b：宿主原语错误不在嵌套

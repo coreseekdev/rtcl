@@ -97,7 +97,7 @@ impl Interp {
         // 帧重优化批：trace 在席的 enterstep 装配（resolve+from_list+
         // push）拆出驻留链（[`Self::proc_trace_enter`]）——无 trace 的
         // 常规调用每层只留一个判空位。
-        let traced_entry = !self.exec_traces.is_empty();
+        let traced_entry = !self.trace.exec_traces.is_empty();
         let leave_ctx = if traced_entry {
             Some(self.proc_trace_enter(proc_name, args)?)
         } else {
@@ -751,7 +751,7 @@ impl Interp {
                                 .clone()
                                 .unwrap_or_else(|| cmd_name.clone());
                             let ids = self
-                                .exec_traces
+                                .trace.exec_traces
                                 .get(&new_key)
                                 .map(|v| {
                                     v.iter()
@@ -764,7 +764,7 @@ impl Interp {
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                            if let Some(top) = self.trace_guards.last_step_mut() {
+                            if let Some(top) = self.trace.trace_guards.last_step_mut() {
                                 top.0 = new_key;
                                 top.1 = ids;
                             }
@@ -877,7 +877,7 @@ impl Interp {
                 // 干扰展开中的错误（D-43 同律）。
                 // unset trace 回调的错误被整吞（背景错误），不写全局
                 // errorInfo（h_teardown 3：错误后 info exists -> 0）。
-                let prepop = self.trace_guards.unset_depth() == 0;
+                let prepop = self.trace.trace_guards.unset_depth() == 0;
                 let info = self
                     .error_state.info_slot()
                     .clone()
@@ -932,7 +932,7 @@ impl Interp {
         // and fire the `unset` traces AFTER the dying frame has left the stack
         // (so callbacks see the caller's `info level` and `uplevel 1` scope).
         let traced_teardown: Vec<(String, String, Box<super::vararena::TraceSet>, bool)> =
-            if self.n_trace_hosts != 0 {
+            if self.trace.n_trace_hosts != 0 {
                 let fi = self.frames.len() - 1;
                 let keys: Vec<Rc<str>> = {
                     let frame = self.frames.last_mut().expect("teardown frame");
@@ -956,7 +956,7 @@ impl Interp {
                         out.push((k.to_string(), stamp, t, is_local));
                     }
                 }
-                self.n_trace_hosts -= out.len();
+                self.trace.n_trace_hosts -= out.len();
                 out
             } else {
                 Vec::new()
@@ -1040,7 +1040,7 @@ impl Interp {
         // registered mid-body does not fire for the already-running
         // invocation (tclsh-probed above).
         if traced_entry {
-            self.trace_guards.pop_step();
+            self.trace.trace_guards.pop_step();
             if leave_ctx.as_ref().is_some_and(|c| !c.2.is_empty()) {
                 if let Some((exec_key, exec_cmdtext, _entry_ids)) = &leave_ctx {
                     let pair = match &final_result {
@@ -1120,7 +1120,7 @@ impl Interp {
         // 入口记录快照：本调用期内后加/摘除的执行 trace 只在**现取**
         // 时参与（leave 用现表；step 用本快照）。
         let entry_ids: Vec<u64> = self
-            .exec_traces
+            .trace.exec_traces
             .get(&exec_key)
             .map(|v| v.iter().map(|t| t.id).collect())
             .unwrap_or_default();
@@ -1132,7 +1132,7 @@ impl Interp {
             return Err(Error::InvalidCommand { name: proc_name.to_string() });
         }
         let step_ids: Vec<u64> = self
-            .exec_traces
+            .trace.exec_traces
             .get(&exec_key)
             .map(|v| {
                 v.iter()
@@ -1141,7 +1141,7 @@ impl Interp {
                     .collect()
             })
             .unwrap_or_default();
-        self.trace_guards.push_step((exec_key.clone(), step_ids));
+        self.trace.trace_guards.push_step((exec_key.clone(), step_ids));
         Ok((exec_key, exec_cmdtext, entry_ids))
     }
 
@@ -1483,7 +1483,7 @@ impl Interp {
     /// generation bump 可在不经分派的情况下清空当前命名空间缓存——定义后
     /// 未调用先编译的 proc 不能因此不可见）。
     pub fn jit_proc_code(&mut self, name: &str) -> Option<Rc<rtcl_ir::bytecode::ByteCode>> {
-        if !self.exec_traces.is_empty() {
+        if !self.trace.exec_traces.is_empty() {
             return None;
         }
         // 合并语义（master SymId 键 × wasm 缓存未命中回填）：命中 4B SymId

@@ -92,7 +92,7 @@ impl Interp {
         // F2：exec trace 在席 → trace_mode 编译（Tier1 折叠名一律分派，
         // D-39① 的漏触发缺口闭合）。trace add/remove 已 bump
         // tier1_epoch：既有单元失配重编译走到本入口，形状随世界切换。
-        let trace_mode = !interp.exec_traces.is_empty();
+        let trace_mode = !interp.trace.exec_traces.is_empty();
         let has_foreach = commands.iter().any(|c| {
             c.words.first().map(|w| {
                 matches!(w, rtcl_parser::Word::Literal(n) if n == "foreach" || n == "lmap")
@@ -1138,11 +1138,11 @@ impl Interp {
         f: crate::command::CommandFunc,
     ) -> Result<Value> {
         self.note_builtin_ensemble_cmd_count(cmd_name, args.len());
-        let traced = !self.exec_traces.is_empty() && self.trace_guards.step_running() == 0;
+        let traced = !self.trace.exec_traces.is_empty() && self.trace.trace_guards.step_running() == 0;
         let (exec_key, cmdtext) = if traced {
             let key = super::commands::proc::resolve_command_key(self, cmd_name)
                 .unwrap_or_else(|| cmd_name.to_string());
-            if self.exec_traces.contains_key(&key) {
+            if self.trace.exec_traces.contains_key(&key) {
                 let t = Value::from_list(args).as_str().to_string();
                 (Some(key), Some(t))
             } else {
@@ -1166,7 +1166,7 @@ impl Interp {
         // 调用不发本键 step 事件，oracle 同形。命令结束先弹出再发
         // leave（proc 面「frame gone 后 leave」同形）。
         let step_key = if let Some(k) = exec_key.as_ref() {
-            if self.exec_traces.get(k).is_some_and(|v| {
+            if self.trace.exec_traces.get(k).is_some_and(|v| {
                 v.iter()
                     .any(|t| t.ops.iter().any(|o| o == "enterstep" || o == "leavestep"))
             }) {
@@ -1181,7 +1181,7 @@ impl Interp {
             // 入口快照：本调用动态范围内后加的执行 trace 不参与本帧
             // 的 step 事件（trace-36/37/38）。
             let ids: Vec<u64> = self
-                .exec_traces
+                .trace.exec_traces
                 .get(k)
                 .map(|v| {
                     v.iter()
@@ -1190,7 +1190,7 @@ impl Interp {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.trace_guards.push_step((k.clone(), ids));
+            self.trace.trace_guards.push_step((k.clone(), ids));
         }
         // D-39① ensstep 批（2026-11-30）：std 族 ensemble 命令的改写形
         // 步事件对。oracle 9.1 的 string/dict/namespace/info/file/chan/
@@ -1208,7 +1208,7 @@ impl Interp {
         // 钉形）。enterstep begin 的 handler 错误照 dispatch_dynamic 同
         // 形传播（`?`）；leavestep end 的 handler 错误替换后**继续向外
         // 发外层改写对**（嵌套漏斗：外层以内层替换后的结果完成）。
-        let ens_rw = if step_key.is_some() || !self.trace_guards.step_stack_empty() {
+        let ens_rw = if step_key.is_some() || !self.trace.trace_guards.step_stack_empty() {
             super::commands::namespace::ens_step_rewrites(cmd_name, args)
         } else {
             None
@@ -1235,7 +1235,7 @@ impl Interp {
         }
         if let Some(e) = ens_err {
             if step_key.is_some() {
-                self.trace_guards.pop_step();
+                self.trace.trace_guards.pop_step();
             }
             return Err(e);
         }
@@ -1285,7 +1285,7 @@ impl Interp {
         // 弹出本帧推入的 step 键（f 同步执行、内层推入/弹出配平——栈顶
         // 恒为本帧键；错误路径照弹，与 call_proc 的无条件弹出同形）。
         if step_key.is_some() {
-            self.trace_guards.pop_step();
+            self.trace.trace_guards.pop_step();
         }
         let result = self.fill_wrong_args(cmd_name, result);
         if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {

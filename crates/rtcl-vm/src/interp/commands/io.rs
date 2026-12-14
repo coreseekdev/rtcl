@@ -302,9 +302,11 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
 
         // Reflected channels (chan create) write through their handler script.
-        if chan_io::reflected_write(interp, chan_id, msg)? {
+        // 写面走 I/O 核同一编码判废单源（strict profile 桥字符/不可表示
+        // 字符处 EILSEQ——前缀留存后报错，oracle 钉形 2026-12-14）。
+        if chan_io::reflected_write(interp, chan_id, msg, false)? {
             if !nonewline {
-                chan_io::reflected_write(interp, chan_id, "\n")?;
+                chan_io::reflected_write(interp, chan_id, "\n", false)?;
             }
             return Ok(Value::empty());
         }

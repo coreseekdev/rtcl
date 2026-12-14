@@ -842,7 +842,7 @@ unsafe fn heap_str_append(mut h: *mut HeapStrBuf, text: &str) -> *mut HeapStrBuf
 //
 // ```text
 // HeapStrBuf  { len: usize, cap: usize, char_len: Cell }   独占可变
-// FrozenStrBuf { rc+_pad: (u32,u32), len: usize, char_len: Cell } 共享不可变
+// FrozenStrBuf { rc: u32(+对齐垫), len: usize, char_len: Cell } 共享不可变
 // ```
 //
 // `cap == len`（from_str/init_str_bytes 的精确分配——未 append 过）时
@@ -859,18 +859,24 @@ unsafe fn heap_str_append(mut h: *mut HeapStrBuf, text: &str) -> *mut HeapStrBuf
 
 /// 共享冻结串缓冲（不可变；rc 归零释放）。pub(crate)——句柄三元组
 /// 跨漏斗签名（`shared_parts`/`view_from_parts`）。
+///
+/// 无显式 `_pad`：rc(u32) 后由 usize 对齐自然垫到 len——64 位下垫 4B
+/// （头 24B）、32 位下不垫（头 12B）——两宽度都与 HeapStrBuf
+/// {len, cap, char_len}（3×usize）**同构**（原地冻结 reinterpret 的
+/// 前提；wasm32 布局修复 2026-12-15，N2×P3 合流暴露）。
 #[repr(C)]
 pub(crate) struct FrozenStrBuf {
     rc: Cell<u32>,
-    _pad: u32,
     /// 字节长度（也是释放布局 size 的组成：alloc = 头 + len）。
     len: usize,
     char_len: Cell<usize>,
-    // data: [u8] 紧随头后（24B 头与 HeapStrBuf 同构——原地转换的前提）。
+    // data: [u8] 紧随头后（头 = 3×usize，与 HeapStrBuf 同构——原地
+    // 转换的前提；64 位下 rc 后的 4B 对齐垫永不读）。
 }
 
 const _: () = assert!(std::mem::size_of::<FrozenStrBuf>() == std::mem::size_of::<HeapStrBuf>());
 const _: () = assert!(std::mem::align_of::<FrozenStrBuf>() == std::mem::align_of::<HeapStrBuf>());
+const _: () = assert!(std::mem::size_of::<HeapStrBuf>() == 3 * std::mem::size_of::<usize>());
 
 /// 子串视图三元组（str_data 16B 载荷）：父冻结缓冲指针 + 字节区间。
 #[repr(C)]
@@ -882,10 +888,14 @@ struct ViewStr {
     len: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<ViewStr>() == INLINE_STR_MAX);
+const _: () = assert!(std::mem::size_of::<ViewStr>() <= INLINE_STR_MAX);
 const _: () = assert!(std::mem::offset_of!(ViewStr, parent) == 0);
-const _: () = assert!(std::mem::offset_of!(ViewStr, off) == 8);
-const _: () = assert!(std::mem::offset_of!(ViewStr, len) == 12);
+// off/len 紧随指针宽度排布（64 位 8/12、32 位 4/8）——关系形断言
+// （写读全走 repr(C) 字段面 write_unaligned/read_unaligned，偏移漂移
+// 由本断言守，不假设具体值）。
+const _: () = assert!(std::mem::offset_of!(ViewStr, off) == std::mem::size_of::<*const FrozenStrBuf>());
+const _: () =
+    assert!(std::mem::offset_of!(ViewStr, len) == std::mem::offset_of!(ViewStr, off) + 4);
 
 #[inline]
 fn frozen_layout(len: usize) -> std::alloc::Layout {
@@ -926,7 +936,6 @@ fn frozen_from_bytes_rc(len: usize) -> *mut FrozenStrBuf {
             f,
             FrozenStrBuf {
                 rc: Cell::new(0),
-                _pad: 0,
                 len,
                 char_len: Cell::new(CHAR_LEN_UNKNOWN),
             },
@@ -2783,12 +2792,13 @@ impl Value {
                     }
                     // 原地冻结：头字段 reinterpret（见 FrozenStrBuf 块注），
                     // char_len 槽（D4 缓存）原值保留——全量视图 char_len
-                    // 直读它，缓存不丢。len 先读（len 槽即将被 rc/pad
-                    // 覆写）；Frozen.len 槽 = Heap.cap 槽（同位同值）。
+                    // 直读它，缓存不丢。len 先读（len 槽即将被 rc
+                    // 覆写——rc 恰占 Heap.len 槽宽：64 位槽 8B 中 rc 写
+                    // 前 4B、余 4B 为对齐垫永不读；32 位槽 4B = rc 整
+                    // 槽）；Frozen.len 槽 = Heap.cap 槽（同位同值）。
                     let full_len = (*h).len;
                     let f = h.cast::<FrozenStrBuf>();
                     (*f).rc.set(1);
-                    (*f)._pad = 0;
                     inner.set_view_triple(f, 0, full_len as u32);
                     inner.str_tag.set(STR_TAG_VIEW);
                     // inline_cl 复位（防线）：堆串态的 inline_cl 本应恒

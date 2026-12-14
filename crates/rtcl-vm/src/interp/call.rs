@@ -374,10 +374,12 @@ impl Interp {
                     super::commands::list::set_error_code(self, ec::TCL_WRONGARGS);
                     // 帧重优化批：usage 装配（quote+push 循环+format）离
                     // 驻留链（[`Self::proc_arity_error`]）——错误面冷路径
-                    // 不占热帧。
+                    // 不占热帧。头词喂调用词（N2/msgcat 10.1 族——oracle
+                    // Tcl_WrongNumArgs 用 objv[0]；方法帧自带 canonical）。
                     break Err(proc_arity_error(
                         self,
                         &current_proc_name,
+                        cur[0].as_str(),
                         &def.params,
                         has_args,
                         next_frame,
@@ -1230,6 +1232,7 @@ fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, Str
 fn proc_arity_error(
     interp: &mut Interp,
     proc_name: &str,
+    invoked_word: &str,
     params: &[(String, Option<String>)],
     has_args: bool,
     next_frame: bool,
@@ -1246,19 +1249,25 @@ fn proc_arity_error(
     // interp.ens_rewrite）。
     let taken = interp.ens_rewrite.take();
     let desired_len = 1 + params.len() - if has_args { 1 } else { 0 };
-    let _ = synthetic_method;
+    let _ = objc;
     let rewrite = match &taken {
         Some(rw) if desired_len < rw.inserted => None,
         other => other.clone(),
     };
-    let _ = objc;
+    // 头词 = 调用词（N2/msgcat 10.1 族，2026-12-14：oracle
+    // Tcl_WrongNumArgs 用 objv[0]——import 短名/包装 uplevel 渲染调用
+    // 拼写，注册全名不进 usage）。方法帧（synthetic_method_param——
+    // tcloo dispatch 的 canonical "::oo::Obj23 m"）、apply 合成帧与
+    // `nextto <class>` 预引头保持 proc_name（oracle 同形）。
     let name_word = if let Some(rw) = &rewrite {
         crate::error::Error::ens_rewrite_head(rw)
     } else if proc_name == "apply lambdaExpr" || (next_frame && proc_name.contains(' ')) {
         // Synthetic apply frame or pre-quoted `nextto <class>` header: render literally.
         proc_name.to_string()
-    } else {
+    } else if synthetic_method {
         crate::value::tcl_quote(proc_name)
+    } else {
+        crate::value::tcl_quote(invoked_word)
     };
     let skip_params = rewrite
         .as_ref()

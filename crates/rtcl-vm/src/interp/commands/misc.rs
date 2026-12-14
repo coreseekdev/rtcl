@@ -610,7 +610,7 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let blob = crate::zipfs::build_zip(&files);
             {
                 let (mut ch, _) = interp
-                    .host_fs
+                    .host.host_fs
                     .open(zip_path, "w", 0o666)
                     .map_err(|e| Error::runtime(
                         format!("couldn't write \"{}\": {}", zip_path, e),
@@ -663,8 +663,8 @@ fn collect_dir(
     } else {
         format!("{}/{}", base, rel)
     };
-    if interp.host_fs.is_dir(&full) {
-        let entries = interp.host_fs.list_dir(&full).map_err(|e| {
+    if interp.host.host_fs.is_dir(&full) {
+        let entries = interp.host.host_fs.list_dir(&full).map_err(|e| {
             Error::runtime(
                 format!("couldn't read directory \"{}\": {}", full, e),
                 crate::error::ErrorCode::Io,
@@ -695,7 +695,7 @@ fn collect_dir(
 fn read_zip_bytes(interp: &mut Interp, path: &str) -> Result<Vec<u8>> {
     use std::io::Read;
     let (mut chan, _append) = interp
-        .host_fs
+        .host.host_fs
         .open(path, "r", 0o666)
         .map_err(|e| Error::runtime(
             format!("couldn't read \"{}\": {}", path, e),
@@ -4991,9 +4991,9 @@ pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         }
                     }
                 }
-                let _ = interp.console.write_stderr(&format!("{}\n", info));
+                let _ = interp.host.console.write_stderr(&format!("{}\n", info));
             } else {
-                let _ = interp.console.write_stderr(&format!(
+                let _ = interp.host.console.write_stderr(&format!(
                     "bgerror failed to handle background error.\n    Original error: {}\n    Error in bgerror: {}\n",
                     msg.as_str(),
                     e.message_text()

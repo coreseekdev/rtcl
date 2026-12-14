@@ -254,7 +254,7 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let (chan, binary) = interp
-        .host_fs
+        .host.host_fs
         .open(path, mode, permissions.unwrap_or(0o666))
         .map_err(|e| {
         // 访问串解析错误面（AccessError 随 io::Error 承载）：EC 与

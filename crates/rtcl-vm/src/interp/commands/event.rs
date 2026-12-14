@@ -56,7 +56,7 @@ fn epoch_microseconds(interp: &Interp) -> u64 {
 }
 
 fn now_ms(interp: &Interp) -> u64 {
-    interp.clock.now_ms() as u64
+    interp.host.clock.now_ms() as u64
 }
 
 // ---------- fileevent ----------
@@ -282,7 +282,7 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // (browser Worker) reject it; there one must use the
                 // event-driven `after ms script` form instead.
                 interp
-                    .clock
+                    .host.clock
                     .sleep_ms(ms)
                     .map_err(|e| Error::runtime(format!("after: {e}"), ErrorCode::Generic))?;
                 Ok(Value::empty())
@@ -646,7 +646,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // Worker) reject this — waiting on external events
                         // there must be event-driven, not `vwait`-driven.
                         interp
-                            .clock
+                            .host.clock
                             .sleep_ms(delta)
                             .map_err(|e| Error::runtime(format!("vwait: {e}"), ErrorCode::Generic))?;
                     }
@@ -1419,7 +1419,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if mode == "for" {
                 let ms = total_us.div_ceil(1_000);
                 interp
-                    .clock
+                    .host.clock
                     .sleep_ms(ms)
                     .map_err(|e| Error::runtime(format!("timer: {e}"), ErrorCode::Generic))?;
             } else {
@@ -1427,7 +1427,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let now_us = epoch_microseconds(interp);
                 let delta_ms = total_us.saturating_sub(now_us).div_ceil(1_000);
                 interp
-                    .clock
+                    .host.clock
                     .sleep_ms(delta_ms)
                     .map_err(|e| Error::runtime(format!("timer: {e}"), ErrorCode::Generic))?;
             }

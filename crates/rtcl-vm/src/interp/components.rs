@@ -12,6 +12,7 @@
 
 use super::commands;
 use crate::interp::varmap::FxHashedMap as HashMap;
+use std::rc::Rc;
 
 /// `package` 命令族的注册面（勘定报告批次 A，2026-12-14 自 Interp 迁入）。
 /// 六字段一体（同一 `#[cfg(feature = "package")]` 门、同一命令文件
@@ -76,6 +77,74 @@ impl Default for ZlibState {
         Self {
             zlib_streams: HashMap::default(),
             zlib_stream_seq: 0,
+        }
+    }
+}
+
+/// 宿主服务接缝面（勘定报告批次 B-2，2026-12-14 自 Interp 迁入）。
+/// 八字段一体（耦合族清单第 7 条）：数据面 fs（`host_fs`）、控制台
+/// （`console`）、HTTP（`http`）、进程执行（`exec`）、文件 fd 源
+/// （`fd_fs`）、作业表（`jobs`）、时钟（`clock`）、宿主实例号
+/// （`host_instance_id`）。子解释器经 `inherit_from` 整体共享
+/// console/clock 的 `Rc`——组件化后共享语义逐字不变。
+pub(crate) struct HostServices {
+    /// 文件系统数据面服务（HostFs）：file/open/source/glob/cd/pwd 的
+    /// std::fs 直连点经此路由（§10quinter——通道协议面留原生，数据面
+    /// 走宿主）。默认 NativeFs（std::fs，行为与路由前逐字一致）；
+    /// wasm 宿主经 set_host_fs 注入 JS 实现。
+    #[cfg(feature = "std")]
+    pub(crate) host_fs: Box<dyn crate::host::HostFs>,
+    /// 宿主控制台服务：无 `io` 特性构建里 `puts` 的 stdout/stderr 落点
+    /// （原生 stdio，或 wasm 宿主注入的 JS 实现）。
+    /// `Rc`: a child interpreter shares its parent's (a child with the
+    /// default one dropped every `puts`).
+    pub(crate) console: Rc<dyn crate::host::HostConsole>,
+    /// 宿主 HTTP 服务：`http::*` 词表层的 native 落点（缺省
+    /// [`crate::host::NullHttp`]——请求即报"网络服务不可用"；rtcl-cli 的
+    /// `net` feature 注入 reqwest 实现；wasm 走 JS 桥，不经此处）。
+    pub(crate) http: Box<dyn crate::host::HostHttp>,
+    /// 进程执行服务（wasm 外部命令）：`None` → 该宿主不提供 exec。
+    pub(crate) exec: Option<Box<dyn crate::host::HostExec>>,
+    /// 宿主文件 fd 源（[`crate::host::HostFdFs`]）：exec 重定向把路径
+    /// 变成 `HostFd` 放进子进程 fd 表（`None` → 该宿主不提供文件 fd）。
+    /// 与 `host_fs`（数据面通道服务）是平行的兄弟接缝，见 host.rs。
+    pub(crate) fd_fs: Option<Box<dyn crate::host::HostFdFs>>,
+    /// 宿主作业表（`exec &` / `job *`）；`None` → 不支持后台作业。
+    pub(crate) jobs: Option<Box<dyn crate::host::HostJobs>>,
+    /// 时钟服务：`after`/`vwait`/`time` 的 now/sleep 落点
+    /// （原生 `Instant`，或 wasm 宿主注入的 JS 实现）。
+    /// `Rc`: a child interpreter shares its parent's (a child with the
+    /// native one trapped on every `after`/`vwait`/`time` on a host that
+    /// has no native clock — wasm).
+    #[cfg(feature = "std")]
+    pub(crate) clock: Rc<dyn crate::host::HostClock>,
+    /// Which host instance this interpreter is, in the tables its host
+    /// keeps *outside* it (the wasm JS callback buckets).  Only the host
+    /// sets it; no script can — a dispatch bridge looks the bucket up by
+    /// this, never by an argument the script passed.
+    pub(crate) host_instance_id: u64,
+}
+
+impl Default for HostServices {
+    fn default() -> Self {
+        Self {
+            #[cfg(feature = "std")]
+            host_fs: Box::new(crate::host::NativeFs),
+            console: {
+                #[cfg(feature = "std")]
+                let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NativeConsole);
+                #[cfg(not(feature = "std"))]
+                let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NullConsole);
+                c
+            },
+            http: Box::new(crate::host::NullHttp),
+            exec: None,
+            fd_fs: None,
+            jobs: None,
+            #[cfg(feature = "std")]
+            clock: Rc::new(crate::host::NativeClock),
+            // No instance: a value no host hands out.
+            host_instance_id: u64::MAX,
         }
     }
 }

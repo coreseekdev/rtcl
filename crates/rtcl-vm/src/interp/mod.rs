@@ -770,12 +770,11 @@ pub struct Interp {
     pub(crate) dyn_modules:
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         varmap::FxHashedMap<String, commands::dynmod::DynModule>,
-    /// 文件系统数据面服务（HostFs）：file/open/source/glob/cd/pwd 的
-    /// std::fs 直连点经此路由（§10quinter——通道协议面留原生，数据面
-    /// 走宿主）。默认 NativeFs（std::fs，行为与路由前逐字一致）；
-    /// wasm 宿主经 set_host_fs 注入 JS 实现。
-    #[cfg(feature = "std")]
-    pub(crate) host_fs: Box<dyn crate::host::HostFs>,
+    /// 宿主服务接缝面（P2 批次 B-2 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；fs/console/http/exec/fd_fs/
+    /// jobs/clock/host_instance_id 八字段一体迁入
+    /// [`components::HostServices`]，字段文档随迁）。
+    pub(crate) host: components::HostServices,
     /// Command-name resolution cache (tclsh's resolved-command tokens):
     /// outer key = the namespace the resolution ran in, inner key = the
     /// invocation name as written.  Both levels probe with `&str`, so a
@@ -953,11 +952,6 @@ pub struct Interp {
     /// here.
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) cmd_lookup_in: Option<perf_guard::SymId>,
-    /// Which host instance this interpreter is, in the tables its host
-    /// keeps *outside* it (the wasm JS callback buckets).  Only the host
-    /// sets it; no script can — a dispatch bridge looks the bucket up by
-    /// this, never by an argument the script passed.
-    pub(crate) host_instance_id: u64,
     /// Interpreter-owned zero-leak symbol arena (`perf_guard::StringArena`):
     /// single contiguous UTF-8 buffer addressed by 4-byte `SymId`, freed on `Drop`.
     pub(crate) syms: std::cell::RefCell<perf_guard::StringArena>,
@@ -1283,30 +1277,6 @@ pub struct Interp {
     /// pid → raw status. Read by `wait`, cleared past a cap.
     #[allow(dead_code)]
     pub(crate) child_status: HashMap<u32, i32>,
-    /// 宿主控制台服务：无 `io` 特性构建里 `puts` 的 stdout/stderr 落点
-    /// （原生 stdio，或 wasm 宿主注入的 JS 实现）。
-    /// `Rc`: a child interpreter shares its parent's (a child with the
-    /// default one dropped every `puts`).
-    pub(crate) console: Rc<dyn crate::host::HostConsole>,
-    /// 宿主 HTTP 服务：`http::*` 词表层的 native 落点（缺省
-    /// [`crate::host::NullHttp`]——请求即报"网络服务不可用"；rtcl-cli 的
-    /// `net` feature 注入 reqwest 实现；wasm 走 JS 桥，不经此处）。
-    pub(crate) http: Box<dyn crate::host::HostHttp>,
-    /// 进程执行服务（wasm 外部命令）：`None` → 该宿主不提供 exec。
-    pub(crate) exec: Option<Box<dyn crate::host::HostExec>>,
-    /// 宿主文件 fd 源（[`crate::host::HostFdFs`]）：exec 重定向把路径
-    /// 变成 `HostFd` 放进子进程 fd 表（`None` → 该宿主不提供文件 fd）。
-    /// 与上方 `host_fs`（数据面通道服务）是平行的兄弟接缝，见 host.rs。
-    pub(crate) fd_fs: Option<Box<dyn crate::host::HostFdFs>>,
-    /// 宿主作业表（`exec &` / `job *`）；`None` → 不支持后台作业。
-    pub(crate) jobs: Option<Box<dyn crate::host::HostJobs>>,
-    /// 时钟服务：`after`/`vwait`/`time` 的 now/sleep 落点
-    /// （原生 `Instant`，或 wasm 宿主注入的 JS 实现）。
-    /// `Rc`: a child interpreter shares its parent's (a child with the
-    /// native one trapped on every `after`/`vwait`/`time` on a host that
-    /// has no native clock — wasm).
-    #[cfg(feature = "std")]
-    pub(crate) clock: Rc<dyn crate::host::HostClock>,
     /// Alias definitions (name → target + prefix args).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) aliases: HashMap<String, commands::introspect::AliasInfo>,
@@ -1554,8 +1524,7 @@ impl Interp {
             owner: std::ptr::null_mut(),
             alias_tokens: HashMap::default(),
             interp_path_names: HashMap::default(),
-            // No instance: a value no host hands out.
-            host_instance_id: u64::MAX,
+            host: components::HostServices::default(),
             syms: std::cell::RefCell::new(syms),
             ns_root: root_ns_init,
             namespaces: {
@@ -1579,25 +1548,12 @@ impl Interp {
             coro_chain: Vec::new(),
             dyn_modules: varmap::FxHashedMap::default(),
             #[cfg(feature = "std")]
-            host_fs: Box::new(crate::host::NativeFs),
-            #[cfg(feature = "std")]
             script_name: String::new(),
             #[cfg(feature = "std")]
             channels: crate::channel::ChannelTable::new(),
             #[cfg(feature = "exec")]
             background_children: Vec::new(),
             child_status: HashMap::default(),
-            console: {
-                #[cfg(feature = "std")]
-                let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NativeConsole);
-                #[cfg(not(feature = "std"))]
-                let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NullConsole);
-                c
-            },
-            http: Box::new(crate::host::NullHttp),
-            exec: None,
-            fd_fs: None,
-            jobs: None,
             aliases: HashMap::default(),
             references: HashMap::default(),
             next_ref_id: 0,
@@ -1613,8 +1569,6 @@ impl Interp {
             copy_jobs: Vec::new(),
             #[cfg(feature = "net")]
             server_callbacks: HashMap::default(),
-            #[cfg(feature = "std")]
-            clock: Rc::new(crate::host::NativeClock),
             #[cfg(feature = "std")]
             child_interps: HashMap::default(),
             #[cfg(feature = "std")]
@@ -1899,57 +1853,57 @@ impl Interp {
     /// 注入宿主控制台实现（wasm 宿主由此把 `puts` 的输出接到 JS 回调；
     /// 原生构建默认已是 [`crate::host::NativeConsole`]，无需调用）。
     pub fn set_console(&mut self, console: Box<dyn crate::host::HostConsole>) {
-        self.console = Rc::from(console);
+        self.host.console = Rc::from(console);
     }
 
     /// 注入宿主 HTTP 实现（native `net` feature 由 rtcl-cli 注入 reqwest
     /// 实现；wasm 宿主不经此路径——走 JS `__rtcl_http` 桥 + 事件回灌）。
     pub fn set_http(&mut self, http: Box<dyn crate::host::HostHttp>) {
-        self.http = http;
+        self.host.http = http;
     }
 
     /// 注入进程执行服务（宿主实现 `HostExec::spawn`；不注入 = exec 不可用）。
     pub fn set_exec(&mut self, exec: Box<dyn crate::host::HostExec>) {
-        self.exec = Some(exec);
+        self.host.exec = Some(exec);
     }
 
     /// 只读访问进程执行服务（未注入 → `None`）。
     pub fn host_exec(&self) -> Option<&dyn crate::host::HostExec> {
-        self.exec.as_deref()
+        self.host.exec.as_deref()
     }
 
     /// 注入宿主文件 fd 源（exec 重定向/heredoc 的 fd 来源；数据面
     /// `file`/`open` 仍走 `set_host_fs`，两层不同构）。
     pub fn set_fd_fs(&mut self, fd_fs: Box<dyn crate::host::HostFdFs>) {
-        self.fd_fs = Some(fd_fs);
+        self.host.fd_fs = Some(fd_fs);
     }
 
     /// 只读访问宿主文件 fd 源（未注入 → `None`）。
     pub fn fd_fs(&self) -> Option<&dyn crate::host::HostFdFs> {
-        self.fd_fs.as_deref()
+        self.host.fd_fs.as_deref()
     }
 
     /// 注入宿主作业表（`exec &` / `job *`）。
     pub fn set_jobs(&mut self, jobs: Box<dyn crate::host::HostJobs>) {
-        self.jobs = Some(jobs);
+        self.host.jobs = Some(jobs);
     }
 
     /// 只读访问宿主作业表（未注入 → `None`）。
     pub fn host_jobs(&self) -> Option<&dyn crate::host::HostJobs> {
-        self.jobs.as_deref()
+        self.host.jobs.as_deref()
     }
 
     /// 只读访问宿主 HTTP 服务。桥命令用：`request` 返回独立拥有的响应体，
     /// 借用不跨越逐块读取循环，读取期间可 re-entrant `eval` 回调。
     pub fn host_http(&self) -> &dyn crate::host::HostHttp {
-        &*self.http
+        &*self.host.http
     }
 
     /// 注入宿主时钟实现（wasm 宿主由此给 `after`/`vwait`/`time` 接上
     /// JS 时钟；原生构建默认已是 [`crate::host::NativeClock`]，无需调用）。
     #[cfg(feature = "std")]
     pub fn set_clock(&mut self, clock: Box<dyn crate::host::HostClock>) {
-        self.clock = Rc::from(clock);
+        self.host.clock = Rc::from(clock);
     }
 
     /// Give a freshly built child interpreter what it starts with from
@@ -1961,10 +1915,10 @@ impl Interp {
     /// {1} {}}` ran past the budget the host had armed.
     #[allow(clippy::needless_pass_by_ref_mut)]
     pub(crate) fn inherit_from(&mut self, parent: &Interp) {
-        self.console = Rc::clone(&parent.console);
+        self.host.console = Rc::clone(&parent.host.console);
         #[cfg(feature = "std")]
         {
-            self.clock = Rc::clone(&parent.clock);
+            self.host.clock = Rc::clone(&parent.host.clock);
         }
         self.steps = Rc::clone(&parent.steps);
         self.max_steps = parent.max_steps;
@@ -2282,7 +2236,7 @@ impl Interp {
     /// 数据面接到 JS——内存 fs / OPFS worker）。默认 NativeFs。
     #[cfg(feature = "std")]
     pub fn set_host_fs(&mut self, fs: Box<dyn crate::host::HostFs>) {
-        self.host_fs = fs;
+        self.host.host_fs = fs;
     }
 
     /// Hide a command from `info commands` (oracle `interp hide`
@@ -3449,13 +3403,13 @@ impl Interp {
     /// Tell the interpreter which instance it is in its host's own
     /// tables (see [`Interp::host_instance_id`]).
     pub fn set_host_instance_id(&mut self, id: u64) {
-        self.host_instance_id = id;
+        self.host.host_instance_id = id;
     }
 
     /// The instance id the host gave this interpreter
     /// ([`Interp::set_host_instance_id`]); `u64::MAX` when none.
     pub fn host_instance_id(&self) -> u64 {
-        self.host_instance_id
+        self.host.host_instance_id
     }
 
     /// Close every channel the way leaving the process should: without

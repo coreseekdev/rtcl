@@ -160,7 +160,7 @@ impl Interp {
         frame.call_ns = Some(prev_namespace);
         let fid = self.alloc_frame_id();
         frame.frame_id = fid;
-        frame.ns_depth = self.ns_level0.len();
+        frame.ns_depth = self.ns.ns_level0.len();
         self.frames.push(frame);
         // D1 步骤 2：帧表身份随栈位刷新（池化帧可换深度复用）。
         let frame_idx = self.frames.len() - 1;
@@ -486,7 +486,7 @@ impl Interp {
                             // precomputed there too (pure string math).
                             if !entry.registered.get() {
                                 if let Some(info) =
-                                    self.namespaces.get_mut(self.syms.borrow().get(ns_part))
+                                    self.ns.namespaces.get_mut(self.syms.borrow().get(ns_part))
                                 {
                                     let qs = self.syms.borrow().get(qualified).to_string();
                                     if !info.variables.contains(qs.as_str()) {
@@ -560,7 +560,7 @@ impl Interp {
                                     )
                                 }
                             };
-                            if let Some(info) = self.namespaces.get_mut(self.syms.borrow().get(ns_part)) {
+                            if let Some(info) = self.ns.namespaces.get_mut(self.syms.borrow().get(ns_part)) {
                                 let qs = self.syms.borrow().get(qualified).to_string();
                                 if !info.variables.contains(qs.as_str()) {
                                     info.variables.insert(qs);

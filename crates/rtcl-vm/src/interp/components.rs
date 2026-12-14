@@ -13,7 +13,7 @@
 use super::commands;
 use super::tip280;
 use super::trace_invoke;
-use super::varmap::{self, VarMap};
+use super::varmap::{self, FxHashedSet, VarMap};
 use super::vm_exec;
 use crate::interp::varmap::FxHashedMap as HashMap;
 use crate::value::Value;
@@ -456,6 +456,92 @@ impl Default for TraceState {
             exec_trace_ids: 0,
             trace_name1: None,
             xtrace_callback: String::new(),
+        }
+    }
+}
+
+/// 命名空间生命周期面（勘定报告批次 H，2026-12-14 自 Interp 迁入）。
+/// 十三字段一体（耦合族清单第 9 条 = ns 平行四向量 + 表/拆除窗口）：
+/// ns 表（`namespaces`）、创建序（`ns_order`）、两阶段拆除
+/// （`ns_dying`）、自删复活窗口（`ns_resurrect_cmds`/
+/// `ns_zombie_children`）、per-ns unknown/path（`ns_unknown`/
+/// `ns_command_path`）、存活窗口（`ns_eval_keep`/
+/// `ns_eval_keep_rebuild`）与 ns-eval 帧栈四平行向量
+/// （`ns_level0`/`ns_stack`/`ns_frame_ids`/`ns_call_text`——严格
+/// 同长同进退）。
+///
+/// 注意：`current_namespace`/`ns_root` 两个 SymId 热路径字段留置
+/// Interp 直挂（勘定报告 §1.2，205/9 处访问零间接红线）。
+pub(crate) struct NsState {
+    /// Known namespaces ("::" always present).
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) namespaces: varmap::FxHashedMap<String, commands::namespace::NamespaceInfo>,
+    /// Namespace creation order (`namespace children` replay).
+    pub(crate) ns_order: Vec<String>,
+    /// Namespaces in the visibility-removal phase of a two-phase teardown
+    /// (`namespace delete`, tclsh NS_DYING): `namespace exists`/require_ns
+    /// report them gone, but the entity stays in `namespaces` until
+    /// the var/command delete traces have all fired — resolution walks the
+    /// parent's child table without a flag check (TclGetNamespaceForQualName),
+    /// so vars/commands of a dying tree stay reachable from trace callbacks.
+    pub(crate) ns_dying: FxHashedSet<String>,
+    /// 自删语境（`namespace delete [namespace current]` 后、eval 体尚
+    /// 未退出）的**可复活命令名**（ns 全名 → 体帧窗口开始时在该 ns 的
+    /// 命令全名集）：窗口内同名重建任一名单上的命令即复活整个 ns
+    /// （tclsh 基本语义：basic-15.3）。
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) ns_resurrect_cmds: HashMap<String, FxHashedSet<String>>,
+    /// D-2 residual (oracle pins 2026-11-29): namespaces REBUILT under a
+    /// self-deleted (zombie) namespace during its eval body.
+    pub(crate) ns_zombie_children: Vec<(String, String)>,
+    /// Per-namespace `namespace unknown` handler scripts (raw, as given).
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) ns_unknown: HashMap<String, String>,
+    /// Per-namespace `namespace path` command-resolution lists.
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) ns_command_path: HashMap<String, Vec<String>>,
+    /// Namespace variables kept alive past `namespace delete` because a
+    /// live variable link still references them; dropped when the
+    /// declaring `namespace eval` exits.
+    pub(crate) ns_eval_keep: Vec<String>,
+    /// C1 存活窗口（2026-12-06）：同前缀 ns-eval **重建体**入口自
+    /// ns_eval_keep 移交的（键, 值快照）。
+    pub(crate) ns_eval_keep_rebuild: Vec<(String, Value)>,
+    /// `info level 0` inside `namespace eval`: the ns-eval command's
+    /// source text, one entry per live `namespace eval` (tclsh's
+    /// namespace-eval varFrame is visible to `info level 0`).
+    pub(crate) ns_level0: Vec<String>,
+    /// The qualified namespace of each live `namespace eval`, parallel to
+    /// ns_level0 — uplevel's scope chain needs the target's
+    /// namespace, not just its level-0 text.
+    pub(crate) ns_stack: Vec<String>,
+    /// TIP #280 unique frame identities parallel to ns_stack.
+    pub(crate) ns_frame_ids: Vec<u64>,
+    /// 每个活动 `namespace eval` 的调用词重建文本（CALL 条目载荷；
+    /// 与 ns_stack 平行），不是 ns_level0 的源文本。
+    pub(crate) ns_call_text: Vec<String>,
+}
+
+impl Default for NsState {
+    fn default() -> Self {
+        Self {
+            namespaces: {
+                let mut ns = varmap::FxHashedMap::default();
+                ns.insert("::".to_string(), commands::namespace::NamespaceInfo::default());
+                ns
+            },
+            ns_order: vec!["::".to_string()],
+            ns_dying: FxHashedSet::default(),
+            ns_resurrect_cmds: HashMap::default(),
+            ns_zombie_children: Vec::new(),
+            ns_unknown: HashMap::default(),
+            ns_command_path: HashMap::default(),
+            ns_eval_keep: Vec::new(),
+            ns_eval_keep_rebuild: Vec::new(),
+            ns_level0: Vec::new(),
+            ns_stack: Vec::new(),
+            ns_frame_ids: Vec::new(),
+            ns_call_text: Vec::new(),
         }
     }
 }

@@ -748,8 +748,6 @@ pub struct Interp {
     /// 极少是用户负载的热点；保持它们的调用时编译（既有路径）。用户
     /// 脚本（含 source 的用户库）不受影响——定义即编译照常。
     pub(crate) in_rt_prelude: bool,
-    /// Namespace creation order (`namespace children` replay).
-    pub(crate) ns_order: Vec<String>,
     /// 协程面（P2 批次 F 组件——勘定报告
     /// specs/P2-INTERP-COMPONENTS.md §1.3；coroutines/coro_ctx/
     /// coro_chain/coro_suspend_park 四字段一体迁入
@@ -839,47 +837,18 @@ pub struct Interp {
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
     pub(crate) ns_root: perf_guard::SymId,
-    /// Known namespaces ("::" always present).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) namespaces: varmap::FxHashedMap<String, commands::namespace::NamespaceInfo>,
-    /// Namespaces in the visibility-removal phase of a two-phase teardown
-    /// (`namespace delete`, tclsh NS_DYING): `namespace exists`/require_ns
-    /// report them gone, but the entity stays in [`Self::namespaces`] until
-    /// the var/command delete traces have all fired — resolution walks the
-    /// parent's child table without a flag check (TclGetNamespaceForQualName),
-    /// so vars/commands of a dying tree stay reachable from trace callbacks.
-    pub(crate) ns_dying: FxHashedSet<String>,
-    /// 自删语境（`namespace delete [namespace current]` 后、eval 体尚
-    /// 未退出）的**可复活命令名**（ns 全名 → 体帧窗口开始时在该 ns 的
-    /// 命令全名集）：窗口内同名重建任一名单上的命令即复活整个 ns
-    /// （tclsh 基本语义：basic-15.3——同名 `proc p` 重建后 ns 以新空
-    /// 表归位，exists=1；不同名新建命令只在体帧内可解析、随体消亡）。
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) ns_resurrect_cmds: HashMap<String, FxHashedSet<String>>,
-    /// D-2 residual (oracle pins 2026-11-29): namespaces REBUILT under a
-    /// self-deleted (zombie) namespace during its eval body —
-    /// `(zombie qualified, created qualified)` in creation order.  The
-    /// zombie's own `namespace eval` frame exit drops the created
-    /// registrations and sweeps like the not-rebuilt case (tclsh: the
-    /// rebuilt tree dies with the zombie at frame exit —
-    /// `namespace eval d {namespace delete [namespace current];
-    /// namespace eval d {...}}` leaves NO `d` behind).  An ABS-path
-    /// rebuild (`namespace eval ::d`) parents at the root and survives.
-    pub(crate) ns_zombie_children: Vec<(String, String)>,
+    /// 命名空间生命周期面（P2 批次 H 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；namespaces/ns_order/ns_dying/
+    /// ns_resurrect_cmds/ns_zombie_children/ns_unknown/ns_command_path/
+    /// ns_eval_keep/ns_eval_keep_rebuild + ns 平行四向量
+    /// ns_level0/ns_stack/ns_frame_ids/ns_call_text 十三字段一体迁入
+    /// [`components::NsState`]，字段文档随迁——耦合族清单第 9 条）。
+    pub(crate) ns: components::NsState,
     /// Var flat keys inside the pending-unset window of a teardown (tclsh
     /// UnsetVarStruct's "in-table but undefined" step): reads and `info vars`
     /// miss them, `namespace which -variable` still resolves them (the Var
     /// struct stays in the table until the trace returns).
     pub(crate) var_nuke_pending: FxHashedSet<String>,
-    /// Per-namespace `namespace unknown` handler scripts (raw, as given).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) ns_unknown: HashMap<String, String>,
-    /// Per-namespace `namespace path` command-resolution lists (qualified
-    /// entries, order = search order).  Resolution walks it after the
-    /// parent chain misses (lookup_command_key) — cold path only; a ns
-    /// without a path entry costs one hash miss.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) ns_command_path: HashMap<String, Vec<String>>,
     /// per-Interp clock 配置（ARCH-TODO E3：`::tcl::unsupported::clock
     /// ::configure` 的存储面——-validate 接 clock scan 日期校验；oracle
     /// 初始值见 `ClockConfig::default`）。
@@ -948,17 +917,7 @@ pub struct Interp {
     // 退役 + 存活窗口 GC 记账两员见下）——eval 级链接 =
     // [`vararena::VarTable`] 条目上的 [`vararena::Var::link`]（oracle
     // Var.linkPtr），解析面 link_follow 随链；存活窗口 GC 记账 =
-    // ns_eval_keep/ns_eval_keep_rebuild（见下）。
-    /// Namespace variables kept alive past `namespace delete` because a
-    /// live variable link still references them; dropped when the
-    /// declaring `namespace eval` exits.
-    pub(crate) ns_eval_keep: Vec<String>,
-    /// C1 存活窗口（2026-12-06）：同前缀 ns-eval **重建体**入口自
-    /// `ns_eval_keep` 移交的（键, 值快照）——旧表变量在重建体退出时
-    /// 仅当**值未被重建体改写**才清（oracle ns_zombie_rebuild shape4
-    /// 钉形：abs 重建后旧 v=1 死、重建 q=2 存；shape E/F：重建体重声
-    /// 明同名 → 新值存）。值快照 = `Value` 克隆（COW 句柄，引用计数）。
-    pub(crate) ns_eval_keep_rebuild: Vec<(String, Value)>,
+    // ns 组件的 ns_eval_keep/ns_eval_keep_rebuild（P2 批次 H 迁入）。
     /// In-flight error protocol state (single owner; see error_state.rs).
     pub(crate) error_state: ErrorState,
     /// Newlines between the enclosing script's first line and the script
@@ -1025,16 +984,6 @@ pub struct Interp {
     /// TIP #280 invisible continuation-line offsets of the currently executing
     /// unit (`code.cl_locs` during bytecode execution; `None` otherwise).
     pub(crate) cur_cl_locs: Option<Rc<[u32]>>,
-    /// `info level 0` inside `namespace eval`: the ns-eval command's
-    /// source text, one entry per live `namespace eval` (tclsh's
-    /// namespace-eval varFrame is visible to `info level 0`).
-    pub(crate) ns_level0: Vec<String>,
-    /// The qualified namespace of each live `namespace eval`, parallel to
-    /// [`Interp::ns_level0`] — uplevel's scope chain needs the target's
-    /// namespace, not just its level-0 text.
-    pub(crate) ns_stack: Vec<String>,
-    /// TIP #280 unique frame identities parallel to [`Interp::ns_stack`].
-    pub(crate) ns_frame_ids: Vec<u64>,
     /// TIP #280 monotonic allocator for non-zero `CallFrame` / `ns_eval` IDs.
     pub(crate) next_frame_id: u64,
     /// TIP #280 physical active CallFrame (`iPtr->framePtr` in Tcl 9.1 — NOT
@@ -1084,9 +1033,6 @@ pub struct Interp {
     /// Pending "the next `eval` is part of the current proc body unit"
     /// request (see [`Interp::lexical_body`]).
     pub(crate) next_eval_lexical: bool,
-    /// 每个活动 `namespace eval` 的调用词重建文本（CALL 条目载荷；
-    /// 与 [`Interp::ns_stack`] 平行），不是 ns_level0 的源文本。
-    pub(crate) ns_call_text: Vec<String>,
     /// 下一次 call_proc 是否由 `next` 调起：tclsh 的下一实现帧 usage
     /// 词是 `next`（`wrong # args: should be "next x"`），且合成的方法
     /// 名参数不进 usage。
@@ -1247,8 +1193,6 @@ impl Interp {
             trace: components::TraceState::default(),
             lexical_ctx_unit: false,
             tier1_epoch: 0,
-            ns_eval_keep: Vec::new(),
-            ns_eval_keep_rebuild: Vec::new(),
             error_state: ErrorState::new(),
             zlib: components::ZlibState::default(),
             line_offset: 0,
@@ -1270,12 +1214,8 @@ impl Interp {
             eval_depth: 0,
             top_slots: None,
             next_eval_lexical: false,
-            ns_call_text: Vec::new(),
             frame_next_call: false,
             frame_level0_empty: false,
-            ns_level0: Vec::new(),
-            ns_stack: Vec::new(),
-            ns_frame_ids: Vec::new(),
             next_frame_id: 1,
             phys_call_frame: (0, None, None),
             cmd_frames: Vec::new(),
@@ -1308,22 +1248,12 @@ impl Interp {
             host: components::HostServices::default(),
             syms: std::cell::RefCell::new(syms),
             ns_root: root_ns_init,
-            namespaces: {
-                let mut ns = varmap::FxHashedMap::default();
-                ns.insert("::".to_string(), commands::namespace::NamespaceInfo::default());
-                ns
-            },
-            ns_dying: FxHashedSet::default(),
-            ns_resurrect_cmds: HashMap::default(),
-            ns_zombie_children: Vec::new(),
+            ns: components::NsState::default(),
             var_nuke_pending: FxHashedSet::default(),
-            ns_unknown: HashMap::default(),
-            ns_command_path: HashMap::default(),
             #[cfg(feature = "clock")]
             clock_cfg: crate::interp::commands::clock::ClockConfig::default(),
             ens_rewrite: None,
             ns_split_head: None,
-            ns_order: vec!["::".to_string()],
             coro: components::CoroState::default(),
             dyn_modules: varmap::FxHashedMap::default(),
             #[cfg(feature = "std")]
@@ -2041,23 +1971,23 @@ impl Interp {
     }
 
     /// True iff `qualified` is an existing namespace — either materialised
-    /// in `self.namespaces` or a live lazy OO object namespace (`::oo::ObjN`).
+    /// in `self.ns.namespaces` or a live lazy OO object namespace (`::oo::ObjN`).
     #[inline]
     pub(crate) fn ns_exists(&self, qualified: &str) -> bool {
-        self.namespaces.contains_key(qualified)
+        self.ns.namespaces.contains_key(qualified)
             || self.oo.is_object_ns(qualified)
             || self.oo.is_delegate_parent_ns(qualified)
     }
 
-    /// Materialise a lazy OO object namespace into `self.namespaces` and
-    /// `self.ns_order` on first mutation/eval/variable/delete.
+    /// Materialise a lazy OO object namespace into `self.ns.namespaces` and
+    /// `self.ns.ns_order` on first mutation/eval/variable/delete.
     #[inline]
     pub(crate) fn ensure_ns_materialized(&mut self, qualified: &str) {
-        if !self.namespaces.contains_key(qualified) {
+        if !self.ns.namespaces.contains_key(qualified) {
             if self.oo.is_object_ns(qualified) {
-                self.namespaces
+                self.ns.namespaces
                     .insert(qualified.to_string(), Default::default());
-                self.ns_order.push(qualified.to_string());
+                self.ns.ns_order.push(qualified.to_string());
                 // ::oo 子表插入事件（audit oo4 x2）：懒物质化漏斗与
                 // ensure_ns_path 同一在席尾集去重。
                 self.oo.record_ns_insert(qualified);
@@ -2065,9 +1995,9 @@ impl Interp {
                 if let Some(parent) = qualified.strip_suffix(":: oo ") {
                     self.ensure_ns_materialized(parent);
                 }
-                self.namespaces
+                self.ns.namespaces
                     .insert(qualified.to_string(), Default::default());
-                self.ns_order.push(qualified.to_string());
+                self.ns.ns_order.push(qualified.to_string());
             }
         }
     }
@@ -2075,10 +2005,10 @@ impl Interp {
     /// Ensure a namespace and its ancestors exist, logging creation order
     /// for the `namespace children` replay.
     pub(crate) fn ensure_ns_path(&mut self, qualified: &str) {
-        if !self.namespaces.contains_key("::") {
-            self.namespaces
+        if !self.ns.namespaces.contains_key("::") {
+            self.ns.namespaces
                 .insert("::".to_string(), Default::default());
-            self.ns_order.push("::".to_string());
+            self.ns.ns_order.push("::".to_string());
         }
         if qualified == "::" {
             return;
@@ -2087,10 +2017,10 @@ impl Interp {
         for part in qualified.split("::").filter(|s| !s.is_empty()) {
             path.push_str("::");
             path.push_str(part);
-            if !self.namespaces.contains_key(&path) {
-                self.namespaces
+            if !self.ns.namespaces.contains_key(&path) {
+                self.ns.namespaces
                     .insert(path.clone(), Default::default());
-                self.ns_order.push(path.clone());
+                self.ns.ns_order.push(path.clone());
                 // ::oo 子表插入事件（audit oo4 x2）：命名子命名空间的
                 // 真实表插入时点在这里——与对象 ns 事件同一日志、同一
                 // 交错史（在席尾集去重物质化二次 ensure）。

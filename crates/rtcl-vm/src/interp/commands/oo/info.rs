@@ -1137,7 +1137,7 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                         })
                         .filter(|n| !n.is_empty())
                         .collect();
-                    if let Some(nsi) = interp.namespaces.get(ns) {
+                    if let Some(nsi) = interp.ns.namespaces.get(ns) {
                         for v in &nsi.variables {
 // perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
                             let ns_prefix = format!("{}::", ns.trim_start_matches(':'));

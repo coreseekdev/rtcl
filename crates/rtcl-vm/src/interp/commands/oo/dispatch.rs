@@ -988,7 +988,7 @@ pub(super) fn oo_variable_method(
             None => format!("{objkey_prefix}{target_local}"),
         };
         interp.global_note_phantom(&objkey);
-        if let Some(info) = interp.namespaces.get_mut(obj_ns) {
+        if let Some(info) = interp.ns.namespaces.get_mut(obj_ns) {
             info.variables.insert(target_local.clone());
         }
         if let (Some(_), Some(fi)) = (&private_suffix, interp.var_frame_idx()) {

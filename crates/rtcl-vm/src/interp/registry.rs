@@ -784,12 +784,12 @@ impl Interp {
         // 不自动导出）。
         self.ensure_ns_path("::rtcl");
         self.ensure_ns_path("::rtcl::json");
-        if let Some(info) = self.namespaces.get_mut("::rtcl") {
+        if let Some(info) = self.ns.namespaces.get_mut("::rtcl") {
             if info.export_patterns.is_empty() {
                 info.export_patterns.push("*".to_string());
             }
         }
-        if let Some(info) = self.namespaces.get_mut("::rtcl::json") {
+        if let Some(info) = self.ns.namespaces.get_mut("::rtcl::json") {
             if info.export_patterns.is_empty() {
                 info.export_patterns.push("*".to_string());
             }
@@ -917,10 +917,10 @@ impl Interp {
         // 71 个显式函数名——mathop.test 的 namespace import
         // ::tcl::mathop::* / TestOp 变体 3 依赖此面；空导出面使导入
         // 全被过滤 = invalid command name "::testmathop2::+"）。
-        if let Some(info) = self.namespaces.get_mut("::tcl::mathop") {
+        if let Some(info) = self.ns.namespaces.get_mut("::tcl::mathop") {
             info.export_patterns = vec!["*".to_string()];
         }
-        if let Some(info) = self.namespaces.get_mut("::tcl::mathfunc") {
+        if let Some(info) = self.ns.namespaces.get_mut("::tcl::mathfunc") {
             info.export_patterns = MATHFUNC_EXPORTS.iter().map(|s| s.to_string()).collect();
         }
         for ns in ["::tcl::prefix", "::tcl::string", "::tcl::info", "::tcl::zlib"] {
@@ -932,7 +932,7 @@ impl Interp {
         // ::tcl::unsupported 导出面（oracle C 端 ensemble 注册即导出
         //——assemble.test 的 namespace import tcl::unsupported::assemble
         // 面）。显式导出全部子命令（含 grapheme/clock 等 helper 面）。
-        if let Some(info) = self.namespaces.get_mut("::tcl::unsupported") {
+        if let Some(info) = self.ns.namespaces.get_mut("::tcl::unsupported") {
             info.export_patterns = vec!["*".to_string()];
         }
         #[cfg(all(feature = "file", feature = "encoding"))]

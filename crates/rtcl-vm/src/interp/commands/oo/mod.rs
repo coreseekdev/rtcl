@@ -195,7 +195,7 @@ pub(crate) fn init(interp: &mut Interp) {
     // X5（oracle 钉形 2026-12-07）：::oo 导出面 = `[a-z]*`——
     // `namespace path ::oo; class create X` 的裸词解析（N11）与
     // `namespace import ::oo::class`（oracle probe --6--）都自本面走。
-    if let Some(info) = interp.namespaces.get_mut("::oo") {
+    if let Some(info) = interp.ns.namespaces.get_mut("::oo") {
         info.export_patterns = vec!["[a-z]*".to_string()];
     }
     // 2c (tclOO.c:904 `++fPtr->tsdPtr->nsCount`): 同一解释器树的子解释器
@@ -460,8 +460,8 @@ pub(crate) fn init(interp: &mut Interp) {
     // Tcl_SetNamespaceUnknownHandler(define/objdef, ::oo::UnknownDefinition)
     // ——oo-1.11-1.16 缩写机制的机制面：定义脚本内未知命令按当前定义
     // ns 的命令表做唯一前缀匹配）。
-    interp.ns_unknown.insert("::oo::define".to_string(), "::oo::UnknownDefinition".to_string());
-    interp.ns_unknown.insert("::oo::objdefine".to_string(), "::oo::UnknownDefinition".to_string());
+    interp.ns.ns_unknown.insert("::oo::define".to_string(), "::oo::UnknownDefinition".to_string());
+    interp.ns.ns_unknown.insert("::oo::objdefine".to_string(), "::oo::UnknownDefinition".to_string());
     register_object_command(interp, "::oo::class", cmd_oo_object);
     register_oo_command(interp, "::oo::objdefine", "objectName arg ?arg ...?", cmd_oo_objdefine);
     register_oo_command(interp, "::oo::InfoClass", "subcommand ?arg ...?", cmd_oo_infoclass);

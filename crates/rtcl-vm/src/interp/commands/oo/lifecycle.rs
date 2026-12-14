@@ -169,9 +169,9 @@ pub(super) fn purge_ns_storage(interp: &mut Interp, ns: &str, keep_ns: bool) {
             interp.oo.myclass_detached.remove(&nid);
         }
         interp.oo.record_ns_delete(ns);
-        interp.namespaces.remove(ns);
+        interp.ns.namespaces.remove(ns);
         crate::interp::util::with_joined_str(ns, ":: oo ", |k| {
-            interp.namespaces.remove(k);
+            interp.ns.namespaces.remove(k);
         });
     }
     // D1 步骤 1：purge 经 global_purge_prefix（arena 枚举 + 逐键双删，
@@ -1400,9 +1400,9 @@ fn copy_ns_commands(interp: &mut Interp, src_ns: &str, dst_ns: &str) {
         }
     };
     // 导出模式随命名空间内容走（ensemble 候选来自此）。
-    if let Some(src) = interp.namespaces.get(src_ns) {
+    if let Some(src) = interp.ns.namespaces.get(src_ns) {
         let pats = src.export_patterns.clone();
-        if let Some(dst) = interp.namespaces.get_mut(dst_ns) {
+        if let Some(dst) = interp.ns.namespaces.get_mut(dst_ns) {
             dst.export_patterns = pats;
         }
     }

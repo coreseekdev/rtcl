@@ -51,12 +51,12 @@ pub(super) fn run_define_script(
     // 定义脚本 = 一个 Tcl 作用域（tclsh：`uplevel 1`/`info level` 从体内
     // proc 回到定义语境，level 0 = 外层定义命令文本；oo-28.1/36.9）。
     let ns_fid = interp.alloc_frame_id();
-    interp.ns_stack.push(ns_name.clone());
-    interp.ns_frame_ids.push(ns_fid);
+    interp.ns.ns_stack.push(ns_name.clone());
+    interp.ns.ns_frame_ids.push(ns_fid);
     let level0_text = call_override
         .unwrap_or_else(|| interp.cur_cmd_text.slice(&interp.cur_source).to_string());
-    interp.ns_level0.push(level0_text.clone());
-    interp.ns_call_text.push(level0_text);
+    interp.ns.ns_level0.push(level0_text.clone());
+    interp.ns.ns_call_text.push(level0_text);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (ns_fid, None, None));
     if interp.top_slots.is_some() {
         interp.top_flush();
@@ -72,10 +72,10 @@ pub(super) fn run_define_script(
     if interp.top_slots.is_some() {
         interp.top_invalidate();
     }
-    interp.ns_stack.pop();
-    interp.ns_frame_ids.pop();
-    interp.ns_level0.pop();
-    interp.ns_call_text.pop();
+    interp.ns.ns_stack.pop();
+    interp.ns.ns_frame_ids.pop();
+    interp.ns.ns_level0.pop();
+    interp.ns.ns_call_text.pop();
     interp.current_namespace = prev;
     interp.oo.define_frame_depths.pop();
     interp.oo.define_stack.pop();
@@ -240,9 +240,9 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
         // 定义语境在定义命名空间上装扮 unknown 解析器（tclsh
         // TclOOUnknownDefinition 面）：词查找失败时按当前命名空间
         // 命令做唯一前缀匹配（oo-43.7 `spar` → sparkle）。
-        let saved_unknown = interp.ns_unknown.get(&ns_name).cloned();
+        let saved_unknown = interp.ns.ns_unknown.get(&ns_name).cloned();
         interp
-            .ns_unknown
+            .ns.ns_unknown
             .insert(ns_name.clone(), "::oo::UnknownDefinition".to_string());
         let r = crate::interp::commands::namespace::dispatch_in_namespace_body(
             interp,
@@ -253,10 +253,10 @@ pub(super) extern "Rust" fn cmd_oo_define(interp: &mut Interp, args: &[Value]) -
         );
         match saved_unknown {
             Some(v) => {
-                interp.ns_unknown.insert(ns_name.clone(), v);
+                interp.ns.ns_unknown.insert(ns_name.clone(), v);
             }
             None => {
-                interp.ns_unknown.remove(&ns_name);
+                interp.ns.ns_unknown.remove(&ns_name);
             }
         }
         interp.oo.define_deleted.pop();
@@ -326,9 +326,9 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
         // 定义语境在定义命名空间上装扮 unknown 解析器（tclsh
         // TclOOUnknownDefinition 面）：词查找失败时按当前命名空间
         // 命令做唯一前缀匹配（oo-43.7 `spar` → sparkle）。
-        let saved_unknown = interp.ns_unknown.get(&ns_name).cloned();
+        let saved_unknown = interp.ns.ns_unknown.get(&ns_name).cloned();
         interp
-            .ns_unknown
+            .ns.ns_unknown
             .insert(ns_name.clone(), "::oo::UnknownDefinition".to_string());
         let r = crate::interp::commands::namespace::dispatch_in_namespace_body(
             interp,
@@ -339,10 +339,10 @@ pub(super) extern "Rust" fn cmd_oo_objdefine(interp: &mut Interp, args: &[Value]
         );
         match saved_unknown {
             Some(v) => {
-                interp.ns_unknown.insert(ns_name.clone(), v);
+                interp.ns.ns_unknown.insert(ns_name.clone(), v);
             }
             None => {
-                interp.ns_unknown.remove(&ns_name);
+                interp.ns.ns_unknown.remove(&ns_name);
             }
         }
         interp.oo.define_deleted.pop();

@@ -869,10 +869,10 @@ impl Interp {
             }
         }
         let frame_ns_depth = self.frames.last().map(|f| f.ns_depth).unwrap_or(0);
-        if self.ns_stack.len() > frame_ns_depth {
+        if self.ns.ns_stack.len() > frame_ns_depth {
             // 最内层作用域是 namespace eval（它的 varFrame 未随 proc
             // 帧记录）。
-            if let Some(words) = self.ns_call_text.last() {
+            if let Some(words) = self.ns.ns_call_text.last() {
                 self.error_state.stack.push_call("CALL".to_string());
                 self.error_state.stack.push_call(words.clone());
             }
@@ -1750,7 +1750,7 @@ impl Interp {
             if cmd_name != "unknown" {
                 let mut anc = self.current_namespace;
                 let handler = loop {
-                    if let Some(v) = self.ns_unknown.get(self.syms.borrow().get(anc)) {
+                    if let Some(v) = self.ns.ns_unknown.get(self.syms.borrow().get(anc)) {
                         let words: Vec<String> =
                             crate::value::Value::from_str(v.as_str())
                                 .as_list()

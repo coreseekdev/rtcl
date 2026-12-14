@@ -1072,7 +1072,7 @@ fn list_commands_in(
     // after the current namespace's own table (tclsh's path walk in
     // InfoCommandsCmd); tail dedupe keeps the local definition first.
     let path_ns: Vec<String> = interp
-        .ns_command_path
+        .ns.ns_command_path
         .get(&eff)
         .cloned()
         .unwrap_or_default();
@@ -1355,7 +1355,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     || interp.global_is_array(k)
                     || interp.var_arena.root().link_of(k).is_some()
                     || interp
-                        .namespaces
+                        .ns.namespaces
                         .get(table_ns)
                         .is_some_and(|info| info.variables.contains(k))
             };
@@ -1546,7 +1546,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp.global_get(name).is_some()
                         || interp.global_is_array(name)
                         || interp
-                            .namespaces
+                            .ns.namespaces
                             .get("::")
                             .is_some_and(|info| info.variables.contains(*name))
                 })
@@ -1753,7 +1753,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .iter()
                     .filter(|f| !f.is_ns_frame && !f.level_transparent)
                     .count()
-                    + interp.ns_level0.len();
+                    + interp.ns.ns_level0.len();
                 return Ok(Value::from_int(depth as i64));
             }
             let raw = args[2].as_str();
@@ -1771,8 +1771,8 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // `info level 0` = `::oo::define ::D {...}`）。
             if n == 0 {
                 let frame_ns_depth = interp.frames.last().map(|f| f.ns_depth).unwrap_or(0);
-                if interp.ns_stack.len() > frame_ns_depth {
-                    if let Some(s) = interp.ns_level0.last() {
+                if interp.ns.ns_stack.len() > frame_ns_depth {
+                    if let Some(s) = interp.ns.ns_level0.last() {
                         return Ok(Value::from_str(s));
                     }
                 }
@@ -1787,7 +1787,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .iter()
                 .filter(|f| !f.is_ns_frame && !f.level_transparent)
                 .count()
-                + interp.ns_level0.len()) as i64;
+                + interp.ns.ns_level0.len()) as i64;
             // Resolve n to a 1-based position: positive is absolute;
             // negative counts back from the current level; 0 is the
             // current level itself.  At the bare global level (depth 0)
@@ -1819,14 +1819,14 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if f.is_ns_frame {
                     continue;
                 }
-                while consumed < f.ns_depth && consumed < interp.ns_level0.len() {
-                    entries.push(interp.ns_level0[consumed].clone());
+                while consumed < f.ns_depth && consumed < interp.ns.ns_level0.len() {
+                    entries.push(interp.ns.ns_level0[consumed].clone());
                     consumed += 1;
                 }
                 entries.push(crate::interp::frame_level0(f));
             }
-            while consumed < interp.ns_level0.len() {
-                entries.push(interp.ns_level0[consumed].clone());
+            while consumed < interp.ns.ns_level0.len() {
+                entries.push(interp.ns.ns_level0[consumed].clone());
                 consumed += 1;
             }
             Ok(Value::from_str(&entries[(pos - 1) as usize]))

@@ -260,7 +260,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let np_s = interp.syms.borrow().get(ns_part).to_string();
             interp.ensure_ns_materialized(&np_s);
         }
-        if !ns_part_is_root && !interp.namespaces.contains_key(interp.syms.borrow().get(ns_part)) {
+        if !ns_part_is_root && !interp.ns.namespaces.contains_key(interp.syms.borrow().get(ns_part)) {
             // 自删体帧窗口（namespace delete [namespace current] 后）：
             // `variable` 声明落进**垂死**的当前 ns——oracle 静默接受
             // （n8 tst3 钉形：不报错、随体消亡）；其他缺失 ns 仍报。
@@ -324,7 +324,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
 
         // Register the name in the OWNING namespace's variable table.
-        if let Some(info) = interp.namespaces.get_mut(interp.syms.borrow().get(ns_part)) {
+        if let Some(info) = interp.ns.namespaces.get_mut(interp.syms.borrow().get(ns_part)) {
             info.variables.insert(interp.syms.borrow().get(qualified).to_string());
         }
 
@@ -475,14 +475,14 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     if parent_dead {
         for node in zombie_chain {
-            if interp.namespaces.contains_key(&node)
+            if interp.ns.namespaces.contains_key(&node)
                 && !interp
-                    .ns_zombie_children
+                    .ns.ns_zombie_children
                     .iter()
                     .any(|(_, c)| c == &node)
             {
                 interp
-                    .ns_zombie_children
+                    .ns.ns_zombie_children
                     .push((parent_ns.clone(), node.clone()));
             }
         }
@@ -540,9 +540,9 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let flat_prefix = var_key(&format!("{}::", qualified));
     if !flat_prefix.is_empty() {
         let mut i = 0;
-        while i < interp.ns_eval_keep.len() {
-            if interp.ns_eval_keep[i].starts_with(&flat_prefix) {
-                let key = interp.ns_eval_keep.swap_remove(i);
+        while i < interp.ns.ns_eval_keep.len() {
+            if interp.ns.ns_eval_keep[i].starts_with(&flat_prefix) {
+                let key = interp.ns.ns_eval_keep.swap_remove(i);
                 // D1 步骤 1：删经 global_remove（双删）。
                 interp.global_remove(&key);
             } else {
@@ -554,14 +554,14 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // unset 哨兵 = 快照时无值，现存值也算「已改写」）。未匹配本
         // 前缀的条目原样留下（外层体的生命周期）。
         let mut j = 0;
-        while j < interp.ns_eval_keep_rebuild.len() {
-            let (key, snap) = &interp.ns_eval_keep_rebuild[j];
+        while j < interp.ns.ns_eval_keep_rebuild.len() {
+            let (key, snap) = &interp.ns.ns_eval_keep_rebuild[j];
             if key.starts_with(&flat_prefix) {
                 let same = interp
                     .global_get(key)
                     .map(|v| v.same_allocation(snap))
                     .unwrap_or(false);
-                let entry = interp.ns_eval_keep_rebuild.swap_remove(j);
+                let entry = interp.ns.ns_eval_keep_rebuild.swap_remove(j);
                 if same {
                     // 值未变 = 旧表变量本体 → 清。
                     interp.global_remove(&entry.0);
@@ -578,20 +578,20 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 变量/命令全空；abs 路径重建锚根存活，不在此列）——重建登记
         // 随本帧退出摘除，清扫照跑不跳过。
         let cmd_prefix = format!("{}::", qualified);
-        let zombie_mine: Vec<String> = if interp.ns_zombie_children.is_empty() {
+        let zombie_mine: Vec<String> = if interp.ns.ns_zombie_children.is_empty() {
             Vec::new()
         } else {
             let (mine, rest): (Vec<_>, Vec<_>) =
-                std::mem::take(&mut interp.ns_zombie_children)
+                std::mem::take(&mut interp.ns.ns_zombie_children)
                     .into_iter()
                     .partition(|(z, _)| z == &*qualified || z.starts_with(&cmd_prefix));
-            interp.ns_zombie_children = rest;
+            interp.ns.ns_zombie_children = rest;
             mine.into_iter().map(|(_, c)| c).collect()
         };
-        if interp.namespaces.get(&*qualified).is_none() || !zombie_mine.is_empty() {
+        if interp.ns.namespaces.get(&*qualified).is_none() || !zombie_mine.is_empty() {
             // 垂死窗口的命令残留同规则（oracle n8 tst4：名单外新建命令
             // 只活到体帧退出；复活名单也在此收敛）。
-            interp.ns_resurrect_cmds.remove(qualified.as_str());
+            interp.ns.ns_resurrect_cmds.remove(qualified.as_str());
             let dead_cmd_keys: Vec<String> = interp
                 .cmd
                 .entries
@@ -616,7 +616,7 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 重建链登记摘除：僵尸名本身 + 体内在其名下新建的整棵
                 // 子树（ns_order 残项无害——children 按 namespaces 表
                 // 过滤，与 ns_delete inside 臂同口径）。
-                interp.namespaces.retain(|k, _| {
+                interp.ns.namespaces.retain(|k, _| {
                     k != &*qualified && !k.starts_with(&cmd_prefix)
                 });
             }
@@ -658,11 +658,11 @@ pub(crate) fn eval_namespace_body(
     level0_text: String,
     call_text: String,
 ) -> Result<Value> {
-    interp.ns_level0.push(level0_text);
+    interp.ns.ns_level0.push(level0_text);
     let ns_fid = interp.alloc_frame_id();
-    interp.ns_stack.push(qualified.to_string());
-    interp.ns_frame_ids.push(ns_fid);
-    interp.ns_call_text.push(call_text);
+    interp.ns.ns_stack.push(qualified.to_string());
+    interp.ns.ns_frame_ids.push(ns_fid);
+    interp.ns.ns_call_text.push(call_text);
     let prev = std::mem::replace(
         &mut interp.current_namespace,
         interp.syms.borrow_mut().intern(qualified),
@@ -690,10 +690,10 @@ pub(crate) fn eval_namespace_body(
         interp.top_invalidate();
     }
     interp.current_namespace = prev;
-    interp.ns_stack.pop();
-    interp.ns_frame_ids.pop();
-    interp.ns_level0.pop();
-    interp.ns_call_text.pop();
+    interp.ns.ns_stack.pop();
+    interp.ns.ns_frame_ids.pop();
+    interp.ns.ns_level0.pop();
+    interp.ns.ns_call_text.pop();
     result
 }
 
@@ -709,11 +709,11 @@ pub(crate) fn dispatch_in_namespace_body(
     level0_text: String,
     call_text: String,
 ) -> Result<Value> {
-    interp.ns_level0.push(level0_text);
+    interp.ns.ns_level0.push(level0_text);
     let ns_fid = interp.alloc_frame_id();
-    interp.ns_stack.push(qualified.to_string());
-    interp.ns_frame_ids.push(ns_fid);
-    interp.ns_call_text.push(call_text);
+    interp.ns.ns_stack.push(qualified.to_string());
+    interp.ns.ns_frame_ids.push(ns_fid);
+    interp.ns.ns_call_text.push(call_text);
     let prev = std::mem::replace(
         &mut interp.current_namespace,
         interp.syms.borrow_mut().intern(qualified),
@@ -730,10 +730,10 @@ pub(crate) fn dispatch_in_namespace_body(
         interp.top_invalidate();
     }
     interp.current_namespace = prev;
-    interp.ns_stack.pop();
-    interp.ns_frame_ids.pop();
-    interp.ns_level0.pop();
-    interp.ns_call_text.pop();
+    interp.ns.ns_stack.pop();
+    interp.ns.ns_frame_ids.pop();
+    interp.ns.ns_level0.pop();
+    interp.ns.ns_call_text.pop();
     result
 }
 
@@ -766,7 +766,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             targets.push(qualified);
             continue;
         }
-        let in_dying = interp.ns_dying.iter().any(|d| {
+        let in_dying = interp.ns.ns_dying.iter().any(|d| {
             qualified == *d || qualified.starts_with(&format!("{}::", d))
         });
         if in_dying {
@@ -776,7 +776,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
         interp.ensure_ns_materialized(&qualified);
-        if !interp.namespaces.contains_key(&qualified) {
+        if !interp.ns.namespaces.contains_key(&qualified) {
             return Err(Error::runtime(
                 format!("unknown namespace \"{}\" in namespace delete command", typed),
                 ErrorCode::NotFound,
@@ -793,7 +793,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             root_teardown = true;
             continue;
         }
-        if !interp.namespaces.contains_key(&qualified) || interp.ns_dying.contains(&qualified) {
+        if !interp.ns.namespaces.contains_key(&qualified) || interp.ns.ns_dying.contains(&qualified) {
             continue;
         }
         // Remove the namespace and all children — two-phase (tclsh
@@ -814,13 +814,13 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ns——不只 `variable` 声明的变量；外删遇活体同面 U10）。体退
         // 出的 D-2 前缀清扫收场。
         let live_body = interp
-            .ns_stack
+            .ns.ns_stack
             .iter()
             .any(|ns| ns == &qualified || ns.starts_with(&prefix));
         if inside {
-            interp.namespaces.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+            interp.ns.namespaces.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         } else {
-            interp.ns_dying.insert(qualified.clone());
+            interp.ns.ns_dying.insert(qualified.clone());
         }
         // ::oo 命名子路径的子表删除事件（ARCH-TODO B1 止血挂账：原
         // 只有 detach_object 漏斗——`namespace delete ::oo::tmp` 后
@@ -831,7 +831,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // path 条目延迟到命令删除 trace 之后再摘（tclsh 的删除回调
         // 仍可经 path 解析到正在拆除的命令——namespace-7.9/51.13）。
         interp
-            .ns_command_path
+            .ns.ns_command_path
             .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         // Imports pointing into the dying tree are commands in *other*
         // namespaces; retiring them through the command mutation choke
@@ -863,7 +863,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // C1：原前缀清除旁表退役（keep-alive 判据 =
         // 声明集 NamespaceInfo.variables + 活体检查，见下）。
         // ...and any names its ancestors declared pointing into it
-        if let Some(parent) = interp.namespaces.get_mut("::") {
+        if let Some(parent) = interp.ns.namespaces.get_mut("::") {
             let child_prefix = var_key(&prefix);
             parent.variables.retain(|v| !v.starts_with(&child_prefix));
         }
@@ -909,7 +909,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 保持重建粒度（gen_namespace-41.3 钉形：重建后的同前缀新
             // 值不得被旧 keep 条目清掉）。
             if live_body {
-                interp.ns_eval_keep.push(base.clone());
+                interp.ns.ns_eval_keep.push(base.clone());
                 kept.push(base);
                 continue;
             }
@@ -1012,7 +1012,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // -command` finds the command — 34.4); from inside, the commands
         // are already gone (`namespace which` is empty — 34.5).
         // 自删语境（inside）：记下**可复活命令名**（basic-15.3 钉形：
-        // 体帧窗口内同名重建任一条即复活 ns——见 Interp.ns_resurrect_cmds；
+        // 体帧窗口内同名重建任一条即复活 ns——见 Interp.ns.ns_resurrect_cmds；
         // oracle n8：不同名新建只在体帧内可解析、随体消亡）。
         if inside {
             let mut dead_cmd_keys: Vec<String> = interp
@@ -1026,7 +1026,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             dead_cmd_keys.dedup();
             if !dead_cmd_keys.is_empty() {
                 interp
-                    .ns_resurrect_cmds
+                    .ns.ns_resurrect_cmds
                     .insert(qualified.clone(), dead_cmd_keys.into_iter().collect());
             }
         }
@@ -1162,7 +1162,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.note_delete_command(&alias);
             }
         }
-        interp.ns_unknown.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+        interp.ns.ns_unknown.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         // Ensembles registered in (or under) the tree; an ensemble whose
         // BACKING namespace goes away goes too.
         {
@@ -1190,7 +1190,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         // Now the surviving namespaces' path lists drop the dead tree
         // (after every delete callback ran).
-        for path in interp.ns_command_path.values_mut() {
+        for path in interp.ns.ns_command_path.values_mut() {
             path.retain(|p| p != &qualified && !p.starts_with(&prefix));
         }
         // The dying tree may have held a Tier1-named command — a coarse
@@ -1203,8 +1203,8 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // child-table entry last, but its nuke queue also drains before
         // the next command; the observable boundary is identical).
         if !inside {
-            interp.namespaces.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
-            interp.ns_dying.remove(&qualified);
+            interp.ns.namespaces.retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+            interp.ns.ns_dying.remove(&qualified);
         }
     }
     // Tcl 9.1 `Tcl_DeleteNamespace(::)` (`basic-10.1`): tearing down `::`
@@ -1216,8 +1216,8 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 删除全局命名空间不抹掉在途错误码（namespace-8.7）。
         let err_code = interp.global_get("errorCode").cloned();
         let err_info = interp.global_get("errorInfo").cloned();
-        interp.namespaces.retain(|k, _| k == "::");
-        if let Some(root) = interp.namespaces.get_mut("::") {
+        interp.ns.namespaces.retain(|k, _| k == "::");
+        if let Some(root) = interp.ns.namespaces.get_mut("::") {
             root.export_patterns.clear();
             root.variables.clear();
         }
@@ -1251,7 +1251,7 @@ fn ns_exists(interp: &Interp, args: &[Value]) -> Result<Value> {
     // while the entity is still on the teardown path.
     Ok(Value::from_bool(
         interp.ns_exists(&qualified)
-            && !interp.ns_dying.contains(&qualified),
+            && !interp.ns.ns_dying.contains(&qualified),
     ))
 }
 
@@ -1265,7 +1265,7 @@ fn require_ns(interp: &Interp, raw: &str) -> Result<String> {
     // missing one does (GetNamespaceFromObj's NS_DYING check) — only
     // command/var *lookups through* the tree keep working during teardown.
     if interp.ns_exists(&qualified)
-        && !interp.ns_dying.contains(&qualified)
+        && !interp.ns.ns_dying.contains(&qualified)
     {
         return Ok(qualified);
     }
@@ -1346,10 +1346,10 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
             && key.strip_prefix(prefix.as_str())
                 .map(|tail| !tail.contains("::"))
                 .unwrap_or(false)
-            && interp.namespaces.contains_key(key)
+            && interp.ns.namespaces.contains_key(key)
     };
     let mut seen: crate::interp::varmap::FxHashedMap<&str, usize> = crate::interp::varmap::FxHashedMap::default();
-    for (i, k) in interp.ns_order.iter().enumerate() {
+    for (i, k) in interp.ns.ns_order.iter().enumerate() {
         if live(k) {
             seen.insert(k.as_str(), i);
         }
@@ -1357,7 +1357,7 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
     // The live children's names in their namespace, in the order the
     // namespaces came.
     let mut tails: Vec<&str> = interp
-        .ns_order
+        .ns.ns_order
         .iter()
         .enumerate()
         .filter(|(i, k)| seen.get(k.as_str()) == Some(i))
@@ -1529,7 +1529,7 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                 format!("{}::{}", &interp.syms.borrow().get(interp.current_namespace)[2..], name)
             };
             let declared = interp
-                .namespaces
+                .ns.namespaces
                 .get(interp.syms.borrow().get(interp.current_namespace))
                 .map(|info| info.variables.contains(&key))
                 .unwrap_or(false)
@@ -1543,7 +1543,7 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
                         "::".to_string()
                     };
                     interp
-                        .namespaces
+                        .ns.namespaces
                         .get(&key_ns)
                         .map(|info| info.variables.contains(&key))
                         .unwrap_or(false)
@@ -1640,7 +1640,7 @@ fn ns_export(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     let ns_owned = interp.syms.borrow().get(ns).to_string();
             ensure_namespace(interp, &ns_owned);
-    let info = interp.namespaces.get_mut(&ns_owned).unwrap();
+    let info = interp.ns.namespaces.get_mut(&ns_owned).unwrap();
     if clear {
         info.export_patterns.clear();
     }
@@ -1754,7 +1754,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
 
         let exports = interp
-            .namespaces
+            .ns.namespaces
             .get(&src)
             .map(|info| info.export_patterns.clone())
             .unwrap_or_default();
@@ -2036,7 +2036,7 @@ fn ns_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
     if args.len() == 2 {
         let path = interp
-            .ns_command_path
+            .ns.ns_command_path
             .get(&cur)
             .map(|v| v.join(" "))
             .unwrap_or_default();
@@ -2052,7 +2052,7 @@ fn ns_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for e in &entries {
         path.push(require_ns(interp, e.as_str())?);
     }
-    interp.ns_command_path.insert(cur, path);
+    interp.ns.ns_command_path.insert(cur, path);
     interp.invalidate(InvalidationReason::TableMutated);
     // The compile-time mathop fold set resolves through the namespace
     // path; changing the path invalidates cached units/proc bodies.
@@ -2079,10 +2079,10 @@ fn ns_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Err(crate::interp::commands::list::tcl_err(e.message));
         }
         let script = args[2].as_str().to_string();
-        interp.ns_unknown.insert(interp.syms.borrow().get(cur).to_string(), script);
+        interp.ns.ns_unknown.insert(interp.syms.borrow().get(cur).to_string(), script);
         return Ok(args[2].clone());
     }
-    if let Some(h) = interp.ns_unknown.get(interp.syms.borrow().get(cur)) {
+    if let Some(h) = interp.ns.ns_unknown.get(interp.syms.borrow().get(cur)) {
         return Ok(Value::from_str(h));
     }
     if interp.syms.borrow().get(cur) == "::" {
@@ -2472,7 +2472,7 @@ fn ens_candidates(interp: &Interp, def: &crate::interp::EnsembleDef) -> Vec<Stri
         return keys;
     }
     let exports = interp
-        .namespaces
+        .ns.namespaces
         .get(&def.namespace)
         .map(|info| info.export_patterns.clone())
         .unwrap_or_default();
@@ -3845,8 +3845,8 @@ pub(crate) fn resolve_command_common(
     }
     // ② namespace path 走查。非全局命名空间次序：current ns 限定名
     //    （①）→ path → 全局裸键；全局语境已在 ①′ 先探本地裸键。
-    if !interp.ns_command_path.is_empty() {
-        if let Some(path) = interp.ns_command_path.get(&cur) {
+    if !interp.ns.ns_command_path.is_empty() {
+        if let Some(path) = interp.ns.ns_command_path.get(&cur) {
             for ns in path {
                 // `::` is a path entry meaning the global namespace: the
                 // qualified join must be `::name`, not `::::name`.

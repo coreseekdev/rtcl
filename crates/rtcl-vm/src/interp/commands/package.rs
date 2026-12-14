@@ -236,17 +236,17 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// (`::`, empty call frames — matching Tcl 9.1 `TCL_EVAL_GLOBAL` in `tclPkg.c`).
 fn eval_global_pkg(interp: &mut Interp, script: &str) -> Result<Value> {
     let saved_frames = std::mem::take(&mut interp.frames);
-    let saved_ns_stack = std::mem::take(&mut interp.ns_stack);
-    let saved_ns_fids = std::mem::take(&mut interp.ns_frame_ids);
-    let saved_ns_l0 = std::mem::take(&mut interp.ns_level0);
+    let saved_ns_stack = std::mem::take(&mut interp.ns.ns_stack);
+    let saved_ns_fids = std::mem::take(&mut interp.ns.ns_frame_ids);
+    let saved_ns_l0 = std::mem::take(&mut interp.ns.ns_level0);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
     let saved_ns = std::mem::replace(&mut interp.current_namespace, interp.ns_root);
     let r = interp.eval_isolated(script);
     interp.current_namespace = saved_ns;
     interp.phys_call_frame = saved_phys;
-    interp.ns_level0 = saved_ns_l0;
-    interp.ns_frame_ids = saved_ns_fids;
-    interp.ns_stack = saved_ns_stack;
+    interp.ns.ns_level0 = saved_ns_l0;
+    interp.ns.ns_frame_ids = saved_ns_fids;
+    interp.ns.ns_stack = saved_ns_stack;
     interp.frames = saved_frames;
     r
 }

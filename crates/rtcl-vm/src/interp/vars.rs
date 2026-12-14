@@ -834,7 +834,7 @@ impl Interp {
     /// `proc Q {} { set x secret; namespace eval n { set x 1 } }` left
     /// `x` at 1 — and never saw the namespace's variables.
     pub(crate) fn var_frame_idx(&self) -> Option<usize> {
-        scope_frame_idx(&self.frames, self.ns_stack.len())
+        scope_frame_idx(&self.frames, self.ns.ns_stack.len())
     }
 
     pub(crate) fn var_frame(&self) -> Option<&CallFrame> {
@@ -1706,7 +1706,7 @@ impl Interp {
         }
         self.global_is_undefined(key)
             || self
-                .namespaces
+                .ns.namespaces
                 .get("::")
                 .is_some_and(|i| i.variables.contains(key))
     }
@@ -1798,7 +1798,7 @@ impl Interp {
             Some(pos) => format!("::{}", &key[..pos]),
             None => "::".to_string(),
         };
-        self.namespaces
+        self.ns.namespaces
             .get(&ns_full)
             .map(|info| info.variables.contains(key))
             .unwrap_or(false)
@@ -1854,7 +1854,7 @@ impl Interp {
         let Some(pos) = key.rfind("::") else {
             return true;
         };
-        self.namespaces.contains_key(&format!("::{}", &key[..pos]))
+        self.ns.namespaces.contains_key(&format!("::{}", &key[..pos]))
     }
 
     /// Is the variable at `loc` an array?  (Authoritative registry; the
@@ -2230,7 +2230,7 @@ impl Interp {
     /// `variable` command?
     fn ns_var_declared(&self, name: &str) -> bool {
         let key = format!("{}::{}", &self.syms.borrow().get(self.current_namespace)[2..], name);
-        self.namespaces
+        self.ns.namespaces
             .get(self.syms.borrow().get(self.current_namespace))
             .map(|info| info.variables.contains(&key))
             .unwrap_or(false)
@@ -2387,7 +2387,7 @@ impl Interp {
             } else {
                 super::commands::namespace::qualify(&cur, &quals)
             };
-            if let Some(info) = self.namespaces.get_mut(&host) {
+            if let Some(info) = self.ns.namespaces.get_mut(&host) {
                 info.variables.remove(&key);
             }
             return;
@@ -2399,7 +2399,7 @@ impl Interp {
             // `namespace which -variable` afterwards is empty).  Tcl 9:
             // a later read does NOT fall through to a same-named global
             // — the name is simply absent from the namespace's table.
-            if let Some(info) = self.namespaces.get_mut(self.syms.borrow().get(self.current_namespace)) {
+            if let Some(info) = self.ns.namespaces.get_mut(self.syms.borrow().get(self.current_namespace)) {
                 info.variables.remove(&key);
             }
             return;
@@ -2817,7 +2817,7 @@ impl Interp {
                 key.contains("::")
                     || self.global_is_undefined(&key)
                     || self
-                        .namespaces
+                        .ns.namespaces
                         .get("::")
                         .is_some_and(|i| i.variables.contains(&key))
             })
@@ -3575,7 +3575,7 @@ impl Interp {
         // this function returns a reference into one table or the other,
         // and a method call on the whole interpreter does not borrow that
         // way.
-        let frame = scope_frame_idx(&self.frames, self.ns_stack.len())
+        let frame = scope_frame_idx(&self.frames, self.ns.ns_stack.len())
             .and_then(|i| self.frames.get_mut(i));
         if let Some(frame) = frame {
             if !frame.upvars.is_empty() && frame.upvar_contains(&self.syms, name) {
@@ -4231,7 +4231,7 @@ impl Interp {
                 if let VarLoc::Global(k) = &loc {
                     let k = k.clone();
                     self.global_forget_phantom(&k);
-                    if let Some(info) = self.namespaces.get_mut("::") {
+                    if let Some(info) = self.ns.namespaces.get_mut("::") {
                         info.variables.remove(&k);
                     }
                 }

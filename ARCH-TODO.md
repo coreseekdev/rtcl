@@ -62,6 +62,7 @@
 | Prelink/OO 生命周期（ARCH） | ctor/dtor prelink 已随统一链/私有变量快照落位；余 `oo::objdefine renamemethod` 静默成功面、PrelinkEntry 的 ns 重建重注册 | OO prelink 生命周期 owner；禁止按 objdefine/rename 补分支 |
 | Interp 状态骨架（ARCH） | **用户已批准（2026-12-14）**：126 字段分解、eval 上下文 RAII、`cmd_generation`/`tier1_epoch` 合并为带原因 `invalidate()`。分阶段：**P1 = 失效纪元统一**（双轨违例既定设计原则——单点 invalidate(reason) 带原因分类，先行的窄口独立提交）；**P2 = Interp 组件分解**（命令表/通道表/变量 arena/事件队列各自成体，引用面重构）。验证纪律：全套件字节面零变化 + bench-compare 每阶段数据 | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
 | 大项 | JIT 重启（TASK-JIT-WASM.md）；**表示层共享（用户已批准 2026-12-14，P3）**：Value 字符串共享（offset+len 子串视图/写时物化/lazy HostStr）+ VarMap Rc 键——零行为面，每阶段 bench 数据入账 | 独立批，bench 数据驱动 |
+| 性能杠杆排序（用户裁定 2026-12-14） | **1. P3 字符串共享/COW**（最大杠杆——对齐 tclsh Tcl_Obj 共享模型，P2 后启动）；**2. VarMap Rc 键**（哈希探针减负，bench 数据驱动）；**3. Tier1 覆盖面扩展**（编译器折叠面）；**4. wasm 分配器调优**（分配器选型，非语言层改动）。**5. tracing GC = 用户裁定排除**：tclsh 本体即 refCount（Tcl_Preserve/Release，无 tracing GC——对齐其内部模型）；rtcl 作为 Rust 代码 move 语义已消大半 rc 流量（C tclsh 的 incr/decr rtcl 用 move 免费获得）；wasm 上 tracing GC 堆高水位不回缩 vs rc 即时释放（4GB 硬上限平台对峰值驻留敏感）；停顿（无线程增量）在交互 REPL 用户可见；全 Value 消费面重写月级成本不修任何行为面。**测量闭环**：P3 落地后分配剖析（native heaptrack/massif 看 alloc+rc 流量占比）——<10% 议题关闭；>30% 且 P3 后仍主导 → 评估**区域分配器**（per-epoch arena：命令结果进区域、命令结束整区回收——无 tracing 无停顿的 bump 分配混合方案，非 tracing GC） | 性能批，bench+剖析数据驱动 |
 
 ### H2 轮已合入（feat/h2-chan-misc @ 137a3e99，三件全收 2026-12-14）
 

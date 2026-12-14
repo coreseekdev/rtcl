@@ -778,7 +778,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // earlier one, and `-options {dict}` expands in place (recursively).
     let mut opts: Vec<(String, Value)> = Vec::new();
     {
-        fn expand(words: &[Value], opts: &mut Vec<(String, Value)>) -> Result<()> {
+        fn expand(words: &[Value], opts: &mut Vec<(String, Value)>, explicit: bool) -> Result<()> {
             let mut i = 0;
             // Callers pass even-length word lists (numOptionWords, or a
             // validated dictionary), so each iteration consumes a pair.
@@ -789,18 +789,27 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let dict = match words[i + 1].as_list_strict() {
                         Ok(d) if d.len() % 2 == 0 => d,
                         _ => {
-                            // tclResult.c Tcl_SetReturnOptions 的展开面
-                            // 文案（cmdMZ-return-1.0 钉形）。
-                            return Err(Error::runtime(
+                            // 文案按显式结果位分叉（tclResult.c：显式结果
+                            // = Tcl_SetReturnOptions 列表面 "expected dict
+                            // but got"；无显式 = TclMergeReturnOptions 的
+                            // "bad -options value: expected dictionary but
+                            // got"——cmdMZ-return-1.0 与 h_return_options
+                            // 11/12 双钉形）。
+                            let msg = if explicit {
+                                format!(
+                                    "expected dict but got \"{}\"",
+                                    words[i + 1].as_str()
+                                )
+                            } else {
                                 format!(
                                     "bad -options value: expected dictionary but got \"{}\"",
                                     words[i + 1].as_str()
-                                ),
-                                crate::error::ErrorCode::Generic,
-                            ));
+                                )
+                            };
+                            return Err(Error::runtime(msg, crate::error::ErrorCode::Generic));
                         }
                     };
-                    expand(&dict, opts)?;
+                    expand(&dict, opts, explicit)?;
                 } else {
                     let val = words[i + 1].clone();
                     if let Some(slot) = opts.iter_mut().find(|(k, _)| *k == key) {
@@ -813,7 +822,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Ok(())
         }
-        expand(&args[1..1 + num_option_words], &mut opts).inspect_err(|_| {
+        expand(&args[1..1 + num_option_words], &mut opts, explicit_result).inspect_err(|_| {
             // A malformed -options value is a RESULT-family error
             // (tclsh: `return -options {-code} x` → TCL RESULT
             // ILLEGAL_OPTIONS).

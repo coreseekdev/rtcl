@@ -29,6 +29,9 @@ __pycache__/
 !Claude.md
 !ARCH-TODO.md
 !Cargo.toml
+# specs/ = 架构勘定/裁定/分歧文档的家——全族 .md 可追踪（绝对不可被
+# .gitignore 吞：勘定报告/审查产出为交付物）。单文件白名单改族通配。
+!specs/*.md
 !specs/regex-engine-eval.md
 !specs/regex-spencer-port.md
 !specs/KNOWN-STUBS.md

@@ -540,7 +540,10 @@ pub(super) fn owner_word<'a>(interp: &'a Interp, owner: &Owner) -> &'a str {
 /// own mixins, then the superclass chain with each class's mixins
 /// interleaved — the walk instances use minus the per-object tables.
 /// `unexport` hiding applies (an unexported name resolves to nothing).
-pub(super) fn class_call_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
+/// `include_private` = 无限制视图（descriptor 的 filter/unknown 段——C
+/// 走链 flags 无 PUBLIC 位：unexported 实现——含核心 unknown——照常
+/// 入链；TIP500 真私有记录仍不入）。
+pub(super) fn class_call_chain(interp: &Interp, key: &str, method: &str, include_private: bool) -> Vec<ChainEntry> {
     let mut out: Vec<ChainEntry> = Vec::new();
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
@@ -555,7 +558,7 @@ pub(super) fn class_call_chain(interp: &Interp, key: &str, method: &str) -> Vec<
     if let Some(cls) = interp.oo.class_of(key) {
         for m in &cls.mixins {
             for c in linearize(interp, m) {
-                push_class_entry(interp, &c, method, false, &mut hidden, &forced, &mut out);
+                push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
             }
         }
     }
@@ -563,10 +566,10 @@ pub(super) fn class_call_chain(interp: &Interp, key: &str, method: &str) -> Vec<
         let mixins = interp.oo.class_of(&c).map(|x| x.mixins.clone()).unwrap_or_default();
         for mx in &mixins {
             for c2 in linearize(interp, mx) {
-                push_class_entry(interp, &c2, method, false, &mut hidden, &forced, &mut out);
+                push_class_entry(interp, &c2, method, include_private, &mut hidden, &forced, &mut out);
             }
         }
-        push_class_entry(interp, &c, method, false, &mut hidden, &forced, &mut out);
+        push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
     }
     out
 }
@@ -622,20 +625,235 @@ pub(super) fn call_filter_names(interp: &Interp, key: &str, class_instance: bool
     names
 }
 
+/// 公用视图类走链（tclOOCall.c AddSimpleClassChainToCallContext 的
+/// 机制对应物）：每类 mixins 先序递归（TRAVERSED_MIXIN 位）→ 本类自有
+/// 表 → superclasses（单超尾递归形 = 多超循环同序）。`public` 位 =
+/// PUBLIC_METHOD 语义：未见任何实现前遇 unexported 实现**终止本路径**
+///（不续走 supers——不波及兄弟路径）；首个 exported 命中反转
+/// KNOWN_STATE（沿路径下行、兄弟超链共享——C 的 flags 按值下行，帧内
+/// 变异对后续尾递归/FOREACH 可见），其后 unexported 实现照常入链。
+/// 空记录旗标（exported_extra——C 的 type2Ptr==NULL Method）反转
+/// KNOWN_STATE 但不入链。真私有记录永不入链（!IS_PRIVATE 门）。
+/// 条目按 (owner, 方法名) 同一性去重：同实现再遇 = AddMethodToCallChain
+/// 的移尾律（既有条目移到链尾——"as *late* as possible"）。
+fn pub_class_walk(
+    interp: &Interp,
+    class: &str,
+    method: &str,
+    public: bool,
+    mut flags: u8,
+    out: &mut Vec<ChainEntry>,
+    depth: usize,
+) {
+    const WALK_TRAVERSED_MIXIN: u8 = 1;
+    if depth > 64 {
+        return;
+    }
+    let Some(cls) = interp.oo.class_of(class) else {
+        return;
+    };
+    for m in &cls.mixins {
+        pub_class_walk(interp, m, method, public, flags | WALK_TRAVERSED_MIXIN, out, depth + 1);
+    }
+    // 空记录旗标（exported_extra——C 的 type2Ptr==NULL Method 记录）：
+    // 自有表无此名时仍反转 KNOWN_STATE（后续 unexported 实现照入链），
+    // 不入链、不终止。export 与自有实现互斥（ExportMethod 对自有实现
+    // 原位置旗，不落空记录）。
+    let blank = cls.exported_extra.iter().any(|n| n == method);
+    match cls.methods.iter().find(|(n, _)| n == method) {
+        Some((_, def)) if !def.private => {
+            if flags & WALK_KNOWN_STATE == 0 {
+                if !def.exported && public {
+                    // PUBLIC_METHOD：未见实现前遇 unexported → 终止本
+                    // 路径（supers 不续走，兄弟路径不波及）。
+                    return;
+                }
+                flags |= WALK_KNOWN_STATE;
+            }
+            // MIXIN_CONSISTENT：!(BUILDING) == !(TRAVERSED)（descriptor
+            // 的两遍 pass 由调用方给 flags；无 OBJECT_MIXIN 形）。
+            if (flags & WALK_BUILDING_MIXINS == 0) == (flags & WALK_TRAVERSED_MIXIN == 0) {
+                let cid = interp.oo.lookup_name(class);
+                push_pub_entry(
+                    Owner::Class(cid.expect("walk class interned")),
+                    method,
+                    def.clone(),
+                    Some(Rc::clone(&cls.variables)),
+                    out,
+                );
+            }
+        }
+        _ => {
+            if blank && flags & WALK_KNOWN_STATE == 0 {
+                flags |= WALK_KNOWN_STATE;
+            }
+        }
+    }
+    for sup in &cls.superclasses {
+        pub_class_walk(interp, sup, method, public, flags, out, depth + 1);
+    }
+}
+
+const WALK_BUILDING_MIXINS: u8 = 2;
+const WALK_KNOWN_STATE: u8 = 4;
+
+/// 公用视图的一个入链位（AddMethodToCallChain 移尾律）：同实现（同
+/// owner 同名——rtcl 无独立 Method 指针，(owner, name) 即实现同一性）
+/// 已在链上时把既有条目移到链尾，不再新增。
+fn push_pub_entry(
+    owner: Owner,
+    method: &str,
+    def: MethodDef,
+    vars: Option<Rc<[String]>>,
+    out: &mut Vec<ChainEntry>,
+) {
+    if let Some(pos) = out.iter().position(|e| e.owner == owner && e.name == method) {
+        let e = out.remove(pos);
+        out.push(e);
+        return;
+    }
+    out.push(ChainEntry {
+        vars,
+        owner,
+        def,
+        name: method.to_string(),
+        internal: false,
+        private_vars: None,
+        is_filter: false,
+        filter_declarer: None,
+    });
+}
+
+/// 公用视图全链（tclOOCall.c TclOOGetCallContext 的非 SPECIAL 面，方法
+/// 段视图；AddSimpleChainToCallContext 的对象级对应物）：两遍 pass
+///（BUILDING_MIXINS、0）——首遍只入 mixin 派生（MIXIN_CONSISTENT 位
+/// 反转），次遍入主层级并把 mixin 复遇条目移尾。每遍独立（C 的
+/// blockedUnexported 局部量）：① 对象级可见性门先于 mixins（对象自有
+/// unexported 实现 → blockedUnexported = 本遍对象实现与类链都不走；
+/// exported 实现/空记录 → KNOWN_STATE 反转，mixins 与类链带位走链）；
+/// ② mixins（TRAVERSED 位）；③ 对象自有实现（mixin 一致性门）；④
+/// selfCls 类链（KNOWN 位贯穿）。
+fn pub_view_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
+    let Some(obj) = interp.oo.obj_get(key) else {
+        return Vec::new();
+    };
+    let self_cls = interp.oo.name_of(obj.class).to_string();
+    let obj_blank = obj.exported_extra().iter().any(|n| n == method);
+    let mut out: Vec<ChainEntry> = Vec::new();
+    for pass in [WALK_BUILDING_MIXINS, 0] {
+        // ① 对象级可见性门（AddSimpleChainToCallContext 首块）。
+        let mut flags = pass;
+        let mut blocked = false;
+        match obj.methods().iter().find(|(n, _)| n == method) {
+            Some((_, def)) if !def.private => {
+                if obj_blank || def.exported {
+                    flags |= WALK_KNOWN_STATE;
+                } else {
+                    blocked = true;
+                }
+            }
+            _ => {
+                if obj_blank {
+                    flags |= WALK_KNOWN_STATE;
+                }
+            }
+        }
+        // ② 对象 mixins（TRAVERSED 位；KNOWN 位贯穿）。
+        for m in obj.mixins() {
+            pub_class_walk(interp, m, method, true, flags | 1, &mut out, 0);
+        }
+        if !blocked {
+            // ③ 对象自有实现入链（mixin 一致性门）。
+            if let Some((_, def)) = obj.methods().iter().find(|(n, _)| n == method) {
+                if !def.private
+                    && (flags & WALK_BUILDING_MIXINS == 0) == (flags & 1 == 0)
+                {
+                    push_pub_entry(
+                        Owner::Object,
+                        method,
+                        def.clone(),
+                        obj.variables_opt().cloned(),
+                        &mut out,
+                    );
+                }
+            }
+            // ④ selfCls 类链（KNOWN 位贯穿）。
+            pub_class_walk(interp, &self_cls, method, true, flags, &mut out, 0);
+        }
+    }
+    out
+}
+
+/// `info class call` 的类侧公用视图（TclOOGetStereotypeCallChain 的
+/// 立体对象：无对象自有表/mixins，selfCls = 该类）——pub_view_chain
+/// 去掉对象级两臂。
+fn pub_view_chain_class(interp: &Interp, class_key: &str, method: &str) -> Vec<ChainEntry> {
+    let mut out: Vec<ChainEntry> = Vec::new();
+    for pass in [WALK_BUILDING_MIXINS, 0] {
+        pub_class_walk(interp, class_key, method, true, pass, &mut out, 0);
+    }
+    out
+}
+
+/// descriptor 的 filter 声明名单（AddClassFiltersToCallContext 序 +
+/// dispatch filter 展开同源序）：对象侧 = 对象 mixin 类链的 filter →
+/// 对象自有 filters → selfCls 类链 walk（每类 mixins 先序 → 本类
+/// filters → supers）；条目 = (filter 名, 声明类键)；名字集跨段去重 =
+/// doneFilters 的 isNew 律。类侧 = 立体对象（只走 selfCls 类链）。
+pub(super) fn filter_declarers(interp: &Interp, key: &str, class_instance: bool) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut merge = |seen: Vec<(String, String)>, out: &mut Vec<(String, String)>| {
+        for pf in seen {
+            if !out.iter().any(|(n, _)| n == &pf.0) {
+                out.push(pf);
+            }
+        }
+    };
+    if !class_instance {
+        if let Some(o) = interp.oo.obj_get(key) {
+            for m in o.mixins() {
+                let mut seen: Vec<(String, String)> = Vec::new();
+                collect_filter_names(interp, m, 0, &mut seen);
+                merge(seen, &mut out);
+            }
+            for f in o.filters() {
+                if !out.iter().any(|(n, _)| n == f) {
+                    out.push((f.clone(), key.to_string()));
+                }
+            }
+            let mut seen: Vec<(String, String)> = Vec::new();
+            collect_filter_names(interp, interp.oo.name_of(o.class), 0, &mut seen);
+            merge(seen, &mut out);
+        }
+        return out;
+    }
+    let mut seen: Vec<(String, String)> = Vec::new();
+    collect_filter_names(interp, key, 0, &mut seen);
+    merge(seen, &mut out);
+    out
+}
+
 /// The full `info object call` / `info class call` descriptor list for
 /// `method` as seen from `key` (`class_instance` selects the instance
 /// chain of a class over the class-as-object chain).
+///
+/// tclOOCall.c TclOOGetCallContext + TclOORenderCallChain 机制对应物
+///（β 轮 oo-call 收敛单源）：① filter 段 = 每个 filter 声明名一次，
+/// **全实现**入链（无限制视图 = dispatch filter 展开同源链），条目名 =
+/// filter 名；② 方法段 = 公用视图全链（pub_view_chain 的
+/// stop-at-unexported 律）；③ 方法段空 = unknown 回退全链，链级
+/// OO_UNKNOWN 旗标使全条目 kind = "unknown"。
 pub(super) fn call_chain_desc(interp: &Interp, key: &str, method: &str, class_instance: bool) -> Value {
-    let chain_of = |name: &str| -> Vec<ChainEntry> {
+    let unrestricted = |name: &str| -> Vec<ChainEntry> {
         if class_instance {
-            class_call_chain(interp, key, name)
+            class_call_chain(interp, key, name, true)
         } else {
-            build_chain(interp, key, name, false, None)
+            build_chain(interp, key, name, true, None)
         }
     };
     let mut items: Vec<Value> = Vec::new();
-    for fname in call_filter_names(interp, key, class_instance) {
-        if let Some(e) = chain_of(&fname).first() {
+    for (fname, _decl) in filter_declarers(interp, key, class_instance) {
+        for e in unrestricted(&fname) {
             items.push(call_chain_item(
                 "filter",
                 &fname,
@@ -644,14 +862,31 @@ pub(super) fn call_chain_desc(interp: &Interp, key: &str, method: &str, class_in
             ));
         }
     }
-    match chain_of(method).first() {
-        Some(e) => items.push(call_chain_item(
-            "method",
-            method,
-            owner_word(interp, &e.owner),
-            &call_entry_detail(interp, &e.def),
-        )),
-        None => items.push(call_unknown_item()),
+    // 方法段：公用视图（PUBLIC_METHOD 语义——stop-at-unexported）。
+    let chain = if class_instance {
+        pub_view_chain_class(interp, key, method)
+    } else {
+        pub_view_chain(interp, key, method)
+    };
+    if chain.is_empty() {
+        // unknown 回退（无限制视图全链；kind 词 = 链级 OO_UNKNOWN）。
+        for e in unrestricted("unknown") {
+            items.push(call_chain_item(
+                "unknown",
+                "unknown",
+                owner_word(interp, &e.owner),
+                &call_entry_detail(interp, &e.def),
+            ));
+        }
+    } else {
+        for e in &chain {
+            items.push(call_chain_item(
+                "method",
+                method,
+                owner_word(interp, &e.owner),
+                &call_entry_detail(interp, &e.def),
+            ));
+        }
     }
     Value::from_list(&items)
 }

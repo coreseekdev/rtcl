@@ -606,6 +606,10 @@ pub(crate) struct ActiveMethod {
     /// core unknown 的 must-be 清单语境（TclOOGetSortedMethodList 的
     /// callerObj/callerCls 面）经 `next` 贯穿。
     pub ctx: Option<Owner>,
+    /// 本链 = 未命中回退的 unknown 链（tclOOCall.c 的 OO_UNKNOWN_METHOD
+    /// 链旗标）：`self call` 描述符渲染时**全条目** kind 词 = "unknown"
+    ///（TclOORenderCallChain 的链级旗标位，oo-call-3.x 钉形）。
+    pub unknown_chain: bool,
 }
 
 /// Target of an open definition script / definition word.

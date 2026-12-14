@@ -60,6 +60,9 @@ pub(super) fn exec_chain_entry(
     // ?arg ...?"`），2 = 头词 + 方法词（直调 `my unknown` ——
     // `should be "my unknown method ?arg ...?"`）。
     unknown_hdr: usize,
+    // 本链 = 未命中回退 unknown 链（OO_UNKNOWN_METHOD 链旗标——`self
+    // call` 渲染全条目 kind=unknown；仅 unknown 回退两点传 true）。
+    unknown_chain: bool,
 ) -> Result<Value> {
     with_oo_name(interp, key_id, |interp, key| {
         with_oo_name(interp, method_id, |interp, method| {
@@ -157,6 +160,7 @@ pub(super) fn exec_chain_entry(
                     chain_invalid: false,
                     private_view: false,
                     ctx: None,
+                    unknown_chain: false,
                 });
                 let r = crate::interp::commands::namespace::eval_namespace_body(
                     interp,
@@ -418,6 +422,7 @@ pub(super) fn exec_chain_entry(
                             private_view,
                             ctx,
                             unknown_hdr,
+                            false,
                         );
                     }
                     Err(unknown_method_error(
@@ -561,6 +566,7 @@ pub(super) fn exec_chain_entry(
                 chain_invalid: false,
                 private_view,
                 ctx,
+                unknown_chain,
             });
             // FILTER_HANDLING 生命周期（tclOOCall.c TclOOInvokeContext +
             // SetFilterFlags/ResetFilterFlags 回调同构）：filter 条目调
@@ -1267,6 +1273,7 @@ pub(super) fn invoke_method(
                 include_private,
                 lctx,
                 1,
+                true,
             );
         }
         // 清单语境 = lctx（调用方方法帧——TclOOUnknownMethod 的
@@ -1304,6 +1311,7 @@ pub(super) fn invoke_method(
         include_private,
         lctx,
         2,
+        false,
     )
 }
 
@@ -1343,6 +1351,7 @@ pub(super) fn invoke_unknown_chain(
         private_view,
         ctx,
         unknown_hdr,
+        true,
     )
 }
 
@@ -1441,6 +1450,7 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
                     false,
                     None,
                     2,
+                    true,
                 );
                 return r;
             }
@@ -1784,6 +1794,7 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
             true,
             cowner,
             2,
+            false,
         );
     }
     // Which `my` is at hand is a question of the word and the namespace
@@ -1859,6 +1870,7 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
                 true,
                 my_call_ctx(interp, &interp.oo.name_of(key_id)),
                 2,
+                false,
             );
         }
     }
@@ -1911,19 +1923,34 @@ pub(super) fn resolve_sub<'a>(word: &str, list: &[&'a str]) -> Option<&'a str> {
     None
 }
 
-pub(super) fn chain_desc(interp: &Interp, entry: &ChainEntry) -> Value {
+pub(super) fn chain_desc(interp: &Interp, entry: &ChainEntry, unknown_chain: bool) -> Value {
+    // TclOORenderCallChain 的 owner 词：declaringClassPtr 的对象名，实例
+    // 自有实现 = "object"（oo-call-3.1 钉形 `{method x object method}`；
+    // 原空串形为 descriptor-only 面 `info object call` 的旧近似）。
     let owner = match entry.owner {
-        Owner::Object => "",
+        Owner::Object => "object",
         Owner::Class(cid) => interp.oo.name_of(cid),
     };
-    // TIP 500（oo-39.11 钉形）：真私有链条目的描述符首词 = "private"
-    // （oracle {private chain ::cls2 method}）。
-    let kind_word = if entry.def.private { "private" } else { "method" };
+    // 首词（TclOORenderCallChain 的 kind 判序）：filter 段条目 = "filter"；
+    // OO_UNKNOWN 链（链级旗标，非条目级）全条目 = "unknown"；真私有 =
+    // "private"（TIP 500 oo-39.11 钉形）；其余 = "method"。
+    let kind_word = if entry.is_filter {
+        "filter"
+    } else if unknown_chain {
+        "unknown"
+    } else if entry.def.private {
+        "private"
+    } else {
+        "method"
+    };
+    // 末词 = 实现类型名（mPtr->type2Ptr->name）：method 体/forward =
+    // "method"，核心方法 = `core method: "…"`,槽访问器 = `core method:
+    // … Getter|Setter|Resolver`（与 `info object call` 描述符单源）。
     Value::from_list(&[
         Value::from_str(kind_word),
         Value::from_str(&entry.name),
         Value::from_str(owner),
-        Value::from_str("method"),
+        Value::from_str(&super::info::call_entry_detail(interp, &entry.def)),
     ])
 }
 
@@ -1995,11 +2022,13 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
         "method" => Ok(Value::from_str(entry_name)),
         "call" => {
             // tclsh 形状（D-43⑥ 深链实测）：{全链描述符列表 当前索引}
-            // ——描述符覆盖整条调用链（B 的链含 A 的条目）。
+            // ——描述符覆盖整条调用链（B 的链含 A 的条目）。unknown 回退
+            // 链以链级旗标渲染（OO_UNKNOWN_METHOD 面，oo-call-3.x）。
+            let unknown_chain = act.unknown_chain;
             let descs: Vec<Value> = act
                 .chain
                 .iter()
-                .map(|e| chain_desc(interp, e))
+                .map(|e| chain_desc(interp, e, unknown_chain))
                 .collect();
             Ok(Value::from_list(&[
                 Value::from_list(&descs),
@@ -2132,6 +2161,7 @@ pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> 
         act.private_view,
         act.ctx,
         1,
+        false,
     );
     // D-3：next 目标的**分派/绑定失败**（无下一实现、目标 arity 错）
     // 只留 INNER=tclooNext（CALL 条目由外层日志事件按帧追加）；
@@ -2243,6 +2273,7 @@ pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -
         act.private_view,
         act.ctx,
         2,
+        false,
     );
     if let Err(e) = &r {
         if interp.err_is_error(e) && !interp.error_state.stack.call_body() {
@@ -2267,4 +2298,3 @@ pub(super) fn set_tcloo_next_inner(interp: &mut Interp) {
     interp.error_state.stack.set_pending_inner(Some("tclooNext".to_string()));
     interp.error_state.stack.set_call_body(false);
 }
-

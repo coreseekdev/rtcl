@@ -1000,7 +1000,10 @@ pub(super) fn method_forward_words(interp: &Interp, def: &MethodDef) -> Value {
 
 pub(super) fn method_def_type(def: &MethodDef) -> &'static str {
     match def.kind {
-        MethodKind::Tcl | MethodKind::Slot(_) | MethodKind::SlotAccessor { .. } => "method",
+        MethodKind::Tcl
+        | MethodKind::Slot(_)
+        | MethodKind::SlotAccessor { .. }
+        | MethodKind::PropAccessor { .. } => "method",
         // 自有核心方法的 methodtype 形（mt8/mt9 oracle）：`core method:
         // "destroy"` / `core method: "create"`——由调用方拼名字，此处
         // 标记种类。
@@ -1218,33 +1221,19 @@ pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> 
                     }
                 }
             }
-            let mut out: Vec<String> = Vec::new();
-            let push_props = |props: &[PropertyDef], out: &mut Vec<String>| {
-                for p in props {
-                    let ok = match p.kind {
-                        PropKind::ReadWrite => true,
-                        PropKind::Readable => mode != 2,
-                        PropKind::Writable => mode == 2,
-                    };
-                    if ok {
-// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
-                        out.push(format!("-{}", p.name));
-                    }
-                }
+            let writable = mode == 2;
+            let out = if all {
+                all_object_props(interp, key.as_str(), writable)
+            } else {
+                // 非 -all：对象自有侧列（TclOOGetPropertyList + 排序）。
+                let mut own: Vec<String> = interp
+                    .oo
+                    .obj_get(key.as_str())
+                    .and_then(|o| o.properties().map(|p| if writable { p.writable.clone() } else { p.readable.clone() }))
+                    .unwrap_or_default();
+                own.sort();
+                own
             };
-            if all {
-                let class_key = object_class_of(interp, &key);
-                for c in linearize(interp, &class_key) {
-                    if let Some(cl) = interp.oo.class_of(&c) {
-                        push_props(&cl.properties, &mut out);
-                    }
-                }
-            }
-            if let Some(o) = interp.oo.obj_get(key.as_str()) {
-                push_props(o.properties(), &mut out);
-            }
-            out.sort();
-            out.dedup();
             Ok(Value::from_list(
                 &out.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>(),
             ))
@@ -1500,29 +1489,18 @@ pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> R
                     }
                 }
             }
-            let classes: Vec<String> = if all {
-                linearize(interp, &key)
+            let writable = mode == 2;
+            let out = if all {
+                all_class_props(interp, &key, writable)
             } else {
-                vec![key.clone()]
+                let mut own: Vec<String> = interp
+                    .oo
+                    .class_of(&key)
+                    .map(|cl| if writable { cl.properties.writable.clone() } else { cl.properties.readable.clone() })
+                    .unwrap_or_default();
+                own.sort();
+                own
             };
-            let mut out: Vec<String> = Vec::new();
-            for c in classes {
-                if let Some(cl) = interp.oo.class_of(&c) {
-                    for p in &cl.properties {
-                        let ok = match p.kind {
-                            PropKind::ReadWrite => true,
-                            PropKind::Readable => mode != 2,
-                            PropKind::Writable => mode == 2,
-                        };
-                        if ok {
-// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
-                            out.push(format!("-{}", p.name));
-                        }
-                    }
-                }
-            }
-            out.sort();
-            out.dedup();
             Ok(Value::from_list(
                 &out.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>(),
             ))

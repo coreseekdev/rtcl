@@ -27,6 +27,12 @@ pub(crate) enum MethodKind {
     /// 顶目标（ClassFilter_Get 的 GetClassDefineCmdContext 同构）；
     /// `which`：0=Getter 1=Setter 2=Resolver。
     SlotAccessor { slot: u32, word: &'static str, which: u8 },
+    /// TIP 558 标准属性访问器（tclOOProp.c Configurable_Getter/Setter
+    /// 对应物，GetterType/SetterType——clientData = 属性名）：读/写
+    /// **对象命名空间**变量 `var`。`<ReadProp-x>`/`<WriteProp-x>` 由
+    /// `property` 定义词装配（有用户脚本时装配 proc 方法代替）。
+    /// `is_getter`：true = Getter（0 参），false = Setter（1 参 value）。
+    PropAccessor { var: String, is_getter: bool },
 }
 
 /// [`MethodKind::SlotAccessor`] 的面别（Getter/Setter/Resolver）。
@@ -366,8 +372,8 @@ pub(crate) struct OoObjectExtra {
     pub variables: Option<Rc<[String]>>,
     /// TIP500 `private variable` 声明（见 [`OoClass.private_variables`]）。
     pub private_variables: Vec<String>,
-    /// 9.1 `oo::configurable` 的属性定义（实例级）。
-    pub properties: Vec<PropertyDef>,
+    /// 9.1 `oo::configurable` 的属性存储（实例级，PropertyStorage 对应物）。
+    pub properties: PropertyStorage,
 }
 
 /// Unified OO entity (32B inline): every plain object AND every class lives
@@ -464,8 +470,8 @@ impl OoObject {
     }
 
     #[inline]
-    pub(crate) fn properties(&self) -> &[PropertyDef] {
-        self.extra.as_deref().map_or(&[], |e| e.properties.as_slice())
+    pub(crate) fn properties(&self) -> Option<&PropertyStorage> {
+        self.extra.as_deref().map(|e| &e.properties)
     }
 
     /// True when this instance has no per-object overrides affecting
@@ -550,8 +556,8 @@ pub(crate) struct ClassPart {
     pub singleton_instance: Option<String>,
     /// 9.1 `oo::configurable` 产生的类：提供 property 定义方言 + configure。
     pub configurable: bool,
-    /// 9.1 configurable 属性（类级）。
-    pub properties: Vec<PropertyDef>,
+    /// 9.1 configurable 属性存储（类级，tclOOProp.c PropertyStorage 对应物）。
+    pub properties: PropertyStorage,
     /// TIP524 定义命名空间（`definitionnamespace ?kind? ns` 设置）：
     /// `None` = 未设置（info class definitionnamespace → {}）。锁定值
     /// （oo::object 的 instance / oo::class 的 class）与用户设置同形。
@@ -559,20 +565,51 @@ pub(crate) struct ClassPart {
     pub defns_instance: Option<String>,
 }
 
-/// 9.1 configurable property kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PropKind {
-    Readable,
-    Writable,
-    ReadWrite,
+/// TIP 558 属性存储（tclOOProp.c PropertyStorage 对应物）：readable/
+/// writable 列存**注册拼写**（`property` 词 = 带连字符 `-x`；slot
+/// `-set` = 原词），SetPropertyList 去重保序；实现 = 方法表里的
+/// `<ReadProp{存储名}>` / `<WriteProp{存储名}>`（GetImplNamesForProperty
+/// 的拼写面——`property x` 的 `-x` → `<ReadProp-x>`；slot 原词 `a` →
+/// `<ReadPropa>`）：标准访问器 = [`MethodKind::PropAccessor`]，用户
+/// `-get`/`-set` 脚本 = proc 方法。
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct PropertyStorage {
+    pub readable: Vec<String>,
+    pub writable: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct PropertyDef {
-    pub name: String,
-    pub kind: PropKind,
-    pub getter: Option<u32>,
-    pub setter: Option<u32>,
+impl PropertyStorage {
+    /// 侧列去重写入（SetPropertyList：首次出现序保序去重）。
+    pub(crate) fn set_list(&mut self, readable: bool, items: Vec<String>) {
+        let mut uniq: Vec<String> = Vec::new();
+        for it in items {
+            if !uniq.contains(&it) {
+                uniq.push(it);
+            }
+        }
+        if readable {
+            self.readable = uniq;
+        } else {
+            self.writable = uniq;
+        }
+    }
+
+    /// 注册面（BuildPropertyList + TclOOInstall*Properties 对应物）：
+    /// 按旗标把名字从/到侧列增删；有变化时返回 true。
+    pub(crate) fn register(&mut self, name: &str, readable: bool, writable: bool) -> bool {
+        let mut changed = false;
+        for (side, on) in [(&mut self.readable, readable), (&mut self.writable, writable)] {
+            let present = side.iter().any(|s| s == name);
+            if present && !on {
+                side.retain(|s| s != name);
+                changed = true;
+            } else if !present && on {
+                side.push(name.to_string());
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 /// A method execution in progress (`self`/`my`/`next` context).  The
@@ -865,6 +902,11 @@ pub(crate) struct OoState {
     pub myclass_detached: FxMapK<u32, ()>,
     /// Unified OO dispatch, chain-resolution, constructor, and key-lookup caches.
     pub caches: OoCaches,
+    /// TIP 558 configure 忙旗（tclOOProp.c TclOO_Configurable_Configure
+    /// 的非 yieldable C 帧对应物）：configure 执行期间置位——getter/
+    /// setter（经 `my <ReadProp…>` 调用）体内的 `yield`/`yieldto` 报
+    /// `cannot yield: C stack busy`（ooProp-5.1-5.4 钉形）。
+    pub prop_cfg_busy: bool,
 }
 
 impl OoState {

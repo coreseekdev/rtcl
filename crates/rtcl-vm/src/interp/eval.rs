@@ -1807,7 +1807,7 @@ impl Interp {
             // （interp hide set 后 ::unknown 体里的 set 调用若再入
             // unknown 即无限递归；hiding_is_thorough 钉形）。real
             // tclsh 的隐藏命令对 unknown 同样不可见。
-                let hidden_hit = self.hidden_cmds.contains_key(cmd_name);
+                let hidden_hit = self.sub.hidden_cmds.contains_key(cmd_name);
                 let has_unknown = !hidden_hit
                     && (self.cmd.proc_contains("unknown")
                     || self.cmd.proc_contains("::unknown")

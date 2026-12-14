@@ -4581,7 +4581,7 @@ pub(crate) fn pump_channel_events(
     let mut fired = fire_own_channel_events(interp, errors.as_deref_mut());
     // X13：子树（tcl notifier 进程级——update/vwait 泵全树；in-flight
     // 子 interp 的槽位为 None，flatten 自然跳过）。
-    for child in interp.child_interps.values_mut().flatten() {
+    for child in interp.sub.child_interps.values_mut().flatten() {
         fired += pump_channel_events(child, errors.as_deref_mut());
     }
     fired

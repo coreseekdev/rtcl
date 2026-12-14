@@ -202,7 +202,7 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn tree_has_pending_handlers(interp: &Interp) -> bool {
     interp.channels.has_pending_file_handlers()
         || interp
-            .child_interps
+            .sub.child_interps
             .values()
             .flatten()
             .any(|child| tree_has_pending_handlers(child))
@@ -217,7 +217,7 @@ fn tree_watchable(interp: &mut Interp) -> bool {
         return true;
     }
     interp
-        .child_interps
+        .sub.child_interps
         .values_mut()
         .flatten()
         .any(|child| tree_watchable(child))

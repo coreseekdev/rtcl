@@ -1223,7 +1223,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         interp.cmd.entries.clear();
         interp.aliases.clear();
-        interp.cross_aliases.clear();
+        interp.sub.cross_aliases.clear();
         interp.var_arena.root_mut().reset();
         if let Some(v) = err_code {
             interp.global_insert("errorCode".to_string(), v);

@@ -304,3 +304,71 @@ impl LimitState {
         }
     }
 }
+
+/// 子解释器面（勘定报告批次 E，2026-12-14 自 Interp 迁入）。
+/// 八字段一体（耦合族清单第 3 条）：`interp` 命令族的子表、隐藏
+/// 命令、safe 旗、跨解释器别名、父指针、别名 token 映射、路径名
+/// 映射、默认名单调计数器——生命周期/树形关系一体维护。
+pub(crate) struct ChildInterpState {
+    /// Child interpreter table for `interp` command, keyed by the
+    /// interpreter's name.  `None` while the interpreter is
+    /// being evaluated (`interp eval` takes it out so that it and its
+    /// parent are two separate values; the evaluating frame owns it) —
+    /// the name still exists meanwhile.
+    #[cfg(feature = "std")]
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) child_interps: HashMap<String, Option<Box<super::Interp>>>,
+    /// Commands `interp hide` took away.  Hidden means gone from every
+    /// table an invocation resolves through — a script in this
+    /// interpreter gets `invalid command name` — until `interp expose`
+    /// puts them back; only the master's `interp invokehidden` reaches
+    /// them meanwhile.  (the oracle `interp hide` set is another thing:
+    /// a listing filter for host bridges, invokable as ever.)
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) hidden_cmds: HashMap<String, commands::interp_cmd::HiddenCmd>,
+    /// `interp create -safe`: the commands that could reach outside
+    /// this interpreter are hidden.
+    pub(crate) is_safe: bool,
+    /// Aliases whose words run in another interpreter (`interp alias
+    /// this name {} target …`): the command name and where the words run.
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) cross_aliases: HashMap<String, commands::interp_cmd::CrossAlias>,
+    /// The interpreter whose table this one is in — null for the one no
+    /// other holds.  A child lives inside its parent, so the pointer is
+    /// good for as long as this interpreter is.
+    #[cfg(feature = "std")]
+    pub(crate) owner: *mut super::Interp,
+    /// An alias renamed in this interpreter: the name it was made under
+    /// (which still names it, tclsh's alias token) → the key it is under.
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) alias_tokens: HashMap<String, String>,
+    /// The command of each child interpreter, by the name it goes by —
+    /// it follows a `rename` — to the interpreter's name in the table.
+    #[cfg(feature = "std")]
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    pub(crate) interp_path_names: HashMap<String, String>,
+    /// X11/N7.1（tclInterp.c 律，2026-12-07）：子解释器默认名的
+    /// **单调计数器**——`interp delete` 释放的名不复用（oracle：
+    /// create → delete → create = interp0、interp1），原形取首个
+    /// 空闲名造成路径复用（旧 interp0 命令劫持）。Cell（默认名
+    /// 闭包走 &Interp）。
+    pub(crate) interp_name_counter: Cell<u64>,
+}
+
+impl Default for ChildInterpState {
+    fn default() -> Self {
+        Self {
+            #[cfg(feature = "std")]
+            child_interps: HashMap::default(),
+            hidden_cmds: HashMap::default(),
+            is_safe: false,
+            cross_aliases: HashMap::default(),
+            #[cfg(feature = "std")]
+            owner: std::ptr::null_mut(),
+            alias_tokens: HashMap::default(),
+            #[cfg(feature = "std")]
+            interp_path_names: HashMap::default(),
+            interp_name_counter: Cell::new(0),
+        }
+    }
+}

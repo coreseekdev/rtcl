@@ -5822,7 +5822,7 @@ impl Interp {
         }
         // A hidden command must not be folded into compiled code either:
         // the fold would keep `set` working after `interp hide … set`.
-        for k in self.hidden_cmds.keys() {
+        for k in self.sub.hidden_cmds.keys() {
             shadowed(k, false);
         }
         // F3 配套（rename-away 面）：折叠名单内、当前语境裸名解析链
@@ -5846,7 +5846,7 @@ impl Interp {
                                 || self.aliases.contains_key(&key)
                                 || self.cmd.alias_contains(&key)
                                 || self.cmd.ensemble_contains(&key)
-                                || self.hidden_cmds.contains_key(&key)
+                                || self.sub.hidden_cmds.contains_key(&key)
                                 || !match (self.cmd.builtin_get(&key), self.canonical_builtin_fn(&key)) {
                                     (Some(f), Some(c)) => core::ptr::fn_addr_eq(f, c),
                                     (None, None) => true,
@@ -5862,7 +5862,7 @@ impl Interp {
                     .entries
                     .keys()
                     .chain(self.aliases.keys())
-                    .chain(self.hidden_cmds.keys())
+                    .chain(self.sub.hidden_cmds.keys())
                     .any(|k| k.rsplit("::").next() == Some(*leaf)),
             };
             if missing {

@@ -961,12 +961,6 @@ pub struct Interp {
     /// `test` compiled `set ::g 0` inline, then `proc set` shadowed it —
     /// tclsh re-resolves and so must we).
     pub(crate) tier1_epoch: u64,
-    /// X11/N7.1（tclInterp.c 律，2026-12-07）：子解释器默认名的
-    /// **单调计数器**——`interp delete` 释放的名不复用（oracle：
-    /// create → delete → create = interp0、interp1），原形取首个
-    /// 空闲名造成路径复用（旧 interp0 命令劫持）。Cell（默认名
-    /// 闭包走 &Interp）。
-    pub(crate) interp_name_counter: core::cell::Cell<u64>,
     /// True while executing a compiled PROC-CONTEXT unit (`locals_mode`:
     /// proc bodies, compiled lambda bodies) — the runtime mirror of
     /// tclsh's compiledLocals context.  DynCall'd commands consult it to
@@ -1205,43 +1199,13 @@ pub struct Interp {
     /// 事件泵惰性清除（close 命令面无 server 概念）。
     #[cfg(feature = "net")]
     pub(crate) server_callbacks: HashMap<crate::channel::ChannelId, Vec<String>>,
-    /// Child interpreter table for `interp` command, keyed by the
-    /// interpreter's name.  `None` while the interpreter is
-    /// being evaluated (`interp eval` takes it out so that it and its
-    /// parent are two separate values; the evaluating frame owns it) —
-    /// the name still exists meanwhile.
-    #[cfg(feature = "std")]
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) child_interps: HashMap<String, Option<Box<Interp>>>,
-    /// Commands `interp hide` took away.  Hidden means gone from every
-    /// table an invocation resolves through — a script in this
-    /// interpreter gets `invalid command name` — until `interp expose`
-    /// puts them back; only the master's `interp invokehidden` reaches
-    /// them meanwhile.  (the oracle `interp hide` set is another thing:
-    /// a listing filter for host bridges, invokable as ever.)
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) hidden_cmds: HashMap<String, commands::interp_cmd::HiddenCmd>,
-    /// `interp create -safe`: the commands that could reach outside
-    /// this interpreter are hidden.
-    pub(crate) is_safe: bool,
-    /// Aliases whose words run in another interpreter (`interp alias
-    /// this name {} target …`): the command name and where the words run.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) cross_aliases: HashMap<String, commands::interp_cmd::CrossAlias>,
-    /// The interpreter whose table this one is in — null for the one no
-    /// other holds.  A child lives inside its parent, so the pointer is
-    /// good for as long as this interpreter is.
-    #[cfg(feature = "std")]
-    pub(crate) owner: *mut Interp,
-    /// An alias renamed in this interpreter: the name it was made under
-    /// (which still names it, tclsh's alias token) → the key it is under.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) alias_tokens: HashMap<String, String>,
-    /// The command of each child interpreter, by the name it goes by —
-    /// it follows a `rename` — to the interpreter's name in the table.
-    #[cfg(feature = "std")]
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) interp_path_names: HashMap<String, String>,
+    /// 子解释器面（P2 批次 E 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；child_interps/hidden_cmds/
+    /// is_safe/cross_aliases/owner/alias_tokens/interp_path_names/
+    /// interp_name_counter 八字段一体迁入
+    /// [`components::ChildInterpState`]，字段文档随迁——耦合族清单
+    /// 第 3 条）。
+    pub(crate) sub: components::ChildInterpState,
     /// One-shot variable-link list for the next `call_proc` frame: the OO
     /// method dispatcher hands its owner's `variable` declarations over
     /// and `call_proc` installs the links at frame setup — the same
@@ -1328,7 +1292,6 @@ impl Interp {
             exec_trace_ids: 0,
             lexical_ctx_unit: false,
             tier1_epoch: 0,
-            interp_name_counter: core::cell::Cell::new(0),
             ns_eval_keep: Vec::new(),
             ns_eval_keep_rebuild: Vec::new(),
             error_state: ErrorState::new(),
@@ -1388,12 +1351,7 @@ impl Interp {
             current_namespace: syms.intern("::"),
             cmd_lookup_ns: None,
             cmd_lookup_in: None,
-            hidden_cmds: HashMap::default(),
-            is_safe: false,
-            cross_aliases: HashMap::default(),
-            owner: std::ptr::null_mut(),
-            alias_tokens: HashMap::default(),
-            interp_path_names: HashMap::default(),
+            sub: components::ChildInterpState::default(),
             host: components::HostServices::default(),
             syms: std::cell::RefCell::new(syms),
             ns_root: root_ns_init,
@@ -1439,8 +1397,6 @@ impl Interp {
             copy_jobs: Vec::new(),
             #[cfg(feature = "net")]
             server_callbacks: HashMap::default(),
-            #[cfg(feature = "std")]
-            child_interps: HashMap::default(),
             #[cfg(feature = "std")]
             frame_level0_args: None,
             frame_prelink: None,
@@ -1807,7 +1763,7 @@ impl Interp {
         self.limits.steps.set(0);
         self.limits.max_steps = max;
         // The children share the counter; they get the new bound too.
-        for child in self.child_interps.values_mut().flatten() {
+        for child in self.sub.child_interps.values_mut().flatten() {
             child.limits.max_steps = max;
         }
     }
@@ -1830,7 +1786,7 @@ impl Interp {
     /// 栈更小时宿主须按承载线程校准。
     pub fn set_stack_budget(&mut self, bytes: usize) {
         self.limits.gauge_budget = bytes;
-        for child in self.child_interps.values_mut().flatten() {
+        for child in self.sub.child_interps.values_mut().flatten() {
             child.limits.gauge_budget = bytes;
         }
     }
@@ -1838,7 +1794,7 @@ impl Interp {
     pub fn set_max_call_depth(&mut self, max: usize) {
         self.limits.max_call_depth = max.max(1);
         // Children never get to recurse deeper than their parent.
-        for child in self.child_interps.values_mut().flatten() {
+        for child in self.sub.child_interps.values_mut().flatten() {
             child.limits.max_call_depth = self.limits.max_call_depth;
         }
     }

@@ -163,12 +163,12 @@ fn admit_preserved(target: *mut Interp, boxed: Box<Interp>) {
 /// is gone — nothing above it resolves any more).  Deeper preserved
 /// descendants come out first, wherever they sit.
 fn lift_preserved_children(tree: &mut Interp) {
-    for slot in tree.child_interps.values_mut() {
+    for slot in tree.sub.child_interps.values_mut() {
         let Some(mut child) = slot.take() else { continue };
         let p = child.as_mut() as *mut Interp;
         lift_preserved_children(&mut child);
         if is_preserved(p) {
-            child.owner = std::ptr::null_mut();
+            child.sub.owner = std::ptr::null_mut();
             admit_preserved(p, child);
         }
     }
@@ -291,7 +291,7 @@ fn lookup<'a, T>(map: &'a crate::interp::varmap::FxHashedMap<String, T>, name: &
 /// evaluation holds it, where that frame does.
 fn child_of(parent: *mut Interp, name: &str) -> Option<*mut Interp> {
     // SAFETY: see the pointer discipline note.
-    let in_table = unsafe { (*parent).child_interps.get_mut(name) }
+    let in_table = unsafe { (*parent).sub.child_interps.get_mut(name) }
         .filter(|slot| slot.is_some())
         .map(|slot| &mut **slot.as_mut().expect("checked above") as *mut Interp);
     in_table.or_else(|| {
@@ -309,7 +309,7 @@ fn child_of(parent: *mut Interp, name: &str) -> Option<*mut Interp> {
 /// alike.
 fn child_names(x: *mut Interp) -> Vec<String> {
     // SAFETY: see the pointer discipline note.
-    let mut names: Vec<String> = unsafe { (*x).child_interps.keys().cloned().collect() };
+    let mut names: Vec<String> = unsafe { (*x).sub.child_interps.keys().cloned().collect() };
     IN_FLIGHT.with(|v| {
         for f in v.borrow().iter().filter(|f| f.parent == x) {
             names.push(f.name.clone());
@@ -332,7 +332,7 @@ pub(crate) fn locate(origin: *mut Interp, names: &[String]) -> Option<*mut Inter
 fn owner_of(child: *mut Interp) -> Option<*mut Interp> {
     // SAFETY: see the pointer discipline note; an owner outlives what it
     // holds.
-    let owner = unsafe { (*child).owner };
+    let owner = unsafe { (*child).sub.owner };
     (!owner.is_null()).then_some(owner)
 }
 
@@ -452,7 +452,7 @@ fn with_child_names_text<R>(
     // SAFETY: `holder` is the interpreter the child's table is in — see
     // the pointer discipline note.
     let slot =
-        unsafe { (*holder).child_interps.get_mut(name) }.ok_or_else(|| no_interp(path_text))?;
+        unsafe { (*holder).sub.child_interps.get_mut(name) }.ok_or_else(|| no_interp(path_text))?;
     let Some(child) = child_of(holder, name) else {
         return Err(no_interp(path_text));
     };
@@ -496,13 +496,13 @@ impl Drop for Restore {
         // itself was also scheduled for deletion, its own outer `Restore` owns
         // it until our `Restore::drop` returns).
         let holder = unsafe { &mut *self.holder };
-        if let Some(slot) = holder.child_interps.get_mut(&self.name) {
+        if let Some(slot) = holder.sub.child_interps.get_mut(&self.name) {
             if slot.is_none() {
                 *slot = self.child.take();
             }
         }
         // Otherwise `delete_child` already unlinked `self.name` from
-        // `holder.child_interps` while in-flight; dropping `self.child` here
+        // `holder.sub.child_interps` while in-flight; dropping `self.child` here
         // completes the deferred destruction safely.
     }
 }
@@ -576,9 +576,9 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
         child.syms.borrow().get(child.current_namespace),
         name,
     );
-    let (resolved_name, alias) = if let Some(a) = lookup(&child.cross_aliases, &qualified).cloned() {
+    let (resolved_name, alias) = if let Some(a) = lookup(&child.sub.cross_aliases, &qualified).cloned() {
         (qualified, a)
-    } else if let Some(a) = lookup(&child.cross_aliases, name).cloned() {
+    } else if let Some(a) = lookup(&child.sub.cross_aliases, name).cloned() {
         (name.to_string(), a)
     } else {
         return Err(Error::invalid_command(name));
@@ -867,7 +867,7 @@ fn alias_would_loop(
 /// gone — `gone`, when one was just deleted; any, on a sweep.
 fn drop_dangling(x: &mut Interp, trail: &[*mut Interp], gone: Option<*mut Interp>) {
     let dead: Vec<String> = x
-        .cross_aliases
+        .sub.cross_aliases
         .iter()
         .filter(|(_, alias)| {
             if alias.up >= trail.len() {
@@ -918,7 +918,7 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
         holder = child_of(holder, parent).ok_or_else(|| no_interp(path))?;
     }
     // SAFETY: see the pointer discipline note.
-    let slot_exists = unsafe { (*holder).child_interps.contains_key(name) };
+    let slot_exists = unsafe { (*holder).sub.child_interps.contains_key(name) };
     if !slot_exists {
         return Err(no_interp(path));
     }
@@ -932,7 +932,7 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
     // graveyard and drops at the last release instead — the words that
     // deleted it may still be reading it (oracle Tcl_Preserve/Tcl_Release).
     let holder = unsafe { &mut *holder };
-    if let Some(Some(boxed)) = holder.child_interps.remove(name) {
+    if let Some(Some(boxed)) = holder.sub.child_interps.remove(name) {
         let mut boxed = boxed;
         let p = boxed.as_mut() as *mut Interp;
         if is_preserved(p) {
@@ -947,12 +947,12 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
     // …and its command, under whatever name it goes by then (the table
     // is by command name).
     let cmd = holder
-        .interp_path_names
+        .sub.interp_path_names
         .iter()
         .find(|(_, owned)| owned.as_str() == name)
         .map(|(cmd, _)| cmd.clone());
     if let Some(cmd) = cmd {
-        holder.interp_path_names.remove(&cmd);
+        holder.sub.interp_path_names.remove(&cmd);
         if holder
             .cmd
             .builtin_get(&cmd)
@@ -994,7 +994,7 @@ fn make_safe(child: &mut Interp) {
         // tclsh 之外部可见面等价）。
         if name.starts_with("tcl:") {
             child
-                .hidden_cmds
+                .sub.hidden_cmds
                 .insert(name.to_string(), HiddenCmd::Virtual);
             continue;
         }
@@ -1008,7 +1008,7 @@ fn make_safe(child: &mut Interp) {
         child.cmd.proc_remove(name);
         child.note_delete_command(name);
     }
-    child.is_safe = true;
+    child.sub.is_safe = true;
     // init.tcl:90 语义（safe 分支）：boot 后才翻 safe 的 slave 不会重跑
     // init.tcl——这里补 `exec` 不可见 → `auto_noexec 1`（oracle：safe
     // slave 的 unknown 直接报 invalid command，不闯 auto_execs 路径——
@@ -1028,7 +1028,7 @@ fn make_safe(child: &mut Interp) {
         // X11/N7.3：真身先隐藏（oracle HID 列 clock——别名/真身双形：
         // info commands 列别名 clock、interp hidden 列真身 clock）。
         let _ = child.hide_command_truly(&name, &name);
-        child.cross_aliases.insert(
+        child.sub.cross_aliases.insert(
             name.clone(),
             CrossAlias {
                 up: 1,
@@ -1063,7 +1063,7 @@ impl Interp {
 
     /// The alias `name` is, if it is one: where its words run.
     fn hop(&self, name: &str) -> Option<Hop> {
-        if let Some(alias) = lookup(&self.cross_aliases, name) {
+        if let Some(alias) = lookup(&self.sub.cross_aliases, name) {
             return Some(Hop::There(alias.clone()));
         }
         lookup(&self.aliases, name).map(|a| {
@@ -1109,7 +1109,7 @@ impl Interp {
                 "TCL HIDE NON_GLOBAL",
             ));
         }
-        if self.hidden_cmds.contains_key(token) {
+        if self.sub.hidden_cmds.contains_key(token) {
             return Err(Failure::new(
                 format!("hidden command named \"{}\" already exists", token),
                 "TCL HIDE ALREADY_HIDDEN",
@@ -1138,7 +1138,7 @@ impl Interp {
                 self.note_delete_command(&alias);
             }
         }
-        self.hidden_cmds.insert(token.to_string(), hidden);
+        self.sub.hidden_cmds.insert(token.to_string(), hidden);
         Ok(())
     }
 
@@ -1150,7 +1150,7 @@ impl Interp {
                 "TCL EXPOSE NON_GLOBAL",
             ));
         }
-        let Some(hidden) = self.hidden_cmds.get(token).cloned() else {
+        let Some(hidden) = self.sub.hidden_cmds.get(token).cloned() else {
             return Err(Failure::new(
                 format!("unknown hidden command \"{}\"", token),
                 &ec::lookup_hiddentoken(&crate::value::tcl_quote(token)),
@@ -1162,7 +1162,7 @@ impl Interp {
                 "TCL EXPOSE COMMAND_EXISTS",
             ));
         }
-        self.hidden_cmds.remove(token);
+        self.sub.hidden_cmds.remove(token);
         let was = match &hidden {
             HiddenCmd::Builtin { key, .. } => key.clone(),
             _ => token.to_string(),
@@ -1283,11 +1283,11 @@ impl Interp {
     fn remove_cross_alias(&mut self, name: &str) {
         let key = [name.to_string(), format!("::{}", name)]
             .into_iter()
-            .find(|k| self.cross_aliases.contains_key(k));
+            .find(|k| self.sub.cross_aliases.contains_key(k));
         let Some(key) = key else {
             return;
         };
-        self.cross_aliases.remove(&key);
+        self.sub.cross_aliases.remove(&key);
         self.cmd.builtin_remove(&key);
         self.command_categories.remove(&key);
         self.command_meta.remove(&key);
@@ -1300,15 +1300,15 @@ impl Interp {
     fn alias_key(&self, name: &str) -> Option<String> {
         [name.to_string(), format!("::{}", name)]
             .into_iter()
-            .find(|k| self.cross_aliases.contains_key(k) || self.aliases.contains_key(k))
-            .or_else(|| self.alias_tokens.get(name).cloned())
+            .find(|k| self.sub.cross_aliases.contains_key(k) || self.aliases.contains_key(k))
+            .or_else(|| self.sub.alias_tokens.get(name).cloned())
     }
 
     /// The names of the aliases here, each as it was made.
     fn alias_names(&self) -> Value {
-        let keys: Vec<&String> = self.aliases.keys().chain(self.cross_aliases.keys()).collect();
+        let keys: Vec<&String> = self.aliases.keys().chain(self.sub.cross_aliases.keys()).collect();
         sorted_names(keys.into_iter().map(|key| {
-            self.alias_tokens
+            self.sub.alias_tokens
                 .iter()
                 .find(|(_, current)| current.as_str() == key.as_str())
                 .map_or_else(|| key.clone(), |(token, _)| token.clone())
@@ -1336,7 +1336,7 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let _saved = interp.error_start();
     let name = args[0].as_str();
     // An owned copy: the call below needs the interpreter mutably.
-    let Some(hidden) = interp.hidden_cmds.get(name).cloned() else {
+    let Some(hidden) = interp.sub.hidden_cmds.get(name).cloned() else {
         super::list::set_error_code(
             interp,
             &ec::lookup_hiddentoken(&crate::value::tcl_quote(name)),
@@ -1404,7 +1404,7 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// of aliases stays where it was, and the error says so.
 pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, func: CommandFunc) -> Result<()> {
     if std::ptr::fn_addr_eq(func, interp_path_command as CommandFunc) {
-        let path = interp.interp_path_names.remove(old_key);
+        let path = interp.sub.interp_path_names.remove(old_key);
         match (path, new_key.is_empty()) {
             // Renaming the command away deletes the interpreter, as
             // `interp delete` does.
@@ -1413,7 +1413,7 @@ pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, fu
                 return delete_child(interp, &names, &path).map_err(|f| f.raise(interp));
             }
             (Some(path), false) => {
-                interp.interp_path_names.insert(new_key.to_string(), path);
+                interp.sub.interp_path_names.insert(new_key.to_string(), path);
             }
             (None, _) => {}
         }
@@ -1421,7 +1421,7 @@ pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, fu
     }
     let (words, mut record): (Vec<String>, Option<CrossAlias>) =
         if std::ptr::fn_addr_eq(func, cross_alias_dispatch as CommandFunc) {
-        match interp.cross_aliases.remove(old_key) {
+        match interp.sub.cross_aliases.remove(old_key) {
             Some(alias) => {
                 let words = vec![alias.words[0].clone()];
                 (words, Some(alias))
@@ -1453,7 +1453,7 @@ pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, fu
     if loops || cut_loose {
         match record.take() {
             Some(alias) => {
-                interp.cross_aliases.insert(old_key.to_string(), alias);
+                interp.sub.cross_aliases.insert(old_key.to_string(), alias);
             }
             None => {
                 interp.aliases.insert(old_key.to_string(), super::introspect::AliasInfo {
@@ -1466,19 +1466,19 @@ pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, fu
     }
     // The alias stays findable by the name it was made under.
     let token = interp
-        .alias_tokens
+        .sub.alias_tokens
         .iter()
         .find(|(_, key)| key.as_str() == old_key)
         .map(|(token, _)| token.clone())
         .unwrap_or_else(|| old_key.to_string());
-    interp.alias_tokens.remove(&token);
+    interp.sub.alias_tokens.remove(&token);
     if new_key.is_empty() {
-        interp.alias_tokens.retain(|_, key| key.as_str() != old_key);
+        interp.sub.alias_tokens.retain(|_, key| key.as_str() != old_key);
         return Ok(());
     }
     match record.take() {
         Some(alias) => {
-            interp.cross_aliases.insert(new_key.to_string(), alias);
+            interp.sub.cross_aliases.insert(new_key.to_string(), alias);
         }
         None => {
             interp.aliases.insert(new_key.to_string(), super::introspect::AliasInfo {
@@ -1487,7 +1487,7 @@ pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, fu
             });
         }
     }
-    interp.alias_tokens.insert(token, new_key.to_string());
+    interp.sub.alias_tokens.insert(token, new_key.to_string());
     Ok(())
 }
 
@@ -1580,9 +1580,9 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             return match args.get(2) {
-                None => Ok(sorted_names(interp.child_interps.keys().cloned())),
+                None => Ok(sorted_names(interp.sub.child_interps.keys().cloned())),
                 Some(path) => run(interp, path.as_str(), |child| {
-                    Ok(sorted_names(child.child_interps.keys().cloned()))
+                    Ok(sorted_names(child.sub.child_interps.keys().cloned()))
                 }),
             };
         }
@@ -1644,9 +1644,9 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             return match args.get(2) {
-                None => Ok(Value::from_int(interp.is_safe as i64)),
+                None => Ok(Value::from_int(interp.sub.is_safe as i64)),
                 Some(path) => run(interp, path.as_str(), |child| {
-                    Ok(Value::from_int(child.is_safe as i64))
+                    Ok(Value::from_int(child.sub.is_safe as i64))
                 }),
             };
         }
@@ -1664,7 +1664,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(failure.raise(interp));
             }
             let new = args.get(3).map(|v| v.as_str().to_string());
-            if new.is_some() && interp.is_safe {
+            if new.is_some() && interp.sub.is_safe {
                 return Err(Failure::new(
                     "permission denied: safe interpreters cannot change recursion limit",
                     "TCL OPERATION INTERP UNSAFE",
@@ -1730,7 +1730,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Err(failure) = interp.find(&path) {
                 return Err(failure.raise(interp));
             }
-            if interp.is_safe {
+            if interp.sub.is_safe {
                 return Err(Failure::new(
                     "permission denied: safe interpreter cannot mark trusted",
                     "TCL OPERATION INTERP UNSAFE",
@@ -1738,7 +1738,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .raise(interp));
             }
             return run(interp, &path, |child| {
-                child.is_safe = false;
+                child.sub.is_safe = false;
                 Ok(Value::empty())
             });
         }
@@ -1761,7 +1761,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Err(failure) = interp.find(&path) {
                 return Err(failure.raise(interp));
             }
-            if interp.is_safe {
+            if interp.sub.is_safe {
                 let denied = if hide {
                     "permission denied: safe interpreter cannot hide commands"
                 } else {
@@ -1790,11 +1790,11 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "?path?",
                 ));
             }
-            let names: Vec<String> = interp.hidden_cmds.keys().cloned().collect();
+            let names: Vec<String> = interp.sub.hidden_cmds.keys().cloned().collect();
             return match args.get(2) {
                 None => Ok(sorted_names(names.into_iter())),
                 Some(path) => run(interp, path.as_str(), |child| {
-                    Ok(sorted_names(child.hidden_cmds.keys().cloned()))
+                    Ok(sorted_names(child.sub.hidden_cmds.keys().cloned()))
                 }),
             };
         }
@@ -1828,7 +1828,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Err(failure) = interp.find(&path) {
                 return Err(failure.raise(interp));
             }
-            if interp.is_safe {
+            if interp.sub.is_safe {
                 return Err(Failure::new(
                     "not allowed to invoke hidden commands from safe interpreter",
                     "TCL OPERATION INTERP UNSAFE",
@@ -2109,11 +2109,11 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 器只升不降；oracle create→delete→create = interp0、interp1)。
     // 候选名被占时越号继续找（同名冲突保护），空闲即取并推进计数。
     let default_name = |interp: &Interp| {
-        let mut i = interp.interp_name_counter.get();
+        let mut i = interp.sub.interp_name_counter.get();
         loop {
             let candidate = format!("interp{i}");
             if !interp.has_command(&candidate) {
-                interp.interp_name_counter.set(i + 1);
+                interp.sub.interp_name_counter.set(i + 1);
                 return candidate;
             }
             i += 1;
@@ -2150,7 +2150,7 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     // SAFETY: see the pointer discipline note.
     let (already, parent_safe) =
-        unsafe { ((*holder).child_interps.contains_key(&name), (*holder).is_safe) };
+        unsafe { ((*holder).sub.child_interps.contains_key(&name), (*holder).sub.is_safe) };
     if already {
         return Err(Error::runtime(
             format!("interpreter named \"{}\" already exists, cannot create", name),
@@ -2185,13 +2185,13 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let ns = if cut == 0 { "::" } else { &name[..cut] };
             holder.ensure_ns_path(ns);
         }
-        child.owner = interp as *mut Interp;
-        holder.child_interps.insert(name.clone(), Some(child));
+        child.sub.owner = interp as *mut Interp;
+        holder.sub.child_interps.insert(name.clone(), Some(child));
         // The command of its own name replaces whatever went by it.
-        if holder.interp_path_names.get(&name).is_none() {
+        if holder.sub.interp_path_names.get(&name).is_none() {
             holder.replace_command(&name);
         }
-        holder.interp_path_names.insert(name.clone(), name.clone());
+        holder.sub.interp_path_names.insert(name.clone(), name.clone());
         if holder
             .cmd
             .builtin_insert(name.clone(), interp_path_command)
@@ -2212,7 +2212,7 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// The command of an interpreter's path: the path is the invoked word.
 fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let word = args[0].as_str().to_string();
-    let path: String = lookup(&interp.interp_path_names, &word)
+    let path: String = lookup(&interp.sub.interp_path_names, &word)
         .cloned()
         .unwrap_or_else(|| word.clone());
     let Some(sub) = args.get(1) else {
@@ -2332,13 +2332,13 @@ fn alias_delete(interp: &mut Interp, path: &str, name: &str) -> Result<Value> {
                 &ec::lookup_alias(&crate::value::tcl_quote(name)),
             ));
         };
-        child.cross_aliases.remove(&key);
+        child.sub.cross_aliases.remove(&key);
         child.aliases.remove(&key);
         child.cmd.builtin_remove(&key);
         child.command_categories.remove(&key);
         child.command_meta.remove(&key);
         child.note_delete_command(&key);
-        child.alias_tokens.retain(|_, current| current.as_str() != key.as_str());
+        child.sub.alias_tokens.retain(|_, current| current.as_str() != key.as_str());
         child.invalidate(InvalidationReason::Tier1LeafRenamed { key: &key });
         child.invalidate(InvalidationReason::TableMutated);
         Ok(Value::empty())
@@ -2417,7 +2417,7 @@ fn alias_create(
     let name = name.to_string();
     run(interp, path, move |s| {
         s.replace_command(&name);
-        s.cross_aliases.insert(
+        s.sub.cross_aliases.insert(
             name.clone(),
             CrossAlias { up, down, words },
         );

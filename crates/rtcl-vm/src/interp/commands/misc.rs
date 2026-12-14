@@ -1257,7 +1257,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Some(name) if name.is_empty() => {
                     Ok(Value::from_str(&interp.error_stack_render()))
                 }
-                Some(name) => match interp.child_interps.get(name) {
+                Some(name) => match interp.sub.child_interps.get(name) {
                     Some(Some(child)) => {
                         Ok(Value::from_str(&child.error_stack_render()))
                     }
@@ -1680,7 +1680,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             if let Some(name) = args.get(2).map(|v| v.as_str()) {
-                if !name.is_empty() && !interp.child_interps.contains_key(name) {
+                if !name.is_empty() && !interp.sub.child_interps.contains_key(name) {
                     return Err(Error::runtime(
                         format!("could not find interpreter \"{name}\""),
                         crate::error::ErrorCode::NotFound,
@@ -2016,7 +2016,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // = `object`——oracle `info cmdtype ::oo::class/C/ObjN` 钉形；
         // ensemble 族 namespace/string 同批归位）。
         "cmdtype" => {
-            if interp.is_safe {
+            if interp.sub.is_safe {
                 return Err(tcl_err("not allowed to invoke subcommand cmdtype of info"));
             }
             if args.len() != 3 {

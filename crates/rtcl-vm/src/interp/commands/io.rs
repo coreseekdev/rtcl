@@ -1014,17 +1014,16 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }))
         }
         "rootname" => {
-            let p = std::path::Path::new(path);
-            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if let Some(parent) = p.parent().and_then(|s| s.to_str()) {
-                if parent == "." || parent.is_empty() {
-                    Ok(Value::from_str(stem))
-                } else {
-                    Ok(Value::from_str(&format!("{}/{}", parent, stem)))
-                }
-            } else {
-                Ok(Value::from_str(stem))
-            }
+            // TclGetExtension（tclFileName.c:1095 对位）：最后分隔符
+            // **之后**的最后一个 '.' 为扩展名界——无界（含尾分隔符形
+            // `globTest/a1/`）= rootname 原样（filename-14.30 oracle
+            // 钉形 2026-12-14）；界在首字符（`.cshrc`）= rootname 空。
+            let last_sep = path.rfind('/');
+            let cut = match path.rfind('.') {
+                Some(dp) if last_sep.map_or(true, |ls| ls < dp) => dp,
+                _ => path.len(),
+            };
+            Ok(Value::from_str(&path[..cut]))
         }
         "split" => {
             let p = std::path::Path::new(path);
@@ -3638,11 +3637,49 @@ fn format_g(v: f64, prec: usize, upper: bool, hash: bool) -> String {
 
 // ---------- glob (file pattern matching) ----------
 
+/// -path 前缀的 glob 元字符转义（tclFileName.c PATH_GENERAL 的 prefix
+/// DString 段对位：`\\[]*?{}` 逐字前置反斜杠——`-path {[tcl]} *` 的
+/// 字面 `[tcl]` 面，filename-11.21.1 oracle 钉形）。
+#[cfg(feature = "file")]
+fn glob_quote_prefix(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '[' | ']' | '*' | '?' | '{' | '}') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(feature = "file")]
 pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // tclFileName.c Tcl_GlobObjCmd：**无 wrong-args 门**——零 pattern =
     // 选项循环后 i 直达 objc，pattern 循环零迭代 = 空结果（f2/X15
     // 普查钉形：`glob` 成功返回空）。坏 - 词在此报 bad option 面。
+    //
+    // 选项匹配 = Tcl_GetIndexFromObj（flags=0）：**唯一前缀**即命中
+    // （`-dir`→-directory、`-type`→-types、`-nocomplai`→-nocomplain、
+    // `-direct`→-directory）；多义 → `ambiguous option`；无命中 →
+    // `bad option`；EC 恒 TCL LOOKUP INDEX option <词>（11.43/11.35
+    // oracle 钉形 2026-12-14）。
+    const GLOB_OPTIONS: [&str; 7] = [
+        "-directory", "-join", "-nocomplain", "-path", "-tails", "-types", "--",
+    ];
+    const GLOB_OPTION_TABLE: &str =
+        "must be -directory, -join, -nocomplain, -path, -tails, -types, or --";
+    let option_err = |interp: &mut Interp, word: &str, ambiguous: bool| -> Error {
+        super::list::set_error_code(interp, &ec::lookup_index_option(word));
+        Error::runtime(
+            // 文案大小写照抄 Tcl_GetIndexFromObj（ambiguous 前缀变体）。
+            if ambiguous {
+                format!("ambiguous option \"{}\": {}", word, GLOB_OPTION_TABLE)
+            } else {
+                format!("bad option \"{}\": {}", word, GLOB_OPTION_TABLE)
+            },
+            crate::error::ErrorCode::InvalidOp,
+        )
+    };
     let mut i = 1;
     let mut nocomplain = false;
     let mut join_pats = false;
@@ -3651,12 +3688,38 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut types: Option<String> = None;
     let mut tails = false;
 
-    while i < args.len() && args[i].as_str().starts_with('-') {
-        match args[i].as_str() {
-            "-nocomplain" => { nocomplain = true; i += 1; }
-            "-join" => { join_pats = true; i += 1; }
+    while i < args.len() {
+        let word = args[i].as_str();
+        // GetIndexFromObj 序：精确命中 → 唯一前缀命中 → 两种失败。
+        let hit = GLOB_OPTIONS.iter().position(|o| *o == word);
+        let (hit, ambiguous) = match hit {
+            Some(p) => (Some(p), false),
+            None => {
+                let matches: Vec<usize> = GLOB_OPTIONS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| o.starts_with(word))
+                    .map(|(p, _)| p)
+                    .collect();
+                match matches.len() {
+                    1 => (Some(matches[0]), false),
+                    _ => (None, matches.len() > 1),
+                }
+            }
+        };
+        let Some(idx) = hit else {
+            // 非 `-` 词 = 首 pattern（GetIndexFromObj 失败后清结果跳出）。
+            if !word.starts_with('-') {
+                break;
+            }
+            return Err(option_err(interp, word, ambiguous));
+        };
+        i += 1;
+        match GLOB_OPTIONS[idx] {
+            "-nocomplain" => { nocomplain = true; }
+            "-join" => { join_pats = true; }
             "-directory" => {
-                if i + 1 >= args.len() {
+                if i >= args.len() {
                     // tclFileName.c:1210-1214（TCL ARGUMENT MISSING）。
                     super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                     return Err(Error::wrong_args_msg(
@@ -3669,11 +3732,11 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "\"-directory\" cannot be used with \"-path\""
                     }));
                 }
-                directory = Some(args[i + 1].as_str().to_string());
-                i += 2;
+                directory = Some(args[i].as_str().to_string());
+                i += 1;
             }
             "-path" => {
-                if i + 1 >= args.len() {
+                if i >= args.len() {
                     super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                     return Err(Error::wrong_args_msg(
                         "missing argument to \"-path\""));
@@ -3687,32 +3750,21 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "\"-path\" cannot be used with \"-dictionary\""
                     }));
                 }
-                path_prefix = Some(args[i + 1].as_str().to_string());
-                i += 2;
+                path_prefix = Some(args[i].as_str().to_string());
+                i += 1;
             }
-            "-tails" => { tails = true; i += 1; }
-            "-types" | "-type" => {
-                if i + 1 >= args.len() {
+            "-tails" => { tails = true; }
+            "-types" => {
+                if i >= args.len() {
                     super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
                     return Err(Error::wrong_args_msg(
                         "missing argument to \"-types\""));
                 }
-                types = Some(args[i + 1].as_str().to_ascii_lowercase());
-                i += 2;
+                types = Some(args[i].as_str().to_string());
+                i += 1;
             }
-            "--" => { i += 1; break; }
-            other => {
-                // tclFileName.c:1180-1199：选项词被 GetIndexFromObj 拒绝
-                // 后，首字符 `-` 即报错（文案 = 全选项表 must be 形），
-                // 非 `-` 词 = 首 pattern（清结果，跳出）。
-                if other.starts_with('-') {
-                    return Err(Error::runtime(
-                        format!("bad option \"{}\": must be -directory, -join, -nocomplain, -path, -tails, -types, or --", other),
-                        crate::error::ErrorCode::InvalidOp,
-                    ));
-                }
-                break;
-            }
+            "--" => { break; }
+            _ => unreachable!("option table hit"),
         }
     }
     // tclFileName.c:1280-1287：-tails 必须随 -directory/-path。
@@ -3723,57 +3775,120 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
 
-    // `-join` joins all remaining pattern arguments with `/` into a single
-    // path pattern (used by Tcl 9.1 `::tclPkgUnknown`:
-    // `glob -directory $dir -join -nocomplain * pkgIndex.tcl`).
-    let joined_storage: Vec<String>;
-    let raw_pats: Vec<&str> = if join_pats && i < args.len() {
-        let combined: Vec<&str> = args[i..].iter().map(|a| a.as_str()).collect();
-        joined_storage = vec![combined.join("/")];
-        vec![joined_storage[0].as_str()]
-    } else {
-        args[i..].iter().map(|a| a.as_str()).collect()
-    };
-
-    // -path 折算（tclFileName.c:1299-1381 PATH_GENERAL）：值的尾段
-    // （尾分隔符后）成为 pattern 前缀（glob 元字符转义），余部成
-    // directory；无尾分隔符 = 值整体为 directory（尾斜杠去重）。f2/X15
-    // 普查钉形（`glob -path /tmp/ x*` → /tmp/x*）。
-    let pat_prefix_storage: Vec<String>;
-    let raw_pats: Vec<&str> = if let Some(pfx) = path_prefix {
-        let (dir, tail) = match pfx.rfind(|c| c == '/') {
-            Some(pos) if pos + 1 < pfx.len() => {
-                let d = pfx[..pos].to_string();
-                let t = pfx[pos + 1..].to_string();
-                (d, t)
+    // -path 折算（tclFileName.c endOfForLoop 后段 PATH_GENERAL 对位，
+    // filename-11.19/11.21/11.26/11.37-39 oracle 钉形 2026-12-14）：
+    //   * 值**无分隔符**（如 `globTest`）→ 整体 = pattern 前缀（glob
+    //     元字符转义——C 侧 strpbrk("\\[]*?{}") 逐字加反斜杠），
+    //     pathOrDir=NULL（对 CWD glob 模式 `globTest*`），**-tails 被剥**
+    //     （C 侧 globFlags &= ~TCL_GLOBMODE_TAILS 同律）；
+    //   * 值以分隔符收尾（如 `globTest/`）→ 整体 = directory（尾分隔符
+    //     保留，PATH_DIR 形）；
+    //   * 其余（如 `globTest/x`）→ 尾段 = pattern 前缀（转义），余部 =
+    //     directory；余部自身无分隔符时补尾分隔符（C 侧 strpbrk 判空后
+    //     append last[-1]——`/x` → dir="/" 形）。
+    // f2/X15 普查钉形（`glob -path /tmp/ x*` → /tmp/x*）保持。
+    let mut tails = tails;
+    let mut pat_prefix = String::new();
+    if let Some(pfx) = path_prefix {
+        match pfx.rfind('/') {
+            None => {
+                // 整体前缀形：目录清空（CWD glob），tails 剥除。
+                pat_prefix = glob_quote_prefix(&pfx);
+                tails = false;
+                directory = None;
             }
-            _ => (pfx.clone(), String::new()),
-        };
-        let dir = if dir.is_empty() { "/".to_string() } else { dir };
-        directory = Some(dir);
-        pat_prefix_storage = raw_pats
-            .iter()
-            .map(|p| {
-                if tail.is_empty() {
-                    (*p).to_string()
-                } else {
-                    format!("{}{}", tail, p)
+            Some(pos) if pos + 1 == pfx.len() => {
+                // 尾分隔符形：整体 directory。
+                directory = Some(pfx.clone());
+            }
+            Some(pos) => {
+                pat_prefix = glob_quote_prefix(&pfx[pos + 1..]);
+                let mut dir = pfx[..pos].to_string();
+                if !dir.contains('/') {
+                    dir.push('/');
                 }
-            })
-            .collect();
-        pat_prefix_storage.iter().map(|s| s.as_str()).collect()
-    } else {
-        raw_pats
-    };
+                directory = Some(dir);
+            }
+        }
+    }
+    let mut raw_pats: Vec<String> = args[i..].iter().map(|a| a.as_str().to_string()).collect();
+    if join_pats && raw_pats.len() > 1 {
+        let combined = raw_pats.join("/");
+        raw_pats = vec![combined];
+    }
+    if !pat_prefix.is_empty() {
+        for p in raw_pats.iter_mut() {
+            *p = format!("{}{}", pat_prefix, p);
+        }
+    }
 
-    // -types 解码（tclFileName.c:1393-1450）：arg 是 Tcl **列表**——
-    // 元素 ∈ r/w/x/b/c/d/p/f/l/s/readonly/hidden；类型字母组 OR、
-    // perm 组 AND（tclUnixFile.c UnixMatchType）。
+    // -types 解码与校验（tclFileName.c:1400-1498）：arg 是 Tcl **列表**，
+    // **自尾向前**逐元素（C 侧 while(length--)——多坏元素报表尾首个）：
+    //   "readonly"/"hidden" 词、单字母 ∈ rwxbcdpfls、4 字符 = MacOS
+    //   type（至多一）、{macintosh type|creator X} 形（至多各一）；
+    //   其余 → `bad argument to "-types": <元素>` + TCL ARGUMENT BAD；
+    //   MacOS 重复 → `only one MacOS type or creator argument to
+    //   "-types" allowed` + TCL ARGUMENT BAD（11.27/11.28/11.29/11.30
+    //   oracle 钉形）。
     let types_list: Vec<String> = types
         .as_ref()
         .and_then(|t| Value::from_str(t).as_list())
         .map(|v| v.iter().map(|x| x.as_str().to_string()).collect())
         .unwrap_or_default();
+    if types.is_some() {
+        let mut mac_type: bool = false;
+        let mut mac_creator: bool = false;
+        for el in types_list.iter().rev() {
+            let n = el.chars().count();
+            if el == "readonly" || el == "hidden" {
+                continue;
+            }
+            if n == 1 {
+                if matches!(el.as_str(), "r" | "w" | "x" | "b" | "c" | "d" | "p" | "f" | "l" | "s") {
+                    continue;
+                }
+                super::list::set_error_code(interp, "TCL ARGUMENT BAD");
+                return Err(Error::runtime(
+                    format!("bad argument to \"-types\": {}", el),
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+            if n == 4 {
+                if mac_type {
+                    super::list::set_error_code(interp, "TCL ARGUMENT BAD");
+                    return Err(Error::runtime(
+                        "only one MacOS type or creator argument to \"-types\" allowed",
+                        crate::error::ErrorCode::InvalidOp,
+                    ));
+                }
+                mac_type = true;
+                continue;
+            }
+            let sublist = Value::from_str(el).as_list();
+            let mac_form = sublist.as_ref().is_some_and(|v| {
+                v.len() == 3
+                    && v[0].as_str() == "macintosh"
+                    && (v[1].as_str() == "type" || v[1].as_str() == "creator")
+            });
+            if mac_form {
+                let is_type = sublist.as_ref().map(|v| v[1].as_str() == "type").unwrap_or(false);
+                if (is_type && mac_type) || (!is_type && mac_creator) {
+                    super::list::set_error_code(interp, "TCL ARGUMENT BAD");
+                    return Err(Error::runtime(
+                        "only one MacOS type or creator argument to \"-types\" allowed",
+                        crate::error::ErrorCode::InvalidOp,
+                    ));
+                }
+                if is_type { mac_type = true; } else { mac_creator = true; }
+                continue;
+            }
+            super::list::set_error_code(interp, "TCL ARGUMENT BAD");
+            return Err(Error::runtime(
+                format!("bad argument to \"-types\": {}", el),
+                crate::error::ErrorCode::InvalidOp,
+            ));
+        }
+    }
     let want_hidden = types_list.iter().any(|t| t == "hidden");
 
     // X12/N8（zipfs VFS 面）：`//zipfs:` 直接模式或 `-directory //zipfs:...`
@@ -3784,15 +3899,15 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let dirs_only = types_list.iter().any(|t| t == "d")
             && !types_list.iter().any(|t| t == "f");
         let mut out: Vec<Value> = Vec::new();
-        for &pat in &raw_pats {
+        for pat in &raw_pats {
             let full = if let Some(d) = &directory {
                 if d.starts_with("//zipfs:") && !pat.starts_with("//zipfs:") {
                     format!("{}/{}", d.trim_end_matches('/'), pat.trim_start_matches('/'))
                 } else {
-                    pat.to_string()
+                    pat.clone()
                 }
             } else {
-                pat.to_string()
+                pat.clone()
             };
             if !full.starts_with("//zipfs:") {
                 continue;
@@ -3845,181 +3960,455 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let _ = nocomplain;
         return Ok(Value::from_list(&out));
     }
-    let want_readonly = types_list.iter().any(|t| t == "readonly");
-    let want_r = types_list.iter().any(|t| t == "r");
-    let want_w = types_list.iter().any(|t| t == "w");
-    let want_x = types_list.iter().any(|t| t == "x");
-    let type_letters: Vec<&str> = types_list
-        .iter()
-        .filter(|t| {
-            matches!(t.as_str(), "b" | "c" | "d" | "p" | "f" | "l" | "s")
-        })
-        .map(|t| t.as_str())
-        .collect();
-    let want_dir = type_letters.contains(&"d");
-    let want_file = type_letters.contains(&"f");
-    let has_type_letters = !type_letters.is_empty();
-
-    // D-26：Tcl glob 语义（弃 glob crate——其 ** 递归 / {a,b} 交替 /
-    // 前导点匹配 / 排序输出全部与 tclsh 相悖）：
-    //   * 模式段用 string match 语义（* ? [...]）
-    //   * `*`/`?`/`[...]` 不匹配前导点——除非 matchHidden（模式段字面
-    //     以 . 开头，或 -types 含 hidden——tclUnixFile.c:362-367
-    //     matchHiddenPat/matchHidden）
-    //   * 目录遍历按 read_dir 序（tclsh 不排序——同文件系统上与
-    //     readdir 输出字节对齐）
-    //   * 无 ** 递归、无 {a,b} 交替（字面字符）
-    fn seg_match(pattern: &str, name: &str, match_hidden: bool) -> bool {
-        if name.starts_with('.') && !pattern.starts_with('.') && !match_hidden {
-            return false;
-        }
-        crate::interp::util::glob_match(pattern, name)
+    // ── 引擎（tclFileName.c DoGlob + TclGlob 尾处理 + tclUnixFile.c
+    // TclMatchFiles/NativeMatchType 对位，filename-12/13/14 族 2026-12-14
+    // oracle 逐字节钉形）──
+    //   * directory = 字面 pathPtr（**不做模式匹配**——`glob[{Test` 这类
+    //     元字符目录名走存在性检查，filename-11.22 事故面）；
+    //   * 绝对 pattern 首个 '/' 折成 pathPrefix "/"（TclGlob unix 分支）；
+    //   * 段扫描 = 未转义分隔符 / 最外层大括号（SkipToChar：反斜杠引号
+    //     + 嵌套层级）；`{a,b}` 交替展开递归；未配对大括号硬错
+    //     （EC TCL OPERATION GLOB BALANCE）；
+    //   * 无特殊字符段 = 存在性检查（-types 同裁）；特殊段 =
+    //     目录枚举匹配（中间段递归仅目录 dirOnly + 尾分隔符保形）；
+    //   * matchHiddenPat = 段首点或 `\.`；matchHidden 即**拒非点**
+    //     （tclUnixFile.c:374-383 非 macOS 分支）；
+    //   * 空 pattern：pathPrefix 在席 = 前缀整体存在性/类型检查；无席 =
+    //     "."（首分隔符形 = "/"）；
+    //   * 尾分隔符 = 目录匹配 + 结果保尾分隔符（AppendPath 空尾 join 律
+    //     ——filename-14.15/14.27-30 事故面）。
+    struct GlobTypes {
+        perm_readonly: bool,
+        perm_r: bool,
+        perm_w: bool,
+        perm_x: bool,
+        perm_hidden: bool,
+        ty_block: bool,
+        ty_char: bool,
+        ty_dir: bool,
+        ty_pipe: bool,
+        ty_file: bool,
+        ty_link: bool,
+        ty_sock: bool,
+        types_given: bool,
     }
 
-    fn join(dir: &str, seg: &str) -> String {
-        if dir == "/" {
-            format!("/{}", seg)
-        } else if dir.is_empty() {
-            seg.to_string()
-        } else {
-            format!("{}/{}", dir, seg)
+    impl GlobTypes {
+        fn from_list(list: Option<&[String]>) -> Self {
+            // 空列表 = types **NULL**（tclFileName.c：`if (length == 0)
+            // goto skipTypes`——globTypes 不分配，退化为纯存在性裁面；
+            // fileName-20.2/20.4 oracle 钉形 2026-12-14）。
+            let mut gt = GlobTypes {
+                perm_readonly: false,
+                perm_r: false,
+                perm_w: false,
+                perm_x: false,
+                perm_hidden: false,
+                ty_block: false,
+                ty_char: false,
+                ty_dir: false,
+                ty_pipe: false,
+                ty_file: false,
+                ty_link: false,
+                ty_sock: false,
+                types_given: list.is_some_and(|l| !l.is_empty()),
+            };
+            if let Some(list) = list {
+                for t in list {
+                    match t.as_str() {
+                        "readonly" => gt.perm_readonly = true,
+                        "hidden" => gt.perm_hidden = true,
+                        "r" => gt.perm_r = true,
+                        "w" => gt.perm_w = true,
+                        "x" => gt.perm_x = true,
+                        "b" => gt.ty_block = true,
+                        "c" => gt.ty_char = true,
+                        "d" => gt.ty_dir = true,
+                        "p" => gt.ty_pipe = true,
+                        "f" => gt.ty_file = true,
+                        "l" => gt.ty_link = true,
+                        "s" => gt.ty_sock = true,
+                        _ => {}
+                    }
+                }
+            }
+            gt
+        }
+        fn perm_any(&self) -> bool {
+            self.perm_readonly || self.perm_r || self.perm_w || self.perm_x || self.perm_hidden
+        }
+        fn type_any(&self) -> bool {
+            self.ty_block
+                || self.ty_char
+                || self.ty_dir
+                || self.ty_pipe
+                || self.ty_file
+                || self.ty_link
+                || self.ty_sock
+        }
+        fn dir_only() -> Self {
+            GlobTypes {
+                perm_readonly: false,
+                perm_r: false,
+                perm_w: false,
+                perm_x: false,
+                perm_hidden: false,
+                ty_block: false,
+                ty_char: false,
+                ty_dir: true,
+                ty_pipe: false,
+                ty_file: false,
+                ty_link: false,
+                ty_sock: false,
+                types_given: true,
+            }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn collect_entry(
+    /// NativeMatchType（tclUnixFile.c:447-545 对位）：无位 = 存在性
+    /// （lstat 语义——断链存在）；perm 组 AND（stat 跟随；readonly =
+    /// 无写位；hidden = 名首点）；类型组 OR（stat 跟随的 b/c/d/p/f/s +
+    /// lstat 的 l 特例——`-types f` 即 S_ISREG，FIFO 不算 f）。
+    fn glob_native_match_type(
         host: &dyn crate::host::HostFs,
         path: &str,
         name: &str,
-        rest: &[&str],
-        gt: &GlobTypes<'_>,
-        out: &mut Vec<String>,
-    ) {
-        if rest.is_empty() {
-            // UnixMatchType（tclUnixFile.c:490-545）：perm 组 AND——
-            // hidden = 首点拒绝非点（:513）；readonly/r/w/x = 位探针；
-            // 类型字母组 OR（bcdpsfl 任一命中即过；l/b/c/p/s 面挂账
-            // HostFs trait 扩展）。
-            if gt.hidden && !name.starts_with('.') {
-                return;
+        gt: &GlobTypes,
+    ) -> bool {
+        if !gt.perm_any() && !gt.type_any() {
+            if !gt.types_given {
+                return host.stat_full(path, false).is_ok();
             }
-            if gt.readonly && host.writable(path) {
-                return;
+            // -types 位全零（如 `-types {}`）：C 侧两 if 全跳 → 恒匹配。
+            return true;
+        }
+        if gt.perm_any() {
+            let Ok(st) = host.stat_full(path, true) else {
+                return false;
+            };
+            // readonly = **无任何写位**（C 侧 mode & S_IWUSR|S_IWGRP|
+            // S_IWOTH 判，非 access 探针）。
+            if gt.perm_readonly && (st.mode & 0o222) != 0 {
+                return false;
             }
-            if gt.r && !host.readable(path) {
-                return;
+            if gt.perm_r && !st.readable {
+                return false;
             }
-            if gt.w && !host.writable(path) {
-                return;
+            if gt.perm_w && !st.writable {
+                return false;
             }
-            if gt.x && !host.executable(path) {
-                return;
+            if gt.perm_x && !st.executable {
+                return false;
             }
-            if gt.has_type_letters {
-                let is_dir = host.is_dir(path);
-                let ok = (gt.want_dir && is_dir) || (gt.want_file && !is_dir);
-                if !ok {
-                    return;
+            if gt.perm_hidden && !name.starts_with('.') {
+                return false;
+            }
+        }
+        if gt.type_any() {
+            let mode_bits = host
+                .stat_full(path, true)
+                .map(|st| st.mode & 0xF000)
+                .unwrap_or(0);
+            let ok = (gt.ty_block && mode_bits == 0x6000)
+                || (gt.ty_char && mode_bits == 0x2000)
+                || (gt.ty_dir && mode_bits == 0x4000)
+                || (gt.ty_pipe && mode_bits == 0x1000)
+                || (gt.ty_sock && mode_bits == 0xC000)
+                || (gt.ty_file && mode_bits == 0x8000);
+            if !ok && gt.ty_link {
+                // lstat 特例（断链 -types l 面——tclUnixFile.c:555-560）。
+                if let Ok(st) = host.stat_full(path, false) {
+                    if st.is_link {
+                        return true;
+                    }
                 }
             }
-            out.push(path.to_string());
-            return;
-        }
-        if host.is_dir(path) {
-            walk_dir(host, path, rest, gt, out);
-        }
-    }
-
-    struct GlobTypes<'a> {
-        /// 仅 -types hidden（UnixMatchType 的 PERM_HIDDEN 过滤——模式
-        /// 首点不算 perm，只影响 matchHiddenPat 的点闸旁路）。
-        hidden: bool,
-        readonly: bool,
-        r: bool,
-        w: bool,
-        x: bool,
-        want_dir: bool,
-        want_file: bool,
-        has_type_letters: bool,
-        _marker: std::marker::PhantomData<&'a ()>,
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn walk_dir(
-        host: &dyn crate::host::HostFs,
-        dir: &str,
-        segs: &[&str],
-        gt: &GlobTypes<'_>,
-        out: &mut Vec<String>,
-    ) {
-        let (seg, rest) = (segs[0], &segs[1..]);
-        // matchHidden = 段首点（matchHiddenPat）或 -types hidden
-        //（tclUnixFile.c:362-367）。
-        let match_hidden = gt.hidden || seg.starts_with('.');
-        let literal = !seg.contains('*') && !seg.contains('?') && !seg.contains('[');
-        if literal {
-            let path = join(dir, seg);
-            if seg_match(seg, seg, match_hidden) && host.exists(&path) {
-                collect_entry(host, &path, seg, rest, gt, out);
+            if !ok {
+                return false;
             }
-            return;
         }
-        let read_dir_path = if dir.is_empty() { ".".to_string() } else { dir.to_string() };
-        let mut rd = match host.list_dir(&read_dir_path) {
+        true
+    }
+
+    fn glob_join(prefix: &str, name: &str) -> String {
+        if prefix.is_empty() {
+            name.to_string()
+        } else if prefix.ends_with('/') {
+            format!("{}{}", prefix, name)
+        } else {
+            format!("{}/{}", prefix, name)
+        }
+    }
+
+    /// MatchInDirectory 目录枚举面（tclUnixFile.c TclMatchFiles 对位）。
+    fn glob_match_in_dir(
+        host: &dyn crate::host::HostFs,
+        dir: Option<&str>,
+        section: &str,
+        gt: &GlobTypes,
+    ) -> Vec<String> {
+        let prefix = dir.unwrap_or("");
+        let list_at = if prefix.is_empty() { "." } else { prefix };
+        let mut entries = match host.list_dir(list_at) {
             Ok(rd) => rd,
-            Err(_) => return,
+            Err(_) => return Vec::new(),
         };
-        // matchHidden 下 readdir 的 `.`/`..` 天然在列（tclUnixFile.c:368
-        // 起 while(readdir) 不剔除——只有非 matchHidden 才 continue 跳
-        // 点项）；rtcl 的 list_dir 不含二者，这里补射。
+        // matchHiddenPat = 段首点或 `\.`（tclUnixFile.c:364-365）；
+        // matchHidden 即拒非点（:374-383 非 macOS 分支）。
+        let match_hidden_pat =
+            section.starts_with('.') || section.starts_with("\\.");
+        let match_hidden = match_hidden_pat || gt.perm_hidden;
+        // rtcl 的 list_dir 不含 `.`/`..`，matchHidden 时补射（readdir
+        // 天然在列）。
         if match_hidden {
-            rd.insert(0, ".".to_string());
-            rd.insert(1, "..".to_string());
+            entries.insert(0, ".".to_string());
+            entries.insert(1, "..".to_string());
         }
-        for name in rd {
-            if !seg_match(seg, &name, match_hidden) {
+        let mut out = Vec::new();
+        for name in entries {
+            if name.starts_with('.') {
+                if !match_hidden {
+                    continue;
+                }
+            } else if match_hidden {
                 continue;
             }
-            let path = join(dir, &name);
-            collect_entry(host, &path, &name, rest, gt, out);
+            if !crate::interp::util::glob_match(section, &name) {
+                continue;
+            }
+            let full = glob_join(prefix, &name);
+            if !glob_native_match_type(host, &full, &name, gt) {
+                continue;
+            }
+            out.push(full);
+        }
+        out
+    }
+
+    /// SkipToChar（tclFileName.c 对位）：反斜杠引号 + 大括号嵌套层级
+    /// （level = C 侧 int——可负，`} ` 过量只减不拒），从 `from` 起找
+    /// 首个 0 层的 `target`；返回其偏位或 None（串尽）。
+    fn glob_skip_to_char(s: &[char], from: usize, target: char) -> Option<usize> {
+        let mut quoted = false;
+        let mut level: isize = 0;
+        for (off, &c) in s.iter().enumerate().skip(from) {
+            if quoted {
+                quoted = false;
+                continue;
+            }
+            if level == 0 && c == target {
+                return Some(off);
+            }
+            if c == '{' {
+                level += 1;
+            } else if c == '}' {
+                level -= 1;
+            } else if c == '\\' {
+                quoted = true;
+            }
+        }
+        None
+    }
+
+    /// 大括号交替元素切分（SkipToChar ','）：0 层未转义逗号为界。
+    fn glob_brace_alts(s: &[char]) -> Vec<String> {
+        let mut elems = Vec::new();
+        let mut start = 0usize;
+        let mut i = 0usize;
+        while i <= s.len() {
+            match glob_skip_to_char(s, i, ',') {
+                Some(pos) => {
+                    elems.push(s[start..pos].iter().collect());
+                    i = pos + 1;
+                    start = i;
+                }
+                None => {
+                    elems.push(s[start..].iter().collect());
+                    break;
+                }
+            }
+        }
+        elems
+    }
+
+    /// 段与 pathPtr 的拼接（DoGlob 尾部 joinedPtr 律：pathPtr==NULL =
+    /// 段原样（相对）；有 prefix = 补分隔符拼接）。
+    fn glob_join_section(path: Option<&str>, sec: &str) -> String {
+        match path {
+            None => sec.to_string(),
+            Some(p) => glob_join(p, sec),
         }
     }
 
-    let mut results: Vec<Value> = Vec::new();
-    for &raw_pattern in &raw_pats {
-
-        let full_pattern = match &directory {
-// perf-lint:expect(PERF012, reason = "cold glob path construction")
-            Some(dir) => format!("{}/{}", dir, raw_pattern),
-            None => raw_pattern.to_string(),
-        };
-        let segs: Vec<&str> = full_pattern.split('/').filter(|s| !s.is_empty()).collect();
-        if segs.is_empty() {
-            continue;
+    /// DoGlob 递归。大括号失配 → Err(消息)。
+    #[allow(clippy::too_many_arguments)]
+    fn glob_do(
+        host: &dyn crate::host::HostFs,
+        path: Option<&str>,
+        pattern: &str,
+        gt: &GlobTypes,
+        out: &mut Vec<String>,
+    ) -> std::result::Result<(), &'static str> {
+        // 1) 头部分隔符消耗（未转义 '/' 与转义 "\/" 同为段界——C 侧
+        //    leading 律）。首分隔符旗标供空 pattern 的 "." / "/" 裁定。
+        let started_with_sep =
+            pattern.starts_with('/') || pattern.starts_with("\\/");
+        let mut rest = pattern;
+        loop {
+            if let Some(r) = rest.strip_prefix('/') {
+                rest = r;
+            } else if let Some(r) = rest.strip_prefix("\\/") {
+                rest = r;
+            } else {
+                break;
+            }
         }
-        let absolute = full_pattern.starts_with('/');
-        // matchHiddenPat = 逐段的段首点（tclUnixFile.c:362）——在
-        // walk_dir 按段判定；此处不再全局置 hidden。
-        let gt = GlobTypes {
-            hidden: want_hidden,
-            readonly: want_readonly,
-            r: want_r,
-            w: want_w,
-            x: want_x,
-            want_dir,
-            want_file,
-            has_type_letters,
-            _marker: std::marker::PhantomData,
-        };
-        let mut matched: Vec<String> = Vec::new();
-        if absolute {
-            walk_dir(interp.host_fs.as_ref(), "/", &segs, &gt, &mut matched);
+        let chars: Vec<char> = rest.chars().collect();
+        // 2) 段扫描：首个未转义分隔符或最外层大括号对。
+        let mut quoted = false;
+        let mut open: Option<usize> = None;
+        let mut close: Option<usize> = None;
+        let mut sec_end = chars.len();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let c = chars[i];
+            if quoted {
+                quoted = false;
+            } else if c == '\\' {
+                quoted = true;
+                if i + 1 < chars.len() && chars[i + 1] == '/' {
+                    sec_end = i;
+                    break;
+                }
+            } else if c == '/' {
+                sec_end = i;
+                break;
+            } else if c == '{' {
+                open = Some(i);
+                match glob_skip_to_char(&chars, i + 1, '}') {
+                    Some(pos) => {
+                        close = Some(pos);
+                        sec_end = pos + 1;
+                        break;
+                    }
+                    None => return Err("unmatched open-brace in file name"),
+                }
+            } else if c == '}' {
+                return Err("unmatched close-brace in file name");
+            }
+            i += 1;
+        }
+        if i >= chars.len() {
+            sec_end = chars.len();
+        }
+        // 3) 大括号交替展开（前缀 + 元素 + 后缀 逐元素递归）。
+        if let (Some(oi), Some(ci)) = (open, close) {
+            let prefix: String = chars[..oi].iter().collect();
+            let after: String = chars[ci + 1..].iter().collect();
+            let elems = glob_brace_alts(&chars[oi + 1..ci]);
+            for elem in elems {
+                let newpat = format!("{}{}{}", prefix, elem, after);
+                glob_do(host, path, &newpat, gt, out)?;
+            }
+            return Ok(());
+        }
+        let sec: String = chars[..sec_end].iter().collect();
+        let has_special = sec
+            .chars()
+            .any(|c| matches!(c, '*' | '[' | ']' | '?' | '\\'));
+        if sec_end < chars.len() {
+            // 段后有分隔符（sec_end 指向 '/' 或成对转义的反斜杠）。
+            let tail: String = if chars[sec_end] == '\\' {
+                chars[sec_end + 2..].iter().collect()
+            } else {
+                chars[sec_end + 1..].iter().collect()
+            };
+            if has_special {
+                // 中间段 = dirOnly 目录匹配后逐目录递归（DoGlob 中段律）。
+                let subs = glob_match_in_dir(host, path, &sec, &GlobTypes::dir_only());
+                for sub in subs {
+                    glob_do(host, Some(&sub), &tail, gt, out)?;
+                }
+            } else {
+                let joined = glob_join_section(path, &sec);
+                glob_do(host, Some(&joined), &tail, gt, out)?;
+            }
+            return Ok(());
+        }
+        // 4) 段尽。
+        if has_special {
+            out.extend(glob_match_in_dir(host, path, &sec, gt));
+            return Ok(());
+        }
+        // 无特殊字符段 = 存在性检查（-types 同裁）。path 与段皆空 →
+        // "."（首分隔符形 = "/"）；path 在席段空 = **尾分隔符形**
+        // （AppendPath 空尾 join 律——`glob globTest/*/` 的结果保 `/`）。
+        let joined = if let Some(p) = path {
+            if sec.is_empty() {
+                format!("{}{}", p, if p.ends_with('/') { "" } else { "/" })
+            } else {
+                glob_join_section(path, &sec)
+            }
+        } else if sec.is_empty() {
+            if started_with_sep {
+                "/".to_string()
+            } else {
+                ".".to_string()
+            }
         } else {
-            walk_dir(interp.host_fs.as_ref(), "", &segs, &gt, &mut matched);
+            sec.clone()
+        };
+        let name = joined.rsplit('/').find(|s| !s.is_empty()).unwrap_or(&joined);
+        if glob_native_match_type(host, &joined, name, gt) {
+            out.push(joined);
+        }
+        Ok(())
+    }
+
+    let gt = GlobTypes::from_list(types.as_ref().map(|_| types_list.as_slice()));
+    let host = interp.host_fs.as_ref();
+    let mut results: Vec<Value> = Vec::new();
+    for raw_pattern in &raw_pats {
+        let mut matched: Vec<String> = Vec::new();
+        // TclGlob 前端：无 pathPrefix 且 pattern 首字符单 '/'（非 "//"）
+        // → 折成 pathPrefix "/" + 余段（TclGlob unix 分支对位）。
+        let (gpath, gpat): (Option<String>, &str) = if directory.is_none()
+            && raw_pattern.starts_with('/')
+            && !raw_pattern.starts_with("//")
+        {
+            (Some("/".to_string()), &raw_pattern[1..])
+        } else {
+            (directory.clone(), raw_pattern.as_str())
+        };
+        if gpat.is_empty() {
+            if let Some(p) = &gpath {
+                // 空 pattern + pathPrefix 在席 = 前缀整体存在性/类型检查
+                // （TclGlob 空形：types 缺 = FSAccess 存在性；有 = 全裁）。
+                let name = p.rsplit('/').find(|s| !s.is_empty()).unwrap_or(p);
+                if glob_native_match_type(host, p, name, &gt) {
+                    matched.push(p.clone());
+                }
+                for pstr in matched {
+                    let s = if tails {
+                        glob_tail_strip(&pstr, gpath.as_deref(), false)
+                    } else {
+                        pstr
+                    };
+                    results.push(Value::from_str(&s));
+                }
+                continue;
+            }
+        }
+        match glob_do(host, gpath.as_deref(), gpat, &gt, &mut matched) {
+            Ok(()) => {}
+            Err(msg) => {
+                super::list::set_error_code(interp, "TCL OPERATION GLOB BALANCE");
+                return Err(Error::runtime(msg, crate::error::ErrorCode::InvalidOp));
+            }
         }
         for p in matched {
             let s = if tails {
-                p.rsplit('/').next().unwrap_or(&p).to_string()
+                glob_tail_strip(&p, gpath.as_deref(), gpat.starts_with('/'))
             } else {
                 p
             };
@@ -4029,6 +4418,23 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // 9.1 glob 契约：无匹配 = 空结果不报错（oracle 实测，同上）。
     Ok(Value::from_list_cached(results))
+}
+
+/// -tails 的前缀剥除（TclGlob 尾处理对位：prefixLen = 前缀长 +（尾非
+/// 分隔符时 +1）；结果与前缀等长 = "."（pattern 首分隔符形 = "/"））。
+#[cfg(feature = "file")]
+fn glob_tail_strip(s: &str, prefix: Option<&str>, pat_starts_sep: bool) -> String {
+    let Some(pre) = prefix else {
+        return s.to_string();
+    };
+    let mut prefix_len = pre.len();
+    if prefix_len > 0 && !pre.ends_with('/') {
+        prefix_len += 1;
+    }
+    if s.len() == prefix_len {
+        return if pat_starts_sep { "/".to_string() } else { ".".to_string() };
+    }
+    s[prefix_len.min(s.len())..].to_string()
 }
 
 #[cfg(not(feature = "file"))]

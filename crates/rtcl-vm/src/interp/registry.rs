@@ -52,14 +52,14 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     #[cfg(feature = "dynmod")]
     CmdEntry { name: "load",      func: dynmod::cmd_load,       cat: Extension, cmd_id: None,                            usage: "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?", help: "Attach a host-declared extension module (or dlopen a binary one)" },
     #[cfg(not(feature = "dynmod"))]
-    #[cfg(feature = "load-cmd")]
+    #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
     CmdEntry { name: "load",      func: compat::cmd_load_dlopen,       cat: Extension, cmd_id: None,                            usage: "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?", help: "Load a binary extension (stub; no dynamic loader)" },
     #[cfg(feature = "net")]
     CmdEntry { name: "socket",    func: chan_io::cmd_socket,    cat: Extension, cmd_id: None,                            usage: "?-myaddr addr? ?-myport myport? ?-async? host port", help: "Open a TCP client connection" },
     #[cfg(feature = "dynmod")]
     CmdEntry { name: "unload",    func: dynmod::cmd_unload,     cat: Extension, cmd_id: None,                            usage: "?-switch ...? fileName ?prefix? ?interp?", help: "Detach a loaded extension module (or unload a binary one)" },
     #[cfg(not(feature = "dynmod"))]
-    #[cfg(feature = "load-cmd")]
+    #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
     CmdEntry { name: "unload",    func: compat::cmd_unload_dlopen,     cat: Extension, cmd_id: None,                            usage: "?-switch ...? fileName ?prefix? ?interp?", help: "Unload a loaded extension (stub)" },
     CmdEntry { name: "yield",     func: coro::cmd_yield,        cat: Standard, cmd_id: None,                             usage: "?returnValue?",                      help: "Suspend the coroutine, returning value" },
     CmdEntry { name: "yieldto",   func: coro::cmd_yieldto,      cat: Standard, cmd_id: None,                             usage: "command ?arg ...?",                  help: "Suspend and tailcall command in the outer context" },

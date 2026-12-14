@@ -247,20 +247,38 @@ pub(crate) fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Valu
                 } else if target_is_proc && first_word == target_bare {
                     return Err(rename_wrong_args(&frozen, name, true));
                 } else if !target_is_proc {
+                    // 多词内建目标（`alias a {} chan read`）：双子句形
+                    //（`" or "`）每子句独立剥目标词前缀换别名调用词
+                    //（9.1 alias TclInitRewriteEnsemble 累计——两子句头
+                    // 同源；al-read 钉形）。未命中的子句原样保留。
                     let mut pref = info.target.clone();
                     for a in &info.prefix_args {
                         pref.push(' ');
                         pref.push_str(a);
                     }
-                    let pref_bare = pref.trim_start_matches("::");
-                    let rest_bare = rest.trim_start_matches("::");
-                    if let Some(after) = rest_bare.strip_prefix(pref_bare) {
-                        if after.starts_with(' ') || after.starts_with('"') {
-                            let qname = crate::value::tcl_quote(name);
-                            return Err(Error::WrongArgsMsg(format!(
-                                "wrong # args: should be \"{qname}{after}"
-                            )));
+                    let pref_bare = pref.trim_start_matches("::").to_string();
+                    let qname = crate::value::tcl_quote(name);
+                    let clauses: Vec<&str> = rest.split("\" or \"").collect();
+                    let mut changed = false;
+                    let mut out = String::with_capacity(rest.len() + qname.len());
+                    for (i, clause) in clauses.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str("\" or \"");
                         }
+                        let bare = clause.trim_start_matches("::");
+                        match bare.strip_prefix(pref_bare.as_str()) {
+                            Some(after) if after.starts_with(' ') || after.starts_with('"') => {
+                                out.push_str(&qname);
+                                out.push_str(after);
+                                changed = true;
+                            }
+                            _ => out.push_str(clause),
+                        }
+                    }
+                    if changed {
+                        return Err(Error::WrongArgsMsg(format!(
+                            "wrong # args: should be \"{out}"
+                        )));
                     }
                 }
             }

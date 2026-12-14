@@ -2876,11 +2876,13 @@ fn reflected_postevent_dispatch(interp: &mut Interp, chan_id: &str, mut pending:
 ///（EncodeEventMask 的 listc-- 倒走——末元素先报错）；空列表、未注册
 /// 方向、非 reflected/未知/已关通道各有钉形错误面；通过即同步派发。
 #[cfg(feature = "io")]
-fn chan_postevent(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
+fn chan_postevent(interp: &mut Interp, head: &str, rest: &[Value]) -> Result<Value> {
     if rest.len() != 2 {
-        return Err(Error::wrong_args_msg(
-            "wrong # args: should be \"chan postevent channel eventspec\"".to_string(),
-        ));
+        // usage 头单源（chan_usage_head）——oracle TclChanPostEventObjCmd
+        // 的 Tcl_WrongNumArgs(interp, 1, objv, "channel eventspec") 面。
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{head} channel eventspec\""
+        )));
     }
     let chan_id = rest[0].as_str();
     if !interp.reflected.contains_key(chan_id) {
@@ -3310,11 +3312,42 @@ fn must_be_list(table: &[&str]) -> String {
     }
 }
 
+/// wrong-args usage 头单源（tclEnsemble.c 集合派发 + tclIndexObj.c
+/// Tcl_WrongNumArgs 的 rtcl 形，2026-12-14 oracle 全形矩阵钉形）。
+/// 两种调用形状以转发器作用域头 `ns_split_head` 判别（cmd_ns_split_forward
+/// 置位、退出恢复——`::tcl::chan::<sub>` / ns 内裸 `<sub>` / 改名拆分
+/// 均经转发器进入且 args[0] == invoked）：
+///   S（拆分直调）：头 = Tcl-quoted 调用名 + usage 去 `chan ` 族根与
+///     `<sub>` 段的**余段原样**（pipe 的裸空白尾 = C 面 message="" 非
+///     NULL 的字节形，逐字节保留）；
+///   F（家族调用——`chan`/`::chan`/改名族/别名目标词）：头 = Tcl-quoted
+///     调用名 + " " + usage 去 `chan ` 族根段（子命令词在头内保留——
+///     集合 rewrite 的 source 词含子命令）。
+fn chan_usage_head(
+    interp: &Interp,
+    args: &[Value],
+    usage: &str,
+    sub: &str,
+) -> String {
+    let invoked = args[0].as_str();
+    let body = usage.strip_prefix("chan ").unwrap_or(usage);
+    let qinv = crate::value::tcl_quote(invoked);
+    if interp.ns_split_head.as_deref() == Some(invoked) {
+        let after = body.strip_prefix(sub).unwrap_or(body);
+        format!("{qinv}{after}")
+    } else {
+        format!("{qinv} {body}")
+    }
+}
+
 pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_msg(
-            "wrong # args: should be \"chan subcommand ?arg ...?\"".to_string(),
-        ));
+        // 零参：头 = Tcl-quoted 调用词（`chan`/`::chan`/含空白改名族——
+        // tclEnsemble 集合自报 usage）。
+        let qinv = crate::value::tcl_quote(args.first().map(|v| v.as_str()).unwrap_or("chan"));
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{qinv} subcommand ?arg ...?\""
+        )));
     }
     let sub = args[1].as_str();
     let resolved = match resolve_prefix(CHAN_SUBCOMMANDS, sub) {
@@ -3345,27 +3378,10 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ($usage:expr) => {
             return Err(Error::wrong_args_msg(format!(
                 "wrong # args: should be \"{}\"",
-                // usage 头 objv 重写形（oracle objv[0] 嵌调用名）：顶层
-                // 调用名 = "chan" 时字面逐字（零变化）；拆分调用名
-                //（::tcl::chan::<sub>）= 调用名 + usage 去族根/子命令段
-                //（站点字面混有 "chan <sub> …" 与裸 "<sub> …" 两式，
-                // 逐段剥离）。sub = args[1]（分发处已解析）。
-                if args[0].as_str() == "chan" {
-                    $usage.to_string()
-                } else {
-                    let mut u: &str = $usage;
-                    if let Some(r) = u.strip_prefix("chan ") {
-                        u = r;
-                    }
-                    let sub_word = args[1].as_str();
-                    if let Some(r) = u.strip_prefix(sub_word) {
-                        u = r;
-                    }
-                    if let Some(r) = u.strip_prefix(' ') {
-                        u = r;
-                    }
-                    format!("{} {}", args[0].as_str(), u)
-                }
+                // usage 头单源 = chan_usage_head（S/F 双形判别 + 尾空格
+                // 字节形保留）。sub = resolved（分发处已解析全名——
+                // forwarder 插入的全词、家族缩写已 SpellFix）。
+                chan_usage_head(interp, args, $usage, resolved)
             )))
         };
     }
@@ -3403,12 +3419,9 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             delegate!(cmd_fconfigure, "fconfigure")
         }
         "copy" => {
-            // usage 头 objv 重写形：顶层 "chan copy"/拆分调用名逐字。
-            let head = if args[0].as_str() == "chan" {
-                "chan copy".to_string()
-            } else {
-                args[0].as_str().to_string()
-            };
+            // usage 头单源（chan_usage_head）：顶层 "chan copy"/qualified
+            // "::chan copy"（子命令词保留）/拆分调用名逐字。
+            let head = chan_usage_head(interp, args, "chan copy", resolved);
             chan_copy(interp, &head, rest)
         }
         "create" => {
@@ -3540,7 +3553,10 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             chan_pop(interp, rest)
         }
-        "postevent" => chan_postevent(interp, rest),
+        "postevent" => {
+            let head = chan_usage_head(interp, args, "chan postevent", resolved);
+            chan_postevent(interp, &head, rest)
+        }
         "push" => {
             if n != 2 {
                 wrong_usage!("chan push channel cmdprefix");
@@ -3565,13 +3581,10 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 _ => false,
             };
             if !ok {
-                // usage 头 objv 重写形（拆分调用名 ::tcl::chan::read
-                // 逐字 / 顶层 "chan read"）。
-                let head = if args[0].as_str() == "chan" {
-                    "chan read".to_string()
-                } else {
-                    args[0].as_str().to_string()
-                };
+                // usage 头单源（chan_usage_head——双子句同头：拆分调用名
+                // ::tcl::chan::read 逐字 / 家族调用 = 调用名 + " read"，
+                // oracle or 形两子句头同源 TclInitRewriteEnsemble 累计）。
+                let head = chan_usage_head(interp, args, "chan read", resolved);
                 return Err(Error::wrong_args_msg(format!(
                     "wrong # args: should be \"{head} channel ?numChars?\" or \"{head} ?-nonewline? channel\""
                 )));
@@ -3591,12 +3604,9 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             delegate!(cmd_tell, "tell")
         }
         "truncate" => {
-            // usage 头 objv 重写形：顶层 "chan truncate"/拆分调用名逐字。
-            let head = if args[0].as_str() == "chan" {
-                "chan truncate".to_string()
-            } else {
-                args[0].as_str().to_string()
-            };
+            // usage 头单源（chan_usage_head）：顶层 "chan truncate"/
+            // qualified "::chan truncate"/拆分调用名逐字。
+            let head = chan_usage_head(interp, args, "chan truncate", resolved);
             chan_truncate(interp, &head, rest)
         }
         _ => unreachable!(),

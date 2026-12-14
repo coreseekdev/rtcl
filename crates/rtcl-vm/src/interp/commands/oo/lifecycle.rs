@@ -694,6 +694,7 @@ fn oo_create_inner(
                 false,
                 None,
                 2,
+                false,
             );
             if let Err(e) = r {
                 abandon_construct(interp, &canonical);
@@ -811,6 +812,7 @@ pub(super) fn oo_new(interp: &mut Interp, class_key: &str, rest: &[Value], typed
                 false,
                 None,
                 2,
+                false,
             );
             if let Err(e) = r {
                 abandon_construct(interp, ns);
@@ -937,7 +939,11 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
                     vars: Some(Rc::clone(&cls.variables)),
                     owner: Owner::Class(interp.oo.lookup_name(&c).expect("class interned")),
                     def: def.clone(),
-                    name: "constructor".to_string(),
+                    // tclOOMethod.c 的 procName：构造器实现名 =
+                    // "<constructor>"（mPtr->namePtr；`self method`/`self
+                    // next`/`self call` 描述符逐条目报告此名——oo-call-3.3
+                    // 钉形）。
+                    name: "<constructor>".to_string(),
                     internal: false,
                     private_vars: None,
                     is_filter: false,
@@ -958,7 +964,7 @@ pub(super) fn ctor_chain(interp: &mut Interp, class_key: &str) -> Option<Rc<[Cha
                 vars: None,
                 owner: Owner::Class(oid),
                 def: builtin_method(interp, "class_ctor"),
-                name: "constructor".to_string(),
+                name: "<constructor>".to_string(),
                 internal: false,
                 private_vars: None,
                 is_filter: false,
@@ -997,7 +1003,10 @@ pub(super) fn dtor_chain(interp: &Interp, class_key: &str) -> Vec<ChainEntry> {
                     vars: Some(Rc::clone(&cls.variables)),
                     owner: Owner::Class(interp.oo.lookup_name(&c).expect("class interned")),
                     def: def.clone(),
-                    name: "constructor".to_string(),
+                    // tclOOMethod.c 的 procName：析构器实现名 =
+                    // "<destructor>"（原串误沿 ctor 形——oo-call-3.4 的
+                    // `self method`/`self call` 报 `<destructor>`）。
+                    name: "<destructor>".to_string(),
                     internal: false,
                     private_vars: None,
                     is_filter: false,
@@ -1151,6 +1160,7 @@ pub(super) fn destroy_object_inner(
             false,
             None,
             2,
+            false,
         ) {
             Ok(v) => dtor_result = v,
             Err(e) => match mode {
@@ -1636,6 +1646,7 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
             true,
             None,
             2,
+            false,
         );
         interp.ens_rewrite = saved_rewrite;
         if let Err(e) = r {
@@ -1695,7 +1706,5 @@ pub(crate) extern "Rust" fn cmd_namespace_entry(interp: &mut Interp, args: &[Val
                 })?;
             }
         }
-    }
-    crate::interp::commands::namespace::cmd_namespace(interp, args)
+    }    crate::interp::commands::namespace::cmd_namespace(interp, args)
 }
-

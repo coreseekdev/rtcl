@@ -60,6 +60,9 @@ pub(super) fn exec_chain_entry(
     // ?arg ...?"`），2 = 头词 + 方法词（直调 `my unknown` ——
     // `should be "my unknown method ?arg ...?"`）。
     unknown_hdr: usize,
+    // 本链 = 未命中回退 unknown 链（OO_UNKNOWN_METHOD 链旗标——`self
+    // call` 渲染全条目 kind=unknown；仅 unknown 回退两点传 true）。
+    unknown_chain: bool,
 ) -> Result<Value> {
     with_oo_name(interp, key_id, |interp, key| {
         with_oo_name(interp, method_id, |interp, method| {
@@ -157,6 +160,7 @@ pub(super) fn exec_chain_entry(
                     chain_invalid: false,
                     private_view: false,
                     ctx: None,
+                    unknown_chain: false,
                 });
                 let r = crate::interp::commands::namespace::eval_namespace_body(
                     interp,
@@ -418,6 +422,7 @@ pub(super) fn exec_chain_entry(
                             private_view,
                             ctx,
                             unknown_hdr,
+                            false,
                         );
                     }
                     Err(unknown_method_error(
@@ -481,6 +486,33 @@ pub(super) fn exec_chain_entry(
                         None => Ok(call_args[0].clone()),
                     }
                 }
+            }
+        }
+        MethodKind::PropAccessor { var, is_getter } => {
+            // TIP 558 标准属性访问器（Configurable_Getter/Setter 对应物，
+            // TclOOLookupObjectVar 的 namespace-only 面）：读/写对象命名
+            // 空间变量 `var`（clientData = property 定义词的原词）。
+            let ns_str = object_ns_of(interp, key).to_string();
+            interp.ensure_ns_materialized(&ns_str);
+            let var_key = format!("{}::{}", ns_str, var);
+            if is_getter {
+                if !call_args.is_empty() {
+                    return Err(Error::wrong_args_with_usage(typed, 2, 1 + call_args.len(), ""));
+                }
+                interp
+                    .get_var(&var_key)
+                    .map(|v| v.clone())
+                    .map_err(|_| Error::Msg(format!("can't read \"{}\": no such variable", var)))
+            } else {
+                if call_args.len() != 1 {
+                    return Err(Error::wrong_args_with_usage(
+                        typed,
+                        2,
+                        1 + call_args.len(),
+                        "value",
+                    ));
+                }
+                interp.set_var(&var_key, call_args[0].clone()).map(|_| Value::empty())
             }
         }
         MethodKind::Tcl => {
@@ -561,6 +593,7 @@ pub(super) fn exec_chain_entry(
                 chain_invalid: false,
                 private_view,
                 ctx,
+                unknown_chain,
             });
             // FILTER_HANDLING 生命周期（tclOOCall.c TclOOInvokeContext +
             // SetFilterFlags/ResetFilterFlags 回调同构）：filter 条目调
@@ -1267,6 +1300,7 @@ pub(super) fn invoke_method(
                 include_private,
                 lctx,
                 1,
+                true,
             );
         }
         // 清单语境 = lctx（调用方方法帧——TclOOUnknownMethod 的
@@ -1304,6 +1338,7 @@ pub(super) fn invoke_method(
         include_private,
         lctx,
         2,
+        false,
     )
 }
 
@@ -1343,8 +1378,13 @@ pub(super) fn invoke_unknown_chain(
         private_view,
         ctx,
         unknown_hdr,
+        true,
     )
 }
+
+/// The memoised [`build_chain`] for this invocation context.  Single flat
+/// `(target, method, ChainKind, ctx)` lookup under `OoCaches::chains`./// The memoised [`build_chain`] for this invocation context.  Single flat
+/// `(target, method, ChainKind, ctx)` lookup under `OoCaches::chains`.
 
 /// The memoised [`build_chain`] for this invocation context.  Single flat
 /// `(target, method, ChainKind, ctx)` lookup under `OoCaches::chains`.
@@ -1441,6 +1481,7 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
                     false,
                     None,
                     2,
+                    true,
                 );
                 return r;
             }
@@ -1464,167 +1505,205 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
 
 // ── 9.1 configurable properties ─────────────────────────────────────
 
-pub(super) fn collect_properties(interp: &Interp, obj_key: &str) -> Vec<PropertyDef> {
-    let class_key = object_class_of(interp, obj_key);
-    let mut out: Vec<PropertyDef> = Vec::new();
-    for c in linearize(interp, &class_key) {
-        if let Some(cl) = interp.oo.class_of(&c) {
-            for p in &cl.properties {
-                out.retain(|q| q.name != p.name);
-                out.push(p.clone());
-            }
+/// find_class_props（tclOOProp.c FindClassProps 对应物）：本类侧列 →
+/// mixins 先序 → superclasses（多超循环；单超尾递归同序）；根
+/// ::oo::object 的自有列计入后不再上溯（ROOT_OBJECT 位）。
+pub(super) fn find_class_props(interp: &Interp, class: &str, writable: bool, acc: &mut Vec<String>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    let Some(cl) = interp.oo.class_of(class) else {
+        return;
+    };
+    let side = if writable { &cl.properties.writable } else { &cl.properties.readable };
+    for n in side {
+        if !acc.contains(n) {
+            acc.push(n.clone());
         }
     }
-    if let Some(o) = interp.oo.obj_get(obj_key) {
-        for p in o.properties() {
-            out.retain(|q| q.name != p.name);
-            out.push(p.clone());
+    if class == "::oo::object" {
+        return;
+    }
+    for m in &cl.mixins {
+        find_class_props(interp, m, writable, acc, depth + 1);
+    }
+    for sup in &cl.superclasses {
+        find_class_props(interp, sup, writable, acc, depth + 1);
+    }
+}
+
+/// GetAllObjectProperties 对应物（对象侧全集）：对象自有列 → mixin 类
+/// 链 → selfCls 类链；排序去重。
+pub(super) fn all_object_props(interp: &Interp, key: &str, writable: bool) -> Vec<String> {
+    let mut acc: Vec<String> = Vec::new();
+    if let Some(o) = interp.oo.obj_get(key) {
+        if let Some(ps) = o.properties() {
+            let side = if writable { &ps.writable } else { &ps.readable };
+            for n in side {
+                if !acc.contains(n) {
+                    acc.push(n.clone());
+                }
+            }
         }
+        for m in o.mixins() {
+            find_class_props(interp, m, writable, &mut acc, 0);
+        }
+        let cls = interp.oo.name_of(o.class).to_string();
+        find_class_props(interp, &cls, writable, &mut acc, 0);
     }
-    out
+    acc.sort();
+    acc
 }
 
-pub(super) fn eval_property_script(interp: &mut Interp, script: &str, args: &[Value]) -> Result<Value> {
-    let params = if args.is_empty() { Value::empty() } else { Value::from_str("value") };
-    let lambda = Value::from_list(&[params, Value::from_str(script)]);
-    let mut call = vec![Value::from_str("apply"), lambda];
-    call.extend_from_slice(args);
-    interp.dispatch_values(&call)
+/// GetAllClassProperties 对应物（立体对象：selfCls = 该类，无对象自
+/// 有列）；排序去重。
+pub(super) fn all_class_props(interp: &Interp, class_key: &str, writable: bool) -> Vec<String> {
+    let mut acc: Vec<String> = Vec::new();
+    find_class_props(interp, class_key, writable, &mut acc, 0);
+    acc.sort();
+    acc
 }
 
-pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, p: &PropertyDef) -> Result<Value> {
-    let ns_id = object_ns_id_of(interp, obj_key);
-    if let Some(getter_id) = p.getter {
-        let ns_sym = interp.syms.borrow_mut().intern(interp.oo.name_of(ns_id));
-        let prev = core::mem::replace(&mut interp.current_namespace, ns_sym);
-        let r = with_oo_name(interp, getter_id, |interp, getter| {
-            eval_property_script(interp, getter, &[])
-        });
-        interp.current_namespace = prev;
-        // X13/ooProp-3.21（TIP 558 getter 控制流律，oracle 四形钉形
-        // 2026-12-07）：getter 的 -code continue/break = 配置面错误
-        // `property getter for -x did a {continue|break}`；-code return
-        // 原样外传（configure 以 return 码向上）。
-        return match r {
-            Err(e) if e.is_continue() || e.is_break() => {
-                let what = if e.is_continue() { "continue" } else { "break" };
-                Err(Error::Msg(format!(
-                    "property getter for -{} did a {}",
-                    p.name, what
-                )))
-            }
-            other => other,
-        };
+/// Tcl_GetIndexFromObj 的 exact/唯一前缀匹配（位置；None = 未命中）。
+fn index_pos(candidates: &[String], typed: &str) -> Option<usize> {
+    if let Some(p) = candidates.iter().position(|c| c == typed) {
+        return Some(p);
     }
-    let key = format!("{}::{}", interp.oo.name_of(ns_id), p.name);
-    interp
-        .get_var(&key)
-        .map(|v| v.clone())
-        .map_err(|_| Error::Msg(format!("can't read \"{}\": no such variable", p.name)))
+    let hits: Vec<usize> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.starts_with(typed))
+        .map(|(i, _)| i)
+        .collect();
+    if hits.len() == 1 {
+        Some(hits[0])
+    } else {
+        None
+    }
 }
 
-pub(super) fn cfg_set(interp: &mut Interp, obj_key: &str, p: &PropertyDef, value: Value) -> Result<Value> {
-    let ns_id = object_ns_id_of(interp, obj_key);
-    if let Some(setter_id) = p.setter {
-        let ns_sym = interp.syms.borrow_mut().intern(interp.oo.name_of(ns_id));
-        let prev = core::mem::replace(&mut interp.current_namespace, ns_sym);
-        let r = with_oo_name(interp, setter_id, |interp, setter| {
-            eval_property_script(interp, setter, &[value])
-        });
-        interp.current_namespace = prev;
-        // X13（同 getter 律——setter 面 `property setter for -y did a …`）。
-        return match r {
-            Err(e) if e.is_continue() || e.is_break() => {
-                let what = if e.is_continue() { "continue" } else { "break" };
-                Err(Error::Msg(format!(
-                    "property setter for -{} did a {}",
-                    p.name, what
-                )))
-            }
-            other => other,
-        };
+/// GetPropertyName 对应物（configure 的属性名解析）：本侧全集 exact/
+/// 前缀唯一匹配；未命中 → 对侧查找（命中 = `property "{name}" is
+/// {read|write} only`，errorCode 沿本侧 INDEX 面——RestoreInterpState
+/// 的恢复序）；对侧也未命中 = 本侧菜单错误（Oxford 逗号面）。
+fn prop_lookup(interp: &mut Interp, key: &str, typed: &str, writable: bool) -> Result<String> {
+    let candidates = all_object_props(interp, key, writable);
+    if let Some(i) = index_pos(&candidates, typed) {
+        return Ok(candidates[i].clone());
     }
-    let key = format!("{}::{}", interp.oo.name_of(ns_id), p.name);
-    interp.set_var(&key, value).map(|_| Value::empty())
+    let other = all_object_props(interp, key, !writable);
+    if let Some(i) = index_pos(&other, typed) {
+        crate::interp::commands::list::set_error_code(
+            interp,
+            &crate::interp::error_code::lookup_index("property", typed),
+        );
+        return Err(Error::Msg(format!(
+            "property \"{}\" is {} only",
+            other[i],
+            if writable { "read" } else { "write" }
+        )));
+    }
+    let menu = render_or_list_oxford(&candidates);
+    crate::interp::commands::list::set_error_code(
+        interp,
+        &crate::interp::error_code::lookup_index("property", typed),
+    );
+    Err(Error::Msg(if candidates.is_empty() {
+        format!("bad property \"{}\": no valid options", typed)
+    } else {
+        format!("bad property \"{}\": must be {}", typed, menu)
+    }))
 }
 
-pub(super) fn cfg_resolve(props: &[PropertyDef], typed: &str) -> Result<PropertyDef> {
-    let name = typed.strip_prefix('-').unwrap_or(typed);
-    if let Some(p) = props.iter().find(|p| p.name == name) {
-        return Ok(p.clone());
-    }
-    let hits: Vec<&PropertyDef> = props.iter().filter(|p| p.name.starts_with(name)).collect();
-    match hits.len() {
-        1 => Ok(hits[0].clone()),
-        0 => {
-            let mut names: Vec<String> = props.iter().map(|p| format!("-{}", p.name)).collect();
-            names.sort();
-            let menu = match names.len() {
-                0 => String::new(),
-                1 => names[0].clone(),
-                2 => format!("{} or {}", names[0], names[1]),
-                _ => format!(
-                    "{} or {}",
-                    names[..names.len() - 1].join(", "),
-                    names[names.len() - 1]
-                ),
-            };
+/// ReadProperty 对应物：`<objns>::my <ReadProp{存储名}>`（TclOOPrivateObjectCmd
+/// 的 fPtr->myName 面——全限定 my 命令、无私有语境）；break/continue
+/// 控制流 = 配置面错误（X13/ooProp-3.17-3.21 钉形）。
+pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, stored: &str) -> Result<Value> {
+    let impl_name = format!("<ReadProp{}>", stored);
+    let mycmd = format!("{}::my", object_ns_of(interp, obj_key));
+    let r = interp.dispatch_values(&[
+        Value::from_str(&mycmd),
+        Value::from_str(&impl_name),
+    ]);
+    match r {
+        Err(e) if e.is_continue() || e.is_break() => {
+            let what = if e.is_continue() { "continue" } else { "break" };
             Err(Error::Msg(format!(
-                "bad property \"-{}\": must be {}",
-                name, menu
+                "property getter for {} did a {}",
+                stored, what
             )))
         }
-        _ => Err(Error::Msg(format!("ambiguous property \"{}\"", name))),
+        other => other,
     }
 }
 
+/// WriteProperty 对应物：`<objns>::my <WriteProp{存储名}> value`。
+pub(super) fn cfg_set(interp: &mut Interp, obj_key: &str, stored: &str, value: Value) -> Result<Value> {
+    let impl_name = format!("<WriteProp{}>", stored);
+    let mycmd = format!("{}::my", object_ns_of(interp, obj_key));
+    let r = interp.dispatch_values(&[
+        Value::from_str(&mycmd),
+        Value::from_str(&impl_name),
+        value,
+    ]);
+    match r {
+        Err(e) if e.is_continue() || e.is_break() => {
+            let what = if e.is_continue() { "continue" } else { "break" };
+            Err(Error::Msg(format!(
+                "property setter for {} did a {}",
+                stored, what
+            )))
+        }
+        other => other,
+    }
+}
+
+/// oo::configurable 的 `configure` 方法（tclOOProp.c
+/// TclOO_Configurable_Configure 对应物）：空 = 全读（排序侧列 → 名值
+/// 交替列表）；1 参 = 读；2 参 = 写；偶多参 = 逐对写；奇多参 =
+/// `{typed} configure ?-option value ...?` 元数面。忙旗 =
+/// 非 yieldable C 帧对应物（ooProp-5.x）。
 pub(super) fn cmd_configure(
     interp: &mut Interp,
     obj_key: &str,
     args: &[Value],
-    _typed: &str,
+    typed: &str,
 ) -> Result<Value> {
-    let props = collect_properties(interp, obj_key);
+    let saved = interp.oo.prop_cfg_busy;
+    interp.oo.prop_cfg_busy = true;
+    let r = configure_impl(interp, obj_key, args, typed);
+    interp.oo.prop_cfg_busy = saved;
+    r
+}
+
+fn configure_impl(interp: &mut Interp, obj_key: &str, args: &[Value], typed: &str) -> Result<Value> {
     if args.is_empty() {
-        let mut readable: Vec<&PropertyDef> =
-            props.iter().filter(|p| p.kind != PropKind::Writable).collect();
-        readable.sort_by(|a, b| a.name.cmp(&b.name));
+        // 全读：排序 readable 全集逐名读（C 的 dict 构造——名值交替）。
+        let names = all_object_props(interp, obj_key, false);
         let mut out: Vec<Value> = Vec::new();
-        for p in readable {
-// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
-            out.push(Value::from_str(&format!("-{}", p.name)));
-            out.push(cfg_get(interp, obj_key, p)?);
+        for name in &names {
+            let v = cfg_get(interp, obj_key, name)?;
+            out.push(Value::from_str(name));
+            out.push(v);
         }
         return Ok(Value::from_list(&out));
     }
     if args.len() == 1 {
-        let p = cfg_resolve(&props, args[0].as_str())?;
-        if p.kind == PropKind::Writable {
-            return Err(Error::Msg(format!(
-                "bad property \"-{}\": must be readable",
-                p.name
-            )));
-        }
-        return cfg_get(interp, obj_key, &p);
+        let stored = prop_lookup(interp, obj_key, args[0].as_str(), false)?;
+        return cfg_get(interp, obj_key, &stored);
     }
     if args.len() % 2 != 0 {
         return Err(Error::wrong_args_with_usage(
-            "configure",
+            &format!("{} configure", typed),
             2,
             args.len() + 1,
-            "?-prop? ?-prop value ...?",
+            "?-option value ...?",
         ));
     }
     let mut i = 0;
     while i < args.len() {
-        let p = cfg_resolve(&props, args[i].as_str())?;
-        if p.kind == PropKind::Readable {
-            return Err(Error::Msg(format!(
-                "bad property \"-{}\": must be writable",
-                p.name
-            )));
-        }
-        cfg_set(interp, obj_key, &p, args[i + 1].clone())?;
+        let stored = prop_lookup(interp, obj_key, args[i].as_str(), true)?;
+        cfg_set(interp, obj_key, &stored, args[i + 1].clone())?;
         i += 2;
     }
     Ok(Value::empty())
@@ -1784,6 +1863,7 @@ pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Re
             true,
             cowner,
             2,
+            false,
         );
     }
     // Which `my` is at hand is a question of the word and the namespace
@@ -1859,6 +1939,7 @@ pub(super) extern "Rust" fn cmd_oo_myclass(interp: &mut Interp, args: &[Value]) 
                 true,
                 my_call_ctx(interp, &interp.oo.name_of(key_id)),
                 2,
+                false,
             );
         }
     }
@@ -1911,19 +1992,34 @@ pub(super) fn resolve_sub<'a>(word: &str, list: &[&'a str]) -> Option<&'a str> {
     None
 }
 
-pub(super) fn chain_desc(interp: &Interp, entry: &ChainEntry) -> Value {
+pub(super) fn chain_desc(interp: &Interp, entry: &ChainEntry, unknown_chain: bool) -> Value {
+    // TclOORenderCallChain 的 owner 词：declaringClassPtr 的对象名，实例
+    // 自有实现 = "object"（oo-call-3.1 钉形 `{method x object method}`；
+    // 原空串形为 descriptor-only 面 `info object call` 的旧近似）。
     let owner = match entry.owner {
-        Owner::Object => "",
+        Owner::Object => "object",
         Owner::Class(cid) => interp.oo.name_of(cid),
     };
-    // TIP 500（oo-39.11 钉形）：真私有链条目的描述符首词 = "private"
-    // （oracle {private chain ::cls2 method}）。
-    let kind_word = if entry.def.private { "private" } else { "method" };
+    // 首词（TclOORenderCallChain 的 kind 判序）：filter 段条目 = "filter"；
+    // OO_UNKNOWN 链（链级旗标，非条目级）全条目 = "unknown"；真私有 =
+    // "private"（TIP 500 oo-39.11 钉形）；其余 = "method"。
+    let kind_word = if entry.is_filter {
+        "filter"
+    } else if unknown_chain {
+        "unknown"
+    } else if entry.def.private {
+        "private"
+    } else {
+        "method"
+    };
+    // 末词 = 实现类型名（mPtr->type2Ptr->name）：method 体/forward =
+    // "method"，核心方法 = `core method: "…"`,槽访问器 = `core method:
+    // … Getter|Setter|Resolver`（与 `info object call` 描述符单源）。
     Value::from_list(&[
         Value::from_str(kind_word),
         Value::from_str(&entry.name),
         Value::from_str(owner),
-        Value::from_str("method"),
+        Value::from_str(&super::info::call_entry_detail(interp, &entry.def)),
     ])
 }
 
@@ -1995,11 +2091,13 @@ pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> 
         "method" => Ok(Value::from_str(entry_name)),
         "call" => {
             // tclsh 形状（D-43⑥ 深链实测）：{全链描述符列表 当前索引}
-            // ——描述符覆盖整条调用链（B 的链含 A 的条目）。
+            // ——描述符覆盖整条调用链（B 的链含 A 的条目）。unknown 回退
+            // 链以链级旗标渲染（OO_UNKNOWN_METHOD 面，oo-call-3.x）。
+            let unknown_chain = act.unknown_chain;
             let descs: Vec<Value> = act
                 .chain
                 .iter()
-                .map(|e| chain_desc(interp, e))
+                .map(|e| chain_desc(interp, e, unknown_chain))
                 .collect();
             Ok(Value::from_list(&[
                 Value::from_list(&descs),
@@ -2132,6 +2230,7 @@ pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> 
         act.private_view,
         act.ctx,
         1,
+        false,
     );
     // D-3：next 目标的**分派/绑定失败**（无下一实现、目标 arity 错）
     // 只留 INNER=tclooNext（CALL 条目由外层日志事件按帧追加）；
@@ -2243,6 +2342,7 @@ pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -
         act.private_view,
         act.ctx,
         2,
+        false,
     );
     if let Err(e) = &r {
         if interp.err_is_error(e) && !interp.error_state.stack.call_body() {
@@ -2267,4 +2367,3 @@ pub(super) fn set_tcloo_next_inner(interp: &mut Interp) {
     interp.error_state.stack.set_pending_inner(Some("tclooNext".to_string()));
     interp.error_state.stack.set_call_body(false);
 }
-

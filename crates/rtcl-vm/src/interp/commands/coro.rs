@@ -622,6 +622,11 @@ pub fn cmd_yield(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Err(Error::wrong_args_with_usage("yield", 1, args.len(), crate::interp::registry::usage("yield")));
         }
     };
+    // TIP 558（ooProp-5.1-5.4 钉形）：configure 的非 yieldable C 帧——
+    // 属性 getter/setter（经 `my <ReadProp…>` 调用）体内的挂起 = C 栈忙。
+    if interp.oo.prop_cfg_busy {
+        return Err(Error::Msg("cannot yield: C stack busy".to_string()));
+    }
     match interp.coro_ctx.as_mut() {
         Some(ctx) => {
             ctx.pending = Some(Pending::Yield(value));
@@ -650,6 +655,10 @@ pub fn cmd_yieldto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             args.len(),
             "command ?arg ...?",
         ));
+    }
+    // TIP 558 同律（configure 非 yieldable C 帧——ooProp-5.x 面）。
+    if interp.oo.prop_cfg_busy {
+        return Err(Error::Msg("cannot yield: C stack busy".to_string()));
     }
     let vals: Vec<Value> = args[1..].to_vec();
     match interp.coro_ctx.as_mut() {

@@ -536,50 +536,27 @@ pub(super) fn slot_read_storage(interp: &Interp, target: &DefineTarget, word: &s
             }).unwrap_or_default()
         }
         // TIP 558 可配置属性槽（tclOODefineCmds.c Configurable_*_Get）：
-        // readable/writable × class/object 四面。
+        // readable/writable × class/object 四面——原始列（注册拼写序，
+        // 显示排序在 info 面做）。
         ("readableproperties", DefineTarget::Class(c)) => interp
             .oo
             .class_of(c)
-            .map(|cl| {
-                cl.properties
-                    .iter()
-                    .filter(|p| p.kind != PropKind::Writable)
-                    .map(|p| p.name.clone())
-                    .collect()
-            })
+            .map(|cl| cl.properties.readable.clone())
             .unwrap_or_default(),
         ("writableproperties", DefineTarget::Class(c)) => interp
             .oo
             .class_of(c)
-            .map(|cl| {
-                cl.properties
-                    .iter()
-                    .filter(|p| p.kind != PropKind::Readable)
-                    .map(|p| p.name.clone())
-                    .collect()
-            })
+            .map(|cl| cl.properties.writable.clone())
             .unwrap_or_default(),
         ("objreadableproperties", DefineTarget::Object(o)) => interp
             .oo
             .obj_get(o)
-            .map(|ob| {
-                ob.properties()
-                    .iter()
-                    .filter(|p| p.kind != PropKind::Writable)
-                    .map(|p| p.name.clone())
-                    .collect()
-            })
+            .map(|ob| ob.properties().map(|p| p.readable.clone()).unwrap_or_default())
             .unwrap_or_default(),
         ("objwritableproperties", DefineTarget::Object(o)) => interp
             .oo
             .obj_get(o)
-            .map(|ob| {
-                ob.properties()
-                    .iter()
-                    .filter(|p| p.kind != PropKind::Readable)
-                    .map(|p| p.name.clone())
-                    .collect()
-            })
+            .map(|ob| ob.properties().map(|p| p.writable.clone()).unwrap_or_default())
             .unwrap_or_default(),
         _ => Vec::new(),
     };
@@ -819,47 +796,18 @@ pub(super) fn slot_write_storage(
         }
         "readableproperties" | "writableproperties" | "objreadableproperties"
         | "objwritableproperties" => {
-            // Configurable_*_Set：列名逐一置读/写旗标（在席属性改
-            // kind，缺席者按单面 kind 建档）。
+            // Configurable_*_Set（TclOOInstall*Properties 面）：**整列
+            // 替换**（SetPropertyList 的去重保序面——非逐名改旗）。
             let readable = word.contains("readable");
-            let kind = match (readable, word.starts_with("obj")) {
-                (true, _) => {
-                    if readable {
-                        PropKind::Readable
-                    } else {
-                        PropKind::Writable
-                    }
-                }
-                (false, _) => PropKind::Writable,
-            };
-            let set_flags = |props: &mut Vec<PropertyDef>| {
-                for name in &items {
-                    if let Some(p) = props.iter_mut().find(|p| &p.name == name) {
-                        p.kind = match (readable, p.kind) {
-                            (true, PropKind::Writable) => PropKind::ReadWrite,
-                            (true, _) => PropKind::Readable,
-                            (false, PropKind::Readable) => PropKind::ReadWrite,
-                            (false, _) => PropKind::Writable,
-                        };
-                    } else {
-                        props.push(PropertyDef {
-                            name: name.clone(),
-                            kind,
-                            getter: None,
-                            setter: None,
-                        });
-                    }
-                }
-            };
             match target {
                 DefineTarget::Class(c) => {
                     if let Some(cl) = interp.oo.class_of_mut(c) {
-                        set_flags(&mut cl.properties);
+                        cl.properties.set_list(readable, items);
                     }
                 }
                 DefineTarget::Object(o) => {
                     if let Some(ob) = interp.oo.obj_get_mut(o) {
-                        set_flags(&mut ob.extra_mut().properties);
+                        ob.extra_mut().properties.set_list(readable, items);
                     }
                 }
             }
@@ -1847,7 +1795,77 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
     }
 }
 
-/// 9.1 `property` definition word (oo::configurable classes/instances).
+/// Tcl_GetIndexFromObj 的菜单匹配（exact 优先、唯一前缀次之）：命中
+/// 返回表项；未命中 = `bad {msg} "{typed}": must be {menu}` +
+/// {TCL LOOKUP INDEX {msg} typed}（菜单 Oxford 逗号序——tclIndexObj.c
+/// 的 error 面）。
+pub(super) fn index_from_obj(interp: &mut Interp, typed: &str, table: &[&str], msg: &str) -> Result<usize> {
+    if let Some(pos) = table.iter().position(|t| *t == typed) {
+        return Ok(pos);
+    }
+    let hits: Vec<usize> = table
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.starts_with(typed))
+        .map(|(i, _)| i)
+        .collect();
+    if hits.len() == 1 {
+        return Ok(hits[0]);
+    }
+    let menu = render_or_list_oxford(&table.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let err = if hits.len() > 1 {
+        format!("ambiguous {} \"{}\": must be {}", msg, typed, menu)
+    } else if table.is_empty() {
+        format!("bad {} \"{}\": no valid options", msg, typed)
+    } else {
+        format!("bad {} \"{}\": must be {}", msg, typed, menu)
+    };
+    crate::interp::commands::list::set_error_code(interp, &ec::lookup_index(msg, typed));
+    Err(Error::Msg(err))
+}
+
+/// InstallStdPropertyImpls 的名字校验（TclScanElement 简单词面 +
+/// 连字符/命名空间/括号四律，声明序）：违例 = `bad property name
+/// "{name}": {reason}` + {TCL OO PROPERTY_FORMAT}。
+fn validate_prop_name(name: &str) -> Result<()> {
+    let reason = if name.starts_with('-') {
+        Some("must not begin with -")
+    } else if !is_simple_list_word(name) {
+        Some("must be a simple word")
+    } else if name.contains("::") {
+        Some("must not contain namespace separators")
+    } else if name.contains('(') || name.contains(')') {
+        Some("must not contain parentheses")
+    } else {
+        None
+    };
+    match reason {
+        Some(r) => Err(Error::Msg(format!("bad property name \"{}\": {}", name, r))),
+        None => Ok(()),
+    }
+}
+
+/// TclScanElement 的简单词面（TCL_DONT_QUOTE_HASH 旗）：列表元素无需
+/// 引字即可往返 = 非空且不含空白/`;`/`"`/`{`/`}`/`\`/`[`。前导 `#`
+/// 免引（DONT_QUOTE_HASH——oracle `property #x` 合法）。
+fn is_simple_list_word(s: &str) -> bool {
+    !s.is_empty()
+        && !s.bytes().any(|b| {
+            matches!(
+                b,
+                b' ' | b'\t' | b'\n' | b'\r' | b';' | b'"' | b'{' | b'}' | b'\\' | b'['
+            )
+        })
+}
+
+/// 9.1 `property` definition word（tclOOProp.c TclOODefinePropertyCmd
+/// 对应物，oo::configurable 类/实例方言）：逐名解析 `-get`/`-set`/
+/// `-kind` 尾随选项（GetIndexFromObj 缩写面 + 缺值 `missing … to go
+/// with … option`/TCL WRONGARGS 面）→ 名字校验（InstallStdPropertyImpls）
+/// → 标准访问器装配（可读且无用户 getter / 可写且无用户 setter 时装
+/// PropAccessor `<ReadProp-{strip}>`/`<WriteProp-{strip}>`）→ 连字符名
+/// 注册（TclOORegisterProperty 的 per-list 增删）→ 用户脚本 proc 方法
+/// 装配（getter 参 = 空、setter 参 = value）。
 pub(super) fn def_property(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -> Result<Value> {
     let configurable = match target {
         DefineTarget::Class(c) => interp.oo.class_of(c).is_some_and(|x| x.configurable),
@@ -1862,78 +1880,112 @@ pub(super) fn def_property(interp: &mut Interp, target: &DefineTarget, rest: &[V
     if !configurable {
         return Err(Error::invalid_command("property"));
     }
-    if rest.is_empty() {
-        return Err(Error::wrong_args_with_usage(
-            "property",
-            2,
-            rest.len() + 1,
-            "name ?-kind kind? ?-get script? ?-set script? ?name ...?",
-        ));
-    }
-    let mut props: Vec<PropertyDef> = Vec::new();
+    const OPTIONS: [&str; 3] = ["-get", "-kind", "-set"];
+    const KINDS: [&str; 3] = ["readable", "readwrite", "writable"];
     let mut i = 0;
     while i < rest.len() {
-        let name = rest[i].as_str().to_string();
-        if name.starts_with('-') {
-            return Err(Error::Msg(format!("bad property name \"{}\"", name)));
-        }
+        let prop_obj = rest[i].as_str().to_string();
         i += 1;
-        let mut kind = PropKind::ReadWrite;
-        let mut getter = None;
-        let mut setter = None;
+        // KIND_RW 缺省（C 的 int kind = KIND_RW）。
+        let mut kind_idx = 1usize;
+        let mut getter_script: Option<String> = None;
+        let mut setter_script: Option<String> = None;
         while i < rest.len() && rest[i].as_str().starts_with('-') {
             let opt = rest[i].as_str().to_string();
+            let oi = match index_from_obj(interp, &opt, &OPTIONS, "option") {
+                Ok(oi) => oi,
+                Err(e) => return Err(e),
+            };
             if i + 1 >= rest.len() {
-                return Err(Error::wrong_args_with_usage(
-                    "property",
-                    3,
-                    rest.len() + 1,
-                    "name ?-kind kind? ?-get script? ?-set script? ?name ...?",
-                ));
+                // `missing {body|kind value} to go with {opt} option` +
+                // {TCL WRONGARGS}（Tcl_SetErrorCode 面，ooProp-4.2-4.4）。
+                crate::interp::commands::list::set_error_code(
+                    interp,
+                    crate::interp::error_code::TCL_WRONGARGS,
+                );
+                let what = if oi == 1 { "kind value" } else { "body" };
+                return Err(Error::Msg(format!(
+                    "missing {} to go with {} option",
+                    what, OPTIONS[oi]
+                )));
             }
-            let val = rest[i + 1].as_str().to_string();
+            let arg = rest[i + 1].as_str().to_string();
             i += 2;
-            match opt.as_str() {
-                "-kind" => {
-                    kind = match val.as_str() {
-                        "readable" => PropKind::Readable,
-                        "writable" => PropKind::Writable,
-                        "readwrite" => PropKind::ReadWrite,
-                        _ => {
-                            return Err(Error::Msg(format!(
-                                "bad property kind \"{}\": must be readable, writable, or readwrite",
-                                val
-                            )))
-                        }
-                    }
+            match oi {
+                0 => getter_script = Some(arg),
+                1 => {
+                    kind_idx = match index_from_obj(interp, &arg, &KINDS, "kind") {
+                        Ok(k) => k,
+                        Err(e) => return Err(e),
+                    };
                 }
-                "-get" => getter = Some(interp.oo.intern_name(val.as_str())),
-                "-set" => setter = Some(interp.oo.intern_name(val.as_str())),
-                _ => {
-                    return Err(Error::Msg(format!(
-                        "bad option \"{}\": must be -get, -kind, or -set",
-                        opt
-                    )))
-                }
+                _ => setter_script = Some(arg),
             }
         }
-        props.push(PropertyDef { name, kind, getter, setter });
-    }
-    for p in props {
+        // KINDS 序 = readable/readwrite/writable（KIND_RO/KIND_RW/KIND_WO
+        // ——kind=readable = 只读、kind=writable = 只写）。
+        let kind_ro = kind_idx == 0;
+        let kind_wo = kind_idx == 2;
+        // InstallStdPropertyImpls：校验 + 标准访问器装配（registerReader
+        // = kind != KIND_WO、registerWriter = kind != KIND_RO）；违例
+        // errorCode = {TCL OO PROPERTY_FORMAT}（ooProp-4.1）。
+        if let Err(e) = validate_prop_name(&prop_obj) {
+            crate::interp::commands::list::set_error_code(
+                interp,
+                crate::interp::error_code::TCL_OO_PROPERTY_FORMAT,
+            );
+            return Err(e);
+        }
+        let stripped = prop_obj.trim_start_matches('-');
+        let want_std_getter = !kind_wo && getter_script.is_none();
+        let want_std_setter = !kind_ro && setter_script.is_none();
+        let install_std = |interp: &mut Interp, target: &DefineTarget, name: &str, which: (&str, bool)| {
+            if !which.1 {
+                return;
+            }
+            let def = MethodDef {
+                private: false,
+                params: Vec::new().into(),
+                body: interp.oo.empty_id,
+                exported: false,
+                kind: MethodKind::PropAccessor { var: name.to_string(), is_getter: which.0 == "get" },
+                proc_memo: fresh_memo(),
+                head_cache: std::cell::RefCell::new(None),
+                src: None,
+            };
+            let mname = format!("<{}Prop-{}>", if which.0 == "get" { "Read" } else { "Write" }, name);
+            let _ = set_method(interp, target, &mname, def);
+        };
+        install_std(interp, target, stripped, ("get", want_std_getter));
+        install_std(interp, target, stripped, ("set", want_std_setter));
+        // TclOORegisterProperty/RegisterInstanceProperty：连字符名按旗标
+        // 增删（per-list add-or-remove）。
+        let hyphenated = format!("-{}", prop_obj.trim_start_matches('-'));
         match target {
             DefineTarget::Class(c) => {
                 if let Some(cl) = interp.oo.class_of_mut(c) {
-                    cl.properties.retain(|q| q.name != p.name);
-                    cl.properties.push(p);
+                    cl.properties.register(&hyphenated, !kind_wo, !kind_ro);
                 }
             }
             DefineTarget::Object(o) => {
-                if let Some(obj) = interp.oo.obj_get_mut(o.as_str()) {
-                    let props = &mut obj.extra_mut().properties;
-                    props.retain(|q| q.name != p.name);
-                    props.push(p);
+                if let Some(ob) = interp.oo.obj_get_mut(o.as_str()) {
+                    ob.extra_mut().properties.register(&hyphenated, !kind_wo, !kind_ro);
                 }
             }
+        }
+        // 用户脚本 proc 方法（getter 参 = 空、setter 参 = value；unexported）。
+        let install_script = |interp: &mut Interp, target: &DefineTarget, mname: &str, params: &str, body: &str| {
+            let mut md = plain_method(interp);
+            md.exported = false;
+            md.params = parse_param_list(interp, params)?.into();
+            md.body = interp.oo.intern_name(body);
+            set_method(interp, target, mname, md)
+        };
+        if let Some(body) = getter_script {
+            install_script(interp, target, &format!("<ReadProp-{}>", stripped), "", &body)?;
+        }
+        if let Some(body) = setter_script {
+            install_script(interp, target, &format!("<WriteProp-{}>", stripped), "value", &body)?;
         }
     }
     bump_mutation_stamp(interp);

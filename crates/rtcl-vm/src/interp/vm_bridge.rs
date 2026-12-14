@@ -37,19 +37,19 @@ impl Interp {
                 if self.ens_rewrite.is_none()
                     && self.ns_split_head.is_none()
                     && !cmd_name.is_empty()
-                    // 同命令守卫（N2/icu 2026-12-14）：头词替换只对**本
-                    // 命令**的 wrong-args（command 首词 = 调用词——builtin
-                    // 以注册名报、调用形替换）；嵌套 dispatch（uplevel/
-                    // eval 求值的 ensemble 等用户命令）的 wrong-args 头是
-                    // 内层调用形，不得被外层调用词改写（oracle 钉形：
-                    // `uplevel #0 ::coldens` 裸调 → "::coldens subcommand
-                    // ?arg ...?"，非 "uplevel subcommand ..."）。
-                    && {
-                        let first = command.split(' ').next().unwrap_or("");
-                        first == cmd_name
-                            || first.trim_start_matches(':')
-                                == cmd_name.trim_start_matches(':')
-                    }
+                    // ensemble 守卫（N2/icu 2026-12-14）：command 解析到
+                    // **ensemble** 时跳过头词替换——ensemble 的 wrong-args
+                    // 头已是**调用形**（dispatch_ensemble_resolved 用
+                    // args[0] 自装），再替换 = 外层调用词误入（oracle 钉
+                    // 形：冷 auto-load 的 `catch {::coldens}` →
+                    // "::coldens subcommand ?arg ...?"，非 "uplevel
+                    // subcommand ..."；uplevel/eval 求值面同）。builtin
+                    // 面（rename 后的 split 等——f2_x15 ren-split 钉形）
+                    // 保持替换（调用形 objv[0] 律）。键经
+                    // find_ensemble_key 单源解析（ensemble 表键域 =
+                    // 解析键，非字面 command）。
+                    && !super::commands::namespace::find_ensemble_key(self, &command)
+                        .is_some()
                 {
                     let rewritten_cmd = if self.oo.define_cmd_prefix.is_some() {
                         command

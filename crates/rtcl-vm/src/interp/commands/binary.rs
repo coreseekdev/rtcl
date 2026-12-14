@@ -411,10 +411,10 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => unreachable!(),
         }
     }
-    // 结果 = ByteArray（oracle Tcl_NewByteArrayObj）：latin1 串表示 +
-    // 原始字节 rep 并存（GetBytes 律——icu detect 的字节输入、
-    // binary scan 面同一值）。
-    Ok(Value::from_bytes(out))
+    // 结果 = latin1 串值（每字节一字——oracle ByteArray 的串面同值域；
+    // rtcl 的 byte-rep 携带面归 from_bytes/from_string_bytes 构造器，
+    // format 结果的 concat/插值面依赖串值路径——pbcheck/pbreg 钉形）。
+    Ok(Value::from_str(&bytes_to_string(&out)))
 }
 
 /// Write `bytes` at `pos`, zero-extending the buffer if needed.

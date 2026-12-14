@@ -550,7 +550,17 @@ fn detectable_encodings(interp: &mut Interp, s: &Syms) -> Result<Value> {
 /// 转换器名册（ucnv_countAvailable × getAvailableName）。
 pub fn cmd_converters(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 1 {
-        return Err(Error::wrong_args_with_usage(args[0].as_str(), 0, args.len() - 1, ""));
+        // Tcl_WrongNumArgs 的空 usage 渲染 = 尾空格（oracle 钉形
+        // `should be "::tcl::unsupported::icu::converters "`——
+        // icu_load_matrix 钉形；cmd_load_icu 同形）。
+        set_error_code(interp, "TCL WRONGARGS");
+        return Err(Error::runtime(
+            format!(
+                "wrong # args: should be \"{} \"",
+                args[0].as_str()
+            ),
+            ErrorCode::InvalidOp,
+        ));
     }
     let Some(s) = libs() else {
         return Err(function_not_available(interp));

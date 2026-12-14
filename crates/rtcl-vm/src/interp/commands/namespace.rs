@@ -2900,16 +2900,18 @@ fn dispatch_ensemble_resolved(
     let nparams = def.parameters.len().min(words.len());
     let (params, rest) = words.split_at(nparams);
     if rest.is_empty() {
-        if std::env::var_os("RTCL_ENS_DBG").is_some() {
-            eprintln!("ENSDBG bare-call args={:?}", args.iter().map(|v| v.as_str()).collect::<Vec<_>>());
-        }
         let usage = ens_subcommand_usage(def);
-        return Err(Error::wrong_args_with_usage(
+        // 预渲染固化（N2/icu 2026-12-14）：bare-call 的 wrong-args 头 =
+        // **调用形**（args[0] 自装）——以 WrongArgsMsg 固化，外层
+        // fill_wrong_args（tcltest uplevel 站点等）不得改写（oracle 钉
+        // 形：tcltest 体 `icu convertfrom` → "icu convertfrom
+        // ?-profile ..."，非 "uplevel convertfrom ..."——msgcat-18.1 同
+        // 机制）。
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{} {}\"",
             args[0].as_str(),
-            2,
-            args.len(),
-            &usage,
-        ));
+            usage
+        )));
     }
     let sub = rest[0].as_str();
 
@@ -3048,7 +3050,19 @@ fn dispatch_ensemble_resolved(
                     interp.enter_command_level()?;
                     let r = f(interp, &call);
                     interp.leave_command_level();
-                    return r;
+                    // WrongNumArgs 预渲染固化（同 bare-call 律——外层
+                    // fill 不得用站点词改写调用形头；oracle 同形）。
+                    return match r {
+                        Err(Error::WrongNumArgs { command, expected, actual, usage }) => {
+                            let _ = actual;
+                            Err(Error::wrong_args_plain(
+                                &command,
+                                expected,
+                                &usage,
+                            ))
+                        }
+                        other => other,
+                    };
                 }
             }
             let mut call: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();

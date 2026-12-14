@@ -213,15 +213,28 @@ fn parse_bare_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word> {
                 // a b\<NL>c d"` yields {a b c d} (parseOld-7.10).  Inside
                 // quotes it stays a continuation space.
                 if cur.peek_at(1) == Token::Newline {
-                    if cur.pos() != start {
-                        tokens.push_str(cur.slice(start));
+                    if !tokens.is_empty() || cur.pos() != start {
+                        // 词内已产出任一 token（TEXT/COMMAND/VARIABLE）——
+                        // tclParse.c ParseTokens：`mask & TYPE_SPACE` 时
+                        // `break` 出 token 循环 = 词在此终止；词间空白扫描
+                        // （ParseWhiteSpace）吞 `\`+LF+后续 hspace 后开
+                        // 新词。判据是 **token 数**，不是纯文本累积——
+                        // `[cmd]\<NL>[cmd2]` 在 COMMAND token 后零纯文本
+                        // （pos==start 且 parts 非空），旧判漏之 → 两
+                        // [cmd] 被拼进同一词（fileName.test
+                        // filename-11.17 族事故核，探针
+                        // bsnl_word_termination.tcl 2026-12-14）；纯文本
+                        // 累积面（`x/y\<NL>p/q`）仍由 pos != start 兜住
+                        // （C 侧 TEXT token 逐段落盘）。
+                        if cur.pos() != start {
+                            tokens.push_str(cur.slice(start));
+                        }
                         backslash_subst(cur);
                         return Ok(tokens.take());
                     }
-                    // Nothing accumulated: the continuation is pure
-                    // whitespace at the word's start — consume it and keep
-                    // scanning so no empty word materializes (tclsh
-                    // `list \<NL>b` → just "b").
+                    // 词首零 token：续行是纯词前空白——吞掉续行继续当前
+                    // 词，不物化空词（C 侧 goto finishToken 空 TEXT
+                    // token；tclsh `list \<NL>b` → just "b"）。
                     backslash_subst(cur);
                     start = cur.pos();
                     continue;

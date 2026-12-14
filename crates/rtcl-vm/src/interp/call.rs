@@ -383,6 +383,7 @@ impl Interp {
                         next_frame,
                         def.synthetic_method_param,
                         cur.len(),
+                        Some(cur[0].as_str()),
                     ));
                 }
             }
@@ -1235,6 +1236,7 @@ fn proc_arity_error(
     next_frame: bool,
     synthetic_method: bool,
     objc: usize,
+    invoked_word: Option<&str>,
 ) -> Error {
     // ensemble rewrite 在席（namespace-50.x 钉族）：头 = 根 ensemble
     // 调用词（source[0..removed]），且跳过 map 前缀注入绑定的前
@@ -1257,6 +1259,11 @@ fn proc_arity_error(
     } else if proc_name == "apply lambdaExpr" || (next_frame && proc_name.contains(' ')) {
         // Synthetic apply frame or pre-quoted `nextto <class>` header: render literally.
         proc_name.to_string()
+    } else if let Some(inv) = invoked_word {
+        // 调用词逐字回显（tclsh：procObjv[0]——`n1::q`/`tcl:::HistAdd`
+        // 形非规范化，init-2.8/proc 名面钉形；apply/next 合成帧在上方
+        // 特判）。
+        crate::value::tcl_quote(inv)
     } else {
         crate::value::tcl_quote(proc_name)
     };

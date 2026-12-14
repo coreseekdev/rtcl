@@ -472,7 +472,14 @@ fn dispatch_pure_list_tagged(
                     crate::interp::eval::tcl_log_excerpt(&cmd_str)
                 )));
             }
-            interp.err_exit_frame(&format!("\"{}\" body", tag));
+            // 帧行 = 本脚本自身的最末命令行（cur_cmd_line——嵌套单元
+            // 出口已复原到本层；err_line 是最内层失败命令的行，跨 proc
+            // 边界泄漏——oracle：`("uplevel" body line 1)`，init-4.x 的
+            // unknown trim 依赖此行匹配 $expect）。
+            interp.err_exit_frame_at(
+                &format!("\"{}\" body", tag),
+                interp.cur_cmd_line.max(1),
+            );
         }
     }
     r

@@ -1763,13 +1763,14 @@ mod tests {
     #[test]
     fn test_exec_bad_switch() {
         let mut interp = Interp::new();
-        // tclsh refuses an unknown switch with its index-lookup error.
+        // tclsh refuses an unknown switch with its index-lookup error
+        //（-encoding 入表后 = exec-14.3 的 oracle 文案）。
         let r = interp
             .eval("catch {exec -badswitch echo hello} m; list $m $::errorCode")
             .unwrap();
         assert_eq!(
             r.as_str(),
-            "{bad option \"-badswitch\": must be -ignorestderr, -keepnewline, or --} {TCL LOOKUP INDEX option -badswitch}"
+            "{bad option \"-badswitch\": must be -ignorestderr, -keepnewline, -encoding, or --} {TCL LOOKUP INDEX option -badswitch}"
         );
     }
 

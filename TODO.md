@@ -5,9 +5,10 @@
 > 文档分工：架构债 → `ARCH-TODO.md`；裁定/长期约束 → `docs/ALIGNMENT-SPEC.md`；
 > 缺口账 → `docs/ACCEPTANCE.md`；性能数字 → `bench/BASELINE.md`；
 > 工程时间线 → `docs/HISTORY.md`。
-> 当前门禁基线见 `ARCH-TODO.md` §0（judge 97/0、sweep 0、io 481/0、
-> zlib 68/0〔4 例引擎布局差已 skip+self-oracle〕、oo 315/57、
-> unit 914/914，wasm 三轨构建绿）。
+> 当前门禁基线见 `ARCH-TODO.md` §0（judge 97/0、sweep 0、io 481/0〔2026-12-14
+> 当前树复测 480/0 release 口径全绿〕、zlib 68/0〔4 例引擎布局差已
+> skip+self-oracle，用户裁定本轮不 reopen〕、oo 372/0 全绿、string 693/0
+> oracle 同分、interp 286/73、unit 919/919，wasm 三轨构建绿）。
 > **ARCH 优先**：条目标注 `（ARCH）` 者根因在 `ARCH-TODO.md` §1，
 > 必须先按统一机制落地；禁止按用例/命令名特判的 ADHOC 修正。
 

@@ -3,13 +3,17 @@
 # 先红后绿」）。负载 = judge/probe/p3prof_loads.tcl；口径与
 # alloc-profile.sh 一致（alloc-stats 计数构建 + RTCL_ALLOC_STATS）。
 #
-# 阈值取「基线实测 − 视图消除量」与「基线实测自身」之间，留噪声余量：
-#   listparse       基线净 ~240k（find String 60k 可消除）→ 绿线 220k
-#   listparse_long  基线净 ~600k（String+HeapStrBuf 120k 可消除）→ 绿线 560k
-#   split           基线净 ~24.2k（find String 12k 可消除）→ 绿线 20k
-#   strtrim         基线净 ~161k（trim 堆子拷贝 20k 可消除）→ 绿线 150k
-# 红线断言用**净值**（总值 − startup），隔离引导噪声；负载输出值必须与
-# 基线一致（漂移 = 负载不确定或行为回退，直接失败）。
+# 阈值取「前视图基线实测 − 视图消除量」与「视图后实测」之间（前/后
+# 值均以同负载、计数构建实测）：
+#   listparse       前 240,188 → 后 180,188（find_element String 60k 消除）
+#                   绿线 220k
+#   listparse_long  前 600,353 → 后 480,353（String + HeapStrBuf 120k）
+#                   绿线 560k
+#   split（长片）   前  96,361 → 后  84,362（片 HeapStrBuf 12k → 冻结
+#                   拷贝 1 次）绿线 90k
+#   strtrim（字面量）前 60,196 → 后 40,196（trim 堆子拷贝 20k）绿线 50k
+# 红线断言用**净值**（总值 − startup），隔离引导噪声（±250）；负载输
+# 出值必须与基线一致（漂移 = 负载不确定或行为回退，直接失败）。
 #
 # Usage:
 #   cargo build --release -j 2 -p rtcl-cli --features alloc-stats
@@ -48,7 +52,7 @@ check() { # label green expected_out got_net got_out
 read -r s startup_out <<<"$(allocs_of startup)"
 
 for spec in "listparse 220000 588890" "listparse_long 560000 1440000" \
-            "split 20000 60890" "strtrim 150000 560000"; do
+            "split 90000 204000" "strtrim 50000 560000"; do
     set -- $spec
     read -r a out <<<"$(allocs_of "$1")"
     check "$1" "$2" "$3" "$((a - s))" "$out"

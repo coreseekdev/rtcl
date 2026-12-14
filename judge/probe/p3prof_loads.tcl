@@ -42,14 +42,14 @@ proc p3_strrange {} {
     return $acc
 }
 
-# p3:strtrim —— trim 族（前后缀裁剪子串拷贝）。结果刻意 >16B：
-# 内联结果本就零载荷分配，视图无收益面——长结果才有 HeapStrBuf 拷贝
-# 可消除。
+# p3:strtrim —— trim 族（前后缀裁剪子串拷贝）。源 = 字面量（const
+# pool → 精确堆缓冲 → 冻结一次全程视图）。subst/format 拼接形源是
+# append 缓冲（cap != len）——trim 单片形走冻结拷贝无净收益（1 次拷贝
+# ≈ 1 次片拷贝），不在本负载口径内。
 proc p3_strtrim {} {
     set acc 0
     for {set i 0} {$i < 20000} {incr i} {
-        set t "   pad_trim_me_value_[format %05d $i]_tail   "
-        incr acc [string length [string trim $t]]
+        incr acc [string length [string trim "   pad_trim_me_value_00000_tail   "]]
     }
     return $acc
 }
@@ -80,10 +80,12 @@ proc p3_args {} {
     return $r
 }
 
-# p3:split —— split 产 N 片（每片一次子串拷贝）。
+# p3:split —— split 产 N 片（片刻意 >16B：短片是内联拷贝零载荷分配，
+# 无视图收益面；长片今日每片一次 HeapStrBuf 拷贝——视图批以一次冻结
+# 拷贝替代）。源 = append 拼接形（cap != len → 走冻结拷贝路径）。
 proc p3_split {} {
     set s ""
-    for {set i 0} {$i < 12000} {incr i} { append s "a$i:" }
+    for {set i 0} {$i < 12000} {incr i} { append s "piece_value_[format %05d $i]:" }
     set parts [split $s ":"]
     set acc 0
     foreach p $parts { incr acc [string length $p] }

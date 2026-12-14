@@ -6,7 +6,7 @@ use crate::interp::commands::list::{
 };
 use crate::interp::unicode;
 use crate::interp::{glob_match, Interp};
-use crate::value::{char_len_of, count_continuations, Value};
+use crate::value::{char_len_of, count_continuations, Value, INLINE_STR_MAX};
 use crate::interp::error_code as ec;
 
 /// tclsh's `string` ensemble in canonical order (used verbatim in the
@@ -559,11 +559,16 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let start = start_raw.max(0);
             let end = end_raw.min(len as i64 - 1);
             if start <= end && start < len as i64 {
+                let bs = char_byte_offset(str_val, start as usize, len);
+                let be = char_byte_offset(str_val, end as usize + 1, len);
+                if be - bs <= INLINE_STR_MAX {
+                    // ≤16B 结果走既有 string_op_result 形（内联拷贝——
+                    // 视图收益面在 >16B 堆载荷；短径保持旧代码形态）。
+                    return Ok(string_op_result(&args[2], &str_val[bs..be]));
+                }
                 // P3 视图：range 结果 = 源串连续字节区间 → 子串视图（父
                 // 堆串精确缓冲时零拷贝共享，写时物化）；rep 位镜像
                 // string_op_result（string 型 + 源 no-rep 继承，pin7 钉形）。
-                let bs = char_byte_offset(str_val, start as usize, len);
-                let be = char_byte_offset(str_val, end as usize + 1, len);
                 let v = args[2].str_view_of(bs, be);
                 if args[2].lacks_str_rep() {
                     v.mark_no_str_rep();
@@ -1456,8 +1461,12 @@ fn char_slice(s: &str, start: usize, end: usize, total: usize) -> &str {
 /// trim 族结果的视图形（P3 表示层共享）：裁剪结果 = 源串连续子切片 →
 /// 子串视图（父堆串可共享时零拷贝；内联父/append 过的缓冲回落拷贝）。
 /// trim 族不置 string-type 位（REP_FLAG_STRING_TYPE 注的既有裁决——
-/// 今日 from_str 同形）。
+/// 今日 from_str 同形）。≤16B 结果直走 from_str 旧径（短径代码形态
+/// 与视图前一致——视图收益面在 >16B 堆载荷）。
 fn substring_view_or_copy(parent: &Value, full: &str, part: &str) -> Value {
+    if part.len() <= crate::value::INLINE_STR_MAX {
+        return Value::from_str(part);
+    }
     let start = part.as_ptr() as usize - full.as_ptr() as usize;
     parent.str_view_of(start, start + part.len())
 }

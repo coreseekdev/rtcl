@@ -612,7 +612,7 @@ fn d4_selfcheck(v: &Value, cached: usize) {
 }
 
 /// Maximum inline string length in the 32B ValueInner box (Delta-32 layout).
-const INLINE_STR_MAX: usize = 16;
+pub(crate) const INLINE_STR_MAX: usize = 16;
 const STR_TAG_HEAP: u8 = 0xFE;
 /// offset+len 子串视图（P3 表示层共享）：str_data 16B = [`ViewStr`]。
 /// 与内联长度 0..=16、`STR_TAG_HEAP`（0xFE）、`STR_TAG_UNINIT`（0xFF）
@@ -1086,7 +1086,9 @@ impl ValueInner {
     ///
     /// # Safety
     /// str_tag 必须 == [`STR_TAG_VIEW`]；本箱须独占（调用方先过
-    /// `heap_make_mut` 的 COW 闸）。
+    /// `heap_make_mut` 的 COW 闸）。冷径（每箱至多一次）。
+    #[cold]
+    #[inline(never)]
     unsafe fn materialize_view_str(&mut self) {
         debug_assert!(self.str_tag.get() == STR_TAG_VIEW);
         let (p, off, len) = self.view_triple();
@@ -1134,17 +1136,24 @@ impl ValueInner {
         } else if tag == STR_TAG_HEAP {
             Some(unsafe { heap_str_as_bytes(self.heap_str_ptr()) })
         } else if tag == STR_TAG_VIEW {
-            // 字节借用自父冻结缓冲；父 rc 由本箱持有——箱存活即父存活，
-            // 返回切片的生命周期与内联/堆串同律（随 &self）。
-            let (p, off, len) = unsafe { self.view_triple() };
-            let data = unsafe { frozen_as_bytes(p) };
-            let o = off as usize;
-            let l = len as usize;
-            debug_assert!(o + l <= data.len(), "视图越界（构造不变式破坏）");
-            Some(unsafe { data.get_unchecked(o..o + l) })
+            Some(unsafe { self.view_str_bytes() })
         } else {
             None
         }
+    }
+
+    /// 视图字节读（冷臂——VIEW 是少数态；热函数体内只留 tag 判别）。
+    /// 字节借用自父冻结缓冲；父 rc 由本箱持有——箱存活即父存活，返回
+    /// 切片的生命周期与内联/堆串同律（随 &self）。
+    #[cold]
+    #[inline(never)]
+    unsafe fn view_str_bytes(&self) -> &[u8] {
+        let (p, off, len) = self.view_triple();
+        let data = frozen_as_bytes(p);
+        let o = off as usize;
+        let l = len as usize;
+        debug_assert!(o + l <= data.len(), "视图越界（构造不变式破坏）");
+        data.get_unchecked(o..o + l)
     }
 
     /// One-way idempotent string materialization (equivalent to OnceCell::get_or_init).
@@ -1177,9 +1186,8 @@ impl ValueInner {
             unsafe { heap_str_dealloc(self.heap_str_ptr()) };
         } else if self.str_tag.get() == STR_TAG_VIEW {
             // 放弃父冻结缓冲的一处引用（子元素视图各自持引用，父串
-            // 生命周期由全体引用共同钉住）。
-            let (p, _, _) = unsafe { self.view_triple() };
-            unsafe { frozen_rc_dec(p) };
+            // 生命周期由全体引用共同钉住）。冷臂。
+            unsafe { self.release_view_parent() };
         }
         self.str_tag.set(STR_TAG_UNINIT);
         self.inline_cl.set(INLINE_CL_UNKNOWN);
@@ -1190,6 +1198,57 @@ impl ValueInner {
             }
             self.tip280_flags.set(0);
         }
+    }
+
+    /// 视图父引用释放（冷臂）。
+    #[cold]
+    #[inline(never)]
+    unsafe fn release_view_parent(&self) {
+        let (p, _, _) = self.view_triple();
+        frozen_rc_dec(p);
+    }
+
+    /// 视图箱 COW 克隆（冷臂）：父 rc +1、三元组复制。
+    #[cold]
+    #[inline(never)]
+    unsafe fn clone_view_into(&self, str_data: &mut MaybeUninit<[u8; INLINE_STR_MAX]>) {
+        let (p, off, len) = self.view_triple();
+        frozen_rc_inc(p);
+        std::ptr::write_unaligned(
+            str_data.as_mut_ptr().cast::<ViewStr>(),
+            ViewStr { parent: p, off, len },
+        );
+    }
+
+    /// 视图 char_len（冷臂）：inline_cl 字节作子串缓存（<255）；全量
+    /// 视图直读/写父冻结头缓存（与堆串同律）。
+    #[cold]
+    #[inline(never)]
+    unsafe fn char_len_view(&self) -> usize {
+        let cached = self.inline_cl.get();
+        if cached != INLINE_CL_UNKNOWN {
+            return cached as usize;
+        }
+        let (p, off, len) = self.view_triple();
+        let data = frozen_as_bytes(p);
+        let s = core::str::from_utf8_unchecked(&data[off as usize..off as usize + len as usize]);
+        let full = off == 0 && len as usize == data.len();
+        let n = if full {
+            let cl = (*p).char_len.get();
+            if cl != CHAR_LEN_UNKNOWN {
+                cl
+            } else {
+                let n = char_len_of(s);
+                (*p).char_len.set(n);
+                n
+            }
+        } else {
+            char_len_of(s)
+        };
+        if n < 255 {
+            self.inline_cl.set(n as u8);
+        }
+        n
     }
 
     #[inline]
@@ -1296,15 +1355,8 @@ impl Clone for ValueInner {
             }
         } else if str_tag == STR_TAG_VIEW {
             // COW 深拷贝的视图臂：父 rc +1、三元组原样复制（字节共享
-            // ——与堆串臂的字节拷贝不同，这正是视图的收益本体）。
-            unsafe {
-                let (p, off, len) = self.view_triple();
-                frozen_rc_inc(p);
-                std::ptr::write_unaligned(
-                    str_data.as_mut_ptr().cast::<ViewStr>(),
-                    ViewStr { parent: p, off, len },
-                );
-            }
+            // ——与堆串臂的字节拷贝不同，这正是视图的收益本体）。冷臂。
+            unsafe { self.clone_view_into(&mut str_data) };
         }
         let rep_payload = unsafe {
             match self.rep_tag {
@@ -2330,35 +2382,7 @@ impl Value {
             return n;
         }
         if tag == STR_TAG_VIEW {
-            // 视图 char_len：inline_cl 字节作子串缓存（<255）；全量视图
-            // 直读/写父冻结头缓存（与堆串同律）。
-            let cached = inner.inline_cl.get();
-            if cached != INLINE_CL_UNKNOWN {
-                let n = cached as usize;
-                d4_selfcheck(self, n);
-                return n;
-            }
-            let (p, off, len) = unsafe { inner.view_triple() };
-            let data = unsafe { frozen_as_bytes(p) };
-            let s = unsafe {
-                core::str::from_utf8_unchecked(&data[off as usize..off as usize + len as usize])
-            };
-            let full = off == 0 && len as usize == data.len();
-            let n = if full {
-                let cl = unsafe { (*p).char_len.get() };
-                if cl != CHAR_LEN_UNKNOWN {
-                    cl
-                } else {
-                    let n = char_len_of(s);
-                    unsafe { (*p).char_len.set(n) };
-                    n
-                }
-            } else {
-                char_len_of(s)
-            };
-            if n < 255 {
-                inner.inline_cl.set(n as u8);
-            }
+            let n = unsafe { inner.char_len_view() };
             d4_selfcheck(self, n);
             return n;
         }
@@ -2718,7 +2742,9 @@ impl Value {
     ///
     /// `&self` 内部转变（与 `as_str` 的 imm 物化、`mark_path_with_norm`
     /// 的共享箱 rep 写同族）：只改写本箱字符串态，字节面逐字节不变，
-    /// 一切持有者可见的串内容相同。
+    /// 一切持有者可见的串内容相同。冷径（每父至多一次）。
+    #[cold]
+    #[inline(never)]
     pub(crate) fn freeze_str_for_view(&self) -> bool {
         if self.is_imm() || self.is_unset() {
             return false;
@@ -2768,11 +2794,13 @@ impl Value {
             // 空/倒序区间 = 今日 from_str(空切片) 同形（独立空箱）。
             return Value::from_str("");
         }
-        if self.is_imm() || self.is_unset() {
-            let s = self.as_str();
+        let s = self.as_str();
+        // ≤16B 子串走内联拷贝（零载荷分配 + 盒内字节局域性——视图的
+        // 父缓冲指针追逐对短片是净亏；视图收益面 = >16B 的堆载荷拷贝
+        // 消除）。imm/未物化同回落（bytes = as_str 渲染）。
+        if end - start <= INLINE_STR_MAX || self.is_imm() || self.is_unset() {
             return Value::from_str(&s[start..end]);
         }
-        let _materialized = self.as_str();
         if self.freeze_str_for_view() {
             let inner = unsafe { self.heap_inner() };
             let (parent, off0, plen) = unsafe { inner.view_triple() };
@@ -2782,13 +2810,14 @@ impl Value {
             debug_assert!(end <= plen as usize, "视图区间越父界（构造不变式）");
             Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
         } else {
-            let s = self.as_str();
             Value::from_str(&s[start..end])
         }
     }
 
     /// 已冻结父上的区间视图（`parse_elements_viewed` 专用——父冻结状态
-    /// 已由漏斗保证，不重复冻结）。start/end 相对父**视图字节**。
+    /// 已由漏斗保证，不重复冻结）。start/end 相对父**视图字节**。≤16B
+    /// 片走内联拷贝（str_view_of 同截断：短片的视图指针追逐是净亏，
+    /// find_element 的 String 临时消除与片长无关——两收益独立）。
     #[must_use]
     pub(crate) fn view_on_frozen(&self, start: usize, end: usize) -> Value {
         debug_assert!(!self.is_imm() && !self.is_unset());
@@ -2798,6 +2827,10 @@ impl Value {
         debug_assert!(end <= plen as usize, "视图区间越父界（相对父视图字节）");
         if start >= end {
             return Value::from_str("");
+        }
+        if end - start <= INLINE_STR_MAX {
+            let s = self.as_str();
+            return Value::from_str(&s[start..end]);
         }
         Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
     }
@@ -2809,6 +2842,8 @@ impl Value {
     /// 释放。内联/imm/unset 返回 None（片 ≤16B 走内联拷贝零载荷分配，
     /// 无共享收益）。
     #[must_use]
+    #[cold]
+    #[inline(never)]
     pub(crate) fn shared_parts(&self) -> Option<(*const FrozenStrBuf, u32, u32)> {
         if self.is_imm() || self.is_unset() {
             return None;
@@ -2840,7 +2875,8 @@ impl Value {
 
     /// 共享句柄上的区间视图（[`Value::shared_parts`] 配对；start/end 相
     /// 对 parts 的 len）。start ≥ end 返回 `from_str("")`（今日空切片
-    /// 同形——不占用共享引用）。
+    /// 同形——不占用共享引用）。≤16B 片走内联拷贝（str_view_of 同截断
+    /// ——split 的冻结拷贝只在出现 >16B 片时有净收益）。
     #[must_use]
     pub(crate) fn view_from_parts(
         parts: (*const FrozenStrBuf, u32, u32),
@@ -2851,6 +2887,16 @@ impl Value {
         debug_assert!(end <= plen as usize, "视图区间越共享面界");
         if start >= end {
             return Value::from_str("");
+        }
+        if end - start <= INLINE_STR_MAX {
+            // 内联回落需父字节——共享面可能是不属本箱的冻结拷贝，从
+            // parts 缓冲直读（指针来自 shared_parts，仍存活）。
+            let data = unsafe { frozen_as_bytes(parent) };
+            let o = (off0 + start as u32) as usize;
+            let z = (off0 + end as u32) as usize;
+            return Value::from_str(unsafe {
+                core::str::from_utf8_unchecked(&data[o..z])
+            });
         }
         Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
     }

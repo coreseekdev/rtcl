@@ -8,13 +8,22 @@
 > 当前门禁基线见 `ARCH-TODO.md` §0（judge 97/0、sweep 0、io 481/0〔2026-12-14
 > 当前树复测 480/0 release 口径全绿〕、zlib 68/0〔4 例引擎布局差已
 > skip+self-oracle，用户裁定本轮不 reopen〕、oo 372/0 全绿、string 693/0
-> oracle 同分、interp 286/73、unit 919/919，wasm 三轨构建绿）。
+> oracle 同分、interp 286/73、unit 922/922，wasm 三轨构建绿）。
+> **N3 轮（2026-12-14 收官，feat/n3-coroutine-misc 8 提交已合 0b2e69a1）**：
+> lset 21→0、process 10→0、env 14→0、cmdMZ 12→0、utf 18→0、exec 12→1、
+> init 11→3；余 = coroutine 35（eval 边界 yield 冻结 = 架构面）+ lseq 18
+> （arithseries 表示保真）→ 后续任务书（非终态）。同轮 load 静态臂整链
+> （9fed2c7f）：load.test 30/0 全绿、package 401/1（余 3.54 = coroutine
+> 面）、ioCmd 3→0；区域分配器普查批已合（specs/region-arena-census.md）。
 > **性能杠杆排序（用户裁定 2026-12-14，ARCH-TODO §性能杠杆排序行）**：
 > 1. P3 字符串共享/COW（P2 后启动，最大杠杆）；2. VarMap Rc 键（哈希探针减负）；
 > 3. Tier1 覆盖面扩展；4. wasm 分配器调优。5. **tracing GC = 排除**（tclsh 本体
 > 即 refCount、Rust move 已消大半 rc 流量、wasm 堆高水位反向、不修行为面）；
-> 测量闭环：P3 后分配剖析，>30% 且 P3 后仍主导 → 评估区域分配器（per-epoch
-> arena 混合方案，非 tracing GC）。
+> **区域分配器 = 用户裁定批准执行（2026-12-15）**：per-epoch arena——命令
+> 结果进区域、命令结束整区回收（bump 分配、无 tracing 无停顿；LuaJIT 类
+> 实现的实际做法）。执行序：普查/设计批先行（分配点/逃逸点清单 + epoch
+> 边界 + 逃逸提升机制，与 P3 表示层共享的接口勘定），实现批候 P3 合并后
+> 落地（分配剖析数据作为 epoch 边界与区域覆盖面的设计输入，非决策门）。
 > **ARCH 优先**：条目标注 `（ARCH）` 者根因在 `ARCH-TODO.md` §1，
 > 必须先按统一机制落地；禁止按用例/命令名特判的 ADHOC 修正。
 

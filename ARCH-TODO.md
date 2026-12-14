@@ -61,8 +61,8 @@
 | 编译/IR 表示（ARCH） | **IR/字节码格式豁免（用户裁定 2026-12-12）**：opcode 集/编号/汇编文本/getbytecode 指令名属引擎内部表示，允许与 tclsh 不同；`assemble.test`（ISA 名断言）与 `namespace-55.2`（dictFirst）走 known-skips（`specs/DIVERGENCES.md` 2026-12-12，self-oracle = rtcl-parser/rtcl-ir ISA 往返单测 + judge，reopen = Tcl-ISA 兼容视图）。余语义面：Tier1 折叠计步、编译形状驱动行为（已由 `num_levels`/`catch_inlines` 对齐） | rtcl-ir/rtcl-parser 编译规则；禁止在文本层逐指令对照 |
 | Prelink/OO 生命周期（ARCH） | ctor/dtor prelink 已随统一链/私有变量快照落位；余 `oo::objdefine renamemethod` 静默成功面、PrelinkEntry 的 ns 重建重注册 | OO prelink 生命周期 owner；禁止按 objdefine/rename 补分支 |
 | Interp 状态骨架（ARCH） | **P1 已落（9aacdbb9 合入 061861c1）**：失效行为矩阵 36 行等价证明 + 单点 `invalidate(reason)` + 67 调用点改写/note_* 三函数退役；**P2 已落（d8b60955 合入 99450b92）**：Interp 字段 157 → 97（9 组件 PackageState/ZlibState/HostServices/CompileCache/LimitState/ChildInterpState/CoroState/TraceState/NsState 迁入 components.rs，~850 访问改写）+ eval 上下文 RAII 五守卫（ctx_guard.rs）+ 勘定报告 specs/P2-INTERP-COMPONENTS.md（剩余蓝图 4 耦合域 ~64 字段记账：命令解析辅助/变量辅助/求值站点/事件 IO 杂项，归属与红线就绪供后续批次）。验证纪律达成：全套件字节面零变化 + bench 8 项 OK 每阶段 | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
-| 大项 | JIT 重启（TASK-JIT-WASM.md）；**表示层共享（用户已批准 2026-12-14，P3）**：Value 字符串共享（offset+len 子串视图/写时物化/lazy HostStr）+ VarMap Rc 键——零行为面，每阶段 bench 数据入账 | 独立批，bench 数据驱动 |
-| 性能杠杆排序（用户裁定 2026-12-14） | **1. P3 字符串共享/COW**（最大杠杆——对齐 tclsh Tcl_Obj 共享模型，P2 后启动）；**2. VarMap Rc 键**（哈希探针减负，bench 数据驱动）；**3. Tier1 覆盖面扩展**（编译器折叠面）；**4. wasm 分配器调优**（分配器选型，非语言层改动）。**5. tracing GC = 用户裁定排除**：tclsh 本体即 refCount（Tcl_Preserve/Release，无 tracing GC——对齐其内部模型）；rtcl 作为 Rust 代码 move 语义已消大半 rc 流量（C tclsh 的 incr/decr rtcl 用 move 免费获得）；wasm 上 tracing GC 堆高水位不回缩 vs rc 即时释放（4GB 硬上限平台对峰值驻留敏感）；停顿（无线程增量）在交互 REPL 用户可见；全 Value 消费面重写月级成本不修任何行为面。**测量闭环**：P3 落地后分配剖析（native heaptrack/massif 看 alloc+rc 流量占比）——<10% 议题关闭；>30% 且 P3 后仍主导 → 评估**区域分配器**（per-epoch arena：命令结果进区域、命令结束整区回收——无 tracing 无停顿的 bump 分配混合方案，非 tracing GC） | 性能批，bench+剖析数据驱动 |
+| 大项 | JIT 重启（TASK-JIT-WASM.md）；**表示层共享（用户已批准 2026-12-14，P3）**：Value 字符串共享（offset+len 子串视图/写时物化/lazy HostStr）+ VarMap Rc 键——零行为面，每阶段 bench 数据入账；**字段消减批（2026-12-15 蓝图，候 P3 后批次序域4→域1→域2→域3）**：P2 蓝图四域不止迁移——① 派生消除（cmd_cache_len 自 cmd_cache.len() 派生；num_levels 候帧栈深度核验）② 同生命周期合并（域3 cur_*/line_*/abs 族 ~10 字段 → 单 CurCmdCtx 结构：ctx_guard 守卫变一次结构体拷贝=热路径更省；域4 pending_exit/pending_bg_dumps/pending_bg_errors → ExitState、dyn_modules+static_loaded → DynLoadState）③ 表归一（command_categories+command_meta 与 CMD_TABLE 三处重复 → 单描述符表；array_stamps 折入 array_searches 值侧）。四域 ~69 → 预期 ~45；域3 = P4 级（tclInt.h ExecContext/CallFrame 聚合形对应物），与 bench 同步裁决，候 P3 合并（mod.rs 单写者纪律） | 独立批，bench 数据驱动 |
+| 性能杠杆排序（用户裁定 2026-12-14） | **1. P3 字符串共享/COW**（最大杠杆——对齐 tclsh Tcl_Obj 共享模型，P2 后启动）；**2. VarMap Rc 键**（哈希探针减负，bench 数据驱动）；**3. Tier1 覆盖面扩展**（编译器折叠面）；**4. wasm 分配器调优**（分配器选型，非语言层改动）。**5. tracing GC = 用户裁定排除**：tclsh 本体即 refCount（Tcl_Preserve/Release，无 tracing GC——对齐其内部模型）；rtcl 作为 Rust 代码 move 语义已消大半 rc 流量（C tclsh 的 incr/decr rtcl 用 move 免费获得）；wasm 上 tracing GC 堆高水位不回缩 vs rc 即时释放（4GB 硬上限平台对峰值驻留敏感）；停顿（无线程增量）在交互 REPL 用户可见；全 Value 消费面重写月级成本不修任何行为面。**测量闭环**：P3 落地后分配剖析（native heaptrack/massif 看 alloc+rc 流量占比）——<10% 议题关闭；>30% 且 P3 后仍主导 → 评估**区域分配器**（per-epoch arena：命令结果进区域、命令结束整区回收——无 tracing 无停顿的 bump 分配混合方案，非 tracing GC）。**区域分配器 = 用户裁定批准执行（2026-12-15）**：per-epoch arena（命令结果进区域、命令结束整区回收，bump 分配速度——LuaJIT 类实现的实际做法）；执行序 = 普查/设计批先行（分配点/逃逸点清单、epoch 边界候选：命令分派 vs proc 调用 vs 语句、逃逸提升机制 = 跨边界值拷出/提升的写屏障面、与 P3 表示层共享的接口勘定——区域回收不得撕毁共享视图），实现批候 P3 合并后落地（剖析数据为设计输入非决策门）。oracle 对应面 = tclObj.c/tclThreadAlloc.c 分配器层（C 侧实现层，约束②合规） | 性能批，bench+剖析数据驱动；普查批与 P3 并行（只读不碰 crates/），实现批候 P3 |
 
 ### H2 轮已合入（feat/h2-chan-misc @ 137a3e99，三件全收 2026-12-14）
 
@@ -120,6 +120,25 @@
 - **β OO 反射/property**：oo-call 反射面收敛（tclOOCall.c 两遍 pass/移尾律/PUBLIC_METHOD stop + self call 族命名律）——ooNext2 **21 块全收清零**（36/21 → 57/0）；**ooProp 42 块全收 = oracle 同分**（tclOOProp.c 单源重构：PropertyStorage 双列 + PropAccessor + configure 协议，59/59/0）；实现层归属勘定 = C 侧（tclOOProp.c 在席，Rust 对应物合规）。
 - **E 批 2 保守行为钉形定谳**：rename 句柄 = 删除解释器（事件字面求值失败）；单进程共享事件队列（child vwait 泵 master timer）——五形 oracle 与 rtcl 逐字节一致 = **一致行为非分歧**（钉形 evloop_interp_event.tcl 在案）。
 - **sweep 时序抖动记录**：合并后首次 sweep 在并发负载下 30 DIFF（时序敏感探针抖动——sweep.sh 头注同型现象），串行复跑 **total-diffs 0** 稳定。
+
+### N3 轮已合入（feat/n3-coroutine-misc @ d81b984b×9 提交，0b2e69a1+cbc51dbd 两波合入 2026-12-15）
+
+- **tcl::process 全语义**（tclProcess.c 对应物）：进程登记表（exec/detached/open| 归属）、list/status/purge/autopurge 双观察形、-encoding、stdin last-wins、U+FFFD、管道非末段 stderr 并段、>@ 前冲刷。
+- **env 数组 = environ 权威镜像**（tclEnv.c 对应物）：元素读回拉物化、别名写落 putenv、枚举先刷新、info exists 补面、unset detach 位（env_detached）。
+- **return 选项族全语义**：returnOpts 未知键/-options 展开、-code 范围、-errorstack 整体替换、try 处理器同面；time/timerate = tclCmdMZ.c 逐语义（threshold 指数探测 + 0.975 收束 + break/continue 两态常规完成）。
+- **lset 越界形**（tclCmdIL.c）：`index "<raw>" out of range` + TCL VALUE INDEX OUTOFRANGE；读走 read_var（trace 中断律）。
+- **testbytestring 双表示**：串形 = Tcl 宽表 UTF-8 解码（过长形/代理桥逐字节回落）+ Bytes rep 原始字节。
+- 收编：lset 21→0、process 10→0、env 14→0、cmdMZ 12→0、utf 18→0、exec 12→1（余 17.1 fd 舞面）、init 11→3（余 0.2 重引导/4.6.0 字节界截断/InitAutoPath）。
+- **d81b984b（第 9 提交，第二波 cbc51dbd 合入）**：returnOpts extras 渲染对计算键（-errorinfo/-errorcode/-errorstack/-errorline）由「跳过」改「**原位覆写**」——Tcl_GetReturnOptions 字典 put 语义（既有键保词序位、值以 interp 计算面为准）。修复面：重抛（`return -options $o $m`）的 -errorinfo 滞留内层帧文本、丢外层重算 (procedure/invoked) 帧——acceptance execute-8.4 钉形（调度方七面矩阵 b/F1/F2/C 复核逐字节回绿 + execute 79/0；F1/F2 分叉判据 = catch options 的 -level 恒 0，就地物化有 procedure 行/TIP90 延迟转换无行）。
+- **架构面余量 → 后续任务书（非终态 skip）**：coroutine 35（eval 边界 yield 冻结 = AST 走查器挂起机制，对标字节码侧 SuspendedState）、lseq 18（arithseries 表示保真族）。
+- 同轮 load 静态臂整链（9fed2c7f，tclLoad.c 逐臂）：静态注册表 + NOTSTATIC/NOLIBRARY/UNSAFE/WHATLIBRARY 四错误形 + per-interp 在册（static_loaded）+ Tcltest_Init 对应物（tcl::test 9.1.0 provide）+ testpreferstable（解锁 package 15.x）+ TIP #268 prefer 初始化恢复（N1 合并回归）+ 选项窗/target 前置/prefix 猜测三律。load.test 30/0（基线 8 失败）、package 401/1、ioCmd 3→0。
+- 门禁（合并树）：unit 922/922、judge 97/97、sweep 0、probes 617/2（evloop_interp_event/pkgconfig 双既有归因）、fuzz 四、crash 134/134、stdlib 21/21、chan 42/42、bench 8 OK、clock 3/0。
+
+### 区域分配器普查批已合（feat/region-census @ b0c626d4，2026-12-15）
+
+- 用户裁定批准执行（tracing GC 排除维持）：per-epoch arena，命令结果进区域、命令结束整区回收（LuaJIT 形）。oracle 对应面 = tclObj.c/tclThreadAlloc.c 分配器层（约束②合规）。
+- 普查结论：分配点 9 类/19 项；逃逸出口 14 项（需提升 7 类 = 6 咽喉族；天然堆上 7 类）；**epoch 边界推荐 = 命令分派子区栈**（Result<Value> 回栈处为唯一热提升漏斗）；判别机制 = ownership 位（tip280_flags bit5 REGION_PAYLOAD）+ **箱恒堆窄区首期形**（仅 >16B 新鲜字节缓冲归区，ValueInner/FREELIST/VmPool 不动）。
+- P3 接口契约：FrozenStrBuf 恒堆、STR_TAG_VIEW 箱恒堆、SlotKey::Boxed 拒收区箱——共享视图不得拥有区内存。实现批候 P3 合并落地；9 开放问题（§7）移交实现批探针钉形。命名避让：内存代 = mem_epoch（既有 tier1_epoch/字节码 Region 不动）。
 
 ### SV 轮已合入（feat/string-rep-tails @ b74187f2，三面全收 2026-12-14）
 

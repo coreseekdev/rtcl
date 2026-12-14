@@ -623,6 +623,12 @@ const RC_IMMORTAL: u32 = u32::MAX;
 const TIP280_HAS_CL: u8 = 1 << 0;
 const TIP280_HAS_LA: u8 = 1 << 1;
 const TIP280_CANONICAL_LIST: u8 = 1 << 2;
+/// path 内部表示位（tip280_flags 空闲 bit6——bit0-2 TIP280、bit3
+/// string-type、bit4 no-str-rep）：fs 面命令把 path 实参转成 path 对象
+/// （tclPathObj.c SetFsPathFromAny 对位）——representation 报
+/// "value is a path"，`file join` 头词用其 norm 形（fileSystem.test
+/// 13.x/1.52 oracle 钉形 2026-12-14）。
+const PATH_REP_FLAG: u8 = 1 << 6;
 /// tclStringObj.c 的 SetStringFromAny 位（Tcl 9.1 `tclStringType`）：
 /// char 级操作把主体转成 string 型（string-4.16 机制族，oracle 钉形
 /// 2026-12-13——string index/length/range/first/last/wordend/wordstart/
@@ -681,6 +687,7 @@ enum RepTag {
     Concat = 8,  // rep_payload = *const ConcatRep (Rc::into_raw)
     HostStr = 9, // rep_payload = idx as u64
     Bytes = 10,  // rep_payload = *mut Vec<u8> (Box::into_raw) — 字节数组
+    PathNorm = 11, // rep_payload = *mut String（path 表示的 norm 形）
 }
 
 /// Single-allocation variable-length heap string buffer (>16B strings).
@@ -997,6 +1004,7 @@ impl ValueInner {
                     crate::host_string::with_backing(|b| b.release(self.rep_payload as u32));
                 }
                 RepTag::Bytes => drop(Box::from_raw(self.rep_payload as *mut Vec<u8>)),
+                RepTag::PathNorm => drop(Box::from_raw(self.rep_payload as *mut String)),
                 RepTag::None | RepTag::Int | RepTag::Float | RepTag::Bool => {}
             }
         }
@@ -1106,6 +1114,10 @@ impl Clone for ValueInner {
                 }
                 RepTag::Bytes => {
                     let v = &*(self.rep_payload as *const Vec<u8>);
+                    Box::into_raw(Box::new(v.clone())) as u64
+                }
+                RepTag::PathNorm => {
+                    let v = &*(self.rep_payload as *const String);
                     Box::into_raw(Box::new(v.clone())) as u64
                 }
             }
@@ -1284,6 +1296,69 @@ impl Value {
     pub fn is_unset(&self) -> bool {
         self.bits.get() == 0
     }
+
+    /// path 内部表示位（见 [`PATH_REP_FLAG`]）——只对堆值有意义；
+    /// immediate 值恒无 path 表示。
+    #[inline]
+    pub fn has_path_rep(&self) -> bool {
+        if self.is_imm() || self.is_unset() {
+            return false;
+        }
+        let p = self.heap_ptr();
+        unsafe { (*p).tip280_flags.get() & PATH_REP_FLAG != 0 }
+    }
+
+    /// 置 path 内部表示位（共享堆盒就地置位——Tcl 的对象级转换对一切
+    /// 持有者同见）。
+    #[inline]
+    pub fn mark_path_rep(&self) {
+        if self.is_imm() || self.is_unset() {
+            return;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            let f = (*p).tip280_flags.get();
+            (*p).tip280_flags.set(f | PATH_REP_FLAG);
+        }
+    }
+
+    /// path 表示 + **norm 形**（`file normalize $x` 对实参对象的就地
+    /// 转换：对象持归一串，可见 string 不变——oracle rep2 钉形；
+    /// `file join` 头词由此用 norm）。共享堆盒就地写 rep 槽（单线程
+    /// 解释器；str_tag/str_data 同款内变风格）。
+    pub fn mark_path_with_norm(&self, norm: &str) {
+        if self.is_imm() || self.is_unset() {
+            return;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            let f = (*p).tip280_flags.get();
+            (*p).tip280_flags.set(f | PATH_REP_FLAG);
+            if (*p).rep_tag == RepTag::None {
+                (*p).rep_tag = RepTag::PathNorm;
+                (*p).rep_payload = Box::into_raw(Box::new(norm.to_string())) as u64;
+            } else if (*p).rep_tag == RepTag::PathNorm {
+                let s = &mut *((*p).rep_payload as *mut String);
+                *s = norm.to_string();
+            }
+        }
+    }
+
+    /// path 表示的 norm 形（无 path 表示或未持 norm = None）。
+    #[inline]
+    pub fn path_norm(&self) -> Option<String> {
+        if self.is_imm() || self.is_unset() {
+            return None;
+        }
+        let inner = unsafe { self.heap_inner() };
+        if inner.rep_tag == RepTag::PathNorm {
+            unsafe { Some((&*(inner.rep_payload as *const String)).clone()) }
+        } else {
+            None
+        }
+    }
+
+
     #[inline]
     pub fn is_imm(&self) -> bool {
         self.bits.get() & 1 == 1
@@ -2008,6 +2083,9 @@ impl Value {
                     inner.init_str_bytes(s.as_bytes())
                 }
                 RepTag::None => inner.init_str_bytes(b""),
+                // path 表示：字符串面 = 已物化的 string（PathNorm 只在
+                // string 值上置位；norm 在 rep_payload 另存）。
+                RepTag::PathNorm => inner.init_str_bytes(b""),
             }
         }
     }
@@ -2835,6 +2913,8 @@ impl Value {
             RepTag::List | RepTag::Series | RepTag::Concat => "list",
             RepTag::Dict => "dict",
             RepTag::Bytes => "bytearray",
+            // path 表示（tclPathObj.c fsPathType）——字符串行为面同 string。
+            RepTag::PathNorm => "string",
         }
     }
 

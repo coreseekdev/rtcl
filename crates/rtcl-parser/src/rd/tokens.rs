@@ -45,6 +45,13 @@ impl Tokens {
         self.bytes = true;
     }
 
+    /// 词内至今**零 token**（无 TEXT 累积、无 COMMAND/VARIABLE 等）——
+    /// tclParse.c ParseTokens 的 `numTokens == originalTokens` 判据对位：
+    /// 词首 `\<newline>` 续行归 whitespace，词中续行终止词的判定用它。
+    pub fn is_empty(&self) -> bool {
+        !self.has_string && self.parts.is_empty()
+    }
+
     fn flush_string(&mut self) {
         if self.has_string {
             let s = std::mem::take(&mut self.string);

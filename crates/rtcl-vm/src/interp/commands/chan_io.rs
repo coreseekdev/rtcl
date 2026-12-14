@@ -183,6 +183,19 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let path = args[1].as_str();
     let mode = if args.len() >= 3 { args[2].as_str() } else { "r" };
+    // NUL 名（filesystem-6.34 oracle 钉形 2026-12-14）：`couldn't open
+    // "foo\0": filename is invalid on this platform`，EC **无**（NONE
+    // ——open 的平台名检查不装 POSIX 载荷）。
+    if path.contains('\0') {
+        super::list::set_error_code(interp, ec::NONE);
+        return Err(Error::runtime(
+            format!(
+                "couldn't open \"{}\": filename is invalid on this platform",
+                path
+            ),
+            crate::error::ErrorCode::Io,
+        ));
+    }
     // 权限位（Tcl_OpenObjCmd 律：legacy "0"-前缀 → 八进制补 0o 前缀
     // 再 GetInt；否则 GetInt——io-40.2 0o600 形；上限 0o7777）。
     let permissions: Option<u32> = if args.len() == 4 {
@@ -4332,16 +4345,29 @@ fn chan_copy(interp: &mut Interp, head: &str, args: &[Value]) -> Result<Value> {
                     // io-53.14：reflected 目标走 handler 的 write 方法（占位
                     // 通道直写是 no-op，错误不上抛——原形返回 0）；EAGAIN
                     // 为阻塞信号重试；其余错误 `error writing "<chan>": <msg>`。
+                    let to_is_binary = interp
+                        .channels
+                        .config(&to)
+                        .map(|c| c.encoding == "binary")
+                        .unwrap_or(false);
                     loop {
-                        match reflected_write(interp, &to, &chunk) {
+                        match reflected_write(interp, &to, &chunk, src_enc != "binary" && to_is_binary) {
                             Ok(_) => break,
                             Err(e) => {
                                 if e.to_string() == "EAGAIN" {
                                     continue;
                                 }
+                                // strict EILSEQ 已是 `error writing "<to>": ...`
+                                // canonical 形（reflected_write 单源）——不重复
+                                // 包裹；其余错误保留 io-53.14 的包裹形。
+                                let msg = e.to_string();
+                                if msg.starts_with("error writing \"") {
+                                    sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
+                                    return Err(e);
+                                }
                                 sync_copy_restore(interp, &from, &to, sync_from_blocking, sync_to_blocking, sync_to_buffering);
                                 return Err(Error::runtime(
-                                    format!("error writing \"{}\": {}", to, e.to_string()),
+                                    format!("error writing \"{}\": {}", to, msg),
                                     crate::error::ErrorCode::Io,
                                 ));
                             }
@@ -5398,14 +5424,20 @@ pub(crate) fn reflected_flush_write(interp: &mut Interp, chan_id: &str) -> Resul
                 crate::error::ErrorCode::Io,
             ));
         }
-        if data.len() < written as usize {
+        // write_buf 持有编码后字节的 Latin-1 映射串（字节 ↔ 字符恒等）；
+        // handler 返回的 written 是 **Tcl 字符数**（= C 侧 ByteArray 字节
+        // 数）——比较与余量 drain 都按字符计。Rust `data.len()` 是 UTF-8
+        // 字节数（>0x7F 字符占 2 字节），按它比较/drain 会越字符界
+        // （is_char_boundary panic，2026-12-14 tcl8 utf-8 反射写实证）。
+        let data_bytes = data.chars().count();
+        if data_bytes < written as usize {
             super::list::set_error_code(interp, ec::NONE);
             return Err(Error::runtime(
                 "write wrote more than requested",
                 crate::error::ErrorCode::Io,
             ));
         }
-        if (written as usize) < data.len() {
+        if (written as usize) < data_bytes {
             // 部分写：余量重调（24.2 的 arfsnarf 面）。
             data.drain(..written as usize);
             continue;
@@ -5482,27 +5514,66 @@ fn reflected_write_drained_watch(interp: &mut Interp, chan_id: &str) {
 /// Write to a reflected channel through its handler (buffered according to
 /// `-buffering`: full/line/none). `Ok(false)` means the channel is not
 /// reflected (plain write should proceed).
-pub(crate) fn reflected_write(interp: &mut Interp, chan_id: &str, data: &str) -> Result<bool> {
+pub(crate) fn reflected_write(
+    interp: &mut Interp,
+    chan_id: &str,
+    data: &str,
+    utf8_passthrough: bool,
+) -> Result<bool> {
     let Some(info) = interp.reflected.get(chan_id).cloned() else {
         return Ok(false);
     };
     if !info.modes.iter().any(|m| m == "write") || !info.methods.iter().any(|m| m == "write") {
         return Err(not_opened(interp, chan_id, false));
     }
+    // 编码出字 = I/O 核同一判废单源（channel::encode_output_chunk ←
+    // first_unencodable/encode_cont_prof）：strict profile 判废字符处
+    // EILSEQ（已编码前缀留存 write_buf——oracle 写后回读面），编码后
+    // **字节**按 Latin-1 映射入 write_buf（tclIORChan.c 的 write 方法
+    // 收到 ByteArray——`[string length $d]` = 字节数；Latin-1 单字节
+    // 字符恒在 char boundary，24.2 部分写 drain 不越界）。
+    let has_cfg = interp.channels.config_mut(chan_id).is_some();
+    if !has_cfg {
+        return Err(not_opened(interp, chan_id, false));
+    }
+    let (encoded, cut) = {
+        let Some(mut cfg) = interp.channels.config_mut(chan_id) else {
+            unreachable!("checked above")
+        };
+        crate::channel::encode_output_chunk(&mut cfg, data, utf8_passthrough)
+    };
     let (buffering, buf_size) = interp
         .channels
         .config(chan_id)
         .map(|c| (c.buffering, c.buffer_size.max(1)))
         .unwrap_or((crate::channel::Buffering::Full, 4096));
+    let mut eilseq: Option<std::io::Error> = None;
     let should_flush = {
         let r = interp.reflected.get_mut(chan_id).unwrap();
-        r.write_buf.push_str(data);
-        match buffering {
-            crate::channel::Buffering::None => true,
-            crate::channel::Buffering::Line => r.write_buf.contains('\n') || r.write_buf.len() >= buf_size,
-            crate::channel::Buffering::Full => r.write_buf.len() >= buf_size,
+        // Latin-1 字节 → 单字节字符串（rtcl 字节串表示恒等形）。
+        r.write_buf.push_str(
+            &encoded.iter().map(|&b| b as char).collect::<String>(),
+        );
+        if let Some(e) = cut {
+            eilseq = Some(e);
+            false
+        } else {
+            match buffering {
+                crate::channel::Buffering::None => true,
+                crate::channel::Buffering::Line => r.write_buf.contains('\n') || r.write_buf.len() >= buf_size,
+                crate::channel::Buffering::Full => r.write_buf.len() >= buf_size,
+            }
         }
     };
+    if let Some(e) = eilseq {
+        // strict 判废 = POSIX EILSEQ 载荷（文案 = puts 同形 `error
+        // writing "<handle>": ...`；errorcode 单源 posix_error）。
+        return Err(super::io::posix_error(
+            interp,
+            format!("error writing \"{}\"", chan_id),
+            &e,
+        ));
+    }
     if should_flush {
         reflected_flush_write(interp, chan_id)?;
     }

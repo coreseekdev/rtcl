@@ -462,6 +462,71 @@ pub(crate) fn bg_flush_step(ch: &mut dyn Channel) -> io::Result<bool> {
     Ok(drained)
 }
 
+/// 反射/变换通道写面的**无缓冲编码出字**（tclIORChan.c ReflectOutput
+/// → Tcl_WriteObj 编码层同构，io-53.x/通道写孤立代理判废面 2026-12-14）：
+///
+/// 判废与出码与 [`write_stage_machine`] 同一单源——strict profile 的
+/// 判废位 = [`crate::encoding::first_unencodable`]、出码 =
+/// [`crate::encoding::encode_cont_prof`]（含 tcl8/replace 的桥字符出字
+/// 表）；EOL 按 `-translation` 输出翻译整发；BOM init 位随
+/// `cfg.enc_started` 延续。返回 `(已编码字节, 判废错误)`——判废字符处
+/// 断前已编码的**前缀**随返回值交给调用方入缓冲（oracle 写后回读前缀
+/// 面），错误即 strict EILSEQ（errno 84 形，文案由调用方 posix_error
+/// 映射）。passthrough（UTF-8 内部字节出码，`chan copy` 的 binary 目标
+/// 面同 [`channel_write_str_utf8_cfg`])无判废段。
+pub(crate) fn encode_output_chunk(
+    cfg: &mut ChannelConfig,
+    s: &str,
+    utf8_passthrough: bool,
+) -> (Vec<u8>, Option<io::Error>) {
+    let mut out = Vec::new();
+    let search_nl = matches!(
+        cfg.translation_out,
+        TranslationMode::Cr | TranslationMode::CrLf
+    );
+    let mut src = s;
+    loop {
+        let next_nl = if search_nl { src.find('\n') } else { None };
+        let limit = next_nl.unwrap_or(src.len());
+        let strict_cut = if !utf8_passthrough && cfg.profile == "strict" {
+            crate::encoding::first_unencodable(&src[..limit], &cfg.encoding)
+        } else {
+            None
+        };
+        let (seg, cut) = match strict_cut {
+            Some(pos) => (&src[..pos], true),
+            None => (&src[..limit], false),
+        };
+        let encoded = if utf8_passthrough {
+            seg.as_bytes().to_vec()
+        } else {
+            crate::encoding::encode_cont_prof(seg, &cfg.encoding, !cfg.enc_started, &cfg.profile)
+        };
+        cfg.enc_started = true;
+        out.extend_from_slice(&encoded);
+        if cut {
+            return (out, Some(io::Error::from_raw_os_error(84)));
+        }
+        match next_nl {
+            Some(n) => {
+                let eol = output_eol_seq(cfg.translation_out);
+                if utf8_passthrough {
+                    out.extend_from_slice(eol.as_bytes());
+                } else {
+                    out.extend_from_slice(&crate::encoding::encode_cont(
+                        eol,
+                        &cfg.encoding,
+                        !cfg.enc_started,
+                    ));
+                }
+                src = &src[n + 1..];
+            }
+            None => break,
+        }
+    }
+    (out, None)
+}
+
 /// 写核心（tclIO.c `Write()` 阶段机，io-2.x/3.x/4.x/5.x 族的同构模型）：
 ///
 /// 1. **stage 缓冲**：源串按「到下一个 `\n`」分块，逐块编码（或

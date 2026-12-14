@@ -752,6 +752,20 @@ fn call_inner_hint(
         .map(|ws| src_word_is_literal(ws.slice(source)))
         .unwrap_or(false);
     if literal_cmd && super::eval::is_ensemble_name(cmd_name) {
+        // file 数据错误面：oracle 把子命令解析名记为调用帧
+        // （`invokeStk ::tcl::file::<sub> <args...>`）；wrong-args 与
+        // rename/copy/attributes 族仍是 invokeReplace（oracle 钉形
+        // 2026-12-14，f7/f8 探针矩阵）。
+        if cmd_name == "file" && !msg.starts_with("wrong # args") {
+            let sub = words.get(1).map(|v| v.as_str()).unwrap_or("");
+            if matches!(
+                sub,
+                "separator" | "system" | "type" | "atime" | "mtime" | "size"
+                    | "stat" | "lstat" | "readlink" | "mkdir" | "link" | "delete"
+            ) {
+                return Some(super::eval::INNER_FILE_SUB);
+            }
+        }
         return Some("invokeReplace");
     }
     if !literal_cmd {

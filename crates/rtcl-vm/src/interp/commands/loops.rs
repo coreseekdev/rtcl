@@ -654,26 +654,38 @@ pub fn cmd_time(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let script = &args[1];
-    let count: u64 = if args.len() == 3 {
-        args[2].as_int().unwrap_or(1) as u64
+    // 计数先于脚本校验（cmdMZ-5.3：`time a b` 的 b 先报
+    // expected integer——脚本不得先执行）。负计数 = 0 次迭代照常
+    // 完成（cmdMZ-5.4：`time bogusCmd -12456` 不执行）。
+    let count: i64 = if args.len() == 3 {
+        args[2].as_int().ok_or_else(|| {
+            super::list::set_error_code(interp, &crate::interp::error_code::TCL_VALUE_NUMBER);
+            Error::runtime(
+                format!("expected integer but got \"{}\"", args[2].as_str()),
+                crate::error::ErrorCode::Generic,
+            )
+        })?
     } else {
         1
     };
 
     let start_ms = interp.clock.now_ms();
-    for _ in 0..count {
+    let mut i = count;
+    while i > 0 {
+        i -= 1;
         interp.charge_step()?;
         let _ = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script)?;
     }
-    let elapsed_ms = interp.clock.now_ms() - start_ms;
-    let us_per_iter = if count > 0 {
-        elapsed_ms * 1000.0 / count as f64
+    let elapsed_us = (interp.clock.now_ms() - start_ms) * 1000.0;
+    // 计数 ≤ 1 = 整数面（Bug 1202178——非分数）；> 1 = 双精度除面。
+    let per = if count <= 1 {
+        Value::from_int(if count <= 0 { 0 } else { elapsed_us as i64 })
     } else {
-        0.0
+        Value::from_float(elapsed_us / count as f64)
     };
     Ok(Value::from_str(&format!(
         "{} microseconds per iteration",
-        us_per_iter as u64
+        per.as_str()
     )))
 }
 
@@ -714,7 +726,7 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Err(_) => {
                         return Err(Error::runtime(
                             format!(
-                                "expected real number but got \"{}\"",
+                                "expected floating-point number but got \"{}\"",
                                 args[i].as_str()
                             ),
                             crate::error::ErrorCode::InvalidOp,
@@ -774,29 +786,127 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         u64::MAX
     };
 
-    let deadline_ms = interp.clock.now_ms() + duration_ms as f64;
-    let start_ms = interp.clock.now_ms();
-    let mut count: u64 = 0;
+    // 主循环 = tclCmdMZ.c Tcl_TimeRateObjCmd 的 threshold 面逐语义移植
+    // （µs 域；TR_SCALE=100——µs 点击的 10ns 分数）。时间检查按
+    // threshold 批（指数探测），单迭代时长增长时 factor 收紧并在预估
+    // 时长越剩余预算（0.975 系）时提前收束——cmdMZ-6.13 的 O(n²) 稳定
+    // 面。break = 强制收束（threshold=1、maxcnt=0），continue = 继续
+    // （cmdMZ-6.8/6.8.1：两态均转常规完成，量测结果照常）。
+    const TR_SCALE: u64 = 100;
+    const TR_MIN_FACTOR: u64 = 2;
+    const TR_MAX_FACTOR: u64 = 50;
+    const TR_FACT_SINGLE_ITER: u64 = 25;
 
-    if max_count > 0 {
+    fn now_us_of(interp: &Interp) -> u64 {
+        (interp.clock.now_ms() * 1000.0) as u64
+    }
+    let start_us = now_us_of(interp);
+    let stop_us = start_us + duration_ms.saturating_mul(1000);
+    let mut count: u64 = 0;
+    let mut threshold: u64 = 1;
+    let mut avg_iter_tm: u64 = 1;
+    let mut last_iter_tm: u64 = 1;
+    let mut est_iter_tm: f64 = 1.0;
+    let mut factor: u64 = 16;
+    let mut last_us = start_us;
+    let mut last_count: u64 = 0;
+    let mut middle_us = start_us;
+    let mut done = false;
+    let mut maxcnt = max_count;
+
+    if maxcnt > 0 {
         loop {
             // An empty script dispatches nothing, so the per-command budget
             // never saw these iterations (`timerate {} 100000000` outran an
             // armed step budget).
             interp.charge_step()?;
-            let _ = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script)?;
+            let r =
+                interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script);
             count += 1;
-            if interp.clock.now_ms() >= deadline_ms || count >= max_count {
+            match r {
+                Ok(_) => {}
+                Err(e) if e.is_break() => {
+                    threshold = 1;
+                    maxcnt = 0;
+                }
+                Err(e) if e.is_continue() => {}
+                other => {
+                    return other;
+                }
+            }
+            // Don't check time up to threshold.
+            threshold -= 1;
+            if threshold > 0 {
+                continue;
+            }
+            middle_us = now_us_of(interp);
+            if middle_us >= stop_us || count >= maxcnt {
                 break;
+            }
+            // Average iteration time (scaled) in µs fractions.
+            threshold = (middle_us - start_us) * TR_SCALE / count;
+            if threshold > avg_iter_tm {
+                if threshold > avg_iter_tm * 2 {
+                    factor *= 2;
+                } else {
+                    factor += 1;
+                }
+                if factor > TR_MAX_FACTOR {
+                    factor = TR_MAX_FACTOR;
+                }
+            } else if factor > TR_MIN_FACTOR {
+                if threshold < avg_iter_tm / 2 {
+                    factor /= 2;
+                    if factor < TR_MIN_FACTOR {
+                        factor = TR_MIN_FACTOR;
+                    }
+                } else {
+                    factor -= 1;
+                }
+            }
+            if threshold == 0 {
+                threshold = 1;
+                continue;
+            }
+            avg_iter_tm = threshold;
+            last_count = count - last_count;
+            if last_us != start_us && last_count > 0 {
+                let last_tm = (middle_us - last_us) * TR_SCALE / last_count;
+                est_iter_tm = last_tm as f64
+                    / (if last_iter_tm != 0 { last_iter_tm } else { avg_iter_tm }) as f64;
+                last_iter_tm = last_tm.max(avg_iter_tm);
+            } else {
+                last_iter_tm = avg_iter_tm;
+            }
+            est_iter_tm *= last_iter_tm as f64;
+            last_us = middle_us;
+            last_count = count;
+            threshold = (stop_us.saturating_sub(middle_us)) * TR_SCALE;
+            if threshold as f64 / est_iter_tm < 0.975 {
+                done = true;
+                break;
+            }
+            threshold = (threshold as f64 / est_iter_tm) as u64;
+            if count < 10 || factor >= TR_FACT_SINGLE_ITER {
+                threshold = 1;
+                continue;
+            }
+            threshold = threshold / factor + 1;
+            if threshold > 100000 {
+                threshold = 100000;
+            }
+            if threshold > maxcnt - count {
+                threshold = maxcnt - count;
             }
         }
     }
+    let _ = done;
 
     // 结果 8 元列表（tclCmdMZ.c:4591-4718）：
     //   {us_per_iter µs/# count # rate #/sec net_ms net-ms}
     // count==0：{0 µs/# 0 # 0 #/sec net_ms net-ms}；calibrate 臂标签
     // µs/#-overhead、无尾四元。rate = count*1e6/usec（usec==0 → ++）。
-    let elapsed_us = ((interp.clock.now_ms() - start_ms) * 1000.0) as u64;
+    let elapsed_us = middle_us.saturating_sub(start_us);
     let mut out: Vec<Value>;
     if !calibrate {
         if count == 0 {

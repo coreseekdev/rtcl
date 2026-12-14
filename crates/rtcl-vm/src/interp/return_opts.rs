@@ -44,6 +44,11 @@ pub(crate) struct ReturnOptions {
     data: Option<String>,
     during: Option<String>,
     layout: OptionsLayout,
+    /// `return` 的剩余选项（returnOpts——未知键与显式 -errorstack/
+    /// -errorinfo 形，词序在案）：渲染时前置，键在 extras 里的固定位
+    /// 键不再重复追加（Tcl_GetReturnOptions 的 DuplicateObj + 字典
+    /// 原位覆写面）。
+    extra: Vec<(String, Value)>,
 }
 
 impl ReturnOptions {
@@ -58,6 +63,7 @@ impl ReturnOptions {
             data: None,
             during: None,
             layout: OptionsLayout::Plain,
+            extra: Vec::new(),
         }
     }
 
@@ -91,6 +97,7 @@ impl ReturnOptions {
             data: None,
             during: None,
             layout,
+            extra: Vec::new(),
         }
     }
 
@@ -147,7 +154,14 @@ impl ReturnOptions {
             data: None,
             during: None,
             layout,
+            extra: Vec::new(),
         }
+    }
+
+    /// `return` 的剩余选项（returnOpts）——渲染前置面。
+    pub(crate) fn with_extra(mut self, extra: Vec<(String, Value)>) -> Self {
+        self.extra = extra;
+        self
     }
 
     pub(crate) fn with_data(mut self, data: Option<String>) -> Self {
@@ -165,48 +179,67 @@ impl ReturnOptions {
         let ec = self.error_code.as_deref().unwrap_or("NONE");
         let ei = self.error_info.as_deref().unwrap_or("");
         let es = self.error_stack.as_deref().unwrap_or("");
-        let mut out = match self.layout {
+        let pairs: Vec<(String, String)> = match self.layout {
             OptionsLayout::Plain => {
-                format!("-code {} -level {}", self.code, self.level)
+                vec![
+                    ("-code".to_string(), self.code.to_string()),
+                    ("-level".to_string(), self.level.to_string()),
+                ]
             }
-            OptionsLayout::ErrorRaise => format!(
-                "-code {} -level {} -errorstack {} -errorcode {} -errorinfo {} -errorline {}",
-                self.code,
-                self.level,
-                q(es),
-                q(ec),
-                q(ei),
-                self.error_line
-            ),
-            OptionsLayout::ErrorPayloadFirst => format!(
-                "-errorcode {} -code {} -level {} -errorstack {} -errorinfo {} -errorline {}",
-                q(ec),
-                self.code,
-                self.level,
-                q(es),
-                q(ei),
-                self.error_line
-            ),
-            OptionsLayout::ErrorParseStackLast => format!(
-                "-code {} -level {} -errorcode {} -errorinfo {} -errorline {} -errorstack {}",
-                self.code,
-                self.level,
-                q(ec),
-                q(ei),
-                self.error_line,
-                q(es)
-            ),
-            OptionsLayout::ReturnWithEc => format!(
-                "-errorcode {} -code {} -level {}",
-                q(ec),
-                self.code,
-                self.level
-            ),
-            OptionsLayout::ReturnErrorNoEc => format!(
-                "-code 1 -level {} -errorcode NONE",
-                self.level
-            ),
+            OptionsLayout::ErrorRaise => vec![
+                ("-code".to_string(), self.code.to_string()),
+                ("-level".to_string(), self.level.to_string()),
+                ("-errorstack".to_string(), q(es)),
+                ("-errorcode".to_string(), q(ec)),
+                ("-errorinfo".to_string(), q(ei)),
+                ("-errorline".to_string(), self.error_line.to_string()),
+            ],
+            OptionsLayout::ErrorPayloadFirst => vec![
+                ("-errorcode".to_string(), q(ec)),
+                ("-code".to_string(), self.code.to_string()),
+                ("-level".to_string(), self.level.to_string()),
+                ("-errorstack".to_string(), q(es)),
+                ("-errorinfo".to_string(), q(ei)),
+                ("-errorline".to_string(), self.error_line.to_string()),
+            ],
+            OptionsLayout::ErrorParseStackLast => vec![
+                ("-code".to_string(), self.code.to_string()),
+                ("-level".to_string(), self.level.to_string()),
+                ("-errorcode".to_string(), q(ec)),
+                ("-errorinfo".to_string(), q(ei)),
+                ("-errorline".to_string(), self.error_line.to_string()),
+                ("-errorstack".to_string(), q(es)),
+            ],
+            OptionsLayout::ReturnWithEc => vec![
+                ("-errorcode".to_string(), q(ec)),
+                ("-code".to_string(), self.code.to_string()),
+                ("-level".to_string(), self.level.to_string()),
+            ],
+            OptionsLayout::ReturnErrorNoEc => vec![
+                ("-code".to_string(), "1".to_string()),
+                ("-level".to_string(), self.level.to_string()),
+                ("-errorcode".to_string(), "NONE".to_string()),
+            ],
         };
+        // extras 前置（词序），键在 extras 里的固定位键不再重复
+        // （Tcl_GetReturnOptions：returnOpts Duplicate + 字典原位覆写
+        // ——code/level 追加、error 族在 returnOpts 已有键原位）。
+        let mut out_pairs: Vec<(String, String)> = self
+            .extra
+            .iter()
+            .map(|(k, v)| (k.clone(), q(v.as_str())))
+            .collect();
+        for (k, v) in pairs {
+            if self.extra.iter().any(|(ek, _)| ek == &k) {
+                continue;
+            }
+            out_pairs.push((k, v));
+        }
+        let mut out = out_pairs
+            .iter()
+            .map(|(k, v)| format!("{} {}", k, v))
+            .collect::<Vec<_>>()
+            .join(" ");
         if let Some(d) = &self.data {
             out.push_str(&format!(" -data {}", q(d)));
         }

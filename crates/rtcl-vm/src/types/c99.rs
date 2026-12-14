@@ -13,6 +13,18 @@
 //! 非 unix 目标（wasm32 等）退回 Rust std / 手写实现：wasm 门禁只要求
 //! 编译通过与语义近似，不做逐字节钉形。
 //!
+//! # FFI 门控形（2026-12-15 统一，同 icu_ffi 门）
+//!
+//! unix 面的 cfg 形 = `all(unix, not(target_arch = "wasm32"))`（与
+//! icu_ffi.rs / dynmod::native_dlopen_available 同一单形——门内是
+//! libm extern + dlopen/dlsym 取符号路径，门外回落 = 既有纯 Rust 后端
+//! （下方 `any(not(unix), target_arch = "wasm32")` mod sys）：cbrt 经
+//! `f64::cbrt`（dlopen 仅服务 unix 侧逐字节钉形）。现工具链两 wasm
+//! target（unknown-unknown / wasip1）的 rustc cfg 均无 unix family
+//! （rustc --print cfg 实证），门外形与旧 `#[cfg(not(unix))]` 扩展等
+//! 价——本统一对 wasm 组合防未来 target family 变更（wasi 系若打
+//! unix 家族旗，dlopen/dlsym 声明即进链接面）。
+//!
 //! # errno 口径（Tcl_CheckDoubleResult，tclBasic.c）
 //!
 //! tclsh 清 errno 后调用 C 函数，然后：
@@ -28,8 +40,9 @@
 
 /// unix 后端：直连系统 libm（与 tclsh 同一实现，逐字节一致的前提）。
 /// 每个 extern 都包一层安全函数——unsafe extern fn 指针不实现 Fn，
-/// 包完才能与 wasm 后端共用同一分派面。
-#[cfg(unix)]
+/// 包完才能与 wasm 后端共用同一分派面。门形同 icu_ffi 门（见模块头
+/// FFI 门控形节）。
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 pub(crate) mod sys {
     /// 真实 libm 符号名集中在一个子模块里，避免与上面的安全包装同名
     /// （E0428）；`lgamma` 等 POSIX 符号在 glibc 里带版本别名，直接用
@@ -78,8 +91,22 @@ pub(crate) mod sys {
     /// （cbrt(2)：rust …732 vs glibc …734，tclsh 用 glibc）。经
     /// dlopen 既有 libm.so.6 + dlsym 取动态定义绕开静态劫持；dlopen
     /// 失败（病态环境）才退回 rust 实现。其余四个是 IEEE 精确运算，
-    /// 两实现逐位相同，不受劫持影响。
+    /// 两实现逐位相同，不受劫持影响。dlopen/dlsym 声明与取符号路径
+    /// 整体在 [`cbrt_via_dlopen`]（同 icu_ffi 门）内——门外回落
+    /// `f64::cbrt`（纯 Rust 对应物）。
     pub(crate) fn cbrt(x: f64) -> f64 {
+        #[cfg(all(unix, not(target_arch = "wasm32")))]
+        if let Some(v) = cbrt_via_dlopen(x) {
+            return v;
+        }
+        x.cbrt()
+    }
+
+    /// cbrt 的 dlopen 取符号路径（绕 compiler-builtins 静态劫持）——
+    /// dlopen/dlsym 声明整体在闸内（同 icu_ffi 门），wasm 组合该 FFI
+    /// 不进链接面。
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    fn cbrt_via_dlopen(x: f64) -> Option<f64> {
         type CbrtFn = unsafe extern "C" fn(f64) -> f64;
         unsafe extern "C" {
             fn dlopen(filename: *const u8, flags: i32) -> *mut core::ffi::c_void;
@@ -95,9 +122,9 @@ pub(crate) mod sys {
         });
         if addr != 0 {
             let f: CbrtFn = unsafe { std::mem::transmute(addr) };
-            return unsafe { f(x) };
+            return Some(unsafe { f(x) });
         }
-        x.cbrt()
+        None
     }
     pub(crate) fn fdim(x: f64, y: f64) -> f64 {
         unsafe { ffi::fdim(x, y) }
@@ -165,7 +192,8 @@ pub(crate) mod sys {
 }
 
 /// 非 unix 后端：Rust std 有稳定实现的走 std，其余手写（wasm 编译面）。
-#[cfg(not(unix))]
+/// 门形同 icu_ffi 门外侧（见模块头 FFI 门控形节）。
+#[cfg(any(not(unix), target_arch = "wasm32"))]
 pub(crate) mod sys {
     pub(crate) fn acosh(x: f64) -> f64 {
         x.acosh()

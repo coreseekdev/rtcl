@@ -3470,7 +3470,9 @@ impl Interp {
                 if let Some((hl, ti)) = elem_target {
                     // 元素别名写的 environ 同步（tclEnv 写 trace 面目标
                     // 解析形——upvar #0 env(k) x 的 `set x` 与直写
-                    // env(k) 同律，env-7.5/7.7 钉形）。
+                    // env(k) 同律，env-7.5/7.7 钉形）。env 门内（同
+                    // icu_ffi 门）：无 env feature 的构建组合无此同步面。
+                    #[cfg(feature = "env")]
                     self.env_sync_resolved(&hl, &ti, Some(&value));
                     // tclsh 序：写先落地、fire 后行、改写后重读（D-36）。
                     self.store_var(name, value.clone());

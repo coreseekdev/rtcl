@@ -1,28 +1,158 @@
-//! Dynamic module registry — the `load`/`unload` surface for
-//! host-instantiated extension modules (the wasm story; the native
-//! dlopen form stays behind `load-cmd`).
+//! Dynamic module registry — the unified `load`/`unload` front over the
+//! two dynamic-loading mechanisms (双机制统一抽象，2026-12-15):
 //!
-//! rtcl's `load` differs from tclsh's by necessity: a wasm side module
-//! cannot reach into the interpreter and self-register commands (no
-//! shared address space).  Instead the HOST instantiates the module
-//! ahead of time and *declares* it via [`Interp::register_dyn_module`],
-//! passing, per command, the dispatch words that invoke it (a bridge
-//! command plus its fixed leading arguments — rtcl-wasm wires these to
-//! the module's exports through the `_js_dispatch` table).  `load name`
-//! then installs the commands synchronously; `unload name` removes them.
+//! 1. **host-declared dynmod**（wasm 面，native 宿主亦可用）：wasm 侧
+//!    模块不能进解释器自注册命令（无共享地址空间），宿主预实例化并经
+//!    [`Interp::register_dyn_module`] 声明，逐命令带 dispatch words
+//!    （bridge 命令 + 固定前位实参——rtcl-wasm 经 `_js_dispatch` 表接
+//!    模块导出）。`load name` 同步安装 proc-wrapper 桥；`unload name`
+//!    摘除。dispatch words 例：`commands = [("add", ["_js_dispatch 3
+//!    __dynmod:myext:add"])]` → `load myext` 生成
+//!    `proc ::myext::add {args} { _js_dispatch 3 __dynmod:myext:add {*}$args }`
+//!    （与 JS 命令面同形）。
+//! 2. **native dlopen**（unix 面，`load-cmd` 特性）：`load /path.so`
+//!    落 [`native_dlopen_available`] 门内的 dlopen 后端
+//!    （`compat::cmd_load_dlopen` stub——rtcl 无真装载器，oracle 错误
+//!    形）；门外（wasm / embedded / load-cmd 关）走
+//!    [`path_load_unavailable`] **统一错误臂**——与 native 后端同一
+//!    函数，错误形逐字节同 oracle（探针 load_unify_shapes 钉形）。
+//! 3. **静态注册表**（`load {} prefix`，tclLoad.c Tcl_StaticLibrary
+//!    对应物）：目标无关，见 [`static_libraries`]。
 //!
-//! Dispatch words: for `commands = [("add", ["_js_dispatch 3
-//! __dynmod:myext:add"])]`, `load myext` generates
-//! `proc ::myext::add {args} { _js_dispatch 3 __dynmod:myext:add {*}$args }`
-//! — the same proc-wrapper bridge shape the JS command surface uses.
+//! `load` 命令单 front = [`cmd_load`] 三臂派发：静态臂（空文件名）→
+//! dynmod 注册表（host-declared 名或文件名 stem）→ path 形后端（谓词
+//! 分派 dlopen / 统一错误臂）。 unload 同构。
 //!
-//! Path-form loads (`load /x/y.so`) keep tclsh's dlopen semantics via
-//! the `load-cmd` fallback; an unknown file yields tclsh's exact error
-//! text on every platform.
+//! FFI 门控形（同 icu_ffi 门，2026-12-15 统一）：unix 且非 wasm32 =
+//! native dlopen 可用；FFI 面（c99.rs 数学面、compat stub、icu_ffi）
+//! 全部按此单形门控，wasm 组合下 dlopen 符号不进链接面。
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
 use crate::value::Value;
+
+/// dlopen 后端能力谓词单源（同 icu_ffi 门形：unix 且非 wasm32）。
+/// c99.rs 数学面、compat.rs stub、icu_ffi.rs 与本仓 dlopen 后端的
+/// FFI 门全部取此单一 cfg 形——wasm 组合编译期即落统一错误臂。
+pub(crate) fn native_dlopen_available() -> bool {
+    cfg!(all(unix, not(target_arch = "wasm32")))
+}
+
+/// path 形装载的统一后端（`load /x.so` 错误臂单源）：native dlopen
+/// stub 与 wasm/embedded 组合共用同一函数。rtcl 无真动态装载器——
+/// tclLoad.c 的错误形逐字节照抄：C:354-393 prefix 猜测 → 文件在席
+/// 检查 → `couldn't load file`（不存在，oracle 钉形 2026-12-15）/
+/// not-supported（存在——oracle 会真 dlopen，rtcl 无装载器为立案
+/// 分歧面，DIVERGENCES 同前）。
+pub(crate) fn path_load_unavailable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    // load ?-global? ?-lazy? ?--? fileName ?prefix? ?interp?
+    let mut i = 1;
+    // 选项窗同 tclLoad.c C:159-176（dynmod::cmd_load 同窗同语义——双
+    // front 单语义：仅后继有实参时消费、-- 断窗、未知选项错误形）。
+    while args.len() - i > 1 && args[i].as_str().starts_with('-') {
+        match args[i].as_str() {
+            "-global" | "-lazy" => i += 1,
+            "--" => {
+                i += 1;
+                break;
+            }
+            opt => {
+                super::list::set_error_code(interp, &format!("TCL LOOKUP INDEX option {opt}"));
+                return Err(Error::runtime(
+                    format!("bad option \"{opt}\": must be -global, -lazy, or --"),
+                    ErrorCode::Generic,
+                ));
+            }
+        }
+    }
+    if args.len() - i < 1 || args.len() - i > 3 {
+        return Err(Error::wrong_args_with_usage(
+            "load",
+            1,
+            args.len(),
+            "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?",
+        ));
+    }
+    let file = args[i].as_str();
+    // tclLoad.c C:354-393：prefix 猜测先于平台装载——Tcl_FSSplitPath
+    // 末元素（尾分隔符不产生空末元素："/nonexistent/" 末元素 =
+    // "nonexistent"，oracle 探针钉形）剥 lib/tcl9 前缀后取词字符
+    // （word char 断于非字母/下划线，数字即断）；猜不出 = WHATLIBRARY
+    // 错误形（load-1.8 钉形：`load -global` 的 -global 落 fileName，
+    // '-' 非词字符即空猜）。
+    {
+        let stem = file.trim_end_matches('/');
+        let stem = stem.rsplit('/').next().unwrap_or(stem);
+        let stem = stem.strip_prefix("lib").unwrap_or(stem);
+        let stem = stem.strip_prefix("tcl9").unwrap_or(stem);
+        let guess: String = stem
+            .chars()
+            .take_while(|c| c.is_alphabetic() || *c == '_')
+            .collect();
+        if guess.is_empty() {
+            super::list::set_error_code(interp, "TCL OPERATION LOAD WHATLIBRARY");
+            return Err(Error::runtime(
+                format!("cannot figure out prefix for {file}"),
+                ErrorCode::Generic,
+            ));
+        }
+    }
+    if !std::path::Path::new(file).exists() {
+        return Err(Error::runtime(
+            format!(
+                "couldn't load file \"{}\": {}: cannot open shared object file: No such file or directory",
+                file, file
+            ),
+            ErrorCode::Io,
+        ));
+    }
+    let _ = interp;
+    Err(Error::runtime(
+        "dynamic loading is not supported in this rtcl build",
+        ErrorCode::Io,
+    ))
+}
+
+/// `unload /x.so` 的统一后端（错误臂单源）：oracle 的 NEVERLOADED 形
+/// （探针钉形 2026-12-15：文案 + errorCode =
+/// `TCL OPERATION UNLOAD NEVERLOADED`）。选项窗重扫（cmd_unload 前窗
+/// 已扫过——重扫幂等：`unload -- x.so` 的 fileName 在 i=2）。
+pub(crate) fn path_unload_unavailable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-nocomplain" | "-keeplibrary" => i += 1,
+            "--" => {
+                i += 1;
+                break;
+            }
+            opt if opt.starts_with('-') => {
+                super::list::set_error_code(interp, &format!("TCL LOOKUP INDEX option {opt}"));
+                return Err(Error::runtime(
+                    format!("bad option \"{opt}\": must be -nocomplain, -keeplibrary, or --"),
+                    ErrorCode::Generic,
+                ));
+            }
+            _ => break,
+        }
+    }
+    if args.len() - i < 1 || args.len() - i > 3 {
+        return Err(Error::wrong_args_with_usage(
+            "unload",
+            1,
+            args.len(),
+            "?-switch ...? fileName ?prefix? ?interp?",
+        ));
+    }
+    // rtcl's dlopen form tracks no loaded files, so every unload target
+    // is "never loaded" — tclsh's exact message for that case.
+    let file = args[i].as_str();
+    super::list::set_error_code(interp, "TCL OPERATION UNLOAD NEVERLOADED");
+    Err(Error::runtime(
+        format!("file \"{file}\" has never been loaded"),
+        ErrorCode::Generic,
+    ))
+}
 
 /// 调用参数传递协议（ABI 版本）。
 ///
@@ -229,7 +359,7 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 break;
             }
             opt => {
-                super::list::set_error_code(interp, "TCL LOOKUP INDEX option");
+                super::list::set_error_code(interp, &format!("TCL LOOKUP INDEX option {opt}"));
                 return Err(Error::runtime(
                     format!("bad option \"{opt}\": must be -global, -lazy, or --"),
                     ErrorCode::Generic,
@@ -322,8 +452,10 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Ok(Value::empty());
     }
 
-    #[cfg(feature = "load-cmd")]
-    {
+    // path 形后端：native dlopen（unix + load-cmd）/统一错误臂按
+    // 谓词分派（双机制统一抽象；两臂同错误形——统一臂函数单源）。
+    #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
+    if native_dlopen_available() {
         // C:209-217：target 解析先于文件访问——不存在即
         // could not find interpreter（load-1.3 钉形）；存在则装载落子
         // interp（stub 错误同面穿出）。
@@ -337,26 +469,40 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             None => super::compat::cmd_load_dlopen(interp, args),
         };
     }
-    #[cfg(not(feature = "load-cmd"))]
-    {
-        let _ = file;
-        Err(Error::runtime(
-            "dynamic loading is not supported in this rtcl build",
-            ErrorCode::Io,
-        ))
-    }
+    // 统一错误臂（wasm / embedded / load-cmd 关的组合）：oracle 同形
+    // 错误——与 native dlopen 后端同一错误臂函数。
+    return match args.get(i + 2).map(|v| v.as_str()) {
+        Some(path) => match super::interp_cmd::with_child(interp, path, |child| {
+            path_load_unavailable(child, args)
+        }) {
+            Ok(inner) => inner,
+            Err(f) => Err(f.raise(interp)),
+        },
+        None => path_load_unavailable(interp, args),
+    };
 }
 
 /// `unload ?-switch ...? fileName ?prefix? ?interp?` — registry
 /// form first, dlopen fallback.
 pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut i = 1;
-    while i < args.len() && args[i].as_str().starts_with('-') {
+    // 选项窗（tclUnloadObjCmd：GetIndexFromObj miss 且形似选项
+    // ('-' 头) → bad option 错误形 + `TCL LOOKUP INDEX option <词>`
+    // errorCode；miss 且非 '-' → 即 fileName 断窗——oracle 探针钉形
+    // 2026-12-15：`unload -bogus x.so` 报错不断窗）。
+    while i < args.len() {
         match args[i].as_str() {
             "-nocomplain" | "-keeplibrary" => i += 1,
             "--" => {
                 i += 1;
                 break;
+            }
+            opt if opt.starts_with('-') => {
+                super::list::set_error_code(interp, &format!("TCL LOOKUP INDEX option {opt}"));
+                return Err(Error::runtime(
+                    format!("bad option \"{opt}\": must be -nocomplain, -keeplibrary, or --"),
+                    ErrorCode::Generic,
+                ));
             }
             _ => break,
         }
@@ -389,17 +535,13 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Ok(Value::empty());
     }
 
-    #[cfg(feature = "load-cmd")]
-    {
+    // path 形后端：native dlopen / 统一错误臂按谓词分派（同 load 臂）。
+    #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
+    if native_dlopen_available() {
         return super::compat::cmd_unload_dlopen(interp, args);
     }
-    #[cfg(not(feature = "load-cmd"))]
-    {
-        Err(Error::runtime(
-            format!("file \"{}\" has never been loaded", file),
-            ErrorCode::Generic,
-        ))
-    }
+    // 统一错误臂：oracle 同形 NEVERLOADED（单源 path_unload_unavailable）。
+    path_unload_unavailable(interp, args)
 }
 
 // `load` 命令注册在 `load-cmd` 特性下——测试经注册表 eval `load`，

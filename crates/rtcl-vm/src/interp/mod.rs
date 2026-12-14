@@ -2784,6 +2784,11 @@ impl Interp {
 }
 
 #[cfg(test)]
+#[cfg(feature = "tcl-stdlib")]
+#[path = "invalidate_matrix_tests.rs"]
+mod invalidate_matrix_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

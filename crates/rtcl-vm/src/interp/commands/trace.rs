@@ -8,7 +8,7 @@
 use crate::error::{Error, Result};
 use crate::interp::commands::list;
 use crate::interp::{ExecStepCtx, ExecTrace, VarTrace};
-use crate::interp::Interp;
+use crate::interp::{Interp, InvalidationReason};
 use crate::value::Value;
 
 const TRACE_SUBCMDS: &[&str] = &["add", "info", "remove"];
@@ -772,7 +772,7 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // 比对同点 STALE。粒度对齐 bytecode_applicable
                         //（任意执行 trace 全关字节码），非 Tier1 名的
                         // trace 同样收窄世界——保守 sweep 正确且罕见。
-                        super::super::vm_exec::note_tier1_sweep(interp);
+                        interp.invalidate(InvalidationReason::Sweep);
                     }
                     r
                 }
@@ -804,7 +804,7 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // F2 与 add 对称：trace 面变化即 bump——末条 trace
                         // 摘除后世界回到「无 trace」形状（单元重编译恢复
                         // Tier1 折叠），既有 trace_mode 单元失配重编译。
-                        super::super::vm_exec::note_tier1_sweep(interp);
+                        interp.invalidate(InvalidationReason::Sweep);
                     }
                     r
                 }

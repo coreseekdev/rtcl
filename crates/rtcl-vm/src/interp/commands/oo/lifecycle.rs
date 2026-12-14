@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::interp::error_code as ec;
+use crate::interp::InvalidationReason;
 
 // ── create / new / destroy builtins ────────────────────────────────────
 
@@ -44,8 +45,8 @@ pub(super) fn detach_object(interp: &mut Interp, key: &str, ns: &str, keep_ns: b
 /// Phase 1: command entries, OO identity and `my`/`myclass` sweep.
 pub(super) fn detach_identity(interp: &mut Interp, key: &str, ns: &str) {
     let was_class = interp.oo.is_class(key);
-    crate::interp::vm_exec::note_tier1_mutation(interp, key);
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: key });
+    interp.invalidate(InvalidationReason::TableMutated);
     // Release the destroyed object/class's chains and method bodies now,
     // not at the next dispatch: the single-slot dispatcher caches and the
     // chain memos otherwise pin MethodDefs (body Rc<str>, proc_memo,
@@ -188,9 +189,9 @@ pub(super) fn purge_ns_storage(interp: &mut Interp, ns: &str, keep_ns: bool) {
 /// (`self`/`next`/`nextto`/`classvariable`) resolve virtually without
 /// eager per-instance command-table entries.
 pub(super) fn attach_object(interp: &mut Interp, key: &str, ns: &str, bump_cmd_gen: bool) {
-    crate::interp::vm_exec::note_tier1_mutation(interp, key);
+    interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: key });
     if bump_cmd_gen {
-        interp.note_cmd_mutation();
+        interp.invalidate(InvalidationReason::TableMutated);
     }
     // X5 facet 迁移：对象命令注册面 = objects 子表，**仅 qualified
     // 键单键**（tclsh 律：`::C` 一条命令条目；裸名 `C` 经全局回退
@@ -1470,7 +1471,7 @@ fn copy_ns_commands(interp: &mut Interp, src_ns: &str, dst_ns: &str) {
             interp.note_new_command(&nk);
         }
     }
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::TableMutated);
 }
 
 pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> Result<Value> {

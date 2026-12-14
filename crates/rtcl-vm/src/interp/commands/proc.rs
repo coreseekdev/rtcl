@@ -1,7 +1,7 @@
 //! Procedure-related commands: proc, eval, uplevel, upvar, global, rename.
 
 use crate::error::{Error, Result};
-use crate::interp::{Interp, ProcDef, UpvarLink};
+use crate::interp::{Interp, InvalidationReason, ProcDef, UpvarLink};
 use crate::value::Value;
 
 use super::super::Rc;
@@ -373,8 +373,8 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // A proc named like an inline-folded Tier1 command (`proc set {...}`)
     // invalidates every compiled body that folded that command.
-    super::super::vm_exec::note_tier1_mutation(interp, &name);
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &name });
+    interp.invalidate(InvalidationReason::TableMutated);
     // X4 定义即替换（tclBasic.c Tcl_CreateObjCommand 释放被覆盖条目——
     // rtcl 原影子模型在 proc 摘除后让内建复活，oracle 无此复活：
     // `proc set {}` + `rename set myset` 后 `set q 5` = invalid（N4.1
@@ -1876,13 +1876,13 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // A rename touching a Tier1-named command — either end — invalidates
     // compiled bodies (the old binding's fold may now be shadowed, or a
     // shadow just went away; the bump only costs those bodies the VM).
-    super::super::vm_exec::note_tier1_mutation(interp, &old_key);
+    interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &old_key });
     if !new_key.is_empty() {
-        super::super::vm_exec::note_tier1_mutation(interp, &new_key);
+        interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &new_key });
     }
     // The rename moves entries across every resolution table (commands,
     // procs, ensembles, import aliases) — age the resolution cache out.
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::TableMutated);
 
     // OO objects/classes（D-42①②）：命令注册在 builtins 表，但 oo 侧
     // 状态（objects/classes/creation_order/引用边）必须随键迁移——空

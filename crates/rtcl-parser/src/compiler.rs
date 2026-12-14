@@ -36,7 +36,8 @@ struct LoopCtx {
 }
 
 /// Tier1 内联折叠名单（单源，M3）：编译器据 [`Compiler`] 的折叠分派
-/// 内联这些名字；rtcl-vm 的 `note_tier1_mutation` 据此 bump 失效代、
+/// 内联这些名字；rtcl-vm 的 `invalidate(Tier1LeafRenamed)` 据此 bump
+/// 失效代、
 /// proc 体编译据此探测「当前被遮蔽的折叠名」（M3 遮蔽感知折叠）。
 /// 历史上的编译器/解释器双表 KEEP-IN-SYNC 注记由此收拢——加折叠形状
 /// 时只改这一处。
@@ -516,7 +517,7 @@ impl Compiler {
         // Tier-1 folding assumes the name still resolves to the builtin at
         // runtime; the executor guards that with its invalidation epoch.
         // KEEP IN SYNC: the fold list below is [`TIER1_FOLD_LEAVES`] —
-        // `note_tier1_mutation` (rtcl-vm vm_exec.rs) bumps its invalidation
+        // `Interp::invalidate` (rtcl-vm interp/mod.rs) bumps its invalidation
         // epoch from the same single-source const.
         if let Word::Literal(name) = &cmd.words[0] {
             // Compiled associative mathop (tclsh CompileAssociativeBinaryOpCmd):

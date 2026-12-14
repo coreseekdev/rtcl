@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{CallFrame, Interp, ProcDef, UpvarMap};
+use super::{CallFrame, InvalidationReason, Interp, ProcDef, UpvarMap};
 use super::util::rfind_ns_sep;
 use crate::error::{Error, Result};
 use crate::value::Value;
@@ -913,7 +913,7 @@ impl Interp {
         if let Some(frame) = self.frames.last() {
             let procs_to_delete: Vec<String> = frame.local_procs.clone();
             for name in &procs_to_delete {
-                super::vm_exec::note_tier1_mutation(self, name);
+                self.invalidate(InvalidationReason::Tier1LeafRenamed { key: name });
                 if let Some(def) = self.cmd.proc_remove(name) {
                     self.purge_proc_artifacts(&def);
                 }
@@ -922,7 +922,7 @@ impl Interp {
                 self.note_delete_command(name);
             }
             if !procs_to_delete.is_empty() {
-                self.note_cmd_mutation();
+                self.invalidate(InvalidationReason::TableMutated);
             }
         }
 
@@ -1320,7 +1320,7 @@ fn statics_writeback(interp: &mut Interp, statics: &mut Rc<HashMap<String, Value
         // call-site token / resolution-cache entry
         // holding a def clone.  Statics-bearing procs
         // are never hot-loop material — one u64 bump.
-        interp.note_cmd_mutation();
+        interp.invalidate(InvalidationReason::TableMutated);
     }
     *statics = Rc::new(HashMap::default());
 }
@@ -1344,7 +1344,7 @@ fn statics_writeback_epilogue(interp: &mut Interp, statics: &Rc<HashMap<String, 
             Rc::make_mut(pdef).statics = updated;
             // See the tail-call write-back: the entry was
             // replaced, so cached def handles must age out.
-            interp.note_cmd_mutation();
+            interp.invalidate(InvalidationReason::TableMutated);
         }
     }
 }

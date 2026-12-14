@@ -1,7 +1,7 @@
 //! Interpreter introspection commands: exists, alias, local, upcall, unknown, ref/getref/setref/finalize, stacktrace.
 
 use crate::error::{Error, ErrorCode, Result};
-use crate::interp::Interp;
+use crate::interp::{Interp, InvalidationReason};
 use crate::value::Value;
 
 use crate::interp::varmap::FxHashedSet as HashSet;
@@ -105,7 +105,7 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 注册键限定（tclsh：别名 = 注册在创建 ns 的命令——`interp alias {}
     // nn::al` 的命令在 ::nn::al；相对词按当前 ns 限定，proc 同律）。
     // Store the alias definition
-    super::super::vm_exec::note_tier1_mutation(interp, &new_name);
+    interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &new_name });
     interp.aliases.insert(new_name.clone(), AliasInfo {
         target: target_cmd,
         prefix_args,
@@ -116,7 +116,7 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.note_new_command(&new_name);
     }
     interp.command_categories.insert(new_name, crate::command::CommandCategory::Extension);
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::TableMutated);
     Ok(Value::empty())
 }
 

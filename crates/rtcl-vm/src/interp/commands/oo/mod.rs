@@ -30,7 +30,7 @@
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::commands::misc;
 use crate::interp::commands::namespace::{normalise, qualify};
-use crate::interp::{Interp, ProcDef, Rc};
+use crate::interp::{Interp, InvalidationReason, ProcDef, Rc};
 use crate::value::Value;
 use core::cell::RefCell;
 
@@ -126,7 +126,7 @@ fn register_object_command(interp: &mut Interp, key: &str, func: crate::command:
     // 二大常驻面）。可见面走补查：
     // - usage/help：`command_usage`/`command_help` 对对象键回固定文本；
     // - category：`command_category()` 对对象键回 Extension。
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::TableMutated);
 }
 
 fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func: crate::command::CommandFunc) {
@@ -140,7 +140,7 @@ fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func
         key.to_string(),
         crate::command::CommandMeta { usage, help: "TclOO command", split: None },
     );
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::TableMutated);
 }
 
 /// The definition words.  tclsh 8.6.17 exposes them as *native* commands

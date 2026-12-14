@@ -36,7 +36,7 @@
 
 use super::tclhash::TclTableOwned;
 use super::varmap::{FxHashedMap, FxHashedSet, VarMap};
-use super::{EnsembleDef, Interp, ProcDef, Rc};
+use super::{EnsembleDef, InvalidationReason, Interp, ProcDef, Rc};
 use crate::command::CommandFunc;
 use crate::error::{Error, ErrorCode};
 use crate::interp::error_code as ec;
@@ -719,8 +719,8 @@ impl Interp {
     /// 零副作用。
     pub(crate) fn cmd_take(&mut self, src_key: &str) -> Option<CmdEntry> {
         let entry = self.cmd.entries.remove(src_key)?;
-        crate::interp::vm_exec::note_tier1_mutation(self, src_key);
-        self.note_cmd_mutation();
+        self.invalidate(InvalidationReason::Tier1LeafRenamed { key: src_key });
+        self.invalidate(InvalidationReason::TableMutated);
         self.note_delete_command(src_key);
         Some(entry)
     }
@@ -741,8 +741,8 @@ impl Interp {
         }
         self.cmd.entries.insert(dst_key.to_string(), entry);
         self.note_new_command(dst_key);
-        crate::interp::vm_exec::note_tier1_mutation(self, dst_key);
-        self.note_cmd_mutation();
+        self.invalidate(InvalidationReason::Tier1LeafRenamed { key: dst_key });
+        self.invalidate(InvalidationReason::TableMutated);
         Ok(())
     }
 
@@ -761,8 +761,8 @@ impl Interp {
             return Ok(());
         };
         if dst_key.is_empty() {
-            crate::interp::vm_exec::note_tier1_mutation(self, src_key);
-            self.note_cmd_mutation();
+            self.invalidate(InvalidationReason::Tier1LeafRenamed { key: src_key });
+            self.invalidate(InvalidationReason::TableMutated);
             if let CmdEntry::Proc(p) = &entry {
                 self.purge_proc_artifacts(p);
             }
@@ -788,9 +788,9 @@ impl Interp {
         self.cmd.entries.insert(dst_key.to_string(), entry);
         // tier1 双端失效 + 世代老化 + 序漏斗（目标新表项 = 桶头位；
         // 源键全死即摘链——序表无墓碑律）。
-        crate::interp::vm_exec::note_tier1_mutation(self, src_key);
+        self.invalidate(InvalidationReason::Tier1LeafRenamed { key: src_key });
         self.note_new_command(dst_key);
-        self.note_cmd_mutation();
+        self.invalidate(InvalidationReason::TableMutated);
         self.note_delete_command(src_key);
         Ok(())
     }

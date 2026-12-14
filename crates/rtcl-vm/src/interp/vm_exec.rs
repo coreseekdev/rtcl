@@ -20,7 +20,7 @@
 //! honouring `err_from_subst`) or the dispatch branch (everything else).
 
 use super::util::has_ns_sep;
-use super::{CmdSites, Interp, Rc};
+use super::{CmdSites, InvalidationReason, Interp, Rc};
 use crate::error::{Error, Result};
 use crate::value::Value;
 use rtcl_parser::{ByteCode, Compiler, OpCode};
@@ -153,21 +153,17 @@ pub(crate) fn recompile_stale_body(
 /// from under a compiled body — everything else in the bytecode goes
 /// through dispatch (`Call`/`DynCall`) and re-resolves per call.
 pub(crate) fn note_tier1_mutation(interp: &mut Interp, key: &str) {
-    let leaf = key.rsplit("::").next().unwrap_or(key);
-    // 单源名单：rtcl-parser 的 `TIER1_FOLD_LEAVES`（编译器折叠分派与
-    // 本 bump 表、M3 遮蔽探测三处共用）。历史上此处与编译器的折叠
-    // match 双表 KEEP-IN-SYNC（lappend 曾是漏网），M3 收拢为常量。
-    if rtcl_parser::compiler::TIER1_FOLD_LEAVES.contains(&leaf)
-        || rtcl_parser::compiler::ASSOC_MATHOP_HEADS.contains(&leaf)
-    {
-        interp.tier1_epoch += 1;
-    }
+    // P1：收缩为 [`Interp::invalidate`] 的转发壳（叶名提取 + 白名单
+    // 裁决已收进单点失效入口）；调用点改写完成后本函数退役。
+    interp.invalidate(InvalidationReason::Tier1LeafRenamed { key });
 }
 
 /// An unconditional epoch bump for a coarse mutation (namespace / object
 /// tree teardown) whose affected command names aren't worth enumerating.
 pub(crate) fn note_tier1_sweep(interp: &mut Interp) {
-    interp.tier1_epoch += 1;
+    // P1：收缩为 [`Interp::invalidate`] 的转发壳；调用点改写完成后
+    // 本函数退役。
+    interp.invalidate(InvalidationReason::Sweep);
 }
 
 /// Programmatic engine switch (the CLI's `--no-bytecode`, embedders'

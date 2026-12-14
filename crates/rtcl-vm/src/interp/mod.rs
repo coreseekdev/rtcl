@@ -2779,8 +2779,54 @@ impl Interp {
     /// it from every mutation site; resolution-affecting mutations never
     /// sit in hot loops.
     pub(crate) fn note_cmd_mutation(&mut self) {
-        self.cmd.generation += 1;
+        self.invalidate(InvalidationReason::TableMutated);
     }
+
+    /// P1 单点失效入口（ARCH-TODO「Interp 状态骨架」）：一切命令表 /
+    /// Tier1 折叠世界的变异统一经此分类失效。纪元语义（与重构前
+    /// 逐字节等价——`invalidate_matrix_tests` 钉形）：
+    /// - [`InvalidationReason::TableMutated`]：只 bump `cmd.generation`
+    ///   （解析缓存 / CmdSite token 老化面，消费全为相等比较）；
+    /// - [`InvalidationReason::Tier1LeafRenamed`]：叶名提取 + 白名单
+    ///   裁决收进本入口，命中才 bump `tier1_epoch`，**不动
+    ///   generation**（原 `note_tier1_mutation` 语义——配对的
+    ///   generation 老化面由调用点以 `TableMutated` 另行声明）；
+    /// - [`InvalidationReason::Sweep`]：无条件 bump `tier1_epoch`，
+    ///   不动 generation（原 `note_tier1_sweep` 语义）。
+    ///
+    /// 白名单常量与编译器共用单源（`rtcl-parser::compiler`）；历史上
+    /// 的条件判断散在调用点外、无原因分类、新变异路径须记得叫对——
+    /// 本入口收拢后调用点只声明「发生了哪类变异」。
+    pub(crate) fn invalidate(&mut self, reason: InvalidationReason<'_>) {
+        match reason {
+            InvalidationReason::TableMutated => self.cmd.generation += 1,
+            InvalidationReason::Tier1LeafRenamed { key } => {
+                let leaf = key.rsplit("::").next().unwrap_or(key);
+                // 单源名单：rtcl-parser 的 `TIER1_FOLD_LEAVES`（编译器
+                // 折叠分派与失效代、M3 遮蔽探测三处共用）。
+                if rtcl_parser::compiler::TIER1_FOLD_LEAVES.contains(&leaf)
+                    || rtcl_parser::compiler::ASSOC_MATHOP_HEADS.contains(&leaf)
+                {
+                    self.tier1_epoch += 1;
+                }
+            }
+            InvalidationReason::Sweep => self.tier1_epoch += 1,
+        }
+    }
+}
+
+/// 失效原因分类（[`Interp::invalidate`] 的单一入口参数）。
+pub(crate) enum InvalidationReason<'a> {
+    /// 命令表变异（generic）：bump `cmd.generation`，age 掉全部解析
+    /// 缓存条目（原 `note_cmd_mutation` 调用面）。
+    TableMutated,
+    /// Tier1 折叠叶名遮蔽/复活面：`key` 为受变异影响的命令键（含
+    /// `::` 路径形与裸形），叶名在本入口内部提取并过白名单——白名单
+    /// 外的键零成本穿透（原 `note_tier1_mutation` 调用面）。
+    Tier1LeafRenamed { key: &'a str },
+    /// 粗失效：namespace/对象树 teardown、`::` 根清退、trace 世界切
+    /// 换等受影响命令名不值得枚举的面（原 `note_tier1_sweep` 面）。
+    Sweep,
 }
 
 #[cfg(test)]

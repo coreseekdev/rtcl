@@ -248,26 +248,20 @@ impl Interp {
         // catchable 错误而非栈溢出（wasm 面栈溢出 = 实例不可用的
         // trap，见 default_max_call_depth 注）。
         self.stack_guard()?;
-        let saved_lexical = self.lexical_body;
-        self.lexical_body = std::mem::take(&mut self.next_eval_lexical);
-        // 文件执行语境逐单元消费：武装位只覆盖最外层文件单元；嵌套
-        // eval/catch 体/循环体单元回到编译语境（tclsh：TclEvalEx 逐命令
-        // 语义）。
-        let saved_file_ctx = self.in_file_script;
-        let was_file_armed = std::mem::take(&mut self.file_script_armed);
-        self.in_file_script = was_file_armed;
-        // A fresh unit is a non-proc context (tclsh compiles eval'd texts
-        // as standalone units with no compiledLocals): commands inside
-        // must not see the enclosing proc context — a catch body here is
-        // its own dispatched unit, not an inlined one.
-        let saved_inl = self.in_locals_unit;
-        self.in_locals_unit = false;
+        // P2 目标形态 3（specs/P2-INTERP-COMPONENTS.md 耦合族第 10 条）：
+        // 单元语境三对（lexical_body + next_eval_lexical 武装位消费 /
+        // in_locals_unit / in_file_script + file_script_armed 武装位
+        // 消费）收敛为 RAII 守卫单点 Drop——原入口快照 + 五臂助手
+        // 6 处出口恢复全部由守卫覆盖（早退/?/parse 失败臂同点恢复，
+        // 语义逐字等价；panic 展开时守卫恢复、手工对不恢复——宿主
+        // catch_unwind 复用面更干净，正常路径字节面不变）。
+        let mut unit_ctx = super::ctx_guard::UnitCtxGuard::arm(self);
         // TIP #280: when the script carries invisible continuation-line
         // offsets (`cl_locs.is_some()`), bypass string-only bytecode caches
         // and compile with `cl_locs` directly so identical cooked texts with
         // different continuation tables never alias.
         if let Some(cl) = cl_locs {
-            return self.eval_impl_with_cl(script, cl, saved_lexical, saved_inl, saved_file_ctx);
+            return unit_ctx.eval_impl_with_cl(script, cl);
         }
         // Bytecode fast path — the same gate as proc bodies (Site A).
         // 帧重优化批（task/frame）：本函数是 concat 词求值每层驻留链的
@@ -281,9 +275,9 @@ impl Interp {
         // F4 诊断模式：小单元同样旁路 bytecode_cache，落到
         // eval_impl_uncached 按请求编译即弃。
         if script.len() <= parse_cache_max_script() && !super::vm_exec::vm_diag_mode() {
-            let code = match self.cc.bytecode_cache.get(script).map(Rc::clone) {
-                Some(code) if !code.fallback && super::vm_exec::bytecode_applicable(self) => {
-                    if code.epoch == self.tier1_epoch {
+            let code = match unit_ctx.cc.bytecode_cache.get(script).map(Rc::clone) {
+                Some(code) if !code.fallback && super::vm_exec::bytecode_applicable(&mut *unit_ctx) => {
+                    if code.epoch == unit_ctx.tier1_epoch {
                         Some(code)
                     } else {
                         // D3 F3：epoch 失配的缓存单元重编译（同一 parse
@@ -291,13 +285,7 @@ impl Interp {
                         // 齐），换入 bytecode_cache 取代失效条目——不再
                         // 落树。重编译是每单元每世代一次（换入后后续
                         // eval 走缓存）；fallback / trace 照旧落树。
-                        return self.eval_impl_recompile(
-                            script,
-                            code,
-                            saved_lexical,
-                            saved_inl,
-                            saved_file_ctx,
-                        );
+                        return unit_ctx.eval_impl_recompile(script, code);
                     }
                 }
                 _ => None,
@@ -308,8 +296,8 @@ impl Interp {
             // 重放（副作用落本 Interp 的表——实例隔离不变）。命中门
             // （!fallback + epoch 相等）与 per-Interp 缓存命中门同构。
             let code = code.or_else(|| {
-                if self.boot_snapshot_eligible() {
-                    super::boot_snapshot::unit_lookup(script, self.tier1_epoch)
+                if unit_ctx.boot_snapshot_eligible() {
+                    super::boot_snapshot::unit_lookup(script, unit_ctx.tier1_epoch)
                 } else {
                     None
                 }
@@ -319,32 +307,22 @@ impl Interp {
                 // DynCalls and restores this unit's context itself
                 // (and re-establishes the proc-context signal per its
                 // own locals_mode).
-                return self.exec_unit_restore(&code, saved_lexical, saved_inl, saved_file_ctx);
+                return unit_ctx.exec_unit_restore(&code);
             }
         }
         // miss/冷路径：parse 装配（含 parse 失败前缀流）、缓存写入、F5
         // 尾——驻留链外执行，语义逐字保持。
-        self.eval_impl_uncached(script, saved_lexical, saved_inl, saved_file_ctx)
+        unit_ctx.eval_impl_uncached(script)
     }
 
     /// TIP #280 cold path: compile and execute a script carrying invisible
     /// continuation-line offsets (`cl`).
     #[inline(never)]
-    fn eval_impl_with_cl(
-        &mut self,
-        script: &str,
-        cl: Rc<[u32]>,
-        saved_lexical: bool,
-        saved_inl: bool,
-        saved_file_ctx: bool,
-    ) -> Result<Value> {
+    fn eval_impl_with_cl(&mut self, script: &str, cl: Rc<[u32]>) -> Result<Value> {
         let unit = match rtcl_parser::ScriptUnit::parse(script) {
             Ok(u) => u,
             Err(pe) => {
                 let r = self.eval_prefix_stream(script);
-                self.lexical_body = saved_lexical;
-                self.in_locals_unit = saved_inl;
-                self.in_file_script = saved_file_ctx;
                 return match r {
                     Some(e) => Err(e),
                     None => Err(self.seed_parse_error(script, &pe)),
@@ -357,7 +335,7 @@ impl Interp {
             &unit.commands,
             Some(cl),
         ));
-        self.exec_unit_restore(&code, saved_lexical, saved_inl, saved_file_ctx)
+        self.exec_unit_restore(&code)
     }
 
     /// 执行一个已编译单元并恢复调用单元语境（帧重优化批：eval/proc 体
@@ -367,40 +345,26 @@ impl Interp {
         &mut self,
         // perf-lint:expect(PERF009, reason = "forwards shared ByteCode Rc identity to exec_bytecode")
         code: &Rc<rtcl_parser::ByteCode>,
-        saved_lexical: bool,
-        saved_inl: bool,
-        saved_file_ctx: bool,
     ) -> Result<Value> {
-        let r = super::vm_exec::exec_bytecode(self, code);
-        self.lexical_body = saved_lexical;
-        self.in_locals_unit = saved_inl;
-        self.in_file_script = saved_file_ctx;
-        r
+        // 语境恢复已收口调用方（eval_impl_cl）的 UnitCtxGuard 单点
+        // Drop（P2 目标形态 3）——本函数只保留执行驻留链出口职责。
+        super::vm_exec::exec_bytecode(self, code)
     }
 
     /// epoch 失配缓存体的重编译执行（原 eval_impl 快路径重编译臂，逐字
     /// 保持；unit 文本 = 缓存键 = `script`——bytecode 命中 ⇒ parse_cache
     /// 同族在席，查不到时理论不达面回落 F5 同款按请求编译）。
     #[inline(never)]
-    fn eval_impl_recompile(
-        &mut self,
-        script: &str,
-        stale: Rc<rtcl_parser::ByteCode>,
-        saved_lexical: bool,
-        saved_inl: bool,
-        saved_file_ctx: bool,
-    ) -> Result<Value> {
+    fn eval_impl_recompile(&mut self, script: &str, stale: Rc<rtcl_parser::ByteCode>) -> Result<Value> {
         crate::interp::dbgtrace::event("recompile_eval", "");
         let unit = match self.cc.parse_cache.get(script).cloned() {
             Some(rc) => rc,
             None => match rtcl_parser::ScriptUnit::parse(script) {
                 Ok(unit) => Rc::new(unit),
                 Err(_) => {
-                    // 理论不达（诊断模式根本不进快路径）：语境恢复后按
-                    // 空结果退出，形状对齐 F4 关断面的旧行为半径。
-                    self.lexical_body = saved_lexical;
-                    self.in_locals_unit = saved_inl;
-                    self.in_file_script = saved_file_ctx;
+                    // 理论不达（诊断模式根本不进快路径）：语境恢复由
+                    // UnitCtxGuard 出口 Drop 承担（同点），按空结果退出，
+                    // 形状对齐 F4 关断面的旧行为半径。
                     return Ok(Value::empty());
                 }
             },
@@ -414,19 +378,13 @@ impl Interp {
         self.const_pool_insert(&fresh);
         self.cc.bytecode_cache
             .insert(Rc::clone(&unit.source), Rc::clone(&fresh));
-        self.exec_unit_restore(&fresh, saved_lexical, saved_inl, saved_file_ctx)
+        self.exec_unit_restore(&fresh)
     }
 
     /// miss/冷路径：parse 装配（含 parse 失败前缀流）、缓存写入、F5 按
     /// 请求编译执行（原 eval_impl 的对应余部，逐字保持）。
     #[inline(never)]
-    fn eval_impl_uncached(
-        &mut self,
-        script: &str,
-        saved_lexical: bool,
-        saved_inl: bool,
-        saved_file_ctx: bool,
-    ) -> Result<Value> {
+    fn eval_impl_uncached(&mut self, script: &str) -> Result<Value> {
         // Parse-tree cache: parsing is a pure function of the text, so a
         // cached tree is interchangeable with a fresh parse — substitutions
         // all happen after parse, and the AST retains each command's
@@ -463,9 +421,6 @@ impl Interp {
                         // 失败点再抛同一 parse 错误。文件语境下前缀带文
                         // 件级帧（in_file_script 已按武装位置位）。
                         let r = self.eval_prefix_stream(script);
-                        self.lexical_body = saved_lexical;
-                        self.in_locals_unit = saved_inl;
-                        self.in_file_script = saved_file_ctx;
                         return match r {
                             Some(e) => Err(e),
                             // 理论不达(整体 parse 已失败,流式重放应在同
@@ -531,7 +486,7 @@ impl Interp {
                 _ => None,
             };
             if let Some(code) = hit {
-                return self.exec_unit_restore(&code, saved_lexical, saved_inl, saved_file_ctx);
+                return self.exec_unit_restore(&code);
             }
         }
         // F5/F4/步骤 6a：一切门未中的单元按请求编译执行（同一形状决策
@@ -545,11 +500,8 @@ impl Interp {
         // 现，万一未来白名单外的形状出现按字节码执行（单引擎后无树面
         // 可落）。
         let code = Self::compile_eval_unit(self, &unit.source, &unit.commands);
-        let r = super::vm_exec::exec_bytecode(self, &Rc::new(code));
-        self.lexical_body = saved_lexical;
-        self.in_locals_unit = saved_inl;
-        self.in_file_script = saved_file_ctx;
-        r
+        // 语境恢复 = UnitCtxGuard 出口 Drop（单点，见 eval_impl_cl）。
+        super::vm_exec::exec_bytecode(self, &Rc::new(code))
     }
 
     /// Evaluate a script the enclosing unit's compiler would have INLINED
@@ -582,27 +534,22 @@ impl Interp {
         cl_locs: Option<Rc<[u32]>>,
     ) -> Result<Value> {
         // 编译语境（tclsh 内联 catch 体）：文件级逐命令帧不适用。
-        let saved_file_ctx = self.in_file_script;
-        self.in_file_script = false;
-        self.eval_depth += 1;
+        // P2 目标形态 3：in_file_script/eval_depth 对改 RAII 守卫
+        // （原两出口恢复收敛为单点 Drop）。
+        let mut body_ctx = super::ctx_guard::CatchBodyGuard::arm(self);
         let unit = match rtcl_parser::ScriptUnit::parse(script) {
             Ok(unit) => unit,
             Err(pe) => {
-                self.in_file_script = saved_file_ctx;
-                self.eval_depth -= 1;
-                return Err(self.seed_parse_error(script, &pe));
+                return Err(body_ctx.seed_parse_error(script, &pe));
             }
         };
-        let mut code = Self::compile_eval_unit_cl(self, &unit.source, &unit.commands, cl_locs);
+        let mut code = Self::compile_eval_unit_cl(&mut *body_ctx, &unit.source, &unit.commands, cl_locs);
         code.lexical_ctx = true;
         // 体单元 = tclsh 内联 catch 体语义：foreach var-write PLAIN
         // （frameless，语料 gen_lmap-4.15 + vm_exec 钉形测试同面）——
         // 编译期 framed 按分派语境置真，此处翻转。
         code.foreach_infos_set_frameless();
-        let r = super::vm_exec::exec_bytecode(self, &Rc::new(code));
-        self.in_file_script = saved_file_ctx;
-        self.eval_depth -= 1;
-        r
+        super::vm_exec::exec_bytecode(&mut *body_ctx, &Rc::new(code))
     }
 
     /// Evaluate a command body held as a [`Value`] — the per-iteration

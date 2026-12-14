@@ -45,6 +45,9 @@ pub(crate) mod tclhash;
 /// P2 组件分解（specs/P2-INTERP-COMPONENTS.md）：Interp 单体字段的
 /// 组件化载体——按勘定批次逐组件迁入。
 pub(crate) mod components;
+/// P2 目标形态 3：eval 上下文 RAII 守卫（原手工 save/restore 对的
+/// 单点 Drop 收敛）。
+pub(crate) mod ctx_guard;
 pub(crate) mod dbgtrace;
 pub(crate) mod cmd_table;
 pub(crate) mod tip280;

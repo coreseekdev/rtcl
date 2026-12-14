@@ -603,12 +603,8 @@ impl Interp {
             // executors (tree-walk eval, exec_bytecode's entry_offset)
             // would otherwise inherit it and mis-number the callee's
             // frames (min4: `(procedure "P" line 3)` instead of line 1).
-            let saved_body_offset = self.line_offset;
-            self.line_offset = 0;
             // proc 体 = 编译语境（tclsh 编译单元，体错误无文件级逐命令
             // 帧）——文件执行语境在此截止。
-            let saved_file_ctx = self.in_file_script;
-            self.in_file_script = false;
             body_entered = true;
             // A named proc's body compiled once at `proc` time runs
             // op-by-op here — same errors, same frames, no per-call
@@ -624,19 +620,25 @@ impl Interp {
             //（TclClearRootEnsemble 回调）——体内嵌套命令的 arity 错误
             // 以自身调用词渲染（{n outer} → "inner a"，非 "n outer a"）。
             // 体退出恢复，外层作用域出口的 render 仍见本层状态。
-            let saved_ens_rewrite = self.ens_rewrite.take();
-            let mut result = match &effective {
+            // P2 目标形态 3：proc 体三对语境（line_offset→0 /
+            // in_file_script→false / ens_rewrite take——tclsh
+            // TclClearRootEnsemble 律）改块级 RAII 守卫。恢复点 =
+            // 体执行块出口（与原三行恢复同点）；守卫外的 tailcall
+            // 标记/回写面逐字保持。panic 展开时守卫照常恢复。
+            let mut result = {
+                let mut body_ctx = super::ctx_guard::ProcBodyGuard::arm(self);
+                match &effective {
                 Some(code) => {
                     // M2 seam: the process-level JIT hook (if installed)
                     // gets first shot at this body; None keeps the
                     // bytecode executor.  All downstream decoding (ret /
                     // (procedure …) frames / break conversion) is shared.
                     if code.jit_skip.get() {
-                        super::vm_exec::exec_bytecode(self, code)
+                        super::vm_exec::exec_bytecode(&mut *body_ctx, code)
                     } else {
-                        match super::vm_exec::proc_body_executor(self, code) {
+                        match super::vm_exec::proc_body_executor(&mut *body_ctx, code) {
                             Some(r) => r,
-                            None => super::vm_exec::exec_bytecode(self, code),
+                            None => super::vm_exec::exec_bytecode(&mut *body_ctx, code),
                         }
                     }
                 }
@@ -654,17 +656,15 @@ impl Interp {
                 // recorded follow-up, not this change).
                 _ => {
                     if def.compiled.is_some() {
-                        self.next_eval_lexical = true;
+                        body_ctx.next_eval_lexical = true;
                     }
                     // 树遍历回落点（诊断写点）：编译体在席但门未过
                     // （F3 后仅 trace/手动关断/fallback/重编译拒绝）。
                     crate::interp::dbgtrace::event("tf_proc", "");
-                    self.eval(&def.body)
+                    body_ctx.eval(&def.body)
+                }
                 }
             };
-            self.ens_rewrite = saved_ens_rewrite;
-            self.line_offset = saved_body_offset;
-            self.in_file_script = saved_file_ctx;
 
             // A tailcall whose completion an inner catch consumed leaves
             // the frame marker armed: it still fires at body end and

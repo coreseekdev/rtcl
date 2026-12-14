@@ -492,18 +492,25 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 面不再看调用名形状（原逐位点 ends_with 判别式退役）。set/
     // restore 配对（A1-b 后载体 = Interp::ens_rewrite）；actual <
     // inserted 的放弃守卫由 render 侧同律。
-    let saved_rewrite = interp.ens_rewrite.take();
-    interp.ens_rewrite = Some(crate::error::EnsRewrite {
-        source: vec![invoked.to_string()],
-        removed: 1,
-        inserted: 1,
-        arg_positions: Vec::new(),
-    });
-    // WrongArgsMsg 族（array/dict/zlib/binary——D1 主体构造侧统一）
-    // 的拆分形头来源：Some(调用名) = 拆分形。
-    let saved_split_head = interp.ns_split_head.take();
-    interp.ns_split_head = Some(invoked.to_string());
-    let out = match fam {
+    // P2 目标形态 3：根 ensemble 改写 + 拆分形头双语境改嵌套块级
+    // RAII 守卫。两字段不相交、恢复点后无读取（out 直接返回）——
+    // 嵌套退出序与原恢复序无观察差；wrong-args 的即席渲染仍在
+    // map_err 内、守卫在席时执行（原注释约束逐字保持）。
+    let out = {
+        let mut rw_ctx = crate::interp::ctx_guard::EnsRewriteGuard::arm(interp);
+        let interp = &mut *rw_ctx;
+        interp.ens_rewrite = Some(crate::error::EnsRewrite {
+            source: vec![invoked.to_string()],
+            removed: 1,
+            inserted: 1,
+            arg_positions: Vec::new(),
+        });
+        // WrongArgsMsg 族（array/dict/zlib/binary——D1 主体构造侧统一）
+        // 的拆分形头来源：Some(调用名) = 拆分形。
+        let mut head_ctx = crate::interp::ctx_guard::NsSplitHeadGuard::arm(interp);
+        let interp = &mut *head_ctx;
+        interp.ns_split_head = Some(invoked.to_string());
+        match fam {
         "array" => array::cmd_array(interp, &a),
         "binary" => binary::cmd_binary(interp, &a),
         "info" => oo::cmd_info_entry(interp, &a),
@@ -572,9 +579,8 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // D1：wrong-args 于作用域内即席渲染（头 = 拆分调用名）——
         // restore 后渲染则状态已清、头回平面形（首批实测回归案）。
         super::commands::namespace::render_ens_wrong_args(interp, normalized)
-    });
-    interp.ens_rewrite = saved_rewrite;
-    interp.ns_split_head = saved_split_head;
+        })
+    };
     out
 }
 

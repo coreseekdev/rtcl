@@ -2,7 +2,7 @@
 //! CmdId dispatch.
 
 use super::eval;
-use super::Interp;
+use super::{Interp, InvalidationReason};
 use crate::command::{CommandFunc, CommandCategory, CommandMeta};
 use crate::error::{Error, ErrorCode, Result};
 use crate::value::Value;
@@ -772,7 +772,7 @@ impl Interp {
             help: entry.help,
             split: None,
         });
-        self.note_cmd_mutation();
+        self.invalidate(InvalidationReason::TableMutated);
     }
 
     /// Register all built-in commands from the master table.
@@ -952,8 +952,9 @@ impl Interp {
     /// 内建名 → 内建本体 fn（M3 遮蔽感知折叠的判别基准）：`commands`
     /// 表的同名条目 fn 与此相同 = 内建自身注册（register_builtins 落
     /// 表，非遮蔽）；不同 = 注册后的覆盖（宿主 register_command /
-    /// alias dispatcher / oo 对象命令——都会经 note_tier1_mutation
-    /// bump，扫描期仍在册者即活遮蔽）。与 register_builtins 同表集
+    /// alias dispatcher / oo 对象命令——都会经
+    /// invalidate(Tier1LeafRenamed) bump，扫描期仍在册者即活遮蔽）。
+    /// 与 register_builtins 同表集
     /// 同 cfg 门。
     ///
     /// 探针走 [`Interp::canonical_builtins`] 合并底表（首探惰性构建
@@ -1119,8 +1120,8 @@ impl Interp {
         // A host command shadowing a Tier-1 name (`set`/`if`/…) must
         // retire compiled bodies' inline folds, like the script-side
         // define paths do.
-        super::vm_exec::note_tier1_mutation(self, name);
-        self.note_cmd_mutation();
+        self.invalidate(InvalidationReason::Tier1LeafRenamed { key: name });
+        self.invalidate(InvalidationReason::TableMutated);
     }
 
     /// Register an external command with metadata (usage + help).
@@ -1135,8 +1136,8 @@ impl Interp {
         }
         self.command_categories.insert(name.to_string(), CommandCategory::Extension);
         self.command_meta.insert(name.to_string(), meta);
-        super::vm_exec::note_tier1_mutation(self, name);
-        self.note_cmd_mutation();
+        self.invalidate(InvalidationReason::Tier1LeafRenamed { key: name });
+        self.invalidate(InvalidationReason::TableMutated);
     }
 
     pub fn delete_command(&mut self, name: &str) -> Result<()> {
@@ -1145,8 +1146,8 @@ impl Interp {
         }
         self.command_categories.remove(name);
         self.command_meta.remove(name);
-        super::vm_exec::note_tier1_mutation(self, name);
-        self.note_cmd_mutation();
+        self.invalidate(InvalidationReason::Tier1LeafRenamed { key: name });
+        self.invalidate(InvalidationReason::TableMutated);
         Ok(())
     }
 

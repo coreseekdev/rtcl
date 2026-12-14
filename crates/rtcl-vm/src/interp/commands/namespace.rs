@@ -14,7 +14,7 @@
 //!   form; delete/forget/import have their own wordings.
 
 use crate::error::{Error, ErrorCode, Result};
-use crate::interp::Interp;
+use crate::interp::{Interp, InvalidationReason};
 use crate::interp::Rc;
 use crate::interp::commands::proc::move_alias_origins;
 use crate::value::Value;
@@ -606,7 +606,7 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp.command_meta.remove(k);
                     interp.note_delete_command(k);
                 }
-                interp.note_cmd_mutation();
+                interp.invalidate(InvalidationReason::TableMutated);
             }
             // D1 步骤 1：purge 经 global_purge_prefix（arena 枚举 + 逐
             // 键双删，数组位/元素计数随键清理——与旧 globals.keys() 扫
@@ -1195,8 +1195,8 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         // The dying tree may have held a Tier1-named command — a coarse
         // sweep bump is cheaper than enumerating what just went away.
-        super::super::vm_exec::note_tier1_sweep(interp);
-        interp.note_cmd_mutation();
+        interp.invalidate(InvalidationReason::Sweep);
+        interp.invalidate(InvalidationReason::TableMutated);
         // Deferred nuke (outside delete): the entity tables go away now
         // that every delete trace has returned — children/enums stop
         // listing it and resolution paths lose the tree (tclsh unlinks the
@@ -1232,8 +1232,8 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.global_insert("errorInfo".to_string(), v);
         }
         interp.clear_compile_caches();
-        interp.note_cmd_mutation();
-        super::super::vm_exec::note_tier1_sweep(interp);
+        interp.invalidate(InvalidationReason::TableMutated);
+        interp.invalidate(InvalidationReason::Sweep);
     }
     Ok(Value::empty())
 }
@@ -1886,7 +1886,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
         for key in removes {
-            super::super::vm_exec::note_tier1_mutation(interp, &key);
+            interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &key });
             if let Some(def) = interp.cmd.proc_remove(&key) {
                 interp.purge_proc_artifacts(&def);
             }
@@ -1898,12 +1898,12 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if std::env::var_os("RTCL_X12_DBG").is_some() {
                 eprintln!("X12DBG bind target={} full={}", target, full_name);
             }
-            super::super::vm_exec::note_tier1_mutation(interp, &target);
+            interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &target });
             if interp.cmd.alias_insert(target.clone(), full_name).is_none() {
                 interp.note_new_command(&target);
             }
         }
-        interp.note_cmd_mutation();
+        interp.invalidate(InvalidationReason::TableMutated);
     }
 
     Ok(Value::empty())
@@ -1934,8 +1934,8 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             for alias in doomed {
                 interp.cmd_mutate(&alias, "")?;
             }
-            super::super::vm_exec::note_tier1_sweep(interp);
-            interp.note_cmd_mutation();
+            interp.invalidate(InvalidationReason::Sweep);
+            interp.invalidate(InvalidationReason::TableMutated);
             continue;
         }
         let qualified = qualify(interp.syms.borrow().get(cur), p);
@@ -1988,8 +1988,8 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         for alias in doomed {
             interp.cmd_mutate(&alias, "")?;
         }
-        super::super::vm_exec::note_tier1_sweep(interp);
-        interp.note_cmd_mutation();
+        interp.invalidate(InvalidationReason::Sweep);
+        interp.invalidate(InvalidationReason::TableMutated);
     }
     Ok(Value::empty())
 }
@@ -2053,10 +2053,10 @@ fn ns_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         path.push(require_ns(interp, e.as_str())?);
     }
     interp.ns_command_path.insert(cur, path);
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::TableMutated);
     // The compile-time mathop fold set resolves through the namespace
     // path; changing the path invalidates cached units/proc bodies.
-    crate::interp::vm_exec::note_tier1_sweep(interp);
+    interp.invalidate(InvalidationReason::Sweep);
     Ok(Value::empty())
 }
 
@@ -2374,8 +2374,8 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
     // ensemble create}`）即从折叠 op 的下方遮蔽内建。不 bump 的窗口：
     // 既有编译单元的折叠 incr 继续写变量，分派面却已解析到 ensemble
     // （h3 探针定谳：tclsh/树遍历报 unknown subcommand，interp/jit=n=6）。
-    // note_tier1_mutation 自带叶名过滤——非 Tier1 名的 ensemble 零成本。
-    super::super::vm_exec::note_tier1_mutation(interp, &name);
+    // invalidate(Tier1LeafRenamed) 自带叶名过滤——非 Tier1 名的 ensemble 零成本。
+    interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &name });
     // tclsh's ensemble create replaces an existing command of that name
     // (`proc e f {}` then `namespace ensemble create -command e`).
     let bare = name.trim_start_matches("::").to_string();
@@ -2387,7 +2387,7 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
     if interp.cmd.ensemble_insert(name.clone(), Rc::new(def)).is_none() {
         interp.note_new_command(&name);
     }
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::TableMutated);
     Ok(Value::empty())
 }
 
@@ -3266,7 +3266,7 @@ fn materialize_family_ensemble(interp: &mut Interp, key: &str) {
     def.set_map(map);
     interp.cmd.ensemble_insert(key.to_string(), Rc::new(def));
     interp.note_new_command(key);
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::TableMutated);
 }
 
 fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -3492,7 +3492,7 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
-        interp.note_cmd_mutation();
+        interp.invalidate(InvalidationReason::TableMutated);
         i += 2;
     }
     Ok(Value::empty())

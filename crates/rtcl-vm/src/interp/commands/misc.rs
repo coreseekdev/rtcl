@@ -2,7 +2,7 @@
 
 use crate::error::{Error, Result};
 use crate::ErrorCode;
-use crate::interp::Interp;
+use crate::interp::{Interp, InvalidationReason};
 use crate::value::Value;
 use rtcl_parser::Compiler;
 
@@ -5271,7 +5271,7 @@ pub fn cmd_load_icu(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 split: None,
             },
         );
-        interp.note_cmd_mutation();
+        interp.invalidate(InvalidationReason::TableMutated);
     }
     Ok(Value::empty())
 }

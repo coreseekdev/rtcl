@@ -30,7 +30,7 @@ use std::rc::Rc;
 
 use crate::command::{CommandCategory, CommandFunc};
 use crate::error::{Error, ErrorCode, Result};
-use crate::interp::{EnsembleDef, Interp, ProcDef};
+use crate::interp::{EnsembleDef, InvalidationReason, Interp, ProcDef};
 use crate::value::Value;
 
 use super::list::strict_list;
@@ -963,7 +963,7 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
             holder.command_meta.remove(&cmd);
             holder.note_delete_command(&cmd);
         }
-        holder.note_cmd_mutation();
+        holder.invalidate(InvalidationReason::TableMutated);
     }
     Ok(())
 }
@@ -1038,7 +1038,7 @@ fn make_safe(child: &mut Interp) {
         );
         child.cmd.builtin_insert(name.clone(), cross_alias_dispatch);
         child.note_new_command(&name);
-        child.note_cmd_mutation();
+        child.invalidate(InvalidationReason::TableMutated);
     }
 }
 
@@ -1292,7 +1292,7 @@ impl Interp {
         self.command_categories.remove(&key);
         self.command_meta.remove(&key);
         self.note_delete_command(&key);
-        self.note_cmd_mutation();
+        self.invalidate(InvalidationReason::TableMutated);
     }
 
     /// The key the alias `name` is under: the name, or — once it was
@@ -1372,11 +1372,11 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 在内），序表账面保持一致。
             interp.cmd.ensemble_insert(name.to_string(), Rc::clone(&d));
             interp.note_new_command(name);
-            interp.note_cmd_mutation();
+            interp.invalidate(InvalidationReason::TableMutated);
             let r = interp.dispatch_values(args);
             interp.cmd.ensemble_remove(name);
             interp.note_delete_command(name);
-            interp.note_cmd_mutation();
+            interp.invalidate(InvalidationReason::TableMutated);
             r
         }
         // X11 余段：Virtual（tcl:*）无实体命令——invokehidden 之 =
@@ -2199,7 +2199,7 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         {
             holder.note_new_command(&name);
         }
-        holder.note_cmd_mutation();
+        holder.invalidate(InvalidationReason::TableMutated);
     }
     // tclsh answers the path as it was written.
     Ok(Value::from_str(if given.is_some() {
@@ -2339,8 +2339,8 @@ fn alias_delete(interp: &mut Interp, path: &str, name: &str) -> Result<Value> {
         child.command_meta.remove(&key);
         child.note_delete_command(&key);
         child.alias_tokens.retain(|_, current| current.as_str() != key.as_str());
-        crate::interp::vm_exec::note_tier1_mutation(child, &key);
-        child.note_cmd_mutation();
+        child.invalidate(InvalidationReason::Tier1LeafRenamed { key: &key });
+        child.invalidate(InvalidationReason::TableMutated);
         Ok(Value::empty())
     })
 }
@@ -2430,7 +2430,7 @@ fn alias_create(
         }
         s.command_categories
             .insert(name.clone(), CommandCategory::Extension);
-        s.note_cmd_mutation();
+        s.invalidate(InvalidationReason::TableMutated);
         Ok(Value::from_str(&name))
     })
 }

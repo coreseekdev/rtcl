@@ -19,7 +19,7 @@
 //! bodies, loop bodies, `if` arms) suspend at any depth.
 
 use crate::error::{Error, ErrorCode, Result};
-use crate::interp::Interp;
+use crate::interp::{Interp, InvalidationReason};
 use crate::value::Value;
 
 /// What the suspended `yield`/`yieldto` handed across the boundary.
@@ -145,13 +145,13 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     {
         interp.note_new_command(&resume_name);
     }
-    interp.note_cmd_mutation();
+    interp.invalidate(InvalidationReason::TableMutated);
     // The resume command is a real command under that name: a coroutine
     // called `set` shadows the builtin exactly like `proc set` does, so
     // bodies compiled with an inlined `set` must stop trusting the fold
     // (`coroutine set apply {{} {yield 99}}` then `proc p {} {set x 1}`
     // still ran the builtin inline where tclsh reports the wrong # args).
-    super::super::vm_exec::note_tier1_mutation(interp, &resume_name);
+    interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &resume_name });
 
     let mut invocation: Vec<Value> = vec![args[2].clone()];
     invocation.extend(args[3..].iter().cloned());
@@ -330,7 +330,7 @@ pub(crate) fn destroy_record(interp: &mut Interp, name: &str) {
         removed = true;
     }
     if removed {
-        interp.note_cmd_mutation();
+        interp.invalidate(InvalidationReason::TableMutated);
     }
 }
 

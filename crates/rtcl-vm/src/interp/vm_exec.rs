@@ -20,7 +20,7 @@
 //! honouring `err_from_subst`) or the dispatch branch (everything else).
 
 use super::util::has_ns_sep;
-use super::{CmdSites, InvalidationReason, Interp, Rc};
+use super::{CmdSites, Interp, Rc};
 use crate::error::{Error, Result};
 use crate::value::Value;
 use rtcl_parser::{ByteCode, Compiler, OpCode};
@@ -146,24 +146,6 @@ pub(crate) fn recompile_stale_body(
         }
     }
     Some(fresh)
-}
-
-/// Bump [`Interp::tier1_epoch`] when `key`'s leaf name matches one of the
-/// inline-folded Tier1 commands.  Only these names can be shadowed out
-/// from under a compiled body — everything else in the bytecode goes
-/// through dispatch (`Call`/`DynCall`) and re-resolves per call.
-pub(crate) fn note_tier1_mutation(interp: &mut Interp, key: &str) {
-    // P1：收缩为 [`Interp::invalidate`] 的转发壳（叶名提取 + 白名单
-    // 裁决已收进单点失效入口）；调用点改写完成后本函数退役。
-    interp.invalidate(InvalidationReason::Tier1LeafRenamed { key });
-}
-
-/// An unconditional epoch bump for a coarse mutation (namespace / object
-/// tree teardown) whose affected command names aren't worth enumerating.
-pub(crate) fn note_tier1_sweep(interp: &mut Interp) {
-    // P1：收缩为 [`Interp::invalidate`] 的转发壳；调用点改写完成后
-    // 本函数退役。
-    interp.invalidate(InvalidationReason::Sweep);
 }
 
 /// Programmatic engine switch (the CLI's `--no-bytecode`, embedders'
@@ -5746,7 +5728,7 @@ impl Interp {
     /// 形状指纹论证：`tier1_epoch == 0` ⟹ 本 Interp 无任何 Tier1 遮蔽
     /// 与 rename-away 缺名——一切遮蔽形态的登记（proc 定义/rename 双键/
     /// alias/hide/import/ensemble/namespace 清扫）都经
-    /// [`note_tier1_mutation`]/[`note_tier1_sweep`] bump（M3 单源纪律），
+    /// [`Interp::invalidate`] bump（M3 单源纪律），
     /// 新 Interp 构造即 epoch 0。故门内条件（预置窗口 + epoch 0 + 无
     /// trace + 无诊断旁路 + JIT 钩子缺席）下 `compile_eval_unit`/
     /// `compile_proc_body` 的全部输入 = (键文本, 恒定形状)——编译输出

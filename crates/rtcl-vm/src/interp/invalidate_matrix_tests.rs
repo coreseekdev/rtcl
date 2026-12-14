@@ -9,10 +9,11 @@
 //! - `cmd.generation`：解析缓存/CmdSite token 老化面，消费全为相等比较；
 //! - `tier1_epoch`：Tier1 折叠世界代，消费全为 `code.epoch == tier1_epoch`
 //!   相等比较；boot 后恒 0（形状指纹，vm_exec `bytecode_applicable`）。
-//! - `note_tier1_mutation` 只 bump epoch（叶名白名单过滤），不动
-//!   generation——配对的 generation bump 在调用点；
-//! - `note_tier1_sweep` 只无条件 bump epoch（teardown/trace 世界切换），
-//!   不动 generation；
+//! - `invalidate(Tier1LeafRenamed)`（原 `note_tier1_mutation`）只 bump
+//!   epoch（叶名白名单过滤），不动 generation——配对的 generation
+//!   bump 在调用点；
+//! - `invalidate(Sweep)`（原 `note_tier1_sweep`）只无条件 bump epoch
+//!   （teardown/trace 世界切换），不动 generation；
 //! - execution trace 的 add/remove 是仅有的「epoch bump 但不动命令表」
 //!   变异面（gen +0 行）。
 

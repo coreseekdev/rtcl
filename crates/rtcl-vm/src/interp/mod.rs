@@ -2626,7 +2626,7 @@ impl Interp {
         // ::tcl::history 不在本路径清退面）且保留全史布局——两者枚举
         // 序都不同。CommandTable::prune_order_replay 复刻旧语义。
         self.cmd.prune_order_replay(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>());
-        self.note_cmd_mutation();
+        self.invalidate(InvalidationReason::TableMutated);
     }
 
     /// Whether we are inside a procedure scope.
@@ -2649,7 +2649,7 @@ impl Interp {
     }
 
     /// Resolution-cache insert (miss path only — the full chain just ran).
-    /// `note_cmd_mutation` bumps make stale entries miss, so an insert
+    /// `invalidate(TableMutated)` bumps make stale entries miss, so an insert
     /// here always overwrites with a fresh verdict for the same key.
     pub(crate) fn cmd_cache_put(&mut self, name: &str, target: ResolvedCmd) {
         const CMD_CACHE_MAX: usize = 8192;
@@ -2771,15 +2771,6 @@ impl Interp {
         self.const_pool
             .get(&(code as *const ByteCode as usize))
             .map(|e| (Rc::clone(&e.values), Rc::clone(&e.sites)))
-    }
-
-    /// A command table (`entries` — the unified table) is about to
-    /// change / has just changed: age every
-    /// resolution-cache entry out at once.  Cheap by construction — call
-    /// it from every mutation site; resolution-affecting mutations never
-    /// sit in hot loops.
-    pub(crate) fn note_cmd_mutation(&mut self) {
-        self.invalidate(InvalidationReason::TableMutated);
     }
 
     /// P1 单点失效入口（ARCH-TODO「Interp 状态骨架」）：一切命令表 /

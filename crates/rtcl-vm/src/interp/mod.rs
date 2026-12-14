@@ -953,6 +953,11 @@ pub struct Interp {
     /// 设 `::tcl::tm::UnknownHandler ::tclPkgUnknown`，tm 集成入口）。
     #[cfg(feature = "package")]
     pub(crate) package_unknown_handler: Option<String>,
+    /// provide 在册标记（tclPkg.c Package.clientData：SelectPackage
+    /// 执行 ifneeded 脚本前置 versionToProvide，循环依赖检测 +
+    /// 不良装载除账用；N1 package-3.27..3.30 钉形）。
+    #[cfg(feature = "package")]
+    pub(crate) package_inprogress: HashMap<String, String>,
     /// Current namespace ("::") at the global level.  `Rc<str>` — a proc
     /// call swaps this to the definition namespace and back, and the swap
     /// is a refcount bump rather than a heap copy; same for the frame's
@@ -1576,11 +1581,20 @@ impl Interp {
             #[cfg(feature = "package")]
             pkg_sourcing_pkgindex: None,
             #[cfg(feature = "package")]
-            package_prefer: "stable".to_string(),
+            // tclBasic.c:930（TIP #268，final release）：环境变量
+            // TCL_PKG_PREFER_LATEST 在席（值无关）→ 新 interp 默认
+            // latest；否则 stable（package-13.1 钉形）。
+            package_prefer: if std::env::var_os("TCL_PKG_PREFER_LATEST").is_some() {
+                "latest".to_string()
+            } else {
+                "stable".to_string()
+            },
             #[cfg(feature = "package")]
             package_files: HashMap::default(),
             #[cfg(feature = "package")]
             package_unknown_handler: None,
+            #[cfg(feature = "package")]
+            package_inprogress: HashMap::default(),
             current_namespace: syms.intern("::"),
             cmd_lookup_ns: None,
             cmd_lookup_in: None,

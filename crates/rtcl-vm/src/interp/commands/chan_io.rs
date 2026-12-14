@@ -183,6 +183,19 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let path = args[1].as_str();
     let mode = if args.len() >= 3 { args[2].as_str() } else { "r" };
+    // NUL 名（filesystem-6.34 oracle 钉形 2026-12-14）：`couldn't open
+    // "foo\0": filename is invalid on this platform`，EC **无**（NONE
+    // ——open 的平台名检查不装 POSIX 载荷）。
+    if path.contains('\0') {
+        super::list::set_error_code(interp, ec::NONE);
+        return Err(Error::runtime(
+            format!(
+                "couldn't open \"{}\": filename is invalid on this platform",
+                path
+            ),
+            crate::error::ErrorCode::Io,
+        ));
+    }
     // 权限位（Tcl_OpenObjCmd 律：legacy "0"-前缀 → 八进制补 0o 前缀
     // 再 GetInt；否则 GetInt——io-40.2 0o600 形；上限 0o7777）。
     let permissions: Option<u32> = if args.len() == 4 {

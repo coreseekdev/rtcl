@@ -42,6 +42,11 @@ pub(crate) fn errno_text(code: i32) -> Option<(&'static str, &'static str)> {
         // 缀 + POSIX EC）与字节透明编码写不可表示字符（iocmd-12.10.1
         // 通道写转换失败面）；文案 = glibc strerror(EILSEQ) 原样。
         84 => ("invalid or incomplete multibyte or wide character", "EILSEQ"),
+        // EFAULT/ENOTTY（oracle 钉形 2026-12-14）：内嵌 NUL 路径的 C
+        // syscall 工件（stat/unlink/rename/copy 家族 EFAULT、mkdir
+        // ENOTTY——fileSystem.test 6.34 家族探针）。
+        14 => ("bad address", "EFAULT"),
+        25 => ("inappropriate ioctl for device", "ENOTTY"),
         _ => return None,
     })
 }
@@ -560,6 +565,114 @@ fn force_make_tree_writable(path: &str) {
 /// 文件类型名（tclUnixFCmd / Tcl_StatBuf 面）：link/directory/file/
 /// characterSpecial/blockSpecial/fifo/socket。
 #[cfg(feature = "file")]
+/// 路径含 NUL 字节的 C 侧 syscall 工件面（内核拒绝内嵌 NUL 路径；
+/// oracle 逐项钉形 2026-12-14，fileSystem.test 6.34 家族）：
+///   读类 stat/lstat/type/atime/size/mtime → EFAULT（`could not read`）
+///   delete → EFAULT（`error deleting`）；rename/copy 任一端 → EFAULT
+///   mkdir → ENOTTY（`can't create directory`）；open → 平台无效名
+///   （EC 无）；exists/readable 等谓词 → 恒 false（谓词面自然成立）。
+fn path_has_nul(p: &str) -> bool {
+    p.contains('\0')
+}
+
+/// 归一串的单轮链接解析（tclPathObj.c TclGetNormalizedPath 对位，
+/// filesystem-1.26/1.28 oracle 钉形 2026-12-14）：从根逐分量走盘——
+/// `..` 弹**已解析前缀**（链接分量先 splice 目标再弹——
+/// `dir2.link/..` 弹链目标尾分量，非链名）；中间分量命中符号链接读链
+/// splice（绝对目标直替前缀、相对目标拼当前前缀）；末分量不解析
+/// （`file normalize dir.link` 保留链名——1.1 钉形）。无链接命中 =
+/// None（调用方收束）。
+#[cfg(feature = "file")]
+fn resolve_links_once(host: &dyn crate::host::HostFs, norm: &str) -> Option<String> {
+    let absolute = norm.starts_with('/');
+    let comps: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    let mut cur: Vec<String> = Vec::new();
+    let mut changed = false;
+    let mut i = 0usize;
+    while i < comps.len() {
+        let comp = comps[i];
+        if comp == ".." {
+            if !cur.is_empty() {
+                cur.pop();
+            } else if !absolute {
+                cur.push("..".to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if comp == "." {
+            i += 1;
+            continue;
+        }
+        let cand = if absolute {
+            format!("/{}", {
+                let mut v = cur.clone();
+                v.push(comp.to_string());
+                v.join("/")
+            })
+        } else {
+            let mut v = cur.clone();
+            v.push(comp.to_string());
+            v.join("/")
+        };
+        // 末分量不解析；仅中间分量命中符号链接 splice。
+        let is_link = i + 1 < comps.len()
+            && host
+                .stat_full(&cand, false)
+                .map(|st| st.is_link)
+                .unwrap_or(false);
+        if !is_link {
+            cur.push(comp.to_string());
+            i += 1;
+            continue;
+        }
+        let target = host.read_link(&cand).ok()?;
+        changed = true;
+        if target.starts_with('/') {
+            cur = target
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+        } else {
+            for t in target.split('/').filter(|s| !s.is_empty()) {
+                cur.push(t.to_string());
+            }
+        }
+        i += 1;
+    }
+    if !changed {
+        return None;
+    }
+    Some(if absolute {
+        format!("/{}", cur.join("/"))
+    } else {
+        cur.join("/")
+    })
+}
+
+/// `file type` 名（tclCmdAH.c FileTypeCmd 对位）：lstat 位优先（link
+/// 面），其余按 mode 类型位（directory/characterSpecial/blockSpecial/
+/// fifo/socket/file）。
+fn glob_type_name_of(st: &crate::host::FsStat) -> &'static str {
+    if st.is_link {
+        return "link";
+    }
+    match st.mode & 0xF000 {
+        0x4000 => "directory",
+        0x2000 => "characterSpecial",
+        0x6000 => "blockSpecial",
+        0x1000 => "fifo",
+        0xC000 => "socket",
+        _ => "file",
+    }
+}
+
+/// EFAULT（errno 14） posix 错（C 侧内嵌 NUL 路径工件的统一载荷）。
+fn nul_efault(interp: &mut Interp, prefix: String) -> Error {
+    posix_error(interp, prefix, &std::io::Error::from_raw_os_error(14))
+}
+
 fn file_type_name(path: &str) -> &'static str {
     #[cfg(unix)]
     {
@@ -815,14 +928,6 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "?-option value ...? source ?source ...? target",
             ));
         }
-        "separator" | "sep" => {
-            if args.len() > 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "file separator", 2, args.len(), "?name?",
-                ));
-            }
-            return Ok(Value::from_str(std::path::MAIN_SEPARATOR_STR));
-        }
         "volumes" => {
             if args.len() != 2 {
                 return Err(Error::wrong_args_with_usage(
@@ -859,8 +964,11 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "join" => "name ?name ...?".to_string(),
         "dirname" | "executable" | "exists" | "extension" | "isdirectory"
         | "isfile" | "nativename" | "normalize" | "owned" | "pathtype"
-        | "readable" | "readlink" | "rootname" | "separator" | "size"
+        | "readable" | "readlink" | "rootname" | "size"
         | "split" | "system" | "type" | "writable" => "name".to_string(),
+        // separator：usage 带问号（oracle `file separator a b` =
+        // should be "file separator ?name?"——2026-12-14 钉形）。
+        "separator" => "?name?".to_string(),
         _ => "name ?arg ...?".to_string(),
     };
     // per-sub 严格 arity（oracle ==2/==3 形——f2/X15 普查钉形）：
@@ -873,6 +981,9 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         | "readable" | "readlink" | "rootname" | "size" | "split"
         | "system" | "tail" | "type" | "writable" => Some((3, 3)),
         "atime" | "mtime" | "stat" | "lstat" => Some((3, 4)),
+        // separator：0/1 参合法（oracle `file separator` 与
+        // `::tcl::file::separator` 零参均 = "/"）；2+ = wrong # args。
+        "separator" => Some((2, 3)),
         _ => None,
     };
     // file mkdir 零路径 = 静默成功（oracle 钉形 2026-12-06：
@@ -905,6 +1016,15 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if subcmd == "mkdir" {
         for j in 2..args.len() {
             let p = args[j].as_str();
+            // NUL 名 = C 侧 mkdir 工件 ENOTTY（oracle：can't create
+            // directory "di\0r": inappropriate ioctl for device）。
+            if path_has_nul(p) {
+                return Err(posix_error(
+                    interp,
+                    format!("can't create directory \"{}\"", p),
+                    &std::io::Error::from_raw_os_error(25),
+                ));
+            }
             // 空路径 = SplitPath 归零（fCmd-4.5 钉形：`file mkdir ""`
             // → can't create directory "": no such file or directory）。
             if p.is_empty() {
@@ -940,7 +1060,29 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return super::chan_io::chan_names(interp, &args[2..]);
     }
 
+    // separator 的 0 参形（oracle `file separator` / `::tcl::file::separator`
+    // 均 = "/"）——args[2] 不在席，先于 path 绑定直回。
+    if subcmd == "separator" {
+        if args.len() >= 3 {
+            let p = args[2].as_str();
+            if p.is_empty() {
+                super::list::set_error_code(interp, "TCL LOOKUP FILESYSTEM {}");
+                return Err(Error::runtime(
+                    "unrecognised path",
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+            return Ok(Value::from_str("/"));
+        }
+        return Ok(Value::from_str("/"));
+    }
+
     let path = args[2].as_str();
+
+    // fs 面命令把 path 实参转成 path 对象（tclPathObj.c
+    // SetFsPathFromAny 对位——representation 报 "value is a path"，
+    // fileSystem.test 13.x makePathRep 钉形 2026-12-14）。
+    args[2].mark_path_rep();
 
     match subcmd {
         // ── existence / type checks ─────────────────────────────────
@@ -969,10 +1111,16 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_bool(interp.host_fs.exists(path)))
         }
         "type" => {
-            // 数据面：目录/文件判定走 HostFs；link 判定是 unix 深水面
-            //（symlink_metadata），留原生直连——HostFs 实现不支持时
-            // 统一报 "file"（tclsh 的回退类型）。
-            Ok(Value::from_str(file_type_name(path)))
+            // tclCmdAH.c FileTypeCmd：不存在 = `could not read "<p>": ...`
+            // + POSIX 载荷（filesystem-6.32 空名 ENOENT 钉形）；NUL 名 =
+            // EFAULT 工件。类型按 lstat（link 面）+ mode 位（其余）。
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
+            let st = interp.host_fs.stat_full(path, false).map_err(|e| {
+                posix_error(interp, format!("could not read \"{}\"", path), &e)
+            })?;
+            Ok(Value::from_str(glob_type_name_of(&st)))
         }
 
         // ── path manipulation ───────────────────────────────────────
@@ -1033,23 +1181,149 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_list(&parts))
         }
         "join" => {
-            let result: Vec<&str> = args[2..].iter().map(|a| a.as_str()).collect();
-            let joined: std::path::PathBuf = result.iter().collect();
-            Ok(Value::from_str(joined.to_str().unwrap_or("")))
+            // tclPathObj.c TclJoinPath：绝对词重启（unix = 词首 '/'），
+            // 其余逐词加分隔符拼接；末词**尾分隔符剥除**（词非纯分隔符
+            // 时——`file join [pwd] foo/` 无尾分隔符 = filesystem-10.1
+            // oracle 钉形 2026-12-14；`a/ b` 中段分隔符保留单发）。
+            let mut parts: Vec<String> = Vec::new();
+            for (ai, a) in args[2..].iter().enumerate() {
+                // path 表示头词用 **norm 形**（tclPathObj.c join 于 path
+                // 对象走 normPathPtr——filesystem-1.52 `set x ///foo;
+                // file normalize $x; file join $x bar` = /foo/bar 钉形；
+                // 可见 string 仍 ///foo 不变）。
+                let w = if ai == 0 {
+                    a.path_norm().unwrap_or_else(|| a.as_str().to_string())
+                } else {
+                    a.as_str().to_string()
+                };
+                if w.starts_with('/') {
+                    parts = vec![w];
+                } else {
+                    parts.push(w);
+                }
+            }
+            let mut joined = String::new();
+            let n = parts.len();
+            for (i, w) in parts.iter().enumerate() {
+                let mut seg: &str = w;
+                if i + 1 == n {
+                    let only_seps = !seg.is_empty() && seg.chars().all(|c| c == '/');
+                    if !only_seps {
+                        while seg.ends_with('/') {
+                            seg = &seg[..seg.len() - 1];
+                        }
+                    }
+                }
+                if i > 0
+                    && !joined.is_empty()
+                    && !joined.ends_with('/')
+                    && !seg.is_empty()
+                    && !seg.starts_with('/')
+                {
+                    joined.push('/');
+                }
+                joined.push_str(seg);
+            }
+            Ok(Value::from_str(&joined))
+        }
+        "nativename" => {
+            // tclFileName.c TclIfNative...：unix 平台 native 名 = UTF-8
+            // 原样（**不归一**——`a/../b`/`~/x`/`//foo` 全 verbatim，
+            // filesystem-6.19 oracle 钉形 2026-12-14）。
+            Ok(Value::from_str(path))
+        }
+        "pathtype" => {
+            // TclGetPathType unix 形：首字符 '/' = absolute，其余
+            // relative（`~/x`/`a/../b`/空名皆 relative——oracle 钉形）。
+            Ok(Value::from_str(if path.starts_with('/') {
+                "absolute"
+            } else {
+                "relative"
+            }))
+        }
+        "separator" => {
+            // oracle 双形不对称（同上方 sep 臂注）：family 零参 = "/"，
+            // split 形零参 = wrong # args（头逐字跟随调用名——f2_x15
+            // 钉形）；空名 = `unrecognised path` + TCL LOOKUP
+            // FILESYSTEM {}（filesystem-6.27 oracle 钉形）；其余恒 "/"。
+            let split_form = args[0].as_str().contains("::");
+            if args.len() > 3 || (split_form && args.len() < 3) {
+                return Err(Error::wrong_args_with_usage(
+                    args[0].as_str(), 3, args.len(), "?name?",
+                ));
+            }
+            let p = if args.len() > 2 { args[2].as_str() } else { "x" };
+            if p.is_empty() {
+                super::list::set_error_code(interp, "TCL LOOKUP FILESYSTEM {}");
+                return Err(Error::runtime(
+                    "unrecognised path",
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+            Ok(Value::from_str("/"))
+        }
+        "system" => {
+            // 空名 = `unrecognised path` + TCL LOOKUP FILESYSTEM {}
+            //（filesystem-6.30 oracle 钉形）；native FS = "native"
+            //（zipfs 挂载面另案——宿主面恒 native）。
+            if path.is_empty() {
+                super::list::set_error_code(interp, "TCL LOOKUP FILESYSTEM {}");
+                return Err(Error::runtime(
+                    "unrecognised path",
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+            Ok(Value::from_str("native"))
         }
         "normalize" => {
+            // 链接解析归一（tclPathObj.c TclGetNormalizedPath 对位，
+            // filesystem-1.x link normalisation oracle 钉形 2026-12-14）：
+            // 串归一后逐分量走盘，已有符号链接分量读链拼接余部再归一，
+            // 至不动点（上限防链环）。对实参对象置 path 表示 + norm 形
+            // （可见 string 不变；`file join $x` 用 norm——1.52 钉形）。
+            // 空路径 = 空结果（oracle `file normalize ""` = "";早于
+            // cwd 拼接——filesystem-6.20/8.3 钉形：字面 "" 值被 norm
+            // 污染会随 interned 空串渗入 `file join` 头词）。
+            if path.is_empty() {
+                return Ok(Value::empty());
+            }
             let cwd = interp.host_fs.pwd();
-            file_normalize(&cwd, path)
+            // 先取绝对原形（**不预折 `..`**——`dir2.link/..` 的 `..` 须
+            // 弹链接目标的尾分量，预折会把链名弹掉——1.26/1.28 钉形），
+            // 再走链接解析至不动点，末轮串归一收尾。
+            let raw = if path.starts_with('/') || cwd.is_empty() {
+                path.to_string()
+            } else {
+                format!("{}/{}", cwd.trim_end_matches('/'), path)
+            };
+            let mut norm = raw.clone();
+            if !norm.starts_with("//") {
+                for _ in 0..16 {
+                    let Some(resolved) = resolve_links_once(interp.host_fs.as_ref(), &norm) else {
+                        break;
+                    };
+                    norm = resolved;
+                }
+            }
+            let norm = file_normalize(&cwd, &norm)?.as_str().to_string();
+            args[2].mark_path_with_norm(&norm);
+            Ok(Value::from_str(&norm))
         }
 
         // ── metadata ────────────────────────────────────────────────
         "size" => {
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
             let n = interp.host_fs.size(path).map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
             })?;
             Ok(Value::from_int(n as i64))
         }
         "atime" => {
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
             let secs = interp.host_fs.atime(path).map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
             })?;
@@ -1066,6 +1340,15 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             if args.len() == 4 {
                 // file mtime name time —— 设置 mtime（atime 不变）。
+                // 先做**读性存在检查**（oracle `file mtime nosuch 0` =
+                // `could not read "nosuch": ...` 非 could not set——
+                // filesystem-6.17 钉形 2026-12-14）；NUL 名 = EFAULT。
+                if path_has_nul(path) {
+                    return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+                }
+                if let Err(e) = interp.host_fs.stat_full(path, true) {
+                    return Err(posix_error(interp, format!("could not read \"{}\"", path), &e));
+                }
                 let secs = match args[3].as_int() {
                     Some(v) => v,
                     None => {
@@ -1081,6 +1364,9 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 })?;
                 return Ok(Value::empty());
             }
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
             let secs = interp.host_fs.mtime(path).map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
             })?;
@@ -1090,6 +1376,9 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // tclCmdAH.c FileAttrStatCmd（1369-1393）/FileAttrLinkStatCmd：
             // objc==2（无 varName）→ 结果 = StoreStatData(NULL) 的键值
             // 列表（f2/X15 普查钉形：`file stat @@` 直接回 13 键列表）。
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
             let s = interp.host_fs.stat_full(path, subcmd != "lstat").map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
             })?;
@@ -1184,6 +1473,11 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             for j in start..args.len() {
                 let p = args[j].as_str();
+                // NUL 名 = C 侧 unlink 工件 EFAULT（先于存在检查——oracle
+                // `file delete di\0r` = `error deleting ... bad address`）。
+                if path_has_nul(p) {
+                    return Err(nul_efault(interp, format!("error deleting \"{}\"", p)));
+                }
                 // tclsh: a path that does not exist is no error.
                 if interp.host_fs.stat_full(p, false).is_err() {
                     continue;
@@ -1215,6 +1509,15 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "mkdir" => {
             for j in 2..args.len() {
                 let p = args[j].as_str();
+                // NUL 名 = C 侧 mkdir 工件 ENOTTY（oracle：can't create
+                // directory "di\0r": inappropriate ioctl for device）。
+                if path_has_nul(p) {
+                    return Err(posix_error(
+                        interp,
+                        format!("can't create directory \"{}\"", p),
+                        &std::io::Error::from_raw_os_error(25),
+                    ));
+                }
                 // 空路径 = SplitPath 归零（fCmd-4.5 钉形：`file mkdir
                 // ""` → can't create directory "": no such file or
                 // directory——host mkdir("") 的 POSIX ENOENT）。
@@ -1268,12 +1571,26 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     given.to_string()
                 };
+                // NUL 名 = C 侧 rename 工件 EFAULT：源 NUL 报源单独形
+                //（`error renaming "a\0": bad address`）；目标 NUL 报
+                // src→dst 对形（`error renaming "exist1" to "d\0st"`）
+                // ——**源存在性先裁**（oracle `rename a a\0`（a 缺席）=
+                // ENOENT 非 EFAULT）。
+                if path_has_nul(src) {
+                    return Err(nul_efault(interp, format!("error renaming \"{}\"", src)));
+                }
                 // tclsh names the source alone when the file is not there.
                 if let Err(e) = interp.host_fs.stat_full(src, false) {
                     return Err(posix_error(
                         interp,
                         format!("error renaming \"{}\"", src),
                         &e,
+                    ));
+                }
+                if path_has_nul(&dst) {
+                    return Err(nul_efault(
+                        interp,
+                        format!("error renaming \"{}\" to \"{}\"", src, dst),
                     ));
                 }
                 if !force && interp.host_fs.exists(&dst) {
@@ -1382,6 +1699,18 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     given.to_string()
                 };
+                // NUL 名 = C 侧 copy 工件 EFAULT（源/目标两形，rename 同律
+                // ——oracle `error copying "a\0": bad address` /
+                // `error copying "exist1" to "d\0st"`）。
+                if path_has_nul(src) {
+                    return Err(nul_efault(interp, format!("error copying \"{}\"", src)));
+                }
+                if path_has_nul(&dst) {
+                    return Err(nul_efault(
+                        interp,
+                        format!("error copying \"{}\" to \"{}\"", src, dst),
+                    ));
+                }
                 let src_stat = match interp.host_fs.stat_full(src, false) {
                     Ok(st) => st,
                     Err(e) => {
@@ -1585,17 +1914,18 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     posix_error(i, format!("could not create new link \"{}\"", nn), &e)
                 })
             };
-            if kind_sym {
+            if kind_sym || both {
                 // symlink 存 **target 原词**（oracle readlink 面回原词
                 // ——fCmd-28.21/28.9 的 link-rel-val 钉形：`file link
                 // d1/l2 d2` 后 readlink = "d2"，非解析绝对/相对形）。
+                // 双动作（无 -linktype）= **symbolic 单动作**——
+                // tclUnixFile.c TclpObjLink：「Check symbolic link flag
+                // first, since we prefer to create these」——both 位集恒
+                // 先/仅 symlink，失败即错（无 hard 回退；显式 -hard 才
+                // link(2)）。oracle 实测 2026-12-14：`file link
+                // linkinside.file inside.file`（文件目标）落 symlink
+                // 非 hard（fileSystem-1.7 normalize 链解析前提）。
                 try_sym(interp, new_name, target_word)?;
-            } else if both {
-                // 双动作：hard 先行（文件落 hard——fCmd-28.9.1 的 nlink
-                // 计数钉形），目录 EPERM 落 symbolic。
-                if try_hard(interp, new_name, &resolved).is_err() {
-                    try_sym(interp, new_name, target_word)?;
-                }
             } else {
                 try_hard(interp, new_name, &resolved)?;
             }

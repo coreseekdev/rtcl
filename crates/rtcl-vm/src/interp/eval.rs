@@ -2304,6 +2304,17 @@ pub(crate) fn cmd_unsupported_representation(
         format!(
             "value is a {tn} with a refcount of 2, object pointer at 0x{ptr:x}, internal representation: {tn}, no string representation"
         )
+    } else if v.has_path_rep() {
+        // path 内部表示（tclPathObj.c fsPathType）：internal
+        // representation 双词形（指针值非确定，套件以 "value is a path"
+        // 子串为门——fileSystem.test 13.x makePathRep 2026-12-14）。
+        let sv = v.as_str();
+        let head: String = sv.chars().take(13).collect();
+        let dots = if sv.chars().count() > 16 { "..." } else { "" };
+        let inner = if v.path_norm().is_some() { 16 } else { 0 };
+        format!(
+            "value is a path with a refcount of 2, object pointer at 0x{ptr:x}, internal representation 0x{inner:x}:0x0, string representation \"{head}{dots}\""
+        )
     } else if v.lacks_str_rep() {
         // obj->bytes == NULL 位（string-4.16 机制族：regexp match 变量、
         // string map 结果——oracle 报 no string representation，且**不
@@ -2610,6 +2621,11 @@ fn ast_word_literal(w: &rtcl_parser::Word) -> bool {
 /// INNER 载荷 = 已求值词列表本身（不带操作码名）。tclsh 对字面
 /// `regexp` 的 pattern 编译失败使用该形（编译器直接内联正则）。
 pub(crate) const INNER_RAW_WORDS: &str = "\u{0}raw-words";
+/// `file` 数据错误面的 INNER 哨兵：oracle 把 file ensemble 的数据类
+/// 错误记为 **子命令解析名** 的调用帧
+/// `invokeStk ::tcl::file::<sub> <args...>`（tclCmdAH.c 的
+/// ::tcl::file::* 注册面；fileName/fileSystem 套件 2026-12-14 钉形）。
+pub(crate) const INNER_FILE_SUB: &str = "\u{0}file-sub";
 
 /// Tcl 9.1 的 INNER 操作码词形：窄形指令（1/4 字节操作数）已弃用，
 /// 从 hint 构造 INNER 串：RAW 哨兵展开为 `Value::from_list(words)`。
@@ -2622,6 +2638,21 @@ fn inner_hint_text(
         Some(h) if h == INNER_RAW_WORDS => Some(match words {
             Some(w) if !w.is_empty() => Value::from_list(w).as_str().to_string(),
             _ => tcl_log_excerpt(text),
+        }),
+        Some(h) if h == INNER_FILE_SUB => Some(match words {
+            // 词 0 换成 ::tcl::file::<词1>，词 1 摘除（oracle 的
+            // `INNER {invokeStk ::tcl::file::size nosuch}` 形）；
+            // hint_text 是**整 INNER 串**（record_inner 直用），带前缀。
+            Some(w) if w.len() >= 2 => {
+                let mut nw: Vec<Value> = Vec::with_capacity(w.len() - 1);
+                nw.push(Value::from_str(&format!(
+                    "::tcl::file::{}",
+                    w[1].as_str()
+                )));
+                nw.extend(w[2..].iter().cloned());
+                format!("invokeStk {}", Value::from_list(&nw).as_str())
+            }
+            _ => format!("invokeStk {}", tcl_log_excerpt(text)),
         }),
         Some(h) => Some(super::error_state::op_word_91(h)),
         None => None,

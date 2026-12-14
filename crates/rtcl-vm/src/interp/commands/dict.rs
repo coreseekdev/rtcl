@@ -1071,12 +1071,16 @@ macro_rules! dict_ensemble {
             full.extend_from_slice(&args[1..]);
             // D1 主体（2026-12-06）：拆分形头来源（cmd_dict 的
             // wrong-args 助手按此判形态——调用名 = args[0] 拆分词）。
-            let saved_head = interp.ns_split_head.take();
-            if let Some(first) = args.first() {
-                interp.ns_split_head = Some(first.as_str().to_string());
-            }
-            let out = cmd_dict(interp, &full);
-            interp.ns_split_head = saved_head;
+            // P2 目标形态 3：拆分形头语境改块级 RAII 守卫（恢复点 =
+            // 块出口，与原恢复同点）。
+            let out = {
+                let mut head_ctx = crate::interp::ctx_guard::NsSplitHeadGuard::arm(interp);
+                let interp = &mut *head_ctx;
+                if let Some(first) = args.first() {
+                    interp.ns_split_head = Some(first.as_str().to_string());
+                }
+                cmd_dict(interp, &full)
+            };
             out
         }
     )* };

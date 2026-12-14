@@ -97,14 +97,14 @@ impl Interp {
         // 帧重优化批：trace 在席的 enterstep 装配（resolve+from_list+
         // push）拆出驻留链（[`Self::proc_trace_enter`]）——无 trace 的
         // 常规调用每层只留一个判空位。
-        let traced_entry = !self.exec_traces.is_empty();
+        let traced_entry = !self.trace.exec_traces.is_empty();
         let leave_ctx = if traced_entry {
             Some(self.proc_trace_enter(proc_name, args)?)
         } else {
             None
         };
 
-        self.call_depth += 1;
+        self.limits.call_depth += 1;
 
         // A proc executes in the namespace where it was defined (the
         // qualifiers of its registered name), not the caller's namespace.
@@ -160,7 +160,7 @@ impl Interp {
         frame.call_ns = Some(prev_namespace);
         let fid = self.alloc_frame_id();
         frame.frame_id = fid;
-        frame.ns_depth = self.ns_level0.len();
+        frame.ns_depth = self.ns.ns_level0.len();
         self.frames.push(frame);
         // D1 步骤 2：帧表身份随栈位刷新（池化帧可换深度复用）。
         let frame_idx = self.frames.len() - 1;
@@ -486,7 +486,7 @@ impl Interp {
                             // precomputed there too (pure string math).
                             if !entry.registered.get() {
                                 if let Some(info) =
-                                    self.namespaces.get_mut(self.syms.borrow().get(ns_part))
+                                    self.ns.namespaces.get_mut(self.syms.borrow().get(ns_part))
                                 {
                                     let qs = self.syms.borrow().get(qualified).to_string();
                                     if !info.variables.contains(qs.as_str()) {
@@ -560,7 +560,7 @@ impl Interp {
                                     )
                                 }
                             };
-                            if let Some(info) = self.namespaces.get_mut(self.syms.borrow().get(ns_part)) {
+                            if let Some(info) = self.ns.namespaces.get_mut(self.syms.borrow().get(ns_part)) {
                                 let qs = self.syms.borrow().get(qualified).to_string();
                                 if !info.variables.contains(qs.as_str()) {
                                     info.variables.insert(qs);
@@ -603,12 +603,8 @@ impl Interp {
             // executors (tree-walk eval, exec_bytecode's entry_offset)
             // would otherwise inherit it and mis-number the callee's
             // frames (min4: `(procedure "P" line 3)` instead of line 1).
-            let saved_body_offset = self.line_offset;
-            self.line_offset = 0;
             // proc 体 = 编译语境（tclsh 编译单元，体错误无文件级逐命令
             // 帧）——文件执行语境在此截止。
-            let saved_file_ctx = self.in_file_script;
-            self.in_file_script = false;
             body_entered = true;
             // A named proc's body compiled once at `proc` time runs
             // op-by-op here — same errors, same frames, no per-call
@@ -624,19 +620,25 @@ impl Interp {
             //（TclClearRootEnsemble 回调）——体内嵌套命令的 arity 错误
             // 以自身调用词渲染（{n outer} → "inner a"，非 "n outer a"）。
             // 体退出恢复，外层作用域出口的 render 仍见本层状态。
-            let saved_ens_rewrite = self.ens_rewrite.take();
-            let mut result = match &effective {
+            // P2 目标形态 3：proc 体三对语境（line_offset→0 /
+            // in_file_script→false / ens_rewrite take——tclsh
+            // TclClearRootEnsemble 律）改块级 RAII 守卫。恢复点 =
+            // 体执行块出口（与原三行恢复同点）；守卫外的 tailcall
+            // 标记/回写面逐字保持。panic 展开时守卫照常恢复。
+            let mut result = {
+                let mut body_ctx = super::ctx_guard::ProcBodyGuard::arm(self);
+                match &effective {
                 Some(code) => {
                     // M2 seam: the process-level JIT hook (if installed)
                     // gets first shot at this body; None keeps the
                     // bytecode executor.  All downstream decoding (ret /
                     // (procedure …) frames / break conversion) is shared.
                     if code.jit_skip.get() {
-                        super::vm_exec::exec_bytecode(self, code)
+                        super::vm_exec::exec_bytecode(&mut *body_ctx, code)
                     } else {
-                        match super::vm_exec::proc_body_executor(self, code) {
+                        match super::vm_exec::proc_body_executor(&mut *body_ctx, code) {
                             Some(r) => r,
-                            None => super::vm_exec::exec_bytecode(self, code),
+                            None => super::vm_exec::exec_bytecode(&mut *body_ctx, code),
                         }
                     }
                 }
@@ -654,17 +656,15 @@ impl Interp {
                 // recorded follow-up, not this change).
                 _ => {
                     if def.compiled.is_some() {
-                        self.next_eval_lexical = true;
+                        body_ctx.next_eval_lexical = true;
                     }
                     // 树遍历回落点（诊断写点）：编译体在席但门未过
                     // （F3 后仅 trace/手动关断/fallback/重编译拒绝）。
                     crate::interp::dbgtrace::event("tf_proc", "");
-                    self.eval(&def.body)
+                    body_ctx.eval(&def.body)
+                }
                 }
             };
-            self.ens_rewrite = saved_ens_rewrite;
-            self.line_offset = saved_body_offset;
-            self.in_file_script = saved_file_ctx;
 
             // A tailcall whose completion an inner catch consumed leaves
             // the frame marker armed: it still fires at body end and
@@ -751,7 +751,7 @@ impl Interp {
                                 .clone()
                                 .unwrap_or_else(|| cmd_name.clone());
                             let ids = self
-                                .exec_traces
+                                .trace.exec_traces
                                 .get(&new_key)
                                 .map(|v| {
                                     v.iter()
@@ -764,7 +764,7 @@ impl Interp {
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                            if let Some(top) = self.trace_guards.last_step_mut() {
+                            if let Some(top) = self.trace.trace_guards.last_step_mut() {
                                 top.0 = new_key;
                                 top.1 = ids;
                             }
@@ -877,7 +877,7 @@ impl Interp {
                 // 干扰展开中的错误（D-43 同律）。
                 // unset trace 回调的错误被整吞（背景错误），不写全局
                 // errorInfo（h_teardown 3：错误后 info exists -> 0）。
-                let prepop = self.trace_guards.unset_depth() == 0;
+                let prepop = self.trace.trace_guards.unset_depth() == 0;
                 let info = self
                     .error_state.info_slot()
                     .clone()
@@ -932,7 +932,7 @@ impl Interp {
         // and fire the `unset` traces AFTER the dying frame has left the stack
         // (so callbacks see the caller's `info level` and `uplevel 1` scope).
         let traced_teardown: Vec<(String, String, Box<super::vararena::TraceSet>, bool)> =
-            if self.n_trace_hosts != 0 {
+            if self.trace.n_trace_hosts != 0 {
                 let fi = self.frames.len() - 1;
                 let keys: Vec<Rc<str>> = {
                     let frame = self.frames.last_mut().expect("teardown frame");
@@ -956,7 +956,7 @@ impl Interp {
                         out.push((k.to_string(), stamp, t, is_local));
                     }
                 }
-                self.n_trace_hosts -= out.len();
+                self.trace.n_trace_hosts -= out.len();
                 out
             } else {
                 Vec::new()
@@ -1011,7 +1011,7 @@ impl Interp {
             self.array_stamps.retain(|k, _| !frame_host(k));
         }
         self.current_namespace = prev_namespace;
-        self.call_depth -= 1;
+        self.limits.call_depth -= 1;
         self.pop_cmd_frame();
         self.phys_call_frame = saved_phys;
         self.release_arg_locs(entered_la);
@@ -1040,7 +1040,7 @@ impl Interp {
         // registered mid-body does not fire for the already-running
         // invocation (tclsh-probed above).
         if traced_entry {
-            self.trace_guards.pop_step();
+            self.trace.trace_guards.pop_step();
             if leave_ctx.as_ref().is_some_and(|c| !c.2.is_empty()) {
                 if let Some((exec_key, exec_cmdtext, _entry_ids)) = &leave_ctx {
                     let pair = match &final_result {
@@ -1120,7 +1120,7 @@ impl Interp {
         // 入口记录快照：本调用期内后加/摘除的执行 trace 只在**现取**
         // 时参与（leave 用现表；step 用本快照）。
         let entry_ids: Vec<u64> = self
-            .exec_traces
+            .trace.exec_traces
             .get(&exec_key)
             .map(|v| v.iter().map(|t| t.id).collect())
             .unwrap_or_default();
@@ -1132,7 +1132,7 @@ impl Interp {
             return Err(Error::InvalidCommand { name: proc_name.to_string() });
         }
         let step_ids: Vec<u64> = self
-            .exec_traces
+            .trace.exec_traces
             .get(&exec_key)
             .map(|v| {
                 v.iter()
@@ -1141,7 +1141,7 @@ impl Interp {
                     .collect()
             })
             .unwrap_or_default();
-        self.trace_guards.push_step((exec_key.clone(), step_ids));
+        self.trace.trace_guards.push_step((exec_key.clone(), step_ids));
         Ok((exec_key, exec_cmdtext, entry_ids))
     }
 
@@ -1483,7 +1483,7 @@ impl Interp {
     /// generation bump 可在不经分派的情况下清空当前命名空间缓存——定义后
     /// 未调用先编译的 proc 不能因此不可见）。
     pub fn jit_proc_code(&mut self, name: &str) -> Option<Rc<rtcl_ir::bytecode::ByteCode>> {
-        if !self.exec_traces.is_empty() {
+        if !self.trace.exec_traces.is_empty() {
             return None;
         }
         // 合并语义（master SymId 键 × wasm 缓存未命中回填）：命中 4B SymId

@@ -320,22 +320,22 @@ use crate::interp::varmap::FxHashedMap as HashMap;
 
 impl Interp {
     pub(crate) fn next_exec_trace_id(&mut self) -> u64 {
-        self.exec_trace_ids += 1;
-        self.exec_trace_ids
+        self.trace.exec_trace_ids += 1;
+        self.trace.exec_trace_ids
     }
 
     /// Move command traces when their command is renamed; an empty
     /// `new_key` (delete) drops them.  Execution traces follow the same
     /// rename.
     pub(crate) fn rekey_cmd_traces(&mut self, old_key: &str, new_key: &str) {
-        if let Some(v) = self.cmd_traces.remove(old_key) {
+        if let Some(v) = self.trace.cmd_traces.remove(old_key) {
             if !new_key.is_empty() {
-                self.cmd_traces.entry(new_key.to_string()).or_default().extend(v);
+                self.trace.cmd_traces.entry(new_key.to_string()).or_default().extend(v);
             }
         }
-        if let Some(v) = self.exec_traces.remove(old_key) {
+        if let Some(v) = self.trace.exec_traces.remove(old_key) {
             if !new_key.is_empty() {
-                self.exec_traces.entry(new_key.to_string()).or_default().extend(v);
+                self.trace.exec_traces.entry(new_key.to_string()).or_default().extend(v);
             }
         }
     }
@@ -343,8 +343,8 @@ impl Interp {
     /// `proc` redefinition silently drops the old command's stored
     /// traces (tclsh: delete+create, no rename trace fires).
     pub(crate) fn wipe_cmd_exec_traces(&mut self, key: &str) {
-        self.cmd_traces.remove(key);
-        self.exec_traces.remove(key);
+        self.trace.cmd_traces.remove(key);
+        self.trace.exec_traces.remove(key);
     }
 
     /// Fire one batch of execution-trace records by id (most-recent
@@ -369,7 +369,7 @@ impl Interp {
         extra: &[&str],
         frame_text: Option<&str>,
     ) -> Result<Option<String>> {
-        let records: Vec<(u64, String)> = match self.exec_traces.get(key) {
+        let records: Vec<(u64, String)> = match self.trace.exec_traces.get(key) {
             Some(v) => v
                 .iter()
                 .filter(|t| ids.contains(&t.id) && t.ops.iter().any(|o| o == op))
@@ -419,7 +419,7 @@ impl Interp {
             // 恒等式语义全 op 通用——34.2/34.3：leave/enterstep handler
             // 里 trace remove 另一条记录，后者即哑）。快照只为顺序，
             // 存活以注册表为准。
-            if let Some(v) = self.exec_traces.get(key) {
+            if let Some(v) = self.trace.exec_traces.get(key) {
                 if !v.iter().any(|t| t.id == id) {
                     continue;
                 }
@@ -437,7 +437,7 @@ impl Interp {
                 &trace_args,
                 op,
             );
-            self.trace_guards.enter_step_run();
+            self.trace.trace_guards.enter_step_run();
             // errframe 批：handler 报错的 errorInfo 面按 oracle 形补齐。
             // 旧形 eval_isolated 把 handler 自身链整体丢弃——错误直挂
             // 被追踪命令帧（ensstep 归档④）。oracle 形（f2b/f2c/f2d
@@ -467,7 +467,7 @@ impl Interp {
             self.error_state.set_err_from_subst(saved_subst);
             self.error_state.set_pending_top(saved_pending);
             self.error_state.set_pending_chain(saved_chain);
-            self.trace_guards.leave_step_run();
+            self.trace.trace_guards.leave_step_run();
             let ok_val = match r {
                 Err(e) => {
                     // 执行 trace 回调按 tclsh 的直接求值（TCL_EVAL_DIRECT）
@@ -526,10 +526,10 @@ impl Interp {
         cmdtext: &str,
         frame_text: Option<&str>,
     ) -> Result<()> {
-        if self.trace_guards.step_running() > 0 || self.exec_traces.is_empty() {
+        if self.trace.trace_guards.step_running() > 0 || self.trace.exec_traces.is_empty() {
             return Ok(());
         }
-        let ids: Vec<u64> = match self.exec_traces.get(key) {
+        let ids: Vec<u64> = match self.trace.exec_traces.get(key) {
             Some(v) => v.iter().map(|t| t.id).collect(),
             None => return Ok(()),
         };
@@ -547,10 +547,10 @@ impl Interp {
         result: &str,
         frame_text: Option<&str>,
     ) -> Result<()> {
-        if self.trace_guards.step_running() > 0 || self.exec_traces.is_empty() {
+        if self.trace.trace_guards.step_running() > 0 || self.trace.exec_traces.is_empty() {
             return Ok(());
         }
-        let ids: Vec<u64> = match self.exec_traces.get(key) {
+        let ids: Vec<u64> = match self.trace.exec_traces.get(key) {
             Some(v) => v.iter().map(|t| t.id).collect(),
             None => return Ok(()),
         };
@@ -572,10 +572,10 @@ impl Interp {
         args: &[Value],
         frame_text: Option<&str>,
     ) -> Result<Option<ExecStepCtx>> {
-        if self.trace_guards.step_running() > 0 || self.exec_traces.is_empty() {
+        if self.trace.trace_guards.step_running() > 0 || self.trace.exec_traces.is_empty() {
             return Ok(None);
         }
-        if self.trace_guards.step_stack_empty() {
+        if self.trace.trace_guards.step_stack_empty() {
             return Ok(None);
         }
         let cmdtext = Value::from_list(args).as_str().to_string();
@@ -594,7 +594,7 @@ impl Interp {
         }
         .to_string();
         let mut steps: Vec<(String, Vec<u64>)> = Vec::new();
-        for (key, ids) in self.trace_guards.step_stack() {
+        for (key, ids) in self.trace.trace_guards.step_stack() {
             // 同键去重（traceev 批 2026-11-30，oracle 钉形 p10/p11/p15）：
             // 递归 traced proc / 嵌套 traced eval 使同键在栈上叠多帧，
             // 每步只发一批——批序 = 栈内首现序（最外层先），leavestep
@@ -637,7 +637,7 @@ impl Interp {
     /// from that command's own result; the command's outcome itself is
     /// not replaced.
     pub(crate) fn exec_step_end(&mut self, ctx: &ExecStepCtx, code: &str, result: &str) -> Result<()> {
-        if self.trace_guards.step_running() > 0 {
+        if self.trace.trace_guards.step_running() > 0 {
             return Ok(());
         }
         let mut chained: Option<String> = None;
@@ -664,16 +664,16 @@ impl Interp {
         // tclsh 的 CommandTrace 活动位：rename 回调里再 rename 同一
         // 命令（trace-20.10）不得递归重入本 (key,op)。
         let guard = format!("C\0{}\0{}", key, op);
-        if !self.trace_guards.enter(&guard) {
+        if !self.trace.trace_guards.enter(&guard) {
             return;
         }
         self.fire_cmd_traces_unguarded(key, old, new, op);
-        self.trace_guards.leave(&guard);
+        self.trace.trace_guards.leave(&guard);
     }
 
     fn fire_cmd_traces_unguarded(&mut self, key: &str, old: &str, new: &str, op: &str) {
         let scripts: Vec<(String, String)> = self
-            .cmd_traces
+            .trace.cmd_traces
             .get(key)
             .map(|v| {
                 v.iter()
@@ -686,8 +686,8 @@ impl Interp {
             // tclsh fires a command's delete trace ONCE: consume the
             // registration up front so a nested delete (a callback deleting
             // the enclosing namespace — `namespace-56.2`) cannot re-fire it.
-            self.cmd_traces.remove(key);
-            self.exec_traces.remove(key);
+            self.trace.cmd_traces.remove(key);
+            self.trace.exec_traces.remove(key);
         }
         self.fire_cmd_traces_scripts(key, old, new, op, scripts);
     }
@@ -727,7 +727,7 @@ impl Interp {
             // Execution traces are command traces too: a deleted command
             // must not leave its handlers (and their captured scripts)
             // registered.
-            self.exec_traces.remove(key);
+            self.trace.exec_traces.remove(key);
         }
     }
 }
@@ -750,15 +750,15 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             match resolve_type(args[2].as_str())? {
                 "variable" => add_variable(interp, &args[3..]),
                 "command" => {
-                    let mut t = std::mem::take(&mut interp.cmd_traces);
+                    let mut t = std::mem::take(&mut interp.trace.cmd_traces);
                     let r = store_trace(interp, &mut t, "command", CMD_OPS, &args[3..]);
-                    interp.cmd_traces = t;
+                    interp.trace.cmd_traces = t;
                     r
                 }
                 "execution" => {
-                    let mut t = std::mem::take(&mut interp.exec_traces);
+                    let mut t = std::mem::take(&mut interp.trace.exec_traces);
                     let r = store_exec_trace(interp, &mut t, "execution", EXEC_OPS, &args[3..]);
-                    interp.exec_traces = t;
+                    interp.trace.exec_traces = t;
                     if r.is_ok() {
                         // M3：执行 trace 的注册改变「折叠 op 世界」的可
                         // 观察性——trace 只在分派/树走查面触发，而折叠
@@ -791,15 +791,15 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             match resolve_type(args[2].as_str())? {
                 "variable" => remove_variable(interp, &args[3..]),
                 "command" => {
-                    let mut t = std::mem::take(&mut interp.cmd_traces);
+                    let mut t = std::mem::take(&mut interp.trace.cmd_traces);
                     let r = remove_stored(interp, &mut t, CMD_OPS, &args[3..], "command");
-                    interp.cmd_traces = t;
+                    interp.trace.cmd_traces = t;
                     r
                 }
                 "execution" => {
-                    let mut t = std::mem::take(&mut interp.exec_traces);
+                    let mut t = std::mem::take(&mut interp.trace.exec_traces);
                     let r = remove_exec_trace(interp, &mut t, EXEC_OPS, &args[3..], "execution");
-                    interp.exec_traces = t;
+                    interp.trace.exec_traces = t;
                     if r.is_ok() {
                         // F2 与 add 对称：trace 面变化即 bump——末条 trace
                         // 摘除后世界回到「无 trace」形状（单元重编译恢复
@@ -829,15 +829,15 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             match resolve_type(args[2].as_str())? {
                 "variable" => info_variable(interp, &args[3..]),
                 "command" => {
-                    let t = std::mem::take(&mut interp.cmd_traces);
+                    let t = std::mem::take(&mut interp.trace.cmd_traces);
                     let r = info_stored(interp, &t, &args[3..]);
-                    interp.cmd_traces = t;
+                    interp.trace.cmd_traces = t;
                     r
                 }
                 "execution" => {
-                    let t = std::mem::take(&mut interp.exec_traces);
+                    let t = std::mem::take(&mut interp.trace.exec_traces);
                     let r = info_exec_trace(interp, &t, &args[3..]);
-                    interp.exec_traces = t;
+                    interp.trace.exec_traces = t;
                     r
                 }
                 _ => unreachable!(),

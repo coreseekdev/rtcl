@@ -257,7 +257,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 编译，现状不变。
     let shadows = interp.shadowed_tier1_folds();
     let mathop_folds = interp.mathop_fold_heads();
-    let trace_mode = !interp.exec_traces.is_empty();
+    let trace_mode = !interp.trace.exec_traces.is_empty();
     let compiled = if body_cl.is_none() && interp.boot_snapshot_eligible() {
         let params_key = super::super::boot_snapshot::proc_params_key(&defaults);
         match super::super::boot_snapshot::proc_body_lookup(&params_key, &body, interp.tier1_epoch)
@@ -325,7 +325,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 归位（exists→1，旧命令不复返），本次定义落进复活后的 ns。名单
     // 外的新名字无此效果（tclsh 只活到体帧退出，ns_eval 出口清扫）。
     let resurrect_ns = interp
-        .ns_resurrect_cmds
+        .ns.ns_resurrect_cmds
         .iter()
         .find(|(ns, names)| {
             (name.starts_with(&format!("{}::", ns.as_str())) || name.as_str() == ns.as_str())
@@ -333,7 +333,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         })
         .map(|(ns, _)| ns.clone());
     if let Some(dead_ns) = resurrect_ns {
-        interp.ns_resurrect_cmds.remove(&dead_ns);
+        interp.ns.ns_resurrect_cmds.remove(&dead_ns);
         super::namespace::ensure_namespace(interp, &dead_ns);
     } else if raw_name.contains("::") {
         // Tcl 9.1 `Tcl_ProcObjCmd` (`proc-1.2`): parent namespace specified in
@@ -610,7 +610,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let compiled = match if body_cl.is_some() || super::super::vm_exec::vm_diag_mode() {
         None
     } else {
-        interp.lambda_code_cache.get(term)
+        interp.cc.lambda_code_cache.get(term)
     } {
         Some(c) => Some(Rc::clone(c)),
         None => {
@@ -622,24 +622,24 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.tier1_epoch,
                 &shadows,
                 &mathop_folds,
-                !interp.exec_traces.is_empty(),
+                !interp.trace.exec_traces.is_empty(),
                 body_cl.clone(),
             );
             if let Some(code) = &c {
                 // F4 诊断模式：编译即用，不驻 lambda_code_cache。
                 if body_cl.is_none() && !super::super::vm_exec::vm_diag_mode() {
                     let cost = code.estimated_heap_size() + term.len() * 2 + 64;
-                    if interp.lambda_code_cache.len() >= 1024
-                        || interp.lambda_code_cache_bytes + cost
+                    if interp.cc.lambda_code_cache.len() >= 1024
+                        || interp.cc.lambda_code_cache_bytes + cost
                             > crate::interp::LAMBDA_CACHE_BYTE_BUDGET
                     {
-                        interp.lambda_code_cache.clear();
-                        interp.lambda_code_cache_bytes = 0;
+                        interp.cc.lambda_code_cache.clear();
+                        interp.cc.lambda_code_cache_bytes = 0;
                     }
                     interp.const_pool_insert(code);
-                    interp.lambda_code_cache
+                    interp.cc.lambda_code_cache
                         .insert(term.to_string(), Rc::clone(code));
-                    interp.lambda_code_cache_bytes += cost;
+                    interp.cc.lambda_code_cache_bytes += cost;
                 }
             }
             c
@@ -808,7 +808,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // X15/B 批：ns 真帧不入计数（帧 + 其 scope 同一层级——原和式
     // 双计，NE-uplevel-lvl 钉形）。
     let scopes_total = interp.frames.iter().filter(|f| !f.is_ns_frame).count()
-        + interp.ns_stack.len();
+        + interp.ns.ns_stack.len();
     let (num_to_pop_frames, ns_trim, target_ns, target_is_ns) = match &spec {
         LevelSpec::Abs(n, word) => {
             // `#N` names the absolute Nth scope above the global level
@@ -891,9 +891,9 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 目标是 ns eval 帧：split_off 保留到目标本体（含）——目标条目
     // 存活（info level / info level 0 可见）；仅其上的 ns eval 随帧弹出。
     let ns_keep = ns_trim + usize::from(target_is_ns);
-    let saved_ns_stack: Vec<_> = interp.ns_stack.split_off(ns_keep);
-    let saved_ns_fids: Vec<_> = interp.ns_frame_ids.split_off(ns_keep);
-    let saved_l0: Vec<_> = interp.ns_level0.split_off(ns_keep);
+    let saved_ns_stack: Vec<_> = interp.ns.ns_stack.split_off(ns_keep);
+    let saved_ns_fids: Vec<_> = interp.ns.ns_frame_ids.split_off(ns_keep);
+    let saved_l0: Vec<_> = interp.ns.ns_level0.split_off(ns_keep);
     let saved_ns = interp.current_namespace;
     interp.current_namespace = interp.syms.borrow_mut().intern(&target_ns);
     if std::env::var_os("RTCL_X12_DBG").is_some() {
@@ -931,9 +931,9 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.error_state.stack.pop_uplevel();
     }
     interp.current_namespace = saved_ns;
-    interp.ns_level0.extend(saved_l0);
-    interp.ns_frame_ids.extend(saved_ns_fids);
-    interp.ns_stack.extend(saved_ns_stack);
+    interp.ns.ns_level0.extend(saved_l0);
+    interp.ns.ns_frame_ids.extend(saved_ns_fids);
+    interp.ns.ns_stack.extend(saved_ns_stack);
     interp.frames.extend(saved_frames);
     result
 }
@@ -955,7 +955,7 @@ fn uplevel_resolve_inner(interp: &Interp, target: usize) -> (usize, usize, Strin
     // 位置自底向顶 0..。scope si 的位置 = si + (si 前的帧数)；frame fi
     // 的位置 = fi + fi 前的作用域数（= frames[fi].ns_depth——其创建时
     // 已开 ns eval 计数 ✓ 归并不变式自洽）。
-    let ns_len = interp.ns_stack.len();
+    let ns_len = interp.ns.ns_stack.len();
     let mut si = 0usize;
     let mut fi = 0usize;
     let mut pos = 0usize;
@@ -973,7 +973,7 @@ fn uplevel_resolve_inner(interp: &Interp, target: usize) -> (usize, usize, Strin
                 // 目标 = ns 作用域 si：其上的帧（fi..）全弹，其下作用域
                 // 全保留（oracle ln2 钉形：ln2 的 -1 帧 = `type eval
                 // line 1 cmd ln2 level 1`——level = 链位 + 1）。
-                let ns = interp.ns_stack[si].clone();
+                let ns = interp.ns.ns_stack[si].clone();
                 return (interp.frames.len() - fi, si, ns, true);
             }
             si += 1;
@@ -1017,7 +1017,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // "1", but `upvar 0x x y` → bad level "0x").
     let has_level = if args.len().is_multiple_of(2) {
         !interp.frames.is_empty()
-            || !interp.ns_stack.is_empty()
+            || !interp.ns.ns_stack.is_empty()
             || level_shaped_global(args[1].as_str())
     } else {
         false
@@ -1031,7 +1031,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // u12/u13/u15/u30）；帧内 → as-typed（corpus upvar-8.3
             // `proc p1 {upvar a b c}` → bad level "a"）。
             Err(w) if w.starts_with('#') => return Err(bad_level(interp, &w)),
-            Err(_) if interp.frames.is_empty() && interp.ns_stack.is_empty() => {
+            Err(_) if interp.frames.is_empty() && interp.ns.ns_stack.is_empty() => {
                 return Err(bad_level(interp, "1"));
             }
             Err(w) => return Err(bad_level(interp, &w)),
@@ -1050,7 +1050,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .iter()
         .filter(|f| !f.level_transparent)
         .count()
-        + interp.ns_stack.len();
+        + interp.ns.ns_stack.len();
     let scope: TargetScope = match &spec {
         LevelSpec::Abs(n, word) => {
             if *n == 0 {
@@ -1661,9 +1661,9 @@ fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
         if f.level_transparent {
             continue;
         }
-        let below = f.ns_depth.min(interp.ns_stack.len());
+        let below = f.ns_depth.min(interp.ns.ns_stack.len());
         if idx < below {
-            return UpvarTarget::Ns(interp.syms.borrow_mut().intern(interp.ns_stack[idx].as_str()));
+            return UpvarTarget::Ns(interp.syms.borrow_mut().intern(interp.ns.ns_stack[idx].as_str()));
         }
         idx -= below;
         if idx == 0 {
@@ -1671,8 +1671,8 @@ fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
         }
         idx -= 1;
     }
-    if idx < interp.ns_stack.len() {
-        UpvarTarget::Ns(interp.syms.borrow_mut().intern(interp.ns_stack[idx].as_str()))
+    if idx < interp.ns.ns_stack.len() {
+        UpvarTarget::Ns(interp.syms.borrow_mut().intern(interp.ns.ns_stack[idx].as_str()))
     } else {
         UpvarTarget::GlobalNs
     }
@@ -1902,7 +1902,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 挂起 record 同生命周期——tclsh 语义：rename away = 协程删除
     // （record/帧/冻结链释放，深度单元归还）；rename 新名 = record
     // 随键平移（新名可续，tclsh 实测钉形）。此前两条路径都不触碰
-    // `interp.coroutines`——挂起 record 成孤儿（可脚本化无界增长，
+    // `interp.coro.coroutines`——挂起 record 成孤儿（可脚本化无界增长，
     // 帧链+冻结字节码滞留）且新名 resume 失效。必须在 builtins 通用
     // 路径之前拦截（resume 命令注册在 commands 表）。
     let is_coro_resume = interp
@@ -1922,15 +1922,15 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), &old_name),
         ]
         .into_iter()
-        .find(|k| interp.coroutines.contains_key(k));
+        .find(|k| interp.coro.coroutines.contains_key(k));
         if let Some(record_key) = record_key {
             if new_key.is_empty() {
                 super::coro::destroy_record(interp, &record_key);
             } else {
                 let new_record_key =
                     super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), &new_name);
-                if let Some(rec) = interp.coroutines.remove(&record_key) {
-                    interp.coroutines.insert(new_record_key.clone(), rec);
+                if let Some(rec) = interp.coro.coroutines.remove(&record_key) {
+                    interp.coro.coroutines.insert(new_record_key.clone(), rec);
                 }
                 // X4：resume 命令条目的表搬移走 cmd_mutate 单咽喉。
                 interp.cmd_mutate(&old_key, &new_key)?;
@@ -1969,25 +1969,25 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if let Err(e) = super::interp_cmd::rename_bound(interp, &old_key, &new_key, func) {
             return Err(e);
         }
-        // Zlib stream commands carry state in `interp.zlib_streams` keyed by
+        // Zlib stream commands carry state in `interp.zlib.zlib_streams` keyed by
         // qualified command name — move/delete with `rename` (`info-40.14`).
-        let zold = if interp.zlib_streams.contains_key(&old_key) {
+        let zold = if interp.zlib.zlib_streams.contains_key(&old_key) {
             Some(old_key.clone())
         } else {
             let q = super::namespace::qualify(
                 interp.syms.borrow().get(interp.current_namespace),
                 &old_name,
             );
-            interp.zlib_streams.contains_key(&q).then_some(q)
+            interp.zlib.zlib_streams.contains_key(&q).then_some(q)
         };
         if let Some(zk) = zold {
-            if let Some(state) = interp.zlib_streams.remove(&zk) {
+            if let Some(state) = interp.zlib.zlib_streams.remove(&zk) {
                 if !new_key.is_empty() {
                     let znew = super::namespace::qualify(
                         interp.syms.borrow().get(interp.current_namespace),
                         &new_name,
                     );
-                    interp.zlib_streams.insert(znew, state);
+                    interp.zlib.zlib_streams.insert(znew, state);
                 }
             }
         }

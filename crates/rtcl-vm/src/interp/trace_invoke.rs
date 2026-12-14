@@ -155,13 +155,13 @@ impl Interp {
         let info = self.error_state.take_info();
         let code = self.global_get("errorCode").map(|v| v.clone());
         let raised = self.error_state.err_code_raised();
-        self.trace_guards.enter_unset();
+        self.trace.trace_guards.enter_unset();
         Some(UnsetEnvelope { info, code, raised })
     }
 
     pub(crate) fn end_variable_trace_envelope(&mut self, env: Option<UnsetEnvelope>) {
         let Some(env) = env else { return };
-        self.trace_guards.leave_unset();
+        self.trace.trace_guards.leave_unset();
         self.error_state.set_err_info(env.info);
         match (env.code, env.raised) {
             (Some(v), raised) => {

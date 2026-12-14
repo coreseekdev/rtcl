@@ -169,9 +169,9 @@ pub(super) fn purge_ns_storage(interp: &mut Interp, ns: &str, keep_ns: bool) {
             interp.oo.myclass_detached.remove(&nid);
         }
         interp.oo.record_ns_delete(ns);
-        interp.namespaces.remove(ns);
+        interp.ns.namespaces.remove(ns);
         crate::interp::util::with_joined_str(ns, ":: oo ", |k| {
-            interp.namespaces.remove(k);
+            interp.ns.namespaces.remove(k);
         });
     }
     // D1 步骤 1：purge 经 global_purge_prefix（arena 枚举 + 逐键双删，
@@ -1400,9 +1400,9 @@ fn copy_ns_commands(interp: &mut Interp, src_ns: &str, dst_ns: &str) {
         }
     };
     // 导出模式随命名空间内容走（ensemble 候选来自此）。
-    if let Some(src) = interp.namespaces.get(src_ns) {
+    if let Some(src) = interp.ns.namespaces.get(src_ns) {
         let pats = src.export_patterns.clone();
-        if let Some(dst) = interp.namespaces.get_mut(dst_ns) {
+        if let Some(dst) = interp.ns.namespaces.get_mut(dst_ns) {
             dst.export_patterns = pats;
         }
     }
@@ -1632,23 +1632,27 @@ pub(super) extern "Rust" fn cmd_oo_copy(interp: &mut Interp, args: &[Value]) -> 
         // "::bar <cloned> a b"，不吃 alias 调用词）。
         // <cloned> 调用是复制自己的求值语境：外层 alias/ensemble 的
         // 头词改写不贯穿（oo-15.9 arity 报规范对象名）。
-        let saved_rewrite = interp.ens_rewrite.take();
-        let r = exec_chain_entry(
-            interp,
-            key_id,
-            method_id,
-            0,
-            &chain,
-            &[src_val],
-            &full,
-            &Value::from_str(&full),
-            false,
-            true,
-            None,
-            2,
-            false,
-        );
-        interp.ens_rewrite = saved_rewrite;
+        // P2 目标形态 3：<cloned> 头语境改块级 RAII 守卫（恢复点 =
+        // 块出口，与原恢复同点；错误路径 detach_object 在守卫外逐字）。
+        let r = {
+            let mut rw_ctx = crate::interp::ctx_guard::EnsRewriteGuard::arm(interp);
+            let interp = &mut *rw_ctx;
+            exec_chain_entry(
+                interp,
+                key_id,
+                method_id,
+                0,
+                &chain,
+                &[src_val],
+                &full,
+                &Value::from_str(&full),
+                false,
+                true,
+                None,
+                2,
+                false,
+            )
+        };
         if let Err(e) = r {
             detach_object(interp, &full, &new_ns, false);
             return Err(e);

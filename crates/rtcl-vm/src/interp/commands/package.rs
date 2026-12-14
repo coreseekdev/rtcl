@@ -81,11 +81,11 @@ fn pkg_provide(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[2].as_str();
     if args.len() == 4 {
         let version = args[3].as_str().to_string();
-        interp.packages.insert(name.to_string(), version);
+        interp.pkg.packages.insert(name.to_string(), version);
         Ok(Value::empty())
     } else {
         // Query: return the version if provided
-        match interp.packages.get(name) {
+        match interp.pkg.packages.get(name) {
             Some(v) => Ok(Value::from_str(v)),
             None => Ok(Value::empty()),
         }
@@ -122,7 +122,7 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
 
     // 1) provided 面
-    if let Some(v) = interp.packages.get(&name).cloned() {
+    if let Some(v) = interp.pkg.packages.get(&name).cloned() {
         if satisfied(&v) {
             return Ok(Value::from_str(&v));
         }
@@ -137,7 +137,7 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         RanIfneeded::Provided { script } => {
             #[cfg(feature = "file")]
             commit_package_files(interp, &name, Some(&script));
-            if let Some(v) = interp.packages.get(&name).cloned() {
+            if let Some(v) = interp.pkg.packages.get(&name).cloned() {
                 if satisfied(&v) {
                     return Ok(Value::from_str(&v));
                 }
@@ -147,7 +147,7 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         RanIfneeded::RanNoProvide => {
             let ver = interp
-                .packages_ifneeded
+                .pkg.packages_ifneeded
                 .get(&name)
                 .and_then(|entries| {
                     entries
@@ -171,7 +171,7 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     //    Rust 重复实现的 130 行 `$auto_path`/zipfs `pkgIndex.tcl` 扫描器
     //    （满足约束②「已有 Tcl 实现的禁止用 Rust 实现」并同步修复 ARCH-TODO
     //    N8：`namespace eval ns { package require ... }`）。
-    if let Some(handler) = interp.package_unknown_handler.clone() {
+    if let Some(handler) = interp.pkg.package_unknown_handler.clone() {
         let mut call_words: Vec<Value> = Value::from_str(&handler)
             .as_list()
             .unwrap_or_else(|| vec![Value::from_str(&handler)]);
@@ -181,7 +181,7 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         let call_script = Value::from_list(&call_words).as_str().to_string();
         let _ = eval_global_pkg(interp, &call_script);
-        if let Some(v) = interp.packages.get(&name).cloned() {
+        if let Some(v) = interp.pkg.packages.get(&name).cloned() {
             if satisfied(&v) {
                 #[cfg(feature = "file")]
                 commit_package_files(interp, &name, None);
@@ -193,7 +193,7 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             RanIfneeded::Provided { script } => {
                 #[cfg(feature = "file")]
                 commit_package_files(interp, &name, Some(&script));
-                if let Some(v) = interp.packages.get(&name).cloned() {
+                if let Some(v) = interp.pkg.packages.get(&name).cloned() {
                     if satisfied(&v) {
                         return Ok(Value::from_str(&v));
                     }
@@ -202,7 +202,7 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             RanIfneeded::RanNoProvide => {
                 let ver = interp
-                    .packages_ifneeded
+                    .pkg.packages_ifneeded
                     .get(&name)
                     .and_then(|entries| {
                         entries
@@ -223,7 +223,7 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // 4) 报错：provided 在册但 requirement 不满足 → conflict；
     //    仅 ifneeded 在册（脚本执行失败）或全然未知 → can't find。
-    if let Some(have) = interp.packages.get(&name).cloned() {
+    if let Some(have) = interp.pkg.packages.get(&name).cloned() {
         return Err(version_conflict(&name, &have, &reqs, exact));
     }
     Err(Error::runtime(
@@ -236,17 +236,17 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// (`::`, empty call frames — matching Tcl 9.1 `TCL_EVAL_GLOBAL` in `tclPkg.c`).
 fn eval_global_pkg(interp: &mut Interp, script: &str) -> Result<Value> {
     let saved_frames = std::mem::take(&mut interp.frames);
-    let saved_ns_stack = std::mem::take(&mut interp.ns_stack);
-    let saved_ns_fids = std::mem::take(&mut interp.ns_frame_ids);
-    let saved_ns_l0 = std::mem::take(&mut interp.ns_level0);
+    let saved_ns_stack = std::mem::take(&mut interp.ns.ns_stack);
+    let saved_ns_fids = std::mem::take(&mut interp.ns.ns_frame_ids);
+    let saved_ns_l0 = std::mem::take(&mut interp.ns.ns_level0);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
     let saved_ns = std::mem::replace(&mut interp.current_namespace, interp.ns_root);
     let r = interp.eval_isolated(script);
     interp.current_namespace = saved_ns;
     interp.phys_call_frame = saved_phys;
-    interp.ns_level0 = saved_ns_l0;
-    interp.ns_frame_ids = saved_ns_fids;
-    interp.ns_stack = saved_ns_stack;
+    interp.ns.ns_level0 = saved_ns_l0;
+    interp.ns.ns_frame_ids = saved_ns_fids;
+    interp.ns.ns_stack = saved_ns_stack;
     interp.frames = saved_frames;
     r
 }
@@ -269,7 +269,7 @@ fn run_ifneeded(
     satisfied: &dyn Fn(&str) -> bool,
 ) -> RanIfneeded {
     let script = interp
-        .packages_ifneeded
+        .pkg.packages_ifneeded
         .get(name)
         .and_then(|entries| {
             entries
@@ -281,7 +281,7 @@ fn run_ifneeded(
     match script {
         Some(s) => {
             let _ = eval_global_pkg(interp, &s);
-            if interp.packages.contains_key(name) {
+            if interp.pkg.packages.contains_key(name) {
                 RanIfneeded::Provided { script: s }
             } else {
                 RanIfneeded::RanNoProvide
@@ -353,7 +353,7 @@ fn pkg_present(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let name = args[i].as_str().to_string();
     let reqs: Vec<String> = args[i + 1..].iter().map(|v| v.as_str().to_string()).collect();
-    match interp.packages.get(&name).cloned() {
+    match interp.pkg.packages.get(&name).cloned() {
         Some(v) if reqs.is_empty() || reqs.iter().any(|r| requirement_satisfied(&v, r, exact)) => {
             Ok(Value::from_str(&v))
         }
@@ -378,11 +378,11 @@ fn pkg_ifneeded(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[2].as_str().to_string();
     let version = args[3].as_str().to_string();
     if args.len() == 5 {
-        let src = interp.pkg_sourcing_pkgindex.clone().or_else(|| {
+        let src = interp.pkg.pkg_sourcing_pkgindex.clone().or_else(|| {
             let s = interp.script_name();
             (!s.is_empty()).then(|| s.to_string())
         });
-        let entries = interp.packages_ifneeded.entry(name).or_default();
+        let entries = interp.pkg.packages_ifneeded.entry(name).or_default();
         match entries.iter_mut().find(|(v, _, _)| *v == version) {
             Some(slot) => {
                 slot.1 = args[4].as_str().to_string();
@@ -393,7 +393,7 @@ fn pkg_ifneeded(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Ok(Value::empty())
     } else {
         Ok(interp
-            .packages_ifneeded
+            .pkg.packages_ifneeded
             .get(&name)
             .and_then(|entries| {
                 entries
@@ -412,7 +412,7 @@ fn pkg_ifneeded(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn commit_package_files(interp: &mut Interp, name: &str, script: Option<&str>) {
     let mut files: Vec<String> = Vec::new();
     // pkgIndex 归属凭证 = 满足 requirement 的最高登记的 source 凭证。
-    if let Some(entries) = interp.packages_ifneeded.get(name) {
+    if let Some(entries) = interp.pkg.packages_ifneeded.get(name) {
         if let Some((_, _, Some(idx))) = entries
             .iter()
             .max_by(|a, b| compare_versions(&a.0, &b.0).cmp(&0))
@@ -423,7 +423,7 @@ fn commit_package_files(interp: &mut Interp, name: &str, script: Option<&str>) {
     if let Some(script) = script {
         files.push(extract_script_file(script));
     }
-    let entry = interp.package_files.entry(name.to_string()).or_default();
+    let entry = interp.pkg.package_files.entry(name.to_string()).or_default();
     for f in files {
         if !entry.contains(&f) {
             entry.push(f);
@@ -461,7 +461,7 @@ fn pkg_versions(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let name = args[2].as_str();
     let vers: Vec<Value> = interp
-        .packages_ifneeded
+        .pkg.packages_ifneeded
         .get(name)
         .map(|entries| entries.iter().map(|(v, _, _)| Value::from_str(v)).collect())
         .unwrap_or_default();
@@ -485,10 +485,10 @@ fn pkg_prefer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 crate::error::ErrorCode::InvalidOp,
             ));
         }
-        interp.package_prefer = pref.to_string();
+        interp.pkg.package_prefer = pref.to_string();
         Ok(Value::empty())
     } else {
-        Ok(Value::from_str(&interp.package_prefer))
+        Ok(Value::from_str(&interp.pkg.package_prefer))
     }
 }
 
@@ -505,7 +505,7 @@ fn pkg_files(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let name = args[2].as_str();
     let files: Vec<Value> = interp
-        .package_files
+        .pkg.package_files
         .get(name)
         .map(|fs| fs.iter().map(|f| Value::from_str(f)).collect())
         .unwrap_or_default();
@@ -523,7 +523,7 @@ fn pkg_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     if args.len() == 3 {
         let script = args[2].as_str();
-        interp.package_unknown_handler = if script.is_empty() {
+        interp.pkg.package_unknown_handler = if script.is_empty() {
             None
         } else {
             Some(script.to_string())
@@ -531,7 +531,7 @@ fn pkg_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Ok(Value::empty())
     } else {
         Ok(interp
-            .package_unknown_handler
+            .pkg.package_unknown_handler
             .as_deref()
             .map(Value::from_str)
             .unwrap_or_else(Value::empty))
@@ -540,7 +540,7 @@ fn pkg_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// `package names`
 fn pkg_names(interp: &mut Interp) -> Result<Value> {
-    let mut names: Vec<Value> = interp.packages.keys()
+    let mut names: Vec<Value> = interp.pkg.packages.keys()
         .map(|k| Value::from_str(k))
         .collect();
     names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -551,9 +551,9 @@ fn pkg_names(interp: &mut Interp) -> Result<Value> {
 /// （specs PackageForgetDropsAllInformation）。
 fn pkg_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for arg in &args[2..] {
-        interp.packages.remove(arg.as_str());
-        interp.packages_ifneeded.remove(arg.as_str());
-        interp.package_files.remove(arg.as_str());
+        interp.pkg.packages.remove(arg.as_str());
+        interp.pkg.packages_ifneeded.remove(arg.as_str());
+        interp.pkg.package_files.remove(arg.as_str());
     }
     Ok(Value::empty())
 }

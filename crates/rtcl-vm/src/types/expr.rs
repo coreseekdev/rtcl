@@ -39,7 +39,7 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
     // exactly as before.
     const EXPR_CHECK_CACHE_MAX: usize = 4096;
     const EXPR_CHECK_CACHE_MAX_EXPR: usize = 65_536;
-    let verdict = match interp.expr_check_cache.get(expr) {
+    let verdict = match interp.cc.expr_check_cache.get(expr) {
         Some(v) => v.clone(),
         None => {
             let v = super::expr_check::check_expr(expr);
@@ -50,15 +50,15 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
                         Err(m) => m.len(),
                         Ok(()) => 0,
                     };
-                if interp.expr_check_cache.len() >= EXPR_CHECK_CACHE_MAX
-                    || interp.expr_check_cache_bytes + cost
+                if interp.cc.expr_check_cache.len() >= EXPR_CHECK_CACHE_MAX
+                    || interp.cc.expr_check_cache_bytes + cost
                         > crate::interp::EXPR_CACHE_BYTE_BUDGET
                 {
-                    interp.expr_check_cache.clear();
-                    interp.expr_check_cache_bytes = 0;
+                    interp.cc.expr_check_cache.clear();
+                    interp.cc.expr_check_cache_bytes = 0;
                 }
-                interp.expr_check_cache.insert(expr.to_string(), v.clone());
-                interp.expr_check_cache_bytes += cost;
+                interp.cc.expr_check_cache.insert(expr.to_string(), v.clone());
+                interp.cc.expr_check_cache_bytes += cost;
             }
             v
         }

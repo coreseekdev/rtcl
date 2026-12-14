@@ -56,7 +56,7 @@ fn epoch_microseconds(interp: &Interp) -> u64 {
 }
 
 fn now_ms(interp: &Interp) -> u64 {
-    interp.clock.now_ms() as u64
+    interp.host.clock.now_ms() as u64
 }
 
 // ---------- fileevent ----------
@@ -202,7 +202,7 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn tree_has_pending_handlers(interp: &Interp) -> bool {
     interp.channels.has_pending_file_handlers()
         || interp
-            .child_interps
+            .sub.child_interps
             .values()
             .flatten()
             .any(|child| tree_has_pending_handlers(child))
@@ -217,7 +217,7 @@ fn tree_watchable(interp: &mut Interp) -> bool {
         return true;
     }
     interp
-        .child_interps
+        .sub.child_interps
         .values_mut()
         .flatten()
         .any(|child| tree_watchable(child))
@@ -282,7 +282,7 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // (browser Worker) reject it; there one must use the
                 // event-driven `after ms script` form instead.
                 interp
-                    .clock
+                    .host.clock
                     .sleep_ms(ms)
                     .map_err(|e| Error::runtime(format!("after: {e}"), ErrorCode::Generic))?;
                 Ok(Value::empty())
@@ -646,7 +646,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // Worker) reject this — waiting on external events
                         // there must be event-driven, not `vwait`-driven.
                         interp
-                            .clock
+                            .host.clock
                             .sleep_ms(delta)
                             .map_err(|e| Error::runtime(format!("vwait: {e}"), ErrorCode::Generic))?;
                     }
@@ -898,9 +898,9 @@ pub(crate) fn fire_event_script(
     // 的回调写 ::x、foo 局部不受染——rtcl 原形在调用方帧求值染局部）。
     // 帧 + ns 作用域全弹出（保存/恢复跨 update/vwait 泵）。
     let saved_frames = std::mem::take(&mut interp.frames);
-    let saved_ns_stack = std::mem::take(&mut interp.ns_stack);
-    let saved_ns_frame_ids = std::mem::take(&mut interp.ns_frame_ids);
-    let saved_ns_level0 = std::mem::take(&mut interp.ns_level0);
+    let saved_ns_stack = std::mem::take(&mut interp.ns.ns_stack);
+    let saved_ns_frame_ids = std::mem::take(&mut interp.ns.ns_frame_ids);
+    let saved_ns_level0 = std::mem::take(&mut interp.ns.ns_level0);
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
     let saved_ns = std::mem::replace(
         &mut interp.current_namespace,
@@ -916,9 +916,9 @@ pub(crate) fn fire_event_script(
     // 作用域恢复先于错误落账（帧/ns 已回——errorInfo 的帧归因与调用
     // 方一致）。
     interp.frames = saved_frames;
-    interp.ns_stack = saved_ns_stack;
-    interp.ns_frame_ids = saved_ns_frame_ids;
-    interp.ns_level0 = saved_ns_level0;
+    interp.ns.ns_stack = saved_ns_stack;
+    interp.ns.ns_frame_ids = saved_ns_frame_ids;
+    interp.ns.ns_level0 = saved_ns_level0;
     interp.phys_call_frame = saved_phys;
     interp.current_namespace = saved_ns;
     // X13/timer-5.1：vwait 停止旗检查（旗名在役且已置 = 中段断出）。
@@ -1419,7 +1419,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if mode == "for" {
                 let ms = total_us.div_ceil(1_000);
                 interp
-                    .clock
+                    .host.clock
                     .sleep_ms(ms)
                     .map_err(|e| Error::runtime(format!("timer: {e}"), ErrorCode::Generic))?;
             } else {
@@ -1427,7 +1427,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let now_us = epoch_microseconds(interp);
                 let delta_ms = total_us.saturating_sub(now_us).div_ceil(1_000);
                 interp
-                    .clock
+                    .host.clock
                     .sleep_ms(delta_ms)
                     .map_err(|e| Error::runtime(format!("timer: {e}"), ErrorCode::Generic))?;
             }

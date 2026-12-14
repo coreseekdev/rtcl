@@ -176,7 +176,7 @@ fn resolve_owner(current: &Interp, owner: &OwnerHandle) -> Option<*mut Interp> {
 // ── 排程 / 取消 / info（AfterAssocData 每 interp 视图）──────────
 
 fn now_ms(interp: &Interp) -> u64 {
-    interp.clock.now_ms() as u64
+    interp.host.clock.now_ms() as u64
 }
 
 /// 排程一个事件（所有者 = 调用 interp）。返回事件 id。

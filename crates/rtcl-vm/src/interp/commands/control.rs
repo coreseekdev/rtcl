@@ -1137,7 +1137,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 字面量体被编译进同一单元，无此帧。
             if interp.err_is_error(&e)
                 && !interp.word_is_compile_time_literal(1)
-                && (!interp.frames.is_empty() || !interp.ns_stack.is_empty())
+                && (!interp.frames.is_empty() || !interp.ns.ns_stack.is_empty())
             {
                 let text = interp.cur_cmd_text.slice(&interp.cur_source).to_string();
                 let line = interp.cur_cmd_line.max(1);
@@ -1274,7 +1274,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let opts_line = if code == 1
                     && same_unit
                     && !same_unit_rebased
-                    && (interp.call_depth > 0 || !interp.ns_stack.is_empty())
+                    && (interp.limits.call_depth > 0 || !interp.ns.ns_stack.is_empty())
                 {
                     let base = (interp.cur_cmd_line + interp.line_offset).max(1) - 1;
                     interp.error_state.err_line() + base
@@ -1394,7 +1394,7 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 执行 trace 回调内的 error：tclsh 直接/dynamic 求值形，INNER =
         // 命令词（`error bar`），不取编译内联的 returnImm 形
         // （error-4.8 钉形）。exec_step_running 是回调求值窗标记。
-        if !nonempty_info && !interp.trace_guards.in_callback() {
+        if !nonempty_info && !interp.trace.trace_guards.in_callback() {
             let mut opts: Vec<Value> = Vec::new();
             if let Some(info) = &error_info {
                 opts.push(Value::from_str("-errorinfo"));
@@ -2035,7 +2035,7 @@ pub fn cmd_tailcall(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // tailcall can only be called from a proc, lambda or method，
     // TCL TAILCALL ILLEGAL；原 rtcl 照常执行，z 在 ns 退出后查找失败）。
     if interp.frames.is_empty()
-        || interp.frames.last().map(|f| f.ns_depth) != Some(interp.ns_level0.len())
+        || interp.frames.last().map(|f| f.ns_depth) != Some(interp.ns.ns_level0.len())
     {
         return Err(Error::runtime(
             "tailcall can only be called from a proc, lambda or method",

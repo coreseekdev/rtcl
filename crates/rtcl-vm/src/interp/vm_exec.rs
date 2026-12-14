@@ -112,7 +112,7 @@ pub(crate) fn recompile_stale_body(
 ) -> Option<Rc<ByteCode>> {
     const STALE_RECOMPILE_MAX: usize = 32;
     if let Some((_, fresh)) = interp
-        .stale_recompiles
+        .cc.stale_recompiles
         .iter()
         .find(|(s, _)| Rc::ptr_eq(s, stale))
     {
@@ -128,21 +128,21 @@ pub(crate) fn recompile_stale_body(
         interp.tier1_epoch,
         &shadows,
         &mathop_folds,
-        !interp.exec_traces.is_empty(),
+        !interp.trace.exec_traces.is_empty(),
         stale.cl_locs.clone(),
     )?;
     crate::interp::dbgtrace::event("recompile_body", "");
     match interp
-        .stale_recompiles
+        .cc.stale_recompiles
         .iter_mut()
         .find(|(s, _)| Rc::ptr_eq(s, stale))
     {
         Some(slot) => slot.1 = Rc::clone(&fresh),
         None => {
-            if interp.stale_recompiles.len() >= STALE_RECOMPILE_MAX {
-                interp.stale_recompiles.pop_front();
+            if interp.cc.stale_recompiles.len() >= STALE_RECOMPILE_MAX {
+                interp.cc.stale_recompiles.pop_front();
             }
-            interp.stale_recompiles.push_back((Rc::clone(stale), Rc::clone(&fresh)));
+            interp.cc.stale_recompiles.push_back((Rc::clone(stale), Rc::clone(&fresh)));
         }
     }
     Some(fresh)
@@ -1410,10 +1410,10 @@ fn exec_bytecode_with(
     let top_active = code.toplevel_slots
         && interp.frames.is_empty()
         && interp.syms.borrow().get(interp.current_namespace) == "::"
-        && interp.n_trace_hosts == 0
+        && interp.trace.n_trace_hosts == 0
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
-        && interp.exec_traces.is_empty()
+        && interp.trace.exec_traces.is_empty()
         // C1：eval 级链接（根表条目 Var.link）在席 → 槽装配降级名路径。
         && interp.var_arena.root().link_count() == 0;
     if top_active {
@@ -1470,7 +1470,7 @@ fn exec_bytecode_with(
         r
     };
     if let Some(state) = frozen {
-        interp.coro_chain
+        interp.coro.coro_chain
             .push((Rc::clone(code), SuspendedState { inner: state }));
     }
     if top_active {
@@ -1515,10 +1515,10 @@ fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
     let top_active = code.toplevel_slots
         && interp.frames.is_empty()
         && interp.syms.borrow().get(interp.current_namespace) == "::"
-        && interp.n_trace_hosts == 0
+        && interp.trace.n_trace_hosts == 0
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
-        && interp.exec_traces.is_empty()
+        && interp.trace.exec_traces.is_empty()
         // C1：eval 级链接（根表条目 Var.link）在席 → 槽装配降级名路径。
         && interp.var_arena.root().link_count() == 0;
     if !top_active {
@@ -1592,12 +1592,12 @@ fn redispatch_target(
     let span = code.sites.get(site as usize)?.text;
     // parse_cache 以 Rc<str> 为键（str Borrow）——按内容等值命中；proc 体
     // 首次走此路径时现解析并回填（key 共享 code.source 分配）。
-    let unit = match interp.parse_cache.get(&*code.source) {
+    let unit = match interp.cc.parse_cache.get(&*code.source) {
         Some(u) => Rc::clone(u),
         None => {
             let u = Rc::new(rtcl_parser::ScriptUnit::parse(&code.source).ok()?);
             interp
-                .parse_cache
+                .cc.parse_cache
                 .insert(Rc::clone(&code.source), Rc::clone(&u));
             u
         }
@@ -1678,8 +1678,8 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         // 此处兜残局）→ flush + 永久降级（ts 写绕过 trace 触发不可
         // 接受）。
         if interp.top_slots.is_some() {
-            if interp.n_trace_hosts != 0
-                || !interp.exec_traces.is_empty()
+            if interp.trace.n_trace_hosts != 0
+                || !interp.trace.exec_traces.is_empty()
                 || interp.var_arena.root().link_count() != 0
             {
                 interp.top_flush();
@@ -3789,7 +3789,7 @@ fn op_begin_cmd(
     interp.cmd_count += 1;
     st.cur_site = site_idx as usize;
     st.pending_site = site_idx as usize;
-    if interp.n_trace_hosts != 0 {
+    if interp.trace.n_trace_hosts != 0 {
         sync_interp_site(interp, code, st);
     }
     Ok(())
@@ -4420,7 +4420,7 @@ fn dispatch_site(
     // the tree-walk's `eval_command`).
     interp.charge_step()?;
     let pc = (st.pc - 1) as u32;
-    if interp.exec_traces.is_empty() {
+    if interp.trace.exec_traces.is_empty() {
         if let Some(slots) = st.cmd_sites.clone() {
             // scratch 空 = 畸形序列（{*} 展开 error 路径 basic-48.7 钉形）
             // ——防御性直落 full 分发，不 panic。
@@ -4459,9 +4459,9 @@ fn dispatch_site(
                         interp.enter_command_level()?;
                     }
                     let r = if dispatch_counts_level(name) {
-                        interp.call_depth += 1;
+                        interp.limits.call_depth += 1;
                         let r = f(interp, &st.scratch);
-                        interp.call_depth -= 1;
+                        interp.limits.call_depth -= 1;
                         r
                     } else {
                         f(interp, &st.scratch)
@@ -4522,7 +4522,7 @@ fn dispatch_site(
     let r = full(interp, &st.scratch);
     // Backfill the token from the resolution the full path just cached
     // (proc/builtin wins only — matching cmd_cache's policy).
-    if interp.exec_traces.is_empty() {
+    if interp.trace.exec_traces.is_empty() {
         if let Some(target) = interp.cmd_cache_get(name) {
             // A proc verdict carries its def: the probe runs on the miss
             // path only (cold), while every hit skips it forever.
@@ -4562,7 +4562,7 @@ fn dispatch_site(
 /// keyed by the invoked name, a strictly stronger identity check than
 /// the `CmdId` string match it replaced.
 fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if interp.exec_traces.is_empty() {
+    if interp.trace.exec_traces.is_empty() {
         let hit = match interp.cmd_cache_get(args[0].as_str()) {
             Some(super::ResolvedCmd::Builtin(f)) => Some(f),
             _ => None,
@@ -4579,9 +4579,9 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.enter_command_level()?;
             }
             let r = if dispatch_counts_level(name) {
-                interp.call_depth += 1;
+                interp.limits.call_depth += 1;
                 let r = f(interp, args);
-                interp.call_depth -= 1;
+                interp.limits.call_depth -= 1;
                 r
             } else {
                 f(interp, args)
@@ -5494,13 +5494,13 @@ p 1";
         let r = interp.eval("p 5").unwrap();
         assert_eq!(r.as_str(), "15");
         assert!(
-            !interp.stale_recompiles.is_empty(),
+            !interp.cc.stale_recompiles.is_empty(),
             "stale body must be recompiled (F3), not tree-walked"
         );
         // 每世代一次：同体同代重复调用不再重编译（memo 命中，条目数不变）。
-        let memo_len = interp.stale_recompiles.len();
+        let memo_len = interp.cc.stale_recompiles.len();
         assert_eq!(interp.eval("p 6").unwrap().as_str(), "16");
-        assert_eq!(interp.stale_recompiles.len(), memo_len);
+        assert_eq!(interp.cc.stale_recompiles.len(), memo_len);
     }
 
     // embedded 组合不装载标准库（本测的 unknown→auto_load 链依赖
@@ -5519,7 +5519,7 @@ p 1";
         interp.eval("rename incr gone_incr").unwrap();
         assert!(interp.tier1_epoch > before_epoch);
         // 失配重编译只换条目不新增：eval 前后缓存条目数不变（同键换值）。
-        let units_before_recomp = interp.bytecode_cache.len();
+        let units_before_recomp = interp.cc.bytecode_cache.len();
         let err = interp.eval("incr x 3").unwrap_err();
         // 9.1 oracle 钉形（2026-12-04 复核）：rename 后 dispatch miss
         // → unknown → auto_load 链（内层 incr i -1 再入 unknown →
@@ -5549,7 +5549,7 @@ p 1";
         assert_eq!(m.as_str(), "invalid command name \"incr\"");
         // 缓存条目已被重编译产物换入（epoch 对齐当前代）。
         let recompiled = interp
-            .bytecode_cache
+            .cc.bytecode_cache
             .get("incr x 3")
             .expect("unit stays cached");
         assert_eq!(recompiled.epoch, interp.tier1_epoch);
@@ -5573,7 +5573,7 @@ p 1";
         assert!(epoch > 0);
         assert_eq!(interp.eval("set y 0; incr y 5; set y").unwrap().as_str(), "5");
         let unit = interp
-            .bytecode_cache
+            .cc.bytecode_cache
             .get("set y 0; incr y 5; set y")
             .expect("eval unit cached");
         assert_eq!(unit.epoch, epoch, "fresh unit stamped with current epoch");
@@ -5598,11 +5598,11 @@ p 1";
         assert_eq!(r.as_str(), n.to_string());
         // 按请求单元不缓存（F5 门绕过键/存入）。
         assert!(
-            !interp.parse_cache.contains_key(big.as_str()),
+            !interp.cc.parse_cache.contains_key(big.as_str()),
             "big text must not enter parse_cache"
         );
         assert!(
-            !interp.bytecode_cache.contains_key(big.as_str()),
+            !interp.cc.bytecode_cache.contains_key(big.as_str()),
             "big text must not enter bytecode_cache"
         );
         // 错误路径的字节一致形（>1MiB errorInfo 与小单元逐字节一致）由
@@ -5640,9 +5640,9 @@ set acc
         // 2 × (1+2+3+4+5) = 30——全部动态体/next 执行完毕且语义正确。
         assert_eq!(interp.eval("set acc").unwrap().as_str(), "30");
         assert!(
-            interp.body_memo.len() > 4,
+            interp.cc.body_memo.len() > 4,
             "nested-loop resident set must exceed the old 4-slot capacity, got {}",
-            interp.body_memo.len()
+            interp.cc.body_memo.len()
         );
         // 淘汰路径的语义面：挤出后同体仍字节码执行（结果一致）——此处
         // 靠 10+ 驻集循环的正确性间接钉住；tf 事件由 f6-bodymemo.sh 在
@@ -5753,7 +5753,7 @@ impl Interp {
         self.in_rt_prelude
             && !vm_diag_mode()
             && self.tier1_epoch == 0
-            && self.exec_traces.is_empty()
+            && self.trace.exec_traces.is_empty()
             && !super::boot_snapshot::jit_precompile_hook_registered()
     }
 
@@ -5822,7 +5822,7 @@ impl Interp {
         }
         // A hidden command must not be folded into compiled code either:
         // the fold would keep `set` working after `interp hide … set`.
-        for k in self.hidden_cmds.keys() {
+        for k in self.sub.hidden_cmds.keys() {
             shadowed(k, false);
         }
         // F3 配套（rename-away 面）：折叠名单内、当前语境裸名解析链
@@ -5846,7 +5846,7 @@ impl Interp {
                                 || self.aliases.contains_key(&key)
                                 || self.cmd.alias_contains(&key)
                                 || self.cmd.ensemble_contains(&key)
-                                || self.hidden_cmds.contains_key(&key)
+                                || self.sub.hidden_cmds.contains_key(&key)
                                 || !match (self.cmd.builtin_get(&key), self.canonical_builtin_fn(&key)) {
                                     (Some(f), Some(c)) => core::ptr::fn_addr_eq(f, c),
                                     (None, None) => true,
@@ -5862,7 +5862,7 @@ impl Interp {
                     .entries
                     .keys()
                     .chain(self.aliases.keys())
-                    .chain(self.hidden_cmds.keys())
+                    .chain(self.sub.hidden_cmds.keys())
                     .any(|k| k.rsplit("::").next() == Some(*leaf)),
             };
             if missing {

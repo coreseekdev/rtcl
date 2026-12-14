@@ -18,7 +18,7 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         2 => args[1].as_str().to_string(),
         _ => return Err(Error::wrong_args_with_usage("cd", 1, args.len(), crate::interp::registry::usage("cd"))),
     };
-    interp.host_fs.cd(&dir).map_err(|e| {
+    interp.host.host_fs.cd(&dir).map_err(|e| {
         Error::runtime(
             format!("couldn't change working directory to \"{}\": {}", dir, e),
             ErrorCode::Io,
@@ -36,7 +36,7 @@ pub fn cmd_pwd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 词，should be "pwd" 无尾（f2/X15 普查钉形）。
         return Err(Error::wrong_args_with_usage("pwd", 1, args.len(), ""));
     }
-    Ok(Value::from_str(&interp.host_fs.pwd()))
+    Ok(Value::from_str(&interp.host.host_fs.pwd()))
 }
 
 // ---------- sleep ----------
@@ -86,7 +86,7 @@ pub fn cmd_readdir(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         (false, args[1].as_str())
     };
 
-    let mut names: Vec<Value> = match interp.host_fs.list_dir(dir) {
+    let mut names: Vec<Value> = match interp.host.host_fs.list_dir(dir) {
         Ok(rd) => rd.into_iter().map(|s| Value::from_str(&s)).collect(),
         Err(e) => {
             if nocomplain {

@@ -492,18 +492,25 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 面不再看调用名形状（原逐位点 ends_with 判别式退役）。set/
     // restore 配对（A1-b 后载体 = Interp::ens_rewrite）；actual <
     // inserted 的放弃守卫由 render 侧同律。
-    let saved_rewrite = interp.ens_rewrite.take();
-    interp.ens_rewrite = Some(crate::error::EnsRewrite {
-        source: vec![invoked.to_string()],
-        removed: 1,
-        inserted: 1,
-        arg_positions: Vec::new(),
-    });
-    // WrongArgsMsg 族（array/dict/zlib/binary——D1 主体构造侧统一）
-    // 的拆分形头来源：Some(调用名) = 拆分形。
-    let saved_split_head = interp.ns_split_head.take();
-    interp.ns_split_head = Some(invoked.to_string());
-    let out = match fam {
+    // P2 目标形态 3：根 ensemble 改写 + 拆分形头双语境改嵌套块级
+    // RAII 守卫。两字段不相交、恢复点后无读取（out 直接返回）——
+    // 嵌套退出序与原恢复序无观察差；wrong-args 的即席渲染仍在
+    // map_err 内、守卫在席时执行（原注释约束逐字保持）。
+    let out = {
+        let mut rw_ctx = crate::interp::ctx_guard::EnsRewriteGuard::arm(interp);
+        let interp = &mut *rw_ctx;
+        interp.ens_rewrite = Some(crate::error::EnsRewrite {
+            source: vec![invoked.to_string()],
+            removed: 1,
+            inserted: 1,
+            arg_positions: Vec::new(),
+        });
+        // WrongArgsMsg 族（array/dict/zlib/binary——D1 主体构造侧统一）
+        // 的拆分形头来源：Some(调用名) = 拆分形。
+        let mut head_ctx = crate::interp::ctx_guard::NsSplitHeadGuard::arm(interp);
+        let interp = &mut *head_ctx;
+        interp.ns_split_head = Some(invoked.to_string());
+        match fam {
         "array" => array::cmd_array(interp, &a),
         "binary" => binary::cmd_binary(interp, &a),
         "info" => oo::cmd_info_entry(interp, &a),
@@ -572,9 +579,8 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // D1：wrong-args 于作用域内即席渲染（头 = 拆分调用名）——
         // restore 后渲染则状态已清、头回平面形（首批实测回归案）。
         super::commands::namespace::render_ens_wrong_args(interp, normalized)
-    });
-    interp.ens_rewrite = saved_rewrite;
-    interp.ns_split_head = saved_split_head;
+        })
+    };
     out
 }
 
@@ -784,12 +790,12 @@ impl Interp {
         // 不自动导出）。
         self.ensure_ns_path("::rtcl");
         self.ensure_ns_path("::rtcl::json");
-        if let Some(info) = self.namespaces.get_mut("::rtcl") {
+        if let Some(info) = self.ns.namespaces.get_mut("::rtcl") {
             if info.export_patterns.is_empty() {
                 info.export_patterns.push("*".to_string());
             }
         }
-        if let Some(info) = self.namespaces.get_mut("::rtcl::json") {
+        if let Some(info) = self.ns.namespaces.get_mut("::rtcl::json") {
             if info.export_patterns.is_empty() {
                 info.export_patterns.push("*".to_string());
             }
@@ -917,10 +923,10 @@ impl Interp {
         // 71 个显式函数名——mathop.test 的 namespace import
         // ::tcl::mathop::* / TestOp 变体 3 依赖此面；空导出面使导入
         // 全被过滤 = invalid command name "::testmathop2::+"）。
-        if let Some(info) = self.namespaces.get_mut("::tcl::mathop") {
+        if let Some(info) = self.ns.namespaces.get_mut("::tcl::mathop") {
             info.export_patterns = vec!["*".to_string()];
         }
-        if let Some(info) = self.namespaces.get_mut("::tcl::mathfunc") {
+        if let Some(info) = self.ns.namespaces.get_mut("::tcl::mathfunc") {
             info.export_patterns = MATHFUNC_EXPORTS.iter().map(|s| s.to_string()).collect();
         }
         for ns in ["::tcl::prefix", "::tcl::string", "::tcl::info", "::tcl::zlib"] {
@@ -932,7 +938,7 @@ impl Interp {
         // ::tcl::unsupported 导出面（oracle C 端 ensemble 注册即导出
         //——assemble.test 的 namespace import tcl::unsupported::assemble
         // 面）。显式导出全部子命令（含 grapheme/clock 等 helper 面）。
-        if let Some(info) = self.namespaces.get_mut("::tcl::unsupported") {
+        if let Some(info) = self.ns.namespaces.get_mut("::tcl::unsupported") {
             info.export_patterns = vec!["*".to_string()];
         }
         #[cfg(all(feature = "file", feature = "encoding"))]

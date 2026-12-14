@@ -42,6 +42,12 @@ pub(crate) mod varmap;
 // 模块顶部的 dead_code 暂免收窄到未接线句柄 API。
 pub(crate) mod vararena;
 pub(crate) mod tclhash;
+/// P2 组件分解（specs/P2-INTERP-COMPONENTS.md）：Interp 单体字段的
+/// 组件化载体——按勘定批次逐组件迁入。
+pub(crate) mod components;
+/// P2 目标形态 3：eval 上下文 RAII 守卫（原手工 save/restore 对的
+/// 单点 Drop 收敛）。
+pub(crate) mod ctx_guard;
 pub(crate) mod dbgtrace;
 pub(crate) mod cmd_table;
 pub(crate) mod tip280;
@@ -745,34 +751,22 @@ pub struct Interp {
     /// 极少是用户负载的热点；保持它们的调用时编译（既有路径）。用户
     /// 脚本（含 source 的用户库）不受影响——定义即编译照常。
     pub(crate) in_rt_prelude: bool,
-    /// Namespace creation order (`namespace children` replay).
-    pub(crate) ns_order: Vec<String>,
-    /// Live coroutines (`coroutine name cmd` → record).  A suspended
-    /// record owns the coroutine's frames and the frozen bytecode-level
-    /// chain (innermost last); a running record is empty (state lives in
-    /// [`Interp::coro_ctx`]).
-    pub(crate) coroutines: VarMap<crate::interp::commands::coro::Coroutine>,
-    /// Context of the coroutine currently RUNNING on this interpreter:
-    /// its record key, the frames-base at entry (frames above belong to
-    /// the coroutine) and the pending suspend value.
-    pub(crate) coro_ctx: Option<crate::interp::commands::coro::CoroCtx>,
-    /// Suspend chain: bytecode levels that unwound on
-    /// [`Error::Suspend`] freeze their executor state here, innermost
-    /// first; the collector moves it into the coroutine record.
-    pub(crate) coro_chain:
-        Vec<(Rc<rtcl_parser::ByteCode>, vm_exec::SuspendedState)>,
+    /// 协程面（P2 批次 F 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；coroutines/coro_ctx/
+    /// coro_chain/coro_suspend_park 四字段一体迁入
+    /// [`components::CoroState`]，字段文档随迁——耦合族清单第 4 条）。
+    pub(crate) coro: components::CoroState,
     /// Host-declared extension modules (`dynmod`): pre-instantiated by
     /// the host (wasm side modules via rtcl-wasm's `register_module`),
     /// attached to the command table by `load` / detached by `unload`.
     pub(crate) dyn_modules:
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         varmap::FxHashedMap<String, commands::dynmod::DynModule>,
-    /// 文件系统数据面服务（HostFs）：file/open/source/glob/cd/pwd 的
-    /// std::fs 直连点经此路由（§10quinter——通道协议面留原生，数据面
-    /// 走宿主）。默认 NativeFs（std::fs，行为与路由前逐字一致）；
-    /// wasm 宿主经 set_host_fs 注入 JS 实现。
-    #[cfg(feature = "std")]
-    pub(crate) host_fs: Box<dyn crate::host::HostFs>,
+    /// 宿主服务接缝面（P2 批次 B-2 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；fs/console/http/exec/fd_fs/
+    /// jobs/clock/host_instance_id 八字段一体迁入
+    /// [`components::HostServices`]，字段文档随迁）。
+    pub(crate) host: components::HostServices,
     /// Command-name resolution cache (tclsh's resolved-command tokens):
     /// outer key = the namespace the resolution ran in, inner key = the
     /// invocation name as written.  Both levels probe with `&str`, so a
@@ -797,162 +791,29 @@ pub struct Interp {
     /// 复核（纯提示，重入/覆写安全）。非站点面（eval/命令）走根表自带的
     /// 2 路提示。
     base_site_hints: [Cell<(u32, u32)>; BASE_SITE_WAYS],
-    /// `variable`-link resolution memo: current namespace → declared name →
-    /// (canonical variable key, parent-namespace part).  The resolution is
-    /// a pure string function of (ns, name) — a hot loop's `variable acc;`
-    /// re-ran `qualify`/`normalise`/`parent_of` (three allocations) on
-    /// every call, ~25% of an OO method-call benchmark whose bodies carry
-    /// the link prefix.  The LIVE checks around it (parent exists, the
-    /// owning namespace's variable-set insert, the per-frame upvar link)
-    /// stay per-call.  No invalidation is needed; bounded like the other
-    /// caches (wasm32 is a target).
-// perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
-// perf-lint:expect(PERF001, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
-    pub(crate) var_link_cache: VarMap<VarMap<(perf_guard::SymId, perf_guard::SymId)>>,
+    /// 编译缓存面（P2 批次 C 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；var_link_cache/parse_cache/
+    /// bytecode_cache/五字节预算/body_memo/stale_recompiles/
+    /// lambda_code_cache/const_pool/expr_check_cache 十三字段一体迁入
+    /// [`components::CompileCache`]，字段文档随迁——耦合族清单第 1 条）。
+    pub(crate) cc: components::CompileCache,
     /// 内建名 → 内建 fn 的合并底表（`canonical_builtin_fn` 的 O(1) 探
     /// 针）：首探惰性构建一次，`Rc` 共享只读——命令表集是进程内静态
     /// （同 register_builtins 的 cfg 门），永不失效。见 registry.rs。
     pub(crate) canonical_builtins: core::cell::RefCell<Option<Rc<registry::CanonMap>>>,
-    /// Parse-tree cache: script text → AST (with the source text the
-    /// commands' spans point into; the key `Rc<str>` shares the unit's
-    /// source allocation).  Parsing is a pure function of the text
-    /// (substitution happens after parse), so a cached tree is
-    /// interchangeable with a fresh parse; bodies re-evaluated per
-    /// call/iteration (procs, loops) skip re-tokenization.  Entries are
-    /// bounded (see `eval`) — wasm32 is a target.
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选")
-// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
-    pub(crate) parse_cache: HashMap<Rc<str>, Rc<rtcl_parser::ScriptUnit>>,
-    /// Compiled-form cache: script text → bytecode (keyed by the same
-    /// shared source allocation as [`Interp::parse_cache`]).  Compiled
-    /// once per cached text; the executor reproduces the tree-walk's
-    /// frames exactly (see `vm_exec`), so a cached unit running op-by-op
-    /// is interchangeable with the AST walk.  Bound and cleared together
-    /// with the parse cache (see `eval`).
-// perf-lint:expect(PERF001, reason = "namespace identity on per-command paths — 阶段 4 NameId 迁移候选")
-// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
-    pub(crate) bytecode_cache: varmap::FxHashedMap<Rc<str>, Rc<rtcl_parser::ByteCode>>,
-    /// Approximate byte budgets for the compile caches (embedding
-    /// high-water guard): source/AST, bytecode, materialised literal
-    /// values, lambda bodies and expression-verdict entries.
-    pub(crate) parse_cache_bytes: usize,
-    pub(crate) bytecode_cache_bytes: usize,
-    pub(crate) const_pool_bytes: usize,
-    pub(crate) lambda_code_cache_bytes: usize,
-    pub(crate) expr_check_cache_bytes: usize,
-    /// Loop-body memo: recent body `Value`s handed to
-    /// [`Interp::eval_body_value`] plus their compiled forms — a pointer
-    /// compare replaces `eval`'s two full-text cache hashes on every hit
-    /// (while/for/foreach bodies, `time` scripts).  32 slots, not one
-    /// (D3 F6：三层以上嵌套循环的驻留集不再互相挤出): `for` alternates
-    /// body and next scripts every iteration, and each nesting level
-    /// keeps its own body/next resident (tclsh instead compiles loop
-    /// bodies inline into the surrounding bytecode and pays nothing per
-    /// iteration).  Eviction never tree-falls (F3/F5 invariant): the
-    /// miss path recompiles through `eval`'s cache gates.
-    pub(crate) body_memo: std::collections::VecDeque<(Value, Rc<rtcl_parser::ByteCode>)>,
-    /// F3：epoch 失配体的重编译 memo（键 = 失配单元的 `Rc` 身份——
-    /// stale 副本被条目钉住所以键不悬垂；体重定义后旧键随 FIFO 有界
-    /// 驻留，上限 [`crate::interp::vm_exec`] 侧 `STALE_RECOMPILE_MAX`）。
-    /// 值 = 当前世代的重编译产物（epoch 戳对齐消费门，跨代即废）。
-    pub(crate) stale_recompiles:
-        std::collections::VecDeque<(Rc<rtcl_parser::ByteCode>, Rc<rtcl_parser::ByteCode>)>,
-    /// Compiled lambda bodies keyed by the apply term string — the term
-    /// IS the lambda's identity, so params/body/bytecode are pure
-    /// functions of it (tclsh caches the compiled form on the lambda
-    /// obj).  Bounded like the parse cache (wasm32 is a target).
-// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
-// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
-    pub(crate) lambda_code_cache: HashMap<String, Rc<rtcl_parser::ByteCode>>,
-    /// Literal value pool: compiled unit (by `Rc` allocation address) →
-    /// its constants as ready `Value`s.  `PushConst` then pushes an
-    /// Rc bump instead of re-materialising the literal string on every
-    /// execution (tclsh keeps literal objects in a table exactly like
-    /// this).  The entry keeps the `Rc<ByteCode>` alive, so the address
-    /// is unique and stable for the entry's lifetime; bounded with
-    /// clear-on-overflow (wasm32 is a target).  A miss simply falls back
-    /// to `Value::from_str` — correctness never depends on residency.
-    pub(crate) const_pool: HashMap<usize, ConstPoolEntry>,
-    /// `check_expr` verdict memo: expr text → `Err(msg)` on syntax error,
-    /// `Ok(())` when clean (see `types::expr::eval_expr`).  Pure function
-    /// of the text; loop conditions re-check every iteration.
-// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning arbitrary script-text keys into a non-evicting arena is an anti-pattern")
-    pub(crate) expr_check_cache: varmap::FxHashedMap<String, Result<(), String>>,
-    /// Call stack depth (for recursion limit).
-    pub(crate) call_depth: usize,
-    /// Maximum call depth.
-    pub(crate) max_call_depth: usize,
-    /// Script-driven re-entry that nests native frames *without* a proc
-    /// call: an `unknown`-handler re-dispatch (namespace or ensemble), an
-    /// alias chain, a trace callback's evaluation. `call_depth` counts
-    /// proc calls and traced builtin dispatches only, so none of these
-    /// were bounded — a handler naming itself, `alias a a`, or a ring of
-    /// write traces each setting the next variable ran the native stack
-    /// out (abort; wasm: a trap that kills the instance). One shared
-    /// budget, sized like the recursion limit.
-    pub(crate) nest_depth: usize,
-    /// 原生栈量规基址（ARCH-DEPTH-ACCOUNTING §4）：Interp::new 时记录
-    /// 构造点栈地址；各重入面入口取当前栈地址，消耗 = 基址 − 当前
-    /// （x86_64/aarch64 栈向下生长）。门：消耗 > 预算即拒——量规测的是
-    /// 真实栈消耗，与面混合无关，复合链（::unknown + namespace eval +
-    /// uplevel 等）自动覆盖。wasm 降级不启用（层数门兜底）。
-    pub(crate) gauge_base: Cell<usize>,
-    /// 量规锚定线程哨兵地址（review M2）：构造线程的 TLS 哨兵地址；
-    /// stack_guard 检测异哨兵（异线程）即以当前栈位重锚——嵌入常见
-    /// 形态（主线程建引擎、worker 跑脚本）下跨线程栈区地址不可比，
-    /// 不重锚则量规恒 0（静默失效）或恒超（假阳 recursion_limit）。
-    gauge_tls_addr: Cell<usize>,
-    /// 量规字节预算（宿主可设）：默认 1MB（未知线程安全值）。设定后
-    /// 向子 interp 传播（对照 set_max_call_depth）。宿主应按承载线程
-    /// 的栈尺寸校准——重锚换基不换预算。
-    pub(crate) gauge_budget: usize,
-    /// 测量桩（临时，架构分析批）：RTCL_NO_LIMITS 置位时三处层数门全
-    /// 部失效，用于实测各重入面的原生栈每层成本。不进任何门禁。
-    pub(crate) no_limit_dbg: bool,
-    /// Eval step budget (A1): commands dispatched since last arm; every
-    /// command dispatch charges one step (interpreter `eval_command` and
-    /// the VM funnels `invoke_command`/`call` alike — pure control flow
-    /// like `while {1} {}` is caught too).
-    /// `Rc`: a child interpreter shares its parent's counter.  The budget
-    /// then bounds the work of the whole family — with a counter of its
-    /// own a child ran forever inside a budget the host had armed (one
-    /// created before arming inherited "unlimited", and nested
-    /// `interp eval` multiplied the budget by the family's size).
-    pub(crate) steps: Rc<Cell<u64>>,
-    /// `None` = unlimited (default — zero behavior change); `Some(n)` =
-    /// trip past n steps with `ErrorCode::Timeout`. Arming re-zeroes the
-    /// counter (nesting-proof: the host arms before each top-level eval).
-    pub(crate) max_steps: Option<u64>,
+    /// 递归深度、原生栈量规与步数预算面（P2 批次 D 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；call_depth/max_call_depth/
+    /// nest_depth/gauge_base/gauge_tls_addr/gauge_budget/no_limit_dbg/
+    /// steps/max_steps 九字段一体迁入 [`components::LimitState`]，
+    /// 字段文档随迁——耦合族清单第 2 条）。
+    pub(crate) limits: components::LimitState,
     /// Last result.
     pub(crate) result: Value,
-    /// Package registry: name → version string.
+    /// `package` 命令族注册面（P2 批次 A 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；六字段一体迁入
+    /// [`components::PackageState`]，字段文档随迁）。
     #[cfg(feature = "package")]
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) packages: HashMap<String, String>,
-    /// `package ifneeded` 登记：name → [(version, script,
-    /// source_pkgindex)]（**注册序**——`package versions` 按 oracle 语义
-    /// 回放注册序，specs/package.allium
-    /// PackageIfneededVersionsListsRegistered；第三元 = 注册发生时正在
-    /// source 的 pkgIndex（`package files` 的归属凭证，oracle 跨 require
-    /// 归属同形）。require 在 provided 未命中时按最高满足版本取脚本执行。
-    #[cfg(feature = "package")]
-    pub(crate) packages_ifneeded:
-        HashMap<String, Vec<(String, String, Option<String>)>>,
-    /// pkgIndex 递归扫描的当前 source 对象（`package ifneeded` 登记时
-    /// 捕捉归属——扫描循环置位/清位）。
-    #[cfg(feature = "package")]
-    pub(crate) pkg_sourcing_pkgindex: Option<String>,
-    /// `package prefer`（latest|stable；oracle 默认 stable）。
-    #[cfg(feature = "package")]
-    pub(crate) package_prefer: String,
-    /// `package files` 追踪：name → 装载路径上 source 的文件（pkgIndex
-    /// 在前、包主脚本在后——oracle `package files msgcat` 钉形）。
-    #[cfg(feature = "package")]
-    pub(crate) package_files: HashMap<String, Vec<String>>,
-    /// `package unknown ?script?` —— 找不到包时的兜底处理器（init.tcl
-    /// 设 `::tcl::tm::UnknownHandler ::tclPkgUnknown`，tm 集成入口）。
-    #[cfg(feature = "package")]
-    pub(crate) package_unknown_handler: Option<String>,
+    pub(crate) pkg: components::PackageState,
     /// Current namespace ("::") at the global level.  `Rc<str>` — a proc
     /// call swaps this to the definition namespace and back, and the swap
     /// is a refcount bump rather than a heap copy; same for the frame's
@@ -973,58 +834,24 @@ pub struct Interp {
     /// here.
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) cmd_lookup_in: Option<perf_guard::SymId>,
-    /// Which host instance this interpreter is, in the tables its host
-    /// keeps *outside* it (the wasm JS callback buckets).  Only the host
-    /// sets it; no script can — a dispatch bridge looks the bucket up by
-    /// this, never by an argument the script passed.
-    pub(crate) host_instance_id: u64,
     /// Interpreter-owned zero-leak symbol arena (`perf_guard::StringArena`):
     /// single contiguous UTF-8 buffer addressed by 4-byte `SymId`, freed on `Drop`.
     pub(crate) syms: std::cell::RefCell<perf_guard::StringArena>,
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
     pub(crate) ns_root: perf_guard::SymId,
-    /// Known namespaces ("::" always present).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) namespaces: varmap::FxHashedMap<String, commands::namespace::NamespaceInfo>,
-    /// Namespaces in the visibility-removal phase of a two-phase teardown
-    /// (`namespace delete`, tclsh NS_DYING): `namespace exists`/require_ns
-    /// report them gone, but the entity stays in [`Self::namespaces`] until
-    /// the var/command delete traces have all fired — resolution walks the
-    /// parent's child table without a flag check (TclGetNamespaceForQualName),
-    /// so vars/commands of a dying tree stay reachable from trace callbacks.
-    pub(crate) ns_dying: FxHashedSet<String>,
-    /// 自删语境（`namespace delete [namespace current]` 后、eval 体尚
-    /// 未退出）的**可复活命令名**（ns 全名 → 体帧窗口开始时在该 ns 的
-    /// 命令全名集）：窗口内同名重建任一名单上的命令即复活整个 ns
-    /// （tclsh 基本语义：basic-15.3——同名 `proc p` 重建后 ns 以新空
-    /// 表归位，exists=1；不同名新建命令只在体帧内可解析、随体消亡）。
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) ns_resurrect_cmds: HashMap<String, FxHashedSet<String>>,
-    /// D-2 residual (oracle pins 2026-11-29): namespaces REBUILT under a
-    /// self-deleted (zombie) namespace during its eval body —
-    /// `(zombie qualified, created qualified)` in creation order.  The
-    /// zombie's own `namespace eval` frame exit drops the created
-    /// registrations and sweeps like the not-rebuilt case (tclsh: the
-    /// rebuilt tree dies with the zombie at frame exit —
-    /// `namespace eval d {namespace delete [namespace current];
-    /// namespace eval d {...}}` leaves NO `d` behind).  An ABS-path
-    /// rebuild (`namespace eval ::d`) parents at the root and survives.
-    pub(crate) ns_zombie_children: Vec<(String, String)>,
+    /// 命名空间生命周期面（P2 批次 H 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；namespaces/ns_order/ns_dying/
+    /// ns_resurrect_cmds/ns_zombie_children/ns_unknown/ns_command_path/
+    /// ns_eval_keep/ns_eval_keep_rebuild + ns 平行四向量
+    /// ns_level0/ns_stack/ns_frame_ids/ns_call_text 十三字段一体迁入
+    /// [`components::NsState`]，字段文档随迁——耦合族清单第 9 条）。
+    pub(crate) ns: components::NsState,
     /// Var flat keys inside the pending-unset window of a teardown (tclsh
     /// UnsetVarStruct's "in-table but undefined" step): reads and `info vars`
     /// miss them, `namespace which -variable` still resolves them (the Var
     /// struct stays in the table until the trace returns).
     pub(crate) var_nuke_pending: FxHashedSet<String>,
-    /// Per-namespace `namespace unknown` handler scripts (raw, as given).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) ns_unknown: HashMap<String, String>,
-    /// Per-namespace `namespace path` command-resolution lists (qualified
-    /// entries, order = search order).  Resolution walks it after the
-    /// parent chain misses (lookup_command_key) — cold path only; a ns
-    /// without a path entry costs one hash miss.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) ns_command_path: HashMap<String, Vec<String>>,
     /// per-Interp clock 配置（ARCH-TODO E3：`::tcl::unsupported::clock
     /// ::configure` 的存储面——-validate 接 clock scan 日期校验；oracle
     /// 初始值见 `ClockConfig::default`）。
@@ -1060,29 +887,12 @@ pub struct Interp {
     /// grew with array-name churn and had no removal path): `array get`
     /// snapshots are conservatively invalidated by any array mutation.
     pub(crate) array_generation: u64,
-    /// 持有 trace 集（`Var.traces: Option<Box<TraceSet>>` 在席）的宿主
-    /// Var 数——「任意变量 trace 在册」的 O(1) 真源（D1 步骤 4）。快径
-    /// 守卫（ts 单元、scalar_top 读写、incr/lappend/append 元素快径、
-    /// read_var 免火臂、槽 fast path……）据此让路：>0 走全语义链。
-    /// 计数形与旧字符串表的「键 linger」守卫语义逐字同：注册建集 +1；
-    /// `trace remove` 只摘记录（空集**留存**——lingering 键形，基线钉
-    /// 形：摘净后 upvar-8.7 仍拦）；宿主整体消亡（快照 take/unset 摘
-    /// 除/帧清场/ns 清扫）时 −1。方向偏差只可能偏保守（守卫多让路 =
-    /// 走全链 = 语义等价，仅慢）。
-    pub(crate) n_trace_hosts: usize,
-    /// Currently-firing trace targets (tclsh's VAR_TRACE_ACTIVE, D-36):
-    /// `W\0{stamp}` for whole-variable fires, `E\0{stamp}\0{elem}` for
-    /// element fires.  A fire on an active target is skipped, so a
-    /// callback reading/writing its own traced variable cannot recurse.
-    pub(crate) trace_guards: trace_invoke::TraceGuards,
-    /// `trace add command` registrations (stored; rename/delete traces).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) cmd_traces: HashMap<String, Vec<(Vec<String>, String, String)>>,
-    /// `trace add execution` registrations (stored; enter/leave/step traces).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) exec_traces: HashMap<String, Vec<ExecTrace>>,
-    /// Identity counter for [`ExecTrace`] records.
-    pub(crate) exec_trace_ids: u64,
+    /// trace 面（P2 批次 G 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；n_trace_hosts/trace_guards/
+    /// cmd_traces/exec_traces/exec_trace_ids/trace_name1/
+    /// xtrace_callback 七字段一体迁入 [`components::TraceState`]，
+    /// 字段文档随迁——耦合族清单第 5 条）。
+    pub(crate) trace: components::TraceState,
     /// 步骤 6b（C 面）：当前单元是 catch 词法体（ByteCode.lexical_ctx
     /// 置位）——循环族分派 reader 的 same_unit 门据此取 frameless 形
     /// （编译等价 tclsh 的 catch 体 inline 语义）。exec_bytecode 按
@@ -1097,12 +907,6 @@ pub struct Interp {
     /// `test` compiled `set ::g 0` inline, then `proc set` shadowed it —
     /// tclsh re-resolves and so must we).
     pub(crate) tier1_epoch: u64,
-    /// X11/N7.1（tclInterp.c 律，2026-12-07）：子解释器默认名的
-    /// **单调计数器**——`interp delete` 释放的名不复用（oracle：
-    /// create → delete → create = interp0、interp1），原形取首个
-    /// 空闲名造成路径复用（旧 interp0 命令劫持）。Cell（默认名
-    /// 闭包走 &Interp）。
-    pub(crate) interp_name_counter: core::cell::Cell<u64>,
     /// True while executing a compiled PROC-CONTEXT unit (`locals_mode`:
     /// proc bodies, compiled lambda bodies) — the runtime mirror of
     /// tclsh's compiledLocals context.  DynCall'd commands consult it to
@@ -1116,25 +920,9 @@ pub struct Interp {
     // 退役 + 存活窗口 GC 记账两员见下）——eval 级链接 =
     // [`vararena::VarTable`] 条目上的 [`vararena::Var::link`]（oracle
     // Var.linkPtr），解析面 link_follow 随链；存活窗口 GC 记账 =
-    // ns_eval_keep/ns_eval_keep_rebuild（见下）。
-    /// Namespace variables kept alive past `namespace delete` because a
-    /// live variable link still references them; dropped when the
-    /// declaring `namespace eval` exits.
-    pub(crate) ns_eval_keep: Vec<String>,
-    /// C1 存活窗口（2026-12-06）：同前缀 ns-eval **重建体**入口自
-    /// `ns_eval_keep` 移交的（键, 值快照）——旧表变量在重建体退出时
-    /// 仅当**值未被重建体改写**才清（oracle ns_zombie_rebuild shape4
-    /// 钉形：abs 重建后旧 v=1 死、重建 q=2 存；shape E/F：重建体重声
-    /// 明同名 → 新值存）。值快照 = `Value` 克隆（COW 句柄，引用计数）。
-    pub(crate) ns_eval_keep_rebuild: Vec<(String, Value)>,
+    // ns 组件的 ns_eval_keep/ns_eval_keep_rebuild（P2 批次 H 迁入）。
     /// In-flight error protocol state (single owner; see error_state.rs).
     pub(crate) error_state: ErrorState,
-    /// X7（upvar-5.4-5.6/N6.1 域）：元素别名访问的 trace **name1 覆盖**
-    /// ——链接写/读/unset 的重入/换道面在入径时置位（= 调用词
-    /// `x1`），fire_traces 取用即清（take-on-use——trace 回调内层
-    /// set 的自有 fire 看到已清的 None，嵌套安全）。同步重入窗内无
-    /// 第三方 fire 可窃（别名换道后直落元素写路径）。
-    pub(crate) trace_name1: Option<String>,
     /// Newlines between the enclosing script's first line and the script
     /// currently being evaluated by a construct that re-evals a word of
     /// its own source (`while`/`for`/`foreach` bodies): a body command's
@@ -1199,16 +987,6 @@ pub struct Interp {
     /// TIP #280 invisible continuation-line offsets of the currently executing
     /// unit (`code.cl_locs` during bytecode execution; `None` otherwise).
     pub(crate) cur_cl_locs: Option<Rc<[u32]>>,
-    /// `info level 0` inside `namespace eval`: the ns-eval command's
-    /// source text, one entry per live `namespace eval` (tclsh's
-    /// namespace-eval varFrame is visible to `info level 0`).
-    pub(crate) ns_level0: Vec<String>,
-    /// The qualified namespace of each live `namespace eval`, parallel to
-    /// [`Interp::ns_level0`] — uplevel's scope chain needs the target's
-    /// namespace, not just its level-0 text.
-    pub(crate) ns_stack: Vec<String>,
-    /// TIP #280 unique frame identities parallel to [`Interp::ns_stack`].
-    pub(crate) ns_frame_ids: Vec<u64>,
     /// TIP #280 monotonic allocator for non-zero `CallFrame` / `ns_eval` IDs.
     pub(crate) next_frame_id: u64,
     /// TIP #280 physical active CallFrame (`iPtr->framePtr` in Tcl 9.1 — NOT
@@ -1230,13 +1008,6 @@ pub struct Interp {
     /// is the single depth metric — script evaluation levels add nothing
     /// (tclsh's Tcl_EvalEx does not bump numLevels either).
     pub(crate) num_levels: usize,
-    /// 协程挂起展开中的 CmdFrame 停放位（oo-22.3-6/X15）。cmd_yield/
-    /// cmd_yieldto 置位后，suspend 错误沿协程自身栈展开，各边界
-    /// （call_proc/catch/uplevel…）的 pop_cmd_frame 把弹出的帧改道
-    /// 入此栈（它们全部属于协程帧链——tclsh 的 CmdFrame 随 ExecEnv
-    /// 冻结同构）；collect_suspend 取走随记录冻结，resume 回放时压回
-    /// cmd_frames。None = 非挂起展开（pop 照常丢弃）。
-    pub(crate) coro_suspend_park: Option<Vec<tip280::CmdFrame>>,
     /// TIP #280 literal-argument provenance table (`iPtr->lineLAPtr` in Tcl 9.1).
     pub(crate) line_la: HashMap<usize, tip280::LiteralArgLoc>,
     /// TIP #280 total commands executed in this interpreter (`info cmdcount`).
@@ -1265,9 +1036,6 @@ pub struct Interp {
     /// Pending "the next `eval` is part of the current proc body unit"
     /// request (see [`Interp::lexical_body`]).
     pub(crate) next_eval_lexical: bool,
-    /// 每个活动 `namespace eval` 的调用词重建文本（CALL 条目载荷；
-    /// 与 [`Interp::ns_stack`] 平行），不是 ns_level0 的源文本。
-    pub(crate) ns_call_text: Vec<String>,
     /// 下一次 call_proc 是否由 `next` 调起：tclsh 的下一实现帧 usage
     /// 词是 `next`（`wrong # args: should be "next x"`），且合成的方法
     /// 名参数不进 usage。
@@ -1303,30 +1071,6 @@ pub struct Interp {
     /// pid → raw status. Read by `wait`, cleared past a cap.
     #[allow(dead_code)]
     pub(crate) child_status: HashMap<u32, i32>,
-    /// 宿主控制台服务：无 `io` 特性构建里 `puts` 的 stdout/stderr 落点
-    /// （原生 stdio，或 wasm 宿主注入的 JS 实现）。
-    /// `Rc`: a child interpreter shares its parent's (a child with the
-    /// default one dropped every `puts`).
-    pub(crate) console: Rc<dyn crate::host::HostConsole>,
-    /// 宿主 HTTP 服务：`http::*` 词表层的 native 落点（缺省
-    /// [`crate::host::NullHttp`]——请求即报"网络服务不可用"；rtcl-cli 的
-    /// `net` feature 注入 reqwest 实现；wasm 走 JS 桥，不经此处）。
-    pub(crate) http: Box<dyn crate::host::HostHttp>,
-    /// 进程执行服务（wasm 外部命令）：`None` → 该宿主不提供 exec。
-    pub(crate) exec: Option<Box<dyn crate::host::HostExec>>,
-    /// 宿主文件 fd 源（[`crate::host::HostFdFs`]）：exec 重定向把路径
-    /// 变成 `HostFd` 放进子进程 fd 表（`None` → 该宿主不提供文件 fd）。
-    /// 与上方 `host_fs`（数据面通道服务）是平行的兄弟接缝，见 host.rs。
-    pub(crate) fd_fs: Option<Box<dyn crate::host::HostFdFs>>,
-    /// 宿主作业表（`exec &` / `job *`）；`None` → 不支持后台作业。
-    pub(crate) jobs: Option<Box<dyn crate::host::HostJobs>>,
-    /// 时钟服务：`after`/`vwait`/`time` 的 now/sleep 落点
-    /// （原生 `Instant`，或 wasm 宿主注入的 JS 实现）。
-    /// `Rc`: a child interpreter shares its parent's (a child with the
-    /// native one trapped on every `after`/`vwait`/`time` on a host that
-    /// has no native clock — wasm).
-    #[cfg(feature = "std")]
-    pub(crate) clock: Rc<dyn crate::host::HostClock>,
     /// Alias definitions (name → target + prefix args).
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) aliases: HashMap<String, commands::introspect::AliasInfo>,
@@ -1341,8 +1085,6 @@ pub struct Interp {
     /// Set of tainted variable names.
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) tainted_vars: HashMap<String, bool>,
-    /// Execution trace callback script (xtrace). Empty = disabled.
-    pub(crate) xtrace_callback: String,
     /// E 批：本解释器的登记表主键（线程级事件环路的 InterpId——
     /// Interp::new 取号；事件的所有者句柄即此 id + 树根名字链，见
     /// eventloop.rs）。after/timer 队列、泵批、停止旗全部**线程级**
@@ -1365,43 +1107,13 @@ pub struct Interp {
     /// 事件泵惰性清除（close 命令面无 server 概念）。
     #[cfg(feature = "net")]
     pub(crate) server_callbacks: HashMap<crate::channel::ChannelId, Vec<String>>,
-    /// Child interpreter table for `interp` command, keyed by the
-    /// interpreter's name.  `None` while the interpreter is
-    /// being evaluated (`interp eval` takes it out so that it and its
-    /// parent are two separate values; the evaluating frame owns it) —
-    /// the name still exists meanwhile.
-    #[cfg(feature = "std")]
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) child_interps: HashMap<String, Option<Box<Interp>>>,
-    /// Commands `interp hide` took away.  Hidden means gone from every
-    /// table an invocation resolves through — a script in this
-    /// interpreter gets `invalid command name` — until `interp expose`
-    /// puts them back; only the master's `interp invokehidden` reaches
-    /// them meanwhile.  (the oracle `interp hide` set is another thing:
-    /// a listing filter for host bridges, invokable as ever.)
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) hidden_cmds: HashMap<String, commands::interp_cmd::HiddenCmd>,
-    /// `interp create -safe`: the commands that could reach outside
-    /// this interpreter are hidden.
-    pub(crate) is_safe: bool,
-    /// Aliases whose words run in another interpreter (`interp alias
-    /// this name {} target …`): the command name and where the words run.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) cross_aliases: HashMap<String, commands::interp_cmd::CrossAlias>,
-    /// The interpreter whose table this one is in — null for the one no
-    /// other holds.  A child lives inside its parent, so the pointer is
-    /// good for as long as this interpreter is.
-    #[cfg(feature = "std")]
-    pub(crate) owner: *mut Interp,
-    /// An alias renamed in this interpreter: the name it was made under
-    /// (which still names it, tclsh's alias token) → the key it is under.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) alias_tokens: HashMap<String, String>,
-    /// The command of each child interpreter, by the name it goes by —
-    /// it follows a `rename` — to the interpreter's name in the table.
-    #[cfg(feature = "std")]
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) interp_path_names: HashMap<String, String>,
+    /// 子解释器面（P2 批次 E 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；child_interps/hidden_cmds/
+    /// is_safe/cross_aliases/owner/alias_tokens/interp_path_names/
+    /// interp_name_counter 八字段一体迁入
+    /// [`components::ChildInterpState`]，字段文档随迁——耦合族清单
+    /// 第 3 条）。
+    pub(crate) sub: components::ChildInterpState,
     /// One-shot variable-link list for the next `call_proc` frame: the OO
     /// method dispatcher hands its owner's `variable` declarations over
     /// and `call_proc` installs the links at frame setup — the same
@@ -1446,15 +1158,10 @@ pub struct Interp {
     #[cfg(feature = "io")]
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) transforms: HashMap<String, commands::chan_io::ChannelTransform>,
-    /// `zlib stream` objects keyed by their instance command name
-    /// (`::tcl::zlib::streamcmd_N`); `close` removes both the entry and
-    /// the command.  Unconditional: the zlib command family is a
-    /// Standard-cat builtin (no feature gating).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) zlib_streams: HashMap<String, commands::zlib::ZStreamState>,
-    /// `zlib stream` creation counter — names run streamcmd_1, _2, ...
-    /// (oracle-pinned: the first stream in an interp is streamcmd_1).
-    pub(crate) zlib_stream_seq: u64,
+    /// `zlib stream` 对象面（P2 批次 B-1 组件——勘定报告
+    /// specs/P2-INTERP-COMPONENTS.md §1.3；流表 + 命名序号一体迁入
+    /// [`components::ZlibState`]，字段文档随迁）。
+    pub(crate) zlib: components::ZlibState,
 }
 
 /// E 批退役：TimedEvent 迁线程级队列（eventloop::OwnedEvent——事件
@@ -1486,20 +1193,11 @@ impl Interp {
             array_searches: HashMap::default(),
             array_stamps: HashMap::default(),
             array_generation: 0,
-            n_trace_hosts: 0,
-            trace_guards: trace_invoke::TraceGuards::default(),
-            cmd_traces: HashMap::default(),
-            exec_traces: HashMap::default(),
-            exec_trace_ids: 0,
+            trace: components::TraceState::default(),
             lexical_ctx_unit: false,
             tier1_epoch: 0,
-            interp_name_counter: core::cell::Cell::new(0),
-            ns_eval_keep: Vec::new(),
-            ns_eval_keep_rebuild: Vec::new(),
             error_state: ErrorState::new(),
-            zlib_streams: HashMap::default(),
-            zlib_stream_seq: 0,
-            trace_name1: None,
+            zlib: components::ZlibState::default(),
             line_offset: 0,
             cur_cmd_line: 0,
             cur_cmd_base_pos: 0,
@@ -1519,18 +1217,13 @@ impl Interp {
             eval_depth: 0,
             top_slots: None,
             next_eval_lexical: false,
-            ns_call_text: Vec::new(),
             frame_next_call: false,
             frame_level0_empty: false,
-            ns_level0: Vec::new(),
-            ns_stack: Vec::new(),
-            ns_frame_ids: Vec::new(),
             next_frame_id: 1,
             phys_call_frame: (0, None, None),
             cmd_frames: Vec::new(),
             file_body_depth: 0,
             num_levels: 0,
-            coro_suspend_park: None,
             line_la: HashMap::default(),
             cmd_count: 0,
             pending_exit: None,
@@ -1544,78 +1237,28 @@ impl Interp {
             cmd_cache_root: VarMap::default(),
             cmd_cache_len: 0,
             base_site_hints: core::array::from_fn(|_| Cell::new(NO_SITE_HINT)),
-            var_link_cache: VarMap::default(),
+            cc: components::CompileCache::default(),
             canonical_builtins: core::cell::RefCell::new(None),
-            parse_cache: HashMap::default(),
-            bytecode_cache: varmap::FxHashedMap::default(),
-            parse_cache_bytes: 0,
-            bytecode_cache_bytes: 0,
-            const_pool_bytes: 0,
-            lambda_code_cache_bytes: 0,
-            expr_check_cache_bytes: 0,
-            body_memo: std::collections::VecDeque::new(),
-            stale_recompiles: std::collections::VecDeque::new(),
-            lambda_code_cache: HashMap::default(),
-            const_pool: HashMap::default(),
             in_locals_unit: false,
-            expr_check_cache: varmap::FxHashedMap::default(),
-            call_depth: 0,
-            max_call_depth: default_max_call_depth(),
-            nest_depth: 0,
-            gauge_base: Cell::new(stack_ptr()),
-            gauge_tls_addr: Cell::new(tls_sentinel_addr()),
-            gauge_budget: 1024 * 1024,
-            no_limit_dbg: std::env::var_os("RTCL_NO_LIMITS").is_some(),
-            steps: Rc::new(Cell::new(0)),
-            max_steps: None,
+            limits: components::LimitState::new(default_max_call_depth()),
             result: Value::empty(),
             #[cfg(feature = "package")]
-            packages: HashMap::default(),
-            #[cfg(feature = "package")]
-            packages_ifneeded: HashMap::default(),
-            #[cfg(feature = "package")]
-            pkg_sourcing_pkgindex: None,
-            #[cfg(feature = "package")]
-            package_prefer: "stable".to_string(),
-            #[cfg(feature = "package")]
-            package_files: HashMap::default(),
-            #[cfg(feature = "package")]
-            package_unknown_handler: None,
+            pkg: components::PackageState::default(),
             current_namespace: syms.intern("::"),
             cmd_lookup_ns: None,
             cmd_lookup_in: None,
-            hidden_cmds: HashMap::default(),
-            is_safe: false,
-            cross_aliases: HashMap::default(),
-            owner: std::ptr::null_mut(),
-            alias_tokens: HashMap::default(),
-            interp_path_names: HashMap::default(),
-            // No instance: a value no host hands out.
-            host_instance_id: u64::MAX,
+            sub: components::ChildInterpState::default(),
+            host: components::HostServices::default(),
             syms: std::cell::RefCell::new(syms),
             ns_root: root_ns_init,
-            namespaces: {
-                let mut ns = varmap::FxHashedMap::default();
-                ns.insert("::".to_string(), commands::namespace::NamespaceInfo::default());
-                ns
-            },
-            ns_dying: FxHashedSet::default(),
-            ns_resurrect_cmds: HashMap::default(),
-            ns_zombie_children: Vec::new(),
+            ns: components::NsState::default(),
             var_nuke_pending: FxHashedSet::default(),
-            ns_unknown: HashMap::default(),
-            ns_command_path: HashMap::default(),
             #[cfg(feature = "clock")]
             clock_cfg: crate::interp::commands::clock::ClockConfig::default(),
             ens_rewrite: None,
             ns_split_head: None,
-            ns_order: vec!["::".to_string()],
-            coroutines: VarMap::default(),
-            coro_ctx: None,
-            coro_chain: Vec::new(),
+            coro: components::CoroState::default(),
             dyn_modules: varmap::FxHashedMap::default(),
-            #[cfg(feature = "std")]
-            host_fs: Box::new(crate::host::NativeFs),
             #[cfg(feature = "std")]
             script_name: String::new(),
             #[cfg(feature = "std")]
@@ -1623,23 +1266,11 @@ impl Interp {
             #[cfg(feature = "exec")]
             background_children: Vec::new(),
             child_status: HashMap::default(),
-            console: {
-                #[cfg(feature = "std")]
-                let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NativeConsole);
-                #[cfg(not(feature = "std"))]
-                let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NullConsole);
-                c
-            },
-            http: Box::new(crate::host::NullHttp),
-            exec: None,
-            fd_fs: None,
-            jobs: None,
             aliases: HashMap::default(),
             references: HashMap::default(),
             next_ref_id: 0,
             saved_commands: HashMap::default(),
             tainted_vars: HashMap::default(),
-            xtrace_callback: String::new(),
             // E 批：InterpId = 线程级事件环路的登记表主键（Interp::new
             // 取号——interp create 的子解释器同源；见 eventloop.rs）。
             id: crate::interp::eventloop::alloc_interp_id(),
@@ -1649,10 +1280,6 @@ impl Interp {
             copy_jobs: Vec::new(),
             #[cfg(feature = "net")]
             server_callbacks: HashMap::default(),
-            #[cfg(feature = "std")]
-            clock: Rc::new(crate::host::NativeClock),
-            #[cfg(feature = "std")]
-            child_interps: HashMap::default(),
             #[cfg(feature = "std")]
             frame_level0_args: None,
             frame_prelink: None,
@@ -1682,7 +1309,7 @@ impl Interp {
             ("tcl::oo", "1.3.1"),
             ("tcl::zlib", "2.0.1"),
         ] {
-            interp.packages.insert(name.to_string(), ver.to_string());
+            interp.pkg.packages.insert(name.to_string(), ver.to_string());
         }
         // tclOO.c TclOOInit 的 initScript（oo-0.9 机制映射）：
         // `package ifneeded TclOO/tcl::oo 1.3.1 {# Already present, OK?}`
@@ -1690,7 +1317,7 @@ impl Interp {
         // tommath 等纯 provide 包 versions 为空的同形差异由此而来）。
         #[cfg(feature = "package")]
         for name in ["TclOO", "tcl::oo"] {
-            interp.packages_ifneeded.entry(name.to_string()).or_default().push((
+            interp.pkg.packages_ifneeded.entry(name.to_string()).or_default().push((
                 "1.3.1".to_string(),
                 "# Already present, OK?".to_string(),
                 None,
@@ -1935,57 +1562,57 @@ impl Interp {
     /// 注入宿主控制台实现（wasm 宿主由此把 `puts` 的输出接到 JS 回调；
     /// 原生构建默认已是 [`crate::host::NativeConsole`]，无需调用）。
     pub fn set_console(&mut self, console: Box<dyn crate::host::HostConsole>) {
-        self.console = Rc::from(console);
+        self.host.console = Rc::from(console);
     }
 
     /// 注入宿主 HTTP 实现（native `net` feature 由 rtcl-cli 注入 reqwest
     /// 实现；wasm 宿主不经此路径——走 JS `__rtcl_http` 桥 + 事件回灌）。
     pub fn set_http(&mut self, http: Box<dyn crate::host::HostHttp>) {
-        self.http = http;
+        self.host.http = http;
     }
 
     /// 注入进程执行服务（宿主实现 `HostExec::spawn`；不注入 = exec 不可用）。
     pub fn set_exec(&mut self, exec: Box<dyn crate::host::HostExec>) {
-        self.exec = Some(exec);
+        self.host.exec = Some(exec);
     }
 
     /// 只读访问进程执行服务（未注入 → `None`）。
     pub fn host_exec(&self) -> Option<&dyn crate::host::HostExec> {
-        self.exec.as_deref()
+        self.host.exec.as_deref()
     }
 
     /// 注入宿主文件 fd 源（exec 重定向/heredoc 的 fd 来源；数据面
     /// `file`/`open` 仍走 `set_host_fs`，两层不同构）。
     pub fn set_fd_fs(&mut self, fd_fs: Box<dyn crate::host::HostFdFs>) {
-        self.fd_fs = Some(fd_fs);
+        self.host.fd_fs = Some(fd_fs);
     }
 
     /// 只读访问宿主文件 fd 源（未注入 → `None`）。
     pub fn fd_fs(&self) -> Option<&dyn crate::host::HostFdFs> {
-        self.fd_fs.as_deref()
+        self.host.fd_fs.as_deref()
     }
 
     /// 注入宿主作业表（`exec &` / `job *`）。
     pub fn set_jobs(&mut self, jobs: Box<dyn crate::host::HostJobs>) {
-        self.jobs = Some(jobs);
+        self.host.jobs = Some(jobs);
     }
 
     /// 只读访问宿主作业表（未注入 → `None`）。
     pub fn host_jobs(&self) -> Option<&dyn crate::host::HostJobs> {
-        self.jobs.as_deref()
+        self.host.jobs.as_deref()
     }
 
     /// 只读访问宿主 HTTP 服务。桥命令用：`request` 返回独立拥有的响应体，
     /// 借用不跨越逐块读取循环，读取期间可 re-entrant `eval` 回调。
     pub fn host_http(&self) -> &dyn crate::host::HostHttp {
-        &*self.http
+        &*self.host.http
     }
 
     /// 注入宿主时钟实现（wasm 宿主由此给 `after`/`vwait`/`time` 接上
     /// JS 时钟；原生构建默认已是 [`crate::host::NativeClock`]，无需调用）。
     #[cfg(feature = "std")]
     pub fn set_clock(&mut self, clock: Box<dyn crate::host::HostClock>) {
-        self.clock = Rc::from(clock);
+        self.host.clock = Rc::from(clock);
     }
 
     /// Give a freshly built child interpreter what it starts with from
@@ -1997,18 +1624,18 @@ impl Interp {
     /// {1} {}}` ran past the budget the host had armed.
     #[allow(clippy::needless_pass_by_ref_mut)]
     pub(crate) fn inherit_from(&mut self, parent: &Interp) {
-        self.console = Rc::clone(&parent.console);
+        self.host.console = Rc::clone(&parent.host.console);
         #[cfg(feature = "std")]
         {
-            self.clock = Rc::clone(&parent.clock);
+            self.host.clock = Rc::clone(&parent.host.clock);
         }
-        self.steps = Rc::clone(&parent.steps);
-        self.max_steps = parent.max_steps;
-        self.max_call_depth = parent.max_call_depth;
+        self.limits.steps = Rc::clone(&parent.limits.steps);
+        self.limits.max_steps = parent.limits.max_steps;
+        self.limits.max_call_depth = parent.limits.max_call_depth;
         // Native-stack gauge budget is a property of the hosting thread:
         // a fresh child must carry the parent's calibrated budget, or the
         // unknown-thread 1MB default trips ~3x earlier inside child eval.
-        self.gauge_budget = parent.gauge_budget;
+        self.limits.gauge_budget = parent.limits.gauge_budget;
     }
 
     /// A1 eval 步数预算：武装 `Some(n)` = 每次 eval 的命令步数上限，
@@ -2016,17 +1643,17 @@ impl Interp {
     /// 计数——宿主每次顶层 eval 前武装一次，嵌套 eval/命令替换不重置
     ///（预算跨嵌套累计，防 `while {1} {eval {...}}` 绕过）。
     pub fn set_max_steps(&mut self, max: Option<u64>) {
-        self.steps.set(0);
-        self.max_steps = max;
+        self.limits.steps.set(0);
+        self.limits.max_steps = max;
         // The children share the counter; they get the new bound too.
-        for child in self.child_interps.values_mut().flatten() {
-            child.max_steps = max;
+        for child in self.sub.child_interps.values_mut().flatten() {
+            child.limits.max_steps = max;
         }
     }
 
     /// 当前步数预算（None = 不限）。
     pub fn max_steps(&self) -> Option<u64> {
-        self.max_steps
+        self.limits.max_steps
     }
 
     /// 递归/嵌套上限。同时约束 proc 递归（`call_depth`）与不经 proc
@@ -2041,23 +1668,23 @@ impl Interp {
     /// 重锚（异线程求值，见 gauge_thread）只换基不换预算——承载线程
     /// 栈更小时宿主须按承载线程校准。
     pub fn set_stack_budget(&mut self, bytes: usize) {
-        self.gauge_budget = bytes;
-        for child in self.child_interps.values_mut().flatten() {
-            child.gauge_budget = bytes;
+        self.limits.gauge_budget = bytes;
+        for child in self.sub.child_interps.values_mut().flatten() {
+            child.limits.gauge_budget = bytes;
         }
     }
 
     pub fn set_max_call_depth(&mut self, max: usize) {
-        self.max_call_depth = max.max(1);
+        self.limits.max_call_depth = max.max(1);
         // Children never get to recurse deeper than their parent.
-        for child in self.child_interps.values_mut().flatten() {
-            child.max_call_depth = self.max_call_depth;
+        for child in self.sub.child_interps.values_mut().flatten() {
+            child.limits.max_call_depth = self.limits.max_call_depth;
         }
     }
 
     /// 当前递归/嵌套上限。
     pub fn max_call_depth(&self) -> usize {
-        self.max_call_depth
+        self.limits.max_call_depth
     }
 
     /// 进入一层脚本重入（见 [`Interp::nest_depth`]）。每个
@@ -2069,16 +1696,16 @@ impl Interp {
         // 预算——移除本门后 b01/b02 在层数门触发前栈溢出（abort）。
         // 求值层数记账的 oracle 对齐（eval-form 499 vs 333）另批处理，
         // 以「调 nest 门限」而非「删门」实现。
-        if !self.no_limit_dbg && self.nest_depth >= self.max_call_depth {
+        if !self.limits.no_limit_dbg && self.limits.nest_depth >= self.limits.max_call_depth {
             return Err(crate::error::Error::recursion_limit());
         }
-        self.nest_depth += 1;
+        self.limits.nest_depth += 1;
         Ok(())
     }
 
     /// 离开一层脚本重入。
     pub(crate) fn leave_nested(&mut self) {
-        self.nest_depth = self.nest_depth.saturating_sub(1);
+        self.limits.nest_depth = self.limits.nest_depth.saturating_sub(1);
     }
 
     /// Enter one command-invocation level (tclsh TclNREvalObjv's
@@ -2086,7 +1713,7 @@ impl Interp {
     /// error).  Compiled-inline ops do not pass here — the compiler
     /// shape decides, as in tclsh.
     pub(crate) fn enter_command_level(&mut self) -> std::result::Result<(), crate::error::Error> {
-        if !self.no_limit_dbg && self.num_levels >= self.max_call_depth {
+        if !self.limits.no_limit_dbg && self.num_levels >= self.limits.max_call_depth {
             return Err(crate::error::Error::recursion_limit());
         }
         self.num_levels += 1;
@@ -2134,7 +1761,7 @@ impl Interp {
     /// 即拒。零记账漏洞——量规测物理栈，与计数器混合无关。wasm 降级
     /// 不启用（wasm 线性内存栈语义待验证，层数门兜底）。
     pub(crate) fn stack_guard(&self) -> std::result::Result<(), crate::error::Error> {
-        if cfg!(target_arch = "wasm32") || self.no_limit_dbg {
+        if cfg!(target_arch = "wasm32") || self.limits.no_limit_dbg {
             return Ok(());
         }
         let cur = stack_ptr();
@@ -2143,13 +1770,13 @@ impl Interp {
         // 层数门仍是独立第二防线。线程身份用 TLS 哨兵地址（fs 段相对
         // 一次取址，每线程唯一且恒定）——std::thread::current() 每调
         // 走 TLS 表 + Arc 引用计数，守卫热径实测 3.4% 不可接受。
-        if tls_sentinel_addr() != self.gauge_tls_addr.get() {
-            self.gauge_tls_addr.set(tls_sentinel_addr());
-            self.gauge_base.set(cur);
+        if tls_sentinel_addr() != self.limits.gauge_tls_addr.get() {
+            self.limits.gauge_tls_addr.set(tls_sentinel_addr());
+            self.limits.gauge_base.set(cur);
         }
-        let base = self.gauge_base.get();
+        let base = self.limits.gauge_base.get();
         let used = if cur < base { base - cur } else { 0 };
-        if used > self.gauge_budget {
+        if used > self.limits.gauge_budget {
             return Err(crate::error::Error::recursion_limit());
         }
         Ok(())
@@ -2166,7 +1793,7 @@ impl Interp {
     /// 的首个门同口径。JIT 顶层驱动在单元入口以此回退解释器
     /// （M3：trace 先于单元注册的嵌入式窗口，h2/h5 探针面）。
     pub fn has_exec_traces(&self) -> bool {
-        !self.exec_traces.is_empty()
+        !self.trace.exec_traces.is_empty()
     }
 
     /// JIT/嵌入式执行器的错误帧写入口（case-b：宿主原语错误不在嵌套
@@ -2282,9 +1909,9 @@ impl Interp {
     /// 每条命令分派计一步；超限抛错。解释器（`eval_command`）与 VM
     ///（`invoke_command`/`call`）两条分派路都过这里。
     pub(crate) fn charge_step(&mut self) -> crate::error::Result<()> {
-        if let Some(max) = self.max_steps {
-            let steps = self.steps.get().saturating_add(1);
-            self.steps.set(steps);
+        if let Some(max) = self.limits.max_steps {
+            let steps = self.limits.steps.get().saturating_add(1);
+            self.limits.steps.set(steps);
             if steps > max {
                 return Err(crate::error::Error::runtime(
                     format!("eval step budget exceeded: {max}"),
@@ -2318,7 +1945,7 @@ impl Interp {
     /// 数据面接到 JS——内存 fs / OPFS worker）。默认 NativeFs。
     #[cfg(feature = "std")]
     pub fn set_host_fs(&mut self, fs: Box<dyn crate::host::HostFs>) {
-        self.host_fs = fs;
+        self.host.host_fs = fs;
     }
 
     /// Hide a command from `info commands` (oracle `interp hide`
@@ -2347,23 +1974,23 @@ impl Interp {
     }
 
     /// True iff `qualified` is an existing namespace — either materialised
-    /// in `self.namespaces` or a live lazy OO object namespace (`::oo::ObjN`).
+    /// in `self.ns.namespaces` or a live lazy OO object namespace (`::oo::ObjN`).
     #[inline]
     pub(crate) fn ns_exists(&self, qualified: &str) -> bool {
-        self.namespaces.contains_key(qualified)
+        self.ns.namespaces.contains_key(qualified)
             || self.oo.is_object_ns(qualified)
             || self.oo.is_delegate_parent_ns(qualified)
     }
 
-    /// Materialise a lazy OO object namespace into `self.namespaces` and
-    /// `self.ns_order` on first mutation/eval/variable/delete.
+    /// Materialise a lazy OO object namespace into `self.ns.namespaces` and
+    /// `self.ns.ns_order` on first mutation/eval/variable/delete.
     #[inline]
     pub(crate) fn ensure_ns_materialized(&mut self, qualified: &str) {
-        if !self.namespaces.contains_key(qualified) {
+        if !self.ns.namespaces.contains_key(qualified) {
             if self.oo.is_object_ns(qualified) {
-                self.namespaces
+                self.ns.namespaces
                     .insert(qualified.to_string(), Default::default());
-                self.ns_order.push(qualified.to_string());
+                self.ns.ns_order.push(qualified.to_string());
                 // ::oo 子表插入事件（audit oo4 x2）：懒物质化漏斗与
                 // ensure_ns_path 同一在席尾集去重。
                 self.oo.record_ns_insert(qualified);
@@ -2371,9 +1998,9 @@ impl Interp {
                 if let Some(parent) = qualified.strip_suffix(":: oo ") {
                     self.ensure_ns_materialized(parent);
                 }
-                self.namespaces
+                self.ns.namespaces
                     .insert(qualified.to_string(), Default::default());
-                self.ns_order.push(qualified.to_string());
+                self.ns.ns_order.push(qualified.to_string());
             }
         }
     }
@@ -2381,10 +2008,10 @@ impl Interp {
     /// Ensure a namespace and its ancestors exist, logging creation order
     /// for the `namespace children` replay.
     pub(crate) fn ensure_ns_path(&mut self, qualified: &str) {
-        if !self.namespaces.contains_key("::") {
-            self.namespaces
+        if !self.ns.namespaces.contains_key("::") {
+            self.ns.namespaces
                 .insert("::".to_string(), Default::default());
-            self.ns_order.push("::".to_string());
+            self.ns.ns_order.push("::".to_string());
         }
         if qualified == "::" {
             return;
@@ -2393,10 +2020,10 @@ impl Interp {
         for part in qualified.split("::").filter(|s| !s.is_empty()) {
             path.push_str("::");
             path.push_str(part);
-            if !self.namespaces.contains_key(&path) {
-                self.namespaces
+            if !self.ns.namespaces.contains_key(&path) {
+                self.ns.namespaces
                     .insert(path.clone(), Default::default());
-                self.ns_order.push(path.clone());
+                self.ns.ns_order.push(path.clone());
                 // ::oo 子表插入事件（audit oo4 x2）：命名子命名空间的
                 // 真实表插入时点在这里——与对象 ns 事件同一日志、同一
                 // 交错史（在席尾集去重物质化二次 ensure）。
@@ -2685,12 +2312,12 @@ impl Interp {
     /// Used by the count/byte high-water guards so a single eviction
     /// cannot leave a half-evicted unit family behind.
     pub(crate) fn clear_compile_caches(&mut self) {
-        self.parse_cache.clear();
-        self.bytecode_cache.clear();
-        self.const_pool.clear();
-        self.parse_cache_bytes = 0;
-        self.bytecode_cache_bytes = 0;
-        self.const_pool_bytes = 0;
+        self.cc.parse_cache.clear();
+        self.cc.bytecode_cache.clear();
+        self.cc.const_pool.clear();
+        self.cc.parse_cache_bytes = 0;
+        self.cc.bytecode_cache_bytes = 0;
+        self.cc.const_pool_bytes = 0;
     }
 
     /// Materialise `code`'s constants into the literal pool (idempotent
@@ -2723,13 +2350,13 @@ impl Interp {
             .iter()
             .map(|v| v.as_str().len() + 32)
             .sum();
-        if self.const_pool.len() >= CONST_POOL_MAX
-            || self.const_pool_bytes + value_bytes > CONST_POOL_BYTE_BUDGET
+        if self.cc.const_pool.len() >= CONST_POOL_MAX
+            || self.cc.const_pool_bytes + value_bytes > CONST_POOL_BYTE_BUDGET
         {
-            self.const_pool.clear();
-            self.const_pool_bytes = 0;
+            self.cc.const_pool.clear();
+            self.cc.const_pool_bytes = 0;
         }
-        self.const_pool.insert(
+        self.cc.const_pool.insert(
             Rc::as_ptr(code) as usize,
             ConstPoolEntry {
                 code: Rc::clone(code),
@@ -2737,7 +2364,7 @@ impl Interp {
                 sites: Rc::default(),
             },
         );
-        self.const_pool_bytes += value_bytes;
+        self.cc.const_pool_bytes += value_bytes;
     }
 
     /// Drop a dead proc's compiled unit from the literal/call-site pool and
@@ -2747,10 +2374,10 @@ impl Interp {
     // perf-lint:expect(PERF009, reason = "matches cached CallSite entries by Rc::ptr_eq(def)")
     pub(crate) fn purge_proc_artifacts(&mut self, def: &Rc<ProcDef>) {
         if let Some(code) = &def.compiled {
-            self.const_pool.remove(&(Rc::as_ptr(code) as usize));
+            self.cc.const_pool.remove(&(Rc::as_ptr(code) as usize));
             crate::interp::vm_exec::run_bytecode_retire_hook(Rc::as_ptr(code));
         }
-        for entry in self.const_pool.values() {
+        for entry in self.cc.const_pool.values() {
             let mut sites = entry.sites.borrow_mut();
             for (_, site) in sites.iter_mut() {
                 if site
@@ -2768,7 +2395,7 @@ impl Interp {
     /// call, amortised over every PushConst and call-site token it uses):
     /// the literal slice plus the call-site token table.
     pub(crate) fn const_pool_get(&self, code: &ByteCode) -> Option<LoadedUnitParts> {
-        self.const_pool
+        self.cc.const_pool
             .get(&(code as *const ByteCode as usize))
             .map(|e| (Rc::clone(&e.values), Rc::clone(&e.sites)))
     }
@@ -2948,7 +2575,7 @@ mod tests {
         let mut child = Interp::new();
         child.inherit_from(&parent);
         assert_eq!(child.max_call_depth(), 77);
-        assert_eq!(child.gauge_budget, parent.gauge_budget);
+        assert_eq!(child.limits.gauge_budget, parent.limits.gauge_budget);
     }
 
     #[test]
@@ -3485,13 +3112,13 @@ impl Interp {
     /// Tell the interpreter which instance it is in its host's own
     /// tables (see [`Interp::host_instance_id`]).
     pub fn set_host_instance_id(&mut self, id: u64) {
-        self.host_instance_id = id;
+        self.host.host_instance_id = id;
     }
 
     /// The instance id the host gave this interpreter
     /// ([`Interp::set_host_instance_id`]); `u64::MAX` when none.
     pub fn host_instance_id(&self) -> u64 {
-        self.host_instance_id
+        self.host.host_instance_id
     }
 
     /// Close every channel the way leaving the process should: without

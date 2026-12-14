@@ -198,7 +198,7 @@ impl Interp {
     pub(crate) fn pop_cmd_frame(&mut self) {
         // 协程挂起展开（coro_suspend_park 在席）：弹出的帧属于协程帧链，
         // 改道入停放栈（oo-22.3-6/X15——随记录冻结，resume 回放时压回）。
-        if let Some(park) = self.coro_suspend_park.as_mut() {
+        if let Some(park) = self.coro.coro_suspend_park.as_mut() {
             if let Some(f) = self.cmd_frames.pop() {
                 park.push(f);
             }
@@ -565,22 +565,22 @@ impl Interp {
     /// and open `namespace eval` scopes), matching Tcl 9.1's `varFramePtr`
     /// chain (`tclCmdIL.c:1409-1423`).
     pub(crate) fn visible_var_frame_ids(&self) -> Vec<u64> {
-        let mut out = Vec::with_capacity(1 + self.frames.len() + self.ns_frame_ids.len());
+        let mut out = Vec::with_capacity(1 + self.frames.len() + self.ns.ns_frame_ids.len());
         out.push(0u64); // global/root CallFrame
         let mut ni = 0usize;
         for f in &self.frames {
             if f.is_ns_frame {
                 continue;
             }
-            let target_ns = f.ns_depth.min(self.ns_frame_ids.len());
+            let target_ns = f.ns_depth.min(self.ns.ns_frame_ids.len());
             while ni < target_ns {
-                out.push(self.ns_frame_ids[ni]);
+                out.push(self.ns.ns_frame_ids[ni]);
                 ni += 1;
             }
             out.push(f.frame_id);
         }
-        while ni < self.ns_frame_ids.len() {
-            out.push(self.ns_frame_ids[ni]);
+        while ni < self.ns.ns_frame_ids.len() {
+            out.push(self.ns.ns_frame_ids[ni]);
             ni += 1;
         }
         out

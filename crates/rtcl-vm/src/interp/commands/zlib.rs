@@ -1750,15 +1750,15 @@ fn stream_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         i += 2;
     }
     let state = ZStreamState::new(mode, level.unwrap_or(6), gz_header, dict);
-    interp.zlib_stream_seq += 1;
-    let name = format!("::tcl::zlib::streamcmd_{}", interp.zlib_stream_seq);
-    interp.zlib_streams.insert(name.clone(), state);
+    interp.zlib.zlib_stream_seq += 1;
+    let name = format!("::tcl::zlib::streamcmd_{}", interp.zlib.zlib_stream_seq);
+    interp.zlib.zlib_streams.insert(name.clone(), state);
     interp.register_command(&name, zlib_stream_instance);
     Ok(Value::from_str(&name))
 }
 
 /// The per-instance command: `$s sub ?args?` — state lives in
-/// `interp.zlib_streams[args[0]]`.
+/// `interp.zlib.zlib_streams[args[0]]`.
 fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const CMDS: &[&str] = &[
         "add", "checksum", "close", "eof", "finalize", "flush", "fullflush", "get", "header",
@@ -1768,14 +1768,14 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(wrong_args(&raw_name, "option data ?...?"));
     }
-    let name = if interp.zlib_streams.contains_key(&raw_name) {
+    let name = if interp.zlib.zlib_streams.contains_key(&raw_name) {
         raw_name.clone()
     } else {
         let q = super::namespace::qualify(
             interp.syms.borrow().get(interp.current_namespace),
             &raw_name,
         );
-        if interp.zlib_streams.contains_key(&q) {
+        if interp.zlib.zlib_streams.contains_key(&q) {
             q
         } else {
             // Closed stream: tclsh deleted the command, so dispatch itself
@@ -1787,7 +1787,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let sub = resolve_option(interp, CMDS, subname)?;
     match sub {
         "close" => {
-            interp.zlib_streams.remove(&name);
+            interp.zlib.zlib_streams.remove(&name);
             interp.delete_command(&name)?;
             Ok(Value::empty())
         }
@@ -1795,20 +1795,20 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() != 2 {
                 return Err(wrong_args(&name, subname));
             }
-            Ok(Value::from_int(interp.zlib_streams.get(&name).unwrap().checksum as i64))
+            Ok(Value::from_int(interp.zlib.zlib_streams.get(&name).unwrap().checksum as i64))
         }
         "eof" => {
             if args.len() != 2 {
                 return Err(wrong_args(&name, subname));
             }
-            let eof = interp.zlib_streams.get(&name).unwrap().eof();
+            let eof = interp.zlib.zlib_streams.get(&name).unwrap().eof();
             Ok(Value::from_int(eof as i64))
         }
         "header" => {
             if args.len() != 2 {
                 return Err(wrong_args(&name, subname));
             }
-            let st = interp.zlib_streams.get(&name).unwrap();
+            let st = interp.zlib.zlib_streams.get(&name).unwrap();
             if st.mode != ZMode::DecGzip {
                 set_error_code(interp, ec::TCL_ZIP_BADOP);
                 return Err(tcl_err("only gunzip streams can produce header information"));
@@ -1851,7 +1851,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() != 2 {
                 return Err(wrong_args(&name, subname));
             }
-            interp.zlib_streams.get_mut(&name).unwrap().reset();
+            interp.zlib.zlib_streams.get_mut(&name).unwrap().reset();
             Ok(Value::empty())
         }
         "finalize" | "flush" | "fullflush" => {
@@ -1864,7 +1864,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 _ => PutFlush::Full,
             };
             let putres = {
-                let st = interp.zlib_streams.get_mut(&name).unwrap();
+                let st = interp.zlib.zlib_streams.get_mut(&name).unwrap();
                 st.put(&[], flush)
             };
             putres.map_err(|ze| raise(interp, ze))?;
@@ -1878,7 +1878,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Some(v) => wide_of(v).map_err(|e| int_parse_err(interp, e))?,
                 None => -1,
             };
-            let getres = interp.zlib_streams.get_mut(&name).unwrap().get(count);
+            let getres = interp.zlib.zlib_streams.get_mut(&name).unwrap().get(count);
             let out = getres.map_err(|ze| raise(interp, ze))?;
             Ok(value_of_bytes(&out))
         }
@@ -1945,7 +1945,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 i += 1;
             }
             if let Some(d) = dict_opt {
-                if let Some(st) = interp.zlib_streams.get_mut(&name) {
+                if let Some(st) = interp.zlib.zlib_streams.get_mut(&name) {
                     st.set_dictionary(d);
                 }
             }
@@ -1957,7 +1957,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Ok(Value::empty());
             }
             let putres = {
-                let st = interp.zlib_streams.get_mut(&name).unwrap();
+                let st = interp.zlib.zlib_streams.get_mut(&name).unwrap();
                 st.put(&data, flush)
             };
             putres.map_err(|ze| raise(interp, ze))?;
@@ -1967,7 +1967,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Ok(Value::empty());
             }
             let getres = {
-                let st = interp.zlib_streams.get_mut(&name).unwrap();
+                let st = interp.zlib.zlib_streams.get_mut(&name).unwrap();
                 st.get(bufsize)
             };
             let out = getres.map_err(|ze| raise(interp, ze))?;

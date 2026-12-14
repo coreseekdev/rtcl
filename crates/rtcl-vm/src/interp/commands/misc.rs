@@ -299,7 +299,7 @@ pub fn cmd_xtrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(crate::interp::usage::wrong_args("xtrace", 2, args.len()));
     }
-    interp.xtrace_callback = args[1].as_str().to_string();
+    interp.trace.xtrace_callback = args[1].as_str().to_string();
     Ok(Value::empty())
 }
 
@@ -610,7 +610,7 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let blob = crate::zipfs::build_zip(&files);
             {
                 let (mut ch, _) = interp
-                    .host_fs
+                    .host.host_fs
                     .open(zip_path, "w", 0o666)
                     .map_err(|e| Error::runtime(
                         format!("couldn't write \"{}\": {}", zip_path, e),
@@ -663,8 +663,8 @@ fn collect_dir(
     } else {
         format!("{}/{}", base, rel)
     };
-    if interp.host_fs.is_dir(&full) {
-        let entries = interp.host_fs.list_dir(&full).map_err(|e| {
+    if interp.host.host_fs.is_dir(&full) {
+        let entries = interp.host.host_fs.list_dir(&full).map_err(|e| {
             Error::runtime(
                 format!("couldn't read directory \"{}\": {}", full, e),
                 crate::error::ErrorCode::Io,
@@ -695,7 +695,7 @@ fn collect_dir(
 fn read_zip_bytes(interp: &mut Interp, path: &str) -> Result<Vec<u8>> {
     use std::io::Read;
     let (mut chan, _append) = interp
-        .host_fs
+        .host.host_fs
         .open(path, "r", 0o666)
         .map_err(|e| Error::runtime(
             format!("couldn't read \"{}\": {}", path, e),
@@ -1072,7 +1072,7 @@ fn list_commands_in(
     // after the current namespace's own table (tclsh's path walk in
     // InfoCommandsCmd); tail dedupe keeps the local definition first.
     let path_ns: Vec<String> = interp
-        .ns_command_path
+        .ns.ns_command_path
         .get(&eff)
         .cloned()
         .unwrap_or_default();
@@ -1257,7 +1257,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Some(name) if name.is_empty() => {
                     Ok(Value::from_str(&interp.error_stack_render()))
                 }
-                Some(name) => match interp.child_interps.get(name) {
+                Some(name) => match interp.sub.child_interps.get(name) {
                     Some(Some(child)) => {
                         Ok(Value::from_str(&child.error_stack_render()))
                     }
@@ -1355,7 +1355,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     || interp.global_is_array(k)
                     || interp.var_arena.root().link_of(k).is_some()
                     || interp
-                        .namespaces
+                        .ns.namespaces
                         .get(table_ns)
                         .is_some_and(|info| info.variables.contains(k))
             };
@@ -1546,7 +1546,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp.global_get(name).is_some()
                         || interp.global_is_array(name)
                         || interp
-                            .namespaces
+                            .ns.namespaces
                             .get("::")
                             .is_some_and(|info| info.variables.contains(*name))
                 })
@@ -1680,7 +1680,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             if let Some(name) = args.get(2).map(|v| v.as_str()) {
-                if !name.is_empty() && !interp.child_interps.contains_key(name) {
+                if !name.is_empty() && !interp.sub.child_interps.contains_key(name) {
                     return Err(Error::runtime(
                         format!("could not find interpreter \"{name}\""),
                         crate::error::ErrorCode::NotFound,
@@ -1753,7 +1753,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .iter()
                     .filter(|f| !f.is_ns_frame && !f.level_transparent)
                     .count()
-                    + interp.ns_level0.len();
+                    + interp.ns.ns_level0.len();
                 return Ok(Value::from_int(depth as i64));
             }
             let raw = args[2].as_str();
@@ -1771,8 +1771,8 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // `info level 0` = `::oo::define ::D {...}`）。
             if n == 0 {
                 let frame_ns_depth = interp.frames.last().map(|f| f.ns_depth).unwrap_or(0);
-                if interp.ns_stack.len() > frame_ns_depth {
-                    if let Some(s) = interp.ns_level0.last() {
+                if interp.ns.ns_stack.len() > frame_ns_depth {
+                    if let Some(s) = interp.ns.ns_level0.last() {
                         return Ok(Value::from_str(s));
                     }
                 }
@@ -1787,7 +1787,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .iter()
                 .filter(|f| !f.is_ns_frame && !f.level_transparent)
                 .count()
-                + interp.ns_level0.len()) as i64;
+                + interp.ns.ns_level0.len()) as i64;
             // Resolve n to a 1-based position: positive is absolute;
             // negative counts back from the current level; 0 is the
             // current level itself.  At the bare global level (depth 0)
@@ -1819,14 +1819,14 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if f.is_ns_frame {
                     continue;
                 }
-                while consumed < f.ns_depth && consumed < interp.ns_level0.len() {
-                    entries.push(interp.ns_level0[consumed].clone());
+                while consumed < f.ns_depth && consumed < interp.ns.ns_level0.len() {
+                    entries.push(interp.ns.ns_level0[consumed].clone());
                     consumed += 1;
                 }
                 entries.push(crate::interp::frame_level0(f));
             }
-            while consumed < interp.ns_level0.len() {
-                entries.push(interp.ns_level0[consumed].clone());
+            while consumed < interp.ns.ns_level0.len() {
+                entries.push(interp.ns.ns_level0[consumed].clone());
                 consumed += 1;
             }
             Ok(Value::from_str(&entries[(pos - 1) as usize]))
@@ -1854,7 +1854,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             Ok(Value::from_str(
-                interp.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
+                interp.coro.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
             ))
         }
         #[cfg(feature = "std")]
@@ -2016,7 +2016,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // = `object`——oracle `info cmdtype ::oo::class/C/ObjN` 钉形；
         // ensemble 族 namespace/string 同批归位）。
         "cmdtype" => {
-            if interp.is_safe {
+            if interp.sub.is_safe {
                 return Err(tcl_err("not allowed to invoke subcommand cmdtype of info"));
             }
             if args.len() != 3 {
@@ -2343,7 +2343,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(Error::wrong_args("info coroutine", 2, args.len()));
             }
             Ok(Value::from_str(
-                interp.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
+                interp.coro.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
             ))
         }
         "stacktrace" => {
@@ -2917,7 +2917,7 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some((array_name, elem_index)) = crate::interp::util::split_array_ref(var_name) {
         // C1：基名带链接（含死链）→ 回通用重建（链接改写解析落点）。
         if !crate::interp::util::has_ns_sep(var_name)
-            && interp.n_trace_hosts == 0
+            && interp.trace.n_trace_hosts == 0
             && interp.var_arena.root().link_of(array_name).is_none()
         {
             let array_sym = interp.syms.borrow().lookup(array_name);
@@ -4991,9 +4991,9 @@ pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         }
                     }
                 }
-                let _ = interp.console.write_stderr(&format!("{}\n", info));
+                let _ = interp.host.console.write_stderr(&format!("{}\n", info));
             } else {
-                let _ = interp.console.write_stderr(&format!(
+                let _ = interp.host.console.write_stderr(&format!(
                     "bgerror failed to handle background error.\n    Original error: {}\n    Error in bgerror: {}\n",
                     msg.as_str(),
                     e.message_text()

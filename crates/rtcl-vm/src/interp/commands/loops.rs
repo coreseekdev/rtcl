@@ -660,12 +660,12 @@ pub fn cmd_time(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         1
     };
 
-    let start_ms = interp.clock.now_ms();
+    let start_ms = interp.host.clock.now_ms();
     for _ in 0..count {
         interp.charge_step()?;
         let _ = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script)?;
     }
-    let elapsed_ms = interp.clock.now_ms() - start_ms;
+    let elapsed_ms = interp.host.clock.now_ms() - start_ms;
     let us_per_iter = if count > 0 {
         elapsed_ms * 1000.0 / count as f64
     } else {
@@ -774,8 +774,8 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         u64::MAX
     };
 
-    let deadline_ms = interp.clock.now_ms() + duration_ms as f64;
-    let start_ms = interp.clock.now_ms();
+    let deadline_ms = interp.host.clock.now_ms() + duration_ms as f64;
+    let start_ms = interp.host.clock.now_ms();
     let mut count: u64 = 0;
 
     if max_count > 0 {
@@ -786,7 +786,7 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.charge_step()?;
             let _ = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script)?;
             count += 1;
-            if interp.clock.now_ms() >= deadline_ms || count >= max_count {
+            if interp.host.clock.now_ms() >= deadline_ms || count >= max_count {
                 break;
             }
         }
@@ -796,7 +796,7 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     //   {us_per_iter µs/# count # rate #/sec net_ms net-ms}
     // count==0：{0 µs/# 0 # 0 #/sec net_ms net-ms}；calibrate 臂标签
     // µs/#-overhead、无尾四元。rate = count*1e6/usec（usec==0 → ++）。
-    let elapsed_us = ((interp.clock.now_ms() - start_ms) * 1000.0) as u64;
+    let elapsed_us = ((interp.host.clock.now_ms() - start_ms) * 1000.0) as u64;
     let mut out: Vec<Value>;
     if !calibrate {
         if count == 0 {

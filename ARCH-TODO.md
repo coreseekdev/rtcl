@@ -89,6 +89,13 @@
 - **G2（feat/g2-smallfaces）**：通道写孤立代理判废单源（strict EILSEQ + tcl8/replace 出字表）与 VT(0x0b) 归位词间空白（tclCharTypeTable TYPE_SPACE 单律）两提交已落，余 http.test 归因复测 + 全门禁。
 - **F2（feat/f2-tails）**：X15 usage 全命令普查 + fCmd 31 长尾 + oo 四小面进行中（中断恢复，盘点未提交 WIP 后续做）。
 
+### SV 轮已合入（feat/string-rep-tails @ b74187f2，三面全收 2026-12-14）
+
+- **binary 数值格式桥值面**：w/s/i 等数值格式对孤立代理桥字符经桥映回代理码点（rtcl-unicode 单源桥，oracle 语义 = 内部概念字符串为码点序列）。
+- **rep 位未标三面**：string insert/concat/regexp `-inline` 匹配元素的结果构造位按 oracle 逐操作钉形落位（REP_FLAG 机制延续）。
+- **`-profile tcl8` 孤立代理接受面**（既有缺口补齐）：encode/decode 双向 + 错误面按 oracle 钉形（tcl8 兼容 = 孤立代理合法）。
+- 探针 rep_result_bits91/enc_profile_tcl891/binary_bridge_num91 先红后绿（oracle 逐字节）。门禁：unit 919/919、judge 97/97、sweep 0、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、string 693/0、oo 372/0、chan 42/42 保持。
+
 ### string.test 693/0 oracle 同分（feat/string-faces @ 3f2c2338+4f1fa3e4 合入 2026-12-13）
 
 - **孤立代理桥单源**（rtcl-unicode `surrogate_to_internal/from_internal` +0x800 平移双射）：\u/\U 词解析/scan_backslash/regexp 模式+主体/format %c/scan %c/binary hex/convertto（cesu-8 豁免）/encoding 全面收口——此前词解析器与 value 侧成对折叠分叉。

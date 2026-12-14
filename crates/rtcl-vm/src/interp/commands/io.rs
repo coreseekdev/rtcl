@@ -880,6 +880,36 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     };
 
+    // N1（safe-15.1/16.1 钉形 2026-12-14，tclCmdAH.c tclFileImplMap 的
+    // unsafe 旗标位 + tclBasic.c BadEnsembleSubcommand）：safe interp 的
+    // file ensemble 对 unsafe 子命令拒呼——**除非** Safe Base 用别名覆写
+    // 了该可见键（safe.tcl InterpInit 的 ::tcl::file::dirname/tail/
+    // rootname/extension → AliasFileSubcommand；oracle 的 ensemble 表经
+    // 可见键路由，覆写键放行）。make_safe 的 tcl::file::<sub> backstop
+    // 键 + 本检查 = 同一机制面。
+    if interp.is_safe && matches!(subcmd,
+        "atime" | "attributes" | "copy" | "delete" | "dirname" | "executable"
+        | "exists" | "extension" | "home" | "isdirectory" | "isfile" | "link"
+        | "lstat" | "mtime" | "mkdir" | "nativename" | "normalize" | "owned"
+        | "readable" | "readlink" | "rename" | "rootname" | "size" | "stat"
+        | "tail" | "tempdir" | "tempfile" | "tildeexpand" | "type" | "volumes"
+        | "writable"
+    ) {
+        let key = format!("tcl::file::{subcmd}");
+        // safe.tcl InterpInit 的覆写键带前导 `::`（::tcl::file::dirname）。
+        let overridden = interp.cross_aliases.contains_key(&key)
+            || interp.aliases.contains_key(&key)
+            || interp.cross_aliases.contains_key(&format!("::{key}"))
+            || interp.aliases.contains_key(&format!("::{key}"));
+        if !overridden {
+            super::list::set_error_code(interp, "TCL SAFE SUBCOMMAND");
+            return Err(Error::runtime(
+                format!("not allowed to invoke subcommand {subcmd} of file"),
+                crate::error::ErrorCode::Generic,
+            ));
+        }
+    }
+
     // Subcommands that need no path argument
     match subcmd {
         "tempfile" => return file_tempfile(interp, args),
@@ -1102,9 +1132,26 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_bool(interp.zipfs.is_dir(path)))
         }
         "isdirectory" => Ok(Value::from_bool(interp.host_fs.is_dir(path))),
+        // N1（safe-Opt 链根因收口 2026-12-14）：//zipfs: 面的谓词/大小
+        // 与 exists/isfile/isdirectory 同走挂载表 VFS（oracle 钉形：
+        // 可读文件 readable=1/writable=1/executable=0/owned=1、目录
+        // readable=1/writable=0、size = 文件字节长/目录 0——
+        // tclZipfs VFS 的 access/stat 路由）。
+        "readable" if path.starts_with("//zipfs:") => {
+            Ok(Value::from_bool(interp.zipfs.exists(path)))
+        }
         "readable" => Ok(Value::from_bool(interp.host_fs.readable(path))),
+        "writable" if path.starts_with("//zipfs:") => {
+            Ok(Value::from_bool(
+                interp.zipfs.exists(path) && !interp.zipfs.is_dir(path),
+            ))
+        }
         "writable" => Ok(Value::from_bool(interp.host_fs.writable(path))),
+        "executable" if path.starts_with("//zipfs:") => Ok(Value::from_bool(false)),
         "executable" => Ok(Value::from_bool(interp.host_fs.executable(path))),
+        "owned" if path.starts_with("//zipfs:") => {
+            Ok(Value::from_bool(interp.zipfs.exists(path)))
+        }
         "owned" => {
             // Approximate: check if the file exists and we can read its metadata.
             // A full implementation would compare uid, but that requires libc.
@@ -1314,6 +1361,23 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "size" => {
             if path_has_nul(path) {
                 return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
+            // N1：//zipfs: 面走挂载表（文件 = 字节长；目录 = 0；缺席 =
+            // could-not-read + ENOENT，同宿主形错误词）。
+            if path.starts_with("//zipfs:") {
+                if !interp.zipfs.exists(path) {
+                    super::list::set_error_code(interp, &ec::posix("ENOENT", "no such file or directory"));
+                    return Err(Error::runtime(
+                        format!("could not read \"{}\": no such file or directory", path),
+                        crate::error::ErrorCode::Io,
+                    ));
+                }
+                let n = if interp.zipfs.is_dir(path) {
+                    0
+                } else {
+                    interp.zipfs.resolve(path).map(|b| b.len()).unwrap_or(0)
+                };
+                return Ok(Value::from_int(n as i64));
             }
             let n = interp.host_fs.size(path).map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
@@ -5468,6 +5532,14 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str(&crate::encoding::initial_system_encoding()))
         }
         "system" => {
+            // safe interp 限设（tclEncoding.c：Tcl_IsSafe && objc>2 →
+            // should be "encoding system"——safe-11.2 钉形：safe 子 interp
+            // 经 invokehidden 的 encoding system <名> 不可改设）。
+            if interp.is_safe && args.len() > 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "encoding system", 2, args.len(), "",
+                ));
+            }
             if args.len() > 3 {
                 return Err(Error::wrong_args_with_usage(
                     "encoding system", 2, args.len(), "?encoding?",

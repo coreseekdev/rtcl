@@ -126,6 +126,21 @@ impl VmContext for Interp {
         self.charge_step()?;
         let cmd_name = args[0].as_str();
 
+        // N1（safe-Opt 链 2026-12-14）：abs-simple 裸键臂（eval.rs
+        // dispatch ⑤ 同源，双引擎一致律）——`::leaf`（无内层 `::`）在
+        // 各 facet 表上补裸键探测（`::source` → 裸键 `source` 的别名
+        // 条目；oracle：子 interp 别名经 `::` 限定词调用同达）。
+        let bare_name: String;
+        let cmd_probe: &str = if cmd_name.starts_with("::")
+            && !cmd_name[2..].contains("::")
+            && cmd_name.len() > 2
+        {
+            bare_name = cmd_name[2..].to_string();
+            &bare_name
+        } else {
+            cmd_name
+        };
+
         // Try user-defined procs first.  A simple name inside a
         // namespace resolves there before any bare-keyed global proc
         // (tclsh lookup order — mirrors eval.rs dispatch).
@@ -137,14 +152,21 @@ impl VmContext for Interp {
             self.cmd.proc_get(&qualified).cloned()
                 .or_else(|| self.cmd.proc_get(cmd_name).cloned())
         } else {
-            self.cmd.proc_get(cmd_name).cloned()
+            self.cmd
+                .proc_get(cmd_name)
+                .or_else(|| self.cmd.proc_get(cmd_probe))
+                .cloned()
         };
         if let Some(proc_def) = proc_def {
             return self.call_proc(&proc_def, args, cmd_name, None);
         }
 
         // Built-in commands
-        if let Some(f) = self.cmd.builtin_get(cmd_name) {
+        if let Some(f) = self
+            .cmd
+            .builtin_get(cmd_name)
+            .or_else(|| self.cmd.builtin_get(cmd_probe))
+        {
             self.call_depth += 1;
             let result = f(self, args);
             self.call_depth -= 1;
@@ -157,6 +179,7 @@ impl VmContext for Interp {
             .cmd
             .object_get(cmd_name)
             .or_else(|| self.cmd.object_get(&format!("::{}", cmd_name)))
+            .or_else(|| self.cmd.object_get(cmd_probe))
         {
             self.call_depth += 1;
             let result = f(self, args);

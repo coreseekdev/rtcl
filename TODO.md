@@ -9,6 +9,12 @@
 > 当前树复测 480/0 release 口径全绿〕、zlib 68/0〔4 例引擎布局差已
 > skip+self-oracle，用户裁定本轮不 reopen〕、oo 372/0 全绿、string 693/0
 > oracle 同分、interp 286/73、unit 919/919，wasm 三轨构建绿）。
+> **性能杠杆排序（用户裁定 2026-12-14，ARCH-TODO §性能杠杆排序行）**：
+> 1. P3 字符串共享/COW（P2 后启动，最大杠杆）；2. VarMap Rc 键（哈希探针减负）；
+> 3. Tier1 覆盖面扩展；4. wasm 分配器调优。5. **tracing GC = 排除**（tclsh 本体
+> 即 refCount、Rust move 已消大半 rc 流量、wasm 堆高水位反向、不修行为面）；
+> 测量闭环：P3 后分配剖析，>30% 且 P3 后仍主导 → 评估区域分配器（per-epoch
+> arena 混合方案，非 tracing GC）。
 > **ARCH 优先**：条目标注 `（ARCH）` 者根因在 `ARCH-TODO.md` §1，
 > 必须先按统一机制落地；禁止按用例/命令名特判的 ADHOC 修正。
 

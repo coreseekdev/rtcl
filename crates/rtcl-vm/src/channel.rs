@@ -129,6 +129,16 @@ pub trait Channel: Send {
     fn channel_type(&self) -> &'static str;
     /// Return associated process IDs (for pipe channels). Empty list for non-pipe channels.
     fn pids(&self) -> Vec<u32> { vec![] }
+    /// tcl::process 刷新面（`tcl::process status` 对 open | 管线的
+    /// WNOHANG 观察）：返回有终态的子进程 (pid, ExitKind)。缺省空 =
+    /// 非管线通道。
+    fn pipe_try_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
+        Vec::new()
+    }
+    /// tcl::process `-wait` 面：阻塞等管线子进程，返回全部 (pid, ExitKind)。
+    fn pipe_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
+        Vec::new()
+    }
     /// socket 查询面。非 socket 通道三者皆 None。
     /// `-peername`：会补齐惰性连接（活连接等到完成，死连接置 failed
     /// 报 ENOTCONN——tclsh：async 失败后 `can't get peername: socket is
@@ -5627,13 +5637,27 @@ impl PipeChannel {
     /// （EC NONE）；无 stderr 且任一子退出码非 0 → "child process
     /// exited abnormally"（EC CHILDSTATUS pid code）。
     fn wait_and_collect(&mut self) -> io::Result<()> {
+        use crate::interp::commands::exec_cmd::{exit_kind, process_record_exit};
         let mut status: Option<i32> = None;
         let pid0 = self.child.id();
         if let Ok(st) = self.child.wait() {
             status = st.code();
+            // tcl::process 表同步（TclClosePipeChannel → DetachPids/
+            // ReapDetachedProcs 面的终态观察）。
+            process_record_exit(pid0, exit_kind(&st));
         }
         for c in self.extra_children.iter_mut() {
-            let _ = c.wait();
+            if let Ok(st) = c.wait() {
+                process_record_exit(c.id(), exit_kind(&st));
+            }
+        }
+        // Detach 面（ClosePipeline 的 Tcl_DetachPids）：通道随 close 消亡
+        // ——终态已案而 purge 未置的登记（status -wait 先收走了句柄）翻
+        // purge 位（autopurge 开即摘）。
+        use crate::interp::commands::exec_cmd::process_detach_mark;
+        process_detach_mark(pid0);
+        for c in self.extra_children.iter() {
+            process_detach_mark(c.id());
         }
         // stderr 捕获读回（temp 文件读端——读尽为止）。
         if let Some(f) = self.stderr_capture.as_mut() {
@@ -5927,6 +5951,32 @@ impl Channel for PipeChannel {
         let mut v = vec![self.child.id()];
         v.extend(self.extra_children.iter().map(|c| c.id()));
         v
+    }
+    fn pipe_try_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
+        use crate::interp::commands::exec_cmd::exit_kind;
+        let mut out = Vec::new();
+        if let Ok(Some(st)) = self.child.try_wait() {
+            out.push((self.child.id(), exit_kind(&st)));
+        }
+        for c in self.extra_children.iter_mut() {
+            if let Ok(Some(st)) = c.try_wait() {
+                out.push((c.id(), exit_kind(&st)));
+            }
+        }
+        out
+    }
+    fn pipe_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
+        use crate::interp::commands::exec_cmd::exit_kind;
+        let mut out = Vec::new();
+        if let Ok(st) = self.child.wait() {
+            out.push((self.child.id(), exit_kind(&st)));
+        }
+        for c in self.extra_children.iter_mut() {
+            if let Ok(st) = c.wait() {
+                out.push((c.id(), exit_kind(&st)));
+            }
+        }
+        out
     }
     /// B 面（io-53.4）：非阻塞写溢出队列面（emit_overflowable /
     /// bg_flush_step 的落点；pending output 计数同步）。

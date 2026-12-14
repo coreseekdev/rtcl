@@ -700,6 +700,11 @@ pub struct Interp {
     /// mutation site maintains the flag (inserts of any other name
     /// clear it; removals recompute — both are cold paths).
     pub(crate) arrays_env_only: bool,
+    /// env 管理 detach 位（env-5.2）：本 interp `unset env`（整 Var 删
+    /// 除）后，C 级 trace 随 Var 消亡——env 读/写不再镜像进程环境，
+    /// 数组面回归普通数组语义（直至 interp 结束）。
+    #[cfg(feature = "env")]
+    pub(crate) env_detached: bool,
     /// `array default` values (TIP 508, tclsh 9.1): keyed by the same
     /// stamp key as the array-search state (`G:name` / `F<idx>:name`).
     /// Consulted on element-miss reads (the default is NOT materialized:
@@ -1192,6 +1197,8 @@ impl Interp {
         let mut interp = Interp {
             var_arena: vararena::VarArena::new(),
             arrays_env_only: true,
+            #[cfg(feature = "env")]
+            env_detached: false,
             array_defaults: VarMap::default(),
             const_globals: Vec::new(),
             array_searches: HashMap::default(),

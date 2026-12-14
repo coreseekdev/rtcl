@@ -1689,6 +1689,16 @@ impl Value {
         v
     }
 
+    /// testbytestring 面（tclTest.c TestbytestringCmd 对应物）：Bytes
+    /// rep + 解码串形双表示——eq 面走解码串（utf.test 钉形），binary/
+    /// 写判废面走原始字节（io-60.1 的 EILSEQ 写失败面）。
+    pub fn from_bytes_decoded(bytes: Vec<u8>, decoded: String) -> Self {
+        let mut v = Value::from_str(&decoded);
+        let inner = v.heap_make_mut();
+        inner.set_rep(RepTag::Bytes, Box::into_raw(Box::new(bytes)) as u64);
+        v
+    }
+
     /// 是否为字节数组表示（原始字节可经 [`Self::bytes_rep`] 取得）。
     #[inline]
     pub fn has_bytes_rep(&self) -> bool {

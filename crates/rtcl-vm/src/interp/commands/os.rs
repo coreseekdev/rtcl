@@ -266,6 +266,11 @@ fn wait_process(interp: &mut Interp, pid: u32, nohang: bool) -> Result<Value> {
             return match interp.background_children[idx].try_wait() {
                 Ok(Some(status)) => {
                     interp.background_children.remove(idx);
+                    // tcl::process 表同步（句柄在此消费 = 终态观察）。
+                    super::exec_cmd::process_record_exit(
+                        pid,
+                        super::exec_cmd::exit_kind(&status),
+                    );
                     Ok(Value::from_str(&format!(
                         "{} CHILDSTATUS {}",
                         pid,
@@ -279,11 +284,17 @@ fn wait_process(interp: &mut Interp, pid: u32, nohang: bool) -> Result<Value> {
         // Blocking: take the handle out so nothing else reaps it first.
         let mut child = interp.background_children.remove(idx);
         return match child.wait() {
-            Ok(status) => Ok(Value::from_str(&format!(
-                "{} CHILDSTATUS {}",
-                pid,
-                super::exec_cmd::raw_status(status)
-            ))),
+            Ok(status) => {
+                super::exec_cmd::process_record_exit(
+                    pid,
+                    super::exec_cmd::exit_kind(&status),
+                );
+                Ok(Value::from_str(&format!(
+                    "{} CHILDSTATUS {}",
+                    pid,
+                    super::exec_cmd::raw_status(status)
+                )))
+            }
             Err(e) => Err(Error::runtime(format!("wait: {}", e), ErrorCode::Io)),
         };
     }

@@ -1982,6 +1982,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             // (Control-flow completions: the shared error handler below
             // propagates them framelessly, unchanged.)
             OpCode::Return => {
+                interp.error_state.set_return_extra(Vec::new());
                 let v = st.pop_val();
                 Err(Error::ret(Some(v)))
             }
@@ -4034,7 +4035,10 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             // A `return` is the *completion*, not the value: catch reports
             // code 2, subst's bracket walker matches the ControlFlow, and
             // `call_proc` decodes it — so raise exactly what cmd_return
-            // raises for a plain return.
+            // raises for a plain return.  裸 return 无 returnOpts——
+            // 既有 returnOpts（returnExtra 面料）就此清空（tclsh 的
+            // returnImm 每次返回都整置 returnOpts）。
+            interp.error_state.set_return_extra(Vec::new());
             let v = st.pop_val();
             return Err(Error::ret(Some(v)));
         }

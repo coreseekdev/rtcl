@@ -778,7 +778,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // earlier one, and `-options {dict}` expands in place (recursively).
     let mut opts: Vec<(String, Value)> = Vec::new();
     {
-        fn expand(words: &[Value], opts: &mut Vec<(String, Value)>) -> Result<()> {
+        fn expand(words: &[Value], opts: &mut Vec<(String, Value)>, explicit: bool) -> Result<()> {
             let mut i = 0;
             // Callers pass even-length word lists (numOptionWords, or a
             // validated dictionary), so each iteration consumes a pair.
@@ -789,16 +789,27 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let dict = match words[i + 1].as_list_strict() {
                         Ok(d) if d.len() % 2 == 0 => d,
                         _ => {
-                            return Err(Error::runtime(
+                            // 文案按显式结果位分叉（tclResult.c：显式结果
+                            // = Tcl_SetReturnOptions 列表面 "expected dict
+                            // but got"；无显式 = TclMergeReturnOptions 的
+                            // "bad -options value: expected dictionary but
+                            // got"——cmdMZ-return-1.0 与 h_return_options
+                            // 11/12 双钉形）。
+                            let msg = if explicit {
                                 format!(
                                     "expected dict but got \"{}\"",
                                     words[i + 1].as_str()
-                                ),
-                                crate::error::ErrorCode::Generic,
-                            ));
+                                )
+                            } else {
+                                format!(
+                                    "bad -options value: expected dictionary but got \"{}\"",
+                                    words[i + 1].as_str()
+                                )
+                            };
+                            return Err(Error::runtime(msg, crate::error::ErrorCode::Generic));
                         }
                     };
-                    expand(&dict, opts)?;
+                    expand(&dict, opts, explicit)?;
                 } else {
                     let val = words[i + 1].clone();
                     if let Some(slot) = opts.iter_mut().find(|(k, _)| *k == key) {
@@ -811,7 +822,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Ok(())
         }
-        expand(&args[1..1 + num_option_words], &mut opts).inspect_err(|_| {
+        expand(&args[1..1 + num_option_words], &mut opts, explicit_result).inspect_err(|_| {
             // A malformed -options value is a RESULT-family error
             // (tclsh: `return -options {-code} x` → TCL RESULT
             // ILLEGAL_OPTIONS).
@@ -837,6 +848,16 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // completion code travels in (`3000000000` → -1294967296);
             // anything else is a TCL RESULT ILLEGAL_CODE error.
             _ => match super::list::tcl_get_int(c) {
+                // 完成码走 C int（范围 = [INT_MIN, UINT_MAX]——cmdMZ-
+                // return-1.2：0x100000000 越上界即 ILLEGAL_CODE；3000000000
+                // 在界内截断为负 int）。越界 = 律错误。
+                Some(v) if v < i32::MIN as i64 || v > u32::MAX as i64 => {
+                    set_error_code(interp, ec::TCL_RESULT_ILLEGAL_CODE);
+                    return Err(Error::runtime(
+                        format!("bad completion code \"{}\": must be ok, error, return, break, continue, or an integer", c),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
                 Some(v) => v as i32,
                 None => {
                     set_error_code(interp, ec::TCL_RESULT_ILLEGAL_CODE);
@@ -911,6 +932,50 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         error_code = Some(v.as_str().to_string());
     }
 
+    // -errorstack（cmdMZ-return-2.18）：列表校验（非列表 / 奇数长各自
+    // 文案 + errorCode）→ iPtr->errorStack 整体替换（INNER 面不装——
+    // info errorstack = 给定列表原样）。
+    let mut errorstack_given = false;
+    if let Some(v) = get("-errorstack") {
+        let entries = match v.as_list_strict() {
+            Ok(l) => l,
+            Err(_) => {
+                set_error_code(interp, ec::TCL_RESULT_NONLIST_ERRORSTACK);
+                return Err(Error::runtime(
+                    format!(
+                        "bad -errorstack value: expected a list but got \"{}\"",
+                        v.as_str()
+                    ),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+        };
+        if entries.len() % 2 != 0 {
+            set_error_code(interp, ec::TCL_RESULT_ODDSIZEDLIST_ERRORSTACK);
+            return Err(Error::runtime(
+                format!(
+                    "forbidden odd-sized list for -errorstack: \"{}\"",
+                    v.as_str()
+                ),
+                crate::error::ErrorCode::Generic,
+            ));
+        }
+        interp.error_state.set_errorstack_raw(
+            entries.iter().map(|e| e.as_str().to_string()).collect(),
+        );
+        errorstack_given = true;
+    }
+
+    // returnOpts（TclMergeReturnOptions 的剩余字典）：-code/-level 摘除
+    // 后的词序面（未知键照收——cmdMZ-return-2.1/2.20/2.21 钉形：catch
+    // 的 options 变量逐字可见）。catch 渲染时前置消费。
+    interp.error_state.set_return_extra(
+        opts.iter()
+            .filter(|(k, _)| k != "-code" && k != "-level")
+            .cloned()
+            .collect(),
+    );
+
     // `return -level 0 ?value?` with completion code ok is an ordinary
     // command completion (tclsh: TclProcessReturn at level 0 / code TCL_OK
     // just stores the value as the *command's* result — the current script
@@ -952,10 +1017,11 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp.error_state.clear_pending_chain();
                     interp.error_state.set_err_skip_log(true);
                     interp.error_state.set_err_force_inner(true);
-                } else if c == 1 {
+                } else if c == 1 && !errorstack_given {
                     // tclsh 的 returnImm INNER 形：<msg> <显式 options 列表>
                     // （给定序、去掉 -code/-level；-options 已展开；未知键照收；
-                    // 空 options → {}）。
+                    // 空 options → {}）。-errorstack 给定时 errorStack 整体
+                    // 替换——INNER 不装（2.18：info errorstack = 给定列表）。
                     let msg = result.as_ref().map(|v| v.as_str().to_string()).unwrap_or_default();
                     let mut flat: Vec<Value> = Vec::new();
                     for (k, v) in &opts {
@@ -1116,7 +1182,13 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.set_var(var, v)?;
             }
             if let Some(ov) = opts_var {
-                interp.set_var(ov, crate::interp::ReturnOptions::plain(0, 0).render())?;
+                let extra = interp.error_state.take_return_extra();
+                interp.set_var(
+                    ov,
+                    crate::interp::ReturnOptions::plain(0, 0)
+                        .with_extra(extra)
+                        .render(),
+                )?;
             }
             Ok(Value::from_int(0))
         }
@@ -1282,6 +1354,10 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp.error_state.err_line()
                 };
                 let _ = catch_line;
+                // returnOpts 前置消费（cmdMZ-return-2.1/2.20/2.21——
+                // `return` 的剩余选项在 options 变量逐字可见；Ok 臂同面
+                // ——-level 0 -options 合并完成码 0 时亦然）。
+                let return_extra = interp.error_state.take_return_extra();
                 let opts = if code == 1 {
                     // Tcl error completions carry -errorcode and -errorinfo.
                     let tec_override = if code == 1 {
@@ -1307,6 +1383,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 payload,
                                 parse_arith,
                             )
+                            .with_extra(return_extra)
                             .render()
                         }
                         None => crate::interp::ReturnOptions::from_error(
@@ -1317,6 +1394,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             interp.error_stack_render(),
                             opts_line,
                         )
+                        .with_extra(return_extra)
                         .render(),
                     }
                 } else if e.is_return() {
@@ -1330,11 +1408,15 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         }
                         _ => None,
                     };
-                    crate::interp::ReturnOptions::completion(cd, lvl, ec).render()
+                    crate::interp::ReturnOptions::completion(cd, lvl, ec)
+                        .with_extra(return_extra)
+                        .render()
                 } else {
                     // break/continue：-level 0（tclsh `catch {break}` →
                     // -code 3 -level 0——原 return/非 return 的 0/1 倒置）。
-                    crate::interp::ReturnOptions::plain(code, 0).render()
+                    crate::interp::ReturnOptions::plain(code, 0)
+                        .with_extra(return_extra)
+                        .render()
                 };
                 // -data 位（tclIOCmd.c Tcl_ReadObjCmd：阻塞通道读失败 →
                 // returnOpts 附 -data = 本次调用已读出的部分；抬升点装
@@ -1485,6 +1567,45 @@ fn validate_completion_code(spec: &str) -> Result<()> {
             crate::error::ErrorCode::Generic,
         ))
     }
+}
+
+/// 处理器 opts 变量的 returnOpts 面：传播 return 的体完成带
+/// returnOpts 前置（Tcl_GetReturnOptions 对 TCL_RETURN 同样 Duplicate
+/// returnOpts——error-15.10 .x.2.2 的 o1/o2 一致性）。消费即清；无
+/// 处理器匹配时 stash 留给外层 catch（对称渲染）。
+fn handler_opts_value(
+    interp: &mut Interp,
+    body_opts_full: &str,
+    body_result: &Result<Value>,
+    exit_code: i32,
+) -> Value {
+    if let Err(Error::ControlFlow { kind: crate::error::ControlFlow::Return, level, ret_code, error_code, .. }) = body_result {
+        return crate::interp::ReturnOptions::completion(
+            *ret_code as i64,
+            *level as i64,
+            error_code.as_ref().map(|c| c.to_string()),
+        )
+        .with_extra(interp.error_state.take_return_extra())
+        .render();
+    }
+    if let Ok(_) = body_result {
+        // ok 完成（含体内 return -level 0 的普通完成形）：returnOpts
+        // 前置（Tcl_GetReturnOptions 面）。无处理器绑定 y 时 stash 不
+        // 消费——外层 catch 同面渲染（error-15.8/15.9 的无处理器形）。
+        return crate::interp::ReturnOptions::plain(0, 0)
+            .with_extra(interp.error_state.take_return_extra())
+            .render();
+    }
+    // break/continue/exit 的体完成：-code N -level 0 + returnOpts
+    // （catch 的 break/continue 臂同面——15.10.0.3.2/0.4.2 一致性）。
+    // error 完成（exit_code 1）保持 body_opts_full（raise 面键序，不
+    // 消费 stash——catch 的 error 臂对称）。
+    if exit_code != 1 {
+        return crate::interp::ReturnOptions::plain(exit_code as i64, 0)
+            .with_extra(interp.error_state.take_return_extra())
+            .render();
+    }
+    Value::from_str(body_opts_full)
 }
 
 pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -1738,8 +1859,9 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             if exit_code == 1 {
                                 let _ = interp.error_state.take_data();
                             }
+                            let yv = handler_opts_value(interp, &body_opts_full, &body_result, exit_code);
                             if let Err(e) =
-                                interp.set_var(opts_var, Value::from_str(&body_opts_full))
+                                interp.set_var(opts_var, yv)
                             {
                                 interp.error_state.set_during(Some(body_opts_full.clone()));
                                 handler_result = Some(Err(e));
@@ -1875,9 +1997,10 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 if let Err(_) = &body_result {
                                     // 同 on 臂：-data 随 options 交出并消费。
                                     let _ = interp.error_state.take_data();
+                                    let yv = handler_opts_value(interp, &body_opts_full, &body_result, exit_code);
                                     if let Err(e) = interp.set_var(
                                         opts_var,
-                                        Value::from_str(&body_opts_full),
+                                        yv,
                                     ) {
                                         interp.error_state.set_during(Some(body_opts_full.clone()));
                                         handler_result = Some(Err(e));

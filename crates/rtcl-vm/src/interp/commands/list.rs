@@ -1753,7 +1753,9 @@ pub fn cmd_lset(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let value = args[args.len() - 1].clone();
 
     // The variable must exist even when it is replaced wholesale.
-    let current = interp.get_var(var_name)?.clone();
+    // 读走 read_var：read trace 在席必发且失败即中断（lset-1.3——
+    // `can't read "noRead": trace failed`；曾走 get_var 静默吞 trace）。
+    let current = interp.read_var(var_name)?.clone();
 
     if args.len() == 3 {
         // lset var value — replace entire list with value
@@ -1797,10 +1799,13 @@ fn lset_nested(interp: &mut Interp, list: &[Value], indices: &[Value], value: &V
         Some(r) => r,
         None => return Err(bad_index(interp, idx_str)),
     };
-    // Tcl allows idx == len: the list grows by one element.
+    // Tcl allows idx == len: the list grows by one element.  越界错误 =
+    // tclCmdIL.c TclLsetFlat 的 `index "raw" out of range`（原样索引拼
+    // 写）+ TCL VALUE INDEX OUTOFRANGE（lset.test 4.3/4.4/4.5a/4.5b/
+    // 8.5-8.12 钉形——曾为泛化的 "list index out of range"）。
     if raw < 0 || raw > len as i64 {
-        set_error_code(interp, ec::TCL_OPERATION_LSET_BADINDEX);
-        return Err(tcl_err("list index out of range"));
+        set_error_code(interp, ec::TCL_VALUE_INDEX_OUTOFRANGE);
+        return Err(tcl_err(format!("index \"{}\" out of range", idx_str)));
     }
     let idx = raw as usize;
     let mut new_list = list.to_vec();

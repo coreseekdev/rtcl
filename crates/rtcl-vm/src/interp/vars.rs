@@ -2010,6 +2010,24 @@ impl Interp {
         }
     }
 
+    /// 元素别名写/删的落点解析形 env 同步（hl = resolve 后的落点）。
+    #[cfg(feature = "env")]
+    fn env_sync_resolved(&mut self, hl: &VarLoc, ti: &str, value: Option<&Value>) {
+        match hl {
+            VarLoc::Global(b) => {
+                if b.trim_start_matches(':') == "env" {
+                    self.env_proc_sync(b, ti, value);
+                }
+            }
+            VarLoc::Frame(_, n) => {
+                let nm = self.syms.borrow().get(*n).to_string();
+                if nm.trim_start_matches(':') == "env" {
+                    self.env_proc_sync(&nm, ti, value);
+                }
+            }
+        }
+    }
+
     /// `$env` 镜像同步（B2 登记项，E1 批）：env 数组元素 set/unset 直通
     /// 进程环境——tclsh 的 env 写落 putenv/unsetenv，exec / open |cmd
     /// 的子进程即时可见（oracle 钉形：set 后 printenv 可见、空值也算
@@ -2017,6 +2035,11 @@ impl Interp {
     /// NUL）Rust 会 panic——静默跳过，tcl 端数组语义不变。
     #[cfg(feature = "env")]
     fn env_proc_sync(&mut self, base: &str, index: &str, value: Option<&Value>) {
+        // 本 interp 已 detach（`unset env` 断开管理——env-5.2）：不再
+        // 同步进程环境。
+        if self.env_detached {
+            return;
+        }
         // `::env` 限定名 = 同一全局数组（oracle 同步面——clock-38.x 的
         // env(TZ) 切换依赖进程环境落位）。
         if base.trim_start_matches(':') != "env" {
@@ -2038,6 +2061,107 @@ impl Interp {
     #[cfg(not(feature = "env"))]
     fn env_proc_sync(&mut self, _base: &str, _index: &str, _value: Option<&Value>) {}
 
+    /// env 元素读的 environ 权威面（tclEnv.c EnvTraceProc 的 READ 臂对
+    /// 应物：读 trace 每发都回拉 environ 并物化——子 interp 的 env 写
+    /// 经 putenv 后父/兄弟 interp 的元素读即时可见，env.test 1.1/5.3/
+    /// 5.4/7.7 钉形）。environ 无此键 → `can't read "env(k)": no such
+    /// variable`（trace 文本包成读错——tclsh 逐字）。None = 非 env 元
+    /// 素（正常变量链）。
+    #[cfg(feature = "env")]
+    fn env_element_read(&mut self, name: &str) -> Option<Result<Value>> {
+        // 本 interp 已 detach（`unset env` 断开管理——env-5.2）：纯本地面。
+        if self.env_detached {
+            return None;
+        }
+        let (base, idx) = crate::interp::util::split_array_ref(name)?;
+        if base.trim_start_matches(':') != "env" {
+            return None;
+        }
+        // environ 权威面（tclEnv.c EnvTraceProc READ 臂：env 元素读
+        // 每发都回拉 environ——父/子 interp 任意一侧的写/删即时互见，
+        // env-1.1/5.3/5.4/7.7 钉形；rtcl 的全写路径均同步 putenv，本
+        // 地子表与 environ 一致）。物化进本 interp 子表。
+        match std::env::var_os(idx) {
+            Some(v) => {
+// perf-lint:expect(PERF012, reason = "per-env-read element key construction — environ lookup dominates")
+                let val = Value::from_str(&v.to_string_lossy());
+                self.global_insert(format!("env({})", idx), val.clone());
+                Some(Ok(val))
+            }
+            // environ 无此键 = 读失败（trace 文本包形：can't read
+            // "env(k)": no such variable——tclsh 逐字）。
+            None => Some(Err(Error::runtime(
+                format!("can't read \"{}\": no such variable", name),
+                ErrorCode::NotFound,
+            ))),
+        }
+    }
+
+    #[cfg(not(feature = "env"))]
+    fn env_element_read(&mut self, _name: &str) -> Option<Result<Value>> {
+        None
+    }
+
+    /// `info exists env(k)` 的 environ 面（READ trace 臂同源：有键 =
+    /// 物化 + 1；无键 = 0）。
+    #[cfg(feature = "env")]
+    fn env_element_exists(&mut self, name: &str) -> Option<bool> {
+        if self.env_detached {
+            return None;
+        }
+        let (base, idx) = crate::interp::util::split_array_ref(name)?;
+        if base.trim_start_matches(':') != "env" {
+            return None;
+        }
+        // 本地在席已由调用方的 var_exists 先查（true 早返）；此处只补
+        // environ 面。
+        match std::env::var_os(idx) {
+            Some(v) => {
+                self.global_insert(
+                    format!("env({})", idx),
+                    Value::from_str(&v.to_string_lossy()),
+                );
+                Some(true)
+            }
+            None => Some(false),
+        }
+    }
+
+    #[cfg(not(feature = "env"))]
+    fn env_element_exists(&mut self, _name: &str) -> Option<bool> {
+        None
+    }
+
+    /// env 数组枚举刷新（TclSetupEnv 对应物）：`array names env`/
+    /// `array get env` 先整表重建为当前 environ（子 interp 写入经
+    /// putenv 后父面的 array names 即时可见，env.test 1.3/envrestore/
+    /// envprep 钉形）。重建 = 清元素 + 按 environ 序重插。
+    #[cfg(feature = "env")]
+    pub(crate) fn env_array_refresh(&mut self) {
+        if self.env_detached {
+            return;
+        }
+        self.global_mark_array("env", Some(0));
+        // 清当前元素（数组宿主保留），再按 environ 重插。
+        let names = self.array_element_names("env");
+        for n in names {
+            self.global_remove(&format!("env({})", n));
+        }
+        for (k, v) in std::env::vars_os() {
+            let key = k.to_string_lossy().to_string();
+            if key.starts_with("RTCL_") {
+                continue;
+            }
+            self.global_insert(
+                format!("env({})", key),
+                Value::from_str(&v.to_string_lossy()),
+            );
+        }
+    }
+
+    #[cfg(not(feature = "env"))]
+    pub(crate) fn env_array_refresh(&mut self) {}
+
     /// Remove an entire array: all element keys, the array marker, and the
     /// base key (tclsh: `unset arr` kills the array itself).
     /// D1 步骤 3：元素表 = 宿主 Var 的子表——宿主摘除/撤位即整表回收
@@ -2049,6 +2173,13 @@ impl Interp {
         match loc {
             VarLoc::Global(_) => {
                 let base = loc.base_name(&self.syms.borrow()).to_string();
+                // env 数组整体删除 = 本 interp 的 env 管理 detach
+                // （tclEnv.c：C 级 trace 随 Var 删除——env-5.2 钉形：
+                // detach 后的 env 写不再入进程环境）。
+                #[cfg(feature = "env")]
+                if base.trim_start_matches(':') == "env" {
+                    self.env_detached = true;
+                }
                 // A deleted array's default dies with it (probe: unset
                 // then recreate -> no default).
                 if !self.array_defaults.is_empty() {
@@ -3327,6 +3458,10 @@ impl Interp {
                     _ => None,
                 };
                 if let Some((hl, ti)) = elem_target {
+                    // 元素别名写的 environ 同步（tclEnv 写 trace 面目标
+                    // 解析形——upvar #0 env(k) x 的 `set x` 与直写
+                    // env(k) 同律，env-7.5/7.7 钉形）。
+                    self.env_sync_resolved(&hl, &ti, Some(&value));
                     // tclsh 序：写先落地、fire 后行、改写后重读（D-36）。
                     self.store_var(name, value.clone());
                     let fired = self.fire_traces_loc(&hl, &ti, "write", name);
@@ -5563,6 +5698,11 @@ impl Interp {
     /// 站点化读（P2″）：把指令点位 `site` 透传给 [`Self::get_var_at`]，
     /// 元素快径得以复用该站点的基槽提示。
     pub(crate) fn read_var_at(&mut self, name: &str, site: u32) -> Result<Value> {
+        // env 元素读 = environ 权威面（每读回拉——tclEnv.c READ trace
+        // 臂对应物；在 trace 面之前拦截，读错文本 = trace 包形）。
+        if let Some(r) = self.env_element_read(name) {
+            return r;
+        }
         // T4 vars：两张 trace 表全空 → fire 一趟是可证空转（fire 也会
         // 为 stamp key 白付两次 resolve_loc 分配），base/index 拆分与
         // is-array 判定一并跳过——元素读走 get_var 的快径守卫。
@@ -5797,7 +5937,12 @@ impl Interp {
         if fire {
             let _ = self.fire_traces(&base, idx.as_deref(), "read");
         }
-        self.var_exists(name)
+        let local = self.var_exists(name);
+        if local {
+            return true;
+        }
+        // 本地缺席 → environ 面（tclEnv READ trace 臂：有键 = 物化 + 1）。
+        self.env_element_exists(name).unwrap_or(local)
     }
 
     /// 元素形链接目标的 base 数组化（在目标 scope 的 loc 上，幂等）——

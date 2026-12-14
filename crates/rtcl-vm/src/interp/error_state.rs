@@ -7,6 +7,8 @@
 //! **cold** (only touched on an error path); it must never be embedded in
 //! `Error`, `Value`, or `CallFrame` (see tests/arch_budgets.rs).
 
+use crate::value::Value;
+
 /// Saved log-event window (trace callback / eval isolation): the six
 /// fields constructs save around nested evaluation.  Missing variants
 /// (subst/raised) are restored only when the caller asked to save them.
@@ -165,6 +167,11 @@ pub(crate) struct ErrorState {
     err_code_raised: bool,
     /// `-data` partial-read payload (consumed once by catch/options).
     err_data: Option<String>,
+    /// `return` 的合并剩余选项（returnOpts——C 同名物：-code/-level 摘
+    /// 除后的未知键与 -errorstack/-errorinfo 显式形，词序在案）。catch
+    /// 渲染 options 时前置消费（Tcl_GetReturnOptions 的 DuplicateObj
+    /// 面）；下一次 `return` 整体重置。
+    return_extra: Vec<(String, Value)>,
     /// `-during` chained completion options (consumed once).
     err_during: Option<String>,
     /// Line of the last erroring command recorded by a harness.
@@ -196,6 +203,7 @@ impl ErrorState {
             err_fresh: false,
             err_code_raised: false,
             err_data: None,
+            return_extra: Vec::new(),
             err_during: None,
             err_line: 1,
             err_from_subst: false,
@@ -409,6 +417,24 @@ impl ErrorState {
     }
     pub(crate) fn set_data(&mut self, v: Option<String>) {
         self.err_data = v;
+    }
+
+    /// `return` 的合并剩余选项（returnOpts）——catch 渲染消费。
+    pub(crate) fn set_return_extra(&mut self, v: Vec<(String, Value)>) {
+        self.return_extra = v;
+    }
+
+    pub(crate) fn take_return_extra(&mut self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.return_extra)
+    }
+
+    /// -errorstack 直设（return -errorstack：iPtr->errorStack 整体替换
+    /// ——INNER 面同时清空，info errorstack = 给定列表原样）。
+    pub(crate) fn set_errorstack_raw(&mut self, entries: Vec<String>) {
+        self.stack = ErrorStack::new();
+        for e in entries {
+            self.stack.push_call(e);
+        }
     }
     pub(crate) fn set_during(&mut self, v: Option<String>) {
         self.err_during = v;

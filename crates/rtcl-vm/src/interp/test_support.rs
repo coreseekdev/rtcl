@@ -111,7 +111,12 @@ pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value>
         out_s.push(rtcl_unicode::surrogate_to_internal(cp));
         i += adv;
     }
-    Ok(Value::from_str(&out_s))
+    // 双表示：串形 = 解码文本（eq 面——utf.test 钉形）；Bytes rep =
+    // 原始字节（binary 面 + 写路径的 EILSEQ 判废——io-60.1 的
+    // `puts ABC[testbytestring \xE2]` 写失败面）。tclsh 的
+    // TestbytestringCmd 是纯 Tcl_NewStringObj——rtcl 的双表示是
+    // superset（写判废需要字节侧在案）。
+    Ok(Value::from_bytes_decoded(out, out_s))
 }
 
 /// Register test-support commands behind the feature flag.

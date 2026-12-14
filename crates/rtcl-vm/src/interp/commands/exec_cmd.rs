@@ -160,7 +160,10 @@ fn tcl_output_text(bytes: Vec<u8>) -> String {
                 if let Ok(s) = std::str::from_utf8(&rest[..good]) {
                     text.push_str(s);
                 }
-                text.push(char::from_u32(rest[good] as u32).unwrap_or('\u{fffd}'));
+                // tclsh 的通道解码（system encoding utf-8）：坏字节 =
+                // U+FFFD 替换（exec-21.1/21.2——曾按 latin1 单字节
+                // 落字，a\xE9b 应为 a\uFFFDb）。
+                text.push('\u{fffd}');
                 rest = &rest[good + 1..];
             }
         }
@@ -305,6 +308,7 @@ fn collect_output(
     interp: &mut Interp,
     children: &mut [std::process::Child],
     merged: Option<std::fs::File>,
+    output_encoding: Option<&str>,
 ) -> std::result::Result<(String, String), Error> {
     fn read_all<R: Read>(mut r: R) -> std::io::Result<Vec<u8>> {
         let mut v = Vec::new();
@@ -321,7 +325,7 @@ fn collect_output(
     }
     if let Some(f) = merged {
         return read_all(f)
-            .map(|v| (tcl_output_text(v), String::new()))
+            .map(|v| (exec_output_text(v, output_encoding), String::new()))
             .map_err(|e| read_failed(interp, children, e));
     }
     let last = children.last_mut().unwrap();
@@ -332,8 +336,21 @@ fn collect_output(
         (None, None) => Ok((Vec::new(), Vec::new())),
     };
     bytes
-        .map(|(o, e)| (tcl_output_text(o), tcl_output_text(e)))
+        .map(|(o, e)| (exec_output_text(o, output_encoding), tcl_output_text(e)))
         .map_err(|e| read_failed(interp, children, e))
+}
+
+/// exec 输出解码（通道面）：`-encoding enc` 经 encoding 表解码
+/// （exec-22.0——iso2022-jp 等表编码走 encoding convertfrom 同源）；
+/// 缺省/utf-8 = UTF-8 解码 + CRLF 归一。
+fn exec_output_text(bytes: Vec<u8>, output_encoding: Option<&str>) -> String {
+    match output_encoding {
+        Some(enc) if enc != "utf-8" => match crate::encoding::decode_checked(&bytes, enc) {
+            Ok(text) => text,
+            Err(_) => tcl_output_text(bytes),
+        },
+        _ => tcl_output_text(bytes),
+    }
 }
 
 /// `exec ?-ignorestderr? ?-keepnewline? ?--? cmd ?arg ...? ?| cmd ...? ?redirections?`
@@ -388,11 +405,12 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Parse switches: exactly, and anything else is refused by tclsh's
     // index-lookup error.
-    const SWITCHES: [&str; 3] = ["-ignorestderr", "-keepnewline", "--"];
+    const SWITCHES: [&str; 4] = ["-ignorestderr", "-keepnewline", "-encoding", "--"];
     let switch_table: Vec<String> = SWITCHES.iter().map(|o| o.to_string()).collect();
     let mut i = 1;
     let mut ignore_stderr = false;
     let mut keep_newline = false;
+    let mut output_encoding: Option<String> = None;
     while i < args.len() {
         let word = args[i].as_str();
         if !word.starts_with('-') {
@@ -406,6 +424,27 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         match SWITCHES[which] {
             "-ignorestderr" => ignore_stderr = true,
             "-keepnewline" => keep_newline = true,
+            "-encoding" => {
+                i += 1;
+                let name = match args.get(i) {
+                    Some(v) => v.as_str().to_string(),
+                    None => {
+                        return Err(Error::wrong_args_with_usage(
+                            "exec", 2, args.len(), "?-encoding name? command ?arg ...?",
+                        ));
+                    }
+                };
+                // tclsh：编码名在 spawn 前校验（exec-22.1——unknown
+                // encoding "nosuchencoding"）。
+                if !crate::encoding::known_for_channel(&name) {
+                    super::list::set_error_code(interp, &ec::lookup_encoding(&name));
+                    return Err(super::list::tcl_err(&format!(
+                        "unknown encoding \"{}\"",
+                        name
+                    )));
+                }
+                output_encoding = Some(name);
+            }
             _ => {
                 i += 1;
                 break;
@@ -539,10 +578,16 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         match op {
             "<" => {
+                // stdin 重定向 last-wins（exec-7.2：`< f << s` 的 s 胜
+                // ——后写的 stdin 重定向覆盖先写的，双向同律）。
+                redirects.retain(|r| r.stream != Stream::In);
+                input_redirect = None;
                 redirects.push(to(Stream::In, false, &target));
-                input_redirect = Some(InputRedirect::File(target));
             }
-            "<<" => input_redirect = Some(InputRedirect::String(target)),
+            "<<" => {
+                redirects.retain(|r| r.stream != Stream::In);
+                input_redirect = Some(InputRedirect::String(target));
+            }
             ">" => {
                 redirects.push(to(Stream::Out, false, &target));
             }
@@ -637,6 +682,17 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
             Target::Channel(name) => {
+                // tclsh 在取子进程 fd 前冲刷通道缓冲（Tcl_GetOpenFile
+                // 面——exec-16.1/16.2：>@ chan 的既有写入先落盘，子进程
+                // 输出按序穿插）。
+                if writing {
+                    // Tcl_Flush 序（cmd_flush 同源）：先把 stage 全量落
+                    // 到通道，再 flush 通道本体（exec-16.1/16.2）。
+                    let _ = super::chan_io::flush_out_stage_pre(interp, name);
+                    if let Some(mut ch) = interp.channels.get_mut(name) {
+                        let _ = ch.flush();
+                    }
+                }
                 let fd = interp.channels.fd_for_child(name, writing);
                 let fd = match fd {
                     Ok(fd) => fd,
@@ -749,11 +805,58 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // job or a stage whose stderr is not joined; captured otherwise.
         if is_last && !matches!(stderr_redirect, Some(StderrRedirect::ToStdout)) {
             if let Some(f) = stderr_file.take() {
+                // 非 last 段并入（tclsh TclCreatePipeline 的
+                // joinThisError 面——exec-15.2/15.3/15.6：管道前段的
+                // stderr 随 last 段的文件重定向走）。
+                if !background {
+                    if let Some(fj) = stderr_file.as_ref() {
+                        cmd.stderr(fj.try_clone().map_err(|e| {
+                            super::io::posix_error(
+                                interp,
+                                "couldn't duplicate the descriptor".to_string(),
+                                &e,
+                            )
+                        })?);
+                    } else if let Some(fdj) = stderr_fd.as_ref() {
+                        cmd.stderr(Stdio::from(
+                            fdj.try_clone().map_err(|e| {
+                                super::io::posix_error(
+                                    interp,
+                                    "couldn't duplicate the descriptor".to_string(),
+                                    &e,
+                                )
+                            })?,
+                        ));
+                    }
+                }
                 cmd.stderr(f);
             } else if let Some(fd) = stderr_fd.take() {
                 cmd.stderr(Stdio::from(fd));
             } else if !ignore_stderr && !background {
                 cmd.stderr(Stdio::piped());
+            }
+        } else if !is_last {
+            // 非 last 段：并入 last 段的 stderr 文件/描述符（各段自持
+            // 一个克隆——共享打开句柄，多写端偏移一致）。last 段捕获
+            // （piped）/ToStdout/后台维持既有面。
+            if !background && !matches!(stderr_redirect, Some(StderrRedirect::ToStdout)) {
+                if let Some(fj) = stderr_file.as_ref() {
+                    cmd.stderr(fj.try_clone().map_err(|e| {
+                        super::io::posix_error(
+                            interp,
+                            "couldn't duplicate the descriptor".to_string(),
+                            &e,
+                        )
+                    })?);
+                } else if let Some(fdj) = stderr_fd.as_ref() {
+                    cmd.stderr(Stdio::from(fdj.try_clone().map_err(|e| {
+                        super::io::posix_error(
+                            interp,
+                            "couldn't duplicate the descriptor".to_string(),
+                            &e,
+                        )
+                    })?));
+                }
             }
         }
 
@@ -798,7 +901,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // Both streams at once, until the last child closes them.
-    let (data, err) = collect_output(interp, &mut children, merged_stdout)?;
+    let (data, err) = collect_output(interp, &mut children, merged_stdout, output_encoding.as_deref())?;
 
     // Wait for the children and classify each completion, in tclsh's
     // order (TclCleanupChildren): a failing child's errorCode replaces

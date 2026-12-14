@@ -841,6 +841,11 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
     };
     let pid = pipe.pid();
     let id = format!("file{}", pid);
+    // tcl::process 登记（TclCreatePipeline 的 TclProcessCreated 面——
+    // open | 管线全段 pid 入表；终态观察交通道的 pipe_try_wait/pipe_wait）。
+    for p in crate::channel::Channel::pids(&pipe) {
+        super::exec_cmd::process_register_chan(p);
+    }
     interp.channels.register(id.clone(), Box::new(pipe));
     Ok(Value::from_str(&id))
 }

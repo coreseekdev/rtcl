@@ -224,16 +224,21 @@ impl ReturnOptions {
         // extras 前置（词序），键在 extras 里的固定位键不再重复
         // （Tcl_GetReturnOptions：returnOpts Duplicate + 字典原位覆写
         // ——code/level 追加、error 族在 returnOpts 已有键原位）。
+        // extras 前置（词序）。键在 extras 里的固定位键：**计算值原位
+        // 覆写**（Tcl_GetReturnOptions 的字典 put——既有键原位、值以
+        // interp 计算面为准；去掉旧 extras 条目会丢词序位置，保留旧
+        // 值会丢重抛时的重算 errorInfo——execute-8.4 钉形）。
         let mut out_pairs: Vec<(String, String)> = self
             .extra
             .iter()
             .map(|(k, v)| (k.clone(), q(v.as_str())))
             .collect();
         for (k, v) in pairs {
-            if self.extra.iter().any(|(ek, _)| ek == &k) {
-                continue;
+            if let Some(slot) = out_pairs.iter_mut().find(|(ek, _)| ek == &k) {
+                slot.1 = v;
+            } else {
+                out_pairs.push((k, v));
             }
-            out_pairs.push((k, v));
         }
         let mut out = out_pairs
             .iter()

@@ -369,6 +369,18 @@ pub(crate) struct ChildInterpState {
     /// 空闲名造成路径复用（旧 interp0 命令劫持）。Cell（默认名
     /// 闭包走 &Interp）。
     pub(crate) interp_name_counter: Cell<u64>,
+    /// 删除标记（oracle `Interp.flags & DELETED` 律，γ2 批 2026-12-15）：
+    /// `interp delete` 即置（**整棵子树**递归——删父删全树）。在飞
+    /// 解释器的 Box 由 preserve/restore 护栏续命，本标记 = 逻辑亡；
+    /// 别名回程/interp eval 回程见标即断
+    /// （"attempt to call eval in deleted interpreter"，EC TCL IDELETE）。
+    pub(crate) deleted: bool,
+    /// 删除后"下一命令再查"武装位（oracle TEBC 的 checkInterp 非局部
+    /// 返回再武装律，γ2 批）：别名回程/interp eval 回程落在已删 interp
+    /// 时置位；**下一条命令分派**见位即断 IDELETE——脚本恰以该命令收尾
+    /// 则不查（interp-16.0 的 `kill` 收尾 = 0 {} 与 18.7 的
+    /// `delme; dosomething` = 断，同链分岔）。
+    pub(crate) deleted_check_armed: bool,
 }
 
 impl Default for ChildInterpState {
@@ -385,6 +397,53 @@ impl Default for ChildInterpState {
             #[cfg(feature = "std")]
             interp_path_names: HashMap::default(),
             interp_name_counter: Cell::new(0),
+            deleted: false,
+            deleted_check_armed: false,
+        }
+    }
+}
+
+/// `interp limit` 资源限制（oracle tclInterp.c 的 `Interp.limit` 律，
+/// γ2 批 2026-12-15）：命令数限制 + 墙钟时限，各带 granularity ticker
+/// 与回调脚本（回调**归设置方 interp 所有**——`iPtr->limit.callbacks`
+/// 键 = (target, type)，脚本在设置方全局语境求值）。
+pub(crate) struct InterpResourceLimits {
+    /// 活跃位：bit0 = commands、bit1 = time（TCL_LIMIT_COMMANDS/TIME）。
+    pub active: u8,
+    /// 粘滞超位（`Tcl_LimitExceeded`）：vwait 事件环读它报
+    /// "limit exceeded"；handler 修好即清位。
+    pub exceeded: u8,
+    /// granularityTicker——两 limit **共享**一个（oracle Tcl_LimitReady
+    /// 只在 active 时自增一次）。
+    pub ticker: u64,
+    /// 命令数上限（`limit.cmdCount`）；None = 未启用。
+    pub cmd_value: Option<u64>,
+    /// 命令 limit 检查间隔（缺省 1）。
+    pub cmd_granularity: u64,
+    /// (owner, script)——命令 limit 回调；owner 指针按既有指针纪律，
+    /// 运行前经树查活。
+    pub cmd_handlers: Vec<(*mut super::Interp, String)>,
+    /// 时限绝对时刻（epoch 毫秒域，`clock milliseconds` 同源；
+    /// oracle 内部 µs 域对读回等效）。启用与否看 `active` bit1。
+    pub time_moment_ms: u64,
+    /// 时间 limit 检查间隔（缺省 10）。
+    pub time_granularity: u64,
+    /// (owner, script)——时间 limit 回调。
+    pub time_handlers: Vec<(*mut super::Interp, String)>,
+}
+
+impl Default for InterpResourceLimits {
+    fn default() -> Self {
+        Self {
+            active: 0,
+            exceeded: 0,
+            ticker: 0,
+            cmd_value: None,
+            cmd_granularity: 1,
+            cmd_handlers: Vec::new(),
+            time_moment_ms: 0,
+            time_granularity: 10,
+            time_handlers: Vec::new(),
         }
     }
 }

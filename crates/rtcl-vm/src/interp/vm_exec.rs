@@ -1718,6 +1718,18 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
     let ops = code.ops();
 
     let result = loop {
+        // ── interp limit 指令级检查（oracle ASYNC_CHECK_COUNT=64 律）────
+        // 纯字节码循环（`while {1} {}` / 时间 limit）每 64 op 一查；
+        // active=0 = 一个可预测分支（bench 门约束③——量级无关）。
+        if interp.resource_limits.active != 0 {
+            st.limit_tick = st.limit_tick.wrapping_add(1);
+            if st.limit_tick >= 64 {
+                st.limit_tick = 0;
+                if interp.resource_limits_ready() {
+                    interp.resource_limit_check()?;
+                }
+            }
+        }
         // Stream end: the tree-walk's result is the last command's, which
         // the stack discipline leaves on top (`set`/`incr` fast paths and
         // dispatches all push their result).
@@ -2303,6 +2315,10 @@ pub(crate) struct VmState {
     /// True once `call_depth`/`stack_guard` passed inside this flat loop
     /// since entry or the most recent command dispatch (`exec_op`/`DynCall`).
     guard_ok: bool,
+    /// `interp limit` 指令级 ticker（oracle ASYNC_CHECK_COUNT=64 律，
+    /// γ2 批）：纯字节码循环（`while {1} {}`）里没有命令分派——每 64
+    /// op 查一次 limit。active=0 时恒 0（一个分支的开销）。
+    limit_tick: u32,
     entry_offset: usize,
     pc: usize,
 }
@@ -2325,6 +2341,7 @@ impl VmState {
             cur_site: usize::MAX,
             pending_site: usize::MAX,
             guard_ok: false,
+            limit_tick: 0,
             entry_offset,
             pc: 0,
         }
@@ -3886,6 +3903,31 @@ fn op_begin_cmd(
         st.guard_ok = true;
     }
     interp.cmd_count += 1;
+    // 删除后武装查（oracle TEBC checkInterp 非局部返回再武装 +
+    // TclInterpReady 的 DELETED 律，γ2 批 18.7-18.10）：别名/interp
+    // eval 回程落在已删 interp 后武装，**下一命令分派**见位即断
+    // IDELETE——脚本恰以该命令收尾则不查（16.0 = 0 {}）。
+    if interp.sub.deleted_check_armed {
+        interp.sub.deleted_check_armed = false;
+        if interp.sub.deleted {
+            crate::interp::commands::list::set_error_code(
+                interp,
+                "TCL IDELETE {attempt to call eval in deleted interpreter}",
+            );
+            return Err(Error::runtime(
+                "attempt to call eval in deleted interpreter",
+                crate::error::ErrorCode::Generic,
+            ));
+        }
+    }
+    // interp limit 命令级检查（oracle Tcl_EvalObjv post-check +
+    // Tcl_LimitReady 律——granularity 门在 ready 内）。active=0 时一个
+    // 分支（34 族 γ2）。注：纯编译循环内的回调节拍与 oracle 的
+    // ASYNC_CHECK_COUNT 指令 cadence 有别——34.4-34.7 的回调触发
+    // 迭代位随 rtcl 自己的每命令计数走（已知余面，报告在案）。
+    if interp.resource_limits.active != 0 && interp.resource_limits_ready() {
+        interp.resource_limit_check()?;
+    }
     st.cur_site = site_idx as usize;
     st.pending_site = site_idx as usize;
     if interp.trace.n_trace_hosts != 0 {

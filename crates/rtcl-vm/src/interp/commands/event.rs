@@ -37,6 +37,15 @@ fn monotonic_base_us() -> i64 {
     }
 }
 
+/// epoch 毫秒现值（`clock milliseconds` 同源——interp limit 时限域的
+/// now；γ2 批）。
+pub(crate) fn now_epoch_ms_pub() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 fn epoch_microseconds(interp: &Interp) -> u64 {
     #[cfg(feature = "clock")]
     {
@@ -281,10 +290,39 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // after ms — synchronous sleep. Hosts that cannot block
                 // (browser Worker) reject it; there one must use the
                 // event-driven `after ms script` form instead.
-                interp
-                    .host.clock
-                    .sleep_ms(ms)
-                    .map_err(|e| Error::runtime(format!("after: {e}"), ErrorCode::Generic))?;
+                //
+                // interp limit 截睡（oracle tclTimer.c 阻塞 wait 的
+                // limitDiff 律，γ2 批 34.9/34.10）：时限到点即断——
+                // 回调可续期（续期按新 moment 继续睡），仍超抛
+                // "time limit exceeded"（Tcl_LimitCheck 的错误原样上抛）。
+                let mut remaining = ms;
+                loop {
+                    let limit_on = interp.resource_limits.active & 2 != 0;
+                    let slice = if limit_on {
+                        let now = now_epoch_ms_pub();
+                        let until_dl =
+                            interp.resource_limits.time_moment_ms.saturating_sub(now);
+                        remaining.min(until_dl)
+                    } else {
+                        remaining
+                    };
+                    if slice > 0 {
+                        interp
+                            .host.clock
+                            .sleep_ms(slice)
+                            .map_err(|e| Error::runtime(format!("after: {e}"), ErrorCode::Generic))?;
+                        remaining -= slice;
+                    }
+                    if limit_on {
+                        let now2 = now_epoch_ms_pub();
+                        if interp.resource_limits.time_moment_ms <= now2 {
+                            interp.resource_limit_check_direct()?;
+                        }
+                    }
+                    if remaining == 0 {
+                        break;
+                    }
+                }
                 Ok(Value::empty())
             } else {
                 // after ms script ?script ...? — schedule timed event
@@ -551,6 +589,23 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let outcome = (|| -> Result<Value> {
 
     loop {
+        // interp limit 到期轮（oracle tclEvent.c:1779 的 LimitExceeded
+        // 面 + tclTimer timeEvent 唤醒律，γ2 批 34.8/34.13）：时间
+        // limit 到点即查——handler 续期则清位续等；仍超置粘滞位，
+        // vwait 以 "limit exceeded"（EC TCL EVENT LIMIT）断出。粘滞位
+        // 在席（命令 limit 经事件分派 trips）同断。
+        if (interp.resource_limits.active & 2 != 0
+            && interp.resource_limits.time_moment_ms <= now_epoch_ms_pub())
+            || interp.resource_limits_exceeded()
+        {
+            let _ = interp.resource_limit_check_direct();
+            if interp.resource_limits_exceeded() {
+                super::list::set_error_code(interp, "TCL EVENT LIMIT");
+                interp.error_state.set_err_info(None);
+                interp.error_state.set_err_fresh(false);
+                return Err(Error::runtime("limit exceeded", ErrorCode::Generic));
+            }
+        }
         // Process at least one round of events（分派单点——线程级队列，
         // 全部 interp 的到期事件在各自所有者语境求值）
         let processed = process_events(interp, false, None)?;
@@ -610,7 +665,11 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::interp::eventloop::next_fire_ms(interp),
                 );
             }
-            if !crate::interp::eventloop::has_visible_events_any() && !watchable {
+            // interp limit 时限在席 = 一张在途事件（oracle timeEvent
+            // timer 律）——would-wait-forever 不触发，等的是 deadline。
+            let limit_pending = interp.resource_limits.active & 2 != 0;
+            if !crate::interp::eventloop::has_visible_events_any() && !watchable && !limit_pending
+            {
                 // No events pending at all — variable can only change if we break out
                 return Err(Error::runtime(
                     format!(
@@ -621,8 +680,22 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             // Sleep until the next timed event or channel event（线程级
-            // 队列的最早到期——oracle notifier maxBlockTime 律）。
+            // 队列的最早到期——oracle notifier maxBlockTime 律）。时限
+            // 在席：睡眠截到 deadline（limitDiff 律——到点回轮检查）。
             let next_fire = crate::interp::eventloop::next_fire_ms(interp);
+            let next_fire = if limit_pending {
+                let dl_delta = interp
+                    .resource_limits
+                    .time_moment_ms
+                    .saturating_sub(now_epoch_ms_pub())
+                    .max(1);
+                Some(match next_fire {
+                    Some(d) => d.min(dl_delta),
+                    None => dl_delta,
+                })
+            } else {
+                next_fire
+            };
             match next_fire {
                 Some(delta) => {
                     if delta > 0 {

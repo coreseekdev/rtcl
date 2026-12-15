@@ -105,6 +105,16 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 注册键限定（tclsh：别名 = 注册在创建 ns 的命令——`interp alias {}
     // nn::al` 的命令在 ::nn::al；相对词按当前 ns 限定，proc 同律）。
     // Store the alias definition
+    // 19.6 token 律（oracle aliasTable，γ2 批 2026-12-15）：在位重建
+    // （replace）先释放旧记录的 token；新记录 token = 注册名，键被
+    // 改名出走的旧记录仍持有时反复前置 `::` 直到唯一
+    //（`rename foo zop; alias foo bar` → token ::foo——interp-19.6）。
+    interp.sub.alias_tokens.retain(|_, k| k.as_str() != new_name.as_str());
+    let mut token = new_name.clone();
+    while interp.sub.alias_tokens.contains_key(&token) {
+        token = format!("::{}", token);
+    }
+    interp.sub.alias_tokens.insert(token, new_name.clone());
     interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &new_name });
     interp.aliases.insert(new_name.clone(), AliasInfo {
         target: target_cmd,

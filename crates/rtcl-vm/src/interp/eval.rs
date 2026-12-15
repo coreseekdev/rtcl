@@ -1288,6 +1288,12 @@ impl Interp {
         if !skip_level {
             self.leave_command_level();
         }
+        // interp limit 公共分派 post-check（oracle Tcl_EvalObjv 的
+        // result==OK → TclLimitReady/LimitCheck 律——alias 目标词等
+        // 公共分派的超限即在此冒出，γ2 批）。
+        if r.is_ok() && self.resource_limits.active != 0 && self.resource_limits_ready() {
+            self.resource_limit_check()?;
+        }
         // C1：错误传播链上**最后一条失败命令**在其单元内的行——由内向外
         // 逐层覆写，catch 读到的是 catch 体单元内最外层失败命令的行
         // （tclsh errorLine 在每个外围命令日志事件处即时更新）。

@@ -12,6 +12,24 @@ use crate::interp::varmap::FxHashedMap as HashMap;
 use super::Rc;
 use crate::interp::error_code as ec;
 
+thread_local! {
+    /// pending-TCL_RETURN 在最近的 dispatch/eval 窗内被 proc 边界消费
+    /// 过（decode_proc_return 的 level>1 臂置位；run_words/run_eval
+    /// 快照-清-复原消费）。26.3 别名穿越面与 basic-50.1 裸 return
+    /// 完成形的区分位——见 decode_proc_return 注。
+    static PROC_PIERCED_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 快照并清零穿越标记（边界窗开）。
+pub(crate) fn proc_pierced_take() -> bool {
+    PROC_PIERCED_PENDING.with(|c| c.replace(false))
+}
+
+/// 复原穿越标记（边界窗关）。
+pub(crate) fn proc_pierced_restore(v: bool) {
+    PROC_PIERCED_PENDING.with(|c| c.set(v));
+}
+
 impl Interp {
     /// Call a user-defined procedure.
     ///
@@ -1570,8 +1588,14 @@ impl Interp {
             });
         }
         // Still multiple return levels remaining: decrement by 1 and keep
-        // propagating as `TCL_RETURN`.
+        // propagating as `TCL_RETURN`.  穿越标记（γ2 批 2026-12-15）：
+        // **proc 边界消费了一档 pending-TCL_RETURN**——26.3 的别名
+        // 穿越面据此与 basic-50.1 的裸 return 命令完成形区分
+        // （两者编码同为 (level 1, ret_code 0)：前者还要再穿分派/
+        // eval 边界一档——那两处见标不物化，原样交给 catch 报 2；
+        // 后者是 return 命令的原始完成，分派边界即物化为 ok）。
         if level > 1 {
+            PROC_PIERCED_PENDING.with(|c| c.set(true));
             return Err(Error::ControlFlow {
                 kind: crate::error::ControlFlow::Return,
                 value,
@@ -1692,5 +1716,15 @@ impl Interp {
             self.array_stamps.retain(|k, _| !frame_host(k));
         }
         self.current_namespace = prev_namespace;
+    }
+}
+
+#[cfg(feature = "std")]
+impl Interp {
+    fn decode_proc_return_dbg(&self, e: &crate::error::Error) -> String {
+        match e {
+            crate::error::Error::ControlFlow { level, ret_code, .. } => format!("(l={},c={})", level, ret_code),
+            _ => "?".to_string(),
+        }
     }
 }

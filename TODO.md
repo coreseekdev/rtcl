@@ -7,11 +7,12 @@
 > 工程时间线 → `docs/HISTORY.md`。
 > 当前门禁基线见 `ARCH-TODO.md` §0（judge 97/0、sweep 0、zlib 68/0〔4 例
 > 引擎布局差 skip+self-oracle，用户裁定本轮不 reopen〕、oo 372/0 全绿、
-> utf 176/0、util/msgcat/icu oracle 同分、string 1397/12、interp 295/64、
-> unit 944/944，wasm 三轨构建绿）；acceptance **failed=210 / err=18 /
-> GATE-RED 0**（runnable 通过率 98.6%+）。
+> utf 176/0、util/msgcat/icu oracle 同分、string 1397/12、interp 355/4、
+> unit 947/947，wasm 三轨构建绿）；acceptance **failed=210 / err=20**〔基线
+> 18 + clock/io 60s 超时@load5.8；solo 78/81s 全过〕**/ GATE-RED 0**
+> （runnable 通过率 98.6%+）。
 > 收官轮一览见文末「已完成」- [x] 行账与 `ARCH-TODO.md` §收官轮一行账。
-> **运行中**：无（下一批候选：lseq 18 / binary 28 / interp 64 勘定 / 四域字段消减）。
+> **运行中**：无（下一批候选：binary 28 / interp 34.4-34.7 残面 / 四域字段消减 / ERR 18 勘定）。
 > **性能杠杆排序（用户裁定 2026-12-14，ARCH-TODO §性能杠杆排序行）**：
 > 1. ~~P3 字符串共享/COW~~（✅ 已合）；2. VarMap Rc 键（哈希探针减负）；
 > 3. Tier1 覆盖面扩展；4. wasm 分配器调优。5. **tracing GC = 排除**；
@@ -177,6 +178,7 @@ Tk/nsh 功能面。
 - [x] **string shimmer**（46352e57）：char 级 10 子命令 SetStringFromAny（list/dict/path→string 整对象转换）——探针 string_shimmer91、failed 288；残面三件（bytearray repr 渲染/string→list 反向/imm int）已下发 rep-shimmer-tails 批。
 - [x] **lseq-series**（8be96b18）：arithseries rep + 保真传播——lseq 18→0（130/0）、failed 270、unit 947。
 - [x] **interp-gamma2**（8c8d98aa）：interp limit 全实现 + 别名/删除边界律——interp 64→4（355/31/4）、failed 210；余 34.4-34.7 记录。
+- [x] **rep-shimmer-tails + 合并后修复**（b99d23be→9c3bf8a4、af589fbb）：bytearray repr 渲染 / string→list 反向 SetListFromAny / 撤 PushInt；修复批补 uplevel 单参 list 快径（uplevel 57/0）、interp eval numLevels==0 gate（safe 142/5）、数值 shimmer 缓存+canonicalize+incr 堆 Int→imm（bench 无回退）、boundaries 错误码单源化；acceptance failed=210、err=20（clock/io 超时@load，solo 全过）、unit 947、probes 632/1、bench 8 OK。
 - [x] **P1+β / N1 / F2 / G2 / H2 / IO2 / SV / string-faces / 事件环路重构**：详见 ARCH-TODO §收官轮一行账。
 
 ### 迁移 / 对齐

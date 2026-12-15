@@ -2208,6 +2208,134 @@ mod tests {
         );
     }
 
+    /// lseq 恒产 arithseries 表示（表示保真族——lseq.test 3.8-3.15/
+    /// 3.26-3.33/4.17-4.19 的收口面），消费族不 shimmer。
+    #[test]
+    fn test_lseq_series_rep_fidelity() {
+        let mut interp = Interp::new();
+        // lseq 恒产 rep（含 len==0）；负 count = 裸空（pure）
+        for script in [
+            "set r [lseq 5]",
+            "set r [lseq 0]",
+            "set r [lseq 0.0]",
+            "set r [lseq 3 count 0]",
+            "set r [lrange [lseq 1 100] 10 20]",
+            "set r [lassign [lseq 15] a b]; set _ $a; set _ $b",
+            "set r [lreverse [lseq 15 0]]",
+            "set r [lseq 3]; join $r ,; set _ $r",
+            "set r [lseq 15 0]; lsort $r; set _ $r",
+            "set r [lseq 15 0]; lreplace $r 3 5 A B C; set _ $r",
+            "set r [lseq 8 15 2]; concat x $r y; set _ $r",
+            "set r [lseq 3]; foreach i $r {}; set _ $r",
+            "set r [lseq 15 0]; lsearch $r 9; set _ $r",
+            "set r [lseq 9]; expr {7 in $r}; set _ $r",
+        ] {
+            interp.eval(script).unwrap();
+            let rep = interp
+                .eval("lindex [::tcl::unsupported::representation $r] 3")
+                .unwrap()
+                .as_str()
+                .to_string();
+            assert_eq!(rep, "arithseries", "script: {script}");
+        }
+        // 负 count = pure（裸空对象）
+        interp.eval("set r [lseq -15]").unwrap();
+        assert_eq!(
+            interp
+                .eval("lindex [::tcl::unsupported::representation $r] 3")
+                .unwrap()
+                .as_str(),
+            "pure"
+        );
+        // 全取尽的 lassign 尾 = 裸空
+        interp.eval("set r [lassign [lseq 2] a b]").unwrap();
+        assert_eq!(
+            interp
+                .eval("lindex [::tcl::unsupported::representation $r] 3")
+                .unwrap()
+                .as_str(),
+            "pure"
+        );
+        // lmap/lsort/lreplace 的**结果**是普通 list（oracle 3.13 钉形）
+        interp.eval("set m [lmap i [lseq 15] {expr {$i * 7}}]").unwrap();
+        assert_eq!(
+            interp
+                .eval("lindex [::tcl::unsupported::representation $m] 3")
+                .unwrap()
+                .as_str(),
+            "list"
+        );
+    }
+
+    /// lrange/lassign/lreverse 的 Series 子窗/换向数学与 oracle 逐元素一致。
+    #[test]
+    fn test_lseq_series_slice_reverse_values() {
+        let mut interp = Interp::new();
+        assert_eq!(
+            interp.eval("lrange [lseq 1 100] 10 20").unwrap().as_str(),
+            "11 12 13 14 15 16 17 18 19 20 21"
+        );
+        assert_eq!(
+            interp.eval("lrange [lseq 1.5 9.5] 2 end").unwrap().as_str(),
+            "3.5 4.5 5.5 6.5 7.5 8.5 9.5"
+        );
+        assert_eq!(
+            interp.eval("lassign [lseq 1.5 9.5] x y; list $x $y").unwrap().as_str(),
+            "1.5 2.5"
+        );
+        // 换向首元经 precision 取整（ArithSeriesEndDbl 对应物）
+        assert_eq!(
+            interp.eval("lreverse [lseq 1.1 29.9 0.3]").unwrap().as_str(),
+            concat!(
+                "29.9 29.6 29.3 29.0 28.7 28.4 28.1 27.8 27.5 27.2 26.9 26.6 26.3 26.0 25.7 ",
+                "25.4 25.1 24.8 24.5 24.2 23.9 23.6 23.3 23.0 22.7 22.4 22.1 21.8 21.5 21.2 ",
+                "20.9 20.6 20.3 20.0 19.7 19.4 19.1 18.8 18.5 18.2 17.9 17.6 17.3 17.0 16.7 ",
+                "16.4 16.1 15.8 15.5 15.2 14.9 14.6 14.3 14.0 13.7 13.4 13.1 12.8 12.5 12.2 ",
+                "11.9 11.6 11.3 11.0 10.7 10.4 10.1 9.8 9.5 9.2 8.9 8.6 8.3 8.0 7.7 7.4 7.1 ",
+                "6.8 6.5 6.2 5.9 5.6 5.3 5.0 4.7 4.4 4.1 3.8 3.5 3.2 2.9 2.6 2.3 2.0 1.7 ",
+                "1.4 1.1"
+            )
+        );
+        assert_eq!(
+            interp.eval("lseq -5 17 3").unwrap().as_str(),
+            "-5 -2 1 4 7 10 13 16"
+        );
+    }
+
+    /// ARITH DOMAIN 抬升码 = 三元列表（lseq-4.21.4/4.21.5 钉形）；
+    /// NaN 估计文案大写 "NaN"。
+    #[test]
+    fn test_lseq_nan_errorcode_list_form() {
+        let mut interp2 = Interp::new();
+        interp2
+            .eval("catch {lseq Inf count 5 by -Inf} m o")
+            .unwrap();
+        assert_eq!(
+            interp2.eval("set ::errorCode").unwrap().as_str(),
+            "ARITH DOMAIN {domain error: argument not in valid range}"
+        );
+        assert_eq!(
+            interp2.eval("dict getd $o -errorcode \"\"").unwrap().as_str(),
+            "ARITH DOMAIN {domain error: argument not in valid range}"
+        );
+        let mut interp3 = Interp::new();
+        interp3.eval("catch {lseq 0 .. NaN} m o").unwrap();
+        assert_eq!(
+            interp3.eval("set m").unwrap().as_str(),
+            "cannot use non-numeric floating-point value \"NaN\" to estimate length of arith-series"
+        );
+        assert_eq!(
+            interp3.eval("set ::errorCode").unwrap().as_str(),
+            "ARITH DOMAIN {domain error: argument not in valid range}"
+        );
+        let mut interp4 = Interp::new();
+        interp4.eval("catch {lseq NaN} m").unwrap();
+        assert_eq!(
+            interp4.eval("set m").unwrap().as_str(),
+            "expected integer but got \"NaN\""
+        );
+    }
+
     fn series(start: i64, step: i64, len: i64) -> Value {
         Value::from_series(SeriesRep {
             is_double: false,

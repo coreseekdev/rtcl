@@ -2104,6 +2104,14 @@ thread_local! {
     static CACHED_BOOL_FALSE: VPtr = VPtr::new(ValueInner::new_with_str("0", RepTag::Bool, 0));
 }
 
+/// 空值共享单例的箱指针（[`Value::empty()`] / PushEmpty 恒共享此箱）。
+/// oracle 侧每个空串字面量是**独立对象**（无全局空单例）——rtcl 单例
+/// 是实现快径，落 rep 类内部表示即永久污染进程内全部空值（未解析的
+/// "" 误报 list 型，oracle 报 pure string）。install_list_rep 借此跳过。
+fn cached_empty_bits() -> u64 {
+    CACHED_EMPTY.with(|c| unsafe { c.0.as_ptr() as u64 })
+}
+
 impl Default for Value {
     fn default() -> Self {
         Self::empty()
@@ -2241,10 +2249,14 @@ impl Value {
         // binary format H* 5AE080 的 string index 1 = U+00E0、index 2 =
         // U+0080——byte array 串面每字节一字；lenient 面只归
         // [`Self::from_string_bytes`]（testbytestring 同位））。
+        // 纯 bytearray 位：oracle 侧 obj->bytes == NULL（representation
+        // 报 no string representation；字节级读经 materialize_str_rep
+        // 清位——string_rep_purity91 律），2026-12-15 钉形。
         let s: String = bytes.iter().map(|&b| b as char).collect();
         let mut v = Value::from_str(&s);
         let inner = v.heap_make_mut();
         inner.set_rep(RepTag::Bytes, Box::into_raw(Box::new(bytes)) as u64);
+        v.mark_no_str_rep();
         v
     }
 
@@ -2262,6 +2274,7 @@ impl Value {
         let mut v = Value::from_str(&s);
         let inner = v.heap_make_mut();
         inner.set_rep(RepTag::Bytes, Box::into_raw(Box::new(bytes)) as u64);
+        v.mark_no_str_rep();
         v
     }
 
@@ -2281,6 +2294,22 @@ impl Value {
             Some(unsafe { &*(inner.rep_payload as *const Vec<u8>) })
         } else {
             None
+        }
+    }
+
+    /// bytearray 内部表示双词（`::tcl::unsupported::representation`
+    /// 渲染用——oracle twoPtrValue 形 `internal representation
+    /// 0xP1:0xP2`：词 1 = 字节载荷盒指针，词 2 = 值箱指针；指针值
+    /// 非确定，套件/探针按子串或词形为门）。非 Bytes 值 → (0, 0)。
+    pub(crate) fn bytes_rep_words(&self) -> (u64, u64) {
+        if self.is_imm() || self.is_unset() {
+            return (0, 0);
+        }
+        let inner = unsafe { self.heap_inner() };
+        if inner.rep_tag == RepTag::Bytes {
+            (inner.rep_payload, self.bits.get())
+        } else {
+            (0, 0)
         }
     }
 
@@ -2988,6 +3017,58 @@ impl Value {
         }
     }
 
+    /// tclListObj.c:2045 的 `listObj->bytes == &tclEmptyString` 对位：
+    /// 未解析（rep [`RepTag::None`]）且字节表示为空串。llength 的空串
+    /// 快径（oracle 2026-12-15 钉形：`llength ""` 不转 list——其他 list
+    /// 族命令无此快径、照常转）。无字节表示态（bytes == NULL 位在席）
+    /// 不命中——oracle 该形走 SetListFromAny（少见面，不在快径律内）。
+    pub(crate) fn is_unparsed_empty_str(&self) -> bool {
+        if self.is_imm() || self.is_unset() {
+            return false;
+        }
+        let inner = unsafe { self.heap_inner() };
+        if inner.rep_tag != RepTag::None {
+            return false;
+        }
+        if inner.tip280_flags.get() & REP_FLAG_NO_STR_REP != 0 {
+            return false;
+        }
+        matches!(inner.get_str_bytes(), Some(b) if b.is_empty())
+    }
+
+    /// 串精确空性免物化判定（比较族空操作数快径的判定位，expr-52.1
+    /// 律——oracle 2026-12-15：expr eq/rel 对 canonical list 主体 × 空
+    /// 串操作数不落地串表示）。Some(b) = `as_str()` 必为空/非空；
+    /// None = 不能廉价判定（Series/Concat 惰性面、PathNorm 异形）——
+    /// 调用方回落物化路径（行为与改前一致）。
+    pub(crate) fn str_empty_nonmaterializing(&self) -> Option<bool> {
+        if self.is_imm() {
+            return Some(false); // imm int 渲染恒非空（"0" 起）
+        }
+        if self.is_unset() {
+            return None;
+        }
+        let inner = unsafe { self.heap_inner() };
+        if let Some(bytes) = inner.get_str_bytes() {
+            return Some(bytes.is_empty());
+        }
+        match inner.rep_tag {
+            RepTag::None => Some(true),
+            RepTag::List => Some(unsafe { inner.list_ref() }.is_empty()),
+            RepTag::Dict => Some(unsafe { inner.dict_ref() }.is_empty()),
+            RepTag::Int | RepTag::Big | RepTag::Float => Some(false),
+            RepTag::Bytes => {
+                let b = unsafe { &*(inner.rep_payload as *const Vec<u8>) };
+                Some(b.is_empty())
+            }
+            RepTag::HostStr => crate::host_string::with_backing(|b| {
+                b.is_empty(inner.rep_payload as u32)
+            }),
+            // Series/Concat/PathNorm：惰性/异形，物化判定归调用方回落。
+            _ => None,
+        }
+    }
+
     /// True when this value is a canonical Tcl list (built from list ops,
     /// matching Tcl 9.1 `TclListObjIsCanonical`).
     #[inline]
@@ -3455,7 +3536,11 @@ impl Value {
                 }
             }
             RepTag::Concat => Some(unsafe { inner.concat_ref() }.to_values()),
-            _ => parse_elements_viewed(self, false).ok(),
+            _ => {
+                let items = parse_elements_viewed(self, false).ok()?;
+                self.install_list_rep(&items);
+                Some(items)
+            }
         }
     }
 
@@ -3482,7 +3567,60 @@ impl Value {
                 }
             }
             RepTag::Concat => Ok(unsafe { inner.concat_ref() }.to_values()),
-            _ => parse_elements_viewed(self, false),
+            _ => {
+                let items = parse_elements_viewed(self, false)?;
+                self.install_list_rep(&items);
+                Ok(items)
+            }
+        }
+    }
+
+    /// string→list 反向 shimmer 的落箱步（SetListFromAny 对应物——
+    /// tclListObj.c SetListFromAny）：list 族读命令（lindex/llength/
+    /// lrange/lassign/lreplace/lsort/lsearch/linsert/foreach/join/lmap/
+    /// string is list/{*} 展开/binary format 实参）把**纯 string 主体**
+    /// 解析成功后整对象就地落 List 内部表示。oracle 律（2026-12-15
+    /// 逐面钉形，rep_shimmer_tails91）：
+    /// - 旧 string 表示**保留**（源码注 "old string representation NOT
+    ///   to be invalidated"）→ "value is a list ... string
+    ///   representation \"...\""；非规范串读回仍原样（canonize 面）；
+    /// - 无字节表示态（regexp match 变量）落 rep 时字节落地（清
+    ///   [`REP_FLAG_NO_STR_REP`]）→ oracle 报 string representation "ll"；
+    /// - 共享对象就地写（oracle shimmer 同律——读命令不经 dup，共享箱
+    ///   逐面可见）；imm/unset 无对象身份——跳过（对象模型面分歧，
+    ///   报告记录）；
+    /// - 仅 [`RepTag::None`] 落箱：Dict→list 反向面 oracle 为异形
+    ///   （无串 dict 直转、有串按串解析）、Series/Concat 归 lseq 批、
+    ///   Bytes 的 SetListFromAny 面本批不动——均记录不修；
+    /// - 区箱：`parse_elements_viewed` 的冻结预放已把 REGION_PAYLOAD
+    ///   拷出堆缓冲并清位（freeze_str_for_view 区臂），落箱时恒为
+    ///   堆冻结形态——List 载荷恒堆分配（census I1-I6 兼容）；视图态
+    ///   （STR_TAG_VIEW）串面三元组原样（父 rc 照旧），与 oracle
+    ///   「bytes 保留」律一致；
+    /// - 落箱后非 canonical（有串在、无 CANONICAL 位）——
+    ///   `is_canonical_list` 为假，element 身份快径不触发，行为面
+    ///   与改前一致。
+    fn install_list_rep(&self, elems: &[Value]) {
+        if self.is_imm() || self.is_unset() {
+            return;
+        }
+        // 空值单例不落箱（见 cached_empty_bits 注）：oracle 对空串的
+        // shimmer 面（lindex/lrange/... "list-withrep"）就此记录为单例
+        // 实现差异——rtcl 空值恒 pure string（llength 有快径同律）。
+        if self.bits.get() == cached_empty_bits() {
+            return;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            if (*p).rep_tag != RepTag::None {
+                return;
+            }
+            let f = (*p).tip280_flags.get();
+            if f & REP_FLAG_NO_STR_REP != 0 {
+                (*p).tip280_flags.set(f & !REP_FLAG_NO_STR_REP);
+            }
+            (*p).rep_tag = RepTag::List;
+            (*p).rep_payload = Box::into_raw(Box::new(elems.to_vec())) as u64;
         }
     }
 

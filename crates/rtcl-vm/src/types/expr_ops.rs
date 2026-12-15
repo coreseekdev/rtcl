@@ -423,6 +423,25 @@ pub(crate) fn cmp_bool(left: &Value, right: &Value, cc: u8) -> bool {
             _ => a != b,
         };
     }
+    // 空操作数快径（oracle 2026-12-15 钉形 expr-52.1 律：expr eq/rel
+    // 对 canonical list × 空串操作数**不落地**串表示——串比较的空串
+    // 特形无需物化另一侧）。"" 是字典序全局最小：唯一严格关系 =
+    // "" < 非空（其逆 = 非空 > ""）；等式仅双双为空时成立。
+    if let (Some(le), Some(re)) = (
+        left.str_empty_nonmaterializing(),
+        right.str_empty_nonmaterializing(),
+    ) {
+        if le || re {
+            return match cc {
+                0 => le && !re,    // "" < X 仅 X 非空
+                1 => re && !le,    // X > "" 仅 X 非空
+                2 => le || !re,    // NOT (X > "")
+                3 => re || !le,    // NOT ("" < X)
+                4 => le && re,
+                _ => le != re,
+            };
+        }
+    }
     match cc {
         // Relational: NaN → false; numeric first, string fallback.
         0..=3 => {
@@ -503,6 +522,16 @@ pub fn op_str_eq(left: &Value, right: &Value) -> Value {
             return Value::from_bool(eq);
         }
     }
+    // 空操作数快径（expr-52.1 律，与 cmp_bool 同源）：一侧是空串时
+    // 另一侧不落地——eq 判定只依赖两侧空性。
+    if let (Some(le), Some(re)) = (
+        left.str_empty_nonmaterializing(),
+        right.str_empty_nonmaterializing(),
+    ) {
+        if le || re {
+            return Value::from_bool(le == re);
+        }
+    }
     Value::from_bool(left.as_str() == right.as_str())
 }
 
@@ -510,6 +539,15 @@ pub fn op_str_ne(left: &Value, right: &Value) -> Value {
     if let (Some(a), Some(b)) = (left.host_str_handle(), right.host_str_handle()) {
         if let Some(eq) = crate::host_string::with_backing(|bk| bk.equal(a, b)) {
             return Value::from_bool(!eq);
+        }
+    }
+    // 空操作数快径（expr-52.1 律，与 cmp_bool 同源）。
+    if let (Some(le), Some(re)) = (
+        left.str_empty_nonmaterializing(),
+        right.str_empty_nonmaterializing(),
+    ) {
+        if le || re {
+            return Value::from_bool(le != re);
         }
     }
     Value::from_bool(left.as_str() != right.as_str())

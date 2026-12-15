@@ -2262,8 +2262,46 @@ pub(crate) fn cmd_unsupported_representation(
     let ptr = v as *const _ as usize;
     let tn = v.type_name();
     let text = if tn == "list" || tn == "dict" {
+        // 串表示在 = string→list 反向 shimmer（SetListFromAny 对应物，
+        // install_list_rep——oracle 保留旧串：tclListObj.c "old string
+        // representation NOT to be invalidated"，2026-12-15 钉形 "value
+        // is a list ... string representation \"a b c\""）；canonical
+        // list/dict（写回/构造面）str UNINIT → no string representation
+        // （oracle dict create/[list] 同形）。internal representation
+        // 词形保持 rtcl 自有占位（既有律，套件以词形为门）。
+        let tail = if v.has_str_rep() {
+            let sv = v.as_str();
+            let head: String = sv.chars().take(13).collect();
+            let dots = if sv.chars().count() > 16 { "..." } else { "" };
+            format!("string representation \"{head}{dots}\"")
+        } else {
+            "no string representation".to_string()
+        };
         format!(
-            "value is a {tn} with a refcount of 2, object pointer at 0x{ptr:x}, internal representation: {tn}, no string representation"
+            "value is a {tn} with a refcount of 2, object pointer at 0x{ptr:x}, internal representation: {tn}, {tail}"
+        )
+    } else if tn == "bytearray" {
+        // 字节组表示（tclByteObj 形，oracle 逐字节钉形 2026-12-15）：
+        // "value is a bytearray with a refcount of 2, object pointer at
+        // 0x..., internal representation 0x...:0x..., no string
+        // representation"。无字节表示态（REP_FLAG_NO_STR_REP——纯
+        // bytearray 的 obj->bytes == NULL 位）报 no string
+        // representation；字节级读落地后（trim 族/compare 前的
+        // materialize 面）保留 bytearray 型、补串表示截形——oracle
+        // match/trim/toupper/is 面 = "bytearray ... string
+        // representation \"...\""。指针词非确定，套件按子串/词形为门。
+        let (p1, p2) = v.bytes_rep_words();
+        let tail = if v.lacks_str_rep() {
+            "no string representation".to_string()
+        } else {
+            let sv = v.as_str();
+            // 同下方截形律：Tcl_AppendLimitedToObj(limit=16)。
+            let head: String = sv.chars().take(13).collect();
+            let dots = if sv.chars().count() > 16 { "..." } else { "" };
+            format!("string representation \"{head}{dots}\"")
+        };
+        format!(
+            "value is a bytearray with a refcount of 2, object pointer at 0x{ptr:x}, internal representation 0x{p1:x}:0x{p2:x}, {tail}"
         )
     } else if v.has_path_rep() {
         // path 内部表示（tclPathObj.c fsPathType）：internal

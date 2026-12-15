@@ -494,11 +494,20 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "compare" | "equal" => {
-            if let Some(v) = args.get(2) {
-                v.materialize_str_rep();
-            }
-            if let Some(v) = args.get(3) {
-                v.materialize_str_rep();
+            // 纯 bytearray × 纯 bytearray：字节比较快径——两侧都不落地
+            // （oracle 2026-12-15 钉形 cmp-same/eq-same = no string
+            // representation）。混合形（任一侧非纯 bytearray）走串比较
+            // ——两侧落地（cmp-mixed = string representation）。
+            let both_bytes = args.len() > 3
+                && args[2].has_bytes_rep()
+                && args[3].has_bytes_rep();
+            if !both_bytes {
+                if let Some(v) = args.get(2) {
+                    v.materialize_str_rep();
+                }
+                if let Some(v) = args.get(3) {
+                    v.materialize_str_rep();
+                }
             }
         }
         "trim" | "trimleft" | "trimright" | "toupper" | "tolower" | "totitle" | "split" => {
@@ -629,7 +638,23 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 }
             }
-            let (nocase, length, s1, s2) = parse_compare_args(interp, args, "equal")?;
+            let (nocase, length, v1, v2) = parse_compare_args(interp, args, "equal")?;
+            // 空操作数快径（expr-52.1 律，oracle 2026-12-15）：一侧是
+            // 空串（免物化判定）时另一侧不落地——eq 判定只依赖空性
+            // （-nocase 对空串无影响）。-length 0 把两侧都截成空串
+            // （恒相等）——不走快径，交给通用截断路径。
+            if length != Some(0) {
+                if let (Some(le), Some(re)) = (
+                    v1.str_empty_nonmaterializing(),
+                    v2.str_empty_nonmaterializing(),
+                ) {
+                    if le || re {
+                        return Ok(Value::from_bool(le == re));
+                    }
+                }
+            }
+            let s1 = v1.as_str();
+            let s2 = v2.as_str();
             let a = truncate_chars(s1, length);
             let b = truncate_chars(s2, length);
             if nocase {
@@ -644,7 +669,27 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "compare" => {
-            let (nocase, length, s1, s2) = parse_compare_args(interp, args, "compare")?;
+            let (nocase, length, v1, v2) = parse_compare_args(interp, args, "compare")?;
+            // 空操作数快径（expr-52.1 律，oracle 2026-12-15）："" 是
+            // 字典序全局最小——比较结果由两侧空性决定，另一侧不落地。
+            // -length 0 把两侧都截成空串（恒等）——不走快径，交通用
+            // 截断路径（equal 同律守卫）。
+            if length != Some(0) {
+                if let (Some(le), Some(re)) = (
+                    v1.str_empty_nonmaterializing(),
+                    v2.str_empty_nonmaterializing(),
+                ) {
+                    if le || re {
+                        return Ok(Value::from_int(match (le, re) {
+                            (true, true) => 0,
+                            (true, false) => -1,
+                            _ => 1,
+                        }));
+                    }
+                }
+            }
+            let s1 = v1.as_str();
+            let s2 = v2.as_str();
             let a = truncate_chars(s1, length);
             let b = truncate_chars(s2, length);
             let cmp = if nocase {
@@ -1019,6 +1064,16 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let test_val = args[n - 1].as_str();
             let (result, fail_at) = string_is_eval(&class, test_val, strict);
+            // STR_IS_LIST 对应物（tclCmdMZ.c:1877 → TclListObjLength →
+            // SetListFromAny）：is-list 解析成功把主体转 list 内部表示
+            // （oracle 2026-12-15 钉形——`string is list $v` 后 $v 报
+            // "value is a list ... string representation"；失败对象原样）。
+            // 串面 copy-parse 已在上行，这里只落箱（install 跳过非 None
+            // rep 与 imm）。is-dict 的对应面 oracle 为异形（dict rep 处
+            // 置），不动——报告记录。
+            if result && class == "list" {
+                args[n - 1].as_list();
+            }
             if !result {
                 if let (Some(var), Some(idx)) = (failvar.as_deref(), fail_at) {
                     let _ = interp.set_var(var, Value::from_int(idx as i64));
@@ -1241,7 +1296,7 @@ fn parse_compare_args<'a>(
     interp: &mut Interp,
     args: &'a [Value],
     name: &str,
-) -> Result<(bool, Option<usize>, &'a str, &'a str)> {
+) -> Result<(bool, Option<usize>, &'a Value, &'a Value)> {
     let n = args.len();
     // tclCmdMZ.c StringCmpCmd/StringEqualCmd: `objc < 3 || objc > 6` is
     // the wrong-#-args form, checked BEFORE any option parsing (a 7th
@@ -1316,7 +1371,10 @@ fn parse_compare_args<'a>(
             ));
         }
     }
-    Ok((nocase, length, args[n - 2].as_str(), args[n - 1].as_str()))
+    // 串引用**不物化**（equal/compare 臂的空操作数快径先于 as_str——
+    // expr-52.1 律：oracle 的串比较对 canonical list × 空串操作数不
+    // 落地串表示）。
+    Ok((nocase, length, &args[n - 2], &args[n - 1]))
 }
 
 fn truncate_chars(s: &str, length: Option<usize>) -> String {

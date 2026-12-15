@@ -739,17 +739,17 @@ impl Compiler {
     fn compile_word(&mut self, word: &Word, line: u32) {
         match word {
             Word::Literal(s) => {
+                // 字面量恒走常量池（堆 pure string——oracle 对象模型：
+                // `set x 123` 的 123 是堆上 pure string obj，char 级
+                // shimmer 需要对象身份落型位，imm 无位可置）。曾有
+                // canonical 十进制小整数折叠 PushInt(n) 的快径（imm
+                // 直推），2026-12-15 按 rep-shimmer 批撤除——命令实参
+                // 字面量与 oracle 同为堆 pure string（imm 面仅存于
+                // expr 编译器/算术结果，与 oracle 的 int-rep 差异为
+                // 既有对象模型面分歧，报告记录；bench-compare 约束③
+                // 验证零回归）。
                 if s.is_empty() {
                     self.bytecode.emit(OpCode::PushEmpty, line);
-                } else if let Ok(n) = s.parse::<i64>() {
-                    // PushInt(n) renders as `n.to_string()`, so only fold
-                    // canonical decimal literals — `007` must stay "007",
-                    // `+5` stays "+5" (tclsh set/return are string-exact).
-                    if n.to_string() == *s {
-                        self.bytecode.emit(OpCode::PushInt(n), line);
-                    } else {
-                        self.bytecode.emit_push_const(s, line);
-                    }
                 } else {
                     self.bytecode.emit_push_const(s, line);
                 }
@@ -1955,7 +1955,11 @@ mod tests {
     fn test_compile_set() {
         let bc = Compiler::compile_script("set x 10").unwrap();
         let ops = bc.ops();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::PushInt(10))));
+        // 字面量恒走常量池（堆 pure string——PushInt 折叠已撤，
+        // rep-shimmer 批 2026-12-15）。`set x <字面>` 的头是融合的
+        // BEGIN_CMD_PUSH_CONST（常量入池，无独立 PushConst op）。
+        assert!(!ops.iter().any(|o| matches!(o, OpCode::PushInt(_))));
+        assert!(bc.constants().iter().any(|c| c == "10"));
         assert!(ops.iter().any(|o| matches!(o, OpCode::StoreVar(_))));
     }
 
@@ -2071,7 +2075,9 @@ mod tests {
         let bc = Compiler::compile_script("set x 10\nputs $x").unwrap();
         let display = format!("{}", bc);
         assert!(display.contains("Instructions:"));
-        assert!(display.contains("PUSH_INT 10"));
+        // 字面量恒走常量池（PushInt 折叠已撤，rep-shimmer 批）。
+        assert!(display.contains("10"));
+        assert!(!display.contains("PUSH_INT"));
     }
 
     #[test]
@@ -2086,7 +2092,9 @@ mod tests {
     #[test]
     fn test_compile_return() {
         let bc = Compiler::compile_script("return 42").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::PushInt(42))));
+        // 字面量恒走常量池（PushInt 折叠已撤——融合头或 PushConst）。
+        assert!(bc.constants().iter().any(|c| c == "42"));
+        assert!(!bc.ops().iter().any(|o| matches!(o, OpCode::PushInt(_))));
         assert!(bc.ops().iter().any(|o| matches!(o, OpCode::Return)));
     }
 
@@ -2224,8 +2232,11 @@ mod tests {
             !bc.ops().iter().any(|o| matches!(o, OpCode::PushInt(_))),
             "+5 must not become PushInt(5)"
         );
+        // PushInt 折叠已撤（rep-shimmer 批）：canonical 十进制字面量也
+        // 走常量池（oracle 对象模型 = 堆 pure string）。
         let bc = Compiler::compile_script("set x 10").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::PushInt(10))));
+        assert!(!bc.ops().iter().any(|o| matches!(o, OpCode::PushInt(_))));
+        assert!(bc.constants().iter().any(|c| c == "10"));
     }
 
     #[test]

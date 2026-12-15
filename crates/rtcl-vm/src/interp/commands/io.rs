@@ -302,6 +302,13 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         crate::error::ErrorCode::Io,
                     ));
                 }
+                // 合法字节 = 解码→重编码恒等——原样写出 + 换行（与常规
+                // 尾路径同形）。此臂在 decode 面改造前是死码（ByteLiteral
+                // 恒 ≥0x80 → 原始字节必非法 UTF-8），rep-shimmer 批
+                // binary decode 产 bytearray 后激活——漏写即静默吞输出
+                // （rep_shimmer_tails91 decHexVal 首钉暴露）。
+                let newline = if nonewline { "" } else { "\n" };
+                puts_write_text(interp, chan_id, &format!("{text}{newline}"))?;
                 return Ok(Value::empty());
             }
         }

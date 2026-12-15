@@ -91,6 +91,10 @@ struct RegionFrame {
     block: usize,
     /// 本帧出生时的 bump 偏移（回卷落点）。
     mark: usize,
+    /// 推入本帧前的游标（块, 偏移）——跨块推帧（新块 mark=0）时
+    /// 回卷必须回到父块游标，不能拿本帧 block/mark 猜。
+    prev_block: usize,
+    prev_off: usize,
     /// Err 臂冻结（census I4：在飞错误出生子区不回卷）。
     frozen: bool,
 }
@@ -292,11 +296,13 @@ impl MemEpoch {
         // 之上也继续同块 bump（回卷纪律：回卷只到自身 mark，永不下穿
         // 冻结帧的 mark）。块满/无效时取新块。
         let block_ok = self.cur_block_live() && self.cur_off + 64 <= REGION_BLOCK_BYTES;
+        let prev_block = self.cur_block;
+        let prev_off = self.cur_off;
         if !block_ok && !self.take_block() {
             // 区块分配失败：压哑帧（block = usize::MAX）——分配面按游标
             // 无效自动回退堆档；回卷/清场照常配平。
             let id = self.frames.len();
-            self.frames.push(RegionFrame { block: usize::MAX, mark: 0, frozen: false });
+            self.frames.push(RegionFrame { block: usize::MAX, mark: 0, prev_block, prev_off, frozen: false });
             return id;
         }
         self.block_refs[self.cur_block] += 1;
@@ -304,6 +310,8 @@ impl MemEpoch {
         self.frames.push(RegionFrame {
             block: self.cur_block,
             mark: self.cur_off,
+            prev_block,
+            prev_off,
             frozen: false,
         });
         id
@@ -321,10 +329,35 @@ impl MemEpoch {
             self.block_refs[f.block] = n;
             if n == 0 {
                 self.tombstone_block(f.block);
+            }
+            // 回卷到推入本帧前的游标：同块时 = 本帧 mark（祖先已分配
+            // 终点）；跨块推帧时 = 父块的 prev_off（本帧 mark=0 不能
+            // 代表父块余量）。frames 已空时驻留分支已把游标置块首。
+            if !self.frames.is_empty() {
+                if f.prev_block != usize::MAX
+                    && self.blocks.get(f.prev_block).is_some_and(|b| b.is_some())
+                {
+                    self.cur_block = f.prev_block;
+                    self.cur_off = f.prev_off;
+                } else if let Some(top) = self.frames.last() {
+                    if top.block != usize::MAX && self.blocks.get(top.block).is_some_and(|b| b.is_some()) {
+                        self.cur_block = f.block;
+                        self.cur_off = f.mark;
+                    } else {
+                        self.cur_block = usize::MAX;
+                        self.cur_off = 0;
+                    }
+                }
+            }
+        } else if !self.frames.is_empty() {
+            if f.prev_block != usize::MAX
+                && self.blocks.get(f.prev_block).is_some_and(|b| b.is_some())
+            {
+                self.cur_block = f.prev_block;
+                self.cur_off = f.prev_off;
             } else {
-                // 共享块（祖先帧仍在）：游标回到本帧出生点。
-                self.cur_block = f.block;
-                self.cur_off = f.mark;
+                self.cur_block = usize::MAX;
+                self.cur_off = 0;
             }
         } else {
             self.cur_block = usize::MAX;
@@ -349,6 +382,14 @@ impl MemEpoch {
     /// 的整栈空分支决定）。
     fn truncate_above(&mut self, depth: usize) {
         self.assert_owner();
+        let before = self.frames.len();
+        if before <= depth {
+            // 无帧可弹：**不得**触碰游标——eval_with_cl 脚本边界常以
+            // base=当前深度调用；重置 cur_off 会丢弃仍活外层命令帧已
+            // 分配载荷（REGION_PAYLOAD 位残留→悬空提升/巨量分配）。
+            return;
+        }
+        let mut rewind: Option<(usize, usize)> = None;
         while self.frames.len() > depth {
             let Some(f) = self.frames.pop() else {
                 break;
@@ -360,16 +401,29 @@ impl MemEpoch {
                     self.tombstone_block(f.block);
                 }
             }
+            // 多层弹出：最终游标 = 最浅弹出帧的回卷点（后写覆盖）。
+            rewind = Some((f.prev_block, f.prev_off));
         }
-        // 游标：整栈空时 tombstone 已置驻留（cur=块, off=0）；否则恢复
-        // 到最顶存活帧的出生点。
-        if !self.frames.is_empty() {
-            let f = self.frames.last().expect("frames non-empty");
-            if f.block != usize::MAX && self.blocks[f.block].is_some() {
-                self.cur_block = f.block;
-                self.cur_off = f.mark;
-            } else {
-                self.cur_block = usize::MAX;
+        if self.frames.is_empty() {
+            // 栈空：末帧 tombstone 已置驻留（cur_block=块, off=0）；哑帧
+            // /全块释放场景由 tombstone 的 cur_block=MAX 兜底。
+            self.epoch += 1;
+            return;
+        }
+        if let Some((pb, po)) = rewind {
+            if pb != usize::MAX && self.blocks.get(pb).is_some_and(|b| b.is_some()) {
+                self.cur_block = pb;
+                self.cur_off = po;
+            } else if let Some(top) = self.frames.last() {
+                if top.block != usize::MAX
+                    && self.blocks.get(top.block).is_some_and(|b| b.is_some())
+                {
+                    self.cur_block = top.block;
+                    self.cur_off = top.mark;
+                } else {
+                    self.cur_block = usize::MAX;
+                    self.cur_off = 0;
+                }
             }
         }
         self.epoch += 1;
@@ -472,6 +526,8 @@ pub(crate) fn region_ptr_live(p: *const u8, len: usize) -> bool {
 pub(crate) fn region_ptr_live(_p: *const u8, _len: usize) -> bool {
     true
 }
+
+
 
 /// 当前真帧栈深（脚本边界入口记基线用）。
 pub(crate) fn region_depth() -> usize {
@@ -806,5 +862,56 @@ mod tests {
         let outer_promoted = settle_ok(outer_v);
         region_truncate_to(base);
         assert_eq!(outer_promoted.as_str(), "outer_alloc_region_value_aaaaaa!");
+    }
+
+    /// 回归（listTypes/clock-ivm 巨量分配根因）：脚本边界
+    /// `region_truncate_to(base)` 在 base==当前深度（无帧弹出）时必须
+    /// 保持活帧游标不动——此前误重置 cur_off 到 frame.mark，使仍被
+    /// 引用的区载荷立刻悬空（后续提升读陈旧/被覆盖头）。
+    #[test]
+    fn truncate_to_same_depth_preserves_live_cursor() {
+        let base = region_depth();
+        region_frame_enter();
+        let v = Value::from_str_fresh("live_payload_across_eval_boundary_zz!");
+        assert!(v.is_region_payload());
+        let d = region_depth();
+        region_truncate_to(d); // 无帧弹出
+        // 仍可安全提升且字节完好（游标未被回卷）。
+        let mut promoted = v;
+        promoted.promote_if_region();
+        assert_eq!(promoted.as_str(), "live_payload_across_eval_boundary_zz!");
+        region_truncate_to(base);
+        // 配对复位 FRAME_OPEN/PA（喉管记账由 settle 负责）。
+        let _ = settle_ok(Value::empty());
+    }
+
+    /// 多层弹出：游标必须回到**最浅弹出帧**的推入前游标，保留祖先
+    /// 帧已分配载荷（原实现用栈顶剩余帧的 mark 会一并丢弃祖先分配）。
+    #[test]
+    fn truncate_above_restores_shallowest_popped_cursor() {
+        let base = region_depth();
+        region_frame_enter();
+        let outer = Value::from_str_fresh("outer_payload_must_survive_pop_aa!");
+        assert!(outer.is_region_payload());
+        region_frame_enter();
+        let inner1 = Value::from_str_fresh("inner1_payload_popped_bbbbbbbbbb!");
+        assert!(inner1.is_region_payload());
+        region_frame_enter();
+        let inner2 = Value::from_str_fresh("inner2_payload_popped_cccccccccc!");
+        assert!(inner2.is_region_payload());
+        let d_outer = base + 1;
+        region_truncate_to(d_outer);
+        assert_eq!(region_depth(), d_outer);
+        // 祖先帧载荷仍活：指针落在活帧窗口内且可安全提升。
+        let mut promoted = outer;
+        assert!(promoted.is_region_payload());
+        promoted.promote_if_region();
+        assert_eq!(promoted.as_str(), "outer_payload_must_survive_pop_aa!");
+        drop(inner1);
+        drop(inner2);
+        // 收尾：弹出外层真帧并清场 FRAME 记账。
+        let _ = settle_ok(Value::empty());
+        region_truncate_to(base);
+        let _ = promoted;
     }
 }

@@ -1343,6 +1343,27 @@ impl SuspendedState {
             v.promote_if_region();
         }
     }
+
+    /// Whether this frozen level owns the CallFrame above its base (a
+    /// proc body level): the resume replay pops the level's frame on
+    /// completion only when this is true.
+    pub(crate) fn owns_frame(&self) -> bool {
+        self.inner.owns_frame
+    }
+    /// Whether this level froze at a dispatched-Rust-loop op (pc points
+    /// AT the op; the replay re-runs it): the resume feed is routed into
+    /// the loop resume, not the operand stack.
+    pub(crate) fn is_rust_resume(&self) -> bool {
+        self.inner.rust_resume.is_some()
+    }
+    /// Route the resume feed into the loop resume (the innermost level's
+    /// completion value the loop command consumes on re-entry).
+    pub(crate) fn set_resume_feed(&mut self, v: crate::value::Value) {
+        if let Some(rr) = self.inner.rust_resume.as_mut() {
+            rr.feed = v;
+
+        }
+    }
 }
 
 /// Run `code`, adopting a previously frozen state instead of a pooled
@@ -1354,7 +1375,7 @@ pub(crate) fn exec_bytecode(
     code: &Rc<ByteCode>,
 ) -> Result<Value> {
     crate::interp::dbgtrace::event("unit", "");
-    exec_bytecode_with(interp, code, None)
+    exec_bytecode_with(interp, code, None, None)
 }
 
 pub(crate) fn exec_bytecode_adopt(
@@ -1363,7 +1384,21 @@ pub(crate) fn exec_bytecode_adopt(
     code: &Rc<ByteCode>,
     state: SuspendedState,
 ) -> Result<Value> {
-    exec_bytecode_with(interp, code, Some(state.take()))
+    exec_bytecode_with(interp, code, Some(state.take()), None)
+}
+
+/// Execute the coroutine's synthetic ENTRY unit: the invocation values
+/// are seeded onto the (otherwise empty) operand stack verbatim — value
+/// identity preserved — and the unit's `DynCall` dispatches them.  A
+/// mid-command suspend freezes THIS unit (frameless level: the entry
+/// command may itself be a `yield` — coroutine-1.5/1.6).
+pub(crate) fn exec_bytecode_seeded(
+    interp: &mut Interp,
+    // perf-lint:expect(PERF009, reason = "forwards shared ByteCode Rc identity to exec_bytecode")
+    code: &Rc<ByteCode>,
+    words: &[Value],
+) -> Result<Value> {
+    exec_bytecode_with(interp, code, None, Some(words))
 }
 
 fn exec_bytecode_with(
@@ -1371,6 +1406,7 @@ fn exec_bytecode_with(
     // perf-lint:expect(PERF009, reason = "borrows ByteCode Rc for const_pool lookup and conditional clone")
     code: &Rc<ByteCode>,
     adopt: Option<Box<VmState>>,
+    seed: Option<&[Value]>,
 ) -> Result<Value> {
     // A compiled unit's DynCall'd foreach runs DISPATCHED (tclsh's
     // INST_CALL fallback): clear the lexical flag for the unit's
@@ -1445,9 +1481,30 @@ fn exec_bytecode_with(
             Some(mut s) => {
                 s.guard_ok = false;
                 s.pending_site = usize::MAX;
+                // owns_frame is carried from the previous freeze of this
+                // level — a replayed proc-body level re-freezes as a
+                // proc-body level (coro resume replay).
+                // Rust-loop resume re-arms before exec: the loop command
+                // at the re-run dispatch op takes it at entry.
+                if let Some(rr) = s.rust_resume.take() {
+                    interp.coro.rust_resume = Some(rr);
+                }
                 s
             }
-            None => interp.vm_pool.take(entry_offset),
+            None => {
+                let mut st = interp.vm_pool.take(entry_offset);
+                // The frame-ownership signal is armed by `call_proc`
+                // right before it executes a body unit; every other
+                // entry (eval/cond/body units) leaves it false.  Take
+                // (not peek) so a signal never leaks into a later unit.
+                st.owns_frame = std::mem::take(&mut interp.coro.unit_frame_pending);
+                // Synthetic entry unit: the invocation values seed the
+                // operand stack (the unit's lone DynCall dispatches them).
+                if let Some(words) = seed {
+                    st.stack.extend(words.iter().cloned());
+                }
+                st
+            }
         };
         // Same-unit fast path: the state remembers which unit's literal
         // slice + call-site table it holds (recursion re-borrows its own
@@ -1475,8 +1532,21 @@ fn exec_bytecode_with(
             // Freeze this level; the tail restores below still run, and
             // the state joins the suspend chain AFTER them (the coroutine
             // collector moves it into the record).
+            if let Some(rr) = interp.coro.rust_resume.take() {
+                // A dispatched Rust loop command (while/for/foreach/lmap)
+                // armed its resume: point the frozen pc back AT the
+                // dispatch op (the resume re-runs it — the loop command
+                // continues from its saved position) and hand the args
+                // back to the operand stack (the op re-drains them).
+                st.pc = st.pc.saturating_sub(1);
+                st.rust_resume = Some(rr);
+                st.stack.extend(st.scratch.drain(..));
+            }
             frozen = Some(st);
         } else {
+            // 非挂起出口：任何在飞 Rust 循环续体必已失效（挂起会被
+            // 本层的 Err(Suspend) 出口携带）——弃置，防泄漏到无关冻结。
+            interp.coro.rust_resume = None;
             interp.vm_pool.give(st);
         }
         r
@@ -2172,6 +2242,20 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
 
 pub(crate) struct VmState {
     pub(crate) stack: Vec<Value>,
+    /// Whether the unit that owns this state was entered with a
+    /// [`CallFrame`] pushed for it (a proc/lambda/method body via
+    /// `call_proc`).  A coroutine suspension freezes the outstanding
+    /// frame into the coroutine record WITHOUT the proc epilogue, so the
+    /// resume replay pops the frame when this level finishes — but only
+    /// when this level actually owns one: a frameless eval/cond unit
+    /// shares the caller's frame, and popping per finished level would
+    /// drop the level below's frame mid-continuation (coroutine-1.8/1.9).
+    owns_frame: bool,
+    /// In-flight dispatched-Rust-loop resume (coro-suspend batch): when
+    /// set, the freeze pointed pc back AT the dispatch op (args restored
+    /// from scratch) — the resume re-runs the op and the loop command
+    /// continues from its saved position.
+    rust_resume: Option<crate::interp::commands::coro::RustLoopResume>,
     loops: Vec<LoopFrame>,
     /// Active inline foreach/lmap frames (see [`ForeachFrame`]).
     foreaches: Vec<ForeachFrame>,
@@ -2227,6 +2311,8 @@ impl VmState {
     fn new(entry_offset: usize) -> Self {
         VmState {
             stack: Vec::with_capacity(16),
+            owns_frame: false,
+            rust_resume: None,
             loops: Vec::new(),
             foreaches: Vec::new(),
             bodies: Vec::new(),
@@ -4143,6 +4229,12 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
                 OpCode::EvalExprCond => {
             // 条件语境（if/elseif/while/for 的 jumpFalse 操作数）：不做
             // 结果规范化——tclsh 的转换先行（C16 9.1 钉形）。
+            // 注（coro-suspend 批）：括号词中段挂起（coroutine-12.1 的
+            // `while {[set v [yield $val]] ne ""}`）在 tclsh 冻结整个 C
+            // 续体自然续走；rtcl 的式求值是单 Rust 调用，挂起即失式中
+            // 段状态——重入重估整式会把已完成括号的 yield 再分派一次
+            // （每次 resume 的值序错位）。机制归档：式引擎走查位置冻结
+            // （真正的「AST 走查器挂起」残面），记录为后续架构项。
             let expr = st.pop_val();
             let v = interp.eval_expr_cond(expr.as_str())?;
             st.stack.push(v);

@@ -9,6 +9,7 @@ use crate::value::{ConcatRep, SeriesRep, Value};
 use super::list::{set_error_code, strict_list, strict_list_cow, tcl_err};
 use core::fmt::Write as _;
 use crate::interp::error_code as ec;
+use crate::interp::commands::coro as c;
 
 /// Foreach/lmap/lfilter source: an ordinary list slice, a lazy `lseq`
 /// series, or a lazy concat (linsert/lreplace result).
@@ -96,12 +97,46 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 步骤 6b：catch 词法体单元内分派的构造同取 frameless 形。
     let same_unit = (interp.lexical_body || interp.lexical_ctx_unit) && inline_shape;
 
+    // 协程挂起续体（coro-suspend 批）：条件/体的求值挂起过（字节码
+    // 冻结发生在这**下面**的单元——条件/体单元的中段冻结已由字节码侧
+    // 承担），本命令的 Rust 循环位置 = 「条件值已到手」（feed 路由）/
+    // 「体已完成」（落回循环顶重估条件）。
+    let mut cond_feed: Option<Value> =
+        super::super::commands::coro::take_rust_loop_resume(
+            interp,
+            |k| matches!(k, c::RustLoopKind::WhileCondPending),
+            args,
+        )
+        .map(|rr| rr.feed);
+    // BodyPending 条目按形状取走即弃（feed = 体结果，丢弃——落回循环
+    // 顶 = 继续条件评估）。
+    let _ = super::super::commands::coro::take_rust_loop_resume(
+        interp,
+        |k| matches!(k, c::RustLoopKind::WhileBodyPending),
+        args,
+    );
+
     loop {
         // A1 步数预算：每迭代计一步（回退兜底：即使此内建不被编译为
         // VM 回边，空体 while 也被覆盖）。
         interp.charge_step()?;
         // 条件语境不做结果规范化（eval_expr_cond，C16 9.1 钉形）。
-        let cond = interp.eval_expr_cond_arg(1, &args[1], args.len())?;
+        let cond = match cond_feed.take() {
+            // 条件挂起恢复：条件值 = 内层单元完成的结果（feed 路由）。
+            Some(v) => v,
+            None => interp
+                .eval_expr_cond_arg(1, &args[1], args.len())
+                .map_err(|e| {
+                    if e.is_suspend() {
+                        super::super::commands::coro::arm_rust_loop_resume(
+                            interp,
+                            c::RustLoopKind::WhileCondPending,
+                            args,
+                        );
+                    }
+                    e
+                })?,
+        };
         if !crate::types::expr_funcs::strict_bool(&cond)? {
             break;
         }
@@ -124,6 +159,16 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.line_offset = saved_offset;
         match r {
             Ok(_) => {}
+            // 协程挂起：体的求值单元在中段冻结——本命令记录「体挂起」
+            // 位置后原样上抛；resume 重入本分派 op，循环落回条件。
+            Err(e) if e.is_suspend() => {
+                super::super::commands::coro::arm_rust_loop_resume(
+                    interp,
+                    c::RustLoopKind::WhileBodyPending,
+                    args,
+                );
+                return Err(e);
+            }
             Err(e) => {
                 if e.is_break() {
                     if e.loop_level() > 1 { return Err(e.with_decremented_loop_level()); }
@@ -199,19 +244,50 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if same_unit {
         interp.next_eval_lexical = true;
     }
-    if let Some(off) = start_offset {
-        interp.line_offset = off;
-        let sr = interp.eval_site_plain(super::super::eval_site::EvalSite::ForStart, start, args[1].cl_locs());
-        interp.line_offset = saved_offset;
-        sr?;
-    } else {
-        interp.eval_site_arg(super::super::eval_site::EvalSite::LoopArg, 1, &args[1], args.len())?;
+    // 协程挂起续体（coro-suspend 批，同 cmd_while）：start 已跑过的
+    // 挂起恢复——CondPending=条件值已到手 / BodyPending / NextPending
+    // = 对应脚本完成，落回下一站。
+    let mut for_feed: Option<(c::RustLoopKind, Value)> =
+        super::super::commands::coro::take_rust_loop_resume(
+            interp,
+            |k| matches!(k, c::RustLoopKind::ForCondPending | c::RustLoopKind::ForBodyPending | c::RustLoopKind::ForNextPending),
+            args,
+        )
+        .map(|rr| (rr.kind, rr.feed));
+    // 挂起恢复：start 脚本已跑过（重入 = 循环中段），跳过——start 的
+    // 副作用不得重放（`for {set i 0} …` 重置计数）。
+    if for_feed.is_none() {
+        if let Some(off) = start_offset {
+            interp.line_offset = off;
+            let sr = interp.eval_site_plain(super::super::eval_site::EvalSite::ForStart, start, args[1].cl_locs());
+            interp.line_offset = saved_offset;
+            sr?;
+        } else {
+            interp.eval_site_arg(super::super::eval_site::EvalSite::LoopArg, 1, &args[1], args.len())?;
+        }
     }
 
     loop {
         interp.charge_step()?;
         // 条件语境不做结果规范化（eval_expr_cond，C16 9.1 钉形）。
-        let cond = interp.eval_expr_cond_arg(2, &args[2], args.len())?;
+        let cond = match for_feed.take() {
+            Some((c::RustLoopKind::ForCondPending, v)) => v,
+            other => {
+                let _ = other;
+                interp
+                    .eval_expr_cond_arg(2, &args[2], args.len())
+                    .map_err(|e| {
+                        if e.is_suspend() {
+                            super::super::commands::coro::arm_rust_loop_resume(
+                                interp,
+                                c::RustLoopKind::ForCondPending,
+                                args,
+                            );
+                        }
+                        e
+                    })?
+            }
+        };
         if !crate::types::expr_funcs::strict_bool(&cond)? { break; }
 
         let pushed_cf = if let Some(off) = body_offset {
@@ -233,6 +309,14 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.line_offset = saved_offset;
         match body_res {
             Ok(_) => {}
+            Err(e) if e.is_suspend() => {
+                super::super::commands::coro::arm_rust_loop_resume(
+                    interp,
+                    c::RustLoopKind::ForBodyPending,
+                    args,
+                );
+                return Err(e);
+            }
             Err(e) => {
                 if e.is_break() {
                     if e.loop_level() > 1 { return Err(e.with_decremented_loop_level()); }
@@ -273,6 +357,14 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         match next_res {
             Ok(_) => {}
+            Err(e) if e.is_suspend() => {
+                super::super::commands::coro::arm_rust_loop_resume(
+                    interp,
+                    c::RustLoopKind::ForNextPending,
+                    args,
+                );
+                return Err(e);
+            }
             Err(e) => {
                 if e.is_break() {
                     // `break` in the next script ends the loop (for-8.1).
@@ -365,7 +457,23 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .max()
         .unwrap_or(0);
 
-    for idx in 0..max_iters {
+    // 协程挂起续体（coro-suspend 批）：体/变量绑定挂起恢复 = 重入迭代。
+    let mut resume: Option<(c::RustLoopKind, Value)> =
+        super::super::commands::coro::take_rust_loop_resume(
+            interp,
+            |k| matches!(k, c::RustLoopKind::ForeachVarBind { .. } | c::RustLoopKind::ForeachBodyDone { .. }),
+            args,
+        )
+        .map(|rr| (rr.kind, rr.feed));
+    let start_idx = match &resume {
+        // BodyDone：体已在挂起单元的回放中完成——跳到 idx+1。
+        // VarBind：体未开始——本迭代整体重做（变量写幂等）。
+        Some((c::RustLoopKind::ForeachBodyDone { idx }, _)) => idx + 1,
+        Some((c::RustLoopKind::ForeachVarBind { idx }, _)) => *idx,
+        _ => 0,
+    };
+
+    for idx in start_idx..max_iters {
         interp.charge_step()?;
         for g in &groups {
             let n = g.vars.len();
@@ -393,6 +501,13 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             );
                         }
                     }
+                    if e.is_suspend() {
+                        super::super::commands::coro::arm_rust_loop_resume(
+                            interp,
+                            c::RustLoopKind::ForeachVarBind { idx },
+                            args,
+                        );
+                    }
                     return Err(e);
                 }
             }
@@ -413,6 +528,14 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         match iter_res {
             Ok(_) => {}
+            Err(e) if e.is_suspend() => {
+                super::super::commands::coro::arm_rust_loop_resume(
+                    interp,
+                    c::RustLoopKind::ForeachBodyDone { idx },
+                    args,
+                );
+                return Err(e);
+            }
             Err(e) => {
                 if e.is_break() {
                     if e.loop_level() > 1 { return Err(e.with_decremented_loop_level()); }
@@ -543,7 +666,33 @@ pub(crate) fn foreach_lexical(interp: &mut Interp, args: &[Value], kind: LoopKin
     };
 
     let mut collected: Vec<Value> = Vec::new();
-    for idx in 0..max_iters {
+    // 协程挂起续体（coro-suspend 批）：lmap/lfilter 收集态 + 迭代位。
+    // Foreach 形无收集（feed 丢弃）。挂起发生体中段——字节码冻结在体
+    // 单元；回放完成后 feed 路由到这里：Lmap 收集、Foreach/Lfilter 丢
+    // 弃（lfilter 的 prime 随本迭代重做——挂起收集合未含本迭代判定）。
+    let mut resumed = super::super::commands::coro::take_rust_loop_resume(
+        interp,
+        |k| matches!(k, c::RustLoopKind::LmapBodyDone { .. } | c::RustLoopKind::LmapVarBind { .. }),
+        args,
+    );
+    let start_idx = match &mut resumed {
+        Some(c::RustLoopResume { kind: c::RustLoopKind::LmapBodyDone { idx, collected: c2 }, feed, .. }) => {
+            collected = std::mem::take(c2);
+            // 本迭代的体已在挂起单元的回放中完成——结果（feed）即刻
+            // 收集（lfilter 的 prime 判定不可重放：该面记录为已知分
+            // 歧，收集面不腐蚀——feed 丢弃）。
+            if kind == LoopKind::Lmap {
+                collected.push(std::mem::take(feed));
+            }
+            *idx + 1
+        }
+        Some(c::RustLoopResume { kind: c::RustLoopKind::LmapVarBind { idx, collected: c2 }, .. }) => {
+            collected = std::mem::take(c2);
+            *idx
+        }
+        _ => 0,
+    };
+    for idx in start_idx..max_iters {
         // lfilter's collected value is the FIRST variable of the FIRST
         // varlist (tclCmdAH.c `primeValueObj`), captured at assignment
         // time — before the body runs.
@@ -568,6 +717,13 @@ pub(crate) fn foreach_lexical(interp: &mut Interp, args: &[Value], kind: LoopKin
                     if interp.err_is_error(&e) && !interp.lexical_ctx_unit {
                         set_error_code(interp, ec::TCL_WRITE_VARNAME);
                     }
+                    if e.is_suspend() {
+                        let rk = match kind {
+                            LoopKind::Lmap | LoopKind::Lfilter => c::RustLoopKind::LmapVarBind { idx, collected: collected.clone() },
+                            LoopKind::Foreach => c::RustLoopKind::ForeachVarBind { idx },
+                        };
+                        super::super::commands::coro::arm_rust_loop_resume(interp, rk, args);
+                    }
                     return Err(e);
                 }
             }
@@ -591,6 +747,17 @@ pub(crate) fn foreach_lexical(interp: &mut Interp, args: &[Value], kind: LoopKin
         }
         interp.line_offset = saved_offset;
         match r {
+            // 协程挂起（coro-suspend 批）：体单元冻结在下面——本命令记
+            // 收集态/迭代位后上抛；resume 的 feed（体结果）已路由进
+            // 续体，LmapBodyDone 收集、Foreach 丢弃。
+            Err(e) if e.is_suspend() => {
+                let rk = match kind {
+                    LoopKind::Lmap | LoopKind::Lfilter => c::RustLoopKind::LmapBodyDone { idx, collected: collected.clone() },
+                    LoopKind::Foreach => c::RustLoopKind::ForeachBodyDone { idx },
+                };
+                super::super::commands::coro::arm_rust_loop_resume(interp, rk, args);
+                return Err(e);
+            }
             Ok(v) => {
                 match kind {
                     LoopKind::Lmap => collected.push(v),

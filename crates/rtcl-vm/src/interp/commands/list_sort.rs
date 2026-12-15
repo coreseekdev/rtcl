@@ -965,7 +965,13 @@ fn sort_compare(
                 crate::value::tcl_quote(arena[a].key.as_obj().as_str()),
                 crate::value::tcl_quote(arena[b].key.as_obj().as_str()),
             );
-            match interp.eval(&script) {
+            // 非 yieldable 语境（coroutine-7.4，tclsh 的 C 栈忙律）：
+            // 比较器没有挂起续体——yield 在此报 cannot yield（普通错误
+            // 可被比较器体 catch），挂起穿越会丢排序状态。
+            interp.coro.c_stack_busy += 1;
+            let cmp_r = interp.eval(&script);
+            interp.coro.c_stack_busy -= 1;
+            match cmp_r {
                 Ok(v) => match v.as_int() {
                     Some(n) => n,
                     None => {

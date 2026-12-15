@@ -934,7 +934,28 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .max()
         .unwrap_or(0);
 
-    for idx in 0..max_iters {
+    // 协程挂起续体（coro-suspend 批，与 foreach_lexical 同构）：迭代位
+    // + 收集态；回放完成的体结果（feed）即刻收集。
+    use crate::interp::commands::coro as c;
+    let mut resumed = c::take_rust_loop_resume(
+        interp,
+        |k| matches!(k, c::RustLoopKind::LmapBodyDone { .. } | c::RustLoopKind::LmapVarBind { .. }),
+        args,
+    );
+    let start_idx = match &mut resumed {
+        Some(c::RustLoopResume { kind: c::RustLoopKind::LmapBodyDone { idx, collected: c2 }, feed, .. }) => {
+            collected = std::mem::take(c2);
+            collected.push(std::mem::take(feed));
+            *idx + 1
+        }
+        Some(c::RustLoopResume { kind: c::RustLoopKind::LmapVarBind { idx, collected: c2 }, .. }) => {
+            collected = std::mem::take(c2);
+            *idx
+        }
+        _ => 0,
+    };
+
+    for idx in start_idx..max_iters {
         interp.charge_step()?;
         for g in &groups {
             let n = g.vars.len();
@@ -959,6 +980,13 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             );
                         }
                     }
+                    if e.is_suspend() {
+                        c::arm_rust_loop_resume(
+                            interp,
+                            c::RustLoopKind::LmapVarBind { idx, collected: collected.clone() },
+                            args,
+                        );
+                    }
                     return Err(e);
                 }
             }
@@ -968,6 +996,16 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // (lmap-1.2a).
         match interp.eval_site_body(super::super::eval_site::EvalSite::LmapBody, body) {
             Ok(v) => collected.push(v),
+            Err(e) if e.is_suspend() => {
+                // 协程挂起：体单元冻结在下面——收集态 + 迭代位随续体
+                // 冻结；resume 回放的体结果经 feed 即刻收集。
+                c::arm_rust_loop_resume(
+                    interp,
+                    c::RustLoopKind::LmapBodyDone { idx, collected: collected.clone() },
+                    args,
+                );
+                return Err(e);
+            }
             Err(e) => {
                 if e.is_break() {
                     if e.loop_level() > 1 { return Err(e.with_decremented_loop_level()); }

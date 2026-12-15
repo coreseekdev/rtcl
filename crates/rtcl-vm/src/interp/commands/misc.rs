@@ -462,20 +462,12 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 
-/// `zipfs`——9.1 的 ZipFS 归档/挂载 ensemble（oracle 子命令清单逐字
-/// 钉形 2026-12-04）。rtcl 支持：mount（文件挂载）/unmount/list/
-/// exists/find/canonical/root/info + mkzip（stored 条目写出）；
-/// lmkimg/lmkzip/mkimg/mkkey（自执行镜像/密钥工具）与 mountdata 本
-/// build 不支持（无探针依赖）。
+/// `zipfs`——9.1 的 ZipFS 归档/挂载 ensemble (tclZipfs.c 对位).
 pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const SUBS: &[&str] = &[
         "canonical", "exists", "find", "info", "list", "lmkimg", "lmkzip",
         "mkimg", "mkkey", "mkzip", "mount", "mountdata", "root", "unmount",
     ];
-    // 拆分形态（::tcl::zipfs::<sub>，tclZipfs.c 双注册面）的子命令表比
-    // 顶层 ensemble 多 `Find` 别名与 `tcl_library_init`——oracle 钉形：
-    // 顶层 `zipfs Find` / `zipfs tcl_library_init` = unknown-or-ambiguous
-    // （列表不含二者），仅拆分命令在册。
     const SUBS_SPLIT: &[&str] = &[
         "canonical", "exists", "find", "info", "list", "lmkimg", "lmkzip",
         "mkimg", "mkkey", "mkzip", "mount", "mountdata", "root",
@@ -489,8 +481,6 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let split_invocation = args[0].as_str().contains("::zipfs::");
     let subs: &[&str] = if split_invocation { SUBS_SPLIT } else { SUBS };
     let sub_word = args[1].as_str();
-    // `Find` = find 的旧版别名（仅拆分形态）。精确匹配恒优先于前缀
-    // （tclsh Tcl_GetIndexFromObj 同律——"mount" 命中自身而非 mountdata）。
     let normalized = if split_invocation && sub_word == "Find" { "find" } else { sub_word };
     let sub = if subs.contains(&normalized) {
         normalized
@@ -510,11 +500,26 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
     };
+    let head = if split_invocation {
+        args[0].as_str().to_string()
+    } else {
+        format!("zipfs {}", sub)
+    };
+    let arg_err = |usage: &str| -> Error {
+        let msg = if usage.is_empty() {
+            format!("wrong # args: should be \"{} \"", head)
+        } else {
+            format!("wrong # args: should be \"{} {}\"", head, usage)
+        };
+        Error::wrong_args_msg(msg)
+    };
     match sub {
-        "root" => Ok(Value::from_str("//zipfs:/")),
-        // tclZipfs.c TclZipfsTclLibraryInit：返回内嵌脚本库挂载点
-        // （oracle 钉形 `::tcl::zipfs::tcl_library_init` →
-        // //zipfs:/app/tcl_library）——::tcl_library 报告值同源。
+        "root" => {
+            if args.len() != 2 {
+                return Err(arg_err(""));
+            }
+            Ok(Value::from_str("//zipfs:/"))
+        }
         "tcl_library_init" => {
             #[cfg(feature = "tcl-stdlib")]
             if let Some(p) = crate::interp::stdlib_data::tcl_library_report() {
@@ -522,64 +527,29 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Ok(Value::from_str(crate::interp::stdlib_data::TCL_LIBRARY_PATH))
         }
-        "list" => Ok(Value::from_list(
-            &interp
-                .zipfs
-                .list_all()
-                .into_iter()
-                .map(|p| Value::from_str(&p))
-                .collect::<Vec<_>>(),
-        )),
+        "canonical" => {
+            if args.len() < 3 || args.len() > 4 {
+                return Err(arg_err("?mountpoint? filename"));
+            }
+            let (mp, filename) = if args.len() == 4 {
+                match crate::zipfs::try_normalize_mountpoint(args[2].as_str()) {
+                    Ok(m) => (m, args[3].as_str()),
+                    Err(e) => return Err(Error::runtime(e, ErrorCode::Generic)),
+                }
+            } else {
+                ("//zipfs:/".to_string(), args[2].as_str())
+            };
+            Ok(Value::from_str(&crate::zipfs::map_path_to_zipfs(&mp, filename)))
+        }
         "exists" => {
             if args.len() != 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "zipfs exists", 3, args.len(), "fileName",
-                ));
+                return Err(arg_err("filename"));
             }
             Ok(Value::from_int(interp.zipfs.exists(args[2].as_str()) as i64))
         }
-        "canonical" => {
-            if args.len() < 3 || args.len() > 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "zipfs canonical",
-                    3,
-                    args.len(),
-                    "?mountpoint? filename",
-                ));
-            }
-            if args.len() == 4 {
-                let mp = crate::zipfs::normalize_mountpoint(args[2].as_str());
-                let f = args[3].as_str().trim_start_matches('/');
-                let base = mp.trim_end_matches('/');
-                if f.is_empty() {
-                    Ok(Value::from_str(base))
-                } else if base == "//zipfs:" {
-                    Ok(Value::from_str(&format!("//zipfs:/{}", f)))
-                } else {
-                    Ok(Value::from_str(&format!("{}/{}", base, f)))
-                }
-            } else {
-                let p = args[2].as_str();
-                let mp = crate::zipfs::normalize_mountpoint(p);
-                Ok(Value::from_str(&mp))
-            }
-        }
         "find" => {
-            // `zipfs find directoryName` — 9.1 的 find = **脚本 proc**
-            //（tclZipfs.c:6428 findproc 内嵌串 → vendored
-            // zipfs_procs.tcl，boot 载）。架构红线：脚本实现不得
-            // Rust 重写——这里只做 ensemble objv 重写的 arity 面
-            //（脚本 proc 内检查不触发；oracle 顶层形 = "zipfs find
-            // directoryName"、拆分形 = "::tcl::zipfs::find …"），命中
-            // 路径委托 vendored proc。脚本缺位（无 stdlib 构建）= 与
-            // oracle 未初始化同形的 unknown。
             if args.len() != 3 {
-                return Err(Error::wrong_args_with_usage(
-                    format!("{} find", args[0].as_str()),
-                    3,
-                    args.len(),
-                    "directoryName",
-                ));
+                return Err(arg_err("directoryName"));
             }
             let script = format!(
                 "::tcl::zipfs::find {}",
@@ -587,11 +557,109 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             );
             interp.eval(&script)
         }
+        "info" => {
+            if args.len() != 3 {
+                return Err(arg_err("filename"));
+            }
+            let p = args[2].as_str();
+            match interp.zipfs.info(p) {
+                Some((target, size, comp, offset)) => Ok(Value::from_list(&[
+                    Value::from_str(&target),
+                    Value::from_int(size),
+                    Value::from_int(comp),
+                    Value::from_int(offset),
+                ])),
+                None => {
+                    set_error_code(interp, &ec::posix("ENOENT", "no such file or directory"));
+                    Err(Error::runtime(
+                        format!("path \"{}\" not found in any zipfs volume", p),
+                        ErrorCode::Generic,
+                    ))
+                }
+            }
+        }
+        "list" => {
+            if args.len() > 4 {
+                return Err(arg_err("?(-glob|-regexp)? ?pattern?"));
+            }
+            let names = interp.zipfs.list_all();
+            if args.len() == 2 {
+                let vals: Vec<Value> = names.iter().map(|s| Value::from_str(s)).collect();
+                return Ok(Value::from_list(&vals));
+            }
+            if args.len() == 3 {
+                let pat = args[2].as_str();
+                let vals: Vec<Value> = names
+                    .iter()
+                    .filter(|n| crate::interp::util::glob_match(pat, n))
+                    .map(|s| Value::from_str(s))
+                    .collect();
+                return Ok(Value::from_list(&vals));
+            }
+            let opt = args[2].as_str();
+            let pat = args[3].as_str();
+            let which = {
+                let exact = ["-glob", "-regexp"].iter().position(|o| *o == opt);
+                match exact {
+                    Some(i) => i,
+                    None => {
+                        let hits: Vec<usize> = ["-glob", "-regexp"]
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, o)| o.starts_with(opt))
+                            .map(|(i, _)| i)
+                            .collect();
+                        match hits.as_slice() {
+                            [i] => *i,
+                            _ => {
+                                let kind = if hits.len() > 1 { "ambiguous" } else { "bad" };
+                                set_error_code(
+                                    interp,
+                                    &format!("TCL LOOKUP INDEX option {}", crate::value::tcl_quote(opt)),
+                                );
+                                return Err(Error::runtime(
+                                    format!(
+                                        "{} option \"{}\": must be -glob or -regexp",
+                                        kind, opt
+                                    ),
+                                    ErrorCode::InvalidOp,
+                                ));
+                            }
+                        }
+                    }
+                }
+            };
+            if which == 0 {
+                let vals: Vec<Value> = names
+                    .iter()
+                    .filter(|n| crate::interp::util::glob_match(pat, n))
+                    .map(|s| Value::from_str(s))
+                    .collect();
+                return Ok(Value::from_list(&vals));
+            }
+            #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
+            {
+                let eng = super::regexp_cmds::compile_engine_cached(
+                    interp, pat, false, false, false, false,
+                )
+                .map_err(Error::Msg)?;
+                let vals: Vec<Value> = names
+                    .iter()
+                    .filter(|n| eng.is_match(n))
+                    .map(|s| Value::from_str(s))
+                    .collect();
+                Ok(Value::from_list(&vals))
+            }
+            #[cfg(not(any(feature = "regexp", feature = "regexp-lite")))]
+            {
+                let _ = pat;
+                Ok(Value::empty())
+            }
+        }
         "mount" => {
-            // zipfs mount ?zipfile? ?mountpoint? ?password?
-            //  - no args: list mountpoint/target pairs
-            //  - one arg: query target for mountpoint ("" if none)
-            //  - 2/3 args: mount archive; returns canonical mountpoint
+            if args.len() > 5 {
+                return Err(arg_err("?zipfile? ?mountpoint? ?password?"));
+            }
             if args.len() == 2 {
                 let mut out = Vec::new();
                 for (mp, tgt) in interp.zipfs.mount_pairs() {
@@ -601,247 +669,317 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Ok(Value::from_list(&out));
             }
             if args.len() == 3 {
-                let tgt = interp
-                    .zipfs
-                    .mount_target(args[2].as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let mp = match crate::zipfs::try_normalize_mountpoint(args[2].as_str()) {
+                    Ok(m) => m,
+                    Err(e) => return Err(Error::runtime(e, ErrorCode::Generic)),
+                };
+                let tgt = interp.zipfs.mount_target(&mp);
                 return Ok(Value::from_str(&tgt));
             }
-            if args.len() > 5 {
-                return Err(Error::wrong_args_with_usage(
-                    "zipfs mount",
-                    4,
-                    args.len(),
-                    "?zipfile? ?mountpoint? ?password?",
-                ));
-            }
-            if args.len() == 5 {
-                return Err(Error::runtime(
-                    "encrypted zipfs archives are not supported",
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
             let src = args[2].as_str();
-            let mountpoint = crate::zipfs::normalize_mountpoint(args[3].as_str());
-            if mountpoint.starts_with("//unc/") || mountpoint.starts_with("//unc\\") {
+            let mp_raw = args[3].as_str();
+            let mp = match crate::zipfs::try_normalize_mountpoint(mp_raw) {
+                Ok(m) => m,
+                Err(e) => return Err(Error::runtime(e, ErrorCode::Generic)),
+            };
+            let password = if args.len() == 5 { Some(args[4].as_str().to_string()) } else { None };
+            let src_norm = super::io::normalize_file_path(interp, src);
+            let data = if crate::zipfs::is_zipfs_path(&src_norm) {
+                interp.zipfs.read_file(&src_norm).map_err(|e| {
+                    Error::runtime(
+                        format!("couldn't open \"{}\": {}", src_norm, e),
+                        ErrorCode::Io,
+                    )
+                })?
+            } else {
+                match std::fs::read(&src_norm) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let text = super::io::io_error_text(&e, "no such file or directory");
+                        if let Some((_, name)) = e.raw_os_error().and_then(super::io::errno_text) {
+                            set_error_code(interp, &ec::posix(name, &text));
+                        }
+                        return Err(Error::runtime(
+                            format!("couldn't open \"{}\": {}", src_norm, text),
+                            ErrorCode::Io,
+                        ));
+                    }
+                }
+            };
+            if data.len() < 22 {
                 return Err(Error::runtime(
-                    format!("Invalid mount path \"{}\"", args[3].as_str()),
-                    crate::error::ErrorCode::Generic,
+                    format!("couldn't open \"{}\": truncated file: invalid argument", src_norm),
+                    ErrorCode::Io,
                 ));
             }
-            let src_norm = crate::interp::commands::io::normalize_file_path(interp, src);
-            if interp.zipfs.is_mounted(&mountpoint) {
-                return Err(Error::runtime(
-                    format!("{} is already mounted on {}", src_norm, mountpoint),
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-            let data = read_zip_bytes(interp, &src_norm).map_err(|_| {
-                let text = match std::fs::metadata(&src_norm) {
-                    Err(e) => super::io::io_error_text(&e, "no such file or directory"),
-                    Ok(_) => "no such file or directory".to_string(),
-                };
-                Error::runtime(
-                    format!("couldn't open \"{}\": {}", src, text),
-                    crate::error::ErrorCode::Io,
-                )
-            })?;
-            let entries = crate::zipfs::parse_zip(&data).map_err(|e| {
-                Error::runtime(format!("couldn't open \"{}\": {}", src, e), crate::error::ErrorCode::Io)
-            })?;
-            let mut files = std::collections::BTreeMap::new();
-            for (name, content) in entries {
-                let bytes: &'static [u8] = Box::leak(content.into_boxed_slice());
-                files.insert(name, bytes);
-            }
-            interp.zipfs.mount_tree_target(
-                &mountpoint,
-                std::rc::Rc::new(files),
-                &src_norm,
-            );
-            Ok(Value::from_str(&mountpoint))
+            let canon = interp
+                .zipfs
+                .mount_archive(data, &mp, &src_norm, password.as_deref(), true)
+                .map_err(|e| Error::runtime(e, ErrorCode::Generic))?;
+            Ok(Value::from_str(&canon))
         }
         "mountdata" => {
             if args.len() != 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "zipfs mountdata",
-                    4,
-                    args.len(),
-                    "data mountpoint",
-                ));
+                return Err(arg_err("data mountpoint"));
             }
-            let mountpoint = crate::zipfs::normalize_mountpoint(args[3].as_str());
-            if mountpoint.starts_with("//unc/") || mountpoint.starts_with("//unc\\") {
-                return Err(Error::runtime(
-                    format!("Invalid mount path \"{}\"", args[3].as_str()),
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-            if interp.zipfs.is_mounted(&mountpoint) {
-                return Err(Error::runtime(
-                    format!("Memory Buffer is already mounted on {}", mountpoint),
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-            let data: Vec<u8> = match args[2].bytes_rep() {
-                Some(b) => b.to_vec(),
-                None => args[2].as_str().as_bytes().to_vec(),
+            let mp_raw = args[3].as_str();
+            let mp = match crate::zipfs::try_normalize_mountpoint(mp_raw) {
+                Ok(m) => m,
+                Err(e) => return Err(Error::runtime(e, ErrorCode::Generic)),
             };
-            let entries = crate::zipfs::parse_zip(&data)
-                .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Generic))?;
-            let mut files = std::collections::BTreeMap::new();
-            for (name, content) in entries {
-                let bytes: &'static [u8] = Box::leak(content.into_boxed_slice());
-                files.insert(name, bytes);
-            }
-            interp.zipfs.mount_tree_target(
-                &mountpoint,
-                std::rc::Rc::new(files),
-                "Memory Buffer",
-            );
-            Ok(Value::from_str(&mountpoint))
+            let data = value_to_zip_bytes(&args[2]);
+            let canon = interp
+                .zipfs
+                .mount_buffer(data, &mp, None)
+                .map_err(|e| Error::runtime(e, ErrorCode::Generic))?;
+            Ok(Value::from_str(&canon))
         }
         "unmount" => {
             if args.len() != 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "zipfs unmount", 3, args.len(), "mountpoint",
-                ));
+                return Err(arg_err("mountpoint"));
             }
-            let mp = args[2].as_str();
-            if interp.zipfs.unmount(mp) {
+            interp
+                .zipfs
+                .unmount(args[2].as_str())
+                .map_err(|e| Error::runtime(e, ErrorCode::Generic))?;
+            Ok(Value::empty())
+        }
+        "mkkey" => {
+            if args.len() != 3 {
+                return Err(arg_err("password"));
+            }
+            let out = crate::zipfs::mkkey(args[2].as_str())
+                .map_err(|e| Error::runtime(e, ErrorCode::Generic))?;
+            if out.is_empty() {
                 Ok(Value::empty())
             } else {
-                Err(Error::runtime(
-                    format!("mount not found \"{}\"", mp),
-                    crate::error::ErrorCode::Generic,
-                ))
+                Ok(Value::from_bytes(out))
             }
         }
-        "mkzip" => {
-            // zipfs mkzip zipFileName directory——目录递归打包（stored
-            // 条目）。oracle 支持密码与 deflate；rtcl v1 stored 无密码。
-            if args.len() < 4 || args.len() > 5 {
-                return Err(Error::wrong_args_with_usage(
-                    "zipfs mkzip",
-                    4,
-                    args.len(),
-                    "zipFileName directory ?-merge? ?-password pw?",
+        "mkzip" | "lmkzip" | "mkimg" | "lmkimg" => {
+            if interp.sub.is_safe {
+                return Err(Error::runtime(
+                    "operation not permitted in a safe interpreter",
+                    ErrorCode::Generic,
                 ));
             }
-            let zip_path = args[2].as_str();
-            let dir = args[3].as_str();
-            let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-            collect_dir(interp, dir, "", &mut files)?;
-            let blob = crate::zipfs::build_zip(&files);
-            {
-                let (mut ch, _) = interp
-                    .host.host_fs
-                    .open(zip_path, "w", 0o666)
-                    .map_err(|e| Error::runtime(
-                        format!("couldn't write \"{}\": {}", zip_path, e),
-                        crate::error::ErrorCode::Io,
-                    ))?;
-                ch.write_bytes(&blob).map_err(|e| Error::runtime(
-                    format!("couldn't write \"{}\": {}", zip_path, e),
-                    crate::error::ErrorCode::Io,
-                ))?;
-                let _ = ch.flush();
-                let _ = ch.close();
+            let is_img = sub == "mkimg" || sub == "lmkimg";
+            let mapping = sub == "lmkzip" || sub == "lmkimg";
+            let usage = match sub {
+                "mkzip" => "outfile indir ?strip? ?password?",
+                "lmkzip" => "outfile inlist ?password?",
+                "mkimg" => "outfile indir ?strip? ?password? ?infile?",
+                _ => "outfile inlist ?password? ?infile?",
+            };
+            let (min_len, max_len) = match sub {
+                "mkzip" => (4, 6),
+                "lmkzip" => (4, 5),
+                "mkimg" => (4, 7),
+                _ => (4, 6),
+            };
+            if args.len() < min_len || args.len() > max_len {
+                return Err(arg_err(usage));
             }
-            Ok(Value::from_int(files.len() as i64))
-        }
-        "info" => {
-            // zipfs info path——文件元数据（size；v1 简形）。
-            if args.len() != 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "zipfs info", 3, args.len(), "path",
-                ));
-            }
-            let data = interp.zipfs.resolve(args[2].as_str());
-            match data {
-                Some(b) => Ok(Value::from_list(&[
-                    Value::from_str("size"),
-                    Value::from_int(b.len() as i64),
-                ])),
-                None => Err(Error::runtime(
-                    format!("couldn't find \"{}\"", args[2].as_str()),
-                    crate::error::ErrorCode::Generic,
-                )),
-            }
+            let outfile = args[2].as_str().to_string();
+            let input = args[3].as_str().to_string();
+            let (strip, password, infile) = match sub {
+                "mkzip" => (
+                    args.get(4).map(|v| v.as_str().to_string()),
+                    args.get(5).map(|v| v.as_str().to_string()),
+                    None,
+                ),
+                "lmkzip" => (None, args.get(4).map(|v| v.as_str().to_string()), None),
+                "mkimg" => (
+                    args.get(4).map(|v| v.as_str().to_string()),
+                    args.get(5).map(|v| v.as_str().to_string()),
+                    args.get(6).map(|v| v.as_str().to_string()),
+                ),
+                _ => (
+                    None,
+                    args.get(4).map(|v| v.as_str().to_string()),
+                    args.get(5).map(|v| v.as_str().to_string()),
+                ),
+            };
+            make_zip_or_img(
+                interp, is_img, &outfile, &input, mapping, strip.as_deref(),
+                password.as_deref(), infile.as_deref(),
+            )
         }
         _ => Err(Error::runtime(
             format!("zipfs {} not supported in this build", sub),
-            crate::error::ErrorCode::Generic,
+            ErrorCode::Generic,
         )),
     }
 }
 
-/// 递归收集目录文件（mkzip 面；相对路径以 / 分隔）。
-fn collect_dir(
-    interp: &mut Interp,
-    base: &str,
-    rel: &str,
-    out: &mut Vec<(String, Vec<u8>)>,
-) -> Result<()> {
-    let full = if rel.is_empty() {
-        base.to_string()
-    } else {
-        format!("{}/{}", base, rel)
-    };
-    if interp.host.host_fs.is_dir(&full) {
-        let entries = interp.host.host_fs.list_dir(&full).map_err(|e| {
-            Error::runtime(
-                format!("couldn't read directory \"{}\": {}", full, e),
-                crate::error::ErrorCode::Io,
-            )
-        })?;
-        for e in entries {
-            let name = e.as_str();
-            if name == "." || name == ".." {
-                continue;
-            }
-            let sub = if rel.is_empty() {
-                name.to_string()
-            } else {
-                format!("{}/{}", rel, name)
-            };
-            collect_dir(interp, base, &sub, out)?;
-        }
-        Ok(())
-    } else {
-        let data = read_zip_bytes(interp, &full)?;
-        out.push((rel.to_string(), data));
-        Ok(())
+fn value_to_zip_bytes(v: &Value) -> Vec<u8> {
+    if let Some(b) = v.bytes_rep() {
+        return b.to_vec();
     }
+    v.as_str()
+        .chars()
+        .map(|c| (c as u32 & 0xff) as u8)
+        .collect()
 }
 
-/// 整文件字节读（host_fs.open + HostFd 循环——mkzip/mount 的二进制
-/// 安全读取面；read_file 的 String 形会损毁非 UTF-8 条目）。
-fn read_zip_bytes(interp: &mut Interp, path: &str) -> Result<Vec<u8>> {
-    use std::io::Read;
-    let (mut chan, _append) = interp
-        .host.host_fs
-        .open(path, "r", 0o666)
-        .map_err(|e| Error::runtime(
-            format!("couldn't read \"{}\": {}", path, e),
-            crate::error::ErrorCode::Io,
-        ))?;
-    let mut out = Vec::new();
-    let mut buf = [0u8; 16384];
-    loop {
-        let n = chan
-            .read_bytes(&mut buf)
-            .map_err(|e| Error::runtime(
-                format!("couldn't read \"{}\": {}", path, e),
-                crate::error::ErrorCode::Io,
-            ))?;
-        if n == 0 {
-            break;
+fn make_zip_or_img(
+    interp: &mut Interp,
+    is_img: bool,
+    outfile: &str,
+    input: &str,
+    mapping: bool,
+    strip: Option<&str>,
+    password: Option<&str>,
+    infile: Option<&str>,
+) -> Result<Value> {
+    // Collect (path, archive-name) pairs.
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if mapping {
+        let list_val = Value::from_str(input);
+        let elems = list_val
+            .as_list()
+            .ok_or_else(|| Error::runtime("need even number of elements", ErrorCode::Generic))?;
+        if elems.len() % 2 != 0 {
+            return Err(Error::runtime("need even number of elements", ErrorCode::Generic));
         }
-        out.extend_from_slice(&buf[..n]);
+        if elems.is_empty() {
+            return Err(Error::runtime("empty archive", ErrorCode::Generic));
+        }
+        let mut i = 0;
+        while i + 1 < elems.len() {
+            pairs.push((elems[i].as_str().to_string(), elems[i + 1].as_str().to_string()));
+            i += 2;
+        }
+    } else {
+        let script = format!("::tcl::zipfs::find {}", crate::value::tcl_quote(input));
+        let list_val = interp.eval(&script)?;
+        let elems = list_val.as_list().unwrap_or_default();
+        if elems.is_empty() {
+            return Err(Error::runtime("empty archive", ErrorCode::Generic));
+        }
+        for el in elems {
+            pairs.push((el.as_str().to_string(), String::new()));
+        }
     }
-    Ok(out)
+    let strip_s = strip.unwrap_or("");
+    let mut sources: Vec<crate::zipfs::ZipAddSource> = Vec::new();
+    for (path, direct_name) in pairs {
+        let name = if mapping {
+            direct_name.trim_start_matches('/').to_string()
+        } else {
+            let mut n = path.as_str();
+            if !strip_s.is_empty() {
+                if n.len() <= strip_s.len() || !n.starts_with(strip_s) {
+                    continue;
+                }
+                n = &n[strip_s.len()..];
+            }
+            n.trim_start_matches('/').to_string()
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let zip_path = super::io::zipfs_path_of(interp, &path);
+        let (bytes, mtime, is_dir) = if let Some(zp) = zip_path {
+            let st = interp.zipfs.stat(&zp);
+            let is_dir = st.as_ref().map(|s| s.is_dir).unwrap_or(false);
+            if is_dir {
+                continue;
+            }
+            let bytes = interp.zipfs.read_file(&zp).map_err(|e| {
+                Error::runtime(
+                    format!("couldn't read \"{}\": {}", path, e),
+                    ErrorCode::Io,
+                )
+            })?;
+            let mt = st.map(|s| s.mtime).unwrap_or_else(crate::zipfs::now_secs);
+            (bytes, mt, false)
+        } else {
+            let p = super::io::normalize_file_path(interp, &path);
+            let meta = match std::fs::metadata(&p) {
+                Ok(m) => m,
+                Err(e) => {
+                    let text = super::io::io_error_text(&e, "no such file or directory");
+                    return Err(Error::runtime(
+                        format!("couldn't read \"{}\": {}", path, text),
+                        ErrorCode::Io,
+                    ));
+                }
+            };
+            if meta.is_dir() {
+                continue;
+            }
+            let bytes = std::fs::read(&p).map_err(|e| {
+                let text = super::io::io_error_text(&e, "i/o error");
+                Error::runtime(format!("couldn't read \"{}\": {}", path, text), ErrorCode::Io)
+            })?;
+            let mt = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            (bytes, mt, false)
+        };
+        let _ = is_dir;
+        sources.push(crate::zipfs::ZipAddSource { name, data: bytes, mtime });
+    }
+    let mut prefix: Vec<u8> = Vec::new();
+    if is_img {
+        let img = match infile {
+            Some(p) => {
+                if let Some(zp) = super::io::zipfs_path_of(interp, p) {
+                    interp.zipfs.read_file(&zp).unwrap_or_default()
+                } else {
+                    let pn = super::io::normalize_file_path(interp, p);
+                    std::fs::read(&pn).map_err(|e| {
+                        let text = super::io::io_error_text(&e, "no such file or directory");
+                        Error::runtime(
+                            format!("couldn't open \"{}\": {}", p, text),
+                            ErrorCode::Io,
+                        )
+                    })?
+                }
+            }
+            None => {
+                let exe = std::env::current_exe()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                std::fs::read(&exe).unwrap_or_default()
+            }
+        };
+        let (pre, _old_pass) = crate::zipfs::image_prefix_of(&img);
+        prefix = pre;
+    }
+    let pw_bytes: Option<&[u8]> = password
+        .map(|s| s.as_bytes())
+        .filter(|b| !b.is_empty());
+    let blob = crate::zipfs::build_archive(&sources, pw_bytes, &prefix)
+        .map_err(|e| Error::runtime(e, ErrorCode::Generic))?;
+    let out_path = if let Some(zp) = super::io::zipfs_path_of(interp, outfile) {
+        let _ = zp;
+        return Err(Error::runtime(
+            "operation not supported",
+            ErrorCode::Generic,
+        ));
+    } else {
+        super::io::normalize_file_path(interp, outfile)
+    };
+    use std::io::Write;
+    let mut f = std::fs::File::create(&out_path).map_err(|e| {
+        let text = super::io::io_error_text(&e, "i/o error");
+        let msg = format!("couldn't open \"{}\": {}", outfile, text);
+        if let Some((_, name)) = e.raw_os_error().and_then(super::io::errno_text) {
+            set_error_code(interp, &ec::posix(name, &text));
+        }
+        Error::runtime(msg, ErrorCode::Io)
+    })?;
+    f.write_all(&blob).map_err(|e| {
+        let text = super::io::io_error_text(&e, "i/o error");
+        Error::runtime(format!("write error: {}", text), ErrorCode::Io)
+    })?;
+    let _ = f.flush();
+    Ok(Value::empty())
 }
 
 /// `::tcl::build-info`——9.1 构建指纹命令（无参；oracle 形

@@ -420,16 +420,16 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         _ => {}
     }
     let path = args[args.len() - 1].as_str();
-    // 内嵌 zipfs 树 = 已解码文本（UTF-8），-encoding 对其无意义——照旧
-    // 走文本面；native 文件按编码字节读。
+    let zip_source = zipfs_path_of(interp, path);
+    // zipfs 卷 = 已解码文本（挂载内容 UTF-8），-encoding 对其无意义——走文本面；
+    // native 文件按编码字节读。
     let contents = if let Some(enc) = &encoding {
-        if path.starts_with("//zipfs:") {
-            // zipfs 卷 = 已解码文本（挂载内容 UTF-8）——resolve 直读。
-            match interp.zipfs.resolve(path) {
-                Some(b) => String::from_utf8_lossy(&b).to_string(),
-                None => {
+        if let Some(zp) = &zip_source {
+            match interp.zipfs.read_file(zp) {
+                Ok(b) => String::from_utf8_lossy(&b).to_string(),
+                Err(e) => {
                     return Err(Error::runtime(
-                        format!("couldn't read file \"{}\": no such file or directory", path),
+                        format!("couldn't read file \"{}\": {}", path, e),
                         crate::error::ErrorCode::Io,
                     ))
                 }
@@ -457,19 +457,38 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Error::Msg(e.message())
             })?
         }
-    } else if path.starts_with("//zipfs:") {
-        match interp.zipfs.resolve(path) {
-            Some(b) => String::from_utf8_lossy(&b).to_string(),
-            None => {
+    } else if let Some(zp) = &zip_source {
+        match interp.zipfs.read_file(zp) {
+            Ok(b) => String::from_utf8_lossy(&b).to_string(),
+            Err(e) => {
                 return Err(Error::runtime(
-                    format!("couldn't read file \"{}\": no such file or directory", path),
+                    format!("couldn't read file \"{}\": {}", path, e),
                     crate::error::ErrorCode::Io,
                 ))
             }
         }
     } else {
-        match interp.host.host_fs.read_file(path) {
-            Ok(s) => s,
+        match interp.host.host_fs.read_file_bytes(path) {
+            Ok(mut bytes) => {
+                // Tcl's source channel uses eofchar ^Z: truncate raw bytes
+                // before decoding so binary suffixes (zipfs images) do not
+                // poison the UTF-8 decoder.
+                if let Some(pos) = bytes.iter().position(|&b| b == 0x1a) {
+                    bytes.truncate(pos);
+                }
+                match String::from_utf8(bytes) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        return Err(Error::runtime(
+                            format!(
+                                "couldn't read file \"{}\": stream did not contain valid UTF-8",
+                                path
+                            ),
+                            crate::error::ErrorCode::Io,
+                        ));
+                    }
+                }
+            }
             Err(e) => {
                 return Err(posix_error(
                     interp,
@@ -1216,10 +1235,263 @@ fn tcl_file_tail(path: &str, win: bool) -> String {
     }
 }
 
+/// Resolve `path` to a canonical zipfs path if it names a zipfs location:
+/// either an explicit `//zipfs:...` path or a relative path while the
+/// interpreter's virtual cwd is inside zipfs.  Returns None for native paths.
+pub(crate) fn zipfs_path_of(interp: &Interp, path: &str) -> Option<String> {
+    if path.starts_with("//zipfs:") {
+        return Some(crate::zipfs::normalize_zipfs_path(path));
+    }
+    if !path.starts_with('/') {
+        if let Some(cwd) = &interp.zip_cwd {
+            let joined = if cwd.ends_with('/') {
+                format!("{}{}", cwd, path)
+            } else {
+                format!("{}/{}", cwd, path)
+            };
+            return Some(crate::zipfs::normalize_zipfs_path(&joined));
+        }
+    }
+    None
+}
+
+/// Effective current directory (virtual zipfs cwd if set, else native).
+pub(crate) fn effective_cwd(interp: &Interp) -> String {
+    interp
+        .zip_cwd
+        .clone()
+        .unwrap_or_else(|| interp.host.host_fs.pwd())
+}
+
+fn zipfs_enoent(interp: &mut Interp, prefix: impl Into<String>) -> Error {
+    posix_error(
+        interp,
+        prefix.into(),
+        &std::io::Error::from_raw_os_error(libc_enoent()),
+    )
+}
+
+fn zipfs_unsupported_op(interp: &mut Interp, prefix: impl Into<String>) -> Error {
+    let _ = interp;
+    Error::runtime(
+        format!("{}: operation not supported", prefix.into()),
+        crate::error::ErrorCode::Io,
+    )
+}
+
+fn zipfs_attr_value(st: &crate::zipfs::ZipStat, which: usize) -> Value {
+    match which {
+        0 => Value::from_int(st.size.max(0)),
+        1 => Value::from_int(st.comp_size.max(0)),
+        2 => Value::from_int(st.offset),
+        3 => Value::from_str(&st.mount),
+        4 => Value::from_str(&st.archive),
+        5 => Value::from_str("0o555"),
+        6 => Value::from_int(st.crc32 as i64),
+        _ => Value::empty(),
+    }
+}
+
+fn zipfs_file_attributes(
+    interp: &mut Interp,
+    zpath: &str,
+    raw_path: &str,
+    rest: &[Value],
+) -> Result<Value> {
+    const ATTRS: [&str; 7] = [
+        "-uncompsize",
+        "-compsize",
+        "-offset",
+        "-mount",
+        "-archive",
+        "-permissions",
+        "-crc",
+    ];
+    if rest.len() >= 2 {
+        return Err(Error::runtime(
+            "unsupported operation",
+            crate::error::ErrorCode::Generic,
+        ));
+    }
+    let st = interp.zipfs.stat(zpath).ok_or_else(|| {
+        let _ = raw_path;
+        Error::runtime(
+            "file not found: no such file or directory",
+            crate::error::ErrorCode::Io,
+        )
+    })?;
+    if rest.is_empty() {
+        let mut out: Vec<Value> = Vec::new();
+        for (i, a) in ATTRS.iter().enumerate() {
+            out.push(Value::from_str(a));
+            out.push(zipfs_attr_value(&st, i));
+        }
+        return Ok(Value::from_list(&out));
+    }
+    let word = rest[0].as_str();
+    let exact = ATTRS.iter().position(|a| *a == word);
+    let pos = match exact {
+        Some(i) => i,
+        None => {
+            let hits: Vec<usize> = ATTRS
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.starts_with(word))
+                .map(|(i, _)| i)
+                .collect();
+            match hits.as_slice() {
+                [i] => *i,
+                _ => {
+                    let kind = if hits.len() > 1 { "ambiguous" } else { "bad" };
+                    return Err(Error::runtime(
+                        format!(
+                            "{} option \"{}\": must be -group, -owner, -permissions, -uncompsize, -compsize, -offset, -mount, -archive, or -crc",
+                            kind, word
+                        ),
+                        crate::error::ErrorCode::InvalidOp,
+                    ));
+                }
+            }
+        }
+    };
+    Ok(zipfs_attr_value(&st, pos))
+}
+
+fn zipfs_mkdir(interp: &mut Interp, p: &str, zp: &str) -> Result<()> {
+    if interp.zipfs.is_dir(zp) {
+        return Ok(());
+    }
+    Err(zipfs_unsupported_op(
+        interp,
+        format!("can't create directory \"{}\"", p),
+    ))
+}
+
+fn zipfs_copy_into(
+    interp: &mut Interp,
+    force: bool,
+    src: &str,
+    src_zp: Option<&str>,
+    dst: &str,
+    dst_zp: Option<&str>,
+) -> Result<()> {
+    match (src_zp, dst_zp) {
+        (None, Some(dzp)) => {
+            let src_is_dir = interp.host.host_fs.is_dir(src);
+            if src_is_dir {
+                if interp.zipfs.exists(dzp) && !force {
+                    super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
+                    return Err(Error::runtime(
+                        format!("error copying \"{}\" to \"{}\": file exists", src, dst),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                return Err(zipfs_unsupported_op(
+                    interp,
+                    format!("can't create directory \"{}\"", dst),
+                ));
+            }
+            if interp.zipfs.exists(dzp) {
+                if !force {
+                    super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
+                    return Err(Error::runtime(
+                        format!("error copying \"{}\" to \"{}\": file exists", src, dst),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                if interp.zipfs.is_dir(dzp) {
+                    return Err(zipfs_unsupported_op(
+                        interp,
+                        format!("can't overwrite directory \"{}\" with file \"{}\"", dst, src),
+                    ));
+                }
+                let bytes = interp.host.host_fs.read_file_bytes(src).map_err(|e| {
+                    posix_error(interp, format!("error copying \"{}\"", src), &e)
+                })?;
+                interp
+                    .zipfs
+                    .overwrite_entry(dzp, bytes)
+                    .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Io))?;
+                return Ok(());
+            }
+            Err(zipfs_unsupported_op(
+                interp,
+                format!("error copying \"{}\" to \"{}\"", src, dst),
+            ))
+        }
+        (Some(szp), None) => {
+            let Some(st) = interp.zipfs.stat(szp) else {
+                return Err(zipfs_enoent(interp, format!("error copying \"{}\"", src)));
+            };
+            if !force && interp.host.host_fs.exists(dst) {
+                super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
+                return Err(Error::runtime(
+                    format!("error copying \"{}\" to \"{}\": file exists", src, dst),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            if st.is_dir {
+                std::fs::create_dir_all(dst).map_err(|e| {
+                    posix_error(interp, format!("error copying \"{}\"", src), &e)
+                })?;
+                let prefix = if szp == "//zipfs:/" {
+                    szp.to_string()
+                } else {
+                    format!("{}/", szp)
+                };
+                for (name, is_dir) in interp.zipfs.entries_under(szp) {
+                    let rel = name.strip_prefix(&prefix).unwrap_or(&name);
+                    let target = format!("{}/{}", dst.trim_end_matches('/'), rel);
+                    if is_dir {
+                        let _ = std::fs::create_dir_all(&target);
+                    } else {
+                        if let Some(parent) = std::path::Path::new(&target).parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let bytes = interp.zipfs.read_file(&name).map_err(|e| {
+                            Error::runtime(
+                                format!("error copying \"{}\": {}", name, e),
+                                crate::error::ErrorCode::Io,
+                            )
+                        })?;
+                        std::fs::write(&target, bytes).map_err(|e| {
+                            posix_error(
+                                interp,
+                                format!("error copying \"{}\" to \"{}\"", src, dst),
+                                &e,
+                            )
+                        })?;
+                    }
+                }
+                return Ok(());
+            }
+            let bytes = interp.zipfs.read_file(szp).map_err(|e| {
+                Error::runtime(e, crate::error::ErrorCode::Io)
+            })?;
+            std::fs::write(dst, bytes).map_err(|e| {
+                posix_error(
+                    interp,
+                    format!("error copying \"{}\" to \"{}\"", src, dst),
+                    &e,
+                )
+            })?;
+            Ok(())
+        }
+        (Some(_), Some(_)) => Err(zipfs_unsupported_op(
+            interp,
+            format!("error copying \"{}\" to \"{}\"", src, dst),
+        )),
+        (None, None) => Ok(()),
+    }
+}
+
 /// Shared file-path normalization (file normalize / zipfs mount source).
 pub(crate) fn normalize_file_path(interp: &mut Interp, path: &str) -> String {
     if path.is_empty() {
         return String::new();
+    }
+    if let Some(z) = zipfs_path_of(interp, path) {
+        return z;
     }
     if interp.virtual_platform_windows {
         // 虚拟 Windows 平台（testsetplatform windows）：绝对路径按
@@ -1509,6 +1781,10 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     &std::io::Error::from_raw_os_error(libc_enoent()),
                 ));
             }
+            if let Some(zp) = zipfs_path_of(interp, p) {
+                zipfs_mkdir(interp, p, &zp)?;
+                continue;
+            }
             interp
                 .host.host_fs
                 .mkdir(p, true)
@@ -1558,54 +1834,73 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // SetFsPathFromAny 对位——representation 报 "value is a path"，
     // fileSystem.test 13.x makePathRep 钉形 2026-12-14）。
     args[2].mark_path_rep();
+    let zpath = zipfs_path_of(interp, path);
 
     match subcmd {
         // ── existence / type checks ─────────────────────────────────
-        // embed-stdlib：//zipfs:/app/tcl_library/* 命中内嵌树（9.1
-        // zipfs 布局对齐——路径由内嵌数据支撑）。
-        // X12/N8：//zipfs: 面走挂载表 VFS（任意挂载卷——原硬编码
-        // tcl_library 树臂随 VFS 化退役；zipfs.exists 含目录前缀律）。
-        "exists" if path.starts_with("//zipfs:") => {
-            Ok(Value::from_bool(interp.zipfs.exists(path)))
+        "exists" => {
+            if let Some(zp) = &zpath {
+                Ok(Value::from_bool(interp.zipfs.exists(zp)))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.exists(path)))
+            }
         }
-        "exists" => Ok(Value::from_bool(interp.host.host_fs.exists(path))),
-        "isfile" if path.starts_with("//zipfs:") => {
-            Ok(Value::from_bool(interp.zipfs.exists(path) && !interp.zipfs.is_dir(path)))
+        "isfile" => {
+            if let Some(zp) = &zpath {
+                Ok(Value::from_bool(interp.zipfs.exists(zp) && !interp.zipfs.is_dir(zp)))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.is_file(path)))
+            }
         }
-        "isfile" => Ok(Value::from_bool(interp.host.host_fs.is_file(path))),
-        "isdirectory" if path.starts_with("//zipfs:") => {
-            Ok(Value::from_bool(interp.zipfs.is_dir(path)))
+        "isdirectory" => {
+            if let Some(zp) = &zpath {
+                Ok(Value::from_bool(interp.zipfs.is_dir(zp)))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.is_dir(path)))
+            }
         }
-        "isdirectory" => Ok(Value::from_bool(interp.host.host_fs.is_dir(path))),
-        // N1（safe-Opt 链根因收口 2026-12-14）：//zipfs: 面的谓词/大小
-        // 与 exists/isfile/isdirectory 同走挂载表 VFS（oracle 钉形：
-        // 可读文件 readable=1/writable=1/executable=0/owned=1、目录
-        // readable=1/writable=0、size = 文件字节长/目录 0——
-        // tclZipfs VFS 的 access/stat 路由）。
-        "readable" if path.starts_with("//zipfs:") => {
-            Ok(Value::from_bool(interp.zipfs.exists(path)))
+        "readable" => {
+            if let Some(zp) = &zpath {
+                Ok(Value::from_bool(interp.zipfs.exists(zp)))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.readable(path)))
+            }
         }
-        "readable" => Ok(Value::from_bool(interp.host.host_fs.readable(path))),
-        "writable" if path.starts_with("//zipfs:") => {
-            Ok(Value::from_bool(
-                interp.zipfs.exists(path) && !interp.zipfs.is_dir(path),
-            ))
+        "writable" => {
+            if let Some(zp) = &zpath {
+                let ok = interp.zipfs.exists(zp) && !interp.zipfs.is_dir(zp);
+                Ok(Value::from_bool(ok))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.writable(path)))
+            }
         }
-        "writable" => Ok(Value::from_bool(interp.host.host_fs.writable(path))),
-        "executable" => Ok(Value::from_bool(interp.host.host_fs.executable(path))),
+        "executable" => {
+            if zpath.is_some() {
+                Ok(Value::from_bool(false))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.executable(path)))
+            }
+        }
         "owned" => {
-            let owned = interp
-                .host
-                .host_fs
-                .stat_full(path, true)
-                .map(|st| st.owned)
-                .unwrap_or(false);
-            Ok(Value::from_bool(owned))
+            if let Some(zp) = &zpath {
+                Ok(Value::from_bool(interp.zipfs.stat(zp).is_some()))
+            } else {
+                let owned = interp
+                    .host
+                    .host_fs
+                    .stat_full(path, true)
+                    .map(|st| st.owned)
+                    .unwrap_or(false);
+                Ok(Value::from_bool(owned))
+            }
         }
         "type" => {
-            // tclCmdAH.c FileTypeCmd：不存在 = `could not read "<p>": ...`
-            // + POSIX 载荷（filesystem-6.32 空名 ENOENT 钉形）；NUL 名 =
-            // EFAULT 工件。类型按 lstat（link 面）+ mode 位（其余）。
+            if let Some(zp) = &zpath {
+                let st = interp.zipfs.stat(zp).ok_or_else(|| {
+                    zipfs_enoent(interp, format!("could not read \"{}\"", path))
+                })?;
+                return Ok(Value::from_str(if st.is_dir { "directory" } else { "file" }));
+            }
             if path_has_nul(path) {
                 return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
             }
@@ -1688,9 +1983,6 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str("/"))
         }
         "system" => {
-            // 空名 = `unrecognised path` + TCL LOOKUP FILESYSTEM {}
-            //（filesystem-6.30 oracle 钉形）；native FS = "native"
-            //（zipfs 挂载面另案——宿主面恒 native）。
             if path.is_empty() {
                 super::list::set_error_code(interp, ec::TCL_LOOKUP_FILESYSTEM);
                 return Err(Error::runtime(
@@ -1698,7 +1990,11 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::InvalidOp,
                 ));
             }
-            Ok(Value::from_str("native"))
+            if zpath.is_some() {
+                Ok(Value::from_str("zipfs zip"))
+            } else {
+                Ok(Value::from_str("native"))
+            }
         }
         "normalize" => {
             // 链接解析归一（tclPathObj.c TclGetNormalizedPath 对位，
@@ -1711,6 +2007,10 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 污染会随 interned 空串渗入 `file join` 头词）。
             if path.is_empty() {
                 return Ok(Value::empty());
+            }
+            if let Some(zp) = zipfs_path_of(interp, path) {
+                args[2].mark_path_with_norm(&zp);
+                return Ok(Value::from_str(&zp));
             }
             let coarse = normalize_file_path(interp, path);
             // Preserve the normalize arm's error surface for malformed
@@ -1732,22 +2032,12 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if path_has_nul(path) {
                 return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
             }
-            // N1：//zipfs: 面走挂载表（文件 = 字节长；目录 = 0；缺席 =
-            // could-not-read + ENOENT，同宿主形错误词）。
-            if path.starts_with("//zipfs:") {
-                if !interp.zipfs.exists(path) {
-                    super::list::set_error_code(interp, &ec::posix("ENOENT", "no such file or directory"));
-                    return Err(Error::runtime(
-                        format!("could not read \"{}\": no such file or directory", path),
-                        crate::error::ErrorCode::Io,
-                    ));
-                }
-                let n = if interp.zipfs.is_dir(path) {
-                    0
-                } else {
-                    interp.zipfs.resolve(path).map(|b| b.len()).unwrap_or(0)
-                };
-                return Ok(Value::from_int(n as i64));
+            if let Some(zp) = &zpath {
+                let st = interp.zipfs.stat(zp).ok_or_else(|| {
+                    zipfs_enoent(interp, format!("could not read \"{}\"", path))
+                })?;
+                let n = if st.is_dir { 0 } else { st.size.max(0) };
+                return Ok(Value::from_int(n));
             }
             let n = interp.host.host_fs.size(path).map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
@@ -1765,6 +2055,26 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             if path_has_nul(path) {
                 return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
+            if let Some(zp) = &zpath {
+                let st = interp.zipfs.stat(zp).ok_or_else(|| {
+                    zipfs_enoent(interp, format!("could not read \"{}\"", path))
+                })?;
+                if args.len() == 4 {
+                    let secs = match args[3].as_int() {
+                        Some(v) => v,
+                        None => {
+                            super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
+                            return Err(Error::runtime(
+                                format!("expected integer but got \"{}\"", args[3].as_str()),
+                                crate::error::ErrorCode::Generic,
+                            ));
+                        }
+                    };
+                    let _ = secs;
+                    return Err(zipfs_unsupported_op(interp, format!("could not set \"{}\"", path)));
+                }
+                return Ok(Value::from_int(st.mtime));
             }
             if args.len() == 4 {
                 if let Err(e) = interp.host.host_fs.stat_full(path, true) {
@@ -1799,14 +2109,30 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "name ?time?",
                 ));
             }
-            if args.len() == 4 {
-                // file mtime name time —— 设置 mtime（atime 不变）。
-                // 先做**读性存在检查**（oracle `file mtime nosuch 0` =
-                // `could not read "nosuch": ...` 非 could not set——
-                // filesystem-6.17 钉形 2026-12-14）；NUL 名 = EFAULT。
-                if path_has_nul(path) {
-                    return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
+            if let Some(zp) = &zpath {
+                let st = interp.zipfs.stat(zp).ok_or_else(|| {
+                    zipfs_enoent(interp, format!("could not read \"{}\"", path))
+                })?;
+                if args.len() == 4 {
+                    let secs = match args[3].as_int() {
+                        Some(v) => v,
+                        None => {
+                            super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
+                            return Err(Error::runtime(
+                                format!("expected integer but got \"{}\"", args[3].as_str()),
+                                crate::error::ErrorCode::Generic,
+                            ));
+                        }
+                    };
+                    let _ = secs;
+                    return Err(zipfs_unsupported_op(interp, format!("could not set \"{}\"", path)));
                 }
+                return Ok(Value::from_int(st.mtime));
+            }
+            if args.len() == 4 {
                 if let Err(e) = interp.host.host_fs.stat_full(path, true) {
                     return Err(posix_error(interp, format!("could not read \"{}\"", path), &e));
                 }
@@ -1825,20 +2151,58 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 })?;
                 return Ok(Value::from_int(secs));
             }
-            if path_has_nul(path) {
-                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
-            }
             let secs = interp.host.host_fs.mtime(path).map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
             })?;
             Ok(Value::from_int(secs as i64))
         }
         "stat" | "lstat" => {
-            // tclCmdAH.c FileAttrStatCmd（1369-1393）/FileAttrLinkStatCmd：
-            // objc==2（无 varName）→ 结果 = StoreStatData(NULL) 的键值
-            // 列表（f2/X15 普查钉形：`file stat @@` 直接回 13 键列表）。
             if path_has_nul(path) {
                 return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
+            if let Some(zp) = &zpath {
+                let zs = interp.zipfs.stat(zp).ok_or_else(|| {
+                    zipfs_enoent(interp, format!("could not read \"{}\"", path))
+                })?;
+                let mode: i64 = if zs.is_dir { 0o040555 } else { 0o100555 };
+                let ftype = if zs.is_dir { "directory" } else { "file" };
+                let size = if zs.is_dir { 0 } else { zs.size.max(0) };
+                let kv: Vec<Value> = vec![
+                    ("dev", Value::from_int(0)),
+                    ("ino", Value::from_int(0)),
+                    ("nlink", Value::from_int(0)),
+                    ("uid", Value::from_int(0)),
+                    ("gid", Value::from_int(0)),
+                    ("size", Value::from_int(size)),
+                    ("blocks", Value::from_int(0)),
+                    ("blksize", Value::from_int(0)),
+                    ("atime", Value::from_int(zs.mtime)),
+                    ("mtime", Value::from_int(zs.mtime)),
+                    ("ctime", Value::from_int(zs.mtime)),
+                    ("mode", Value::from_int(mode)),
+                    ("type", Value::from_str(ftype)),
+                ]
+                .into_iter()
+                .flat_map(|(k, v)| [Value::from_str(k), v])
+                .collect();
+                if args.len() == 3 {
+                    return Ok(Value::from_list(&kv));
+                }
+                let var_name = args[3].as_str();
+                interp.set_var(&format!("{}(dev)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(ino)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(nlink)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(uid)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(gid)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(size)", var_name), Value::from_int(size))?;
+                interp.set_var(&format!("{}(atime)", var_name), Value::from_int(zs.mtime))?;
+                interp.set_var(&format!("{}(mtime)", var_name), Value::from_int(zs.mtime))?;
+                interp.set_var(&format!("{}(ctime)", var_name), Value::from_int(zs.mtime))?;
+                interp.set_var(&format!("{}(mode)", var_name), Value::from_int(mode))?;
+                interp.set_var(&format!("{}(type)", var_name), Value::from_str(ftype))?;
+                interp.set_var(&format!("{}(blksize)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(blocks)", var_name), Value::from_int(0))?;
+                return Ok(Value::empty());
             }
             let s = interp.host.host_fs.stat_full(path, subcmd != "lstat").map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
@@ -1886,6 +2250,12 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "readlink" => {
+            if zpath.is_some() {
+                return Err(zipfs_unsupported_op(
+                    interp,
+                    format!("could not read link \"{}\"", path),
+                ));
+            }
             // tclsh 原文形状：could not read link "x": <strerror 小写>。
             let target = interp.host.host_fs.read_link(path).map_err(|e| {
                 let text = super::io::io_error_text(&e, "invalid argument");
@@ -1935,6 +2305,21 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // `file delete di\0r` = `error deleting ... bad address`）。
                 if path_has_nul(p) {
                     return Err(nul_efault(interp, format!("error deleting \"{}\"", p)));
+                }
+                if let Some(zp) = zipfs_path_of(interp, p) {
+                    if !interp.zipfs.exists(&zp) {
+                        continue;
+                    }
+                    if interp.zipfs.is_dir(&zp) {
+                        return Err(zipfs_unsupported_op(
+                            interp,
+                            "error deleting unknown file".to_string(),
+                        ));
+                    }
+                    return Err(zipfs_unsupported_op(
+                        interp,
+                        format!("error deleting \"{}\"", zp),
+                    ));
                 }
                 // tclsh: a path that does not exist is no error.
                 if interp.host.host_fs.stat_full(p, false).is_err() {
@@ -2029,6 +2414,12 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     given.to_string()
                 };
+                if zipfs_path_of(interp, src).is_some() || zipfs_path_of(interp, &dst).is_some() {
+                    return Err(zipfs_unsupported_op(
+                        interp,
+                        format!("error renaming \"{}\" to \"{}\"", src, dst),
+                    ));
+                }
                 // NUL 名 = C 侧 rename 工件 EFAULT：源 NUL 报源单独形
                 //（`error renaming "a\0": bad address`）；目标 NUL 报
                 // src→dst 对形（`error renaming "exist1" to "d\0st"`）
@@ -2143,7 +2534,12 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let given = args[args.len() - 1].as_str();
             let multi = nsources > 1;
-            let target_is_dir = interp.host.host_fs.is_dir(given);
+            let given_zip = zipfs_path_of(interp, given);
+            let target_is_dir = if let Some(gz) = &given_zip {
+                interp.zipfs.is_dir(gz)
+            } else {
+                interp.host.host_fs.is_dir(given)
+            };
             if multi && !target_is_dir {
                 return Err(super::list::tcl_err(format!(
                     "error copying: target \"{}\" is not a directory",
@@ -2157,6 +2553,19 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     given.to_string()
                 };
+                let src_zip = zipfs_path_of(interp, src);
+                let dst_zip = zipfs_path_of(interp, &dst);
+                if src_zip.is_some() || dst_zip.is_some() {
+                    zipfs_copy_into(
+                        interp,
+                        force,
+                        src,
+                        src_zip.as_deref(),
+                        &dst,
+                        dst_zip.as_deref(),
+                    )?;
+                    continue;
+                }
                 // NUL 名 = C 侧 copy 工件 EFAULT（源/目标两形，rename 同律
                 // ——oracle `error copying "a\0": bad address` /
                 // `error copying "exist1" to "d\0st"`）。
@@ -2280,6 +2689,22 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let linkname = args[args.len() - 2].as_str();
             let target_word = args[args.len() - 1].as_str();
+            if objc == 1 {
+                if zipfs_path_of(interp, args[2].as_str()).is_some() {
+                    return Err(zipfs_unsupported_op(
+                        interp,
+                        format!("could not read link \"{}\"", args[2].as_str()),
+                    ));
+                }
+            } else if zipfs_path_of(interp, linkname).is_some() {
+                return Err(zipfs_unsupported_op(
+                    interp,
+                    format!(
+                        "could not create new link \"{}\" pointing to \"{}\"",
+                        linkname, target_word
+                    ),
+                ));
+            }
             if objc == 1 {
                 // 查询形：链接内容（readlink）——linkname = args[2]。
                 let qname = args[2].as_str();
@@ -2860,6 +3285,9 @@ fn file_attributes(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "file attributes", 3, args.len(),
             "name ?-option value ...?",
         ));
+    }
+    if let Some(zp) = zipfs_path_of(interp, args[2].as_str()) {
+        return zipfs_file_attributes(interp, &zp, args[2].as_str(), &args[3..]);
     }
     const ATTRS: [&str; 3] = ["-group", "-owner", "-permissions"];
     let attr_table: Vec<String> = ATTRS.iter().map(|s| s.to_string()).collect();
@@ -4443,6 +4871,147 @@ fn glob_quote_prefix(s: &str) -> String {
 }
 
 #[cfg(feature = "file")]
+fn zipfs_glob_rel(full: &str, base: &str) -> String {
+    if base == "//zipfs:/" {
+        full.strip_prefix("//zipfs:/").unwrap_or(full).to_string()
+    } else if let Some(r) = full.strip_prefix(base).and_then(|r| r.strip_prefix('/')) {
+        r.to_string()
+    } else {
+        full.to_string()
+    }
+}
+
+#[cfg(feature = "file")]
+fn zipfs_glob_pat_segs(pattern: &str) -> Vec<String> {
+    let mut segs: Vec<String> = pattern
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    // Resolve literal "."/".." components in simple patterns.
+    let mut out: Vec<String> = Vec::new();
+    for seg in segs.drain(..) {
+        match seg.as_str() {
+            "." => {}
+            ".." => {
+                out.pop();
+            }
+            _ => out.push(seg),
+        }
+    }
+    out
+}
+
+#[cfg(feature = "file")]
+fn zipfs_glob_run(
+    interp: &Interp,
+    directory: Option<&str>,
+    raw_pats: &[String],
+    tails: bool,
+    allow_dir: bool,
+    allow_file: bool,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut push = |s: String| {
+        if seen.insert(s.clone()) {
+            out.push(s);
+        }
+    };
+    for pat in raw_pats {
+        if let Some(dir_raw) = directory {
+            let Some(abs_dir) = zipfs_path_of(interp, dir_raw) else {
+                continue;
+            };
+            let raw_norm = dir_raw.trim_end_matches('/');
+            let raw_prefix = if raw_norm.is_empty() && dir_raw.starts_with('/') {
+                "/"
+            } else {
+                raw_norm
+            };
+            let same = abs_dir == raw_prefix
+                || (raw_prefix == "/" && abs_dir == "//zipfs:/")
+                || (raw_prefix == "//zipfs:/" && abs_dir == "//zipfs:/");
+            let pat_segs = zipfs_glob_pat_segs(pat);
+            for (full, _is_dir) in
+                interp
+                    .zipfs
+                    .glob_match(&abs_dir, &pat_segs, allow_dir, allow_file)
+            {
+                let rel = zipfs_glob_rel(&full, &abs_dir);
+                let rendered = if tails {
+                    rel
+                } else if same {
+                    full
+                } else {
+                    format!("{}/{}", raw_prefix, rel)
+                };
+                push(rendered);
+            }
+        } else {
+            let is_zip_pat = pat.starts_with("//zipfs:")
+                || (!pat.starts_with('/') && interp.zip_cwd.is_some());
+            if !is_zip_pat {
+                continue;
+            }
+            let first_wild = pat
+                .char_indices()
+                .find(|(_, c)| matches!(c, '*' | '?' | '[' | '{'))
+                .map(|(i, _)| i);
+            match first_wild {
+                Some(pos) => {
+                    let slash = pat[..pos].rfind('/');
+                    let cut = slash.map(|i| i + 1).unwrap_or(0);
+                    let raw_dir = &pat[..cut];
+                    let raw_prefix = raw_dir.trim_end_matches('/');
+                    let abs_dir = if raw_dir.is_empty() {
+                        let cwd = interp
+                            .zip_cwd
+                            .clone()
+                            .unwrap_or_else(|| "//zipfs:/".to_string());
+                        crate::zipfs::normalize_zipfs_path(&cwd)
+                    } else if raw_prefix.is_empty() {
+                        "//zipfs:/".to_string()
+                    } else {
+                        zipfs_path_of(interp, raw_prefix)
+                            .unwrap_or_else(|| crate::zipfs::normalize_zipfs_path(raw_prefix))
+                    };
+                    let same = !raw_dir.is_empty()
+                        && abs_dir == crate::zipfs::normalize_zipfs_path(raw_dir);
+                    let pat_segs = zipfs_glob_pat_segs(&pat[cut..]);
+                    for (full, _is_dir) in
+                        interp
+                            .zipfs
+                            .glob_match(&abs_dir, &pat_segs, allow_dir, allow_file)
+                    {
+                        let rel = zipfs_glob_rel(&full, &abs_dir);
+                        let rendered = if raw_prefix.is_empty() {
+                            rel
+                        } else if same {
+                            full
+                        } else {
+                            format!("{}/{}", raw_prefix, rel)
+                        };
+                        push(rendered);
+                    }
+                }
+                None => {
+                    if let Some(zp) = zipfs_path_of(interp, pat) {
+                        if let Some(st) = interp.zipfs.stat(&zp) {
+                            let ok = (st.is_dir && allow_dir) || (!st.is_dir && allow_file);
+                            if ok {
+                                push(pat.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(feature = "file")]
 pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // tclFileName.c Tcl_GlobObjCmd：**无 wrong-args 门**——零 pattern =
     // 选项循环后 i 直达 objc，pattern 循环零迭代 = 空结果（f2/X15
@@ -4681,74 +5250,42 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let want_hidden = types_list.iter().any(|t| t == "hidden");
 
-    // X12/N8（zipfs VFS 面）：`//zipfs:` 直接模式或 `-directory //zipfs:...`
-    // 走挂载表分段 glob（`*` 不跨 `/`），让 vendored `::tclPkgUnknown` 走通。
-    let dir_is_zipfs = directory.as_deref().is_some_and(|d| d.starts_with("//zipfs:"));
-    let any_pat_zipfs = raw_pats.iter().any(|p| p.starts_with("//zipfs:"));
+    // ZipFS VFS glob (`//zipfs:` paths, or relative while virtual cwd
+    // is inside zipfs).
+    let dir_is_zipfs = directory
+        .as_deref()
+        .is_some_and(|d| zipfs_path_of(interp, d).is_some());
+    let any_pat_zipfs = raw_pats.iter().any(|p| {
+        p.starts_with("//zipfs:") || (!p.starts_with('/') && interp.zip_cwd.is_some())
+    });
     if dir_is_zipfs || any_pat_zipfs {
-        let dirs_only = types_list.iter().any(|t| t == "d")
-            && !types_list.iter().any(|t| t == "f");
-        let mut out: Vec<Value> = Vec::new();
-        for pat in &raw_pats {
-            let full = if let Some(d) = &directory {
-                if d.starts_with("//zipfs:") && !pat.starts_with("//zipfs:") {
-                    format!("{}/{}", d.trim_end_matches('/'), pat.trim_start_matches('/'))
-                } else {
-                    pat.clone()
-                }
+        let (allow_dir, allow_file) = if types.is_none() || types_list.is_empty() {
+            (true, true)
+        } else {
+            let ty_d = types_list.iter().any(|t| t == "d");
+            let ty_f = types_list.iter().any(|t| t == "f");
+            if !ty_d && !ty_f {
+                (false, false)
             } else {
-                pat.clone()
-            };
-            if !full.starts_with("//zipfs:") {
-                continue;
+                (ty_d, ty_f)
             }
-            match full.find(|c| c == '*' || c == '?' || c == '[') {
-                Some(pos) => {
-                    let cut = full[..pos].rfind('/').map(|p| p + 1).unwrap_or(0);
-                    let dir = &full[..cut];
-                    let tail = &full[cut..];
-                    for m in interp.zipfs.glob_entries(dir, tail, dirs_only) {
-                        let rendered = if tails {
-                            if let Some(d) = &directory {
-                                let pfx = format!("{}/", d.trim_end_matches('/'));
-                                m.strip_prefix(&pfx).unwrap_or(&m).to_string()
-                            } else {
-                                m
-                            }
-                        } else {
-                            m
-                        };
-                        out.push(Value::from_str(&rendered));
-                    }
-                }
-                None => {
-                    let hit = if dirs_only {
-                        interp.zipfs.is_dir(&full)
-                    } else {
-                        interp.zipfs.exists(&full)
-                    };
-                    if hit {
-                        let rendered = if tails {
-                            if let Some(d) = &directory {
-                                let pfx = format!("{}/", d.trim_end_matches('/'));
-                                full.strip_prefix(&pfx).unwrap_or(&full).to_string()
-                            } else {
-                                full
-                            }
-                        } else {
-                            full
-                        };
-                        out.push(Value::from_str(&rendered));
-                    }
-                }
-            }
-        }
-        // 9.1 glob 契约（oracle 实测 2026-12-10）：无匹配 = 空结果
-        // 不报错（全形——-nocomplain 与否、目录缺位、波浪线皆然）；
-        // pkgMkIndex.test 的 no-files 错误出自 library/package.tcl
-        // 141 的包装，非 glob 本体。
+        };
+        let use_dir = if dir_is_zipfs {
+            directory.as_deref()
+        } else {
+            None
+        };
+        let matches = zipfs_glob_run(
+            interp,
+            use_dir,
+            &raw_pats,
+            tails,
+            allow_dir,
+            allow_file,
+        );
         let _ = nocomplain;
-        return Ok(Value::from_list(&out));
+        let vals: Vec<Value> = matches.into_iter().map(|s| Value::from_str(&s)).collect();
+        return Ok(Value::from_list(&vals));
     }
     // ── 引擎（tclFileName.c DoGlob + TclGlob 尾处理 + tclUnixFile.c
     // TclMatchFiles/NativeMatchType 对位，filename-12/13/14 族 2026-12-14

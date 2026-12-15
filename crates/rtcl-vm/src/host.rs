@@ -722,20 +722,49 @@ impl HostFs for NativeFs {
         atime: Option<i64>,
         mtime: Option<i64>,
     ) -> std::io::Result<()> {
-        use std::fs::FileTimes;
-        let mut ft = FileTimes::new();
-        if let Some(a) = atime {
-            ft = ft.set_accessed(std::time::SystemTime::UNIX_EPOCH
-                + std::time::Duration::from_secs(a.max(0) as u64));
+        #[cfg(unix)]
+        {
+            let c = std::ffi::CString::new(path)
+                .map_err(|_| std::io::Error::from_raw_os_error(22))?;
+            let omit = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: libc::UTIME_OMIT,
+            };
+            let ts = [
+                atime.map_or(omit, |a| libc::timespec {
+                    tv_sec: a.max(0) as libc::time_t,
+                    tv_nsec: 0,
+                }),
+                mtime.map_or(omit, |m| libc::timespec {
+                    tv_sec: m.max(0) as libc::time_t,
+                    tv_nsec: 0,
+                }),
+            ];
+            let rc = unsafe {
+                libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), 0)
+            };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            return Ok(());
         }
-        if let Some(m) = mtime {
-            ft = ft.set_modified(std::time::SystemTime::UNIX_EPOCH
-                + std::time::Duration::from_secs(m.max(0) as u64));
+        #[cfg(not(unix))]
+        {
+            use std::fs::FileTimes;
+            let mut ft = FileTimes::new();
+            if let Some(a) = atime {
+                ft = ft.set_accessed(std::time::SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_secs(a.max(0) as u64));
+            }
+            if let Some(m) = mtime {
+                ft = ft.set_modified(std::time::SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_secs(m.max(0) as u64));
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|f| f.set_times(ft))
         }
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(path)
-            .and_then(|f| f.set_times(ft))
     }
 
     fn read_link(&self, path: &str) -> std::io::Result<String> {

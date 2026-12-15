@@ -19,8 +19,12 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         _ => return Err(Error::wrong_args_with_usage("cd", 1, args.len(), crate::interp::registry::usage("cd"))),
     };
     interp.host.host_fs.cd(&dir).map_err(|e| {
+        let text = super::io::io_error_text(&e, "i/o error");
+        if let Some((_, name)) = e.raw_os_error().and_then(super::io::errno_text) {
+            super::list::set_error_code(interp, &crate::interp::error_code::posix(name, &text));
+        }
         Error::runtime(
-            format!("couldn't change working directory to \"{}\": {}", dir, e),
+            format!("couldn't change working directory to \"{}\": {}", dir, text),
             ErrorCode::Io,
         )
     })?;

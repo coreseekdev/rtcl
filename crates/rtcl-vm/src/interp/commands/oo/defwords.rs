@@ -1257,7 +1257,7 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
             // 对基线。rtcl 的 ProcDef.src_file 缺席 = type proc 形（
             // oracle 非文件面同形）。
             let body_val = &rest[arg_idx + 1];
-            let (prov_file, prov_line) = crate::interp::commands::proc::body_provenance(
+            let (prov_file, prov_line, _src_anchored) = crate::interp::commands::proc::body_provenance(
                 interp,
                 rest.len(),
                 body_val,

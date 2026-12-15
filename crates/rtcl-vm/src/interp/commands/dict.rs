@@ -599,7 +599,11 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let key = args[3].as_str();
             let incr = if args.len() == 5 {
                 args[4].as_int().ok_or_else(|| {
-                    Error::runtime("expected integer", crate::error::ErrorCode::InvalidOp)
+                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
+                    Error::runtime(
+                        crate::value::expected_report("integer", &args[4]),
+                        crate::error::ErrorCode::Generic,
+                    )
                 })?
             } else {
                 1
@@ -614,7 +618,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Some(v) => v.as_int().ok_or_else(|| {
                     super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     Error::runtime(
-                        format!("expected integer but got \"{}\"", v.as_str()),
+                        crate::value::expected_report("integer", v),
                         crate::error::ErrorCode::Generic,
                     )
                 })?,

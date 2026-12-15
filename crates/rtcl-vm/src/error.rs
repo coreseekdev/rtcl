@@ -645,6 +645,9 @@ impl Error {
             Error::Msg(m) if m.starts_with("expected floating-point number but got") => {
                 "TCL VALUE NUMBER".to_string()
             }
+            Error::Msg(m) if m.starts_with("expected integer but got") => {
+                "TCL VALUE NUMBER".to_string()
+            }
             // tclsh's variable errors (tclVar.c): a variable that is not
             // found, an array read as an element target (`$b(0)`), a
             // dangling link or a missing namespace blame the base name —

@@ -547,6 +547,7 @@ pub(crate) fn process_events(
     interp: &mut Interp,
     idle_only: bool,
     mut errors: Option<&mut Vec<String>>,
+    stop_on_hit: bool,
 ) -> Result<usize> {
     let now = now_ms(interp);
     let mut fired = 0usize;
@@ -566,6 +567,13 @@ pub(crate) fn process_events(
             }
             fired += 1;
             fire_owned(interp, &ev, errors.as_deref_mut());
+            // A vwait whose variable just changed returns after this one
+            // event; remaining batch events stay queued for the next
+            // vwait/update (tclsh Tcl_DoOneEvent loop semantics —
+            // socket-3.2's three sequential vwaits).
+            if stop_on_hit && stop_fired(interp) {
+                break;
+            }
             continue;
         }
 
@@ -607,6 +615,9 @@ pub(crate) fn process_events(
         let _ = wc_result;
         if let Some(code) = exited {
             return Err(crate::error::Error::exit(Some(code)));
+        }
+        if stop_on_hit && stop_fired(interp) {
+            break;
         }
     }
     requeue_batch();

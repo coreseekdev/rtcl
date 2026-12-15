@@ -3066,6 +3066,25 @@ impl Interp {
         if let Some(e) = self.const_write_err(name) {
             return Err(e);
         }
+        // Tcl_Main's `Tcl_LinkVar(interp, "tcl_interactive", &is.tty,
+        // TCL_LINK_BOOLEAN)` write validation (main-5.1): a write to the
+        // linked global must parse as a Tcl boolean; the raw text is still
+        // stored (oracle reads back `yes`), and the live flag follows it.
+        if self.interactive_link.is_some()
+            && !name.contains('(')
+            && matches!(self.resolve_loc(name), VarLoc::Global(ref g) if g == "tcl_interactive")
+        {
+            match value.as_bool() {
+                Some(b) => self.interactive_link = Some(b),
+                None => {
+                    crate::interp::commands::list::set_error_code(self, ec::TCL_WRITE_VARNAME);
+                    return Err(Error::runtime(
+                        "can't set \"tcl_interactive\": variable must have boolean value",
+                        ErrorCode::Generic,
+                    ));
+                }
+            }
+        }
         // 顶层 slot 单元（C2'）：ts 分支——标量写 / 数组-标量归属 /
         // ::-leaf 写（顶层槽 = 全局）。
         // E 批守卫补：ts 装配后注册的 trace 宿主（vm_exec 的 top_active

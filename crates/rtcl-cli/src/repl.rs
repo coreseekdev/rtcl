@@ -50,6 +50,24 @@ impl ReplInput {
         self.buffer.clear();
     }
 
+    /// Tcl_Main stdin loop's line feed (tclMain.c): append the line and a
+    /// `\n` *before* the completion check ([Bug 1775878] — a trailing
+    /// backslash is a line continuation once the newline is present), then
+    /// strip the final newline from the completed command.
+    pub fn feed_tcl_main(&mut self, line: &str) -> Option<String> {
+        self.buffer.push_str(line);
+        self.buffer.push('\n');
+        if rtcl_parser::is_complete(&self.buffer) {
+            let mut s = std::mem::take(&mut self.buffer);
+            if s.ends_with('\n') {
+                s.pop();
+            }
+            Some(s)
+        } else {
+            None
+        }
+    }
+
     /// Push one line (no trailing newline).  Returns the completed script
     /// and resets, or `None` while the input is still open.  Continuation
     /// lines join with `\n`, matching tclsh.

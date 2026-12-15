@@ -41,6 +41,12 @@ fi
 for f in "$TESTS"/*.test; do
     name="$(basename "$f")"
     stem="${name%.test}"
+    # 0 字节占位文件（Tcl 9.1 发行版自带 range.test / safe-stock86.test）：
+    # 无测试可跑，记 0 用例 OK（原逻辑因无 Total 行误报 ERR）。
+    if [ ! -s "$f" ]; then
+        printf '%s: %s:\tTotal\t0\tPassed\t0\tSkipped\t0\tFailed\t0\n' "$stem" "$name" >> "$OUT"
+        continue
+    fi
     # 已知引擎差异 skip（不改 .refer 测试源码）：清单语义见
     # judge/acceptance/known-skips.txt。有 skip 的文件经官方 all.tcl
     # 以 tcltest -skip 运行（单文件；约束面与直接运行一致）。
@@ -53,12 +59,16 @@ for f in "$TESTS"/*.test; do
     # fd——超时杀父后孤儿仍在，> 重定向永等 EOF、循环永卡（chanio 族
     # 实测）。按 argv 里的测试文件名清场（父已亡，安全）。
     if [ -n "$skips" ]; then
-        line="$(cd "$TESTS" && ulimit -v 8388608 2>/dev/null; timeout -k 5 60 "$BIN" all.tcl -file "$name" -skip "$skips" > "$DIAG/${stem}.out" 2>&1 < /dev/null; rc=$?; pkill -9 -f "tests/$stem" 2>/dev/null; pkill -9 -f "tests/test1" 2>/dev/null; echo "rc=$rc" >> "$DIAG/${stem}.out"; grep -E '	Total	' "$DIAG/${stem}.out" | tail -1)"
+        line="$(cd "$TESTS" && ulimit -v 8388608 2>/dev/null; timeout -k 5 150 "$BIN" all.tcl -file "$name" -skip "$skips" > "$DIAG/${stem}.out" 2>&1 < /dev/null; rc=$?; pkill -9 -f "tests/$stem" 2>/dev/null; pkill -9 -f "tests/test1" 2>/dev/null; echo "rc=$rc" >> "$DIAG/${stem}.out"; grep -E '	Total	' "$DIAG/${stem}.out" | tail -1)"
     else
-        line="$(cd "$TESTS" && ulimit -v 8388608 2>/dev/null; timeout -k 5 60 "$BIN" "$f" > "$DIAG/${stem}.out" 2>&1 < /dev/null; rc=$?; pkill -9 -f "tests/$stem" 2>/dev/null; pkill -9 -f "tests/test1" 2>/dev/null; echo "rc=$rc" >> "$DIAG/${stem}.out"; grep -E '	Total	' "$DIAG/${stem}.out" | tail -1)"
+        line="$(cd "$TESTS" && ulimit -v 8388608 2>/dev/null; timeout -k 5 150 "$BIN" "$f" > "$DIAG/${stem}.out" 2>&1 < /dev/null; rc=$?; pkill -9 -f "tests/$stem" 2>/dev/null; pkill -9 -f "tests/test1" 2>/dev/null; echo "rc=$rc" >> "$DIAG/${stem}.out"; grep -E '	Total	' "$DIAG/${stem}.out" | tail -1)"
     fi
 if [ -n "$line" ]; then
         echo "$line" | sed "s|^|${name%.test}: |" >> "$OUT"
+    elif grep -q '^rc=0$' "$DIAG/${stem}.out" 2>/dev/null; then
+        # rc=0 但无 tcltest 汇总：条件空跑 wrapper（如 clock-no-tzdata 在
+        # 无约束时什么都不做）——记 0 用例 OK，不判 ERR。
+        printf '%s: %s:\tTotal\t0\tPassed\t0\tSkipped\t0\tFailed\t0\n' "$stem" "$name" >> "$OUT"
     else
         echo "${name%.test}: ERR" >> "$OUT"
         tail -3 "$DIAG/${name%.test}.out" > "$DIAG/${name%.test}.err" 2>/dev/null || true

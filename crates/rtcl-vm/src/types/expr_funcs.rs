@@ -67,19 +67,9 @@ pub fn strict_bool(v: &Value) -> Result<bool> {
     if let Some(b) = bool_from_string(v.as_str()) {
         return Ok(b);
     }
-    // A multi-element list value keeps the unquoted `a list` form
-    // (`if {$x} {}` with x={1 2} → expected boolean value but got a
-    // list); everything else quotes the text.
-    if crate::value::parse_list_full(v.as_str())
-        .map(|l| l.len() > 1)
-        .unwrap_or(false)
-    {
-        return Err(Error::Msg("expected boolean value but got a list".to_string()));
-    }
-    Err(Error::Msg(format!(
-        "expected boolean value but got \"{}\"",
-        v.as_str()
-    )))
+    // TclSetBooleanFromAny 报错尾注：多元素合法列表（或无串表示）→
+    // `a list`；否则引原文（TclStrToD formaterr 同一 value_report 律）。
+    Err(Error::Msg(crate::value::expected_report("boolean value", v)))
 }
 
 /// Operand coercion for unary `!`: accepts the same values as
@@ -93,7 +83,7 @@ pub fn strict_bool(v: &Value) -> Result<bool> {
 /// ≥2 词 → `but got a list`，否则引原文——`hypot("a b", 2)` /
 /// `isqrt([lseq 1 3])` 钉形）。
 fn value_arg_err(expected: &str, v: &Value) -> Error {
-    Error::Msg(crate::value::value_report(expected, v.as_str()))
+    Error::Msg(crate::value::expected_report(expected, v))
 }
 
 pub(crate) fn not_operand(v: &Value) -> Result<bool> {
@@ -397,12 +387,7 @@ fn int_arg_32(v: &Value) -> Result<i32> {
         Some(IntRep::Big(b)) => i64::try_from(b.clone()).map_err(|_| {
             Error::Msg("integer value too large to represent".to_string())
         })?,
-        None => {
-            return Err(Error::Msg(format!(
-                "expected integer but got \"{}\"",
-                v.as_str()
-            )))
-        }
+        None => return Err(value_arg_err("integer", v)),
     };
     if l < i32::MIN as i64 || l > u32::MAX as i64 {
         return Err(Error::Msg(

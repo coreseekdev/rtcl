@@ -13,68 +13,40 @@ use crate::error::{Error, Result};
 use crate::interp::Interp;
 use crate::value::Value;
 
-/// `testbytestring hexEscapes` — tclTest.c：从 `\xNN` 转义序列创建
-/// 字节串（不需合法 UTF-8——字节级操作面，binary.test/string 测试
-/// 的字节保真依赖）。
-pub fn cmd_testbytestring(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+/// `testbytestring bytearray` — tclTest.c TestbytestringCmd:
+/// `Tcl_GetBytesFromObj` 取字节（串表示逐码点必须 ≤0xff，否则报
+/// `expected code point values below 0xff but value at byte offset <n>
+/// was 0x<cp>`——offset = 已产出的字节数/码点数，tclBinary.c
+/// MakeByteArray），再 `Tcl_NewStringObj(p, n)` 回落为带原始字节载荷
+/// 的字符串值（lenient 串形 + raw bytes rep）。
+pub fn cmd_testbytestring(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(Error::wrong_args_with_usage(
             args[0].as_str(),
             2,
             args.len(),
-            "hexEscapes",
+            "bytearray",
         ));
     }
-    // 输入按**字节**扫描：byte-array 实参取其原始字节（不重编码），
-    // 普通字符串取 UTF-8 串表示字节——tclTest.c 同层面对字节串解析
-    // \xNN；其余字节原样通过。>0xFF 码点报
-    // `expected code point values below 0xff but value at byte offset <i>
-    // was 0x<cp>`（EC TCL VALUE BYTES——encoding-24.16 钉形 2026-12-14；
-    // offset = 源 UTF-8 字节偏，与 encoding convertfrom 的 GetBytes
-    // 判废同一机制族）。
-    let raw: Vec<u8> = match args[1].bytes_rep() {
-        Some(b) => b.to_vec(),
-        None => {
-            let s = args[1].as_str();
-            for (bi, c) in s.char_indices() {
-                let cp = rtcl_unicode::surrogate_from_internal(c)
-                    .unwrap_or_else(|| c as u32);
-                if cp > 0xFF {
-                    return Err(Error::Msg(format!(
-                        "expected code point values below 0xff but value at byte offset {bi} was 0x{cp:x}"
-                    )));
-                }
-            }
-            s.as_bytes().to_vec()
+    let s = args[1].as_str();
+    let mut out_idx = 0usize;
+    for c in s.chars() {
+        let cp = rtcl_unicode::surrogate_from_internal(c).unwrap_or_else(|| c as u32);
+        if cp > 0xFF {
+            crate::interp::commands::list::set_error_code(
+                interp,
+                "TCL VALUE BYTES",
+            );
+            return Err(Error::Msg(format!(
+                "expected code point values below 0xff but value at byte offset {out_idx} was 0x{cp:x}"
+            )));
         }
-    };
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < raw.len() {
-        if raw[i] == b'\\' && i + 1 < raw.len() && raw[i + 1] == b'x' {
-            i += 2;
-            let mut byte = 0u8;
-            let mut digits = 0;
-            while i < raw.len() && digits < 2 {
-                if let Some(d) = (raw[i] as char).to_digit(16) {
-                    byte = byte * 16 + d as u8;
-                    i += 1;
-                    digits += 1;
-                } else {
-                    break;
-                }
-            }
-            if digits > 0 {
-                out.push(byte);
-            }
-        } else {
-            out.push(raw[i]);
-            i += 1;
-        }
+        out_idx += 1;
     }
-    // 原始字节 → **字符串载荷** 值（tclTest.c 造的是带非法 UTF-8 的
-    // 字符串对象——串面走 Tcl_UtfToUniChar 宽容律，字节面 bytes_rep
-    // 取原始字节；encoding-24.17 钉形 2026-12-14）。
+    let out: Vec<u8> = match args[1].bytes_rep() {
+        Some(b) => b.to_vec(),
+        None => s.chars().map(|c| c as u8).collect(),
+    };
     Ok(Value::from_string_bytes(out))
 }
 
@@ -104,7 +76,7 @@ pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// 标识覆写（unix/windows 切换——路径分隔符等平台面测试依赖）。
 /// rtcl 承载 = 无操作（平台恒 unix；oracle 同值——unix 平台覆写无
 /// 可观测差）。rtcl 主机面非虚拟化平台。
-pub fn cmd_testsetplatform(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+pub fn cmd_testsetplatform(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(Error::wrong_args_with_usage(
             args[0].as_str(),
@@ -114,13 +86,36 @@ pub fn cmd_testsetplatform(_interp: &mut Interp, args: &[Value]) -> Result<Value
         ));
     }
     let p = args[1].as_str();
-    if p != "unix" && p != "windows" {
-        return Err(Error::Msg(format!(
-            "bad platform \"{}\": must be unix, or windows",
-            p
-        )));
+    // tclTest.c TestsetplatformCmd: strncmp against the full names, so any
+    // prefix of "unix" / "windows" is accepted (`testsetplatform win`).
+    if "unix".starts_with(p) {
+        interp.virtual_platform_windows = false;
+    } else if "windows".starts_with(p) {
+        interp.virtual_platform_windows = true;
+    } else {
+        return Err(Error::Msg(
+            "unsupported platform: should be one of unix, or windows".to_string(),
+        ));
     }
-    Ok(Value::from_str(p))
+    Ok(Value::empty())
+}
+
+/// `testgetplatform` — tclTest.c TestgetplatformCmd: returns the current
+/// (possibly test-switched) platform name.
+pub fn cmd_testgetplatform(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() != 1 {
+        return Err(Error::wrong_args_with_usage(
+            args[0].as_str(),
+            1,
+            args.len(),
+            "",
+        ));
+    }
+    Ok(Value::from_str(if interp.virtual_platform_windows {
+        "windows"
+    } else {
+        "unix"
+    }))
 }
 
 /// `testbytelength string` — 字节长度（非字符长度——binary 面的字

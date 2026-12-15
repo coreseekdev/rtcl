@@ -763,6 +763,7 @@ static CMD_TABLE_TEST_SUPPORT: &[CmdEntry] = &[
     CmdEntry { name: "testbytestring", func: crate::interp::test_support::cmd_testbytestring, cat: Standard, cmd_id: None, usage: "hexEscapes", help: "Create byte string from escapes" },
     CmdEntry { name: "testevalex", func: crate::interp::test_support::cmd_testevalex, cat: Standard, cmd_id: None, usage: "script ?global?", help: "Eval in compiled context" },
     CmdEntry { name: "testsetplatform", func: crate::interp::test_support::cmd_testsetplatform, cat: Standard, cmd_id: None, usage: "platform", help: "Set platform type" },
+    CmdEntry { name: "testgetplatform", func: crate::interp::test_support::cmd_testgetplatform, cat: Standard, cmd_id: None, usage: "", help: "Get platform type" },
     CmdEntry { name: "testbytelength", func: crate::interp::test_support::cmd_testbytelength, cat: Standard, cmd_id: None, usage: "string", help: "Byte length" },
 ];
 

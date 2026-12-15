@@ -114,6 +114,52 @@ pub(crate) fn is_object_command_key(interp: &Interp, key: &str) -> bool {
     interp.oo.obj_contains(key)
 }
 
+/// tcl::unsupported::disassemble/getbytecode 的 OO 校验/取体助手
+/// （compile-18.13-18.58）：对象/类解析沿用 info object/class 同源。
+pub(crate) fn bytecode_lookup_object(interp: &Interp, typed: &str) -> Option<String> {
+    resolve::resolve_object_key(interp, typed).map(|s| s.to_string())
+}
+
+pub(crate) fn bytecode_lookup_class(
+    interp: &mut Interp,
+    typed: &str,
+) -> Result<String> {
+    info::resolve_class_arg(interp, typed)
+}
+
+pub(crate) fn bytecode_class_method_body(
+    interp: &Interp,
+    key: &str,
+    meth: &str,
+) -> Option<String> {
+    info::class_method_def(interp, key, meth)
+        .map(|d| interp.oo.name_of(d.body).to_string())
+}
+
+pub(crate) fn bytecode_obj_method_body(
+    interp: &Interp,
+    key: &str,
+    meth: &str,
+) -> Option<String> {
+    if let Some(o) = interp.oo.obj_get(key) {
+        if let Some((_, d)) = o.methods().iter().find(|(n, _)| n == meth) {
+            return Some(interp.oo.name_of(d.body).to_string());
+        }
+    }
+    info::class_method_def(interp, key, meth)
+        .map(|d| interp.oo.name_of(d.body).to_string())
+}
+
+pub(crate) fn bytecode_ctor_dtor_body(
+    interp: &Interp,
+    key: &str,
+    ctor: bool,
+) -> Option<String> {
+    let cp = interp.oo.class_of(key)?;
+    let m = if ctor { cp.constructor.as_ref() } else { cp.destructor.as_ref() }?;
+    Some(interp.oo.name_of(m.body).to_string())
+}
+
 fn register_object_command(interp: &mut Interp, key: &str, func: crate::command::CommandFunc) {
     // X5 facet 迁移：对象命令注册面 = objects 子表（`info cmdtype`
     // = `object` 族）——原 commands 表混装 object/native 两 facet 的

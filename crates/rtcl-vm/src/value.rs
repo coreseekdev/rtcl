@@ -3552,6 +3552,13 @@ impl Value {
     fn as_float_from_string(&self) -> Option<f64> {
         let s = self.to_str();
         let s = s.trim();
+        // TclParseNumber：NaN(<hex>) 十六进制 payload（tclStrToD.c
+        // sNANPAREN/sNANHEX：1..13 位十六进制，期间允许空白，payload 取
+        // 低 51 位 OR (0x7FF8 << 48)|sign——binary-63.3/63.4）。
+        if let Some(f) = Self::parse_nan_payload(s) {
+            self.cache_float_rep(f);
+            return Some(f);
+        }
         let f = match s.to_ascii_lowercase().as_str() {
             "inf" | "infinity" => f64::INFINITY,
             "-inf" | "-infinity" => f64::NEG_INFINITY,
@@ -3588,6 +3595,55 @@ impl Value {
             (*p).rep_payload = f.to_bits();
         }
     }
+
+/// `NaN(hexpayload)` 解析（tclStrToD.c sNAN 状态机）：可选符号 +
+/// 大小写不敏感 NaN + 括号内 1..13 位十六进制（允许空白）+ `)`；其余
+/// 形态 None（NaN() / 14 位 / 非法字符 / 未闭合）。
+fn parse_nan_payload(s: &str) -> Option<f64> {
+    let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, s)
+    };
+    let b = rest.as_bytes();
+    if b.len() < 4 || !b[..3].eq_ignore_ascii_case(b"nan") || b[3] != b'(' {
+        return None;
+    }
+    let mut i = 4usize;
+    let mut digits = 0usize;
+    let mut val: u64 = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b')' {
+            if digits == 0 || !rest[i + 1..].trim().is_empty() {
+                return None;
+            }
+            let mask = (1u64 << 51) - 1;
+            let start = if neg { 0x8000 | 0x7FF8 } else { 0x7FF8 };
+            let bits = (start << 48) | (val & mask);
+            return Some(f64::from_bits(bits));
+        }
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let d = match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            b'A'..=b'F' => c - b'A' + 10,
+            _ => return None,
+        };
+        if digits >= 13 {
+            return None;
+        }
+        val = (val << 4) | d as u64;
+        digits += 1;
+        i += 1;
+    }
+    None
+}
 
     pub fn as_float_rep(&self) -> Option<f64> {
         if self.is_imm() {
@@ -4498,6 +4554,18 @@ pub fn value_report(expected: &str, s: &str) -> String {
         format!("expected {} but got a list", expected)
     } else {
         format!("expected {} but got \"{}\"", expected, s)
+    }
+}
+
+/// TclParseNumber/TclSetBooleanFromAny 的类型感知报错尾注（按 Value）：
+/// `!bytes`（无串表示）→ `but got a list`；否则走 [`value_report`]
+/// （TclStrToD.c formaterr 的 `!bytes || (MaxListLength>1 &&
+/// SplitList==OK)` 双闸）。
+pub(crate) fn expected_report(expected: &str, v: &Value) -> String {
+    if v.lacks_str_rep() {
+        format!("expected {} but got a list", expected)
+    } else {
+        value_report(expected, v.as_str())
     }
 }
 

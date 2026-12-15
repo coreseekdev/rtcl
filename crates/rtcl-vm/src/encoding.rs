@@ -1907,12 +1907,14 @@ mod table {
             if prof == EncProfile::Strict {
                 for (char_ordinal, c) in text.chars().enumerate() {
                     let u0 = rtcl_unicode::surrogate_from_internal(c).unwrap_or(c as u32);
-                    let hit = u0 != 0
-                        && u0 <= 0xFFFF
-                        && self
-                            .subs
-                            .iter()
-                            .any(|(_, t)| t.from.get(&(u0 as u16)).copied().unwrap_or(0) != 0);
+                    // NUL（U+0000）恒可编码（表 from 查 0 会得 miss 哨兵，
+                    // 旧逻辑把它误判不可编码——iso2022-jp convertto \x00）。
+                    let hit = u0 == 0
+                        || (u0 <= 0xFFFF
+                            && self
+                                .subs
+                                .iter()
+                                .any(|(_, t)| t.from.get(&(u0 as u16)).copied().unwrap_or(0) != 0));
                     if !hit {
                         let prefix: String =
                             text.chars().take(char_ordinal).collect();
@@ -3045,7 +3047,7 @@ mod tests {
     fn first_unencodable_bridge_char_faces() {
         // g2 钉形（oracle 通道 strict 写 2026-12-14）：桥字符（孤立代理
         // 内部平移 E000）在除 cesu-8 外全部面判废，位次 = 桥字符字节位。
-        let text = "A\u{E000}B";
+        let text = "A\u{F0000}B";
         assert_eq!(first_unencodable(text, "utf-8"), Some(1));
         assert_eq!(first_unencodable(text, "utf-16le"), Some(1));
         assert_eq!(first_unencodable(text, "utf-16be"), Some(1));
@@ -3056,13 +3058,13 @@ mod tests {
         assert_eq!(first_unencodable("\u{1F600}", "utf-8"), None);
         assert_eq!(first_unencodable("A", "utf-8"), None);
         // ucs-2 组合：桥在前出桥位、星形在前出星形位。
-        assert_eq!(first_unencodable("\u{1F600}\u{E000}", "ucs-2be"), Some(0));
+        assert_eq!(first_unencodable("\u{1F600}\u{F0000}", "ucs-2be"), Some(0));
     }
 
     #[test]
     fn encode_cont_prof_bridge_byte_forms() {
         // oracle 出字表（g2_chan_surrogate_write 2026-12-14 逐字节）。
-        let br = "\u{E000}"; // 桥字符（D800）
+        let br = "\u{F0000}"; // 桥字符（D800）
         assert_eq!(encode_cont_prof(br, "utf-8", true, "tcl8"), b"\xed\xa0\x80");
         assert_eq!(encode_cont_prof(br, "utf-8", true, "replace"), b"\xef\xbf\xbd");
         assert_eq!(encode_cont_prof(br, "utf-16le", true, "tcl8"), b"\x00\xd8");
@@ -3099,7 +3101,7 @@ mod tests {
         }
         // 混合段：前缀 A + 桥 + B 分段拼接同整段。
         assert_eq!(
-            encode_cont_prof("A\u{E000}B", "utf-8", true, "tcl8"),
+            encode_cont_prof("A\u{F0000}B", "utf-8", true, "tcl8"),
             b"A\xed\xa0\x80B"
         );
     }

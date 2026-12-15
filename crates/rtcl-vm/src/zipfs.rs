@@ -20,6 +20,9 @@ use std::rc::Rc;
 /// 一个挂载卷：挂载根 + 解压后的文件树（相对路径 → 内容）。
 pub struct ZipMount {
     pub root: String,
+    /// Source path (normalized absolute) or `"Memory Buffer"` for mountdata;
+    /// `zipfs mount <mountpoint>` returns this.
+    pub target: String,
     /// ARCH-TODO F1（2026-12-06）：值 = 'static 字节切片——blob 面直切
     /// BLOB（零拷贝零分配），运行时面（zipfs mountdata）Box::leak。
     /// 卷生命周期 = 进程级（oracle zipfs 同形），泄漏以卷大小为界。
@@ -28,6 +31,21 @@ pub struct ZipMount {
     /// 进程级物化一次，每 Interp 挂载 = Rc 引用计数一跳（原每 Interp
     /// 844 键重建 BTreeMap）；unmount = 丢引用，卷间隔离不变。
     pub files: Rc<BTreeMap<String, &'static [u8]>>,
+}
+
+/// Canonicalize a zipfs mount point: `""` / `"/"` → `//zipfs:/`,
+/// `"foo"` / `"/foo"` / `"//zipfs:/foo"` → `//zipfs:/foo`.
+pub fn normalize_mountpoint(root: &str) -> String {
+    let mut r = root;
+    if let Some(rest) = r.strip_prefix("//zipfs:") {
+        r = rest;
+    }
+    let rel = r.trim_start_matches('/');
+    if rel.is_empty() {
+        "//zipfs:/".to_string()
+    } else {
+        format!("//zipfs:/{}", rel)
+    }
 }
 
 #[derive(Default)]
@@ -165,29 +183,49 @@ impl ZipFs {
     /// 后只读；调用方可用共享表（标准库卷——进程级物化一次）或一次性
     /// 表（`zipfs mount` 运行时解析面）包 `Rc::new` 传入。
     pub fn mount_tree(&mut self, root: &str, files: Rc<BTreeMap<String, &'static [u8]>>) {
-        // 归一化：容忍 "//zipfs:/X"、"X"（含前导斜杠）——恒存
-        // "//zipfs:/<rel>"。
-        let rel = root
-            .trim_start_matches('/')
-            .trim_start_matches("zipfs:/")
-            .trim_start_matches('/');
-        let root = format!("//zipfs:/{}", rel);
-        // 先卸同名卷（重挂载语义）。
+        let norm = normalize_mountpoint(root);
+        self.mount_tree_target(&norm, files, &norm);
+    }
+
+    pub fn mount_tree_target(
+        &mut self,
+        root: &str,
+        files: Rc<BTreeMap<String, &'static [u8]>>,
+        target: &str,
+    ) {
+        let root = normalize_mountpoint(root);
         self.mounts.retain(|m| m.root != root);
         self.mounts.push(ZipMount {
             root,
+            target: target.to_string(),
             files,
         });
     }
 
+    /// Target of the mount at `mountpoint` (exact canonical match), if any.
+    pub fn mount_target(&self, mountpoint: &str) -> Option<&str> {
+        let norm = normalize_mountpoint(mountpoint);
+        self.mounts
+            .iter()
+            .find(|m| m.root == norm)
+            .map(|m| m.target.as_str())
+    }
+
+    pub fn is_mounted(&self, mountpoint: &str) -> bool {
+        self.mount_target(mountpoint).is_some()
+    }
+
+    /// Alternating mountpoint/target pair list (`zipfs mount` with no args).
+    pub fn mount_pairs(&self) -> Vec<(String, String)> {
+        self.mounts
+            .iter()
+            .map(|m| (m.root.clone(), m.target.clone()))
+            .collect()
+    }
+
     /// 卸载（卷根精确匹配）；返回是否确有卷被卸。
     pub fn unmount(&mut self, root: &str) -> bool {
-        let norm = format!(
-            "//zipfs:/{}",
-            root.trim_start_matches('/')
-                .trim_start_matches("zipfs:/")
-                .trim_start_matches('/')
-        );
+        let norm = normalize_mountpoint(root);
         let n = self.mounts.len();
         self.mounts.retain(|m| m.root != norm);
         self.mounts.len() != n

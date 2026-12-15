@@ -104,6 +104,11 @@ pub(crate) struct ProcDef {
     /// X15/info-30（oracle 续行律 2026-12-08）：编译体 = RAW 词内容
     /// （body = braced 字面量内文）——info body 渲染 = cooked 分离。
     pub body_braced: bool,
+    /// Body 源锚是否来自**当前命令的词面字面体**（body_provenance path A
+    /// ——直接 `proc x {} {}` / eval braced / tailcall 延续 caller 帧）；
+    /// 经值转发（wrapper `proc $n $a $b` 的 line_la path B）为 false——
+    /// getbytecode proc 的 initiallinenumber/sourcefile 依此（compile-18.28.*）。
+    pub src_anchored: bool,
     /// TIP #280 invisible continuation-line offsets for `self.body` (`None`
     /// when body has no collapsed `\<newline>`s).
     pub body_cl: Option<Rc<[u32]>>,
@@ -969,6 +974,13 @@ pub struct Interp {
     /// None = 缺省面（::tcl::Bgerror / stderr 转储）。事件回调错误时
     /// 在席即分发 prefix + (msg, options)——stderr 转储被顶替。
     pub(crate) bgerror_handler: Option<String>,
+    /// Tcl_Main's `Tcl_LinkVar(..., "tcl_interactive", ..., TCL_LINK_BOOLEAN)`:
+    /// `Some(live)` while the variable is linked to the main loop's tty
+    /// state (CLI stdin loop).  `None` in embedded/library interpreters.
+    pub(crate) interactive_link: Option<bool>,
+    /// tclTest.c `testsetplatform` virtual platform switch (TclGetPlatform):
+    /// false = unix (native), true = windows (path-semantics tests).
+    pub(crate) virtual_platform_windows: bool,
     /// TIP #3xx `interp debug -frame` 单向开关位（oracle ChildDebugCmd
     /// 律 2026-12-15）：置 1 后关不掉（`-frame 0` 静默忽略）；子 interp
     /// 创建时继承 `TCL_INTERP_DEBUG_FRAME` 环境变量（在席即 1——oracle
@@ -1235,6 +1247,8 @@ impl Interp {
             cur_owner_line_abs: 0,
             eval_base_abs: 0,
             bgerror_handler: None,
+            interactive_link: None,
+            virtual_platform_windows: false,
             debug_frame: std::env::var_os("TCL_INTERP_DEBUG_FRAME").is_some(),
             resource_limits: components::InterpResourceLimits::default(),
             eval_depth: 0,
@@ -1773,6 +1787,55 @@ impl Interp {
     }
 
 
+
+    /// The try twin of [`Self::inline_catch_dispatch`]: a compiled
+    /// `try body ...` shape adds no runtime command level (tclsh emits
+    /// inline exception range opcodes; TclCompileTryCmd).
+    pub(crate) fn inline_try_dispatch(&self, args: &[Value]) -> bool {
+        if self.syms.borrow().get(self.current_namespace) != "::" {
+            return false;
+        }
+        let name = args.first().map(|v| v.as_str()).unwrap_or("");
+        if name != "try" && name != "::try" {
+            return false;
+        }
+        if !self.word_is_plain_literal(0, name) {
+            return false;
+        }
+        if self.cmd.proc_contains("try") || self.cmd.ensemble_get("try").is_some() {
+            return false;
+        }
+        let Some(f) = self.cmd.builtin_get("try") else {
+            return false;
+        };
+        std::ptr::fn_addr_eq(
+            f,
+            crate::interp::commands::control::cmd_try as crate::command::CommandFunc,
+        ) && crate::interp::commands::control::try_inlines(args)
+    }
+
+    /// Level-skip verdict for a resolved builtin dispatch (`catch` / `try`
+    /// inline shapes do not occupy a Tcl `numLevels` slot).
+    pub(crate) fn inline_builtin_level_skip(
+        &self,
+        f: crate::command::CommandFunc,
+        args: &[Value],
+    ) -> bool {
+        if self.syms.borrow().get(self.current_namespace) != "::" {
+            return false;
+        }
+        std::ptr::fn_addr_eq(
+            f,
+            crate::interp::commands::control::cmd_catch as crate::command::CommandFunc,
+        ) && crate::interp::commands::control::catch_inlines(args, !self.frames.is_empty())
+            || std::ptr::fn_addr_eq(
+                f,
+                crate::interp::commands::control::cmd_try as crate::command::CommandFunc,
+            ) && args
+                .first()
+                .is_some_and(|v| self.word_is_plain_literal(0, v.as_str()))
+                && crate::interp::commands::control::try_inlines(args)
+    }
 
     /// Tier1 折叠代（只读）。Tier1 命令（`set`/`if`/`while`/…，PR#2 起
     /// 含 `lappend` 与宿主注册命令）被编译单元内联折叠，任何同名命令
@@ -3267,6 +3330,96 @@ impl Interp {
             None => Ok(None),
         }
     }
+
+    /// Tcl_Main stdin command loop's read: distinguishes a delivered line,
+    /// true EOF, and `Tcl_InputBlocked` (non-blocking stdin with no data —
+    /// the main loop retries, main-5.2).
+    pub fn read_script_line_stdin_state(&mut self) -> std::io::Result<StdinRead> {
+        if !self.channels.contains("stdin") {
+            return Ok(StdinRead::Eof);
+        }
+        match self.channels.channel_ctx_mut("stdin") {
+            Some((mut ch, mut cfg)) => {
+                match crate::channel::channel_read_line_cfg(&mut *ch, &mut *cfg) {
+                    Ok(Some(line)) => Ok(StdinRead::Line(line)),
+                    Ok(None) => {
+                        if ch.input_blocked() && !ch.eof() {
+                            Ok(StdinRead::Blocked)
+                        } else {
+                            Ok(StdinRead::Eof)
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(StdinRead::Blocked),
+                    Err(e) => Err(e),
+                }
+            }
+            None => Ok(StdinRead::Eof),
+        }
+    }
+
+    /// Whether a standard channel is still registered (`close stdin` removes
+    /// it; Tcl_Main re-fetches the std channels after every eval/prompt).
+    pub fn stdin_channel_open(&self) -> bool {
+        self.channels.contains("stdin")
+    }
+
+    /// Write through a Tcl channel (CLI prompts/echo/errors honor `close
+    /// stdout`/`close stderr` and channel encoding/translation).  Returns
+    /// false when the channel is closed or the write fails.
+    pub fn std_channel_write(&mut self, id: &str, text: &str) -> bool {
+        if !self.channels.contains(id) {
+            return false;
+        }
+        let ok = match self.channels.channel_ctx_mut(id) {
+            Some((mut ch, mut cfg)) => {
+                crate::channel::channel_write_str_cfg(&mut *ch, &mut *cfg, text).is_ok()
+            }
+            None => false,
+        };
+        if !ok {
+            return false;
+        }
+        // Tcl_Main writes result/prompt lines with Tcl_WriteObj/WriteChars;
+        // line-buffered/unbuffered channels flush at newline in the stage
+        // machine, full-buffered stdout is flushed explicitly by Prompt.
+        true
+    }
+
+    /// Tcl_Flush on a standard channel (Tcl_Main Prompt flushes stdout).
+    pub fn std_channel_flush(&mut self, id: &str) {
+        if !self.channels.contains(id) {
+            return;
+        }
+        let _ = crate::interp::commands::chan_io::flush_out_stage_pre(self, id);
+        if let Some(mut ch) = self.channels.get_mut(id) {
+            let _ = ch.flush();
+        }
+    }
+
+    /// Install Tcl_Main's linked `tcl_interactive` boolean (called by the
+    /// CLI stdin loop after RC sourcing).  The variable's existing valid
+    /// boolean value seeds the live tty flag; the raw value is preserved.
+    pub fn link_tcl_interactive(&mut self, initial: bool) {
+        let cur = self
+            .get_var("::tcl_interactive")
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(initial);
+        self.interactive_link = Some(cur);
+    }
+
+    /// Current live tty flag of the linked `tcl_interactive` variable.
+    pub fn tcl_interactive_live(&self) -> bool {
+        self.interactive_link.unwrap_or(false)
+    }
+}
+
+/// Outcome of the Tcl_Main stdin read (see [`Interp::read_script_line_stdin_state`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StdinRead {
+    Line(String),
+    Eof,
+    Blocked,
 }
 
 /// Dropping the last interpreter handle releases OS resources via field

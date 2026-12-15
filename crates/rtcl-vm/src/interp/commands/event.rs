@@ -543,7 +543,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     if varnames.is_empty() {
         // update 等价：单轮非阻塞泵。
-        let _ = process_events(interp, false, None)?;
+        let _ = process_events(interp, false, None, false)?;
         if let Some(code) = interp.pending_exit.take() {
             return Err(Error::exit(Some(code)));
         }
@@ -608,7 +608,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         // Process at least one round of events（分派单点——线程级队列，
         // 全部 interp 的到期事件在各自所有者语境求值）
-        let processed = process_events(interp, false, None)?;
+        let processed = process_events(interp, false, None, true)?;
 
         // X13/io.test：事件处理器内的 exit（cat 子进程：fileevent readable
         // → read EOF → close → exit 0）= 终止进程——pending_exit 在此上抛
@@ -731,7 +731,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // 然后阻塞 poll 等 socket 事件（tclsh vwait 无限
                         // 等待面；变量只能由事件改）。
                         if crate::interp::eventloop::has_idle_events_any() {
-                            crate::interp::eventloop::process_events(interp, true, None)?;
+                            crate::interp::eventloop::process_events(interp, true, None, false)?;
                         } else {
                             let _ = interp
                                 .channels
@@ -740,7 +740,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         continue;
                     }
                     // Only idle events — process them
-                    crate::interp::eventloop::process_events(interp, true, None)?;
+                    crate::interp::eventloop::process_events(interp, true, None, false)?;
                 }
             }
         }
@@ -805,7 +805,7 @@ pub fn cmd_update(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // E 批：子 interp 的 idle/timer 事件在线程级队列——分派单点把
         // 全部 interp 的到期事件派发回各自所有者语境求值（oracle 线程级
         // idle 链律——原「逐子 interp 泵送」循环退役）。
-        let processed = process_events(interp, idle_only, None)?;
+        let processed = process_events(interp, idle_only, None, false)?;
         if processed == 0 {
             break;
         }
@@ -853,7 +853,7 @@ impl Interp {
         let mut errors = Vec::new();
         let mut fired = 0;
         loop {
-            match process_events(self, false, Some(&mut errors)) {
+            match process_events(self, false, Some(&mut errors), false) {
                 Ok(0) => break,
                 Ok(n) => fired += n,
                 Err(e) => {
@@ -893,6 +893,7 @@ fn process_events(
     interp: &mut Interp,
     idle_only: bool,
     mut errors: Option<&mut Vec<String>>,
+    stop_on_hit: bool,
 ) -> Result<usize> {
     let mut fired = 0;
 
@@ -951,7 +952,7 @@ fn process_events(
     // E 批：线程级队列分派单点（计时器/idle 快照趟 + 通道入队事件——
     // oracle Tcl_DoOneEvent 律：任一 interp 的泵消费全部 interp 的到期
     // 事件、在各事件所有者语境求值）。
-    fired += crate::interp::eventloop::process_events(interp, idle_only, errors.as_deref_mut())?;
+    fired += crate::interp::eventloop::process_events(interp, idle_only, errors.as_deref_mut(), stop_on_hit)?;
 
     Ok(fired)
 }

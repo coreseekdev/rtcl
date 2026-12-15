@@ -646,6 +646,7 @@ pub(super) fn method_proc_def(
         lambda_term: None,
         synthetic_method_param: true,
         body_braced: false,
+        src_anchored: false,
         body_cl: None,
         qualified_name: Some(Rc::from(if method.starts_with("::") {
             method.to_string()
@@ -756,13 +757,18 @@ pub(super) fn memoised_proc_def(
             let mut pd = method_proc_def(body, &def.params, method, def.src.clone());
             let shadows = interp.shadowed_tier1_folds();
             let mathop_folds = interp.mathop_fold_heads();
-            let compiled = crate::interp::vm_exec::compile_proc_body(
+            let compiled = crate::interp::vm_exec::compile_proc_body_cl(
                 &pd.params,
                 body,
                 interp.tier1_epoch,
                 &shadows,
                 &mathop_folds,
                 !interp.trace.exec_traces.is_empty(),
+                None,
+                rtcl_parser::CompileDepth {
+                    base_levels: interp.num_levels,
+                    max_depth: interp.limits.max_call_depth,
+                },
             );
             if let Some(code) = &compiled {
                 interp.const_pool_insert(code);

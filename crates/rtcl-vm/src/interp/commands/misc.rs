@@ -508,14 +508,30 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_int(interp.zipfs.exists(args[2].as_str()) as i64))
         }
         "canonical" => {
-            if args.len() < 3 {
+            if args.len() < 3 || args.len() > 4 {
                 return Err(Error::wrong_args_with_usage(
-                    "zipfs canonical", 3, args.len(), "fileName",
+                    "zipfs canonical",
+                    3,
+                    args.len(),
+                    "?mountpoint? filename",
                 ));
             }
-            let p = args[2].as_str();
-            let p = p.trim_start_matches('/');
-            Ok(Value::from_str(&format!("//zipfs:/{}", p)))
+            if args.len() == 4 {
+                let mp = crate::zipfs::normalize_mountpoint(args[2].as_str());
+                let f = args[3].as_str().trim_start_matches('/');
+                let base = mp.trim_end_matches('/');
+                if f.is_empty() {
+                    Ok(Value::from_str(base))
+                } else if base == "//zipfs:" {
+                    Ok(Value::from_str(&format!("//zipfs:/{}", f)))
+                } else {
+                    Ok(Value::from_str(&format!("{}/{}", base, f)))
+                }
+            } else {
+                let p = args[2].as_str();
+                let mp = crate::zipfs::normalize_mountpoint(p);
+                Ok(Value::from_str(&mp))
+            }
         }
         "find" => {
             // `zipfs find directoryName` — 9.1 的 find = **脚本 proc**
@@ -541,14 +557,32 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.eval(&script)
         }
         "mount" => {
-            // zipfs mount mountpoint fileOrData ?password?——rtcl v1：
-            // 文件路径形态（宿主 fs 读取 ZIP 容器）；加密归档报错。
-            if args.len() < 4 || args.len() > 5 {
+            // zipfs mount ?zipfile? ?mountpoint? ?password?
+            //  - no args: list mountpoint/target pairs
+            //  - one arg: query target for mountpoint ("" if none)
+            //  - 2/3 args: mount archive; returns canonical mountpoint
+            if args.len() == 2 {
+                let mut out = Vec::new();
+                for (mp, tgt) in interp.zipfs.mount_pairs() {
+                    out.push(Value::from_str(&mp));
+                    out.push(Value::from_str(&tgt));
+                }
+                return Ok(Value::from_list(&out));
+            }
+            if args.len() == 3 {
+                let tgt = interp
+                    .zipfs
+                    .mount_target(args[2].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                return Ok(Value::from_str(&tgt));
+            }
+            if args.len() > 5 {
                 return Err(Error::wrong_args_with_usage(
                     "zipfs mount",
                     4,
                     args.len(),
-                    "mountpoint fileOrData ?password?",
+                    "?zipfile? ?mountpoint? ?password?",
                 ));
             }
             if args.len() == 5 {
@@ -557,24 +591,85 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::Generic,
                 ));
             }
-            let mountpoint = args[2].as_str();
-            let src = args[3].as_str();
-            let data = read_zip_bytes(interp, src)?;
-            let entries = crate::zipfs::parse_zip(&data)
-                .map_err(|e| Error::runtime(format!("{}: {}", src, e), crate::error::ErrorCode::Generic))?;
-            // F1（2026-12-06）：挂载存储 = 'static 切片——运行时解析
-            // 的 zip 条目 Box::leak（卷生命周期 = 进程级，oracle zipfs
-            // 同形；泄漏以卷大小为界）。
+            let src = args[2].as_str();
+            let mountpoint = crate::zipfs::normalize_mountpoint(args[3].as_str());
+            if mountpoint.starts_with("//unc/") || mountpoint.starts_with("//unc\\") {
+                return Err(Error::runtime(
+                    format!("Invalid mount path \"{}\"", args[3].as_str()),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            let src_norm = crate::interp::commands::io::normalize_file_path(interp, src);
+            if interp.zipfs.is_mounted(&mountpoint) {
+                return Err(Error::runtime(
+                    format!("{} is already mounted on {}", src_norm, mountpoint),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            let data = read_zip_bytes(interp, &src_norm).map_err(|_| {
+                let text = match std::fs::metadata(&src_norm) {
+                    Err(e) => super::io::io_error_text(&e, "no such file or directory"),
+                    Ok(_) => "no such file or directory".to_string(),
+                };
+                Error::runtime(
+                    format!("couldn't open \"{}\": {}", src, text),
+                    crate::error::ErrorCode::Io,
+                )
+            })?;
+            let entries = crate::zipfs::parse_zip(&data).map_err(|e| {
+                Error::runtime(format!("couldn't open \"{}\": {}", src, e), crate::error::ErrorCode::Io)
+            })?;
             let mut files = std::collections::BTreeMap::new();
             for (name, content) in entries {
                 let bytes: &'static [u8] = Box::leak(content.into_boxed_slice());
                 files.insert(name, bytes);
             }
-            let n = files.len();
-            interp
-                .zipfs
-                .mount_tree(mountpoint, std::rc::Rc::new(files));
-            Ok(Value::from_int(n as i64))
+            interp.zipfs.mount_tree_target(
+                &mountpoint,
+                std::rc::Rc::new(files),
+                &src_norm,
+            );
+            Ok(Value::from_str(&mountpoint))
+        }
+        "mountdata" => {
+            if args.len() != 4 {
+                return Err(Error::wrong_args_with_usage(
+                    "zipfs mountdata",
+                    4,
+                    args.len(),
+                    "data mountpoint",
+                ));
+            }
+            let mountpoint = crate::zipfs::normalize_mountpoint(args[3].as_str());
+            if mountpoint.starts_with("//unc/") || mountpoint.starts_with("//unc\\") {
+                return Err(Error::runtime(
+                    format!("Invalid mount path \"{}\"", args[3].as_str()),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            if interp.zipfs.is_mounted(&mountpoint) {
+                return Err(Error::runtime(
+                    format!("Memory Buffer is already mounted on {}", mountpoint),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            let data: Vec<u8> = match args[2].bytes_rep() {
+                Some(b) => b.to_vec(),
+                None => args[2].as_str().as_bytes().to_vec(),
+            };
+            let entries = crate::zipfs::parse_zip(&data)
+                .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Generic))?;
+            let mut files = std::collections::BTreeMap::new();
+            for (name, content) in entries {
+                let bytes: &'static [u8] = Box::leak(content.into_boxed_slice());
+                files.insert(name, bytes);
+            }
+            interp.zipfs.mount_tree_target(
+                &mountpoint,
+                std::rc::Rc::new(files),
+                "Memory Buffer",
+            );
+            Ok(Value::from_str(&mountpoint))
         }
         "unmount" => {
             if args.len() != 3 {

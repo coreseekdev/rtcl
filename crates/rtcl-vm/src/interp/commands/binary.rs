@@ -20,6 +20,9 @@ use crate::interp::error_code as ec;
 
 /// Maximum Tcl value size; larger format results are refused (8.6.17:
 /// "max size for a Tcl value (2147483647 bytes) exceeded").
+#[cfg(target_pointer_width = "64")]
+const MAXOBJ: usize = i64::MAX as usize;
+#[cfg(not(target_pointer_width = "64"))]
 const MAXOBJ: usize = 2147483647;
 
 // ── string ↔ bytes ─────────────────────────────────────────────────────
@@ -84,7 +87,7 @@ struct Field {
 }
 
 /// Valid field specifier characters (tclsh 8.6 — no `C`).
-const FIELD_CHARS: &[u8] = b"aAbBhHcsStiInWwmqQdfrRxX@";
+const FIELD_CHARS: &[u8] = b"aAbBhHCcsStiInWwmqQdfrRxX@";
 
 /// Parse a format string into fields — port of GetFormatSpec: fields are
 /// separated by spaces; each is a letter, optional `u` modifier, then
@@ -194,14 +197,14 @@ fn not_enough_args() -> Error {
 
 fn expected_int(v: &Value) -> Error {
     Error::runtime(
-        format!("expected integer but got \"{}\"", v.as_str()),
+        crate::value::expected_report("integer", v),
         ErrorCode::Generic,
     )
 }
 
 fn expected_float(v: &Value) -> Error {
     Error::runtime(
-        format!("expected floating-point number but got \"{}\"", v.as_str()),
+        crate::value::expected_report("floating-point number", v),
         ErrorCode::Generic,
     )
 }
@@ -223,10 +226,20 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // High-water mark of `pos`, consulted by `X`/`@` (maxPos in tclBinary.c;
     // it is only refreshed on entry to those two cases).
     let mut max_pos: usize = 0;
+    // 第一遍 length 语义（tclBinary.c）：最终结果长度 = 光标到达过的
+    // 最大位置（含 @ 跳转/x 推进/X 越过前位置），末尾零填充。
+    let mut max_len: usize = 0;
     let mut argi: usize = 1;
 
     for f in &fields {
         match f.ch {
+            b'C' => {
+                // oracle format 无 C 字段（仅 scan 有 C 串语义）。
+                return Err(Error::runtime(
+                    "bad field specifier \"C\"",
+                    ErrorCode::Generic,
+                ));
+            }
             b'a' | b'A' => {
                 let arg = args.get(argi).ok_or_else(not_enough_args)?;
                 argi += 1;
@@ -338,13 +351,18 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if pos.saturating_add(n) > MAXOBJ {
                     return Err(max_size_err());
                 }
-                if pos + n > out.len() {
+                if out.len() < pos + n {
                     out.resize(pos + n, 0);
+                }
+                // x 写零覆盖（即使落在既有缓冲内也覆盖——a*X3x3a* 语义）。
+                for b in &mut out[pos..pos + n] {
+                    *b = 0;
                 }
                 pos += n;
             }
             b'X' => {
                 max_pos = max_pos.max(pos);
+                max_len = max_len.max(pos);
                 let n = f.count.unwrap_or(1);
                 if f.star || n > pos {
                     pos = 0;
@@ -354,7 +372,16 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             b'@' => {
                 max_pos = max_pos.max(pos);
-                pos = if f.star { max_pos } else { f.count.unwrap_or(0) };
+                max_len = max_len.max(pos);
+                if f.star {
+                    pos = max_pos;
+                } else {
+                    let n = f.count.unwrap_or(0);
+                    if n > MAXOBJ {
+                        return Err(max_size_err());
+                    }
+                    pos = n;
+                }
             }
             b'c' | b's' | b'S' | b't' | b'i' | b'I' | b'n' | b'w' | b'W' | b'm' => {
                 let size = int_size(f.ch);
@@ -415,6 +442,13 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             _ => unreachable!(),
         }
+        max_len = max_len.max(pos);
+    }
+    if max_len > MAXOBJ {
+        return Err(max_size_err());
+    }
+    if out.len() < max_len {
+        out.resize(max_len, 0);
     }
     // 结果 = latin1 串值（每字节一字——oracle ByteArray 的串面同值域；
     // rtcl 的 byte-rep 携带面归 from_bytes/from_string_bytes 构造器，
@@ -537,7 +571,7 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     f.count.unwrap_or(0).min(data.len())
                 };
             }
-            b'a' | b'A' => {
+            b'a' | b'A' | b'C' => {
                 let name =
                     args.get(var_i).ok_or_else(not_enough_args)?.as_str().to_string();
                 let count = if f.star { data.len() - pos } else { f.count.unwrap_or(1) };
@@ -548,6 +582,11 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if f.ch == b'A' {
                     while size > 0 && matches!(data[pos + size - 1], 0 | b' ') {
                         size -= 1;
+                    }
+                } else if f.ch == b'C' {
+                    // C 串语义：遇首个 NUL 截止。
+                    if let Some(nul) = data[pos..pos + count].iter().position(|&b| b == 0) {
+                        size = nul;
                     }
                 }
                 let s = bytes_to_string(&data[pos..pos + size]);
@@ -823,18 +862,29 @@ fn parse_encode_opts(args: &[Value], uu: bool) -> Result<(usize, String)> {
     while i < args.len() - 1 {
         match args[i].as_str() {
             "-maxlen" => {
-                let v = args
-                    .get(i + 1)
-                    .and_then(|v| v.as_int())
-                    .ok_or_else(|| {
-                        Error::runtime(
-                            format!(
-                                "expected integer but got \"{}\"",
-                                args.get(i + 1).map(|v| v.as_str()).unwrap_or("")
-                            ),
+                let v = match args.get(i + 1) {
+                    Some(v) => match v.as_int() {
+                        Some(n) => n,
+                        None if v.is_out_of_wide_integer() => {
+                            return Err(Error::runtime(
+                                "integer value too large to represent",
+                                ErrorCode::Generic,
+                            ));
+                        }
+                        None => {
+                            return Err(Error::runtime(
+                                crate::value::expected_report("integer", v),
+                                ErrorCode::Generic,
+                            ));
+                        }
+                    },
+                    None => {
+                        return Err(Error::runtime(
+                            crate::value::expected_report("integer", &Value::empty()),
                             ErrorCode::Generic,
-                        )
-                    })?;
+                        ));
+                    }
+                };
                 if uu {
                     if !(5..=85).contains(&v) {
                         return Err(Error::runtime(
@@ -978,19 +1028,24 @@ fn binary_decode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::from_bytes(bytes))
 }
 
-fn invalid_hex_digit(c: u8, pos: usize) -> Error {
+fn invalid_hex_digit(input: &str, pos: usize) -> Error {
+    let ch = input.get(pos..).and_then(|s| s.chars().next()).unwrap_or('\0');
     Error::runtime(
         format!(
-            "invalid hexadecimal digit \"{}\" at position {}",
-            c as char, pos
+            "invalid hexadecimal digit \"{}\" (U+{:06X}) at position {}",
+            ch, ch as u32, pos
         ),
         ErrorCode::Generic,
     )
 }
 
-fn invalid_char(kind: &str, c: u8, pos: usize) -> Error {
+fn invalid_char(kind: &str, input: &str, pos: usize) -> Error {
+    let ch = input.get(pos..).and_then(|s| s.chars().next()).unwrap_or('\0');
     Error::runtime(
-        format!("invalid {} character \"{}\" at position {}", kind, c as char, pos),
+        format!(
+            "invalid {} character \"{}\" (U+{:06X}) at position {}",
+            kind, ch, ch as u32, pos
+        ),
         ErrorCode::Generic,
     )
 }
@@ -1014,7 +1069,7 @@ fn decode_hex(input: &str, strict: bool) -> Result<Vec<u8>> {
             i += 1;
             if !(c as char).is_ascii_hexdigit() {
                 if strict || !is_tcl_space(c) {
-                    return Err(invalid_hex_digit(c, i - 1));
+                    return Err(invalid_hex_digit(input, i - 1));
                 }
                 continue; // whitespace does not count toward the pair
             }
@@ -1052,7 +1107,7 @@ fn decode_base64(input: &str, strict: bool) -> Result<Vec<u8>> {
             } else {
                 // Input ends 1–2 chars into the group.
                 if strict {
-                    return Err(invalid_char("base64", data[data.len() - 1], data.len() - 1));
+                    return Err(invalid_char("base64", input, data.len() - 1));
                 }
                 cut += 3;
                 break;
@@ -1064,7 +1119,7 @@ fn decode_base64(input: &str, strict: bool) -> Result<Vec<u8>> {
                 } else if !strict {
                     i -= 1;
                 } else {
-                    return Err(invalid_char("base64", c, pos - 1));
+                    return Err(invalid_char("base64", input, pos - 1));
                 }
             } else if c.is_ascii_uppercase() {
                 value = (value << 6) | (c - b'A') as u32;
@@ -1082,7 +1137,7 @@ fn decode_base64(input: &str, strict: bool) -> Result<Vec<u8>> {
                     cut += 1;
                 }
             } else if strict {
-                return Err(invalid_char("base64", c, pos - 1));
+                return Err(invalid_char("base64", input, pos - 1));
             } else {
                 i -= 1;
             }
@@ -1092,7 +1147,7 @@ fn decode_base64(input: &str, strict: bool) -> Result<Vec<u8>> {
         out.push((value >> 8) as u8);
         out.push(value as u8);
         if cut > 0 && pos < data.len() && strict {
-            return Err(invalid_char("base64", data[pos], pos));
+            return Err(invalid_char("base64", input, pos));
         }
     }
     let keep = out.len().saturating_sub(cut);
@@ -1125,7 +1180,7 @@ fn decode_uuencode(input: &str, strict: bool) -> Result<Vec<u8>> {
                 pos += 1;
                 if !(32..=96).contains(&c) {
                     if strict || !is_tcl_space(c) {
-                        return Err(invalid_char("uuencode", c, pos - 1));
+                        return Err(invalid_char("uuencode", input, pos - 1));
                     }
                     continue;
                 }
@@ -1148,7 +1203,7 @@ fn decode_uuencode(input: &str, strict: bool) -> Result<Vec<u8>> {
             }
             if strict {
                 if !is_tcl_space(c) {
-                    return Err(invalid_char("uuencode", c, pos - 1));
+                    return Err(invalid_char("uuencode", input, pos - 1));
                 }
                 if c == b'\n' {
                     return Err(Error::runtime(
@@ -1187,7 +1242,7 @@ fn decode_uuencode(input: &str, strict: bool) -> Result<Vec<u8>> {
                     break;
                 }
                 if strict || !is_tcl_space(c) {
-                    return Err(invalid_char("uuencode", c, pos - 1));
+                    return Err(invalid_char("uuencode", input, pos - 1));
                 }
             }
         }

@@ -118,22 +118,22 @@ pub(super) fn body_provenance(
     word_idx: usize,
     body_val: &Value,
     total_args: usize,
-) -> (Option<Rc<str>>, usize) {
+) -> (Option<Rc<str>>, usize, bool) {
     if let Some(top) = interp.cmd_frames.last() {
         if top.kind == crate::interp::tip280::CmdFrameKind::Source && top.saved_cmd_val.is_none() {
             if let Some((wl, _)) =
                 interp.literal_word_line_and_span(word_idx, body_val.as_str(), total_args)
             {
                 if let Some(file) = &top.file {
-                    return (Some(Rc::clone(file)), top.base_line + wl.max(1) - 1);
+                    return (Some(Rc::clone(file)), top.base_line + wl.max(1) - 1, true);
                 }
             }
         }
     }
     if let Some((file, line)) = interp.get_arg_loc(body_val) {
-        return (Some(file), line);
+        return (Some(file), line, false);
     }
-    (None, 0)
+    (None, 0, false)
 }
 
 pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -264,13 +264,19 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         {
             Some(code) => Some(code),
             None => {
-                let code = super::super::vm_exec::compile_proc_body(
+                let depth = rtcl_parser::CompileDepth {
+                    base_levels: interp.num_levels,
+                    max_depth: interp.limits.max_call_depth,
+                };
+                let code = super::super::vm_exec::compile_proc_body_cl(
                     &defaults,
                     &body,
                     interp.tier1_epoch,
                     &shadows,
                     &mathop_folds,
                     trace_mode,
+                    None,
+                    depth,
                 );
                 if let Some(code) = &code {
                     super::super::boot_snapshot::proc_body_insert(&params_key, &body, code);
@@ -287,6 +293,10 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             &mathop_folds,
             trace_mode,
             body_cl.clone(),
+            rtcl_parser::CompileDepth {
+                base_levels: interp.num_levels,
+                max_depth: interp.limits.max_call_depth,
+            },
         )
     };
     if let Some(code) = &compiled {
@@ -314,11 +324,12 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         lambda_term: None,
         synthetic_method_param: false,
         body_braced: false,
+        src_anchored: false,
         body_cl,
         qualified_name: Some(qname),
     };
-    let (src_file, body_base) = body_provenance(interp, body_word_idx, body_arg, args.len());
-    let proc_def = ProcDef { src_file, body_base, body_braced, ..proc_def };
+    let (src_file, body_base, src_anchored) = body_provenance(interp, body_word_idx, body_arg, args.len());
+    let proc_def = ProcDef { src_file, body_base, body_braced, src_anchored, ..proc_def };
 
     // 自删体帧窗口的复活（basic-15.3 钉形；oracle n7/n8 实测）：窗口
     // 内重建的命令名若在 ns 自删时的命令名单上，整个 ns 以**新空表**
@@ -631,6 +642,10 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 &mathop_folds,
                 !interp.trace.exec_traces.is_empty(),
                 body_cl.clone(),
+                rtcl_parser::CompileDepth {
+                    base_levels: interp.num_levels,
+                    max_depth: interp.limits.max_call_depth,
+                },
             );
             if let Some(code) = &c {
                 // F4 诊断模式：编译即用，不驻 lambda_code_cache。
@@ -656,7 +671,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // X15/info-frame：apply 帧锚定 + lambda 键原文。词元字面量 → 文件
     // + 绝对基线（body 元素行 = 词元行 + 词元内进位换行）；运行时词元
     // （`apply $lam`）= 未锚 type proc（oracle C 钉形）。
-    let (src_file, mut body_base) = body_provenance(interp, 1, &args[1], args.len());
+    let (src_file, mut body_base, src_anchored) = body_provenance(interp, 1, &args[1], args.len());
     if src_file.is_some() {
         body_base += rtcl_ir::bytecode::count_lines_with_cl(
             term,
@@ -675,6 +690,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         lambda_term: Some(Rc::from(term)),
         synthetic_method_param: false,
         body_braced: false,
+        src_anchored,
         body_cl,
         qualified_name: None,
     };

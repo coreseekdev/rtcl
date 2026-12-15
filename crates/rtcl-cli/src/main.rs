@@ -233,8 +233,11 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
             alloc_stats_exit(0);
         }
         FlowEnd::Error(report) => {
+            // Tcl_Main writes errorInfo through the interpreter's stderr
+            // channel: `close stderr` in the script leaves the output
+            // empty (main-3.3).
+            interp.std_channel_write("stderr", &format!("{}\n", report));
             drop(interp);
-            eprintln!("{}", report);
             alloc_stats_exit(1);
         }
     }
@@ -304,9 +307,11 @@ fn run_main_loop(
     }
 
     if interactive {
+        interp.link_tcl_interactive(true);
         run_interactive(&mut interp)
     } else {
-        run_stdin_loop(&mut interp, encoding)
+        interp.link_tcl_interactive(false);
+        run_tcl_main_loop(&mut interp, encoding)
     }
 }
 
@@ -432,73 +437,127 @@ fn eval_interactive(interp: &mut Interp, script: &str, echo: bool) -> Result<(),
     }
 }
 
-/// 非 tty stdin 循环（tclMain.c :445-534 非交互臂）：逐行读入、括号
-/// 配齐即求值、**不回显结果**（N1 #8——原 run_stdin 经 eval_repl_line
-/// 回显，与 oracle 相反）、错误 = 完整报告落 stderr 且继续；`exit N`
-/// 以 N 退出；EOF 后残余完整缓冲照常求值（G1 止血第 4 条）。
-fn run_stdin_loop(interp: &mut Session, encoding: Option<&str>) -> Result<(), TopExit> {
-    let enc = encoding.unwrap_or("utf-8").to_string();
+/// Tcl_Main stdin command loop (tclMain.c :445-534) — the same loop for
+/// tty and non-tty stdin: prompts/echo follow the live linked
+/// `tcl_interactive` boolean; non-tty starts silent, and a script that
+/// sets `tcl_interactive 1` starts prompt/echo mid-stream (main-6.x).
+fn run_tcl_main_loop(interp: &mut Session, _encoding: Option<&str>) -> Result<(), TopExit> {
     let mut input = repl::ReplInput::new();
-    // tclMain.c :445-534：脚本行经 stdin 通道（Tcl_GetsObj）读入——
-    // 通道缓冲与 EOF 位是 [gets stdin]/fileevent stdin 的单源。直接读
-    // OS fd 会让子进程脚本里的 fileevent stdin 永远读不到 EOF
-    // （io.test io-53.9/53.10 挂死根因）。
+    let mut prompt = MainPrompt::Start;
     loop {
-        let line = match interp.read_script_line_stdin() {
-            Ok(Some(l)) => l,
-            Ok(None) => break,
-            Err(_) => break,
-        };
-        // 行内 `\x1A`：其后（含本行残余）不执行（脚本文件同语义）。
-        let line = match line.find('\u{1a}') {
-            Some(p) => {
-                let head = line[..p].to_string();
-                match input.feed(&head) {
-                    Some(script) => {
-                        eval_silent(interp, &script, &enc)?;
-                    }
-                    None => {}
-                }
-                return finish_stdin(interp, &mut input, &enc);
+        let live = interp.tcl_interactive_live();
+        if !interp.stdin_channel_open() {
+            break;
+        }
+        if live && prompt != MainPrompt::None {
+            issue_prompt(interp, prompt);
+            prompt = MainPrompt::None;
+            // A prompt script may close stdin (main-6.3): re-fetch the std
+            // channel before reading.
+            if !interp.stdin_channel_open() {
+                break;
             }
-            None => line,
-        };
-        match input.feed(&line) {
-            None => continue,
-            Some(script) => eval_silent(interp, &script, &enc)?,
+        }
+        match interp.read_script_line_stdin_state() {
+            Ok(rtcl_core::interp::StdinRead::Line(line)) => {
+                // Line-internal \x1A: truncate and finish the loop (file /
+                // channel EOF marker semantics preserved from the old loop).
+                let (content, eof_after) = match line.find('\u{1a}') {
+                    Some(p) => (&line[..p], true),
+                    None => (line.as_str(), false),
+                };
+                match input.feed_tcl_main(content) {
+                    None => {
+                        prompt = MainPrompt::Continue;
+                        if eof_after {
+                            break;
+                        }
+                    }
+                    Some(script) => {
+                        prompt = MainPrompt::Start;
+                        eval_mainloop_script(interp, &script)?;
+                        if eof_after {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(rtcl_core::interp::StdinRead::Blocked) => {
+                // Non-blocking stdin with no data yet: Tcl_Main retries
+                // (main-5.2).  Yield briefly instead of spinning hot.
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(rtcl_core::interp::StdinRead::Eof) => break,
+            Err(_) => break,
         }
     }
-    finish_stdin(interp, &mut input, &enc)
+    finish_stdin_exit(interp)
 }
 
-/// 非交互求值：不回显结果；错误 = **裸结果消息**落 stderr
-/// （tclMain.c 错误臂 Tcl_WriteObj(stderr, result)——非 errorInfo），
-/// 继续；`exit N` → TopExit(N)。
-fn eval_silent(interp: &mut Session, script: &str, _enc: &str) -> Result<(), TopExit> {
-    let result = interp.eval(script);
-    match result {
-        Ok(_) => Ok(()),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MainPrompt {
+    Start,
+    Continue,
+    None,
+}
+
+/// Tcl_Main Prompt(): resolve tcl_prompt1/tcl_prompt2 from the global
+/// scope; absent → default `% ` for primary (none for continuation); a
+/// failing prompt script appends `(script that generates prompt)` to
+/// ::errorInfo, writes the result message to stderr and falls back to the
+/// default prompt.  Always flushes stdout afterward.
+fn issue_prompt(interp: &mut Session, state: MainPrompt) {
+    let var = if state == MainPrompt::Continue { "tcl_prompt2" } else { "tcl_prompt1" };
+    let script = interp
+        .get_var(&format!("::{}", var))
+        .ok()
+        .map(|v| v.as_str().to_string());
+    let mut default_prompt = true;
+    if let Some(script) = script {
+        default_prompt = false;
+        if let Err(e) = interp.eval(&script) {
+            let e = interp.decode_toplevel_flow(e);
+            let mut info = interp.error_report_mainloop(&e);
+            info.push_str("\n    (script that generates prompt)");
+            let _ = interp.set_var("::errorInfo", Value::from_str(&info));
+            interp.std_channel_write("stderr", &format!("{}\n", e));
+            default_prompt = true;
+        }
+    }
+    if default_prompt && state == MainPrompt::Start {
+        interp.std_channel_write("stdout", "% ");
+    }
+    interp.std_channel_flush("stdout");
+}
+
+/// One stdin-loop command evaluation: echo a non-empty result to stdout
+/// while live (interactive tty); errors record ::errorInfo and print the
+/// bare result message to stderr, continuing the loop (main-5.6).
+fn eval_mainloop_script(interp: &mut Session, script: &str) -> Result<(), TopExit> {
+    match interp.eval(script) {
+        Ok(result) => {
+            if interp.tcl_interactive_live() && !result.is_empty() {
+                let out = format!("{}\n", result.as_str());
+                interp.std_channel_write("stdout", &out);
+            }
+            Ok(())
+        }
         Err(e) => {
             let e = interp.decode_toplevel_flow(e);
             if e.is_exit() {
                 return Err(TopExit(repl::exit_code_of(&e)));
             }
-            // Populate `::errorInfo` just like tclsh's stdin loop (`basic-46.1`).
-            let report = interp.error_report(&e, "");
+            let report = interp.error_report_mainloop(&e);
             let _ = interp.set_var("::errorInfo", Value::from_str(&report));
-            eprintln!("{}", e);
+            interp.std_channel_write("stderr", &format!("{}\n", e));
             Ok(())
         }
     }
 }
 
-/// stdin EOF 收尾：残余完整缓冲照常求值（残缺静默——G1 第 4 条），
-/// 之后求值 `exit 0`（tclMain.c:608）。
-fn finish_stdin(interp: &mut Session, input: &mut repl::ReplInput, enc: &str) -> Result<(), TopExit> {
-    let rest = input.buffer().to_string();
-    if !rest.trim().is_empty() && rtcl_parser::is_complete(&rest) {
-        eval_silent(interp, &rest, enc)?;
-    }
+/// EOF/exit end of the stdin loop: evaluate `exit 0` (tclMain.c :608;
+/// a redefined exit sees the call).
+fn finish_stdin_exit(interp: &mut Session) -> Result<(), TopExit> {
     match interp.eval("exit 0") {
         Ok(_) => Ok(()),
         Err(e) => {

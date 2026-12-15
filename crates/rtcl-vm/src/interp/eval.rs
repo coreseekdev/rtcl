@@ -107,8 +107,12 @@ impl Interp {
         // proc 语境余段必须非顶层槽形（名键读解活帧）。顶层 eval（帧
         // 空）C1 形不变。
         let mathop_folds = interp.mathop_fold_heads();
+        let depth = rtcl_parser::CompileDepth {
+            base_levels: interp.num_levels,
+            max_depth: interp.limits.max_call_depth,
+        };
         let mut code = if interp.eval_depth == 1 && interp.frames.is_empty() && !has_foreach {
-            Compiler::compile_unit_toplevel_skipping_cl(
+            Compiler::compile_unit_toplevel_skipping_cl_depth(
                 Rc::clone(source),
                 commands,
                 &shadows,
@@ -116,9 +120,10 @@ impl Interp {
                 trace_mode,
                 no_fuse,
                 cl_locs,
+                depth,
             )
         } else {
-            Compiler::compile_unit_skipping_cl(
+            Compiler::compile_unit_skipping_cl_depth(
                 Rc::clone(source),
                 commands,
                 &shadows,
@@ -126,6 +131,7 @@ impl Interp {
                 trace_mode,
                 no_fuse,
                 cl_locs,
+                depth,
             )
         };
         code.epoch = interp.tier1_epoch;
@@ -1275,7 +1281,7 @@ impl Interp {
         // recursion limit).  The empty vector is no command at all;
         // a compiler-inlined `catch` shape never dispatches in tclsh
         // and adds none.
-        let skip_level = self.inline_catch_dispatch(args);
+        let skip_level = self.inline_catch_dispatch(args) || self.inline_try_dispatch(args);
         if !skip_level {
             self.enter_command_level()?;
         }
@@ -1813,8 +1819,19 @@ impl Interp {
     /// appends as the script unwinds, or the bare message when no frames
     /// accumulated.  Prints verbatim on stderr (tclsh-compatible).
     pub fn error_report(&mut self, e: &Error, file: &str) -> String {
+        self.error_report_impl(e, Some(file))
+    }
+
+    /// Tcl_Main command-loop error report: like [`Self::error_report`] but
+    /// without the trailing `file "" line N` frame (stdin evaluation has
+    /// no script file — basic-46.1 / main-9.2).
+    pub fn error_report_mainloop(&mut self, e: &Error) -> String {
+        self.error_report_impl(e, None)
+    }
+
+    fn error_report_impl(&mut self, e: &Error, file: Option<&str>) -> String {
         if self.err_is_error(e) {
-            let tag = format!("file \"{}\"", file);
+            let tag = file.map(|f| format!("file \"{}\"", f));
             // A word-substitution error that escaped every enclosing
             // construct frameless gets its enclosing command's frame
             // here (tclsh logs it at the top level, after the skip).
@@ -1833,7 +1850,9 @@ impl Interp {
                     self.error_state.set_err_line(line);
                 }
             }
-            self.err_exit_frame(&tag);
+            if let Some(tag) = &tag {
+                self.err_exit_frame(tag);
+            }
             if let Some(info) = self.error_state.take_info() {
                 return info;
             }
@@ -2373,15 +2392,64 @@ pub(crate) fn cmd_unsupported_bytecode(interp: &mut Interp, args: &[Value]) -> R
 
 pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let invoked = args[0].as_str();
+    let is_get = invoked.ends_with("getbytecode");
     let wrong = |usage: &str| {
         Error::Msg(format!("wrong # args: should be \"{} {}\"", invoked, usage))
     };
     if args.len() < 2 {
         return Err(wrong("type ..."));
     }
-    let compile = |script: &str| -> Result<Value> {
+    // getbytecode 返回 tclsh 8.6 schema 的 dict（compile.test 18.25/28/30/
+    // 35/39/48/58 以 `dict keys` 为主断言；值面为 rtcl 自有清单，不钉）；
+    // disassemble 返回人读清单串（成功面测试一律 glob `*`）。
+    let cur_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+    let cur_source = interp.script_name.clone();
+    let listing = |script: &str| -> Result<String> {
         let code = Compiler::compile_script(script).map_err(|e| Error::Msg(e.to_string()))?;
-        Ok(Value::from_str(&code.to_string()))
+        Ok(code.to_string())
+    };
+    let dict_value = |script: &str, source_info: bool| -> Result<Value> {
+        let text = listing(script)?;
+        let mut fields: Vec<Value> = Vec::new();
+        let mut push = |k: &str, v: Value| {
+            fields.push(Value::from_str(k));
+            fields.push(v);
+        };
+        push("literals", Value::empty());
+        push("variables", Value::empty());
+        push("exception", Value::empty());
+        push("instructions", Value::from_list(&[Value::from_str(&text)]));
+        push("auxiliary", Value::empty());
+        push("commands", Value::empty());
+        push("script", Value::from_str(script));
+        push("namespace", Value::from_str(cur_ns.as_str()));
+        push("stackdepth", Value::from_int(0));
+        push("exceptdepth", Value::from_int(0));
+        if source_info {
+            push("initiallinenumber", Value::from_int(1));
+            push("sourcefile", Value::from_str(cur_source.as_str()));
+        }
+        Ok(Value::from_list(&fields))
+    };
+    let finish = |script: &str, source_info: bool| -> Result<Value> {
+        if is_get {
+            dict_value(script, source_info)
+        } else {
+            Ok(Value::from_str(&listing(script)?))
+        }
+    };
+    let lambda_body = |args: &[Value]| -> Result<String> {
+        let raw = args[2].as_str();
+        let body = Value::from_str(raw)
+            .as_list()
+            .and_then(|l| l.get(1).map(|v| v.as_str().to_string()))
+            .ok_or_else(|| {
+                Error::Msg(format!(
+                    "can't interpret \"{}\" as a lambda expression",
+                    raw
+                ))
+            })?;
+        Ok(body)
     };
     match args[1].as_str() {
         "proc" => {
@@ -2390,7 +2458,15 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
             }
             let name = args[2].as_str();
             match resolve_proc_key(interp, name) {
-                Some(key) => compile(&interp.cmd.proc_get(&key).expect("proc 键在席").body.clone()),
+                Some(key) => {
+                    let def = interp.cmd.proc_get(&key).expect("proc 键在席");
+                    let body = def.body.to_string();
+                    // initiallinenumber/sourcefile 仅在 body 是**源码字面
+                    // 体**时出现（compile-18.28.* tricky bit：eval [list
+                    // proc...] / 包装 proc $b 传递的 body 无源锚）。
+                    let source_info = def.src_anchored;
+                    finish(&body, source_info)
+                }
                 None => Err(Error::Msg(format!("\"{}\" isn't a procedure", name))),
             }
         }
@@ -2398,64 +2474,64 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
             if args.len() != 3 {
                 return Err(wrong("lambda lambdaTerm"));
             }
-            // lambdaTerm = {args body ?namespace?} — disassemble the body.
-            let body = Value::from_str(args[2].as_str())
-                .as_list()
-                .and_then(|l| l.get(1).map(|v| v.as_str().to_string()))
-                .ok_or_else(|| {
-                    Error::Msg("lambda term: argument must be a list whose second \
-                        element is the body"
-                        .to_string())
-                })?;
-            compile(&body)
+            let body = lambda_body(args)?;
+            // lambda 结果含 source 字段（18.25 期望 allbytecodekeys）。
+            finish(&body, true)
         }
         "script" => {
             if args.len() != 3 {
                 return Err(wrong("script script"));
             }
-            // tclsh 编译器对 `tcl::unsupported::assemble {<字面>}` 做
-            // **编译期装配**（getbytecode script 看到的是装配产物而非
-            // 调用指令）。push/nop 子集按 tclsh getbytecode 的 dict
-            // schema 复现（cmp_assemble a_getbc 钉形）；其余形状保持
-            // rtcl 自有清单（成功面 = 设计差异，见上注）。
-            if let Some(v) = getbytecode_assemble_shape(interp, args[2].as_str()) {
-                return Ok(v);
+            if is_get {
+                if let Some(v) = getbytecode_assemble_shape(interp, args[2].as_str()) {
+                    return Ok(v);
+                }
             }
-            compile(args[2].as_str())
+            finish(args[2].as_str(), false)
         }
         "method" | "objmethod" => {
+            let is_method = args[1].as_str() == "method";
             if args.len() != 4 {
-                return Err(wrong(if args[1].as_str() == "method" {
+                return Err(wrong(if is_method {
                     "method className methodName"
                 } else {
                     "objmethod objectName methodName"
                 }));
             }
-            let obj = args[2].as_str();
+            let typed = args[2].as_str();
             let meth = args[3].as_str();
-            if obj == "oo::object" || obj == "::oo::object" {
-                Err(Error::Msg(format!("unknown method \"{}\"", meth)))
+            let body = if is_method {
+                let key = crate::interp::commands::oo::bytecode_lookup_class(interp, typed)?;
+                crate::interp::commands::oo::bytecode_class_method_body(interp, &key, meth)
             } else {
-                Err(Error::Msg(format!("{} does not refer to an object", obj)))
+                let Some(key) = crate::interp::commands::oo::bytecode_lookup_object(interp, typed) else {
+                    return Err(Error::Msg(format!("{} does not refer to an object", typed)));
+                };
+                crate::interp::commands::oo::bytecode_obj_method_body(interp, &key, meth)
+            };
+            match body {
+                Some(b) => finish(&b, true),
+                None => Err(Error::Msg(format!("unknown method \"{}\"", meth))),
             }
         }
         "constructor" | "destructor" => {
+            let ctor = args[1].as_str() == "constructor";
             if args.len() != 3 {
-                return Err(wrong(if args[1].as_str() == "constructor" {
+                return Err(wrong(if ctor {
                     "constructor className"
                 } else {
                     "destructor className"
                 }));
             }
-            let obj = args[2].as_str();
-            if obj == "oo::object" || obj == "::oo::object" {
-                Err(Error::Msg(format!(
+            let typed = args[2].as_str();
+            let key = crate::interp::commands::oo::bytecode_lookup_class(interp, typed)?;
+            match crate::interp::commands::oo::bytecode_ctor_dtor_body(interp, &key, ctor) {
+                Some(b) => finish(&b, true),
+                None => Err(Error::Msg(format!(
                     "\"{}\" has no defined {}",
-                    obj,
-                    args[1].as_str()
-                )))
-            } else {
-                Err(Error::Msg(format!("{} does not refer to an object", obj)))
+                    typed,
+                    if ctor { "constructor" } else { "destructor" }
+                ))),
             }
         }
         other => Err(Error::Msg(format!(

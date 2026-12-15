@@ -63,6 +63,28 @@ fn assoc_mathop_op(name: &str) -> Option<OpCode> {
     })
 }
 
+/// TclCompileScript nesting limit context: Tcl checks
+/// `iPtr->numLevels / 5 > iPtr->maxNestingDepth / 4` at every
+/// TclCompileScript entry, where `numLevels` counts active nested command
+/// compilations (including the runtime evaluation levels already active).
+/// `base_levels` seeds the runtime count, `max_depth` is the interp's
+/// recursionlimit.  `UNLIMITED` (stand-alone compiler / JIT tooling) never
+/// triggers.
+#[derive(Clone, Copy, Debug)]
+pub struct CompileDepth {
+    pub base_levels: usize,
+    pub max_depth: usize,
+}
+
+impl CompileDepth {
+    pub const UNLIMITED: Self = Self { base_levels: 0, max_depth: usize::MAX };
+
+    #[inline]
+    fn exceeded(&self, levels: usize) -> bool {
+        levels / 5 > self.max_depth / 4
+    }
+}
+
 /// Compiler state.
 pub struct Compiler {
     bytecode: ByteCode,
@@ -141,6 +163,13 @@ pub struct Compiler {
     /// TIP #280: sorted invisible continuation-line offsets in `self.source`
     /// (`None` when the unit has no collapsed `\<newline>`s).
     cl_locs: Option<Rc<[u32]>>,
+    /// TclCompileScript nesting-limit context and current compile nesting
+    /// level (Tcl's `iPtr->numLevels` during compilation).
+    depth: CompileDepth,
+    nest_levels: usize,
+    /// Set once the nesting limit was reported; further compilation in this
+    /// unit stops (the emitted error call terminates the script at runtime).
+    compile_limit_hit: bool,
 }
 
 /// Unit source's line-start prefix index: byte offset of each 0-based
@@ -251,7 +280,7 @@ impl Compiler {
     /// （jitsh/towasm/inspect 工具）传 `false` 与旧行为同形。
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit(source: Rc<str>, commands: &[Command], trace_mode: bool) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, &[], &[], trace_mode, false, None)
+        Self::compile_impl(source, commands, false, &[], false, &[], &[], trace_mode, false, None, CompileDepth::UNLIMITED)
     }
 
     /// 顶层 slot 单元（top-level slot 化 C1）：locals_mode 的槽位资格
@@ -260,7 +289,7 @@ impl Compiler {
     ///（ByteCode.toplevel_slots）。
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit_toplevel(source: Rc<str>, commands: &[Command]) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, &[], &[], false, false, None)
+        Self::compile_impl(source, commands, true, &[], true, &[], &[], false, false, None, CompileDepth::UNLIMITED)
     }
 
     /// [`Self::compile_unit`] + M3 遮蔽感知折叠。D3 F3 后 eval/顶层单元
@@ -275,7 +304,7 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, &[], trace_mode, no_fuse, None)
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED)
     }
 
     /// TIP #280 variant of [`Self::compile_unit_skipping`] carrying
@@ -290,7 +319,7 @@ impl Compiler {
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs)
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED)
     }
 
     /// [`Self::compile_unit_toplevel`] + M3 遮蔽感知折叠（见
@@ -303,7 +332,7 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, &[], trace_mode, no_fuse, None)
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED)
     }
 
     /// TIP #280 variant of [`Self::compile_unit_toplevel_skipping`] carrying
@@ -318,7 +347,41 @@ impl Compiler {
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs)
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED)
+    }
+
+    /// Depth-aware [`Self::compile_unit_skipping_cl`] (interp eval units):
+    /// TclCompileScript nesting limit per [`CompileDepth`].
+    pub fn compile_unit_skipping_cl_depth(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
+        // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
+        source: Rc<str>,
+        commands: &[Command],
+        skip_folds: &[String],
+        mathop_folds: &[String],
+        trace_mode: bool,
+        no_fuse: bool,
+        cl_locs: Option<Rc<[u32]>>,
+        depth: CompileDepth,
+    ) -> ByteCode {
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth)
+    }
+
+    /// Depth-aware [`Self::compile_unit_toplevel_skipping_cl`] (interp
+    /// top-level slot units).
+    pub fn compile_unit_toplevel_skipping_cl_depth(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
+        // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
+        source: Rc<str>,
+        commands: &[Command],
+        skip_folds: &[String],
+        mathop_folds: &[String],
+        trace_mode: bool,
+        no_fuse: bool,
+        cl_locs: Option<Rc<[u32]>>,
+        depth: CompileDepth,
+    ) -> ByteCode {
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth)
     }
 
     /// [`Self::compile_unit`] for a procedure body: `param_names` seed the
@@ -331,7 +394,7 @@ impl Compiler {
         commands: &[Command],
         param_names: &[&str],
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, &[], &[], false, false, None)
+        Self::compile_impl(source, commands, true, param_names, false, &[], &[], false, false, None, CompileDepth::UNLIMITED)
     }
 
     /// [`Self::compile_unit_locals`] + M3 遮蔽感知折叠：`skip_folds`
@@ -345,7 +408,7 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, &[], trace_mode, no_fuse, None)
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED)
     }
 
     /// TIP #280 variant of [`Self::compile_unit_locals_skipping`] carrying
@@ -361,7 +424,25 @@ impl Compiler {
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs)
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED)
+    }
+
+    /// Depth-aware [`Self::compile_unit_locals_skipping_cl`] (proc bodies).
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_unit_locals_skipping_cl_depth(
+// perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
+        // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
+        source: Rc<str>,
+        commands: &[Command],
+        param_names: &[&str],
+        skip_folds: &[String],
+        mathop_folds: &[String],
+        trace_mode: bool,
+        no_fuse: bool,
+        cl_locs: Option<Rc<[u32]>>,
+        depth: CompileDepth,
+    ) -> ByteCode {
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -377,6 +458,7 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
+        depth: CompileDepth,
     ) -> ByteCode {
         let line_index = LineIndex::build(&source, cl_locs.as_deref());
         let mut c = Compiler {
@@ -396,6 +478,9 @@ impl Compiler {
             trace_mode,
             line_index,
             cl_locs: cl_locs.clone(),
+            depth,
+            nest_levels: depth.base_levels,
+            compile_limit_hit: false,
         };
         if locals_mode {
             // Track the slot-gate's param/table alignment here, where the
@@ -469,12 +554,345 @@ impl Compiler {
     // -----------------------------------------------------------------------
 
     fn compile_commands(&mut self, commands: &[Command]) {
+        if self.compile_limit_hit {
+            return;
+        }
+        // TclCompileScript entry check: `numLevels / 5 > maxNestingDepth / 4`
+        // (see [`CompileDepth`]).
+        if self.depth.exceeded(self.nest_levels) {
+            let line = commands.first().map(|c| self.abs_line(c)).unwrap_or(0);
+            self.emit_compile_limit_error(line);
+            return;
+        }
         for (i, cmd) in commands.iter().enumerate() {
+            if self.compile_limit_hit {
+                break;
+            }
             if i > 0 {
                 // Discard intermediate results (only the last result matters).
                 self.bytecode.emit(OpCode::Pop, 0);
             }
+            // TclCompileScript: `iPtr->numLevels++` around compiling each
+            // command (restored afterwards) — this is what nested body
+            // compilation observes as the static depth.
+            self.nest_levels += 1;
             self.compile_command(cmd);
+            self.nest_levels -= 1;
+        }
+    }
+
+    /// Emit a runtime error call for the compile-time nesting limit (Tcl's
+    /// `TclCompileSyntaxError`: the unit keeps executing up to this command,
+    /// then raises the catchable limit error with `TCL LIMIT STACK`).
+    fn emit_compile_limit_error(&mut self, line: u32) {
+        if self.compile_limit_hit {
+            return;
+        }
+        self.compile_limit_hit = true;
+        const MSG: &str = "too many nested compilations (infinite loop?)";
+        self.bytecode.emit_push_const("error", line);
+        self.bytecode.emit_push_const(MSG, line);
+        self.bytecode.emit_push_const(MSG, line);
+        self.bytecode.emit_push_const("TCL LIMIT STACK", line);
+        self.bytecode.emit(OpCode::DynCall { argc: 4 }, line);
+    }
+
+    /// Scan a literal script body for nested-compilation depth (Tcl compiles
+    /// these bodies inline; rtcl's runtime dispatches them, so the scan is
+    /// the compile-time depth accounting).  Parse failures are ignored here:
+    /// the runtime evaluator owns their exact error framing.
+    fn scan_script_text(&mut self, text: &str, line: u32) {
+        if self.compile_limit_hit || text.is_empty() {
+            return;
+        }
+        if let Ok(commands) = crate::parse(text) {
+            self.scan_commands(&commands, line);
+        }
+    }
+
+    fn scan_body_word(&mut self, word: &Word, line: u32) {
+        if let Word::Literal(s) = word {
+            self.scan_script_text(s, line);
+        }
+    }
+
+    fn scan_commands(&mut self, commands: &[Command], line: u32) {
+        if self.compile_limit_hit {
+            return;
+        }
+        if self.depth.exceeded(self.nest_levels) {
+            self.emit_compile_limit_error(line);
+            return;
+        }
+        for cmd in commands {
+            if self.compile_limit_hit {
+                break;
+            }
+            self.nest_levels += 1;
+            self.scan_command(cmd, line);
+            self.nest_levels -= 1;
+        }
+    }
+
+    fn scan_word_subs(&mut self, word: &Word, line: u32) {
+        match word {
+            Word::CommandSub(script) => self.scan_script_text(script, line),
+            Word::Concat(parts) => {
+                for part in parts {
+                    self.scan_word_subs(part, line);
+                    if self.compile_limit_hit {
+                        break;
+                    }
+                }
+            }
+            Word::Expand(inner) => self.scan_word_subs(inner, line),
+            _ => {}
+        }
+    }
+
+    /// Depth-scan one command inside a folded body (the actual compiler
+    /// compiles inline bodies directly; this path covers bodies whose
+    /// runtime commands are dispatched, i.e. inside try/catch scripts).
+    fn scan_command(&mut self, cmd: &Command, line: u32) {
+        if self.compile_limit_hit || cmd.words.is_empty() {
+            return;
+        }
+        for w in &cmd.words {
+            self.scan_word_subs(w, line);
+            if self.compile_limit_hit {
+                return;
+            }
+        }
+        let Word::Literal(name) = &cmd.words[0] else {
+            return;
+        };
+        match name.as_str() {
+            "if" => self.scan_if(cmd, line),
+            "while" if cmd.words.len() == 3 => {
+                if matches!(cmd.words[1], Word::Literal(_)) {
+                    self.scan_body_word(&cmd.words[2], line);
+                }
+            }
+            "for" if cmd.words.len() == 5 => {
+                if matches!(cmd.words[2], Word::Literal(_))
+                    && matches!(cmd.words[1], Word::Literal(_))
+                    && matches!(cmd.words[3], Word::Literal(_))
+                    && matches!(cmd.words[4], Word::Literal(_))
+                {
+                    self.scan_body_word(&cmd.words[1], line);
+                    self.scan_body_word(&cmd.words[4], line);
+                    self.scan_body_word(&cmd.words[3], line);
+                }
+            }
+            "foreach" | "lmap" if !self.toplevel_slots => {
+                if self.scan_foreach_shape(cmd) {
+                    let bi = cmd.words.len() - 1;
+                    self.scan_body_word(&cmd.words[bi], line);
+                }
+            }
+            "try" => self.scan_try(cmd, line),
+            "catch" => self.scan_catch(cmd, line),
+            _ => {}
+        }
+    }
+
+    fn scan_foreach_shape(&self, cmd: &Command) -> bool {
+        if cmd.words.len() < 4 || !cmd.words.len().is_multiple_of(2) {
+            return false;
+        }
+        if cmd.words.iter().any(|w| matches!(w, Word::Expand(_))) {
+            return false;
+        }
+        let ngroups = (cmd.words.len() - 2) / 2;
+        for g in 0..ngroups {
+            let Word::Literal(vl) = &cmd.words[1 + 2 * g] else {
+                return false;
+            };
+            match split_varlist_simple(vl) {
+                Some(names) if !names.is_empty() => {}
+                _ => return false,
+            }
+        }
+        matches!(cmd.words[cmd.words.len() - 1], Word::Literal(_))
+    }
+
+    fn scan_if(&mut self, cmd: &Command, line: u32) {
+        if !cmd
+            .words
+            .iter()
+            .all(|w| matches!(w, Word::Literal(_) | Word::ByteLiteral(_)))
+        {
+            return;
+        }
+        let n = cmd.words.len();
+        let mut bodies = Vec::new();
+        let mut i = 1usize;
+        loop {
+            if i >= n {
+                return;
+            }
+            i += 1;
+            if let Some(Word::Literal(kw)) = cmd.words.get(i) {
+                if kw == "then" {
+                    i += 1;
+                }
+            }
+            if i >= n {
+                return;
+            }
+            bodies.push(i);
+            i += 1;
+            match cmd.words.get(i) {
+                None => break,
+                Some(Word::Literal(kw)) if kw == "elseif" => {
+                    i += 1;
+                }
+                Some(Word::Literal(kw)) if kw == "else" => {
+                    i += 1;
+                    if i + 1 != n {
+                        return;
+                    }
+                    bodies.push(i);
+                    break;
+                }
+                Some(_) => return,
+            }
+        }
+        for bi in bodies {
+            if let Word::Literal(s) = &cmd.words[bi] {
+                self.scan_script_text(s, line);
+                if self.compile_limit_hit {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// TclCompileTryCmd's compile gate + body/handler/finally scan.
+    fn scan_try(&mut self, cmd: &Command, line: u32) {
+        let n = cmd.words.len();
+        if n < 2 {
+            return;
+        }
+        let tail = n - 2;
+        let nhandlers = tail / 4;
+        let rem = tail - nhandlers * 4;
+        if rem != 0 && rem != 2 {
+            return;
+        }
+        // Validate the full shape before scanning any body.
+        let mut i = 2usize;
+        let mut handler_bodies: Vec<(usize, bool)> = Vec::new();
+        let mut last_body_present = true;
+        for _ in 0..nhandlers {
+            let Some(Word::Literal(kw)) = cmd.words.get(i) else {
+                return;
+            };
+            match kw.as_str() {
+                "trap" => {
+                    let Some(Word::Literal(pat)) = cmd.words.get(i + 1) else {
+                        return;
+                    };
+                    if pat.trim().is_empty() {
+                        return;
+                    }
+                }
+                "on" => {
+                    let Some(Word::Literal(code)) = cmd.words.get(i + 1) else {
+                        return;
+                    };
+                    let valid = code.parse::<i64>().is_ok()
+                        || matches!(
+                            code.as_str(),
+                            "ok" | "error" | "return" | "break" | "continue"
+                        );
+                    if !valid {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+            let Some(Word::Literal(vars)) = cmd.words.get(i + 2) else {
+                return;
+            };
+            if vars.contains("::")
+                || vars.contains('(')
+                || vars.split_whitespace().count() > 2
+            {
+                return;
+            }
+            let Some(Word::Literal(body)) = cmd.words.get(i + 3) else {
+                return;
+            };
+            let present = body != "-";
+            if present {
+                handler_bodies.push((i + 3, true));
+            }
+            last_body_present = present;
+            i += 4;
+        }
+        if nhandlers > 0 && !last_body_present {
+            return;
+        }
+        let mut finally_idx = None;
+        if rem == 2 {
+            let Some(Word::Literal(fin_kw)) = cmd.words.get(i) else {
+                return;
+            };
+            if fin_kw != "finally" {
+                return;
+            }
+            let Some(Word::Literal(fin_body)) = cmd.words.get(i + 1) else {
+                return;
+            };
+            if !fin_body.is_empty() {
+                finally_idx = Some(i + 1);
+            }
+        }
+        if let Word::Literal(body) = &cmd.words[1] {
+            self.scan_script_text(body, line);
+            if self.compile_limit_hit {
+                return;
+            }
+        }
+        for (idx, _) in handler_bodies {
+            if let Word::Literal(body) = &cmd.words[idx] {
+                if body != "-" {
+                    self.scan_script_text(body, line);
+                    if self.compile_limit_hit {
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some(idx) = finally_idx {
+            if let Word::Literal(body) = &cmd.words[idx] {
+                self.scan_script_text(body, line);
+            }
+        }
+    }
+
+    /// TclCompileCatchCmd's compile gate + body scan.
+    fn scan_catch(&mut self, cmd: &Command, line: u32) {
+        let n = cmd.words.len();
+        if !(2..=4).contains(&n) {
+            return;
+        }
+        // Catch with result/opts variables only compiles inline when a local
+        // variable table exists (proc body).
+        if n >= 3 && !self.in_proc_body() {
+            return;
+        }
+        for idx in 2..n {
+            let Word::Literal(name) = &cmd.words[idx] else {
+                return;
+            };
+            if name.is_empty() || name.contains("::") || name.contains('(') {
+                return;
+            }
+        }
+        if let Word::Literal(body) = &cmd.words[1] {
+            self.scan_script_text(body, line);
         }
     }
 
@@ -643,6 +1061,23 @@ impl Compiler {
                         }
                     }
                     return self.compile_dyncall(cmd);
+                }
+                // try/catch bodies are compiled recursively by tclsh's
+                // compiler (TclCompileTryCmd / TclCompileCatchCmd).  The rtcl
+                // compiler dispatches them at runtime, so mirror the compile
+                // recursion here: it enforces the TclCompileScript nesting
+                // limit (compile-13.3) without changing execution.
+                "try" => {
+                    self.scan_try(cmd, line);
+                    if self.compile_limit_hit {
+                        return;
+                    }
+                }
+                "catch" => {
+                    self.scan_catch(cmd, line);
+                    if self.compile_limit_hit {
+                        return;
+                    }
                 }
                 "expr" => return self.compile_expr(cmd),
                 "incr" if cmd.words.len() >= 2 => return self.compile_incr(cmd),
@@ -1078,6 +1513,18 @@ impl Compiler {
     /// `cmd_if` reproduces.  (The tree-walk path's old "implicit else"
     /// reading of unknown keywords was a deliberate divergence from tcl.)
     fn compile_if(&mut self, cmd: &Command) {
+        // TclCompileIfCmd's all-words gate: every word must be a
+        // TCL_TOKEN_SIMPLE_WORD (no substitution).  A quoted word like
+        // `"$j == 1"` is not simple in tclsh, so the whole `if` falls back
+        // to runtime dispatch where words are substituted *before*
+        // TclNRIfObjCmd runs (if-10.2: elseif sees the pre-command `$j`).
+        if !cmd
+            .words
+            .iter()
+            .all(|w| matches!(w, Word::Literal(_) | Word::ByteLiteral(_)))
+        {
+            return self.compile_dyncall(cmd);
+        }
         // Structural validation: collect (expr_idx, body_idx) arms and an
         // optional else-body index.  Any deviation → DynCall.
         let n = cmd.words.len();

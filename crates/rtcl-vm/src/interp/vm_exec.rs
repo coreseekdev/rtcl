@@ -47,7 +47,16 @@ pub(crate) fn compile_proc_body(
     mathop_folds: &[String],
     trace_mode: bool,
 ) -> Option<Rc<ByteCode>> {
-    compile_proc_body_cl(params, body, epoch, skip_folds, mathop_folds, trace_mode, None)
+    compile_proc_body_cl(
+        params,
+        body,
+        epoch,
+        skip_folds,
+        mathop_folds,
+        trace_mode,
+        None,
+        rtcl_parser::CompileDepth::UNLIMITED,
+    )
 }
 
 /// TIP #280 variant of [`compile_proc_body`] accepting invisible
@@ -60,6 +69,7 @@ pub(crate) fn compile_proc_body_cl(
     mathop_folds: &[String],
     trace_mode: bool,
     cl_locs: Option<Rc<[u32]>>,
+    depth: rtcl_parser::CompileDepth,
 ) -> Option<Rc<ByteCode>> {
     let unit = rtcl_parser::ScriptUnit::parse(body).ok()?;
     let names: Vec<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
@@ -67,7 +77,7 @@ pub(crate) fn compile_proc_body_cl(
     // 不用 fused→unfused 的展开产物（展开形与编译期不融合在 BeginCmd
     // 站点结构上不同形，sweep p47 族实证 errorInfo 帧面分歧）。
     let no_fuse = vm_diag_mode();
-    let mut code = Compiler::compile_unit_locals_skipping_cl(
+    let mut code = Compiler::compile_unit_locals_skipping_cl_depth(
         Rc::clone(&unit.source),
         &unit.commands,
         &names,
@@ -76,6 +86,7 @@ pub(crate) fn compile_proc_body_cl(
         trace_mode,
         no_fuse,
         cl_locs,
+        depth,
     );
     if std::env::var_os("JIT_FT").is_some() {
         eprintln!(
@@ -122,6 +133,10 @@ pub(crate) fn recompile_stale_body(
     }
     let shadows = interp.shadowed_tier1_folds();
     let mathop_folds = interp.mathop_fold_heads();
+    let depth = rtcl_parser::CompileDepth {
+        base_levels: interp.num_levels,
+        max_depth: interp.limits.max_call_depth,
+    };
     let fresh = compile_proc_body_cl(
         params,
         body,
@@ -130,6 +145,7 @@ pub(crate) fn recompile_stale_body(
         &mathop_folds,
         !interp.trace.exec_traces.is_empty(),
         stale.cl_locs.clone(),
+        depth,
     )?;
     crate::interp::dbgtrace::event("recompile_body", "");
     match interp
@@ -1458,6 +1474,7 @@ fn exec_bytecode_with(
     let top_active = code.toplevel_slots
         && interp.frames.is_empty()
         && interp.syms.borrow().get(interp.current_namespace) == "::"
+        && interp.interactive_link.is_none()
         && interp.trace.n_trace_hosts == 0
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
@@ -1597,6 +1614,7 @@ fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
     let top_active = code.toplevel_slots
         && interp.frames.is_empty()
         && interp.syms.borrow().get(interp.current_namespace) == "::"
+        && interp.interactive_link.is_none()
         && interp.trace.n_trace_hosts == 0
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
@@ -2307,6 +2325,9 @@ pub(crate) struct VmState {
     consts_code: Option<Rc<rtcl_parser::ByteCode>>,
     /// Stack base of the current command's `{*}` expansion region.
     expand_base: usize,
+    /// Saved outer bases for nested inline commands that themselves use
+    /// `{*}` expansion (ExpandMark/ExpandList inside an inlined `[...]`).
+    expand_base_stack: Vec<usize>,
     /// Site index of the `BeginCmd` most recently executed.
     pub(crate) cur_site: usize,
     /// Site index recorded by lazy `op_begin_cmd` but not yet flushed to
@@ -2338,6 +2359,7 @@ impl VmState {
             cmd_sites: None,
             consts_code: None,
             expand_base: 0,
+            expand_base_stack: Vec::new(),
             cur_site: usize::MAX,
             pending_site: usize::MAX,
             guard_ok: false,
@@ -2390,6 +2412,7 @@ impl VmPool {
         match self.spare.pop() {
             Some(mut st) => {
                 st.expand_base = 0;
+                st.expand_base_stack.clear();
                 st.cur_site = usize::MAX;
                 st.pending_site = usize::MAX;
                 st.guard_ok = false;
@@ -2403,6 +2426,8 @@ impl VmPool {
 
     fn give(&mut self, mut st: Box<VmState>) {
         st.stack.clear();
+        st.expand_base = 0;
+        st.expand_base_stack.clear();
         st.loops.clear();
         st.foreaches.clear();
         st.bodies.clear();
@@ -4131,6 +4156,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
 
         // ── Expansion ───────────────────────────────────────────────────
         OpCode::ExpandMark => {
+            st.expand_base_stack.push(st.expand_base);
             st.expand_base = st.stack.len();
         }
         OpCode::ExpandList => {
@@ -4208,7 +4234,9 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             st.stack.push(v);
         }
         OpCode::CallExpand { .. } => {
-            st.collect_args_into_scratch(st.expand_base);
+            let base = st.expand_base;
+            st.expand_base = st.expand_base_stack.pop().unwrap_or(0);
+            st.collect_args_into_scratch(base);
             let v = if st.scratch.is_empty() {
                 Value::empty()
             } else {
@@ -4223,7 +4251,9 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             st.stack.push(v);
         }
         OpCode::DynCallExpand { .. } => {
-            st.collect_args_into_scratch(st.expand_base);
+            let base = st.expand_base;
+            st.expand_base = st.expand_base_stack.pop().unwrap_or(0);
+            st.collect_args_into_scratch(base);
             let v = if st.scratch.is_empty() {
                 Value::empty()
             } else {
@@ -4611,11 +4641,7 @@ fn dispatch_site(
                     // 由 eval_depth 计，见 dispatch_counts_level）。
                     interp.error_state.set_err_code_raised(false);
                     interp.note_builtin_ensemble_cmd_count(name, st.scratch.len());
-                    let skip_level = std::ptr::fn_addr_eq(
-                        f,
-                        super::commands::control::cmd_catch as crate::command::CommandFunc,
-                    ) && super::commands::control::catch_inlines(&st.scratch, !interp.frames.is_empty())
-                        && interp.syms.borrow().get(interp.current_namespace) == "::";
+                    let skip_level = interp.inline_builtin_level_skip(f, &st.scratch);
                     if !skip_level {
                         interp.enter_command_level()?;
                     }
@@ -4743,11 +4769,7 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if let Some(f) = hit {
             let name = args[0].as_str();
             interp.note_builtin_ensemble_cmd_count(name, args.len());
-            let skip_level = std::ptr::fn_addr_eq(
-                f,
-                super::commands::control::cmd_catch as crate::command::CommandFunc,
-            ) && super::commands::control::catch_inlines(args, !interp.frames.is_empty())
-                && interp.syms.borrow().get(interp.current_namespace) == "::";
+            let skip_level = interp.inline_builtin_level_skip(f, args);
             if !skip_level {
                 interp.enter_command_level()?;
             }

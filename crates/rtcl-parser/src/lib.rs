@@ -37,6 +37,7 @@ pub use rd::escape::decode_backslash_chars_ex;
 pub use opcode::CmdId;
 pub use bytecode::ByteCode;
 pub use compiler::Compiler;
+pub use compiler::CompileDepth;
 pub use compiler::split_varlist_simple;
 
 // ---------------------------------------------------------------------------

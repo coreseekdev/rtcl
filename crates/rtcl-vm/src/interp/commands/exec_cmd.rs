@@ -521,6 +521,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 stream,
                 append,
                 target: Target::Channel(name.clone()),
+                share_stdout: false,
             };
             match op {
                 "<@" => {
@@ -575,6 +576,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             stream,
             append,
             target: Target::File(path.to_string()),
+            share_stdout: false,
         };
         match op {
             "<" => {
@@ -597,12 +599,16 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // `>& file` / `>>& file`: stderr goes to the same file.
             ">&" => {
                 redirects.push(to(Stream::Out, false, &target));
-                redirects.push(to(Stream::Err, false, &target));
+                let mut err = to(Stream::Err, false, &target);
+                err.share_stdout = true;
+                redirects.push(err);
                 stderr_redirect = Some(StderrRedirect::Truncate(target));
             }
             ">>&" => {
                 redirects.push(to(Stream::Out, true, &target));
-                redirects.push(to(Stream::Err, true, &target));
+                let mut err = to(Stream::Err, true, &target);
+                err.share_stdout = true;
+                redirects.push(err);
                 stderr_redirect = Some(StderrRedirect::Append(target));
             }
             "2>" => {
@@ -642,7 +648,11 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Every redirection is opened before any process starts, in
     // command-line order: the first that fails is the error, and nothing
     // has run yet.
-    let (mut input_file, mut output_file, mut stderr_file) = (None, None, None);
+    let (mut input_file, mut output_file, mut stderr_file): (
+        Option<std::fs::File>,
+        Option<std::fs::File>,
+        Option<std::fs::File>,
+    ) = (None, None, None);
     // A redirection to a channel gives the child a duplicate of its
     // descriptor (`exec … >@ stdout`, `<@ $chan`).
     let (mut input_fd, mut output_fd, mut stderr_fd): (
@@ -654,25 +664,44 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let writing = r.stream != Stream::In;
         match &r.target {
             Target::File(path) => {
-                let opened = if !writing {
-                    std::fs::File::open(path)
-                } else if r.append {
-                    std::fs::OpenOptions::new().append(true).create(true).open(path)
+                // `>& file`: stdout opened the file first; stderr dups that
+                // open file description (shared offset, no second create).
+                let shared = matches!(r.stream, Stream::Err)
+                    && r.share_stdout
+                    && output_file.is_some();
+                let file = if shared {
+                    let dup = output_file.as_ref().unwrap().try_clone();
+                    match dup {
+                        Ok(f) => f,
+                        Err(e) => {
+                            return Err(super::io::posix_error(
+                                interp,
+                                "couldn't duplicate the file descriptor".to_string(),
+                                &e,
+                            ));
+                        }
+                    }
                 } else {
-                    std::fs::File::create(path)
-                };
-                let file = match opened {
-                    Ok(f) => f,
-                    Err(e) => {
-                        return Err(super::io::posix_error(
-                            interp,
-                            format!(
-                                "couldn't {} file \"{}\"",
-                                if writing { "write" } else { "read" },
-                                path
-                            ),
-                            &e,
-                        ));
+                    let opened = if !writing {
+                        std::fs::File::open(path)
+                    } else if r.append {
+                        std::fs::OpenOptions::new().append(true).create(true).open(path)
+                    } else {
+                        std::fs::File::create(path)
+                    };
+                    match opened {
+                        Ok(f) => f,
+                        Err(e) => {
+                            return Err(super::io::posix_error(
+                                interp,
+                                format!(
+                                    "couldn't {} file \"{}\"",
+                                    if writing { "write" } else { "read" },
+                                    path
+                                ),
+                                &e,
+                            ));
+                        }
                     }
                 };
                 match r.stream {
@@ -1019,6 +1048,10 @@ struct Redirect {
     stream: Stream,
     append: bool,
     target: Target,
+    /// `>&` / `>>&`'s stderr half: share stdout's open file description
+    /// (one `create` + `dup`, so writes advance one offset and neither
+    /// stream truncates the other's output).
+    share_stdout: bool,
 }
 
 /// The host-backed `exec` runs on the host's own descriptor table: an
@@ -1270,8 +1303,19 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Some(w)
         };
 
-        // `2>@1` 必须在 fd1 被移入表之前复制。
-        let stdout_dup = if last && matches!(stderr_redirect, Some(StderrRedirect::ToStdout)) {
+        // `2>@1` 与 `>& file`（stderr 与 stdout 同一文件句柄）必须在
+        // fd1 被移入表之前复制——同一 open file description 共享偏移。
+        let share_file_stderr = match (&output_redirect, &stderr_redirect) {
+            (Some(OutputRedirect::Truncate(p)), Some(StderrRedirect::Truncate(q)))
+                if p == q => true,
+            (Some(OutputRedirect::Append(p)), Some(StderrRedirect::Append(q)))
+                if p == q => true,
+            _ => false,
+        };
+        let stdout_dup = if last
+            && (matches!(stderr_redirect, Some(StderrRedirect::ToStdout))
+                || share_file_stderr)
+        {
             stdout_child
                 .as_ref()
                 .map(|f| f.dup())
@@ -1285,6 +1329,8 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // fd 2
         if last {
             fds[2] = match &stderr_redirect {
+                Some(StderrRedirect::Truncate(_)) if share_file_stderr => stdout_dup,
+                Some(StderrRedirect::Append(_)) if share_file_stderr => stdout_dup,
                 Some(StderrRedirect::Truncate(p)) => Some(host_open(fs, p, FdMode::Write)?),
                 Some(StderrRedirect::Append(p)) => Some(host_open(fs, p, FdMode::Append)?),
                 Some(StderrRedirect::ToStdout) => stdout_dup,

@@ -87,6 +87,12 @@ fn if_inline_body_indices(interp: &Interp, args: &[Value]) -> Option<Vec<usize>>
     let is_kw = |i: usize, kw: &str| {
         args.get(i).is_some_and(|v| v.as_str() == kw) && interp.word_is_plain_literal(i, kw)
     };
+    // 命令头也必须是字面 `if`：`set z if; $z ...` 是运行期计算命令名，
+    // tclsh 的 TclCompileIfCmd 不内联（if-5.10/7.4：体错误回站点记
+    // invoker 帧）。
+    if !is_kw(0, "if") {
+        return None;
+    }
     let n = args.len();
     let mut idxs = Vec::new();
     // args[1] 是首个条件词；每个分支体词在其后（可跳过 `then`）。
@@ -148,87 +154,78 @@ pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 条件语境不做结果规范化（tclsh 的 jumpFalse 转换先行——NaN 条件
     // 报转换错而非 expr 命令的 domain error，C16 9.1 钉形）。
     let cond = interp.eval_expr_cond_arg(1, &args[1], args.len())?;
+    let mut value = crate::types::expr_funcs::strict_bool(&cond)?;
 
-    // Skip optional "then" keyword after the condition
-    let mut i = 2;
-    if i < args.len() && args[i].as_str() == "then" {
-        i += 1;
-    }
-
-    if i >= args.len() {
-        return Err(Error::wrong_args_msg(format!(
+    // oracle TclNRIfObjCmd/IfConditionCallback：条件先求值，随后**扫描
+    // 整条结构**（含后续 elseif/else 的体缺失/多余词校验），只对尚未
+    // 选中分支的 elseif 求条件；选中体最后求值。旧实现命中分支即
+    // eval 返回，跳过结构校验（if-2.2/2.3/3.2/6.2/7.2、compile-5.3）。
+    let n = args.len();
+    let total_args = n;
+    let missing = |last_idx: usize| {
+        Error::wrong_args_msg(format!(
             "wrong # args: no script following \"{}\" argument",
-            args[i - 1].as_str()
-        )));
-    }
-
-    let total_args = args.len();
-    if crate::types::expr_funcs::strict_bool(&cond)? {
-        return eval_arm_body(interp, i, &args[i], total_args, same_unit, inline_shape);
-    }
-    i += 1;
-
-    while i < args.len() {
-        let word = args[i].as_str();
-        match word {
-            "elseif" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(Error::wrong_args_msg(
-                        "wrong # args: no expression after \"elseif\" argument",
-                    ));
-                }
-                let cond = interp.eval_expr_cond_arg(i, &args[i], total_args)?;
-                i += 1;
-                // Skip optional "then" keyword
-                if i < args.len() && args[i].as_str() == "then" {
-                    i += 1;
-                }
-                if i >= args.len() {
-                    return Err(Error::wrong_args_msg(format!(
-                        "wrong # args: no script following \"{}\" argument",
-                        args[i - 1].as_str()
-                    )));
-                }
-                if crate::types::expr_funcs::strict_bool(&cond)? {
-                    return eval_arm_body(
-                        interp,
-                        i,
-                        &args[i],
-                        total_args,
-                        same_unit,
-                        inline_shape,
-                    );
-                }
-                i += 1;
+            args[last_idx].as_str()
+        ))
+    };
+    let mut then_idx: Option<usize> = None;
+    let mut i = 1usize;
+    let clause: String;
+    loop {
+        i += 1;
+        if i >= n {
+            return Err(missing(i - 1));
+        }
+        let mut word = args[i].as_str();
+        if word == "then" {
+            i += 1;
+        }
+        if i >= n {
+            return Err(missing(i - 1));
+        }
+        if value {
+            then_idx = Some(i);
+            value = false;
+        }
+        i += 1;
+        if i >= n {
+            if let Some(ti) = then_idx {
+                return eval_arm_body(interp, ti, &args[ti], total_args, same_unit, inline_shape);
             }
-            "else" => {
-                if i + 1 >= args.len() {
-                    return Err(Error::wrong_args_msg(
-                        "wrong # args: no script following \"else\" argument",
-                    ));
-                }
-                if i + 1 != args.len() - 1 {
-                    return Err(Error::wrong_args_msg(
-                        "wrong # args: extra words after \"else\" clause in \"if\" command",
-                    ));
-                }
-                return eval_arm_body(
-                    interp,
-                    i + 1,
-                    &args[i + 1],
-                    total_args,
-                    same_unit,
-                    inline_shape,
-                );
-            }
-            _ => {
-                return eval_arm_body(interp, i, &args[i], total_args, same_unit, inline_shape);
-            }
+            return Ok(Value::empty());
+        }
+        word = args[i].as_str();
+        if word != "elseif" {
+            clause = word.to_string();
+            break;
+        }
+        i += 1;
+        if i >= n {
+            return Err(Error::wrong_args_msg(format!(
+                "wrong # args: no expression after \"{}\" argument",
+                word
+            )));
+        }
+        if then_idx.is_none() {
+            let c = interp.eval_expr_cond_arg(i, &args[i], total_args)?;
+            value = crate::types::expr_funcs::strict_bool(&c)?;
         }
     }
-
-    Ok(Value::empty())
+    if clause == "else" {
+        i += 1;
+        if i >= n {
+            return Err(missing(i - 1));
+        }
+    }
+    if i < n - 1 {
+        return Err(Error::wrong_args_msg(
+            "wrong # args: extra words after \"else\" clause in \"if\" command",
+        ));
+    }
+    if let Some(ti) = then_idx {
+        return eval_arm_body(interp, ti, &args[ti], total_args, same_unit, inline_shape);
+    }
+    eval_arm_body(interp, i, &args[i], total_args, same_unit, inline_shape)
 }
 
 pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -532,7 +529,7 @@ fn switch_int_value(interp: &mut Interp, v: &str) -> Result<i64> {
         }
         None => {
             set_error_code(interp, ec::TCL_VALUE_NUMBER);
-            Err(tcl_err(format!("expected integer but got \"{}\"", v)))
+            Err(tcl_err(crate::value::value_report("integer", v)))
         }
     }
 }
@@ -1096,7 +1093,7 @@ pub fn cmd_exit(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let code = if args.len() > 1 {
         args[1].as_int().ok_or_else(|| {
             Error::runtime(
-                format!("expected integer but got \"{}\"", args[1].as_str()),
+                crate::value::expected_report("integer", &args[1]),
                 crate::error::ErrorCode::Generic,
             )
         })? as i32
@@ -1122,6 +1119,66 @@ pub(crate) fn catch_inlines(args: &[Value], in_proc_frame: bool) -> bool {
         let n = v.as_str();
         !n.contains('(') && !n.contains("::")
     })
+}
+
+/// Whether tclsh's compiler would compile this `try` shape inline
+/// (TclCompileTryCmd) — a compiled try carries no runtime command level.
+/// Mirrors the structural gate: body + `(on code vars body | trap pat vars
+/// body)* [finally body]`, all clause words simple at compile time, last
+/// non-finally body not "-".  The caller also requires the command word to
+/// be a literal `try` (computed `$z` names never compile as try).
+pub(crate) fn try_inlines(args: &[Value]) -> bool {
+    let n = args.len();
+    if n < 2 {
+        return false;
+    }
+    let tail = n - 2;
+    let nhandlers = tail / 4;
+    let rem = tail - nhandlers * 4;
+    if rem != 0 && rem != 2 {
+        return false;
+    }
+    let mut i = 2usize;
+    let mut last_body = true;
+    for _ in 0..nhandlers {
+        let kw = args.get(i).map(|v| v.as_str()).unwrap_or("");
+        match kw {
+            "trap" => {
+                let Some(pat) = args.get(i + 1) else { return false };
+                if pat.as_str().trim().is_empty() {
+                    return false;
+                }
+            }
+            "on" => {
+                let Some(code) = args.get(i + 1) else { return false };
+                if validate_completion_code(code.as_str()).is_err() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let Some(vars) = args.get(i + 2) else { return false };
+        let vs = vars.as_str();
+        if vs.contains("::") || vs.contains('(') || vs.split_whitespace().count() > 2 {
+            return false;
+        }
+        let Some(body) = args.get(i + 3) else { return false };
+        last_body = body.as_str() != "-";
+        i += 4;
+    }
+    if nhandlers > 0 && !last_body {
+        return false;
+    }
+    if rem == 2 {
+        let kw = args.get(i).map(|v| v.as_str()).unwrap_or("");
+        if kw != "finally" {
+            return false;
+        }
+        if args.get(i + 1).is_none() {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {

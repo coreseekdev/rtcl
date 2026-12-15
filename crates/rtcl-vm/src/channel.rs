@@ -2118,7 +2118,8 @@ pub(crate) fn channel_read_line_cfg(
                     let n = buf.len();
                     ch.buf_consume(n);
                 }
-                Err(_) => break,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
             }
         }
         if !line_gate_has_eol(&cfg.read_bytes, &cfg.translation_in) {
@@ -2840,10 +2841,15 @@ impl TcpChannel {
     /// 失败（如 DNS 拒绝）→ 建通道失败（tclsh 同：getaddrinfo 同步）。
     /// 非 unix 平台回落 std 阻塞连接（-async 退化为同步；native-only
     /// 特性，wasm 构建不含 net）。
-    pub fn new_async(host: &str, port: u16) -> io::Result<Self> {
+    pub fn new_async(
+        host: &str,
+        port: u16,
+        myaddr: Option<&str>,
+        myport: Option<i32>,
+    ) -> io::Result<Self> {
         #[cfg(unix)]
         {
-            let stream = Self::async_connect_unix(host, port)?;
+            let stream = Self::async_connect_unix(host, port, myaddr, myport)?;
             Ok(Self {
                 stream: Some(stream),
                 connecting: true,
@@ -2865,76 +2871,263 @@ impl TcpChannel {
         }
     }
 
-    /// unix：socket() + 非阻塞 connect()（EINPROGRESS 即后台连接）。
+    /// Resolve the local bind address for `socket -myaddr/-myport`:
+    /// wildcard of the target's family when only -myport is given; the
+    /// resolved myaddr in the matching family when -myaddr is given.
     #[cfg(unix)]
-    fn async_connect_unix(host: &str, port: u16) -> io::Result<std::net::TcpStream> {
+    fn client_bind_addr(
+        target: &std::net::SocketAddr,
+        myaddr: Option<&str>,
+        myport: Option<i32>,
+    ) -> io::Result<Option<std::net::SocketAddr>> {
+        if myaddr.is_none() && myport.is_none() {
+            return Ok(None);
+        }
+        let bind_port = myport.unwrap_or(0).clamp(0, 65535) as u16;
+        let want_v4 = matches!(target, std::net::SocketAddr::V4(_));
+        if let Some(host) = myaddr {
+            let mut last = None;
+            if let Ok(it) = std::net::ToSocketAddrs::to_socket_addrs(&(host, bind_port)) {
+                for a in it {
+                    if matches!(a, std::net::SocketAddr::V4(_)) == want_v4 {
+                        return Ok(Some(a));
+                    }
+                    last = Some(a);
+                }
+            }
+            if let Some(a) = last {
+                return Ok(Some(a));
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "no address for host",
+            ));
+        }
+        Ok(Some(if want_v4 {
+            std::net::SocketAddr::from(([0, 0, 0, 0], bind_port))
+        } else {
+            std::net::SocketAddr::from(([0u16; 8], bind_port))
+        }))
+    }
+
+    #[cfg(unix)]
+    fn sockaddr_storage(addr: &std::net::SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+        let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let len = match addr {
+            std::net::SocketAddr::V4(a) => {
+                let sin = unsafe { &mut *(std::ptr::addr_of_mut!(ss) as *mut libc::sockaddr_in) };
+                sin.sin_family = libc::AF_INET as libc::sa_family_t;
+                sin.sin_port = a.port().to_be();
+                sin.sin_addr = libc::in_addr {
+                    s_addr: u32::from_ne_bytes(a.ip().octets()),
+                };
+                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t
+            }
+            std::net::SocketAddr::V6(a) => {
+                let sin6 = unsafe { &mut *(std::ptr::addr_of_mut!(ss) as *mut libc::sockaddr_in6) };
+                sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+                sin6.sin6_port = a.port().to_be();
+                sin6.sin6_flowinfo = a.flowinfo();
+                sin6.sin6_addr = libc::in6_addr { s6_addr: a.ip().octets() };
+                sin6.sin6_scope_id = a.scope_id();
+                std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t
+            }
+        };
+        (ss, len)
+    }
+
+    #[cfg(unix)]
+    fn bind_fd(fd: i32, addr: &std::net::SocketAddr) -> io::Result<()> {
+        let (ss, len) = Self::sockaddr_storage(addr);
+        let rc = unsafe {
+            libc::bind(
+                fd,
+                std::ptr::addr_of!(ss) as *const libc::sockaddr,
+                len,
+            )
+        };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// unix：socket() + 非阻塞 connect()（EINPROGRESS 即后台连接）。
+    /// `-myaddr`/`-myport` bind the client socket first; a bind failure
+    /// (e.g. an address not assigned to this host) is returned
+    /// synchronously, as tclsh does (socket-14.5).
+    #[cfg(unix)]
+    pub(crate) fn async_connect_unix(
+        host: &str,
+        port: u16,
+        myaddr: Option<&str>,
+        myport: Option<i32>,
+    ) -> io::Result<std::net::TcpStream> {
         use std::os::unix::io::FromRawFd;
         // 地址解析在调度时同步完成（tclsh：socket -async 坏主机名立即
         // 报 couldn't open socket）。
-        let addr: std::net::SocketAddr = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?
-            .next()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address for host"))?;
-        let fd = unsafe {
-            libc::socket(
+        let addrs: Vec<std::net::SocketAddr> =
+            std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?
+                .collect();
+        if addrs.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no address for host"));
+        }
+        let mut last_err: Option<io::Error> = None;
+        for addr in addrs {
+            let bind_addr = match Self::client_bind_addr(&addr, myaddr, myport) {
+                Ok(b) => b,
+                Err(e) => return Err(e),
+            };
+            let fd = unsafe {
+                libc::socket(
+                    match addr {
+                        std::net::SocketAddr::V4(_) => libc::AF_INET,
+                        std::net::SocketAddr::V6(_) => libc::AF_INET6,
+                    },
+                    libc::SOCK_STREAM | libc::SOCK_NONBLOCK,
+                    0,
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // Close this descriptor in children, as every descriptor Rust
+            // itself creates is: a raw `socket()` is not.  Without it an
+            // `exec` child inherits the connecting socket (and its pending
+            // connection) for as long as the child lives.
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            if let Some(ba) = &bind_addr {
+                // Client binds with a specified port: allow rapid reuse
+                // (tclsh's default for outbound sockets).
+                let one: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_REUSEADDR,
+                        &one as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+                if let Err(e) = Self::bind_fd(fd, ba) {
+                    unsafe { libc::close(fd) };
+                    return Err(e);
+                }
+            }
+            let rc = unsafe {
                 match addr {
-                    std::net::SocketAddr::V4(_) => libc::AF_INET,
-                    std::net::SocketAddr::V6(_) => libc::AF_INET6,
-                },
-                libc::SOCK_STREAM | libc::SOCK_NONBLOCK,
-                0,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // Close this descriptor in children, as every descriptor Rust
-        // itself creates is: a raw `socket()` is not.  Without it an
-        // `exec` child inherits the connecting socket (and its pending
-        // connection) for as long as the child lives.
-        unsafe {
-            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-        }
-        let rc = unsafe {
-            match addr {
-                std::net::SocketAddr::V4(a) => {
-                    let sin = libc::sockaddr_in {
-                        sin_family: libc::AF_INET as libc::sa_family_t,
-                        sin_port: a.port().to_be(),
-                        sin_addr: libc::in_addr {
-                            s_addr: u32::from_ne_bytes(a.ip().octets()),
-                        },
-                        sin_zero: [0; 8],
-                    };
-                    libc::connect(
-                        fd,
-                        std::ptr::addr_of!(sin) as *const libc::sockaddr,
-                        std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                    )
+                    std::net::SocketAddr::V4(a) => {
+                        let sin = libc::sockaddr_in {
+                            sin_family: libc::AF_INET as libc::sa_family_t,
+                            sin_port: a.port().to_be(),
+                            sin_addr: libc::in_addr {
+                                s_addr: u32::from_ne_bytes(a.ip().octets()),
+                            },
+                            sin_zero: [0; 8],
+                        };
+                        libc::connect(
+                            fd,
+                            std::ptr::addr_of!(sin) as *const libc::sockaddr,
+                            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                        )
+                    }
+                    std::net::SocketAddr::V6(a) => {
+                        let sin6 = libc::sockaddr_in6 {
+                            sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                            sin6_port: a.port().to_be(),
+                            sin6_flowinfo: a.flowinfo(),
+                            sin6_addr: libc::in6_addr { s6_addr: a.ip().octets() },
+                            sin6_scope_id: a.scope_id(),
+                        };
+                        libc::connect(
+                            fd,
+                            std::ptr::addr_of!(sin6) as *const libc::sockaddr,
+                            std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+                        )
+                    }
                 }
-                std::net::SocketAddr::V6(a) => {
-                    let sin6 = libc::sockaddr_in6 {
-                        sin6_family: libc::AF_INET6 as libc::sa_family_t,
-                        sin6_port: a.port().to_be(),
-                        sin6_flowinfo: a.flowinfo(),
-                        sin6_addr: libc::in6_addr { s6_addr: a.ip().octets() },
-                        sin6_scope_id: a.scope_id(),
-                    };
-                    libc::connect(
-                        fd,
-                        std::ptr::addr_of!(sin6) as *const libc::sockaddr,
-                        std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-                    )
+            };
+            if rc < 0 {
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() != Some(libc::EINPROGRESS) {
+                    unsafe { libc::close(fd) };
+                    last_err = Some(e);
+                    continue;
                 }
             }
-        };
-        if rc < 0 {
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() != Some(libc::EINPROGRESS) {
+            return Ok(unsafe { std::net::TcpStream::from_raw_fd(fd) });
+        }
+        Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address for host")))
+    }
+
+    /// unix blocking client connect with explicit local bind
+    /// (`-myaddr`/`-myport` on the synchronous path).
+    #[cfg(unix)]
+    fn sync_connect_unix(
+        host: &str,
+        port: u16,
+        myaddr: Option<&str>,
+        myport: Option<i32>,
+    ) -> io::Result<std::net::TcpStream> {
+        use std::os::unix::io::FromRawFd;
+        let addrs: Vec<std::net::SocketAddr> =
+            std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?.collect();
+        if addrs.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no address for host"));
+        }
+        let mut last_err: Option<io::Error> = None;
+        for addr in addrs {
+            let bind_addr = match Self::client_bind_addr(&addr, myaddr, myport) {
+                Ok(b) => b,
+                Err(e) => return Err(e),
+            };
+            let fd = unsafe {
+                libc::socket(
+                    match addr {
+                        std::net::SocketAddr::V4(_) => libc::AF_INET,
+                        std::net::SocketAddr::V6(_) => libc::AF_INET6,
+                    },
+                    libc::SOCK_STREAM,
+                    0,
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            if let Some(ba) = &bind_addr {
+                let one: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_REUSEADDR,
+                        &one as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+                if let Err(e) = Self::bind_fd(fd, ba) {
+                    unsafe { libc::close(fd) };
+                    return Err(e);
+                }
+            }
+            let (ss, len) = Self::sockaddr_storage(&addr);
+            let rc = unsafe {
+                libc::connect(fd, std::ptr::addr_of!(ss) as *const libc::sockaddr, len)
+            };
+            if rc < 0 {
+                let e = io::Error::last_os_error();
                 unsafe { libc::close(fd) };
-                return Err(e);
+                last_err = Some(e);
+                continue;
             }
+            return Ok(unsafe { std::net::TcpStream::from_raw_fd(fd) });
         }
-        Ok(unsafe { std::net::TcpStream::from_raw_fd(fd) })
+        Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address for host")))
     }
 
     /// 连接补齐（connecting → connected）。阻塞语义：poll(POLLOUT) 至
@@ -3212,15 +3405,23 @@ impl Channel for TcpChannel {
             self.connecting = false;
             self.stream = None;
         }
+        if self.failed && !self.out_buf.is_empty() {
+            // Failed async connect with unwritten buffered output: the
+            // implicit close flush reports ENOTCONN (socket-14.11).
+            self.out_buf.clear();
+            return Err(io::Error::from_raw_os_error(107));
+        }
         if !self.failed && self.connecting {
-            let _ = self.ensure_connected();
+            self.ensure_connected()?;
         }
         if !self.failed && !self.out_buf.is_empty() {
             // close 前隐式全量 flush：先把 fd 切回阻塞（tclsh CloseChannel
             // 的 FlushChannel 等待排空——io-29.34 非阻塞 socket 9000 行
             // close 后对端须收全），再排空溢出队列。
-            let _ = self.set_sock_blocking(true);
-            let _ = self.drain_out_buf();
+            if let Some(r) = self.set_sock_blocking(true) {
+                r?;
+            }
+            self.drain_out_buf()?;
         }
         Ok(())
     }
@@ -3432,9 +3633,11 @@ impl Channel for TcpChannel {
         }
         if self.failed {
             // 失败通道 POLLERR 永真（tclsh：失败后 writable 处理器持续
-            // 就绪——探针 oracle_pin9 dead-fires=87641 钉形；readable 不
-            // 触发：read 面是 ENOTCONN 报错，不是 eof）。
-            return Some(Readiness { readable: false, writable: want_write });
+            // 就绪——探针 oracle_pin9 dead-fires=87641 钉形）。  The
+            // failed-connect readable edge also wakes readable handlers
+            // (Tcl bug 581937ab1e, socket-14.14): the handler's gets then
+            // reports ENOTCONN.
+            return Some(Readiness { readable: want_read, writable: want_write });
         }
         let mut events = 0;
         if want_read {
@@ -3887,7 +4090,7 @@ impl ChannelTable {
     ///   （无 couldn't 前缀）+ EC TCL VALUE INTEGER。
     #[cfg(feature = "net")]
     fn resolve_socket_port(port: &str) -> std::result::Result<u16, SocketOpenError> {
-        if let Ok(p) = port.parse::<i64>() {
+        if let Some(p) = crate::value::Value::from_str(port.trim()).as_int() {
             if p > 65535 {
                 return Err(SocketOpenError {
                     message: "couldn't open socket: port number too high".to_string(),
@@ -3952,10 +4155,26 @@ impl ChannelTable {
         &mut self,
         host: &str,
         port: &str,
+        myaddr: Option<&str>,
+        myport: Option<i32>,
     ) -> std::result::Result<ChannelId, SocketOpenError> {
         use std::net::TcpStream;
         let port_n = Self::resolve_socket_port(port)?;
-        let stream = TcpStream::connect((host, port_n)).map_err(|e| SocketOpenError {
+        let bound = myaddr.is_some() || myport.is_some();
+        let stream_res = if bound {
+            #[cfg(unix)]
+            {
+                TcpChannel::sync_connect_unix(host, port_n, myaddr, myport)
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (myaddr, myport);
+                TcpStream::connect((host, port_n))
+            }
+        } else {
+            TcpStream::connect((host, port_n))
+        };
+        let stream = stream_res.map_err(|e| SocketOpenError {
             message: String::new(),
             value_error: false,
             value_number: false,
@@ -3974,9 +4193,11 @@ impl ChannelTable {
         &mut self,
         host: &str,
         port: &str,
+        myaddr: Option<&str>,
+        myport: Option<i32>,
     ) -> std::result::Result<ChannelId, SocketOpenError> {
         let port_n = Self::resolve_socket_port(port)?;
-        let ch = TcpChannel::new_async(host, port_n).map_err(|e| SocketOpenError {
+        let ch = TcpChannel::new_async(host, port_n, myaddr, myport).map_err(|e| SocketOpenError {
             message: String::new(),
             value_error: false,
             value_number: false,

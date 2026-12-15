@@ -512,12 +512,20 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
         return Err(pipesyntax(interp, "illegal use of | or |& in command"));
     }
 
-    // open 方向（TclGetOpenMode → TCL_STDIN/TCL_STDOUT 旗）。
-    let m = mode.as_bytes();
-    let first_m = if m.is_empty() { b'r' } else { m[0] };
-    let rw = m.len() > 1 && m[1..].iter().any(|&c| c == b'+');
-    let want_write = matches!(first_m, b'w' | b'a') || rw;
-    let want_read = first_m == b'r' || rw;
+    // open 方向（TclGetOpenMode → TCL_STDIN/TCL_STDOUT 旗）。  Both the
+    // fopen-like forms (`r`, `w+`, …) and the POSIX flag-list forms
+    // (`RDONLY`, `RDWR`, …) are accepted — socket.test opens its helper
+    // pipeline with `RDWR`.
+    let acc = crate::channel::parse_open_access(mode).map_err(|e| {
+        if e.has_ec() {
+            super::list::set_error_code(interp, ec::TCL_OPENMODE_INVALID);
+        } else {
+            super::list::set_error_code(interp, ec::NONE);
+        }
+        Error::Msg(e.message())
+    })?;
+    let want_write = acc.write;
+    let want_read = acc.read;
 
     // ENFORCE_MODE（open 恒置）：读管线不得重定向 stdout，写管线不得
     // 重定向 stdin（Tcl_OpenCommandChannel 的 BADREDIRECT 面）。
@@ -1059,7 +1067,11 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             return Error::runtime(pc.text.clone(), crate::error::ErrorCode::Io);
         }
-        io_err(e)
+        let text = super::io::io_error_text(&e, "i/o error");
+        if let Some((_, name)) = e.raw_os_error().and_then(super::io::errno_text) {
+            super::list::set_error_code(interp, &ec::posix(name, &text));
+        }
+        Error::runtime(text, crate::error::ErrorCode::Io)
     });
     reflected_res?;
     close_res?;
@@ -3160,9 +3172,9 @@ pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ));
                 }
                 let v = args[i + 1].as_str();
-                match v.parse::<i32>() {
-                    Ok(n) => myport = Some(n),
-                    Err(_) => {
+                match crate::value::Value::from_str(v).as_int() {
+                    Some(n) if (0..=65535).contains(&n) => myport = Some(n as i32),
+                    _ => {
                         super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                         return Err(Error::runtime(
                             format!("expected integer but got \"{}\"", v),
@@ -3288,10 +3300,11 @@ pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 消息 + EC TCL VALUE INTEGER；越界/负端口 → couldn't open socket:
     // …（EC NONE）；连接层 → couldn't open socket: <strerror>（EC POSIX
     // 随 errno）。-async 走后台连接（socket 即建、句柄立即返回）。
+    let myaddr_s = myaddr.as_ref().map(|v| v.as_str());
     let open_result = if is_async {
-        interp.channels.open_socket_async(host, port)
+        interp.channels.open_socket_async(host, port, myaddr_s, myport)
     } else {
-        interp.channels.open_socket(host, port)
+        interp.channels.open_socket(host, port, myaddr_s, myport)
     };
     let id = open_result.map_err(|e| socket_open_err(interp, e))?;
     Ok(Value::from_str(id.as_str()))

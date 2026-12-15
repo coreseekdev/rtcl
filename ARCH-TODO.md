@@ -73,6 +73,7 @@
 - [x] **N3**（d81b984b×9→0b2e69a1+cbc51dbd）：tcl::process 全语义/env environ 镜像/returnOpts 原位覆写（execute-8.4 七面矩阵复核）/lset 越界形/time·timerate C 算法；lset 21→0、process 10→0、env 14→0、cmdMZ 12→0、utf 18→0、exec 12→1、init 11→3
 - [x] **load 静态臂整链**（9fed2c7f）：tclLoad.c 逐臂（静态注册表/NOTSTATIC·NOLIBRARY·UNSAFE·WHATLIBRARY 四错误形/per-interp 在册/Tcltest_Init 对应物/testpreferstable/TIP #268 prefer 初始化回归修复/选项窗·target 前置·prefix 猜测三律）；load.test 30/0、package 401/1、ioCmd 3→0
 - [x] **区域普查批**（b0c626d4）：specs/region-arena-census.md——分配点 9 类/逃逸 14 项/候选 A 命令分派子区栈/ownership 位/P3 接口契约/9 开放问题（实现批全裁决）
+- [x] **coro-suspend**（9a8bc2b5→d8280057）：挂起冻结四机制——帧归属位（frameless 单元不弹帧）/coro floor（resumer 帧链离栈）/入口单元化（合成 BeginCmd+DynCall）/Rust 循环续体（RustLoopResume 续体+pc 退回分派 op）；coroutine 35→11（24 族收：1.5/1.6/1.8-1.10/3.1/3.5/4.1-4.3/4.6/4.7/7.2/7.4/7.7/8.1.1-2/9.1/9.2/9.8/9.9/10.1-10.3）；余 11 族归因入账（subst 段截断/expr 中段状态 12.1=yieldto 删 ns 双机制/vwait 7.13 flaky/coroinject 末支）；acceptance failed=290、unit 944、wasm 0 err
 - [x] **P1+β**（9aacdbb9/4353b373）：失效纪元统一（invalidate 单点 + 67 调用点 + 矩阵等价证明）+ OO 反射/property（ooNext2 21 块清零、ooProp 59/59 oracle 同分）
 - [x] **N1**（b9787f70→ac32ae48）：package 149→2（tclPkg.c 逐函数移植）、safe 135→6、safe-stock 11→2（safe 链根因 + zipfs file 谓词 + 元素键分段单源）
 - [x] **F2**（3e164ad4→e26cecee）：X15 usage 普查 392→1、oo 四小面（singleton/-errorstack/ObjN 树计数/nextto 全形）、file 普查缺口、fCmd 选项吞尽下溢 panic 补修

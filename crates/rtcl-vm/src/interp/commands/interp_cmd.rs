@@ -2705,8 +2705,10 @@ fn limit_cmd(interp: &mut Interp, path: &str, head: &[String], rest: &[Value]) -
             if let Some(v) = value_set {
                 match v {
                     Some(n) => {
+                        // oracle Tcl_LimitSetCommands：设置即清 exceeded 位。
                         rl.cmd_value = Some(n);
                         rl.active |= 1;
+                        rl.exceeded &= !1;
                     }
                     None => {
                         rl.cmd_value = None;
@@ -2730,7 +2732,9 @@ fn limit_cmd(interp: &mut Interp, path: &str, head: &[String], rest: &[Value]) -
                 if milli_set.map(|v| v.is_some()).unwrap_or(false)
                     || sec_set.map(|v| v.is_some()).unwrap_or(false)
                 {
+                    // oracle Tcl_LimitSetTime：设置即清 exceeded 位。
                     rl.active |= 2;
+                    rl.exceeded &= !2;
                 } else {
                     rl.active &= !2;
                     rl.exceeded &= !2;

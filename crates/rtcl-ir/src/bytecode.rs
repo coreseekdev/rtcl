@@ -269,6 +269,11 @@ pub struct CmdSite {
     pub line_rel: u32,
     pub line_delta: u32,
     pub word_srcs: Rc<[SrcSpan]>,
+    /// 命令是否计入 `info cmdcount`/命令数 limit（oracle：内联编译且不
+    /// 进行命令分派的构造如 `for` 命令头与其起始脚本不计——tclsh 的
+    /// INST_START_CMD 只在成功编译为可数命令时累计；interp-34.4/34.7
+    /// 的 curlim 相对触发点依赖此账）。
+    pub count_cmd: bool,
 }
 
 /// One loop variable of a compiled foreach/lmap: the frame slot when the

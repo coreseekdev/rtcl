@@ -2002,7 +2002,10 @@ impl Interp {
                     .is_some_and(|v| v >= self.cmd_count)
                 {
                     self.resource_limits.exceeded &= !1;
-                } else {
+                } else if self.resource_limits.exceeded & 1 != 0 {
+                    // oracle：回调若移除/重置 limit（Tcl_LimitSetCommands
+                    // 会清 exceeded 位），else if 不成立 → 不报错
+                    // （interp-34.5/34.6）。
                     crate::interp::commands::list::set_error_code(self, crate::interp::error_code::TCL_LIMIT_COMMANDS);
                     return Err(crate::error::Error::runtime(
                         "command count limit exceeded",
@@ -2023,7 +2026,7 @@ impl Interp {
                 crate::interp::commands::interp_cmd::run_limit_handlers(self, 2);
                 if self.resource_limits.time_moment_ms >= now {
                     self.resource_limits.exceeded &= !2;
-                } else {
+                } else if self.resource_limits.exceeded & 2 != 0 {
                     crate::interp::commands::list::set_error_code(self, crate::interp::error_code::TCL_LIMIT_TIME);
                     return Err(crate::error::Error::runtime(
                         "time limit exceeded",

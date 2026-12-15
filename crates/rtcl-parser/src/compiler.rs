@@ -92,6 +92,9 @@ pub struct Compiler {
     /// and cleared around nested loop compilations — their bodies' breaks
     /// and continues belong to the nested loop.
     in_next: bool,
+    /// 编译内联 `for` 起始脚本期间为 true：其中内联命令不计 cmd_count
+    ///（oracle 编译 for 头不产生命令数——interp-34.4/34.7 账）。
+    suppress_cmd_count: bool,
     /// Levels of `[...]` inlining open (see [`SUB_INLINE_NEST_LIMIT`]).
     sub_depth: u32,
     /// True while compiling a *procedure body*: parameters are seeded into
@@ -385,6 +388,7 @@ impl Compiler {
             line_base: 0,
             line_ctx: 0,
             in_next: false,
+            suppress_cmd_count: false,
             locals_mode,
             toplevel_slots,
             skip_folds: skip_folds.to_vec(),
@@ -508,6 +512,7 @@ impl Compiler {
             line_rel,
             line_delta: self.line_ctx,
             word_srcs,
+            count_cmd: !self.suppress_cmd_count,
         });
         self.bytecode.emit(OpCode::BeginCmd(site_idx), line);
 
@@ -1288,6 +1293,11 @@ impl Compiler {
         let saved_next = self.in_next;
         self.in_next = false;
         let line = self.abs_line(cmd);
+        // oracle：内联 for 命令本身与其起始脚本不计 info cmdcount
+        //（tclsh INST_START_CMD 不计成功内联编译的 for 头——interp-34.4/34.7）。
+        if let Some(site) = self.bytecode.sites.last_mut() {
+            site.count_cmd = false;
+        }
 
         // The start script runs before the loop context exists — its own
         // break/continue belong to the *enclosing* loop — inside a harness
@@ -1295,7 +1305,10 @@ impl Compiler {
         // (cmd_for's plain start-eval boundary) and its close restores the
         // `for` as the current command for the condition that follows.
         self.bytecode.emit(OpCode::ExprMark, line);
+        let saved_suppress = self.suppress_cmd_count;
+        self.suppress_cmd_count = true;
         self.compile_body_inline(&cmd.words[1], cmd, 1);
+        self.suppress_cmd_count = saved_suppress;
         self.bytecode.emit(OpCode::SubEnd, line);
         self.bytecode.emit(OpCode::Pop, line);
 

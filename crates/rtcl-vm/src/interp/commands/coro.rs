@@ -307,6 +307,7 @@ fn build_entry_unit(interp: &Interp, invocation: &[Value], text: &str) -> Rc<rtc
         line_rel: 1,
         line_delta: 0,
         word_srcs: Rc::from(Vec::new()),
+        count_cmd: true,
     });
     code.emit(rtcl_ir::OpCode::BeginCmd(0), 1);
     code.emit(rtcl_ir::OpCode::DynCall { argc: invocation.len() as u32 }, 1);

@@ -3902,7 +3902,14 @@ fn op_begin_cmd(
         interp.stack_guard()?;
         st.guard_ok = true;
     }
-    interp.cmd_count += 1;
+    // 只有可数命令才累计 cmd_count（内联编译的 for 头/起始脚本等
+    // count_cmd=false——oracle tclsh INST_START_CMD 账）。limit 检查
+    // 移至命令实际分派完成后的 dispatch 后置点（oracle NRCommand
+    // post-command 律）与 64-instruction 节拍（exec_inner），不在
+    // 命令执行前预检——否则回调触发早一命令（interp-34.4/34.7）。
+    if code.sites.get(site_idx as usize).map(|s| s.count_cmd).unwrap_or(true) {
+        interp.cmd_count += 1;
+    }
     // 删除后武装查（oracle TEBC checkInterp 非局部返回再武装 +
     // TclInterpReady 的 DELETED 律，γ2 批 18.7-18.10）：别名/interp
     // eval 回程落在已删 interp 后武装，**下一命令分派**见位即断
@@ -3919,14 +3926,6 @@ fn op_begin_cmd(
                 crate::error::ErrorCode::Generic,
             ));
         }
-    }
-    // interp limit 命令级检查（oracle Tcl_EvalObjv post-check +
-    // Tcl_LimitReady 律——granularity 门在 ready 内）。active=0 时一个
-    // 分支（34 族 γ2）。注：纯编译循环内的回调节拍与 oracle 的
-    // ASYNC_CHECK_COUNT 指令 cadence 有别——34.4-34.7 的回调触发
-    // 迭代位随 rtcl 自己的每命令计数走（已知余面，报告在案）。
-    if interp.resource_limits.active != 0 && interp.resource_limits_ready() {
-        interp.resource_limit_check()?;
     }
     st.cur_site = site_idx as usize;
     st.pending_site = site_idx as usize;
@@ -4557,6 +4556,18 @@ fn foreach_bind(
 /// `cmd_cache` uses.  Ensemble/unknown/unresolved names never cache, so
 /// they keep the full path (as before); execution traces route through
 /// `dispatch_dynamic`'s bracketing.
+/// 命令实际分派后的 interp limit post-check（oracle NRCommand 律：
+/// `result == TCL_OK && TclLimitReady` → Tcl_LimitCheck）。只挂在真正
+/// 命令分派出口；内联编译 op 不经过此（oracle 内联 op 亦只靠
+/// ASYNC_CHECK_COUNT 节拍）。
+#[inline]
+fn limit_post_dispatch(interp: &mut Interp, r: Result<Value>) -> Result<Value> {
+    if r.is_ok() && interp.resource_limits.active != 0 && interp.resource_limits_ready() {
+        interp.resource_limit_check()?;
+    }
+    r
+}
+
 fn dispatch_site(
     interp: &mut Interp,
     st: &mut VmState,
@@ -4625,7 +4636,7 @@ fn dispatch_site(
                     if !skip_level {
                         interp.leave_command_level();
                     }
-                    return r;
+                    return limit_post_dispatch(interp, r);
                 }
                 Some(super::ResolvedCmd::Proc(key_id)) => {
                     let def = site_def.or_else(|| {
@@ -4642,7 +4653,7 @@ fn dispatch_site(
                         });
                         let r = crate::region::funnel_settle(r);
                         interp.leave_command_level();
-                        return r;
+                        return limit_post_dispatch(interp, r);
                     }
                 }
                 Some(super::ResolvedCmd::Ensemble(key_id)) => {
@@ -4665,7 +4676,7 @@ fn dispatch_site(
                         });
                         let r = crate::region::funnel_settle(r);
                         interp.leave_command_level();
-                        return r;
+                        return limit_post_dispatch(interp, r);
                     }
                 }
                 None => {}
@@ -4756,7 +4767,7 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if !skip_level {
                 interp.leave_command_level();
             }
-            return r;
+            return limit_post_dispatch(interp, r);
         }
     }
     dispatch_dynamic(interp, args)

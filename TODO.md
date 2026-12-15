@@ -8,7 +8,7 @@
 > 当前门禁基线见 `ARCH-TODO.md` §0（judge 97/0、sweep 0、zlib 68/0〔4 例
 > 引擎布局差 skip+self-oracle，用户裁定本轮不 reopen〕、oo 372/0 全绿、
 > utf 176/0、util/msgcat/icu oracle 同分、string 1397/12、interp 295/64、
-> unit 944/944，wasm 三轨构建绿）；acceptance **failed=270 / err=18 /
+> unit 944/944，wasm 三轨构建绿）；acceptance **failed=210 / err=18 /
 > GATE-RED 0**（runnable 通过率 98.6%+）。
 > 收官轮一览见文末「已完成」- [x] 行账与 `ARCH-TODO.md` §收官轮一行账。
 > **运行中**：无（下一批候选：lseq 18 / binary 28 / interp 64 勘定 / 四域字段消减）。
@@ -176,6 +176,7 @@ Tk/nsh 功能面。
 - [x] **coro-suspend**：挂起冻结四机制（帧归属位/coro floor/入口单元化/Rust 循环续体）——coroutine 35→11、acceptance failed=290；余 11 族归因入账（expr 中段状态 12.1 = 最大残面）。
 - [x] **string shimmer**（46352e57）：char 级 10 子命令 SetStringFromAny（list/dict/path→string 整对象转换）——探针 string_shimmer91、failed 288；残面三件（bytearray repr 渲染/string→list 反向/imm int）已下发 rep-shimmer-tails 批。
 - [x] **lseq-series**（8be96b18）：arithseries rep + 保真传播——lseq 18→0（130/0）、failed 270、unit 947。
+- [x] **interp-gamma2**（8c8d98aa）：interp limit 全实现 + 别名/删除边界律——interp 64→4（355/31/4）、failed 210；余 34.4-34.7 记录。
 - [x] **P1+β / N1 / F2 / G2 / H2 / IO2 / SV / string-faces / 事件环路重构**：详见 ARCH-TODO §收官轮一行账。
 
 ### 迁移 / 对齐

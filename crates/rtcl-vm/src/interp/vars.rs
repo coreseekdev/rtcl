@@ -4705,9 +4705,10 @@ impl Interp {
         if self.const_globals.is_empty() {
             return;
         }
-        let Some(ts) = self.top_slots.as_mut() else {
+        let Some(mut ts) = self.top_slots.take() else {
             return;
         };
+        let mut pending: Vec<(String, Value)> = Vec::new();
         for i in 0..ts.names.len() {
             let nm = ts.names[i].as_str();
             let leaf = nm
@@ -4716,7 +4717,20 @@ impl Interp {
                 .unwrap_or(nm);
             if self.const_globals.iter().any(|c| c == leaf) {
                 ts.aliased[i] = true;
+                // 槽值落全局：aliased 后槽读改走名路径（frame_slot_value_top
+                // 见 aliased 返 None）；若值仅在 ts 槽（set_var_at 的 ts 写臂
+                // 命中，如 `const x 0` 随后 const_mark），不先 flush 会
+                // can't read（顶层 const 读回归）。
+                if !ts.values[i].is_unset() {
+                    let v = std::mem::replace(&mut ts.values[i], Value::unset());
+                    pending.push((nm.to_string(), v));
+                }
             }
+        }
+        self.top_slots = Some(ts);
+        for (name, v) in pending {
+            // 与 top_flush 同律：ts 名直落全局表（:: 前缀同键规范）。
+            self.global_insert_str(&name, v);
         }
     }
 

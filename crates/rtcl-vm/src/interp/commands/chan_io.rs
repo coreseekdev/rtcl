@@ -224,33 +224,27 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return open_pipe(interp, cmd_str.trim(), mode);
     }
 
-    // ZipFS 挂载面（//zipfs:/ 前缀）：只读内存通道（读/gets/eof/seek
-    // 全套；写面 ReadOnlyFilesystem 错误）。写模式显式拒绝。
-    if path.starts_with("//zipfs:/") {
-        if mode.chars().any(|c| "wa+".contains(c)) {
-            return Err(Error::runtime(
-                format!("channel \"{}\" isn't writable", path),
-                crate::error::ErrorCode::Io,
-            ));
-        }
-        match interp.zipfs.resolve(path) {
-            Some(data) => {
-                let chan = Box::new(crate::zipfs::InMemChannel::new(data));
-                let id = interp
-                    .channels
-                    .install_opened(chan, false)
-                    .map_err(|e| {
-                        super::io::posix_error(interp, format!("couldn't open \"{}\"", path), &e)
-                    })?;
-                return Ok(Value::from_str(&id));
-            }
-            None => {
-                return Err(Error::runtime(
-                    format!("couldn't open \"{}\": no such file or directory", path),
-                    crate::error::ErrorCode::Io,
-                ));
-            }
-        }
+    // ZipFS virtual filesystem (absolute //zipfs: paths, or relative paths
+    // when the interpreter cwd is inside zipfs).
+    if let Some(zpath) = super::io::zipfs_path_of(interp, path) {
+        let wrmax = interp
+            .read_var("::tcl::zipfs::wrmax")
+            .ok()
+            .and_then(|v| v.as_int())
+            .unwrap_or(2_147_483_647);
+        let chan = interp
+            .zipfs
+            .open_channel(&zpath, mode, wrmax)
+            .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Io))?;
+        let binary = mode.to_ascii_lowercase().contains('b');
+        let id = interp
+            .channels
+            .install_opened(chan, binary)
+            .map_err(|e| {
+                super::io::posix_error(interp, format!("couldn't open \"{}\"", path), &e)
+            })?;
+        interp.channels.set_channel_path(&id, &zpath);
+        return Ok(Value::from_str(&id));
     }
 
     let (chan, binary) = interp
@@ -1041,6 +1035,32 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // stage 排空前置（Tcl_Close → FlushChannel 全队列——close 失败面
     // 保留 flush 错误形）；溢出队列（非阻塞 BG_FLUSH 面）全量排空
     // 后才落通道关闭（io-53.4.1：close 丢队列 = fcopy 尾数据截断）。
+    // ZipFS channels report close-time write failures as their bare OS
+    // error text and close the channel even when the final flush fails.
+    let is_zipfs = interp
+        .channels
+        .get(id)
+        .map(|ch| ch.channel_type() == "zipfs")
+        .unwrap_or(false);
+    if is_zipfs {
+        let has_stage = interp
+            .channels
+            .config(id)
+            .map(|c| !c.out_stage.is_empty())
+            .unwrap_or(false);
+        if has_stage {
+            let err_text = {
+                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(id).unwrap();
+                crate::channel::drain_out_stage(&mut *ch, &mut *cfg)
+                    .err()
+                    .map(|e| super::io::io_error_text(&e, "i/o error"))
+            };
+            if let Some(text) = err_text {
+                let _ = interp.channels.close(id);
+                return Err(Error::runtime(text, crate::error::ErrorCode::Io));
+            }
+        }
+    }
     flush_out_stage_pre(interp, id)?;
     let queue = interp.channels.get_mut(id).map(|ch| ch.pending_output() > 0).unwrap_or(false);
     if queue {
@@ -1076,6 +1096,21 @@ pub fn cmd_close(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     reflected_res?;
     close_res?;
     Ok(Value::empty())
+}
+
+/// ZipFS read-write channels share one driver cursor between reads and
+/// writes; a read on a readable+writable zipfs channel flushes pending
+/// output first (matching tclZipfs.c single cursor semantics).
+fn flush_zipfs_rw_stage(interp: &mut Interp, id: &str) -> Result<()> {
+    let flush = interp
+        .channels
+        .get(id)
+        .map(|ch| ch.channel_type() == "zipfs" && ch.is_readable() && ch.is_writable())
+        .unwrap_or(false);
+    if flush {
+        flush_out_stage_pre(interp, id)?;
+    }
+    Ok(())
 }
 
 // ---------- read ----------
@@ -1182,6 +1217,7 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if is_copy_source(interp, chan_id) {
         return Err(copy_busy_error(interp, chan_id, true));
     }
+    flush_zipfs_rw_stage(interp, chan_id)?;
     // A 面 attach_read_data：strict 判废读错误的 -data 载荷抬升
     //（EilseqReadError 的 payload 随 catch 面交出；守卫先_drop_ 再
     // interp 裁决——X13 表项借用形）。
@@ -1251,6 +1287,7 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if is_copy_source(interp, chan_id) {
         return Err(copy_busy_error(interp, chan_id, true));
     }
+    flush_zipfs_rw_stage(interp, chan_id)?;
     // 读不冲写：Tcl_GetsObj/Read 不调 FlushChannel（io-36.1.1：
     // r+ 管道 gets 前未 flush 的 puts 数据仍留输出缓冲，gets 应见
     // fblocked=1；原形前置 stage 排空把脚本提前送给子进程）。

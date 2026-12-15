@@ -48,6 +48,42 @@ pub fn tcl_library_report() -> Option<String> {
     }
 }
 
+/// Build/reuse the process-wide container image for the embedded Tcl
+/// standard library, mounted at `//zipfs:/app` (tclsh 9.1 layout).  The
+/// file has a 64-byte executable-like prefix so `zipfs info //zipfs:/app`
+/// reports a non-zero archive offset and the extracted tail is a valid ZIP.
+#[cfg(feature = "tcl-stdlib")]
+pub fn tcl_library_container(
+    table: &std::collections::BTreeMap<String, &'static [u8]>,
+) -> Option<(String, Vec<u8>)> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(String, Vec<u8>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    CACHE.with(|c| {
+        let mut slot = c.borrow_mut();
+        if slot.is_none() {
+            let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+            for (name, bytes) in table.iter() {
+                entries.push((format!("tcl_library/{}", name), bytes.to_vec()));
+            }
+            let zip = crate::zipfs::build_stored_zip(&entries);
+            let mut data = vec![0u8; 64];
+            let hdr = b"rtcl zipfs embedded tcl library\n";
+            let n = hdr.len().min(data.len());
+            data[..n].copy_from_slice(&hdr[..n]);
+            data.extend_from_slice(&zip);
+            let pid = std::process::id();
+            let path = std::env::temp_dir().join(format!("rtcl_zipfs_app_{}.zip", pid));
+            let path_s = path.to_string_lossy().to_string();
+            if std::fs::write(&path, &data).is_ok() {
+                *slot = Some((path_s, data));
+            }
+        }
+        slot.clone()
+    })
+}
+
 /// 内嵌脚本树：`<库相对路径>` → 剥注释后的脚本全文（与启动预置同源）。
 /// tcl-stdlib 默认后本树 = **rtcl 扩展层**（rtcl_ext + ui/http/log/
 /// rules），挂 `//zipfs:/app/rtcl_ext`——标准库面来自 vendored 真实库

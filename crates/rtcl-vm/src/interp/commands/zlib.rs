@@ -441,6 +441,15 @@ fn inflate_format(fmt: ZFmt) -> DataFormat {
     }
 }
 
+/// Raw DEFLATE helper for zipfs (`zipfs mkzip`/`mkimg` use zlib level 9
+/// with a raw -15 window, matching tclZipfs.c).
+pub(crate) fn deflate_raw(data: &[u8], level: u8) -> Vec<u8> {
+    let mut c = CompressorOxide::new(comp_flags(level as i32, -15));
+    let mut out = Vec::new();
+    let _ = compress_feed(&mut c, data, &mut out, TDEFLFlush::Finish);
+    out
+}
+
 /// One-shot raw/zlib deflate through the streaming core with a single
 /// Finish — the same code path the stream objects use, so one-shot and
 /// stream bodies agree (as they do in tclsh).  The zlib-format wrapper

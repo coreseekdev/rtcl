@@ -18,6 +18,42 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         2 => args[1].as_str().to_string(),
         _ => return Err(Error::wrong_args_with_usage("cd", 1, args.len(), crate::interp::registry::usage("cd"))),
     };
+    // Virtual zipfs cwd: an explicit //zipfs: path, or any relative path
+    // while cwd is already inside zipfs.
+    let zip_target = if dir.starts_with("//zipfs:") {
+        Some(crate::zipfs::normalize_zipfs_path(&dir))
+    } else if !dir.starts_with('/') {
+        interp.zip_cwd.as_ref().map(|cwd| {
+            let joined = if cwd.ends_with('/') {
+                format!("{}{}", cwd, dir)
+            } else {
+                format!("{}/{}", cwd, dir)
+            };
+            crate::zipfs::normalize_zipfs_path(&joined)
+        })
+    } else {
+        None
+    };
+    if let Some(zp) = zip_target {
+        if !interp.zipfs.is_dir(&zp) {
+            let exists = interp.zipfs.exists(&zp);
+            let (text, name) = if exists {
+                ("not a directory", "ENOTDIR")
+            } else {
+                ("no such file or directory", "ENOENT")
+            };
+            super::list::set_error_code(
+                interp,
+                &crate::interp::error_code::posix(name, text),
+            );
+            return Err(Error::runtime(
+                format!("couldn't change working directory to \"{}\": {}", dir, text),
+                ErrorCode::Io,
+            ));
+        }
+        interp.zip_cwd = Some(zp);
+        return Ok(Value::empty());
+    }
     interp.host.host_fs.cd(&dir).map_err(|e| {
         let text = super::io::io_error_text(&e, "i/o error");
         if let Some((_, name)) = e.raw_os_error().and_then(super::io::errno_text) {
@@ -28,6 +64,7 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ErrorCode::Io,
         )
     })?;
+    interp.zip_cwd = None;
     Ok(Value::empty())
 }
 
@@ -39,6 +76,9 @@ pub fn cmd_pwd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // tclCmdAH.c Tcl_PwdObjCmd：WrongNumArgs(..., NULL)——空 usage
         // 词，should be "pwd" 无尾（f2/X15 普查钉形）。
         return Err(Error::wrong_args_with_usage("pwd", 1, args.len(), ""));
+    }
+    if let Some(z) = &interp.zip_cwd {
+        return Ok(Value::from_str(z));
     }
     Ok(Value::from_str(&interp.host.host_fs.pwd()))
 }

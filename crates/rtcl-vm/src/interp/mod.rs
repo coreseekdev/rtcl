@@ -1162,6 +1162,9 @@ pub struct Interp {
     pub(crate) oo: commands::oo::OoState,
     /// ZipFS 挂载注册表（`zipfs` 命令族 + //zipfs:/ 路径的 file 面）。
     pub zipfs: crate::zipfs::ZipFs,
+    /// Virtual current directory when the interpreter's cwd is inside
+    /// `//zipfs:/...` (None = native process cwd).
+    pub zip_cwd: Option<String>,
     /// ::unknown 处理中的缺失命令名（镜像 Tcl 级 UnknownPending）：
     /// 同名再入不触发 unknown 回落（改报 plain invalid command——
     /// tclsh 的编译体 fold op 对同形缺失直报、不经 unknown）。
@@ -1323,6 +1326,7 @@ impl Interp {
             frame_prelink: None,
             oo: commands::oo::OoState::new_with_counter(oo_counter),
             zipfs: crate::zipfs::ZipFs::default(),
+            zip_cwd: None,
             unknown_pending: crate::interp::varmap::FxHashedSet::default(),
             #[cfg(feature = "io")]
             reflected: HashMap::default(),
@@ -1513,11 +1517,22 @@ impl Interp {
         let zipfs_procs = table
             .get("zipfs_procs.tcl")
             .and_then(|b| std::str::from_utf8(b).ok());
-        // ① zipfs 挂载：vendored 树 → //zipfs:/app/tcl_library（只读
-        //    内存卷；file/open/source/resolve 全套走 zipfs 面——oracle
-        //    同形）。tzdata/encoding/msgs 数据目录一并入卷。共享表入卷
-        //    （mount_tree 现收 Rc——每 Interp 引用计数一跳）。
-        self.zipfs.mount_tree(ZTCL_LIBRARY, table);
+        // ① zipfs 挂载：vendored 树打包成临时容器，挂载在 //zipfs:/app
+        //    （tclsh 9.1 同布局：容器内含 tcl_library/...，根部条目是
+        //    挂载点 //zipfs:/app）。
+        if let Some((container_path, bytes)) =
+            crate::interp::stdlib_data::tcl_library_container(&table)
+        {
+            if let Err(e) = self.zipfs.mount_archive(
+                bytes,
+                "//zipfs:/app",
+                &container_path,
+                None,
+                true,
+            ) {
+                return Err(format!("zipfs stdlib mount failed: {}", e));
+            }
+        }
         // ② 真实 init.tcl：unknown/auto_*/tclLog(缺失才定义)/::tcl::Pkg/
         //    ::tcl::CopyDirectory + `package require -exact tcl 9.1.0`
         //    （内建 provide 见 package 初始化）。
@@ -1529,13 +1544,23 @@ impl Interp {
         //    物化（::tcl::zipfs::Find/find——oracle 在 ZipfsSetup 每
         //    interp eval 同文）。架构红线：脚本实现不得 Rust 重写，
         //    cmd_zipfs 的 find 臂委托到此。
+        self.ensure_ns_path("::tcl::zipfs");
         if let Some(zp) = zipfs_procs {
             // Ensure `::tcl::zipfs` exists before defining `proc ::tcl::zipfs::Find`
             // (mirrors Tcl 9.1 `ZipfsSetup`, required once `cmd_proc` validates
             // parent namespace existence for `proc-1.2`).
-            self.ensure_ns_path("::tcl::zipfs");
             self.eval_lib_script(zp, "zipfs_procs.tcl")?;
         }
+        // Linked variables from tclZipfs.c ZipfsSetup (unsafe interps only;
+        // here the main interpreter is always unsafe).
+        let _ = self.set_var(
+            "::tcl::zipfs::wrmax",
+            Value::from_int(2_147_483_647),
+        );
+        let _ = self.set_var(
+            "::tcl::zipfs::fallbackEntryEncoding",
+            Value::from_str("cp437"),
+        );
         // ④ ::tcl_library / auto_path：oracle 实测形——
         //    tcl_library = //zipfs:/app/tcl_library
         //    auto_path   = {tcl_library, //zipfs:/app}
@@ -1662,6 +1687,8 @@ impl Interp {
     /// {1} {}}` ran past the budget the host had armed.
     #[allow(clippy::needless_pass_by_ref_mut)]
     pub(crate) fn inherit_from(&mut self, parent: &Interp) {
+        self.zipfs = parent.zipfs.snapshot();
+        self.zip_cwd = parent.zip_cwd.clone();
         self.host.console = Rc::clone(&parent.host.console);
         #[cfg(feature = "std")]
         {

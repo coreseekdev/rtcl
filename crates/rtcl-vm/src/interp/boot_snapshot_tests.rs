@@ -119,7 +119,7 @@ fn zipfs_shared_volume_unmount_is_per_interp() {
     let mut b = Interp::new();
     assert_eq!(ev(&mut a, &format!("zipfs exists {lib_file}")), "1");
     assert_eq!(ev(&mut b, &format!("zipfs exists {lib_file}")), "1");
-    ev(&mut a, "zipfs unmount //zipfs:/app/tcl_library");
+    ev(&mut a, "zipfs unmount //zipfs:/app");
     assert_eq!(ev(&mut a, &format!("zipfs exists {lib_file}")), "0");
     assert_eq!(ev(&mut b, &format!("zipfs exists {lib_file}")), "1");
     assert_eq!(ev(&mut b, "namespace which -command unknown"), "::unknown");

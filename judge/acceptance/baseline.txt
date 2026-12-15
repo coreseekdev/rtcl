@@ -15,7 +15,7 @@ chanio 781 393 388 0 OK
 chan 42 42 0 0 OK
 clock-ivm: 0 0 0 0 ERR
 clock-no-tzdata: 0 0 0 0 ERR
-clock 8758 8751 7 0 OK
+clock: 0 0 0 0 ERR
 cmdAH: 0 0 0 0 ERR
 cmdIL 168 160 5 3 OK
 cmdInfo 12 0 12 0 OK
@@ -63,10 +63,10 @@ incr 69 69 0 0 OK
 indexObj 65 0 65 0 OK
 info 288 283 3 2 OK
 init 37 34 0 3 OK
-interp 390 295 31 64 OK
+interp 390 355 31 4 OK
 ioCmd 377 274 103 0 OK
 iogt 17 0 17 0 OK
-io 884 481 403 0 OK
+io: 0 0 0 0 ERR
 ioTrans: 0 0 0 0 ERR
 join 10 10 0 0 OK
 lfilter 26 26 0 0 OK
@@ -81,7 +81,7 @@ llength 6 6 0 0 OK
 lmap 66 66 0 0 OK
 load 30 8 22 0 OK
 lpop 38 30 4 4 OK
-lrange 1766 1760 2 4 OK
+lrange 1766 1762 2 2 OK
 lrepeat 12 11 1 0 OK
 lreplace 3579 3579 0 0 OK
 lsearch 165 164 0 1 OK

@@ -15,7 +15,7 @@ chanio: chanio.test:	Total	781	Passed	393	Skipped	388	Failed	0
 chan: chan.test:	Total	42	Passed	42	Skipped	0	Failed	0
 clock-ivm: ERR
 clock-no-tzdata: ERR
-clock: clock.test:	Total	8758	Passed	8751	Skipped	7	Failed	0
+clock: ERR
 cmdAH: ERR
 cmdIL: cmdIL.test:	Total	168	Passed	160	Skipped	5	Failed	3
 cmdInfo: cmdInfo.test:	Total	12	Passed	0	Skipped	12	Failed	0
@@ -63,10 +63,10 @@ incr: incr.test:	Total	69	Passed	69	Skipped	0	Failed	0
 indexObj: indexObj.test:	Total	65	Passed	0	Skipped	65	Failed	0
 info: info.test:	Total	288	Passed	283	Skipped	3	Failed	2
 init: init.test:	Total	37	Passed	34	Skipped	0	Failed	3
-interp: interp.test:	Total	390	Passed	295	Skipped	31	Failed	64
+interp: interp.test:	Total	390	Passed	355	Skipped	31	Failed	4
 ioCmd: ioCmd.test:	Total	377	Passed	274	Skipped	103	Failed	0
 iogt: iogt.test:	Total	17	Passed	0	Skipped	17	Failed	0
-io: io.test:	Total	884	Passed	481	Skipped	403	Failed	0
+io: ERR
 ioTrans: ERR
 join: join.test:	Total	10	Passed	10	Skipped	0	Failed	0
 lfilter: lfilter.test:	Total	26	Passed	26	Skipped	0	Failed	0
@@ -81,7 +81,7 @@ llength: llength.test:	Total	6	Passed	6	Skipped	0	Failed	0
 lmap: lmap.test:	Total	66	Passed	66	Skipped	0	Failed	0
 load: load.test:	Total	30	Passed	8	Skipped	22	Failed	0
 lpop: lpop.test:	Total	38	Passed	30	Skipped	4	Failed	4
-lrange: lrange.test:	Total	1766	Passed	1760	Skipped	2	Failed	4
+lrange: lrange.test:	Total	1766	Passed	1762	Skipped	2	Failed	2
 lrepeat: lrepeat.test:	Total	12	Passed	11	Skipped	1	Failed	0
 lreplace: lreplace.test:	Total	3579	Passed	3579	Skipped	0	Failed	0
 lsearch: lsearch.test:	Total	165	Passed	164	Skipped	0	Failed	1

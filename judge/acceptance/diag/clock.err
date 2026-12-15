@@ -1,3 +1,2 @@
-"lassign [::testClock::aligned-times seconds milliseconds] ::testClock::startS ::testClock::startMS"
-    (file "/home/nzinfo/src.note/rtcl-p3/.refer/tcl910/tcl9.1.0/tests/clock.test" line 369)
-rc=1
+  Validity default mode: on
+rc=124

@@ -480,17 +480,17 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match subcmd.as_str() {
         "index" | "length" | "range" | "wordend" | "wordstart" | "reverse" => {
             if let Some(v) = args.get(2) {
-                v.mark_string_type();
+                v.set_string_from_any();
             }
         }
         // first/last：针与主体都转型（firstNeedle/firstHay oracle 钉形），
         // 但都不落地（firstNeedleNoRep/firstHayNoRep = string 0）。
         "first" | "last" => {
             if let Some(v) = args.get(2) {
-                v.mark_string_type();
+                v.set_string_from_any();
             }
             if let Some(v) = args.get(3) {
-                v.mark_string_type();
+                v.set_string_from_any();
             }
         }
         "compare" | "equal" => {
@@ -813,8 +813,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 (false, 2)
             };
             // 主体（映射表后的输入）转 string 型（pin7 mapSubj 钉形——
-            // args[2] 是映射表，不能走前置批标记）。
-            args[idx + 1].mark_string_type();
+            // args[2] 是映射表，不能走前置批标记）。list/dict 等非串
+            // 内部表示整对象 shimmer 为 string（SetStringFromAny）。
+            args[idx + 1].set_string_from_any();
             // tclsh: the map has to be a list, with an even number of
             // elements.
             let mapping = super::list::strict_list(interp, &args[idx])?;
@@ -934,7 +935,8 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             // 主体转 string 型（pin7 replSubj 钉形）。结果的无字节态取
             // 决于源的 obj->bytes 位（lacks_str_rep 与本位独立，先后无涉）。
-            args[2].mark_string_type();
+            // list/dict 等非串内部表示整对象 shimmer 为 string。
+            args[2].set_string_from_any();
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len() as i64;
             let first_raw = match parse_tcl_index(args[3].as_str(), chars.len()) {

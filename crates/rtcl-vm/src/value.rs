@@ -2893,6 +2893,43 @@ impl Value {
         }
     }
 
+    /// SetStringFromAny 对应物（tclStringObj.c Tcl_GetCharLength:381 →
+    /// SetStringFromAny）：char 级操作（string index/length/range/
+    /// reverse/wordend/wordstart/first/last/map/replace）把**非 string
+    /// 内部表示**的整对象转成 string 型——串表示物化、旧内部表示销毁
+    /// （list/dict/series/concat/int/big/float/path 载荷释放，rep_tag
+    /// → None）、string 型位置位、path 位清。oracle 逐面钉形
+    /// （2026-12-15，string_shimmer91）：list/dict/int/float/path →
+    /// "value is a string ... string representation"；纯 bytearray
+    /// （TclIsPureByteArray）例外不 shimmer；已 string 内部表示
+    /// （None/HostStr）仅置型位不落地（pin4/pin5 既有律）。就地写
+    /// 共享对象（oracle shimmer 对共享 obj 同律——list→string 可见于
+    /// 所有持者）。
+    #[inline]
+    pub fn set_string_from_any(&self) {
+        if self.is_imm() || self.is_unset() {
+            return;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            match (*p).rep_tag {
+                RepTag::None | RepTag::HostStr => self.mark_string_type(),
+                // TclIsPureByteArray 例外（不 shimmer——长度走字节面）。
+                RepTag::Bytes => {}
+                _ => {
+                    // 串表示物化（非串内部表示 → str_data），随后销毁
+                    // 旧内部表示（drop_rep 只动 rep 载荷，不触 str_data）。
+                    let _ = self.as_str();
+                    (&mut *p).drop_rep();
+                    let f = (*p).tip280_flags.get();
+                    (*p)
+                        .tip280_flags
+                        .set((f & !PATH_REP_FLAG) | REP_FLAG_STRING_TYPE);
+                }
+            }
+        }
+    }
+
     /// 无字节表示态（oracle `obj->bytes == NULL`）。
     #[inline]
     pub fn lacks_str_rep(&self) -> bool {

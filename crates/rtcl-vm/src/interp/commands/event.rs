@@ -600,7 +600,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         {
             let _ = interp.resource_limit_check_direct();
             if interp.resource_limits_exceeded() {
-                super::list::set_error_code(interp, "TCL EVENT LIMIT");
+                super::list::set_error_code(interp, ec::TCL_EVENT_LIMIT);
                 interp.error_state.set_err_info(None);
                 interp.error_state.set_err_fresh(false);
                 return Err(Error::runtime("limit exceeded", ErrorCode::Generic));

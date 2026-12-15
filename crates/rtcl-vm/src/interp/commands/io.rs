@@ -909,7 +909,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             || interp.sub.cross_aliases.contains_key(&format!("::{key}"))
             || interp.aliases.contains_key(&format!("::{key}"));
         if !overridden {
-            super::list::set_error_code(interp, "TCL SAFE SUBCOMMAND");
+            super::list::set_error_code(interp, ec::TCL_SAFE_SUBCOMMAND);
             return Err(Error::runtime(
                 format!("not allowed to invoke subcommand {subcmd} of file"),
                 crate::error::ErrorCode::Generic,
@@ -1103,7 +1103,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if args.len() >= 3 {
             let p = args[2].as_str();
             if p.is_empty() {
-                super::list::set_error_code(interp, "TCL LOOKUP FILESYSTEM {}");
+                super::list::set_error_code(interp, ec::TCL_LOOKUP_FILESYSTEM);
                 return Err(Error::runtime(
                     "unrecognised path",
                     crate::error::ErrorCode::InvalidOp,
@@ -1304,7 +1304,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let p = if args.len() > 2 { args[2].as_str() } else { "x" };
             if p.is_empty() {
-                super::list::set_error_code(interp, "TCL LOOKUP FILESYSTEM {}");
+                super::list::set_error_code(interp, ec::TCL_LOOKUP_FILESYSTEM);
                 return Err(Error::runtime(
                     "unrecognised path",
                     crate::error::ErrorCode::InvalidOp,
@@ -1317,7 +1317,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             //（filesystem-6.30 oracle 钉形）；native FS = "native"
             //（zipfs 挂载面另案——宿主面恒 native）。
             if path.is_empty() {
-                super::list::set_error_code(interp, "TCL LOOKUP FILESYSTEM {}");
+                super::list::set_error_code(interp, ec::TCL_LOOKUP_FILESYSTEM);
                 return Err(Error::runtime(
                     "unrecognised path",
                     crate::error::ErrorCode::InvalidOp,
@@ -4246,7 +4246,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if matches!(el.as_str(), "r" | "w" | "x" | "b" | "c" | "d" | "p" | "f" | "l" | "s") {
                     continue;
                 }
-                super::list::set_error_code(interp, "TCL ARGUMENT BAD");
+                super::list::set_error_code(interp, ec::TCL_ARGUMENT_BAD);
                 return Err(Error::runtime(
                     format!("bad argument to \"-types\": {}", el),
                     crate::error::ErrorCode::InvalidOp,
@@ -4254,7 +4254,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             if n == 4 {
                 if mac_type {
-                    super::list::set_error_code(interp, "TCL ARGUMENT BAD");
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_BAD);
                     return Err(Error::runtime(
                         "only one MacOS type or creator argument to \"-types\" allowed",
                         crate::error::ErrorCode::InvalidOp,
@@ -4272,7 +4272,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if mac_form {
                 let is_type = sublist.as_ref().map(|v| v[1].as_str() == "type").unwrap_or(false);
                 if (is_type && mac_type) || (!is_type && mac_creator) {
-                    super::list::set_error_code(interp, "TCL ARGUMENT BAD");
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_BAD);
                     return Err(Error::runtime(
                         "only one MacOS type or creator argument to \"-types\" allowed",
                         crate::error::ErrorCode::InvalidOp,
@@ -4281,7 +4281,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if is_type { mac_type = true; } else { mac_creator = true; }
                 continue;
             }
-            super::list::set_error_code(interp, "TCL ARGUMENT BAD");
+            super::list::set_error_code(interp, ec::TCL_ARGUMENT_BAD);
             return Err(Error::runtime(
                 format!("bad argument to \"-types\": {}", el),
                 crate::error::ErrorCode::InvalidOp,
@@ -4801,7 +4801,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         match glob_do(host, gpath.as_deref(), gpat, &gt, &mut matched) {
             Ok(()) => {}
             Err(msg) => {
-                super::list::set_error_code(interp, "TCL OPERATION GLOB BALANCE");
+                super::list::set_error_code(interp, ec::TCL_OPERATION_GLOB_BALANCE);
                 return Err(Error::runtime(msg, crate::error::ErrorCode::InvalidOp));
             }
         }
@@ -5592,7 +5592,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let list = match Value::from_str(args[2].as_str()).as_list_strict() {
                     Ok(l) => l,
                     Err(_) => {
-                        super::list::set_error_code(interp, "TCL OPERATION ENCODING BADPATH");
+                        super::list::set_error_code(interp, ec::TCL_OPERATION_ENCODING_BADPATH);
                         return Err(Error::Msg(format!(
                             "expected directory list but got \"{}\"",
                             args[2].as_str()

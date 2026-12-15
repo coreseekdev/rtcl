@@ -23,6 +23,7 @@ use crate::interp::Interp;
 use crate::value::Value;
 
 use super::list::set_error_code;
+use crate::interp::error_code as ec;
 
 /// 错误词面 `option ?arg ...?`（tclPkg.c:1090 Tcl_WrongNumArgs）。
 const USAGE_OPTIONS: &str = "option ?arg ...?";
@@ -65,7 +66,7 @@ pub fn cmd_package(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             _ => {
                 let kind = if hits.len() > 1 { "ambiguous" } else { "bad" };
-                set_error_code(interp, &format!("TCL LOOKUP INDEX option {subcmd_raw}"));
+                set_error_code(interp, &ec::lookup_index_option(subcmd_raw));
                 return Err(Error::runtime(
                     format!("{} option \"{}\": must be {}", kind, subcmd_raw, option_list()),
                     ErrorCode::InvalidOp,
@@ -163,7 +164,7 @@ fn ver_check(interp: &mut Interp, s: &str) -> Result<(Vec<i64>, bool)> {
     match check_version(s) {
         Some(v) => Ok(v),
         None => {
-            set_error_code(interp, "TCL VALUE VERSION");
+            set_error_code(interp, ec::TCL_VALUE_VERSION);
             Err(version_error(s))
         }
     }
@@ -434,18 +435,18 @@ fn pkg_require_core_final(
     reqs: &[String],
 ) -> Result<Value> {
     let Some(have) = have else {
-        set_error_code(interp, "TCL PACKAGE UNFOUND");
+        set_error_code(interp, ec::TCL_PACKAGE_UNFOUND);
         let mut msg = format!("can't find package {name}");
         msg.push_str(&requirements_to_result(reqs));
         return Err(Error::runtime(msg, ErrorCode::NotFound));
     };
     if !reqs.is_empty() {
         let Some((havei, _)) = check_version(have) else {
-            set_error_code(interp, "TCL VALUE VERSION");
+            set_error_code(interp, ec::TCL_VALUE_VERSION);
             return Err(version_error(have));
         };
         if !some_requirement_satisfied(&havei, reqs) {
-            set_error_code(interp, "TCL PACKAGE VERSIONCONFLICT");
+            set_error_code(interp, ec::TCL_PACKAGE_VERSIONCONFLICT);
             let mut msg =
                 format!("version conflict for package \"{name}\": have {have}, need");
             msg.push_str(&requirements_to_result(reqs));
@@ -466,7 +467,7 @@ fn select_package(
 ) -> Result<Value> {
     // 循环依赖（clientData 在册 = 本包正在 provide 中，tclPkg.c:663）。
     if let Some(vip) = interp.pkg.package_inprogress.get(name).cloned() {
-        set_error_code(interp, "TCL PACKAGE CIRCULARITY");
+        set_error_code(interp, ec::TCL_PACKAGE_CIRCULARITY);
         let mut msg = format!(
             "circular package dependency: attempt to provide {name} {vip} requires {name}"
         );
@@ -660,7 +661,7 @@ fn pkg_unknown_step(interp: &mut Interp, name: &str, reqs: &[String]) -> Result<
             // 非 OK 非 error 完成码 → `bad return code: N`
             //（tclPkg.c:556，无前缀、BADRESULT 码）。
             let code = completion_code(&e);
-            set_error_code(interp, "TCL PACKAGE BADRESULT");
+            set_error_code(interp, ec::TCL_PACKAGE_BADRESULT);
             Err(Error::runtime(
                 format!("bad return code: {code}"),
                 ErrorCode::Generic,
@@ -705,7 +706,7 @@ fn pkg_provide(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let vi = check_version(version).map(|(v, _)| v);
         if let (Some(p), Some(v)) = (pi, vi) {
             if compare_versions(&p, &v).0 != 0 {
-                set_error_code(interp, "TCL PACKAGE VERSIONCONFLICT");
+                set_error_code(interp, ec::TCL_PACKAGE_VERSIONCONFLICT);
                 return Err(Error::runtime(
                     format!("conflicting versions provided for package \"{name}\": {have}, then {version}"),
                     ErrorCode::Generic,
@@ -762,7 +763,7 @@ fn pkg_present(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             check_version(v.as_str()).map(|_| v.as_str().to_string())
         })
     };
-    set_error_code(interp, &format!("TCL LOOKUP PACKAGE {name}"));
+    set_error_code(interp, &ec::lookup_package(name));
     Err(Error::runtime(
         match version_shown {
             Some(v) => format!("package {name} {v} is not present"),
@@ -864,7 +865,7 @@ fn pkg_prefer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() == 3 {
         let pref = args[2].as_str();
         if pref != "latest" && pref != "stable" {
-            set_error_code(interp, &format!("TCL LOOKUP INDEX preference {pref}"));
+            set_error_code(interp, &ec::lookup_index("preference", pref));
             return Err(Error::runtime(
                 format!("bad preference \"{pref}\": must be latest or stable"),
                 ErrorCode::InvalidOp,

@@ -23,6 +23,7 @@
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
 use crate::interp::commands::list::set_error_code;
+use crate::interp::error_code as ec;
 use crate::value::Value;
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -247,7 +248,7 @@ fn icu_error(interp: &mut Interp, message: &str, code: UErrorCode) -> Error {
     let name = libs()
         .map(|s| unsafe { name_of(s, code) })
         .unwrap_or_default();
-    set_error_code(interp, &format!("TCL ICU {name}"));
+    set_error_code(interp, &ec::icu(&name));
     let text = if message.is_empty() {
         format!("ICU error ({code}): {name}")
     } else {
@@ -268,7 +269,7 @@ unsafe fn name_of(s: &Syms, code: UErrorCode) -> String {
 /// FunctionNotAvailableError（tclIcu.c:264）；errorCode
 /// `TCL ICU UNSUPPORTED_OP`。
 fn function_not_available(interp: &mut Interp) -> Error {
-    set_error_code(interp, "TCL ICU UNSUPPORTED_OP");
+    set_error_code(interp, ec::TCL_ICU_UNSUPPORTED_OP);
     Error::runtime("ICU function not available", ErrorCode::Generic)
 }
 
@@ -572,7 +573,7 @@ pub fn cmd_converters(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Tcl_WrongNumArgs 的空 usage 渲染 = 尾空格（oracle 钉形
         // `should be "::tcl::unsupported::icu::converters "`——
         // icu_load_matrix 钉形；cmd_load_icu 同形）。
-        set_error_code(interp, "TCL WRONGARGS");
+        set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(Error::runtime(
             format!(
                 "wrong # args: should be \"{} \"",

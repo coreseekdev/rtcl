@@ -100,6 +100,25 @@ pub(crate) const TCL_ZIP_EXCLUSIVE: &str = "TCL ZIP EXCLUSIVE";
 pub(crate) const TCL_ZIP_NOVAL: &str = "TCL ZIP NOVAL";
 pub(crate) const TCL_ZIP_UNREADABLE: &str = "TCL ZIP UNREADABLE";
 pub(crate) const TCL_ZIP_UNWRITABLE: &str = "TCL ZIP UNWRITABLE";
+pub(crate) const TCL_LIMIT_COMMANDS: &str = "TCL LIMIT COMMANDS";
+pub(crate) const TCL_LIMIT_TIME: &str = "TCL LIMIT TIME";
+pub(crate) const TCL_OPERATION_LOAD_WHATLIBRARY: &str = "TCL OPERATION LOAD WHATLIBRARY";
+pub(crate) const TCL_OPERATION_UNLOAD_NEVERLOADED: &str = "TCL OPERATION UNLOAD NEVERLOADED";
+pub(crate) const TCL_OPERATION_LOAD_NOTSTATIC: &str = "TCL OPERATION LOAD NOTSTATIC";
+pub(crate) const TCL_OPERATION_LOAD_UNSAFE: &str = "TCL OPERATION LOAD UNSAFE";
+pub(crate) const TCL_OPERATION_LOAD_NOLIBRARY: &str = "TCL OPERATION LOAD NOLIBRARY";
+pub(crate) const TCL_ICU_UNSUPPORTED_OP: &str = "TCL ICU UNSUPPORTED_OP";
+pub(crate) const TCL_VALUE_VERSION: &str = "TCL VALUE VERSION";
+pub(crate) const TCL_PACKAGE_UNFOUND: &str = "TCL PACKAGE UNFOUND";
+pub(crate) const TCL_PACKAGE_VERSIONCONFLICT: &str = "TCL PACKAGE VERSIONCONFLICT";
+pub(crate) const TCL_PACKAGE_CIRCULARITY: &str = "TCL PACKAGE CIRCULARITY";
+pub(crate) const TCL_PACKAGE_BADRESULT: &str = "TCL PACKAGE BADRESULT";
+pub(crate) const TCL_EVENT_LIMIT: &str = "TCL EVENT LIMIT";
+pub(crate) const TCL_SAFE_SUBCOMMAND: &str = "TCL SAFE SUBCOMMAND";
+pub(crate) const TCL_LOOKUP_FILESYSTEM: &str = "TCL LOOKUP FILESYSTEM {}";
+pub(crate) const TCL_ARGUMENT_BAD: &str = "TCL ARGUMENT BAD";
+pub(crate) const TCL_OPERATION_GLOB_BALANCE: &str = "TCL OPERATION GLOB BALANCE";
+pub(crate) const TCL_OPERATION_ENCODING_BADPATH: &str = "TCL OPERATION ENCODING BADPATH";
 
 /// Dynamic-code constructors: textual prefix lives here.
 macro_rules! code_fn {
@@ -111,6 +130,8 @@ macro_rules! code_fn {
 }
 code_fn!(lookup_varname, "TCL LOOKUP VARNAME");
 code_fn!(lookup_index_option, "TCL LOOKUP INDEX option");
+code_fn!(lookup_package, "TCL LOOKUP PACKAGE");
+code_fn!(icu, "TCL ICU");
 code_fn!(lookup_subcommand, "TCL LOOKUP SUBCOMMAND");
 code_fn!(lookup_command, "TCL LOOKUP COMMAND");
 code_fn!(lookup_encoding, "TCL LOOKUP ENCODING");

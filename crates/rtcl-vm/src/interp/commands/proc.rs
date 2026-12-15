@@ -788,7 +788,16 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 4.29/4.31/4.35；global 的隐式层级 1 落到下方 m>scopes_total 的
     // bad level "1"，oracle u2 g-direct 同形)。`#0.2` 等 # 形失败仍
     // 是 as-typed 的 bad level（4.30/4.32/4.34）。
-    let mut has_level = level_shaped(args[1].as_str());
+    // oracle TclNRUplevelObjCmd 单参快捷分支（uplevel-8.0）：
+    // `!TclHasStringRep(objv[1]) && objc == 2` 且 TclListObjLength>1 →
+    // 首参按 script（level 1）处理，**不生成 string rep**。
+    let mut has_level = if args.len() == 2
+        && args[1].list_length_no_string().is_some_and(|n| n > 1)
+    {
+        false
+    } else {
+        level_shaped(args[1].as_str())
+    };
     let spec = if has_level {
         match parse_level(args[1].as_str()) {
             Ok(s) => s,

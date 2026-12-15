@@ -125,8 +125,38 @@ fn expr_parse_error_class(msg: &str) -> &'static str {
 /// *operators* convert their operands individually; `eq`/`ne` keep
 /// comparing the original strings.)
 fn canonicalize_result(v: Value) -> Result<Value> {
-    if v.type_name() != "string" {
-        return Ok(v);
+    let tn = v.type_name();
+    if tn != "string" {
+        // 数值 rep 仍带原串（SetIntFromAny/SetDoubleFromAny 缓存 shimmer
+        // 保留非规范字面量 "0x10"/"0o00123"/"1e3"）：expr 顶层结果仍须
+        // 规范形输出（oracle `expr {+0x10}` → 16）。无串 rep 的数值结果
+        // （运算产物）快径原样返回。
+        if !v.has_str_rep() {
+            return Ok(v);
+        }
+        match tn {
+            "int" => {
+                if let Some(i) = v.as_int() {
+                    return Ok(Value::from_int(i));
+                }
+                if let Some(super::bignum::IntRep::Big(big)) =
+                    super::bignum::parse_int(v.as_str().trim())
+                {
+                    return Ok(Value::from_bigint(big));
+                }
+                return Ok(v);
+            }
+            "float" => {
+                if let Some(f) = v.as_float() {
+                    if f.is_nan() {
+                        return Err(super::expr_funcs::domain_error());
+                    }
+                    return Ok(super::expr_funcs::float_value(f));
+                }
+                return Ok(v);
+            }
+            _ => return Ok(v),
+        }
     }
     if let Some(i) = v.as_int() {
         return Ok(Value::from_int(i));

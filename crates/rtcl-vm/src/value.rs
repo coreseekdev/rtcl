@@ -1832,15 +1832,27 @@ impl Value {
         }
         None
     }
-    /// 帧槽 incr 快径：已 imm 且幅度安全 → 就地写回。
+    /// 帧槽 incr 快径：已 imm 且幅度安全 → 就地写回；堆箱 Int rep
+    /// （字面量 shimmer/incr 产物）→ 槽换立即数（替换句柄，正确释放/减计
+    /// 旧箱引用——共享时为 COW 语义，其他持有者不受影响）。这样
+    /// `set i 0; for ... {incr i}` 在首轮转换后每轮走 imm 槽快径
+    ///（与撤 PushInt 前等价）。
     #[inline]
     pub(crate) fn try_set_imm_i64(&mut self, n: i64) -> bool {
-        if self.is_imm() && ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&n) {
-            self.set_imm(n);
-            true
-        } else {
-            false
+        if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&n) {
+            if self.is_imm() {
+                self.set_imm(n);
+                return true;
+            }
+            if !self.is_unset() {
+                let inner = unsafe { self.heap_inner() };
+                if inner.rep_tag == RepTag::Int {
+                    *self = Value::from_imm(n);
+                    return true;
+                }
+            }
         }
+        false
     }
     /// 已物化字符串快读（str_tag 命中直返字节；未物化回落全路径物化）。
     pub(crate) fn as_materialized_str(&self) -> &str {
@@ -3120,6 +3132,28 @@ impl Value {
         unsafe { Some((*self.heap_ptr()).list_ref().to_vec()) }
     }
 
+    /// TclListObjLength 的无串物化判定面（oracle TclNRUplevelObjCmd
+    /// 单参快捷分支：`!TclHasStringRep(objv[1]) && objc == 2` 时取
+    /// TclListObjLength 看是否 >1）。仅对无串表示的内部列表族 rep
+    /// 返回元素数；不触发生成 string rep。
+    #[inline]
+    pub(crate) fn list_length_no_string(&self) -> Option<usize> {
+        if self.is_imm() || self.is_unset() || self.has_str_rep() {
+            return None;
+        }
+        let inner = unsafe { self.heap_inner() };
+        match inner.rep_tag {
+            RepTag::List => Some(unsafe { inner.list_ref() }.len()),
+            RepTag::Dict => Some(unsafe { inner.dict_ref() }.len() * 2),
+            RepTag::Series => {
+                let s = unsafe { inner.series_ref() };
+                if s.len >= 0 { Some(s.len as usize) } else { None }
+            }
+            RepTag::Concat => Some(unsafe { inner.concat_ref() }.to_values().len()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn append_str_in_place(&mut self, text: &str) -> bool {
         if self.is_imm() {
             return false;
@@ -3463,9 +3497,39 @@ impl Value {
 
     #[inline(never)]
     fn as_int_from_string(&self) -> Option<i64> {
-        match crate::types::bignum::parse_int(self.to_str().trim())? {
-            crate::types::bignum::IntRep::I64(i) => Some(i),
-            crate::types::bignum::IntRep::Big(_) => None,
+        let n = match crate::types::bignum::parse_int(self.to_str().trim())? {
+            crate::types::bignum::IntRep::I64(i) => i,
+            crate::types::bignum::IntRep::Big(_) => return None,
+        };
+        self.cache_int_rep(n);
+        Some(n)
+    }
+
+    /// TclParseNumber 成功路径的 int 内部表示缓存（tclObj.c
+    /// SetIntFromAny 对应物）：串型对象转 int 后双表示并存——串表示
+    /// **保留**（oracle "internal representation 0x..:0x0, string
+    /// representation \"123\""），后续数值读 O(1)。只在纯串 rep
+    /// （None）上落缓存；列表/dict/bytes 等既有内部表示不动。
+    #[inline]
+    fn cache_int_rep(&self, n: i64) {
+        if self.is_imm() || self.is_unset() {
+            return;
+        }
+        let p = self.heap_ptr();
+        unsafe {
+            if (*p).rep_tag != RepTag::None {
+                return;
+            }
+            // 串表示已由调用方物化（as_str）——清 no-string-rep 位
+            // （oracle `regexp {\d+} 123 m; expr {$m+0}` 后
+            // representation 报 string representation "123"，
+            // SetIntFromAny 落 int rep 同时补字节）。
+            let f = (*p).tip280_flags.get();
+            if f & REP_FLAG_NO_STR_REP != 0 {
+                (*p).tip280_flags.set(f & !REP_FLAG_NO_STR_REP);
+            }
+            (*p).rep_tag = RepTag::Int;
+            (*p).rep_payload = n as u64;
         }
     }
 
@@ -3488,16 +3552,41 @@ impl Value {
     fn as_float_from_string(&self) -> Option<f64> {
         let s = self.to_str();
         let s = s.trim();
-        match s.to_ascii_lowercase().as_str() {
-            "inf" | "infinity" => return Some(f64::INFINITY),
-            "-inf" | "-infinity" => return Some(f64::NEG_INFINITY),
-            "nan" => return Some(f64::NAN),
-            _ => {}
+        let f = match s.to_ascii_lowercase().as_str() {
+            "inf" | "infinity" => f64::INFINITY,
+            "-inf" | "-infinity" => f64::NEG_INFINITY,
+            "nan" => f64::NAN,
+            _ => {
+                if let Some(f) = crate::types::bignum::parse_float_str(s) {
+                    f
+                } else {
+                    f64::from_str(s).ok()?
+                }
+            }
+        };
+        self.cache_float_rep(f);
+        Some(f)
+    }
+
+    /// double 内部表示缓存（SetDoubleFromAny 对应物，同 cache_int_rep
+    /// 律：串表示保留）。
+    #[inline]
+    fn cache_float_rep(&self, f: f64) {
+        if self.is_imm() || self.is_unset() {
+            return;
         }
-        if let Some(f) = crate::types::bignum::parse_float_str(s) {
-            return Some(f);
+        let p = self.heap_ptr();
+        unsafe {
+            if (*p).rep_tag != RepTag::None {
+                return;
+            }
+            let fl = (*p).tip280_flags.get();
+            if fl & REP_FLAG_NO_STR_REP != 0 {
+                (*p).tip280_flags.set(fl & !REP_FLAG_NO_STR_REP);
+            }
+            (*p).rep_tag = RepTag::Float;
+            (*p).rep_payload = f.to_bits();
         }
-        f64::from_str(s).ok()
     }
 
     pub fn as_float_rep(&self) -> Option<f64> {

@@ -27,6 +27,7 @@
 //! native dlopen 可用；FFI 面（c99.rs 数学面、compat stub、icu_ffi）
 //! 全部按此单形门控，wasm 组合下 dlopen 符号不进链接面。
 
+use crate::interp::error_code as ec;
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
 use crate::value::Value;
@@ -57,7 +58,7 @@ pub(crate) fn path_load_unavailable(interp: &mut Interp, args: &[Value]) -> Resu
                 break;
             }
             opt => {
-                super::list::set_error_code(interp, &format!("TCL LOOKUP INDEX option {opt}"));
+                super::list::set_error_code(interp, &ec::lookup_index_option(opt));
                 return Err(Error::runtime(
                     format!("bad option \"{opt}\": must be -global, -lazy, or --"),
                     ErrorCode::Generic,
@@ -90,7 +91,7 @@ pub(crate) fn path_load_unavailable(interp: &mut Interp, args: &[Value]) -> Resu
             .take_while(|c| c.is_alphabetic() || *c == '_')
             .collect();
         if guess.is_empty() {
-            super::list::set_error_code(interp, "TCL OPERATION LOAD WHATLIBRARY");
+            super::list::set_error_code(interp, ec::TCL_OPERATION_LOAD_WHATLIBRARY);
             return Err(Error::runtime(
                 format!("cannot figure out prefix for {file}"),
                 ErrorCode::Generic,
@@ -127,7 +128,7 @@ pub(crate) fn path_unload_unavailable(interp: &mut Interp, args: &[Value]) -> Re
                 break;
             }
             opt if opt.starts_with('-') => {
-                super::list::set_error_code(interp, &format!("TCL LOOKUP INDEX option {opt}"));
+                super::list::set_error_code(interp, &ec::lookup_index_option(opt));
                 return Err(Error::runtime(
                     format!("bad option \"{opt}\": must be -nocomplain, -keeplibrary, or --"),
                     ErrorCode::Generic,
@@ -147,7 +148,7 @@ pub(crate) fn path_unload_unavailable(interp: &mut Interp, args: &[Value]) -> Re
     // rtcl's dlopen form tracks no loaded files, so every unload target
     // is "never loaded" — tclsh's exact message for that case.
     let file = args[i].as_str();
-    super::list::set_error_code(interp, "TCL OPERATION UNLOAD NEVERLOADED");
+    super::list::set_error_code(interp, ec::TCL_OPERATION_UNLOAD_NEVERLOADED);
     Err(Error::runtime(
         format!("file \"{file}\" has never been loaded"),
         ErrorCode::Generic,
@@ -309,7 +310,7 @@ fn load_static_into(target: &mut Interp, prefix: &str) -> Result<()> {
     let lib = match static_libraries().iter().find(|l| l.prefix == prefix) {
         Some(l) => l,
         None => {
-            super::list::set_error_code(target, "TCL OPERATION LOAD NOTSTATIC");
+            super::list::set_error_code(target, ec::TCL_OPERATION_LOAD_NOTSTATIC);
             return Err(Error::runtime(
                 format!("no library with prefix \"{prefix}\" is loaded statically"),
                 ErrorCode::Generic,
@@ -325,7 +326,7 @@ fn load_static_into(target: &mut Interp, prefix: &str) -> Result<()> {
         match lib.safe_init {
             Some(f) => f(target)?,
             None => {
-                super::list::set_error_code(target, "TCL OPERATION LOAD UNSAFE");
+                super::list::set_error_code(target, ec::TCL_OPERATION_LOAD_UNSAFE);
                 return Err(Error::runtime(
                     format!(
                         "cannot use library in a safe interpreter: no {}_SafeInit procedure",
@@ -359,7 +360,7 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 break;
             }
             opt => {
-                super::list::set_error_code(interp, &format!("TCL LOOKUP INDEX option {opt}"));
+                super::list::set_error_code(interp, &ec::lookup_index_option(opt));
                 return Err(Error::runtime(
                     format!("bad option \"{opt}\": must be -global, -lazy, or --"),
                     ErrorCode::Generic,
@@ -385,7 +386,7 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let prefix = match args.get(i + 1).map(|v| v.as_str()) {
             Some(p) if !p.is_empty() => p.to_string(),
             _ => {
-                super::list::set_error_code(interp, "TCL OPERATION LOAD NOLIBRARY");
+                super::list::set_error_code(interp, ec::TCL_OPERATION_LOAD_NOLIBRARY);
                 return Err(Error::runtime(
                     "must specify either file name or prefix",
                     ErrorCode::Generic,
@@ -498,7 +499,7 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 break;
             }
             opt if opt.starts_with('-') => {
-                super::list::set_error_code(interp, &format!("TCL LOOKUP INDEX option {opt}"));
+                super::list::set_error_code(interp, &ec::lookup_index_option(opt));
                 return Err(Error::runtime(
                     format!("bad option \"{opt}\": must be -nocomplain, -keeplibrary, or --"),
                     ErrorCode::Generic,

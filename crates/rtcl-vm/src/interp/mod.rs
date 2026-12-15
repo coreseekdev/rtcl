@@ -2003,7 +2003,7 @@ impl Interp {
                 {
                     self.resource_limits.exceeded &= !1;
                 } else {
-                    crate::interp::commands::list::set_error_code(self, "TCL LIMIT COMMANDS");
+                    crate::interp::commands::list::set_error_code(self, crate::interp::error_code::TCL_LIMIT_COMMANDS);
                     return Err(crate::error::Error::runtime(
                         "command count limit exceeded",
                         crate::error::ErrorCode::Generic,
@@ -2024,7 +2024,7 @@ impl Interp {
                 if self.resource_limits.time_moment_ms >= now {
                     self.resource_limits.exceeded &= !2;
                 } else {
-                    crate::interp::commands::list::set_error_code(self, "TCL LIMIT TIME");
+                    crate::interp::commands::list::set_error_code(self, crate::interp::error_code::TCL_LIMIT_TIME);
                     return Err(crate::error::Error::runtime(
                         "time limit exceeded",
                         crate::error::ErrorCode::Generic,

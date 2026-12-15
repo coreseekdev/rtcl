@@ -544,7 +544,12 @@ fn run_eval(
         // 调用方——顶层即静默终止）；`-code error/break/continue/N`
         // 照原完成码穿过（catch 3/4/N、error 文本照传）。
         let r = match r {
-            Err(e) if e.is_return() => child.decode_proc_return(e),
+            // oracle TEOEx_ByteCodeCallback：只有 `iPtr->numLevels == 0`
+            // （该子解释器空闲——脚本求值处于自身边界）才
+            // TclUpdateReturnInfo 折算 pending TCL_RETURN；child 正在
+            // 执行嵌套命令（alias 回调里的 `interp eval`，safe-8.10）
+            // 时 returnLevel 原样交给外层。
+            Err(e) if e.is_return() && child.num_levels == 0 => child.decode_proc_return(e),
             other => other,
         };
         (r, state)
@@ -1219,7 +1224,7 @@ extern "Rust" fn bad_ensemble_subcommand(interp: &mut Interp, args: &[Value]) ->
         Some((e, s)) => (e, s),
         None => (rest, ""),
     };
-    super::list::set_error_code(interp, "TCL SAFE SUBCOMMAND");
+    super::list::set_error_code(interp, ec::TCL_SAFE_SUBCOMMAND);
     Err(Error::runtime(
         format!("not allowed to invoke subcommand {sub} of {ens}"),
         ErrorCode::Generic,

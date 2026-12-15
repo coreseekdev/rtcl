@@ -424,7 +424,6 @@ impl Interp {
                     }
                 }
             }
-
             if has_args {
                 let remaining_start = regular_params.len() + 1;
                 // $args 变量必须持有一个**规范** Tcl list（tclsh 同源）：

@@ -6,35 +6,35 @@ apply: apply.test:	Total	44	Passed	37	Skipped	4	Failed	3
 assemble: all.tcl:	Total	281	Passed	0	Skipped	281	Failed	0
 assocd: assocd.test:	Total	11	Passed	0	Skipped	11	Failed	0
 async: async.test:	Total	12	Passed	0	Skipped	12	Failed	0
-autoMkindex: autoMkindex.test:	Total	11	Passed	8	Skipped	1	Failed	2
+autoMkindex: autoMkindex.test:	Total	11	Passed	9	Skipped	1	Failed	1
 basic: basic.test:	Total	147	Passed	109	Skipped	34	Failed	4
 bigdata: bigdata.test:	Total	113	Passed	0	Skipped	113	Failed	0
-binary: binary.test:	Total	751	Passed	628	Skipped	86	Failed	37
+binary: binary.test:	Total	751	Passed	637	Skipped	86	Failed	28
 brodnik: brodnik.test:	Total	422	Passed	0	Skipped	422	Failed	0
 chanio: chanio.test:	Total	781	Passed	393	Skipped	388	Failed	0
 chan: chan.test:	Total	42	Passed	42	Skipped	0	Failed	0
 clock-ivm: ERR
 clock-no-tzdata: ERR
-clock: ERR
+clock: clock.test:	Total	8758	Passed	8751	Skipped	7	Failed	0
 cmdAH: ERR
 cmdIL: cmdIL.test:	Total	168	Passed	160	Skipped	5	Failed	3
 cmdInfo: cmdInfo.test:	Total	12	Passed	0	Skipped	12	Failed	0
-cmdMZ: cmdMZ.test:	Total	97	Passed	84	Skipped	1	Failed	12
+cmdMZ: cmdMZ.test:	Total	97	Passed	96	Skipped	1	Failed	0
 compExpr-old: compExpr-old.test:	Total	184	Passed	183	Skipped	1	Failed	0
 compExpr: compExpr.test:	Total	82	Passed	76	Skipped	2	Failed	4
 compile: ERR
 concat: concat.test:	Total	9	Passed	9	Skipped	0	Failed	0
 config: config.test:	Total	9	Passed	9	Skipped	0	Failed	0
-coroutine: coroutine.test:	Total	82	Passed	44	Skipped	3	Failed	35
+coroutine: coroutine.test:	Total	82	Passed	68	Skipped	3	Failed	11
 dcall: dcall.test:	Total	6	Passed	0	Skipped	6	Failed	0
 dict: dict.test:	Total	375	Passed	361	Skipped	6	Failed	8
 dstring: dstring.test:	Total	46	Passed	0	Skipped	46	Failed	0
-encoding: encoding.test:	Total	234	Passed	187	Skipped	22	Failed	25
-env: env.test:	Total	32	Passed	12	Skipped	6	Failed	14
+encoding: encoding.test:	Total	234	Passed	211	Skipped	22	Failed	1
+env: env.test:	Total	32	Passed	26	Skipped	6	Failed	0
 error: error.test:	Total	326	Passed	318	Skipped	8	Failed	0
 eval: eval.test:	Total	12	Passed	12	Skipped	0	Failed	0
 event: event.test:	Total	65	Passed	29	Skipped	29	Failed	7
-exec: exec.test:	Total	198	Passed	85	Skipped	101	Failed	12
+exec: exec.test:	Total	198	Passed	96	Skipped	101	Failed	1
 execute: execute.test:	Total	157	Passed	79	Skipped	78	Failed	0
 expr-old: expr-old.test:	Total	461	Passed	430	Skipped	31	Failed	0
 expr: expr.test:	Total	2168	Passed	2134	Skipped	31	Failed	3
@@ -49,24 +49,24 @@ for: for.test:	Total	88	Passed	61	Skipped	24	Failed	3
 get: get.test:	Total	23	Passed	6	Skipped	17	Failed	0
 grapheme: ERR
 history: history.test:	Total	62	Passed	60	Skipped	0	Failed	2
-http11: ERR
+http11: http11.test:	Total	98	Passed	86	Skipped	12	Failed	0
 httpcookie: httpcookie.test:	Total	60	Passed	0	Skipped	60	Failed	0
 httpPipeline: httpPipeline.test:	Total	3992	Passed	0	Skipped	3992	Failed	0
 httpProxy: ERR
 http: http.test:	Total	150	Passed	144	Skipped	6	Failed	0
-icu: icu.test:	Total	58	Passed	6	Skipped	0	Failed	52
-idna: idna.test:	Total	101	Passed	99	Skipped	0	Failed	2
+icu: icu.test:	Total	58	Passed	58	Skipped	0	Failed	0
+idna: idna.test:	Total	101	Passed	100	Skipped	0	Failed	1
 if-old: if-old.test:	Total	33	Passed	33	Skipped	0	Failed	0
 if: if.test:	Total	73	Passed	64	Skipped	0	Failed	9
 incr-old: incr-old.test:	Total	14	Passed	14	Skipped	0	Failed	0
 incr: incr.test:	Total	69	Passed	69	Skipped	0	Failed	0
 indexObj: indexObj.test:	Total	65	Passed	0	Skipped	65	Failed	0
 info: info.test:	Total	288	Passed	283	Skipped	3	Failed	2
-init: init.test:	Total	37	Passed	26	Skipped	0	Failed	11
-interp: interp.test:	Total	390	Passed	286	Skipped	31	Failed	73
+init: init.test:	Total	37	Passed	34	Skipped	0	Failed	3
+interp: interp.test:	Total	390	Passed	295	Skipped	31	Failed	64
 ioCmd: ioCmd.test:	Total	377	Passed	274	Skipped	103	Failed	0
 iogt: iogt.test:	Total	17	Passed	0	Skipped	17	Failed	0
-io: ERR
+io: io.test:	Total	884	Passed	481	Skipped	403	Failed	0
 ioTrans: ERR
 join: join.test:	Total	10	Passed	10	Skipped	0	Failed	0
 lfilter: lfilter.test:	Total	26	Passed	26	Skipped	0	Failed	0
@@ -76,44 +76,44 @@ linsert: linsert.test:	Total	28	Passed	28	Skipped	0	Failed	0
 listObj: listObj.test:	Total	50	Passed	42	Skipped	8	Failed	0
 listRep: listRep.test:	Total	231	Passed	4	Skipped	227	Failed	0
 list: list.test:	Total	78	Passed	78	Skipped	0	Failed	0
-listTypes: listTypes.test:	Total	9607	Passed	0	Skipped	9607	Failed	0
+listTypes: ERR
 llength: llength.test:	Total	6	Passed	6	Skipped	0	Failed	0
 lmap: lmap.test:	Total	66	Passed	66	Skipped	0	Failed	0
-load: load.test:	Total	30	Passed	2	Skipped	22	Failed	6
+load: load.test:	Total	30	Passed	8	Skipped	22	Failed	0
 lpop: lpop.test:	Total	38	Passed	30	Skipped	4	Failed	4
 lrange: lrange.test:	Total	1766	Passed	1760	Skipped	2	Failed	4
 lrepeat: lrepeat.test:	Total	12	Passed	11	Skipped	1	Failed	0
 lreplace: lreplace.test:	Total	3579	Passed	3579	Skipped	0	Failed	0
 lsearch: lsearch.test:	Total	165	Passed	164	Skipped	0	Failed	1
-lseq: lseq.test:	Total	145	Passed	112	Skipped	15	Failed	18
-lsetComp: lsetComp.test:	Total	19	Passed	17	Skipped	0	Failed	2
-lset: lset.test:	Total	89	Passed	67	Skipped	1	Failed	21
+lseq: lseq.test:	Total	145	Passed	130	Skipped	15	Failed	0
+lsetComp: lsetComp.test:	Total	19	Passed	19	Skipped	0	Failed	0
+lset: lset.test:	Total	89	Passed	88	Skipped	1	Failed	0
 macOSXFCmd: macOSXFCmd.test:	Total	14	Passed	0	Skipped	14	Failed	0
 macOSXLoad: macOSXLoad.test:	Total	0	Passed	0	Skipped	0	Failed	0
 main: ERR
 mathfunc: mathfunc.test:	Total	98	Passed	98	Skipped	0	Failed	0
 mathop: mathop.test:	Total	385	Passed	385	Skipped	0	Failed	0
 misc: misc.test:	Total	301	Passed	1	Skipped	299	Failed	1
-msgcat: msgcat.test:	Total	135	Passed	120	Skipped	0	Failed	15
+msgcat: msgcat.test:	Total	135	Passed	135	Skipped	0	Failed	0
 mutex: mutex.test:	Total	12	Passed	0	Skipped	12	Failed	0
 namespace-old: namespace-old.test:	Total	126	Passed	123	Skipped	0	Failed	3
-namespace: all.tcl:	Total	314	Passed	309	Skipped	4	Failed	1
+namespace: all.tcl:	Total	314	Passed	310	Skipped	4	Failed	0
 notify: notify.test:	Total	23	Passed	0	Skipped	23	Failed	0
 nre: nre.test:	Total	29	Passed	5	Skipped	24	Failed	0
 obj: obj.test:	Total	84	Passed	8	Skipped	76	Failed	0
 ooNext2: ooNext2.test:	Total	62	Passed	57	Skipped	5	Failed	0
 ooProp: ooProp.test:	Total	59	Passed	59	Skipped	0	Failed	0
-oo: oo.test:	Total	388	Passed	372	Skipped	16	Failed	0
+oo: oo.test:	Total	388	Passed	366	Skipped	16	Failed	6
 ooUtil: ooUtil.test:	Total	33	Passed	24	Skipped	0	Failed	9
 opt: opt.test:	Total	31	Passed	31	Skipped	0	Failed	0
-package: package.test:	Total	403	Passed	246	Skipped	8	Failed	149
+package: package.test:	Total	403	Passed	401	Skipped	1	Failed	1
 parseExpr: parseExpr.test:	Total	286	Passed	64	Skipped	219	Failed	3
 parseOld: parseOld.test:	Total	158	Passed	158	Skipped	0	Failed	0
-parse: parse.test:	Total	271	Passed	114	Skipped	149	Failed	8
+parse: parse.test:	Total	271	Passed	115	Skipped	149	Failed	7
 pid: pid.test:	Total	5	Passed	5	Skipped	0	Failed	0
 pkgMkIndex: pkgMkIndex.test:	Total	27	Passed	25	Skipped	2	Failed	0
 platform: platform.test:	Total	9	Passed	7	Skipped	2	Failed	0
-process: process.test:	Total	18	Passed	7	Skipped	1	Failed	10
+process: process.test:	Total	18	Passed	17	Skipped	1	Failed	0
 proc-old: proc-old.test:	Total	74	Passed	74	Skipped	0	Failed	0
 proc: proc.test:	Total	38	Passed	29	Skipped	9	Failed	0
 pwd: pwd.test:	Total	3	Passed	3	Skipped	0	Failed	0
@@ -124,10 +124,10 @@ registry: registry.test:	Total	126	Passed	0	Skipped	126	Failed	0
 reg: reg.test:	Total	1149	Passed	34	Skipped	1115	Failed	0
 rename: rename.test:	Total	19	Passed	10	Skipped	8	Failed	1
 resolver: resolver.test:	Total	10	Passed	0	Skipped	10	Failed	0
-result: result.test:	Total	26	Passed	2	Skipped	22	Failed	2
+result: result.test:	Total	26	Passed	4	Skipped	22	Failed	0
 safe-stock86: ERR
-safe-stock: safe-stock.test:	Total	11	Passed	0	Skipped	0	Failed	11
-safe: safe.test:	Total	155	Passed	12	Skipped	8	Failed	135
+safe-stock: safe-stock.test:	Total	11	Passed	9	Skipped	0	Failed	2
+safe: safe.test:	Total	155	Passed	142	Skipped	8	Failed	5
 safe-zipfs: ERR
 scan: scan.test:	Total	185	Passed	180	Skipped	1	Failed	4
 security: security.test:	Total	1	Passed	1	Skipped	0	Failed	0
@@ -142,7 +142,7 @@ string: string.test:	Total	1419	Passed	1397	Skipped	10	Failed	12
 subst: subst.test:	Total	71	Passed	71	Skipped	0	Failed	0
 switch: switch.test:	Total	144	Passed	144	Skipped	0	Failed	0
 tailcall: tailcall.test:	Total	40	Passed	26	Skipped	11	Failed	3
-tcltest: tcltest.test:	Total	130	Passed	70	Skipped	2	Failed	58
+tcltest: tcltest.test:	Total	130	Passed	121	Skipped	2	Failed	7
 thread: thread.test:	Total	52	Passed	0	Skipped	52	Failed	0
 timer: timer.test:	Total	136	Passed	136	Skipped	0	Failed	0
 tm: tm.test:	Total	21	Passed	21	Skipped	0	Failed	0
@@ -158,9 +158,9 @@ unknown: unknown.test:	Total	7	Passed	7	Skipped	0	Failed	0
 unload: unload.test:	Total	27	Passed	2	Skipped	20	Failed	5
 uplevel: uplevel.test:	Total	57	Passed	57	Skipped	0	Failed	0
 upvar: upvar.test:	Total	70	Passed	58	Skipped	8	Failed	4
-utfext: utfext.test:	Total	2406	Passed	0	Skipped	2406	Failed	0
-utf: utf.test:	Total	399	Passed	158	Skipped	223	Failed	18
-util: util.test:	Total	462	Passed	244	Skipped	151	Failed	67
+utfext: ERR
+utf: utf.test:	Total	399	Passed	176	Skipped	223	Failed	0
+util: util.test:	Total	462	Passed	311	Skipped	151	Failed	0
 var: var.test:	Total	221	Passed	194	Skipped	21	Failed	6
 while-old: while-old.test:	Total	15	Passed	15	Skipped	0	Failed	0
 while: while.test:	Total	46	Passed	45	Skipped	0	Failed	1

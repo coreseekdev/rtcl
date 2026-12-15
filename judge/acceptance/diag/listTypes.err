@@ -1,3 +1,3 @@
-    variable nestableTypes {list rang..."
-    (file "/home/nzinfo/src.note/rtcl/.refer/tcl910/tcl9.1.0/tests/listTypes.test" line 51)
-rc=1
+memory allocation of 110386773323922 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+rc=134

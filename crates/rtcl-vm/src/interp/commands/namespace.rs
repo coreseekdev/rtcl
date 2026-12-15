@@ -2943,14 +2943,24 @@ fn dispatch_ensemble_resolved(
                     let sub_pos = 1 + params_n;
                     let mut positions: Vec<usize> = (1..1 + params_n).collect();
                     positions.extend(sub_pos + 1..args.len());
-                    (
-                        args.iter()
-                            .map(|v| v.as_str().to_string())
-                            .collect::<Vec<_>>(),
-                        new_r,
-                        new_i,
-                        positions,
-                    )
+                    // lazy 视图实参（arithseries / lazy concat）：经**临时
+                    // 规范列表**渲染（字节同形）——不得经 as_str 物化原值
+                    // 的字节面（oracle sourceObjs 只取读不落 obj->bytes；
+                    // lseq-3.14 array for 钉形）。
+                    let words: Vec<String> = args
+                        .iter()
+                        .map(|v| match v.lazy_len() {
+                            Some(len) => {
+                                let mut elems = Vec::with_capacity(len);
+                                for i in 0..len {
+                                    elems.push(v.lazy_get(i).unwrap_or_else(Value::empty));
+                                }
+                                Value::from_list(&elems).as_str().to_string()
+                            }
+                            None => v.as_str().to_string(),
+                        })
+                        .collect();
+                    (words, new_r, new_i, positions)
                 }
                 Some(rw) => {
                     let (s, r0, i0) = (&rw.source, rw.removed, rw.inserted);

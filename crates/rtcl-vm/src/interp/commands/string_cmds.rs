@@ -1121,6 +1121,23 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 }
             }
+            // TclStringCat: when at most one argument is non-empty, the
+            // non-empty object itself is returned (preserving its internal
+            // representation; string-29.5..29.9/29.11..29.15).  Empty string
+            // arguments are skipped for this check.
+            let mut non_empty: Option<&Value> = None;
+            let mut count_non_empty = 0usize;
+            for arg in &args[2..] {
+                if !arg.as_str().is_empty() {
+                    count_non_empty += 1;
+                    non_empty = Some(arg);
+                }
+            }
+            if count_non_empty <= 1 {
+                if let Some(only) = non_empty {
+                    return Ok(only.clone());
+                }
+            }
             let mut result = String::new();
             for arg in &args[2..] {
                 result.push_str(arg.as_str());

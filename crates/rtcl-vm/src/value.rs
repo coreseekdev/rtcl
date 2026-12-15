@@ -711,6 +711,7 @@ enum RepTag {
     HostStr = 9, // rep_payload = idx as u64
     Bytes = 10,  // rep_payload = *mut Vec<u8> (Box::into_raw) — 字节数组
     PathNorm = 11, // rep_payload = *mut String（path 表示的 norm 形）
+    RawStr = 12, // rep_payload = *mut Vec<u8> — 含原始（可非法 UTF-8）字节的字符串
 }
 
 /// Single-allocation variable-length heap string buffer (>16B strings).
@@ -1408,7 +1409,9 @@ impl ValueInner {
                 RepTag::HostStr => {
                     crate::host_string::with_backing(|b| b.release(self.rep_payload as u32));
                 }
-                RepTag::Bytes => drop(Box::from_raw(self.rep_payload as *mut Vec<u8>)),
+                RepTag::Bytes | RepTag::RawStr => {
+                    drop(Box::from_raw(self.rep_payload as *mut Vec<u8>))
+                }
                 RepTag::PathNorm => drop(Box::from_raw(self.rep_payload as *mut String)),
                 RepTag::None | RepTag::Int | RepTag::Float | RepTag::Bool => {}
             }
@@ -1554,7 +1557,7 @@ impl Clone for ValueInner {
                     crate::host_string::with_backing(|b| b.acquire(self.rep_payload as u32));
                     self.rep_payload
                 }
-                RepTag::Bytes => {
+                RepTag::Bytes | RepTag::RawStr => {
                     let v = &*(self.rep_payload as *const Vec<u8>);
                     Box::into_raw(Box::new(v.clone())) as u64
                 }
@@ -2296,7 +2299,7 @@ impl Value {
         let s = bytes_to_tcl_string(&bytes);
         let mut v = Value::from_str(&s);
         let inner = v.heap_make_mut();
-        inner.set_rep(RepTag::Bytes, Box::into_raw(Box::new(bytes)) as u64);
+        inner.set_rep(RepTag::RawStr, Box::into_raw(Box::new(bytes)) as u64);
         v.mark_no_str_rep();
         v
     }
@@ -2304,7 +2307,10 @@ impl Value {
     /// 是否为字节数组表示（原始字节可经 [`Self::bytes_rep`] 取得）。
     #[inline]
     pub fn has_bytes_rep(&self) -> bool {
-        !self.is_imm() && unsafe { self.heap_inner().rep_tag == RepTag::Bytes }
+        !self.is_imm()
+            && unsafe {
+                matches!(self.heap_inner().rep_tag, RepTag::Bytes | RepTag::RawStr)
+            }
     }
 
     /// 字节数组表示的原始字节；普通字符串 → None。
@@ -2313,7 +2319,7 @@ impl Value {
             return None;
         }
         let inner = unsafe { self.heap_inner() };
-        if inner.rep_tag == RepTag::Bytes {
+        if matches!(inner.rep_tag, RepTag::Bytes | RepTag::RawStr) {
             Some(unsafe { &*(inner.rep_payload as *const Vec<u8>) })
         } else {
             None
@@ -2329,7 +2335,7 @@ impl Value {
             return (0, 0);
         }
         let inner = unsafe { self.heap_inner() };
-        if inner.rep_tag == RepTag::Bytes {
+        if matches!(inner.rep_tag, RepTag::Bytes | RepTag::RawStr) {
             (inner.rep_payload, self.bits.get())
         } else {
             (0, 0)
@@ -2350,11 +2356,19 @@ impl Value {
         // 结果仍是字节数组——io-60.1 的 `ABC[testbytestring \xE2]`
         // 在拼接后保留 E2 的字节身份。
         if parts.iter().any(|v| v.has_bytes_rep()) {
+            let any_raw_str = parts.iter().any(|v| {
+                !v.is_imm()
+                    && unsafe { v.heap_inner().rep_tag == RepTag::RawStr }
+            });
             let mut out: Vec<u8> = Vec::new();
             for v in parts {
                 push_value_raw_bytes(&mut out, v);
             }
-            return Value::from_bytes(out);
+            return if any_raw_str {
+                Value::from_string_bytes(out)
+            } else {
+                Value::from_bytes(out)
+            };
         }
         match parts {
             [] => Value::empty(),
@@ -2755,9 +2769,14 @@ impl Value {
                 RepTag::Bytes => {
                     // 正常路径 str rep 在 from_bytes/from_string_bytes
                     // 已装；此处兜底重算（逐字节 Latin-1——byte array
-                    // 串面律；lenient 面归 from_string_bytes 的预装）。
+                    // 串面律；lenient 面归 RawStr 的预装）。
                     let bytes = &*(inner.rep_payload as *const Vec<u8>);
                     let s: String = bytes.iter().map(|&b| b as char).collect();
+                    inner.init_str_bytes(s.as_bytes())
+                }
+                RepTag::RawStr => {
+                    let bytes = &*(inner.rep_payload as *const Vec<u8>);
+                    let s = bytes_to_tcl_string(bytes);
                     inner.init_str_bytes(s.as_bytes())
                 }
                 RepTag::None => inner.init_str_bytes(b""),
@@ -2982,7 +3001,7 @@ impl Value {
             match (*p).rep_tag {
                 RepTag::None | RepTag::HostStr => self.mark_string_type(),
                 // TclIsPureByteArray 例外（不 shimmer——长度走字节面）。
-                RepTag::Bytes => {}
+                RepTag::Bytes | RepTag::RawStr => {}
                 _ => {
                     // 串表示物化（非串内部表示 → str_data），随后销毁
                     // 旧内部表示（drop_rep 只动 rep 载荷，不触 str_data）。
@@ -3095,7 +3114,7 @@ impl Value {
             RepTag::List => Some(unsafe { inner.list_ref() }.is_empty()),
             RepTag::Dict => Some(unsafe { inner.dict_ref() }.is_empty()),
             RepTag::Int | RepTag::Big | RepTag::Float => Some(false),
-            RepTag::Bytes => {
+            RepTag::Bytes | RepTag::RawStr => {
                 let b = unsafe { &*(inner.rep_payload as *const Vec<u8>) };
                 Some(b.is_empty())
             }
@@ -4079,6 +4098,7 @@ fn parse_nan_payload(s: &str) -> Option<f64> {
             RepTag::List | RepTag::Series | RepTag::Concat => "list",
             RepTag::Dict => "dict",
             RepTag::Bytes => "bytearray",
+            RepTag::RawStr => "string",
             // path 表示（tclPathObj.c fsPathType）——字符串行为面同 string。
             RepTag::PathNorm => "string",
         }

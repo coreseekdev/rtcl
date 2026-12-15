@@ -63,7 +63,7 @@ incr: incr.test:	Total	69	Passed	69	Skipped	0	Failed	0
 indexObj: indexObj.test:	Total	65	Passed	0	Skipped	65	Failed	0
 info: info.test:	Total	288	Passed	283	Skipped	3	Failed	2
 init: init.test:	Total	37	Passed	34	Skipped	0	Failed	3
-interp: interp.test:	Total	390	Passed	355	Skipped	31	Failed	4
+interp: interp.test:	Total	390	Passed	359	Skipped	31	Failed	0
 ioCmd: ioCmd.test:	Total	377	Passed	274	Skipped	103	Failed	0
 iogt: iogt.test:	Total	17	Passed	0	Skipped	17	Failed	0
 io: ERR

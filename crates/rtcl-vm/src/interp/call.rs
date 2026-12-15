@@ -628,6 +628,11 @@ impl Interp {
             // 体执行块出口（与原三行恢复同点）；守卫外的 tailcall
             // 标记/回写面逐字保持。panic 展开时守卫照常恢复。
             let mut result = {
+                // 帧归属信号（coro-suspend 批）：本帧的体单元（字节码
+                // 臂直执行 / 树回落臂经 eval 的单元）随本帧挂起冻结——
+                // resume 回放的完成弹帧以此为据。arm 之前置位（守卫
+                // 借用面外）；exec_bytecode_with 以 mem::take 消费。
+                self.coro.unit_frame_pending = true;
                 let mut body_ctx = super::ctx_guard::ProcBodyGuard::arm(self);
                 match &effective {
                 Some(code) => {

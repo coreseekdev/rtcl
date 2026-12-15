@@ -415,6 +415,18 @@ pub(crate) struct CoroState {
     /// 冻结同构）；collect_suspend 取走随记录冻结，resume 回放时压回
     /// cmd_frames。None = 非挂起展开（pop 照常丢弃）。
     pub(crate) coro_suspend_park: Option<Vec<tip280::CmdFrame>>,
+    /// 帧归属信号（coro-suspend 批）：call_proc 在执行体单元前置真，
+    /// `exec_bytecode_with` 取用（fresh 态 owns_frame 消费位）。eval/
+    /// 条件/循环体单元不置位（无帧归属——frameless 单元的完成不弹
+    /// 帧）。mem::take 消费——信号永不跨单元泄漏。
+    pub(crate) unit_frame_pending: bool,
+    /// Rust 循环续体（coro-suspend 批）：while/for/foreach/lmap **分派
+    /// 形**的迭代状态在体/条件挂起时保存于此，`Error::Suspend` 冻结时
+    /// 随最内层字节码状态冻结（pc 退回分派 op——resume 重入该 op，
+    /// 命令入口取用续体继续循环，不再从头重跑）。tmclsh 的 NRE 律对
+    /// 应物：体单元级别的冻结 + Rust 循环位置显式记录。None = 无在飞
+    /// 分派循环挂起。
+    pub(crate) rust_resume: Option<super::commands::coro::RustLoopResume>,
 }
 
 impl Default for CoroState {
@@ -424,6 +436,8 @@ impl Default for CoroState {
             coro_ctx: None,
             coro_chain: Vec::new(),
             coro_suspend_park: None,
+            unit_frame_pending: false,
+            rust_resume: None,
         }
     }
 }

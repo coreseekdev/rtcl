@@ -1849,6 +1849,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "coroutine" => {
             // oracle：当前协程名（coroutine 体内），否则空串（info
             // coroutine 无协程语境 → ""——io-44.7 等协程面依赖）。
+            // tclsh InfoCoroutineCmd 读协程的**注册命令**名：resume
+            // 命令已被 rename 删除（coroutine-3.5：`rename [info
+            // coroutine] {}` 后体内再调 info coroutine）→ 名随命令
+            // 消失 → ""。注册键 = 限定名或剥 :: 裸名（cmd_coroutine
+            // 的 resume_name 双形）——两形皆不在册即已删除。
             if args.len() > 2 {
                 return Err(Error::wrong_args_with_usage(
                     "info coroutine",
@@ -1858,7 +1863,16 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             Ok(Value::from_str(
-                interp.coro.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
+                interp
+                    .coro
+                    .coro_ctx
+                    .as_ref()
+                    .map(|c| c.name.as_str())
+                    .filter(|n| {
+                        interp.command_exists(n)
+                            || interp.command_exists(n.trim_start_matches("::"))
+                    })
+                    .unwrap_or(""),
             ))
         }
         #[cfg(feature = "std")]
@@ -2343,11 +2357,22 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "coroutine" => {
             // info coroutine——当前运行中协程名（CoroCtx.name 单源；
             // 非协程序 = 空串）。oo-22.3-6（Bug 87271f7cd6 面）的前置。
+            // resume 命令已删（rename）→ 名随命令消失 → ""
+            // （coroutine-3.5，与上方 info coroutine 主站同律）。
             if args.len() != 2 {
                 return Err(Error::wrong_args("info coroutine", 2, args.len()));
             }
             Ok(Value::from_str(
-                interp.coro.coro_ctx.as_ref().map(|c| c.name.as_str()).unwrap_or(""),
+                interp
+                    .coro
+                    .coro_ctx
+                    .as_ref()
+                    .map(|c| c.name.as_str())
+                    .filter(|n| {
+                        interp.command_exists(n)
+                            || interp.command_exists(n.trim_start_matches("::"))
+                    })
+                    .unwrap_or(""),
             ))
         }
         "stacktrace" => {

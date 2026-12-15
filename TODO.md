@@ -5,35 +5,18 @@
 > 文档分工：架构债 → `ARCH-TODO.md`；裁定/长期约束 → `docs/ALIGNMENT-SPEC.md`；
 > 缺口账 → `docs/ACCEPTANCE.md`；性能数字 → `bench/BASELINE.md`；
 > 工程时间线 → `docs/HISTORY.md`。
-> 当前门禁基线见 `ARCH-TODO.md` §0（judge 97/0、sweep 0、io 481/0〔2026-12-14
-> 当前树复测 480/0 release 口径全绿〕、zlib 68/0〔4 例引擎布局差已
-> skip+self-oracle，用户裁定本轮不 reopen〕、oo 372/0 全绿、string 693/0
-> oracle 同分、interp 286/73、unit 922/922，wasm 三轨构建绿）。
-> **N3 轮（2026-12-14 收官，feat/n3-coroutine-misc 8 提交已合 0b2e69a1）**：
-> lset 21→0、process 10→0、env 14→0、cmdMZ 12→0、utf 18→0、exec 12→1、
-> init 11→3；余 = coroutine 35（eval 边界 yield 冻结 = 架构面）+ lseq 18
-> （arithseries 表示保真）→ 后续任务书（非终态）。同轮 load 静态臂整链
-> （9fed2c7f）：load.test 30/0 全绿、package 401/1（余 3.54 = coroutine
-> 面）、ioCmd 3→0；区域分配器普查批已合（specs/region-arena-census.md）。
-> **N2 轮（2026-12-15 合入 19b23a47）**：util 67→0、msgcat 15→0、
-> icu 52→0（三套件 oracle 同分）、encoding 25→1（余 24.3 = std 通道
-> lazy-std 面 oracle skip 归因）；icu_ffi.rs = tclIcu.c 对应物（FFI
-> unix 非 wasm 门 = wasm 门控范本）。**P3 轮（845ef04b）**：offset+len
-> 视图 + 短径截断，分配收益 −25/−20/−12.5/−33%，bench 8 OK；wasm32
-> 布局可移植化（905ef3ab）。**ffi-unify 轮（c0a06801）**：动态面统一
-> 抽象（静态/dynmod/dlopen 三后端谓词单源）+ wasm 链接真因（N3 波
-> exec/env 门缺失）三轨 check 0 error。acceptance failed **635→310**
-> （err=19 ≤24），GATE-RED 0，unit 930/930。运行中：区域分配器实现批
-> （feat/region-arena 窄区首期形，diskquota 事故清 80G 后续跑）。
+> 当前门禁基线见 `ARCH-TODO.md` §0（judge 97/0、sweep 0、zlib 68/0〔4 例
+> 引擎布局差 skip+self-oracle，用户裁定本轮不 reopen〕、oo 372/0 全绿、
+> utf 176/0、util/msgcat/icu oracle 同分、string 1397/12、interp 295/64、
+> unit 944/944，wasm 三轨构建绿）；acceptance **failed=309 / err=18 /
+> GATE-RED 0**（runnable 通过率 98.6%+）。
+> 收官轮一览见文末「已完成」- [x] 行账与 `ARCH-TODO.md` §收官轮一行账。
+> **运行中**：coro-suspend 架构批（AST 走查器挂起冻结，coroutine 35 族）。
 > **性能杠杆排序（用户裁定 2026-12-14，ARCH-TODO §性能杠杆排序行）**：
-> 1. P3 字符串共享/COW（P2 后启动，最大杠杆）；2. VarMap Rc 键（哈希探针减负）；
-> 3. Tier1 覆盖面扩展；4. wasm 分配器调优。5. **tracing GC = 排除**（tclsh 本体
-> 即 refCount、Rust move 已消大半 rc 流量、wasm 堆高水位反向、不修行为面）；
-> **区域分配器 = 用户裁定批准执行（2026-12-15）**：per-epoch arena——命令
-> 结果进区域、命令结束整区回收（bump 分配、无 tracing 无停顿；LuaJIT 类
-> 实现的实际做法）。执行序：普查/设计批先行（分配点/逃逸点清单 + epoch
-> 边界 + 逃逸提升机制，与 P3 表示层共享的接口勘定），实现批候 P3 合并后
-> 落地（分配剖析数据作为 epoch 边界与区域覆盖面的设计输入，非决策门）。
+> 1. ~~P3 字符串共享/COW~~（✅ 已合）；2. VarMap Rc 键（哈希探针减负）；
+> 3. Tier1 覆盖面扩展；4. wasm 分配器调优。5. **tracing GC = 排除**；
+> **区域分配器 = 批准执行（2026-12-15）✅ 首期形已合**（census + 实现，
+> 二期面：escape 标记/融合 append 归区/宽区案）。
 > **ARCH 优先**：条目标注 `（ARCH）` 者根因在 `ARCH-TODO.md` §1，
 > 必须先按统一机制落地；禁止按用例/命令名特判的 ADHOC 修正。
 
@@ -85,8 +68,9 @@ Tk/nsh 功能面。
 
 - [x] 全局初始变量集与 `info vars` 可见性（2026-12-11 核验同 oracle）。
 - [x] `errorCode`/`errorInfo` 初始面（核验同 oracle）。
-- [ ] 变量 unset 重建/链接帧语义；`upvar` bad level 口径。
+- [ ] 变量 unset 重建/链接帧语义；`upvar` bad level 口径（upvar.test 余 4）。
 - [x] expr 数组下标解析（`$foo("x)` 等边界与 oracle 逐字节一致）。
+- [x] 相对限定名 9.1 定义-ns 解析律（N2，四语境探针裁决）+ 数组元素键守卫（N1）。
 
 ### T6 TclOO
 
@@ -117,30 +101,30 @@ Tk/nsh 功能面。
 - [x] `namespace import` 自导入/父链/候选集（含 commands）与导入环、forget first-link（2026-12-11）。
 - [x] **interp.test stack overflow / nesting 机制化**：子 interp budget/limit 继承、`interp eval` 不覆盖子 limit；独立 `tcl_nesting`（frames+显式 eval 层），29.3.1-3/5 与 C39 五形对齐。余 29.3.4 复杂 catch 体编译形状与 29.3.10b/11b update 事件期 limit。
 - [ ] **test-support 约束翻转（ARCH）**：`namespace import -force ::tcltest::*` 后 `info commands` 不可列（验收 skipped 解锁阻塞项）。
-- [ ] ERR 文件逐个收口：encoding（-profile 缺失）、exec（`exec [interpreter]`）、ioCmd（21.19 后）、chan/ioSock（socket accept/event 能力缺口）、clock 族（DataDir 组合态）。
+- [ ] ERR 文件逐个收口（18 个，2026-12-15 盘点）：zipfs 族（zipfs/safe-zipfs）、chan transform 栈（ioTrans）、unicode/ICU 族（grapheme/unicodeNormalize）、网络族（httpProxy/socket）、运行器交互面嫌疑（fileName/fileSystem 单跑全绿、cmdAH/compile/main/range/listTypes/clock-ivm/clock-no-tzdata/utfext/safe-stock86）。
 - [ ] upvar 链接语义余段（ARCH；autoMkindex ERR：EstablishAutoConfigureTraces 的 read trace 链）。
-- [ ] icu.test（58 面，真 ICU C 库；rs 复刻不成比例，入档缓议）。
+- [x] icu.test 58/0 = oracle 同分（icu_ffi.rs = tclIcu.c 对应物，dlopen 库名环 + 粘性律，N2 轮）。
 - [ ] msgcat locale 深度面（msgs/*.msg）；wasm vendored 卷懒解压评估。
 
 ## 性能（未清杠杆）
 
 > 数字与负结果见 `bench/BASELINE.md`；已完成项一行索引见文末。
 
-- [ ] Wasm-JIT C2e：值表示共享前缀（`Rc<arena前缀>` + 尾部 COW，消除每调用 memcpy）。
+- [x] Wasm-JIT C2e 值表示共享前缀 → P3 FrozenStrBuf + offset+len 视图落地（845ef04b）。
 - [ ] stdlib 构建期 AOT（暂缓；全链差值 ~3.4ms，AOT 可消 1–2ms）。
 - [ ] 大项3 侧模块共享线性内存（外部依赖 `--import-memory`，暂缓）。
 - [ ] perf-lint AST 存量收编（rtcl-vm 425 disallowed_types + wasm 宏 2 例；report 模式棘轮）。
 - [ ] JIT 原生 lower（A 族超指令直接 lower，免 `unfused()`）。
 - [ ] `incr var [script]` 语句窗口 reopen（净负已两次回退；线索见 BASELINE「板点 2」）。
-- [ ] `Value` 字符串表示层可共享（ARCH）（`StrRep::Shared/owned` + ptr 快路径；oovars/dloop 画像 memcmp ~8%）。
-- [ ] `VarMap/VarSet` 键 `Rc<str>` + ptr-first Eq（ARCH）。
+- [x] `Value` 字符串表示层可共享（ARCH）→ P3（共享冻结缓冲 + 视图态 + 写时物化）。
+- [x] `VarMap/VarSet` 键 `Rc<str>` → P3 阶段 2 核验既有批已覆盖。
 - [ ] `call_proc` 帧准备缓存余组合（画像确认可叠加 ≥2%）。
 - [ ] foreach 路由余量（ARCH；`uplevel`/`namespace eval` 上下文的 `foreach_lexical` 镜像，sweep 验证）。
 - [ ] vars/oo 链接变量指针稳定存储（缓议，目标数字已消失）。
 - [ ] dloop 收尾 1.05×（cmd_dict IndexMap 查找 48%）。
 - [ ] oo 收尾（invoke_method/exec_chain_entry 三层合并、resolve_object_arg String 化）。
 - [ ] `Rc<Vec<ChainEntry>>` → `Rc<[ChainEntry]>`；嵌套 memo 复合键（低优先）。
-- [ ] offset+len 替代 `Rc<str>`（大手术，前置 = bench 显示源码分配 >5%）。
+- [x] offset+len 视图（P3；分配收益 −25/−20/−12.5/−33%）。
 - [ ] set 元素键存储模型；基址跨迭代缓存（~5%，挂账）。
 - [ ] OO 内存面统一 bench 脚本后重钉。
 
@@ -154,9 +138,9 @@ Tk/nsh 功能面。
 - [ ] `kernel.perf_event_paranoid` 重启归 4——sysctl.d 或 CI 预设。
 - [ ] JIT（rtcl-jit）暂停中：路线 C 已定稿（`docs/JIT-WASM-GC.md`），任务包 `TASK-JIT-WASM.md`；重启按 M1'（ABI v2 + Int 快车道）。
 - [ ] JIT 侧步数预算：fuel/epoch imported mutable globals（随 M1'）。
-- [ ] lazy-string：`InternalRep::HostStr(u32)` + choke point as_str；前置 = string.allium astral probe 裁决。
-- [ ] `Interp` 分解（126 字段；err_*/cur_cmd_*/词法标志收进 RAII 上下文）。
-- [ ] 两套手工失效机制（`cmd_generation`/`tier1_epoch`）合并为带原因枚举的 `invalidate()`。
+- [x] lazy-string HostStr → P3 阶段 3 核验既有批已覆盖。
+- [x] `Interp` 分解 → P2（157→97 字段/9 组件/RAII 五守卫）+ 收官轮字段消减蓝图（域4→域1→域2→域3，~69→~45）。
+- [x] 失效机制合并 → P1（`invalidate(reason)` 单点 + 67 调用点 + 矩阵等价证明）。
 - [ ] 数组容器索引（`array size/exists/get` 现按作用域变量总数扫描）。
 - [ ] 通道层同步空壳收敛到 `HostExec` 路径。
 - [ ] ISA 第一步：`Op` + `OPS` 表 + `lowers_to`（载荷暂留枚举，先换分类 match）；第二步紧凑指令流随 JIT。
@@ -179,6 +163,17 @@ Tk/nsh 功能面。
 | 事件泵/引擎布局 | socket 阻塞 connect 嵌套泵、ioSock accept/event、HostExec 收敛、zlib 编码器布局（已 skip+self-oracle） |
 
 ## 已完成（一行索引；证据见对应账本）
+
+### 收官轮（2026-12-14/15；详证 = ARCH-TODO §收官轮一行账 + 提交注）
+
+- [x] **N3**：tcl::process 全语义/env environ 镜像/returnOpts 原位覆写/lset 越界形/time·timerate C 算法——lset 21→0、process 10→0、env 14→0、cmdMZ 12→0、utf 18→0、exec 12→1、init 11→3。
+- [x] **load 静态臂整链**（tclLoad.c 逐臂 + 静态注册表 + Tcltest_Init + testpreferstable + TIP #268 prefer 回归修复）——load.test 30/0、package 401/1、ioCmd 3→0。
+- [x] **N2**：icu_ffi = tclIcu.c 对应物——icu 52→0、util 67→0、msgcat 15→0（三套件 oracle 同分）、encoding 25→1；vars 9.1 定义-ns 律。
+- [x] **P3**：Value offset+len 子串视图 + 短径截断——分配收益 −25/−20/−12.5/−33%；wasm32 布局可移植化（905ef3ab）。
+- [x] **ffi-unify**：动态面统一抽象（静态/dynmod/dlopen 三后端）+ wasm 链接真因（N3 波 exec/env 门缺失）——三轨 check 0 error。
+- [x] **region-arena**：区域分配器首期形（mem_epoch 子区栈 + REGION_PAYLOAD 位 + 箱恒堆窄区 + 六提升咽喉）——failed=309、wasm32 0 err、unit 944；四负载净零如实入档（二期面入账）。
+- [x] **区域普查批**：specs/region-arena-census.md（候选 A 设计 + 9 开放问题，实现批全裁决）。
+- [x] **P1+β / N1 / F2 / G2 / H2 / IO2 / SV / string-faces / 事件环路重构**：详见 ARCH-TODO §收官轮一行账。
 
 ### 迁移 / 对齐
 

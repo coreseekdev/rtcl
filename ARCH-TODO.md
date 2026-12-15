@@ -64,137 +64,25 @@
 | 大项 | JIT 重启（TASK-JIT-WASM.md）；**表示层共享（用户已批准 2026-12-14，P3）**：Value 字符串共享（offset+len 子串视图/写时物化/lazy HostStr）+ VarMap Rc 键——零行为面，每阶段 bench 数据入账；**字段消减批（2026-12-15 蓝图，候 P3 后批次序域4→域1→域2→域3）**：P2 蓝图四域不止迁移——① 派生消除（cmd_cache_len 自 cmd_cache.len() 派生；num_levels 候帧栈深度核验）② 同生命周期合并（域3 cur_*/line_*/abs 族 ~10 字段 → 单 CurCmdCtx 结构：ctx_guard 守卫变一次结构体拷贝=热路径更省；域4 pending_exit/pending_bg_dumps/pending_bg_errors → ExitState、dyn_modules+static_loaded → DynLoadState）③ 表归一（command_categories+command_meta 与 CMD_TABLE 三处重复 → 单描述符表；array_stamps 折入 array_searches 值侧）。四域 ~69 → 预期 ~45；域3 = P4 级（tclInt.h ExecContext/CallFrame 聚合形对应物），与 bench 同步裁决，候 P3 合并（mod.rs 单写者纪律） | 独立批，bench 数据驱动 |
 | 性能杠杆排序（用户裁定 2026-12-14） | **1. P3 字符串共享/COW**（最大杠杆——对齐 tclsh Tcl_Obj 共享模型，P2 后启动）；**2. VarMap Rc 键**（哈希探针减负，bench 数据驱动）；**3. Tier1 覆盖面扩展**（编译器折叠面）；**4. wasm 分配器调优**（分配器选型，非语言层改动）。**5. tracing GC = 用户裁定排除**：tclsh 本体即 refCount（Tcl_Preserve/Release，无 tracing GC——对齐其内部模型）；rtcl 作为 Rust 代码 move 语义已消大半 rc 流量（C tclsh 的 incr/decr rtcl 用 move 免费获得）；wasm 上 tracing GC 堆高水位不回缩 vs rc 即时释放（4GB 硬上限平台对峰值驻留敏感）；停顿（无线程增量）在交互 REPL 用户可见；全 Value 消费面重写月级成本不修任何行为面。**测量闭环**：P3 落地后分配剖析（native heaptrack/massif 看 alloc+rc 流量占比）——<10% 议题关闭；>30% 且 P3 后仍主导 → 评估**区域分配器**（per-epoch arena：命令结果进区域、命令结束整区回收——无 tracing 无停顿的 bump 分配混合方案，非 tracing GC）。**区域分配器 = 用户裁定批准执行（2026-12-15）**：per-epoch arena（命令结果进区域、命令结束整区回收，bump 分配速度——LuaJIT 类实现的实际做法）；执行序 = 普查/设计批先行（分配点/逃逸点清单、epoch 边界候选：命令分派 vs proc 调用 vs 语句、逃逸提升机制 = 跨边界值拷出/提升的写屏障面、与 P3 表示层共享的接口勘定——区域回收不得撕毁共享视图），实现批候 P3 合并后落地（剖析数据为设计输入非决策门）。oracle 对应面 = tclObj.c/tclThreadAlloc.c 分配器层（C 侧实现层，约束②合规） | 性能批，bench+剖析数据驱动；普查批与 P3 并行（只读不碰 crates/），实现批候 P3 |
 
-### region-arena 轮已合入（feat/region-arena @ 77dc14a8，91012683 合入 2026-12-15）
+### 收官轮一行账（2026-12-13/15；详证见对应提交注与 specs/）
 
-- **区域分配器首期形（用户裁定批准执行，普查批 census 设计落地）**：per-dispatch 子区栈（mem_epoch 命名避让 tier1_epoch/字节码 Region）+ REGION_PAYLOAD ownership 位（tip280_flags bit5）+ **箱恒堆窄区形**（ValueInner/FREELIST/VmPool 恒堆；仅 >16B 新鲜字节缓冲归区 bump——单块 native 1MiB/wasm 64KiB 驻留复用，越限回退堆档）。
-- 归区面 opt-in：concat pair/concat_slow/format/subst/join/string cat·byterange·case/expr 字面串；**六提升咽喉族全落**（结果漏斗 5 臂统一 funnel_settle（Ok=promote+回卷/Err=载荷提升+帧冻结——错误展开不回卷比 census 更保守）、变量写守卫族 5 点、容器插入 3 点、coro park 批量提升、level0 克隆臂、错误 Value 面）；P3 契约落地（视图/冻结缓冲恒堆、区箱拒收编）。
-- **如实入档：四负载分配净零**（区路径开火且逃逸即提升，但 P3 后残留可吸收面 = Tier1 融合 append（绕 Value::concat）+ census 排除的 std String 中间量——归区点未落其热径）。二期面：escape 标记 + 融合 append 归区 + 宽区案。
-- 过程真回归两起已修（promote 丢行为位——string-type/no-str-rep/path/TIP280+PathNorm 随迁；O(n²) 驻留扫描），bench 全项 ≤5% A/B 达标；region.rs unsafe 收口单模块。
-- 门禁：unit **944**/0（+14 区单测）、run 97、sweep 0、probes 627/1（pkgconfig 既有）、fuzz 4、crash 134、stdlib 21、bench 8 OK、acceptance **failed=309** 无 GATE-RED；**wasm32 check 0 error**（905ef3ab 布局基准合并重验——其分支预存 4 断言错已随基线消失）。
-
-### N2 轮已合入（feat/n2-util-icu-msgcat @ 9a5584e6×6 提交，19b23a47 合入 2026-12-15）
-
-- **icu 面 = tclIcu.c 对应物**（icu_ffi.rs 新建）：库名环（libicuuc/libicui18n 同版 79..60）+ 裸名→名_NN 粘性律 + detect/converters/normalize/convertto-from 六命令 + FFI 按 **unix 非 wasm 门控**（rtcl-wasm 可编译——wasm 门控范本）；icu.test 52→**0**（58/0 oracle 同分，本机 ICU 78 同源逐字节）。
-- **vars 相对限定名 9.1 律**：proc 帧读**定义 ns**（8.6 全局根形退役）——合流时调度方 oracle 四语境探针裁决（proc 帧/ns eval 体/顶层三面分根），并回补 N1 数组元素键守卫（split_array_ref base）。
-- **msgcat 15→0**（135/0 oracle 同分：interp `::ns::path` 短名调用绑定/相对 ns 变量/arity 头词调用形）、**util 67→0**（462/0 同分：binary format 宽位/scan u 旗 bignum/NaN 载荷）、**encoding 25→1**（余 24.3 = std 通道 lazy-std 面，oracle skip 归因）、testbytestring 双表示取 from_string_bytes 形（cp1252 裸尾字节律 = encoding-24.17 钉形）+ **C0 80 Modified-UTF-8 NUL 特例臂补齐**（utf-1.2 钉形，N2×N3 合流 union）。
-- 合流冲突五块（19b23a47 提交注）：vars 根律探针裁决 union / call.rs 头词链 union（synthetic_method→调用词→proc_name）/ testbytestring 构造器取一+补臂 / interp_cmd 短名先试+.sub. 路由。
-- 门禁：acceptance failed 310（N2 前 521）、GATE-RED 0；unit 922、run 97、sweep 0、probes 624/1、fuzz 4、crash 134、stdlib 21、bench 8 OK、chan 42、clock 3/0。
-
-### P3 轮已合入（feat/p3-repr-sharing @ 00b4207c×4 提交，845ef04b 合入 2026-12-15）
-
-- **Value offset+len 子串视图**（阶段 1）：共享冻结缓冲 FrozenStrBuf（手写 rc，原地冻结 reinterpret = 头同构前提）+ STR_TAG_VIEW 视图态 + 写时物化（materialize 冷径）；**短径截断**（阶段 1b：≤16B 子串内联拷贝零载荷分配）；阶段 2（VarMap Rc 键）/阶段 3（lazy HostStr）核验为既有批已覆盖。
-- **分配收益**（alloc_views.sh 四负载）：−25% / −20% / −12.5% / −33%；bench 8 项 OK（无回退）；acceptance failed 310 零变化。
-- 勘定移交：specs/P3-REPR-SHARING.md §6（lindex 串形大列表 O(N²)、动态下标扁平名临时串等越界发现）。
-- **wasm32 布局可移植化（905ef3ab，调度方合流后补）**：FrozenStrBuf 去显式 `_pad`（自然对齐下 64/32 位头同构——显式 pad 在 32 位撑爆同构，冻结 reinterpret 槽位漂移 = 视图长度真错）+ ViewStr 断言关系形（off 紧随指针宽/len = off+4，写读全走 repr(C) 字段面）+ 头 = 3×usize 断言。wasm check 修前 4×E0080 → 0 error。
-
-### ffi-unify 轮已合入（feat/ffi-unify @ 9605456a，c0a06801+905ef3ab 合入 2026-12-15）
-
-- **动态面统一抽象**（用户裁定）：`load` 单 front 三后端——静态注册表（目标无关）/ host-declared dynmod（wasm 主机制）/ native dlopen（`native_dlopen_available()` 谓词单源 = unix 且非 wasm32）；统一错误臂 24 形矩阵探针（load_unify_shapes）oracle 逐字节。
-- **wasm 链接失败真因修正**：非 c99.rs dlopen（wasm target 无 unix family，`cfg(unix)` 本已排除）——是 N3 波两处 feature 门缺失（channel.rs 管线方法无条件引 exec 面/vars.rs 无条件调 env 面），补 `#[cfg(feature)]` 门；c99 门形对齐 icu_ffi（防未来 wasi 系打 unix 旗）。三轨 wasm check 0 error + node test.js 26/0。
-- oracle 形钉正 5 处：load `/nonexistent/` prefix 猜测末元素律、unload NEVERLOADED errorCode、unload bad option 窗、load -bogus errorCode 选项词、unload -- fileName 取位。
-- 未修（记录）：GetIndexFromObj unique-prefix 匹配（`load -glob` 接受 `-global` 唯一前缀——通用律，超本批范围）。
-- 过程事故：系统负载峰值 10+（并行 agent 无界 cargo test）+ 磁盘配额耗尽 → 全会话 shell 层损伤（exit 1 无输出）；清六 worktree target + 主 target/debug 释 80G 恢复。ffi-merge 首验链 chan/io 族 7 probes + bench + 3 GATE-RED 经干净串行复跑全绿裁定 = 压力窗暂态污染（chanio 393/0、aaa_exit 2/0、fCmd 231/1 = 基线本值、acceptance failed=310 无 GATE-RED）。
-
-### H2 轮已合入（feat/h2-chan-misc @ 137a3e99，三件全收 2026-12-14）
-
-- **chan 家族 wrong-args usage 头全形单源**（X15 唯一余项 `::tcl::chan::pipe` 尾空格 + `::chan <sub>`/改名族缺子命令词 38 形 + or 双子句第二子句头改写 + 含空白改名 Tcl-引用——oracle 机制：Tcl_WrongNumArgs message="" 闭引号前尾空格 + ensemble rewrite source 调用词）：`chan_usage_head` 单源收口六站点 + `rewrite_wrong_args_clause` 抽取 + 别名多词内建目标双子句剥前缀；探针 h2_chan_usage_heads 176 行先红（48 DIFF）后绿逐字节。
-- **通道写孤立代理报错形复核**：G2 面与 oracle 逐字节（含 EC POSIX EILSEQ/errorInfo 帧/写后 hex）——验收通过零改动。
-- **http.test 挂面解除（事件环路重构验收）**：test-support 构建 rc=0，150/144/6/0 与 oracle 逐字节一致；http11.test 98/86/12/0 逐字节一致——重构前与 master 自身二进制同点挂死，重构后解除。
-- 门禁：unit 919/919、judge 97/97、sweep 0、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、acceptance 基线行零回退。
-
-### IO2 轮已合入（feat/io-file-faces @ 3d28471e，io/file 命令族勘定收敛 2026-12-14）
-
-- **fileName.test 121/0 = oracle 同分**（自 51/70）：glob 选项面（GetIndexFromObj 前缀匹配/-types 校验/-path 折算/-tails）、DoGlob 引擎重写（大括号交替/转义分隔符/尾分隔符保形/hidden/mode 位类型/空 pattern/matchHidden）、file nativename/pathtype/system/separator/	link 尾分隔符剥除/rootname 扩展名界/normalize 链解析（`..` 弹已解析前缀/末分量保链名）/NUL 路径 EFAULT/ENOTTY 矩阵/file type-mtime 错误形/link 双动作。
-- **fileSystem.test 120/43/0 = oracle clean**（自 80/38）：normalize 链解析归一 + PATH_REP_FLAG 表示位（tip280_flags bit6）+ INNER_FILE_SUB 错误帧哨兵（`invokeStk ::tcl::file::<sub> <args>`，wrong-args 与 rename/copy/attributes 族 invokeReplace 保持 oracle 同形）。
-- **parser 裸词续行律**（word.rs/tokens.rs：backslash-newline 产出 token 即终止词——ParseTokens numTokens==originalTokens 对位）——fileName-11.17 族根因。
-- **反射通道写面接入编码判废单源**（strict EILSEQ 前缀留存 + written 按字符数 drain——is_char_boundary panic 修复；encode_output_chunk 与写阶段机同一单源）。
-- 门禁：unit 919/919（+rtcl-parser）、judge 97/97、sweep 0、probes 603/1（pkgconfig 既有）、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、chan 42/42、oo 372/0、string 693/0、fCmd 231/0、io 480/0 全保持。移交记录：string-4.16 子句形/format %x 桥字符渲染/chan create handler 过程名拼写（X15 面）——三小面已列清单。
-
-### N1 轮已合入（feat/n1-package-safe @ b9787f70 经 ac32ae48 合流，2026-12-14）
-
-- **package.test 149 失败 → 2**（403/393/8/2；oracle 395/0）：tclPkg.c 逐函数移植（check_version 段位语法/compare_versions 兼容下界/requirement 语法/require SelectPackage 三态+循环依赖+最高满足/unknown 链原文拼接/provide 冲突/present 不装载/ifneeded 等值/prefer 粘性/names 含 ifneeded/-exact 严格/错误码五形）。
-- **safe.test 135 → 6、safe-stock 11 → 2**：safe 链总根因修复（//zipfs: file 谓词走挂载表——file exists/readable 探测链总根因）、var 元素键 `::` ns 分段错切（split_ns_tail_elem 单源）、别名 `::` 调用词双引擎、孙 owner=holder 直持者、BadEnsembleSubcommand backstop、make_safe boot 泄漏摘除、encoding system 限设、InitAutoPath。
-- 冲突合流纪律实例：N1 的 tclPkg.c 移植语义 × P2 的 PackageState 组件结构（状态访问路由 interp.pkg.*）；mod.rs 字段区两处小改（package_inprogress + prefer env 默认）与 P2 组件族文本冲突按行保真解。
-- 门禁：package 393/2、unit 922/922、judge 97/97、sweep 0、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、string 693/0、oo 372/0、io 480/0 全保持。
-- 移交记录：package-3.54（yield 在 ifneeded 脚本内——N3 占用面）；safe 余 6/2 = 套件态+安装布局环境归因（已记录）。
-
-### N1 轮已合入（feat/n1-package-safe @ b9787f70 经 ac32ae48 合流，2026-12-14）
-
-- **package.test 149 失败 → 2**（403/393/8/2；oracle 395/0）：tclPkg.c 逐函数移植（check_version 段位语法/compare_versions 兼容下界/requirement 语法/require SelectPackage 三态+循环依赖+最高满足/unknown 链原文拼接/provide 冲突/present 不装载/ifneeded 等值/prefer 粘性/names 含 ifneeded/-exact 严格/错误码五形）。
-- **safe.test 135 → 6、safe-stock 11 → 2**：safe 链总根因修复（//zipfs: file 谓词走挂载表——file exists/readable 探测链总根因）、var 元素键 `::` ns 分段错切（split_ns_tail_elem 单源）、别名 `::` 调用词双引擎、孙 owner=holder 直持者、BadEnsembleSubcommand backstop、make_safe boot 泄漏摘除、encoding system 限设、InitAutoPath。
-- 冲突合流纪律实例：N1 的 tclPkg.c 移植语义 × P2 的 PackageState 组件结构（状态访问路由 interp.pkg.*）；mod.rs 字段区两处小改（package_inprogress + prefer env 默认）与 P2 组件族文本冲突按行保真解。
-- 门禁：package 393/2、unit 922/922、judge 97/97、sweep 0、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、string 693/0、oo 372/0、io 480/0 全保持。
-- 移交记录：package-3.54（yield 在 ifneeded 脚本内——N3 占用面）；safe 余 6/2 = 套件态+安装布局环境归因（已记录）。
-
-### G2 轮已合入（三面全收，2026-12-13/14）
-
-- **通道写孤立代理判废单源**：字节透明编码面写桥字符 → EILSEQ（strict EILSEQ + tcl8/replace 出字表协调）；**VT(0x0b) 归位词间空白**（tclCharTypeTable TYPE_SPACE 单律——原语 skip_command/is_word_trailer 与 expr mirror 同步对齐 oracle）；探针 g2_chan_surrogate_write/g2_vt_word_space/g2_buffered_readevent 先红后绿。
-- 门禁：unit 919/919、judge 97/97、sweep 0、crash 134/134、stdlib 21/21、bench 8 OK、clock-gate 3/0、chan 42/42、string 693/0、oo 372/0 保持。
-- **http.test 归因复测**：待最终报告（G2 收尾项，事件环路重构后）。
-
-### F2 轮已合入（3e164ad4 经 e26cecee 合入 master，2026-12-14）
-
-- **X15 全命令 usage 普查 DIFF 392→1**（431 用例 430 逐字节一致；唯一余 `::tcl::chan::pipe` 尾空格在 chan_io.rs——chan 面本轮空闲，随手收口）；单源机制 = fill_wrong_args registry usage 补齐 + argv0 调用名改写冻结 WrongArgsMsg + split 转发器头规范化 + alias TclInitRewriteEnsemble 对齐。
-- **oo 四小面全收**：oo::singleton（SingletonInstance mixin 前置 + destroy/cloned SINGLETON 错误码 + 活实例复查）、-errorstack 合成帧（`CALL {::oo::define ::C {...}}` + info level 0）、ObjN 树共享计数（Rc<Cell> 跨 interp 递进，oracle Obj20/40/41 面）、nextto 全形（CONTEXT_REQUIRED/LOOKUP OBJECT/CLASS 区分/CLASS_NOT_REACHABLE/THERE + args[2..] 转发）。ooNext2 +9、ooUtil +3。
-- **file 命令普查缺口**：file link 读链名/校验序、file 全子命令严格 arity、glob 零参/-path/选项面、vwait 零参=update、timerate 选项面+8 元列表、encoding profiles/user、array default 上限、info hostname、if 缺表达式、assemble 指令级 arity。
-- **合流后补修**：file rename/copy 选项吞尽无源 usize 下溢 panic（fCmd.test abort 根因）——oracle 四钉形对齐。
-- 门禁：unit 919/919、fCmd 231/0、unixFCmd 30/0、judge 97/97、sweep 0、fuzz 四 PASS、crash 134/134、stdlib 21/21、bench 8 OK、clock-gate 3/0、string 693/0、oo 372/0、io 480/0。
-
-### F2 轮运行中（限额中断后 resume 2026-12-14）
-
-- **G2（feat/g2-smallfaces）**：通道写孤立代理判废单源（strict EILSEQ + tcl8/replace 出字表）与 VT(0x0b) 归位词间空白（tclCharTypeTable TYPE_SPACE 单律）两提交已落，余 http.test 归因复测 + 全门禁。
-- **F2（feat/f2-tails）**：X15 usage 全命令普查 + fCmd 31 长尾 + oo 四小面进行中（中断恢复，盘点未提交 WIP 后续做）。
-
-### P1 + β 轮已合入（P1 @ 9aacdbb9 经 merge；β @ 4353b373 经 merge 2026-12-14）
-
-- **P1 失效纪元统一**：三阶段（失效行为矩阵 36 行钉形 → `InvalidationReason`/`invalidate` 单点入口（白名单裁决收进）→ 调用点全树改写 67 处/note_* 三函数退役）——三分支保持各自单纪元语义不合并（任务书核对项），矩阵重构前后逐行等价（unit 922/922 含 3 矩阵测试）。quick-gates 23 段 rc=0（nostd/embedded/wasm/checks/relocated/zlib-layout/boundaries/perf-lint）。acceptance err 21 与基线账逐名一致。
-- **β OO 反射/property**：oo-call 反射面收敛（tclOOCall.c 两遍 pass/移尾律/PUBLIC_METHOD stop + self call 族命名律）——ooNext2 **21 块全收清零**（36/21 → 57/0）；**ooProp 42 块全收 = oracle 同分**（tclOOProp.c 单源重构：PropertyStorage 双列 + PropAccessor + configure 协议，59/59/0）；实现层归属勘定 = C 侧（tclOOProp.c 在席，Rust 对应物合规）。
-- **E 批 2 保守行为钉形定谳**：rename 句柄 = 删除解释器（事件字面求值失败）；单进程共享事件队列（child vwait 泵 master timer）——五形 oracle 与 rtcl 逐字节一致 = **一致行为非分歧**（钉形 evloop_interp_event.tcl 在案）。
-- **sweep 时序抖动记录**：合并后首次 sweep 在并发负载下 30 DIFF（时序敏感探针抖动——sweep.sh 头注同型现象），串行复跑 **total-diffs 0** 稳定。
-
-### N3 轮已合入（feat/n3-coroutine-misc @ d81b984b×9 提交，0b2e69a1+cbc51dbd 两波合入 2026-12-15）
-
-- **tcl::process 全语义**（tclProcess.c 对应物）：进程登记表（exec/detached/open| 归属）、list/status/purge/autopurge 双观察形、-encoding、stdin last-wins、U+FFFD、管道非末段 stderr 并段、>@ 前冲刷。
-- **env 数组 = environ 权威镜像**（tclEnv.c 对应物）：元素读回拉物化、别名写落 putenv、枚举先刷新、info exists 补面、unset detach 位（env_detached）。
-- **return 选项族全语义**：returnOpts 未知键/-options 展开、-code 范围、-errorstack 整体替换、try 处理器同面；time/timerate = tclCmdMZ.c 逐语义（threshold 指数探测 + 0.975 收束 + break/continue 两态常规完成）。
-- **lset 越界形**（tclCmdIL.c）：`index "<raw>" out of range` + TCL VALUE INDEX OUTOFRANGE；读走 read_var（trace 中断律）。
-- **testbytestring 双表示**：串形 = Tcl 宽表 UTF-8 解码（过长形/代理桥逐字节回落）+ Bytes rep 原始字节。
-- 收编：lset 21→0、process 10→0、env 14→0、cmdMZ 12→0、utf 18→0、exec 12→1（余 17.1 fd 舞面）、init 11→3（余 0.2 重引导/4.6.0 字节界截断/InitAutoPath）。
-- **d81b984b（第 9 提交，第二波 cbc51dbd 合入）**：returnOpts extras 渲染对计算键（-errorinfo/-errorcode/-errorstack/-errorline）由「跳过」改「**原位覆写**」——Tcl_GetReturnOptions 字典 put 语义（既有键保词序位、值以 interp 计算面为准）。修复面：重抛（`return -options $o $m`）的 -errorinfo 滞留内层帧文本、丢外层重算 (procedure/invoked) 帧——acceptance execute-8.4 钉形（调度方七面矩阵 b/F1/F2/C 复核逐字节回绿 + execute 79/0；F1/F2 分叉判据 = catch options 的 -level 恒 0，就地物化有 procedure 行/TIP90 延迟转换无行）。
-- **架构面余量 → 后续任务书（非终态 skip）**：coroutine 35（eval 边界 yield 冻结 = AST 走查器挂起机制，对标字节码侧 SuspendedState）、lseq 18（arithseries 表示保真族）。
-- 同轮 load 静态臂整链（9fed2c7f，tclLoad.c 逐臂）：静态注册表 + NOTSTATIC/NOLIBRARY/UNSAFE/WHATLIBRARY 四错误形 + per-interp 在册（static_loaded）+ Tcltest_Init 对应物（tcl::test 9.1.0 provide）+ testpreferstable（解锁 package 15.x）+ TIP #268 prefer 初始化恢复（N1 合并回归）+ 选项窗/target 前置/prefix 猜测三律。load.test 30/0（基线 8 失败）、package 401/1、ioCmd 3→0。
-- 门禁（合并树）：unit 922/922、judge 97/97、sweep 0、probes 617/2（evloop_interp_event/pkgconfig 双既有归因）、fuzz 四、crash 134/134、stdlib 21/21、chan 42/42、bench 8 OK、clock 3/0。
-
-### 区域分配器普查批已合（feat/region-census @ b0c626d4，2026-12-15）
-
-- 用户裁定批准执行（tracing GC 排除维持）：per-epoch arena，命令结果进区域、命令结束整区回收（LuaJIT 形）。oracle 对应面 = tclObj.c/tclThreadAlloc.c 分配器层（约束②合规）。
-- 普查结论：分配点 9 类/19 项；逃逸出口 14 项（需提升 7 类 = 6 咽喉族；天然堆上 7 类）；**epoch 边界推荐 = 命令分派子区栈**（Result<Value> 回栈处为唯一热提升漏斗）；判别机制 = ownership 位（tip280_flags bit5 REGION_PAYLOAD）+ **箱恒堆窄区首期形**（仅 >16B 新鲜字节缓冲归区，ValueInner/FREELIST/VmPool 不动）。
-- P3 接口契约：FrozenStrBuf 恒堆、STR_TAG_VIEW 箱恒堆、SlotKey::Boxed 拒收区箱——共享视图不得拥有区内存。实现批候 P3 合并落地；9 开放问题（§7）移交实现批探针钉形。命名避让：内存代 = mem_epoch（既有 tier1_epoch/字节码 Region 不动）。
-
-### SV 轮已合入（feat/string-rep-tails @ b74187f2，三面全收 2026-12-14）
-
-- **binary 数值格式桥值面**：w/s/i 等数值格式对孤立代理桥字符经桥映回代理码点（rtcl-unicode 单源桥，oracle 语义 = 内部概念字符串为码点序列）。
-- **rep 位未标三面**：string insert/concat/regexp `-inline` 匹配元素的结果构造位按 oracle 逐操作钉形落位（REP_FLAG 机制延续）。
-- **`-profile tcl8` 孤立代理接受面**（既有缺口补齐）：encode/decode 双向 + 错误面按 oracle 钉形（tcl8 兼容 = 孤立代理合法）。
-- 探针 rep_result_bits91/enc_profile_tcl891/binary_bridge_num91 先红后绿（oracle 逐字节）。门禁：unit 919/919、judge 97/97、sweep 0、crash 134/134、fuzz 四 PASS、stdlib 21/21、bench 8 OK、clock-gate 3/0、string 693/0、oo 372/0、chan 42/42 保持。
-
-### string.test 693/0 oracle 同分（feat/string-faces @ 3f2c2338+4f1fa3e4 合入 2026-12-13）
-
-- **孤立代理桥单源**（rtcl-unicode `surrogate_to_internal/from_internal` +0x800 平移双射）：\u/\U 词解析/scan_backslash/regexp 模式+主体/format %c/scan %c/binary hex/convertto（cesu-8 豁免）/encoding 全面收口——此前词解析器与 value 侧成对折叠分叉。
-- **rep 纯度位**（tclStringObj.c SetStringFromAny 生命周期移植）：char 级子命令标 string 型/字节级子命令清位/结果构造位/regexp match 变量面——`tcl::unsupported::representation` 逐位 oracle。
-- wordend/wordstart 词字符表（rtcl-unicode::is_word L+Nd+Pc）、`string is list -failindex`（dict 类单源）、`tcl::prefix` 底层 list 解析错误原样传播。
-- 五探针先红后绿（judge/probes/string_*91.tcl）。**余（记录面）**：通道写孤立代理报错形（channel 归 A3c 已收官，下轮）；桥区 PUA 真字符不可区分（映射固有代价，套件无数据）；binary w/s/i 桥值面；-profile tcl8 孤立代理接受面（既有缺口）。
-
-### 上层架构审查（2026-12-12，本轮 REVIEW 产出）
-
-以下问题都在单个模块之上，改动会重塑所有权/边界，按约定先与用户确认方向：
-
-- **事件环路所有权（最高杠杆，用户两原则裁决 2026-12-13：「尽可能对齐 tclsh 行为」+「不允许跨解释器 callback，跨解释器经事件队列机制」→ 架构唯一确定 = 线程级事件队列 + 所有者句柄 + 顺序分派**）：队列从 Interp 内上移线程级（thread_local，graveyard 先例）；事件携带所有者 interp 句柄（id + Weak 存活检查，亡 interp 事件自弃 = tclsh Tcl_InterpDeleted bail 律）；分派单点顺序（任意 interp 的 update/vwait = 向线程队列要下一事件 → 句柄查所有者 → **在所有者上**求值——Tcl_DoOneEvent 语义，io-29.35 钉形自然成立）；消灭 `unsafe { &*src }` 裸指针树遍历泵；channel/fileevent 处理器保留为注册、触发改入队。解锁：interp-29.3.10b/11b 事件期 limit、io-29.34 嵌套泵、跨 interp vwait、http.test 泵集成面。**已落地（feat/event-loop-owner @ d25185a7 合入 2026-12-14）**：eventloop.rs 线程级队列（tclTimer.c ThreadSpecificData 对应物）+ OwnerHandle 句柄（AfterAssocData 对应物——id + path 链，亡 interp 事件自弃 = Tcl_InterpDeleted 律，Interp::drop 注销）+ 分派单点（任一 interp 的 update/vwait 消费全树到期事件、跨 interp 事件在所有者语境求值）+ 通道泵入队化（fire→enqueue，泵不再当场跨 interp 派发）；`unsafe { &*src }` 树遍历泵消灭（event.rs 0 unsafe，chan_io 仅余 libc FFI）。**验收锚全落**：interp-29.3.10b/11b 事件期 limit 按 owner 裁决转绿（281/78 → **286/73**）、evloop_owner_vwait/limit 探针双引擎逐字节、io.test 481/0、八门全绿（unit 917/917）。顺手修：vars.rs ts 槽写绕 trace 宿主守卫（vwait 写 trace 即返律失效根因，任务书外既有缺陷）。**余**：http.test 挂面未解除（master 自身二进制同点挂死——既有问题，单独归因）；事件入队后 interp rename 的句柄 path 失效自弃（保守行为无钉形）；在飞 interp 不参与他人泵程 sweep（保守差异无钉形）。
-- **编译形状契约**：tclsh 由 compileProc 决定哪些命令 inline（`catch` 无结果变量/局部标量、`set/if/while`、`dict for`→dictFirst 特化）；rtcl 目前以运行期谓词对齐（`num_levels` 分派记账 + `control::catch_inlines`），行为已对齐但编译器未承担形状。**IR/字节码格式（opcode 集/编号/汇编文本/getbytecode 指令名）经用户裁定属可豁免对齐范围**：`assemble.test` 与 `namespace-55.2` 已入 known-skips（reopen = Tcl-ISA 兼容视图），不作为架构债务计量。
-- **Interp 状态骨架**：~130 字段单结构、`cmd_generation`/`tier1_epoch` 双失效纪元、eval 上下文散落；与事件可重入目标叠合（重构后重入面才可控）。
-- **表示层**：`Value` 无字符串共享/offset+len/延迟 host 串，`VarMap` Rc 键——bench 数据驱动。
-- **验收口径**：余 24 ERR + 1386 failed 的主族 = unsupported/assemble、clock 余差、interp 剩余面；字面「全部通过」需先完成上述编译/IR 与事件环路两项。
-- **小项**：X6/X7 变量核心余量、X15/A4/A5 usage/候选集审计、B1/E5/F2/F3/H3 卫生项。
+- [x] **region-arena**（77dc14a8→91012683）：区域分配器首期形——per-dispatch 子区栈（mem_epoch）+ REGION_PAYLOAD 位 + 箱恒堆窄区（仅 >16B 新鲜字节缓冲归区）+ 六提升咽喉族全落；acceptance failed=309、wasm32 0 err、unit 944/0；四负载分配净零如实入档（残留 = Tier1 融合 append + std String 排除面 → 二期：escape 标记/融合 append 归区/宽区案）
+- [x] **N2**（9a5584e6→19b23a47）：icu_ffi.rs = tclIcu.c 对应物（FFI unix 非 wasm 门 = wasm 门控范本）icu 52→0、util 67→0、msgcat 15→0（三套件 oracle 同分）、encoding 25→1（余 24.3 std 通道 lazy-std 归因）；vars 相对限定名 9.1 定义-ns 律（四语境探针裁决）+ N1 元素键守卫回补
+- [x] **P3**（00b4207c→845ef04b + 905ef3ab）：Value offset+len 子串视图 + 短径截断，分配收益 −25/−20/−12.5/−33%、bench 8 OK；wasm32 布局可移植化（FrozenStrBuf 去 _pad 两宽度同构 + ViewStr 关系形断言，check 4×E0080→0）
+- [x] **ffi-unify**（9605456a→c0a06801）：动态面统一抽象（静态/dynmod/dlopen 三后端 + native_dlopen_available 谓词单源 + 24 形矩阵探针）+ wasm 链接真因（N3 波 exec/env 门缺失，非 c99.rs）+ oracle 形钉正 5 处；三轨 check 0 error + node 26/0
+- [x] **N3**（d81b984b×9→0b2e69a1+cbc51dbd）：tcl::process 全语义/env environ 镜像/returnOpts 原位覆写（execute-8.4 七面矩阵复核）/lset 越界形/time·timerate C 算法；lset 21→0、process 10→0、env 14→0、cmdMZ 12→0、utf 18→0、exec 12→1、init 11→3
+- [x] **load 静态臂整链**（9fed2c7f）：tclLoad.c 逐臂（静态注册表/NOTSTATIC·NOLIBRARY·UNSAFE·WHATLIBRARY 四错误形/per-interp 在册/Tcltest_Init 对应物/testpreferstable/TIP #268 prefer 初始化回归修复/选项窗·target 前置·prefix 猜测三律）；load.test 30/0、package 401/1、ioCmd 3→0
+- [x] **区域普查批**（b0c626d4）：specs/region-arena-census.md——分配点 9 类/逃逸 14 项/候选 A 命令分派子区栈/ownership 位/P3 接口契约/9 开放问题（实现批全裁决）
+- [x] **P1+β**（9aacdbb9/4353b373）：失效纪元统一（invalidate 单点 + 67 调用点 + 矩阵等价证明）+ OO 反射/property（ooNext2 21 块清零、ooProp 59/59 oracle 同分）
+- [x] **N1**（b9787f70→ac32ae48）：package 149→2（tclPkg.c 逐函数移植）、safe 135→6、safe-stock 11→2（safe 链根因 + zipfs file 谓词 + 元素键分段单源）
+- [x] **F2**（3e164ad4→e26cecee）：X15 usage 普查 392→1、oo 四小面（singleton/-errorstack/ObjN 树计数/nextto 全形）、file 普查缺口、fCmd 选项吞尽下溢 panic 补修
+- [x] **G2**（feat/g2-smallfaces）：通道写孤立代理判废单源（EILSEQ + 出字表协调）+ VT(0x0b) 词间空白单律
+- [x] **H2**（137a3e99）：chan usage 头全形单源（六站点收口）+ 通道写孤立代理复核零改动 + http.test 挂面解除（事件环路验收）
+- [x] **IO2**（3d28471e→cafa8f8f）：fileName 121/0 oracle 同分（DoGlob 重写）、fileSystem oracle clean（PATH_REP_FLAG + INNER_FILE_SUB）、parser 续行律、反射写判废单源
+- [x] **SV**（b74187f2）：binary 数值桥值面 + rep 位三面 + -profile tcl8 孤立代理接受面
+- [x] **string-faces**（3f2c2338+4f1fa3e4）：孤立代理桥单源 + rep 纯度位——string 693/0 oracle 同分
+- [x] **事件环路重构**（d25185a7）：线程级队列 + OwnerHandle + 分派单点（tclTimer.c ThreadSpecificData 对应物）——interp-29.3.10b/11b 转绿、http.test 挂面解除、event.rs 0 unsafe
+- [x] **上层架构审查**（2026-12-12）：事件环路/编译形状/Interp 骨架/表示层四向勘定——除编译形状契约（IR 豁免口径已裁定）外全部落地（P1/P2/P3/事件环路各波）
 
 ## 2. 已完成（一行账）
 - [x] **OO 生命周期二期 + 作用域/错误面机制（2026-12-11）**：`Tcl_BackgroundException` 空闲队列（`pending_bg_errors`）与 bgerror 分发单源，隐式销毁（rename 空名/namespace delete/类级联）析构错误转后台、显式 `destroy` 同步传播；析构器变量链接存活（frame teardown 不摘 `Var.link` 别名）；`my eval` 走 namespace-body 帧原语（`eval_namespace_body`：独立 level、level0=调用词、未限定变量落 ns、`upvar 0` 别名持久）；`CreateWithNamespace` 泛化 create 的 ns 选择；类/对象命令并入 namespace export 候选（oo-2.7/2.8）；`createWithNamespace` 实现（11.7/11.8/19.2）；`self method/target/call` 按链条目身份（`ChainEntry.name`）报告；destroy 过滤（12.2/12.8）；teardown 顺序 = 析构→级联→`torn_down` 窗口→ns 子对象→ns 表/变量（unset trace 先于对象释放，oo-11.8/35.7）；`proc_arity_error` 的 EnsRewrite 状态配对与过程体入口清根改写（嵌套 ensemble 头词）；`varname` 跟随链接并落 ghost Var。oo.test 315→372（全绿）：15.6/15.14 `oo::copy` 命名空间命令复制；7.6/7.10 `next` 同层帧（`level_transparent`、`chain_invalid`、词法 helper 回退）；27.x 方法合成名参隐藏与 prelink 链接建名日志；18.x eval/define errorInfo 出口与 rename 跟随/删除墓碑；43.11 definitionnamespace 绝对名 not-found 形；16.10 `info object vars ?pattern?` 与有值过滤；36.9/36.10 定义脚本 Tcl 作用域（`uplevel 1` 回到定义语境）；28.1 定义词经 ns-body 派发；43.7 定义命名空间 unknown 前缀解析；15.9 `<cloned>` 独立求值语境与规范帧头；`next` 同层/链条失效、方法合成名参隐藏、DCM internal 续接与公开入口拒绝、prelink 链接建名日志；TIP500 私有变量子系统（`<epoch> : name` 私有存储、per-entry 方法帧 prelink、`my variable/varname` 私有解析、对象变量内省面）；`rename` 的对象/类级 mixin 自引用迁移；私有视图绕过类级 unexport。另：private 命令多词形执行普通命令（37.1/37.3）、export/unexport 清除 TIP500 private 位（40.2/40.3）、eval 方法虚拟 ActiveMethod 语境（`self` in `foo eval`，18.12）。

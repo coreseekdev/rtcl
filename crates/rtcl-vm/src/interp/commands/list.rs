@@ -50,6 +50,15 @@ pub(crate) fn set_error_code(interp: &mut Interp, code: &str) {
     interp.error_state.set_err_code_raised(true);
 }
 
+/// `::errorCode` 抬升为**多元素列表**（oracle 的 Tcl_SetErrorCode(interp,
+/// "ARITH", "DOMAIN", msg, NULL) 形——第三元带空格，canonical 渲染括起）。
+/// 平串形经 `dict getd $opts -errorcode` 读回时丢括号（lseq-4.21.4 钉形）。
+pub(crate) fn set_error_code_list(interp: &mut Interp, elems: &[&str]) {
+    let items: Vec<Value> = elems.iter().map(|s| Value::from_str(s)).collect();
+    interp.global_insert("errorCode".to_string(), Value::from_list(&items));
+    interp.error_state.set_err_code_raised(true);
+}
+
 /// Parse a command argument as a list; malformed lists raise Tcl's error
 /// (`unmatched open brace in list` etc.) with the matching `::errorCode`.
 pub(crate) fn strict_list(interp: &mut Interp, v: &Value) -> Result<Vec<Value>> {
@@ -489,6 +498,11 @@ pub fn cmd_lrange(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let first = first_raw.max(0);
         let last = last_raw.min(len as i64 - 1);
         if first <= last && (first as usize) < len {
+            // Series 保真（TclArithSeriesObjRange）：子窗 = 新 start 同
+            // step/precision 的 arithseries，不物化（lseq-3.8 钉形）。
+            if let Some(s) = args[1].series() {
+                return Ok(Value::from_series(s.slice(first, last)));
+            }
             let count = last - first + 1;
             if count <= SERIES_EAGER_MAX {
                 let mut out = Vec::with_capacity(count as usize);
@@ -650,6 +664,11 @@ pub fn cmd_lassign(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.set_var(var, value)?;
         }
         if len > vars.len() {
+            // Series 保真（TclArithSeriesObjRange 同窗算）：尾 = 子
+            // arithseries，不物化（lseq-3.9 钉形；全取尽 = 裸空对象）。
+            if let Some(s) = args[1].series() {
+                return Ok(Value::from_series(s.slice(vars.len() as i64, len as i64 - 1)));
+            }
             let rest = len - vars.len();
             if rest as i64 <= SERIES_EAGER_MAX {
                 let mut out = Vec::with_capacity(rest);
@@ -733,6 +752,11 @@ pub fn cmd_lreverse(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(wrong_args("lreverse", "list"));
     }
     if let Some(len) = args[1].lazy_len() {
+        // Series 保真（TclArithSeriesObjReverse）：start/end 换向 +
+        // step 反号，不物化（lseq-3.11/3.30/3.31 钉形）。
+        if let Some(s) = args[1].series() {
+            return Ok(Value::from_series(s.reverse()));
+        }
         if len as i64 <= SERIES_EAGER_MAX {
             let mut out = Vec::with_capacity(len);
             for i in (0..len).rev() {
@@ -766,18 +790,32 @@ pub fn cmd_concat(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut canon: Vec<Value> = Vec::new();
     let mut any_canon = false;
     for arg in &args[1..] {
-        if let Some(elems) = arg.canonical_list_elems() {
-            any_canon = true;
-            if !canon.is_empty()
-                && elems.first().is_some_and(|e| e.as_str().starts_with('#'))
-            {
-                // Abandon ship（tclUtil.c '#' 律）→ slow 路径。
-                return Ok(concat_slow(args));
+        // lazy 视图（arithseries / lazy concat）= 纯列表元素面
+        //（Tcl_ConcatObj 对 abstract-list 参数不落字符串物化——元素逐个
+        // 生成即可；lseq-4.17 钉形：concat 后 series 实参字节面仍空）。
+        let lazy_elems: Option<Vec<Value>> = arg.lazy_len().map(|len| {
+            let mut elems = Vec::with_capacity(len);
+            for i in 0..len {
+                elems.push(arg.lazy_get(i).unwrap_or_else(Value::empty));
             }
-            canon.extend(elems);
-        } else if !arg.as_str().is_empty() {
+            elems
+        });
+        let elems = match (arg.canonical_list_elems(), lazy_elems) {
+            (Some(e), _) => e,
+            (None, Some(e)) => e,
+            (None, None) => {
+                if !arg.as_str().is_empty() {
+                    return Ok(concat_slow(args));
+                }
+                continue;
+            }
+        };
+        any_canon = true;
+        if !canon.is_empty() && elems.first().is_some_and(|e| e.as_str().starts_with('#')) {
+            // Abandon ship（tclUtil.c '#' 律）→ slow 路径。
             return Ok(concat_slow(args));
         }
+        canon.extend(elems);
     }
     if !any_canon {
         // 无 canonical 贡献（全空串）→ 新空对象（pure + 字节面）。
@@ -1553,13 +1591,20 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 不走本路径——len 循环首测即败、len=1，落 post-check 的
                 // isnan(dstart+(len-1)*dstep) → domain（`lseq NaN 5`、
                 // `lseq nan nan` 都是 domain error）；只有 end 为 NaN 而
-                // start 有效才报 estimate-length 文案，且 Tcl_PrintDouble
-                // 渲染小写 "nan"（与 rtcl 值规范形 "NaN" 不同）。
+                // start 有效才报 estimate-length 文案。9.1.0 oracle 实测
+                // （lseq.test 4.21.5）：Tcl_PrintDouble 渲染**大写 "NaN"**
+                // （值规范形同源），抬升码 = 三元列表
+                // {ARITH DOMAIN {domain error: …}}（tclArithSeries.c 源码
+                // 树的 description 形与此有出入——以 oracle 实跑为准）。
                 if dend.is_nan() && !dstart.is_nan() {
-                    set_error_code(interp, ec::ARITH_DOMAIN_NON_NUMERIC_FLOATING_POINT_VALUE);
-                    return Err(tcl_err(
-                        "cannot use non-numeric floating-point value \"nan\" to estimate length of arith-series",
-                    ));
+                    set_error_code_list(
+                        interp,
+                        &["ARITH", "DOMAIN", "domain error: argument not in valid range"],
+                    );
+                    let shown = Value::from_float(dend).as_str().to_string();
+                    return Err(tcl_err(format!(
+                        "cannot use non-numeric floating-point value \"{shown}\" to estimate length of arith-series",
+                    )));
                 }
                 let precision = prec_of(&start_obj).max(prec_of(&end_obj)).max(prec_of(&step_obj));
                 len = arith_len_dbl(dstart, dend, dstep, precision);
@@ -1580,9 +1625,6 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     } else {
         len = count_val.unwrap_or(1);
-    }
-    if len < 0 {
-        len = 0;
     }
 
     // ── Validation (NewArithSeriesInt's overflow checks) ────────────────
@@ -1615,51 +1657,39 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // C 的 post-check 无 len≥1 守卫（NaN step 让 len 落 0 也必须过本
     // 检：`lseq 0 10 nan` → d = 0 + (0-1)*NaN = NaN → domain，9.1 实测）。
+    // 抬升码 = 三元列表（lseq-4.21.4：oracle 的
+    // Tcl_SetErrorCode("ARITH","DOMAIN",msg,NULL) 渲染括起第三元）。
     if use_d {
         let d = dstart + ((len - 1) as f64) * dstep;
         if d.is_nan() {
-            set_error_code(interp, ec::ARITH_DOMAIN_DOMAIN_ERROR_ARGUMENT_NOT_IN_VALID_RANGE);
+            set_error_code_list(
+                interp,
+                &["ARITH", "DOMAIN", "domain error: argument not in valid range"],
+            );
             return Err(tcl_err("domain error: argument not in valid range"));
         }
     }
 
-    // ── Materialize (rtcl has no abstract series; the corpus exercises
-    // bounded series only.  A length beyond the list guard fails instead
-    // of OOMing.) ────────────────────────────────────────────────────────
-    if len > MAX_LIST_ELEMENTS as i64 {
-        let precision = prec_of(&start_obj).max(prec_of(&end_obj)).max(prec_of(&step_obj));
-        return Ok(Value::from_series(SeriesRep {
-            is_double: use_d,
-            start: istart,
-            step: istep,
-            dstart,
-            dstep,
-            len,
-            precision,
-        }));
+    // ── Series rep（tclArithSeries.c NewArithSeriesInt/Dbl 对应物）──────
+    // lseq 恒产 arithseries 内部表示（元素/字符串惰性按需生成）——
+    // lseq.test 表示保真族（3.8-3.15/3.26-3.33/4.17-4.19）钉死：消费
+    // 族经 representation 词 3 报 "arithseries"。len==0 也带 rep
+    // （oracle 实测 `lseq 0`、`lseq 0.0`、`lseq 3 count 0` 均
+    // arithseries）；负长度（count 形负 count）= 裸空对象（oracle
+    // `lseq -15`、`lseq 5 count -1` = pure 空）。
+    if len < 0 {
+        return Ok(Value::empty());
     }
-    let n = len as usize;
-    let mut out = Vec::new();
-    out.try_reserve(n)
-        .map_err(|_| out_of_memory(interp, n * core::mem::size_of::<Value>()))?;
-    if use_d {
-        let precision = prec_of(&start_obj).max(prec_of(&end_obj)).max(prec_of(&step_obj));
-        for i in 0..n {
-            let d = if i == 0 {
-                dstart
-            } else {
-                dstart + (i as f64) * dstep
-            };
-            out.push(Value::from_float(arith_round(d, precision)));
-        }
-    } else {
-        for i in 0..n {
-            out.push(Value::from_int(
-                istart.wrapping_add((i as i64).wrapping_mul(istep)),
-            ));
-        }
-    }
-    Ok(Value::from_list(&out))
+    let precision = prec_of(&start_obj).max(prec_of(&end_obj)).max(prec_of(&step_obj));
+    Ok(Value::from_series(SeriesRep {
+        is_double: use_d,
+        start: istart,
+        step: istep,
+        dstart,
+        dstep,
+        len,
+        precision,
+    }))
 }
 
 /// lpop varName ?index ...? — remove and return an element (tclsh 9.1;

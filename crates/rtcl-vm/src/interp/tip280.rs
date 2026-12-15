@@ -428,7 +428,12 @@ impl Interp {
         });
         let mut entered = EnteredArgLocs::empty();
         for (i, arg) in args.iter().enumerate().skip(1) {
-            if arg.is_imm() || arg.is_unset() || arg.is_canonical_list() {
+            // lazy 视图（arithseries/lazy concat）永不可能是编译期字面量
+            // （词文本 ≠ 值串，行锚登记必失败），且行锚比对要 `as_str`
+            // ——那会把 Series 的字节面提前物化（oracle：proc 传参不生
+            // 成 series 的 obj->bytes，representation 报 no string rep）。
+            if arg.is_imm() || arg.is_unset() || arg.is_canonical_list() || arg.lazy_len().is_some()
+            {
                 continue;
             }
             let Some(id) = arg.obj_id() else {

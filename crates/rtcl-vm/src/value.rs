@@ -179,11 +179,22 @@ impl SeriesRep {
             return *self;
         }
         if self.is_double {
+            // oracle TclArithSeriesObjReverse：新 start = ArithSeriesEndDbl
+            // = ArithRound(dstart + (len-1)*dstep, precision)——reverse 前
+            // 先按 precision 取整（lseq 1.1 29.9 0.3 → 首元 29.9 而非
+            // 29.899999999999999 的浮点和）。
+            let d = self.dstart + ((self.len - 1) as f64) * self.dstep;
+            let d = if self.precision == 0 {
+                d
+            } else {
+                let scale = 10f64.powi(self.precision as i32);
+                (d * scale).round() / scale
+            };
             SeriesRep {
                 is_double: true,
                 start: 0,
                 step: 1,
-                dstart: self.dstart + ((self.len - 1) as f64) * self.dstep,
+                dstart: d,
                 dstep: -self.dstep,
                 len: self.len,
                 precision: self.precision,
@@ -2511,6 +2522,21 @@ impl Value {
             Some(*unsafe { inner.series_ref() })
         } else {
             None
+        }
+    }
+
+    /// representation 调试面：Series rep 的载荷指针位（oracle 报
+    /// `internal representation 0x…:0x0` 双词形——指针值非确定，套件与
+    /// 探针只取词 3 的类型词）。
+    pub(crate) fn series_payload_bits(&self) -> u64 {
+        if self.is_imm() || self.is_unset() {
+            return 0;
+        }
+        let inner = unsafe { self.heap_inner() };
+        if inner.rep_tag == RepTag::Series {
+            (unsafe { inner.series_ref() }) as *const SeriesRep as u64
+        } else {
+            0
         }
     }
 

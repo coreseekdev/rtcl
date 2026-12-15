@@ -134,7 +134,15 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let subcmd = resolve_array_subcmd(args[1].as_str())?;
-    let array_name = if args.len() > 2 { args[2].as_str() } else { "" };
+    // 名读面守卫：`array for` 的 args[2] 是 **varlist**（可为 arithseries
+    // ——as_str 会物化其字节面，oracle 实测 `array for` 不落 series 的
+    // obj->bytes，lseq-3.14 钉形）。lazy 视图实参不作名字读；for 臂用
+    // args[3] 自读（array_name2），本局部不在该臂使用。
+    let array_name = if args.len() > 2 && args[2].lazy_len().is_none() {
+        args[2].as_str()
+    } else {
+        ""
+    };
 
     // 'array' op 的触发面（2026-11-05 对 tclsh 8.6.17 实测矩阵，D-37⑥）：
     // 恰在 array 子命令分派处——set/get/names/size/exists/unset 触发；

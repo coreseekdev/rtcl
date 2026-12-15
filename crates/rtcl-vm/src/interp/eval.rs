@@ -2261,7 +2261,28 @@ pub(crate) fn cmd_unsupported_representation(
     let v = &args[1];
     let ptr = v as *const _ as usize;
     let tn = v.type_name();
-    let text = if tn == "list" || tn == "dict" {
+    let text = if v.series().is_some() && !v.is_string_typed() {
+        // arithseries rep（tclArithSeries 系列）：oracle 形 =
+        // "value is a arithseries with a refcount of N, object pointer at
+        // 0x…, internal representation 0x…:0x0, [no] string representation"
+        // ——指针/refcount 非确定，套件与探针只取词 3（lseq-3.8 族钉形）。
+        // 字符串生成不 shimmer 类型（append/puts 面仍报 arithseries）；
+        // char 级操作转 string 型（SetStringFromAny 全换 rep）后按 string
+        // 分支报。representation 是纯读命令——无字节面时**不得**在此物化。
+        let inner = format!("0x{:x}:0x0", v.series_payload_bits());
+        if v.has_str_rep() {
+            let sv = v.as_str();
+            let head: String = sv.chars().take(13).collect();
+            let dots = if sv.chars().count() > 16 { "..." } else { "" };
+            format!(
+                "value is a arithseries with a refcount of 2, object pointer at 0x{ptr:x}, internal representation {inner}, string representation \"{head}{dots}\""
+            )
+        } else {
+            format!(
+                "value is a arithseries with a refcount of 2, object pointer at 0x{ptr:x}, internal representation {inner}, no string representation"
+            )
+        }
+    } else if tn == "list" || tn == "dict" {
         format!(
             "value is a {tn} with a refcount of 2, object pointer at 0x{ptr:x}, internal representation: {tn}, no string representation"
         )

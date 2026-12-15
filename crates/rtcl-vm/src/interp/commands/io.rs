@@ -3874,7 +3874,9 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             result.push_str(&formatted);
         }
     }
-    Ok(Value::from_str(&result))
+    // mem_epoch 归区面（census §1.2 E1）：format 结果 = 分派体内
+    // 新鲜串——>16B 缓冲落区 bump，漏斗 Ok 臂提升回堆。
+    Ok(Value::from_string_fresh(result))
 }
 
 fn apply_sign(v: f64, abs_str: &str, plus: bool, space: bool) -> String {

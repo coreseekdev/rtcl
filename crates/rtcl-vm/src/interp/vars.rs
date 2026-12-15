@@ -1043,6 +1043,9 @@ impl Interp {
         value: Value,
         code: &rtcl_parser::ByteCode,
     ) -> core::result::Result<(), Value> {
+        // mem_epoch 变量写守卫（census §4.1 族 2，幂等）：槽格寿命跨分派。
+        let mut value = value;
+        value.promote_if_region();
         if self.top_slots.is_none() {
             if let Some(f) = self.frames.last_mut() {
                 if f.consts.is_none() && !f.has_aliased {
@@ -1082,6 +1085,9 @@ impl Interp {
         slot: usize,
         value: Value,
     ) -> core::result::Result<(), Value> {
+        // mem_epoch 变量写守卫（幂等——checked 形已提升过的零成本穿透）。
+        let mut value = value;
+        value.promote_if_region();
         if let Some(ts) = self.top_slots.as_mut() {
             let Some(cell) = ts.values.get_mut(slot) else {
                 return Err(value);
@@ -3047,6 +3053,10 @@ impl Interp {
     /// 站点化写（P2″）：语义同 [`Self::set_var`]，元素 arena 臂按站点
     /// 提示格复用基槽（复核兜底）。
     pub(crate) fn set_var_at(&mut self, name: &str, value: Value, site: u32) -> Result<Value> {
+        // mem_epoch 变量写守卫（census §4.1 族 2，幂等）：变量存储寿命
+        // 跨分派——区箱写前提升；结果漏斗已提升的值零成本穿透（一次位测）。
+        let mut value = value;
+        value.promote_if_region();
         crate::interp::dbgtrace::event("set_var", name);
         // P2：名字只解析一次（同 get_var）——顶层槽数组归属判定、元素
         // 分支与 fast-path 守卫共用一次拆分/扫描。
@@ -5916,6 +5926,9 @@ impl Interp {
     /// T4：ns 体臂按守卫同一构造取 `get_mut` 原地写（键已存在，键串
     /// 不动、不进堆）；防御臂 store_var 即 9.1 的落点语义。
     pub(crate) fn set_var_scalar_top(&mut self, name: &str, value: Value) {
+        // mem_epoch 变量写守卫（census §4.1 族 2，幂等——同 set_var_at）。
+        let mut value = value;
+        value.promote_if_region();
         if self.syms.borrow().get(self.current_namespace) != "::" {
             let mut buf = [0u8; 64];
             if let Some(key) = {

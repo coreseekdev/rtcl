@@ -32,6 +32,10 @@
 
 pub mod error;
 pub mod value;
+/// mem_epoch 区域分配器（per-epoch arena，窄区首期形）——specs/
+/// region-arena-census.md 的实现批。区面 = 纯分配层（oracle 对应
+/// tclObj.c/tclThreadAlloc.c 分配器层），行为面零变化。
+pub mod region;
 pub mod context;
 pub mod command;
 pub mod host;

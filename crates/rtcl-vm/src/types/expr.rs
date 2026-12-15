@@ -920,7 +920,8 @@ impl<'a> ExprParser<'a> {
             if raw.as_bytes() == n.to_string().as_bytes() {
                 Value::from_int(n)
             } else {
-                Value::from_str(raw)
+                // mem_epoch 归区面（C1 非规范十进制字面量——暂态操作数）。
+                Value::from_str_fresh(raw)
             }
         };
         Ok(match &scan.payload {
@@ -1147,7 +1148,9 @@ impl<'a> ExprParser<'a> {
         if quote == '{' && s.contains('\\') {
             s = rtcl_parser::cook_braced_bsnl(&s);
         }
-        Ok(Value::from_str(&s))
+        // mem_epoch 归区面（census §1.2 C1）：expr 字面串操作数 = 求值
+        // 体内新鲜暂态（结果面经漏斗提升）。
+        Ok(Value::from_str_fresh(&s))
     }
 
     /// Tcl backslash substitution inside double-quoted expr strings.

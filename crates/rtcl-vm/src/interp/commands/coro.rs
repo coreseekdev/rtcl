@@ -263,10 +263,26 @@ fn collect_suspend(interp: &mut Interp, name: &str, r: Result<Value>) -> Result<
             // resume pops the INNERMOST from the tail.
             let mut chain = chain;
             chain.reverse();
+            // mem_epoch park 守卫（census R5/§4.1 族 5——冷路径批量提升）：
+            // 帧链 + 冻结执行状态移出 interp.frames 寿命不定——slots/
+            // level0/冻结栈四面判别提升（vt 值已由写守卫族提升；Pending
+            // 的 Value 经外层漏斗 settle 提升）。
+            for (_, s) in chain.iter_mut() {
+                s.promote_region_values();
+            }
             record.levels = chain;
             record.oo_active = oo_moved;
             record.cmd_frames_frozen = frozen_cf;
-            record.frames = interp.frames.drain(frames_base..).collect();
+            let mut frames = interp.frames.drain(frames_base..).collect::<Vec<_>>();
+            for f in frames.iter_mut() {
+                for v in f.slots.iter_mut() {
+                    v.promote_if_region();
+                }
+                for v in f.level0.iter_mut() {
+                    v.promote_if_region();
+                }
+            }
+            record.frames = frames;
             // 深度位随帧走（内存审计 2026-11-20）：挂起链的 call_depth
             // 单元移交 record，栈上恢复入口基线——挂起后永不 resume 的
             // record 不再钉住深度预算（此前每次挂起永久 +N，约 1000 个

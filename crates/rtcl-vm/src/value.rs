@@ -641,6 +641,13 @@ const PATH_REP_FLAG: u8 = 1 << 6;
 /// regexp 都置位；match/trim 族/case 族/split/equal/compare/expr eq/
 /// format/scan/无变量 regexp 不置位）。
 const REP_FLAG_STRING_TYPE: u8 = 1 << 3;
+/// 区载荷 ownership 位（mem_epoch 区批，specs/region-arena-census.md
+/// §5.1 方案③）：tip280_flags 空闲 bit5——箱载荷（str_tag == HEAP 的
+/// `HeapStrBuf`）指向 mem_epoch 区内存时置位。判别成本 = 1 字节测；
+/// 位随箱走，`Clone for ValueInner` 的 flags 掩码（`& TIP280_CANONICAL_LIST`）
+/// 天然把克隆清位（克隆臂 heap_str_clone 恒堆 = 克隆即提升）。
+/// debug 交叉验证 = region::region_ptr_live（census §5.1 方案②区间判别）。
+const REGION_PAYLOAD: u8 = 1 << 5;
 /// `obj->bytes == NULL` 位（无字节表示态）：regexp match 变量、string
 /// map 结果等以 unicode 路径构造的值在 oracle 里尚无字节表示——
 /// `tcl::unsupported::representation` 报 "no string representation"。
@@ -770,6 +777,64 @@ fn heap_str_alloc_pair(a: &[u8], b: &[u8]) -> *mut HeapStrBuf {
         std::ptr::copy_nonoverlapping(b.as_ptr(), dst.add(a.len()), b.len());
         h
     }
+}
+
+/// 区档串缓冲构造（mem_epoch 窄区首期形，census §5.1 先决形）：头与
+/// `HeapStrBuf` 同布局（24B，cap==len 精确窗——区缓冲不可变，append
+/// 面经 [`Value::heap_make_mut`] 的提升闸先换堆档），字节落 mem_epoch
+/// 区 bump；整区回卷统一回收（Drop 对区箱不 free——`drop_last_owner`
+/// 的区臂）。`None` = 无活动区帧 / Err 冻结 / 越限 / 区块耗尽——调用
+/// 方回退堆档（区是优化不是正确性依赖，census §5.3）。
+#[inline]
+fn region_str_alloc(bytes: &[u8]) -> Option<*mut HeapStrBuf> {
+    let size = std::mem::size_of::<HeapStrBuf>()
+        .checked_add(bytes.len())
+        .expect("string length overflow");
+    let p = crate::region::region_alloc_bytes(size, std::mem::align_of::<HeapStrBuf>())?;
+    let h = p.as_ptr().cast::<HeapStrBuf>();
+    unsafe {
+        std::ptr::write(
+            h,
+            HeapStrBuf {
+                len: bytes.len(),
+                cap: bytes.len(),
+                char_len: Cell::new(CHAR_LEN_UNKNOWN),
+            },
+        );
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), heap_str_data_ptr(h), bytes.len());
+        debug_assert!(crate::region::region_ptr_live(
+            heap_str_data_ptr(h),
+            bytes.len()
+        ));
+    }
+    Some(h)
+}
+
+/// 区档对拼缓冲（[`Value::concat`] 的 >16B 臂——census A2 `v$i` 插值
+/// 主形态）：精确 total 窗一次写两段，同 [`region_str_alloc`] 的回退律。
+#[inline]
+fn region_str_alloc_pair(a: &[u8], b: &[u8]) -> Option<*mut HeapStrBuf> {
+    let total = a.len().checked_add(b.len()).expect("string length overflow");
+    let size = std::mem::size_of::<HeapStrBuf>()
+        .checked_add(total)
+        .expect("string length overflow");
+    let p = crate::region::region_alloc_bytes(size, std::mem::align_of::<HeapStrBuf>())?;
+    let h = p.as_ptr().cast::<HeapStrBuf>();
+    unsafe {
+        std::ptr::write(
+            h,
+            HeapStrBuf {
+                len: total,
+                cap: total,
+                char_len: Cell::new(CHAR_LEN_UNKNOWN),
+            },
+        );
+        let dst = heap_str_data_ptr(h);
+        std::ptr::copy_nonoverlapping(a.as_ptr(), dst, a.len());
+        std::ptr::copy_nonoverlapping(b.as_ptr(), dst.add(a.len()), b.len());
+        debug_assert!(crate::region::region_ptr_live(dst, total));
+    }
+    Some(h)
 }
 
 /// Panic-safe guard for a freshly allocated `HeapStrBuf` while assembling
@@ -1055,6 +1120,66 @@ impl ValueInner {
         Self::new_with_bytes(s.as_bytes(), rep_tag, rep_payload)
     }
 
+    /// 区档新鲜串构造（归区面专用——census §1.2 分配点清单的分派体内
+    /// 暂态/结果串；调用点见 [`Value::from_str_fresh`]）。>16B 先试区档
+    /// bump，命中则箱置 [`REGION_PAYLOAD`] 位（判别位语义 =「本箱载荷
+    /// 指向 mem_epoch 区内存」）；未命中回退堆档。≤16B 恒内联（字节
+    /// 压根不进区）。默认构造 [`Self::new_with_bytes`] 保持纯堆——
+    /// const pool / syms / 注册面等长寿构造零区污染风险（census R7）。
+    #[inline]
+    fn new_with_bytes_fresh(bytes: &[u8], rep_tag: RepTag, rep_payload: u64) -> Self {
+        let mut data = MaybeUninit::<[u8; INLINE_STR_MAX]>::uninit();
+        let mut flags = 0u8;
+        let str_tag = if bytes.len() <= INLINE_STR_MAX {
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    data.as_mut_ptr().cast::<u8>(),
+                    bytes.len(),
+                );
+            }
+            bytes.len() as u8
+        } else if let Some(h) = region_str_alloc(bytes) {
+            flags = REGION_PAYLOAD;
+            unsafe {
+                std::ptr::write_unaligned(data.as_mut_ptr().cast::<*mut HeapStrBuf>(), h);
+            }
+            STR_TAG_HEAP
+        } else {
+            let h = heap_str_alloc(bytes);
+            unsafe {
+                std::ptr::write_unaligned(data.as_mut_ptr().cast::<*mut HeapStrBuf>(), h);
+            }
+            STR_TAG_HEAP
+        };
+        ValueInner {
+            rc: Cell::new(1),
+            rep_tag,
+            str_tag: Cell::new(str_tag),
+            inline_cl: Cell::new(INLINE_CL_UNKNOWN),
+            tip280_flags: Cell::new(flags),
+            rep_payload,
+            str_data: UnsafeCell::new(data),
+        }
+    }
+
+    /// 以既有**堆**缓冲头为串面构造（区载荷提升用——`promote_region_box`
+    /// 的精确堆分配拷出落点）。调用方保证 `h` 恒堆。
+    #[inline]
+    unsafe fn new_with_heap_buf(h: *mut HeapStrBuf) -> Self {
+        let mut data = MaybeUninit::<[u8; INLINE_STR_MAX]>::uninit();
+        std::ptr::write_unaligned(data.as_mut_ptr().cast::<*mut HeapStrBuf>(), h);
+        ValueInner {
+            rc: Cell::new(1),
+            rep_tag: RepTag::None,
+            str_tag: Cell::new(STR_TAG_HEAP),
+            inline_cl: Cell::new(INLINE_CL_UNKNOWN),
+            tip280_flags: Cell::new(0),
+            rep_payload: 0,
+            str_data: UnsafeCell::new(data),
+        }
+    }
+
     #[inline]
     unsafe fn heap_str_ptr(&self) -> *mut HeapStrBuf {
         std::ptr::read_unaligned(self.str_data.get().cast::<*mut HeapStrBuf>())
@@ -1270,6 +1395,39 @@ impl ValueInner {
         }
         self.rep_tag = RepTag::None;
         self.rep_payload = 0;
+    }
+
+    /// 区箱回收臂（`drop_last_owner` / `promote_region_box` 共用）：
+    /// rep 载荷照常 drop（恒堆——归区构造只产 `RepTag::None`；直改 rep
+    /// 的 `mark_path_with_norm` 装堆 `String`），串面跳过 free（区内存
+    /// 随整区回卷消亡——`invalidate_str` 的 `heap_str_dealloc` 对区指针
+    /// 是灾难）。TIP280 cl 表按箱地址键——HAS_CL 时照常摘除（箱体复用
+    /// 后地址可能撞旧键，R2 纪律）。
+    #[inline]
+    unsafe fn drop_rep_keep_str(&mut self) {
+        match self.rep_tag {
+            RepTag::List => drop(Box::from_raw(self.rep_payload as *mut Vec<Value>)),
+            RepTag::Dict => drop(Box::from_raw(self.rep_payload as *mut DictMap)),
+            RepTag::Series => drop(Box::from_raw(self.rep_payload as *mut SeriesRep)),
+            RepTag::Big => drop(Rc::from_raw(self.rep_payload as *const BigInt)),
+            RepTag::Concat => drop(Rc::from_raw(self.rep_payload as *const ConcatRep)),
+            RepTag::HostStr => {
+                crate::host_string::with_backing(|b| b.release(self.rep_payload as u32));
+            }
+            RepTag::Bytes => drop(Box::from_raw(self.rep_payload as *mut Vec<u8>)),
+            RepTag::PathNorm => drop(Box::from_raw(self.rep_payload as *mut String)),
+            RepTag::None | RepTag::Int | RepTag::Float | RepTag::Bool => {}
+        }
+        self.rep_tag = RepTag::None;
+        self.rep_payload = 0;
+        // 区指针不再可解引用：串面置 UNINIT（箱体入 FREELIST 后由
+        // VPtr::new 整体覆写，此处仅为防御性中和）。
+        self.str_tag.set(STR_TAG_UNINIT);
+        let flags = self.tip280_flags.get();
+        if flags & TIP280_HAS_CL != 0 {
+            cl_map_remove(self as *const ValueInner as usize);
+        }
+        self.tip280_flags.set(0);
     }
 
     #[inline]
@@ -1693,8 +1851,15 @@ impl Value {
         Value { bits: Cell::new(bits), _not_send: PhantomData }
     }
     /// The heap COW path shared by the mutators: deep-copy when shared.
+    ///
+    /// 区批（mem_epoch）：本入口是**全部变异面的收口**——区缓冲不可变
+    /// （精确窗，append 面无 realloc 空间），进本函数的区箱先提升换堆
+    /// 档（幂等，一次位测），此后 append/realloc/set_rep 全在堆上。
     #[inline]
     fn heap_make_mut(&mut self) -> &mut ValueInner {
+        if self.is_region_payload() {
+            unsafe { self.promote_region_box() };
+        }
         let p = self.heap_ptr();
         unsafe {
             let n = (*p).rc.get();
@@ -1806,6 +1971,16 @@ impl Value {
                 })
                 .unwrap_or(true);
             if !deep {
+                if (*p).tip280_flags.get() & REGION_PAYLOAD != 0 {
+                    // 区载荷：串面不 free（区内存随整区回卷消亡——
+                    // invalidate_str 的 heap_str_dealloc 对区指针是灾难）；
+                    // rep 面/箱体照常（I1 箱恒堆，地址可复用——LINE_CL
+                    // 摘除走 drop_rep_keep_str）。
+                    (*p).drop_rep_keep_str();
+                    let _ = DROP_DEPTH.try_with(|d| d.set(d.get() - 1));
+                    recycle(p);
+                    return;
+                }
                 std::ptr::drop_in_place(p);
                 let _ = DROP_DEPTH.try_with(|d| d.set(d.get() - 1));
                 recycle(p);
@@ -1887,7 +2062,12 @@ unsafe fn dismantle(p: *mut ValueInner, work: &mut Vec<Value>) {
         },
         _ => {}
     }
-    std::ptr::drop_in_place(p);
+    if (*p).tip280_flags.get() & REGION_PAYLOAD != 0 {
+        // 区载荷（深拆臂）：串面不 free（随整区回卷消亡），rep/箱体照常。
+        (*p).drop_rep_keep_str();
+    } else {
+        std::ptr::drop_in_place(p);
+    }
     recycle(p);
 }
 
@@ -1931,6 +2111,108 @@ impl Value {
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         Value::from_vptr(VPtr::new(ValueInner::new_with_str(s, RepTag::None, 0)))
+    }
+
+    /// 区档新鲜串构造（mem_epoch 窄区首期形——census §1.2 归区面）。
+    /// 语义与 [`Self::from_str`] 逐字节一致（行为面零变化）；差别仅在
+    /// 分配层：>16B 新鲜字节缓冲落 mem_epoch 区 bump（结果在分派漏斗
+    /// `funnel_settle` 的 Ok 臂提升回堆）。仅用于**分派体内**的新鲜
+    /// 暂态/结果串（生命周期 ≤ 当轮分派 + 漏斗提升点）；长寿构造
+    /// （const pool / syms / 注册面 / 缓存单例）必须走 [`Self::from_str`]
+    /// ——census R7（新代码把区档串塞进池 = 最可能的静默错误）。
+    #[inline]
+    pub fn from_str_fresh(s: &str) -> Self {
+        Value::from_vptr(VPtr::new(ValueInner::new_with_bytes_fresh(
+            s.as_bytes(),
+            RepTag::None,
+            0,
+        )))
+    }
+
+    /// 区档新鲜串构造（`String` 拥有形——同 [`Self::from_str_fresh`]）。
+    #[inline]
+    pub fn from_string_fresh(s: String) -> Self {
+        Value::from_str_fresh(&s)
+    }
+
+    /// ownership 位判别（census §5.1 方案③）：本箱载荷是否指向
+    /// mem_epoch 区内存。imm/unset 恒否；1 字节测。
+    #[inline]
+    pub(crate) fn is_region_payload(&self) -> bool {
+        if self.is_imm() || self.is_unset() {
+            return false;
+        }
+        unsafe { self.heap_inner().tip280_flags.get() & REGION_PAYLOAD != 0 }
+    }
+
+    /// 区载荷提升（copy-out，幂等）：>16B 区缓冲 → 精确堆分配 + 字节
+    /// 拷贝 + 句柄换位。imm / ≤16B 内联 / 视图 / 堆形态零成本穿透（一
+    /// 次位测）。提升咽喉（census §4.1 六族）共用本入口：结果漏斗
+    /// （`region::funnel_settle` Ok 臂）、变量写守卫族、容器插入族、
+    /// 键收编、level0、coro park。
+    ///
+    /// 语义：本句柄换指到新堆箱；旧区箱若仍被其他句柄共享（区内共享
+    /// ——I2 照常记账），其字节随出生区回卷消亡，那些句柄必须同样经
+    /// 提升咽喉消费（区箱不得跨区存活——不变式）。
+    #[inline]
+    pub(crate) fn promote_if_region(&mut self) {
+        if self.is_region_payload() {
+            unsafe { self.promote_region_box() };
+        }
+    }
+
+    /// 区箱提升的冷径本体：`#[cold]`/`#[inline(never)]`——提升咽喉的
+    /// 热路径只留一次位测。
+    #[cold]
+    #[inline(never)]
+    unsafe fn promote_region_box(&mut self) {
+        let p = self.heap_ptr();
+        let h = (*p).heap_str_ptr();
+        let bytes = heap_str_as_bytes(h);
+        debug_assert!(
+            crate::region::region_ptr_live(bytes.as_ptr(), bytes.len()),
+            "REGION_PAYLOAD 位 1 但指针不在活区窗口（判别位/区间交叉验证失败）"
+        );
+        debug_assert!(
+            (*p).str_tag.get() == STR_TAG_HEAP,
+            "区载荷位只在 STR_TAG_HEAP 箱上置位"
+        );
+        // 精确堆分配拷出（借用在此结束），char_len 缓存随迁（D4）。
+        // 行为位随迁（区批行为面零变化的关键）：string-type / no-str-rep
+        // / path / TIP280 位全部带上（仅清 REGION_PAYLOAD 位）；PathNorm
+        // rep（mark_path_with_norm 直改面——堆 String）整体迁入新箱，
+        // 旧箱 rep 置 None 防双 drop。
+        let flags = (*p).tip280_flags.get() & !REGION_PAYLOAD;
+        let mut path_norm_payload: u64 = 0;
+        if (*p).rep_tag == RepTag::PathNorm {
+            path_norm_payload = (*p).rep_payload;
+            (*p).rep_tag = RepTag::None;
+            (*p).rep_payload = 0;
+        }
+        let fresh = heap_str_alloc(bytes);
+        (*fresh).char_len.set((*h).char_len.get());
+        let mut inner = ValueInner::new_with_heap_buf(fresh);
+        if path_norm_payload != 0 {
+            inner.rep_tag = RepTag::PathNorm;
+            inner.rep_payload = path_norm_payload;
+        }
+        inner.tip280_flags.set(flags);
+        let v = Value::from_vptr(VPtr::new(inner));
+        let new_bits = {
+            let m = core::mem::ManuallyDrop::new(v);
+            m.bits.get()
+        };
+        // 旧箱照常记账（I2 区箱 rc 照常）：rc>1 = 区内共享——减计留箱
+        // （其余句柄随区消亡，须经咽喉消费）；rc==1 = 最后句柄——箱体
+        // 照常回收（I1 箱恒堆），仅跳过串面 free（drop_rep_keep_str）。
+        let n = (*p).rc.get();
+        if n > 1 {
+            (*p).rc.set(n - 1);
+        } else {
+            (*p).drop_rep_keep_str();
+            recycle(p);
+        }
+        self.bits.set(new_bits);
     }
 
     /// Create a value from an owned string
@@ -2160,11 +2442,34 @@ impl Value {
     }
 
     pub fn from_list_cached(items: Vec<Value>) -> Self {
+        // mem_epoch 容器插入咽喉（census §4.1 族 3——Vec<Value> 的唯一
+        // 构造收口）：长寿容器插入逐元素判别，区箱提升（幂等位测——
+        // 全堆态列表零额外成本；clone 臂本就产堆箱）。
+        let mut items = items;
+        for v in items.iter_mut() {
+            v.promote_if_region();
+        }
         let raw = Box::into_raw(Box::new(items)) as u64;
         Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::List, raw)))
     }
 
     pub fn from_dict_cached(entries: DictMap) -> Self {
+        // mem_epoch 容器插入咽喉（census §4.1 族 3——DictMap 的唯一构造
+        // 收口）：同 from_list_cached（dict_set_nested 的递归重建也落
+        // 本收口，整棵子树一次覆盖）。
+        let mut entries = entries;
+        match &mut entries {
+            DictMap::Ordered(m) => {
+                for (_, v) in m.iter_mut() {
+                    v.promote_if_region();
+                }
+            }
+            DictMap::Unordered(m) => {
+                for (_, v) in m.iter_mut() {
+                    v.promote_if_region();
+                }
+            }
+        }
         let raw = Box::into_raw(Box::new(entries)) as u64;
         Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Dict, raw)))
     }
@@ -2202,6 +2507,17 @@ impl Value {
 
     /// Build a lazy concatenation of segments.
     pub fn from_concat(segs: Vec<ListSegment>) -> Self {
+        // mem_epoch 容器插入咽喉（census §4.1 族 3）：Concat rep 是 Rc
+        // 共享长寿面——segment Values 逐个判别提升（linsert/lreplace 的
+        // 实参 Vec 直移臂在此收口；lazy_slice_segs 臂产堆箱零成本穿透）。
+        let mut segs = segs;
+        for seg in segs.iter_mut() {
+            if let ListSegment::Values(vs) = seg {
+                for v in vs.iter_mut() {
+                    v.promote_if_region();
+                }
+            }
+        }
         let len = segs.iter().map(ListSegment::len).sum();
         let raw = Rc::into_raw(Rc::new(ConcatRep { segs, len })) as u64;
         Value::from_vptr(VPtr::new(ValueInner::new_lazy(RepTag::Concat, raw)))
@@ -2777,7 +3093,23 @@ impl Value {
             match inner.str_tag.get() {
                 STR_TAG_VIEW => true,
                 STR_TAG_HEAP => {
-                    let h = inner.heap_str_ptr();
+                    let mut h = inner.heap_str_ptr();
+                    if inner.tip280_flags.get() & REGION_PAYLOAD != 0 {
+                        // census I3 / §5.2.1：区源**不得原地冻结**（冻结
+                        // 后父 rc 由堆侧 frozen_rc_inc/dec 记账——区内存
+                        // 的 rc 槽会随整区回卷消亡，dec 即悬垂）。先拷出
+                        // 精确堆缓冲（冻结是低频写面入口，冷成本可接受）
+                        // 再冻结；本箱换指堆缓冲、清位——父 rc 自此只在
+                        // 堆对象间流转，与区回收解耦。其余共享句柄保持
+                        // 区箱（随出生区回卷消亡，须经提升咽喉消费）。
+                        let bytes = heap_str_as_bytes(h);
+                        let fresh = heap_str_alloc(bytes);
+                        (*fresh).char_len.set((*h).char_len.get());
+                        inner.set_heap_str_ptr(fresh);
+                        inner.tip280_flags
+                            .set(inner.tip280_flags.get() & !REGION_PAYLOAD);
+                        h = fresh;
+                    }
                     if (*h).cap != (*h).len {
                         return false;
                     }
@@ -3315,6 +3647,7 @@ impl Value {
         };
         let mut inline = MaybeUninit::<[u8; INLINE_STR_MAX]>::uninit();
         let total = a.len() + b.len();
+        let mut flags = 0u8;
         let str_tag = if total <= INLINE_STR_MAX {
             unsafe {
                 let dst = inline.as_mut_ptr().cast::<u8>();
@@ -3323,7 +3656,15 @@ impl Value {
             }
             total as u8
         } else {
-            let h = heap_str_alloc_pair(a, b);
+            // 区档优先（census A2 归区面——`v$i` 插值主形态）：>16B 新鲜
+            // 对拼缓冲先试区 bump，未命中回退堆档。
+            let h = match region_str_alloc_pair(a, b) {
+                Some(h) => {
+                    flags = REGION_PAYLOAD;
+                    h
+                }
+                None => heap_str_alloc_pair(a, b),
+            };
             unsafe {
                 std::ptr::write_unaligned(inline.as_mut_ptr().cast::<*mut HeapStrBuf>(), h);
             }
@@ -3334,7 +3675,7 @@ impl Value {
             rep_tag: RepTag::None,
             str_tag: Cell::new(str_tag),
             inline_cl: Cell::new(INLINE_CL_UNKNOWN),
-            tip280_flags: Cell::new(0),
+            tip280_flags: Cell::new(flags),
             rep_payload: 0,
             str_data: UnsafeCell::new(inline),
         }))

@@ -2589,7 +2589,8 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                         break;
                                     }
                                     SubstOutcome::Break => {
-                                        return Ok(Value::from_str(&result))
+                                        // mem_epoch 归区面（E2）。
+                                        return Ok(Value::from_string_fresh(result))
                                     }
                                     SubstOutcome::Continue => {
                                         skip_read = true;
@@ -2644,7 +2645,7 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                     // `break` stops subst with what it has so far
                     // (subst-10.1: "foo ").
-                    SubstOutcome::Break => return Ok(Value::from_str(&result)),
+                    SubstOutcome::Break => return Ok(Value::from_string_fresh(result)),
                     // `continue` skips the rest of the bracketed script
                     // (subst-11.1: "foo  bar").
                     SubstOutcome::Continue => {}
@@ -2657,7 +2658,8 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
-    Ok(Value::from_str(&result))
+    // mem_epoch 归区面（census §1.2 E2）：subst 结果 = 分派体内新鲜串。
+    Ok(Value::from_string_fresh(result))
 }
 
 /// Decode one backslash escape in a subst template（解码单源 =

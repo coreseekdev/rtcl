@@ -1177,6 +1177,10 @@ impl VarTable {
     /// 调用方据此免掉一次先行存在性探测）。键 String 在新键臂被
     /// `Rc::from` 挪用（零拷贝）。
     pub(crate) fn land_value(&mut self, key: String, v: Value) -> (VarRef, bool) {
+        // mem_epoch 变量写守卫（census §4.1 族 2，幂等）：变量表寿命跨
+        // 分派——区箱落地前提升（key 由 String 另建，恒堆无需判别）。
+        let mut v = v;
+        v.promote_if_region();
         let h = hash_of(&key);
         let bidx = h as usize & (self.buckets.len() - 1);
         let mut idx = self.buckets[bidx];
@@ -1336,6 +1340,14 @@ impl VarTable {
     /// 拷贝、零旧箱销毁）；`key.as_str()` 先物化字节（含 imm 升级），
     /// 槽驻留期间受 Value COW 语义保护，字节永不改写。
     fn land_value_adopted(&mut self, key: Value, v: Value) -> Option<u32> {
+        // mem_epoch 变量写 + 键收编守卫（census §4.1 族 2/族 4，幂等）：
+        // 新键臂把 `key` 箱收编为 SlotKey::Boxed 零拷贝——区箱不得收编
+        // （键寿命跨任意多轮分派，census §5.2.3），提升后收编（提升后
+        // 位清，收编的即堆箱）；`v` 同写守卫。
+        let mut key = key;
+        key.promote_if_region();
+        let mut v = v;
+        v.promote_if_region();
         let h = {
             let ks = key.as_str();
             let h = hash_of(ks);

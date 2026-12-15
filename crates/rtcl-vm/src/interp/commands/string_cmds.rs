@@ -1073,7 +1073,8 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 空串（string-29.1：`string cat` 合法）。
             Ok(match args.get(2) {
                 Some(first) => string_op_result(first, &result),
-                None => Value::from_str(&result),
+                // mem_epoch 归区面：cat 结果 = 分派体内新鲜串。
+                None => Value::from_string_fresh(result),
             })
         }
         "byterange" => {
@@ -1184,7 +1185,8 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else {
                 // ASCII 段带字节 → in-place 拼落首段、内转 freed →
                 // pure + 字节面（oracle insLitRes = pure 1 钉形）。
-                Ok(Value::from_str(&out))
+                // mem_epoch 归区面：结果新鲜串。
+                Ok(Value::from_string_fresh(out))
             }
         }
         "wordend" => {
@@ -1596,7 +1598,7 @@ fn string_case_range(
     let start = first.max(0);
     let end = last_raw.min(len - 1);
     if len == 0 || start > end || start >= len {
-        return Ok(Value::from_str(s));
+        return Ok(Value::from_str_fresh(s));
     }
     let mut out = String::with_capacity(s.len());
     for (i, c) in chars.iter().enumerate() {
@@ -1619,7 +1621,8 @@ fn string_case_range(
             }
         }
     }
-    Ok(Value::from_str(&out))
+    // mem_epoch 归区面（string toupper/tolower/totitle 结果）。
+    Ok(Value::from_string_fresh(out))
 }
 
 fn to_titlecase(c: char) -> char {

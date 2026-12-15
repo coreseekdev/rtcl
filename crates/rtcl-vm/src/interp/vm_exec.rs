@@ -1331,6 +1331,18 @@ impl SuspendedState {
     pub(crate) fn stack_push(&mut self, v: crate::value::Value) {
         self.inner.stack.push(v);
     }
+
+    /// mem_epoch park 守卫（census R5/§4.1 族 5）：协程挂起冻结的执行
+    /// 状态（操作数栈 + scratch）寿命任意长——批量判别提升（幂等；
+    /// consts = 池驻 Rc，恒堆不触）。
+    pub(crate) fn promote_region_values(&mut self) {
+        for v in self.inner.stack.iter_mut() {
+            v.promote_if_region();
+        }
+        for v in self.inner.scratch.iter_mut() {
+            v.promote_if_region();
+        }
+    }
 }
 
 /// Run `code`, adopting a previously frozen state instead of a pooled
@@ -4462,6 +4474,10 @@ fn dispatch_site(
                     if !skip_level {
                         interp.enter_command_level()?;
                     }
+                    // mem_epoch 区帧（census §4.1 族 1——dispatch_site 命中
+                    // 臂）：命令体归区构造 >16B 新鲜串 → settle Ok 臂提升
+                    // 回堆后整区回卷；Err 臂错误 Value 载荷提升 + 帧冻结。
+                    crate::region::region_frame_enter();
                     let r = if dispatch_counts_level(name) {
                         interp.limits.call_depth += 1;
                         let r = f(interp, &st.scratch);
@@ -4470,10 +4486,12 @@ fn dispatch_site(
                     } else {
                         f(interp, &st.scratch)
                     };
+                    let r = interp.fill_wrong_args(name, r);
+                    let r = crate::region::funnel_settle(r);
                     if !skip_level {
                         interp.leave_command_level();
                     }
-                    return interp.fill_wrong_args(name, r);
+                    return r;
                 }
                 Some(super::ResolvedCmd::Proc(key_id)) => {
                     let def = site_def.or_else(|| {
@@ -4483,9 +4501,12 @@ fn dispatch_site(
                     if let Some(def) = def {
                         interp.error_state.set_err_code_raised(false);
                         interp.enter_command_level()?;
+                        // mem_epoch 区帧（结果漏斗——proc 命中臂）。
+                        crate::region::region_frame_enter();
                         let r = interp.with_sym_str(key_id, |this, key| {
                             this.call_proc(&def, &st.scratch, key, None)
                         });
+                        let r = crate::region::funnel_settle(r);
                         interp.leave_command_level();
                         return r;
                     }
@@ -4498,6 +4519,8 @@ fn dispatch_site(
                     if let Some(def) = def {
                         interp.error_state.set_err_code_raised(false);
                         interp.enter_command_level()?;
+                        // mem_epoch 区帧（结果漏斗——ensemble 命中臂）。
+                        crate::region::region_frame_enter();
                         let r = interp.with_sym_str(key_id, |this, key| {
                             super::commands::namespace::dispatch_ensemble(
                                 this,
@@ -4506,6 +4529,7 @@ fn dispatch_site(
                                 &st.scratch,
                             )
                         });
+                        let r = crate::region::funnel_settle(r);
                         interp.leave_command_level();
                         return r;
                     }
@@ -4582,6 +4606,9 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if !skip_level {
                 interp.enter_command_level()?;
             }
+            // mem_epoch 区帧（census §4.1 族 1——dispatch_call builtin
+            // 命中臂）：settle Ok 臂 = 结果提升 + 整区回卷。
+            crate::region::region_frame_enter();
             let r = if dispatch_counts_level(name) {
                 interp.limits.call_depth += 1;
                 let r = f(interp, args);
@@ -4590,10 +4617,12 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else {
                 f(interp, args)
             };
+            let r = interp.fill_wrong_args(name, r);
+            let r = crate::region::funnel_settle(r);
             if !skip_level {
                 interp.leave_command_level();
             }
-            return interp.fill_wrong_args(name, r);
+            return r;
         }
     }
     dispatch_dynamic(interp, args)

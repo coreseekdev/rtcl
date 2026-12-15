@@ -459,6 +459,11 @@ impl Interp {
             // in here and dropped it at frame teardown).
             let frame = self.frames.last_mut().unwrap();
             if frame.level0.is_empty() && !level0_special {
+                // mem_epoch level0 守卫（census §4.1 族 6）：帧池驻缓冲跨
+                // 分派——本面按引用计克隆落地，`Clone for ValueInner` 的
+                // 克隆臂恒堆 + 位掩码清位（克隆即提升），区箱在此天然
+                // 零成本穿透为堆箱；直移面（无 clone 的落地路径）由变量
+                // 写守卫族覆盖。保持原形零新增分配（argswrap 热径）。
                 frame.level0.extend(cur.iter().cloned());
             }
 

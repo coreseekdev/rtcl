@@ -175,6 +175,21 @@ fn lookup_varname(message: &str) -> String {
 }
 
 impl Error {
+    /// 区批（specs/region-arena-census.md §4.3）：错误 Value 面的区载荷
+    /// 提升——`ControlFlow.value` 是 Error 唯一的 Value 载荷（TailCall =
+    /// Vec<String>、Suspend 无载荷、消息/errorInfo/errorCode 全 String/
+    /// Box<str>，天然堆上）。漏斗 Err 臂统一收口（region::funnel_settle
+    /// ）：在飞错误零区引用，比 census 的「捕获点提升」更保守——逐帧
+    /// 解码点（decode_proc_return/catch/try）无需各自挂钩。冷径：一次
+    /// 位测（区态值才付一次拷贝）。
+    pub(crate) fn promote_region_payloads(&mut self) {
+        if let Error::ControlFlow { value, .. } = self {
+            if let Some(v) = value {
+                v.promote_if_region();
+            }
+        }
+    }
+
     /// Create a syntax error
     pub fn syntax(msg: impl Into<String>, line: usize, col: usize) -> Self {
         Error::Syntax {

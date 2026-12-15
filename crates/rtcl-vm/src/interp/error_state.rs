@@ -421,6 +421,13 @@ impl ErrorState {
 
     /// `return` 的合并剩余选项（returnOpts）——catch 渲染消费。
     pub(crate) fn set_return_extra(&mut self, v: Vec<(String, Value)>) {
+        // mem_epoch 错误 Value 面守卫（census §4.3 专节）：return_extra
+        // 跨 ≥1 个命令边界活到 catch 渲染——逐值判别提升（幂等；漏斗
+        // Err 臂已提升的零成本穿透）。
+        let mut v = v;
+        for (_, val) in v.iter_mut() {
+            val.promote_if_region();
+        }
         self.return_extra = v;
     }
 

@@ -143,9 +143,18 @@ impl Interp {
         script: &str,
         cl_locs: Option<Rc<[u32]>>,
     ) -> Result<Value> {
+        // mem_epoch 脚本边界（census R6/§4.3 + 开放问题 1/5 的收口）：
+        // 入口记区帧栈基线，出口清场——漏斗 Err 臂冻结的区帧在此全部
+        // 丢弃（在飞错误载荷已在 Err 臂统一提升，冻结帧是纯垃圾；此
+        // 策略比 census 预言的「捕获点提升」更保守：unwind_subs/
+        // truncate_regions 的错误展开路径不存在子区提前回卷点可勘）。
+        // 顶层词装配的出生面也落在本边界的区帧里。
+        let base = crate::region::region_depth();
         // Script evaluation adds no `numLevels` (tclsh Tcl_EvalEx does
         // not bump it either); only the commands inside are counted.
-        self.eval_with_cl_inner(script, cl_locs)
+        let r = self.eval_with_cl_inner(script, cl_locs);
+        crate::region::region_truncate_to(base);
+        r
     }
 
     fn eval_with_cl_inner(
@@ -1270,7 +1279,12 @@ impl Interp {
         if !skip_level {
             self.enter_command_level()?;
         }
+        // mem_epoch 区帧（census §4.1 族 1 结果漏斗——树走查与 full 分派
+        // 路径的推点）：命令体归区构造 >16B 新鲜串 → 结果在 settle 的 Ok
+        // 臂提升回堆后整区回卷。
+        crate::region::region_frame_enter();
         let r = self.dispatch_values_inner(args);
+        let r = crate::region::funnel_settle(r);
         if !skip_level {
             self.leave_command_level();
         }

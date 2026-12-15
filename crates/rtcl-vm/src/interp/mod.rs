@@ -2350,7 +2350,11 @@ impl Interp {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                crate::interp::vm_exec::const_value(code, i as u32, s)
+                let v = crate::interp::vm_exec::const_value(code, i as u32, s);
+                // census R7：区档串塞进 const pool = 最可能的静默错误
+                // （编译期常量寿命 = 单元——池值必须恒堆）。debug 钉死。
+                debug_assert!(!v.is_region_payload(), "const pool 值带区载荷（R7）");
+                v
             })
             .collect();
         for &(idx, ref cl) in &code.const_cls {

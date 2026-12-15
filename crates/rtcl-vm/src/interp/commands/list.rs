@@ -799,7 +799,9 @@ fn concat_slow(args: &[Value]) -> Value {
         }
         result.push_str(trimmed);
     }
-    let v = Value::from_str(&result);
+    // mem_epoch 归区面（A2 N-parts 拼接——concat_values 增长臂的
+    // 慢径孪生）：结果新鲜串落区 bump。
+    let v = Value::from_string_fresh(result);
     v.mark_string_type();
     v
 }
@@ -881,7 +883,8 @@ pub fn cmd_join(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let list = strict_list(interp, &args[1])?;
     let sep = if args.len() == 3 { args[2].as_str() } else { " " };
     let result: String = list.iter().map(|v| v.as_str()).collect::<Vec<&str>>().join(sep);
-    Ok(Value::from_str(&result))
+    // mem_epoch 归区面（census §1.2 D4 serialize/join）。
+    Ok(Value::from_string_fresh(result))
 }
 
 /// lmap — Like foreach but collects body results into a list.

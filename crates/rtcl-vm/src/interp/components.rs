@@ -420,6 +420,12 @@ pub(crate) struct CoroState {
     /// 条件/循环体单元不置位（无帧归属——frameless 单元的完成不弹
     /// 帧）。mem::take 消费——信号永不跨单元泄漏。
     pub(crate) unit_frame_pending: bool,
+    /// C 栈忙深度（coro-suspend 批，tclsh 的非 yieldable 语境律）：
+    /// 无法提供挂起续体的 Rust 回调语境（lsort -command 比较器等）
+    /// 入场 +1 出场 -1；`yield`/`yieldto` 在深度 >0 时报
+    /// `cannot yield: C stack busy`（coroutine-7.4——挂起穿越会让
+    /// 宿主命令的迭代状态丢失，tclsh 同律禁 yield）。
+    pub(crate) c_stack_busy: u32,
     /// Rust 循环续体（coro-suspend 批）：while/for/foreach/lmap **分派
     /// 形**的迭代状态在体/条件挂起时保存于此，`Error::Suspend` 冻结时
     /// 随最内层字节码状态冻结（pc 退回分派 op——resume 重入该 op，
@@ -438,6 +444,7 @@ impl Default for CoroState {
             coro_suspend_park: None,
             unit_frame_pending: false,
             rust_resume: None,
+            c_stack_busy: 0,
         }
     }
 }

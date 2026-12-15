@@ -967,13 +967,16 @@ pub fn cmd_yield(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Err(Error::wrong_args_with_usage("yield", 1, args.len(), crate::interp::registry::usage("yield")));
         }
     };
-    // TIP 558（ooProp-5.1-5.4 钉形）：configure 的非 yieldable C 帧——
-    // 属性 getter/setter（经 `my <ReadProp…>` 调用）体内的挂起 = C 栈忙。
-    if interp.oo.prop_cfg_busy {
-        return Err(Error::Msg("cannot yield: C stack busy".to_string()));
-    }
     match interp.coro.coro_ctx.as_mut() {
         Some(ctx) => {
+            // TIP 558（ooProp-5.1-5.4 钉形）+ c_stack_busy 同律
+            // （coroutine-7.4）：非 yieldable 语境（configure 属性
+            // 帧/无续体的 Rust 回调——lsort -command 比较器等）禁
+            // yield——普通错误，可 catch。判序 = 协程语境在先（无
+            // 协程时 oracle 报 can only be called in a coroutine）。
+            if interp.oo.prop_cfg_busy || interp.coro.c_stack_busy > 0 {
+                return Err(Error::Msg("cannot yield: C stack busy".to_string()));
+            }
             ctx.pending = Some(Pending::Yield(value));
             // 挂起展开开始：停放位就位——展开途中各边界的 pop_cmd_frame
             // 改道入停放栈（协程帧链的 CmdFrame 随记录冻结，oo-22.3-6）。
@@ -1001,13 +1004,14 @@ pub fn cmd_yieldto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "command ?arg ...?",
         ));
     }
-    // TIP 558 同律（configure 非 yieldable C 帧——ooProp-5.x 面）。
-    if interp.oo.prop_cfg_busy {
-        return Err(Error::Msg("cannot yield: C stack busy".to_string()));
-    }
     let vals: Vec<Value> = args[1..].to_vec();
     match interp.coro.coro_ctx.as_mut() {
         Some(ctx) => {
+            // TIP 558 同律（configure 非 yieldable C 帧——ooProp-5.x
+            // 面）；c_stack_busy 同（coroutine-7.4）。判序同 cmd_yield。
+            if interp.oo.prop_cfg_busy || interp.coro.c_stack_busy > 0 {
+                return Err(Error::Msg("cannot yield: C stack busy".to_string()));
+            }
             ctx.pending = Some(Pending::YieldTo(vals));
             // 挂起展开开始：停放位就位（与 cmd_yield 同律）。
             if interp.coro.coro_suspend_park.is_none() {

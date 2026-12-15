@@ -455,10 +455,12 @@ impl<'a> ExprParser<'a> {
                 }
             } else if self.match_word_op("eq") {
                 let right = self.parse_relational()?;
-                left = Value::from_bool(left.as_str() == right.as_str());
+                // 空操作数快径（expr-52.1 律，与 op_str_eq 同源——oracle
+                // 的串比较对 canonical list × 空串操作数不落地串表示）。
+                left = crate::types::expr_ops::op_str_eq(&left, &right);
             } else if self.match_word_op("ne") {
                 let right = self.parse_relational()?;
-                left = Value::from_bool(left.as_str() != right.as_str());
+                left = crate::types::expr_ops::op_str_ne(&left, &right);
             } else if self.match_word_op("in") {
                 let right = self.parse_relational()?;
                 // tclsh 对 in/ni 右操作数做 list 解析(坏 list 报

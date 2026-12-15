@@ -230,7 +230,12 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             b'a' | b'A' => {
                 let arg = args.get(argi).ok_or_else(not_enough_args)?;
                 argi += 1;
-                arg.materialize_str_rep(); // 字节级读落地（rep 纯度面，pin5 then_binfmt）
+                // 纯 bytearray 输入走字节快径不落地（oracle 2026-12-15
+                // 钉形 binfmt = no string representation）；串值读落地
+                // （rep 纯度面，pin5 then_binfmt）。
+                if !arg.has_bytes_rep() {
+                    arg.materialize_str_rep();
+                }
                 let chars: Vec<char> = arg.as_str().chars().collect();
                 let count = if f.star { chars.len() } else { f.count.unwrap_or(1) };
                 if pos.saturating_add(count) > MAXOBJ {
@@ -727,7 +732,11 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() != 2 {
                 return Err(wrong_args_f(interp, "binary", "encode hex data"));
             }
-            args[1].materialize_str_rep(); // 字节级读落地（rep 纯度面）
+            // 纯 bytearray 输入不落地（oracle enc-hex = no string
+            // representation，2026-12-15 钉形）；串值读落地（rep 纯度面）。
+            if !args[1].has_bytes_rep() {
+                args[1].materialize_str_rep();
+            }
             check_latin1(interp, args[1].as_str())?;
             let data = string_to_bytes(args[1].as_str());
             let mut s = String::with_capacity(data.len() * 2);
@@ -746,7 +755,11 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let (maxlen, wrapchar) = parse_encode_opts(args, false)?;
-            args[args.len() - 1].materialize_str_rep(); // 字节级读落地（rep 纯度面）
+            // 纯 bytearray 输入不落地（oracle enc-b64/enc-uu = no
+            // string representation，2026-12-15 钉形）；串值读落地。
+            if !args[args.len() - 1].has_bytes_rep() {
+                args[args.len() - 1].materialize_str_rep();
+            }
             check_latin1(interp, args[args.len() - 1].as_str())?;
             let data = string_to_bytes(args[args.len() - 1].as_str());
             let encoded = base64_encode(&data);
@@ -762,7 +775,11 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let (line_length, wrapchar) = parse_encode_opts(args, true)?;
-            args[args.len() - 1].materialize_str_rep(); // 字节级读落地（rep 纯度面）
+            // 纯 bytearray 输入不落地（oracle enc-b64/enc-uu = no
+            // string representation，2026-12-15 钉形）；串值读落地。
+            if !args[args.len() - 1].has_bytes_rep() {
+                args[args.len() - 1].materialize_str_rep();
+            }
             check_latin1(interp, args[args.len() - 1].as_str())?;
             // Bytes of raw data encoded per line (line_length includes the
             // leading count character).
@@ -953,7 +970,12 @@ fn binary_decode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "base64" => decode_base64(input, strict)?,
         _ => decode_uuencode(input, strict)?,
     };
-    Ok(Value::from_str(&bytes_to_string(&bytes)))
+    // 结果 = bytearray 表示（oracle 逐字节钉形 2026-12-15：binary
+    // decode 输出 = "value is a bytearray ... no string
+    // representation"——from_bytes 串面 = 逐字节 Latin-1（bytes_to_string
+    // 同值域），字符串可见面不变；rep 纯度位由构造器钉（mark_no_str_rep），
+    // string_shimmer_tails91 探针门）。
+    Ok(Value::from_bytes(bytes))
 }
 
 fn invalid_hex_digit(c: u8, pos: usize) -> Error {

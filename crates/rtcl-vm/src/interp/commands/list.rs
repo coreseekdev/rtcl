@@ -376,6 +376,12 @@ pub fn cmd_llength(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some(n) = args[1].lazy_len() {
         return Ok(Value::from_int(n as i64));
     }
+    // 空串快径（tclListObj.c:2045 `bytes == &tclEmptyString` 对位，
+    // oracle 2026-12-15 钉形：`llength ""` 不转 list——其余 list 族命令
+    // 照常 SetListFromAny，无此豁免）。
+    if args[1].is_unparsed_empty_str() {
+        return Ok(Value::from_int(0));
+    }
     let list = strict_list_cow(interp, &args[1])?;
     Ok(Value::from_int(list.len() as i64))
 }

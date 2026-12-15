@@ -46,8 +46,15 @@ fn decompose_char(c: char, compat: bool, out: &mut Vec<char>) {
         }
         return;
     }
-    let table: &[(u32, &str)] = if compat { DECOMP_NFKD } else { DECOMP_NFD };
-    if let Some(d) = binary_get(table, cp) {
+    // NFKD table holds only compatibility differences; every other
+    // canonical decomposition still lives in DECOMP_NFD, so try the
+    // compatibility table first and fall back to the canonical one.
+    let found = if compat {
+        binary_get(DECOMP_NFKD, cp).or_else(|| binary_get(DECOMP_NFD, cp))
+    } else {
+        binary_get(DECOMP_NFD, cp)
+    };
+    if let Some(d) = found {
         for dc in d.chars() {
             decompose_char(dc, compat, out);
         }
@@ -103,14 +110,9 @@ fn compose(s: Vec<char>) -> String {
             char::from_u32(S_BASE + s_index * T_COUNT)
         } else if s_range.contains(&last_cp)
             && (last_cp - S_BASE) % T_COUNT == 0
-            && v_range.contains(&cp)
+            && (T_BASE + 1..T_BASE + T_COUNT).contains(&cp)
         {
-            Some(char::from_u32(last_cp + (cp - V_BASE) * T_COUNT).unwrap())
-        } else if s_range.contains(&last_cp)
-            && (last_cp - S_BASE) % T_COUNT != 0
-            && (T_BASE..T_BASE + T_COUNT).contains(&cp)
-        {
-            Some(char::from_u32(last_cp + (cp - T_BASE) + 1).unwrap())
+            Some(char::from_u32(last_cp + (cp - T_BASE)).unwrap())
         } else {
             None
         };
@@ -121,9 +123,9 @@ fn compose(s: Vec<char>) -> String {
         }
         let cc = ccc_of(cp);
         let pair = COMPOSE
-            .iter()
-            .find(|&&(a, b, _)| a == starter_char as u32 && b == cp)
-            .map(|&(_, _, c)| c);
+            .binary_search_by(|&(a, b, _)| (a, b).cmp(&(starter_char as u32, cp)))
+            .ok()
+            .map(|i| COMPOSE[i].2);
         match pair {
             Some(composed) if last_class < cc || last_class == 0 => {
                 out[starter_pos] = char::from_u32(composed).unwrap();

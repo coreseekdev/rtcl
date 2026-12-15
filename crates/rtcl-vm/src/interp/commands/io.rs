@@ -963,8 +963,26 @@ fn tcl_win_root(path: &str) -> (TclPathType, String, usize) {
     (TclPathType::Relative, String::new(), p)
 }
 
+/// TclFSNonnativePathType 对内建 `//zipfs:/` 卷的匹配（TclGetPathType 先于
+/// 原生解析走此路；卷列表为 `//zipfs:/`，长度 9；前缀匹配失败但长 ≥9 且
+/// 前 7 字节 `//zipfs` 命中时返回 volume-relative，卷名 `//zipfs:`）。
+fn tcl_zipfs_volume_root(path: &str) -> Option<(TclPathType, String, usize)> {
+    if path.len() >= 9 && path.starts_with("//zipfs") {
+        if path.starts_with("//zipfs:/") {
+            Some((TclPathType::Absolute, "//zipfs:/".to_string(), 9))
+        } else {
+            Some((TclPathType::VolumeRelative, "//zipfs:".to_string(), 8))
+        }
+    } else {
+        None
+    }
+}
+
 /// TclpGetNativePathType + root string/tail offset for joining and splitting.
 fn tcl_path_type_root(path: &str, win: bool) -> (TclPathType, String, usize) {
+    if let Some(z) = tcl_zipfs_volume_root(path) {
+        return z;
+    }
     if win {
         return tcl_win_root(path);
     }
@@ -985,6 +1003,28 @@ fn tcl_path_type_root(path: &str, win: bool) -> (TclPathType, String, usize) {
 
 fn tcl_split_path(path: &str, win: bool) -> Vec<String> {
     let mut out = Vec::new();
+    // Tcl_FSSplitPath：非原生绝对路径（`//zipfs:/...`）由 VFS 分支拆——
+    // 首元素 = 卷名（含尾斜杠 `//zipfs:/`），余下按 `/` 分。
+    if let Some((ptype, root, rest)) = tcl_zipfs_volume_root(path) {
+        if ptype == TclPathType::Absolute {
+            out.push(root);
+            let b = path.as_bytes();
+            let mut p = rest.min(b.len());
+            while p < b.len() {
+                let start = p;
+                while p < b.len() && b[p] != b'/' {
+                    p += 1;
+                }
+                if p > start {
+                    out.push(path[start..p].to_string());
+                }
+                if p < b.len() {
+                    p += 1;
+                }
+            }
+            return out;
+        }
+    }
     if !win {
         let b = path.as_bytes();
         let mut p = 0usize;
@@ -1063,50 +1103,48 @@ fn tcl_native_join_path(prefix: &mut String, joining: &str, win: bool) {
     if p.is_empty() {
         return;
     }
-    let bytes = p.as_bytes();
     if !win {
-        if !prefix.is_empty() && !prefix.ends_with('/') {
+        if !prefix.is_empty() && !prefix.ends_with('/') && prefix != "//zipfs:" {
             prefix.push('/');
         }
         let mut needs_sep = false;
-        let mut i = 0usize;
-        while i < bytes.len() {
-            if bytes[i] == b'/' {
-                while i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                    i += 1;
+        let mut it = p.chars().peekable();
+        while let Some(ch) = it.next() {
+            if ch == '/' {
+                while it.peek() == Some(&'/') {
+                    it.next();
                 }
-                if i + 1 < bytes.len() && needs_sep {
+                if it.peek().is_some() && needs_sep {
                     prefix.push('/');
                 }
             } else {
-                prefix.push(bytes[i] as char);
+                prefix.push(ch);
                 needs_sep = true;
             }
-            i += 1;
         }
     } else {
         if !prefix.is_empty()
             && !prefix.ends_with('/')
             && !prefix.ends_with('\\')
             && !prefix.ends_with(':')
+            && prefix != "//zipfs:"
         {
             prefix.push('/');
         }
         let mut needs_sep = false;
-        let mut i = 0usize;
-        while i < bytes.len() {
-            if tcl_is_win_sep(bytes[i]) {
-                while i + 1 < bytes.len() && tcl_is_win_sep(bytes[i + 1]) {
-                    i += 1;
+        let mut it = p.chars().peekable();
+        while let Some(ch) = it.next() {
+            if ch == '/' || ch == '\\' {
+                while matches!(it.peek(), Some('/') | Some('\\')) {
+                    it.next();
                 }
-                if i + 1 < bytes.len() && needs_sep {
+                if it.peek().is_some() && needs_sep {
                     prefix.push('/');
                 }
             } else {
-                prefix.push(bytes[i] as char);
+                prefix.push(ch);
                 needs_sep = true;
             }
-            i += 1;
         }
     }
 }
@@ -1182,6 +1220,37 @@ fn tcl_file_tail(path: &str, win: bool) -> String {
 pub(crate) fn normalize_file_path(interp: &mut Interp, path: &str) -> String {
     if path.is_empty() {
         return String::new();
+    }
+    if interp.virtual_platform_windows {
+        // 虚拟 Windows 平台（testsetplatform windows）：绝对路径按
+        // TclFSNormalizeAbsolutePath 语义做词法归一——卷根不可被 `..`
+        // 穿越，反斜杠转正斜杠；`C:/../bar` → `C:/bar`。
+        if let Some((ptype, root, rest)) = tcl_zipfs_volume_root(path)
+            .or_else(|| Some(tcl_win_root(path)))
+        {
+            if ptype == TclPathType::Absolute {
+                let mut comps: Vec<&str> = Vec::new();
+                for c in path[rest.min(path.len())..].split(['/', '\\']) {
+                    match c {
+                        "" | "." => {}
+                        ".." => {
+                            comps.pop();
+                        }
+                        other => comps.push(other),
+                    }
+                }
+                let tail = comps.join("/");
+                let mut out = root;
+                if !tail.is_empty() {
+                    if !out.ends_with('/') {
+                        out.push('/');
+                    }
+                    out.push_str(&tail);
+                }
+                // C:/ drive root 保持尾斜杠（root 已带）；UNC 根不带。
+                return out;
+            }
+        }
     }
     let cwd = interp.host.host_fs.pwd();
     let raw = if path.starts_with('/') || cwd.is_empty() {
@@ -1560,57 +1629,27 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str(&path[..cut]))
         }
         "split" => {
-            let p = std::path::Path::new(path);
-            let parts: Vec<Value> = p.components()
-                .map(|c| Value::from_str(c.as_os_str().to_str().unwrap_or("")))
+            let parts: Vec<Value> = tcl_split_path(path, path_win)
+                .into_iter()
+                .map(|c| Value::from_str(&c))
                 .collect();
             Ok(Value::from_list(&parts))
         }
         "join" => {
-            // tclPathObj.c TclJoinPath：绝对词重启（unix = 词首 '/'），
-            // 其余逐词加分隔符拼接；末词**尾分隔符剥除**（词非纯分隔符
-            // 时——`file join [pwd] foo/` 无尾分隔符 = filesystem-10.1
-            // oracle 钉形 2026-12-14；`a/ b` 中段分隔符保留单发）。
-            let mut parts: Vec<String> = Vec::new();
+            // TclJoinPath: 先保留首词 path 的 norm 形（
+            // filesystem-1.52 `set x ///foo; file normalize $x; file join
+            // $x bar` = /foo/bar 钉形），再走 TclpGetNativePathType /
+            // TclpNativeJoinPath 语义。
+            let mut parts: Vec<String> = Vec::with_capacity(args.len() - 2);
             for (ai, a) in args[2..].iter().enumerate() {
-                // path 表示头词用 **norm 形**（tclPathObj.c join 于 path
-                // 对象走 normPathPtr——filesystem-1.52 `set x ///foo;
-                // file normalize $x; file join $x bar` = /foo/bar 钉形；
-                // 可见 string 仍 ///foo 不变）。
                 let w = if ai == 0 {
                     a.path_norm().unwrap_or_else(|| a.as_str().to_string())
                 } else {
                     a.as_str().to_string()
                 };
-                if w.starts_with('/') {
-                    parts = vec![w];
-                } else {
-                    parts.push(w);
-                }
+                parts.push(w);
             }
-            let mut joined = String::new();
-            let n = parts.len();
-            for (i, w) in parts.iter().enumerate() {
-                let mut seg: &str = w;
-                if i + 1 == n {
-                    let only_seps = !seg.is_empty() && seg.chars().all(|c| c == '/');
-                    if !only_seps {
-                        while seg.ends_with('/') {
-                            seg = &seg[..seg.len() - 1];
-                        }
-                    }
-                }
-                if i > 0
-                    && !joined.is_empty()
-                    && !joined.ends_with('/')
-                    && !seg.is_empty()
-                    && !seg.starts_with('/')
-                {
-                    joined.push('/');
-                }
-                joined.push_str(seg);
-            }
-            Ok(Value::from_str(&joined))
+            Ok(Value::from_str(&tcl_join_path(&parts, path_win)))
         }
         "nativename" => {
             if path_win {

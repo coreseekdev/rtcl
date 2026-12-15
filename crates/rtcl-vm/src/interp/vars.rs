@@ -3701,8 +3701,7 @@ impl Interp {
     ) -> Option<Option<R>> {
         if has_ns_sep(name)
             || name.contains('(')
-            || self.trace.n_trace_hosts != 0
-            || self.var_arena.root().link_count() != 0
+            || (self.trace.n_trace_hosts != 0 && self.trace_set_of(name).is_some())
         {
             return None;
         }
@@ -3745,7 +3744,7 @@ impl Interp {
                     //   COW 克隆，顶层 dict set/lappend/append 退化 O(N²)）；
                     //   直接经 global_cell 原地修改全局唯一所有权格，槽维持 unset
                     //   （后续 LoadLocal 回落全局拉新、flush 跳过 unset 槽）。
-                    if self.var_arena.root().link_count() != 0 {
+                    if self.var_arena.root().link_of(name).is_some() {
                         return None;
                     }
                     if !self.arrays_env_only && self.global_is_array(name) {
@@ -3797,10 +3796,10 @@ impl Interp {
                 None => frame_local_get_mut(frame, name).map(|cell| f(cell)),
             }
         } else {
-            if self.var_arena.root().link_count() != 0 {
-                return None;
-            }
             if self.syms.borrow().get(self.current_namespace) == "::" {
+                if self.var_arena.root().link_of(name).is_some() {
+                    return None;
+                }
                 if !self.arrays_env_only && self.global_is_array(name) {
                     return None;
                 }
@@ -3814,6 +3813,9 @@ impl Interp {
                 let cns = self.syms.borrow().get(self.current_namespace).to_string();
                 stack_ns_key(&cns, name, &mut buf)
             }?;
+            if self.var_arena.root().link_of(key).is_some() {
+                return None;
+            }
             if !self.arrays_env_only && self.global_is_array(key) {
                 return None;
             }
@@ -3848,8 +3850,7 @@ impl Interp {
         f: impl FnMut(&mut Value) -> Option<R>,
     ) -> Option<Option<R>> {
         if name.contains('(')
-            || self.trace.n_trace_hosts != 0
-            || self.var_arena.root().link_count() != 0
+            || (self.trace.n_trace_hosts != 0 && self.trace_set_of(name).is_some())
         {
             return None;
         }
@@ -3912,6 +3913,18 @@ impl Interp {
     /// declined (it returns `None` — the link arm is then NOT tried,
     /// exactly as the old raw-&mut resolver behaved).
     pub(crate) fn with_dict_slot<R>(
+        &mut self,
+        name: &str,
+        f: impl FnMut(&mut Value) -> Option<R>,
+    ) -> Option<R> {
+        self.with_var_slot_any(name, f)
+    }
+
+    /// Generic in-place mutation slot: ordinary local/global cell first,
+    /// else a proc `variable` namespace link or qualified eval name (the
+    /// same resolver `dict set` uses).  Used by lappend/append so list/string
+    /// accumulation through `variable` declarations stays linear.
+    pub(crate) fn with_var_slot_any<R>(
         &mut self,
         name: &str,
         mut f: impl FnMut(&mut Value) -> Option<R>,

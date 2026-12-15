@@ -451,7 +451,7 @@ pub fn cmd_lappend(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // not a list rep — the strict parse there owns its errors.
     if args.len() >= 3 {
         // D1 步骤 1：with_var_slot（全局臂双写 arena + 镜像重放）。
-        if let Some(v) = interp.with_var_slot(var_name, |cell| {
+        if let Some(v) = interp.with_var_slot_any(var_name, |cell| {
             let items = cell.as_list_mut()?;
             for arg in &args[2..] {
                 items.push(arg.clone());

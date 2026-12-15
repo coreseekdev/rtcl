@@ -1220,6 +1220,18 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Reflected channels (chan create) read through their handler script.
     if let Some(line_opt) = reflected_gets(interp, chan_id)? {
+        let line_opt = if let Some(t) = interp.transforms.get(chan_id).cloned() {
+            if t.methods.iter().any(|m| m == "read") {
+                match line_opt {
+                    Some(s) => Some(transform_through_read(interp, &t, &s)?),
+                    None => None,
+                }
+            } else {
+                line_opt
+            }
+        } else {
+            line_opt
+        };
         return finish_gets(interp, args, line_opt.as_deref());
     }
 
@@ -5129,6 +5141,34 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(chan_not_found(interp, chan_id));
     }
     if interp.transforms.remove(chan_id).is_some() {
+        // Removing a transform layer drops the data buffered through it
+        // (Tcl's transform queue); a reflected base channel re-arms its
+        // watch interest so a pending readable interest can trigger again.
+        if let Some(info) = interp.reflected.get_mut(chan_id) {
+            info.read_buf.clear();
+        }
+        if interp.reflected.contains_key(chan_id) {
+            let h = interp.channels.handlers_of(chan_id);
+            let mut mask = 0u8;
+            mask |= u8::from(!h.read.is_empty());
+            mask |= u8::from(!h.write.is_empty()) << 1;
+            let watch = interp.reflected.get(chan_id).map(|i| {
+                (
+                    i.prefix.clone(),
+                    i.handle.clone(),
+                    i.methods.iter().any(|m| m == "watch"),
+                    i.watch_mask,
+                )
+            });
+            if let Some((prefix, handle, has_watch, old_mask)) = watch {
+                if has_watch && old_mask != 0 {
+                    if let Some(info) = interp.reflected.get_mut(chan_id) {
+                        info.watch_mask = mask;
+                    }
+                    reflected_watch_invoke(interp, &prefix, &handle, &reflected_mask_string(mask));
+                }
+            }
+        }
         return Ok(Value::empty());
     }
     // 原生 zlib 变换：解包一层（定稿输出写回内层）。解包前排空输出

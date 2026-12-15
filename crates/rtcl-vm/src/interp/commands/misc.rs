@@ -424,8 +424,39 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "tonfkc" => rtcl_unicode::normalize::NormalizeForm::Nfkc,
         _ => rtcl_unicode::normalize::NormalizeForm::Nfkd,
     };
+    let mut input = args[i].as_str().to_string();
+    let mut first_surrogate: Option<(usize, u32)> = None;
+    for (idx, c) in input.chars().enumerate() {
+        if let Some(sur) = rtcl_unicode::surrogate_from_internal(c) {
+            if first_surrogate.is_none() {
+                first_surrogate = Some((idx, sur));
+            }
+        }
+    }
+    if let Some((idx, sur)) = first_surrogate {
+        if profile == "strict" {
+            super::list::set_error_code(
+                interp,
+                "TCL ENCODING ILLEGALSEQUENCE",
+            );
+            return Err(Error::runtime(
+                format!("unexpected character at index {}: 'U+{:06X}'", idx, sur),
+                crate::error::ErrorCode::Generic,
+            ));
+        }
+        input = input
+            .chars()
+            .map(|c| {
+                if rtcl_unicode::surrogate_from_internal(c).is_some() {
+                    '\u{FFFD}'
+                } else {
+                    c
+                }
+            })
+            .collect();
+    }
     Ok(Value::from_str(&rtcl_unicode::normalize::normalize(
-        args[i].as_str(),
+        &input,
         form,
     )))
 }
@@ -3013,7 +3044,7 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // traces `set_var` fires.
     // D1 步骤 1：with_var_slot（全局臂双写 arena + 镜像重放——闭包
     // 逐 arg 追加、对 args 纯读，重放确定性成立）。
-    if let Some(v) = interp.with_var_slot(var_name, |slot| {
+    if let Some(v) = interp.with_var_slot_any(var_name, |slot| {
         let mut in_place = true;
         for arg in &args[2..] {
             if !slot.append_str_in_place(arg.as_str()) {

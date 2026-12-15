@@ -5199,14 +5199,16 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let chars: Vec<char> = s.chars().collect();
             let starts = rtcl_unicode::grapheme::cluster_starts(&chars);
             let gr_len = starts.len();
-            let first = super::list::parse_tcl_index(args[3].as_str(), gr_len)
+            let first_raw = super::list::parse_tcl_index(args[3].as_str(), gr_len)
                 .ok_or_else(|| Error::Msg(format!("bad index \"{}\"", args[3].as_str())))?;
-            let mut last = super::list::parse_tcl_index(args[4].as_str(), gr_len)
+            let last_raw = super::list::parse_tcl_index(args[4].as_str(), gr_len)
                 .ok_or_else(|| Error::Msg(format!("bad index \"{}\"", args[4].as_str())))?;
-            if last >= gr_len as i64 {
-                last = gr_len as i64 - 1;
-            }
-            if first >= gr_len as i64 || last < first {
+            // tclGrapheme range 走 TclGetIntForIndex 夹取语义（同 lrange）：
+            // first<0 → 0；last≥len-1 截到末元素；空串/反向/越界 → 空串。
+            // 负 first 不得直接下转 usize（曾 usize::MAX 越界 panic）。
+            let first = first_raw.max(0);
+            let last = last_raw.min(gr_len as i64 - 1);
+            if first > last || first >= gr_len as i64 {
                 return Ok(Value::empty());
             }
             let fs = starts[first as usize];

@@ -361,7 +361,14 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
         let e = elems[i].clone();
         let bytes = e.as_bytes();
         let first = if bytes.is_empty() { b' ' } else { bytes[0] };
-        let p: &str = if bytes.is_empty() { "" } else { &e[1..] };
+        // 首字节可能属于多字节 UTF-8 字符：只有 ASCII 首字节才能做
+        // `&e[1..]` 字符边界切片（原实现遇 'À' 等直接 panic）。重定向
+        // 语法只认 ASCII 首字节，非 ASCII 走 default 原样保留。
+        let p: &str = if bytes.first().is_some_and(|b| b.is_ascii()) {
+            &e[1..]
+        } else {
+            ""
+        };
         let mut skip = 0usize;
         match first {
             b'|' => {

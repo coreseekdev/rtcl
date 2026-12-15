@@ -211,13 +211,16 @@ pub(crate) fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Valu
             n
         }
     });
-    // tclsh 在目标解释器的**全局**上下文求值别名目标词（别名在
-    // `namespace eval a` 内调用时 `y -> x` 仍解析 ::x，trace-21.11）。
-    let saved_ns = std::mem::replace(&mut interp.current_namespace, interp.ns_root);
+    // tclsh 别名目标词在**全局**命名空间查找（`namespace eval a` 内调用
+    // `y -> x` 仍解析 ::x，trace-21.11），但目标命令**执行期**保留调用方
+    // 的 current_namespace / 变量语境（`namespace eval ns { set x 7;
+    // interp alias {} g {} set; g x }` 必须读 ns::x；别名内建目标变量
+    // 解析、别名→命令变量名传参等均依赖）。cmd_lookup_ns 正是「查找用
+    // 覆盖 ns、执行回调用方 ns」的既有机制。
     let saved_in = interp.cmd_lookup_in.take();
     let saved_lookup_ns = interp.cmd_lookup_ns.take();
+    interp.cmd_lookup_ns = Some(interp.ns_root);
     let r = interp.dispatch_values(&full_args);
-    interp.current_namespace = saved_ns;
     interp.cmd_lookup_in = saved_in;
     interp.cmd_lookup_ns = saved_lookup_ns;
     let is_root_rw = saved_rw.is_none();

@@ -178,6 +178,7 @@ Tk/nsh 功能面。
 - [x] **string shimmer**（46352e57）：char 级 10 子命令 SetStringFromAny（list/dict/path→string 整对象转换）——探针 string_shimmer91、failed 288；残面三件（bytearray repr 渲染/string→list 反向/imm int）已下发 rep-shimmer-tails 批。
 - [x] **lseq-series**（8be96b18）：arithseries rep + 保真传播——lseq 18→0（130/0）、failed 270、unit 947。
 - [x] **interp-gamma2**（8c8d98aa）：interp limit 全实现 + 别名/删除边界律——interp 64→4（355/31/4）、failed 210；余 34.4-34.7 记录。
+- [x] **顶层 const 槽值落全局**：top_slots_refresh_const_aliases 置 aliased 时转移非空槽值（`const x 0; puts $x` 顶层读修复）；unit 947、probes 基线、var/info/interp 保持。
 - [x] **interp-34.4-34.7 残面**（af589fbb 后续）：CmdSite::count_cmd（内联 for 头/起始脚本不计）+ limit 后置检查（dispatch 完成点）+ exceeded 位清除律——interp 359/0（34.4-34.7 清零）、acceptance failed 206、info 283/0。
 - [x] **rep-shimmer-tails + 合并后修复**（b99d23be→9c3bf8a4、af589fbb）：bytearray repr 渲染 / string→list 反向 SetListFromAny / 撤 PushInt；修复批补 uplevel 单参 list 快径（uplevel 57/0）、interp eval numLevels==0 gate（safe 142/5）、数值 shimmer 缓存+canonicalize+incr 堆 Int→imm（bench 无回退）、boundaries 错误码单源化；acceptance failed=210、err=20（clock/io 超时@load，solo 全过）、unit 947、probes 632/1、bench 8 OK。
 - [x] **P1+β / N1 / F2 / G2 / H2 / IO2 / SV / string-faces / 事件环路重构**：详见 ARCH-TODO §收官轮一行账。

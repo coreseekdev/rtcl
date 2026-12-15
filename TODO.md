@@ -15,6 +15,16 @@
 > （arithseries 表示保真）→ 后续任务书（非终态）。同轮 load 静态臂整链
 > （9fed2c7f）：load.test 30/0 全绿、package 401/1（余 3.54 = coroutine
 > 面）、ioCmd 3→0；区域分配器普查批已合（specs/region-arena-census.md）。
+> **N2 轮（2026-12-15 合入 19b23a47）**：util 67→0、msgcat 15→0、
+> icu 52→0（三套件 oracle 同分）、encoding 25→1（余 24.3 = std 通道
+> lazy-std 面 oracle skip 归因）；icu_ffi.rs = tclIcu.c 对应物（FFI
+> unix 非 wasm 门 = wasm 门控范本）。**P3 轮（845ef04b）**：offset+len
+> 视图 + 短径截断，分配收益 −25/−20/−12.5/−33%，bench 8 OK；wasm32
+> 布局可移植化（905ef3ab）。**ffi-unify 轮（c0a06801）**：动态面统一
+> 抽象（静态/dynmod/dlopen 三后端谓词单源）+ wasm 链接真因（N3 波
+> exec/env 门缺失）三轨 check 0 error。acceptance failed **635→310**
+> （err=19 ≤24），GATE-RED 0，unit 930/930。运行中：区域分配器实现批
+> （feat/region-arena 窄区首期形，diskquota 事故清 80G 后续跑）。
 > **性能杠杆排序（用户裁定 2026-12-14，ARCH-TODO §性能杠杆排序行）**：
 > 1. P3 字符串共享/COW（P2 后启动，最大杠杆）；2. VarMap Rc 键（哈希探针减负）；
 > 3. Tier1 覆盖面扩展；4. wasm 分配器调优。5. **tracing GC = 排除**（tclsh 本体

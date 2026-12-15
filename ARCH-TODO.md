@@ -64,6 +64,29 @@
 | 大项 | JIT 重启（TASK-JIT-WASM.md）；**表示层共享（用户已批准 2026-12-14，P3）**：Value 字符串共享（offset+len 子串视图/写时物化/lazy HostStr）+ VarMap Rc 键——零行为面，每阶段 bench 数据入账；**字段消减批（2026-12-15 蓝图，候 P3 后批次序域4→域1→域2→域3）**：P2 蓝图四域不止迁移——① 派生消除（cmd_cache_len 自 cmd_cache.len() 派生；num_levels 候帧栈深度核验）② 同生命周期合并（域3 cur_*/line_*/abs 族 ~10 字段 → 单 CurCmdCtx 结构：ctx_guard 守卫变一次结构体拷贝=热路径更省；域4 pending_exit/pending_bg_dumps/pending_bg_errors → ExitState、dyn_modules+static_loaded → DynLoadState）③ 表归一（command_categories+command_meta 与 CMD_TABLE 三处重复 → 单描述符表；array_stamps 折入 array_searches 值侧）。四域 ~69 → 预期 ~45；域3 = P4 级（tclInt.h ExecContext/CallFrame 聚合形对应物），与 bench 同步裁决，候 P3 合并（mod.rs 单写者纪律） | 独立批，bench 数据驱动 |
 | 性能杠杆排序（用户裁定 2026-12-14） | **1. P3 字符串共享/COW**（最大杠杆——对齐 tclsh Tcl_Obj 共享模型，P2 后启动）；**2. VarMap Rc 键**（哈希探针减负，bench 数据驱动）；**3. Tier1 覆盖面扩展**（编译器折叠面）；**4. wasm 分配器调优**（分配器选型，非语言层改动）。**5. tracing GC = 用户裁定排除**：tclsh 本体即 refCount（Tcl_Preserve/Release，无 tracing GC——对齐其内部模型）；rtcl 作为 Rust 代码 move 语义已消大半 rc 流量（C tclsh 的 incr/decr rtcl 用 move 免费获得）；wasm 上 tracing GC 堆高水位不回缩 vs rc 即时释放（4GB 硬上限平台对峰值驻留敏感）；停顿（无线程增量）在交互 REPL 用户可见；全 Value 消费面重写月级成本不修任何行为面。**测量闭环**：P3 落地后分配剖析（native heaptrack/massif 看 alloc+rc 流量占比）——<10% 议题关闭；>30% 且 P3 后仍主导 → 评估**区域分配器**（per-epoch arena：命令结果进区域、命令结束整区回收——无 tracing 无停顿的 bump 分配混合方案，非 tracing GC）。**区域分配器 = 用户裁定批准执行（2026-12-15）**：per-epoch arena（命令结果进区域、命令结束整区回收，bump 分配速度——LuaJIT 类实现的实际做法）；执行序 = 普查/设计批先行（分配点/逃逸点清单、epoch 边界候选：命令分派 vs proc 调用 vs 语句、逃逸提升机制 = 跨边界值拷出/提升的写屏障面、与 P3 表示层共享的接口勘定——区域回收不得撕毁共享视图），实现批候 P3 合并后落地（剖析数据为设计输入非决策门）。oracle 对应面 = tclObj.c/tclThreadAlloc.c 分配器层（C 侧实现层，约束②合规） | 性能批，bench+剖析数据驱动；普查批与 P3 并行（只读不碰 crates/），实现批候 P3 |
 
+### N2 轮已合入（feat/n2-util-icu-msgcat @ 9a5584e6×6 提交，19b23a47 合入 2026-12-15）
+
+- **icu 面 = tclIcu.c 对应物**（icu_ffi.rs 新建）：库名环（libicuuc/libicui18n 同版 79..60）+ 裸名→名_NN 粘性律 + detect/converters/normalize/convertto-from 六命令 + FFI 按 **unix 非 wasm 门控**（rtcl-wasm 可编译——wasm 门控范本）；icu.test 52→**0**（58/0 oracle 同分，本机 ICU 78 同源逐字节）。
+- **vars 相对限定名 9.1 律**：proc 帧读**定义 ns**（8.6 全局根形退役）——合流时调度方 oracle 四语境探针裁决（proc 帧/ns eval 体/顶层三面分根），并回补 N1 数组元素键守卫（split_array_ref base）。
+- **msgcat 15→0**（135/0 oracle 同分：interp `::ns::path` 短名调用绑定/相对 ns 变量/arity 头词调用形）、**util 67→0**（462/0 同分：binary format 宽位/scan u 旗 bignum/NaN 载荷）、**encoding 25→1**（余 24.3 = std 通道 lazy-std 面，oracle skip 归因）、testbytestring 双表示取 from_string_bytes 形（cp1252 裸尾字节律 = encoding-24.17 钉形）+ **C0 80 Modified-UTF-8 NUL 特例臂补齐**（utf-1.2 钉形，N2×N3 合流 union）。
+- 合流冲突五块（19b23a47 提交注）：vars 根律探针裁决 union / call.rs 头词链 union（synthetic_method→调用词→proc_name）/ testbytestring 构造器取一+补臂 / interp_cmd 短名先试+.sub. 路由。
+- 门禁：acceptance failed 310（N2 前 521）、GATE-RED 0；unit 922、run 97、sweep 0、probes 624/1、fuzz 4、crash 134、stdlib 21、bench 8 OK、chan 42、clock 3/0。
+
+### P3 轮已合入（feat/p3-repr-sharing @ 00b4207c×4 提交，845ef04b 合入 2026-12-15）
+
+- **Value offset+len 子串视图**（阶段 1）：共享冻结缓冲 FrozenStrBuf（手写 rc，原地冻结 reinterpret = 头同构前提）+ STR_TAG_VIEW 视图态 + 写时物化（materialize 冷径）；**短径截断**（阶段 1b：≤16B 子串内联拷贝零载荷分配）；阶段 2（VarMap Rc 键）/阶段 3（lazy HostStr）核验为既有批已覆盖。
+- **分配收益**（alloc_views.sh 四负载）：−25% / −20% / −12.5% / −33%；bench 8 项 OK（无回退）；acceptance failed 310 零变化。
+- 勘定移交：specs/P3-REPR-SHARING.md §6（lindex 串形大列表 O(N²)、动态下标扁平名临时串等越界发现）。
+- **wasm32 布局可移植化（905ef3ab，调度方合流后补）**：FrozenStrBuf 去显式 `_pad`（自然对齐下 64/32 位头同构——显式 pad 在 32 位撑爆同构，冻结 reinterpret 槽位漂移 = 视图长度真错）+ ViewStr 断言关系形（off 紧随指针宽/len = off+4，写读全走 repr(C) 字段面）+ 头 = 3×usize 断言。wasm check 修前 4×E0080 → 0 error。
+
+### ffi-unify 轮已合入（feat/ffi-unify @ 9605456a，c0a06801+905ef3ab 合入 2026-12-15）
+
+- **动态面统一抽象**（用户裁定）：`load` 单 front 三后端——静态注册表（目标无关）/ host-declared dynmod（wasm 主机制）/ native dlopen（`native_dlopen_available()` 谓词单源 = unix 且非 wasm32）；统一错误臂 24 形矩阵探针（load_unify_shapes）oracle 逐字节。
+- **wasm 链接失败真因修正**：非 c99.rs dlopen（wasm target 无 unix family，`cfg(unix)` 本已排除）——是 N3 波两处 feature 门缺失（channel.rs 管线方法无条件引 exec 面/vars.rs 无条件调 env 面），补 `#[cfg(feature)]` 门；c99 门形对齐 icu_ffi（防未来 wasi 系打 unix 旗）。三轨 wasm check 0 error + node test.js 26/0。
+- oracle 形钉正 5 处：load `/nonexistent/` prefix 猜测末元素律、unload NEVERLOADED errorCode、unload bad option 窗、load -bogus errorCode 选项词、unload -- fileName 取位。
+- 未修（记录）：GetIndexFromObj unique-prefix 匹配（`load -glob` 接受 `-global` 唯一前缀——通用律，超本批范围）。
+- 过程事故：系统负载峰值 10+（并行 agent 无界 cargo test）+ 磁盘配额耗尽 → 全会话 shell 层损伤（exit 1 无输出）；清六 worktree target + 主 target/debug 释 80G 恢复。ffi-merge 首验链 chan/io 族 7 probes + bench + 3 GATE-RED 经干净串行复跑全绿裁定 = 压力窗暂态污染（chanio 393/0、aaa_exit 2/0、fCmd 231/1 = 基线本值、acceptance failed=310 无 GATE-RED）。
+
 ### H2 轮已合入（feat/h2-chan-misc @ 137a3e99，三件全收 2026-12-14）
 
 - **chan 家族 wrong-args usage 头全形单源**（X15 唯一余项 `::tcl::chan::pipe` 尾空格 + `::chan <sub>`/改名族缺子命令词 38 形 + or 双子句第二子句头改写 + 含空白改名 Tcl-引用——oracle 机制：Tcl_WrongNumArgs message="" 闭引号前尾空格 + ensemble rewrite source 调用词）：`chan_usage_head` 单源收口六站点 + `rewrite_wrong_args_clause` 抽取 + 别名多词内建目标双子句剥前缀；探针 h2_chan_usage_heads 176 行先红（48 DIFF）后绿逐字节。

@@ -1135,6 +1135,33 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         None
     };
 
+    // `read channel 0` clears the channel's pending EOF/last-read state
+    // (tclsh: eof after read 0 = 0, and a subsequent read can retry the
+    // driver).  This applies to plain, reflected and transformed channels.
+    if count == Some(0) {
+        if let Some(t) = interp.transforms.get_mut(chan_id) {
+            t.eof_pending = false;
+            t.eof_raised = false;
+        }
+        if let Some(r) = interp.reflected.get_mut(chan_id) {
+            r.at_eof = false;
+        }
+        if let Some(mut ch) = interp.channels.get_mut(chan_id) {
+            ch.clear_at_eof();
+        }
+        return Ok(Value::from_str(""));
+    }
+
+    // Channel transforms (chan push) sit atop the base channel: the reflec-
+    // ted handler (if any) is only the parent raw stream.
+    if interp.transforms.contains_key(chan_id) {
+        let mut data = transform_read_data(interp, chan_id, count.map(|n| n as usize))?;
+        if nonewline && data.ends_with('\n') {
+            data.pop();
+        }
+        return Ok(Value::from_str(&data));
+    }
+
     // Reflected channels (chan create) read through their handler script.
     if let Some(data) = reflected_read(interp, chan_id, count)? {
         let mut s = data;
@@ -1142,27 +1169,6 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             s.pop();
         }
         return Ok(Value::from_str(&s));
-    }
-
-    // Channel transforms (chan push) filter bytes through their handler.
-    let transform = interp.transforms.get(chan_id).cloned();
-    if let Some(t) = &transform {
-        if t.methods.iter().any(|m| m == "read") {
-            let want = count.unwrap_or(4096).max(0) as usize;
-            let raw = {
-                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
-                if want == 0 {
-                    String::new()
-                } else {
-                    crate::channel::channel_read_chars_cfg(&mut *ch, &mut *cfg, want).map_err(io_err)?
-                }
-            };
-            let mut data = transform_through_read(interp, t, &raw)?;
-            if nonewline && data.ends_with('\n') {
-                data.pop();
-            }
-            return Ok(Value::from_str(&data));
-        }
     }
 
     if !interp
@@ -1218,40 +1224,20 @@ pub fn cmd_gets(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let chan_id = args[1].as_str();
 
+    // Channel transforms (chan push) assemble transformed lines atop the
+    // base channel (which may itself be reflected).
+    if interp.transforms.contains_key(chan_id) {
+        let line = transform_gets_line(interp, chan_id)?;
+        return finish_gets(interp, args, line.as_deref());
+    }
+
     // Reflected channels (chan create) read through their handler script.
     if let Some(line_opt) = reflected_gets(interp, chan_id)? {
-        let line_opt = if let Some(t) = interp.transforms.get(chan_id).cloned() {
-            if t.methods.iter().any(|m| m == "read") {
-                match line_opt {
-                    Some(s) => Some(transform_through_read(interp, &t, &s)?),
-                    None => None,
-                }
-            } else {
-                line_opt
-            }
-        } else {
-            line_opt
-        };
         return finish_gets(interp, args, line_opt.as_deref());
     }
 
     if !interp.channels.contains(chan_id) {
         return Err(chan_not_found(interp, chan_id));
-    }
-    // Channel transforms (chan push) filter bytes through their handler.
-    let transform = interp.transforms.get(chan_id).cloned();
-    if let Some(t) = &transform {
-        if t.methods.iter().any(|m| m == "read") {
-            let line = {
-                let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id).unwrap();
-                crate::channel::channel_read_line_cfg(&mut *ch, &mut *cfg).map_err(io_err)?
-            };
-            let line = match line {
-                Some(s) => Some(transform_through_read(interp, t, &s)?),
-                None => None,
-            };
-            return finish_gets(interp, args, line.as_deref());
-        }
     }
 
     if !interp
@@ -1340,6 +1326,17 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         "start".to_string()
     };
+    if interp.transforms.contains_key(chan_id) {
+        let is_tell = origin_word == "current"
+            && args[2].as_str().trim() == "0";
+        if !is_tell {
+            let t = interp.transforms.get(chan_id).cloned().unwrap();
+            if t.writable && !t.write_buf.is_empty() {
+                transform_flush_pending_write(interp, chan_id)?;
+            }
+            transform_seek_prelude(interp, chan_id)?;
+        }
+    }
     if let Some(info) = interp.reflected.get(chan_id).cloned() {
         if !info.methods.iter().any(|m| m == "seek") {
             super::list::set_error_code(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
@@ -1500,6 +1497,11 @@ pub fn cmd_eof(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(Error::wrong_args_with_usage("eof", 2, args.len(), crate::interp::registry::usage("eof")));
     }
     let chan_id = args[1].as_str();
+    // Transform channels carry their own EOF flag/residual transformed
+    // buffer; reflected base is below them.
+    if let Some(t) = interp.transforms.get(chan_id) {
+        return Ok(Value::from_bool(t.eof_raised && t.read_buf.is_empty()));
+    }
     // `chan create` channels report EOF through their read handler.
     if let Some(r) = interp.reflected.get(chan_id) {
         return Ok(Value::from_bool(r.at_eof));
@@ -1527,6 +1529,18 @@ pub fn cmd_flush(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let chan_id = args[1].as_str();
     if !interp.channels.contains(chan_id) {
         return Err(chan_not_found(interp, chan_id));
+    }
+    if let Some(t) = interp.transforms.get(chan_id).cloned() {
+        if !t.writable {
+            return Err(not_opened(interp, chan_id, false));
+        }
+        transform_flush_pending_write(interp, chan_id)?;
+        if !interp.reflected.contains_key(chan_id) {
+            if let Some(mut ch) = interp.channels.get_mut(chan_id) {
+                let _ = ch.flush();
+            }
+        }
+        return Ok(Value::empty());
     }
     if interp.reflected.contains_key(chan_id) {
         reflected_flush_write(interp, chan_id)?;
@@ -2609,6 +2623,26 @@ pub struct ChannelTransform {
     pub handle: String,
     /// Methods the handler advertised (canonical names).
     pub methods: Vec<String>,
+    /// Effective top-channel access modes after applying handler method
+    /// restrictions to the parent channel's mode.
+    pub readable: bool,
+    pub writable: bool,
+    /// Transform read result buffer (tclIORTrans `ResultBuffer`).
+    pub read_buf: String,
+    /// EOF seen from the underlying channel but not yet propagated.
+    pub eof_pending: bool,
+    /// EOF has been raised to the top channel (`Tcl_Eof`).
+    pub eof_raised: bool,
+    /// Input drained after parent EOF (`readIsDrained`).
+    pub read_is_drained: bool,
+    /// Buffered pre-transform output bytes (Tcl channel out buffer).
+    pub write_buf: String,
+}
+
+impl ChannelTransform {
+    pub fn has(&self, m: &str) -> bool {
+        self.methods.iter().any(|x| x == m)
+    }
 }
 
 /// 后台 `chan copy -command` 任务（tclsh TclCopyChannel）。调度时挂起，
@@ -3950,11 +3984,11 @@ fn chan_push(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let chan_id = args[0].as_str();
-    let (ch_read, ch_write) = {
+    let (base_read, base_write) = {
         if !interp.channels.contains(chan_id) {
-                return Err(chan_not_found(interp, chan_id));
-            }
-let mut ch = interp.channels.get_mut(chan_id).unwrap();
+            return Err(chan_not_found(interp, chan_id));
+        }
+        let ch = interp.channels.get(chan_id).unwrap();
         (ch.is_readable(), ch.is_writable())
     };
     let prefix_elems = match Value::from_str(args[1].as_str()).as_list_strict() {
@@ -3968,10 +4002,10 @@ let mut ch = interp.channels.get_mut(chan_id).unwrap();
 
     let handle = interp.channels.alloc_transform_name();
     let mut modes: Vec<&str> = Vec::new();
-    if ch_read {
+    if base_read {
         modes.push("read");
     }
-    if ch_write {
+    if base_write {
         modes.push("write");
     }
     let mode_list = modes.join(" ");
@@ -3982,12 +4016,54 @@ let mut ch = interp.channels.get_mut(chan_id).unwrap();
     )?;
     let methods =
         validate_handler_methods(interp, &prefix, "initialize", TRANSFORM_METHODS, &returned)?;
+    let has = |m: &str| methods.iter().any(|x| x == m);
+    // tclIORTrans.c 629-665: required initialize+finalize, then mode
+    // filtering and cross-method constraints.
+    if !has("initialize") || !has("finalize") {
+        return Err(missing_required_methods(&prefix));
+    }
+    let readable = base_read && has("read");
+    let writable = base_write && has("write");
+    if !readable && !writable {
+        return Err(Error::runtime(
+            format!(
+                "chan handler \"{}\" makes the channel inaccessible",
+                prefix.join(" ")
+            ),
+            crate::error::ErrorCode::Io,
+        ));
+    }
+    if has("drain") && !has("read") {
+        return Err(Error::runtime(
+            format!(
+                "chan handler \"{}\" supports \"drain\" but not \"read\"",
+                prefix.join(" ")
+            ),
+            crate::error::ErrorCode::Io,
+        ));
+    }
+    if has("flush") && !has("write") {
+        return Err(Error::runtime(
+            format!(
+                "chan handler \"{}\" supports \"flush\" but not \"write\"",
+                prefix.join(" ")
+            ),
+            crate::error::ErrorCode::Io,
+        ));
+    }
     interp.transforms.insert(
         chan_id.to_string(),
         ChannelTransform {
             prefix,
             handle,
             methods,
+            readable,
+            writable,
+            read_buf: String::new(),
+            eof_pending: false,
+            eof_raised: false,
+            read_is_drained: false,
+            write_buf: String::new(),
         },
     );
     Ok(Value::from_str(chan_id))
@@ -5140,7 +5216,19 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !interp.channels.contains(chan_id) {
         return Err(chan_not_found(interp, chan_id));
     }
-    if interp.transforms.remove(chan_id).is_some() {
+    if interp.transforms.contains_key(chan_id) {
+        // Tcl_UnstackChannel: flush the top channel's output buffers through
+        // the transform being removed, then close the transform driver
+        // (drain/flush/finalize), discarding its input queue.
+        let t0 = interp.transforms.get(chan_id).cloned().unwrap();
+        if t0.writable && !t0.write_buf.is_empty() {
+            transform_flush_pending_write(interp, chan_id)?;
+        }
+        let t = interp
+            .transforms
+            .remove(chan_id)
+            .unwrap_or_else(|| t0.clone());
+        let close_res = transform_close_methods(interp, chan_id, &t, true);
         // Removing a transform layer drops the data buffered through it
         // (Tcl's transform queue); a reflected base channel re-arms its
         // watch interest so a pending readable interest can trigger again.
@@ -5169,7 +5257,12 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
-        return Ok(Value::empty());
+        return match close_res {
+            Ok(()) => Ok(Value::empty()),
+            // Tcl_UnstackChannel surfaces a finalize error as the command's
+            // normal result (without raising TCL_ERROR).
+            Err(e) => Ok(Value::from_str(&e.message_text())),
+        };
     }
     // 原生 zlib 变换：解包一层（定稿输出写回内层）。解包前排空输出
     // stage（A 面阶段机：包装通道的写滞留 stage——pop 丢 stage 即丢
@@ -5419,6 +5512,519 @@ fn transform_through_read(
 ) -> Result<String> {
     let data = invoke_handler(interp, &t.prefix, &["read", &t.handle, raw])?;
     Ok(data.as_str().to_string())
+}
+
+/// Invoke a transform method whose result/errors are deliberately ignored
+/// (`clear`): C InvokeTclMethod with resultObjPtr==NULL still saves and
+/// restores the interpreter state around the call.
+fn transform_invoke_ignored(interp: &mut Interp, prefix: &[String], args: &[&str]) {
+    let saved_ec = interp
+        .get_var("::errorCode")
+        .ok()
+        .map(|v| v.as_str().to_string());
+    let saved_log = interp.error_state.save_log_state(true, false);
+    let saved_raised = interp.error_state.err_code_raised();
+    let _ = interp.eval(&handler_script(prefix, args));
+    interp.error_state.restore_log_state(saved_log);
+    interp.error_state.set_err_code_raised(saved_raised);
+    match saved_ec {
+        Some(v) => {
+            let _ = interp.set_var("::errorCode", Value::from_str(&v));
+        }
+        None => {
+            if interp.get_var("::errorCode").is_ok() {
+                let _ = interp.unset_var("::errorCode");
+            }
+        }
+    }
+}
+
+/// TransformClear: call `clear` (errors/result ignored) and drop buffered
+/// transformed input.  If the handler replaced the transform, leave the new
+/// transform's state alone.
+fn transform_clear_state(interp: &mut Interp, chan_id: &str) {
+    let Some(t) = interp.transforms.get(chan_id).cloned() else {
+        return;
+    };
+    if !t.has("clear") {
+        return;
+    }
+    transform_invoke_ignored(interp, &t.prefix, &["clear", &t.handle]);
+    let same = interp
+        .transforms
+        .get(chan_id)
+        .map(|c| c.handle == t.handle)
+        .unwrap_or(false);
+    if same {
+        if let Some(c) = interp.transforms.get_mut(chan_id) {
+            c.read_buf.clear();
+            c.eof_pending = false;
+            c.eof_raised = false;
+            c.read_is_drained = false;
+        }
+    }
+}
+
+/// Raw single-chunk read from the channel underneath the transform.
+fn transform_raw_read(interp: &mut Interp, chan_id: &str, chunk: usize) -> Result<String> {
+    if chunk == 0 {
+        return Ok(String::new());
+    }
+    if interp.reflected.contains_key(chan_id) {
+        let info = interp.reflected.get(chan_id).cloned().unwrap();
+        if !info.modes.iter().any(|m| m == "read") || !info.methods.iter().any(|m| m == "read") {
+            return Err(not_opened(interp, chan_id, true));
+        }
+        let s = reflected_pull_chunk(interp, &info, chunk)?;
+        if let Some(r) = interp.reflected.get_mut(chan_id) {
+            if s.is_empty() {
+                r.at_eof = true;
+            } else {
+                r.at_eof = false;
+            }
+        }
+        return Ok(s);
+    }
+    if !interp.channels.contains(chan_id) {
+        return Err(chan_not_found(interp, chan_id));
+    }
+    let res = {
+        let Some((mut ch, mut cfg)) = interp.channels.channel_ctx_mut(chan_id) else {
+            return Err(chan_not_found(interp, chan_id));
+        };
+        crate::channel::channel_read_chars_cfg(&mut *ch, &mut *cfg, chunk)
+    };
+    res.map_err(|e| read_io_err(interp, chan_id, &e))
+}
+
+/// Write transform output to the underlying channel, bypassing the
+/// transform itself (Tcl_WriteRaw on the parent channel).
+fn transform_write_to_base(interp: &mut Interp, chan_id: &str, data: &str) -> Result<()> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    if interp.reflected.contains_key(chan_id) {
+        let _ = reflected_write(interp, chan_id, data, false)?;
+        return Ok(());
+    }
+    let wr: std::io::Result<()> = {
+        if let Some(mut ch) = interp.channels.get_mut(chan_id) {
+            let mut n = 0usize;
+            let bytes = data.as_bytes();
+            let mut res = Ok(());
+            while n < bytes.len() {
+                match ch.write_bytes(&bytes[n..]) {
+                    Ok(0) => {
+                        res = Err(std::io::Error::new(
+                            std::io::ErrorKind::WriteZero,
+                            "write failed",
+                        ));
+                        break;
+                    }
+                    Ok(k) => n += k,
+                    Err(e) => {
+                        res = Err(e);
+                        break;
+                    }
+                }
+            }
+            res
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "channel not found",
+            ))
+        }
+    };
+    wr.map_err(|e| flush_io_err(interp, chan_id, &e))
+}
+
+/// Flush buffered pre-transform output through the transform's `write`
+/// method (Tcl FlushChannel -> ReflectOutput).  The result returned by the
+/// handler is written to the parent channel when `write_parent` is true and
+/// ignored otherwise (seek/flush discard path).
+fn transform_flush_pending_write(interp: &mut Interp, chan_id: &str) -> Result<()> {
+    let Some(t0) = interp.transforms.get(chan_id).cloned() else {
+        return Ok(());
+    };
+    let data = t0.write_buf.clone();
+    if data.is_empty() {
+        return Ok(());
+    }
+    // ReflectOutput: discard input-side transformed bytes before writing.
+    if t0.has("clear") {
+        transform_clear_state(interp, chan_id);
+    }
+    let Some(t) = interp.transforms.get(chan_id).cloned() else {
+        return Ok(());
+    };
+    let out = invoke_handler(interp, &t.prefix, &["write", &t.handle, &data])?;
+    let same = interp
+        .transforms
+        .get(chan_id)
+        .map(|c| c.handle == t.handle)
+        .unwrap_or(false);
+    if same {
+        if let Some(c) = interp.transforms.get_mut(chan_id) {
+            if c.write_buf.starts_with(&data) {
+                c.write_buf.drain(..data.len());
+            } else if c.write_buf == data {
+                c.write_buf.clear();
+            }
+        }
+    }
+    let out_s = out.as_str();
+    if !out_s.is_empty() {
+        transform_write_to_base(interp, chan_id, out_s)?;
+    }
+    Ok(())
+}
+
+/// Buffer output for a transform channel (`puts`).  Mirrors the top
+/// channel's output buffer; flushing happens on buffer-full / explicit
+/// flush / close / seek.  Returns false when there is no transform.
+pub(crate) fn transform_buffer_write(
+    interp: &mut Interp,
+    chan_id: &str,
+    text: &str,
+) -> Result<bool> {
+    let Some(t) = interp.transforms.get(chan_id).cloned() else {
+        return Ok(false);
+    };
+    if !t.writable {
+        return Err(not_opened(interp, chan_id, false));
+    }
+    let (buffering, buffer_size) = {
+        if let Some(cfg) = interp.channels.config(chan_id) {
+            (cfg.buffering, cfg.buffer_size.max(1))
+        } else {
+            (crate::channel::Buffering::Full, 4096)
+        }
+    };
+    let len = {
+        let Some(c) = interp.transforms.get_mut(chan_id) else {
+            return Ok(false);
+        };
+        c.write_buf.push_str(text);
+        c.write_buf.len()
+    };
+    let should_flush = match buffering {
+        crate::channel::Buffering::None => true,
+        crate::channel::Buffering::Line => text.contains('\n') || len >= buffer_size,
+        crate::channel::Buffering::Full => len >= buffer_size,
+    };
+    if should_flush {
+        transform_flush_pending_write(interp, chan_id)?;
+    }
+    Ok(true)
+}
+
+/// Invoke a transform's `flush` method.  When `write_parent` is true its
+/// return value is written to the parent channel (close); otherwise the
+/// value is discarded (seek).
+fn transform_flush_method(
+    interp: &mut Interp,
+    chan_id: &str,
+    t: &ChannelTransform,
+    write_parent: bool,
+) -> Result<()> {
+    if !t.has("flush") {
+        return Ok(());
+    }
+    let res = invoke_handler(interp, &t.prefix, &["flush", &t.handle])?;
+    if write_parent {
+        let out = res.as_str();
+        if !out.is_empty() {
+            transform_write_to_base(interp, chan_id, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// TransformClose method sequence: drain (if not drained), flush, finalize.
+/// Errors follow tclIORTrans ReflectClose: a drain/flush failure skips the
+/// remaining methods.
+fn transform_close_methods(
+    interp: &mut Interp,
+    chan_id: &str,
+    t: &ChannelTransform,
+    flush_parent: bool,
+) -> Result<()> {
+    if t.has("drain") && !t.read_is_drained {
+        let res = invoke_handler(interp, &t.prefix, &["drain", &t.handle])?;
+        let _ = res;
+        // mark drained on current transform if still present
+        if let Some(c) = interp.transforms.get_mut(chan_id) {
+            if c.handle == t.handle {
+                c.read_is_drained = true;
+            }
+        }
+    }
+    transform_flush_method(interp, chan_id, t, flush_parent)?;
+    if t.has("finalize") {
+        let _ = invoke_handler(interp, &t.prefix, &["finalize", &t.handle])?;
+    }
+    Ok(())
+}
+
+/// Transform `read channel ?count?`.  Implements the tclIORTrans
+/// ReflectInput result-buffer/drain/limit? loop at the command layer.
+pub(crate) fn transform_read_data(
+    interp: &mut Interp,
+    chan_id: &str,
+    count: Option<usize>,
+) -> Result<String> {
+    let Some(t0) = interp.transforms.get(chan_id).cloned() else {
+        return Ok(String::new());
+    };
+    if !t0.readable {
+        return Err(not_opened(interp, chan_id, true));
+    }
+    if t0.eof_raised {
+        return Ok(String::new());
+    }
+    if let Some(c) = interp.transforms.get_mut(chan_id) {
+        c.read_is_drained = false;
+    }
+    let mut out = String::new();
+    let mut hit_raw_eof = false;
+    loop {
+        let want_rem = match count {
+            Some(n) => n.saturating_sub(out.chars().count()),
+            None => usize::MAX,
+        };
+        if want_rem == 0 {
+            break;
+        }
+        let taken = {
+            let Some(c) = interp.transforms.get_mut(chan_id) else {
+                break;
+            };
+            if c.read_buf.is_empty() {
+                String::new()
+            } else {
+                let mut cut = c.read_buf.len();
+                if want_rem != usize::MAX {
+                    let nchars = c.read_buf.chars().count();
+                    if nchars > want_rem {
+                        cut = c
+                            .read_buf
+                            .char_indices()
+                            .nth(want_rem)
+                            .map(|(i, _)| i)
+                            .unwrap_or(c.read_buf.len());
+                    }
+                }
+                let rest = c.read_buf.split_off(cut);
+                std::mem::replace(&mut c.read_buf, rest)
+            }
+        };
+        out.push_str(&taken);
+        if let Some(n) = count {
+            if out.chars().count() >= n {
+                break;
+            }
+        }
+        if hit_raw_eof {
+            if let Some(c) = interp.transforms.get_mut(chan_id) {
+                c.eof_raised = true;
+                c.eof_pending = false;
+            }
+            break;
+        }
+        let Some(t) = interp.transforms.get(chan_id).cloned() else {
+            break;
+        };
+        if t.eof_raised {
+            break;
+        }
+        let mut chunk = interp
+            .channels
+            .config(chan_id)
+            .map(|c| c.buffer_size.max(1))
+            .unwrap_or(4096);
+        if t.has("limit?") {
+            let v = invoke_handler(interp, &t.prefix, &["limit?", &t.handle])?;
+            let max = match v.as_int() {
+                Some(n) => n,
+                None => {
+                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
+                    return Err(Error::runtime(
+                        format!("expected integer but got \"{}\"", v.as_str()),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+            };
+            if max == 0 {
+                break;
+            }
+            if max > 0 {
+                chunk = chunk.min(max as usize);
+            }
+        }
+        let raw = transform_raw_read(interp, chan_id, chunk)?;
+        if raw.is_empty() {
+            hit_raw_eof = true;
+            let Some(t) = interp.transforms.get(chan_id).cloned() else {
+                break;
+            };
+            if t.has("drain") {
+                let drain_res = invoke_handler(interp, &t.prefix, &["drain", &t.handle])?;
+                let same = interp
+                    .transforms
+                    .get(chan_id)
+                    .map(|c| c.handle == t.handle)
+                    .unwrap_or(false);
+                if same {
+                    if let Some(c) = interp.transforms.get_mut(chan_id) {
+                        c.read_buf.push_str(drain_res.as_str());
+                        c.read_is_drained = true;
+                    }
+                    if !drain_res.as_str().is_empty() {
+                        continue;
+                    }
+                }
+            }
+            if let Some(c) = interp.transforms.get_mut(chan_id) {
+                c.eof_raised = true;
+                c.eof_pending = false;
+            }
+            break;
+        }
+        let Some(t) = interp.transforms.get(chan_id).cloned() else {
+            break;
+        };
+        let res = invoke_handler(interp, &t.prefix, &["read", &t.handle, &raw])?;
+        let same = interp
+            .transforms
+            .get(chan_id)
+            .map(|c| c.handle == t.handle)
+            .unwrap_or(false);
+        if !same {
+            // Transform was popped/replaced while its read handler ran:
+            // discard the dead transform's result and keep reading through
+            // the new top transform.
+            continue;
+        }
+        if let Some(c) = interp.transforms.get_mut(chan_id) {
+            c.read_buf.push_str(res.as_str());
+        }
+    }
+    Ok(out)
+}
+
+/// Transform `gets channel`: assemble one line from the transformed input.
+pub(crate) fn transform_gets_line(interp: &mut Interp, chan_id: &str) -> Result<Option<String>> {
+    let Some(t0) = interp.transforms.get(chan_id).cloned() else {
+        return Ok(None);
+    };
+    if !t0.readable {
+        return Err(not_opened(interp, chan_id, true));
+    }
+    loop {
+        if let Some(c) = interp.transforms.get_mut(chan_id) {
+            if let Some(nl) = c.read_buf.find('\n') {
+                let rest = c.read_buf.split_off(nl + 1);
+                let mut line = std::mem::replace(&mut c.read_buf, rest);
+                line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+                return Ok(Some(line));
+            }
+        }
+        let Some(t) = interp.transforms.get(chan_id).cloned() else {
+            return Ok(Some(String::new()));
+        };
+        if t.eof_raised || t.eof_pending {
+            let line = interp
+                .transforms
+                .get_mut(chan_id)
+                .map(|c| std::mem::take(&mut c.read_buf))
+                .unwrap_or_default();
+            if let Some(c) = interp.transforms.get_mut(chan_id) {
+                c.eof_raised = true;
+            }
+            if line.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(line));
+        }
+        let chunk = interp
+            .channels
+            .config(chan_id)
+            .map(|c| c.buffer_size.max(1))
+            .unwrap_or(4096);
+        let raw = transform_raw_read(interp, chan_id, chunk)?;
+        if raw.is_empty() {
+            let Some(t) = interp.transforms.get(chan_id).cloned() else {
+                return Ok(Some(String::new()));
+            };
+            if t.has("drain") {
+                let drain_res = invoke_handler(interp, &t.prefix, &["drain", &t.handle])?;
+                let same = interp
+                    .transforms
+                    .get(chan_id)
+                    .map(|c| c.handle == t.handle)
+                    .unwrap_or(false);
+                if same {
+                    if let Some(c) = interp.transforms.get_mut(chan_id) {
+                        c.read_buf.push_str(drain_res.as_str());
+                        c.read_is_drained = true;
+                    }
+                    if !drain_res.as_str().is_empty() {
+                        continue;
+                    }
+                }
+            }
+            let line = interp
+                .transforms
+                .get_mut(chan_id)
+                .map(|c| {
+                    c.eof_raised = true;
+                    c.eof_pending = false;
+                    std::mem::take(&mut c.read_buf)
+                })
+                .unwrap_or_default();
+            if line.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(line));
+        }
+        let Some(t) = interp.transforms.get(chan_id).cloned() else {
+            return Ok(Some(String::new()));
+        };
+        let res = invoke_handler(interp, &t.prefix, &["read", &t.handle, &raw])?;
+        let same = interp
+            .transforms
+            .get(chan_id)
+            .map(|c| c.handle == t.handle)
+            .unwrap_or(false);
+        if !same {
+            return Ok(None);
+        }
+        if let Some(c) = interp.transforms.get_mut(chan_id) {
+            c.read_buf.push_str(res.as_str());
+        }
+    }
+}
+
+/// Transform seek prelude: discard input queue (clear) and flush write
+/// buffer with the handler's `flush` result discarded.
+pub(crate) fn transform_seek_prelude(interp: &mut Interp, chan_id: &str) -> Result<()> {
+    let Some(t) = interp.transforms.get(chan_id).cloned() else {
+        return Ok(());
+    };
+    if !t.has("clear") && !t.has("flush") {
+        return Ok(());
+    }
+    if t.has("clear") {
+        transform_clear_state(interp, chan_id);
+    }
+    if let Some(t) = interp.transforms.get(chan_id).cloned() {
+        transform_flush_method(interp, chan_id, &t, false)?;
+    }
+    Ok(())
 }
 
 /// Flush buffered write data of a reflected channel through its `write` handler.
@@ -5732,16 +6338,28 @@ pub(crate) fn close_reflected(interp: &mut Interp, chan_id: &str) -> Result<bool
         interp.transforms.remove(chan_id);
         return Ok(true);
     }
-    if let Some(t) = interp.transforms.remove(chan_id) {
-        if t.methods.iter().any(|m| m == "drain") {
-            let _ = invoke_handler(interp, &t.prefix, &["drain", &t.handle]);
+    if interp.transforms.contains_key(chan_id) {
+        // Flush the top channel output buffer through the transform, then
+        // unstack/close the transform driver.  Errors propagate from close
+        // (after the channel has been removed, which cmd_close guarantees).
+        let mut pending_err = None;
+        if let Some(t0) = interp.transforms.get(chan_id).cloned() {
+            if t0.writable && !t0.write_buf.is_empty() {
+                if let Err(e) = transform_flush_pending_write(interp, chan_id) {
+                    pending_err = Some(e);
+                }
+            }
         }
-        if t.methods.iter().any(|m| m == "flush") {
-            let _ = invoke_handler(interp, &t.prefix, &["flush", &t.handle]);
+        let t = interp.transforms.remove(chan_id);
+        let close_res = match t {
+            Some(t) => transform_close_methods(interp, chan_id, &t, true),
+            None => Ok(()),
+        };
+        if let Some(e) = pending_err {
+            return Err(e);
         }
-        if t.methods.iter().any(|m| m == "finalize") {
-            let _ = invoke_handler(interp, &t.prefix, &["finalize", &t.handle]);
-        }
+        close_res?;
+        return Ok(false);
     }
     Ok(false)
 }

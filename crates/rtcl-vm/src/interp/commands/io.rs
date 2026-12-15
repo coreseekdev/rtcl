@@ -322,18 +322,19 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             return Ok(Value::empty());
         }
-        // Channel transforms (chan push) filter bytes through their handler.
-        let out = match chan_io::transform_write(interp, chan_id, msg)? {
-            Some(data) => data,
-            None => msg.to_string(),
-        };
-        let newline = if nonewline { String::new() } else { "\n".to_string() };
-        let out = if newline.is_empty() { out } else { format!("{}{}", out, newline) };
+        // Channel transforms (chan push) buffer output in the top channel
+        // and invoke the handler's write method when the channel flushes
+        // (full-buffer/flush/close/seek), matching Tcl_StackChannel.
+        let newline = if nonewline { "" } else { "\n" };
+        let text = format!("{}{}", msg, newline);
+        if chan_io::transform_buffer_write(interp, chan_id, &text)? {
+            return Ok(Value::empty());
+        }
 
         // X13/chan-16.13（oracle 缓冲律）：full-buffering 的 puts = 不尾随
         // flush（内容入 out_buf 待显式 flush/seek/read/close）；line/none
         // 与 connecting 缓冲面照旧尾随——裁决在 puts_write_text 内。
-        puts_write_text(interp, chan_id, &out)?;
+        puts_write_text(interp, chan_id, &text)?;
 
         Ok(Value::empty())
     }

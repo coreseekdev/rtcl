@@ -969,6 +969,16 @@ pub struct Interp {
     /// None = 缺省面（::tcl::Bgerror / stderr 转储）。事件回调错误时
     /// 在席即分发 prefix + (msg, options)——stderr 转储被顶替。
     pub(crate) bgerror_handler: Option<String>,
+    /// TIP #3xx `interp debug -frame` 单向开关位（oracle ChildDebugCmd
+    /// 律 2026-12-15）：置 1 后关不掉（`-frame 0` 静默忽略）；子 interp
+    /// 创建时继承 `TCL_INTERP_DEBUG_FRAME` 环境变量（在席即 1——oracle
+    /// tclBasic.c 只查 getenv 存在性）。rtcl 仅存位（帧装饰面未建——
+    /// 套件只钉开关值；38.1/38.2）。
+    pub(crate) debug_frame: bool,
+    /// `interp limit` 资源限制（命令数/墙钟 + 回调，oracle tclInterp.c
+    /// `Interp.limit` 律）。缺省全关（active=0）——检查路径
+    /// active 门控零开销。
+    pub(crate) resource_limits: components::InterpResourceLimits,
     /// Raw source of each word of the command currently dispatching,
     /// aligned with its arguments — braced/quoted script words carry their
     /// delimiters, letting constructs recover their body's line offset.
@@ -1225,6 +1235,8 @@ impl Interp {
             cur_owner_line_abs: 0,
             eval_base_abs: 0,
             bgerror_handler: None,
+            debug_frame: std::env::var_os("TCL_INTERP_DEBUG_FRAME").is_some(),
+            resource_limits: components::InterpResourceLimits::default(),
             eval_depth: 0,
             top_slots: None,
             next_eval_lexical: false,
@@ -1944,6 +1956,98 @@ impl Interp {
     /// 随表序落地删除；churn 内存面由序表的槽位回收承载——活键为界）。
     pub(crate) fn note_new_command(&mut self, key: &str) {
         self.cmd.note_insert(key);
+    }
+
+    /// `interp limit` 检查门（oracle Tcl_LimitReady 律）：active 时
+    /// ticker 自增一次，任一 limit 的 granularity 到期即真。两 limit
+    /// 共享 ticker。
+    pub(crate) fn resource_limits_ready(&mut self) -> bool {
+        let rl = &mut self.resource_limits;
+        if rl.active == 0 {
+            return false;
+        }
+        rl.ticker = rl.ticker.wrapping_add(1);
+        let t = rl.ticker;
+        (rl.active & 1 != 0 && (rl.cmd_granularity == 1 || t % rl.cmd_granularity == 0))
+            || (rl.active & 2 != 0 && (rl.time_granularity == 1 || t % rl.time_granularity == 0))
+    }
+
+    /// `interp limit` 超限检查（oracle Tcl_LimitCheck 律）：到期的
+    /// limit 各自比对（命令数 limit vs [`Interp::cmd_count`]；时限 vs
+    /// epoch 毫秒），超即置粘滞位、跑回调（回调可能续期——续期后清
+    /// 位放行），仍超才报
+    /// `command count limit exceeded` / `time limit exceeded`
+    /// （EC TCL LIMIT COMMANDS/TIME）。回调错误走后台异常面，不打断
+    /// 本检查（oracle RunLimitHandlers + Tcl_BackgroundException）。
+    pub(crate) fn resource_limit_check(&mut self) -> crate::error::Result<()> {
+        if self.resource_limits.active == 0 {
+            return Ok(());
+        }
+        // 命令数 limit
+        if self.resource_limits.active & 1 != 0 {
+            let t = self.resource_limits.ticker;
+            let due = self.resource_limits.cmd_granularity == 1
+                || t % self.resource_limits.cmd_granularity == 0;
+            let over = due
+                && self
+                    .resource_limits
+                    .cmd_value
+                    .is_some_and(|v| v < self.cmd_count);
+            if over {
+                self.resource_limits.exceeded |= 1;
+                crate::interp::commands::interp_cmd::run_limit_handlers(self, 1);
+                if self
+                    .resource_limits
+                    .cmd_value
+                    .is_some_and(|v| v >= self.cmd_count)
+                {
+                    self.resource_limits.exceeded &= !1;
+                } else {
+                    crate::interp::commands::list::set_error_code(self, "TCL LIMIT COMMANDS");
+                    return Err(crate::error::Error::runtime(
+                        "command count limit exceeded",
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+            }
+        }
+        // 墙钟 limit
+        if self.resource_limits.active & 2 != 0 {
+            let t = self.resource_limits.ticker;
+            let due = self.resource_limits.time_granularity == 1
+                || t % self.resource_limits.time_granularity == 0;
+            let now = crate::interp::commands::interp_cmd::now_epoch_ms();
+            let over = due && self.resource_limits.time_moment_ms <= now;
+            if over {
+                self.resource_limits.exceeded |= 2;
+                crate::interp::commands::interp_cmd::run_limit_handlers(self, 2);
+                if self.resource_limits.time_moment_ms >= now {
+                    self.resource_limits.exceeded &= !2;
+                } else {
+                    crate::interp::commands::list::set_error_code(self, "TCL LIMIT TIME");
+                    return Err(crate::error::Error::runtime(
+                        "time limit exceeded",
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 直查（oracle tclTimer/tclEvent 的 `granularityTicker = 0` +
+    /// Tcl_LimitCheck 律）：vwait/阻塞 after 的到点轮先清 ticker 再查
+    /// ——内部 granularity 门（t % g == 0）零档即真。
+    pub(crate) fn resource_limit_check_direct(&mut self) -> crate::error::Result<()> {
+        if self.resource_limits.active != 0 {
+            self.resource_limits.ticker = 0;
+        }
+        self.resource_limit_check()
+    }
+
+    /// 粘滞超位读（oracle Tcl_LimitExceeded——vwait 事件环判它）。
+    pub(crate) fn resource_limits_exceeded(&self) -> bool {
+        self.resource_limits.exceeded != 0
     }
 
     /// 注销漏斗：键出命令表（facet remove / retain / cmd_take）后调

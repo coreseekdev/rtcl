@@ -549,15 +549,66 @@ fn run_eval(
         };
         (r, state)
     }) {
-        Ok((Ok(v), _)) => Ok(v),
+        Ok((Ok(v), _)) => {
+            // 16.0/16.2（γ2 批）：eval 期间调用方被删（kill 收尾形）——
+            // 武装下一命令查，本边界不折断。
+            if interp.sub.deleted {
+                interp.sub.deleted_check_armed = true;
+            }
+            Ok(v)
+        }
         Ok((Err(e), state)) => {
             let (code, raised, info, fresh) = state;
             // With no frames of its own, the error is its message.
             let info = info.or_else(|| e.message_text().into());
             interp.take_error(code, raised, info, fresh);
+            if interp.sub.deleted {
+                interp.sub.deleted_check_armed = true;
+            }
             Err(e)
         }
-        Err(failure) => Err(failure.raise(interp)),
+        Err(failure) => {
+            if interp.sub.deleted {
+                interp.sub.deleted_check_armed = true;
+            }
+            Err(failure.raise(interp))
+        }
+    }
+}
+
+
+/// [`run_eval`] 的**无完成码物化**变体：oracle ChildInvokeHidden 的
+/// 调用 = 命令分派（TclNRInvoke，无 EvalObjEx 的 UpdateReturnInfo
+/// post）——隐藏命令穿出的 pending-TCL_RETURN（26.5：体里 proc 的
+/// `return -code 2` 报 2）原样转交，不在本边界折算。
+fn run_eval_raw_return(
+    interp: &mut Interp,
+    path: &str,
+    f: impl FnOnce(&mut Interp) -> Result<Value>,
+) -> Result<Value> {
+    match with_child(interp, path, |child| {
+        let saved = child.error_start();
+        let r = f(child);
+        let state = child.error_state();
+        child.error_restore(saved);
+        (r, state)
+    }) {
+        Ok((Ok(v), _)) => Ok(v),
+        Ok((Err(e), state)) => {
+            let (code, raised, info, fresh) = state;
+            let info = info.or_else(|| e.message_text().into());
+            interp.take_error(code, raised, info, fresh);
+            if interp.sub.deleted {
+                interp.sub.deleted_check_armed = true;
+            }
+            Err(e)
+        }
+        Err(failure) => {
+            if interp.sub.deleted {
+                interp.sub.deleted_check_armed = true;
+            }
+            Err(failure.raise(interp))
+        }
     }
 }
 
@@ -633,6 +684,13 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
         target_is_proc = alias_target_head_is_proc(unsafe { &*target }, head);
         r
     };
+    // 18.7-18.10（oracle TEBC checkInterp 非局部返回再武装律，γ2 批）：
+    // 别名词（在别 interp）把**本 interp**删了——**下一条命令分派**
+    // 才断（16.0/16.2 的脚本恰以该命令收尾 = 0 {}；18.7 的
+    // `delme; dosomething` = 断；18.9/18.10 的 `set a 5` = 断）。
+    if child.sub.deleted {
+        child.sub.deleted_check_armed = true;
+    }
     match r {
         Err(e) => {
             // 先冻结未渲染的 WrongNumArgs，防外层 fill_wrong_args 用别名名
@@ -649,8 +707,9 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
                 }
                 other => other,
             };
-            let msg = frozen.message_text();
-            if let Some(rest) = msg.strip_prefix("wrong # args: should be \"") {
+            let orig_msg = frozen.message_text().to_string();
+            let mut rewritten: Option<Error> = None;
+            if let Some(rest) = orig_msg.strip_prefix("wrong # args: should be \"") {
                 let head_bare = head.trim_start_matches("::");
                 let first_word = rest
                     .split([' ', '"'])
@@ -659,10 +718,10 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
                     .trim_start_matches("::");
                 if !name_only {
                     if first_word == head_bare {
-                        return Err(rename_wrong_args(&frozen, name, false));
+                        rewritten = Some(rename_wrong_args(&frozen, name, false));
                     }
                 } else if target_is_proc && first_word == head_bare {
-                    return Err(rename_wrong_args(&frozen, name, true));
+                    rewritten = Some(rename_wrong_args(&frozen, name, true));
                 } else if !target_is_proc {
                     // 多词内建目标（`alias a {} chan read`）：双子句形
                     //（`" or "`）每子句独立剥目标词前缀换别名调用词
@@ -688,11 +747,23 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
                         }
                     }
                     if changed {
-                        return Err(Error::WrongArgsMsg(format!(
+                        rewritten = Some(Error::WrongArgsMsg(format!(
                             "wrong # args: should be \"{out}"
                         )));
                     }
                 }
+            }
+            if let Some(new_err) = rewritten {
+                // 14.6/14.7（9.1 TclInitRewriteEnsemble 律，γ2 批）：已
+                // 转移的 errorInfo **首行**同词改写（run_words 的跨解释
+                // 帧转移先于本改写——原目标词首行残留在 info）。
+                let new_msg = new_err.message_text().to_string();
+                if let Some(info) = child.error_state.info_mut() {
+                    if let Some(rest) = info.strip_prefix(orig_msg.as_str()) {
+                        *info = format!("{}{}", new_msg, rest);
+                    }
+                }
+                return Err(new_err);
             }
             Err(frozen)
         }
@@ -780,11 +851,22 @@ fn run_words(source: &mut Interp, target: *mut Interp, words: &[Value]) -> Resul
     // 不能泄漏进 alias 目标解析（namespace-52.11）。
     let saved_ns = target.current_namespace;
     target.current_namespace = target.ns_root;
+    let pierced_saved = crate::interp::call::proc_pierced_take();
     let r = target.dispatch_values(words);
     target.current_namespace = saved_ns;
+    let pierced = crate::interp::call::proc_pierced_take();
+    crate::interp::call::proc_pierced_restore(pierced_saved);
     // Tcl 9.1 `TclEvalObjv` at level #0 (`basic-50.1`): a plain `return ?val?`
-    // (`level == 1 && ret_code == 0`) completes as `TCL_OK` with its value;
-    // break/continue/non-ok return become unexpected-result errors.
+    // (`level == 1 && ret_code == 0`) completes as `TCL_OK` with its value.
+    // 26.3/26.5（γ2 批 2026-12-15）：其余完成码（return -code N 的
+    // 2..5、break/continue、负码）**原样穿越**别名/隐藏命令边界——
+    // oracle 的 EvalObjv(TCL_EVAL_INVOKE) 返回码经 Tcl_TransferResult
+    // 直达源 interp（invokehidden retcode 2 → catch 2；Test -1 → -1）；
+    // 脚本层（proc 体/catch 体）的 unexpected-result 折算在各自边界
+    // （decode_proc_return/eval 体出口）承担，不在此处。proc 穿越标
+    // 记在席（目标词里穿过了 proc 边界的 pending-TCL_RETURN——26.3
+    // 形）则 (1,0) 也要原样走：那是还要穿本边界一档的 pending，不是
+    // 裸 return 完成。
     let r = match r {
         Err(Error::ControlFlow {
             kind: crate::error::ControlFlow::Return,
@@ -792,22 +874,7 @@ fn run_words(source: &mut Interp, target: *mut Interp, words: &[Value]) -> Resul
             ret_code: 0,
             value,
             ..
-        }) => Ok(value.unwrap_or_default()),
-        Err(e) if e.is_return() || e.is_break() || e.is_continue() => {
-            let (what, scope) = if e.is_return() {
-                ("return", "proc")
-            } else if e.is_break() {
-                ("break", "loop")
-            } else {
-                ("continue", "loop")
-            };
-            let msg = format!("invoked \"{what}\" outside of a {scope}");
-            target.error_state.set_err_info(None);
-            target.error_state.set_err_fresh(false);
-            target.error_state.set_err_line(1);
-            super::list::set_error_code(target, ec::TCL_RESULT_UNEXPECTED);
-            Err(Error::Msg(msg))
-        }
+        }) if !pierced => Ok(value.unwrap_or_default()),
         other => other,
     };
     target.error_end(&r);
@@ -925,6 +992,28 @@ fn forget_aliases(interp: &mut Interp, gone: Option<*mut Interp>) {
 
 /// `interp delete` of the interpreter `names` lead to; `path` is the path
 /// as written, for the error.
+/// 删除标记整树递归（含 lift 前的在飞子树）。
+fn mark_deleted_recursive(interp: &mut Interp) {
+    interp.sub.deleted = true;
+    let mut kids: Vec<*mut Interp> = interp
+        .sub
+        .child_interps
+        .values()
+        .filter_map(|b| b.as_ref().map(|b| b.as_ref() as *const Interp as *mut Interp))
+        .collect();
+    while let Some(k) = kids.pop() {
+        // SAFETY: 树内 Box 活（delete_child 的 Box 处置窗内）。
+        let kid = unsafe { &mut *k };
+        kid.sub.deleted = true;
+        kids.extend(
+            kid.sub
+                .child_interps
+                .values()
+                .filter_map(|b| b.as_ref().map(|b| b.as_ref() as *const Interp as *mut Interp)),
+        );
+    }
+}
+
 fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<()> {
     let (name, parents) = names.split_last().expect("the caller checked for a name");
     let mut holder = interp as *mut Interp;
@@ -937,6 +1026,13 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
         return Err(no_interp(path));
     }
     let gone = child_of(holder, name);
+    // 删除标记整树递归（oracle DELETED flag 级联）：在飞成员
+    //（Box 随求值帧走，不在表槽）同样按指针标记——别名回程/interp
+    // eval 回程见标即断（18.7-18.10，γ2 批）。
+    if let Some(g) = gone {
+        // SAFETY: child_of 交还的指针 = 表槽或 in-flight 记录的活 Box。
+        mark_deleted_recursive(unsafe { &mut *g });
+    }
     forget_aliases(interp, gone);
     // SAFETY: see the pointer discipline note.  If the child (or a descendant)
     // is currently in-flight (`slot.is_none()`), its owning `Restore` guard
@@ -1420,8 +1516,40 @@ impl Interp {
 }
 
 /// `interp invokehidden path cmd ?arg …?` on this interpreter.
-fn invoke_hidden(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+/// `ns_ctx` = `-global`（"::"）/-namespace 给的命名空间帧语境（None =
+/// 子 interp 现语境原样——oracle 不推帧的缺省形）。
+fn invoke_hidden(interp: &mut Interp, args: &[Value], ns_ctx: Option<String>) -> Result<Value> {
     let _saved = interp.error_start();
+    // 20.38/20.49（oracle ChildInvokeHidden 的 TclPushStackFrame 律，
+    // γ2 批）：命名空间帧语境 = 现命名空间切到目标 + **proc 帧全部
+    // 悬挂**——upvar level-1 落到命名空间帧（:: 下 = 全局变量表），
+    // 不再链到调用方的局部帧（20.38 的 h1 upvar z → 全局 z）。
+    let saved_ns = ns_ctx.as_ref().map(|ns| {
+        let ns_sym = if ns == "::" {
+            interp.ns_root
+        } else {
+            interp.ensure_ns_path(ns);
+            interp.syms.borrow_mut().intern(ns.as_str())
+        };
+        std::mem::replace(&mut interp.current_namespace, ns_sym)
+    });
+    let saved_frames = if ns_ctx.is_some() {
+        Some(std::mem::take(&mut interp.frames))
+    } else {
+        None
+    };
+    let r = invoke_hidden_inner(interp, args);
+    if let Some(frames) = saved_frames {
+        interp.frames = frames;
+    }
+    if let Some(saved) = saved_ns {
+        interp.current_namespace = saved;
+    }
+    r
+}
+
+/// invokehidden 的分派核（语境已就位）。
+fn invoke_hidden_inner(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[0].as_str();
     // An owned copy: the call below needs the interpreter mutably.
     let Some(hidden) = interp.sub.hidden_cmds.get(name).cloned() else {
@@ -1586,6 +1714,78 @@ fn alias_loop(name: &str) -> Failure {
     )
 }
 
+// ── interp limit（oracle tclInterp.c 的 Interp.limit 律，γ2 批）────────
+
+/// epoch 毫秒现值（`clock milliseconds` 同源——时限域的 now）。
+pub(crate) fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// 回调 owner 是否仍在本树（链顶 self 一侧全活——查活即免解引死
+/// Box；oracle TclRemoveScriptLimitCallbacks 的删除清理对偶面）。
+fn owner_alive(top: *mut Interp, owner: *mut Interp) -> bool {
+    if std::ptr::eq(top, owner) {
+        return true;
+    }
+    let mut found = false;
+    walk(
+        top,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut |x, _trail, _| {
+            if std::ptr::eq(x, owner) {
+                found = true;
+            }
+        },
+    );
+    found
+}
+
+/// 跑一个 limit 的回调脚本（oracle RunLimitHandlers +
+/// CallScriptLimitCallback 律）：脚本在**设置方** interp 的全局语境
+/// 求值（TCL_EVAL_GLOBAL）；设置方已亡/已删即跳过；错误走后台异常
+/// （bgerror 分发面），不打断本检查。owner 在检查窗内保活
+///（Tcl_Preserve 对偶——PreserveGuard）。
+pub(crate) fn run_limit_handlers(interp: &mut Interp, which: u8) {
+    let top = chain_top(interp);
+    let (handlers, key): (Vec<(*mut Interp, String)>, &str) = {
+        let rl = &interp.resource_limits;
+        if which == 1 {
+            (rl.cmd_handlers.clone(), "command")
+        } else {
+            (rl.time_handlers.clone(), "time")
+        }
+    };
+    let _ = key;
+    for (owner, script) in handlers {
+        if !owner_alive(top, owner) {
+            continue;
+        }
+        // SAFETY: owner_alive 证其在活树内（Box 活）；检查期间 interp
+        // 持 &mut，树的 Box 无解体窗口。
+        let owner_ref = unsafe { &mut *owner };
+        let saved = owner_ref.error_start();
+        let r = owner_ref.eval(&script);
+        let state = owner_ref.error_state();
+        owner_ref.error_restore(saved);
+        let _ = state;
+        if let Err(e) = r {
+            // oracle：code != TCL_OK && !deleted → Tcl_BackgroundException
+            //（bgerror handler 分发，缺省 stderr）。事件回调同型入口。
+            let msg = e.message_text().to_string();
+            let dump = owner_ref
+                .error_state
+                .take_info()
+                .unwrap_or_else(|| msg.clone());
+            let options = Value::from_str("-code 1 -level 0");
+            super::event::dispatch_background_error(owner_ref, &msg, &dump, options, None);
+        }
+    }
+}
+
 // ── the command ────────────────────────────────────────────────────────
 
 /// What `interp` takes — tclsh's list, in its order.
@@ -1593,6 +1793,13 @@ const INTERP_SUBCOMMANDS: &[&str] = &[
     "alias", "aliases", "bgerror", "cancel", "children", "create", "debug", "delete", "eval",
     "exists", "expose", "hide", "hidden", "issafe", "invokehidden", "limit", "marktrusted",
     "recursionlimit", "set", "share", "slaves", "target", "transfer",
+];
+/// 9.1 的报错词表：已废弃的 `slaves` 仍可分派（前缀 `sl` 亦然）但**不在
+/// bad/ambiguous option 清单里出现**（oracle interp-1.2 钉形 2026-12-15）。
+const INTERP_SUBCOMMANDS_MSG: &[&str] = &[
+    "alias", "aliases", "bgerror", "cancel", "children", "create", "debug", "delete", "eval",
+    "exists", "expose", "hide", "hidden", "issafe", "invokehidden", "limit", "marktrusted",
+    "recursionlimit", "set", "share", "target", "transfer",
 ];
 /// What an interpreter's own path command takes.
 const PATH_SUBCOMMANDS: &[&str] = &[
@@ -1608,6 +1815,16 @@ fn table_index(word: &str, names: &[&str], message: &str) -> Fallible<usize> {
         .map_err(|(e, code)| Failure::new(e.message_text(), &code))
 }
 
+/// `interp` 子词索引：分派含已废弃 `slaves`，错误词表用 9.1 形
+/// （无 slaves——oracle `interp frobox`/`interp s` 钉形）。失败时按
+/// 展示表重排错误文本（bad/ambiguous 两形同律）。
+fn interp_sub_index(word: &str) -> Fallible<usize> {
+    match table_index(word, INTERP_SUBCOMMANDS, "option") {
+        Ok(index) => Ok(index),
+        Err(_) => table_index(word, INTERP_SUBCOMMANDS_MSG, "option"),
+    }
+}
+
 fn sorted_names(names: impl Iterator<Item = String>) -> Value {
     let mut names: Vec<String> = names.collect();
     names.sort();
@@ -1620,7 +1837,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let Some(sub) = args.get(1) else {
         return Err(Error::wrong_args_with_usage("interp", 1, args.len(), crate::interp::registry::usage("interp")));
     };
-    let index = match table_index(sub.as_str(), INTERP_SUBCOMMANDS, "option") {
+    let index = match interp_sub_index(sub.as_str()) {
         Ok(index) => index,
         Err(failure) => return Err(failure.raise(interp)),
     };
@@ -1660,8 +1877,10 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "slaves" | "children" => {
             if args.len() > 3 {
+                // 9.1：wrong-args 以**调用词**命名子命令（interp children
+                // 与 interp slaves 各写各的——oracle interp-1.6/3.4 钉形）。
                 return Err(Error::wrong_args_with_usage(
-                    "interp slaves",
+                    &format!("interp {}", INTERP_SUBCOMMANDS[index]),
                     2,
                     args.len(),
                     "?path?",
@@ -1712,14 +1931,34 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let max_steps = interp.limits.max_steps;
             return run_eval(interp, &path, |child| {
                 child.limits.max_steps = max_steps;
-                child.eval_site_script_prov(
+                let r = child.eval_site_script_prov(
                     super::super::eval_site::EvalSite::InterpEval,
                     &script,
                     script_cl,
                     prov.0,
                     prov.1,
                     prov.2,
-                )
+                );
+                // interp-26.9（γ2 批 2026-12-15）：体错误出口帧
+                // `("interp eval" body line N)`——**仅当体内最内层失败
+                // 命令的行 > 1**（oracle 实测钉形 2026-12-15：行 1 的
+                // 单命令面无帧——EvalObjv fast path / 首命令体帧豁免；
+                // 行 ≥ 2 带 N = 失败命令的体相对行——ec/f4/26.9 形）。
+                if let Err(e) = &r {
+                    if child.err_is_error(e) {
+                        let line = child.error_state.err_line();
+                        if line > 1 {
+                            child.err_exit_frame_at("\"interp eval\" body", line);
+                        }
+                    }
+                }
+                // interp limit：eval 边界 post-check（oracle ChildEval 的
+                // 单命令 fast path 走 EvalObjv post-check 律——34.14 形）。
+                if r.is_ok() && child.resource_limits.active != 0 && child.resource_limits_ready()
+                {
+                    child.resource_limit_check()?;
+                }
+                r
             });
         }
         "issafe" => {
@@ -1888,14 +2127,23 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "invokehidden" => {
             // `path ?-namespace ns? ?-global? ?--? cmd ?arg ..?`: the
-            // options follow the path, and name the namespace a hidden
-            // proc runs in — which rtcl does not vary.
+            // options follow the path, and name the namespace the hidden
+            // command runs in（oracle ChildInvokeHidden 的
+            // TclPushStackFrame 律——γ2 批 20.38/20.49）。
             let mut i = 3;
+            let mut ns_ctx: Option<String> = None;
             while i < args.len() && args[i].as_str().starts_with('-') {
                 match table_index(args[i].as_str(), &["-global", "-namespace", "--"], "option") {
                     Err(failure) => return Err(failure.raise(interp)),
+                    Ok(0) => {
+                        // -global：命名空间帧 = 全局（::）。
+                        ns_ctx = Some("::".to_string());
+                    }
                     // `-namespace ns`: the name that follows is not an option.
-                    Ok(1) => i += 1,
+                    Ok(1) => {
+                        i += 1;
+                        ns_ctx = args.get(i).map(|v| v.as_str().to_string());
+                    }
                     Ok(_) if args[i].as_str() == "--" => {
                         i += 1;
                         break;
@@ -1924,7 +2172,9 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .raise(interp));
             }
             let call: Vec<Value> = args[i..].to_vec();
-            return run_eval(interp, &path, |child| invoke_hidden(child, &call));
+            return run_eval_raw_return(interp, &path, |child| {
+                invoke_hidden(child, &call, ns_ctx)
+            });
         }
         "aliases" => {
             if args.len() > 3 {
@@ -2038,8 +2288,10 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "alias" => return interp_alias(interp, args),
         "debug" => {
-            // Frame debugging is not built; tclsh takes `-frame` alone,
-            // and never turns it off once on.
+            // TIP #3xx 单向开关（oracle ChildDebugCmd 律 2026-12-15）：
+            // `-frame <bool>` 解析布尔后**置位只认真值**（0 静默忽略——
+            // 帧调试开启即不可关），结果 = 当前开关值；`-frame` 单独 =
+            // 查询；无选项 = {-frame <0|1>}。38.1/38.2。
             if !(3..=5).contains(&args.len()) {
                 return Err(Error::wrong_args_with_usage(
                     "interp debug",
@@ -2056,16 +2308,23 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     return Err(failure.raise(interp));
                 }
                 if let Some(value) = args.get(4) {
-                    return match crate::types::expr_funcs::strict_bool(value) {
-                        Ok(_) => Ok(Value::from_int(0)),
-                        Err(e) => Err(e),
-                    };
+                    let flag = crate::types::expr_funcs::strict_bool(value)?;
+                    return run(interp, args[2].as_str(), move |child| {
+                        if flag {
+                            child.debug_frame = true;
+                        }
+                        Ok(Value::from_int(child.debug_frame as i64))
+                    });
                 }
+                return run(interp, args[2].as_str(), |child| {
+                    Ok(Value::from_int(child.debug_frame as i64))
+                });
             }
-            return Ok(if args.len() == 3 {
-                Value::from_list_cached(vec![Value::from_str("-frame"), Value::from_int(0)])
-            } else {
-                Value::from_int(0)
+            return run(interp, args[2].as_str(), |child| {
+                Ok(Value::from_list_cached(vec![
+                    Value::from_str("-frame"),
+                    Value::from_int(child.debug_frame as i64),
+                ]))
             });
         }
         // tclsh keeps one background-error handler per interpreter.
@@ -2091,17 +2350,31 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let path = args[2].as_str().to_string();
             let prefix = args[3].as_str().to_string();
-            let elems = strict_list(interp, &args[3].clone())?;
-            if elems.is_empty() {
-                return Err(Error::runtime(
-                    "cmdPrefix must be list of length >= 1",
-                    ErrorCode::Generic,
-                ));
+            // tclInterp.c ChildBgerror：列表解析以 NULL interp 走（解析失败
+            // 不设消息）——非法列表与空列表同报 cmdPrefix 形（36.4/36.5）。
+            match strict_list(interp, &args[3].clone()) {
+                Ok(elems) if !elems.is_empty() => {}
+                _ => {
+                    return Err(Error::runtime(
+                        "cmdPrefix must be list of length >= 1",
+                        ErrorCode::Generic,
+                    ))
+                }
             }
             return run(interp, &path, move |child| {
                 child.bgerror_handler = Some(prefix.clone());
                 Ok(Value::from_str(&prefix))
             });
+        }
+        "bgerror" => {
+            // 36.1/36.2：参数数不对 = 标准 wrong-args（原 rtcl 落 not
+            // supported 桶——oracle interp bgerror / interp bgerror x y z）。
+            return Err(Error::wrong_args_with_usage(
+                "interp bgerror",
+                2,
+                args.len(),
+                "path ?cmdPrefix?",
+            ));
         }
         // tclInterp.c OPT_SHARE/OPT_TRANSFER（1470-1504）：src interp 取
         // 通道（**src 表解析**）、注册进 dst 表（Tcl_RegisterChannel——
@@ -2144,13 +2417,26 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Ok(Value::empty())
         }
-        "limit" if args.len() < 4 => {
-            return Err(Error::wrong_args_with_usage(
-                "interp limit",
-                2,
-                args.len(),
-                "path limitType ?-option value ...?",
-            ));
+        "limit" => {
+            // `interp limit path limitType ?-option value ...?`（oracle
+            // ChildCommandLimitCmd/ChildTimeLimitCmd 逐函数对齐，γ2 批
+            // 2026-12-15）。`head` = 报 wrong-args 用的调用词
+            //（words[0..consumed]）。
+            if args.len() < 4 {
+                return Err(Error::wrong_args_with_usage(
+                    "interp limit",
+                    2,
+                    args.len(),
+                    "path limitType ?-option value ...?",
+                ));
+            }
+            let head = [
+                args[0].as_str().to_string(),
+                args[1].as_str().to_string(),
+                args[2].as_str().to_string(),
+            ];
+            let rest: Vec<Value> = args[3..].to_vec();
+            return limit_cmd(interp, args[2].as_str(), &head, &rest);
         }
         other => {
             return Err(Error::runtime(
@@ -2158,6 +2444,341 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ErrorCode::Generic,
             ));
         }
+    }
+}
+
+/// `interp limit`（或 path 命令形 `$i limit`）的实现核。`head` 是
+/// limitType 之前的调用词（`interp limit path` / `[cmdword, "limit"]`），
+/// `rest` 自 limitType 起。
+fn limit_cmd(interp: &mut Interp, path: &str, head: &[String], rest: &[Value]) -> Result<Value> {
+    let Some(type_word) = rest.first() else {
+        // `$i limit`（path 形裸调）——oracle：`wrong # args: should be
+        // "$i limit limitType ?-option value ...?"`。
+        let name = format!("{} limit", head.join(" "));
+        return Err(Error::wrong_args_with_usage(
+            &name,
+            head.len() + 1,
+            head.len() + 2,
+            "limitType ?-option value ...?",
+        ));
+    };
+    let is_commands = match table_index(type_word.as_str(), &["commands", "time"], "limit type") {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(failure) => return Err(failure.raise(interp)),
+    };
+    // 目标解析；**当前 interp 自身**（`{}` 或 path 命令形自指）自限
+    // 不可触（oracle："limits on current interpreter inaccessible"，
+    // EC TCL OPERATION INTERP SELF——interp == childInterp 指针对）。
+    let target = match interp.find(path) {
+        Ok(t) => t,
+        Err(failure) => return Err(failure.raise(interp)),
+    };
+    if std::ptr::eq(target, interp as *const Interp as *mut Interp) {
+        return Err(Failure::new(
+            "limits on current interpreter inaccessible",
+            "TCL OPERATION INTERP SELF",
+        )
+        .raise(interp));
+    }
+    // wrong-args 呈现词 = head + limitType。
+    let mut call_words: Vec<String> = head.to_vec();
+    call_words.push(type_word.as_str().to_string());
+    let call = call_words.join(" ");
+    let opts: &[&str] = if is_commands {
+        &["-command", "-granularity", "-value"]
+    } else {
+        &["-command", "-granularity", "-milliseconds", "-seconds"]
+    };
+    let rest = &rest[1..];
+    // 查询面：无选项 = 全量 dict；单选项 = 该项现值（未设 = 空串）。
+    if rest.is_empty() {
+        return run(interp, path, |child| {
+            let rl = &child.resource_limits;
+            let mut dict: Vec<Value> = Vec::new();
+            let script = if which_handlers(rl, is_commands).is_empty() {
+                Value::empty()
+            } else {
+                Value::from_str(
+                    which_handlers(rl, is_commands)
+                        .last()
+                        .map(|(_, s)| s.as_str())
+                        .unwrap_or(""),
+                )
+            };
+            dict.push(Value::from_str("-command"));
+            dict.push(script);
+            dict.push(Value::from_str("-granularity"));
+            dict.push(Value::from_int(
+                if is_commands {
+                    rl.cmd_granularity
+                } else {
+                    rl.time_granularity
+                } as i64,
+            ));
+            if is_commands {
+                dict.push(Value::from_str("-value"));
+                dict.push(match rl.cmd_value {
+                    Some(v) if rl.active & 1 != 0 => Value::from_int(v as i64),
+                    _ => Value::empty(),
+                });
+            } else {
+                let on = rl.active & 2 != 0;
+                dict.push(Value::from_str("-milliseconds"));
+                dict.push(if on {
+                    Value::from_int((rl.time_moment_ms % 1000) as i64)
+                } else {
+                    Value::empty()
+                });
+                dict.push(Value::from_str("-seconds"));
+                dict.push(if on {
+                    Value::from_int((rl.time_moment_ms / 1000) as i64)
+                } else {
+                    Value::empty()
+                });
+            }
+            Ok(Value::from_list_cached(dict))
+        });
+    }
+    if rest.len() == 1 {
+        let word = rest[0].as_str().to_string();
+        return run(interp, path, move |child| {
+            let rl = &child.resource_limits;
+            match table_index(&word, opts, "option") {
+                Ok(0) => Ok(which_handlers(rl, is_commands)
+                    .last()
+                    .map(|(_, s)| Value::from_str(s.as_str()))
+                    .unwrap_or_else(Value::empty)),
+                Ok(1) => Ok(Value::from_int(
+                    if is_commands {
+                        rl.cmd_granularity
+                    } else {
+                        rl.time_granularity
+                    } as i64,
+                )),
+                Ok(i) => {
+                    if is_commands {
+                        Ok(match rl.cmd_value {
+                            Some(v) if rl.active & 1 != 0 => Value::from_int(v as i64),
+                            _ => Value::empty(),
+                        })
+                    } else {
+                        let on = rl.active & 2 != 0;
+                        Ok(match (i, on) {
+                            (2, true) => Value::from_int((rl.time_moment_ms % 1000) as i64),
+                            (3, true) => Value::from_int((rl.time_moment_ms / 1000) as i64),
+                            _ => Value::empty(),
+                        })
+                    }
+                }
+                Err(failure) => Err(failure),
+            }
+        });
+    }
+    if rest.len() % 2 == 1 {
+        // 奇数选项对：wrong-args 以调用词呈现（oracle Tcl_WrongNumArgs
+        // 于 consumedObjc——`interp limit path type ?-option value ...?`）。
+        return Err(Error::wrong_args_with_usage(
+            &call,
+            call_words.len(),
+            call_words.len() + rest.len(),
+            "?-option value ...?",
+        ));
+    }
+    // 设置面：先全验后应用（script → granularity → value/time 顺）。
+    let mut script: Option<String> = None;
+    let mut gran: Option<u64> = None;
+    let mut value: Option<Option<u64>> = None; // None 外层 = 未给；内层 None = 复位
+    let mut milli: Option<Option<u64>> = None;
+    let mut sec: Option<Option<u64>> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        let word = rest[i].as_str().to_string();
+        let v = &rest[i + 1];
+        let idx = match table_index(&word, opts, "option") {
+            Ok(idx) => idx,
+            Err(failure) => return Err(failure.raise(interp)),
+        };
+        match (is_commands, idx) {
+            (_, 0) => script = Some(v.as_str().to_string()),
+            (_, 1) => {
+                let n = parse_count(v, "granularity").map_err(|f| f.raise(interp))?;
+                if n < 1 {
+                    return Err(Failure::new(
+                        "granularity must be at least 1",
+                        "TCL OPERATION INTERP BADVALUE",
+                    )
+                    .raise(interp));
+                }
+                gran = Some(n as u64);
+            }
+            (true, 2) => {
+                if v.as_str().is_empty() {
+                    value = Some(None);
+                } else {
+                    let n = parse_count(v, "value").map_err(|f| f.raise(interp))?;
+                    if n < 0 {
+                        return Err(Failure::new(
+                            "command limit value must be at least 0",
+                            "TCL OPERATION INTERP BADVALUE",
+                        )
+                        .raise(interp));
+                    }
+                    value = Some(Some(n as u64));
+                }
+            }
+            (false, 3) => {
+                if v.as_str().is_empty() {
+                    sec = Some(None);
+                } else {
+                    let n = parse_count(v, "seconds").map_err(|f| f.raise(interp))?;
+                    if n < 0 {
+                        return Err(Failure::new(
+                            "seconds must be non-negative",
+                            "TCL OPERATION INTERP BADVALUE",
+                        )
+                        .raise(interp));
+                    }
+                    sec = Some(Some(n as u64));
+                }
+            }
+            (false, 2) => {
+                if v.as_str().is_empty() {
+                    milli = Some(None);
+                } else {
+                    let n = parse_count(v, "milliseconds").map_err(|f| f.raise(interp))?;
+                    if n < 0 {
+                        return Err(Failure::new(
+                            "milliseconds must be non-negative",
+                            "TCL OPERATION INTERP BADVALUE",
+                        )
+                        .raise(interp));
+                    }
+                    milli = Some(Some(n as u64));
+                }
+            }
+            _ => unreachable!("option table matches"),
+        }
+        i += 2;
+    }
+    // 时限复位互斥（oracle："may only set/reset -milliseconds if
+    // -seconds is (not) also being reset"）。
+    if !is_commands {
+        // oracle ChildTimeLimitCmd 的复位互斥（secLen/milliLen 串长判）：
+        // 清 -seconds 同时**设置** -milliseconds = 错；清 -milliseconds
+        // 而 -seconds 未给或**在设** = 错；双清 = 合法复位。
+        let sec_reset = matches!(sec, Some(None));
+        let milli_reset = matches!(milli, Some(None));
+        let sec_set = matches!(sec, Some(Some(_)));
+        let milli_set_nonempty = matches!(milli, Some(Some(_)));
+        if sec_reset && milli_set_nonempty {
+            return Err(Failure::new(
+                "may only set -milliseconds if -seconds is not also being reset",
+                "TCL OPERATION INTERP BADUSAGE",
+            )
+            .raise(interp));
+        }
+        if milli_reset && (sec.is_none() || sec_set) {
+            return Err(Failure::new(
+                "may only reset -milliseconds if -seconds is also being reset",
+                "TCL OPERATION INTERP BADUSAGE",
+            )
+            .raise(interp));
+        }
+    }
+    let script_set = script.clone();
+    let gran_set = gran;
+    let value_set = value;
+    let milli_set = milli;
+    let sec_set = sec;
+    let owner = interp as *const Interp as *mut Interp;
+    run(interp, path, move |child| {
+        let rl = &mut child.resource_limits;
+        // 命令数 limit 的应用序：value → (script → gran)。时限：moment
+        // 归一并启用/复位 → script → gran。
+        if is_commands {
+            if let Some(v) = value_set {
+                match v {
+                    Some(n) => {
+                        rl.cmd_value = Some(n);
+                        rl.active |= 1;
+                    }
+                    None => {
+                        rl.cmd_value = None;
+                        rl.active &= !1;
+                        rl.exceeded &= !1;
+                    }
+                }
+            }
+        } else {
+            if milli_set.is_some() || sec_set.is_some() {
+                let mut moment = rl.time_moment_ms;
+                if let Some(Some(s)) = sec_set {
+                    // oracle OPT_SEC：`(limitMoment % 1000000) + tmp*1000000`
+                    // ——保留亚秒、换算总秒（µs 域同构 → 总毫秒域）。
+                    moment = (moment % 1000) + s * 1000;
+                }
+                if let Some(Some(m)) = milli_set {
+                    moment = (moment / 1000) * 1000 + m;
+                }
+                rl.time_moment_ms = moment;
+                if milli_set.map(|v| v.is_some()).unwrap_or(false)
+                    || sec_set.map(|v| v.is_some()).unwrap_or(false)
+                {
+                    rl.active |= 2;
+                } else {
+                    rl.active &= !2;
+                    rl.exceeded &= !2;
+                }
+            }
+        }
+        if let Some(s) = script_set {
+            let handlers = if is_commands {
+                &mut rl.cmd_handlers
+            } else {
+                &mut rl.time_handlers
+            };
+            if s.is_empty() {
+                handlers.clear();
+            } else {
+                handlers.retain(|(o, _)| !std::ptr::eq(*o, owner));
+                handlers.push((owner, s));
+            }
+        }
+        if let Some(g) = gran_set {
+            if is_commands {
+                rl.cmd_granularity = g;
+            } else {
+                rl.time_granularity = g;
+            }
+        }
+        Ok(Value::empty())
+    })
+}
+
+/// 命令/时限各自的回调表取用。
+fn which_handlers(
+    rl: &crate::interp::components::InterpResourceLimits,
+    is_commands: bool,
+) -> &Vec<(*mut Interp, String)> {
+    if is_commands {
+        &rl.cmd_handlers
+    } else {
+        &rl.time_handlers
+    }
+}
+
+/// 非负整数解析（oracle TclGetIntFromObj/TclGetWideIntFromObj 错误形
+/// `expected integer but got "foobar"`；粒度/value/秒/毫秒共用）。
+fn parse_count(v: &Value, what: &str) -> std::result::Result<i64, Failure> {
+    let _ = what;
+    match crate::types::bignum::parse_int(v.as_str()) {
+        Some(crate::types::bignum::IntRep::I64(n)) => Ok(n),
+        Some(crate::types::bignum::IntRep::Big(_)) => Ok(i64::MAX),
+        None => Err(Failure::new(
+            format!("expected integer but got \"{}\"", v.as_str()),
+            "TCL VALUE INTEGER",
+        )),
     }
 }
 
@@ -2445,6 +3066,10 @@ fn alias_delete(interp: &mut Interp, path: &str, name: &str) -> Result<Value> {
         child.cmd.builtin_remove(&key);
         child.command_categories.remove(&key);
         child.command_meta.remove(&key);
+        // 23.1/23.2（oracle DeleteCommand 律，γ2 批）：删命令连带清
+        // **隐藏表**同名条目（`a hide bar` 后 `a alias bar {}`——hidden
+        // 残留即 23.1 的失败形）。
+        child.sub.hidden_cmds.remove(&key);
         child.note_delete_command(&key);
         child.sub.alias_tokens.retain(|_, current| current.as_str() != key.as_str());
         child.invalidate(InvalidationReason::Tier1LeafRenamed { key: &key });
@@ -2525,10 +3150,38 @@ fn alias_create(
     let name = name.to_string();
     run(interp, path, move |s| {
         s.replace_command(&name);
+        // 14.4（oracle TclPreventAliasLoop 的 Bug #641195 律，γ2 批）：
+        // 新命令顶掉的名字是**子 interp 的路径命令**时，replace 即删
+        // 该 interp——别名目标树里出现已亡成员 = 定义失败，命令清除，
+        // `cannot define or rename alias "<name>": interpreter deleted`。
+        if alias_target(s as *mut Interp, up, &down).is_none() {
+            s.sub.cross_aliases.remove(&name);
+            s.cmd.builtin_remove(&name);
+            s.command_categories.remove(&name);
+            s.command_meta.remove(&name);
+            s.sub.alias_tokens.retain(|_, k| k.as_str() != name.as_str());
+            s.note_delete_command(&name);
+            s.invalidate(InvalidationReason::TableMutated);
+            return Err(Failure::new(
+                format!(
+                    "cannot define or rename alias \"{}\": interpreter deleted",
+                    name
+                ),
+                "TCL OPERATION INTERP DELETED",
+            ));
+        }
         s.sub.cross_aliases.insert(
             name.clone(),
             CrossAlias { up, down, words },
         );
+        // 19.6（oracle aliasTable token 律，γ2 批）：表键占用（改名
+        // 出走的旧记录仍持原名 token）→ 新记录 token 反复前置 `::`
+        // 直到唯一；`interp aliases` 列 token。
+        let mut token = name.clone();
+        while s.sub.alias_tokens.contains_key(&token) {
+            token = format!("::{}", token);
+        }
+        s.sub.alias_tokens.insert(token, name.clone());
         if s
             .cmd
             .builtin_insert(name.clone(), cross_alias_dispatch)

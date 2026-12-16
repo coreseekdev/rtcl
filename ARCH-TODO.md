@@ -14,55 +14,39 @@
   错误帧、变量链接、编译/表示层、门禁口径），不得按测试用例或命令
   名特判。已知且不修的差异必须走「skip + self-oracle + reopen 条件」
   （见 `judge/acceptance/known-skips.txt`、`specs/DIVERGENCES.md`）。
-- 当前门禁基线（2026-12-12，master `7b544a2d` 后的未提交批；acceptance 基线 err 24/failed 1386）：
+- 当前门禁基线（2026-12-16，`fix/acceptance-cleanup` 批；acceptance
+  `failed=0` / `err=1`（httpProxy 环境网络超时），`passed/runnable=162420/162420`）：
 
 | 门 | 数字 |
 |---|---|
 | judge（语料文件） | 97 / 0 |
 | sweep（双引擎差分） | 0 分歧 |
-| probes（新增 DIFF） | 0（基线内 pkgconfig 1 名） |
-| zlib-layout（self-oracle） | pinned（miniz_oxide engine） |
+| probes（新增 DIFF） | 0（基线内 pkgconfig 1 名；探针回归已清） |
 | crash-gate | 134 / 134 |
+| acceptance --gate | failed=0 / err=1（httpProxy 环境超时；known-skips = zlib 4 + IR 豁免） |
+| unit（rtcl-vm） | 949 / 949 |
+| coroutine / subst / package | 79/3/0、71/0、402/1/0 |
+| oo / tailcall / exec | 372/0、29/11/0、97/101/0 |
+| expr / regexp / history / lrange | 2137/31/0、253/4/0、62/0、1764/2/0 |
+| binary / trace / namespace / basic | 665/86/0、273/17/0、310/4/0、113/34/0 |
+| zlib | 68 / 0（4 例引擎布局差 skip + self-oracle，用户裁定不 reopen） |
 | tcl-stdlib / chan | 21 / 21、42 / 42 |
-| io.test | 481 / 0（**2026-12-14 当前树全文件复测：884 总 / 480 passed / 0 failed / rc=0 无挂点——A2 轮的 22 残余块已全部被后续合并收编**） |
-| zlib.test | 68 / 0（4 例引擎布局差 → acceptance skip + self-oracle，见 §1） |
-| unit（rtcl-vm） | 914 / 914 |
-| error.test | 318 / 0 |
-| trace.test | 273 / 0（17 约束跳过：memory/testcmdtrace/testevalobjv/emptyTest） |
-| oo.test | 372 / 0 ✅（acceptance gate / archq23 绿） |
-| info.test | 283 / 0（标准构建；test-support 283/2 为既有探针面） |
-| var.test | 194 / 6（余 6 为既有数组/限定变量面） |
-| interp.test | 281 / 78（acceptance 基线；余含 unsupported/assemble 族） |
-| acceptance --gate | err 24 / failed 1386（passed/runnable 19620/21006） |
-| clock-gate | 3 / 0（对拍覆盖 83%，余差见 §1） |
-| fuzz（4 件套） | PASS |
-| bench（8 项） | 全部 OK（比值带内） |
+| io / error / info | 481/0、318/0、285/3/0 |
+| bench（8 项） | quick-gates 门禁（比值核对值一致） |
 | wasm | unknown-unknown（默认/core）、wasip1（wasi）三轨构建绿 |
+| build warnings | release / test-support / workspace check 全 0 |
 
 ## 1. 当前余项
 
 | 项 | 内容 | 归因 / 下一步 |
-|---|---|---|
+| --- | --- | --- |
 | zlib 编码器布局（已裁定） | 官方 4 例（7.8 +15B、12.1 −9B、12.2 −1B、8.16 +377B）断言系统 zlib 长度；解压内容/长度全等 | **已按引擎差异处置**：`judge/acceptance/known-skips.txt` 经官方 tcltest `-skip` 跳过（不改 `.refer`）；`judge/gates/zlib-layout.sh` 以 miniz 输出为 self-oracle 钉形。reopen = 移植 zlib deflate/换兼容引擎（**用户裁定 2026-12-14：本轮不 reopen**——skip + self-oracle 为终态口径） |
-
-| clock 余差 | clock.test 对拍余 1482 面：msgcat idx-tree 缓存序、tclGetDate lexer 数字域、%E 长尾、DST-hole 相对秒、debug 构建 tm::path | `judge/clock-gate` 在岗 |
-| socket 阻塞 connect 事件泵 | `io-29.34` 类：connect 等待中的嵌套事件循环（Tcl_OpenTcpClient 对位）未展开 | 需事件泵在阻塞连接期间可重入 |
-| X3 余量 | VT(0x0b) 词间空白面（现不可达；理论边界） | parser token 级，暂不触达 |
-| X6/X7 余量 | 变量核心类余量（用户可达面已闭）；空基名数组 trace 的 `""`/`":"` 键域悖论 | trace 按 Var 定位；模糊门禁盯守 |
-| X15 余量 | split 转发 usage 头全面普查（本轮已修 read/gets/file 三处） | 小 |
-| A3/A4/A5/D1 余量 | split 转发器的**成员校验旁路与名字拼解回退**已退役：族/子命令唯一来源 = 注册期写入并随 rename/hide 迁移的 `CommandMeta.split`，名册外 name 直接 InvalidCommand（`NS_SPLIT_FWD_SUBS` 仅保留注册盖章职责）。余：`namespace import` 候选集、其余分发器按名特判审计、usage 字符串手术残余 | 命令表统一咽喉的收尾（X4 主体已落） |
-| B1 结构 / E5 / F2 / F3 / H3 | 迭代序结构面、身份占位面、磁盘目录双数据源、strict lint 余量、验收口径、提交卫生 | P1-P2，按需排期 |
-| 递归 nesting 余量（ARCH） | `num_levels`（tclsh `iPtr->numLevels`）已落：每条**分派**命令占一层至其完成，编译器内联 op（tier1 set/incr/循环等）不计——分配点 = `dispatch_values`、`dispatch_call` 快径、VM 站点快径（Builtin/Proc/Ensemble）；file 语境命令替换占一层（c39 探针 998/499/998/998/998 同 oracle）；catch 按 TclCompileCatchCmd 形状计层（全局无结果变量 / proc 内局部标量结果名 = inline 形，不计）——单源谓词 `control::catch_inlines` + 核心命令身份校验。proc 入口旧 `frames+tcl_nesting` 门退役（`tcl_nesting` 删除），`interp recursionlimit` 自降比较 `num_levels > limit`。29.3.4/5/6/7a/8a/9a/9b、29.4.1/2 对齐（余 29.1.7/12 大整数文案、29.3.7c/8b/10b/11b 事件期） | 余 B：update 事件期跨解释器 limit 生效面 = 线程级事件队列（见下一行），属事件环路架构；29.1.7/12 属整数解析文案面 |
-
-| 编译器路由/表示层（ARCH） | foreach 在 uplevel/ns eval 的 lexical 路由；`Value` 字符串共享表示；`VarMap` Rc 键 | 编译/表示层改造，bench 数据驱动 |
-| 变量/数组存储（性能，ARCH） | 语义面已核验：`array default`（set/get/exists/unset、default 不物化、unset 后消失）与 `array for`/size/exists/get 同 oracle。余仅为元素键/基址缓存与全表扫描性能 | `interp/vararena.rs`/`vars.rs` 的 Var/元素 API（bench 驱动）；语义不再扩 |
-| 命令解析/元数据余量（ARCH） | 余 `split` wrong-args argv0 与 ensemble/unknown 余量；mathop 编译形 REVERSE、全局命令优先于 path、path 条目 `::` 归一/删除清理、`info commands` path 可见性、forget 简单名/first-link、import loop、export uniq、children 全限定 pattern、空 ns eval 错形均已落（namespace.test 310/1：ensemble `-map` 字典语义（42.10）、命令 trace 记录声明命名空间并在其语境求值、ns teardown 对别名/ensemble 触发删除 trace、path 延迟清理、别名删除 trace 先于依赖拆除（7.9/51.13/56.6/57.0）、拆分转发命令的注册身份随 rename/hide 迁移（7.7）、root teardown 保全 errorInfo/errorCode 与跨 interp errorCode raised 语义（8.7）、cross-alias 目标在目标解释器全局语境求值（52.11）已落；余 55.2（`dict for` 未编译特化为 dictFirst/dictNext，属编译器特化面） | 命令表/ensemble/编译期 literal-head 元数据；禁止按命令名在 runtime 特判 |
-| 通道/事件/解码策略（ARCH） | socket 阻塞 connect 嵌套泵、ioSock accept/event、通道同步空壳→HostExec、source/chan 严格解码策略 | channel/event/encoding 解码策略单源；禁止逐测试命令轮询 |
-| 编译/IR 表示（ARCH） | **IR/字节码格式豁免（用户裁定 2026-12-12）**：opcode 集/编号/汇编文本/getbytecode 指令名属引擎内部表示，允许与 tclsh 不同；`assemble.test`（ISA 名断言）与 `namespace-55.2`（dictFirst）走 known-skips（`specs/DIVERGENCES.md` 2026-12-12，self-oracle = rtcl-parser/rtcl-ir ISA 往返单测 + judge，reopen = Tcl-ISA 兼容视图）。余语义面：Tier1 折叠计步、编译形状驱动行为（已由 `num_levels`/`catch_inlines` 对齐） | rtcl-ir/rtcl-parser 编译规则；禁止在文本层逐指令对照 |
-| Prelink/OO 生命周期（ARCH） | ctor/dtor prelink 已随统一链/私有变量快照落位；余 `oo::objdefine renamemethod` 静默成功面、PrelinkEntry 的 ns 重建重注册 | OO prelink 生命周期 owner；禁止按 objdefine/rename 补分支 |
-| Interp 状态骨架（ARCH） | **P1 已落（9aacdbb9 合入 061861c1）**：失效行为矩阵 36 行等价证明 + 单点 `invalidate(reason)` + 67 调用点改写/note_* 三函数退役；**P2 已落（d8b60955 合入 99450b92）**：Interp 字段 157 → 97（9 组件 PackageState/ZlibState/HostServices/CompileCache/LimitState/ChildInterpState/CoroState/TraceState/NsState 迁入 components.rs，~850 访问改写）+ eval 上下文 RAII 五守卫（ctx_guard.rs）+ 勘定报告 specs/P2-INTERP-COMPONENTS.md（剩余蓝图 4 耦合域 ~64 字段记账：命令解析辅助/变量辅助/求值站点/事件 IO 杂项，归属与红线就绪供后续批次）。验证纪律达成：全套件字节面零变化 + bench 8 项 OK 每阶段 | `interp` 状态组件；禁止继续散落字段/第二套失效机制 |
-| 大项 | JIT 重启（TASK-JIT-WASM.md）；**表示层共享（用户已批准 2026-12-14，P3）**：Value 字符串共享（offset+len 子串视图/写时物化/lazy HostStr）+ VarMap Rc 键——零行为面，每阶段 bench 数据入账；**字段消减批（2026-12-15 蓝图，候 P3 后批次序域4→域1→域2→域3）**：P2 蓝图四域不止迁移——① 派生消除（cmd_cache_len 自 cmd_cache.len() 派生；num_levels 候帧栈深度核验）② 同生命周期合并（域3 cur_*/line_*/abs 族 ~10 字段 → 单 CurCmdCtx 结构：ctx_guard 守卫变一次结构体拷贝=热路径更省；域4 pending_exit/pending_bg_dumps/pending_bg_errors → ExitState、dyn_modules+static_loaded → DynLoadState）③ 表归一（command_categories+command_meta 与 CMD_TABLE 三处重复 → 单描述符表；array_stamps 折入 array_searches 值侧）。四域 ~69 → 预期 ~45；域3 = P4 级（tclInt.h ExecContext/CallFrame 聚合形对应物），与 bench 同步裁决，候 P3 合并（mod.rs 单写者纪律） | 独立批，bench 数据驱动 |
-| 性能杠杆排序（用户裁定 2026-12-14） | **1. P3 字符串共享/COW**（最大杠杆——对齐 tclsh Tcl_Obj 共享模型，P2 后启动）；**2. VarMap Rc 键**（哈希探针减负，bench 数据驱动）；**3. Tier1 覆盖面扩展**（编译器折叠面）；**4. wasm 分配器调优**（分配器选型，非语言层改动）。**5. tracing GC = 用户裁定排除**：tclsh 本体即 refCount（Tcl_Preserve/Release，无 tracing GC——对齐其内部模型）；rtcl 作为 Rust 代码 move 语义已消大半 rc 流量（C tclsh 的 incr/decr rtcl 用 move 免费获得）；wasm 上 tracing GC 堆高水位不回缩 vs rc 即时释放（4GB 硬上限平台对峰值驻留敏感）；停顿（无线程增量）在交互 REPL 用户可见；全 Value 消费面重写月级成本不修任何行为面。**测量闭环**：P3 落地后分配剖析（native heaptrack/massif 看 alloc+rc 流量占比）——<10% 议题关闭；>30% 且 P3 后仍主导 → 评估**区域分配器**（per-epoch arena：命令结果进区域、命令结束整区回收——无 tracing 无停顿的 bump 分配混合方案，非 tracing GC）。**区域分配器 = 用户裁定批准执行（2026-12-15）**：per-epoch arena（命令结果进区域、命令结束整区回收，bump 分配速度——LuaJIT 类实现的实际做法）；执行序 = 普查/设计批先行（分配点/逃逸点清单、epoch 边界候选：命令分派 vs proc 调用 vs 语句、逃逸提升机制 = 跨边界值拷出/提升的写屏障面、与 P3 表示层共享的接口勘定——区域回收不得撕毁共享视图），实现批候 P3 合并后落地（剖析数据为设计输入非决策门）。oracle 对应面 = tclObj.c/tclThreadAlloc.c 分配器层（C 侧实现层，约束②合规） | 性能批，bench+剖析数据驱动；普查批与 P3 并行（只读不碰 crates/），实现批候 P3 |
+| IR/字节码格式（已裁定） | opcode/编号/汇编文本/getbytecode 指令名/IR 形状属引擎内部表示；`assemble.test`、`namespace-55.2`、`compExpr-8.1..8.4` 断言 Tcl ISA 名/形态 | **2026-12-12 用户裁定豁免**：known-skips 经官方 tcltest -skip；self-oracle = rtcl-parser/rtcl-ir ISA 往返单测 + judge。reopen = 实现 Tcl-ISA 兼容视图 |
+| 环境 ERR | `httpProxy` 访问外网超时（唯一 ERR）；`httpPipeline`/`utfext`/`testobj` 等 skip 属平台/约束面 | 环境不可得，旧基线亦 ERR；平台约束不伪造结果 |
+| Unicode 18 类别/大小写表 | normalize 表已 Unicode 18.0，probe5/6（Adlam 等）对齐；类别表仍是旧版子集（例 U+1E6C0：oracle `string is alpha`=1 / rtcl=0） | 生成 Unicode 18 Data 全类别/大小写表并回归 utf/unicodeProperties 约束面 |
+| test-support 约束面（ARCH） | 缺 `testobj`/`testlistapi` 等 tcltest C 侧测试命令；`namespace import -force ::tcltest::*` 后 `info commands` 可见性未完全翻转 | 补齐测试专用 C 对应物 + 可见性单源；解锁 acceptance 中 `testobj`/`testlistapi` 约束 skip |
+| 性能 backlog（ARCH） | stdlib AOT、wasm 共享线性内存、perf-lint 存量、JIT 原生 lower、call_proc 帧缓存、foreach 路由、dloop/OO/set 元素存储等 | 按 `TODO.md` 性能节与 `bench/BASELINE.md` 数据驱动；非验收阻塞 |
+| JIT / Tk / 审计基础设施 | JIT 暂停（路线 C + TASK-JIT-WASM.md）；Tk/nsh 渲染/a11y/IME/跨平台；审计余项、sysctl perf_event_paranoid、clippy 文件棘轮 | 独立路线图批次，bench/门禁数据驱动 |
 
 ### 收官轮一行账（2026-12-13/15；详证见对应提交注与 specs/）
 

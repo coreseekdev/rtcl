@@ -413,6 +413,8 @@ pub fn compile_bundle(
     let mut funcs = FunctionSection::new();
     let mut code_section = CodeSection::new();
     let mut exports = ExportSection::new();
+    // Debug `name` section map (index -> function name) when enabled.
+    let mut debug_names: Vec<(u32, String)> = Vec::new();
 
     // 5a. Top-level `run` (for App, or single Fn's `run` alias).
     let mut top_run_idx: Option<u32> = None;
@@ -437,11 +439,18 @@ pub fn compile_bundle(
         code_section.function(&emitted.run_body);
         exports.export("run", ExportKind::Func, run_idx);
         top_run_idx = Some(run_idx);
+        if cfg.debug_info {
+            debug_names.push((run_idx, "run".to_string()));
+        }
         if let Some((fb, fw, _meta)) = emitted.fast {
             funcs.function(ty::PROC_IMPL);
             funcs.function(ty::PROC_MAIN);
             code_section.function(&fb);
             code_section.function(&fw);
+            if cfg.debug_info {
+                debug_names.push((fast_impl_idx, "top_fast_impl".to_string()));
+                debug_names.push((fast_impl_idx + 1, "top_proc_main".to_string()));
+            }
             exports.export("top_proc_main", ExportKind::Func, next_func_idx + 1);
             next_func_idx += 2;
         }
@@ -542,6 +551,9 @@ pub fn compile_bundle(
         let export_run = format!("proc_{id}");
         exports.export(&export_run, ExportKind::Func, run_idx);
         used_export_names.insert(export_run.clone());
+        if cfg.debug_info {
+            debug_names.push((run_idx, export_run.clone()));
+        }
 
         // For single-Fn bundles, also export standard `run` and `proc_main`
         // so single-proc hosts can instantiate `Fn` modules interchangeably.
@@ -569,6 +581,10 @@ pub fn compile_bundle(
             let fexp = format!("proc_fast_{id}");
             exports.export(&fexp, ExportKind::Func, wrap_idx);
             used_export_names.insert(fexp.clone());
+            if cfg.debug_info {
+                debug_names.push((fast_impl_idx, format!("proc_{id}_fast_impl")));
+                debug_names.push((wrap_idx, fexp.clone()));
+            }
             if kind == UnitKind::Fn && id == 0 {
                 exports.export("proc_main", ExportKind::Func, wrap_idx);
             }
@@ -621,6 +637,9 @@ pub fn compile_bundle(
         let disp_body = emit_classic_dispatch(&run_indices, top_run_idx);
         code_section.function(&disp_body);
         exports.export("module_entry", ExportKind::Func, disp_idx);
+        if cfg.debug_info {
+            debug_names.push((disp_idx, "module_entry".to_string()));
+        }
     }
 
     // 5d. `module_fast_entry(entry_idx, slot, argc, argv) -> (i64, i32)` dispatcher.
@@ -631,6 +650,9 @@ pub fn compile_bundle(
         let fdisp_body = emit_fast_dispatch(&fast_indices);
         code_section.function(&fdisp_body);
         exports.export("module_fast_entry", ExportKind::Func, fdisp_idx);
+        if cfg.debug_info {
+            debug_names.push((fdisp_idx, "module_fast_entry".to_string()));
+        }
     }
 
     // 5e. `rtcl_abi_version() -> i32` and `rtcl_jit_warm() -> i32`.
@@ -642,6 +664,9 @@ pub fn compile_bundle(
     ver_body.instruction(&Instruction::End);
     code_section.function(&ver_body);
     exports.export("rtcl_abi_version", ExportKind::Func, ver_idx);
+    if cfg.debug_info {
+        debug_names.push((ver_idx, "rtcl_abi_version".to_string()));
+    }
 
     let warm_idx = next_func_idx;
     funcs.function(ty::RUN);
@@ -650,6 +675,9 @@ pub fn compile_bundle(
     warm_body.instruction(&Instruction::End);
     code_section.function(&warm_body);
     exports.export("rtcl_jit_warm", ExportKind::Func, warm_idx);
+    if cfg.debug_info {
+        debug_names.push((warm_idx, "rtcl_jit_warm".to_string()));
+    }
 
     // 6. Globals, Memory, and remaining Exports.
     let mut globals = GlobalSection::new();
@@ -703,6 +731,19 @@ pub fn compile_bundle(
         name: Cow::Borrowed("rtcl.manifest"),
         data: Cow::Borrowed(manifest.as_bytes()),
     });
+    if cfg.debug_info {
+        let debug_text =
+            build_debug_text(kind, bundle_name, &entries, top_out.as_ref().map(|t| &t.0));
+        module.section(&CustomSection {
+            name: Cow::Borrowed("rtcl.debug"),
+            data: Cow::Owned(debug_text.into_bytes()),
+        });
+        let name_payload = encode_name_function_subsection(&debug_names);
+        module.section(&CustomSection {
+            name: Cow::Borrowed("name"),
+            data: Cow::Owned(name_payload),
+        });
+    }
     let bytes = module.finish();
 
     Ok(WasmBundle {
@@ -801,6 +842,140 @@ fn emit_fast_dispatch(fast_indices: &[Option<u32>]) -> Function {
     f.instruction(&Instruction::Return);
     f.instruction(&Instruction::End);
     f
+}
+
+/// Encode a standard wasm `name` custom-section payload containing a
+/// function-names subsection (id 1): `func_index -> name`.
+fn encode_name_function_subsection(names: &[(u32, String)]) -> Vec<u8> {
+    let mut sorted: Vec<(u32, String)> = names.to_vec();
+    sorted.sort_by_key(|(i, _)| *i);
+    sorted.dedup_by_key(|(i, _)| *i);
+    let mut body = Vec::new();
+    put_uleb(&mut body, sorted.len() as u32);
+    for (idx, name) in &sorted {
+        put_uleb(&mut body, *idx);
+        put_uleb(&mut body, name.len() as u32);
+        body.extend_from_slice(name.as_bytes());
+    }
+    let mut payload = Vec::with_capacity(body.len() + 5);
+    payload.push(1); // function names subsection id
+    put_uleb(&mut payload, body.len() as u32);
+    payload.extend_from_slice(&body);
+    payload
+}
+
+fn put_uleb(out: &mut Vec<u8>, mut v: u32) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn debug_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn line_range(bc: &ByteCode) -> (Option<u32>, Option<u32>) {
+    let n = bc.ops().len();
+    let mut min = u32::MAX;
+    let mut max = 0u32;
+    for i in 0..n {
+        let l = bc.line_at(i);
+        if l > 0 {
+            min = min.min(l);
+            max = max.max(l);
+        }
+    }
+    if min == u32::MAX {
+        (None, None)
+    } else {
+        (Some(min), Some(max))
+    }
+}
+
+fn push_debug_sites(out: &mut String, entry_name: &str, bc: &ByteCode, budget: &mut usize) {
+    for site in &bc.sites {
+        if *budget == 0 {
+            break;
+        }
+        let cmd = site.text.slice(bc.source.as_ref()).trim();
+        if cmd.is_empty() {
+            continue;
+        }
+        let clipped: String = if cmd.chars().count() > 160 {
+            cmd.chars().take(160).collect()
+        } else {
+            cmd.to_string()
+        };
+        out.push_str(&format!(
+            "site entry={} source=- line={} command={}\n",
+            debug_escape(entry_name),
+            site.line,
+            debug_escape(&clipped),
+        ));
+        *budget -= 1;
+    }
+}
+
+/// `rtcl.debug v1` text custom section consumed by `rtcl-pkg debug-info`
+/// and `rtcl-world::debug::DebugMap`.
+fn build_debug_text(
+    kind: UnitKind,
+    name: &str,
+    entries: &[CompiledEntry],
+    top: Option<&ByteCode>,
+) -> String {
+    let mut out = String::new();
+    out.push_str("rtcl.debug v1\n");
+    out.push_str(&format!("module={}\n", debug_escape(name)));
+    out.push_str(&format!("kind={}\n", kind.as_str()));
+    out.push_str(&format!("abi=0x{:08x}\n", abi::ABI_VERSION));
+    out.push_str("profile=debug\n");
+    let mut site_budget = 2048usize;
+    if let Some(top_bc) = top {
+        let (line, line_end) = line_range(top_bc);
+        out.push_str(&format!(
+            "entry kind=top name={} export=run export_fast=- source=- line={} line_end={}\n",
+            debug_escape(name),
+            line.map(|l| l.to_string()).unwrap_or_else(|| "-".into()),
+            line_end
+                .map(|l| l.to_string())
+                .unwrap_or_else(|| "-".into()),
+        ));
+        push_debug_sites(&mut out, name, top_bc, &mut site_budget);
+    }
+    for e in entries {
+        let (line, line_end) = line_range(&e.unfused);
+        out.push_str(&format!(
+            "entry kind=proc name={} export={} export_fast={} source=- line={} line_end={}\n",
+            debug_escape(&e.name),
+            debug_escape(&e.export_run),
+            debug_escape(e.export_fast.as_deref().unwrap_or("-")),
+            line.map(|l| l.to_string()).unwrap_or_else(|| "-".into()),
+            line_end
+                .map(|l| l.to_string())
+                .unwrap_or_else(|| "-".into()),
+        ));
+        push_debug_sites(&mut out, &e.name, &e.unfused, &mut site_budget);
+    }
+    out
 }
 
 fn build_manifest_text(
@@ -1061,5 +1236,48 @@ mod tests {
         assert!(b.unified.is_none(), "无成员即无直连边 → 无统一表");
         let engine = wasmi::Engine::default();
         wasmi::Module::new(&engine, &b.bytes).expect("wasmi validates zero-member app wasm");
+    }
+
+    #[test]
+    fn debug_variant_emits_name_and_source_map_sections() {
+        let bc = proc_bc(&["x"], "expr {$x * $x}");
+        let plain = compile_fn("square", &bc, &EmitConfig::default()).expect("compile fn");
+        assert!(
+            !plain.bytes.windows(10).any(|w| w == b"rtcl.debug"),
+            "debug sections are opt-in"
+        );
+        let cfg = EmitConfig {
+            debug_info: true,
+            ..EmitConfig::default()
+        };
+        let dbg = compile_fn("square", &bc, &cfg).expect("compile debug fn");
+        let mut sections = Vec::new();
+        for payload in wasmparser::Parser::new(0).parse_all(&dbg.bytes) {
+            if let wasmparser::Payload::CustomSection(c) = payload.expect("parse") {
+                sections.push((c.name().to_string(), c.data().to_vec()));
+            }
+        }
+        assert!(sections.iter().any(|(n, _)| n == "name"));
+        let debug_text = sections
+            .iter()
+            .find(|(n, _)| n == "rtcl.debug")
+            .map(|(_, d)| String::from_utf8_lossy(d).into_owned())
+            .expect("rtcl.debug section");
+        assert!(debug_text.starts_with("rtcl.debug v1\n"));
+        assert!(debug_text.contains("module=square"));
+        assert!(debug_text.contains("entry kind=proc name=square export=proc_0"));
+        assert!(debug_text.contains("site entry=square"));
+        assert!(debug_text.contains("command=expr"));
+        // Standard name section names the exported wasm function.
+        let name_sec = sections
+            .iter()
+            .find(|(n, _)| n == "name")
+            .map(|(_, d)| d)
+            .expect("name section");
+        assert!(name_sec.windows(6).any(|w| w == b"proc_0"));
+        // Both variants validate as wasm.
+        let engine = wasmi::Engine::default();
+        wasmi::Module::new(&engine, &plain.bytes).expect("plain validates");
+        wasmi::Module::new(&engine, &dbg.bytes).expect("debug validates");
     }
 }

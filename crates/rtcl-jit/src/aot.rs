@@ -136,6 +136,15 @@ fn parse_simple_param_names(param_src: &str) -> Vec<String> {
 
 /// Compile a single Tcl `proc` (`fn`) from `script` into an independent `.wasm` module.
 pub fn compile_fn(script: &str, target_proc: Option<&str>) -> Result<BundleArtifact, String> {
+    compile_fn_with_config(script, target_proc, &EmitConfig::default())
+}
+
+/// Same as [`compile_fn`] with an explicit emitter config (e.g. `debug_info`).
+pub fn compile_fn_with_config(
+    script: &str,
+    target_proc: Option<&str>,
+    cfg: &EmitConfig,
+) -> Result<BundleArtifact, String> {
     let procs = extract_procs(script, "")?;
     let chosen = match target_proc {
         Some(want) => {
@@ -150,18 +159,26 @@ pub fn compile_fn(script: &str, target_proc: Option<&str>) -> Result<BundleArtif
             .next()
             .ok_or_else(|| "no proc definition found in script".to_string())?,
     };
-    let bundle = bundle::compile_fn(&chosen.name, &chosen.code, &EmitConfig::default())
-        .map_err(|e| format!("emit fn: {e}"))?;
+    let bundle =
+        bundle::compile_fn(&chosen.name, &chosen.code, cfg).map_err(|e| format!("emit fn: {e}"))?;
     validate_and_wrap(bundle)
 }
 
 /// Compile all procs / namespaces in `script` into **one** independent `module` `.wasm`.
 pub fn compile_module(module_name: &str, script: &str) -> Result<BundleArtifact, String> {
+    compile_module_with_config(module_name, script, &EmitConfig::default())
+}
+
+pub fn compile_module_with_config(
+    module_name: &str,
+    script: &str,
+    cfg: &EmitConfig,
+) -> Result<BundleArtifact, String> {
     let procs = extract_procs(script, "")?;
     if procs.is_empty() {
         return Err(format!("module '{module_name}': no proc definitions found"));
     }
-    let bundle = bundle::compile_module(module_name, &procs, &EmitConfig::default())
+    let bundle = bundle::compile_module(module_name, &procs, cfg)
         .map_err(|e| format!("emit module: {e}"))?;
     validate_and_wrap(bundle)
 }
@@ -169,10 +186,18 @@ pub fn compile_module(module_name: &str, script: &str) -> Result<BundleArtifact,
 /// Compile a complete Tcl application (`app`: top-level script + all member procs)
 /// into **one** self-contained `.wasm` module.
 pub fn compile_app(app_name: &str, script: &str) -> Result<BundleArtifact, String> {
+    compile_app_with_config(app_name, script, &EmitConfig::default())
+}
+
+pub fn compile_app_with_config(
+    app_name: &str,
+    script: &str,
+    cfg: &EmitConfig,
+) -> Result<BundleArtifact, String> {
     let unit = ScriptUnit::parse(script).map_err(|e| format!("parse: {e:?}"))?;
     let top_bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands, false).unfused();
     let procs = extract_procs(script, "")?;
-    let bundle = bundle::compile_app(app_name, &top_bc, &procs, &EmitConfig::default())
+    let bundle = bundle::compile_app(app_name, &top_bc, &procs, cfg)
         .map_err(|e| format!("emit app: {e}"))?;
     validate_and_wrap(bundle)
 }
@@ -201,11 +226,15 @@ pub struct Artifact {
 /// 编译 Tcl 脚本 → wasm 产物 + 清单。纯编译，不需要解释器实例
 ///（emit 管线只消费 ByteCode）。
 pub fn compile_script(script: &str) -> Result<Artifact, String> {
+    compile_script_with_config(script, &EmitConfig::default())
+}
+
+pub fn compile_script_with_config(script: &str, cfg: &EmitConfig) -> Result<Artifact, String> {
     let unit = ScriptUnit::parse(script).map_err(|e| format!("parse: {e:?}"))?;
     // 解释器原生融合超指令展开回规范窗口（JIT 接受集契约，与
     // run_top_with 同款——docs/JIT-OPCODE-DELTA.md）。
     let bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands, false).unfused();
-    let module = emit::compile(&bc, &EmitConfig::default()).map_err(|e| format!("emit: {e:?}"))?;
+    let module = emit::compile(&bc, cfg).map_err(|e| format!("emit: {e:?}"))?;
     let bytes = module.bytes.clone();
     let manifest = build_manifest(&bytes);
     Ok(Artifact {

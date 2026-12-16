@@ -7,6 +7,7 @@ members = [
     "crates/rtcl-regexp-spencer",
     "crates/rtcl-vm",
     "crates/rtcl-core",
+    "crates/rtcl-world",
     "crates/rtcl-cli",
     "crates/rtcl-expect",
     "crates/rtcl-wasm",

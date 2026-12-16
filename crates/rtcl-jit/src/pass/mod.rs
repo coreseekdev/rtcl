@@ -40,6 +40,12 @@ pub struct EmitConfig {
     /// 表 call_indirect 直调 guest 导出（零 JS 跳）；false = 既有 import
     /// 面（native wasmi/wasmtime 驱动与 AOT 产物默认）。
     pub handler_table: bool,
+    /// Debug-symbol variant: emit a standard `name` custom section
+    /// (function index -> export name) and an `rtcl.debug` source-map
+    /// custom section mapping Tcl procs/command sites to wasm exports and
+    /// source lines. Off by default; `rtcl-world::debug::strip_debug_sections`
+    /// derives the no-symbols variant from the same code/data bytes.
+    pub debug_info: bool,
 }
 
 impl Default for EmitConfig {
@@ -53,6 +59,7 @@ impl Default for EmitConfig {
             mem_base: 0,
             import_memory: false,
             handler_table: false,
+            debug_info: false,
         }
     }
 }

@@ -1,0 +1,19 @@
+[package]
+name = "rtcl-world-probe"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-2-Clause"
+description = "Tiny probe wasm module for rtcl world hot-swap tests"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+debug = true
+strip = "none"
+
+[workspace]

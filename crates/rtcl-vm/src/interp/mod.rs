@@ -1787,6 +1787,7 @@ impl Interp {
     /// 原生构建默认已是 [`crate::host::NativeConsole`]，无需调用）。
     pub fn set_console(&mut self, console: Box<dyn crate::host::HostConsole>) {
         self.host.console = Rc::from(console);
+        self.host.console_override = true;
     }
 
     /// 注入宿主 HTTP 实现（native `net` feature 由 rtcl-cli 注入 reqwest
@@ -1851,6 +1852,7 @@ impl Interp {
         self.zipfs = parent.zipfs.snapshot();
         self.zip_cwd = parent.zip_cwd.clone();
         self.host.console = Rc::clone(&parent.host.console);
+        self.host.console_override = parent.host.console_override;
         #[cfg(feature = "std")]
         {
             self.host.clock = Rc::clone(&parent.host.clock);
@@ -2097,6 +2099,20 @@ impl Interp {
     }
 
     pub fn tier1_epoch(&self) -> u64 {
+        self.tier1_epoch
+    }
+
+    /// Coarse world invalidation (module hot replacement / world epoch bump):
+    /// bump the Tier1 fold epoch so every compiled unit stamped with the old
+    /// epoch recompiles on its next entry and JIT epoch guards see the move.
+    /// Returns the new epoch.
+    ///
+    /// This is the host-facing counterpart of the internal `Sweep`
+    /// invalidation reason: it deliberately does not touch command-table
+    /// generation (no command was renamed/deleted — the stable module proxy
+    /// keeps the same Tcl name while its backing generation changes).
+    pub fn bump_epoch(&mut self) -> u64 {
+        self.invalidate(InvalidationReason::Sweep);
         self.tier1_epoch
     }
 

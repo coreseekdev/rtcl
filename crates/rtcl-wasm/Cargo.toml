@@ -8,6 +8,9 @@ description = "WASM bindings for rtcl Tcl interpreter"
 [dependencies]
 rtcl-core = { path = "../rtcl-core", default-features = false, features = ["std"] }
 rtcl-parser = { path = "../rtcl-parser" }
+# World-state snapshots for the wasm world runtime (specs/WASM-WORLD-2026-12.md):
+# portable Tcl delta scripts + debug/package primitives shared with rtcl-pkg.
+rtcl-world = { path = "../rtcl-world", default-features = false, features = ["interp"] }
 # strict lint（perf-lint）：fs 桥/js 回调索引的 std HashMap → FxHash。
 rustc-hash = "2"
 # default-features=false：rtcl-vm 默认 rtcl_std 含 env（$env 镜像在

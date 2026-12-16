@@ -117,6 +117,13 @@ pub(crate) struct HostServices {
     /// `Rc`: a child interpreter shares its parent's (a child with the
     /// default one dropped every `puts`).
     pub(crate) console: Rc<dyn crate::host::HostConsole>,
+    /// True once a host explicitly injected a console via `set_console`.
+    /// On native builds with the full `io` channel stack, `puts` normally
+    /// writes the native stdout channel; an injected console (embedding host,
+    /// world runtime) takes precedence for stdout/stderr so output routing is
+    /// observable and isolatable. Default NativeConsole keeps the interpreter's
+    /// historical channel-stack behavior (judge parity).
+    pub(crate) console_override: bool,
     /// 宿主 HTTP 服务：`http::*` 词表层的 native 落点（缺省
     /// [`crate::host::NullHttp`]——请求即报"网络服务不可用"；rtcl-cli 的
     /// `net` feature 注入 reqwest 实现；wasm 走 JS 桥，不经此处）。
@@ -155,6 +162,7 @@ impl Default for HostServices {
                 let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NullConsole);
                 c
             },
+            console_override: false,
             http: Box::new(crate::host::NullHttp),
             exec: None,
             fd_fs: None,

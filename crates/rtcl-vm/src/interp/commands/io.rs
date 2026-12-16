@@ -245,11 +245,12 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     {
         // wasm 宿主：内置 stdout/stderr 落到宿主控制台（OsStdout 在
         // wasm32-unknown-unknown 上是对 std::io::stdout 的空转发）。
-        // 宿主经 set_console 注入的 JsConsole 才看得到 puts 输出；
-        // 其余通道仍走完整通道栈。
-        #[cfg(target_family = "wasm")]
+        // 原生嵌入宿主/World 经 set_console 注入自有控制台时同口径
+        // 路由（console_override）——默认 NativeConsole 仍走完整通道栈，
+        // judge 逐字节行为不变。其余通道仍走完整通道栈。
         {
-            if chan_id == "stdout" || chan_id == "stderr" {
+            let host_console = cfg!(target_family = "wasm") || interp.host.console_override;
+            if host_console && (chan_id == "stdout" || chan_id == "stderr") {
                 let newline = if nonewline { "" } else { "\n" };
                 let r = if chan_id == "stdout" {
                     // lazy-string 白名单（§6「puts 到 console」）：宿主形

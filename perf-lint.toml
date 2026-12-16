@@ -26,6 +26,8 @@ relaxed = [
 # Scope integrity：workspace 内不在上两层的一切 member 必须显式列在这里。
 # （tools/rust-perf-lint 不是 workspace member，无需列出。）
 excluded = [
+    # wasm world 主机侧工具/快照/包格式 crate（冷路径、非解释器热路径）。
+    "crates/rtcl-world",
     # crates/rtcl-wasi 已并入 rtcl-wasm（feat/wasm-jit 合并），不再是 member
     "apps/rtcl-tk-demo",
     "apps/rtcl-tk-app/native",

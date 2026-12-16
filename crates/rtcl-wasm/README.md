@@ -91,3 +91,29 @@ Notes:
   untrusted scripts in a Worker you can terminate, and set the limits
   above. `judge/crash-wasm.mjs` pins the defects of this kind that were
   found in the 2026-11-23 audit.
+
+## Wasm world runtime (`--world`)
+
+`./build.sh --world` additionally builds the separately compiled stdlib wasm
+(`crates/rtcl-stdlib-module`, zero-import/no_std) and packs
+`pkg/rtcl_stdlib.zip` (manifest + stripped/debug wasm variants + Tcl source
+scripts), plus probe modules for hot-swap tests.  `www/world.js` exposes
+`RtclWorld`: an isolated world with its own handle/output buffer, package
+verification, stable module command proxies with staged/committed epochs
+(`installModule` / `stageModule` / `replaceModule` / `rollbackModule`),
+portable Tcl state `snapshot`/`fromSnapshot`/`fork`, and debug-symbol lookup
+(`debugMap` / `resolveWasmFrame`).  Design and invariants:
+`specs/WASM-WORLD-2026-12.md`.
+
+```js
+import init, { rtcl_new_handle_bare } from "./pkg/rtcl_wasm.js";
+import { RtclWorld } from "./www/world.js";
+const pkg = await (await fetch("./pkg/rtcl_stdlib.zip")).arrayBuffer();
+const world = await RtclWorld.create({
+  newHandle: rtcl_new_handle_bare,
+  packageBytes: new Uint8Array(pkg),
+});
+world.eval("expr {6 * 7}"); // "42"
+```
+
+Tests: `node test-world.mjs` (plus existing `node test.js`).

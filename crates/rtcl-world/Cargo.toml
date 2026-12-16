@@ -1,0 +1,24 @@
+[package]
+name = "rtcl-world"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "World state, module epochs, package/debug tooling for rtcl wasm"
+publish = false
+
+[dependencies]
+# Optional so wasm embedders can use the package/debug/epoch primitives
+# without pulling interpreter features they intentionally disabled (the
+# wasm `core`/`wasi` tracks). rtcl-wasm enables only `interp` (std); the
+# standalone crate's default `native-std` adds file/io for native tests.
+rtcl-core = { path = "../rtcl-core", default-features = false, optional = true }
+
+[features]
+default = ["native-std"]
+interp = ["dep:rtcl-core", "rtcl-core/std"]
+native-std = ["interp", "rtcl-core/file", "rtcl-core/io"]
+
+[[bin]]
+name = "rtcl-pkg"
+path = "src/bin/rtcl-pkg.rs"
+

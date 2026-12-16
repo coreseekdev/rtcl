@@ -89,6 +89,9 @@ mod rtcl_handle {
     pub struct RtclHandle {
         pub(crate) interp: rtcl_core::Interp,
         pub(crate) id: u64,
+        /// World-state snapshot baseline (captured by the host after its
+        /// stdlib/package prelude is installed, via `worldMarkBaseline`).
+        pub(crate) world_baseline: Option<std::collections::BTreeMap<String, String>>,
     }
 
     #[cfg(not(target_os = "wasi"))]
@@ -101,56 +104,7 @@ mod rtcl_handle {
     impl RtclHandle {
         #[wasm_bindgen(constructor)]
         pub fn new() -> Result<RtclHandle, JsValue> {
-            // lazy-string（§6）：进程级注册 JsStringBacking（幂等）——此后
-            // JS 起源串保持 externref 形态，首次字节语义才物化；rtcl-wasm
-            // 默认 on 的开关即此注册。
-            js_string::ensure_backing();
-            let mut handle = RtclHandle {
-                interp: Interp::new(),
-                id: js_command::next_interp_id(),
-            };
-            // The interpreter carries its own instance id: the JS dispatch
-            // bridge finds its callbacks by it, not by anything a script says.
-            handle.interp.set_host_instance_id(handle.id);
-            handle
-                .interp
-                .register_command("_js_dispatch", js_command::js_dispatch_cmd);
-            handle.interp.set_clock(Box::new(clock::JsClock));
-            // Unkernel-style Wasm-in-Wasm JIT (feature `jit`, wasm targets only):
-            // registers the 3-import JS host bridge (`globalThis.__rtclJitHost`),
-            // direct `__indirect_function_table` stub pool, CostOracle routing,
-            // and the `::rtcl::jit` Tcl command. Falls back cleanly to the
-            // interpreter whenever no host JIT is attached (`caps == 0`).
-            #[cfg(feature = "jit")]
-            {
-                jit_abi::install_wasm_jit();
-                rtcl_jit::wasm_host::register_jit_command(&mut handle.interp);
-            }
-            // ui/http/log/rules 词表层是 std 轨（网页 dispatcher 全量面）的
-            // 加载面：三者都依赖 json（http.tcl 桥 opts、log.tcl 解码、
-            // ui.tcl 序列化）与 open——Core Profile（core feature，json/file
-            // 关）构造即失败，故 core 轨只带 stdlib 预置层（Interp::new 的
-            // stdlib.tcl）。宿主仍可经 interp() 显式 load_*（自行权衡面）。
-            #[cfg(feature = "std-track")]
-            {
-                handle
-                    .interp
-                    .load_ui()
-                    .map_err(|e| JsValue::from_str(&format!("ui.tcl failed to load: {e}")))?;
-                handle
-                    .interp
-                    .load_http()
-                    .map_err(|e| JsValue::from_str(&format!("http.tcl failed to load: {e}")))?;
-                handle
-                    .interp
-                    .load_log()
-                    .map_err(|e| JsValue::from_str(&format!("log.tcl failed to load: {e}")))?;
-                handle
-                    .interp
-                    .load_rules()
-                    .map_err(|e| JsValue::from_str(&format!("rules.tcl failed to load: {e}")))?;
-            }
-            Ok(handle)
+            build_handle(true)
         }
 
         /// Execute a Tcl script and return the result as a string.
@@ -371,7 +325,119 @@ mod rtcl_handle {
                 Err(JsValue::from_str(&errors.join("\n")))
             }
         }
+
+        /// Current interpreter compiled-code epoch (Tier1 fold generation).
+        /// Module hot replacement bumps this (see `worldBumpEpoch`), which
+        /// invalidates cached bytecode/JIT call sites.
+        #[wasm_bindgen(js_name = worldEpoch)]
+        pub fn world_epoch(&self) -> u32 {
+            self.interp.tier1_epoch() as u32
+        }
+
+        /// Bump the compiled-code epoch and return the new value. Hosts call
+        /// this on atomic module commit (Smalltalk-style generation swap).
+        #[wasm_bindgen(js_name = worldBumpEpoch)]
+        pub fn world_bump_epoch(&mut self) -> u32 {
+            self.interp.bump_epoch() as u32
+        }
+
+        /// Capture the current Tcl state as the snapshot baseline. Called by
+        /// the world host after package prelude scripts are installed; later
+        /// `worldSnapshot` calls return only the delta from that baseline.
+        #[wasm_bindgen(js_name = worldMarkBaseline)]
+        pub fn world_mark_baseline(&mut self) -> Result<(), JsValue> {
+            let map = rtcl_world::snapshot::capture_all(&mut self.interp)
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            self.world_baseline = Some(map);
+            Ok(())
+        }
+
+        /// Export the world's variable/proc delta as a portable Tcl script
+        /// (empty when nothing changed since the baseline / first call).
+        #[wasm_bindgen(js_name = worldSnapshot)]
+        pub fn world_snapshot(&mut self) -> Result<String, JsValue> {
+            if self.world_baseline.is_none() {
+                self.world_mark_baseline()?;
+                return Ok(String::new());
+            }
+            let base = self.world_baseline.as_ref().expect("baseline set");
+            rtcl_world::snapshot::capture_delta(&mut self.interp, base)
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+
+        /// Restore a snapshot script produced by `worldSnapshot` into this
+        /// handle (used by world restore/fork).
+        #[wasm_bindgen(js_name = worldRestore)]
+        pub fn world_restore(&mut self, state: &str) -> Result<(), JsValue> {
+            rtcl_world::snapshot::restore(&mut self.interp, state)
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+        }
     }
+
+    /// Shared handle constructor: `load_layers = false` (`newBare`) skips the
+    /// std-track word layers (ui/http/log/rules) so a World can source them
+    /// from its separately built stdlib wasm package.
+    pub(crate) fn build_handle(load_layers: bool) -> Result<RtclHandle, JsValue> {
+        // lazy-string（§6）：进程级注册 JsStringBacking（幂等）——此后
+        // JS 起源串保持 externref 形态，首次字节语义才物化；rtcl-wasm
+        // 默认 on 的开关即此注册。
+        js_string::ensure_backing();
+        let mut handle = RtclHandle {
+            interp: Interp::new(),
+            id: js_command::next_interp_id(),
+            world_baseline: None,
+        };
+        // The interpreter carries its own instance id: the JS dispatch
+        // bridge finds its callbacks by it, not by anything a script says.
+        handle.interp.set_host_instance_id(handle.id);
+        handle
+            .interp
+            .register_command("_js_dispatch", js_command::js_dispatch_cmd);
+        handle.interp.set_clock(Box::new(clock::JsClock));
+        // Unkernel-style Wasm-in-Wasm JIT (feature `jit`, wasm targets only):
+        // registers the 3-import JS host bridge (`globalThis.__rtclJitHost`),
+        // direct `__indirect_function_table` stub pool, CostOracle routing,
+        // and the `::rtcl::jit` Tcl command. Falls back cleanly to the
+        // interpreter whenever no host JIT is attached (`caps == 0`).
+        #[cfg(feature = "jit")]
+        {
+            jit_abi::install_wasm_jit();
+            rtcl_jit::wasm_host::register_jit_command(&mut handle.interp);
+        }
+        // ui/http/log/rules 词表层是 std 轨（网页 dispatcher 全量面）的
+        // 加载面：三者都依赖 json（http.tcl 桥 opts、log.tcl 解码、
+        // ui.tcl 序列化）与 open——Core Profile（core feature，json/file
+        // 关）构造即失败，故 core 轨只带 stdlib 预置层（Interp::new 的
+        // stdlib.tcl）。宿主仍可经 interp() 显式 load_*（自行权衡面）。
+        #[cfg(feature = "std-track")]
+        if load_layers {
+            handle
+                .interp
+                .load_ui()
+                .map_err(|e| JsValue::from_str(&format!("ui.tcl failed to load: {e}")))?;
+            handle
+                .interp
+                .load_http()
+                .map_err(|e| JsValue::from_str(&format!("http.tcl failed to load: {e}")))?;
+            handle
+                .interp
+                .load_log()
+                .map_err(|e| JsValue::from_str(&format!("log.tcl failed to load: {e}")))?;
+            handle
+                .interp
+                .load_rules()
+                .map_err(|e| JsValue::from_str(&format!("rules.tcl failed to load: {e}")))?;
+        }
+        Ok(handle)
+    }
+}
+
+/// Construct a handle without the embedded ui/http/log/rules word layers
+/// (World host loads them from the separately built stdlib wasm package).
+#[cfg(not(target_os = "wasi"))]
+#[wasm_bindgen]
+pub fn rtcl_new_handle_bare() -> Result<RtclHandle, JsValue> {
+    rtcl_handle::build_handle(false)
 }
 
 #[cfg(not(target_os = "wasi"))]

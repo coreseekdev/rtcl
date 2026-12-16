@@ -811,7 +811,7 @@ fn scale_press_binding_fires() {
         Headless::start(EngineConfig::new(Root::of::<ScaleApp>())).expect("headless engine starts");
     app.set_viewport(Size::new(Points(400.0), Points(300.0)))
         .expect("resize");
-    let _ = app.settle();
+    app.wait_for("50").expect("scale renders");
     app.press("role:adjustable").expect("press the scale");
     app.wait_for("pressed")
         .expect("<Button-1> fired for the scale");

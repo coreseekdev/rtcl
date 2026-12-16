@@ -66,6 +66,7 @@ pub(crate) struct RustLoopResume {
 }
 
 /// Resume positions per loop command.
+#[allow(dead_code)]
 pub(crate) enum RustLoopKind {
     /// `while`: the condition's eval suspended mid-command — the feed is
     /// the condition's value.

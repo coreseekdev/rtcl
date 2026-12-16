@@ -41,6 +41,7 @@ pub(crate) struct OwnerHandle {
 }
 
 /// 事件种类（`after`/`timer` 可见面 vs 通道就绪事件内部面）。
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum EventKind {
     /// after/timer/idle 排程事件：`after info` 可见、`after cancel`
@@ -329,6 +330,7 @@ pub(crate) fn has_visible_events_any() -> bool {
 
 /// 线程队列里是否有任何 interp 的在队 idle 事件（vwait 无计时器有
 /// socket 面时的 idle 先泵判）。
+#[allow(dead_code)]
 pub(crate) fn has_idle_events_any() -> bool {
     EVENT_LOOP.with(|el| {
         el.borrow()
@@ -419,7 +421,10 @@ pub(crate) fn stop_fired(current: &Interp) -> bool {
 /// oracle AfterCleanupProc 对应物：interp 删除时注销其在队事件
 /// （队列 + 泵批双侧；亡 interp 的在队事件不再分派）。
 pub(crate) fn purge_owner(owner_id: u64) {
-    EVENT_LOOP.with(|el| {
+    // An Interp may live in a thread-local and be dropped during thread exit,
+    // after EVENT_LOOP's own TLS slot is already destroyed; try_with keeps the
+    // destructor panic-free (there are no live events to purge then).
+    let _ = EVENT_LOOP.try_with(|el| {
         let mut el = el.borrow_mut();
         el.queue.retain(|ev| ev.owner.id != owner_id);
         if let Some(b) = el.batch.as_mut() {
@@ -478,6 +483,7 @@ fn drain_bg_idle(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> b
 
 /// 通道就绪事件入队（泵送区收集面调用——就绪时**入队**而非当场跨
 /// interp 派发）。`dir`/`chan` 语义见 [`EventKind::Channel`]。
+#[allow(dead_code)]
 pub(crate) fn enqueue_channel_event(
     interp: &mut Interp,
     chan: String,

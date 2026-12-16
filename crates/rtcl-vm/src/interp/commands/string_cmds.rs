@@ -33,21 +33,27 @@ const DEFAULT_TRIM_SET: &str = "\t\n\u{0b}\u{0c}\r \u{0}\u{85}\u{a0}\u{1680}\u{1
 /// Resolve a (possibly abbreviated) `string` subcommand the way
 /// Tcl_GetIndexFromObj does: exact match wins, a unique prefix resolves,
 /// anything else is "unknown or ambiguous".
-fn resolve_string_subcmd(raw: &str) -> Result<String> {
-    if STRING_EXTRA_SUBCMDS.contains(&raw) {
-        return Ok(raw.to_string());
-    }
-    if let Some(exact) = STRING_SUBCMDS.iter().find(|s| **s == raw) {
-        return Ok((*exact).to_string());
-    }
-    let matches: Vec<&str> = STRING_SUBCMDS
+fn resolve_string_subcmd(raw: &str) -> Result<&'static str> {
+    if let Some(exact) = STRING_EXTRA_SUBCMDS
         .iter()
-        .copied()
-        .filter(|s| s.starts_with(raw))
-        .collect();
-    match matches.as_slice() {
-        [one] => Ok((*one).to_string()),
-        _ => {
+        .chain(STRING_SUBCMDS.iter())
+        .find(|s| **s == raw)
+    {
+        return Ok(exact);
+    }
+    let mut hit = None;
+    for &cand in STRING_SUBCMDS {
+        if cand.starts_with(raw) {
+            if hit.is_some() {
+                hit = None;
+                break;
+            }
+            hit = Some(cand);
+        }
+    }
+    match hit {
+        Some(one) => Ok(one),
+        None => {
             let list = STRING_SUBCMDS
                 .join(", ")
                 .replacen(", wordstart", ", or wordstart", 1);
@@ -82,34 +88,37 @@ fn string_is_class_list() -> String {
         .replacen(", xdigit", ", or xdigit", 1)
 }
 
-fn resolve_is_class(interp: &mut Interp, raw: &str) -> Result<String> {
+fn resolve_is_class(interp: &mut Interp, raw: &str) -> Result<&'static str> {
     if let Some(exact) = STRING_IS_CLASSES.iter().find(|s| **s == raw) {
-        return Ok((*exact).to_string());
+        return Ok(exact);
     }
-    let matches: Vec<&str> = STRING_IS_CLASSES
-        .iter()
-        .copied()
-        .filter(|s| s.starts_with(raw))
-        .collect();
-    match matches.as_slice() {
-        [one] => Ok((*one).to_string()),
-        _ => {
-            let kind = if matches.is_empty() { "bad" } else { "ambiguous" };
-            super::list::set_error_code(
-                interp,
-                &format!(
-                    "TCL LOOKUP INDEX class {}",
-                    crate::value::tcl_quote(raw)
-                ),
-            );
-            Err(Error::Msg(format!(
-                "{} class \"{}\": must be {}",
-                kind,
-                raw,
-                string_is_class_list()
-            )))
+    let mut hit = None;
+    let mut ambiguous = false;
+    for &cand in STRING_IS_CLASSES {
+        if cand.starts_with(raw) {
+            if hit.is_some() {
+                ambiguous = true;
+                break;
+            }
+            hit = Some(cand);
         }
     }
+    if !ambiguous {
+        if let Some(one) = hit {
+            return Ok(one);
+        }
+    }
+    let kind = if hit.is_some() { "ambiguous" } else { "bad" };
+    super::list::set_error_code(
+        interp,
+        &ec::lookup_index_class(&crate::value::tcl_quote(raw)),
+    );
+    Err(Error::Msg(format!(
+        "{} class \"{}\": must be {}",
+        kind,
+        raw,
+        string_is_class_list()
+    )))
 }
 
 /// Evaluate `string is class` over a non-empty/empty string. Returns the
@@ -310,6 +319,11 @@ fn scan_tcl_double(s: &str) -> std::result::Result<(), usize> {
 /// character is copied.  Byte-wise — a UTF-8 sequence only ever starts
 /// with a byte no other sequence contains, so no match can split one.
 fn string_map(input: &str, sources: &[&str], targets: &[&str]) -> String {
+    // Single-byte mapping (the common `string map {_ -} s` shape) delegates
+    // to the memchr-accelerated std replacement path.
+    if sources.len() == 1 && sources[0].len() == 1 {
+        return input.replace(sources[0], targets[0]);
+    }
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(bytes.len());
     // The untranslated run that ends at `i`.
@@ -433,7 +447,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let subcmd = resolve_string_subcmd(args[1].as_str())?;
-    if let Some((min, max, usage)) = string_subcmd_usage(&subcmd) {
+    if let Some((min, max, usage)) = string_subcmd_usage(subcmd) {
         if args.len() < min || max.is_some_and(|m| args.len() > m) {
             // D1 argv 契约（2026-12-06）：头 = 平面形「string <sub>」；
             // split 形（::tcl::string::<sub>）的头由 ns_split 转发器的
@@ -471,7 +485,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // lazy-string（§6）：equal/compare/cat 的操作数可能持宿主句柄——主体
     // 串对这三个子命令延迟物化（equal 有免物化快路径；compare 刻意物化，
     // 见 host_string.rs 白名单表；cat 全折叠）。其余子命令照旧即时物化。
-    let lazy_subject = matches!(subcmd.as_str(), "equal" | "compare" | "cat");
+    let lazy_subject = matches!(subcmd, "equal" | "compare" | "cat");
     let str_val = if lazy_subject {
         ""
     } else {
@@ -483,7 +497,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // - char 级子命令把主体转成 string 型（`is` 的主体是**末参**，臂内
     //   自理；`replace` 的结果态依赖主体原态，也在臂内处理）；
     // - 字节级子命令把无字节表示的主体落地（oracle TclGetString 族）。
-    match subcmd.as_str() {
+    match subcmd {
         "index" | "length" | "range" | "wordend" | "wordstart" | "reverse" => {
             if let Some(v) = args.get(2) {
                 v.set_string_from_any();
@@ -524,7 +538,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         _ => {}
     }
 
-    match subcmd.as_str() {
+    match subcmd {
         // D4：字符长度走 Value 的惰性缓存——命中 O(1)，未命中 SWAR 一次
         // 后落箱；str_val 已在上面 as_str 物化，这里只读计数。
         "length" => Ok(Value::from_int(args[2].char_len() as i64)),
@@ -1022,7 +1036,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // char 级类别把主体转成 string 型（pin7 isSubj = string 1），
             // 但不落地字节（pin5 then_is：no-rep 主体仍 string 0）；
             // 数值/结构类别不转型（pin11：integer 主体仍 int rep）。
-            if STRING_IS_CHAR_CLASSES.contains(&class.as_str()) {
+            if STRING_IS_CHAR_CLASSES.contains(&class) {
                 args[n - 1].mark_string_type();
             }
             let mut strict = false;

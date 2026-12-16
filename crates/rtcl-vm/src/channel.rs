@@ -1876,6 +1876,7 @@ pub(crate) fn begin_read_op(
 /// （pending_input）/合一队列（read_bytes——非阻塞 gets 先汇流）/解码
 /// 残字（read_chars）/CR 回推（read_pending）。泵（chan_io.rs）与 poll
 /// 睡眠面（socket_watch_pollfds）共用此判定（单源）。
+#[allow(dead_code)]
 pub(crate) fn input_notify_ready(cfg: &ChannelConfig, ch: &dyn Channel) -> bool {
     !cfg.input_want_more
         && (ch.pending_input() > 0
@@ -4416,6 +4417,7 @@ impl ChannelTable {
     }
 
     /// 文件通道的打开路径（-stat 面；非文件通道 = None）。
+    #[allow(dead_code)]
     pub(crate) fn channel_path(&self, id: &str) -> Option<&str> {
         self.paths.get(id).map(|s| s.as_str())
     }
@@ -7008,6 +7010,8 @@ pub(crate) fn open_file_channel(
 ) -> io::Result<(Box<dyn Channel>, bool)> {
     // 访问串解析（tclIOUtil.c TclGetOpenMode 单源：字母简写形 + POSIX
     // 旗标列表形——错误面逐形，见 [`AccessError`]）。
+    #[cfg(not(unix))]
+    let _ = permissions;
     let acc = parse_open_access(mode).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidInput,

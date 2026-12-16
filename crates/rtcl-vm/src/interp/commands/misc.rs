@@ -439,7 +439,7 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if profile == "strict" {
             super::list::set_error_code(
                 interp,
-                "TCL ENCODING ILLEGALSEQUENCE",
+                ec::TCL_ENCODING_ILLEGALSEQUENCE,
             );
             return Err(Error::runtime(
                 format!("unexpected character at index {}: 'U+{:06X}'", idx, sur),

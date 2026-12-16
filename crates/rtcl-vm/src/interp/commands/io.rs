@@ -1683,9 +1683,14 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "file volumes", 2, args.len(), "",
                 ));
             }
-            let mut vols = vec![Value::from_str("//zipfs:/")];
             #[cfg(unix)]
-            vols.push(Value::from_str("/"));
+            let vols = {
+                let mut vols = vec![Value::from_str("//zipfs:/")];
+                vols.push(Value::from_str("/"));
+                vols
+            };
+            #[cfg(not(unix))]
+            let vols = vec![Value::from_str("//zipfs:/")];
             return Ok(Value::from_list(&vols));
         }
         _ => {}
@@ -2595,6 +2600,8 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         ));
                     }
                 };
+                #[cfg(not(unix))]
+                let _ = &src_stat;
                 // 符号链接按链接本体复制（tclFCmd.c：不跟随——fCmd-21.7.2/
                 // 21.8.2 的 dangling/type 钉形）。
                 if let Ok(link_target) = interp.host.host_fs.read_link(src) {
@@ -2730,6 +2737,8 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 {
                     return Ok(Value::from_str(qname));
                 }
+                #[cfg(not(any(unix, windows)))]
+                let _ = qname;
             }
             // 创建形（tclUnixFile.c TclpObjLink:944-985 + tclFCmd.c
             // TclFileLinkCmd:1266-1299）：先校验目标存在（相对 symbolic
@@ -2782,6 +2791,8 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let try_sym = |i: &mut Interp, nn: &str, t: &str| -> std::result::Result<(), Error> {
+                #[cfg(not(any(unix, windows)))]
+                let _ = (i, nn, t);
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(t, nn).map_err(|e| {
                     posix_error(i, format!("could not create new link \"{}\"", nn), &e)
@@ -3452,7 +3463,7 @@ fn chown_one(
     }
     #[cfg(not(unix))]
     {
-        let _ = (path, what);
+        let _ = (path, uid, gid, what);
         super::list::set_error_code(interp, ec::POSIX_EPERM_OPERATION_NOT_PERMITTED);
         Err(Error::runtime(
             format!("could not set {} for file \"{}\": operation not permitted", what, path),
@@ -6660,7 +6671,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 None => {
                                     super::list::set_error_code(
                                         interp,
-                                        "TCL ENCODING PROFILE",
+                                        ec::TCL_ENCODING_PROFILE,
                                     );
                                     return Err(Error::Msg(format!(
                                         "bad profile name \"{}\": must be replace, strict, or tcl8",

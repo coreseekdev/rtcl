@@ -174,6 +174,14 @@ fn vendor_tcl_stdlib() {
         blob.extend_from_slice(data);
     }
     index.push_str("];\n");
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in &blob {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    index.push_str(&format!(
+        "pub(crate) const BLOB_HASH: u64 = 0x{hash:016x};\n"
+    ));
     fs::write(&out_dir.join("tcl_stdlib_blob"), &blob)
         .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_blob: {e}"));
     fs::write(&out_dir.join("tcl_stdlib_index.rs"), index)

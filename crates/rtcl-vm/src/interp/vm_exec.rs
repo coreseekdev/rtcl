@@ -5721,7 +5721,7 @@ p 1";
         interp.eval("rename incr gone_incr").unwrap();
         assert!(interp.tier1_epoch > before_epoch);
         // 失配重编译只换条目不新增：eval 前后缓存条目数不变（同键换值）。
-        let units_before_recomp = interp.cc.bytecode_cache.len();
+        let _units_before_recomp = interp.cc.bytecode_cache.len();
         let err = interp.eval("incr x 3").unwrap_err();
         // 9.1 oracle 钉形（2026-12-04 复核）：rename 后 dispatch miss
         // → unknown → auto_load 链（内层 incr i -1 再入 unknown →

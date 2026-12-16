@@ -99,6 +99,8 @@ pub(crate) const TCL_VALUE_PERMISSION: &str = "TCL VALUE PERMISSION";
 pub(crate) const TCL_WRITE_CONST: &str = "TCL WRITE CONST";
 pub(crate) const TCL_WRITE_VARNAME: &str = "TCL WRITE VARNAME";
 pub(crate) const TCL_WRONGARGS: &str = "TCL WRONGARGS";
+pub(crate) const TCL_ENCODING_ILLEGALSEQUENCE: &str = "TCL ENCODING ILLEGALSEQUENCE";
+pub(crate) const TCL_ENCODING_PROFILE: &str = "TCL ENCODING PROFILE";
 pub(crate) const TCL_ZIP_BADOP: &str = "TCL ZIP BADOP";
 pub(crate) const TCL_ZIP_EXCLUSIVE: &str = "TCL ZIP EXCLUSIVE";
 pub(crate) const TCL_ZIP_NOVAL: &str = "TCL ZIP NOVAL";
@@ -160,6 +162,7 @@ code_fn!(lookup_interp, "TCL LOOKUP INTERP");
 code_fn!(lookup_index_instruction, "TCL LOOKUP INDEX instruction");
 code_fn!(lookup_index_origin, "TCL LOOKUP INDEX origin");
 code_fn!(lookup_index_kind, "TCL LOOKUP INDEX kind");
+code_fn!(lookup_index_class, "TCL LOOKUP INDEX class");
 code_fn!(lookup_index_event_name, "TCL LOOKUP INDEX {event name}");
 pub(crate) fn lookup_index(kind: &str, arg: &str) -> String {
     format!("TCL LOOKUP INDEX {} {}", kind, arg)

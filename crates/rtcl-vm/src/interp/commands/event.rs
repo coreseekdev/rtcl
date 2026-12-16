@@ -654,13 +654,13 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let watchable = tree_watchable(interp) || copy_pending;
             #[cfg(not(all(feature = "net", unix)))]
             let watchable = tree_has_pending_handlers(interp) || copy_pending;
-            #[cfg(feature = "io")]
+            #[cfg(all(feature = "net", unix, feature = "io"))]
             let copy_sources: Vec<crate::channel::ChannelId> = interp
                 .copy_jobs
                 .iter()
                 .map(|j| j.from.clone())
                 .collect();
-            #[cfg(not(feature = "io"))]
+            #[cfg(all(feature = "net", unix, not(feature = "io")))]
             let copy_sources: Vec<crate::channel::ChannelId> = Vec::new();
             // E 批：线程级队列——任一 interp 的在队可见事件都占等面
             //（oracle notifier 进程级：child 的计时器同样可能经 alias

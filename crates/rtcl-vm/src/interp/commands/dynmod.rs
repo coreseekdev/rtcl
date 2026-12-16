@@ -35,6 +35,7 @@ use crate::value::Value;
 /// dlopen 后端能力谓词单源（同 icu_ffi 门形：unix 且非 wasm32）。
 /// c99.rs 数学面、compat.rs stub、icu_ffi.rs 与本仓 dlopen 后端的
 /// FFI 门全部取此单一 cfg 形——wasm 组合编译期即落统一错误臂。
+#[allow(dead_code)]
 pub(crate) fn native_dlopen_available() -> bool {
     cfg!(all(unix, not(target_arch = "wasm32")))
 }

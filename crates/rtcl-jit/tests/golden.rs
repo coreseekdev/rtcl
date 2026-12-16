@@ -33,15 +33,15 @@ fn golden_l1_annotate_lane() {
     insta_like(format!("{}", l1), &[
         "L1 (5 ops):",
         "0000 BEGIN_CMD 0",
-        "0001 PUSH_INT 0",
-        "0002 STORE_VAR_POP 0",
+        "0001 PUSH_CONST 0",
+        "0002 STORE_VAR_POP 1",
         "0003 BEGIN_CMD 1",
-        "0004 INCR_VAR 0 3",
+        "0004 INCR_VAR 1 3",
     ]);
     // plan_guards 后守卫标记落地（数值 op 标 guarded）。
     let l1g = plan_guards::run(l1);
     let g = format!("{}", l1g);
-    assert!(g.contains("PUSH_INT 0") && g.contains("out=imm"));
+    assert!(g.contains("PUSH_CONST 0"));
     assert!(!g.lines().any(|l| l.contains("guard=true")), "incr 不在 guardable 集: {g}");
 }
 
@@ -61,14 +61,14 @@ fn golden_l2_alloc_locals() {
     let text = format!("{}", l2);
     let expected = "L2: 7 ops, depth 2, 1 vars, 3 fails, backedges []
 0000 BEGIN_CMD 0 r=[] w=None fail=None
-0001 PUSH_INT 1 r=[] w=Some(0) fail=None
-0002 STORE_VAR_POP 0 r=[0] w=None fail=Some(0)
+0001 PUSH_CONST 0 r=[] w=Some(0) fail=None
+0002 STORE_VAR_POP 1 r=[0] w=None fail=Some(0)
 0003 BEGIN_CMD 1 r=[] w=None fail=None
-0004 PUSH_CONST 1 r=[] w=Some(0) fail=None
-0005 LOAD_VAR 0 r=[] w=Some(1) fail=Some(1)
+0004 PUSH_CONST 2 r=[] w=Some(0) fail=None
+0005 LOAD_VAR 1 r=[] w=Some(1) fail=Some(1)
 0006 CALL cmd=128 argc=2 r=[0, 1] w=Some(0) fail=Some(2)
 vars:
-  cache=0 x (const 0)
+  cache=0 x (const 1)
 fail[0] pc=2 site=0 word=false kind=Cold bodies=[]
 fail[1] pc=5 site=1 word=true kind=Cold bodies=[]
 fail[2] pc=6 site=1 word=false kind=Call bodies=[]

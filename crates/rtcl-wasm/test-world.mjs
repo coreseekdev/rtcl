@@ -13,6 +13,7 @@ import {
     customSectionNames,
     fnv1a64Hex,
     parsePackage,
+    precompilePackage,
     readDebugMap,
     readStoredZip,
     writeStoredZip,
@@ -93,7 +94,14 @@ async function main() {
     const probeV2 = readFileSync(join(__dirname, "pkg/world/probe-v2.wasm"));
 
     // ── Package format: manifest, stored zip, release/debug variants ────
+    // Fast 32-bit-lane FNV must stay bit-identical to the Rust fnv1a64.
+    assertEq(fnv1a64Hex(new Uint8Array()), "cbf29ce484222325", "fnv1a64: empty vector");
+    assertEq(fnv1a64Hex(new TextEncoder().encode("a")), "af63dc4c8601ec8c", "fnv1a64: 'a' vector");
     const pkg = parsePackage(stdlibBytes);
+    ok(parsePackage(stdlibBytes) === pkg, "parsePackage: cached by bytes identity");
+    ok(parsePackage(stdlibBytes.slice()) === pkg, "parsePackage: cached by raw archive fingerprint");
+    const preHash = await precompilePackage(stdlibBytes, { debug: false });
+    assertEq(preHash, pkg.contentHash, "precompilePackage: returns content hash and warms module cache");
     assertEq(pkg.manifest.name, "stdlib", "manifest: name=stdlib");
     assertEq(pkg.manifest.version, "9.1.0", "manifest: version=9.1.0");
     assertEq(pkg.manifest.kind, "stdlib", "manifest: kind=stdlib");
@@ -153,6 +161,21 @@ async function main() {
     );
     assertEq(w.debugMap("stdlib"), null, "release world: debugMap is null for stripped variant");
     ok(w.resolveWasmFrame("stdlib", 0).includes("stripped module"), "release world: frame reports stripped");
+    assertEq(typeof w.handle.evalPreludeScript, "function", "engine: evalPreludeScript exported");
+    assertEq(typeof w.handle.worldMarkBaselineCached, "function", "engine: worldMarkBaselineCached exported");
+    assertEq(w.handle.evalPreludeScript("proc prelude_probe {} { return from-prelude }"), "", "prelude script eval: defines proc");
+    assertEq(w.eval("prelude_probe"), "from-prelude", "prelude script eval: side effects land in this world");
+
+    // autoLoad=false worlds must not share the baseline template of an
+    // init-loaded world with the same package hash.
+    const wNoInit = await RtclWorld.create({
+        newHandle: rtcl_new_handle_bare,
+        packageBytes: stdlibBytes,
+        id: "world-no-init",
+        autoLoad: false,
+    });
+    assertEq(wNoInit.eval("namespace which -command http::get"), "", "autoLoad:false skips init scripts");
+    assertEq(wNoInit.snapshot().state, "", "autoLoad:false baseline matches skipped-init world");
 
     // Debug world selects the debug variant.
     const wd = await RtclWorld.create({

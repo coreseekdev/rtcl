@@ -1121,7 +1121,7 @@ impl Interp {
     #[inline]
     pub(crate) fn note_builtin_ensemble_cmd_count(&mut self, name: &str, argc: usize) {
         if argc >= 2 {
-            let leaf = name.rsplit("::").next().unwrap_or(name);
+            let leaf = super::util::ns_leaf(name);
             if super::commands::namespace::ens_family_subs(leaf).is_some() {
                 self.cmd_count += 1;
             }
@@ -1482,25 +1482,33 @@ impl Interp {
             Some(super::ResolvedCmd::Proc(key_id)) => {
                 // A generation-valid hit implies the key is still
                 // registered (every procs mutation bumps); the defensive
-                // fall-through covers a stale entry anyway.
-                let key_str = self.syms.borrow().get(key_id).to_string();
-                if let Some(def) = self.cmd.proc_get(key_str.as_str()).cloned() {
+                // fall-through covers a stale entry anyway.  One
+                // stack-buffered symbol copy serves both the proc-table
+                // probe and call_proc's name argument (no per-call heap
+                // String on the wasm interpreter path).
+                let r = self.with_sym_str(key_id, |this, key| {
+                    let def = this.cmd.proc_get(key).cloned()?;
                     if let Some(r) = restore.as_deref_mut() {
-                        self.end_command_lookup(r);
+                        this.end_command_lookup(r);
                     }
-                    return self
-                        .with_sym_str(key_id, |this, key| this.call_proc(&def, args, key, None));
+                    Some(this.call_proc(&def, args, key, None))
+                });
+                if let Some(r) = r {
+                    return r;
                 }
             }
             Some(super::ResolvedCmd::Ensemble(key_id)) => {
-                let ens_str = self.syms.borrow().get(key_id).to_string();
-                if let Some(def) = self.cmd.ensemble_get(ens_str.as_str()).cloned() {
+                let r = self.with_sym_str(key_id, |this, key| {
+                    let def = this.cmd.ensemble_get(key).cloned()?;
                     if let Some(r) = restore.as_deref_mut() {
-                        self.end_command_lookup(r);
+                        this.end_command_lookup(r);
                     }
-                    return self.with_sym_str(key_id, |this, key| {
-                        crate::interp::commands::namespace::dispatch_ensemble(this, key, def, args)
-                    });
+                    Some(crate::interp::commands::namespace::dispatch_ensemble(
+                        this, key, def, args,
+                    ))
+                });
+                if let Some(r) = r {
+                    return r;
                 }
             }
             None => {}

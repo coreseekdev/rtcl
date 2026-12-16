@@ -3523,3 +3523,31 @@ interner 驻留（::oo::ObjN 尾串随对象生灭、arena 只增不减）+
 `creation_order: Vec<u32>` 等其余簿记——B1 结构项（保序容器 /
 B1-a）目标归零。耗时 6.1 s vs 12-01 的 0.8 s 是另一条线（80dec0b4
 之前的回归，ARCH-TODO B1 实测节的 [推断] 分歧未定位），本轮不动。
+
+## WASM 世界编译/启动与运行速度（feat/wasm-world @ 2026-12-17，worktree rtcl-wasm-world）
+
+设计/复跑脚本见 `specs/WASM-PERF-2026-12.md` 与 `bench/scripts/wasm_perf.mjs`；
+Node v22.23.2，release 引擎 3,579,644 B，共享机 load ~20–33，启动/热替换用
+同进程交替中位数（运行态另记 CPU 时间，旧引擎对照 = `c0807cc2`）。
+
+- **包解析/校验**：旧 BigInt FNV `parsePackage` 375–405 ms CPU（2,111,064 B
+  stdlib zip）→ 双 32-bit lane FNV 冷解析 10.8–12.1 ms（~32–35×）；同 bytes
+  对象身份缓存 ~0.005 ms，不同副本指纹缓存 ~11 ms（免读 zip/校验/内容哈希）。
+- **world 启动/热替换**：`RtclWorld.create` 456–521 → 15.0–15.3 ms（~30×，
+  预热进程；模块 `WebAssembly.Module` 缓存 + `evalPreludeScript` boot 快照
+  窗口 + `worldMarkBaselineCached` baseline 模板）；同包 `replaceModule`
+  385–404 → 0.46–10.5 ms（≥37×）。冷首 world 仍付一次 baseline 捕获。
+- **构建**：`./build.sh --fast --world`（wasm-fast: opt1/no-LTO/16 CGU，跳
+  Binaryen）空 wasm release 目标冷构建 36.6 s vs release 110.6 s（~3.0×）；
+  快速产物 raw 5,622,112 B / 发布 4,882,532 B / gzip 1,574,820 B（release
+  4,547,958 / 3,579,644 / 1,397,692），稳态取样慢约 7–41%——仅迭代用。
+- **稳态运行 A/B**：proc 热点 `proc_fib.tcl` 稳定快 ~8–10%（两轮 wall 比
+  0.893/0.938，CPU 0.900/0.920）；arith/list/dict/string/var 在共享机噪声内
+  或中性（无全局“都加速”声明）。改动来自 dispatcher/call_proc 的临时
+  Symbol String 堆分配消除（栈缓冲复制、SymId ns_root 判等、ns epoch 免
+  String 查找）与命中臂合并。
+- **门禁**：rtcl-world lib 17/17、rtcl-wasm lib 4/4、rtcl-jit bundle 6/6、
+  rtcl-vm lib 952/952；test-world 111/111、test.js 26/26、
+  test-worker 3/3、crash-wasm 52/52；`rtcl-pkg verify` OK；
+  `./build.sh --world` 与 `--fast --world` 均成功；perf-lint report rc=0
+  （policy ack：沿用上一提交的 rtcl-world excluded 登记）。

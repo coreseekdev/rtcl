@@ -341,12 +341,39 @@ mod rtcl_handle {
             self.interp.bump_epoch() as u32
         }
 
+        /// Evaluate a prelude/package init script inside the boot-snapshot
+        /// window so its compiled bytecode is shared across worlds (parse/
+        /// compile once per process; side effects still land in this handle).
+        #[wasm_bindgen(js_name = evalPreludeScript)]
+        pub fn eval_prelude_script(&mut self, code: &str) -> Result<JsValue, JsValue> {
+            if rtcl_vm::interp::jit_call_in_flight() {
+                return Err(JsValue::from_str(
+                    "reentrant execution during JIT call is not supported",
+                ));
+            }
+            self.interp
+                .eval_prelude_script(code)
+                .map(|v| js_string::value_to_js(&v))
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+
         /// Capture the current Tcl state as the snapshot baseline. Called by
         /// the world host after package prelude scripts are installed; later
         /// `worldSnapshot` calls return only the delta from that baseline.
         #[wasm_bindgen(js_name = worldMarkBaseline)]
         pub fn world_mark_baseline(&mut self) -> Result<(), JsValue> {
             let map = rtcl_world::snapshot::capture_all(&mut self.interp)
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            self.world_baseline = Some(map);
+            Ok(())
+        }
+
+        /// Capture the baseline using a process-wide template cache keyed by
+        /// the host's package/init digest: first world computes, later worlds
+        /// of the same boot shape clone in sub-millisecond time.
+        #[wasm_bindgen(js_name = worldMarkBaselineCached)]
+        pub fn world_mark_baseline_cached(&mut self, key: &str) -> Result<(), JsValue> {
+            let map = rtcl_world::snapshot::capture_all_cached(&mut self.interp, key)
                 .map_err(|e| JsValue::from_str(&e.to_string()))?;
             self.world_baseline = Some(map);
             Ok(())

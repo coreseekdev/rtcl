@@ -28,14 +28,50 @@ function align4(n) {
 const textDecoder = new TextDecoder("utf-8");
 const textDecoderFatal = new TextDecoder("utf-8", { fatal: true });
 
-export function fnv1a64Hex(bytes) {
-    let h = 0xcbf29ce484222325n;
-    const mask = 0xffffffffffffffffn;
-    for (let i = 0; i < bytes.length; i++) {
-        h ^= BigInt(bytes[i]);
-        h = (h * 0x100000001b3n) & mask;
+// FNV-1a 64-bit kept on two unsigned 32-bit lanes: hashing the 2MB stdlib
+// package with BigInt per byte cost ~250ms in V8 (the dominant World.create
+// cost).  The 64-bit prime 0x100000001b3 splits into hi=0x100, lo=0x1b3;
+// both half-products fit exactly in a JS Number, so the result matches the
+// Rust `fnv1a64` bit-for-bit without BigInt.
+const FNV_OFFSET_LO = 0x84222325;
+const FNV_OFFSET_HI = 0xcbf29ce4;
+const FNV_PRIME_LO = 0x1b3;
+const FNV_PRIME_HI = 0x100;
+
+class Fnv64 {
+    constructor() {
+        this.lo = FNV_OFFSET_LO;
+        this.hi = FNV_OFFSET_HI;
     }
-    return h.toString(16).padStart(16, "0");
+    update(bytes) {
+        let lo = this.lo;
+        let hi = this.hi;
+        for (let i = 0; i < bytes.length; i++) {
+            lo = (lo ^ bytes[i]) >>> 0;
+            // 64-bit multiply by 0x100000001b3 using 16-bit limbs so every
+            // intermediate stays an exact int32/Number (no BigInt, no
+            // floating floor/mod in the per-byte hot loop).
+            const x0 = lo & 0xffff;
+            const x1 = lo >>> 16;
+            const p = x0 * FNV_PRIME_LO;
+            const t = x1 * FNV_PRIME_LO + (p >>> 16);
+            const newLo = (((t & 0xffff) << 16) | (p & 0xffff)) >>> 0;
+            const newHi =
+                ((t >>> 16) + Math.imul(hi, FNV_PRIME_LO) + Math.imul(lo, FNV_PRIME_HI)) >>> 0;
+            lo = newLo;
+            hi = newHi;
+        }
+        this.lo = lo;
+        this.hi = hi;
+        return this;
+    }
+    hex() {
+        return this.hi.toString(16).padStart(8, "0") + this.lo.toString(16).padStart(8, "0");
+    }
+}
+
+export function fnv1a64Hex(bytes) {
+    return new Fnv64().update(toU8(bytes)).hex();
 }
 
 const CRC_TABLE = (() => {
@@ -329,22 +365,41 @@ export function packageContentHash(files, manifestText) {
     const sorted = [...files.entries()]
         .filter(([p]) => p !== MANIFEST_NAME)
         .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    const parts = [new TextEncoder().encode("rtcl-package-content-v1\0")];
     const enc = new TextEncoder();
     const lenBuf = new Uint8Array(8);
     const lenView = new DataView(lenBuf.buffer);
+    const h = new Fnv64().update(enc.encode("rtcl-package-content-v1\0"));
     for (const [path, data] of sorted) {
-        parts.push(enc.encode(path), new Uint8Array([0]));
+        h.update(enc.encode(path));
+        h.update(new Uint8Array([0]));
         lenView.setUint32(0, data.length >>> 0, true);
         lenView.setUint32(4, Math.floor(data.length / 0x100000000) >>> 0, true);
-        parts.push(lenBuf.slice(), toU8(data));
+        h.update(lenBuf);
+        h.update(toU8(data));
     }
-    parts.push(enc.encode(manifestText));
-    return fnv1a64Hex(concatBytes(parts));
+    h.update(enc.encode(manifestText));
+    return h.hex();
 }
+
+const PACKAGE_CACHE = new Map();
+const PACKAGE_WEAK = new WeakMap();
+const MODULE_CACHE = new Map();
+const MODULE_CACHE_CAP = 64;
 
 export function parsePackage(bytesRaw) {
     const bytes = toU8(bytesRaw);
+    // Fast path: same bytes object (Buffers/Uint8Arrays) -> O(1) identity hit
+    // with no re-hash.  Parsed packages are treated as immutable by runtime.
+    const identityKey = bytesRaw instanceof Uint8Array ? bytesRaw : bytes;
+    const weakHit = PACKAGE_WEAK.get(identityKey);
+    if (weakHit) return weakHit;
+    // Fallback for distinct copies with identical bytes: raw fingerprint.
+    const cacheKey = `${bytes.length}:${fnv1a64Hex(bytes)}`;
+    const hit = PACKAGE_CACHE.get(cacheKey);
+    if (hit) {
+        PACKAGE_WEAK.set(identityKey, hit);
+        return hit;
+    }
     const files = readStoredZip(bytes);
     const manifestBytes = files.get(MANIFEST_NAME);
     if (!manifestBytes) throw new Error(`package missing '${MANIFEST_NAME}'`);
@@ -375,7 +430,41 @@ export function parsePackage(bytesRaw) {
         },
     };
     verifyPackage(pkg);
+    if (PACKAGE_CACHE.size >= 32) {
+        PACKAGE_CACHE.delete(PACKAGE_CACHE.keys().next().value);
+    }
+    PACKAGE_CACHE.set(cacheKey, pkg);
+    PACKAGE_WEAK.set(identityKey, pkg);
     return pkg;
+}
+
+/**
+ * Warm the shared WebAssembly.Module cache for a package without creating
+ * a world (compile speed: background/preload path).  Returns the package
+ * content hash.  Repeated calls are free.
+ */
+export async function precompilePackage(packageBytesRaw, { debug = false } = {}) {
+    const pkg = parsePackage(packageBytesRaw);
+    await compilePackageModule(pkg, !!debug);
+    return pkg.contentHash;
+}
+
+async function compilePackageModule(pkg, debug) {
+    const key = `${pkg.manifest.module_abi}:${pkg.contentHash}:${debug ? 1 : 0}`;
+    let pending = MODULE_CACHE.get(key);
+    if (pending) return pending;
+    const wasmBytes = pkg.wasmBytes(debug);
+    pending = WebAssembly.compile(wasmBytes).catch((e) => {
+        if (MODULE_CACHE.get(key) === pending) MODULE_CACHE.delete(key);
+        throw new Error(
+            `module '${pkg.manifest.module_id}': wasm compile failed: ${e && e.message || e}`,
+        );
+    });
+    MODULE_CACHE.set(key, pending);
+    if (MODULE_CACHE.size > MODULE_CACHE_CAP) {
+        MODULE_CACHE.delete(MODULE_CACHE.keys().next().value);
+    }
+    return pending;
 }
 
 export function verifyPackage(pkg) {
@@ -721,7 +810,9 @@ export class RtclWorld {
             if (!res.ok) throw new Error(`fetch ${opts.packageUrl}: HTTP ${res.status}`);
             packageBytes = new Uint8Array(await res.arrayBuffer());
         }
-        packageBytes = toU8(packageBytes).slice();
+        // Keep the original bytes object: parsePackage's WeakMap cache keys
+        // on identity, so repeated World.create / fork calls are O(1).
+        packageBytes = toU8(packageBytes);
         const pkg = parsePackage(packageBytes);
         const engineAbi = opts.engineAbi === undefined ? ENGINE_ABI_DEFAULT : opts.engineAbi >>> 0;
         if (pkg.manifest.engine_abi !== engineAbi) {
@@ -770,10 +861,12 @@ export class RtclWorld {
         const wasmBytes = pkg.wasmBytes(debug);
         let instance;
         try {
-            const result = await WebAssembly.instantiate(wasmBytes, {});
-            instance = result.instance;
+            const compiled = await compilePackageModule(pkg, !!debug);
+            instance = new WebAssembly.Instance(compiled, {});
         } catch (e) {
-            throw new Error(`module '${pkg.manifest.module_id}': instantiate failed (zero-import wasm required): ${e && e.message || e}`);
+            throw new Error(
+                `module '${pkg.manifest.module_id}': instantiate failed (zero-import wasm required): ${e && e.message || e}`,
+            );
         }
         const ex = instance.exports;
         if (typeof ex.rtcl_module_abi !== "function") {
@@ -827,6 +920,7 @@ export class RtclWorld {
             generation: 1,
             epoch: 0,
             commands: new Map(),
+            initLoaded: !!autoLoad,
         };
         this._slots.set(slot.id, slot);
         this.epoch = this._bumpEngineEpoch();
@@ -840,13 +934,43 @@ export class RtclWorld {
                 const fields = this._invokeRecords(slot.id, "read", [path]);
                 const script = textDecoderFatal.decode(fields[0] || new Uint8Array());
                 try {
-                    this.handle.exec(script);
+                    this._evalInitScript(script);
                 } catch (e) {
                     throw new Error(`world init script '${path}' failed: ${e && e.message || e}`);
                 }
             }
         }
-        if (typeof this.handle.worldMarkBaseline === "function") {
+        this._markBaseline();
+    }
+
+    /// Evaluate a package init/prelude script inside the engine's boot
+    /// snapshot window (compiled bytecode is shared process-wide; side
+    /// effects still land in this world).  Falls back to `exec` on older
+    /// engines lacking `evalPreludeScript`.
+    _evalInitScript(script) {
+        if (typeof this.handle.evalPreludeScript === "function") {
+            return this.handle.evalPreludeScript(script);
+        }
+        return this.handle.exec(script);
+    }
+
+    /// Cache key for the boot-state baseline: engine ABI + the sorted active
+    /// module content hashes.  Fresh worlds with the same package/init shape
+    /// share the captured template (first world computes once per process).
+    _baselineKey() {
+        // Preserve slot insertion order (init scripts run in that order) and
+        // distinguish autoLoad=false boots: a world that skipped init scripts
+        // must never share the cached baseline of one that ran them.
+        const mods = [...this._slots.values()]
+            .filter((s) => s.active)
+            .map((s) => `${s.id}=${s.active.contentHash}${s.initLoaded ? "" : "!noinit"}`);
+        return `${this.engineAbi}|${mods.join(",")}`;
+    }
+
+    _markBaseline() {
+        if (typeof this.handle.worldMarkBaselineCached === "function") {
+            this.handle.worldMarkBaselineCached(this._baselineKey());
+        } else if (typeof this.handle.worldMarkBaseline === "function") {
             this.handle.worldMarkBaseline();
         }
     }
@@ -998,7 +1122,7 @@ export class RtclWorld {
             if (!res.ok) throw new Error(`fetch ${opts.packageUrl}: HTTP ${res.status}`);
             pkgBytes = new Uint8Array(await res.arrayBuffer());
         }
-        pkgBytes = toU8(pkgBytes).slice();
+        pkgBytes = toU8(pkgBytes);
         const pkg = parsePackage(pkgBytes);
         if (pkg.manifest.module_id !== moduleId) {
             throw new Error(
@@ -1075,7 +1199,7 @@ export class RtclWorld {
             for (const path of pkg.manifest.init) {
                 const fields = this._invokeRecords(moduleId, "read", [path]);
                 const script = textDecoderFatal.decode(fields[0] || new Uint8Array());
-                this.handle.exec(script);
+                this._evalInitScript(script);
             }
         }
         if (typeof opts.migrate === "function") {
@@ -1117,7 +1241,7 @@ export class RtclWorld {
      * baseline to include the module's command wrappers.
      */
     async installModule(packageBytesRaw, opts = {}) {
-        const pkgBytes = toU8(packageBytesRaw).slice();
+        const pkgBytes = toU8(packageBytesRaw);
         const pkg = parsePackage(pkgBytes);
         const id = pkg.manifest.module_id;
         if (this._slots.has(id)) {
@@ -1138,6 +1262,7 @@ export class RtclWorld {
             generation: 1,
             epoch: 0,
             commands: new Map(),
+            initLoaded: opts.autoLoad !== false,
         };
         this._slots.set(id, slot);
         this.epoch = this._bumpEngineEpoch();
@@ -1150,11 +1275,11 @@ export class RtclWorld {
             for (const path of pkg.manifest.init) {
                 const fields = this._invokeRecords(id, "read", [path]);
                 const script = textDecoderFatal.decode(fields[0] || new Uint8Array());
-                this.handle.exec(script);
+                this._evalInitScript(script);
             }
         }
-        if (opts.rebaseline !== false && typeof this.handle.worldMarkBaseline === "function") {
-            this.handle.worldMarkBaseline();
+        if (opts.rebaseline !== false) {
+            this._markBaseline();
         }
         return this.modules().find((m) => m.module_id === id);
     }

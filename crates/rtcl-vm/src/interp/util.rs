@@ -85,6 +85,22 @@ pub(crate) fn has_ns_sep(name: &str) -> bool {
     base.as_bytes().windows(2).any(|w| w == b"::")
 }
 
+/// Leaf name after the last `::` separator.  Byte scan instead of
+/// `rsplit("::")`: the builtin ensemble count hook runs on every
+/// `dict`/`string`/`info` subcommand dispatch (short unqualified names).
+#[inline]
+pub(crate) fn ns_leaf(name: &str) -> &str {
+    let b = name.as_bytes();
+    let mut i = b.len();
+    while i >= 2 {
+        i -= 1;
+        if b[i - 1] == b':' && b[i] == b':' {
+            return &name[i + 1..];
+        }
+    }
+    name
+}
+
 /// Full-name `::` probe for command names (`str::contains("::")` without
 /// the pattern-searcher setup; dispatch asks this of every command word).
 #[inline]

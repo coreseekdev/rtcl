@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build rtcl-wasm for the web: cargo -> wasm32 + wasm-bindgen JS bindings.
-# Usage: ./build.sh [--dev] [--size] [--core] [--jit] [--wasi] [--world]
+# Usage: ./build.sh [--dev] [--fast] [--size] [--core] [--jit] [--wasi] [--world]
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -11,17 +11,25 @@ CORE_TRACK=0
 JIT_TRACK=0
 WASI_TRACK=0
 WORLD_TRACK=0
+FAST_TRACK=0
 for arg in "$@"; do
     case "$arg" in
         --dev) PROFILE=debug; FLAGS=() ;;
+        --fast) PROFILE=wasm-fast; FLAGS=(--profile wasm-fast); FAST_TRACK=1 ;;
         --size) SIZE_TRACK=1 ;;
         --core) CORE_TRACK=1 ;;
         --jit) JIT_TRACK=1 ;;
         --wasi) WASI_TRACK=1 ;;
         --world) WORLD_TRACK=1 ;;
-        *) echo "usage: $0 [--dev] [--size] [--core] [--jit] [--wasi] [--world]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--dev] [--fast] [--size] [--core] [--jit] [--wasi] [--world]" >&2; exit 2 ;;
     esac
 done
+if [[ $FAST_TRACK == 1 && -z "${WASM_NO_OPT:-}" ]]; then
+    # 快编轨默认跳过 Binaryen（-Oz 在 perf 轨是尺寸/二次优化步骤，快编迭代
+    # 不需要）；显式 WASM_NO_OPT=0 可强制开启。
+    WASM_NO_OPT=1
+fi
+export WASM_NO_OPT="${WASM_NO_OPT:-}"
 if [[ $SIZE_TRACK == 1 && "$PROFILE" != release ]]; then
     echo "--size requires the release profile（debug 面无尺寸意义）" >&2
     exit 2

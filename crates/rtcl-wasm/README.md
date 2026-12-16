@@ -7,10 +7,14 @@ node toolchain required — the build output is a plain ES module plus a
 ## Build
 
 ```bash
-./build.sh            # release build + wasm-bindgen -> pkg/
+./build.sh            # release build + wasm-bindgen -> pkg/ (opt3 + LTO + wasm-opt -Oz)
+./build.sh --fast     # fast iteration build (wasm-fast profile, skips Binaryen; ~3x shorter cold build)
 ./build.sh --dev      # debug build
 node test.js          # run node test suite against pkg/
 ```
+
+`--fast` is for local edit/build cycles only; runtime and release artifacts use
+the default `release` profile (see `specs/WASM-PERF-2026-12.md`).
 
 Requires: `rustup target add wasm32-unknown-unknown`, and `wasm-bindgen-cli`
 matching the `wasm-bindgen` version in `Cargo.lock` (schema versions must
@@ -115,5 +119,16 @@ const world = await RtclWorld.create({
 });
 world.eval("expr {6 * 7}"); // "42"
 ```
+
+World startup/perf path: `parsePackage` caches parsed packages by bytes identity
+and raw fingerprint (two-lane 32-bit FNV instead of BigInt), compiled package
+wasm is cached as `WebAssembly.Module` (with exported
+`precompilePackage(bytes, { debug })` for preloading), init scripts run inside
+the engine's process-wide boot-snapshot window via
+`handle.evalPreludeScript`, and baseline capture uses
+`handle.worldMarkBaselineCached(key)` so fresh worlds of the same package clone
+a cached template.  Reproducible startup/runtime/world benchmark:
+`node ../../bench/scripts/wasm_perf.mjs --pkg pkg`, documented in
+`specs/WASM-PERF-2026-12.md`.
 
 Tests: `node test-world.mjs` (plus existing `node test.js`).

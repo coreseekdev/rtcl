@@ -143,7 +143,7 @@ pub fn tcl_quote_word(s: &str) -> String {
 /// record table (`key -> restore command`).
 pub fn capture_all(interp: &mut Interp) -> Result<BTreeMap<String, String>> {
     let value = interp
-        .eval(CAPTURE_SCRIPT)
+        .eval_prelude_script(CAPTURE_SCRIPT)
         .map_err(|e| WorldError::new(format!("world snapshot capture failed: {e}")))?;
     let list = value
         .as_list()
@@ -206,6 +206,33 @@ pub fn restore(interp: &mut Interp, script: &str) -> Result<()> {
         .eval(script)
         .map_err(|e| WorldError::new(format!("world snapshot restore failed: {e}")))?;
     Ok(())
+}
+
+/// Capture a boot baseline with a process-wide template cache keyed by
+/// `key` (the world host passes its package content hash + init digest).
+/// Fresh worlds of the same engine/package share identical boot state; the
+/// first world pays the Tcl introspection walk, subsequent worlds clone the
+/// cached map.  An empty key bypasses the cache.
+pub fn capture_all_cached(interp: &mut Interp, key: &str) -> Result<BTreeMap<String, String>> {
+    use std::cell::RefCell;
+    thread_local! {
+        static BASELINES: RefCell<std::collections::HashMap<String, BTreeMap<String, String>>> =
+            RefCell::new(std::collections::HashMap::new());
+    }
+    if key.is_empty() {
+        return capture_all(interp);
+    }
+    if let Some(hit) = BASELINES.with(|m| m.borrow().get(key).cloned()) {
+        return Ok(hit);
+    }
+    let map = capture_all(interp)?;
+    BASELINES.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() < 64 {
+            m.insert(key.to_string(), map.clone());
+        }
+    });
+    Ok(map)
 }
 
 /// Convenience: capture a delta script in one call.

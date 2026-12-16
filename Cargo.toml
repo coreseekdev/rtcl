@@ -132,6 +132,18 @@ strip = true         # Strip symbols
 inherits = "release"
 opt-level = "s"
 
+# fast-compile track (build.sh --fast): iteration-oriented wasm build.
+# The default release profile (opt3 + fat LTO + codegen-units=1) spends most
+# of its wall time in LLVM codegen/LTO; skipping fat LTO and splitting into
+# 16 codegen units with opt-level=1 cuts compile latency sharply at a modest
+# runtime/size cost.  Runtime/perf gates keep using `release`.
+[profile.wasm-fast]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+debug = false
+
 [profile.dev]
 opt-level = 0
 

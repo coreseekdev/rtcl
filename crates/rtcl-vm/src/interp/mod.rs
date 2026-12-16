@@ -1747,16 +1747,27 @@ impl Interp {
         }
     }
 
+    /// Evaluate a trusted prelude/library script inside the boot-snapshot
+    /// window: compiled bytecode is shared process-wide across interpreters
+    /// (the Chez boot-file idea: parse/compile once, replay per world) while
+    /// every side effect still lands on *this* interpreter.  Public entry for
+    /// hosts (wasm world packages, native embeds) that install library
+    /// scripts after construction.
+    pub fn eval_prelude_script(&mut self, script: &str) -> crate::error::Result<Value> {
+        let was_prelude = self.in_rt_prelude;
+        self.in_rt_prelude = true;
+        let r = self.eval(script);
+        self.in_rt_prelude = was_prelude;
+        r
+    }
+
     /// 加载 ui::* 词表层（契约见 docs/UI-DSL.md）。宿主须先注册 `_ui`
     /// 桥命令（wasm：JS op 汇聚点；原生测试：记录器）。词表命令在
     /// 调用时才解析 `_ui`，所以注册可以晚于加载。
     pub fn load_ui(&mut self) -> crate::error::Result<()> {
         const UI_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/ui.tcl"));
         // ui.tcl 同属预置层（见 in_rt_prelude 字段注）——同口径排除。
-        self.in_rt_prelude = true;
-        let r = self.eval(UI_TCL);
-        self.in_rt_prelude = false;
-        r.map(|_| ())
+        self.eval_prelude_script(UI_TCL).map(|_| ())
     }
 
     /// 加载 http::* 词表层（数据通道的 wasm 客户端，docs/ROADMAP.md
@@ -1765,14 +1776,14 @@ impl Interp {
     /// 调用时才解析桥命令，注册可晚于加载。
     pub fn load_http(&mut self) -> crate::error::Result<()> {
         const HTTP_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/http.tcl"));
-        self.eval(HTTP_TCL).map(|_| ())
+        self.eval_prelude_script(HTTP_TCL).map(|_| ())
     }
 
     /// 加载 log::* 词表层（内存 ring 事件存储 + 查询管道，
     /// docs/ROADMAP.md §3 起步版）。纯 Tcl，原生与 wasm 都可用。
     pub fn load_log(&mut self) -> crate::error::Result<()> {
         const LOG_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/log.tcl"));
-        self.eval(LOG_TCL).map(|_| ())
+        self.eval_prelude_script(LOG_TCL).map(|_| ())
     }
 
     /// 加载 rules::* 词表层（规则/告警引擎，docs/ROADMAP.md §3）。
@@ -1780,7 +1791,7 @@ impl Interp {
     /// 事件泵出来（www/event-loop.js）。
     pub fn load_rules(&mut self) -> crate::error::Result<()> {
         const RULES_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/rules.tcl"));
-        self.eval(RULES_TCL).map(|_| ())
+        self.eval_prelude_script(RULES_TCL).map(|_| ())
     }
 
     /// 注入宿主控制台实现（wasm 宿主由此把 `puts` 的输出接到 JS 回调；
@@ -1996,7 +2007,7 @@ impl Interp {
     /// global level (a proc/ensemble of that name shadows it, and
     /// tclsh's compileProc decision follows resolution).
     pub(crate) fn inline_catch_dispatch(&self, args: &[Value]) -> bool {
-        if self.syms.borrow().get(self.current_namespace) != "::" {
+        if self.current_namespace != self.ns_root {
             return false;
         }
         let name = args.first().map(|v| v.as_str()).unwrap_or("");
@@ -2019,7 +2030,7 @@ impl Interp {
     /// `try body ...` shape adds no runtime command level (tclsh emits
     /// inline exception range opcodes; TclCompileTryCmd).
     pub(crate) fn inline_try_dispatch(&self, args: &[Value]) -> bool {
-        if self.syms.borrow().get(self.current_namespace) != "::" {
+        if self.current_namespace != self.ns_root {
             return false;
         }
         let name = args.first().map(|v| v.as_str()).unwrap_or("");
@@ -2048,7 +2059,7 @@ impl Interp {
         f: crate::command::CommandFunc,
         args: &[Value],
     ) -> bool {
-        if self.syms.borrow().get(self.current_namespace) != "::" {
+        if self.current_namespace != self.ns_root {
             return false;
         }
         std::ptr::fn_addr_eq(
@@ -2164,14 +2175,36 @@ impl Interp {
 
     /// Pass the string for `id` alongside `&mut self` without heap allocation
     /// for symbols <= 64 bytes (stack copy in L1).
+    ///
+    /// The copy (rather than borrowing the arena) releases the `syms`
+    /// `RefCell` borrow before `f` runs `&mut self` — proc dispatch and
+    /// ensemble forwarding used to allocate a fresh `String` per call here.
     #[inline]
     pub(crate) fn with_sym_str<R>(
         &mut self,
         id: perf_guard::SymId,
         f: impl FnOnce(&mut Self, &str) -> R,
     ) -> R {
-        let s = self.syms.borrow().get(id).to_string();
-        f(self, &s)
+        let mut stack = [0u8; 64];
+        let mut heap: Option<String> = None;
+        let len = {
+            let syms = self.syms.borrow();
+            let s = syms.get(id);
+            if s.len() <= stack.len() {
+                stack[..s.len()].copy_from_slice(s.as_bytes());
+                s.len()
+            } else {
+                heap = Some(s.to_string());
+                heap.as_ref().map_or(0, String::len)
+            }
+        };
+        if let Some(s) = heap.as_deref() {
+            f(self, s)
+        } else {
+            // SAFETY: the bytes were copied from a `&str` (valid UTF-8).
+            let s = unsafe { std::str::from_utf8_unchecked(&stack[..len]) };
+            f(self, s)
+        }
     }
 
     /// 同上：行号直设（exit_frame 前置读取的口径）。

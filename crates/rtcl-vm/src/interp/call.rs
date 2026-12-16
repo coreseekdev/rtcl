@@ -345,8 +345,9 @@ impl Interp {
                     self.current_namespace = def_ns;
                 }
                 let def_ns_epoch = {
-                    let def_ns_name = self.syms.borrow().get(def_ns).to_string();
-                    self.ns_epoch_of(&def_ns_name)
+                    let syms = self.syms.borrow();
+                    let def_ns_name = syms.get(def_ns);
+                    self.ns.ns_epochs.get(def_ns_name).copied().unwrap_or(0)
                 };
                 let frame = self.frames.last_mut().unwrap();
                 frame.ns = Some(def_ns);
